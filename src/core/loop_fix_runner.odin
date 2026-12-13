@@ -1188,6 +1188,7 @@ loop_fix_lane_start :: proc(
 			}
 		}
 		if stopped_early {
+			_ = loop_fix_worker_kill(lane.finding_id, lane.attempt_n)
 			return {}, "fix or revert lane was stopped"
 		}
 		if fail_reason != "" {
@@ -1201,17 +1202,41 @@ loop_fix_lane_start :: proc(
 	}
 
 	// Re-check lane phase in case loop_fix_lane_stop ran concurrently during worker_fn.
+	// Release loop_fix_store.mu before calling loop_fix_worker_kill so any worker spawned during
+	// the race window is killed immediately with zero lock-ordering risk.
+	still_running := false
+	out_lane: Loop_Fix_Job
+	{
+		sync.guard(&loop_fix_store.mu)
+		loop_fix_lanes_load_locked()
+		for x in loop_fix_store.snap.lanes {
+			if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
+				if x.phase == .Running {
+					still_running = true
+					out_lane = loop_fix_job_clone(x, allocator)
+				}
+				break
+			}
+		}
+	}
+	if !still_running {
+		_ = loop_fix_worker_kill(lane.finding_id, lane.attempt_n)
+		return {}, "fix or revert lane was stopped"
+	}
+	return out_lane, ""
+}
+
+// Returns true iff (finding_id, attempt_n) is currently still in .Running phase.
+@(private = "package")
+loop_fix_lane_is_running :: proc(finding_id: string, attempt_n: int) -> bool {
 	sync.guard(&loop_fix_store.mu)
 	loop_fix_lanes_load_locked()
 	for x in loop_fix_store.snap.lanes {
-		if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
-			if x.phase != .Running {
-				return {}, "fix or revert lane was stopped"
-			}
-			return loop_fix_job_clone(x, allocator), ""
+		if x.finding_id == finding_id && x.attempt_n == attempt_n {
+			return x.phase == .Running
 		}
 	}
-	return loop_fix_job_clone(lane, allocator), ""
+	return false
 }
 
 // Pulls live PR/CI/review facts via probe_fn, strictly verifying owner/repo, head_repo (no forks or
@@ -1225,6 +1250,8 @@ loop_fix_lane_sync_pr :: proc(
 	projects: []Project = nil,
 	remote_fn: Loop_Remote_Fn = nil,
 	allocator := context.temp_allocator,
+	projects_snapshot := false,
+	gh_env: []string = nil,
 ) -> (job: Loop_Fix_Job, live: Loop_PR_Live_State, err: string) {
 	now := now_override > 0 ? now_override : loop_now()
 
@@ -1261,15 +1288,19 @@ loop_fix_lane_sync_pr :: proc(
 		return {}, {}, "PR number was already used by an earlier attempt"
 	}
 
-	resolved, rerr := loop_repo_resolve(f.repo, projects, remote_fn, context.temp_allocator)
+	resolved, rerr := loop_repo_resolve(f.repo, projects, remote_fn, context.temp_allocator, projects_snapshot = projects_snapshot)
 	if rerr != "" do return {}, {}, rerr
 	if resolved.owner_repo != lane.owner_repo {
 		return {}, {}, "registered repository no longer matches active lane"
 	}
 
-	probe := probe_fn
-	if probe == nil do probe = loop_gh_probe_pr
-	probed, perr := probe(resolved, pr_num, now, allocator)
+	probed: Loop_PR_Live_State
+	perr: string
+	if probe_fn != nil {
+		probed, perr = probe_fn(resolved, pr_num, now, allocator)
+	} else {
+		probed, perr = loop_gh_probe_pr(resolved, pr_num, now, allocator, gh_env = gh_env)
+	}
 	if perr != "" do return {}, {}, perr
 
 	// Cross-repo PR number spoofing, deleted-fork/fork PR, and branch binding guards:

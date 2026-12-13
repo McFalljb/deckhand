@@ -727,6 +727,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/loop_phone_merge.odin", "loop_gh_parse_pr_json", "jg.parse_string", "", ""}, // GitHub commit-status JSON (run_group LOOP_GH_OUTPUT_MAX cap)
 		{"src/core/loop_phone_merge.odin", "loop_gh_probe_pr", "jg.parse_string", "", ""}, // GitHub PR metadata pre-check (run_group LOOP_GH_OUTPUT_MAX cap)
 		{"src/core/loop_phone_merge.odin", "loop_gh_merge_pr", "jg.parse_string", "", ""}, // GitHub PR post-merge readback (run_group LOOP_GH_OUTPUT_MAX cap)
+		{"src/core/loop_rpc.odin", "loop_gh_parse_open_pr_list", "jg.parse_string", "", ""}, // GitHub PR discovery on worker exit 0 (run_group LOOP_GH_OUTPUT_MAX cap)
 		{"src/core/atlas_investigate.odin", "investigate_keep_ndjson_line", "jg.parse_string", "", ""}, // streaming investigator NDJSON filter (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/atlas_investigate.odin", "investigate_parse_pi_events", "jg.parse_string", "", ""}, // investigator pi --mode json NDJSON lines (REVIEW_RUN_STDOUT_CAP)
 		{"src/core/atlas_investigate.odin", "investigate_parse_and_validate", "jg.unmarshal_string", "", ""}, // investigator finding JSON (INVESTIGATE_FINDING_MAX_BYTES)

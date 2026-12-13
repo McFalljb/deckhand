@@ -401,6 +401,7 @@ atlas_cases_reattached :: proc() {
 	atlas_op_cancel(.Finding_Merge_Preview)
 	atlas_op_cancel(.Finding_Merge_Confirm)
 	atlas_op_cancel(.Finding_Revert)
+	atlas_ops_finished_clear()
 	load := &atlas_page.res[.Findings].load
 	had_findings_state := len(atlas_cases.findings.list.findings) > 0 || load.err != "" || load.async.active
 	atlas_load_clear(load)
@@ -1711,8 +1712,26 @@ atlas_finding_fix_done :: proc(kind: Atlas_Op_Kind, r: core.Result, _, _, _: str
 }
 
 @(private = "file")
+atlas_finding_reason_is_stale :: proc(reason: string) -> bool {
+	if reason == "" do return false
+	low := strings.to_lower(reason, context.temp_allocator)
+	return strings.contains(low, "changed since you looked") ||
+	       strings.contains(low, "finding changed during preview") ||
+	       strings.contains(low, "finding changed since preview")
+}
+
+@(private = "file")
+atlas_finding_continue_on_mac_text :: proc(reason: string) -> string {
+	trimmed := strings.trim_space(reason)
+	if trimmed == "" do return "Continue on Mac: merge preview is not eligible"
+	low := strings.to_lower(trimmed, context.temp_allocator)
+	if strings.has_prefix(low, "continue on mac:") do return trimmed
+	return fmt.tprintf("Continue on Mac: %s", trimmed)
+}
+
+@(private = "file")
 atlas_finding_merge_preview_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: string, uval: u64, _: bool) -> bool {
-	if !atlas_page.res[.Findings].loaded {
+	if !atlas_page.res[.Findings].loaded || !atlas_view_visible(.Insights) {
 		atlas_findings_merge_preview_clear()
 		return true
 	}
@@ -1734,6 +1753,13 @@ atlas_finding_merge_preview_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, 
 		toast_show("Could not decode merge preview", err = true)
 		return true
 	}
+	if w.outcome != "preview_ready" && atlas_finding_reason_is_stale(w.reason) {
+		atlas_findings_merge_preview_clear()
+		atlas_res_invalidate({.Findings}, refresh = true)
+		toast_show("This finding changed since you looked. Refreshing…", err = true)
+		app.redraw = true
+		return true
+	}
 	atlas_findings_merge_preview_set(key, uval, w)
 	app.redraw = true
 	return true
@@ -1742,7 +1768,7 @@ atlas_finding_merge_preview_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, 
 @(private = "file")
 atlas_finding_merge_preview_fail :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	atlas_findings_merge_preview_clear()
-	if !r.ok && r.error == "changed since you looked" {
+	if !r.ok && atlas_finding_reason_is_stale(r.error) {
 		atlas_res_invalidate({.Findings}, refresh = true)
 		toast_show("This finding changed since you looked. Refreshing…", err = true)
 		return true
@@ -1761,8 +1787,11 @@ atlas_finding_merge_confirm_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _,
 			toast_show(sha != "" ? fmt.tprintf("Merged (%s)", sha) : "Merged")
 			return true
 		}
-		why := w.reason != "" ? w.reason : "Continue on Mac: merge could not be completed"
-		toast_show(why, err = true)
+		if w.status != "merged" && atlas_finding_reason_is_stale(w.reason) {
+			toast_show("This finding changed since you looked. Refreshing…", err = true)
+			return true
+		}
+		toast_show(atlas_finding_continue_on_mac_text(w.reason != "" ? w.reason : "merge could not be completed"), err = true)
 		return true
 	}
 	return false
@@ -1771,7 +1800,7 @@ atlas_finding_merge_confirm_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _,
 @(private = "file")
 atlas_finding_merge_confirm_fail :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	atlas_findings_merge_preview_clear()
-	if !r.ok && r.error == "changed since you looked" {
+	if !r.ok && atlas_finding_reason_is_stale(r.error) {
 		toast_show("This finding changed since you looked. Refreshing…", err = true)
 		return true
 	}
@@ -1943,12 +1972,16 @@ atlas_finding_card :: proc(i: int, f: core.Atlas_Wire_Finding, width: f32) {
 		if showing_preview {
 			if clay.UI(clay.ID("finding_merge_panel", u32(i)))(atlas_card_cfg(SP_2, SP_1)) {
 				pw := max(px(60), w - px(2 * SP_2))
-				hdr := pv.revert ? fmt.tprintf("Review Revert PR #%d (%s)", pv.pr_number, pv.repo != "" ? pv.repo : f.repo) : fmt.tprintf("Review PR #%d (%s)", pv.pr_number, pv.repo != "" ? pv.repo : f.repo)
-				atlas_wrap_block(hdr, pw, th.text, WEIGHT_BOLD)
+				if pv.pr_number > 0 {
+					hdr := pv.revert ? fmt.tprintf("Review Revert PR #%d (%s)", pv.pr_number, pv.repo != "" ? pv.repo : f.repo) : fmt.tprintf("Review PR #%d (%s)", pv.pr_number, pv.repo != "" ? pv.repo : f.repo)
+					atlas_wrap_block(hdr, pw, th.text, WEIGHT_BOLD)
+				}
 				if pv.base_sha != "" || pv.head_sha != "" {
 					atlas_wrap_block(fmt.tprintf("Base: %s (%s) · Head: %s", pv.base_ref != "" ? pv.base_ref : "base", atlas_finding_short_sha(pv.base_sha), atlas_finding_short_sha(pv.head_sha)), pw, th.text_secondary)
 				}
-				atlas_wrap_block(fmt.tprintf("+%d −%d · %d file(s) · CI: %s · Review: %s", pv.additions, pv.deletions, len(pv.files), pv.ci_state != "" ? pv.ci_state : "unknown", pv.review_decision != "" ? pv.review_decision : "unknown"), pw, th.text_secondary)
+				if pv.pr_number > 0 {
+					atlas_wrap_block(fmt.tprintf("+%d −%d · %d file(s) · CI: %s · Review: %s", pv.additions, pv.deletions, len(pv.files), pv.ci_state != "" ? pv.ci_state : "unknown", pv.review_decision != "" ? pv.review_decision : "unknown"), pw, th.text_secondary)
+				}
 				if pv.revert && pv.reverts_sha != "" {
 					atlas_wrap_block(fmt.tprintf("Reverts commit %s", atlas_finding_short_sha(pv.reverts_sha)), pw, th.text_secondary)
 				}
@@ -1960,7 +1993,7 @@ atlas_finding_card :: proc(i: int, f: core.Atlas_Wire_Finding, width: f32) {
 					append(&acts, Atlas_Case_Action{id = clay.ID("finding_merge_confirm", u32(i)), label = "Confirm Merge", hit = {what = .Finding_Merge_Confirm, idx = i, uval = s.revision}, disabled = busy})
 					append(&acts, Atlas_Case_Action{id = clay.ID("finding_merge_cancel", u32(i)), label = "Cancel", hit = {what = .Finding_Merge_Cancel, idx = i, uval = s.revision}})
 				} else {
-					atlas_wrap_block(fmt.tprintf("Continue on Mac: %s", pv.reason != "" ? pv.reason : "merge preview is not eligible"), pw, th.waiting)
+					atlas_wrap_block(atlas_finding_continue_on_mac_text(pv.reason), pw, th.waiting)
 					append(&acts, Atlas_Case_Action{id = clay.ID("finding_merge_cancel", u32(i)), label = "Cancel", hit = {what = .Finding_Merge_Cancel, idx = i, uval = s.revision}})
 				}
 				atlas_cases_actions(acts[:], pw)

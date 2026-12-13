@@ -13,13 +13,18 @@ package core
 //      `Continue on Mac` preview, and `"stop"` killing an active process group while preserving
 //      partial worktree files on disk.
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import sq "../sqlite"
+import cw "../corewire"
+import trust "../trust"
 
 when ODIN_TEST {
 
@@ -660,6 +665,331 @@ loop_rpc_authority_redaction_async_and_stop :: proc(t: ^testing.T) {
 	testing.expect_value(t, loop_findings_check(), "")
 	testing.expect_value(t, loop_fix_lanes_check(), "")
 	testing.expect_value(t, loop_merge_intents_check(), "")
+}
+
+// Round 1 consequential review regressions (Angle 1: P0 #1, P0 #3, P1 #4, P1 #5, P1 #6, P2 #7, P2 #8).
+@(test)
+loop_rpc_round1_regressions :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	dir := lrpc_setup(t)
+	wt_root := tk_dir(t, "lrpc-r1-wt")
+	repo_cwd, base_sha := lrpc_make_repo(t, dir, "tools", "https://github.com/acme/tools.git")
+	append(&state.projects, Project{id = 1, name = strings.clone("tools"), label = strings.clone("tools"), cwd = strings.clone(repo_cwd), group = .Projects})
+
+	phone := Caller{kind = .UI, web = true}
+	mac := Caller{kind = .UI}
+
+	// 1. P2 #8: caller_may_list must agree with loop_owner_caller_ok (refuse .Internal and synthetic .UI with tab_id != 0).
+	for name in ([3]string{"loop_finding_fix", "loop_finding_merge_preview", "loop_finding_merge_confirm"}) {
+		spec := command_spec(name)
+		if testing.expectf(t, spec != nil, "spec %s", name) {
+			testing.expectf(t, !caller_may_list(Caller{kind = .Internal}, spec^), "%s must not be listed for .Internal", name)
+			testing.expectf(t, !caller_may_list(Caller{kind = .UI, tab_id = 42}, spec^), "%s must not be listed for synthetic .UI(tab_id!=0)", name)
+			testing.expectf(t, caller_may_list(mac, spec^), "%s listed for local Mac UI", name)
+			testing.expectf(t, caller_may_list(phone, spec^), "%s listed for paired phone UI", name)
+		}
+	}
+
+	// 2. P1 #4: Worker env scrubbing must strip ALL Desk-owned, DECKHAND_*, and PI_DESK_* env vars.
+	{
+		os.set_env("DECKHAND_CONTROL_TOKEN", "secret_ctrl_tok")
+		os.set_env("DECKHAND_CLAUDE_TOKEN", "secret_claude_tok")
+		os.set_env("DECKHAND_CLAUDE_TAB", "77")
+		os.set_env("PI_DESK_LEGACY_TOKEN", "secret_legacy_tok")
+		defer {
+			os.unset_env("DECKHAND_CONTROL_TOKEN")
+			os.unset_env("DECKHAND_CLAUDE_TOKEN")
+			os.unset_env("DECKHAND_CLAUDE_TAB")
+			os.unset_env("PI_DESK_LEGACY_TOKEN")
+		}
+		env_log := fmt.tprintf("%s/worker-env.log", dir)
+		argv := [?]string{"/usr/bin/env"}
+		pid, serr := loop_fix_worker_spawn_argv("f_envcheck0000", 1, repo_cwd, argv[:], "", env_log, timeout = 5 * time.Second)
+		testing.expectf(t, serr == "" && pid > 0, "spawn env check: %s", serr)
+		testing.expect(t, loop_fix_workers_wait(5 * time.Second), "env worker exited")
+		raw_env, rok := os.read_entire_file(env_log, context.temp_allocator)
+		testing.expect(t, rok == nil, "read env log")
+		env_txt := string(raw_env)
+		for forbidden in ([]string{"DECKHAND_CONTROL_TOKEN", "DECKHAND_CLAUDE_TOKEN", "DECKHAND_CLAUDE_TAB", "PI_DESK_LEGACY_TOKEN"}) {
+			testing.expectf(t, !strings.contains(env_txt, forbidden), "worker env leaked %s", forbidden)
+		}
+	}
+
+	// 3. P1 #6: Grandchild in worker process group must be killed when leader exits 0 (never orphaned!).
+	{
+		gpid_file := fmt.tprintf("%s/grandchild.pid", dir)
+		script := fmt.tprintf("/bin/sleep 30 >/dev/null 2>&1 & echo $! > %s; exit 0", gpid_file)
+		argv := [?]string{"/bin/sh", "-c", script}
+		pid, serr := loop_fix_worker_spawn_argv("f_grandchild00", 1, repo_cwd, argv[:], "", "", timeout = 5 * time.Second)
+		testing.expectf(t, serr == "" && pid > 0, "spawn grandchild leader: %s", serr)
+		testing.expect(t, loop_fix_workers_wait(5 * time.Second), "leader reaped")
+		raw_pid, rerr := os.read_entire_file(gpid_file, context.temp_allocator)
+		if testing.expect(t, rerr == nil, "read grandchild pid") {
+			gpid_val, gok := strconv.parse_int(strings.trim_space(string(raw_pid)))
+			if testing.expectf(t, gok && gpid_val > 0, "parse grandchild pid %q", string(raw_pid)) {
+				gpid := posix.pid_t(gpid_val)
+				alive := true
+				for _ in 0 ..< 50 {
+					if posix.kill(gpid, posix.Signal(0)) != .OK {
+						alive = false
+						break
+					}
+					time.sleep(10 * time.Millisecond)
+				}
+				if alive do _ = posix.kill(gpid, .SIGKILL) // clean up test orphan on red run
+				testing.expect(t, !alive, "grandchild process must be killed when leader exits")
+			}
+		}
+	}
+
+	// 4. P0 #1: Real subprocess exit 0 without opening a PR MUST transition lane to .Failed (never wedge in .Running!).
+	fid1, err1 := loop_finding_add({
+		case_id = "case_pc_444444444444",
+		title   = "Exit 0 no PR",
+		cause   = "test",
+		change  = "test",
+		repo    = "tools",
+		target  = {key = "err:exit0_nopr", tools = {"bash"}, version = 3},
+	})
+	if !testing.expectf(t, err1 == "", "add fid1: %s", err1) do return
+
+	lrpc_mock = {now = LRPC_NOW, wt_dir = wt_root, base_sha = base_sha}
+	exit0_worker :: proc(job: Loop_Fix_Job, brief: string, allocator := context.temp_allocator) -> Loop_Fix_Dispatch_Result {
+		argv := [?]string{"/usr/bin/true"}
+		_, err := loop_fix_worker_spawn_argv(job.finding_id, job.attempt_n, job.worktree_path, argv[:], "", "", timeout = 5 * time.Second)
+		if err != "" do return {started = false, err = strings.clone(err, allocator)}
+		return {started = true}
+	}
+	loop_rpc_hooks_set({
+		reserve_fn = lrpc_reserve_fn,
+		worker_fn  = exit0_worker,
+		probe_fn   = lrpc_probe_fn,
+		merge_fn   = lrpc_merge_fn,
+		now_fn     = lrpc_now_fn,
+	})
+	r_ex0 := run_command(Loop_Finding_Fix{id = fid1, v = 1, action = "fix"}, phone)
+	testing.expectf(t, r_ex0.ok, "start exit0 worker: %s", r_ex0.error)
+	testing.expect(t, loop_fix_workers_wait(5 * time.Second), "exit0 worker reaped")
+	f1_after: Atlas_Wire_Finding
+	if wire_run(t, Loop_Finding_Get{fid1}, &f1_after) {
+		testing.expect_value(t, f1_after.lane_phase, "failed")
+	}
+
+	// 4b. P0 #1 (happy path): Real subprocess exit 0 WITH a valid open PR discovered via sync_pr_fn
+	//     MUST attach the PR and transition the lane cleanly from .Running -> .PR_Open!
+	head55 := lrpc_sha('7')
+	lrpc_mock.probe_live = {
+		owner_repo = "acme/tools", pr_number = 55, url = "https://github.com/acme/tools/pull/55",
+		state = "open", mergeable = true, base_ref = "main", base_sha = base_sha, head_sha = head55,
+		additions = 8, deletions = 2, size_known = true, files = {"src/app.odin"}, files_complete = true,
+		ci_state = "success", ci_sha = head55, review_decision = "approve", review_sha = head55,
+		reviewer_distinct = true, head_ref = fmt.tprintf("loop/%s-a2", fid1), head_repo = "acme/tools",
+	}
+	sync_pr_ok :: proc(owner_repo, head_branch, base_branch: string, gh_env: []string, allocator := context.temp_allocator) -> Loop_Fix_PR_Discovery {
+		return Loop_Fix_PR_Discovery{
+			found     = true,
+			pr_number = 55,
+			pr_url    = strings.clone("https://github.com/acme/tools/pull/55", allocator),
+			head_sha  = strings.clone(lrpc_sha('7'), allocator),
+			base_ref  = strings.clone("main", allocator),
+		}
+	}
+	exit0_pr_worker :: proc(job: Loop_Fix_Job, brief: string, allocator := context.temp_allocator) -> Loop_Fix_Dispatch_Result {
+		argv := [?]string{"/usr/bin/true"}
+		_, err := loop_fix_worker_spawn_argv(
+			job.finding_id, job.attempt_n, job.worktree_path, argv[:], "", "",
+			timeout     = 5 * time.Second,
+			owner_repo  = job.owner_repo,
+			head_branch = job.branch,
+			base_branch = "main",
+			gh_env      = loop_gh_env(context.temp_allocator),
+			projects    = state.projects[:],
+			hooks       = loop_rpc_hooks_snapshot(),
+		)
+		if err != "" do return {started = false, err = strings.clone(err, allocator)}
+		return {started = true}
+	}
+	loop_rpc_hooks_set({
+		reserve_fn = lrpc_reserve_fn,
+		worker_fn  = exit0_pr_worker,
+		probe_fn   = lrpc_probe_fn,
+		merge_fn   = lrpc_merge_fn,
+		sync_pr_fn = sync_pr_ok,
+		now_fn     = lrpc_now_fn,
+	})
+	f1_retry: Atlas_Wire_Finding
+	if !wire_run(t, Loop_Finding_Get{fid1}, &f1_retry) do return
+	r_ex0_pr := run_command(Loop_Finding_Fix{id = fid1, v = f1_retry.v, action = "fix"}, phone)
+	testing.expectf(t, r_ex0_pr.ok, "start exit0+PR worker (slot must be free after fail!): %s", r_ex0_pr.error)
+	testing.expect(t, loop_fix_workers_wait(5 * time.Second), "exit0+PR worker reaped & synced")
+	f1_pr_open: Atlas_Wire_Finding
+	if wire_run(t, Loop_Finding_Get{fid1}, &f1_pr_open) {
+		testing.expect_value(t, f1_pr_open.lane_phase, "pr_open")
+		testing.expect(t, len(f1_pr_open.attempts) >= 2 && f1_pr_open.attempts[1].pr.number == 55, "PR #55 attached on exit 0")
+	}
+	// Stop fid1 cleanly so fid2 starts with a clean slate (note: pr_open does not hold LOOP_FIX_MAX_ACTIVE, but stopping keeps state tidy).
+	stop_f1 := run_command(Loop_Finding_Fix{id = fid1, v = f1_pr_open.v, action = "stop"}, phone)
+	testing.expectf(t, stop_f1.ok, "stop fid1: %s", stop_f1.error)
+
+	// 5. P0 #3: Stale-v action="stop" MUST fail without killing the live worker!
+	fid2, err2 := loop_finding_add({
+		case_id = "case_pc_555555555555",
+		title   = "Stale stop protection",
+		cause   = "test",
+		change  = "test",
+		repo    = "tools",
+		target  = {key = "err:stale_stop", tools = {"bash"}, version = 3},
+	})
+	if !testing.expectf(t, err2 == "", "add fid2: %s", err2) do return
+	lrpc_mock = {now = LRPC_NOW, wt_dir = wt_root, base_sha = base_sha, spawn_sleep = true}
+	loop_rpc_hooks_set({
+		reserve_fn = lrpc_reserve_fn,
+		worker_fn  = lrpc_worker_fn,
+		probe_fn   = lrpc_probe_fn,
+		merge_fn   = lrpc_merge_fn,
+		now_fn     = lrpc_now_fn,
+	})
+	r_s := run_command(Loop_Finding_Fix{id = fid2, v = 1, action = "fix"}, phone)
+	if !testing.expectf(t, r_s.ok, "start sleep worker: %s", r_s.error) do return
+	f2_run: Atlas_Wire_Finding
+	if !wire_run(t, Loop_Finding_Get{fid2}, &f2_run) do return
+	// Send stale v=999 stop: MUST refuse AND keep worker alive!
+	stale_stop := run_command(Loop_Finding_Fix{id = fid2, v = 999, action = "stop"}, phone)
+	testing.expect(t, !stale_stop.ok, "stale-v stop refused")
+	// Worker must STILL be running (not reaped after 150ms)!
+	testing.expect(t, !loop_fix_workers_wait(150 * time.Millisecond), "stale-v stop must NOT kill live worker")
+	// Now valid stop with exact v kills the worker cleanly.
+	ok_stop := run_command(Loop_Finding_Fix{id = fid2, v = f2_run.v, action = "stop"}, phone)
+	testing.expectf(t, ok_stop.ok, "valid stop: %s", ok_stop.error)
+	testing.expect(t, loop_fix_workers_wait(5 * time.Second), "valid stop kills live worker")
+
+	// 6. P1 #5: TOCTOU race between "stop" and worker_fn spawning a worker must kill the newly spawned worker immediately!
+	@(static) toctou_caller: Caller
+	toctou_caller = phone
+	toctou_worker :: proc(job: Loop_Fix_Job, brief: string, allocator := context.temp_allocator) -> Loop_Fix_Dispatch_Result {
+		// Simulate concurrent stop arriving BEFORE worker_fn spawns the subprocess.
+		f_cur, _ := loop_finding_get(job.finding_id, context.temp_allocator)
+		_, _ = loop_fix_lane_stop(job.finding_id, f_cur.v, toctou_caller, LRPC_NOW + 5, caller_resolved = true)
+		argv := [?]string{"/bin/sleep", "30"}
+		_, err := loop_fix_worker_spawn_argv(job.finding_id, job.attempt_n, job.worktree_path, argv[:], "", "", timeout = 30 * time.Second)
+		if err != "" do return {started = false, err = strings.clone(err, allocator)}
+		return {started = true}
+	}
+	f2_after_stop: Atlas_Wire_Finding
+	if !wire_run(t, Loop_Finding_Get{fid2}, &f2_after_stop) do return
+	loop_rpc_hooks_set({
+		reserve_fn = lrpc_reserve_fn,
+		worker_fn  = toctou_worker,
+		probe_fn   = lrpc_probe_fn,
+		merge_fn   = lrpc_merge_fn,
+		now_fn     = lrpc_now_fn,
+	})
+	r_toctou := run_command(Loop_Finding_Fix{id = fid2, v = f2_after_stop.v, action = "fix"}, phone)
+	testing.expect(t, !r_toctou.ok, "TOCTOU start returns stopped error")
+	testing.expect(t, loop_fix_workers_wait(3 * time.Second), "worker spawned during stop TOCTOU race must be killed immediately")
+
+	// 7. P2 #7: Request_Cancel cancels an in-flight async loop_finding_merge_preview and persists ZERO merge_token intents!
+	fid3, err3 := loop_finding_add({
+		case_id = "case_pc_666666666666",
+		title   = "Cancel merge preview",
+		cause   = "test",
+		change  = "test",
+		repo    = "tools",
+		target  = {key = "err:cancel_pv", tools = {"bash"}, version = 3},
+	})
+	if !testing.expectf(t, err3 == "", "add fid3: %s", err3) do return
+	head3 := lrpc_sha('5')
+	testing.expect_value(t, loop_fix_start(fid3, 1, false, "core"), "")
+	testing.expect_value(t, loop_fix_pr(fid3, 2, {
+		number = 61, url = "https://github.com/acme/tools/pull/61", head_sha = head3,
+		size_known = true, additions = 5, deletions = 2,
+		ci = "success", ci_sha = head3, review = "approve", review_sha = head3,
+	}, "core"), "")
+
+	@(static) cancel_probe_gate: sync.Mutex
+	@(static) cancel_probe_entered: bool
+	cancel_probe_entered = false
+	lrpc_mock.probe_live = {
+		owner_repo = "acme/tools", pr_number = 61, url = "https://github.com/acme/tools/pull/61",
+		state = "open", mergeable = true, base_ref = "main", base_sha = base_sha, head_sha = head3,
+		additions = 5, deletions = 2, size_known = true, files = {"src/app.odin"}, files_complete = true,
+		ci_state = "success", ci_sha = head3, review_decision = "approve", review_sha = head3,
+		reviewer_distinct = true, head_ref = "loop/f-a1", head_repo = "acme/tools",
+	}
+	blocking_probe :: proc(repo: Loop_Resolved_Repo, pr_number: int, now: i64, allocator := context.temp_allocator) -> (Loop_PR_Live_State, string) {
+		sync.atomic_store(&cancel_probe_entered, true)
+		sync.lock(&cancel_probe_gate)
+		sync.unlock(&cancel_probe_gate)
+		return lrpc_probe_fn(repo, pr_number, now, allocator)
+	}
+	loop_rpc_hooks_set({
+		reserve_fn = lrpc_reserve_fn,
+		worker_fn  = lrpc_worker_fn,
+		probe_fn   = blocking_probe,
+		merge_fn   = lrpc_merge_fn,
+		now_fn     = lrpc_now_fn,
+	})
+	sync.lock(&cancel_probe_gate)
+	f3_cur, _ := loop_finding_get(fid3)
+	pv_req := run_command(Loop_Finding_Merge_Preview{id = fid3, v = f3_cur.v}, phone, request_id = 901)
+	testing.expect(t, pv_req.ok && pv_req.pending, "async preview submitted")
+	// Wait until worker enters blocking_probe.
+	for _ in 0 ..< 200 {
+		if sync.atomic_load(&cancel_probe_entered) do break
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, sync.atomic_load(&cancel_probe_entered), "worker entered probe")
+	cancel_r := run_command(Request_Cancel{request_id = 901}, Caller{kind = .Internal})
+	testing.expectf(t, cancel_r.ok, "Request_Cancel must cancel loop_rpc_pool job: %s", cancel_r.error)
+	sync.unlock(&cancel_probe_gate)
+	testing.expect(t, loop_rpc_wait(5 * time.Second), "cancelled worker drained")
+	loop_rpc_tick()
+	testing.expect_value(t, len(loop_merge_intents_list()), 0)
+
+	// 8. P2 #7 (disconnect path): window_link_detach cancels any followed in-flight loop_rpc_pool request!
+	cancel_probe_entered = false
+	sync.lock(&cancel_probe_gate)
+	fds: [2]posix.FD
+	if testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK, "socketpair") {
+		win_sock: cw.Sock_Transport
+		cw.sock_open(&win_sock, fds[1])
+		defer cw.sock_destroy(&win_sock)
+		if testing.expect(t, core_attach_window_sock(fds[0], nil, trust.peer_read(fds[0])), "attach window sock") {
+			msg := window_msg_command(Loop_Finding_Merge_Preview{id = fid3, v = f3_cur.v}, "w902")
+			testing.expect(t, cw.sock_send(&win_sock, cw.JSON_CHANNEL, .Data, transmute([]u8)msg) == .None, "send preview over window sock")
+			_, _ = cw.sock_flush(&win_sock)
+			for _ in 0 ..< 50 {
+				_ = window_link_pump()
+				inbox_drain()
+				if sync.atomic_load(&cancel_probe_entered) do break
+				time.sleep(5 * time.Millisecond)
+			}
+			testing.expect(t, sync.atomic_load(&cancel_probe_entered), "worker entered probe via window sock")
+			core_detach_window()
+		}
+	}
+	sync.unlock(&cancel_probe_gate)
+	testing.expect(t, loop_rpc_wait(5 * time.Second), "detach-cancelled worker drained")
+	loop_rpc_tick()
+	testing.expect_value(t, len(loop_merge_intents_list()), 0)
+
+	// 9. P0 #1: Pure PR discovery parser validates number, baseRefName, canonical owner/repo URL, and 40-hex headRefOid!
+	{
+		good_sha := lrpc_sha('a')
+		raw := fmt.tprintf(`[{{"number":88,"url":"https://github.com/acme/tools/pull/88","headRefOid":"%s","baseRefName":"main"}}]`, good_sha)
+		d_ok := loop_gh_parse_open_pr_list(raw, "acme/tools", "main", context.temp_allocator)
+		testing.expectf(t, d_ok.found && d_ok.pr_number == 88 && d_ok.head_sha == good_sha && d_ok.base_ref == "main", "valid PR discovered: %v", d_ok)
+		// Wrong base_branch must be rejected!
+		d_bad_base := loop_gh_parse_open_pr_list(raw, "acme/tools", "release", context.temp_allocator)
+		testing.expect(t, !d_bad_base.found, "mismatched baseRefName rejected")
+		// Wrong owner_repo must be rejected!
+		d_bad_repo := loop_gh_parse_open_pr_list(raw, "evil/tools", "main", context.temp_allocator)
+		testing.expect(t, !d_bad_repo.found, "mismatched owner_repo URL rejected")
+		// Short/invalid headRefOid must be rejected!
+		bad_sha_raw := `[{"number":88,"url":"https://github.com/acme/tools/pull/88","headRefOid":"abc123","baseRefName":"main"}]`
+		d_bad_sha := loop_gh_parse_open_pr_list(bad_sha_raw, "acme/tools", "main", context.temp_allocator)
+		testing.expect(t, !d_bad_sha.found, "non-40-hex headRefOid rejected")
+	}
 }
 
 } // when ODIN_TEST

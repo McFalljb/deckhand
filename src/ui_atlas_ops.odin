@@ -699,14 +699,39 @@ atlas_ops_finished_mu: sync.Mutex
 @(private = "file")
 atlas_ops_finished: [dynamic]core.Finished_Event
 
+@(private = "file")
+atlas_ops_finished_wipe_free :: proc(f: core.Finished_Event) {
+	if f.result.data != "" do core.trust_wipe(transmute([]u8)f.result.data)
+	if f.result.error != "" do core.trust_wipe(transmute([]u8)f.result.error)
+	if f.result.confirm_token != "" do core.trust_wipe(transmute([]u8)f.result.confirm_token)
+	core.result_free(f.result)
+}
+
+@(private = "file")
+atlas_ops_awaits_req :: proc(req_id: u64) -> bool {
+	if req_id == 0 do return false
+	for &op in atlas_page.ops {
+		if !atlas_op_spec(op.kind).awaits_pending do continue
+		if op.pending_req == req_id do return true
+		if op.pending_req == 0 && op.async.req_id != "" {
+			if rid, ok := client.pending[op.async.req_id]; ok && rid == req_id do return true
+		}
+	}
+	return false
+}
+
 atlas_ops_on_event :: proc(ev: core.Event) {
 	f, ok := ev.(core.Finished_Event)
 	if !ok || f.request_id == 0 do return
+	if !atlas_ops_awaits_req(f.request_id) do return
 	heap := runtime.heap_allocator()
 	sync.lock(&atlas_ops_finished_mu)
 	defer sync.unlock(&atlas_ops_finished_mu)
+	for cur in atlas_ops_finished {
+		if cur.request_id == f.request_id do return
+	}
 	if len(atlas_ops_finished) >= 32 {
-		core.result_free(atlas_ops_finished[0].result)
+		atlas_ops_finished_wipe_free(atlas_ops_finished[0])
 		ordered_remove(&atlas_ops_finished, 0)
 	}
 	if atlas_ops_finished.allocator.procedure == nil {
@@ -728,7 +753,7 @@ atlas_ops_finished_take :: proc(req_id: u64) -> (res: core.Result, ok: bool) {
 	for f, i in atlas_ops_finished {
 		if f.request_id != req_id do continue
 		res = core.result_clone(f.result, context.temp_allocator)
-		core.result_free(f.result)
+		atlas_ops_finished_wipe_free(f)
 		ordered_remove(&atlas_ops_finished, i)
 		return res, true
 	}
@@ -736,10 +761,21 @@ atlas_ops_finished_take :: proc(req_id: u64) -> (res: core.Result, ok: bool) {
 }
 
 @(private = "file")
+atlas_ops_finished_drop :: proc(req_id: u64) {
+	if req_id == 0 do return
+	sync.lock(&atlas_ops_finished_mu)
+	defer sync.unlock(&atlas_ops_finished_mu)
+	for i := len(atlas_ops_finished) - 1; i >= 0; i -= 1 {
+		if atlas_ops_finished[i].request_id != req_id do continue
+		atlas_ops_finished_wipe_free(atlas_ops_finished[i])
+		ordered_remove(&atlas_ops_finished, i)
+	}
+}
+
 atlas_ops_finished_clear :: proc() {
 	sync.lock(&atlas_ops_finished_mu)
 	defer sync.unlock(&atlas_ops_finished_mu)
-	for f in atlas_ops_finished do core.result_free(f.result)
+	for f in atlas_ops_finished do atlas_ops_finished_wipe_free(f)
 	delete(atlas_ops_finished)
 	atlas_ops_finished = {}
 }
@@ -748,6 +784,7 @@ atlas_ops_finished_clear :: proc() {
 atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
 	heap := runtime.heap_allocator()
 	client_async_drop(&op.async, abandon = abandon)
+	if op.pending_req != 0 do atlas_ops_finished_drop(op.pending_req)
 	op.pending_req = 0
 	op.pending_since = {}
 	op.pending_sock = nil
@@ -1020,7 +1057,8 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 	arg1_t := strings.clone(arg1, context.temp_allocator)
 	arg2_t := strings.clone(arg2, context.temp_allocator)
 	a: Client_Async
-	r, ready, err := client_async_start(&a, cmd, now = now)
+	inproc_req_id: u64
+	r, ready, err := client_async_start(&a, cmd, now = now, out_req_id = &inproc_req_id)
 	if err != "" {
 		if kind == .Policy_Save { // dispatch failed: always inline, unlike a late reply
 			atlas_load_str_set(&sp_pol.err, err)
@@ -1050,6 +1088,24 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 		atlas_cases.list.observed_tick_ns = 0
 	}
 	if ready {
+		if r.ok && r.pending && inproc_req_id != 0 && spec.awaits_pending {
+			if atlas_page.ops == nil {
+				atlas_page.ops = make([dynamic]Atlas_Async_Op, 0, 4, heap)
+			}
+			append(&atlas_page.ops, Atlas_Async_Op{
+				kind          = kind,
+				pending_req   = inproc_req_id,
+				pending_since = time.tick_now(),
+				pending_sock  = rawptr(client.sock),
+				key           = key_t != "" ? strings.clone(key_t, heap) : "",
+				arg1          = arg1_t != "" ? strings.clone(arg1_t, heap) : "",
+				arg2          = arg2_t != "" ? strings.clone(arg2_t, heap) : "",
+				uval          = uval,
+				bval          = bval,
+			})
+			app.redraw = true
+			return true
+		}
 		return atlas_op_apply(kind, r, key_t, arg1_t, arg2_t, uval, bval)
 	}
 	if atlas_page.ops == nil {

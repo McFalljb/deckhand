@@ -732,6 +732,7 @@ atlas_page_sync :: proc() {
 	if !atlas_session_active() {
 		atlas_page.visible_views = {}
 		atlas_cases_watch_stop()
+		atlas_findings_merge_preview_clear()
 		if !client_separate() do atlas_page.has_pending_tab = false
 		atlas_focus_clear()
 		return
@@ -766,6 +767,9 @@ atlas_page_sync :: proc() {
 		atlas_skill_picker_clear()
 		atlas_drawer_clear_if(Atlas_Drawer_Skill_Remove)
 		atlas_drawer_clear_if(Atlas_Drawer_Subprof_Reset)
+	}
+	if .Insights not_in cur_views {
+		atlas_findings_merge_preview_clear()
 	}
 	atlas_page.visible_views = cur_views
 

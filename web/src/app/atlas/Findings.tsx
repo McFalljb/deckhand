@@ -12,9 +12,18 @@ import type {
   AtlasWireLoopMergePreview,
 } from "../atlas_wire.gen.ts";
 import { EvidenceRefs } from "./InboxPanel.tsx";
-import { findingDiff, findingLabels, findingMsDelta, findingShortSha, findingWindowText } from "./harness.ts";
+import {
+  findingContinueOnMacLine,
+  findingDiff,
+  findingLabels,
+  findingMsDelta,
+  findingReasonIsStale,
+  findingShortSha,
+  findingWindowText,
+  getAtlasHarnessSession,
+  type AtlasHarnessSession,
+} from "./harness.ts";
 
-const sessions = new WeakMap<object, { serial: number; pending: Set<string>; reload: Set<() => void> }>();
 const groups = [["put_off", "Put off"], ["dismissed", "Dismissed"], ["done", "Done"]] as const;
 const words = (s: string) => s.replaceAll("_", " ");
 const staleToast = "This finding changed since you looked. Refreshing…";
@@ -23,12 +32,24 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
   const app = useApp();
   const { link } = app;
   const { serial, up } = link;
-  if (sessions.get(link)?.serial !== serial) sessions.set(link, { serial, pending: new Set(), reload: new Set() });
-  const session = sessions.get(link)!;
+  const session = getAtlasHarnessSession(link, serial, up);
   const [read, setRead] = useState<{ data?: AtlasWireFindingsList; error?: string; serial: number; seq: number }>();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const seq = useRef(0);
   const [, redraw] = useState(0);
+
+  useEffect(() => {
+    const onChange = () => redraw((n) => n + 1);
+    session.listeners.add(onChange);
+    return () => {
+      session.listeners.delete(onChange);
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!up) session.clearActiveMergePreview();
+  }, [session, up]);
+
   useEffect(() => {
     if (!up) return;
     const load = async () => {
@@ -36,7 +57,15 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
       setRead(undefined);
       const r = await link.run({ type: "loop_findings_list", include_closed: !deck });
       if (n !== seq.current || !link.up || link.serial !== serial) return;
-      setRead({ serial, seq: n, data: r.data as AtlasWireFindingsList, error: r.ok ? "" : r.error || "Could not load findings" });
+      const data = r.data as AtlasWireFindingsList | undefined;
+      if (r.ok && session.activeMergePreview) {
+        const cur = session.activeMergePreview;
+        const found = Array.isArray(data?.findings)
+          ? data!.findings.find((item) => item.id === cur.findingId && item.v === cur.v)
+          : undefined;
+        if (!found) session.clearActiveMergePreview();
+      }
+      setRead({ serial, seq: n, data, error: r.ok ? "" : r.error || "Could not load findings" });
     };
     session.reload.add(load);
     void load();
@@ -65,20 +94,22 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
 
   const decide = async (f: AtlasWireFinding, kind: string, reason?: string, note?: string) => {
     if (!f.actions.includes(kind) || !guardStart(f)) return;
+    session.clearActiveMergePreview();
     const r = await link.run({ type: "loop_finding_decide", id: f.id, v: f.v, kind, ...(reason ? { reason, note } : {}) });
     session.pending.delete(f.id);
     if (!link.up || link.serial !== serial) return;
-    if (!r.ok) app.toast(r.error === "changed since you looked" ? staleToast : r.error || "Decision failed", true);
+    if (!r.ok) app.toast(findingReasonIsStale(r.error) ? staleToast : r.error || "Decision failed", true);
     reloadAll();
   };
 
   const runFix = async (f: AtlasWireFinding, action: "fix" | "revert" | "stop") => {
     if (!f.actions.includes(action) || !guardStart(f)) return;
+    session.clearActiveMergePreview();
     const r = await link.run({ type: "loop_finding_fix", id: f.id, v: f.v, action });
     session.pending.delete(f.id);
     if (!link.up || link.serial !== serial) return;
     if (!r.ok) {
-      app.toast(r.error === "changed since you looked" ? staleToast : r.error || `Could not ${action} finding`, true);
+      app.toast(findingReasonIsStale(r.error) ? staleToast : r.error || `Could not ${action} finding`, true);
     } else {
       const res = r.data as AtlasWireLoopFixResult | undefined;
       if (action === "stop") app.toast("Stopped fix lane");
@@ -88,34 +119,51 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
     reloadAll();
   };
 
-  const requestMergePreview = async (f: AtlasWireFinding): Promise<AtlasWireLoopMergePreview | null> => {
-    if (!f.actions.includes("merge_preview") || !guardStart(f)) return null;
+  const requestMergePreview = async (f: AtlasWireFinding): Promise<void> => {
+    if (!f.actions.includes("merge_preview") || !guardStart(f)) return;
+    session.clearActiveMergePreview();
+    const startGen = session.previewGen;
+    const startSeq = seq.current;
     const r = await link.run({ type: "loop_finding_merge_preview", id: f.id, v: f.v });
     session.pending.delete(f.id);
-    if (!link.up || link.serial !== serial) return null;
+    if (!link.up || link.serial !== serial) return;
     redraw((n) => n + 1);
     if (!r.ok) {
-      app.toast(r.error === "changed since you looked" ? staleToast : r.error || "Could not preview merge", true);
-      if (r.error === "changed since you looked") reloadAll();
-      return null;
+      const stale = findingReasonIsStale(r.error);
+      app.toast(stale ? staleToast : r.error || "Could not preview merge", true);
+      if (stale) reloadAll();
+      return;
     }
-    return (r.data as AtlasWireLoopMergePreview) ?? null;
+    const pv = (r.data as AtlasWireLoopMergePreview | undefined) ?? null;
+    if (!pv) return;
+    if (pv.outcome !== "preview_ready" && findingReasonIsStale(pv.reason)) {
+      session.clearActiveMergePreview();
+      app.toast(staleToast, true);
+      reloadAll();
+      return;
+    }
+    if (session.previewGen === startGen && seq.current === startSeq) {
+      session.setActiveMergePreview({ findingId: f.id, v: f.v, preview: pv });
+    }
   };
 
   const confirmMerge = async (f: AtlasWireFinding, mergeToken: string) => {
     if (!mergeToken || !guardStart(f)) return;
+    session.clearActiveMergePreview();
     const r = await link.run({ type: "loop_finding_merge_confirm", id: f.id, v: f.v, merge_token: mergeToken });
     session.pending.delete(f.id);
     if (!link.up || link.serial !== serial) return;
     if (!r.ok) {
-      app.toast(r.error === "changed since you looked" ? staleToast : r.error || "Could not confirm merge", true);
+      app.toast(findingReasonIsStale(r.error) ? staleToast : r.error || "Could not confirm merge", true);
     } else {
       const res = r.data as AtlasWireLoopMergeConfirm | undefined;
       if (res?.ok) {
         const sha = findingShortSha(res.merged_sha);
         app.toast(sha ? `Merged (${sha})` : "Merged");
+      } else if (res?.status !== "merged" && findingReasonIsStale(res?.reason)) {
+        app.toast(staleToast, true);
       } else {
-        app.toast(res?.reason || "Continue on Mac: merge could not be completed", true);
+        app.toast(findingContinueOnMacLine(res?.reason || "merge could not be completed"), true);
       }
     }
     reloadAll();
@@ -125,7 +173,7 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
     <FindingCard
       key={`${serial}:${f.id}:${f.v}`}
       f={f}
-      serial={serial}
+      session={session}
       up={up}
       deck={deck}
       linked={cases.find((c) => c.case_id === f.case_id)}
@@ -159,9 +207,9 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
   );
 }
 
-function FindingCard({ f, serial, up, linked, deck, reasons, busy, decide, runFix, requestMergePreview, confirmMerge }: {
+function FindingCard({ f, session, up, linked, deck, reasons, busy, decide, runFix, requestMergePreview, confirmMerge }: {
   f: AtlasWireFinding;
-  serial: number;
+  session: AtlasHarnessSession;
   up: boolean;
   linked?: AtlasWireCase;
   deck: boolean;
@@ -169,28 +217,15 @@ function FindingCard({ f, serial, up, linked, deck, reasons, busy, decide, runFi
   busy: boolean;
   decide: (f: AtlasWireFinding, kind: string, reason?: string, note?: string) => void;
   runFix: (f: AtlasWireFinding, action: "fix" | "revert" | "stop") => void;
-  requestMergePreview: (f: AtlasWireFinding) => Promise<AtlasWireLoopMergePreview | null>;
+  requestMergePreview: (f: AtlasWireFinding) => Promise<void>;
   confirmMerge: (f: AtlasWireFinding, mergeToken: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [choosing, setChoosing] = useState(false);
   const [note, setNote] = useState("");
-  const [preview, setPreview] = useState<{ serial: number; id: string; v: number; data: AtlasWireLoopMergePreview } | null>(null);
-  const mounted = useRef(true);
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  // Immediately clear/disarm any held merge_token/preview on disconnect, serial bump, or finding version change.
-  useEffect(() => {
-    if (!up) setPreview(null);
-  }, [up, serial, f.id, f.v]);
-
-  const activePreview = up && preview && preview.serial === serial && preview.id === f.id && preview.v === f.v ? preview.data : null;
+  const held = session.activeMergePreview;
+  const activePreview = up && held && held.findingId === f.id && held.v === f.v ? held.preview : null;
   const previewReady = Boolean(
     activePreview && !activePreview.continue_on_mac && activePreview.outcome === "preview_ready" && activePreview.merge_token,
   );
@@ -201,36 +236,32 @@ function FindingCard({ f, serial, up, linked, deck, reasons, busy, decide, runFi
 
   const onAction = async (kind: string) => {
     if (kind === "not_this") {
-      setPreview(null);
+      session.clearActiveMergePreview();
       setChoosing(!choosing);
       return;
     }
     if (kind === "fix" || kind === "revert" || kind === "stop") {
-      setPreview(null);
+      session.clearActiveMergePreview();
       setChoosing(false);
       runFix(f, kind);
       return;
     }
     if (kind === "merge_preview") {
       setChoosing(false);
-      setPreview(null);
-      const pv = await requestMergePreview(f);
-      if (mounted.current && pv) {
-        setPreview({ serial, id: f.id, v: f.v, data: pv });
-      }
+      await requestMergePreview(f);
       return;
     }
-    setPreview(null);
+    session.clearActiveMergePreview();
     decide(f, kind);
   };
 
   const onConfirmMerge = () => {
     if (!activePreview || !previewReady || !activePreview.merge_token) {
-      setPreview(null);
+      session.clearActiveMergePreview();
       return;
     }
     const token = activePreview.merge_token;
-    setPreview(null);
+    session.clearActiveMergePreview();
     confirmMerge(f, token);
   };
 
@@ -317,35 +348,39 @@ function FindingCard({ f, serial, up, linked, deck, reasons, busy, decide, runFi
       </div>
       {activePreview ? (
         <div class="atlas-prop-details small" data-merge-preview={f.id}>
-          <div>
-            <strong>{activePreview.revert ? "Review Revert" : "Review"} PR #{activePreview.pr_number ?? 0}</strong>
-            {activePreview.repo ? ` · ${activePreview.repo}` : f.repo ? ` · ${f.repo}` : ""}
-            {" "}
-            {previewDiff ? <a href={previewDiff} rel="noopener noreferrer" target="_blank">View diff</a> : null}
-          </div>
+          {(activePreview.pr_number ?? 0) > 0 ? (
+            <div>
+              <strong>{activePreview.revert ? "Review Revert" : "Review"} PR #{activePreview.pr_number}</strong>
+              {activePreview.repo ? ` · ${activePreview.repo}` : f.repo ? ` · ${f.repo}` : ""}
+              {" "}
+              {previewDiff ? <a href={previewDiff} rel="noopener noreferrer" target="_blank">View diff</a> : null}
+            </div>
+          ) : null}
           {(activePreview.base_sha || activePreview.head_sha) ? (
             <div>
               Base: {activePreview.base_ref || "base"} ({findingShortSha(activePreview.base_sha)}) · Head: {findingShortSha(activePreview.head_sha)}
             </div>
           ) : null}
-          <div>
-            +{activePreview.additions ?? 0} −{activePreview.deletions ?? 0}
-            {activePreview.files?.length ? ` · ${activePreview.files.length} file(s)` : ""}
-            {" · "}CI: {activePreview.ci_state || "unknown"} · Review: {activePreview.review_decision || "unknown"}
-          </div>
+          {(activePreview.pr_number ?? 0) > 0 ? (
+            <div>
+              +{activePreview.additions ?? 0} −{activePreview.deletions ?? 0}
+              {activePreview.files?.length ? ` · ${activePreview.files.length} file(s)` : ""}
+              {" · "}CI: {activePreview.ci_state || "unknown"} · Review: {activePreview.review_decision || "unknown"}
+            </div>
+          ) : null}
           {activePreview.revert && activePreview.reverts_sha ? (
             <div>Reverts commit {findingShortSha(activePreview.reverts_sha)}</div>
           ) : null}
           {previewReady ? (
             <div class="atlas-btn-row">
               <button type="button" class="btn small" disabled={busy} onClick={onConfirmMerge}>Confirm merge</button>
-              <button type="button" class="btn small" onClick={() => setPreview(null)}>Cancel</button>
+              <button type="button" class="btn small" onClick={() => session.clearActiveMergePreview()}>Cancel</button>
             </div>
           ) : (
             <div>
-              <div class="atlas-warn-line">Continue on Mac: {activePreview.reason || "merge preview is not eligible"}</div>
+              <div class="atlas-warn-line">{findingContinueOnMacLine(activePreview.reason)}</div>
               <div class="atlas-btn-row">
-                <button type="button" class="btn small" onClick={() => setPreview(null)}>Cancel</button>
+                <button type="button" class="btn small" onClick={() => session.clearActiveMergePreview()}>Cancel</button>
               </div>
             </div>
           )}

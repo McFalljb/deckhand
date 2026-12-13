@@ -9,6 +9,7 @@ import type {
   AtlasWireCase,
   AtlasWireFixPR,
   AtlasWireHarnessHealth,
+  AtlasWireLoopMergePreview,
   AtlasWireOverview,
   AtlasWireProposal,
   AtlasWireProposalCase,
@@ -410,4 +411,71 @@ export function findingWindowText(w: { hits: number; opportunities: number; log_
   if (w.log_ms_mean && w.log_ms_mean > 0) return `${w.hits}/${w.opportunities} (log-ms ${w.log_ms_mean.toFixed(2)})`;
   if (w.opportunities > 0) return `${w.hits}/${w.opportunities} (${((w.hits * 1000) / w.opportunities).toFixed(1)}/1k)`;
   return `${w.hits}/${w.opportunities}`;
+}
+
+export function findingReasonIsStale(reason?: string): boolean {
+  const low = String(reason || "").toLowerCase();
+  return low.includes("changed since you looked") ||
+    low.includes("finding changed during preview") ||
+    low.includes("finding changed since preview");
+}
+
+export function findingContinueOnMacLine(reason?: string): string {
+  const trimmed = String(reason || "").trim();
+  if (!trimmed) return "Continue on Mac: merge preview is not eligible";
+  if (trimmed.toLowerCase().startsWith("continue on mac:")) return trimmed;
+  return `Continue on Mac: ${trimmed}`;
+}
+
+export interface ActiveMergePreview {
+  findingId: string;
+  v: number;
+  preview: AtlasWireLoopMergePreview;
+}
+
+export interface AtlasHarnessSession {
+  serial: number;
+  pending: Set<string>;
+  reload: Set<() => void>;
+  listeners: Set<() => void>;
+  previewGen: number;
+  activeMergePreview: ActiveMergePreview | null;
+  setActiveMergePreview: (next: ActiveMergePreview | null) => void;
+  clearActiveMergePreview: () => void;
+}
+
+const harnessSessions = new WeakMap<object, AtlasHarnessSession>();
+
+export function getAtlasHarnessSession(link: object, serial: number, live = true): AtlasHarnessSession {
+  let s = harnessSessions.get(link);
+  if (!s || s.serial !== serial) {
+    s = {
+      serial,
+      pending: new Set(),
+      reload: new Set(),
+      listeners: new Set(),
+      previewGen: 0,
+      activeMergePreview: null,
+      setActiveMergePreview(next) {
+        s!.previewGen += 1;
+        s!.activeMergePreview = next;
+        for (const fn of s!.listeners) fn();
+      },
+      clearActiveMergePreview() {
+        s!.previewGen += 1;
+        if (!s!.activeMergePreview) return;
+        s!.activeMergePreview = null;
+        for (const fn of s!.listeners) fn();
+      },
+    };
+    harnessSessions.set(link, s);
+  }
+  if (!live && s.activeMergePreview) {
+    s.clearActiveMergePreview();
+  }
+  return s;
+}
+
+export function clearAtlasHarnessMergePreview(link: object) {
+  harnessSessions.get(link)?.clearActiveMergePreview();
 }

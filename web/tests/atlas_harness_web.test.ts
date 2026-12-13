@@ -1583,3 +1583,88 @@ test("Findings v4: Fix it, Stop, two-step Review & Merge -> Confirm merge, Conti
     assert.match(toasts.join("\n"), /This finding changed since you looked\. Refreshing…/);
   });
 });
+
+test("Findings v4 round-1 regressions: real Core stale-CAS preview reload, no doubled Continue on Mac or PR #0, and sibling card preview disarm", async () => {
+  const b = await loadBundle(EXPORTS);
+  await withDom(b, async ({ root }) => {
+    let rowA = finding({
+      id: "f_aaaa00000001", v: 2, title: "Finding A", status: "fixing", lane_phase: "pr_open",
+      actions: ["merge_preview", "stop"],
+      attempts: [{ n: 1, pr: { number: 11, url: "https://github.com/acme/tools/pull/11", head_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", size_known: true, additions: 5, deletions: 1, ci: "success", review: "approve" }, live: {}, outcome: { verdicts: [] } }],
+    });
+    const rowB = finding({
+      id: "f_bbbb00000002", v: 4, title: "Finding B", status: "fixing", lane_phase: "pr_open",
+      actions: ["merge_preview", "stop"],
+      attempts: [{ n: 1, pr: { number: 22, url: "https://github.com/acme/tools/pull/22", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", size_known: true, additions: 8, deletions: 2, ci: "success", review: "approve" }, live: {}, outcome: { verdicts: [] } }],
+    });
+    let mode: "stale" | "preprobe" | "ready" = "stale";
+    let listCalls = 0;
+    const { app, toasts } = makeApp({
+      phone: false,
+      sections: deckSections,
+      onRun: (c) => {
+        if (c.type === "loop_findings_list") {
+          listCalls += 1;
+          return { ok: true, data: { findings: [rowA, rowB], reasons: ["wrong_fix"] } };
+        }
+        if (c.type === "loop_finding_merge_preview") {
+          if (mode === "stale") {
+            rowA = { ...rowA, v: 3 };
+            return { ok: true, data: { outcome: "continue_on_mac", continue_on_mac: true, reason: "Continue on Mac: changed since you looked", pr_number: 0 } };
+          }
+          if (mode === "preprobe") {
+            return { ok: true, data: { outcome: "continue_on_mac", continue_on_mac: true, reason: "Continue on Mac: no open PR recorded", pr_number: 0 } };
+          }
+          const isA = c.id === rowA.id;
+          return {
+            ok: true,
+            data: {
+              outcome: "preview_ready", continue_on_mac: false, merge_token: isA ? "1111222233334444" : "5555666677778888",
+              repo: "acme/tools", pr_number: isA ? 11 : 22, pr_url: `https://github.com/acme/tools/pull/${isA ? 11 : 22}`,
+              base_ref: "main", base_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              additions: 5, deletions: 1, files: ["src/a.odin"], ci_state: "success", review_decision: "approve",
+            },
+          };
+        }
+        return { ok: true, data: {} };
+      },
+    });
+
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "insights" }));
+    const cardOf = (id: string) => root.find((el) => el.getAttribute("data-finding") === id)!;
+
+    // 1. P1 #10: Real Core stale-CAS preview payload reloads findings and does NOT open broken PR #0 card!
+    const beforeList = listCalls;
+    cardOf(rowA.id).button("Review & Merge")!.click();
+    await flush();
+    await flush();
+    assert.ok(listCalls > beforeList, "stale-CAS continue_on_mac payload must trigger reloadAll()");
+    assert.match(toasts.join("\n"), /This finding changed since you looked\. Refreshing…/);
+    assert.equal(root.find((el) => el.getAttribute("data-merge-preview") !== null), null, "must not open broken PR #0 preview card");
+
+    // 2. P2 #13: Real Core pre-probe continue_on_mac (pr_number=0, reason already prefixed) has no doubled prefix or PR #0 or +0 −0!
+    mode = "preprobe";
+    cardOf(rowA.id).button("Review & Merge")!.click();
+    await flush();
+    const cardAText = text(cardOf(rowA.id));
+    assert.match(cardAText, /Continue on Mac: no open PR recorded/);
+    assert.doesNotMatch(cardAText, /Continue on Mac:\s*Continue on Mac:/);
+    assert.doesNotMatch(cardAText, /Review PR #0/);
+    assert.doesNotMatch(cardAText, /\+0 −0/);
+    cardOf(rowA.id).button("Cancel")!.click();
+    await flush();
+
+    // 3. P1 #12: Opening preview on sibling Finding B MUST disarm Finding A's preview (single shared slot)!
+    mode = "ready";
+    cardOf(rowA.id).button("Review & Merge")!.click();
+    await flush();
+    assert.ok(cardOf(rowA.id).button("Confirm merge"), "Finding A preview armed");
+    assert.equal(cardOf(rowB.id).button("Confirm merge"), null);
+
+    cardOf(rowB.id).button("Review & Merge")!.click();
+    await flush();
+    assert.equal(cardOf(rowA.id).button("Confirm merge"), null, "Finding A preview MUST be disarmed when Finding B preview opens");
+    assert.ok(cardOf(rowB.id).button("Confirm merge"), "Finding B preview armed");
+    assert.equal(root.findAll((el) => el.getAttribute("data-merge-preview") !== null).length, 1, "at most 1 active merge preview");
+  });
+});

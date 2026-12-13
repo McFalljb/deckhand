@@ -2010,7 +2010,7 @@ PATCH_INTERRUPTED :: "Interrupted patch: cannot verify the saved change. Check t
 // apply cycle. Evidence counts and a temporary investigation may advance.
 @(private = "file")
 proposal_patch_review :: proc(p: Pending_Proposal, cases: []Atlas_Case, scope: Artifact_Scope, saved: Ledger_Entry = {}) -> (pin, stable: string, recorded: bool) {
-	if p.case_id == "" || p.id == "" || p.skill_base_hash == "" || p.skill_base_version < 1 || scope.invalid do return "", "", false
+	if p.case_id == "" || p.id == "" || p.skill_base_hash == "" || p.skill_base_version < 1 || scope.invalid || !skill_name_ok(p.skill_name) do return "", "", false
 	owner: Atlas_Case
 	for c in cases {
 		if c.case_id != p.case_id && c.linked_proposal_id != p.id do continue
@@ -2157,6 +2157,7 @@ proposal_commit_patch :: proc(review: ^Proposal_Patch_Review, edit: Ledger_File_
 	defer ledger_end_admission()
 	if why != "" do return 0, why
 	recovering := review.card.patch_attempt != ""
+	written_cid: u64
 	if !recovering {
 		pin, stable, _ := proposal_patch_review(review.card, store.cases[:], review.scope)
 		if pin == "" || pin != review.pin do return 0, "Patch, skill scope or Case changed. Refresh Inbox and review again."
@@ -2173,16 +2174,26 @@ proposal_commit_patch :: proc(review: ^Proposal_Patch_Review, edit: Ledger_File_
 		store, cerr = atlas_cases_store_load_locked(fresh = true)
 		if current, _, _ := proposal_patch_review(review.card, store.cases[:], review.scope); cerr != "" || current != pin do return 0, PATCH_INTERRUPTED
 		if failure := ledger_execute_files(plan); failure != "" do return 0, fmt.tprintf("%s %s", PATCH_INTERRUPTED, failure)
+		written_cid = cid
 		// A successful write is not a Case receipt. Recheck both owners on disk.
 		store, cerr = atlas_cases_store_load_locked(fresh = true)
-		if cerr != "" do return 0, PATCH_INTERRUPTED
-		if current, _, _ := proposal_patch_review(review.card, store.cases[:], review.scope); current != pin do return cid, ""
+		if cerr != "" do return written_cid, ""
+		if current, _, _ := proposal_patch_review(review.card, store.cases[:], review.scope); current != pin do return written_cid, ""
 	}
 	cold := ledger_patch_disk()
 	pin, saved, recorded := proposal_patch_receipt(review.card, store.cases[:], review.scope, &cold)
-	if pin == "" || (recovering && pin != review.pin) do return 0, PATCH_INTERRUPTED
-	if _, _, stale := proposal_exact_card_locked(review.card); stale != "" do return 0, stale
-	if !ledger_sync_dir(saved.path) || !ledger_sync_dir(ledger_file_path()) do return 0, PATCH_INTERRUPTED
+	if pin == "" || (recovering && pin != review.pin) {
+		if !recovering do return written_cid, ""
+		return 0, PATCH_INTERRUPTED
+	}
+	if _, _, stale := proposal_exact_card_locked(review.card); stale != "" {
+		if !recovering do return written_cid, ""
+		return 0, stale
+	}
+	if !ledger_sync_dir(saved.path) || !ledger_sync_dir(ledger_file_path()) {
+		if !recovering do return written_cid, ""
+		return 0, PATCH_INTERRUPTED
+	}
 	if !recorded {
 		ok, _ := atlas_cases_mark_applied_locked(&store, review.card.case_id, saved.change_id, review.card.id, saved.ts, retain = true)
 		if !ok do return saved.change_id, ""

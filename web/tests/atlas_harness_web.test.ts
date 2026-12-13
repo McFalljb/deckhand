@@ -43,7 +43,7 @@ const noMacOnly = (commands: any[]) =>
     "no command that is this Mac's user's only",
   );
 // No button for an action that is at the Mac.
-const MAC_BUTTONS = /^(Approve|Dismiss|Apply Patch|Resolved|Investigate|Mute|Mute 30d|Unmute|Open Fix Session|Open Fix Session \(Pre-fill\)|Switch Model|Retry)$/;
+const MAC_BUTTONS = /^(Approve|Dismiss|Not now|Apply patch|Finish receipt|Resolved|Investigate|Mute|Mute 30d|Unmute|Open Fix Session|Open Fix Session \(Pre-fill\)|Switch Model|Retry)$/i;
 const noMacButtons = (root: FakeElement) =>
   assert.deepEqual(
     root.findAll((el) => el.localName === "button" && MAC_BUTTONS.test(el.textContent.trim())).map(text),

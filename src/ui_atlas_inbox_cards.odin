@@ -349,7 +349,7 @@ atlas_card_v2_body :: proc(p: core.Atlas_Wire_Proposal, w: f32, expanded: bool) 
 		if p.skill_created_by == "user" do small("You wrote this skill.", w, th.waiting)
 		if p.skill_locked do small("⚠ This skill is locked: unlock it before applying the patch.", w, th.error)
 		if p.patch_error != "" {
-			small(atlas_warn_line(p.patch_error), w, th.error) // the patch cannot apply: no diff to show
+			atlas_wrap_text(atlas_warn_line(p.patch_error), w, th.error, 4) // the patch cannot apply: no diff to show
 		} else {
 			if p.stale do small("The skill changed since this was proposed: the diff is against its current text.", w, th.waiting)
 			diff := strings.join(p.patch_diff, "\n", context.temp_allocator)

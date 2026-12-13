@@ -783,7 +783,10 @@ atlas_patch_receipt_boundaries :: proc(t: ^testing.T) {
 		defer cs_teardown(&env)
 		ledger_reset(env.root); defer ledger_reset()
 		pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
-		defer memory_write_set_fail_hook(memory_write_get_fail_hook())
+		prev_hook := memory_write_get_fail_hook()
+		defer memory_write_set_fail_hook(prev_hook)
+		prev_ledger_hook := ledger_write_fail_hook
+		defer ledger_write_fail_hook = prev_ledger_hook
 		ui := Caller{kind = .UI}
 		name := "widget"
 		w, _ := skill_write_apply(Skill_Write{op = "add", name = name, description = "Widget checklist", body = "1. Run `widget check` and verify exit 0."}, ui)
@@ -878,4 +881,181 @@ atlas_patch_receipt_boundaries :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+// Once ledger_execute_files has written the skill on a non-recovery approval, post-write
+// verification/owner failures must still run graduation carry, snapshot/index/harness sync,
+// and live state sync while leaving the card in Inbox for receipt recovery.
+@(test)
+atlas_patch_post_write_failure_preserves_carry_and_sync :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	for fault in ([]string{"cases_unreadable", "card_edited"}) {
+		env := cs_setup(fault)
+		defer cs_teardown(&env)
+		ledger_reset(env.root); defer ledger_reset()
+		pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+		prev_hook := memory_write_get_fail_hook()
+		defer memory_write_set_fail_hook(prev_hook)
+		prev_pending := state.atlas_pending
+		defer state.atlas_pending = prev_pending
+		ui := Caller{kind = .UI}
+		agent := Caller{kind = .Control}
+		name := "widget-carry"
+
+		// Create an agent-proposed draft skill and graduate it via usage so carry == true.
+		draft_body := "1. Run `widget check` and verify exit 0.\n2. Confirm the output is clean.\n\n## Error Recovery\n- Retry once on transient failure.\n"
+		w, _ := skill_write_apply(Skill_Write{
+			op          = "add",
+			name        = name,
+			description = "Graduated draft widget skill",
+			body        = draft_body,
+		}, agent, agent_proposed = true)
+		if !testing.expectf(t, w.ok, "add draft skill: %s", w.error) do return
+		path := fmt.tprintf("%s/skills/%s/SKILL.md", env.notes, name)
+		raw, _, _ := memory_read_text_nofollow(path)
+		opted, _ := strings.replace_all(raw, "status: draft\n", "status: draft\nallow_atlas_patches: true\n", context.temp_allocator)
+		_ = os.write_entire_file(path, transmute([]u8)opted)
+		skills_snapshot_reset_for_test()
+		for _ in 0 ..< SKILL_GRADUATE_MIN_USES {
+			ur, _ := skill_record_use_apply(Skill_Record_Use{name = name, trigger = "agent", harness = "pi"}, agent)
+			if !testing.expectf(t, ur.ok, "record use: %s", ur.error) do return
+		}
+		// Warm the snapshot and confirm initial graduated draft state.
+		recs0, _ := skills_list_records(context.temp_allocator)
+		found0 := false
+		for rec in recs0 {
+			if rec.meta.name == name {
+				found0 = true
+				testing.expect(t, rec.meta.status == "draft" && rec.meta.version == 1 && rec.effective_status == "active", "graduated draft v1")
+			}
+		}
+		if !testing.expect(t, found0, "found graduated draft skill") do return
+
+		c := Atlas_Case{case_id = "case_skfr_carry1234567", status = "observed", severity_tier = 2, source_kind = "skill_friction", target_kind = "skill", target_name = name}
+		_, _, _ = atlas_cases_upsert(c)
+		p := atlas_stage_typed_fix({kind = "skill_patch", target = name, op = "append_step", content = "Run `widget test` and verify exit 0.", has_case = true, case_snap = c})
+		_, _ = atlas_cases_end_investigation(c.case_id, "real_problem", "", "", "high", p.proposal_id)
+		list: Atlas_Wire_Proposal_List
+		if !wire_check(t, "list", run_command(Proposal_List{}, ui).data, &list) || !testing.expect_value(t, len(list.proposals), 1) do return
+		card := list.proposals[0]
+		cmd := Proposal_Approve{id = card.id, patch_review = card.patch_review, base_hash = card.current_body_hash}
+		cases_backup, _, _ := memory_read_text_nofollow(atlas_cases_path())
+
+		// Trigger a post-write failure right after SKILL.md is written by ledger_execute_files.
+		switch fault {
+		case "cases_unreadable":
+			memory_write_set_fail_hook(proc(p: string) -> bool {
+				if strings.has_suffix(p, "/SKILL.md") {
+					_ = os.write_entire_file(atlas_cases_path(), transmute([]u8)string("{corrupt"))
+				}
+				return false
+			})
+		case "card_edited":
+			memory_write_set_fail_hook(proc(p: string) -> bool {
+				if strings.has_suffix(p, "/SKILL.md") {
+					_ = cs_patch_replace(pending_proposals_path(), "widget test", "widget EDITED")
+				}
+				return false
+			})
+		}
+		state.atlas_pending = 999
+		res := run_command(cmd, ui)
+		memory_write_set_fail_hook(nil)
+
+		pa: Atlas_Wire_Proposal_Approve
+		testing.expectf(t, res.ok, "%s: expected ok=true partial outcome, got err=%s", fault, res.error)
+		if res.ok && wire_check(t, fault, res.data, &pa) {
+			testing.expect(t, pa.approved && pa.case_id == "" && strings.contains(pa.warning, "Case not updated"), "honest partial-outcome warning")
+		}
+		testing.expectf(t, state.atlas_pending == 1, "%s: atlas_live_state_sync ran (got %d)", fault, state.atlas_pending)
+
+		// Warm snapshot (without reset!) must reflect v2 with graduation carried forward.
+		recs1, _ := skills_list_records(context.temp_allocator)
+		found1 := false
+		for rec in recs1 {
+			if rec.meta.name == name {
+				found1 = true
+				testing.expectf(t, rec.meta.version == 2 && rec.meta.status == "draft" && rec.effective_status == "active",
+					"%s: expected graduated draft v2 active, got v%d status=%s eff=%s", fault, rec.meta.version, rec.meta.status, rec.effective_status)
+			}
+		}
+		testing.expect(t, found1, "skill present in warm snapshot")
+
+		// Verify stats persisted graduated_version == 2 and harness export synced v2.
+		stats := skills_stats_load_locked(context.temp_allocator)
+		testing.expect_value(t, stats[name].graduated_version, 2)
+		exported_path := fmt.tprintf("%s/pi/%s/SKILL.md", skills_harness_export_root(context.temp_allocator), name)
+		exported_raw, exported_ok, _ := memory_read_text_nofollow(exported_path)
+		testing.expectf(t, exported_ok && strings.contains(exported_raw, "widget test"), "%s: pi harness export synced v2", fault)
+
+		// Card remains in Inbox for receipt recovery; restoring atlas-cases.json lets receipt finish.
+		q, _, _ := memory_read_text_nofollow(pending_proposals_path())
+		testing.expect(t, strings.contains(q, cmd.id), "card retained in Inbox")
+		if fault == "cases_unreadable" && res.ok {
+			_ = os.write_entire_file(atlas_cases_path(), transmute([]u8)cases_backup)
+			atlas_cases_reset_for_test()
+			refreshed: Atlas_Wire_Proposal_List
+			if !wire_check(t, "recover", run_command(Proposal_List{}, ui).data, &refreshed) || !testing.expect_value(t, len(refreshed.proposals), 1) do return
+			row := refreshed.proposals[0]
+			testing.expect(t, row.patch_receipt != "" && row.patch_review != "", "ready for receipt recovery")
+			rec_res := run_command(Proposal_Approve{id = row.id, base_hash = row.current_body_hash, patch_review = row.patch_review}, ui)
+			testing.expectf(t, rec_res.ok, "finish receipt: %s", rec_res.error)
+		}
+	}
+}
+
+// Non-skill Cases linking a skill_patch card with a noncanonical/whitespace-padded skill_name
+// must be refused before review and execution (matching proposal_patch_receipt).
+@(test)
+atlas_patch_review_refuses_noncanonical_skill_name :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := cs_setup("noncanon-skill")
+	defer cs_teardown(&env)
+	ledger_reset(env.root); defer ledger_reset()
+	pending_proposals_reset_cache_for_test(); defer pending_proposals_reset_cache_for_test()
+	ui := Caller{kind = .UI}
+	name := "widget-deploy"
+	w, _ := skill_write_apply(Skill_Write{op = "add", name = name, description = "Widget checklist", body = "1. Run `widget check` and verify exit 0."}, ui)
+	if !testing.expectf(t, w.ok, "add skill: %s", w.error) do return
+	path := fmt.tprintf("%s/skills/%s/SKILL.md", env.notes, name)
+	raw, _, _ := memory_read_text_nofollow(path)
+	opted, _ := strings.replace_all(raw, "status: active\n", "status: active\nallow_atlas_patches: true\n", context.temp_allocator)
+	_ = os.write_entire_file(path, transmute([]u8)opted)
+	skills_snapshot_reset_for_test()
+
+	// Non-skill Case (target_kind != "skill") citing a skill patch.
+	c := Atlas_Case{case_id = "case_tool_0123456789ab", status = "observed", severity_tier = 2, source_kind = "tool_problem", target_kind = "tool", target_name = "widget-cli"}
+	_, _, _ = atlas_cases_upsert(c)
+	base_h := skill_body_sha256("1. Run `widget check` and verify exit 0.", context.temp_allocator)
+	pid, _, serr := pending_proposals_stage(Pending_Proposal{
+		kind               = "skill_patch",
+		case_id            = c.case_id,
+		signature          = proposal_skill_patch_signature(name, "append_step", "Run `widget test` and verify exit 0."),
+		skill_name         = name,
+		skill_op           = "append_step",
+		skill_patch_text   = "Run `widget test` and verify exit 0.",
+		skill_base_hash    = base_h,
+		skill_base_version = 1,
+		summary            = "Patch widget-deploy",
+	})
+	if !testing.expectf(t, serr == "" && pid != "", "stage patch: %s", serr) do return
+	_, _ = atlas_cases_end_investigation(c.case_id, "real_problem", "", "", "high", pid)
+
+	// Pad skill_name with whitespace on disk so it fails skill_name_ok().
+	raw_q, _, _ := memory_read_text_nofollow(pending_proposals_path())
+	padded_q, _ := strings.replace_all(raw_q, fmt.tprintf(`"skill_name":"%s"`, name), fmt.tprintf(`"skill_name":" %s "`, name), context.temp_allocator)
+	testing.expect(t, padded_q != raw_q && os.write_entire_file(pending_proposals_path(), transmute([]u8)padded_q) == nil, "write whitespace-padded skill_name")
+	pending_proposals_reset_cache_for_test()
+
+	list: Atlas_Wire_Proposal_List
+	if !wire_check(t, "noncanon", run_command(Proposal_List{}, ui).data, &list) || !testing.expect_value(t, len(list.proposals), 1) do return
+	row := list.proposals[0]
+	testing.expectf(t, row.patch_review == "" && row.patch_error != "", "whitespace-padded skill_name must be refused at review (got pin=%q err=%q)", row.patch_review, row.patch_error)
+
+	// Even if a caller submits a pin directly (or the leaked pin before the fix), approval must refuse without modifying the skill.
+	pin := row.patch_review != "" ? row.patch_review : "forged-pin"
+	ap := run_command(Proposal_Approve{id = row.id, patch_review = pin, base_hash = base_h}, ui)
+	testing.expect(t, !ap.ok, "approval refused for noncanonical skill_name")
+	after_raw, _, _ := memory_read_text_nofollow(path)
+	testing.expect_value(t, after_raw, opted)
 }

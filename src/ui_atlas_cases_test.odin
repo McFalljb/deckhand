@@ -2363,3 +2363,113 @@ cases_finding_owner_decisions :: proc(t: ^testing.T) {
 	atlas_page_click({what = .Finding_Action, uval = rev})
 	testing.expect(t, !strings.contains(ct_render(), "Retry loop") && ct_none(&h, "loop_finding_decide"), "reconnect drops old cards")
 }
+
+// 1) .Proposal_Triage .Timed_Out disarms the selected linked patch so Apply patch is not left armed.
+// 2) Split-pane visible-but-unfocused Inbox reloads .Proposals when triage returns {approved:true, warning:"..."}.
+@(test)
+cases_inbox_patch_triage_timeout_and_split_reload :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	hs := core.home_session()
+	side := core.pane_split(hs, hs.focused_pane, .Right)
+	_ = core.pane_move_tab(hs, 812, side)
+	core.session_show_tab(hs, 811)
+	atlas_page.tab = .Inbox
+	atlas_page.visible_views = {.Inbox, .Insights}
+	LINKED :: `{"proposals":[{"id":"p","case_id":"case","kind":"skill_patch","skill_name":"widget","skill_op":"append_step","current_body_hash":"base","patch_review":"pin1","patch_diff":["+ 2. Run test."],"case":{"case_id":"case","status":"change_ready","links_proposal":true}}]}`
+
+	// (a) Timeout disarms the selected linked patch.
+	atlas_proposals_apply({ok = true, data = LINKED})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	testing.expect_value(t, atlas_page.inbox_selected_id, "p")
+	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, 0))
+	id, _ := ct_cmd(&h, "proposal_approve")
+	if !testing.expect(t, id != "" && len(atlas_page.ops) == 1, "approve in flight") do return
+	atlas_page.ops[0].async.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
+	_ = atlas_page_tick()
+	testing.expect(t, atlas_page.inbox_selected == -1 && atlas_page.inbox_selected_id == "", "timeout must disarm linked patch")
+	_ = ct_sent(&h)
+
+	// (b) Split-pane visible-but-unfocused Inbox reloads .Proposals on partial-outcome warning.
+	atlas_load_clear(&atlas_page.res[.Proposals].load)
+	atlas_load_clear(&atlas_page.res[.Cases].load)
+	atlas_proposals_apply({ok = true, data = LINKED})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, 0))
+	id, _ = ct_cmd(&h, "proposal_approve")
+	if !testing.expect(t, id != "", "second approve in flight") do return
+	// User focuses Insights pane while Inbox remains visible in the split pane.
+	core.pane_focus(hs, side)
+	atlas_page.tab = .Insights
+	atlas_page.visible_views = {.Inbox, .Insights}
+	ct_reply(&h, id, `"ok":true,"data":{"approved":true,"id":"p","kind":"skill_patch","warning":"Skill saved (change #7), but Case not updated."}`)
+	reload_id, _ := ct_cmd(&h, "proposal_list")
+	testing.expect(t, reload_id != "", "visible-but-unfocused Inbox must reload .Proposals after partial-outcome warning")
+	testing.expect(t, atlas_page.inbox_selected == -1 && atlas_page.inbox_selected_id == "", "partial-outcome warning disarms linked patch")
+}
+
+// Blocked skill_patch recovery instructions (PATCH_INTERRUPTED / PATCH_CONFLICT) must not be
+// truncated at 2 lines on narrow split panes (360pt).
+@(test)
+cases_inbox_patch_error_untruncated_narrow_pane :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	core.session_show_tab(core.home_session(), 811)
+	atlas_page.tab = .Inbox
+	atlas_page.visible_views = {.Inbox}
+
+	cases := []string{
+		"Interrupted patch: cannot verify the saved change. Check the skill and Activity & Audit before choosing Not now.",
+		"A matching skill edit is already waiting. Review the existing card or choose Not now before investigating again.",
+	}
+	for msg in cases {
+		atlas_proposals_apply({ok = true, data = fmt.tprintf(`{{"proposals":[{{"id":"p","case_id":"case","kind":"skill_patch","skill_name":"widget","patch_error":%q,"stale":true}}]}}`, msg)})
+		shown := ct_render(360, 1600, .Inbox)
+		flat, _ := strings.replace_all(shown, "\n", " ", context.temp_allocator)
+		testing.expectf(t, strings.contains(flat, msg) && !strings.contains(shown, "…"), "360pt narrow pane must show full recovery text %q without truncation; got:\n%s", msg, shown)
+	}
+}
+
+// An intervening proposal_list reply bumping inbox_revision with the unchanged pre-decision card
+// still selected must not skip disarming when the in-flight Proposal_Triage reply lands.
+@(test)
+cases_inbox_patch_triage_disarms_after_intervening_list :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	core.session_show_tab(core.home_session(), 811)
+	atlas_page.tab = .Inbox
+	atlas_page.visible_views = {.Inbox}
+
+	LINKED :: `{"proposals":[{"id":"p","case_id":"case","kind":"skill_patch","skill_name":"widget","skill_op":"append_step","current_body_hash":"base","patch_review":"pin1","patch_diff":["+ 2. Run test."],"case":{"case_id":"case","status":"change_ready","links_proposal":true}}]}`
+	atlas_proposals_apply({ok = true, data = LINKED})
+	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
+	testing.expect_value(t, atlas_page.inbox_selected_id, "p")
+	rev_before := atlas_page.inbox_revision
+	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, 0))
+	id, _ := ct_cmd(&h, "proposal_approve")
+	if !testing.expect(t, id != "", "approve in flight") do return
+
+	// Intervening proposal_list arrives with the exact same unchanged card, bumping inbox_revision
+	// while keeping the linked patch selected.
+	atlas_proposals_apply({ok = true, data = LINKED})
+	testing.expect(t, atlas_page.inbox_revision != rev_before && atlas_page.inbox_selected_id == "p", "intervening list bumped revision with unchanged card selected")
+
+	// Triage completes cleanly; even though revision changed, the card must be disarmed.
+	ct_reply(&h, id, `"ok":true,"data":{"approved":true,"id":"p","kind":"skill_patch","case_id":"case"}`)
+	testing.expect(t, atlas_page.inbox_selected == -1 && atlas_page.inbox_selected_id == "", "triage completion must disarm even after intervening proposal_list bumped revision")
+}

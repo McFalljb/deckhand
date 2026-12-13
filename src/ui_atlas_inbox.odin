@@ -837,8 +837,11 @@ atlas_proposal_triage_done :: proc(_: Atlas_Op_Kind, r: core.Result, prop_id, ve
 		}
 	}
 	if cur_idx >= 0 {
-		if revision != atlas_page.inbox_revision && (linked || atlas_is_linked_patch(atlas_page.proposals[cur_idx])) do return true
 		was_selected := atlas_page.inbox_selected == cur_idx || (atlas_page.inbox_selected_id != "" && atlas_page.inbox_selected_id == prop_id)
+		if revision != atlas_page.inbox_revision && (linked || atlas_is_linked_patch(atlas_page.proposals[cur_idx])) {
+			if was_selected do atlas_inbox_disarm()
+			return true
+		}
 		was_expanded := atlas_page.inbox_expanded == cur_idx || (atlas_page.inbox_expanded_id != "" && atlas_page.inbox_expanded_id == prop_id)
 		ordered_remove(&atlas_page.proposals, cur_idx)
 		atlas_page.inbox_revision += 1

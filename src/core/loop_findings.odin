@@ -131,6 +131,7 @@ Fix_Window :: struct {
 	from, to:      i64,
 	hits:          int,
 	opportunities: int,
+	log_ms_mean:   f64, // slow:* only: mean ln(duration_ms + 50); 0 for err/poll and centered control_pre
 }
 
 // Evidence and control measurement passed to loop_fix_verdict.
@@ -672,16 +673,19 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		// it could have gone live from its merge on; a seed's verified date only stands in for an unknown merge time
 		end := loop_pre_upper_bound(a.merged_at, a.live)
 		if end <= 0 do return "", "no clean before window: when it went live is not known"
+		is_slow := loop_target_is_slow(n.target.key)
 		lo, _ := loop_quiet(n^, c)
 		w := o.pre
 		if w.from < lo do return "", "the before window must not reach back to another attempt's merge"
 		if w.from < 0 || w.to <= w.from || w.to > end || w.hits < 0 || w.opportunities < 0 || w.hits > w.opportunities {
 			return "", "the before window must end before it could have been live"
 		}
+		if !loop_window_log_ok(w, is_slow, false) do return "", "invalid window log latency"
 		if o.has_control {
 			cw := o.control_pre
 			if cw.from != w.from || cw.to != w.to do return "", "control before window must match treated before window"
 			if cw.hits < 0 || cw.opportunities < 0 || cw.hits > cw.opportunities do return "", "invalid control window counts"
+			if !loop_window_log_ok(cw, is_slow, true, true) do return "", "invalid control window log latency"
 		} else if o.control_pre != {} {
 			return "", "control_pre requires has_control"
 		}
@@ -690,6 +694,9 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		a.outcome.control_pre = o.control_pre
 		a.outcome.has_control = o.has_control
 		a.outcome.frozen_at = now
+		if is_slow && w.opportunities > 0 {
+			return fmt.tprintf("before window frozen: %.0fms mean in %d", max(0.0, math.exp(w.log_ms_mean) - LOOP_SLOW_LOG_FLOOR_MS), w.opportunities), ""
+		}
 		return fmt.tprintf("before window frozen: %d in %d", w.hits, w.opportunities), ""
 	case Loop_Verdict:
 		c := loop_fix_current(n^)
@@ -700,6 +707,7 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 		if !loop_in(LOOP_VERDICTS, o.verdict) do return "", "not a verdict"
 		if w := loop_settled(n^); w != "" do return "", w
 		if now <= 0 do return "", "independent observation clock required"
+		is_slow := loop_target_is_slow(n.target.key)
 		from := len(vs) == 1 ? vs[0].post.to : max(a.live.at, a.live.installed_at, a.live.loaded_at, a.live.exposed_at)
 		_, hi := loop_quiet(n^, c)
 		w := o.post
@@ -707,12 +715,14 @@ loop_apply :: proc(n: ^Finding, op: Loop_Op, now: i64) -> (what: string, why: st
 			return "", "the after window must follow it going live (and the last window), and be over"
 		}
 		if w.to > hi do return "", "the after window must end before another attempt's merge"
+		if !loop_window_log_ok(w, is_slow, false) do return "", "invalid window log latency"
 		ev_in := o.evidence
 		if ev_in.has_control {
 			if !a.outcome.has_control do return "", "control before window is not frozen"
 			cw := ev_in.control_post
 			if cw.from != w.from || cw.to != w.to do return "", "control after window must match treated after window"
 			if cw.hits < 0 || cw.opportunities < 0 || cw.hits > cw.opportunities do return "", "invalid control window counts"
+			if !loop_window_log_ok(cw, is_slow, true, false) do return "", "invalid control window log latency"
 		} else if ev_in.control_post != {} {
 			return "", "control_post requires has_control"
 		}
@@ -1087,6 +1097,7 @@ loop_check :: proc(f: Finding) -> string {
 	if t.key == "" || !loop_text_ok(t.key, 200) do return "the target key must be one line of at most 200 bytes"
 	if !loop_text_ok(t.filters.harness, 64) || !loop_text_ok(t.filters.role, 64) || len(t.tools) > 16 do return "the target's filters or tools are too long"
 	for x in t.tools do if !loop_text_ok(x, 64) do return "the target's filters or tools are too long"
+	is_slow := loop_target_is_slow(f.target.key)
 	fixes, reverts := 0, 0
 	for a, i in f.attempts {
 		if a.n != i + 1 || a.end == "" && i != len(f.attempts) - 1 || !loop_in(LOOP_ENDS, a.end) do return "the attempts are out of order"
@@ -1112,7 +1123,18 @@ loop_check :: proc(f: Finding) -> string {
 		}
 		if !a.outcome.repro_checked && (a.outcome.repro_passed || a.outcome.repro_at != 0) do return "invalid reproduction state"
 		if a.outcome.repro_checked && (a.outcome.repro_at <= 0 || a.end != "merged") do return "invalid reproduction state"
+		attempt_modern := a.outcome.has_control || a.outcome.repro_checked ||
+			a.outcome.pre.log_ms_mean != 0 || a.outcome.control_pre.log_ms_mean != 0 ||
+			a.live.runtime_id != "" || a.live.commit_sha != "" ||
+			a.live.installed_at != 0 || a.live.loaded_at != 0 || a.live.exposed_at != 0
+		if a.outcome.frozen_at != 0 && attempt_modern {
+			pre_end := loop_pre_upper_bound(a.merged_at, a.live)
+			if pre_end <= 0 || a.outcome.pre.from < 0 || a.outcome.pre.to <= a.outcome.pre.from || a.outcome.pre.to > pre_end {
+				return "the before window must end before it could have been live"
+			}
+		}
 		if a.outcome.pre.hits < 0 || a.outcome.pre.opportunities < 0 || a.outcome.pre.hits > a.outcome.pre.opportunities do return "invalid window counts"
+		if !loop_window_log_ok(a.outcome.pre, is_slow, false, false, !attempt_modern) do return "invalid window log latency"
 		if !a.outcome.has_control && a.outcome.control_pre != {} do return "control_pre without has_control"
 		if a.outcome.has_control {
 			if a.outcome.frozen_at == 0 do return "not an outcome"
@@ -1120,12 +1142,18 @@ loop_check :: proc(f: Finding) -> string {
 			if cp.from != a.outcome.pre.from || cp.to != a.outcome.pre.to || cp.hits < 0 || cp.opportunities < 0 || cp.hits > cp.opportunities {
 				return "invalid control before window"
 			}
+			if !loop_window_log_ok(cp, is_slow, true, true) do return "invalid control before window"
 		}
 		if len(vs) == 2 && vs[0].verdict != "inconclusive" do return "second verdict after final verdict"
 		for x, vi in vs {
 			if !loop_in(LOOP_VERDICTS, x.verdict) || !loop_text_ok(x.why, 300, false) do return "not a verdict"
 			if x.post.hits < 0 || x.post.opportunities < 0 || x.post.hits > x.post.opportunities do return "invalid window counts"
 			if math.is_nan(x.adjusted_delta_per_1k) || math.is_inf(x.adjusted_delta_per_1k, 0) do return "invalid verdict delta"
+			has_modern := attempt_modern || x.verdict == "regressed" ||
+				x.has_control || x.post.log_ms_mean != 0 || x.control_post.log_ms_mean != 0 ||
+				x.evidence_commit != "" || x.evidence_target != "" || x.runtime_id != "" ||
+				x.agent_wait_ms_delta != 0 || x.owner_time_ms_delta != 0
+			if !loop_window_log_ok(x.post, is_slow, false, false, !has_modern) do return "invalid window log latency"
 			if !x.has_control && (x.control_post != {} || x.adjusted_delta_per_1k != 0) do return "control_post without has_control"
 			if x.has_control {
 				if !a.outcome.has_control do return "verdict control without baseline control"
@@ -1133,13 +1161,21 @@ loop_check :: proc(f: Finding) -> string {
 				if cp.from != x.post.from || cp.to != x.post.to || cp.hits < 0 || cp.opportunities < 0 || cp.hits > cp.opportunities {
 					return "invalid control after window"
 				}
+				if !loop_window_log_ok(cp, is_slow, true, false) do return "invalid control after window"
 			}
 			if x.evidence_commit != "" && (!loop_sha_full(x.evidence_commit) || x.evidence_commit != a.merged_sha) do return "evidence commit does not match merged commit"
 			if x.evidence_target != "" && x.evidence_target != f.target.key do return "evidence belongs to another issue"
 			if x.runtime_id != "" && (!loop_runtime_id_ok(x.runtime_id) || (a.live.runtime_id != "" && x.runtime_id != a.live.runtime_id)) do return "invalid verdict runtime_id"
 			// Verify stored control-adjusted diff matches exact 4-cell math whenever all 4 cells are populated.
 			if x.has_control && a.outcome.has_control {
-				if expected_diff, ok := loop_outcome_diff_per_1k(a.outcome.pre, x.post, a.outcome.control_pre, x.control_post); ok {
+				expected_diff: f64
+				ok: bool
+				if is_slow {
+					expected_diff, ok = loop_outcome_slow_diff_per_1k(a.outcome.pre, x.post, a.outcome.control_pre, x.control_post)
+				} else {
+					expected_diff, ok = loop_outcome_diff_per_1k(a.outcome.pre, x.post, a.outcome.control_pre, x.control_post)
+				}
+				if ok {
 					if math.abs(x.adjusted_delta_per_1k - expected_diff) > 1e-6 do return "verdict delta disagrees with windows"
 				} else if x.adjusted_delta_per_1k != 0 {
 					return "invalid verdict delta"
@@ -1147,10 +1183,6 @@ loop_check :: proc(f: Finding) -> string {
 			}
 			// Modern non-inconclusive verdicts (those carrying any verification metadata) must satisfy the full gate.
 			// Legacy findings.json entries with all new fields zero-valued remain readable without migration.
-			has_modern := x.verdict == "regressed" || a.outcome.repro_checked ||
-				x.has_control || a.outcome.has_control || x.evidence_commit != "" || x.evidence_target != "" || x.runtime_id != "" ||
-				x.agent_wait_ms_delta != 0 || x.owner_time_ms_delta != 0 ||
-				a.live.runtime_id != "" || a.live.commit_sha != "" || a.live.installed_at != 0 || a.live.loaded_at != 0 || a.live.exposed_at != 0
 			if x.verdict != "inconclusive" && has_modern {
 				prior_to := vi == 1 ? vs[0].post.to : 0
 				_, refusal := loop_outcome_check_verdict(Loop_Outcome_Input{

@@ -706,9 +706,12 @@ loop_outcome_measure_from_db_end_to_end :: proc(t: ^testing.T) {
 	testing.expect_value(t, err3, "")
 	m3, merr3 := loop_outcome_measure_from_db(db, lo_get(id3), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1", ai19_scope)
 	testing.expect_value(t, merr3, "")
-	testing.expect(t, m3.pre.hits == 10 && m3.pre.opportunities == 10 && m3.post.hits == 0 && m3.post.opportunities == 10)
-	testing.expect(t, m3.has_control && m3.control_pre.hits == 0 && m3.control_pre.opportunities == 10 && m3.control_post.hits == 0 && m3.control_post.opportunities == 10)
-	testing.expect(t, m3.has_diff && math.abs(m3.diff_per_1k - -1000.0) < 1e-9)
+	testing.expect(t, m3.pre.hits == 0 && m3.pre.opportunities == 10 && math.abs(m3.pre.log_ms_mean - math.ln(30_050.0)) < 1e-9)
+	testing.expect(t, m3.post.hits == 0 && m3.post.opportunities == 10 && math.abs(m3.post.log_ms_mean - math.ln(10_050.0)) < 1e-9)
+	testing.expect(t, m3.has_control && m3.control_pre.hits == 0 && m3.control_pre.opportunities == 10 && m3.control_pre.log_ms_mean == 0)
+	testing.expect(t, m3.control_post.hits == 0 && m3.control_post.opportunities == 10 && math.abs(m3.control_post.log_ms_mean) < 1e-9)
+	want_s3_diff := 1000.0 * (math.ln(10_050.0) - math.ln(30_050.0))
+	testing.expect(t, m3.has_diff && math.abs(m3.diff_per_1k - want_s3_diff) < 1e-6)
 	testing.expect_value(t, m3.recommended_verdict, "worked")
 	testing.expect_value(t, m3.agent_wait_ms_delta, i64(-200_000))
 	testing.expect_value(t, loop_fix_baseline(id3, lo_v(id3), m3.pre, "core", m3.control_pre, m3.has_control), "")
@@ -1030,14 +1033,14 @@ loop_outcome_r1_db_edge_cases :: proc(t: ^testing.T) {
 			add_call(wdb, &strs, 13, post_ts + 100 + i64(i), "edit", "edit", "", false, false, true, 10)
 		}
 
-		// (D) .Slow sub-scenarios (isolated by role):
-		// D1: constant-baseline speedup ([30_000]*10 -> [5_000]*10, control [20_000]*10 -> [20_000]*10) -> -1000/1k worked
-		// D2: constant-baseline 10x regression ([30_000]*10 -> [300_000]*10, control flat) -> +1000/1k regressed
-		// D3: 1 ms downward jitter ([20_000]*10 -> [19_999]*5 + [20_000]*5) -> 0/1k didnt_help
-		// D4: 1 ms upward jitter ([20_000]*10 -> [20_001]*10) -> 0/1k didnt_help
-		// D5: control op-mix shift (bash:git 100ms 5->15, bash:test 20_000ms 5->5, plus unpaired bash:only_post 25_000ms 0->8) -> 0/1k control drift
-		// D6: placebo global slowdown (treated 5s->30s, control 5s->20s) -> 0/1k didnt_help
-		// D7: placebo global speedup (treated 30s->5s, control 20s->5s) -> 0/1k didnt_help
+		// (D) .Slow sub-scenarios (isolated by role) under fixed-effects log-latency DiD:
+		// D1: constant-baseline speedup ([30_000]*10 -> [5_000]*10, control [20_000]*10 -> [20_000]*10) -> worked
+		// D2: constant-baseline 10x regression ([30_000]*10 -> [300_000]*10, control flat) -> regressed
+		// D3: 1 ms downward jitter ([20_000]*10 -> [19_999]*5 + [20_000]*5) -> didnt_help
+		// D4: 1 ms upward jitter ([20_000]*10 -> [20_001]*10) -> didnt_help
+		// D5: control op-mix shift (bash:git 100ms 5->15, bash:test 20_000ms 5->5, plus unpaired bash:only_post 25_000ms 0->8) -> 0/1k control drift, control_post.opportunities == 20
+		// D6: proportional placebo global slowdown (treated 5s->20s, control 5s->20s) -> 0/1k didnt_help
+		// D7: proportional placebo global speedup (treated 20s->5s, control 20s->5s) -> 0/1k didnt_help
 		add_src(wdb, 20, "pi", "", "slow_speedup", "/projA", pre_ts, 0)
 		add_src(wdb, 21, "pi", "", "slow_speedup", "/projA", post_ts, 0)
 		add_src(wdb, 22, "pi", "", "slow_regress", "/projA", pre_ts, 0)
@@ -1085,10 +1088,10 @@ loop_outcome_r1_db_edge_cases :: proc(t: ^testing.T) {
 
 			add_call(wdb, &strs, 30, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 5_000)
 			add_call(wdb, &strs, 30, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 5_000)
-			add_call(wdb, &strs, 31, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 30_000)
+			add_call(wdb, &strs, 31, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 20_000)
 			add_call(wdb, &strs, 31, post_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
 
-			add_call(wdb, &strs, 32, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 30_000)
+			add_call(wdb, &strs, 32, pre_ts + i64(i), "bash", "bash:build", "", false, false, true, 20_000)
 			add_call(wdb, &strs, 32, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 20_000)
 			add_call(wdb, &strs, 33, post_ts + i64(i), "bash", "bash:build", "", false, false, true, 5_000)
 			add_call(wdb, &strs, 33, post_ts + 50 + i64(i), "bash", "bash:test", "", false, false, true, 5_000)
@@ -1192,27 +1195,31 @@ loop_outcome_r1_db_edge_cases :: proc(t: ^testing.T) {
 		testing.expect_value(t, m.recommended_verdict, "regressed")
 	}
 
-	// Verify (D): All 7 .Slow cases (speedup, 10x regression, 1ms down/up jitter, control op-mix shift, global slow/fast placebos).
+	// Verify (D): All 7 .Slow cases (speedup, 10x regression, 1ms down/up jitter, control op-mix shift, proportional slow/fast placebos).
 	Slow_Case :: struct {
 		role, sha, want_verdict: string,
 		want_diff:               f64,
+		want_ctrl_post_opps:     int,
 	}
 	for sc in ([]Slow_Case{
-		{"slow_speedup", lo_sha("4"), "worked",     -1000.0},
-		{"slow_regress", lo_sha("5"), "regressed",   1000.0},
-		{"slow_jit_dn",  lo_sha("6"), "didnt_help",     0.0},
-		{"slow_jit_up",  lo_sha("7"), "didnt_help",     0.0},
-		{"slow_mix",     lo_sha("8"), "didnt_help",     0.0},
-		{"slow_pl_slow", lo_sha("9"), "didnt_help",     0.0},
-		{"slow_pl_fast", lo_sha("a"), "didnt_help",     0.0},
+		{"slow_speedup", lo_sha("4"), "worked",     1000.0 * (math.ln(5_050.0) - math.ln(30_050.0)),            10},
+		{"slow_regress", lo_sha("5"), "regressed",  1000.0 * (math.ln(300_050.0) - math.ln(30_050.0)),          10},
+		{"slow_jit_dn",  lo_sha("6"), "didnt_help", 500.0 * (math.ln(20_049.0) - math.ln(20_050.0)),            10},
+		{"slow_jit_up",  lo_sha("7"), "didnt_help", 1000.0 * (math.ln(20_051.0) - math.ln(20_050.0)),           10},
+		{"slow_mix",     lo_sha("8"), "didnt_help", 0.0,                                                         20},
+		{"slow_pl_slow", lo_sha("9"), "didnt_help", 0.0,                                                         10},
+		{"slow_pl_fast", lo_sha("a"), "didnt_help", 0.0,                                                         10},
 	}) {
 		id := seed_live(t, fmt.tprintf("slow:bash:build"), sc.sha, sc.role, {"bash"})
 		m, err := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, post_from, post_to, LO_OBS_NOW, "host1")
 		testing.expectf(t, err == "", "%s: %s", sc.role, err)
+		testing.expectf(t, m.pre.hits == 0 && m.post.hits == 0 && m.control_pre.hits == 0 && m.control_post.hits == 0,
+			"%s: slow windows must keep hits == 0", sc.role)
+		testing.expectf(t, m.control_pre.opportunities == 10 && m.control_post.opportunities == sc.want_ctrl_post_opps,
+			"%s: ctrl opps=%d->%d want 10->%d", sc.role, m.control_pre.opportunities, m.control_post.opportunities, sc.want_ctrl_post_opps)
 		testing.expectf(t, m.has_control && m.has_diff && math.abs(m.diff_per_1k - sc.want_diff) < 1e-6,
-			"%s: diff=%.3f want=%.3f (T %d/%d->%d/%d, C %d/%d->%d/%d)",
-			sc.role, m.diff_per_1k, sc.want_diff, m.pre.hits, m.pre.opportunities, m.post.hits, m.post.opportunities,
-			m.control_pre.hits, m.control_pre.opportunities, m.control_post.hits, m.control_post.opportunities)
+			"%s: diff=%.6f want=%.6f (log_mean T %.4f->%.4f, C %.4f->%.4f)",
+			sc.role, m.diff_per_1k, sc.want_diff, m.pre.log_ms_mean, m.post.log_ms_mean, m.control_pre.log_ms_mean, m.control_post.log_ms_mean)
 		testing.expectf(t, m.recommended_verdict == sc.want_verdict, "%s: verdict=%q want=%q", sc.role, m.recommended_verdict, sc.want_verdict)
 		// Dismiss so the next slow_case can open a finding on the same target key cleanly if needed.
 		testing.expect_value(t, loop_fix_decide(id, lo_v(id), "untracked", "", "", 0, "core"), "")
@@ -1230,10 +1237,10 @@ loop_outcome_r1_db_edge_cases :: proc(t: ^testing.T) {
 		testing.expect_value(t, lo_status(id), Fix_Status.Inconclusive)
 
 		// Recheck window where control rows exist in both post & recheck: since baseline was frozen WITHOUT control,
-		// m2.evidence.has_control MUST stay false so loop_fix_verdict transitions cleanly to Inconclusive_Final!
+		// m2.has_control and m2.evidence.has_control MUST both stay false so loop_fix_verdict transitions cleanly to Inconclusive_Final!
 		m2, err2 := loop_outcome_measure_from_db(ro_db, lo_get(id), pre_from, pre_to, recheck_from, recheck_to, LO_OBS_NOW, "host1")
 		testing.expect_value(t, err2, "")
-		testing.expect(t, !m2.evidence.has_control && m2.evidence.control_post == {})
+		testing.expect(t, !m2.has_control && m2.control_pre == {} && m2.control_post == {} && !m2.evidence.has_control && m2.evidence.control_post == {})
 		testing.expect_value(t, m2.recommended_verdict, "inconclusive")
 		testing.expect_value(t, loop_fix_verdict(id, lo_v(id), m2.recommended_verdict, m2.why, m2.post, "core", m2.evidence), "")
 		testing.expect_value(t, lo_status(id), Fix_Status.Inconclusive_Final)
@@ -1295,4 +1302,362 @@ loop_outcome_r1_db_edge_cases :: proc(t: ^testing.T) {
 		testing.expect(t, err_notc != "")
 		delete(err_notc, context.allocator)
 	}
+}
+
+// 6. R2 Simplifier pivot: .Slow fixed-effects log-latency DiD (non-saturation, 40%-tail, full two-window
+// recheck matrix) and universal frozen-baseline reconciliation across all classes.
+@(test)
+loop_outcome_r2_slow_recheck_and_frozen_reconciliation :: proc(t: ^testing.T) {
+	lo_setup_store(t)
+	db_dir := tk_dir(t, "loopor2")
+	db_path := fmt.tprintf("%s/memory-index.db", db_dir)
+
+	wdb, oerr := memory_open_db(db_path)
+	if !testing.expectf(t, oerr == "" && wdb != nil, "memory_open_db: %s", oerr) do return
+	defer sq.close(wdb)
+
+	strs := make(map[string]i64, 64, context.temp_allocator)
+	intern :: proc(db: ^sq.DB, strs: ^map[string]i64, s: string) -> i64 {
+		if s == "" do return 0
+		if id, ok := strs[s]; ok do return id
+		ins, _ := sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
+		sq.bind_text(ins, 1, s)
+		sq.step(ins)
+		sq.finalize(ins)
+		sel, _ := sq.prepare(db, "SELECT id FROM tool_strings WHERE val = ?1")
+		defer sq.finalize(sel)
+		sq.bind_text(sel, 1, s)
+		sq.step(sel)
+		id := sq.column_int64(sel, 0)
+		strs[strings.clone(s, context.temp_allocator)] = id
+		return id
+	}
+	add_src :: proc(db: ^sq.DB, sid: i64, role: string, date_ts: i64) {
+		path := fmt.tprintf("/r2/%d.jsonl", sid)
+		st, _ := sq.prepare_any(db, `INSERT INTO sources(path, source_id, kind, harness, account_id, account_label, project_path,
+			canonical_project, project_root, session_id, parent_session_id, is_subagent, tool_calls_ver, title, mtime_ns, size, updated_at)
+			VALUES (?1, ?2, 'transcript', 'pi', '', '', '/p', '/p', '/p', ?3, '', 0, 3, 't', 1, 1, 1)`)
+		sq.bind_text(st, 1, path)
+		sq.bind_int64(st, 2, sid)
+		sq.bind_text(st, 3, fmt.tprintf("r2_%d", sid))
+		sq.step(st)
+		sq.finalize(st)
+
+		ss, _ := sq.prepare_any(db, `INSERT INTO session_stats(source_path, session_id, harness, account_id, project_root, date_ts, user_wait_ms, agent_role)
+			VALUES (?1, ?2, 'pi', '', '/p', ?3, 0, ?4)`)
+		sq.bind_text(ss, 1, path)
+		sq.bind_text(ss, 2, fmt.tprintf("r2_%d", sid))
+		sq.bind_int64(ss, 3, date_ts)
+		sq.bind_text(ss, 4, role)
+		sq.step(ss)
+		sq.finalize(ss)
+	}
+	add_call :: proc(db: ^sq.DB, strs: ^map[string]i64, sid, ts_s: i64, tool, op, err_sig: string, is_err: bool, dur_ms: i64) {
+		st, _ := sq.prepare_any(db, `INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, tool_id, op_id,
+			is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, is_polling) VALUES (?1, ?2, 0, 0, ?3, ?4, ?5, 0, ?6, ?7, 1, 0)`)
+		defer sq.finalize(st)
+		sq.bind_int64(st, 1, sid)
+		sq.bind_int64(st, 2, ts_s * 1000)
+		sq.bind_int64(st, 3, intern(db, strs, tool))
+		sq.bind_int64(st, 4, intern(db, strs, op))
+		sq.bind_int64(st, 5, is_err ? 1 : 0)
+		sq.bind_int64(st, 6, intern(db, strs, err_sig))
+		sq.bind_int64(st, 7, dur_ms)
+		sq.step(st)
+	}
+	seed_live :: proc(t: ^testing.T, key, sha, role: string, tools: []string) -> string {
+		id, err := loop_fix_seed({
+			title = fmt.tprintf("r2 %s %s", role, key),
+			target = {key = key, filters = {role = role}, tools = tools},
+			merged_sha = sha,
+			merged_at = LO_MERGE,
+			live_at = LO_EXPOSE,
+			how = "deployed",
+			installed_at = LO_INSTALL,
+			loaded_at = LO_LOAD,
+			exposed_at = LO_EXPOSE,
+			runtime_id = "host1",
+		})
+		testing.expectf(t, err == "", "seed %s: %s", role, err)
+		return id
+	}
+
+	pre_from, pre_to := LO_MERGE - LO_WIN, LO_MERGE
+	post1_from, post1_to := LO_EXPOSE, LO_POST_END
+	post2_from, post2_to := LO_POST_END, LO_RECHECK_END
+	pre_ts := pre_from + 100
+	post1_ts := post1_from + 100
+	post2_ts := post2_from + 100
+
+	// 1. .Slow 40%-tail improvement: [10s]*6 + [60s]*4 -> [10s]*10, control flat [20s]*10 -> [20s]*10 => worked.
+	{
+		add_src(wdb, 1, "r2_tail", pre_ts)
+		add_src(wdb, 2, "r2_tail", post1_ts)
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, 1, pre_ts + i64(i), "bash", "bash:build", "", false, i < 6 ? 10_000 : 60_000)
+			add_call(wdb, &strs, 1, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, 20_000)
+			add_call(wdb, &strs, 2, post1_ts + i64(i), "bash", "bash:build", "", false, 10_000)
+			add_call(wdb, &strs, 2, post1_ts + 50 + i64(i), "bash", "bash:test", "", false, 20_000)
+		}
+		id := seed_live(t, "slow:bash:build", lo_sha("1"), "r2_tail", {"bash"})
+		m, err := loop_outcome_measure_from_db(wdb, lo_get(id), pre_from, pre_to, post1_from, post1_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err, "")
+		testing.expect_value(t, m.recommended_verdict, "worked")
+		testing.expect(t, m.has_diff && m.diff_per_1k < -500.0)
+		testing.expect_value(t, loop_fix_baseline(id, lo_v(id), m.pre, "core", m.control_pre, m.has_control), "")
+		testing.expect_value(t, loop_fix_verdict(id, lo_v(id), m.recommended_verdict, m.why, m.post, "core", m.evidence), "")
+		testing.expect_value(t, lo_status(id), Fix_Status.Worked)
+	}
+
+	// 2. .Slow non-saturation: treated 30s -> 300s (10x regression) behind mild control drift 20s -> 24s (+20%) => regressed!
+	{
+		add_src(wdb, 3, "r2_nonsat", pre_ts)
+		add_src(wdb, 4, "r2_nonsat", post1_ts)
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, 3, pre_ts + i64(i), "bash", "bash:build", "", false, 30_000)
+			add_call(wdb, &strs, 3, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, 20_000)
+			add_call(wdb, &strs, 4, post1_ts + i64(i), "bash", "bash:build", "", false, 300_000)
+			add_call(wdb, &strs, 4, post1_ts + 50 + i64(i), "bash", "bash:test", "", false, 24_000)
+		}
+		id := seed_live(t, "slow:bash:build", lo_sha("2"), "r2_nonsat", {"bash"})
+		m, err := loop_outcome_measure_from_db(wdb, lo_get(id), pre_from, pre_to, post1_from, post1_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err, "")
+		testing.expect_value(t, m.recommended_verdict, "regressed")
+		testing.expect(t, m.has_diff && m.diff_per_1k > 2000.0)
+		testing.expect_value(t, loop_fix_baseline(id, lo_v(id), m.pre, "core", m.control_pre, m.has_control), "")
+		testing.expect_value(t, loop_fix_verdict(id, lo_v(id), m.recommended_verdict, m.why, m.post, "core", m.evidence), "")
+		testing.expect_value(t, lo_status(id), Fix_Status.Regressed)
+		testing.expect_value(t, loop_fix_decide(id, lo_v(id), "keep", "", "", 0, "core"), "")
+	}
+
+	// 3. .Slow full two-window recheck matrix (loop_fix_baseline + inconclusive post1 + post2 verdict):
+	//    (a) sparse post1 (2 @ 5s) -> post2 no-op (10 @ 30s) => didnt_help AND "worked" refused!
+	//    (b) sparse post1 (2 @ 30s) -> post2 6x speedup (10 @ 5s) => worked!
+	//    (c) sparse post1 (2 @ 5s) -> post2 10x regression (10 @ 300s) => regressed!
+	//    (d) sparse post1 with 0 control rows preserves has_control == true into post2 => worked!
+	Recheck_Slow_Case :: struct {
+		role, sha:            string,
+		post1_dur, post2_dur: i64,
+		post1_ctrl_n:         int,
+		want_verdict:         string,
+		want_status:          Fix_Status,
+	}
+	sid_next: i64 = 10
+	for rc in ([]Recheck_Slow_Case{
+		{"r2_rc_noop",    lo_sha("3"),  5_000,  30_000, 10, "didnt_help", .Didnt_Help},
+		{"r2_rc_speedup", lo_sha("4"), 30_000,   5_000, 10, "worked",     .Worked},
+		{"r2_rc_regress", lo_sha("5"),  5_000, 300_000, 10, "regressed",  .Regressed},
+		{"r2_rc_noctrl1", lo_sha("6"),  5_000,   5_000,  0, "worked",     .Worked},
+	}) {
+		s_pre, s_p1, s_p2 := sid_next, sid_next + 1, sid_next + 2
+		sid_next += 3
+		add_src(wdb, s_pre, rc.role, pre_ts)
+		add_src(wdb, s_p1, rc.role, post1_ts)
+		add_src(wdb, s_p2, rc.role, post2_ts)
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, s_pre, pre_ts + i64(i), "bash", "bash:build", "", false, 30_000)
+			add_call(wdb, &strs, s_pre, pre_ts + 50 + i64(i), "bash", "bash:test", "", false, 20_000)
+			add_call(wdb, &strs, s_p2, post2_ts + i64(i), "bash", "bash:build", "", false, rc.post2_dur)
+			add_call(wdb, &strs, s_p2, post2_ts + 50 + i64(i), "bash", "bash:test", "", false, 20_000)
+		}
+		for i in 0 ..< 2 {
+			add_call(wdb, &strs, s_p1, post1_ts + i64(i), "bash", "bash:build", "", false, rc.post1_dur)
+		}
+		for i in 0 ..< rc.post1_ctrl_n {
+			add_call(wdb, &strs, s_p1, post1_ts + 50 + i64(i), "bash", "bash:test", "", false, 20_000)
+		}
+
+		id := seed_live(t, "slow:bash:build", rc.sha, rc.role, {"bash"})
+		m1, err1 := loop_outcome_measure_from_db(wdb, lo_get(id), pre_from, pre_to, post1_from, post1_to, LO_OBS_NOW, "host1")
+		testing.expectf(t, err1 == "", "%s post1: %s", rc.role, err1)
+		testing.expectf(t, m1.has_control, "%s post1 must preserve has_control == true from pre control rows", rc.role)
+		testing.expectf(t, m1.recommended_verdict == "inconclusive", "%s post1: got %q", rc.role, m1.recommended_verdict)
+		testing.expect_value(t, loop_fix_baseline(id, lo_v(id), m1.pre, "core", m1.control_pre, m1.has_control), "")
+		testing.expect_value(t, loop_fix_verdict(id, lo_v(id), m1.recommended_verdict, m1.why, m1.post, "core", m1.evidence), "")
+		testing.expect_value(t, lo_status(id), Fix_Status.Inconclusive)
+
+		m2, err2 := loop_outcome_measure_from_db(wdb, lo_get(id), pre_from, pre_to, post2_from, post2_to, LO_OBS_NOW, "host1")
+		testing.expectf(t, err2 == "", "%s post2: %s", rc.role, err2)
+		testing.expectf(t, m2.has_control && m2.recommended_verdict == rc.want_verdict,
+			"%s post2: has_control=%v verdict=%q want=%q diff=%.3f", rc.role, m2.has_control, m2.recommended_verdict, rc.want_verdict, m2.diff_per_1k)
+		if rc.want_verdict == "didnt_help" {
+			testing.expectf(t, loop_fix_verdict(id, lo_v(id), "worked", "false win", m2.post, "core", m2.evidence) != "",
+				"%s: claiming worked on no-op recheck MUST be refused", rc.role)
+		}
+		testing.expectf(t, loop_fix_verdict(id, lo_v(id), m2.recommended_verdict, m2.why, m2.post, "core", m2.evidence) == "",
+			"%s post2 verdict refused", rc.role)
+		testing.expect_value(t, lo_status(id), rc.want_status)
+		if rc.want_status != .Worked {
+			testing.expect_value(t, loop_fix_decide(id, lo_v(id), "keep", "", "", 0, "core"), "")
+		}
+		testing.expect_value(t, loop_findings_check(), "")
+	}
+
+	// 4. Universal frozen-baseline reconciliation:
+	//    (a) mismatched pre_from/pre_to when frozen_at != 0 returns explicit error;
+	//    (b) late-indexed pre rows added AFTER loop_fix_baseline do NOT mutate m.pre / m.control_pre on recheck;
+	//    (c) .Err empty target.tools where post2 introduces a new tool keeps frozen m.pre & m.control_pre intact.
+	{
+		s_pre, s_p1, s_p2 := sid_next, sid_next + 1, sid_next + 2
+		sid_next += 3
+		add_src(wdb, s_pre, "r2_frozen", pre_ts)
+		add_src(wdb, s_p1, "r2_frozen", post1_ts)
+		add_src(wdb, s_p2, "r2_frozen", post2_ts)
+		for i in 0 ..< 20 {
+			add_call(wdb, &strs, s_pre, pre_ts + i64(i), "read", "read", i < 10 ? "read:late_idx" : "", i < 10, 100)
+			add_call(wdb, &strs, s_pre, pre_ts + 50 + i64(i), "edit", "edit", i < 4 ? "edit:ctrl" : "", i < 4, 100)
+			add_call(wdb, &strs, s_p2, post2_ts + i64(i), "read", "read", i < 2 ? "read:late_idx" : "", i < 2, 100)
+			add_call(wdb, &strs, s_p2, post2_ts + 50 + i64(i), "edit", "edit", i < 4 ? "edit:ctrl" : "", i < 4, 100)
+		}
+		// Sparse post1 (2 treated calls -> inconclusive)
+		for i in 0 ..< 2 {
+			add_call(wdb, &strs, s_p1, post1_ts + i64(i), "read", "read", "", false, 100)
+			add_call(wdb, &strs, s_p1, post1_ts + 50 + i64(i), "edit", "edit", "", false, 100)
+		}
+		id := seed_live(t, "err:read:late_idx", lo_sha("7"), "r2_frozen", nil) // empty target.tools!
+		m1, err1 := loop_outcome_measure_from_db(wdb, lo_get(id), pre_from, pre_to, post1_from, post1_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err1, "")
+		testing.expect(t, m1.pre.hits == 10 && m1.pre.opportunities == 20 && m1.has_control && m1.control_pre.hits == 4 && m1.control_pre.opportunities == 20)
+		testing.expect_value(t, loop_fix_baseline(id, lo_v(id), m1.pre, "core", m1.control_pre, m1.has_control), "")
+		testing.expect_value(t, loop_fix_verdict(id, lo_v(id), m1.recommended_verdict, m1.why, m1.post, "core", m1.evidence), "")
+
+		// (a) Mismatched pre_from / pre_to MUST return explicit error!
+		_, bad_pre_err := loop_outcome_measure_from_db(wdb, lo_get(id), pre_from + 1, pre_to, post2_from, post2_to, LO_OBS_NOW, "host1", nil, context.allocator)
+		testing.expect_value(t, bad_pre_err, "before window does not match frozen baseline")
+		delete(bad_pre_err, context.allocator)
+
+		// (b) Insert late-indexed pre rows AND (c) a new tool `grep` hitting `read:late_idx` in post2:
+		//     frozen m.pre (10/20) and m.control_pre (4/20) MUST be preserved identically!
+		for i in 0 ..< 30 {
+			add_call(wdb, &strs, s_pre, pre_ts + 200 + i64(i), "read", "read", "", false, 100)
+			add_call(wdb, &strs, s_pre, pre_ts + 300 + i64(i), "grep", "grep", "", false, 100)
+		}
+		add_call(wdb, &strs, s_p2, post2_ts + 200, "grep", "grep", "read:late_idx", true, 100)
+
+		m2, err2 := loop_outcome_measure_from_db(wdb, lo_get(id), pre_from, pre_to, post2_from, post2_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, err2, "")
+		testing.expect(t, m2.pre == m1.pre)
+		testing.expect(t, m2.has_control && m2.control_pre == m1.control_pre)
+		testing.expect_value(t, m2.recommended_verdict, "worked")
+		testing.expect_value(t, loop_fix_verdict(id, lo_v(id), m2.recommended_verdict, m2.why, m2.post, "core", m2.evidence), "")
+		testing.expect_value(t, lo_status(id), Fix_Status.Worked)
+		testing.expect_value(t, loop_findings_check(), "")
+
+		// (d) Baseline frozen WITHOUT control, then late-indexed pre control rows arrive before recheck:
+		//     m2.has_control, m2.control_pre, m2.control_post, and m2.evidence.has_control MUST all remain false/zero!
+		s2_pre, s2_p1, s2_p2 := sid_next, sid_next + 1, sid_next + 2
+		sid_next += 3
+		add_src(wdb, s2_pre, "r2_frozen_noctrl", pre_ts)
+		add_src(wdb, s2_p1, "r2_frozen_noctrl", post1_ts)
+		add_src(wdb, s2_p2, "r2_frozen_noctrl", post2_ts)
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, s2_pre, pre_ts + i64(i), "read", "read", "read:late_nc", true, 100)
+			add_call(wdb, &strs, s2_p1, post1_ts + i64(i), "read", "read", "", false, 100)
+			add_call(wdb, &strs, s2_p2, post2_ts + i64(i), "read", "read", "", false, 100)
+			add_call(wdb, &strs, s2_p2, post2_ts + 50 + i64(i), "edit", "edit", "", false, 100)
+		}
+		id_nc := seed_live(t, "err:read:late_nc", lo_sha("8"), "r2_frozen_noctrl", {"read"})
+		mnc1, enc1 := loop_outcome_measure_from_db(wdb, lo_get(id_nc), pre_from, pre_to, post1_from, post1_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, enc1, "")
+		testing.expect(t, !mnc1.has_control && mnc1.control_pre == {} && mnc1.control_post == {})
+		testing.expect_value(t, loop_fix_baseline(id_nc, lo_v(id_nc), mnc1.pre, "core", mnc1.control_pre, mnc1.has_control), "")
+		testing.expect_value(t, loop_fix_verdict(id_nc, lo_v(id_nc), mnc1.recommended_verdict, mnc1.why, mnc1.post, "core", mnc1.evidence), "")
+		// Now insert late-indexed pre control rows into DB!
+		for i in 0 ..< 10 {
+			add_call(wdb, &strs, s2_pre, pre_ts + 50 + i64(i), "edit", "edit", "", false, 100)
+		}
+		mnc2, enc2 := loop_outcome_measure_from_db(wdb, lo_get(id_nc), pre_from, pre_to, post2_from, post2_to, LO_OBS_NOW, "host1")
+		testing.expect_value(t, enc2, "")
+		testing.expect(t, !mnc2.has_control && mnc2.control_pre == {} && mnc2.control_post == {} && !mnc2.evidence.has_control && mnc2.evidence.control_post == {})
+		testing.expect_value(t, mnc2.recommended_verdict, "inconclusive")
+		testing.expect_value(t, loop_fix_verdict(id_nc, lo_v(id_nc), mnc2.recommended_verdict, mnc2.why, mnc2.post, "core", mnc2.evidence), "")
+		testing.expect_value(t, lo_status(id_nc), Fix_Status.Inconclusive_Final)
+		testing.expect_value(t, loop_findings_check(), "")
+	}
+}
+
+// 7. Algebraic invariants & validation bounds for fixed-effects log-latency DiD (loop_outcome_slow_diff_per_1k & loop_window_log_ok).
+@(test)
+loop_outcome_slow_log_invariants :: proc(t: ^testing.T) {
+	lo_setup_store(t)
+	lo, hi, span := loop_slow_log_bounds()
+	mk_t :: proc(mean: f64, opps := 10) -> Fix_Window {
+		return {from = 0, to = 100, hits = 0, opportunities = opps, log_ms_mean = mean}
+	}
+	mk_c :: proc(mean: f64, opps := 10) -> Fix_Window {
+		return {from = 0, to = 100, hits = 0, opportunities = opps, log_ms_mean = mean}
+	}
+
+	// Proportional scale invariance & uniform shift cancellation:
+	// Scaling all durations (ms + 50) by factor k shifts both pre and post by ln(k) -> cancels in (post - pre).
+	// Adding a uniform post shift c to both treated post and control post cancels in DiD.
+	t_pre := mk_t(math.ln(10_050.0))
+	t_post := mk_t(math.ln(5_050.0))
+	c_pre := mk_c(0.0)
+	c_post := mk_c(0.15)
+	d0, ok0 := loop_outcome_slow_diff_per_1k(t_pre, t_post, c_pre, c_post)
+	testing.expect(t, ok0)
+
+	// Scale pre & post together by 2.5x:
+	shift := math.ln(2.5)
+	d_scaled, ok_scaled := loop_outcome_slow_diff_per_1k(mk_t(t_pre.log_ms_mean + shift), mk_t(t_post.log_ms_mean + shift), c_pre, c_post)
+	testing.expect(t, ok_scaled && math.abs(d_scaled - d0) < 1e-9)
+
+	// Uniform post shift (+0.4 on both treated post and control post):
+	d_shift, ok_shift := loop_outcome_slow_diff_per_1k(t_pre, mk_t(t_post.log_ms_mean + 0.4), c_pre, mk_c(c_post.log_ms_mean + 0.4))
+	testing.expect(t, ok_shift && math.abs(d_shift - d0) < 1e-9)
+
+	// Anti-symmetry: swapping pre <-> post and negating control_post.log_ms_mean negates diff_per_1k!
+	d_rev, ok_rev := loop_outcome_slow_diff_per_1k(t_post, t_pre, c_pre, mk_c(-c_post.log_ms_mean))
+	testing.expect(t, ok_rev && math.abs(d_rev + d0) < 1e-9)
+
+	// Exact ±100.0/1k (±0.10 log-ms) threshold in loop_outcome_evaluate:
+	M := lo_sha("e")
+	sbase := lo_base_input(M, "slow:bash:build")
+	sbase.pre = {from = LO_MERGE - LO_WIN, to = LO_MERGE, hits = 0, opportunities = 10, log_ms_mean = 8.0}
+	sbase.post = {from = LO_EXPOSE, to = LO_POST_END, hits = 0, opportunities = 10, log_ms_mean = 7.9}
+	sbase.control_pre = {from = LO_MERGE - LO_WIN, to = LO_MERGE, hits = 0, opportunities = 10, log_ms_mean = 0.0}
+	sbase.control_post = {from = LO_EXPOSE, to = LO_POST_END, hits = 0, opportunities = 10, log_ms_mean = 0.0}
+	testing.expect_value(t, loop_outcome_evaluate(sbase).recommended_verdict, "worked")
+
+	s_near_win := sbase
+	s_near_win.post.log_ms_mean = 7.901 // -99/1k -> didnt_help
+	testing.expect_value(t, loop_outcome_evaluate(s_near_win).recommended_verdict, "didnt_help")
+
+	s_reg := sbase
+	s_reg.post.log_ms_mean = 8.1 // +100/1k -> regressed
+	testing.expect_value(t, loop_outcome_evaluate(s_reg).recommended_verdict, "regressed")
+
+	s_near_reg := sbase
+	s_near_reg.post.log_ms_mean = 8.099 // +99/1k -> didnt_help
+	testing.expect_value(t, loop_outcome_evaluate(s_near_reg).recommended_verdict, "didnt_help")
+
+	// Bounds, NaN, Inf, non-zero hits, non-zero control_pre, and non-slow rejection:
+	nan_v := math.nan_f64()
+	inf_v := math.inf_f64(1)
+	testing.expect(t, !loop_window_log_ok(mk_t(nan_v), true, false))
+	testing.expect(t, !loop_window_log_ok(mk_t(inf_v), true, false))
+	testing.expect(t, !loop_window_log_ok(mk_t(lo - 0.1), true, false))
+	testing.expect(t, !loop_window_log_ok(mk_t(hi + 0.1), true, false))
+	testing.expect(t, loop_window_log_ok(mk_t(lo), true, false))
+	testing.expect(t, loop_window_log_ok(mk_t(hi), true, false))
+	testing.expect(t, !loop_window_log_ok({opportunities = 10, hits = 1, log_ms_mean = 8.0}, true, false))
+	testing.expect(t, !loop_window_log_ok(mk_c(0.1), true, true, true)) // control_pre must be 0
+	testing.expect(t, !loop_window_log_ok(mk_c(span + 0.1), true, true, false))
+	testing.expect(t, loop_window_log_ok(mk_c(-span), true, true, false))
+	testing.expect(t, !loop_window_log_ok(mk_t(8.0), false, false)) // non-slow must have log_ms_mean == 0
+	testing.expect(t, loop_window_log_ok({opportunities = 10, hits = 4, log_ms_mean = 0}, true, false, false, true)) // legacy slow allowed
+
+	// slow_diff_per_1k rejects invalid cells:
+	_, ok_bad1 := loop_outcome_slow_diff_per_1k(mk_t(nan_v), t_post, c_pre, c_post)
+	_, ok_bad2 := loop_outcome_slow_diff_per_1k(t_pre, t_post, mk_c(0.2), c_post)
+	_, ok_bad3 := loop_outcome_slow_diff_per_1k(t_pre, t_post, c_pre, mk_c(span + 1.0))
+	_, ok_bad4 := loop_outcome_slow_diff_per_1k({opportunities = 10, hits = 1, log_ms_mean = 8.0}, t_post, c_pre, c_post)
+	testing.expect(t, !ok_bad1 && !ok_bad2 && !ok_bad3 && !ok_bad4)
+
+	// Non-slow evaluate rejects forged log_ms_mean:
+	err_in := lo_base_input(M, "err:forged:log")
+	err_in.pre.log_ms_mean = 8.0
+	ev_forged := loop_outcome_evaluate(err_in)
+	testing.expect(t, !ev_forged.valid_for_definitive && ev_forged.recommended_verdict == "inconclusive")
 }

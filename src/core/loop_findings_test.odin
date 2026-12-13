@@ -9,6 +9,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
@@ -1177,5 +1178,82 @@ loop_findings_legacy_and_tamper_compat :: proc(t: ^testing.T) {
 	testing.expect_value(t, serr, "")
 	testing.expect_value(t, loop_fix_baseline(sid, lf_v(sid), {from = NOW - 1000, to = NOW - 299, hits = 10, opportunities = 20}, "core"), "the before window must end before it could have been live")
 	testing.expect_value(t, loop_fix_baseline(sid, lf_v(sid), {from = NOW - 1000, to = NOW - 300, hits = 10, opportunities = 20}, "core"), "")
+	testing.expect_value(t, loop_findings_check(), "")
+
+	// R2 tamper: modern frozen baseline exceeding loop_pre_upper_bound with 0 verdicts or 1 inconclusive verdict,
+	// forged log_ms_mean on err:, and out-of-range/invalid log_ms_mean on slow: MUST be rejected on reload,
+	// while legacy pre-v4 err: AND slow: entries still load cleanly.
+	S4 := lf_sha("4")
+	r2_tampered := strings.concatenate({`{"version":1,"findings":[`,
+		// Valid legacy pre-v4 err: anchor (0 modern fields)
+		`{"id":"f_0000000000a1","v":4,"created_at":1765300000,"updated_at":1765390000,"seed":"`, S1,
+		`","title":"legacy worked","target":{"key":"err:legacy:one"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S1,
+		`","merged_at":1765310000,"live":{"at":1765320000,"verified":true,"how":"release 0.23.1"},"outcome":{"pre":{"from":1765300000,"to":1765310000,"hits":10,"opportunities":40},"frozen_at":1765320001,"verdicts":[{"verdict":"worked","why":"legacy win","post":{"from":1765320000,"to":1765390000,"hits":1,"opportunities":40},"at":1765390000}]}}]},`,
+		// Valid legacy pre-v4 slow: anchor (0 modern fields, hits > 0, log_ms_mean == 0)
+		`{"id":"f_0000000000a2","v":3,"created_at":1765300000,"updated_at":1765390000,"seed":"`, S4,
+		`","title":"legacy slow worked","target":{"key":"slow:bash:legacy"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S4,
+		`","merged_at":1765310000,"live":{"at":1765320000,"verified":true,"how":"release 0.23.1"},"outcome":{"pre":{"from":1765300000,"to":1765310000,"hits":10,"opportunities":40},"frozen_at":1765320001,"verdicts":[{"verdict":"worked","why":"legacy slow win","post":{"from":1765320000,"to":1765390000,"hits":1,"opportunities":40},"at":1765390000}]}}]},`,
+		// Tamper 11: modern frozen baseline (has_control=true) with 0 verdicts where pre.to > merged_at
+		`{"id":"f_0000000000d1","v":2,"title":"0-verdict pre leak","target":{"key":"err:tamper:11"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":150,"hits":10,"opportunities":20},"control_pre":{"from":0,"to":150,"hits":5,"opportunities":20},"has_control":true,"frozen_at":201}}]},`,
+		// Tamper 12: modern frozen baseline with 1 inconclusive verdict (0/0 post so delta check passes) where pre.to > earliest exposure stage (merged_at==0, installed_at=120)
+		`{"id":"f_0000000000d2","v":2,"title":"inconclusive pre leak","target":{"key":"err:tamper:12"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":0,"live":{"at":200,"verified":true,"installed_at":120,"loaded_at":150,"exposed_at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":150,"hits":10,"opportunities":20},"control_pre":{"from":0,"to":150,"hits":5,"opportunities":20},"has_control":true,"frozen_at":201,"verdicts":[{"verdict":"inconclusive","post":{"from":200,"to":300,"hits":0,"opportunities":0},"control_post":{"from":200,"to":300,"hits":0,"opportunities":0},"has_control":true,"at":301}]}}]},`,
+		// Tamper 13: forged non-zero log_ms_mean on err: finding
+		`{"id":"f_0000000000d3","v":2,"title":"forged err log","target":{"key":"err:tamper:13"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":100,"hits":10,"opportunities":20,"log_ms_mean":8.5},"frozen_at":201}}]},`,
+		// Tamper 14: out-of-range log_ms_mean on slow: finding (below ln(50) ~ 3.912)
+		`{"id":"f_0000000000d4","v":2,"title":"bad slow log range","target":{"key":"slow:bash:t14"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":100,"hits":0,"opportunities":20,"log_ms_mean":1.0},"frozen_at":201}}]},`,
+		// Tamper 15: non-zero control_pre.log_ms_mean on slow: finding
+		`{"id":"f_0000000000d5","v":2,"title":"non-centered slow ctrl","target":{"key":"slow:bash:t15"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":100,"hits":0,"opportunities":20,"log_ms_mean":8.0},"control_pre":{"from":0,"to":100,"hits":0,"opportunities":20,"log_ms_mean":0.2},"has_control":true,"frozen_at":201}}]}`,
+		`],"seeded":["`, S1, `","`, S4, `"]}`}, context.temp_allocator)
+	testing.expect(t, tk_write(path, r2_tampered))
+	loop_store_reset_for_test()
+	list = loop_findings_list(LF_ALL)
+	testing.expect_value(t, len(list), 2)
+	testing.expect(t, list[0].id == "f_0000000000a1" && list[1].id == "f_0000000000a2")
+	testing.expect_value(t, loop_findings_check(), "")
+
+	// Direct store guards: loop_fix_baseline rejects forged log_ms_mean on err: and out-of-range on slow:,
+	// and formats slow: baseline history with geometric mean ms.
+	S5 := lf_sha("5")
+	id_err, e5 := loop_fix_seed({
+		title = "err log guard",
+		target = {key = "err:log:guard"},
+		merged_sha = S5,
+		merged_at = NOW - 500,
+		live_at = NOW - 400,
+		how = "deployed",
+		runtime_id = "host1",
+	})
+	testing.expect_value(t, e5, "")
+	testing.expect_value(t, loop_fix_baseline(id_err, lf_v(id_err), {from = NOW - 1000, to = NOW - 500, hits = 5, opportunities = 10, log_ms_mean = 8.0}, "core"), "invalid window log latency")
+
+	S6 := lf_sha("6")
+	id_slow, e6 := loop_fix_seed({
+		title = "slow log guard",
+		target = {key = "slow:bash:guard"},
+		merged_sha = S6,
+		merged_at = NOW - 500,
+		live_at = NOW - 400,
+		how = "deployed",
+		runtime_id = "host1",
+	})
+	testing.expect_value(t, e6, "")
+	testing.expect_value(t, loop_fix_baseline(id_slow, lf_v(id_slow), {from = NOW - 1000, to = NOW - 500, hits = 0, opportunities = 10, log_ms_mean = 1.0}, "core"), "invalid window log latency")
+	testing.expect_value(t, loop_fix_baseline(id_slow, lf_v(id_slow),
+		{from = NOW - 1000, to = NOW - 500, hits = 0, opportunities = 10, log_ms_mean = math.ln(30_050.0)},
+		"core",
+		{from = NOW - 1000, to = NOW - 500, hits = 0, opportunities = 10, log_ms_mean = 0.2}, true),
+		"invalid control window log latency")
+	testing.expect_value(t, loop_fix_baseline(id_slow, lf_v(id_slow),
+		{from = NOW - 1000, to = NOW - 500, hits = 0, opportunities = 10, log_ms_mean = math.ln(30_050.0)},
+		"core",
+		{from = NOW - 1000, to = NOW - 500, hits = 0, opportunities = 10, log_ms_mean = 0.0}, true),
+		"")
+	fs := lf_get(id_slow)
+	testing.expect(t, len(fs.history) > 0 && strings.contains(fs.history[len(fs.history) - 1].what, "30000ms mean in 10"))
 	testing.expect_value(t, loop_findings_check(), "")
 }

@@ -16,13 +16,46 @@ package core
 import "base:runtime"
 import "core:fmt"
 import "core:math"
-import "core:slice"
 import "core:strings"
 import sq "../sqlite"
 
 LOOP_OUTCOME_MIN_OPPORTUNITIES :: 5
 LOOP_WORKED_MIN_DELTA_PER_1K :: 10.0
 LOOP_REGRESSED_MIN_DELTA_PER_1K :: 10.0
+LOOP_SLOW_LOG_FLOOR_MS :: 50.0
+LOOP_SLOW_MIN_DELTA_PER_1K :: 100.0 // ±0.10 natural-log units (~ -9.5% speedup / +10.5% slowdown)
+
+loop_target_is_slow :: proc(key: string) -> bool {
+	return strings.has_prefix(key, "slow:") && len(key) > 5
+}
+
+loop_slow_log_bounds :: proc() -> (lo, hi, span: f64) {
+	lo = math.ln(LOOP_SLOW_LOG_FLOOR_MS)
+	hi = math.ln(f64(TOOL_CALL_MAX_RELIABLE_DURATION_MS) + LOOP_SLOW_LOG_FLOOR_MS)
+	span = hi - lo
+	return
+}
+
+// Validates Fix_Window.log_ms_mean against the target class and window role.
+// Non-slow windows must keep log_ms_mean == 0. Slow windows store mean ln(duration_ms + 50)
+// for treated windows, 0 for centered control_pre, and mean within-op log residual for control_post.
+loop_window_log_ok :: proc(w: Fix_Window, is_slow, is_control: bool, is_control_pre := false, allow_legacy_zero := false) -> bool {
+	if math.is_nan(w.log_ms_mean) || math.is_inf(w.log_ms_mean, 0) do return false
+	if !is_slow do return w.log_ms_mean == 0
+	if w.opportunities == 0 {
+		return w.log_ms_mean == 0 && w.hits == 0
+	}
+	if allow_legacy_zero && w.log_ms_mean == 0 do return true
+	if w.hits != 0 do return false
+	lo, hi, span := loop_slow_log_bounds()
+	if is_control && is_control_pre {
+		return w.log_ms_mean == 0
+	}
+	if is_control {
+		return math.abs(w.log_ms_mean) <= span + 1e-9
+	}
+	return w.log_ms_mean >= lo - 1e-9 && w.log_ms_mean <= hi + 1e-9
+}
 
 // Canonical non-empty runtime identity: printable ASCII, no whitespace or control characters.
 // No trimming or case-folding is performed anywhere; callers must pass the exact observed identity.
@@ -113,6 +146,24 @@ loop_outcome_diff_per_1k :: proc(pre, post, control_pre, control_post: Fix_Windo
 	return diff, true
 }
 
+// Control-adjusted fixed-effects log-latency difference-in-differences (milli-log units):
+//   1000 * [(post.log_ms_mean - pre.log_ms_mean) - (control_post.log_ms_mean - control_pre.log_ms_mean)]
+// Negative values indicate a control-adjusted speedup; positive values indicate a slowdown.
+loop_outcome_slow_diff_per_1k :: proc(pre, post, control_pre, control_post: Fix_Window) -> (diff: f64, ok: bool) {
+	if pre.opportunities <= 0 || post.opportunities <= 0 ||
+	   control_pre.opportunities <= 0 || control_post.opportunities <= 0 {
+		return 0, false
+	}
+	if !loop_window_log_ok(pre, true, false) || !loop_window_log_ok(post, true, false) ||
+	   !loop_window_log_ok(control_pre, true, true, true) || !loop_window_log_ok(control_post, true, true, false) {
+		return 0, false
+	}
+	diff = 1000.0 * ((post.log_ms_mean - pre.log_ms_mean) - (control_post.log_ms_mean - control_pre.log_ms_mean))
+	if math.is_nan(diff) || math.is_inf(diff, 0) do return 0, false
+	if diff == 0 do diff = 0 // normalize -0.0
+	return diff, true
+}
+
 Loop_Outcome_Input :: struct {
 	finding_target_key:  string,
 	merged_sha:          string,
@@ -156,15 +207,28 @@ loop_outcome_evaluate :: proc(inp: Loop_Outcome_Input, allocator := context.temp
 		return ev^
 	}
 
+	is_slow := loop_target_is_slow(inp.finding_target_key)
+
 	// Populate diagnostic rates & diff whenever all 4 cells are well-formed with non-zero denominators.
 	if inp.has_control {
-		if diff, ok := loop_outcome_diff_per_1k(inp.pre, inp.post, inp.control_pre, inp.control_post); ok {
-			ev.has_diff = true
-			ev.diff_per_1k = diff
-			ev.treated_pre_per_1k = 1000.0 * f64(inp.pre.hits) / f64(inp.pre.opportunities)
-			ev.treated_post_per_1k = 1000.0 * f64(inp.post.hits) / f64(inp.post.opportunities)
-			ev.control_pre_per_1k = 1000.0 * f64(inp.control_pre.hits) / f64(inp.control_pre.opportunities)
-			ev.control_post_per_1k = 1000.0 * f64(inp.control_post.hits) / f64(inp.control_post.opportunities)
+		if is_slow {
+			if diff, ok := loop_outcome_slow_diff_per_1k(inp.pre, inp.post, inp.control_pre, inp.control_post); ok {
+				ev.has_diff = true
+				ev.diff_per_1k = diff
+				ev.treated_pre_per_1k = 1000.0 * inp.pre.log_ms_mean
+				ev.treated_post_per_1k = 1000.0 * inp.post.log_ms_mean
+				ev.control_pre_per_1k = 1000.0 * inp.control_pre.log_ms_mean
+				ev.control_post_per_1k = 1000.0 * inp.control_post.log_ms_mean
+			}
+		} else {
+			if diff, ok := loop_outcome_diff_per_1k(inp.pre, inp.post, inp.control_pre, inp.control_post); ok {
+				ev.has_diff = true
+				ev.diff_per_1k = diff
+				ev.treated_pre_per_1k = 1000.0 * f64(inp.pre.hits) / f64(inp.pre.opportunities)
+				ev.treated_post_per_1k = 1000.0 * f64(inp.post.hits) / f64(inp.post.opportunities)
+				ev.control_pre_per_1k = 1000.0 * f64(inp.control_pre.hits) / f64(inp.control_pre.opportunities)
+				ev.control_post_per_1k = 1000.0 * f64(inp.control_post.hits) / f64(inp.control_post.opportunities)
+			}
 		}
 	}
 
@@ -172,10 +236,12 @@ loop_outcome_evaluate :: proc(inp: Loop_Outcome_Input, allocator := context.temp
 	if inp.now <= 0 {
 		return fail_inconclusive(&ev, "independent observation clock required", allocator)
 	}
-	if inp.pre.from < 0 || inp.pre.to <= inp.pre.from || inp.pre.hits < 0 || inp.pre.opportunities < 0 || inp.pre.hits > inp.pre.opportunities {
+	if inp.pre.from < 0 || inp.pre.to <= inp.pre.from || inp.pre.hits < 0 || inp.pre.opportunities < 0 || inp.pre.hits > inp.pre.opportunities ||
+	   !loop_window_log_ok(inp.pre, is_slow, false) {
 		return fail_inconclusive(&ev, "invalid before window", allocator)
 	}
-	if inp.post.from < 0 || inp.post.to <= inp.post.from || inp.post.hits < 0 || inp.post.opportunities < 0 || inp.post.hits > inp.post.opportunities {
+	if inp.post.from < 0 || inp.post.to <= inp.post.from || inp.post.hits < 0 || inp.post.opportunities < 0 || inp.post.hits > inp.post.opportunities ||
+	   !loop_window_log_ok(inp.post, is_slow, false) {
 		return fail_inconclusive(&ev, "invalid after window", allocator)
 	}
 	if inp.pre.to > inp.now || inp.post.to > inp.now {
@@ -234,7 +300,9 @@ loop_outcome_evaluate :: proc(inp: Loop_Outcome_Input, allocator := context.temp
 		return fail_inconclusive(&ev, "control after window must match treated after window", allocator)
 	}
 	if inp.control_pre.hits < 0 || inp.control_pre.opportunities < 0 || inp.control_pre.hits > inp.control_pre.opportunities ||
-	   inp.control_post.hits < 0 || inp.control_post.opportunities < 0 || inp.control_post.hits > inp.control_post.opportunities {
+	   inp.control_post.hits < 0 || inp.control_post.opportunities < 0 || inp.control_post.hits > inp.control_post.opportunities ||
+	   !loop_window_log_ok(inp.control_pre, is_slow, true, true) ||
+	   !loop_window_log_ok(inp.control_post, is_slow, true, false) {
 		return fail_inconclusive(&ev, "invalid control window counts", allocator)
 	}
 	if inp.control_pre.opportunities <= 0 || inp.control_post.opportunities <= 0 {
@@ -249,6 +317,38 @@ loop_outcome_evaluate :: proc(inp: Loop_Outcome_Input, allocator := context.temp
 	}
 
 	// 5. Control-adjusted difference-in-differences classification.
+	if is_slow {
+		treated_delta := inp.post.log_ms_mean - inp.pre.log_ms_mean
+		treated_dropped := treated_delta < -1e-9
+		treated_rose := treated_delta > 1e-9
+		pre_ms := max(0.0, math.exp(inp.pre.log_ms_mean) - LOOP_SLOW_LOG_FLOOR_MS)
+		post_ms := max(0.0, math.exp(inp.post.log_ms_mean) - LOOP_SLOW_LOG_FLOOR_MS)
+		ev.valid_for_definitive = true
+		if ev.diff_per_1k <= -LOOP_SLOW_MIN_DELTA_PER_1K + 1e-9 && treated_dropped {
+			ev.recommended_verdict = strings.clone("worked", allocator)
+			ev.why = fmt.aprintf(
+				"control-adjusted %.1f/1k log-ms (treated %.0fms -> %.0fms, control delta %.1f/1k)",
+				ev.diff_per_1k, pre_ms, post_ms, ev.control_post_per_1k - ev.control_pre_per_1k,
+				allocator = allocator,
+			)
+		} else if ev.diff_per_1k >= LOOP_SLOW_MIN_DELTA_PER_1K - 1e-9 && treated_rose {
+			ev.recommended_verdict = strings.clone("regressed", allocator)
+			ev.why = fmt.aprintf(
+				"control-adjusted +%.1f/1k log-ms regression (treated %.0fms -> %.0fms, control delta %.1f/1k)",
+				ev.diff_per_1k, pre_ms, post_ms, ev.control_post_per_1k - ev.control_pre_per_1k,
+				allocator = allocator,
+			)
+		} else {
+			ev.recommended_verdict = strings.clone("didnt_help", allocator)
+			ev.why = fmt.aprintf(
+				"no relative speedup (adjusted %.1f/1k log-ms; treated %.0fms -> %.0fms, control delta %.1f/1k)",
+				ev.diff_per_1k, pre_ms, post_ms, ev.control_post_per_1k - ev.control_pre_per_1k,
+				allocator = allocator,
+			)
+		}
+		return ev
+	}
+
 	// Use i128 cross-multiplication so large counts never overflow i64, and exact i128 rational
 	// comparison at the ±10.0/1k (±1/100) threshold when all 4 denominators <= 1e9.
 	lhs := i128(inp.post.hits) * i128(inp.pre.opportunities)
@@ -374,15 +474,6 @@ loop_outcome_parse_target :: proc(key: string) -> (class: Loop_Class, needle: st
 }
 
 @(private = "file")
-loop_outcome_median :: proc(xs: []i64) -> f64 {
-	if len(xs) == 0 do return 0
-	slice.sort(xs)
-	n := len(xs)
-	if n % 2 == 1 do return f64(xs[n / 2])
-	return (f64(xs[n / 2 - 1]) + f64(xs[n / 2])) / 2
-}
-
-@(private = "file")
 Outcome_Row :: struct {
 	is_post:      bool,
 	is_error:     bool,
@@ -417,6 +508,15 @@ loop_outcome_measure_from_db :: proc(
 
 	class, needle, key_ok := loop_outcome_parse_target(finding.target.key)
 	if !key_ok do return {}, strings.clone("unsupported target key", allocator)
+
+	c := loop_fix_current(finding)
+	frozen := c >= 0 && finding.attempts[c].outcome.frozen_at != 0
+	if frozen {
+		fa := finding.attempts[c]
+		if pre_from != fa.outcome.pre.from || pre_to != fa.outcome.pre.to {
+			return {}, strings.clone("before window does not match frozen baseline", allocator)
+		}
+	}
 
 	if berr := sq.exec(db, "BEGIN DEFERRED"); berr != "" {
 		return {}, fmt.aprintf("loop outcome: %s", berr, allocator = allocator)
@@ -564,59 +664,65 @@ loop_outcome_measure_from_db :: proc(
 			}
 		}
 	case .Slow:
-		Slow_Op_Pair :: struct {
-			pre:  [dynamic]i64,
-			post: [dynamic]i64,
+		Slow_Ctrl_Agg :: struct {
+			sum_z: f64,
+			count: int,
 		}
-		t_pre_durs := make([dynamic]i64, 0, 32, context.temp_allocator)
-		t_post_durs := make([dynamic]i64, 0, 32, context.temp_allocator)
-		ctrl_ops := make(map[string]Slow_Op_Pair, 16, context.temp_allocator)
+		t_pre_sum, t_post_sum: f64
+		t_pre_n, t_post_n: int
+		ctrl_pre := make(map[string]Slow_Ctrl_Agg, 16, context.temp_allocator)
 		for r in rows {
 			if !r.dur_reliable || r.is_polling || !tc_is_shell_tool(r.tool) ||
 			   r.duration_ms < 0 || r.duration_ms > TOOL_CALL_MAX_RELIABLE_DURATION_MS {
 				continue
 			}
 			tool_ok := len(target_tools) == 0 || target_tools[r.tool]
+			z := math.ln(f64(r.duration_ms) + LOOP_SLOW_LOG_FLOOR_MS)
 			if r.op == needle && tool_ok {
 				if r.is_post {
-					append(&t_post_durs, r.duration_ms)
+					t_post_sum += z
+					t_post_n += 1
 					post_agent_wait_ms += r.duration_ms
 				} else {
-					append(&t_pre_durs, r.duration_ms)
+					t_pre_sum += z
+					t_pre_n += 1
 					pre_agent_wait_ms += r.duration_ms
 				}
-			} else if tool_ok && r.op != "" && r.op != needle {
-				_, pair, inserted, _ := map_entry(&ctrl_ops, r.op)
-				if inserted {
-					pair^ = {
-						pre = make([dynamic]i64, 0, 16, context.temp_allocator),
-						post = make([dynamic]i64, 0, 16, context.temp_allocator),
-					}
-				}
-				if r.is_post do append(&pair.post, r.duration_ms)
-				else do append(&pair.pre, r.duration_ms)
+			} else if !r.is_post && tool_ok && r.op != "" && r.op != needle {
+				_, agg, _, _ := map_entry(&ctrl_pre, r.op)
+				agg.sum_z += z
+				agg.count += 1
+				c_pre.opportunities += 1
 			}
 		}
-		count_slow_op :: proc(pre_durs, post_durs: []i64) -> (pre_hits, post_hits: int) {
-			if len(pre_durs) == 0 || len(post_durs) == 0 do return 0, 0
-			p50_pre := loop_outcome_median(pre_durs)
-			p50_post := loop_outcome_median(post_durs)
-			mid := (p50_pre + p50_post) / 2.0
-			tol := max(50.0, 0.05 * mid)
-			for d in pre_durs do if f64(d) > mid + tol do pre_hits += 1
-			for d in post_durs do if f64(d) > mid + tol do post_hits += 1
-			return
+		m.pre.opportunities = t_pre_n
+		m.pre.hits = 0
+		if t_pre_n > 0 do m.pre.log_ms_mean = t_pre_sum / f64(t_pre_n)
+		m.post.opportunities = t_post_n
+		m.post.hits = 0
+		if t_post_n > 0 do m.post.log_ms_mean = t_post_sum / f64(t_post_n)
+		c_pre.hits = 0
+		c_pre.log_ms_mean = 0 // exact within-op centered baseline
+
+		ctrl_post_resid_sum: f64
+		for r in rows {
+			if !r.is_post || !r.dur_reliable || r.is_polling || !tc_is_shell_tool(r.tool) ||
+			   r.duration_ms < 0 || r.duration_ms > TOOL_CALL_MAX_RELIABLE_DURATION_MS {
+				continue
+			}
+			tool_ok := len(target_tools) == 0 || target_tools[r.tool]
+			if !tool_ok || r.op == "" || r.op == needle do continue
+			agg, has_pre := ctrl_pre[r.op]
+			if !has_pre || agg.count <= 0 do continue
+			z := math.ln(f64(r.duration_ms) + LOOP_SLOW_LOG_FLOOR_MS)
+			ctrl_post_resid_sum += z - (agg.sum_z / f64(agg.count))
+			c_post.opportunities += 1
 		}
-		m.pre.opportunities = len(t_pre_durs)
-		m.post.opportunities = len(t_post_durs)
-		m.pre.hits, m.post.hits = count_slow_op(t_pre_durs[:], t_post_durs[:])
-		for _, pair in ctrl_ops {
-			if len(pair.pre) == 0 || len(pair.post) == 0 do continue // skip unpaired one-sided control ops
-			ph, qh := count_slow_op(pair.pre[:], pair.post[:])
-			c_pre.opportunities += len(pair.pre)
-			c_post.opportunities += len(pair.post)
-			c_pre.hits += ph
-			c_post.hits += qh
+		c_post.hits = 0
+		if c_post.opportunities > 0 {
+			val := ctrl_post_resid_sum / f64(c_post.opportunities)
+			if math.abs(val) < 1e-12 do val = 0
+			c_post.log_ms_mean = val
 		}
 	}
 
@@ -647,19 +753,13 @@ loop_outcome_measure_from_db :: proc(
 		m.owner_time_ms_delta = post_owner_ms - pre_owner_ms
 	}
 
-	if c_pre.opportunities > 0 {
-		m.has_control = true
-		m.control_pre = c_pre
-		m.control_post = c_post
-	}
-
-	// Bind evaluation to the finding's active merged fix attempt (if any).
+	// Bind evaluation to the finding's active merged fix attempt (if any) and reconcile
+	// uniformly against any frozen baseline across all classes (.Err, .Poll, .Slow).
 	merged_sha := ""
 	merged_at: i64 = 0
 	live: Fix_Live
 	prior_post_to: i64 = 0
-	frozen_without_control := false
-	if c := loop_fix_current(finding); c >= 0 {
+	if c >= 0 {
 		a := finding.attempts[c]
 		merged_sha = a.merged_sha
 		merged_at = a.merged_at
@@ -667,14 +767,30 @@ loop_outcome_measure_from_db :: proc(
 		if len(a.outcome.verdicts) == 1 {
 			prior_post_to = a.outcome.verdicts[0].post.to
 		}
-		if a.outcome.frozen_at != 0 && !a.outcome.has_control {
-			frozen_without_control = true
+		if frozen {
+			m.pre = a.outcome.pre
+			if a.outcome.has_control {
+				m.has_control = true
+				m.control_pre = a.outcome.control_pre
+				m.control_post = c_post
+			} else {
+				m.has_control = false
+				m.control_pre = {}
+				m.control_post = {}
+			}
 		}
 	}
-
-	effective_has_control := m.has_control && !frozen_without_control
-	effective_cpre := effective_has_control ? m.control_pre : Fix_Window{}
-	effective_cpost := effective_has_control ? m.control_post : Fix_Window{}
+	if !frozen {
+		if c_pre.opportunities > 0 {
+			m.has_control = true
+			m.control_pre = c_pre
+			m.control_post = c_post
+		} else {
+			m.has_control = false
+			m.control_pre = {}
+			m.control_post = {}
+		}
+	}
 
 	eval := loop_outcome_evaluate(Loop_Outcome_Input{
 		finding_target_key = finding.target.key,
@@ -683,9 +799,9 @@ loop_outcome_measure_from_db :: proc(
 		live = live,
 		pre = m.pre,
 		post = m.post,
-		control_pre = effective_cpre,
-		control_post = effective_cpost,
-		has_control = effective_has_control,
+		control_pre = m.control_pre,
+		control_post = m.control_post,
+		has_control = m.has_control,
 		evidence_commit = merged_sha,
 		evidence_target = finding.target.key,
 		runtime_id = runtime_id,
@@ -701,8 +817,8 @@ loop_outcome_measure_from_db :: proc(
 	m.why = eval.why
 	m.refusal_reason = eval.refusal_reason
 	m.evidence = {
-		control_post = effective_cpost,
-		has_control = effective_has_control,
+		control_post = m.control_post,
+		has_control = m.has_control,
 		evidence_commit = strings.clone(merged_sha, allocator),
 		evidence_target = strings.clone(finding.target.key, allocator),
 		runtime_id = strings.clone(runtime_id, allocator),

@@ -481,6 +481,7 @@ subagent_obs_problem_detectors_retry_loop_and_high_compaction :: proc(t: ^testin
 //    instructions/agents/, and dismiss cleanly clears the card.
 @(test)
 subagent_obs_profile_proposal_retired_dismiss_only :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
 	root := tk_dir(t, "dh-so-prop")
 	ddir := fmt.tprintf("%s/data", root)
 	notes := fmt.tprintf("%s/notes", root)
@@ -491,9 +492,7 @@ subagent_obs_profile_proposal_retired_dismiss_only :: proc(t: ^testing.T) {
 	old_state := state
 	tk_env(t, "DECKHAND_DATA_DIR", ddir)
 	pending_proposals_reset_cache_for_test()
-	claude_reload_watch_reset()
 	defer {
-		claude_reload_watch_reset()
 		pending_proposals_reset_cache_for_test()
 		state = old_state
 	}

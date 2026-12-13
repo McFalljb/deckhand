@@ -3,6 +3,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
@@ -657,21 +658,29 @@ customization_managed_instructions_security_and_bounding :: proc(t: ^testing.T) 
 	testing.expect(t, utf8.valid_string(raw_big) && utf8.valid_string(fmt_big), "truncated output is valid UTF-8")
 	testing.expect(t, strings.has_suffix(raw_big, "\n") && strings.has_suffix(fmt_big, "\n"), "ends cleanly at newline")
 	testing.expect(t, strings.contains(fmt_big, "Keep pi harness rule visible"), "pi.md not starved by large AGENTS.md")
+	testing.expect(t, strings.contains(fmt_big, "must redact.") && strings.contains(fmt_big, "[REDACTED]") && strings.contains(fmt_big, "[REDACTED EMAIL]"), "redacted line-2 placeholders preserved")
 	for secret in ([]string{gh_canary, sk_canary, email_canary}) {
 		testing.expectf(t, !strings.contains(raw_big, secret) && !strings.contains(fmt_big, secret), "secret %q leaked", secret)
 	}
 
-	// Also verify heap-allocated return path (non-temp allocator) frees cleanly with 0 leaks.
-	raw_heap, fmt_heap, trunc_heap := rule_load_managed_instructions("pi", context.allocator)
-	defer { delete(raw_heap); delete(fmt_heap) }
+	// Also verify heap-allocated return path (non-temp allocator) frees cleanly with 0 leaks under a live Tracking_Allocator.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	tracked := mem.tracking_allocator(&track)
+	raw_heap, fmt_heap, trunc_heap := rule_load_managed_instructions("pi", tracked)
+	testing.expect(t, len(track.allocation_map) > 0, "heap return actually allocated on tracked allocator")
 	testing.expect(t, trunc_heap && len(fmt_heap) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX && !strings.contains(fmt_heap, gh_canary), "heap return bounded & redacted")
+	delete(raw_heap, tracked)
+	delete(fmt_heap, tracked)
+	testing.expect(t, len(track.allocation_map) == 0 && len(track.bad_free_array) == 0, "heap return frees cleanly with 0 leaks and 0 bad frees")
 
 	// Also verify Memory_Loaded wire output redacts non-email secrets and bounds cleanly.
 	d_ml := cust_parse_data(t, run_command(Memory_Loaded{harness = "pi"}, ctl))
 	inst_ml := cust_str(d_ml, "instructions_context")
 	testing.expect(t, len(inst_ml) > 0 && len(inst_ml) <= MEMORY_INSTRUCTIONS_CONTEXT_MAX, "Memory_Loaded bounded")
 	testing.expect(t, utf8.valid_string(inst_ml), "Memory_Loaded valid UTF-8")
-	testing.expect(t, strings.contains(inst_ml, "Keep pi harness rule visible"), "Memory_Loaded keeps pi.md")
+	testing.expect(t, strings.contains(inst_ml, "Keep pi harness rule visible") && strings.contains(inst_ml, "must redact.") && strings.contains(inst_ml, "[REDACTED]") && strings.contains(inst_ml, "[REDACTED EMAIL]"), "Memory_Loaded keeps pi.md and redacted line-2 placeholders")
 	for secret in ([]string{gh_canary, sk_canary, email_canary}) {
 		testing.expectf(t, !strings.contains(inst_ml, secret), "Memory_Loaded leaked secret %q", secret)
 	}

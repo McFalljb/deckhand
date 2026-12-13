@@ -717,6 +717,68 @@ memory_read_meta_key :: proc(db: ^sq.DB, key: string) -> string {
 	return val
 }
 
+// Check a settled index without opening (and possibly migrating) it. Scan only
+// on demand, never on the search path. A v9 source may still have source_id=0
+// until backfill; it cannot own calls. Retention can leave stats without chunks.
+@(private = "package")
+memory_index_db_check :: proc(db: ^sq.DB) -> string {
+	if db == nil do return "missing memory index"
+	if memory_read_schema_version(db) != MEMORY_SCHEMA_VERSION ||
+	   memory_read_meta_key(db, "turn_numbering_version") != MEMORY_TURN_NUMBERING_VERSION {
+		return "invalid memory index version"
+	}
+	checks := [?][2]string{
+		{"invalid tool fact activation", `SELECT 1 WHERE NOT EXISTS (
+			SELECT 1 FROM meta WHERE key='tool_fact_start_ms' AND CAST(value AS INTEGER)>0
+			AND value=CAST(CAST(value AS INTEGER) AS TEXT))`},
+		{"invalid tool fact columns", `SELECT 1 WHERE 2 != (SELECT count(*) FROM pragma_table_info('tool_calls')
+			WHERE name IN ('fact_ver','fact_bits') AND type='INTEGER' AND "notnull"=1 AND dflt_value='0')`},
+		{"invalid source", `SELECT 1 FROM sources WHERE path IS NULL OR path='' OR source_id<0
+			OR kind NOT IN ('memory','skill','transcript') OR is_subagent NOT IN (0,1) OR chunks_complete NOT IN (0,1)
+			OR min(turn_count,skipped_oversized_lines,size,mtime_ns,updated_at,tool_calls_ver)<0`},
+		{"duplicate source id", `SELECT 1 FROM sources WHERE source_id>0 GROUP BY source_id HAVING count(*)>1`},
+		{"invalid chunk or source", `SELECT 1 FROM chunks c LEFT JOIN sources s ON s.path=c.source_path
+			WHERE s.path IS NULL OR s.is_subagent OR c.kind!=s.kind OR c.harness!=s.harness
+			OR c.account_id!=s.account_id OR c.session_id!=s.session_id OR c.start_pos<1 OR c.end_pos<c.start_pos`},
+		{"invalid session stats or source", `SELECT 1 FROM session_stats t LEFT JOIN sources s ON s.path=t.source_path
+			WHERE s.path IS NULL OR s.kind!='transcript' OR t.harness!=s.harness OR t.account_id!=s.account_id
+			OR t.session_id!=s.session_id OR t.is_subagent!=s.is_subagent OR t.parent_session_id!=s.parent_session_id
+			OR min(t.date_ts,t.turn_count,t.tool_calls,max_err_streak,max_identical_call_streak,interrupts,
+			failed_then_succeeded,repeated_prompts,papercut_count,compaction_count,user_wait_ms,user_wait_gaps,
+			input_tokens,output_tokens,cache_read_tokens,cost_usd,duration_ms)<0`},
+		{"invalid tool call or source", `SELECT 1 FROM tool_calls t LEFT JOIN sources s USING(source_id)
+			WHERE s.path IS NULL OR t.source_id<=0 OR s.kind!='transcript' OR min(ts_ms,retry_pos,turn_idx)<0
+			OR duration_ms < -1 OR typeof(fact_ver)!='integer' OR typeof(fact_bits)!='integer'
+			OR (fact_ver!=0 AND ts_ms<(SELECT CAST(value AS INTEGER) FROM meta WHERE key='tool_fact_start_ms'))`},
+		// A plain SELECT on external-content curated_fts reads *all* chunks.
+		// FTS5's docsize tables instead expose actual membership, even for
+		// empty bodies. Check both directions, including the tool/prose split.
+		{"FTS membership mismatch", `WITH indexed(id,bucket) AS (
+			SELECT id,0 FROM curated_fts_docsize UNION ALL SELECT id,1 FROM transcript_fts_docsize
+			UNION ALL SELECT id,2 FROM tool_fts_docsize)
+			SELECT 1 FROM chunks c FULL JOIN indexed i ON i.id=c.rowid
+			WHERE i.id IS NULL OR c.rowid IS NULL OR i.bucket!=CASE WHEN c.kind!='transcript' THEN 0
+			WHEN c.role='tool' THEN 2 ELSE 1 END`},
+	}
+	for check in checks {
+		st, err := sq.prepare(db, check[1])
+		if err != "" do return err
+		defer sq.finalize(st)
+		if sq.step(st) != sq.DONE do return check[0]
+	}
+	// Use the wire decoder's closed enums and cross-field constraints, not a
+	// second copy of the bit layout. Zero version allows only zero bits.
+	st, err := sq.prepare(db, "SELECT DISTINCT fact_ver,fact_bits FROM tool_calls")
+	if err != "" do return err
+	defer sq.finalize(st)
+	for {
+		rc := sq.step(st)
+		if rc == sq.DONE do return ""
+		if rc != sq.ROW do return "cannot read tool facts"
+		if _, ok := tool_call_facts_unpack(sq.column_int64(st, 0), sq.column_int64(st, 1)); !ok do return "invalid tool facts"
+	}
+}
+
 // A pre-facts schema-12 rebuild can recreate tool_calls without its fact
 // columns while retaining the activation marker. Check both without a write lock.
 @(private = "file")

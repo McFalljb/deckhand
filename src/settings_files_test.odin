@@ -22,6 +22,14 @@ ui :: core.Caller{kind = .UI}
 @(private = "file")
 sf_setup :: proc(t: ^testing.T) -> (home, proj: string) {
 	testing.cleanup(t, proc(_: rawptr) { free_all(context.temp_allocator) }, nil)
+	// LIFO: registered before tk_dir/tk_env/home_root so it clears harness probes & checklist
+	// after HOME, PATH, and core.home_root are restored.
+	testing.cleanup(t, proc(_: rawptr) {
+		core.harness_installed_probe[.Pi] = nil
+		core.harness_installed_probe[.Claude] = nil
+		core.harness_installed_probe[.Codex] = nil
+		core.harness_checklist_forget()
+	}, nil)
 	context.allocator = runtime.heap_allocator()
 	ids := make([dynamic]u64, context.temp_allocator)
 	for id, _ in editors do append(&ids, id)
@@ -281,7 +289,9 @@ settings_files_pi_credential_boundary :: proc(t: ^testing.T) {
 			testing.expectf(t, ed, "%s editable", name)
 		}
 	}
-	testing.expect(t, core.run_command(core.Open_File{path = fmt.tprintf("%s/settings.json", ad)}, ui).ok, "0600 settings.json opens")
+	settings_p := fmt.tprintf("%s/settings.json", ad)
+	os.change_mode(settings_p, os.perm_number(0o600))
+	testing.expect(t, !core.settings_credential(settings_p) && core.run_command(core.Open_File{path = settings_p}, ui).ok, "0600 settings.json opens")
 	for q in ([]string{"env", "token", "secret", "credential", "key", "pem", "p12", "id_", "npmrc"}) {
 		for h in core.settings_search(q, deep = true) do if h.kind == .File {
 			for name in protected_both_modes do testing.expectf(t, !strings.has_suffix(h.row.path, fmt.tprintf("/%s", name)), "search leaked %s", name)
@@ -718,6 +728,8 @@ settings_files_codex_rows_and_plugins :: proc(t: ^testing.T) {
 		found := false
 		for e in got_p do if e.name == "newone@mk" do found = true
 		testing.expect(t, core.codex_plugins_walks == n0 + 2 && found, "new plugin invalidates cache")
+	} else {
+		_ = time.Millisecond
 	}
 }
 

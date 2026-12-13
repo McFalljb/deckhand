@@ -122,8 +122,18 @@ reload_state_check :: proc(t: ^testing.T, loc := #caller_location) {
 }
 
 @(private = "file")
+r_stop_children :: proc(t: ^testing.T) {
+	// Register AFTER core.tk_dir so LIFO stops live PTY children before temp dirs are removed.
+	testing.cleanup(t, proc(_: rawptr) {
+		core.inbox_drain()
+		for _, tm in core.terms do core.reader_stop_and_close(tm)
+	}, nil)
+}
+
+@(private = "file")
 cr_env :: proc(t: ^testing.T, tag: string) -> (base, cfg, proj: string) {
 	raw := core.tk_dir(t, fmt.tprintf("pd-creload-%s", tag))
+	r_stop_children(t)
 	base = core.fs_real(raw, context.temp_allocator)
 	cfg = fmt.tprintf("%s/home/cfg", base)
 	proj = fmt.tprintf("%s/code/proj", base)
@@ -152,7 +162,7 @@ cr_session :: proc(cwd: string) -> u64 {
 
 @(private = "file")
 cr_args_cmd :: proc(args: string) -> string {
-	return fmt.tprintf(`printf '%%s\n' "$@" > '%s.tmp'; mv '%s.tmp' '%s'; exec sleep 30`, args, args, args)
+	return fmt.tprintf(`printf '%%s\n' "$@" > '%s.'$$'.tmp'; mv '%s.'$$'.tmp' '%s'; exec sleep 30`, args, args, args)
 }
 
 @(private = "file")
@@ -414,6 +424,7 @@ pi_reload_version_drift_and_reprobe :: proc(t: ^testing.T) {
 	dir := core.tk_dir(t, "pd-reload-ver")
 	delete(state.open_sessions[0].cwd)
 	state.open_sessions[0].cwd = strings.clone(core.tk_dir(t, "pd-reload-alpha"))
+	r_stop_children(t)
 	pkg := fmt.tprintf("%s/package.json", dir)
 	r_w(pkg, `{"name":"pi","version":"1.0.0"}`)
 	core.tk_env(t, "DECKHAND_PI_PACKAGE", pkg)
@@ -615,8 +626,13 @@ claude_reload_restart_policy_and_all :: proc(t: ^testing.T) {
 
 	sess := cr_session(proj)
 	idle := core.run_command(core.New_Claude_Tab{session = sess, args = {"--model", "opus"}, harness = .Claude}, R_UI).created_id
+	testing.expect(t, cr_has(args, "--model\nopus"), "idle initial spawn wrote args")
+	os.remove(args)
 	busy := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, R_UI).created_id
+	testing.expect(t, cr_has(args, "--plugin-dir"), "busy initial spawn wrote args")
+	os.remove(args)
 	none := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, R_UI).created_id
+	testing.expect(t, cr_has(args, "--plugin-dir"), "none initial spawn wrote args")
 	cr_report(idle, "0c1a0de0-aaaa-4222-8333-444455556661", "idle")
 	cr_report(busy, "0c1a0de0-aaaa-4222-8333-444455556662", "submitted")
 	core.claude_reload_tick()
@@ -665,14 +681,17 @@ claude_reload_restart_policy_and_all :: proc(t: ^testing.T) {
 	os.remove(args)
 	testing.expect(t, core.run_command(core.Claude_Restart_Changed{all = true, confirm = ra.confirm_token}, R_UI).ok)
 	testing.expect(t, cr_running_again(idle) && cr_has(args, "--resume\n0c1a0de0-aaaa-4222-8333-444455556661\n--model\nopus"), "restart_all replays user flags")
+	os.remove(args)
 	core.run_command(core.Claude_Turn_Report{tab_id = busy, state = "idle"}, CR_SCRIPT)
 	core.claude_reload_tick()
-	testing.expect(t, cr_running_again(busy), "restart_all queued busy finished")
+	testing.expect(t, cr_running_again(busy) && cr_has(args, "--resume\n0c1a0de0-aaaa-4222-8333-444455556662"), "restart_all queued busy finished")
 
 	// Second session owned by Control agent: agent confirm skips own session & strips saved flags on `sess`
 	mine_s := cr_session(proj)
 	agent := core.Caller{kind = .Control, tab_id = core.find_session(mine_s).tabs[0].id}
+	os.remove(args)
 	mine := core.run_command(core.New_Claude_Tab{session = mine_s, harness = .Claude}, R_UI).created_id
+	testing.expect(t, cr_has(args, "--plugin-dir"), "mine initial spawn wrote args")
 	cr_report(mine, "0c1a0de0-aaaa-4222-8333-444455556681", "idle")
 	cr_report(idle, "0c1a0de0-aaaa-4222-8333-444455556661", "idle")
 	core.run_command(core.Claude_Reload_Watch{paths = {fmt.tprintf("%s/CLAUDE.md", cfg)}, scopes = {""}})
@@ -744,7 +763,10 @@ claude_reload_version_and_silent_subagent :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_CLAUDE_CMD", cr_args_cmd(args))
 	sess := cr_session(proj)
 	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, R_UI).created_id
+	testing.expect(t, cr_has(args, "--plugin-dir"), "id initial spawn wrote args")
+	os.remove(args)
 	other := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, R_UI).created_id
+	testing.expect(t, cr_has(args, "--plugin-dir"), "other initial spawn wrote args")
 	cr_report(id, "0c1a0de0-aaaa-4222-8333-444455556663", "idle")
 	cr_report(other, "0c1a0de0-aaaa-4222-8333-444455556672", "submitted")
 	core.claude_reload_tick(); core.claude_reload_poll_now(); core.claude_reload_tick()
@@ -758,8 +780,9 @@ claude_reload_version_and_silent_subagent :: proc(t: ^testing.T) {
 	testing.expect(t, !claude_bar_shows(true), "Later hides update")
 	state.reload.claude.update_dismissed = false
 	ru := core.run_command(core.Claude_Restart_Changed{update = true}, R_UI)
+	os.remove(args)
 	testing.expect(t, core.run_command(core.Claude_Restart_Changed{update = true, confirm = ru.confirm_token}, R_UI).ok)
-	testing.expect(t, cr_running_again(id))
+	testing.expect(t, cr_running_again(id) && cr_has(args, "--resume\n0c1a0de0-aaaa-4222-8333-444455556663"))
 	core.claude_reload_tick()
 	_, tb, _ = core.find_tab(id)
 	testing.expect(t, tb.reload.version == "2.1.301" && !os.exists(ran), "updated without running binary")
@@ -786,9 +809,10 @@ claude_reload_version_and_silent_subagent :: proc(t: ^testing.T) {
 	rw := core.run_command(core.Claude_Restart_Anyway{tab_id = id}, R_WEB)
 	testing.expect(t, rw.error == "needs_confirmation" && rw.confirm_token != "" && core.run_command(core.Cancel_Confirmation{token = rw.confirm_token}, R_WEB).ok, "web confirm & cancel")
 	// Sibling restarts independently when idle; confirmed Restart anyway restarts held tab
+	os.remove(args)
 	core.run_command(core.Claude_Turn_Report{tab_id = other, state = "idle"}, CR_SCRIPT)
 	core.claude_reload_tick()
-	testing.expect(t, cr_running_again(other) && tb.reload.queued == .Restart, "sibling independent")
+	testing.expect(t, cr_running_again(other) && cr_has(args, "--resume\n0c1a0de0-aaaa-4222-8333-444455556672") && tb.reload.queued == .Restart, "sibling independent")
 	ra := core.run_command(core.Claude_Restart_Anyway{tab_id = id}, R_UI)
 	testing.expect(t, ra.error == "needs_confirmation" && strings.contains(ra.confirm_summary, "may still be working"), ra.confirm_summary)
 	os.remove(args)

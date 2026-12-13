@@ -30,7 +30,24 @@ ai_ui_bridge_stub :: proc(tab_id, request_id: u64, body: string) -> bool {
 }
 
 @(private = "file")
-ai_ui_clear_state :: proc() {
+ai_ui_free_sessions :: proc(s: ^core.State) {
+	heap := runtime.heap_allocator()
+	for &os_s in s.open_sessions {
+		delete(os_s.pi_session_id, heap)
+		delete(os_s.cwd, heap)
+		for &tb in os_s.tabs {
+			delete(tb.title, heap)
+			core.tab_clear_panels(&tb); delete(tb.panels)
+			core.tab_clear_action_items(&tb); delete(tb.action_items)
+		}
+		delete(os_s.tabs); delete(os_s.panes); delete(os_s.nodes)
+	}
+	delete(s.open_sessions)
+	s.open_sessions = nil
+}
+
+@(private = "file")
+ai_ui_clear_state :: proc(free_sessions := true) {
 	heap := runtime.heap_allocator()
 	context.allocator = heap
 	if action_item_open() do action_item_close(save_draft = false)
@@ -51,17 +68,7 @@ ai_ui_clear_state :: proc() {
 	ai_ui_stub_req = 0
 	toast = {}
 	core.inbox_drain()
-	for &os_s in state.open_sessions {
-		delete(os_s.pi_session_id)
-		delete(os_s.cwd)
-		for &tb in os_s.tabs {
-			delete(tb.title)
-			core.tab_clear_panels(&tb); delete(tb.panels)
-			core.tab_clear_action_items(&tb); delete(tb.action_items)
-		}
-		delete(os_s.tabs); delete(os_s.panes); delete(os_s.nodes)
-	}
-	delete(state.open_sessions)
+	if free_sessions do ai_ui_free_sessions(state)
 	state^ = core.State{
 		layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true},
 	}
@@ -75,22 +82,30 @@ ai_ui_clear_state :: proc() {
 }
 
 @(private = "file")
+Ai_Ui_Saved :: struct {
+	state:      core.State,
+	has_bridge: bool,
+	bridge:     type_of(core.action_item_bridge_send),
+}
+
+@(private = "file")
 ai_ui_setup :: proc(t: ^testing.T, with_stub := false) -> runtime.Allocator {
 	testing.cleanup(t, proc(_: rawptr) { free_all(context.temp_allocator) }, nil)
-	ai_ui_clear_state()
+	saved := new(Ai_Ui_Saved, runtime.heap_allocator())
+	saved.state = state^
+	saved.has_bridge = with_stub
 	if with_stub {
-		old := new(type_of(core.action_item_bridge_send), runtime.heap_allocator())
-		old^ = core.action_item_bridge_send
+		saved.bridge = core.action_item_bridge_send
 		core.action_item_bridge_send = ai_ui_bridge_stub
-		testing.cleanup(t, proc(p: rawptr) {
-			old := (^type_of(core.action_item_bridge_send))(p)
-			core.action_item_bridge_send = old^
-			free(old, runtime.heap_allocator())
-			ai_ui_clear_state()
-		}, old)
-	} else {
-		testing.cleanup(t, proc(_: rawptr) { ai_ui_clear_state() }, nil)
 	}
+	ai_ui_clear_state(free_sessions = false)
+	testing.cleanup(t, proc(p: rawptr) {
+		saved := (^Ai_Ui_Saved)(p)
+		if saved.has_bridge do core.action_item_bridge_send = saved.bridge
+		ai_ui_clear_state(free_sessions = true)
+		state^ = saved.state
+		free(saved, runtime.heap_allocator())
+	}, saved)
 	return runtime.heap_allocator()
 }
 
@@ -442,6 +457,7 @@ action_item_revision_change_and_replica_resync :: proc(t: ^testing.T) {
 	core.inbox_drain()
 
 	// Window/core replica race via client_attach
+	ai_ui_free_sessions(state)
 	tl_host_off()
 	defer tl_host_on()
 	saved_state, saved_client := state, client
@@ -456,6 +472,7 @@ action_item_revision_change_and_replica_resync :: proc(t: ^testing.T) {
 		for r in client.deferred.retired do delete(r)
 		delete(client.results); delete(client.tab_facts_sent)
 		client, state = saved_client, saved_state
+		ai_ui_free_sessions(&core.state)
 		core.state = core.State{}
 	}
 	if !testing.expect(t, client.attached, "attached via window link") do return

@@ -844,6 +844,15 @@ markdown_image_worker_lifecycle_and_cancellation :: proc(t: ^testing.T) {
 	editor_check_disk(eq)
 	md_layout_now(t, tab3)
 	testing.expect(t, md_done_count() == 0 && !md_images_tick() && vq.embeds[0].pic.w == 0, "doc change frees finished")
+	// Finished for a file that changed since: md_embeds_check_disk unqueues the waiting embed
+	md_embeds_prepare(vq, 0, 600)
+	md_images_wait()
+	testing.expect(t, vq.embeds[0].job != 0 && vq.embed_reserved > 0, "waiting embed reserved")
+	md_big_bmp(t, dir3, "0.png", 320, 240)
+	md_embeds_check_disk(vq, eq)
+	testing.expect(t, vq.embeds[0].job == 0 && vq.embed_reserved == 0, "disk change unqueues waiting embed")
+	testing.expect(t, md_images_tick() && md_done_count() == 0 && vq.embeds[0].pic.w == 0 && vq.embed_pixels == 0, "stale result dropped")
+	md_layout_now(t, tab3)
 	// Running decode dropped on doc change, then on tab drop
 	md_images_hold(true)
 	md_embeds_prepare(vq, 0, 600)

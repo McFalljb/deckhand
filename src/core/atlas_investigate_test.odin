@@ -169,6 +169,7 @@ inv_fx_setup :: proc(t: ^testing.T, tag: string, with_db := false, now_s: i64 = 
 		prev_projects     = state.projects,
 	}
 	home_root = fx.root
+	tk_env(t, "DECKHAND_DATA_DIR", fx.root)
 	delete(state.settings.home_dir, heap)
 	state.settings.home_dir = strings.clone(notes, heap)
 	fx.db_path = memory_db_path(heap)

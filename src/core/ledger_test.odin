@@ -313,8 +313,12 @@ ledger_structural_invariant_and_patch_cold_proof :: proc(t: ^testing.T) {
 		sub := lt_sub(dir, op == .Skill_Patch ? "patch" : "carry")
 		sf := fmt.tprintf("%s/SKILL.md", sub)
 		testing.expect(t, tk_write(sf, "before\n"))
-		cid, perr := skill_commit_ledger_and_sync(sub, sf, "patchme", "after\n", "before\n", true, "atlas", "patch", "summary", false, patch = op)
-		testing.expect(t, cid > 0 && perr == "", perr)
+		cid, perr := ledger_commit_files([]Ledger_File_Edit{{
+			root = sub, exists = true, before = "before\n", after = "after\n",
+			baseline_why = "initial pre-write snapshot",
+			item = {id = "skill:patchme", kind = .Skill, path = sf, who = "atlas", why = "patch", diff_summary = "summary", skill_patch = op},
+		}})
+		testing.expect(t, cid > 0 && perr == "" && lt_read(sf) == "after\n", perr)
 		lt_check(t)
 		disk := ledger_patch_disk()
 		if pe, pid := ledger_patch_identity(&disk, cid); pe.id == "skill:patchme" && len(pid) == 64 {
@@ -743,6 +747,15 @@ ledger_undo_single_bulk_oob_and_refusals :: proc(t: ^testing.T) {
 		if o := item.(json.Object); string(o["id"].(json.String)) == "memory:multi" do oob_cid = u64(o["change_id"].(json.Integer))
 	}
 	testing.expect(t, oob_cid > es[2].change_id && tk_write(fm, "v3\n") && strings.contains(run_command(Ledger_Check{id = "memory:multi"}, ui).data, `"ok":true`))
+	vl3, _ := json.parse_string(run_command(Ledger_List{}, ui).data, .JSON, true, context.temp_allocator)
+	found_oob := false
+	for item in vl3.(json.Object)["changes"].(json.Array) {
+		if o := item.(json.Object); u64(o["change_id"].(json.Integer)) == oob_cid {
+			found_oob = true
+			testing.expect(t, !bool(o["undoable"].(json.Boolean)), "reconciled OOB change must be undoable=false")
+		}
+	}
+	testing.expect(t, found_oob, "reconciled OOB change row missing from Ledger_List")
 	r_oob_stale := run_command(Ledger_Undo{change_id = oob_cid}, ui)
 	testing.expect(t, !r_oob_stale.ok && strings.contains(r_oob_stale.error, "not the latest undoable"), r_oob_stale.error)
 	hit += {.Reconciled_OOB}
@@ -991,8 +1004,9 @@ ledger_damaged_register_downgrade_and_conflict_isolation :: proc(t: ^testing.T) 
 		lt_save_reload(t, sub, changed)
 		lt_check(t)
 		rb, _ := apply_ledger_undo({id = bp[1].id}, {kind = .UI})
+		testing.expect(t, !rb.ok && lt_read(lp) == changed, "refused conflict undo must not mutate ledger.json")
 		us, _ := apply_ledger_undo({change_id = safe.change_id}, {kind = .UI})
-		testing.expect(t, !rb.ok && us.ok, us.error)
+		testing.expect(t, us.ok, us.error)
 		ledger_reset(sub)
 		_, saved, why := ledger_record_internal(safe.id, .Prompt, safe.path, "user", "", "")
 		testing.expect(t, saved, why)
@@ -1794,8 +1808,9 @@ ledger_producer_intervening_edits_and_unsafe_rollback :: proc(t: ^testing.T) {
 	external, _ := strings.replace_all(lt_read(rpath), "Original editor convention", "Outside editor convention", context.temp_allocator)
 	testing.expect(t, strings.contains(external, "Outside editor convention") && tk_write(rpath, external))
 	second := run_command(Memory_Write{op = "add", target = "recall", kind = "fact", text = "Another independent note"}, ui)
+	testing.expect(t, second.ok && lt_read(rpath) != external, second.error)
 	u := run_command(Ledger_Undo{id = "memory:recall/fact.md"}, ui)
-	testing.expect(t, second.ok && u.ok && lt_read(rpath) == external, u.error)
+	testing.expect(t, u.ok && lt_read(rpath) == external, u.error)
 	lt_check(t)
 }
 

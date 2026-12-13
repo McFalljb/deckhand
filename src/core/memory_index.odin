@@ -3343,8 +3343,8 @@ memory_prune_transcript_chunk_ceiling :: proc(db: ^sq.DB, max_chunks := -1) -> (
 // Performs a single sequential scan over `tool_calls` (zero temp B-trees / 4x UNION) and skips
 // the scan altogether when `tool_strings` is empty.
 @(private = "file")
-memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> string {
-	if db == nil do return ""
+memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> (deleted: int, err: string) {
+	if db == nil do return 0, ""
 	heap := runtime.heap_allocator()
 	all_ids := make([dynamic]i64, 0, 128, heap)
 	defer delete(all_ids)
@@ -3353,7 +3353,7 @@ memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> string {
 	min_id: i64 = max(i64)
 	{
 		st, perr := sq.prepare(db, "SELECT id FROM tool_strings")
-		if perr != "" do return perr
+		if perr != "" do return 0, perr
 		defer sq.finalize(st)
 		rc := sq.step(st)
 		for ; rc == sq.ROW; rc = sq.step(st) {
@@ -3362,9 +3362,9 @@ memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> string {
 			if id > max_id do max_id = id
 			if id < min_id do min_id = id
 		}
-		if rc != sq.DONE do return strings.clone(string(sq.errmsg(db)), context.temp_allocator)
+		if rc != sq.DONE do return 0, strings.clone(string(sq.errmsg(db)), context.temp_allocator)
 	}
-	if len(all_ids) == 0 do return ""
+	if len(all_ids) == 0 do return 0, ""
 
 	use_bitset := min_id > 0 && max_id <= 8 * 1024 * 1024
 	bits: []u64
@@ -3381,7 +3381,7 @@ memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> string {
 
 	{
 		st, perr := sq.prepare(db, "SELECT model_id, tool_id, op_id, err_sig_id FROM tool_calls")
-		if perr != "" do return perr
+		if perr != "" do return 0, perr
 		defer sq.finalize(st)
 		rc := sq.step(st)
 		for ; rc == sq.ROW; rc = sq.step(st) {
@@ -3397,11 +3397,11 @@ memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> string {
 				}
 			}
 		}
-		if rc != sq.DONE do return strings.clone(string(sq.errmsg(db)), context.temp_allocator)
+		if rc != sq.DONE do return 0, strings.clone(string(sq.errmsg(db)), context.temp_allocator)
 	}
 
 	del_st, derr := sq.prepare_any(db, "DELETE FROM tool_strings WHERE id = ?1")
-	if derr != "" do return derr
+	if derr != "" do return 0, derr
 	defer sq.finalize(del_st)
 	for id in all_ids {
 		referenced := false
@@ -3417,18 +3417,21 @@ memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> string {
 			sq.clear_bindings(del_st)
 			sq.bind_int64(del_st, 1, id)
 			if rc := sq.step(del_st); rc != sq.DONE {
-				return strings.clone(string(sq.errmsg(db)), context.temp_allocator)
+				return deleted, strings.clone(string(sq.errmsg(db)), context.temp_allocator)
 			}
+			deleted += int(sq.changes(db))
 		}
 	}
-	return ""
+	return deleted, ""
 }
 
 // Prunes expired tool_calls older than tool_calls_retention_days and enforces the global soft
 // ceiling tool_calls_max_rows (oldest rows first). Runs at most
 // once a day, gated by `meta.tool_calls_last_prune_s`, so steady-state sync passes do zero scans.
+// Returns the count of deleted `tool_calls` rows in `pruned` and optionally reports deleted
+// orphan `tool_strings` rows via `orphans_pruned` so drain-only passes still trigger vacuum.
 @(private = "package")
-memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: int, err: string) {
+memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64, orphans_pruned: ^int = nil) -> (pruned: int, err: string) {
 	if db == nil do return 0, ""
 	last_s, last_ok := strconv.parse_i64(memory_read_meta_key(db, "tool_calls_last_prune_s"))
 	if last_ok && last_s > 0 && now_unix >= last_s && now_unix - last_s < 86400 {
@@ -3473,13 +3476,15 @@ memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64) -> (pruned: i
 		}
 	}
 
-	if oerr := memory_prune_orphan_tool_strings(db); oerr != "" do return pruned, oerr
+	orphan_deleted, oerr := memory_prune_orphan_tool_strings(db)
+	if oerr != "" do return pruned, oerr
 	if derr := sq.exec(db, "DELETE FROM meta WHERE key = 'tool_strings_prune_needed';"); derr != "" do return pruned, derr
 
 	_ = sq.exec(db, fmt.tprintf("INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_calls_last_prune_s', '%d');", now_unix))
 
 	if cerr := sq.commit(db); cerr != "" do return 0, cerr
 	ok_tx = true
+	if orphans_pruned != nil do orphans_pruned^ = orphan_deleted
 	return pruned, ""
 }
 
@@ -3751,8 +3756,9 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			if cerr == "" do pruned += pruned_cap
 		}
 		if !memory_sync_stopping() {
-			pruned_tc, terr := memory_prune_expired_tool_calls(db, now_prune)
-			if terr == "" do pruned += pruned_tc
+			orphans_tc := 0
+			pruned_tc, terr := memory_prune_expired_tool_calls(db, now_prune, &orphans_tc)
+			if terr == "" do pruned += pruned_tc + orphans_tc
 		}
 		// Purge unreferenced tool_strings if a removal or pre-v4 re-normalisation marked the
 		// durable meta flag (and the daily prune above did not already run and clear it).
@@ -3760,11 +3766,12 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			if berr := sq.begin_immediate(db); berr == "" {
 				ok_tx := false
 				defer if !ok_tx do sq.rollback(db)
-				if memory_prune_orphan_tool_strings(db) == "" &&
+				orphan_deleted, oerr := memory_prune_orphan_tool_strings(db)
+				if oerr == "" &&
 				   sq.exec(db, "DELETE FROM meta WHERE key = 'tool_strings_prune_needed';") == "" &&
 				   sq.commit(db) == "" {
 					ok_tx = true
-					pruned += 1
+					pruned += max(orphan_deleted, 1)
 				}
 			}
 		}

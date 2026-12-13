@@ -418,10 +418,14 @@ memory_shell_quote_arg :: proc(b: ^strings.Builder, s: string) {
 // Extracts the inner command from POSIX shell `-c` / `--command[=...]` (and fish `-C` / `--init-command[=...]`).
 // Scans leading `-`/`+` options only and stops at the first positional operand so script arguments
 // like `bash scripts/deploy.sh -c export` never false-positive.
+// When `is_fish == true` and `all_cmds != nil`, every extracted fish command (`-C`, `--init-command`,
+// `-c`, `--command`) is appended in order so callers can walk each independently.
 @(private = "package")
-memory_shell_extract_dash_c_cmd :: proc(args: []string, is_fish := false) -> string {
+memory_shell_extract_dash_c_cmd :: proc(args: []string, is_fish := false, all_cmds: ^[dynamic]string = nil) -> string {
 	saw_dash_c := false
-	init_cmd := ""
+	local_cmds: [dynamic]string
+	local_cmds.allocator = context.temp_allocator
+	out_cmds := all_cmds != nil ? all_cmds : &local_cmds
 	i := 0
 	for i < len(args) {
 		a := args[i]
@@ -434,30 +438,33 @@ memory_shell_extract_dash_c_cmd :: proc(args: []string, is_fish := false) -> str
 		}
 		if a == "--command" {
 			cmd := i + 1 < len(args) ? args[i + 1] : ""
-			if init_cmd != "" && cmd != "" do return strings.concatenate({init_cmd, "; ", cmd}, context.temp_allocator)
-			return cmd != "" ? cmd : init_cmd
+			if is_fish {
+				if cmd != "" do append(out_cmds, cmd)
+				i += 2
+				continue
+			}
+			return cmd
 		}
 		if strings.has_prefix(a, "--command=") {
 			cmd := a[len("--command="):]
-			if init_cmd != "" && cmd != "" do return strings.concatenate({init_cmd, "; ", cmd}, context.temp_allocator)
-			return cmd != "" ? cmd : init_cmd
+			if is_fish {
+				if cmd != "" do append(out_cmds, cmd)
+				i += 1
+				continue
+			}
+			return cmd
 		}
 		if is_fish {
-			if a == "--init-command" || a == "-C" {
+			if a == "--init-command" {
 				if i + 1 < len(args) {
-					init_cmd = args[i + 1]
+					if args[i + 1] != "" do append(out_cmds, args[i + 1])
 					i += 2
 					continue
 				}
 				break
 			}
 			if strings.has_prefix(a, "--init-command=") {
-				init_cmd = a[len("--init-command="):]
-				i += 1
-				continue
-			}
-			if strings.has_prefix(a, "-C") && len(a) > 2 {
-				init_cmd = a[2:]
+				if cmd := a[len("--init-command="):]; cmd != "" do append(out_cmds, cmd)
 				i += 1
 				continue
 			}
@@ -470,20 +477,54 @@ memory_shell_extract_dash_c_cmd :: proc(args: []string, is_fish := false) -> str
 			i += 1
 			continue
 		}
-		if a[0] == '-' && len(a) >= 2 && strings.index_byte(a[1:], 'c') >= 0 {
-			saw_dash_c = true
-		}
-		if (strings.index_byte(a[1:], 'o') >= 0 || strings.index_byte(a[1:], 'O') >= 0) && i + 1 < len(args) {
-			i += 2
-			continue
+		if len(a) >= 2 {
+			consumes_next := false
+			for k := 1; k < len(a); k += 1 {
+				switch a[k] {
+				case 'o', 'O':
+					if k + 1 == len(a) && i + 1 < len(args) {
+						consumes_next = true
+					}
+					k = len(a) // remaining bytes are the attached option value (e.g. `-oerrexit`, `-Oextglob`)
+				case 'c':
+					if a[0] == '-' {
+						if is_fish {
+							if k + 1 < len(a) {
+								append(out_cmds, a[k + 1:])
+							} else if i + 1 < len(args) {
+								if args[i + 1] != "" do append(out_cmds, args[i + 1])
+								consumes_next = true
+							}
+							k = len(a)
+						} else {
+							saw_dash_c = true
+						}
+					}
+				case 'C':
+					if is_fish && a[0] == '-' {
+						if k + 1 < len(a) {
+							append(out_cmds, a[k + 1:])
+						} else if i + 1 < len(args) {
+							if args[i + 1] != "" do append(out_cmds, args[i + 1])
+							consumes_next = true
+						}
+						k = len(a)
+					}
+				}
+			}
+			if consumes_next {
+				i += 2
+				continue
+			}
 		}
 		i += 1
 	}
-	cmd := (saw_dash_c && i < len(args)) ? args[i] : ""
-	if init_cmd != "" && cmd != "" {
-		return strings.concatenate({init_cmd, "; ", cmd}, context.temp_allocator)
+	if is_fish {
+		if len(out_cmds^) == 0 do return ""
+		if len(out_cmds^) == 1 do return out_cmds^[0]
+		return strings.join(out_cmds^[:], "; ", context.temp_allocator)
 	}
-	return cmd != "" ? cmd : init_cmd
+	return (saw_dash_c && i < len(args)) ? args[i] : ""
 }
 
 // Extracts the inner command from `su` options (`-c`, `-lc`, `-mc`, attached `-c'cmd'`, `--command[=...]`).
@@ -592,17 +633,51 @@ memory_shell_walk_commands :: proc(
 				}
 				if strings.has_prefix(a, "-") {
 					fi += 1
+					split_str := ""
+					has_split := false
 					if a == "-S" || a == "--split-string" {
 						if fi < len(toks) {
-							if memory_shell_walk_commands(toks[fi], visit, ud, on_max_depth, depth + 1) do return true
+							split_str = toks[fi]
+							has_split = true
 							fi += 1
 						}
 					} else if strings.has_prefix(a, "--split-string=") {
-						if memory_shell_walk_commands(a[len("--split-string="):], visit, ud, on_max_depth, depth + 1) do return true
-					} else if strings.has_prefix(a, "-S") && len(a) > 2 {
-						if memory_shell_walk_commands(a[2:], visit, ud, on_max_depth, depth + 1) do return true
-					} else if (a == "-u" || a == "-C" || a == "--unset" || a == "--chdir") && fi < len(toks) {
-						fi += 1
+						split_str = a[len("--split-string="):]
+						has_split = true
+					} else if a == "--unset" || a == "--chdir" {
+						if fi < len(toks) do fi += 1
+					} else if !strings.has_prefix(a, "--") && len(a) >= 2 {
+						// Short flags, including bundled forms like `-iS`, `-0S`, `-vS`, `-iS<str>`, `-uVAR`, `-CDIR`.
+						for k := 1; k < len(a); k += 1 {
+							switch a[k] {
+							case 'S':
+								has_split = true
+								if k + 1 < len(a) {
+									split_str = a[k + 1:]
+								} else if fi < len(toks) {
+									split_str = toks[fi]
+									fi += 1
+								}
+								k = len(a)
+							case 'u', 'C':
+								if k + 1 == len(a) && fi < len(toks) {
+									fi += 1
+								}
+								k = len(a)
+							}
+						}
+					}
+					if has_split && split_str != "" {
+						sb := strings.builder_make(context.temp_allocator)
+						strings.write_string(&sb, "env ")
+						strings.write_string(&sb, split_str)
+						for rem in toks[fi:] {
+							strings.write_byte(&sb, ' ')
+							memory_shell_quote_arg(&sb, rem)
+						}
+						if memory_shell_walk_commands(strings.to_string(sb), visit, ud, on_max_depth, depth + 1) do return true
+						fi = len(toks)
+						break
 					}
 					continue
 				}
@@ -631,7 +706,14 @@ memory_shell_walk_commands :: proc(
 		if base == "" do continue
 		switch base {
 		case "bash", "sh", "zsh", "dash", "ksh", "ash", "fish":
-			if inner := memory_shell_extract_dash_c_cmd(args, base == "fish"); inner != "" {
+			if base == "fish" {
+				fish_cmds: [dynamic]string
+				fish_cmds.allocator = context.temp_allocator
+				_ = memory_shell_extract_dash_c_cmd(args, is_fish = true, all_cmds = &fish_cmds)
+				for inner in fish_cmds {
+					if memory_shell_walk_commands(inner, visit, ud, on_max_depth, depth + 1) do return true
+				}
+			} else if inner := memory_shell_extract_dash_c_cmd(args); inner != "" {
 				if memory_shell_walk_commands(inner, visit, ud, on_max_depth, depth + 1) do return true
 			}
 		case "su":
@@ -752,6 +834,20 @@ memory_secret_cli_matches :: proc(base: string, args: []string, prose_mode := fa
 			if len(la) >= 2 && la[0] == '-' && la[1] != '-' && strings.index_byte(la[1:], 'd') >= 0 do return true
 		}
 	case "age":
+		if prose_mode {
+			i := 0
+			for i < len(args) {
+				la := strings.to_lower(args[i], context.temp_allocator)
+				if la == "" { i += 1; continue }
+				if la == "--" || !strings.has_prefix(la, "-") || la == "-" do break
+				if la == "-d" || la == "--decrypt" do return true
+				i += 1
+				if strings.index_byte(la, '=') < 0 && i < len(args) && args[i] != "" && !strings.has_prefix(args[i], "-") {
+					i += 1
+				}
+			}
+			return false
+		}
 		for a in args {
 			la := strings.to_lower(a, context.temp_allocator)
 			if la == "-d" || la == "--decrypt" do return true

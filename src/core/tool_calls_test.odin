@@ -2447,12 +2447,24 @@ tool_calls_posix_shell_argv_and_screening_parity :: proc(t: ^testing.T) {
 	// 1. POSIX -c / su / --command= / fish secret-path & denylist bypasses.
 	secret_path_cmds := []string{
 		`sh -c -e 'cat .env.local'`,
+		`zsh -oerrexit -c 'cat .env.local'`,
+		`zsh +oerrexit -c 'cat .env.local'`,
+		`bash -Oextglob -c 'cat .env.local'`,
+		`zsh -co errexit 'cat .env.local'`,
+		`zsh -coerrexit 'cat .env.local'`,
 		`fish --command='cat .env.local'`,
 		`fish -C 'cat .env.local'`,
+		`fish -C 'cat .env.local' -C 'echo ok'`,
+		`fish --command='echo ok' -C 'cat .env.local'`,
+		`fish -c 'echo ok' -C 'cat .env.local'`,
 		`su --command='cat .env.local'`,
 		`su -s /bin/sh -c 'cat .env.local'`,
 		`sudo -- bash -c 'cat .env.local'`,
 		`env --split-string='cat .env.local'`,
+		`env -iS 'cat .env.local'`,
+		`env -iS'cat .env.local'`,
+		`env -S 'bash -c' 'cat .env.local'`,
+		`env --split-string='bash -c' 'cat .env.local'`,
 		`KEY=~/.ssh/id_rsa`,
 	}
 	for cmd in secret_path_cmds {
@@ -2464,9 +2476,11 @@ tool_calls_posix_shell_argv_and_screening_parity :: proc(t: ^testing.T) {
 	secret_deny_cmds := []string{
 		`bash -c -- 'sops -d secrets.yaml'`,
 		`sh -c -e 'sops -d secrets.yaml'`,
+		`zsh -oerrexit -c 'sops -d secrets.yaml'`,
 		`su -lc 'sops -d secrets.yaml'`,
 		`su --command='sops -d secrets.yaml'`,
 		`fish --command='sops -d secrets.yaml'`,
+		`fish -C 'sops -d secrets.yaml' -C 'echo ok'`,
 		`kubectl -n prod get secret db-creds`,
 		`kubectl --all-namespaces get pods,secrets`,
 		`op --account work read op://vault/item/pw`,
@@ -2484,6 +2498,7 @@ tool_calls_posix_shell_argv_and_screening_parity :: proc(t: ^testing.T) {
 	for cmd in ([]string{
 		`bash scripts/deploy.sh -c export`,
 		`sh run.sh -color env`,
+		`zsh -onoclobber scripts/deploy.sh`,
 	}) {
 		_, hash, _, _, secret := tool_calls_classify_op("bash", tc_json(t, tc_cmd(cmd)), "/Users/fakeacct", "/home/realacct")
 		testing.expectf(t, !secret && hash != 0,
@@ -2550,6 +2565,8 @@ tool_calls_posix_shell_argv_and_screening_parity :: proc(t: ^testing.T) {
 		"Command failed: kubectl --all-namespaces get pods,secrets: K8S_COMMA_CANARY",
 		"Command failed: op --account work read op://vault/item/pw: OP_FLAG_CANARY",
 		"Command failed: vault -namespace=prod kv get secret/prod: VAULT_FLAG_CANARY",
+		"Error: age -d secret.age: CANARY",
+		"age --decrypt failed: AGE_DECRYPT_CANARY",
 	}
 	for msg in must_redact_prose {
 		tr: Tool_Call_Tracker
@@ -2564,11 +2581,13 @@ tool_calls_posix_shell_argv_and_screening_parity :: proc(t: ^testing.T) {
 			"orphan result must redact %q, got %q", cut_utf8(msg, 80), len(tr2.rows) == 1 ? tr2.rows[0].err_sig : "")
 	}
 
-	// Prose negative controls: English words containing op/vault/pass must NOT false-positive.
+	// Prose negative controls: English words containing op/vault/pass/age must NOT false-positive.
 	for msg in ([]string{
 		"Invalid op: cannot read file",
 		"vault failed to read",
 		"pass test failed: show output",
+		"Error: cache age limit -1d invalid",
+		"max age check failed; rerun with -debug",
 	}) {
 		tr: Tool_Call_Tracker
 		tool_tracker_init(&tr, "/Users/fakeacct", "/home/realacct", alloc)
@@ -2666,5 +2685,34 @@ tool_calls_invalid_transition_and_drain_only_gc :: proc(t: ^testing.T) {
 	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'drain_only_orphan_canary_') > 0")
 	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
 	// Deleting 400 x ~210B rows frees >15 SQLite pages; PRAGMA incremental_vacuum(200) must reclaim them to 0.
+	tc_query(t, db, 0, "PRAGMA freelist_count")
+
+	// 3. Drain-only pass when the 24h daily prune gate is open (tool_calls_last_prune_s unset,
+	//    0 expired tool_calls, orphan tool_strings present) must STILL reclaim freed pages to 0.
+	{
+		memory_query_db_close()
+		rw, oerr := sq.open_readwrite(memory_db_path())
+		if !testing.expectf(t, rw != nil && oerr == "", "open rw open-gate: %s", oerr) do return
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, "BEGIN IMMEDIATE;\n")
+		pad := strings.repeat("y", 180, context.temp_allocator)
+		for i in 0 ..< 400 {
+			fmt.sbprintf(&sb, "INSERT INTO tool_strings(val) VALUES ('open_gate_orphan_canary_%04d_%s');\n", i, pad)
+		}
+		strings.write_string(&sb, "DELETE FROM meta WHERE key = 'tool_calls_last_prune_s';\n")
+		strings.write_string(&sb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_strings_prune_needed', '1');\nCOMMIT;")
+		testing.expect_value(t, sq.exec(rw, strings.to_string(sb)), "")
+		sq.close(rw)
+	}
+
+	job2 := memory_sync_job_make(full = false, budgeted = false)
+	defer memory_sync_job_free(job2)
+	st2, serr2 := memory_sync_run_job(job2)
+	testing.expect_value(t, serr2, "")
+	testing.expect_value(t, st2.indexed, 0)
+
+	db = tc_db(t)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'open_gate_orphan_canary_') > 0")
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
 	tc_query(t, db, 0, "PRAGMA freelist_count")
 }

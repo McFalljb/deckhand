@@ -806,8 +806,9 @@ settings_page_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 			toast_show("Timed out waiting for Deckhand's background core", true)
 		}
 	}
-	for kind in Atlas_Op_Kind.Agy_Add ..= Atlas_Op_Kind.Mod_Check {
-		if atlas_ops_poll(timeout, kind) do changed = true
+	for kind in Atlas_Op_Kind {
+		if len(atlas_page.ops) == 0 do break
+		if atlas_op_is_settings(kind) && atlas_ops_poll(timeout, kind) do changed = true
 	}
 	// Run check is available again once Mod_Check replies, before its forced reload finishes.
 	if sp_pol.mod_check_await_mods && !atlas_page.res[.Mods].load.async.active {

@@ -36,14 +36,17 @@ rl_env :: proc(t: ^testing.T, tag: string) -> Review_Env {
 	// Callers register free_all(context.temp_allocator) once at @(test) entry so it runs LAST.
 	testing.cleanup(t, proc(_: rawptr) {
 		context.allocator = runtime.heap_allocator()
+		claude_accounts_gen += 1
 		pending_proposals_reset_cache_for_test()
 		_ = pending_proposals_refresh()
 	}, nil)
 	tk_atlas_use(t, h)
+	tk_env(t, "HOME", env.root)
 	tk_env(t, "CLAUDE_CONFIG_DIR", env.claude)
 	tk_env(t, "PI_CODING_AGENT_DIR", env.pi)
 	tk_env(t, "CODEX_HOME", env.codex)
 	tk_env_unset(t, "COPILOT_HOME")
+	claude_accounts_gen += 1
 
 	heap := runtime.heap_allocator()
 	saved := new_clone(Rl_Cleanup{

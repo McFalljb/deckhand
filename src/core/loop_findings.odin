@@ -487,6 +487,7 @@ loop_op :: proc(id: string, v: u64, op: Loop_Op, by: string) -> string {
 	copy(list, loop_store.snap.findings)
 	list[i] = n
 	why = loop_commit_locked(list, loop_store.snap.seeded, n.id, false)
+	when ODIN_TEST do if why == "" do assert(n.v > old.v)
 	if strings.has_prefix(why, "already a finding for") {
 		// one open finding per target: the other one goes first
 		st, is_start := op.(Loop_Start)
@@ -849,6 +850,32 @@ loop_store_publish_locked :: proc(path: string, arena: virtual.Arena, snap: Loop
 	}
 	loop_store.loaded = true
 	loop_store.version += 1
+}
+
+// Check the published snapshot, not the input file (which may have needed repairs).
+// A recovered PR URL is untrusted: only the link exposed to the owner must be canonical.
+@(private = "package")
+loop_findings_check :: proc() -> string {
+	sync.guard(&loop_store.mu)
+	loop_store_load_locked()
+	snap := loop_store.snap
+	if snap.load_error != "" do return snap.load_error
+	if len(snap.findings) > LOOP_FINDINGS_MAX do return "too many findings"
+	seeds := make(map[string]bool, context.temp_allocator)
+	for s in snap.seeded {
+		if !loop_sha_full(s) || seeds[s] do return "invalid or duplicate seed"
+		seeds[s] = true
+	}
+	for f, i in snap.findings {
+		if why := loop_check(f); why != "" do return why
+		if !loop_decision_ok(f) do return "decision conflicts with progress"
+		if f.seed != "" && !seeds[f.seed] do return "missing seed"
+		if why := loop_conflict(snap.findings[:i], f, ""); why != "" do return why
+		for a in loop_finding_wire(snap.findings, i).attempts {
+			if a.pr.url != "" && loop_pr_diff_url(a.pr.url, a.pr.number) == "" do return "unsafe PR link"
+		}
+	}
+	return ""
 }
 
 // Tests: forget the snapshot (the next use reads the file again).

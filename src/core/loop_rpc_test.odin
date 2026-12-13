@@ -973,12 +973,24 @@ loop_rpc_round1_regressions :: proc(t: ^testing.T) {
 	loop_rpc_tick()
 	testing.expect_value(t, len(loop_merge_intents_list()), 0)
 
-	// 9. P0 #1: Pure PR discovery parser validates number, baseRefName, canonical owner/repo URL, and 40-hex headRefOid!
+	// 9. P0 #1 & R2 P2 #3: Pure PR discovery parser validates number, baseRefName, canonical owner/repo URL,
+	//    40-hex headRefOid, and fails closed unless isCrossRepository is explicitly false (no fork shadowing!).
 	{
 		good_sha := lrpc_sha('a')
-		raw := fmt.tprintf(`[{{"number":88,"url":"https://github.com/acme/tools/pull/88","headRefOid":"%s","baseRefName":"main"}}]`, good_sha)
+		raw := fmt.tprintf(`[{{"number":88,"url":"https://github.com/acme/tools/pull/88","headRefOid":"%s","baseRefName":"main","isCrossRepository":false}}]`, good_sha)
 		d_ok := loop_gh_parse_open_pr_list(raw, "acme/tools", "main", context.temp_allocator)
 		testing.expectf(t, d_ok.found && d_ok.pr_number == 88 && d_ok.head_sha == good_sha && d_ok.base_ref == "main", "valid PR discovered: %v", d_ok)
+		// Fork PR (isCrossRepository: true) before same-repo PR MUST be skipped in favor of same-repo PR!
+		fork_then_same := fmt.tprintf(
+			`[{{"number":77,"url":"https://github.com/acme/tools/pull/77","headRefOid":"%s","baseRefName":"main","isCrossRepository":true}},{{"number":89,"url":"https://github.com/acme/tools/pull/89","headRefOid":"%s","baseRefName":"main","isCrossRepository":false}}]`,
+			good_sha, good_sha,
+		)
+		d_same := loop_gh_parse_open_pr_list(fork_then_same, "acme/tools", "main", context.temp_allocator)
+		testing.expectf(t, d_same.found && d_same.pr_number == 89, "fork PR skipped for same-repo PR #89: %v", d_same)
+		// Missing isCrossRepository MUST fail closed!
+		missing_cross := fmt.tprintf(`[{{"number":88,"url":"https://github.com/acme/tools/pull/88","headRefOid":"%s","baseRefName":"main"}}]`, good_sha)
+		d_missing := loop_gh_parse_open_pr_list(missing_cross, "acme/tools", "main", context.temp_allocator)
+		testing.expect(t, !d_missing.found, "missing isCrossRepository must fail closed")
 		// Wrong base_branch must be rejected!
 		d_bad_base := loop_gh_parse_open_pr_list(raw, "acme/tools", "release", context.temp_allocator)
 		testing.expect(t, !d_bad_base.found, "mismatched baseRefName rejected")
@@ -986,9 +998,142 @@ loop_rpc_round1_regressions :: proc(t: ^testing.T) {
 		d_bad_repo := loop_gh_parse_open_pr_list(raw, "evil/tools", "main", context.temp_allocator)
 		testing.expect(t, !d_bad_repo.found, "mismatched owner_repo URL rejected")
 		// Short/invalid headRefOid must be rejected!
-		bad_sha_raw := `[{"number":88,"url":"https://github.com/acme/tools/pull/88","headRefOid":"abc123","baseRefName":"main"}]`
+		bad_sha_raw := `[{"number":88,"url":"https://github.com/acme/tools/pull/88","headRefOid":"abc123","baseRefName":"main","isCrossRepository":false}]`
 		d_bad_sha := loop_gh_parse_open_pr_list(bad_sha_raw, "acme/tools", "main", context.temp_allocator)
 		testing.expect(t, !d_bad_sha.found, "non-40-hex headRefOid rejected")
+	}
+
+	// 10. R2 P1 #1: Blocking gh PR discovery in loop_fix_proc_reaper must NOT block loop_rpc_tick() on the core thread!
+	{
+		fid4, err4 := loop_finding_add({
+			case_id = "case_pc_777777777777",
+			title   = "Non-blocking reaper tick",
+			cause   = "test",
+			change  = "test",
+			repo    = "tools",
+			target  = {key = "err:reaper_tick", tools = {"bash"}, version = 3},
+		})
+		if testing.expectf(t, err4 == "", "add fid4: %s", err4) {
+			@(static) r2_sync_gate: sync.Mutex
+			@(static) r2_sync_entered: bool
+			r2_sync_entered = false
+			blocked_sync_pr :: proc(owner_repo, head_branch, base_branch: string, gh_env: []string, allocator := context.temp_allocator) -> Loop_Fix_PR_Discovery {
+				sync.atomic_store(&r2_sync_entered, true)
+				sync.lock(&r2_sync_gate)
+				sync.unlock(&r2_sync_gate)
+				return {found = false, err = strings.clone("gated no PR", allocator)}
+			}
+			sync.lock(&r2_sync_gate)
+			loop_rpc_hooks_set({
+				reserve_fn = lrpc_reserve_fn,
+				worker_fn  = exit0_pr_worker,
+				probe_fn   = lrpc_probe_fn,
+				merge_fn   = lrpc_merge_fn,
+				sync_pr_fn = blocked_sync_pr,
+				now_fn     = lrpc_now_fn,
+			})
+			r_nb := run_command(Loop_Finding_Fix{id = fid4, v = 1, action = "fix"}, phone)
+			testing.expectf(t, r_nb.ok, "start fid4: %s", r_nb.error)
+			for _ in 0 ..< 100 {
+				if sync.atomic_load(&r2_sync_entered) do break
+				time.sleep(10 * time.Millisecond)
+			}
+			testing.expect(t, sync.atomic_load(&r2_sync_entered), "reaper entered blocking sync_pr_fn")
+			tick_start := time.tick_now()
+			loop_rpc_tick()
+			tick_elapsed := time.tick_since(tick_start)
+			testing.expectf(t, tick_elapsed < 100 * time.Millisecond, "loop_rpc_tick blocked %v while reaper was in gh sync", tick_elapsed)
+			sync.unlock(&r2_sync_gate)
+			testing.expect(t, loop_fix_workers_wait(5 * time.Second), "fid4 reaper drained cleanly after gate release")
+		}
+	}
+
+	// 11. R2 P1 #2: Fast-exiting workers completing BEFORE loop_fix_lane_start's post-spawn check must return
+	//     ok == true with truthful .PR_Open or .Failed phase (never "fix or revert lane was stopped")!
+	{
+		fid5, err5 := loop_finding_add({
+			case_id = "case_pc_888888888888",
+			title   = "Fast-exiting worker phases",
+			cause   = "test",
+			change  = "test",
+			repo    = "tools",
+			target  = {key = "err:fast_exit", tools = {"bash"}, version = 3},
+		})
+		if testing.expectf(t, err5 == "", "add fid5: %s", err5) {
+			fast_fail_worker :: proc(job: Loop_Fix_Job, brief: string, allocator := context.temp_allocator) -> Loop_Fix_Dispatch_Result {
+				argv := [?]string{"/usr/bin/false"}
+				_, err := loop_fix_worker_spawn_argv(job.finding_id, job.attempt_n, job.worktree_path, argv[:], "", "", timeout = 5 * time.Second)
+				if err != "" do return {started = false, err = strings.clone(err, allocator)}
+				_ = loop_fix_workers_wait(5 * time.Second)
+				return {started = true}
+			}
+			loop_rpc_hooks_set({
+				reserve_fn = lrpc_reserve_fn,
+				worker_fn  = fast_fail_worker,
+				probe_fn   = lrpc_probe_fn,
+				merge_fn   = lrpc_merge_fn,
+				now_fn     = lrpc_now_fn,
+			})
+			r_ff := run_command(Loop_Finding_Fix{id = fid5, v = 1, action = "fix"}, phone)
+			testing.expectf(t, r_ff.ok, "fast-failing worker must return ok=true (not stopped): %s", r_ff.error)
+			ff_wire: Atlas_Wire_Loop_Fix_Result
+			if r_ff.ok && wire_check(t, "loop_finding_fix", r_ff.data, &ff_wire) {
+				testing.expect_value(t, ff_wire.phase, "failed")
+			}
+
+			// Fast-exiting PR-opening worker completing before worker_fn returns:
+			head91 := lrpc_sha('9')
+			lrpc_mock.probe_live = {
+				owner_repo = "acme/tools", pr_number = 91, url = "https://github.com/acme/tools/pull/91",
+				state = "open", mergeable = true, base_ref = "main", base_sha = base_sha, head_sha = head91,
+				additions = 4, deletions = 1, size_known = true, files = {"src/app.odin"}, files_complete = true,
+				ci_state = "success", ci_sha = head91, review_decision = "approve", review_sha = head91,
+				reviewer_distinct = true, head_ref = fmt.tprintf("loop/%s-a2", fid5), head_repo = "acme/tools",
+			}
+			sync_pr_91 :: proc(owner_repo, head_branch, base_branch: string, gh_env: []string, allocator := context.temp_allocator) -> Loop_Fix_PR_Discovery {
+				return Loop_Fix_PR_Discovery{
+					found     = true,
+					pr_number = 91,
+					pr_url    = strings.clone("https://github.com/acme/tools/pull/91", allocator),
+					head_sha  = strings.clone(lrpc_sha('9'), allocator),
+					base_ref  = strings.clone("main", allocator),
+				}
+			}
+			fast_pr_worker :: proc(job: Loop_Fix_Job, brief: string, allocator := context.temp_allocator) -> Loop_Fix_Dispatch_Result {
+				argv := [?]string{"/usr/bin/true"}
+				_, err := loop_fix_worker_spawn_argv(
+					job.finding_id, job.attempt_n, job.worktree_path, argv[:], "", "",
+					timeout     = 5 * time.Second,
+					owner_repo  = job.owner_repo,
+					head_branch = job.branch,
+					base_branch = "main",
+					gh_env      = loop_gh_env(context.temp_allocator),
+					projects    = state.projects[:],
+					hooks       = loop_rpc_hooks_snapshot(),
+				)
+				if err != "" do return {started = false, err = strings.clone(err, allocator)}
+				_ = loop_fix_workers_wait(5 * time.Second)
+				return {started = true}
+			}
+			loop_rpc_hooks_set({
+				reserve_fn = lrpc_reserve_fn,
+				worker_fn  = fast_pr_worker,
+				probe_fn   = lrpc_probe_fn,
+				merge_fn   = lrpc_merge_fn,
+				sync_pr_fn = sync_pr_91,
+				now_fn     = lrpc_now_fn,
+			})
+			f5_cur: Atlas_Wire_Finding
+			if wire_run(t, Loop_Finding_Get{fid5}, &f5_cur) {
+				r_fp := run_command(Loop_Finding_Fix{id = fid5, v = f5_cur.v, action = "fix"}, phone)
+				testing.expectf(t, r_fp.ok, "fast PR-opening worker must return ok=true (not stopped): %s", r_fp.error)
+				fp_wire: Atlas_Wire_Loop_Fix_Result
+				if r_fp.ok && wire_check(t, "loop_finding_fix", r_fp.data, &fp_wire) {
+					testing.expect_value(t, fp_wire.phase, "pr_open")
+					testing.expect_value(t, fp_wire.pr_number, 91)
+				}
+			}
+		}
 	}
 }
 

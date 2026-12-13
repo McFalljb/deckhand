@@ -1666,5 +1666,46 @@ test("Findings v4 round-1 regressions: real Core stale-CAS preview reload, no do
     assert.equal(cardOf(rowA.id).button("Confirm merge"), null, "Finding A preview MUST be disarmed when Finding B preview opens");
     assert.ok(cardOf(rowB.id).button("Confirm merge"), "Finding B preview armed");
     assert.equal(root.findAll((el) => el.getAttribute("data-merge-preview") !== null).length, 1, "at most 1 active merge preview");
+
+    // 4. R2 P1 #4: Switching Atlas tab Insights -> Chat -> Insights MUST unmount & disarm active merge preview!
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "chat" }));
+    await flush();
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "insights" }));
+    await flush();
+    await flush();
+    assert.equal(root.find((el) => el.getAttribute("data-merge-preview") !== null), null, "Atlas tab switch Insights -> Chat -> Insights MUST disarm merge preview");
+
+    // 5. R2 P1 #4: Late-resolving merge_preview RPC after switching away from Insights must be dropped!
+    let resolveLate: ((v: any) => void) | undefined;
+    const origRun = app.link.run;
+    app.link.run = async (c: any) => {
+      if (c.type === "loop_finding_merge_preview") {
+        return await new Promise((resolve) => { resolveLate = resolve; });
+      }
+      return origRun(c);
+    };
+    cardOf(rowA.id).button("Review & Merge")!.click();
+    await flush();
+    assert.ok(resolveLate, "late merge_preview in flight");
+    const fireLate = resolveLate as (v: any) => void;
+    // Unmount Insights before reply arrives!
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox" }));
+    await flush();
+    fireLate({
+      ok: true,
+      data: {
+        outcome: "preview_ready", continue_on_mac: false, merge_token: "9999888877776666",
+        repo: "acme/tools", pr_number: 11, pr_url: "https://github.com/acme/tools/pull/11",
+        base_ref: "main", base_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        additions: 5, deletions: 1, files: ["src/a.odin"], ci_state: "success", review_decision: "approve",
+      },
+    });
+    await flush();
+    // Switch back to Insights -> preview MUST NOT be armed!
+    app.link.run = origRun;
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "insights" }));
+    await flush();
+    await flush();
+    assert.equal(root.find((el) => el.getAttribute("data-merge-preview") !== null), null, "late preview resolved while unmounted MUST be dropped");
   });
 });

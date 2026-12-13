@@ -12,7 +12,6 @@ import { Bell } from "./Bell.tsx";
 import { ConfirmBar, CopySheet, LinkSheet, Menu, Sheet, Toasts, type ToastItem } from "./Overlays.tsx";
 import { PanelsSheet, PhoneHome, PhoneSession, SelectSheet } from "./Phone.tsx";
 import { AtlasPage } from "./AtlasPage.tsx";
-import { clearAtlasHarnessMergePreview } from "./atlas/harness.ts";
 import { fitFor, focusedFit, setTermFont, termFontSize } from "./Term.tsx";
 import { pairScreen } from "../ui/pair.ts";
 import { forgetTypingMode, initialPhoneScreen } from "./phone.ts";
@@ -321,9 +320,6 @@ function Away({ s }: { s: Extract<Screen, { kind: "away" }> }) {
 export function Main() {
   const app = useApp();
   const { store } = app;
-  useEffect(() => {
-    clearAtlasHarnessMergePreview(app.link);
-  }, [app.overlay.atlas, app.link]);
   if (!store.ready) return <div class="loading">Connecting…</div>;
   const stale = store.stale || app.link.status.kind === "reconnecting";
   const session = app.route.screen === "session" && app.route.session ? <PhoneSession id={app.route.session} /> : null;

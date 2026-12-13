@@ -179,7 +179,7 @@ loop_worker_env_snapshot :: proc(allocator: runtime.Allocator) -> []string {
 	return out[:]
 }
 
-// Pure parser & validator for `gh pr list --json number,url,headRefOid,baseRefName` output.
+// Pure parser & validator for `gh pr list --json number,url,headRefOid,baseRefName,isCrossRepository` output.
 @(private = "package")
 loop_gh_parse_open_pr_list :: proc(
 	raw_json: string,
@@ -202,6 +202,9 @@ loop_gh_parse_open_pr_list :: proc(
 	for item in arr {
 		obj, ook := item.(json.Object)
 		if !ook do continue
+		// Fail closed unless isCrossRepository is explicitly false so fork PRs cannot shadow same-repo PRs.
+		is_cross, cross_ok := obj["isCrossRepository"].(json.Boolean)
+		if !cross_ok || bool(is_cross) do continue
 		num := 0
 		if nv, nok := obj["number"]; nok {
 			switch x in nv {
@@ -250,7 +253,7 @@ loop_gh_find_open_pr :: proc(
 		"--repo", fmt.tprintf("github.com/%s", canon_or),
 		"--head", head_branch,
 		"--state", "open",
-		"--json", "number,url,headRefOid,baseRefName",
+		"--json", "number,url,headRefOid,baseRefName,isCrossRepository",
 	}
 	out, st := run_group(argv[:], LOOP_GH_TIMEOUT, cap = LOOP_GH_OUTPUT_MAX, env_vars = env)
 	if st != .Ok {
@@ -332,7 +335,27 @@ loop_fix_proc_exited_unreaped :: proc(pid: posix.pid_t) -> (exited: bool, echild
 @(private = "file")
 loop_fix_proc_reaper :: proc(t: ^thread.Thread) {
 	p := (^Loop_Fix_Proc)(t.data)
+	th := p.th
 	context.allocator = runtime.heap_allocator()
+	// Outer defer runs AFTER free_all(temp_allocator) and AFTER all blocking gh discovery/sync completes,
+	// so loop_rpc_tick() never blocks in thread.join(th) and loop_rpc_shutdown()/loop_fix_workers_wait()
+	// wait cleanly until all reaper work finishes.
+	defer {
+		sync.lock(&loop_fix_procs_mu)
+		for cur, i in loop_fix_procs {
+			if cur == p {
+				ordered_remove(&loop_fix_procs, i)
+				break
+			}
+		}
+		loop_fix_proc_free(p)
+		if loop_fix_procs_done_threads.allocator.procedure == nil {
+			loop_fix_procs_done_threads = make([dynamic]^thread.Thread, 0, 4, runtime.heap_allocator())
+		}
+		append(&loop_fix_procs_done_threads, th)
+		sync.cond_broadcast(&loop_fix_procs_cond)
+		sync.unlock(&loop_fix_procs_mu)
+	}
 	defer free_all(context.temp_allocator)
 
 	deadline := time.tick_add(p.started_at, p.timeout)
@@ -355,46 +378,38 @@ loop_fix_proc_reaper :: proc(t: ^thread.Thread) {
 		if !stopped && !timed_out && time.tick_diff(time.tick_now(), deadline) <= 0 {
 			timed_out = true
 			sync.lock(&loop_fix_procs_mu)
-			_ = posix.kill(-p.pid, .SIGTERM)
+			if p.pid > 0 do _ = posix.kill(-p.pid, .SIGTERM)
 			sync.unlock(&loop_fix_procs_mu)
 			kill_at = time.tick_add(time.tick_now(), 2 * time.Second)
 		}
 		if (stopped || timed_out) && !killed && time.tick_diff(time.tick_now(), kill_at) <= 0 {
 			killed = true
 			sync.lock(&loop_fix_procs_mu)
-			_ = posix.kill(-p.pid, .SIGKILL)
+			if p.pid > 0 do _ = posix.kill(-p.pid, .SIGKILL)
 			sync.unlock(&loop_fix_procs_mu)
 		}
 		time.sleep(50 * time.Millisecond)
 	}
 
-	// Remove from active registry BEFORE waitpid so loop_fix_worker_kill can never signal a reused PID.
+	// Disarm p.pid under lock BEFORE SIGKILL/waitpid so loop_fix_worker_kill / loop_rpc_shutdown
+	// can never signal a reused PID, while keeping p registered until this reaper finishes gh sync.
 	sync.lock(&loop_fix_procs_mu)
-	for cur, i in loop_fix_procs {
-		if cur == p {
-			ordered_remove(&loop_fix_procs, i)
-			break
-		}
-	}
-	if loop_fix_procs_done_threads.allocator.procedure == nil {
-		loop_fix_procs_done_threads = make([dynamic]^thread.Thread, 0, 4, runtime.heap_allocator())
-	}
-	append(&loop_fix_procs_done_threads, p.th)
-	sync.cond_broadcast(&loop_fix_procs_cond)
+	pid := p.pid
+	p.pid = 0
 	sync.unlock(&loop_fix_procs_mu)
 
 	// Kill any surviving grandchildren in the worker's process group BEFORE reaping the leader
-	// so p.pid / -p.pid cannot be reused by another process (matches changes_run.odin:325).
-	if !echild {
-		_ = posix.kill(-p.pid, .SIGKILL)
+	// so pid / -pid cannot be reused by another process (matches changes_run.odin:325).
+	if !echild && pid > 0 {
+		_ = posix.kill(-pid, .SIGKILL)
 	}
 
 	wstatus: i32
 	reaped := false
-	if !echild {
+	if !echild && pid > 0 {
 		for {
-			r := posix.waitpid(p.pid, &wstatus, {})
-			if r == p.pid {
+			r := posix.waitpid(pid, &wstatus, {})
+			if r == pid {
 				reaped = true
 				break
 			}
@@ -424,6 +439,8 @@ loop_fix_proc_reaper :: proc(t: ^thread.Thread) {
 				} else {
 					disc = loop_gh_find_open_pr(p.owner_repo, p.head_branch, p.base_branch, p.gh_env, context.temp_allocator)
 				}
+				// Re-check stop_requested after blocking gh discovery so concurrent stop/shutdown wins cleanly.
+				if sync.atomic_load(&p.stop_requested) do return
 				head_low := strings.to_lower(strings.trim_space(disc.head_sha), context.temp_allocator)
 				url_or, url_num, url_ok := loop_pr_url_parse(disc.pr_url, context.temp_allocator)
 				base_ok := p.base_branch == "" || disc.base_ref == p.base_branch
@@ -450,13 +467,11 @@ loop_fix_proc_reaper :: proc(t: ^thread.Thread) {
 					fail_reason = "fix worker exited without opening a valid PR"
 				}
 			}
-			if !attached {
+			if !attached && !sync.atomic_load(&p.stop_requested) {
 				loop_fix_lane_mark_failed(p.finding_id, p.attempt_n, fail_reason, now_override = now)
 			}
 		}
 	}
-
-	loop_fix_proc_free(p)
 }
 
 // Terminates any active fix worker process group for finding_id (or exact attempt_n when > 0)
@@ -473,7 +488,7 @@ loop_fix_worker_kill :: proc(finding_id: string, attempt_n := 0) -> bool {
 		if p.finding_id != finding_id do continue
 		if attempt_n > 0 && p.attempt_n != attempt_n do continue
 		sync.atomic_store(&p.stop_requested, true)
-		_ = posix.kill(-p.pid, .SIGTERM)
+		if p.pid > 0 do _ = posix.kill(-p.pid, .SIGTERM)
 		signalled = true
 	}
 	sync.unlock(&loop_fix_procs_mu)
@@ -1028,7 +1043,7 @@ loop_rpc_shutdown :: proc() {
 	loop_fix_procs_shutdown_flag = true
 	for p in loop_fix_procs {
 		sync.atomic_store(&p.stop_requested, true)
-		_ = posix.kill(-p.pid, .SIGTERM)
+		if p.pid > 0 do _ = posix.kill(-p.pid, .SIGTERM)
 	}
 	for len(loop_fix_procs) > 0 {
 		sync.cond_wait(&loop_fix_procs_cond, &loop_fix_procs_mu)

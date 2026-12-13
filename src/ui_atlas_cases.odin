@@ -1694,10 +1694,18 @@ atlas_finding_fix_done :: proc(kind: Atlas_Op_Kind, r: core.Result, _, _, _: str
 	if atlas_decode_temp(r.data, &w) {
 		switch kind {
 		case .Finding_Fix:
-			toast_show(w.pr_number > 0 ? fmt.tprintf("Fix opened PR #%d", w.pr_number) : "Fix started in isolated worktree")
+			if w.phase == "failed" {
+				toast_show(w.blocker != "" ? w.blocker : "Fix failed", err = true)
+			} else {
+				toast_show(w.pr_number > 0 ? fmt.tprintf("Fix opened PR #%d", w.pr_number) : "Fix started in isolated worktree")
+			}
 			return true
 		case .Finding_Revert:
-			toast_show(w.pr_number > 0 ? fmt.tprintf("Revert opened PR #%d", w.pr_number) : "Revert started in isolated worktree")
+			if w.phase == "failed" {
+				toast_show(w.blocker != "" ? w.blocker : "Revert failed", err = true)
+			} else {
+				toast_show(w.pr_number > 0 ? fmt.tprintf("Revert opened PR #%d", w.pr_number) : "Revert started in isolated worktree")
+			}
 			return true
 		case .Finding_Stop:
 			toast_show("Stopped fix lane (partial worktree kept on disk)")

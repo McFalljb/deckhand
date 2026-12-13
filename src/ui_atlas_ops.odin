@@ -10,7 +10,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:strings"
-import "core:sync"
 import "core:time"
 import "core"
 
@@ -169,6 +168,8 @@ Atlas_Async_Op :: struct {
 	pending_req:   u64,       // non-zero when Core replied pending=true and we await Finished_Event
 	pending_since: time.Tick,
 	pending_sock:  rawptr,
+	finished_ok:   bool,        // true once matching main-thread Finished_Event arrived for this op
+	finished_res:  core.Result, // heap-cloned result wiped via core.trust_wipe on consume/cancel/clear
 	await_res:     bit_set[Atlas_Resource], // non-empty after ok reply while follow-up resource refresh is in flight
 	key:           string, // heap; item id / target / proposal id for per-item in-flight guards
 	arg1:          string, // heap; verb / op / label / mode
@@ -693,98 +694,53 @@ atlas_page_tick :: proc() -> bool {
 
 // ---- Non-blocking Atlas action runner (backed by Client_Async + Atlas_Op_Spec) ----
 
-// Private Finished_Event queue for long_running Atlas ops that answer pending=true.
 @(private = "file")
-atlas_ops_finished_mu: sync.Mutex
-@(private = "file")
-atlas_ops_finished: [dynamic]core.Finished_Event
-
-@(private = "file")
-atlas_ops_finished_wipe_free :: proc(f: core.Finished_Event) {
-	if f.result.data != "" do core.trust_wipe(transmute([]u8)f.result.data)
-	if f.result.error != "" do core.trust_wipe(transmute([]u8)f.result.error)
-	if f.result.confirm_token != "" do core.trust_wipe(transmute([]u8)f.result.confirm_token)
-	core.result_free(f.result)
+atlas_op_wipe_finished :: proc(op: ^Atlas_Async_Op) {
+	if !op.finished_ok do return
+	if op.finished_res.data != "" do core.trust_wipe(transmute([]u8)op.finished_res.data)
+	if op.finished_res.error != "" do core.trust_wipe(transmute([]u8)op.finished_res.error)
+	if op.finished_res.confirm_token != "" do core.trust_wipe(transmute([]u8)op.finished_res.confirm_token)
+	core.result_free(op.finished_res)
+	op.finished_res = {}
+	op.finished_ok = false
 }
 
-@(private = "file")
-atlas_ops_awaits_req :: proc(req_id: u64) -> bool {
-	if req_id == 0 do return false
-	for &op in atlas_page.ops {
-		if !atlas_op_spec(op.kind).awaits_pending do continue
-		if op.pending_req == req_id do return true
-		if op.pending_req == 0 && op.async.req_id != "" {
-			if rid, ok := client.pending[op.async.req_id]; ok && rid == req_id do return true
-		}
-	}
-	return false
-}
-
+// Main-thread delivery of private Finished_Events directly onto their owning awaits_pending op,
+// strictly bound to both request_id and the active core socket pointer.
 atlas_ops_on_event :: proc(ev: core.Event) {
 	f, ok := ev.(core.Finished_Event)
 	if !ok || f.request_id == 0 do return
-	if !atlas_ops_awaits_req(f.request_id) do return
+	if client.sock != nil && client.lost do return
+	cur_sock := rawptr(client.sock)
 	heap := runtime.heap_allocator()
-	sync.lock(&atlas_ops_finished_mu)
-	defer sync.unlock(&atlas_ops_finished_mu)
-	for cur in atlas_ops_finished {
-		if cur.request_id == f.request_id do return
-	}
-	if len(atlas_ops_finished) >= 32 {
-		atlas_ops_finished_wipe_free(atlas_ops_finished[0])
-		ordered_remove(&atlas_ops_finished, 0)
-	}
-	if atlas_ops_finished.allocator.procedure == nil {
-		atlas_ops_finished = make([dynamic]core.Finished_Event, 0, 4, heap)
-	}
-	append(&atlas_ops_finished, core.Finished_Event{
-		request_id = f.request_id,
-		result     = core.result_clone(f.result, heap),
-		private    = f.private,
-	})
-	app.redraw = true
-}
-
-@(private = "file")
-atlas_ops_finished_take :: proc(req_id: u64) -> (res: core.Result, ok: bool) {
-	if req_id == 0 do return {}, false
-	sync.lock(&atlas_ops_finished_mu)
-	defer sync.unlock(&atlas_ops_finished_mu)
-	for f, i in atlas_ops_finished {
-		if f.request_id != req_id do continue
-		res = core.result_clone(f.result, context.temp_allocator)
-		atlas_ops_finished_wipe_free(f)
-		ordered_remove(&atlas_ops_finished, i)
-		return res, true
-	}
-	return {}, false
-}
-
-@(private = "file")
-atlas_ops_finished_drop :: proc(req_id: u64) {
-	if req_id == 0 do return
-	sync.lock(&atlas_ops_finished_mu)
-	defer sync.unlock(&atlas_ops_finished_mu)
-	for i := len(atlas_ops_finished) - 1; i >= 0; i -= 1 {
-		if atlas_ops_finished[i].request_id != req_id do continue
-		atlas_ops_finished_wipe_free(atlas_ops_finished[i])
-		ordered_remove(&atlas_ops_finished, i)
+	for &op in atlas_page.ops {
+		if op.await_res != {} || op.finished_ok do continue
+		if !atlas_op_spec(op.kind).awaits_pending do continue
+		matched := false
+		if op.pending_req != 0 {
+			matched = op.pending_req == f.request_id && op.pending_sock == cur_sock
+		} else if op.async.active && op.async.req_id != "" && op.async.sock == cur_sock {
+			if rid, has := client.pending[op.async.req_id]; has && rid == f.request_id {
+				matched = true
+			}
+		}
+		if !matched do continue
+		op.finished_res = core.result_clone(f.result, heap)
+		op.finished_ok = true
+		app.redraw = true
+		return
 	}
 }
 
 atlas_ops_finished_clear :: proc() {
-	sync.lock(&atlas_ops_finished_mu)
-	defer sync.unlock(&atlas_ops_finished_mu)
-	for f in atlas_ops_finished do atlas_ops_finished_wipe_free(f)
-	delete(atlas_ops_finished)
-	atlas_ops_finished = {}
+	for &op in atlas_page.ops do atlas_op_wipe_finished(&op)
 }
 
 @(private = "file")
 atlas_op_free_fields :: proc(op: ^Atlas_Async_Op, abandon := true) {
 	heap := runtime.heap_allocator()
 	client_async_drop(&op.async, abandon = abandon)
-	if op.pending_req != 0 do atlas_ops_finished_drop(op.pending_req)
+	atlas_op_wipe_finished(op)
 	op.pending_req = 0
 	op.pending_since = {}
 	op.pending_sock = nil
@@ -1170,11 +1126,12 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 		status: Client_Async_Status
 		r: core.Result
 		if atlas_page.ops[i].pending_req != 0 {
-			if fin, got := atlas_ops_finished_take(atlas_page.ops[i].pending_req); got {
-				status = .Done
-				r = fin
-			} else if rawptr(client.sock) != atlas_page.ops[i].pending_sock || (client.sock != nil && client.lost) {
+			if rawptr(client.sock) != atlas_page.ops[i].pending_sock || (client.sock != nil && client.lost) {
 				status = .Lost
+			} else if atlas_page.ops[i].finished_ok {
+				status = .Done
+				r = core.result_clone(atlas_page.ops[i].finished_res, context.temp_allocator)
+				atlas_op_wipe_finished(&atlas_page.ops[i])
 			} else if time.tick_since(atlas_page.ops[i].pending_since) >= timeout {
 				status = .Timed_Out
 			} else {
@@ -1182,21 +1139,31 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 				continue
 			}
 		} else {
-			rid := client.pending[atlas_page.ops[i].async.req_id] or_else 0
 			sock := atlas_page.ops[i].async.sock
-			status, r = client_async_poll(&atlas_page.ops[i].async, timeout)
-			if status == .Pending {
-				i += 1
-				continue
-			}
-			if status == .Done && r.ok && r.pending && rid != 0 && atlas_op_spec(atlas_page.ops[i].kind).awaits_pending {
-				atlas_page.ops[i].pending_req = rid
-				atlas_page.ops[i].pending_since = time.tick_now()
-				atlas_page.ops[i].pending_sock = sock
-				changed = true
-				app.redraw = true
-				i += 1
-				continue
+			if rawptr(client.sock) != sock || (client.sock != nil && client.lost) {
+				client_async_drop(&atlas_page.ops[i].async, abandon = false)
+				status = .Lost
+			} else {
+				rid := client.pending[atlas_page.ops[i].async.req_id] or_else 0
+				status, r = client_async_poll(&atlas_page.ops[i].async, timeout)
+				if status == .Pending {
+					i += 1
+					continue
+				}
+				if status == .Done && r.ok && r.pending && rid != 0 && atlas_op_spec(atlas_page.ops[i].kind).awaits_pending {
+					if atlas_page.ops[i].finished_ok {
+						r = core.result_clone(atlas_page.ops[i].finished_res, context.temp_allocator)
+						atlas_op_wipe_finished(&atlas_page.ops[i])
+					} else {
+						atlas_page.ops[i].pending_req = rid
+						atlas_page.ops[i].pending_since = time.tick_now()
+						atlas_page.ops[i].pending_sock = sock
+						changed = true
+						app.redraw = true
+						i += 1
+						continue
+					}
+				}
 			}
 		}
 		op := atlas_page.ops[i]

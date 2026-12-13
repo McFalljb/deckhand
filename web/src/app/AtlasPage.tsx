@@ -12,7 +12,7 @@
 // Atlas (skills_rules, mods, jobs: still names a saved workspace or an older core may give a tab)
 // say they are at the Mac.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { tabKind } from "../state.ts";
 import { useApp } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
@@ -26,7 +26,6 @@ import { AtlasMemoryPanel } from "./atlas/MemoryPanel.tsx";
 import { AtlasInsightsPanel } from "./atlas/InsightsPanel.tsx";
 import { AtlasActivityPanel } from "./atlas/ActivityPanel.tsx";
 import { AtlasPinned } from "./atlas/Pinned.tsx";
-import { clearAtlasHarnessMergePreview } from "./atlas/harness.ts";
 
 export type AtlasTab = "chat" | "inbox" | "memory" | "insights" | "history";
 
@@ -63,10 +62,6 @@ export function AtlasViewPanel({
 export function AtlasPage({ phone }: { phone?: boolean }) {
   const app = useApp();
   const { store } = app;
-  useEffect(() => {
-    clearAtlasHarnessMergePreview(app.link);
-    return () => clearAtlasHarnessMergePreview(app.link);
-  }, [app.link]);
   const [tab, setTab] = useState<AtlasTab>("chat");
   const [starting, setStarting] = useState(false);
   const [overviewWaiting, setOverviewWaiting] = useState<number | null>(null);

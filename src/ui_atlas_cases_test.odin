@@ -140,7 +140,7 @@ uac_check_invariants :: proc(t: ^testing.T, stage: string, check_await_live := t
 	seen_mute := make(map[string]bool, len(atlas_page.ops), context.temp_allocator)
 	for op in atlas_page.ops {
 		if op.await_res != {} {
-			testing.expectf(t, !op.async.active && op.pending_req == 0, "%s: await_res op %v active", stage, op.kind)
+			testing.expectf(t, !op.async.active && op.pending_req == 0 && !op.finished_ok, "%s: await_res op %v active or finished_ok", stage, op.kind)
 			if check_await_live {
 				live := false
 				for res in Atlas_Resource do if res in op.await_res && atlas_page.res[res].load.async.active do live = true
@@ -150,6 +150,11 @@ uac_check_invariants :: proc(t: ^testing.T, stage: string, check_await_live := t
 			testing.expectf(t, !op.async.active, "%s: pending_req op %v still has async.active", stage, op.kind)
 		} else {
 			testing.expectf(t, op.async.active && op.async.req_id != "", "%s: op %v missing req_id", stage, op.kind)
+		}
+		#partial switch op.kind {
+		case .Finding_Fix, .Finding_Revert, .Finding_Merge_Preview, .Finding_Merge_Confirm:
+		case:
+			testing.expectf(t, !op.finished_ok, "%s: non-awaits_pending op %v has finished_ok", stage, op.kind)
 		}
 		if (op.kind == .Case_Mute || op.kind == .Case_Unmute) && op.key != "" {
 			k := fmt.tprintf("%d:%s", int(op.kind), op.key)
@@ -1798,17 +1803,99 @@ ui_atlas_findings_v4_round1_regressions :: proc(t: ^testing.T) {
 	_ = atlas_op_apply(.Finding_Merge_Preview, {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"deadbeef12345678","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`}, "f_r10000000001", "", "", 3, false)
 	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "", "late merge_preview while hidden must be dropped")
 
-	// Return to .Insights and arm preview again, then test client_core_lost() disarms it immediately!
+	// Return to .Insights for Step 6 (while mock core socket is still live).
 	hs.active_tab = 812
 	core.session_focused_pane(hs).active = 812 // .Insights
 	atlas_page_sync()
+
+	// 5. R2 P1 #5a & #5b: Cross-socket Finished_Event rejection, client.lost precedence over buffered finished_ok,
+	//    pre-promotion Finished_Event cleanup on cancel, and immediate single-poll completion on promotion.
+	{
+		// Complete the .Findings refresh that atlas_page_sync() just issued when returning to .Insights.
+		id6, _ := uac_cmd(env, "loop_findings_list")
+		uac_reply(env, id6, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[{
+			"id":"f_r10000000001","v":3,"group":"active","status":"fixing","title":"Retry loop","repo":"tools",
+			"lane_phase":"pr_open","actions":["merge_preview","stop"]
+		}]}`)
+		rev6 := atlas_cases.findings.revision
+		// 5a: Promoted op on S1; swap client.sock to S2 before reattach -> S2's Finished_Event ignored, poll returns .Lost!
+		atlas_page_click({what = .Finding_Action, sub = 0, uval = rev6})
+		pv6, _ := uac_cmd(env, "loop_finding_merge_preview")
+		uac_reply(env, pv6, `"ok":true,"pending":true`, request_id = 881)
+		if testing.expect(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].pending_req == 881, "5a: promoted op waiting on 881") {
+			dummy_sock: cw.Sock_Transport
+			orig_sock := client.sock
+			{
+				defer client.sock = orig_sock
+				client.sock = &dummy_sock
+				atlas_ops_on_event(core.Finished_Event{
+					request_id = 881,
+					private    = true,
+					result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"bad00000bad00000","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`},
+				})
+				testing.expect(t, !atlas_page.ops[0].finished_ok, "5a: cross-socket Finished_Event must be ignored")
+				_ = atlas_ops_poll()
+			}
+			testing.expect(t, len(atlas_page.ops) == 0 && !atlas_cases.findings.merge_preview.active, "5a: swapped socket resolves as .Lost")
+		}
+
+		// 5b: client.lost = true wins over an already-buffered finished_ok!
+		atlas_page_click({what = .Finding_Action, sub = 0, uval = rev6})
+		pv6b, _ := uac_cmd(env, "loop_finding_merge_preview")
+		uac_reply(env, pv6b, `"ok":true,"pending":true`, request_id = 882)
+		atlas_ops_on_event(core.Finished_Event{
+			request_id = 882,
+			private    = true,
+			result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"bad11111bad11111","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`},
+		})
+		testing.expect(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].finished_ok, "5b: event buffered on matching socket")
+		client.lost = true
+		_ = atlas_ops_poll()
+		client.lost = false
+		testing.expect(t, len(atlas_page.ops) == 0 && !atlas_cases.findings.merge_preview.active, "5b: client.lost wins over finished_ok and wipes preview")
+
+		// 5c: Pre-promotion Finished_Event (client_io receives result+Finished_Event before atlas_ops_poll promotes pending_req)
+		//     + atlas_op_cancel drops & wipes cleanly (zero leak, no collision on reuse of req 883)!
+		atlas_page_click({what = .Finding_Action, sub = 0, uval = rev6})
+		pv6c, _ := uac_cmd(env, "loop_finding_merge_preview")
+		p6c := fmt.tprintf(`{{"type":"result","id":"%s","request_id":883,"result":{{"ok":true,"pending":true}}}}`, pv6c)
+		_ = cw.sock_send(&env.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)p6c)
+		_, _ = cw.sock_flush(&env.sock_core)
+		client_io(50) // populates client.pending[pv6c] = 883 WITHOUT calling atlas_ops_poll()
+		atlas_ops_on_event(core.Finished_Event{
+			request_id = 883,
+			private    = true,
+			result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"bad22222bad22222","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`},
+		})
+		testing.expect(t, len(atlas_page.ops) == 1 && atlas_page.ops[0].pending_req == 0 && atlas_page.ops[0].finished_ok, "5c: pre-promotion event stored on op")
+		atlas_op_cancel(.Finding_Merge_Preview)
+		testing.expect(t, len(atlas_page.ops) == 0 && !atlas_cases.findings.merge_preview.active, "5c: pre-promotion cancel wipes and removes op")
+
+		// 5d: Pre-promotion Finished_Event + single atlas_ops_poll() completes immediately!
+		atlas_page_click({what = .Finding_Action, sub = 0, uval = rev6})
+		pv6d, _ := uac_cmd(env, "loop_finding_merge_preview")
+		p6d := fmt.tprintf(`{{"type":"result","id":"%s","request_id":883,"result":{{"ok":true,"pending":true}}}}`, pv6d)
+		_ = cw.sock_send(&env.sock_core, cw.JSON_CHANNEL, .Data, transmute([]u8)p6d)
+		_, _ = cw.sock_flush(&env.sock_core)
+		client_io(50)
+		atlas_ops_on_event(core.Finished_Event{
+			request_id = 883,
+			private    = true,
+			result     = {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"good3333good3333","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19","diff_url":"https://github.com/acme/tools/pull/19/files","base_ref":"main","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head_sha":"cccccccccccccccccccccccccccccccccccccccc","additions":5,"deletions":1,"files":["src/app.odin"],"ci_state":"success","review_decision":"approve"}`},
+		})
+		_ = atlas_ops_poll()
+		testing.expect(t, len(atlas_page.ops) == 0 && atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "good3333good3333", "5d: pre-promotion Finished_Event completes in single poll")
+		atlas_findings_merge_preview_clear()
+	}
+
+	// 6. Arm preview on .Insights, then verify client_core_lost() disarms it immediately!
 	_ = atlas_op_apply(.Finding_Merge_Preview, {ok = true, data = `{"outcome":"preview_ready","continue_on_mac":false,"merge_token":"cccc3333dddd4444","repo":"acme/tools","pr_number":19,"pr_url":"https://github.com/acme/tools/pull/19"}`}, "f_r10000000001", "", "", 3, false)
 	testing.expect(t, atlas_cases.findings.merge_preview.active, "re-armed on .Insights")
 	client_core_lost()
 	testing.expect(t, !atlas_cases.findings.merge_preview.active && atlas_cases.findings.merge_preview.merge_token == "", "client_core_lost must disarm merge_preview immediately")
 	client.lost = false // restore for teardown
 
-	// 5. P0 #9: In-process mode (!client.attached, client.sock == nil) must track awaits_pending ops cleanly without immediate failure!
+	// 7. P0 #9: In-process mode (!client.attached, client.sock == nil) must track awaits_pending ops cleanly without immediate failure!
 	saved_attached, saved_sock := client.attached, client.sock
 	saved_test_ev := core.window.test_event
 	defer {
@@ -1830,6 +1917,7 @@ ui_atlas_findings_v4_round1_regressions :: proc(t: ^testing.T) {
 		time.sleep(10 * time.Millisecond)
 	}
 	testing.expect(t, len(atlas_page.ops) == 0, "in-process op completed cleanly via Finished_Event")
+	uac_check_invariants(t, "findings v4 r2 closure")
 }
 
 // Opt-in isolated worktree Fix Session UI: toggle -> preview (ready / refused / prior failure) ->

@@ -1929,6 +1929,19 @@ test("phone Deck Findings v4: opening AtlasPage over Deck disarms Deck's held me
     renderMain();
     await flush();
     assert.equal(root.button("Confirm merge"), null, "opening/closing AtlasPage over Deck MUST disarm Deck's merge preview");
+
+    // R2 P1 #4: Navigating Deck -> Home -> Deck (unmount/remount) MUST also disarm merge preview!
+    root.button("Review & Merge")!.click();
+    await flush();
+    assert.ok(root.button("Confirm merge"), "Deck preview re-armed");
+    app.route = { screen: "home", session: 0, project: 0 };
+    renderMain();
+    await flush();
+    app.route = { screen: "deck", session: 0, project: 0 };
+    renderMain();
+    await flush();
+    await flush();
+    assert.equal(root.button("Confirm merge"), null, "navigating Deck -> Home -> Deck MUST disarm merge preview");
   });
 });
 

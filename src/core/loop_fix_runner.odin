@@ -1203,23 +1203,25 @@ loop_fix_lane_start :: proc(
 
 	// Re-check lane phase in case loop_fix_lane_stop ran concurrently during worker_fn.
 	// Release loop_fix_store.mu before calling loop_fix_worker_kill so any worker spawned during
-	// the race window is killed immediately with zero lock-ordering risk.
-	still_running := false
+	// the race window is killed immediately with zero lock-ordering risk. Fast-exiting workers may
+	// legitimately already have transitioned to .PR_Open, .Failed, or .Done; only missing / .Stopped
+	// / .Preparing indicates a concurrent stop.
+	stopped_or_missing := true
 	out_lane: Loop_Fix_Job
 	{
 		sync.guard(&loop_fix_store.mu)
 		loop_fix_lanes_load_locked()
 		for x in loop_fix_store.snap.lanes {
 			if x.finding_id == lane.finding_id && x.attempt_n == lane.attempt_n {
-				if x.phase == .Running {
-					still_running = true
+				if x.phase != .Stopped && x.phase != .Preparing {
+					stopped_or_missing = false
 					out_lane = loop_fix_job_clone(x, allocator)
 				}
 				break
 			}
 		}
 	}
-	if !still_running {
+	if stopped_or_missing {
 		_ = loop_fix_worker_kill(lane.finding_id, lane.attempt_n)
 		return {}, "fix or revert lane was stopped"
 	}

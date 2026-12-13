@@ -17,35 +17,62 @@ import "core:strings"
 import "core"
 import clay "../build/clay-odin"
 
+// Page-scoped tracker for an in-flight confirmed isolated worktree preparation.
+// Lives on atlas_page so closing the drawer or navigating to another Atlas view never drops
+// Finished_Event or loses failure errors.
+Atlas_Fix_Prep :: struct {
+	active:  bool, // confirmed isolated worktree creation in flight
+	async:   Client_Async, // separate-core initial reply for confirmed isolated open
+	req_id:  u64, // core request_id whose Finished_Event finishes the isolated open
+	link:    rawptr, // client.sock when queued (detects core link loss)
+	case_id: string, // heap: Case whose isolated worktree is preparing
+}
+
 Atlas_Fix_State :: struct {
-	arena:        virtual.Arena,
-	arena_init:   bool,
-	preview:      core.Atlas_Wire_Fix_Session_Preview, // in arena
-	has_preview:  bool,
-	project_id:   u64, // Fix in: the picked project (0 = none yet)
-	isolate:      bool, // opt-in: open in a new isolated sibling worktree (default false)
-	preparing:    bool, // confirmed isolated worktree creation in flight
-	prep_async:   Client_Async, // separate-core initial reply for confirmed isolated open
-	prep_req_id:  u64, // core request_id whose Finished_Event finishes the isolated open
-	prep_link:    rawptr, // client.sock when queued (detects core link loss)
-	prep_case_id: string, // heap: Case whose isolated worktree is preparing
-	seq:          u64, // the newest preview asked for (older replies go nowhere)
-	note:         string, // heap: why it was previewed again, still opening, or an error
-	note_err:     bool,
+	arena:       virtual.Arena,
+	arena_init:  bool,
+	preview:     core.Atlas_Wire_Fix_Session_Preview, // in arena
+	has_preview: bool,
+	project_id:  u64, // Fix in: the picked project (0 = none yet)
+	isolate:     bool, // opt-in: open in a new isolated sibling worktree (default false)
+	seq:         u64, // the newest preview asked for (older replies go nowhere)
+	note:        string, // heap: why it was previewed again, still opening, or an error
+	note_err:    bool,
 }
 
-// True while either a regular Open Fix Session or an isolated worktree preparation is in flight.
-atlas_fix_opening :: proc() -> bool {
-	f := &atlas_cases.fix
-	return atlas_op_in_flight(.Fix_Session_Open) || f.preparing || f.prep_async.active
+// True while any confirmed isolated worktree preparation is in flight (even if the drawer closed).
+atlas_fix_prep_in_flight :: proc() -> bool {
+	p := &atlas_page.fix_prep
+	return p.active || p.async.active
 }
 
-// Frees the drawer's preview and any in-flight isolated worktree tracker (atlas_drawer_clear, atlas_cases_cleanup).
+// True while an isolated worktree preparation is specifically in flight for case_id.
+atlas_fix_prep_for :: proc(case_id: string) -> bool {
+	return atlas_fix_prep_in_flight() && case_id != "" && atlas_page.fix_prep.case_id == case_id
+}
+
+// True while a Fix Session open is in flight for case_id (or the currently open Fix Session drawer).
+atlas_fix_opening :: proc(case_id := "") -> bool {
+	if case_id != "" {
+		return atlas_op_in_flight(.Fix_Session_Open, case_id) || atlas_fix_prep_for(case_id)
+	}
+	return atlas_op_in_flight(.Fix_Session_Open) || atlas_fix_prep_for(atlas_fix_drawer_case())
+}
+
+// Frees page-scoped isolated worktree tracker (atlas_page_cleanup / atlas_cases_cleanup ONLY —
+// never called by atlas_drawer_clear / atlas_fix_reset).
+atlas_fix_prep_cleanup :: proc() {
+	p := &atlas_page.fix_prep
+	client_async_drop(&p.async, abandon = false)
+	atlas_load_str_set(&p.case_id, "")
+	p^ = {}
+}
+
+// Frees the drawer's preview state (atlas_drawer_clear, atlas_cases_cleanup).
+// Preserves page-scoped atlas_page.fix_prep so drawer/view navigation never drops Finished_Event.
 atlas_fix_reset :: proc() {
 	f := &atlas_cases.fix
 	if f.arena_init do virtual.arena_destroy(&f.arena)
-	client_async_drop(&f.prep_async)
-	atlas_load_str_set(&f.prep_case_id, "")
 	atlas_load_str_set(&f.note, "")
 	seq := f.seq
 	f^ = {seq = seq + 1}
@@ -56,7 +83,6 @@ atlas_fix_drawer_open :: proc() -> bool {
 	return is
 }
 
-@(private = "file")
 atlas_fix_drawer_case :: proc() -> string {
 	if d, is := atlas_page.drawer.(Atlas_Drawer_Fix_Session); is do return d.case_id
 	return ""
@@ -104,7 +130,17 @@ atlas_fix_preview_done :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: stri
 	if f.arena_init do virtual.arena_destroy(&f.arena)
 	f.arena, f.arena_init = next, true
 	f.preview, f.has_preview = w, true
-	if f.project_id == 0 do f.project_id = w.project_id != 0 ? w.project_id : w.suggested_project_id
+	if f.project_id == 0 {
+		picked := w.project_id != 0 ? w.project_id : w.suggested_project_id
+		if picked != 0 {
+			f.project_id = picked
+			if f.isolate && !w.isolate.ready && w.project_id == 0 {
+				atlas_fix_preview(key, f.project_id, true)
+				app.redraw = true
+				return true
+			}
+		}
+	}
 	app.redraw = true
 	return true
 }
@@ -144,16 +180,19 @@ atlas_fix_open_fail :: proc(_: Atlas_Op_Kind, r: core.Result, key, _, _: string,
 
 // Called from main.odin:confirm_pending when the user confirms an isolated Fix Session open.
 atlas_fix_confirm_open :: proc(cmd: core.Atlas_Fix_Session_Open) {
-	f := &atlas_cases.fix
-	client_async_drop(&f.prep_async)
-	f.preparing = true
-	f.prep_req_id = 0
-	f.prep_link = nil
-	atlas_load_str_set(&f.prep_case_id, cmd.case_id)
+	p := &atlas_page.fix_prep
+	if atlas_fix_prep_in_flight() {
+		toast_show("Another isolated worktree is already preparing; wait for it to finish.", err = true)
+		return
+	}
+	p.active = true
+	p.req_id = 0
+	p.link = nil
+	atlas_load_str_set(&p.case_id, cmd.case_id)
 	atlas_fix_set_note(cmd.case_id, "Preparing worktree…")
 	app.redraw = true
 	if client_separate() {
-		_, _, err := client_async_start(&f.prep_async, cmd)
+		_, _, err := client_async_start(&p.async, cmd)
 		if err != "" {
 			atlas_fix_prep_finish(core.fail(err))
 		}
@@ -165,7 +204,7 @@ atlas_fix_confirm_open :: proc(cmd: core.Atlas_Fix_Session_Open) {
 
 @(private = "file")
 atlas_fix_prep_first :: proc(r: core.Result, rid: u64) {
-	f := &atlas_cases.fix
+	p := &atlas_page.fix_prep
 	if !r.ok || !r.pending {
 		atlas_fix_prep_finish(r)
 		return
@@ -174,27 +213,35 @@ atlas_fix_prep_first :: proc(r: core.Result, rid: u64) {
 		atlas_fix_prep_finish(core.fail("could not track isolated worktree preparation (missing request id)"))
 		return
 	}
-	f.prep_req_id = rid
-	f.prep_link = client_separate() ? rawptr(client.sock) : nil
+	p.req_id = rid
+	p.link = client_separate() ? rawptr(client.sock) : nil
 	app.redraw = true
 }
 
 // Finishes an isolated Fix Session open (either from Finished_Event or immediate error/result).
 atlas_fix_prep_finish :: proc(r: core.Result) {
+	p := &atlas_page.fix_prep
 	f := &atlas_cases.fix
-	cid := strings.clone(f.prep_case_id, context.temp_allocator)
-	client_async_drop(&f.prep_async)
-	f.preparing = false
-	f.prep_req_id = 0
-	f.prep_link = nil
-	atlas_load_str_set(&f.prep_case_id, "")
+	cid := strings.clone(p.case_id, context.temp_allocator)
+	client_async_drop(&p.async)
+	p.active = false
+	p.req_id = 0
+	p.link = nil
+	atlas_load_str_set(&p.case_id, "")
 	if r.ok && !r.pending {
 		w: core.Atlas_Wire_Fix_Session_Open
 		_ = atlas_decode_temp(r.data, &w)
-		if w.tab_id != 0 do ui_do(core.Focus_Tab{w.tab_id}) // pasted text is never submitted
-		if cid != "" && atlas_fix_drawer_case() == cid do atlas_drawer_clear()
+		// Never steal focus if the user switched away from Atlas or closed this Fix Session drawer:
+		// typing Enter in another tab must never accidentally submit the Fix Session prompt.
+		still_viewing := atlas_session_active() && cid != "" && atlas_fix_drawer_case() == cid
+		if still_viewing {
+			if w.tab_id != 0 do ui_do(core.Focus_Tab{w.tab_id}) // pasted text is never submitted
+			atlas_drawer_clear()
+			toast_show("Isolated Fix Session opened. Its text is in the pi input, not sent: read it, then press Enter.")
+		} else {
+			toast_show("Isolated Fix Session ready in the sidebar (not focused while you work here). Its text is in its pi input, not sent.")
+		}
 		atlas_res_refresh(.Cases)
-		toast_show("Isolated Fix Session opened. Its text is in the pi input, not sent: read it, then press Enter.")
 		app.redraw = true
 		return
 	}
@@ -211,11 +258,11 @@ atlas_fix_prep_finish :: proc(r: core.Result) {
 
 // Per-frame poll for separate-core isolated worktree preparation (called from atlas_cases_tick).
 atlas_fix_tick :: proc() -> bool {
-	f := &atlas_cases.fix
+	p := &atlas_page.fix_prep
 	changed := false
-	if f.prep_async.active {
-		rid := client.pending[f.prep_async.req_id] or_else 0
-		status, r := client_async_poll(&f.prep_async, ATLAS_ACTION_TIMEOUT)
+	if p.async.active {
+		rid := client.pending[p.async.req_id] or_else 0
+		status, r := client_async_poll(&p.async, ATLAS_ACTION_TIMEOUT)
 		#partial switch status {
 		case .Done:
 			atlas_fix_prep_first(r, rid)
@@ -228,8 +275,8 @@ atlas_fix_tick :: proc() -> bool {
 			changed = true
 		}
 	}
-	if f.preparing && f.prep_req_id != 0 && f.prep_link != nil {
-		if rawptr(client.sock) != f.prep_link || client.lost {
+	if p.active && p.req_id != 0 && p.link != nil {
+		if rawptr(client.sock) != p.link || client.lost {
 			atlas_fix_prep_finish(core.fail("connection to Deckhand core was lost while preparing the worktree"))
 			changed = true
 		}
@@ -287,7 +334,7 @@ atlas_fix_drawer :: proc(d: Atlas_Drawer_Fix_Session, w: f32) {
 	th := theme()
 	f := &atlas_cases.fix
 	iw := max(px(60), w - px(2 * SP_2))
-	opening := atlas_fix_opening()
+	opening := atlas_fix_opening(d.case_id)
 	if clay.UI(clay.ID("atlas_fix_drawer"))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel, border_col = with_alpha(th.accent, 0.55))) {
 		clay.Text("Open Fix Session", txt_single(th.text, WEIGHT_BOLD))
 		atlas_wrap_text("Opens a new pi tab in the project you pick, with this text in its input. Nothing is sent until you press Enter there.", iw, th.text_muted, 3)
@@ -299,7 +346,7 @@ atlas_fix_drawer :: proc(d: Atlas_Drawer_Fix_Session, w: f32) {
 		}
 		iso_lbl := f.isolate ? "[x] Open in a new isolated worktree" : "[ ] Open in a new isolated worktree"
 		iso_lbl = clip(iso_lbl, max(px(40), iw - px(2 * SP_2 + 4)), FONT_UI_SMALL)
-		atlas_cases_btn(clay.ID("atlas_fix_isolate"), iso_lbl, {what = .Case_Fix_Isolate_Toggle}, active = f.isolate, disabled = opening)
+		atlas_cases_btn(clay.ID("atlas_fix_isolate"), iso_lbl, {what = .Case_Fix_Isolate_Toggle}, active = f.isolate, disabled = !f.has_preview || opening)
 		if f.isolate && f.has_preview {
 			iso := f.preview.isolate
 			if iso.ready {
@@ -347,10 +394,10 @@ atlas_fix_click :: proc(h: Hit_Atlas) -> bool {
 		c := atlas_case_at(h.idx)
 		if c == nil || !c.core_stamped || c.unverified_source do break // Unverified source: no Fix Session
 		if atlas_fix_drawer_case() == c.case_id {
-			if !atlas_fix_opening() do atlas_drawer_clear() // its button again: closed
+			if !atlas_fix_opening(c.case_id) do atlas_drawer_clear() // its button again: closed
 			break
 		}
-		if atlas_fix_opening() do break // its reply decides first
+		if atlas_fix_opening(atlas_fix_drawer_case()) do break // its reply decides first
 		if !atlas_cases_drawer_mine() {
 			toast_show(ATLAS_CASES_OTHER_FORM, err = true) // another view's form stays (closed with Esc or its Cancel)
 			break
@@ -359,18 +406,18 @@ atlas_fix_click :: proc(h: Hit_Atlas) -> bool {
 		atlas_drawer_set(Atlas_Drawer_Fix_Session{case_id = strings.clone(cid, runtime.heap_allocator())})
 		atlas_fix_preview(cid, 0, false)
 	case .Case_Fix_Project_Pick:
-		if f.has_preview && len(f.preview.projects) > 0 && !atlas_fix_opening() {
+		if f.has_preview && len(f.preview.projects) > 0 && !atlas_fix_opening(atlas_fix_drawer_case()) {
 			atlas_fix_open_project_picker(anchor_of(clay.ID("atlas_fix_project"), app.pointer))
 		}
 	case .Case_Fix_Isolate_Toggle:
 		cid := atlas_fix_drawer_case()
-		if cid == "" || atlas_fix_opening() do break
+		if cid == "" || !f.has_preview || atlas_fix_opening(cid) do break
 		f.isolate = !f.isolate
 		atlas_fix_set_note(cid, "")
 		atlas_fix_preview(cid, f.project_id, f.isolate)
 	case .Case_Fix_Open:
 		cid := atlas_fix_drawer_case()
-		if cid == "" || !f.has_preview || f.project_id == 0 || atlas_fix_opening() do break
+		if cid == "" || !f.has_preview || f.project_id == 0 || atlas_fix_opening(cid) do break
 		if f.isolate && !f.preview.isolate.ready do break
 		cid = strings.clone(cid, context.temp_allocator)
 		hash := strings.clone(f.preview.prompt_hash, context.temp_allocator)

@@ -386,6 +386,9 @@ Atlas_Page_State :: struct {
 	adopt_restore_async: Client_Async,
 	adopt_restore_req:   Atlas_Adopt_Restore_Req,
 
+	// Isolated Fix Session worktree preparation (page-scoped so drawer/view changes never drop completion)
+	fix_prep: Atlas_Fix_Prep,
+
 	// Non-blocking user-triggered actions (backed by Client_Async)
 	ops: [dynamic]Atlas_Async_Op,
 }
@@ -1535,7 +1538,7 @@ atlas_page_event :: proc(e: ^sapp.Event) -> bool {
 			case Atlas_Drawer_Ledger_Bulk_Undo: // as its Cancel: not while the undo runs
 				if atlas_op_in_flight(.Ledger_Bulk_Undo) do can_clear = false
 			case Atlas_Drawer_Fix_Session: // its reply focuses the new tab: not while Open runs
-				if atlas_fix_opening() do can_clear = false
+				if atlas_fix_opening(atlas_fix_drawer_case()) do can_clear = false
 			case Atlas_Drawer_Case_Issue:
 			case Atlas_Drawer_Skill_Remove, Atlas_Drawer_Subprof_Reset, Atlas_Drawer_Subprof_Adopt,
 			     Atlas_Drawer_Subprof_Adopt_All:

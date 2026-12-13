@@ -1158,6 +1158,7 @@ atlas_page_cleanup :: proc() {
 	atlas_clear_tab_scope_filter()
 	atlas_prop_ui_clear()
 	atlas_adopt_restore_op_clear(abandon = false)
+	atlas_fix_prep_cleanup()
 	for res in Atlas_Resource {
 		slot := &atlas_page.res[res]
 		if slot.arena_init do virtual.arena_destroy(&slot.arena)

@@ -23,6 +23,7 @@ package core
 
 import "core:fmt"
 import "core:strings"
+import "core:sys/posix"
 import "core:time"
 
 Atlas_Fix_Session_Preview :: struct {
@@ -157,6 +158,9 @@ atlas_fix_plan :: proc(case_id: string) -> (plan: Atlas_Fix_Plan, err: string) {
 
 atlas_fix_session_preview_apply :: proc(c: Atlas_Fix_Session_Preview, caller: Caller) -> (Result, bool) {
 	if caller.kind == .Mod do return fail("atlas_fix_session_preview is not allowed for mods"), false
+	if c.isolate && !memory_is_local_user(caller) {
+		return fail("atlas_fix_session_preview with isolate=true requires the local user"), false
+	}
 	plan, err := atlas_fix_plan(c.case_id)
 	if err != "" do return fail(err), false
 	picked: ^Project
@@ -212,31 +216,48 @@ atlas_fix_session_preview_apply :: proc(c: Atlas_Fix_Session_Preview, caller: Ca
 
 atlas_fix_session_open_apply :: proc(c: Atlas_Fix_Session_Open, caller: Caller, request_id: u64 = 0) -> (Result, bool) {
 	if !memory_is_local_user(caller) do return fail("atlas_fix_session_open requires the local user"), false
-	plan, err := atlas_fix_plan(c.case_id)
-	if err != "" do return fail(err), false
-	p := find_project(c.project_id)
-	if c.project_id == 0 || p == nil || !atlas_fix_project_ok(p^) do return fail("project_id is not a registered local Deckhand project"), false
 	if c.isolate {
+		cch := false
+		if c.confirm != "" {
+			// Consume the parked confirmation token first so a stale or now-failing open never
+			// leaves a stale confirmation bar pinned on screen (matching editor_commands_core.odin / worktrees.odin).
+			park_in := Atlas_Fix_Session_Open{
+				case_id              = strings.trim_space(c.case_id),
+				project_id           = c.project_id,
+				expected_prompt_hash = strings.trim_space(c.expected_prompt_hash),
+				isolate              = true,
+			}
+			cr, proceed, gch := confirm_gate(park_in, .Fs_Write, caller, c.confirm, "", force_ask = true)
+			if !proceed do return cr, gch
+			cch = gch
+		}
+		plan, err := atlas_fix_plan(c.case_id)
+		if err != "" do return fail(err), cch
+		p := find_project(c.project_id)
+		if c.project_id == 0 || p == nil || !atlas_fix_project_ok(p^) do return fail("project_id is not a registered local Deckhand project"), cch
 		iso := fix_worktree_preview(plan.case_id, p.cwd)
 		if !iso.ready {
-			return fail(iso.reason != "" ? iso.reason : "isolated worktree precheck failed"), false
+			return fail(iso.reason != "" ? iso.reason : "isolated worktree precheck failed"), cch
 		}
 		want_hash := fix_worktree_prompt_hash(iso.repo_common_dir, iso.base_sha, iso.branch, iso.destination, plan.updated_ts, plan.text)
 		if strings.trim_space(c.expected_prompt_hash) != want_hash {
-			return fail("the Fix Session preview changed since its preview: preview it again"), false
+			return fail("the Fix Session preview changed since its preview: preview it again"), cch
 		}
-		for e in atlas_fix_pending do if e.case_id == plan.case_id do return fail("a Fix Session for this Case is still opening"), false
-		if len(atlas_fix_pending) + fix_worktree_active_count() >= ATLAS_FIX_PENDING_MAX do return fail("too many Fix Sessions are opening: wait for them"), false
-		short_sha := len(iso.base_sha) >= 12 ? iso.base_sha[:12] : iso.base_sha
-		what := fmt.tprintf("Create isolated worktree %s (branch %s at %s) for Case %s?", iso.destination, iso.branch, short_sha, plan.case_id)
-		park := Atlas_Fix_Session_Open{
-			case_id              = plan.case_id,
-			project_id           = p.id,
-			expected_prompt_hash = want_hash,
-			isolate              = true,
+		for e in atlas_fix_pending do if e.case_id == plan.case_id do return fail("a Fix Session for this Case is still opening"), cch
+		if len(atlas_fix_pending) + fix_worktree_active_count() >= ATLAS_FIX_PENDING_MAX do return fail("too many Fix Sessions are opening: wait for them"), cch
+		if c.confirm == "" {
+			short_sha := len(iso.base_sha) >= 12 ? iso.base_sha[:12] : iso.base_sha
+			what := fmt.tprintf("Create isolated worktree %s (branch %s at %s) for Case %s?", iso.destination, iso.branch, short_sha, plan.case_id)
+			park := Atlas_Fix_Session_Open{
+				case_id              = plan.case_id,
+				project_id           = p.id,
+				expected_prompt_hash = want_hash,
+				isolate              = true,
+			}
+			cr, proceed, gch := confirm_gate(park, .Fs_Write, caller, "", what, force_ask = true)
+			if !proceed do return cr, gch
+			cch = gch
 		}
-		cr, proceed, cch := confirm_gate(park, .Fs_Write, caller, c.confirm, what, force_ask = true)
-		if !proceed do return cr, cch
 		if serr := fix_worktree_start(request_id, plan, p^, iso, want_hash, caller); serr != "" {
 			return fail(serr), cch
 		}
@@ -250,6 +271,10 @@ atlas_fix_session_open_apply :: proc(c: Atlas_Fix_Session_Open, caller: Caller, 
 		strings.write_byte(&b, '}')
 		return {ok = true, pending = true, data = strings.to_string(b)}, cch
 	}
+	plan, err := atlas_fix_plan(c.case_id)
+	if err != "" do return fail(err), false
+	p := find_project(c.project_id)
+	if c.project_id == 0 || p == nil || !atlas_fix_project_ok(p^) do return fail("project_id is not a registered local Deckhand project"), false
 	if strings.trim_space(c.expected_prompt_hash) != plan.hash do return fail("the Fix Session text changed since its preview: preview it again"), false
 	for e in atlas_fix_pending do if e.case_id == plan.case_id do return fail("a Fix Session for this Case is still opening"), false
 	if fix_wt_case_or_dest_active(plan.case_id, "") do return fail("an isolated worktree for this Case is still preparing"), false
@@ -293,13 +318,16 @@ atlas_fix_session_open_apply :: proc(c: Atlas_Fix_Session_Open, caller: Caller, 
 // ---- the pending paste (session_info.odin's Send to Atlas, for a project's new pi) ----
 
 Atlas_Fix_Pending :: struct {
-	tab:      u64,
-	case_id:  string, // owned
-	text:     string, // owned
-	pi_sid:   string, // owned: the pi session linked to the Case at open
+	tab:         u64,
+	case_id:     string, // owned
+	text:        string, // owned
+	pi_sid:      string, // owned: the pi session linked to the Case at open
 	evicted_id, evicted_cwd: string, // owned: the link this open pushed out of the 4 slots ("" = none)
-	deadline: time.Tick,
-	ready:    bool, // pi reported (its first status); pasted once its input takes a bracketed paste
+	expect_dest: string, // owned: isolated worktree destination verified right before paste ("" = non-isolated)
+	expect_dev:  u64,
+	expect_ino:  u64,
+	deadline:    time.Tick,
+	ready:       bool, // pi reported (its first status); pasted once its input takes a bracketed paste
 }
 
 atlas_fix_pending: [dynamic]Atlas_Fix_Pending
@@ -318,6 +346,7 @@ atlas_fix_pending_free :: proc(e: Atlas_Fix_Pending) {
 	delete(e.pi_sid)
 	delete(e.evicted_id)
 	delete(e.evicted_cwd)
+	delete(e.expect_dest)
 }
 
 // A Fix Session whose pi never reported never was one: take its link off the Case again and give
@@ -360,16 +389,26 @@ atlas_fix_failed :: proc(text, why: string) {
 
 // Pastes into the tab's pi input, never submitting it; "" = in, else why not.
 @(private = "file")
-atlas_fix_deliver :: proc(tab: u64, text: string) -> string {
-	running, paste_on := atlas_fix_takes_paste(tab)
+atlas_fix_deliver :: proc(x: Atlas_Fix_Pending) -> string {
+	running, paste_on := atlas_fix_takes_paste(x.tab)
 	if !running do return "its pi is not running"
 	if !paste_on do return "its input does not take pasted text now" // without bracketed paste a newline would send
-	clean := atlas_fix_paste_text(text)
+	if x.expect_dest != "" || x.expect_dev != 0 || x.expect_ino != 0 {
+		st: posix.stat_t
+		if x.expect_dest == "" || posix.lstat(strings.clone_to_cstring(x.expect_dest, context.temp_allocator), &st) != .OK || !posix.S_ISDIR(st.st_mode) || u64(st.st_dev) != x.expect_dev || u64(st.st_ino) != x.expect_ino {
+			return "isolated worktree destination changed before pasting"
+		}
+		// Re-check terminal is still running right before paste.
+		if still_running, still_paste := atlas_fix_takes_paste(x.tab); !still_running || !still_paste {
+			return !still_running ? "its pi is not running" : "its input does not take pasted text now"
+		}
+	}
+	clean := atlas_fix_paste_text(x.text)
 	if atlas_fix_test_hooks.paste != nil {
-		atlas_fix_test_hooks.paste(tab, clean, false)
+		atlas_fix_test_hooks.paste(x.tab, clean, false)
 		return ""
 	}
-	term_paste(term_of(tab), clean) // submit stays false
+	term_paste(term_of(x.tab), clean) // submit stays false
 	return ""
 }
 
@@ -387,7 +426,7 @@ atlas_fix_pending_status :: proc(tab: u64, waiting: bool) {
 		if running, paste_on := atlas_fix_takes_paste(tab); running && paste_on {
 			x := atlas_fix_pending_take(i)
 			defer atlas_fix_pending_free(x)
-			if why := atlas_fix_deliver(x.tab, x.text); why != "" do atlas_fix_failed(x.text, why)
+			if why := atlas_fix_deliver(x); why != "" do atlas_fix_failed(x.text, why)
 		}
 		return
 	}
@@ -431,7 +470,7 @@ atlas_fix_pending_tick :: proc(now := time.Tick{}) {
 			if running, paste_on := atlas_fix_takes_paste(e.tab); running && paste_on {
 				x := atlas_fix_pending_take(i)
 				defer atlas_fix_pending_free(x)
-				if why := atlas_fix_deliver(x.tab, x.text); why != "" do atlas_fix_failed(x.text, why)
+				if why := atlas_fix_deliver(x); why != "" do atlas_fix_failed(x.text, why)
 				continue
 			}
 		}

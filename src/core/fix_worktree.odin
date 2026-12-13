@@ -157,8 +157,8 @@ fix_wt_fsync_dir :: proc(dir: string) -> bool {
 @(private = "file")
 fix_wt_store_save_locked :: proc(path: string, s: Fix_Worktree_Store) -> string {
 	if path == "" do return "data directory is unavailable"
-	when ODIN_TEST {
-		assert(fix_worktree_store_check(s), "fix_worktree_store_check failed before write")
+	if !fix_worktree_store_check(s) {
+		return "refusing to write inconsistent fix-worktrees.json state"
 	}
 	text := json_store_encode(s)
 	if text == "" do return "could not encode fix-worktrees.json"
@@ -231,6 +231,9 @@ fix_wt_store_upsert :: proc(rec: Fix_Worktree_Record) -> string {
 	out := make([dynamic]Fix_Worktree_Record, 0, len(s.records) + 1, context.temp_allocator)
 	replaced := false
 	for r in s.records {
+		if rec.state == "preparing" && r.state == "preparing" && r.case_id == rec.case_id && r.destination != rec.destination {
+			return "an isolated worktree for this Case is already preparing"
+		}
 		if r.destination == rec.destination {
 			next := rec
 			if r.created_at > 0 && next.created_at > r.created_at && rec.state != "preparing" {
@@ -324,13 +327,13 @@ fix_wt_remove_empty_dir :: proc(dir: string) {
 	if dir != "" do _ = posix.rmdir(strings.clone_to_cstring(dir, context.temp_allocator))
 }
 
-@(private = "file")
+@(private = "package")
 fix_wt_git_env :: proc(empty_dir: string) -> []string {
 	path_env := os.get_env("PATH", context.temp_allocator)
 	if path_env == "" do path_env = "/usr/bin:/bin"
 	tmpdir := os.get_env("TMPDIR", context.temp_allocator)
 	if tmpdir == "" do tmpdir = "/tmp"
-	env := make([dynamic]string, 0, 12, context.temp_allocator)
+	env := make([dynamic]string, 0, 15, context.temp_allocator)
 	append(&env, fmt.tprintf("PATH=%s", path_env))
 	append(&env, fmt.tprintf("HOME=%s", empty_dir))
 	append(&env, fmt.tprintf("TMPDIR=%s", tmpdir))
@@ -342,14 +345,17 @@ fix_wt_git_env :: proc(empty_dir: string) -> []string {
 	append(&env, "GIT_ASKPASS=/usr/bin/false")
 	append(&env, "GIT_SSH_COMMAND=/usr/bin/false")
 	append(&env, "GIT_LFS_SKIP_SMUDGE=1")
+	append(&env, "GIT_NO_LAZY_FETCH=1")
+	append(&env, "GIT_ALLOW_PROTOCOL=")
+	append(&env, "GIT_OPTIONAL_LOCKS=0")
 	append(&env, fmt.tprintf("GIT_TEMPLATE_DIR=%s", empty_dir))
 	return env[:]
 }
 
 // Runs git offline with allowlisted env, no hooks/fsmonitor/protocols/submodules/attributesFile/templates.
 @(private = "file")
-fix_wt_git_run :: proc(dir, empty_dir: string, timeout: time.Duration, input: string, args: ..string) -> (out: string, code: int, ok: bool) {
-	cmd := make([dynamic]string, 0, 22 + len(args), context.temp_allocator)
+fix_wt_git_run_impl :: proc(dir, empty_dir: string, timeout: time.Duration, input: string, merge_stderr: bool, args: []string) -> (out: string, code: int, ok: bool) {
+	cmd := make([dynamic]string, 0, 24 + len(args), context.temp_allocator)
 	append(&cmd,
 		"git",
 		"-c", "core.hooksPath=/dev/null",
@@ -357,6 +363,7 @@ fix_wt_git_run :: proc(dir, empty_dir: string, timeout: time.Duration, input: st
 		"-c", "protocol.allow=never",
 		"-c", "submodule.recurse=false",
 		"-c", "core.attributesFile=/dev/null",
+		"-c", "worktree.useRelativePaths=false",
 		"-c", "gc.auto=0",
 		"-c", "maintenance.auto=false",
 		"-c", fmt.tprintf("init.templateDir=%s", empty_dir),
@@ -364,8 +371,57 @@ fix_wt_git_run :: proc(dir, empty_dir: string, timeout: time.Duration, input: st
 	)
 	append(&cmd, ..args)
 	env := fix_wt_git_env(empty_dir)
-	o, ccode, ran := run_bounded_exit("", cmd[:], timeout, input = input, env_vars = env, pgroup = true, merge_stderr = true)
+	o, ccode, ran := run_bounded_exit("", cmd[:], timeout, input = input, env_vars = env, pgroup = true, merge_stderr = merge_stderr)
 	return o, ccode, ran && ccode == 0
+}
+
+// Structured git command: never merges stderr into stdout so warnings cannot corrupt parsed entries.
+@(private = "file")
+fix_wt_git_run :: proc(dir, empty_dir: string, timeout: time.Duration, input: string, args: ..string) -> (out: string, code: int, ok: bool) {
+	return fix_wt_git_run_impl(dir, empty_dir, timeout, input, false, args)
+}
+
+// Mutating git command whose stdout is not parsed: merges stderr for diagnostic error messages.
+@(private = "file")
+fix_wt_git_run_merged :: proc(dir, empty_dir: string, timeout: time.Duration, input: string, args: ..string) -> (out: string, code: int, ok: bool) {
+	return fix_wt_git_run_impl(dir, empty_dir, timeout, input, true, args)
+}
+
+// Thread-safe on-disk git repository locator (never reads or mutates wt_where_cache).
+@(private = "file")
+fix_wt_where_disk :: proc(dir: string) -> (top, common: string, linked: bool) {
+	if dir == "" do return "", "", false
+	for p := fs_real(dir); p != ""; p = filepath.dir(p) {
+		g := fmt.tprintf("%s/.git", p)
+		fi, err := os.lstat(g, context.temp_allocator)
+		if err == nil {
+			if fi.type == .Directory {
+				return p, fs_real(g), false
+			}
+			if fi.type == .Regular {
+				text, exists, ok := fix_wt_read_reg_nofollow(g, 4096)
+				if !ok || !exists do return "", "", false
+				s := strings.trim_space(text)
+				if !strings.has_prefix(s, "gitdir:") do return "", "", false
+				gd := strings.trim_space(s[len("gitdir:"):])
+				if gd == "" do return "", "", false
+				if !filepath.is_abs(gd) do gd, _ = filepath.join({p, gd}, context.temp_allocator)
+				cd := gd
+				if ctext, cexists, cok := fix_wt_read_reg_nofollow(fmt.tprintf("%s/commondir", gd), 4096); cok && cexists {
+					c := strings.trim_space(ctext)
+					if c != "" {
+						cd = c
+						if !filepath.is_abs(c) do cd, _ = filepath.join({gd, c}, context.temp_allocator)
+						linked = true
+					}
+				}
+				return p, fs_real(cd), linked
+			}
+			return "", "", false
+		}
+		if p == "/" do break
+	}
+	return "", "", false
 }
 
 // Verifies path is a real non-symlink directory and returns its (dev, ino).
@@ -604,6 +660,21 @@ fix_wt_check_repo_safety :: proc(main_dir, repo_common_dir, base_sha, empty_dir:
 			if strings.has_prefix(low, "submodule.") {
 				return "repository configures submodules; isolated worktree is refused for safety"
 			}
+			if low == "extensions.partialclone" || (strings.has_prefix(low, "remote.") && strings.has_suffix(low, ".promisor")) {
+				return "repository uses partial-clone or promisor remotes; isolated worktree is refused offline for safety"
+			}
+			if low == "protocol.allow" || (strings.has_prefix(low, "protocol.") && strings.has_suffix(low, ".allow")) {
+				return "repository overrides git protocol.*.allow configuration; isolated worktree is refused for safety"
+			}
+			if strings.has_prefix(low, "credential.") {
+				return "repository defines git credential.* configuration; isolated worktree is refused for safety"
+			}
+			if low == "core.worktree" {
+				return "repository defines core.worktree; isolated worktree is refused for safety"
+			}
+			if low == "core.sparsecheckout" {
+				return "repository defines core.sparsecheckout; isolated worktree is refused for safety"
+			}
 		}
 	}
 
@@ -643,10 +714,18 @@ fix_wt_check_repo_safety :: proc(main_dir, repo_common_dir, base_sha, empty_dir:
 		if mode == "160000" {
 			return "repository contains submodules at base commit; isolated worktree is refused for safety"
 		}
-		if path == ".gitmodules" || strings.has_suffix(path, "/.gitmodules") {
+		base := path
+		if sl := strings.last_index_byte(path, '/'); sl >= 0 do base = path[sl + 1:]
+		if strings.equal_fold(base, ".gitmodules") {
 			return "repository contains .gitmodules at base commit; isolated worktree is refused for safety"
 		}
-		if obj_type == "blob" && (path == ".gitattributes" || strings.has_suffix(path, "/.gitattributes")) {
+		if strings.equal_fold(base, ".gitattributes") {
+			if mode == "120000" {
+				return "repository contains symlinked .gitattributes at base commit; isolated worktree is refused for safety"
+			}
+			if obj_type != "blob" {
+				return "repository contains unexpected .gitattributes entry at base commit; isolated worktree is refused for safety"
+			}
 			blob, _, bok := fix_wt_git_run(main_dir, empty_dir, FIX_WORKTREE_PREVIEW_TIMEOUT, "", "cat-file", "-p", oid)
 			if !bok do return "could not read .gitattributes blob at base commit"
 			if fix_wt_attributes_has_filter(blob) {
@@ -674,16 +753,16 @@ fix_worktree_preview_impl :: proc(case_id, project_cwd: string, check_in_process
 		plan.reason = "project folder is not a real local directory"
 		return
 	}
-	w := wt_where(real_cwd)
-	if w.common == "" || w.top == "" {
+	top_dir, common_raw, _ := fix_wt_where_disk(real_cwd)
+	if common_raw == "" || top_dir == "" {
 		plan.reason = "project is not a local git repository"
 		return
 	}
-	if wt_verified(w.top) != w.common {
+	if wt_verified(top_dir) != common_raw {
 		plan.reason = "project git metadata could not be verified"
 		return
 	}
-	common := fs_real(w.common)
+	common := fs_real(common_raw)
 	cdev, cino, cok := fix_wt_dir_stat_nofollow(common)
 	if !cok {
 		plan.reason = "repository common git dir is not a real non-symlink directory"
@@ -727,11 +806,18 @@ fix_worktree_preview_impl :: proc(case_id, project_cwd: string, check_in_process
 		plan.reason = serr
 		return
 	}
+	other_case_preparing := false
 	for r in store.records {
 		if r.destination == plan.destination {
 			plan.prior_state = r.state
 			plan.prior_error = r.error
-			break
+		}
+		if r.case_id == case_id && r.state == "preparing" {
+			other_case_preparing = true
+			if plan.prior_state == "" {
+				plan.prior_state = r.state
+				plan.prior_error = r.error
+			}
 		}
 	}
 
@@ -751,7 +837,7 @@ fix_worktree_preview_impl :: proc(case_id, project_cwd: string, check_in_process
 	plan.base_branch = base_br
 	plan.base_sha = base_sha
 
-	if plan.prior_state == "preparing" || (check_in_process_active && fix_wt_case_or_dest_active(case_id, plan.destination)) {
+	if plan.prior_state == "preparing" || other_case_preparing || (check_in_process_active && fix_wt_case_or_dest_active(case_id, plan.destination)) {
 		plan.reason = "an isolated worktree for this Case is already preparing or was interrupted; inspect partial state before retrying"
 		return
 	}
@@ -875,6 +961,7 @@ Fix_Worktree_Job :: struct {
 	case_id:              string, // heap
 	project_id:           u64,
 	project_cwd:          string, // heap
+	expected_prompt_text: string, // heap (captured on main thread; worker never touches state.projects)
 	expected_prompt_hash: string, // heap
 	expected_updated_ts:  i64,
 	expected_common_dir:  string, // heap
@@ -968,6 +1055,7 @@ fix_wt_job_free :: proc(j: ^Fix_Worktree_Job) {
 	heap := runtime.heap_allocator()
 	delete(j.case_id, heap)
 	delete(j.project_cwd, heap)
+	delete(j.expected_prompt_text, heap)
 	delete(j.expected_prompt_hash, heap)
 	delete(j.expected_common_dir, heap)
 	delete(j.expected_base_sha, heap)
@@ -1114,21 +1202,14 @@ fix_worktree_worker :: proc(job: ^Fix_Worktree_Job) {
 		if platform.wake != nil do platform.wake()
 	}
 
-	// 1. Re-derive Case plan & isolated worktree plan on the worker; fail closed on ANY mismatch.
-	plan, perr := atlas_fix_plan(job.case_id)
-	if perr != "" {
-		finish(&done, perr)
-		return
-	}
-	// Temporarily exclude our own in-flight reservation? No: fix_worktree_preview checks active
-	// set — so run the prechecks against the worker-side check helper that ignores our own active slot.
+	// 1. Re-derive isolated worktree plan directly on disk (NEVER accesses main-thread globals
+	//    state.projects or wt_where_cache); fail closed on ANY mismatch with the main-thread snapshot.
 	iso := fix_worktree_preview_worker(job.case_id, job.project_cwd)
 	if !iso.ready {
 		finish(&done, iso.reason != "" ? iso.reason : "isolated worktree precheck failed")
 		return
 	}
-	if plan.updated_ts != job.expected_updated_ts ||
-	   iso.repo_common_dir != job.expected_common_dir ||
+	if iso.repo_common_dir != job.expected_common_dir ||
 	   iso.repo_dev != job.expected_repo_dev ||
 	   iso.repo_ino != job.expected_repo_ino ||
 	   iso.base_sha != job.expected_base_sha ||
@@ -1137,7 +1218,7 @@ fix_worktree_worker :: proc(job: ^Fix_Worktree_Job) {
 		finish(&done, "repository state or Case changed since preview: preview it again")
 		return
 	}
-	fresh_hash := fix_worktree_prompt_hash(iso.repo_common_dir, iso.base_sha, iso.branch, iso.destination, plan.updated_ts, plan.text)
+	fresh_hash := fix_worktree_prompt_hash(iso.repo_common_dir, iso.base_sha, iso.branch, iso.destination, job.expected_updated_ts, job.expected_prompt_text)
 	if fresh_hash != job.expected_prompt_hash {
 		finish(&done, "the Fix Session preview changed since confirmation: preview it again")
 		return
@@ -1178,9 +1259,11 @@ fix_worktree_worker :: proc(job: ^Fix_Worktree_Job) {
 	defer fix_wt_remove_empty_dir(empty_dir)
 
 	// 4. Register detached locked no-checkout worktree at final destination (no move, no repair).
-	if add_out, _, add_ok := fix_wt_git_run(
+	//    Uses -c worktree.useRelativePaths=false (in fix_wt_git_run) instead of --no-relative-paths
+	//    for compatibility with Apple Git 2.39.5 and Linux Git 2.39/2.43.
+	if add_out, _, add_ok := fix_wt_git_run_merged(
 		iso.main_dir, empty_dir, FIX_WORKTREE_GIT_TIMEOUT, "",
-		"worktree", "add", "--detach", "--lock", "--no-checkout", "--no-guess-remote", "--no-relative-paths",
+		"worktree", "add", "--detach", "--lock", "--no-checkout", "--no-guess-remote",
 		iso.destination, iso.base_sha,
 	); !add_ok {
 		finish(&done, fmt.tprintf("git worktree add failed: %s", one_line(strings.trim_space(add_out), context.temp_allocator)))
@@ -1194,11 +1277,16 @@ fix_worktree_worker :: proc(job: ^Fix_Worktree_Job) {
 		return
 	}
 
-	// 6. Atomic branch create + symref attach on the new worktree's HEAD.
+	// 6. Atomic create-only branch ref via standard Git 2.x update-ref --stdin, then attach
+	//    this linked worktree's per-worktree HEAD via symbolic-ref (compatible with Git 2.39+).
 	target_ref := fmt.tprintf("refs/heads/%s", iso.branch)
-	txn := fmt.tprintf("start\ncreate %s %s\nsymref-update HEAD %s oid %s\nprepare\ncommit\n", target_ref, iso.base_sha, target_ref, iso.base_sha)
-	if up_out, _, up_ok := fix_wt_git_run(iso.destination, empty_dir, FIX_WORKTREE_GIT_TIMEOUT, txn, "update-ref", "--stdin", "--no-deref"); !up_ok {
+	txn := fmt.tprintf("create %s %s\n", target_ref, iso.base_sha)
+	if up_out, _, up_ok := fix_wt_git_run_merged(iso.destination, empty_dir, FIX_WORKTREE_GIT_TIMEOUT, txn, "update-ref", "--stdin", "--no-deref"); !up_ok {
 		finish(&done, fmt.tprintf("atomic branch creation refused (collision or race): %s", one_line(strings.trim_space(up_out), context.temp_allocator)))
+		return
+	}
+	if sr_out, _, sr_ok := fix_wt_git_run_merged(iso.destination, empty_dir, FIX_WORKTREE_GIT_TIMEOUT, "", "symbolic-ref", "HEAD", target_ref); !sr_ok {
+		finish(&done, fmt.tprintf("could not attach worktree HEAD to created branch: %s", one_line(strings.trim_space(sr_out), context.temp_allocator)))
 		return
 	}
 	// Verify <gd>/HEAD now points to refs/heads/<branch>.
@@ -1210,11 +1298,11 @@ fix_worktree_worker :: proc(job: ^Fix_Worktree_Job) {
 	}
 
 	// 7. Filter-free, non-forced checkout: read-tree + checkout-index -a -u (NO -f!).
-	if rt_out, _, rt_ok := fix_wt_git_run(iso.destination, empty_dir, FIX_WORKTREE_GIT_TIMEOUT, "", "read-tree", "--no-recurse-submodules", iso.base_sha); !rt_ok {
+	if rt_out, _, rt_ok := fix_wt_git_run_merged(iso.destination, empty_dir, FIX_WORKTREE_GIT_TIMEOUT, "", "read-tree", "--no-recurse-submodules", iso.base_sha); !rt_ok {
 		finish(&done, fmt.tprintf("git read-tree failed: %s", one_line(strings.trim_space(rt_out), context.temp_allocator)))
 		return
 	}
-	if co_out, _, co_ok := fix_wt_git_run(iso.destination, empty_dir, FIX_WORKTREE_GIT_TIMEOUT, "", "checkout-index", "-a", "-u"); !co_ok {
+	if co_out, _, co_ok := fix_wt_git_run_merged(iso.destination, empty_dir, FIX_WORKTREE_GIT_TIMEOUT, "", "checkout-index", "-a", "-u"); !co_ok {
 		finish(&done, fmt.tprintf("git checkout-index refused (existing file or checkout error): %s", one_line(strings.trim_space(co_out), context.temp_allocator)))
 		return
 	}
@@ -1307,6 +1395,7 @@ fix_worktree_start :: proc(request_id: u64, plan: Atlas_Fix_Plan, p: Project, is
 		case_id              = strings.clone(plan.case_id, heap),
 		project_id           = p.id,
 		project_cwd          = strings.clone(p.cwd, heap),
+		expected_prompt_text = strings.clone(plan.text, heap),
 		expected_prompt_hash = strings.clone(expected_hash, heap),
 		expected_updated_ts  = plan.updated_ts,
 		expected_common_dir  = strings.clone(iso.repo_common_dir, heap),
@@ -1361,8 +1450,8 @@ fix_worktree_finish_on_main :: proc(d: Fix_Worktree_Done) -> Result {
 	if p == nil || !atlas_fix_project_ok(p^) {
 		return fail_and_record(d, "project is no longer a registered local Deckhand project")
 	}
-	w := wt_where(fs_real(p.cwd))
-	if w.common == "" || fs_real(w.common) != d.repo_common_dir {
+	_, common_now, _ := fix_wt_where_disk(fs_real(p.cwd))
+	if common_now == "" || fs_real(common_now) != d.repo_common_dir {
 		return fail_and_record(d, "project repository changed before launching pi")
 	}
 	cdev, cino, cok := fix_wt_dir_stat_nofollow(d.repo_common_dir)
@@ -1396,11 +1485,12 @@ fix_worktree_finish_on_main :: proc(d: Fix_Worktree_Done) -> Result {
 	}
 
 	// Open pi as project p's session running in the verified sibling destination (#529 fail-closed chdir).
+	// focus = false so async completion never steals focus if the user switched away; UI focuses only when still viewing this prep.
 	pi_sid := new_uuid()
 	defer delete(pi_sid)
 	extra := d.caller.kind == .UI ? harness_with_defaults(.Pi, nil) : nil
 	session_dir := p.dir != "" ? p.dir : pi_store_dir(p.cwd)
-	r, _ := open_new_session(p^, pi_sid, "", cwd = d.destination, session_dir = session_dir, extra = extra, caller = d.caller)
+	r, _ := open_new_session(p^, pi_sid, "", cwd = d.destination, session_dir = session_dir, extra = extra, focus = false, caller = d.caller, expect_dev = d.dest_dev, expect_ino = d.dest_ino, no_fallback = true)
 	if !r.ok {
 		return fail_and_record(d, r.error != "" ? r.error : "could not start pi in isolated worktree")
 	}
@@ -1421,11 +1511,14 @@ fix_worktree_finish_on_main :: proc(d: Fix_Worktree_Done) -> Result {
 	tab_term_facts_tick(time.tick_now())
 
 	append(&atlas_fix_pending, Atlas_Fix_Pending{
-		tab      = tab,
-		case_id  = strings.clone(plan.case_id),
-		text     = strings.clone(plan.text),
-		pi_sid   = strings.clone(pi_sid),
-		deadline = time.tick_add(time.tick_now(), ATLAS_FIX_PENDING_WAIT),
+		tab         = tab,
+		case_id     = strings.clone(plan.case_id),
+		text        = strings.clone(plan.text),
+		pi_sid      = strings.clone(pi_sid),
+		expect_dest = strings.clone(d.destination),
+		expect_dev  = d.dest_dev,
+		expect_ino  = d.dest_ino,
+		deadline    = time.tick_add(time.tick_now(), ATLAS_FIX_PENDING_WAIT),
 	})
 
 	// Link Case to p.cwd as today (no loosening of atlas_case_get).

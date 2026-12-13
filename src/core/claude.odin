@@ -884,15 +884,19 @@ claude_open :: proc(s: ^Open_Session, cwd, resume: string, args: []string, calle
 	if resume != "" || resume_path != "" {
 		s.opened_existing_transcript = true
 	}
+	acct := account
 	if resume != "" {
 		p := find_project(s.project_id)
-		history_touch(resume, cwd, p != nil ? p.cwd : s.cwd, args, account, harness)
+		acct_snap := strings.clone(acct, context.temp_allocator)
+		cwd_snap := strings.clone(cwd, context.temp_allocator)
+		history_touch(resume, cwd_snap, p != nil ? p.cwd : s.cwd, args, acct_snap, harness)
+		acct = acct_snap
 	}
 	// the next new session's default (claude_account_pick); the user's own choice
 	last := claude_account_last_of(harness)
-	if caller.kind == .UI && account != "" && account != last^ {
+	if caller.kind == .UI && acct != "" && acct != last^ {
 		delete(last^)
-		last^ = strings.clone(account)
+		last^ = strings.clone(acct)
 	}
 	return {ok = true, created_id = tab.id}, true
 }
@@ -957,7 +961,7 @@ codex_disk_resume :: proc(p: ^Project, f: Claude_Disk, caller: Caller) -> (Resul
 claude_resume_cwd :: proc(rec: ^Claude_Record, p: ^Project, s: ^Open_Session = nil) -> string {
 	// a Codex Desktop chat in Chats: the folder Codex made for it, as Codex wrote it, gone or not (the
 	// caller refuses a gone one: CODEX_CHAT_GONE)
-	if codex_chat_cwd(p, rec.harness, rec.cwd) do return rec.cwd
+	if codex_chat_cwd(p, rec.harness, rec.cwd) do return strings.clone(rec.cwd, context.temp_allocator)
 	if rec.cwd != "" && os.is_dir(rec.cwd) {
 		at := fs_real(rec.cwd)
 		if within(at, fs_real(p.cwd)) || (s != nil && within(at, fs_real(s.cwd))) do return at
@@ -1125,7 +1129,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if aerr != "" do return fail(aerr), false
 		// a recorded session stays in its account: its transcript is there
 		if rec, _ := claude_record(c.resume); rec != nil && c.resume != "" {
-			ra := claude_account_dir(rec.account, c.harness)
+			ra := strings.clone(claude_account_dir(rec.account, c.harness), context.temp_allocator)
 			if !claude_account_known(ra, c.harness) do return fail(fmt.tprintf("its %s account is no longer in Settings → %s accounts", which, which)), false
 			if account != "" && account != ra && fs_real(account) != fs_real(ra) do return fail(fmt.tprintf("that %s session belongs to the account %s", which, claude_account_label_now(ra, c.harness) != "" ? claude_account_label_now(ra, c.harness) : path_tilde(ra))), false
 			account = ra
@@ -1198,14 +1202,14 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			if !codex_id_ok(rec.id) do return fail("not a Codex session id"), false
 			if mr, missing := codex_missing(caller); missing do return mr, false
 			if !claude_account_known(rec.account, harness = .Codex) do return fail(fmt.tprintf("its Codex account (%s) is no longer in Settings → Codex accounts", path_tilde(claude_account_dir(rec.account, harness = .Codex)))), false
-			account := claude_account_dir(rec.account, harness = .Codex)
+			account := strings.clone(claude_account_dir(rec.account, harness = .Codex), context.temp_allocator)
 			id := strings.clone(rec.id, context.temp_allocator)
 			args: []string
 			if caller.kind == .UI {
 				args = make([]string, len(rec.args), context.temp_allocator)
 				for x, i in rec.args do args[i] = strings.clone(x, context.temp_allocator)
 			}
-			cwd := claude_resume_cwd(rec, p)
+			cwd := strings.clone(claude_resume_cwd(rec, p), context.temp_allocator)
 			if codex_chat_cwd(p, .Codex, cwd) && !os.is_dir(cwd) do return fail(CODEX_CHAT_GONE), false
 			r, ch := claude_open_session(p, cwd, id, args, caller, account, harness = .Codex)
 			if !r.ok do return r, ch
@@ -1219,7 +1223,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				args = make([]string, len(rec.args), context.temp_allocator)
 				for x, i in rec.args do args[i] = strings.clone(x, context.temp_allocator)
 			}
-			cwd := claude_resume_cwd(rec, p)
+			cwd := strings.clone(claude_resume_cwd(rec, p), context.temp_allocator)
 			r, ch := claude_open_session(p, cwd, id, args, caller, "", harness = .Copilot)
 			if !r.ok do return r, ch
 			return {ok = true, created_id = find_session(r.created_id).tabs[0].id}, true
@@ -1229,8 +1233,8 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if mr, missing := claude_missing(caller); missing do return mr, false
 		// under the account it ran in, while that is configured (never another account's folder)
 		if !claude_account_known(rec.account, .Claude) do return fail(fmt.tprintf("its Claude account (%s) is no longer in Settings → Claude accounts", path_tilde(claude_account_dir(rec.account, .Claude)))), false
-		account := claude_account_dir(rec.account, .Claude)
-		cwd := claude_resume_cwd(rec, p)
+		account := strings.clone(claude_account_dir(rec.account, .Claude), context.temp_allocator)
+		cwd := strings.clone(claude_resume_cwd(rec, p), context.temp_allocator)
 		id := strings.clone(rec.id, context.temp_allocator)
 		args := make([]string, len(rec.args), context.temp_allocator)
 		for a, i in rec.args do args[i] = strings.clone(a, context.temp_allocator)

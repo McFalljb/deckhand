@@ -94,9 +94,15 @@ lf_didnt_help :: proc(t: ^testing.T, key, sha: string) -> string {
 	testing.expect_value(t, loop_fix_pr(id, lf_v(id), lf_pr(12, lf_sha("a")), "core"), "")
 	testing.expect_value(t, lf_merged(id, sha, NOW), "")
 	loop_now_for_test = T
-	testing.expect_value(t, loop_fix_observed(id, lf_v(id), sha, NOW + 10, "in this build", "core"), "")
-	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = NOW - 1000, to = NOW, hits = 9, opportunities = 40}, "core"), "")
-	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "didnt_help", "", {from = NOW + 10, to = T, hits = 9, opportunities = 40}, "core"), "")
+	testing.expect_value(t, loop_fix_observed(id, lf_v(id), sha, NOW + 10, "in this build", "core", {installed_at = NOW + 2, loaded_at = NOW + 5, exposed_at = NOW + 10, runtime_id = "host1"}), "")
+	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = NOW - 1000, to = NOW, hits = 9, opportunities = 40}, "core", {from = NOW - 1000, to = NOW, hits = 9, opportunities = 40}, true), "")
+	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "didnt_help", "", {from = NOW + 10, to = T, hits = 9, opportunities = 40}, "core", {
+		control_post = {from = NOW + 10, to = T, hits = 9, opportunities = 40},
+		has_control = true,
+		evidence_commit = sha,
+		evidence_target = key,
+		runtime_id = "host1",
+	}), "")
 	testing.expect_value(t, lf_status(id), Fix_Status.Didnt_Help)
 	return id
 }
@@ -176,7 +182,7 @@ loop_fix_lifecycle :: proc(t: ^testing.T) {
 	testing.expect_value(t, loop_fix_observed(id, lf_v(id), M, NOW + 60, "in this build", "core"), "")
 	testing.expect_value(t, loop_fix_observed(id, lf_v(id), M, NOW + 70, "in this build", "core"), "already seen live")
 	f = lf_get(id)
-	testing.expect(t, f.attempts[0].live == {at = NOW + 60, how = "in this build"}, "live, certain")
+	testing.expect(t, f.attempts[0].live == {at = NOW + 60, how = "in this build", commit_sha = M}, "live, certain")
 	testing.expect_value(t, loop_fix_status(f), Fix_Status.Live)
 
 	// measured: a before window that ends before it went live; after windows that follow it
@@ -369,7 +375,7 @@ loop_fix_seed_replay :: proc(t: ^testing.T) {
 		ids[i] = id
 	}
 	f := lf_get(ids[0])
-	testing.expect(t, loop_fix_status(f) == .Live && f.seed == lf_sha("1") && f.case_id == "" && f.attempts[0].pr.number == 461 && f.attempts[0].live == {at = NOW - 8000, verified = true, how = "release 0.23.1"})
+	testing.expect(t, loop_fix_status(f) == .Live && f.seed == lf_sha("1") && f.case_id == "" && f.attempts[0].pr.number == 461 && f.attempts[0].live == {at = NOW - 8000, verified = true, how = "release 0.23.1", commit_sha = lf_sha("1")})
 	testing.expect_value(t, lf_status(ids[1]), Fix_Status.Merged)
 	testing.expect_value(t, len(loop_findings_list({.Merged, .Live})), 7)
 	for s in seeds {
@@ -409,8 +415,14 @@ loop_fix_seed_replay :: proc(t: ^testing.T) {
 	testing.expect_value(t, loop_fix_decide(ids[2], lf_v(ids[2]), "", "", "", 0, "user (mac)"), fmt.tprintf("already a finding for slow:find (%s): put that one off or resolve it first", sf))
 
 	// a seed with its verdict, pruned 181 days on, is still not seeded again, after a restart too
-	testing.expect_value(t, loop_fix_baseline(ids[0], lf_v(ids[0]), {from = NOW - 20000, to = NOW - 9000, hits = 5, opportunities = 30}, "core"), "")
-	testing.expect_value(t, loop_fix_verdict(ids[0], lf_v(ids[0]), "worked", "", {from = NOW - 8000, to = NOW, hits = 0, opportunities = 30}, "core"), "")
+	testing.expect_value(t, loop_fix_baseline(ids[0], lf_v(ids[0]), {from = NOW - 20000, to = NOW - 9000, hits = 5, opportunities = 30}, "core", {from = NOW - 20000, to = NOW - 9000, hits = 5, opportunities = 30}, true), "")
+	testing.expect_value(t, loop_fix_verdict(ids[0], lf_v(ids[0]), "worked", "", {from = NOW - 8000, to = NOW, hits = 0, opportunities = 30}, "core", {
+		control_post = {from = NOW - 8000, to = NOW, hits = 5, opportunities = 30},
+		has_control = true,
+		evidence_commit = lf_sha("1"),
+		evidence_target = "err:read:enoent",
+		runtime_id = "host1",
+	}), "")
 	loop_now_for_test += 181 * 86400
 	testing.expect_value(t, loop_fix_decide(ids[3], lf_v(ids[3]), "not_this", "not_a_problem", "", 0, "user (mac)"), "cannot dismiss this")
 	testing.expect_value(t, loop_fix_observed(ids[3], lf_v(ids[3]), lf_sha("4"), loop_now_for_test, "in this build", "core"), "")
@@ -692,10 +704,16 @@ loop_findings_oversized :: proc(t: ^testing.T) {
 // A seeded fix taken to its verdict (Done).
 @(private = "file")
 lf_done :: proc(t: ^testing.T, key, sha: string) -> string {
-	id, err := loop_fix_seed({title = "seeded", target = {key = key}, merged_sha = sha, merged_at = NOW - 9000, live_at = NOW - 8000})
+	id, err := loop_fix_seed({title = "seeded", target = {key = key}, merged_sha = sha, merged_at = NOW - 9000, live_at = NOW - 8000, runtime_id = "host1"})
 	testing.expect_value(t, err, "")
-	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = 0, to = NOW - 9000, opportunities = 10}, "core"), "")
-	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "worked", "", {from = NOW - 8000, to = loop_now_for_test, opportunities = 10}, "core"), "")
+	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), {from = 0, to = NOW - 9000, hits = 5, opportunities = 10}, "core", {from = 0, to = NOW - 9000, hits = 5, opportunities = 10}, true), "")
+	testing.expect_value(t, loop_fix_verdict(id, lf_v(id), "worked", "", {from = NOW - 8000, to = loop_now_for_test, hits = 0, opportunities = 10}, "core", {
+		control_post = {from = NOW - 8000, to = loop_now_for_test, hits = 5, opportunities = 10},
+		has_control = true,
+		evidence_commit = sha,
+		evidence_target = key,
+		runtime_id = "host1",
+	}), "")
 	return id
 }
 
@@ -1003,4 +1021,104 @@ loop_findings_dfs :: proc(t: ^testing.T) {
 		testing.expectf(t, hits[key] > 0, "%s never reached", key)
 	}
 	fmt.printfln("loop findings: %v", hits)
+}
+
+// Immediate deterministic reproduction check is recorded separately from 28-day field outcomes:
+// it never turns Merged, Live, or Measuring into Worked, and survives baseline freezing & restarts.
+@(test)
+loop_fix_repro_separate_from_verdict :: proc(t: ^testing.T) {
+	lf_setup(t)
+	id := lf_add(t, "err:repro:order")
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), true, NOW, "core"), "no merged fix to reproduce")
+	testing.expect_value(t, loop_fix_start(id, lf_v(id), false, "user (mac)"), "")
+	testing.expect_value(t, loop_fix_pr(id, lf_v(id), lf_pr(41, lf_sha("a")), "core"), "")
+	M := lf_sha("b")
+	testing.expect_value(t, lf_merged(id, M, NOW), "")
+	testing.expect_value(t, lf_status(id), Fix_Status.Merged)
+
+	// Repro while Merged: invalid timestamps refused; passing repro leaves status Merged.
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), true, 0, "core"), "not when the reproduction check ran")
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), true, NOW - 1, "core"), "not when the reproduction check ran")
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), true, NOW + 1, "core"), "not when the reproduction check ran")
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), true, NOW, "core"), "")
+	testing.expect_value(t, lf_status(id), Fix_Status.Merged)
+	f := lf_get(id)
+	testing.expect(t, f.attempts[0].outcome.repro_checked && f.attempts[0].outcome.repro_passed && f.attempts[0].outcome.repro_at == NOW)
+	testing.expect_value(t, loop_findings_check(), "")
+
+	// Observed live -> still Live (not Worked); repro check updated while Live.
+	loop_now_for_test = NOW + 100
+	testing.expect_value(t, loop_fix_observed(id, lf_v(id), M, NOW + 50, "deployed", "core", {installed_at = NOW + 10, loaded_at = NOW + 20, exposed_at = NOW + 50, runtime_id = "host1"}), "")
+	testing.expect_value(t, lf_status(id), Fix_Status.Live)
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), false, NOW - 1, "core"), "not when the reproduction check ran")
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), true, NOW + 60, "core"), "")
+	testing.expect_value(t, lf_status(id), Fix_Status.Live)
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), true, NOW + 59, "core"), "reproduction check time went backwards")
+
+	// Baseline freeze MUST preserve existing repro_* fields and keep status Measuring.
+	pre := Fix_Window{from = NOW - 1000, to = NOW, hits = 28, opportunities = 56}
+	cpre := Fix_Window{from = NOW - 1000, to = NOW, hits = 14, opportunities = 56}
+	testing.expect_value(t, loop_fix_baseline(id, lf_v(id), pre, "core", cpre, true), "")
+	testing.expect_value(t, lf_status(id), Fix_Status.Measuring)
+	f = lf_get(id)
+	testing.expect(t, f.attempts[0].outcome.repro_checked && f.attempts[0].outcome.repro_passed && f.attempts[0].outcome.repro_at == NOW + 60, "repro preserved across baseline freeze")
+	testing.expect_value(t, loop_fix_repro(id, lf_v(id), true, NOW + 80, "core"), "")
+	testing.expect_value(t, lf_status(id), Fix_Status.Measuring)
+	testing.expect_value(t, loop_findings_check(), "")
+
+	// Restart preserves repro_* cleanly and still does not grant Worked.
+	loop_store_reset_for_test()
+	f = lf_get(id)
+	testing.expect(t, loop_fix_status(f) == .Measuring && f.attempts[0].outcome.repro_checked && f.attempts[0].outcome.repro_passed && f.attempts[0].outcome.repro_at == NOW + 80)
+	testing.expect_value(t, loop_findings_check(), "")
+}
+
+// Legacy findings.json records without additive 2D fields load cleanly and pass loop_findings_check().
+// Tampered modern records (mismatched target/commit, wrong diff, placebo claiming worked, unmonotonic
+// exposure) are rejected on load and copied aside without corrupting valid entries.
+@(test)
+loop_findings_legacy_and_tamper_compat :: proc(t: ^testing.T) {
+	path := lf_setup(t)
+	S1, S2 := lf_sha("1"), lf_sha("2")
+	legacy := strings.concatenate({`{"version":1,"findings":[`,
+		`{"id":"f_0000000000a1","v":4,"created_at":1765300000,"updated_at":1765390000,"seed":"`, S1,
+		`","title":"legacy worked","target":{"key":"err:legacy:one"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S1,
+		`","merged_at":1765310000,"live":{"at":1765320000,"verified":true,"how":"release 0.23.1"},"outcome":{"pre":{"from":1765300000,"to":1765310000,"hits":10,"opportunities":40},"frozen_at":1765320001,"verdicts":[{"verdict":"worked","why":"legacy win","post":{"from":1765320000,"to":1765390000,"hits":1,"opportunities":40},"at":1765390000}]}}]}`,
+		`],"seeded":["`, S1, `"]}`}, context.temp_allocator)
+	testing.expect(t, tk_write(path, legacy))
+	loop_store_reset_for_test()
+	f, ok := loop_finding_get("f_0000000000a1")
+	testing.expect(t, ok && loop_fix_status(f) == .Worked && !f.attempts[0].outcome.has_control)
+	testing.expect_value(t, loop_findings_check(), "")
+
+	// An unrelated write preserves the legacy entry intact and produces zero unreadable-aside copies.
+	_ = lf_add(t, "err:unrelated:new")
+	n, _ := lf_aside(path)
+	testing.expect_value(t, n, 0)
+	loop_store_reset_for_test()
+	f, ok = loop_finding_get("f_0000000000a1")
+	testing.expect(t, ok && loop_fix_status(f) == .Worked)
+	testing.expect_value(t, loop_findings_check(), "")
+
+	// Tampered modern records are dropped on load while the valid legacy entry survives.
+	tampered := strings.concatenate({`{"version":1,"findings":[`,
+		`{"id":"f_0000000000a1","v":4,"created_at":1765300000,"updated_at":1765390000,"seed":"`, S1,
+		`","title":"legacy worked","target":{"key":"err:legacy:one"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S1,
+		`","merged_at":1765310000,"live":{"at":1765320000,"verified":true,"how":"release 0.23.1"},"outcome":{"pre":{"from":1765300000,"to":1765310000,"hits":10,"opportunities":40},"frozen_at":1765320001,"verdicts":[{"verdict":"worked","why":"legacy win","post":{"from":1765320000,"to":1765390000,"hits":1,"opportunities":40},"at":1765390000}]}}]},`,
+		// Tamper 1: modern placebo with has_control=true claiming worked
+		`{"id":"f_0000000000b1","v":2,"title":"placebo tamper","target":{"key":"err:tamper:1"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":100,"hits":28,"opportunities":56},"control_pre":{"from":0,"to":100,"hits":14,"opportunities":56},"has_control":true,"frozen_at":201,"verdicts":[{"verdict":"worked","post":{"from":200,"to":300,"hits":14,"opportunities":56},"control_post":{"from":200,"to":300,"hits":0,"opportunities":56},"has_control":true,"evidence_commit":"`, S2, `","evidence_target":"err:tamper:1","runtime_id":"host1","adjusted_delta_per_1k":0,"at":301}]}}]},`,
+		// Tamper 2: cross-issue target mismatch
+		`{"id":"f_0000000000b2","v":2,"title":"target tamper","target":{"key":"err:tamper:2"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"runtime_id":"host1","commit_sha":"`, S2, `"},"outcome":{"pre":{"from":0,"to":100,"hits":28,"opportunities":56},"control_pre":{"from":0,"to":100,"hits":14,"opportunities":56},"has_control":true,"frozen_at":201,"verdicts":[{"verdict":"worked","post":{"from":200,"to":300,"hits":14,"opportunities":56},"control_post":{"from":200,"to":300,"hits":14,"opportunities":56},"has_control":true,"evidence_commit":"`, S2, `","evidence_target":"err:other","runtime_id":"host1","adjusted_delta_per_1k":-250,"at":301}]}}]},`,
+		// Tamper 3: unmonotonic exposure stages (installed_at < merged_at)
+		`{"id":"f_0000000000b3","v":2,"title":"exposure tamper","target":{"key":"err:tamper:3"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S2,
+		`","merged_at":100,"live":{"at":200,"installed_at":50,"loaded_at":150,"exposed_at":200,"runtime_id":"host1","commit_sha":"`, S2, `"}}]}`,
+		`],"seeded":["`, S1, `"]}`}, context.temp_allocator)
+	testing.expect(t, tk_write(path, tampered))
+	loop_store_reset_for_test()
+	list := loop_findings_list(LF_ALL)
+	testing.expect_value(t, len(list), 1)
+	testing.expect_value(t, list[0].id, "f_0000000000a1")
+	testing.expect_value(t, loop_findings_check(), "")
 }

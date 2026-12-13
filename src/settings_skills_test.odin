@@ -110,8 +110,11 @@ sk_fixture :: proc(base: string) {
 		})
 	}
 	atlas_page.native_skills = nats
+	atlas_page.skill_problems = nil
 	atlas_page.res[.Skills].loaded = true
+	atlas_page.res[.Skills].stale = false
 	atlas_page.res[.Adoptions].loaded = true
+	atlas_page.res[.Adoptions].stale = false
 }
 
 @(test)
@@ -127,9 +130,9 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 		core.app_frames_called = frames0
 		sp_rows.built = false
 	}
-	sk_fixture(base)
 	settings_page_open(.Skills)
 	core.inbox_drain()
+	sk_fixture(base)
 	last := SK_N - 1
 	badges := 51 // locked (51 % 17), Atlas learned (51 % 3): more badges than a narrow header holds
 	if !testing.expect(t, atlas_page.skills[badges].locked && atlas_page.skills[badges].created_by == "agent", "the fixture's skill") do return
@@ -249,7 +252,6 @@ settings_skills_project_pickers :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	base, _, proj := sk_setup(t)
-	sk_fixture(base)
 	// a worktree of proj (folds into it) and a project whose folder is gone
 	wt := fmt.tprintf("%s/code/proj-wt", base)
 	os.make_directory_all(wt)
@@ -261,6 +263,7 @@ settings_skills_project_pickers :: proc(t: ^testing.T) {
 	append(&state.projects, core.Project{id = 3, group = .Projects, cwd = fmt.aprintf("%s/code/gone", base), label = strings.clone("gone"), missing = true})
 	settings_page_open(.Skills)
 	core.inbox_drain()
+	sk_fixture(base)
 	sk_lay(1440, 900)
 
 	same :: proc(t: ^testing.T, what: string, want: []Picker_Option) {
@@ -669,9 +672,9 @@ settings_md_wheel_one_scroller :: proc(t: ^testing.T) {
 		core.app_frames_called = frames0
 		sp_rows.built = false
 	}
-	sk_fixture(base)
 	settings_page_open(.Skills)
 	core.inbox_drain()
+	sk_fixture(base)
 	W :: 800
 	step := f32(3 * SCROLL_STEP * 10)
 	detail_y :: proc() -> f32 {
@@ -700,6 +703,7 @@ settings_md_wheel_one_scroller :: proc(t: ^testing.T) {
 			settings_page_open(.Subagents)
 			sk_lay(W, c.h)
 			settings_page_open(.Skills)
+			sk_fixture(base)
 			sk_lay(W, c.h)
 		}
 		sp_skill.view_mode = .Summary
@@ -804,7 +808,6 @@ settings_skills_open_in_editor_keeps_settings :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
 	base, _, _ := sk_setup(t)
-	sk_fixture(base)
 	append(&state.projects, core.Project{id = core.new_id(), cwd = strings.clone(base), label = strings.clone("proj")})
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("s-1"), project_id = state.projects[0].id, cwd = strings.clone(base)}
 	append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Exited})
@@ -814,6 +817,7 @@ settings_skills_open_in_editor_keeps_settings :: proc(t: ^testing.T) {
 	state.current_session = sid
 	settings_page_open(.Skills)
 	core.inbox_drain()
+	sk_fixture(base)
 	testing.expect(t, settings_page_shown() && state.current_session == 0 && state.shown_before == sid, "Settings over the session")
 	last := SK_N - 1
 	settings_ex_click({kind = .Skill_Select_Deckhand, idx = last})
@@ -864,6 +868,7 @@ settings_skills_open_in_editor_keeps_settings :: proc(t: ^testing.T) {
 	sk_lay(W, H)
 	settings_page_open()
 	core.inbox_drain()
+	sk_fixture(base)
 	sk_lay(W, H)
 	sk_lay(W, H)
 	testing.expect(t, settings_page_shown(), "⌘,: Settings")

@@ -278,10 +278,12 @@ sp_pol_submit :: proc() {
 sp_pol_apply :: proc(r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		sp_pol_fail(r.error != "" ? r.error : "Could not save policy")
+		if !client.lost do atlas_res_invalidate({.Policies, .Ledger}, refresh = true)
 		return false
 	}
 	if r.pending {
 		sp_pol_fail("Background core reply did not finish")
+		if !client.lost do atlas_res_invalidate({.Policies, .Ledger}, refresh = true)
 		return false
 	}
 	sp_pol.editing = false

@@ -330,11 +330,13 @@ sp_skill_new_submit :: proc() {
 sp_skill_new_apply :: proc(r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		sp_sections_set_str(&sp_skill.new_err, r.error != "" ? r.error : "Could not create the skill")
+		if !client.lost do atlas_res_invalidate({.Skills}, refresh = true)
 		app.redraw = true
 		return false
 	}
 	if r.pending {
 		sp_sections_set_str(&sp_skill.new_err, "Background core reply did not finish")
+		if !client.lost do atlas_res_invalidate({.Skills}, refresh = true)
 		app.redraw = true
 		return false
 	}
@@ -364,10 +366,14 @@ sp_skill_write_start :: proc(cmd: core.Command, ok_msg: string) {
 sp_skill_write_apply :: proc(r: core.Result, _, ok_msg, _: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : "Skill update failed", err = true)
+		if !client.lost do atlas_res_invalidate({.Skills}, refresh = true)
+		app.redraw = true
 		return false
 	}
 	if r.pending {
 		toast_show("Skill update did not finish", err = true)
+		if !client.lost do atlas_res_invalidate({.Skills}, refresh = true)
+		app.redraw = true
 		return false
 	}
 	toast_show(ok_msg != "" ? ok_msg : "Skill updated")

@@ -692,6 +692,26 @@ session_check :: proc(s: ^Open_Session) -> string {
 	return ""
 }
 
+// At a command boundary: the Deck may have no current session; a selected one can be
+// remote (cur_view, not cur). Tab ids identify tabs across the whole workspace.
+workspace_panes_check :: proc() -> string {
+	if state.current_session != 0 && cur_view() == nil do return fmt.tprintf("no current session %d", state.current_session)
+	seen := make(map[u64]bool, context.temp_allocator)
+	for &s in state.open_sessions {
+		active := false
+		for tab in s.tabs {
+			if tab.id in seen do return fmt.tprintf("tab %d twice", tab.id)
+			seen[tab.id] = true
+			if tab.id == s.active_tab do active = true
+		}
+		if why := session_check(&s); why != "" do return fmt.tprintf("panes of session %d: %s", s.id, why)
+		// An implicit pane has no id, but any active tab still belongs to this session.
+		if len(s.panes) == 0 && s.focused_pane != 0 do return fmt.tprintf("session %d: no pane %d", s.id, s.focused_pane)
+		if s.active_tab != 0 && !active do return fmt.tprintf("session %d: no tab %d", s.id, s.active_tab)
+	}
+	return ""
+}
+
 // The least sizes along split node n's direction of its two children (min_w or min_h per pane,
 // dividers between them).
 pane_split_mins :: proc(s: ^Open_Session, n: int, divider, min_w, min_h: f32) -> (a, b: f32) {

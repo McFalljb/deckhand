@@ -19,21 +19,38 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
   esac
   compiler=$($cc --version)
   machine=$(uname -sm)
-  # /usr/bin/python3 can export the default SDK and /usr/local/include to tests/unit.py.
-  # Only accept that pair with Apple's driver and an empty include directory.
-  # -A includes dotfiles; -q prevents a newline-only name disappearing in $(...).
   reuse=1
   if [ -z "$compiler" ] || [ -n "${C_INCLUDE_PATH:-}${OBJC_INCLUDE_PATH:-}${CCC_OVERRIDE_OPTIONS:-}" ]; then
     reuse=0
+  elif [ -n "$sdk_version" ] && [ "$cc" = clang ] && [ "$(command -v clang)" = /usr/bin/clang ] &&
+       [ "$(command -v xcrun)" = /usr/bin/xcrun ]; then
+    root=${SDKROOT:-} includes=${CPATH:-}
+    case "$out" in
+      build/zstd/libzstddec.a|build/sqlite/libsqlite3.a|build/lua/liblua.a)
+        # /usr/bin/python3 exports xcrun's defaults to tests/unit.py. In a clean shell
+        # /usr/bin/clang gets them implicitly. Ask for the actual SDK spelling, not --sdk macosx's.
+        if [ -z "${SDKROOT+x}${CPATH+x}" ]; then
+          defaults=$(xcrun /bin/sh -c 'printf "%s:%s" "$CPATH" "$SDKROOT"') || reuse=0
+          case "$defaults" in
+            :*) ;; # no implicit include path
+            /usr/local/include:*) includes=/usr/local/include; root=${defaults#*:} ;;
+            *) reuse=0 ;;
+          esac
+        elif [ -z "$root$includes" ]; then
+          reuse=0 # explicit empty CPATH can add the working directory
+        fi ;;
+    esac
+    if [ -n "$root$includes" ]; then
+      # -A includes dotfiles; -q keeps newline-only names visible in $(...).
+      if [ -d "$sdk" ] && [ "$sdk" -ef "$root" ] && [ "$includes" = /usr/local/include ] &&
+         [ -d "$includes" ] && entries=$(LC_ALL=C /bin/ls -Aq "$includes") && [ -z "$entries" ]; then
+        export SDKROOT="$root" CPATH="$includes"
+      else
+        reuse=0
+      fi
+    fi
   elif [ -n "${CPATH:-}${SDKROOT:-}" ]; then
     reuse=0
-    if [ -n "$sdk_version" ] && [ -d "$sdk" ] && [ "$sdk" -ef "${SDKROOT:-}" ] &&
-       [ "$cc" = clang ] && [ "$(command -v clang)" = /usr/bin/clang ] &&
-       [ "$(command -v xcrun)" = /usr/bin/xcrun ] &&
-       [ "${CPATH:-}" = /usr/local/include ] && [ -d "$CPATH" ] &&
-       entries=$(LC_ALL=C /bin/ls -Aq "$CPATH") && [ -z "$entries" ]; then
-      reuse=1
-    fi
   fi
   if [ "$reuse" = 0 ]; then cache=0; fi
   stamp="build/vendor-keys/$(printf '%s' "$out" | tr / _)"
@@ -96,7 +113,7 @@ cached_archive() ( # output, compiler (a shell word list like CC), build functio
     echo "restored $out (vendor cache)"
   else
     echo "building $out"
-    # Keep SDKROOT but exclude the checked directory even if a header appears later.
+    # Keep SDKROOT so clang doesn't re-add the checked directory if a header appears later.
     if [ "$reuse" = 1 ] && [ -n "${CPATH:-}" ]; then unset CPATH; fi
     "$recipe" "$tmp/archive.a" "$tmp"
     if [ "$cache" != 0 ]; then

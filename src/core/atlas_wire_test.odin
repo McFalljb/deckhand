@@ -155,6 +155,18 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Investigation_Ref,
 	Atlas_Wire_Investigation_Fix,
 	Atlas_Wire_Investigation_Routing,
+	Atlas_Wire_Findings_List,
+	Atlas_Wire_Finding_Filters,
+	Atlas_Wire_Finding_Target,
+	Atlas_Wire_Fix_PR,
+	Atlas_Wire_Fix_Attempt,
+	Atlas_Wire_Fix_Live,
+	Atlas_Wire_Fix_Window,
+	Atlas_Wire_Fix_Verdict,
+	Atlas_Wire_Fix_Outcome,
+	Atlas_Wire_Fix_Decision,
+	Atlas_Wire_Finding_Event,
+	Atlas_Wire_Finding,
 }
 
 // ---- the checker ----
@@ -287,7 +299,7 @@ wire_check :: proc(t: ^testing.T, label, data: string, out: ^$T, marks: ^Wire_Ma
 }
 
 // Runs a command as the local user and checks its data against T.
-@(private = "file")
+@(private = "package")
 wire_run :: proc(t: ^testing.T, cmd: Command, out: ^$T, loc := #caller_location) -> bool {
 	r := run_command(cmd, Caller{kind = .UI})
 	label := command_type(cmd)
@@ -1578,7 +1590,7 @@ WIRE_FIX_PROPOSALS_V2 :: `{"count":7,"proposals":[
 {"id":"prop_v2_7","kind":"fix_brief","case_id":"case_pc_aaaabbbbcccc","signature":"sig_v2_7","scope_key":"k1","scope_projects":"/proj/a","scope_harnesses":"pi","scope_models":"","session_id":"sess_0123456789abcdef","summary":"Fix: forged report","why":"seen in 3 sessions","suggested_scope":"project","seen_sessions":1,"similar_to":"","conflict_note":"","delivery":"","target_file":"","preview":"","capacity_note":"","target_locked":false,"payload":{"fix_target_kind":"deckhand","fix_target_name":"pi-subagents","fix_origin_project_id":0,"fix_core_stamped":false,"fix_unverified_source":true,"fix_cause":"","fix_evidence_refs":[],"fix_suggested_data":""},"case":{"case_id":"case_pc_aaaabbbbcccc","status":"change_ready","title":"Adopted agents \"disappear\"","severity_tier":2,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"target_kind":"deckhand","target_name":"pi-subagents","core_stamped":false,"unverified_source":true,"counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"watching":"bash:git push (baseline: 9 in 20 runs)"},"created_ts":1700001006}]}`
 
 @(private = "file")
-WIRE_FIX_CASES :: `{"observed_at":1700000900,"observed_tick_ns":123456789,"step_s":30.0,"step_fallback":true,"count":2,"total":3,"muted_count":1,"last_curator_scan_ts":1700000900,"curator_inventory":{"skills":12,"agent_skills":5,"papercuts":7,"ts":1700000400},"receipts":{"window_days":14,"verified_count":1,"items":[{"case_id":"case_1","title":"git push retried","counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"post_hits":1,"post_uses":8,"verified_ts":1700000500,"summary":"9/20 -> 1/8"}]},"verifying":[{"case_id":"case_2","title":"lint loop","applied_ts":1700000600,"days_left":4,"awaiting_sweep":true}],"cases":[{"observed_hits":4,"observed_days":2,"case_id":"case_pc_0123456789ab","source_kind":"papercut","severity_tier":2,"status":"applied","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":4,"core_stamped":true,"unverified_source":false,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_session_ids":["0a1b2c3d-pi","9f8e7d6c-pi"],"linked_session_cwds":["/work/deckhand","/work/deckhand"],"linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"dismissed_at_hits":5,"dismissed_at_sessions":2,"auto_retired_ts":1700000800,"last_confidence":"high","last_finding_summary":"The scan skips the \"agents\" folder","last_investigated_ts":1700000400,"investigate_started_ts":1700000300,"pre_investigate_status":"observed","detector_noise":true,"post_hits":1,"post_uses":10,"post_rate":0.1,"muted":true,"mute_expires_ts":1702592000,"mute_reason":"known noise"},{"case_id":"case_pc_aaaabbbbcccc","source_kind":"papercut","severity_tier":2,"status":"observed","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":0,"core_stamped":false,"unverified_source":true,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"muted":false,"mute_auto_lifted":true,"mute_lift_reason":"rate rose 0.45 -> 0.90 while muted"}]}`
+WIRE_FIX_CASES :: `{"observed_at":1700000900,"observed_tick_ns":123456789,"step_s":30.0,"step_fallback":true,"count":2,"total":3,"muted_count":1,"last_curator_scan_ts":1700000900,"curator_inventory":{"skills":12,"agent_skills":5,"papercuts":7,"ts":1700000400},"receipts":{"window_days":14,"verified_count":1,"items":[{"case_id":"case_1","title":"git push retried","counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"post_hits":1,"post_uses":8,"verified_ts":1700000500,"summary":"9/20 -> 1/8"}]},"verifying":[{"case_id":"case_2","title":"lint loop","applied_ts":1700000600,"days_left":4,"awaiting_sweep":true}],"cases":[{"observed_hits":4,"observed_opportunities":6,"observed_days":2,"case_id":"case_pc_0123456789ab","source_kind":"papercut","severity_tier":2,"status":"applied","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":4,"core_stamped":true,"unverified_source":false,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_session_ids":["0a1b2c3d-pi","9f8e7d6c-pi"],"linked_session_cwds":["/work/deckhand","/work/deckhand"],"linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"dismissed_at_hits":5,"dismissed_at_sessions":2,"auto_retired_ts":1700000800,"last_confidence":"high","last_finding_summary":"The scan skips the \"agents\" folder","last_investigated_ts":1700000400,"investigate_started_ts":1700000300,"pre_investigate_status":"observed","detector_noise":true,"post_hits":1,"post_uses":10,"post_rate":0.1,"muted":true,"mute_expires_ts":1702592000,"mute_reason":"known noise"},{"case_id":"case_pc_aaaabbbbcccc","source_kind":"papercut","severity_tier":2,"status":"observed","title":"Adopted agents \"disappear\"","summary":"agents moved out of the agents folder","cause":"the scan skips agents/","target_kind":"deckhand","target_name":"pi-subagents","counter_query":"bash:git push","normalizer_ver":3,"baseline_hits":9,"baseline_uses":20,"baseline_rate":0.45,"current_hits":4,"current_uses":10,"current_rate":0.4,"friction_minutes":42.5,"distinct_root_sessions":3,"distinct_projects":2,"root_session_keys":["sess_8879d3a3aaaabbbb","sess_941f68ebccccdddd"],"evidence_refs":["sess_8879d3a3aaaabbbb#14","sess_941f68ebccccdddd#6"],"origin_project_id":0,"core_stamped":false,"unverified_source":true,"what_tried":"adopted a custom agent","expected":"it stays listed","actual":"it disappeared","suggested_fix":"scan custom agents too","last_verdict":"real_problem","linked_session_id":"0a1b2c3d-pi","linked_proposal_id":"prop_v2_6","applied_ts":1700000600,"applied_change_id":31,"verified_ts":1700600000,"verified_summary":"verified: rate dropped 0.4500 -> 0.1000 (1/10 runs)","first_seen_ts":1699000000,"last_seen_ts":1700000500,"updated_ts":1700000700,"muted":false,"mute_auto_lifted":true,"mute_lift_reason":"rate rose 0.45 -> 0.90 while muted"}]}`
 
 @(private = "file")
 WIRE_FIX_APPROVE_FIX_BRIEF :: `{"approved":true,"id":"prop_v2_6","kind":"fix_brief","case_id":"case_pc_0123456789ab","scope_projects":"/proj/a","scope_harnesses":"pi","scope_models":"anthropic/claude","detail":"{\"acknowledged\":true,\"target\":\"deckhand/pi-subagents\",\"commands_executed\":0}","warning":"applied, but failed to remove from pending-proposals.json: disk full"}`
@@ -1611,127 +1623,50 @@ WIRE_CONSTANT_ZERO := [?]string {
 atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	marks := make(Wire_Marks, 1024, context.temp_allocator)
 
+	// wire_same already compares every scalar and array element with the literal
+	// JSON. Keep separate assertions for fixture shape and cross-field relations.
 	ov: Atlas_Wire_Overview
 	if wire_check(t, "atlas_overview", WIRE_FIX_OVERVIEW, &ov, &marks) {
-		testing.expect_value(t, ov.review_circuit.reason, "undo rate 50% over 4 changes")
-		testing.expect_value(t, ov.review_circuit.dismiss_rate_pct, 70.0)
-		testing.expect_value(t, ov.memory.db_bytes, i64(5368709120))
-		testing.expect_value(t, ov.north_star.interrupts_per_session_7d, 0.75)
-		testing.expect_value(t, ov.review_provider_error, "model \"x\" not found")
-		testing.expect_value(t, ov.weekly_learned[0].text, "Run \"core\" tests first")
-		testing.expect_value(t, ov.weekly_learned[0].change_id, u64(17))
-		testing.expect_value(t, ov.paths.mods_dir, "/n/mods")
-		testing.expect_value(t, ov.harness_health.since_ts, i64(1700000300))
-		testing.expect_value(t, ov.curator_inventory.agent_skills, 5)
-		if testing.expect_value(t, len(ov.receipts.items), 1) do testing.expect_value(t, ov.receipts.items[0].post_uses, 8)
-		if testing.expect_value(t, len(ov.verifying), 1) do testing.expect_value(t, ov.verifying[0].awaiting_sweep, true)
+		testing.expect_value(t, len(ov.receipts.items), 1)
+		testing.expect_value(t, len(ov.verifying), 1)
 	}
 	pl: Atlas_Wire_Proposal_List
 	if wire_check(t, "proposal_list", WIRE_FIX_PROPOSALS, &pl, &marks) && testing.expect_value(t, len(pl.proposals), 5) {
-		testing.expect_value(t, pl.proposals[0].scope_projects, "/proj/a, /proj/b")
-		testing.expect_value(t, pl.proposals[0].preview, "+ - [kind:lesson] Run \"core\" tests first")
-		testing.expect_value(t, pl.proposals[1].skill_body, "1. Run the tests.\n2. Check \"status\".\n")
 		testing.expect_value(t, len(pl.proposals[1].patch_diff), 2)
-		testing.expect_value(t, pl.proposals[1].patch_diff[1], "+ 3. Check the logs.")
-		testing.expect_value(t, pl.proposals[2].policy_shadow_days, 7)
-		testing.expect_value(t, pl.proposals[3].custom_cmd_type, "instructions_set")
-		testing.expect_value(t, pl.proposals[4].profile_thinking, "low")
 		// a field of another kind stays at its zero value
 		testing.expect(t, pl.proposals[4].mem_text == "" && pl.proposals[0].skill_name == "" && len(pl.proposals[0].patch_diff) == 0, "kind-specific fields")
 	}
-	pols: Atlas_Wire_Policy_List
-	if wire_check(t, "policy_list", WIRE_FIX_POLICIES, &pols, &marks) do testing.expect_value(t, pols.policies[0].shadow_summary, "Would have fired 4 times in 7 days")
+	_ = wire_check(t, "policy_list", WIRE_FIX_POLICIES, &Atlas_Wire_Policy_List{}, &marks)
 	pc: Atlas_Wire_Policy_Check
 	_ = wire_check(t, "policy_check", `{"total_sessions":22,"would_fire":3,"clean_sessions":19,"enough_data":true,"summary_text":"Found 3 of 22 recent matching pi sessions with 4+ consecutive failing tool calls."}`, &pc, &marks)
 	ps: Atlas_Wire_Policy_Suggest
 	_ = wire_check(t, "policy_suggest", `{"checked_clusters":5,"staged":2,"already_pending":1,"skipped_rejected":1,"skipped_covered":1}`, &ps, &marks)
-	rej: Atlas_Wire_Rejection_List
-	_ = wire_check(t, "rejection_list", WIRE_FIX_REJECTIONS, &rej, &marks)
-	ms: Atlas_Wire_Memory_Search
-	if wire_check(t, "memory_search", WIRE_FIX_MEMORY_SEARCH, &ms, &marks) {
-		testing.expect_value(t, ms.hits[0].score, -3.2511)
-		testing.expect_value(t, ms.hits[0].excerpt, "ran <<quartz>> twice\nthen stopped")
-	}
-	mo: Atlas_Wire_Memory_Open
-	_ = wire_check(t, "memory_open", WIRE_FIX_MEMORY_OPEN, &mo, &marks)
-	ml: Atlas_Wire_Memory_List
-	if wire_check(t, "memory_list", WIRE_FIX_MEMORY_LIST, &ml, &marks) {
-		testing.expect_value(t, ml.items[0].preview, "Uses the Odin core…")
-		testing.expect_value(t, ml.items[0].refs[1], "sess_fedcba9876543210#2")
-	}
+	_ = wire_check(t, "rejection_list", WIRE_FIX_REJECTIONS, &Atlas_Wire_Rejection_List{}, &marks)
+	_ = wire_check(t, "memory_search", WIRE_FIX_MEMORY_SEARCH, &Atlas_Wire_Memory_Search{}, &marks)
+	_ = wire_check(t, "memory_open", WIRE_FIX_MEMORY_OPEN, &Atlas_Wire_Memory_Open{}, &marks)
+	_ = wire_check(t, "memory_list", WIRE_FIX_MEMORY_LIST, &Atlas_Wire_Memory_List{}, &marks)
 	ce: Atlas_Wire_Memory_Capacity_Error
 	_ = wire_check(t, "memory_curate capacity", `{"code":"capacity","cur":1495,"next":1502,"cap":1500,"over_by":2}`, &ce, &marks)
-	led: Atlas_Wire_Ledger_List
-	if wire_check(t, "ledger_list", WIRE_FIX_LEDGER_LIST, &led, &marks) do testing.expect_value(t, led.changes[0].linked_change_id, u64(6))
-	lc: Atlas_Wire_Ledger_Check
-	_ = wire_check(t, "ledger_check", WIRE_FIX_LEDGER_CHECK, &lc, &marks)
-	mods: Atlas_Wire_Mod_List
-	if wire_check(t, "mod_list", WIRE_FIX_MODS, &mods, &marks) {
-		testing.expect_value(t, mods.mods[0].baseline_metric, -1.0)
-		testing.expect_value(t, mods.mods[0].pending_caps[1], "run_commands")
-		testing.expect_value(t, mods.mods[0].actions[0].subtitle, "Says hello")
-	}
-	inst: Atlas_Wire_Instructions
-	if wire_check(t, "instructions_get", WIRE_FIX_INSTRUCTIONS, &inst, &marks) {
-		testing.expect_value(t, inst.harnesses.pi.effective_text, "- Global rule.\n\n## pi.md\n- Pi rule.\n")
-		testing.expect_value(t, inst.harnesses.pi.native_files[0].linked_paths[0], "/h/dotfiles/AGENTS.md")
-		testing.expect_value(t, inst.harnesses.copilot.mode, "inherit")
-		testing.expect_value(t, inst.agy.native_files[0].filename, "GEMINI.md")
-	}
-	ip: Atlas_Wire_Instructions_Adopt_Preview
-	_ = wire_check(t, "instructions_adopt preview", WIRE_FIX_INSTRUCTIONS_ADOPT, &ip, &marks)
+	_ = wire_check(t, "ledger_list", WIRE_FIX_LEDGER_LIST, &Atlas_Wire_Ledger_List{}, &marks)
+	_ = wire_check(t, "ledger_check", WIRE_FIX_LEDGER_CHECK, &Atlas_Wire_Ledger_Check{}, &marks)
+	_ = wire_check(t, "mod_list", WIRE_FIX_MODS, &Atlas_Wire_Mod_List{}, &marks)
+	_ = wire_check(t, "instructions_get", WIRE_FIX_INSTRUCTIONS, &Atlas_Wire_Instructions{}, &marks)
+	_ = wire_check(t, "instructions_adopt preview", WIRE_FIX_INSTRUCTIONS_ADOPT, &Atlas_Wire_Instructions_Adopt_Preview{}, &marks)
 	sub: Atlas_Wire_Subagent_Profiles
 	if wire_check(t, "subagent_profiles_get", WIRE_FIX_SUBAGENTS, &sub, &marks) {
-		testing.expect_value(t, sub.profiles[0].timeout_ms, 600000)
-		testing.expect_value(t, sub.profiles[0].harnesses[1], "claude")
-		testing.expect_value(t, sub.custom_files[0].shadows[0].reason, "shadows reviewer")
-		if testing.expect_value(t, len(sub.archived), 1) {
-			testing.expect_value(t, sub.archived[0].archived_ts, i64(1765300000))
-			testing.expect_value(t, sub.archived[0].path, "/n/instructions/agents/.archived/api-bot.md")
-		}
-		testing.expect_value(t, sub.templates[0].description, "Looks for \"holes\"")
+		testing.expect_value(t, len(sub.archived), 1)
 	}
-	inv: Atlas_Wire_Skills_Inventory
-	if wire_check(t, "skills_inventory", WIRE_FIX_SKILLS, &inv, &marks) {
-		testing.expect_value(t, inv.via, "agy")
-		testing.expect_value(t, inv.deckhand_skills[0].scope_projects_other, 2)
-		testing.expect_value(t, inv.deckhand_skills[0].assets.total_bytes, i64(4096))
-		testing.expect_value(t, inv.native_skills[0].asset_files[1], "templates/out.txt")
-	}
-	sp: Atlas_Wire_Skill_Adopt_Preview
-	_ = wire_check(t, "skill_adopt preview", WIRE_FIX_SKILL_ADOPT, &sp, &marks)
-	ap: Atlas_Wire_Skills_Adopt_All_Preview
-	_ = wire_check(t, "skills_adopt_all preview", WIRE_FIX_ADOPT_ALL_PREVIEW, &ap, &marks)
-	ar: Atlas_Wire_Skills_Adopt_All_Result
-	if wire_check(t, "skills_adopt_all", WIRE_FIX_ADOPT_ALL_RESULT, &ar, &marks) {
-		testing.expect_value(t, ar.adopted[0].kept_symlinks[0], "/h/.codex/skills/my-tool")
-		testing.expect_value(t, ar.failed[0].error, "cannot read \"SKILL.md\"")
-	}
-	ta: Atlas_Wire_Skills_Trust_All
-	_ = wire_check(t, "skills_trust_all", WIRE_FIX_TRUST_ALL, &ta, &marks)
-	ad: Atlas_Wire_Adoption_List
-	if wire_check(t, "adoption_list", WIRE_FIX_ADOPTIONS, &ad, &marks) do testing.expect_value(t, ad.adoptions[0].removed_symlinks[0].target, "/h/.agents/skills/my-tool")
-	rules: Atlas_Wire_Rule_List
-	if wire_check(t, "rule_list", WIRE_FIX_RULES, &rules, &marks) {
-		testing.expect_value(t, rules.proposals[0].line_delta, -1)
-		testing.expect_value(t, rules.proposals[0].project_id, u64(42))
-		testing.expect_value(t, rules.rules[0].current_rate, 0.125)
-	}
-	lint: Atlas_Wire_Drift_Lint
-	_ = wire_check(t, "rule_drift_lint", WIRE_FIX_DRIFT_LINT, &lint, &marks)
-	cur: Atlas_Wire_Curator_Report
-	if wire_check(t, "curator_report", WIRE_FIX_CURATOR, &cur, &marks) {
-		testing.expect_value(t, cur.ledger.policy.undo_rate, 0.3333)
-		testing.expect_value(t, cur.skills_summary.skills[0].cost_delta_usd, 0.025)
-		testing.expect_value(t, cur.routing.role_cells[0].avg_tokens, 5120.5)
-		testing.expect_value(t, cur.routing.role_recommendations[0].summary, "reviewer: haiku beats mini")
-		testing.expect_value(t, cur.loaded_health.user.oldest_unlocked[0].age_days, 200)
-		testing.expect_value(t, cur.loaded_health.memory.oldest_unlocked[0].age_unknown, true)
-		testing.expect_value(t, cur.search_health.w30.window_truncated, false)
-		testing.expect_value(t, cur.report_md, "# Atlas Weekly Curator Report\n\n- 1 stale skill\n")
-	}
+	_ = wire_check(t, "skills_inventory", WIRE_FIX_SKILLS, &Atlas_Wire_Skills_Inventory{}, &marks)
+	_ = wire_check(t, "skill_adopt preview", WIRE_FIX_SKILL_ADOPT, &Atlas_Wire_Skill_Adopt_Preview{}, &marks)
+	_ = wire_check(t, "skills_adopt_all preview", WIRE_FIX_ADOPT_ALL_PREVIEW, &Atlas_Wire_Skills_Adopt_All_Preview{}, &marks)
+	_ = wire_check(t, "skills_adopt_all", WIRE_FIX_ADOPT_ALL_RESULT, &Atlas_Wire_Skills_Adopt_All_Result{}, &marks)
+	_ = wire_check(t, "skills_trust_all", WIRE_FIX_TRUST_ALL, &Atlas_Wire_Skills_Trust_All{}, &marks)
+	_ = wire_check(t, "adoption_list", WIRE_FIX_ADOPTIONS, &Atlas_Wire_Adoption_List{}, &marks)
+	_ = wire_check(t, "rule_list", WIRE_FIX_RULES, &Atlas_Wire_Rule_List{}, &marks)
+	_ = wire_check(t, "rule_drift_lint", WIRE_FIX_DRIFT_LINT, &Atlas_Wire_Drift_Lint{}, &marks)
+	_ = wire_check(t, "curator_report", WIRE_FIX_CURATOR, &Atlas_Wire_Curator_Report{}, &marks)
 	rr: Atlas_Wire_Review_Run
-	if wire_check(t, "review_run", WIRE_FIX_REVIEW_RUN, &rr, &marks) do testing.expect_value(t, rr.circuit_breaker.dismissal_rate, 0.7)
+	_ = wire_check(t, "review_run", WIRE_FIX_REVIEW_RUN, &rr, &marks)
 	if wire_check(t, "review_run skipped", WIRE_FIX_REVIEW_SKIPPED, &rr, &marks) do testing.expect(t, rr.skipped && rr.job_spec == {} && rr.circuit_breaker.reason == "", "skipped: no job spec")
 	sr: Atlas_Wire_Synthesis_Run
 	for fix in ([]string {
@@ -1742,32 +1677,15 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	}) {
 		_ = wire_check(t, "synthesis_run", fix, &sr, &marks)
 	}
-	pr: Atlas_Wire_Problems
-	if wire_check(t, "atlas_problems", WIRE_FIX_PROBLEMS, &pr, &marks) {
-		testing.expect_value(t, pr.problems[0].score, 12.75)
-		testing.expect_value(t, pr.problems[0].top_ops[0].total_ms, i64(30000))
-	}
+	_ = wire_check(t, "atlas_problems", WIRE_FIX_PROBLEMS, &Atlas_Wire_Problems{}, &marks)
 
 	pl2: Atlas_Wire_Proposal_List
 	if wire_check(t, "proposal_list v2", WIRE_FIX_PROPOSALS_V2, &pl2, &marks) && testing.expect_value(t, len(pl2.proposals), 7) {
-		testing.expect_value(t, pl2.proposals[0].linked_case.unverified_source, true)
-		testing.expect_value(t, pl2.proposals[1].payload.rule_text, "- Never force-push \"main\".")
-		testing.expect_value(t, pl2.proposals[3].payload.cleanup_items[1], "archive:mem_55555555:1:recall/lesson.md")
-		testing.expect_value(t, pl2.proposals[5].case_id, "case_pc_0123456789ab")
 		testing.expect(t, pl2.proposals[5].linked_case.links_proposal && !pl2.proposals[0].linked_case.links_proposal, "only explicit backlinks count")
-		testing.expect_value(t, pl2.proposals[5].linked_case.friction_minutes, 42.5)
-		testing.expect_value(t, pl2.proposals[5].linked_case.watching, "bash:git push (baseline: 9 in 20 runs)")
-		testing.expect_value(t, pl2.proposals[5].payload.fix_origin_project_id, u64(4))
 		testing.expect(t, pl2.proposals[1].case_id == "" && pl2.proposals[1].linked_case.case_id == "", "no Case: no case_id, no case")
 	}
 	cl: Atlas_Wire_Cases_List
-	if wire_check(t, "atlas_cases_list", WIRE_FIX_CASES, &cl, &marks) && testing.expect_value(t, len(cl.cases), 2) {
-		testing.expect_value(t, cl.cases[0].linked_session_cwds[1], "/work/deckhand")
-		testing.expect_value(t, cl.cases[0].mute_expires_ts, i64(1702592000))
-		testing.expect_value(t, cl.cases[0].applied_change_id, u64(31))
-		testing.expect_value(t, cl.cases[1].mute_auto_lifted, true)
-		testing.expect_value(t, cl.verifying[0].days_left, 4)
-	}
+	if wire_check(t, "atlas_cases_list", WIRE_FIX_CASES, &cl, &marks) do testing.expect_value(t, len(cl.cases), 2)
 	cm: Atlas_Wire_Case_Mute
 	_ = wire_check(t, "atlas_case_mute", `{"muted":true,"case_id":"case_pc_0123456789ab","rejection_id":"rej_1","expires_ts":1702592000,"baseline_rate_at_suppress":0.450000}`, &cm, &marks)
 	cu: Atlas_Wire_Case_Unmute
@@ -1809,6 +1727,17 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 		testing.expect_value(t, ig.finding.evidence_refs[0].verified, true)
 		testing.expect_value(t, ig.routing.outcome, "staged")
 	}
+
+	fl: Atlas_Wire_Findings_List
+	_ = wire_check(t, "loop_findings_list", `{"reasons":["wrong_repo"],"findings":[{
+		"id":"f_0123456789ab","v":3,"created_at":5,"updated_at":10,"case_id":"case_pc_0123456789ab","seed":"a","title":"Retry loop","cause":"timeouts","change":"back off","repo":"tools",
+		"target":{"key":"poll:build","filters":{"harness":"pi","role":"worker"},"tools":["build"],"version":1},
+		"attempts":[{"n":2,"revert":true,"reverts":"b","started_at":6,"ended_at":9,"end":"merged","merged_sha":"a","merged_at":8,
+		"pr":{"number":2,"url":"https://github.com/o/r/pull/2","head_sha":"c","size_known":true,"additions":2,"deletions":3,"ci":"success","ci_sha":"c","review":"approve","review_sha":"c"},
+		"live":{"at":9,"verified":true,"how":"running"},"outcome":{"pre":{"from":1,"to":4,"hits":3,"opportunities":7},"frozen_at":9,
+		"verdicts":[{"verdict":"worked","why":"quiet","post":{"from":9,"to":10,"hits":1,"opportunities":4},"at":10}]}}],
+		"decision":{"kind":"not_this","reason":"wrong_repo","note":"fork","until":11,"at":10},"history":[{"at":10,"what":"added","by":"core"}],
+		"status":"not_this","group":"dismissed","actions":["restore"],"merge_ready_reason":"no PR yet"}]}`, &fl, &marks)
 
 	// every field of every struct decoded a non-zero value from some fixture
 	for id in WIRE_TYPES {
@@ -1856,6 +1785,9 @@ atlas_wire_registry_lists_every_struct :: proc(t: ^testing.T) {
 		for f, fi in fields {
 			key, _ := wire_tag(f)
 			testing.expectf(t, key != "", "%v.%s has no json tag", id, f.name)
+			// A swap of like-typed tags would fool a comparison driven by the tags alone.
+			want := f.name == "linked_case" ? "case" : f.name
+			testing.expectf(t, key == want, "%v.%s tagged %q, want %q", id, f.name, key, want)
 			tag := reflect.struct_tag_get(f.tag, "json")
 			testing.expectf(t, tag == key || tag == fmt.tprintf("%s,omitempty", key), "%v.%s: unexpected json tag %q", id, f.name, tag)
 			for g in fields[:fi] {

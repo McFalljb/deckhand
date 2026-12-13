@@ -127,12 +127,6 @@ test("read: no wait when no running earlier sibling bash names the path (as a wh
 	await f.start("b2", "bash", { command: `touch ${file}` }); // after the read: not an earlier sibling
 	assert.equal(await f.fire("tool_result", enoent("r1", file), { cwd: TMP }), undefined);
 	for (const id of ["b1", "r1", "b2"]) await f.end(id); // the batch ends
-	// the bash that names it already ended
-	await f.start("b3", "bash", { command: `touch ${file}` });
-	await f.end("b3");
-	await f.start("r3", "read", { path: file });
-	assert.equal(await f.fire("tool_result", enoent("r3", file), { cwd: TMP }), undefined);
-	await f.end("r3");
 	// only part of a longer path or word: never.txt.bak, a URL segment
 	await f.start("b5", "bash", { command: `cp a ${file}.bak; curl https://h/never.txt/v1; echo xnever.txt` });
 	await f.start("r5", "read", { path: file });
@@ -442,4 +436,53 @@ test("both guardrails entry points (pi tabs, and Deckhand's subagent children: l
 		assert.deepEqual((await result)?.content, [{ type: "text", text: "hi\n" }], entry);
 		assert.equal((globalThis as any).__readOptions?.autoResizeImages, autoResize ?? true, entry);
 	}
+});
+
+test("read DFS: ENOENT waits for all and only live earlier creators, then retries once", async () => {
+	const sometimes = { later: 0, ended: 0, both: 0, waiting: 0, retry: 0, unchanged: 0 };
+	// Uppercase starts a call, lowercase finishes it (r reports the read's ENOENT).
+	// All 6! / 2^3 legal interleavings; derive dependencies from the trace, not a live call map.
+	async function visit(order: string) {
+		if (order.length < 6) {
+			for (const event of "ABRabr") {
+				if (order.includes(event) || (event === event.toLowerCase() && !order.includes(event.toUpperCase()))) continue;
+				await visit(order + event);
+			}
+			return;
+		}
+		const f = fakePi();
+		let retries = 0, settled = false;
+		registerToolBatch(f.pi, { reread: async () => { retries++; return { content: [] }; } });
+		const before = (a: string, b: string) => order.indexOf(a) < order.indexOf(b);
+		const blockers = ["a", "b"].filter((end) => before(end.toUpperCase(), "R") && before("r", end));
+		let result: Promise<any> | undefined;
+		for (const [i, event] of [...order].entries()) {
+			if (event === "R") await f.start("R", "read", { path: "out" });
+			else if (event === "r") {
+				result = f.fire("tool_result", enoent("R", "out"), { cwd: TMP });
+				void result.then(() => (settled = true));
+			} else if (event === "A" || event === "B") await f.start(event, "bash", { command: "touch out" });
+			else await f.end(event.toUpperCase());
+			if (!result) continue;
+			await new Promise((resolve) => setImmediate(resolve));
+			const waiting = blockers.some((end) => order.indexOf(end) > i);
+			const trace = order.slice(0, i + 1);
+			assert.equal(settled, !waiting, trace);
+			assert.equal(retries, !waiting && blockers.length ? 1 : 0, trace);
+			if (waiting) sometimes.waiting++;
+		}
+		if (blockers.length) {
+			assert.equal((await result).isError, false, order);
+			sometimes.retry++;
+			if (blockers.length === 2) sometimes.both++;
+		} else {
+			assert.equal(await result, undefined, order);
+			sometimes.unchanged++;
+			if (before("R", "A") && before("A", "r") && before("r", "a")) sometimes.later++;
+			if (before("a", "R")) sometimes.ended++;
+		}
+	}
+	await visit("");
+	assert.equal(sometimes.retry + sometimes.unchanged, 90);
+	for (const [branch, n] of Object.entries(sometimes)) assert.ok(n, branch);
 });

@@ -733,6 +733,69 @@ ct_home_end :: proc(saved: core.State) {
 	state^ = saved
 }
 
+// In process, a Refresh press can replace the Rules arena before the next mouse-down,
+// while Clay still has the previous layout. Use the socketpair only to observe decisions.
+@(test)
+inbox_rule_decisions_belong_to_the_drawn_list :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	for reject in ([]bool{false, true}) {
+		h: CT_Harness
+		if !testing.expect(t, ct_begin(&h), "socketpair") do return
+		defer ct_end(&h)
+		saved := ct_home_begin()
+		defer ct_home_end(saved)
+		core.session_show_tab(core.home_session(), 811)
+		atlas_page.tab = .Inbox
+		scroll_reset(atlas_scroll_id(.Inbox)) // Clay keeps a previous test's scroll to a linked proposal.
+		atlas_page.res[.Proposals].loaded, atlas_page.res[.Mods].loaded = true, true
+		A :: `{"id":"rulep_a","status":"pending","why":"First"}`
+		B :: `{"id":"rulep_b","status":"pending","why":"Second"}`
+		load :: proc(rows: string) {atlas_rules_apply({ok = true, data = fmt.tprintf(`{{"proposals":[%s]}}`, rows)})}
+		click :: proc(pt: [2]f32) {
+			e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = pt.x, mouse_y = pt.y}
+			event(&e)
+			e.type = .MOUSE_UP
+			event(&e)
+		}
+		center :: proc(t: ^testing.T, reject: bool) -> [2]f32 {
+			el := clay.GetElementData(clay.ID(reject ? "atlas_inb_rp_no" : "atlas_inb_rp_ok", 0))
+			testing.expect(t, el.found, "drawn rule decision")
+			box := el.boundingBox
+			return {box.x + box.width / 2, box.y + box.height / 2}
+		}
+		load(A)
+		for rows in ([]string{B, A + "," + B, B + "," + A, B + "," + A}) {
+			_ = ct_render(view = .Inbox)
+			pt := center(t, reject)
+			load(rows) // replacement, insertion, reorder, identical reload
+			old, ok := chrome_hit(pt).(Hit_Atlas)
+			if !testing.expect(t, ok && old.idx == 0 && old.what == (reject ? .Rule_Reject : .Rule_Approve), "old button still hit") do return
+			click(pt)
+			if !testing.expect(t, ct_none(&h, "rule_approve") && len(atlas_page.ops) == 0, "no decision from the old geometry") do return
+		}
+		_ = ct_render(view = .Inbox)
+		pt := center(t, reject)
+		hit := chrome_hit(pt)
+		_ = ct_render(view = .Inbox)
+		testing.expect(t, hit != nil && chrome_hit(pt) == hit, "ordinary repaint keeps the hit")
+		click(pt)
+		id, cmd := ct_cmd(&h, "rule_approve")
+		if !testing.expect(t, id != "" && strings.contains(cmd, `"proposal_id":"rulep_b"`) && strings.contains(cmd, `"reject":true`) == reject, cmd) do return
+		click(pt)
+		click(center(t, !reject))
+		testing.expect(t, atlas_rule_mutating("rulep_b") && ct_none(&h, "rule_approve"), "one decision at a time")
+		ct_reply(&h, id, `"ok":false,"error":"refused"`)
+		testing.expect(t, !atlas_rule_mutating("rulep_b") && atlas_page.rule_proposals[0].status == "pending", "failure permits retry")
+		click(pt)
+		retry, _ := ct_cmd(&h, "rule_approve")
+		if !testing.expect(t, retry != "", "retry sent") do return
+		load(A + "," + B)
+		ct_reply(&h, retry, `"ok":true`)
+		testing.expect(t, atlas_page.rule_proposals[0].status == "pending" && atlas_page.rule_proposals[1].status == (reject ? "rejected" : "approved"), "completion follows the rule, not the row")
+	}
+}
+
 // The last layout had Inbox focused. A press in the other pane focuses Insights immediately;
 // the jump back to Inbox and the proposal list both await the separate core.
 @(test)
@@ -1946,4 +2009,176 @@ cases_watch_rapid_remount :: proc(t: ^testing.T) {
 	atlas_page_sync()
 	fresh, cmd := ct_cmd(&h, "atlas_cases_list")
 	testing.expect(t, fresh != "" && strings.contains(cmd, `"case_watch"`) && atlas_cases.watch.id > watch, "visible again without a watch")
+}
+
+@(test)
+cases_fix_investigation_is_private_and_transient :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui()) do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h)) do return
+	defer ct_end(&h)
+	saved := ct_home_begin()
+	defer ct_home_end(saved)
+	state.settings.atlas_learns = true
+	atlas_page.visible_views = {.Insights}
+	fresh :: proc(h: ^CT_Harness, uses: int) -> i64 {
+		atlas_res_refresh(.Cases, evidence = true)
+		id, _ := ct_cmd(h, "atlas_cases_list")
+		tick := time.tick_now()._nsec
+		ct_reply(h, id, fmt.tprintf(`"ok":true,"data":{{"observed_at":%d,"observed_tick_ns":%d,"step_s":3,"count":2,"total":2,"cases":[{{"case_id":"case_err_000000000001","source_kind":"tool_problem","target_kind":"recurring_failure","status":"observed","observed_hits":3,"observed_days":2,"observed_opportunities":%d}},{{"case_id":"case_err_000000000002","source_kind":"tool_problem","target_kind":"recurring_failure","status":"observed","observed_hits":3,"observed_days":2,"observed_opportunities":4}}]}}`, time.time_to_unix(time.now()), tick, uses))
+		return tick
+	}
+	_ = fresh(&h, 0)
+	_ = ct_render()
+	testing.expect(t, !ct_found("atlas_case_inv_fix", 0) && ct_found("atlas_case_inv", 0))
+	old := Hit_Atlas{what = .Case_Investigate_Fix, idx = 0, uval = atlas_cases.revision}
+	tick := fresh(&h, 6)
+	text := ct_render()
+	testing.expectf(t, strings.contains(text, "3 observed hits / 6 eligible calls") && ct_found("atlas_case_inv_fix", 0), "not offered: %s", text)
+	atlas_cases_click(old)
+	testing.expect(t, ct_none(&h, "case.investigate"))
+	old.uval = atlas_cases.revision
+	atlas_cases_click(old)
+	id, payload := ct_cmd(&h, "case.investigate")
+	if !testing.expect(t, id != "" && payload == core.window_msg_case_fix(id, "case_err_000000000001", atlas_cases.watch.id, tick)) do return
+	atlas_cases_click(old)
+	ct_send(&h, fmt.tprintf(`{{"type":"case.result","watch":%d,"id":%q,"request_id":91,"result":{{"ok":true,"pending":true,"data":{{"case_id":"case_err_000000000001","position":0}}}}}}`, atlas_cases.watch.id, id))
+	testing.expect(t, len(ct_sent(&h)) == 0, "no duplicate submit or implicit list reload")
+	answer := strings.concatenate({fmt.tprintf(`{{"type":"case.finished","watch":%d,`, atlas_cases.watch.id), `"request_id":91,"result":{"ok":true,"data":{"case_id":"case_err_000000000001","finding":{"verdict":"real_problem","summary":"Scoped diagnosis","evidence_refs":[{"session_id":"sess_8879d3a3aaaa0000","from_turn":2,"to_turn":2,"why":"matched failure","verified":true}],"fix":{"kind":"fix_brief","content":"Suggested change"}},"routing":{"outcome":"unverified"}}}}`}, context.temp_allocator)
+	append(&atlas_cases.invs, Atlas_Case_Inv{case_id = strings.clone("case_err_000000000002"), phase = .Queued, request_id = 92, fix_capture = tick, fix_revision = atlas_cases.revision, fix_watch = atlas_cases.watch.id})
+	ct_send(&h, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":92,"result":{{"ok":false,"error":"uncited"}}}}`, atlas_cases.watch.id))
+	testing.expect(t, ct_none(&h, "atlas_cases_list"), "failed Fix A reloaded B")
+	ct_send(&h, answer)
+	shown := ct_render()
+	for part in ([]string{"Temporary Fix investigation", "unverified", "not tracked", "Scoped diagnosis", "Suggested change", "Hit at turn 2: matched failure", "sess_8879d3a3#2"}) do testing.expectf(t, strings.contains(shown, part), "missing %s: %s", part, shown)
+	testing.expect(t, !strings.contains(shown, "Open finding"))
+	atlas_cases.invs[1].phase = .Queued
+	ct_send(&h, fmt.tprintf(`{{"type":"case.finished","watch":%d,"request_id":92,"result":{{"ok":false,"error":"uncited"}}}}`, atlas_cases.watch.id))
+	testing.expect(t, ct_none(&h, "atlas_cases_list") && strings.contains(ct_render(), "Scoped diagnosis"), "failure invalidated a completed sibling")
+	_ = fresh(&h, 4)
+	testing.expect(t, !strings.contains(ct_render(), "Scoped diagnosis"))
+	old.uval = atlas_cases.revision
+	atlas_cases_click(old)
+	id, _ = ct_cmd(&h, "case.investigate")
+	ct_reply(&h, id, `"ok":true,"pending":true`, 91)
+	_ = fresh(&h, 6)
+	ct_send(&h, answer)
+	testing.expect(t, !strings.contains(ct_render(), "Scoped diagnosis"), "late completion attached to a different observation")
+	client.hidden = true
+	atlas_cases_watch_check()
+	_ = ct_render()
+	testing.expect(t, !ct_found("atlas_case_inv_fix", 0) && ct_found("atlas_case_inv", 0))
+}
+
+@(test)
+cases_findings_reconnect_preserves_failed_and_interrupted_reads :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	atlas_res_refresh(.Findings)
+	id, _ := ct_cmd(&h, "loop_findings_list")
+	ct_reply(&h, id, `"ok":false,"error":"cannot read findings.json"`)
+	testing.expect(t, strings.contains(ct_render(), "cannot read findings.json"))
+	atlas_cases_reattached()
+	testing.expect(t, strings.contains(ct_render(), "connection changed"), "a failed load is not an empty list")
+	atlas_insights_click({what = .Prob_Refresh})
+	id, _ = ct_cmd(&h, "loop_findings_list")
+	testing.expect(t, id != "", "Refresh retries the load")
+	atlas_cases_reattached()
+	testing.expect(t, strings.contains(ct_render(), "connection changed"), "an interrupted load is not an empty list")
+}
+
+@(test)
+cases_finding_diff_links :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	@(static) opened: string
+	opened = ""
+	old := win_os.open_url
+	defer win_os.open_url = old
+	win_os.open_url = proc(url: string) -> bool {opened = url; return true}
+	atlas_res_refresh(.Findings)
+	id, _ := ct_cmd(&h, "loop_findings_list")
+	ct_reply(&h, id, `"ok":true,"data":{"findings":[{"id":"f_0123456789ab","v":4,"title":"Retry loop","group":"active","attempts":[
+		{"n":1,"pr":{"number":7,"url":"https://github.com/o/r/pull/7"}},
+		{"n":2,"pr":{"number":8,"url":"https://github.com/o/../pull/8"}},
+		{"n":3,"pr":{"number":9,"url":"javascript:alert(1)"}}]}]}`)
+	rev := atlas_cases.findings.revision
+	atlas_page_click({what = .Finding_Details, uval = rev})
+	_ = ct_render()
+	testing.expect(t, ct_found("finding_diff", 0))
+	atlas_page_click({what = .Finding_Diff, uval = rev})
+	testing.expect_value(t, opened, "https://github.com/o/r/pull/7/files")
+	opened = ""
+	for i in 1 ..= 2 {
+		testing.expect(t, !ct_found("finding_diff", i), "no unsafe link rendered")
+		atlas_page_click({what = .Finding_Diff, sub = i, uval = rev})
+		testing.expect_value(t, opened, "")
+	}
+}
+
+@(test)
+cases_finding_owner_decisions :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !testing.expect(t, audit_ui(), "fonts") do return
+	h: CT_Harness
+	if !testing.expect(t, ct_begin(&h), "socketpair") do return
+	defer ct_end(&h)
+	atlas_insights_click({what = .Prob_Refresh})
+	id, read := ct_cmd(&h, "loop_findings_list")
+	if !testing.expect(t, id != "" && strings.contains(read, `"include_closed":true`), read) do return
+	ct_reply(&h, id, `"ok":true,"data":{"reasons":["wrong_fix"],"findings":[
+		{"id":"f_0123456789ab","case_id":"case_test_0123456789ab","v":2,"group":"active","status":"found","title":"Retry loop","cause":"Timeout","change":"Back off","target":{"key":"poll:build","tools":["build"],"filters":{"role":"worker"}},"actions":["later","not_this"]},
+		{"id":"f_abcde0123456","v":4,"title":"Already handled","group":"dismissed","actions":["restore"]}]}`)
+	shown := ct_render()
+	for text in ([]string{"Retry loop", "Later", "Not this", "Dismissed (1)"}) do testing.expect(t, strings.contains(shown, text), text)
+	for text in ([]string{"Already handled", "Fix it", "Merge", "Keep", "End tracking"}) do testing.expect(t, !strings.contains(shown, text), text)
+	rev := atlas_cases.findings.revision
+	atlas_page_click({what = .Finding_Details, uval = rev})
+	shown = ct_render()
+	for text in ([]string{"Timeout", "poll:build", "worker", "Back off"}) do testing.expect(t, strings.contains(shown, text), text)
+	atlas_page_click({what = .Finding_Action, sub = 1, uval = rev})
+	testing.expect(t, strings.contains(ct_render(), "wrong fix"))
+	testing.expect(t, ct_none(&h, "loop_finding_decide"), "inspection and opening a picker are read only")
+	atlas_page_click({what = .Finding_Note, uval = rev})
+	_, focus := ct_cmd(&h, "set_focus")
+	if !testing.expect(t, strings.contains(focus, `"atlas_input"`), focus) do return
+	old_focus := state.focus_widget
+	defer state.focus_widget = old_focus
+	state.focus_widget = "atlas_input" // the separate core's focus echo
+	field, _, _ := focused_field()
+	if !testing.expect(t, field != nil, "the optional note takes keyboard input") do return
+	tf_insert(field, "try caching")
+	hit := Hit_Atlas{what = .Finding_Reason, uval = rev}
+	atlas_page_click(hit)
+	sent: string
+	id, sent = ct_cmd(&h, "loop_finding_decide")
+	for arg in ([]string{`"v":2`, `"id":"f_0123456789ab"`, `"kind":"not_this"`, `"reason":"wrong_fix"`, `"note":"try caching"`}) do testing.expect(t, strings.contains(sent, arg), sent)
+	atlas_page_click(hit)
+	testing.expect(t, ct_none(&h, "loop_finding_decide"), "one pending decision")
+	ct_reply(&h, id, `"ok":false,"error":"changed since you looked"`)
+	testing.expect(t, strings.contains(toast.text, "changed since you looked"), toast.text)
+	id, _ = ct_cmd(&h, "loop_findings_list")
+	ct_reply(&h, id, `"ok":true,"data":{"findings":[{"id":"f_0123456789ab","v":3,"title":"Retry loop","group":"put_off","actions":["restore"]}]}`)
+	atlas_page_click({what = .Finding_Action, uval = rev})
+	testing.expect(t, ct_none(&h, "loop_finding_decide"), "old controls cannot act on a refreshed row")
+	rev = atlas_cases.findings.revision
+	atlas_page_click({what = .Finding_Group, uval = rev})
+	testing.expect(t, strings.contains(ct_render(), "Restore"))
+	atlas_page_click({what = .Finding_Action, uval = rev})
+	id, sent = ct_cmd(&h, "loop_finding_decide")
+	testing.expect(t, strings.contains(sent, `"kind":"restore"`) && strings.contains(sent, `"v":3`), sent)
+	ct_reply(&h, id, `"ok":true`)
+	id, _ = ct_cmd(&h, "loop_findings_list")
+	testing.expect(t, id != "", "reload after decision")
+	atlas_cases_reattached()
+	atlas_page_click({what = .Finding_Action, uval = rev})
+	testing.expect(t, !strings.contains(ct_render(), "Retry loop") && ct_none(&h, "loop_finding_decide"), "reconnect drops old cards")
 }

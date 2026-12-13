@@ -5,6 +5,7 @@ package core
 
 import "base:runtime"
 import "core:fmt"
+import "core:io"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
@@ -372,9 +373,13 @@ le_capture :: proc(argv: []string, cwd := "") -> (string, int) {
 	p, err := os.process_start({command = argv, working_dir = cwd, stdout = w, stderr = w})
 	os.close(w)
 	if err != nil do return "", -1
-	data, _ := os.read_entire_file(r, context.temp_allocator)
-	st, _ := os.process_wait(p)
-	return string(data), st.exit_code
+	// On macOS read_entire_file can take the pipe's queued bytes (just the install
+	// notice) for its final size. Read through EOF to include the fake's output too.
+	out := strings.builder_make(context.temp_allocator)
+	_, read_err := io.copy(strings.to_writer(&out), os.to_reader(r))
+	st, wait_err := os.process_wait(p)
+	if read_err != nil || wait_err != nil do return "", -1
+	return strings.to_string(out), st.exit_code
 }
 
 @(private = "file")
@@ -817,6 +822,67 @@ login_env_child_env_no_markers :: proc(t: ^testing.T) {
 		testing.expectf(t, !claude_session_marker(k), "%s reached a child", k)
 	}
 	testing.expect(t, le_env_has(env, "PATH") && le_env_has(env, "CLAUDE_CONFIG_DIR") && le_env_has(env, "DECKHAND_CLAUDE_TAB"))
+}
+
+// A child home read must agree with the full environment, including when a
+// refresh drops a setting that is still present in the process.
+@(test)
+login_env_child_home_settings :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	saved := login_env.children
+	defer login_env.children = saved
+	home := tk_dir(t, "homes")
+	tk_env(t, "HOME", home)
+	stale := fmt.tprintf("%s/stale", home)
+
+	check :: proc(t: ^testing.T, key, want: string, present: bool) {
+		env := child_base_env()
+		v, ok := env_lookup(env, key)
+		testing.expectf(t, v == want && ok == present, "%s: unexpected child environment", key)
+		got: string
+		found: bool
+		switch key {
+		case "CODEX_HOME":      got, found = child_home_setting(.Codex)
+		case "COPILOT_HOME":    got, found = child_home_setting(.Copilot)
+		case "XDG_CONFIG_HOME": got, found = child_home_setting(.XDG)
+		}
+		testing.expectf(t, got == v && found == ok, "%s: single lookup differs (present: %v)", key, ok)
+	}
+	for key in ([]string{"CODEX_HOME", "COPILOT_HOME", "XDG_CONFIG_HOME"}) {
+		testing.expect(t, !claude_session_marker(key), key)
+		login_env.children = nil
+		tk_env_unset(t, key)
+		check(t, key, "", false)
+		os.set_env(key, "")
+		check(t, key, "", true)
+		os.set_env(key, stale)
+		check(t, key, stale, true)
+
+		login_env.children = {"PATH=/bin"}
+		check(t, key, "", false)
+		login_env.children = login_env.children[:0]
+		testing.expect(t, login_env.children != nil)
+		check(t, key, "", false)
+		login_env.children = {fmt.tprintf("%s=", key)}
+		check(t, key, "", true)
+		login_env.children = {key, fmt.tprintf("%s=first=value", key), fmt.tprintf("%s=second", key)}
+		check(t, key, "first=value", true)
+	}
+
+	codex := fmt.tprintf("%s/codex", home)
+	copilot := fmt.tprintf("%s/copilot", home)
+	login_env.children = {fmt.tprintf("CODEX_HOME=%s", codex), fmt.tprintf("COPILOT_HOME=%s", copilot)}
+	auth := fmt.tprintf("%s/auth.json", codex)
+	config := fmt.tprintf("%s/config.json", copilot)
+	old := fmt.tprintf("%s/config.json", stale)
+	testing.expect_value(t, codex_home(), codex)
+	testing.expect_value(t, codex_auth_file(), auth)
+	testing.expect_value(t, copilot_home(), copilot)
+	testing.expect(t, copilot_credential(config) && !copilot_credential(old))
+	snap := credential_snapshot()
+	defer credential_snapshot_free(&snap)
+	testing.expect(t, credential_path_snap(auth, &snap) && credential_path_snap(config, &snap))
+	testing.expect(t, !credential_path_snap(old, &snap))
 }
 
 // Apps launched from the Dock or Finder receive no LANG/LC_* from macOS, leaving child tabs

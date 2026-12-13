@@ -217,7 +217,7 @@ codex_zst_first_line :: proc(fd: posix.FD) -> (line: string, decoded: int, ok, u
 codex_sessions_dir :: proc(home: string) -> string {
 	when TEST_HOOKS {
 		if ODIN_TEST || test_mode() {
-			if _, ok := env_lookup(child_base_env(), "CODEX_HOME"); !ok && home == codex_home() do return ""
+			if _, ok := child_home_setting(.Codex); !ok && home == codex_home() do return ""
 			if real := account_home(); real != "" && home == strings.concatenate({strings.trim_right(real, "/"), "/.codex"}, context.temp_allocator) do return ""
 		}
 	}

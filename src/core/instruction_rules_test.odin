@@ -112,8 +112,8 @@ rule_weekly_cap_and_line_budgets :: proc(t: ^testing.T) {
 	agent := Caller{kind = .Control}
 	ui := Caller{kind = .UI}
 
-	// 1. Weekly proposal cap: 5 proposals accepted, 6th refused.
-	for i in 0 ..< RULE_MAX_PROPOSALS_PER_WEEK {
+	// Weekly proposal cap: 5 proposals accepted, 6th refused.
+	for i in 0 ..< 5 {
 		r := run_command(Rule_Propose{
 			target_kind     = "global",
 			target_file     = "AGENTS.md",
@@ -135,65 +135,49 @@ rule_weekly_cap_and_line_budgets :: proc(t: ^testing.T) {
 	testing.expect(t, !r6.ok, "6th weekly proposal must be refused")
 	testing.expect(t, strings.contains(r6.error, "cap"), r6.error)
 
-	// 2. Global 150-line budget: seed 150 lines, adding without removing refused; net-zero replacement accepted.
+	// The budgets are requirements, independent of the implementation's limits.
 	idir := fmt.tprintf("%s/instructions", env.notes)
 	os.make_directory_all(idir)
-	gpath := fmt.tprintf("%s/CLAUDE.md", idir)
-	gb := strings.builder_make(context.temp_allocator)
-	for i in 1 ..= RULE_GLOBAL_LINE_CAP {
-		fmt.sbprintf(&gb, "- Existing global line %d\n", i)
+	budgets := [?]struct {
+		kind, dir:  string,
+		project_id: u64,
+		limit:      int,
+	}{
+		{"global",  idir,         0, 150},
+		{"project", env.proj_dir, 42, 200},
 	}
-	_ = os.write_entire_file(gpath, transmute([]u8)strings.to_string(gb))
+	for budget in budgets {
+		path := fmt.tprintf("%s/CLAUDE.md", budget.dir)
+		body := strings.builder_make(context.temp_allocator)
+		for i in 1 ..= budget.limit {
+			fmt.sbprintf(&body, "- Existing %s line %d\n", budget.kind, i)
+		}
+		testing.expect_value(t, os.write_entire_file(path, transmute([]u8)strings.to_string(body)), nil)
 
-	r_over := run_command(Rule_Propose{
-		target_kind     = "global",
-		target_file     = "CLAUDE.md",
-		add_lines       = []string{"- Line 151 should fail"},
-		evidence        = "Budget test",
-		target_friction = "bloat",
-	}, ui)
-	testing.expect(t, !r_over.ok, "adding past 150-line global cap without removing must be refused")
+		proposal := Rule_Propose{
+			target_kind     = budget.kind,
+			target_file     = "CLAUDE.md",
+			project_id      = budget.project_id,
+			add_lines       = []string{fmt.tprintf("- Replaced %s line %d", budget.kind, budget.limit)},
+			evidence        = "Budget test",
+			target_friction = "bloat",
+		}
+		over := run_command(proposal, ui)
+		testing.expectf(t, !over.ok && strings.contains(over.error, "cap"),
+			"%s: expected growth past %d lines to hit the cap, got %q", budget.kind, budget.limit, over.error)
 
-	r_netzero := run_command(Rule_Propose{
-		target_kind     = "global",
-		target_file     = "CLAUDE.md",
-		add_lines       = []string{"- Replaced global line 150"},
-		remove_lines    = []string{"- Existing global line 150"},
-		evidence        = "Net-zero replacement",
-		target_friction = "bloat",
-	}, ui)
-	d_nz := ir_parse_data(t, r_netzero)
-	testing.expect_value(t, ir_int(d_nz, "line_delta"), 0)
+		proposal.remove_lines = []string{fmt.tprintf("- Existing %s line %d", budget.kind, budget.limit)}
+		d := ir_parse_data(t, run_command(proposal, ui))
+		delta, has_delta := d["line_delta"]
+		testing.expectf(t, has_delta && ir_int(d, "line_delta") == 0, "%s: expected net-zero replacement, got %v", budget.kind, delta)
 
-	// 3. Project 200-line budget: seed 200 lines in registered project CLAUDE.md.
-	ppath := fmt.tprintf("%s/CLAUDE.md", env.proj_dir)
-	pb := strings.builder_make(context.temp_allocator)
-	for i in 1 ..= RULE_PROJECT_LINE_CAP {
-		fmt.sbprintf(&pb, "- Existing project line %d\n", i)
+		// Even net-zero edits must respect the hard cap, independently of the 80% growth guard.
+		strings.write_string(&body, "- Extra line\n")
+		testing.expect_value(t, os.write_entire_file(path, transmute([]u8)strings.to_string(body)), nil)
+		replace := run_command(proposal, ui)
+		testing.expectf(t, !replace.ok && strings.contains(replace.error, "cap"),
+			"%s: expected replacement above %d lines to hit the cap, got %q", budget.kind, budget.limit, replace.error)
 	}
-	_ = os.write_entire_file(ppath, transmute([]u8)strings.to_string(pb))
-
-	r_pover := run_command(Rule_Propose{
-		target_kind     = "project",
-		target_file     = "CLAUDE.md",
-		project_id      = 42,
-		add_lines       = []string{"- Project line 201 should fail"},
-		evidence        = "Project budget test",
-		target_friction = "bloat",
-	}, ui)
-	testing.expect(t, !r_pover.ok, "adding past 200-line project cap without removing must be refused")
-
-	r_pnz := run_command(Rule_Propose{
-		target_kind     = "project",
-		target_file     = "CLAUDE.md",
-		project_id      = 42,
-		add_lines       = []string{"- Replaced project line 200"},
-		remove_lines    = []string{"- Existing project line 200"},
-		evidence        = "Project net-zero",
-		target_friction = "bloat",
-	}, ui)
-	d_pnz := ir_parse_data(t, r_pnz)
-	testing.expect_value(t, ir_int(d_pnz, "line_delta"), 0)
 }
 
 @(test)
@@ -265,6 +249,47 @@ rule_safety_loosening_requires_user_here_even_on_free_dial :: proc(t: ^testing.T
 	// Original safety line must still be intact on disk.
 	raw, _, _ := memory_read_text_nofollow(gpath)
 	testing.expect(t, strings.contains(raw, "Never commit secrets"), "rejected loosening must leave file unchanged")
+}
+
+@(test)
+rule_decision_requires_unique_proposal_id :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	root := tk_dir(t, "rule-decision")
+	tk_home(t, root)
+	path := rule_store_path()
+	if !testing.expect(t, fs_real(path) == fmt.tprintf("%s/metrics/instruction-rules.json", root), "temporary rule store") do return
+
+	// Acknowledging a skill_or_mod recommendation only changes the proposal's status.
+	store :: `{"version":1,"proposals":[
+		{"id":"shared","status":"pending","target_kind":"skill_or_mod","why":"first"},
+		{"id":"unique","status":"pending","target_kind":"skill_or_mod"},
+		{"id":"shared","status":"pending","target_kind":"skill_or_mod","why":"second"},
+		{"id":"left","status":"pending","target_kind":"skill_or_mod"},
+		{"id":" left ","status":"pending","target_kind":"skill_or_mod"},
+		{"id":" right ","status":"pending","target_kind":"skill_or_mod"},
+		{"id":"right","status":"pending","target_kind":"skill_or_mod"},
+		{"id":" padded ","status":"pending","target_kind":"skill_or_mod"},
+		{"id":"other","status":"pending","target_kind":"skill_or_mod"}
+	],"rules":[]}`
+	ui := Caller{kind = .UI}
+	for reject in ([]bool{false, true}) {
+		if !testing.expect(t, tk_write(path, store), "seed recommendations") do return
+		for id in ([]string{"shared", " left ", "left", "right", " right ", " padded ", "padded"}) {
+			r, _ := rule_approve_apply({proposal_id = id, reject = reject}, ui)
+			testing.expectf(t, !r.ok && strings.contains(r.error, "ambiguous"), "must refuse decision for %q", id)
+		}
+		raw, exists, err := memory_read_text_nofollow(path)
+		testing.expect(t, exists && err == "" && raw == store, "ambiguous decision leaves the store unchanged")
+
+		for id in ([]string{"unique", " other "}) {
+			unique, _ := rule_approve_apply({proposal_id = id, reject = reject}, ui)
+			data := ir_parse_data(t, unique)
+			testing.expect_value(t, ir_str(data, "proposal_id"), strings.trim_space(id))
+			testing.expect_value(t, ir_str(data, "status"), reject ? "rejected" : "applied")
+		}
+		list, _ := rule_list_apply({}, ui)
+		testing.expect_value(t, ir_int(ir_parse_data(t, list), "pending_count"), 7)
+	}
 }
 
 @(test)
@@ -638,38 +663,28 @@ rule_reject_embedded_newlines :: proc(t: ^testing.T) {
 
 	ui := Caller{kind = .UI}
 
-	// Embedded \n in add_lines must be rejected so it cannot bypass line budgets.
-	r_add_nl := run_command(Rule_Propose{
-		target_kind     = "global",
-		target_file     = "AGENTS.md",
-		add_lines       = []string{"- line1\n- line2\n- line3"},
-		evidence        = "Newline injection",
-		target_friction = "budget-bypass",
-	}, ui)
-	testing.expect(t, !r_add_nl.ok, "embedded newline in add_lines must be refused")
-	testing.expect(t, strings.contains(r_add_nl.error, "embedded newlines"), r_add_nl.error)
+	// A missing line could also reject a removal; require the newline diagnostic in every case.
+	invalid := [?]struct {
+		add, remove: []string,
+		evidence:    string,
+	}{
+		{[]string{"- line1\n- line2\n- line3"}, nil, "Newline injection"},
+		{[]string{"- line1\r- line2"}, nil, "CR injection"},
+		{nil, []string{"- a\n- b"}, "Newline in remove_lines"},
+	}
+	for c in invalid {
+		r := run_command(Rule_Propose{
+			target_kind     = "global",
+			target_file     = "AGENTS.md",
+			add_lines       = c.add,
+			remove_lines    = c.remove,
+			evidence        = c.evidence,
+			target_friction = "budget-bypass",
+		}, ui)
+		testing.expectf(t, !r.ok && strings.contains(r.error, "embedded newlines"), "%s: expected newline rejection, got %q", c.evidence, r.error)
+	}
 
-	// Embedded \r in add_lines must also be rejected.
-	r_add_cr := run_command(Rule_Propose{
-		target_kind     = "global",
-		target_file     = "AGENTS.md",
-		add_lines       = []string{"- line1\r- line2"},
-		evidence        = "CR injection",
-		target_friction = "budget-bypass",
-	}, ui)
-	testing.expect(t, !r_add_cr.ok, "embedded CR in add_lines must be refused")
-
-	// Embedded \n in remove_lines must also be rejected.
-	r_rem_nl := run_command(Rule_Propose{
-		target_kind     = "global",
-		target_file     = "AGENTS.md",
-		remove_lines    = []string{"- a\n- b"},
-		evidence        = "Newline in remove_lines",
-		target_friction = "budget-bypass",
-	}, ui)
-	testing.expect(t, !r_rem_nl.ok, "embedded newline in remove_lines must be refused")
-
-	// Single trailing \n is tolerated; double trailing \n\n is rejected.
+	// Single trailing newline is tolerated.
 	r_ok := run_command(Rule_Propose{
 		target_kind     = "global",
 		target_file     = "AGENTS.md",
@@ -755,6 +770,8 @@ rule_current_rate_unmeasured_and_citation_refresh :: proc(t: ^testing.T) {
 	d_a := ir_parse_data(t, r_a)
 	rid := ir_str(d_a, "rule_id")
 	testing.expect(t, rid != "", "expected tracked rule_id")
+	// Approval starts an index sync that would prune the synthetic transcript seeded below.
+	if !testing.expect(t, memory_sync_wait_refresh(), "rule index sync timed out") do return
 
 	cands_15d, err1 := rule_find_prune_candidates(90, now + 15 * 86400, context.temp_allocator)
 	testing.expect(t, err1 == "", err1)
@@ -781,17 +798,17 @@ rule_current_rate_unmeasured_and_citation_refresh :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(rule_store_path(), transmute([]u8)store_old)
 
 	db, oerr := memory_open_db(memory_db_path())
-	testing.expect(t, oerr == "", oerr)
-	defer sq.close(db)
+	if !testing.expect(t, oerr == "", oerr) do return
 	recent_ts := now - 2 * 86400
 	ins := fmt.tprintf(`
 		INSERT INTO sources(path, kind, harness, account_id, account_label, project_path, title, mtime_ns, size, inode, updated_at)
-		VALUES ('/tmp/t1.jsonl', 'transcript', 'pi', '', '', '', 't1', %d, 100, 1, %d);
+		VALUES ('t1.jsonl', 'transcript', 'pi', '', '', '', 't1', %d, 100, 1, %d);
 		INSERT INTO chunks(rowid, chunk_id, source_path, kind, harness, account_id, account_label, project_path, date, title, start_pos, end_pos, body)
-		VALUES (1, 'c1', '/tmp/t1.jsonl', 'transcript', 'pi', '', '', '', '2026-11-27', 't1', 0, 80, 'Followed rule_cited99 to verify schema migrations with dry-run first.');
+		VALUES (1, 'c1', 't1.jsonl', 'transcript', 'pi', '', '', '', '2026-11-27', 't1', 0, 80, 'Followed rule_cited99 to verify schema migrations with dry-run first.');
 		INSERT INTO transcript_fts(rowid, title, body) VALUES (1, 't1', 'Followed rule_cited99 to verify schema migrations with dry-run first.');
 	`, recent_ts * 1_000_000_000, recent_ts)
 	ierr := sq.exec(db, ins)
+	sq.close(db)
 	testing.expect(t, ierr == "", ierr)
 
 	cands_refreshed, err3 := rule_find_prune_candidates(90, now, context.temp_allocator)

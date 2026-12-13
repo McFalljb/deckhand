@@ -902,7 +902,7 @@ def p50(xs: list[int]) -> float:
     return float(statistics.median(xs)) if xs else 0.0
 
 
-def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20) -> list[dict]:
+def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20, *, slow_baselines: dict | None = None) -> list[dict]:
     """Candidates over the WINDOW_DAYS before the cutoff, ranked by estimated waste x chronicity."""
     c = ms(cutoff)
     lo, off = c - WINDOW_DAYS * DAY_MS, tz_ms(cutoff)
@@ -950,6 +950,8 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20) -> list[dic
         b50, c50 = p50(before), p50([d for *_, d in cur])
         if len(before) < SLOW_MIN_BASE or len(cur) < SLOW_MIN_CUR or c50 < SLOW_RATIO * b50 or c50 - b50 < SLOW_MIN_DELTA_MS:
             continue
+        if slow_baselines is not None:  # discovery needs the exact median, not the display value
+            slow_baselines[op] = b50
         excess = [(ts, root) for ts, root, d in cur if d > b50]
         add("slow", op, excess, sum(max(0, d - b50) for *_, d in cur) / 1000, baseline_p50_s=round(b50 / 1000, 1), p50_s=round(c50 / 1000, 1))
 
@@ -957,6 +959,257 @@ def rank(db: sqlite3.Connection, cutoff: dt.datetime, top: int = 20) -> list[dic
     for i, x in enumerate(cands, 1):
         x["rank"] = i
     return cands[:top] if top else cands
+
+
+# As in loop_discovery_json: private to offline replay, never a new rank or sheet format.
+TOOL_CALLS_SCHEMA_VER = 3  # tool_calls.odin: sources not yet backfilled can have incomplete history
+ERROR_FAMILIES = {"read_only_blocked", "blocked_sleep", "enoent", "python_import_error", "timeout",
+                  "sed_invalid_command", "cwd_missing", "text_not_found", "compiler_linker_error", "rate_limit"}
+BLIND_OPS = {"bash:sleep": "sleep", "bash:wait": "wait", "bash:build": "build", "bash:test": "test"}
+
+
+def discovery(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
+    """Unscoped funnel and blind packets over an immutable replay index. Count rows once, not
+    once per mechanism. Never use rank's per-tool opportunities as an eligible denominator."""
+    hi = ms(cutoff)
+    lo = hi - WINDOW_DAYS * DAY_MS
+    e = dict.fromkeys(('out_of_scope', 'bridge_duplicate', 'missing_schema', 'missing_key', 'benign_demoted',
+                       'normal_work', 'below_group_threshold', 'not_excess', 'unreliable_timing', 'not_applicable'), 0)
+    f = dict(evidence_status="unknown", total_in_window=0, eligible=0, exclusions=e, missing_schema_sources=0,
+             unsupported_harness_sources=0, eligible_groups=0, passing_groups=0, ranked_groups=0, top_20=0, top_5=0)
+    baselines = {}
+    try:
+        cs = rank(db, cutoff, 0, slow_baselines=baselines)
+        stale, unsupported = db.execute(f"""SELECT SUM(s.harness IN ('pi','claude') AND s.tool_calls_ver < {TOOL_CALLS_SCHEMA_VER}),
+            SUM(s.harness NOT IN ('pi','claude')) FROM sources s WHERE s.kind = 'transcript' AND (
+            EXISTS (SELECT 1 FROM tool_calls t WHERE t.source_id = s.source_id AND t.ts_ms >= ?1 AND t.ts_ms < ?2)
+            OR EXISTS (SELECT 1 FROM session_stats st WHERE st.source_path = s.path
+            AND st.date_ts * 1000 >= ?1 AND st.date_ts * 1000 < ?2))""", (lo, hi)).fetchone()
+        rows = db.execute(f"""SELECT s.source_id, {DEDUP_PREDICATE_SQL}, tc.is_error, tc.is_benign_err,
+            tc.is_polling, tc.dur_reliable, tc.duration_ms, es.val, op.val, tl.val
+            FROM tool_calls tc LEFT JOIN sources s ON s.source_id = tc.source_id
+            LEFT JOIN tool_strings es ON es.id = tc.err_sig_id LEFT JOIN tool_strings op ON op.id = tc.op_id
+            LEFT JOIN tool_strings tl ON tl.id = tc.tool_id WHERE tc.ts_ms >= ? AND tc.ts_ms < ?""", (lo, hi))
+    except sqlite3.OperationalError as exc:
+        if not str(exc).startswith(("no such table:", "no such column:")):
+            raise
+        n, = db.execute("SELECT COUNT(*) FROM tool_calls WHERE ts_ms >= ? AND ts_ms < ?", (lo, hi)).fetchone()
+        f["total_in_window"] = e["missing_schema"] = n
+        return dict(funnel=f, packets=[])
+
+    f["missing_schema_sources"], f["unsupported_harness_sources"] = stale or 0, unsupported or 0
+    timing = {(x["class"], x["key"]): [0, 0] for x in cs}
+    groups = set()
+    saw_missing_key = False
+    for src, keep, failed, benign, poll, rel, duration, sig, op, tool in rows:
+        f["total_in_window"] += 1
+        if src is None or not keep:
+            e["missing_schema" if src is None else "bridge_duplicate"] += 1
+            continue
+        # Even a ranked hit can lack an op. Track coverage before choosing one disposition.
+        if op is None or (failed and sig is None):
+            saw_missing_key = True
+        shell = not poll and tool in SHELL_TOOLS
+        normal = failed and normal_work(sig or "")
+        hit = grouped = not_excess = False
+        for cls, key, population, eligible in (("err", sig, failed and not normal, True),
+                                               ("poll", op, True, poll), ("slow", op, shell, rel)):
+            if key is None or not population:
+                continue
+            if (cls, key) in timing:
+                timing[cls, key][1 if rel == 1 else 0] += 1
+            if not eligible:
+                continue
+            groups.add((cls, key))
+            grouped = True
+            if (cls, key) in timing:
+                if cls == "slow" and duration <= baselines[key]:
+                    not_excess = True
+                else:
+                    hit = True
+        if hit:
+            f["eligible"] += 1
+        elif benign:
+            e["benign_demoted"] += 1
+        elif normal:
+            e["normal_work"] += 1
+        elif failed and sig is None or (poll or shell and rel) and op is None:
+            e["missing_key"] += 1
+        elif not_excess:
+            e["not_excess"] += 1
+        elif grouped:
+            e["below_group_threshold"] += 1
+        elif shell and not rel:
+            e["unreliable_timing"] += 1
+        else:
+            e["not_applicable"] += 1
+
+    partial = stale or unsupported or e["missing_schema"] or saw_missing_key
+    if f["total_in_window"] > e["missing_schema"]:
+        f["evidence_status"] = "partial" if partial else "observed"
+    f.update(eligible_groups=len(groups), passing_groups=len(groups.intersection(timing)), ranked_groups=len(cs),
+             top_20=min(20, len(cs)), top_5=min(5, len(cs)))
+    packets = []
+    for x in cs:
+        cls, key = x["class"], x["key"]
+        missing, reliable = timing[cls, key]
+        if cls == "err":
+            mechanism, definition = "recurring_error", "unknown"
+            _, sep, family = key.rpartition(":")
+            label = family if sep and family in ERROR_FAMILIES else "other"
+        else:
+            mechanism, definition = ("polling", "indexed_same_op") if cls == "poll" else ("slow_op", "reliable_nonpoll_shell_same_op")
+            label = BLIND_OPS.get(key, "other")
+        n = reliable + missing
+        known = not partial and cls != "err"
+        den = reliable if cls == "slow" else n
+        packets.append(dict(mechanism=mechanism, key=label, eligible_observations=x["count"], distinct_roots=x["root_sessions"],
+                            distinct_days=x["days"], opportunity_definition=definition, denominator=den if known else "unknown",
+                            counterexamples=den - x["count"] if known else "unknown", reliable_timing=reliable, missing_timing=missing,
+                            reliable_fraction=reliable / n, missing_schema_sources=stale or 0, unsupported_harness_sources=unsupported or 0,
+                            evidence_status="observed" if known and not missing else "partial", avoidability="unknown"))
+    return dict(funnel=f, packets=sorted(packets, key=json.dumps))
+
+
+# ---- preregistered offline challenger (loop_challenger.odin); never used by rank ----
+
+TOOL_CALL_FACT_VER = 1
+FACT_FIELDS = (  # shift, mask, enum names indexed by the packed value (tool_calls.odin)
+    (0, 7, ('Unknown', 'Trusted_Tool_Event', 'Transcript_Inferred', 'Guard_Event', 'Validator_Event')),
+    (3, 7, ('Unknown', 'Success', 'Dev_Failure', 'User_Cancel', 'Policy_Denial', 'Validation_Refusal', 'Runtime_Failure')),
+    (6, 3, ('Unknown', 'Foreground', 'Background', 'Parallel_Batch')),
+    (8, 7, ('Unknown', 'Setup_Worktree', 'Build', 'Test', 'Search_Read', 'Edit_Write', 'Wait_Watch', 'Control_Guard')),
+    (11, 7, ('Unknown', 'Complete', 'Partial_Timing', 'Missing_Result', 'Unsupported_Producer')),
+    (14, 7, ('Unknown', 'Batch_Write_Read', 'Explicit_Watch_Wait', 'Repeated_Foreground_Poll',
+             'Pre_Dispatch_Refusal', 'Missing_Runtime_Prerequisite', 'Python_Import_Error')),
+    (17, 3, ('Unknown', 'Repo_Write_Protected', 'Scratch_Denied', 'External_Path')),
+)
+
+
+def unpack_facts(ver: int, bits: int) -> tuple | None:
+    """V1 only. Reject the entire observation on a reserved enum or contradiction."""
+    if not isinstance(ver, int) or ver != TOOL_CALL_FACT_VER or not isinstance(bits, int) or not 0 <= bits < 1 << 19:
+        return None
+    try:
+        fields = tuple(names[(bits >> shift) & mask] for shift, mask, names in FACT_FIELDS)
+    except IndexError:
+        return None
+    source, result, mode, phase, coverage, mechanism, dest = fields
+    if coverage == 'Missing_Result' and result == 'Success':
+        return None
+    if source in ('Unknown', 'Transcript_Inferred'):
+        return fields if result == mechanism == dest == 'Unknown' else None
+    if (coverage == 'Unsupported_Producer' or (source == 'Guard_Event') != (result == 'Policy_Denial')
+            or (source == 'Validator_Event') != (result == 'Validation_Refusal')
+            or dest != 'Unknown' and result != 'Policy_Denial'):
+        return None
+    if mechanism == 'Batch_Write_Read' and (mode != 'Parallel_Batch' or phase != 'Search_Read'):
+        return None
+    if mechanism in ('Explicit_Watch_Wait', 'Repeated_Foreground_Poll') and phase != 'Wait_Watch':
+        return None
+    if mechanism == 'Repeated_Foreground_Poll' and mode != 'Foreground':
+        return None
+    if mechanism == 'Pre_Dispatch_Refusal' and result != 'Validation_Refusal':
+        return None
+    if mechanism in ('Missing_Runtime_Prerequisite', 'Python_Import_Error') and result != 'Runtime_Failure':
+        return None
+    return fields
+
+
+def challenger_class(f: tuple | None) -> str | None:
+    if not f:
+        return None
+    source, outcome, _, _, coverage, mechanism, _ = f
+    if source not in ('Trusted_Tool_Event', 'Guard_Event', 'Validator_Event') or coverage == 'Missing_Result':
+        return None
+    if outcome in ('User_Cancel', 'Dev_Failure'):
+        return None
+    if outcome in ('Policy_Denial', 'Validation_Refusal', 'Runtime_Failure'):
+        return outcome.lower()
+    if mechanism in ('Batch_Write_Read', 'Repeated_Foreground_Poll'):
+        return mechanism.lower()
+    return 'clean' if outcome == 'Success' else None
+
+
+def challenger(db: sqlite3.Connection, cutoff: dt.datetime) -> dict:
+    """One read snapshot. One episode per root/local day, regardless of retry count."""
+    hi, off = ms(cutoff), tz_ms(cutoff)
+    window = (hi - WINDOW_DAYS * DAY_MS, hi)
+    groups, strata = {}, {}
+    total = unknown = 0
+    db.execute('BEGIN DEFERRED')
+    try:
+        missing = not {'fact_ver', 'fact_bits'} <= {r[1] for r in db.execute('PRAGMA table_info(tool_calls)')}
+        source = f"""FROM tool_calls tc JOIN sources s ON s.source_id = tc.source_id
+            WHERE tc.ts_ms >= ?1 AND tc.ts_ms < ?2 AND {DEDUP_PREDICATE_SQL}"""
+        if missing:
+            try:
+                count, = db.execute(f'SELECT COUNT(*) {source}', window).fetchone()
+            except sqlite3.OperationalError as exc:
+                if not str(exc).startswith(('no such table:', 'no such column:')):
+                    raise
+                count = 'unknown'
+            return dict(evidence_status='unknown', missing_fact_schema=True, unknown_or_untrusted=count,
+                        ranked=[], blind_packets=[])
+        # Include unsupported transcripts even if they produced only session stats.
+        incomplete, = db.execute(f"""SELECT EXISTS (SELECT 1 FROM sources s WHERE s.kind = 'transcript'
+            AND (s.harness NOT IN ('pi','claude') OR s.tool_calls_ver < {TOOL_CALLS_SCHEMA_VER}) AND (
+            EXISTS (SELECT 1 FROM tool_calls t WHERE t.source_id = s.source_id AND t.ts_ms >= ?1 AND t.ts_ms < ?2)
+            OR EXISTS (SELECT 1 FROM session_stats st WHERE st.source_path = s.path
+            AND st.date_ts * 1000 >= ?1 AND st.date_ts * 1000 < ?2)))
+            OR EXISTS (SELECT 1 FROM tool_calls tc WHERE tc.ts_ms >= ?1 AND tc.ts_ms < ?2
+            AND NOT EXISTS (SELECT 1 FROM main.sources ms WHERE ms.source_id = tc.source_id))""", window).fetchone()
+        rows = db.execute(f"""SELECT tc.fact_ver, tc.fact_bits, tc.op_id, tc.tool_id, {ROOT_SQL},
+            tc.ts_ms, tc.dur_reliable, tc.duration_ms {source}""", window)
+        for ver, bits, op, tool, root, ts, reliable, duration in rows:
+            total += 1
+            key = (op, 0) if op else (0, tool)
+            counts = strata.setdefault(key, [0, 0])  # unknown, clean
+            f = unpack_facts(ver, bits)
+            name = challenger_class(f) if root and (op or tool) else None
+            if name is None:
+                counts[0] += 1
+                unknown += 1
+                continue
+            if name == 'clean':
+                counts[1] += 1
+                continue
+            if name not in groups:
+                groups[name] = dict(keys=set(), tools=set(), episodes=set(), calls=0, duration=0, missing=0)
+            g = groups[name]
+            g['keys'].add(key)
+            if op > 0 and tool:
+                g['tools'].add(tool)
+            g['episodes'].add((root, (ts + off) // DAY_MS))
+            g['calls'] += 1
+            if f[4] == 'Complete' and reliable == 1 and isinstance(duration, int) and 0 <= duration <= 7_200_000:
+                g['duration'] += duration
+            else:
+                g['missing'] += 1
+    finally:
+        db.rollback()
+
+    ranked = []
+    for name, g in groups.items():
+        episodes = len(g['episodes'])
+        roots = len({r for r, d in g['episodes']})
+        days = len({d for r, d in g['episodes']})
+        if episodes < 3 or roots < 2 or days < 2:
+            continue
+        possible = g['keys'] | {(0, tool) for tool in g['tools']} | {(0, 0)}
+        unseen = sum(strata[k][0] for k in possible if k in strata)
+        clean = sum(strata[k][1] for k in g['keys'])
+        counts_known = not incomplete and unseen == 0
+        ranked.append(dict(mechanism=name, supporting_calls=g['calls'], supporting_episodes=episodes,
+                           distinct_roots=roots, distinct_days=days, counterexamples=clean if counts_known else 'unknown',
+                           unknown_observations=unseen, reliable_duration_ms=g['duration'], missing_timing=g['missing'],
+                           evidence_status='observed' if counts_known and not g['missing'] else 'partial',
+                           avoidability='unknown'))
+    ranked.sort(key=lambda p: (-p['supporting_episodes'], -p['reliable_duration_ms'], p['mechanism']))
+    partial = incomplete or unknown or any(g['missing'] for g in groups.values())
+    status = 'unknown' if total == unknown else 'partial' if partial else 'observed'
+    return dict(evidence_status=status, missing_fact_schema=missing, unknown_or_untrusted=unknown,
+                ranked=ranked, blind_packets=sorted(ranked, key=json.dumps))
 
 
 def cmd_rank(a: argparse.Namespace) -> None:

@@ -221,40 +221,142 @@ negotiation :: proc(t: ^testing.T) {
 	testing.expect(t, PONG_TIMEOUT == 6 * PING_INTERVAL)
 }
 
-// Random chunking: the stream decoder yields the same frames however the bytes arrive.
+// Every tag and both sides of its cap. Unknown tags are forward-compatible
+// raw frames; only the message layer refuses to treat one as a known control.
+@(test)
+frame_header_domain :: proc(t: ^testing.T) {
+	known: [256]bool
+	for k in Kind do known[u8(k)] = true
+	oversized, unknown := 0, 0
+	valid := make([dynamic]u8, context.temp_allocator)
+	encode_input(&valid, 9, nil)
+	b := make([dynamic]u8, context.temp_allocator)
+	for is_kind, tag in known {
+		k := Kind(tag)
+		raw := !is_kind || k == .Input || k == .Output || k == .Tail || k == .Input_If_Idle
+		limit := raw ? MAX_PAYLOAD : MAX_CONTROL
+		for size in ([]int{limit, limit + 1, 0xffffffff}) {
+			clear(&b)
+			put_header(&b, u8(tag), 1, size)
+			s: Stream
+			defer stream_destroy(&s)
+			stream_feed(&s, b[:HEADER_SIZE - 1])
+			_, e := stream_next(&s)
+			testing.expect_value(t, e, Frame_Error.Need_More)
+			stream_feed(&s, b[HEADER_SIZE - 1:])
+			_, e = stream_next(&s)
+			want := size == limit ? Frame_Error.Need_More : Frame_Error.Too_Large
+			testing.expectf(t, e == want, "tag %d size %d: %v, expected %v", tag, size, e, want)
+			if e == .Too_Large {
+				oversized += 1
+				stream_feed(&s, valid[:])
+				_, e = stream_next(&s)
+				testing.expect_value(t, e, Frame_Error.Too_Large)
+			}
+		}
+		if !is_kind {
+			h: Hello
+			f := Frame{u8(tag), 0, transmute([]u8)string(`{"wire":1}`)}
+			testing.expect_value(t, decode(f, k, &h), Msg_Error.Unknown_Kind)
+			testing.expect_value(t, decode(f, .Hello, &h), Msg_Error.Wrong_Kind)
+			if testing.expect(t, h == {}) do unknown += 1
+		}
+	}
+	testing.expect(t, oversized > 0 && unknown > 0)
+	for k in ([]Kind{.Output, .Tail, .Input_If_Idle}) {
+		for n in 0 ..< 8 {
+			f := Frame{u8(k), 1, b[:n]}
+			decode_raw := k == .Input_If_Idle ? decode_input_if_idle : decode_output
+			id, bytes, err := decode_raw(f)
+			testing.expect(t, err == .Short_Payload && id == 0 && len(bytes) == 0)
+		}
+	}
+}
+
+// The holder chooses the highest common wire, or none. Extra fields never
+// override the version, even when the peer is below the supported range.
+@(test)
+hello_version_domain :: proc(t: ^testing.T) {
+	refused, accepted := 0, 0
+	for peer in i64(-1) ..= 5 {
+		text := fmt.tprintf(`{{"future":{{"wire":4}},"wire":%d}}`, peer)
+		h: Hello
+		testing.expect_value(t, decode(Frame{u8(Kind.Hello), 0, transmute([]u8)text}, .Hello, &h, context.temp_allocator), Msg_Error.None)
+		testing.expect_value(t, h.wire, peer)
+		for low in i64(1) ..= 4 {
+			for high in low ..= 4 {
+				common := i64(0)
+				for v in low ..= high do if v <= peer do common = v
+				wire, ok := negotiate(h.wire, low, high)
+				testing.expect(t, ok == (common != 0) && wire == common)
+				if ok do accepted += 1
+				else do refused += 1
+			}
+		}
+	}
+	testing.expect(t, refused > 0 && accepted > 0)
+}
+
+// Every feed must yield exactly the complete prefix, neither losing a partial
+// frame nor publishing it early. The holder stream has no separate EOF signal.
 @(test)
 stream_chunking :: proc(t: ^testing.T) {
 	all := make([dynamic]u8, context.temp_allocator)
-	for g in golden_frames() do append(&all, ..g.bytes)
+	want := make([dynamic]Frame, context.temp_allocator)
+	for g in golden_frames() {
+		f, _, e := next_frame(g.bytes)
+		testing.expect_value(t, e, Frame_Error.None)
+		append(&want, f)
+		append(&all, ..g.bytes)
+	}
 	big := make([]u8, 200_000, context.temp_allocator)
 	for i in 0 ..< len(big) do big[i] = u8(i * 7)
-	encode_output(&all, .Output, 9, 1 << 40, big)
-	encode_input(&all, 9, nil)
-	want := len(golden_frames()) + 2
-	state := rand.create(t.seed)
-	gen := rand.default_random_generator(&state)
-	for _ in 0 ..< 50 {
-		s: Stream
-		got := 0
-		i := 0
-		for i < len(all) {
-			n := min(1 + rand.int_max(rand.int_max(2, gen) == 0 ? 7 : 70_000, gen), len(all) - i)
-			stream_feed(&s, all[i:i + n])
-			i += n
-			for {
-				f, e := stream_next(&s)
-				if e != .None do break
-				got += 1
-				if f.kind == u8(Kind.Output) {
-					start, bytes, _ := decode_output(f)
-					testing.expect_value(t, start, 1 << 40)
-					testing.expect(t, string(bytes) == string(big))
-				}
-			}
-		}
-		testing.expect_value(t, got, want)
-		stream_destroy(&s)
+	testing.expect(t, encode_output(&all, .Output, 9, 1 << 40, big))
+	append(&want, Frame{u8(Kind.Output), 9, big}) // compare after decoding the offset
+	for n in ([]int{0, 1, 255, 256}) {
+		testing.expect(t, encode_input(&all, 9, big[:n]))
+		append(&want, Frame{u8(Kind.Input), 9, big[:n]})
 	}
+	state := rand.create(0x2f)
+	gen := rand.default_random_generator(&state)
+	partial_header, partial_body, bursts := 0, 0, 0
+	for stride in ([]int{1, 17, len(all), 0}) {
+		for _ in 0 ..< (stride == 0 ? 50 : 1) {
+			s: Stream
+			defer stream_destroy(&s)
+			i, used, got := 0, 0, 0
+			for i < len(all) {
+				n := stride == 0 ? 1 + rand.int_max(rand.int_max(2, gen) == 0 ? 7 : 70_000, gen) : stride
+				end := min(i + n, len(all))
+				stream_feed(&s, all[i:end])
+				i = end
+				before := got
+				for got < len(want) {
+					w := want[got]
+					size := HEADER_SIZE + len(w.payload) + (w.kind == u8(Kind.Output) ? 8 : 0)
+					if i - used < size do break
+					f, e := stream_next(&s)
+					if !testing.expectf(t, e == .None && f.kind == w.kind && f.terminal == w.terminal, "stride %d at byte %d frame %d: %v", stride, i, got, e) do return
+					payload := f.payload
+					if f.kind == u8(Kind.Output) {
+						start, bytes, err := decode_output(f)
+						testing.expect(t, err == .None && start == 1 << 40)
+						payload = bytes
+					}
+					testing.expect(t, string(payload) == string(w.payload))
+					used += size
+					got += 1
+				}
+				_, e := stream_next(&s)
+				if !testing.expect_value(t, e, Frame_Error.Need_More) do return
+				if got - before > 1 do bursts += 1
+				if i > used && i - used < HEADER_SIZE do partial_header += 1
+				if i - used >= HEADER_SIZE do partial_body += 1
+			}
+			testing.expect(t, got == len(want) && used == len(all))
+		}
+	}
+	testing.expect(t, partial_header > 0 && partial_body > 0 && bursts > 0)
 	free_all(context.temp_allocator)
 }
 

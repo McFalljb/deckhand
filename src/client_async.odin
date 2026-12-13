@@ -53,10 +53,11 @@ client_async_drop :: proc(a: ^Client_Async, taken := false, abandon := true) {
 
 // Dispatches cmd. When ready=true, r holds the synchronous result (in-process / tests).
 // When ready=false and err=="", the request is in flight on client.sock and must be polled.
-client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, kind: core.Caller_Kind = .UI, case_watch: i64 = 0) -> (r: core.Result, ready: bool, err: string) {
+client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, kind: core.Caller_Kind = .UI, case_watch: i64 = 0, fix_capture: i64 = 0) -> (r: core.Result, ready: bool, err: string) {
 	assert(kind == .UI || kind == .Internal)
 	if !client.attached || client.sock == nil {
 		client_async_drop(a)
+		if fix_capture != 0 do return {}, false, LOST_NOTE // never fall back to ordinary Investigate
 		if kind == .Internal || now do return client_call(cmd, kind), true, ""
 		return client_run(cmd), true, ""
 	}
@@ -75,7 +76,11 @@ client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, ki
 	client_facts()
 	id := client_next_id()
 	text: string
-	if kind == .UI {
+	if fix_capture != 0 {
+		inv, ok := cmd.(core.Atlas_Investigate)
+		if !ok || kind != .UI || case_watch <= 0 do return {}, false, "Refresh Cases to investigate this Fix."
+		text = core.window_msg_case_fix(id, inv.case_id, case_watch, fix_capture)
+	} else if kind == .UI {
 		text = core.window_msg_command(cmd, id, now = now, case_watch = case_watch)
 	} else {
 		ok: bool

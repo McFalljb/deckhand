@@ -556,6 +556,26 @@ child_base_env :: proc() -> []string {
 	return login_env_strip_claude(env, false)
 }
 
+// Like env_lookup(child_base_env(), ...), without copying and filtering every
+// variable. None of these keys is a Claude session marker. A refresh replaces
+// the whole environment, even for a key it omits. Borrow its strings as before.
+@(private = "package")
+child_home_setting :: proc(key: enum {Codex, Copilot, XDG}) -> (string, bool) {
+	env := login_env.children
+	switch key {
+	case .Codex:
+		if env != nil do return env_lookup(env, "CODEX_HOME")
+		return os.lookup_env("CODEX_HOME", context.temp_allocator)
+	case .Copilot:
+		if env != nil do return env_lookup(env, "COPILOT_HOME")
+		return os.lookup_env("COPILOT_HOME", context.temp_allocator)
+	case .XDG:
+		if env != nil do return env_lookup(env, "XDG_CONFIG_HOME")
+		return os.lookup_env("XDG_CONFIG_HOME", context.temp_allocator)
+	}
+	return "", false
+}
+
 @(private = "file")
 env_clone :: proc(env: []string) -> []string {
 	h := runtime.heap_allocator() // made on the worker, freed on the main thread

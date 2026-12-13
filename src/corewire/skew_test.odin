@@ -1,5 +1,6 @@
 package corewire
 
+import "core:strings"
 import "core:testing"
 
 // §7.5's rows.
@@ -24,6 +25,32 @@ skew_check_table :: proc(t: ^testing.T) {
 		got := skew_check(r.app_gen, r.core_gen, r.app, r.core, min)
 		testing.expectf(t, got == r.want, "app %d/%q core %d/%q: %v, want %v", r.app_gen, r.app, r.core_gen, r.core, got, r.want)
 	}
+}
+
+// An unversioned build skips release comparisons, never the generation or a set floor.
+@(test)
+skew_malformed_versions :: proc(t: ^testing.T) {
+	floor := Version{1, 2, 3}
+	refused: [Skew]int
+	for part in ([]string{"", "01", "-1", "+1", " 1", "1a", "1.2", "1000000000"}) {
+		for i in 0 ..< 3 {
+			parts := [3]string{"1", "2", "3"}
+			parts[i] = part
+			bad := strings.join(parts[:], ".", context.temp_allocator)
+			_, valid := version_parse(bad)
+			testing.expectf(t, !valid, "parsed %q", bad)
+			testing.expect_value(t, window_floor_check(floor, bad), Floor.Below_Floor)
+			testing.expect_value(t, window_floor_raise(floor, bad), floor)
+			after, ok := window_floor_lower(floor, bad, true)
+			testing.expect(t, !ok && after == floor)
+			for want, j in ([3]Skew{.Core_Older_Generation, .Ok, .Core_Newer_Generation}) {
+				got := skew_check(GENERATION, GENERATION + i64(j) - 1, "1.2.3", bad)
+				testing.expectf(t, got == want, "%q: %v, expected %v", bad, got, want)
+				if got != .Ok do refused[got] += 1
+			}
+		}
+	}
+	testing.expect(t, refused[.Core_Older_Generation] > 0 && refused[.Core_Newer_Generation] > 0)
 }
 
 // P5: the floor rises with every window seen, an older one is refused, and only an attached

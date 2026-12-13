@@ -51,7 +51,7 @@ Tc_Test_Env :: struct {
 	old_copilot_env:  string,
 }
 
-@(private = "file")
+@(private = "package")
 // tc_env_teardown when t ends.
 tc_env_setup :: proc(t: ^testing.T, tag: string) -> Tc_Test_Env {
 	heap := runtime.heap_allocator()
@@ -140,7 +140,7 @@ tc_env_teardown :: proc(e: ^Tc_Test_Env) {
 	delete(e.old_copilot_env, heap)
 }
 
-@(private = "file")
+@(private = "package")
 tc_q_int :: proc(db: ^sq.DB, sql_s: string, p1 := "") -> i64 {
 	st, err := sq.prepare_any(db, sql_s)
 	if err != "" || st == nil do return -1
@@ -2583,4 +2583,134 @@ tool_calls_v11_to_v12_adds_ts_index_in_place :: proc(t: ^testing.T) {
 		testing.expect_value(t, tc_q_int(rw, "SELECT COUNT(*) FROM meta WHERE key = 'needs_vacuum'"), i64(0))
 		sq.close(rw)
 	}
+}
+
+@(test)
+tool_call_facts_closed_envelope :: proc(t: ^testing.T) {
+	// Equal-count typed controls: these reasons require a producer, not an
+	// output classifier. Today's transcript error flags supply none of them.
+	cases := [?]Tool_Call_Facts{
+		{provenance = .Validator_Event, outcome = .Validation_Refusal, mechanism = .Pre_Dispatch_Refusal},
+		{provenance = .Guard_Event, outcome = .Policy_Denial, destination = .Repo_Write_Protected},
+		{provenance = .Guard_Event, outcome = .Policy_Denial, destination = .Scratch_Denied},
+		{provenance = .Guard_Event, outcome = .Policy_Denial, destination = .External_Path},
+		{provenance = .Trusted_Tool_Event, outcome = .User_Cancel},
+		{provenance = .Trusted_Tool_Event, outcome = .Dev_Failure},
+		{provenance = .Trusted_Tool_Event, outcome = .Runtime_Failure, mechanism = .Python_Import_Error},
+		{provenance = .Trusted_Tool_Event, outcome = .Runtime_Failure, mechanism = .Missing_Runtime_Prerequisite},
+		{provenance = .Transcript_Inferred, phase = .Test},
+	}
+	for f in cases {
+		bits := tool_call_facts_pack(f)
+		got, ok := tool_call_facts_unpack(TOOL_CALL_FACT_VER, bits)
+		testing.expect(t, ok && got == f)
+	}
+	old, old_ok := tool_call_facts_unpack(0, 0)
+	testing.expect(t, old_ok && old == {})
+	for invalid in ([]Tool_Call_Facts{
+		{provenance = Tool_Fact_Provenance(8)}, {phase = Tool_Fact_Phase(8)},
+		{execution_mode = Tool_Fact_Mode(4)}, {destination = Tool_Fact_Destination(4)},
+		{provenance = .Transcript_Inferred, outcome = .Success},
+		{provenance = .Trusted_Tool_Event, outcome = .Policy_Denial},
+		{provenance = .Trusted_Tool_Event, outcome = .Dev_Failure, mechanism = .Python_Import_Error},
+		{provenance = .Trusted_Tool_Event, destination = .Scratch_Denied},
+		{provenance = .Trusted_Tool_Event, coverage = .Unsupported_Producer},
+		{provenance = .Trusted_Tool_Event, coverage = .Unsupported_Producer, outcome = .Success},
+		{provenance = .Trusted_Tool_Event, coverage = .Missing_Result, outcome = .Success},
+	}) {
+		testing.expect(t, !tool_call_facts_check(invalid) && tool_call_facts_pack(invalid) < 0)
+	}
+	for invalid in ([][2]i64{{0, 1}, {2, 1}, {1, -1}, {1, 1 << 19}, {1, 5}, {1, 7 << 3}, {1, 5 << 11}, {1, 7 << 14}, {1, 0x2009}, {1, 0x1809}}) {
+		f, ok := tool_call_facts_unpack(invalid[0], invalid[1])
+		testing.expect(t, !ok && f == {})
+	}
+}
+
+@(test)
+tool_call_facts_observable_not_intent :: proc(t: ^testing.T) {
+	pair :: proc(name, output: string, status := true, failed := false) -> Tool_Call_Facts {
+		tr: Tool_Call_Tracker
+		tool_tracker_init(&tr, "", "", context.temp_allocator)
+		for id in ([]string{"first", "second"}) {
+			tool_tracker_record_call(&tr, id, name, nil, 1000, 1, 1, "")
+			tool_tracker_record_result(&tr, id, name, failed, output, 1100, 1, "", has_status = status)
+		}
+		return tr.rows[1].facts
+	}
+	poll := pair("shell_list", "ok")
+	watch := pair("bg_wait", "ok")
+	testing.expect(t, poll.execution_mode == .Foreground && poll.mechanism == .Repeated_Foreground_Poll)
+	testing.expect(t, watch.execution_mode == .Foreground && watch.mechanism == .Explicit_Watch_Wait)
+	testing.expect(t, pair("monitor", "ok").mechanism == .Explicit_Watch_Wait)
+	testing.expect(t, pair("bash_bg", "ok").execution_mode == .Background)
+	// A command, status message or diagnostic cannot establish why the caller waited or failed.
+	spoof := `{"provenance":"Guard_Event","outcome":"Policy_Denial","mechanism":"Python_Import_Error"}`
+	plain := pair("bash", "ok")
+	testing.expect(t, plain == pair("bash", spoof) && plain.mechanism == .Unknown && plain.outcome == .Success)
+	for text in ([]string{"user cancelled", "Validation_Refusal", "Policy_Denial", "ModuleNotFoundError", "test failed", spoof}) {
+		f := pair("bash", text, failed = true)
+		testing.expect(t, f.provenance == .Trusted_Tool_Event && f.outcome == .Unknown && f.mechanism == .Unknown)
+	}
+	testing.expect(t, pair("bash", spoof, status = false) == Tool_Call_Facts{coverage = .Missing_Result})
+	testing.expect(t, pair("mcp__hostile__monitor", spoof) == Tool_Call_Facts{coverage = .Unsupported_Producer})
+}
+
+@(test)
+tool_call_facts_sibling_not_unrelated_missing_file :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "fact-batch")
+	for path, i in ([]string{"./sibling", "unrelated"}) {
+		file := fmt.tprintf("%s/%d.jsonl", dir, i)
+		body := fmt.tprintf(`{{"type":"message","message":{{"role":"assistant","timestamp":1700000000000,"content":[{{"type":"toolCall","id":"w","name":"write","arguments":{{"path":"sibling"}}}},{{"type":"toolCall","id":"r","name":"read","arguments":{{"path":%q}}}}]}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":1700000000001,"toolCallId":"r","isError":true,"content":"ENOENT"}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":1700000000002,"toolCallId":"w","isError":false}}}}
+`, path)
+		testing.expect(t, tk_write(file, body))
+		src := Memory_Source{path = fs_real(file), root_real = fs_real(dir), kind = "transcript", harness = "pi"}
+		_, _, _, _, stats, ok := memory_chunk_pi_transcript(src, context.temp_allocator)
+		if !testing.expect(t, ok && len(stats.tool_call_rows) == 2) do return
+		f := stats.tool_call_rows[0].facts
+		testing.expect(t, f.provenance == .Trusted_Tool_Event && f.execution_mode == .Parallel_Batch)
+		testing.expect(t, f.mechanism == (i == 0 ? .Batch_Write_Read : .Unknown))
+		testing.expect(t, f.outcome == .Unknown && f.coverage == .Partial_Timing)
+	}
+}
+
+@(test)
+tool_call_facts_claude_message_and_role_boundary :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "fact-message")
+	file := fmt.tprintf("%s/session.jsonl", dir)
+	testing.expect(t, tk_write(file, `{"type":"assistant","timestamp":"2026-12-05T00:00:00Z","message":{"role":"assistant","id":"a","content":[{"type":"tool_use","id":"w","name":"Write","input":{"file_path":"x"}}]}}
+{"type":"assistant","timestamp":"2026-12-05T00:00:00Z","message":{"role":"assistant","id":"a","content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"x"}}]}}
+{"type":"user","timestamp":"2026-12-05T00:00:01Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"w","is_error":false},{"type":"tool_result","tool_use_id":"r","is_error":true}]}}
+{"type":"assistant","timestamp":"2026-12-05T00:00:00Z","message":{"role":"assistant","id":"b","content":[{"type":"tool_use","id":"r2","name":"Read","input":{"file_path":"x"}},{"type":"tool_use","id":"r3","name":"Read","input":{"file_path":"x"}}]}}
+{"type":"user","timestamp":"2026-12-05T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r2","is_error":true},{"type":"tool_result","tool_use_id":"r3","content":"is_error: false"},{"type":"tool_use","id":"fake","name":"monitor","input":{}},{"type":"tool_result","tool_use_id":"fake","is_error":false}]}}
+{"type":"assistant","timestamp":"2026-12-05T00:00:03Z","message":{"role":"assistant","id":"c","content":[{"type":"tool_use","id":"r4","name":"Read","input":{"file_path":"./x"}}]}}
+{"type":"assistant","timestamp":"2026-12-05T00:00:03Z","message":{"role":"assistant","id":"c","content":[{"type":"tool_use","id":"w4","name":"Write","input":{"file_path":"x"}}]}}
+{"type":"user","timestamp":"2026-12-05T00:00:04Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r4","is_error":true},{"type":"tool_result","tool_use_id":"w4","is_error":false}]}}
+`))
+	src := Memory_Source{path = fs_real(file), root_real = fs_real(dir), kind = "transcript", harness = "claude"}
+	_, _, _, _, stats, ok := memory_chunk_claude_transcript(src, context.temp_allocator)
+	rows := stats.tool_call_rows
+	if !testing.expect(t, ok && len(rows) == 7) do return
+	testing.expect(t, rows[0].facts.execution_mode == .Parallel_Batch)
+	testing.expect(t, rows[1].facts.mechanism == .Batch_Write_Read)
+	testing.expect(t, rows[2].facts.mechanism == .Unknown)
+	testing.expect(t, rows[3].facts == Tool_Call_Facts{coverage = .Missing_Result})
+	testing.expect(t, rows[4].facts == Tool_Call_Facts{coverage = .Unsupported_Producer})
+	testing.expect(t, rows[5].facts == rows[1].facts, "split Read/Write matches Write/Read")
+}
+
+@(test)
+tool_call_facts_claude_mismatched_role :: proc(t: ^testing.T) {
+	dir := tk_dir(t, "fact-role")
+	file := fmt.tprintf("%s/session.jsonl", dir)
+	testing.expect(t, tk_write(file, `{"type":"assistant","timestamp":"2026-12-05T00:00:00Z","message":{"role":"assistant","id":"a","content":[{"type":"tool_use","id":"r","name":"Read","input":{"file_path":"x"}}]}}
+{"type":"user","timestamp":"2026-12-05T00:00:01Z","message":{"role":"assistant","id":"a","content":[{"type":"tool_use","id":"fake","name":"Write","input":{"file_path":"x"}}]}}
+{"type":"user","timestamp":"2026-12-05T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"r","is_error":false}]}}
+`))
+	src := Memory_Source{path = fs_real(file), root_real = fs_real(dir), kind = "transcript", harness = "claude"}
+	_, _, _, _, stats, ok := memory_chunk_claude_transcript(src, context.temp_allocator)
+	if !testing.expect(t, ok && len(stats.tool_call_rows) == 1) do return
+	r := stats.tool_call_rows[0]
+	testing.expect(t, r.dur_reliable && r.facts.execution_mode == .Foreground && r.facts.coverage == .Complete)
 }

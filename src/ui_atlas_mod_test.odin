@@ -417,7 +417,9 @@ atlas_mod_mem_open_no_uaf_and_late_preview_drawer_guard :: proc(t: ^testing.T) {
 	testing.expect(t, still_subprof_3, "late bulk skill adopt preview must not replace the Subprof_Reset drawer")
 
 	toast_clear()
-	atlas_adoption_restore_apply(core.Result{ok = false, error = "file already exists at source_path"}, "ad1", "/tmp/a.md", "/tmp/b.md", false, false, false)
+	atlas_adoption_restore_apply(core.Result{ok = false, error = "file already exists at source_path"}, {
+		item = {id = "ad1", source_path = "/tmp/a.md", dest_path = "/tmp/b.md"},
+	})
 	_, still_subprof_4 := atlas_page.drawer.(Atlas_Drawer_Subprof_Reset)
 	testing.expect(t, still_subprof_4, "late restore overwrite error must not replace the Subprof_Reset drawer")
 	testing.expect(t, toast.err && strings.contains(toast.text, "already exists at source_path"), "blocked restore overwrite surfaces error toast instead of silently dropping")

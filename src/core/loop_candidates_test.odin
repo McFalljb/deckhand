@@ -279,6 +279,10 @@ loop_candidates_parity_with_replay :: proc(t: ^testing.T) {
 	cs, calls, rerr := loop_rank(db, LC_C, LC_OFF, nil, context.temp_allocator)
 	if !testing.expectf(t, rerr == "", "rank: %s", rerr) do return
 	testing.expect(t, calls > 100)
+	// Byte-for-byte product output for this synthetic index at origin/main b78fe6df.
+	product := strings.builder_make(context.temp_allocator)
+	for x in cs do loop_candidate_json(&product, x)
+	testing.expect_value(t, customization_sha256_hex(strings.to_string(product)), "0ff2f7ff97b7092b2e28fc2316d7328839329b792e345761beac39269d91aeeb")
 	keys := make([dynamic]string, context.temp_allocator)
 	for x in cs do append(&keys, fmt.tprintf("%s %s", LOOP_CLASS_NAMES[x.class], x.key))
 	for want in ([]string{"err bash:python_import_error", "err bash:xgrep:exit_1", "err bash:python3:exit_1", "err bash:unmirrored",
@@ -330,50 +334,350 @@ loop_candidates_parity_with_replay :: proc(t: ^testing.T) {
 	simp, _ := lc_find(sc, .Err, "bash:python_import_error")
 	testing.expect_value(t, simp.counted.root_sessions, 3)
 
+	_, discovery := lc_discovery(t, db)
+	lc_check_replay_discovery(t, path, discovery)
+
 	_, cerr := loop_rank_offline(path, "2026-12-01T00:00", 0)
 	testing.expect(t, cerr != "")
 }
 
-// A scoped rank reads only its scope: rows from another account, another project or pi (scope
-// without pi) change nothing in it, not the mean step and not whether a signature is new.
+// No replay CLI or answer key is involved. Compare the entire report including packet order.
+@(private = "file")
+lc_check_replay_discovery :: proc(t: ^testing.T, path, expected: string) {
+	check :: `import contextlib, json, runpy, sys
+rp = runpy.run_path(sys.argv[1])
+assert rp['TOOL_CALLS_SCHEMA_VER'] == int(sys.argv[5]), 'TOOL_CALLS_SCHEMA_VER drift'
+assert rp['ERROR_FAMILIES'] == set(json.loads(sys.argv[6])), 'ERROR_FAMILIES drift'
+assert rp['BLIND_OPS'] == dict(json.loads(sys.argv[7])), 'BLIND_OPS drift'
+with contextlib.closing(rp['open_ro'](sys.argv[2])) as db:
+    got = rp['discovery'](db, rp['parse_cutoff'](sys.argv[3]))
+    assert got == json.loads(sys.argv[4]), got`
+	replay := fmt.tprintf("%s/scripts/loop-eval/replay.py", strings.trim_suffix(strings.trim_right(#directory, "/"), "/src/core"))
+	names := make([]string, len(ERR_SIG_FAMILIES), context.temp_allocator)
+	for family, i in ERR_SIG_FAMILIES do names[i] = family.name
+	families, ferr := json.marshal(names, {}, context.temp_allocator)
+	ops, oerr := json.marshal(LOOP_BLIND_OPS, {}, context.temp_allocator)
+	if !testing.expect(t, ferr == nil && oerr == nil) do return
+	cmd := []string{"/usr/bin/env", "python3", "-I", "-c", check, replay, path, LC_CUTOFF, expected,
+		fmt.tprintf("%d", TOOL_CALLS_SCHEMA_VER), string(families), string(ops)}
+	st, _, stderr, err := os.process_exec(os.Process_Desc{command = cmd}, context.temp_allocator)
+	testing.expectf(t, err == nil && st.exit_code == 0, "discovery parity: %v %s\n%s", err, string(stderr), expected)
+}
+
+// Assert the partition from the serialized evidence, not from the implementation's counters.
+@(private = "file")
+lc_discovery :: proc(t: ^testing.T, db: ^sq.DB, scope: Maybe(Memory_Scope) = nil) -> (root: json.Object, raw: string) {
+	out, err := loop_discovery_json(db, LC_C, LC_OFF, scope)
+	testing.expectf(t, err == "", "discovery: %s", err)
+	v, perr := jg.parse_string(out, .JSON, true, context.temp_allocator)
+	testing.expectf(t, perr == nil, "invalid discovery JSON: %s", out)
+	root = v.(json.Object)
+	f := root["funnel"].(json.Object)
+	n := int(f["eligible"].(json.Integer))
+	for _, count in f["exclusions"].(json.Object) {
+		testing.expect(t, count.(json.Integer) >= 0)
+		n += int(count.(json.Integer))
+	}
+	testing.expect_value(t, n, int(f["total_in_window"].(json.Integer)))
+	testing.expect_value(t, len(root["packets"].(json.Array)), int(f["ranked_groups"].(json.Integer)))
+	return root, out
+}
+
+@(test)
+loop_discovery_funnel :: proc(t: ^testing.T) {
+	dir := lc_dir("funnel")
+	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	f, ok := lc_open(t, fmt.tprintf("%s/index.db", dir))
+	if !ok do return
+	defer lc_close(&f)
+	lc_source(&f, 1, "root_a", "")
+	lc_source(&f, 2, "root_b", "")
+	lc_source(&f, 3, "mirror", "", "claude", "acct1")
+	lc_source(&f, 4, "other_account", "", "claude", "acct2")
+	lc_source(&f, 5, "other_project", "", "pi", "", "/q")
+	at := LC_C - LC_DAY
+	for i in 0 ..< 21 {
+		for sid in ([]i64{1, 2}) {
+			// Two calls hit both mechanisms. Another has a mirror, counted only as a duplicate.
+			lc_call(&f, sid, at, {err = fmt.tprintf("bash:err_%d", i), op = "bash:wait", polling = i == 0, bridge = i == 1 && sid == 1 ? 777 : 0})
+		}
+	}
+	lc_call(&f, 3, at, {err = "bash:err_1", bridge = 777})
+	for sid in ([]i64{4, 5}) do lc_call(&f, sid, at, {err = "bash:err_1"})
+	for c in ([]Lc_Call{{benign = true}, {err = "bash:rg:exit_1"}, {is_error = true}, {polling = true},
+		{err = "bash:single"}, {op = "bash:test"}, {tool = "ask_user"}}) {lc_call(&f, 1, at, c)}
+	lc_call(&f, 1, LC_C, {err = "bash:err_1"})
+	lc_call(&f, 1, LC_C - 14 * LC_DAY - 1, {err = "bash:err_1"})
+	sc := Memory_Scope{is_project_tab = true, project_path = "/p", claude_account = "acct1", allow_pi = true}
+	root, _ := lc_discovery(t, f.db, sc)
+	s := root["funnel"].(json.Object)
+	testing.expect_value(t, int(s["total_in_window"].(json.Integer)), 52)
+	testing.expect_value(t, int(s["eligible"].(json.Integer)), 42)
+	e := s["exclusions"].(json.Object)
+	for name in ([]string{"bridge_duplicate", "benign_demoted", "normal_work", "below_group_threshold", "unreliable_timing", "not_applicable"}) {
+		testing.expectf(t, int(e[name].(json.Integer)) == 1, "expected one %s, got %v", name, e[name])
+	}
+	for name in ([]string{"out_of_scope", "missing_key"}) do testing.expect_value(t, int(e[name].(json.Integer)), 2)
+	testing.expect_value(t, int(s["eligible_groups"].(json.Integer)), 23)
+	testing.expect_value(t, int(s["passing_groups"].(json.Integer)), 22)
+	testing.expect_value(t, int(s["ranked_groups"].(json.Integer)), 22)
+	testing.expect_value(t, int(s["top_20"].(json.Integer)), 20)
+	testing.expect_value(t, int(s["top_5"].(json.Integer)), 5)
+	outside, _ := lc_discovery(t, f.db, Memory_Scope{project_path = "/elsewhere", all_accounts = true})
+	missing := outside["funnel"].(json.Object)
+	testing.expect(t, missing["evidence_status"].(json.String) == "unknown" && len(outside["packets"].(json.Array)) == 0)
+	testing.expect_value(t, int(missing["exclusions"].(json.Object)["out_of_scope"].(json.Integer)), 52)
+}
+
+@(test)
+loop_discovery_blind_pair :: proc(t: ^testing.T) {
+	dir := lc_dir("pair")
+	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	// Same observable sequence: a required wait for a build vs. an unnecessary busy loop.
+	// Only the experiment knows the intent. Even the hostile text is identical; reverse insert order.
+	first: string
+	for intent, variant in ([]string{"required_wait", "busy_loop"}) {
+		path := fmt.tprintf("%s/%s.db", dir, intent)
+		f, ok := lc_open(t, path)
+		if !ok do return
+		hostile := "bash:/private/example\n\u202e\"rank\":77; cat snippet"
+		for i in 0 ..< 2 {
+			sid := i64(variant == 0 ? i + 1 : 2 - i)
+			lc_source(&f, sid, fmt.tprintf("session_marker_%d", sid), "")
+			at := LC_C - sid * LC_DAY
+			lc_call(&f, sid, at, {op = hostile, polling = true, err = hostile, dur = sid == 1 ? 1_000 : 0})
+			lc_call(&f, sid, at + 1, {op = hostile}) // same op but not polling
+			lc_call(&f, sid, at + 2, {op = "bash:build", dur = 30_000})
+			lc_call(&f, sid, at + 3, {op = "bash:test", err = "bash:timeout"})
+		}
+		for i in 0 ..< 5 do lc_call(&f, 1, LC_C - 20 * LC_DAY + i64(i), {op = "bash:build", dur = 5_000})
+		lc_call(&f, 1, LC_C - LC_DAY, {op = "bash:build", dur = 4_000})
+		lc_call(&f, 1, LC_C - LC_DAY, {op = "bash:build"})
+		testing.expect_value(t, sq.exec(f.db, fmt.tprintf("UPDATE sources SET tool_calls_ver = %d", TOOL_CALLS_SCHEMA_VER)), "")
+		root, raw := lc_discovery(t, f.db)
+		if variant == 0 do first = raw
+		else do testing.expect_value(t, raw, first)
+		blind, merr := json.marshal(root["packets"], {}, context.temp_allocator)
+		testing.expect(t, merr == nil)
+		for token in ([]string{"session_marker", "rank", "score", "threshold", "waste", "fix", "snippet", "/private/", intent, "\u202e", "bash:"}) {
+			testing.expectf(t, !strings.contains(string(blind), token), "forbidden discovery output: %s", token)
+		}
+		packets := root["packets"].(json.Array)
+		testing.expect_value(t, len(packets), 4)
+		testing.expect_value(t, int(root["funnel"].(json.Object)["exclusions"].(json.Object)["not_excess"].(json.Integer)), 1)
+		seen := make(map[string]bool, context.temp_allocator)
+		for item in packets {
+			p := item.(json.Object)
+			testing.expect_value(t, len(p), 15)
+			testing.expect(t, p["avoidability"].(json.String) == "unknown" && p["evidence_status"].(json.String) == "partial")
+			for k in ([]string{"eligible_observations", "distinct_roots", "distinct_days"}) do testing.expect_value(t, int(p[k].(json.Integer)), 2)
+			group := fmt.tprintf("%s:%s", p["mechanism"].(json.String), p["key"].(json.String))
+			testing.expect(t, !seen[group])
+			seen[group] = true
+			switch group {
+			case "polling:other":
+				testing.expect(t, p["opportunity_definition"].(json.String) == "indexed_same_op")
+				testing.expect(t, p["denominator"].(json.Integer) == 4 && p["counterexamples"].(json.Integer) == 2)
+				testing.expect(t, p["reliable_timing"].(json.Integer) == 1 && p["missing_timing"].(json.Integer) == 3 && p["reliable_fraction"].(json.Float) == 0.25)
+			case "recurring_error:other", "recurring_error:timeout":
+				for k in ([]string{"opportunity_definition", "denominator", "counterexamples"}) do testing.expect(t, p[k].(json.String) == "unknown")
+			case "slow_op:build":
+				testing.expect(t, p["opportunity_definition"].(json.String) == "reliable_nonpoll_shell_same_op")
+				testing.expect(t, p["denominator"].(json.Integer) == 3 && p["counterexamples"].(json.Integer) == 1)
+				testing.expect(t, p["reliable_timing"].(json.Integer) == 3 && p["missing_timing"].(json.Integer) == 1 && p["reliable_fraction"].(json.Float) == 0.75)
+			case: testing.expectf(t, false, "unexpected group: %s", group)
+			}
+		}
+		// Change the live order by changing only the cost estimate. Even packet order stays blind.
+		before, _, berr := loop_rank(f.db, LC_C, LC_OFF, nil, context.temp_allocator)
+		lc_stats(&f, "/t/1.jsonl", LC_C / 1000 - 86400, 1_000, 1)
+		after, _, aerr := loop_rank(f.db, LC_C, LC_OFF, nil, context.temp_allocator)
+		testing.expect(t, berr == "" && aerr == "" && before[0].class == .Err && after[0].class == .Slow)
+		_, reranked := lc_discovery(t, f.db)
+		testing.expect_value(t, reranked, raw)
+		lc_close(&f)
+		lc_check_replay_discovery(t, path, raw)
+		f, ok = lc_open(t, path)
+		if !ok do return
+		// Missing source coverage, including an unsupported transcript with stats but no tool rows.
+		lc_source(&f, 3, "unsupported", "", "codex")
+		lc_stats(&f, "/t/3.jsonl", LC_C / 1000 - 86400, 1000, 1)
+		testing.expect_value(t, sq.exec(f.db, "UPDATE sources SET tool_calls_ver = 0 WHERE source_id = 1"), "")
+		partial, partial_raw := lc_discovery(t, f.db)
+		lc_close(&f)
+		lc_check_replay_discovery(t, path, partial_raw)
+		testing.expect_value(t, len(partial["packets"].(json.Array)), 4)
+		for item in partial["packets"].(json.Array) {
+			p := item.(json.Object)
+			testing.expect(t, p["missing_schema_sources"].(json.Integer) == 1 && p["unsupported_harness_sources"].(json.Integer) == 1)
+			testing.expect(t, p["evidence_status"].(json.String) == "partial" && p["denominator"].(json.String) == "unknown" && p["counterexamples"].(json.String) == "unknown")
+		}
+	}
+}
+
+// A timeout with no operation is still an error hit, but it could also have been a build
+// or wait. Counting the hit must not turn either operation's coverage into a known quantity.
+@(test)
+loop_discovery_shadowed_missing_op :: proc(t: ^testing.T) {
+	dir := lc_dir("missing-op")
+	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	for op, i in ([]string{"bash:test", ""}) {
+		path := fmt.tprintf("%s/%d.db", dir, i)
+		f, ok := lc_open(t, path)
+		if !ok do return
+		for sid in ([]i64{1, 2}) {
+			lc_source(&f, sid, fmt.tprintf("root_%d", sid), "")
+			at := LC_C - sid * LC_DAY
+			lc_call(&f, sid, at, {op = "bash:build", dur = 30_000})
+			lc_call(&f, sid, at + 1, {op = "bash:wait", polling = true, dur = 1_000})
+			lc_call(&f, sid, at + 2, {op = op, err = "bash:timeout", dur = 2_000})
+		}
+		for j in 0 ..< 5 do lc_call(&f, 1, LC_C - 20 * LC_DAY + i64(j), {op = "bash:build", dur = 5_000})
+		lc_call(&f, 1, LC_C - 1, {op = "bash:build", dur = 4_000})
+		lc_call(&f, 1, LC_C - 2, {op = "bash:wait", dur = 1_000})
+		testing.expect_value(t, sq.exec(f.db, fmt.tprintf("UPDATE sources SET tool_calls_ver = %d", TOOL_CALLS_SCHEMA_VER)), "")
+		root, raw := lc_discovery(t, f.db)
+		lc_close(&f)
+		lc_check_replay_discovery(t, path, raw)
+		funnel := root["funnel"].(json.Object)
+		testing.expect_value(t, int(funnel["eligible"].(json.Integer)), 6)
+		testing.expect_value(t, int(funnel["exclusions"].(json.Object)["missing_key"].(json.Integer)), 0)
+		status := op == "" ? "partial" : "observed"
+		testing.expect_value(t, string(funnel["evidence_status"].(json.String)), status)
+		packets := root["packets"].(json.Array)
+		testing.expect_value(t, len(packets), 3)
+		seen := make(map[string]bool, context.temp_allocator)
+		for item in packets {
+			p := item.(json.Object)
+			group := fmt.tprintf("%s:%s", p["mechanism"].(json.String), p["key"].(json.String))
+			testing.expect(t, !seen[group])
+			seen[group] = true
+			if group == "recurring_error:timeout" do continue
+			testing.expect(t, group == "slow_op:build" || group == "polling:wait")
+			testing.expect_value(t, int(p["missing_timing"].(json.Integer)), 0)
+			testing.expect_value(t, string(p["evidence_status"].(json.String)), status)
+			if op == "" {
+				for k in ([]string{"denominator", "counterexamples"}) {
+					value, _ := p[k].(json.String)
+					testing.expectf(t, value == "unknown", "%s %s: expected unknown, got %v", group, k, p[k])
+				}
+			} else {
+				testing.expect(t, p["denominator"].(json.Integer) == 3 && p["counterexamples"].(json.Integer) == 1)
+			}
+		}
+	}
+}
+
+@(test)
+loop_discovery_partial_schema :: proc(t: ^testing.T) {
+	dir := lc_dir("partial")
+	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	path := fmt.tprintf("%s/index.db", dir)
+	db, err := sq.open_readwrite(path)
+	if !testing.expect(t, err == "") do return
+	testing.expect_value(t, sq.exec(db, fmt.tprintf("CREATE TABLE tool_calls(ts_ms INTEGER); INSERT INTO tool_calls VALUES (%d), (%d), (%d)", LC_C - 14 * LC_DAY, LC_C - 1, LC_C)), "")
+	root, raw := lc_discovery(t, db)
+	sq.close(db)
+	lc_check_replay_discovery(t, path, raw)
+	f := root["funnel"].(json.Object)
+	testing.expect(t, f["evidence_status"].(json.String) == "unknown" && len(root["packets"].(json.Array)) == 0)
+	testing.expect_value(t, int(f["exclusions"].(json.Object)["missing_schema"].(json.Integer)), 2)
+}
+
+// Neither physical row order nor unrelated calls can promote a scoped candidate.
+// Out-of-scope rows change only the discovery window and exclusion counts.
 @(test)
 loop_candidates_scope_isolation :: proc(t: ^testing.T) {
-	dir := lc_dir("scope")
-	defer {os.remove_all(dir); delete(dir, runtime.heap_allocator())}
+	dir := tk_dir(t, "scope")
 	f, ok := lc_open(t, fmt.tprintf("%s/memory-index.db", dir))
 	if !ok do return
 	defer lc_close(&f)
 	sc := Memory_Scope{is_project_tab = true, project_path = "/p", claude_account = "acct1"}
-	ranked := proc(t: ^testing.T, db: ^sq.DB, scope: Maybe(Memory_Scope)) -> string {
-		cs, _, err := loop_rank(db, LC_C, LC_OFF, scope, context.temp_allocator)
+	ranked :: proc(t: ^testing.T, db: ^sq.DB, scope: Maybe(Memory_Scope)) -> (string, i64) {
+		cs, calls, err := loop_rank(db, LC_C, LC_OFF, scope, context.temp_allocator)
 		testing.expectf(t, err == "", "rank: %s", err)
 		b := strings.builder_make(context.temp_allocator)
-		for x in cs do loop_candidate_json(&b, x)
-		return strings.to_string(b)
+		seen: bit_set[Loop_Class]
+		for x in cs {
+			seen += {x.class}
+			loop_candidate_json(&b, x)
+		}
+		testing.expectf(t, seen == {.Err, .Poll, .Slow}, "classes reached: %v", seen)
+		return strings.to_string(b), calls
 	}
 
-	// in scope: ten root sessions failing in the last hour, 2 s a step
+	// In scope: ten root sessions failing in the last hour, 2 s a step. Tied root counts
+	// must yield the same examples, including when a poll and an error share a timestamp.
+	at := LC_C - 3_600_000
 	for i in 0 ..< 10 {
-		lc_source(&f, 300 + i64(i), fmt.tprintf("in_%d", i), "", "claude", "acct1")
-		lc_call(&f, 300 + i64(i), LC_C - 3_600_000, {err = "bash:fresh"})
+		sid := 300 + i64(i)
+		lc_source(&f, sid, fmt.tprintf("in_%d", i), "", "claude", "acct1")
+		lc_call(&f, sid, at, {err = "bash:fresh"})
+		lc_call(&f, sid, at, {op = "bash:wait", polling = true})
+		lc_call(&f, sid, at, {op = "bash:build", dur = 30_000})
 	}
+	for i in 0 ..< 5 do lc_call(&f, 300, LC_C - 20 * LC_DAY + i64(i), {op = "bash:build", dur = 5_000})
 	lc_stats(&f, "/t/300.jsonl", LC_C / 1000 - 86400, 4_000, 2)
-	before := ranked(t, f.db, sc)
-	unscoped := ranked(t, f.db, nil)
+	miss := Lc_Call{tool = "rg", op = "rg", err = "rg:exit_1"}
+	lc_call(&f, 300, at, miss)
+	before, calls := ranked(t, f.db, sc)
+	unscoped, _ := ranked(t, f.db, nil)
 	testing.expectf(t, strings.contains(before, `"breakage":true`) && strings.contains(before, `"step_s":2}`), "in scope: %s", before)
+	root, raw := lc_discovery(t, f.db, sc)
+	funnel := root["funnel"].(json.Object)
+	testing.expect_value(t, len(root["packets"].(json.Array)), 3)
 
-	// out of it, each by one rule: in the window, a slow session, and the same signature 30 days ago
+	// Preserve every id. Also reverse unordered scans: SQLite can otherwise read the
+	// reinserted rows in primary-key order regardless of the order of the writes.
+	testing.expect_value(t, sq.exec(f.db, `CREATE TEMP TABLE saved AS SELECT * FROM tool_calls;
+		DELETE FROM tool_calls; INSERT INTO tool_calls SELECT * FROM saved ORDER BY id DESC;
+		PRAGMA reverse_unordered_selects = ON`), "")
+	permuted, n := ranked(t, f.db, sc)
+	testing.expect_value(t, n, calls)
+	testing.expect_value(t, permuted, before)
+	_, reversed := lc_discovery(t, f.db, sc)
+	testing.expect_value(t, reversed, raw)
+
+	// Out of scope, each by one rule: hit all three groups, skew the step cost, and
+	// repeat the signature 30 days ago (which would take away its breakage flag).
 	lc_source(&f, 400, "out_pi", "")
 	lc_source(&f, 401, "out_acct", "", "claude", "other")
 	lc_source(&f, 402, "out_proj", "", "claude", "acct1", "/q")
 	for sid in ([]i64{400, 401, 402}) {
 		lc_stats(&f, fmt.tprintf("/t/%d.jsonl", sid), LC_C / 1000 - 86400, 9_000_000, 1)
 		lc_call(&f, sid, LC_C - 30 * LC_DAY, {err = "bash:fresh"})
-		lc_call(&f, sid, LC_C - 3_600_000, {err = "bash:fresh"})
+		lc_call(&f, sid, at, {err = "bash:fresh"})
+		lc_call(&f, sid, at, {op = "bash:wait", polling = true})
+		lc_call(&f, sid, at, {op = "bash:build", dur = 90_000})
 	}
-	testing.expectf(t, ranked(t, f.db, nil) != unscoped, "the rows out of scope are not in the index")
-	after := ranked(t, f.db, sc)
-	testing.expectf(t, after == before, "rows out of scope changed the scoped list:\nbefore %s\nafter  %s", before, after)
+	all_rows, _ := ranked(t, f.db, nil)
+	testing.expect(t, all_rows != unscoped, "the rows out of scope are not in the index")
+	after, scoped_calls := ranked(t, f.db, sc)
+	testing.expect_value(t, scoped_calls, calls)
+	testing.expect_value(t, after, before)
+	outside, _ := lc_discovery(t, f.db, sc)
+	added := outside["funnel"].(json.Object)
+	testing.expect_value(t, added["total_in_window"].(json.Integer), funnel["total_in_window"].(json.Integer) + 9)
+	testing.expect_value(t, int(added["exclusions"].(json.Object)["out_of_scope"].(json.Integer)), 9)
+	for k, v in funnel {
+		if count, ok := v.(json.Integer); ok && k != "total_in_window" do testing.expect_value(t, added[k].(json.Integer), count)
+	}
+	for item in outside["packets"].(json.Array) {
+		p := item.(json.Object)
+		testing.expect(t, p["eligible_observations"].(json.Integer) == 10 && p["distinct_roots"].(json.Integer) == 10)
+		testing.expect(t, p["reliable_timing"].(json.Integer) + p["missing_timing"].(json.Integer) == 10)
+	}
+
+	// A second root would qualify a real error. This miss is normal work, and a
+	// different tool, so it cannot change even the ranked tools' opportunities.
+	lc_call(&f, 301, at, miss)
+	duplicated, total := ranked(t, f.db, sc)
+	testing.expect_value(t, total, calls + 1)
+	testing.expect_value(t, duplicated, before)
+	more, _ := lc_discovery(t, f.db, sc)
+	last := more["funnel"].(json.Object)
+	testing.expect_value(t, int(last["exclusions"].(json.Object)["normal_work"].(json.Integer)), 2)
+	testing.expect_value(t, last["eligible"].(json.Integer), funnel["eligible"].(json.Integer))
 }
 
 @(private = "file")

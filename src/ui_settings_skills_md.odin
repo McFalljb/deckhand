@@ -357,9 +357,9 @@ sp_skill_dh_detail :: proc(md: Sp_Md, idx: int) {
 
 	sp_skill_label("VERIFY & LINT")
 	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		vbusy := sp_skill.verify_op.active
-		sp_ex_btn(clay.ID("sp_sk_lint"), vbusy && sp_skill.verify_is_lint ? "Linting…" : "Lint SKILL.md", {kind = .Skill_Lint_Run, idx = idx}, disabled = vbusy)
-		sp_ex_btn(clay.ID("sp_sk_ver"), vbusy && !sp_skill.verify_is_lint ? "Verifying…" : "Verify", {kind = .Skill_Verify_Run, idx = idx}, disabled = vbusy, tip = "Check the commands it names exist, without running them")
+		vbusy := atlas_op_in_flight(.Skill_Verify)
+		sp_ex_btn(clay.ID("sp_sk_lint"), atlas_op_in_flight(.Skill_Verify, bval = true) ? "Linting…" : "Lint SKILL.md", {kind = .Skill_Lint_Run, idx = idx}, disabled = vbusy)
+		sp_ex_btn(clay.ID("sp_sk_ver"), atlas_op_in_flight(.Skill_Verify, bval = false) ? "Verifying…" : "Verify", {kind = .Skill_Verify_Run, idx = idx}, disabled = vbusy, tip = "Check the commands it names exist, without running them")
 		if sp_skill.verify_has_result && sp_skill.verify_for_skill == sk.name && sp_skill.verify_digest != "" {
 			sp_ex_btn(clay.ID("sp_sk_vexec"), "Run checks", {kind = .Skill_Verify_Exec, idx = idx}, primary = true, disabled = vbusy)
 		}
@@ -439,7 +439,7 @@ sp_skill_native_detail :: proc(md: Sp_Md, idx: int) {
 @(private = "file")
 sp_skill_adopt_panel :: proc(sa: Atlas_Drawer_Skill_Adopt, inner: f32) {
 	th := theme()
-	busy := atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm
+	busy := atlas_op_in_flight(.Skill_Adopt_Confirm)
 	if clay.UI(clay.ID("sp_sk_adopt_panel"))(atlas_card_cfg(SP_2, SP_2, bg = with_alpha(th.accent, 0.08), border_col = with_alpha(th.accent, 0.6))) {
 		w := inner - px(2 * SP_2)
 		tl, _ := wrap_clip(fmt.tprintf("Adopt as %s: Deckhand gets its own copy, for every harness you pick.", sa.slug), w, 2, FONT_UI_SMALL)
@@ -503,7 +503,7 @@ sp_skill_removed_detail :: proc(md: Sp_Md, idx: int) {
 @(private = "file")
 sp_skill_new_detail :: proc(md: Sp_Md) {
 	th := theme()
-	busy := sp_skill.new_op.active
+	busy := atlas_op_in_flight(.Skill_New)
 	actions := []Sp_Md_Action{
 		{id = clay.ID("sp_sk_new_save"), label = busy ? "Creating…" : "Create skill", hit = {kind = .Skill_New_Save}, primary = true, disabled = busy},
 		{id = clay.ID("sp_sk_new_cancel"), label = "Cancel", hit = {kind = .Skill_New_Cancel}, disabled = busy, tip = "Esc"},
@@ -544,7 +544,7 @@ sp_skill_new_detail :: proc(md: Sp_Md) {
 @(private = "file")
 sp_skill_adopt_all_detail :: proc(md: Sp_Md, aa: Atlas_Drawer_Skills_Adopt_All) {
 	th := theme()
-	busy := atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Bulk_Confirm
+	busy := atlas_op_in_flight(.Skills_Adopt_All_Confirm)
 	actions := []Sp_Md_Action{
 		{id = clay.ID("sp_sk_aa_ok"), label = busy ? "Adopting…" : "Adopt all", hit = {kind = .Skill_Adopt_All_Confirm}, primary = true, disabled = busy || aa.count == 0},
 		{id = clay.ID("sp_sk_aa_no"), label = "Cancel", hit = {kind = .Skill_Adopt_All_Cancel}, disabled = busy, tip = "Esc"},

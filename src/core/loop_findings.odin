@@ -133,7 +133,7 @@ Fix_Outcome :: struct {
 }
 
 Fix_Decision :: struct {
-	kind:   string, // "" | later | not_this | keep
+	kind:   string, // "" | later | not_this | keep | untracked
 	reason: string, // not_this: LOOP_REASONS
 	note:   string,
 	until:  i64, // later: the date, 0 = until it grows
@@ -487,6 +487,7 @@ loop_op :: proc(id: string, v: u64, op: Loop_Op, by: string) -> string {
 	copy(list, loop_store.snap.findings)
 	list[i] = n
 	why = loop_commit_locked(list, loop_store.snap.seeded, n.id, false)
+	when ODIN_TEST do if why == "" do assert(n.v > old.v)
 	if strings.has_prefix(why, "already a finding for") {
 		// one open finding per target: the other one goes first
 		st, is_start := op.(Loop_Start)
@@ -851,6 +852,32 @@ loop_store_publish_locked :: proc(path: string, arena: virtual.Arena, snap: Loop
 	loop_store.version += 1
 }
 
+// Check the published snapshot, not the input file (which may have needed repairs).
+// A recovered PR URL is untrusted: only the link exposed to the owner must be canonical.
+@(private = "package")
+loop_findings_check :: proc() -> string {
+	sync.guard(&loop_store.mu)
+	loop_store_load_locked()
+	snap := loop_store.snap
+	if snap.load_error != "" do return snap.load_error
+	if len(snap.findings) > LOOP_FINDINGS_MAX do return "too many findings"
+	seeds := make(map[string]bool, context.temp_allocator)
+	for s in snap.seeded {
+		if !loop_sha_full(s) || seeds[s] do return "invalid or duplicate seed"
+		seeds[s] = true
+	}
+	for f, i in snap.findings {
+		if why := loop_check(f); why != "" do return why
+		if !loop_decision_ok(f) do return "decision conflicts with progress"
+		if f.seed != "" && !seeds[f.seed] do return "missing seed"
+		if why := loop_conflict(snap.findings[:i], f, ""); why != "" do return why
+		for a in loop_finding_wire(snap.findings, i).attempts {
+			if a.pr.url != "" && loop_pr_diff_url(a.pr.url, a.pr.number) == "" do return "unsafe PR link"
+		}
+	}
+	return ""
+}
+
 // Tests: forget the snapshot (the next use reads the file again).
 @(private = "package")
 loop_store_reset_for_test :: proc() {
@@ -880,6 +907,7 @@ loop_text_ok :: proc(s: string, max_len: int, one_line := true) -> bool {
 @(private = "package")
 loop_check :: proc(f: Finding) -> string {
 	if !loop_id_ok(f.id) do return "not a finding id"
+	if f.v == 0 do return "missing finding version"
 	if f.title == "" || !loop_text_ok(f.title, 120) do return "the title must be one line of at most 120 bytes"
 	if !loop_text_ok(f.cause, 600, false) || !loop_text_ok(f.change, 2048, false) do return "the cause or the change is too long"
 	if !loop_text_ok(f.repo, 100) do return "the repo must be one short line"
@@ -977,4 +1005,112 @@ loop_finding_clone :: proc(f: Finding, allocator: runtime.Allocator) -> (Finding
 	text := json_store_encode(f)
 	if text == "" || !json_store_decode(text, &out, allocator) do return {}, false
 	return out, true
+}
+
+// ---- Owner-only commands. Reads project one locked snapshot, including Restore conflicts
+// against findings outside a filtered list. No command here starts work or approves a merge.
+
+Loop_Findings_List :: struct {
+	include_closed: bool   `cmd:"omit"`,
+	case_id:        string `cmd:"omit"`,
+	limit:          int    `cmd:"omit,nonneg,max=300"`,
+}
+
+Loop_Finding_Get :: struct {
+	id: string,
+}
+
+Loop_Finding_Decide :: struct {
+	id:     string,
+	v:      u64,
+	kind:   string,
+	reason: string `cmd:"omit"`,
+	note:   string `cmd:"omit,red=bytes"`,
+	until:  i64    `cmd:"omit,nonneg"`,
+}
+
+loop_finding_decide_apply :: proc(c: Loop_Finding_Decide, caller: Caller) -> Result {
+	if c.kind == "" || c.v == 0 do return fail("a decision and finding version are required")
+	if c.kind != "not_this" && (c.reason != "" || c.note != "") do return fail("only Not this takes a reason and note")
+	if c.kind != "later" && c.until != 0 do return fail("only Later takes a date")
+	by := caller.kind == .Internal ? "core" : caller_from_web(caller) ? "user (web)" : caller_from_hub(caller) ? "user (hub)" : "user (mac)"
+	why := loop_fix_decide(c.id, c.v, c.kind == "restore" ? "" : c.kind, c.reason, c.note, c.until, by)
+	if why != "" do return fail(why)
+	return {ok = true}
+}
+
+// A stored URL is untrusted (including after recovery from a hand-edited file). Only a
+// canonical GitHub PR path can be turned into a diff link, never a query, fragment or redirect.
+loop_pr_diff_url :: proc(url: string, number: int) -> string {
+	n, ok := loop_pr_number(url)
+	if !ok || n != number do return ""
+	for part in strings.split(url[len("https://github.com/"):], "/", context.temp_allocator)[:2] {
+		if part == "." || part == ".." do return ""
+		for c in part do if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') do return ""
+	}
+	return strings.concatenate({url, "/files"}, context.temp_allocator)
+}
+
+@(private = "file")
+loop_finding_wire :: proc(all: []Finding, i: int) -> Atlas_Wire_Finding {
+	f := all[i]
+	s := loop_fix_status(f)
+	w := Atlas_Wire_Finding{
+		id = f.id, v = f.v, created_at = f.created_at, updated_at = f.updated_at,
+		case_id = f.case_id, seed = f.seed, title = f.title, cause = f.cause, change = f.change, repo = f.repo,
+		target = {f.target.key, {f.target.filters.harness, f.target.filters.role}, f.target.tools, f.target.version},
+		status = enum_wire_name(s),
+		group = s == .Later ? "put_off" : s == .Not_This ? "dismissed" : loop_finding_done(f) ? "done" : "active",
+		decision = {f.decision.kind, f.decision.reason, f.decision.note, f.decision.until, f.decision.at},
+		attempts = make([]Atlas_Wire_Fix_Attempt, len(f.attempts), context.temp_allocator),
+		history = make([]Atlas_Wire_Finding_Event, len(f.history), context.temp_allocator),
+	}
+	for e, j in f.history do w.history[j] = {e.at, e.what, e.by}
+	window :: proc(x: Fix_Window) -> Atlas_Wire_Fix_Window {return {x.from, x.to, x.hits, x.opportunities}}
+	for a, j in f.attempts {
+		p := a.pr
+		if loop_pr_diff_url(p.url, p.number) == "" do p.url = ""
+		vs := make([]Atlas_Wire_Fix_Verdict, len(a.outcome.verdicts), context.temp_allocator)
+		for v, k in a.outcome.verdicts do vs[k] = {v.verdict, v.why, window(v.post), v.at}
+		w.attempts[j] = {
+			n = a.n, revert = a.revert, reverts = a.reverts, started_at = a.started_at, ended_at = a.ended_at, end = a.end,
+			pr = {p.number, p.url, p.head_sha, p.size_known, p.additions, p.deletions, p.ci, p.ci_sha, p.review, p.review_sha},
+			merged_sha = a.merged_sha, merged_at = a.merged_at, live = {a.live.at, a.live.verified, a.live.how},
+			outcome = {window(a.outcome.pre), a.outcome.frozen_at, vs},
+		}
+	}
+	if loop_open_attempt(f) >= 0 {
+		w.merge_ready_reason = loop_fix_merge_ready(f)
+		return w
+	}
+	// Use the write-side gate itself. Loop_Decide replaces only the decision on the copy.
+	actions := make([dynamic]string, context.temp_allocator)
+	for kind in ([]string{"later", "not_this", "", "keep", "untracked"}) {
+		n := f
+		_, why := loop_apply(&n, Loop_Decide{kind = kind, reason = kind == "not_this" ? LOOP_REASONS[0] : ""}, loop_now())
+		if why != "" do continue
+		if kind == "" && (loop_conflict(all[:i], n, n.id) != "" || loop_conflict(all[i + 1:], n, n.id) != "") do continue
+		append(&actions, kind == "" ? "restore" : kind)
+	}
+	w.actions = actions[:]
+	return w
+}
+
+loop_findings_read :: proc(c: Loop_Findings_List, id := "") -> Result {
+	sync.guard(&loop_store.mu)
+	loop_store_load_locked()
+	snap := loop_store.snap
+	if snap.load_error != "" do return fail(snap.load_error)
+	if id != "" {
+		i := loop_find_locked(id)
+		if i < 0 do return fail("no such finding")
+		return {ok = true, data = strings.trim_space(json_store_encode(loop_finding_wire(snap.findings, i)))}
+	}
+	rows := make([dynamic]Atlas_Wire_Finding, 0, len(snap.findings), context.temp_allocator)
+	for f, i in snap.findings {
+		if c.case_id != "" && c.case_id != f.case_id || !c.include_closed && !loop_finding_open(f) do continue
+		append(&rows, loop_finding_wire(snap.findings, i))
+		if c.limit > 0 && len(rows) >= c.limit do break
+	}
+	return {ok = true, data = strings.trim_space(json_store_encode(Atlas_Wire_Findings_List{rows[:], LOOP_REASONS}))}
 }

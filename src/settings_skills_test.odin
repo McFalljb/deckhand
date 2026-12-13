@@ -17,7 +17,6 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
-import "core:time"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
@@ -26,81 +25,11 @@ import sapp "../vendor/sokol-odin/sokol/app"
 SK_N :: 120
 
 @(private = "file")
-sk_setup :: proc() -> (base, notes, proj: string) {
-	context.allocator = runtime.heap_allocator()
-	core.inbox_drain()
-	// editors a test opened (Open in editor, a problem's Open) go: the next test's tab ids start
-	// over with its state and would find them (editor_of)
-	ids := make([dynamic]u64, context.temp_allocator)
-	for id, _ in editors do append(&ids, id)
-	for id in ids do editor_drop(id)
-	atlas_page_cleanup()
-	settings_page_async_clear(abandon = false)
-	sp_edit_end()
-	sp_clear_active_field()
-	when ODIN_TEST do sp_md_reset() // the window files are in the app build too: the hook is test-only
-	sp_skill.new_open = false
-	sp_skill.filter = .All
-	sp_skill.view_mode = .Summary
-	sp_skill.sel_is_native = false
-	sp_sections_set_str(&sp_skill.sel_key, "")
-	tf_set(&sp_skill.search_field, "")
-	toast_clear()
-	if picker_open() do picker_close(cancelled = true)
-
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = false}}
-	core.platform = {quit = proc() {}, notify = proc(title, body: string) {}}
-	app.window_active = true
-	ui_hover = nil
-	deck = {cards = deck.cards}
-	spage.on, spage.sel, spage.section = false, -1, .Appearance
-	tf_set(&spage.search, "")
-	state.settings.reduce_motion = true
-
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	os.make_directory_all(tmp)
-	base = fmt.aprintf("%s/dh-spsk-%d", core.fs_real(strings.trim_right(tmp, "/")), time.now()._nsec) // real: /tmp is a symlink on macOS
-	home := fmt.tprintf("%s/home", base)
-	notes = fmt.aprintf("%s/notes", base)
-	proj = fmt.aprintf("%s/code/proj", base)
-	os.make_directory_all(fmt.tprintf("%s/.pi/agent", home))
+sk_setup :: proc(t: ^testing.T) -> (base, notes, proj: string) {
+	base, notes, proj = sp_test_fresh(t)
 	os.make_directory_all(fmt.tprintf("%s/skills", notes))
 	os.make_directory_all(fmt.tprintf("%s/memory", notes))
-	os.make_directory_all(fmt.tprintf("%s/.git", proj))
-	os.set_env("HOME", home)
-	os.unset_env("PI_CODING_AGENT_DIR")
-	os.unset_env("XDG_CONFIG_HOME")
-	os.unset_env("CLAUDE_CONFIG_DIR")
-	os.unset_env("CODEX_HOME")
-	os.unset_env("COPILOT_HOME")
-	core.home_root = fmt.aprintf("%s/data", base)
-	os.make_directory_all(core.home_root)
-	state.settings.home_dir = strings.clone(notes)
-	core.harness_installed_probe[.Pi] = stand_in_installed
-	core.harness_installed_probe[.Claude] = stand_in_installed
-	core.harness_checklist_forget()
-	append(&state.projects, core.Project{id = 1, group = .Projects, cwd = strings.clone(proj), label = strings.clone("proj")})
-	state.selected_project = 1
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(proj), title = strings.clone("Work")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
-	sp_rows.built = false
 	return
-}
-
-@(private = "file")
-sk_teardown :: proc(base: string) {
-	sp_md_confirm_close()
-	if picker_open() do picker_close(cancelled = true)
-	spage.on = false
-	sp_clear_active_field()
-	atlas_page_cleanup()
-	toast_clear()
-	os.remove_all(base)
 }
 
 @(private = "file")
@@ -189,7 +118,7 @@ sk_fixture :: proc(base: string) {
 settings_skills_layout_measured :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _ := sk_setup()
+	base, _, _ := sk_setup(t)
 	frames0 := core.app_frames_called
 	core.app_frames_called = max(frames0, 1)
 	defer {
@@ -197,7 +126,6 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 		fonts_apply(theme_font_config(theme()), 1)
 		core.app_frames_called = frames0
 		sp_rows.built = false
-		sk_teardown(base)
 	}
 	sk_fixture(base)
 	settings_page_open(.Skills)
@@ -320,8 +248,7 @@ settings_skills_layout_measured :: proc(t: ^testing.T) {
 settings_skills_project_pickers :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, proj := sk_setup()
-	defer sk_teardown(base)
+	base, _, proj := sk_setup(t)
 	sk_fixture(base)
 	// a worktree of proj (folds into it) and a project whose folder is gone
 	wt := fmt.tprintf("%s/code/proj-wt", base)
@@ -391,8 +318,7 @@ sk_reload :: proc() {
 settings_skills_delete_archives :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _ := sk_setup()
-	defer sk_teardown(base)
+	sk_setup(t)
 	sk_add(t, "alpha")
 	sk_add(t, "beta")
 	settings_page_open(.Skills)
@@ -469,8 +395,7 @@ settings_skills_delete_archives :: proc(t: ^testing.T) {
 settings_skills_archived_restore_purge :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, notes, _ := sk_setup()
-	defer sk_teardown(base)
+	base, notes, _ := sk_setup(t)
 	home := fmt.tprintf("%s/home", base)
 	for n in ([]string{"old", "gone", "dup"}) do sk_add(t, n)
 	nat := fmt.tprintf("%s/.claude/skills/nat-x", home)
@@ -614,8 +539,7 @@ settings_skills_archived_restore_purge :: proc(t: ^testing.T) {
 settings_skills_esc_and_open_in_editor :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _ := sk_setup()
-	defer sk_teardown(base)
+	sk_setup(t)
 	sk_add(t, "alpha")
 	sk_add(t, "beta")
 	settings_page_open(.Skills)
@@ -686,8 +610,7 @@ settings_skills_file_read_once :: proc(t: ^testing.T) {
 	when core.TEST_HOOKS { // the read counter
 		context.allocator = runtime.heap_allocator()
 		if !testing.expect(t, audit_ui(), "fonts") do return
-		base, _, _ := sk_setup()
-		defer sk_teardown(base)
+		base, _, _ := sk_setup(t)
 		sk_add(t, "alpha", "1. The first body.")
 		sk_add(t, "beta")
 		nat := fmt.tprintf("%s/home/.claude/skills/nat-r", base)
@@ -739,13 +662,12 @@ settings_skills_file_read_once :: proc(t: ^testing.T) {
 settings_md_wheel_one_scroller :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _ := sk_setup()
+	base, _, _ := sk_setup(t)
 	frames0 := core.app_frames_called
 	core.app_frames_called = max(frames0, 1) // layout only: the page's rows built once, as between frames
 	defer {
 		core.app_frames_called = frames0
 		sp_rows.built = false
-		sk_teardown(base)
 	}
 	sk_fixture(base)
 	settings_page_open(.Skills)
@@ -833,8 +755,7 @@ settings_md_wheel_one_scroller :: proc(t: ^testing.T) {
 settings_skills_bad_hand_edit_not_exported :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _ := sk_setup()
-	defer sk_teardown(base)
+	sk_setup(t)
 	sk_add(t, "alpha")
 	settings_page_open(.Skills)
 	core.inbox_drain()
@@ -882,8 +803,7 @@ settings_skills_bad_hand_edit_not_exported :: proc(t: ^testing.T) {
 settings_skills_open_in_editor_keeps_settings :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _ := sk_setup()
-	defer sk_teardown(base)
+	base, _, _ := sk_setup(t)
 	sk_fixture(base)
 	append(&state.projects, core.Project{id = core.new_id(), cwd = strings.clone(base), label = strings.clone("proj")})
 	s := core.Open_Session{id = core.new_id(), pi_session_id = strings.clone("s-1"), project_id = state.projects[0].id, cwd = strings.clone(base)}
@@ -952,4 +872,44 @@ settings_skills_open_in_editor_keeps_settings :: proc(t: ^testing.T) {
 	lsc = clay.GetScrollContainerData(sp_md_scroll_id(.List))
 	testing.expect_value(t, lsc.scrollPosition.y, list_y)
 	core.run_command(core.Close_Tab{tab_id = ed}, {kind = .UI})
+}
+
+// In-process replies take the same apply path without ever entering the polling queue.
+@(test)
+settings_skills_native_adopt_sync_ready :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	base, notes, _ := sk_setup(t)
+	atlas_page.tab = .Skills_Rules
+	inst := fmt.tprintf("%s/home/.pi/agent/AGENTS.md", base)
+	_ = os.write_entire_file(inst, transmute([]u8)string("# Local instructions\n"))
+	atlas_inst_adopt_preview(inst, "global")
+	_, ia := atlas_page.drawer.(Atlas_Drawer_Inst_Adopt)
+	if !testing.expect(t, ia, toast.text) do return
+	atlas_inst_adopt_confirm()
+	testing.expect_value(t, toast.text, "Adopted instructions into global")
+	testing.expect(t, atlas_page.drawer == nil && os.exists(fmt.tprintf("%s/instructions/AGENTS.md", notes)), "instructions adopted inline")
+
+	for name in ([]string{"one", "two"}) {
+		dir := fmt.tprintf("%s/home/.claude/skills/%s", base, name)
+		os.make_directory_all(dir)
+		body := fmt.tprintf("---\nname: %s\ndescription: Native skill\n---\nBody\n", name)
+		_ = os.write_entire_file(fmt.tprintf("%s/SKILL.md", dir), transmute([]u8)body)
+	}
+	settings_page_open(.Skills)
+	core.inbox_drain()
+	atlas_skill_adopt_preview(fmt.tprintf("%s/home/.claude/skills/one", base))
+	_, sa := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt)
+	if !testing.expect(t, sa, toast.text) do return
+	settings_ex_click({kind = .Skill_Adopt_Confirm})
+	testing.expect_value(t, toast.text, "Adopted skill one into Deckhand")
+	testing.expect(t, atlas_page.drawer == nil && sk_idx("one") >= 0, "single skill adopted inline")
+	atlas_skills_adopt_all_preview()
+	_, ba := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All)
+	if !testing.expect(t, ba, toast.text) do return
+	settings_ex_click({kind = .Skill_Adopt_All_Confirm})
+	testing.expect_value(t, toast.text, "Adopted 1 native skill(s) into Deckhand")
+	testing.expect(t, atlas_page.drawer == nil && sk_idx("two") >= 0, "remaining skill adopted inline")
+	settings_ex_click({kind = .Skill_Trust_All})
+	testing.expect_value(t, toast.text, "All skill files are already synced")
+	testing.expect_value(t, len(atlas_page.ops), 0)
 }

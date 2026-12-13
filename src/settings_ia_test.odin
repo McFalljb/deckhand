@@ -9,6 +9,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:math"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -28,82 +29,116 @@ sp_ia_pick :: proc(val: string) {
 	if cb.on_pick != nil do cb.on_pick(val, true, {}, cb.user_data)
 }
 
+// Shared by Settings IA, Skills and Polish. Drop editors before tab ids can be reused,
+// and clear pending loads while the test's HOME and data directory are still installed.
 @(private = "file")
-sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
+sp_test_clear :: proc() {
 	context.allocator = runtime.heap_allocator()
 	core.inbox_drain()
-	// editors a test opened (+ New skill's SKILL.md, Open in editor) go: the next test's tab ids
-	// start over with its state and would find them (editor_of)
 	ids := make([dynamic]u64, context.temp_allocator)
 	for id, _ in editors do append(&ids, id)
 	for id in ids do editor_drop(id)
+	if picker_open() do picker_close(cancelled = true)
 	atlas_page_cleanup()
 	settings_page_async_clear(abandon = false)
 	sp_edit_end()
 	sp_clear_active_field()
 	when ODIN_TEST do sp_md_reset() // the window files are in the app build too: the hook is test-only
-	sp_agy_add.open = false
-	sp_atlas_budget.editing = false
-	sp_job_limit_edit.open = false
-	sp_inst_propose_clear()
-	sp_pol.editing = false
-	sp_pol.mod_check_done = false
-	sp_pol.mod_check_await_mods = false
-	sp_pol.mod_check_oob = 0
-	sp_pol.mod_check_ledger_oob = 0
-	sp_pol_async_clear(abandon = false)
-	sp_confirm_ui = {}
-	sp_sub.new_open = false
-	sp_sub.clone_open = false
-	sp_sub.sel_is_archived = false
-	sp_sub.filter = .All
-	sp_sub.sel_is_native = false
-	sp_sections_set_str(&sp_sub.sel_key, "")
-	sp_sections_set_str(&sp_sub.pending_key, "")
-	sp_skill.new_open = false
-	sp_overlays.loaded = false
-	sp_sections_set_str(&sp_overlays.err, "")
+	toast_clear()
 
-	state^ = core.State{layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true, right_open = true}}
-	core.platform = {quit = proc() {}, notify = proc(title, body: string) {}}
+	// Release owned storage before resetting whole sections, including drawers and
+	// selection flags that a failed test might leave open. Async ops are gone above.
+	sp_inst_propose_clear()
+	sp_sections_set_str(&sp_inst_propose.selected_project, "")
+	for field in ([]^Text_Field{
+		&spage.search, &spage.edit.field, &spage.edit.name_field,
+		&sp_skill.search_field, &sp_skill.new_name_field, &sp_skill.new_desc_field,
+		&sp_sub.search_field, &sp_sub.new_slug_field, &sp_sub.clone_field,
+		&sp_pol.search, &sp_pol.id_field, &sp_pol.threshold_field, &sp_pol.max_trig_field,
+		&sp_pol.shadow_days_field, &sp_pol.projects_field, &sp_pol.models_field, &sp_pol.why_field,
+		&sp_mods.search, &sp_atlas_budget.field, &sp_job_limit_edit.field,
+		&sp_agy_add.dir_field, &sp_agy_add.name_field, &sp_agy_add.project_field, &sp_agy_add.location_field,
+	}) {
+		delete(field.buf)
+	}
+	for s in ([]^string{
+		&spage.query, &sp_skill.sel_key, &sp_skill.pending_name, &sp_skill.file_path, &sp_skill.file_text,
+		&sp_skill.new_projects_csv, &sp_skill.new_err, &sp_skill.verify_for_skill,
+		&sp_skill.verify_summary, &sp_skill.verify_digest, &sp_sub.sel_key, &sp_sub.pending_key, &sp_sub.new_err,
+		&sp_pol.selected_id, &sp_pol.err, &sp_pol.form_sig, &sp_pol.mod_check_summary, &sp_mods.selected_id,
+		&sp_overlays.err, &sp_agy_add.err, &sp_atlas_budget.err, &sp_job_limit_edit.err,
+	}) {
+		sp_sections_set_str(s, "")
+	}
+	for issue in sp_skill.verify_issues do delete(issue)
+	delete(sp_skill.verify_issues)
+	delete(sp_pol.mod_check_oob_mod_ids) // settings_page_async_clear freed the entries
+	if sp_overlays.arena_init do virtual.arena_destroy(&sp_overlays.arena)
+	for key in spage.more do delete(key)
+	delete(spage.more)
+	delete(spage.items)
+	delete(spage.detached_edits)
+	virtual.arena_destroy(&spage.arena)
+	virtual.arena_destroy(&sp_rows.arena)
+	sp_rows = {}
+	spage = {sel = -1, section = .Appearance}
+	sp_skill = {filter = .All, view_mode = .Summary}
+	sp_sub = {filter = .All, view_mode = .Summary}
+	sp_pol = {}
+	sp_mods = {}
+	sp_overlays = {}
+	sp_agy_add = {}
+	sp_atlas_budget = {}
+	sp_job_limit_edit = {}
+	sp_confirm_ui = {}
+}
+
+@(private = "package")
+sp_test_fresh :: proc(t: ^testing.T) -> (base, notes, proj: string) {
+	sp_test_clear()
+	context.allocator = tk_window_reset()
+	state.layout.left_open = true
+	core.platform.notify = proc(title, body: string) {}
 	app.window_active = true
 	ui_hover = nil
 	deck = {cards = deck.cards}
-	spage.on, spage.sel, spage.section = false, -1, .Appearance
-	tf_set(&spage.search, "")
 	state.settings.reduce_motion = true
 
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if tmp == "" do tmp = "/tmp"
-	base = fmt.aprintf("%s/dh-sp-ia-%d", strings.trim_right(tmp, "/"), time.now()._nsec)
-	home = fmt.aprintf("%s/home", base)
+	base = core.tk_dir(t, "dh-settings")
+	home := fmt.tprintf("%s/home", base)
 	notes = fmt.aprintf("%s/notes", base)
-	proj = fmt.aprintf("%s/proj", base)
+	proj = fmt.aprintf("%s/code/proj", base)
 	os.make_directory_all(fmt.tprintf("%s/.pi/agent", home))
-	os.make_directory_all(fmt.tprintf("%s/skills", notes))
-	os.make_directory_all(fmt.tprintf("%s/instructions/agents", notes))
-	os.make_directory_all(fmt.tprintf("%s/memory", notes))
 	os.make_directory_all(fmt.tprintf("%s/.git", proj))
-	os.set_env("HOME", home)
-	os.unset_env("PI_CODING_AGENT_DIR")
-	os.unset_env("XDG_CONFIG_HOME")
-	os.unset_env("CLAUDE_CONFIG_DIR")
-	core.home_root = fmt.aprintf("%s/data", base)
+	core.tk_env(t, "HOME", home)
+	for name in ([]string{"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"}) {
+		core.tk_env_unset(t, name)
+	}
+	core.tk_home(t, fmt.aprintf("%s/data", base))
 	os.make_directory_all(core.home_root)
 	state.settings.home_dir = strings.clone(notes)
+	testing.cleanup(t, proc(p: rawptr) {
+		sp_test_clear()
+		_ = tk_window_reset()
+		probes := (^type_of(core.harness_installed_probe))(p)
+		core.harness_installed_probe = probes^
+		free(probes, runtime.heap_allocator())
+		core.harness_checklist_forget()
+	}, new_clone(core.harness_installed_probe))
 	core.harness_installed_probe[.Pi] = stand_in_installed
 	core.harness_installed_probe[.Claude] = stand_in_installed
 	core.harness_checklist_forget()
-	p := core.Project{id = 1, group = .Projects, cwd = strings.clone(proj), label = strings.clone("proj")}
-	append(&state.projects, p)
-	state.selected_project = p.id
-	s := core.Open_Session{id = 10, project_id = 1, pi_session_id = strings.clone("s10"), cwd = strings.clone(proj), title = strings.clone("Work")}
-	append(&s.tabs, core.Tab{id = 11, kind = core.Shell_Tab{}, title = strings.clone("sh"), status = .Exited})
-	s.active_tab = 11
-	core.session_panes_init(&s)
-	append(&state.open_sessions, s)
-	state.current_session = 10
-	sp_rows.built = false
+	core.tk_shell_session(proj)
+	return
+}
+
+@(private = "file")
+sp_ia_test_setup :: proc(t: ^testing.T) -> (base, notes, proj: string) {
+	base, notes, proj = sp_test_fresh(t)
+	os.make_directory_all(fmt.tprintf("%s/skills", notes))
+	os.make_directory_all(fmt.tprintf("%s/memory", notes))
+	state.layout.right_open = true
+	os.make_directory_all(fmt.tprintf("%s/instructions/agents", notes))
 	return
 }
 
@@ -113,13 +148,10 @@ sp_ia_test_setup :: proc() -> (base, home, notes, proj: string) {
 settings_ia_all_12_sections_layout_and_legacy_aliases :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	sp_ia_test_setup()
+	sp_ia_test_setup(t)
 	frames0 := core.app_frames_called
 	core.app_frames_called = max(frames0, 1) // layout only: the page's rows built once, as between frames
-	defer {
-		core.app_frames_called = frames0
-		sp_ia_test_setup()
-	}
+	defer core.app_frames_called = frames0
 
 	testing.expect_value(t, len(core.Setting_Section), 13) // 12 pages + .Project
 	settings_page_open(.Appearance)
@@ -197,8 +229,7 @@ settings_ia_all_12_sections_layout_and_legacy_aliases :: proc(t: ^testing.T) {
 settings_ia_global_search_indexes_registry_and_live_entities :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 
 	// Registry hits for newly registered Atlas, Automation, Harnesses, Safety settings
 	for tc in ([]struct{ q, want_id: string }{
@@ -267,7 +298,10 @@ settings_ia_global_search_indexes_registry_and_live_entities :: proc(t: ^testing
 		_ = ui_layout(800, 600)
 		sp_md_back()
 		settings_ex_click(jump)
-		_ = ui_settle(800, 600, 3)
+		frame := ui_settle(800, 600, 3)
+		if jump.kind == .Search_Jump_Skill {
+			testing.expect(t, strings.contains(ia_texts(frame), "Verify deploy checklist"), "deploy-verify detail rendered")
+		}
 		testing.expectf(t, sp_md_showing_detail(), "%v: narrow, the detail", jump.kind)
 		_, back := sk_box_ia("sp_md_back")
 		testing.expectf(t, back, "%v: ← Back shown", jump.kind)
@@ -290,8 +324,7 @@ sk_box_ia :: proc(name: string) -> (clay.BoundingBox, bool) {
 @(test)
 settings_ia_subagent_15_keys_lint_and_export_preview :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, _, _, proj := sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	_, _, proj := sp_ia_test_setup(t)
 
 	// Create a custom subagent profile and load profiles into atlas_page
 	rc := core.run_command(core.Subagent_Profile_Create{slug = "full-spec", template = "blank", scope = "global"}, {kind = .UI})
@@ -367,8 +400,7 @@ settings_ia_subagent_15_keys_lint_and_export_preview :: proc(t: ^testing.T) {
 @(test)
 settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 
 	settings_page_open(.Skills)
 	core.inbox_drain()
@@ -409,8 +441,22 @@ settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 	testing.expect(t, sp_skill.verify_has_result && sp_skill.verify_digest != "", "Skill_Verify static returned digest")
 	settings_ex_click({kind = .Skill_Verify_Exec, idx = idx})
 	testing.expect(t, sp_skill.verify_has_result, "Skill_Verify_Exec ran cleanly")
-	sp_skill_verify_apply(core.Result{ok = true, data = "not-json"}, true)
+
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	settings_ex_click({kind = .Skill_Lint_Run, idx = idx})
+	settings_ex_click({kind = .Skill_Verify_Run, idx = idx}) // shares Lint's guard
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+	client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {ok = true, data = strings.clone("not-json")}
+	settings_page_tick()
 	testing.expect(t, sp_skill.verify_has_result && !sp_skill.verify_ok && strings.contains(sp_skill.verify_summary, "parse"), "Skill_Lint parse failure sets inline error")
+	settings_ex_click({kind = .Skill_Lock_Toggle, idx = idx})
+	settings_ex_click({kind = .Skill_Lock_Toggle, idx = idx})
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+	client.lost = true
+	settings_page_tick()
+	testing.expect(t, toast.err && toast.text == LOST_NOTE && !sp_skill_busy("ci-smoke"), "link loss releases the write guard")
 }
 
 // 5. Policies CRUD, Safety Prompts, Automation custom Job Limits & pi_path, Antigravity extended add,
@@ -418,8 +464,7 @@ settings_ia_skills_new_governance_scopes_and_verify :: proc(t: ^testing.T) {
 @(test)
 settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	base, _, notes, _ := sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	base, notes, _ := sp_ia_test_setup(t)
 
 	settings_page_open(.Sessions)
 	core.inbox_drain()
@@ -558,7 +603,7 @@ settings_ia_policies_safety_jobs_agy_overlays_machines_propose_mods :: proc(t: ^
 @(test)
 settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	sp_ia_test_setup()
+	sp_ia_test_setup(t)
 	heap := runtime.heap_allocator()
 
 	saved_client := client
@@ -566,7 +611,6 @@ settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.
 		atlas_page_cleanup()
 		settings_page_async_clear(abandon = false)
 		client = saved_client
-		sp_ia_test_setup()
 	}
 
 	fc: Tk_Fake_Client
@@ -595,14 +639,63 @@ settings_ia_separate_core_async_polling_while_settings_open :: proc(t: ^testing.
 	testing.expect(t, slot.loaded && len(atlas_page.policies) == 1 && atlas_page.policies[0].id == "async-pol", "Policies reply applied while Settings is open")
 }
 
+// Section requests finish even off-page. Their timeout and teardown must not touch Atlas mutations.
+@(test)
+settings_ia_section_async_lifecycle :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, _, proj := sp_ia_test_setup(t)
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	defer atlas_ops_clear()
+	sp_inst_set_project(proj)
+	sp_agy_add.open = true
+	sp_skill_new_open()
+	tf_set(&sp_skill.new_name_field, "smoke")
+	tf_set(&sp_skill.new_desc_field, "Check changes")
+	for _ in 0 ..< 2 {
+		sp_agy_add_submit()
+		sp_overlays_refresh()
+		sp_inst_propose_start(apply = false)
+		sp_skill_new_submit()
+		sp_mod_check_run()
+	}
+	testing.expect(t, !settings_page_shown() && settings_page_tick(0), "off-page timeout")
+	testing.expect_value(t, len(client.abandoned), 5)
+	testing.expect(t, sp_agy_add.open && sp_agy_add.err == "Timed out waiting for background core", "add form stays open")
+	testing.expect_value(t, sp_inst_propose.err, sp_agy_add.err)
+	testing.expect_value(t, sp_overlays.err, "Timed out loading overlays")
+	testing.expect(t, sp_skill.new_open && sp_skill.new_err == "Timed out creating skill", "skill form stays open")
+	testing.expect(t, toast.err && toast.text == "Timed out checking mods", "check uses a toast")
+
+	state.current_session = 0
+	spage.on, spage.section = true, .Agents
+	sp_overlays_refresh()
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+	client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {ok = true, data = strings.clone(`{"overlays":[{"overlay_id":"row"}]}`)}
+	settings_page_tick()
+	for _ in 0 ..< 2 do sp_sections_click({kind = .Overlay_Approve, idx = 0})
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+	client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {ok = true}
+	settings_page_tick(0)
+	testing.expect(t, toast.text == "Harness overlay updated" && atlas_op_in_flight(.Overlay_Load), "one fresh reload, not timed out in the same tick")
+	_ = atlas_op_start(.Mod_Disable, core.Mod_Disable{id = "m"}, key = "m")
+	settings_page_async_clear(abandon = true)
+	testing.expect_value(t, len(client.abandoned), 6)
+	testing.expect(t, atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "only the reload was abandoned")
+	sp_overlays_refresh()
+	settings_page_async_clear(abandon = false)
+	testing.expect_value(t, len(client.abandoned), 6)
+	testing.expect(t, atlas_mod_mutating("m") && !atlas_op_in_flight(.Overlay_Load), "disconnected: free without abandoning")
+}
+
 // 7. The subagent detail header's quick controls (Model, Thinking) patch only that front-matter key
 //    through Subagent_Profile_Set (untouched keys stay omitted), with the file's hash; built-in Reset
 //    with expected_hash, and custom Delete.
 @(test)
 settings_ia_subagent_quick_controls_reset_and_delete :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 
 	rc := core.run_command(core.Subagent_Profile_Create{slug = "diff-only", template = "blank", scope = "global"}, {kind = .UI})
 	testing.expectf(t, rc.ok, "create diff-only: %s", rc.error)
@@ -741,8 +834,7 @@ settings_ia_subagent_quick_controls_reset_and_delete :: proc(t: ^testing.T) {
 @(test)
 settings_ia_policy_shadow_preserve_dup_id_and_validation :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 
 	settings_page_open(.Policies)
 	core.inbox_drain()
@@ -809,8 +901,7 @@ settings_ia_policy_shadow_preserve_dup_id_and_validation :: proc(t: ^testing.T) 
 @(test)
 settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 
 	// 1. View-mode switch clears active_field so Enter does NOT commit hidden form field
 	settings_page_open(.Subagents)
@@ -855,23 +946,28 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 	// sp_inst_* Propose project switch guard: switching project drops in-flight op & clears stale preview
 	{
 		sp_inst_propose_clear()
-		sp_inst_propose.op.active = true
 		sp_inst_propose.has_preview = true
 		sp_sections_set_str(&sp_inst_propose.project_root, "/tmp/proj-a")
 		sp_sections_set_str(&sp_inst_propose.preview_digest, "digest-a")
+		settings_page_open(.Instructions)
+		core.inbox_drain()
+		fc: Tk_Fake_Client
+		tk_fake_client(t, &fc)
+		defer tk_fake_client_done(&fc)
+		sp_inst_propose_start(apply = true)
+		if !testing.expect_value(t, len(atlas_page.ops), 1) do return
+		req := strings.clone(atlas_page.ops[0].async.req_id, context.temp_allocator)
 		// Cancel button is ignored while op is in flight
 		_ = sp_inst_click({kind = .Inst_Propose_Cancel})
 		testing.expect(t, sp_inst_propose.has_preview, "Dismiss ignored while Propose op is in flight")
 		// Picking a project via the picker invokes on_pick: abandons op, clears preview, updates selected_project
 		p2 := core.Project{id = 2, group = .Projects, cwd = strings.clone("/tmp/proj-b"), label = strings.clone("proj-b")}
 		append(&state.projects, p2)
-		settings_page_open(.Instructions)
-		core.inbox_drain()
 		settings_ex_click({kind = .Inst_Propose_Project_Pick})
 		testing.expect(t, picker_open(), "Propose project picker opened")
 		ent := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
 		_ = picker_event(&ent)
-		testing.expect(t, !sp_inst_propose.op.active && !sp_inst_propose.has_preview && sp_inst_propose.preview_digest == "", "switching project abandoned in-flight Propose op and cleared preview")
+		testing.expect(t, req in client.abandoned && !atlas_op_in_flight(.Inst_Propose) && !sp_inst_propose.has_preview && sp_inst_propose.preview_digest == "", "switching project abandoned in-flight Propose op and cleared preview")
 		testing.expect(t, sp_inst_propose.selected_project != "", "selected_project updated by picker")
 	}
 
@@ -896,7 +992,7 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 	//    - an out_of_band mod prevents reporting "Mods clean"
 	//    - a mod reported in BOTH ledger wire.out_of_band (kind="mod", id="mod:<id>") AND atlas_page.mods
 	//      is counted once (not double-counted), and checked != clean with empty out_of_band stays 0.
-	sp_pol_async_clear(abandon = false)
+	settings_page_async_clear(abandon = false)
 	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"drifted-mod","name":"Drifted","version":"1.0.0","description":"","created_by":"user","claim":"","metric":"","status":"out_of_band","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
 	sp_pol.mod_check_ledger_oob = 0
 	sp_pol.mod_check_checked = 1
@@ -904,14 +1000,14 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 	testing.expect(t, sp_pol.mod_check_oob == 1 && !strings.contains(sp_pol.mod_check_summary, "clean"), "drifted mod reported as issue, never clean")
 
 	// Deduplication when ledger out_of_band already lists mod:drifted-mod
-	sp_mod_check_apply(core.Result{ok = true, data = `{"ok":false,"checked":2,"clean":1,"out_of_band":[{"id":"mod:drifted-mod","kind":"mod","expected_hash":"a","actual_hash":"b","missing":false}]}`})
+	atlas_op_apply(.Mod_Check, {ok = true, data = `{"ok":false,"checked":2,"clean":1,"out_of_band":[{"id":"mod:drifted-mod","kind":"mod","expected_hash":"a","actual_hash":"b","missing":false}]}`}, "", "", "", 0, false)
 	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[{"id":"drifted-mod","name":"Drifted","version":"1.0.0","description":"","created_by":"user","claim":"","metric":"","status":"out_of_band","hold":"","hash":"abc","caps":[],"pending_caps":[],"errors":0,"use_count":0,"error_count_total":0,"total_ms":0,"last_used_ts":0,"first_seen_ts":0,"baseline_metric":0,"current_metric":0,"archived":false,"last_error":"","host_mode":"","actions":[]}]}`})
 	sp_mod_check_finalize()
 	testing.expect_value(t, sp_pol.mod_check_oob, 1)
 	testing.expect(t, strings.contains(sp_pol.mod_check_summary, "1 approved mod(s) drifted"), "deduped mod drift summary")
 
 	// Empty out_of_band with checked > clean reports 0 issues (uses len(out_of_band), not checked - clean)
-	sp_mod_check_apply(core.Result{ok = true, data = `{"ok":true,"checked":3,"clean":2,"out_of_band":[]}`})
+	atlas_op_apply(.Mod_Check, {ok = true, data = `{"ok":true,"checked":3,"clean":2,"out_of_band":[]}`}, "", "", "", 0, false)
 	atlas_mods_apply(core.Result{ok = true, data = `{"enabled":true,"paused":false,"dial":"balanced","mods":[]}`})
 	sp_mod_check_finalize()
 	testing.expect_value(t, sp_pol.mod_check_oob, 0)
@@ -926,9 +1022,7 @@ settings_ia_active_field_cleanup_limits_drift_and_web_empty :: proc(t: ^testing.
 settings_ia_policies_unsaved_and_saving :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _, _ := sp_ia_test_setup()
-	defer os.remove_all(base)
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 	settings_page_open(.Policies)
 	core.inbox_drain()
 	for id in ([]string{"pa", "pb"}) {
@@ -972,16 +1066,20 @@ settings_ia_policies_unsaved_and_saving :: proc(t: ^testing.T) {
 	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
 	sp_clear_active_field()
 	_ = ui_layout(W, H)
-	sp_pol.op.active = true
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	sp_pol_submit()
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
 	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
 	testing.expect(t, settings_page_key(&esc), "Esc taken while saving")
 	testing.expect(t, settings_page_shown() && sp_pol.editing, "Settings and the editor stay")
-	sp_pol.op.active = false
-	sp_pol_cancel()
 
 	// a failed save once the editor closed: a toast
+	sp_pol_select_idx(b)
 	toast_clear()
-	sp_pol_apply(core.Result{ok = false, error = "Could not write policies.json"}, "pa")
+	client.results[strings.clone(atlas_page.ops[0].async.req_id)] = {error = strings.clone("Could not write policies.json")}
+	settings_page_tick()
 	testing.expect(t, toast.err && toast.text == "Could not write policies.json", "a toast")
 	toast_clear()
 }
@@ -994,9 +1092,7 @@ settings_ia_policies_unsaved_and_saving :: proc(t: ^testing.T) {
 settings_ia_policies_new_asks_and_waits :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	base, _, _, _ := sp_ia_test_setup()
-	defer os.remove_all(base)
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 	settings_page_open(.Policies)
 	core.inbox_drain()
 	sp_pol_start_new()
@@ -1050,21 +1146,26 @@ settings_ia_policies_new_asks_and_waits :: proc(t: ^testing.T) {
 	settings_ex_click({kind = .Pol_Edit_Start, idx = a})
 	tf_set(&sp_pol.why_field, "Use rg, please")
 	sp_clear_active_field()
-	sp_pol.op.active = true
+	fc: Tk_Fake_Client
+	tk_fake_client(t, &fc)
+	defer tk_fake_client_done(&fc)
+	sp_pol_submit()
+	if !testing.expect_value(t, len(atlas_page.ops), 1) do return
 	_ = ui_layout(W, H)
 	testing.expect(t, !new_hit(), "saving: + New is off")
 	settings_ex_click({kind = .Pol_New_Start})
 	testing.expect(t, sp_pol.editing && !sp_pol.is_new && !sp_md_confirm_any() && tf_text(&sp_pol.why_field) == "Use rg, please", "saving: + New waits")
-	sp_pol.op.active = false
+	settings_page_tick(0)
+	testing.expect(t, sp_pol.editing && sp_pol.err == "Timed out saving policy", "timeout stays in the editor")
 	_ = ui_layout(W, H)
-	testing.expect(t, new_hit(), "saved: + New is on again")
+	testing.expect(t, new_hit(), "no longer saving: + New is on again")
 	sp_pol_cancel()
 }
 
 // Every text the last layout drew, one per line.
 @(private = "file")
-ia_texts :: proc(w, h: f32) -> string {
-	cmds := ui_settle(w, h, 4)
+ia_texts :: proc(frame: clay.ClayArray(clay.RenderCommand)) -> string {
+	cmds := frame
 	b := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< int(cmds.length) {
 		c := clay.RenderCommandArray_Get(&cmds, i32(i))
@@ -1091,8 +1192,7 @@ ia_find_sub :: proc(slug: string) -> int {
 settings_ia_subagent_hand_edit_errors_and_quick_controls :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 	rc := core.run_command(core.Subagent_Profile_Create{slug = "hand", template = "blank", scope = "global"}, {kind = .UI})
 	testing.expectf(t, rc.ok, "create: %s", rc.error)
 	settings_page_open(.Subagents)
@@ -1129,7 +1229,7 @@ settings_ia_subagent_hand_edit_errors_and_quick_controls :: proc(t: ^testing.T) 
 		testing.expectf(t, !exported(), "%s: not exported", c.line)
 		idx = ia_find_sub("hand")
 		settings_ex_click({kind = .Sub_Select_Profile, idx = idx}) // its detail, as a click shows it
-		texts := ia_texts(2560, 1410)
+		texts := ia_texts(ui_settle(2560, 1410, 4))
 		testing.expectf(t, strings.contains(texts, "\nError\n"), "%s: the row's Error badge", c.line)
 		testing.expectf(t, strings.contains(texts, "problem in the frontmatter") && strings.contains(texts, "\nNot exported to Claude"), "%s: the detail says so", c.line)
 	}
@@ -1180,8 +1280,7 @@ settings_ia_subagent_hand_edit_errors_and_quick_controls :: proc(t: ^testing.T) 
 settings_ia_subagent_new_clone_and_open_in_editor_keep_settings :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	if !testing.expect(t, audit_ui(), "fonts") do return
-	sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	sp_ia_test_setup(t)
 	settings_page_open(.Subagents)
 	core.inbox_drain()
 	atlas_subprof_refresh(force = true)
@@ -1289,8 +1388,7 @@ settings_ia_subagent_new_clone_and_open_in_editor_keep_settings :: proc(t: ^test
 @(test)
 settings_ia_new_skill_over_a_project_opens_the_absolute_skill_md :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
-	_, _, notes, proj := sp_ia_test_setup()
-	defer sp_ia_test_setup()
+	_, notes, proj := sp_ia_test_setup(t)
 	// a decoy where the relative path would land (the project's folder)
 	os.make_directory_all(fmt.tprintf("%s/skills/ci-smoke", proj))
 	_ = os.write_entire_file(fmt.tprintf("%s/skills/ci-smoke/SKILL.md", proj), transmute([]u8)string("decoy\n"))

@@ -13,6 +13,7 @@
 // (and the panel stays shut). Refresh also has the pinned strip read again.
 
 import { useEffect, useRef, useState } from "preact/hooks";
+import { Findings } from "./Findings.tsx";
 import { useApp } from "../ctx.ts";
 import type {
   AtlasWireCase,
@@ -58,6 +59,7 @@ export function CasesSection() {
   const [err, setErr] = useState("");
   const [mutedOpen, setMutedOpen] = useState(false);
   const [closedOpen, setClosedOpen] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const [loads, setLoads] = useState(0); // a Case card's key part: a reload shuts its open panel
   const seq = useRef(0);
 
@@ -116,6 +118,7 @@ export function CasesSection() {
           class="btn small"
           disabled={loading}
           onClick={() => {
+            setRefresh((n) => n + 1);
             void atlasOverview(app).load(); // the pinned strip too
             void load();
           }}
@@ -125,6 +128,7 @@ export function CasesSection() {
       </div>
       <p class="muted small">Problems Deckhand keeps seeing, most serious first. Nothing changes until you approve it.</p>
       <p class="muted small">Draft Issue and the Fix Session preview work here. Investigate, Mute, Unmute and opening a Fix Session are at your Mac.</p>
+      <Findings cases={read?.serial === app.link.serial ? all : []} refresh={refresh} />
       {err ? <p class="small atlas-warn-line atlas-wrap-text">{err}</p> : null}
       {!err && !loading && data && open.length === 0 ? (
         <p class="muted small atlas-empty-card">Nothing open. Deckhand opens a Case when a problem keeps coming back.</p>

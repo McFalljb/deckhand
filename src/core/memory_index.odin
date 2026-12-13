@@ -717,11 +717,22 @@ memory_read_meta_key :: proc(db: ^sq.DB, key: string) -> string {
 	return val
 }
 
+// A pre-facts schema-12 rebuild can recreate tool_calls without its fact
+// columns while retaining the activation marker. Check both without a write lock.
+@(private = "file")
+memory_tool_facts_ready :: proc(db: ^sq.DB) -> bool {
+	if memory_read_meta_key(db, "tool_fact_start_ms") == "" do return false
+	st, err := sq.prepare(db, "SELECT count(*) FROM pragma_table_info('tool_calls') WHERE name IN ('fact_ver', 'fact_bits')")
+	if err != "" || st == nil do return false
+	defer sq.finalize(st)
+	return sq.step(st) == sq.ROW && sq.column_int64(st, 0) == 2
+}
+
 @(private = "file")
 memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err: string) {
 	// Fast read-only check: when schema is already at MEMORY_SCHEMA_VERSION, return without a write lock.
 	cur_ver := memory_read_schema_version(db)
-	if cur_ver == MEMORY_SCHEMA_VERSION do return false, ""
+	if cur_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
 
 	// On a brand-new empty DB, configure incremental auto_vacuum before the first CREATE TABLE
 	// so it takes effect immediately without needing VACUUM or a write transaction on every open.
@@ -731,7 +742,7 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 
 	prev_ver := ""
 	run_migration_body :: proc(db: ^sq.DB, prev_ver: string) -> (did_work: bool, merr: string) {
-		if prev_ver == MEMORY_SCHEMA_VERSION do return false, ""
+		if prev_ver == MEMORY_SCHEMA_VERSION && memory_tool_facts_ready(db) do return false, ""
 		if prev_ver == "9" || prev_ver == "10" || prev_ver == "11" {
 			if prev_ver == "9" {
 				if err := memory_migrate_v9_to_v10(db); err != "" do return false, err
@@ -740,15 +751,21 @@ memory_ensure_schema :: proc(db: ^sq.DB, in_tx := false) -> (migrated: bool, err
 				if err := memory_migrate_v10_to_v11(db); err != "" do return false, err
 			}
 			if err := memory_migrate_v11_to_v12(db); err != "" do return false, err
-			return true, ""
-		}
-		if derr := memory_create_schema(db, prev_ver); derr != "" do return false, derr
-		if prev_ver != "" && prev_ver != MEMORY_SCHEMA_VERSION {
-			if verr := sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('needs_vacuum', '1');"); verr != "" {
-				return false, verr
+		} else if prev_ver != MEMORY_SCHEMA_VERSION {
+			if derr := memory_create_schema(db, prev_ver); derr != "" do return false, derr
+			if prev_ver != "" {
+				if verr := sq.exec(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('needs_vacuum', '1');"); verr != "" {
+					return false, verr
+				}
 			}
 		}
-		return true, ""
+		// Independent additive migration, including existing schema 12 / tool_calls v3.
+		// DEFAULT 0 reads old rows as unknown without rewriting them. This activation
+		// marker survives memory_drop_tables so even an explicit rebuild keeps its cutoff.
+		for col in ([2]string{"fact_ver", "fact_bits"}) {
+			if err := memory_add_column_if_missing(db, "tool_calls", col, "INTEGER NOT NULL DEFAULT 0"); err != "" do return false, err
+		}
+		return true, sq.exec(db, fmt.tprintf("INSERT OR IGNORE INTO meta(key, value) VALUES ('tool_fact_start_ms', '%d');", time.now()._nsec / 1_000_000))
 	}
 
 	did_work := false
@@ -802,7 +819,9 @@ MEMORY_TOOL_CALLS_SCHEMA_SQL :: `
 		dur_reliable INTEGER NOT NULL DEFAULT 0,
 		retry_pos INTEGER NOT NULL DEFAULT 0,
 		turn_idx INTEGER NOT NULL DEFAULT 0,
-		is_polling INTEGER NOT NULL DEFAULT 0
+		is_polling INTEGER NOT NULL DEFAULT 0,
+		fact_ver INTEGER NOT NULL DEFAULT 0,
+		fact_bits INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_source_ts ON tool_calls(source_id, ts_ms);
 	CREATE INDEX IF NOT EXISTS idx_tool_calls_bridge_id ON tool_calls(call_id_hash) WHERE is_bridge_id = 1;
@@ -2015,6 +2034,7 @@ Memory_Sync_Stats :: struct {
 
 @(private = "file")
 Memory_Write_Stmts :: struct {
+	fact_start_ms:       i64,
 	del_curated_fts:     ^sq.Stmt,
 	del_transcript_fts:  ^sq.Stmt,
 	del_tool_fts:        ^sq.Stmt,
@@ -2087,7 +2107,8 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.ins_transcript_fts, errs[14] = sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_tool_fts, errs[15] = sq.prepare_any(db, "INSERT INTO tool_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_stats, errs[16] = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count, ended_in_error, end_error_sig, compaction_count, user_wait_ms, user_wait_gaps, agent_role, input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)")
-	s.ins_tc, errs[17] = sq.prepare_any(db, "INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, model_id, tool_id, op_id, arg_hash, is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, retry_pos, turn_idx, is_polling) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)")
+	s.fact_start_ms, _ = strconv.parse_i64(memory_read_meta_key(db, "tool_fact_start_ms"))
+	s.ins_tc, errs[17] = sq.prepare_any(db, "INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, model_id, tool_id, op_id, arg_hash, is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, retry_pos, turn_idx, is_polling, fact_ver, fact_bits) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)")
 	s.sel_src_tc_keys, errs[18] = sq.prepare_any(db, "SELECT call_id_hash, ts_ms, tool_id, arg_hash FROM tool_calls WHERE source_id = ?1")
 	s.sel_tool_str, errs[19] = sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1")
 	s.ins_tool_str, errs[20] = sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
@@ -2452,6 +2473,16 @@ memory_index_one :: proc(
 			sq.bind_int64(stmts.ins_tc, 14, i64(tc.retry_pos))
 			sq.bind_int64(stmts.ins_tc, 15, i64(tc.turn_idx))
 			sq.bind_int64(stmts.ins_tc, 16, tc.is_polling ? 1 : 0)
+			// A re-read (including appends and partial scans) must not grant
+			// facts to old results. Never use fallback file mtime for eligibility.
+			ver, bits := i64(0), i64(0)
+			if stmts.fact_start_ms > 0 && tc.ts_ms >= stmts.fact_start_ms && tc.facts != {} {
+				if packed := tool_call_facts_pack(tc.facts); packed >= 0 {
+					ver, bits = TOOL_CALL_FACT_VER, packed
+				}
+			}
+			sq.bind_int64(stmts.ins_tc, 17, ver)
+			sq.bind_int64(stmts.ins_tc, 18, bits)
 			sq.step(stmts.ins_tc)
 		}
 	}
@@ -2634,7 +2665,7 @@ memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job 
 	}
 	job.copilot_sensitive_files = make([dynamic]string, heap)
 	job.copilot_sensitive_folders = make([dynamic]string, heap)
-	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
 		ch, _ := filepath.clean(h, context.temp_allocator)
 		base := strings.trim_right(ch, "/")
 		for f in COPILOT_SENSITIVE_FILES {
@@ -2902,6 +2933,7 @@ memory_sync_test_in_pass_gate :: proc() {
 // Requests the background sync worker to stop cleanly and waits for it to exit.
 // Fails any remaining pending waiters and frees waiter/completed queues.
 memory_sync_shutdown :: proc() {
+	defer atlas_fix_watch_db(nil, 0, 0)
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync.shutdown = true

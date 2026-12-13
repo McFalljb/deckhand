@@ -30,18 +30,24 @@ const ROOT = path.join(path.dirname(new URL(import.meta.url).pathname), "..");
 const SHELL_TOOLS = ["bash_bg", "monitor", "wake_later", "shell_stop", "shell_list"];
 const ENV = ["DECKHAND_SOCKET", "DECKHAND_TOKEN", "DECKHAND_CONTROL_TOKEN", "DECKHAND_SHOTS_DIR", "PI_KIT_READONLY", "PI_CODING_AGENT_DIR", "PI_SUBAGENT_CHILD"];
 
-/** Runs `f` with exactly `env` set among ENV (and Deckhand's in-memory copies cleared), then puts everything back. */
-async function withEnv<T>(env: Record<string, string>, f: () => T | Promise<T>): Promise<T> {
+/** Runs a fresh pi with `env` set among ENV, shutting it down before restoring the environment. */
+async function withEnv(env: Record<string, string>, f: (pi: ReturnType<typeof piRules>) => Promise<void>) {
 	const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 	const g = globalThis as any;
-	const syms = Object.getOwnPropertySymbols(g).filter((s) => String(s.description).startsWith("deckhand."));
+	// Keep Antigravity's one process exit hook. session_shutdown removes each session from its set.
+	const syms = Object.getOwnPropertySymbols(g).filter((s) => String(s.description).startsWith("deckhand.") && s !== Symbol.for("deckhand.antigravity.killers"));
 	const savedSyms = syms.map((s) => g[s]);
 	for (const k of ENV) delete process.env[k];
 	for (const s of syms) g[s] = undefined;
 	process.env.PI_CODING_AGENT_DIR = mkdtempSync(path.join(TMP_ROOT, "deckhand-conflicts-"));
 	Object.assign(process.env, env);
 	try {
-		return await f();
+		const pi = piRules();
+		try {
+			await f(pi);
+		} finally {
+			await pi.fire("session_shutdown");
+		}
 	} finally {
 		for (const k of ENV) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k]);
 		syms.forEach((s, i) => (g[s] = savedSyms[i]));
@@ -78,22 +84,24 @@ test("no bundled extension registers a tool or flag while loading (pi would refu
 	try {
 		// the stand-in agy first on PATH in every case: a test never finds (or starts) the real one
 		const PATH = `${bin}:/usr/bin:/bin`;
-		for (const env of [{ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PATH }, { DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", DECKHAND_CONTROL_TOKEN: "c", PATH }, { PATH }, { PATH: bin }])
+		let exits: number | undefined;
+		for (const env of [{ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", PATH }, { DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t", DECKHAND_CONTROL_TOKEN: "c", PATH }, { PATH }, { PATH: bin }]) {
 			for (const name of ["bridge", "desk", "browser", "panels", "antigravity", "guardrails", "shell", "notes", "agents", "model-rules", "memory"])
-				await withEnv(env, async () => {
-					const pi = piRules();
+				await withEnv(env, async (pi) => {
 					await pi.load(ourPath(name), await ours(name));
 					const [x] = pi.extensions;
 					assert.deepEqual([...x.tools.keys(), ...x.flags.keys()], [], `${name} with ${Object.keys(env).join(", ") || "no Deckhand variables"}`);
 				});
+			exits ??= process.listenerCount("exit");
+			assert.equal(process.listenerCount("exit"), exits, "loading the extensions in another environment leaves no extra exit listeners");
+		}
 	} finally {
 		rmSync(bin, { recursive: true, force: true });
 	}
 });
 
 test("shell: next to a stand-in shell from the user's settings, pi starts with one copy of each tool (theirs) and one /shells; ours says so", async () => {
-	await withEnv({}, async () => {
-		const pi = piRules();
+	await withEnv({}, async (pi) => {
 		await pi.load(ourPath("shell"), await ours("shell")); // -e: first
 		await pi.load("/home/u/my-shell/extensions/shell/index.ts", standInShell());
 		const r = await pi.start();
@@ -102,13 +110,11 @@ test("shell: next to a stand-in shell from the user's settings, pi starts with o
 		assert.deepEqual(pi.commands().map((c) => c.name), ["shells"], "not /shells:1 and /shells:2");
 		assert.equal(pi.notices.filter((n) => /Deckhand's shell stepped back.*\/home\/u\/my-shell\/extensions\/shell\/index\.ts/.test(n)).length, 1, pi.notices.join("\n"));
 		assert.equal(pi.emitted.filter(([e]) => e === "kit:shell:rows").length, 0, "publishes no rows: the Shells panel is the other shell's");
-		await pi.fire("session_shutdown");
 	});
 });
 
 test("shell: one of its names elsewhere is enough to step back whole (its tools share their tasks)", async () => {
-	await withEnv({}, async () => {
-		const pi = piRules();
+	await withEnv({}, async (pi) => {
 		await pi.load(ourPath("shell"), await ours("shell"));
 		await pi.load("/x/monitor.ts", standInShell(["monitor"]));
 		assert.equal((await pi.start()).exitCode, 0);
@@ -118,14 +124,12 @@ test("shell: one of its names elsewhere is enough to step back whole (its tools 
 });
 
 test("shell: alone, it registers its tools and /shells at session start", async () => {
-	await withEnv({}, async () => {
-		const pi = piRules();
+	await withEnv({}, async (pi) => {
 		await pi.load(ourPath("shell"), await ours("shell"));
 		assert.equal((await pi.start()).exitCode, 0);
 		assert.deepEqual(pi.tools().map((t) => [t.name, t.owner]), SHELL_TOOLS.map((n) => [n, ourPath("shell")]));
 		assert.deepEqual(pi.commands().map((c) => c.name), ["shells"]);
 		assert.equal(pi.notices.length, 0);
-		await pi.fire("session_shutdown");
 	});
 });
 
@@ -133,8 +137,7 @@ test("guardrails: next to another /guardrails, one /guardrails (theirs); alone, 
 	const dir = path.join(mkdtempSync(path.join(TMP_ROOT, "deckhand-other-")), "extensions/guardrails");
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(path.join(dir, "index.ts"), "export default () => {};\n");
-	await withEnv({}, async () => {
-		const pi = piRules();
+	await withEnv({}, async (pi) => {
 		await pi.load(ourPath("guardrails"), await ours("guardrails"));
 		await pi.load(path.join(dir, "index.ts"), (p: any) => p.registerCommand("guardrails", { handler: async () => {} }));
 		assert.equal((await pi.start()).exitCode, 0);
@@ -147,14 +150,12 @@ test("guardrails: next to another /guardrails, one /guardrails (theirs); alone, 
 });
 
 test("browser (required): next to an extension with one of its tool names, pi starts and ours is the one copy (load order)", async () => {
-	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
-		const pi = piRules();
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async (pi) => {
 		await pi.load(ourPath("browser"), await ours("browser"));
 		await pi.load("/x/tabs.ts", standInShell(["browser_tabs"]));
 		assert.equal((await pi.start()).exitCode, 0);
 		const tabs = pi.tools().filter((t) => t.name === "browser_tabs");
 		assert.deepEqual(tabs.map((t) => t.owner), [ourPath("browser")]);
-		await pi.fire("session_shutdown");
 	});
 });
 
@@ -180,8 +181,7 @@ test("loadedTools, loadedCommands: who else provides a name; nothing when pi can
 });
 
 test("desk_show: registered at session_start, never while loading, so an extension of the user's with a desk_show tool does not stop pi; ours (-e, first) has the name", async () => {
-	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async () => {
-		const pi = piRules();
+	await withEnv({ DECKHAND_SOCKET: "/nonexistent/x.sock", DECKHAND_TOKEN: "t" }, async (pi) => {
 		await pi.load(ourPath("browser"), await ours("browser"));
 		assert.deepEqual([...pi.extensions[0].tools.keys()], [], "nothing while loading");
 		await pi.load("/user/ext/index.ts", (p: any) => p.registerTool({ name: "desk_show", parameters: {}, execute: async () => ({ content: [] }) }));

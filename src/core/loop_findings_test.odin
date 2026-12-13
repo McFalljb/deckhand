@@ -9,6 +9,7 @@ package core
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
@@ -466,7 +467,6 @@ loop_fix_writes_whole :: proc(t: ^testing.T) {
 	testing.expect(t, loop_findings_version() == version && json_store_encode(lf_get(a)) == before, "unchanged")
 
 	// Later and Not this take it out of the open ones; Restore brings it back if its target is free
-	testing.expect_value(t, loop_fix_decide(a, lf_v(a), "keep", "", "", 0, "user (mac)"), "nothing to keep")
 	testing.expect_value(t, loop_fix_decide(a, lf_v(a), "", "", "", 0, "user (mac)"), "nothing to restore")
 	testing.expect_value(t, loop_fix_decide(a, lf_v(a), "later", "", "", 0, "user (phone)"), "")
 	testing.expect_value(t, lf_status(a), Fix_Status.Later)
@@ -569,7 +569,7 @@ loop_findings_file :: proc(t: ^testing.T) {
 		`{"id":"f_00000000000c","v":1,"title":"t","target":{"key":"err:p"}},`,
 		`{"id":"f_00000000000d","v":1,"updated_at":1748120000,"seed":"`, S, `","title":"t","target":{"key":"err:s"},"attempts":[{"n":1,"end":"merged","merged_sha":"`, S,
 		`","live":{"at":1},"outcome":{"pre":{"from":0,"to":1},"frozen_at":1,"verdicts":[{"verdict":"worked","post":{"from":1,"to":2},"at":2}]}}]},`, // Done 200 days ago
-		`{"id":"f_00000000000e","v":1,"case_id":"case_t_00000000000e","title":"t","target":{"key":"err:k"},"attempts":[{"n":1}],"decision":{"kind":"keep"}},`,
+		`{"id":"f_00000000000e","v":1,"case_id":"case_t_00000000000e","title":"t","target":{"key":"err:k"},"attempts":[{"n":1,"pr":{"number":12,"url":"https://github.com/../r/pull/12"}}],"decision":{"kind":"keep"}},`,
 		`{"id":"f_00000000000f","v":1,"title":"t","target":{"key":"err:z"},"history":[`, long, `]}`,
 		`],"seeded":[`, strings.to_string(ledger), `]}`}, context.temp_allocator)
 	tk_write(path, damaged)
@@ -577,6 +577,12 @@ loop_findings_file :: proc(t: ^testing.T) {
 	list = loop_findings_list(LF_ALL)
 	testing.expect(t, len(list) == 3 && list[0].id == "f_00000000000a" && list[1].id == "f_00000000000d" && list[2].id == "f_00000000000e", "the first of each kept")
 	testing.expect(t, lf_status("f_00000000000e") == .Fixing && lf_get("f_00000000000e").decision == {}, "the work kept, the decision dropped")
+	// Recovery preserves the work but must not publish its path-traversing PR link.
+	testing.expect_value(t, loop_findings_check(), "")
+	recovered: Atlas_Wire_Finding
+	if wire_run(t, Loop_Finding_Get{"f_00000000000e"}, &recovered) && testing.expect_value(t, len(recovered.attempts), 1) {
+		testing.expect(t, recovered.attempts[0].pr.number == 12 && recovered.attempts[0].pr.url == "")
+	}
 	testing.expect_value(t, lf_status("f_00000000000d"), Fix_Status.Worked)
 	testing.expect_value(t, loop_fix_end("f_00000000000e", 1, "stopped", "user (mac)"), "") // prunes the old seed
 	n, kept = lf_aside(path)
@@ -609,6 +615,21 @@ loop_findings_file :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(link_err, "restart"), "do not replace the link")
 }
 
+@(test)
+loop_findings_unversioned_entries :: proc(t: ^testing.T) {
+	path := lf_setup(t)
+	file := `{"version":1,"findings":[
+		{"id":"f_000000000001","v":0,"title":"Zero","target":{"key":"err:a"}},
+		{"id":"f_000000000002","title":"Missing","target":{"key":"err:b"}}]}`
+	testing.expect(t, tk_write(path, file))
+	list: Atlas_Wire_Findings_List
+	if !wire_run(t, Loop_Findings_List{include_closed = true}, &list) do return
+	testing.expect_value(t, len(list.findings), 0)
+	lf_add(t, "err:c")
+	n, kept := lf_aside(path)
+	testing.expect(t, n == 1 && kept == file, "the original is copied aside before the next save")
+}
+
 // A valid history just over the read limit must not become a fresh, writable ledger.
 @(test)
 loop_findings_oversized :: proc(t: ^testing.T) {
@@ -622,6 +643,10 @@ loop_findings_oversized :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(path, padded))
 	loop_store_reset_for_test()
 
+	for cmd in ([]Command{Loop_Findings_List{}, Loop_Finding_Get{id}}) {
+		r := run_command(cmd, Caller{kind = .UI})
+		testing.expect(t, !r.ok && strings.contains(r.error, "2 MiB"), "an unreadable store is not an empty list")
+	}
 	again, err := loop_fix_seed(seed)
 	testing.expectf(t, again == "" && strings.contains(err, "2 MiB") && strings.contains(err, "restart"), "reseed: id %q, error %q", again, err)
 	_, add_err := loop_finding_add(lf_new("err:new"))
@@ -781,4 +806,201 @@ loop_findings_load_capacity :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(loop_findings_list(LF_ALL)), 0)
 	}
 	testing.expectf(t, rec.biggest <= limit, "allocated %d bytes at once (limit %d)", rec.biggest, limit)
+}
+
+@(test)
+loop_owner_decisions :: proc(t: ^testing.T) {
+	lf_setup(t)
+	id := lf_add(t, "err:read")
+	mac, web := Caller{kind = .UI}, Caller{kind = .UI, web = true}
+	list: Atlas_Wire_Findings_List
+	r := run_command(Loop_Findings_List{}, web)
+	if !wire_check(t, "open", r.data, &list) || !testing.expect_value(t, len(list.findings), 1) do return
+	f := list.findings[0]
+	testing.expect_value(t, f.id, id)
+	testing.expect_value(t, f.status, "found")
+	testing.expect_value(t, strings.join(f.actions, ",", context.temp_allocator), "later,not_this")
+	testing.expect_value(t, strings.join(list.reasons, ",", context.temp_allocator), "not_a_problem,already_handled,not_worth_it,wrong_fix,wrong_repo")
+	testing.expect(t, !run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "not_this", reason = "other"}, web).ok)
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "later", until = T}, web).ok)
+	testing.expect_value(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "restore"}, mac).error, "changed since you looked")
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.group == "put_off" && f.decision.until == T && f.history[len(f.history) - 1].by == "user (web)")
+	testing.expect(t, !run_command(Loop_Finding_Decide{id = id, v = f.v}, mac).ok, "omitting the kind cannot restore")
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "not_this", reason = "wrong_fix", note = "try caching"}, mac).ok)
+	if !wire_run(t, Loop_Findings_List{}, &list) do return
+	testing.expect_value(t, len(list.findings), 0)
+	second := lf_add(t, "poll:read")
+	if !wire_run(t, Loop_Findings_List{include_closed = true, limit = 1}, &list) || !testing.expect_value(t, len(list.findings), 1) do return
+	testing.expect_value(t, list.findings[0].id, id)
+	if !wire_run(t, Loop_Findings_List{case_id = lf_case("poll:read"), include_closed = true}, &list) || !testing.expect_value(t, len(list.findings), 1) do return
+	testing.expect_value(t, list.findings[0].id, second)
+	if !wire_run(t, Loop_Findings_List{case_id = f.case_id, include_closed = true}, &list) || !testing.expect_value(t, len(list.findings), 1) do return
+	f = list.findings[0]
+	testing.expect(t, f.group == "dismissed" && f.decision.note == "try caching" && f.history[len(f.history) - 1].by == "user (mac)")
+	testing.expect_value(t, strings.join(f.actions, ",", context.temp_allocator), "restore")
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "restore"}, web).ok)
+	testing.expect_value(t, lf_status(id), Fix_Status.Found)
+}
+
+@(test)
+loop_owner_attempts :: proc(t: ^testing.T) {
+	lf_setup(t)
+	id := lf_add(t, "err:build")
+	testing.expect_value(t, loop_fix_start(id, 1, false, "core"), "")
+	testing.expect_value(t, loop_fix_pr(id, 2, lf_pr(4, lf_sha("a"), 401), "core"), "")
+	f: Atlas_Wire_Finding
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.status == "fixing" && len(f.actions) == 0 && f.merge_ready_reason == "over 400 changed lines")
+	testing.expect_value(t, lf_merged(id, lf_sha("b"), NOW), "")
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.status == "merged" && f.merge_ready_reason == "" && len(f.actions) == 1 && f.actions[0] == "untracked")
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "untracked"}, Caller{kind = .UI}).ok)
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.group == "done" && len(f.actions) == 1 && f.actions[0] == "restore")
+	other := lf_new("other")
+	other.target.key = "err:build"
+	_, err := loop_finding_add(other)
+	testing.expect_value(t, err, "")
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, len(f.actions) == 0, "Restore conflicts with another open finding")
+	id = lf_didnt_help(t, "poll:status", lf_sha("c"))
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect_value(t, strings.join(f.actions, ",", context.temp_allocator), "later,not_this,keep")
+	testing.expect(t, run_command(Loop_Finding_Decide{id = id, v = f.v, kind = "keep"}, Caller{kind = .UI, web = true}).ok)
+	if !wire_run(t, Loop_Finding_Get{id}, &f) do return
+	testing.expect(t, f.status == "kept" && len(f.actions) == 0)
+}
+
+// The first Case has a measured fix. A second Case competes for its target, or a
+// seed on a different target waits for live proof. Explore every three-step path
+// (including refusals); the twin needs only the original status and owner choice.
+@(test)
+loop_findings_dfs :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	path := lf_setup(t)
+	Twin :: struct {
+		id, key, base, choice: string,
+		v:                     u64,
+	}
+	Hits :: map[string]int
+	walk :: proc(t: ^testing.T, path: string, model: [2]Twin, depth: int, trace: string, hits: ^Hits) -> bool {
+		file, err := os.read_entire_file(path, context.temp_allocator)
+		if !testing.expectf(t, err == nil, "%s: reading findings: %v", trace, err) do return false
+		before := run_command(Loop_Findings_List{include_closed = true}, Caller{kind = .UI})
+		arena: virtual.Arena
+		if !testing.expectf(t, virtual.arena_init_growing(&arena) == nil, "%s: arena allocation failed", trace) do return false
+		defer virtual.arena_destroy(&arena)
+		context.temp_allocator = virtual.arena_allocator(&arena)
+		for f, i in model {
+			if f.id == "" do continue
+			for op in ([]string{"add", "seed", "reload", "later", "not_this", "restore", "keep", "untracked", "stale", "script"}) {
+				if i != 0 && (op == "add" || op == "seed" || op == "reload") do continue
+				defer free_all(context.temp_allocator)
+				step := fmt.tprintf("%s %s[%d]", trace, op, i)
+				next := model
+				other := model[1-i]
+				busy := other.key == f.key && other.choice == ""
+				version := loop_findings_version()
+				want, got, hit := "", "", op
+				switch op {
+				case "add", "seed":
+					// Retry an existing Case or seed, but never introduce a third finding.
+					if other.id != "" && (op == "add") != (other.base == "found") do continue
+					if op == "add" {
+						n := lf_new("err:second")
+						n.target.key = f.key
+						if other.id != "" do want, hit = fmt.tprintf("already a finding for this Case (%s)", other.id), "repeat case"
+						else if f.choice == "" do want, hit = fmt.tprintf("already a finding for %s (%s)", f.key, f.id), "add conflict"
+						next[1] = {key = f.key, base = "found", v = 1}
+						next[1].id, got = loop_finding_add(n)
+					} else {
+						if other.id != "" do want, hit = fmt.tprintf("already seeded (%s)", other.id), "repeat seed"
+						next[1] = {key = "poll:second", base = "merged", v = 1}
+						next[1].id, got = loop_fix_seed({title = "seed", target = {key = next[1].key}, merged_sha = lf_sha("e")})
+					}
+				case "reload":
+					loop_store_reset_for_test()
+				case:
+					cmd := Loop_Finding_Decide{id = f.id, v = f.v, kind = op}
+					caller := Caller{kind = .UI}
+					switch op {
+					case "later":
+						if f.choice != "" || f.base == "merged" do want = "cannot put this off"
+					case "not_this":
+						cmd.reason, cmd.note = "wrong_fix", "try caching"
+						if f.choice == "later" do hit = "dismiss later"
+						if f.choice != "" && f.choice != "later" || f.base == "merged" do want = "cannot dismiss this"
+					case "restore":
+						if f.choice == "" || f.choice == "keep" do want = "nothing to restore"
+						else if busy {
+							want = fmt.tprintf("already a finding for %s (%s): put that one off or resolve it first", f.key, other.id)
+							hit = "restore conflict"
+						} else if f.choice == "not_this" do hit = "restore dismissed"
+						else if f.choice == "untracked" do hit = "restore untracked"
+					case "keep":
+						if f.choice != "" || f.base != "didnt_help" do want = "nothing to keep"
+					case "untracked":
+						if f.choice != "" || f.base != "merged" do want = "nothing to stop tracking"
+					case "stale", "script":
+						cmd.kind = f.choice != "" ? "restore" : f.base == "merged" ? "untracked" : "later"
+						if op == "stale" {
+							cmd.v = f.v > 1 ? f.v - 1 : 2
+							if f.v == 1 do hit = "future version"
+							want = "changed since you looked"
+						} else {
+							caller.kind = .Script
+							want = "not allowed for this caller"
+						}
+					}
+					r := run_command(cmd, caller)
+					if !testing.expectf(t, r.ok == (want == ""), "%s: expected %q, got %v", step, want, r) do return false
+					got = r.error
+					next[i].choice = op == "restore" ? "" : op
+					next[i].v += 1
+					if want != "" && hit == op && op != "stale" && op != "script" do hit = "invalid"
+				}
+				if !testing.expectf(t, got == want, "%s: expected %q, got %q", step, want, got) do return false
+				why := loop_findings_check()
+				if !testing.expectf(t, why == "", "%s: %s", step, why) do return false
+				after := run_command(Loop_Findings_List{include_closed = true}, Caller{kind = .UI})
+				changed := want == "" && op != "reload"
+				if !changed {
+					next = model
+					data, read_err := os.read_entire_file(path, context.temp_allocator)
+					same := read_err == nil && string(file) == string(data) && before.data == after.data
+					if !testing.expectf(t, same, "%s: changed on refusal or reload", step) do return false
+				}
+				if op != "reload" && !testing.expectf(t, loop_findings_version() == version + u64(changed), "%s: wrong store version", step) do return false
+				rows: Atlas_Wire_Findings_List
+				ok, _ := atlas_wire_decode(after.data, &rows)
+				if !testing.expectf(t, after.ok && ok && len(rows.findings) == (next[1].id == "" ? 1 : 2), "%s: bad findings list", step) do return false
+				for row, j in rows.findings {
+					m := next[j]
+					status := m.choice == "" ? m.base : m.choice == "keep" ? "kept" : m.choice
+					same := row.id == m.id && row.target.key == m.key && row.v == m.v && row.status == status && row.decision.kind == m.choice
+					if !testing.expectf(t, same, "%s: expected %v, got %v", step, m, row) do return false
+				}
+				hits[hit] += 1
+				if op == "reload" && next[1].id != "" do hits["reload pair"] += 1
+				if depth > 1 && !walk(t, path, next, depth - 1, step, hits) do return false
+				// Restore the exact parent prefix before visiting its next child.
+				if changed {
+					if !testing.expectf(t, tk_write(path, string(file)), "%s: restoring findings", step) do return false
+					loop_store_reset_for_test()
+				}
+			}
+		}
+		return true
+	}
+	hits := make(Hits, context.temp_allocator)
+	id := lf_didnt_help(t, "err:first", lf_sha("c"))
+	if !walk(t, path, {{id, "err:first", "didnt_help", "", lf_v(id)}, {}}, 3, "", &hits) do return
+	for key in ([]string{
+		"add", "seed", "repeat case", "repeat seed", "reload", "reload pair", "later", "not_this", "dismiss later",
+		"restore", "restore dismissed", "restore untracked", "keep", "untracked", "stale", "future version", "script", "invalid", "add conflict", "restore conflict",
+	}) {
+		testing.expectf(t, hits[key] > 0, "%s never reached", key)
+	}
+	fmt.printfln("loop findings: %v", hits)
 }

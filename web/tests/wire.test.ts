@@ -1,5 +1,6 @@
 // The frame codec against the core's golden frames (tests/framed-wire/v1/, frozen forever).
 
+import fc from "fast-check";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -31,28 +32,6 @@ test("golden frames decode and encode to the same bytes", () => {
   }
 });
 
-test("a message that is not exactly one frame is refused", () => {
-  const bytes = golden("data-terminal.bin");
-  assert.equal(decodeFrame(bytes.subarray(0, HEADER_SIZE - 1)), null); // short header
-  assert.equal(decodeFrame(bytes.subarray(0, bytes.length - 1)), null); // short payload
-  const extra = new Uint8Array(bytes.length + 1);
-  extra.set(bytes);
-  assert.equal(decodeFrame(extra), null); // bytes after it
-  const big = new Uint8Array(HEADER_SIZE);
-  new DataView(big.buffer).setUint32(5, MAX_PAYLOAD + 1, true);
-  assert.equal(decodeFrame(big), null); // over the limit, known from the header
-  assert.throws(() => encodeFrame(1, Kind.Data, new Uint8Array(MAX_PAYLOAD + 1)));
-});
-
-test("a frame inside a larger buffer decodes from its own offset", () => {
-  const bytes = golden("data-json.bin");
-  const backing = new Uint8Array(bytes.length + 5);
-  backing.set(bytes, 5);
-  const f = decodeFrame(backing.subarray(5));
-  assert.ok(f);
-  assert.equal(text(f.payload), '{"id":1,"method":"state.subscribe"}');
-});
-
 test("a snapshot payload splits into meta and body", () => {
   const meta = new TextEncoder().encode('{"format":"vt","offset":42,"cols":80,"rows":24,"inexact":true}');
   const body = new TextEncoder().encode("\x1b[Hhello");
@@ -66,4 +45,66 @@ test("a snapshot payload splits into meta and body", () => {
   assert.equal(s.meta.cols, 80);
   assert.equal(text(s.body), "\x1b[Hhello");
   assert.equal(decodeSnapshot(p.subarray(0, 10)), null); // meta cut short
+});
+
+test("wire: arbitrary messages survive byte fragmentation; only exact frames decode", () => {
+  const sometimes = { multi: 0, header: 0, payload: 0, trailing: 0, oversized: 0 };
+  const frame = fc.record({ channel: fc.nat(0xffffffff), kind: fc.nat(255), payload: fc.uint8Array({ maxLength: 256 }) }, { noNullPrototype: true });
+  const chunks = fc.array(fc.integer({ min: 1, max: 64 }), { maxLength: 64 });
+  fc.assert(fc.property(fc.array(frame, { minLength: 1, maxLength: 6 }), chunks, (messages, widths) => {
+    const stream = new Uint8Array(messages.reduce((n, m) => n + HEADER_SIZE + m.payload.length, 0));
+    let end = 0;
+    for (const m of messages) {
+      const bytes = encodeFrame(m.channel, m.kind, m.payload);
+      assert.deepEqual(decodeFrame(bytes), m);
+      assert.equal(decodeFrame(bytes.subarray(0, HEADER_SIZE - 1)), null);
+      assert.equal(decodeFrame(bytes.subarray(0, -1)), null);
+      assert.equal(decodeFrame(Uint8Array.of(...bytes, 0)), null);
+      stream.set(bytes, end);
+      end += bytes.length;
+    }
+    // WebSocket supplies the message boundaries. Deliver bytes in arbitrary chunks,
+    // including chunks spanning frames, but never accept an incomplete message.
+    const received = new Uint8Array(stream.length + 5);
+    const decoded = [];
+    let start = 5, at = 5;
+    for (const width of [...widths, stream.length]) {
+      const chunk = stream.subarray(at - 5, at - 5 + width);
+      received.set(chunk, at);
+      at += chunk.length;
+      while (start < at) {
+        const available = received.subarray(start, at);
+        if (available.length < HEADER_SIZE) {
+          assert.equal(decodeFrame(available), null);
+          sometimes.header++;
+          break;
+        }
+        const next = start + HEADER_SIZE + new DataView(received.buffer, start).getUint32(5, true);
+        if (at < next) {
+          assert.equal(decodeFrame(available), null);
+          if (available.length > HEADER_SIZE) sometimes.payload++;
+          break;
+        }
+        if (at > next) {
+          assert.equal(decodeFrame(available), null);
+          sometimes.trailing++;
+        }
+        decoded.push(decodeFrame(received.subarray(start, next)));
+        start = next;
+      }
+      if (at === received.length) break;
+    }
+    assert.deepEqual(decoded, messages);
+    if (decoded.length > 1) sometimes.multi++;
+    new DataView(stream.buffer).setUint32(5, MAX_PAYLOAD + 1 + messages[0].kind, true);
+    assert.equal(decodeFrame(stream), null);
+    sometimes.oversized++;
+  }), { seed: 4242, numRuns: 50 });
+  // A length mismatch alone must not be what rejects an oversized frame.
+  const over = new Uint8Array(HEADER_SIZE + MAX_PAYLOAD + 1);
+  new DataView(over.buffer).setUint32(5, MAX_PAYLOAD + 1, true);
+  assert.equal(decodeFrame(over.subarray(0, HEADER_SIZE)), null);
+  assert.equal(decodeFrame(over), null);
+  assert.throws(() => encodeFrame(1, Kind.Data, over.subarray(HEADER_SIZE)), RangeError);
+  for (const [branch, n] of Object.entries(sometimes)) assert.ok(n, branch);
 });

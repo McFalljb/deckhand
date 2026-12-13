@@ -355,6 +355,7 @@ browser_agent_url_masking :: proc(t: ^testing.T) {
 	testing.expect(t, r.pending)
 	op := agent_ops[len(agent_ops) - 1]
 	autotest.bg_request = op.request_id
+	op.cef, op.ctx = b.cef, a.ctx
 	op.reply = strings.clone(`{"result":{"type":"string","value":"{\"mode\":\"text\",\"text\":\"hi\",\"chars\":2,\"truncated\":false,\"url\":\"https://a.example/cb?state=s1&id_token=t1\",\"title\":\"T\",\"frames\":0}"}}`)
 	op.reply_ok = true
 	browser_agent_tick()
@@ -505,11 +506,116 @@ browser_agent_retry_waits :: proc(t: ^testing.T) {
 	testing.expect(t, r.pending)
 	b.cef = 7
 	op := agent_ops[0]
+	op.cef, op.ctx = b.cef, a.ctx
 	op.reply = strings.clone(`{"message":"Cannot find context with specified id"}`)
 	op.reply_ok = false
 	browser_agent_tick()
 	testing.expect_value(t, len(agent_ops), 1)
 	testing.expect(t, op.next_try != {} && time.tick_diff(time.tick_now(), op.next_try) > 0, "the next try waits")
+}
+
+// A new overlay can say hello with an evaluation in flight, or with its answer already
+// queued. Neither the old answer nor a lost one should decide the read or load wait.
+@(test)
+browser_agent_document_change :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, _, pa, _, ta, _ := ba_reset()
+	b := browser_of(ta)
+	a := new(Annot)
+	annots[ta] = a
+	_, tab, _ := find_tab(ta)
+	bt := &tab.kind.(core.Browser_Tab)
+	defer {
+		b.cef = 0
+		delete_key(&annots, ta)
+		free(a)
+		autotest.bg_request, autotest.bg_done = 0, false
+		ba_done()
+	}
+	answer_call :: proc(cef, id: c.int, answer: string) {
+		browser_agent_devtools(cef, id, 1, nil, raw_data(answer), c.size_t(len(answer)))
+	}
+	for scenario, i in ([]string{"queued", "late", "expired", "lost", "reopened"}) {
+		a.tab_id, a.cef, a.ctx, b.cef = ta, 7, 5, 7
+		bt.loading = false
+		cmd: core.Command = core.Browser_Page_Wait{tab_id = ta, what = "load", timeout_ms = 15000}
+		answer := `{"result":{"value":"{\"ready\":true}"}}`
+		if scenario == "late" || scenario == "reopened" {
+			cmd = core.Browser_Read{tab_id = ta}
+			answer = `{"result":{"value":"{}"}}`
+		}
+		r := core.run_command(cmd, {kind = .Panel, tab_id = pa}, 4242 + u64(i))
+		testing.expect(t, r.pending)
+		op := agent_ops[0]
+		autotest.bg_request, autotest.bg_done = op.request_id, false
+		browser_agent_tick()
+		// The no-CEF send returns 0. Stand in for its id, leaving the actual dispatch target.
+		id := AGENT_MSG_BASE + 1
+		testing.expect(t, op.cef == 7 && op.next_try != {})
+		op.msg_id, op.next_try = id, {}
+		if scenario == "queued" do answer_call(7, id, answer)
+		if scenario == "reopened" do a.cef, b.cef = 8, 8 // same numeric context in another browser
+		else do a.ctx = 9
+		if scenario == "late" || scenario == "expired" do answer_call(7, id, answer)
+		if scenario == "lost" do bt.loading = true
+		if scenario == "expired" do op.deadline = time.tick_add(time.tick_now(), -time.Millisecond)
+		deadline := op.deadline
+		browser_agent_tick()
+		if scenario == "expired" {
+			testing.expect(t, len(agent_ops) == 0 && autotest.bg_done)
+			testing.expect_value(t, core.json_path(autotest.last_finished, "data.code"), "timeout")
+			continue
+		}
+		testing.expectf(t, len(agent_ops) == 1, "%s: stale answer completed the request", scenario)
+		if len(agent_ops) == 0 do continue
+		if scenario == "lost" {
+			testing.expect(t, op.next_try == {}, "still loading: no send")
+			bt.loading = false
+			browser_agent_tick()
+		}
+		testing.expectf(t, op.msg_id == 0 && op.next_try != {} && op.deadline == deadline, "%s: eligible again on the original deadline", scenario)
+		op.msg_id = id + 1
+		answer_call(7, id, answer)
+		answer_call(6, id + 1, answer)
+		testing.expect(t, op.msg_id == id + 1 && op.reply == "", "wrong id or browser left the new call alone")
+		answer_call(b.cef, id + 1, answer)
+		browser_agent_tick()
+		testing.expectf(t, len(agent_ops) == 0 && autotest.bg_done && core.json_path(autotest.last_finished, "ok") == "true", "%s: current answer completes", scenario)
+		if len(agent_ops) != 0 do return
+	}
+}
+
+// The frame began before the deadline, but an earlier op used up the remaining time.
+// A current answer still counts; a changed context must not start another evaluation.
+@(test)
+browser_agent_dispatch_deadline :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, _, _, _, ta, _ := ba_reset()
+	b := browser_of(ta)
+	b.cef = 7
+	a := Annot{tab_id = ta, cef = 7, ctx = 9}
+	annots[ta] = &a
+	defer {
+		b.cef = 0
+		delete_key(&annots, ta)
+		ba_done()
+	}
+	deadline := time.tick_add(time.tick_now(), -time.Millisecond)
+	frame := time.tick_add(deadline, -time.Millisecond)
+	for kind in ([]Agent_Op_Kind{.Read, .Wait}) {
+		op := Agent_Op{
+			tab_id = ta, kind = kind, started = time.tick_add(deadline, -AGENT_READ_TIMEOUT), deadline = deadline,
+			cef = 7, ctx = 5, msg_id = AGENT_MSG_BASE + 1,
+		}
+		queued := op
+		done, r, _ := op_step(&op, frame)
+		testing.expectf(t, done && !r.ok && r.data == `{"code":"timeout"}`, "%v: timeout at dispatch", kind)
+		testing.expectf(t, op.msg_id == 0 && op.next_try == {} && op.deadline == deadline, "%v: no replacement sent", kind)
+		queued.ctx, queued.msg_id, queued.reply_ok = a.ctx, 0, true
+		queued.reply = strings.clone(`{"result":{"value":"{\"ready\":true}"}}`)
+		done, r, _ = op_step(&queued, frame)
+		testing.expectf(t, done && r.ok, "%v: current answer still counts", kind)
+	}
 }
 
 // A load wait right after browser_open waits for the new page's document, not the blank one the

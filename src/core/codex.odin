@@ -864,7 +864,7 @@ codex_login_check :: proc(account := "") {
 // Codex's folder: CODEX_HOME as tabs get it when absolute, else ~/.codex. Temp.
 codex_home :: proc() -> string {
 	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
-	if h, ok := env_lookup(child_base_env(), "CODEX_HOME"); ok && filepath.is_abs(h) {
+	if h, ok := child_home_setting(.Codex); ok && filepath.is_abs(h) {
 		h = strings.trim_right(h, "/")
 		// never HOME or a folder above it (all of HOME would be "Codex's")
 		if h != "" && h != home && !(home != "" && path_under(home, h)) do return h
@@ -890,7 +890,7 @@ CODEX_VIEW_FOLDERS := [?]string{"hooks"}
 // Codex's sign-in file as Codex finds it: $CODEX_HOME/auth.json (as tabs get it, absolute; HOME or
 // above too), else ~/.codex/auth.json. "" = no HOME. Temp.
 codex_auth_file :: proc() -> string {
-	if h, ok := env_lookup(child_base_env(), "CODEX_HOME"); ok && filepath.is_abs(h) {
+	if h, ok := child_home_setting(.Codex); ok && filepath.is_abs(h) {
 		return strings.concatenate({strings.trim_right(h, "/"), "/auth.json"}, context.temp_allocator)
 	}
 	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")

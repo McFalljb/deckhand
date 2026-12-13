@@ -469,7 +469,7 @@ as control
   ! window parked "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running." by_user
   [control] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.","by":"user","id":22}}
   ~ confirmations.pending_confirmations.# = 1
-  ~ confirmations.pending_confirmations[0] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "control", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 102, command.type = "close_tab", id = 22, key = "", summary = "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.", token = "<token#1>"}
+  ~ confirmations.pending_confirmations[0] = {caller.case_fix.capture = 0, caller.case_fix.mount = 0, caller.case_fix.serial = 0, caller.case_fix.watch = 0, caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "control", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 102, command.type = "close_tab", id = 22, key = "", summary = "A script asks: close \"tab 102\" in /tmp/proj · alpha? Its process is still running.", token = "<token#1>"}
 set as_host {"close_tab":{"tab_id":102,"confirm":"$token"}}
   $token = "<token#1>"
   [tab_host] {"ok":false,"error":"not allowed for this caller"}
@@ -726,7 +726,7 @@ as script
   ! window parked "A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?" by_user
   [script] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"summary":"A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?","by":"user","id":33}}
   ~ confirmations.pending_confirmations.# = 2
-  ~ confirmations.pending_confirmations[1] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "script", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 104, command.type = "reload_file", id = 33, key = "", summary = "A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?", token = "<token#2>"}
+  ~ confirmations.pending_confirmations[1] = {caller.case_fix.capture = 0, caller.case_fix.mount = 0, caller.case_fix.serial = 0, caller.case_fix.watch = 0, caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "script", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 104, command.type = "reload_file", id = 33, key = "", summary = "A script asks: discard the unsaved changes to \"tab 104\" in /tmp/proj · alpha?", token = "<token#2>"}
 > {"type":"keep_buffer","tab_id":104}
   ! host call keep_buffer tab=0 req=172 caller=script
   [script] {"ok":true}
@@ -743,7 +743,7 @@ fixture tab 108 session=10 kind=app
   ! window parked "Close \"tab 107\" in /tmp/proj · alpha? Its process is still running."
   [ui] {"ok":false,"error":"needs_confirmation","needs_confirmation":{"token":"<token#3>","summary":"Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.","by":"caller","id":34}}
   ~ confirmations.pending_confirmations.# = 3
-  ~ confirmations.pending_confirmations[2] = {caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "ui", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 107, command.type = "close_tab", id = 34, key = "", summary = "Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.", token = "<token#3>"}
+  ~ confirmations.pending_confirmations[2] = {caller.case_fix.capture = 0, caller.case_fix.mount = 0, caller.case_fix.serial = 0, caller.case_fix.watch = 0, caller.claude = false, caller.hub = false, caller.job_run = 0, caller.kind = "ui", caller.mod_caps.# = 0, caller.mod_id = "", caller.mod_token_id = 0, caller.tab_id = 0, caller.web = false, caller.web_device = 0, class = "tab_close", command.tab_id = 107, command.type = "close_tab", id = 34, key = "", summary = "Close \"tab 107\" in /tmp/proj · alpha? Its process is still running.", token = "<token#3>"}
 > {"type":"app_close","tab_id":107,"confirm":$last(token)}
   $last(token) = "<token#3>"
   ! window View_Drop tab_id=107

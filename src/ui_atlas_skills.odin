@@ -29,14 +29,6 @@ ATLAS_SKILL_FILTER_LABELS := [Atlas_Skill_Filter]string{
 	.Archived      = "Archived",
 }
 
-Atlas_Skill_Adopt_Op :: enum u8 {
-	None,
-	Single_Preview,
-	Single_Confirm,
-	Bulk_Preview,
-	Bulk_Confirm,
-}
-
 Atlas_Skill_Scope_Picker_Mode :: enum u8 {
 	None,
 	Deckhand_Skill,
@@ -49,12 +41,6 @@ Atlas_Skill_Scope_Picker :: struct {
 	expected_version: int,
 	scope_invalid:    bool,
 	scope_harnesses:  string, // heap
-}
-
-Atlas_Skill_Scope_Req :: struct {
-	name:         string, // heap
-	label:        string, // heap
-	err_fallback: string, // heap
 }
 
 // ---- Skills & Rules refresh/apply ----
@@ -95,6 +81,7 @@ atlas_rules_apply :: proc(r: core.Result) {
 	if !ok do return
 	props := make([dynamic]core.Atlas_Wire_Rule_Proposal, len(wire.proposals), len(wire.proposals), a)
 	copy(props[:], wire.proposals)
+	atlas_page.rules_revision += 1
 	atlas_page.rule_proposals = props
 	atlas_page.tracked_rules = wire.rules
 	atlas_page.drift_summary = ""
@@ -175,7 +162,7 @@ atlas_skill_trust_done :: proc(_: Atlas_Op_Kind, _: core.Result, key, _, _: stri
 	return true
 }
 
-// ---- Skill adopt / bulk adopt / trust-all / scope async flows (Client_Async) ----
+// ---- Skill adopt / bulk adopt / trust-all / scope ----
 
 atlas_skill_alt_slug :: proc(slug: string, allocator := context.temp_allocator) -> string {
 	suffix := strings.has_suffix(slug, "-imported") ? "-2" : "-imported"
@@ -195,55 +182,25 @@ atlas_skill_picker_clear :: proc() {
 	p^ = {}
 }
 
-atlas_skill_adopt_op_clear :: proc(abandon := false) {
-	client_async_drop(&atlas_page.skill_adopt_async, abandon = abandon)
-	atlas_page.skill_adopt_op = .None
-	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
-	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
-	atlas_page.skill_adopt_req_count = 0
+// Single and bulk adoption share one slot: previews may supersede each other,
+// but neither previews nor confirms can supersede a confirm.
+atlas_skill_adopt_confirming :: proc() -> bool {
+	return atlas_op_in_flight(.Skill_Adopt_Confirm) || atlas_op_in_flight(.Skills_Adopt_All_Confirm)
 }
 
-atlas_skill_scope_op_clear :: proc(abandon := false) {
-	client_async_drop(&atlas_page.skill_scope_async, abandon = abandon)
-	atlas_load_str_set(&atlas_page.skill_scope_req.name, "")
-	atlas_load_str_set(&atlas_page.skill_scope_req.label, "")
-	atlas_load_str_set(&atlas_page.skill_scope_req.err_fallback, "")
+atlas_skill_adopt_busy :: proc() -> bool {
+	return atlas_skill_adopt_confirming() || atlas_op_in_flight(.Skill_Adopt_Preview) || atlas_op_in_flight(.Skills_Adopt_All_Preview)
 }
 
 atlas_skill_adopt_preview :: proc(source_path: string, target_name := "") {
-	if source_path == "" do return
-	if atlas_page.skill_adopt_async.active && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm) do return
+	if source_path == "" || atlas_skill_adopt_confirming() do return
+	atlas_op_cancel(.Skill_Adopt_Preview)
+	atlas_op_cancel(.Skills_Adopt_All_Preview)
 	if !atlas_drawer_can_replace(Atlas_Drawer_Skill_Adopt) do atlas_drawer_clear()
-	atlas_page.skill_adopt_op = .Single_Preview
-	atlas_load_str_set(&atlas_page.skill_adopt_req_source, source_path)
-	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
-	atlas_page.skill_adopt_req_count = 0
-	r, ready, err := client_async_start(&atlas_page.skill_adopt_async, core.Skill_Adopt{
-		source_path     = source_path,
-		name            = target_name,
-		archive_source  = false,
-		expected_digest = "",
-	})
-	if err != "" {
-		atlas_skill_adopt_op_clear(abandon = false)
-		toast_show(err, err = true)
-		return
-	}
-	if ready {
-		atlas_skill_adopt_op_clear(abandon = false)
-		atlas_skill_adopt_preview_apply(r)
-	}
+	_ = atlas_op_start(.Skill_Adopt_Preview, core.Skill_Adopt{source_path = source_path, name = target_name})
 }
 
 atlas_skill_adopt_preview_apply :: proc(r: core.Result) {
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not preview skill adoption", err = true)
-		return
-	}
-	if r.pending || r.data == "" {
-		toast_show("Could not preview skill adoption — background core reply did not finish", err = true)
-		return
-	}
 	wire: core.Atlas_Wire_Skill_Adopt_Preview
 	if !atlas_decode_temp(r.data, &wire) {
 		toast_show("Could not parse skill adoption preview", err = true)
@@ -275,87 +232,37 @@ atlas_skill_adopt_preview_apply :: proc(r: core.Result) {
 
 atlas_skill_adopt_confirm :: proc() {
 	sa, active := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt)
-	if !active || atlas_page.skill_adopt_async.active do return
+	if !active || atlas_skill_adopt_busy() do return
 	arch := sa.can_archive && sa.archive_source
-	slug := strings.clone(sa.slug, context.temp_allocator)
-	atlas_page.skill_adopt_op = .Single_Confirm
 	if atlas_page.skill_picker.mode == .Adopt_Single {
 		atlas_skill_picker_clear()
 	}
-	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
-	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, slug)
-	atlas_page.skill_adopt_req_count = 0
-	r, ready, err := client_async_start(&atlas_page.skill_adopt_async, core.Skill_Adopt{
+	_ = atlas_op_start(.Skill_Adopt_Confirm, core.Skill_Adopt{
 		source_path      = sa.source_path,
 		name             = sa.slug,
 		projects         = sa.projects,
 		archive_source   = arch,
 		cleanup_symlinks = arch,
 		expected_digest  = sa.digest,
-	})
-	if err != "" {
-		atlas_skill_adopt_op_clear(abandon = false)
-		toast_show(err, err = true)
-		return
-	}
-	if ready {
-		atlas_skill_adopt_op_clear(abandon = false)
-		atlas_skill_adopt_confirm_apply(r, slug)
-	}
+	}, key = sa.slug)
 }
 
-@(private = "file")
-atlas_skill_adopt_confirm_apply :: proc(r: core.Result, slug: string) {
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not adopt skill", err = true)
-		return
-	}
-	if r.pending {
-		toast_show("Could not adopt skill — background core reply did not finish", err = true)
-		return
-	}
+atlas_skill_adopt_done :: proc(_: Atlas_Op_Kind, _: core.Result, slug, _, _: string, _: u64, _: bool) -> bool {
 	toast_show(fmt.tprintf("Adopted skill %s into Deckhand", slug))
 	atlas_drawer_clear_if(Atlas_Drawer_Skill_Adopt)
 	atlas_res_invalidate({.Skills, .Adoptions})
 	atlas_refresh_all()
+	return true
 }
 
 atlas_skills_adopt_all_preview :: proc() {
-	if atlas_page.skill_adopt_async.active {
-		if atlas_page.skill_adopt_op == .Bulk_Preview || atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm {
-			return
-		}
-	}
+	if atlas_skill_adopt_confirming() || atlas_op_in_flight(.Skills_Adopt_All_Preview) do return
+	atlas_op_cancel(.Skill_Adopt_Preview)
 	if !atlas_drawer_can_replace(Atlas_Drawer_Skills_Adopt_All) do atlas_drawer_clear()
-	atlas_page.skill_adopt_op = .Bulk_Preview
-	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
-	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
-	atlas_page.skill_adopt_req_count = 0
-	r, ready, err := client_async_start(&atlas_page.skill_adopt_async, core.Skills_Adopt_All{
-		archive_source   = false,
-		cleanup_symlinks = false,
-		expected_digest  = "",
-	})
-	if err != "" {
-		atlas_skill_adopt_op_clear(abandon = false)
-		toast_show(err, err = true)
-		return
-	}
-	if ready {
-		atlas_skill_adopt_op_clear(abandon = false)
-		atlas_skills_adopt_all_preview_apply(r)
-	}
+	_ = atlas_op_start(.Skills_Adopt_All_Preview, core.Skills_Adopt_All{})
 }
 
 atlas_skills_adopt_all_preview_apply :: proc(r: core.Result) {
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not preview bulk skill adoption", err = true)
-		return
-	}
-	if r.pending || r.data == "" {
-		toast_show("Could not preview bulk skill adoption — background core reply did not finish", err = true)
-		return
-	}
 	wire: core.Atlas_Wire_Skills_Adopt_All_Preview
 	if !atlas_decode_temp(r.data, &wire) {
 		toast_show("Could not parse bulk adoption preview", err = true)
@@ -377,39 +284,16 @@ atlas_skills_adopt_all_preview_apply :: proc(r: core.Result) {
 
 atlas_skills_adopt_all_confirm :: proc() {
 	ba, active := atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All)
-	if !active || atlas_page.skill_adopt_async.active do return
-	expected_count := ba.count
-	atlas_page.skill_adopt_op = .Bulk_Confirm
-	atlas_load_str_set(&atlas_page.skill_adopt_req_source, "")
-	atlas_load_str_set(&atlas_page.skill_adopt_req_slug, "")
-	atlas_page.skill_adopt_req_count = expected_count
-	r, ready, err := client_async_start(&atlas_page.skill_adopt_async, core.Skills_Adopt_All{
+	if !active || atlas_skill_adopt_busy() do return
+	_ = atlas_op_start(.Skills_Adopt_All_Confirm, core.Skills_Adopt_All{
 		archive_source   = ba.archive_source,
 		cleanup_symlinks = ba.archive_source,
 		expected_digest  = ba.digest,
-	})
-	if err != "" {
-		atlas_skill_adopt_op_clear(abandon = false)
-		toast_show(err, err = true)
-		return
-	}
-	if ready {
-		atlas_skill_adopt_op_clear(abandon = false)
-		atlas_skills_adopt_all_confirm_apply(r, expected_count)
-	}
+	}, uval = u64(ba.count))
 }
 
-@(private = "file")
-atlas_skills_adopt_all_confirm_apply :: proc(r: core.Result, expected_count: int) {
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not bulk adopt skills", err = true)
-		return
-	}
-	if r.pending {
-		toast_show("Could not bulk adopt skills — background core reply did not finish", err = true)
-		return
-	}
-	adopted_n := expected_count
+atlas_skills_adopt_all_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, expected_count: u64, _: bool) -> bool {
+	adopted_n := int(expected_count)
 	failed_n := 0
 	wire: core.Atlas_Wire_Skills_Adopt_All_Result
 	if atlas_decode_temp(r.data, &wire) {
@@ -428,59 +312,15 @@ atlas_skills_adopt_all_confirm_apply :: proc(r: core.Result, expected_count: int
 	atlas_drawer_clear_if(Atlas_Drawer_Skills_Adopt_All)
 	atlas_res_invalidate({.Skills, .Adoptions})
 	atlas_refresh_all()
-}
-
-atlas_skill_adopt_poll :: proc() -> bool {
-	status, r := client_async_poll(&atlas_page.skill_adopt_async, ATLAS_ACTION_TIMEOUT)
-	if status == .Idle || status == .Pending do return false
-	op := atlas_page.skill_adopt_op
-	slug := strings.clone(atlas_page.skill_adopt_req_slug, context.temp_allocator)
-	expected_count := atlas_page.skill_adopt_req_count
-	atlas_skill_adopt_op_clear(abandon = false)
-	#partial switch status {
-	case .Done:
-		switch op {
-		case .Single_Preview: atlas_skill_adopt_preview_apply(r)
-		case .Single_Confirm: atlas_skill_adopt_confirm_apply(r, slug)
-		case .Bulk_Preview:   atlas_skills_adopt_all_preview_apply(r)
-		case .Bulk_Confirm:   atlas_skills_adopt_all_confirm_apply(r, expected_count)
-		case .None:
-		}
-	case .Lost:
-		toast_show(LOST_NOTE, err = true)
-	case .Timed_Out:
-		if op == .Single_Confirm || op == .Bulk_Confirm {
-			atlas_drawer_clear_if(Atlas_Drawer_Skill_Adopt)
-			atlas_drawer_clear_if(Atlas_Drawer_Skills_Adopt_All)
-			toast_show("Still running in the background — refreshing")
-			atlas_refresh_all()
-		} else {
-			toast_show("Timed out loading preview", err = true)
-		}
-	}
 	return true
 }
 
 atlas_skills_trust_all_run :: proc() {
-	if atlas_page.skills_trust_all_async.active do return
-	r, ready, err := client_async_start(&atlas_page.skills_trust_all_async, core.Skills_Trust_All{})
-	if err != "" {
-		toast_show(err, err = true)
-		return
-	}
-	if ready do atlas_skills_trust_all_apply(r)
+	if atlas_op_in_flight(.Skills_Trust_All) do return
+	_ = atlas_op_start(.Skills_Trust_All, core.Skills_Trust_All{})
 }
 
-@(private = "file")
-atlas_skills_trust_all_apply :: proc(r: core.Result) {
-	if !r.ok {
-		toast_show(r.error != "" ? r.error : "Could not sync skill files", err = true)
-		return
-	}
-	if r.pending {
-		toast_show("Could not sync skill files — background core reply did not finish", err = true)
-		return
-	}
+atlas_skills_trust_all_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
 	wire: core.Atlas_Wire_Skills_Trust_All
 	parsed := atlas_decode_temp(r.data, &wire)
 	failed_n := len(wire.failed)
@@ -497,21 +337,6 @@ atlas_skills_trust_all_apply :: proc(r: core.Result) {
 	} else {
 		toast_show("Synced updated skill files")
 	}
-	atlas_res_invalidate({.Skills}, refresh = true)
-}
-
-atlas_skills_trust_all_poll :: proc() -> bool {
-	status, r := client_async_poll(&atlas_page.skills_trust_all_async, ATLAS_ACTION_TIMEOUT)
-	if status == .Idle || status == .Pending do return false
-	#partial switch status {
-	case .Done:
-		atlas_skills_trust_all_apply(r)
-	case .Lost:
-		toast_show(LOST_NOTE, err = true)
-	case .Timed_Out:
-		toast_show("Still running in the background — refreshing")
-		atlas_refresh_all()
-	}
 	return true
 }
 
@@ -525,28 +350,8 @@ atlas_skill_has_harness :: proc(scope_harnesses: []string, h: string) -> bool {
 	return false
 }
 
-@(private = "file")
-atlas_skill_scope_start :: proc(cmd: core.Skill_Set_Scope, name, label, err_fallback: string) {
-	if atlas_page.skill_scope_async.active do return
-	name_t := strings.clone(name, context.temp_allocator)
-	lbl_t := strings.clone(label, context.temp_allocator)
-	err_t := strings.clone(err_fallback, context.temp_allocator)
-	atlas_load_str_set(&atlas_page.skill_scope_req.name, name_t)
-	atlas_load_str_set(&atlas_page.skill_scope_req.label, lbl_t)
-	atlas_load_str_set(&atlas_page.skill_scope_req.err_fallback, err_t)
-	r, ready, err := client_async_start(&atlas_page.skill_scope_async, cmd)
-	if err != "" {
-		atlas_skill_scope_op_clear(abandon = false)
-		toast_show(err, err = true)
-		return
-	}
-	if ready {
-		atlas_skill_scope_op_clear(abandon = false)
-		atlas_skill_scope_apply(r, name_t, lbl_t, err_t)
-	}
-}
-
-atlas_skill_scope_apply :: proc(r: core.Result, name, label, err_fallback: string) {
+// Refresh even on failure (e.g. a stale version), without clearing a newly opened Adopt picker.
+atlas_skill_scope_apply :: proc(r: core.Result, name, label, err_fallback: string, _: u64, _: bool) -> bool {
 	if !r.ok {
 		toast_show(r.error != "" ? r.error : err_fallback, err = true)
 	} else if r.pending {
@@ -556,29 +361,15 @@ atlas_skill_scope_apply :: proc(r: core.Result, name, label, err_fallback: strin
 		atlas_load_mark_mutated(&atlas_page.res[.Skills].load)
 	}
 	atlas_skills_refresh()
+	return r.ok && !r.pending
 }
 
-// Note: does NOT clobber an open Adopt picker!
-atlas_skill_scope_poll :: proc() -> bool {
-	status, r := client_async_poll(&atlas_page.skill_scope_async, ATLAS_ACTION_TIMEOUT)
-	if status == .Idle || status == .Pending do return false
-	name := strings.clone(atlas_page.skill_scope_req.name, context.temp_allocator)
-	lbl := strings.clone(atlas_page.skill_scope_req.label, context.temp_allocator)
-	err_fb := strings.clone(atlas_page.skill_scope_req.err_fallback, context.temp_allocator)
-	atlas_skill_scope_op_clear(abandon = false)
-	#partial switch status {
-	case .Done:
-		atlas_skill_scope_apply(r, name, lbl, err_fb)
-	case .Lost:
-		toast_show(LOST_NOTE, err = true)
-	case .Timed_Out:
-		toast_show("Timed out waiting for Deckhand's background core", err = true)
-	}
-	return true
+atlas_skill_scope_timeout :: proc(_: Atlas_Op_Kind) {
+	toast_show("Timed out waiting for Deckhand's background core", err = true)
 }
 
 atlas_skill_toggle_harness :: proc(sk: core.Atlas_Wire_Deckhand_Skill, code: int) {
-	if atlas_page.skill_scope_async.active do return
+	if atlas_op_in_flight(.Skill_Scope) do return
 	next_h := ""
 	if code == 0 {
 		next_h = ""
@@ -608,11 +399,11 @@ atlas_skill_toggle_harness :: proc(sk: core.Atlas_Wire_Deckhand_Skill, code: int
 		}
 	}
 	lbl := next_h == "" ? "All harnesses" : next_h
-	atlas_skill_scope_start(core.Skill_Set_Scope{
+	_ = atlas_op_start(.Skill_Scope, core.Skill_Set_Scope{
 		name             = sk.name,
 		harnesses        = next_h,
 		expected_version = sk.version,
-	}, sk.name, lbl, "Could not update skill harnesses")
+	}, key = sk.name, arg1 = lbl, arg2 = "Could not update skill harnesses")
 }
 
 atlas_skill_canonical_project :: proc(raw: string, allocator := context.temp_allocator) -> string {
@@ -726,7 +517,7 @@ atlas_skill_picker_open_floating :: proc(initial_selected: []string, for_adopt: 
 	on_apply :: proc(selected_ids: []string, _: rawptr) {
 		switch atlas_page.skill_picker.mode {
 		case .Adopt_Single:
-			if sa, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm) {
+			if sa, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !atlas_op_in_flight(.Skill_Adopt_Confirm) {
 				csv := atlas_skill_picker_selected_csv(selected_ids, context.temp_allocator)
 				heap := runtime.heap_allocator()
 				delete(sa.projects, heap)
@@ -759,7 +550,7 @@ atlas_skill_picker_open_floating :: proc(initial_selected: []string, for_adopt: 
 
 atlas_skill_picker_open_for_skill :: proc(sk: core.Atlas_Wire_Deckhand_Skill, anchor: [4]f32 = {}) {
 	heap := runtime.heap_allocator()
-	if atlas_page.skill_scope_async.active do return
+	if atlas_op_in_flight(.Skill_Scope) do return
 	if atlas_page.skill_picker.mode == .Deckhand_Skill && atlas_page.skill_picker.skill_name == sk.name {
 		atlas_skill_picker_clear()
 		app.redraw = true
@@ -784,7 +575,7 @@ atlas_skill_picker_open_for_skill :: proc(sk: core.Atlas_Wire_Deckhand_Skill, an
 atlas_skill_picker_open_for_adopt :: proc(anchor: [4]f32 = {}) {
 	sa, active := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt)
 	if !active do return
-	if atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm do return
+	if atlas_op_in_flight(.Skill_Adopt_Confirm) do return
 	if atlas_page.skill_picker.mode == .Adopt_Single {
 		atlas_skill_picker_clear()
 		app.redraw = true
@@ -800,7 +591,7 @@ atlas_skill_picker_open_for_adopt :: proc(anchor: [4]f32 = {}) {
 
 atlas_skill_picker_apply_deckhand :: proc(selected_ids: []string) {
 	p := &atlas_page.skill_picker
-	if p.mode != .Deckhand_Skill || atlas_page.skill_scope_async.active do return
+	if p.mode != .Deckhand_Skill || atlas_op_in_flight(.Skill_Scope) do return
 	if p.skill_name == "" {
 		atlas_skill_picker_clear()
 		app.redraw = true
@@ -827,7 +618,7 @@ atlas_skill_picker_apply_deckhand :: proc(selected_ids: []string) {
 	if scope_invalid do cmd.harnesses = shar
 	atlas_skill_picker_clear()
 	app.redraw = true
-	atlas_skill_scope_start(cmd, sname, lbl, "Could not update skill scope")
+	_ = atlas_op_start(.Skill_Scope, cmd, key = sname, arg1 = lbl, arg2 = "Could not update skill scope")
 }
 
 // ---- Skill remove confirm drawer ----
@@ -952,8 +743,8 @@ atlas_rule_proposal_card :: proc(p: core.Atlas_Wire_Rule_Proposal, i: int, w: f3
 			if mutating {
 				atlas_updating_label()
 			} else {
-				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_ok", ns), u32(i)), "Turn on", {what = .Rule_Approve, idx = i}, active = true)
-				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i)), "Reject", {what = .Rule_Reject, idx = i})
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_ok", ns), u32(i)), "Turn on", {what = .Rule_Approve, idx = i, uval = atlas_page.rules_revision}, active = true)
+				atlas_pill_btn(clay.ID(fmt.tprintf("atlas_%s_rp_no", ns), u32(i)), "Reject", {what = .Rule_Reject, idx = i, uval = atlas_page.rules_revision})
 			}
 		}
 	}
@@ -1017,21 +808,21 @@ atlas_skills_click :: proc(h: Hit_Atlas) -> bool {
 	case .Native_Skill_Adopt_Start:
 		if h.idx >= 0 && h.idx < len(atlas_page.native_skills) do atlas_skill_adopt_preview(atlas_page.native_skills[h.idx].source_path)
 	case .Native_Skill_Adopt_Scope_Global:
-		if sa, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm) {
+		if sa, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !atlas_op_in_flight(.Skill_Adopt_Confirm) {
 			delete(sa.projects, runtime.heap_allocator())
 			sa.projects = ""
 			if atlas_page.skill_picker.mode == .Adopt_Single do atlas_skill_picker_clear()
 		}
 	case .Native_Skill_Adopt_Scope_Pick:
-		if _, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm) {
+		if _, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !atlas_op_in_flight(.Skill_Adopt_Confirm) {
 			atlas_skill_picker_open_for_adopt(anchor_of(clay.ID("atlas_sk_adopt_sc_pick"), app.pointer))
 		}
 	case .Native_Skill_Adopt_Toggle_Archive:
-		if sa, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && sa.can_archive && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Single_Confirm) {
+		if sa, ok := &atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && sa.can_archive && !atlas_op_in_flight(.Skill_Adopt_Confirm) {
 			sa.archive_source = !sa.archive_source
 		}
 	case .Native_Skill_Adopt_Rename:
-		if sa, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !(atlas_page.skill_adopt_async.active && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm)) {
+		if sa, ok := atlas_page.drawer.(Atlas_Drawer_Skill_Adopt); ok && !atlas_skill_adopt_confirming() {
 			src := strings.clone(sa.source_path, context.temp_allocator)
 			alt := atlas_skill_alt_slug(sa.slug, context.temp_allocator)
 			atlas_skill_adopt_preview(src, alt)
@@ -1039,37 +830,30 @@ atlas_skills_click :: proc(h: Hit_Atlas) -> bool {
 	case .Native_Skill_Adopt_Confirm:
 		atlas_skill_adopt_confirm()
 	case .Native_Skill_Adopt_Cancel:
-		if atlas_page.skill_adopt_async.active && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm) do break
-		if atlas_page.skill_adopt_op == .Single_Preview do atlas_skill_adopt_op_clear(abandon = true)
+		if atlas_skill_adopt_confirming() do break
+		atlas_op_cancel(.Skill_Adopt_Preview)
 		atlas_drawer_clear_if(Atlas_Drawer_Skill_Adopt)
 	case .Skills_Adopt_All_Start:
 		atlas_skills_adopt_all_preview()
 	case .Skills_Adopt_All_Toggle_Archive:
-		if ba, ok := &atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All); ok && !(atlas_page.skill_adopt_async.active && atlas_page.skill_adopt_op == .Bulk_Confirm) {
+		if ba, ok := &atlas_page.drawer.(Atlas_Drawer_Skills_Adopt_All); ok && !atlas_op_in_flight(.Skills_Adopt_All_Confirm) {
 			ba.archive_source = !ba.archive_source
 		}
 	case .Skills_Adopt_All_Confirm:
 		atlas_skills_adopt_all_confirm()
 	case .Skills_Adopt_All_Cancel:
-		if atlas_page.skill_adopt_async.active && (atlas_page.skill_adopt_op == .Single_Confirm || atlas_page.skill_adopt_op == .Bulk_Confirm) do break
-		if atlas_page.skill_adopt_op == .Bulk_Preview do atlas_skill_adopt_op_clear(abandon = true)
+		if atlas_skill_adopt_confirming() do break
+		atlas_op_cancel(.Skills_Adopt_All_Preview)
 		atlas_drawer_clear_if(Atlas_Drawer_Skills_Adopt_All)
 	case .Skills_Trust_All:
 		atlas_skills_trust_all_run()
-	case .Rule_Approve:
-		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
-			p := atlas_page.rule_proposals[h.idx]
-			if p.status != "pending" do break
-			pid := strings.clone(p.id, context.temp_allocator)
-			_ = atlas_op_start(.Rule_Approve, core.Rule_Approve{proposal_id = pid, reject = false}, key = pid)
-		}
-	case .Rule_Reject:
-		if h.idx >= 0 && h.idx < len(atlas_page.rule_proposals) {
-			p := atlas_page.rule_proposals[h.idx]
-			if p.status != "pending" do break
-			pid := strings.clone(p.id, context.temp_allocator)
-			_ = atlas_op_start(.Rule_Reject, core.Rule_Approve{proposal_id = pid, reject = true}, key = pid)
-		}
+	case .Rule_Approve, .Rule_Reject:
+		if h.uval != atlas_page.rules_revision || h.idx < 0 || h.idx >= len(atlas_page.rule_proposals) do break
+		p := atlas_page.rule_proposals[h.idx]
+		if p.status != "pending" do break
+		pid := strings.clone(p.id, context.temp_allocator)
+		reject := h.what == .Rule_Reject
+		_ = atlas_op_start(reject ? .Rule_Reject : .Rule_Approve, core.Rule_Approve{proposal_id = pid, reject = reject}, key = pid)
 	case .Rule_Drift_Lint:
 		atlas_drift_lint_run()
 	case .Rule_Prune:

@@ -203,8 +203,11 @@ atlas_case_sources_skill_friction :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := cs_setup("skfr")
 	defer cs_teardown(&env)
+	defer memory_sync_reset()
 	w, _ := skill_write_apply(Skill_Write{op = "add", name = "widget-deploy", description = "Widget deploy checklist", body = "1. Run `widget-cli check`.\n2. Run `widget-cli run`."}, Caller{kind = .UI})
 	if !testing.expectf(t, w.ok, "add skill: %s", w.error) do return
+	// The skill write starts an index sync that would prune our manually inserted transcripts.
+	if !testing.expect(t, memory_sync_wait_refresh(), "skill index sync timed out") do return
 	skills_snapshot_reset_for_test()
 	skill_md := fmt.tprintf("%s/skills/widget-deploy/SKILL.md", env.notes)
 
@@ -328,6 +331,24 @@ atlas_case_sources_reopen_only_on_new_roots_and_stale_retire :: proc(t: ^testing
 	testing.expect_value(t, n, 1)
 	back, _, _ := atlas_cases_get(cid)
 	testing.expectf(t, back.status == "observed" && back.auto_retired_ts == 0, "a new root reopens an auto-retired Case (status=%s auto_retired_ts=%d)", back.status, back.auto_retired_ts)
+
+	// A verified fix's link is history, not a pending card. Recurrence preserves it.
+	ok, why := atlas_cases_mark_applied(cid, 42, "prop_1", now_s + 300)
+	if !testing.expectf(t, ok, "apply: %s", why) do return
+	ok, why = atlas_cases_record_verdict(cid, "verified", "verified", now_override = now_s + 360)
+	if !testing.expectf(t, ok, "verify: %s", why) do return
+	add_root(db, &env, &paths, 6, corr, now_s)
+	n, _, err = atlas_case_sources_sync(db, now_s + 420, nil, force = true)
+	if !testing.expectf(t, err == "" && n == 1, "reopen verified: n=%d err=%s", n, err) do return
+	recurred, _, _ := atlas_cases_get(cid)
+	testing.expect_value(t, recurred.status, "observed")
+	testing.expect_value(t, recurred.linked_proposal_id, "prop_1")
+	testing.expect_value(t, recurred.applied_change_id, u64(42))
+
+	// The same persisted link would be stale if withdrawing a staged proposal.
+	staged := recurred
+	staged.status = "change_ready"
+	testing.expect(t, !atlas_case_transition_check(staged, recurred, "prop_1"), "withdrawal must clear the link")
 }
 
 // Round 2 P2 #1: growth is judged against the full root set, also beyond the 32 stored keys (a
@@ -479,8 +500,11 @@ atlas_case_sources_skill_friction_fix_uses_event_time :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := cs_setup("skfrfix")
 	defer cs_teardown(&env)
+	defer memory_sync_reset()
 	w, _ := skill_write_apply(Skill_Write{op = "add", name = "widget-deploy", description = "Widget deploy checklist", body = "1. Run `widget-cli check`.\n2. Run `widget-cli run`."}, Caller{kind = .UI})
 	if !testing.expectf(t, w.ok, "add skill: %s", w.error) do return
+	// The skill write starts an index sync that would prune our manually inserted transcripts.
+	if !testing.expect(t, memory_sync_wait_refresh(), "skill index sync timed out") do return
 	skills_snapshot_reset_for_test()
 	skill_md := fmt.tprintf("%s/skills/widget-deploy/SKILL.md", env.notes)
 	db, oerr := memory_open_db(memory_db_path(context.temp_allocator))

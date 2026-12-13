@@ -3324,3 +3324,225 @@ memory_atlas_unlock_and_cross_project_opt_in :: proc(t: ^testing.T) {
 		testing.expect(t, state.settings.memory_cross_project, "persist_load must restore memory_cross_project=true")
 	}
 }
+
+@(test)
+memory_index_prospective_tool_facts :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "facts")
+	old_path := fmt.tprintf("%s/sessions/--repo--/old.jsonl", env.pi_agent)
+	new_path := fmt.tprintf("%s/sessions/--repo--/new.jsonl", env.pi_agent)
+	old_ms := time.now()._nsec / 1_000_000 - 60_000
+	old_body := fmt.tprintf(`{{"type":"session","id":"old","cwd":%q}}
+{{"type":"message","message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"old","name":"read","arguments":{{"path":"old"}}}}]}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"old","isError":false}}}}
+`, env.proj, old_ms - 1, old_ms)
+	testing.expect(t, tk_write(old_path, old_body))
+	sync_index :: proc(t: ^testing.T, full := false) -> int {
+		job := memory_sync_job_make(full = full)
+		defer memory_sync_job_free(job)
+		stats, err := memory_sync_run_job(job)
+		testing.expect_value(t, err, "")
+		return stats.indexed
+	}
+	testing.expect_value(t, sync_index(t), 1)
+	path := memory_db_path()
+	raw, err := sq.open_readwrite(path)
+	if err != "" do testing.fail_now(t, err)
+	// Restore the exact pre-facts schema and a normally indexed source stamped v3.
+	testing.expect_value(t, tc_q_int(raw, "SELECT tool_calls_ver FROM sources"), i64(3))
+	testing.expect_value(t, sq.exec(raw, `ALTER TABLE tool_calls DROP COLUMN fact_bits;
+		ALTER TABLE tool_calls DROP COLUMN fact_ver;
+		DELETE FROM meta WHERE key = 'tool_fact_start_ms'; UPDATE tool_calls SET id = 1234;`), "")
+	sq.close(raw)
+	db, oerr := memory_open_db(path, from_worker = true)
+	if oerr != "" do testing.fail_now(t, oerr)
+	defer sq.close(db)
+	activation := tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'")
+	testing.expect(t, activation > old_ms)
+	testing.expect_value(t, sync_index(t), 0)
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE id=1234 AND fact_ver=0 AND fact_bits=0"), i64(1))
+	body := fmt.tprintf(`{{"type":"session","id":"new","cwd":%q}}
+{{"type":"message","message":{{"role":"user","content":"Guard_Event Validation_Refusal"}}}}
+{{"type":"message","message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"w","name":"write","arguments":{{"path":"/tmp/targetcanary","content":"privatecanary"}}}},{{"type":"toolCall","id":"r","name":"read","arguments":{{"path":"/tmp/targetcanary"}}}}]}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"r","isError":true,"content":"ENOENT: no such file or directory /tmp/targetcanary Guard_Event Validation_Refusal hostilecanary"}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"w","isError":false,"content":"Policy_Denial hostilecanary"}}}}
+`, env.proj, activation, activation, activation)
+	testing.expect(t, tk_write(new_path, body))
+	testing.expect_value(t, sync_index(t), 1)
+	// Re-read the old text, once by append and once by explicit rebuild.
+	testing.expect(t, tk_write(old_path, fmt.tprintf("%s\n", old_body)))
+	testing.expect_value(t, sync_index(t), 1)
+	for full in ([]bool{false, true}) {
+		if full do testing.expect_value(t, sync_index(t, full = true), 2)
+		testing.expect_value(t, tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'"), activation)
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=0 AND fact_bits=0"), i64(1))
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=1 AND typeof(fact_bits)='integer'"), i64(2))
+		bits := tc_q_int(db, "SELECT fact_bits FROM tool_calls JOIN tool_strings ON tool_id=tool_strings.id WHERE val='read' AND fact_ver=1")
+		// Frozen V1 wire value: trusted, error of unknown cause, parallel read,
+		// partial timing and a sibling writer. No target-dependent bits.
+		testing.expect_value(t, bits, i64(0x54c1))
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_strings WHERE val LIKE '%canary%' OR val LIKE '%Guard_Event%' OR val LIKE '%Validation_Refusal%' OR val LIKE '%Policy_Denial%'"), i64(0))
+		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM pragma_table_info('tool_calls') WHERE type != 'INTEGER'"), i64(0))
+	}
+	pruned, perr := memory_prune_expired_tool_calls(db, activation / 1000 + 181 * 86400)
+	testing.expect_value(t, perr, "")
+	testing.expect_value(t, pruned, 3)
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls"), i64(0))
+}
+
+@(test)
+memory_index_fact_columns_after_downgrade :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := tc_env_setup(t, "facts-downgrade")
+	db, err := memory_open_db(memory_db_path(), from_worker = true)
+	if err != "" do testing.fail_now(t, err)
+	defer sq.close(db)
+	// An older schema-12 build rebuilt tool_calls, but kept the activation marker.
+	testing.expect_value(t, sq.exec(db, `ALTER TABLE tool_calls DROP COLUMN fact_ver;
+		ALTER TABLE tool_calls DROP COLUMN fact_bits;`), "")
+	activation := tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'")
+	testing.expect(t, activation > 0)
+	file := fmt.tprintf("%s/sessions/--repo--/fresh.jsonl", env.pi_agent)
+	testing.expect(t, tk_write(file, fmt.tprintf(`{{"type":"session","id":"fresh","cwd":%q}}
+{{"type":"message","message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"r","name":"read","arguments":{{"path":"x"}}}}]}}}}
+{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"r","isError":false}}}}
+`, env.proj, activation, activation)))
+	job := memory_sync_job_make(full = false)
+	defer memory_sync_job_free(job)
+	stats, sync_err := memory_sync_run_job(job)
+	testing.expect_value(t, sync_err, "")
+	testing.expect_value(t, stats.indexed, 1)
+	testing.expect_value(t, tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'"), activation)
+	testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=1 AND fact_bits>0"), i64(1))
+}
+
+// Same files and timestamps, different histories. Only the query's execution
+// time and SQLite's row/intern ids may differ, not the rows or tool facts.
+@(test)
+memory_index_equivalent_histories :: proc(t: ^testing.T) {
+	home := tk_atlas_dirs(t, "histories")
+	// Cleanups run in reverse: stop sync before restoring the home, then
+	// invalidate the account cache after restoring the original environment.
+	testing.cleanup(t, proc(_: rawptr) {claude_accounts_gen += 1}, nil)
+	tk_atlas_use(t, home)
+	account := fmt.tprintf("%s/default", home.root)
+	tk_env(t, "HOME", home.root)
+	tk_env(t, "CLAUDE_CONFIG_DIR", account)
+	tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/pi", home.root))
+	tk_env(t, "CODEX_HOME", fmt.tprintf("%s/codex", home.root))
+	tk_env_unset(t, "COPILOT_HOME")
+	memory_sync_reset()
+	testing.cleanup(t, proc(_: rawptr) {memory_sync_reset()}, nil)
+	tk_atlas_state(home.notes)
+	claude_accounts_gen += 1
+	project := fmt.tprintf("%s/alpha", home.root)
+	other := fmt.tprintf("%s/beta", home.root)
+	alternate := fmt.tprintf("%s/alternate", home.root)
+	for dir in ([]string{project, other, account, alternate}) do os.make_directory_all(dir)
+	state.settings.claude_accounts = make([dynamic]Claude_Account_Setting, context.temp_allocator)
+	append(&state.settings.claude_accounts, Claude_Account_Setting{dir = alternate, label = "Alternate", added = true})
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 10, cwd = project, label = "alpha"})
+
+	db, err := memory_open_db(memory_db_path(), from_worker = true)
+	if !testing.expectf(t, err == "", "open memory index: %s", err) do return
+	defer sq.close(db)
+	activation := tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'")
+	testing.expect(t, activation > 0)
+	stamp := log_stamp(time.unix(activation / 1000 + 1, 0))
+	body :: proc(dir, stamp, name, tool: string) -> string {
+		return fmt.tprintf(`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"quartz %s"}}}}
+{{"type":"assistant","cwd":%q,"timestamp":%q,"message":{{"role":"assistant","content":[{{"type":"tool_use","id":%q,"name":%q,"input":{{"file_path":"sample"}}}}]}}}}
+{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":%q,"is_error":false,"content":"ok"}}]}}}}
+`, dir, stamp, name, dir, stamp, name, tool, dir, stamp, name)
+	}
+	sync_index :: proc(t: ^testing.T, indexed: int, full := false) -> (Memory_Sync_Stats, bool) {
+		job := memory_sync_job_make(full = full)
+		defer memory_sync_job_free(job)
+		stats, err := memory_sync_run_job(job)
+		if !testing.expectf(t, err == "", "sync memory index: %s", err) do return {}, false
+		testing.expect_value(t, stats.indexed, indexed)
+		testing.expect(t, !stats.incomplete && !stats.budget_paused)
+		// Direct sync, not the worker: don't reuse a previous materialized query.
+		memory_query_cache_clear()
+		return stats, true
+	}
+	query :: proc(t: ^testing.T, matches: int, all := false) -> (string, bool) {
+		r := run_command(Memory_Query{
+			sql = `SELECT s.*, e.body FROM sessions s JOIN events e USING(session_id)
+			       WHERE instr(e.body,'quartz') > 0 ORDER BY s.session_id, e.seq`,
+			project_id = all ? 0 : 10, all_accounts = all,
+		}, Caller{kind = .UI})
+		if !testing.expectf(t, r.ok, "memory query: %s", r.error) do return "", false
+		o, ok := mem_parse_data(t, r.data)
+		rows, has_rows := o["rows"].(json.Array)
+		if !testing.expectf(t, ok && has_rows && len(rows) == matches, "expected %d matches: %s", matches, r.data) do return "", false
+		// Compare the entire response byte for byte except for per-request timing.
+		start := strings.index(r.data, `,"elapsed_ms":`)
+		if !testing.expectf(t, start >= 0, "missing query timing: %s", r.data) do return "", false
+		end := strings.index_byte(r.data[start+1:], ',')
+		if !testing.expectf(t, end >= 0, "unterminated query timing: %s", r.data) do return "", false
+		return strings.concatenate({r.data[:start], r.data[start+1+end:]}, context.temp_allocator), true
+	}
+	calls :: proc(t: ^testing.T, db: ^sq.DB) -> (string, bool) {
+		st, err := sq.prepare(db, `SELECT count(*), sum(fact_ver > 0 AND fact_bits != 0),
+			json_group_array(json_array(s.session_id, ts_ms, call_id_hash, is_bridge_id,
+				m.val, t.val, o.val, arg_hash, is_error, is_benign_err, e.val, duration_ms,
+				dur_reliable, retry_pos, turn_idx, is_polling, fact_ver, fact_bits) ORDER BY s.session_id)
+			FROM tool_calls c LEFT JOIN sources s USING(source_id)
+			LEFT JOIN tool_strings m ON m.id = c.model_id LEFT JOIN tool_strings t ON t.id = c.tool_id
+			LEFT JOIN tool_strings o ON o.id = c.op_id LEFT JOIN tool_strings e ON e.id = c.err_sig_id`)
+		if !testing.expectf(t, err == "", "prepare tool rows: %s", err) do return "", false
+		defer sq.finalize(st)
+		rc := sq.step(st)
+		if !testing.expectf(t, rc == sq.ROW, "tool rows unavailable: %v", rc) do return "", false
+		testing.expect_value(t, sq.column_int64(st, 0), i64(2))
+		testing.expect_value(t, sq.column_int64(st, 1), i64(2))
+		return sq.column_text(st, 2), true
+	}
+	a := fmt.tprintf("%s/projects/sample/a.jsonl", account)
+	b := fmt.tprintf("%s/projects/sample/b.jsonl", account)
+	first := body(project, stamp, "first", "Read")
+	second := body(project, stamp, "second", "Write")
+	testing.expect(t, tk_write(a, body(project, stamp, "obsolete", "Edit")))
+	if _, ok := sync_index(t, 1); !ok do return
+	testing.expect(t, tk_write(a, first))
+	if _, ok := sync_index(t, 1); !ok do return
+	testing.expect(t, tk_write(b, second))
+	base, ok := sync_index(t, 1)
+	if !ok do return
+	testing.expect(t, base.docs == 2 && base.chunks > 0)
+	rows, query_ok := query(t, 2)
+	if !query_ok do return
+	tools, calls_ok := calls(t, db)
+	if !calls_ok do return
+	for rebuild in ([]bool{true, false}) {
+		stats: Memory_Sync_Stats
+		if rebuild {
+			stats, ok = sync_index(t, 2, full = true)
+		} else {
+			// Force B before A regardless of filesystem enumeration order.
+			testing.expect(t, os.remove(a) == nil && os.remove(b) == nil)
+			if stats, ok := sync_index(t, 0); !ok || !testing.expect_value(t, stats.docs, 0) do return
+			testing.expect(t, tk_write(b, second))
+			if _, ok := sync_index(t, 1); !ok do return
+			testing.expect(t, tk_write(a, first))
+			stats, ok = sync_index(t, 1)
+		}
+		if !ok do return
+		testing.expect_value(t, stats.docs, base.docs)
+		testing.expect_value(t, stats.chunks, base.chunks)
+		if got, ok := query(t, 2); !ok || !testing.expect_value(t, got, rows) do return
+		if got, ok := calls(t, db); !ok || !testing.expect_value(t, got, tools) do return
+	}
+	// Both additions really match when unscoped; neither changes the default
+	// account's results for alpha, even though each shares one scope dimension.
+	testing.expect(t, tk_write(fmt.tprintf("%s/projects/other/c.jsonl", account), body(other, stamp, "outside", "Read")))
+	if stats, ok := sync_index(t, 1); !ok || !testing.expect_value(t, stats.docs, 3) do return
+	if _, ok := query(t, 3, all = true); !ok do return
+	if got, ok := query(t, 2); !ok || !testing.expect_value(t, got, rows) do return
+	testing.expect(t, tk_write(fmt.tprintf("%s/projects/sample/d.jsonl", alternate), body(project, stamp, "alternate", "Read")))
+	if stats, ok := sync_index(t, 1); !ok || !testing.expect_value(t, stats.docs, 4) do return
+	if _, ok := query(t, 4, all = true); !ok do return
+	if got, ok := query(t, 2); !ok || !testing.expect_value(t, got, rows) do return
+}

@@ -231,7 +231,7 @@ test("Insights: opening it only reads (Cases with muted ones, the overview, the 
           : { ok: true, data: {} },
     );
     await mount(bundle, root, app, "insights");
-    assert.deepEqual(commands.map((c) => c.type).sort(), ["atlas_cases_list", "atlas_overview", "rule_list"]);
+    assert.deepEqual(commands.map((c) => c.type).sort(), ["atlas_cases_list", "atlas_overview", "loop_findings_list", "rule_list"]);
     assert.deepEqual(commands.find((c) => c.type === "atlas_cases_list"), { type: "atlas_cases_list", include_muted: true });
     assert.equal(commands.some((c) => c.type === "atlas_problems"), false, "no standalone Problems list: Problems are a detector Case's drill-down");
     assert.equal(root.find((el) => el.getAttribute("aria-label") === "Problem window"), null);

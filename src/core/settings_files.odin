@@ -283,7 +283,7 @@ credential_snapshot :: proc(allocator := context.allocator) -> Credential_Snapsh
 	}
 
 	// Copilot dirs & COPILOT_HOME sensitive files/folders (lowercased for APFS parity)
-	if h, ok := env_lookup(child_base_env(), "COPILOT_HOME"); ok && filepath.is_abs(h) {
+	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
 		ch, _ := filepath.clean(h, context.temp_allocator)
 		base := strings.trim_right(ch, "/")
 		for f in COPILOT_SENSITIVE_FILES {

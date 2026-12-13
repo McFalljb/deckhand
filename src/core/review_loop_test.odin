@@ -255,7 +255,7 @@ review_invariants_papercuts_and_breaker :: proc(t: ^testing.T) {
 		defer delete(sub_t.cleanups)
 		_ = rl_env(&sub_t, "rl-td-inner")
 		atlas_health_record_outcome("test/review-model", "failed", `{"type":"error","status":401,"message":"unauthorized"}`, "")
-		_, _, serr := pending_proposals_stage({kind = "triggered_lesson", signature = "sig-td-1", trigger_kind = "err_sig", trigger_key = "bash:td_err", summary = "td", mem_text = "Run checks.", mem_kind = "lesson"}, context.temp_allocator)
+		_, _, serr := pending_proposals_stage({kind = "policy", signature = "sig-td-1", summary = "td", policy_kind = POLICY_KIND_EXACT_RETRY, policy_threshold = 3}, context.temp_allocator)
 		testing.expect(t, state.auth_paused_model == "test/review-model" && state.review_provider_error != "" && serr == "" && pending_proposals_count_fast() == 1)
 		saved_ctx := context
 		#reverse for c in sub_t.cleanups { context = c.ctx; c.procedure(c.user_data) }
@@ -633,7 +633,7 @@ review_inventory_acl_and_model_contracts :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Skill_Write{op = "add", name = "inventory-demo-skill", description = "Check demo build steps", body = sk_body}, ui).ok)
 	r_draft, _ := skill_write_apply({op = "add", name = "inventory-draft-skill", description = "DRAFT_SKILL_SENTINEL", body = sk_body}, REVIEW_CALLER, agent_proposed = true)
 	testing.expect(t, r_draft.ok && strings.contains(r_draft.data, `"status":"draft"`))
-	_, _, _ = pending_proposals_stage({kind = "memory", signature = "sig-inv", summary = "UNAPPROVED_PENDING_SENTINEL", mem_text = "UNAPPROVED_PENDING_SENTINEL", mem_kind = "lesson"}, context.temp_allocator)
+	_, _, _ = pending_proposals_stage({kind = "policy", signature = "sig-inv", summary = "UNAPPROVED_PENDING_SENTINEL", policy_kind = POLICY_KIND_EXACT_RETRY, policy_threshold = 3}, context.temp_allocator)
 	rl_write(fmt.tprintf("%s/AGENTS.md", proj_a), "UNTRUSTED_REPO_AGENTS_SENTINEL\n")
 
 	forbidden := []string{locked_id, "JOB_SOURCE_SENTINEL", "WEB_CASE_SENTINEL", "UNTRUSTED_WEB_SENTINEL", "inventory-draft-skill", "UNTRUSTED_REPO_AGENTS_SENTINEL", "UNAPPROVED_PENDING_SENTINEL", "Old legacy preference", "Beta-only scoped recall note", "<<<EVIL_FENCE>>>"}
@@ -894,11 +894,11 @@ review_typed_proposals_routing_dedup_and_refs :: proc(t: ^testing.T) {
 		_ = rl_fake_pi(env, name, fmt.tprintf("if [ -n \"$DECKHAND_SOCKET\" ] || [ -n \"$DECKHAND_TOKEN\" ]; then exit 2; fi\nhas_nt=0\nfor a in \"$@\"; do [ \"$a\" = \"--no-tools\" ] && has_nt=1; if [ \"$a\" = \"-e\" ] || [ \"$a\" = \"--tools\" ]; then exit 3; fi; done\n[ \"$has_nt\" -eq 1 ] || exit 4\ncat > \"$DECKHAND_RUN_DIR/stdin.txt\"\ncat %q\n", payload_file))
 	}
 
-	// A. E2E Free/Free dials: rejects legacy & untargeted, stages triggered_lesson, idle_tick harvests, 2nd run consolidates, 0 auto-writes.
+	// A. E2E Free/Free dials: rejects legacy & untargeted, stages fix_brief, idle_tick harvests, 2nd run consolidates, 0 auto-writes.
 	state.settings.dial_atlas_memory, state.settings.dial_atlas_skills = .Free, .Free
 	p1_file := fmt.tprintf("%s/p1.ndjson", env.root)
 	fence := "```"
-	p1_txt := fmt.tprintf("Findings:\n\n%sjson\n{{\"lessons\":[{{\"text\":\"Run boundary.\",\"kind\":\"lesson\",\"why\":\"r\"}}],\"skills\":[{{\"name\":\"review-strict-skill\",\"description\":\"d\",\"body\":\"1. Run true.\",\"evidence\":\"e\",\"why\":\"w\"}}],\"proposals\":[{{\"kind\":\"lesson\",\"content\":\"Run boundary.\"}},{{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:core_boundary_err\",\"content\":\"Run scripts/check-core-boundary.sh before committing.\",\"why\":\"review\"}}]}}\n%s\n", fence, fence)
+	p1_txt := fmt.tprintf("Findings:\n\n%sjson\n{{\"lessons\":[{{\"text\":\"Run boundary.\",\"kind\":\"lesson\",\"why\":\"r\"}}],\"skills\":[{{\"name\":\"review-strict-skill\",\"description\":\"d\",\"body\":\"1. Run true.\",\"evidence\":\"e\",\"why\":\"w\"}}],\"proposals\":[{{\"kind\":\"lesson\",\"content\":\"Run boundary.\"}},{{\"kind\":\"fix_brief\",\"target\":\"build\",\"summary\":\"Run core boundary\",\"cause\":\"forgotten before commit\",\"content\":\"Run scripts/check-core-boundary.sh before committing.\",\"evidence_turns\":[{{\"from_turn\":1,\"to_turn\":1}}]}}]}}\n%s\n", fence, fence)
 	rl_write(p1_file, strings.concatenate({learn_test_ndjson(p1_txt), "\n"}, context.temp_allocator))
 	write_checked_pi(env, "fake-pi-1", p1_file)
 
@@ -906,10 +906,10 @@ review_typed_proposals_routing_dedup_and_refs :: proc(t: ^testing.T) {
 	testing.expect(t, r1.ok && review_wait_worker_done_for_test(20 * time.Second))
 	review_idle_tick()
 	props1, _ := pending_proposals_snapshot(context.temp_allocator)
-	testing.expect(t, !review_is_running() && len(props1) == 1 && props1[0].kind == "triggered_lesson" && props1[0].trigger_key == "bash:core_boundary_err" && !strings.contains(props1[0].scope_projects, "other-unrelated") &&
+	testing.expect(t, !review_is_running() && len(props1) == 1 && props1[0].kind == "fix_brief" && !strings.contains(props1[0].scope_projects, "other-unrelated") &&
 		!os.exists(fmt.tprintf("%s/memory/MEMORY.md", env.notes)) && !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", env.notes)) && !os.exists(fmt.tprintf("%s/skills/review-strict-skill/SKILL.md", env.notes)))
-	if ab, ok := rl_scan_run_file(env, "applied.json", `"triggered_lesson"`); testing.expect(t, ok) {
-		testing.expect(t, strings.contains(ab, `"ok":true`) && strings.contains(ab, `"kind":"lesson","status":"rejected"`) && strings.contains(ab, `"kind":"triggered_lesson","status":"pending"`))
+	if ab, ok := rl_scan_run_file(env, "applied.json", `"fix_brief"`); testing.expect(t, ok) {
+		testing.expect(t, strings.contains(ab, `"ok":true`) && strings.contains(ab, `"kind":"lesson","status":"rejected"`) && strings.contains(ab, `"kind":"fix_brief","status":"pending"`))
 	}
 	r2, _ := review_run_apply({session_id = "s-j2", harness = "claude", project = "/work/deckhand", transcript_path = tr_path}, ui)
 	testing.expect(t, r2.ok && review_wait_for_idle(20*time.Second) && pending_proposals_count_fast() == 1)
@@ -936,57 +936,19 @@ review_typed_proposals_routing_dedup_and_refs :: proc(t: ^testing.T) {
 	ab_sec, ok_sec := rl_scan_run_file(env, "applied.json", "unsupported proposal kind")
 	testing.expect(t, used_rec > 0 && ok_sec && !strings.contains(ab_sec, sk_canary))
 
-	// C. Direct apply matrix: pause race, untargeted/cap-of-3, Recall & Loaded dedup, mem_refs consolidation & approval.
+	// C. Direct apply matrix: pause race & untargeted/retired rejection.
 	_ = os.remove(pending_proposals_path()); pending_proposals_reset_cache_for_test(); _ = pending_proposals_refresh()
-	repo_a, repo_b := fmt.tprintf("%s/Users/alice/workspace/repo-a", env.root), fmt.tprintf("%s/Users/alice/workspace/repo-b", env.root)
-	_ = os.make_directory_all(fmt.tprintf("%s/.git", repo_a)); _ = os.make_directory_all(fmt.tprintf("%s/.git", repo_b))
-	canon_a, canon_b := scope_canonical_repo_root(repo_a, context.temp_allocator), scope_canonical_repo_root(repo_b, context.temp_allocator)
+	repo_a := fmt.tprintf("%s/Users/alice/workspace/repo-a", env.root)
+	_ = os.make_directory_all(fmt.tprintf("%s/.git", repo_a))
+	canon_a := scope_canonical_repo_root(repo_a, context.temp_allocator)
 
 	state.settings.learning_paused = true
-	ap_p, ok_p := rl_apply_typed(env, "run-pause", "s-p", "deckhand", canon_a, `{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:m","content":"Run checks","why":"t"}]}`)
+	ap_p, ok_p := rl_apply_typed(env, "run-pause", "s-p", "deckhand", canon_a, `{"proposals":[{"kind":"fix_brief","target":"build","cause":"slow","content":"Run checks"}]}`)
 	testing.expect(t, ok_p && strings.contains(ap_p, "learning is off or paused") && pending_proposals_refresh() == 0)
 	state.settings.learning_paused = false
 
 	ap_u, ok_u := rl_apply_typed(env, "run-unt", "s-u", "repo-a", canon_a, `{"proposals":[{"kind":"lesson","content":"Dark"},{"kind":"memory","target":"loaded","content":"Short"},{"kind":"skill","target":"s","content":"1. go vet"},{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"","content":"No key"}]}`)
-	testing.expect(t, ok_u && strings.count(ap_u, `"status":"rejected"`) == 3 && !strings.contains(ap_u, `"status":"pending"`) && pending_proposals_refresh() == 0)
-
-	r_sc, r_gl := "Run core boundary script before committing PRs", "Prefer ripgrep over grep for fast codebase searches"
-	l_sc, l_un := "Use SQLite WAL mode for local index databases", "Keep Odin parser unit tests deterministic with fixtures"
-	rl_write(fmt.tprintf("%s/memory/recall/lesson.md", env.notes), fmt.tprintf("- [kind:lesson v:1 src:user_approved] %s [scope: projects=%s] <!-- ^mem_abcd1234 -->\n- [kind:lesson v:1 src:user_approved] Run cargo clippy [scope: projects=%s] <!-- ^mem_ef567890 -->\n- [kind:preference v:1 src:user_approved] %s <!-- ^mem_cc33dd44 -->\n", r_sc, canon_a, canon_b, r_gl))
-	rl_write(fmt.tprintf("%s/memory/MEMORY.md", env.notes), fmt.tprintf("- [kind:lesson v:1 src:user_approved] %s [scope: projects=%s] <!-- ^mem_aa112233 -->\n- [kind:lesson v:1 src:user_approved] %s <!-- ^mem_bb445566 -->\n", l_sc, canon_a, l_un))
-	ap_rd, _ := rl_apply_typed(env, "run-rdup", "s-rd", "repo-a", canon_a, fmt.tprintf(`{{"proposals":[{{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:b1","content":%q,"why":"d1"}},{{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:b2","content":%q,"why":"d2"}}]}}`, r_sc, r_gl))
-	state.settings.dial_atlas_memory = .Balanced
-	ap_ld, _ := rl_apply_typed(env, "run-ldup", "s-ld", "repo-a", canon_a, fmt.tprintf(`{{"proposals":[{{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:w1","content":%q,"why":"d3"}},{{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:w2","content":%q,"why":"d4"}}]}}`, l_sc, l_un))
-	testing.expect(t, strings.count(ap_rd, "duplicates an existing Recall entry") == 2 && strings.count(ap_ld, "duplicates an existing Loaded (MEMORY.md) entry") == 2 && pending_proposals_refresh() == 0)
-
-	_ = os.remove(fmt.tprintf("%s/memory/recall/lesson.md", env.notes))
-	tr1, tr2 := fmt.tprintf("%s/pr4-s1.jsonl", env.claude), fmt.tprintf("%s/pr4-s2.jsonl", env.claude)
-	rl_write(tr1, `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always check citations."}}`+"\n")
-	rl_write(tr2, `{"type":"user","cwd":"/work/deckhand","message":{"role":"user","content":"Always check citations."}}`+"\n")
-	tr1_r, tr2_r := fs_real(tr1), fs_real(tr2)
-	sid1, sid2 := memory_session_id(tr1_r), memory_session_id(tr2_r)
-	testing.expect(t, memory_ref_ok(sid1) && memory_ref_ok(sid2) && sid1 != sid2)
-	cite_p := `{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:core_boundary_err","content":"Run scripts/check-core-boundary.sh before committing core changes.","why":"observed"}]}`
-	ap_c1, _ := rl_apply_typed(env, "run-cite", "rev-1", "deckhand", "/work/deckhand", cite_p, tr1_r, "a1.json")
-	pending_proposals_reset_cache_for_test(); _ = pending_proposals_refresh()
-	l1, _ := proposal_list_apply({limit = 20}, ui)
-	_, _ = rl_apply_typed(env, "run-cite", "rev-2", "deckhand", "/work/deckhand", cite_p, tr2_r, "a2.json")
-	l2, _ := proposal_list_apply({limit = 20}, ui)
-	both := fmt.tprintf("%s,%s", sid1, sid2)
-	testing.expect(t, strings.contains(ap_c1, `"status":"pending"`) && strings.contains(l1.data, fmt.tprintf(`"mem_refs":%q`, sid1)) && strings.contains(l2.data, fmt.tprintf(`"mem_refs":%q`, both)))
-	if vl2, err := json.parse_string(l2.data, .JSON, true, context.temp_allocator); testing.expect(t, err == nil) {
-		items := vl2.(json.Object)["proposals"].(json.Array)
-		if testing.expect_value(t, len(items), 1) {
-			ra, _ := proposal_approve_apply({id = string(items[0].(json.Object)["id"].(json.String))}, ui)
-			mraw, merr := os.read_entire_file(fmt.tprintf("%s/memory/recall/lesson.md", env.notes), context.temp_allocator)
-			testing.expect(t, ra.ok && merr == nil && strings.contains(string(mraw), fmt.tprintf("refs:%s", both)) && strings.contains(string(mraw), "bash:core_boundary_err"))
-		}
-	}
-	state.settings.dial_atlas_memory = .Free
-	_ = os.remove(fmt.tprintf("%s/memory/recall/lesson.md", env.notes))
-	_, _ = rl_apply_typed(env, "run-cite", "rev-free", "deckhand", "/work/deckhand", `{"proposals":[{"kind":"triggered_lesson","trigger_kind":"err_sig","trigger_key":"bash:citation_err","content":"Free-mode lesson preserves transcript session citation.","why":"free"}]}`, tr1_r, "a3.json")
-	lf, _ := proposal_list_apply({limit = 20}, ui)
-	testing.expect(t, !os.exists(fmt.tprintf("%s/memory/recall/lesson.md", env.notes)) && strings.contains(lf.data, fmt.tprintf(`"mem_refs":%q`, sid1)) && strings.contains(lf.data, "Free-mode lesson preserves"))
+	testing.expect(t, ok_u && strings.count(ap_u, `"status":"rejected"`) >= 3 && !strings.contains(ap_u, `"status":"pending"`) && pending_proposals_refresh() == 0)
 }
 
 // ---- 6. Target selection, caller taint matrix & Harness Health (classifier + exhaustive FSM twin + E2E) ----

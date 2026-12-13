@@ -18,7 +18,7 @@ Atlas_Overview :: struct {}
 // Syncs state.atlas_pending, state.memory_indexing, state.memory_sync_gen,
 // state.review_provider_error, and state.auth_paused_model from in-memory state only (zero disk I/O).
 atlas_live_state_sync :: proc() {
-	pending := mod_pending_count_fast() + rule_pending_count_fast() + pending_proposals_count_fast()
+	pending := mod_pending_count_fast() + pending_proposals_count_fast()
 	indexing := memory_sync_is_running()
 	sync_gen := memory_sync_completed_gen()
 	hh := atlas_health_snapshot(context.temp_allocator)
@@ -44,7 +44,7 @@ existing_path :: proc(p: string) -> string {
 
 atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool) {
 	pending_mods := mod_pending_count_refresh()
-	pending_rules := rule_pending_count_refresh()
+	pending_rules := 0 // retired (grow-only wire compatibility)
 	pending_proposals := pending_proposals_refresh()
 	_ = atlas_cases_refresh()
 	draft_skills := skill_draft_count()

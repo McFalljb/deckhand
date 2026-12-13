@@ -1386,18 +1386,6 @@ subcommand_wire :: proc(t: ^testing.T) {
 			`{"type":"skill_record_use","name":"deploy-check","trigger":"agent","harness":"claude","cost_delta_usd":0.020000}`},
 		{{"skill", "recall", "--limit", "3", "check", "deploy"},
 			`{"type":"memory_recall","prompt":"check deploy","limit":3}`},
-		{{"rules", "list", "--status", "pending"},
-			`{"type":"rule_list","status":"pending"}`},
-		{{"rules", "propose", "--kind", "global", "--file", "AGENTS.md", "--add", "- Run tests.", "--evidence", "Caught bug", "--friction", "ci-breaks", "--baseline-rate", "0.25"},
-			`{"type":"rule_propose","target_kind":"global","target_file":"AGENTS.md","add_lines":["- Run tests."],"evidence":"Caught bug","target_friction":"ci-breaks","baseline_rate":0.25}`},
-		{{"rules", "approve", "rulep_12345678"},
-			`{"type":"rule_approve","proposal_id":"rulep_12345678"}`},
-		{{"rules", "reject", "rulep_12345678"},
-			`{"type":"rule_approve","proposal_id":"rulep_12345678","reject":true}`},
-		{{"rules", "prune", "--min-age-days", "90"},
-			`{"type":"rule_prune","min_age_days":90}`},
-		{{"rules", "lint", "--project-id", "42"},
-			`{"type":"rule_drift_lint","project_id":42}`},
 		{{"skill", "use", "my-skill", "--trigger", "agent", "--harness", "copilot"},
 			`{"type":"skill_record_use","name":"my-skill","trigger":"agent","harness":"copilot"}`},
 		{{"memory", "search", "hello", "--harness", "copilot"},
@@ -1462,8 +1450,6 @@ subcommand_refusals :: proc(t: ^testing.T) {
 		{"papercut", "--target", "bogus", "--name", "x", "--tried", "a", "--expected", "b", "--actual", "c"},
 		{"skill", "use", "deploy-check", "--trigger", "bogus", "--harness", "pi"},
 		{"skill", "recall"},
-		{"rules", "propose", "--kind", "bogus", "--file", "AGENTS.md", "--add", "x", "--evidence", "e", "--friction", "f"},
-		{"rules", "approve"},
 		{"memory", "sessions", "--limit", "101"},
 		{"memory", "query", "SELECT 1", "--limit", "101"},
 		{"memory", "write", "--op", "add", "--refs", "   ", "text"},
@@ -2347,7 +2333,7 @@ hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
 	testing.expect_value(t, get_text(get_obj(out_obj(&c_en), "hookSpecificOutput"), "additionalContext"), nudge)
 }
 
-// memory, papercut, review, skill, curator and rules send one command and print its reply the
+// memory, papercut, review and skill send one command and print its reply the
 // same way (run_core_subcommand): usage 2, a transport or core error 1, ok 0 with the data
 @(test)
 cli_core_subcommands_reply :: proc(t: ^testing.T) {
@@ -2367,7 +2353,6 @@ cli_core_subcommands_reply :: proc(t: ^testing.T) {
 		{{"papercut", "list"}, "papercut list", "papercut_list", PAPERCUT_USAGE, {"papercut", "list", "--target", "bogus"}, DEFAULT_TIMEOUT_MS, "papercut list", "--target must be skill, tool, or deckhand"},
 		{{"review", "status"}, "review status", "review_digest", REVIEW_USAGE, {"review", "bogus"}, DEFAULT_TIMEOUT_MS, "review", `unknown review subcommand "bogus" (expected digest, run, or status)`},
 		{{"skill", "list"}, "skill list", "skill_list", SKILL_USAGE, {"skill", "nope"}, DEFAULT_TIMEOUT_MS, "skill", fmt.tprintf("unknown skill subcommand %q\n%s", "nope", SKILL_USAGE)},
-		{{"rules", "list"}, "rules list", "rule_list", RULES_USAGE, {"rules", "nope"}, DEFAULT_TIMEOUT_MS, "rules", fmt.tprintf("unknown rules subcommand %q\n%s", "nope", RULES_USAGE)},
 	}
 	for tc in cases {
 		ok_f: Fake

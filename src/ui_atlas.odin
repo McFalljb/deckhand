@@ -113,8 +113,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Prob_Occ_Toggle,
 	Prob_Occ_More,
 	Prob_Open_Finding,
-	Rule_Open_File,
-	Rule_Prune_Days,
 	Review_Run,
 	Proposal_Select,
 	Proposal_Toggle_Details,
@@ -175,10 +173,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Adoption_Restore_Remove,
 	Adoption_Restore_Confirm,
 	Adoption_Restore_Cancel,
-	Rule_Approve,
-	Rule_Reject,
-	Rule_Drift_Lint,
-	Rule_Prune,
 	Legacy_Go, // a moved Atlas view's card button: where it lives now (idx = its core.Atlas_View; atlas_page_open)
 	Health_Switch_Model, // the Harness Health banner (ui_atlas_banner.odin)
 	Health_Retry,
@@ -270,15 +264,11 @@ Atlas_Page_State :: struct {
 	proposals:           [dynamic]core.Atlas_Wire_Proposal,
 	prop_ui:             map[string]Atlas_Proposal_UI, // heap-keyed per-proposal local UI overrides
 
-	// Policies, Rejections, Mods, Adoptions, Rules, Ledger
+	// Policies, Rejections, Mods, Adoptions, Ledger
 	policies:       [dynamic]core.Atlas_Wire_Policy,
 	rejections:     [dynamic]core.Atlas_Wire_Rejection,
 	mods:           []core.Atlas_Wire_Mod,
 	adoptions:      []core.Atlas_Wire_Adoption,
-	rules_revision: u64, // an in-process refresh can replace the rule list before the next layout
-	rule_proposals: [dynamic]core.Atlas_Wire_Rule_Proposal,
-	tracked_rules:  []core.Atlas_Wire_Tracked_Rule,
-	drift_summary:  string, // in res[.Rules].arena
 	led_changes:    []core.Atlas_Wire_Ledger_Change,
 	led_oob_count:  int,
 	led_checked:    bool,
@@ -294,9 +284,8 @@ Atlas_Page_State :: struct {
 	prob_occ_req_append:  bool,
 	prob_occ_total:       int,
 	prob_occ_items:       [dynamic]Atlas_Wire_Problem_Occurrence,
-	prune_min_age_days:   int, // 30 | 60 | 90 | 180 (default 90)
 
-	// Skills & Rules search + tab scope filter
+	// Skills search + tab scope filter
 	sr_field:         Text_Field,
 	tab_scope_filter: Atlas_Tab_Scope_Filter,
 
@@ -398,7 +387,6 @@ atlas_page: Atlas_Page_State = {
 	tab                 = .Chat,
 	inbox_expanded      = -1,
 	inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
-	prune_min_age_days  = 90,
 	mem_s_all_projects  = true,
 	mem_s_all_accounts  = true,
 	mem_add_target      = "memory",
@@ -600,7 +588,6 @@ atlas_page_open :: proc(tab: Atlas_Tab = .Chat) {
 
 atlas_clear_tab_scope_filter :: proc() {
 	f := &atlas_page.tab_scope_filter
-	if f.active && f.project_root != "" do sp_inst_drop_proposal() // Instructions follows its own project again
 	delete(f.project_root)
 	delete(f.harness)
 	delete(f.model)
@@ -673,7 +660,6 @@ atlas_open_applied_to_tab :: proc() {
 	settings_page_open(.Instructions) // a fresh open clears an earlier filter (sp_open)
 	if !spage.on && !spage.open_op.active do return // it did not open: its error toast stays, no filter
 	atlas_set_tab_scope_filter(cwd, harness, model)
-	sp_inst_drop_proposal() // the page's project is the tab's now (sp_inst_effective_project)
 	toast_show(fmt.tprintf("Settings: showing what applies to %s", atlas_page.tab_scope_filter.label))
 	app.redraw = true
 }

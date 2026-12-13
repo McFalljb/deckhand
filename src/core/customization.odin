@@ -13,6 +13,7 @@ package core
 //       manifest.json
 //       payload/<basename>                      (original file or directory)
 
+import "core:crypto"
 import "core:crypto/sha2"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -1984,4 +1985,263 @@ adoption_restore_apply :: proc(c: Adoption_Restore, caller: Caller) -> (Result, 
 	strings.write_string(&b, `,"dest_path":`); json_quote(&b, m.dest_path)
 	fmt.sbprintf(&b, `,"restored":true,"removed_deckhand_copy":%s,"restored_symlinks":%d}}`, removed_copy ? "true" : "false", restored_symlinks)
 	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// ---- managed instructions, overrides & shared helpers ----
+
+MEMORY_INSTRUCTIONS_CONTEXT_MAX :: 16384
+INSTRUCTION_OVERRIDES_MAX_BYTES :: 16384
+
+Instruction_Override_Mode :: enum u8 {
+	Inherit,
+	Append,
+	Replace,
+}
+
+INSTRUCTION_OVERRIDE_MODE_NAMES := [Instruction_Override_Mode]string {
+	.Inherit = "inherit",
+	.Append  = "append",
+	.Replace = "replace",
+}
+
+@(private = "package")
+rules_mu: sync.Mutex
+
+rule_instructions_dir :: proc(allocator := context.temp_allocator) -> string {
+	root := memory_notes_root_dir(context.temp_allocator)
+	if root == "" do return ""
+	return fmt.aprintf("%s/instructions", root, allocator = allocator)
+}
+
+@(private = "package")
+instruction_harness_filename :: proc(harness: string) -> string {
+	switch strings.to_lower(strings.trim_space(harness), context.temp_allocator) {
+	case "pi":
+		return "pi.md"
+	case "claude":
+		return "CLAUDE.md"
+	case "codex":
+		return "codex.md"
+	case "agy":
+		return "agy.md"
+	case "copilot":
+		return "copilot.md"
+	}
+	return ""
+}
+
+@(private = "package")
+instruction_parse_mode :: proc(s: string) -> (Instruction_Override_Mode, bool) {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "inherit":
+		return .Inherit, true
+	case "append":
+		return .Append, true
+	case "replace":
+		return .Replace, true
+	}
+	return .Inherit, false
+}
+
+// Reads explicit override modes from <notes_root>/instructions/overrides.json (if present and valid).
+@(private = "package")
+instruction_read_overrides_map :: proc(allocator := context.temp_allocator, input: ^string = nil, valid: ^bool = nil) -> map[string]Instruction_Override_Mode {
+	out := make(map[string]Instruction_Override_Mode, 4, allocator)
+	raw: string
+	if input != nil {
+		raw = input^
+	} else {
+		idir := rule_instructions_dir(context.temp_allocator)
+		if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return out
+		opath := fmt.tprintf("%s/overrides.json", idir)
+		exists: bool
+		err: string
+		raw, exists, err = memory_read_text_nofollow(opath, context.temp_allocator)
+		if err != "" || !exists do return out
+	}
+	if len(raw) == 0 || len(raw) > INSTRUCTION_OVERRIDES_MAX_BYTES do return out
+	val, perr := jg.parse_string(raw, allocator = context.temp_allocator)
+	if perr != nil do return out
+	obj, ok := val.(json.Object)
+	if !ok do return out
+	if valid != nil do valid^ = true
+	for h in ([5]string{"pi", "claude", "codex", "agy", "copilot"}) {
+		if s, sok := obj[h].(json.String); sok {
+			if m, mok := instruction_parse_mode(s); mok {
+				out[h] = m
+			}
+		}
+	}
+	return out
+}
+
+// Effective override mode for harness ("pi", "claude", "codex", "agy", "copilot"):
+// - Explicit value in <notes_root>/instructions/overrides.json when present;
+// - Otherwise "append" if <notes_root>/instructions/<H>.md exists and is non-empty;
+// - Otherwise "inherit".
+@(private = "package")
+instruction_override_mode :: proc(harness: string) -> Instruction_Override_Mode {
+	h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
+	fname := instruction_harness_filename(h)
+	if fname == "" do return .Inherit
+
+	ov := instruction_read_overrides_map(context.temp_allocator)
+	if m, found := ov[h]; found {
+		return m
+	}
+
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir != "" && !memory_is_symlink_path(idir) && os.is_dir(idir) {
+		fpath := fmt.tprintf("%s/%s", idir, fname)
+		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
+		if err == "" && exists && strings.trim_space(text) != "" {
+			return .Append
+		}
+	}
+	return .Inherit
+}
+
+@(private = "file")
+rule_managed_files_for_harness :: proc(harness: string, allocator := context.temp_allocator) -> []string {
+	h := strings.to_lower(strings.trim_space(harness), context.temp_allocator)
+	fname := instruction_harness_filename(h)
+	out := make([dynamic]string, 0, 2, allocator)
+	if fname == "" {
+		append(&out, "AGENTS.md")
+		return out[:]
+	}
+	switch instruction_override_mode(h) {
+	case .Inherit:
+		append(&out, "AGENTS.md")
+	case .Append:
+		append(&out, "AGENTS.md")
+		append(&out, fname)
+	case .Replace:
+		append(&out, fname)
+	}
+	return out[:]
+}
+
+@(private = "file")
+rule_truncate_utf8_line :: proc(s: string, max_bytes: int) -> string {
+	if len(s) <= max_bytes do return s
+	cut := cut_utf8(s, max_bytes)
+	if nl := strings.last_index_byte(cut, '\n'); nl > 0 {
+		return cut[:nl + 1]
+	}
+	return cut
+}
+
+// Fast check whether any non-empty managed global instruction file exists for the given harness
+// under <notes_root>/instructions/ (refusing symlinks, never touching ~/.pi or ~/.claude dotfiles).
+@(private = "package")
+rule_has_managed_instructions :: proc(harness: string) -> bool {
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return false
+	for fname in rule_managed_files_for_harness(harness) {
+		fpath := fmt.tprintf("%s/%s", idir, fname)
+		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
+		if err == "" && exists && strings.trim_space(text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Loads managed global instruction files from <notes_root>/instructions/ for the target harness.
+// Refuses symlinks, skips missing or whitespace-only files, redacts any secrets via memory_redact,
+// never touches user dotfiles, shares budget fairly across multiple files so neither starves the
+// other, and bounds output to MEMORY_INSTRUCTIONS_CONTEXT_MAX bytes cleanly at a newline/UTF-8 boundary.
+@(private = "package")
+rule_load_managed_instructions :: proc(harness: string, allocator := context.temp_allocator) -> (raw, formatted: string, truncated: bool) {
+	idir := rule_instructions_dir(context.temp_allocator)
+	if idir == "" || memory_is_symlink_path(idir) || !os.is_dir(idir) do return "", "", false
+
+	Entry :: struct {
+		name: string,
+		text: string,
+	}
+	entries := make([dynamic]Entry, 0, 2, context.temp_allocator)
+	files := rule_managed_files_for_harness(harness, context.temp_allocator)
+	for fname in files {
+		fpath := fmt.tprintf("%s/%s", idir, fname)
+		text, exists, err := memory_read_text_nofollow(fpath, context.temp_allocator)
+		if err != "" || !exists do continue
+		if strings.trim_space(text) == "" do continue
+		redacted := memory_redact(text, context.temp_allocator)
+		if strings.trim_space(redacted) == "" do continue
+		append(&entries, Entry{name = fname, text = redacted})
+	}
+	if len(entries) == 0 do return "", "", false
+
+	header :: "# Deckhand Managed Instructions (user-approved rules)\n"
+	overhead := len(header)
+	for e in entries do overhead += len("\n## \n") + len(e.name) + 1
+	avail := max(0, MEMORY_INSTRUCTIONS_CONTEXT_MAX - overhead)
+
+	total_text := 0
+	for e in entries do total_text += len(e.text)
+	if total_text > avail {
+		truncated = true
+		if len(entries) == 2 {
+			half := avail / 2
+			b0, b1 := len(entries[0].text), len(entries[1].text)
+			if b0 <= half {
+				b1 = min(b1, avail - b0)
+			} else if b1 <= half {
+				b0 = min(b0, avail - b1)
+			} else {
+				b0 = half
+				b1 = avail - half
+			}
+			entries[0].text = rule_truncate_utf8_line(entries[0].text, b0)
+			entries[1].text = rule_truncate_utf8_line(entries[1].text, b1)
+		} else {
+			entries[0].text = rule_truncate_utf8_line(entries[0].text, avail)
+		}
+	}
+
+	rb := strings.builder_make(context.temp_allocator)
+	fb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&fb, header)
+	for e, idx in entries {
+		if idx > 0 do strings.write_byte(&rb, '\n')
+		strings.write_string(&rb, e.text)
+		if !strings.has_suffix(e.text, "\n") do strings.write_byte(&rb, '\n')
+
+		fmt.sbprintf(&fb, "\n## %s\n", e.name)
+		strings.write_string(&fb, e.text)
+		if !strings.has_suffix(e.text, "\n") do strings.write_byte(&fb, '\n')
+	}
+
+	raw_str := strings.to_string(rb)
+	fmt_str := strings.to_string(fb)
+	if len(raw_str) > MEMORY_INSTRUCTIONS_CONTEXT_MAX || len(fmt_str) > MEMORY_INSTRUCTIONS_CONTEXT_MAX {
+		truncated = true
+	}
+	raw_out := rule_truncate_utf8_line(raw_str, MEMORY_INSTRUCTIONS_CONTEXT_MAX)
+	fmt_out := rule_truncate_utf8_line(fmt_str, MEMORY_INSTRUCTIONS_CONTEXT_MAX)
+	if allocator == context.temp_allocator {
+		return raw_out, fmt_out, truncated
+	}
+	return strings.clone(raw_out, allocator), strings.clone(fmt_out, allocator), truncated
+}
+
+@(private = "package")
+rule_gen_id :: proc(prefix: string, allocator := context.temp_allocator) -> string {
+	rnd: [4]u8
+	crypto.rand_bytes(rnd[:])
+	return fmt.aprintf("%s_%s", prefix, string(hex.encode(rnd[:], context.temp_allocator)), allocator = allocator)
+}
+
+@(private = "package")
+rule_split_lines :: proc(raw: string, allocator := context.temp_allocator) -> [dynamic]string {
+	out := make([dynamic]string, allocator)
+	if raw == "" do return out
+	trimmed := strings.trim_right(raw, "\r\n")
+	if trimmed == "" do return out
+	for ln in strings.split_lines(trimmed, context.temp_allocator) {
+		append(&out, strings.clone(strings.trim_right(ln, "\r"), allocator))
+	}
+	return out
 }

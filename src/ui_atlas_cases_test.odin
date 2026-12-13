@@ -321,191 +321,25 @@ uac_obs_data :: proc(tick: i64, hits: int, step := 3, fallback := false, cid := 
 	return fmt.tprintf(`{{"observed_at":%d,"observed_tick_ns":%d,"step_s":%d,"step_fallback":%v,"count":1,"total":1,"cases":[{{"case_id":%q,"source_kind":"tool_problem","title":"Recurring error","status":"observed","severity_tier":2,"observed_hits":%d,"observed_days":2}}]}}`, time.time_to_unix(time.now()), tick, step, fallback, cid, hits)
 }
 
-// ---- Test 1: Exhaustive depth-3 linked-patch consent explorer (#585) + Case->Inbox jump & recovery ----
+// ---- Test 1: Case->Inbox jump interlock, recovery & join validation ----
 
 @(test)
-cases_inbox_jump_and_linked_patch_explorer :: proc(t: ^testing.T) {
+cases_inbox_jump_and_recovery :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := uac_setup(t, with_home = true, split_insights = true)
 	if env == nil do return
 
-	Patch_Witness :: enum {
-		Same_Preserved,
-		Moved_Disarmed,
-		Pin_Disarmed,
-		OldCore_Blocked,
-		Timeout_Disarmed,
-		Intervening_Rev_Disarmed,
-		Adjacent_Same_Row_Disarmed,
-		Adjacent_Shifted_Disarmed,
-	}
-
 	hs := core.home_session()
 	side := hs.panes[1].id
-	core.session_show_tab(hs, 811)
-	atlas_page.tab = .Inbox
-	atlas_page.visible_views = {.Inbox}
-
-	prop_json :: proc(pin: string, prefix := "", kind := "skill_patch", cid := "case") -> string {
-		return fmt.tprintf(`{{"proposals":[%s{{"id":"p","case_id":%q,"kind":%q,"skill_name":"widget","skill_op":"append_step","current_body_hash":"base","patch_review":%q,"scope_projects":"widget","scope_harnesses":"pi","scope_models":"model-a","patch_diff":["+ 2. Run test."],"case":{{"case_id":%q,"status":"change_ready","links_proposal":true}}}}]}}`, prefix, cid, kind, pin, cid)
-	}
 	key_a := sapp.Event{type = .KEY_DOWN, key_code = .A}
 
-	// Part A: Bounded-exhaustive depth-3 state-machine explorer (2 kinds x 6^3 = 432 sequences) over
-	// Case-linked skill patch ("skill_patch" and "skill" + skill_op) selection, list reloads
-	// (same / moved / pin changed / old-core empty pin), approval across mouse/keyboard/palette,
-	// timeout, intervening-revision completion, and same-revision adjacent dismissal (#585).
-	Patch_Act :: enum {Select_P, List_Same, List_Moved, List_Pin_New, List_Old_Core, Approve_And_Settle}
-	Twin :: struct {
-		row_p:        int,    // current index of "p" in proposals
-		pin:          string, // current patch_review of "p"
-		selected_idx: int,    // -1 if disarmed
-		armed_pin:    string,
-	}
-	N_ACT :: len(Patch_Act)
-	for kind in ([2]string{"skill_patch", "skill"}) {
-		hit: bit_set[Patch_Witness]
-		settle_n := 0
-		for seq in 0 ..< N_ACT * N_ACT * N_ACT {
-			atlas_page_cleanup()
-			atlas_page.tab = .Inbox
-			atlas_page.visible_views = {.Inbox}
-			atlas_proposals_apply({ok = true, data = prop_json("pin1", kind = kind)})
-			tw := Twin{row_p = 0, pin = "pin1", selected_idx = -1}
-			steps := [3]Patch_Act{Patch_Act(seq % N_ACT), Patch_Act((seq / N_ACT) % N_ACT), Patch_Act((seq / (N_ACT * N_ACT)) % N_ACT)}
-			for act, d in steps {
-				stage := fmt.tprintf("patch kind=%s seq=%d d=%d act=%v", kind, seq, d, act)
-				switch act {
-				case .Select_P:
-					atlas_page_click(atlas_proposal_hit(.Proposal_Select, tw.row_p))
-					tw.selected_idx = tw.row_p
-					tw.armed_pin = tw.pin
-				case .List_Same:
-					pre := tw.selected_idx
-					atlas_proposals_apply({ok = true, data = prop_json(tw.pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-					if pre >= 0 && tw.armed_pin == "" do tw.selected_idx = -1
-					if tw.selected_idx >= 0 do hit += {.Same_Preserved}
-				case .List_Moved:
-					stale := atlas_proposal_hit(.Proposal_Approve, tw.row_p)
-					next_row := tw.row_p == 0 ? 1 : 0
-					atlas_proposals_apply({ok = true, data = prop_json(tw.pin, next_row == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-					tw.row_p = next_row
-					if tw.selected_idx >= 0 {
-						tw.selected_idx, tw.armed_pin = -1, ""
-						atlas_page_click(stale)
-						_ = atlas_page_event(&key_a)
-						action_run("atlas_inbox_approve")
-						testing.expectf(t, uac_none(env, "proposal_approve"), "%s: moved card approved", stage)
-						hit += {.Moved_Disarmed}
-					}
-				case .List_Pin_New:
-					next_pin := tw.pin == "pin1" ? "pin2" : "pin1"
-					atlas_proposals_apply({ok = true, data = prop_json(next_pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-					tw.pin = next_pin
-					if tw.selected_idx >= 0 {
-						tw.selected_idx, tw.armed_pin = -1, ""
-						hit += {.Pin_Disarmed}
-					}
-				case .List_Old_Core:
-					atlas_proposals_apply({ok = true, data = prop_json("", tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-					tw.pin = ""
-					if tw.selected_idx >= 0 do tw.selected_idx, tw.armed_pin = -1, ""
-				case .Approve_And_Settle:
-					_ = atlas_page_event(&key_a)
-					if tw.selected_idx >= 0 && tw.pin != "" {
-						id, cmd := uac_cmd(env, "proposal_approve")
-						if !testing.expectf(t, id != "" && strings.contains(cmd, fmt.tprintf(`"patch_review":%q`, tw.pin)), "%s: %s", stage, cmd) do return
-						use_timeout := (settle_n & 1) == 0
-						settle_n += 1
-						if use_timeout {
-							// Timeout disarms linked patch.
-							atlas_page.ops[0].async.sent_at = time.Tick{_nsec = time.tick_now()._nsec - i64(ATLAS_ACTION_TIMEOUT + time.Second)}
-							_ = atlas_page_tick()
-							hit += {.Timeout_Disarmed}
-						} else {
-							// Intervening proposal_list bumps inbox_revision with unchanged card, then triage completes: still disarms!
-							rev_pre := atlas_page.inbox_revision
-							atlas_proposals_apply({ok = true, data = prop_json(tw.pin, tw.row_p == 1 ? `{"id":"m","kind":"memory"},` : "", kind = kind)})
-							testing.expect(t, atlas_page.inbox_revision != rev_pre && atlas_page.inbox_selected_id == "p")
-							uac_reply(env, id, fmt.tprintf(`"ok":true,"data":{{"approved":true,"id":"p","kind":%q,"case_id":"case"}}`, kind))
-							hit += {.Intervening_Rev_Disarmed}
-						}
-						tw.selected_idx, tw.armed_pin = -1, ""
-						_ = uac_sent(env)
-						for res in Atlas_Resource do atlas_load_clear(&atlas_page.res[res].load, abandon = false)
-					} else {
-						atlas_page_click(atlas_proposal_hit(.Proposal_Approve, tw.row_p))
-						action_run("atlas_inbox_approve")
-						testing.expectf(t, uac_none(env, "proposal_approve"), "%s: unauthorized approve", stage)
-						if tw.pin == "" && tw.selected_idx >= 0 do hit += {.OldCore_Blocked}
-					}
-				}
-				want_id := tw.selected_idx >= 0 ? "p" : ""
-				testing.expectf(t, atlas_page.inbox_selected == tw.selected_idx && atlas_page.inbox_selected_id == want_id, "%s: real=%d/%q twin=%d/%q", stage, atlas_page.inbox_selected, atlas_page.inbox_selected_id, tw.selected_idx, want_id)
-				uac_check_invariants(t, stage)
-			}
-		}
-		// Same-revision adjacent ordinary card triage: dismissing "m" at row 0 never silently arms "p"
-		// sliding into row 0 (neither via was_selected L855 nor via inbox_selected > cur_idx L858).
-		for shift_sel in ([2]bool{false, true}) {
-			atlas_page_cleanup()
-			atlas_page.tab = .Inbox
-			atlas_page.visible_views = {.Inbox}
-			atlas_proposals_apply({ok = true, data = prop_json("pin1", `{"id":"m","kind":"memory"},`, kind = kind)})
-			atlas_page_click(atlas_proposal_hit(.Proposal_Dismiss, 0))
-			did, _ := uac_cmd(env, "proposal_dismiss")
-			if !testing.expect(t, did != "", "dismiss adjacent m") do return
-			if shift_sel do atlas_page_click(atlas_proposal_hit(.Proposal_Select, 1))
-			testing.expectf(t, atlas_page.inbox_selected == (shift_sel ? 1 : 0) && atlas_page.inbox_selected_id == (shift_sel ? "p" : "m"), "pre-reply kind=%s shift=%v", kind, shift_sel)
-			uac_reply(env, did, `"ok":true`)
-			action_run("atlas_inbox_approve")
-			testing.expectf(t, atlas_page.inbox_selected == -1 && atlas_page.inbox_selected_id == "" && uac_none(env, "proposal_approve"), "adjacent dismiss kind=%s shift=%v", kind, shift_sel)
-			_ = uac_sent(env)
-			for res in Atlas_Resource do atlas_load_clear(&atlas_page.res[res].load, abandon = false)
-			hit += shift_sel ? {.Adjacent_Shifted_Disarmed} : {.Adjacent_Same_Row_Disarmed}
-		}
-		for w in Patch_Witness do testing.expectf(t, w in hit, "kind=%s: sometimes witness %v never reached", kind, w)
-	}
-
-	// Part B: Split-pane visible-but-unfocused partial-outcome warning reload + narrow 360pt recovery text & receipt UI.
-	atlas_page_cleanup()
-	atlas_page.tab = .Inbox
-	atlas_page.visible_views = {.Inbox, .Insights}
-	atlas_proposals_apply({ok = true, data = prop_json("pin1")})
-	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
-	shown := uac_render(860, 1600, .Inbox)
-	testing.expect(t, strings.contains(shown, "projects: widget") && strings.contains(shown, "harnesses: pi") && strings.contains(shown, "models: model-a"), "inherited axes")
-	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, 0))
-	aid, _ := uac_cmd(env, "proposal_approve")
-	core.pane_focus(hs, side)
-	atlas_page.tab = .Insights
-	uac_reply(env, aid, `"ok":true,"data":{"approved":true,"id":"p","kind":"skill_patch","warning":"Skill saved (change #7), but Case not updated."}`)
-	rel_id, _ := uac_cmd(env, "proposal_list")
-	testing.expect(t, rel_id != "" && atlas_page.inbox_selected == -1, "split warning reloads & disarms")
-
-	core.session_show_tab(hs, 811)
-	atlas_page.tab = .Inbox
-	atlas_page.visible_views = {.Inbox}
-	for msg in ([]string{
-		"Interrupted patch: cannot verify the saved change. Check the skill and Activity & Audit before choosing Not now.",
-		"A matching skill edit is already waiting. Review the existing card or choose Not now before investigating again.",
-	}) {
-		atlas_proposals_apply({ok = true, data = fmt.tprintf(`{{"proposals":[{{"id":"p","case_id":"case","kind":"skill_patch","skill_name":"widget","patch_error":%q,"stale":true}}]}}`, msg)})
-		flat, _ := strings.replace_all(uac_render(360, 1600, .Inbox), "\n", " ", context.temp_allocator)
-		testing.expectf(t, strings.contains(flat, msg) && !uac_found("atlas_prop_ok", 0), "360pt untruncated & blocked: %q", msg)
-	}
-	atlas_proposals_apply({ok = true, data = `{"proposals":[{"id":"p","case_id":"case","kind":"skill_patch","patch_receipt":"42","patch_review":"receipt","current_body_hash":"saved"}]}`})
-	atlas_page_click(atlas_proposal_hit(.Proposal_Select, 0))
-	rec := uac_render(860, 1600, .Inbox)
-	testing.expect(t, strings.contains(rec, "Saved change #42") && strings.contains(rec, "Finish receipt") && !strings.contains(rec, "Apply patch"))
-
-	// Part C: Split-pane Case->Inbox jump interlock, failed/pending focus, Undo & fast reconnect, failed Cases refresh.
+	// Part A: Split-pane Case->Inbox jump interlock, failed/pending focus, Undo & fast reconnect, failed Cases refresh.
 	atlas_page_cleanup()
 	atlas_page.res[.Overview].loaded, atlas_page.res[.Cases].loaded = true, true
 	atlas_page.visible_views = {.Inbox, .Insights}
 	atlas_cases.list.cases = []core.Atlas_Wire_Case{{case_id = "c", status = "change_ready", linked_proposal_id = "b"}}
 	_ = atlas_prop_reset_arena()
-	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "a", kind = "memory"})
+	append(&atlas_page.proposals, core.Atlas_Wire_Proposal{id = "a", kind = "policy"})
 	core.session_show_tab(hs, 811)
 	atlas_page_sync()
 	old_hit := atlas_proposal_hit(.Proposal_Approve, 0)
@@ -521,7 +355,7 @@ cases_inbox_jump_and_linked_patch_explorer :: proc(t: ^testing.T) {
 	action_run("atlas_inbox_approve")
 	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, 0))
 	testing.expect(t, uac_none(env, "proposal_approve") && atlas_page.inbox_selected == -1)
-	VALID_B :: `"ok":true,"data":{"proposals":[{"id":"a","kind":"memory"},{"id":"b","kind":"skill_patch","skill_name":"w","patch_diff":["+ x"],"current_body_hash":"live","patch_review":"exact","case_id":"c","case":{"case_id":"c","status":"change_ready","links_proposal":true}}]}`
+	VALID_B :: `"ok":true,"data":{"proposals":[{"id":"a","kind":"policy"},{"id":"b","kind":"fix_brief","summary":"Fix widget","case_id":"c","case":{"case_id":"c","status":"change_ready","links_proposal":true}}]}`
 	uac_reply(env, lid, VALID_B)
 	atlas_page_sync()
 	_ = uac_render(460, 480, .Inbox)
@@ -532,7 +366,7 @@ cases_inbox_jump_and_linked_patch_explorer :: proc(t: ^testing.T) {
 	testing.expect(t, len(uac_sent(env)) == 0)
 	_ = atlas_page_event(&key_a)
 	dec, dcmd := uac_cmd(env, "proposal_approve")
-	testing.expect(t, dec != "" && strings.contains(dcmd, `"id":"b"`) && strings.contains(dcmd, `"base_hash":"live"`) && strings.contains(dcmd, `"patch_review":"exact"`), dcmd)
+	testing.expect(t, dec != "" && strings.contains(dcmd, `"id":"b"`), dcmd)
 	uac_reply(env, dec, `"ok":false,"error":"reject"`)
 	// Failed/pending focus & link loss disarm; explicit select supersedes jump.
 	for fr in ([]string{`"ok":false,"error":"denied"`, `"ok":true,"pending":true`}) {
@@ -613,7 +447,7 @@ cases_inbox_jump_and_linked_patch_explorer :: proc(t: ^testing.T) {
 	core.session_show_tab(hs, 811)
 	state.settings.atlas_learns = true
 	atlas_page.visible_views = {.Inbox}
-	atlas_page.res[.Rules].loaded, atlas_page.res[.Mods].loaded = true, true
+	atlas_page.res[.Mods].loaded = true
 	atlas_proposals_refresh()
 	old_p, _ := uac_cmd(env, "proposal_list")
 	atlas_cases_reattached()
@@ -1412,41 +1246,7 @@ cases_findings_rules_settings_and_layout_contracts :: proc(t: ^testing.T) {
 	settings_page_off()
 	state.current_session = saved_cur
 
-	// 5. Inbox rule decisions (#550): Approve/Reject x {replace, insert, reorder, identical} geometry guard + ID completion.
-	A :: `{"id":"rulep_a","status":"pending","why":"First"}`
-	B :: `{"id":"rulep_b","status":"pending","why":"Second"}`
-	click_pt :: proc(pt: [2]f32) {e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = pt.x, mouse_y = pt.y}; event(&e); e.type = .MOUSE_UP; event(&e)}
-	for reject in ([]bool{false, true}) {
-		atlas_page_cleanup()
-		core.session_show_tab(core.home_session(), 811)
-		atlas_page.tab = .Inbox
-		scroll_reset(atlas_scroll_id(.Inbox))
-		atlas_page.res[.Proposals].loaded, atlas_page.res[.Mods].loaded = true, true
-		atlas_rules_apply({ok = true, data = `{"proposals":[` + A + `]}`})
-		for rows in ([]string{B, A + "," + B, B + "," + A, B + "," + A}) {
-			_ = uac_render(view = .Inbox)
-			el := clay.GetElementData(clay.ID(reject ? "atlas_inb_rp_no" : "atlas_inb_rp_ok", 0))
-			pt := [2]f32{el.boundingBox.x + el.boundingBox.width / 2, el.boundingBox.y + el.boundingBox.height / 2}
-			atlas_rules_apply({ok = true, data = fmt.tprintf(`{{"proposals":[%s]}}`, rows)})
-			click_pt(pt)
-			testing.expect(t, el.found && uac_none(env, "rule_approve") && len(atlas_page.ops) == 0, "stale geometry rejected")
-		}
-		_ = uac_render(view = .Inbox)
-		el := clay.GetElementData(clay.ID(reject ? "atlas_inb_rp_no" : "atlas_inb_rp_ok", 0))
-		pt := [2]f32{el.boundingBox.x + el.boundingBox.width / 2, el.boundingBox.y + el.boundingBox.height / 2}
-		click_pt(pt)
-		rid, cmd := uac_cmd(env, "rule_approve")
-		testing.expect(t, rid != "" && strings.contains(cmd, `"proposal_id":"rulep_b"`) && strings.contains(cmd, `"reject":true`) == reject)
-		click_pt(pt); testing.expect(t, atlas_rule_mutating("rulep_b") && uac_none(env, "rule_approve"))
-		uac_reply(env, rid, `"ok":false,"error":"refused"`)
-		click_pt(pt); retry, _ := uac_cmd(env, "rule_approve")
-		atlas_rules_apply({ok = true, data = `{"proposals":[` + A + `,` + B + `]}`})
-		uac_reply(env, retry, `"ok":true`)
-		testing.expect(t, atlas_page.rule_proposals[0].status == "pending" && atlas_page.rule_proposals[1].status == (reject ? "rejected" : "approved"))
-		_ = uac_sent(env)
-	}
-
-	// 6. Findings UI (#564): reconnect preserves failed/interrupted reads, diff-link sanitization, owner decisions.
+	// 5. Findings UI (#564): reconnect preserves failed/interrupted reads, diff-link sanitization, owner decisions.
 	atlas_page_cleanup()
 	atlas_res_refresh(.Findings)
 	id, _ := uac_cmd(env, "loop_findings_list")

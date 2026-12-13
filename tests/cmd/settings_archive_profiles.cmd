@@ -45,8 +45,6 @@ show subagent_export pi
 show subagent_export pi $HOME/proj
 show subagent_export codex
 show subagent_export codex $HOME/proj
-reply subagent_issues.#
-> {"type":"rule_drift_lint"}
 
 # -- an active one of the same slug: no second archive, no restore over it; get lists both
 reply

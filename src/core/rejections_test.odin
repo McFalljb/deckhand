@@ -9,6 +9,11 @@ import "core:testing"
 import "core:time"
 import jg "../jsonguard"
 
+@(private = "file")
+rej_test_sig :: proc(kind, text: string) -> string {
+	return fmt.tprintf("mem:%s:%s", kind, strings.to_lower(strings.trim_space(text), context.temp_allocator))
+}
+
 @(test)
 rejections_record_block_list_restore_and_caller_gates :: proc(t: ^testing.T) {
 	root := fmt.tprintf("%s/pd-rejections-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
@@ -21,7 +26,7 @@ rejections_record_block_list_restore_and_caller_gates :: proc(t: ^testing.T) {
 	}
 	home_root = data_d
 
-	sig := proposal_memory_signature("lesson", "Always run foo before bar")
+	sig := rej_test_sig("lesson", "Always run foo before bar")
 	skey := proposal_scope_key("/proj/a", "pi", "qwen3.5")
 
 	b0, e0 := rejection_is_blocked(sig, "memory", skey)
@@ -88,7 +93,7 @@ rejections_any_scope_paraphrase_and_forgotten_suppression :: proc(t: ^testing.T)
 	state.settings.home_dir = notes_d
 
 	// 1. Record rejection at a specific project scope on "memory".
-	sig := proposal_memory_signature("lesson", "Always run odin test before pushing commits")
+	sig := rej_test_sig("lesson", "Always run odin test before pushing commits")
 	proj_scope := proposal_scope_key("/proj/alpha", "pi", "claude-sonnet-4")
 	_, rok, rerr := rejection_record(sig, "memory", proj_scope, "Always run odin test before pushing commits", "redundant")
 	if !testing.expectf(t, rok && rerr == "", "rejection_record: %s", rerr) do return
@@ -100,32 +105,32 @@ rejections_any_scope_paraphrase_and_forgotten_suppression :: proc(t: ^testing.T)
 	testing.expect(t, !b_diff_surf && e_diff_surf == "", "dismissed memory must NOT block a skill proposal")
 
 	// Same-polarity paraphrase with >= 3 shared body tokens and Jaccard >= 0.50 is blocked across scopes.
-	other_sig := proposal_memory_signature("fact", "Always run odin test before pushing")
+	other_sig := rej_test_sig("fact", "Always run odin test before pushing")
 	b_para, _, e_para := rejection_is_blocked_any_scope(other_sig, "memory", "Always run odin test before pushing")
 	testing.expect(t, b_para && e_para == "", "same-polarity paraphrased rejected proposal must be blocked")
 
 	// Unrelated proposal is NOT blocked.
-	unrel_sig := proposal_memory_signature("preference", "Prefer tabs over spaces in Makefiles")
+	unrel_sig := rej_test_sig("preference", "Prefer tabs over spaces in Makefiles")
 	b_unrel, _, e_unrel := rejection_is_blocked_any_scope(unrel_sig, "memory", "Prefer tabs over spaces in Makefiles")
 	testing.expect(t, !b_unrel && e_unrel == "", "unrelated proposal must not be blocked")
 
 	// P1 #2: Opposite polarity must NOT be blocked ("Always squash..." vs "Never squash...").
-	sq_sig := proposal_memory_signature("lesson", "Always squash commits before merging")
+	sq_sig := rej_test_sig("lesson", "Always squash commits before merging")
 	_, rok2, _ := rejection_record(sq_sig, "memory", proj_scope, "Always squash commits before merging", "prefer merge commits")
 	testing.expect(t, rok2, "record squash rejection")
 	b_opp_sq, _, e_opp_sq := rejection_is_blocked_any_scope(
-		proposal_memory_signature("lesson", "Never squash commits before merging"),
+		rej_test_sig("lesson", "Never squash commits before merging"),
 		"memory",
 		"Never squash commits before merging",
 	)
 	testing.expect(t, !b_opp_sq && e_opp_sq == "", "dismissing Always squash must NOT block Never squash")
 
 	// P1 #2: Short overlap (< 3 shared tokens / low Jaccard) must NOT be blocked.
-	pr_sig := proposal_memory_signature("lesson", "Run ./build.sh test before opening a pull request")
+	pr_sig := rej_test_sig("lesson", "Run ./build.sh test before opening a pull request")
 	_, rok3, _ := rejection_record(pr_sig, "memory", proj_scope, "Run ./build.sh test before opening a pull request", "noise")
 	testing.expect(t, rok3, "record build.sh rejection")
 	b_short, _, e_short := rejection_is_blocked_any_scope(
-		proposal_memory_signature("lesson", "Run npm test in web/"),
+		rej_test_sig("lesson", "Run npm test in web/"),
 		"memory",
 		"Run npm test in web/",
 	)
@@ -138,12 +143,12 @@ rejections_any_scope_paraphrase_and_forgotten_suppression :: proc(t: ^testing.T)
 		fmt.tprintf("%s/memory/FORGOTTEN.md", notes_d),
 		transmute([]u8)string("# Forgotten\n- Never auto-format generated SQL migration files (2026-11-30 ^mem_deadbeef)\n"),
 	)
-	f_sig := proposal_memory_signature("lesson", "Never auto-format generated SQL migration files in repo")
+	f_sig := rej_test_sig("lesson", "Never auto-format generated SQL migration files in repo")
 	b_forg, reason_forg, e_forg := rejection_is_blocked_any_scope(f_sig, "memory", "Never auto-format generated SQL migration files in repo")
 	testing.expectf(t, b_forg && e_forg == "" && strings.contains(reason_forg, "FORGOTTEN.md"), "FORGOTTEN.md must suppress same-polarity paraphrase (got blocked=%v reason=%q err=%q)", b_forg, reason_forg, e_forg)
 
 	b_forg_opp, _, e_forg_opp := rejection_is_blocked_any_scope(
-		proposal_memory_signature("lesson", "Always auto-format generated SQL migration files"),
+		rej_test_sig("lesson", "Always auto-format generated SQL migration files"),
 		"memory",
 		"Always auto-format generated SQL migration files",
 	)

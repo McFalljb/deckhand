@@ -4,14 +4,12 @@ package main
 // and panel scroll/fold contracts (ui_toolbar.odin, ui_atlas*.odin, ui_panels.odin).
 
 import "base:runtime"
-import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
 import "core"
-import jg "jsonguard"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
@@ -456,9 +454,9 @@ atlas_inbox_triage_retargeting_and_scope :: proc(t: ^testing.T) {
 		testing.expect(t, err == "" && id != "", err)
 		return id
 	}
-	p1 := stage(t, {kind = "memory", signature = core.proposal_memory_signature("preference", "Keep answers concise"), scope_key = core.proposal_scope_key("/tmp/deckhand", "", ""), scope_projects = "/tmp/deckhand", summary = "Keep answers concise", mem_text = "Keep answers concise", mem_kind = "preference", mem_target = "recall"})
-	_ = stage(t, {kind = "memory", signature = core.proposal_memory_signature("lesson", "Dismiss me once"), summary = "Dismiss me once", mem_text = "Dismiss me once", mem_kind = "lesson", mem_target = "recall"})
-	_ = stage(t, {kind = "memory", signature = core.proposal_memory_signature("lesson", "Never suggest again"), summary = "Never suggest again", mem_text = "Never suggest again", mem_kind = "lesson", mem_target = "recall"})
+	p1 := stage(t, {kind = "policy", signature = "pol_bt_1", scope_key = core.proposal_scope_key("/tmp/deckhand", "pi", ""), scope_projects = "/tmp/deckhand", scope_harnesses = "pi", summary = "Break identical retries", policy_kind = core.POLICY_KIND_EXACT_RETRY, policy_threshold = 3})
+	_ = stage(t, {kind = "policy", signature = "pol_bt_2", summary = "Dismiss me once", policy_kind = core.POLICY_KIND_ERROR_STREAK, policy_threshold = 4})
+	_ = stage(t, {kind = "policy", signature = "pol_bt_3", summary = "Never suggest again", policy_kind = core.POLICY_KIND_COMMAND_GUARD, policy_rule = core.POLICY_RULE_PREFER_RG, policy_threshold = 1})
 	_ = p1
 
 	_ = core.run_command(core.Set_Home{open = true}, {kind = .UI})
@@ -485,14 +483,13 @@ atlas_inbox_triage_retargeting_and_scope :: proc(t: ^testing.T) {
 	atlas_rejections_refresh()
 	testing.expect_value(t, len(atlas_page.rejections), 1)
 
-	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Loaded, 0))
 	atlas_page_click(atlas_proposal_hit(.Proposal_Scope_All, 0))
 	p0_ui := atlas_prop_ui_get(atlas_page.proposals[0].id)
-	testing.expect(t, p0_ui.override_target == "loaded" && p0_ui.broad_projects, "target & scope overridden")
+	testing.expect(t, p0_ui.broad_projects, "scope overridden")
 	testing.expect(t, send_ev({type = .KEY_DOWN, key_code = .A}) && send_ev({type = .CHAR, char_code = 'a'}) && send_ev({type = .KEY_UP, key_code = .A}), "A consumes down+char+up")
 	testing.expect_value(t, len(atlas_page.proposals), 0)
-	um, uerr := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", env.notes), context.temp_allocator)
-	testing.expect(t, uerr == nil && strings.contains(string(um), "Keep answers concise") && !strings.contains(string(um), "[scope:"), "wrote USER.md without project scope")
+	pols_res := client_run(core.Policy_List{})
+	testing.expect(t, pols_res.ok && strings.contains(pols_res.data, `"exact_retry_blocker"`), pols_res.data)
 
 	// Scope filter matrix
 	atlas_open_applied_to_tab()
@@ -505,15 +502,10 @@ atlas_inbox_triage_retargeting_and_scope :: proc(t: ^testing.T) {
 	atlas_page_click({what = .Sr_Scope_Clear})
 	testing.expect(t, !atlas_page.tab_scope_filter.active, "clear resets scope filter")
 
-	// ID pinning + retargeting (memory/user preserved) + supersede flip -> recall leaves USER.md intact
+	// ID pinning across background refresh + active customization approval
 	settings_page_off()
-	w0 := client_run(core.Memory_Write{op = "add", tier = "loaded", target = "user", kind = "preference", text = "Original user note stays intact", source = "user"})
-	if !testing.expect(t, w0.ok, w0.error) do return
-	v0, _ := jg.parse_string(w0.data, .JSON, true, context.temp_allocator, max_depth = 6)
-	orig_id := strings.clone(string(v0.(json.Object)["id"].(json.String)), context.temp_allocator)
-	id_mp := stage(t, {kind = "memory", signature = core.proposal_memory_signature("preference", "Project preference stored in MEMORY"), summary = "Mem pref", mem_text = "Project preference stored in MEMORY", mem_kind = "preference", mem_target = "memory"})
-	id_uf := stage(t, {kind = "memory", signature = core.proposal_memory_signature("fact", "Personal fact stored in USER"), summary = "User fact", mem_text = "Personal fact stored in USER", mem_kind = "fact", mem_target = "user"})
-	id_sup := stage(t, {kind = "memory", signature = core.proposal_memory_signature("preference", "Flipped supersede goes to recall"), summary = "Sup", mem_text = "Flipped supersede goes to recall", mem_kind = "preference", mem_target = "user", supersedes_id = orig_id})
+	id_cust := stage(t, {kind = "customization", signature = "cust_bt_pin_1", summary = "Set pi instructions", custom_cmd_type = "instructions_set", custom_cmd_json = `{"type":"instructions_set","target":"pi","mode":"append","text":"- Keep answers concise.\n"}`})
+	id_pol := stage(t, {kind = "policy", signature = "pol_bt_pin_2", summary = "Guard fd", policy_kind = core.POLICY_KIND_COMMAND_GUARD, policy_rule = core.POLICY_RULE_PREFER_FD, policy_threshold = 1})
 	state.home_open = true
 	atlas_page.tab = .Inbox
 	atlas_proposals_refresh()
@@ -521,36 +513,16 @@ atlas_inbox_triage_retargeting_and_scope :: proc(t: ^testing.T) {
 		for p, i in atlas_page.proposals do if p.id == id do return i
 		return -1
 	}
-	atlas_inbox_set_selected(find_idx(id_mp))
-	atlas_inbox_set_expanded(find_idx(id_mp))
-	id_extra := stage(t, {kind = "memory", signature = core.proposal_memory_signature("lesson", "Newly arrived card at index 0"), summary = "New", mem_text = "Newly arrived card at index 0", mem_kind = "lesson", mem_target = "recall"})
+	atlas_inbox_set_selected(find_idx(id_cust))
+	atlas_inbox_set_expanded(find_idx(id_cust))
+	id_extra := stage(t, {kind = "policy", signature = "pol_bt_pin_3", summary = "Newly arrived card at index 0", policy_kind = core.POLICY_KIND_ERROR_STREAK, policy_threshold = 5})
 	atlas_proposals_refresh()
-	testing.expect(t, atlas_page.proposals[0].id == id_extra && atlas_page.proposals[atlas_page.inbox_selected].id == id_mp && atlas_page.proposals[atlas_page.inbox_expanded].id == id_mp, "ID pinned across refresh")
+	testing.expect(t, atlas_page.proposals[0].id == id_extra && atlas_page.proposals[atlas_page.inbox_selected].id == id_cust && atlas_page.proposals[atlas_page.inbox_expanded].id == id_cust, "ID pinned across refresh")
 
-	sel := atlas_page.inbox_selected
-	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "MEMORY.md")
-	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Recall, sel))
-	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[sel]), "recall/preference.md")
-	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Loaded, sel))
-	testing.expect(t, atlas_prop_ui_get(atlas_page.proposals[sel].id).override_target == "" && atlas_prop_effective_file(atlas_page.proposals[sel]) == "MEMORY.md", "memory target preserved")
-	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, sel))
-	mb, merr := os.read_entire_file(fmt.tprintf("%s/memory/MEMORY.md", env.notes), context.temp_allocator)
-	testing.expect(t, merr == nil && strings.contains(string(mb), "Project preference stored in MEMORY"), "wrote MEMORY.md")
-
-	idx_uf := find_idx(id_uf)
-	testing.expect_value(t, atlas_prop_effective_file(atlas_page.proposals[idx_uf]), "USER.md")
-	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Loaded, idx_uf))
-	testing.expect_value(t, atlas_prop_ui_get(atlas_page.proposals[idx_uf].id).override_target, "")
-	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, idx_uf))
-	ub, uerr2 := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", env.notes), context.temp_allocator)
-	testing.expect(t, uerr2 == nil && strings.contains(string(ub), "Personal fact stored in USER"), "wrote USER.md")
-
-	idx_sup := find_idx(id_sup)
-	atlas_page_click(atlas_proposal_hit(.Proposal_Target_Recall, idx_sup))
-	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, idx_sup))
-	rb, rerr := os.read_entire_file(fmt.tprintf("%s/memory/recall/preference.md", env.notes), context.temp_allocator)
-	ub2, _ := os.read_entire_file(fmt.tprintf("%s/memory/USER.md", env.notes), context.temp_allocator)
-	testing.expect(t, rerr == nil && strings.contains(string(rb), "Flipped supersede goes to recall") && strings.contains(string(ub2), "Original user note stays intact"), "supersede flip wrote recall & kept USER.md")
+	atlas_page_click(atlas_proposal_hit(.Proposal_Approve, atlas_page.inbox_selected))
+	pi_md, pi_err := os.read_entire_file(fmt.tprintf("%s/instructions/pi.md", env.notes), context.temp_allocator)
+	testing.expect(t, pi_err == nil && strings.contains(string(pi_md), "Keep answers concise."), "customization wrote instructions/pi.md")
+	testing.expect(t, find_idx(id_pol) >= 0, "other card still pending")
 }
 
 // 7. Atlas IME & editor bar isolation (no leak to hidden project tabs), plus instructions edit

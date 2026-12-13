@@ -336,9 +336,8 @@ and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
 - `<data dir>/metrics/review-budget.json` (rolling 24-hour review token budget;
   `src/core/review_loop.odin`), `<data dir>/metrics/skill-usage.jsonl` (append-only skill usage log,
   no prompt text) and `<data dir>/metrics/skill-stats.json` (skill usage counters;
-  `src/core/skills.odin`), and `<data dir>/metrics/instruction-rules.json` (rule proposals and
-  tracked rules; `src/core/instruction_rules.odin`). Retired legacy files on disk
-  (`curator-state.json`, `memory-exposures.jsonl`, `exposure-summary.jsonl`,
+  `src/core/skills.odin`). Retired legacy files on disk (`instruction-rules.json`,
+  `curator-state.json`, `memory-exposures.jsonl`, `exposure-summary.jsonl`,
   `native-memory-evidence.json`, `review-quality.json`, `weekly-learned.json`) are ignored and
   never deleted.
 - `<data dir>/jobs/atlas-review/runs/`: `0600` `O_NOFOLLOW` artifacts for end-of-session review

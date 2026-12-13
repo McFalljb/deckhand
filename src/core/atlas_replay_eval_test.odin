@@ -32,7 +32,6 @@ import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
-import jg "../jsonguard"
 import sq "../sqlite"
 
 @(private = "file")
@@ -755,32 +754,6 @@ atlas_replay_sessions_15_to_17_dedup_inventory_and_recall :: proc(t: ^testing.T)
 		trigger = "post_tool_error",
 	}, Caller{kind = .Panel, tab_id = 1501})
 	testing.expectf(t, r_rec.ok && strings.contains(r_rec.data, "[mem:mem_15000005]"), "memory_recall must deliver matching recall/lesson.md entry: %s", r_rec.data)
-
-	// === Session 16: typed /learn dedup against Recall ===
-	// Apply typed /learn proposals from Session 16: a duplicate of recall/lesson.md MUST NOT stage
-	// while the distinct specific lesson IS staged!
-	run16_dir := fmt.tprintf("%s/run-s16", env.data_dir)
-	_ = os.make_directory_all(run16_dir)
-	r16 := Review_Async_Run{
-		run_dir       = run16_dir,
-		meta_path     = fmt.tprintf("%s/meta.json", run16_dir),
-		applied_path  = fmt.tprintf("%s/applied.json", run16_dir),
-		session_id    = "sess-16",
-		harness       = "claude",
-		project       = "atlas-app",
-		project_root  = env.repo_main,
-		session_model = "claude-sonnet-4-5",
-		stdout_raw    = learn_test_ndjson("```json\n{\"proposals\":[" +
-			"{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:clang_link_err\",\"content\":\"Use PATH=/usr/bin:$PATH on Nix hosts for quartz_recall_gate_15 Xcode clang linking\",\"why\":\"dup recall\"}," +
-			"{\"kind\":\"triggered_lesson\",\"trigger_kind\":\"err_sig\",\"trigger_key\":\"bash:nix_linker_err\",\"content\":\"Run ./build.sh test with PATH=/usr/bin:$PATH before pushing to avoid nix clang linker mismatches\",\"why\":\"specific new rule\"}" +
-			"]}\n```"),
-	}
-	review_apply_typed_proposals(&r16)
-	app16_raw, a16_err := os.read_entire_file(r16.applied_path, context.temp_allocator)
-	testing.expectf(t, a16_err == nil && strings.contains(string(app16_raw), "duplicates an existing Recall entry"), "duplicate proposal must not stage: %s", string(app16_raw))
-	ls16 := run_command(Proposal_List{}, ui)
-	testing.expect(t, ls16.ok && !strings.contains(ls16.data, "quartz_recall_gate_15"), "suppressed duplicate must not be staged")
-	testing.expect(t, strings.contains(ls16.data, "nix clang linker mismatches"), "distinct specific lesson must be staged")
 
 	// === Session 17: closing a session never auto-reviews it; an explicit /learn of it runs once ===
 	// Uses a local 3-line /bin/sh stub (NEVER starts a real pi binary!) behind the production launcher.

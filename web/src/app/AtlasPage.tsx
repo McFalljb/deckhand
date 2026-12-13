@@ -3,7 +3,7 @@
 //   - Chat (Atlas terminal, or Start Atlas empty state)
 //   - Inbox (pending proposals from proposal_list; local-Mac-only approval note): atlas/InboxPanel.tsx
 //   - Memory (memory_list, memory_search, memory_open, memory_rebuild): atlas/MemoryPanel.tsx
-//   - Insights & Problems (Cases with their Problem details, rules hygiene): atlas/InsightsPanel.tsx
+//   - Insights & Problems (Cases with their Problem details): atlas/InsightsPanel.tsx
 //   - Activity & Audit (safety meters, pauses, change log with Undo / Undo since, adoptions,
 //     dismissed suggestions): atlas/ActivityPanel.tsx
 // Pinned above the tabs on every tab: the Harness Health banner (only while paused) and the

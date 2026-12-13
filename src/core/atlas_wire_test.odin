@@ -31,7 +31,7 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Overview_Paths, Atlas_Wire_Harness_Health, Atlas_Wire_Receipts,
 	Atlas_Wire_Receipt, Atlas_Wire_Verifying,
 	Atlas_Wire_Proposal_List, Atlas_Wire_Proposal, Atlas_Wire_Proposal_Payload, Atlas_Wire_Proposal_Case,
-	Atlas_Wire_Proposal_Approve, Atlas_Wire_Hygiene_Cleanup_Result, Atlas_Wire_Rule_Propose,
+	Atlas_Wire_Proposal_Approve,
 	Atlas_Wire_Policy_List, Atlas_Wire_Policy, Atlas_Wire_Policy_Check, Atlas_Wire_Policy_Suggest,
 	Atlas_Wire_Rejection_List, Atlas_Wire_Rejection,
 	Atlas_Wire_Memory_Search, Atlas_Wire_Memory_Hit, Atlas_Wire_Memory_Open, Atlas_Wire_Memory_List,
@@ -49,8 +49,6 @@ WIRE_TYPES := [?]typeid {
 	Atlas_Wire_Skills_Adopted, Atlas_Wire_Skills_Adopt_Failed, Atlas_Wire_Skills_Trust_All,
 	Atlas_Wire_Skill_Trusted, Atlas_Wire_Skill_Trust_Failed,
 	Atlas_Wire_Adoption_List, Atlas_Wire_Adoption, Atlas_Wire_Adoption_Symlink,
-	Atlas_Wire_Rule_List, Atlas_Wire_Rule_Proposal, Atlas_Wire_Tracked_Rule,
-	Atlas_Wire_Drift_Lint, Atlas_Wire_Drift_Pair, Atlas_Wire_Drift_Over_Budget, Atlas_Wire_Drift_Subagent_Issue,
 	Atlas_Wire_Review_Run, Atlas_Wire_Review_Run_Budget, Atlas_Wire_Review_Job_Spec, Atlas_Wire_Review_Run_Circuit,
 	Atlas_Wire_Synthesis_Run,
 	Atlas_Wire_Problems, Atlas_Wire_Problem, Atlas_Wire_Problem_Op,
@@ -216,7 +214,6 @@ wire_env_setup :: proc(t: ^testing.T, label: string) -> (Wire_Env, runtime.Alloc
 	// restore home_root, DECKHAND_DATA_DIR and state, so cached pending counts reflect the restored env.
 	testing.cleanup(t, proc(_: rawptr) {
 		context.allocator = runtime.heap_allocator()
-		_ = rule_pending_count_refresh()
 		_ = pending_proposals_refresh()
 	}, nil)
 	root := tk_dir(t, fmt.tprintf("wire-%s", label))
@@ -292,7 +289,6 @@ wire_env_setup :: proc(t: ^testing.T, label: string) -> (Wire_Env, runtime.Alloc
 	memory_snapshot_reset_for_test()
 	atlas_cases_reset_for_test()
 	atlas_problems_reset_for_test()
-	_ = rule_pending_count_refresh()
 	_ = pending_proposals_refresh()
 	return e, heap
 }
@@ -302,9 +298,7 @@ atlas_wire_env_teardown_resets_pending_counts :: proc(t: ^testing.T) {
 	outer := tk_dir(t, "wire-outer")
 	tk_env(t, "DECKHAND_DATA_DIR", outer)
 	tk_home(t, outer)
-	_ = rule_pending_count_refresh()
 	_ = pending_proposals_refresh()
-	testing.expect_value(t, rule_pending_count_fast(), 0)
 	testing.expect_value(t, pending_proposals_count_fast(), 0)
 
 	sub: testing.T
@@ -312,21 +306,18 @@ atlas_wire_env_teardown_resets_pending_counts :: proc(t: ^testing.T) {
 		_, alloc := wire_env_setup(&sub, "teardown")
 		context.allocator = alloc
 		_ = os.make_directory_all(skills_metrics_dir())
-		r := run_command(Rule_Propose{target_kind = "global", target_file = "AGENTS.md", add_lines = []string{"- Check teardown."}, evidence = "seen in 3 sessions", target_friction = "teardown-friction", why = "teardown test"}, Caller{kind = .UI})
-		testing.expectf(t, r.ok, "rule_propose: %s", r.error)
 		_, _, serr := pending_proposals_stage(Pending_Proposal{
-			kind = "memory", signature = proposal_memory_signature("lesson", "teardown check"),
+			kind = "policy", signature = "pol_teardown_check",
 			scope_key = proposal_scope_key("/proj/a", "pi", ""), summary = "teardown check",
-			mem_text = "teardown check", mem_kind = "lesson", created_ts = 1700000001,
+			policy_kind = POLICY_KIND_COMMAND_GUARD, policy_rule = POLICY_RULE_PREFER_RG,
+			policy_threshold = 1, created_ts = 1700000001,
 		}, context.temp_allocator)
 		testing.expect_value(t, serr, "")
-		testing.expect_value(t, rule_pending_count_fast(), 1)
 		testing.expect_value(t, pending_proposals_count_fast(), 1)
 	}
 	#reverse for c in sub.cleanups do c.procedure(c.user_data)
 	delete(sub.cleanups)
 	testing.expect_value(t, sub.error_count, 0)
-	testing.expect_value(t, rule_pending_count_fast(), 0)
 	testing.expect_value(t, pending_proposals_count_fast(), 0)
 }
 
@@ -477,41 +468,31 @@ atlas_wire_writers_overview_inbox_policy_ledger_mods :: proc(t: ^testing.T) {
 	wire_write(t, fmt.tprintf("%s/memory/recall/lesson.md", env.notes), "- [kind:lesson v:1 src:agent] Always run tests before a PR <!-- ^mem_33333333 -->\n")
 
 	scope := proposal_scope_key("/proj/a", "pi", "qwen")
-	v1_props := [6]Pending_Proposal{
-		{kind = "memory", signature = proposal_memory_signature("lesson", "Run the \"core\" tests first"), scope_key = scope, scope_projects = "/proj/a", scope_harnesses = "pi", scope_models = "qwen", session_id = "sess_1", summary = "Remember: tests first", why = "said twice", mem_text = "Run the \"core\" tests first", mem_kind = "lesson", mem_target = "memory", suggested_scope = "project", is_pattern = true, cluster_sig = "cl_1", created_ts = 1700000001},
-		{kind = "skill", signature = proposal_skill_signature("deploy-check", "Verify a deploy"), scope_key = scope, scope_projects = "/proj/a", scope_harnesses = "pi", summary = "New skill: deploy-check", why = "done three times", skill_name = "deploy-check", skill_description = "Verify a deploy", skill_body = "1. Run `./build.sh test`.\n", skill_evidence = "sessions a, b", created_ts = 1700000002},
-		{kind = "skill", signature = proposal_skill_patch_signature("deploy-check", "append_step", "3. Check the logs."), scope_key = scope, summary = "Patch deploy-check", why = "missed a step", skill_name = "deploy-check", skill_description = "Verify a deploy", skill_op = "append_step", skill_patch_text = "3. Check the logs.", skill_base_version = 2, skill_base_hash = "abc123", created_ts = 1700000003},
+	active_props := [2]Pending_Proposal{
 		{kind = "policy", signature = "pol_sig_1", scope_key = scope, scope_harnesses = "pi", summary = "Shadow guardrail", why = "rule broken in 4 sessions", policy_kind = POLICY_KIND_COMMAND_GUARD, policy_rule = POLICY_RULE_PREFER_RG, policy_threshold = 1, policy_shadow_mode = true, policy_shadow_days = 7, check_total_sessions = 12, check_would_fire = 4, check_enough_data = true, check_summary = "Matched 4 of 12", created_ts = 1700000004},
 		{kind = "customization", signature = "cust_sig_1", scope_key = scope, summary = "Set pi instructions", why = "asked", custom_cmd_type = "instructions_set", custom_cmd_json = `{"type":"instructions_set","target":"pi","mode":"append","text":"- Be brief.\n"}`, created_ts = 1700000005},
-		{kind = "subagent_profile", signature = proposal_subagent_profile_signature("reviewer", "append_guidance", "Check tests.", "", ""), scope_key = scope, summary = "Reviewer guidance", why = "missed tests", profile_slug = "reviewer", profile_op = "append_guidance", profile_text = "Check tests.", profile_expected_hash = "ffee", profile_model = "anthropic/claude-haiku-4-5", profile_thinking = "low", created_ts = 1700000006},
 	}
-	mem_id := ""
-	for p, i in v1_props {
+	for p in active_props {
 		id, _, err := pending_proposals_stage(p, context.temp_allocator)
 		testing.expectf(t, err == "" && id != "", "stage %s: %s", p.kind, err)
-		if i == 0 do mem_id = id
 	}
 	for brief in ([]bool{false, true}) {
 		pl: Atlas_Wire_Proposal_List
 		if !wire_run(t, Proposal_List{brief = brief}, &pl) do continue
-		testing.expect(t, atlas_wire_proposal_list_check(pl) && pl.count == 6, "proposal_list invariant")
-		if !testing.expect_value(t, len(pl.proposals), 6) do continue
-		sub, cust, pol, patch, skill, mem_p := pl.proposals[0], pl.proposals[1], pl.proposals[2], pl.proposals[3], pl.proposals[4], pl.proposals[5]
-		testing.expect(t, mem_p.id == mem_id && mem_p.kind == "memory" && mem_p.mem_text == "Run the \"core\" tests first" && mem_p.mem_target == "memory" && mem_p.scope_projects == "/proj/a" && mem_p.seen_sessions == 1 && mem_p.is_pattern && mem_p.cluster_sig == "cl_1" && mem_p.created_ts == 1700000001, "memory proposal")
-		testing.expect(t, skill.skill_name == "deploy-check" && skill.skill_body == (brief ? "" : "1. Run `./build.sh test`.\n") && skill.skill_op == "", "skill proposal")
-		testing.expect(t, patch.skill_op == "append_step" && patch.skill_base_version == 2 && patch.skill_base_hash == "abc123", "skill patch proposal")
+		testing.expect(t, atlas_wire_proposal_list_check(pl) && pl.count == 2, "proposal_list invariant")
+		if !testing.expect_value(t, len(pl.proposals), 2) do continue
+		cust, pol := pl.proposals[0], pl.proposals[1]
 		testing.expect(t, pol.policy_kind == POLICY_KIND_COMMAND_GUARD && pol.policy_rule == POLICY_RULE_PREFER_RG && pol.policy_shadow_mode && pol.policy_shadow_days == 7 && pol.check_would_fire == 4 && pol.check_enough_data, "policy proposal")
 		testing.expect(t, cust.custom_cmd_type == "instructions_set", "customization proposal")
-		testing.expect(t, sub.profile_slug == "reviewer" && sub.profile_text == (brief ? "" : "Check tests.") && sub.profile_expected_hash == "ffee" && sub.profile_model == "anthropic/claude-haiku-4-5", "subagent proposal")
 	}
 	limited: Atlas_Wire_Proposal_List
-	if wire_run(t, Proposal_List{limit = 2}, &limited) {
-		testing.expect(t, atlas_wire_proposal_list_check(limited) && limited.count == 6 && len(limited.proposals) == 2, "limited proposal list")
+	if wire_run(t, Proposal_List{limit = 1}, &limited) {
+		testing.expect(t, atlas_wire_proposal_list_check(limited) && limited.count == 2 && len(limited.proposals) == 1, "limited proposal list")
 	}
 	hit += {.Proposals_V1}
 
 	if wire_run(t, Atlas_Overview{}, &ov) {
-		testing.expect(t, atlas_wire_overview_check(ov) && ov.pending_proposals == 6 && ov.total_pending == 6 && ov.paths.user_md == user_md, "populated overview")
+		testing.expect(t, atlas_wire_overview_check(ov) && ov.pending_rules == 0 && ov.pending_proposals == 2 && ov.total_pending == 2 && ov.paths.user_md == user_md, "populated overview")
 		hit += {.Overview}
 	}
 
@@ -791,32 +772,34 @@ atlas_wire_writers_cases_and_v2_inbox :: proc(t: ^testing.T) {
 		hit += {.Health_Retry}
 	}
 
-	// v2 Inbox cards & approvals.
+	// Active fix_brief + persisted retired legacy Inbox cards.
 	scope := proposal_scope_key("/proj/a", "pi", "")
 	fix_refs := make([dynamic]string, context.temp_allocator); append(&fix_refs, "sess_8879d3a3aaaabbbb#14", "not a ref")
-	targets := make([dynamic]string, context.temp_allocator); append(&targets, "skill:old-one", "skill:older-one")
-	items := make([dynamic]string, context.temp_allocator); append(&items, "skill:old-one:3:", "skill:older-one:1:")
-	v2_props := [4]Pending_Proposal{
-		{kind = "fix_brief", case_id = cid, signature = proposal_fix_brief_signature(cid, "deckhand", "pi-subagents"), scope_key = scope, summary = "Fix: adopted agents disappear", fix_target_kind = "deckhand", fix_target_name = "pi-subagents", fix_core_stamped = true, fix_origin_project_id = 4, fix_cause = "the scan skips agents/", fix_evidence_refs = fix_refs, fix_suggested_data = "scan custom agents too", created_ts = 1700001001},
-		{kind = "hygiene_cleanup", signature = proposal_hygiene_signature("archive_stale", targets[:]), scope_key = scope, summary = "Archive 2 of 5 unused item(s) (60 days, 0 uses)", cleanup_op = "archive_stale", cleanup_targets = targets, cleanup_preview = "2 of 5 unused items on this card", cleanup_items = items, created_ts = 1700001002},
-		{kind = "triggered_lesson", signature = proposal_triggered_lesson_signature("err_sig", "git-push-rejected", "Pull before pushing."), scope_key = scope, summary = "Lesson on a git push error", trigger_kind = "err_sig", trigger_key = "git-push-rejected", mem_text = "Pull before pushing.", project_tag = "deckhand", created_ts = 1700001003},
-		{kind = "rule_proposal", signature = proposal_rule_signature("project:AGENTS.md", "- Keep commits focused."), scope_key = scope, summary = "Add a rule", rule_text = "- Keep commits focused.", rule_target = "project:AGENTS.md", rule_project_root = "/proj/a", created_ts = 1700001004},
-	}
-	fix_id := ""
-	for p, i in v2_props {
-		id, _, err := pending_proposals_stage(p, context.temp_allocator)
-		testing.expect_value(t, err, "")
-		if i == 0 do fix_id = id
-	}
+	fix_id, _, fix_err := pending_proposals_stage(Pending_Proposal{
+		kind = "fix_brief", case_id = cid, signature = proposal_fix_brief_signature(cid, "deckhand", "pi-subagents"), scope_key = scope,
+		summary = "Fix: adopted agents disappear", fix_target_kind = "deckhand", fix_target_name = "pi-subagents",
+		fix_core_stamped = true, fix_origin_project_id = 4, fix_cause = "the scan skips agents/",
+		fix_evidence_refs = fix_refs, fix_suggested_data = "scan custom agents too", created_ts = 1700001001,
+	}, context.temp_allocator)
+	testing.expect_value(t, fix_err, "")
+
+	// Persist legacy cards directly on disk (as left behind from older versions) to verify lenient load + retired delivery + refuse approve.
+	disk_raw, _, _ := memory_read_text_nofollow(pending_proposals_path())
+	legacy_cards := `{"id":"prop_leg_hyg","kind":"hygiene_cleanup","signature":"sig_hyg","scope_key":"k1","summary":"Archive 2 of 5 unused item(s) (60 days, 0 uses)","payload":{"cleanup_op":"archive_stale","cleanup_items":["skill:old-one:3:","skill:older-one:1:"]},"created_ts":1700001002},{"id":"prop_leg_les","kind":"triggered_lesson","signature":"sig_les","scope_key":"k1","summary":"Lesson on a git push error","payload":{"trigger_kind":"err_sig","trigger_key":"git-push-rejected","mem_text":"Pull before pushing.","mem_kind":"lesson","project_tag":"deckhand"},"created_ts":1700001003},{"id":"prop_leg_rule","kind":"rule_proposal","signature":"sig_rule","scope_key":"k1","summary":"Add a rule","payload":{"rule_text":"- Keep commits focused.","rule_target":"project:AGENTS.md","rule_project_root":"/proj/a"},"created_ts":1700001004},`
+	with_legacy, _ := strings.replace(disk_raw, `"proposals":[`, fmt.tprintf(`"proposals":[%s`, legacy_cards), 1, context.temp_allocator)
+	wire_write(t, pending_proposals_path(), with_legacy)
+	pending_proposals_reset_cache_for_test()
 
 	pl: Atlas_Wire_Proposal_List
 	if wire_run(t, Proposal_List{}, &pl) && testing.expect_value(t, len(pl.proposals), 4) {
 		testing.expect(t, atlas_wire_proposal_list_check(pl), "v2 proposal_list invariant")
-		rule, lesson, hyg, fix := pl.proposals[0], pl.proposals[1], pl.proposals[2], pl.proposals[3]
+		fix, rule, lesson, hyg := pl.proposals[0], pl.proposals[1], pl.proposals[2], pl.proposals[3]
 		testing.expect(t, fix.id == fix_id && fix.case_id == cid && fix.linked_case.case_id == cid && fix.linked_case.friction_minutes == 42.5 && fix.linked_case.watching == "bash:git push (baseline: 9 in 20 runs)" && fix.linked_case.core_stamped && !fix.linked_case.unverified_source && fix.payload.fix_core_stamped && fix.payload.fix_origin_project_id == 4 && len(fix.payload.fix_evidence_refs) == 1 && fix.payload.fix_suggested_data == "scan custom agents too", "fix_brief")
 		testing.expect(t, hyg.payload.cleanup_op == "archive_stale" && len(hyg.payload.cleanup_items) == 2 && strings.has_prefix(hyg.summary, "Archive 2 of 5"), "hygiene card")
 		testing.expect(t, lesson.payload.trigger_key == "git-push-rejected" && lesson.payload.mem_kind == "lesson" && rule.payload.rule_target == "project:AGENTS.md", "lesson & rule")
-		for p in ([]Atlas_Wire_Proposal{rule, lesson, hyg}) do testing.expectf(t, p.case_id == "" && p.linked_case.case_id == "", "%s has no Case", p.kind)
+		for p in ([]Atlas_Wire_Proposal{rule, lesson, hyg}) {
+			testing.expectf(t, p.case_id == "" && p.linked_case.case_id == "" && p.delivery == PROPOSAL_RETIRED_DELIVERY, "%s retired delivery", p.kind)
+		}
 		hit += {.Proposals_V2}
 
 		pa: Atlas_Wire_Proposal_Approve
@@ -824,14 +807,9 @@ atlas_wire_writers_cases_and_v2_inbox :: proc(t: ^testing.T) {
 		if testing.expectf(t, ra.ok, "approve fix: %s", ra.error) && wire_check(t, "proposal_approve fix_brief", ra.data, &pa) {
 			testing.expect(t, pa.approved && pa.kind == "fix_brief" && pa.case_id == cid && !strings.contains(ra.data, "change_id"), ra.data)
 		}
-		rh := run_command(Proposal_Approve{id = hyg.id}, ui)
-		testing.expectf(t, !rh.ok && strings.contains(rh.error, "retired"), "retired hygiene approve should refuse: ok=%v err=%q", rh.ok, rh.error)
-		g_id, _, s5 := pending_proposals_stage(Pending_Proposal{kind = "rule_proposal", signature = proposal_rule_signature("global:AGENTS.md", "- Prefer small diffs."), scope_key = scope, summary = "Add a global rule", rule_text = "- Prefer small diffs.", rule_target = "global:AGENTS.md", created_ts = 1700001005})
-		testing.expect_value(t, s5, "")
-		rr := run_command(Proposal_Approve{id = g_id}, ui)
-		held: Atlas_Wire_Rule_Propose
-		if testing.expectf(t, rr.ok, "approve global rule: %s", rr.error) && wire_check(t, "proposal_approve held rule_proposal", rr.data, &held) {
-			testing.expect(t, !held.applied && held.status == "pending" && held.change_id == 0 && held.proposal_id != "" && !strings.contains(rr.data, `"approved"`), rr.data)
+		for legacy_id in ([]string{hyg.id, lesson.id, rule.id}) {
+			rl := run_command(Proposal_Approve{id = legacy_id}, ui)
+			testing.expectf(t, !rl.ok && strings.contains(rl.error, "retired"), "retired %s approve should refuse: ok=%v err=%q", legacy_id, rl.ok, rl.error)
 		}
 		hit += {.Approvals}
 	}
@@ -843,7 +821,7 @@ atlas_wire_writers_cases_and_v2_inbox :: proc(t: ^testing.T) {
 atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
 	env, alloc := wire_env_setup(t, "custom"); context.allocator = alloc
 	ui := Caller{kind = .UI}
-	Witness :: enum {Instructions, Adopt_Instruction, Skills_Adopt_Trust, Subagents, Rules_Drift, Curator_Retired}
+	Witness :: enum {Instructions, Adopt_Instruction, Skills_Adopt_Trust, Subagents, Rules_Retired, Curator_Retired}
 	hit: bit_set[Witness]
 
 	// 1. Instructions_Get + Instructions_Adopt (preview & exec) + Adoption_List.
@@ -983,37 +961,13 @@ atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
 	}
 	hit += {.Subagents}
 
-	// 4. Rule_List, Rule_Propose, Rule_Drift_Lint, and Curator_Report.
-	_ = os.make_directory_all(skills_metrics_dir())
-	now := time.time_to_unix(time.now())
-	wire_write(t, rule_store_path(), fmt.tprintf(`{{"version":1,"proposals":[],"rules":[{{"rule_id":"rule_old","proposal_id":"p1","target_kind":"global","target_file":"AGENTS.md","project_id":0,"rel_key":"global/AGENTS.md","lines":["- Old \"unused\" rule.","- Its second line."],"target_friction":"f1","baseline_rate":0.25,"current_rate":0.125,"applied_ts":%d,"last_cited_ts":%d,"status":"active"}}]}}`, now - 100 * 86400, now - 95 * 86400))
-	testing.expect(t, run_command(Rule_Propose{target_kind = "global", target_file = "AGENTS.md", add_lines = []string{"- Keep commits \"focused\"."}, remove_lines = []string{"- Second line."}, evidence = "seen in 3 sessions", target_friction = "unfocused-commits", baseline_rate = 0.2, why = "tidier history"}, ui).ok, "rule_propose")
-	rules: Atlas_Wire_Rule_List
-	if wire_run(t, Rule_List{}, &rules) {
-		testing.expect(t, rules.pending_count == 1 && rules.proposal_count == 1 && rules.tracked_count == 1, "rule counts")
-		if testing.expect_value(t, len(rules.proposals), 1) {
-			p := rules.proposals[0]
-			testing.expect(t, p.id != "" && p.created_ts > 0 && p.decided_ts == 0 && p.applied_rule_id == "" && p.status == "pending" && p.target_kind == "global" && p.target_file == "AGENTS.md" && p.project_id == 0 && p.rel_key == "global/AGENTS.md" && len(p.add_lines) == 1 && p.add_lines[0] == "- Keep commits \"focused\"." && len(p.remove_lines) == 1 && p.remove_lines[0] == "- Second line." && p.evidence == "seen in 3 sessions" && p.target_friction == "unfocused-commits" && p.baseline_rate == 0.2 && p.why == "tidier history" && p.line_delta == 0 && p.who != "" && p.diff_summary != "", "rule proposal")
-		}
-		if testing.expect_value(t, len(rules.rules), 1) {
-			r := rules.rules[0]
-			testing.expect(t, r.rule_id == "rule_old" && r.proposal_id == "p1" && len(r.lines) == 2 && r.lines[0] == "- Old \"unused\" rule." && r.lines[1] == "- Its second line." && r.baseline_rate == 0.25 && r.current_rate == 0.125 && r.applied_ts == now - 100 * 86400 && r.last_cited_ts == now - 95 * 86400 && r.status == "active", "tracked rule")
-		}
-	}
-	if wire_run(t, Rule_List{status = "applied"}, &rules) do testing.expect(t, len(rules.proposals) == 0 && rules.pending_count == 1 && rules.proposal_count == 0, "filtered rule_list")
-
-	cb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&cb, "- Run unit tests before committing.\n- Always use tabs for indentation.\n")
-	for i in 1 ..= 153 do fmt.sbprintf(&cb, "- Filler claude rule %d\n", i)
-	wire_write(t, fmt.tprintf("%s/CLAUDE.md", idir), strings.to_string(cb))
-	wire_write(t, fmt.tprintf("%s/AGENTS.md", idir), "- Run unit tests before committing.\n- Never use tabs for indentation.\n")
-	lint: Atlas_Wire_Drift_Lint
-	if wire_run(t, Rule_Drift_Lint{}, &lint) {
-		testing.expect(t, !lint.ok && lint.files_scanned >= 2 && lint.warning_count == len(lint.duplicates) + len(lint.contradictions) + len(lint.over_budget) + len(lint.subagent_issues), "drift lint counts")
-		testing.expect(t, len(lint.duplicates) >= 1 && lint.duplicates[0].file_a != lint.duplicates[0].file_b && strings.contains(lint.duplicates[0].line_a, "Run unit tests") && strings.contains(lint.duplicates[0].line_b, "Run unit tests"), "duplicate")
-		testing.expect(t, len(lint.contradictions) >= 1 && strings.contains(lint.contradictions[0].line_a, "tabs") && strings.contains(lint.contradictions[0].line_b, "tabs"), "contradiction")
-		testing.expect(t, len(lint.over_budget) >= 1 && lint.over_budget[0].file == "global/CLAUDE.md" && lint.over_budget[0].lines > lint.over_budget[0].cap && lint.over_budget[0].cap > 0, "over budget")
-		hit += {.Rules_Drift}
+	// 4. Retired Rule_*, Agents_Md_Propose, and Curator_Report commands refuse cleanly.
+	r_rl := run_command(Rule_List{}, ui)
+	r_rp := run_command(Rule_Propose{target_kind = "global", target_file = "AGENTS.md", add_lines = []string{"- Keep commits focused."}}, ui)
+	r_dl := run_command(Rule_Drift_Lint{}, ui)
+	r_am := run_command(Agents_Md_Propose{project_root = env.proj_dir}, ui)
+	if testing.expect(t, !r_rl.ok && r_rl.error == RULES_RETIRED && !r_rp.ok && r_rp.error == RULES_RETIRED && !r_dl.ok && r_dl.error == RULES_RETIRED && !r_am.ok && r_am.error == AGENTS_MD_PROPOSE_RETIRED, "retired rules and agents_md_propose refusals") {
+		hit += {.Rules_Retired}
 	}
 
 	cur_res := run_command(Curator_Report{apply_archival = true}, Caller{kind = .UI})
@@ -1088,12 +1042,6 @@ WIRE_FIX_TRUST_ALL :: `{"trusted_count":1,"trusted":[{"name":"atlas-helper","man
 
 @(private = "file")
 WIRE_FIX_ADOPTIONS :: `{"adoptions":[{"id":"adopt_1","kind":"skill","harness":"pi","account":"default","source_path":"/h/.agents/skills/my-tool","dest_path":"/n/skills/my-tool","archived":true,"backup_rel":"adopt_1/source","ts":1700000000,"restored":true,"restored_ts":1700000900,"removed_symlinks":[{"link_path":"/h/.claude/skills/my-tool","target":"/h/.agents/skills/my-tool"}]}]}`
-
-@(private = "file")
-WIRE_FIX_RULES :: `{"proposals":[{"id":"rulep_1","status":"applied","target_kind":"project","target_file":"AGENTS.md","project_id":42,"rel_key":"project/42/AGENTS.md","add_lines":["- Keep commits \"focused\"."],"remove_lines":["- Old line."],"evidence":"seen in 3 sessions","target_friction":"unfocused-commits","baseline_rate":0.2000,"why":"tidier history","who":"agent","safety_loosening":true,"line_delta":-1,"created_ts":1700000000,"decided_ts":1700000500,"applied_rule_id":"rule_1","diff_summary":"+1 -1"}],"rules":[{"rule_id":"rule_1","proposal_id":"rulep_1","target_kind":"project","target_file":"AGENTS.md","project_id":42,"rel_key":"project/42/AGENTS.md","lines":["- Keep commits \"focused\"."],"target_friction":"unfocused-commits","baseline_rate":0.2000,"current_rate":0.1250,"rate_auto_measured":true,"applied_ts":1700000500,"last_cited_ts":1700000900,"status":"active"}],"pending_count":2,"proposal_count":1,"tracked_count":1}`
-
-@(private = "file")
-WIRE_FIX_DRIFT_LINT :: `{"ok":true,"files_scanned":3,"warning_count":4,"duplicates":[{"file_a":"global/CLAUDE.md","file_b":"global/AGENTS.md","line_a":"- Run unit tests.","line_b":"- Run unit tests."}],"contradictions":[{"file_a":"global/CLAUDE.md","file_b":"global/AGENTS.md","line_a":"- Always use tabs.","line_b":"- Never use tabs."}],"over_budget":[{"file":"global/CLAUDE.md","lines":155,"cap":150}],"subagent_issues":[{"file":"instructions/agents/helper.md","slug":"helper","code":"unknown_tool","severity":"warn","message":"tool \"frob\" is not known"}]}`
 
 @(private = "file")
 WIRE_FIX_REVIEW_RUN :: `{"launched":true,"dry_run":true,"skipped":false,"signal_count":2,"tokens_used":1500,"busy":false,"queued":true,"position":2,"job_spec":{"model":"test/review-model","allowed_tools":"memory_write,skill_write","no_shell":true,"no_network":true,"estimated_tokens":1627,"prompt_file":"/n/prompts/review.md","digest":"<<<REVIEW_DIGEST_START>>>\n- Always run tests\n<<<REVIEW_DIGEST_END>>>"},"budget":{"used_24h":1500,"daily_limit":50000,"remaining":48500},"circuit_breaker":{"tripped":true,"total_agent_changes":4,"reverted_changes":2,"undo_rate":0.5000,"decided_proposals":10,"dismissed_proposals":7,"dismissal_rate":0.7000,"reason":"undo rate 50% over 4 changes"}}`
@@ -1175,8 +1123,6 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	_ = wire_check(t, "skills_adopt_all", WIRE_FIX_ADOPT_ALL_RESULT, &Atlas_Wire_Skills_Adopt_All_Result{}, &marks)
 	_ = wire_check(t, "skills_trust_all", WIRE_FIX_TRUST_ALL, &Atlas_Wire_Skills_Trust_All{}, &marks)
 	_ = wire_check(t, "adoption_list", WIRE_FIX_ADOPTIONS, &Atlas_Wire_Adoption_List{}, &marks)
-	_ = wire_check(t, "rule_list", WIRE_FIX_RULES, &Atlas_Wire_Rule_List{}, &marks)
-	_ = wire_check(t, "rule_drift_lint", WIRE_FIX_DRIFT_LINT, &Atlas_Wire_Drift_Lint{}, &marks)
 	rr: Atlas_Wire_Review_Run
 	_ = wire_check(t, "review_run", WIRE_FIX_REVIEW_RUN, &rr, &marks)
 	if wire_check(t, "review_run skipped", WIRE_FIX_REVIEW_SKIPPED, &rr, &marks) do testing.expect(t, rr.skipped && rr.job_spec == {} && rr.circuit_breaker.reason == "", "skipped review")
@@ -1209,13 +1155,6 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 	_ = wire_check(t, "atlas_health_retry", `{"retried":true,"was_paused":true,"model":"test/review-model","kind":"auth"}`, &Atlas_Wire_Health_Retry{}, &marks)
 	pa: Atlas_Wire_Proposal_Approve
 	if wire_check(t, "proposal_approve", WIRE_FIX_APPROVE_FIX_BRIEF, &pa, &marks) do testing.expect_value(t, pa.detail, `{"acknowledged":true,"target":"deckhand/pi-subagents","commands_executed":0}`)
-	hc: Atlas_Wire_Hygiene_Cleanup_Result
-	if wire_check(t, "proposal_approve hygiene detail", `{"applied":true,"op":"archive_stale","archived":2,"already_archived":1,"change_id":41,"skipped":["skill old-one: pinned"],"skills_archived":1}`, &hc, &marks) do testing.expect(t, hc.applied && hc.change_id == 41 && hc.skipped[0] == "skill old-one: pinned", "applied hygiene")
-	if wire_check(t, "proposal_approve hygiene detail (migrate)", `{"applied":true,"op":"migrate_recall","archived":1,"already_archived":0,"change_id":42,"skipped":[],"promoted":2,"promote_undo":"move back to undo"}`, &hc, &marks) do testing.expect_value(t, hc.promoted, 2)
-	if wire_check(t, "proposal_approve hygiene detail (all skipped)", `{"applied":false,"op":"dedup_merge","archived":0,"already_archived":0,"skipped":["^mem_11112222: edited since the card (v1 -> v2)"]}`, &hc, &marks) do testing.expect(t, !hc.applied && hc.change_id == 0 && len(hc.skipped) == 1, "all skipped")
-	rp: Atlas_Wire_Rule_Propose
-	if wire_check(t, "proposal_approve held rule", `{"proposal_id":"rp_1","status":"pending","rel_key":"global:AGENTS.md","safety_loosening":true,"line_delta":-1,"applied":false,"change_id":0}`, &rp, &marks) do testing.expect(t, !rp.applied && rp.safety_loosening && rp.status == "pending", "held rule")
-	_ = wire_check(t, "rule_propose applied", `{"proposal_id":"rp_2","status":"applied","rel_key":"global:AGENTS.md","safety_loosening":false,"line_delta":1,"applied":true,"change_id":7,"rule_id":"rule_1"}`, &rp, &marks)
 	_ = wire_check(t, "atlas_investigate queued", `{"problem_id":"prob_rf_0123456789ab","case_id":"case_tool_0123456789ab","run_dir":"/d/atlas-investigate/runs/r1","queued":true,"position":1,"busy":false}`, &Atlas_Wire_Investigate_Queued{}, &marks)
 	ig: Atlas_Wire_Investigation
 	if wire_check(t, "atlas_investigate", WIRE_FIX_INVESTIGATION, &ig, &marks) {

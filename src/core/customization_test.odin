@@ -1,5 +1,6 @@
 package core
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -8,6 +9,87 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 import jg "../jsonguard"
+
+// ---- Shared cross-file test environment contract (preserved for dependent suites) ----
+
+@(private = "package")
+IR_Env :: struct {
+	using home: Tk_Atlas_Home,
+	proj_dir:   string,
+	old:        ^IR_Saved,
+}
+
+@(private = "file")
+IR_Saved :: struct {
+	state:    State,
+	home:     string,
+	cooldown: type_of(memory_sync_cooldown),
+	data:     string,
+	had_data: bool,
+	ended:    bool,
+	alloc:    runtime.Allocator,
+}
+
+@(private = "package")
+ir_env_begin :: proc(t: ^testing.T, label: string) -> IR_Env {
+	e := IR_Env{home = tk_atlas_dirs(t, fmt.tprintf("deckhand-ir-%s", label))}
+	e.proj_dir = fmt.tprintf("%s/proj", e.root)
+	for d in ([]string{e.notes, e.data_root, e.proj_dir}) do os.make_directory_all(d)
+
+	// Other suites need the original globals immediately after ir_env_end, before
+	// their own defers finish. Also restore on a fatal test that skips those defers.
+	heap := runtime.heap_allocator()
+	e.old = new_clone(IR_Saved{
+		state    = state,
+		home     = home_root,
+		cooldown = memory_sync_cooldown,
+		alloc    = context.allocator,
+	}, heap)
+	e.old.data, e.old.had_data = os.lookup_env("DECKHAND_DATA_DIR", heap)
+	testing.cleanup(t, proc(p: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		old := (^IR_Saved)(p)
+		ir_env_restore(old)
+		free(old, runtime.heap_allocator())
+	}, e.old)
+	os.set_env("DECKHAND_DATA_DIR", e.data_root)
+	home_root = e.data_root
+	tk_atlas_memory(e.home)
+	state.settings.dial_atlas_memory = .Balanced
+	state.projects = make([dynamic]Project, 0, 2, heap)
+	append(&state.projects, Project{id = 42, name = "demo", cwd = e.proj_dir})
+	return e
+}
+
+@(private = "package")
+ir_env_end :: proc(e: ^IR_Env) {
+	ir_env_restore(e.old)
+}
+
+@(private = "file")
+ir_env_restore :: proc(old: ^IR_Saved) {
+	if old.ended do return
+	old.ended = true
+	prev_alloc := context.allocator
+	defer context.allocator = prev_alloc
+
+	notice_alloc := state.notices.items.allocator
+	if notice_alloc.procedure == nil do notice_alloc = old.alloc
+	context.allocator = notice_alloc
+	for &n in state.notices.items do notice_free(&n)
+	delete(state.notices.items)
+
+	context.allocator = runtime.heap_allocator()
+	delete(state.projects)
+	memory_sync_reset()
+	ledger_reset()
+	home_root = old.home
+	memory_sync_cooldown = old.cooldown
+	state = old.state
+	if old.had_data do os.set_env("DECKHAND_DATA_DIR", old.data)
+	else do os.unset_env("DECKHAND_DATA_DIR")
+	delete(old.data, runtime.heap_allocator())
+}
 
 @(private = "file")
 cust_parse_data :: proc(t: ^testing.T, r: Result) -> json.Object {
@@ -148,46 +230,6 @@ customization_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(fmt.tprintf("%s/overrides.json", idir), transmute([]u8)string(`{"claude":"replace"}`))
 	sess_rep_json := claude_rows_session(&ct, Claude_Session_Report{session_id = "sess-replace-only", source = "startup"}, ctl)
 	testing.expect(t, strings.contains(sess_rep_json, `"instructions_available":true`), "claude_rows_session passes ct.harness so replace-only CLAUDE.md is detected without tab_id")
-}
-
-@(test)
-customization_replace_mode_drift_lint :: proc(t: ^testing.T) {
-	context.allocator = tk_atlas_lock(t)
-
-	env := ir_env_begin(t, "cust-replace-harmony")
-	defer ir_env_end(&env)
-
-	idir := fmt.tprintf("%s/instructions", env.notes)
-	os.make_directory_all(idir)
-	_ = os.write_entire_file(fmt.tprintf("%s/AGENTS.md", idir), transmute([]u8)string("- Always use tabs for indentation.\n- Keep diffs small and focused.\n"))
-	_ = os.write_entire_file(fmt.tprintf("%s/CLAUDE.md", idir), transmute([]u8)string("- Never use tabs for indentation.\n- Keep diffs small and focused.\n"))
-	_ = os.write_entire_file(fmt.tprintf("%s/codex.md", idir), transmute([]u8)string("- Keep diffs small and focused.\n"))
-
-	// 1. In append mode (default), AGENTS.md vs CLAUDE.md triggers contradiction + duplicate, and codex.md triggers duplicate.
-	rep_append, err1 := rule_run_drift_lint(0, context.temp_allocator)
-	testing.expect_value(t, err1, "")
-	testing.expect(t, len(rep_append.contradictions) > 0, "append mode detects contradiction between AGENTS.md and CLAUDE.md")
-	testing.expect(t, len(rep_append.duplicates) > 0, "append mode detects duplicates across AGENTS.md/CLAUDE.md/codex.md")
-
-	// 2. When claude and codex are in replace mode, AGENTS.md vs CLAUDE.md / codex.md are skipped
-	//    (while CLAUDE.md vs codex.md duplicate is still detected!).
-	_ = os.write_entire_file(fmt.tprintf("%s/overrides.json", idir), transmute([]u8)string(`{"claude":"replace","codex":"replace"}`))
-	rep_replace, err2 := rule_run_drift_lint(0, context.temp_allocator)
-	testing.expect_value(t, err2, "")
-	testing.expect_value(t, len(rep_replace.contradictions), 0)
-	testing.expect(t, len(rep_replace.duplicates) > 0, "replace mode still detects CLAUDE.md vs codex.md duplicate")
-	for d in rep_replace.duplicates {
-		testing.expect(t, d.file_a != "global/AGENTS.md" && d.file_b != "global/AGENTS.md", "replace mode must not flag AGENTS.md vs replaced harness files")
-	}
-
-	// 2b. When pi is in "inherit" mode, an inactive pi.md with duplicates/contradictions is skipped by
-	//     rule_run_drift_lint.
-	_ = os.write_entire_file(fmt.tprintf("%s/pi.md", idir), transmute([]u8)string("- Never use tabs for indentation.\n- Keep diffs small and focused.\n"))
-	_ = os.write_entire_file(fmt.tprintf("%s/overrides.json", idir), transmute([]u8)string(`{"pi":"inherit","claude":"inherit","codex":"inherit"}`))
-	rep_inh, err3 := rule_run_drift_lint(0, context.temp_allocator)
-	testing.expect_value(t, err3, "")
-	testing.expect_value(t, len(rep_inh.duplicates), 0)
-	testing.expect_value(t, len(rep_inh.contradictions), 0)
 }
 
 @(test)
@@ -471,7 +513,8 @@ customization_prune_allowed_on_over_cap_user_file :: proc(t: ^testing.T) {
 	r_set := run_command(Instructions_Set{target = "global", text = strings.to_string(sb)}, ui)
 	testing.expect(t, r_set.ok, r_set.error)
 
-	// Pure removal (pruning 1 line from a 170-line file -> 169 lines) must succeed!
+	// Retired Rule_Propose / Rule_Approve refuse cleanly without mutating the 170-line user file;
+	// editing via Instructions_Set removes the line directly (no 150-line cap on user files).
 	r_prop := run_command(Rule_Propose{
 		target_kind     = "global",
 		target_file     = "AGENTS.md",
@@ -480,12 +523,22 @@ customization_prune_allowed_on_over_cap_user_file :: proc(t: ^testing.T) {
 		evidence        = "stale rule",
 		target_friction = "unused",
 	}, agent)
-	d_prop := cust_parse_data(t, r_prop)
-	r_app := run_command(Rule_Approve{proposal_id = cust_str(d_prop, "proposal_id")}, ui)
-	testing.expect(t, r_app.ok, r_app.error)
+	testing.expect(t, !r_prop.ok && r_prop.error == RULES_RETIRED, r_prop.error)
+	r_app := run_command(Rule_Approve{proposal_id = "rule_retired"}, ui)
+	testing.expect(t, !r_app.ok && r_app.error == RULES_RETIRED, r_app.error)
 
+	raw_before, _ := os.read_entire_file(fmt.tprintf("%s/instructions/AGENTS.md", env.notes), context.temp_allocator)
+	testing.expect_value(t, len(rule_split_lines(string(raw_before), context.temp_allocator)), 170)
+
+	sb2 := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 170 {
+		if i == 50 do continue
+		fmt.sbprintf(&sb2, "- User line %03d.\n", i)
+	}
+	r_edit := run_command(Instructions_Set{target = "global", text = strings.to_string(sb2)}, ui)
+	testing.expect(t, r_edit.ok, r_edit.error)
 	raw, read_err := os.read_entire_file(fmt.tprintf("%s/instructions/AGENTS.md", env.notes), context.temp_allocator)
-	testing.expect(t, read_err == nil, "read pruned AGENTS.md")
+	testing.expect(t, read_err == nil, "read edited AGENTS.md")
 	testing.expect_value(t, len(rule_split_lines(string(raw), context.temp_allocator)), 169)
-	testing.expect(t, !strings.contains(string(raw), "- User line 050."), "pruned line removed")
+	testing.expect(t, !strings.contains(string(raw), "- User line 050."), "edited line removed")
 }

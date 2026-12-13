@@ -87,9 +87,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Job_Limit_Save,
 	Job_Limit_Cancel,
 	// Instructions + Propose repo AGENTS.md
-	Inst_Propose_Preview,
-	Inst_Propose_Apply,
-	Inst_Propose_Cancel,
 	Inst_Propose_Project_Pick,
 	Inst_Repo_Open,
 	// Subagents Master-Detail
@@ -219,7 +216,6 @@ Sp_Ex_Hit_Kind :: enum u8 {
 	Folders_Forget_Start,
 	Folders_Forget_Confirm,
 	Overlay_Confirm,
-	Inst_Open_Rules,
 	Inst_Open_Backups,
 }
 

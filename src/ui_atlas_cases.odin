@@ -1683,15 +1683,15 @@ atlas_finding_fix_done :: proc(kind: Atlas_Op_Kind, r: core.Result, _, _, _: str
 		case .Policy_Check, .Policy_Suggest, .Memory_Curate, .Memory_Write_Add, .Memory_Write_Update, .Memory_Rebuild,
 		     .Ledger_Check, .Ledger_Undo, .Ledger_Bulk_Undo, .Inst_Edit_Refresh, .Inst_Edit_Create, .Subprof_Edit_Refresh,
 		     .Subprof_Edit_Create, .Subprof_Reset, .Subprof_Patch, .Subprof_Create, .Subprof_Clone, .Subprof_Delete,
-		     .Subprof_Adopt, .Subprof_Adopt_All, .Drift_Lint, .Review_Run, .Proposal_Triage,
+		     .Subprof_Adopt, .Subprof_Adopt_All, .Review_Run, .Proposal_Triage,
 		     .Policy_Toggle, .Rejection_Restore, .Mod_Restart_Safe, .Mod_Approve, .Mod_Disable,
 		     .Mod_Revert, .Skill_Graduate, .Skill_Archive, .Skill_Unarchive, .Skill_Remove, .Skill_Trust_Assets,
 		     .Skills_Trust_All, .Skill_Scope, .Skill_Adopt_Preview, .Skill_Adopt_Confirm, .Skills_Adopt_All_Preview,
-		     .Skills_Adopt_All_Confirm, .Inst_Adopt_Preview, .Inst_Adopt_Confirm, .Inst_Set_Mode, .Rule_Approve,
-		     .Rule_Reject, .Rule_Prune, .Health_Retry, .Finding_Decide, .Finding_Merge_Preview, .Finding_Merge_Confirm,
+		     .Skills_Adopt_All_Confirm, .Inst_Adopt_Preview, .Inst_Adopt_Confirm, .Inst_Set_Mode,
+		     .Health_Retry, .Finding_Decide, .Finding_Merge_Preview, .Finding_Merge_Confirm,
 		     .Case_Mute, .Case_Unmute, .Case_Issue_Draft, .Fix_Session_Preview, .Fix_Session_Open, .Skill_Purge,
 		     .Skill_Removed_Restore, .Adoption_Purge, .Subprof_Archive, .Subprof_Unarchive, .Subprof_Purge,
-		     .Projects_Forget_Missing, .Agy_Add, .Overlay_Load, .Overlay_Mutate, .Inst_Propose, .Skill_New,
+		     .Projects_Forget_Missing, .Agy_Add, .Overlay_Load, .Overlay_Mutate, .Skill_New,
 		     .Skill_Write, .Skill_Verify, .Policy_Save, .Mod_Check:
 		}
 	}

@@ -858,3 +858,115 @@ rejection_restore_apply :: proc(c: Rejection_Restore, caller: Caller) -> (Result
 	strings.write_byte(&b, '}')
 	return {ok = true, data = strings.to_string(b)}, false
 }
+
+// ---- shared directive & token-overlap helpers ----
+
+@(private = "file")
+rule_is_stop_word :: proc(w: string) -> bool {
+	switch w {
+	case "a", "an", "the", "to", "in", "on", "of", "for", "with", "and", "or", "by", "at", "be", "is", "are", "it", "this", "that", "as", "from", "into", "when", "if", "all", "any":
+		return true
+	}
+	return false
+}
+
+@(private = "package")
+rule_tokenize :: proc(s: string, drop_stop: bool, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, allocator)
+	b := strings.builder_make(context.temp_allocator)
+	flush :: proc(b: ^strings.Builder, out: ^[dynamic]string, drop_stop: bool, allocator: runtime.Allocator) {
+		if strings.builder_len(b^) == 0 do return
+		tok := strings.to_string(b^)
+		if len(tok) >= 2 && (!drop_stop || !rule_is_stop_word(tok)) {
+			dup := false
+			for e in out^ do if e == tok { dup = true; break }
+			if !dup do append(out, strings.clone(tok, allocator))
+		}
+		strings.builder_reset(b)
+	}
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			strings.write_byte(&b, c)
+		} else if c >= 'A' && c <= 'Z' {
+			strings.write_byte(&b, c + 32)
+		} else {
+			flush(&b, &out, drop_stop, allocator)
+		}
+	}
+	flush(&b, &out, drop_stop, allocator)
+	return out[:]
+}
+
+@(private = "file")
+rule_strip_bullet_prefix :: proc(s: string) -> string {
+	t := strings.trim_space(s)
+	if strings.has_prefix(t, "- ") || strings.has_prefix(t, "* ") || strings.has_prefix(t, "+ ") {
+		return strings.trim_space(t[2:])
+	}
+	i := 0
+	for i < len(t) && t[i] >= '0' && t[i] <= '9' do i += 1
+	if i > 0 && i + 1 < len(t) && (t[i] == '.' || t[i] == ')') && t[i + 1] == ' ' {
+		return strings.trim_space(t[i + 2:])
+	}
+	return t
+}
+
+@(private = "package")
+rule_normalize_line :: proc(s: string, allocator := context.temp_allocator) -> string {
+	stripped := rule_strip_bullet_prefix(s)
+	b := strings.builder_make(allocator)
+	prev_space := true
+	for i in 0 ..< len(stripped) {
+		c := stripped[i]
+		if c >= 'A' && c <= 'Z' do c += 32
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			if !prev_space {
+				strings.write_byte(&b, ' ')
+				prev_space = true
+			}
+		} else if c != '`' && c != '*' && c != '_' {
+			strings.write_byte(&b, c)
+			prev_space = false
+		}
+	}
+	return strings.trim_right(strings.to_string(b), " .;:!")
+}
+
+@(private = "package")
+rule_extract_directive :: proc(norm: string, allocator := context.temp_allocator) -> (pol: int, body_tokens: []string) {
+	neg_prefixes := [?]string{"never ", "do not ", "don't ", "avoid ", "forbid ", "must not ", "never use ", "do not use ", "don't use "}
+	pos_prefixes := [?]string{"always ", "must ", "always use ", "prefer ", "require ", "use "}
+
+	for p in neg_prefixes {
+		if strings.has_prefix(norm, p) {
+			rest := strings.trim_space(norm[len(p):])
+			if strings.has_prefix(rest, "use ") do rest = strings.trim_space(rest[4:])
+			return -1, rule_tokenize(rest, drop_stop = true, allocator = allocator)
+		}
+	}
+	for p in pos_prefixes {
+		if strings.has_prefix(norm, p) {
+			rest := strings.trim_space(norm[len(p):])
+			if strings.has_prefix(rest, "use ") do rest = strings.trim_space(rest[4:])
+			return 1, rule_tokenize(rest, drop_stop = true, allocator = allocator)
+		}
+	}
+	return 0, nil
+}
+
+@(private = "package")
+rule_token_overlap :: proc(a, b: []string) -> (shared: int, jaccard: f64) {
+	if len(a) == 0 || len(b) == 0 do return 0, 0
+	for ta in a {
+		for tb in b {
+			if ta == tb {
+				shared += 1
+				break
+			}
+		}
+	}
+	union_sz := len(a) + len(b) - shared
+	if union_sz > 0 do jaccard = f64(shared) / f64(union_sz)
+	return shared, jaccard
+}

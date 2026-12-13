@@ -423,8 +423,7 @@ Atlas_Wire_Proposal_Case :: struct {
 
 // ---- proposal_approve (Proposal_Approve) ----
 
-// An approved card. A fix_brief's has no change id anywhere (nothing was changed: no undo); a
-// rule_proposal held for review in Project Rules answers with Atlas_Wire_Rule_Propose instead.
+// An approved card. A fix_brief's has no change id anywhere (nothing was changed: no undo).
 Atlas_Wire_Proposal_Approve :: struct {
 	approved:        bool   `json:"approved"`,          // always true
 	id:              string `json:"id"`,
@@ -433,34 +432,8 @@ Atlas_Wire_Proposal_Approve :: struct {
 	scope_projects:  string `json:"scope_projects"`,
 	scope_harnesses: string `json:"scope_harnesses"`,
 	scope_models:    string `json:"scope_models"`,
-	detail:          string `json:"detail"`,            // the apply's own reply as text (JSON for most kinds; hygiene_cleanup: Atlas_Wire_Hygiene_Cleanup_Result)
+	detail:          string `json:"detail"`,            // the apply's own reply as text
 	warning:         string `json:"warning,omitempty"`, // applied, but Case or Inbox bookkeeping failed
-}
-
-// A hygiene_cleanup card's apply (Atlas_Wire_Proposal_Approve.detail).
-Atlas_Wire_Hygiene_Cleanup_Result :: struct {
-	applied:          bool     `json:"applied"`,                   // false: every item was skipped (nothing to undo)
-	op:               string   `json:"op"`,                        // dedup_merge, archive_stale, migrate_recall
-	archived:         int      `json:"archived"`,
-	already_archived: int      `json:"already_archived"`,
-	change_id:        u64      `json:"change_id,omitempty"`,       // its undo; only when applied
-	skipped:          []string `json:"skipped"`,                   // one line per skipped item, and why
-	skills_archived:  int      `json:"skills_archived,omitempty"`, // archive_stale only
-	promoted:         int      `json:"promoted,omitempty"`,        // migrate_recall only
-	promote_undo:     string   `json:"promote_undo,omitempty"`,    // migrate_recall, when it promoted
-}
-
-// rule_propose's reply; also proposal_approve's for a rule_proposal held for review in Project Rules
-// (it loosens a safety rule, or the Safety Dial holds it): applied false, nothing changed yet.
-Atlas_Wire_Rule_Propose :: struct {
-	proposal_id:      string `json:"proposal_id"`,
-	status:           string `json:"status"`,            // pending, applied, rejected
-	rel_key:          string `json:"rel_key"`,
-	safety_loosening: bool   `json:"safety_loosening"`,
-	line_delta:       int    `json:"line_delta"`,
-	applied:          bool   `json:"applied"`,
-	change_id:        u64    `json:"change_id"`,         // 0 unless applied
-	rule_id:          string `json:"rule_id,omitempty"`,
 }
 
 // ---- policy_list (Policy_List), policy_check (Policy_Check), policy_suggest (Policy_Suggest) ----
@@ -1046,86 +1019,6 @@ Atlas_Wire_Adoption :: struct {
 Atlas_Wire_Adoption_Symlink :: struct {
 	link_path: string `json:"link_path"`,
 	target:    string `json:"target"`,
-}
-
-// ---- rule_list (Rule_List), rule_drift_lint (Rule_Drift_Lint) ----
-
-Atlas_Wire_Rule_List :: struct {
-	proposals:      []Atlas_Wire_Rule_Proposal `json:"proposals"`,
-	rules:          []Atlas_Wire_Tracked_Rule  `json:"rules"`,
-	pending_count:  int                        `json:"pending_count"`,
-	proposal_count: int                        `json:"proposal_count"`,
-	tracked_count:  int                        `json:"tracked_count"`,
-}
-
-Atlas_Wire_Rule_Proposal :: struct {
-	id:               string   `json:"id"`,
-	status:           string   `json:"status"`,                    // pending, applied, rejected, pruned
-	target_kind:      string   `json:"target_kind"`,               // global, project, skill_or_mod
-	target_file:      string   `json:"target_file"`,
-	project_id:       u64      `json:"project_id"`,
-	rel_key:          string   `json:"rel_key"`,
-	add_lines:        []string `json:"add_lines"`,
-	remove_lines:     []string `json:"remove_lines"`,
-	evidence:         string   `json:"evidence"`,
-	target_friction:  string   `json:"target_friction"`,
-	baseline_rate:    f64      `json:"baseline_rate"`,
-	why:              string   `json:"why"`,
-	who:              string   `json:"who"`,
-	safety_loosening: bool     `json:"safety_loosening"`,
-	line_delta:       int      `json:"line_delta"`,
-	created_ts:       i64      `json:"created_ts"`,
-	decided_ts:       i64      `json:"decided_ts"`,
-	applied_rule_id:  string   `json:"applied_rule_id,omitempty"`,
-	diff_summary:     string   `json:"diff_summary"`,
-}
-
-Atlas_Wire_Tracked_Rule :: struct {
-	rule_id:            string   `json:"rule_id"`,
-	proposal_id:        string   `json:"proposal_id"`,
-	target_kind:        string   `json:"target_kind"`,
-	target_file:        string   `json:"target_file"`,
-	project_id:         u64      `json:"project_id"`,
-	rel_key:            string   `json:"rel_key"`,
-	lines:              []string `json:"lines"`,
-	target_friction:    string   `json:"target_friction"`,
-	baseline_rate:      f64      `json:"baseline_rate"`,
-	current_rate:       f64      `json:"current_rate"`,
-	rate_auto_measured: bool     `json:"rate_auto_measured"`,
-	applied_ts:         i64      `json:"applied_ts"`,
-	last_cited_ts:      i64      `json:"last_cited_ts"`,
-	status:             string   `json:"status"`,
-}
-
-Atlas_Wire_Drift_Lint :: struct {
-	ok:              bool                              `json:"ok"`,
-	files_scanned:   int                               `json:"files_scanned"`,
-	warning_count:   int                               `json:"warning_count"`,
-	duplicates:      []Atlas_Wire_Drift_Pair           `json:"duplicates"`,
-	contradictions:  []Atlas_Wire_Drift_Pair           `json:"contradictions"`,
-	over_budget:     []Atlas_Wire_Drift_Over_Budget    `json:"over_budget"`,
-	subagent_issues: []Atlas_Wire_Drift_Subagent_Issue `json:"subagent_issues"`,
-}
-
-Atlas_Wire_Drift_Pair :: struct {
-	file_a: string `json:"file_a"`,
-	file_b: string `json:"file_b"`,
-	line_a: string `json:"line_a"`, // the line's text
-	line_b: string `json:"line_b"`,
-}
-
-Atlas_Wire_Drift_Over_Budget :: struct {
-	file:  string `json:"file"`,
-	lines: int    `json:"lines"`,
-	cap:   int    `json:"cap"`,
-}
-
-Atlas_Wire_Drift_Subagent_Issue :: struct {
-	file:     string `json:"file"`,
-	slug:     string `json:"slug"`,
-	code:     string `json:"code"`,
-	severity: string `json:"severity"`,
-	message:  string `json:"message"`,
 }
 
 // ---- review_run (Review_Run) ----

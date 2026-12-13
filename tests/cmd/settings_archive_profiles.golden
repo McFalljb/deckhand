@@ -97,10 +97,6 @@ show subagent_export codex
   codex: worker reviewer researcher simplifier
 show subagent_export codex $HOME/proj
   codex: worker reviewer researcher simplifier
-reply subagent_issues.#
-> {"type":"rule_drift_lint"}
-  [ui] {"ok":true}
-  = subagent_issues.# = 0
 
 # -- an active one of the same slug: no second archive, no restore over it; get lists both
 reply

@@ -74,7 +74,7 @@ atlas_overview_user_only_and_paths :: proc(t: ^testing.T) {
 }
 
 @(test)
-rule_pending_startup_refresh_and_missing_file_zeroes_cache :: proc(t: ^testing.T) {
+overview_keeps_pending_rules_zero_and_counts_active_proposals :: proc(t: ^testing.T) {
 	root := fmt.tprintf("%s/pd-rule-startup-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
 	data := fmt.tprintf("%s/data", root)
 	metrics := fmt.tprintf("%s/metrics", data)
@@ -86,38 +86,29 @@ rule_pending_startup_refresh_and_missing_file_zeroes_cache :: proc(t: ^testing.T
 		home_root = old_home_root
 		state.atlas_pending = old_pending
 		mod_host_reset()
-		_ = rule_pending_count_refresh()
 		_ = pending_proposals_refresh()
+		os.remove_all(root)
 	}
 
 	home_root = data
 	mod_host_reset()
 	_ = pending_proposals_refresh()
 
-	// Seed a pending rule proposal on disk before startup refresh.
+	// A pre-existing legacy instruction-rules.json on disk is never deleted and never counted.
 	rules_file := fmt.tprintf("%s/instruction-rules.json", metrics)
 	raw := `{"version":1,"proposals":[{"id":"rulep_1","status":"pending","target_kind":"global","target_file":"AGENTS.md","rel_key":"global/AGENTS.md","add_lines":["- check tests"],"remove_lines":[],"evidence":"e","target_friction":"f","baseline_rate":0.1,"why":"w","who":"atlas","safety_loosening":false,"line_delta":1,"created_ts":1,"decided_ts":0,"applied_rule_id":"","diff_summary":""}],"rules":[]}` + "\n"
 	_ = os.write_entire_file(rules_file, transmute([]u8)raw)
 
-	// Startup refresh loads pending rules into cached count and state.atlas_pending.
-	testing.expect_value(t, rule_pending_count_refresh(), 1)
-	atlas_live_state_sync()
-	testing.expect_value(t, state.atlas_pending, 1)
-
-	// Removing the file must zero the cached count even on early return.
-	_ = os.remove(rules_file)
-	testing.expect_value(t, rule_pending_count_refresh(), 0)
-	testing.expect_value(t, rule_pending_count_fast(), 0)
 	atlas_live_state_sync()
 	testing.expect_value(t, state.atlas_pending, 0)
 
-	// Pending proposals are also included in atlas_overview's pending_proposals and total_pending.
+	// Active proposals are counted in atlas_overview's pending_proposals and total_pending; pending_rules stays 0.
 	_, _, serr := pending_proposals_stage(Pending_Proposal{
-		kind      = "memory",
-		signature = proposal_memory_signature("lesson", "overview check"),
-		summary   = "overview check",
-		mem_text  = "overview check",
-		mem_kind  = "lesson",
+		kind             = "policy",
+		signature        = proposal_policy_signature(POLICY_KIND_ERROR_STREAK, ""),
+		summary          = "overview check",
+		policy_kind      = POLICY_KIND_ERROR_STREAK,
+		policy_threshold = 3,
 	})
 	if !testing.expectf(t, serr == "", "stage proposal: %s", serr) do return
 	r_ov := run_command(Atlas_Overview{}, Caller{kind = .UI})
@@ -125,11 +116,87 @@ rule_pending_startup_refresh_and_missing_file_zeroes_cache :: proc(t: ^testing.T
 	ov_v, ov_err := jg.parse_string(r_ov.data, .JSON, true, context.temp_allocator, max_depth = 8)
 	if !testing.expect(t, ov_err == nil, "parse atlas_overview") do return
 	ov_obj := ov_v.(json.Object)
+	testing.expect_value(t, int(ov_obj["pending_rules"].(json.Integer)), 0)
 	testing.expect_value(t, int(ov_obj["pending_proposals"].(json.Integer)), 1)
 	testing.expect_value(t, int(ov_obj["total_pending"].(json.Integer)), 1)
 	testing.expect_value(t, state.atlas_pending, 1)
+	// Legacy instruction-rules.json was never deleted or mutated.
+	after_raw, rerr := os.read_entire_file(rules_file, context.temp_allocator)
+	testing.expect(t, rerr == nil && string(after_raw) == raw, "legacy instruction-rules.json left untouched")
 	_ = os.remove(pending_proposals_path(context.temp_allocator))
 	_ = pending_proposals_refresh()
+}
+
+@(test)
+retired_rules_and_agents_md_propose_refuse_without_disk_writes :: proc(t: ^testing.T) {
+	root := fmt.aprintf("%s/pd-rules-retired-%d", os.get_env("TMPDIR", context.temp_allocator), time.now()._nsec)
+	notes := fmt.aprintf("%s/notes", root)
+	data := fmt.aprintf("%s/data", root)
+	metrics := fmt.aprintf("%s/metrics", data)
+	proj := fmt.aprintf("%s/proj", root)
+	os.make_directory_all(fmt.tprintf("%s/instructions", notes))
+	os.make_directory_all(metrics)
+	os.make_directory_all(proj)
+
+	old_home_root := home_root
+	old_home_dir := state.settings.home_dir
+	defer {
+		home_root = old_home_root
+		state.settings.home_dir = old_home_dir
+		os.remove_all(root)
+		delete(proj)
+		delete(metrics)
+		delete(data)
+		delete(notes)
+		delete(root)
+	}
+
+	home_root = data
+	state.settings.home_dir = notes
+
+	rules_file := fmt.tprintf("%s/instruction-rules.json", metrics)
+	rules_sentinel := `{"version":1,"proposals":[],"rules":[]}` + "\n"
+	_ = os.write_entire_file(rules_file, transmute([]u8)rules_sentinel)
+	agents_md := fmt.tprintf("%s/AGENTS.md", proj)
+	agents_sentinel := "# Repo Rules\n- Keep diffs small.\n"
+	_ = os.write_entire_file(agents_md, transmute([]u8)agents_sentinel)
+
+	ui := Caller{kind = .UI}
+	web := Caller{kind = .UI, web = true}
+	mod_c := Caller{kind = .Mod, mod_id = "m"}
+
+	// Authority checks still run before the retired handler stub.
+	r_auth_approve := run_command(Rule_Approve{proposal_id = "rulep_1"}, web)
+	testing.expectf(t, !r_auth_approve.ok && r_auth_approve.error != RULES_RETIRED, "web must fail authority on rule_approve, got %q", r_auth_approve.error)
+	r_auth_agents := run_command(Agents_Md_Propose{project_root = proj, apply = true}, web)
+	testing.expectf(t, !r_auth_agents.ok && r_auth_agents.error != AGENTS_MD_PROPOSE_RETIRED, "web must fail authority on agents_md_propose, got %q", r_auth_agents.error)
+	r_auth_list := run_command(Rule_List{}, mod_c)
+	testing.expectf(t, !r_auth_list.ok && r_auth_list.error != RULES_RETIRED, "mod must fail authority on rule_list, got %q", r_auth_list.error)
+
+	// Authorized callers get clean retired refusals with zero disk writes.
+	for cmd in ([]Command{
+		Rule_List{status = "pending"},
+		Rule_Propose{target_kind = "global", target_file = "AGENTS.md", add_lines = []string{"- Test."}, evidence = "e", target_friction = "f"},
+		Rule_Approve{proposal_id = "rulep_1"},
+		Rule_Approve{proposal_id = "rulep_1", reject = true},
+		Rule_Prune{min_age_days = 90},
+		Rule_Drift_Lint{},
+	}) {
+		res := run_command(cmd, ui)
+		testing.expectf(t, !res.ok && res.error == RULES_RETIRED, "expected RULES_RETIRED for %v, got ok=%v err=%q", cmd, res.ok, res.error)
+	}
+
+	for apply_flag in ([]bool{false, true}) {
+		res := run_command(Agents_Md_Propose{project_root = proj, apply = apply_flag}, ui)
+		testing.expectf(t, !res.ok && res.error == AGENTS_MD_PROPOSE_RETIRED, "expected AGENTS_MD_PROPOSE_RETIRED (apply=%v), got ok=%v err=%q", apply_flag, res.ok, res.error)
+	}
+
+	got_rules, err1 := os.read_entire_file(rules_file, context.temp_allocator)
+	testing.expect(t, err1 == nil && string(got_rules) == rules_sentinel, "instruction-rules.json unchanged")
+	got_agents, err2 := os.read_entire_file(agents_md, context.temp_allocator)
+	testing.expect(t, err2 == nil && string(got_agents) == agents_sentinel, "AGENTS.md unchanged")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/instructions/AGENTS.md", notes)), "no global AGENTS.md created")
+	testing.expect(t, !os.exists(fmt.tprintf("%s/ledger.json", data)), "no ledger.json written")
 }
 
 @(test)

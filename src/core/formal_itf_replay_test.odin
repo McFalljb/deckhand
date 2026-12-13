@@ -486,11 +486,6 @@ formal_undo_countdown_hook :: proc() -> bool {
 }
 
 @(private = "file")
-formal_undo_fail_cases_once :: proc(path: string) -> bool {
-	return strings.has_suffix(path, "/atlas-cases.json")
-}
-
-@(private = "file")
 undo_itf_group_state :: proc(st: json.Object, g: int) -> (phase, disk_bytes, pin_status: string, ok: bool) {
 	groups_wrap, gok := st["groups"].(json.Object)
 	if !gok do return "", "", "", false
@@ -569,8 +564,8 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		prev_home_dir: string,
 		prev_learns:   bool,
 		prev_paused:   bool,
+		prev_dial:     Safety_Dial,
 		prev_pending:  int,
-		prev_mem_hook: proc(path: string) -> bool,
 		notes:         string,
 		ddir:          string,
 	}
@@ -580,8 +575,8 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	env.prev_home_dir = state.settings.home_dir
 	env.prev_learns = state.settings.atlas_learns
 	env.prev_paused = state.settings.learning_paused
+	env.prev_dial = state.settings.dial_atlas_skills
 	env.prev_pending = state.atlas_pending
-	env.prev_mem_hook = memory_write_get_fail_hook()
 	env.notes = fmt.aprintf("%s/notes", dir, allocator = heap)
 	env.ddir = fmt.aprintf("%s/data", dir, allocator = heap)
 
@@ -603,6 +598,7 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	state.settings.home_dir = env.notes
 	state.settings.atlas_learns = true
 	state.settings.learning_paused = false
+	state.settings.dial_atlas_skills = .Balanced
 	state.atlas_pending = 0
 
 	testing.cleanup(t, proc(p: rawptr) {
@@ -611,7 +607,6 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		ledger_write_fail_hook = nil
 		ledger_sync_fail_hook = nil
 		formal_undo_fail_countdown = 0
-		memory_write_set_fail_hook(e.prev_mem_hook)
 		pending_proposals_reset_cache_for_test()
 		atlas_cases_reset_for_test()
 		skills_snapshot_reset_for_test()
@@ -622,6 +617,7 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		state.settings.home_dir = e.prev_home_dir
 		state.settings.atlas_learns = e.prev_learns
 		state.settings.learning_paused = e.prev_paused
+		state.settings.dial_atlas_skills = e.prev_dial
 		delete(e.notes)
 		delete(e.ddir)
 		free(e, runtime.heap_allocator())
@@ -633,7 +629,7 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	atlas_cases_reset_for_test()
 	skills_snapshot_reset_for_test()
 
-	// Unify onto 3 real opted-in skill_patch groups (`formal-undo-1..3`).
+	// Unify onto 3 real customization proposal -> ledger Undo groups (`formal-undo-1..3`).
 	Skill_Undo_Fixture :: struct {
 		name:       string,
 		entry_id:   string,
@@ -651,12 +647,11 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		delete(fixtures[g].before_raw)
 		delete(fixtures[g].after_raw)
 		delete(fixtures[g].saved_cmd.id)
-		delete(fixtures[g].saved_cmd.patch_review)
-		delete(fixtures[g].saved_cmd.base_hash)
 	}
 
 	ui := Caller{kind = .UI}
-	// Step A: create all 3 skills and inject allow_atlas_patches: true\n.
+	ctrl := Caller{kind = .Control}
+	// Step A: create all 3 real skills via skill_write_apply.
 	for g in 1 ..= 3 {
 		name := fmt.aprintf("formal-undo-%d", g, allocator = heap)
 		w, _ := skill_write_apply(Skill_Write{
@@ -675,62 +670,44 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 			delete(name); delete(path)
 			return
 		}
-		opted, _ := strings.replace_all(raw, "status: active\n", "status: active\nallow_atlas_patches: true\n", context.temp_allocator)
-		testing.expect(t, os.write_entire_file(path, transmute([]u8)opted) == nil, "write opted-in SKILL.md")
 		fixtures[g].name = name
 		fixtures[g].entry_id = fmt.aprintf("skill:%s", name, allocator = heap)
 		fixtures[g].path = path
-		fixtures[g].before_raw = strings.clone(opted, heap)
+		fixtures[g].before_raw = strings.clone(raw, heap)
 	}
-	// Reset ledger.json so each skill's baseline snapshot recorded by Proposal_Approve is `before_raw` (with allow_atlas_patches: true).
+	// Reset ledger.json so each skill's baseline snapshot recorded by Proposal_Approve is `before_raw`.
 	_ = os.remove(ledger_file_path())
 	ledger_reset(dir)
 	skills_snapshot_reset_for_test()
 
-	// Step B: upsert real Atlas_Case, stage real skill_patch, link, list via Proposal_List, and approve with
-	// one-shot /atlas-cases.json write failure so patch_attempt stays durably recorded on the proposal card!
+	// Step B: queue 3 real `customization` proposals via Skill_Set_Scope (.Control under .Balanced dial),
+	// verify via Proposal_List, and approve each via Proposal_Approve to create 3 real ledger Undo groups
+	// while consuming each approval id permanently.
 	for g in 1 ..= 3 {
-		c := Atlas_Case{
-			case_id       = fmt.tprintf("case_skfr_00000000000%d", g),
-			status        = "observed",
-			severity_tier = 2,
-			source_kind   = "skill_friction",
-			target_kind   = "skill",
-			target_name   = fixtures[g].name,
-		}
-		_, _, _ = atlas_cases_upsert(c)
-		staged := atlas_stage_typed_fix({
-			kind      = "skill_patch",
-			target    = fixtures[g].name,
-			op        = "append_step",
-			content   = fmt.tprintf("Run `formal-%d test` and verify exit 0.", g),
-			has_case  = true,
-			case_snap = c,
-		})
-		if !testing.expectf(t, staged.proposal_id != "", "stage skill_patch grp %d: %s", g, staged.note) do return
-		_, _ = atlas_cases_end_investigation(c.case_id, "real_problem", "", "", "high", staged.proposal_id)
+		q_res, _ := skill_set_scope_apply(Skill_Set_Scope{
+			name             = fixtures[g].name,
+			harnesses        = "pi",
+			expected_version = 1,
+		}, ctrl)
+		if !testing.expectf(t, q_res.ok, "queue customization grp %d: %s", g, q_res.error) do return
+		prop_id := json_path(q_res.data, "proposal_id")
+		if !testing.expectf(t, prop_id != "", "missing proposal_id grp %d: %s", g, q_res.data) do return
 
 		list: Atlas_Wire_Proposal_List
 		list_res := run_command(Proposal_List{}, ui)
 		if !testing.expectf(t, list_res.ok && wire_check(t, "proposal_list", list_res.data, &list), "Proposal_List grp %d: %s", g, list_res.error) do return
 		found_row := false
 		for row in list.proposals {
-			if row.id != staged.proposal_id do continue
-			fixtures[g].saved_cmd = Proposal_Approve{
-				id           = strings.clone(row.id, heap),
-				patch_review = strings.clone(row.patch_review, heap),
-				base_hash    = strings.clone(row.current_body_hash, heap),
-			}
+			if row.id != prop_id do continue
+			fixtures[g].saved_cmd = Proposal_Approve{id = strings.clone(row.id, heap)}
 			found_row = true
 			break
 		}
-		if !testing.expectf(t, found_row && fixtures[g].saved_cmd.patch_review != "", "missing review card for grp %d", g) do return
+		if !testing.expectf(t, found_row, "missing customization card for grp %d", g) do return
 
-		memory_write_set_fail_hook(formal_undo_fail_cases_once)
-		partial := run_command(fixtures[g].saved_cmd, ui)
-		memory_write_set_fail_hook(nil)
+		ap_res := run_command(fixtures[g].saved_cmd, ui)
 		pa: Atlas_Wire_Proposal_Approve
-		if !testing.expectf(t, partial.ok && wire_check(t, "partial_approve", partial.data, &pa), "approve grp %d: %s", g, partial.error) do return
+		if !testing.expectf(t, ap_res.ok && wire_check(t, "approve", ap_res.data, &pa), "approve grp %d: %s", g, ap_res.error) do return
 		cid := proposal_extract_json_u64(pa.detail, "change_id")
 		if !testing.expectf(t, pa.approved && cid > 0, "grp %d missing change_id in pa.detail=%q", g, pa.detail) do return
 		fixtures[g].orig_cid = cid
@@ -814,12 +791,12 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 			testing.expectf(t, r.ok, "step %d: finalize_release failed: %s", idx, r.error)
 			dup_res, _ := apply_ledger_undo(Ledger_Undo{change_id = fixtures[g].orig_cid}, ui)
 			testing.expectf(t, !dup_res.ok, "step %d: Released group %d allowed double-undo!", idx, g)
-			// Once Released (ledger's in-flight Undo guard gone), the spent approval pin STILL cannot revive!
+			// Once Released (ledger's in-flight Undo guard gone), the spent approval id STILL cannot revive!
 			skills_snapshot_reset_for_test()
 			pending_proposals_reset_cache_for_test()
 			spent_after_rel := run_command(fixtures[g].saved_cmd, ui)
-			testing.expectf(t, !spent_after_rel.ok && strings.contains(spent_after_rel.error, "Interrupted"),
-				"step %d: Released group %d revived spent approval pin! ok=%v err=%q", idx, g, spent_after_rel.ok, spent_after_rel.error)
+			testing.expectf(t, !spent_after_rel.ok && strings.contains(spent_after_rel.error, "not found"),
+				"step %d: Released group %d revived spent approval id! ok=%v err=%q", idx, g, spent_after_rel.ok, spent_after_rel.error)
 			testing.expect_value(t, undo_itf_read(fixtures[g].path), fixtures[g].before_raw)
 			hits_finalize += 1
 
@@ -857,11 +834,11 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 			testing.expect_value(t, undo_itf_read(fixtures[g].path), fixtures[g].before_raw)
 			skills_snapshot_reset_for_test()
 			pending_proposals_reset_cache_for_test()
-			// Real Proposal_Approve replay with the ORIGINAL valid (id, patch_review, base_hash) MUST be
-			// refused with "Interrupted" because the spent patch_attempt never revives when bytes return to before_raw!
+			// Real Proposal_Approve replay with the ORIGINAL approval id MUST be refused because the
+			// spent proposal never revives when original bytes return to before_raw!
 			r := run_command(fixtures[g].saved_cmd, ui)
-			testing.expectf(t, !r.ok && strings.contains(r.error, "Interrupted"),
-				"step %d: expected Interrupted refusal for spent approval pin grp %d, got ok=%v err=%q", idx, g, r.ok, r.error)
+			testing.expectf(t, !r.ok && strings.contains(r.error, "not found"),
+				"step %d: expected refusal for spent approval id grp %d, got ok=%v err=%q", idx, g, r.ok, r.error)
 			testing.expect_value(t, undo_itf_read(fixtures[g].path), fixtures[g].before_raw)
 			hits_refuse_pin += 1
 

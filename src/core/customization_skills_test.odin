@@ -1035,12 +1035,10 @@ skill_adopt_scope_trust_restore_lifecycle :: proc(t: ^testing.T) {
 		witnesses.scope_updated += 1
 	}
 
-	// 4. skill_patch_approve refused when allow_atlas_patches=false + export idempotency (inode & mtime preserved).
+	// 4. Export idempotency (inode & mtime preserved across repeated syncs).
 	np_body := "1. Step one.\n\n## Error Recovery\n- Recover.\n"
 	_ = cs_write_skill(fmt.tprintf("%s/skills/no-patch-skill", fx.ir.notes), "no-patch-skill", "User skill", "version: 1\ncreated_by: user\nstatus: active\n", fmt.tprintf("\n%s", np_body))
 	skills_snapshot_reset_for_test()
-	pa_res := skill_patch_approve("no-patch-skill", "append_step", "Step two.", skill_body_sha256(np_body, context.temp_allocator), "test")
-	testing.expect(t, !pa_res.ok && strings.contains(pa_res.error, "does not allow automatic Atlas patches"), pa_res.error)
 
 	_, _ = skills_sync_harnesses()
 	exp_root := skills_harness_export_root(context.temp_allocator)
@@ -1168,7 +1166,7 @@ skills_delivery_watchers_and_review_budget :: proc(t: ^testing.T) {
 	}
 	review_apply_typed_proposals(&run)
 	applied_json, _, _ := memory_read_text_nofollow(run.applied_path, context.temp_allocator)
-	testing.expect(t, strings.contains(applied_json, "does not allow Atlas patches"), applied_json)
+	testing.expect(t, strings.contains(applied_json, "retired"), applied_json)
 
 	// 3. Watchers: pi, Claude, and Codex watch only their own instruction files & harness-skills dirs.
 	idir := fmt.tprintf("%s/instructions", fx.ir.notes)

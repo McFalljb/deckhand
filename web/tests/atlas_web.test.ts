@@ -10,7 +10,6 @@ const EXPORTS = `
   export { AtlasViewPanel } from "./AtlasPage.tsx";
   export { AtlasPinned } from "./atlas/Pinned.tsx";
   export { LEDGER_KINDS } from "./atlas/ActivityPanel.tsx";
-  export { pruneMessage } from "./atlas/InsightsPanel.tsx";
 `;
 const text = (el: FakeElement | null | undefined) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
 
@@ -219,68 +218,28 @@ test("Activity: reads on opening that fail show inline and toast nothing", async
   });
 });
 
-test("Insights: opening it reads Cases (with muted), overview, findings, and rules; retired routing & curator controls are absent", async () => {
+test("Insights: opening it reads Cases (with muted), overview, and findings; retired routing, curator & rules hygiene controls are absent", async () => {
   const bundle = await loadBundle(EXPORTS);
   await withDom(bundle, async ({ root }) => {
     const { app, commands, toasts } = toastingApp(() => ({ ok: true, data: {} }));
     await mount(bundle, root, app, "insights");
-    assert.deepEqual(commands.map((c) => c.type).sort(), ["atlas_cases_list", "atlas_overview", "loop_findings_list", "rule_list"]);
+    assert.deepEqual(commands.map((c) => c.type).sort(), ["atlas_cases_list", "atlas_overview", "loop_findings_list"]);
     assert.deepEqual(commands.find((c) => c.type === "atlas_cases_list"), { type: "atlas_cases_list", include_muted: true });
     assert.equal(commands.some((c) => c.type === "atlas_problems"), false, "no standalone Problems list: Problems are a detector Case's drill-down");
     assert.equal(root.find((el) => el.getAttribute("aria-label") === "Problem window"), null);
-    assert.match(text(root), /Rules Hygiene/);
-    assert.doesNotMatch(text(root), /Model & Role Routing Telemetry|Curator Inventory|Run Curator Report/);
+    assert.doesNotMatch(text(root), /Rules Hygiene|Run Drift Lint|Queue Pruning Proposals|Model & Role Routing Telemetry|Curator Inventory|Run Curator Report/);
     assert.equal(toasts.filter((t) => t.err).length, 0);
   });
 });
 
-test("Insights: Queue Pruning Proposals reports the reply; a failed button command toasts once; reads on opening fail inline", async () => {
+test("Insights: reads on opening that fail show inline and never toast", async () => {
   const bundle = await loadBundle(EXPORTS);
-  assert.equal(bundle.pruneMessage({ proposals_created: 2, candidates: [{}, {}] }), "Queued 2 rule removal proposals for approval");
-  assert.equal(bundle.pruneMessage({ proposals_created: 1, candidates: [{}] }), "Queued 1 rule removal proposal for approval");
-  assert.equal(bundle.pruneMessage({ proposals_created: 0, candidates: [{}] }), "1 pruning candidate; none new to queue");
-  assert.equal(bundle.pruneMessage({ proposals_created: 0, candidates: [{}, {}] }), "2 pruning candidates; none new to queue");
-  assert.equal(bundle.pruneMessage({ proposals_created: 0, candidates: [] }), "No pruning candidates");
   await withDom(bundle, async ({ root }) => {
-    let readsFail = true;
-    let pruneFails = false;
-    const { app, commands, toasts } = toastingApp((c) =>
-      c.type === "rule_prune"
-        ? pruneFails
-          ? { ok: false, error: "prune failed here" }
-          : { ok: true, data: { min_age_days: c.min_age_days, proposals_created: 3, candidates: [{}, {}, {}] } }
-        : c.type === "rule_drift_lint"
-          ? { ok: false, error: "lint failed here" }
-          : readsFail
-            ? { ok: false, error: "core busy" }
-            : { ok: true, data: {} },
-    );
+    const { app, toasts } = toastingApp(() => ({ ok: false, error: "core busy" }));
     await mount(bundle, root, app, "insights");
     assert.deepEqual(toasts, [], "reads on opening never toast");
-    assert.ok(root.all("atlas-warn-line").length >= 3, "Overview, Cases and rules show their errors");
-    readsFail = false;
-
-    assert.equal(root.find((el) => el.localName === "button" && /^Check Pruning/.test(el.textContent.trim())), null);
-    commands.length = 0;
-    root.button("Queue Pruning Proposals (90d)")!.click();
-    await flush();
-    assert.deepEqual(commands[0], { type: "rule_prune", min_age_days: 90 });
-    assert.deepEqual(toasts, [{ text: "Queued 3 rule removal proposals for approval", err: false }]);
-    assert.match(text(root), /Queued 3 rule removal proposals for approval/);
-    assert.doesNotMatch(text(root), /already waiting/);
-
-    // a failed run: app.run's toast, and the last run's summary goes
-    toasts.length = 0;
-    pruneFails = true;
-    root.button("Queue Pruning Proposals (90d)")!.click();
-    await flush();
-    assert.deepEqual(toasts, [{ text: "prune failed here", err: true }]);
-    assert.doesNotMatch(text(root), /Queued 3 rule removal proposals/);
-
-    toasts.length = 0;
-    root.button("Run Drift Lint")!.click();
-    await flush();
-    assert.deepEqual(toasts, [{ text: "lint failed here", err: true }]);
+    assert.ok(root.all("atlas-warn-line").length >= 2, "Overview and Cases show their errors");
+    assert.match(text(root), /core busy/);
   });
 });
 

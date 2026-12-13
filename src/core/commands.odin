@@ -21,7 +21,6 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -243,6 +242,40 @@ Curator_Report :: struct {
 	apply_archival: bool `cmd:"omit"`,
 }
 CURATOR_REPORT_RETIRED :: "curator report was retired; use Loop v4 Fixes"
+// Removed (legacy learned instruction rules & drift lint, Loop v4 retirement): kept on the grow-only wire, always refused.
+Rule_List :: struct {
+	status: string `cmd:"omit"`,
+}
+Rule_Propose :: struct {
+	target_kind:     string,
+	target_file:     string   `cmd:"red=path"`,
+	project_id:      u64      `cmd:"omit"`,
+	add_lines:       []string `cmd:"red=len"`,
+	remove_lines:    []string `cmd:"omit,red=len"`,
+	evidence:        string   `cmd:"red=bytes"`,
+	target_friction: string   `cmd:"red=bytes"`,
+	baseline_rate:   f64      `cmd:"omit"`,
+	why:             string   `cmd:"omit,red=bytes"`,
+}
+Rule_Approve :: struct {
+	proposal_id: string,
+	reject:      bool `cmd:"omit"`,
+}
+Rule_Prune :: struct {
+	min_age_days: int `cmd:"omit,nonneg,max=3650"`,
+}
+Rule_Drift_Lint :: struct {
+	project_id: u64 `cmd:"omit"`,
+}
+RULES_RETIRED :: "instruction rules were retired; use Loop v4 Fixes or Settings › Instructions"
+// Removed (legacy repo AGENTS.md promotion proposals, Loop v4 retirement): kept on the grow-only wire, always refused.
+Agents_Md_Propose :: struct {
+	project_root:    string `cmd:"red=bytes"`,
+	apply:           bool   `cmd:"omit"`,
+	max_items:       int    `cmd:"omit,nonneg,max=50"`,
+	expected_digest: string `cmd:"omit"`,
+}
+AGENTS_MD_PROPOSE_RETIRED :: "AGENTS.md promotion proposals were retired; use Loop v4 Fixes or Settings › Instructions"
 // The default Claude Code flags for the tabs the user starts (user-only; claude_with_defaults), or
 // with harness .Codex (wire: harness "codex") Codex's (codex_with_defaults).
 Set_Claude_Default_Flags :: struct {
@@ -926,7 +959,7 @@ Command :: union {
 	Set_Review_Model,
 	Set_Investigator_Model,
 	Set_Atlas_Auto_Investigate,
-	// Atlas A5 learned instruction rules, drift lint & 90d pruning (instruction_rules.odin; curator_report retired)
+	// Retired Loop v4 stubs: instruction rules & curator_report (grow-only wire compatibility)
 	Atlas_Overview,
 	Curator_Report,
 	Rule_List,
@@ -992,7 +1025,7 @@ Command :: union {
 	Mod_Style_Clear,
 	Set_Mod_Allow_Hide_Rows,
 	Restart_Session,
-	// Atlas Phase 3.1a: Repo AGENTS.md diff proposals (agents_md_proposal.odin)
+	// Retired Loop v4 stub: repo AGENTS.md diff proposals (grow-only wire compatibility)
 	Agents_Md_Propose,
 	// Atlas Phase 3.1b: Skill verification (skill_verify.odin)
 	Skill_Verify,
@@ -1221,7 +1254,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Job_Run_Done:         q3 = true // job.finished says it (the run is freed by now)
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
-	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, curator, rules, unified instructions, subagent profiles, skills & adoption commands, AGENTS.md proposals, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, instruction_rules.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, agents_md_proposal.odin, curator.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
+	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, retired curator/rules/AGENTS.md stubs, unified instructions, subagent profiles, skills & adoption commands, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Loop_Findings_List, Loop_Finding_Get, Loop_Finding_Decide, Loop_Finding_Fix, Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm: q3 = true // private evidence, owner notes, fix lanes, and merge tokens
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Mod_Exec, Mod_Exec_Status: q3 = true // a command line and its output: the mod's only; mod.exec.done is its one log line (mod_exec.odin)
@@ -2090,16 +2123,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return atlas_investigate_apply(c, caller, request_id)
 	case Curator_Report:
 		return fail(CURATOR_REPORT_RETIRED), false
-	case Rule_List:
-		return rule_list_apply(c, caller)
-	case Rule_Propose:
-		return rule_propose_apply(c, caller)
-	case Rule_Approve:
-		return rule_approve_apply(c, caller)
-	case Rule_Prune:
-		return rule_prune_apply(c, caller)
-	case Rule_Drift_Lint:
-		return rule_drift_lint_apply(c, caller)
+	case Rule_List, Rule_Propose, Rule_Approve, Rule_Prune, Rule_Drift_Lint:
+		return fail(RULES_RETIRED), false
 	case Instructions_Get:
 		return instructions_get_apply(c, caller)
 	case Instructions_Set:
@@ -2147,7 +2172,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Subagent_Profile_Purge:
 		return subagent_profile_purge_apply(c, caller)
 	case Agents_Md_Propose:
-		return agents_md_propose_apply(c, caller)
+		return fail(AGENTS_MD_PROPOSE_RETIRED), false
 	case Loop_Findings_List:
 		return loop_findings_read(c), false
 	case Loop_Finding_Get:

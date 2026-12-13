@@ -3271,7 +3271,6 @@ review_apply_typed_proposals :: proc(r: ^Review_Async_Run) -> (parsed_ok: bool) 
 		real_tp := fs_real(r.transcript_path, context.temp_allocator)
 		sess_ref = memory_session_id(real_tp != "" ? real_tp : r.transcript_path, context.temp_allocator)
 	}
-	inv := review_snapshot_inventory_sources(context.temp_allocator, include_skills = false)
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"ok":true,"proposals":[`)
 	n := min(len(payload.proposals), REVIEW_MAX_TYPED_PROPOSALS)
@@ -3294,24 +3293,15 @@ review_apply_typed_proposals :: proc(r: ^Review_Async_Run) -> (parsed_ok: bool) 
 		}
 		rt: Investigate_Route
 		switch kind {
-		case "skill_patch", "rule_proposal", "triggered_lesson", "fix_brief", "subagent_profile":
-			dup := ""
-			if kind == "rule_proposal" || kind == "triggered_lesson" || kind == "skill_patch" {
-				dup = atlas_typed_dedup_hit(item.content, inv, r.project_root)
-			}
-			if dup != "" {
-				rt = {outcome = "not_staged", note = dup}
-			} else {
-				rt = atlas_stage_typed_fix(Atlas_Typed_Fix{
-					kind = kind, target = item.target, op = item.op, trigger_kind = item.trigger_kind, trigger_key = item.trigger_key,
-					content = item.content, summary = item.summary, cause = item.cause, why = item.why, refs = refs[:],
-					allowed_skills = r.surfaced_skills, restrict_skills = true, allow_subagent_profile = true,
-					profile_model = item.model, profile_thinking = item.thinking,
-					project_root = r.project_root, session_id = r.session_id, label = "Atlas /learn",
-				})
-			}
+		case "fix_brief":
+			rt = atlas_stage_fix_brief(
+				target = item.target, content = item.content, summary = item.summary, cause = item.cause, why = item.why,
+				refs = refs[:], session_id = r.session_id,
+			)
+		case "skill_patch", "rule_proposal", "triggered_lesson", "subagent_profile":
+			rt = {outcome = "not_staged", note = "legacy proposal kind was retired; use Loop v4 Fixes or Settings"}
 		case:
-			rt = {outcome = "not_staged", note = "unsupported proposal kind (only typed proposals are accepted)"}
+			rt = {outcome = "not_staged", note = "unsupported proposal kind (only fix_brief proposals are accepted)"}
 		}
 		if i > 0 do strings.write_byte(&b, ',')
 		strings.write_string(&b, `{"kind":`); json_quote(&b, redact_secrets(cut_utf8(kind, 40)))

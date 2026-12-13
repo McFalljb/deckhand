@@ -1,10 +1,9 @@
 package main
 
 // Atlas Insights & Problems tab:
-//   1. Cases (ui_atlas_cases.odin): the primary list; a detector Case's Problem details are its
-//      atlas_problems row (Atlas_Problems for its detector, 30 days) with the Occurrences drill-down
-//      (Atlas_Problem_Occurrences) kept here
-//   2. Rules Hygiene (tracked rules + Open file, Drift Lint, configurable Rule_Prune)
+//   Cases (ui_atlas_cases.odin): the primary list; a detector Case's Problem details are its
+//   atlas_problems row (Atlas_Problems for its detector, 30 days) with the Occurrences drill-down
+//   (Atlas_Problem_Occurrences) kept here.
 
 import "base:runtime"
 import "core:fmt"
@@ -44,8 +43,6 @@ Atlas_Wire_Problem_Occurrence :: struct {
 	retry_pos:         int    `json:"retry_pos"`,
 }
 
-@(rodata)
-ATLAS_PRUNE_DAYS := [4]int{30, 60, 90, 180}
 ATLAS_PROB_OCC_PAGE :: 10
 ATLAS_PROB_DAYS :: 30 // a detector Case's Problem details: its rows and occurrences over the last 30 days
 ATLAS_PROB_LIMIT :: 25 // Problem details: the detector's top rows read
@@ -71,26 +68,6 @@ atlas_problems_apply :: proc(r: core.Result) {
 	if ok, _ := atlas_res_decode(.Problems, r, &wire, "problems"); ok {
 		atlas_page.problems = wire
 	}
-}
-
-// Queue Pruning Proposals' reply (core rule_prune_apply): the removal proposals it queued, else the
-// candidates it found (each already proposed, or with no lines to remove), else none. (Its per-call
-// cap is not in the reply, so whether more remain is not said.)
-atlas_rule_prune_done :: proc(_: Atlas_Op_Kind, r: core.Result, _, _, _: string, _: u64, _: bool) -> bool {
-	wire: struct {
-		proposals_created: int,
-		candidates:        []struct {
-			rule_id: string,
-		},
-	}
-	_ = atlas_decode_temp(r.data, &wire)
-	made, n := wire.proposals_created, len(wire.candidates)
-	switch {
-	case made > 0: toast_show(fmt.tprintf("Queued %d rule removal proposal%s for approval", made, made == 1 ? "" : "s"))
-	case n > 0:    toast_show(fmt.tprintf("%d pruning candidate%s; none new to queue", n, n == 1 ? "" : "s"))
-	case:          toast_show("No pruning candidates")
-	}
-	return true
 }
 
 // ---- Occurrences drill-down ----
@@ -224,7 +201,6 @@ atlas_tab_insights :: proc(w: f32) {
 	atlas_res_err(.Overview, "Atlas overview", w)
 	atlas_cases_kbd_begin()
 	atlas_cases_section(w)
-	atlas_insights_rules_hygiene_section(w)
 }
 
 // A detector Case's Problem details (ui_atlas_cases.odin, idx = the Case's): its atlas_problems row
@@ -320,98 +296,6 @@ atlas_prob_details_box :: proc(idx: int, p: ^core.Atlas_Wire_Problem, w: f32) {
 	}
 }
 
-@(private = "file")
-atlas_insights_rules_hygiene_section :: proc(w: f32) {
-	th := theme()
-	rules_slot := &atlas_page.res[.Rules]
-	inner_w := max(px(80), w - px(2 * SP_3))
-
-	if clay.UI(clay.ID("atlas_hygiene_card"))(atlas_card_cfg(SP_3, SP_2)) {
-		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-			clay.Text("Rules Hygiene", txt_single(th.text, WEIGHT_BOLD))
-			if len(atlas_page.tracked_rules) > 0 do ui_badge(fmt.tprintf("%d rules", len(atlas_page.tracked_rules)), th.text_muted)
-			if rules_slot.loaded && atlas_load_show_header(rules_slot.load) do clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
-		}
-
-		// Hygiene action bar
-		{
-			lint_lbl := atlas_op_in_flight(.Drift_Lint) ? "Linting…" : "Run Drift Lint"
-			prune_days := atlas_page.prune_min_age_days > 0 ? atlas_page.prune_min_age_days : 90
-			prune_lbl := atlas_op_in_flight(.Rule_Prune) ? "Queuing…" : fmt.tprintf("Queue Pruning Proposals (%dd)", prune_days)
-			ws := [2]f32{atlas_pill_w(lint_lbl), atlas_pill_w(prune_lbl)}
-			for r in ui_flow_rows(ws[:], inner_w, px(SP_2)) {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-					for idx in r[0] ..< r[1] {
-						switch idx {
-						case 0: atlas_pill_btn(clay.ID("atlas_ins_lint"), lint_lbl, {what = .Rule_Drift_Lint}, disabled = atlas_op_in_flight(.Drift_Lint))
-						case 1: atlas_pill_btn(clay.ID("atlas_ins_prune"), prune_lbl, {what = .Rule_Prune}, disabled = atlas_op_in_flight(.Rule_Prune))
-						}
-					}
-				}
-			}
-		}
-
-		// Configurable min_age_days selector for Queue Pruning Proposals
-		{
-			cur_age := atlas_page.prune_min_age_days > 0 ? atlas_page.prune_min_age_days : 90
-			pws := [5]f32{text_w("Prune min age:", FONT_UI_SMALL), atlas_pill_w("30d"), atlas_pill_w("60d"), atlas_pill_w("90d"), atlas_pill_w("180d")}
-			for r in ui_flow_rows(pws[:], inner_w, px(SP_1)) {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-					for idx in r[0] ..< r[1] {
-						if idx == 0 {
-							clay.Text("Prune min age:", txt_single(th.text_muted, FONT_UI_SMALL))
-						} else {
-							d := ATLAS_PRUNE_DAYS[idx - 1]
-							atlas_pill_btn(clay.ID("atlas_prune_age", u32(idx - 1)), fmt.tprintf("%dd", d), {what = .Rule_Prune_Days, idx = d}, active = cur_age == d)
-						}
-					}
-				}
-			}
-		}
-
-		if atlas_page.drift_summary != "" {
-			atlas_wrap_text(atlas_page.drift_summary, inner_w, th.accent, 2)
-		}
-		atlas_res_err(.Rules, "tracked rules", inner_w)
-
-		if len(atlas_page.tracked_rules) == 0 {
-			if !rules_slot.loaded && rules_slot.load.async.active {
-				clay.Text("Loading…", txt_single(th.text_muted, FONT_UI_SMALL))
-			} else if !rules_slot.loaded && rules_slot.load.err != "" {
-				// Error shown above
-			} else {
-				atlas_wrap_text("No tracked Atlas instruction rules yet.", inner_w, th.text_muted, 2)
-			}
-		} else {
-			for tr, i in atlas_page.tracked_rules {
-				r_inner := max(px(60), inner_w - px(2 * SP_2))
-				cap_n := tr.target_kind == "project" ? 200 : 150
-				scol := tr.status == "active" ? th.done : th.text_muted
-				sb := strings.builder_make(context.temp_allocator)
-				atlas_rule_join_lines(tr.lines, "", &sb)
-				summary := strings.to_string(sb)
-				if clay.UI(clay.ID("atlas_ins_trule", u32(i)))(atlas_card_cfg(SP_2, SP_1, bg = th.bg_panel)) {
-					lines_s := fmt.tprintf("%d / %d lines", len(tr.lines), cap_n)
-					open_w := tr.target_file != "" ? atlas_pill_w("Open file") + px(SP_2) : 0
-					right_w := text_w(lines_s, FONT_UI_SMALL) + open_w + px(SP_2)
-					badges_w := ui_badge_w(tr.target_kind != "" ? tr.target_kind : "global") + ui_badge_w(tr.status != "" ? tr.status : "active") + px(2 * SP_2)
-					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-						ui_badge(tr.target_kind != "" ? tr.target_kind : "global", th.accent)
-						clay.TextDynamic(clip(tr.rel_key != "" ? tr.rel_key : tr.target_file, max(px(48), r_inner - badges_w - right_w), WEIGHT_BOLD), txt_single(th.text, WEIGHT_BOLD))
-						ui_badge(tr.status != "" ? tr.status : "active", scol)
-						spacer()
-						clay.TextDynamic(lines_s, txt_single(th.text_muted, FONT_UI_SMALL))
-						if tr.target_file != "" {
-							atlas_pill_btn(clay.ID("atlas_ins_rule_open", u32(i)), "Open file", {what = .Rule_Open_File, idx = i})
-						}
-					}
-					if summary != "" do atlas_wrap_text(summary, r_inner, th.text_secondary, 2)
-				}
-			}
-		}
-	}
-}
-
 // ---- Insights & Problems click handler ----
 
 atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
@@ -429,17 +313,6 @@ atlas_insights_click :: proc(h: Hit_Atlas) -> bool {
 	case .Prob_Occ_More:
 		if !atlas_cases.invalidated && atlas_page.prob_occ_id != "" && !atlas_page.res[.Problem_Occurrences].load.async.active {
 			atlas_problem_occ_fetch(atlas_page.prob_occ_id, append_more = true)
-		}
-	case .Rule_Open_File:
-		if h.idx >= 0 && h.idx < len(atlas_page.tracked_rules) {
-			tr := atlas_page.tracked_rules[h.idx]
-			if tr.target_file != "" {
-				atlas_open_file_path(tr.target_file, filepath.base(tr.target_file))
-			}
-		}
-	case .Rule_Prune_Days:
-		if h.idx == 30 || h.idx == 60 || h.idx == 90 || h.idx == 180 {
-			atlas_page.prune_min_age_days = h.idx
 		}
 	case:
 		return atlas_cases_click(h)

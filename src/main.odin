@@ -181,7 +181,6 @@ init :: proc "c" () {
 	core.holder_adopt_all()
 	if !core.autotest_active || core.hook_env(.Data_Dir) != "" {
 		core.mod_host_on_startup(core.hc.previous == "crash")
-		_ = core.rule_pending_count_refresh()
 		_ = core.pending_proposals_refresh()
 		_ = core.atlas_cases_refresh()
 		if rec, rerr := core.loop_fix_lanes_recover_on_restart(); rerr != "" {

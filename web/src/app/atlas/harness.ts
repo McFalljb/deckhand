@@ -26,7 +26,18 @@ export const MAC_INVESTIGATE_MUTE = "Investigate or Mute 30d at your Mac";
 export const MAC_UNMUTE = "Unmute at your Mac";
 export const MAC_FIX_OPEN = "Open Fix Session at your Mac: it pre-fills a new pi session and never sends it";
 export const FIX_BRIEF_APPROVE = "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it.";
-export const HYGIENE_RETIRED = "Weekly curator hygiene cleanup was retired. Dismiss this proposal.";
+export const PROPOSAL_RETIRED = "This legacy learning proposal was retired; use Loop v4 Fixes or Settings. Dismiss this proposal.";
+export const RETIRED_PROPOSAL_KINDS = new Set([
+  "memory",
+  "skill",
+  "subagent_profile",
+  "skill_patch",
+  "rule_proposal",
+  "triggered_lesson",
+  "hygiene_cleanup",
+  "agents_md_promo",
+]);
+export const isRetiredProposalKind = (kind: string): boolean => RETIRED_PROPOSAL_KINDS.has(kind);
 export const UNVERIFIED_SOURCE = "Unverified source";
 // an Inbox card's (the window's ui_atlas_inbox_cards.odin)
 export const UNVERIFIED_INBOX = "Unverified source: Deckhand did not stamp this report itself. Check the evidence before you act on it.";
@@ -118,43 +129,35 @@ export function reachLine(c: Reach | undefined | null): string {
 
 // ---- Inbox cards ----
 const KIND_LABELS: Record<string, string> = {
-  skill_patch: "Skill patch",
-  rule_proposal: "Rule",
-  triggered_lesson: "Triggered lesson",
   fix_brief: "Fix brief",
-  hygiene_cleanup: "Hygiene cleanup",
-  agents_md_promo: "AGENTS.md promotion",
-  memory: "Memory note",
   customization: "Customization",
+  memory: "Memory note (retired)",
+  skill: "Skill (retired)",
+  subagent_profile: "Subagent profile (retired)",
+  skill_patch: "Skill patch (retired)",
+  rule_proposal: "Rule (retired)",
+  triggered_lesson: "Triggered lesson (retired)",
+  hygiene_cleanup: "Hygiene cleanup (retired)",
+  agents_md_promo: "AGENTS.md promotion (retired)",
 };
 
 export function proposalKindLabel(p: AtlasWireProposal): string {
   return KIND_LABELS[p.kind] || proposalRareBadge(p) || p.kind;
 }
 
-// A hygiene card's target (the window's atlas_card_target).
-const CLEANUP_OPS: Record<string, string> = { dedup_merge: "duplicate notes", archive_stale: "unused notes and skills", migrate_recall: "Recall notes" };
-export const cleanupOpLabel = (op = "") => CLEANUP_OPS[op] || "memory";
-
-// A triggered lesson's heading (the window's atlas_card_trigger_heading): a command (op_class), a
-// file (path_glob), else an error.
-export function triggerLine(kind = "", key = ""): string {
-  const what = kind === "op_class" ? "a command" : kind === "path_glob" ? "a file" : "an error";
-  const k = key.trim();
-  return k ? `Shown when ${what} matches ${k}:` : `Shown when ${what} matches:`;
-}
-
-// What a card is about: the skill, rule file, trigger, Case target or file.
+// What a card is about: the Case target, customization command, or file.
 export function proposalTarget(p: AtlasWireProposal): string {
   const pl = p.payload ?? {};
   switch (p.kind) {
-    // the window's (atlas_card_target) for the new kinds
-    case "skill_patch": {
-      const name = p.skill_name || pl.skill_name || "";
-      if (p.case_id && (p.stale || p.patch_receipt)) return name;
-      const v = Number(p.skill_base_version || pl.skill_base_version || 0);
-      return v > 0 ? `${name} (v${v} → v${v + 1})` : name; // a patch bumps the version by one
-    }
+    case "fix_brief":
+      return pl.fix_target_name || pl.fix_target_kind || "";
+    case "customization":
+      return p.custom_cmd_type || p.target_file || "";
+    case "policy":
+      return "pi";
+    case "skill_patch":
+    case "skill":
+      return p.skill_name || pl.skill_name || "";
     case "rule_proposal": {
       let file = pl.rule_target || "";
       let kind = "global";
@@ -165,48 +168,14 @@ export function proposalTarget(p: AtlasWireProposal): string {
     }
     case "triggered_lesson":
       return pl.project_tag || "all projects";
-    case "fix_brief":
-      return pl.fix_target_name || pl.fix_target_kind || "";
     case "hygiene_cleanup":
-      return cleanupOpLabel(pl.cleanup_op);
+      return "memory";
     case "agents_md_promo":
       return pl.promo_project_root ? `${baseName(pl.promo_project_root)}/AGENTS.md` : "AGENTS.md";
     case "subagent_profile":
       return p.profile_slug || p.target_file || "";
-    case "policy":
-      return "pi";
-    case "skill":
-      return p.skill_name || p.target_file || "";
   }
   return p.target_file || p.case?.target_name || "";
-}
-
-// A persisted legacy hygiene card's item, "<action>:<id>:<version>:<arg>", in the
-// window's words (ui_atlas_inbox_cards.odin atlas_cleanup_item_text): file (a heading for the notes
-// after it; "" without one), keep, archive (arg: its file, or the note it is a copy of), promote and
-// skill. Another action reads as itself.
-export function cleanupItemLine(item: string): string {
-  const parts = String(item || "").split(":");
-  if (parts.length < 4) return item;
-  const [action, id] = parts;
-  const arg = parts.slice(3).join(":");
-  switch (action) {
-    case "file":
-      return arg ? `In ${arg}:` : ""; // a heading for the notes that follow (dedup)
-    case "keep":
-      return `Keep note ^${id} (the copy that stays)`;
-    case "archive":
-      if (!arg) return `Archive note ^${id}`;
-      if (arg.includes("/") || arg.endsWith(".md")) return `Archive note ^${id} (${arg})`;
-      return `Archive note ^${id} (a copy of ^${arg})`; // dedup: arg is the note that stays
-    case "promote": {
-      const file = arg === "user" ? "USER.md" : arg === "memory" ? "MEMORY.md" : arg;
-      return file ? `Move note ^${id} to ${file} (read every session)` : `Move note ^${id} to every session`;
-    }
-    case "skill":
-      return `Archive unused skill ${id}`;
-  }
-  return `${action} ${id}`;
 }
 
 // The refs to cite, once each (the Case's, then a fix brief's own).
@@ -214,15 +183,6 @@ export function evidenceRefs(p: AtlasWireProposal): string[] {
   const out: string[] = [];
   for (const r of [...(p.case?.evidence_refs ?? []), ...(p.payload?.fix_evidence_refs ?? [])]) if (r && !out.includes(r)) out.push(r);
   return out;
-}
-
-// The lines a skill patch adds, as a diff ("+ " each), unless the core sent the diff itself; none
-// when the patch no longer applies (patch_error).
-export function skillPatchLines(p: AtlasWireProposal): string[] {
-  if (p.patch_error || p.patch_receipt) return [];
-  if (Array.isArray(p.patch_diff) && p.patch_diff.length) return p.patch_diff;
-  const text = p.payload?.skill_patch_text || p.skill_patch_text || "";
-  return text ? text.split("\n").map((ln) => `+ ${ln}`) : [];
 }
 
 // ---- Cases ----

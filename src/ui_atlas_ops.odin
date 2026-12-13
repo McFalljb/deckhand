@@ -35,7 +35,6 @@ Atlas_Resource :: enum u8 {
 	Subagents,
 	Skills,
 	Adoptions,
-	Rules,
 	Ledger,
 	Problems,
 	Problem_Occurrences,
@@ -46,7 +45,7 @@ Atlas_Resource :: enum u8 {
 	Cases, // atlas_cases_list include_muted (ui_atlas_cases.odin)
 }
 
-ATLAS_STANDARD_RESOURCES :: [14]Atlas_Resource{
+ATLAS_STANDARD_RESOURCES :: [13]Atlas_Resource{
 	.Overview,
 	.Proposals,
 	.Rejections,
@@ -56,7 +55,6 @@ ATLAS_STANDARD_RESOURCES :: [14]Atlas_Resource{
 	.Skills,
 	.Adoptions,
 	.Policies,
-	.Rules,
 	.Ledger,
 	.Problems,
 	.Cases,
@@ -98,7 +96,6 @@ Atlas_Op_Kind :: enum u8 {
 	Subprof_Delete,
 	Subprof_Adopt,
 	Subprof_Adopt_All,
-	Drift_Lint,
 	Review_Run,
 	Proposal_Triage,
 	Policy_Toggle,
@@ -121,9 +118,6 @@ Atlas_Op_Kind :: enum u8 {
 	Inst_Adopt_Preview,
 	Inst_Adopt_Confirm,
 	Inst_Set_Mode,
-	Rule_Approve,
-	Rule_Reject,
-	Rule_Prune,
 	Health_Retry, // the Harness Health banner's Retry (ui_atlas_banner.odin)
 	// Cases & Findings (ui_atlas_cases.odin, ui_atlas_fix_session.odin: atlas_cases_op_spec)
 	Finding_Decide,
@@ -151,7 +145,6 @@ Atlas_Op_Kind :: enum u8 {
 	Agy_Add,
 	Overlay_Load,
 	Overlay_Mutate,
-	Inst_Propose,
 	Skill_New,
 	Skill_Write,
 	Skill_Verify,
@@ -177,7 +170,7 @@ Atlas_Async_Op :: struct {
 
 // Operations on the same non-empty row key interlock, including during a refresh hold.
 // None leaves admission to the caller (e.g. single-flight, supersession or a Settings guard).
-Atlas_Op_Row :: enum u8 {None, Mod, Skill, Rule, Subprof, Finding}
+Atlas_Op_Row :: enum u8 {None, Mod, Skill, Subprof, Finding}
 
 Atlas_Op_Spec :: struct {
 	fail_msg:           string,
@@ -445,7 +438,6 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Subagents:    return {proc() -> core.Command {return core.Subagent_Profiles_Get{}}, atlas_subprof_apply, "subagent profiles"}
 	case .Skills:       return {proc() -> core.Command {return core.Skills_Inventory{}}, atlas_skills_apply, "skills"}
 	case .Adoptions:    return {proc() -> core.Command {return core.Adoption_List{}}, atlas_adoptions_apply, "adoptions"}
-	case .Rules:        return {proc() -> core.Command {return core.Rule_List{}}, atlas_rules_apply, "tracked rules"}
 	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
 	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
 	case .Findings:     return {proc() -> core.Command {return core.Loop_Findings_List{include_closed = true}}, atlas_findings_apply, "findings"}
@@ -629,9 +621,9 @@ atlas_refresh_tab_seen :: proc(tab: Atlas_Tab, seen: ^bit_set[Atlas_Resource], f
 			atlas_memory_do_search(force = true)
 		}
 	case .Inbox:
-		for res in ([3]Atlas_Resource{.Proposals, .Rules, .Mods}) do refresh_once(seen, res, force)
+		for res in ([2]Atlas_Resource{.Proposals, .Mods}) do refresh_once(seen, res, force)
 	case .Skills_Rules:
-		for res in ([6]Atlas_Resource{.Instructions, .Subagents, .Skills, .Adoptions, .Policies, .Rules}) do refresh_once(seen, res, force)
+		for res in ([5]Atlas_Resource{.Instructions, .Subagents, .Skills, .Adoptions, .Policies}) do refresh_once(seen, res, force)
 		if len(atlas_page.policies) > 0 || !atlas_page.res[.Ledger].loaded {
 			refresh_once(seen, .Ledger, force)
 		}
@@ -640,12 +632,10 @@ atlas_refresh_tab_seen :: proc(tab: Atlas_Tab, seen: ^bit_set[Atlas_Resource], f
 	case .History_Safety:
 		for res in ([3]Atlas_Resource{.Ledger, .Rejections, .Adoptions}) do refresh_once(seen, res, force)
 	case .Insights:
-		// Not the curator report (only its buttons run it); routing shows the overview's summary until then.
 		// After Undo, atlas_cases_apply reloads the open detector even if it completes inline.
 		recovering := atlas_cases.invalidated
 		refresh_once(seen, .Cases, force, evidence = opening)
 		refresh_once(seen, .Findings, force)
-		refresh_once(seen, .Rules, force)
 		if !recovering && atlas_cases_details_detector() != "" do refresh_once(seen, .Problems, force)
 	}
 }
@@ -807,10 +797,6 @@ atlas_skill_mutating :: proc(name: string) -> bool {
 	return atlas_group_mutating(.Skill, name)
 }
 
-atlas_rule_mutating :: proc(id: string) -> bool {
-	return atlas_group_mutating(.Rule, id)
-}
-
 atlas_subprof_mutating :: proc(pk: string) -> bool {
 	return atlas_group_mutating(.Subprof, pk)
 }
@@ -872,8 +858,6 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not adopt native subagent", ok_msg = "Adopted native subagent into Deckhand", invalidates = {.Subagents, .Adoptions}, refresh_on_err = true, on_done = atlas_subprof_adopt_done, on_fail = atlas_subprof_adopt_fail}
 	case .Subprof_Adopt_All:
 		return {fail_msg = "Could not adopt native subagents", ok_msg = "Adopted global native subagents into Deckhand", invalidates = {.Subagents, .Adoptions}, refresh_on_err = true, on_done = atlas_subprof_adopt_all_done, on_fail = atlas_subprof_adopt_all_fail}
-	case .Drift_Lint:
-		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
 	case .Review_Run:
 		return {fail_msg = "Session review failed", refresh_all = true, on_done = atlas_review_done}
 	case .Proposal_Triage:
@@ -918,12 +902,6 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not adopt instructions", on_done = atlas_inst_adopt_done, on_timeout = atlas_background_timeout}
 	case .Inst_Set_Mode:
 		return {fail_msg = "Could not update instruction mode", invalidates = {.Instructions}, refresh_on_err = true, on_done = atlas_inst_set_mode_done}
-	case .Rule_Approve:
-		return {row = .Rule, fail_msg = "Approve failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
-	case .Rule_Reject:
-		return {row = .Rule, fail_msg = "Reject failed", invalidates = {.Rules}, refresh_all = true, on_done = atlas_rule_decision_done}
-	case .Rule_Prune:
-		return {fail_msg = "Could not queue pruning proposals", refresh_all = true, on_done = atlas_rule_prune_done}
 	case .Health_Retry:
 		return {fail_msg = "Could not retry the Atlas model", invalidates = {.Overview}, refresh_on_err = true, on_done = atlas_health_retry_done}
 	case .Finding_Decide:
@@ -944,8 +922,6 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {on_raw = sp_overlays_apply, settings_timeout = "Timed out loading overlays"}
 	case .Overlay_Mutate:
 		return {on_raw = sp_overlay_mutate_apply, settings_timeout = "Timed out updating overlay"}
-	case .Inst_Propose:
-		return {on_raw = sp_inst_propose_apply_result, settings_timeout = "Timed out waiting for background core"}
 	case .Skill_New:
 		return {on_raw = sp_skill_new_apply, settings_timeout = "Timed out creating skill"}
 	case .Skill_Write:
@@ -1317,7 +1293,6 @@ atlas_page_cleanup :: proc() {
 		tab                 = .Chat,
 		inbox_expanded      = -1,
 		inbox_visible_limit = ATLAS_INBOX_PAGE_SIZE,
-		prune_min_age_days  = 90,
 		mem_s_all_projects  = true,
 		mem_s_all_accounts  = true,
 		mem_add_target      = "memory",

@@ -2004,9 +2004,8 @@ skill_file_edit :: proc(skills_dir, abs_path, name, next_raw, prev_raw: string, 
 }
 
 @(private = "file")
-skill_commit_edit_and_sync :: proc(edit: Ledger_File_Edit, sync_harnesses: bool, review: ^Proposal_Patch_Review = nil) -> (cid: u64, err: string) {
-	if review != nil do cid, err = proposal_commit_patch(review, edit)
-	else do cid, err = ledger_commit_files([]Ledger_File_Edit{edit})
+skill_commit_edit_and_sync :: proc(edit: Ledger_File_Edit, sync_harnesses: bool) -> (cid: u64, err: string) {
+	cid, err = ledger_commit_files([]Ledger_File_Edit{edit})
 	if err != "" do return 0, err
 
 	// Release writer exclusion before cache, index and harness work.
@@ -2306,133 +2305,6 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 	strings.write_string(&b, `,"path":`); json_quote(&b, rel_path)
 	fmt.sbprintf(&b, `,"change_id":%d}}`, cid)
 	return {ok = true, data = strings.to_string(b)}, false
-}
-
-// Dedicated hash-pinned approval path for additive skill patches.
-// Runs under skills_mu and NEVER routes through local-caller skill_write_apply (so locked
-// skills are strictly refused even when approved by the local user).
-@(private = "package")
-skill_patch_approve :: proc(
-	name, op, patch_text, expected_base_hash, why: string,
-	allocator := context.temp_allocator,
-	review: ^Proposal_Patch_Review = nil,
-) -> Result {
-	clean_name := strings.trim_space(name)
-	if !skill_name_ok(clean_name) {
-		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})")
-	}
-	clean_op := strings.trim_space(op)
-	if clean_op != "append_step" && clean_op != "append_recovery" {
-		return fail("unsupported skill patch op (must be append_step or append_recovery)")
-	}
-	pin_hash := strings.to_lower(strings.trim_space(expected_base_hash), context.temp_allocator)
-	if pin_hash == "" {
-		return fail("skill patch approval requires a base_hash (stale)")
-	}
-
-	raw_dir := skills_store_dir()
-	if raw_dir == "" do return fail("notes root is not configured")
-	skills_dir, derr := memory_ensure_dir_nofollow(raw_dir)
-	if derr != "" do return fail(derr)
-
-	abs_path, rel_path, perr := skills_resolve_file_path(skills_dir, clean_name)
-	if perr != "" do return fail(perr)
-
-	clean_why := strings.trim_space(why)
-	if clean_why == "" do clean_why = fmt.tprintf("skill patch %s (%s)", clean_name, clean_op)
-
-	sync.lock(&skills_mu)
-	defer sync.unlock(&skills_mu)
-
-	// Even a refused linked decision must let Refresh see metadata edits that
-	// preserved mtime and size. Only the live file authorizes this write.
-	if review != nil do skills_snapshot_invalidate_locked()
-	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path)
-	if rerr != "" do return fail(rerr)
-	if !prev_exists do return fail(fmt.tprintf("skill %q not found", clean_name))
-
-	existing_meta, existing_body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw, context.temp_allocator)
-	if !fm_ok do return fail(fmt.tprintf("existing SKILL.md has invalid frontmatter: %s", fm_err))
-	if existing_meta.status == "archived" {
-		return fail(fmt.tprintf("cannot patch archived skill %q", clean_name))
-	}
-	if existing_meta.locked {
-		return fail(fmt.tprintf("skill %q is locked; unlock it before applying this edit", clean_name))
-	}
-	if !existing_meta.allow_atlas_patches {
-		return fail(fmt.tprintf("skill %q does not allow automatic Atlas patches", clean_name))
-	}
-	if existing_meta.scope.invalid {
-		return fail(fmt.tprintf("cannot patch skill %q with invalid scope_* frontmatter", clean_name))
-	}
-
-	cur_hash := skill_body_sha256(existing_body, context.temp_allocator)
-	if review != nil {
-		if existing_meta.name != clean_name do return fail("Skill name changed since review")
-		review.scope = existing_meta.scope
-		if review.card.patch_attempt != "" {
-			if cur_hash != pin_hash do return fail("Skill changed since receipt review. Refresh Inbox.")
-			cid, err := proposal_commit_patch(review)
-			if err != "" do return fail(err)
-			if !review.receipted do return fail("Case receipt not confirmed. Refresh Inbox and check Activity & Audit.")
-			review.change_id = cid
-			return {ok = true, data = fmt.tprintf(`{{"change_id":%d,"receipt_only":true}}`, cid)}
-		}
-	}
-	if review != nil && (cur_hash != review.card.skill_base_hash || existing_meta.version != review.card.skill_base_version) {
-		return fail(PATCH_BASE_CHANGED)
-	}
-	if cur_hash != pin_hash {
-		return fail("skill changed since preview (stale): refresh Inbox and review the updated diff")
-	}
-
-	next_body, _, proj_err := skill_patch_project(existing_body, clean_op, patch_text)
-	if proj_err != "" do return fail(proj_err)
-
-	next_meta := existing_meta
-	next_meta.name = clean_name
-	next_meta.version += 1
-
-	next_raw := skill_format_markdown(next_meta, next_body, context.temp_allocator)
-	if serr := memory_scan_write_text_opts(next_raw, SKILL_BODY_MAX, allow_tabs = true); serr != "" {
-		return fail(serr)
-	}
-
-	// Seal the *prior* draft's graduation in the operation before planning.
-	read_error := false
-	stats := skills_stats_load_locked(context.temp_allocator, read_error = &read_error)
-	if read_error do return fail("cannot read skill usage stats")
-	prior := skill_stat_for_file(stats[clean_name], existing_meta.version, ledger_payload_hash(LEDGER_FILE_DOMAIN, prev_raw, context.temp_allocator))
-	carry := existing_meta.status == "draft" && skill_effective_status(existing_meta, prior) == "active"
-	summary := fmt.tprintf("patch skill:%s %s v%d", clean_name, clean_op, next_meta.version)
-	edit := skill_file_edit(skills_dir, abs_path, clean_name, next_raw, prev_raw, true, "atlas", clean_why, summary, carry ? .Skill_Patch_Carry : .Skill_Patch)
-	cid, cerr := skill_commit_edit_and_sync(edit, true, review)
-	if cerr != "" do return fail(cerr)
-	if review != nil do review.change_id = cid
-
-	if _, has := stats[clean_name]; has {
-		st := skill_stat_for_file(prior, next_meta.version, ledger_payload_hash(LEDGER_FILE_DOMAIN, next_raw, context.temp_allocator))
-		st.first_seen_ts = 0
-		if carry do st.graduated_version = next_meta.version
-		stats[clean_name] = st
-		if saved, err := skills_stats_save_locked(stats); !saved {
-			if review == nil do return fail(fmt.tprintf("patch applied; cannot save usage stats: %s", err))
-			review.warning = "Patch applied, but usage stats could not be saved."
-		}
-		if carry do _, _ = skills_sync_harnesses_locked()
-	}
-
-	next_hash := skill_body_sha256(next_body, context.temp_allocator)
-	b := strings.builder_make(allocator)
-	strings.write_byte(&b, '{')
-	strings.write_string(&b, `"name":`); json_quote(&b, next_meta.name)
-	fmt.sbprintf(&b, `,"version":%d`, next_meta.version)
-	strings.write_string(&b, `,"status":`); json_quote(&b, next_meta.status)
-	strings.write_string(&b, `,"created_by":`); json_quote(&b, next_meta.created_by)
-	strings.write_string(&b, `,"body_hash":`); json_quote(&b, next_hash)
-	strings.write_string(&b, `,"path":`); json_quote(&b, rel_path)
-	fmt.sbprintf(&b, `,"change_id":%d}}`, cid)
-	return {ok = true, data = strings.to_string(b)}
 }
 
 skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool) {

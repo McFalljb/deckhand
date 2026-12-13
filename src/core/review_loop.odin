@@ -59,6 +59,7 @@ REVIEW_INVENTORY_RECALL_MAX_BYTES :: 1200
 REVIEW_INVENTORY_SKILLS_MAX_BYTES :: 1000
 REVIEW_INVENTORY_USER_SKILLS_MAX_BYTES :: 600
 REVIEW_INVENTORY_ITEM_MAX :: 140
+REVIEW_INVENTORY_MAX_TOTAL_BYTES :: 256 + REVIEW_INVENTORY_LOADED_MAX_BYTES + REVIEW_INVENTORY_RECALL_MAX_BYTES + REVIEW_INVENTORY_SKILLS_MAX_BYTES + REVIEW_INVENTORY_USER_SKILLS_MAX_BYTES + REVIEW_SURFACED_SKILL_MAX_COUNT * (REVIEW_SURFACED_SKILL_BODY_MAX_BYTES + 256)
 REVIEW_NO_MODEL_MSG :: "Atlas review model is not configured (choose any pi model in Atlas settings)"
 PAPERCUT_DAILY_AGENT_CAP :: 20
 REVIEW_OVERSIZED_HEADER_BYTES :: 64 * 1024
@@ -2373,7 +2374,136 @@ review_build_digest_with_env :: proc(
 	}
 	strings.write_string(&b, REVIEW_DIGEST_FENCE_END)
 	d.digest_text = strings.clone(strings.to_string(b), alloc)
+	when ODIN_TEST {
+		if check_err := review_digest_check(d); check_err != "" do return d, check_err
+	}
 	return d, ""
+}
+
+@(private = "file")
+review_text_leaks_private :: proc(text: string, private_fragments: []string) -> bool {
+	if len(private_fragments) == 0 || text == "" do return false
+	low := strings.to_lower(text, context.temp_allocator)
+	for frag in private_fragments {
+		if frag == "" do continue
+		if strings.contains(low, strings.to_lower(frag, context.temp_allocator)) do return true
+	}
+	return false
+}
+
+@(private = "file")
+review_fenced_block_ok :: proc(text, start_fence, end_fence: string, max_bytes: int) -> bool {
+	if len(text) < len(start_fence) + len(end_fence) do return false
+	if max_bytes > 0 && len(text) > max_bytes do return false
+	if !strings.has_prefix(text, start_fence) || !strings.has_suffix(text, end_fence) do return false
+	inner := text[len(start_fence):len(text) - len(end_fence)]
+	return !strings.contains(inner, "<<<") && !strings.contains(inner, ">>>")
+}
+
+// Pure read-only structural invariant over a finished Review_Digest_Data packet.
+// Verifies bounds, exact signal_count/should_review agreement, per-category caps and item hygiene,
+// fence containment, surfaced skill validity, and case-insensitive absence of optional private fragments.
+@(private = "package")
+review_digest_check :: proc(d: Review_Digest_Data, private_fragments: []string = nil) -> string {
+	if d.user_turns < 0 || d.tool_calls < 0 || d.signal_count < 0 do return "negative digest counter"
+	sum := len(d.user_messages) + len(d.post_interrupts) + len(d.fail_to_succeed) + len(d.supervisor_decisions) + len(d.repeated_prompts) + len(d.papercuts) + len(d.subagent_outcomes)
+	if d.signal_count != sum do return "digest signal_count mismatch"
+	if d.should_review != (d.signal_count > 0) do return "digest should_review mismatch"
+
+	Cat_Check :: struct {
+		items: []string,
+		cap:   int,
+	}
+	cats := [?]Cat_Check{
+		{d.user_messages[:], REVIEW_DIGEST_MAX_PER_CAT},
+		{d.post_interrupts[:], REVIEW_DIGEST_MAX_PER_CAT},
+		{d.fail_to_succeed[:], REVIEW_DIGEST_MAX_PER_CAT},
+		{d.supervisor_decisions[:], REVIEW_DIGEST_MAX_SUPERVISOR},
+		{d.repeated_prompts[:], REVIEW_DIGEST_MAX_PER_CAT},
+		{d.papercuts[:], REVIEW_DIGEST_MAX_PER_CAT},
+		{d.subagent_outcomes[:], REVIEW_DIGEST_MAX_PER_CAT},
+	}
+	for cat in cats {
+		if len(cat.items) > cat.cap do return "digest category exceeds cap"
+		for it, i in cat.items {
+			if it == "" do return "empty digest item"
+			if strings.contains_any(it, "\r\n") do return "multiline digest item"
+			if strings.contains(it, "<<<") || strings.contains(it, ">>>") do return "unneutralized fence in digest item"
+			for prev in cat.items[:i] {
+				if prev == it do return "duplicate digest item"
+			}
+			if review_text_leaks_private(it, private_fragments) do return "private fragment leaked in digest item"
+		}
+	}
+
+	if len(d.surfaced_skills) > REVIEW_DIGEST_MAX_PER_CAT do return "digest surfaced_skills exceeds cap"
+	for sk, i in d.surfaced_skills {
+		if !skill_name_ok(sk) do return "invalid surfaced skill name"
+		for prev in d.surfaced_skills[:i] {
+			if prev == sk do return "duplicate surfaced skill"
+		}
+	}
+
+	if !review_fenced_block_ok(d.digest_text, REVIEW_DIGEST_FENCE_START, REVIEW_DIGEST_FENCE_END, REVIEW_DIGEST_MAX_BYTES) {
+		return "invalid or unbounded digest fence"
+	}
+	if review_text_leaks_private(d.digest_text, private_fragments) do return "private fragment leaked in digest text"
+	return ""
+}
+
+// Pure read-only structural invariant over a formatted review inventory block.
+@(private = "package")
+review_inventory_check :: proc(inv: string, private_fragments: []string = nil) -> string {
+	if !review_fenced_block_ok(inv, REVIEW_INVENTORY_FENCE_START, REVIEW_INVENTORY_FENCE_END, REVIEW_INVENTORY_MAX_TOTAL_BYTES) {
+		return "invalid or unbounded inventory fence"
+	}
+	if strings.contains(inv, "## Pending Inbox Suggestions") do return "unapproved pending inbox leaked into inventory"
+	if review_text_leaks_private(inv, private_fragments) do return "private fragment leaked in inventory"
+	return ""
+}
+
+// Pure read-only structural invariant over a restricted Review_Job_Spec.
+@(private = "package")
+review_job_spec_check :: proc(spec: Review_Job_Spec, private_fragments: []string = nil) -> string {
+	if spec.allowed_tools != REVIEW_ALLOWED_TOOLS do return "unexpected allowed_tools in review job spec"
+	if !spec.no_shell || !spec.no_network do return "review job spec must disable shell and network"
+	if spec.estimated_tokens < 0 do return "negative estimated_tokens in review job spec"
+	if spec.inventory != "" {
+		if err := review_inventory_check(spec.inventory, private_fragments); err != "" do return err
+	}
+	if spec.digest != "" && review_text_leaks_private(spec.digest, private_fragments) {
+		return "private fragment leaked in job spec digest"
+	}
+	if len(spec.surfaced_skills) > REVIEW_DIGEST_MAX_PER_CAT do return "too many surfaced skills in review job spec"
+	for sk, i in spec.surfaced_skills {
+		if !skill_name_ok(sk) do return "invalid surfaced skill in review job spec"
+		for prev in spec.surfaced_skills[:i] {
+			if prev == sk do return "duplicate surfaced skill in review job spec"
+		}
+	}
+	return ""
+}
+
+// Pure read-only structural invariant over Review_Circuit_Status.
+@(private = "package")
+review_circuit_status_check :: proc(st: Review_Circuit_Status) -> string {
+	if st.total_agent_changes < 0 || st.reverted_changes < 0 || st.reverted_changes > st.total_agent_changes {
+		return "invalid agent undo counts"
+	}
+	if st.undo_rate < 0 || st.undo_rate > 1.0 || (st.total_agent_changes == 0 && st.undo_rate != 0) {
+		return "invalid undo rate"
+	}
+	if st.decided_proposals < 0 || st.dismissed_proposals < 0 || st.dismissed_proposals > st.decided_proposals {
+		return "invalid proposal decision counts"
+	}
+	if st.dismissal_rate < 0 || st.dismissal_rate > 1.0 || (st.decided_proposals == 0 && st.dismissal_rate != 0) {
+		return "invalid dismissal rate"
+	}
+	undo_tripped := st.total_agent_changes >= REVIEW_CIRCUIT_BREAKER_MIN_CHANGES && st.undo_rate > REVIEW_CIRCUIT_BREAKER_UNDO_RATIO
+	if st.tripped != (undo_tripped || st.dismiss_tripped) do return "circuit breaker tripped flag mismatch"
+	if st.tripped && st.reason == "" do return "tripped circuit breaker missing reason"
+	if !st.tripped && st.reason != "" do return "untripped circuit breaker has reason"
+	return ""
 }
 
 // ---- circuit breaker (>30% weekly undo rate OR >=75% weekly inbox dismissal rate) ----

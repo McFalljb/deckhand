@@ -904,12 +904,15 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(utc["cutoff"], C.astimezone(dt.timezone.utc).isoformat())
         self.assertEqual(before, rp.file_sha256(self.db))
 
-    def test_same_support_same_blind_evidence(self):
+    def shared_polls(self):
         # Both readers see the same four foreground polls across two roots and two days.
         poll = 2057 | (1 << 6) | (6 << 8) | (3 << 14)
         with contextlib.closing(sqlite3.connect(self.db)) as db:
             db.executescript(f"""DELETE FROM tool_calls WHERE NOT is_polling;
                 UPDATE tool_calls SET fact_bits = {poll}, dur_reliable = 1, duration_ms = 25;""")
+
+    def test_same_support_same_blind_evidence(self):
+        self.shared_polls()
         key = self.export()
         self.assertCountEqual([e["arm"] for e in key["rows"].values()], ["incumbent", "challenger"])
         a, b = json.loads(read(self.blind))
@@ -917,6 +920,42 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertEqual((a["category"], a["subject"], a["episodes"], a["reliable_duration_ms"]), ("polling", "sleep", 4, 100))
         self.assertEqual(a["fact_counts"]["repeated_foreground_poll"], 4)
+
+    def test_partial_timing_shared_support(self):
+        # The typed event says Partial_Timing despite the legacy reliability flag.
+        poll = 9 | (1 << 6) | (6 << 8) | (2 << 11) | (3 << 14)
+        with contextlib.closing(sqlite3.connect(self.db)) as db:
+            db.executescript(f"""DELETE FROM tool_calls WHERE NOT is_polling;
+                DELETE FROM tool_calls WHERE id = (SELECT max(id) FROM tool_calls);
+                UPDATE tool_calls SET fact_bits = {poll}, dur_reliable = 1, duration_ms = 500;""")
+        arms = {entry["arm"]: entry for entry in self.export()["rows"].values()}
+        ch = arms["challenger"]
+        for packet in (ch["source_packet"], ch["blind_row"], arms["incumbent"]["blind_row"]):
+            self.assertEqual((packet["reliable_duration_ms"], packet["missing_timing"]), (0, 3))
+        self.assertEqual(ch["blind_row"], arms["incumbent"]["blind_row"])
+
+    def test_tied_evidence_order(self):
+        self.shared_polls()
+        challenger = rp.challenger
+
+        def reverse_collection(db, cutoff, *, triage):
+            result = challenger(db, cutoff, triage=triage)
+            triage.reverse()
+            return result
+
+        orders = set()
+        for seed in range(8):
+            args = (*self.source, "--seed", str(seed))
+            key = self.export(*args)
+            a, b = key["rows"].values()
+            self.assertEqual(a["blind_row"], b["blind_row"])
+            orders.add((a["arm"], b["arm"]))
+            with mock.patch.object(rp, "challenger", side_effect=reverse_collection):
+                self.assertEqual(self.export(*args), key)
+        self.assertEqual(len(orders), 2)
+        with mock.patch("secrets.randbits", return_value=7) as entropy:
+            self.assertEqual(self.export(), self.export(*self.source, "--seed", "7"))
+            entropy.assert_called_once_with(64)
 
     def test_support_not_controls_or_aliases(self):
         # Two distinct unlisted operations map to "other". Only controls distinguish
@@ -976,15 +1015,23 @@ class TriageTest(unittest.TestCase):
     def test_export_refusals(self):
         for args in (("--db", self.db), (*self.source, "--root", self.root)):
             self.assertEqual(run("triage-export", *args, *self.outputs)[0], 2)
-        with contextlib.closing(rp.open_ro(self.db)) as db:
-            inc = rp.discovery(db, C)
+        discovery = rp.discovery
+
+        def tamper(db, cutoff, *, triage):
+            result = discovery(db, cutoff, triage=triage)
+            triage[0][1].update(bad)
+            return result
+
         for bad in (dict(rank=1), dict(arm="incumbent"), dict(key="/CANARY"), dict(missing_timing="sess_a")):
-            packets = [dict(inc["packets"][0], **bad)] + inc["packets"][1:]
-            with mock.patch.object(rp, "discovery", return_value=dict(inc, packets=packets)):
-                self.assertEqual(run("triage-export", *self.source, *self.outputs)[0], 2)
-        project = rp.blind_evidence
-        with mock.patch.object(rp, "blind_evidence", side_effect=lambda *args: dict(project(*args), mechanism="polling")):
-            self.assertEqual(run("triage-export", *self.source, *self.outputs)[0], 2)
+            with mock.patch.object(rp, "discovery", side_effect=tamper):
+                code, err = run("triage-export", *self.source, *self.outputs)
+                self.assertEqual(code, 2)
+                self.assertIn("unexpected blind packet", err)
+        project = rp.blind_row
+        with mock.patch.object(rp, "blind_row", side_effect=lambda p, **kw: dict(project(p, **kw), mechanism="polling")):
+            code, err = run("triage-export", *self.source, *self.outputs)
+            self.assertEqual(code, 2)
+            self.assertIn("unexpected blind packet fields", err)
         self.assertFalse(os.path.exists(self.blind))
         rp.write_private(self.blind, "unchanged")
         os.link(self.blind, self.key)
@@ -1054,6 +1101,21 @@ class TriageTest(unittest.TestCase):
         code, err = run(*self.score)
         self.assertEqual(code, 2)
         self.assertIn("SHA-256", err)
+
+    def test_malformed_key_rows(self):
+        key = self.export()
+        for path in (self.a, self.b):
+            rp.write_private(path, json.dumps([dict(row_id=k, real="yes", worth_fixing="yes") for k in key["rows"]]))
+        original = json.dumps(key)
+        for field in ("source_packet", "blind_row", "entry"):
+            with self.subTest(field=field):
+                key = json.loads(original)
+                if field == "entry":
+                    key["rows"]["row_01"] = []
+                else:
+                    key["rows"]["row_01"][field] = []
+                rp.write_private(self.key, json.dumps(key))
+                self.assertEqual(run(*self.score)[0], 2)
 
     def test_score_insufficient_coverage(self):
         for mode in ("unknown", "partial", "empty"):

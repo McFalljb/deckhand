@@ -42,6 +42,7 @@ jobs:
       web: ${{ steps.changed.outputs.web }}
       pi: ${{ steps.changed.outputs.pi }}
       cef: ${{ steps.changed.outputs.cef }}
+      formal: ${{ steps.changed.outputs.formal }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request'
@@ -51,9 +52,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          native=true web=true pi=false cef=true
+          native=true web=true pi=false cef=true formal=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            native=false web=false pi=false cef=false
+            native=false web=false pi=false cef=false formal=false
             # GitHub's pull_request checkout is a synthetic merge commit (HEAD^1 = base, HEAD^2 = PR head),
             # so HEAD^1 is always present at fetch-depth: 2 even when main advances past event.base.sha.
             # No rename detection so both paths of a move are considered.
@@ -69,10 +70,14 @@ jobs:
                   src/browser*|src/core/browser*|src/native/cef*|src/native/browser_*|vendor/cef*|tests/web/*|tests/scripts/browser*|scripts/bundle-app.sh|scripts/fetch-cef.sh|scripts/sign.sh|scripts/entitlements/*|build.sh|.github/*) cef=true ;;
                 esac
                 case "$path" in
+                  tests/formal/*|src/core/commands.odin|src/core/command_table.odin|src/core/command_schema.odin|src/core/policy_check.odin|src/core/tool_calls.odin|src/core/machine_mirror.odin|src/core/machines.odin|src/core/loop_phone_merge.odin|src/core/loop_findings.odin|src/core/loop_challenger.odin|src/core/safety_dial.odin|src/core/scope.odin|src/core/window_link.odin|src/core/ledger*.odin|src/core/holder_client.odin|src/core/holder_successor.odin|src/holder/*|src/trust/*|src/client_core.odin|src/ui_atlas_ops.odin|.github/workflows/ci.yml) formal=true ;;
+                esac
+                case "$path" in
                   docs/GUIDE.md|docs/PROTOCOL.md) native=true ;;
                   docs/*|README.md|CONTRIBUTING.md|SECURITY.md|AGENTS.md|CLAUDE.md|LICENSE) ;;
                   web/*) web=true ;;
                   integrations/pi/*) pi=true ;;
+                  tests/formal/*) formal=true ;;
                   *) native=true ;;
                 esac
               done < "$RUNNER_TEMP/paths"
@@ -80,10 +85,10 @@ jobs:
               if [[ "$native" == true ]]; then web=true; fi
             else
               echo "::warning::paths: could not compute PR diff (diff_base=${diff_base:-none}); falling back to all lanes"
-              native=true web=true cef=true
+              native=true web=true cef=true formal=true
             fi
           fi
-          printf 'native=%s\nweb=%s\npi=%s\ncef=%s\n' "$native" "$web" "$pi" "$cef" >> "$GITHUB_OUTPUT"
+          printf 'native=%s\nweb=%s\npi=%s\ncef=%s\nformal=%s\n' "$native" "$web" "$pi" "$cef" "$formal" >> "$GITHUB_OUTPUT"
       # A record, nothing gates on it: the scenes `--changed` would pick for this pull request, to
       # compare with later failures on main and nightly before anything changes what PRs run.
       - name: Scenes --changed would select (record only)
@@ -171,6 +176,20 @@ jobs:
           else
             scripts/test-js.sh pi
           fi
+
+  # Pinned Z3 SMT proofs and CI-bound Quint protocol specs (tests/formal/)
+  formal:
+    needs: paths
+    if: needs.paths.outputs.formal == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: "22.18" }
+      - name: Z3 SMT proofs, Quint simulation, ITF trace replay and negative controls
+        run: cd tests/formal && npm ci --no-audit --no-fund && npm test
 
   # The macOS unit tests: two jobs compile their binaries (./build.sh test build PKG: the window's,
   # and the core's with the mod host), four run a quarter of them each on that build (tests/unit.py --shard I/4; the timing tests, alone and last,
@@ -610,7 +629,7 @@ jobs:
   # or was cancelled. A job skipped by the paths filter passes, as does one whose `needs:` failed
   # (it is skipped), which is why the jobs it needs are listed here too.
   ci-ok:
-    needs: [paths, holder-rev, core-boundary, web, pi, unit-build, unit, unit-checks, linux, scenes, scenes-build, scenes-main]
+    needs: [paths, holder-rev, core-boundary, web, pi, formal, unit-build, unit, unit-checks, linux, scenes, scenes-build, scenes-main]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

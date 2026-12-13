@@ -109,7 +109,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Ledger_Bulk_Undo_Pick,
 	Ledger_Bulk_Undo_Confirm,
 	Ledger_Bulk_Undo_Cancel,
-	Curator_Run,
 	Prob_Refresh,
 	Prob_Occ_Toggle,
 	Prob_Occ_More,
@@ -128,7 +127,6 @@ Atlas_Hit_Kind :: enum u8 {
 	Proposal_Dismiss_Once,
 	Proposal_Dismiss,
 	Inbox_Show_More,
-	Weekly_Learned_Undo,
 	Policy_Toggle,
 	Rejection_Restore,
 	Mod_Reload_All,
@@ -296,7 +294,6 @@ Atlas_Page_State :: struct {
 	prob_occ_req_append:  bool,
 	prob_occ_total:       int,
 	prob_occ_items:       [dynamic]Atlas_Wire_Problem_Occurrence,
-	curator:              core.Atlas_Wire_Curator_Report,
 	prune_min_age_days:   int, // 30 | 60 | 90 | 180 (default 90)
 
 	// Skills & Rules search + tab scope filter
@@ -1404,8 +1401,6 @@ atlas_page_click :: proc(h: Hit_Atlas) {
 		atlas_refresh_all(force = true)
 	case .Sr_Scope_Clear:
 		atlas_clear_tab_scope_filter()
-	case .Curator_Run:
-		atlas_curator_run()
 	case .Review_Run:
 		atlas_review_run()
 	case:

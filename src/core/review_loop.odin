@@ -15,7 +15,6 @@ package core
 //   (<data_dir>/metrics/review-budget.json), and >30% weekly undo circuit breaker.
 
 import "base:runtime"
-import "core:c"
 import "core:crypto"
 import "core:encoding/hex"
 import "core:encoding/json"
@@ -27,7 +26,6 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
-import "core:thread"
 import "core:time"
 import "core:unicode/utf8"
 import jg "../jsonguard"
@@ -2506,7 +2504,7 @@ review_circuit_status_check :: proc(st: Review_Circuit_Status) -> string {
 	return ""
 }
 
-// ---- circuit breaker (>30% weekly undo rate OR >=75% weekly inbox dismissal rate) ----
+// ---- circuit breaker (>30% weekly undo rate) ----
 
 Review_Circuit_Status :: struct {
 	tripped:             bool,
@@ -2521,10 +2519,8 @@ Review_Circuit_Status :: struct {
 }
 
 // Inspects the shared ledger's .Memory and .Skill changes since max(now - 7d, learning_resumed_ts)
-// (excluding user/baseline/papercuts) AND sliding-8 Inbox triage outcomes in review-quality.json.
-// Trips and auto-pauses learning (state.settings.learning_paused = true) if EITHER:
-//   - total_agent_changes >= 5 AND undo_rate > 30%, OR
-//   - last 8 eligible decisions since max(reset_ts, learning_resumed_ts) have dismissal_rate >= 75%.
+// (excluding user/baseline/papercuts). Trips and auto-pauses learning
+// (state.settings.learning_paused = true) when total_agent_changes >= 5 AND undo_rate > 30%.
 review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit_Status) {
 	now := time.now()._nsec / 1_000_000_000
 	window_start := max(now - 7 * 86400, state.settings.learning_resumed_ts)
@@ -2536,20 +2532,9 @@ review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit
 	}
 	undo_tripped := total >= REVIEW_CIRCUIT_BREAKER_MIN_CHANGES && st.undo_rate > REVIEW_CIRCUIT_BREAKER_UNDO_RATIO
 
-	decided, _, dismissed, d_rate := review_quality_stats(state.settings.learning_resumed_ts, now)
-	st.decided_proposals = decided
-	st.dismissed_proposals = dismissed
-	st.dismissal_rate = d_rate
-	dismiss_tripped := review_quality_is_paused(now)
-	st.dismiss_tripped = dismiss_tripped
-
-	if undo_tripped || dismiss_tripped {
+	if undo_tripped {
 		st.tripped = true
-		if undo_tripped {
-			st.reason = fmt.tprintf("Undo rate exceeded 30%% over last 7 days (%d/%d agent changes undone)", reverted, total)
-		} else {
-			st.reason = REVIEW_CIRCUIT_BREAKER_DISMISS_REASON
-		}
+		st.reason = fmt.tprintf("Undo rate exceeded 30%% over last 7 days (%d/%d agent changes undone)", reverted, total)
 		if apply_pause {
 			was_paused := state.settings.learning_paused
 			// Same stop path as a user pause: no queued Atlas run may send transcripts afterwards.
@@ -2557,28 +2542,15 @@ review_check_circuit_breaker :: proc(apply_pause := true) -> (st: Review_Circuit
 			state.settings.learning_paused = true
 			if !was_paused {
 				if core_separate do atlas_case_reject()
-				if !undo_tripped && dismiss_tripped {
-					review_quality_set_auto_paused(true, now)
-				}
 				persist.gen += 1
 				window_state_changed()
-				if undo_tripped {
-					pct := int(st.undo_rate * 100.0 + 0.5)
-					notify_atlas_warning(
-						"atlas-review-circuit-breaker",
-						"Atlas learning paused (high undo rate)",
-						fmt.tprintf("%d of %d agent changes (%d%%) undone in the last 7 days (>30%%). Resume in Atlas Settings or via set_learning_paused(false).",
-							reverted, total, pct),
-					)
-				} else {
-					pct := int(st.dismissal_rate * 100.0 + 0.5)
-					notify_atlas_warning(
-						"atlas-review-circuit-breaker",
-						"Atlas learning paused (high dismissal rate)",
-						fmt.tprintf("%s (%d of %d proposals, %d%%). Resume in Atlas Settings or via set_learning_paused(false).",
-							REVIEW_CIRCUIT_BREAKER_DISMISS_REASON, dismissed, decided, pct),
-					)
-				}
+				pct := int(st.undo_rate * 100.0 + 0.5)
+				notify_atlas_warning(
+					"atlas-review-circuit-breaker",
+					"Atlas learning paused (high undo rate)",
+					fmt.tprintf("%d of %d agent changes (%d%%) undone in the last 7 days (>30%%). Resume in Atlas Settings or via set_learning_paused(false).",
+						reverted, total, pct),
+				)
 			}
 		}
 	}
@@ -3444,7 +3416,6 @@ review_loop_reset :: proc(budget_dir_override := "") {
 	review_oversized_tail_bytes = REVIEW_OVERSIZED_TAIL_BYTES
 	review_home_dir_override = ""
 	review_digest_sync_count = 0
-	atlas_metrics_reset(budget_dir_override)
 	atlas_cases_reset_for_test()
 }
 
@@ -3726,13 +3697,8 @@ review_dispatch_internal :: proc(
 
 	out.circuit = review_check_circuit_breaker(apply_pause = true)
 	if out.circuit.tripped {
-		if out.circuit.reason == REVIEW_CIRCUIT_BREAKER_DISMISS_REASON {
-			out.err = fmt.tprintf("review circuit breaker tripped: %s (%d/%d dismissed); learning paused",
-				out.circuit.reason, out.circuit.dismissed_proposals, out.circuit.decided_proposals)
-		} else {
-			out.err = fmt.tprintf("review circuit breaker tripped: %d/%d agent changes undone in last 7 days (>30%%); learning paused",
-				out.circuit.reverted_changes, out.circuit.total_agent_changes)
-		}
+		out.err = fmt.tprintf("review circuit breaker tripped: %d/%d agent changes undone in last 7 days (>30%%); learning paused",
+			out.circuit.reverted_changes, out.circuit.total_agent_changes)
 		return out
 	}
 

@@ -1386,8 +1386,6 @@ subcommand_wire :: proc(t: ^testing.T) {
 			`{"type":"skill_record_use","name":"deploy-check","trigger":"agent","harness":"claude","cost_delta_usd":0.020000}`},
 		{{"skill", "recall", "--limit", "3", "check", "deploy"},
 			`{"type":"memory_recall","prompt":"check deploy","limit":3}`},
-		{{"curator", "report", "--apply-archival"},
-			`{"type":"curator_report","apply_archival":true}`},
 		{{"rules", "list", "--status", "pending"},
 			`{"type":"rule_list","status":"pending"}`},
 		{{"rules", "propose", "--kind", "global", "--file", "AGENTS.md", "--add", "- Run tests.", "--evidence", "Caught bug", "--friction", "ci-breaks", "--baseline-rate", "0.25"},
@@ -1466,7 +1464,6 @@ subcommand_refusals :: proc(t: ^testing.T) {
 		{"skill", "recall"},
 		{"rules", "propose", "--kind", "bogus", "--file", "AGENTS.md", "--add", "x", "--evidence", "e", "--friction", "f"},
 		{"rules", "approve"},
-		{"curator", "bogus"},
 		{"memory", "sessions", "--limit", "101"},
 		{"memory", "query", "SELECT 1", "--limit", "101"},
 		{"memory", "write", "--op", "add", "--refs", "   ", "text"},
@@ -2370,7 +2367,6 @@ cli_core_subcommands_reply :: proc(t: ^testing.T) {
 		{{"papercut", "list"}, "papercut list", "papercut_list", PAPERCUT_USAGE, {"papercut", "list", "--target", "bogus"}, DEFAULT_TIMEOUT_MS, "papercut list", "--target must be skill, tool, or deckhand"},
 		{{"review", "status"}, "review status", "review_digest", REVIEW_USAGE, {"review", "bogus"}, DEFAULT_TIMEOUT_MS, "review", `unknown review subcommand "bogus" (expected digest, run, or status)`},
 		{{"skill", "list"}, "skill list", "skill_list", SKILL_USAGE, {"skill", "nope"}, DEFAULT_TIMEOUT_MS, "skill", fmt.tprintf("unknown skill subcommand %q\n%s", "nope", SKILL_USAGE)},
-		{{"curator", "report"}, "curator report", "curator_report", CURATOR_USAGE, {"curator", "nope"}, DEFAULT_TIMEOUT_MS, "curator", fmt.tprintf("unknown curator subcommand %q\n%s", "nope", CURATOR_USAGE)},
 		{{"rules", "list"}, "rules list", "rule_list", RULES_USAGE, {"rules", "nope"}, DEFAULT_TIMEOUT_MS, "rules", fmt.tprintf("unknown rules subcommand %q\n%s", "nope", RULES_USAGE)},
 	}
 	for tc in cases {

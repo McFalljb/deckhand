@@ -360,6 +360,23 @@ semantic_dedup_trigram_cosine :: proc(toks_a, toks_b: []string) -> f64 {
 	return cos
 }
 
+// Jaccard similarity of two token sets (shared / union); 0 when either is empty.
+@(private = "package")
+set_jaccard :: proc(a, b: map[string]bool) -> f64 {
+	if len(a) == 0 || len(b) == 0 do return 0.0
+	small, big := a, b
+	if len(b) < len(a) {
+		small, big = b, a
+	}
+	shared := 0
+	for tok in small {
+		if big[tok] do shared += 1
+	}
+	union_n := len(a) + len(b) - shared
+	if union_n <= 0 do return 0.0
+	return f64(shared) / f64(union_n)
+}
+
 @(private = "file")
 semantic_dedup_stemmed_jaccard :: proc(toks_a, toks_b: []string) -> f64 {
 	if len(toks_a) == 0 || len(toks_b) == 0 do return 0.0

@@ -902,51 +902,15 @@ client_atlas_mutation_dedup_stale_refresh_and_refusal :: proc(t: ^testing.T) {
 	cc_pump()
 	testing.expect(t, len(atlas_page.proposals) == 1 && atlas_page.proposals[0].id == "p2", "stale proposal_list did not resurrect p1")
 
-	// Failed Weekly_Learned_Undo + retry + hold-until-overview-lands + failed Mod_Approve unlock.
+	// Failed Mod_Approve never leaves mod row disabled.
 	atlas_page_cleanup()
 	atlas_page = {tab = .Inbox, inbox_expanded = -1}
 	_ = cc_drain_ids(&env.fc.core, "")
-	oa := atlas_res_reset_arena(.Overview)
-	wl := make([]core.Atlas_Wire_Weekly_Learned, 1, oa)
-	wl[0] = core.Atlas_Wire_Weekly_Learned{text = strings.clone("Learned X", oa), change_id = 42}
-	atlas_page.overview = core.Atlas_Wire_Overview{weekly_learned = wl}
-	atlas_page.res[.Overview].loaded = true
 	ma := atlas_res_reset_arena(.Mods)
 	mods := make([dynamic]core.Atlas_Wire_Mod, 0, 1, ma)
 	append(&mods, core.Atlas_Wire_Mod{id = strings.clone("m1", ma), name = strings.clone("Mod 1", ma), status = strings.clone("pending_approval", ma), hash = strings.clone("h1", ma)})
 	atlas_page.mods = mods[:]
 	atlas_page.res[.Mods].loaded = true
-
-	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
-	fail_undo := cc_read_id(&env.fc.core, `"ledger_undo"`)
-	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"cannot undo"}}}}`, fail_undo))
-	cc_pump()
-	testing.expect(t, !atlas_weekly_mutating("", 42) && len(atlas_page.overview.weekly_learned) == 0, "refused undo unlocked & cleared weekly rows")
-	refused_ov := strings.clone(atlas_page.res[.Overview].load.async.req_id, context.temp_allocator)
-	testing.expect(t, refused_ov != "", "refusal triggered overview refresh")
-	_ = cc_drain_ids(&env.fc.core, "")
-	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
-	testing.expect_value(t, len(cc_drain_ids(&env.fc.core, `"ledger_undo"`)), 0)
-
-	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"weekly_learned":[{{"text":"Learned X","change_id":42}}]}}}}}}`, refused_ov))
-	cc_pump()
-	testing.expect(t, len(atlas_page.overview.weekly_learned) == 1 && atlas_page.overview.weekly_learned[0].change_id == 42, "fresh overview restored row")
-	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
-	testing.expect(t, atlas_weekly_mutating("", 42), "weekly row mutating while in flight")
-	atlas_page_click({what = .Weekly_Learned_Undo, idx = 0})
-	retry_ids := cc_drain_ids(&env.fc.core, `"ledger_undo"`)
-	testing.expect_value(t, len(retry_ids), 1)
-	if len(retry_ids) == 1 {
-		cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{}}}}}}`, retry_ids[0]))
-		cc_pump()
-	}
-	testing.expect(t, atlas_page.res[.Overview].load.async.active && atlas_weekly_mutating("", 42) && len(atlas_page.overview.weekly_learned) == 0, "success holds mutating until overview lands")
-	ok_ov := strings.clone(atlas_page.res[.Overview].load.async.req_id, context.temp_allocator)
-	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true,"data":{{"weekly_learned":[]}}}}}}`, ok_ov))
-	cc_pump()
-	testing.expect(t, !atlas_weekly_mutating("", 42) && len(atlas_page.ops) == 0, "mutating cleared once overview landed")
-
-	// Failed Mod_Approve never leaves mod row disabled.
 	fail_mod := fmt.tprintf("w%d", client.next + 1)
 	cc_send(t, &env.fc.core, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"mod changed"}}}}`, fail_mod))
 	atlas_page_click({what = .Mod_Approve, idx = 0})

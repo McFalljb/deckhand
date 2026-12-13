@@ -1727,6 +1727,56 @@ mod_any_uses_command_metric :: proc() -> bool {
 	return false
 }
 
+@(private = "file")
+mod_read_tail_nofollow :: proc(abs_path: string, max_bytes: int, allocator := context.temp_allocator) -> (raw: string, ok: bool) {
+	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
+	fd := posix.open(cpath, {.NONBLOCK, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return "", false
+	defer posix.close(fd)
+
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) {
+		return "", false
+	}
+	fsize := i64(st.st_size)
+	if fsize <= 0 do return "", true
+
+	offset := fsize > i64(max_bytes) ? fsize - i64(max_bytes) : 0
+	if offset > 0 {
+		if posix.lseek(fd, posix.off_t(offset), .SET) < 0 {
+			return "", false
+		}
+	}
+	want := int(min(fsize - offset, i64(max_bytes)))
+	buf := make([]u8, want, allocator)
+	total := 0
+	for total < want {
+		n := posix.read(fd, raw_data(buf[total:]), uint(want - total))
+		if n < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", false
+		}
+		if n == 0 do break
+		total += int(n)
+	}
+	out := string(buf[:total])
+	if offset > 0 {
+		nl := strings.index_byte(out, '\n')
+		if nl < 0 do return "", true
+		out = out[nl + 1:]
+	}
+	return out, true
+}
+
+@(private = "file")
+mod_file_mtime :: proc(abs_path: string) -> i64 {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(abs_path, context.temp_allocator), &st) != .OK {
+		return 0
+	}
+	return i64(st.st_mtim.tv_sec)
+}
+
 // Scans commands.log tail ONCE and builds a map[command_type]count.
 mod_build_command_counts :: proc(allocator := context.temp_allocator) -> (counts: map[string]int, ok: bool) {
 	counts = make(map[string]int, 16, allocator)
@@ -1741,7 +1791,7 @@ mod_build_command_counts :: proc(allocator := context.temp_allocator) -> (counts
 		}
 	}
 	if p == "" do return counts, true
-	raw, rok := curator_read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)
+	raw, rok := mod_read_tail_nofollow(p, MOD_COMMANDS_LOG_TAIL_MAX, context.temp_allocator)
 	if !rok || raw == "" do return counts, true
 	prefix := `"type":"`
 	rest := raw
@@ -1826,43 +1876,6 @@ mod_effective_current_metric :: proc(r: ^Mod_Record, cmd_counts: ^map[string]int
 	return r.current_metric
 }
 
-// Archives an unused agent-authored mod (NEVER deletes files on disk, NEVER archives user mods).
-mod_host_archive_unused :: proc(id, why: string) -> (archived: bool, err: string) {
-	mod_host_ensure_init()
-	if !mod_id_ok(id) do return false, "invalid mod_id"
-	r, has := mod_host.mods[id]
-	if !has do return false, "unknown mod"
-	dm := mod_display_manifest(r)
-	if (dm != nil && dm.created_by == "user") || (r.has_approved && r.approved.manifest.created_by == "user") {
-		return false, "cannot auto-archive user-authored mod"
-	}
-	if r.archived && r.hold == .Disabled do return false, ""
-
-	if r.dir != "" {
-		if _, ok, err := ledger_record_internal(
-			fmt.tprintf("mod:%s", id),
-			.Mod,
-			r.dir,
-			"curator",
-			why != "" ? why : "unused for 30+ days",
-			"archived unused agent mod (files preserved on disk)",
-			.Active,
-			.Paused,
-		); !ok do return false, err
-	}
-	r.hold = .Disabled
-	r.archived = true
-	r.host_mode = .None
-	mod_state_save()
-	mod_prompt_cancel_for_mod(id)
-	socket_revoke_mod_token(id)
-	mod_actions_remove_for_mod(id)
-	mod_host_stop_mod_host(id)
-	harness_overlays_deactivate_for_mod(id)
-	mod_history_push(r, "archived by curator (unused)")
-	return true, ""
-}
-
 Mod_Circuit_Status :: struct {
 	tripped:             bool,
 	total_agent_changes: int,
@@ -1936,7 +1949,7 @@ mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin:
 mod_offer :: proc(r: ^Mod_Record, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, persisted_approved_hash := "", record_ledger := true) -> (ok: bool, err: string) {
 	s := snap
 	if r.first_seen_ts == 0 {
-		mt := r.dir != "" ? curator_file_mtime(r.dir) : 0
+		mt := r.dir != "" ? mod_file_mtime(r.dir) : 0
 		r.first_seen_ts = mt > 0 ? mt : time.now()._nsec / 1_000_000_000
 	}
 	if s.manifest.baseline_metric >= 0 && r.baseline_metric < 0 {

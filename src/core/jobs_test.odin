@@ -461,3 +461,118 @@ printf '%s' '{"items":[]}' > "$DECKHAND_RUN_DIR/handoff.json"
 	}
 	for count, hit in hits do testing.expectf(t, count > 0, "never reached %v", hit)
 }
+
+// One-time legacy curator job retirement migration: disables a Deckhand-seeded enabled
+// atlas-weekly-curator.md once (recording curator-job-retired), does not touch it if re-enabled
+// afterwards, and leaves user-created jobs (or notes without updated_by: deckhand) untouched.
+@(test)
+jobs_retire_legacy_curator_job_once_and_preserves_user_jobs :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t)
+	_ = os.make_directory_all(fmt.tprintf("%s/metrics", fx.data))
+	_ = os.make_directory_all(fmt.tprintf("%s/jobs", fx.notes))
+
+	seeded_note := "---\nid: atlas-weekly-curator\nupdated_by: deckhand\nenabled: true\nschedule: \"0 9 * * 0\"\n---\n# Weekly curator\n\n## Prompt\nRun weekly curator.\n"
+	user_note := "---\nid: user-custom\nenabled: true\nschedule: \"0 8 * * *\"\n---\n# User job\n\n## Prompt\nKeep running.\n"
+	curator_path := fmt.tprintf("%s/jobs/atlas-weekly-curator.md", fx.notes)
+	user_path := fmt.tprintf("%s/jobs/user-custom.md", fx.notes)
+	seed_marker := fmt.tprintf("%s/metrics/curator-job-seeded", fx.data)
+	retired_marker := fmt.tprintf("%s/metrics/curator-job-retired", fx.data)
+
+	// 1. Without curator-job-seeded marker, nothing is touched.
+	_ = os.write_entire_file(curator_path, transmute([]u8)seeded_note)
+	_ = os.write_entire_file(user_path, transmute([]u8)user_note)
+	ch0, err0 := jobs_retire_legacy_curator_job()
+	testing.expect(t, !ch0 && err0 == "", err0)
+	cur0, _ := os.read_entire_file(curator_path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(cur0), "\nenabled: true\n"), "unseeded note untouched")
+
+	// 2. With curator-job-seeded marker, disables Deckhand-seeded atlas-weekly-curator.md once,
+	//    writes curator-job-retired, and leaves user-custom.md untouched.
+	_ = os.write_entire_file(seed_marker, transmute([]u8)string("1\n"))
+	ch1, err1 := jobs_retire_legacy_curator_job()
+	testing.expect(t, ch1 && err1 == "", err1)
+	cur1, _ := os.read_entire_file(curator_path, context.temp_allocator)
+	usr1, _ := os.read_entire_file(user_path, context.temp_allocator)
+	ret1, ret_err := os.read_entire_file(retired_marker, context.temp_allocator)
+	testing.expect(t, strings.contains(string(cur1), "\nenabled: false\n") && !strings.contains(string(cur1), "\nenabled: true\n"), string(cur1))
+	testing.expect(t, strings.contains(string(usr1), "\nenabled: true\n"), "user job untouched")
+	testing.expect(t, ret_err == nil && len(ret1) > 0, "retired marker written")
+
+	// 3. Re-enabling afterwards is respected (one-time migration does not flip it back).
+	_ = os.write_entire_file(curator_path, transmute([]u8)seeded_note)
+	ch2, err2 := jobs_retire_legacy_curator_job()
+	testing.expect(t, !ch2 && err2 == "", err2)
+	cur2, _ := os.read_entire_file(curator_path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(cur2), "\nenabled: true\n"), "re-enabled note left alone")
+
+	// 4. Fresh migration on a user-authored atlas-weekly-curator.md (no updated_by: deckhand) leaves it enabled.
+	_ = os.remove(retired_marker)
+	user_curator := "---\nid: atlas-weekly-curator\nenabled: true\nschedule: \"0 9 * * 0\"\n---\n# My own curator\n\n## Prompt\nMine.\n"
+	_ = os.write_entire_file(curator_path, transmute([]u8)user_curator)
+	ch3, err3 := jobs_retire_legacy_curator_job()
+	testing.expect(t, !ch3 && err3 == "", err3)
+	cur3, _ := os.read_entire_file(curator_path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(cur3), "\nenabled: true\n"), "user-authored curator note untouched")
+}
+
+// jobs_first_check does not latch while jobs_dir is unconfigured; once configured with a due
+// seeded atlas-weekly-curator.md, it disables it on disk, rescans, latches, and jobs_check
+// never launches the retired job.
+@(test)
+jobs_first_check_waits_for_jobs_dir_then_retires_and_latches :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t)
+	_ = os.make_directory_all(fmt.tprintf("%s/metrics", fx.data))
+	_ = os.make_directory_all(fmt.tprintf("%s/jobs", fx.notes))
+
+	seeded_note := fmt.tprintf(
+		"---\nid: atlas-weekly-curator\nupdated_by: deckhand\nenabled: true\nschedule: \"* * * * *\"\nfolder: %s/work\naccess: read\n---\n# Weekly curator\n\n## Prompt\nRun weekly curator.\n",
+		fx.dir,
+	)
+	curator_path := fmt.tprintf("%s/jobs/atlas-weekly-curator.md", fx.notes)
+	seed_marker := fmt.tprintf("%s/metrics/curator-job-seeded", fx.data)
+	retired_marker := fmt.tprintf("%s/metrics/curator-job-retired", fx.data)
+	_ = os.write_entire_file(curator_path, transmute([]u8)seeded_note)
+	_ = os.write_entire_file(seed_marker, transmute([]u8)string("1\n"))
+
+	now := jobs_now()
+
+	// 1. Unconfigured jobs_dir: jobs_first_check MUST NOT latch or modify disk.
+	state.settings.home_dir = ""
+	testing.expect_value(t, folder_of(.Jobs), "")
+	jobs_first_check(now)
+	testing.expect(t, !jobs_legacy_curator_retire_checked, "must not latch when jobs_dir is unconfigured")
+	raw0, _ := os.read_entire_file(curator_path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(raw0), "\nenabled: true\n"), "note untouched while jobs_dir unconfigured")
+	_, ret0_err := os.read_entire_file(retired_marker, context.temp_allocator)
+	testing.expect(t, ret0_err != nil, "retired marker not written while jobs_dir unconfigured")
+
+	// 2. Configure jobs_dir, seed state.json with next_due = now - 5 so it is immediately due, and scan.
+	state.settings.home_dir = fx.notes
+	job_state_dir := fmt.tprintf("%s/jobs/atlas-weekly-curator", fx.data)
+	_ = os.make_directory_all(job_state_dir)
+	state_json := fmt.tprintf(`{{"v":3,"next_due":%d}}`, now - 5)
+	_ = os.write_entire_file(fmt.tprintf("%s/state.json", job_state_dir), transmute([]u8)state_json)
+	jobs_scan(true)
+	run_command(Jobs_Sync{})
+	row_before := hx_row("atlas-weekly-curator")
+	if !testing.expect(t, row_before != nil && row_before.enabled, "seeded curator job scanned as enabled") do return
+
+	// 3. jobs_first_check disables on disk, rescans, latches, and jobs_check does NOT launch it.
+	jobs_first_check(now)
+	run_command(Jobs_Sync{})
+	testing.expect(t, jobs_legacy_curator_retire_checked, "latches once jobs_dir and metrics_dir are configured")
+	raw1, _ := os.read_entire_file(curator_path, context.temp_allocator)
+	testing.expect(t, strings.contains(string(raw1), "\nenabled: false\n") && !strings.contains(string(raw1), "\nenabled: true\n"), string(raw1))
+	ret1, ret1_err := os.read_entire_file(retired_marker, context.temp_allocator)
+	testing.expect(t, ret1_err == nil && len(ret1) > 0, "retired marker written")
+
+	row_after := hx_row("atlas-weekly-curator")
+	testing.expect(t, row_after != nil && !row_after.enabled && !row_after.running, "rescanned as disabled and not running")
+	testing.expect(t, !jobs_any_running(), "retired curator job was not launched")
+
+	// 4. Subsequent jobs_check still does not launch it.
+	jobs_check(now + 60)
+	testing.expect(t, !jobs_any_running(), "subsequent jobs_check does not launch retired job")
+}

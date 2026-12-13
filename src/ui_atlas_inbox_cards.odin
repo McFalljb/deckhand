@@ -116,7 +116,6 @@ atlas_card_approve_label :: proc(p: core.Atlas_Wire_Proposal) -> string {
 	switch p.kind {
 	case "skill_patch":      return "Apply patch"
 	case "triggered_lesson": return "Save lesson"
-	case "hygiene_cleanup":  return "Clean up"
 	case "rule_proposal", "fix_brief", "agents_md_promo": return "Approve"
 	}
 	return "Turn on"
@@ -138,7 +137,7 @@ atlas_card_approve_what :: proc(p: core.Atlas_Wire_Proposal) -> string {
 		if p.delivery != "" do return p.delivery // the core's, which already ends with "Approve once it is fixed: …"
 		return "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it."
 	case "hygiene_cleanup":
-		return "Clean up applies every item that is still as listed (edited, locked or pinned ones are skipped). One Undo in Activity & Audit restores them."
+		return p.delivery != "" ? p.delivery : "Weekly curator hygiene cleanup was retired. Dismiss this proposal."
 	case "agents_md_promo":
 		return "Approve adds these lessons to the project's AGENTS.md if the file has not changed. Undo it in Activity & Audit."
 	}
@@ -545,6 +544,7 @@ atlas_card_legacy_body :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32
 atlas_card_actions :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32, expanded, mutating, patch_disabled: bool) {
 	th := theme()
 	checking := (atlas_cases.inbox_case != "" && atlas_page.inbox_selected < 0) || atlas_inbox_decisions_blocked()
+	retired := p.kind == "hygiene_cleanup"
 	ok_lbl := fmt.tprintf("%s  A", atlas_card_approve_label(p))
 	off_lbl := fmt.tprintf("%s (unavailable)", atlas_card_approve_label(p))
 	det_lbl := expanded ? "Enter to hide details" : "Enter for details"
@@ -553,7 +553,7 @@ atlas_card_actions :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32, ex
 	if mutating {
 		append(&act_ws, atlas_pill_w("Updating…"))
 	} else {
-		append(&act_ws, atlas_pill_w(patch_disabled ? off_lbl : ok_lbl))
+		if !retired do append(&act_ws, atlas_pill_w(patch_disabled ? off_lbl : ok_lbl))
 		append(&act_ws, atlas_pill_w("Dismiss  D"))
 		append(&act_ws, atlas_pill_w("Not now  X"))
 	}
@@ -579,7 +579,8 @@ atlas_card_actions :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32, ex
 				} else if mutating {
 					atlas_updating_label()
 				} else {
-					switch idx {
+					btn := retired ? idx + 1 : idx
+					switch btn {
 					case 0:
 						if patch_disabled {
 							if clay.UI()({
@@ -606,14 +607,14 @@ atlas_card_actions :: proc(p: core.Atlas_Wire_Proposal, i: int, inner_w: f32, ex
 
 // ---- the honest empty state ----
 
-// " (5d left)", " (due today)" or " (awaiting the weekly check)": the soonest fix still counting.
+// " (5d left)", " (due today)" or " (awaiting next sync)": the soonest fix still counting.
 atlas_verifying_left :: proc(items: []core.Atlas_Wire_Verifying) -> string {
 	soonest := -1
 	for v in items {
 		if v.awaiting_sweep do continue
 		if soonest < 0 || v.days_left < soonest do soonest = v.days_left
 	}
-	if soonest < 0 do return len(items) > 0 ? " (awaiting the weekly check)" : ""
+	if soonest < 0 do return len(items) > 0 ? " (awaiting next sync)" : ""
 	if soonest <= 0 do return " (due today)"
 	return fmt.tprintf(" (%dd left)", soonest)
 }
@@ -633,7 +634,7 @@ atlas_inbox_empty_learning_on :: proc(w: f32) {
 			clay.TextDynamic(fmt.tprintf("+%d more", len(ov.verifying) - k), txt_single(th.text_muted, FONT_UI_SMALL))
 			break
 		}
-		status := v.awaiting_sweep ? "awaiting the weekly check" : (v.days_left <= 0 ? "due today" : fmt.tprintf("%dd left", v.days_left))
+		status := v.awaiting_sweep ? "awaiting next sync" : (v.days_left <= 0 ? "due today" : fmt.tprintf("%dd left", v.days_left))
 		title := v.title != "" ? v.title : v.case_id
 		atlas_wrap_text(fmt.tprintf("• %s · %s", title, status), w, v.awaiting_sweep ? th.text_muted : th.text_secondary, 2)
 	}

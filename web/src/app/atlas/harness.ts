@@ -20,11 +20,13 @@ import { baseName, proposalRareBadge } from "./shared.ts";
 // ---- the "at your Mac" notes ----
 export const MAC_HEALTH = "Switch model or retry at your Mac";
 export const MAC_APPROVE = "Approve or dismiss at your Mac";
+export const MAC_DISMISS = "Dismiss at your Mac";
 export const MAC_INVESTIGATE = "Investigate at your Mac";
 export const MAC_INVESTIGATE_MUTE = "Investigate or Mute 30d at your Mac";
 export const MAC_UNMUTE = "Unmute at your Mac";
 export const MAC_FIX_OPEN = "Open Fix Session at your Mac: it pre-fills a new pi session and never sends it";
 export const FIX_BRIEF_APPROVE = "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it.";
+export const HYGIENE_RETIRED = "Weekly curator hygiene cleanup was retired. Dismiss this proposal.";
 export const UNVERIFIED_SOURCE = "Unverified source";
 // an Inbox card's (the window's ui_atlas_inbox_cards.odin)
 export const UNVERIFIED_INBOX = "Unverified source: Deckhand did not stamp this report itself. Check the evidence before you act on it.";
@@ -72,18 +74,18 @@ export function receiptLine(r: AtlasWireReceipt): string {
 
 // ---- the honest empty state ----
 // The window's (ui_atlas_inbox_cards.odin atlas_verifying_left): the soonest fix still counting,
-// "due today" at 0, "awaiting the weekly check" when every fix waits for the weekly pass.
+// "due today" at 0, "awaiting next sync" when every fix waits for the next verification pass.
 export function verifyingHeadline(v: AtlasWireVerifying[] | undefined): string {
   const list = Array.isArray(v) ? v : [];
   if (!list.length) return "Nothing needs you";
   let soonest = -1;
   for (const x of list) if (!x.awaiting_sweep && (soonest < 0 || x.days_left < soonest)) soonest = x.days_left;
-  const when = soonest < 0 ? "awaiting the weekly check" : soonest <= 0 ? "due today" : `${soonest}d left`;
+  const when = soonest < 0 ? "awaiting next sync" : soonest <= 0 ? "due today" : `${soonest}d left`;
   return `Nothing needs you · ${plural(list.length, "fix", "fixes")} being verified (${when})`;
 }
 
 export function verifyingWhen(v: AtlasWireVerifying): string {
-  return v.awaiting_sweep ? "awaiting the weekly check" : v.days_left <= 0 ? "due today" : `${v.days_left}d left`;
+  return v.awaiting_sweep ? "awaiting next sync" : v.days_left <= 0 ? "due today" : `${v.days_left}d left`;
 }
 
 // ---- reach ----
@@ -179,7 +181,7 @@ export function proposalTarget(p: AtlasWireProposal): string {
   return p.target_file || p.case?.target_name || "";
 }
 
-// A hygiene card's item, "<action>:<id>:<version>:<arg>" (curator_sweep.odin curator_item), in the
+// A persisted legacy hygiene card's item, "<action>:<id>:<version>:<arg>", in the
 // window's words (ui_atlas_inbox_cards.odin atlas_cleanup_item_text): file (a heading for the notes
 // after it; "" without one), keep, archive (arg: its file, or the note it is a copy of), promote and
 // skill. Another action reads as itself.
@@ -264,12 +266,12 @@ export function caseSection(c: { status: string; muted: boolean }): CaseSection 
 }
 
 // A main-list row's status chip: "Investigating…", "Verifying (5d left)" / "Verifying (awaiting
-// sweep)" for an applied Case (from verifying), else the status (none for observed).
+// check)" for an applied Case (from verifying), else the status (none for observed).
 export function caseStatusChip(c: { case_id: string; status: string }, verifying: AtlasWireVerifying[] = []): string {
   if (c.status === "investigating") return "Investigating…";
   if (c.status === "applied") {
     const v = verifying.find((x) => x.case_id === c.case_id);
-    return v ? (v.awaiting_sweep ? "Verifying (awaiting sweep)" : `Verifying (${Math.max(0, v.days_left)}d left)`) : "Verifying";
+    return v ? (v.awaiting_sweep ? "Verifying (awaiting check)" : `Verifying (${Math.max(0, v.days_left)}d left)`) : "Verifying";
   }
   return c.status && c.status !== "observed" ? statusLabel(c.status) : "";
 }

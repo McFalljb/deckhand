@@ -564,15 +564,6 @@ proposal_is_skill_patch :: proc(p: Pending_Proposal) -> bool {
 	return p.kind == "skill_patch" || (p.kind == "skill" && p.skill_op != "")
 }
 
-@(private = "file")
-proposal_counts_for_quality :: proc(kind: string) -> bool {
-	switch kind {
-	case "memory", "skill", "skill_patch", "rule_proposal", "triggered_lesson", "hygiene_cleanup", "agents_md_promo", "fix_brief":
-		return true
-	}
-	return false
-}
-
 // Validates a v2 triggered_lesson payload with the ONE trigger contract shared with Recall's
 // on-disk `trigger:<kind>=<key>` header (memory_trigger_valid: err_sig | op_class | path_glob,
 // safe printable ASCII key of 2..MEMORY_TRIGGER_KEY_MAX bytes, never a bare generic token) plus
@@ -2072,25 +2063,7 @@ proposal_compute_presentation :: proc(p: Pending_Proposal, snap: ^Memory_Loaded_
 	case "hygiene_cleanup":
 		op := p.cleanup_op != "" ? p.cleanup_op : "cleanup"
 		out.target_file = fmt.tprintf("memory hygiene (%s)", op)
-		out.delivery = fmt.tprintf("If you turn this on: runs %s across %d target(s) with Ledger undo.", op, len(p.cleanup_targets))
-		if len(p.cleanup_items) > 0 {
-			// Curator cards: count every action by kind (cleanup_targets holds archive ids only).
-			n_archive, n_promote, n_skill := 0, 0, 0
-			for ci in p.cleanup_items {
-				switch {
-				case strings.has_prefix(ci, "archive:"): n_archive += 1
-				case strings.has_prefix(ci, "promote:"): n_promote += 1
-				case strings.has_prefix(ci, "skill:"):   n_skill += 1
-				}
-			}
-			db := strings.builder_make(context.temp_allocator)
-			fmt.sbprintf(&db, "If you turn this on: %s archives %d note(s) into ARCHIVE.md", op, n_archive)
-			if n_skill > 0 do fmt.sbprintf(&db, ", archives %d unused skill(s)", n_skill)
-			strings.write_string(&db, " with Ledger undo")
-			if n_promote > 0 do fmt.sbprintf(&db, "; promotes %d note(s) to Loaded (move back to undo)", n_promote)
-			strings.write_string(&db, ".")
-			out.delivery = strings.to_string(db)
-		}
+		out.delivery = "Weekly curator hygiene cleanup was retired. Dismiss this proposal."
 		// Always ground card presentation in real cleanup_targets & redacted cleanup_replacement.
 		pb := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&pb, "Operation: %s (%d target(s))", op, len(p.cleanup_targets))
@@ -2963,9 +2936,7 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			refs    = eff_refs,
 		}, caller, ledger_who = "atlas", trigger_kind = canon_tk, trigger_key = strings.trim_space(p.trigger_key))
 	} else if p.kind == "hygiene_cleanup" {
-		// Curator-owned cleanup (curator_sweep.odin): supersedes into ARCHIVE.md with paired Ledger undo,
-		// never touches FORGOTTEN.md or locked/pinned entries, and never mints user-approved survivors.
-		apply_res = curator_hygiene_cleanup_approve(p, caller)
+		apply_res = fail("weekly curator hygiene cleanup was retired; dismiss this proposal")
 	} else if p.kind == "agents_md_promo" {
 		apply_res, _ = agents_md_propose_apply(Agents_Md_Propose{
 			project_root    = p.promo_project_root,
@@ -3000,14 +2971,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 			// did not work reopens). Change id 0: nothing was changed here, so no undo is offered.
 			// The watermark keeps the same card from coming back without a new report or session.
 			_, _ = atlas_cases_mark_applied(p.case_id, 0, p.id, stamp_watermark = true)
-		} else if p.kind == "hygiene_cleanup" && strings.has_prefix(apply_res.data, `{"applied":false`) {
-			// Every curator item was skipped: nothing to verify or undo. Back to observed (CAS on this
-			// card's link) so a later weekly pass re-stages only items that are still valid.
-			moved, _ := atlas_cases_transition(p.case_id, Atlas_Case_Transition{to = "observed", from = {"change_ready"}, expect_linked = true, linked_from = p.id})
-			if !moved {
-				// Being investigated: clear the link so the investigation's end restores observed.
-				_, _ = atlas_cases_transition(p.case_id, Atlas_Case_Transition{to = "investigating", from = {"investigating"}, expect_linked = true, linked_from = p.id})
-			}
 		} else {
 			cid := proposal_extract_json_u64(apply_res.data, "change_id")
 			_, _ = atlas_cases_mark_applied(p.case_id, cid, p.id)
@@ -3022,9 +2985,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	}
 
 	atlas_live_state_sync()
-	if !receipt_only && proposal_counts_for_quality(p.kind) {
-		_, _ = review_quality_record_decision(true, p.kind)
-	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"approved":true,"id":`); json_quote(&b, p.id)
@@ -3092,10 +3052,6 @@ proposal_dismiss_apply :: proc(c: Proposal_Dismiss, caller: Caller) -> (Result, 
 	}
 
 	atlas_live_state_sync()
-
-	if c.remember && proposal_counts_for_quality(removed.kind) {
-		_, _ = review_quality_record_decision(false, removed.kind)
-	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"dismissed":true,"id":`); json_quote(&b, removed.id)

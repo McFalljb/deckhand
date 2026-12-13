@@ -170,7 +170,7 @@ const VERIFYING = [
   { case_id: "case_app", title: "A fix landed", applied_ts: NOW - 86400, days_left: 6, awaiting_sweep: false },
   { case_id: "case_sweep", title: "A fix past its deadline", applied_ts: NOW - 20 * 86400, days_left: 0, awaiting_sweep: true },
 ];
-const CASES_LIST = { count: CASES.length, total: CASES.length, muted_count: 1, last_curator_scan_ts: 0, cases: CASES, verifying: VERIFYING, receipts: RECEIPTS, curator_inventory: { skills: 1, agent_skills: 0, papercuts: 2, ts: NOW } };
+const CASES_LIST = { count: CASES.length, total: CASES.length, muted_count: 1, cases: CASES, verifying: VERIFYING, receipts: RECEIPTS };
 const READY = caseRow({ case_id: "ready", status: "change_ready", linked_proposal_id: "p1", target_kind: "deckhand" });
 const JOINED = { ...PCASE, case_id: "ready", links_proposal: true };
 const LINKED = prop("p1", "memory", "Same", { case_id: "ready", case: JOINED, preview: "exact body" });
@@ -223,7 +223,7 @@ test("fakedom inspection stays shallow and harness helpers match core/window con
       ["no_effect", "Fix had no effect"], ["regressed", "Came back after fix"], ["inconclusive", "Inconclusive"], ["applied", "Verifying"],
     ]) assert.equal(H.caseStatusChip({ case_id: "a", status: st }), chip, st);
     assert.equal(H.caseStatusChip({ case_id: "a", status: "applied" }, [{ case_id: "a", title: "", applied_ts: 0, days_left: 3, awaiting_sweep: false }]), "Verifying (3d left)");
-    assert.equal(H.caseStatusChip({ case_id: "a", status: "applied" }, [{ case_id: "a", title: "", applied_ts: 0, days_left: 0, awaiting_sweep: true }]), "Verifying (awaiting sweep)");
+    assert.equal(H.caseStatusChip({ case_id: "a", status: "applied" }, [{ case_id: "a", title: "", applied_ts: 0, days_left: 0, awaiting_sweep: true }]), "Verifying (awaiting check)");
     assert.equal(H.caseStatusChip({ case_id: "a", status: "applied" }, [{ case_id: "a", title: "", applied_ts: 0, days_left: -2, awaiting_sweep: false }]), "Verifying (0d left)");
     assert.equal(H.closedStatusLabel({ status: "resolved", auto_retired_ts: 5 }), "Auto-retired");
     assert.equal(H.closedStatusLabel({ status: "resolved" }), "Resolved");
@@ -240,9 +240,9 @@ test("fakedom inspection stays shallow and harness helpers match core/window con
       [[v(9), v(4)], "Nothing needs you · 2 fixes being verified (4d left)"],
       [[v(0, true), v(6)], "Nothing needs you · 2 fixes being verified (6d left)"],
       [[v(3), v(0)], "Nothing needs you · 2 fixes being verified (due today)"],
-      [[v(0, true)], "Nothing needs you · 1 fix being verified (awaiting the weekly check)"],
+      [[v(0, true)], "Nothing needs you · 1 fix being verified (awaiting next sync)"],
     ] as const) assert.equal(H.verifyingHeadline(list), want);
-    assert.deepEqual([H.verifyingWhen(v(0)), H.verifyingWhen(v(4)), H.verifyingWhen(v(4, true))], ["due today", "4d left", "awaiting the weekly check"]);
+    assert.deepEqual([H.verifyingWhen(v(0)), H.verifyingWhen(v(4)), H.verifyingWhen(v(4, true))], ["due today", "4d left", "awaiting next sync"]);
 
     for (const [arg, want] of [
       [{ friction_minutes: 38.4, distinct_root_sessions: 2, distinct_projects: 2 }, "38 min across 2 sessions (2 repos)"],
@@ -497,8 +497,9 @@ test("Inbox: all 7 card shapes, phone Take Back note, honest empty states, and l
 
     assert.match(text(kindCard(root, "triggered_lesson")), /^Triggered lesson deckhand 3h ago Use the Homebrew python for tomllib Shown when an error matches ModuleNotFoundError: tomllib: \+ Put \/opt\/homebrew\/bin first on PATH\./);
     const hyg = kindCard(root, "hygiene_cleanup");
-    assert.match(text(hyg), /^Hygiene cleanup unused notes and skills 3h ago Archive 2 of 5 stale notes 2 notes nobody recalled in 90 days/);
+    assert.match(text(hyg), /^Hygiene cleanup unused notes and skills 3h ago Archive 2 of 5 stale notes Weekly curator hygiene cleanup was retired\. Dismiss this proposal\. 2 notes nobody recalled in 90 days/);
     assert.deepEqual(hyg.all("atlas-cleanup-list")[0].findAll((el) => el.localName === "li").map(text), ["Archive note ^mem_b2 (notes/old.md)", "Archive unused skill old-helper"]);
+    assert.deepEqual(hyg.all("atlas-mac-note").map(text), ["Dismiss at your Mac"]);
     assert.match(text(kindCard(root, "subagent_profile").one("atlas-card-row")), /^Subagent profile reviewer 3h ago$/);
 
     const mem = kindCard(root, "memory");
@@ -512,11 +513,17 @@ test("Inbox: all 7 card shapes, phone Take Back note, honest empty states, and l
     assert.deepEqual(toasts, []);
   });
 
-  // Phone Take Back note.
+  // Phone Take Back note (normal card + retired hygiene_cleanup card).
   await withHarness(async ({ b, root }) => {
     const { app } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: 1, proposals: [PROPOSALS[0]] } } : { ok: true, data: RUNNING }), { phone: true });
     await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox", phone: true }));
     assert.equal(text(root.one("atlas-mac-note")), "Approve or dismiss at your Mac (Take Back first)");
+  });
+  await withHarness(async ({ b, root }) => {
+    const hygProp = PROPOSALS.find((p) => p.kind === "hygiene_cleanup")!;
+    const { app } = toastingApp((c) => (c.type === "proposal_list" ? { ok: true, data: { count: 1, proposals: [hygProp] } } : { ok: true, data: RUNNING }), { phone: true });
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "inbox", phone: true }));
+    assert.equal(text(root.one("atlas-mac-note")), "Dismiss at your Mac (Take Back first)");
   });
 
   // Honest empty states + overview failure + list refresh failure.
@@ -526,7 +533,7 @@ test("Inbox: all 7 card shapes, phone Take Back note, honest empty states, and l
   ];
   for (const [list, head, rows] of [
     [verifying, "Nothing needs you · 2 fixes being verified (5d left)", ["MCP launch errors · 5d left", "Skill friction in art-studio · 13d left"]],
-    [[{ ...verifying[0], days_left: 0, awaiting_sweep: true }], "Nothing needs you · 1 fix being verified (awaiting the weekly check)", ["MCP launch errors · awaiting the weekly check"]],
+    [[{ ...verifying[0], days_left: 0, awaiting_sweep: true }], "Nothing needs you · 1 fix being verified (awaiting next sync)", ["MCP launch errors · awaiting next sync"]],
     [[], "Nothing needs you", []],
   ] as const) {
     await withHarness(async ({ b, root }) => {
@@ -876,7 +883,7 @@ test("Cases: rows, Muted/Closed sections, Draft Issue clipboard, Preview Fix Ses
 
     assert.equal(text(card(root, "case_inv").one("atlas-card-row")), "Recurring friction Papercut Investigating… 2h ago");
     assert.match(text(card(root, "case_app").one("atlas-card-row")), /Verifying \(6d left\)/);
-    assert.match(text(card(root, "case_sweep").one("atlas-card-row")), /Verifying \(awaiting sweep\)/);
+    assert.match(text(card(root, "case_sweep").one("atlas-card-row")), /Verifying \(awaiting check\)/);
 
     assert.equal(card(root, "case_ver"), null);
     assert.equal(root.button("Closed (2)")!.getAttribute("aria-expanded"), "false");

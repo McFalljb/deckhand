@@ -25,7 +25,9 @@ import {
 import { atlasOverview, useAtlasOverview } from "./overview.ts";
 import {
   FIX_BRIEF_APPROVE,
+  HYGIENE_RETIRED,
   MAC_APPROVE,
+  MAC_DISMISS,
   MAC_FIX_SESSION,
   UNVERIFIED_INBOX,
   cleanupItemLine,
@@ -204,8 +206,9 @@ function InboxCard({ p, phone, open: expanded, toggle }: { p: ProposalItem; phon
   const conflict = ruleStale || (p.patch_error && (p.conflict_note || "").includes(p.patch_error)) ? "" : p.conflict_note;
   const whyLine = p.why && p.why !== title ? p.why : "";
   const cause = p.kind === "fix_brief" ? pl.fix_cause || "" : "";
+  const retired = p.kind === "hygiene_cleanup";
   // a fix brief's delivery already ends with the approval line (pending_proposals.odin)
-  const delivery = v2 ? p.delivery || (p.kind === "fix_brief" ? FIX_BRIEF_APPROVE : "") : proposalDeliveryFallback(p);
+  const delivery = v2 ? p.delivery || (p.kind === "fix_brief" ? FIX_BRIEF_APPROVE : retired ? HYGIENE_RETIRED : "") : proposalDeliveryFallback(p);
   const fixSessionHere = p.kind === "fix_brief" && !!pl.fix_core_stamped && !pl.fix_unverified_source;
   // only a Case that is an unverified report (an unstamped papercut): the core marks every unstamped
   // brief fix_unverified_source, a detector Case's and /learn's too (atlas_cases.odin)
@@ -262,7 +265,7 @@ function InboxCard({ p, phone, open: expanded, toggle }: { p: ProposalItem; phon
       {refs.length ? <EvidenceRefs refs={refs} /> : null}
       {watching ? <div class="small muted atlas-wrap-text">Watching: {watching}</div> : null}
       <div class="atlas-card-row">
-        <span class="small atlas-mac-note">{phone ? `${MAC_APPROVE} (Take Back first)` : MAC_APPROVE}</span>
+        <span class="small atlas-mac-note">{phone ? `${retired ? MAC_DISMISS : MAC_APPROVE} (Take Back first)` : retired ? MAC_DISMISS : MAC_APPROVE}</span>
         {fixSessionHere ? <span class="small atlas-mac-note">· {MAC_FIX_SESSION}</span> : null}
         <span class="spacer" />
         {v2 ? null : (

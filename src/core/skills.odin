@@ -1352,54 +1352,6 @@ skills_record_first_seen :: proc(name: string, ts: i64) {
 	_, _ = skills_stats_save_locked(stats)
 }
 
-// Transitions an agent-written, non-pinned, non-locked skill's status ("stale" or "archived")
-// atomically, recording in the shared ledger and syncing active harness exports (never deletes).
-@(private = "package")
-skill_curator_transition :: proc(name, new_status, why: string) -> (cid: u64, changed: bool, err: string) {
-	sync.lock(&skills_mu)
-	defer sync.unlock(&skills_mu)
-	edit, eligible, reason := skill_curator_edit_locked(name, new_status, why)
-	if !eligible do return 0, false, reason
-	cid, err = skill_commit_edit_and_sync(edit, true)
-	return cid, err == "", err
-}
-
-@(private = "package")
-skill_curator_edit_locked :: proc(name, new_status, why: string) -> (Ledger_File_Edit, bool, string) {
-	if !skill_name_ok(name) do return {}, false, "invalid skill name"
-	if new_status != "stale" && new_status != "archived" do return {}, false, "invalid curator status"
-
-	sdir_raw := skills_store_dir()
-	if sdir_raw == "" do return {}, false, "skills directory is not configured"
-	if !os.is_dir(sdir_raw) do return {}, false, "skill does not exist"
-	sdir, derr := memory_ensure_dir_nofollow(sdir_raw)
-	if derr != "" do return {}, false, derr
-
-	abs_path := fmt.tprintf("%s/%s/SKILL.md", sdir, name)
-	prev_raw, exists, rerr := memory_read_text_nofollow(abs_path)
-	if rerr != "" do return {}, false, rerr
-	if !exists do return {}, false, "skill does not exist"
-
-	meta, body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw, context.temp_allocator)
-	if !fm_ok do return {}, false, fm_err
-	meta.name = name
-
-	// Hard safety invariant: NEVER touch user-written, pinned, locked, or invalid-scope skills.
-	if meta.created_by != "agent" || meta.pinned || meta.locked || meta.scope.invalid {
-		return {}, false, ""
-	}
-	if meta.status == new_status || meta.status == "archived" {
-		return {}, false, ""
-	}
-
-	next_meta := meta
-	next_meta.status = new_status
-	next_meta.version += 1
-	next_raw := skill_format_markdown(next_meta, body)
-	summary := fmt.tprintf("curator %s skill %s (v%d)", new_status, name, next_meta.version)
-	return skill_file_edit(sdir, abs_path, name, next_raw, prev_raw, true, "curator", why, summary), true, ""
-}
-
 skills_sync_harnesses :: proc(export_root := "") -> (active_count: int, err: string) {
 	sync.lock(&skills_mu)
 	defer sync.unlock(&skills_mu)
@@ -4108,20 +4060,6 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 		return memory_recall_empty_result(), false
 	}
 
-	// Deterministic ~15% holdout control suppression for stable ^mem_... entries when Atlas learning
-	// is active and the session has a real session UUID (pi or Claude UUID in s.pi_session_id).
-	// Raw session keys are NEVER persisted — always hashed to 16-hex session_hash in exposure_log.
-	real_session_id := (s != nil && s.pi_session_id != "") ? s.pi_session_id : ""
-	session_key := real_session_id
-	if session_key == "" {
-		if s != nil {
-			session_key = fmt.tprintf("session:%d", s.id)
-		} else if caller.tab_id != 0 {
-			session_key = fmt.tprintf("tab:%d", caller.tab_id)
-		}
-	}
-	holdout_active := real_session_id != "" && atlas_learning_active()
-
 	// Build strictly <= 600 char data-fenced recall context with explicit MEMORY_FENCE_START/END markers.
 	// Include only complete items (never emit tiny tail fragments); only truncate a single item when
 	// nothing has been included yet and >= 60 chars remain.
@@ -4131,56 +4069,23 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	cb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&cb, prefix)
 	included := make([dynamic]Recall_Hit, 0, len(hits), context.temp_allocator)
-	held_out := make([dynamic]Recall_Hit, 0, len(hits), context.temp_allocator)
-	sim_len := len(prefix)
-	sim_count := 0
 	for h in hits {
-		sim_sep := sim_count > 0 ? " ; " : ""
-		sim_item_len := len(sim_sep) + len(h.tag) + 1 + len(h.snippet)
-		fits_full := sim_len + sim_item_len <= max_body
-		trunc_avail := 0
-		fits_trunc := false
-		if !fits_full && sim_count == 0 {
-			trunc_avail = max_body - sim_len - len(h.tag) - 1
-			fits_trunc = trunc_avail >= 60
-		}
-		if !fits_full && !fits_trunc {
-			break
-		}
-
-		// Advance simulated budget cursor BEFORE holdout check so holdout only records
-		// entries that actually would have been delivered within the 600-char budget.
-		if fits_full {
-			sim_len += sim_item_len
-		} else {
-			sim_len = max_body
-		}
-		sim_count += 1
-
-		if holdout_active && h.kind == "memory" && strings.has_prefix(h.exposure_id, "mem_") &&
-			exposure_is_holdout(real_session_id, h.exposure_id, EXPOSURE_DEFAULT_HOLDOUT_PCT) {
-			append(&held_out, h)
-			if fits_trunc do break
-			continue
-		}
-
-		if fits_full {
-			sep := len(included) > 0 ? " ; " : ""
-			item := fmt.tprintf("%s%s %s", sep, h.tag, h.snippet)
-			if strings.builder_len(cb) + len(item) <= max_body {
-				strings.write_string(&cb, item)
-				append(&included, h)
-			}
-		} else {
+		sep := len(included) > 0 ? " ; " : ""
+		item := fmt.tprintf("%s%s %s", sep, h.tag, h.snippet)
+		if strings.builder_len(cb) + len(item) <= max_body {
+			strings.write_string(&cb, item)
+			append(&included, h)
+		} else if len(included) == 0 {
+			trunc_avail := max_body - strings.builder_len(cb) - len(h.tag) - 1
+			if trunc_avail < 60 do break
 			strings.write_string(&cb, h.tag)
 			strings.write_byte(&cb, ' ')
 			strings.write_string(&cb, cut_utf8(h.snippet, trunc_avail))
 			append(&included, h)
 			break
+		} else {
+			break
 		}
-	}
-	for h in held_out {
-		_ = exposure_log_record(h.exposure_id, h.kind, "", caller_scope.harness, caller_scope.project_root, trigger, session_key = real_session_id, holdout = true)
 	}
 	if len(included) == 0 {
 		return memory_recall_empty_result(), false
@@ -4188,11 +4093,6 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	strings.write_string(&cb, suffix)
 	ctx := strings.to_string(cb)
 	chars := utf8.rune_count_in_string(ctx)
-
-	// Record privacy-safe exposure telemetry for every actually-injected recall hit.
-	for h in included {
-		_ = exposure_log_record(h.exposure_id, h.kind, "", caller_scope.harness, caller_scope.project_root, trigger, session_key = session_key, holdout = false)
-	}
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"ok":true,"context":`)

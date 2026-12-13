@@ -115,14 +115,11 @@ atlas_wire_overview_check :: proc(ov: Atlas_Wire_Overview) -> bool {
 	if ov.review_budget.used_24h < 0 || ov.review_budget.daily_limit < 0 || ov.review_budget.sessions_24h < 0 do return false
 	if ov.review_budget.remaining != max(0, ov.review_budget.daily_limit - ov.review_budget.used_24h) do return false
 	if ov.synthesis_last_ts != 0 || ov.synthesis_eligible_clusters != 0 || ov.synthesis_active do return false
-	if ov.paths.curator_report_md != "" do return false
 	switch ov.harness_health.kind {
 	case "ok", "auth", "failures", "provider":
 	case:
 		return false
 	}
-	inv := ov.curator_inventory
-	if inv.skills < 0 || inv.agent_skills < 0 || inv.papercuts < 0 || inv.ts < 0 do return false
 	if ov.receipts.verified_count != len(ov.receipts.items) do return false
 	for r in ov.receipts.items {
 		if r.case_id == "" || r.post_uses < 5 || r.verified_ts <= 0 || r.post_hits < 0 || r.baseline_hits < 0 || r.baseline_uses < 0 {
@@ -153,8 +150,6 @@ atlas_wire_proposal_list_check :: proc(pl: Atlas_Wire_Proposal_List) -> bool {
 atlas_wire_cases_list_check :: proc(cl: Atlas_Wire_Cases_List) -> bool {
 	if cl.count < 0 || cl.total < 0 || cl.muted_count < 0 do return false
 	if cl.count != len(cl.cases) || cl.count > cl.total || cl.muted_count > cl.total do return false
-	inv := cl.curator_inventory
-	if inv.skills < 0 || inv.agent_skills < 0 || inv.papercuts < 0 || inv.ts < 0 do return false
 	if cl.receipts.verified_count != len(cl.receipts.items) do return false
 	for r in cl.receipts.items {
 		if r.case_id == "" || r.post_uses < 5 || r.verified_ts <= 0 || r.post_hits < 0 || r.baseline_hits < 0 || r.baseline_uses < 0 {
@@ -178,30 +173,24 @@ atlas_wire_cases_list_check :: proc(cl: Atlas_Wire_Cases_List) -> bool {
 // ---- atlas_overview (Atlas_Overview) ----
 
 Atlas_Wire_Overview :: struct {
-	pending_mods:                  int                            `json:"pending_mods"`,
-	pending_rules:                 int                            `json:"pending_rules"`,
-	pending_proposals:             int                            `json:"pending_proposals"`,
-	draft_skills:                  int                            `json:"draft_skills"`,
-	total_pending:                 int                            `json:"total_pending"`,
-	review_budget:                 Atlas_Wire_Review_Budget       `json:"review_budget"`,
-	review_circuit:                Atlas_Wire_Review_Circuit      `json:"review_circuit"`,
-	mod_circuit:                   Atlas_Wire_Mod_Circuit         `json:"mod_circuit"`,
-	memory:                        Atlas_Wire_Memory_Index        `json:"memory"`,
-	north_star:                    Atlas_Wire_Overview_North_Star `json:"north_star"`,
-	native_import:                 Atlas_Wire_Native_Import       `json:"native_import"`,
-	synthesis_last_ts:             i64                            `json:"synthesis_last_ts"`,           // retired: always 0
-	synthesis_eligible_clusters:   int                            `json:"synthesis_eligible_clusters"`, // retired: always 0
-	synthesis_active:              bool                           `json:"synthesis_active"`,            // retired: always false
-	routing_recommendations_count: int                            `json:"routing_recommendations_count"`,
-	routing_top_recommendation:    string                         `json:"routing_top_recommendation"`,
-	review_provider_error:         string                         `json:"review_provider_error,omitempty"`,
-	weekly_learned:                []Atlas_Wire_Weekly_Learned    `json:"weekly_learned"`,                  // newest first
-	auth_paused_model:             string                         `json:"auth_paused_model,omitempty"`,     // only while an auth pause is on
-	harness_health:                Atlas_Wire_Harness_Health      `json:"harness_health"`,
-	curator_inventory:             Atlas_Wire_Curator_Inventory   `json:"curator_inventory"`,
-	receipts:                      Atlas_Wire_Receipts            `json:"receipts"`,
-	verifying:                     []Atlas_Wire_Verifying         `json:"verifying"`,                       // soonest deadline first
-	paths:                         Atlas_Wire_Overview_Paths      `json:"paths"`,
+	pending_mods:                int                       `json:"pending_mods"`,
+	pending_rules:               int                       `json:"pending_rules"`,
+	pending_proposals:           int                       `json:"pending_proposals"`,
+	draft_skills:                int                       `json:"draft_skills"`,
+	total_pending:               int                       `json:"total_pending"`,
+	review_budget:               Atlas_Wire_Review_Budget  `json:"review_budget"`,
+	review_circuit:              Atlas_Wire_Review_Circuit `json:"review_circuit"`,
+	mod_circuit:                 Atlas_Wire_Mod_Circuit    `json:"mod_circuit"`,
+	memory:                      Atlas_Wire_Memory_Index   `json:"memory"`,
+	synthesis_last_ts:           i64                       `json:"synthesis_last_ts"`,           // retired: always 0
+	synthesis_eligible_clusters: int                       `json:"synthesis_eligible_clusters"`, // retired: always 0
+	synthesis_active:            bool                      `json:"synthesis_active"`,            // retired: always false
+	review_provider_error:       string                    `json:"review_provider_error,omitempty"`,
+	auth_paused_model:           string                    `json:"auth_paused_model,omitempty"`, // only while an auth pause is on
+	harness_health:              Atlas_Wire_Harness_Health `json:"harness_health"`,
+	receipts:                    Atlas_Wire_Receipts       `json:"receipts"`,
+	verifying:                   []Atlas_Wire_Verifying    `json:"verifying"`,                   // soonest deadline first
+	paths:                       Atlas_Wire_Overview_Paths `json:"paths"`,
 }
 
 // Harness Health: the background model's pause, for the pinned banner.
@@ -213,14 +202,6 @@ Atlas_Wire_Harness_Health :: struct {
 	reason:               string `json:"reason"`,
 	consecutive_failures: int    `json:"consecutive_failures"`,
 	since_ts:             i64    `json:"since_ts"`,             // 0 when not paused
-}
-
-// Live skill and papercut counts from the weekly curator sweep.
-Atlas_Wire_Curator_Inventory :: struct {
-	skills:       int `json:"skills"`,
-	agent_skills: int `json:"agent_skills"`,
-	papercuts:    int `json:"papercuts"`,
-	ts:           i64 `json:"ts"`,           // the sweep that counted them; 0 before the first
 }
 
 // Verified fixes in the last window_days: only measured wins (post_uses >= 5).
@@ -284,45 +265,13 @@ Atlas_Wire_Memory_Index :: struct {
 	db_bytes: i64  `json:"db_bytes"`,
 }
 
-Atlas_Wire_Overview_North_Star :: struct {
-	sessions_7d:               int `json:"sessions_7d"`,
-	err_streak_pct_7d:         f64 `json:"err_streak_pct_7d"`,
-	retry_streak_pct_7d:       f64 `json:"retry_streak_pct_7d"`,
-	interrupts_per_session_7d: f64 `json:"interrupts_per_session_7d"`,
-	recall_hits_7d:            int `json:"recall_hits_7d"`,
-	recall_decay_candidates:   int `json:"recall_decay_candidates"`,
-}
-
-// Also curator_report's "native_import".
-Atlas_Wire_Native_Import :: struct {
-	scanned_ts:      i64  `json:"scanned_ts"`,
-	claude_files:    int  `json:"claude_files"`,
-	codex_files:     int  `json:"codex_files"`,
-	total_items:     int  `json:"total_items"`,
-	new_items:       int  `json:"new_items"`,
-	already_covered: int  `json:"already_covered"`,
-	skipped_unsafe:  int  `json:"skipped_unsafe"`,
-	scan_paused:     bool `json:"scan_paused,omitempty"`, // curator_report only
-}
-
-Atlas_Wire_Weekly_Learned :: struct {
-	id:        string `json:"id"`,
-	text:      string `json:"text"`,
-	why:       string `json:"why"`,
-	kind:      string `json:"kind"`,
-	project:   string `json:"project"`,
-	ts:        i64    `json:"ts"`,
-	change_id: u64    `json:"change_id"`, // 0: no ledger change to undo
-}
-
 // Each is "" when the file or folder does not exist.
 Atlas_Wire_Overview_Paths :: struct {
-	user_md:           string `json:"user_md"`,
-	memory_md:         string `json:"memory_md"`,
-	forgotten_md:      string `json:"forgotten_md"`,
-	review_prompt_md:  string `json:"review_prompt_md"`,
-	curator_report_md: string `json:"curator_report_md"`, // retired: always "" (no report file)
-	mods_dir:          string `json:"mods_dir"`,
+	user_md:          string `json:"user_md"`,
+	memory_md:        string `json:"memory_md"`,
+	forgotten_md:     string `json:"forgotten_md"`,
+	review_prompt_md: string `json:"review_prompt_md"`,
+	mods_dir:         string `json:"mods_dir"`,
 }
 
 // ---- proposal_list (Proposal_List) ----
@@ -1179,288 +1128,6 @@ Atlas_Wire_Drift_Subagent_Issue :: struct {
 	message:  string `json:"message"`,
 }
 
-// ---- curator_report (Curator_Report) ----
-
-Atlas_Wire_Curator_Report :: struct {
-	generated_ts:          i64                              `json:"generated_ts"`,
-	prompt_seeded:         bool                             `json:"prompt_seeded"`,
-	first_run_report_only: bool                             `json:"first_run_report_only"`,
-	applied_archival:      bool                             `json:"applied_archival"`,
-	ledger:                Atlas_Wire_Curator_Ledger        `json:"ledger"`,
-	skills_summary:        Atlas_Wire_Curator_Skills        `json:"skills_summary"`,
-	mods_summary:          Atlas_Wire_Curator_Mods          `json:"mods_summary"`,
-	papercuts:             Atlas_Wire_Curator_Papercuts     `json:"papercuts"`,
-	friction:              Atlas_Wire_Curator_Friction      `json:"friction"`,
-	prune_candidates:      []Atlas_Wire_Curator_Prune       `json:"prune_candidates"`,
-	recall_decay:          Atlas_Wire_Curator_Recall_Decay  `json:"recall_decay"`,
-	quarantine:            Atlas_Wire_Curator_Quarantine    `json:"quarantine"`,
-	native_import:         Atlas_Wire_Native_Import         `json:"native_import"`,
-	north_star:            Atlas_Wire_Curator_North_Star    `json:"north_star"`,
-	routing:               Atlas_Wire_Routing               `json:"routing"`,
-	promote_to_l0:         []Atlas_Wire_Curator_Promote     `json:"promote_to_l0"`,
-	loaded_health:         Atlas_Wire_Curator_Loaded_Health `json:"loaded_health"`,
-	search_health:         Atlas_Wire_Curator_Search_Health `json:"search_health"`,
-	report_md:             string                           `json:"report_md"`,
-}
-
-// Keyed by ledger kind.
-Atlas_Wire_Curator_Ledger :: struct {
-	mod:    Atlas_Wire_Curator_Ledger_Stat `json:"mod"`,
-	skill:  Atlas_Wire_Curator_Ledger_Stat `json:"skill"`,
-	memory: Atlas_Wire_Curator_Ledger_Stat `json:"memory"`,
-	prompt: Atlas_Wire_Curator_Ledger_Stat `json:"prompt"`,
-	policy: Atlas_Wire_Curator_Ledger_Stat `json:"policy"`,
-}
-
-Atlas_Wire_Curator_Ledger_Stat :: struct {
-	total:     int `json:"total"`,
-	reverted:  int `json:"reverted"`,
-	undo_rate: f64 `json:"undo_rate"`,
-}
-
-Atlas_Wire_Curator_Skills :: struct {
-	total:              int                        `json:"total"`,
-	stale_candidates:   int                        `json:"stale_candidates"`,
-	archive_candidates: int                        `json:"archive_candidates"`,
-	marked_stale:       int                        `json:"marked_stale"`,
-	archived:           int                        `json:"archived"`,
-	skills:             []Atlas_Wire_Curator_Skill `json:"skills"`,
-}
-
-Atlas_Wire_Curator_Skill :: struct {
-	name:           string `json:"name"`,
-	created_by:     string `json:"created_by"`,
-	status:         string `json:"status"`,
-	pinned:         bool   `json:"pinned"`,
-	locked:         bool   `json:"locked"`,
-	usage_count:    int    `json:"usage_count"`,
-	usage_events:   int    `json:"usage_events"`,
-	cost_delta_usd: f64    `json:"cost_delta_usd"`,
-	idle_days:      int    `json:"idle_days"`,
-	lifecycle_flag: string `json:"lifecycle_flag,omitempty"`,
-}
-
-Atlas_Wire_Curator_Mods :: struct {
-	total:              int                      `json:"total"`,
-	archive_candidates: int                      `json:"archive_candidates"`,
-	archived:           int                      `json:"archived"`,
-	mods:               []Atlas_Wire_Curator_Mod `json:"mods"`,
-}
-
-Atlas_Wire_Curator_Mod :: struct {
-	id:                string `json:"id"`,
-	created_by:        string `json:"created_by"`,
-	status:            string `json:"status"`,
-	claim:             string `json:"claim"`,
-	metric:            string `json:"metric"`,
-	use_count:         int    `json:"use_count"`,
-	error_count:       int    `json:"error_count"`,
-	total_ms:          i64    `json:"total_ms"`,
-	idle_days:         int    `json:"idle_days"`,
-	baseline_metric:   f64    `json:"baseline_metric"`,
-	current_metric:    f64    `json:"current_metric"`,
-	archive_candidate: bool   `json:"archive_candidate"`,
-	archived:          bool   `json:"archived"`,
-}
-
-Atlas_Wire_Curator_Papercuts :: struct {
-	total:    int                                   `json:"total"`,
-	clusters: []Atlas_Wire_Curator_Papercut_Cluster `json:"clusters"`,
-}
-
-Atlas_Wire_Curator_Papercut_Cluster :: struct {
-	target_kind: string `json:"target_kind"`,
-	target_name: string `json:"target_name"`,
-	count:       int    `json:"count"`,
-}
-
-Atlas_Wire_Curator_Friction :: struct {
-	high_undo_areas:      []string `json:"high_undo_areas"`,
-	papercut_hotspots:    []string `json:"papercut_hotspots"`,
-	drift_warning_count:  int      `json:"drift_warning_count"`,
-	drift_duplicates:     int      `json:"drift_duplicates"`,
-	drift_contradictions: int      `json:"drift_contradictions"`,
-	drift_over_budget:    int      `json:"drift_over_budget"`,
-}
-
-Atlas_Wire_Curator_Prune :: struct {
-	rule_id:      string `json:"rule_id"`,
-	rel_key:      string `json:"rel_key"`,
-	reason:       string `json:"reason"`,
-	days_uncited: int    `json:"days_uncited"`,
-}
-
-Atlas_Wire_Curator_Recall_Decay :: struct {
-	candidates:      int                             `json:"candidates"`,
-	archived:        int                             `json:"archived"`,
-	skipped_reason:  string                          `json:"skipped_reason,omitempty"`,
-	archival_paused: bool                            `json:"archival_paused,omitempty"`,
-	deferred_files:  int                             `json:"deferred_files,omitempty"`,
-	items:           []Atlas_Wire_Curator_Decay_Item `json:"items"`,
-}
-
-Atlas_Wire_Curator_Decay_Item :: struct {
-	id:            string `json:"id"`,
-	kind:          string `json:"kind"`,
-	rel_path:      string `json:"rel_path"`,
-	age_days:      int    `json:"age_days"`,
-	exposures_60d: int    `json:"exposures_60d"`,
-	archived:      bool   `json:"archived"`,
-	change_id:     u64    `json:"change_id"`,
-}
-
-Atlas_Wire_Curator_Quarantine :: struct {
-	candidates:       int                                  `json:"candidates"`,
-	archived:         int                                  `json:"archived"`,
-	deferred_files:   int                                  `json:"deferred_files,omitempty"`,
-	window_truncated: bool                                 `json:"window_truncated,omitempty"`,
-	items:            []Atlas_Wire_Curator_Quarantine_Item `json:"items"`,
-}
-
-Atlas_Wire_Curator_Quarantine_Item :: struct {
-	id:               string `json:"id"`,
-	kind:             string `json:"kind"`,
-	rel_path:         string `json:"rel_path"`,
-	exposed_count:    int    `json:"exposed_count"`,
-	exposed_bad:      int    `json:"exposed_bad"`,
-	exposed_bad_rate: f64    `json:"exposed_bad_rate"`,
-	holdout_count:    int    `json:"holdout_count"`,
-	holdout_bad:      int    `json:"holdout_bad"`,
-	holdout_bad_rate: f64    `json:"holdout_bad_rate"`,
-	delta:            f64    `json:"delta"`,
-	z_score:          f64    `json:"z_score"`,
-	archived:         bool   `json:"archived"`,
-	change_id:        u64    `json:"change_id"`,
-}
-
-Atlas_Wire_Curator_North_Star :: struct {
-	sessions_7d:                int                               `json:"sessions_7d"`,
-	err_streak_pct_7d:          f64                               `json:"err_streak_pct_7d"`,
-	retry_streak_pct_7d:        f64                               `json:"retry_streak_pct_7d"`,
-	interrupts_per_session_7d:  f64                               `json:"interrupts_per_session_7d"`,
-	sessions_30d:               int                               `json:"sessions_30d"`,
-	err_streak_pct_30d:         f64                               `json:"err_streak_pct_30d"`,
-	retry_streak_pct_30d:       f64                               `json:"retry_streak_pct_30d"`,
-	interrupts_per_session_30d: f64                               `json:"interrupts_per_session_30d"`,
-	recall_hits_7d:             int                               `json:"recall_hits_7d"`,
-	top_recalled:               []Atlas_Wire_Curator_Top_Recalled `json:"top_recalled"`,
-}
-
-Atlas_Wire_Curator_Top_Recalled :: struct {
-	id:   string `json:"id"`,
-	kind: string `json:"kind"`,
-	hits: int    `json:"hits"`,
-}
-
-// Routing telemetry (routing_telemetry.odin): which harness and model did best per project, and
-// which provider and model per subagent role.
-Atlas_Wire_Routing :: struct {
-	window_days:          int                                      `json:"window_days"`,
-	min_sessions:         int                                      `json:"min_sessions"`,
-	qualifying_cells:     int                                      `json:"qualifying_cells"`,
-	recommendations:      []Atlas_Wire_Routing_Recommendation      `json:"recommendations"`,
-	role_cells:           []Atlas_Wire_Routing_Role_Cell           `json:"role_cells,omitempty"`,
-	role_recommendations: []Atlas_Wire_Routing_Role_Recommendation `json:"role_recommendations,omitempty"`,
-}
-
-Atlas_Wire_Routing_Recommendation :: struct {
-	project:        string `json:"project"`,
-	best_harness:   string `json:"best_harness"`,
-	best_model:     string `json:"best_model"`,
-	best_sessions:  int    `json:"best_sessions"`,
-	best_bad_rate:  f64    `json:"best_bad_rate"`,
-	worst_harness:  string `json:"worst_harness"`,
-	worst_model:    string `json:"worst_model"`,
-	worst_sessions: int    `json:"worst_sessions"`,
-	worst_bad_rate: f64    `json:"worst_bad_rate"`,
-	spread:         f64    `json:"spread"`,
-	z_score:        f64    `json:"z_score"`,
-	summary:        string `json:"summary"`,
-}
-
-Atlas_Wire_Routing_Role_Cell :: struct {
-	agent_role:      string `json:"agent_role"`,
-	provider:        string `json:"provider"`,
-	model:           string `json:"model"`,
-	runs:            int    `json:"runs"`,
-	success_rate:    f64    `json:"success_rate"`,
-	error_rate:      f64    `json:"error_rate"`,
-	avg_tokens:      f64    `json:"avg_tokens"`,
-	avg_cost_usd:    f64    `json:"avg_cost_usd"`,
-	avg_duration_ms: f64    `json:"avg_duration_ms"`,
-}
-
-Atlas_Wire_Routing_Role_Recommendation :: struct {
-	agent_role:       string `json:"agent_role"`,
-	best_provider:    string `json:"best_provider"`,
-	best_model:       string `json:"best_model"`,
-	best_runs:        int    `json:"best_runs"`,
-	best_error_rate:  f64    `json:"best_error_rate"`,
-	best_avg_cost:    f64    `json:"best_avg_cost"`,
-	worst_provider:   string `json:"worst_provider"`,
-	worst_model:      string `json:"worst_model"`,
-	worst_runs:       int    `json:"worst_runs"`,
-	worst_error_rate: f64    `json:"worst_error_rate"`,
-	worst_avg_cost:   f64    `json:"worst_avg_cost"`,
-	spread:           f64    `json:"spread"`,
-	z_score:          f64    `json:"z_score"`,
-	summary:          string `json:"summary"`,
-}
-
-Atlas_Wire_Curator_Promote :: struct {
-	id:            string `json:"id"`,
-	version:       int    `json:"version"`,
-	kind:          string `json:"kind"`,
-	rel_path:      string `json:"rel_path"`,
-	suggested_to:  string `json:"suggested_to"`,
-	hits:          int    `json:"hits"`,
-	open_hits:     int    `json:"open_hits"`,
-	distinct_days: int    `json:"distinct_days"`,
-	last_ts:       i64    `json:"last_ts"`,
-	preview:       string `json:"preview"`,
-}
-
-Atlas_Wire_Curator_Loaded_Health :: struct {
-	user:   Atlas_Wire_Curator_Loaded_File `json:"user"`,
-	memory: Atlas_Wire_Curator_Loaded_File `json:"memory"`,
-}
-
-Atlas_Wire_Curator_Loaded_File :: struct {
-	file:            string                            `json:"file"`,
-	chars:           int                               `json:"chars"`,
-	cap:             int                               `json:"cap"`,
-	percent:         f64                               `json:"percent"`,
-	at_warn:         bool                              `json:"at_warn"`,
-	entry_count:     int                               `json:"entry_count"`,
-	unlocked_count:  int                               `json:"unlocked_count"`,
-	oldest_unlocked: []Atlas_Wire_Curator_Loaded_Entry `json:"oldest_unlocked"`,
-}
-
-// Carries age_unknown (true) or age_days, never both.
-Atlas_Wire_Curator_Loaded_Entry :: struct {
-	id:          string `json:"id"`,
-	version:     int    `json:"version"`,
-	kind:        string `json:"kind"`,
-	age_unknown: bool   `json:"age_unknown,omitempty"`,
-	age_days:    int    `json:"age_days,omitempty"`,
-	preview:     string `json:"preview"`,
-}
-
-Atlas_Wire_Curator_Search_Health :: struct {
-	w7:  Atlas_Wire_Curator_Search_Window `json:"w7"`,
-	w30: Atlas_Wire_Curator_Search_Window `json:"w30"`,
-}
-
-Atlas_Wire_Curator_Search_Window :: struct {
-	searches:             int  `json:"searches"`,
-	zero_hits:            int  `json:"zero_hits"`,
-	zero_hit_rate:        f64  `json:"zero_hit_rate"`,
-	opens:                int  `json:"opens"`,
-	search_to_open_ratio: f64  `json:"search_to_open_ratio"`,
-	p95_latency_ms:       i64  `json:"p95_latency_ms"`,
-	window_truncated:     bool `json:"window_truncated,omitempty"`,
-}
-
 // ---- review_run (Review_Run) ----
 
 Atlas_Wire_Review_Run :: struct {
@@ -1564,18 +1231,16 @@ Atlas_Wire_Problem_Op :: struct {
 
 Atlas_Wire_Cases_List :: struct {
 	// Transient, separate local window only. Estimated seconds per hit, not measured latency.
-	observed_at:          i64                          `json:"observed_at,omitempty"`,
-	observed_tick_ns:     i64                          `json:"observed_tick_ns,omitempty"`,
-	step_s:               f64                          `json:"step_s,omitempty"`,
-	step_fallback:        bool                         `json:"step_fallback,omitempty"`,
-	count:                int                          `json:"count"`,                // rows in cases
-	total:                int                          `json:"total"`,                // Cases that match the filters, muted ones included
-	muted_count:          int                          `json:"muted_count"`,          // of total; listed only with include_muted
-	last_curator_scan_ts: i64                          `json:"last_curator_scan_ts"`,
-	curator_inventory:    Atlas_Wire_Curator_Inventory `json:"curator_inventory"`,
-	receipts:             Atlas_Wire_Receipts          `json:"receipts"`,
-	verifying:            []Atlas_Wire_Verifying       `json:"verifying"`,            // soonest deadline first
-	cases:                []Atlas_Wire_Case            `json:"cases"`,                // tier, then friction minutes, then sessions, then last seen
+	observed_at:      i64                    `json:"observed_at,omitempty"`,
+	observed_tick_ns: i64                    `json:"observed_tick_ns,omitempty"`,
+	step_s:           f64                    `json:"step_s,omitempty"`,
+	step_fallback:    bool                   `json:"step_fallback,omitempty"`,
+	count:            int                    `json:"count"`,       // rows in cases
+	total:            int                    `json:"total"`,       // Cases that match the filters, muted ones included
+	muted_count:      int                    `json:"muted_count"`, // of total; listed only with include_muted
+	receipts:         Atlas_Wire_Receipts    `json:"receipts"`,
+	verifying:        []Atlas_Wire_Verifying `json:"verifying"`,   // soonest deadline first
+	cases:            []Atlas_Wire_Case      `json:"cases"`,       // tier, then friction minutes, then sessions, then last seen
 }
 
 // One Case row. The fields from dismissed_at_hits on are written only when set.

@@ -38,7 +38,6 @@ Atlas_Resource :: enum u8 {
 	Rules,
 	Ledger,
 	Problems,
-	Curator,
 	Problem_Occurrences,
 	Mem_Browse,
 	Mem_Search,
@@ -47,7 +46,7 @@ Atlas_Resource :: enum u8 {
 	Cases, // atlas_cases_list include_muted (ui_atlas_cases.odin)
 }
 
-ATLAS_STANDARD_RESOURCES :: [15]Atlas_Resource{
+ATLAS_STANDARD_RESOURCES :: [14]Atlas_Resource{
 	.Overview,
 	.Proposals,
 	.Rejections,
@@ -60,7 +59,6 @@ ATLAS_STANDARD_RESOURCES :: [15]Atlas_Resource{
 	.Rules,
 	.Ledger,
 	.Problems,
-	.Curator,
 	.Cases,
 	.Findings,
 }
@@ -101,10 +99,8 @@ Atlas_Op_Kind :: enum u8 {
 	Subprof_Adopt,
 	Subprof_Adopt_All,
 	Drift_Lint,
-	Curator_Run,
 	Review_Run,
 	Proposal_Triage,
-	Weekly_Learned_Undo,
 	Policy_Toggle,
 	Rejection_Restore,
 	Mod_Restart_Safe,
@@ -452,7 +448,6 @@ atlas_res_spec :: proc(res: Atlas_Resource) -> Atlas_Resource_Spec {
 	case .Rules:        return {proc() -> core.Command {return core.Rule_List{}}, atlas_rules_apply, "tracked rules"}
 	case .Ledger:       return {proc() -> core.Command {return core.Ledger_List{kind = atlas_page.led_kind_filter, limit = 50}}, atlas_ledger_apply, "change log"}
 	case .Problems:     return {atlas_problems_make_cmd, atlas_problems_apply, "problems"}
-	case .Curator:      return {} // never loaded on its own: Curator_Report records a run; Run Curator Report's reply fills it (atlas_curator_res_apply)
 	case .Findings:     return {proc() -> core.Command {return core.Loop_Findings_List{include_closed = true}}, atlas_findings_apply, "findings"}
 	case .Cases:        return {proc() -> core.Command {return core.Atlas_Cases_List{include_muted = true, evidence = atlas_cases.want_evidence}}, atlas_cases_apply, "cases"}
 	}
@@ -824,10 +819,6 @@ atlas_finding_mutating :: proc(id: string) -> bool {
 	return atlas_group_mutating(.Finding, id)
 }
 
-atlas_weekly_mutating :: proc(id: string, change_id: u64) -> bool {
-	return (id != "" && atlas_op_in_flight(.Weekly_Learned_Undo, id)) || (change_id > 0 && atlas_op_in_flight(.Ledger_Undo, uval = change_id))
-}
-
 atlas_op_cancel :: proc(kind: Atlas_Op_Kind, key := "") {
 	for i := len(atlas_page.ops) - 1; i >= 0; i -= 1 {
 		op := &atlas_page.ops[i]
@@ -883,14 +874,10 @@ atlas_op_spec :: proc(kind: Atlas_Op_Kind) -> Atlas_Op_Spec {
 		return {fail_msg = "Could not adopt native subagents", ok_msg = "Adopted global native subagents into Deckhand", invalidates = {.Subagents, .Adoptions}, refresh_on_err = true, on_done = atlas_subprof_adopt_all_done, on_fail = atlas_subprof_adopt_all_fail}
 	case .Drift_Lint:
 		return {fail_msg = "Drift lint failed", on_done = atlas_drift_lint_done}
-	case .Curator_Run:
-		return {fail_msg = "Curator report failed", invalidates = {.Overview}, on_done = atlas_curator_done}
 	case .Review_Run:
 		return {fail_msg = "Session review failed", refresh_all = true, on_done = atlas_review_done}
 	case .Proposal_Triage:
 		return {fail_msg = "Could not update suggestion", invalidates = {.Proposals}, refresh_all = true, on_done = atlas_proposal_triage_done, on_fail = atlas_proposal_triage_fail}
-	case .Weekly_Learned_Undo:
-		return {fail_msg = "Undo failed", ok_msg = "Reverted learned note", invalidates = {.Overview}, refresh_all = true, hold_until_refresh = true}
 	case .Policy_Toggle:
 		return {fail_msg = "Could not update policy", invalidates = {.Policies}, refresh_all = true, refresh_on_err = true, on_done = atlas_policy_toggle_done}
 	case .Rejection_Restore:
@@ -1190,12 +1177,9 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 		case .Done:
 			ok := atlas_op_apply(op.kind, r, key_t, arg1_t, arg2_t, op.uval, op.bval)
 			// Hold derived mutating state until the invalidated resource refresh lands for ops
-			// whose rows remain visible on stale data until reload (Mod_*, Weekly_Learned_Undo,
-			// weekly Ledger_Undo, Memory_Curate).
-			hold := spec.hold_until_refresh || (op.kind == .Ledger_Undo && arg1_t == "weekly")
-			if ok && hold {
+			// whose rows remain visible on stale data until reload (Mod_*, Memory_Curate).
+			if ok && spec.hold_until_refresh {
 				wait := spec.invalidates
-				if op.kind == .Ledger_Undo && arg1_t == "weekly" do wait += {.Overview}
 				active_wait: bit_set[Atlas_Resource]
 				for res in Atlas_Resource {
 					if res in wait && atlas_page.res[res].load.async.active {

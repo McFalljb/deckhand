@@ -650,12 +650,10 @@ atlas_tab_inbox :: proc(w: f32) {
 	if total_queue == 0 {
 		if inbox_any_initial_loading {
 			clay.Text("Loading…", txt(th.text_muted, FONT_UI_SMALL))
-			atlas_weekly_learned_section(w)
 			return
 		}
 		// a failed load (above): not "Nothing needs you", which it cannot know
 		if inbox_any_initial_err || (state.settings.atlas_learns && (prop_slot.load.err != "" || ov_slot.load.err != "")) {
-			atlas_weekly_learned_section(w)
 			return
 		}
 		if clay.UI(clay.ID("atlas_inbox_empty"))({
@@ -672,7 +670,6 @@ atlas_tab_inbox :: proc(w: f32) {
 				atlas_inbox_empty_learning_on(w - px(2 * SP_4)) // ui_atlas_inbox_cards.odin
 			}
 		}
-		atlas_weekly_learned_section(w)
 		return
 	}
 
@@ -701,38 +698,6 @@ atlas_tab_inbox :: proc(w: f32) {
 		for m, i in atlas_page.mods {
 			if !atlas_mod_is_pending(m) do continue
 			atlas_mod_card(m, i, w, "inb")
-		}
-	}
-
-	atlas_weekly_learned_section(w)
-}
-
-@(private = "file")
-atlas_weekly_learned_section :: proc(w: f32) {
-	ov := &atlas_page.overview
-	if len(ov.weekly_learned) == 0 do return
-	th := theme()
-	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {0, 0, pu(SP_2), 0}, childGap = pu(SP_2), childAlignment = {y = .Center}}}) {
-		clay.Text("Learned this week", txt(th.text_secondary, WEIGHT_BOLD))
-		ui_badge(fmt.tprintf("%d", len(ov.weekly_learned)), th.accent)
-		clay.Text("Recall notes auto-saved from your typed lessons", txt(th.text_muted, FONT_UI_SMALL))
-	}
-	for wl, i in ov.weekly_learned {
-		mutating := atlas_weekly_mutating(wl.id, wl.change_id)
-		if clay.UI(clay.ID("atlas_wl", u32(i)))(atlas_card_cfg(SP_2, SP_1)) {
-			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_1), childAlignment = {y = .Center}}}) {
-				ui_badge(wl.kind != "" ? wl.kind : "lesson", th.accent)
-				if wl.project != "" do ui_badge(wl.project, th.text_muted)
-				clay.TextDynamic(clip(wl.text, max(px(80), w - px(240)), FONT_UI_SMALL), txt(th.text, FONT_UI_SMALL))
-				spacer()
-				if wl.ts > 0 do clay.TextDynamic(atlas_rel_ts(wl.ts), txt_single(th.text_muted, FONT_UI_SMALL))
-				if wl.id != "" || wl.change_id > 0 {
-					atlas_pill_btn(clay.ID("atlas_wl_undo", u32(i)), mutating ? "Updating…" : "Undo", {what = .Weekly_Learned_Undo, idx = i}, active = !mutating)
-				}
-			}
-			if wl.why != "" {
-				clay.TextDynamic(clip(wl.why, max(px(80), w - px(2 * SP_2)), FONT_UI_SMALL), txt(th.text_muted, FONT_UI_SMALL))
-			}
 		}
 	}
 }
@@ -777,6 +742,10 @@ atlas_inbox_triage :: proc(verb: string) -> bool {
 	linked := atlas_is_linked_patch(p)
 	switch verb {
 	case "approve":
+		if p.kind == "hygiene_cleanup" {
+			toast_show("Weekly curator hygiene cleanup was retired — dismiss this proposal", err = true)
+			return true
+		}
 		if reason := atlas_patch_unavailable(p, atlas_page.inbox_selected_id == p.id); reason != "" {
 			toast_show(reason, err = true)
 			return true
@@ -929,24 +898,6 @@ atlas_inbox_click :: proc(h: Hit_Atlas) -> bool {
 		}
 	case .Inbox_Show_More:
 		atlas_page.inbox_visible_limit = max(ATLAS_INBOX_PAGE_SIZE, atlas_page.inbox_visible_limit) + ATLAS_INBOX_PAGE_SIZE
-	case .Weekly_Learned_Undo:
-		if h.idx >= 0 && h.idx < len(atlas_page.overview.weekly_learned) {
-			wl := atlas_page.overview.weekly_learned[h.idx]
-			if atlas_weekly_mutating(wl.id, wl.change_id) do break
-			if wl.id != "" {
-				wid := strings.clone(wl.id, context.temp_allocator)
-				_ = atlas_op_start(.Weekly_Learned_Undo, core.Memory_Write{
-					op      = "archive",
-					target  = "recall",
-					kind    = wl.kind != "" ? wl.kind : "lesson",
-					id      = wid,
-					version = 1,
-					why     = "Reverted from Learned this week",
-				}, key = wid)
-			} else if wl.change_id > 0 {
-				_ = atlas_ledger_undo(wl.change_id, from_weekly = true)
-			}
-		}
 	case .Policy_Toggle:
 		if h.idx >= 0 && h.idx < len(atlas_page.policies) {
 			p := atlas_page.policies[h.idx]

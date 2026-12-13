@@ -64,9 +64,12 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
   }, []);
 
   useEffect(() => {
+    const bump = () => redraw((n) => n + 1);
     session.disarm.add(clearLocalPreview);
+    session.redraw.add(bump);
     return () => {
       session.disarm.delete(clearLocalPreview);
+      session.redraw.delete(bump);
     };
   }, [session]);
 
@@ -115,10 +118,19 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
     for (const load of session.reload) load();
   };
 
+  const notifyPending = () => {
+    for (const fn of [...session.redraw]) fn();
+  };
+
+  const clearPending = (id: string) => {
+    session.pending.delete(id);
+    notifyPending();
+  };
+
   const guardStart = (f: AtlasWireFinding): boolean => {
     if (!link.up || link.serial !== serial || read.seq !== seq.current || session.pending.has(f.id)) return false;
     session.pending.add(f.id);
-    redraw((n) => n + 1);
+    notifyPending();
     return true;
   };
 
@@ -126,7 +138,7 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
     if (!f.actions.includes(kind) || !guardStart(f)) return;
     disarmAllPreviews();
     const r = await link.run({ type: "loop_finding_decide", id: f.id, v: f.v, kind, ...(reason ? { reason, note } : {}) });
-    session.pending.delete(f.id);
+    clearPending(f.id);
     if (!link.up || link.serial !== serial) return;
     if (!r.ok) app.toast(findingReasonIsStale(r.error) ? staleToast : r.error || "Decision failed", true);
     reloadAll();
@@ -136,7 +148,7 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
     if (!f.actions.includes(action) || !guardStart(f)) return;
     disarmAllPreviews();
     const r = await link.run({ type: "loop_finding_fix", id: f.id, v: f.v, action });
-    session.pending.delete(f.id);
+    clearPending(f.id);
     if (!link.up || link.serial !== serial) return;
     if (!r.ok) {
       app.toast(findingReasonIsStale(r.error) ? staleToast : r.error || `Could not ${action} finding`, true);
@@ -156,9 +168,8 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
     const startGen = previewGen.current;
     const startSeq = seq.current;
     const r = await link.run({ type: "loop_finding_merge_preview", id: f.id, v: f.v });
-    session.pending.delete(f.id);
+    clearPending(f.id);
     if (!mounted.current || !link.up || link.serial !== serial) return;
-    redraw((n) => n + 1);
     if (!r.ok) {
       const stale = findingReasonIsStale(r.error);
       app.toast(stale ? staleToast : r.error || "Could not preview merge", true);
@@ -182,7 +193,7 @@ export function Findings({ deck = false, cases = [], refresh = 0 }: { deck?: boo
     if (!mergeToken || !guardStart(f)) return;
     disarmAllPreviews();
     const r = await link.run({ type: "loop_finding_merge_confirm", id: f.id, v: f.v, merge_token: mergeToken });
-    session.pending.delete(f.id);
+    clearPending(f.id);
     if (!link.up || link.serial !== serial) return;
     if (!r.ok) {
       app.toast(findingReasonIsStale(r.error) ? staleToast : r.error || "Could not confirm merge", true);

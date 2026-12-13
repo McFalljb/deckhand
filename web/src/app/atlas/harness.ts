@@ -431,6 +431,7 @@ export interface AtlasHarnessSession {
   pending: Set<string>;
   reload: Set<() => void>;
   disarm: Set<() => void>;
+  redraw: Set<() => void>;
 }
 
 const harnessSessions = new WeakMap<object, AtlasHarnessSession>();
@@ -443,6 +444,7 @@ export function getAtlasHarnessSession(link: object, serial: number): AtlasHarne
       pending: new Set(),
       reload: new Set(),
       disarm: new Set(),
+      redraw: new Set(),
     };
     harnessSessions.set(link, s);
   }

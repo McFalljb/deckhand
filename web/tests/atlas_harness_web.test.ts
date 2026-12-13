@@ -1707,5 +1707,41 @@ test("Findings v4 round-1 regressions: real Core stale-CAS preview reload, no do
     await flush();
     await flush();
     assert.equal(root.find((el) => el.getAttribute("data-merge-preview") !== null), null, "late preview resolved while unmounted MUST be dropped");
+
+    // 6. Remount-before-resolve: clicking Review & Merge on Insights #1, switching Insights -> Chat -> Insights #2
+    //    while still in flight, then resolving the RPC MUST clear busy and re-enable buttons on Insights #2
+    //    without arming the dropped preview!
+    let resolveRemount: ((v: any) => void) | undefined;
+    app.link.run = async (c: any) => {
+      if (c.type === "loop_finding_merge_preview") {
+        return await new Promise((resolve) => { resolveRemount = resolve; });
+      }
+      return origRun(c);
+    };
+    cardOf(rowA.id).button("Review & Merge")!.click();
+    await flush();
+    assert.ok(resolveRemount, "remount merge_preview in flight");
+    const fireRemount = resolveRemount as (v: any) => void;
+    // Unmount Insights #1 and remount Insights #2 BEFORE the RPC resolves.
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "chat" }));
+    await flush();
+    await mount(b, root, app, b.h(b.AtlasViewPanel, { view: "insights" }));
+    await flush();
+    await flush();
+    assert.equal(cardOf(rowA.id).button("Review & Merge")!.disabled, true, "remounted card shows busy while RPC is in flight");
+    // Now resolve the RPC from unmounted Insights #1.
+    app.link.run = origRun;
+    fireRemount({
+      ok: true,
+      data: {
+        outcome: "preview_ready", continue_on_mac: false, merge_token: "7777666655554444",
+        repo: "acme/tools", pr_number: 11, pr_url: "https://github.com/acme/tools/pull/11",
+        base_ref: "main", base_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        additions: 5, deletions: 1, files: ["src/a.odin"], ci_state: "success", review_decision: "approve",
+      },
+    });
+    await flush();
+    assert.equal(cardOf(rowA.id).button("Review & Merge")!.disabled, false, "remounted card MUST re-enable after unmounted RPC resolves");
+    assert.equal(root.find((el) => el.getAttribute("data-merge-preview") !== null), null, "remounted card MUST NOT arm preview from unmounted instance");
   });
 });

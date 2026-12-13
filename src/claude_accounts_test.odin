@@ -168,10 +168,12 @@ ca_begin :: proc(t: ^testing.T) -> (env: Ca_Env, alloc: runtime.Allocator) {
 
 @(private = "file")
 ca_check :: proc(t: ^testing.T, loc := #caller_location) {
-	accts := core.claude_accounts(.Claude)
-	testing.expect_value(t, core.claude_accounts_check(accts, .Claude), "", loc)
-	testing.expect_value(t, core.claude_accounts_cache_check(.Claude), "", loc)
-	testing.expect_value(t, core.codex_runtime_check(), "", loc)
+	when ODIN_TEST {
+		accts := core.claude_accounts(.Claude)
+		testing.expect_value(t, core.claude_accounts_check(accts, .Claude), "", loc)
+		testing.expect_value(t, core.claude_accounts_cache_check(.Claude), "", loc)
+		testing.expect_value(t, core.codex_runtime_check(), "", loc)
+	}
 }
 
 @(private = "file")
@@ -398,7 +400,14 @@ claude_accounts_state_model_and_guards :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.workspace_restore(text), "")
 	verify_twin(t, ref, ref_chosen)
 	testing.expect(t, core.run_command(core.Set_Claude_Account_Default{account = "Claude", harness = .Claude}, CA_UI).ok && state.settings.claude_account_default == "")
-	testing.expect(t, core.run_command(core.Set_Claude_Account_Default{account = "Day job", harness = .Claude}, CA_UI).ok && core.run_command(core.Remove_Claude_Account{account = "Day job", harness = .Claude}, CA_UI).ok && state.settings.claude_account_default == "")
+	testing.expect(t, core.run_command(core.Set_Claude_Account_Default{account = "Day job", harness = .Claude}, CA_UI).ok)
+	_ = core.claude_accounts(.Claude) // populate cache before Remove_Claude_Account
+	saved_projs := state.projects
+	state.projects = {}
+	testing.expect(t, core.run_command(core.Remove_Claude_Account{account = "Day job", harness = .Claude}, CA_UI).ok && state.settings.claude_account_default == "")
+	// Stale accounts_cache after Remove_Claude_Account (no intervening claude_accounts call) must not false-fail.
+	when ODIN_TEST do testing.expect_value(t, core.claude_accounts_cache_check(.Claude), "")
+	state.projects = saved_projs
 	hits += {.Persist_Roundtrip}
 
 	// 5. CLAUDE_CONFIG_DIR env override (spaces + unicode) & relative fallback
@@ -829,8 +838,8 @@ claude_disk_projects_restore_and_concurrency :: proc(t: ^testing.T) {
 			testing.expect(t, core.project_by_cwd(only) == nil && core.project_by_cwd(mine) != nil)
 		}
 		core.claude_scan_stat_fail = {}
+		hits += {.Fail_Closed}
 	}
-	hits += {.Fail_Closed}
 
 	core.rescan_now()
 	p := core.project_by_cwd(only)
@@ -869,15 +878,17 @@ claude_disk_projects_restore_and_concurrency :: proc(t: ^testing.T) {
 	ca_drain_scan()
 	core.claude_rescan_again = false
 	testing.expect(t, core.run_command(core.Rescan{}, CA_UI).ok)
-	if core.scan_thread != nil {
+	if testing.expect(t, core.scan_thread != nil) {
 		n, ptr := len(core.claude_scan_dirs), raw_data(core.claude_scan_dirs)
 		core.rescan_now()
 		testing.expect(t, core.claude_rescan_again && len(core.claude_scan_dirs) == n && raw_data(core.claude_scan_dirs) == ptr)
+		hits += {.Rescan_During}
 	}
 	ca_drain_scan()
 	ca_check(t)
-	hits += {.Rescan_During}
-	testing.expect_value(t, hits, bit_set[Hit]{.Startup_Zero, .Fail_Closed, .Discovered_Never_Home, .Restore_And_Drop, .Rescan_During})
+	want_hits := bit_set[Hit]{.Startup_Zero, .Discovered_Never_Home, .Restore_And_Drop, .Rescan_During}
+	when core.TEST_HOOKS do want_hits += {.Fail_Closed}
+	testing.expect_value(t, hits, want_hits)
 }
 
 // ---- 7. Adversarial JSON, read/parse budget, cache eviction, 500-folder scale & rescan bounds ----
@@ -901,7 +912,10 @@ claude_disk_adversarial_budget_and_bounds :: proc(t: ^testing.T) {
 		strings.write_string(&b, ca_user(p1, "the long one"))
 		strings.write_byte(&b, '\n')
 		filler := fmt.tprintf(`{{"type":"assistant","message":{{"content":"%s"}}}}`, strings.repeat("x", 1000, context.temp_allocator))
-		for _ in 0 ..< 4000 do strings.write_string(&b, filler); strings.write_byte(&b, '\n')
+		for _ in 0 ..< 4000 {
+			strings.write_string(&b, filler)
+			strings.write_byte(&b, '\n')
+		}
 		ca_write(fmt.tprintf("%s/34343434-0000-4000-8000-000000000008.jsonl", ca_transcripts(cfg, p1)), strings.to_string(b))
 		b0 := core.claude_disk_bytes_read
 		core.run_command(core.Select_Project{project_id = pid1}, CA_UI)

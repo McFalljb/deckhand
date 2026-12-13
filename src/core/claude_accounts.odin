@@ -891,8 +891,12 @@ when ODIN_TEST {
 	}
 
 	// Pure read-only check of the cached accounts list & settings without triggering disk I/O.
+	// When the cache entry is lazily invalidated (stale key awaiting rebuild on next claude_accounts
+	// call), validate settings only (passing nil) rather than false-failing against stale cached slices.
 	claude_accounts_cache_check :: proc(harness: Harness) -> string {
 		c := &accounts_cache[claude_kind_harness(harness)]
-		return claude_accounts_check(c.ok ? c.list[:] : nil, harness)
+		list := settings_of(harness)
+		fresh := c.ok && c.key.gen == claude_accounts_gen && c.key.settings == raw_data(list^) && c.key.n == len(list^) && c.key.chosen == chosen_of(harness)^
+		return claude_accounts_check(fresh ? c.list[:] : nil, harness)
 	}
 }

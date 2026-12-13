@@ -166,9 +166,11 @@ cx_begin :: proc(t: ^testing.T, version := "0.167.2") -> (env: Cx_Env, alloc: ru
 
 @(private = "file")
 cx_check :: proc(t: ^testing.T, loc := #caller_location) {
-	testing.expect_value(t, core.codex_runtime_check(), "", loc)
-	testing.expect_value(t, core.codex_cache_check(), "", loc)
-	testing.expect_value(t, core.claude_accounts_cache_check(.Codex), "", loc)
+	when ODIN_TEST {
+		testing.expect_value(t, core.codex_runtime_check(), "", loc)
+		testing.expect_value(t, core.codex_cache_check(), "", loc)
+		testing.expect_value(t, core.claude_accounts_cache_check(.Codex), "", loc)
+	}
 }
 
 @(private = "file")
@@ -549,6 +551,8 @@ codex_session_hub_and_full_access :: proc(t: ^testing.T) {
 
 	// Close & resume from history (exercises Claude_Resume UAF fix + codex_account_last invariant)
 	core.run_command(core.Close_Session{session = sess}, CX_INTERNAL)
+	delete(state.settings.codex_account_last, runtime.heap_allocator())
+	state.settings.codex_account_last = ""
 	os.remove(env.argf)
 	os.set_env("DECKHAND_CODEX_CMD", cx_capture_cmd(env.argf))
 	r = core.run_command(core.Claude_Resume{claude_session_id = sid}, CX_UI)
@@ -1063,7 +1067,7 @@ codex_accounts_guard_env_and_discovery :: proc(t: ^testing.T) {
 	cx_write(fmt.tprintf("%s/auth.json", work), "{}")
 	testing.expect(t, core.run_command(core.Add_Claude_Account{dir = work, harness = .Codex}, CX_UI).ok)
 	core.codex_login_set(.Signed_In, work)
-	testing.expect_value(t, core.claude_accounts_check(core.claude_accounts(.Codex), .Codex), "")
+	when ODIN_TEST do testing.expect_value(t, core.claude_accounts_check(core.claude_accounts(.Codex), .Codex), "")
 	testing.expect(t, core.settings_credential(fmt.tprintf("%s/auth.json", work)) && core.settings_credential(fmt.tprintf("%s/sessions/2026/11/12/rollout-x.jsonl", work)) && !core.settings_credential(fmt.tprintf("%s/config.toml", work)))
 	wlink := fmt.tprintf("%s/w-innocent.json", env.home)
 	posix.link(strings.clone_to_cstring(fmt.tprintf("%s/auth.json", work), context.temp_allocator), strings.clone_to_cstring(wlink, context.temp_allocator))
@@ -1119,11 +1123,14 @@ codex_accounts_guard_env_and_discovery :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(cx_wait_file(env.envf), fmt.tprintf("\nCODEX_HOME=%s\n", work)) && strings.has_prefix(cx_wait_file(env.argf), fmt.tprintf("resume\n%s\n", fid)))
 	hits += {.Found_Resume}
 
-	// 4. Close & resume under Work; remove refuses resume & keeps guard only when files exist
+	// 4. Close & resume under Work; transition codex_account_last from ~/.codex -> work to force UAF write site
 	core.run_command(core.Close_Session{session = r.created_id}, CX_INTERNAL)
+	delete(state.settings.codex_account_last, runtime.heap_allocator())
+	state.settings.codex_account_last = strings.clone(core.codex_home(), runtime.heap_allocator())
 	os.remove(env.envf)
 	rr := core.run_command(core.Claude_Resume{claude_session_id = sid}, CX_UI)
 	testing.expect(t, rr.ok && strings.contains(cx_wait_file(env.envf), fmt.tprintf("\nCODEX_HOME=%s\n", work)))
+	testing.expect_value(t, state.settings.codex_account_last, work)
 	if rs, _, _ := core.find_tab(rr.created_id); rs != nil do core.run_command(core.Close_Session{session = rs.id}, CX_INTERNAL)
 	testing.expect(t, core.run_command(core.Remove_Claude_Account{account = "Work", harness = .Codex}, CX_UI).ok)
 	gr := core.run_command(core.Claude_Resume{claude_session_id = sid}, CX_UI)
@@ -1132,7 +1139,7 @@ codex_accounts_guard_env_and_discovery :: proc(t: ^testing.T) {
 	os.make_directory_all(empty)
 	testing.expect(t, core.run_command(core.Add_Claude_Account{dir = empty, harness = .Codex}, CX_UI).ok && core.settings_credential(fmt.tprintf("%s/notes.md", empty)))
 	testing.expect(t, core.run_command(core.Remove_Claude_Account{account = empty, harness = .Codex}, CX_UI).ok && !core.settings_credential(fmt.tprintf("%s/notes.md", empty)))
-	testing.expect_value(t, core.claude_accounts_check(core.claude_accounts(.Codex), .Codex), "")
+	when ODIN_TEST do testing.expect_value(t, core.claude_accounts_check(core.claude_accounts(.Codex), .Codex), "")
 	cx_check(t)
 	hits += {.Removed_Flow}
 	testing.expect_value(t, hits, bit_set[Hit]{.Default_Guard, .Home_As_Codex, .Acct_Guard_Matrix, .Profile_Env, .Found_Resume, .Removed_Flow})
@@ -1204,8 +1211,10 @@ codex_disk_cache_saved :: proc(t: ^testing.T) {
 	rfile := fmt.tprintf("%s/rows.tsv", env.out)
 	row :: proc(path: string) -> string {return fmt.tprintf("10\t20\t30\tcli\t%s\t/acct\t/cwd\t%s\n", cx_id(7), path)}
 	cx_write(rfile, strings.concatenate({"deckhand codex sessions 1\n", row("/ok/path"), row(strings.concatenate({"/", strings.repeat("a", 20_000, context.temp_allocator)}, context.temp_allocator)), strings.repeat("\t", 100_000, context.temp_allocator), "\n"}, context.temp_allocator))
-	when core.TEST_HOOKS do testing.expect_value(t, core.codex_disk_cache_rows(rfile), 1)
-	hits += {.Row_Cap}
+	when core.TEST_HOOKS {
+		testing.expect_value(t, core.codex_disk_cache_rows(rfile), 1)
+		hits += {.Row_Cap}
+	}
 
 	bhome := cx_mkdir(env.root, "bounded")
 	core.codex_disk_dir_entries_max = 50
@@ -1233,7 +1242,9 @@ codex_disk_cache_saved :: proc(t: ^testing.T) {
 	testing.expect(t, cx_id(1000) in nf && cx_id(0) in nf && len(nf) == 2)
 	cx_check(t)
 	hits += {.No_Caps}
-	testing.expect_value(t, hits, bit_set[Hit]{.Saved_0600, .Warm_Zero, .Delta_Prune, .Corrupt_Ok, .No_Caps, .Dir_Cap, .Row_Cap})
+	want_hits := bit_set[Hit]{.Saved_0600, .Warm_Zero, .Delta_Prune, .Corrupt_Ok, .No_Caps, .Dir_Cap}
+	when core.TEST_HOOKS do want_hits += {.Row_Cap}
+	testing.expect_value(t, hits, want_hits)
 }
 
 // ---- 10. Rollout filtering, titles, unreadable retry, Codex-only projects & Desktop chats ----

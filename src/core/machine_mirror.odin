@@ -256,6 +256,40 @@ mirror_since :: proc(key: u16, theirs: time.Time, prev: Mirror_Since, seen: bool
 	return key, theirs
 }
 
+// At a command or link boundary. A disconnected machine keeps its last-seen rows
+// (greyed); only removal or disabling Machines takes them out of the workspace.
+machine_mirror_check :: proc() -> string {
+	if why := workspace_panes_check(); why != "" do return why // active session, tabs unique and owned
+	machines := make(map[u64]Machine_Status, context.temp_allocator)
+	for m in state.machines {
+		if m.no == 0 || m.no in machines do return fmt.tprintf("invalid machine number %d", m.no)
+		machines[m.no] = m.status
+	}
+	for job in state.machine_jobs do if job.machine not_in machines do return "job on unknown machine"
+	projects := make(map[u64]bool, context.temp_allocator)
+	for p in state.projects {
+		if id_machine(p.id) != p.machine do return "project on wrong machine"
+		if p.machine == 0 do continue
+		if p.machine not_in machines || id_local(p.id) == 0 || p.id in projects do return fmt.tprintf("invalid mirrored project %d", p.id)
+		projects[p.id] = true
+	}
+	if id_machine(state.selected_project) != 0 && state.selected_project not_in projects do return "selected remote project gone"
+	sessions := make(map[u64]bool, context.temp_allocator)
+	for s in state.open_sessions {
+		if id_machine(s.id) != s.machine do return "session on wrong machine"
+		for tab in s.tabs {
+			if tab.machine != s.machine || id_machine(tab.id) != s.machine do return fmt.tprintf("tab %d on wrong machine", tab.id)
+			if s.machine != 0 && (id_local(tab.id) == 0 || tab.pane != s.id) do return "invalid mirrored tab or pane"
+		}
+		if s.machine == 0 do continue
+		if s.machine not_in machines || id_local(s.id) == 0 || s.id in sessions do return fmt.tprintf("invalid mirrored session %d", s.id)
+		sessions[s.id] = true
+		if s.project_id != 0 && id_machine(s.project_id) != s.machine do return "session names another machine's project"
+		if len(s.panes) != 1 || s.focused_pane != s.id || s.active_tab == 0 do return "invalid mirrored focus"
+	}
+	return machine_route_check(machines)
+}
+
 // Machine no's entries from r (its replica) into State, replacing what was there of it.
 mirror_merge :: proc(no: u64, r: ^State, m: ^Machine_Mirror) {
 	heap := runtime.heap_allocator()

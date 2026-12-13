@@ -900,3 +900,26 @@ route_flags :: proc(t: ^testing.T) {
 }
 
 } // when TEST_HOOKS
+
+when TEST_HOOKS && ODIN_TEST {
+// A pending command per Route step. Only its link can finish it, even when
+// both peers use the same local ids. Disconnect must finish just its own.
+@(private = "package")
+route_trace_finished: [2]int
+
+@(private = "package")
+route_trace_send :: proc(no, tab: u64, peer: ^cw.Sock_Transport) -> bool {
+	r, routed := machine_route(Close_Tab{tab_id = no << 40 | tab}, {kind = .Control}, no)
+	if !routed do return false
+	if peer == nil do return !r.ok && !r.pending && json_path(r.data, "code") == "machine_offline"
+	if !r.ok || !r.pending do return false
+	f, err := cw.sock_recv(peer)
+	if err != .None || f.channel != cw.JSON_CHANNEL do return false
+	text := string(f.payload)
+	if json_path(text, "command.tab_id") != fmt.tprintf("%d", tab) do return false
+	id := json_path(text, "id")
+	if id == "" do return false
+	machine_route_reply(no == 3 ? 4 : 3, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":true}}}}`, id))
+	return true
+}
+}

@@ -142,6 +142,18 @@ route: struct {
 	next:     u64,
 }
 
+// At a mirror boundary only detached relays may survive a disconnect.
+@(private = "package")
+machine_route_check :: proc(machines: map[u64]Machine_Status) -> string {
+	for f in route.forwards do if status, ok := machines[f.machine]; !ok || status != .Online do return "forward without online machine"
+	for p in route.proxies do if status, ok := machines[p.machine]; !ok || status != .Online do return "proxy without online machine"
+	for r in route.relays {
+		if r.machine not_in machines || id_machine(r.tab_id) != r.machine do return "relay on wrong machine"
+		if machines[r.machine] != .Online && (r.remote != 0 || r.asking) do return "live relay on offline machine"
+	}
+	return ""
+}
+
 // The relays (tests).
 machine_relays :: proc() -> []^Term_Relay {return route.relays[:]}
 @(private)

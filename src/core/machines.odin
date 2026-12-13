@@ -725,6 +725,45 @@ when TEST_HOOKS {
 	}
 }
 
+// The protocol explorer supplies the other end of a real link instead of spawning ssh.
+when TEST_HOOKS && ODIN_TEST {
+	@(private = "package")
+	machine_trace_open :: proc(no: u64, hello: string) -> ^cw.Sock_Transport {
+		fds: [2]posix.FD
+		if posix.socketpair(.UNIX, .STREAM, .IP, &fds) != .OK do return nil
+		heap := runtime.heap_allocator()
+		l, _ := mlink_find(no)
+		if l == nil {
+			l = new(Mach_Link, heap)
+			l.no, l.err_fd = no, -1
+			if mach.links == nil do mach.links = make([dynamic]^Mach_Link, heap)
+			append(&mach.links, l)
+		} else do mlink_close(l) // close the previous socket before replacing its fd
+		peer := new(cw.Sock_Transport, heap)
+		cw.sock_open(peer, fds[1], allocator = heap)
+		l.fd, l.phase = fds[0], .Hello
+		mlink_hello(l, hello, nil)
+		return peer
+	}
+
+	@(private = "package")
+	machine_trace_pump :: proc(no: u64) {
+		if l, _ := mlink_find(no); l != nil && l.sock != nil do mlink_pump(l)
+	}
+
+	@(private = "package")
+	machine_trace_remove :: proc(no: u64) {
+		l, i := mlink_find(no)
+		if l == nil do return
+		mlink_close(l)
+		ordered_remove(&mach.links, i)
+		mlink_unmerge(l)
+		machine_route_down(no, gone = true)
+		mlink_free(l)
+		machines_publish()
+	}
+}
+
 // Machine no's link is online (machine_route.odin).
 machine_link_up :: proc(no: u64) -> bool {
 	when TEST_HOOKS do if machine_test_links.on do return machine_test_links.up[no]

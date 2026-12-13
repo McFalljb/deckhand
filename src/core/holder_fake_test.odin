@@ -59,6 +59,7 @@ Fake_Holder :: struct {
 	// rejoin_output as OUTPUT of the first terminal.
 	drop:            bool,
 	drop_half_close: bool, // on drop, shutdown(SHUT_WR) and drain until client closes (so client sees EOF while a racing write can still succeed)
+	trace:           ^Holder_Trace, // optional reconnect transcript
 	rejoin_instance: string,
 	rejoin_output:   []u8,
 	rejoin_delay:    time.Duration, // the second WELCOME waits this long (the core is reattaching meanwhile)
@@ -274,10 +275,23 @@ fake_serve :: proc(f: ^Fake_Holder) {
 					}
 					w := hw.Welcome{wire = hw.WIRE, instance = rejoin && f.rejoin_instance != "" ? f.rejoin_instance : f.instance, pid = i64(posix.getpid()), holder_rev = max(f.holder_rev, 1), previous = f.upgraded ? "upgrade" : rejoin ? "crash" : f.previous, hmac_key = string(hex.encode(f.key[:], context.temp_allocator)), terminals = f.terms}
 					out := make([dynamic]u8, context.temp_allocator)
+					replay := rejoin && f.trace != nil
+					if replay do w.terminals = f.trace.listed
 					hw.encode(&out, .Welcome, 0, w)
-					for wt, i in f.terms {
+					for wt, i in w.terminals {
 						tail := i < len(f.tails) ? f.tails[i] : nil
+						if replay do tail = transmute([]u8)fmt.tprintf("id-%d", wt.id)
 						hw.encode_output(&out, .Tail, u32(wt.id), wt.offset - u64(len(tail)), tail)
+					}
+					if replay && sync.atomic_load(&f.hellos) == 2 {
+						if f.trace.fault == .Truncated {
+							// Lose the last byte of the last TAIL. Keep the peer readable
+							// for the identity check until the core closes its end.
+							sync.atomic_store(&f.trace.cut, sock_write_all(f.cfd, out[:len(out)-1]))
+							posix.shutdown(posix.FD(f.cfd), .WR)
+							continue
+						}
+						if f.trace.fault == .EOF do hw.encode(&out, .Foreground_Is, 3, hw.Foreground_Is{pgid = 103})
 					}
 					if len(f.output) > 0 && len(f.terms) > 0 && !f.upgraded {
 						hw.encode_output(&out, .Output, u32(f.terms[0].id), f.terms[0].offset, f.output)
@@ -328,7 +342,9 @@ fake_serve :: proc(f: ^Fake_Holder) {
 				g.mode = m.mode == "handover" ? "handover" : "shutdown"
 				if m.mode == "handover" {
 					acks := make([dynamic]hw.Ack_Terminal, context.temp_allocator)
-					for wt in f.terms do append(&acks, hw.Ack_Terminal{id = wt.id, offset = wt.offset})
+					listed := f.terms
+					if f.trace != nil && g.conn > 1 do listed = f.trace.listed
+					for wt in listed do append(&acks, hw.Ack_Terminal{id = wt.id, offset = wt.offset})
 					fake_send(f, .Goodbye_Ack, 0, hw.Goodbye_Ack{terminals = acks[:]})
 				}
 			}
@@ -337,4 +353,163 @@ fake_serve :: proc(f: ^Fake_Holder) {
 			sync.unlock(&f.mu)
 		}
 	}
+}
+
+// EOF -> automatic rejoin, or an interrupted TAIL / another holder run ->
+// lost -> Restart session holder. A row is a complete, replayable schedule.
+@(private = "file")
+Holder_Fault :: enum {EOF, Truncated, Reused}
+
+@(private = "file")
+Holder_Trace :: struct {
+	fault:  Holder_Fault,
+	listed: []hw.Welcome_Terminal,
+	cut:    bool, // written by the fake after sending a partial TAIL
+}
+
+@(private = "file")
+holder_trace_stop :: proc(f: ^Fake_Holder) {
+	if f.dir == "" do return
+	tk_reset() // frees the terminals, closing their held PTYs before the client goes
+	delete(held_holder)
+	held_holder = ""
+	home := home_root
+	fake_holder_stop(f)
+	os.remove_all(f.dir)
+	delete(home)
+	delete(f.path)
+	delete(f.dir)
+	f^ = {}
+}
+
+@(private = "file")
+holder_trace_replay :: proc(t: ^testing.T, f: ^Fake_Holder, trace: ^Holder_Trace, reverse: bool) -> bool {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	defer holder_trace_stop(f)
+	f.trace = trace
+	f.terms = []hw.Welcome_Terminal{{id = 3, pid = 103, cols = 24, rows = 4}, {id = 4, pid = 104, cols = 24, rows = 4}}
+	if trace.fault == .Reused do f.rejoin_instance = "next-run"
+	fake_holder_start(t, f)
+	if !testing.expectf(t, f.th != nil && f.lfd >= 0, "fake not listening") do return false
+	held_holder = strings.clone(f.instance)
+	s := Open_Session{id = 1, tabs = make([dynamic]Tab, context.temp_allocator)}
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	for i in 0 ..< 2 {
+		id := reverse ? 4 - i : 3 + i
+		append(&s.tabs, Tab{id = u64(10 + id), kind = Shell_Tab{}, held = u32(id), status = .Not_Started})
+	}
+	append(&state.open_sessions, s)
+	holder_adopt_all()
+	for tab in s.tabs {
+		x := term_of(tab.id)
+		if !testing.expectf(t, x != nil && x.running && x.pty.held == u32(tab.id - 10), "initial ownership: tab %d", tab.id) do return false
+	}
+	sync.atomic_store(&f.drop, true)
+	wake_pipe_signal(&f.wake)
+	// The reader signals either loss or the foreground response behind the
+	// second WELCOME. No clock-driven interleaving or polling for output.
+	sync.lock(&hc.mu)
+	until := time.tick_add(time.tick_now(), 3 * time.Second)
+	for !hc.lost && hc.held[3] != nil && hc.held[3].fg == 0 {
+		left := time.tick_diff(time.tick_now(), until)
+		if left <= 0 do break
+		sync.cond_wait_with_timeout(&hc.cond, &hc.mu, left)
+	}
+	lost, joined := hc.lost, hc.epoch == 1 && hc.held[3] != nil && hc.held[3].fg == 103
+	sync.unlock(&hc.mu)
+	if !testing.expectf(t, trace.fault == .EOF ? joined && !lost : lost && !joined, "%v: lost=%v joined=%v", trace.fault, lost, joined) do return false
+	if !testing.expectf(t, sync.atomic_load(&trace.cut) == (trace.fault == .Truncated), "%v: partial write", trace.fault) do return false
+	pump_all()
+	if lost {
+		for &tab in s.tabs do if !testing.expectf(t, tab.status == .Exited && tab_held_away(&tab) == u32(tab.id - 10), "tab %d not waiting", tab.id) do return false
+		r := holder_recover(false)
+		if !testing.expectf(t, r.ok, "%v: %s", trace.fault, r.error) do return false
+	}
+	if !testing.expectf(t, !holder_lost_view().lost && holder_wanted() && sync.atomic_load(&f.hellos) == (lost ? 3 : 2), "%v: not attached", trace.fault) do return false
+	// Every id is accounted for exactly once: claimed by its old tab, or
+	// deliberately kept unseen (unknown to this workspace / another run).
+	sync.lock(&hc.mu)
+	accounted := len(hc.held) == len(trace.listed)
+	for wt in trace.listed {
+		h := hc.held[u32(wt.id)]
+		claim := wt.id != 9 && trace.fault != .Reused
+		accounted = accounted && h != nil && h.id == u32(wt.id) && h.claimed == claim && h.kept != claim
+	}
+	sync.unlock(&hc.mu)
+	if !testing.expectf(t, accounted && len(terms) == 2, "%v: orphaned terminal", trace.fault) do return false
+	inputs := make(map[u32]bool, context.temp_allocator)
+	for &tab in s.tabs {
+		id := u32(tab.id - 10)
+		live := false
+		for wt in trace.listed do if wt.id == i64(id) && trace.fault != .Reused do live = true
+		x := term_of(tab.id)
+		owned := x != nil && x.running == live && x.pty.held == (live ? id : 0) && x.pty.pid == (live ? i32(100 + id) : 0)
+		settled := tab.status == (live ? .Running : .Exited) && tab_held_away(&tab) == 0 && tab.held == 0
+		if !testing.expectf(t, owned && settled, "%v: tab %d expected live=%v", trace.fault, tab.id, live) do return false
+		if live {
+			b := strings.builder_make(context.temp_allocator)
+			screen_dump(x.gt, &b)
+			if !testing.expectf(t, strings.contains(strings.to_string(b), fmt.tprintf("id-%d", id)), "tab %d wrong tail", tab.id) do return false
+			term_paste(x, fmt.tprintf("tab-%d", tab.id))
+			inputs[id] = true
+		}
+	}
+	// A reply on the new connection fences all earlier writes before inspecting the wire.
+	if !testing.expectf(t, holder_goodbye("handover"), "GOODBYE not sent") do return false
+	sync.lock(&hc.mu)
+	until = time.tick_add(time.tick_now(), 3 * time.Second)
+	for !hc.acked && !hc.lost {
+		left := time.tick_diff(time.tick_now(), until)
+		if left <= 0 do break
+		sync.cond_wait_with_timeout(&hc.cond, &hc.mu, left)
+	}
+	acked := hc.acked
+	sync.unlock(&hc.mu)
+	for g in fake_holder_got(f) do if g.kind == .Input {
+		if !testing.expectf(t, inputs[g.terminal] && g.conn == (lost ? 3 : 2) && g.payload == fmt.tprintf("tab-%d", 10 + g.terminal), "misrouted input %v", g) do return false
+		delete_key(&inputs, g.terminal)
+	}
+	return testing.expectf(t, acked && len(inputs) == 0 && fake_holder_count(f, .Spawn) == 0 && fake_holder_count(f, .Release) == 0, "%v: missing ACK/INPUT or unexpected spawn/release", trace.fault)
+}
+
+@(test)
+holder_fault_traces :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	tk_env_keep(t, "DECKHAND_RUNTIME_DIR", "DECKHAND_HOLDER_DIRECT")
+	f := new(Fake_Holder)
+	testing.cleanup(t, proc(p: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		holder_trace_stop((^Fake_Holder)(p))
+		free(p, runtime.heap_allocator())
+	}, f)
+	h: struct {eof, truncated, reused, unknown, mixed, reversed, recovered: int}
+	for reverse in ([]bool{false, true}) {
+		for fault in Holder_Fault {
+			for mask in 0 ..< 4 {
+				if fault != .Truncated && mask != 3 do continue
+				listed := make([dynamic]hw.Welcome_Terminal, context.temp_allocator)
+				for id in ([]int{9, 4, 3}) {
+					if id == 9 && fault == .EOF do continue
+					if id != 9 && mask & (1 << uint(id - 3)) == 0 do continue
+					append(&listed, hw.Welcome_Terminal{id = i64(id), pid = i64(100 + id), cols = 24, rows = 4, offset = 4})
+				}
+				trace := Holder_Trace{fault = fault, listed = listed[:]}
+				if !holder_trace_replay(t, f, &trace, reverse) {
+					testing.expectf(t, false, "fault=%v survivors=%d reverse=%v", fault, mask, reverse)
+					return
+				}
+				switch fault {
+				case .EOF: h.eof += 1
+				case .Truncated: h.truncated += 1
+				case .Reused: h.reused += 1
+				}
+				if fault != .EOF do h.unknown += 1
+				if fault == .Truncated && mask != 0 do h.recovered += 1
+				if mask == 1 || mask == 2 do h.mixed += 1
+				if reverse do h.reversed += 1
+			}
+		}
+	}
+	fmt.println("holder traces", h)
+	testing.expectf(t, h.eof > 0 && h.truncated > 0 && h.reused > 0 && h.unknown > 0 && h.mixed > 0 && h.reversed > 0 && h.recovered > 0, "unreached: %v", h)
 }

@@ -1313,6 +1313,9 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if apo, is_apo := cmd.(Atlas_Problem_Occurrences); is_apo {
 		return atlas_caller_may_problem_occurrences(caller, apo)
 	}
+	if afp, is_afp := cmd.(Atlas_Fix_Session_Preview); is_afp && afp.isolate {
+		return memory_is_local_user(caller)
+	}
 	if _, is_np := cmd.(Notify_Post); is_np {
 		return caller.kind == .Internal || caller.kind == .Mod
 	}
@@ -2155,7 +2158,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Atlas_Fix_Session_Preview:
 		return atlas_fix_session_preview_apply(c, caller)
 	case Atlas_Fix_Session_Open:
-		return atlas_fix_session_open_apply(c, caller)
+		return atlas_fix_session_open_apply(c, caller, request_id)
 	case Atlas_Case_Issue_Draft:
 		return atlas_case_issue_draft_apply(c, caller)
 	case Atlas_Health_Retry:
@@ -3245,6 +3248,9 @@ same_target :: proc(a, b: Command) -> bool {
 		if !ok || x.path != y.path || len(x.paths) != len(y.paths) do return false
 		for p, i in x.paths do if p != y.paths[i] do return false
 		return true
+	case Atlas_Fix_Session_Open:
+		y, ok := b.(Atlas_Fix_Session_Open)
+		return ok && x.case_id == y.case_id && x.project_id == y.project_id && x.expected_prompt_hash == y.expected_prompt_hash && x.isolate == y.isolate
 	case Create_File:
 		y, ok := b.(Create_File)
 		return ok && x.path == y.path
@@ -3703,7 +3709,7 @@ find_session_file :: proc(p: Project, pi_session_id: string, session_dir := "") 
 // path = "" starts a new chat with `pi --session-id <id>`, so Deckhand knows
 // which file it will be; otherwise resumes the file.
 // extra: pi's flags for this start (the user's, harness_flags.odin), after Deckhand's.
-open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd := "", session_dir := "", fork := "", extra: []string = nil, focus := true, caller := Caller{kind = .Internal}) -> (Result, bool) {
+open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd := "", session_dir := "", fork := "", extra: []string = nil, focus := true, caller := Caller{kind = .Internal}, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false) -> (Result, bool) {
 	tab := Tab{id = new_id(), kind = Pi_Tab{}, title = "pi"}
 	// the bridge in this pi finds Deckhand with these (token = this tab, panel)
 	env := socket_pi_env({kind = .Panel, tab_id = tab.id})
@@ -3713,7 +3719,7 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 		os.make_directory_all(p.cwd) // made on the first chat, with its instructions (folders.odin)
 		chats_instructions_ensure(date_stamp())
 	}
-	if !start_pi(new_term(tab.id), &tab, pi_session_id, path, session_dir, at, env, extra, fork = fork) {
+	if !start_pi(new_term(tab.id), &tab, pi_session_id, path, session_dir, at, env, extra, fork = fork, expect_dev = expect_dev, expect_ino = expect_ino, no_fallback = no_fallback) {
 		socket_forget_tab(tab.id)
 		drop_term(tab.id)
 		return fail("could not start pi"), false
@@ -3877,9 +3883,22 @@ pi_tab_cmd :: proc(bin := "") -> string {
 	return strings.concatenate({harness_found_sh(bin), PI_TAB_CMD}, context.temp_allocator)
 }
 
+// Post-login-profile working directory & (dev, ino) verification guard for isolated worktree launches:
+// runs after login profiles finish sourcing and immediately before `exec pi`, refusing mismatch with exit 78
+// across both direct PTY and holder spawns (without bumping holder_rev).
+when ODIN_OS == .Darwin {
+	@(private = "package")
+	EXPECT_CWD_STAT_SH :: `/usr/bin/stat -f '%d:%i' .`
+} else {
+	@(private = "package")
+	EXPECT_CWD_STAT_SH :: `stat -c '%d:%i' .`
+}
+@(private = "package")
+EXPECT_CWD_SH :: `if [ -n "${DECKHAND_EXPECT_CWD:-}" ] || [ -n "${DECKHAND_EXPECT_DEV_INO:-}" ]; then _dh_pwd=$(pwd -P 2>/dev/null) || _dh_pwd=""; _dh_di=$(` + EXPECT_CWD_STAT_SH + ` 2>/dev/null) || _dh_di=""; if [ "$_dh_pwd" != "$DECKHAND_EXPECT_CWD" ] || [ "$_dh_di" != "$DECKHAND_EXPECT_DEV_INO" ]; then printf '%s\n' "Deckhand: refusing to start pi: working directory mismatch (expected $DECKHAND_EXPECT_CWD [$DECKHAND_EXPECT_DEV_INO], got $_dh_pwd [$_dh_di])"; exit 78; fi; unset DECKHAND_EXPECT_CWD DECKHAND_EXPECT_DEV_INO _dh_pwd _dh_di; fi; `
+
 // atlas: Atlas's start (its desk skill, through the same folder as its -e).
 @(private = "file")
-start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false) -> bool {
+start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: string, env: []string, extra: []string = nil, fork := "", atlas := false, expect_dev: u64 = 0, expect_ino: u64 = 0, no_fallback := false) -> bool {
 	argv: [dynamic]string
 	// A login shell finds pi on the user's PATH (from Finder or the Dock, PATH
 	// is the interactive shell's: login_env.odin). DECKHAND_CMD replaces pi (benchmarks: e.g.
@@ -3888,7 +3907,9 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	bin := hook_env(.Cmd) != "" ? "" : harness_path(.Pi) // DECKHAND_CMD replaces pi: none
 	pi_start_bin = bin
 	defer pi_start_bin = ""
-	argv = shell_script_argv(login_shell(), strings.concatenate({NOTES_DIR_SH, pi_tab_cmd(bin)}, context.temp_allocator), "pi") // fish and co.: /bin/sh; the notes root again after the profile (folders.odin)
+	verify_cwd := expect_dev != 0 || expect_ino != 0
+	script := verify_cwd ? strings.concatenate({NOTES_DIR_SH, EXPECT_CWD_SH, pi_tab_cmd(bin)}, context.temp_allocator) : strings.concatenate({NOTES_DIR_SH, pi_tab_cmd(bin)}, context.temp_allocator)
+	argv = shell_script_argv(login_shell(), script, "pi") // fish and co.: /bin/sh; the notes root again after the profile (folders.odin)
 	// the integration's folder, read once: its -e, Atlas's --skill, DECKHAND_PI_DIR and the tab's
 	// record agree (through core/current when that is this core's: pi_integration.odin)
 	launch := pi_launch_now()
@@ -3905,19 +3926,25 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	}
 	pi_reload_record_start(tab, launch) // its extensions, stamp and folder: a later change offers a reload or restart
 	env := env
-	if len(integration) > 0 {
+	if len(integration) > 0 || verify_cwd {
 		// what the integration hands its subagents and reads later (lib/integration-dir.ts)
-		more := make([dynamic]string, 0, len(env) + 1, context.temp_allocator)
+		more := make([dynamic]string, 0, len(env) + 4, context.temp_allocator)
 		append(&more, ..env)
-		append(&more, fmt.tprintf("%s=%s", PI_DIR_ENV, launch.given))
-		checked := strings.builder_make(context.temp_allocator)
-		strings.write_string(&checked, "DECKHAND_PI_SKILL_DIRS=[")
-		for dir, i in profile_dirs {
-			if i > 0 do strings.write_byte(&checked, ',')
-			json_quote(&checked, dir)
+		if len(integration) > 0 {
+			append(&more, fmt.tprintf("%s=%s", PI_DIR_ENV, launch.given))
+			checked := strings.builder_make(context.temp_allocator)
+			strings.write_string(&checked, "DECKHAND_PI_SKILL_DIRS=[")
+			for dir, i in profile_dirs {
+				if i > 0 do strings.write_byte(&checked, ',')
+				json_quote(&checked, dir)
+			}
+			strings.write_byte(&checked, ']')
+			append(&more, strings.to_string(checked))
 		}
-		strings.write_byte(&checked, ']')
-		append(&more, strings.to_string(checked))
+		if verify_cwd {
+			append(&more, fmt.tprintf("DECKHAND_EXPECT_CWD=%s", fs_real(cwd)))
+			append(&more, fmt.tprintf("DECKHAND_EXPECT_DEV_INO=%d:%d", expect_dev, expect_ino))
+		}
 		env = more[:]
 	}
 	if session_dir != "" do append(&argv, "--session-dir", session_dir)
@@ -3926,7 +3953,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	else do append(&argv, "--session-id", pi_session_id)
 	append(&argv, ..extra) // Atlas's (agent_extra_args)
 	if atlas do append(&argv, ..pi_integration_atlas_args_for(launch)) // last: its desk skill (pi_integration.odin), as agent_extra_args gave it before
-	return term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}) // + PI_KIT_NOTES_DIR (folders.odin)
+	return term_start(t, argv[:], cwd, pi_extra_env(env), {kind = .Pi, extras = tab.reload.extras, integration = tab.reload.integration, names = tab.reload.names, origin = tab.reload.origin, build = tab.reload.build}, no_fallback = no_fallback, expect_dev = expect_dev, expect_ino = expect_ino) // + PI_KIT_NOTES_DIR (folders.odin)
 }
 
 // Runtime upkeep, not state changes: read every terminal (background tabs

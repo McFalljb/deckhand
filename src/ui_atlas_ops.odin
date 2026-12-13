@@ -935,6 +935,22 @@ atlas_background_timeout :: proc(kind: Atlas_Op_Kind) {
 	atlas_refresh_all()
 }
 
+@(private = "file")
+atlas_op_transport_err :: proc(kind: Atlas_Op_Kind, key: string, msg: string, bval := false) {
+	#partial switch kind {
+	case .Memory_Curate:
+		atlas_mem_set_curate_err(msg)
+	case .Memory_Write_Add:
+		atlas_load_str_set(&atlas_page.mem_add_err, msg)
+	case .Memory_Write_Update:
+		atlas_load_str_set(&atlas_page.mem_edit_err, msg)
+	case .Fix_Session_Preview, .Fix_Session_Open:
+		atlas_fix_set_note(key, msg, err = true)
+	case .Proposal_Triage:
+		if bval && atlas_page.inbox_selected_id == key do atlas_inbox_disarm()
+	}
+}
+
 atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 := "", arg2 := "", uval: u64 = 0, bval := false, now := false) -> bool {
 	spec := atlas_op_spec(kind)
 	// Native removal checks only other removals by source path, not skills by name.
@@ -958,13 +974,7 @@ atlas_op_start :: proc(kind: Atlas_Op_Kind, cmd: core.Command, key := "", arg1 :
 		if atlas_op_is_settings(kind) {
 			return atlas_op_apply(kind, {error = err}, key_t, arg1_t, arg2_t, uval, bval)
 		}
-		if kind == .Memory_Curate {
-			atlas_mem_set_curate_err(err)
-		} else if kind == .Memory_Write_Add {
-			atlas_load_str_set(&atlas_page.mem_add_err, err)
-		} else if kind == .Memory_Write_Update {
-			atlas_load_str_set(&atlas_page.mem_edit_err, err)
-		}
+		atlas_op_transport_err(kind, key_t, err, bval)
 		if !spec.silent_err {
 			toast_show(err, err = true)
 		}
@@ -1077,11 +1087,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 			}
 		case .Lost:
 			if op.kind == .Ledger_Undo || op.kind == .Ledger_Bulk_Undo do atlas_ledger_undo_refresh()
-			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(LOST_NOTE)
-			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, LOST_NOTE)
-			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, LOST_NOTE)
-			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, LOST_NOTE, err = true)
-			else if op.kind == .Proposal_Triage && op.bval && atlas_page.inbox_selected_id == key_t do atlas_inbox_disarm()
+			atlas_op_transport_err(op.kind, key_t, LOST_NOTE, op.bval)
 			if !spec.silent_err do toast_show(LOST_NOTE, err = true)
 		case .Timed_Out:
 			if spec.on_timeout != nil {
@@ -1089,11 +1095,7 @@ atlas_ops_poll :: proc(timeout := ATLAS_ACTION_TIMEOUT, section: Maybe(Atlas_Op_
 				break
 			}
 			msg := "Timed out waiting for Deckhand's background core"
-			if op.kind == .Memory_Curate do atlas_mem_set_curate_err(msg)
-			else if op.kind == .Memory_Write_Add do atlas_load_str_set(&atlas_page.mem_add_err, msg)
-			else if op.kind == .Memory_Write_Update do atlas_load_str_set(&atlas_page.mem_edit_err, msg)
-			else if op.kind == .Fix_Session_Preview || op.kind == .Fix_Session_Open do atlas_fix_set_note(key_t, msg, err = true)
-			else if op.kind == .Proposal_Triage && op.bval && atlas_page.inbox_selected_id == key_t do atlas_inbox_disarm()
+			atlas_op_transport_err(op.kind, key_t, msg, op.bval)
 			if !spec.silent_err {
 				toast_show(msg, err = true)
 				if op.kind == .Ledger_Undo || op.kind == .Ledger_Bulk_Undo do atlas_ledger_undo_refresh()
@@ -1166,6 +1168,7 @@ atlas_page_cleanup :: proc() {
 	atlas_clear_tab_scope_filter()
 	atlas_prop_ui_clear()
 	atlas_adopt_restore_op_clear(abandon = false)
+	atlas_fix_prep_cleanup()
 	for res in Atlas_Resource {
 		slot := &atlas_page.res[res]
 		if slot.arena_init do virtual.arena_destroy(&slot.arena)

@@ -1515,6 +1515,8 @@ confirm_action_feedback :: proc(cmd: core.Command) -> (label, done: string) {
 		return "Delete job", ""
 	case core.Changes_Discard:
 		return "Discard changes", ""
+	case core.Atlas_Fix_Session_Open:
+		return "Open in a new isolated worktree", ""
 	case core.Quit:
 		return "Quit", ""
 	}
@@ -1574,6 +1576,15 @@ confirm_pending :: proc(token: string) {
 				text    = c.text != "" ? strings.clone(c.text, context.temp_allocator) : "",
 			}
 			panel_action_run(pa)
+			return
+		case core.Atlas_Fix_Session_Open:
+			atlas_fix_confirm_open(core.Atlas_Fix_Session_Open{
+				case_id              = strings.clone(c.case_id, context.temp_allocator),
+				project_id           = c.project_id,
+				expected_prompt_hash = strings.clone(c.expected_prompt_hash, context.temp_allocator),
+				isolate              = c.isolate,
+				confirm              = token,
+			})
 			return
 		}
 		if p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, true) // the user's own close: ⇧⌘T (closed_tabs.odin)

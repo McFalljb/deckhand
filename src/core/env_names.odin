@@ -23,6 +23,7 @@ DESK_SET_ENV := [?]string {
 	"STATUSLINE_USER", "STATUSLINE_DEPTH", // a Claude tab's status line (usage_claude.odin) and deckhand statusline's guard
 	"APP", // app tabs
 	"NOTES_DIR", // the notes root again after the login profile (folders.odin NOTES_DIR_SH)
+	"EXPECT_CWD", "EXPECT_DEV_INO", // isolated worktree pi launch post-profile cwd & (dev, ino) guard
 	"JOB", "RUN", "RUN_DIR", "SCHEDULED_AT", // job runs
 	"NO_TOOLS", // Atlas tool-less background runs (review, synthesis, investigate)
 }

@@ -252,7 +252,9 @@ term_readopt_reset :: proc(t: ^Term) {
 
 // Starts argv on a fresh terminal (old child hung up, screen reset).
 // False if the process could not be started.
-term_start :: proc(t: ^Term, argv: []string, cwd: string, extra_env: []string = nil, start: Held_Start = {}, loc := #caller_location) -> bool {
+// no_fallback: when holder_wanted() is true and holder_spawn fails/times out, refuse falling back to direct pty_spawn.
+// expect_dev/expect_ino: when non-zero, pty_spawn verifies child stat(".") matches (expect_dev, expect_ino) before exec.
+term_start :: proc(t: ^Term, argv: []string, cwd: string, extra_env: []string = nil, start: Held_Start = {}, no_fallback := false, expect_dev: u64 = 0, expect_ino: u64 = 0, loc := #caller_location) -> bool {
 	when ODIN_TEST do test_guard_term_start(argv, start, loc)
 	reader_stop_and_close(t)
 	// a new terminal per process: clean modes, scrollback and kitty flags
@@ -271,13 +273,16 @@ term_start :: proc(t: ^Term, argv: []string, cwd: string, extra_env: []string = 
 	p: Pty
 	ok: bool
 	// a tab's (it may not be in its session yet: a new session's pi tab), not the setup sheet's install run
+	tried_holder := false
 	if tab_id != 0 && tab_id != harness_run.term_id && holder_wanted() {
+		tried_holder = true
 		p, ok = holder_spawn(argv, cwd, child_env(extra_env), t.cols, t.rows, px_w, px_h)
 		if ok do socket_tokens_bind(tab_id, p.held, start) // its tokens (minted for its env) and what it is are kept with it
+		else if no_fallback do log_ln("Deckhand: session holder: SPAWN failed; refusing direct PTY fallback")
 		else do log_ln("Deckhand: session holder: SPAWN failed; this tab runs on its own PTY (it stops at quit)")
 	}
-	if !ok {
-		p, ok = pty_spawn(argv, cwd, child_env(extra_env), t.cols, t.rows)
+	if !ok && !(tried_holder && no_fallback) {
+		p, ok = pty_spawn(argv, cwd, child_env(extra_env), t.cols, t.rows, expect_dev = expect_dev, expect_ino = expect_ino)
 	}
 	if !ok {
 		msg := "\x1b[31mfailed to start process\x1b[0m\r\n"

@@ -54,12 +54,15 @@ local function layout(p, n, weight, depth, top)
 		if pane == nil or (pane.active or 0) == 0 then return nil end
 		return surface(p, pane.active, pane.kind or "", pane.active == p.tab, pane.id, weight)
 	end
-	local share = math.min(math.max((n.per_mille or 500) / 1000, 0.05), 0.95)
+	local share = n.per_100k and n.per_100k / 100000 or (n.per_mille or 500) / 1000
+	share = math.min(math.max(share, 0.05), 0.95)
 	local a, b = layout(p, n.a, share, depth + 1), layout(p, n.b, 1 - share, depth + 1)
 	if a == nil then return layout(p, n.b, weight, depth + 1, top) end -- one side shows nothing: the other takes its place
 	if b == nil then return layout(p, n.a, weight, depth + 1, top) end
+	-- a divider the hand moved (a drag, its keys, a double-click evening it): the core's set_split,
+	-- the ratio as its value (the window sends it as "ratio"), so the layout keeps it and restores it
 	return ui.split{key = top and "panes" or ("split:" .. tostring(n.split)), grow = weight, dir = n.dir == "down" and "vertical" or nil,
-		ratio_key = "split:" .. tostring(n.split), a, b}
+		ratio_key = "split:" .. tostring(n.split), on_change = deck.act("set_split", {split = n.split}), a, b}
 end
 
 local function panes(p, compact)

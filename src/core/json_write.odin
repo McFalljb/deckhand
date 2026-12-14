@@ -1557,8 +1557,8 @@ panes_json :: proc(b: ^strings.Builder, o: ^Jw, os: Open_Session) {
 		write_ids(b, pane_strip(&s, &p))
 		if dpi := window_dpi(); p.rect.z > 0 && dpi > 0 {
 			key(&po, "rect")
-			r := p.rect / dpi
-			fmt.sbprintf(b, `{{"x":%d,"y":%d,"w":%d,"h":%d}}`, int(r.x), int(r.y), int(r.z), int(r.w))
+			r := p.rect / dpi // in points, to the nearest (a ratio's share is rarely a whole point)
+			fmt.sbprintf(b, `{{"x":%d,"y":%d,"w":%d,"h":%d}}`, int(r.x + 0.5), int(r.y + 0.5), int(r.z + 0.5), int(r.w + 0.5))
 		}
 		obj_end(&po)
 	}

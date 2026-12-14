@@ -652,7 +652,7 @@ ui_view_panes_layout :: proc(t: ^testing.T) {
 	os.active_tab = 100
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		text, _ := ui_view_json(&s, "panes", scope)
-		testing.expectf(t, strings.contains(text, `"layout":{"split":50,"dir":"right","per_mille":500,"a":{"pane":1},"b":{"split":51,"dir":"down","per_mille":300,"a":{"pane":2},"b":{"pane":3}}}`), "the tree (%v): %s", scope, text)
+		testing.expectf(t, strings.contains(text, `"layout":{"split":50,"dir":"right","per_mille":500,"per_100k":50000,"a":{"pane":1},"b":{"split":51,"dir":"down","per_mille":300,"per_100k":30000,"a":{"pane":2},"b":{"pane":3}}}`), "the tree (%v): %s", scope, text)
 		testing.expectf(t, strings.contains(text, `"active_kind":"pi","panes":[{"id":1,"active":100,"kind":"pi","slot":0},{"id":2,"active":101,"kind":"shell","slot":1},{"id":3,"active":102,"kind":"editor","slot":2}]`), "each pane's tab kind: %s", text)
 		_, err := json.parse_string(text, allocator = context.temp_allocator)
 		testing.expect(t, err == nil, "JSON")

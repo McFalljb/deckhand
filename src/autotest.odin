@@ -195,6 +195,7 @@ import "core:thread"
 import "core:time"
 import "core"
 import gh "ghostty"
+import "uiir"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
@@ -804,6 +805,36 @@ autotest_step :: proc() {
 			x, y := b.x + b.width / 2, b.y + b.height / 2
 			send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
 			send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
+		case "clicknode", "rclicknode", "hovernode", "dblclicknode":
+			// clicknode KEYPATH [N]: a click on a live Lua tree node (autotest_tree.odin)
+			x, y, why := script_node_point(strings.fields(expand_vars(rest), context.temp_allocator))
+			if why != "" {
+				if script_retry(idx) do return
+				script_fail(cmd, why)
+				continue
+			}
+			switch cmd {
+			case "hovernode":
+				send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
+			case "rclicknode":
+				send({type = .MOUSE_DOWN, mouse_button = .RIGHT, mouse_x = x, mouse_y = y})
+				send({type = .MOUSE_UP, mouse_button = .RIGHT, mouse_x = x, mouse_y = y})
+			case:
+				for _ in 0 ..< (cmd == "dblclicknode" ? 2 : 1) {
+					send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
+					send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
+				}
+			}
+		case "divider":
+			if why := script_divider(strings.fields(expand_vars(rest), context.temp_allocator)); why != "" {
+				if script_retry(idx) do return
+				script_fail(why)
+			}
+		case "sweep":
+			if why := script_sweep(strings.fields(expand_vars(rest), context.temp_allocator)); why != "" do script_fail(why)
+			else do at.asserts += 1
+		case "tree_dump":
+			script_tree_dump(strings.trim_space(rest))
 		case "revealed_clear":
 			delete(autotest.revealed)
 			autotest.revealed = ""
@@ -1485,6 +1516,11 @@ expand_vars :: proc(s: string) -> string {
 	}
 	out := s
 	for v in vars do out, _ = strings.replace_all(out, v[0], v[1], context.temp_allocator)
+	// $strip0 …: the id of the current session's tab at that place in its tabs (highest first: $strip1
+	// is not in $strip10)
+	if cs != nil && strings.contains(out, "$strip") do for k := len(cs.tabs) - 1; k >= 0; k -= 1 {
+		out, _ = strings.replace_all(out, fmt.tprintf("$strip%d", k), fmt.tprint(cs.tabs[k].id), context.temp_allocator)
+	}
 	// $pane0 … $pane7: the current session's panes by slot; $ptab0 …: the tab each shows (panes.odin)
 	if cs != nil && strings.contains(out, "$p") do for p in cs.panes {
 		out, _ = strings.replace_all(out, fmt.tprintf("$pane%d", p.slot), fmt.tprint(p.id), context.temp_allocator)
@@ -1533,7 +1569,7 @@ script_is_check :: proc(cmd: string) -> bool {
 	     "assert_image_textures", "assert_opened", "assert_menurows", "assert_revealed", "assert_toast", "assert_clipboard", "assert_notice",
 	     "assert_files", "assert_not_files", "assert_rows", "assert_link", "assert_drawn_selection", "assert_screen",
 	     "assert_not_screen", "assert_selection", "assert_pane_selection", "assert_pane_cols", "hittest", "assert_in_window", "assert_under", "assert_window",
-	     "assert_menu", "assert_state", "assert_result", "assert_finished":
+	     "assert_menu", "assert_state", "assert_result", "assert_finished", "assert_tip", "assert_node", "assert_no_node", "assert_palette", "assert_focused":
 		return true
 	}
 	return false
@@ -1604,6 +1640,54 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		ok = has == (cmd == "assert_files")
 		if cmd == "assert_files" do msg = ok ? fmt.tprint("assert ok: files rows contain", fmt.tprintf("%q", want)) : fmt.tprintf("ASSERT FAILED files rows: %q not in %q", want, got)
 		else do msg = ok ? fmt.tprint("assert ok: files rows lack", fmt.tprintf("%q", want)) : fmt.tprintf("ASSERT FAILED files rows: %q in %q", want, got)
+	case "assert_tip":
+		// the live tree's tooltip shown now (its hovered or focused node's): TEXT, "-" none
+		got := script_tree_tip()
+		if got == "" do got = "-"
+		ok = got == rest
+		msg = ok ? fmt.tprint("assert ok: tooltip", fmt.tprintf("%q", got)) : fmt.tprintf("ASSERT FAILED tooltip: got %q, want %q", got, rest)
+	case "assert_node":
+		// assert_node KEYPATH [N] TEXTS: the texts and labels laid out under the node, "|"-joined (autotest_tree.odin)
+		xr := expand_vars(rest)
+		path, _, more := strings.partition(strings.trim_space(xr), " ")
+		nth := 0
+		if first, _, tail := strings.partition(more, " "); len(first) > 0 && first[0] >= '0' && first[0] <= '9' && strings.trim_left(first, "0123456789") == "" && tail != "" {
+			nth, more = int(num(first)), tail
+		}
+		got := script_node_texts(path, nth)
+		ok = got == more
+		msg = ok ? fmt.tprint("assert ok: node", path, nth, "=", fmt.tprintf("%q", got)) : fmt.tprintf("ASSERT FAILED node %s %d: got %q, want %q", path, nth, got, more)
+	case "assert_focused":
+		// assert_focused KEYPATH|-: the live tree's focused node matches KEYPATH ("-": none)
+		got := "-"
+		if b := ui_bridge_live; b != nil && b.tree_state.tree != nil && b.tree_state.focused != 0 {
+			if i := uit_index(b.tree_state.tree, b.tree_state.focused); i != 0 {
+				got = script_node_path(b.tree_state.tree, i)
+				ok = rest != "-" && script_node_matches(b.tree_state.tree, i, rest)
+			}
+		} else do ok = rest == "-"
+		msg = ok ? fmt.tprint("assert ok: focused", got) : fmt.tprintf("ASSERT FAILED focused: %s, want %s", got, rest)
+	case "assert_no_node":
+		// assert_no_node KEYPATH: no node matching it is laid out
+		_, _, i := script_node_find(strings.trim_space(expand_vars(rest)), 0)
+		ok = i == 0
+		msg = ok ? fmt.tprint("assert ok: no node", rest) : fmt.tprintf("ASSERT FAILED node %s is laid out", rest)
+	case "assert_palette":
+		// assert_palette N KEY: the palette's Nth result (deckhand.palette's results menu) is KEY
+		got := "<none>"
+		if t, s, res := script_node_find("palette/results", 0); res != 0 {
+			k := 0
+			for c := t.nodes[res].first_child; c != 0; c = t.nodes[c].next_sibling {
+				if _, laid := script_node_box(s, c); !laid do continue
+				if k == int(num(args[0])) {
+					got = uiir.str_get(t, t.nodes[c].key)
+					break
+				}
+				k += 1
+			}
+		}
+		ok = len(args) > 1 && got == args[1]
+		msg = ok ? fmt.tprint("assert ok: palette", args[0], "=", got) : fmt.tprintf("ASSERT FAILED palette %s: got %s, want %s", args[0], got, len(args) > 1 ? args[1] : "?")
 	case "assert_rows":
 		section, _, want := strings.partition(rest, " ")
 		got := script_rows_text(section)
@@ -1645,6 +1729,9 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 	case "assert_selection":
 		got := ""
 		if f, _, _ := focused_field(); f != nil do got = tf_selected_text(f)
+		else if b := ui_bridge_live; b != nil && ui_bridge_field_focused() { // a Lua tree field's
+			if f, ok := &b.tree_state.fields[b.tree_state.focused]; ok do got = tf_selected_text(&f.field)
+		}
 		else if t := active_view(); t != nil do got = term_view_selection(t.tab_id)
 		ok = got == rest
 		msg = ok ? fmt.tprint("assert ok: selection =", fmt.tprintf("%q", got)) : fmt.tprintf("ASSERT FAILED selection: got %q, want %q", got, rest)
@@ -1754,7 +1841,8 @@ SHOT_MIN :: 150 * time.Millisecond
 @(private = "file")
 script_reads_layout :: proc(cmd: string) -> bool {
 	switch cmd {
-	case "clickid", "rclickid", "hover", "dragid", "clickmenu", "clickmd", "clicktext":
+	case "clickid", "rclickid", "hover", "dragid", "clickmenu", "clickmd", "clicktext", "clicknode", "rclicknode", "hovernode",
+	     "dblclicknode", "divider", "sweep":
 		return true
 	}
 	return false
@@ -1765,7 +1853,7 @@ script_reads_layout :: proc(cmd: string) -> bool {
 script_is_input :: proc(cmd: string) -> bool {
 	switch cmd {
 	case "type", "key", "paste", "scroll", "click", "drag", "clicks", "clickcell", "mousecell", "clicktext", "clickid",
-	     "rclickid", "dragid", "dragtab", "hover", "sweep", "clickmenu", "clickmd", "divider", "drop", "menu", "menu_key", "ime_press",
+	     "rclickid", "dragid", "dragtab", "hover", "sweep", "clicknode", "rclicknode", "hovernode", "dblclicknode", "clickmenu", "clickmd", "divider", "drop", "menu", "menu_key", "ime_press",
 	     "ime_mark", "ime_commit", "ime_key", "command", "ui_command", "control_command", "pi_command", "pi_command_bg",
 	     "resize", "window", "system_appearance", "toast_clear", "jobs_ui", "jobs_clock", "window_active", "copy":
 		return true
@@ -1818,4 +1906,264 @@ script_read_only :: proc(type: string) -> bool {
 		return true
 	}
 	return false
+}
+
+// ---- the live Lua tree ----
+// The scripts' view of the live Lua tree (ui_host_bridge.odin, ui_tree.odin): nodes found by their
+// key path as the last frame laid them out, so a scene clicks, hovers and drags what the user sees.
+//
+// A KEYPATH is the "/"-joined keys of a node and its ancestors (nodes without a key left out),
+// matched at its end: "finish" is any node keyed finish, "buttons/finish" one whose nearest keyed
+// ancestor is keyed buttons. A segment ending in * matches a key prefix ("session:*"). Of the
+// matches laid out last frame (pre-order) the script takes the Nth (default 0). A click goes to the
+// centre of the node's box and must hit the node itself or one of its descendants there (a node
+// covered by another, or scrolled out of its list, is not clicked: the line waits, then fails).
+
+// The tree and state the last frame laid out (nil: none).
+script_tree :: proc() -> (^uiir.Tree, ^UI_Tree_State) {
+	b := ui_bridge_live
+	if b == nil || b.tree_state.tree == nil do return nil, nil
+	return b.tree_state.tree, &b.tree_state
+}
+
+// Node i's key path (temp).
+script_node_path :: proc(t: ^uiir.Tree, i: u32) -> string {
+	keys := make([dynamic]string, context.temp_allocator)
+	for at, d := i, 0; at != 0 && d <= uiir.MAX_DEPTH; at, d = t.nodes[at].parent, d + 1 {
+		if k := uiir.str_get(t, t.nodes[at].key); k != "" do append(&keys, k)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	for k := len(keys) - 1; k >= 0; k -= 1 {
+		strings.write_string(&b, keys[k])
+		if k > 0 do strings.write_byte(&b, '/')
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+seg_match :: proc(pat, key: string) -> bool {
+	if strings.has_suffix(pat, "*") do return strings.has_prefix(key, pat[:len(pat) - 1])
+	return pat == key
+}
+
+// Node i's keyed ancestry ends with pattern's segments.
+script_node_matches :: proc(t: ^uiir.Tree, i: u32, pattern: string) -> bool {
+	segs := strings.split(pattern, "/", context.temp_allocator)
+	at := i
+	if uiir.str_get(t, t.nodes[at].key) == "" do return false
+	for k := len(segs) - 1; k >= 0; k -= 1 {
+		// the next keyed node up from at
+		for d := 0; at != 0 && uiir.str_get(t, t.nodes[at].key) == "" && d <= uiir.MAX_DEPTH; d += 1 do at = t.nodes[at].parent
+		if at == 0 || !seg_match(segs[k], uiir.str_get(t, t.nodes[at].key)) do return false
+		at = t.nodes[at].parent
+	}
+	return true
+}
+
+// The box node i got in the last layout (framebuffer px).
+script_node_box :: proc(s: ^UI_Tree_State, i: u32) -> (b: clay.BoundingBox, ok: bool) {
+	d := clay.GetElementData(uit_elem(s, i))
+	if !d.found || d.boundingBox.width <= 0 || d.boundingBox.height <= 0 do return {}, false
+	return d.boundingBox, true
+}
+
+// The Nth laid-out node matching pattern (0: none).
+script_node_find :: proc(pattern: string, nth: int) -> (t: ^uiir.Tree, s: ^UI_Tree_State, idx: u32) {
+	t, s = script_tree()
+	if t == nil do return
+	n := 0
+	for i in 1 ..< u32(len(t.nodes)) {
+		if !script_node_matches(t, i, pattern) do continue
+		if _, ok := script_node_box(s, i); !ok do continue
+		if n == nth do return t, s, i
+		n += 1
+	}
+	return t, s, 0
+}
+
+// a is i or one of its ancestors
+@(private = "file")
+node_within :: proc(t: ^uiir.Tree, i, a: u32) -> bool {
+	for at, d := i, 0; at != 0 && d <= uiir.MAX_DEPTH; at, d = t.nodes[at].parent, d + 1 do if at == a do return true
+	return false
+}
+
+// Where a script's click on KEYPATH [N] lands: the centre of its box, when what is hit there is
+// the node or inside it. why: what went wrong otherwise.
+script_node_point :: proc(args: []string) -> (x, y: f32, why: string) {
+	if len(args) < 1 do return 0, 0, "usage: KEYPATH [N]"
+	nth := len(args) > 1 ? int(num(args[1])) : 0
+	t, s, i := script_node_find(args[0], nth)
+	if i == 0 do return 0, 0, fmt.tprintf("no node %s %d laid out", args[0], nth)
+	b, _ := script_node_box(s, i)
+	x, y = b.x + b.width / 2, b.y + b.height / 2
+	h := surface_hit(x, y)
+	if h == nil do return x, y, fmt.tprintf("node %s %d: nothing to hit at its centre", args[0], nth)
+	it, ok := s.items[h.node]
+	if !ok || !node_within(t, it.index, i) && !node_within(t, i, it.index) {
+		return x, y, fmt.tprintf("node %s %d: its centre hits another node (%s)", args[0], nth, ok ? script_node_path(t, it.index) : "not the tree's")
+	}
+	return x, y, ""
+}
+
+// The hovered or focused node's tooltip as shown, "" none.
+script_tree_tip :: proc() -> string {
+	t, s := script_tree()
+	if t == nil do return ""
+	for i in 1 ..< u32(len(t.nodes)) {
+		n := &t.nodes[i]
+		if n.kind != .Tooltip || n.parent == 0 do continue
+		host := t.nodes[n.parent].id
+		if host != s.hover && host != s.focused do continue
+		if _, ok := script_node_box(s, i); !ok do continue
+		return uiir.str_get(t, n.text)
+	}
+	return ""
+}
+
+// The live tree's node texts and labels under KEYPATH [N] (not its own) in pre-order, "|"-joined: buttons and
+// menu items by their label, text by its text (temp). "-": none laid out.
+script_node_texts :: proc(pattern: string, nth: int) -> string {
+	t, s, root := script_node_find(pattern, nth)
+	if root == 0 do return "-"
+	b := strings.builder_make(context.temp_allocator)
+	n := 0
+	for i in root ..< u32(len(t.nodes)) {
+		if i == root || !node_within(t, i, root) do continue // what is under it, not the node's own
+		if _, ok := script_node_box(s, i); !ok do continue
+		nd := &t.nodes[i]
+		txt := uiir.str_get(t, nd.text)
+		if txt == "" && nd.kind != .Text do txt = uiir.str_get(t, nd.sem.label)
+		if txt == "" do continue
+		if n > 0 do strings.write_byte(&b, '|')
+		strings.write_string(&b, txt)
+		n += 1
+	}
+	return n == 0 ? "-" : strings.to_string(b)
+}
+
+// tree_dump [KEYPATH]: every laid-out node (under KEYPATH's first match) to the log: its path,
+// kind, text or label and box, for writing a scene.
+script_tree_dump :: proc(pattern: string) {
+	t, s := script_tree()
+	if t == nil {
+		log("tree_dump: no tree")
+		return
+	}
+	root := u32(0)
+	if pattern != "" {
+		_, _, root = script_node_find(pattern, 0)
+		if root == 0 {
+			log("tree_dump: no node", pattern, "laid out")
+			return
+		}
+	}
+	for i in 1 ..< u32(len(t.nodes)) {
+		if root != 0 && !node_within(t, i, root) do continue
+		b, ok := script_node_box(s, i)
+		if !ok do continue
+		nd := &t.nodes[i]
+		txt := uiir.str_get(t, nd.text)
+		if f, has := &s.fields[nd.id]; has do txt = tf_text(&f.field) // a field's draft, as shown
+		if txt == "" do txt = uiir.str_get(t, nd.sem.label)
+		log(fmt.tprintf("tree %s %v %q %.0f,%.0f %.0fx%.0f%s", script_node_path(t, i), nd.kind, txt[:min(len(txt), 60)],
+			b.x / app.dpi, b.y / app.dpi, b.width / app.dpi, b.height / app.dpi, .Disabled in nd.flags ? " disabled" : ""))
+	}
+}
+
+// The split right of (or under) pane slot N: the Split node whose first side holds the surface of
+// the pane's tab. Its node index and its handle's centre.
+script_pane_split :: proc(slot: int) -> (x, y: f32, row: bool, ok: bool) {
+	cs := core.cur()
+	t, s := script_tree()
+	if cs == nil || t == nil do return
+	tab: u64
+	for p in cs.panes do if p.slot == slot do tab = p.active
+	if tab == 0 do return
+	leaf := u32(0)
+	for i in 1 ..< u32(len(t.nodes)) do if t.nodes[i].kind == .Surface && t.nodes[i].surface.view == tab do leaf = i
+	if leaf == 0 do return
+	for at := leaf; at != 0; at = t.nodes[at].parent {
+		par := t.nodes[at].parent
+		if par == 0 do return
+		if t.nodes[par].kind == .Split && t.nodes[par].first_child == at {
+			d := clay.GetElementData(uit_elem(s, par, .Split))
+			if !d.found do return
+			b := d.boundingBox
+			return b.x + b.width / 2, b.y + b.height / 2, t.nodes[par].layout.dir == .Row, true
+		}
+	}
+	return
+}
+
+// divider KEYPATH [N] (DX | clicks K) or divider pane SLOT (DX | clicks K): a drag of a live split's
+// handle by DX points along its axis (a double-click: clicks 2).
+script_divider :: proc(args: []string) -> string {
+	x, y: f32
+	row, ok := true, false
+	rest: []string
+	if len(args) >= 3 && args[0] == "pane" {
+		x, y, row, ok = script_pane_split(int(num(args[1])))
+		rest = args[2:]
+		if !ok do return fmt.tprintf("divider: no split after pane %s", args[1])
+	} else {
+		if len(args) < 2 do return "divider: usage KEYPATH [N] (DX | clicks K)"
+		nth, k := 0, 1
+		if len(args) > 2 && args[1] != "clicks" {
+			nth, k = int(num(args[1])), 2
+		}
+		_, s, i := script_node_find(args[0], nth)
+		if i == 0 || s.tree.nodes[i].kind != .Split do return fmt.tprintf("divider: no split %s %d laid out", args[0], nth)
+		d := clay.GetElementData(uit_elem(s, i, .Split))
+		if !d.found do return fmt.tprintf("divider: split %s %d has no handle", args[0], nth)
+		x, y, row = d.boundingBox.x + d.boundingBox.width / 2, d.boundingBox.y + d.boundingBox.height / 2, s.tree.nodes[i].layout.dir == .Row
+		rest = args[k:]
+	}
+	if len(rest) >= 1 && rest[0] == "clicks" {
+		for _ in 0 ..< (len(rest) > 1 ? int(num(rest[1])) : 2) {
+			send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
+			send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
+		}
+		return ""
+	}
+	if len(rest) < 1 do return "divider: no distance"
+	dd := num(rest[0]) * app.dpi
+	dx, dy := row ? dd : 0, row ? 0 : dd
+	send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
+	send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
+	for k in 1 ..= 8 do send({type = .MOUSE_MOVE, mouse_x = x + dx * f32(k) / 8, mouse_y = y + dy * f32(k) / 8, modifiers = sapp.MODIFIER_LMB})
+	send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x + dx, mouse_y = y + dy})
+	return ""
+}
+
+// sweep KEYPATH [N] STEPS: the pointer crosses the node's box left to right at STEPS points; at
+// each, the node hovered must be the same after a second look (a hover that flips makes rows'
+// buttons come and go under a still pointer).
+script_sweep :: proc(args: []string) -> string {
+	if len(args) < 2 do return "sweep: usage KEYPATH [N] STEPS"
+	nth, steps := 0, int(num(args[1]))
+	if len(args) > 2 do nth, steps = int(num(args[1])), int(num(args[2]))
+	_ = ui_layout(sapp.widthf(), sapp.heightf())
+	t, s, i := script_node_find(args[0], nth)
+	if i == 0 do return fmt.tprintf("ASSERT FAILED sweep: no node %s %d laid out", args[0], nth)
+	b, _ := script_node_box(s, i)
+	y := b.y + b.height / 2
+	flips := 0
+	for k in 0 ..< steps {
+		x := b.x + 1 + (b.width - 2) * f32(k) / f32(max(steps - 1, 1))
+		send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
+		_ = ui_layout(sapp.widthf(), sapp.heightf())
+		first := s.hover
+		send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
+		_ = ui_layout(sapp.widthf(), sapp.heightf())
+		if s.hover != first {
+			flips += 1
+			if flips <= 5 do log(fmt.tprintf("hover flips at x=%.0f: %v -> %v", x / app.dpi, first, s.hover))
+		}
+	}
+	_ = t
+	app.redraw = true
+	if flips > 0 do return fmt.tprintf("ASSERT FAILED sweep %s %d: the hover flips at %d of %d points", args[0], nth, flips, steps)
+	log("assert ok: sweep", args[0], nth, "steady at", steps, "points")
+	return ""
 }

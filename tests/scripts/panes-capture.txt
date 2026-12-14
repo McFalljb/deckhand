@@ -30,8 +30,9 @@ wait 800
 assert_state open_sessions.0.focused_pane $pane0
 mousecell click 2 0 pane=1
 assert_state open_sessions.0.focused_pane $pane1
-# y shifted +26 for EDITOR_BREADCRUMBS_H below the editor toolbar
-drag 400 226 900 326 held
+# from line 5 of A's editor (under the work bar, the tab strip and the editor's own bars) to line 10's
+# height in B
+drag 400 260 900 343 held
 eventually
 assert_state open_sessions.0.focused_pane $pane0
 command {"type":"editor_state","tab_id":$tab}

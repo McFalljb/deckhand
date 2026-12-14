@@ -92,6 +92,8 @@ assert_state open_sessions.0.tabs.# 2
 # ---- Edit acts on what has the keyboard: the palette's field
 menu palette
 assert_state focus.id palette
+eventually
+assert_focused deckhand.palette/query
 type new
 assert_menu select_all enabled
 assert_menu undo disabled
@@ -145,9 +147,11 @@ assert_state open_sessions.0.tabs.# 2
 # ---- Window: sessions in order
 menu new_chat
 eventually
-# pi and Claude Code installed: the harness picker (harness.odin); pi
-assert_menurows pi|Claude Code|-|With flags…
-key 1
+# New Session, Chats chosen (⌘N selects it), pi first; Start
+assert_state focus.id picker
+assert_node deckhand.picker/harnesses pi|Claude Code|Codex|Antigravity|Copilot
+assert_node deckhand.picker/projects proj|Chats
+clicknode deckhand.picker/start
 eventually
 assert_state open_sessions.# 2
 assert_state open_sessions.1.id $session
@@ -179,7 +183,7 @@ wait 200
 # Quit asks too in process, but with a separate core only closes the window: quit_route_test.odin)
 menu settings
 eventually
-assert_state focus.id settings_page
+assert_state focus.id settings
 assert_menu settings_tab checked
 key escape
 eventually
@@ -197,9 +201,12 @@ menu_key 17 t cmd alt menu
 waitstate 5000 open_sessions.0.tabs.3.kind claude
 # ⌥⌘N is no shortcut any more; ⌘N's picker gives a Claude chat (2)
 menu_key 45 n cmd alt
+assert_state focus.kind terminal
 menu_key 45 n cmd menu
-wait 300
-key 2
+eventually
+assert_state focus.id picker
+clicknode harnesses/harness:claude
+clicknode deckhand.picker/start
 waitstate 5000 open_sessions.2.agent claude
 assert_state open_sessions.# 3
 menubar_dump shots/menu/menubar-end

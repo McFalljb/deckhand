@@ -58,6 +58,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import "core"
@@ -404,6 +405,38 @@ ui_bridge_window_json :: proc(s: ^core.State) -> string {
 		core.json_quote(&b, why)
 		strings.write_byte(&b, '}')
 	}
+	// Settings' Keyboard & Menus (⌘/): each menu's items that have a shortcut, as the menu bar
+	// shows them (menubar.odin: one source for both)
+	if s.focus_widget == "shortcuts" || s.focus_widget == "settings" {
+		strings.write_string(&b, `,"menus":[`)
+		for &top, i in MENUBAR {
+			if i > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"title":`)
+			core.json_quote(&b, top.title)
+			strings.write_string(&b, `,"items":[`)
+			n := 0
+			keyed :: proc(b: ^strings.Builder, items: []Bar_Item, n: ^int) {
+				for &it in items {
+					if it.sub != nil {
+						keyed(b, it.sub, n)
+						continue
+					}
+					keys := menubar_keys(&it)
+					if it.sep || keys == "" do continue
+					if n^ > 0 do strings.write_byte(b, ',')
+					n^ += 1
+					strings.write_string(b, `{"title":`)
+					core.json_quote(b, menubar_item_title(&it))
+					strings.write_string(b, `,"keys":`)
+					core.json_quote(b, keys)
+					strings.write_byte(b, '}')
+				}
+			}
+			keyed(&b, top.sub, &n)
+			strings.write_string(&b, "]}")
+		}
+		strings.write_byte(&b, ']')
+	}
 	strings.write_byte(&b, '}')
 	return strings.to_string(b)
 }
@@ -538,9 +571,14 @@ ui_bridge_text :: proc(b: ^UI_Host_Bridge, text: string) -> bool {
 
 // The command an action names, with its preset args (never replaced by the hand's value; a
 // field's value goes as "text" where the preset has none). nil and why when it does not parse.
-ui_bridge_command :: proc(action_id, args, value: string, ev: uiir.Event_Kind) -> (core.Command, string) {
+// ratio: the value is a split's ratio (a ui.split's Change): it goes as "ratio", a number.
+ui_bridge_command :: proc(action_id, args, value: string, ev: uiir.Event_Kind, ratio := false) -> (core.Command, string) {
 	obj := make(json.Object, 8, context.temp_allocator)
-	if (ev == .Change || ev == .Submit) && value != "" do obj["text"] = json.String(value)
+	if ratio && ev == .Change {
+		r, rok := strconv.parse_f64(value)
+		if !rok do return nil, "a split's ratio is not a number"
+		obj["ratio"] = json.Float(r)
+	} else if (ev == .Change || ev == .Submit) && value != "" do obj["text"] = json.String(value)
 	if args != "" {
 		v, err := jg.parse_string(args, .JSON, true, context.temp_allocator)
 		o, isobj := v.(json.Object)
@@ -591,7 +629,9 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 	case .Command:
 		// ui_tree routes only a bundled provider's .Core action here; anything else is refused
 		if ev.trust != .Bundled || ev.kind != .Core do return false, ui_bridge_refuse(b, ev.provider, fmt.tprintf("%s: only a bundled provider's core action runs as a command", ev.action_id))
-		cmd, err := ui_bridge_command(ev.action_id, ev.args, ev.value, ev.event)
+		split := false
+		if b.has_shown do if i := uit_index(&b.shown, ev.node); i != 0 do split = b.shown.nodes[i].kind == .Split
+		cmd, err := ui_bridge_command(ev.action_id, ev.args, ev.value, ev.event, split)
 		if err != "" do return false, ui_bridge_refuse(b, ev.provider, fmt.tprintf("%s: %s", ev.action_id, err))
 		b.counters.commands += 1
 		res := ui_bridge_run(b, cmd)
@@ -790,6 +830,13 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
+	// an overlay opened by any way (⌘K, a menu, an action, a command): its first field takes the
+	// keyboard once laid out; one closed wants nothing any more
+	if state.focus_widget != ui_bridge_overlay_seen {
+		delete(ui_bridge_overlay_seen)
+		ui_bridge_overlay_seen = strings.clone(state.focus_widget)
+		ui_bridge_field_want = lua_overlay_focused()
+	}
 	if ui_bridge_field_want && ui_bridge_field_focus_first(b) do ui_bridge_field_want = false
 	ui_bridge_focus_try(b)
 	return cmds
@@ -841,6 +888,8 @@ ui_bridge_focus_key :: proc(b: ^UI_Host_Bridge, under, key: string) -> bool {
 // A Lua overlay just opened by its focus (lua_overlay_toggle: ⌘K, the menus): its first field
 // takes the keyboard once it is laid out.
 ui_bridge_field_want: bool
+@(private = "file")
+ui_bridge_overlay_seen: string // the focus widget at the last layout (owned)
 
 ui_bridge_focus_field_want :: proc() {ui_bridge_field_want = true}
 
@@ -850,8 +899,9 @@ ui_bridge_field_focus_first :: proc(b: ^UI_Host_Bridge) -> bool {
 	if b == nil do return false
 	for id in b.tree_state.order {
 		it, ok := b.tree_state.items[id]
-		if !ok || it.modal == 0 || !it.focus do continue
-		if id not_in b.tree_state.fields do continue
+		if !ok || it.modal == 0 || !it.focus || b.tree_state.tree == nil do continue
+		// a field (its draft is made as it takes the focus: none is kept before)
+		if it.role != .Node || int(it.index) >= len(b.tree_state.tree.nodes) || b.tree_state.tree.nodes[it.index].kind != .Field do continue
 		ui_tree_focus(&b.tree_state, id)
 		app.redraw = true
 		return true
@@ -1023,7 +1073,18 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:
-		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0 && e.key_code != .ENTER do return false
+		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0 && e.key_code != .ENTER {
+			// a focused field's own ⌘ keys (tf_edit_key: Edit › Select All, Copy, Cut; ⌘← ⌘→ ⌘⌫);
+			// every other chord is the menus' and the window's
+			if e.modifiers & (sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT) != 0 || !ui_bridge_field_focused() do return false
+			#partial switch e.key_code {
+			case .A, .C, .X, .LEFT, .RIGHT, .BACKSPACE:
+				took := ui_bridge_key(b, e)
+				fmt.println("DBG cmd key", e.key_code, took) // DBG
+				return took
+			}
+			return false
+		}
 		return ui_bridge_key(b, e)
 	case .CHAR:
 		if e.char_code < 0x20 || e.char_code == 0x7f do return false

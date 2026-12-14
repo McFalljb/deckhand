@@ -4,7 +4,8 @@
 -- the section names, and an Esc that unwinds one layer at a time: the search, then the section,
 -- then Settings itself (the keyboard goes back to the pane it came from). Opened on focus
 -- "shortcuts" (⌘/, the palette's Shortcuts) it shows the Keyboard section until the user picks
--- another (which makes the focus "settings" again).
+-- another (which makes the focus "settings" again). Keyboard & Menus lists each menu's shortcuts
+-- as the menu bar has them (deck.view.window.menus: the window's own).
 --
 -- The bespoke sections place their own components: Instructions (deckhand.instructions, with
 -- the real editor inside Settings as a ui.surface on the shared document), Tools & Templates
@@ -283,6 +284,24 @@ local function browser()
 	}}
 end
 
+-- Keyboard & Menus: each menu's shortcuts, as the menu bar has them (the window's: none on the web)
+local function shortcuts(p)
+	local out = {}
+	for i, m in ipairs(p.menus) do
+		if #(m.items or {}) > 0 then
+			local rows = {}
+			for j, it in ipairs(m.items) do
+				rows[#rows + 1] = ui.row{key = "key:" .. j, gap = 8,
+					ui.text{key = "title", it.title, grow = 1},
+					ui.badge{key = "keys", it.keys, tone = "muted"}}
+			end
+			out[#out + 1] = ui.column{key = "menu:" .. i, gap = 2, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = m.title,
+				ui.text{key = "title", m.title, weight = "semibold"}, table.unpack(rows)}
+		end
+	end
+	return out
+end
+
 -- one section's content
 local function section(p, sid)
 	if sid == "instructions" then return {ui.use("deckhand.instructions", {key = "instructions"})} end
@@ -300,6 +319,7 @@ local function section(p, sid)
 	if sid == "web" then out[#out + 1] = web(p) end
 	if sid == "updates" then out[#out + 1] = updates(p) end
 	for _, c in ipairs(cards(p, sid)) do out[#out + 1] = c end
+	if sid == "keyboard" then for _, c in ipairs(shortcuts(p)) do out[#out + 1] = c end end
 	return out
 end
 
@@ -337,14 +357,14 @@ return ui.component{
 	id = "deckhand.settings",
 	state = {schema = 1, defaults = {section = "general", query = "", picked = false}, persist = {"section"}},
 	select = function(v)
-		local s, c, t = v.settings or {}, v.client or {}, v.tools or {}
+		local s, c, t, w = v.settings or {}, v.client or {}, v.tools or {}, v.window or {}
 		local items = s.items or {}
 		return {
 			start = (v.status or {}).focus_widget == "shortcuts" and "keyboard" or nil,
 			items = items, sections = s.sections or {}, count = s.count or #items, looks = s.looks or {},
 			harnesses = s.harnesses or {}, machines = s.machines or {}, web_access = s.web or {},
 			safety = s.safety or {}, updates = s.updates or {}, web = c.platform == "web",
-			tools = (t.catalog or {}).items or {},
+			tools = (t.catalog or {}).items or {}, menus = w.menus or {},
 		}
 	end,
 	render = function(p, st, ctx)
@@ -357,9 +377,11 @@ return ui.component{
 		local body = st.query ~= "" and {results(p, st.query)} or section(p, sec)
 		return ui.dialog{key = "settings", title = "Settings", modal = true, grow = 1, bg = "bg_elevated", role = "dialog",
 			header(p, st),
-			ui.row{key = "body", grow = 1, gap = 0,
-				ui.tabs{key = "rail", w = 220, role = "tablist", label = "Settings sections", bg = "bg_sidebar", table.unpack(rail)},
-				ui.scroll{key = "content", grow = 1, pad = 12, gap = 8, role = "main", label = section_name(st.section), table.unpack(body)},
+			ui.row{key = "body", grow = 1, gap = 0, align = "start",
+				-- the sections down the side (a column of tabs; ↑ ↓ move along it)
+				ui.focus_group{key = "rail", w = 220, dir = "column", nav = "vertical", role = "tablist", label = "Settings sections",
+					bg = "bg_sidebar", table.unpack(rail)},
+				ui.scroll{key = "content", grow = 1, pad = 12, gap = 8, role = "main", label = section_name(sec), table.unpack(body)},
 			},
 		}
 	end,

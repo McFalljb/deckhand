@@ -257,7 +257,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			}
 			strings.write_byte(&b, ']')
 			// the layout tree (W09 D03): a leaf {"pane"}; a split {"split" (set_split's id), "dir"
-			// (right: side by side; down: stacked), "per_mille" (child a's share), "a", "b"}
+			// (right: side by side; down: stacked), "per_mille" and "per_100k" (child a's share), "a", "b"}
 			if os.root >= 0 && os.root < len(os.nodes) {
 				strings.write_string(&b, `,"layout":`)
 				uv_layout(&b, &os, os.root, 0)
@@ -724,6 +724,8 @@ uv_layout :: proc(b: ^strings.Builder, os: ^Open_Session, i, depth: int) {
 	uv_u(b, `{"split":`, n.id)
 	uv_s(b, `,"dir":`, enum_wire_name(n.dir))
 	uv_u(b, `,"per_mille":`, u64(clamp(int(n.ratio * 1000 + 0.5), 0, 1000)))
+	// the same share finer: a pane drawn from per_mille alone may be a point off the core's rect
+	uv_u(b, `,"per_100k":`, u64(clamp(int(n.ratio * 100000 + 0.5), 0, 100000)))
 	strings.write_string(b, `,"a":`)
 	uv_layout(b, os, n.a, depth + 1)
 	strings.write_string(b, `,"b":`)

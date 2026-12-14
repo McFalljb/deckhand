@@ -1,68 +1,101 @@
-# Dragging tabs (panes_drag.odin; docs/plans/split-panes.md P5): a press that moves a few px is
-# still a click; a drag in the title bar reorders (never before the pi tab); a drop on a pane's
-# edge splits it with the tab (the first split from the title bar); a drop on another strip moves
-# the tab there; Esc cancels, a release outside the window drops nothing; the pi tab moves to another pane and splits
-# one, staying tabs[0]. Run with tests/scripts/panes.sh panes-drag.txt.
+# Moving tabs between panes (docs/plans/split-panes.md P5, through the Lua desk: deckhand.work's
+# tab strip and its Split right / Split down / Zoom buttons, the user's split_pane, move_tab and
+# equalize_panes, a divider's drag): a click on a tab shows it; a tab split out of its pane takes a
+# new pane of its own, focused; a tab moved onto another pane joins its strip at the place asked
+# (never before the pi tab); a pane left without tabs collapses; the pi tab moves to another pane
+# and splits one, staying tabs[0]; the strip's buttons split the focused pane with a new shell; Zoom
+# fills the area and Unzoom brings the layout back; equalize evens a divider a drag moved. Run with
+# tests/scripts/panes.sh panes-drag.txt. ($last and $prev: what the last commands made: a
+# split_pane makes a pane.)
 wait 1000
 waitfor ARGS: 15000
 command {"type":"new_shell_tab","session":$session}
 command {"type":"new_shell_tab","session":$session}
 waitstate 5000 open_sessions.0.tabs.# 3
 wait 500
-# tabs: pi, A ($prev), B ($last); B shown. A press on A that moves 2 px: a click (A shows, nothing moves)
-dragtab 1 by 2 1
+# tabs: pi, A ($prev), B ($last); B shown. A click on A in the strip: A shows, nothing moves
+clicknode tabs/tab:$prev
+eventually
 assert_state open_sessions.0.active_tab $prev
 assert_state open_sessions.0.tabs.1.id $prev
 assert_state open_sessions.0.panes.# 1
-# B dragged before the pi tab in the title bar: it lands right after it
-dragtab 2 strip 0 0
+# B moved before A in the strip
+ui_command {"type":"move_tab","tab_id":$last,"pane":$pane0,"index":1}
 waitstate 3000 open_sessions.0.tabs.1.id $last
 assert_state open_sessions.0.tabs.2.id $prev
 assert_state open_sessions.0.tabs.0.id $pitab
-assert_state open_sessions.0.panes.# 1
-# A (tabs.2) to the pane's right edge: the first split, A alone in the new right pane, focused
-dragtab 2 right 0
+# A asked for the pi tab's place: it lands right after it
+ui_command {"type":"move_tab","tab_id":$prev,"pane":$pane0,"index":0}
+waitstate 3000 open_sessions.0.tabs.1.id $prev
+assert_state open_sessions.0.tabs.0.id $pitab
+assert_state open_sessions.0.tabs.2.id $last
+# A split out to the right: the first split, A alone in the new right pane ($last now), focused;
+# B ($prev now) stays in the left one
+ui_command {"type":"split_pane","direction":"right","tab_id":$prev}
 waitstate 3000 open_sessions.0.panes.# 2
 assert_state open_sessions.0.layout.dir right
-assert_state open_sessions.0.panes.1.tabs.0 $prev
-assert_state open_sessions.0.panes.0.tabs.# 2
-assert_state open_sessions.0.focused_pane $pane1
-# B held over the right pane's centre: the indicator shows; Esc cancels, nothing moves
-dragtab 1 centre 1 hold
-hover tab_drop
-shot panes-drag/indicator
-hover tab_drop
-key escape
-assert_state open_sessions.0.panes.0.tabs.# 2
+assert_state open_sessions.0.panes.1.id $last
 assert_state open_sessions.0.panes.1.tabs.# 1
-# and a release outside the window (AppKit still reports it; sokol sends no leave while held)
-dragtab 1 outside
 assert_state open_sessions.0.panes.0.tabs.# 2
+assert_state open_sessions.0.panes.0.tabs.1 $prev
+assert_state open_sessions.0.focused_pane $last
+# Zoom is offered now there are two panes
+eventually
+assert_node tab_row/zoom Zoom
 # B to the right pane's strip, after A
-dragtab 1 strip 1 1
+ui_command {"type":"move_tab","tab_id":$prev,"pane":$last}
 waitstate 3000 open_sessions.0.panes.1.tabs.# 2
-assert_state open_sessions.0.panes.1.tabs.1 $last
+assert_state open_sessions.0.panes.1.tabs.1 $prev
 assert_state open_sessions.0.panes.0.tabs.# 1
-assert_state open_sessions.0.focused_pane $pane1
-# the pi tab, alone in the left pane, to the right pane's strip: it goes first there, the left pane
-# collapses, it stays tabs[0]
-dragtab 0 strip 1 2
+# the pi tab, alone in the left pane, to the right pane's strip first: the left pane collapses, it
+# stays tabs[0]
+ui_command {"type":"move_tab","tab_id":$pitab,"pane":$last,"index":0}
 waitstate 3000 open_sessions.0.panes.# 1
 assert_state open_sessions.0.panes.0.tabs.0 $pitab
+assert_state open_sessions.0.panes.0.tabs.2 $prev
 assert_state open_sessions.0.tabs.0.id $pitab
 assert_state open_sessions.0.tabs.# 3
-# the pi tab to the bottom edge: a split down with it in the new bottom pane, still tabs[0]
-dragtab 0 down 0
+# the pi tab split out downwards: a split down with it in the new bottom pane, still tabs[0]
+ui_command {"type":"split_pane","direction":"down","tab_id":$pitab}
 waitstate 3000 open_sessions.0.panes.# 2
 assert_state open_sessions.0.layout.dir down
+assert_state open_sessions.0.panes.1.id $last
 assert_state open_sessions.0.panes.1.tabs.0 $pitab
 assert_state open_sessions.0.tabs.0.id $pitab
-# B (tabs.2) to the top pane's left edge: a third pane, left of A
-dragtab 2 left 0
+# the top pane's second tab (B) to its left: a third pane, left of A, with B alone
+key up cmd ctrl
+assert_state open_sessions.0.focused_pane $prev
+assert_state open_sessions.0.panes.0.tabs.# 2
+ui_command {"type":"split_pane","direction":"left","tab_id":$strip2}
 waitstate 3000 open_sessions.0.panes.# 3
-assert_state open_sessions.0.panes.0.tabs.0 $last
-assert_state open_sessions.0.panes.1.tabs.0 $prev
-assert_state open_sessions.0.panes.2.tabs.0 $pitab
 assert_state open_sessions.0.layout.a.dir right
+assert_state open_sessions.0.focused_pane $last
+assert_state open_sessions.0.panes.0.id $last
+assert_state open_sessions.0.panes.0.tabs.# 1
+assert_state open_sessions.0.panes.1.tabs.# 1
+assert_state open_sessions.0.panes.2.tabs.0 $pitab
 shot panes-drag/three
+# a drag of the first divider (A's pane from 390 to 330 of the 780), then equalize: even again
+divider pane 0 -60
+waitstate 3000 open_sessions.0.layout.a.ratio 0.423
+ui_command {"type":"equalize_panes","session":$session}
+waitstate 3000 open_sessions.0.layout.a.ratio 0.5
+# the strip's Split down (no room to split a 390-point pane right): the focused pane splits with a
+# new shell under it (the second pane in layout order), which has the keyboard
+assert_state open_sessions.0.focused_pane $pane0
+clicknode tab_row/split_down
+waitstate 5000 open_sessions.0.panes.# 4
+assert_state open_sessions.0.tabs.# 4
+assert_state open_sessions.0.layout.a.a.dir down
+assert_state open_sessions.0.active_tab $strip3
+assert_state open_sessions.0.focused_pane $pane1
+# Zoom: the focused pane fills the area, the others are not laid out; Unzoom brings them back
+clicknode tab_row/zoom
+waitstate 3000 open_sessions.0.zoomed_pane $pane1
+assert_state open_sessions.0.panes.0.rect.w <missing>
+eventually
+assert_node tab_row/zoom Unzoom
+clicknode tab_row/zoom
+waitstate 3000 open_sessions.0.zoomed_pane <missing>
+assert_state open_sessions.0.panes.0.rect.w 390
 quit

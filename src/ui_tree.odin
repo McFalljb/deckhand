@@ -349,6 +349,7 @@ UI_Tree_State :: struct {
 	fields:      map[uiir.Node_Id]UI_Tree_Field,
 	scroll:      map[uiir.Node_Id][2]f32,
 	splits:      map[u64]f32, // ratio by split key (layout.split_ratio_key, else the node id)
+	split_base:  map[u64]f32, // the children's grow share when the hand set that ratio (uit_split_ratio)
 	collapsed:   map[uiir.Node_Id]bool, // tree items folded
 	fades:       map[uiir.Node_Id]Fade, // hover transitions
 	hover:       uiir.Node_Id,
@@ -358,6 +359,7 @@ UI_Tree_State :: struct {
 	pane:        u64, // the focused pane (focus_restore)
 	focus_chain: [dynamic]uiir.Node_Id, // the focused node's ancestors and itself, in the tree it was last seen in
 	drag:        uiir.Node_Id, // the split whose handle is dragged
+	drag_grab:   f32, // where on its handle the press was (from the handle's leading edge, framebuffer px)
 	marked:      [dynamic]u8, // IME composition in the focused field
 	ime_caret:   int,
 	theme:       UI_Tree_Theme,
@@ -411,6 +413,7 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s.fields = make(map[uiir.Node_Id]UI_Tree_Field, allocator)
 	s.scroll = make(map[uiir.Node_Id][2]f32, allocator)
 	s.splits = make(map[u64]f32, allocator)
+	s.split_base = make(map[u64]f32, allocator)
 	s.collapsed = make(map[uiir.Node_Id]bool, allocator)
 	s.fades = make(map[uiir.Node_Id]Fade, allocator)
 	s.focus_chain = make([dynamic]uiir.Node_Id, allocator)
@@ -425,6 +428,7 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.fields)
 	delete(s.scroll)
 	delete(s.splits)
+	delete(s.split_base)
 	delete(s.collapsed)
 	delete(s.fades)
 	delete(s.focus_chain)
@@ -487,6 +491,9 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	dead_keys := make([dynamic]u64, context.temp_allocator)
 	for k in s.splits do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.splits, k)
+	clear(&dead_keys)
+	for k in s.split_base do if k not_in keys do append(&dead_keys, k)
+	for k in dead_keys do delete_key(&s.split_base, k)
 	if s.hover not_in live do s.hover = 0
 	if s.active not_in live do s.active = 0
 	if s.drag not_in live do s.drag = 0
@@ -744,7 +751,6 @@ uit_strip :: proc(w: ^Walker, natives: []u32) {
 	}
 }
 
-@(private = "file")
 uit_index :: proc(t: ^uiir.Tree, id: uiir.Node_Id) -> u32 {
 	for n, i in t.nodes do if i > 0 && n.id == id do return u32(i)
 	return 0
@@ -778,6 +784,48 @@ uit_item :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, role := UI_
 	w.s.items[nid] = UI_Tree_Item{index = i, elem = elem, clip = ctx.clip, owner = ctx.owner, group = ctx.igroup, nav = ctx.inav, dialog = ctx.dialog, modal = ctx.modal, role = role, event = event, hit = hit, focus = focus}
 	if hit || focus do append(&w.s.order, nid)
 	return &w.s.items[nid]
+}
+
+// A row that wraps (flex-wrap): its children in lines of as many as fit, by the widths they got
+// last frame, in the room its nearest ancestor of a set or grown width leaves (less the padding
+// between): a row of buttons never runs past its column (into the panes, where its hit regions
+// would take their presses).
+@(private = "file")
+uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: clay.ElementDeclaration) {
+	t, s := w.t, w.s
+	n := &t.nodes[i]
+	// (never the row's own last width: a row once wrapped is narrower, and would wrap ever more)
+	inset := f32(row.layout.padding.left) + f32(row.layout.padding.right)
+	room := w.bounds.z - inset
+	for p, d := n.parent, 0; p != 0 && d <= uiir.MAX_DEPTH; p, d = t.nodes[p].parent, d + 1 {
+		pl := t.nodes[p].layout
+		if pl.w.kind != .Fit {
+			if b := clay.GetElementData(uit_elem(s, p)); b.found && b.boundingBox.width > 0 do room = b.boundingBox.width - inset - px(f32(pl.pad[1])) - px(f32(pl.pad[3]))
+			break
+		}
+		inset += px(f32(pl.pad[1])) + px(f32(pl.pad[3]))
+	}
+	gap := f32(row.layout.childGap)
+	col := row
+	col.layout.layoutDirection = .TopToBottom
+	col.layout.childAlignment = {}
+	if clay.UI(elem)(col) {
+		c := n.first_child
+		for c != 0 {
+			if clay.UI()({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}, childGap = row.layout.childGap, childAlignment = row.layout.childAlignment}}) {
+				used, k := f32(0), 0
+				for c != 0 {
+					cw := f32(0)
+					if b := clay.GetElementData(uit_elem(s, c)); b.found do cw = b.boundingBox.width
+					if k > 0 && used + gap + cw > room do break
+					uit_node(w, c, ctx)
+					used += (k > 0 ? gap : 0) + cw
+					k += 1
+					c = t.nodes[c].next_sibling
+				}
+			}
+		}
+	}
 }
 
 // The direction a node lays its children out in (tokens.ts childDir; nil: they stack or flow).
@@ -1024,7 +1072,9 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		}
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		uit_clip_kids(w, &d, elem, &ctx)
-		if clay.UI(elem)(d) do uit_kids_table(w, n, ctx)
+		if n.kind == .Row && .Wrap in n.flags {
+			uit_wrap_row(w, i, ctx, elem, d)
+		} else if clay.UI(elem)(d) do uit_kids_table(w, n, ctx)
 	case .Stack:
 		// children over each other (grid-area 1/1): the first in the flow, the rest floating on it
 		d := uit_decl(w, n, nil)
@@ -1346,7 +1396,7 @@ uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId) {
 	d := uit_decl(w, n, n.layout.dir)
 	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 	if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingGrow()
-	ratio := s.splits[uit_split_key(n^)] or_else 0.5
+	ratio := uit_split_ratio(s, i)
 	uit_item(w, i, ctx, elem)
 	handle := uit_elem(s, i, .Split)
 	if clay.UI(elem)(d) {
@@ -1372,12 +1422,52 @@ uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId) {
 	}
 }
 
+// The first side's share its children's grow weights give (along the split's axis, else across;
+// 0.5 when they give none): the core's ratio, which the bundled root writes as the two sides' weights.
+uit_grow_ratio :: proc(t: ^uiir.Tree, i: u32) -> f32 {
+	row := t.nodes[i].layout.dir == .Row
+	first, total := f32(0), f32(0)
+	for c := t.nodes[i].first_child; c != 0; c = t.nodes[c].next_sibling {
+		l := t.nodes[c].layout
+		main, cross := row ? l.w : l.h, row ? l.h : l.w
+		g := main.kind == .Grow ? main.v : cross.kind == .Grow ? cross.v : 0
+		if (main.kind == .Grow || cross.kind == .Grow) && g <= 0 do g = 1
+		if c == t.nodes[i].first_child do first = g
+		total += g
+	}
+	r := total > 0 && first > 0 ? first / total : 0.5
+	return r != r ? 0.5 : clamp(r, 0.05, 0.95)
+}
+
+// Split i's ratio as shown: the hand's (a drag, a key) while its children's grow weights stay what
+// they were when it was set; once they move (the drag's set_split came back from the core, an
+// equalize, another window) the weights' share again.
+uit_split_ratio :: proc(s: ^UI_Tree_State, i: u32) -> f32 {
+	key := uit_split_key(s.tree.nodes[i])
+	g := uit_grow_ratio(s.tree, i)
+	if r, ok := s.splits[key]; ok {
+		if b, has := s.split_base[key]; !has || b == g do return r
+		delete_key(&s.splits, key)
+		delete_key(&s.split_base, key)
+	}
+	return g
+}
+
+// The hand let go of split i (a drag's release, a key, a double-click): its Change, the ratio as
+// its value, when it has one (the bundled root's panes: set_split).
+@(private = "file")
+uit_split_commit :: proc(s: ^UI_Tree_State, i: u32) {
+	if s.tree.nodes[i].events[.Change] == 0 do return
+	uit_dispatch(s, i, .Change, fmt.tprintf("%.4f", uit_split_ratio(s, i)))
+}
+
 // A split's ratio set from a drag or a key: within [0.1, 0.9] and leaving each pane its least
 // side (UIT_SPLIT_MIN, or its first child's own min).
 @(private = "file")
 uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
 	t := s.tree
 	n := &t.nodes[i]
+	s.split_base[uit_split_key(n^)] = uit_grow_ratio(t, i)
 	lo, hi := f32(0.1), f32(0.9)
 	{
 		if b := clay.GetElementData(uit_elem(s, i)); b.found {
@@ -1503,6 +1593,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	}
 	cap :: proc(a: clay.SizingAxis, least, hi: f32) -> clay.SizingAxis {
 		if a.type == .Fixed do return clay.SizingFixed(min(a.constraints.sizeMinMax.min, hi))
+		if a.type == .Grow do return clay.SizingFixed(hi) // grown: the room the window leaves it (Settings)
 		lo := least
 		if a.type != .Percent do lo = max(lo, a.constraints.sizeMinMax.min)
 		return clay.SizingFit({min = min(lo, hi), max = hi})
@@ -1821,13 +1912,28 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 	t := s.tree
 	if t == nil do return false
 	id, it := uit_hit_node(s, x, y)
+	// a surface's own pixels (its terminal, editor, page or app) are the window's: a press there
+	// takes the tree's focus off what it had and goes on to the surface's handlers (and
+	// pane_press, which focuses its pane), as do a move, a release and the wheel
+	if it != nil && s.drag == 0 && it.role == .Node && t.nodes[it.index].kind == .Surface && t.nodes[it.index].events == {} {
+		#partial switch kind {
+		case .Down:
+			s.active = 0
+			uit_set_focus(s, 0)
+		case .Move:
+			s.hover = 0
+		}
+		return false
+	}
 	switch kind {
 	case .Move:
 		if s.drag != 0 {
 			if sp, ok := s.items[s.drag]; ok {
 				if b, found := uit_box(uit_elem(s, sp.index)); found {
+					// the handle's leading edge follows the pointer as it was pressed: the first
+					// side is then that wide (uit_split's percent of the whole split)
 					row := t.nodes[sp.index].layout.dir == .Row
-					r := row ? (x - b.x) / max(1, b.z) : (y - b.y) / max(1, b.w)
+					r := row ? (x - s.drag_grab - b.x) / max(1, b.z) : (y - s.drag_grab - b.y) / max(1, b.w)
 					uit_split_set(s, sp.index, r)
 				}
 			}
@@ -1848,8 +1954,16 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		}
 		s.active = id
 		if it.role == .Split_Handle {
-			s.drag = n.id
 			uit_set_focus(s, n.id)
+			if app.clicks >= 2 { // a double-click evens it
+				s.active = 0
+				uit_split_set(s, it.index, 0.5)
+				uit_split_commit(s, it.index)
+				return true
+			}
+			s.drag = n.id
+			s.drag_grab = px(UIT_SPLIT_HANDLE) / 2
+			if hb, found := uit_box(uit_elem(s, it.index, .Split)); found do s.drag_grab = n.layout.dir == .Row ? x - hb.x : y - hb.y
 			return true
 		}
 		// only a field keeps the keyboard on a click (a macOS control's way): a tab, button, row,
@@ -1871,6 +1985,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		was := s.active
 		s.active = 0
 		if s.drag != 0 {
+			if sp, ok := s.items[s.drag]; ok do uit_split_commit(s, sp.index)
 			s.drag = 0
 			return true
 		}
@@ -1985,7 +2100,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		}
 	}
 	if it.role == .Split_Handle {
-		cur := s.splits[uit_split_key(n^)] or_else 0.5
+		cur := uit_split_ratio(s, it.index)
 		#partial switch e.key_code {
 		case .LEFT, .UP:    uit_split_set(s, it.index, cur - 0.05)
 		case .RIGHT, .DOWN: uit_split_set(s, it.index, cur + 0.05)
@@ -1993,6 +2108,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		case .END:          uit_split_set(s, it.index, 0.9)
 		case:               return false
 		}
+		uit_split_commit(s, it.index)
 		return true
 	}
 	if it.role == .Node && n.kind == .Tree_Item && n.first_child != 0 {
@@ -2079,5 +2195,5 @@ ui_tree_split_ratio :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) -> f32 {
 	if s.tree == nil do return 0.5
 	idx := uit_index(s.tree, node)
 	if idx == 0 do return 0.5
-	return s.splits[uit_split_key(s.tree.nodes[idx])] or_else 0.5
+	return uit_split_ratio(s, idx)
 }

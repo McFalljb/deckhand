@@ -2,28 +2,38 @@
 -- (a project on another machine shows that machine's name: two Harbors stay apart), the
 -- harness (pi, Claude Code, Codex, Antigravity, Copilot; a harness that is not installed says
 -- so and cannot start) and its account, then Start: pi is new_chat, the others
--- new_claude_session with their harness. A new chat (no project) starts in Chats.
+-- new_claude_session with their harness. A new chat (no project) starts in Chats. Until one is
+-- picked the project is the one selected (⌘N selects Chats first, New session in project its own).
 -- Reads deck.view.workspaces and deck.view.settings (its harnesses: never their flags).
 local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 local ORDER = {"pi", "claude", "codex", "agy", "copilot"}
 
+-- The project picked, else the selected one when it is listed and there.
+local function project(p, st)
+	if st.project ~= 0 then return st.project end
+	for _, pr in ipairs(p.projects) do if pr.id == p.selected and not pr.missing then return pr.id end end
+	return 0
+end
+
 local function start(p, st)
-	if st.project == 0 then return nil end
+	local proj = project(p, st)
+	if proj == 0 then return nil end
 	local h = p.harness[st.harness]
 	if h ~= nil and not h.installed then return nil end
-	if st.harness == "pi" then return deck.act("new_chat", {project_id = st.project}) end
-	local args = {project_id = st.project, harness = st.harness}
+	if st.harness == "pi" then return deck.act("new_chat", {project_id = proj}) end
+	local args = {project_id = proj, harness = st.harness}
 	if st.account ~= "" then args.account = st.account end
 	return deck.act("new_claude_session", args)
 end
 
 local function view(p, st, compact)
 	local projects = {}
+	local chosen = project(p, st)
 	for _, pr in ipairs(p.projects) do
 		local name = (pr.name ~= "" and pr.name) or pr.label
 		local m = p.machines[pr.machine or 0]
 		projects[#projects + 1] = ui.menu_item{key = "project:" .. pr.id, label = name,
-			desc = m and ("on " .. m) or (pr.missing and "missing" or nil), selected = st.project == pr.id, disabled = pr.missing,
+			desc = m and ("on " .. m) or (pr.missing and "missing" or nil), selected = chosen == pr.id, disabled = pr.missing,
 			on_press = ui.intent("project", {id = pr.id})}
 	end
 	local harnesses = {}
@@ -57,7 +67,7 @@ return ui.component{
 		local harness, machines = {}, {}
 		for _, h in ipairs(se.harnesses or {}) do harness[h.id] = {installed = h.installed, accounts = h.accounts or {}, chosen = h.chosen or ""} end
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
-		return {projects = ws.items or {}, harness = harness, machines = machines}
+		return {projects = ws.items or {}, selected = ws.selected or 0, harness = harness, machines = machines}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

@@ -4370,6 +4370,93 @@ Loop_Finding_Merge_Confirm.b	var	{"loop_finding_merge_confirm":{"id":"user:pw@ba
 Loop_Finding_Merge_Confirm.c	log	{"type":"loop_finding_merge_confirm","id":"https://user:pass@host1329.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1329#frag","v":5000001330,"merge_token":"https://user:pass@host1331.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1331#frag"}
 Loop_Finding_Merge_Confirm.c	red	{"type":"loop_finding_merge_confirm","id":"https://user:pass@host1329.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1329#frag","v":5000001330,"merge_token":"<redacted>"}
 Loop_Finding_Merge_Confirm.c	var	{"loop_finding_merge_confirm":{"id":"https://user:pass@host1329.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1329#frag","v":5000001330,"merge_token":"https://user:pass@host1331.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1331#frag"}}
+Harness_Capabilities.zero	log	{"type":"harness_capabilities"}
+Harness_Capabilities.zero	var	{"harness_capabilities":{"harness":""}}
+Harness_Capabilities.a	log	{"type":"harness_capabilities","harness":"s1332 \"q\\\" \n\t ✓"}
+Harness_Capabilities.a	red	{"type":"harness_capabilities","harness":"<redacted 17 bytes>"}
+Harness_Capabilities.a	var	{"harness_capabilities":{"harness":"s1332 \"q\\\" \n\t ✓"}}
+Harness_Capabilities.b	log	{"type":"harness_capabilities","harness":"subagent"}
+Harness_Capabilities.b	red	{"type":"harness_capabilities","harness":"<redacted 8 bytes>"}
+Harness_Capabilities.b	var	{"harness_capabilities":{"harness":"subagent"}}
+Harness_Capabilities.c	log	{"type":"harness_capabilities","harness":"https://user:pass@host1332.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1332#frag"}
+Harness_Capabilities.c	red	{"type":"harness_capabilities","harness":"<redacted 119 bytes>"}
+Harness_Capabilities.c	var	{"harness_capabilities":{"harness":"https://user:pass@host1332.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1332#frag"}}
+Catalog_List.zero	log	{"type":"catalog_list"}
+Catalog_List.zero	var	{"catalog_list":{"project_id":0,"harness":"","model":"","kind":"","trace":"","compare":false}}
+Catalog_List.a	log	{"type":"catalog_list","project_id":36,"harness":"s1336 \"q\\\" \n\t ✓","model":"s1337 \"q\\\" \n\t ✓","kind":"s1338 \"q\\\" \n\t ✓","trace":"s1339 \"q\\\" \n\t ✓","compare":true}
+Catalog_List.a	red	{"type":"catalog_list","project_id":36,"harness":"<redacted 17 bytes>","model":"<redacted 17 bytes>","kind":"<redacted 17 bytes>","trace":"<redacted 17 bytes>","compare":true}
+Catalog_List.a	var	{"catalog_list":{"project_id":36,"harness":"s1336 \"q\\\" \n\t ✓","model":"s1337 \"q\\\" \n\t ✓","kind":"s1338 \"q\\\" \n\t ✓","trace":"s1339 \"q\\\" \n\t ✓","compare":true}}
+Catalog_List.b	log	{"type":"catalog_list","project_id":5000001335,"harness":"https://user:pw@host1336.example/p?q=1#f","model":"subagent","kind":"timer wk1338: wait","trace":"user:pw@bare1339.example/x"}
+Catalog_List.b	red	{"type":"catalog_list","project_id":5000001335,"harness":"<redacted 40 bytes>","model":"<redacted 8 bytes>","kind":"<redacted 18 bytes>","trace":"<redacted 26 bytes>"}
+Catalog_List.b	var	{"catalog_list":{"project_id":5000001335,"harness":"https://user:pw@host1336.example/p?q=1#f","model":"subagent","kind":"timer wk1338: wait","trace":"user:pw@bare1339.example/x","compare":false}}
+Catalog_List.c	log	{"type":"catalog_list","project_id":5000001335,"harness":"https://user:pass@host1336.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1336#frag","model":"https://user:pass@host1337.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1337#frag","kind":"https://user:pass@host1338.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1338#frag","trace":"https://user:pass@host1339.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1339#frag"}
+Catalog_List.c	red	{"type":"catalog_list","project_id":5000001335,"harness":"<redacted 119 bytes>","model":"<redacted 119 bytes>","kind":"<redacted 119 bytes>","trace":"<redacted 119 bytes>"}
+Catalog_List.c	var	{"catalog_list":{"project_id":5000001335,"harness":"https://user:pass@host1336.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1336#frag","model":"https://user:pass@host1337.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1337#frag","kind":"https://user:pass@host1338.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1338#frag","trace":"https://user:pass@host1339.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1339#frag","compare":false}}
+Catalog_Set_Activation.zero	log	{"type":"catalog_set_activation","tool_id":"","mode":""}
+Catalog_Set_Activation.zero	red	{"type":"catalog_set_activation","tool_id":"<redacted 0 bytes>","mode":"<redacted 0 bytes>"}
+Catalog_Set_Activation.zero	var	{"catalog_set_activation":{"project_id":0,"tool_id":"","mode":""}}
+Catalog_Set_Activation.a	log	{"type":"catalog_set_activation","project_id":39,"tool_id":"s1339 \"q\\\" \n\t ✓","mode":"s1340 \"q\\\" \n\t ✓"}
+Catalog_Set_Activation.a	red	{"type":"catalog_set_activation","project_id":39,"tool_id":"<redacted 17 bytes>","mode":"<redacted 17 bytes>"}
+Catalog_Set_Activation.a	var	{"catalog_set_activation":{"project_id":39,"tool_id":"s1339 \"q\\\" \n\t ✓","mode":"s1340 \"q\\\" \n\t ✓"}}
+Catalog_Set_Activation.b	log	{"type":"catalog_set_activation","project_id":5000001338,"tool_id":"user:pw@bare1339.example/x","mode":"shell sh1340: run it"}
+Catalog_Set_Activation.b	red	{"type":"catalog_set_activation","project_id":5000001338,"tool_id":"<redacted 26 bytes>","mode":"<redacted 20 bytes>"}
+Catalog_Set_Activation.b	var	{"catalog_set_activation":{"project_id":5000001338,"tool_id":"user:pw@bare1339.example/x","mode":"shell sh1340: run it"}}
+Catalog_Set_Activation.c	log	{"type":"catalog_set_activation","project_id":5000001338,"tool_id":"https://user:pass@host1339.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1339#frag","mode":"https://user:pass@host1340.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1340#frag"}
+Catalog_Set_Activation.c	red	{"type":"catalog_set_activation","project_id":5000001338,"tool_id":"<redacted 119 bytes>","mode":"<redacted 119 bytes>"}
+Catalog_Set_Activation.c	var	{"catalog_set_activation":{"project_id":5000001338,"tool_id":"https://user:pass@host1339.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1339#frag","mode":"https://user:pass@host1340.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1340#frag"}}
+Instruction_Plan.zero	log	{"type":"instruction_plan"}
+Instruction_Plan.zero	var	{"instruction_plan":{"project_id":0,"harness":"","apply":false}}
+Instruction_Plan.a	log	{"type":"instruction_plan","project_id":42,"harness":"s1342 \"q\\\" \n\t ✓","apply":true}
+Instruction_Plan.a	red	{"type":"instruction_plan","project_id":42,"harness":"<redacted 17 bytes>","apply":true}
+Instruction_Plan.a	var	{"instruction_plan":{"project_id":42,"harness":"s1342 \"q\\\" \n\t ✓","apply":true}}
+Instruction_Plan.b	log	{"type":"instruction_plan","project_id":5000001341,"harness":"subagent"}
+Instruction_Plan.b	red	{"type":"instruction_plan","project_id":5000001341,"harness":"<redacted 8 bytes>"}
+Instruction_Plan.b	var	{"instruction_plan":{"project_id":5000001341,"harness":"subagent","apply":false}}
+Instruction_Plan.c	log	{"type":"instruction_plan","project_id":5000001341,"harness":"https://user:pass@host1342.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1342#frag"}
+Instruction_Plan.c	red	{"type":"instruction_plan","project_id":5000001341,"harness":"<redacted 119 bytes>"}
+Instruction_Plan.c	var	{"instruction_plan":{"project_id":5000001341,"harness":"https://user:pass@host1342.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1342#frag","apply":false}}
+Setup_Template_Save.zero	log	{"type":"setup_template_save","name":"","harness":""}
+Setup_Template_Save.zero	red	{"type":"setup_template_save","name":"<redacted 0 bytes>","harness":"<redacted 0 bytes>"}
+Setup_Template_Save.zero	var	{"setup_template_save":{"id":"","name":"","harness":"","model":"","selections":[],"created_from":"","sync":false}}
+Setup_Template_Save.a	log	{"type":"setup_template_save","id":"s1344 \"q\\\" \n\t ✓","name":"s1345 \"q\\\" \n\t ✓","harness":"s1346 \"q\\\" \n\t ✓","model":"s1347 \"q\\\" \n\t ✓","selections":["s1349 \"q\\\" \n\t ✓","s1350 \"q\\\" \n\t ✓"],"created_from":"s1351 \"q\\\" \n\t ✓","sync":true}
+Setup_Template_Save.a	red	{"type":"setup_template_save","id":"<redacted 17 bytes>","name":"<redacted 17 bytes>","harness":"<redacted 17 bytes>","model":"<redacted 17 bytes>","selections":2,"created_from":"<redacted 17 bytes>","sync":true}
+Setup_Template_Save.a	var	{"setup_template_save":{"id":"s1344 \"q\\\" \n\t ✓","name":"s1345 \"q\\\" \n\t ✓","harness":"s1346 \"q\\\" \n\t ✓","model":"s1347 \"q\\\" \n\t ✓","selections":["s1349 \"q\\\" \n\t ✓","s1350 \"q\\\" \n\t ✓"],"created_from":"s1351 \"q\\\" \n\t ✓","sync":true}}
+Setup_Template_Save.b	log	{"type":"setup_template_save","id":"user:pw@bare1344.example/x","name":"shell sh1345: run it","harness":"https://user:pw@host1346.example/p?q=1#f","model":"subagent","selections":["user:pw@bare1349.example/x"],"created_from":"shell sh1350: run it"}
+Setup_Template_Save.b	red	{"type":"setup_template_save","id":"<redacted 26 bytes>","name":"<redacted 20 bytes>","harness":"<redacted 40 bytes>","model":"<redacted 8 bytes>","selections":1,"created_from":"<redacted 20 bytes>"}
+Setup_Template_Save.b	var	{"setup_template_save":{"id":"user:pw@bare1344.example/x","name":"shell sh1345: run it","harness":"https://user:pw@host1346.example/p?q=1#f","model":"subagent","selections":["user:pw@bare1349.example/x"],"created_from":"shell sh1350: run it","sync":false}}
+Setup_Template_Save.c	log	{"type":"setup_template_save","id":"https://user:pass@host1344.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1344#frag","name":"https://user:pass@host1345.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1345#frag","harness":"https://user:pass@host1346.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1346#frag","model":"https://user:pass@host1347.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1347#frag","selections":["https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag"],"created_from":"https://user:pass@host1350.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1350#frag"}
+Setup_Template_Save.c	red	{"type":"setup_template_save","id":"<redacted 119 bytes>","name":"<redacted 119 bytes>","harness":"<redacted 119 bytes>","model":"<redacted 119 bytes>","selections":1,"created_from":"<redacted 119 bytes>"}
+Setup_Template_Save.c	var	{"setup_template_save":{"id":"https://user:pass@host1344.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1344#frag","name":"https://user:pass@host1345.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1345#frag","harness":"https://user:pass@host1346.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1346#frag","model":"https://user:pass@host1347.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1347#frag","selections":["https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag"],"created_from":"https://user:pass@host1350.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1350#frag","sync":false}}
+Setup_Template_Apply.zero	log	{"type":"setup_template_apply","template_id":"","project_id":0}
+Setup_Template_Apply.zero	red	{"type":"setup_template_apply","template_id":"<redacted 0 bytes>","project_id":0}
+Setup_Template_Apply.zero	var	{"setup_template_apply":{"template_id":"","project_id":0,"mode":"","preview":false}}
+Setup_Template_Apply.a	log	{"type":"setup_template_apply","template_id":"s1347 \"q\\\" \n\t ✓","project_id":49,"mode":"s1349 \"q\\\" \n\t ✓","preview":true}
+Setup_Template_Apply.a	red	{"type":"setup_template_apply","template_id":"<redacted 17 bytes>","project_id":49,"mode":"<redacted 17 bytes>","preview":true}
+Setup_Template_Apply.a	var	{"setup_template_apply":{"template_id":"s1347 \"q\\\" \n\t ✓","project_id":49,"mode":"s1349 \"q\\\" \n\t ✓","preview":true}}
+Setup_Template_Apply.b	log	{"type":"setup_template_apply","template_id":"subagent","project_id":5000001348,"mode":"user:pw@bare1349.example/x"}
+Setup_Template_Apply.b	red	{"type":"setup_template_apply","template_id":"<redacted 8 bytes>","project_id":5000001348,"mode":"<redacted 26 bytes>"}
+Setup_Template_Apply.b	var	{"setup_template_apply":{"template_id":"subagent","project_id":5000001348,"mode":"user:pw@bare1349.example/x","preview":false}}
+Setup_Template_Apply.c	log	{"type":"setup_template_apply","template_id":"https://user:pass@host1347.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1347#frag","project_id":5000001348,"mode":"https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag"}
+Setup_Template_Apply.c	red	{"type":"setup_template_apply","template_id":"<redacted 119 bytes>","project_id":5000001348,"mode":"<redacted 119 bytes>"}
+Setup_Template_Apply.c	var	{"setup_template_apply":{"template_id":"https://user:pass@host1347.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1347#frag","project_id":5000001348,"mode":"https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag","preview":false}}
+Setup_Template_Sync.zero	log	{"type":"setup_template_sync","template_id":""}
+Setup_Template_Sync.zero	red	{"type":"setup_template_sync","template_id":"<redacted 0 bytes>"}
+Setup_Template_Sync.zero	var	{"setup_template_sync":{"template_id":"","preview":false}}
+Setup_Template_Sync.a	log	{"type":"setup_template_sync","template_id":"s1350 \"q\\\" \n\t ✓","preview":true}
+Setup_Template_Sync.a	red	{"type":"setup_template_sync","template_id":"<redacted 17 bytes>","preview":true}
+Setup_Template_Sync.a	var	{"setup_template_sync":{"template_id":"s1350 \"q\\\" \n\t ✓","preview":true}}
+Setup_Template_Sync.b	log	{"type":"setup_template_sync","template_id":"shell sh1350: run it"}
+Setup_Template_Sync.b	red	{"type":"setup_template_sync","template_id":"<redacted 20 bytes>"}
+Setup_Template_Sync.b	var	{"setup_template_sync":{"template_id":"shell sh1350: run it","preview":false}}
+Setup_Template_Sync.c	log	{"type":"setup_template_sync","template_id":"https://user:pass@host1350.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1350#frag"}
+Setup_Template_Sync.c	red	{"type":"setup_template_sync","template_id":"<redacted 119 bytes>"}
+Setup_Template_Sync.c	var	{"setup_template_sync":{"template_id":"https://user:pass@host1350.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1350#frag","preview":false}}
+Setup_Template_Unlink.zero	log	{"type":"setup_template_unlink","project_id":0}
+Setup_Template_Unlink.zero	var	{"setup_template_unlink":{"project_id":0}}
+Setup_Template_Unlink.a	log	{"type":"setup_template_unlink","project_id":4}
+Setup_Template_Unlink.a	var	{"setup_template_unlink":{"project_id":4}}
+Setup_Template_Unlink.b	log	{"type":"setup_template_unlink","project_id":5000001353}
+Setup_Template_Unlink.b	var	{"setup_template_unlink":{"project_id":5000001353}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	45d004bea0a3a721 21
@@ -4804,6 +4891,14 @@ loop_finding_decide	parse.digest	cc42dfb6725a8d70 71
 loop_finding_fix	parse.digest	44932065cfd7d1c5 41
 loop_finding_merge_preview	parse.digest	33e624122e7919a3 31
 loop_finding_merge_confirm	parse.digest	bfa3f85ddae1f1ff 41
+harness_capabilities	parse.digest	af60e5e81d340e44 21
+catalog_list	parse.digest	81e00b75bf159fea 71
+catalog_set_activation	parse.digest	b8ffc29f9e4f9b84 41
+instruction_plan	parse.digest	02ea8b02de1836bb 41
+setup_template_save	parse.digest	06162f390fdb00e4 81
+setup_template_apply	parse.digest	b70de2489085fddb 51
+setup_template_sync	parse.digest	688ce0efd9ca01ed 31
+setup_template_unlink	parse.digest	33916b536757c298 21
 atlas_cases_list	parse.digest	4f485702763a3328 61
 atlas_case_get	parse.digest	e5bdc7f1e57acaee 21
 atlas_case_mute	parse.digest	d4defefbfe535ff8 41

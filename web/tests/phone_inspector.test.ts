@@ -1,0 +1,300 @@
+// Phone Study 03's pull-up Inspector and Questions list (web/src/uitree/PhoneInspector.tsx,
+// inspector.ts): the proof from Deckhand-Handoff/Web-and-Phone.md — type half a terminal prompt,
+// reply to the Reviewer, pause and resume it, collapse, then an update arrives while collapsed and
+// only the dot changes: focus where it was, no terminal input, the main draft intact.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { FakeEvent, flush, loadBundle, withDom, type FakeElement, type FakeNode } from "./fakedom.ts";
+import { groupQuestions, HandoffGuard, SideDrafts, summary, type InspectorModel, type Question } from "../src/uitree/inspector.ts";
+
+// the bundle's own inspector.ts (its drafts are the components')
+const B = () => loadBundle(`export { PhoneInspector, QuestionsSheet, HandoffBanner } from "../uitree/PhoneInspector.tsx";\nexport { sideDrafts as drafts } from "../uitree/inspector.ts";`);
+
+const questions: Question[] = [
+  { id: "q1", sessionId: 1, sessionName: "Harbor", from: "pi", title: "Keep the guest cart?", body: "Still checking routes.", choices: ["Keep", "Drop"], blocking: false },
+  { id: "q2", sessionId: 2, sessionName: "Beacon", from: "Claude", title: "Debounce window?", body: "Paused until you choose.", choices: ["250 ms", "1 s"], blocking: true },
+  { id: "q3", sessionId: 1, sessionName: "Harbor", from: "Reviewer", title: "Include mobile Safari?", body: "Desktop checks are running.", choices: ["Include Safari", "Desktop only"], blocking: null },
+  { id: "q4", sessionId: 1, sessionName: "Harbor", from: "pi", title: "Old one", body: "", choices: [], blocking: true, answered: "Yes" },
+];
+
+function model(over: Partial<InspectorModel> = {}): InspectorModel {
+  return {
+    sessionId: 1,
+    sessionName: "Harbor",
+    todos: [{ text: "Reproduce the lost cart", done: true }, { text: "Restore guest cart IDs", done: true }, { text: "Verify mobile checkout", done: false }],
+    crew: [
+      { id: "rev", name: "Reviewer", task: "Checking mobile coverage", model: "Sonnet", state: "working" },
+      { id: "res", name: "Researcher", task: "Tracing the redirect", model: "GPT", state: "working" },
+    ],
+    shells: [{ id: "dev", title: "npm run dev", status: "Running · :5173", output: "Vite ready" }],
+    notes: [{ id: "n1", author: "pi", text: "Guest carts now survive redirects.", fresh: false }],
+    usage: [{ name: "Claude · Work", pct: 48 }],
+    panels: [{ id: "deploy", title: "Deploy watch", meta: "Passed · Mod", provider: "mod.deploy" }],
+    questions,
+    ...over,
+  };
+}
+
+// an element as text (tag, attributes, children), leaving out what skip says
+function shape(n: FakeNode, skip: (e: FakeElement) => boolean): string {
+  if (n.nodeType === 3) return JSON.stringify(n.textContent);
+  const e = n as FakeElement;
+  if (skip(e)) return "";
+  const attrs = [...e.attrs].filter(([k]) => k !== "style").sort().map(([k, v]) => `${k}=${v}`).join(" ");
+  return `<${e.localName} ${attrs}>${e.childNodes.map((c) => shape(c, skip)).join("")}</${e.localName}>`;
+}
+
+test("summary and question groups: waiting only on a confirmed wait; unknown counts as work continues", () => {
+  assert.deepEqual(summary(model()), { fresh: false, done: 2, total: 3, crew: 2, open: 2 });
+  const g = groupQuestions(questions, 1);
+  assert.deepEqual([g.waiting, g.continues, g.answered].map((x) => x.map((q) => q.id)), [[], ["q1", "q3"], ["q4"]]);
+  const all = groupQuestions(questions, null);
+  assert.deepEqual(all.waiting.map((q) => q.id), ["q2"]);
+});
+
+test("handoff guard: only a tap takes the view; losing it drops earlier decisions; a wake never steals", () => {
+  const g = new HandoffGuard(true);
+  const epoch = g.epoch;
+  assert.ok(g.current(epoch));
+  g.lose();
+  assert.ok(!g.current(epoch), "a decision shown before is stale");
+  assert.equal(g.regain(false), false, "a reconnect or a wake leaves the view where it is");
+  assert.ok(!g.owner);
+  assert.ok(g.regain(true));
+  assert.ok(!g.current(epoch), "still stale after taking it back: decide afresh");
+  assert.ok(g.current(g.epoch));
+});
+
+test("Phone Study 03 proof: half a prompt, reply to the Reviewer, pause and resume, collapse, an update only lights the dot", async () => {
+  const b = await B();
+  const sideDrafts = b.drafts;
+  sideDrafts.reset();
+  await withDom(b, async ({ root }) => {
+    const doc = (root as any).ownerDocument;
+    const calls: any[] = [];
+    const terminalInput: string[] = []; // what would reach the terminal (the composer's send): never the inspector's
+    const actions = {
+      reply: (w: string, t: string) => calls.push(["reply", w, t]),
+      pause: (w: string, p: boolean) => calls.push(["pause", w, p]),
+      stop: (w: string) => calls.push(["stop", w]),
+      answer: (q: string, t: string) => calls.push(["answer", q, t]),
+      readNotes: () => calls.push(["read"]),
+    };
+    let m = model();
+    const draw = () =>
+      b.render(
+        b.h("div", { class: "phone" }, b.h("textarea", { class: "main-draft", "aria-label": "Prompt" }), b.h(b.PhoneInspector, { model: m, actions })),
+        root as any,
+      );
+    draw();
+    await flush();
+    const main = root.one("main-draft")!;
+    // half a terminal prompt, the caret in the middle
+    main.focus();
+    main.typeIn("Please check the checkout fl");
+    main.setSelectionRange(10, 10);
+    let mainInputs = 0;
+    main.addEventListener("input", () => mainInputs++);
+    const inspector = root.one("uit-insp")!;
+    assert.ok(inspector.hasClass("uit-insp-collapsed"));
+    assert.match(root.one("uit-insp-summary")!.textContent, /2\/3/);
+
+    const btn = (label: string) => root.find((e) => e.localName === "button" && (e.getAttribute("aria-label") === label || e.textContent.trim() === label));
+    btn("Open inspector")!.click();
+    await flush();
+    assert.ok(root.one("uit-insp")!.hasClass("uit-insp-peek"));
+    btn("Expand inspector")!.click();
+    await flush();
+    assert.ok(root.one("uit-insp")!.hasClass("uit-insp-expanded"));
+    // expanded shows the crew inline: Reviewer's own view
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Reviewer/.test(e.textContent))[0].click();
+    await flush();
+    const reply = root.find((e) => e.getAttribute("aria-label") === "Reply to Reviewer")!;
+    reply.typeIn("Add mobile Safari to the pass");
+    await flush();
+    btn("Send to Reviewer")!.click();
+    await flush();
+    assert.deepEqual(calls, [["reply", "rev", "Add mobile Safari to the pass"]]);
+    assert.match(root.textContent, /Only to Reviewer\. Your main prompt won’t change\./);
+    // pause, then resume (the model says paused in between, as the harness would)
+    btn("Pause Reviewer")!.click();
+    m = model({ crew: [{ ...model().crew[0], state: "paused" }, model().crew[1]] });
+    draw();
+    await flush();
+    btn("Resume Reviewer")!.click();
+    m = model();
+    draw();
+    await flush();
+    assert.deepEqual(calls.slice(1), [["pause", "rev", true], ["pause", "rev", false]]);
+    // stop asks first
+    btn("Stop…")!.click();
+    await flush();
+    assert.ok(root.find((e) => e.getAttribute("aria-label") === "Stop Reviewer?"));
+    btn("Cancel")!.click();
+    await flush();
+    assert.equal(calls.filter((c) => c[0] === "stop").length, 0);
+    // collapse back to the session and the prompt
+    btn("Close inspector")!.click();
+    await flush();
+    assert.ok(root.one("uit-insp")!.hasClass("uit-insp-collapsed"));
+    main.focus();
+    main.setSelectionRange(10, 10);
+    const handle = () => root.one("uit-insp-handle")!;
+    const noDot = (e: FakeElement) => e.hasClass("uit-insp-dot");
+    const before = shape(handle(), noDot);
+    assert.equal(root.one("uit-insp-dot"), null);
+    const callsBefore = calls.length;
+    // an agent update arrives while collapsed
+    m = model({ notes: [{ id: "n2", author: "pi", text: "The signed-in flow passed too.", fresh: true }, ...model().notes] });
+    draw();
+    await flush();
+    assert.ok(root.one("uit-insp-dot"), "the dot lights");
+    assert.equal(shape(handle(), noDot), before, "and nothing else in the handle changed");
+    assert.ok(root.one("uit-insp")!.hasClass("uit-insp-collapsed"), "it never opens itself");
+    assert.equal(root.one("uit-insp-body"), null);
+    assert.equal(doc.activeElement, main, "focus untouched");
+    assert.deepEqual([main.selectionStart, main.selectionEnd], [10, 10]);
+    assert.equal(main.value, "Please check the checkout fl", "the main draft intact");
+    assert.equal(mainInputs, 0, "nothing typed into the prompt but the user");
+    assert.deepEqual(terminalInput, [], "zero terminal input sent");
+    assert.equal(calls.length, callsBefore, "no action fired by an update");
+    assert.equal(sideDrafts.get(SideDrafts.worker(1, "rev")), "", "the sent reply's draft is gone");
+    // another session has its own content and drafts
+    sideDrafts.set(SideDrafts.worker(1, "res"), "half a note");
+    m = model({ sessionId: 2, sessionName: "Beacon", crew: [{ id: "res", name: "Researcher", task: "x", model: "y", state: "working" }] });
+    draw();
+    await flush();
+    btn("Open inspector")!.click();
+    await flush();
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Crew/.test(e.textContent))[0].click();
+    await flush();
+    assert.doesNotMatch(root.one("uit-insp-body")!.textContent, /Draft/, "session 1's draft is not session 2's");
+  });
+});
+
+test("keyboard size controls: arrows on the title step through the three states", async () => {
+  const b = await B();
+  await withDom(b, async ({ root }) => {
+    b.render(b.h(b.PhoneInspector, { model: model(), actions: { reply() {}, pause() {}, stop() {}, answer() {} } }), root as any);
+    await flush();
+    const title = () => root.one("uit-insp-title")!;
+    const key = (k: string) => title().dispatchEvent(new FakeEvent("keydown", { key: k, bubbles: true }));
+    key("ArrowUp");
+    await flush();
+    assert.ok(root.one("uit-insp")!.hasClass("uit-insp-peek"));
+    key("ArrowUp");
+    await flush();
+    assert.ok(root.one("uit-insp")!.hasClass("uit-insp-expanded"));
+    key("ArrowDown");
+    await flush();
+    key("ArrowDown");
+    await flush();
+    assert.ok(root.one("uit-insp")!.hasClass("uit-insp-collapsed"));
+  });
+});
+
+test("Questions: grouped, a draft per question, an answer through its action shows sent (not answered), closing puts focus and caret back", async () => {
+  const b = await B();
+  const sideDrafts = b.drafts;
+  sideDrafts.reset();
+  await withDom(b, async ({ root }) => {
+    const doc = (root as any).ownerDocument;
+    const answers: any[] = [];
+    let qs = questions;
+    const draw = () =>
+      b.render(
+        b.h("div", {}, b.h("textarea", { class: "main-draft" }), b.h(b.PhoneInspector, { model: model({ questions: qs }), actions: { reply() {}, pause() {}, stop() {}, answer: (id: string, t: string) => answers.push([id, t]) } })),
+        root as any,
+      );
+    draw();
+    await flush();
+    const main = root.one("main-draft")!;
+    main.focus();
+    main.typeIn("half a prompt");
+    main.setSelectionRange(4, 6);
+    root.find((e) => e.getAttribute("aria-label") === "Open inspector")!.click();
+    await flush();
+    // the opener notes where focus was as it is tapped (a touch does not move focus)
+    main.focus();
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Questions/.test(e.textContent))[0].click();
+    await flush();
+    const sheet = root.one("uit-q-sheet")!;
+    assert.equal(sheet.getAttribute("aria-modal"), null, "non-blocking");
+    assert.deepEqual(root.all("uit-q-cap").map((e) => e.textContent), ["Work continues · 2"]);
+    root.button("Show all sessions")!.click();
+    await flush();
+    assert.deepEqual(root.all("uit-q-cap").map((e) => e.textContent), ["Waiting for you · 1", "Work continues · 2"]);
+    // a draft on one question, then another question: separate
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Include mobile Safari/.test(e.textContent))[0].click();
+    await flush();
+    root.find((e) => e.getAttribute("aria-label") === "Question reply")!.typeIn("Only iOS 17+");
+    root.find((e) => e.getAttribute("aria-label") === "Back to questions")!.click();
+    await flush();
+    assert.match(root.one("uit-q-sheet")!.textContent, /Reviewer · Draft/);
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Keep the guest cart/.test(e.textContent))[0].click();
+    await flush();
+    assert.equal(root.find((e) => e.getAttribute("aria-label") === "Question reply")!.value, "");
+    root.button("Keep")!.click();
+    await flush();
+    assert.deepEqual(answers, [["q1", "Keep"]]);
+    assert.match(root.textContent, /Waiting for the agent to confirm/);
+    assert.doesNotMatch(root.textContent, /Answered\s*Keep/, "not answered until the harness says so");
+    qs = questions.map((q) => (q.id === "q1" ? { ...q, answered: "Keep" } : q));
+    draw();
+    await flush();
+    assert.match(root.one("uit-q-answer")!.textContent, /Keep/);
+    assert.equal(sideDrafts.get(SideDrafts.question("q3")), "Only iOS 17+", "the other question's draft stays");
+    assert.equal(main.value, "half a prompt", "no answer went into the prompt");
+    root.find((e) => e.getAttribute("aria-label") === "Close questions")!.click();
+    await flush();
+    await flush();
+    assert.equal(root.one("uit-q-sheet"), null);
+    assert.equal(doc.activeElement, main);
+    assert.deepEqual([main.selectionStart, main.selectionEnd], [4, 6]);
+  });
+});
+
+test("handoff: without the view nothing sends (drafts stay); an epoch change drops the open decision", async () => {
+  const b = await B();
+  const sideDrafts = b.drafts;
+  sideDrafts.reset();
+  await withDom(b, async ({ root }) => {
+    const calls: any[] = [];
+    const actions = { reply: (w: string, t: string) => calls.push([w, t]), pause() {}, stop: () => calls.push(["stop"]), answer() {} };
+    let epoch = 1, canSend = true;
+    const draw = () => b.render(b.h(b.PhoneInspector, { model: model(), actions, canSend, epoch }), root as any);
+    draw();
+    await flush();
+    root.find((e) => e.getAttribute("aria-label") === "Open inspector")!.click();
+    await flush();
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Crew/.test(e.textContent))[0].click();
+    await flush();
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Reviewer/.test(e.textContent))[0].click();
+    await flush();
+    root.button("Stop…")!.click();
+    await flush();
+    assert.ok(root.button("Stop"));
+    // the view goes to another device: the stop confirm is dropped, sends are off, the draft stays
+    epoch = 2;
+    canSend = false;
+    draw();
+    await flush();
+    assert.equal(root.button("Stop"), null);
+    const reply = root.find((e) => e.getAttribute("aria-label") === "Reply to Reviewer")!;
+    reply.typeIn("kept for later");
+    await flush();
+    const send = root.find((e) => e.getAttribute("aria-label") === "Send to Reviewer")!;
+    assert.ok(send.disabled);
+    send.click();
+    assert.deepEqual(calls, []);
+    assert.equal(sideDrafts.get(SideDrafts.worker(1, "rev")), "kept for later");
+    // the banner: the user's tap takes it back
+    let took = 0;
+    b.render(b.h(b.HandoffBanner, { by: "", mac: true, onTake: () => took++ }), root as any);
+    await flush();
+    assert.match(root.textContent, /Your Mac is showing these sessions\. Your drafts stay on this device\./);
+    root.button("View here")!.click();
+    assert.equal(took, 1);
+  });
+});

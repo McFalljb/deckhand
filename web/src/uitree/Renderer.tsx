@@ -1,0 +1,604 @@
+// The UI tree as Preact elements: one component per node, keyed by Node_Id so a patch moves,
+// keeps or replaces exactly the nodes it names. A node whose object did not change is not drawn
+// again (store.ts keeps unchanged subtrees' objects). Everything a hand does stays here: typing in
+// a field (its draft and caret survive patches), IME composition, scrolling, split drags, focus
+// moves in a focus group. Only an activation (press, submit, select, toggle, change on leaving a
+// field, drop, context) goes to the core, through dispatch.
+//
+// Protected native nodes (approval, origin_label, attention, recovery) are drawn by the host's
+// own code and classes, never from a node's style or the tree's theme.
+
+import { Component, createContext, type ComponentChildren, type VNode } from "preact";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
+import { childDir, nodeStyle, placePopover, themeVars } from "./tokens.ts";
+import { DiffView, MarkdownView } from "./Surfaces.tsx";
+
+export interface RenderEnv {
+  tree: UiTree;
+  dispatch(node: string, event: EventKind, args?: Record<string, unknown>): boolean;
+  surface(node: UiNode): ComponentChildren;
+  natives?: Partial<Record<NativeKind, (node: UiNode, tree: UiTree) => ComponentChildren>>;
+  recover?(): void;
+}
+
+// The env behind a stable box: a node drawn again reads the env of that moment, and an unchanged
+// node is never drawn again only because the env object is new.
+export const UiEnv = createContext<{ current: RenderEnv }>({ current: null as unknown as RenderEnv });
+const useEnvBox = () => useContext(UiEnv);
+
+// sem.role: the ARIA role a component asks for (0: the kind's own).
+export const ROLES = ["", "region", "navigation", "list", "listitem", "status", "alert", "toolbar", "group", "heading", "main", "complementary", "banner", "search", "form", "article", "log"] as const;
+const KIND_ROLE: Partial<Record<UiNode["kind"], string>> = {
+  menu: "menu", menu_item: "menuitem", tree: "tree", tree_item: "treeitem", tabs: "tablist", tab: "tab", table: "table",
+  dialog: "dialog", tooltip: "tooltip", toggle: "switch", separator: "separator", focus_group: "group", virtual_list: "list",
+};
+const LIVE = [undefined, "polite", "assertive"] as const;
+// a focus group's arrows when its node says none: the kind's own
+const KIND_NAV: Partial<Record<UiNode["kind"], number>> = { menu: 1, tree: 1, tabs: 2, focus_group: 1 };
+const INTERACTIVE = new Set<UiNode["kind"]>(["button", "toggle", "field", "menu_item", "tree_item", "tab"]);
+
+// ---- focus groups: Arrow / Home / End / Escape over the items of one group ----
+
+function navItems(group: Element): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  const walk = (el: Element) => {
+    for (const c of Array.from(el.childNodes) as Element[]) {
+      if (c.nodeType !== 1) continue;
+      if (c.getAttribute("data-uit-group") !== null) continue; // a nested group moves its own
+      if (c.getAttribute("data-uit-item") !== null && c.getAttribute("aria-disabled") !== "true") out.push(c as HTMLElement);
+      walk(c);
+    }
+  };
+  walk(group);
+  return out;
+}
+
+const NEXT: Record<number, string[]> = { 1: ["ArrowDown"], 2: ["ArrowRight"], 3: ["ArrowDown", "ArrowRight"] };
+const PREV: Record<number, string[]> = { 1: ["ArrowUp"], 2: ["ArrowLeft"], 3: ["ArrowUp", "ArrowLeft"] };
+
+// Moves focus in group for key e (true: it was a group key and is handled).
+export function groupKey(group: HTMLElement, nav: number, e: KeyboardEvent): boolean {
+  if ((e as any).isComposing) return false;
+  const items = navItems(group);
+  if (!items.length) return false;
+  const active = group.ownerDocument.activeElement as HTMLElement | null;
+  const i = items.findIndex((el) => el === active || el.contains(active));
+  let to = -1;
+  if (NEXT[nav]?.includes(e.key)) to = i < 0 ? 0 : (i + 1) % items.length;
+  else if (PREV[nav]?.includes(e.key)) to = i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length;
+  else if (e.key === "Home") to = 0;
+  else if (e.key === "End") to = items.length - 1;
+  else if (e.key === "Escape" && i >= 0) {
+    group.focus({ preventScroll: true });
+    return true;
+  } else return false;
+  rove(items, to);
+  items[to].focus({ preventScroll: true });
+  return true;
+}
+
+// One tab stop per group: the item that has (or last had) focus.
+function rove(items: HTMLElement[], current: number) {
+  items.forEach((el, k) => el.setAttribute("tabindex", k === current ? "0" : "-1"));
+}
+
+function GroupBox(props: { nav: number; attrs: Record<string, any>; tag?: string; children: ComponentChildren }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const items = navItems(ref.current!);
+    const cur = items.findIndex((el) => el.getAttribute("tabindex") === "0");
+    rove(items, cur < 0 ? 0 : cur);
+  });
+  const Tag = (props.tag ?? "div") as any;
+  return (
+    <Tag
+      {...props.attrs}
+      ref={ref}
+      data-uit-group=""
+      tabIndex={-1}
+      onKeyDown={(e: KeyboardEvent) => {
+        if (groupKey(ref.current!, props.nav, e)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+      onFocusIn={(e: FocusEvent) => {
+        const items = navItems(ref.current!);
+        const i = items.findIndex((el) => el === e.target || el.contains(e.target as Node));
+        if (i >= 0) rove(items, i);
+      }}
+    >
+      {props.children}
+    </Tag>
+  );
+}
+
+// ---- fields: the draft and caret are the page's ----
+
+interface Draft {
+  value: string;
+  start: number;
+  end: number;
+}
+// by node id, so a field drawn again (a patch replacing an ancestor) gets back what was typed
+export const fieldDrafts = new Map<string, Draft>();
+
+function FieldView(props: { node: UiNode; attrs: Record<string, any> }) {
+  const { node } = props;
+  const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const composing = useRef(false);
+  const env = useEnvBox();
+  // mount: a kept draft (and where the caret was), else the node's text
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const d = fieldDrafts.get(node.id);
+    el.value = d ? d.value : node.text;
+    if (d) el.setSelectionRange(d.start, d.end);
+    const start = () => (composing.current = true);
+    const end = () => {
+      composing.current = false;
+      keep(el);
+    };
+    el.addEventListener("compositionstart", start);
+    el.addEventListener("compositionend", end);
+    return () => {
+      el.removeEventListener("compositionstart", start);
+      el.removeEventListener("compositionend", end);
+    };
+  }, []);
+  // a new text from the core: shown unless the user is typing here (focus, composition or a draft)
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const d = fieldDrafts.get(node.id);
+    if (d && d.value === node.text) fieldDrafts.delete(node.id); // the core caught up
+    else if (d || composing.current || el.ownerDocument.activeElement === el) return;
+    if (el.value !== node.text && !fieldDrafts.has(node.id)) el.value = node.text;
+  }, [node.text]);
+  const keep = (el: HTMLInputElement | HTMLTextAreaElement) => {
+    fieldDrafts.set(node.id, { value: el.value, start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length });
+  };
+  const multi = hasFlag(node, "wrap");
+  const Tag = (multi ? "textarea" : "input") as any;
+  return (
+    <Tag
+      {...props.attrs}
+      ref={ref}
+      data-uit-item=""
+      placeholder={node.sem.desc || undefined}
+      disabled={hasFlag(node, "disabled")}
+      aria-describedby={undefined}
+      onInput={(e: Event) => keep(e.currentTarget as HTMLInputElement)}
+      onKeyUp={(e: Event) => fieldDrafts.has(node.id) && keep(e.currentTarget as HTMLInputElement)}
+      onKeyDown={(e: KeyboardEvent) => {
+        if (e.key !== "Enter" || composing.current || (e as any).isComposing || (multi && !(e.metaKey || e.ctrlKey))) return;
+        e.preventDefault();
+        env.current.dispatch(node.id, "submit", { value: (e.currentTarget as HTMLInputElement).value });
+      }}
+      onBlur={(e: Event) => {
+        const el = e.currentTarget as HTMLInputElement;
+        if (fieldDrafts.has(node.id) && el.value !== node.text) env.current.dispatch(node.id, "change", { value: el.value });
+      }}
+    />
+  );
+}
+
+// ---- split panes: the ratio is the page's (kept per split key) ----
+
+const splitKey = (n: UiNode) => `deckhand.uitree.split.${n.layout.split || n.key || n.id}`;
+function readRatio(n: UiNode): number {
+  const v = Number(globalThis.localStorage?.getItem(splitKey(n)));
+  return v > 0.05 && v < 0.95 ? v : 0.5;
+}
+
+function SplitView(props: { node: UiNode; attrs: Record<string, any>; kids: VNode[] }) {
+  const { node } = props;
+  const [ratio, setRatio] = useState(() => readRatio(node));
+  const box = useRef<HTMLDivElement>(null);
+  const drag = useRef<number | null>(null);
+  const row = node.layout.dir === "row";
+  const set = (r: number) => {
+    const v = Math.min(0.9, Math.max(0.1, r));
+    setRatio(v);
+    try {
+      globalThis.localStorage?.setItem(splitKey(node), String(v));
+    } catch {
+      /* private mode */
+    }
+  };
+  const [first, ...rest] = props.kids;
+  return (
+    <div {...props.attrs} ref={box} class={props.attrs.class + (row ? " uit-split-row" : " uit-split-col")}>
+      <div class="uit-pane" style={{ flexBasis: `${ratio * 100}%` }}>{first}</div>
+      {rest.length ? (
+        <>
+          <div
+            class="uit-split-handle"
+            role="separator"
+            tabIndex={0}
+            aria-orientation={row ? "vertical" : "horizontal"}
+            aria-valuemin={10}
+            aria-valuemax={90}
+            aria-valuenow={Math.round(ratio * 100)}
+            aria-label={node.sem.label || "Resize panes"}
+            onPointerDown={(e: PointerEvent) => {
+              if (e.button !== 0) return;
+              drag.current = e.pointerId;
+              (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+            }}
+            onPointerMove={(e: PointerEvent) => {
+              if (drag.current !== e.pointerId || !box.current) return;
+              const r = box.current.getBoundingClientRect();
+              set(row ? (e.clientX - r.left) / Math.max(1, r.width) : (e.clientY - r.top) / Math.max(1, r.height));
+            }}
+            onPointerUp={() => (drag.current = null)}
+            onPointerCancel={() => (drag.current = null)}
+            onKeyDown={(e: KeyboardEvent) => {
+              const step = { ArrowLeft: -0.05, ArrowUp: -0.05, ArrowRight: 0.05, ArrowDown: 0.05 }[e.key as string];
+              if (step !== undefined) set(ratio + step);
+              else if (e.key === "Home") set(0.1);
+              else if (e.key === "End") set(0.9);
+              else return;
+              e.preventDefault();
+            }}
+          />
+          <div class="uit-pane uit-pane-rest">{rest}</div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+// ---- a virtual list: only the rows in view (fixed row height) ----
+
+export const VLIST_OVERSCAN = 6;
+function VirtualList(props: { node: UiNode; attrs: Record<string, any>; env: RenderEnv }) {
+  const { node, env } = props;
+  const ref = useRef<HTMLDivElement>(null);
+  const [top, setTop] = useState(0);
+  const first = node.children.length ? env.tree.nodes.get(node.children[0]) : undefined;
+  const rowH = first && first.layout.h.kind === "fixed" && first.layout.h.v > 0 ? first.layout.h.v : 28;
+  const viewH = ref.current?.clientHeight || 600;
+  const from = Math.max(0, Math.floor(top / rowH) - VLIST_OVERSCAN);
+  const to = Math.min(node.children.length, Math.ceil((top + viewH) / rowH) + VLIST_OVERSCAN);
+  return (
+    <div {...props.attrs} ref={ref} onScroll={(e: Event) => setTop((e.currentTarget as HTMLElement).scrollTop)}>
+      <div class="uit-vlist-pad" style={{ height: `${from * rowH}px` }} />
+      {node.children.slice(from, to).map((id) => (
+        <NodeView key={id} node={env.tree.nodes.get(id)!} parentDir="column" role="listitem" />
+      ))}
+      <div class="uit-vlist-pad" style={{ height: `${(node.children.length - to) * rowH}px` }} />
+    </div>
+  );
+}
+
+// ---- a tooltip: shown by its parent's hover or focus, placed as the native window places it ----
+
+function TooltipView(props: { node: UiNode; attrs: Record<string, any> }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [at, setAt] = useState<{ x: number; y: number; w: number } | null>(null);
+  useEffect(() => {
+    const el = ref.current!;
+    const host = el.parentNode as HTMLElement | null;
+    if (!host?.addEventListener) return;
+    const show = () => {
+      const r = host.getBoundingClientRect();
+      const win = globalThis.window as Window | undefined;
+      const p = placePopover([r.left, r.top, r.width, r.height], 280, 40, win?.innerWidth || 1280, win?.innerHeight || 800);
+      setAt({ x: p.x, y: p.y, w: p.w });
+    };
+    const hide = () => setAt(null);
+    for (const t of ["pointerenter", "focusin"]) host.addEventListener(t, show);
+    for (const t of ["pointerleave", "focusout"]) host.addEventListener(t, hide);
+    return () => {
+      for (const t of ["pointerenter", "focusin"]) host.removeEventListener(t, show);
+      for (const t of ["pointerleave", "focusout"]) host.removeEventListener(t, hide);
+    };
+  }, []);
+  return (
+    <span {...props.attrs} ref={ref} id={tipId(props.node.id)} hidden={!at} style={at ? { left: `${at.x}px`, top: `${at.y}px`, maxWidth: `${at.w}px` } : undefined}>
+      {props.node.text}
+    </span>
+  );
+}
+
+// ---- protected natives ----
+
+function NativeView(props: { node: UiNode; env: RenderEnv }) {
+  const { node, env } = props;
+  const own = env.natives?.[node.native]?.(node, env.tree);
+  const prov = env.tree.providers[node.provider];
+  let body: ComponentChildren = own;
+  if (own === undefined) {
+    switch (node.native) {
+      case "approval":
+        body = (
+          <>
+            <strong class="uit-native-title">{node.text || "Approval needed"}</strong>
+            <span class="uit-native-text">Review it in Deckhand’s confirmation bar. Nothing here approves it for you.</span>
+          </>
+        );
+        break;
+      case "origin_label":
+        body = <span class="uit-native-text">{node.text || `From ${prov?.id ?? "Deckhand"}`}</span>;
+        break;
+      case "attention":
+        body = <span class="uit-native-text">{node.text || "Needs you"}</span>;
+        break;
+      case "recovery":
+        body = (
+          <>
+            <strong class="uit-native-title">{node.text || "This part of the interface could not be shown"}</strong>
+            {env.recover ? (
+              <button type="button" class="uit-native-btn" onClick={() => env.recover?.()}>
+                Reload interface
+              </button>
+            ) : null}
+          </>
+        );
+        break;
+    }
+  }
+  return (
+    <div
+      class={`uit-native uit-native-${node.native}`}
+      data-uit-id={node.id}
+      data-protected=""
+      role={node.native === "approval" || node.native === "recovery" ? "alert" : "status"}
+      aria-label={node.sem.label || undefined}
+    >
+      {body}
+    </div>
+  );
+}
+
+// ---- nodes ----
+
+const descId = (id: string) => `uit-d-${id}`;
+const tipId = (id: string) => `uit-tip-${id}`;
+
+function treeLevel(tree: UiTree, n: UiNode): number {
+  let level = 1;
+  for (let p = tree.nodes.get(n.parent); p && level < 64; p = tree.nodes.get(p.parent)) if (p.kind === "tree_item") level++;
+  return level;
+}
+
+interface NodeProps {
+  node: UiNode;
+  parentDir: "row" | "column" | null;
+  role?: string; // the role the parent gives it (a table's rows and cells, a list's items)
+  childRole?: string;
+}
+
+export class NodeView extends Component<NodeProps> {
+  static contextType = UiEnv;
+  shouldComponentUpdate(next: NodeProps) {
+    const p = this.props;
+    return next.node !== p.node || next.parentDir !== p.parentDir || next.role !== p.role || next.childRole !== p.childRole;
+  }
+  render() {
+    return renderNode((this.context as { current: RenderEnv }).current, this.props);
+  }
+}
+
+function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
+  const { node: n } = props;
+  if (hasFlag(n, "hidden")) return null;
+  if (n.kind === "native") return <NativeView node={n} env={env} />;
+  const dispatch = (event: EventKind, args?: Record<string, unknown>) => (e?: Event) => {
+    if (hasFlag(n, "disabled")) return;
+    if (env.dispatch(n.id, event, args) && e && event !== "change") e.preventDefault?.();
+  };
+  const dir = childDir(n);
+  const kids = (role?: string, childRole?: string): VNode[] =>
+    n.children.map((id) => <NodeView key={id} node={env.tree.nodes.get(id)!} parentDir={dir} role={role ?? props.childRole} childRole={childRole} />);
+  const tips = n.children.filter((id) => env.tree.nodes.get(id)?.kind === "tooltip").map(tipId);
+  const described = [n.sem.desc && n.kind !== "field" ? descId(n.id) : "", ...tips].filter(Boolean).join(" ");
+  const selected = hasFlag(n, "selected");
+  const disabled = hasFlag(n, "disabled");
+  const cls = [
+    "uit-n",
+    `uit-k-${n.kind}`,
+    n.style.tone ? `uit-tone-${Math.min(n.style.tone, 5)}` : "",
+    n.style.weight ? `uit-w-${Math.min(n.style.weight, 3)}` : "",
+    n.style.motion ? `uit-m-${Math.min(n.style.motion, 3)}` : "",
+    hasFlag(n, "clip") ? "uit-clip" : "",
+    hasFlag(n, "wrap") ? "uit-wrap" : "",
+    selected ? "uit-sel" : "",
+    disabled ? "uit-dis" : "",
+    env.tree.providers[n.provider]?.trust !== "bundled" ? "uit-from-mod" : "",
+  ].filter(Boolean).join(" ");
+  const role = props.role ?? (n.sem.role ? ROLES[n.sem.role] : KIND_ROLE[n.kind]) ?? undefined;
+  const attrs: Record<string, any> = {
+    class: cls,
+    style: nodeStyle(n, props.parentDir),
+    role: role || undefined,
+    "data-uit-id": n.id,
+    "data-uit-key": n.key || undefined,
+    "aria-label": n.sem.label || undefined,
+    "aria-describedby": described || undefined,
+    "aria-live": LIVE[n.sem.live] ?? undefined,
+    "aria-disabled": disabled ? "true" : undefined,
+  };
+  if (n.focus.on || INTERACTIVE.has(n.kind)) attrs["data-uit-item"] = "";
+  if (n.focus.on && !INTERACTIVE.has(n.kind)) attrs.tabIndex = 0;
+  if (n.events[6]) {
+    attrs.onContextMenu = (e: MouseEvent) => {
+      if (env.dispatch(n.id, "context", { x: e.clientX, y: e.clientY })) e.preventDefault();
+    };
+  }
+  if (n.events[5]) {
+    attrs.onDragOver = (e: DragEvent) => e.preventDefault();
+    attrs.onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      env.dispatch(n.id, "drop", { text: e.dataTransfer?.getData("text/plain") ?? "" });
+    };
+  }
+  const desc = n.sem.desc && n.kind !== "field" ? <span id={descId(n.id)} class="uit-sr">{n.sem.desc}</span> : null;
+  const label = n.text || n.sem.label;
+  const nav = n.focus.nav || KIND_NAV[n.kind] || 0;
+
+  switch (n.kind) {
+    case "row":
+    case "column":
+    case "stack":
+    case "grid":
+    case "slot":
+    case "none":
+      if (n.kind === "slot" && !n.children.length) return null;
+      return (
+        <div {...attrs} data-slot={n.kind === "slot" ? n.key : undefined}>
+          {desc}
+          {kids()}
+        </div>
+      );
+    case "focus_group":
+    case "menu":
+    case "tree":
+    case "tabs":
+      return (
+        <GroupBox nav={nav} attrs={attrs}>
+          {desc}
+          {kids()}
+        </GroupBox>
+      );
+    case "split":
+      return <SplitView node={n} attrs={attrs} kids={kids()} />;
+    case "scroll":
+      return (
+        <div {...attrs} tabIndex={attrs.tabIndex ?? 0}>
+          {desc}
+          {kids()}
+        </div>
+      );
+    case "virtual_list":
+      return <VirtualList node={n} attrs={attrs} env={env} />;
+    case "spacer":
+      return <div {...attrs} aria-hidden="true" />;
+    case "separator":
+      return <div {...attrs} aria-orientation={props.parentDir === "row" ? "vertical" : "horizontal"} />;
+    case "text":
+      return (
+        <span {...attrs}>
+          {n.text}
+          {desc}
+          {kids()}
+        </span>
+      );
+    case "icon":
+      return <span {...attrs} data-icon={n.icon || n.text} aria-hidden={n.sem.label ? undefined : "true"} role={n.sem.label ? "img" : attrs.role} />;
+    case "badge":
+      return (
+        <span {...attrs}>
+          {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
+          {n.text}
+          {desc}
+        </span>
+      );
+    case "markdown":
+      return (
+        <div {...attrs}>
+          <MarkdownView src={n.text} />
+          {desc}
+        </div>
+      );
+    case "diff":
+      return (
+        <div {...attrs}>
+          <DiffView text={n.text} onNote={n.events[2] ? (note) => env.dispatch(n.id, "submit", { ...note }) : undefined} />
+          {desc}
+        </div>
+      );
+    case "button":
+    case "menu_item":
+      return (
+        <button {...attrs} type="button" disabled={disabled} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
+          {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
+          {label}
+          {desc}
+          {kids()}
+        </button>
+      );
+    case "toggle":
+      return (
+        <button {...attrs} type="button" aria-checked={selected ? "true" : "false"} disabled={disabled} onClick={dispatch("toggle", { on: !selected })}>
+          <span class="uit-toggle-track" aria-hidden="true">
+            <span class="uit-toggle-knob" />
+          </span>
+          {label}
+          {desc}
+        </button>
+      );
+    case "field":
+      return <FieldView node={n} attrs={attrs} />;
+    case "tree_item":
+      return (
+        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch("select")(e))} onKeyDown={(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), env.dispatch(n.id, "select"))}>
+          <span class="uit-tree-label">
+            {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
+            {label}
+          </span>
+          {desc}
+          {n.children.length ? <div role="group" class="uit-tree-group">{kids()}</div> : null}
+        </div>
+      );
+    case "tab":
+      return (
+        <button {...attrs} type="button" role="tab" aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch("select")}>
+          {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
+          {label}
+          {desc}
+        </button>
+      );
+    case "table":
+      return (
+        <div {...attrs}>
+          {desc}
+          {kids("row", "cell")}
+        </div>
+      );
+    case "dialog": {
+      const modal = (n.flags & FLAG.modal) !== 0;
+      return (
+        <div class={"uit-dialog-layer" + (modal ? " uit-modal" : "")}>
+          {modal ? <div class="uit-scrim" aria-hidden="true" /> : null}
+          <div
+            {...attrs}
+            aria-modal={modal ? "true" : undefined}
+            onKeyDown={(e: KeyboardEvent) => {
+              if (e.key === "Escape" && env.dispatch(n.id, "toggle", { open: false })) e.preventDefault();
+            }}
+          >
+            {n.text ? <h2 class="uit-dialog-title">{n.text}</h2> : null}
+            {desc}
+            {kids()}
+          </div>
+        </div>
+      );
+    }
+    case "tooltip":
+      return <TooltipView node={n} attrs={attrs} />;
+    case "surface":
+      return (
+        <div {...attrs} data-surface={n.surface.kind}>
+          {env.surface(n)}
+        </div>
+      );
+  }
+  return null;
+}
+
+// The whole tree, its theme as custom properties on the root element.
+export function UiTreeView(props: RenderEnv & { class?: string }) {
+  const box = useRef<{ current: RenderEnv }>({ current: props });
+  box.current.current = props;
+  const t = props.tree;
+  const root = t.root ? t.nodes.get(t.root) : undefined;
+  return (
+    <UiEnv.Provider value={box.current}>
+      <div class={"uit-root uit-p-" + t.profile + (props.class ? " " + props.class : "")} data-gen={t.gen} style={themeVars(t.theme)}>
+        {root ? <NodeView node={root} parentDir={null} /> : null}
+      </div>
+    </UiEnv.Provider>
+  );
+}

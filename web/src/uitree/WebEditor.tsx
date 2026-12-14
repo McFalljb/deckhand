@@ -1,0 +1,205 @@
+// The web code editor (DR-11/DR-14): a text area over the core's document (doc.ts DocClient), so
+// it works with the Mac's window closed and against a Linux-only core. Typing, the caret,
+// selection, scroll and IME composition are the page's; committed text goes as doc_edit batches.
+// Line numbers, find (⌘F / Ctrl+F), save (⌘S / Ctrl+S), undo and redo through the core, a dirty
+// mark, and when the file changed on disk under unsaved edits a banner: Compare, Reload, Keep mine,
+// Overwrite.
+
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
+import { DocClient, type DiffLine, type DocLink, type DocRow } from "./doc.ts";
+import { DiffView } from "./Surfaces.tsx";
+
+export interface EditorLink extends DocLink {
+  store?: { sections: Map<string, any>; subscribe(fn: () => void): () => void };
+}
+
+// The ⌘ (Ctrl off a Mac) chord of a key event: "s", "f", "z", "Z" (shifted) or "".
+function chord(e: KeyboardEvent): string {
+  const mac = /Mac|iPhone|iPad/.test(typeof navigator === "undefined" ? "" : navigator.platform);
+  if (!(mac ? e.metaKey : e.ctrlKey) || e.altKey) return "";
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  return e.shiftKey ? k.toUpperCase() : k;
+}
+
+export function WebEditor(props: { link: EditorLink; target: { tabId?: number; docId?: number; path?: string }; title?: string; onClient?: (c: DocClient) => void }) {
+  const client = useMemo(() => new DocClient(props.link, props.target), [props.target.tabId, props.target.docId, props.target.path]);
+  const [, tick] = useReducer((x: number) => x + 1, 0);
+  const bump = () => tick(0);
+  const area = useRef<HTMLTextAreaElement>(null);
+  const gutter = useRef<HTMLDivElement>(null);
+  const findBox = useRef<HTMLInputElement>(null);
+  const [find, setFind] = useState<string | null>(null);
+  const [compare, setCompare] = useState<DiffLine[] | null>(null);
+
+  useEffect(() => {
+    props.onClient?.(client);
+    const off = client.subscribe(bump);
+    void client.open();
+    const store = props.link.store;
+    const row = () => {
+      const rows = store?.sections.get("docs");
+      if (Array.isArray(rows)) client.setRow((rows as DocRow[]).find((r) => r.id === client.docId));
+    };
+    const offStore = store?.subscribe(row);
+    return () => {
+      off();
+      offStore?.();
+      client.dispose();
+    };
+  }, [client]);
+
+  // the core's text into the area when it differs (a snap, another client's batch): the caret
+  // where the client mapped it, the scroll kept; never while an IME composes
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el || client.loading || client.composing || el.value === client.local) return;
+    const top = el.scrollTop;
+    el.value = client.local;
+    el.setSelectionRange(client.selection[0], client.selection[1]);
+    el.scrollTop = top;
+  });
+
+  useEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    const start = () => client.setComposing(true);
+    const end = () => {
+      client.setComposing(false);
+      client.edit(el.value, [el.selectionStart, el.selectionEnd]);
+    };
+    el.addEventListener("compositionstart", start);
+    el.addEventListener("compositionend", end);
+    return () => {
+      el.removeEventListener("compositionstart", start);
+      el.removeEventListener("compositionend", end);
+    };
+  }, [client, client.loading]);
+
+  const lines = client.local.split("\n").length;
+  const matches = find ? countMatches(client.local, find) : 0;
+
+  const findNext = (back = false) => {
+    const el = area.current;
+    if (!el || !find) return;
+    const text = client.local;
+    const from = back ? el.selectionStart - 1 : el.selectionEnd;
+    let at = back ? text.lastIndexOf(find, Math.max(0, from)) : text.indexOf(find, from);
+    if (at < 0) at = back ? text.lastIndexOf(find) : text.indexOf(find);
+    if (at < 0) return;
+    el.setSelectionRange(at, at + find.length);
+    client.selection = [at, at + find.length];
+    tick(0);
+  };
+
+  const onKey = (e: KeyboardEvent) => {
+    if ((e as any).isComposing) return;
+    switch (chord(e)) {
+      case "s":
+        e.preventDefault();
+        void client.save();
+        return;
+      case "f":
+        e.preventDefault();
+        setFind(find ?? "");
+        queueMicrotask(() => findBox.current?.focus());
+        return;
+      case "z":
+        e.preventDefault();
+        void client.undo();
+        return;
+      case "Z":
+      case "y":
+        e.preventDefault();
+        void client.redo();
+        return;
+    }
+  };
+
+  const name = props.title || props.target.path || (client.docId ? `Document ${client.docId}` : "Document");
+  return (
+    <div class="uit-editor" onKeyDown={onKey}>
+      <div class="uit-editor-bar">
+        <span class="uit-editor-name">{name}</span>
+        {client.dirty ? <span class="uit-dirty" role="status" aria-label="Unsaved changes" title="Unsaved changes">●</span> : null}
+        {client.readonly ? <span class="uit-badge-ro">Read only</span> : null}
+        <span class="uit-grow" />
+        <button type="button" class="uit-btn" aria-label="Find" onClick={() => (setFind(find ?? ""), queueMicrotask(() => findBox.current?.focus()))}>Find</button>
+        <button type="button" class="uit-btn primary" disabled={!client.dirty || client.readonly} onClick={() => void client.save()}>Save</button>
+      </div>
+      {client.conflict ? (
+        <div class="uit-conflict" role="alert">
+          <span class="uit-grow">The file changed on disk while you have unsaved edits.</span>
+          <button type="button" class="uit-btn" onClick={async () => setCompare(await client.compare())}>Compare</button>
+          <button type="button" class="uit-btn" onClick={() => void client.reload()}>Reload</button>
+          <button type="button" class="uit-btn" onClick={() => void client.keep()}>Keep mine</button>
+          <button type="button" class="uit-btn danger" onClick={() => void client.overwrite()}>Overwrite</button>
+        </div>
+      ) : null}
+      {find !== null ? (
+        <div class="uit-find" role="search">
+          <input
+            ref={findBox}
+            class="uit-find-input"
+            aria-label="Find in document"
+            value={find}
+            onInput={(e) => setFind((e.currentTarget as HTMLInputElement).value)}
+            onKeyDown={(e: KeyboardEvent) => {
+              if (e.key === "Enter") (e.preventDefault(), findNext(e.shiftKey));
+              else if (e.key === "Escape") (e.preventDefault(), setFind(null), area.current?.focus());
+            }}
+          />
+          <span class="uit-muted" aria-live="polite">{find ? `${matches} found` : ""}</span>
+          <button type="button" class="uit-btn" onClick={() => findNext(true)}>Previous</button>
+          <button type="button" class="uit-btn" onClick={() => findNext()}>Next</button>
+          <button type="button" class="uit-btn" aria-label="Close find" onClick={() => setFind(null)}>×</button>
+        </div>
+      ) : null}
+      {compare ? (
+        <div class="uit-compare">
+          <div class="uit-editor-bar">
+            <span class="uit-grow">Disk (left) and your version</span>
+            <button type="button" class="uit-btn" onClick={() => setCompare(null)}>Close compare</button>
+          </div>
+          <DiffView files={[{ path: name, lines: compare }]} />
+        </div>
+      ) : null}
+      {client.error ? <div class="uit-editor-error" role="status">{client.error}</div> : null}
+      {client.loading ? (
+        <p class="uit-empty">Opening…</p>
+      ) : (
+        <div class="uit-editor-body">
+          <div class="uit-gutter" ref={gutter} aria-hidden="true">
+            {Array.from({ length: lines }, (_, i) => <div key={i} class="uit-ln">{i + 1}</div>)}
+          </div>
+          <textarea
+            ref={area}
+            class="uit-code"
+            spellcheck={false}
+            aria-label={name}
+            readOnly={client.readonly}
+            wrap="off"
+            onInput={(e) => {
+              const el = e.currentTarget as HTMLTextAreaElement;
+              if (!client.edit(el.value, [el.selectionStart, el.selectionEnd])) el.value = client.local;
+            }}
+            onSelect={(e) => {
+              const el = e.currentTarget as HTMLTextAreaElement;
+              client.selection = [el.selectionStart, el.selectionEnd];
+            }}
+            onScroll={(e) => {
+              if (gutter.current) gutter.current.scrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop;
+            }}
+            onBlur={() => client.flushNow()}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function countMatches(text: string, q: string): number {
+  if (!q) return 0;
+  let n = 0;
+  for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + q.length)) n++;
+  return n;
+}

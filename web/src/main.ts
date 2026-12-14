@@ -4,6 +4,7 @@
 import "@xterm/xterm/css/xterm.css";
 import "./theme.gen.css";
 import "./app.css";
+import "./uitree/uitree.css";
 
 import { start } from "./app/App.tsx";
 

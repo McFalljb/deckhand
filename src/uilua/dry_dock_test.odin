@@ -22,9 +22,10 @@ DD_WORKSPACES :: `{"selected":7,"items":[{"id":7,"label":"harbor","name":"Harbor
 	`{"id":"beacon","name":"Beacon","workspace":4,"project":0,"recipe":"r1","created_at":1,"last_opened_at":0,"resources":[]}],` +
 	`"dock_recipes":[{"id":"r1","name":"Review","description":"api only","tools":0,"resources":[{"alias":"api","method":"clone","source":"/src/a","branch":"","live_write":false}]}]}`
 
-// The create form, placed where both profiles have a slot (the navigator).
-@(private = "file")
-DD_PLACE_CREATE :: `return ui.component{id = "user.dd_place", slot = "workspace.navigator", order = 50, render = function() return ui.use("deckhand.dry_dock_create", {key = "c"}) end}`
+// Mount the Yard independently of root routing, in both profiles. Direct focus belongs to the stock overlay.
+DD_PLACE_CREATE :: `return ui.component{id = "user.dd_place", slot = "workspace.navigator", order = 50,
+select = function(v) return {direct = (v.status or {}).focus_widget == "dry_dock"} end,
+render = function(p) return p.direct and ui.row{key = "hidden", hidden = true} or ui.use("deckhand.dry_dock_create", {key = "yard"}) end}`
 
 dd_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package) -> bool {
 	host_init(h)
@@ -88,7 +89,7 @@ dd_fire :: proc(t: ^testing.T, h: ^Host, p: u8, event: string, args: string, pat
 // The workspace header and Resources view, and the reopen list, in both profiles.
 @(test)
 dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
-	pkg := dd_pkg(t)
+	pkg := dd_pkg(t, DD_PLACE_CREATE)
 	defer package_destroy(&pkg)
 	h: Host
 	defer host_destroy(&h)
@@ -137,36 +138,36 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 	host_effects_clear(&h)
 	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_workspace", "add", "add_button")
 	testing.expectf(t, len(h.effects) == 1 && !strings.contains(h.effects[0].json, `"branch"`), "a copy sends no branch: %v", h.effects[:])
-	// the reopen list: both docks and the recipe; a query narrows by every word
-	ro := dd_key(tree, "deckhand.dry_dock_reopen")
-	testing.expect(t, dd_under(tree, ro, "open_docks") != 0 && dd_under(tree, ro, "query") == 0, "the list starts behind its footer button")
-	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_reopen", "open_docks")
-	tree = &h.profiles[PROFILE_DESKTOP].tree
-	ro = dd_key(tree, "deckhand.dry_dock_reopen")
-	testing.expect(t, .Modal in tree.nodes[dd_under(tree, ro, "dialog")].flags, "the dock list floats over the navigator")
-	for k in ([]string{"dock:harbor", "dock:beacon", "recipes", "new", "query"}) do testing.expectf(t, dd_under(tree, ro, k) != 0, "%s listed", k)
-	testing.expect(t, .Selected in tree.nodes[dd_under(tree, ro, "dock:harbor")].flags, "the open dock is selected")
-	testing.expect(t, .Disabled in tree.nodes[dd_under(tree, ro, "dock:beacon")].flags, "a dock with no project and no path (a browser's view) cannot open here")
-	dd_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"HARBOR web"}`, "deckhand.dry_dock_reopen", "query")
-	tree = &h.profiles[PROFILE_DESKTOP].tree
-	ro = dd_key(tree, "deckhand.dry_dock_reopen")
-	testing.expect(t, dd_under(tree, ro, "dock:harbor") != 0 && dd_under(tree, ro, "dock:beacon") == 0 && dd_under(tree, ro, "recipe:r1") == 0, "narrowed")
-	// pressing a dock reopens it: select_project of its project
 	host_effects_clear(&h)
-	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_reopen", "dock:harbor")
-	testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"select_project","args":{"project_id":7}`), "reopened: %v", h.effects[:])
-	testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_DESKTOP].tree), "")
-	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_reopen", "close")
-	// compact: the list behind one button, then the same list
-	host_activate(&h, PROFILE_COMPACT)
-	ct := &h.profiles[PROFILE_COMPACT].tree
-	testing.expect_value(t, uiir.uiir_check(ct), "")
-	cro := dd_key(ct, "deckhand.dry_dock_reopen")
-	testing.expect(t, dd_under(ct, cro, "toggle") != 0 && dd_under(ct, cro, "dock:harbor") == 0, "compact: one button")
-	dd_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.dry_dock_reopen", "toggle")
-	ct = &h.profiles[PROFILE_COMPACT].tree
-	testing.expect_value(t, uiir.uiir_check(ct), "")
-	testing.expect(t, dd_under(ct, dd_key(ct, "deckhand.dry_dock_reopen"), "dock:harbor") != 0, "compact: the list")
+	// The Bridge enters a canvas, never a modal; inspecting a row does not open a project.
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		yard :: "deckhand.dry_dock_create"
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", p == PROFILE_DESKTOP ? "open_docks" : "toggle")
+		testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_left_tab"`) && strings.contains(h.effects[0].json, `"tab":"docks"`) && strings.contains(h.effects[0].json, `"keep_layout":true`), "docks route: %v", h.effects[:])
+		host_effects_clear(&h)
+		y := dd_key(tr, yard)
+		for k in ([]string{"dock:harbor", "dock:beacon", "recipes", "new", "query", "back_session"}) do testing.expectf(t, dd_under(tr, y, k) != 0, "%s listed", k)
+		testing.expect(t, dd_under(tr, y, "dialog") == 0 && .Selected in tr.nodes[dd_under(tr, y, "pick:harbor")].flags, "the selected dock is inspected on the canvas")
+		testing.expect(t, .Disabled in tr.nodes[dd_under(tr, y, "dock:beacon")].flags, "no project and no path: cannot open here")
+		testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, y, "back_session")), "Harbor · Ship it"), "named return to the active session")
+		dd_fire(t, &h, p, "press", "", yard, "pick:beacon")
+		testing.expect(t, len(h.effects) == 0 && strings.contains(dd_texts(tr, dd_under(tr, y, "dock_inspector")), "Beacon"), "selection changes only the Inspector")
+		dd_fire(t, &h, p, "change", `{"value":"HARBOR web"}`, yard, "query")
+		y = dd_key(tr, yard)
+		testing.expect(t, dd_under(tr, y, "dock:harbor") != 0 && dd_under(tr, y, "dock:beacon") == 0 && dd_under(tr, y, "recipe:r1") == 0, "narrowed")
+		testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, y, "dock_inspector")), "Edits affect the original"), "inspector follows filtered selection and warns about symlinks")
+		dd_fire(t, &h, p, "press", "", yard, "dock:harbor")
+		testing.expectf(t, len(h.effects) == 3 && strings.contains(h.effects[0].json, `"action":"select_project","args":{"project_id":7}`) && strings.contains(h.effects[1].json, `"action":"focus_session","args":{"session":5}`) && strings.contains(h.effects[2].json, `"tab":"sessions"`), "reopen the selected session: %v", h.effects[:])
+		host_effects_clear(&h)
+		dd_fire(t, &h, p, "press", "", yard, "back_session")
+		testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"set_left_tab"`) && strings.contains(h.effects[0].json, `"tab":"sessions"`) && strings.contains(h.effects[0].json, `"keep_layout":true`), "sessions route: %v", h.effects[:])
+		host_effects_clear(&h)
+		testing.expect_value(t, uiir.uiir_check(tr), "")
+		host_state_reset(&h, yard)
+		host_update(&h)
+	}
 	testing.expect_value(t, len(h.diags), 0)
 }
 
@@ -231,7 +232,7 @@ dry_dock_create_form :: proc(t: ^testing.T) {
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "review")
 		host_effects_clear(&h)
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "create")
-		testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"dry_dock_create"`) && strings.contains(h.effects[0].json, `"alias":"web"`), "create sent: %v", h.effects[:])
+		testing.expectf(t, len(h.effects) == 2 && strings.contains(h.effects[1].json, `"tab":"sessions"`) && strings.contains(h.effects[0].json, `"action":"dry_dock_create"`) && strings.contains(h.effects[0].json, `"alias":"web"`), "create sent: %v", h.effects[:])
 		// a recipe loads its rows
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "recipes")
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "recipe:r1")

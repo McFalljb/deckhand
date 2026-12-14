@@ -76,8 +76,8 @@ local function view(p, st, compact)
 		local resource = v.id == "resources"
 		local mode = v.id == "ide" and "files" or v.id
 		local active = resource and expanded or mode == p.mode
-		tabs[#tabs + 1] = ui.button{key = "view:" .. v.id, h = 26, pad = {0, 7}, label = v.label, selected = active,
-			bg = active and (ui.tokens.dock_sel or "sel") or nil, fg = active and (ui.tokens.dock_accent or "green") or "muted",
+		tabs[#tabs + 1] = ui.tab{key = "view:" .. v.id, h = 26, pad = {0, 7}, label = v.label, selected = active,
+			fg = active and (ui.tokens.dock_accent or "green") or "muted",
 			on_press = resource and ui.intent("resources", {dock = d.id}) or deck.act("set_left_tab", {tab = mode, keep_layout = true})}
 	end
 	for _, x in ipairs(p.docks) do
@@ -89,9 +89,10 @@ local function view(p, st, compact)
 	end
 	return ui.column{key = "dry_dock", gap = 3, pad = {5, 10}, bg = (ui.tokens.dock_bg or "rail"), border = (ui.tokens.dock_line or "line"), role = "region",
 		ui.row{key = "header", gap = 6, align = "center", wrap = true,
-			ui.icon{key = "kind", name = "folder", fg = (ui.tokens.dock_accent or "green")},
+			ui.icon{key = "kind", name = "anchor", fg = (ui.tokens.dock_accent or "green")},
 			ui.text{key = "name", d.name, weight = "semibold", role = "heading", wrap = true, fg = (ui.tokens.dock_accent or "green")},
 			ui.scroll{key = "mounts", axis = "x", grow = 1, ui.row{key = "pills", gap = 4, table.unpack(pills)}},
+			ui.button{key = "session", h = 26, label = "New session", icon = "file_shell", on_press = deck.act("set_focus", {widget = "picker"})},
 			ui.button{key = "new", h = 26, label = "New Dry Dock", icon = "plus", bg = (ui.tokens.dock_sel or "sel"), fg = (ui.tokens.dock_accent or "green"), on_press = deck.act("set_focus", {widget = "dry_dock"})}},
 		ui.row{key = "modes", gap = 5, align = "center", wrap = true,
 			ui.row{key = "views", gap = 3, role = "toolbar", wrap = true, table.unpack(tabs)},

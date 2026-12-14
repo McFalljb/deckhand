@@ -196,7 +196,7 @@ waveb_web_bulk_undo_disabled :: proc(t: ^testing.T) {
 
 @(test)
 waveb_dock_close_discards_review :: proc(t: ^testing.T) {
-	pkg := dd_pkg(t)
+	pkg := dd_pkg(t, DD_PLACE_CREATE)
 	defer package_destroy(&pkg)
 	h: Host
 	defer host_destroy(&h)
@@ -209,6 +209,7 @@ waveb_dock_close_discards_review :: proc(t: ^testing.T) {
 				wb_update(t, &h, "status", `{"focus_widget":"dry_dock"}`)
 			} else {
 				dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", "open_docks")
+				wb_sent(t, &h, "set_left_tab", `"tab":"docks"`)
 				dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "new")
 			}
 			form := dd_under(tr, tr.root, "deckhand.dry_dock_create")
@@ -229,9 +230,9 @@ waveb_dock_close_discards_review :: proc(t: ^testing.T) {
 				wb_sent(t, &h, "set_focus", `"widget":""`)
 				wb_update(t, &h, "status", `{"focus_widget":""}`)
 			} else {
-				dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", "close")
+				dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "close")
 			}
-			testing.expect(t, dd_under(tr, tr.root, "deckhand.dry_dock_create") == 0 && len(h.effects) == 0, "closed without creating")
+			testing.expect(t, dd_under(tr, tr.root, "dry_dock_wizard") == 0 && len(h.effects) == 0, "closed without creating")
 		}
 	}
 }
@@ -239,7 +240,7 @@ waveb_dock_close_discards_review :: proc(t: ^testing.T) {
 @(test)
 waveb_dock_review_and_routing :: proc(t: ^testing.T) {
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-		pkg := dd_pkg(t)
+		pkg := dd_pkg(t, DD_PLACE_CREATE)
 		defer package_destroy(&pkg)
 		h: Host
 		defer host_destroy(&h)
@@ -256,6 +257,7 @@ waveb_dock_review_and_routing :: proc(t: ^testing.T) {
 			wb_sent(t, &h, "set_left_tab", fmt.tprintf(`"tab":%q`, tab[1]))
 		}
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", p == PROFILE_DESKTOP ? "open_docks" : "toggle")
+		wb_sent(t, &h, "set_left_tab", `"tab":"docks"`)
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "recipes")
 		dd_fire(t, &h, p, "press", "", "recipe:r1")
 		testing.expect(t, len(h.effects) == 0 && dd_under(tr, tr.root, "row:1") != 0, "recipe only prefills")
@@ -276,7 +278,7 @@ waveb_dock_review_and_routing :: proc(t: ^testing.T) {
 		dd_fire(t, &h, p, "toggle", "", "ack")
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "create")
 		wb_sent(t, &h, "dry_dock_create", `"name":"Redesign"`, `"source_path":"/src/a"`, `"alias":"Harbor"`, `"method":"symlink"`, `"open":true`)
-		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", "close")
+		testing.expect(t, dd_under(tr, tr.root, "dry_dock_wizard") == 0, "create closes the wizard")
 		if p == PROFILE_DESKTOP {
 			wb_update(t, &h, "status", `{"focus_widget":"dry_dock"}`)
 			root := dd_under(tr, tr.root, "overlay:dry_dock")

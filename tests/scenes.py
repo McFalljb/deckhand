@@ -515,7 +515,8 @@ APP_INPUTS = ["src", "tools/deckhand-cli", "integrations/claude-code", "integrat
               "scripts/fetch-cef.sh", "scripts/check-minos.sh", "scripts/cache-archive.sh",
               "scripts/build-sqlite.sh", "scripts/build-zstd.sh", "scripts/build-web.sh", "scripts/entitlements",
               "assets", "vendor", "web/src", "web/tools", "web/build.mjs", "web/index.html", "web/package.json",
-              "web/package-lock.json", "docs/GUIDE.md", "docs/PROTOCOL.md", "tests/markdown"]
+              "web/package-lock.json", "docs/GUIDE.md", "docs/PROTOCOL.md", "tests/markdown",
+              "ui", "tools/deckhand-ui-host"]
 FAKE_APP_INPUTS = ["tests/fake-app", "src/native/frames_macos.m", "scripts/check-minos.sh", "build.sh"]
 # built into vendor/sokol-odin by build.sh itself: not inputs
 GENERATED = ("_metal_release.a",)

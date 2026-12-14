@@ -16,22 +16,87 @@
 
 ## Package Status Matrix
 
-| ID | Package | Status | Evidence / Commit |
-|---|---|---|---|
-| W00 | Baseline, inventory, #577 check, worktree | **Done** | Clean worktree at `643a9c1d`; `./build.sh` green; 2378/2378 Odin unit tests pass (incl. `#577` tests); 137/137 web tests pass; `W00-INVENTORY.md` |
-| W01 | Architectural contracts, `src/uiir`, `src/surface_registry.odin` | **In progress** | `W01-ARCHITECTURE.md` complete; W01-A `src/uiir` merged after R2 clean pass (`967d307c`, 13/13 tests); W01-B `src/surface_registry.odin` running |
-| W02 | Lua UI runtime (`src/lua_sandbox/ui_vm.odin`, `src/uilua`, `tools/deckhand-ui-host`, `src/core/ui_view.odin`, `src/core/ui_supervisor.odin`) | **In progress** | Wave 2 (`programmable-ide-uilua`) |
-| W03 | Transactional reload, rollback, pre-Lua recovery & diagnostics | **In progress** | Wave 2 (`programmable-ide-uilua`) |
-| W04 | Study 06 tokens/themes, native UI tree walker (`src/ui_tree.odin`), web/phone IR renderer (`web/src/uitree/`) | Pending | Wave 3A/3B |
-| W05 | Proof A: live Inspector section replacement, badge, broken reload recovery | Pending | Wave 3A |
-| W06 | Integrated desk proof: navigator, 2 tabs, split terminal/editor, Settings overlay, one-file user sidebar mod, desktop web (windowless + Linux), phone Inspector, perf/latency | Pending | Wave 3 |
-| W07 | Core-owned Document Service (`src/core/doc_*`), workspace/checkout IDs, IDE working sets, job owner vs run target | **Done** | Merged after R2 clean pass (`7dd9325a`, 61/61 combined W07+W08+W08A+docs+json_guard tests passing) |
-| W08 | Harness capability matrix, unified tool catalog/resolver, instruction plans, live-synced Setup Templates (`src/core/setup_templates.odin`), fixture adapter proof | **Done** | Merged after R2 clean pass (`a84b70e7`, 1098/1098 core tests, fixture adapter proof) |
-| W08A | Delegated Agent Access D16 (`src/core/delegation.odin`, provenance, grouped undo, safety-dial migration) | **Done** | Merged after R2 security pass (`af5f7a3e`, 16/16 delegation tests, 42/42 contract tests, `.Harness_Overlay` hardened) |
-| W09 | Full Desk, IDE, Inspector, Palette, Notifications, Handoff, Onboarding, Skipper (native + desktop web + phone) | Pending | Wave 4A |
-| W10 | Control Plane: Settings overlay + inline shared editor, Instructions, Tool Library, Project Tools, Context, Setups, Agent Access | Pending | Wave 4B |
-| W11 | Automation: Atlas Control Center, Ship's Log, Jobs | Pending | Wave 4C |
-| W12 | Dry Dock (4 methods, no lifecycle) | Pending | Wave 4D |
-| W13 | Mod SDK, API reference, component explorer, ported examples, packaged replacement proof | Pending | Wave 5A |
-| W14 | Cutover: Bundle ID flip (`dev.deckhand.app`), Skipper icons, delete all superseded Odin & Preact UI screens | Pending | Wave 5B/C |
-| W15 | Release Candidate: full CI/scenes/Linux/docs/adversarial review/evidence + owner-only checklist | Pending | Wave 5D |
+Commits are on `feat/programmable-ide` (`git log --oneline origin/main..b355fc68`: 73 commits over
+`643a9c1d`). Each package lists its feature commit, its review-fix commits and its merge.
+
+| ID | Package | Status | Commits | Evidence |
+|---|---|---|---|---|
+| W00 | Baseline, inventory, #577 check, worktree | **Done** | `1b666085` | Clean worktree at `643a9c1d`; `./build.sh` green; 2378/2378 Odin unit tests (incl. `#577`); 137/137 web tests; `W00-INVENTORY.md` |
+| W01 | Architectural contracts; `src/uiir` (W01-A); `src/surface_registry.odin` (W01-B) | **Done** | `1b666085`; A: `f28558ff`, `967d307c`, merge `c819bdc7`; B: `20a0810e`, `d2804da8`, merge `f5105aeb`; map `38bea43d` | `W01-ARCHITECTURE.md`; `src/uiir` 13/13 tests after R2 (golden vectors `tests/ui-wire/v1/`); registry shadow-mode equivalence proof, shadow removed at W14 |
+| W02 | Lua UI runtime (`src/lua_sandbox/ui_vm.odin`, `src/uilua`, `tools/deckhand-ui-host`, `src/core/ui_view.odin`, `src/core/ui_supervisor.odin`) | **Done** | `f1838861`, `9f33693b`, `ba8fa090`, merge `12fd5270` | Bundled/untrusted VM split, frozen `_ENV`s, registration caps, SIGPIPE-safe `posix_spawn` host; window/headless byte parity in `src/uilua` tests |
+| W03 | Transactional reload, rollback, pre-Lua recovery & diagnostics | **Done** | with W02 (`f1838861`, `9f33693b`, `ba8fa090`) | Rollback with file and line, late-failure quarantine, crash loop → safe mode, 100 mixed reloads without a leaked VM (`src/uilua`) |
+| W04 | Study 06 tokens/themes, native walker (`src/ui_tree.odin`), web/phone IR renderer (`web/src/uitree/`) | **Done** | native: `5daece1a`, `24420d36`, `897bbd09`, merge `4122c0f9`; web: `d6b53526`, `b01a48ea`, `c79ed3f6`, merge `c27118bd` | Study 06 + Graphite/Warm/Ghostty dark and light (`ui/deckhand/themes/`), contrast on every bundled palette; web renderer against the same golden vectors |
+| W05 | Proof A: live Inspector section replacement, badge, broken reload recovery | **Done** | `9cccf7ca`, `c6970f7d`, `f420c451`, merge `e02b9db8` | `w05_proof_a_inspector_live` (`src/ui_proof_test.odin`) |
+| W06 | Integrated desk proof (navigator, 2 tabs, split terminal/editor, Settings overlay, one-file user sidebar mod, desktop web windowless + Linux, phone Inspector, perf) | **Done** | with W05 (`9cccf7ca`, `c6970f7d`, `f420c451`, merge `e02b9db8`) | `w06_proof_b_integrated_desk_and_outside_mod`; `web/tests/w06_desk_proof.test.ts`; perf below |
+| W07 | Core-owned Document Service, workspace/checkout IDs, IDE working sets, job owner vs run target; live `doc.patch` + native `Doc_Win` client | **Done** | `a7226c13`, `7dd9325a`, merge `41a0933e`; docwin: `2449de7c`, `b1756747`, `02ce73c2`, merge `5f34c693` | 61/61 combined W07+W08+W08A+docs+json_guard tests at merge |
+| W08 | Harness capability matrix, tool catalog/resolver, instruction plans, live-synced Setup Templates, fixture adapter proof | **Done** | `006701de`, `a84b70e7`, merge `1809fb5d`; `50a2c83a` | 1098/1098 core tests at merge; fixture adapter proof |
+| W08A | Delegated Agent Access D16 (`src/core/delegation.odin`, provenance, grouped undo, safety-dial migration) | **Done** | `8b2956cb`, `a911140e`, merge `af5f7a3e`; `4753e190` | 16/16 delegation tests, 42/42 contract tests, `.Harness_Overlay` hardened |
+| W09 | Desk: The Bridge, tabs/panes, Project IDE, contextual Inspector (Crew), overlays, Palette, Notifications, Handoff, Onboarding | **Done** | `2977ce1e`, `5781841a`, `0facdc95`, merge `26094f76` | `src/uilua/w09_desk_test.odin`; uiir stable action slots |
+| W10 | Control Plane: Settings overlay + shared inline editor, Instructions, Tools, Templates, Agent Access | **Done** | `b504bcca`, `3e92a67b` | `src/uilua/w10_control_plane_test.odin`; `deck.view` projections |
+| W11 | Automation: Atlas Control Center, Ship's Log, Jobs, `job_owner_reassign` | **Done** | `b2414186`, `3e054258`, `99305516`, merge `0ac39c6a` | `src/uilua/w11_automation_test.odin`; any ledger write refreshes the Ship's Log |
+| W12 | Dry Dock (Clone, Worktree, Copy, Symlink; no lifecycle) | **Done** | `3c8a0132`, `6871dc36`, `3bb736f2`, merge `77b5504d` | `src/uilua/dry_dock_test.odin`; core service tests (credential-safe copies, bounded git, fail-closed load) |
+| W13 | Mod SDK, UI API reference, Edit UI component explorer, ported examples, packaged replacement proof | **Done** | `53c5749d`, `e2543c54`, `e9e2e322`, merge `5d32c9f1` | `docs/UI-API.md`; `src/uilua/w13_mod_sdk_test.odin`, `api_contract_test.odin` (drift guard) |
+| W14 | Cutover: bundle id flip, Skipper icons, zero legacy native and web UI | **Done** | flip: `1a8f2605`, `05d8d9dd`, `3273d26b`, merge `ed4a82e3`; web: `7ad3390b`, `89a55b8d`, `20e53770`, merge `c163cd82`; native: `6a7b4280`, `d45ba3cb`, `f61d80c0`, `7b6cd631`, merge `b355fc68` | Counts below |
+| W15 | Release candidate: CI, scenes, Linux, docs, adversarial review, evidence, owner-only checklist | **In progress** | docs/ledger/CI hygiene on `feat/pi-w15-docs`; RC fixes on the sibling `w15-rc` lane | CI covers `src/uiir`, `src/uilua` and the UI host on macOS and Linux; `ui/` and `tools/deckhand-ui-host` are scene app inputs; DEVELOPING/TESTING document the programmable UI |
+
+## Verified metrics
+
+- **W06 performance** (`w06_perf_budget_measurement`, `src/ui_proof_test.odin`; 200 runs, 243
+  nodes, unoptimized test build): desk frame (`ui_tree_build` + `ui_tree_commit`) p95 **0.44 ms**
+  against a 4 ms budget; incremental update (one selector change: `ui_view_json` + `host_update` +
+  patch) p95 **3.61 ms** against an 8 ms budget; **0 leaks** (every VM closed under the test's
+  tracking allocator). A W15 re-run at `b355fc68` on a loaded dev Mac (load average 8–13) printed
+  frame p95 0.52 ms and update p95 4.73 ms, still inside both budgets.
+- **W14 zero-legacy cutover**:
+  - **124** legacy Odin files deleted under `src/` (`git diff --diff-filter=D e02b9db8 b355fc68 --
+    src`); the `w14_no_legacy_screens` unit test fails if an Odin screen builder or a legacy hook
+    (`FRAME_OVERLAY_NAMES`, the registry shadow, `ui_hit(`, `DECKHAND_UI_TREE`) comes back.
+  - **11,858** legacy web lines deleted under `web/` (`git diff --numstat e02b9db8 c163cd82 --
+    web`); `web/tests/w14_cutover.test.ts` is the reachability guard: no legacy Preact screen is
+    reachable from the page.
+  - **Web bundle** at `b355fc68`: **514.8 KiB JS** (146.5 KiB gz, −19%) and **42.2 KiB CSS** (9.3
+    KiB gz, −46%), from `scripts/build-web.sh`; the reductions are against the pre-cutover bundle
+    as measured in the W14 review. **176/176** web tests (`cd web && npm test`).
+- **Bundle id flip** (W14 flip, decision L5): `dev.pi-desk.app` → `dev.deckhand.app`, `WINDOW_IDS`
+  in `src/trust/trust.odin`, `HOLDER_REV` 9 → 10 (`src/holder/holder.odin`,
+  `src/core/holder_install.odin`), v3 signing the default (the release gate refuses otherwise),
+  the Skipper app icon, and the data-dir move `pi-desk` → `Deckhand` with a symlink at the old
+  path (a pre-flip core is restarted, the old link collected).
+
+## Owner-Only Release Checklist
+
+These need the owner's hardware, accounts or credentials; no agent or CI job does them.
+
+- [ ] **Physical-device testing** on a real iPhone (iOS Safari) and a real Android phone (Chrome),
+  paired over web access: touch scroll in terminals (and **↓ Newest**), the dictation composer
+  (autocorrect, Send, drafts kept per tab), the quick-reply bar while an agent waits, pinch-zoom
+  of terminal text, **Web Push** (subscribe, a notification while backgrounded, tap to open), and
+  the pull-up Inspector with **View here** / **Take Back**.
+- [ ] **`git push`** of the integration branch, review and merge to `main`.
+- [ ] **Version tag** (`v*`) on the merged commit.
+- [ ] **Apple Developer ID** code signing and **notarization** of `Deckhand.app` (v3 signing with
+  `dev.deckhand.app`; `scripts/release.sh`, [DEVELOPING.md](../DEVELOPING.md#releases)).
+- [ ] **Release upload and publish**: the macOS release, the signed update manifest, and the Linux
+  tarball (`release-linux.yml` on the tag).
+
+### Scenes still on removed autotest steps
+
+W14 removed the `assert_tip`, `assert_palette` and `files_time` script steps (`src/autotest.odin`;
+an unknown step fails its scene). At `b355fc68` these scenes' scripts in `tests/scripts/` still
+use them (found by listing every script line's step against `autotest.odin`'s cases); they need
+porting to the Lua tree's steps before a full `./build.sh scenes --all` can pass:
+
+- **full** tier: `agent` (`agent.txt`), `agent-status`, `agy` (`agy-1.txt`), `agy-accounts`,
+  `bell`, `buttons`, `changes`, `claude-feeds`, `claude-runtime`, `claude-sessions`
+  (`claude-sessions-1.txt`), `codex` (`codex-1.txt`), `copilot` (`copilot-1.txt`), `dead-tab`,
+  `files` (`files-1.txt`: also `files_time`), `files-nested`, `harness-setup`
+  (`harness-setup-missing.txt`, `harness-setup-nix.txt`), `keep-sessions`
+  (`keep-sessions-2.txt`), `polish`, `reload`, `run-home` (`home.txt`), `sidebar`
+  (`sidebar-1.txt`), `subagents-v2`, `update`, `usage-claude`, `usage-codex`
+  (`usage-codex-1.txt`), `worktrees` (`worktrees-1.txt`);
+- **required** tier: `jobs` (`jobs.txt`), `settings` (`settings.txt`), `setup` (`setup.txt`,
+  `setup-accounts.txt`);
+- **manual** tier: `looks` (`looks.txt`).
+
+The sibling `w15-rc` lane owns `tests/scripts/`; this list is the state at `b355fc68`, not after
+its fixes.

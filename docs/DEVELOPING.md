@@ -12,7 +12,7 @@ Users start with the [README](../README.md) and the [user guide](GUIDE.md); the 
 4. [Pinned versions](#pinned-versions)
 5. [Releases](#releases) ([the Linux tarball](#the-linux-tarball), [update signing](#update-signing))
 6. [Contributing](#contributing)
-7. [Architecture](#architecture)
+7. [Architecture](#architecture) ([the programmable UI](#the-programmable-ui))
 8. [Looks](#looks)
 9. [Test mode and scenes](#test-mode-and-scenes)
 
@@ -826,6 +826,40 @@ ghostty/            Odin bindings for libghostty-vt
 autotest.odin       DECKHAND_SCRIPT test mode
 *_test.odin         unit tests (TESTING.md)
 ```
+
+### The programmable UI
+
+Since W14 every screen in the window and in a browser is composed in Lua: there are no Odin screen
+builders or Preact screens left. The design is
+[programmable-ide/W01-ARCHITECTURE.md](programmable-ide/W01-ARCHITECTURE.md); the API mods and
+users write against is [UI-API.md](UI-API.md). One package of components renders one semantic tree;
+the window lays it out natively and a browser draws the same tree.
+
+```
+ui/ (api.lua, deckhand/root.lua, components/*.lua, themes/*.lua)   the bundled package
+  + <data dir>/ui/ (the user's overrides and components) + approved mods' ui/
+      │ composed by src/uilua over src/lua_sandbox/ui_vm.odin (select/render pure, intents only act)
+      ▼ a uiir.Tree (src/uiir): nodes, keys, actions; ui.full / ui.patch on the wire
+  window: ui_host_bridge.odin  ── ui_tree.odin lays it out in Clay ── surface_registry.odin
+  browser: core/ui_supervisor.odin ── deckhand-ui-host ── ui.full/ui.patch ── web/src/uitree/
+```
+
+| Where | What |
+|---|---|
+| `ui/` | the bundled Lua package: `api.lua` (the `ui.*` constructors), `deckhand/root.lua` (the shell: navigator, work column, Inspector, Atlas, the overlays), `deckhand/components/` (The Bridge, the session list, Sessions · IDE · Jobs · Tools, the Inspector with Crew, Atlas's Control Center with Ship's Log, Settings, Dry Dock, Edit UI, …) and `deckhand/themes/` (Study 06, Graphite, Warm, Ghostty; each dark and light) |
+| `src/uiir/` | the shared UI IR: the node tree (`ir.odin`), `uiir_check` (`validate.odin`), `diff`/`apply` (`diff.odin`) and the `ui.full`/`ui.patch` codec (`codec.odin`). Pure: the core links it (`scripts/check-core-boundary.sh`) |
+| `src/lua_sandbox/ui_vm.odin` | the UI profile of the Lua sandbox: a persistent VM whose modules register in `.Load`, whose `select` and `render` are pure (side effects raise) and whose intents may act; `render`'s node table is walked straight into a `uiir.Tree_Builder` |
+| `src/uilua/` | the component host: slots, `extend`/`replace`/`wrap`, `ui.state`, selector invalidation, transactional reload with rollback and safe mode (`reload.odin`), resilient loading (`host_load`: a broken user or mod file left out with its file and line), the package reader (`package_load.odin`), themes (`theme.odin`), inspection for Edit UI (`inspect.odin`) and the headless line protocol (`headless.odin`) |
+| `src/ui_host_bridge.odin` | the window's own `uilua.Host` over `deck.view` projections of its replica (`core/ui_view.odin`); routes activations by provider trust (bundled, user, mod); Edit UI's native actions and the conflict pins (`<data dir>/ui/winners.json`) |
+| `src/ui_tree.odin` | the native walker: a `uiir.Tree` laid out as Clay elements keyed by node id; the hand's state (a field's draft, caret, IME, scroll, split ratios, focus) stays here; protected natives (approval, origin label, attention, recovery) are drawn by the host only |
+| `src/surface_registry.odin` | the Surface & Layer Registry: per frame, where each surface (terminal, editor, browser, app, Markdown, diff) draws, which layer paints what, what a point hits and the focus order; `surface_registry_check` runs its invariants every frame in test builds |
+| `src/core/ui_view.odin`, `src/core/ui_supervisor.odin` | the `deck.view` projections (redacted, per client) and the supervisor of the headless host |
+| `tools/deckhand-ui-host/` | the headless UI host: the core's child while a browser subscribes to the UI tree, stopped 60 s after the last one; JSON lines in (`view.full`/`view.delta`, `ui.subscribe`/`ui.event`/`ui.ack`), one `ui.full`/`ui.patch` per client profile (`desktop`, `compact`) out. It never reads a source from disk: the core sends the bytes |
+| `web/src/uitree/` | the browser's renderer of the same tree: `Host.tsx` (the page once paired), `Renderer.tsx` and `tokens.ts` (the same semantics as `ui_tree.odin`), `store.ts` (`ui.full`/`ui.patch` applied, acks), `Surfaces.tsx` and `WebEditor.tsx` (terminals and core-owned documents), `PhoneInspector.tsx` (Phone Study 03's pull-up Inspector) |
+
+The window builds `build/deckhand-ui-host` beside the mod host (`build.sh`'s `build_ui_host`; the
+bundle ships it in `Deckhand Core.app/Contents/MacOS/`, the Linux tarball beside
+`deckhand-mod-host`). How each part is tested: [TESTING.md](TESTING.md#the-programmable-ui).
 
 ### Data flow per terminal
 

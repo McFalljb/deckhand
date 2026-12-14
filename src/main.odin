@@ -724,7 +724,7 @@ event_os :: proc "c" (e: ^sapp.Event) {
 
 // The overlays the Lua root shows on a focus (ui/deckhand/root.lua OVERLAYS, Settings): Esc the
 // tree did not take gives the keyboard back to the pane.
-LUA_OVERLAY_FOCUS :: [?]string{"palette", "picker", "fleet", "usage", "notifications", "edit_ui", "settings", "atlas", "shortcuts"}
+LUA_OVERLAY_FOCUS :: [?]string{"palette", "picker", "fleet", "usage", "notifications", "edit_ui", "settings", "atlas", "shortcuts", "setup", "dry_dock"}
 
 lua_overlay_focused :: proc() -> bool {
 	for w in LUA_OVERLAY_FOCUS do if state.focus_widget == w do return true
@@ -801,7 +801,7 @@ event :: proc(e: ^sapp.Event) {
 			else do ui_do(core.Set_Home{open = true})
 			return
 		case (e.key_code == .COMMA || (e.key_code == .SLASH && !editor_takes_cmd_slash())) && only_cmd:
-			lua_overlay_toggle("settings")
+			lua_overlay_toggle(e.key_code == .SLASH ? "shortcuts" : "settings") // ⌘/: Settings on its Keyboard section
 			app.key_taken = true
 			return
 		case e.key_code == .N && cmd_shift:
@@ -810,7 +810,9 @@ event :: proc(e: ^sapp.Event) {
 			app.key_taken = true
 			return
 		case e.key_code == .ESCAPE && e.modifiers == 0 && lua_overlay_focused():
-			ui_do(core.Set_Focus{""})
+			// Set up Deckhand's Esc is its Skip (it opens by itself no more: setup_seen)
+			if state.focus_widget == "setup" do ui_do(core.Setup_Sheet{open = false})
+			else do ui_do(core.Set_Focus{""})
 			app.key_taken = true
 			return
 		}
@@ -821,6 +823,18 @@ event :: proc(e: ^sapp.Event) {
 			app.key_taken = true
 			return
 		}
+	}
+	// a Lua dialog (or Atlas's page) covers the panes: the keys, text and paste the tree left never
+	// reach a terminal the user cannot see (⌘ chords go on: the menus' and the panes' keys; a ⌃C
+	// never interrupts a hidden program)
+	#partial switch e.type {
+	case .KEY_DOWN, .KEY_UP, .CHAR:
+		if e.modifiers & sapp.MODIFIER_SUPER == 0 && ui_bridge_keys_contained() {
+			if e.type == .KEY_DOWN do app.key_taken = true
+			return
+		}
+	case .CLIPBOARD_PASTED:
+		if ui_bridge_keys_contained() do return
 	}
 	// a key that the window took (Enter, Esc) may close a field: its CHAR and KEY_UP events must
 	// not reach the terminal then
@@ -835,31 +849,39 @@ event :: proc(e: ^sapp.Event) {
 	// button is held), the focused one's for keys
 	fp := event_pane(e)
 	if e.type == .MOUSE_MOVE do pane_pointer_moved(e) // the pane it left hears it leave
+	// a pointer over a pane whose tab the tree does not show (Atlas's page stands in for the panes):
+	// none of its handlers gets the press, move or wheel (its terminal, editor, page or app is hidden)
+	hidden := false
+	#partial switch e.type {
+	case .MOUSE_DOWN, .MOUSE_MOVE, .MOUSE_SCROLL:
+		hidden = fp != nil && !pane_shown(fp)
+	}
 	old_ids := ids_pane_begin(fp) // its bars' Clay ids (pane_chrome.odin)
 	defer ids_pane_end(old_ids)
 	// the editor's find/replace/go-to fields take Enter, Esc and ⌘G first
 	if editor_bar_focused() && editor_bar_key(active_editor(), e) do return
 	if browser_url_key(fp, e) do return // a browser tab's URL field: Enter and Esc (browser_nav.odin)
-	if browser_polish_event(fp, e) { // a browser tab's ⌘F, zoom keys, pointer shape (browser_polish.odin)
+	if !hidden && browser_polish_event(fp, e) { // a browser tab's ⌘F, zoom keys, pointer shape (browser_polish.odin)
 		if e.type == .KEY_DOWN do confirm_bar_clear_focus()
 		return
 	}
-	if term_search_event(fp, e) { // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
+	if !hidden && term_search_event(fp, e) { // a terminal tab's ⌘F find bar, ⌘G/⇧⌘G, prompt jumps (term_search.odin)
 		if e.type == .KEY_DOWN do confirm_bar_clear_focus()
 		return
 	}
-	if surface_field_event(e) do return // a surface bar's focused field: typing, paste, a press in it (pane_chrome.odin)
-	if markdown_event(fp, e) do return // a Markdown tab's preview: wheel, keys, links (markdown_view.odin)
+	if !hidden && surface_field_event(e) do return // a surface bar's focused field: typing, paste, a press in it (pane_chrome.odin)
+	if !hidden && markdown_event(fp, e) do return // a Markdown tab's preview: wheel, keys, links (markdown_view.odin)
 	// an editor tab: its keys while it has the keyboard, mouse and wheel over it
 	// (under a Markdown preview only its find bar: the source editor is hidden)
-	if ed := pane_editor(fp); ed != nil && (!md_preview_shown(fp) || e.type == .MOUSE_DOWN) && editor_event(ed, e) do return
-	if annot_event(fp, e) do return // a browser tab's comment mode (browser_annotate.odin)
-	if browser_event(fp, e) do return // a browser tab on screen: the page gets it (browser.odin)
-	if app_event(fp, e) do return // an app tab on screen: the app gets it (app_tab.odin)
+	if ed := pane_editor(fp); !hidden && ed != nil && (!md_preview_shown(fp) || e.type == .MOUSE_DOWN) && editor_event(ed, e) do return
+	if !hidden && annot_event(fp, e) do return // a browser tab's comment mode (browser_annotate.odin)
+	if !hidden && browser_event(fp, e) do return // a browser tab on screen: the page gets it (browser.odin)
+	if !hidden && app_event(fp, e) do return // an app tab on screen: the app gets it (app_tab.odin)
 	// the session on screen's, whichever machine's: another machine's terminals are relayed copies
 	// and its tabs' commands run there (machine_route.odin)
 	t := active_view()
 	mt := pane_view(fp) // the pointer's: the pane under it (or holding its press)
+	if hidden do mt = nil
 	tab := core.active_tab_view()
 	cs := core.cur_view()
 	kt := key_view()

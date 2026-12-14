@@ -1246,7 +1246,9 @@ autotest_step :: proc() {
 			else do at.asserts += strings.has_prefix(cmd, "assert_") ? 1 : 0
 			if app_wait.kind != "" do return
 		case:
-			log("unknown command", cmd)
+			// a step this build has no longer (or a typo) fails the scene: never one that passes
+			// without exercising anything
+			script_fail(fmt.tprintf("unknown script step %q", cmd))
 		}
 	}
 }

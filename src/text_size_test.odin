@@ -2,8 +2,8 @@ package main
 
 // The gear's text size (Settings.text_size): the command (its JSON: tests/command-codec/golden.txt),
 // saving and restoring it, the fonts it opens, proportional measuring at each size (text
-// field caret and clicks, ellipsis), the gear's keyboard order. The layout at
-// every size is checked in layout_audit_test.odin.
+// field caret and clicks, ellipsis), the gear's keyboard order. The window's layout invariants
+// hold on every frame the tree lays out (surface_registry_check: ui_proof_test.odin).
 
 import "base:runtime"
 import "core:strings"

@@ -57,12 +57,23 @@ proof_runs: [dynamic]string // the command types the bridge ran (cfg.run)
 @(private = "file")
 proof_run :: proc(cmd: core.Command) -> core.Result {
 	append(&proof_runs, strings.clone(core.command_type(cmd), context.temp_allocator))
+	#partial switch c in cmd {
+	case core.Open_File:    append(&proof_opened, strings.clone(c.path, context.temp_allocator))
+	case core.Set_Home_Dir: append(&proof_opened, fmt.tprintf("home:%s:%v", c.path, c.setup))
+	case core.Set_Left_Tab: append(&proof_opened, fmt.tprintf("left_tab:%v", c.tab))
+	}
 	if ma, ok := cmd.(core.Mod_Action); ok do append(&proof_mod_actions, fmt.aprintf("%s/%s", ma.mod_id, ma.action_id, allocator = context.temp_allocator))
 	return {ok = true}
 }
 
 @(private = "file")
 proof_mod_actions: [dynamic]string // each mod.action the bridge raised: "mod_id/action_id"
+
+@(private = "file")
+proof_opened: [dynamic]string // open_file's paths, set_home_dir's "home:<path>:<setup>", set_left_tab's "left_tab:<tab>"
+
+@(private = "file")
+proof_actions_ran: [dynamic]string // the window actions the bridge ran (ui_bridge_action_run)
 
 // A desk: two sessions; the current one (5) has a pi tab 7 and an editor tab 8 in two panes and a
 // shell 9; five more agents in session 4 (the Crew), the first named in CJK/emoji; one pending
@@ -72,6 +83,7 @@ proof_state :: proc(settings_open := false) -> core.State {
 	a := context.temp_allocator
 	s: core.State
 	s.version = 41
+	s.layout.left_open, s.layout.right_open = true, true // as State's own default (core/state.odin)
 	s.projects = make([dynamic]core.Project, a)
 	append(&s.projects, core.Project{id = 1, label = "deckhand", name = "deckhand", cwd = "/tmp/deckhand"})
 	s.selected_project = 1
@@ -136,6 +148,8 @@ proof_setup :: proc(t: ^testing.T) -> bool {
 	for len(surface_registry.surfaces) > 0 do surface_forget(surface_registry.surfaces[0].view)
 	surface_counters = {}
 	proof_runs = make([dynamic]string, context.temp_allocator)
+	proof_opened = make([dynamic]string, context.temp_allocator)
+	proof_actions_ran = make([dynamic]string, context.temp_allocator)
 	return true
 }
 
@@ -1130,5 +1144,482 @@ w14_no_legacy_screens :: proc(t: ^testing.T) {
 	hooks, herr := os.read_entire_file(fmt.tprintf("%s/core/test_hooks.odin", #directory), context.temp_allocator)
 	if testing.expect(t, herr == nil, "read core/test_hooks.odin") {
 		for b in banned do testing.expectf(t, !strings.contains(string(hooks), b), "core/test_hooks.odin still names %q", b)
+	}
+}
+
+// ---- W14 round-1 review: the cutover's routes ----
+
+@(private = "file")
+proof_action_record :: proc(id: string) {append(&proof_actions_ran, strings.clone(id, context.temp_allocator))}
+
+// The item's activation through the tree's own routing (keyboard: focus, Enter), as a click on
+// it does; it need not be on screen (a row scrolled out of a list).
+@(private = "file")
+proof_activate :: proc(b: ^UI_Host_Bridge, id: uiir.Node_Id) -> bool {
+	if id == 0 || id not_in b.tree_state.items do return false
+	ui_tree_focus(&b.tree_state, id)
+	e := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
+	return ui_bridge_key(b, &e)
+}
+
+// A bridge over the desk with the stock package (and the user's files), its views synced and laid
+// out twice; ui_bridge_live is it, every window action it runs recorded.
+@(private = "file")
+proof_open :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State, dir: string) -> bool {
+	ok := ui_bridge_init(b, {ui_dir = PROOF_UI_DIR, data_dir = dir, profile = uilua.PROFILE_DESKTOP, run = proof_run})
+	if !testing.expectf(t, ok, "loads: %v", b.host.diags[:]) do return false
+	ui_bridge_sync_views(b, s)
+	proof_frame(t, b, "open")
+	proof_frame(t, b, "open settled")
+	return ui_bridge_tree(b) != nil
+}
+
+// s's focus moved (a version), synced and laid out.
+@(private = "file")
+proof_focus :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s: ^core.State, widget: string, loc := #caller_location) -> ^uiir.Tree {
+	s.focus_widget = widget
+	s.version += 1
+	ui_bridge_sync_views(b, s)
+	proof_frame(t, b, widget, loc)
+	proof_frame(t, b, widget, loc)
+	return ui_bridge_tree(b)
+}
+
+@(private = "file")
+NATIVE_LUA :: `return ui.component{id = "user.native", slot = "workspace.inspector", order = 40,
+	render = function()
+		return ui.column{key = "native_box", ui.button{key = "sneaky", label = "Set up",
+			on_press = {action = "setup", kind = "native"}}}
+	end}
+`
+
+// R1 (sec P1): Settings' "Open…" rows are window actions (actions.odin) sent as a bundled native
+// dispatch: the window runs them as the user's click (action_run). An unknown id is refused, and a
+// user (or mod) provider's native dispatch is refused even for a real action id.
+@(test)
+w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("w14r1set", {"components/native.lua", NATIVE_LUA})
+	defer proof_rm(dir)
+	s := proof_state(settings_open = true)
+	old_run := ui_bridge_action_run
+	ui_bridge_action_run = proof_action_record
+	defer ui_bridge_action_run = old_run
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	tree := ui_bridge_tree(&b)
+	// Settings › General: the Set up Deckhand row's Open…
+	row := proof_find(tree, "setting:setup")
+	open := proof_id(tree, "control:setup", row)
+	if !testing.expect(t, row != 0 && open != 0, "Settings' Set up Deckhand row and its Open…") do return
+	testing.expect(t, proof_activate(&b, open), "Open… activates")
+	testing.expectf(t, slice.contains(proof_actions_ran[:], "setup"), "the window action ran (%v, %v)", proof_actions_ran[:], b.host.diags[:])
+	testing.expect_value(t, b.counters.effects_refused, 0)
+	// every registry row naming a window action reaches it
+	n := 0
+	for r in core.SETTINGS do if r.action != "" && action_by_id(r.action) != nil {
+		testing.expectf(t, ui_bridge_native(&b, r.action, nil) == "", "%s: Settings' %s runs", r.id, r.action)
+		n += 1
+	}
+	testing.expect(t, n >= 5, "sometimes: rows with window actions")
+	// a row with no window action has no button that would do nothing
+	dead := 0
+	for r in core.SETTINGS do if r.action == "" && (r.kind == .Button || r.kind == .Status || r.kind == .List || r.kind == .Grid) {
+		testing.expectf(t, proof_find(tree, fmt.tprintf("control:%s", r.id)) == 0, "%s: no dead Open…", r.id)
+		if proof_find(tree, fmt.tprintf("setting:%s", r.id)) != 0 do dead += 1
+	}
+	testing.expect(t, dead > 0, "sometimes: a row with no action is on the page")
+	// an id that is no window action: refused
+	testing.expect_value(t, ui_bridge_native(&b, "settings_row:nope", nil), "not a native action of this window")
+	// the user's component naming a real action id as native: refused, nothing ran
+	ran := len(proof_actions_ran)
+	s.focus_widget = ""
+	s.version += 1
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "no settings")
+	proof_frame(t, &b, "no settings settled")
+	tree = ui_bridge_tree(&b)
+	sneaky := proof_id(tree, "sneaky")
+	if !testing.expect(t, sneaky != 0, "the user's button") do return
+	proof_activate(&b, sneaky)
+	testing.expect_value(t, len(proof_actions_ran), ran)
+	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's setup"), "the refusal says why")
+}
+
+// R1 (UX P0): ⌘K offers every action of the window's table but the no_palette ones, by its
+// title (deck.view.actions while the palette has the focus), greyed when it does not apply, and a
+// row run closes the palette and runs the window action (a native dispatch: action_run).
+@(test)
+w14_r1_palette_offers_every_action :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("w14r1pal")
+	defer proof_rm(dir)
+	s := proof_state()
+	old_run := ui_bridge_action_run
+	ui_bridge_action_run = proof_action_record
+	defer ui_bridge_action_run = old_run
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	tree := proof_focus(t, &b, &s, "palette")
+	query := proof_id(tree, "query", proof_find(tree, "deckhand.palette"))
+	if !testing.expect(t, query != 0, "the palette's query field") do return
+	offered, enabled, run := 0, 0, 0
+	for &a in ACTIONS {
+		if a.no_palette do continue
+		title := action_label(&a)
+		if title == "" do title = a.id
+		ok, err := uilua.host_event(&b.host, b.cfg.profile, query, "change", fmt.tprintf(`{{"value":%q}}`, title), 0)
+		if !testing.expectf(t, ok, "%s: the query: %s", a.id, err) do continue
+		uilua.host_update(&b.host)
+		tree = ui_bridge_tree(&b)
+		i := proof_find(tree, fmt.tprintf("action:%s", a.id))
+		if !testing.expectf(t, i != 0, "%s (%q) is offered", a.id, title) do continue
+		offered += 1
+		if .Disabled in tree.nodes[i].flags do continue
+		enabled += 1
+		// run: the palette closes, then the window action runs
+		before, runs := len(proof_actions_ran), proof_ran("set_focus")
+		ev := UI_Bridge_Event{gen = tree.generation, node = tree.nodes[i].id, event = .Press, provider = "deckhand", trust = .Bundled, route = .Event}
+		dok, derr := ui_bridge_dispatch(&b, ev)
+		if testing.expectf(t, dok, "%s dispatches: %s", a.id, derr) && len(proof_actions_ran) == before + 1 && proof_actions_ran[before] == a.id && proof_ran("set_focus") == runs + 1 do run += 1
+	}
+	n := 0
+	for a in ACTIONS do if !a.no_palette do n += 1
+	testing.expect_value(t, offered, n)
+	testing.expect_value(t, run, enabled)
+	testing.expectf(t, enabled > 20, "sometimes: actions that apply now (%d)", enabled)
+	testing.expect_value(t, b.counters.effects_refused, 0)
+	// and every one is a native action of this window (none refused, enabled now or not)
+	for &a in ACTIONS do if !a.no_palette do testing.expectf(t, ui_bridge_native(&b, a.id, nil) == "", "%s: a window action", a.id)
+	// the palette closed: its table is not read (make looks at the disk)
+	s.focus_widget = ""
+	testing.expect_value(t, ui_bridge_actions_json(&s), `{"live":false,"items":[]}`)
+}
+
+// R1 (UX P0): a fresh install's Set up Deckhand is deckhand.setup on focus "setup" (no dead
+// focus): its folder field takes the keys, Enter finishes (set_home_dir with the sheet's close),
+// Skip and Esc close it (setup_sheet{open = false}); the keyboard is never held by a native focus.
+@(test)
+w14_r1_first_run_setup :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("w14r1setup")
+	defer proof_rm(dir)
+	s := proof_state()
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	ui_bridge_live = &b
+	defer ui_bridge_live = nil
+	old_focus := state.focus_widget
+	defer state.focus_widget = old_focus
+	state.focus_widget = "setup"
+	testing.expect(t, !native_widget_focused() && lua_overlay_focused(), "setup is a Lua dialog's focus, never a native one")
+	tree := proof_focus(t, &b, &s, "setup")
+	field := proof_id(tree, "folder", proof_find(tree, "deckhand.setup"))
+	if !testing.expect(t, field != 0 && proof_find(tree, "overlay:setup") != 0, "Set up Deckhand's dialog and its folder field") do return
+	testing.expect(t, proof_find(tree, "harness:pi") != 0 && proof_find(tree, "harness:claude") != 0, "the agents found are listed")
+	// a click in the field, typed text: the field's
+	r, rok := proof_box(&b, field)
+	testing.expect(t, rok, "the field is laid out")
+	proof_ev(.MOUSE_DOWN, x = r.x + 4, y = r.y + r.w / 2)
+	proof_ev(.MOUSE_UP, x = r.x + 4, y = r.y + r.w / 2)
+	testing.expect(t, ui_bridge_field_focused(), "the field has the keyboard")
+	if f, fok := &b.tree_state.fields[field]; fok do tf_set(&f.field, "") // the folder found, selected and deleted
+	for c in "/tmp/notes" do testing.expectf(t, proof_ev(.CHAR, ch = c), "%c is the field's", c)
+	text, _, _ := ui_tree_field(&b.tree_state, field)
+	testing.expect_value(t, text, "/tmp/notes")
+	// Enter: the main folder set with the sheet's close
+	testing.expect(t, proof_ev(.KEY_DOWN, .ENTER), "Enter is the field's")
+	testing.expectf(t, slice.contains(proof_opened[:], "home:/tmp/notes:true"), "Finish set the main folder and closes the sheet (%v, %v)", proof_opened[:], b.host.diags[:])
+	// Skip: closed, seen
+	proof_frame(t, &b, "after finish")
+	tree = ui_bridge_tree(&b)
+	n := proof_ran("setup_sheet")
+	testing.expect(t, proof_activate(&b, proof_id(tree, "skip", proof_find(tree, "deckhand.setup"))), "Skip activates")
+	testing.expect_value(t, proof_ran("setup_sheet"), n + 1)
+	// Esc in the field: the dialog's close is Skip's (never a bare set_focus that leaves it due again)
+	proof_frame(t, &b, "after skip")
+	tree = ui_bridge_tree(&b)
+	ui_tree_focus(&b.tree_state, proof_id(tree, "folder", proof_find(tree, "deckhand.setup")))
+	testing.expect(t, proof_ev(.KEY_DOWN, .ESCAPE), "Esc in the dialog's field is the dialog's")
+	testing.expect_value(t, proof_ran("setup_sheet"), n + 2)
+	testing.expect_value(t, proof_ran("set_focus"), 0)
+}
+
+// R1 (UX P0): the project's files, opened or not: the IDE's Project Files (left tab "files" →
+// deckhand.work's IDE mode) and the palette (⌘K, ⌘P) list them; a click or Enter on README.md,
+// which no tab has open, opens it (open_file with its path).
+@(test)
+w14_r1_project_files_open_unopened :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	context.allocator = runtime.heap_allocator() // the file list cache outlives a test (fs_model)
+	dir := proof_data_dir("w14r1files")
+	defer proof_rm(dir)
+	proj := strings.clone(fmt.tprintf("%s/proj", dir), context.temp_allocator)
+	os.make_directory(proj)
+	os.make_directory(fmt.tprintf("%s/src", proj))
+	_ = os.write_entire_file(fmt.tprintf("%s/README.md", proj), transmute([]u8)string("# hi"))
+	_ = os.write_entire_file(fmt.tprintf("%s/src/main.odin", proj), transmute([]u8)string("package main"))
+	s := proof_state()
+	s.projects[0].cwd = proj
+	for &os_ in s.open_sessions do os_.cwd = proj
+	s.layout.left_tab = .Files
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	tree := ui_bridge_tree(&b)
+	readme := fmt.tprintf("%s/README.md", core.fs_real(proj))
+	// the IDE: Project Files, nested (src/ first), README.md not open in any tab
+	testing.expect(t, proof_find(tree, "ide") != 0, "left tab files: the IDE mode")
+	project := proof_find(tree, "project")
+	testing.expect(t, project != 0 && proof_find(tree, "dir:src", project) != 0 && proof_find(tree, "path:src/main.odin", proof_find(tree, "dir:src")) != 0, "Project Files: src/ and its file under it")
+	row := proof_id(tree, "path:README.md", project)
+	if !testing.expect(t, row != 0, "README.md is listed") do return
+	testing.expect(t, proof_activate(&b, row), "README.md activates")
+	testing.expectf(t, slice.contains(proof_opened[:], readme), "open_file %s (%v)", readme, proof_opened[:])
+	// the palette: its query finds the unopened file; Enter opens it
+	clear(&proof_opened)
+	tree = proof_focus(t, &b, &s, "palette")
+	query := proof_id(tree, "query", proof_find(tree, "deckhand.palette"))
+	ok, err := uilua.host_event(&b.host, b.cfg.profile, query, "change", `{"value":"readme"}`, 0)
+	testing.expectf(t, ok, "the query: %s", err)
+	uilua.host_update(&b.host)
+	proof_frame(t, &b, "palette readme")
+	tree = ui_bridge_tree(&b)
+	testing.expect(t, proof_find(tree, "path:README.md") != 0, "the palette lists README.md")
+	testing.expect(t, proof_activate(&b, proof_id(tree, "query", proof_find(tree, "deckhand.palette"))), "Enter in the query runs the first row")
+	testing.expectf(t, slice.contains(proof_opened[:], readme), "⌘P/⌘K opened %s (%v)", readme, proof_opened[:])
+}
+
+// R1 (UX P1): what the layout says is what shows: ⌘B (left_open) hides the navigator, ⌥⌘B
+// (right_open) the inspector; the left tab picks deckhand.work's mode (sessions, files → IDE,
+// jobs), and a mode tab clicked sets the left tab (the menus' checkmarks follow).
+@(test)
+w14_r1_layout_and_left_tab :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("w14r1layout")
+	defer proof_rm(dir)
+	s := proof_state()
+	s.layout.left_open, s.layout.right_open = true, true
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	tree := ui_bridge_tree(&b)
+	testing.expect(t, proof_find(tree, "navigator") != 0 && proof_find(tree, "inspector") != 0, "both shown")
+	for c in ([][2]bool{{false, true}, {true, false}, {false, false}, {true, true}}) {
+		s.layout.left_open, s.layout.right_open = c[0], c[1]
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		proof_frame(t, &b, "layout")
+		tree = ui_bridge_tree(&b)
+		testing.expectf(t, (proof_find(tree, "navigator") != 0) == c[0], "⌘B: the navigator shown %v", c[0])
+		testing.expectf(t, (proof_find(tree, "inspector") != 0) == c[1], "⌥⌘B: the inspector shown %v", c[1])
+	}
+	// the left tab is the work mode
+	for c in ([]struct {tab: core.Left_Tab, key: string}{{.Jobs, "jobs"}, {.Files, "ide"}, {.Sessions, "strip"}}) {
+		s.layout.left_tab = c.tab
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		proof_frame(t, &b, "left tab")
+		tree = ui_bridge_tree(&b)
+		testing.expectf(t, proof_find(tree, c.key, proof_find(tree, "deckhand.work")) != 0, "left tab %v shows %s", c.tab, c.key)
+	}
+	// a mode tab clicked: the left tab set (set_left_tab)
+	testing.expect(t, proof_activate(&b, proof_id(tree, "mode:jobs")), "the Jobs mode tab")
+	testing.expectf(t, slice.contains(proof_opened[:], "left_tab:Jobs"), "set_left_tab jobs (%v)", proof_opened[:])
+	testing.expect(t, proof_activate(&b, proof_id(tree, "mode:ide")), "the IDE mode tab")
+	testing.expectf(t, slice.contains(proof_opened[:], "left_tab:Files"), "set_left_tab files (%v)", proof_opened[:])
+	// Tools is the component's own: the left tab stays
+	n := len(proof_opened)
+	testing.expect(t, proof_activate(&b, proof_id(tree, "mode:tools")), "the Tools mode tab")
+	testing.expect_value(t, len(proof_opened), n)
+	proof_frame(t, &b, "tools")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "deckhand.tools") != 0 || proof_find(ui_bridge_tree(&b), "tools") != 0, "Tools shows")
+	// the menus' checkmarks say the left tab, the navigator open or not
+	saved := state.layout
+	defer state.layout = saved
+	state.layout.left_open, state.layout.left_tab = false, .Jobs
+	testing.expect(t, left_tab_shown(.Jobs) && !left_tab_shown(.Sessions), "View › Jobs checked with the navigator hidden")
+}
+
+// R1 (UX P1): under a blocking Lua dialog with nothing focused in it (a dialog with no field, a
+// toggle clicked), Tab goes into the dialog; with no dialog, Tab stays the terminal's.
+@(test)
+w14_r1_tab_into_modal :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("w14r1tab")
+	defer proof_rm(dir)
+	s := proof_state()
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	ui_bridge_live = &b
+	defer ui_bridge_live = nil
+	old_focus := state.focus_widget
+	defer state.focus_widget = old_focus
+	state.focus_widget = ""
+	testing.expect(t, !proof_ev(.KEY_DOWN, .TAB), "no dialog: Tab is the terminal's")
+	into := 0
+	for w in ([]string{"usage", "notifications", "fleet", "palette", "settings"}) {
+		state.focus_widget = w
+		proof_focus(t, &b, &s, w)
+		ui_tree_focus(&b.tree_state, 0)
+		testing.expectf(t, b.tree_state.top_modal != 0, "%s: a blocking dialog", w)
+		testing.expectf(t, ui_bridge_keys_contained(), "%s: the keys stay out of the panes", w)
+		if len(surface_registry.focus_order) == 0 {
+			testing.expectf(t, !proof_ev(.KEY_DOWN, .TAB), "%s: nothing to focus: Tab stays out (main.odin contains it)", w)
+			continue
+		}
+		into += 1
+		testing.expectf(t, proof_ev(.KEY_DOWN, .TAB), "%s: Tab goes into the dialog", w)
+		it, ok := b.tree_state.items[b.tree_state.focused]
+		testing.expectf(t, ok && it.modal == b.tree_state.top_modal, "%s: focus is in the dialog", w)
+	}
+	testing.expect(t, into >= 2, "sometimes: Tab went into a dialog")
+	state.focus_widget = ""
+	testing.expect(t, !ui_bridge_keys_contained(), "no dialog: the keys are the pane's")
+}
+
+// R1 (UX P1): only the native surface bars' fields are native (surface_focused_field's names);
+// ⌥⇧⌘F focuses the Bridge's session filter (a tree field: it takes the keys), Esc clears it and
+// gives the keyboard back.
+@(test)
+w14_r1_filter_focus :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("w14r1filter")
+	defer proof_rm(dir)
+	s := proof_state()
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	ui_bridge_live = &b
+	defer ui_bridge_live = nil
+	old_focus := state.focus_widget
+	defer state.focus_widget = old_focus
+	for w in ([]string{"browser_url", "browser_find", "browser_prompt", "term_find", "comment_new", "editor_find", "editor_replace", "editor_goto"}) {
+		state.focus_widget = w
+		testing.expectf(t, native_widget_focused(), "%s is a native field", w)
+	}
+	for w in core.FOCUS_WIDGETS {
+		state.focus_widget = w
+		_, _, box := surface_focused_field()
+		if native_widget_focused() do testing.expectf(t, box != {} || strings.has_prefix(w, "editor_") || w == "term_find", "%s: native only where surface_focused_field serves it", w)
+	}
+	for w in ([]string{"sidebar_filter", "setup", "rename_project", "files", "job_sheet", "settings_page", "project_search", "palette"}) {
+		state.focus_widget = w
+		testing.expectf(t, !native_widget_focused(), "%s is no native field", w)
+	}
+	state.focus_widget = ""
+	a := action_by_id("filter")
+	if !testing.expect(t, a != nil && a.ui != nil && action_ok("filter"), "⌥⇧⌘F applies and focuses in the window") do return
+	ui_bridge_focus_want("deckhand.sidebar", "filter")
+	testing.expect(t, ui_bridge_focus_key(&b, ui_bridge_focus_req.under, ui_bridge_focus_req.key), "the sidebar's filter takes the keyboard")
+	ui_bridge_focus_req = {}
+	filter := b.tree_state.focused
+	testing.expect(t, ui_bridge_field_focused(), "a tree field")
+	testing.expect(t, proof_ev(.CHAR, ch = 'x') && proof_ev(.CHAR, ch = 'y'), "typed into the filter")
+	text, _, _ := ui_tree_field(&b.tree_state, filter)
+	testing.expect_value(t, text, "xy")
+	testing.expect(t, proof_ev(.KEY_DOWN, .ESCAPE), "Esc is the filter's")
+	testing.expect_value(t, b.tree_state.focused, 0)
+	text, _, _ = ui_tree_field(&b.tree_state, filter)
+	testing.expect_value(t, text, "")
+	testing.expect(t, !ui_bridge_field_focused() && state.focus_widget == "", "the keyboard is the pane's again")
+}
+
+// R1 (UX P2): ⌘/ and the palette's Shortcuts (focus "shortcuts") open Settings on its Keyboard
+// section; View › Fleet, Edit UI… and New Dry Dock… open their dialogs; ⇧⌘\ goes back from the
+// Deck to the session it took off screen; an Atlas action opens Atlas's page on its section, until
+// the user picks another.
+@(test)
+w14_r1_routes :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("w14r1routes")
+	defer proof_rm(dir)
+	s := proof_state()
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	tree := proof_focus(t, &b, &s, "settings")
+	testing.expect(t, proof_find(tree, "settings") != 0 && proof_find(tree, "setting:shortcuts") == 0, "Settings opens on General")
+	tree = proof_focus(t, &b, &s, "shortcuts")
+	testing.expect(t, proof_find(tree, "setting:shortcuts") != 0, "Shortcuts: Settings on its Keyboard section, never a blank screen")
+	// a section picked: Settings as usual again (its focus back to settings)
+	testing.expect(t, proof_activate(&b, proof_id(tree, "section:appearance")), "Appearance picked")
+	testing.expect_value(t, proof_ran("set_focus"), 1)
+	for c in ([][2]string{{"show_fleet", "fleet"}, {"edit_ui", "edit_ui"}, {"new_dry_dock", "dry_dock"}}) {
+		a := action_by_id(c[0])
+		if !testing.expectf(t, a != nil, "%s is an action", c[0]) do continue
+		cmd, ok := a.make()
+		f, is := cmd.(core.Set_Focus)
+		testing.expectf(t, ok && is && f.widget == c[1], "%s opens %s", c[0], c[1])
+		testing.expectf(t, core.is_widget(c[1]), "%s is a focus", c[1])
+		tree = proof_focus(t, &b, &s, c[1])
+		testing.expectf(t, proof_find(tree, fmt.tprintf("overlay:%s", c[1])) != 0, "%s: its dialog shows", c[1])
+		found := false
+		for it in menubar_items() do if it.action == c[0] do found = true
+		testing.expectf(t, found, "%s has a menu row", c[0])
+	}
+	// ⇧⌘\: the Deck, and back
+	{
+		saved_open, saved_cur, saved_before := state.open_sessions, state.current_session, state.shown_before
+		defer state.open_sessions, state.current_session, state.shown_before = saved_open, saved_cur, saved_before
+		state.open_sessions = s.open_sessions
+		state.current_session, state.shown_before = 0, 5
+		cmd, ok := action_by_id("deck_view").make()
+		fs, is := cmd.(core.Focus_Session)
+		testing.expect(t, ok && is && fs.session == 5, "from the Deck: back to the session it took off screen")
+		state.shown_before = 0
+		cmd, ok = action_by_id("deck_view").make()
+		fs, is = cmd.(core.Focus_Session)
+		testing.expect(t, ok && is && fs.session != 0, "else an open session")
+		state.current_session = 5
+		cmd, ok = action_by_id("deck_view").make()
+		_, is_deck := cmd.(core.Show_No_Session)
+		testing.expect(t, ok && is_deck, "from a session: the Deck")
+	}
+	// Atlas's sections
+	saved_want, saved_gen := ui_bridge_atlas_want, ui_bridge_window_gen
+	defer ui_bridge_atlas_want, ui_bridge_window_gen = saved_want, saved_gen
+	tree = proof_focus(t, &b, &s, "atlas")
+	testing.expect(t, proof_find(tree, "inbox", proof_find(tree, "deckhand.atlas")) == 0, "Atlas opens on Chat")
+	for id in ([]string{"atlas_tab_inbox", "atlas_tab_memory", "atlas_tab_insights", "atlas_tab_history_safety", "atlas_tab_mods", "atlas_tab_chat"}) {
+		testing.expectf(t, action_by_id(id) != nil && action_by_id(id).ui != nil, "%s", id)
+	}
+	ui_bridge_atlas_want = {"inbox", ui_bridge_atlas_want.serial + 1}
+	ui_bridge_window_gen += 1
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "atlas inbox")
+	tree = ui_bridge_tree(&b)
+	testing.expect(t, proof_find(tree, "inbox") != 0, "atlas_tab_inbox: Atlas on its Inbox")
+	testing.expect(t, proof_activate(&b, proof_id(tree, "section:memory")), "Memory picked")
+	proof_frame(t, &b, "atlas memory")
+	tree = ui_bridge_tree(&b)
+	testing.expect(t, proof_find(tree, "memory") != 0 && proof_find(tree, "inbox") == 0, "the user's pick wins over the request")
+}
+
+// R1 (UX P2): a pane whose tab is not on screen (Atlas's page stands in for the panes) has no
+// rects: no press falls through to a terminal the user cannot see.
+@(test)
+w14_r1_hidden_pane_rects_cleared :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	saved_open, saved_cur := state.open_sessions, state.current_session
+	defer state.open_sessions, state.current_session = saved_open, saved_cur
+	state.open_sessions, state.current_session = s.open_sessions, 5
+	cs := core.cur()
+	if !testing.expect(t, cs != nil && len(cs.panes) == 2, "the session's two panes") do return
+	for &p in cs.panes do p.frame, p.rect = {10, 10, 300, 200}, {10, 30, 300, 180}
+	b: UI_Host_Bridge
+	old := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old
+	surface_registry_begin(proof_frame_no + 1) // no surface placed: the panes' tabs are not on screen
+	ui_bridge_live_panes()
+	for &p in cs.panes {
+		testing.expectf(t, p.frame == {} && p.rect == {}, "pane %d: no rect while hidden (%v %v)", p.id, p.frame, p.rect)
+		testing.expectf(t, !pane_shown(&p), "pane %d: not on screen: no press, move or wheel reaches its tab (main.odin's hidden)", p.id)
 	}
 }

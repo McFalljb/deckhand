@@ -1046,8 +1046,10 @@ Unit tests: `src/core/login_env_test.odin` (fake shells, never yours).
 have their own shell scripts in `tests/scripts/`, each with a header saying what it checks.
 [TESTING.md](TESTING.md#scenes) lists them by tier; `tests/scenes.txt` is the list the runner reads.
 
-The layout audit (`src/layout_audit_test.odin`, in `./build.sh test`) checks that no text or icon
-overlaps another or leaves its row, bar or column, at 800–2000 px, in every look, light and dark.
+The window's layout invariants (`surface_registry_check`, `src/surface_registry.odin`) hold on every
+frame the Lua tree lays out: the live window checks them each frame in test builds, and the tree's
+proofs (`src/ui_proof_test.odin`, `src/ui_tree_test.odin`, in `./build.sh test`) fail on any frame
+that breaks them.
 
 To see the project tree your own session store would give, without running the app (paths only,
 from the newest session header of each folder):

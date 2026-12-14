@@ -1,13 +1,15 @@
--- deckhand.ide: the Project IDE (W09 D05; deckhand.work's IDE mode). Its own working set,
--- independent of the last focused session: the Explorer (the open documents and the current
--- session's file tabs, filtered), Preview versus Pinned tabs (Keep makes a preview a tab of its
--- own), the document as the core-owned editor (ui.surface{kind = "editor", view = "doc:<id>"}:
--- one buffer per file identity, never a second writable copy; a Markdown file as its preview
--- or its source), Outline (the editor's own, go to symbol), Project Find (the Files tree's filter:
--- set_files_filter, shown by set_left_tab), Changes (the checkout's diff: changes_open) and the
--- checkouts (the Files tab's checkout switcher: set_left_tab). Never a query whose reply Lua
--- would not see (find_files, list_worktrees).
--- Paths never reach Lua: files are named by their last part, the core resolves them.
+-- deckhand.ide: the Project IDE (W09 D05; deckhand.work's IDE mode, the left tab "files"). Its own
+-- working set, independent of the last focused session: the Explorer (the open documents and the
+-- current session's file tabs, filtered) and Project Files (the project's folders and files,
+-- deck.view.files.entries: a click on any file opens it, open_file), Preview versus Pinned tabs
+-- (Keep makes a preview a tab of its own), the document as the core-owned editor
+-- (ui.surface{kind = "editor", view = "doc:<id>"}: one buffer per file identity, never a second
+-- writable copy; a Markdown file as its preview or its source), Outline (the editor's own, go to
+-- symbol), Project Find (set_files_filter: Project Files narrowed to it) and Changes (the
+-- checkout's diff: changes_open). Never a query whose reply Lua would not see (find_files,
+-- list_worktrees).
+-- Paths reach Lua only in the window's own view (files.entries; a browser's is empty): the open
+-- files are named by their last part, the core resolves them.
 -- Reads deck.view.docs, .files, .tabs and .status. Compact (a phone): the open files and Changes;
 -- sustained editing stays on a larger layout (Web-and-Phone).
 local function matches(q, s)
@@ -17,6 +19,47 @@ local function matches(q, s)
 		if not s:find(w, 1, true) then return false end
 	end
 	return true
+end
+
+-- Project Files: a nested tree (folders first, as the core lists them), or with a filter (the
+-- Explorer's, Project Find's) the matching files flat.
+local function project_files(p, st)
+	local q = ((st.filter or "") .. " " .. (p.find or "")):match("^%s*(.-)%s*$")
+	local rows = {}
+	if q ~= "" then
+		for _, e in ipairs(p.entries) do
+			if not e.dir and #rows < 200 and matches(q, e.rel or e.name) then
+				rows[#rows + 1] = ui.tree_item{key = "path:" .. (e.rel or e.name), label = e.name, desc = e.rel,
+					on_press = deck.act("open_file", {path = e.path})}
+			end
+		end
+	else
+		-- entries come depth first, folders first: a stack of open folders builds the nesting
+		local stack = {{rel = "", kids = rows}}
+		for _, e in ipairs(p.entries) do
+			local rel = e.rel or e.name
+			while #stack > 1 and rel:sub(1, #stack[#stack].rel + 1) ~= stack[#stack].rel .. "/" do
+				local top = table.remove(stack)
+				local parent = stack[#stack].kids
+				parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name, table.unpack(top.kids)}
+			end
+			if e.dir then
+				stack[#stack + 1] = {rel = rel, name = e.name, kids = {}}
+			else
+				local kids = stack[#stack].kids
+				kids[#kids + 1] = ui.tree_item{key = "path:" .. rel, label = e.name, on_press = deck.act("open_file", {path = e.path})}
+			end
+		end
+		while #stack > 1 do
+			local top = table.remove(stack)
+			local parent = stack[#stack].kids
+			parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name, table.unpack(top.kids)}
+		end
+	end
+	if #rows == 0 then
+		return ui.text{key = "project_empty", q ~= "" and "No file matches" or "No project files", tone = "muted"}
+	end
+	return ui.scroll{key = "project_scroll", grow = 1, ui.tree{key = "project", label = "Project files", table.unpack(rows)}}
 end
 
 local function explorer(p, st, doc)
@@ -37,21 +80,21 @@ local function explorer(p, st, doc)
 				selected = o.id == doc, on_press = ui.intent("open", {doc = o.id, tab = 0})}
 		end
 	end
-	return ui.column{key = "explorer", gap = 4, w = 240,
+	return ui.column{key = "explorer", gap = 4, w = 240, grow = 1,
 		ui.text{key = "title", "Explorer", weight = "semibold", fg = "muted"},
 		ui.field{key = "filter", value = st.filter, placeholder = "Filter files", on_change = ui.intent("filter")},
 		#rows > 0 and ui.tree{key = "files", label = "Open files", table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
 		ui.text{key = "find_title", "Find in project", weight = "semibold", fg = "muted"},
 		ui.field{key = "find", value = st.find, placeholder = "Search the project", on_change = ui.intent("find"),
 			on_submit = st.find ~= "" and deck.act("set_files_filter", {text = st.find}) or nil},
-		ui.button{key = "show_files", label = "Show in Files", on_press = deck.act("set_left_tab", {tab = "files"})},
+		ui.text{key = "project_title", "Project files", weight = "semibold", fg = "muted"},
+		project_files(p, st),
 	}
 end
 
 local function checkout(p, st)
 	local kids = {ui.text{key = "label", p.checkouts[1] and ("Checkout · " .. p.checkouts[1]) or "Checkout · the project's folder", tone = "secondary"},
 		ui.spacer{key = "gap", grow = 1},
-		ui.button{key = "worktrees", label = "Worktrees", desc = "The Files tab's checkouts", on_press = deck.act("set_left_tab", {tab = "files"})},
 		ui.button{key = "changes", label = "Changes", disabled = p.session == 0, on_press = p.session ~= 0 and deck.act("changes_open", {session = p.session}) or nil},
 	}
 	return ui.row{key = "checkout", gap = 6, align = "center", table.unpack(kids)}
@@ -95,7 +138,7 @@ return ui.component{
 			end
 		end
 		return {session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
-			active = st.active_tab or 0}
+			active = st.active_tab or 0, entries = fv.entries or {}, find = fv.filter or ""}
 	end,
 	render = function(p, st, ctx)
 		-- the document: the IDE's own choice, else the session's focused file tab

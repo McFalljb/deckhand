@@ -7,6 +7,7 @@ package core
 // re-renders nothing (no selector's hash moves); a change a selector names moves its hash and
 // only the selectors that name it. Pure: a local State, never the global one; files: a temp folder.
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
@@ -847,4 +848,64 @@ atlas_live_state_sync_moves_the_inbox :: proc(t: ^testing.T) {
 	state.memory_sync_gen += 1
 	atlas_live_state_sync()
 	testing.expect(t, ui_control_plane_part_rev[.Atlas] == a + 2, "a memory sync finished: so are they")
+}
+
+// R1: files.entries is the project's files and folders for the window's own scope (folders first,
+// then names, depth first; never .git, node_modules or build; at most UI_VIEW_FILES_MAX) and for a
+// browser or a hub always empty: no local path ever leaves this Mac through it.
+@(test)
+ui_view_files_entries_local_only :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator() // the file list cache outlives a test (fs_model)
+	mk :: proc(name: string, files: []string) -> string {
+		dir := fmt.tprintf("/tmp/deckhand-uvfiles-%s-%d", name, posix.getpid())
+		os.remove_all(dir)
+		os.make_directory(dir)
+		for f in files {
+			path := fmt.tprintf("%s/%s", dir, f)
+			os.make_directory_all(path[:strings.last_index_byte(path, '/')])
+			_ = os.write_entire_file(path, transmute([]u8)string("x"))
+		}
+		return dir
+	}
+	view :: proc(dir: string, scope: Ui_View_Scope) -> (text: string, rels: []string) {
+		s: State
+		s.projects = make([dynamic]Project, context.temp_allocator)
+		append(&s.projects, Project{id = 1, cwd = dir, label = dir})
+		s.selected_project = 1
+		text, _ = ui_view_json(&s, "files", scope)
+		v, _ := json.parse_string(text, allocator = context.temp_allocator)
+		out := make([dynamic]string, context.temp_allocator)
+		if o, ok := v.(json.Object); ok do for e in o["entries"].(json.Array) {
+			x := e.(json.Object)
+			if string(x["path"].(json.String)) != fmt.tprintf("%s/%s", fs_real(dir), string(x["rel"].(json.String))) do append(&out, "BAD PATH")
+			append(&out, string(x["rel"].(json.String)))
+		}
+		return text, out[:]
+	}
+	small := mk("small", {"README.md", "src/main.odin", "src/deep/x.odin", "node_modules/pkg.js", "build/out.o", "a.txt"})
+	defer os.remove_all(small)
+	_, rels := view(small, {})
+	testing.expectf(t, slice_eq(rels, []string{"src", "src/deep", "src/deep/x.odin", "src/main.odin", "a.txt", "README.md"}), "folders first, then names, depth first; no node_modules or build: %v", rels)
+	// a browser or a hub: no entry, no path
+	for scope in ([]Ui_View_Scope{{web = true}, {hub = true}}) {
+		text, r := view(small, scope)
+		testing.expectf(t, len(r) == 0 && strings.contains(text, `"entries":[]`) && !strings.contains(text, small) && !strings.contains(text, "README"), "%v: no paths: %s", scope, text)
+	}
+	// a large project: capped
+	many := make([dynamic]string, context.temp_allocator)
+	for i in 0 ..< UI_VIEW_FILES_MAX + 20 do append(&many, fmt.tprintf("many/f%03d.txt", i))
+	append(&many, "README.md")
+	big := mk("big", many[:])
+	defer os.remove_all(big)
+	text, brels := view(big, {})
+	testing.expect_value(t, len(brels), UI_VIEW_FILES_MAX)
+	testing.expectf(t, len(brels) > 1 && brels[0] == "many" && brels[1] == "many/f000.txt", "folders first: %v", brels[:min(3, len(brels))])
+	testing.expect(t, !strings.contains(text, "README.md"), "capped at UI_VIEW_FILES_MAX")
+}
+
+@(private = "file")
+slice_eq :: proc(a, b: []string) -> bool {
+	if len(a) != len(b) do return false
+	for x, i in a do if x != b[i] do return false
+	return true
 }

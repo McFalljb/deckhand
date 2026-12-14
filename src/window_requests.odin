@@ -84,7 +84,8 @@ window_request_run :: proc(q: core.Window_Request) -> (r: core.Window_Reply) {
 		watch_folder(q.path) // editor_watch.odin
 	case .Watch_Sync:
 		watch_sync()
-	case .Setup_Sheet: // the first-run sheet went with the Odin screens: Settings and the Lua Bridge set up
+	case .Setup_Sheet: // Set up Deckhand (deckhand.setup): its Finish failed, why
+		if q.setup == .Failed && q.text != "" do toast_show(q.text, err = true)
 	case .Job_Sheet:
 		// the job sheet went with the Odin screens: Jobs (deckhand.jobs) edits jobs in place
 		if q.job_sheet.open do r.result = core.fail("the job sheet is gone: edit jobs in Jobs")

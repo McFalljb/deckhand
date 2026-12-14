@@ -324,8 +324,7 @@ local function mods(p)
 		#rows == 0 and ui.text{key = "empty", "No mods", tone = "muted"})
 end
 
-local function section(p, st)
-	local s = st.section
+local function section(p, st, s)
 	if s == "chat" then return chat(p) end
 	if s == "inbox" then return inbox(p, st) end
 	if s == "insights" then return insights(p, st) end
@@ -342,12 +341,13 @@ local function section(p, st)
 	return ui.use("deckhand.jobs", {key = "jobs"})
 end
 
-local function switcher(p, st, compact)
+local function switcher(p, st, compact, sec)
 	local tabs = {}
 	for _, s in ipairs(SECTIONS) do
 		local label = compact and (s.short or s.name) or s.name
 		if s.id == "inbox" and p.pending > 0 then label = label .. " " .. p.pending end
-		tabs[#tabs + 1] = ui.tab{key = "section:" .. s.id, label = label, active = st.section == s.id, on_press = ui.intent("section", {id = s.id})}
+		tabs[#tabs + 1] = ui.tab{key = "section:" .. s.id, label = label, active = sec == s.id,
+			on_press = ui.intent("section", {id = s.id, serial = p.want_serial})}
 	end
 	return ui.scroll{key = "sections", axis = "x", ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}}
 end
@@ -361,21 +361,29 @@ local function header(p)
 		p.safety.learning_paused and ui.badge{key = "learning", "Learning paused", tone = "waiting"})
 end
 
+-- The section shown: one an Atlas action asked for (deck.view.window, the window's atlas_tab_*
+-- actions) until the user picks another, else the user's last.
+local function shown(p, st)
+	if p.want ~= "" and p.want_serial > (st.seen or 0) then return p.want end
+	return st.section
+end
+
 local function body(p, st, compact)
-	local chat_section = st.section == "chat"
+	local sec = shown(p, st)
 	return ui.column{key = "atlas", gap = 8, grow = 1, pad = compact and 6 or 12, role = "main", label = "Atlas",
 		header(p),
-		switcher(p, st, compact),
-		chat_section and section(p, st) or ui.scroll{key = "content", grow = 1, section(p, st)},
+		switcher(p, st, compact, sec),
+		sec == "chat" and section(p, st, sec) or ui.scroll{key = "content", grow = 1, section(p, st, sec)},
 	}
 end
 
 return ui.component{
 	id = "deckhand.atlas",
-	state = {schema = 1, defaults = {section = "chat", preview = "", cases = "open", query = "", remember = "", log_kind = "all"}, persist = {"section"}},
+	state = {schema = 1, defaults = {section = "chat", seen = 0, preview = "", cases = "open", query = "", remember = "", log_kind = "all"}, persist = {"section", "seen"}},
 	select = function(v)
-		local a = v.atlas or {}
+		local a, w = v.atlas or {}, v.window or {}
 		return {
+			want = w.atlas_section or "", want_serial = w.atlas_serial or 0,
 			name = a.name or "Atlas", tab = a.tab or 0, pending = a.pending or 0,
 			health = a.health or {}, safety = a.safety or {}, inbox = a.inbox or {}, undo = a.undo or {},
 			cases = a.cases or {}, findings = a.findings or {}, memory = a.memory or {}, log = a.log or {}, mods = a.mods or {},
@@ -385,7 +393,10 @@ return ui.component{
 	render = function(p, st, ctx) return body(p, st, false) end,
 	compact = function(p, st, ctx) return body(p, st, true) end,
 	intents = {
-		section = function(st, a) st.section = a.id end,
+		section = function(st, a)
+			st.section = a.id
+			if (a.serial or 0) > (st.seen or 0) then st.seen = a.serial end
+		end,
 		preview = function(st, a) st.preview = st.preview == a.id and "" or a.id end,
 		cases = function(st, a) st.cases = a.group end,
 		query = function(st, a) st.query = a.value or "" end,

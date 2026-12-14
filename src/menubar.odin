@@ -55,7 +55,8 @@ MENUBAR := [?]Bar_Item {
 		{action = "check_updates"}, // Deckhand's own updates (update.odin)
 		SEP,
 		{action = "settings"},
-		{action = "setup"}, // "Set up Deckhand…": the first-run sheet (ui_setup.odin)
+		{action = "setup"}, // "Set up Deckhand…": the first-run sheet (deckhand.setup)
+		{action = "edit_ui"}, // "Edit UI…": the Component Explorer (deckhand.edit_ui)
 		SEP,
 		{id = "hide", title = "Hide Deckhand", keys = "⌘H", native = .Hide},
 		{id = "hide_others", title = "Hide others", keys = "⌥⌘H", native = .Hide_Others},
@@ -71,6 +72,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "new_claude_tab"},
 		{action = "new_browser_tab"},
 		{action = "add_project"},
+		{action = "new_dry_dock"}, // "New Dry Dock…" (deckhand.dry_dock_create)
 		{action = "machine_add"}, // Machines over SSH (machines.odin): while it is off, Settings' row to turn it on
 		{action = "open_file"},
 		SEP,
@@ -109,7 +111,9 @@ MENUBAR := [?]Bar_Item {
 		{action = "attention_view", title = "Attention view", check = proc() -> bool {return left_tab_shown(.Sessions) && state.sidebar.view == .Attention}},
 		{action = "deck_view", title = "Deck view", check = proc() -> bool {return core.cur_view() == nil}},
 		{id = "settings_tab", action = "settings", title = "Settings", no_key = true, check = proc() -> bool {return state.focus_widget == "settings"}},
+		{action = "show_files", title = "Files", check = proc() -> bool {return left_tab_shown(.Files)}},
 		{action = "show_jobs", title = "Jobs", check = proc() -> bool {return left_tab_shown(.Jobs)}},
+		{action = "show_fleet", title = "Fleet", check = proc() -> bool {return state.focus_widget == "fleet"}},
 		{action = "changes_open"}, // "Show changes"
 		{action = "toggle_right", check = proc() -> bool {return state.layout.right_open}},
 		SEP,
@@ -195,7 +199,9 @@ MENUBAR := [?]Bar_Item {
 	}},
 }
 
-left_tab_shown :: proc(t: core.Left_Tab) -> bool {return state.layout.left_open && state.layout.left_tab == t}
+// The work area's mode is the left tab (deckhand.work: sessions, files → IDE, jobs), shown with the
+// navigator open or not.
+left_tab_shown :: proc(t: core.Left_Tab) -> bool {return state.layout.left_tab == t}
 
 // What the Edit menu's items act on: what has the keyboard.
 Edit_Target :: enum {

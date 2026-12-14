@@ -42,6 +42,14 @@ event_pane :: proc(e: ^sapp.Event) -> ^core.Pane {
 	return core.focused_pane()
 }
 
+// The pane's tab is on screen: the tree placed its surface in the last layout (surface_rect). A
+// pane Atlas's page stands in for is not (ui_bridge_live_panes clears its rects too).
+pane_shown :: proc(p: ^core.Pane) -> bool {
+	if p == nil do return false
+	_, vis := surface_rect(p.active)
+	return vis
+}
+
 // A press: records its pane (capture) and focuses it when it has not the keyboard.
 pane_press :: proc(e: ^sapp.Event) {
 	s := core.cur()

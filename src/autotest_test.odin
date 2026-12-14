@@ -51,3 +51,18 @@ autotest_vars_another_machines_session :: proc(t: ^testing.T) {
 	state.current_session = id
 	testing.expect_value(t, expand_vars("$session $tab $pitab $pisession"), fmt.tprintf("%d %d %d s5", id, id + 2, id + 1))
 }
+
+// R1: a script step this build does not know (one a refactor removed, or a typo) fails the scene,
+// never logs and goes on: a scene that names a removed step cannot pass without exercising it.
+@(test)
+autotest_unknown_step_fails :: proc(t: ^testing.T) {
+	saved, saved_active := autotest, core.autotest_active
+	defer autotest, core.autotest_active = saved, saved_active
+	autotest = {}
+	autotest.started = true
+	autotest.lines = []string{"# a comment", "no_such_step_r1 1 2"}
+	core.autotest_active = true
+	autotest_step()
+	testing.expect_value(t, autotest.failures, 1)
+	testing.expect_value(t, autotest.next, 2)
+}

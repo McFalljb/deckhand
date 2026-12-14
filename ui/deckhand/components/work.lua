@@ -6,12 +6,25 @@
 -- dot, a preview mark (Keep makes it a tab of its own), the permission mode, what needs the user
 -- (waiting, question, unread), close and new; split right or down and zoom the focused pane; a
 -- browser's pending comments (sent now: comments_send_now), a Markdown tab's preview/source switch.
--- Reads deck.view.tabs, .panes and .status (never .sessions: opening a session re-renders only
--- the session list). Compact (a phone): one row of tabs (agent, shell, changes first) and New.
+-- The mode follows the layout's left tab (deck.view.files.left_tab: sessions, files → IDE, jobs),
+-- so View › Jobs, File › New job, ⇧⌘E and the menus' checkmarks say what is on screen; a mode tab
+-- clicked sets that left tab (set_left_tab); Tools is this component's own (until the left tab
+-- moves). Reads deck.view.tabs, .panes, .status and .files' left tab (never .sessions: opening a
+-- session re-renders only the session list). Compact (a phone): one row of tabs (agent, shell,
+-- changes first) and New.
 local KIND = {pi = "pi", shell = "Shell", editor = "Editor", changes = "Changes", markdown = "Markdown",
 	browser = "Browser", app = "App", claude = "Claude Code", atlas_view = "Atlas"}
 local HARNESS = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 local MODES = {{id = "sessions", label = "Sessions"}, {id = "ide", label = "IDE"}, {id = "jobs", label = "Jobs"}, {id = "tools", label = "Tools"}}
+-- the layout's left tab each mode is, and back (settings, the old tab, shows Sessions)
+local TAB_OF = {sessions = "sessions", ide = "files", jobs = "jobs"}
+local MODE_OF = {sessions = "sessions", files = "ide", changes = "ide", jobs = "jobs", settings = "sessions"}
+
+-- The mode on screen: Tools while it was picked on this left tab, else the left tab's.
+local function mode(p, st)
+	if st.mode == "tools" and st.tools_on == p.left_tab then return "tools" end
+	return MODE_OF[p.left_tab] or "sessions"
+end
 
 -- What a tab is called in the strip: its harness for an agent tab, else its kind.
 local function kind_label(t)
@@ -100,9 +113,10 @@ local function strip(p, st, compact)
 end
 
 local function body(p, st, compact)
-	if st.mode == "ide" then return ui.use("deckhand.ide", {key = "ide"}) end
-	if st.mode == "tools" then return ui.use("deckhand.tools", {key = "tools"}) end
-	if st.mode == "jobs" then
+	local m = mode(p, st)
+	if m == "ide" then return ui.use("deckhand.ide", {key = "ide"}) end
+	if m == "tools" then return ui.use("deckhand.tools", {key = "tools"}) end
+	if m == "jobs" then
 		return ui.slot("workspace.jobs", {key = "jobs",
 			fallback = ui.text{key = "jobs_empty", "Jobs appear here (Atlas › Jobs keeps running them meanwhile)", tone = "muted"}})
 	end
@@ -111,8 +125,10 @@ end
 
 local function view(p, st, compact)
 	local modes = {}
+	local cur = mode(p, st)
 	for _, m in ipairs(MODES) do
-		modes[#modes + 1] = ui.tab{key = "mode:" .. m.id, label = m.label, active = st.mode == m.id, on_press = ui.intent("mode", {mode = m.id})}
+		modes[#modes + 1] = ui.tab{key = "mode:" .. m.id, label = m.label, active = cur == m.id,
+			on_press = ui.intent("mode", {mode = m.id, left_tab = p.left_tab})}
 	end
 	return ui.column{key = "work", gap = 4, pad = compact and 4 or {6, 8}, bg = "bg_panel", border = "line",
 		ui.tabs{key = "modes", label = "Work modes", table.unpack(modes)},
@@ -124,9 +140,9 @@ return ui.component{
 	id = "deckhand.work",
 	slot = "workspace.work",
 	order = 10, -- under a Dry Dock's header
-	state = {schema = 1, defaults = {mode = "sessions", new_open = false}, persist = {"mode"}},
+	state = {schema = 1, defaults = {mode = "sessions", tools_on = "", new_open = false}, persist = {"mode", "tools_on"}},
 	select = function(v)
-		local st, tv, pv = v.status or {}, v.tabs or {}, v.panes or {}
+		local st, tv, pv, fv = v.status or {}, v.tabs or {}, v.panes or {}, v.files or {}
 		local cur = st.current_session or 0
 		local tabs = {}
 		for _, t in ipairs(tv.items or {}) do if t.session == cur then tabs[#tabs + 1] = t end end
@@ -134,13 +150,20 @@ return ui.component{
 		for _, s in ipairs(pv.sessions or {}) do
 			if s.session == cur then panes, zoomed = #(s.panes or {}), s.zoomed or 0 end
 		end
-		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = panes, zoomed = zoomed}
+		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = panes, zoomed = zoomed,
+			left_tab = fv.left_tab or "sessions"}
 	end,
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
 	intents = {
 		mode = function(st, a)
-			if a.mode == "sessions" or a.mode == "ide" or a.mode == "jobs" or a.mode == "tools" then st.mode = a.mode end
+			if a.mode == "tools" then
+				st.mode, st.tools_on = "tools", a.left_tab or ""
+			elseif TAB_OF[a.mode] then
+				st.mode = a.mode
+				-- the layout's left tab: what the menus check and View › Jobs shows (the mode follows it)
+				if TAB_OF[a.mode] ~= a.left_tab then deck.actions.dispatch(deck.act("set_left_tab", {tab = TAB_OF[a.mode]})) end
+			end
 		end,
 		new_menu = function(st) st.new_open = not st.new_open end,
 	},

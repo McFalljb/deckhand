@@ -387,40 +387,39 @@ ACTIONS := [?]Action {
 		if p == "" do return nil, false
 		return core.Open_File{path = p}, true
 	}},
-	// Direct section jump actions for Atlas Control Center (5 pinned live ops tabs + legacy redirects)
+	// Direct section jumps into Atlas's page (deckhand.atlas opens on the section: atlas_open_section)
 	{id = "atlas_tab_chat", label = "Atlas: Chat", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"atlas"})}},
+	}, ui = proc() {atlas_open_section("chat")}},
 	{id = "atlas_tab_inbox", label = "Atlas: Inbox", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"atlas"})}},
+	}, ui = proc() {atlas_open_section("inbox")}},
 	{id = "atlas_tab_memory", label = "Atlas: Memory", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"atlas"})}},
+	}, ui = proc() {atlas_open_section("memory")}},
 	{id = "atlas_tab_insights", label = "Atlas: Insights & Problems", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"atlas"})}},
+	}, ui = proc() {atlas_open_section("insights")}},
 	{id = "atlas_tab_history_safety", label = "Atlas: Activity & Audit", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"atlas"})}},
-	// Legacy palette jump actions kept for compatibility; redirect cleanly to Settings / Jobs sidebar.
+	}, ui = proc() {atlas_open_section("log")}},
 	{id = "atlas_tab_skills_rules", label = "Atlas: Instructions & Skills", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}},
+	}, ui = proc() {atlas_open_section("tools")}},
 	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}},
+	}, ui = proc() {atlas_open_section("mods")}},
 	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .Jobs})}},
+	}, ui = proc() {atlas_open_section("jobs")}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true
@@ -537,7 +536,7 @@ ACTIONS := [?]Action {
 	{id = "edit_claude_md", label = "Edit global CLAUDE.md", make = proc() -> (core.Command, bool) {return settings_file_entry("claude", "CLAUDE.md")}},
 	{id = "edit_claude_project_settings", label = "Edit project Claude settings", make = proc() -> (core.Command, bool) {return settings_file_entry("claude-project", ".claude/settings.json")}, detail = proc() -> string {return ".claude/settings.json"}},
 	{id = "shortcuts", keys = "⌘/", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"settings"}, true // Settings › Keyboard (deckhand.settings)
+		return core.Set_Focus{"shortcuts"}, true // Settings on its Keyboard section (deckhand.settings)
 	}},
 	{id = "look_graphite", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Graphite}, true}, detail = proc() -> string {return state.settings.theme == .Graphite ? "current" : ""}},
 	{id = "look_warm", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Warm}, true}, detail = proc() -> string {return state.settings.theme == .Warm ? "current" : ""}},
@@ -647,7 +646,11 @@ ACTIONS := [?]Action {
 		return core.Add_Project{cwd = action_folder}, true
 	}},
 	// the left column (sidebar.odin): pins, hiding, filter, sort
-	{id = "filter", label = "Filter projects and sessions", keys = "⌥⇧⌘F", make = proc() -> (core.Command, bool) {return core.Set_Focus{"sidebar_filter"}, true}},
+	// the Bridge's session filter (deckhand.sidebar's field) takes the keyboard; Esc clears it
+	{id = "filter", label = "Filter projects and sessions", keys = "⌥⇧⌘F", make = proc() -> (core.Command, bool) {return nil, true}, ui = proc() {
+		if !state.layout.left_open do ui_do(core.Set_Layout{left_open = true})
+		ui_bridge_focus_want("deckhand.sidebar", "filter")
+	}},
 	{id = "clear_filter", label = "Clear filter", make = proc() -> (core.Command, bool) {
 		if !core.sidebar_filtering() do return nil, false
 		return core.Set_Filter{text = "", running = false, waiting = false, pinned = false}, true
@@ -878,9 +881,13 @@ ACTIONS := [?]Action {
 		if e == nil || e.tab_id == 0 || e.view != .File || e.refused != "" || !e.git.in_repo do return nil, false
 		return core.Diff_File{e.tab_id, .Diff_Head}, true
 	}},
+	// the Deck (no session on screen), and from it back to the session it took off screen (else
+	// the first open one)
 	{id = "deck_view", label = "Toggle Deck view", keys = "⇧⌘\\", make = proc() -> (core.Command, bool) {
-		if core.cur_view() == nil do return nil, false
-		return core.Show_No_Session{}, true
+		if core.cur_view() != nil do return core.Show_No_Session{}, true
+		if s := core.find_session(state.shown_before); s != nil && !s.home do return core.Focus_Session{session = s.id}, true
+		for s in core.sidebar_open() do return core.Focus_Session{session = s.id}, true
+		return nil, false
 	}},
 	{id = "attention_view", label = "Toggle Attention view", keys = "⌥⌘.", make = proc() -> (core.Command, bool) {
 		shown := state.layout.left_open && state.layout.left_tab == .Sessions
@@ -889,6 +896,14 @@ ACTIONS := [?]Action {
 	{id = "show_sessions", label = "Sessions and projects", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Sessions}, true
 	}},
+	// the IDE's Project Files (deckhand.work's IDE mode: the files tab maps to it)
+	{id = "show_files", label = "Files", keys = "⇧⌘E", make = proc() -> (core.Command, bool) {
+		return core.Set_Left_Tab{tab = .Files}, true
+	}},
+	// the Lua root's dialogs by their focus (ui/deckhand/root.lua OVERLAYS)
+	{id = "show_fleet", label = "Fleet", make = proc() -> (core.Command, bool) {return lua_focus("fleet")}, ui = proc() {lua_overlay_toggle("fleet")}},
+	{id = "edit_ui", label = "Edit UI…", make = proc() -> (core.Command, bool) {return lua_focus("edit_ui")}, ui = proc() {lua_overlay_toggle("edit_ui")}},
+	{id = "new_dry_dock", label = "New Dry Dock…", make = proc() -> (core.Command, bool) {return lua_focus("dry_dock")}, ui = proc() {lua_overlay_toggle("dry_dock")}},
 	{id = "files_collapse_all", label = "Collapse all folders", make = proc() -> (core.Command, bool) {
 		root := core.files_root()
 		if root == "" do return nil, false

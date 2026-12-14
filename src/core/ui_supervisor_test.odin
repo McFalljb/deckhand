@@ -13,6 +13,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import jg "../jsonguard"
 
 @(private = "file")
 uist_n: int
@@ -301,7 +302,7 @@ ui_supervisor_sends_user_mod_files_and_pins :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(pkg, `{"path":"user/overrides/deckhand.sidebar.lua","provider":"user","trust":"user"`), "the user's override, as the user's")
 	testing.expect(t, !strings.contains(pkg, "user/components/"), "a user folder with a link is left out whole")
 	testing.expect(t, strings.contains(pkg, `{"path":"mods/moda/side.lua","provider":"moda","trust":"mod","source":"return 1"}`), "the mod's approved bytes, as the mod's")
-	testing.expect(t, !strings.contains(pkg, "up.lua"), "no path out of the mod's ui/")
+	testing.expect(t, !strings.contains(pkg, "/up.lua") && !strings.contains(pkg, `"source":"x"`), "no path out of the mod's ui/") // (the bundled setup.lua ends in up.lua too)
 	testing.expect(t, strings.contains(pkg, `"provider":"deckhand","trust":"bundled"`), "the bundled package")
 	testing.expect_value(t, ui_host_winners_json(data), `{"deckhand.sidebar":"moda"}`)
 	_ = os.write_entire_file(fmt.tprintf("%s/ui/winners.json", data), transmute([]u8)string(`{"a":1}`))
@@ -322,6 +323,101 @@ ui_supervisor_sends_user_mod_files_and_pins :: proc(t: ^testing.T) {
 	// nothing moved: the host stays; an override edited: a host on the new package
 	far := time.tick_add(time.tick_now(), 10 * time.Second)
 	testing.expect(t, !ui_supervisor_package_moved(far), "the same package: no restart")
+	// nothing moved: the check is stat only, the package is never read again (R1: not 8 MiB of
+	// disk and hashing on the core's tick every 2 s)
+	for i in 1 ..= 3 do testing.expect(t, !ui_supervisor_package_moved(time.tick_add(far, time.Duration(i) * 5 * time.Second)), "still the same package")
+	testing.expect_value(t, ui_sup.package_reads, 0)
 	_ = os.write_entire_file(fmt.tprintf("%s/ui/overrides/deckhand.sidebar.lua", data), transmute([]u8)string(OVR + "\n-- edited"))
-	testing.expect(t, ui_supervisor_package_moved(time.tick_add(far, 10 * time.Second)), "an edited override: a restart")
+	testing.expect(t, ui_supervisor_package_moved(time.tick_add(far, 30 * time.Second)), "an edited override: a restart")
+	testing.expect_value(t, ui_sup.package_reads, 1) // sometimes: the stamp moved, the package was read
+}
+
+// R1: winners.json is read as the package's files are: a link to a valid pins file, a FIFO (never
+// blocks) and a file over UI_HOST_FILE_MAX are each refused before any byte is read (fstat on the
+// opened fd); the same helper reads it for the window's bridge.
+@(test)
+ui_supervisor_winners_read_hardened :: proc(t: ^testing.T) {
+	data := fmt.tprintf("/tmp/deckhand-uisup-%d-win", posix.getpid())
+	defer os.remove_all(data)
+	for d in ([]string{"", "/ui"}) do os.make_directory(fmt.tprintf("%s%s", data, d))
+	real := fmt.tprintf("%s/real.json", data)
+	win := fmt.tprintf("%s/ui/winners.json", data)
+	_ = os.write_entire_file(real, transmute([]u8)string(`{"deckhand.sidebar":"moda"}`))
+	// a link to a valid pins file: refused
+	posix.symlink(strings.clone_to_cstring(real, context.temp_allocator), strings.clone_to_cstring(win, context.temp_allocator))
+	testing.expect_value(t, ui_host_winners_json(data), "")
+	_, lerr := ui_host_read_file(win)
+	testing.expectf(t, strings.contains(lerr, "a link (refused)"), "the link is refused at open: %q", lerr)
+	os.remove(win)
+	// a FIFO: refused (O_NONBLOCK, not a regular file), never blocks
+	posix.mkfifo(strings.clone_to_cstring(win, context.temp_allocator), {.IRUSR, .IWUSR})
+	testing.expect_value(t, ui_host_winners_json(data), "")
+	os.remove(win)
+	// over the limit: refused by its fstat size, nothing read
+	big := strings.concatenate({`{"deckhand.sidebar":"`, strings.repeat("m", UI_HOST_FILE_MAX, context.temp_allocator), `"}`}, context.temp_allocator)
+	_ = os.write_entire_file(win, transmute([]u8)big)
+	testing.expect_value(t, ui_host_winners_json(data), "")
+	_, serr := ui_host_read_file(win)
+	testing.expectf(t, strings.contains(serr, "over the size limit"), "refused by size: %q", serr)
+	// a plain file: read
+	_ = os.write_entire_file(win, transmute([]u8)string(`{"deckhand.sidebar":"moda"}`))
+	testing.expect_value(t, ui_host_winners_json(data), `{"deckhand.sidebar":"moda"}`)
+}
+
+// R1: a mod over the size limits is left out (logged) and the rest of the package still builds,
+// as the window's bridge leaves out a mod that does not add; never the whole config refused.
+@(test)
+ui_supervisor_oversized_mod_left_out :: proc(t: ^testing.T) {
+	huge := strings.repeat("-", UI_HOST_FILE_MAX + 1, context.temp_allocator)
+	pkg, err := ui_host_package_full_json(#directory + "/../../ui", "", {{"big", {{"a.lua", "return 1"}, {"b.lua", huge}}}, {"okmod", {{"c.lua", "return 2"}}}})
+	testing.expect_value(t, err, "")
+	testing.expect(t, !strings.contains(pkg, "mods/big/"), "the oversized mod is left out whole (its first file too)")
+	testing.expect(t, strings.contains(pkg, `"path":"mods/okmod/c.lua"`), "the next mod still loads")
+	testing.expect(t, strings.contains(pkg, `"trust":"bundled"`), "the bundled package")
+	_, perr := jg.parse_string(pkg, .JSON, true, context.temp_allocator)
+	testing.expect(t, perr == nil, "what was undone leaves valid JSON")
+}
+
+// R1: the package check fails closed: a package that no longer builds while the host runs stops
+// the host (it may hold a mod revoked since), never keeps it on the old package.
+@(test)
+ui_supervisor_package_error_stops_host :: proc(t: ^testing.T) {
+	saved := ui_sup
+	defer ui_sup = saved
+	defer uist_free()
+	bin := uist_fake("exec sleep 30")
+	defer os.remove(bin)
+	if !uist_start(t, bin) do return
+	ui_sup.subscribers[strings.clone("w1")] = true
+	far := time.tick_add(time.tick_now(), 10 * time.Second)
+	testing.expect(t, !ui_supervisor_package_moved(far), "the same package: no restart")
+	ui_sup.dir_override = fmt.tprintf("/tmp/deckhand-uisup-%d-nope", posix.getpid()) // the bundled ui/ gone
+	testing.expect(t, ui_supervisor_package_moved(time.tick_add(far, 10 * time.Second)), "a package that does not build is a move")
+	testing.expect(t, !ui_supervisor_running(), "the host stopped (fail closed)")
+	testing.expect_value(t, ui_sup.last_reset, "ui_changed")
+}
+
+// R1: escaped bytes never take the host's config over its limit (deckhand-ui-host exits at start
+// over CONFIG_MAX_BYTES): user files of control bytes under the 8 MiB source limit escape to over
+// 16 MiB; the config falls back to the bundled package, the host can start. The two limits are one.
+@(test)
+ui_supervisor_config_under_host_limit :: proc(t: ^testing.T) {
+	saved := ui_sup
+	defer ui_sup = saved
+	host, herr := os.read_entire_file(#directory + "/../../tools/deckhand-ui-host/main.odin", context.temp_allocator)
+	testing.expect(t, herr == nil && strings.contains(string(host), "CONFIG_MAX_BYTES :: 16 * 1024 * 1024"), "the host's limit")
+	testing.expect_value(t, UI_HOST_CONFIG_MAX, 16 * 1024 * 1024)
+	data := fmt.tprintf("/tmp/deckhand-uisup-%d-esc", posix.getpid())
+	defer os.remove_all(data)
+	for d in ([]string{"", "/ui", "/ui/components"}) do os.make_directory(fmt.tprintf("%s%s", data, d))
+	ctl := strings.repeat("\x01", 250_000, context.temp_allocator)
+	body := strings.concatenate({"return \"", ctl, "\""}, context.temp_allocator)
+	for i in 0 ..< 12 do _ = os.write_entire_file(fmt.tprintf("%s/ui/components/c%02d.lua", data, i), transmute([]u8)body)
+	ui_sup = Ui_Supervisor{stdin_fd = -1, stdout_fd = -1, keepalive_fd = -1, dir_override = #directory + "/../../ui", data_override = data}
+	pkg, _ := ui_host_package_full_json(ui_sup.dir_override, data, nil)
+	testing.expectf(t, len(pkg) > UI_HOST_CONFIG_MAX, "sometimes: the escaped user files are over the limit (%d)", len(pkg))
+	cfg, _, err := ui_supervisor_config()
+	testing.expect_value(t, err, "")
+	testing.expectf(t, len(cfg) <= UI_HOST_CONFIG_MAX, "the config is under the host's limit (%d)", len(cfg))
+	testing.expect(t, !strings.contains(cfg, "user/components/") && strings.contains(cfg, `"trust":"bundled"`), "the bundled package alone")
 }

@@ -1922,8 +1922,14 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	cmd := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0
 	if e.key_code == .TAB {
 		// only while the tree has the keyboard: a Tab typed in a terminal or an editor (shell
-		// completion) is theirs, never a jump into the tree
-		if s.focused == 0 do return false
+		// completion) is theirs, never a jump into the tree; but under a blocking dialog (nothing
+		// focused in it: a toggle clicked, a dialog with no field) Tab goes into the dialog, its
+		// first (last) focusable control (the focus order holds only its items then)
+		if s.focused == 0 {
+			if s.top_modal == 0 do return false
+			uit_set_focus(s, focus_next(0, shift))
+			return s.focused != 0
+		}
 		uit_set_focus(s, focus_next(s.focused, shift))
 		return s.focused != 0
 	}
@@ -1949,6 +1955,16 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 				return true
 			}
 		case .ESCAPE:
+			// a field outside a dialog (the Bridge's session filter, ⌥⇧⌘F): Esc clears what it holds
+			// and gives the keyboard back (the pane's again); in a dialog Esc closes the dialog
+			if it.dialog == 0 {
+				if tf_text(&f.field) != "" {
+					tf_set(&f.field, "")
+					f.dirty = true
+				}
+				uit_set_focus(s, 0)
+				return true
+			}
 		case:
 			before := len(f.field.buf)
 			text_before := strings.clone(tf_text(&f.field), context.temp_allocator)

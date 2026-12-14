@@ -429,7 +429,11 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	interactive, _ = w9_one_interactive(t, ct, "compact")
 	testing.expect_value(t, interactive, 1)
 	// the IDE mode: the document as the core's editor (doc view), beside the tabs' surfaces
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "mode:ide")
+	// the IDE mode is the layout's left tab "files": the press asks the core, the view follows
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "mode:ide")
+	testing.expectf(t, w9_effect(eff, `"action":"set_left_tab","args":{"tab":"files"}`), "the IDE mode sets the left tab: %v", eff)
+	host_set_view(&h, "files", `{"filter":"","hide_ignored":false,"roots":1,"checkouts":1,"left_tab":"files","checkout_names":["deckhand-wt"],"entries":[]}`)
+	host_update(&h)
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.ide", "explorer", "file:16")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, uiir.uiir_check(tree), "")
@@ -440,10 +444,8 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"todo"}`, "deckhand.ide", "find")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.ide", "find")
 	testing.expectf(t, w9_effect(eff, `"action":"set_files_filter","args":{"text":"todo"}`), "project find filters the Files tree: %v", eff)
-	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.ide", "show_files")
-	testing.expectf(t, w9_effect(eff, `"action":"set_left_tab","args":{"tab":"files"}`), "project find shows the Files tree: %v", eff)
-	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.ide", "worktrees")
-	testing.expectf(t, w9_effect(eff, `"action":"set_left_tab","args":{"tab":"files"}`), "worktrees: the Files tab's checkouts: %v", eff)
+	// Project Files is in the IDE itself (deck.view.files.entries): no button to another tab
+	testing.expect(t, w9_path(tree, "deckhand.ide", "show_files") == 0 && w9_path(tree, "deckhand.ide", "worktrees") == 0, "no dead Show in Files / Worktrees")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.ide", "explorer", "doc:6")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, tree.nodes[w9_path(tree, "deckhand.ide", "editor")].surface.view == 6, "a file open elsewhere: its document")

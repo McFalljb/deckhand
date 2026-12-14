@@ -17,8 +17,9 @@
 local TITLEBAR_H = 40
 
 -- The overlays a shortcut or a menu opens by focus (set_focus{widget}: ⌘K the palette, the menus'
--- New Session, Fleet, Usage, the bell, Edit UI): a modal dialog over the desk; Esc (its toggle)
--- gives the keyboard back to the pane.
+-- New Session, Fleet, Usage, the bell, Edit UI, New Dry Dock, and the first run's Set up Deckhand):
+-- a modal dialog over the desk; Esc (its toggle) gives the keyboard back to the pane. Settings
+-- opens on "settings", and on "shortcuts" at its Keyboard section.
 local OVERLAYS = {
 	palette = {title = "Search", component = "deckhand.palette"},
 	picker = {title = "New Session", component = "deckhand.picker"},
@@ -26,6 +27,8 @@ local OVERLAYS = {
 	usage = {title = "Usage", component = "deckhand.usage"},
 	notifications = {title = "Notifications", component = "deckhand.notifications"},
 	edit_ui = {title = "Edit UI", component = "deckhand.edit_ui"},
+	setup = {title = "Set up Deckhand", component = "deckhand.setup"},
+	dry_dock = {title = "New Dry Dock", component = "deckhand.dry_dock_create"},
 }
 
 local SURFACE = {shell = "terminal", pi = "terminal", claude = "terminal", editor = "editor", browser = "browser",
@@ -88,7 +91,9 @@ end
 local function overlay(p)
 	local o = OVERLAYS[p.overlay]
 	if o == nil then return nil end
-	return ui.dialog{key = "overlay:" .. p.overlay, title = o.title, modal = true, on_toggle = deck.act("set_focus", {widget = ""}),
+	-- closing Set up Deckhand is its Skip (setup_sheet: it opens by itself no more)
+	local close = p.overlay == "setup" and deck.act("setup_sheet", {open = false}) or deck.act("set_focus", {widget = ""})
+	return ui.dialog{key = "overlay:" .. p.overlay, title = o.title, modal = true, on_toggle = close,
 		ui.use(o.component, {key = p.overlay})}
 end
 
@@ -113,7 +118,9 @@ return ui.component{
 		local fw = st.focus_widget or ""
 		return {
 			tab = st.active_tab or 0, session = cur, panes = list, zoomed = zoomed, layout = tree, kind = kind,
-			settings = fw == "settings", confirmations = av.confirmations or {},
+			settings = fw == "settings" or fw == "shortcuts", confirmations = av.confirmations or {},
+			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
+			left = st.left_open ~= false, right = st.right_open ~= false,
 			-- Atlas's page stands in the work area for its Home session, a pinned Atlas view or ⌘J
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			overlay = OVERLAYS[fw] and fw or "",
@@ -124,8 +131,10 @@ return ui.component{
 		return N(ui.column, {key = "desk", grow = 1, bg = "bg"},
 			-- first in the desk: no node is before it to push, cover or hide it
 			(not p.settings) and approvals(p, "approvals") or nil,
-			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", align = "start",
-				ui.slot("workspace.navigator", {key = "navigator", w = 300, grow = 1, bg = "rail", border = "line",
+			N(ui.row, {key = "shell", grow = 1, bg = "bg", role = "main", align = "start",
+					-- the navigator hidden: the work column starts under the traffic lights instead
+					pad = (p.mac and not p.left) and {TITLEBAR_H, 0, 0, 0} or nil},
+				p.left and ui.slot("workspace.navigator", {key = "navigator", w = 300, grow = 1, bg = "rail", border = "line",
 					pad = p.mac and {TITLEBAR_H, 0, 0, 0} or nil,
 					fallback = ui.text{"No navigator", tone = "muted"}}),
 				ui.column{key = "work", grow = 1,
@@ -133,8 +142,7 @@ return ui.component{
 					ui.slot("workspace.work", {key = "work.bar"}),
 					p.atlas and ui.use("deckhand.atlas", {key = "atlas"}) or panes(p, false),
 				},
-				ui.slot("workspace.inspector", {key = "inspector", w = 320, grow = 1, bg = "rail", border = "line"}),
-			},
+				p.right and ui.slot("workspace.inspector", {key = "inspector", w = 320, grow = 1, bg = "rail", border = "line"})),
 			ui.slot("workspace.overlay", {key = "overlay"}),
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			overlay(p),

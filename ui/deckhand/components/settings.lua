@@ -2,7 +2,9 @@
 -- fourteen sections, a live search across every registry setting (deck.view.settings.items: all
 -- of src/core/settings_registry.odin's SETTINGS, with their exact labels, kinds and values) and
 -- the section names, and an Esc that unwinds one layer at a time: the search, then the section,
--- then Settings itself (the keyboard goes back to the pane it came from).
+-- then Settings itself (the keyboard goes back to the pane it came from). Opened on focus
+-- "shortcuts" (⌘/, the palette's Shortcuts) it shows the Keyboard section until the user picks
+-- another (which makes the focus "settings" again).
 --
 -- The bespoke sections place their own components: Instructions (deckhand.instructions, with
 -- the real editor inside Settings as a ui.surface on the shared document), Tools & Templates
@@ -129,10 +131,11 @@ local function control(r, web)
 			ui.button{key = "more", label = "+", disabled = locked or v >= TERM_MAX, on_press = deck.act(r.command, {pt = more})},
 		}
 	end
-	-- button, status, list, grid: the window's own control for the row
+	-- button, status, list, grid: the window's own action for the row (actions.odin); a row with
+	-- none has no button (never one that does nothing)
+	if (r.action or "") == "" then return nil end
 	local label = r.read_only and "Show" or "Open…"
-	return ui.button{key = key, label = label, disabled = locked,
-		on_press = native(r.action ~= "" and r.action or ("settings_row:" .. r.id), {setting = r.id})}
+	return ui.button{key = key, label = label, disabled = locked, on_press = native(r.action, {setting = r.id})}
 end
 
 local function row(r, web, show_section)
@@ -198,7 +201,7 @@ local function looks(p)
 	local kids = {}
 	for _, l in ipairs(p.looks) do
 		kids[#kids + 1] = ui.button{key = "look:" .. l.id, label = l.name .. " (dark · light)", selected = l.current,
-			on_press = l.action ~= "" and native(l.action) or native("look_lua", {theme = l.theme})}
+			disabled = l.action == "", on_press = l.action ~= "" and native(l.action) or nil}
 	end
 	return ui.column{key = "looks", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Looks",
 		ui.text{key = "title", "Looks", weight = "semibold"},
@@ -276,7 +279,6 @@ local function browser()
 		ui.text{key = "about", "Browser and app tabs open beside terminals; their controls live in each tab.", wrap = true},
 		ui.row{key = "actions", gap = 4,
 			ui.button{key = "browser", label = "Open a browser tab", on_press = deck.act("browser_open", {})},
-			ui.button{key = "app", label = "New app tab", on_press = native("new_app_tab")},
 		},
 	}}
 end
@@ -307,7 +309,7 @@ local function results(p, q)
 	local secs, rows = {}, {}
 	for _, s in ipairs(SECTIONS) do
 		if matches(words, s.name, s.words) then
-			secs[#secs + 1] = ui.button{key = "goto:" .. s.id, label = s.name, on_press = ui.intent("section", {id = s.id})}
+			secs[#secs + 1] = ui.button{key = "goto:" .. s.id, label = s.name, on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
 		end
 	end
 	local secnames = {}
@@ -338,6 +340,7 @@ return ui.component{
 		local s, c, t = v.settings or {}, v.client or {}, v.tools or {}
 		local items = s.items or {}
 		return {
+			start = (v.status or {}).focus_widget == "shortcuts" and "keyboard" or nil,
 			items = items, sections = s.sections or {}, count = s.count or #items, looks = s.looks or {},
 			harnesses = s.harnesses or {}, machines = s.machines or {}, web_access = s.web or {},
 			safety = s.safety or {}, updates = s.updates or {}, web = c.platform == "web",
@@ -346,11 +349,12 @@ return ui.component{
 	end,
 	render = function(p, st, ctx)
 		local rail = {}
+		local sec = p.start or st.section
 		for _, s in ipairs(SECTIONS) do
-			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, label = s.name, active = st.query == "" and st.section == s.id,
-				on_press = ui.intent("section", {id = s.id})}
+			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, label = s.name, active = st.query == "" and sec == s.id,
+				on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
 		end
-		local body = st.query ~= "" and {results(p, st.query)} or section(p, st.section)
+		local body = st.query ~= "" and {results(p, st.query)} or section(p, sec)
 		return ui.dialog{key = "settings", title = "Settings", modal = true, grow = 1, bg = "bg_elevated", role = "dialog",
 			header(p, st),
 			ui.row{key = "body", grow = 1, gap = 0,
@@ -363,14 +367,15 @@ return ui.component{
 		local body
 		if st.query ~= "" then
 			body = {results(p, st.query)}
-		elseif not st.picked then
+		elseif not st.picked and not p.start then
 			body = {}
 			for _, s in ipairs(SECTIONS) do
 				body[#body + 1] = ui.button{key = "section:" .. s.id, label = s.name, on_press = ui.intent("section", {id = s.id})}
 			end
 		else
-			body = section(p, st.section)
-			table.insert(body, 1, ui.text{key = "title", section_name(st.section), weight = "semibold", wrap = true})
+			local sec = p.start or st.section
+			body = section(p, sec)
+			table.insert(body, 1, ui.text{key = "title", section_name(sec), weight = "semibold", wrap = true})
 		end
 		return ui.dialog{key = "settings", title = "Settings", modal = true, grow = 1, bg = "bg_elevated",
 			header(p, st),
@@ -380,6 +385,8 @@ return ui.component{
 	intents = {
 		section = function(st, a)
 			st.section, st.query, st.picked = a.id, "", true
+			-- opened as Shortcuts: a section picked is ordinary Settings again
+			if a.shortcuts then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
 		end,
 		search = function(st, a) st.query = a.value or "" end,
 		-- Esc: the search, then the section (compact: back to the list), then Settings itself

@@ -129,7 +129,7 @@ active_view :: proc() -> ^Term_View {
 	return nil
 }
 key_view :: proc() -> ^Term_View {
-	if tab := core.key_tab_view(); tab != nil do return term_view_of(tab.id)
+	if tab := ui_bridge_key_tab(); tab != nil do return term_view_of(tab.id) // Atlas's Chat too (ui_host_bridge.odin)
 	return nil
 }
 // Atlas's Chat terminal view: attached when shown in a pane of the current session.

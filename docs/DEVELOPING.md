@@ -904,7 +904,7 @@ triple-click a line, Shift+click extends, ⌘C copies.
 
 ## Looks
 
-`set_theme {"name": "graphite" | "warm" | "ghostty"}` switches the look live, and
+`set_theme {"name": "graphite" | "warm" | "ghostty" | "study06"}` switches the look live, and
 `set_reduce_motion {"on": true}` turns off fades and the running pulse. Every size, colour and
 timing the chrome uses is a token in `src/theme.odin`, so `ui.odin` has no raw numbers or colours.
 A look also sets the terminals' default colours through libghostty-vt, so pi's TUI blends with the

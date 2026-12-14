@@ -313,6 +313,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	if cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen do return false
 	b.synced = s.version
 	b.synced_window = ui_bridge_window_gen
+	ui_bridge_sync_look(b, s)
 	scope := core.Ui_View_Scope{profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
 	b.host.view_rev = s.version
 	push :: proc(b: ^UI_Host_Bridge, sel, text: string, hash: u64) {
@@ -335,6 +336,20 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	return uilua.host_update(&b.host)[b.cfg.profile]
 }
 
+// The window's look and appearance are the user's (Settings › Look, View › Look), as the headless
+// host's are (core's ui_supervisor_look: "deckhand.<theme>", light or dark): a change resolves the
+// theme again (host_reload), so the Lua chrome follows the terminals and the editor.
+@(private = "file")
+ui_bridge_sync_look :: proc(b: ^UI_Host_Bridge, s: ^core.State) {
+	look := fmt.tprintf("deckhand.%s", core.enum_wire_name(s.settings.theme))
+	light := s.settings.appearance == .Light || (s.settings.appearance == .System && s.system_light)
+	if look == b.host.look && light == b.host.light do return
+	delete(b.host.look, b.host.allocator)
+	b.host.look = strings.clone(look, b.host.allocator)
+	b.host.light = light
+	if b.host.has_pkg do uilua.host_reload(&b.host, nil)
+}
+
 // Moves when a window-side selector ("window") changes with no State change.
 ui_bridge_window_gen: u64
 
@@ -352,6 +367,13 @@ atlas_open_section :: proc(section: string) {
 	ui_bridge_atlas_want.serial = max(time.to_unix_nanoseconds(time.now()) / 1_000_000, ui_bridge_atlas_want.serial + 1)
 	ui_bridge_window_gen += 1
 	if state.focus_widget != "atlas" do ui_do(core.Set_Focus{"atlas"})
+}
+
+// Atlas's Chat (Ask Atlas…, Atlas: Chat): its Home session on screen as ⌘J shows it (Set_Home,
+// the actions' make: the keys go to its terminal), Atlas's page on Chat.
+atlas_chat_open :: proc() {
+	ui_do(core.Set_Home{open = true})
+	atlas_open_section("chat")
 }
 
 // deck.view.window: the window's own: navigation requests, and while Set up Deckhand is open
@@ -399,8 +421,7 @@ ui_bridge_actions_json :: proc(s: ^core.State) -> string {
 		if a.no_palette do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1
-		title := action_label(&a)
-		if title == "" do title = a.id
+		title := action_palette_title(&a)
 		_, ok := a.make()
 		strings.write_string(&b, `{"id":`)
 		core.json_quote(&b, a.id)
@@ -770,19 +791,32 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
 	if ui_bridge_field_want && ui_bridge_field_focus_first(b) do ui_bridge_field_want = false
-	if ui_bridge_focus_req.key != "" && ui_bridge_focus_key(b, ui_bridge_focus_req.under, ui_bridge_focus_req.key) do ui_bridge_focus_req = {}
+	ui_bridge_focus_try(b)
 	return cmds
 }
 
 // A field of the tree an action gives the keyboard to (⌥⇧⌘F: the Bridge's session filter), by
-// its key under a component's node; done once it is laid out.
+// its key under a component's node; done once it is laid out, dropped when it is still not there
+// after UI_BRIDGE_FOCUS_LAYOUTS layouts (the sidebar collapsed, no sidebar in the slot): it never
+// takes the keyboard later (Show clicked while typing in a terminal).
 ui_bridge_focus_req: struct {
 	under, key: string, // literals
+	layouts:    int, // the layouts that did not find it
 }
 
+UI_BRIDGE_FOCUS_LAYOUTS :: 2
+
 ui_bridge_focus_want :: proc(under, key: string) {
-	ui_bridge_focus_req = {under, key}
+	ui_bridge_focus_req = {under, key, 0}
 	app.redraw = true
+}
+
+// After a layout: the requested field takes the focus, or the request ages (and expires).
+ui_bridge_focus_try :: proc(b: ^UI_Host_Bridge) {
+	r := &ui_bridge_focus_req
+	if r.key == "" do return
+	r.layouts += 1
+	if ui_bridge_focus_key(b, r.under, r.key) || r.layouts >= UI_BRIDGE_FOCUS_LAYOUTS do r^ = {}
 }
 
 // The field keyed key under the node keyed under (a component's placement) takes the focus. True:
@@ -924,17 +958,41 @@ native_widget_focused :: proc() -> bool {
 
 // The keys the tree leaves stay out of the panes: a Lua dialog covers them (by its focus: the
 // palette, New Session, Fleet, Usage, the bell, Settings…), or Atlas's page stands in for them
-// (ui/deckhand/root.lua) and the terminal the keys would go to is not the one it shows (its Chat).
-// No key, text or paste then reaches a terminal the user cannot see.
+// (ui/deckhand/root.lua) and the terminal the keys would go to (ui_bridge_key_tab) is not on
+// screen (Atlas on its Inbox, Memory…). No key, text or paste then reaches a terminal the user
+// cannot see.
 ui_bridge_keys_contained :: proc() -> bool {
 	if lua_overlay_focused() && state.focus_widget != "atlas" do return true
-	atlas := state.focus_widget == "atlas" || state.home_open
-	if t := core.active_tab(); t != nil && core.tab_kind_name(t.kind) == "atlas_view" do atlas = true
-	if !atlas do return false
-	kt := core.key_tab_view()
+	if !ui_bridge_atlas_up() do return false
+	kt := ui_bridge_key_tab()
 	if kt == nil do return true
 	_, vis := surface_rect(kt.id)
 	return !vis
+}
+
+// Atlas's page stands in for the panes (root.lua: focus "atlas", the Home session shown, an
+// Atlas view tab).
+@(private = "file")
+ui_bridge_atlas_up :: proc() -> bool {
+	if state.focus_widget == "atlas" || state.home_open do return true
+	t := core.active_tab()
+	return t != nil && core.tab_kind_name(t.kind) == "atlas_view"
+}
+
+// The tab the keys go to: the focused pane's (core.key_tab_view), except while Atlas's page
+// stands in for the panes with its Chat on screen (the Home tab's terminal) and the focused
+// pane's tab is not: then the Home tab, the terminal the user sees (Atlas opened by its focus
+// over a project session).
+ui_bridge_key_tab :: proc() -> ^core.Tab {
+	kt := core.key_tab_view()
+	if !ui_bridge_atlas_up() do return kt
+	if kt != nil {
+		if _, vis := surface_rect(kt.id); vis do return kt
+	}
+	if ht := core.home_tab(); ht != nil {
+		if _, vis := surface_rect(ht.id); vis do return ht
+	}
+	return kt
 }
 
 // A field of the live tree has the keyboard: typed text, a paste and the input method's text go to
@@ -950,7 +1008,7 @@ ui_bridge_field_focused :: proc() -> bool {
 // keyboard (state.focus_widget: find, rename, a filter). True: taken.
 ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	b := ui_bridge_live
-	if ui_bridge_overlay_active() do return false
+	if b == nil || ui_bridge_overlay_active() do return false
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .CLIPBOARD_PASTED:
 		if native_widget_focused() do return false

@@ -225,8 +225,10 @@ ui_supervisor_stamp :: proc() -> u64 {
 		mix(h, fmt.tprintf("%v:%v:%v:%v:%v", st.st_mode, i64(st.st_size), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), u64(st.st_ino)))
 		return posix.S_ISDIR(st.st_mode) // lstat: a link is never a folder here
 	}
+	// a mod's folder is walked from depth 0: its ui/ is 1, so the deepest folder mod_ui_walk reads
+	// (MOD_UI_DEPTH_MAX below ui/) is listed at MOD_UI_DEPTH_MAX + 1
 	walk :: proc(h: ^u64, dir: string, depth: int) {
-		if depth > 6 do return
+		if depth > MOD_UI_DEPTH_MAX + 1 do return
 		fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 		if fd < 0 {
 			mix(h, "-")
@@ -613,7 +615,7 @@ ui_host_file_json :: proc(b: ^strings.Builder, n: ^int, path, provider, trust, b
 // given one.
 @(private = "file")
 ui_host_walk :: proc(b: ^strings.Builder, dir, rel, provider, trust: string, depth: int, n, total: ^int) -> string {
-	if depth > 6 do return "folders nested too deeply"
+	if depth > MOD_UI_DEPTH_MAX + 1 do return "folders nested too deeply"
 	fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 	if fd < 0 do return fmt.tprintf("%s: cannot open (or a link)", dir)
 	d := posix.fdopendir(fd)

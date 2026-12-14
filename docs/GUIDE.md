@@ -2037,10 +2037,10 @@ Deckhand has a small code editor with syntax highlighting.
 - **To open a file**, click it in the Files tab (a single click opens a *preview* tab that the
   next click replaces; double-click, Enter or editing keeps it), or press ⌘P and type part of its
   name. A double-click on a preview tab keeps it too.
-- **To jump to a symbol** in the active editor tab, type `@` in
-  ⌘P (for example `@init`): Deckhand lists functions, methods, structs, types, classes, constants,
-  top-level keys and Markdown headings from the file's syntax tree, and selecting one jumps straight
-  to its line.
+- **To jump to a symbol** in the active editor tab, use its **Outline** (below): it lists
+  functions, methods, structs, types, classes, constants, top-level keys and Markdown headings from
+  the file's syntax tree, and selecting one jumps straight to its line. Go to symbol in ⌘P (`@`) is
+  coming back ([Coming soon](#coming-soon)).
 - **Document breadcrumbs and Outline**: a slim breadcrumbs strip sits below the editor toolbar (hidden in images and refused files) showing the
   file path and enclosing Tree-sitter symbol chain (or nested Markdown headings) at the cursor line.
   Click any breadcrumb segment or the **Outline** button to toggle an inline scrollable Document
@@ -2415,7 +2415,8 @@ in an editor tab.
 ### Appearance
 
 - **Appearance**: System (follows macOS), Light or Dark.
-- **Look**: Graphite, Warm or Ghostty. The terminals follow the look, so pi blends in.
+- **Look**: Study 06, Graphite, Warm or Ghostty. The window, the terminals and the editor follow
+  the look, so pi blends in.
 - **Text size**: Small, Medium, Default or Large, for the sidebar, tabs, menus, popovers and
   panels (body and secondary text: 12/11, 13/11, 14/12, 15/13 pt). Terminals and the editor
   keep their size. It applies at once and is remembered.
@@ -4148,8 +4149,8 @@ what you change often:
 **Display**
 
 - **Appearance**: System (follows macOS), Light or Dark.
-- **Look**: Graphite, Warm or Ghostty (one swatch each). The terminals follow the look, so pi
-  blends in.
+- **Look**: Study 06, Graphite, Warm or Ghostty (one swatch each). The window, the terminals and
+  the editor follow the look, so pi blends in.
 - **Text size**: Small, Medium, Default or Large (see
   [Settings › Appearance](#appearance)).
 
@@ -4806,7 +4807,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Add project… |  | |
 | New Dry Dock… |  | **Create Dry Dock**: one session with folders from several places ([Dry Docks](#dry-docks)) |
 | Add a machine… |  | the add field in Settings › Machines; with Machines over SSH off, its row there, to turn it on |
-| Open file… | ⌘P | the current project's files (prefix `@` for symbols in the active editor) |
+| Open file… | ⌘P | the current project's files |
 | Close tab | ⌘W | the pi tab: close the session, asks first; in Atlas: closes the active dynamic tab (pinned tabs stay open) |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
 | Close session |  | asks first |
@@ -4855,7 +4856,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Toggle Atlas | ⌘J | |
 | Markdown preview | ⇧⌘V | a `.md` file as a document, or back to its source (Markdown tabs) |
 | Appearance ▸ System, Light, Dark |  | |
-| Look ▸ Graphite, Warm, Ghostty |  | |
+| Look ▸ Study 06, Graphite, Warm, Ghostty |  | |
 | Reduce motion |  | |
 | Dim inactive panes |  | split panes: the ones without the keyboard dim slightly (on by default) |
 | Bigger text, Smaller text, Actual text size | ⌘+, ⌘−, ⌘0 | the terminals' and the editor's text (9–28 pt; remembered) |
@@ -5048,7 +5049,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Edit global CLAUDE.md |  | Claude Code's instructions for every project |
 | Edit project Claude settings |  | the project's `.claude/settings.json` |
 | Keyboard shortcuts | ⌘/ | the shortcuts sheet |
-| Look: Graphite, Look: Warm, Look: Ghostty |  | the look |
+| Look: Study 06, Look: Graphite, Look: Warm, Look: Ghostty |  | the look |
 | Appearance: System, Appearance: Light, Appearance: Dark |  | light or dark |
 | Text size: Small, Text size: Medium, Text size: Default, Text size: Large |  | the chrome's text size |
 | Reduce motion |  | |
@@ -5176,7 +5177,7 @@ actions on this Mac's files are off ("At your Mac"). The reference is
 Planned; this guide covers each once it ships:
 
 - **Back in the Lua window** (they were drawn by the old native screens): searching file contents
-  across the project (⇧⌘F) and Go to symbol (⇧⌘O; `@` in ⌘P still works), Peek at next needing
+  across the project (⇧⌘F) and Go to symbol (⇧⌘O, and `@` in ⌘P), Peek at next needing
   you (⌃⌥⌘A), **New app tab…** and the **…with flags** tabs and sessions, and the Files tab's
   **New file…**, **New folder…** and rename. Until then the descriptions of these elsewhere in
   this guide say how they worked.

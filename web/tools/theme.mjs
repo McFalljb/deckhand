@@ -1,4 +1,4 @@
-// Exports the looks (Graphite, the default, then Warm and Ghostty; dark and light) from the native app's tokens to the web
+// Exports the looks (Graphite, the default, then Warm, Ghostty and Study 06; dark and light) from the native app's tokens to the web
 // client: chrome colours from src/theme.odin, terminal colours from src/core/term_palette.odin.
 // Writes web/src/theme.gen.css (CSS variables) and web/src/theme.gen.ts (xterm.js colours).
 // Run by build.mjs; the outputs are committed so typecheck and tests need no build.
@@ -59,7 +59,7 @@ function editor(body) {
 
 const theme = readFileSync(join(repo, "src/theme.odin"), "utf8");
 const palette = readFileSync(join(repo, "src/core/term_palette.odin"), "utf8");
-const LOOKS = ["Graphite", "Warm", "Ghostty"];
+const LOOKS = ["Graphite", "Warm", "Ghostty", "Study06"];
 const looks = {};
 for (const L of LOOKS) {
   const dark = { ...chrome(block(theme, "THEMES", L)), ...editor(block(theme, "EDITOR_COLORS", L)) };

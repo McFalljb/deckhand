@@ -924,6 +924,7 @@ Set_Layout.left_width
 Set_Layout.right_open
 Set_Layout.right_width
 Set_Learning_Paused.paused
+Set_Left_Tab.keep_layout
 Set_Left_Tab.tab
 Set_Machines_Reachable.confirm
 Set_Machines_Reachable.on

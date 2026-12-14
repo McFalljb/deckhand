@@ -431,7 +431,7 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	// the IDE mode: the document as the core's editor (doc view), beside the tabs' surfaces
 	// the IDE mode is the layout's left tab "files": the press asks the core, the view follows
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "mode:ide")
-	testing.expectf(t, w9_effect(eff, `"action":"set_left_tab","args":{"tab":"files"}`), "the IDE mode sets the left tab: %v", eff)
+	testing.expectf(t, w9_effect(eff, `"action":"set_left_tab","args":{"keep_layout":true,"tab":"files"}`), "the IDE mode sets the left tab, a hidden navigator kept hidden: %v", eff)
 	host_set_view(&h, "files", `{"filter":"","hide_ignored":false,"roots":1,"checkouts":1,"left_tab":"files","checkout_names":["deckhand-wt"],"entries":[]}`)
 	host_update(&h)
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.ide", "explorer", "file:16")

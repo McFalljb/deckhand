@@ -532,15 +532,23 @@ uv_files_root :: proc(s: ^State) -> string {
 }
 
 // The project's files and folders (fs_project_files: git's view, else a walk; cached) as
-// {path (absolute), rel, name, dir}, folders first then names at each level, depth first, without
-// .git, node_modules or build, at most UI_VIEW_FILES_MAX.
+// {path (absolute), rel, name, dir}, without .git, node_modules or build, at most
+// UI_VIEW_FILES_MAX. Which ones: breadth first (the root's folders and files, then theirs, ...;
+// at each folder its folders first, then names), so a root file is listed in any large project;
+// in what order: depth first, folders first (a tree's rows: every kept entry's folder is kept).
+// Only while something shows them (the IDE's Project Files: left tab files; the palette), and
+// never for "/" or the home folder (a walk there would reach ~/Library and the privacy prompts).
 @(private = "file")
 uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
+	if s.layout.left_tab != .Files && s.focus_widget != "palette" do return
 	root := uv_files_root(s)
 	if root == "" || !cos.is_dir(root) do return // a folder not (or no longer) there lists nothing
+	home := strings.trim_right(cos.get_env("HOME", context.temp_allocator), "/")
+	if strings.trim_right(root, "/") == "" || (home != "" && (root == home || root == fs_real(home))) do return
 	Dir :: struct {
 		dirs:  [dynamic]string, // child folder names
 		files: [dynamic]string, // file names
+		keep:  int, // how many of dirs then files are listed (the breadth-first fill)
 	}
 	tree := make(map[string]^Dir, 64, context.temp_allocator)
 	dir_of :: proc(tree: ^map[string]^Dir, rel: string) -> ^Dir {
@@ -555,6 +563,7 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
 		for part in strings.split(rel, "/", context.temp_allocator) do for x in UI_VIEW_FILES_SKIP do if part == x do return true
 		return false
 	}
+	join :: proc(rel, name: string) -> string {return rel == "" ? name : strings.concatenate({rel, "/", name}, context.temp_allocator)}
 	dir_of(&tree, "")
 	for rel in fs_project_files(root) {
 		if rel == "" || skip(rel) do continue
@@ -564,16 +573,28 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
 			slash := strings.index_byte(rest, '/')
 			if slash < 0 do break
 			name := rest[:slash]
-			here := parent == "" ? name : strings.concatenate({parent, "/", name}, context.temp_allocator)
+			here := join(parent, name)
 			if here not_in tree do append(&dir_of(&tree, parent).dirs, name)
 			dir_of(&tree, here)
 			parent, rest = here, rest[slash + 1:]
 		}
 		append(&dir_of(&tree, parent).files, rest)
 	}
+	// breadth first: which entries are listed
+	room := UI_VIEW_FILES_MAX
+	queue := make([dynamic]string, 0, 64, context.temp_allocator)
+	append(&queue, "")
+	for i := 0; i < len(queue) && room > 0; i += 1 {
+		d := tree[queue[i]]
+		slice.sort_by(d.dirs[:], fs_name_less)
+		slice.sort_by(d.files[:], fs_name_less)
+		d.keep = min(room, len(d.dirs) + len(d.files))
+		room -= d.keep
+		for name in d.dirs[:min(d.keep, len(d.dirs))] do append(&queue, join(queue[i], name))
+	}
+	// depth first: the order they are listed in
 	n := 0
-	emit :: proc(b: ^strings.Builder, n: ^int, root, rel, name: string, dir: bool) -> bool {
-		if n^ >= UI_VIEW_FILES_MAX do return false
+	emit :: proc(b: ^strings.Builder, n: ^int, root, rel, name: string, dir: bool) {
 		if n^ > 0 do strings.write_byte(b, ',')
 		n^ += 1
 		uv_s(b, `{"path":`, strings.concatenate({strings.trim_right(root, "/"), "/", rel}, context.temp_allocator))
@@ -581,20 +602,15 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
 		uv_s(b, `,"name":`, name)
 		uv_b(b, `,"dir":`, dir)
 		strings.write_byte(b, '}')
-		return true
 	}
-	walk :: proc(b: ^strings.Builder, n: ^int, tree: ^map[string]^Dir, root, rel: string) -> bool {
+	walk :: proc(b: ^strings.Builder, n: ^int, tree: ^map[string]^Dir, root, rel: string) {
 		d := tree[rel]
-		slice.sort_by(d.dirs[:], fs_name_less)
-		slice.sort_by(d.files[:], fs_name_less)
-		for name in d.dirs {
-			child := rel == "" ? name : strings.concatenate({rel, "/", name}, context.temp_allocator)
-			if !emit(b, n, root, child, name, true) || !walk(b, n, tree, root, child) do return false
+		for name, i in d.dirs do if i < d.keep {
+			child := join(rel, name)
+			emit(b, n, root, child, name, true)
+			walk(b, n, tree, root, child)
 		}
-		for name in d.files {
-			if !emit(b, n, root, rel == "" ? name : strings.concatenate({rel, "/", name}, context.temp_allocator), name, false) do return false
-		}
-		return true
+		for name, i in d.files do if len(d.dirs) + i < d.keep do emit(b, n, root, join(rel, name), name, false)
 	}
 	walk(b, &n, &tree, root, "")
 }
@@ -971,7 +987,7 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		strings.write_byte(b, '}')
 	}
 	// the looks: the Lua package's (ui/deckhand/themes) and the compiled ones they mirror
-	LOOKS :: [?][3]string{{"study06", "Study 06", ""}, {"graphite", "Graphite", "look_graphite"}, {"warm", "Warm", "look_warm"}, {"ghostty", "Ghostty", "look_ghostty"}}
+	LOOKS :: [?][3]string{{"study06", "Study 06", "look_study06"}, {"graphite", "Graphite", "look_graphite"}, {"warm", "Warm", "look_warm"}, {"ghostty", "Ghostty", "look_ghostty"}}
 	strings.write_string(b, `],"looks":[`)
 	for l, i in LOOKS {
 		if i > 0 do strings.write_byte(b, ',')

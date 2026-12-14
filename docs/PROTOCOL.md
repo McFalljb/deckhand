@@ -499,7 +499,7 @@ runs; pi's own session id (`pi_session_id`, a UUID) is the identity that outlive
 | `set_confirm_policy` | `caller`, `class`, `mode` | **this Mac's user only** (`User_Here`: never a hub nor a browser); see §3 confirmation |
 | `set_close_confirm` | `tab_kind` (`pi`\|`shell`\|`editor`\|`changes`\|`markdown`\|`browser`\|`app`\|`claude`), `rule` (`auto`\|`always`\|`never`) | **user only** |
 | `set_terminal_text_size` | `pt` | the terminals' and the editor's text size in points, 9–28; `0` = the look's (14). The View menu's Bigger text (⌘+), Smaller text (⌘−) and Actual text size (⌘0) send it. State: `settings.terminal_text_size` |
-| `set_theme` | `name` (`graphite`\|`warm`\|`ghostty`) | the look: chrome colours and the terminals' default colours (`src/theme.odin`) |
+| `set_theme` | `name` (`graphite`\|`warm`\|`ghostty`\|`study06`) | the look: chrome colours and the terminals' default colours (`src/theme.odin`) |
 | `set_appearance` | `mode` (`system`\|`light`\|`dark`) | light or dark variant of the look; `system` follows the OS. Terminals get the new default colours and, if they enabled mode 2031, the report `CSI ? 997 ; 1\|2 n` |
 | `set_reduce_motion` | `on` | no hover/selection fades, no status flashes, and the working mark does not turn |
 | `set_dim_panes` | `on` | split panes: the panes without the keyboard dim slightly (default on; settings' `dim_panes`) |
@@ -550,7 +550,7 @@ never inside `.git`; a pi tab's bridge cannot send these).
 
 | type | fields | effect |
 |---|---|---|
-| `set_left_tab` | `tab` (`sessions`\|`files`\|`settings`\|`jobs`) | what the left column shows (also shows a hidden left column); ⇧⌘E (Files) and the switch at the top of the column; switching between trees clears the filter. `settings` (the old Settings tab, also in a saved workspace) shows Sessions: Settings is now a page in the centre that only the user opens (⌘,; `set_focus` `settings_page` is the user's, never another machine's) |
+| `set_left_tab` | `tab` (`sessions`\|`files`\|`settings`\|`jobs`), `keep_layout`? | what the left column shows (also shows a hidden left column, unless `keep_layout`: the work column's mode tabs, whose mode is the work column's, leave a left column hidden with ⌘B hidden); ⇧⌘E (Files) and the switch at the top of the column; switching between trees clears the filter. `settings` (the old Settings tab, also in a saved workspace) shows Sessions: Settings is now a page in the centre that only the user opens (⌘,; `set_focus` `settings_page` is the user's, never another machine's) |
 | `files_expand` | `path`, `expanded` | opens or closes a folder in its tree (closing keeps the folders below open for next time); a tree's root is always open |
 | `files_collapse_all` | `root` | closes every folder of the tree at that folder |
 | `files_reveal` | `path` | opens the folders above `path` and selects its row (the tab does this for the editor file on screen) |

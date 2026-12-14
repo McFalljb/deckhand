@@ -1915,6 +1915,15 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 // End within a focus group (a split's handle: its ratio; a tree item: Left folds, Right opens), Enter
 // and Space activate, Escape closes the dialog it is in; a field edits (tf_edit_key) and submits on
 // Enter (a multi-line one on ⌘/Ctrl+Enter), never while composing. true when the tree took it.
+// A filter or search field (by its key: "filter", "search", "find", "query", or "…:filter"),
+// which Esc clears; text typed anywhere else is never thrown away by Esc.
+uit_clears_on_escape :: proc(key: string) -> bool {
+	switch key {
+	case "filter", "search", "find", "query": return true
+	}
+	return strings.has_suffix(key, ":filter")
+}
+
 ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	t := s.tree
 	if t == nil || e.type != .KEY_DOWN do return false
@@ -1955,10 +1964,11 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 				return true
 			}
 		case .ESCAPE:
-			// a field outside a dialog (the Bridge's session filter, ⌥⇧⌘F): Esc clears what it holds
-			// and gives the keyboard back (the pane's again); in a dialog Esc closes the dialog
+			// a field outside a dialog: Esc gives the keyboard back (the pane's again), and a filter
+			// or search field (the Bridge's session filter, ⌥⇧⌘F) is cleared too; any other field
+			// (a reply's draft, a job's prompt) keeps its text. In a dialog Esc closes the dialog
 			if it.dialog == 0 {
-				if tf_text(&f.field) != "" {
+				if uit_clears_on_escape(uiir.str_get(t, n.key)) && tf_text(&f.field) != "" {
 					tf_set(&f.field, "")
 					f.dirty = true
 				}

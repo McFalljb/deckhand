@@ -885,7 +885,7 @@ event :: proc(e: ^sapp.Event) {
 	tab := core.active_tab_view()
 	cs := core.cur_view()
 	kt := key_view()
-	ktab := core.key_tab_view()
+	ktab := ui_bridge_key_tab() // key_view's tab: the focused pane's, or Atlas's Chat on screen
 	#partial switch e.type {
 	case .KEY_DOWN:
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 {
@@ -912,8 +912,8 @@ event :: proc(e: ^sapp.Event) {
 				} else {
 					tab_nth_run(int(e.key_code) - int(sapp.Keycode._1)) // the focused pane's tab (actions.odin)
 				}
-			case .BACKSPACE, .LEFT, .RIGHT: // ⌘⌫ ⌘← ⌘→ alone: line editing (term.odin, mac_key_text)
-				if kt != nil && mac_key_text(e.key_code, e.modifiers, false) != "" {
+			case .BACKSPACE, .LEFT, .RIGHT: // ⌘⌫ ⌘← ⌘→ alone: line editing (term.odin, mac_key_text); never a hidden terminal's
+				if kt != nil && !ui_bridge_keys_contained() && mac_key_text(e.key_code, e.modifiers, false) != "" {
 					core.claude_note_typed(ktab)
 					term_key_down(kt, e)
 				}
@@ -1349,8 +1349,9 @@ ime_commit :: proc(text: string) {
 	} else if f, _, _ := focused_field(); f != nil {
 		tf_insert(f, text) // a mod's prompt (ui_mod_prompt.odin)
 	} else if mod_prompt_open() { // modal: never leak the text to the terminal behind it
+	} else if ui_bridge_keys_contained() { // a Lua dialog or Atlas's page covers it: neither
 	} else if t := key_view(); t != nil {
-		core.claude_note_typed(core.key_tab())
+		core.claude_note_typed(ui_bridge_key_tab())
 		term_text_input(t, text)
 	} else if ed := active_editor(); ed != nil {
 		editor_ime_commit(ed, text)
@@ -1361,6 +1362,12 @@ ime_commit :: proc(text: string) {
 ime_set_marked :: proc(text: string, caret: int) {
 	if !autotest_allows_input() do return
 	if f, _, _ := focused_field(); text != "" && mod_prompt_open() && f == nil { 	// takes no text: no composition, here or in the platform
+		ime_os_cancel()
+		return
+	}
+	// a Lua dialog (or Atlas's page) covers the terminal and no field of it has the keyboard: the
+	// same (ime_commit would drop the text)
+	if text != "" && !ui_bridge_field_focused() && ui_bridge_keys_contained() {
 		ime_os_cancel()
 		return
 	}

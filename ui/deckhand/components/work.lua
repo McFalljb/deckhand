@@ -161,8 +161,9 @@ return ui.component{
 				st.mode, st.tools_on = "tools", a.left_tab or ""
 			elseif TAB_OF[a.mode] then
 				st.mode = a.mode
-				-- the layout's left tab: what the menus check and View › Jobs shows (the mode follows it)
-				if TAB_OF[a.mode] ~= a.left_tab then deck.actions.dispatch(deck.act("set_left_tab", {tab = TAB_OF[a.mode]})) end
+				-- the layout's left tab: what the menus check and View › Jobs shows (the mode follows it);
+				-- a navigator hidden with ⌘B stays hidden (keep_layout)
+				if TAB_OF[a.mode] ~= a.left_tab then deck.actions.dispatch(deck.act("set_left_tab", {tab = TAB_OF[a.mode], keep_layout = true})) end
 			end
 		end,
 		new_menu = function(st) st.new_open = not st.new_open end,

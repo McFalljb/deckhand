@@ -197,8 +197,8 @@ SHINE_ALPHA :: 0.22
 DUR_DIM :: 120 * time.Millisecond
 DUR_GLIDE :: 140 * time.Millisecond
 DUR_ZOOM :: 160 * time.Millisecond
-PANE_DIM := [core.Theme_Id]f32{.Graphite = 0.10, .Warm = 0.10, .Ghostty = 0.12}
-PANE_DIM_LIGHT := [core.Theme_Id]f32{.Graphite = 0.06, .Warm = 0.06, .Ghostty = 0.06}
+PANE_DIM := [core.Theme_Id]f32{.Graphite = 0.10, .Warm = 0.10, .Ghostty = 0.12, .Study06 = 0.10}
+PANE_DIM_LIGHT := [core.Theme_Id]f32{.Graphite = 0.06, .Warm = 0.06, .Ghostty = 0.06, .Study06 = 0.06}
 ZOOM_GHOST_ALPHA :: 0.55
 ZOOM_GHOST_W :: 2 // its line, logical px
 // Peek (ui_peek.odin): its panel and scrim fade in over DUR_PEEK (ease-out cubic) while the panel
@@ -344,6 +344,31 @@ THEMES := [core.Theme_Id]Theme {
 		error          = {0xcc, 0x66, 0x66, 255}, // red
 		term_selection = {0x3e, 0x4f, 0x6b, 255}, // accent over term_bg
 	},
+	// Study 06 (the Lua window's default look, ui/deckhand/themes/study06.lua): the same values.
+	.Study06 = {
+		font_family    = "JetBrains Mono",
+		bg_app         = {0x11, 0x14, 0x19, 255},
+		bg_sidebar     = {0x18, 0x1c, 0x22, 255},
+		bg_panel       = {0x18, 0x1c, 0x22, 255},
+		bg_elevated    = {0x1c, 0x21, 0x2a, 255},
+		bg_field       = {0x0e, 0x11, 0x16, 255},
+		hover          = {255, 255, 255, 12},
+		selected       = {255, 255, 255, 20},
+		text           = {0xe6, 0xeb, 0xf3, 255},
+		text_secondary = {0xa0, 0xac, 0xbd, 255},
+		text_muted     = {0x7b, 0x85, 0x97, 255},
+		text_on_accent = {0x0b, 0x10, 0x20, 255},
+		border         = {0x2b, 0x30, 0x3a, 255},
+		accent         = {0x98, 0xc3, 0xff, 255},
+		selection      = {152, 195, 255, 90},
+		scrim          = {0, 0, 0, 110},
+		shadow         = {0, 0, 0, 70},
+		running        = {0x6f, 0xc8, 0xd8, 255},
+		waiting        = {0xef, 0xbf, 0x7c, 255},
+		done           = {0x7b, 0xdc, 0xc0, 255},
+		error          = {0xf2, 0x87, 0x7f, 255},
+		term_selection = {0x24, 0x36, 0x4f, 255},
+	},
 }
 
 // The light variant of each look (same font). Body text keeps at least
@@ -435,6 +460,31 @@ THEMES_LIGHT := [core.Theme_Id]Theme {
 		done           = {0x5a, 0x70, 0x00, 255},
 		error          = {0xc8, 0x28, 0x29, 255},
 		term_selection = {0xd6, 0xd6, 0xd6, 255},
+	},
+	// Study 06 light (ui/deckhand/themes/study06.lua): the same values.
+	.Study06 = {
+		font_family    = "JetBrains Mono",
+		bg_app         = {0xf7, 0xf8, 0xfa, 255},
+		bg_sidebar     = {0xee, 0xf1, 0xf5, 255},
+		bg_panel       = {0xee, 0xf1, 0xf5, 255},
+		bg_elevated    = {0xff, 0xff, 0xff, 255},
+		bg_field       = {0xff, 0xff, 0xff, 255},
+		hover          = {0, 0, 0, 10},
+		selected       = {0, 0, 0, 20},
+		text           = {0x16, 0x1a, 0x21, 255},
+		text_secondary = {0x4a, 0x53, 0x63, 255},
+		text_muted     = {0x6b, 0x74, 0x84, 255},
+		text_on_accent = {0xff, 0xff, 0xff, 255},
+		border         = {0xdd, 0xe2, 0xea, 255},
+		accent         = {0x2b, 0x62, 0xc9, 255},
+		selection      = {43, 98, 201, 60},
+		scrim          = {0, 0, 0, 60},
+		shadow         = {0, 0, 0, 26},
+		running        = {0x0b, 0x6a, 0x80, 255},
+		waiting        = {0x8a, 0x56, 0x00, 255},
+		done           = {0x0d, 0x73, 0x56, 255},
+		error          = {0xb8, 0x35, 0x2a, 255},
+		term_selection = {0xd5, 0xe2, 0xf7, 255},
 	},
 }
 
@@ -566,6 +616,19 @@ EDITOR_COLORS := [core.Theme_Id]Editor_Colors {
 		line_number = {0x66, 0x6b, 0x75, 255}, current_line = {255, 255, 255, 8}, find_match = {0xf0, 0xc6, 0x74, 60},
 		diff_added = {0xb5, 0xbd, 0x68, 255}, diff_modified = {0x81, 0xa2, 0xbe, 255}, diff_removed = {0xcc, 0x66, 0x66, 255},
 	},
+	// Study 06 (the Lua window's default look, ui/deckhand/themes/study06.lua): the same values.
+	.Study06 = {
+		syntax = {
+			.Plain = {0xdd, 0xe3, 0xec, 255}, .Comment = {0x6e, 0x78, 0x89, 255}, .Keyword = {0xc1, 0xb0, 0xff, 255},
+			.String = {0x7b, 0xdc, 0xc0, 255}, .Escape = {0x6f, 0xc8, 0xd8, 255}, .Number = {0xe3, 0xa0, 0x6b, 255},
+			.Constant = {0xe3, 0xa0, 0x6b, 255}, .Function = {0x98, 0xc3, 0xff, 255}, .Type = {0xef, 0xbf, 0x7c, 255},
+			.Property = {0xb8, 0xd6, 0xff, 255}, .Attribute = {0xef, 0xbf, 0x7c, 255}, .Tag = {0xe5, 0x73, 0x7a, 255},
+			.Operator = {0xa0, 0xac, 0xbd, 255}, .Punctuation = {0x8a, 0x93, 0xa3, 255}, .Heading = {0x98, 0xc3, 0xff, 255},
+			.Link = {0x6f, 0xc8, 0xd8, 255},
+		},
+		line_number = {0x5a, 0x61, 0x70, 255}, current_line = {255, 255, 255, 8}, find_match = {0xef, 0xbf, 0x7c, 60},
+		diff_added = {0x7b, 0xdc, 0xc0, 255}, diff_modified = {0x98, 0xc3, 0xff, 255}, diff_removed = {0xf2, 0x87, 0x7f, 255},
+	},
 }
 
 // The light variant of each look's editor colours (contrast at least 4.5:1
@@ -606,6 +669,19 @@ EDITOR_COLORS_LIGHT := [core.Theme_Id]Editor_Colors {
 		},
 		line_number = {0xa0, 0xa1, 0x9f, 255}, current_line = {0, 0, 0, 10}, find_match = {0xea, 0xb7, 0x00, 70},
 		diff_added = {0x5b, 0x8a, 0x00, 255}, diff_modified = {0x42, 0x71, 0xae, 255}, diff_removed = {0xc8, 0x28, 0x29, 255},
+	},
+	// Study 06 light (ui/deckhand/themes/study06.lua): the same values.
+	.Study06 = {
+		syntax = {
+			.Plain = {0x26, 0x2b, 0x33, 255}, .Comment = {0x6b, 0x74, 0x84, 255}, .Keyword = {0x6b, 0x3f, 0xb0, 255},
+			.String = {0x1b, 0x73, 0x46, 255}, .Escape = {0x0b, 0x6a, 0x80, 255}, .Number = {0xa3, 0x4a, 0x0b, 255},
+			.Constant = {0xa3, 0x4a, 0x0b, 255}, .Function = {0x2b, 0x62, 0xc9, 255}, .Type = {0x86, 0x5c, 0x00, 255},
+			.Property = {0x1f, 0x52, 0xb0, 255}, .Attribute = {0x86, 0x5c, 0x00, 255}, .Tag = {0xb8, 0x35, 0x2a, 255},
+			.Operator = {0x4a, 0x53, 0x63, 255}, .Punctuation = {0x5a, 0x62, 0x70, 255}, .Heading = {0x2b, 0x62, 0xc9, 255},
+			.Link = {0x0b, 0x6a, 0x80, 255},
+		},
+		line_number = {0x9a, 0xa2, 0xb0, 255}, current_line = {0, 0, 0, 10}, find_match = {0xe5, 0xa0, 0x1c, 70},
+		diff_added = {0x2a, 0x8f, 0x58, 255}, diff_modified = {0x2b, 0x62, 0xc9, 255}, diff_removed = {0xd6, 0x45, 0x35, 255},
 	},
 }
 

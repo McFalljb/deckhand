@@ -128,6 +128,7 @@ MENUBAR := [?]Bar_Item {
 			{action = "appearance_dark", title = "Dark", check = proc() -> bool {return state.settings.appearance == .Dark}},
 		}},
 		{title = "Look", sub = []Bar_Item {
+			{action = "look_study06", title = "Study 06", check = proc() -> bool {return state.settings.theme == .Study06}},
 			{action = "look_graphite", title = "Graphite", check = proc() -> bool {return state.settings.theme == .Graphite}},
 			{action = "look_warm", title = "Warm", check = proc() -> bool {return state.settings.theme == .Warm}},
 			{action = "look_ghostty", title = "Ghostty", check = proc() -> bool {return state.settings.theme == .Ghostty}},

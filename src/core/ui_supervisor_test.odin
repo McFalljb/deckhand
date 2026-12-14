@@ -421,3 +421,42 @@ ui_supervisor_config_under_host_limit :: proc(t: ^testing.T) {
 	testing.expectf(t, len(cfg) <= UI_HOST_CONFIG_MAX, "the config is under the host's limit (%d)", len(cfg))
 	testing.expect(t, !strings.contains(cfg, "user/components/") && strings.contains(cfg, `"trust":"bundled"`), "the bundled package alone")
 }
+
+// R2: the stamp lists every folder the mod hash reads (mod_ui_walk: MOD_UI_DEPTH_MAX folders
+// below ui/): a file rewritten in place (O_TRUNC, the same size: no rename, its folder's own stat
+// unchanged) in the deepest folder allowed moves it, so a drifted mod is never served on.
+@(test)
+ui_supervisor_stamp_sees_the_deepest_mod_folder :: proc(t: ^testing.T) {
+	saved_host, saved_sup := mod_host, ui_sup
+	saved_on, saved_paused := state.settings.mods_enabled, state.settings.mods_paused
+	base := fmt.tprintf("/tmp/deckhand-uisup-%d-deep", posix.getpid())
+	mods := make(map[string]^Mod_Record)
+	rec := new(Mod_Record)
+	defer {
+		mod_host, ui_sup = saved_host, saved_sup
+		state.settings.mods_enabled, state.settings.mods_paused = saved_on, saved_paused
+		free(rec)
+		delete(mods)
+		os.remove_all(base)
+	}
+	rec.id, rec.has_approved, rec.approved.hash = "deep", true, "h"
+	rec.approved.manifest.enabled = true
+	mods["deep"] = rec
+	mod_host.init, mod_host.dir_override, mod_host.mods = true, base, mods
+	ui_sup.data_override = fmt.tprintf("%s/data", base)
+	state.settings.mods_enabled, state.settings.mods_paused = true, false
+	testing.expect(t, mod_should_run(rec), "the mod runs")
+	dir := fmt.tprintf("%s/mods/deep/%s", base, MOD_UI_DIR)
+	for _ in 0 ..< MOD_UI_DEPTH_MAX do dir = fmt.tprintf("%s/d", dir)
+	testing.expect(t, os.make_directory_all(dir) == nil, "the deepest folder mod_ui_walk reads")
+	file := fmt.tprintf("%s/x.lua", dir)
+	_ = os.write_entire_file(file, transmute([]u8)string("return 1"))
+	before := ui_supervisor_stamp()
+	testing.expect_value(t, ui_supervisor_stamp(), before) // nothing moved
+	time.sleep(2 * time.Millisecond)
+	fd := posix.open(strings.clone_to_cstring(file, context.temp_allocator), {.WRONLY, .TRUNC})
+	if !testing.expect(t, fd >= 0, "open in place") do return
+	posix.write(fd, raw_data(string("return 2")), 8)
+	posix.close(fd)
+	testing.expect(t, ui_supervisor_stamp() != before, "a file rewritten in place in the deepest folder moves the stamp")
+}

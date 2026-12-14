@@ -12,6 +12,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -850,9 +851,11 @@ atlas_live_state_sync_moves_the_inbox :: proc(t: ^testing.T) {
 	testing.expect(t, ui_control_plane_part_rev[.Atlas] == a + 2, "a memory sync finished: so are they")
 }
 
-// R1: files.entries is the project's files and folders for the window's own scope (folders first,
-// then names, depth first; never .git, node_modules or build; at most UI_VIEW_FILES_MAX) and for a
-// browser or a hub always empty: no local path ever leaves this Mac through it.
+// R1/R2: files.entries is the project's files and folders for the window's own scope (listed
+// depth first, folders then names; never .git, node_modules or build; at most UI_VIEW_FILES_MAX,
+// filled breadth first so the root's files always make it) while the IDE's Project Files (left
+// tab files) or the palette shows them, else empty (no walk); never for "/" or the home folder;
+// and for a browser or a hub always empty: no local path ever leaves this Mac through it.
 @(test)
 ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // the file list cache outlives a test (fs_model)
@@ -867,11 +870,13 @@ ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 		}
 		return dir
 	}
-	view :: proc(dir: string, scope: Ui_View_Scope) -> (text: string, rels: []string) {
+	view :: proc(dir: string, scope: Ui_View_Scope, tab := Left_Tab.Files, focus := "") -> (text: string, rels: []string) {
 		s: State
 		s.projects = make([dynamic]Project, context.temp_allocator)
 		append(&s.projects, Project{id = 1, cwd = dir, label = dir})
 		s.selected_project = 1
+		s.layout.left_tab = tab
+		s.focus_widget = focus
 		text, _ = ui_view_json(&s, "files", scope)
 		v, _ := json.parse_string(text, allocator = context.temp_allocator)
 		out := make([dynamic]string, context.temp_allocator)
@@ -886,21 +891,52 @@ ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 	defer os.remove_all(small)
 	_, rels := view(small, {})
 	testing.expectf(t, slice_eq(rels, []string{"src", "src/deep", "src/deep/x.odin", "src/main.odin", "a.txt", "README.md"}), "folders first, then names, depth first; no node_modules or build: %v", rels)
+	// the palette shows them too; nothing that shows them: none (no walk on a terminal's output)
+	_, rels = view(small, {}, .Sessions, "palette")
+	testing.expect_value(t, len(rels), 6)
+	for c in ([]struct {tab: Left_Tab, focus: string}{{.Sessions, ""}, {.Jobs, ""}, {.Sessions, "settings"}, {.Jobs, "atlas"}}) {
+		text, r := view(small, {}, c.tab, c.focus)
+		testing.expectf(t, len(r) == 0 && strings.contains(text, `"entries":[]`), "%v/%q: no entries: %s", c.tab, c.focus, text)
+	}
 	// a browser or a hub: no entry, no path
 	for scope in ([]Ui_View_Scope{{web = true}, {hub = true}}) {
 		text, r := view(small, scope)
 		testing.expectf(t, len(r) == 0 && strings.contains(text, `"entries":[]`) && !strings.contains(text, small) && !strings.contains(text, "README"), "%v: no paths: %s", scope, text)
 	}
-	// a large project: capped
+	// a large project: capped, filled breadth first: the root's files are listed, nested ones last
 	many := make([dynamic]string, context.temp_allocator)
-	for i in 0 ..< UI_VIEW_FILES_MAX + 20 do append(&many, fmt.tprintf("many/f%03d.txt", i))
-	append(&many, "README.md")
+	for i in 0 ..< UI_VIEW_FILES_MAX + 20 do append(&many, fmt.tprintf("a/f%03d.txt", i))
+	for i in 0 ..< 10 do append(&many, fmt.tprintf("a/b/g%02d.txt", i))
+	append(&many, "README.md", "AGENTS.md", "z/y.txt")
 	big := mk("big", many[:])
 	defer os.remove_all(big)
 	text, brels := view(big, {})
 	testing.expect_value(t, len(brels), UI_VIEW_FILES_MAX)
-	testing.expectf(t, len(brels) > 1 && brels[0] == "many" && brels[1] == "many/f000.txt", "folders first: %v", brels[:min(3, len(brels))])
-	testing.expect(t, !strings.contains(text, "README.md"), "capped at UI_VIEW_FILES_MAX")
+	testing.expectf(t, slice.contains(brels, "README.md") && slice.contains(brels, "AGENTS.md") && slice.contains(brels, "z") && slice.contains(brels, "a/b"), "the root's entries and a's folder: %v", brels[max(0, len(brels) - 5):])
+	testing.expectf(t, !slice.contains(brels, "z/y.txt") && !slice.contains(brels, "a/b/g00.txt"), "depth 2 waits for depth 1")
+	// still a tree: every entry's folder listed before it (depth first, folders first)
+	seen := make(map[string]bool, allocator = context.temp_allocator)
+	seen[""] = true
+	for r in brels {
+		slash := strings.last_index_byte(r, '/')
+		testing.expectf(t, seen[slash < 0 ? "" : r[:slash]], "%s: its folder came first", r)
+		seen[r] = true
+	}
+	testing.expectf(t, brels[0] == "a" && brels[1] == "a/b", "folders first: %v", brels[:min(3, len(brels))])
+	testing.expect(t, strings.contains(text, "README.md"), "README.md in the text")
+	// "/" and the home folder: no walk, nothing listed
+	_, r := view("/", {})
+	testing.expect_value(t, len(r), 0)
+	saved_home := os.get_env("HOME", context.temp_allocator)
+	defer os.set_env("HOME", saved_home)
+	os.set_env("HOME", small)
+	_, r = view(small, {})
+	testing.expectf(t, len(r) == 0, "$HOME: nothing listed: %v", r)
+	_, r = view(small, {}, .Sessions, "palette")
+	testing.expect_value(t, len(r), 0)
+	os.set_env("HOME", big)
+	_, r = view(small, {})
+	testing.expect_value(t, len(r), 6)
 }
 
 @(private = "file")

@@ -351,8 +351,8 @@ ACTIONS := [?]Action {
 	{id = "reopen_closed_tab", label = "Reopen closed tab", keys = "⇧⌘T", make = proc() -> (core.Command, bool) {return nil, true}, ui = closed_tab_reopen},
 	{id = "ask_agent", label = "Ask Atlas…", title = proc() -> string {return fmt.tprintf("Ask %s…", core.agent_name())}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false // Atlas runs on pi (harness.odin)
-		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"atlas"})}},
+		return core.Set_Home{open = true}, true
+	}, ui = atlas_chat_open},
 	// pi's own model selector in Atlas's terminal (agent.odin)
 	{id = "agent_model", title = proc() -> string {return core.setting_title("atlas_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
@@ -390,8 +390,8 @@ ACTIONS := [?]Action {
 	// Direct section jumps into Atlas's page (deckhand.atlas opens on the section: atlas_open_section)
 	{id = "atlas_tab_chat", label = "Atlas: Chat", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
-		return nil, true
-	}, ui = proc() {atlas_open_section("chat")}},
+		return core.Set_Home{open = true}, true
+	}, ui = atlas_chat_open},
 	{id = "atlas_tab_inbox", label = "Atlas: Inbox", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
@@ -538,6 +538,7 @@ ACTIONS := [?]Action {
 	{id = "shortcuts", keys = "⌘/", make = proc() -> (core.Command, bool) {
 		return core.Set_Focus{"shortcuts"}, true // Settings on its Keyboard section (deckhand.settings)
 	}},
+	{id = "look_study06", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Study06}, true}, detail = proc() -> string {return state.settings.theme == .Study06 ? "current" : ""}},
 	{id = "look_graphite", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Graphite}, true}, detail = proc() -> string {return state.settings.theme == .Graphite ? "current" : ""}},
 	{id = "look_warm", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Warm}, true}, detail = proc() -> string {return state.settings.theme == .Warm ? "current" : ""}},
 	{id = "look_ghostty", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Ghostty}, true}, detail = proc() -> string {return state.settings.theme == .Ghostty ? "current" : ""}},
@@ -1067,6 +1068,17 @@ action_run :: proc(id: string, menu := "") {
 
 // What the action is called now (its title, else its label).
 action_label :: proc(a: ^Action) -> string {return a.title != nil ? a.title() : a.label}
+
+// What the palette (⌘K) calls an action: its title or label (a setting's comes from the settings
+// registry: settings_labels_init), else what it switches, else its id in words ("Reload all
+// pi"): never a raw id.
+action_palette_title :: proc(a: ^Action) -> string {
+	if t := action_label(a); t != "" do return t
+	if a.toggle_name != "" do return a.toggle_name
+	words, _ := strings.replace_all(a.id, "_", " ", context.temp_allocator)
+	if words == "" do return ""
+	return strings.concatenate({strings.to_upper(words[:1], context.temp_allocator), words[1:]}, context.temp_allocator)
+}
 
 // The action applies now (its make succeeds): its button is enabled.
 action_ok :: proc(id: string) -> bool {

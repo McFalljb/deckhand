@@ -1378,24 +1378,24 @@ Find_Files.c	var	{"find_files":{"root":"https://user:pass@host450.example.com/a/
 Find_Files.c	dump	Find_Files{root="https://user:pass@host450.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret450#frag", query="https://user:pass@host451.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret451#frag", limit=-3}
 Find_Files.c	p.wire	ok Find_Files{root="https://user:pass@host450.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret450#frag", query="https://user:pass@host451.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret451#frag", limit=0}
 Doc_Open.zero	log	{"type":"doc_open"}
-Doc_Open.zero	var	{"doc_open":{"path":"","tab_id":0,"attach":false,"interactive":false,"client":0}}
-Doc_Open.a	log	{"type":"doc_open","path":"s453 \"q\\\" \n\t ✓","tab_id":5,"attach":true,"interactive":true,"client":8}
-Doc_Open.a	var	{"doc_open":{"path":"s453 \"q\\\" \n\t ✓","tab_id":5,"attach":true,"interactive":true,"client":8}}
-Doc_Open.b	log	{"type":"doc_open","path":"timer wk453: wait","tab_id":5000000454,"client":5000000457}
-Doc_Open.b	var	{"doc_open":{"path":"timer wk453: wait","tab_id":5000000454,"attach":false,"interactive":false,"client":5000000457}}
-Doc_Open.c	log	{"type":"doc_open","path":"https://user:pass@host453.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret453#frag","tab_id":5000000454,"client":5000000457}
-Doc_Open.c	var	{"doc_open":{"path":"https://user:pass@host453.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret453#frag","tab_id":5000000454,"attach":false,"interactive":false,"client":5000000457}}
+Doc_Open.zero	var	{"doc_open":{"path":"","tab_id":0,"attach":false,"interactive":false}}
+Doc_Open.a	log	{"type":"doc_open","path":"s453 \"q\\\" \n\t ✓","tab_id":5,"attach":true,"interactive":true}
+Doc_Open.a	var	{"doc_open":{"path":"s453 \"q\\\" \n\t ✓","tab_id":5,"attach":true,"interactive":true}}
+Doc_Open.b	log	{"type":"doc_open","path":"timer wk453: wait","tab_id":5000000454}
+Doc_Open.b	var	{"doc_open":{"path":"timer wk453: wait","tab_id":5000000454,"attach":false,"interactive":false}}
+Doc_Open.c	log	{"type":"doc_open","path":"https://user:pass@host453.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret453#frag","tab_id":5000000454}
+Doc_Open.c	var	{"doc_open":{"path":"https://user:pass@host453.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret453#frag","tab_id":5000000454,"attach":false,"interactive":false}}
 Doc_Edit.zero	log	{"type":"doc_edit","doc_id":0,"base_rev":0,"ops":0}
 Doc_Edit.zero	wire	{"type":"doc_edit","doc_id":0,"base_rev":0,"ops":[]}
-Doc_Edit.zero	var	{"doc_edit":{"doc_id":0,"base_rev":0,"ops":[],"group":0,"client":0}}
+Doc_Edit.zero	var	{"doc_edit":{"doc_id":0,"base_rev":0,"ops":[],"group":0}}
 Doc_Edit.zero	p.log	err ops must be a list of objects
-Doc_Edit.a	log	{"type":"doc_edit","doc_id":7,"base_rev":8,"ops":2,"group":12,"client":13}
-Doc_Edit.a	wire	{"type":"doc_edit","doc_id":7,"base_rev":8,"ops":[{"at":1},{"ins":"x"}],"group":12,"client":13}
-Doc_Edit.a	var	{"doc_edit":{"doc_id":7,"base_rev":8,"ops":["{\"at\":1}","{\"ins\":\"x\"}"],"group":12,"client":13}}
+Doc_Edit.a	log	{"type":"doc_edit","doc_id":7,"base_rev":8,"ops":2,"group":12}
+Doc_Edit.a	wire	{"type":"doc_edit","doc_id":7,"base_rev":8,"ops":[{"at":1},{"ins":"x"}],"group":12}
+Doc_Edit.a	var	{"doc_edit":{"doc_id":7,"base_rev":8,"ops":["{\"at\":1}","{\"ins\":\"x\"}"],"group":12}}
 Doc_Edit.a	p.log	err ops must be a list of objects
-Doc_Edit.b	log	{"type":"doc_edit","doc_id":5000000456,"base_rev":5000000457,"ops":2,"group":5000000460,"client":5000000461}
-Doc_Edit.b	wire	{"type":"doc_edit","doc_id":5000000456,"base_rev":5000000457,"ops":[{"at":1},{"ins":"é"}],"group":5000000460,"client":5000000461}
-Doc_Edit.b	var	{"doc_edit":{"doc_id":5000000456,"base_rev":5000000457,"ops":["{\"at\":1}","{\"ins\":\"é\"}"],"group":5000000460,"client":5000000461}}
+Doc_Edit.b	log	{"type":"doc_edit","doc_id":5000000456,"base_rev":5000000457,"ops":2,"group":5000000460}
+Doc_Edit.b	wire	{"type":"doc_edit","doc_id":5000000456,"base_rev":5000000457,"ops":[{"at":1},{"ins":"é"}],"group":5000000460}
+Doc_Edit.b	var	{"doc_edit":{"doc_id":5000000456,"base_rev":5000000457,"ops":["{\"at\":1}","{\"ins\":\"é\"}"],"group":5000000460}}
 Doc_Edit.b	p.log	err ops must be a list of objects
 Doc_Save.zero	log	{"type":"doc_save","doc_id":0}
 Doc_Save.zero	var	{"doc_save":{"doc_id":0,"rev":0,"overwrite_disk":"","confirm":""}}
@@ -1434,23 +1434,23 @@ Doc_Compare.b	var	{"doc_compare":{"doc_id":5000000468,"against":"user:pw@bare469
 Doc_Compare.c	log	{"type":"doc_compare","doc_id":5000000468,"against":"https://user:pass@host469.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret469#frag"}
 Doc_Compare.c	var	{"doc_compare":{"doc_id":5000000468,"against":"https://user:pass@host469.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret469#frag"}}
 Doc_Undo.zero	log	{"type":"doc_undo","doc_id":0}
-Doc_Undo.zero	var	{"doc_undo":{"doc_id":0,"client":0}}
-Doc_Undo.a	log	{"type":"doc_undo","doc_id":22,"client":23}
-Doc_Undo.a	var	{"doc_undo":{"doc_id":22,"client":23}}
-Doc_Undo.b	log	{"type":"doc_undo","doc_id":5000000471,"client":5000000472}
-Doc_Undo.b	var	{"doc_undo":{"doc_id":5000000471,"client":5000000472}}
+Doc_Undo.zero	var	{"doc_undo":{"doc_id":0}}
+Doc_Undo.a	log	{"type":"doc_undo","doc_id":22}
+Doc_Undo.a	var	{"doc_undo":{"doc_id":22}}
+Doc_Undo.b	log	{"type":"doc_undo","doc_id":5000000471}
+Doc_Undo.b	var	{"doc_undo":{"doc_id":5000000471}}
 Doc_Redo.zero	log	{"type":"doc_redo","doc_id":0}
-Doc_Redo.zero	var	{"doc_redo":{"doc_id":0,"client":0}}
-Doc_Redo.a	log	{"type":"doc_redo","doc_id":25,"client":26}
-Doc_Redo.a	var	{"doc_redo":{"doc_id":25,"client":26}}
-Doc_Redo.b	log	{"type":"doc_redo","doc_id":5000000474,"client":5000000475}
-Doc_Redo.b	var	{"doc_redo":{"doc_id":5000000474,"client":5000000475}}
+Doc_Redo.zero	var	{"doc_redo":{"doc_id":0}}
+Doc_Redo.a	log	{"type":"doc_redo","doc_id":25}
+Doc_Redo.a	var	{"doc_redo":{"doc_id":25}}
+Doc_Redo.b	log	{"type":"doc_redo","doc_id":5000000474}
+Doc_Redo.b	var	{"doc_redo":{"doc_id":5000000474}}
 Doc_Close.zero	log	{"type":"doc_close","doc_id":0}
-Doc_Close.zero	var	{"doc_close":{"doc_id":0,"tab_id":0,"discard":false,"client":0}}
-Doc_Close.a	log	{"type":"doc_close","doc_id":28,"tab_id":29,"discard":true,"client":31}
-Doc_Close.a	var	{"doc_close":{"doc_id":28,"tab_id":29,"discard":true,"client":31}}
-Doc_Close.b	log	{"type":"doc_close","doc_id":5000000477,"tab_id":5000000478,"client":5000000480}
-Doc_Close.b	var	{"doc_close":{"doc_id":5000000477,"tab_id":5000000478,"discard":false,"client":5000000480}}
+Doc_Close.zero	var	{"doc_close":{"doc_id":0,"tab_id":0,"discard":false}}
+Doc_Close.a	log	{"type":"doc_close","doc_id":28,"tab_id":29,"discard":true}
+Doc_Close.a	var	{"doc_close":{"doc_id":28,"tab_id":29,"discard":true}}
+Doc_Close.b	log	{"type":"doc_close","doc_id":5000000477,"tab_id":5000000478}
+Doc_Close.b	var	{"doc_close":{"doc_id":5000000477,"tab_id":5000000478,"discard":false}}
 Doc_Recover.zero	log	{"type":"doc_recover","journal_id":"","action":""}
 Doc_Recover.zero	var	{"doc_recover":{"journal_id":"","action":""}}
 Doc_Recover.a	log	{"type":"doc_recover","journal_id":"s480 \"q\\\" \n\t ✓","action":"s481 \"q\\\" \n\t ✓"}
@@ -4592,15 +4592,15 @@ fs_copy	parse.digest	1ef8da1b2c58fada 51
 fs_copy_done	parse.digest	2fa772a30f356dd3 31
 restore_path	parse.digest	9153eaa4c886bd60 21
 find_files	parse.digest	a24612583d4b8ea9 41
-doc_open	parse.digest	e50616e804b5ef36 61
-doc_edit	parse.digest	f12fed9e14f62675 61
+doc_open	parse.digest	97141beb5e746a33 51
+doc_edit	parse.digest	1265290bb8f46280 51
 doc_save	parse.digest	591b62c4e39fbee5 51
 doc_reload	parse.digest	3ccb159ba0c00ff7 31
 doc_keep	parse.digest	b743a0b37dd0f58e 21
 doc_compare	parse.digest	4a9bfefbff16fd0e 31
-doc_undo	parse.digest	9a281141d15d7cb4 31
-doc_redo	parse.digest	872d56c924037ae6 31
-doc_close	parse.digest	1b30e463be571267 51
+doc_undo	parse.digest	39dc50ab651e31f0 21
+doc_redo	parse.digest	0c1b6f512a4b0179 21
+doc_close	parse.digest	ed6286aa1befd4bc 41
 doc_recover	parse.digest	f8544078f6161204 31
 set_left_tab	parse.digest	541828e19b23b4f3 21
 files_expand	parse.digest	c5317bad702d8b60 31

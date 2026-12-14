@@ -3,7 +3,9 @@ package core
 // The documents' crash-recovery journal (docs/programmable-ide/W01-ARCHITECTURE.md §6.6): a dirty
 // document's text survives a crash of the window or the core. One file per document in
 // <data_dir>/recovery/ (0700; files 0600, opened O_NOFOLLOW|O_CLOEXEC), separate from
-// workspace.json:
+// workspace.json, named <file id>-<its own id>.djr (doc_journal_id, then a time and a counter of
+// this run): a journal is never written over, so the same file opened again after a crash gets a
+// journal of its own and the crash's stays as it was until it is restored or discarded:
 //
 //   {"v":1,"path":…,"dev":…,"ino":…,"base_sha256":…,"base_size":…,"created":…}
 //   {"snap":"<text>","rev":R,"crc":C}
@@ -18,15 +20,15 @@ package core
 // Written after JOURNAL_IDLE without a batch, synced at most every JOURNAL_SYNC_EVERY; flushed and
 // synced at once on a core handover, at quit and when the last attachment goes. Never journaled:
 // a credential or other sensitive file (doc_journal_sensitive), a read-only document, one over
-// JOURNAL_DOC_MAX; nothing past JOURNAL_TOTAL_MAX in all (orphaned journals are evicted first,
-// oldest first; then the document is Off_Storage and editing goes on). Deleted when the document
-// is saved, closed with discard, or recovered or discarded (doc_recover). An orphaned journal is
-// kept JOURNAL_RETENTION.
+// JOURNAL_DOC_MAX; nothing past JOURNAL_TOTAL_MAX in all (orphaned journals no one can recover any
+// more are evicted first, oldest first, never one listed in State.docs_recoverable; then the
+// document is Off_Storage and editing goes on). Deleted when the document is saved, closed with
+// discard, or recovered or discarded (doc_recover). An orphaned journal is kept JOURNAL_RETENTION.
 //
 // At start the journals are listed in State.docs_recoverable (doc_journal_scan): Restore when the
-// file on disk is still the journal's base; when it changed (diverged), restoring opens the
-// document dirty with a conflict, so saving needs an explicit Overwrite: the original is never
-// written by recovery. A recovered mod override (a ui/ Lua file) opens dirty and is not loaded
+// file on disk is still the journal's base; when it changed (diverged: checked again at restore,
+// on the disk and on the live document's base), restoring opens the document dirty with a
+// conflict, so saving needs an explicit Overwrite: the original is never written by recovery. A recovered mod override (a ui/ Lua file) opens dirty and is not loaded
 // until the user saves it.
 
 import "core:encoding/json"
@@ -76,6 +78,9 @@ journal_meta: map[Doc_Id]Journal_Meta
 @(private = "file")
 journal_total: i64 // bytes of every journal file, as last listed plus what was written since
 
+@(private = "file")
+journal_seq: u64 // this run's journals, counted (their names)
+
 doc_journal_dir :: proc() -> string {
 	d := data_dir(context.temp_allocator)
 	return d != "" ? strings.concatenate({d, "/recovery"}, context.temp_allocator) : ""
@@ -99,7 +104,7 @@ journal_dir_ready :: proc() -> string {
 	return dir
 }
 
-// A journal's id: the first 16 hex digits of sha256(path ‖ dev ‖ ino).
+// A file's id, the start of its journals' names: the first 16 hex digits of sha256(path ‖ dev ‖ ino).
 doc_journal_id :: proc(path: string, dev, ino: u64) -> string {
 	s := fmt.tprintf("%s\x00%d\x00%d", path, dev, ino)
 	return doc_hash_hex(doc_hash_bytes(transmute([]u8)s))[:16]
@@ -257,7 +262,8 @@ doc_journal_flush :: proc(d: ^Doc, force: bool) {
 		doc_journal_off_storage(d)
 		return
 	}
-	name := has ? meta.name : strings.concatenate({dir, "/", doc_journal_id(d.key.path, d.key.dev, d.key.ino), JOURNAL_EXT})
+	if !has do journal_seq += 1
+	name := has ? meta.name : fmt.aprintf("%s/%s-%x-%d%s", dir, doc_journal_id(d.key.path, d.key.dev, d.key.ino), time.now()._nsec, journal_seq, JOURNAL_EXT)
 	if !journal_write(name, text, compact, sync) {
 		if !has do delete(name)
 		doc_journal_off_storage(d)
@@ -307,7 +313,8 @@ doc_journal_forget :: proc() {
 	journal_total = 0
 }
 
-// Orphaned journals (no live document) deleted, oldest first, until need bytes are free.
+// Orphaned journals (no live document, not listed to recover) deleted, oldest first, until need
+// bytes are free.
 @(private = "file")
 journal_evict :: proc(need: i64) {
 	dir := doc_journal_dir()
@@ -316,6 +323,7 @@ journal_evict :: proc(need: i64) {
 	if err != nil do return
 	live := make(map[string]bool, context.temp_allocator)
 	for _, m in journal_meta do live[filepath.base(m.name)] = true
+	for r in state.docs_recoverable do live[strings.concatenate({r.journal_id, JOURNAL_EXT}, context.temp_allocator)] = true
 	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {return time.diff(a.modification_time, b.modification_time) > 0})
 	freed: i64
 	for e in entries {
@@ -400,12 +408,29 @@ doc_journal_read :: proc(file: string) -> (hdr: Journal_Header, text: string, re
 	return hdr, tb_text(&buf, context.temp_allocator), rev, true
 }
 
-// The recovered text of a file's journal, if it has one (temp).
-doc_journal_text_of_path :: proc(path: string, dev, ino: u64) -> (string, bool) {
+// The recovered text of a document's recovery copy (temp): its own journal, else the newest one
+// of its file found at start (State.docs_recoverable).
+doc_journal_text_of_doc :: proc(d: ^Doc) -> (string, bool) {
+	if meta, has := journal_meta[d.id]; has {
+		_, text, _, ok := doc_journal_read(meta.name)
+		return text, ok
+	}
 	dir := doc_journal_dir()
 	if dir == "" do return "", false
-	_, text, _, ok := doc_journal_read(strings.concatenate({dir, "/", doc_journal_id(path, dev, ino), JOURNAL_EXT}, context.temp_allocator))
+	best := -1
+	for r, i in state.docs_recoverable do if r.path == d.key.path && (best < 0 || r.created >= state.docs_recoverable[best].created) do best = i
+	if best < 0 do return "", false
+	_, text, _, ok := doc_journal_read(strings.concatenate({dir, "/", state.docs_recoverable[best].journal_id, JOURNAL_EXT}, context.temp_allocator))
 	return text, ok
+}
+
+// Whether the file at path is not the journal's base now (read now, never as listed at start);
+// missing: it is gone.
+@(private = "file")
+journal_diverged :: proc(hdr: Journal_Header, path: string) -> (diverged, missing: bool) {
+	if kind, _ := path_stat(path); kind == .Missing do return true, true
+	_, base, refused := doc_disk_read(path, context.temp_allocator)
+	return refused != "" || doc_hash_hex(base.hash) != hdr.base_sha256, false
 }
 
 doc_recoverable_clear :: proc() {
@@ -439,25 +464,22 @@ doc_journal_scan :: proc() {
 			continue
 		}
 		row := Doc_Recoverable{journal_id = strings.clone(strings.trim_suffix(e.name, JOURNAL_EXT)), path = strings.clone(hdr.path), rev = rev, created = hdr.created, bytes = i64(len(text)), mod_override = journal_mod_override(hdr.path)}
-		kind, _ := path_stat(hdr.path)
-		if kind == .Missing {
-			row.missing = true
-		} else {
-			_, base, refused := doc_disk_read(hdr.path, context.temp_allocator)
-			row.diverged = refused != "" || doc_hash_hex(base.hash) != hdr.base_sha256
-		}
+		row.diverged, row.missing = journal_diverged(hdr, hdr.path)
+		if row.missing do row.diverged = false
 		append(&state.docs_recoverable, row)
 	}
 }
 
-// doc_recover: restore (the document opens with the journal's text, dirty; a diverged original
-// gets a conflict, never written), discard (the journal goes) or compare (the journal's text and
-// the disk's).
+// doc_recover: restore (the document opens with the journal's text, dirty; an original that is not
+// the journal's base now, on disk or as the live document's base, gets a conflict, never written),
+// discard (the journal goes) or compare (the journal's text and the disk's). Only within the
+// caller's reach (doc_path_for), as doc_open.
 doc_recover_apply :: proc(c: Doc_Recover, caller: Caller) -> (r: Result, changed: bool) {
 	idx := -1
 	for x, i in state.docs_recoverable do if x.journal_id == c.journal_id {idx = i; break}
 	if idx < 0 do return fail("no such recovery copy"), false
 	row := state.docs_recoverable[idx]
+	if _, perr := doc_path_for(row.path, caller); perr != "" do return fail(perr), false
 	file := strings.concatenate({doc_journal_dir(), "/", row.journal_id, JOURNAL_EXT}, context.temp_allocator)
 	remove :: proc(idx: int, file: string) {
 		posix.unlink(strings.clone_to_cstring(file, context.temp_allocator))
@@ -471,8 +493,10 @@ doc_recover_apply :: proc(c: Doc_Recover, caller: Caller) -> (r: Result, changed
 		remove(idx, file)
 		return {ok = true}, true
 	case "compare":
-		_, text, _, ok := doc_journal_read(file)
+		hdr, text, _, ok := doc_journal_read(file)
 		if !ok do return fail("the recovery copy cannot be read"), false
+		diverged, missing := journal_diverged(hdr, row.path)
+		if missing do diverged = false
 		disk := ""
 		if data, _, refused := doc_disk_read(row.path, context.temp_allocator); refused == "" do disk = string(data)
 		b := strings.builder_make()
@@ -480,24 +504,29 @@ doc_recover_apply :: proc(c: Doc_Recover, caller: Caller) -> (r: Result, changed
 		json_quote(&b, text[:min(len(text), DOC_COMPARE_MAX)])
 		strings.write_string(&b, `,"disk":`)
 		json_quote(&b, disk[:min(len(disk), DOC_COMPARE_MAX)])
-		fmt.sbprintf(&b, `,"diverged":%v,"missing":%v}}`, row.diverged, row.missing)
+		fmt.sbprintf(&b, `,"diverged":%v,"missing":%v}}`, diverged, missing)
 		return {ok = true, data = strings.to_string(b)}, false
 	case "restore":
-		_, text, _, ok := doc_journal_read(file)
+		hdr, text, _, ok := doc_journal_read(file)
 		if !ok do return fail("the recovery copy cannot be read"), false
-		if row.missing do return fail("the file is gone: compare, and save its text elsewhere"), false
+		diverged, missing := journal_diverged(hdr, row.path)
+		if missing do return fail("the file is gone: compare, and save its text elsewhere"), false
 		d, why := doc_open_path(row.path, doc_client_of(caller))
 		if why != "" do return fail(why), false
-		if doc_dirty(d) do return fail("the file is open with unsaved changes: compare first"), false
+		if doc_dirty(d) do return fail("the file is open with unsaved changes: compare first"), true
+		// the disk now, and the base the document stands on (open already: maybe older or newer)
+		diverged = diverged || doc_hash_hex(d.base.hash) != hdr.base_sha256
 		disk := d.base
-		doc_replace_text(d, text, {kind = .Core, caller = {kind = .Internal}})
+		if _, now, refused := doc_disk_read(row.path, context.temp_allocator); refused == "" do disk = now
+		if rok, rerr := doc_replace_text(d, text, {kind = .Core, caller = {kind = .Internal}}); !rok do return fail(fmt.tprintf("not restored (the recovery copy is kept): %s", rerr)), true
 		// the disk moved on since the journal's base: saving needs an explicit Overwrite
-		if row.diverged do d.conflict = Doc_Conflict{disk = disk, detected_ts = time.now()._nsec}
-		remove(idx, file)
+		if diverged do d.conflict = Doc_Conflict{disk = disk, detected_ts = time.now()._nsec}
+		// its own journal first (a new file), then the crash's goes
 		d.journal_dirty = d.recovery == .Eligible && doc_dirty(d)
 		doc_journal_flush(d, true)
+		remove(idx, file)
 		doc_rows_sync()
-		return {ok = true, data = fmt.aprintf(`{{"doc_id":%d,"rev":%d,"diverged":%v,"mod_override":%v}}`, d.id, d.rev, row.diverged, row.mod_override)}, true
+		return {ok = true, data = fmt.aprintf(`{{"doc_id":%d,"rev":%d,"diverged":%v,"mod_override":%v}}`, d.id, d.rev, diverged, row.mod_override)}, true
 	}
 	return fail("action: restore, discard or compare"), false
 }

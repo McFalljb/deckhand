@@ -19,6 +19,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sys/posix"
@@ -425,9 +426,9 @@ json_int :: proc(m: map[string]string, k: string) -> int {
 jstr :: proc(m: map[string]string, k: string) -> string {return m[k]}
 
 @(private = "file")
-edit :: proc(id, base: u64, op: string, client: u64 = 0, caller := DOC_UI) -> Result {
+edit :: proc(id, base: u64, op: string, caller := DOC_UI) -> Result {
 	ops := []string{op}
-	return run_command(Doc_Edit{doc_id = id, base_rev = base, ops = ops, client = client}, caller)
+	return run_command(Doc_Edit{doc_id = id, base_rev = base, ops = ops}, caller)
 }
 
 @(private = "file")
@@ -444,34 +445,36 @@ doc_attachments_share_one_buffer :: proc(t: ^testing.T) {
 	tk_write(f, "# Notes\n")
 	alias := strings.concatenate({dir, "/alias.md"}, context.temp_allocator)
 	posix.symlink(strings.clone_to_cstring(f, context.temp_allocator), strings.clone_to_cstring(alias, context.temp_allocator))
-	// the IDE tab (the window's client 1), interactive
-	ide, text := opened(t, {path = f, attach = true, interactive = true, tab_id = 101, client = 1})
+	// the IDE tab (the window's client), interactive
+	ide, text := opened(t, {path = f, attach = true, interactive = true, tab_id = 101})
 	testing.expect_value(t, text, "# Notes\n")
-	testing.expect(t, edit(ide, 0, `{"at":8,"del":0,"ins":"one\n"}`, 1).ok)
+	testing.expect(t, edit(ide, 0, `{"at":8,"del":0,"ins":"one\n"}`).ok)
 	// the Settings inline editor and a second pane: the same document, its live text
-	set, stext := opened(t, {path = alias, attach = true, tab_id = 202, client = 1})
+	set, stext := opened(t, {path = alias, attach = true, tab_id = 202})
 	testing.expect_value(t, set, ide)
 	testing.expect_value(t, stext, "# Notes\none\n")
-	pane, _ := opened(t, {path = f, attach = true, interactive = true, tab_id = 303, client = 1})
+	pane, _ := opened(t, {path = f, attach = true, interactive = true, tab_id = 303})
 	testing.expect_value(t, pane, ide)
 	d := doc_find(Doc_Id(ide))
 	n := 0
 	for a in d.attachments do if a.interactive do n += 1
-	testing.expect_value(t, n, 1) // the second pane took over typing for client 1
-	// a browser (another client) types at the same time, from an older revision: rebased
+	testing.expect_value(t, n, 1) // the second pane took over typing for the window
+	// a browser (another client, in a project: doc_path_for) types at the same time, from an
+	// older revision: rebased
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = strings.clone(dir)})
 	web := Caller{kind = .UI, web = true, web_device = 9}
 	_, _ = opened(t, {path = f, attach = true, interactive = true}, web)
-	r := edit(ide, 0, `{"at":0,"del":1,"ins":"##"}`, 0, web)
+	r := edit(ide, 0, `{"at":0,"del":1,"ins":"##"}`, web)
 	testing.expectf(t, r.ok && strings.contains(r.data, `"rebased":true`), "%v", r)
 	testing.expect_value(t, tb_text(&d.buf, context.temp_allocator), "## Notes\none\n")
 	row := row_of(ide)
 	testing.expect(t, row != nil && row.dirty && len(row.tabs) == 3, fmt.tprint(row))
 	testing.expect_value(t, doc_count(), 1)
 	// the window goes away with the text unsaved (its attachments close), then comes back
-	testing.expect(t, run_command(Doc_Close{doc_id = ide, client = 1}, DOC_UI).ok)
+	testing.expect(t, run_command(Doc_Close{doc_id = ide}, DOC_UI).ok)
 	testing.expect(t, run_command(Doc_Close{doc_id = ide}, web).ok)
 	testing.expect_value(t, doc_count(), 1) // unsaved: kept, never dropped
-	again, atext := opened(t, {path = f, attach = true, interactive = true, tab_id = 101, client = 1})
+	again, atext := opened(t, {path = f, attach = true, interactive = true, tab_id = 101})
 	testing.expect_value(t, again, ide)
 	testing.expect_value(t, atext, "## Notes\none\n")
 	testing.expect(t, row_of(ide).dirty)
@@ -481,7 +484,7 @@ doc_attachments_share_one_buffer :: proc(t: ^testing.T) {
 	data, _ := os.read_entire_file_from_path(f, context.temp_allocator)
 	testing.expect_value(t, string(data), "## Notes\none\n")
 	testing.expect(t, !row_of(ide).dirty)
-	testing.expect(t, run_command(Doc_Close{doc_id = ide, client = 1}, DOC_UI).ok)
+	testing.expect(t, run_command(Doc_Close{doc_id = ide}, DOC_UI).ok)
 	testing.expect_value(t, doc_count(), 0)
 	testing.expect_value(t, len(state.docs), 0)
 }
@@ -492,7 +495,7 @@ doc_external_edits_and_conflicts :: proc(t: ^testing.T) {
 	context.allocator = a
 	f := strings.concatenate({dir, "/a.txt"}, context.temp_allocator)
 	tk_write(f, "one\n")
-	id, _ := opened(t, {path = f, attach = true, client = 1})
+	id, _ := opened(t, {path = f, attach = true})
 	d := doc_find(Doc_Id(id))
 	// clean: the disk's change comes in as a core batch
 	time.sleep(2 * time.Millisecond)
@@ -559,8 +562,8 @@ doc_crash_recovery_and_diverged_compare :: proc(t: ^testing.T) {
 	f2 := strings.concatenate({dir, "/moved_on.txt"}, context.temp_allocator)
 	tk_write(f1, "alpha\n")
 	tk_write(f2, "beta\n")
-	id1, _ := opened(t, {path = f1, attach = true, client = 1})
-	id2, _ := opened(t, {path = f2, attach = true, client = 1})
+	id1, _ := opened(t, {path = f1, attach = true})
+	id2, _ := opened(t, {path = f2, attach = true})
 	testing.expect(t, edit(id1, 0, `{"at":5,"del":0,"ins":" one"}`).ok)
 	testing.expect(t, edit(id1, 1, `{"at":0,"del":0,"ins":"> "}`).ok)
 	testing.expect(t, edit(id2, 0, `{"at":0,"del":4,"ins":"BETA"}`).ok)
@@ -578,7 +581,11 @@ doc_crash_recovery_and_diverged_compare :: proc(t: ^testing.T) {
 	// more typing reaches the journal as records; a torn last one is ignored
 	testing.expect(t, edit(id1, 2, `{"at":0,"del":0,"ins":"!"}`).ok)
 	doc_journal_flush_all()
-	j1 := strings.concatenate({doc_journal_dir(), "/", doc_journal_id(fs_real(f1), doc_find(Doc_Id(id1)).key.dev, doc_find(Doc_Id(id1)).key.ino), JOURNAL_EXT}, context.temp_allocator)
+	// a journal's name starts with its file's id
+	j1 := ""
+	fid := doc_journal_id(fs_real(f1), doc_find(Doc_Id(id1)).key.dev, doc_find(Doc_Id(id1)).key.ino)
+	for p in journal_files() do if strings.has_prefix(filepath.base(p), fid) do j1 = p
+	testing.expect(t, j1 != "")
 	fh, _ := os.open(j1, {.Write, .Append})
 	os.write_string(fh, `{"rev":9,"ops":[[0,0,"torn"]],"crc":1}` + "\n")
 	os.close(fh)
@@ -647,7 +654,7 @@ doc_credentials_never_journaled_nor_written :: proc(t: ^testing.T) {
 	tk_write(env, "TOKEN=1\n")
 	tk_write(pem, "-----BEGIN-----\n")
 	for p in ([]string{env, pem}) {
-		id, _ := opened(t, {path = p, attach = true, client = 1})
+		id, _ := opened(t, {path = p, attach = true})
 		d := doc_find(Doc_Id(id))
 		testing.expect_value(t, d.recovery, Doc_Recovery.Excluded_Sensitive)
 		testing.expect(t, edit(id, 0, `{"at":0,"del":0,"ins":"#"}`).ok)
@@ -663,7 +670,7 @@ doc_credentials_never_journaled_nor_written :: proc(t: ^testing.T) {
 	// and never written, even when a document's path leads to one now
 	f := strings.concatenate({dir, "/proj/plain.txt"}, context.temp_allocator)
 	tk_write(f, "plain\n")
-	id, _ := opened(t, {path = f, attach = true, client = 1})
+	id, _ := opened(t, {path = f, attach = true})
 	testing.expect(t, edit(id, 0, `{"at":0,"del":0,"ins":"x"}`).ok)
 	os.remove(f)
 	posix.symlink(strings.clone_to_cstring(auth, context.temp_allocator), strings.clone_to_cstring(f, context.temp_allocator))
@@ -675,6 +682,259 @@ doc_credentials_never_journaled_nor_written :: proc(t: ^testing.T) {
 	// files of Deckhand's own that hold tokens are not journaled either
 	testing.expect(t, doc_journal_sensitive(strings.concatenate({dir, "/data/web-pairings.json"}, context.temp_allocator)))
 	testing.expect(t, !doc_journal_sensitive(strings.concatenate({dir, "/proj/main.odin"}, context.temp_allocator)))
+}
+
+// ---- refusals that keep the text and the disk safe ----
+
+// A file whose new text cannot go into the buffer (not UTF-8) is never taken as clean: the
+// document gets a conflict, so a later save cannot write over the disk's change unseen.
+@(test)
+doc_disk_text_not_applied_is_never_clean :: proc(t: ^testing.T) {
+	dir, a := doc_env(t)
+	context.allocator = a
+	f := strings.concatenate({dir, "/latin1.txt"}, context.temp_allocator)
+	pad := strings.repeat("x", 200, context.temp_allocator)
+	tk_write(f, strings.concatenate({"caf\xE9\n", pad}, context.temp_allocator))
+	id, _ := opened(t, {path = f, attach = true})
+	d := doc_find(Doc_Id(id))
+	before := tb_text(&d.buf, context.temp_allocator)
+	time.sleep(2 * time.Millisecond)
+	theirs := strings.concatenate({"caf\xE8\n", pad}, context.temp_allocator)
+	tk_write(f, theirs)
+	doc_poll_disk(d)
+	doc_rows_sync()
+	testing.expect_value(t, tb_text(&d.buf, context.temp_allocator), before)
+	testing.expect(t, d.conflict != nil, "the disk's text was not taken: a conflict")
+	testing.expect_value(t, run_command(Doc_Save{doc_id = id}, DOC_UI).error, DOC_CONFLICT)
+	data, _ := os.read_entire_file_from_path(f, context.temp_allocator)
+	testing.expect_value(t, string(data), theirs)
+	// reload cannot take it either: it says so and keeps the text and the conflict
+	rev := d.rev
+	rr := run_command(Doc_Reload{doc_id = id}, DOC_UI)
+	testing.expect(t, !rr.ok && rr.error != "", fmt.tprint(rr))
+	testing.expect_value(t, d.rev, rev)
+	testing.expect(t, d.conflict != nil)
+}
+
+// After a crash, opening and editing the same file (and saving it) leaves the crash's journal as
+// it was: still listed, still readable, restorable.
+@(test)
+doc_reopened_file_keeps_its_crash_journal :: proc(t: ^testing.T) {
+	dir, a := doc_env(t)
+	context.allocator = a
+	f := strings.concatenate({dir, "/f.txt"}, context.temp_allocator)
+	tk_write(f, "alpha\n")
+	id, _ := opened(t, {path = f, attach = true})
+	testing.expect(t, edit(id, 0, `{"at":0,"del":0,"ins":"crash "}`).ok)
+	doc_journal_flush_all()
+	doc_service_reset()
+	doc_journal_scan()
+	testing.expect_value(t, len(state.docs_recoverable), 1)
+	jid := strings.clone(state.docs_recoverable[0].journal_id, context.temp_allocator)
+	// the window brings the tab back and the user types and saves
+	id2, _ := opened(t, {path = f, attach = true})
+	testing.expect(t, edit(id2, 0, `{"at":0,"del":0,"ins":"new "}`).ok)
+	doc_journal_flush_all()
+	testing.expect_value(t, len(journal_files()), 2)
+	testing.expect(t, run_command(Doc_Save{doc_id = id2}, DOC_UI).ok)
+	testing.expect_value(t, len(journal_files()), 1)
+	cr := run_command(Doc_Recover{journal_id = jid, action = "compare"}, DOC_UI)
+	testing.expectf(t, cr.ok, "%v", cr)
+	testing.expect_value(t, json_obj(cr.data)["text"], "crash alpha\n")
+	testing.expect_value(t, json_obj(cr.data)["diverged"], "true") // saved since
+	rr := run_command(Doc_Recover{journal_id = jid, action = "restore"}, DOC_UI)
+	testing.expectf(t, rr.ok, "%v", rr)
+	d := doc_find(Doc_Id(id2))
+	testing.expect_value(t, tb_text(&d.buf, context.temp_allocator), "crash alpha\n")
+	testing.expect(t, d.conflict != nil)
+}
+
+// Restore compares the journal's base with the disk at restore time, not as the start's scan saw
+// it: a file changed since opens with a conflict, and a plain save never writes over it.
+@(test)
+doc_restore_checks_the_disk_again :: proc(t: ^testing.T) {
+	dir, a := doc_env(t)
+	context.allocator = a
+	f1 := strings.concatenate({dir, "/closed.txt"}, context.temp_allocator)
+	f2 := strings.concatenate({dir, "/open.txt"}, context.temp_allocator)
+	tk_write(f1, "one\n")
+	tk_write(f2, "two\n")
+	for f in ([]string{f1, f2}) {
+		id, _ := opened(t, {path = f, attach = true})
+		testing.expect(t, edit(id, 0, `{"at":0,"del":0,"ins":"mine "}`).ok)
+	}
+	doc_journal_flush_all()
+	doc_service_reset()
+	doc_journal_scan()
+	testing.expect_value(t, len(state.docs_recoverable), 2)
+	for r in state.docs_recoverable do testing.expect(t, !r.diverged)
+	jids: [2]string
+	for r in state.docs_recoverable do jids[strings.has_suffix(r.path, "closed.txt") ? 0 : 1] = strings.clone(r.journal_id, context.temp_allocator)
+	// after the scan: a git pull changes both; the second is open (clean, on the new text)
+	time.sleep(2 * time.Millisecond)
+	tk_write(f1, "pulled one\n")
+	tk_write(f2, "pulled two\n")
+	_, _ = opened(t, {path = f2, attach = true})
+	for jid, i in jids {
+		f := i == 0 ? f1 : f2
+		rr := run_command(Doc_Recover{journal_id = jid, action = "restore"}, DOC_UI)
+		testing.expectf(t, rr.ok, "%v", rr)
+		testing.expect_value(t, json_obj(rr.data)["diverged"], "true")
+		d := doc_find(Doc_Id(u64(json_int(json_obj(rr.data), "doc_id"))))
+		testing.expect(t, d.conflict != nil, f)
+		testing.expect_value(t, run_command(Doc_Save{doc_id = u64(d.id)}, DOC_UI).error, DOC_CONFLICT)
+		data, _ := os.read_entire_file_from_path(f, context.temp_allocator)
+		testing.expect_value(t, string(data), i == 0 ? "pulled one\n" : "pulled two\n")
+	}
+}
+
+// Every doc_* command checks the caller's reach on the document's file, as doc_open does: a
+// document the user opened outside every project is not another caller's to read, edit, save,
+// undo or discard; and a caller is always its own client (never another's serial).
+@(test)
+doc_commands_keep_to_the_callers_scope :: proc(t: ^testing.T) {
+	dir, a := doc_env(t)
+	context.allocator = a
+	proj := strings.concatenate({dir, "/proj"}, context.temp_allocator)
+	tk_write(strings.concatenate({proj, "/in.txt"}, context.temp_allocator), "in\n")
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = strings.clone(proj)})
+	outside := strings.concatenate({tk_dir(t, "docout"), "/notes.txt"}, context.temp_allocator)
+	tk_write(outside, "private\n")
+	id, _ := opened(t, {path = outside, attach = true, tab_id = 7})
+	testing.expect(t, edit(id, 0, `{"at":0,"del":0,"ins":"my "}`).ok)
+	d := doc_find(Doc_Id(id))
+	others := []Caller{{kind = .Control}, {kind = .Script}, {kind = .UI, hub = true}, {kind = .UI, web = true, web_device = 9}}
+	for c in others {
+		cmds := []Command{
+			Doc_Open{path = outside},
+			Doc_Compare{doc_id = id, against = "disk"},
+			Doc_Edit{doc_id = id, base_rev = d.rev, ops = []string{`{"at":0,"del":0,"ins":"x"}`}},
+			Doc_Save{doc_id = id},
+			Doc_Reload{doc_id = id},
+			Doc_Keep{doc_id = id},
+			Doc_Undo{doc_id = id},
+			Doc_Redo{doc_id = id},
+			Doc_Close{doc_id = id, discard = true},
+		}
+		for cmd in cmds {
+			r := run_command(cmd, c)
+			testing.expectf(t, !r.ok, "%v as %v: %v", command_type(cmd), c, r)
+		}
+		testing.expect(t, doc_find(Doc_Id(id)) == d)
+		testing.expect_value(t, tb_text(&d.buf, context.temp_allocator), "my private\n")
+		testing.expect(t, doc_dirty(d) && len(d.attachments) == 1)
+	}
+	// inside the project: a browser has its own client, never the user's
+	inside := strings.concatenate({proj, "/in.txt"}, context.temp_allocator)
+	iid, _ := opened(t, {path = inside, attach = true, tab_id = 8})
+	testing.expect(t, edit(iid, 0, `{"at":0,"del":0,"ins":"u"}`).ok)
+	web := Caller{kind = .UI, web = true, web_device = 9}
+	hub := Caller{kind = .UI, hub = true}
+	testing.expect(t, doc_client_of(web).link_serial != doc_client_of(DOC_UI).link_serial)
+	testing.expect(t, doc_client_of(hub).link_serial != doc_client_of(DOC_UI).link_serial)
+	testing.expect_value(t, run_command(Doc_Undo{doc_id = iid}, web).error, "nothing to undo")
+	testing.expect_value(t, run_command(Doc_Undo{doc_id = iid}, hub).error, "nothing to undo")
+	r := run_command(Doc_Close{doc_id = iid, discard = true}, hub)
+	testing.expect(t, r.ok && strings.contains(r.data, `"closed":false`), fmt.tprint(r))
+	di := doc_find(Doc_Id(iid))
+	testing.expect(t, di != nil && len(di.attachments) == 1 && doc_dirty(di))
+}
+
+// A caller other than the user at this Mac never reads a secret or a coding agent's sign-in
+// place through a document, inside a project or not.
+@(test)
+doc_secrets_only_for_the_user_here :: proc(t: ^testing.T) {
+	dir, a := doc_env(t)
+	context.allocator = a
+	home := strings.concatenate({dir, "/home"}, context.temp_allocator)
+	tk_env(t, "HOME", home)
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = strings.clone(dir)})
+	secrets := []string{
+		strings.concatenate({home, "/.ssh/id_ed25519"}, context.temp_allocator),
+		strings.concatenate({home, "/.aws/credentials"}, context.temp_allocator),
+		strings.concatenate({dir, "/proj/.netrc"}, context.temp_allocator),
+		strings.concatenate({dir, "/proj/.env"}, context.temp_allocator),
+		strings.concatenate({dir, "/proj/server.pem"}, context.temp_allocator),
+		strings.concatenate({dir, "/agent/notes.md"}, context.temp_allocator), // pi's agent folder: a sign-in place
+	}
+	for p in secrets do tk_write(p, "SECRET\n")
+	for c in ([]Caller{{kind = .UI, hub = true}, {kind = .UI, web = true, web_device = 3}, {kind = .Control}, {kind = .Script}}) {
+		for p in secrets {
+			r := run_command(Doc_Open{path = p}, c)
+			testing.expectf(t, !r.ok && !strings.contains(r.data, "SECRET"), "%s as %v: %v", p, c, r)
+		}
+	}
+	// the user opens one; another caller cannot read it through its document either
+	id, _ := opened(t, {path = secrets[3], attach = true})
+	r := run_command(Doc_Compare{doc_id = id, against = "disk"}, Caller{kind = .UI, hub = true})
+	testing.expect(t, !r.ok && !strings.contains(r.data, "SECRET"), fmt.tprint(r))
+	r = run_command(Doc_Compare{doc_id = id, against = "disk"}, DOC_UI)
+	testing.expect(t, r.ok && strings.contains(r.data, "SECRET"), fmt.tprint(r))
+}
+
+// doc_save keeps the file-write rules: Atlas's files only for the user here, and a pi settings
+// file only as JSON pi can read.
+@(test)
+doc_save_keeps_the_write_rules :: proc(t: ^testing.T) {
+	dir, a := doc_env(t)
+	context.allocator = a
+	tk_home_keep(t)
+	home_root = strings.clone(strings.concatenate({dir, "/home"}, context.temp_allocator))
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = strings.clone(dir)})
+	note := strings.concatenate({dir, "/home/atlas/notes.md"}, context.temp_allocator)
+	tk_write(note, "atlas\n")
+	id, _ := opened(t, {path = note, attach = true})
+	testing.expect(t, edit(id, 0, `{"at":0,"del":0,"ins":"x"}`).ok)
+	for c in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .UI, hub = true}}) {
+		r := run_command(Doc_Save{doc_id = id}, c)
+		testing.expectf(t, !r.ok && strings.contains(r.error, "only the local user"), "%v: %v", c, r)
+	}
+	data, _ := os.read_entire_file_from_path(note, context.temp_allocator)
+	testing.expect_value(t, string(data), "atlas\n")
+	testing.expect(t, run_command(Doc_Save{doc_id = id}, DOC_UI).ok)
+	// pi's settings.json: invalid JSON is not saved
+	sj := strings.concatenate({dir, "/agent/settings.json"}, context.temp_allocator)
+	tk_write(sj, `{"a":1}`)
+	sid, _ := opened(t, {path = sj, attach = true})
+	testing.expect(t, edit(sid, 0, `{"at":7,"del":0,"ins":","}`).ok)
+	r := run_command(Doc_Save{doc_id = sid}, DOC_UI)
+	testing.expect(t, !r.ok && strings.has_prefix(r.error, "not saved: invalid JSON"), fmt.tprint(r))
+	data, _ = os.read_entire_file_from_path(sj, context.temp_allocator)
+	testing.expect_value(t, string(data), `{"a":1}`)
+	testing.expect(t, doc_dirty(doc_find(Doc_Id(sid))))
+}
+
+// An undo group whose later entry cannot apply is refused whole: nothing undone, the group kept.
+@(test)
+doc_undo_refused_whole :: proc(t: ^testing.T) {
+	d := doc_mem("\rX\n")
+	defer doc_free(d)
+	c := Doc_Client{link_serial = 1}
+	_, _, e1 := doc_edit_apply(d, c, 0, {{at = 1, del = 1}}, 5) // "\r\n": its undo would land inside it
+	_, _, e2 := doc_edit_apply(d, c, 1, {{at = 2, ins = "z"}}, 5)
+	testing.expect(t, e1 == "" && e2 == "", e1, e2)
+	testing.expect_value(t, tb_text(&d.buf, context.temp_allocator), "\r\nz")
+	rev := d.rev
+	_, err := doc_undo_apply(d, c)
+	testing.expect(t, err != "")
+	testing.expect_value(t, tb_text(&d.buf, context.temp_allocator), "\r\nz")
+	testing.expect_value(t, d.rev, rev)
+	testing.expect(t, len(d.undo) == 1 && len(d.undo[0].entries) == 2, fmt.tprint(len(d.undo)))
+	testing.expect_value(t, len(d.redo), 0)
+}
+
+// An op's end past the largest int is refused, never wrapped round (rebased or not).
+@(test)
+doc_edit_refuses_an_overflowing_op :: proc(t: ^testing.T) {
+	d := doc_mem("hello world")
+	defer doc_free(d)
+	c := Doc_Client{link_serial = 1}
+	_, _, _ = doc_edit_apply(d, c, 0, {{at = 0, ins = "a"}})
+	for base in ([]u64{0, 1}) {
+		_, _, err := doc_edit_apply(d, Doc_Client{link_serial = 2}, base, {{at = 5, del = max(int) - 2, ins = "x"}})
+		testing.expect(t, err != "", "accepted")
+		testing.expect_value(t, tb_text(&d.buf, context.temp_allocator), "ahello world")
+	}
 }
 
 // ---- workspaces, checkouts, working sets, jobs ----
@@ -722,8 +982,8 @@ doc_workspace_checkouts_and_working_sets :: proc(t: ^testing.T) {
 	state.current_session = 99
 	testing.expect(t, working_set_for(strings.concatenate({repo, "/src"}, context.temp_allocator)) == s1)
 	testing.expect_value(t, s1.checkout, co1)
-	ida, _ := opened(t, {path = strings.concatenate({repo, "/src/a.odin"}, context.temp_allocator), attach = true, client = 1})
-	idw, _ := opened(t, {path = strings.concatenate({moved, "/src/a.odin"}, context.temp_allocator), attach = true, client = 1})
+	ida, _ := opened(t, {path = strings.concatenate({repo, "/src/a.odin"}, context.temp_allocator), attach = true})
+	idw, _ := opened(t, {path = strings.concatenate({moved, "/src/a.odin"}, context.temp_allocator), attach = true})
 	testing.expect_value(t, working_set_add_doc(s1, Doc_Id(ida)), "")
 	testing.expect_value(t, working_set_add_doc(s1, Doc_Id(idw)), "checkout mismatch: the file is in another checkout of this repository")
 	testing.expect_value(t, len(s1.docs), 1)
@@ -733,7 +993,7 @@ doc_workspace_checkouts_and_working_sets :: proc(t: ^testing.T) {
 	tk_write(strings.concatenate({loose, "/n.txt"}, context.temp_allocator), "n\n")
 	s2 := working_set_for(loose)
 	testing.expect(t, s2.standalone && s2.checkout != 0)
-	idn, _ := opened(t, {path = strings.concatenate({loose, "/n.txt"}, context.temp_allocator), attach = true, client = 1})
+	idn, _ := opened(t, {path = strings.concatenate({loose, "/n.txt"}, context.temp_allocator), attach = true})
 	testing.expect_value(t, working_set_add_doc(s2, Doc_Id(idn)), "")
 	testing.expect_value(t, working_set_add_doc(s2, Doc_Id(ida)), "checkout mismatch: the file is not in this folder")
 	testing.expect(t, !working_set_promote(s2)) // no repository yet

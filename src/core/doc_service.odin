@@ -69,7 +69,7 @@ Doc_Client_Kind :: enum u8 {
 Doc_Client :: struct {
 	link_serial: u64,
 	kind:        Doc_Client_Kind,
-	caller:      Caller, // kind, tab_id, web and web_device only
+	caller:      Caller, // kind, tab_id, hub, web and web_device only
 }
 
 Doc_Batch :: struct {
@@ -188,19 +188,23 @@ doc_by_key :: proc(k: Doc_Key) -> ^Doc {
 
 doc_dirty :: proc(d: ^Doc) -> bool {return d.rev != d.saved_rev || !d.saved_is_base}
 
-// The client a caller edits as: client (the window link's serial, a browser's) when given, else
-// one made from the caller.
-doc_client_of :: proc(caller: Caller, client: u64 = 0) -> Doc_Client {
+// The client a caller edits as: always made from the caller (never a serial it names, which could
+// be another's): its kind, whether it came from a browser or a hub, and which one. A browser or a
+// hub never shares the user's serial.
+doc_client_of :: proc(caller: Caller) -> Doc_Client {
+	web, hub := caller_from_web(caller), caller_from_hub(caller)
 	k: Doc_Client_Kind
 	switch {
-	case caller.kind == .Internal:         k = .Core
-	case caller.kind == .UI && caller.web: k = .Web
-	case caller.kind == .UI:               k = .Native
-	case:                                  k = .Agent
+	case caller.kind == .Internal:  k = .Core
+	case caller.kind == .UI && web: k = .Web
+	case caller.kind == .UI:        k = .Native
+	case:                           k = .Agent
 	}
-	serial := client
-	if serial == 0 do serial = u64(caller.kind) << 56 | ((caller.web ? caller.web_device : caller.tab_id) & (1 << 56 - 1))
-	return {link_serial = serial, kind = k, caller = {kind = caller.kind, tab_id = caller.tab_id, web = caller.web, web_device = caller.web_device}}
+	who := caller.tab_id
+	if web do who = caller.web_device
+	else if caller.kind == .Mod do who = caller.mod_token_id
+	serial := u64(caller.kind) << 56 | (web ? 1 << 55 : 0) | (hub ? 1 << 54 : 0) | (who & (1 << 54 - 1))
+	return {link_serial = serial, kind = k, caller = {kind = caller.kind, tab_id = caller.tab_id, hub = hub, web = web, web_device = caller.web_device}}
 }
 
 // ---- ops ----
@@ -228,7 +232,7 @@ doc_ops_shape :: proc(ops: []Doc_Op, n: int) -> string {
 	prev_end := 0
 	for o, i in ops {
 		if o.at < 0 || o.del < 0 do return fmt.tprintf("op %d: negative offset or length", i)
-		if o.at + o.del > n do return fmt.tprintf("op %d: past the end (%d bytes)", i, n)
+		if o.del > n || o.at > n - o.del do return fmt.tprintf("op %d: past the end (%d bytes)", i, n) // never o.at + o.del: it can wrap round
 		if i > 0 && o.at < prev_end do return fmt.tprintf("op %d: ops must be sorted and must not overlap", i)
 		if !utf8.valid_string(o.ins) do return fmt.tprintf("op %d: text is not UTF-8", i)
 		prev_end = o.at + o.del
@@ -445,8 +449,10 @@ doc_groups_drop_origin :: proc(stack: ^[dynamic]Doc_Undo_Group, serial: u64) {
 }
 
 // Undoes (redo: redoes) the client's latest group: each of its batches inverted and moved over
-// everything since (another client's edits stay), as one new batch each.
+// everything since (another client's edits stay), as one new batch each. Refused whole: every
+// batch is moved and checked (on a copy of the text) before the text or the stacks change.
 doc_undo_apply :: proc(d: ^Doc, origin: Doc_Client, redo := false) -> (rev: u64, err: string) {
+	if d.readonly do return d.rev, fmt.tprintf("read-only: %s", d.readonly_why != "" ? d.readonly_why : "not editable")
 	stack := redo ? &d.redo : &d.undo
 	idx := -1
 	for i := len(stack) - 1; i >= 0; i -= 1 do if stack[i].origin.link_serial == origin.link_serial {idx = i; break}
@@ -454,6 +460,20 @@ doc_undo_apply :: proc(d: ^Doc, origin: Doc_Client, redo := false) -> (rev: u64,
 	g := stack[idx]
 	// every entry must still rebase: refused whole otherwise
 	for e in g.entries do if _, ok := doc_history_from(d, e.rev); !ok do return d.rev, "too old to undo (edited too much since)"
+	// the batches as they will apply, each moved over the history and the ones planned before it
+	// (as doc_edit_apply's rebase will see them: the same origin, so after), checked on a copy
+	scratch: Text_Buffer
+	tb_init(&scratch, transmute([]u8)tb_text(&d.buf))
+	defer tb_destroy(&scratch)
+	plan := make([dynamic][]Doc_Op, 0, len(g.entries), context.temp_allocator)
+	#reverse for e in g.entries {
+		ops, _ := doc_rebase(d, origin, e.rev, e.inv)
+		for p in plan do ops = doc_ops_transform(ops, p, true)
+		if len(ops) == 0 do continue
+		if verr := doc_ops_validate(&scratch, ops); verr != "" do return d.rev, fmt.tprintf("cannot %s: %s", redo ? "redo" : "undo", verr)
+		doc_ops_apply(&scratch, ops)
+		append(&plan, ops)
+	}
 	ordered_remove(stack, idx)
 	defer doc_group_free(&g)
 	// the inverses land on the other stack as one group, as this one was
@@ -466,10 +486,8 @@ doc_undo_apply :: proc(d: ^Doc, origin: Doc_Client, redo := false) -> (rev: u64,
 		}
 		resize(other, n0 + 1)
 	}
-	#reverse for e in g.entries {
-		ops, _ := doc_rebase(d, origin, e.rev, e.inv)
-		if len(ops) == 0 do continue
-		if _, _, aerr := doc_edit_apply(d, origin, d.rev, ops, 0, redo ? .Redo : .Undo); aerr != "" do return d.rev, aerr
+	for ops in plan {
+		if _, _, aerr := doc_edit_apply(d, origin, d.rev, ops, 0, redo ? .Redo : .Undo); aerr != "" do return d.rev, aerr // never: checked above on the same text
 	}
 	return d.rev, ""
 }
@@ -681,6 +699,10 @@ doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: strin
 	if d.readonly do return fmt.tprintf("not saved: %s", d.readonly_why)
 	if settings_credential(d.key.path) do return SAVE_REFUSED_CREDENTIAL
 	if codex_view_only(d.key.path) do return SAVE_REFUSED_CODEX
+	// a JSON settings file pi reads: only what pi can read (as the window's save_file)
+	if kind := settings_json_kind(d.key.path); kind != .None {
+		if jerr := json_check(tb_text(&d.buf, context.temp_allocator), comments = kind == .Comments); jerr != "" do return fmt.tprintf("not saved: invalid JSON at %s", jerr)
+	}
 	now, _, ok := doc_disk_now(d)
 	if !ok do return "not saved: the file on disk cannot be read now"
 	if now.missing {
@@ -737,11 +759,12 @@ doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: strin
 }
 
 // Replaces the text with the file on disk (a core batch: one undo step; the clients' cursors move
-// with it), clean again. Only the changed middle is replaced.
+// with it), clean again. Only the changed middle is replaced. Refused (the text, its base and its
+// journal as they were) when the disk's text cannot go into the document.
 doc_reload_apply :: proc(d: ^Doc) -> (err: string) {
 	data, base, refused := doc_disk_read(d.key.path, context.temp_allocator)
 	if refused != "" do return refused
-	doc_replace_text(d, string(data), {link_serial = 0, kind = .Core, caller = {kind = .Internal}})
+	if ok, rerr := doc_replace_text(d, string(data), {link_serial = 0, kind = .Core, caller = {kind = .Internal}}); !ok do return fmt.tprintf("not reloaded: %s", rerr)
 	d.base = base
 	d.key.dev, d.key.ino = base.dev, base.ino
 	d.saved_rev = d.rev
@@ -751,8 +774,10 @@ doc_reload_apply :: proc(d: ^Doc) -> (err: string) {
 	return ""
 }
 
-// The whole text becomes text, as one core batch replacing the part that differs.
-doc_replace_text :: proc(d: ^Doc, text: string, origin: Doc_Client) {
+// The whole text becomes text, as one core batch replacing the part that differs. ok false: the
+// batch was refused (err; e.g. text not UTF-8), the document unchanged: the caller must not take
+// it as the disk's text.
+doc_replace_text :: proc(d: ^Doc, text: string, origin: Doc_Client) -> (ok: bool, err: string) {
 	n := tb_len(&d.buf)
 	pre := 0
 	for pre < n && pre < len(text) && tb_byte(&d.buf, pre) == text[pre] do pre += 1
@@ -761,10 +786,11 @@ doc_replace_text :: proc(d: ^Doc, text: string, origin: Doc_Client) {
 	// whole characters, and never half of a "\r\n"
 	for pre > 0 && !(tb_boundary(&d.buf, pre) && utf8.rune_start(pre < len(text) ? text[pre] : 0)) do pre -= 1
 	for suf > 0 && !tb_boundary(&d.buf, n - suf) do suf -= 1
-	if pre == n && suf == 0 && len(text) == n do return
+	if pre == n && suf == 0 && len(text) == n do return true, ""
 	ops := [1]Doc_Op{{at = pre, del = n - pre - suf, ins = text[pre:len(text) - suf]}}
-	if ops[0].del == 0 && ops[0].ins == "" do return
-	_, _, _ = doc_edit_apply(d, origin, d.rev, ops[:], 0, .Core)
+	if ops[0].del == 0 && ops[0].ins == "" do return true, ""
+	_, _, err = doc_edit_apply(d, origin, d.rev, ops[:], 0, .Core)
+	return err == "", err
 }
 
 // "Keep mine": the conflict goes, the disk's version becomes the base (the text stays, dirty).
@@ -793,7 +819,11 @@ doc_poll_disk :: proc(d: ^Doc) -> bool {
 		return false
 	}
 	if !doc_dirty(d) && d.conflict == nil {
-		doc_replace_text(d, string(data), {kind = .Core, caller = {kind = .Internal}})
+		if ok, _ := doc_replace_text(d, string(data), {kind = .Core, caller = {kind = .Internal}}); !ok {
+			// the disk's text cannot go in (not UTF-8): a conflict, never clean on the old text
+			d.conflict = Doc_Conflict{disk = now, detected_ts = time.now()._nsec}
+			return true
+		}
 		d.base = now
 		d.saved_rev = d.rev
 		d.saved_is_base = true
@@ -813,7 +843,7 @@ doc_compare_text :: proc(d: ^Doc, against: string) -> (text: string, err: string
 		if refused != "" do return "", refused
 		return string(data[:min(len(data), DOC_COMPARE_MAX)]), ""
 	case "recovery":
-		t, ok := doc_journal_text_of_path(d.key.path, d.key.dev, d.key.ino)
+		t, ok := doc_journal_text_of_doc(d)
 		if !ok do return "", "no recovery copy of this file"
 		return t[:min(len(t), DOC_COMPARE_MAX)], ""
 	case "head":
@@ -899,7 +929,6 @@ Doc_Open :: struct {
 	tab_id:      u64 `cmd:"omit"`, // an editor tab: its file (and the attachment's tab)
 	attach:      bool `cmd:"omit"`,
 	interactive: bool `cmd:"omit"`, // the attachment that types (at most one per client)
-	client:      u64 `cmd:"omit"`, // the client's serial (its link's); 0 = the caller's own
 }
 
 Doc_Edit :: struct {
@@ -907,7 +936,6 @@ Doc_Edit :: struct {
 	base_rev: u64,
 	ops:      []string `cmd:"log=len,full,codec=raw_list"`, // [{at, del, ins}]: byte offsets in the document at base_rev
 	group:    u64 `cmd:"omit"`, // edits of one group undo together
-	client:   u64 `cmd:"omit"`,
 }
 
 Doc_Save :: struct {
@@ -933,19 +961,16 @@ Doc_Compare :: struct {
 
 Doc_Undo :: struct {
 	doc_id: u64,
-	client: u64 `cmd:"omit"`,
 }
 
 Doc_Redo :: struct {
 	doc_id: u64,
-	client: u64 `cmd:"omit"`,
 }
 
 Doc_Close :: struct {
 	doc_id:  u64,
 	tab_id:  u64 `cmd:"omit"`,
 	discard: bool `cmd:"omit"`, // a dirty document's text goes (else it stays open, unattached)
-	client:  u64 `cmd:"omit"`,
 }
 
 Doc_Recover :: struct {
@@ -968,10 +993,13 @@ doc_ops_parse :: proc(raw: []string) -> (ops: []Doc_Op, err: string) {
 	return out, ""
 }
 
+// A document the caller may act on: its file within the caller's reach (doc_path_for), as when
+// it opened it.
 @(private = "file")
-doc_of :: proc(id: u64) -> (^Doc, Result) {
+doc_of :: proc(id: u64, caller: Caller) -> (^Doc, Result) {
 	d := doc_find(Doc_Id(id))
 	if d == nil do return nil, fail("no such document")
+	if _, err := doc_path_for(d.key.path, caller); err != "" do return nil, fail(err)
 	return d, {}
 }
 
@@ -993,15 +1021,19 @@ doc_json :: proc(fields: ..any) -> string {
 	return strings.to_string(b)
 }
 
-// A path a caller may open: the user's anywhere (credentials never); others' inside a project.
-@(private = "file")
+DOC_SECRET_REFUSED :: "a secret or a coding agent's sign-in (by its name or where it is): only you, in Deckhand's window, may open it"
+
+// A path a caller may reach through a document: the user at this Mac's (fs_user_here) anywhere
+// (credentials never: doc_disk_read); anyone else's (a paired browser, a hub, a script, a control
+// caller, a pi tab) only inside a project (fs_check; a browser also in Atlas's folder to read), and
+// never a secret by name (show_secret, doc_journal_sensitive: keys, .env, .netrc, *.pem) or a
+// coding agent's sign-in place (fs_credential_place), by the path as given or its real path.
 doc_path_for :: proc(path: string, caller: Caller) -> (string, string) {
-	if caller.kind == .UI || caller.kind == .Internal {
-		p := fs_abs(path, caller)
-		return p, ""
-	}
-	abs, _, err := fs_check(path, caller)
-	return abs, err
+	if caller.kind == .Internal || fs_user_here(caller) do return fs_abs(path, caller), ""
+	abs, _, err := fs_check(path, caller, allow_home_read = true)
+	if err != "" do return "", err
+	for p in ([2]string{abs, fs_real(abs)}) do if p != "" && (doc_journal_sensitive(p) || fs_credential_place(p)) do return "", DOC_SECRET_REFUSED
+	return abs, ""
 }
 
 doc_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
@@ -1028,21 +1060,24 @@ doc_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		}
 		p, err := doc_path_for(path, caller)
 		if err != "" do return fail(err), false
-		d, why := doc_open_path(p, doc_client_of(caller, c.client), tab, c.attach, c.interactive, view)
+		d, why := doc_open_path(p, doc_client_of(caller), tab, c.attach, c.interactive, view)
 		if why != "" do return fail(why), false
 		text := tb_text(&d.buf, context.temp_allocator)
 		return {ok = true, data = doc_json("doc_id", u64(d.id), "rev", d.rev, "eol", d.eol, "readonly", d.readonly, "dirty", doc_dirty(d), "text", text)}, true
 	case Doc_Edit:
-		d, fr := doc_of(c.doc_id)
+		d, fr := doc_of(c.doc_id, caller)
 		if d == nil do return fr, false
 		ops, perr := doc_ops_parse(c.ops)
 		if perr != "" do return fail(perr), false
-		rev, rebased, err := doc_edit_apply(d, doc_client_of(caller, c.client), c.base_rev, ops, c.group)
+		rev, rebased, err := doc_edit_apply(d, doc_client_of(caller), c.base_rev, ops, c.group)
 		if err != "" do return fail(err), false
 		return {ok = true, data = doc_json("rev", rev, "rebased", rebased)}, true
 	case Doc_Save:
-		d, fr := doc_of(c.doc_id)
+		d, fr := doc_of(c.doc_id, caller)
 		if d == nil do return fr, false
+		// fs_check_write's rules for a caller (doc_of checked its reach)
+		if !review_prompt_write_allowed(caller, d.key.path) do return fail("only the local user can modify Atlas review prompts under prompts/"), false
+		if !atlas_home_write_allowed(caller, d.key.path) do return fail("only the local user can modify Atlas files under atlas/"), false
 		if !job_caller_write_allowed(caller, d.key.path) do return fail(JOB_CALLER_WRITE_REFUSED), false
 		ch := false
 		if caller.kind == .Control && fs_outside_own(d.key.path, caller) {
@@ -1054,7 +1089,7 @@ doc_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if err := doc_save_apply(d, c.rev, c.overwrite_disk); err != "" do return fail(err), ch || (d.conflict != nil) != had
 		return {ok = true, data = doc_json("saved_rev", d.saved_rev, "disk", doc_hash_hex(d.base.hash))}, true
 	case Doc_Reload:
-		d, fr := doc_of(c.doc_id)
+		d, fr := doc_of(c.doc_id, caller)
 		if d == nil do return fr, false
 		ch := false
 		if doc_dirty(d) {
@@ -1065,31 +1100,31 @@ doc_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if err := doc_reload_apply(d); err != "" do return fail(err), ch
 		return {ok = true, data = doc_json("rev", d.rev)}, true
 	case Doc_Keep:
-		d, fr := doc_of(c.doc_id)
+		d, fr := doc_of(c.doc_id, caller)
 		if d == nil do return fr, false
 		if err := doc_keep_apply(d); err != "" do return fail(err), false
 		return {ok = true}, true
 	case Doc_Compare:
-		d, fr := doc_of(c.doc_id)
+		d, fr := doc_of(c.doc_id, caller)
 		if d == nil do return fr, false
 		text, err := doc_compare_text(d, c.against)
 		if err != "" do return fail(err), false
 		return {ok = true, data = doc_json("against", c.against, "text", text)}, false
 	case Doc_Undo, Doc_Redo:
-		id, client, redo := u64(0), u64(0), false
+		id, redo := u64(0), false
 		#partial switch x in cmd {
-		case Doc_Undo: id, client = x.doc_id, x.client
-		case Doc_Redo: id, client, redo = x.doc_id, x.client, true
+		case Doc_Undo: id = x.doc_id
+		case Doc_Redo: id, redo = x.doc_id, true
 		}
-		d, fr := doc_of(id)
+		d, fr := doc_of(id, caller)
 		if d == nil do return fr, false
-		rev, err := doc_undo_apply(d, doc_client_of(caller, client), redo)
+		rev, err := doc_undo_apply(d, doc_client_of(caller), redo)
 		if err != "" do return fail(err), false
 		return {ok = true, data = doc_json("rev", rev)}, true
 	case Doc_Close:
-		d, fr := doc_of(c.doc_id)
+		d, fr := doc_of(c.doc_id, caller)
 		if d == nil do return fr, false
-		closed := doc_detach(d, doc_client_of(caller, c.client), c.tab_id, c.discard)
+		closed := doc_detach(d, doc_client_of(caller), c.tab_id, c.discard)
 		return {ok = true, data = doc_json("closed", closed)}, true
 	case Doc_Recover:
 		return doc_recover_apply(c, caller)

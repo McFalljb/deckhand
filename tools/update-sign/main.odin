@@ -7,15 +7,18 @@ package update_sign
 //                                        FILE (created 0600, never overwritten); prints only
 //                                        the public key, for src/core/update_key.odin
 //   update-sign pubkey KEYFILE           the public key of the private key
-//   update-sign sign [--v3] KEYFILE VERSION ZIP CDHASH SIG
+//   update-sign sign [--v3|--v2] KEYFILE VERSION ZIP CDHASH SIG
 //                                        writes SIG: the signature of ZIP's manifest
 //                                        (version, file name, size, SHA-256, the app's CDHash);
-//                                        --v3: the format releases from 0.1.8 on use (src/updatesig)
+//                                        v3 (deckhand update v3, src/updatesig) by default: the
+//                                        format releases from the bundle id flip on use;
+//                                        --v2: the old format (pi-desk update v2), which
+//                                        Deckhand 0.1.6 and older read
 //                                        ZIP may instead be the Linux core's tarball
 //                                        (deckhand-core-X.Y.Z-linux-x86_64.tar.gz): then CDHASH is
-//                                        "none" and --v3 is required
+//                                        "none" and the format v3
 //   update-sign verify PUBKEY VERSION ZIP SIG   exit 0 if SIG is good for ZIP (or the tarball)
-//   update-sign manifest VERSION ZIP CDHASH     prints the signed manifest (v2; a tarball's v3)
+//   update-sign manifest VERSION ZIP CDHASH     prints the signed manifest (v3)
 //
 // The private key is read only from KEYFILE, which must be a regular file of yours with
 // mode 0600 (or 0400); never from the environment. It is never printed or logged.
@@ -28,7 +31,7 @@ import "core:sys/posix"
 import sig "../../src/updatesig"
 
 usage :: proc() -> int {
-	fmt.eprintln("usage: update-sign keygen FILE | pubkey KEYFILE | sign [--v3] KEYFILE VERSION ZIP CDHASH SIG | verify PUBKEY VERSION ZIP SIG | manifest VERSION ZIP CDHASH")
+	fmt.eprintln("usage: update-sign keygen FILE | pubkey KEYFILE | sign [--v3|--v2] KEYFILE VERSION ZIP CDHASH SIG | verify PUBKEY VERSION ZIP SIG | manifest VERSION ZIP CDHASH")
 	return 2
 }
 
@@ -55,6 +58,7 @@ run :: proc(args: []string) -> int {
 		return 0
 	case "sign":
 		if len(args) == 7 && args[1] == "--v3" do return sign(args[2], args[3], args[4], args[5], args[6], .V3)
+		if len(args) == 7 && args[1] == "--v2" do return sign(args[2], args[3], args[4], args[5], args[6], .V2)
 		if len(args) != 6 do return usage()
 		return sign(args[1], args[2], args[3], args[4], args[5])
 	case "verify":
@@ -79,7 +83,7 @@ run :: proc(args: []string) -> int {
 		return 0
 	case "manifest":
 		if len(args) != 4 do return usage()
-		m, ok := manifest_of(args[1], args[2], args[3], args[3] == sig.CDHASH_NONE ? .V3 : .V2)
+		m, ok := manifest_of(args[1], args[2], args[3])
 		if !ok do return 1
 		fmt.print(m)
 		return 0
@@ -99,7 +103,7 @@ valid_version :: proc(v: string) -> bool {
 
 // The manifest of the app's zip (a real CDHash) or of the Linux core's tarball (cdhash none, v3
 // only): the file's name says which.
-manifest_of :: proc(version, zip, cdhash: string, format := sig.Format.V2) -> (string, bool) {
+manifest_of :: proc(version, zip, cdhash: string, format := sig.Format.V3) -> (string, bool) {
 	if !valid_version(version) {
 		fmt.eprintln("update-sign: VERSION must be X.Y.Z (releases with a suffix are not offered as updates)")
 		return "", false
@@ -114,7 +118,7 @@ manifest_of :: proc(version, zip, cdhash: string, format := sig.Format.V2) -> (s
 		}
 	case tar:
 		if cdhash != sig.CDHASH_NONE || format != .V3 {
-			fmt.eprintf("update-sign: the Linux tarball is signed with --v3 and CDHASH %s\n", sig.CDHASH_NONE)
+			fmt.eprintf("update-sign: the Linux tarball is signed v3 (not --v2) with CDHASH %s\n", sig.CDHASH_NONE)
 			return "", false
 		}
 		name = tar
@@ -178,7 +182,7 @@ private_key :: proc(path: string) -> (string, bool) {
 	return key, key != ""
 }
 
-sign :: proc(key_file, version, zip, cdhash, out: string, format := sig.Format.V2) -> int {
+sign :: proc(key_file, version, zip, cdhash, out: string, format := sig.Format.V3) -> int {
 	seed, ok := private_key(key_file)
 	if !ok do return 1
 	m, mok := manifest_of(version, zip, cdhash, format)

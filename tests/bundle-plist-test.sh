@@ -11,13 +11,16 @@ trap 'rm -rf "$T"' EXIT
 PLIST_FN=$(sed -n '/^plist() {/,/^}/p' "$ROOT/scripts/bundle-app.sh")
 [ -n "$PLIST_FN" ] || { echo "bundle-plist-test: plist() not found in scripts/bundle-app.sh" >&2; exit 1; }
 eval "$PLIST_FN"
+# the bundle id since the flip (docs/DEVELOPING.md "The rename"; UPDATE_BUNDLE_ID)
+grep -qx 'ID=dev.deckhand.app' "$ROOT/scripts/bundle-app.sh" ||
+  { echo "bundle-plist-test: scripts/bundle-app.sh's ID is not dev.deckhand.app" >&2; exit 1; }
 
 MIN=14.0
 APP_PLIST="$T/Info.plist"
 HELPER_PLIST="$T/Helper-Info.plist"
 
-plist "$APP_PLIST" Deckhand dev.pi-desk.app Deckhand
-plist "$HELPER_PLIST" "Deckhand Helper" dev.pi-desk.app.helper "Deckhand Helper" ui_element
+plist "$APP_PLIST" Deckhand dev.deckhand.app Deckhand
+plist "$HELPER_PLIST" "Deckhand Helper" dev.deckhand.app.helper "Deckhand Helper" ui_element
 
 plutil -lint -s "$APP_PLIST" || { echo "bundle-plist-test: invalid main Info.plist" >&2; exit 1; }
 plutil -lint -s "$HELPER_PLIST" || { echo "bundle-plist-test: invalid helper Info.plist" >&2; exit 1; }

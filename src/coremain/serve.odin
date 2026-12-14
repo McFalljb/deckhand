@@ -118,6 +118,7 @@ serve_main :: proc(args: []string) -> int {
 	when core.TEST_HOOKS do core.autotest_active = core.hook_env(.Script) != ""
 	if !serve_platform() do return 1
 	if !serve_platform_prepare(run) do return 1
+	core.data_dir_migrate() // the bundle id flip's move (data may be the old path: read through the link)
 	core.home_root = strings.clone(data)
 	core.window_floor_load() // the window floor of earlier runs (window_sock.odin)
 	core.login_note(i32(posix.getpid())) // test builds: this core's login, for a window's check (login_session.odin)

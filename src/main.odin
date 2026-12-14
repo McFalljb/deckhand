@@ -84,6 +84,7 @@ init :: proc "c" () {
 	win_os = win_os_app() // the window's own (win_os.odin)
 	// the saved setting: never the user's own workspace.json in test mode without a data dir
 	// (that run's is build/test-data, as home_root below)
+	core.data_dir_migrate() // the bundle id flip's move: …/pi-desk to …/Deckhand, with a link back
 	mode_data := core.data_dir(context.temp_allocator)
 	if core.hook_env(.Script) != "" && core.hook_env(.Data_Dir) == "" {
 		cwd, _ := os.get_working_directory(context.temp_allocator)

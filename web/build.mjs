@@ -42,7 +42,7 @@ await build({
   },
 });
 
-copyFileSync(join(web, "..", "assets", "icon", "deckhand.svg"), join(dist, "icon.svg")); // the tab's icon (the app's)
+copyFileSync(join(web, "..", "assets", "icon", "Mark.svg"), join(dist, "icon.svg")); // the tab's icon: the app's Skipper, drawn for 16-32 px
 copyFileSync(join(web, "public", "apple-touch-icon.png"), join(dist, "apple-touch-icon.png"));
 copyFileSync(join(web, "public", "icon-192.png"), join(dist, "icon-192.png"));
 copyFileSync(join(web, "public", "icon-512.png"), join(dist, "icon-512.png"));

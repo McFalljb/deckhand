@@ -368,11 +368,14 @@ update_bundle_check :: proc(t: ^testing.T) {
 	defer {os.remove_all(root2); delete(root2, runtime.heap_allocator())}
 	other := u_bundle(root2, "com.example.other", "0.1.1")
 	testing.expect(t, strings.contains(core.bundle_check(other, "0.1.1", core.codesign_cdhash(other)), "not Deckhand"), "another bundle id")
-	// the rename's bridge (0.1.7): 0.1.8's new bundle id is Deckhand too
+	// the flip: this build is dev.deckhand.app, and a pre-flip release (dev.pi-desk.app: a
+	// rollback) is Deckhand too
+	testing.expect_value(t, core.UPDATE_BUNDLE_ID, "dev.deckhand.app")
+	testing.expect_value(t, core.UPDATE_BUNDLE_ID_PREV, "dev.pi-desk.app")
 	root3 := u_tmp("bundle3")
 	defer {os.remove_all(root3); delete(root3, runtime.heap_allocator())}
-	next := u_bundle(root3, "dev.deckhand.app", "0.1.1")
-	testing.expect_value(t, core.bundle_check(next, "0.1.1", core.codesign_cdhash(next)), "")
+	prev := u_bundle(root3, core.UPDATE_BUNDLE_ID_PREV, "0.1.1")
+	testing.expect_value(t, core.bundle_check(prev, "0.1.1", core.codesign_cdhash(prev)), "")
 	testing.expect(t, core.update_bundle_id_ok("dev.pi-desk.app") && core.update_bundle_id_ok("dev.deckhand.app"))
 	for id in ([]string{"", "dev.deckhand.core", "dev.deckhand.app.helper", "DEV.DECKHAND.APP", "dev.pi-desk.app "}) do testing.expectf(t, !core.update_bundle_id_ok(id), "%q refused", id)
 }

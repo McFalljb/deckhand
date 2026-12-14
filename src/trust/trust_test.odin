@@ -330,8 +330,9 @@ peer_code_allowed_table :: proc(t: ^testing.T) {
 // The identifier tables (§10.3): one line each to change.
 @(test)
 identifier_tables :: proc(t: ^testing.T) {
-	testing.expect_value(t, len(WINDOW_IDS), 1)
-	testing.expect_value(t, WINDOW_IDS[0], "dev.pi-desk.app")
+	testing.expect_value(t, len(WINDOW_IDS), 2)
+	testing.expect_value(t, WINDOW_IDS[0], "dev.pi-desk.app") // pre-flip windows (rollback, handover)
+	testing.expect_value(t, WINDOW_IDS[1], "dev.deckhand.app") // the flip's id
 	testing.expect_value(t, len(CORE_IDS), 1)
 	testing.expect_value(t, CORE_IDS[0], "dev.deckhand.core")
 }

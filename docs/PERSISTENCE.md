@@ -27,8 +27,9 @@ is restored marked `missing` ("gone"): never started, never recreated empty.
 ## File
 
 `<data dir>/workspace.json`. The data dir is `~/Library/Application Support/Deckhand` (Linux:
-`$XDG_DATA_HOME/deckhand`, default `~/.local/share/deckhand`). Until the rename's data dir move,
-an install that started as pi-desk keeps using `…/pi-desk`; `DECKHAND_DATA_DIR` overrides both
+`$XDG_DATA_HOME/deckhand`, default `~/.local/share/deckhand`). On macOS the rename's data dir move
+(`data_dir_migrate`) renames an install's `…/pi-desk` to `…/Deckhand` at a core's start, with a
+link back (Linux keeps an existing `…/pi-desk`); `DECKHAND_DATA_DIR` overrides both
 (`data_dir` in `src/core/platform.odin`). The file is mode `0600`, written whole and atomically
 (temp file in the same dir, fsync, rename) one second after the first change to saved data (pi
 status, panel, focus and tab-exit updates do not count), only when the content changed, and once

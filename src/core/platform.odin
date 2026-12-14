@@ -94,7 +94,8 @@ data_dir :: proc(allocator := context.allocator) -> string {
 // the launch then refuses to start, main.odin). The rename (0.2.0) reads both names:
 // ~/Library/Application Support/Deckhand when it is there (or neither is: a new install), else
 // the old ~/Library/Application Support/pi-desk, where every install up to 0.1.6 keeps its data.
-// Nothing is moved yet (0.2.1 moves it, with a link back), so a downgrade still finds it.
+// Nothing is moved here: the bundle id flip moves it at the core's start (data_dir_move), with a
+// link back, so a downgrade still finds it.
 data_dir_under :: proc(home: string, allocator := context.allocator) -> string {
 	if !strings.has_prefix(home, "/") do return ""
 	new, old := data_dir_names(home, context.temp_allocator)
@@ -118,11 +119,13 @@ data_dir_names :: proc(home: string, allocator := context.temp_allocator) -> (ne
 // What data_dir_pick last said about its choice ("" = nothing to say; tests).
 data_dir_note: string
 
-// new when it is a folder or old is not one; else old. A link counts as what it points to. Both
-// there (a dev copy, a downgrade, or 0.2.1 moved it and the link came back as a folder): old
-// while a session holder answers under it (its held sessions must never be orphaned), else new;
-// said once on stderr either way.
+// new when it is a folder or old is not one; else old. A link counts as what it points to; old a
+// link to new (data_dir_move's) is new, also while a holder answers there (it is the same folder).
+// Both there (a dev copy, a downgrade, or the move's link came back as a folder): old while a
+// session holder answers under it (its held sessions must never be orphaned), else new; said
+// once on stderr either way.
 data_dir_pick :: proc(new, old: string) -> string {
+	if data_dir_link_to(old, new) do return new
 	if !os.is_dir(old) do return new
 	if !os.is_dir(new) do return old
 	pick, note := new, fmt.tprintf("Deckhand: both %s and %s exist: using %s", new, old, new)
@@ -135,6 +138,55 @@ data_dir_pick :: proc(new, old: string) -> string {
 		log_ln(note)
 	}
 	return pick
+}
+
+// Whether link is a symbolic link that resolves to the folder dir resolves to.
+@(private = "file")
+data_dir_link_to :: proc(link, dir: string) -> bool {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(link, context.temp_allocator), &st) != .OK || !posix.S_ISLNK(st.st_mode) do return false
+	a := posix.realpath(strings.clone_to_cstring(link, context.temp_allocator), nil)
+	if a == nil do return false
+	defer posix.free(a)
+	b := posix.realpath(strings.clone_to_cstring(dir, context.temp_allocator), nil)
+	if b == nil do return false
+	defer posix.free(b)
+	return string(a) == string(b) && os.is_dir(string(a))
+}
+
+// The bundle id flip's data dir move (docs/DEVELOPING.md "The rename"), at the core's start, macOS
+// only: when …/pi-desk is a real folder (not a link) and …/Deckhand is not there at all, the old
+// folder is renamed to the new name, then a link old -> new takes its place. Safe with a running
+// core and holder: an open unix socket survives the rename, and the old paths they and the kept
+// tabs use (DECKHAND_SOCKET, the runtime dir) resolve through the link; an older build reads its
+// data through it too. A race with another start loses harmlessly (rename fails: old is gone, or
+// is the link onto the non-empty new folder). Whether it moved; Linux never does (pi-desk never
+// ran there).
+data_dir_move :: proc(home: string) -> bool {
+	when ODIN_OS != .Darwin do return false
+	else {
+		if !strings.has_prefix(home, "/") do return false
+		new, old := data_dir_names(home, context.temp_allocator)
+		cold, cnew := strings.clone_to_cstring(old, context.temp_allocator), strings.clone_to_cstring(new, context.temp_allocator)
+		st: posix.stat_t
+		if posix.lstat(cold, &st) != .OK || !posix.S_ISDIR(st.st_mode) do return false
+		if posix.lstat(cnew, &st) == .OK || posix.errno() != .ENOENT do return false
+		if posix.rename(cold, cnew) != 0 {
+			log_fln("Deckhand: cannot move %s to %s: %s", old, new, posix.strerror(posix.errno()))
+			return false
+		}
+		if posix.symlink(cnew, cold) != .OK {
+			log_fln("Deckhand: moved %s to %s, but cannot link it back: %s", old, new, posix.strerror(posix.errno()))
+		} else do log_fln("Deckhand: moved %s to %s (and linked it back)", old, new)
+		return true
+	}
+}
+
+// data_dir_move under this account's home, unless a data dir is given (DECKHAND_DATA_DIR): at a
+// core's start (the window's in-process core: src/main.odin; deckhand-core-serve: serve.odin).
+data_dir_migrate :: proc() {
+	if hook_env(.Data_Dir, context.temp_allocator) != "" do return
+	data_dir_move(data_home(TEST_HOOKS, context.temp_allocator))
 }
 
 // Whether a holder (or a running Deckhand's core) answers on a socket in <dir>/run.

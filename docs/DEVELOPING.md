@@ -106,17 +106,26 @@ id and the old signature format, so the rename takes two releases:
   - The data dir is `~/Library/Application Support/Deckhand` if it exists, else `…/pi-desk`, where
     every older install keeps its data. `.deckhand/apps.json` is read first, else
     `.pi-desk/apps.json`.
-  - The bundle id stays `dev.pi-desk.app` and releases are signed in the v2 format
-    (`pi-desk update v2`), but the updater also accepts `dev.deckhand.app` and v3
-    (`deckhand update v3`, `UPDATE_BUNDLE_ID_NEXT` in `src/core/update_core.odin`), so 0.2.0 can
-    take the flip.
-- **The flip (a later release, not yet made: 0.5.0 still ships `dev.pi-desk.app`).** The bundle
-  id becomes `dev.deckhand.app`, releases are signed v3,
-  and the data dir moves to `…/Deckhand` (with a link from the old place). `WINDOW_IDS` in
-  `src/trust/trust.odin` gains `dev.deckhand.app`. The move must handle a running core and holder:
-  the runtime dir, `core.sock` and `core/<v>/` live in the data dir, and kept tabs have
-  `DECKHAND_SOCKET` set. Deckhand 0.1.6 and older can't take the flip: they update to 0.2.0 first,
-  or are reinstalled by hand.
+  - The bundle id stayed `dev.pi-desk.app` (through 0.5.0) and releases were signed in the v2
+    format (`pi-desk update v2`), but the updater also accepts `dev.deckhand.app` and v3
+    (`deckhand update v3`), so 0.2.0 can take the flip.
+- **The flip (done: the release after 0.5.0).** The bundle id is `dev.deckhand.app`
+  (`scripts/bundle-app.sh`, the CEF helpers `dev.deckhand.app.helper*`; `build.sh`'s bare binary;
+  `UPDATE_BUNDLE_ID` in `src/core/update_core.odin`), and `scripts/release.sh` asserts it and
+  signs the app's zip v3 (`build/update-sign`'s default; `--v2` makes the old format). The updater
+  still accepts `dev.pi-desk.app` (`UPDATE_BUNDLE_ID_PREV`), so a rollback to a pre-flip release
+  installs. `WINDOW_IDS` in `src/trust/trust.odin` has both ids (`HOLDER_REV` 10), so a running
+  pre-flip core and holder accept the new window and the other way round; the core's
+  notification click opens `dev.deckhand.app`, else `dev.pi-desk.app`. At a core's start on
+  macOS (`data_dir_migrate` in `src/core/platform.odin`), a real `…/pi-desk` folder with no
+  `…/Deckhand` is renamed to `…/Deckhand` and a link `pi-desk -> Deckhand` takes its place:
+  safe with a running core and holder (an open unix socket survives the rename; the runtime dir,
+  `core.sock`, `core/<v>/` and kept tabs' `DECKHAND_SOCKET` resolve through the link), and an
+  older build reads through it. `data_dir_pick` takes the link as the new folder. Linux is
+  unchanged. macOS asks once more for notifications and privacy grants (the DR's identifier
+  changed, same certificate). Deckhand 0.1.6 and older can't take the flip: they update to 0.2.0
+  first, or are reinstalled by hand. `dev.pi-desk.app` leaves `WINDOW_IDS` (with a `HOLDER_REV`
+  bump) when the alias period ends.
 - **Later (planned for three releases after 0.2.0; 0.5.0 still does both):** the old names stop
   being set and shipped (`PI_DESK_*` in tabs, `pi-desk-cli`, `bin/pi-desk`, `build/pi-desk`).
   Reading them stays.
@@ -147,7 +156,7 @@ every build:
 
 ```sh
 codesign -dr - build/Deckhand.app
-# designated => identifier "dev.pi-desk.app" and certificate leaf = H"<the certificate's SHA-1>"
+# designated => identifier "dev.deckhand.app" and certificate leaf = H"<the certificate's SHA-1>"
 ```
 
 Signing goes inside out, with no `--deep` and no hardened runtime: the CEF framework's libraries

@@ -6,13 +6,16 @@
 # key (tests/update/test-key.txt) by build/update-sign. Two runs, same data dir:
 #   1. update.txt: the bar appears, Skip hides it, Check for Updates offers it again,
 #      Update downloads and checks 0.1.1, Restart to update asks (a pi tab runs), the
-#      swap happens in the fake install dir and the relaunch is only logged.
+#      swap happens in the fake install dir and the relaunch is only logged. The bundle id flip:
+#      the install is a pre-flip bundle (dev.pi-desk.app), 0.1.1 a dev.deckhand.app one signed v3
+#      (update-sign's default), installed under the running bundle's own name.
 #   2. update-2.txt: the next start keeps the old bundle (the new version's first start);
 #      0.1.2's signature does not match its zip: refused with a clear message, nothing
 #      installed.
 #   3. update-3.txt: the new version's second start removes the old bundle.
 #   4. update-4.txt (in process unless the run forces a separate core: the first update after the
-#      flip): keep_sessions on, a pi tab and two counting shells in the session holder;
+#      core/window split): a rollback over the flip (0.1.3 is a pre-flip dev.pi-desk.app bundle,
+#      signed v2, as the releases before the flip were), keep_sessions on, a pi tab and two counting shells in the session holder;
 #      Update to 0.1.3 and Restart to update: nothing asked, the quit hands the terminals over
 #      with a successor secret (GOODBYE{handover, successor}), and the relaunch helper
 #      (deckhand-core relaunch, --no-open in test mode) waits on successor.sock.
@@ -45,7 +48,7 @@ codesign -f -s - -i dev.deckhand.core "$W/deckhand-core" 2>/dev/null
 if [ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ]; then
   odin build src/coremain -out:"$W/deckhand-core-serve" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version:14.0 || { echo "update scene: the core's build failed"; exit 1; }
   codesign -f -s - -i dev.deckhand.core "$W/deckhand-core-serve" 2>/dev/null
-  codesign -f -s - -i dev.pi-desk.app "$BIN" 2>/dev/null # the window's identifier: the core checks it (trust.WINDOW_IDS)
+  codesign -f -s - -i dev.deckhand.app "$BIN" 2>/dev/null # the window's identifier: the core checks it (trust.WINDOW_IDS)
 fi
 RUN=$(mktemp -d "${TMPDIR:-/tmp}/dkup.XXXXXX") # the holder's socket path must fit in sun_path
 holders() { pgrep -f "deckhand-core hold --run $RUN" || true; }
@@ -73,7 +76,7 @@ mkapp() {
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>${3:-dev.pi-desk.app}</string>
+<key>CFBundleIdentifier</key><string>${3:-dev.deckhand.app}</string>
 <key>CFBundleExecutable</key><string>Deckhand</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$2</string>
@@ -86,7 +89,7 @@ PLIST
 mkrelease() {
   v=$1 d="$W/rel/download/v$1" z="deckhand-$1-macos-arm64.zip"
   mkdir -p "$d" "$W/src-$v"
-  mkapp "$W/src-$v" "$v" "${ID:-dev.pi-desk.app}"
+  mkapp "$W/src-$v" "$v" "${ID:-dev.deckhand.app}"
   # UPDATE_RELEASE_SIGN=IDENTITY: the releases signed with that certificate (the install stays ad
   # hoc): an ad-hoc install (0.1.6 and before) updating to a self-signed one (scripts/sign.sh)
   [ -z "${UPDATE_RELEASE_SIGN:-}" ] || codesign --force --sign "$UPDATE_RELEASE_SIGN" "$W/src-$v/Deckhand.app" 2>/dev/null
@@ -107,8 +110,10 @@ mkrelease() {
     "$v" "$z" "$size" "$z" "$(stat -f%z "$d/$z.sig")" "$z" "$(stat -f%z "$d/$z.sha256")" > "$W/rel/latest.json"
 }
 
-mkapp "$W/install" 0.1.0
-mkrelease 0.1.1
+mkapp "$W/install" 0.1.0 dev.pi-desk.app # a pre-flip install
+mkrelease 0.1.1 # the flip's: dev.deckhand.app, signed v3
+[ "$(head -1 "$W/rel/download/v0.1.1/deckhand-0.1.1-macos-arm64.zip.sig")" = "deckhand-update-sig v3" ] ||
+  { echo "update scene: update-sign did not sign the app's zip v3 by default"; exit 1; }
 
 run() { # SCRIPT VERSION LOG [DIR: what `deckhand DIR` starts in; default the project] ($RUN_ENV: K=V words)
   env ${RUN_ENV:-} HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT="$1" DECKHAND_SCRIPT_FAIL_FAST=1 DECKHAND_DATA_DIR="$W/data" DECKHAND_RUNTIME_DIR="$RUN" \
@@ -128,6 +133,8 @@ run tests/scripts/update.txt 0.1.0 "$W/run1.log"
 check_log "$W/run1.log"
 v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$W/install/Deckhand.app/Contents/Info.plist")
 [ "$v" = 0.1.1 ] || { echo "the fake install was not swapped to 0.1.1 (it is $v)"; fail=1; }
+id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$W/install/Deckhand.app/Contents/Info.plist")
+[ "$id" = dev.deckhand.app ] || { echo "run 1: the pre-flip install did not take the dev.deckhand.app update (bundle id $id)"; fail=1; }
 [ -d "$W/install/Deckhand.app.old-0.1.0" ] || { echo "no backup of the old bundle"; fail=1; }
 codesign --verify --deep --strict "$W/install/Deckhand.app" || { echo "the installed bundle does not verify"; fail=1; }
 if [ -n "${UPDATE_RELEASE_SIGN:-}" ]; then
@@ -156,9 +163,9 @@ check_log "$W/run3.log"
 [ -e "$W/install/Deckhand.app.old-0.1.0" ] && { echo "the old bundle was not removed at the new version's second start"; fail=1; }
 
 # 4 and 5: an update that keeps the sessions
-# 0.1.3 as 0.1.8 will ship (the rename's second step): the new bundle id, a v3 signature; this
-# build (the 0.1.7 bridge) takes it
-GOOD=1 ID=dev.deckhand.app SIGFMT=v3 mkrelease 0.1.3 # (GOOD=0 above outlives its call in sh)
+# 0.1.3 a rollback over the flip: a pre-flip release (dev.pi-desk.app, signed v2) that this
+# dev.deckhand.app build still takes (UPDATE_BUNDLE_ID_PREV)
+GOOD=1 ID=dev.pi-desk.app SIGFMT=v2 mkrelease 0.1.3 # (GOOD=0 above outlives its call in sh)
 # run 4's app is in process unless the run asks for a separate core (scenes.py --separate-core):
 # by default the first update after the flip, from an in-process build to a separate core's
 # window, which takes the successor secret for its core (client_core_launch)
@@ -174,7 +181,7 @@ grep -q "update relaunch: .*(with the successor helper)" "$W/run4.log" || { echo
 v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$W/install/Deckhand.app/Contents/Info.plist")
 [ "$v" = 0.1.3 ] || { echo "run 4: the fake install was not swapped to 0.1.3 (it is $v)"; fail=1; }
 id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$W/install/Deckhand.app/Contents/Info.plist")
-[ "$id" = dev.deckhand.app ] || { echo "run 4: the v3-signed dev.deckhand.app update was not installed (bundle id $id)"; fail=1; }
+[ "$id" = dev.pi-desk.app ] || { echo "run 4: the rollback to the v2-signed dev.pi-desk.app release was not installed (bundle id $id)"; fail=1; }
 [ -n "$(holders)" ] || { echo "run 4: no session holder after the update's quit"; fail=1; }
 [ -n "$(helpers)" ] || { echo "run 4: no relaunch helper waiting"; fail=1; }
 [ -S "$RUN/successor.sock" ] || { echo "run 4: no successor.sock"; fail=1; }

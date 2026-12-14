@@ -4497,7 +4497,7 @@ release's `.sha256`, and its **signature** (the release's `.sig`, made with Deck
 key, whose public half is built into Deckhand) is valid for that version, file, size and SHA-256.
 Only then is it unpacked. Then Deckhand also refuses it if it holds anything but `Deckhand.app`,
 a link pointing outside the app, or a setuid file, if its bundle id is not Deckhand's
-(`dev.pi-desk.app` until the [rename](#from-pi-desk-to-deckhand) finishes), if its version is not
+(`dev.deckhand.app`, or the older `dev.pi-desk.app`: see [the rename](#from-pi-desk-to-deckhand)), if its version is not
 the release's, if a file in it is writable by others, if `codesign --verify --deep --strict`
 fails, or if the app's code hash (CDHash) is not the one the signature names. It never installs
 an older or the same version. Right before **Restart to update** replaces Deckhand, it checks the
@@ -4509,7 +4509,11 @@ certificate, and only it gets the one-time secret that lets it take them over.
 **Privacy permissions.** Releases are signed with one certificate, release after release, so
 macOS keeps what you allowed (Desktop, Documents, Downloads, Full Disk Access) across updates.
 Coming from 0.1.6 or earlier (signed ad hoc), macOS asks once more: check **System Settings ›
-Privacy & Security › Full Disk Access**, remove the old Deckhand entry and add the new one. A
+Privacy & Security › Full Disk Access**, remove the old Deckhand entry and add the new one. The
+update that changes the bundle id to `dev.deckhand.app` ([the rename](#from-pi-desk-to-deckhand))
+also makes macOS ask **once more**, one time only: for notifications (macOS keeps their settings
+by bundle id: turn them on again in **System Settings › Notifications › Deckhand**) and for
+privacy grants (folders, camera, microphone: same certificate, but a new identifier). A
 build from source signed ad hoc (without the certificate, [DEVELOPING.md](DEVELOPING.md#code-signing))
 is a new app to macOS after every rebuild. Who may control your sessions:
 [How Deckhand runs](#how-deckhand-runs).
@@ -4552,8 +4556,10 @@ runs, Deckhand does not start: it says so and quits.
 **Old names that still work.** From 0.2.0 everything is named Deckhand, and the old names keep
 working, so your data and setup carry over and nothing you rely on breaks:
 
-- the data dir: Deckhand uses `~/Library/Application Support/pi-desk` while that is where your data
-  is (a later release moves it to `…/Deckhand`; see [Where it lives](#where-it-lives));
+- the data dir: the release that changes the bundle id moves `~/Library/Application
+  Support/pi-desk` to `…/Deckhand` the first time it starts (even with sessions running), and
+  leaves a link `pi-desk` → `Deckhand` in its place, so kept tabs and an older Deckhand still find
+  it (see [Where it lives](#where-it-lives));
 - the environment variables Deckhand sets in Claude tabs, app tabs and job runs are set under both
   names, `DECKHAND_*` and the old `PI_DESK_*`, for three releases after 0.2.0; `DECKHAND_GUI_LAUNCH` and
   `DECKHAND_CEF_SHARED_TEXTURE` are read under their old names too;
@@ -4562,8 +4568,12 @@ working, so your data and setup carry over and nothing you rely on breaks:
   (Deckhand never moves it: `git mv` it when you like);
 - your main folder, wherever it is (`~/pi-desk` stays `~/pi-desk`).
 
-The app's bundle id is still `dev.pi-desk.app` (through 0.5.0); a later release changes it to
-`dev.deckhand.app`, and macOS then asks once more for folder access and notifications.
+The app's bundle id was `dev.pi-desk.app` through 0.5.0; the next release changes it to
+`dev.deckhand.app`, and macOS then asks once more, one time only, for notifications and privacy
+grants (folder access, camera, microphone: see [Updates](#updates)). Deckhand 0.1.6 and older
+cannot take that update: update to 0.2.0 first, or install again by hand. Going back to an older
+release still works: it is still Deckhand to the updater, and reads the moved data dir through
+the link.
 
 ## Your data
 
@@ -4571,9 +4581,10 @@ The app's bundle id is still `dev.pi-desk.app` (through 0.5.0); a later release 
 
 Deckhand's data dir is `~/Library/Application Support/Deckhand` on macOS (Linux:
 `~/.local/share/deckhand`; a release build always uses this one; a development build can move it,
-docs/DEVELOPING.md). An install from before the rename keeps using `~/Library/Application
-Support/pi-desk` (Linux: `~/.local/share/pi-desk`) until a later release moves it
-([From pi-desk to Deckhand](#from-pi-desk-to-deckhand)). It is private
+docs/DEVELOPING.md). On macOS, an install from before the rename has its `~/Library/Application
+Support/pi-desk` moved there at the first start after the bundle id change, with a link left at
+the old place ([From pi-desk to Deckhand](#from-pi-desk-to-deckhand)); Linux keeps
+`~/.local/share/pi-desk` if that is where its data is. It is private
 to you (`0700`), and its files are `0600`:
 
 | File | What |

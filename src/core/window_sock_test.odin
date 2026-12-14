@@ -319,7 +319,7 @@ hub_door_refusals :: proc(t: ^testing.T) {
 	// Linux: no code signing, the same user is the whole check (background-core.md §8.3)
 	when ODIN_OS == .Linux do testing.expect_value(t, why, "")
 	else do testing.expect(t, strings.has_prefix(why, "the hub's code is not Deckhand's core"), why)
-	when TEST_HOOKS do window_peer_ids, hub_peer_ids = []string{"dev.pi-desk.app"}, []string{own}
+	when TEST_HOOKS do window_peer_ids, hub_peer_ids = []string{"dev.pi-desk.app", "dev.deckhand.app"}, []string{own}
 	why, _ = window_hello_check(fds[0], peer, tok, token, hub = true)
 	testing.expect_value(t, why, "")
 	// a wrong token
@@ -398,7 +398,7 @@ hub_door_round1 :: proc(t: ^testing.T) {
 	own := trust.own_signature().identifier
 	window_door_pids_for_test(0, 0)
 	when TEST_HOOKS {
-		window_peer_ids, hub_peer_ids = []string{"dev.pi-desk.app"}, []string{own}
+		window_peer_ids, hub_peer_ids = []string{"dev.pi-desk.app", "dev.deckhand.app"}, []string{own}
 		defer {window_peer_ids, hub_peer_ids = trust.WINDOW_IDS, trust.CORE_IDS}
 	}
 	other := strings.repeat("ab", 32, context.temp_allocator)

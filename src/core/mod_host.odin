@@ -16,7 +16,9 @@ package core
 //   config pipe (--config-fd) and closed; NEVER passed via environment variables or argv.
 //   A keepalive pipe (--keepalive-fd) stays open in core so hosts exit immediately on core
 //   death or upgrade.
-// - Agents NEVER overwrite user-owned mods (created_by == "user").
+// - Agents never take over user-owned mods (created_by == "user"): an agent's edit keeps that
+//   owner and is written only inside the user's agent access naming the mod (delegation.odin),
+//   with one undoable history group; outside it the agent gets a non-writing preview.
 // - Safety Dial governs proposals: Strict -> pending approval; Balanced -> display-only
 //   without cap increase auto-loads, elevated or cap increase -> pending approval; Free ->
 //   loads and announces. An exec mod's every new version waits for approval on every dial.
@@ -199,6 +201,7 @@ Mod_Origin :: enum u8 {
 	Local_User,
 	Agent,
 	Disk,
+	Granted, // an agent's edit of a user-owned mod inside the user's agent access (delegation.odin)
 }
 
 Mod_Record :: struct {
@@ -1923,6 +1926,11 @@ mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin:
 	if origin == .Local_User && cand.manifest.created_by == "user" {
 		return true
 	}
+	// inside a grant: the user's mod, as long as its execution powers stay what they approved
+	if origin == .Granted && cand.manifest.created_by == "user" {
+		if .Exec in cand.manifest.capabilities do return approved != nil && approved.hash == cand.hash
+		return approved == nil || (cand.manifest.capabilities - approved.manifest.capabilities) == {}
+	}
 	// exec runs any command on this Mac: every new version of an exec mod (new code or manifest,
 	// exec new or kept) waits for the user's approval, whatever the Safety Dial says (Free
 	// included); only the very bytes the user approved load
@@ -2578,21 +2586,21 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	is_local_user := (caller.kind == .UI || caller.kind == .Internal) && !caller_from_hub(caller) && !caller_from_web(caller)
 
-	// Agents / non-local callers must NEVER overwrite a user-owned mod!
-	existing, has_existing := mod_host.mods[c.id]
-	if has_existing && !is_local_user {
-		dm := mod_display_manifest(existing)
-		if (dm != nil && dm.created_by == "user") || (existing.has_approved && existing.approved.manifest.created_by == "user") {
-			return fail("cannot overwrite user-owned mod; propose a separate mod id instead"), false
-		}
-	}
-
 	// Build & validate snapshot (including Lua syntax check) BEFORE writing any files to disk.
 	a := runtime.heap_allocator()
 	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a)
+	existing, has_existing := mod_host.mods[c.id]
+	// Agents / non-local callers never take over a user-owned mod: an edit keeps created_by =
+	// "user" and goes through the user's agent access (delegation.odin), else it is a preview.
+	user_owned := has_existing && !is_local_user && mod_user_owned(existing)
+	if user_owned && (!sok || snap.manifest.created_by != "user") {
+		if sok do mod_snapshot_free(&snap)
+		return fail("cannot overwrite user-owned mod; propose a separate mod id instead"), false
+	}
 	if !sok do return fail(serr), false
 	snap_owned := true
 	defer if snap_owned do mod_snapshot_free(&snap)
+	if user_owned do return mod_propose_delegated(existing, c, &snap, &snap_owned, caller)
 
 	if !is_local_user && snap.manifest.created_by == "user" {
 		return fail("non-local callers cannot create a mod with created_by = \"user\""), false
@@ -2626,25 +2634,63 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 		}
 	}
 
+	snap_owned = false
+	r, err := mod_install_snapshot(c.id, snap, origin, who, why, accepted || already_approved, is_local_user)
+	if err != "" do return fail(err), false
+	return {
+		ok   = true,
+		data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, r.id, enum_wire_name(mod_status(r)), enum_wire_name(r.host_mode)),
+	}, true
+}
+
+// The user made it: in memory (shown or approved manifest) says created_by = "user".
+@(private = "file")
+mod_user_owned :: proc(r: ^Mod_Record) -> bool {
+	dm := mod_display_manifest(r)
+	return (dm != nil && dm.created_by == "user") || (r.has_approved && r.approved.manifest.created_by == "user")
+}
+
+// Writes a validated snapshot's two files (ledger first, rolled back on failure), then offers it
+// to the record and reloads. Takes ownership of snap. active: its ledger entry is active (else
+// pending); local: may overwrite a user-owned mod (the user, their agent access, their undo).
+@(private = "file")
+mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, active, local: bool) -> (r: ^Mod_Record, err: string) {
+	snap := snap
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" {
+		mod_snapshot_free(&snap)
+		return nil, "no mods directory"
+	}
+	a := runtime.heap_allocator()
 	prev_toml, prev_lua, canon_dir: string
 	had_prev := false
 	{
-		d, err := ledger_begin_admission()
+		d, aerr := ledger_begin_admission()
 		defer ledger_end_admission()
-		if err != "" do return fail(err), false
-		item := Ledger_Record_Item{
-			id = fmt.tprintf("mod:%s", c.id), kind = .Mod, path = fmt.tprintf("%s/%s", root, c.id), who = who, why = why,
-			status = (accepted || already_approved) ? .Active : .Pending,
-			diff_summary = fmt.tprintf("mod %s v%s caps=%s", c.id, snap.manifest.version, mod_caps_json(snap.manifest.capabilities, context.temp_allocator)),
+		if aerr != "" {
+			mod_snapshot_free(&snap)
+			return nil, aerr
 		}
-		plan, perr := mod_plan_install(&d, item, c.manifest_toml, c.init_lua)
-		if perr != "" do return fail(perr), false
+		item := Ledger_Record_Item{
+			id = fmt.tprintf("mod:%s", id), kind = .Mod, path = fmt.tprintf("%s/%s", root, id), who = who, why = why,
+			status = active ? .Active : .Pending,
+			diff_summary = fmt.tprintf("mod %s v%s caps=%s", id, snap.manifest.version, mod_caps_json(snap.manifest.capabilities, context.temp_allocator)),
+		}
+		plan, perr := mod_plan_install(&d, item, snap.toml_src, snap.lua_src)
+		if perr != "" {
+			mod_snapshot_free(&snap)
+			return nil, perr
+		}
 		canon_dir = plan.entries[0].path
-		prev_toml, prev_lua, had_prev, err = mod_install_files(plan, c.id, c.manifest_toml, c.init_lua, is_local_user)
-		if err != "" do return fail(err), false
+		ierr: string
+		prev_toml, prev_lua, had_prev, ierr = mod_install_files(plan, id, snap.toml_src, snap.lua_src, local)
+		if ierr != "" {
+			mod_snapshot_free(&snap)
+			return nil, ierr
+		}
 	}
 
-	r := mod_record_get_or_create(c.id)
+	r = mod_record_get_or_create(id)
 	delete(r.dir, a)
 	r.dir = strings.clone(canon_dir, a)
 	delete(r.disk_error, a)
@@ -2656,20 +2702,99 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 		r.prev_init_lua = strings.clone(prev_lua, a)
 		r.has_prev_backup = true
 	}
+	if ook, oerr := mod_offer(r, snap, origin, who, why, record_ledger = false); !ook do return nil, oerr
+	if mod_should_run(r) do mod_host_reconcile()
+	return r, ""
+}
 
-	snap_owned = false
-	if ook, oerr := mod_offer(r, snap, origin, who, why, record_ledger = false); !ook {
-		return fail(oerr), false
+// What makes an edit to a user's mod material even inside a grant (Release-Plan §04 step 4):
+// new execution powers. An exec mod's code is its executable payload, so any change to it waits
+// for the user's approval (hash-pinned, W01 §2.2); added capabilities need one decision.
+@(private = "file")
+mod_grant_material :: proc(r: ^Mod_Record, disk: Mod_Snapshot, cand: ^Mod_Snapshot) -> string {
+	base := r.has_approved ? r.approved.manifest.capabilities : disk.manifest.capabilities
+	if (.Exec in cand.manifest.capabilities || .Exec in base) && cand.hash != disk.hash {
+		return "this mod runs commands on this Mac: a new version of it needs your approval"
 	}
-
-	if mod_should_run(r) {
-		mod_host_reconcile()
+	if added := cand.manifest.capabilities - base; added != {} {
+		return fmt.tprintf("this change adds capabilities %s: it needs your decision", mod_caps_json(added, context.temp_allocator))
 	}
+	return ""
+}
 
-	return {
-		ok   = true,
-		data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s"}}`, r.id, enum_wire_name(mod_status(r)), enum_wire_name(r.host_mode)),
-	}, true
+// A non-local caller's edit of a user-owned mod: written in place under an active grant naming
+// that mod (one history group, undoable), else a non-writing preview, never a silent refusal.
+@(private = "file")
+mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapshot, snap_owned: ^bool, caller: Caller) -> (Result, bool) {
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" do return fail("no mods directory"), false
+	disk, _, dok, derr := mod_snapshot_read(root, c.id, false, context.temp_allocator)
+	if !dok do return fail(derr), false
+	if disk.manifest.created_by != "user" do return fail("cannot overwrite user-owned mod; propose a separate mod id instead"), false
+	s := delegation_store()
+	target := Grant_Target{.Mod, c.id}
+	ticket, decision := delegation_begin(s, delegation_caller_of(caller), .Mod_Source, target, disk.hash)
+	if _, allowed := decision.(Grant_Allow); allowed {
+		if why := mod_grant_material(r, disk, snap); why != "" do decision = Grant_Ask_Material{why}
+	}
+	if deny, denied := decision.(Grant_Deny); denied do return fail(deny.why), false
+	if _, allowed := decision.(Grant_Allow); !allowed {
+		name, why := decision_name(decision)
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, `{{"id":"%s","status":"%s","applied":false,"decision":"%s","why":`, r.id, enum_wire_name(mod_status(r)), name)
+		json_quote(&b, why)
+		fmt.sbprintf(&b, `,"preview":{{"hash":"%s","current_hash":"%s","manifest_changed":%v,"script_changed":%v}}}}`,
+			snap.hash, disk.hash, snap.toml_src != disk.toml_src, snap.lua_src != disk.lua_src)
+		return {ok = true, data = strings.to_string(b)}, false
+	}
+	if snap.hash == disk.hash do return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s","applied":true,"decision":"allow","unchanged":true}}`, r.id, enum_wire_name(mod_status(r)))}, false
+
+	// Commit: the grant and the revision on disk again, then the history entry, then the files.
+	now_disk, _, nok, nerr := mod_snapshot_read(root, c.id, false, context.temp_allocator)
+	if !nok do return fail(nerr), false
+	recheck := delegation_commit_check(s, ticket, now_disk.hash)
+	if deny, denied := recheck.(Grant_Deny); denied do return fail(deny.why), false
+	base := [2]Grant_Group_File{{MOD_MANIFEST_FILE, disk.toml_src}, {MOD_ENTRY_FILE, disk.lua_src}}
+	group, undo_text, rerr := delegation_record(s, ticket, disk.hash, snap.hash, base[:], delegation_now())
+	if rerr != "" do return fail(rerr), false
+	who := fmt.tprintf("grant:%d", ticket.grant_id)
+	why := c.why != "" ? c.why : "agent edit under agent access"
+	snap_owned^ = false
+	rec, err := mod_install_snapshot(c.id, snap^, .Granted, who, why, true, true)
+	if err != "" {
+		delegation_rollback(s, undo_text)
+		return fail(err), false
+	}
+	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s","applied":true,"decision":"allow","grant":%d,"group":%d}}`,
+		rec.id, enum_wire_name(mod_status(rec)), enum_wire_name(rec.host_mode), ticket.grant_id, group)}, true
+}
+
+// Undo of a delegation history group (delegation.odin): puts back the group's base files only
+// while the mod on disk is still the agent's last write (expect_hash); otherwise reports the
+// current revision as a conflict and writes nothing.
+mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, why: string) -> (current: string, conflict: bool, err: string) {
+	mod_host_ensure_init()
+	if !mod_id_ok(id) do return "", false, "invalid mod_id"
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" do return "", false, "no mods directory"
+	disk, _, ok, derr := mod_snapshot_read(root, id, false, context.temp_allocator)
+	if !ok do return "", false, derr
+	if disk.hash != expect_hash do return disk.hash, true, ""
+	toml, lua := "", ""
+	for f in files {
+		switch f.name {
+		case MOD_MANIFEST_FILE: toml = f.base
+		case MOD_ENTRY_FILE:    lua = f.base
+		}
+	}
+	snap, sok, serr := mod_snapshot_from_bytes(id, toml, lua, check_syntax = true, a = runtime.heap_allocator())
+	if !sok do return "", false, serr
+	if snap.manifest.created_by != "user" {
+		mod_snapshot_free(&snap)
+		return "", false, "the saved base is not the user's mod"
+	}
+	if _, ierr := mod_install_snapshot(id, snap, .Local_User, "user", why, true, true); ierr != "" do return "", false, ierr
+	return disk.hash, false, ""
 }
 
 apply_mod_approve :: proc(c: Mod_Approve) -> (Result, bool) {

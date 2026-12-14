@@ -3170,6 +3170,16 @@ setting (Free too). The version you approved keeps running until Deckhand restar
 restart the mod waits until you approve (or reject) the pending version, and never runs it
 unapproved. Your own local mods load as today.
 
+An agent never takes over a mod you made. When you give an agent access to one of your mods
+(`grant_create`: that agent's profile, `mod_source`, `mod:<id>`; once, for this session, or until
+you revoke it), its edits are written in place and hot-reloaded without asking, and all its saves
+in a row are one history entry you undo at once (`grant_undo_group`); if you edited the mod after
+it, Undo shows the difference instead of overwriting your edit. Without that access the agent
+only gets a preview. A change that lets the mod run commands or adds permissions still asks.
+Pause, narrow or revoke the access any time (`grant_pause`, `grant_narrow`, `grant_revoke`);
+revoking stops further edits at once, survives a restart and undoes nothing by itself. If you undo
+too many of one agent's changes, only that access is suspended, never your other mods.
+
 **Disable** stops the mod even if Undo history is full. When disabling one or all mods,
 Deckhand warns if it couldn't record every stop, save overlay removals, or keep the mods
 disabled across restarts. If an overlay removal couldn't be saved, **Disable** and **Enable**

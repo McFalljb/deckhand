@@ -9,6 +9,9 @@ import "core:time"
 // (state_wire.odin) and persist in workspace.json (persist.odin) with backward-compatible
 // defaults (.Balanced for all dials, false for master switches and pauses).
 //
+// Agent access (D16) no longer reads the dials as authority: delegation.odin reads them once, an
+// explicit Strict becoming "agents only propose here"; Balanced and Free grant nothing new.
+//
 // Security invariant:
 // - set_safety_dial, set_atlas_learns, and set_mods_enabled are strictly .User_Here (only the
 //   local user at this Mac; never agents, control, scripts, mods, hubs, or paired web browsers).

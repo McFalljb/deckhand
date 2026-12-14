@@ -97,6 +97,12 @@ Fs_Copy.to
 Fs_Copy_Done.err
 Fs_Copy_Done.path
 Git_Status_Done.root
+Grant_Create.actions
+Grant_Create.harness
+Grant_Create.profile
+Grant_Create.targets
+Grant_Narrow.actions
+Grant_Narrow.targets
 Harness_Install.item
 Harness_Overlay_Approve.overlay_id
 Harness_Overlay_Remove.overlay_id

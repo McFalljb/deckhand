@@ -4370,6 +4370,52 @@ Loop_Finding_Merge_Confirm.b	var	{"loop_finding_merge_confirm":{"id":"user:pw@ba
 Loop_Finding_Merge_Confirm.c	log	{"type":"loop_finding_merge_confirm","id":"https://user:pass@host1329.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1329#frag","v":5000001330,"merge_token":"https://user:pass@host1331.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1331#frag"}
 Loop_Finding_Merge_Confirm.c	red	{"type":"loop_finding_merge_confirm","id":"https://user:pass@host1329.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1329#frag","v":5000001330,"merge_token":"<redacted>"}
 Loop_Finding_Merge_Confirm.c	var	{"loop_finding_merge_confirm":{"id":"https://user:pass@host1329.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1329#frag","v":5000001330,"merge_token":"https://user:pass@host1331.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1331#frag"}}
+Grant_Create.zero	log	{"type":"grant_create","harness":"","profile":"","actions":[],"targets":[],"duration":"once","created_from":"ui_action"}
+Grant_Create.zero	var	{"grant_create":{"harness":"","profile":"","actions":[],"targets":[],"duration":"once","created_from":"ui_action"}}
+Grant_Create.a	log	{"type":"grant_create","harness":"s1332 \"q\\\" \n\t ✓","profile":"s1333 \"q\\\" \n\t ✓","actions":["s1335 \"q\\\" \n\t ✓","s1336 \"q\\\" \n\t ✓"],"targets":["s1338 \"q\\\" \n\t ✓","s1339 \"q\\\" \n\t ✓"],"duration":"session","created_from":"harness_user_request"}
+Grant_Create.a	var	{"grant_create":{"harness":"s1332 \"q\\\" \n\t ✓","profile":"s1333 \"q\\\" \n\t ✓","actions":["s1335 \"q\\\" \n\t ✓","s1336 \"q\\\" \n\t ✓"],"targets":["s1338 \"q\\\" \n\t ✓","s1339 \"q\\\" \n\t ✓"],"duration":"session","created_from":"harness_user_request"}}
+Grant_Create.b	log	{"type":"grant_create","harness":"subagent","profile":"timer wk1333: wait","actions":["shell sh1335: run it"],"targets":["subagent"],"duration":"until_revoked","created_from":"agent_assertion"}
+Grant_Create.b	var	{"grant_create":{"harness":"subagent","profile":"timer wk1333: wait","actions":["shell sh1335: run it"],"targets":["subagent"],"duration":"until_revoked","created_from":"agent_assertion"}}
+Grant_Create.c	log	{"type":"grant_create","harness":"https://user:pass@host1332.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1332#frag","profile":"https://user:pass@host1333.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1333#frag","actions":["https://user:pass@host1335.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1335#frag"],"targets":["https://user:pass@host1337.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1337#frag"],"duration":"until_revoked","created_from":"agent_assertion"}
+Grant_Create.c	var	{"grant_create":{"harness":"https://user:pass@host1332.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1332#frag","profile":"https://user:pass@host1333.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1333#frag","actions":["https://user:pass@host1335.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1335#frag"],"targets":["https://user:pass@host1337.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1337#frag"],"duration":"until_revoked","created_from":"agent_assertion"}}
+Grant_List.zero	log	{"type":"grant_list"}
+Grant_List.zero	var	{"grant_list":{"all":false}}
+Grant_List.a	log	{"type":"grant_list","all":true}
+Grant_List.a	var	{"grant_list":{"all":true}}
+Grant_List.b	log	{"type":"grant_list"}
+Grant_List.b	var	{"grant_list":{"all":false}}
+Grant_Pause.zero	log	{"type":"grant_pause","id":0}
+Grant_Pause.zero	var	{"grant_pause":{"id":0}}
+Grant_Pause.a	log	{"type":"grant_pause","id":39}
+Grant_Pause.a	var	{"grant_pause":{"id":39}}
+Grant_Pause.b	log	{"type":"grant_pause","id":5000001338}
+Grant_Pause.b	var	{"grant_pause":{"id":5000001338}}
+Grant_Resume.zero	log	{"type":"grant_resume","id":0}
+Grant_Resume.zero	var	{"grant_resume":{"id":0}}
+Grant_Resume.a	log	{"type":"grant_resume","id":42}
+Grant_Resume.a	var	{"grant_resume":{"id":42}}
+Grant_Resume.b	log	{"type":"grant_resume","id":5000001341}
+Grant_Resume.b	var	{"grant_resume":{"id":5000001341}}
+Grant_Revoke.zero	log	{"type":"grant_revoke","id":0}
+Grant_Revoke.zero	var	{"grant_revoke":{"id":0}}
+Grant_Revoke.a	log	{"type":"grant_revoke","id":45}
+Grant_Revoke.a	var	{"grant_revoke":{"id":45}}
+Grant_Revoke.b	log	{"type":"grant_revoke","id":5000001344}
+Grant_Revoke.b	var	{"grant_revoke":{"id":5000001344}}
+Grant_Narrow.zero	log	{"type":"grant_narrow","id":0}
+Grant_Narrow.zero	var	{"grant_narrow":{"id":0,"actions":[],"targets":[]}}
+Grant_Narrow.a	log	{"type":"grant_narrow","id":48,"actions":["s1349 \"q\\\" \n\t ✓","s1350 \"q\\\" \n\t ✓"],"targets":["s1352 \"q\\\" \n\t ✓","s1353 \"q\\\" \n\t ✓"]}
+Grant_Narrow.a	var	{"grant_narrow":{"id":48,"actions":["s1349 \"q\\\" \n\t ✓","s1350 \"q\\\" \n\t ✓"],"targets":["s1352 \"q\\\" \n\t ✓","s1353 \"q\\\" \n\t ✓"]}}
+Grant_Narrow.b	log	{"type":"grant_narrow","id":5000001347,"actions":["user:pw@bare1349.example/x"],"targets":["https://user:pw@host1351.example/p?q=1#f"]}
+Grant_Narrow.b	var	{"grant_narrow":{"id":5000001347,"actions":["user:pw@bare1349.example/x"],"targets":["https://user:pw@host1351.example/p?q=1#f"]}}
+Grant_Narrow.c	log	{"type":"grant_narrow","id":5000001347,"actions":["https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag"],"targets":["https://user:pass@host1351.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1351#frag"]}
+Grant_Narrow.c	var	{"grant_narrow":{"id":5000001347,"actions":["https://user:pass@host1349.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1349#frag"],"targets":["https://user:pass@host1351.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1351#frag"]}}
+Grant_Undo_Group.zero	log	{"type":"grant_undo_group","group":0}
+Grant_Undo_Group.zero	var	{"grant_undo_group":{"group":0}}
+Grant_Undo_Group.a	log	{"type":"grant_undo_group","group":1}
+Grant_Undo_Group.a	var	{"grant_undo_group":{"group":1}}
+Grant_Undo_Group.b	log	{"type":"grant_undo_group","group":5000001350}
+Grant_Undo_Group.b	var	{"grant_undo_group":{"group":5000001350}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	45d004bea0a3a721 21
@@ -4813,6 +4859,13 @@ atlas_fix_session_preview	parse.digest	2f632968f64cf64c 41
 atlas_fix_session_open	parse.digest	a3290b650c477b9b 61
 atlas_case_issue_draft	parse.digest	5c252df1a80c6a39 21
 atlas_health_retry	parse.digest	d7d0cb41aa06a58c 11
+grant_create	parse.digest	102a60f2132d1228 71
+grant_list	parse.digest	759a6552458af357 21
+grant_pause	parse.digest	022a1b6239954a0d 21
+grant_resume	parse.digest	5ac77c7ad6aa2744 21
+grant_revoke	parse.digest	1b38e12bb16d6f8e 21
+grant_narrow	parse.digest	e49aa6b7f1abdba2 41
+grant_undo_group	parse.digest	e867522d412bf648 21
 set_chats_dir	parse.digest	6910cc79477aff59 11
 set_notes_dir	parse.digest	77aaf4c32e141203 11
 job_approve	parse.digest	791343ed47aecf3a 11

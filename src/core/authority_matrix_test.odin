@@ -205,6 +205,11 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 			refused(t, row, cells, "owner on Mac or paired phone only (never remote hub or internal)", "hub", "lhub", "int")
 		}
 	}
+	// D16 agent access: the user's here, never another machine's, never an agent's (delegation.odin)
+	if strings.has_prefix(row, "grant_") {
+		testing.expectf(t, who == .User || who == .User_Here, "%s: agent access is the user's (who %v)", row, who)
+		refused(t, row, cells, "agent access is this machine's user's", "hub", "ctlhub", "lhub")
+	}
 	if who == .User || who == .User_Here || who == .Internal {
 		refused(t, row, cells, "the user's or Deckhand's", "ctl", "ctlhub", "script", "panel", "panel2", "claude", "claude2", "atlas", "modall", "mod")
 	}

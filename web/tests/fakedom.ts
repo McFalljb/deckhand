@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { Store } from "../src/state.ts";
-import type { App, Overlay } from "../src/app/ctx.ts";
+import { NO_OVERLAY, type App } from "../src/app/ctx.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appDir = join(here, "..", "src", "app");
@@ -140,6 +140,15 @@ export class FakeNode {
   }
   remove() {
     this.parentNode?.removeChild(this);
+  }
+  // the DOM's append / replaceChildren (ui/dom.ts builds the pair screen with them)
+  append(...nodes: FakeNode[]) {
+    for (const n of nodes) this.appendChild(n);
+  }
+  replaceChildren(...nodes: FakeNode[]) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    this.append(...nodes);
   }
   contains(other: FakeNode | null): boolean {
     let cur = other;
@@ -364,30 +373,32 @@ export interface Bundle {
   render: typeof import("preact").render;
   options: typeof import("preact").options;
   AppCtx: any;
-  wishes: Map<string, unknown>;
   [name: string]: any;
 }
 const bundles = new Map<string, Promise<Bundle>>();
-// xterm.js needs a real DOM: no test here mounts a terminal
-const stubTerm: Plugin = {
+// xterm.js needs a real DOM: a test that mounts a terminal gives term.ts's stand-in (a module
+// exporting createTerm); by default none may
+const NO_TERM = `export function createTerm() { throw new Error("no terminal in this test"); }`;
+const stubTerm = (contents: string): Plugin => ({
   name: "stub-term",
   setup(b) {
     b.onResolve({ filter: /^\.\.\/term\.ts$/ }, () => ({ path: "virtual:term", namespace: "test" }));
-    b.onLoad({ filter: /^virtual:term$/, namespace: "test" }, () => ({ contents: `export function createTerm() { throw new Error("no terminal in this test"); }`, loader: "js" }));
+    b.onLoad({ filter: /^virtual:term$/, namespace: "test" }, () => ({ contents, loader: "js" }));
   },
-};
-export function loadBundle(exports: string): Promise<Bundle> {
-  let b = bundles.get(exports);
+});
+export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
+  const key = exports + "\u0000" + term;
+  let b = bundles.get(key);
   if (!b) {
     b = (async () => {
       const res = await build({
-        stdin: { contents: `export { h, render, options } from "preact";\nexport { AppCtx, wishes } from "./ctx.ts";\n${exports}`, resolveDir: appDir, loader: "ts" },
+        stdin: { contents: `export { h, render, options } from "preact";\nexport { AppCtx } from "./ctx.ts";\n${exports}`, resolveDir: appDir, loader: "ts" },
         bundle: true,
         write: false,
         format: "esm",
         jsx: "automatic",
         jsxImportSource: "preact",
-        plugins: [stubTerm],
+        plugins: [stubTerm(term)],
       });
       const url = `data:text/javascript;base64,${Buffer.from(res.outputFiles[0].text).toString("base64")}`;
       const bundle = (await import(url)) as Bundle;
@@ -395,7 +406,7 @@ export function loadBundle(exports: string): Promise<Bundle> {
       bundle.options.requestAnimationFrame = queueMicrotask;
       return bundle;
     })();
-    bundles.set(exports, b);
+    bundles.set(key, b);
   }
   return b;
 }
@@ -434,6 +445,8 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
     addEventListener: (type: string, fn: (e: any) => void) => void (type === "keydown" && keys.add(fn)),
     removeEventListener: (type: string, fn: (e: any) => void) => void (type === "keydown" && keys.delete(fn)),
     innerWidth: 1280,
+    // no media query matches (a desktop's fine pointer, wider than a phone)
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   };
   // a key reaching the window's (bubble) listeners, from the element that has the keyboard
   const press = (key: string, target?: FakeElement) => {
@@ -442,7 +455,6 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
     for (const fn of [...keys]) fn(e);
     return e;
   };
-  bundle.wishes.clear();
   try {
     await run({ root, storage, press });
   } finally {
@@ -457,10 +469,8 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
   }
 }
 
-export const NO_OVERLAY: Overlay = { menu: null, bell: false, sheet: null, link: null, copy: null, atlas: false, panels: null, select: null };
-
 // An app over a replica holding these sections: its commands recorded, answered by onRun (ok by
-// default); go and setOverlay change what a re-render reads.
+// default); setOverlay changes what a re-render reads.
 export function makeApp(opts: { phone?: boolean; sections?: Record<string, any>; onRun?: (cmd: any) => any } = {}) {
   const store = new Store();
   store.applyFull({ version: 1, state: { projects: { projects: [{ id: 1, machine: 0, group: "projects", name: "app", cwd: "/Users/me/code/app", label: "~/code/app" }] }, sessions: { open_sessions: [], current_session: 0, home: 0 }, ...(opts.sections ?? {}) } });
@@ -481,13 +491,10 @@ export function makeApp(opts: { phone?: boolean; sections?: Record<string, any>;
     setOverlay(o) {
       Object.assign(app.overlay, o);
     },
-    route: { screen: "home", session: 0, project: 0 },
-    go(r) {
-      Object.assign(app.route, r);
-    },
     fit: () => null,
-    wish() {},
-    async unpair() {},
+    async unpair() {
+      return true;
+    },
   };
   return { app, store, commands, toasts };
 }

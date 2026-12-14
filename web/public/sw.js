@@ -71,7 +71,7 @@ self.addEventListener("notificationclick", (event) => {
           continue;
         }
         // The route already showing: navigating to the same URL fires no hashchange, so the page
-        // is told instead (nav.ts SW_NAVIGATE) and shows it, closing its Atlas over it.
+        // is told instead (nav.ts SW_NAVIGATE) and shows it once it has the view.
         const same = client.url === targetUrl;
         // Focus before navigating so browser user-activation isn't lost before focus() runs.
         return Promise.resolve(typeof client.focus === "function" ? client.focus() : client)

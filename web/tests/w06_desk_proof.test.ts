@@ -181,7 +181,6 @@ test("phone (compact): the pull-up Inspector stays collapsed, leaves the termina
   };
   await withDom(b, async ({ root }) => {
     const { app, store, commands } = makeApp({ phone: true, sections });
-    app.route = { screen: "session", session: 5, project: 1 };
     (app.link as any).takeBack = () => client.setControlled(true);
     const doc = (root as any).ownerDocument;
     const surface = () => b.h("textarea", { class: "fake-terminal", "aria-label": "Terminal input" });

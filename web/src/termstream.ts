@@ -10,6 +10,11 @@
 // DATA waits for credit at the core (256 KiB in flight); this side credits each DATA frame once
 // the emulator has parsed it, so a slow phone slows the stream instead of queueing it. Only the
 // tab on screen is attached; a phone asks for small snapshots.
+//
+// A read-only stream (a mirror: a view another pane holds, Term.tsx TermMirror) takes the output
+// and credits it, and sends nothing else: no DATA (keys, pastes, wheel reports), no FOCUS (its
+// report is written to the program) and never term.resize (the core alone sizes the terminal, for
+// the pane that holds it).
 
 import { decodeSnapshot, Kind, text, u32le, type Frame } from "./wire.ts";
 import type { Link } from "./link.ts";
@@ -40,6 +45,7 @@ export class TermStream {
   constructor(
     private link: Link,
     private view: TermView,
+    readonly readOnly = false,
   ) {
     this.off = [
       link.onJson("term.attached", (m) => this.onAttached(m)),
@@ -70,12 +76,14 @@ export class TermStream {
   // The link came up again: a fresh channel and snapshot.
   reattach(): void {
     if (!this.tabId) return;
+    this.abandonPending();
     this.dropChannel();
     this.sentFit = null;
     this.sendAttach();
   }
 
   detach(): void {
+    this.abandonPending();
     if (this.attached) this.link.sendJson({ type: "term.detach", channel: this.channel });
     if (this.attached) this.focus(false);
     this.dropChannel();
@@ -90,12 +98,12 @@ export class TermStream {
   }
 
   input(b: Uint8Array): void {
-    if (!this.attached || b.length === 0) return;
+    if (this.readOnly || !this.attached || b.length === 0) return;
     this.link.sendFrame(this.channel, Kind.Data, b);
   }
 
   focus(gained: boolean): void {
-    if (this.attached) this.link.sendFrame(this.channel, Kind.Focus, new Uint8Array([gained ? 1 : 0]));
+    if (!this.readOnly && this.attached) this.link.sendFrame(this.channel, Kind.Focus, new Uint8Array([gained ? 1 : 0]));
   }
 
   // The element's size changed: ask the core for the grid it fits (the core alone resizes).
@@ -108,6 +116,23 @@ export class TermStream {
   // What a new terminal's pane fits (window.request term_fit), null: not known.
   currentFit(): Fit | null {
     return this.view.fit();
+  }
+
+  // A term.attach still unanswered when the stream lets go (the pane went, another tab): the core
+  // opens that stream anyway, so its late term.attached (on the same socket) is detached at once,
+  // else it streams into nothing until the socket closes. One-shot.
+  private abandonPending(): void {
+    const id = this.attachId;
+    if (!id) return;
+    const serial = this.link.serial;
+    const off = this.link.onJson("term.attached", (m) => {
+      const stale = this.link.serial !== serial; // another socket: that stream went with the old one
+      if (!stale && String(m.id ?? "") !== id) return;
+      off();
+      const ch = Number(m.channel) || 0;
+      if (!stale && !m.error && ch && this.link.up) this.link.sendJson({ type: "term.detach", channel: ch });
+    });
+    this.attachId = "";
   }
 
   private sendAttach(): void {
@@ -123,7 +148,7 @@ export class TermStream {
   }
 
   private sendFit(): void {
-    if (!this.tabId || !this.attached) return;
+    if (this.readOnly || !this.tabId || !this.attached) return;
     const f = this.view.fit();
     if (!f) {
       // not measurable yet (the renderer has no cell size before its first paint): again shortly

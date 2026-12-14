@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/state.ts";
-import { sessionView, stripView, tabView } from "../src/status.ts";
+import { tabView } from "../src/status.ts";
 
 const base = { id: 1, machine: 0, title: "", status: "running", agent: "unknown", waiting: false, question: false, unseen: false, prog: { state: "none", kind: "" } };
 const pi = (x: object) => ({ ...base, kind: { pi_tab: {} }, ...x });
@@ -52,24 +52,6 @@ test("status: what it waits for is the message the core sent; since is the tab's
 test("status: a tab the core sent nothing for shows none", () => {
   const t = pi({ id: 9, agent: "working", status_since: 5 });
   assert.deepEqual(tabView(store([], {}), t as any), { dot: "none", mark: "idle", progress: -1, msg: "", since: 5 });
-});
-
-test("status: a session shows the tab the core names (from); none: idle", () => {
-  const tabs = [pi({ id: 4, agent: "working" }), shell({ id: 5, status_since: 3 }), shell({ id: 6, status_since: 9 })];
-  const marks: Record<number, [string, string, number]> = { 4: ["working", "working", -1], 5: ["error", "error", -1], 6: ["error", "error", -1] };
-  const s = store(tabs, marks, 5);
-  const v = sessionView(s, s.session(3)!);
-  assert.deepEqual([v.dot, v.mark, v.since], ["error", "error", 3]);
-  const q = store([shell({ id: 4 })], { 4: ["none", "idle", -1] }, 0);
-  assert.deepEqual(sessionView(q, q.session(3)!), { dot: "none", mark: "idle", progress: -1, msg: "", since: 0 });
-});
-
-test("status: a tab strip shows a quiet terminal that printed just now as working (not a pi tab)", () => {
-  const strip = (t: any, m: [string, string, number]) => stripView(store([t], { [t.id]: m }), t);
-  assert.equal(strip(shell({ id: 4, output_recent: true }), ["none", "idle", -1]).mark, "working");
-  assert.equal(strip(shell({ id: 4, output_recent: true, status: "exited" }), ["none", "idle", -1]).dot, "none");
-  assert.equal(strip(pi({ id: 4, agent: "idle", output_recent: true }), ["none", "idle", -1]).dot, "none");
-  assert.equal(strip(shell({ id: 4, output_recent: true, unseen: true }), ["unseen", "done", -1]).dot, "unseen");
 });
 
 test("status: what it waits for is the core's (only OSC 7501's), never the tab's own when the bridge speaks", () => {

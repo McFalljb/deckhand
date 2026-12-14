@@ -391,18 +391,6 @@ export class Store {
   get homeSession(): number {
     return this.sec("sessions").home ?? 0;
   }
-  get atlasPending(): number {
-    return Number(this.sec("view").atlas_pending ?? 0);
-  }
-  get memorySyncGen(): number {
-    return Number(this.sec("view").memory_sync_gen ?? 0);
-  }
-  // Atlas's background-model health as the view section carries it (atlas_live_state_sync): changes
-  // when a pause starts or clears, so the pinned Harness Health banner reads atlas_overview again.
-  get atlasHealthKey(): string {
-    const v = this.sec("view");
-    return `${v.review_provider_error ?? ""}\u0000${v.auth_paused_model ?? ""}`;
-  }
   get notices(): Json {
     return this.sec("notifications").notices ?? {};
   }
@@ -497,36 +485,6 @@ export function agentTabKind(t: Tab | undefined | null): AgentTabKind | null {
   if (k === "agy_tab") return "agy";
   if (k === "copilot_tab") return "copilot";
   if (k === "claude_tab") return (t.kind as any)?.claude_tab?.codex ? "codex" : "claude";
-  return null;
-}
-
-// The Atlas management view name for an atlas_view_tab ("inbox" | "memory" | "insights" |
-// "history_safety"; or a view moved out of Atlas, "skills_rules" | "mods" | "jobs", from a saved
-// workspace), or null for any other tab kind.
-export function atlasViewOf(t: Tab | undefined | null): string | null {
-  if (!t || tabKind(t) !== "atlas_view_tab") return null;
-  const v = t.kind?.atlas_view_tab?.view;
-  return typeof v === "string" && v ? v : null;
-}
-
-// Whether a tab is pinned in its strip (leading non-closable tabs: Atlas Chat and Atlas management views).
-export function isPinnedTab(t: Tab | undefined | null, s?: OpenSession): boolean {
-  if (!t) return false;
-  return Boolean(t.pinned) || (Boolean(s?.home) && tabKind(t) === "pi_tab");
-}
-
-// A tab whose program runs in a terminal the core can stream.
-export function isTerminalTab(t: Tab): boolean {
-  const k = tabKind(t);
-  if (k === "atlas_view_tab") return false;
-  return k === "pi_tab" || k === "shell_tab" || isClaudeFamilyTab(k) || !!t.has_term;
-}
-
-// Compact badge for the pinned Atlas Inbox tab (pending approval count, or "!" when paused).
-export function atlasInboxBadge(store: Store): { label: string; warn: boolean } | null {
-  const pending = store.atlasPending;
-  if (pending > 0) return { label: pending > 99 ? "99+" : String(pending), warn: true };
-  if (store.settings.learning_paused || store.settings.mods_paused) return { label: "!", warn: true };
   return null;
 }
 

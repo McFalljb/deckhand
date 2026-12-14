@@ -3,8 +3,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atlasInboxBadge, atlasViewOf, isPinnedTab, isTerminalTab, Store, type OpenSession, type Tab } from "../src/state.ts";
-import { sessionView, tabView } from "../src/status.ts";
+import { Store } from "../src/state.ts";
+import { tabView } from "../src/status.ts";
 
 const tab = (id: number, extra: object = {}) => ({
   id,
@@ -73,10 +73,11 @@ test("status dots: the core's (webst:<session>), kept across deltas, gone with t
   (f.state as any)["tabs:3"] = [tab(4, { kind: { pi_tab: {} }, agent: "working" }), tab(5, { prog: { state: "error", kind: "none" } })];
   (f.state as any)["webst:3"] = { from: 5, tabs: { "4": ["working", "working", -1], "5": ["error", "error", -1] } };
   s.applyFull(f);
-  assert.equal(sessionView(s, s.session(3)!).dot, "error", "the tab the core says");
+  const fromView = () => tabView(s, s.tabs(3).find((t) => t.id === s.markFrom(3))!);
+  assert.equal(fromView().dot, "error", "the tab the core says");
   assert.equal(tabView(s, s.tabs(3)[0]).dot, "working");
   assert.ok(s.applyDelta({ version: 11, sections: { "webst:3": { from: 4, tabs: { "4": ["working", "progress", 25], "5": ["none", "idle", -1] } } } }));
-  assert.deepEqual([sessionView(s, s.session(3)!).mark, sessionView(s, s.session(3)!).progress], ["progress", 0.25]);
+  assert.deepEqual([fromView().mark, fromView().progress], ["progress", 0.25]);
   assert.ok(s.applyDelta({ version: 12, sections: { "webst:3": null } }));
   assert.equal(tabView(s, s.tabs(3)[0]).dot, "none", "no marks: none");
 });
@@ -122,96 +123,4 @@ test("stale-while-reconnecting: markStale keeps snapshot intact until fresh stat
   s.clear();
   assert.equal(s.ready, false);
   assert.equal(s.stale, false);
-});
-
-test("Atlas unified tab helpers: atlasViewOf, isPinnedTab, isTerminalTab, atlasInboxBadge", () => {
-  const atlasSession: OpenSession = {
-    id: 100,
-    machine: 0,
-    agent: "pi",
-    pi_session_id: "home-1",
-    project_id: 0,
-    cwd: "/data/home",
-    active_tab: 1,
-    home: true,
-    title: "Atlas",
-  };
-  const projSession: OpenSession = {
-    id: 200,
-    machine: 0,
-    agent: "pi",
-    pi_session_id: "p-1",
-    project_id: 1,
-    cwd: "/work/app",
-    active_tab: 20,
-    title: "App",
-  };
-
-  const mkTab = (id: number, kind: Record<string, any>, extra: Partial<Tab> = {}): Tab => ({
-    id,
-    machine: 0,
-    kind,
-    title: "",
-    status: "running",
-    agent: "idle",
-    waiting: false,
-    question: false,
-    unseen: false,
-    ...extra,
-  });
-
-  // All 6 core Atlas_View wire values
-  const views = ["inbox", "memory", "skills_rules", "mods", "jobs", "history_safety"] as const;
-  for (const [i, v] of views.entries()) {
-    const t = mkTab(10 + i, { atlas_view_tab: { view: v } }, { pinned: true });
-    assert.equal(atlasViewOf(t), v);
-    assert.equal(isPinnedTab(t, atlasSession), true);
-    assert.equal(isTerminalTab(t), false, `atlas_view_tab(${v}) is not a terminal`);
-    assert.equal(isTerminalTab({ ...t, has_term: true }), false, `atlas_view_tab(${v}) stays non-terminal even with has_term`);
-  }
-
-  // Atlas Chat (pi_tab) is pinned and a terminal; even without explicit pinned flag when s.home is true
-  const atlasChat = mkTab(1, { pi_tab: {} }, { title: "Chat", pinned: true });
-  const atlasChatLegacy = mkTab(2, { pi_tab: {} }, { title: "Chat" });
-  const projPi = mkTab(20, { pi_tab: {} }, { title: "pi" });
-  assert.equal(atlasViewOf(atlasChat), null);
-  assert.equal(isPinnedTab(atlasChat, atlasSession), true);
-  assert.equal(isPinnedTab(atlasChatLegacy, atlasSession), true, "s.home pi_tab is pinned even if pinned omitted");
-  assert.equal(isPinnedTab(projPi, projSession), false, "project pi_tab is not pinned");
-  assert.equal(isTerminalTab(atlasChat), true);
-
-  // Dynamic tabs in Atlas are not pinned; terminal dynamic tabs remain terminals
-  for (const [kind, term] of [
-    [{ shell_tab: {} }, true],
-    [{ claude_tab: {} }, true],
-    [{ agy_tab: {} }, true],
-    [{ copilot_tab: {} }, true],
-    [{ editor_tab: { path: "/data/atlas/ATLAS.md" } }, false],
-    [{ markdown_tab: { path: "/data/atlas/ATLAS.md" } }, false],
-    [{ browser_tab: {} }, false],
-    [{ changes_tab: {} }, false],
-    [{ app_tab: {} }, false],
-  ] as const) {
-    const t = mkTab(50, kind, { pinned: false });
-    assert.equal(atlasViewOf(t), null);
-    assert.equal(isPinnedTab(t, atlasSession), false);
-    assert.equal(isTerminalTab(t), term);
-  }
-
-  const store = new Store();
-  store.applyFull({
-    version: 1,
-    state: {
-      view: { atlas_pending: 0 },
-      settings: { settings: { learning_paused: false, mods_paused: false } },
-    },
-  });
-  // atlasInboxBadge: pending count > paused indicator > none
-  assert.equal(atlasInboxBadge(store), null);
-  store.applyDelta({ version: 3, sections: { settings: { settings: { learning_paused: true, mods_paused: false } } } });
-  assert.deepEqual(atlasInboxBadge(store), { label: "!", warn: true });
-  store.applyDelta({ version: 4, sections: { view: { atlas_pending: 4 } } });
-  assert.deepEqual(atlasInboxBadge(store), { label: "4", warn: true });
-  store.applyDelta({ version: 5, sections: { view: { atlas_pending: 120 } } });
-  assert.deepEqual(atlasInboxBadge(store), { label: "99+", warn: true });
 });

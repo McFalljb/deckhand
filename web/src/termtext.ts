@@ -1,4 +1,4 @@
-// A terminal's text to select and copy on a phone (Phone.tsx's Select text): the scrollback and
+// A terminal's text to select and copy (TermView.allText): the scrollback and
 // the screen as lines. A row the terminal wrapped onto continues the row before it, so a long
 // command or URL copies whole; the row before keeps its trailing blanks then (a space at the wrap
 // is the text's), any other row loses them; but a wide character (CJK, emoji) that did not fit

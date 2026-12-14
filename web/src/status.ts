@@ -1,8 +1,8 @@
 // Status dots and marks, as the core computes them (src/core/agent_status.odin tab_status_view,
 // status_mark, session_row_status) and sends a browser (webst:<session>, src/core/web_view.odin):
-// the page reads them, never works them out. Its own: a tab strip's recent output (stripView).
+// the page reads them, never works them out (Term.tsx PhoneTerm: a waiting tab's quick replies).
 
-import { tabKind, type OpenSession, type Store, type Tab } from "./state.ts";
+import type { Store, Tab } from "./state.ts";
 
 export type Dot = "none" | "working" | "waiting" | "question" | "error" | "exited" | "unseen";
 
@@ -25,19 +25,4 @@ export function tabView(store: Store, t: Tab): TabView {
   if (!m) return { ...NONE, since: t.status_since ?? 0 };
   const dot = m[0] as Dot;
   return { dot, mark: m[1] as Mark, progress: m[2] < 0 ? -1 : m[2] / 100, msg: m[3] ?? "", since: t.status_since ?? 0 };
-}
-
-// A tab strip's status: a quiet tab that printed in the last moment shows working (src/ui.odin
-// tab_strip_view).
-export function stripView(store: Store, t: Tab): TabView {
-  const v = tabView(store, t);
-  if (v.dot === "none" && tabKind(t) !== "pi_tab" && t.status === "running" && t.output_recent) return { ...v, dot: "working", mark: "working" };
-  return v;
-}
-
-// The tab that gives an open session its dot: the strongest (session_row_status).
-export function sessionView(store: Store, s: OpenSession): TabView {
-  const from = store.markFrom(s.id);
-  const t = from ? store.tabs(s.id).find((x) => x.id === from) : undefined;
-  return t ? tabView(store, t) : NONE;
 }

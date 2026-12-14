@@ -91,9 +91,13 @@ test("applyTermCovered disables stdin and blurs on cover, and re-enables stdin w
   assert.equal(focusCalls, 0);
 });
 
-test("phone findings wrap long evidence and decision controls at 760px and below", () => {
-  assert.match(css, /\.finding\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/);
-  const phone = css.split("@media (max-width: 760px)")[1]?.split("\n}")[0] ?? "";
-  assert.match(phone, /\.finding \.atlas-btn-row\s*\{[^}]*flex-wrap:\s*wrap/);
-  assert.match(phone, /\.finding \.btn\s*\{[^}]*min-height:\s*var\(--tap\)[^}]*max-width:\s*100%/);
+// Review W14 r1: on a phone the This browser button sits in the top-right corner, clear of the
+// terminal's bottom bars (Show keyboard, the composer's Send row, the key bar).
+test("compact: the This browser button is top-right, never over the phone terminal's bottom bars", () => {
+  const phone = css.slice(css.indexOf("@media (max-width: 760px)"));
+  const rule = /\.device-btn\s*\{([^}]*)\}/.exec(phone)?.[1] ?? "";
+  assert.match(rule, /(^|;|\s)top:\s*calc\(/, rule);
+  assert.match(rule, /(^|;|\s)right:\s*calc\(/, rule);
+  assert.match(rule, /bottom:\s*auto/, rule);
+  assert.match(rule, /left:\s*auto/, rule);
 });

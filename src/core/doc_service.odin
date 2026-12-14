@@ -486,8 +486,10 @@ doc_undo_apply :: proc(d: ^Doc, origin: Doc_Client, redo := false) -> (rev: u64,
 	defer doc_group_free(&g)
 	// the inverses land on the other stack as one group, as this one was
 	other := redo ? &d.undo : &d.redo
-	n0 := len(other)
-	defer if len(other) > n0 + 1 {
+	// (counted, not measured: a full stack evicts its oldest on each push, so its length stays)
+	pushed := 0
+	defer if n := min(pushed, len(other)); n > 1 {
+		n0 := len(other) - n
 		for i in n0 + 1 ..< len(other) {
 			append(&other[n0].entries, ..other[i].entries[:])
 			delete(other[i].entries)
@@ -496,6 +498,7 @@ doc_undo_apply :: proc(d: ^Doc, origin: Doc_Client, redo := false) -> (rev: u64,
 	}
 	for ops in plan {
 		if _, _, aerr := doc_edit_apply(d, origin, d.rev, ops, 0, redo ? .Redo : .Undo); aerr != "" do return d.rev, aerr // never: checked above on the same text
+		pushed += 1
 	}
 	return d.rev, ""
 }

@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fc from "fast-check";
 import {
-  applyOps, byteOffset, bufIndex, charIndex, clamp, diffOp, DOC_CONFLICT, DOC_MISSING, DocClient, fromWire, lfView, mapPos, toWire, transform, viewIndex,
+  applyOps, byteOffset, DOC_LINK_DROPPED, DOC_NO_ANSWER, bufIndex, charIndex, clamp, diffOp, DOC_CONFLICT, DOC_MISSING, DocClient, fromWire, lfView, mapPos, toWire, transform, viewIndex,
   type DocLink, type DocOp,
 } from "../src/uitree/doc.ts";
 import { FakeEvent, flush, loadBundle, withDom } from "./fakedom.ts";
@@ -181,10 +181,13 @@ class Server {
     for (let r = 2; r <= rev; r++) t = refApply(t, this.history[r - 1].ops);
     return t;
   }
-  open(c: any): Res {
+  // doc_open; mine_rev, history_rev: doc_history_mine (the caller's last batch, the oldest base)
+  open(c: any, serial: number | bigint = 0): Res {
     if (!c.path && !c.tab_id) return { ok: false, error: "path or tab_id" };
     if (c.path && c.path !== this.path) return { ok: false, error: "Cannot open: no such file" };
-    return { ok: true, data: { doc_id: 7, rev: this.rev, eol: this.eol, readonly: false, dirty: this.rev !== this.saved, text: this.text } };
+    let mine = 0;
+    for (let r = this.rev; r >= 2 && !mine; r--) if (this.history[r - 1].serial === BigInt(serial)) mine = r;
+    return { ok: true, data: { doc_id: 7, rev: this.rev, eol: this.eol, readonly: false, dirty: this.rev !== this.saved, mine_rev: mine, history_rev: 1, text: this.text } };
   }
   // doc_edit: doc_ops_parse, doc_edit_apply (validate against base_rev's text, rebase, apply)
   edit(serial: number | bigint, base: number, raw: unknown): Res {
@@ -257,7 +260,7 @@ function connect(server: Server, serial: number) {
       if (c.type !== "doc_open" && c.doc_id !== 7) return { ok: false, error: "no such document" };
       switch (c.type) {
         case "doc_open":
-          return server.open(c);
+          return server.open(c, serial);
         case "doc_edit":
           return server.edit(serial, c.base_rev, c.ops);
         case "doc_save":
@@ -646,6 +649,110 @@ test("a failed re-snap after an ack gap: no doc_edit goes on the stale base; the
   assert.equal(server.text, "!fXoo bar", "our first batch is not counted twice");
   assert.ok(edits().every((r, i) => i === 0 || r.base_rev > 1));
   assert.equal(c.rev, server.rev);
+});
+
+// A doc_edit whose reply never came (the link dropped, or no answer in time): the core may have
+// taken it. The next snapshot's mine_rev says which; the batch is never counted twice nor lost.
+for (const lost of [DOC_LINK_DROPPED, DOC_NO_ANSWER]) {
+  for (const applied of [true, false]) {
+    test(`a doc_edit reply lost ("${lost}"), ${applied ? "after" : "before"} the core took it: "abc" once`, async () => {
+      const server = new Server("");
+      const a = connect(server, 1);
+      const run = a.link.run;
+      let drop = false;
+      let down = false;
+      a.link.run = async (cmd: any) => {
+        if (down) return { ok: false, error: "not connected" };
+        if (drop && cmd.type === "doc_edit") {
+          drop = false;
+          down = true; // the link is gone: the re-snap right after fails too
+          if (applied) await run(cmd); // the core took it; its reply is what went
+          else a.runs.push(cmd);
+          return { ok: false, error: lost };
+        }
+        return run(cmd);
+      };
+      const c = new DocClient(a.link, { tabId: 1 }, { serial: 1 });
+      await c.open();
+      c.edit("abc");
+      drop = true;
+      c.flushNow();
+      a.entry.queue.length = 0; // its ack went with the link
+      await settle(a.deliver);
+      assert.equal(server.text, applied ? "abc" : "");
+      assert.equal(c.local, "abc", "the page keeps the typing meanwhile");
+      // back: the next flush re-snaps first (mine_rev), then sends only what the core lacks
+      down = false;
+      c.flushNow();
+      await settle(a.deliver);
+      c.flushNow();
+      await settle(a.deliver);
+      assert.equal(server.text, "abc", "never abcabc, never lost");
+      assert.equal(c.local, "abc");
+      assert.equal(c.confirmed, "abc");
+      assert.equal(a.runs.filter((r) => r.type === "doc_edit").length, applied ? 1 : 2);
+      // typing after the lost batch still goes once, on top
+      c.edit("abcd");
+      c.flushNow();
+      await settle(a.deliver);
+      assert.equal(server.text, "abcd");
+    });
+  }
+}
+
+test("a lost doc_edit reply with typing after it: the core took it, only the later typing goes again", async () => {
+  const server = new Server("x");
+  const a = connect(server, 1);
+  const run = a.link.run;
+  let drop = false;
+  a.link.run = async (cmd: any) => {
+    if (drop && cmd.type === "doc_edit") {
+      drop = false;
+      await run(cmd);
+      return { ok: false, error: DOC_NO_ANSWER };
+    }
+    return run(cmd);
+  };
+  const c = new DocClient(a.link, { tabId: 1 }, { serial: 1 });
+  await c.open();
+  assert.ok(server.edit(9, 1, [{ at: 0, del: 0, ins: ">" }]).ok); // another client, before ours
+  a.entry.queue.length = 0;
+  c.edit("xabc");
+  drop = true;
+  c.flushNow();
+  c.edit("xabc!"); // typed while it was out
+  a.entry.queue.length = 0;
+  await settle(a.deliver);
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(server.text, ">xabc!");
+  assert.equal(c.local, ">xabc!");
+  // the history no longer reaching the batch's revision: not known, the page's text goes whole
+  const s2 = new Server("q");
+  const a2 = connect(s2, 1);
+  const run2 = a2.link.run;
+  let drop2 = false;
+  a2.link.run = async (cmd: any) => {
+    if (drop2 && cmd.type === "doc_edit") {
+      drop2 = false;
+      await run2(cmd);
+      return { ok: false, error: DOC_LINK_DROPPED };
+    }
+    const r: any = await run2(cmd);
+    if (cmd.type === "doc_open" && r.ok) r.data = { ...r.data, mine_rev: 0, history_rev: 99 };
+    return r;
+  };
+  const c2 = new DocClient(a2.link, { tabId: 1 }, { serial: 1 });
+  await c2.open();
+  c2.edit("qz");
+  drop2 = true;
+  c2.flushNow();
+  a2.entry.queue.length = 0;
+  await settle(a2.deliver);
+  c2.flushNow();
+  await settle(a2.deliver);
+  assert.equal(s2.text, "qz");
+  assert.equal(c2.local, "qz");
 });
 
 test("⌘S while a batch is in flight that ends in an ack gap still saves", async () => {

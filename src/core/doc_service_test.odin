@@ -923,6 +923,42 @@ doc_undo_refused_whole :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d.redo), 0)
 }
 
+// A redone group lands on the undo stack as one group, as it was, also when that stack is full
+// (DOC_UNDO_MAX: each push evicts the oldest, so its length never grows).
+@(test)
+doc_redo_regroups_on_a_full_undo_stack :: proc(t: ^testing.T) {
+	d := doc_mem("abc")
+	defer doc_free(d)
+	a := Doc_Client{link_serial = 1}
+	b := Doc_Client{link_serial = 2}
+	for ins, i in ([]string{"X", "Y", "Z"}) {
+		_, _, err := doc_edit_apply(d, a, d.rev, {{at = 3 + i, ins = ins}}, 5)
+		testing.expect_value(t, err, "")
+	}
+	_, err := doc_undo_apply(d, a)
+	testing.expect_value(t, err, "")
+	testing.expect(t, len(d.redo) == 1 && len(d.redo[0].entries) == 3, fmt.tprint(len(d.redo)))
+	for _ in 0 ..< DOC_UNDO_MAX do _, _, _ = doc_edit_apply(d, b, d.rev, {{at = 0, ins = "b"}}) // b's: a's redo stays
+	testing.expect_value(t, len(d.undo), DOC_UNDO_MAX)
+	before := strings.clone(tb_text(&d.buf, context.temp_allocator), context.temp_allocator)
+	_, err = doc_undo_apply(d, a, redo = true)
+	testing.expect_value(t, err, "")
+	testing.expect(t, strings.has_suffix(tb_text(&d.buf, context.temp_allocator), "abcXYZ"))
+	testing.expect(t, len(d.undo) <= DOC_UNDO_MAX, fmt.tprint(len(d.undo)))
+	mine := 0
+	for g in d.undo do if g.origin.link_serial == a.link_serial do mine += 1
+	testing.expect_value(t, mine, 1)
+	top := d.undo[len(d.undo) - 1]
+	testing.expect_value(t, top.origin.link_serial, a.link_serial)
+	testing.expect_value(t, len(top.entries), 3)
+	testing.expect_value(t, len(d.redo), 0)
+	// one undo takes the whole redone group back
+	_, err = doc_undo_apply(d, a)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, tb_text(&d.buf, context.temp_allocator), before)
+	testing.expect(t, len(d.redo) == 1 && len(d.redo[0].entries) == 3, fmt.tprint(len(d.redo)))
+}
+
 // An op's end past the largest int is refused, never wrapped round (rebased or not).
 @(test)
 doc_edit_refuses_an_overflowing_op :: proc(t: ^testing.T) {

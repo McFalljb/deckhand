@@ -1231,7 +1231,11 @@ apply_grant_undo_group :: proc(c: Grant_Undo_Group, caller: Caller) -> (Result, 
 		case MOD_ENTRY_FILE:    lua = f.base
 		}
 	}
-	if mod_snapshot_hash(toml, lua) != grp.base_hash do return fail_locked(s, "this history group's saved base was changed: it cannot be undone")
+	// the base's hash covers the mod's ui/ files, which a granted edit never writes: the ones on
+	// disk (mod_grant_restore checks the folder, ui/ included, is still the agent's last write)
+	ui, uerr := mod_ui_on_disk(grp.target.id)
+	if uerr != "" do return fail_locked(s, uerr)
+	if mod_snapshot_hash(toml, lua, ui_src = ui) != grp.base_hash do return fail_locked(s, "this history group's saved base was changed: it cannot be undone")
 
 	// Record the undo (and its breaker count) first: when that cannot be saved, nothing is written.
 	grant_before: Grant

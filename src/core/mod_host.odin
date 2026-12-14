@@ -1263,7 +1263,8 @@ mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_a
 }
 
 // Validates and constructs an immutable Mod_Snapshot from raw bytes.
-// ui_src: the mod's ui/ files (mod_ui_read's blob; a proposal's bytes carry none).
+// ui_src: the mod's ui/ files (mod_ui_read's blob; a proposal's bytes carry none: its caller
+// passes the ones on disk, which writing mod.toml and init.lua leaves, mod_ui_on_disk).
 mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: bool, a: runtime.Allocator, ui_src := "") -> (snap: Mod_Snapshot, ok: bool, err: string) {
 	if !mod_id_ok(id) do return {}, false, "invalid mod_id"
 	if lerr := mod_validate_lua_source(lua_src); lerr != "" do return {}, false, lerr
@@ -1282,6 +1283,20 @@ mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: boo
 		hash     = mod_snapshot_hash(toml_src, lua_src, a, ui_src),
 	}
 	return snap, true, ""
+}
+
+// The mod's ui/ files on disk now (mod_ui_read's blob; "" without a folder or ui/ yet). A version
+// written from a proposal's bytes replaces only mod.toml and init.lua, so its hash covers these as
+// mod_snapshot_read's and mod_check's do (else a granted edit reads as drift).
+mod_ui_on_disk :: proc(id: string) -> (blob: string, err: string) {
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" do return "", ""
+	fd, _, ok, why := mod_open_dir_checked(root, id)
+	if !ok do return "", why == "mod directory not found" || why == "mods directory missing" ? "" : why
+	defer posix.close(fd)
+	ui, uok, uerr := mod_ui_read(fd)
+	if !uok do return "", uerr
+	return ui, ""
 }
 
 // Reads and validates a mod directory on disk (mod.toml + init.lua), refusing any symlink escape.
@@ -2736,7 +2751,9 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	// Build & validate snapshot (including Lua syntax check) BEFORE writing any files to disk.
 	a := runtime.heap_allocator()
-	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a)
+	ui_src, uerr := mod_ui_on_disk(c.id) // kept on disk: the new version's hash covers it
+	if uerr != "" do return fail(uerr), false
+	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a, ui_src = ui_src)
 	existing, has_existing := mod_host.mods[c.id]
 	// Agents / non-local callers never take over a user-owned mod: an edit keeps created_by =
 	// "user" and goes through the user's agent access (delegation.odin), else it is a preview.
@@ -2954,7 +2971,7 @@ mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, wh
 		case MOD_ENTRY_FILE:    lua = f.base
 		}
 	}
-	snap, sok, serr := mod_snapshot_from_bytes(id, toml, lua, check_syntax = true, a = runtime.heap_allocator())
+	snap, sok, serr := mod_snapshot_from_bytes(id, toml, lua, check_syntax = true, a = runtime.heap_allocator(), ui_src = disk.ui_src) // ui/ stays on disk
 	if !sok do return "", false, serr
 	if snap.manifest.created_by != "user" {
 		mod_snapshot_free(&snap)

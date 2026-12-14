@@ -46,6 +46,17 @@ UI_DEFAULT_MAX_INSTRUCTIONS :: i64(2_000_000)
 UI_DEFAULT_DEADLINE :: 1 * time.Second
 UI_MAX_MODULE_BYTES :: 256 * 1024
 
+// Lua patterns in a user's or a mod's UI VM (ui_pattern_check_cb): string.find/match/gmatch/gsub
+// run in C, where the instruction hook never fires, so a pattern that backtracks a lot holds the
+// window's main thread past every budget. One is refused before it runs when its subject or
+// pattern is too long, it has too many quantifiers, or its worst case (each quantifier that can
+// backtrack: the longest run of the subject its item matches, + 1) passes UI_PATTERN_COST_MAX.
+UI_PATTERN_SUBJECT_MAX :: 16 * 1024
+UI_PLAIN_SUBJECT_MAX :: 64 * 1024 // find with plain = true, or a pattern without special characters
+UI_PATTERN_MAX :: 256
+UI_PATTERN_QUANTIFIERS_MAX :: 8
+UI_PATTERN_COST_MAX :: f64(1 << 22)
+
 UI_REG_MODS :: "__dh_ui_mods" // module name -> what it returned
 UI_REG_STATE :: "__dh_ui_state" // state key -> ui.state table
 UI_REG_HELPERS :: "__dh_ui_helpers" // UI_PRELUDE's functions
@@ -790,10 +801,191 @@ ui_push_json :: proc(L: ^State, text: string) -> bool {
 	return true
 }
 
+// What may go wrong with a pattern call in an untrusted VM, before it runs ("" none): what is the
+// function's name, p its pattern, s its subject; plain: find's plain flag.
+ui_pattern_refusal :: proc(what, s, p: string, plain: bool) -> string {
+	SPECIALS :: "^$*+?.([%-"
+	if plain || !strings.contains_any(p, SPECIALS) {
+		if len(s) > UI_PLAIN_SUBJECT_MAX do return fmt.tprintf("string.%s: subject over %d bytes: too long for a plain pattern search in a UI module", what, UI_PLAIN_SUBJECT_MAX)
+		if plain do return ""
+	} else if len(s) > UI_PATTERN_SUBJECT_MAX {
+		return fmt.tprintf("string.%s: subject over %d bytes: too long for a pattern in a UI module", what, UI_PATTERN_SUBJECT_MAX)
+	}
+	if len(p) > UI_PATTERN_MAX do return fmt.tprintf("string.%s: pattern over %d bytes: too long for a UI module", what, UI_PATTERN_MAX)
+	n := f64(len(s) + 1)
+	// gmatch takes "^" as a character; the others anchor on it (one start, not len(s) + 1)
+	i := 0
+	if what != "gmatch" && len(p) > 0 && p[0] == '^' do i = 1
+	cost := i == 1 ? 1 : n
+	Item :: struct {
+		factor:   f64, // its ways to match when what follows fails
+		fails:    bool, // it can fail (so what is before it backtracks)
+		optional: bool, // its factor counts only when something after it can fail
+	}
+	items := make([dynamic]Item, 0, 16, context.temp_allocator)
+	quantifiers := 0
+	for i < len(p) {
+		ch := p[i]
+		switch {
+		case ch == '(' || ch == ')':
+			i += 1
+			continue
+		case ch == '$' && i == len(p) - 1:
+			append(&items, Item{factor = 1, fails = true})
+			i += 1
+			continue
+		case ch == '%' && i + 1 < len(p) && p[i + 1] == 'b':
+			append(&items, Item{factor = n, fails = true}) // a scan to its closing character
+			i += 4
+			continue
+		case ch == '%' && i + 1 < len(p) && p[i + 1] >= '0' && p[i + 1] <= '9':
+			append(&items, Item{factor = n, fails = true}) // a back reference: a compare as long as it
+			i += 2
+			continue
+		case ch == '%' && i + 1 < len(p) && p[i + 1] == 'f':
+			_, next, ok := ui_pattern_class(p, i + 2)
+			if !ok do return "" // malformed: the library says so
+			append(&items, Item{factor = 1, fails = true})
+			i = next
+			continue
+		}
+		class, next, ok := ui_pattern_class(p, i)
+		if !ok do return ""
+		i = next
+		q: u8 = i < len(p) ? p[i] : 0
+		if q != '*' && q != '+' && q != '-' && q != '?' {
+			append(&items, Item{factor = 1, fails = true})
+			continue
+		}
+		i += 1
+		quantifiers += 1
+		if quantifiers > UI_PATTERN_QUANTIFIERS_MAX {
+			return fmt.tprintf("string.%s: pattern too complex for a UI module (over %d of * + - ?)", what, UI_PATTERN_QUANTIFIERS_MAX)
+		}
+		if q == '?' {
+			append(&items, Item{factor = 2, fails = false, optional = true})
+			continue
+		}
+		run, longest := 0, 0 // the longest run of the subject this item matches
+		for b in transmute([]u8)s {
+			run = class[b] ? run + 1 : 0
+			longest = max(longest, run)
+		}
+		append(&items, Item{factor = f64(longest + 1), fails = q == '+', optional = true})
+	}
+	fails_after := false
+	#reverse for it in items {
+		if !it.optional || fails_after do cost *= it.factor
+		if cost > UI_PATTERN_COST_MAX {
+			return fmt.tprintf("string.%s: pattern too complex for a UI module (on this subject it could backtrack for too long)", what)
+		}
+		fails_after ||= it.fails
+	}
+	return ""
+}
+
+// The bytes a pattern's single-character item at p[i:] matches (lstrlib's singlematch, its C
+// locale classes), and where the item ends. ok false: malformed (the library raises on it).
+@(private = "file")
+ui_pattern_class :: proc(p: string, i: int) -> (set: [256]bool, next: int, ok: bool) {
+	class_has :: proc(b, cl: u8) -> bool {
+		lower := cl | 0x20
+		res: bool
+		switch lower {
+		case 'a': res = (b | 0x20) >= 'a' && (b | 0x20) <= 'z'
+		case 'c': res = b < 32 || b == 127
+		case 'd': res = b >= '0' && b <= '9'
+		case 'g': res = b > 32 && b < 127
+		case 'l': res = b >= 'a' && b <= 'z'
+		case 'p': res = b > 32 && b < 127 && !(b >= '0' && b <= '9') && !((b | 0x20) >= 'a' && (b | 0x20) <= 'z')
+		case 's': res = b == ' ' || (b >= 9 && b <= 13)
+		case 'u': res = b >= 'A' && b <= 'Z'
+		case 'w': res = (b >= '0' && b <= '9') || ((b | 0x20) >= 'a' && (b | 0x20) <= 'z')
+		case 'x': res = (b >= '0' && b <= '9') || ((b | 0x20) >= 'a' && (b | 0x20) <= 'f')
+		case 'z': res = b == 0
+		case: return b == cl
+		}
+		return cl >= 'a' && cl <= 'z' ? res : !res
+	}
+	if i >= len(p) do return {}, i, false
+	switch p[i] {
+	case '.':
+		for &x in set do x = true
+		return set, i + 1, true
+	case '%':
+		if i + 1 >= len(p) do return {}, i, false
+		for b in 0 ..< 256 do set[b] = class_has(u8(b), p[i + 1])
+		return set, i + 2, true
+	case '[':
+		j := i + 1
+		neg := j < len(p) && p[j] == '^'
+		if neg do j += 1
+		first := true
+		for {
+			if j >= len(p) do return {}, i, false
+			if p[j] == ']' && !first do break
+			first = false
+			if p[j] == '%' {
+				if j + 1 >= len(p) do return {}, i, false
+				for b in 0 ..< 256 do set[b] ||= class_has(u8(b), p[j + 1])
+				j += 2
+			} else if j + 2 < len(p) && p[j + 1] == '-' && p[j + 2] != ']' {
+				for b in int(p[j]) ..= int(p[j + 2]) do set[b] = true
+				j += 3
+			} else {
+				set[p[j]] = true
+				j += 1
+			}
+		}
+		if neg do for &x in set do x = !x
+		return set, j + 1, true
+	}
+	set[p[i]] = true
+	return set, i + 1, true
+}
+
+// string.find/match/gmatch/gsub's check in an untrusted VM (UI_PATTERN_GUARD wraps them):
+// (name, s, p, a3, a4) as the call has them; raises when ui_pattern_refusal says no. Arguments of
+// the wrong type are left to the library's own errors.
+@(private = "file")
+ui_pattern_check_cb :: proc "c" (L: ^State) -> c.int {
+	context = runtime.default_context()
+	for k in c.int(2) ..= 3 {
+		if t := lua_type(L, k); t != LUA_TSTRING && t != LUA_TNUMBER do return 0
+	}
+	what, _ := lua_to_odin_string(L, 1)
+	n: c.size_t
+	sp := lua_tolstring(L, 2, &n)
+	s := string(sp[:n])
+	pp := lua_tolstring(L, 3, &n)
+	p := string(pp[:n])
+	plain := what == "find" && lua_toboolean(L, 5) != 0
+	if why := ui_pattern_refusal(what, s, p, plain); why != "" do return ui_raise(L, "%s", why)
+	return 0
+}
+
+// The real string table's pattern functions (also what ("…"):find reaches) checked first; run
+// once at setup, its originals then reachable only from these closures.
+UI_PATTERN_GUARD :: `local string, check = ...
+for _, name in ipairs({"find", "match", "gmatch", "gsub"}) do
+	local f = string[name]
+	string[name] = function(s, p, ...)
+		check(name, s, p, ...)
+		return f(s, p, ...)
+	end
+end`
+
 @(private = "file")
 ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	context = runtime.default_context()
 	open_safe_libs(L)
+	if vm := ui_vm_of(L); vm != nil && !vm.cfg.trusted {
+		g := UI_PATTERN_GUARD
+		if luaL_loadbufferx(L, raw_data(g), c.size_t(len(g)), "=ui_pattern_guard", "t") != LUA_OK do return lua_error(L)
+		lua_getglobal(L, "string")
+		lua_pushcfunction(L, ui_pattern_check_cb)
+		if lua_pcall(L, 2, 0, 0) != LUA_OK do return lua_error(L)
+	}
 	lua_createtable(L, 0, 16)
 	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
 	lua_createtable(L, 0, 16)

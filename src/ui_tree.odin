@@ -1,0 +1,1777 @@
+package main
+
+// The native UI tree walker (docs/programmable-ide/W01-ARCHITECTURE.md §3.3, §5; DR-02, DR-03):
+// a uiir.Tree laid out as Clay elements, its layers, hit regions, focus order and native surfaces
+// given to the Surface & Layer Registry, and the hand's input routed back to the tree's actions.
+// The same semantics as the web renderer (web/src/uitree/Renderer.tsx, tokens.ts): one element
+// per node keyed by Node_Id; everything a hand does stays here (a field's draft, caret and IME
+// composition, scroll offsets, split ratios, hover, focus); only an activation leaves, as a
+// UI_Tree_Event to the state's on_event.
+//
+// A frame: surface_registry_begin, clay.BeginLayout, ui_tree_build (inside the caller's Clay
+// layout), clay.EndLayout, ui_tree_commit (the hit regions and focus order from the laid-out
+// boxes, surface_registry_commit, a focus that went restored). The tree is borrowed: it must
+// outlive the frame and the input routed until the next ui_tree_build.
+//
+// Protected natives (approval, origin_label, attention, recovery) are drawn by the host only,
+// in the host's palette and words, never from a node's text, style or the tree's theme. A node
+// of a provider that is not bundled above one can neither hide, clip, scroll away nor size it
+// away (its hidden flag or a kind that draws no children shows the natives alone; its clip,
+// scroll offset and fixed, percent and max sizes are dropped). Only a bundled provider's dialog
+// is modal (a scrim that blocks what is below); another's floats in the Popover layer, under
+// every host modal, prompt and protected layer.
+//
+// Nothing in the live app calls this yet (W05/W06 connect it).
+
+import "base:runtime"
+import "core:fmt"
+import "core:reflect"
+import "core:strconv"
+import "core:strings"
+import "core:time"
+import "core:unicode/utf8"
+import "core"
+import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
+import "uiir"
+
+UIT_ROW_H :: 30 // a control's least height (--uit-row)
+UIT_SPLIT_HANDLE :: 4
+UIT_SPLIT_MIN :: 48 // a split pane's least side, logical px (beyond its child's own min)
+UIT_VLIST_ROW_H :: 28 // a virtual list's row when its first row has no fixed height
+UIT_VLIST_OVERSCAN :: 6
+UIT_GRID_MIN :: 160 // a grid cell's least width (minmax(160px, 1fr))
+UIT_MAX_LINES :: 2000 // lines one text node shows at most (the last cut with an ellipsis)
+UIT_SCROLL_STEP :: SCROLL_STEP
+
+// ---- theme ----
+
+UI_Tree_Palette :: struct {
+	bg, rail, pop, line, fg, muted, accent, hover, sel, warn, danger, ok, scrim: core.Rgba,
+}
+
+// ui: the tree's palette (its theme over Study 06); host: Study 06 alone, what protected natives use.
+UI_Tree_Theme :: struct {
+	ui, host: UI_Tree_Palette,
+	light:    bool,
+}
+
+// uitree.css's --uit-* (Study 06), dark and light.
+UIT_STUDY06_DARK :: UI_Tree_Palette {
+	bg = {0x12, 0x15, 0x1b, 0xff}, rail = {0x19, 0x1d, 0x25, 0xff}, pop = {0x20, 0x25, 0x2e, 0xff},
+	line = {0x2d, 0x32, 0x3d, 0xff}, fg = {0xe3, 0xe9, 0xf2, 0xff}, muted = {0x9d, 0xa9, 0xbc, 0xff},
+	accent = {0x9b, 0xc4, 0xff, 0xff}, hover = {0xff, 0xff, 0xff, 0x0c}, sel = {0x29, 0x39, 0x50, 0xff},
+	warn = {0xef, 0xbf, 0x7c, 0xff}, danger = {0xef, 0x8a, 0x8a, 0xff}, ok = {0x78, 0xda, 0xbb, 0xff},
+	scrim = {0x05, 0x07, 0x0b, 0xb0},
+}
+UIT_STUDY06_LIGHT :: UI_Tree_Palette {
+	bg = {0xf7, 0xf8, 0xfa, 0xff}, rail = {0xee, 0xf1, 0xf5, 0xff}, pop = {0xff, 0xff, 0xff, 0xff},
+	line = {0xd8, 0xdd, 0xe6, 0xff}, fg = {0x1b, 0x22, 0x30, 0xff}, muted = {0x5b, 0x64, 0x72, 0xff},
+	accent = {0x25, 0x63, 0xeb, 0xff}, hover = {0x00, 0x00, 0x00, 0x0a}, sel = {0xdb, 0xe6, 0xfb, 0xff},
+	warn = {0xa7, 0x6a, 0x00, 0xff}, danger = {0xc6, 0x2f, 0x2f, 0xff}, ok = {0x0f, 0x8a, 0x6a, 0xff},
+	scrim = {0x10, 0x14, 0x1a, 0x66},
+}
+
+// The palette slot a theme token names (uitree.css's --ui-<name>, and the long names), or nil.
+// "--" and "ui-" prefixes are dropped, and "." or "_" read as "-".
+@(private = "file")
+uit_slot :: proc(p: ^UI_Tree_Palette, name: string) -> ^core.Rgba {
+	s := strings.trim_prefix(name, "--")
+	if len(s) > 64 do return nil
+	buf: [64]u8
+	for i in 0 ..< len(s) do buf[i] = (s[i] == '.' || s[i] == '_') ? '-' : s[i]
+	switch strings.trim_prefix(string(buf[:len(s)]), "ui-") {
+	case "bg", "bg-app":                      return &p.bg
+	case "rail", "bg-sidebar", "bg-panel":    return &p.rail
+	case "pop", "bg-surface", "bg-elevated":  return &p.pop
+	case "line", "border":                    return &p.line
+	case "fg", "text":                        return &p.fg
+	case "muted", "text-muted":               return &p.muted
+	case "accent", "hi":                      return &p.accent
+	case "hover", "bg-hover":                 return &p.hover
+	case "sel", "bg-active", "selected":      return &p.sel
+	case "warn", "warning", "warm":           return &p.warn
+	case "danger", "error", "red":            return &p.danger
+	case "ok", "success", "green":            return &p.ok
+	case "scrim":                             return &p.scrim
+	}
+	return nil
+}
+
+// A theme value as a colour: #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(r, g, b) or rgba(r, g, b, a)
+// (a 0..1 or a percentage). Anything else (a length, a function, junk): false.
+ui_tree_parse_color :: proc(value: string) -> (c: core.Rgba, ok: bool) {
+	v := strings.trim_space(value)
+	if len(v) == 0 || len(v) > 160 do return {}, false
+	hexv :: proc(b: u8) -> (u8, bool) {
+		switch b {
+		case '0' ..= '9': return b - '0', true
+		case 'a' ..= 'f': return b - 'a' + 10, true
+		case 'A' ..= 'F': return b - 'A' + 10, true
+		}
+		return 0, false
+	}
+	if v[0] == '#' {
+		h := v[1:]
+		out := [4]u8{0, 0, 0, 255}
+		switch len(h) {
+		case 3, 4:
+			for i in 0 ..< len(h) {
+				d := hexv(h[i]) or_return
+				out[i] = d * 17
+			}
+		case 6, 8:
+			for i in 0 ..< len(h) / 2 {
+				hi := hexv(h[2 * i]) or_return
+				lo := hexv(h[2 * i + 1]) or_return
+				out[i] = hi << 4 | lo
+			}
+		case:
+			return {}, false
+		}
+		return core.Rgba(out), true
+	}
+	open := strings.index_byte(v, '(')
+	if open < 0 || v[len(v) - 1] != ')' do return {}, false
+	fn := v[:open]
+	if fn != "rgb" && fn != "rgba" do return {}, false
+	args := v[open + 1:len(v) - 1]
+	parts: [4]string
+	n := 0
+	for k := 0; k < len(args); {
+		for k < len(args) && (args[k] == ',' || args[k] == ' ' || args[k] == '/') do k += 1
+		start := k
+		for k < len(args) && args[k] != ',' && args[k] != ' ' && args[k] != '/' do k += 1
+		if k == start do continue
+		if n == 4 do return {}, false
+		parts[n] = args[start:k]
+		n += 1
+	}
+	if n < 3 do return {}, false
+	out := [4]u8{0, 0, 0, 255}
+	for i in 0 ..< n {
+		p := parts[i]
+		pct := strings.has_suffix(p, "%")
+		if pct do p = p[:len(p) - 1]
+		f, fok := strconv.parse_f64(p)
+		if !fok || f != f || f < 0 do return {}, false
+		if i < 3 do out[i] = u8(clamp(pct ? f * 2.55 : f, 0, 255) + 0.5)
+		else do out[i] = u8(clamp(pct ? f / 100 : f, 0, 1) * 255 + 0.5)
+	}
+	return core.Rgba(out), true
+}
+
+// A length token (a radius): "6", "6px" (0..64), else false.
+@(private = "file")
+uit_parse_len :: proc(value: string) -> (f32, bool) {
+	v := strings.trim_suffix(strings.trim_space(value), "px")
+	f, ok := strconv.parse_f32(v)
+	if !ok || f != f || f < 0 do return 0, false
+	return min(f, 64), true
+}
+
+// The tree's theme over Study 06 (light or dark): each token naming a palette slot with a value
+// that is a colour sets it; a malformed or missing one leaves Study 06's.
+ui_tree_theme_resolve :: proc(t: ^uiir.Tree, light := false) -> UI_Tree_Theme {
+	base := light ? UIT_STUDY06_LIGHT : UIT_STUDY06_DARK
+	th := UI_Tree_Theme{ui = base, host = base, light = light}
+	if t == nil do return th
+	for tok in t.theme.tokens {
+		slot := uit_slot(&th.ui, uiir.str_get(t, tok.name))
+		if slot == nil do continue
+		if c, ok := ui_tree_parse_color(uiir.str_get(t, tok.value)); ok do slot^ = c
+	}
+	return th
+}
+
+// A style token's colour (false: unset, out of range or not a colour: the default shows).
+ui_tree_token_color :: proc(t: ^uiir.Tree, tok: uiir.Token) -> (core.Rgba, bool) {
+	if tok == 0 || int(tok) > len(t.theme.tokens) do return {}, false
+	return ui_tree_parse_color(uiir.str_get(t, t.theme.tokens[tok - 1].value))
+}
+
+// ---- text ----
+
+// s laid out for a text node max_w wide (temp allocator), lines joined with "\n" (draw with
+// wrapMode .Newlines). wrap: each paragraph broken as wrap_clip breaks it (at spaces, a word too
+// wide cut between characters, never inside a UTF-8 sequence: #577); clip: each line cut with an
+// ellipsis; neither: s. At most max_lines lines, the last cut with an ellipsis when more is left.
+ui_tree_text_lines :: proc(s: string, max_w: f32, weight: u16 = WEIGHT_REGULAR, wrap := false, clip_lines := false, max_lines := UIT_MAX_LINES) -> string {
+	if !wrap && !clip_lines do return s
+	if max_w <= 0 || s == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	rest := s
+	n := 0
+	for para in strings.split_lines_iterator(&rest) {
+		if n >= max_lines do break
+		if n > 0 do strings.write_byte(&b, '\n')
+		p := strings.trim_right(para, "\r")
+		if wrap {
+			text, k := wrap_clip(p, max_w, max_lines - n, weight)
+			strings.write_string(&b, text)
+			n += max(k, 1)
+		} else {
+			strings.write_string(&b, clip(p, max_w, weight))
+			n += 1
+		}
+	}
+	return strings.to_string(b)
+}
+
+// ---- state ----
+
+UI_Tree_Field :: struct {
+	field: Text_Field,
+	dirty: bool, // typed since the node's text was last taken (a draft)
+}
+
+UI_Tree_Role :: enum u8 {Node, Split_Handle, Scroll, Recover}
+
+// A node laid out this frame (rebuilt by each ui_tree_build).
+UI_Tree_Item :: struct {
+	index:  u32,
+	elem:   clay.ElementId,
+	text:   clay.ElementId, // a field's text: where a click puts the caret
+	clip:   i32, // index into UI_Tree_State.clips (-1: the window)
+	owner:  uiir.Node_Id, // its layer's owner (0: the chrome)
+	group:  uiir.Node_Id, // its nearest focus group (0: none)
+	nav:    u8,
+	dialog: uiir.Node_Id, // the dialog it is in
+	modal:  uiir.Node_Id, // the blocking dialog it is in
+	role:   UI_Tree_Role,
+	event:  uiir.Action_Ref,
+	hit:    bool,
+	focus:  bool,
+}
+
+UI_Tree_Clip :: struct {
+	elem:   clay.ElementId,
+	parent: i32,
+}
+
+UI_Tree_Pointer :: enum u8 {Move, Down, Up, Wheel}
+
+// Who handles an activation: Command, a bundled provider's .Core action, run as the user's
+// command with its provenance; Event, every other (a ui.event the core runs as that provider:
+// mod policy, the Safety Dial; never elevated); Host, the host's own (a recovery's reload).
+UI_Tree_Route :: enum u8 {Command, Event, Host}
+UI_Tree_Action_Kind :: enum u8 {Core = 0, Native = 1, Intent = 2, Mod = 3}
+
+// An activation. Strings are borrowed (the tree's, a field's draft): valid during on_event only.
+// preset_args_json is the action's own args, verbatim; value is what the hand gave (a field's
+// text, a toggle's "true"/"false", a context's "x,y"): never merged into the preset.
+UI_Tree_Event :: struct {
+	gen:              u64,
+	node_id:          uiir.Node_Id,
+	event:            uiir.Event_Kind,
+	action:           uiir.Action_Ref,
+	action_id:        string,
+	action_kind:      UI_Tree_Action_Kind,
+	preset_args_json: string,
+	value:            string,
+	provider:         string,
+	provider_trust:   uiir.Trust,
+	component:        u16,
+	route:            UI_Tree_Route,
+}
+
+UI_Tree_State :: struct {
+	allocator:   runtime.Allocator,
+	// client-local, by Node_Id (pruned when the node leaves the tree)
+	fields:      map[uiir.Node_Id]UI_Tree_Field,
+	scroll:      map[uiir.Node_Id][2]f32,
+	splits:      map[u64]f32, // ratio by split key (layout.split_ratio_key, else the node id)
+	collapsed:   map[uiir.Node_Id]bool, // tree items folded
+	fades:       map[uiir.Node_Id]Fade, // hover transitions
+	hover:       uiir.Node_Id,
+	active:      uiir.Node_Id, // pressed, until released
+	focused:     uiir.Node_Id,
+	focus_view:  u64, // focus went to this view's surface (focus_restore's last fallback)
+	pane:        u64, // the focused pane (focus_restore)
+	focus_chain: [dynamic]uiir.Node_Id, // the focused node's ancestors and itself, in the tree it was last seen in
+	drag:        uiir.Node_Id, // the split whose handle is dragged
+	marked:      [dynamic]u8, // IME composition in the focused field
+	ime_caret:   int,
+	theme:       UI_Tree_Theme,
+	theme_gen:   u64,
+	theme_hash:  u64,
+	theme_tree:  ^uiir.Tree,
+	theme_ok:    bool,
+	// this frame's
+	tree:        ^uiir.Tree,
+	items:       map[uiir.Node_Id]UI_Tree_Item,
+	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
+	clips:       [dynamic]UI_Tree_Clip,
+	top_modal:   uiir.Node_Id,
+	on_event:    proc(ev: UI_Tree_Event, user: rawptr),
+	user:        rawptr,
+}
+
+ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
+	s^ = {allocator = allocator}
+	s.fields = make(map[uiir.Node_Id]UI_Tree_Field, allocator)
+	s.scroll = make(map[uiir.Node_Id][2]f32, allocator)
+	s.splits = make(map[u64]f32, allocator)
+	s.collapsed = make(map[uiir.Node_Id]bool, allocator)
+	s.fades = make(map[uiir.Node_Id]Fade, allocator)
+	s.focus_chain = make([dynamic]uiir.Node_Id, allocator)
+	s.marked = make([dynamic]u8, allocator)
+	s.items = make(map[uiir.Node_Id]UI_Tree_Item, allocator)
+	s.order = make([dynamic]uiir.Node_Id, allocator)
+	s.clips = make([dynamic]UI_Tree_Clip, allocator)
+}
+
+ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
+	for _, &f in s.fields do delete(f.field.buf)
+	delete(s.fields)
+	delete(s.scroll)
+	delete(s.splits)
+	delete(s.collapsed)
+	delete(s.fades)
+	delete(s.focus_chain)
+	delete(s.marked)
+	delete(s.items)
+	delete(s.order)
+	delete(s.clips)
+	s^ = {}
+}
+
+// "" when the state agrees with itself (AGENTS.md rule 1): every draft's caret and anchor in its
+// buffer on a rune boundary, every kept entry's node in the tree last built, ratios in [0.1, 0.9].
+ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
+	for id, &f in s.fields {
+		b := string(f.field.buf[:])
+		for off in ([2]int{f.field.cursor, f.field.anchor}) {
+			if off < 0 || off > len(b) || (off < len(b) && b[off] & 0xc0 == 0x80) do return fmt.tprintf("field %x: caret %d off a rune boundary", u64(id), off)
+		}
+		if !utf8.valid_string(b) do return fmt.tprintf("field %x: draft not UTF-8", u64(id))
+	}
+	for _, r in s.splits do if r < 0.1 || r > 0.9 do return fmt.tprintf("split ratio %v out of [0.1, 0.9]", r)
+	if s.tree == nil do return ""
+	live := make(map[uiir.Node_Id]bool, len(s.tree.nodes), context.temp_allocator)
+	for n, i in s.tree.nodes do if i > 0 do live[n.id] = true
+	for id in s.fields do if id not_in live do return fmt.tprintf("field %x kept for a node not in the tree", u64(id))
+	for id in s.scroll do if id not_in live do return fmt.tprintf("scroll %x kept for a node not in the tree", u64(id))
+	for id in s.collapsed do if id not_in live do return fmt.tprintf("fold %x kept for a node not in the tree", u64(id))
+	for id in s.fades do if id not_in live do return fmt.tprintf("fade %x kept for a node not in the tree", u64(id))
+	return ""
+}
+
+// Drops what is kept for nodes no longer in t.
+@(private = "file")
+uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
+	live := make(map[uiir.Node_Id]bool, len(t.nodes), context.temp_allocator)
+	keys := make(map[u64]bool, 8, context.temp_allocator)
+	for n, i in t.nodes do if i > 0 {
+		live[n.id] = true
+		if n.kind == .Split do keys[uit_split_key(n)] = true
+	}
+	dead := make([dynamic]uiir.Node_Id, context.temp_allocator)
+	for id in s.fields do if id not_in live do append(&dead, id)
+	for id in dead {
+		delete(s.fields[id].field.buf)
+		delete_key(&s.fields, id)
+	}
+	prune_map :: proc(m: ^map[uiir.Node_Id]$V, live: map[uiir.Node_Id]bool) {
+		dead := make([dynamic]uiir.Node_Id, context.temp_allocator)
+		for id in m do if id not_in live do append(&dead, id)
+		for id in dead do delete_key(m, id)
+	}
+	prune_map(&s.scroll, live)
+	prune_map(&s.collapsed, live)
+	prune_map(&s.fades, live)
+	dead_keys := make([dynamic]u64, context.temp_allocator)
+	for k in s.splits do if k not_in keys do append(&dead_keys, k)
+	for k in dead_keys do delete_key(&s.splits, k)
+	if s.hover not_in live do s.hover = 0
+	if s.active not_in live do s.active = 0
+	if s.drag not_in live do s.drag = 0
+}
+
+@(private = "file")
+uit_split_key :: proc(n: uiir.Node) -> u64 {
+	return n.layout.split_ratio_key != 0 ? 1 << 63 | u64(n.layout.split_ratio_key) : u64(n.id)
+}
+
+// ---- the walk ----
+
+@(private = "file")
+LEAF_KINDS :: bit_set[uiir.Node_Kind]{.Badge, .Tooltip, .Icon, .Spacer, .Separator, .Markdown, .Diff, .Toggle, .Field, .Tab, .Surface}
+@(private = "file")
+INTERACTIVE_KINDS :: bit_set[uiir.Node_Kind]{.Button, .Toggle, .Field, .Menu_Item, .Tree_Item, .Tab}
+
+@(private = "file")
+Walker :: struct {
+	s:       ^UI_Tree_State,
+	t:       ^uiir.Tree,
+	reg:     ^Surface_Registry,
+	pal:     ^UI_Tree_Palette,
+	host:    ^UI_Tree_Palette,
+	guarded: map[uiir.Node_Id]bool,
+	bounds:  [4]f32,
+	win:     [4]f32,
+}
+
+@(private = "file")
+Ctx :: struct {
+	dir:    Maybe(uiir.Dir), // the parent's child direction (nil: none)
+	clip:   i32,
+	owner:  uiir.Node_Id,
+	layer:  Layer,
+	group:  uiir.Node_Id, // the focus group its children are in
+	nav:    u8,
+	igroup: uiir.Node_Id, // the focus group the node itself is in (its parent's)
+	inav:   u8,
+	dialog: uiir.Node_Id,
+	modal:  uiir.Node_Id,
+	fg:     core.Rgba,
+	cell:   bool, // a table row's children are cells
+	row:    bool, // a table's children are rows
+}
+
+ui_tree_elem :: proc(id: uiir.Node_Id, part := "uit") -> clay.ElementId {
+	return clay.ID(part, u32(u64(id)) ~ u32(u64(id) >> 32))
+}
+
+@(private = "file")
+uit_trusted :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
+	return int(n.provider) < len(t.providers) && t.providers[n.provider].trust == .Bundled
+}
+
+// A native its own bundled host hid: drawn nowhere.
+@(private = "file")
+uit_host_hidden :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {return .Hidden in n.flags && uit_trusted(t, n)}
+
+// Every node of a provider that is not bundled with a shown protected native under it.
+@(private = "file")
+uit_guarded :: proc(t: ^uiir.Tree) -> map[uiir.Node_Id]bool {
+	out := make(map[uiir.Node_Id]bool, 8, context.temp_allocator)
+	for &n, i in t.nodes {
+		if i == 0 || n.kind != .Native || uit_host_hidden(t, &n) do continue
+		p := n.parent
+		for d := 0; p != 0 && int(p) < len(t.nodes) && d <= uiir.MAX_DEPTH; d += 1 {
+			pn := &t.nodes[p]
+			if !uit_trusted(t, pn) do out[pn.id] = true
+			p = pn.parent
+		}
+	}
+	return out
+}
+
+// Builds t into the open Clay layout within bounds (x, y, w, h) and into the registry (it must be
+// &surface_registry, begun this frame): layers for dialogs and tooltips, native surfaces placed.
+// Hit regions and focus order follow in ui_tree_commit, once the layout is done. false (and why)
+// when nothing was built: no tree, a tree uiir_check refuses, or a registry not begun.
+ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Registry, bounds: [4]f32) -> (ok: bool, err: string) {
+	if state == nil || t == nil do return false, "no state or tree"
+	if reg != &surface_registry do return false, "not the window's registry"
+	if reg.elements.allocator.procedure == nil do return false, "the registry is not begun"
+	if msg := uiir.uiir_check(t); msg != "" do return false, msg
+	clear(&state.items)
+	clear(&state.order)
+	clear(&state.clips)
+	state.top_modal = 0
+	state.tree = t
+	uit_prune(state, t)
+	light := core.theme_is_light()
+	if !state.theme_ok || state.theme_tree != t || state.theme_gen != t.generation || state.theme_hash != t.theme.hash || state.theme.light != light {
+		state.theme = ui_tree_theme_resolve(t, light)
+		state.theme_tree, state.theme_gen, state.theme_hash, state.theme_ok = t, t.generation, t.theme.hash, true
+	}
+	// a field the core's text caught up with is no draft; one not typed in shows the core's text
+	for id, &f in state.fields {
+		idx := uit_index(t, id)
+		if idx == 0 do continue
+		text := uiir.str_get(t, t.nodes[idx].text)
+		if f.dirty && tf_text(&f.field) == text do f.dirty = false
+		else if !f.dirty && tf_text(&f.field) != text {
+			cur := f.field.cursor
+			clear(&f.field.buf)
+			f.field.cursor, f.field.anchor = 0, 0
+			tf_insert(&f.field, text)
+			f.field.cursor = uit_snap(text, min(cur, len(text)))
+			f.field.anchor = f.field.cursor
+		}
+	}
+	win := reg.win
+	if win.z <= 0 || win.w <= 0 do win = bounds
+	w := Walker{s = state, t = t, reg = reg, pal = &state.theme.ui, host = &state.theme.host, guarded = uit_guarded(t), bounds = bounds, win = win}
+	if t.root == 0 do return true, ""
+	root := ctx_root(&w)
+	if clay.UI(clay.ID("uit.root", u32(u64(t.nodes[t.root].id))))({
+		layout = {sizing = {clay.SizingFixed(bounds.z), clay.SizingFixed(bounds.w)}, layoutDirection = .TopToBottom},
+		backgroundColor = cc(w.pal.bg),
+		floating = {attachTo = .Root, offset = {bounds.x, bounds.y}, zIndex = 0},
+		clip = {horizontal = true, vertical = true},
+	}) {
+		root.clip = uit_clip_push(state, clay.ID("uit.root", u32(u64(t.nodes[t.root].id))), -1)
+		uit_node(&w, t.root, root)
+	}
+	// where the focused node is now (its chain, for focus_restore when it goes)
+	if state.focused != 0 {
+		if idx := uit_index(t, state.focused); idx != 0 {
+			clear(&state.focus_chain)
+			for p, d := idx, 0; p != 0 && d <= uiir.MAX_DEPTH; d += 1 {
+				inject_at(&state.focus_chain, 0, t.nodes[p].id)
+				p = t.nodes[p].parent
+			}
+		}
+	}
+	return true, ""
+}
+
+@(private = "file")
+ctx_root :: proc(w: ^Walker) -> Ctx {return {clip = -1, layer = .Chrome, fg = w.pal.fg}}
+
+@(private = "file")
+uit_index :: proc(t: ^uiir.Tree, id: uiir.Node_Id) -> u32 {
+	for n, i in t.nodes do if i > 0 && n.id == id do return u32(i)
+	return 0
+}
+
+@(private = "file")
+uit_snap :: proc(s: string, off: int) -> int {
+	o := clamp(off, 0, len(s))
+	for o > 0 && o < len(s) && s[o] & 0xc0 == 0x80 do o -= 1
+	return o
+}
+
+@(private = "file")
+uit_clip_push :: proc(s: ^UI_Tree_State, elem: clay.ElementId, parent: i32) -> i32 {
+	append(&s.clips, UI_Tree_Clip{elem, parent})
+	return i32(len(s.clips) - 1)
+}
+
+@(private = "file")
+uit_item :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, role := UI_Tree_Role.Node, event: uiir.Action_Ref = 0, hit := false, focus := false, id: uiir.Node_Id = 0) -> ^UI_Tree_Item {
+	nid := id != 0 ? id : w.t.nodes[i].id
+	w.s.items[nid] = UI_Tree_Item{index = i, elem = elem, clip = ctx.clip, owner = ctx.owner, group = ctx.igroup, nav = ctx.inav, dialog = ctx.dialog, modal = ctx.modal, role = role, event = event, hit = hit, focus = focus}
+	if hit || focus do append(&w.s.order, nid)
+	return &w.s.items[nid]
+}
+
+// The direction a node lays its children out in (tokens.ts childDir; nil: they stack or flow).
+@(private = "file")
+uit_child_dir :: proc(n: ^uiir.Node) -> Maybe(uiir.Dir) {
+	#partial switch n.kind {
+	case .Row, .Tabs: return .Row
+	case .Column, .Menu, .Tree, .Scroll, .Virtual_List, .Dialog: return .Column
+	case .Focus_Group, .Slot, .Split: return n.layout.dir
+	}
+	return nil
+}
+
+@(private = "file")
+uit_axis :: proc(s: uiir.Size, guard: bool) -> clay.SizingAxis {
+	lo, hi := max(s.min, 0), max(s.max, 0)
+	if guard do hi = 0
+	mm := clay.SizingConstraintsMinMax{px(lo), hi > 0 ? px(max(hi, lo)) : 0}
+	switch s.kind {
+	case .Fit:  return clay.SizingFit(mm)
+	case .Grow: return clay.SizingGrow(mm)
+	case .Fixed:
+		if guard do return clay.SizingFit(mm)
+		v := max(s.v, lo)
+		if hi > 0 do v = min(v, max(hi, lo))
+		return clay.SizingFixed(px(v))
+	case .Percent:
+		if guard do return clay.SizingFit(mm)
+		return clay.SizingPercent(clamp(s.v / 100, 0, 1))
+	}
+	return clay.SizingFit()
+}
+
+// A node's element: its layout in its parent's direction and its tokens (tokens.ts nodeStyle).
+@(private = "file")
+uit_decl :: proc(w: ^Walker, n: ^uiir.Node, guard: bool, dir: Maybe(uiir.Dir) = nil) -> clay.ElementDeclaration {
+	l := n.layout
+	d: clay.ElementDeclaration
+	d.layout.sizing = {uit_axis(l.w, guard), uit_axis(l.h, guard)}
+	d.layout.padding = {pu(f32(l.pad[3])), pu(f32(l.pad[1])), pu(f32(l.pad[0])), pu(f32(l.pad[2]))}
+	d.layout.childGap = pu(f32(l.gap))
+	row := false
+	if dd, has := dir.?; has do row = dd == .Row
+	d.layout.layoutDirection = row ? .LeftToRight : .TopToBottom
+	#partial switch n.kind {
+	case .Row, .Column, .Focus_Group, .Slot, .None, .Tabs:
+		// ALIGN: stretch, center, flex-end, flex-start, baseline (cross axis); JUSTIFY: start,
+		// center, end, ... (main axis). A row centres its children by default (uitree.css).
+		cross := l.align
+		if cross == 0 && row do cross = 1
+		main := l.justify
+		ax := [5]clay.LayoutAlignmentX{.Left, .Center, .Right, .Left, .Left}
+		ay := [5]clay.LayoutAlignmentY{.Top, .Center, .Bottom, .Top, .Top}
+		mx := [5]clay.LayoutAlignmentX{.Left, .Center, .Right, .Left, .Center}
+		my := [5]clay.LayoutAlignmentY{.Top, .Center, .Bottom, .Top, .Center}
+		c, m := int(min(cross, 4)), int(min(main, 4))
+		if row do d.layout.childAlignment = {mx[m], ay[c]}
+		else do d.layout.childAlignment = {ax[c], my[m]}
+	}
+	if c, ok := ui_tree_token_color(w.t, n.style.bg); ok do d.backgroundColor = cc(c)
+	else if .Selected in n.flags do d.backgroundColor = cc(w.pal.sel)
+	if c, ok := ui_tree_token_color(w.t, n.style.border); ok do d.border = {color = cc(c), width = clay.BorderOutside(pu(1))}
+	if n.style.radius != 0 && int(n.style.radius) <= len(w.t.theme.tokens) {
+		if r, ok := uit_parse_len(uiir.str_get(w.t, w.t.theme.tokens[n.style.radius - 1].value)); ok do d.cornerRadius = clay.CornerRadiusAll(px(r))
+	}
+	if .Clip in n.flags && !guard do d.clip = {horizontal = true, vertical = true}
+	return d
+}
+
+// A node's text colour and weight: its tone, its fg token, disabled at half.
+@(private = "file")
+uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
+	c := inherit
+	switch min(n.style.tone, 5) {
+	case 1: c = w.pal.muted
+	case 2: c = w.pal.accent
+	case 3: c = w.pal.ok
+	case 4: c = w.pal.warn
+	case 5: c = w.pal.danger
+	}
+	if fc, ok := ui_tree_token_color(w.t, n.style.fg); ok do c = fc
+	if .Disabled in n.flags do c = with_alpha(c, 0.5)
+	return c
+}
+
+@(private = "file")
+uit_weight :: proc(n: ^uiir.Node) -> u16 {
+	switch min(n.style.weight, 3) {
+	case 2: return WEIGHT_HEADER
+	case 3: return WEIGHT_BOLD
+	}
+	return WEIGHT_REGULAR
+}
+
+// The width a node had last frame (what its text wraps or clips to), else the tree's.
+@(private = "file")
+uit_room :: proc(w: ^Walker, elem: clay.ElementId) -> f32 {
+	if d := clay.GetElementData(elem); d.found && d.boundingBox.width > 0 do return d.boundingBox.width
+	return w.bounds.z
+}
+
+@(private = "file")
+uit_hover :: proc(w: ^Walker, id: uiir.Node_Id) -> f32 {
+	target := f32(w.s.hover == id ? 1 : 0)
+	f, seen := w.s.fades[id]
+	if !seen {
+		if target == 0 do return 0
+		f = {from = 0, to = 0, value = 0}
+	}
+	if state.settings.reduce_motion do f = {from = target, to = target, value = target}
+	if f.to != target do f.from, f.to, f.t0 = f.value, target, time.tick_now()
+	k := f32(time.duration_seconds(time.tick_since(f.t0)) / time.duration_seconds(DUR_HOVER))
+	if k >= 1 do f.value = f.to
+	else do f.value = f.from + (f.to - f.from) * (1 - (1 - k) * (1 - k) * (1 - k))
+	w.s.fades[id] = f
+	return f.value
+}
+
+@(private = "file")
+uit_icon :: proc(name: string) -> core.Icon {
+	if name == "" do return .None
+	names := reflect.enum_field_names(core.Icon)
+	vals := reflect.enum_field_values(core.Icon)
+	outer: for nm, i in names {
+		if len(nm) != len(name) do continue
+		for j in 0 ..< len(nm) {
+			a, b := nm[j], name[j]
+			if b == '-' || b == ' ' do b = '_'
+			if a >= 'A' && a <= 'Z' do a += 32
+			if b >= 'A' && b <= 'Z' do b += 32
+			if a != b do continue outer
+		}
+		return core.Icon(vals[i])
+	}
+	return .None
+}
+
+@(private = "file")
+uit_label :: proc(w: ^Walker, n: ^uiir.Node) -> string {
+	if s := uiir.str_get(w.t, n.text); s != "" do return s
+	return uiir.str_get(w.t, n.sem.label)
+}
+
+@(private = "file")
+uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
+	for c := n.first_child; c != 0; c = w.t.nodes[c].next_sibling do uit_node(w, c, ctx)
+}
+
+// The natives under i (not under another native), shown alone in a guarded node's place.
+@(private = "file")
+uit_natives_under :: proc(w: ^Walker, i: u32, ctx: Ctx, depth := 0) {
+	if depth > uiir.MAX_DEPTH do return
+	for c := w.t.nodes[i].first_child; c != 0; c = w.t.nodes[c].next_sibling {
+		cn := &w.t.nodes[c]
+		if cn.kind == .Native do uit_native(w, c, ctx)
+		else do uit_natives_under(w, c, ctx, depth + 1)
+	}
+}
+
+@(private = "file")
+uit_activation :: proc(n: ^uiir.Node) -> uiir.Event_Kind {
+	#partial switch n.kind {
+	case .Toggle:           return .Toggle
+	case .Tab, .Tree_Item:  return .Select
+	case .Field:            return .Submit
+	case .Button, .Menu_Item: return n.events[.Select] != 0 && n.events[.Press] == 0 ? .Select : .Press
+	}
+	return .Press
+}
+
+@(private = "file")
+uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
+	t := w.t
+	n := &t.nodes[i]
+	if n.kind == .Native {
+		uit_native(w, i, parent)
+		return
+	}
+	trusted := uit_trusted(t, n)
+	guard := !trusted && w.guarded[n.id]
+	id := n.id
+	elem := ui_tree_elem(id)
+	if .Hidden in n.flags || (guard && n.kind in LEAF_KINDS) {
+		if !guard do return
+		if clay.UI(elem)({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}, layoutDirection = .TopToBottom}}) {
+			uit_natives_under(w, i, parent)
+		}
+		return
+	}
+	if n.kind == .Slot && n.first_child == 0 do return
+	ctx := parent
+	ctx.igroup, ctx.inav = parent.group, parent.nav
+	ctx.dir = uit_child_dir(n)
+	ctx.fg = uit_fg(w, n, parent.fg)
+	ctx.row, ctx.cell = false, false
+	disabled := .Disabled in n.flags
+	focusable := !disabled && (n.focus.focusable || n.kind in INTERACTIVE_KINDS)
+	has_event := false
+	for r in n.events do if r != 0 do has_event = true
+	hit := !disabled && (n.kind in INTERACTIVE_KINDS || has_event || n.focus.focusable)
+	pal := w.pal
+	weight := uit_weight(n)
+
+	// a focus group: its arrows (the node's, else the kind's own)
+	if n.kind == .Focus_Group || n.kind == .Menu || n.kind == .Tree || n.kind == .Tabs || n.focus.group_nav != 0 {
+		ctx.group = id
+		ctx.nav = n.focus.group_nav
+		if ctx.nav == 0 do ctx.nav = n.kind == .Tabs ? 2 : 1
+	}
+	if parent.cell {
+		// a table cell: padded, a line under it
+		d := uit_decl(w, n, guard, ctx.dir)
+		d.layout.sizing.width = clay.SizingGrow()
+		d.layout.padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}
+		d.border = {color = cc(pal.line), width = {bottom = pu(1)}}
+		if clay.UI(ui_tree_elem(id, "uit.cell"))(d) {
+			uit_kind(w, i, ctx, parent, guard, elem, focusable, hit, weight)
+		}
+		return
+	}
+	uit_kind(w, i, ctx, parent, guard, elem, focusable, hit, weight)
+}
+
+@(private = "file")
+uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem: clay.ElementId, focusable, hit: bool, weight: u16) {
+	t := w.t
+	s := w.s
+	n := &t.nodes[i]
+	id := n.id
+	pal := w.pal
+	ctx := ctx_in
+	trusted := uit_trusted(t, n)
+	ev := n.events[uit_activation(n)]
+	focused := s.focused == id
+	ring :: proc(d: ^clay.ElementDeclaration, on: bool, pal: ^UI_Tree_Palette) {
+		if on do d.border = {color = cc(pal.accent), width = clay.BorderOutside(pu(2))}
+	}
+	switch n.kind {
+	case .None, .Row, .Column, .Slot, .Focus_Group, .Menu, .Tree, .Tabs, .Table:
+		d := uit_decl(w, n, guard, ctx.dir)
+		#partial switch n.kind {
+		case .Menu:
+			d.layout.padding = {pu(SP_1), pu(SP_1), pu(SP_1), pu(SP_1)}
+			if d.backgroundColor == {} do d.backgroundColor = cc(pal.pop)
+			if d.border.width == {} do d.border = {color = cc(pal.line), width = clay.BorderOutside(pu(1))}
+			if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(8))
+		case .Tabs:
+			if d.layout.childGap == 0 do d.layout.childGap = pu(2)
+			d.border = {color = cc(pal.line), width = {bottom = pu(1)}}
+		case .Table:
+			d.layout.sizing.width = clay.SizingGrow()
+			ctx.row = true
+		}
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		if clay.UI(elem)(d) do uit_kids_table(w, n, ctx)
+	case .Stack:
+		// children over each other (grid-area 1/1): the first in the flow, the rest floating on it
+		d := uit_decl(w, n, guard, nil)
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		if clay.UI(elem)(d) {
+			k := 0
+			for c := n.first_child; c != 0; c = t.nodes[c].next_sibling {
+				if k == 0 {
+					uit_node(w, c, ctx)
+				} else if clay.UI(clay.ID("uit.stack", u32(u64(t.nodes[c].id))))({
+					layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}},
+					floating = {attachTo = .Parent, zIndex = i16(ctx.layer), clipTo = .AttachedParent},
+				}) {
+					uit_node(w, c, ctx)
+				}
+				k += 1
+			}
+		}
+	case .Grid:
+		// repeat(auto-fill, minmax(160px, 1fr)), gap 8: rows of as many cells as fit last frame
+		d := uit_decl(w, n, guard, .Column)
+		if d.layout.childGap == 0 do d.layout.childGap = pu(SP_2)
+		gap := f32(d.layout.childGap)
+		cols := max(1, int((uit_room(w, elem) + gap) / (px(UIT_GRID_MIN) + gap)))
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		if clay.UI(elem)(d) {
+			c := n.first_child
+			for c != 0 {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = d.layout.childGap}}) {
+					for k := 0; k < cols && c != 0; k += 1 {
+						if clay.UI()({layout = {sizing = {clay.SizingGrow({min = px(UIT_GRID_MIN)}), clay.SizingFit()}}}) do uit_node(w, c, ctx)
+						c = t.nodes[c].next_sibling
+					}
+				}
+			}
+		}
+	case .Split:
+		uit_split(w, i, ctx, guard, elem)
+	case .Scroll, .Virtual_List:
+		d := uit_decl(w, n, guard, .Column)
+		off := s.scroll[id]
+		if !guard do d.clip = {horizontal = true, vertical = true, childOffset = {-off.x, -off.y}}
+		uit_item(w, i, ctx, elem, role = .Scroll, event = ev, hit = !guard, focus = focusable)
+		if clay.UI(elem)(d) {
+			if !guard do ctx.clip = uit_clip_push(s, elem, ctx.clip)
+			if n.kind == .Scroll || guard {
+				uit_kids(w, n, ctx)
+			} else {
+				// only the rows in view (a fixed row height: the first row's, else 28)
+				count := 0
+				for c := n.first_child; c != 0; c = t.nodes[c].next_sibling do count += 1
+				row_h := f32(UIT_VLIST_ROW_H)
+				if f := n.first_child; f != 0 && t.nodes[f].layout.h.kind == .Fixed && t.nodes[f].layout.h.v > 0 do row_h = t.nodes[f].layout.h.v
+				row_h = px(row_h)
+				view_h := px(600)
+				if dd := clay.GetElementData(elem); dd.found && dd.boundingBox.height > 0 do view_h = dd.boundingBox.height
+				from := max(0, int(off.y / row_h) - UIT_VLIST_OVERSCAN)
+				to := min(count, int((off.y + view_h) / row_h + 0.999) + UIT_VLIST_OVERSCAN)
+				if from > 0 do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(from) * row_h)}}}) {}
+				k := 0
+				for c := n.first_child; c != 0; c = t.nodes[c].next_sibling {
+					if k >= from && k < to do uit_node(w, c, ctx)
+					k += 1
+				}
+				if to < count do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(f32(count - to) * row_h)}}}) {}
+			}
+		}
+	case .Spacer:
+		d := uit_decl(w, n, guard, nil)
+		row := false
+		if pd, has := parent.dir.?; has do row = pd == .Row
+		if n.layout.w.kind == .Fit && n.layout.h.kind == .Fit {
+			if row do d.layout.sizing.width = clay.SizingGrow()
+			else do d.layout.sizing.height = clay.SizingGrow()
+		}
+		if clay.UI(elem)(d) {}
+	case .Separator:
+		d := uit_decl(w, n, guard, nil)
+		row := false
+		if pd, has := parent.dir.?; has do row = pd == .Row
+		d.backgroundColor = cc(pal.line)
+		d.layout.sizing = row ? {clay.SizingFixed(px(1)), clay.SizingGrow()} : {clay.SizingGrow(), clay.SizingFixed(px(1))}
+		if clay.UI(elem)(d) {}
+	case .Text:
+		d := uit_decl(w, n, guard, .Row)
+		wrap, clipped := .Wrap in n.flags, .Clip in n.flags && !guard
+		if (wrap || clipped) && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		text := uiir.str_get(t, n.text)
+		room := uit_room(w, elem) - f32(d.layout.padding.left + d.layout.padding.right)
+		shown := ui_tree_text_lines(text, room, weight, wrap, clipped)
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		ring(&d, focused && focusable, pal)
+		if clay.UI(elem)(d) {
+			if shown != "" do clay.TextDynamic(shown, txt_wrap(ctx.fg, weight, .Newlines))
+			uit_kids(w, n, ctx)
+		}
+	case .Icon:
+		d := uit_decl(w, n, guard, nil)
+		d.layout.sizing = {clay.SizingFixed(px(ICON_SIZE)), clay.SizingFixed(px(ICON_SIZE))}
+		d.layout.childAlignment = {.Center, .Center}
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		if clay.UI(elem)(d) {
+			name := uiir.str_get(t, n.icon)
+			if name == "" do name = uiir.str_get(t, n.text)
+			if ic := uit_icon(name); ic != .None do icon(ic, ctx.fg, ICON_SIZE)
+		}
+	case .Badge:
+		d := uit_decl(w, n, guard, .Row)
+		d.layout.childGap = pu(SP_1)
+		d.layout.childAlignment = {y = .Center}
+		col := n.style.tone != 0 || n.style.fg != 0 ? ctx.fg : pal.accent
+		if clay.UI(elem)(d) {
+			if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, col, ICON_SIZE_SM)
+			ui_badge(uiir.str_get(t, n.text), col)
+		}
+	case .Markdown, .Diff:
+		d := uit_decl(w, n, guard, .Column)
+		if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		room := uit_room(w, elem)
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		if clay.UI(elem)(d) do uit_doc(w, n, ctx, room)
+	case .Button, .Menu_Item, .Tab:
+		d := uit_decl(w, n, guard, .Row)
+		d.layout.childGap = pu(6)
+		d.layout.childAlignment = {y = .Center}
+		if d.layout.padding == {} do d.layout.padding = {pu(10), pu(10), 0, 0}
+		if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingFit({min = px(UIT_ROW_H)})
+		if n.kind == .Menu_Item && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
+		h := .Disabled in n.flags ? 0 : uit_hover(w, id)
+		base := core.Rgba{}
+		if n.kind == .Button {
+			base = pal.pop
+			if d.border.width == {} do d.border = {color = cc(pal.line), width = clay.BorderOutside(pu(1))}
+		}
+		if c, ok := ui_tree_token_color(t, n.style.bg); ok do base = c
+		else if .Selected in n.flags && n.kind != .Tab do base = pal.sel
+		hov := pal.hover
+		d.backgroundColor = cc(uit_over(base, with_alpha(hov, h)))
+		fg := ctx.fg
+		if n.kind == .Tab && .Selected in n.flags {
+			fg = pal.accent
+			d.border = {color = cc(pal.accent), width = {bottom = pu(2)}}
+		}
+		ring(&d, focused, pal)
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		if clay.UI(elem)(d) {
+			if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, fg, ICON_SIZE_SM)
+			if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(fg, weight))
+			if n.kind != .Tab do uit_kids(w, n, ctx)
+		}
+	case .Toggle:
+		d := uit_decl(w, n, guard, .Row)
+		d.layout.childGap = pu(6)
+		d.layout.childAlignment = {y = .Center}
+		if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingFit({min = px(UIT_ROW_H)})
+		ring(&d, focused, pal)
+		on := .Selected in n.flags
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		if clay.UI(elem)(d) {
+			track := on ? pal.accent : pal.line
+			if clay.UI()({
+				layout = {sizing = {clay.SizingFixed(px(28)), clay.SizingFixed(px(16))}, padding = {on ? pu(14) : pu(2), 0, pu(2), 0}},
+				backgroundColor = cc(.Disabled in n.flags ? with_alpha(track, 0.5) : track),
+				cornerRadius = clay.CornerRadiusAll(px(8)),
+			}) {
+				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(12)), clay.SizingFixed(px(12))}}, backgroundColor = cc(pal.fg), cornerRadius = clay.CornerRadiusAll(px(6))}) {}
+			}
+			if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(ctx.fg, weight))
+		}
+	case .Field:
+		uit_field(w, i, ctx, guard, elem, focusable, hit)
+	case .Tree_Item:
+		d := uit_decl(w, n, guard, .Column)
+		d.backgroundColor = {}
+		if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		if clay.UI(elem)(d) {
+			h := .Disabled in n.flags ? 0 : uit_hover(w, id)
+			lbg := .Selected in n.flags ? pal.sel : core.Rgba{}
+			ld := clay.ElementDeclaration {
+				layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(UIT_ROW_H)})}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(6), childAlignment = {y = .Center}},
+				backgroundColor = cc(uit_over(lbg, with_alpha(pal.hover, h))),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			}
+			ring(&ld, focused, pal)
+			if clay.UI(ui_tree_elem(id, "uit.label"))(ld) {
+				if n.first_child != 0 do icon(s.collapsed[id] ? .Chevron_Right : .Chevron_Down, pal.muted, ICON_SIZE_SM)
+				if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, ctx.fg, ICON_SIZE_SM)
+				if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(ctx.fg, weight))
+			}
+			if n.first_child != 0 && (!s.collapsed[id] || guard) {
+				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_4), 0, 0, 0}, layoutDirection = .TopToBottom}}) do uit_kids(w, n, ctx)
+			}
+		}
+	case .Dialog:
+		uit_dialog(w, i, ctx, guard, elem, trusted)
+	case .Tooltip:
+		uit_tooltip(w, i, ctx, parent)
+	case .Surface:
+		d := uit_decl(w, n, guard, nil)
+		if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingGrow()
+		mirror := .Mirror in n.flags
+		if mirror {
+			d.layout.childAlignment = {.Center, .Center}
+			if d.backgroundColor == {} do d.backgroundColor = cc(pal.rail)
+		}
+		w.reg.elements[id] = elem
+		layer := ctx.layer == .Chrome ? Layer.Surfaces : ctx.layer
+		surface_place(n.surface.view, n.surface.kind, id, 0, layer, !mirror)
+		uit_item(w, i, ctx, elem, event = ev, hit = hit && !mirror, focus = focusable && !mirror)
+		if clay.UI(elem)(d) {
+			if mirror do clay.TextDynamic("Shown in another pane", txt_single(pal.muted, FONT_UI_SMALL))
+		}
+	case .Native:
+		uit_native(w, i, parent)
+	}
+}
+
+// Draws over on base (both with alpha).
+@(private = "file")
+uit_over :: proc(base, over: core.Rgba) -> core.Rgba {
+	if over.a == 0 do return base
+	if base.a == 0 do return over
+	k := f32(over.a) / 255
+	c := mix(base, {over.r, over.g, over.b, base.a}, k)
+	return c
+}
+
+@(private = "file")
+uit_kids_table :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
+	if !ctx.row {
+		uit_kids(w, n, ctx)
+		return
+	}
+	for c := n.first_child; c != 0; c = w.t.nodes[c].next_sibling {
+		cn := &w.t.nodes[c]
+		if cn.kind == .Native || .Hidden in cn.flags {
+			uit_node(w, c, ctx)
+			continue
+		}
+		// a row: its children are cells
+		rc := ctx
+		rc.row, rc.cell = false, true
+		if clay.UI(ui_tree_elem(cn.id, "uit.row"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
+			for cc_ := cn.first_child; cc_ != 0; cc_ = w.t.nodes[cc_].next_sibling do uit_node(w, cc_, rc)
+		}
+	}
+}
+
+// A markdown node as paragraphs (headings bold, code in the mono face), a diff as lines in their
+// colours (added, removed, hunk headers).
+@(private = "file")
+uit_doc :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx, room: f32) {
+	text := uiir.str_get(w.t, n.text)
+	rest := text
+	code := false
+	for line in strings.split_lines_iterator(&rest) {
+		l := strings.trim_right(line, "\r")
+		col, weight := ctx.fg, u16(WEIGHT_REGULAR)
+		if n.kind == .Diff {
+			weight = FONT_MONO
+			switch {
+			case strings.has_prefix(l, "@@"):                                       col = w.pal.accent
+			case strings.has_prefix(l, "+") && !strings.has_prefix(l, "+++"):        col = w.pal.ok
+			case strings.has_prefix(l, "-") && !strings.has_prefix(l, "---"):        col = w.pal.danger
+			case strings.has_prefix(l, "diff ") || strings.has_prefix(l, "index "): col = w.pal.muted
+			}
+			shown := ui_tree_text_lines(l, room, weight, clip_lines = true)
+			clay.TextDynamic(shown == "" ? " " : shown, txt_single(col, weight))
+			continue
+		}
+		if strings.has_prefix(l, "```") {
+			code = !code
+			continue
+		}
+		if code {
+			uit_text(ui_tree_text_lines(l, room, FONT_MONO, clip_lines = true), txt_single(col, FONT_MONO))
+			continue
+		}
+		if h := strings.trim_left(l, "#"); len(h) < len(l) && len(l) - len(h) <= 6 && strings.has_prefix(h, " ") {
+			l, weight = strings.trim_space(h), WEIGHT_BOLD
+		}
+		if l == "" {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(SP_2))}}}) {}
+			continue
+		}
+		uit_text(ui_tree_text_lines(l, room, weight, wrap = true), txt_wrap(col, weight, .Newlines))
+	}
+}
+
+@(private = "file")
+uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, guard: bool, elem: clay.ElementId) {
+	t, s := w.t, w.s
+	n := &t.nodes[i]
+	ctx := ctx_in
+	row := n.layout.dir == .Row
+	d := uit_decl(w, n, guard, n.layout.dir)
+	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+	if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingGrow()
+	ratio := s.splits[uit_split_key(n^)] or_else 0.5
+	uit_item(w, i, ctx, elem)
+	handle := ui_tree_elem(n.id, "uit.split")
+	if clay.UI(elem)(d) {
+		first := n.first_child
+		if first == 0 do return
+		pane := clay.Sizing{clay.SizingPercent(ratio), clay.SizingGrow()}
+		if !row do pane = {clay.SizingGrow(), clay.SizingPercent(ratio)}
+		if clay.UI(ui_tree_elem(n.id, "uit.pane"))({layout = {sizing = pane, layoutDirection = .TopToBottom}, clip = guard ? {} : {horizontal = true, vertical = true}}) {
+			pc := ctx
+			if !guard do pc.clip = uit_clip_push(s, ui_tree_elem(n.id, "uit.pane"), ctx.clip)
+			uit_node(w, first, pc)
+		}
+		if t.nodes[first].next_sibling == 0 do return
+		hs := row ? clay.Sizing{clay.SizingFixed(px(UIT_SPLIT_HANDLE)), clay.SizingGrow()} : clay.Sizing{clay.SizingGrow(), clay.SizingFixed(px(UIT_SPLIT_HANDLE))}
+		on := s.focused == n.id || s.drag == n.id || s.hover == n.id
+		if clay.UI(handle)({layout = {sizing = hs}, backgroundColor = cc(on ? w.pal.accent : w.pal.line)}) {}
+		uit_item(w, i, ctx, handle, role = .Split_Handle, hit = true, focus = true)
+		if clay.UI(ui_tree_elem(n.id, "uit.rest"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = row ? .LeftToRight : .TopToBottom}, clip = guard ? {} : {horizontal = true, vertical = true}}) {
+			pc := ctx
+			if !guard do pc.clip = uit_clip_push(s, ui_tree_elem(n.id, "uit.rest"), ctx.clip)
+			for c := t.nodes[first].next_sibling; c != 0; c = t.nodes[c].next_sibling do uit_node(w, c, pc)
+		}
+	}
+}
+
+// A split's ratio set from a drag or a key: within [0.1, 0.9] and leaving each pane its least
+// side (UIT_SPLIT_MIN, or its first child's own min).
+@(private = "file")
+uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
+	t := s.tree
+	n := &t.nodes[i]
+	lo, hi := f32(0.1), f32(0.9)
+	{
+		if b := clay.GetElementData(ui_tree_elem(n.id)); b.found {
+			total := n.layout.dir == .Row ? b.boundingBox.width : b.boundingBox.height
+			if total > 0 {
+				min_a, min_b := f32(UIT_SPLIT_MIN), f32(UIT_SPLIT_MIN)
+				if f := n.first_child; f != 0 {
+					fl := t.nodes[f].layout
+					min_a = max(min_a, n.layout.dir == .Row ? fl.w.min : fl.h.min)
+					if g := t.nodes[f].next_sibling; g != 0 {
+						gl := t.nodes[g].layout
+						min_b = max(min_b, n.layout.dir == .Row ? gl.w.min : gl.h.min)
+					}
+				}
+				lo = max(lo, px(min_a) / total)
+				hi = min(hi, 1 - (px(min_b) + px(UIT_SPLIT_HANDLE)) / total)
+			}
+		}
+	}
+	v := r != r ? 0.5 : r
+	if lo > hi do v = clamp(f32(0.5), 0.1, 0.9)
+	else do v = clamp(v, lo, hi)
+	s.splits[uit_split_key(n^)] = v
+}
+
+@(private = "file")
+uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, guard: bool, elem: clay.ElementId, focusable, hit: bool) {
+	t, s := w.t, w.s
+	n := &t.nodes[i]
+	id := n.id
+	pal := w.pal
+	multi := .Wrap in n.flags
+	focused := s.focused == id
+	d := uit_decl(w, n, guard, .Row)
+	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+	if n.layout.h.kind == .Fit do d.layout.sizing.height = multi ? clay.SizingFit({min = px(UIT_ROW_H)}) : clay.SizingFixed(px(UIT_ROW_H))
+	if d.layout.padding == {} do d.layout.padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}
+	d.layout.childAlignment = {y = multi ? .Top : .Center}
+	if d.backgroundColor == {} do d.backgroundColor = cc(pal.rail)
+	d.border = {color = cc(focused ? pal.accent : pal.line), width = clay.BorderOutside(pu(focused ? 2 : 1))}
+	d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
+	text := uiir.str_get(t, n.text)
+	cursor := len(text)
+	marked := ""
+	if f, ok := &s.fields[id]; ok {
+		text = tf_text(&f.field)
+		cursor = f.field.cursor
+		if focused && len(s.marked) > 0 {
+			marked = string(s.marked[:])
+			shown, lo, _ := tf_display(&f.field, marked)
+			text, cursor = shown, lo + clamp(s.ime_caret, 0, len(marked))
+		}
+	}
+	room := uit_room(w, elem) - f32(d.layout.padding.left + d.layout.padding.right)
+	// single line: scrolled so the caret shows
+	scroll_x := f32(0)
+	if !multi && focused {
+		cx := text_w(text[:uit_snap(text, cursor)])
+		scroll_x = max(0, cx - (room - px(CARET_W + 4)))
+	}
+	d.clip = {horizontal = true, vertical = true, childOffset = {-scroll_x, 0}}
+	text_elem := ui_tree_elem(id, "uit.text")
+	it := uit_item(w, i, ctx, elem, event = n.events[.Submit], hit = hit, focus = focusable)
+	it.text = text_elem
+	if clay.UI(elem)(d) {
+		if clay.UI(text_elem)({layout = {sizing = {multi ? clay.SizingGrow() : clay.SizingFit(), clay.SizingFit()}}}) {
+			if text == "" {
+				if ph := uiir.str_get(t, n.sem.desc); ph != "" do uit_text(clip(ph, room), txt_single(pal.muted))
+			} else if multi {
+				uit_text(ui_tree_text_lines(text, room, wrap = true), txt_wrap(ctx.fg, WEIGHT_REGULAR, .Newlines))
+			} else {
+				clay.TextDynamic(text, txt_single(ctx.fg))
+			}
+			if focused && !multi {
+				cx := text_w(text[:uit_snap(text, cursor)])
+				if clay.UI(ui_tree_elem(id, "uit.caret"))({layout = {sizing = {clay.SizingFixed(px(CARET_W)), clay.SizingFixed(px(16))}}, backgroundColor = cc(pal.accent), floating = {attachTo = .Parent, attachment = {.LeftCenter, .LeftCenter}, offset = {cx, 0}, zIndex = i16(ctx.layer), clipTo = .AttachedParent}}) {}
+			}
+		}
+	}
+}
+
+@(private = "file")
+uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, guard: bool, elem: clay.ElementId, trusted: bool) {
+	t, s := w.t, w.s
+	n := &t.nodes[i]
+	id := n.id
+	pal := w.pal
+	ctx := ctx_in
+	// only a bundled provider's dialog is modal: another's floats under every host modal layer
+	modal := trusted && .Modal in n.flags
+	layer := modal ? Layer.Modal : Layer.Popover
+	z := i16(layer)
+	scrim_node := uiir.node_id_make("deckhand.uit.scrim", id, "")
+	scrim_elem := ui_tree_elem(id, "uit.scrim")
+	w.reg.elements[id] = elem
+	if modal do w.reg.elements[scrim_node] = scrim_elem
+	layer_open(layer, id, modal, modal, blocks_below = modal)
+	defer layer_close()
+	if modal {
+		layer_claim(scrim_node)
+		if clay.UI(scrim_elem)({
+			layout = {sizing = {clay.SizingFixed(w.win.z), clay.SizingFixed(w.win.w)}},
+			backgroundColor = cc(pal.scrim),
+			floating = {attachTo = .Root, offset = {w.win.x, w.win.y}, zIndex = z},
+		}) {}
+		s.top_modal = id
+	}
+	ctx.owner, ctx.layer, ctx.clip, ctx.dialog = id, layer, -1, id
+	ctx.group, ctx.nav = 0, 0
+	if modal do ctx.modal = id
+	d := uit_decl(w, n, guard, .Column)
+	maxw := max(w.win.z - px(16), px(80))
+	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingFit({min = min(px(420), maxw), max = maxw})
+	if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingFit({max = max(w.win.w - px(32), px(80))})
+	if d.layout.padding == {} do d.layout.padding = {pu(16), pu(16), pu(16), pu(16)}
+	if d.layout.childGap == 0 do d.layout.childGap = pu(10)
+	if d.backgroundColor == {} do d.backgroundColor = cc(pal.pop)
+	if d.border.width == {} do d.border = {color = cc(pal.line), width = clay.BorderOutside(pu(1))}
+	if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(12))
+	off := s.scroll[id]
+	if !guard do d.clip = {vertical = true, childOffset = {0, -off.y}}
+	d.floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, zIndex = z}
+	uit_item(w, i, ctx, elem, role = .Scroll, hit = true)
+	if clay.UI(elem)(d) {
+		if !guard do ctx.clip = uit_clip_push(s, elem, -1)
+		if title := uiir.str_get(t, n.text); title != "" do clay.TextDynamic(title, txt_single(ctx.fg, WEIGHT_HEADER))
+		uit_kids(w, n, ctx)
+	}
+}
+
+@(private = "file")
+uit_tooltip :: proc(w: ^Walker, i: u32, ctx: Ctx, parent: Ctx) {
+	t, s := w.t, w.s
+	n := &t.nodes[i]
+	host_i := n.parent
+	if host_i == 0 do return
+	host := t.nodes[host_i].id
+	// shown while its parent is hovered or focused
+	if s.hover != host && s.focused != host do return
+	hit, ok := s.items[host]
+	if !ok do return
+	b := clay.GetElementData(hit.elem)
+	if !b.found do return
+	text := uiir.str_get(t, n.text)
+	if text == "" do return
+	pref_w := min(text_w(text, FONT_UI_SMALL) + px(2 * SP_2) + 1, px(280))
+	p := place_popover({b.boundingBox.x, b.boundingBox.y, b.boundingBox.width, b.boundingBox.height}, pref_w, px(26), w.win.z, w.win.w)
+	elem := ui_tree_elem(n.id)
+	w.reg.elements[n.id] = elem
+	layer_open(.Tooltip, n.id, false, false)
+	defer layer_close()
+	if clay.UI(elem)({
+		layout = {sizing = {clay.SizingFit({max = p.w}), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
+		backgroundColor = cc(w.host.pop),
+		border = {color = cc(w.host.line), width = clay.BorderOutside(pu(1))},
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		floating = {attachTo = .Root, offset = {w.win.x + p.x, w.win.y + p.y}, zIndex = i16(Layer.Tooltip), pointerCaptureMode = .Passthrough},
+	}) {
+		uit_text(ui_tree_text_lines(text, p.w - px(2 * SP_2), FONT_UI_SMALL, wrap = true), txt_wrap(w.host.fg, FONT_UI_SMALL, .Newlines))
+	}
+}
+
+// The words a protected native shows are the host's (Renderer.tsx NATIVE_TEXT).
+UIT_NATIVE_APPROVAL :: "Approval needed"
+UIT_NATIVE_APPROVAL_NOTE :: "Review it in Deckhand’s confirmation bar. Nothing here approves it for you."
+UIT_NATIVE_ATTENTION :: "Needs you"
+UIT_NATIVE_RECOVERY :: "This part of the interface could not be shown"
+UIT_NATIVE_RELOAD :: "Reload interface"
+
+// The id of a recovery notice's reload button.
+ui_tree_recover_id :: proc(native: uiir.Node_Id) -> uiir.Node_Id {return uiir.node_id_make("deckhand.uit.recover", native, "")}
+
+// A protected native, in the host's palette and words; nothing of the node but its kind, its
+// provider (an origin's name) and a recovery's own detail (bundled only: uiir_check).
+@(private = "file")
+uit_native :: proc(w: ^Walker, i: u32, ctx: Ctx) {
+	t := w.t
+	n := &t.nodes[i]
+	if uit_host_hidden(t, n) do return
+	ctx := ctx
+	ctx.igroup, ctx.inav = ctx.group, ctx.nav
+	h := w.host
+	elem := ui_tree_elem(n.id)
+	uit_item(w, i, ctx, elem)
+	edge := h.line
+	#partial switch n.native {
+	case .Approval:  edge = h.warn
+	case .Attention: edge = h.accent
+	case .Recovery:  edge = h.danger
+	}
+	if n.native == .Origin_Label {
+		prov := int(n.provider) < len(t.providers) ? uiir.str_get(t, t.providers[n.provider].id) : "Deckhand"
+		if clay.UI(elem)({
+			layout = {sizing = {clay.SizingFit(), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(2), pu(2)}},
+			backgroundColor = cc(h.pop),
+			border = {color = cc(h.line), width = clay.BorderOutside(pu(1))},
+			cornerRadius = clay.CornerRadiusAll(px(9)),
+		}) {
+			clay.TextDynamic(fmt.tprintf("From %s", prov), txt_single(h.muted, FONT_UI_SMALL))
+		}
+		return
+	}
+	if clay.UI(ui_tree_elem(n.id, "uit.native"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(6))}}) {
+		if clay.UI(elem)({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(10), pu(10)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
+			backgroundColor = cc(h.pop),
+			border = {color = cc(edge), width = clay.BorderOutside(pu(1))},
+			cornerRadius = clay.CornerRadiusAll(px(10)),
+		}) {
+			#partial switch n.native {
+			case .Approval:
+				clay.TextDynamic(UIT_NATIVE_APPROVAL, txt_single(h.fg, WEIGHT_HEADER))
+				clay.TextDynamic(ui_tree_text_lines(UIT_NATIVE_APPROVAL_NOTE, max(uit_room(w, elem) - px(2 * SP_3), px(80)), wrap = true), txt_wrap(h.muted, WEIGHT_REGULAR, .Newlines))
+			case .Attention:
+				clay.TextDynamic(UIT_NATIVE_ATTENTION, txt_single(h.muted))
+			case .Recovery:
+				title := uiir.str_get(t, n.text)
+				if title == "" do title = UIT_NATIVE_RECOVERY
+				clay.TextDynamic(ui_tree_text_lines(title, max(uit_room(w, elem) - px(2 * SP_3), px(80)), WEIGHT_HEADER, wrap = true), txt_wrap(h.fg, WEIGHT_HEADER, .Newlines))
+				rid := ui_tree_recover_id(n.id)
+				belem := ui_tree_elem(rid, "uit.reload")
+				uit_item(w, i, ctx, belem, role = .Recover, hit = true, focus = true, id = rid)
+				bd := clay.ElementDeclaration {
+					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(UIT_ROW_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
+					backgroundColor = cc(h.rail),
+					border = {color = cc(w.s.focused == rid ? h.accent : h.line), width = clay.BorderOutside(pu(w.s.focused == rid ? 2 : 1))},
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+				}
+				if clay.UI(belem)(bd) do clay.TextDynamic(UIT_NATIVE_RELOAD, txt_single(h.fg))
+			}
+		}
+	}
+}
+
+// Clay text, none for "" (Clay is never given an empty text element).
+@(private = "file")
+uit_text :: proc(s: string, cfg: clay.TextElementConfig) {
+	if s != "" do clay.TextDynamic(s, cfg)
+}
+
+// ---- after the layout ----
+
+@(private = "file")
+uit_box :: proc(e: clay.ElementId) -> (r: [4]f32, ok: bool) {
+	d := clay.GetElementData(e)
+	if !d.found do return {}, false
+	b := d.boundingBox
+	return {b.x, b.y, b.width, b.height}, true
+}
+
+@(private = "file")
+uit_meet :: proc(a, b: [4]f32) -> [4]f32 {
+	x0, y0 := max(a.x, b.x), max(a.y, b.y)
+	x1, y1 := min(a.x + a.z, b.x + b.z), min(a.y + a.w, b.y + b.w)
+	return {x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}
+}
+
+// The frame's hit regions (each clipped by its clipping ancestors, explicitly) and focus order
+// (within the topmost blocking dialog when there is one) from the laid-out boxes, then the
+// registry's commit, then focus restored if the focused node is gone (§5.5: the same node, its
+// nearest focusable ancestor in the tree it was in, the focused pane's surface).
+ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCommand)) {
+	reg := &surface_registry
+	win := reg.win
+	rects := make([][4]f32, len(state.clips), context.temp_allocator)
+	for c, k in state.clips {
+		r, ok := uit_box(c.elem)
+		if !ok do r = {}
+		rects[k] = uit_meet(r, c.parent >= 0 ? rects[c.parent] : win)
+	}
+	for id in state.order {
+		it := state.items[id]
+		rect, ok := uit_box(it.elem)
+		if !ok || rect.z <= 0 || rect.w <= 0 do continue
+		clip := it.clip >= 0 ? rects[it.clip] : win
+		clip = uit_meet(clip, win)
+		if it.hit do hit_add({rect = rect, clip = clip, has_clip = true, node = id, event = it.event, owner = it.owner})
+		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) {
+			vis := uit_meet(rect, clip)
+			if vis.z > 0 && vis.w > 0 do focus_add(id, vis)
+		}
+	}
+	surface_registry_commit(cmds)
+	if state.focused == 0 do return
+	for f in reg.focus_order do if f == state.focused do return
+	// the tree it was in, as far as focus_restore reads it: the chain of ids, each the parent of the next
+	old: uiir.Tree
+	old.nodes = make([dynamic]uiir.Node, 1, len(state.focus_chain) + 1, context.temp_allocator)
+	for id, k in state.focus_chain do append(&old.nodes, uiir.Node{id = id, parent = u32(k)})
+	if len(state.focus_chain) == 0 || state.focus_chain[len(state.focus_chain) - 1] != state.focused {
+		append(&old.nodes, uiir.Node{id = state.focused, parent = u32(len(old.nodes) - 1)})
+	}
+	node, view := focus_restore(state.focused, &old, state.pane)
+	uit_set_focus(state, node)
+	state.focus_view = view
+}
+
+// ---- input ----
+
+@(private = "file")
+uit_hit_node :: proc(s: ^UI_Tree_State, x, y: f32) -> (uiir.Node_Id, ^UI_Tree_Item) {
+	h := surface_hit(x, y)
+	if h == nil do return 0, nil
+	if it, ok := &s.items[h.node]; ok do return h.node, it
+	return 0, nil
+}
+
+@(private = "file")
+uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := "") -> bool {
+	t := s.tree
+	if t == nil || i == 0 || int(i) >= len(t.nodes) do return false
+	n := &t.nodes[i]
+	if .Disabled in n.flags do return false
+	ref := n.events[ev]
+	if ref == 0 || int(ref) >= len(t.actions) do return false
+	a := t.actions[ref]
+	if a.id.len == 0 || int(n.provider) >= len(t.providers) do return false
+	p := t.providers[n.provider]
+	kind := UI_Tree_Action_Kind(a.kind)
+	e := UI_Tree_Event {
+		gen              = t.generation,
+		node_id          = n.id,
+		event            = ev,
+		action           = ref,
+		action_id        = uiir.str_get(t, a.id),
+		action_kind      = kind,
+		preset_args_json = uiir.str_get(t, a.args_json),
+		value            = value,
+		provider         = uiir.str_get(t, p.id),
+		provider_trust   = p.trust,
+		component        = n.component,
+		// only a bundled provider's .Core action runs as a command; anything else (another
+		// provider's .Core included) goes as a ui.event, run as that provider
+		route            = kind == .Core && p.trust == .Bundled ? .Command : .Event,
+	}
+	if s.on_event != nil do s.on_event(e, s.user)
+	return true
+}
+
+// The recovery reload: the host's own (no action of the tree).
+@(private = "file")
+uit_recover :: proc(s: ^UI_Tree_State, i: u32) {
+	t := s.tree
+	if s.on_event == nil do return
+	s.on_event(UI_Tree_Event{gen = t.generation, node_id = t.nodes[i].id, event = .Press, action_id = "deckhand.ui.recover", action_kind = .Native, provider = "deckhand", provider_trust = .Bundled, route = .Host}, s.user)
+}
+
+// Moves focus (0: none). Leaving a field with a draft that is not its text sends its change.
+@(private = "file")
+uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
+	if s.focused == to do return
+	from := s.focused
+	s.focused = to
+	if to != 0 do s.focus_view = 0
+	clear(&s.marked)
+	s.ime_caret = 0
+	if from != 0 && s.tree != nil {
+		if f, ok := &s.fields[from]; ok {
+			if idx := uit_index(s.tree, from); idx != 0 {
+				if f.dirty && tf_text(&f.field) != uiir.str_get(s.tree, s.tree.nodes[idx].text) do uit_dispatch(s, idx, .Change, tf_text(&f.field))
+			}
+			if !f.dirty {
+				delete(f.field.buf)
+				delete_key(&s.fields, from)
+			}
+		}
+	}
+	if to != 0 && s.tree != nil {
+		if it, ok := s.items[to]; ok && it.role == .Node && s.tree.nodes[it.index].kind == .Field && to not_in s.fields {
+			f := UI_Tree_Field{field = {multiline = .Wrap in s.tree.nodes[it.index].flags}}
+			f.field.buf = make([dynamic]u8, s.allocator)
+			tf_insert(&f.field, uiir.str_get(s.tree, s.tree.nodes[it.index].text))
+			f.field.anchor = f.field.cursor
+			s.fields[to] = f
+		}
+	}
+}
+
+// Focus to node (0: none), as a click or a restore would.
+ui_tree_focus :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) {uit_set_focus(s, node)}
+
+// The activation of item it (a click, Enter or Space).
+@(private = "file")
+uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item) -> bool {
+	t := s.tree
+	switch it.role {
+	case .Recover:
+		uit_recover(s, it.index)
+		return true
+	case .Split_Handle, .Scroll:
+		return false
+	case .Node:
+	}
+	n := &t.nodes[it.index]
+	if .Disabled in n.flags do return false
+	ev := uit_activation(n)
+	#partial switch n.kind {
+	case .Field: return false
+	case .Toggle: return uit_dispatch(s, it.index, .Toggle, .Selected in n.flags ? "false" : "true")
+	}
+	return uit_dispatch(s, it.index, ev)
+}
+
+// A pointer at (x, y) (framebuffer px): Move hovers (and drags a split's handle), Down presses
+// and focuses (button 1: the context event), Up activates what Down pressed, Wheel scrolls the
+// nearest scroll container under it by (dx, dy). true when the tree took it.
+ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, button := 0, dx: f32 = 0, dy: f32 = 0) -> bool {
+	t := s.tree
+	if t == nil do return false
+	id, it := uit_hit_node(s, x, y)
+	switch kind {
+	case .Move:
+		if s.drag != 0 {
+			if sp, ok := s.items[s.drag]; ok {
+				if b, found := uit_box(ui_tree_elem(s.drag)); found {
+					row := t.nodes[sp.index].layout.dir == .Row
+					r := row ? (x - b.x) / max(1, b.z) : (y - b.y) / max(1, b.w)
+					uit_split_set(s, sp.index, r)
+				}
+			}
+			return true
+		}
+		s.hover = it != nil ? id : 0
+		return it != nil
+	case .Down:
+		if it == nil {
+			s.active = 0
+			uit_set_focus(s, 0)
+			return false
+		}
+		n := &t.nodes[it.index]
+		if button == 1 {
+			if n.events[.Context] != 0 do return uit_dispatch(s, it.index, .Context, fmt.tprintf("%v,%v", x, y))
+			return false
+		}
+		s.active = id
+		if it.role == .Split_Handle {
+			s.drag = n.id
+			uit_set_focus(s, n.id)
+			return true
+		}
+		uit_set_focus(s, it.focus ? id : 0)
+		if it.role == .Node && n.kind == .Field {
+			if f, ok := &s.fields[id]; ok {
+				if b, found := uit_box(it.text); found && !f.field.multiline {
+					txt := tf_text(&f.field)
+					kind_, bold := font_id_split(WEIGHT_REGULAR)
+					off := text_fit(txt, x - b.x, kind_, bold)
+					f.field.cursor = uit_snap(txt, off)
+					f.field.anchor = f.field.cursor
+				} else do tf_end(&f.field, false)
+			}
+		}
+		return true
+	case .Up:
+		was := s.active
+		s.active = 0
+		if s.drag != 0 {
+			s.drag = 0
+			return true
+		}
+		if it == nil || was != id do return false
+		return uit_activate(s, id, it)
+	case .Wheel:
+		// the nearest scroll container under the point: the hit node's or an ancestor's
+		at := u32(0)
+		if it != nil do at = it.index
+		for d := 0; at != 0 && d <= uiir.MAX_DEPTH; d += 1 {
+			nid := t.nodes[at].id
+			if sc, ok := s.items[nid]; ok && sc.role == .Scroll && sc.hit {
+				off := s.scroll[nid]
+				view, _ := uit_box(sc.elem)
+				content := clay.GetScrollContainerData(sc.elem)
+				max_x, max_y := f32(0), f32(0)
+				if content.found {
+					max_x = max(0, content.contentDimensions.width - view.z)
+					max_y = max(0, content.contentDimensions.height - view.w)
+				}
+				if t.nodes[at].kind == .Virtual_List {
+					count := 0
+					for c := t.nodes[at].first_child; c != 0; c = t.nodes[c].next_sibling do count += 1
+					row_h := f32(UIT_VLIST_ROW_H)
+					if f := t.nodes[at].first_child; f != 0 && t.nodes[f].layout.h.kind == .Fixed && t.nodes[f].layout.h.v > 0 do row_h = t.nodes[f].layout.h.v
+					max_y = max(0, f32(count) * px(row_h) - view.w)
+				}
+				nx := clamp(off.x - dx * px(UIT_SCROLL_STEP), 0, max_x)
+				ny := clamp(off.y - dy * px(UIT_SCROLL_STEP), 0, max_y)
+				if nx == 0 && ny == 0 do delete_key(&s.scroll, nid)
+				else do s.scroll[nid] = {nx, ny}
+				return true
+			}
+			at = t.nodes[at].parent
+		}
+		return false
+	}
+	return false
+}
+
+// A key (KEY_DOWN) for the focused node: Tab / Shift+Tab through the focus order, arrows, Home and
+// End within a focus group (a split's handle: its ratio; a tree item: Left folds, Right opens), Enter
+// and Space activate, Escape closes the dialog it is in; a field edits (tf_edit_key) and submits on
+// Enter (a multi-line one on ⌘/Ctrl+Enter), never while composing. true when the tree took it.
+ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
+	t := s.tree
+	if t == nil || e.type != .KEY_DOWN do return false
+	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
+	cmd := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0
+	if e.key_code == .TAB {
+		uit_set_focus(s, focus_next(s.focused, shift))
+		return s.focused != 0
+	}
+	it, ok := s.items[s.focused]
+	if s.focused == 0 || !ok do return false
+	n := &t.nodes[it.index]
+	if it.role == .Node && n.kind == .Field && .Disabled not_in n.flags {
+		f, has := &s.fields[s.focused]
+		if !has do return false
+		if len(s.marked) > 0 do return true // the input method has the keys
+		#partial switch e.key_code {
+		case .ENTER, .KP_ENTER:
+			if f.field.multiline && !cmd {
+				tf_insert(&f.field, "\n")
+				f.dirty = true
+				return true
+			}
+			uit_dispatch(s, it.index, .Submit, tf_text(&f.field))
+			return true
+		case .UP, .DOWN:
+			if f.field.multiline {
+				tf_line_move(&f.field, e.key_code == .UP ? -1 : 1)
+				return true
+			}
+		case .ESCAPE:
+		case:
+			before := len(f.field.buf)
+			text_before := strings.clone(tf_text(&f.field), context.temp_allocator)
+			if tf_edit_key(&f.field, e) {
+				if len(f.field.buf) != before || tf_text(&f.field) != text_before do f.dirty = true
+				return true
+			}
+		}
+	}
+	if it.role == .Split_Handle {
+		cur := s.splits[uit_split_key(n^)] or_else 0.5
+		#partial switch e.key_code {
+		case .LEFT, .UP:    uit_split_set(s, it.index, cur - 0.05)
+		case .RIGHT, .DOWN: uit_split_set(s, it.index, cur + 0.05)
+		case .HOME:         uit_split_set(s, it.index, 0.1)
+		case .END:          uit_split_set(s, it.index, 0.9)
+		case:               return false
+		}
+		return true
+	}
+	if it.role == .Node && n.kind == .Tree_Item && n.first_child != 0 {
+		#partial switch e.key_code {
+		case .LEFT:
+			s.collapsed[n.id] = true
+			return true
+		case .RIGHT:
+			delete_key(&s.collapsed, n.id)
+			return true
+		}
+	}
+	#partial switch e.key_code {
+	case .ENTER, .KP_ENTER, .SPACE:
+		return uit_activate(s, s.focused, &it)
+	case .ESCAPE:
+		if it.dialog != 0 {
+			if di := uit_index(t, it.dialog); di != 0 do return uit_dispatch(s, di, .Toggle, "false")
+		}
+		return false
+	case .UP, .DOWN, .LEFT, .RIGHT, .HOME, .END:
+		if it.group == 0 do return false
+		items := make([dynamic]uiir.Node_Id, context.temp_allocator)
+		for f in surface_registry.focus_order {
+			if g, has := s.items[f]; has && g.group == it.group do append(&items, f)
+		}
+		if len(items) == 0 do return false
+		at := -1
+		for f, k in items do if f == s.focused do at = k
+		nav := it.nav
+		next := (nav == 1 && e.key_code == .DOWN) || (nav == 2 && e.key_code == .RIGHT) || (nav == 3 && (e.key_code == .DOWN || e.key_code == .RIGHT))
+		prev := (nav == 1 && e.key_code == .UP) || (nav == 2 && e.key_code == .LEFT) || (nav == 3 && (e.key_code == .UP || e.key_code == .LEFT))
+		to := -1
+		switch {
+		case next:                  to = at < 0 ? 0 : (at + 1) % len(items)
+		case prev:                  to = at < 0 ? len(items) - 1 : (at - 1 + len(items)) % len(items)
+		case e.key_code == .HOME:   to = 0
+		case e.key_code == .END:    to = len(items) - 1
+		}
+		if to < 0 do return false
+		uit_set_focus(s, items[to])
+		return true
+	}
+	return false
+}
+
+// Text typed (a character, an input method's commit) into the focused field. true when taken.
+ui_tree_text_input :: proc(s: ^UI_Tree_State, text: string) -> bool {
+	if s.tree == nil || s.focused == 0 do return false
+	f, has := &s.fields[s.focused]
+	if !has do return false
+	idx := uit_index(s.tree, s.focused)
+	if idx == 0 || .Disabled in s.tree.nodes[idx].flags do return false
+	clear(&s.marked)
+	s.ime_caret = 0
+	before := len(f.field.buf)
+	tf_insert(&f.field, text)
+	if len(f.field.buf) != before || text != "" do f.dirty = true
+	return true
+}
+
+// The input method's composition in the focused field ("" ends it) and its caret (bytes in it).
+ui_tree_ime :: proc(s: ^UI_Tree_State, marked: string, caret := 0) {
+	clear(&s.marked)
+	s.ime_caret = 0
+	if s.focused == 0 || s.focused not_in s.fields do return
+	if !utf8.valid_string(marked) do return
+	append(&s.marked, marked)
+	s.ime_caret = uit_snap(marked, caret)
+}
+
+// A field's text as the hand has it (its draft, else the node's) and its caret.
+ui_tree_field :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) -> (text: string, cursor: int, draft: bool) {
+	if f, ok := &s.fields[node]; ok do return tf_text(&f.field), f.field.cursor, f.dirty
+	if s.tree != nil do if idx := uit_index(s.tree, node); idx != 0 {
+		text = uiir.str_get(s.tree, s.tree.nodes[idx].text)
+		return text, len(text), false
+	}
+	return "", 0, false
+}
+
+// A split's ratio (0.5 until moved).
+ui_tree_split_ratio :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) -> f32 {
+	if s.tree == nil do return 0.5
+	idx := uit_index(s.tree, node)
+	if idx == 0 do return 0.5
+	return s.splits[uit_split_key(s.tree.nodes[idx])] or_else 0.5
+}

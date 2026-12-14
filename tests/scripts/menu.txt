@@ -152,7 +152,8 @@ eventually
 # New Session, Chats chosen (⌘N selects it), pi first; Start
 assert_state focus.id picker
 assert_node deckhand.picker/harnesses pi|Claude Code|Codex|Antigravity|Copilot
-assert_node deckhand.picker/projects proj|Chats
+assert_node deckhand.picker/projects/list/row:*/project:*/copy/name proj
+assert_node deckhand.picker/projects/list/row:*/project:*/copy/name 1 Chats
 clicknode deckhand.picker/start
 eventually
 assert_state open_sessions.# 2

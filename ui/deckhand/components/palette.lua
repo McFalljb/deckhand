@@ -32,76 +32,95 @@ local function matches(q, s)
 end
 
 local function results(p, st)
-	local out, projects, sessions = {}, {}, {}
-	local function add(key, label, group, icon, detail, act, shortcut, disabled)
-		if #out < 40 and matches(st.query, label) then
-			out[#out + 1] = {key = key, label = label, group = group, icon = icon, detail = detail, act = act, shortcut = shortcut, disabled = disabled}
+	local out, projects = {}, {}
+	local query = st.query
+	local function add(key, label, group, icon, act, disabled, detail)
+		if #out < 60 and matches(query, label) then
+			out[#out + 1] = {key = key, label = label, group = group, icon = icon, act = act, disabled = disabled, detail = detail}
 		end
+	end
+	if query:sub(1, 1) == "@" or query:sub(1, 1) == ":" then
+		local prefix = query:sub(1, 1)
+		query = query:sub(2)
+		local function jump(key, label, line)
+			if p.tab > 0 and line and line > 0 and line <= 2147483647 then
+				add(key, label, "Line " .. line, "file", deck.act("goto", {tab_id = p.tab, line = line}))
+			end
+		end
+		if prefix == "@" then
+			for i, x in ipairs(p.symbols) do jump("symbol:" .. i, x.name, x.line) end
+		elseif query:match("^%d+$") then jump("line", "Go to line " .. query, tonumber(query)) end
+		return out
+	end
+	if query == "" then
+		local function quick(key, title, icon, act)
+			add("quick:" .. key, title, "Action", icon, act)
+		end
+		local settings = deck.act("set_focus", {widget = "settings"})
+		local tools = deck.act("set_left_tab", {tab = "tools", keep_layout = true})
+		quick("instructions", "Shared instructions", "file", settings)
+		quick("library", "Tool library", "file_package", tools)
+		quick("new", "New session", "plus", deck.act("set_focus", {widget = "picker"}))
+		quick("dock", "Create Dry Dock", "branch", deck.act("set_focus", {widget = "dry_dock"}))
+		quick("inbox", "Atlas inbox", "file_agent", p.live and {kind = "native", action = "atlas_tab_inbox"} or deck.act("set_home", {open = true}))
+		quick("bridge", "The Bridge · Sessions", "file_shell", deck.act("set_left_tab", {tab = "sessions"}))
+		quick("crew", "Crew · Subagent profiles", "file_agent", settings)
+		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_home", {open = true}))
+		quick("settings", "Settings", "sliders", settings)
+		quick("folder", "Open folder…", "folder_open", p.web and deck.act("set_focus", {widget = "picker"}) or {kind = "native", action = "add_project"})
+		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "jobs", keep_layout = true}))
+		quick("tools", "All workspace tools", "deck", tools)
+		quick("deck", "Deck", "deck", deck.act("show_no_session"))
 	end
 	for _, pr in ipairs(p.projects) do projects[pr.id] = (pr.name ~= "" and pr.name) or pr.label end
 	for _, s in ipairs(p.sessions) do
-		sessions[s.id] = projects[s.project]
 		if not s.home then
-			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Sessions", "chat", sessions[s.id] or "Session",
-				deck.act("focus_session", {session = s.id}))
+			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", "chat",
+				deck.act("focus_session", {session = s.id}), false, projects[s.project])
 		end
 	end
 	for _, d in ipairs(p.docs) do
-		add("file:" .. d.tab, (d.name ~= "" and d.name) or d.title, "Open files", "file", sessions[d.session], deck.act("focus_tab", {tab_id = d.tab}))
+		add("file:" .. d.tab, (d.name ~= "" and d.name) or d.title, "File", "file", deck.act("focus_tab", {tab_id = d.tab}))
+	end
+	for _, e in ipairs(p.entries) do
+		if not e.dir then add("path:" .. (e.rel or e.name), e.name, "File", "file", deck.act("open_file", {path = e.path}), false, e.rel) end
+	end
+	for _, pr in ipairs(p.projects) do
+		add("project:" .. pr.id, projects[pr.id], "Project", "folder", deck.act("select_project", {project_id = pr.id}), pr.missing, pr.cwd)
 	end
 	if p.live then
 		for _, a in ipairs(p.actions) do
-			add("action:" .. a.id, a.title, "Actions", "play", a.detail, {action = a.id, kind = "native"}, a.shortcut, a.enabled == false)
+			add("action:" .. a.id, a.title, "Action", "play", {action = a.id, kind = "native"}, a.enabled == false, a.shortcut)
 		end
 	else
-		for i, a in ipairs(DESK) do add("desk:" .. i, a.title, "Actions", "play", nil, deck.act(a.action, a.args)) end
+		for i, a in ipairs(DESK) do add("desk:" .. i, a.title, "Action", "play", deck.act(a.action, a.args)) end
 	end
 	for _, a in ipairs(p.mod_actions) do
-		add("mod:" .. a.mod .. ":" .. a.id, a.title, "Mods", "file_package", a.mod, deck.act("mod.action", {mod_id = a.mod, action_id = a.id}))
-	end
-	for _, pr in ipairs(p.projects) do
-		add("project:" .. pr.id, projects[pr.id], "Projects", "folder", pr.cwd, deck.act("select_project", {project_id = pr.id}))
-	end
-	for _, e in ipairs(p.entries) do
-		if not e.dir then add("path:" .. (e.rel or e.name), e.name, "Files", "file", e.rel, deck.act("open_file", {path = e.path})) end
+		add("mod:" .. a.mod .. ":" .. a.id, a.title, "Action", "file_package", deck.act("mod.action", {mod_id = a.mod, action_id = a.id}), false, a.mod)
 	end
 	return out
 end
 
 local function view(p, st, compact)
-	local rows, first, group = {}, nil, nil
+	local rows, first = {}, nil
 	for _, r in ipairs(results(p, st)) do
 		if not first and not r.disabled then first = r end
 		local selected = first == r
-		local hint = (r.shortcut or "") ~= "" and r.shortcut or (selected and "Enter" or nil)
-		-- Keep every result a direct, activatable child of results. Section labels don't
-		-- consume a result index or a keyboard stop.
-		rows[#rows + 1] = ui.menu_item{key = r.key, pad = {0, 1}, selected = selected, bg = "pop", disabled = r.disabled,
+		rows[#rows + 1] = ui.menu_item{key = r.key, w = compact and "grow" or 492, pad = {0, 10}, h = 34, selected = selected, bg = selected and "sel" or "pop", disabled = r.disabled,
 			on_press = not r.disabled and ui.intent("run", {act = r.act}) or nil,
-			ui.column{key = "item", w = "grow",
-				group ~= r.group and ui.text{key = "section", r.group:upper(), weight = "medium", tone = "muted", pad = {9, 9, 5, 9}} or false,
-				ui.row{key = "row", gap = 10, pad = {7, 9}, bg = selected and "sel" or nil, radius = "radius.md",
-					ui.icon{key = "icon", name = r.icon, fg = selected and "hi" or "muted", disabled = r.disabled},
-					ui.column{key = "copy", w = "grow", gap = 2,
-						ui.text{key = "title", r.label, clip = true, weight = selected and "semibold" or nil},
-						(r.detail or "") ~= "" and ui.text{key = "detail", r.detail, clip = true, tone = "muted", disabled = r.disabled} or false,
-					},
-					hint and ui.badge{key = "hint", hint, tone = selected and "accent" or "muted", disabled = r.disabled} or false,
-				},
-			},
+			ui.icon{key = "icon", name = r.icon, fg = "hi"},
+			ui.text{key = "title", r.label, w = "grow", clip = true, weight = selected and "semibold" or nil},
+			(r.detail or "") ~= "" and ui.text{key = "detail", r.detail, max_w = 156, clip = true, tone = "muted"} or false,
+			ui.text{key = "type", r.group, tone = "muted"},
 		}
-		group = r.group
 	end
-	return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or (p.live and 548 or 498), gap = 6, role = "region",
-		-- An unkeyed layout row keeps the field at deckhand.palette/query.
-		ui.row{key = "", gap = 9,
-			ui.icon{key = "search", name = "search", tone = "muted"},
-			ui.field{key = "query", value = st.query, placeholder = "Search sessions, files and actions", w = "grow", h = 34, bg = "bg_field",
-				on_change = ui.intent("query"), on_submit = first and ui.intent("run", {act = first.act}) or nil},
-			ui.badge{key = "esc", "Esc", tone = "muted"},
-		},
-		#rows > 0 and ui.scroll{key = "results", role = "menu", max_h = compact and 340 or 412, gap = 2, table.unpack(rows)}
+	return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or 498, gap = 10, role = "region",
+		ui.field{key = "query", icon = "search", value = st.query, placeholder = "Search sessions, projects, files and actions", w = "grow", h = 38, bg = "bg_field",
+			on_change = ui.intent("query"), on_submit = first and ui.intent("run", {act = first.act}) or nil},
+		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 340 or 420, gap = 1, table.unpack(rows)}
 			or ui.text{key = "empty", "Nothing matches", pad = 12, tone = "muted"},
+		ui.separator{key = "line"},
+		ui.text{key = "hint", "↑ ↓ Navigate   ↵ Open   Esc Close", tone = "muted"},
 	}
 end
 
@@ -110,7 +129,11 @@ return ui.component{
 	state = {schema = 1, defaults = {query = ""}},
 	select = function(v)
 		local ws, ss, dv, tl, av, fv = v.workspaces or {}, v.sessions or {}, v.docs or {}, v.tools or {}, v.actions or {}, v.files or {}
+		local tab = (v.status or {}).active_tab or 0
+		local editor
+		for _, x in ipairs((v.tabs or {}).items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
 		return {projects = ws.items or {}, sessions = ss.open or {}, docs = dv.items or {}, mod_actions = tl.actions or {},
+			tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
 			live = av.live == true, actions = av.items or {}, entries = fv.entries or {}}
 	end,
 	render = function(p, st) return view(p, st, false) end,

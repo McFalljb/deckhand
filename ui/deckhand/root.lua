@@ -4,8 +4,8 @@
 -- a modal dialog over the desk; Esc (its toggle) gives the keyboard back to the pane. Settings
 -- opens on "settings", and on "shortcuts" at its Keyboard section.
 local OVERLAYS = {
-	palette = {title = "Search", component = "deckhand.palette"},
-	picker = {title = "New Session", component = "deckhand.picker"},
+	palette = {title = "Quick switch", component = "deckhand.palette"},
+	picker = {title = "Start work", component = "deckhand.picker"},
 	fleet = {title = "Fleet", component = "deckhand.fleet"},
 	usage = {title = "Usage", component = "deckhand.usage"},
 	notifications = {title = "Notifications", component = "deckhand.notifications"},
@@ -50,7 +50,8 @@ end
 
 local function panes(p, compact)
 	if p.active == 0 then
-		return ui.column{key = "no_session", grow = 1, ui.use("deckhand.welcome", {key = "welcome"})}
+		local component = p.open and "deck" or "welcome"
+		return ui.column{key = "no_session", grow = 1, ui.use("deckhand." .. component, {key = component})}
 	end
 	local list = p.leaves
 	if compact or #list < 2 or p.zoomed ~= 0 then
@@ -84,9 +85,15 @@ local function approvals(p, key)
 	return ui.column{key = key, gap = 4, role = "alert", table.unpack(kids)}
 end
 
-local function overlay(p)
+local function overlay(p, compact)
 	local o = OVERLAYS[p.overlay]
 	if o == nil then return nil end
+	if p.overlay == "picker" then
+		-- With the Bridge visible, its library links already own this slot.
+		if compact or not p.left then return ui.slot("picker.library", {key = "library_links"}) end
+		return nil
+	end
+	if p.overlay == "fleet" then return ui.use(o.component, {key = p.overlay}) end
 	-- closing Set up Deckhand is its Skip (setup_sheet: it opens by itself no more)
 	local close = p.overlay == "setup" and deck.act("setup_sheet", {open = false}) or deck.act("set_focus", {widget = ""})
 	return ui.dialog{key = "overlay:" .. p.overlay, title = o.title, modal = true, on_toggle = close,
@@ -99,6 +106,34 @@ local function N(ctor, props, ...)
 		if c then props[#props + 1] = c end
 	end
 	return ctor(props)
+end
+
+-- Both ratios belong to the window. Only pane splits report changes to core.
+local function rails(p)
+	-- The outer split always reserves the same share for the navigator. Only
+	-- the inner split divides the remaining space with the Inspector.
+	local rest = p.left and 1136 or 1396
+	local body = ui.column{key = "work", grow = p.right and rest - 282 or rest, min_w = 320, bg = "bg",
+		ui.use("deckhand.update_bar", {key = "update_bar"}),
+		ui.use("deckhand.handoff", {key = "handoff"}),
+		ui.slot("workspace.work", {key = "work.bar"}),
+		canvas(p, false),
+		ui.separator{key = "status_line"},
+		ui.row{key = "status", h = 28, pad = {4, 14}, gap = 8, bg = "rail", tone = "muted",
+			not p.left and ui.button{key = "show_bridge", icon = "sidebar_left", label = "Show Bridge", h = 22, pad = {0, 3}, fg = "hi",
+				on_press = deck.act("set_layout", {left_open = true})} or false,
+			ui.use("deckhand.location", {key = "address", w = "grow"}),
+			ui.text{key = "state", p.status, tone = "muted"},
+		},
+	}
+	if p.right then
+		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, min_w = 560, body,
+			ui.slot("workspace.inspector", {key = "inspector", grow = 282, min_w = 240, bg = "rail"})}
+	end
+	if not p.left then return body end
+	return ui.split{key = "rail:left", ratio_key = "rail:left", grow = 1,
+		ui.slot("workspace.navigator", {key = "navigator", grow = 260, min_w = 248, bg = "rail",
+			fallback = ui.text{"No navigator", tone = "muted"}}), body}
 end
 
 return ui.component{
@@ -114,40 +149,34 @@ return ui.component{
 			end
 		end
 		local fw = st.focus_widget or ""
+		-- window.request outlives its overlay, including native Escape and Cmd-K.
+		-- The inactive component observes it without mounting any dialog controls.
+		local id = ((v.window or {}).request or {}).id or ""
+		local target = id == "peek_next_needing_you" and "fleet" or
+			(id == "new_session_flags" or id:match("^new_%a+_tab_flags$")) and "picker"
+		local open = (st.session_count or 0) > 0
+		if cur == 0 and not st.session_count then
+			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
+		end
 		return {
-			session = cur, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
+			session = cur, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
 			left_tab = st.left_tab or (v.files or {}).left_tab or "sessions",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),
 			settings = fw == "settings" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
-			overlay = OVERLAYS[fw] and fw or "",
+			overlay = OVERLAYS[fw] and fw or "", idle = target and target ~= fw and OVERLAYS[target].component,
 		}
 	end,
 	render = function(p, st, ctx)
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
 			-- first in the desk: no node is before it to push, cover or hide it
 			(not p.settings) and approvals(p, "approvals") or nil,
-			N(ui.row, {key = "shell", grow = 1, bg = "bg", role = "main", align = "start"},
-				p.left and ui.slot("workspace.navigator", {key = "navigator", w = 260, grow = 1, bg = "rail",
-					fallback = ui.text{"No navigator", tone = "muted"}}),
-				p.left and ui.separator{key = "left_line"},
-				ui.column{key = "work", grow = 1, bg = "bg",
-					ui.use("deckhand.update_bar", {key = "update_bar"}),
-					ui.use("deckhand.handoff", {key = "handoff"}),
-					ui.slot("workspace.work", {key = "work.bar"}),
-					canvas(p, false),
-					ui.separator{key = "status_line"},
-					ui.row{key = "status", h = 28, pad = {4, 14}, gap = 8, bg = "rail", tone = "muted",
-						ui.use("deckhand.location", {key = "address", w = "grow"}),
-						ui.text{key = "state", p.status, tone = "muted"},
-					},
-				},
-				p.right and ui.separator{key = "right_line"},
-				p.right and ui.slot("workspace.inspector", {key = "inspector", w = 284, grow = 1, bg = "rail"})),
+			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", rails(p)},
 			ui.slot("workspace.overlay", {key = "overlay"}),
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
+			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p),
 			(p.settings and #p.confirmations > 0) and ui.dialog{key = "approval", title = "Approval needed", modal = true,
 				approvals(p, "approvals")} or nil)
@@ -165,6 +194,7 @@ return ui.component{
 				ui.slot("workspace.overlay", {key = "overlay"}),
 			},
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
-			overlay(p))
+			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
+			overlay(p, true))
 	end,
 }

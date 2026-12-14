@@ -243,6 +243,11 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "view:all"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_sidebar_view","args":{"view":"projects"}`), "All: %v", eff)
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "sort"))
+		testing.expect_value(t, len(eff), 0)
+		tr := &h.profiles[p].tree
+		testing.expect(t, .Selected in tr.nodes[w15_path(tr, bar[0], "sort_menu", "recent")].flags, "current order checked")
+		eff = w15_fire(t, &h, p, "press", "", bar[0], "sort_menu", "name")
+		testing.expect(t, !w15_has(&h, p, bar[0], "sort_menu"), "sort menu closes")
 		testing.expectf(t, w15_effect(eff, `"action":"set_sort","args":{"by":"name","section":"sessions"}`), "Sort: recent → name: %v", eff)
 		eff = w15_fire(t, &h, p, p == D ? "press" : "toggle", "", ..append_elems(bar, "show_hidden"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_filter","args":{"show_hidden":true}`), "Hidden: %v", eff)

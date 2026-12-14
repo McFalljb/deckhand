@@ -73,6 +73,8 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect(t, lookup(tr, comp, "folder") != 0, "Open folder available")
 				key, want = "new", `"widget":"picker"`
 			case "palette":
+				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "quick:instructions")].flags, "first curated destination")
+				fire(t, &h, profile, comp, "query", "change", `{"value":"t e c"}`)
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "action:new_chat")].flags, "first enabled action")
 				fire(t, &h, profile, comp, "query", "submit")
 				testing.expectf(t, len(h.effects) > 0 && strings.contains(h.effects[len(h.effects)-1].json, `"action":"new_chat"`), "%v", h.effects[:])

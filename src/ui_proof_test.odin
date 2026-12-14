@@ -1796,7 +1796,12 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 		}
 		tree := ui_bridge_tree(&b)
 		trigger := via_list ? proof_id(tree, "new", proof_find(tree, "dry_docks")) : proof_id(tree, "open:dock")
+		before_focus := proof_ran("set_focus")
 		testing.expect(t, proof_click(&b, trigger))
+		if !via_list {
+			testing.expect_value(t, proof_ran("set_focus"), before_focus + 1)
+			proof_focus(t, &b, &s, "dry_dock")
+		}
 		proof_frame(t, &b, "dock form")
 		proof_frame(t, &b, "dock settled")
 		tree = ui_bridge_tree(&b)
@@ -1814,7 +1819,17 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 				tree = ui_bridge_tree(&b)
 			} else do testing.expect(t, proof_click(&b, id), "Create takes clicks")
 		}
-		testing.expect(t, proof_click(&b, proof_id(tree, "close", proof_find(tree, "dialog"))))
+		if via_list {
+			testing.expect(t, proof_click(&b, proof_id(tree, "close", proof_find(tree, "dialog"))))
+		} else {
+			// A button activation releases keyboard focus. Escape from a field dismisses the modal.
+			name := proof_id(tree, "name", form)
+			proof_click(&b, name)
+			testing.expect_value(t, b.tree_state.focused, name)
+			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}))
+			testing.expect_value(t, proof_ran("set_focus"), before_focus + 2)
+			proof_focus(t, &b, &s, "")
+		}
 		proof_frame(t, &b, "close form")
 	}
 }

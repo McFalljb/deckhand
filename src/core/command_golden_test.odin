@@ -165,6 +165,10 @@ cg_sample :: proc(i, seed: int) -> Command {
 			ev := make([]string, 2, context.temp_allocator)
 			ev[0], ev[1] = `{"kind":"key"}`, `{"x":[1,true,null]}`
 			c.events = ev
+		case Dry_Dock_Create:
+			c.resources = dry_dock_sample_resources(seed)
+		case Dry_Dock_Recipe_Save:
+			c.resources = dry_dock_sample_resources(seed)
 		}
 	}
 	reflect.set_union_variant_typeid(any{&cmd, typeid_of(Command)}, vt.id)
@@ -459,3 +463,11 @@ command_golden :: proc(t: ^testing.T) {
 	testing.expectf(t, false, "%s differs from %s (diff them; the parser's cases in full: %s)", ACTUAL, GOLDEN, ACTUAL_PARSE)
 }
 
+
+// Dry Dock commands' resources (codec raw_list): one key each, as the parser re-marshals each
+// object and an object's keys have no order (a heap-free temp slice that outlives the frame).
+dry_dock_sample_resources :: proc(seed: int) -> []string {
+	rs := make([]string, 2, context.temp_allocator)
+	rs[0], rs[1] = `{"alias":"api"}`, seed == 1 ? `{"method":"clone"}` : `{"source_path":"/x/é"}`
+	return rs
+}

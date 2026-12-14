@@ -56,6 +56,56 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if paths do uv_s(&b, `,"cwd":`, p.cwd)
 			strings.write_byte(&b, '}')
 		}
+		// Dry Docks (dry_dock.odin): project is the dock's folder's project here (0: none yet), so
+		// reopening one is selecting it; live_write marks a worktree or symlink
+		strings.write_string(&b, `],"docks":[`)
+		for &d, i in s.dry_docks {
+			if i > 0 do strings.write_byte(&b, ',')
+			project: u64
+			for &p in s.projects do if p.machine == 0 && p.cwd == d.root_dir do project = p.id
+			uv_s(&b, `{"id":`, d.id)
+			uv_s(&b, `,"name":`, d.name)
+			uv_u(&b, `,"workspace":`, d.workspace_id)
+			uv_u(&b, `,"project":`, project)
+			uv_s(&b, `,"recipe":`, d.recipe_id)
+			uv_u(&b, `,"created_at":`, u64(max(d.created_at, 0)))
+			uv_u(&b, `,"last_opened_at":`, u64(max(d.last_opened_at, 0)))
+			if paths do uv_s(&b, `,"root":`, d.root_dir)
+			strings.write_string(&b, `,"resources":[`)
+			for &r, j in d.resources {
+				if j > 0 do strings.write_byte(&b, ',')
+				uv_s(&b, `{"alias":`, r.alias)
+				uv_s(&b, `,"method":`, r.method)
+				uv_s(&b, `,"branch":`, r.branch)
+				uv_b(&b, `,"live_write":`, r.live_write_warning != "")
+				uv_s(&b, `,"live_write_warning":`, r.live_write_warning)
+				if paths {
+					uv_s(&b, `,"source":`, r.source_path)
+					uv_s(&b, `,"mount":`, r.mount_path)
+				}
+				strings.write_byte(&b, '}')
+			}
+			strings.write_string(&b, "]}")
+		}
+		strings.write_string(&b, `],"dock_recipes":[`)
+		for &r, i in s.dock_recipes {
+			if i > 0 do strings.write_byte(&b, ',')
+			uv_s(&b, `{"id":`, r.id)
+			uv_s(&b, `,"name":`, r.name)
+			uv_s(&b, `,"description":`, r.description)
+			uv_u(&b, `,"tools":`, u64(len(r.tool_overrides)))
+			strings.write_string(&b, `,"resources":[`)
+			for &x, j in r.resources {
+				if j > 0 do strings.write_byte(&b, ',')
+				uv_s(&b, `{"alias":`, x.alias)
+				uv_s(&b, `,"method":`, x.method)
+				uv_s(&b, `,"branch":`, x.branch)
+				uv_b(&b, `,"live_write":`, dry_dock_live(x.method))
+				if paths do uv_s(&b, `,"source":`, x.source_path)
+				strings.write_byte(&b, '}')
+			}
+			strings.write_string(&b, "]}")
+		}
 		strings.write_string(&b, "]}")
 	case "sessions":
 		uv_u(&b, `{"current":`, s.current_session)

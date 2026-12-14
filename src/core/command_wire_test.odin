@@ -48,6 +48,10 @@ ui_command_fill :: proc(i, round: int) -> Command {
 		ev := make([]string, 2, context.temp_allocator) // not a literal: it outlives this frame
 		ev[0], ev[1] = `{"kind":"key"}`, `{"x":1}`
 		c.events = ev
+	case Dry_Dock_Create:
+		c.resources = dry_dock_sample_resources(1)
+	case Dry_Dock_Recipe_Save:
+		c.resources = dry_dock_sample_resources(1)
 	case Browser_Click:
 		c.modifiers &= 1 << len(ACT_MOD_NAMES) - 1 // only the bits that have a name
 	case Pi_Status_Update:

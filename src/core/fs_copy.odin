@@ -282,7 +282,7 @@ copy_credential_check :: proc(full, rel: string, is_dir, user, full_rule: bool, 
 // Whether a folder is a credential place by what it holds (fs_credential_place's own test,
 // fs_credential_holder): one holding Claude's sign-in or account file, a .codex folder holding
 // auth.json, an agy profile by its marks (one no account names too, a backup of one).
-@(private = "file")
+@(private) // dry_dock.odin's copy plans too
 copy_marked_folder :: proc(d: string) -> bool {
 	if strings.equal_fold(filepath.base(d), ".codex") && path_kind(strings.concatenate({d, "/auth.json"}, context.temp_allocator)) != .Missing do return true // a link too
 	return fs_credential_holder(d)
@@ -295,7 +295,7 @@ copy_marked_folder :: proc(d: string) -> bool {
 // itself are left: Claude's sign-in and account file names in any case, Codex's .codex/auth.json,
 // and another name (a hard link) for a sign-in file (credential_inode). Its full rule walks every
 // folder above the entry for each entry (milliseconds each on a 20,000-entry tree).
-@(private = "file")
+@(private) // dry_dock.odin's copy plans too
 copy_credential :: proc(full: string, full_rule: bool, ids: []Cred_Id, st: ^posix.stat_t) -> bool {
 	if full_rule || st == nil do return settings_credential(full, ids)
 	base := strings.to_lower(filepath.base(full), context.temp_allocator)
@@ -305,7 +305,7 @@ copy_credential :: proc(full: string, full_rule: bool, ids: []Cred_Id, st: ^posi
 	return posix.S_ISREG(st.st_mode) && credential_inode(u64(st.st_dev), u64(st.st_ino), ids)
 }
 
-@(private = "file")
+@(private) // dry_dock.odin's copy plans too
 copy_item_of :: proc(st: ^posix.stat_t, name, rel: string, depth: int) -> (it: Fs_Copy_Item, ok: bool) {
 	it = {name = name, rel = rel, depth = depth, mode = u32(transmute(posix._mode_t)st.st_mode) & 0o777, size = i64(st.st_size), dev = u64(st.st_dev), ino = u64(st.st_ino)}
 	switch {
@@ -319,7 +319,7 @@ copy_item_of :: proc(st: ^posix.stat_t, name, rel: string, depth: int) -> (it: F
 
 // A folder's names, sorted (temp). err: why it cannot be listed. over: it has more than max
 // entries (read no further: a huge folder is refused without listing all of it).
-@(private = "file")
+@(private) // dry_dock.odin's copy plans too
 copy_read_names :: proc(dir: string, max: int) -> (names: []string, err: string, over: bool) {
 	d := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))
 	if d == nil do return nil, strings.to_lower(string(posix.strerror(posix.errno())), context.temp_allocator), false
@@ -340,7 +340,7 @@ copy_read_names :: proc(dir: string, max: int) -> (names: []string, err: string,
 // The items in depth-first order: the root, then each folder followed by everything in it (the
 // worker keeps one open folder per level). items: the root, then each folder's entries in the
 // order its folder was listed.
-@(private = "file")
+@(private) // dry_dock.odin's copy plans too
 copy_preorder :: proc(items: []Fs_Copy_Item, allocator: runtime.Allocator) -> []Fs_Copy_Item {
 	children := make(map[string][dynamic]int, context.temp_allocator) // a folder's rel -> its entries
 	for it, i in items {

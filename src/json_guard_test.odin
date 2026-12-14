@@ -705,6 +705,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/doc_journal.odin", "doc_journal_read", "jg.unmarshal_string", "", ""}, // a recovery journal's header line (<data_dir>/recovery, 0600, size checked first)
 		{"src/core/doc_journal.odin", "doc_journal_read", "jg.parse_string", "", ""}, // a recovery journal's records (CRC-checked first)
 		{"src/core/workspace_id.odin", "ws_reg_load", "jg.unmarshal", "", ""}, // <data_dir>/workspace-ids.json, the core's own
+		{"src/core/dry_dock.odin", "dry_docks_load", "jg.unmarshal_string", "", ""}, // <data_dir>/dry_docks.json (0600, regular file, DRY_DOCKS_MAX_BYTES checked first)
+		{"src/core/dry_dock.odin", "dry_dock_resources_parse", "jg.unmarshal_string", "", ""}, // a command's resources: objects the command parser already read (a socket line, socket_line_max)
 		{"src/core/tool_catalog.odin", "catalog_load", "jg.unmarshal_string", "", ""}, // <data_dir>/tool-catalog.json (json_store_load size-capped)
 		{"src/core/tool_catalog.odin", "instruction_evidence_load", "jg.unmarshal_string", "", ""}, // <data_dir>/instruction-plans/evidence.json (json_store_load size-capped)
 		{"src/core/setup_templates.odin", "templates_load", "jg.unmarshal_string", "", ""}, // <data_dir>/setup-templates.json (json_store_load size-capped)

@@ -624,6 +624,7 @@ state_wire_every_parked_command_comes_back :: proc(t: ^testing.T) {
 		f := Sw_Fill{a = context.temp_allocator}
 		cmd: Command
 		sw_fill_variant(&cmd, type_info_of(Command), i, &f)
+		if c, is := &cmd.(Dry_Dock_Create); is do c.resources = dry_dock_sample_resources(1) // raw_list: JSON objects
 		spec := command_spec(command_type(cmd))
 		if spec == nil || spec.confirm == nil do continue
 		n += 1
@@ -733,4 +734,36 @@ state_wire_decode_is_bounded :: proc(t: ^testing.T) {
 	small := took(t, 1_000)
 	large := took(t, 10_000)
 	testing.expectf(t, large < 40 * max(small, 250 * time.Microsecond), "10x the tabs took %v / %v = %.0fx (linear is ~10x)", large, small, f64(large) / f64(max(small, 1)))
+}
+
+// Dry Docks' paths (a dock's folder, each resource's source and mount, a recipe's sources) are
+// this Mac's window's only: a browser's or a hub's stream gets the dry_docks section without them,
+// the rest of it as the window's.
+@(test)
+state_wire_dry_docks_paths_window_only :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	SECRET :: "/Users/someone/private"
+	d := Dry_Dock{id = strings.clone("d"), name = strings.clone("D"), root_dir = strings.clone(SECRET + "/docks/d")}
+	append(&d.resources, Dry_Dock_Resource{alias = strings.clone("api"), method = strings.clone("symlink"), source_path = strings.clone(SECRET + "/api"), mount_path = strings.clone(SECRET + "/docks/d/api"), live_write_warning = strings.clone(DRY_DOCK_LIVE_SYMLINK)})
+	append(&state.dry_docks, d)
+	r := Dry_Dock_Recipe{id = strings.clone("r"), name = strings.clone("R")}
+	append(&r.resources, Dry_Dock_Recipe_Resource{alias = strings.clone("api"), method = strings.clone("clone"), source_path = strings.clone(SECRET + "/repo")})
+	append(&state.dock_recipes, r)
+	section :: proc() -> string {
+		for x in state_sections(&state) do if x[0] == "dry_docks" do return x[1]
+		return ""
+	}
+	window := section()
+	testing.expectf(t, strings.count(window, SECRET) == 4, "the window's has every path: %s", window)
+	web_link, hub_link := Window_Link{web = true}, Window_Link{hub = true}
+	for l in ([]^Window_Link{&web_link, &hub_link}) {
+		prev := window_link_swap_for_test(l)
+		text := section()
+		window_link_swap_for_test(prev)
+		testing.expectf(t, text != "" && !strings.contains(text, SECRET), "web %v hub %v: no paths: %s", l.web, l.hub, text)
+		testing.expect(t, strings.contains(text, `"alias":"api"`) && strings.contains(text, `"live_write_warning":"Live`), text)
+	}
+	// State itself is as it was
+	testing.expect_value(t, section(), window)
+	testing.expect_value(t, state.dry_docks[0].resources[0].source_path, SECRET + "/api")
 }

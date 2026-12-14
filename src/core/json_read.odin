@@ -1178,7 +1178,7 @@ cmd_read_codec :: proc(r: ^Rd, info: ^Cmd_Info, f: ^Cmd_Field, data: rawptr, cmd
 	case "mod_panel_rows":    if has do put(data, get_mod_panel_rows(r, k))
 	case "mod_panel_buttons": if has do put(data, get_mod_panel_buttons(r, k))
 	case "signed_int":        if has do put(data, get_signed_int(r, k))
-	case "raw_list":    put(data, get_raw_list(r, k))
+	case "raw_list":    if has || !(f.omit || f.opt) do put(data, get_raw_list(r, k)) // omit: optional (dry_dock_create's resources)
 	case "raw":         if has do put(data, get_raw(r, k))
 	case "act_target":  put(data, act_target_of(r))
 	case "mods":        put(data, act_mods_of(r))

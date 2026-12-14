@@ -11,7 +11,7 @@ package core
 // get_state's top-level sections plus one per open session's tabs and panes and one per tab's
 // panels:
 //
-//   projects, sessions, view, settings, jobs, confirmations, notifications, reload, claude, docs,
+//   projects, sessions, view, settings, jobs, confirmations, notifications, reload, claude, docs, dry_docks,
 //   tabs:<session id>, panes:<session id>, panels:<tab id>
 //
 // (`update` in §5.8 is not State: Deckhand's updates live in update.odin. Its name is kept.)
@@ -112,6 +112,7 @@ STATE_SECTIONS := [?]State_Section {
 	{"usage", {"usage", "usage_subagents"}}, // quota and usage per account + subagent breakdown (usage.odin)
 	{"mods", {"mod_actions", "mod_prompt", "mod_panels", "mod_bars", "mod_styles"}}, // registered mod actions, active UI prompt, and UI-only mod surfaces (mod_host.odin, mod_surfaces.odin)
 	{"docs", {"docs", "docs_recoverable"}}, // the core's documents and recovery copies, no content (doc_service.odin, doc_journal.odin)
+	{"dry_docks", {"dry_docks", "dock_recipes"}}, // Dry Docks and their recipes (dry_dock.odin)
 }
 
 // Sections named in §5.8 that are not State (nothing sends them yet).
@@ -157,6 +158,16 @@ state_sections :: proc(s: ^State) -> [dynamic][2]string {
 			s.settings.harness_flags = {}
 			wire_write_fields(&b, s, type_info_of(State), sec.fields)
 			s.settings.harness_flags = saved
+			append(&out, [2]string{sec.name, strings.to_string(b)})
+			continue
+		}
+		if sec.name == "dry_docks" && s == &state && (window_link_hub() || window_link_web()) {
+			// Dry Docks' paths are this Mac's window's only (dry_dock.odin): a hub's or a
+			// browser's stream gets them blank
+			saved_docks, saved_recipes := s.dry_docks, s.dock_recipes
+			s.dry_docks, s.dock_recipes = dry_docks_without_paths(s)
+			wire_write_fields(&b, s, type_info_of(State), sec.fields)
+			s.dry_docks, s.dock_recipes = saved_docks, saved_recipes
 			append(&out, [2]string{sec.name, strings.to_string(b)})
 			continue
 		}

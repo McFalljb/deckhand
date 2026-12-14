@@ -8,8 +8,8 @@ package uilua
 // - Atlas: Chat is Atlas's terminal surface (or Start Atlas); the Inbox approves, dismisses,
 //   previews and undoes the active kinds (fix_brief, policy, customization) and only dismisses any
 //   other (a retired #619-#621 card: no Approve); Insights mutes, unmutes, resolves, investigates
-//   and previews a Fix Session (ordinary, isolated); Memory, the Ship's Log (ledger_undo) and Mods
-//   send their commands; Tools & Instructions and Jobs place the W10 and Jobs components;
+//   and previews a Fix Session (ordinary, isolated); Memory and the Ship's Log send their commands;
+//   Tools, Jobs and Settings are links, not duplicate pages;
 // - Jobs: Project lists the focused workspace's own jobs, All every job; the kill switch is
 //   jobs_pause / jobs_resume with no `on`; Reassign owner is job_owner_reassign and never names a
 //   folder or run_dir; the run history and the running run's log show;
@@ -206,10 +206,10 @@ w11_effects_known :: proc(t: ^testing.T, h: ^Host, cmds: map[string][]string) ->
 		a := strings.index(e.json, `"args":{`)
 		if a < 0 || !known do continue
 		args := e.json[a + len(`"args":{`):]
-		args = args[:strings.index(args, `,"provenance"`) - 1]
+		// Intent dispatches do not include provenance. Stop at the end of args in either envelope.
 		// each top-level key ("key":)
 		depth, k := 0, 0
-		for k < len(args) {
+		for k < len(args) && depth >= 0 {
 			c := args[k]
 			switch {
 			case c == '{' || c == '[': depth += 1
@@ -232,7 +232,7 @@ w11_effects_known :: proc(t: ^testing.T, h: ^Host, cmds: map[string][]string) ->
 	return n
 }
 
-ATLAS_SECTIONS :: [?]string{"chat", "inbox", "insights", "memory", "log", "tools", "mods", "jobs"}
+ATLAS_SECTIONS :: [?]string{"chat", "inbox", "memory", "insights", "log"}
 
 @(test)
 w11_components_render_in_both_profiles :: proc(t: ^testing.T) {
@@ -284,7 +284,10 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, A, "section:inbox")
 	tr = &h.profiles[D].tree
 	for id in ([]string{"p1", "p2", "p4"}) {
-		testing.expectf(t, w11_in(tr, fmt.tprintf("card:%s", id), "approve") != 0 && w11_in(tr, fmt.tprintf("card:%s", id), "preview") != 0, "%s: Approve and Preview", id)
+		card := fmt.tprintf("card:%s", id)
+		testing.expectf(t, w11_in(tr, card, "approve") == 0 && w11_in(tr, card, "preview") != 0, "%s: review before approval", id)
+		w11_tap(t, &h, D, card, "preview")
+		testing.expect(t, w11_in(tr, card, "approve") != 0 && w11_in(tr, card, "defer") != 0, "expanded triage")
 	}
 	for id in ([]string{"p3", "p5"}) {
 		card := fmt.tprintf("card:%s", id)
@@ -292,13 +295,16 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 		testing.expectf(t, w11_in(tr, card, "dismiss") != 0 && w11_in(tr, card, "retired") != 0, "%s: Dismiss only, saying it is retired", id)
 		testing.expectf(t, w11_in(tr, "retired", card) != 0, "%s is under Retired", id)
 	}
+	w11_tap(t, &h, D, "card:p4", "defer")
+	w11_sent(t, &h, "proposal_dismiss", `"id":"p4"`)
+	testing.expect(t, !strings.contains(w11_effect(&h, "proposal_dismiss"), "remember"), "Defer doesn't suppress future proposals")
+	w11_tap(t, &h, D, "card:p1", "preview")
 	w11_tap(t, &h, D, "card:p1", "approve")
 	w11_sent(t, &h, "proposal_approve", `"id":"p1"`)
 	w11_tap(t, &h, D, "card:p3", "dismiss")
 	w11_sent(t, &h, "proposal_dismiss", `"id":"p3"`)
-	w11_tap(t, &h, D, "card:p2", "never")
+	w11_tap(t, &h, D, "card:p2", "dismiss")
 	w11_sent(t, &h, "proposal_dismiss", `"id":"p2"`, `"remember":true`)
-	w11_tap(t, &h, D, "card:p1", "preview")
 	testing.expect(t, w11_in(&h.profiles[D].tree, "card:p1", "check") != 0, "Preview shows the policy's check")
 	w11_tap(t, &h, D, "inbox", "undo")
 	w11_sent(t, &h, "ledger_undo", `"change_id":77`)
@@ -334,6 +340,8 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	// Memory
 	w11_tap(t, &h, D, A, "section:memory")
 	testing.expect(t, w11_first(&h.profiles[D].tree, "note:mem_1") != 0 && w11_first(&h.profiles[D].tree, "note:mem_2") != 0, "the newest notes")
+	w11_tap(t, &h, D, "note:mem_1", "lock")
+	w11_sent(t, &h, "memory_curate", `"op":"lock"`, `"id":"mem_1"`, `"version":3`)
 	w11_tap(t, &h, D, "memory", "search", "change", `{"value":"scenes"}`)
 	testing.expect(t, w11_first(&h.profiles[D].tree, "note:mem_1") == 0 && w11_first(&h.profiles[D].tree, "note:mem_2") != 0, "a search narrows them")
 	w11_tap(t, &h, D, "memory", "rebuild")
@@ -360,29 +368,13 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, "kinds", "kind:policy")
 	tr = &h.profiles[D].tree
 	testing.expect(t, w11_first(tr, "change:40") != 0 && w11_first(tr, "change:41") == 0, "a kind filter")
-	// Mods
-	w11_tap(t, &h, D, A, "section:mods")
-	w11_tap(t, &h, D, "mod:compact", "approve")
-	w11_sent(t, &h, "mod_approve", `"id":"compact"`, `"hash":"abc123"`)
-	w11_tap(t, &h, D, "mod:bad", "approve")
-	w11_sent(t, &h, "mod_approve", `"id":"bad"`)
-	w11_tap(t, &h, D, "mod:compact", "disable")
-	w11_sent(t, &h, "mod_disable", `"id":"compact"`)
-	w11_tap(t, &h, D, "mod:bad", "revert")
-	w11_sent(t, &h, "mod_revert", `"id":"bad"`)
-	w11_tap(t, &h, D, "mod:compact", "reload")
-	w11_sent(t, &h, "mod_reload", `"id":"compact"`)
-	// Tools & Instructions and Jobs place their components
-	w11_tap(t, &h, D, A, "section:tools")
-	tr = &h.profiles[D].tree
-	for k in ([]string{"instructions", "tools", "templates"}) {
-		i := w11_in(tr, A, k)
-		testing.expectf(t, i != 0 && tr.nodes[i].kind == .Slot, "Tools & Instructions places deckhand.%s", k)
-	}
-	w11_tap(t, &h, D, A, "section:jobs")
-	tr = &h.profiles[D].tree
-	j := w11_in(tr, A, "jobs")
-	testing.expect(t, j != 0 && tr.nodes[j].kind == .Slot && w11_first(tr, "kill") != 0, "Jobs places deckhand.jobs")
+	// Real destinations, without embedding duplicate workspaces.
+	w11_tap(t, &h, D, A, "settings")
+	w11_sent(t, &h, "set_focus", `"widget":"settings"`)
+	w11_tap(t, &h, D, A, "tools_link")
+	w11_sent(t, &h, "set_left_tab", `"tab":"tools"`)
+	w11_tap(t, &h, D, A, "jobs_link")
+	w11_sent(t, &h, "set_left_tab", `"tab":"jobs"`)
 	testing.expect(t, w11_effects_known(t, &h, cmds) >= 25, "every command sent is the core's")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 
@@ -409,15 +401,12 @@ w11_atlas_in_a_browser :: proc(t: ^testing.T) {
 	host_activate(&h, PROFILE_COMPACT)
 	C :: PROFILE_COMPACT
 	w11_tap(t, &h, C, "deckhand.atlas", "section:inbox")
+	w11_tap(t, &h, C, "card:p1", "preview")
 	tr := &h.profiles[C].tree
 	ap := w11_in(tr, "card:p1", "approve")
 	testing.expect(t, ap != 0 && .Disabled in tr.nodes[ap].flags && w11_in(tr, "card:p1", "at_mac") != 0, "Approve is at the Mac")
 	testing.expect(t, w11_in(tr, "card:p3", "approve") == 0, "a retired card: never Approve")
-	w11_tap(t, &h, C, "deckhand.atlas", "section:mods")
-	tr = &h.profiles[C].tree
-	d := w11_in(tr, "mod:compact", "disable")
-	testing.expect(t, d != 0 && .Disabled not_in tr.nodes[d].flags, "Disable stays (the user's, from a browser too)")
-	w11_narrow(t, tr, "mods")
+	w11_narrow(t, tr, "inbox")
 }
 
 @(test)

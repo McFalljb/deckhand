@@ -13,20 +13,19 @@ import "core:testing"
 import "../uiir"
 
 @(private = "file")
-DD_WORKSPACES :: `{"selected":7,"items":[{"id":7,"label":"harbor","name":"Harbor","missing":false}],` +
+DD_WORKSPACES :: `{"selected":7,"items":[{"id":7,"label":"harbor","name":"Harbor","cwd":"/src/a","missing":false}],` +
 	`"docks":[{"id":"harbor","name":"Harbor","workspace":3,"project":7,"recipe":"","created_at":1,"last_opened_at":1,"resources":[` +
 	`{"alias":"api","method":"clone","branch":"","live_write":false,"live_write_warning":""},` +
 	`{"alias":"snap","method":"copy","branch":"","live_write":false,"live_write_warning":""},` +
 	`{"alias":"wt","method":"worktree","branch":"dock/x","live_write":true,"live_write_warning":"Live: a worktree shares the source repository's Git data."},` +
 	`{"alias":"web","method":"symlink","branch":"","live_write":true,"live_write_warning":"Live: this is a link to the original."}]},` +
 	`{"id":"beacon","name":"Beacon","workspace":4,"project":0,"recipe":"r1","created_at":1,"last_opened_at":0,"resources":[]}],` +
-	`"dock_recipes":[{"id":"r1","name":"Review","description":"api only","tools":0,"resources":[{"alias":"api","method":"clone","branch":"","live_write":false}]}]}`
+	`"dock_recipes":[{"id":"r1","name":"Review","description":"api only","tools":0,"resources":[{"alias":"api","method":"clone","source":"/src/a","branch":"","live_write":false}]}]}`
 
 // The create form, placed where both profiles have a slot (the navigator).
 @(private = "file")
 DD_PLACE_CREATE :: `return ui.component{id = "user.dd_place", slot = "workspace.navigator", order = 50, render = function() return ui.use("deckhand.dry_dock_create", {key = "c"}) end}`
 
-@(private = "file")
 dd_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package) -> bool {
 	host_init(h)
 	h.view_rev = 1
@@ -43,7 +42,6 @@ dd_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package) -> bool {
 	return ok
 }
 
-@(private = "file")
 dd_pkg :: proc(t: ^testing.T, extra := "") -> Package {
 	p: Package
 	testing.expect_value(t, package_read_bundled(&p, UI_DIR), "")
@@ -53,7 +51,6 @@ dd_pkg :: proc(t: ^testing.T, extra := "") -> Package {
 }
 
 // The first node with key under (and including) node i; 0 if none.
-@(private = "file")
 dd_under :: proc(t: ^uiir.Tree, i: u32, key: string) -> u32 {
 	if i == 0 do return 0
 	if uiir.str_get(t, t.nodes[i].key) == key do return i
@@ -66,7 +63,6 @@ dd_under :: proc(t: ^uiir.Tree, i: u32, key: string) -> u32 {
 @(private = "file")
 dd_key :: proc(t: ^uiir.Tree, key: string) -> u32 {return dd_under(t, t.root, key)}
 
-@(private = "file")
 dd_texts :: proc(t: ^uiir.Tree, i: u32) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	walk :: proc(t: ^uiir.Tree, i: u32, b: ^strings.Builder) {
@@ -79,7 +75,6 @@ dd_texts :: proc(t: ^uiir.Tree, i: u32) -> string {
 }
 
 // Fires event on the node with key under the subtree at path (each a key under the previous).
-@(private = "file")
 dd_fire :: proc(t: ^testing.T, h: ^Host, p: u8, event: string, args: string, path: ..string) {
 	tree := &h.profiles[p].tree
 	i := tree.root
@@ -104,16 +99,19 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 	ws := dd_key(tree, "deckhand.dry_dock_workspace")
 	testing.expect(t, ws != 0 && dd_under(tree, ws, "header") != 0 && dd_under(tree, ws, "views") != 0, "the dock's header and views")
 	for v in ([]string{"view:resources", "view:ide", "view:jobs", "view:tools"}) do testing.expectf(t, dd_under(tree, ws, v) != 0, "%s", v)
+	testing.expect(t, dd_under(tree, ws, "add") == 0, "Resources starts collapsed")
+	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_workspace", "view:resources")
+	ws = dd_key(tree, "deckhand.dry_dock_workspace")
 	// live marks: worktree and symlink only
 	for alias in ([]string{"api", "snap", "wt", "web"}) {
-		row := dd_under(tree, ws, fmt.tprintf("res:%s", alias))
+		row := dd_under(tree, ws, fmt.tprintf("resource:%s", alias))
 		live := alias == "wt" || alias == "web"
 		testing.expectf(t, row != 0, "%s is listed", alias)
 		testing.expectf(t, (dd_under(tree, row, "live") != 0) == live, "%s: live badge %v", alias, live)
 		testing.expectf(t, (dd_under(tree, row, "warning") != 0) == live, "%s: warning %v", alias, live)
 		testing.expect(t, dd_under(tree, row, "remove") != 0, "a remove action")
 	}
-	testing.expect(t, strings.contains(dd_texts(tree, dd_under(tree, ws, "res:web")), "link to the original"), "the core's warning text")
+	testing.expect(t, strings.contains(dd_texts(tree, dd_under(tree, ws, "resource:web")), "link to the original"), "the core's warning text")
 	// the add form: a duplicate alias of the dock's own (any case) is marked, Add disabled
 	dd_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":" API "}`, "deckhand.dry_dock_workspace", "add", "alias")
 	dd_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"/src/x"}`, "deckhand.dry_dock_workspace", "add", "source")
@@ -146,7 +144,7 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	ro = dd_key(tree, "deckhand.dry_dock_reopen")
 	testing.expect(t, .Modal in tree.nodes[dd_under(tree, ro, "dialog")].flags, "the dock list floats over the navigator")
-	for k in ([]string{"dock:harbor", "dock:beacon", "recipe:r1", "new", "query"}) do testing.expectf(t, dd_under(tree, ro, k) != 0, "%s listed", k)
+	for k in ([]string{"dock:harbor", "dock:beacon", "recipes", "new", "query"}) do testing.expectf(t, dd_under(tree, ro, k) != 0, "%s listed", k)
 	testing.expect(t, .Selected in tree.nodes[dd_under(tree, ro, "dock:harbor")].flags, "the open dock is selected")
 	testing.expect(t, .Disabled in tree.nodes[dd_under(tree, ro, "dock:beacon")].flags, "a dock with no project and no path (a browser's view) cannot open here")
 	dd_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"HARBOR web"}`, "deckhand.dry_dock_reopen", "query")
@@ -191,6 +189,9 @@ dry_dock_create_form :: proc(t: ^testing.T) {
 		tree, f := form(&h, p)
 		testing.expect_value(t, uiir.uiir_check(tree), "")
 		if !testing.expectf(t, f != 0, "profile %d: the form is placed: %v", p, h.diags[:]) do continue
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "new")
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "project:7", "add_project")
+		tree, f = form(&h, p)
 		// one Clone row: isolated, no callout
 		testing.expect(t, dd_under(tree, f, "live_warning") == 0 && dd_under(tree, f, "isolated") != 0, "clone: isolated")
 		for m in ([]string{"symlink", "worktree"}) {
@@ -205,27 +206,34 @@ dry_dock_create_form :: proc(t: ^testing.T) {
 		testing.expect(t, dd_under(tree, f, "live_warning") == 0 && dd_under(tree, f, "live") == 0, "copy: back to isolated")
 		// two rows with the same alias in another case and spacing
 		dd_fire(t, &h, p, "change", `{"value":"Dock"}`, "deckhand.dry_dock_create", "name")
-		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "add_row")
 		dd_fire(t, &h, p, "change", `{"value":"api"}`, "deckhand.dry_dock_create", "row:1", "alias")
-		dd_fire(t, &h, p, "change", `{"value":"/src/a"}`, "deckhand.dry_dock_create", "row:1", "source")
-		dd_fire(t, &h, p, "change", `{"value":" API "}`, "deckhand.dry_dock_create", "row:2", "alias")
-		dd_fire(t, &h, p, "change", `{"value":"/src/b"}`, "deckhand.dry_dock_create", "row:2", "source")
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "folders")
+		dd_fire(t, &h, p, "change", `{"value":" API "}`, "deckhand.dry_dock_create", "folder_alias")
+		dd_fire(t, &h, p, "change", `{"value":"/src/b"}`, "deckhand.dry_dock_create", "folder_source")
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "add_row")
 		tree, f = form(&h, p)
 		err := dd_under(tree, dd_under(tree, f, "row:2"), "error")
 		testing.expect(t, err != 0 && strings.contains(dd_texts(tree, err), "Duplicate alias"), "the duplicate is marked")
 		testing.expect(t, dd_under(tree, dd_under(tree, f, "row:1"), "error") == 0, "the first is fine")
-		testing.expect(t, .Disabled in tree.nodes[dd_under(tree, f, "create")].flags && tree.nodes[dd_under(tree, f, "create")].events[.Press] == 0, "Create is off")
+		testing.expect(t, .Disabled in tree.nodes[dd_under(tree, f, "review")].flags && tree.nodes[dd_under(tree, f, "review")].events[.Press] == 0, "Create is off")
 		dd_fire(t, &h, p, "change", `{"value":"web"}`, "deckhand.dry_dock_create", "row:2", "alias")
 		tree, f = form(&h, p)
-		testing.expect(t, dd_under(tree, dd_under(tree, f, "row:2"), "error") == 0 && .Disabled not_in tree.nodes[dd_under(tree, f, "create")].flags, "fixed: Create is on")
+		testing.expect(t, dd_under(tree, dd_under(tree, f, "row:2"), "error") == 0 && .Disabled not_in tree.nodes[dd_under(tree, f, "review")].flags, "fixed: Create is on")
 		host_effects_clear(&h)
-		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "create")
-		testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"dry_dock_create"`) && strings.contains(h.effects[0].json, `"alias":"web"`), "create sent: %v", h.effects[:])
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "review")
+		testing.expect(t, len(h.effects) == 0, "review does not create")
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "back")
 		// a path or .. in an alias is marked too
 		dd_fire(t, &h, p, "change", `{"value":"../x"}`, "deckhand.dry_dock_create", "row:2", "alias")
 		tree, f = form(&h, p)
 		testing.expect(t, dd_under(tree, dd_under(tree, f, "row:2"), "error") != 0, "traversal marked")
+		dd_fire(t, &h, p, "change", `{"value":"web"}`, "deckhand.dry_dock_create", "row:2", "alias")
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "review")
+		host_effects_clear(&h)
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "create")
+		testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"dry_dock_create"`) && strings.contains(h.effects[0].json, `"alias":"web"`), "create sent: %v", h.effects[:])
 		// a recipe loads its rows
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "recipes")
 		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "recipe:r1")
 		tree, f = form(&h, p)
 		testing.expect(t, dd_under(tree, f, "row:1") != 0 && dd_under(tree, f, "row:2") == 0, "the recipe's one row")

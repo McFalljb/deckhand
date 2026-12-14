@@ -1,19 +1,13 @@
--- deckhand.dry_dock_workspace: when the selected project is a Dry Dock, its header and the
--- Resources · IDE · Jobs · Tools views above the work area (workspace.work). Resources lists each
--- mounted folder with its method and, for Worktree and Symlink, a live-write badge and the core's
--- warning; Remove and Add go to the core (dry_dock_remove_resource asks before deleting a dock's
--- own clone or copy; a symlink's target is never touched). IDE, Jobs and Tools are the ordinary
--- ones for the dock's folder: nothing here manages a dock's end (no release, park or merge).
--- Reads deck.view.workspaces only; another project: nothing is shown.
+-- A dock is a normal project: route IDE, Jobs and Tools to the real work modes.
 local METHOD_LABEL = {clone = "Clone", worktree = "Worktree", copy = "Copy", symlink = "Symlink"}
 local VIEWS = {{id = "resources", label = "Resources"}, {id = "ide", label = "IDE"}, {id = "jobs", label = "Jobs"}, {id = "tools", label = "Tools"}}
 
 local function trim(s) return ((s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 
 local function resource_row(d, r, compact)
-	return ui.column{key = "res:" .. r.alias, gap = 5, pad = {8, 10}, bg = "pop", border = "line", radius = "radius.md", role = "listitem",
+	return ui.column{key = "resource:" .. r.alias, gap = 5, pad = {8, 10}, bg = "pop", border = "line", radius = "radius.md", role = "listitem",
 		ui.row{key = "line", gap = 6, wrap = true, align = "center",
-			ui.icon{key = "folder", name = "folder", fg = "hi"},
+			ui.icon{key = "folder", name = "folder", fg = (ui.tokens.dock_accent or "green")},
 			ui.text{key = "alias", r.alias, weight = "semibold", wrap = true},
 			ui.badge{key = "method", METHOD_LABEL[r.method] or r.method, tone = "secondary"},
 			r.live_write and ui.badge{key = "live", "Live writes", tone = "waiting"} or ui.badge{key = "isolated", "Isolated", tone = "done"},
@@ -30,7 +24,7 @@ end
 local function add_form(d, st)
 	local picks = {}
 	for _, m in ipairs({"clone", "worktree", "copy", "symlink"}) do
-		picks[#picks + 1] = ui.button{key = "method:" .. m, h = 27, pad = {0, 8}, label = METHOD_LABEL[m], selected = st.method == m, bg = st.method == m and "sel" or nil, fg = st.method == m and "hi" or "muted", on_press = ui.intent("method", {method = m})}
+		picks[#picks + 1] = ui.button{key = "method:" .. m, h = 27, pad = {0, 8}, label = METHOD_LABEL[m], selected = st.method == m, bg = st.method == m and (ui.tokens.dock_sel or "sel") or nil, fg = st.method == m and (ui.tokens.dock_accent or "green") or "muted", on_press = ui.intent("method", {method = m})}
 	end
 	local taken = false
 	for _, r in ipairs(d.resources or {}) do
@@ -53,43 +47,17 @@ local function add_form(d, st)
 		taken and ui.text{key = "duplicate", "Duplicate alias: this dock already has " .. trim(st.alias), tone = "error", role = "alert", wrap = true} or false,
 		(st.method == "worktree" or st.method == "symlink") and ui.text{key = "live_warning", "Live: writes here change the original folder or the shared Git repository.", tone = "waiting", role = "alert", wrap = true} or false,
 		ui.row{key = "actions", justify = "end", wrap = true,
-			ui.button{key = "add_button", h = 27, pad = {0, 8}, label = "Add", bg = "sel", fg = "hi", icon = "plus", disabled = not ok,
+			ui.button{key = "add_button", h = 27, pad = {0, 8}, label = "Add", bg = (ui.tokens.dock_sel or "sel"), fg = (ui.tokens.dock_accent or "green"), icon = "plus", disabled = not ok,
 				on_press = ok and deck.act("dry_dock_add_resource", args) or nil},
 		},
 	}
 end
 
-local function body(p, d, st, compact)
-	if st.view == "ide" then
-		return ui.text{key = "ide", "The IDE opens this dock's folder like any project: files, editor and changes.", tone = "muted", wrap = true}
-	elseif st.view == "jobs" then
-		return ui.text{key = "jobs", "Jobs for this dock run in its folder, as for any project.", tone = "muted", wrap = true}
-	elseif st.view == "tools" then
-		return ui.text{key = "tools", "This dock has its own tool choices: a source project's are not imported, and a change here does not touch it.", tone = "muted", wrap = true}
-	end
-	-- children in one list: table.unpack only spreads as the last argument
+local function resources(d, st, compact)
 	local kids = {key = "resources", gap = 6, role = "list"}
 	for _, r in ipairs(d.resources or {}) do kids[#kids + 1] = resource_row(d, r, compact) end
-	kids[#kids + 1] = ui.separator{key = "sep"}
 	kids[#kids + 1] = add_form(d, st)
-	-- Reopen another dock by its project, or add its folder on this Mac.
-	if #p.docks > 1 then
-		kids[#kids + 1] = ui.text{key = "other", "Other Dry Docks", weight = "semibold"}
-		for _, x in ipairs(p.docks) do
-			if x.id ~= d.id then
-				local opened = (x.project or 0) ~= 0
-				local act = opened and deck.act("select_project", {project_id = x.project}) or
-					((x.root or "") ~= "" and deck.act("add_project", {cwd = x.root}) or nil)
-				kids[#kids + 1] = ui.row{key = "dock:" .. x.id, gap = 6, pad = {6, 10}, wrap = true, bg = "pop", border = "line", radius = "radius.md",
-					ui.text{key = "name", x.name, weight = "semibold", wrap = true},
-					ui.badge{key = "count", #(x.resources or {}) .. " folders", tone = "secondary"},
-					ui.spacer{key = "gap", grow = 1},
-					ui.button{key = "open", h = 27, pad = {0, 8}, label = opened and "Reopen" or "Open", fg = "hi", disabled = not act, on_press = act},
-				}
-			end
-		end
-	end
-	return ui.column(kids)
+	return ui.scroll{key = "content", max_h = compact and 210 or 240, ui.column(kids)}
 end
 
 local function view(p, st, compact)
@@ -98,38 +66,56 @@ local function view(p, st, compact)
 		if (x.project or 0) ~= 0 and x.project == p.selected then d = x end
 	end
 	if d == nil then return ui.row{key = "dry_dock", hidden = true} end
-	local live = 0
-	for _, r in ipairs(d.resources or {}) do if r.live_write then live = live + 1 end end
-	local tabs = {}
-	for _, v in ipairs(VIEWS) do
-		tabs[#tabs + 1] = ui.tab{key = "view:" .. v.id, h = 27, pad = {0, 8}, label = v.label, active = st.view == v.id, bg = st.view == v.id and "sel" or nil, fg = st.view == v.id and "hi" or "muted", on_press = ui.intent("view", {view = v.id})}
+	local expanded = st.view == "resources" and st.dock == d.id
+	local pills, tabs, other = {}, {}, {}
+	for _, r in ipairs(d.resources or {}) do
+		pills[#pills + 1] = ui.badge{key = "res:" .. r.alias, r.alias .. "/ · " .. (METHOD_LABEL[r.method] or r.method),
+			bg = (ui.tokens.dock_sel or "sel"), fg = r.live_write and "warm" or (ui.tokens.dock_accent or "green")}
 	end
-	return ui.column{key = "dry_dock", gap = 8, pad = compact and 8 or {10, 12}, bg = "rail", border = "line", radius = "radius.md", role = "region",
+	for _, v in ipairs(VIEWS) do
+		local resource = v.id == "resources"
+		local mode = v.id == "ide" and "files" or v.id
+		local active = resource and expanded or mode == p.mode
+		tabs[#tabs + 1] = ui.button{key = "view:" .. v.id, h = 26, pad = {0, 7}, label = v.label, selected = active,
+			bg = active and (ui.tokens.dock_sel or "sel") or nil, fg = active and (ui.tokens.dock_accent or "green") or "muted",
+			on_press = resource and ui.intent("resources", {dock = d.id}) or deck.act("set_left_tab", {tab = mode, keep_layout = true})}
+	end
+	for _, x in ipairs(p.docks) do
+		if x.id ~= d.id then
+			local act = (x.project or 0) > 0 and deck.act("select_project", {project_id = x.project}) or
+				((x.root or "") ~= "" and deck.act("add_project", {cwd = x.root}) or nil)
+			other[#other + 1] = ui.button{key = "dock:" .. x.id, label = x.name .. " →", fg = (ui.tokens.dock_accent or "green"), disabled = not act, on_press = act}
+		end
+	end
+	return ui.column{key = "dry_dock", gap = 3, pad = {5, 10}, bg = (ui.tokens.dock_bg or "rail"), border = (ui.tokens.dock_line or "line"), role = "region",
 		ui.row{key = "header", gap = 6, align = "center", wrap = true,
-			ui.badge{key = "kind", "Dry Dock", tone = "done", icon = "branch"},
-			ui.text{key = "name", d.name, weight = "semibold", role = "heading", wrap = true},
-			ui.text{key = "count", #(d.resources or {}) .. " folders", tone = "muted"},
-			live > 0 and ui.badge{key = "live", live .. " live", tone = "waiting"} or false,
-			ui.spacer{key = "gap", grow = 1},
-			ui.button{key = "new", h = 27, pad = {0, 8}, label = "New Dry Dock", icon = "plus", bg = "sel", fg = "hi", on_press = deck.act("set_focus", {widget = "dry_dock"})},
-		},
-		ui.row{key = "views", gap = 3, role = "tablist", nav = "horizontal", wrap = true, table.unpack(tabs)},
-		ui.scroll{key = "content", max_h = compact and 280 or 360, body(p, d, st, compact)},
+			ui.icon{key = "kind", name = "folder", fg = (ui.tokens.dock_accent or "green")},
+			ui.text{key = "name", d.name, weight = "semibold", role = "heading", wrap = true, fg = (ui.tokens.dock_accent or "green")},
+			ui.scroll{key = "mounts", axis = "x", grow = 1, ui.row{key = "pills", gap = 4, table.unpack(pills)}},
+			ui.button{key = "new", h = 26, label = "New Dry Dock", icon = "plus", bg = (ui.tokens.dock_sel or "sel"), fg = (ui.tokens.dock_accent or "green"), on_press = deck.act("set_focus", {widget = "dry_dock"})}},
+		ui.row{key = "modes", gap = 5, align = "center", wrap = true,
+			ui.row{key = "views", gap = 3, role = "toolbar", wrap = true, table.unpack(tabs)},
+			#other > 0 and ui.text{key = "other", "Other Dry Docks", tone = "muted"} or false,
+			#other > 0 and ui.scroll{key = "switcher", axis = "x", grow = 1, ui.row{key = "list", gap = 3, table.unpack(other)}} or false},
+		expanded and resources(d, st, compact) or false,
 	}
 end
 
 return ui.component{
 	id = "deckhand.dry_dock_workspace",
 	slot = "workspace.work",
-	state = {schema = 1, defaults = {view = "resources", alias = "", source = "", method = "clone", branch = ""}, persist = {"view"}},
+	state = {schema = 1, defaults = {view = "", alias = "", source = "", method = "clone", branch = ""}},
 	select = function(v)
 		local ws = v.workspaces or {}
-		return {docks = ws.docks or {}, selected = ws.selected or 0}
+		return {docks = ws.docks or {}, selected = ws.selected or 0, mode = (v.status or {}).left_tab}
 	end,
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
 	intents = {
-		view = function(st, a) if a.view == "resources" or a.view == "ide" or a.view == "jobs" or a.view == "tools" then st.view = a.view end end,
+		resources = function(st, a)
+			if st.dock ~= a.dock then st.alias, st.source, st.branch, st.method = "", "", "", "clone" end
+			st.view, st.dock = st.dock == a.dock and st.view == "resources" and "" or "resources", a.dock
+		end,
 		alias = function(st, a) st.alias = a.value or "" end,
 		source = function(st, a) st.source = a.value or "" end,
 		branch = function(st, a) st.branch = a.value or "" end,

@@ -6,12 +6,10 @@
 // Overwrite.
 
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
-import { DocClient, type DiffLine, type DocLink, type DocRow } from "./doc.ts";
+import { DocClient, type DiffLine, type DocLink, type DocRow, type DocTarget } from "./doc.ts";
 import { DiffView } from "./Surfaces.tsx";
 
-export interface EditorLink extends DocLink {
-  store?: { sections: Map<string, any>; subscribe(fn: () => void): () => void };
-}
+export type EditorLink = DocLink;
 
 // The ⌘ (Ctrl off a Mac) chord of a key event: "s", "f", "z", "Z" (shifted) or "".
 function chord(e: KeyboardEvent): string {
@@ -21,8 +19,10 @@ function chord(e: KeyboardEvent): string {
   return e.shiftKey ? k.toUpperCase() : k;
 }
 
-export function WebEditor(props: { link: EditorLink; target: { tabId?: number; docId?: number; path?: string }; title?: string; onClient?: (c: DocClient) => void }) {
-  const client = useMemo(() => new DocClient(props.link, props.target), [props.target.tabId, props.target.docId, props.target.path]);
+// The text area holds client.view (every line end "\n", as a <textarea> reads and writes it); its
+// edits go back through editView, which keeps the file's own line ends ("\r\n" stays "\r\n").
+export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: string; onClient?: (c: DocClient) => void }) {
+  const client = useMemo(() => new DocClient(props.link, props.target, { interactive: true }), [props.target.tabId, props.target.docId, props.target.path]);
   const [, tick] = useReducer((x: number) => x + 1, 0);
   const bump = () => tick(0);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -52,10 +52,12 @@ export function WebEditor(props: { link: EditorLink; target: { tabId?: number; d
   // where the client mapped it, the scroll kept; never while an IME composes
   useLayoutEffect(() => {
     const el = area.current;
-    if (!el || client.loading || client.composing || el.value === client.local) return;
+    const view = client.view;
+    if (!el || client.loading || client.composing || el.value === view) return;
     const top = el.scrollTop;
-    el.value = client.local;
-    el.setSelectionRange(client.selection[0], client.selection[1]);
+    el.value = view;
+    const [a, b] = client.viewSelection;
+    el.setSelectionRange(a, b);
     el.scrollTop = top;
   });
 
@@ -65,7 +67,7 @@ export function WebEditor(props: { link: EditorLink; target: { tabId?: number; d
     const start = () => client.setComposing(true);
     const end = () => {
       client.setComposing(false);
-      client.edit(el.value, [el.selectionStart, el.selectionEnd]);
+      client.editView(el.value, [el.selectionStart, el.selectionEnd]);
     };
     el.addEventListener("compositionstart", start);
     el.addEventListener("compositionend", end);
@@ -75,19 +77,20 @@ export function WebEditor(props: { link: EditorLink; target: { tabId?: number; d
     };
   }, [client, client.loading]);
 
-  const lines = client.local.split("\n").length;
-  const matches = find ? countMatches(client.local, find) : 0;
+  const view = client.view;
+  const lines = view.split("\n").length;
+  const matches = find ? countMatches(view, find) : 0;
 
   const findNext = (back = false) => {
     const el = area.current;
     if (!el || !find) return;
-    const text = client.local;
+    const text = client.view;
     const from = back ? el.selectionStart - 1 : el.selectionEnd;
     let at = back ? text.lastIndexOf(find, Math.max(0, from)) : text.indexOf(find, from);
     if (at < 0) at = back ? text.lastIndexOf(find) : text.indexOf(find);
     if (at < 0) return;
     el.setSelectionRange(at, at + find.length);
-    client.selection = [at, at + find.length];
+    client.select([at, at + find.length]);
     tick(0);
   };
 
@@ -135,6 +138,13 @@ export function WebEditor(props: { link: EditorLink; target: { tabId?: number; d
           <button type="button" class="uit-btn danger" onClick={() => void client.overwrite()}>Overwrite</button>
         </div>
       ) : null}
+      {client.reloadConfirm ? (
+        <div class="uit-conflict uit-reload-confirm" role="alertdialog" aria-label="Confirm reload">
+          <span class="uit-grow">{client.reloadConfirm.summary}</span>
+          <button type="button" class="uit-btn danger" onClick={() => void client.reload(client.reloadConfirm?.token)}>Discard and reload</button>
+          <button type="button" class="uit-btn" onClick={() => client.cancelReload()}>Cancel</button>
+        </div>
+      ) : null}
       {find !== null ? (
         <div class="uit-find" role="search">
           <input
@@ -180,11 +190,11 @@ export function WebEditor(props: { link: EditorLink; target: { tabId?: number; d
             wrap="off"
             onInput={(e) => {
               const el = e.currentTarget as HTMLTextAreaElement;
-              if (!client.edit(el.value, [el.selectionStart, el.selectionEnd])) el.value = client.local;
+              if (!client.editView(el.value, [el.selectionStart, el.selectionEnd])) el.value = client.view;
             }}
             onSelect={(e) => {
               const el = e.currentTarget as HTMLTextAreaElement;
-              client.selection = [el.selectionStart, el.selectionEnd];
+              client.select([el.selectionStart, el.selectionEnd]);
             }}
             onScroll={(e) => {
               if (gutter.current) gutter.current.scrollTop = (e.currentTarget as HTMLTextAreaElement).scrollTop;

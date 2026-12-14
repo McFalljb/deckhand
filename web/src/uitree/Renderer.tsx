@@ -304,31 +304,40 @@ function TooltipView(props: { node: UiNode; attrs: Record<string, any> }) {
 
 // ---- protected natives ----
 
+// The words a protected native shows are the host's, never the node's text or label: a tree may
+// say where one goes, not what it says (only a recovery notice carries the host's own detail).
+const NATIVE_TEXT: Partial<Record<NativeKind, string>> = {
+  approval: "Approval needed",
+  attention: "Needs you",
+  recovery: "This part of the interface could not be shown",
+};
+
 function NativeView(props: { node: UiNode; env: RenderEnv }) {
   const { node, env } = props;
   const own = env.natives?.[node.native]?.(node, env.tree);
   const prov = env.tree.providers[node.provider];
+  const origin = `From ${prov?.id ?? "Deckhand"}`;
   let body: ComponentChildren = own;
   if (own === undefined) {
     switch (node.native) {
       case "approval":
         body = (
           <>
-            <strong class="uit-native-title">{node.text || "Approval needed"}</strong>
+            <strong class="uit-native-title">{NATIVE_TEXT.approval}</strong>
             <span class="uit-native-text">Review it in Deckhand’s confirmation bar. Nothing here approves it for you.</span>
           </>
         );
         break;
       case "origin_label":
-        body = <span class="uit-native-text">{node.text || `From ${prov?.id ?? "Deckhand"}`}</span>;
+        body = <span class="uit-native-text">{origin}</span>;
         break;
       case "attention":
-        body = <span class="uit-native-text">{node.text || "Needs you"}</span>;
+        body = <span class="uit-native-text">{NATIVE_TEXT.attention}</span>;
         break;
       case "recovery":
         body = (
           <>
-            <strong class="uit-native-title">{node.text || "This part of the interface could not be shown"}</strong>
+            <strong class="uit-native-title">{node.text || NATIVE_TEXT.recovery}</strong>
             {env.recover ? (
               <button type="button" class="uit-native-btn" onClick={() => env.recover?.()}>
                 Reload interface
@@ -339,13 +348,14 @@ function NativeView(props: { node: UiNode; env: RenderEnv }) {
         break;
     }
   }
+  const label = node.native === "origin_label" ? origin : node.native === "recovery" ? node.sem.label || undefined : NATIVE_TEXT[node.native];
   return (
     <div
       class={`uit-native uit-native-${node.native}`}
       data-uit-id={node.id}
       data-protected=""
       role={node.native === "approval" || node.native === "recovery" ? "alert" : "status"}
-      aria-label={node.sem.label || undefined}
+      aria-label={label}
     >
       {body}
     </div>
@@ -353,6 +363,32 @@ function NativeView(props: { node: UiNode; env: RenderEnv }) {
 }
 
 // ---- nodes ----
+
+// The nodes from a provider that is not bundled with a protected native under them: such a node
+// may not hide, clip or size away the native (its hidden flag shows the natives alone, its clip
+// and its fixed sizes are dropped). Once per tree.
+const guardCache = new WeakMap<UiTree, Set<string>>();
+export function guardedNodes(t: UiTree): Set<string> {
+  let out = guardCache.get(t);
+  if (out) return out;
+  out = new Set();
+  for (const n of t.nodes.values()) {
+    if (n.kind !== "native") continue;
+    for (let p = t.nodes.get(n.parent), d = 0; p && d < 64; p = t.nodes.get(p.parent), d++) if (t.providers[p.provider]?.trust !== "bundled") out.add(p.id);
+  }
+  guardCache.set(t, out);
+  return out;
+}
+
+function nativesUnder(t: UiTree, n: UiNode, out: UiNode[] = [], depth = 0): UiNode[] {
+  for (const id of n.children) {
+    const c = t.nodes.get(id);
+    if (!c || depth > 64) continue;
+    if (c.kind === "native") out.push(c);
+    else nativesUnder(t, c, out, depth + 1);
+  }
+  return out;
+}
 
 const descId = (id: string) => `uit-d-${id}`;
 const tipId = (id: string) => `uit-tip-${id}`;
@@ -383,8 +419,17 @@ export class NodeView extends Component<NodeProps> {
 
 function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   const { node: n } = props;
-  if (hasFlag(n, "hidden")) return null;
   if (n.kind === "native") return <NativeView node={n} env={env} />;
+  const trusted = env.tree.providers[n.provider]?.trust === "bundled";
+  const guard = !trusted && guardedNodes(env.tree).has(n.id);
+  if (hasFlag(n, "hidden")) {
+    if (!guard) return null;
+    return (
+      <div class="uit-guard" data-uit-guard="" data-uit-id={n.id}>
+        {nativesUnder(env.tree, n).map((x) => <NativeView key={x.id} node={x} env={env} />)}
+      </div>
+    );
+  }
   const dispatch = (event: EventKind, args?: Record<string, unknown>) => (e?: Event) => {
     if (hasFlag(n, "disabled")) return;
     if (env.dispatch(n.id, event, args) && e && event !== "change") e.preventDefault?.();
@@ -402,19 +447,23 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     n.style.tone ? `uit-tone-${Math.min(n.style.tone, 5)}` : "",
     n.style.weight ? `uit-w-${Math.min(n.style.weight, 3)}` : "",
     n.style.motion ? `uit-m-${Math.min(n.style.motion, 3)}` : "",
-    hasFlag(n, "clip") ? "uit-clip" : "",
+    hasFlag(n, "clip") && !guard ? "uit-clip" : "",
     hasFlag(n, "wrap") ? "uit-wrap" : "",
     selected ? "uit-sel" : "",
     disabled ? "uit-dis" : "",
-    env.tree.providers[n.provider]?.trust !== "bundled" ? "uit-from-mod" : "",
+    trusted ? "" : "uit-from-mod",
+    guard ? "uit-guard" : "",
   ].filter(Boolean).join(" ");
+  const style = nodeStyle(n, props.parentDir);
+  if (guard) for (const k of ["width", "height", "maxWidth", "maxHeight"]) delete style[k];
   const role = props.role ?? (n.sem.role ? ROLES[n.sem.role] : KIND_ROLE[n.kind]) ?? undefined;
   const attrs: Record<string, any> = {
     class: cls,
-    style: nodeStyle(n, props.parentDir),
+    style,
     role: role || undefined,
     "data-uit-id": n.id,
     "data-uit-key": n.key || undefined,
+    "data-uit-guard": guard ? "" : undefined,
     "aria-label": n.sem.label || undefined,
     "aria-describedby": described || undefined,
     "aria-live": LIVE[n.sem.live] ?? undefined,
@@ -558,9 +607,11 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         </div>
       );
     case "dialog": {
-      const modal = (n.flags & FLAG.modal) !== 0;
+      // only a bundled provider's dialog is modal (a scrim over the page): another's floats under
+      // the host's protected layer (the confirmation bar), never covering or dimming it
+      const modal = trusted && (n.flags & FLAG.modal) !== 0;
       return (
-        <div class={"uit-dialog-layer" + (modal ? " uit-modal" : "")}>
+        <div class={"uit-dialog-layer" + (modal ? " uit-modal" : trusted ? "" : " uit-dialog-mod")}>
           {modal ? <div class="uit-scrim" aria-hidden="true" /> : null}
           <div
             {...attrs}

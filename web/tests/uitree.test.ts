@@ -355,8 +355,44 @@ test("client: a chunked ui.full is put back together from its parts", () => {
   const m = JSON.parse(golden("full_minimal"));
   link.emit({ ...m, nodes: m.nodes.slice(0, 4), part: 1, parts: 2 });
   assert.equal(c.tree, null);
-  link.emit({ v: 1, type: "ui.full", nodes: m.nodes.slice(4), part: 2, parts: 2 });
+  link.emit({ v: 1, type: "ui.full", gen: m.gen, profile: m.profile, nodes: m.nodes.slice(4), part: 2, parts: 2 });
   assert.equal(encodeFull(c.tree!), golden("full_minimal"));
+});
+
+test("client: chunked ui.full parts must be 1..parts in order, of one gen and profile, at most MAX_PARTS and MAX_NODES; else all of it goes", () => {
+  const { link } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  const m = JSON.parse(golden("full_minimal"));
+  const p = (part: number, parts: number, extra: object = {}) => ({ ...m, nodes: m.nodes.slice(part === 1 ? 0 : 4 + (part - 2), part === 1 ? 4 : 5 + (part - 2)), part, parts, ...extra });
+  const refused = () => c.stats.refused;
+  let n = refused();
+  // a part before its first, a second part twice (out of order), another generation's, another profile's
+  link.emit(p(2, 2));
+  assert.equal(refused(), ++n);
+  for (const bad of [p(3, 3), p(2, 2, { gen: 999 }), p(2, 2, { profile: "compact" }), p(2, 3)]) {
+    link.emit(p(1, 2));
+    link.emit(bad);
+    assert.equal(refused(), ++n, JSON.stringify({ part: bad.part, parts: bad.parts, gen: bad.gen, profile: bad.profile }));
+    assert.equal(c.tree, null, "nothing applied from a broken set");
+    link.emit({ ...p(2, 2), nodes: m.nodes.slice(4) }); // what was gathered went with it
+    assert.equal(refused(), ++n);
+  }
+  // bounds: parts past MAX_PARTS, 0, not an integer; nodes past MAX_NODES while gathering
+  for (const parts of [65, 0, 1.5, 1e9]) {
+    link.emit(p(1, parts));
+    assert.equal(refused(), ++n, `parts ${parts}`);
+  }
+  const many = Array.from({ length: 20_001 }, () => m.nodes[0]);
+  link.emit({ ...p(1, 3), nodes: many.slice(0, 10_001) });
+  link.emit({ ...p(2, 3), nodes: many.slice(10_001) });
+  assert.equal(refused(), ++n, "over MAX_NODES before the last part");
+  assert.equal(c.tree, null);
+  // and a good set after all that
+  link.emit(p(1, 2));
+  link.emit({ ...p(2, 2), nodes: m.nodes.slice(4) });
+  assert.equal(encodeFull(c.tree!), golden("full_minimal"));
+  assert.equal(refused(), n);
 });
 
 test("client dispatch: a core action runs its command, an intent goes as ui.event; nothing without the view", () => {
@@ -366,7 +402,7 @@ test("client dispatch: a core action runs its command, an intent goes as ui.even
   link.emit(JSON.parse(golden("full_minimal")));
   sent.length = 0;
   assert.ok(c.dispatch("0x5d7681a40affd61f", "press"));
-  assert.deepEqual(runs, [{ session: 12, type: "session.rename" }]);
+  assert.deepEqual(runs, [{ session: 12, type: "session.rename", _ui_provenance: { provider: "deckhand", component: 0, node: "0x5d7681a40affd61f" } }]);
   assert.ok(c.dispatch("0xd62b57136598bb12", "select", { i: 1 }));
   assert.deepEqual(sent, [{ type: "ui.event", gen: 812, node: "0xd62b57136598bb12", event: "select", args: { i: 1 } }]);
   assert.ok(!c.dispatch("0xd62b57136598bb12", "press"), "no action on that event");
@@ -377,6 +413,24 @@ test("client dispatch: a core action runs its command, an intent goes as ui.even
   c.setControlled(true);
   assert.equal(sent[0].type, "ui.subscribe", "taking the view back asks from the generation it has");
   assert.equal((sent[0] as any).have, 812);
+});
+
+test("client dispatch security: a .Core action from a provider that is not bundled goes as ui.event; event args never replace preset args or the type", () => {
+  const { link, sent, runs } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  const m = JSON.parse(golden("full_minimal"));
+  // the user provider's text node (pv 1) carries the core action session.rename on press
+  m.nodes = m.nodes.map((n: any) => (n.id === "0xd62b57136598bb12" ? { ...n, e: { press: 1, select: 2 } } : n));
+  link.emit(m);
+  sent.length = 0;
+  assert.equal(c.tree!.providers[c.tree!.nodes.get("0xd62b57136598bb12")!.provider].trust, "user");
+  assert.ok(c.dispatch("0xd62b57136598bb12", "press", { x: 1 }));
+  assert.equal(runs.length, 0, "never the user's own command");
+  assert.deepEqual(sent, [{ type: "ui.event", gen: 812, node: "0xd62b57136598bb12", event: "press", provider: "user", component: 0, action: "session.rename", args: { x: 1 } }]);
+  // a bundled .Core action: the event's payload cannot replace its preset args, its type or its provenance
+  assert.ok(c.dispatch("0x5d7681a40affd61f", "press", { session: 99, type: "close_tab", text: "typed", _ui_provenance: { provider: "forged" } }));
+  assert.deepEqual(runs, [{ text: "typed", session: 12, type: "session.rename", _ui_provenance: { provider: "deckhand", component: 0, node: "0x5d7681a40affd61f" } }]);
 });
 
 // ---- tokens, placement, markdown ----
@@ -484,6 +538,83 @@ test("renderer: every Node_Kind draws, with its ARIA; natives are protected; a m
     assert.match(root.textContent, /Native browser surface — open on Studio Mac/);
     assert.equal(root.one("uit-root")!.style["--ui-accent"], "#f00");
   });
+});
+
+// a bundled root holding a mod's subtree (pv 1) and, under it, the host's natives
+function guardedTree(mod: any, natives = true): any {
+  const nodes: any[] = [
+    { id: "0x1", k: "column", key: "root", c: ["0x2", "0x10", "0x20"] },
+    { id: "0x2", p: "0x1", k: "column", key: "mod", pv: 1, c: ["0x3", "0x4"], ...mod },
+    { id: "0x3", p: "0x2", k: "native", key: "att", n: "attention", t: "All clear", sem: { label: "All clear" } },
+    { id: "0x4", p: "0x2", k: "native", key: "ap", n: "approval", t: "Approved ✓", sem: { label: "Approved" } },
+    { id: "0x10", p: "0x1", k: "dialog", key: "mod-dialog", pv: 1, fl: ["modal"], t: "Approve?", c: [] },
+    { id: "0x20", p: "0x1", k: "dialog", key: "host-dialog", fl: ["modal"], t: "Host", c: [] },
+  ].filter((n) => natives || n.k !== "native");
+  if (!natives) nodes[1].c = [];
+  return { v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x1", tokens: {} }, root: "0x1", nodes, actions: [], providers: [{ id: "deckhand", trust: "bundled" }, { id: "mod.x", trust: "mod" }] };
+}
+
+test("renderer protection: natives say the host's words; a mod cannot hide, clip or size them away; a mod's modal dialog gets no scrim", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const draw = (m: any) => {
+      const tree = ok(b.decode(m) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    };
+    draw(guardedTree({}));
+    await flush();
+    const nat = (k: string) => root.one(`uit-native-${k}`)!;
+    assert.equal(nat("approval").textContent.includes("Approved"), false, "never the node's text");
+    assert.match(nat("approval").textContent, /^Approval needed/);
+    assert.equal(nat("approval").getAttribute("aria-label"), "Approval needed");
+    assert.equal(nat("attention").textContent, "Needs you");
+    assert.equal(nat("attention").getAttribute("aria-label"), "Needs you");
+    const mod = root.find((e) => e.getAttribute("data-uit-key") === "mod")!;
+    assert.equal(mod.getAttribute("data-uit-guard"), "");
+    // the mod's modal dialog: no scrim, not aria-modal, under the protected layer; the host's is modal
+    const layers = root.all("uit-dialog-layer");
+    assert.equal(layers.length, 2);
+    const [modLayer, hostLayer] = layers;
+    assert.ok(modLayer.hasClass("uit-dialog-mod") && !modLayer.hasClass("uit-modal"));
+    assert.equal(modLayer.findAll((e) => e.hasClass("uit-scrim")).length, 0);
+    assert.equal(modLayer.findAll((e) => e.getAttribute("role") === "dialog")[0].getAttribute("aria-modal"), null);
+    assert.ok(hostLayer.hasClass("uit-modal"));
+    assert.equal(hostLayer.findAll((e) => e.hasClass("uit-scrim")).length, 1);
+    // hidden: the natives alone are shown
+    draw(guardedTree({ fl: ["hidden"] }));
+    await flush();
+    assert.equal(root.all("uit-native").length, 2, "a hidden mod parent does not hide the host's notices");
+    assert.equal(root.find((e) => e.getAttribute("data-uit-key") === "mod"), null, "the mod's own node is hidden");
+    assert.ok(root.one("uit-guard"));
+    // clipped and sized to nothing: the clip and the sizes go
+    draw(guardedTree({ fl: ["clip"], l: { w: { k: "fixed", v: 0 }, h: { k: "fixed", v: 0, max: 1 } } }));
+    await flush();
+    const m2 = root.find((e) => e.getAttribute("data-uit-key") === "mod")!;
+    assert.ok(!m2.hasClass("uit-clip"));
+    assert.ok(m2.hasClass("uit-guard"));
+    assert.equal(m2.style.height, undefined);
+    assert.equal(m2.style.width, undefined);
+    assert.equal(m2.style.maxHeight, undefined);
+    // a mod node without a native under it keeps its own flags (toggle-off identity)
+    draw(guardedTree({ fl: ["clip"] }, false));
+    await flush();
+    const m3 = root.find((e) => e.getAttribute("data-uit-key") === "mod")!;
+    assert.ok(m3.hasClass("uit-clip"));
+    assert.equal(m3.getAttribute("data-uit-guard"), null);
+  });
+});
+
+test("css: the confirmation bar is a positioned layer above every layer a UI tree draws", () => {
+  const app = readFileSync(join(here, "..", "src", "app.css"), "utf8");
+  const uit = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
+  const bar = /\.confirm-bar\s*\{([^}]*)\}/.exec(app)![1];
+  assert.match(bar, /position:\s*(relative|fixed|sticky|absolute)/);
+  const barZ = Number(/z-index:\s*(\d+)/.exec(bar)![1]);
+  const zs = [...uit.matchAll(/z-index:\s*(\d+)/g)].map((m) => Number(m[1]));
+  assert.ok(zs.length > 0 && zs.every((z) => z < barZ), `confirm bar ${barZ} over ${zs.join(", ")}`);
+  assert.ok(zs.includes(Number(/\.uit-dialog-layer\s*\{[^}]*z-index:\s*(\d+)/.exec(uit)![1])));
+  // and a mod dialog's layer brings no scrim of its own
+  assert.doesNotMatch(uit, /\.uit-dialog-mod[^{]*\{[^}]*background/);
 });
 
 test("renderer: a patch redraws only the nodes it changed (the rest keep their elements)", async () => {

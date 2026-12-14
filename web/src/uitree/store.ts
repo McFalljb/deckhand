@@ -1175,6 +1175,10 @@ export interface UiLink {
 export const UI_FEATURE = "ui_tree_v1";
 export const UI_ROOT = "deckhand.root";
 export const MAX_UNACKED = 2; // §3.4: at most 2 unacked generations in flight per link
+export const MAX_PARTS = 64; // a chunked ui.full's parts, at most (each under MAX_PAYLOAD)
+// The key a bundled .Core action's command carries its provenance in ({provider, component, node},
+// §3.2): the core reads a command's own fields only, so it is one more field beside them.
+export const UI_PROVENANCE = "_ui_provenance";
 export const HOLD_MS = 500; // a patch waits this long at most for the replica to reach its view_rev
 
 export interface UiTreeStats {
@@ -1204,6 +1208,7 @@ export class UiTreeClient {
   private holdTimer: ReturnType<typeof setTimeout> | null = null;
   private holdExpired = false;
   private parts: object[] = [];
+  private partNodes = 0;
   private offs: (() => void)[] = [];
   private listeners = new Set<() => void>();
   private started = false;
@@ -1295,15 +1300,28 @@ export class UiTreeClient {
   }
 
   private onFull(m: any): void {
-    // a chunked ui.full: its parts' nodes in order, the header from the first part
-    const parts = Number(m?.parts) || 1;
-    if (parts > 1) {
-      if (Number(m.part) === 1) this.parts = [];
-      this.parts.push(m);
+    // a chunked ui.full: parts 1..parts in order, one gen and profile, the header from the first
+    // part; a part out of order, of another generation, past MAX_PARTS or past MAX_NODES drops
+    // what was gathered (and is refused)
+    const parts = Number(m?.parts ?? 1);
+    if (parts === 1 && (m?.part === undefined || Number(m.part) === 1)) {
+      this.parts = []; // a whole one: what was gathered is old
+      this.partNodes = 0;
+    } else {
+      const why = this.takePart(m, parts);
+      if (why) {
+        this.parts = [];
+        this.partNodes = 0;
+        this.stats.refused++;
+        this.error = why;
+        this.changed();
+        return;
+      }
       if (this.parts.length < parts) return;
       const first = this.parts[0] as any;
-      m = { ...first, nodes: this.parts.flatMap((p: any) => (Array.isArray(p.nodes) ? p.nodes : [])), part: 1, parts: 1 };
+      m = { ...first, nodes: this.parts.flatMap((p: any) => p.nodes), part: 1, parts: 1 };
       this.parts = [];
+      this.partNodes = 0;
     }
     const r = decodeFull(m);
     if (!r.ok) {
@@ -1321,6 +1339,26 @@ export class UiTreeClient {
     this.askedHave = -1;
     this.ack(r.value.gen);
     this.changed();
+  }
+
+  // One part of a chunked ui.full into this.parts ("" taken, else why it is refused).
+  private takePart(m: any, parts: number): string {
+    if (!Number.isInteger(parts) || parts < 1 || parts > MAX_PARTS) return `ui.full: parts must be 1..${MAX_PARTS}`;
+    const part = Number(m?.part);
+    if (part === 1) {
+      this.parts = [];
+      this.partNodes = 0;
+    } else {
+      const first = this.parts[0] as any;
+      if (!first) return "ui.full: a part before its first";
+      if (part !== this.parts.length + 1) return "ui.full: a part out of order";
+      if (Number(first.parts) !== parts || m?.gen !== first.gen || m?.profile !== first.profile) return "ui.full: a part of another generation";
+    }
+    if (!Array.isArray(m?.nodes)) return "ui.full: a part without nodes";
+    this.partNodes += m.nodes.length;
+    if (this.partNodes > MAX_NODES) return "ui.full: nodes over MAX_NODES";
+    this.parts.push(m);
+    return "";
   }
 
   private onPatch(m: any): void {
@@ -1406,6 +1444,13 @@ export class UiTreeClient {
 
   // A user's activation of a node's event: the action's own route. False when nothing went (no
   // action, not up, or this page does not have the view).
+  //
+  // A .Core action of a bundled provider goes as its command (Caller{kind=.UI} on the core's side)
+  // with its provenance {provider, component, node} (§3.2): the action's own args last, so nothing
+  // the event carries (a field's value, a drop's text) replaces one of them or the command's type.
+  // Any other provider's activation, .Core included, goes as ui.event with its node, provider,
+  // component and action: the core runs it as that provider (mod policy, the Safety Dial), never
+  // as the user's own command.
   dispatch(nodeId: string, event: EventKind, args: Record<string, unknown> = {}): boolean {
     const t = this.tree;
     if (!t || !this.controlled || !this.link.up) return false;
@@ -1414,15 +1459,21 @@ export class UiTreeClient {
     const ref = eventAction(n, event);
     const a = ref ? t.actions[ref] : null;
     if (!a) return false;
-    if (a.kind === ACTION_KIND.core) {
+    const provider = t.providers[n.provider];
+    if (!provider) return false;
+    if (a.kind === ACTION_KIND.core && provider.trust === "bundled") {
       let base: Record<string, unknown> = {};
       try {
         base = a.args ? JSON.parse(a.args) : {};
       } catch {
         return false;
       }
-      void this.link.run({ ...base, ...args, type: a.id });
+      if (!base || typeof base !== "object" || Array.isArray(base)) return false;
+      void this.link.run({ ...args, ...base, type: a.id, [UI_PROVENANCE]: { provider: provider.id, component: n.component, node: nodeId } });
       return true;
+    }
+    if (a.kind === ACTION_KIND.core) {
+      return this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, provider: provider.id, component: n.component, action: a.id, args });
     }
     return this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, args });
   }

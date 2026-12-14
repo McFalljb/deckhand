@@ -18,7 +18,8 @@ export interface InspectorActions {
   reply(workerId: string, text: string): void;
   pause(workerId: string, paused: boolean): void;
   stop(workerId: string): void;
-  answer(questionId: string, text: string): void;
+  // an answer's outcome: false (or {ok: false}, or a rejection) keeps the reply as a draft to send again
+  answer(questionId: string, text: string): void | boolean | Promise<boolean | { ok: boolean } | void>;
   readNotes?(): void; // the user opened the updates
   pin?(noteId: string): void;
 }
@@ -42,14 +43,15 @@ function restore(p: ReturnPoint | null) {
 
 const TITLES: Record<string, string> = { overview: "Inspector", notes: "Agent updates", todo: "Todos", crew: "Crew", shells: "Background shells", usage: "Usage" };
 
-function Draft(props: { k: string; label: string; placeholder: string; disabled?: boolean; onSend: (text: string) => void; send: string }) {
+// onSend returning a promise owns the draft (it clears it once the send is confirmed); else the
+// draft goes as it is sent.
+function Draft(props: { k: string; label: string; placeholder: string; disabled?: boolean; onSend: (text: string) => void | Promise<unknown>; send: string }) {
   const [, tick] = useReducer((x: number) => x + 1, 0);
   const text = sideDrafts.get(props.k);
   const go = () => {
     const t = sideDrafts.get(props.k).trim();
     if (!t || props.disabled) return;
-    sideDrafts.clear(props.k);
-    props.onSend(t);
+    if (!(props.onSend(t) instanceof Promise)) sideDrafts.clear(props.k);
     tick(0);
   };
   return (
@@ -314,16 +316,39 @@ export function QuestionsSheet(props: {
   const [scoped, setScoped] = useState(props.sessionId !== null);
   const [answeredTab, setAnsweredTab] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [sending, setSending] = useState<Set<string>>(new Set());
+  const [sending, setSending] = useState<ReadonlySet<string>>(new Set()); // in flight
+  const [sent, setSent] = useState<ReadonlySet<string>>(new Set()); // taken; the harness has not said answered yet
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => setActiveId(null), [props.epoch]); // the view moved away and back: decide afresh
   const g = groupQuestions(props.questions, scoped ? props.sessionId : null);
   const q = activeId ? props.questions.find((x) => x.id === activeId) : undefined;
   const canSend = props.canSend !== false;
-  const answer = (text: string) => {
-    if (!q || q.answered || !canSend || !text.trim()) return;
-    setSending(new Set([...sending, q.id]));
-    sideDrafts.clear(SideDrafts.question(q.id));
-    props.actions.answer(q.id, text.trim());
+  const edit = (xs: ReadonlySet<string>, id: string, on: boolean) => {
+    const out = new Set(xs);
+    if (on) out.add(id);
+    else out.delete(id);
+    return out;
+  };
+  // The draft stays until the answer is taken (a failure keeps it to send again); a preset choice
+  // never clears a reply being written, and typing meanwhile is kept.
+  const answer = async (text: string) => {
+    if (!q || q.answered || !canSend || !text.trim() || sending.has(q.id)) return;
+    const id = q.id, key = SideDrafts.question(id), t = text.trim();
+    setSending((xs) => edit(xs, id, true));
+    setFailed((xs) => edit(xs, id, false));
+    let ok = false;
+    try {
+      const r = await props.actions.answer(id, t);
+      ok = r !== false && !(r && typeof r === "object" && r.ok === false);
+    } catch {
+      ok = false;
+    } finally {
+      setSending((xs) => edit(xs, id, false));
+    }
+    if (ok) {
+      if (sideDrafts.get(key).trim() === t) sideDrafts.clear(key);
+      setSent((xs) => edit(xs, id, true));
+    } else setFailed((xs) => edit(xs, id, true));
   };
   const item = (x: Question) => (
     <button key={x.id} type="button" class="uit-insp-row uit-tap" onClick={() => setActiveId(x.id)}>
@@ -362,17 +387,19 @@ export function QuestionsSheet(props: {
             <p>{q.body}</p>
             {q.answered ? (
               <div class="uit-q-answer"><small>Answered</small><b>{q.answered}</b></div>
-            ) : sending.has(q.id) ? (
+            ) : sent.has(q.id) ? (
               <p class="uit-muted" role="status">Sent. Waiting for the agent to confirm.</p>
             ) : (
               <>
+                {sending.has(q.id) ? <p class="uit-muted" role="status">Sending…</p> : null}
+                {failed.has(q.id) ? <p class="uit-tone-4" role="alert">Not sent. Your reply is kept: try again.</p> : null}
                 <small class={q.blocking === true ? "uit-tone-4" : "uit-muted"}>
                   {q.blocking === true ? "This session is waiting for your answer." : q.blocking === false ? "Work continues without a reply." : "Whether work waits on this is not known."}
                 </small>
                 <div class="uit-row uit-q-choices">
-                  {q.choices.map((c) => <button key={c} type="button" class="uit-btn uit-tap" disabled={!canSend} onClick={() => answer(c)}>{c}</button>)}
+                  {q.choices.map((c) => <button key={c} type="button" class="uit-btn uit-tap" disabled={!canSend || sending.has(q.id)} onClick={() => void answer(c)}>{c}</button>)}
                 </div>
-                <Draft k={SideDrafts.question(q.id)} label="Question reply" placeholder="Or write a reply…" send="Send answer" disabled={!canSend} onSend={answer} />
+                <Draft k={SideDrafts.question(q.id)} label="Question reply" placeholder="Or write a reply…" send="Send answer" disabled={!canSend || sending.has(q.id)} onSend={answer} />
               </>
             )}
           </div>

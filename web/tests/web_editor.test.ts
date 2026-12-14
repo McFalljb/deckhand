@@ -1,25 +1,51 @@
 // The web editor over the core's document (web/src/uitree/doc.ts, WebEditor.tsx): UTF-8 offsets
-// on the wire, the transform's convergence (generated), two clients and a reference sequencer
-// converging under any delivery order, and the proof: an optimistic local edit, a server patch
-// rebased under it, an external disk conflict and a save.
+// and {at, del, ins} ops on the wire, the transform's convergence (generated), clients and a
+// reference sequencer converging under any delivery order with the core's link_serial tie-break,
+// "\r\n" files kept "\r\n", and the proof: an optimistic local edit, a server patch rebased under
+// it, an external disk conflict and a save.
+//
+// The fake core below follows src/core/doc_service.odin, not this client: doc_open takes path or
+// tab_id (never doc_id) and answers the snapshot itself; doc_edit's ops are {at, del, ins} objects of
+// UTF-8 bytes, refused as a whole when one is not or falls inside a character or a "\r\n";
+// doc_rebase puts the lower link_serial first; a conflicted save says DOC_CONFLICT and nothing more;
+// doc_reload of a dirty document asks for a confirmation token.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fc from "fast-check";
-import { applyOps, byteOffset, charIndex, diffOp, DocClient, fromWire, mapPos, toWire, transform, type DocLink, type DocOp } from "../src/uitree/doc.ts";
+import {
+  applyOps, byteOffset, bufIndex, charIndex, diffOp, DOC_CONFLICT, DOC_MISSING, DocClient, fromWire, lfView, mapPos, toWire, transform, viewIndex,
+  type DocLink, type DocOp,
+} from "../src/uitree/doc.ts";
 import { FakeEvent, flush, loadBundle, withDom } from "./fakedom.ts";
 
-test("offsets: UTF-16 indices and UTF-8 bytes agree both ways, never inside a character", () => {
+test("offsets: UTF-16 indices and UTF-8 bytes agree both ways, never inside a character; ops are {at, del, ins}", () => {
   const s = "aü—😀b";
   assert.deepEqual([0, 1, 2, 3, 5, 6].map((i) => byteOffset(s, i)), [0, 1, 3, 6, 10, 11]);
   assert.deepEqual([0, 1, 3, 6, 10, 11].map((b) => charIndex(s, b)), [0, 1, 2, 3, 5, 6]);
   assert.equal(charIndex(s, 2), -1, "inside ü");
   assert.equal(charIndex(s, 8), -1, "inside the emoji");
-  assert.deepEqual(toWire([{ at: 2, del: 1, ins: "–" }], s), [[3, 3, "–"]]);
-  assert.deepEqual(fromWire([[3, 3, "–"]], s), [{ at: 2, del: 1, ins: "–" }]);
-  assert.equal(fromWire([[2, 1, "x"]], s), null);
-  assert.equal(fromWire([[3, 1, "x"], [0, 5, ""]], s), null, "not sorted");
+  assert.deepEqual(toWire([{ at: 2, del: 1, ins: "–" }], s), [{ at: 3, del: 3, ins: "–" }]);
+  assert.deepEqual(fromWire([{ at: 3, del: 3, ins: "–" }], s), [{ at: 2, del: 1, ins: "–" }]);
+  assert.equal(fromWire([[3, 3, "–"]], s), null, "an array is not an op (doc_ops_parse)");
+  assert.equal(fromWire([{ at: 2, del: 1, ins: "x" }], s), null);
+  assert.equal(fromWire([{ at: 3, del: 1, ins: "x" }, { at: 0, del: 5, ins: "" }], s), null, "not sorted");
+  assert.equal(fromWire([{ at: 2, del: 0, ins: "x" }], "a\r\nb"), null, "inside \\r\\n");
   assert.deepEqual(diffOp("x😀y", "x😃y"), [{ at: 1, del: 2, ins: "😃" }], "a surrogate pair is never split");
+  assert.deepEqual(diffOp("a\r\nb", "a\rX\nb"), [{ at: 1, del: 2, ins: "\rX\n" }], "a \\r\\n is never split");
+});
+
+test("view: a text area's \\n-only text maps to and from the buffer, never between \\r and \\n", () => {
+  const s = "a\r\nb\nc\rd\r\n";
+  const v = lfView(s);
+  assert.equal(v, "a\nb\nc\nd\n");
+  for (let i = 0; i <= v.length; i++) {
+    const j = bufIndex(s, i);
+    assert.ok(!(j > 0 && s[j - 1] === "\r" && s[j] === "\n"), `view ${i} -> ${j} splits`);
+    assert.equal(viewIndex(s, j), i, "round trip");
+  }
+  assert.equal(viewIndex(s, 2), 1, "inside \\r\\n: before it");
 });
 
 const opArb = (len: number) =>
@@ -37,80 +63,211 @@ const opsArb = (len: number) =>
     return out;
   });
 
-test("transform: base + a + b' = base + b + a' for any two batches (TP1), and mapPos stays in range", () => {
+// ---- a reference twin of doc_service.odin's ops, in UTF-8 bytes ----
+
+type ByteOp = { at: number; del: number; ins: string };
+const ulen = (s: string) => Buffer.byteLength(s);
+
+// doc_pos_map
+function refPosMap(p: number, ops: ByteOp[], tieAfter: boolean, insideAfter: boolean): number {
+  let delta = 0;
+  for (const o of ops) {
+    const e = o.at + o.del;
+    if (e < p || (o.del > 0 && e === p)) {
+      delta += ulen(o.ins) - o.del;
+      continue;
+    }
+    if (o.at > p) break;
+    if (o.at === p) {
+      if (!tieAfter) break;
+      delta += ulen(o.ins);
+      if (o.del > 0) break;
+      continue;
+    }
+    return o.at + delta + (insideAfter ? ulen(o.ins) : 0);
+  }
+  return p + delta;
+}
+
+// doc_ops_transform(a, b, a_after)
+function refTransform(a: ByteOp[], b: ByteOp[], aAfter: boolean): ByteOp[] {
+  const out: ByteOp[] = [];
+  for (const o of a) {
+    const first = out.length;
+    if (o.ins !== "") out.push({ at: refPosMap(o.at, b, aAfter, true), del: 0, ins: o.ins });
+    if (o.del === 0) continue;
+    const e = o.at + o.del;
+    const cuts = [o.at];
+    for (const x of b) {
+      if (x.at > o.at && x.at < e) cuts.push(x.at);
+      if (x.at + x.del > o.at && x.at + x.del < e) cuts.push(x.at + x.del);
+    }
+    cuts.push(e);
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const lo = cuts[i], hi = cuts[i + 1];
+      if (hi <= lo) continue;
+      if (b.some((x) => x.del > 0 && x.at <= lo && hi <= x.at + x.del)) continue;
+      const s0 = refPosMap(lo, b, true, true), t = refPosMap(hi, b, false, false);
+      if (t <= s0) continue;
+      if (out.length > first && out[out.length - 1].at + out[out.length - 1].del === s0) out[out.length - 1].del += t - s0;
+      else out.push({ at: s0, del: t - s0, ins: "" });
+    }
+  }
+  return out;
+}
+
+const refApply = (buf: Buffer, ops: ByteOp[]) => {
+  let out = buf;
+  for (let i = ops.length - 1; i >= 0; i--) out = Buffer.concat([out.subarray(0, ops[i].at), Buffer.from(ops[i].ins), out.subarray(ops[i].at + ops[i].del)]);
+  return out;
+};
+// tb_boundary: not inside a UTF-8 character, never between "\r" and "\n"
+const boundary = (buf: Buffer, i: number) => i === 0 || i === buf.length || ((buf[i] & 0xc0) !== 0x80 && !(buf[i - 1] === 13 && buf[i] === 10));
+
+test("transform: base + a + b' = base + b + a' for any two batches (TP1) either way round, the same as the core's (byte twin), mapPos in range", () => {
   let splits = 0;
   fc.assert(
-    fc.property(fc.string({ maxLength: 12 }).chain((s) => fc.tuple(fc.constant(s), opsArb(s.length), opsArb(s.length))), ([s, a, b]) => {
-      const a2 = transform(a, b, false);
-      const b2 = transform(b, a, true);
+    fc.property(fc.string({ maxLength: 12, unit: fc.constantFrom("a", "b", "ü", "😀", "\r", "\n") }).chain((s) => fc.tuple(fc.constant(s), opsArb(s.length), opsArb(s.length), fc.boolean())), ([s, a0, b0, aFirst]) => {
+      // ops on whole characters (the generator's offsets may fall inside a surrogate pair)
+      const fix = (ops: DocOp[]) => ops.filter((o) => charIndex(s, byteOffset(s, o.at)) === o.at && charIndex(s, byteOffset(s, o.at + o.del)) === o.at + o.del);
+      const a = fix(a0), b = fix(b0);
+      const a2 = transform(a, b, aFirst);
+      const b2 = transform(b, a, !aFirst);
       if (a2.length > a.length) splits++;
       assert.equal(applyOps(applyOps(s, b), a2), applyOps(applyOps(s, a), b2));
+      // the core's doc_ops_transform (a_after = !aFirst), in bytes, gives the same text
+      const base = Buffer.from(s);
+      const refA2 = refTransform(toWire(a, s), toWire(b, s), !aFirst);
+      assert.equal(refApply(refApply(base, toWire(b, s)), refA2).toString(), applyOps(applyOps(s, b), a2));
       const after = applyOps(s, b);
       for (let p = 0; p <= s.length; p++) assert.ok(mapPos(p, b, true) <= after.length && mapPos(p, b, false) >= 0);
     }),
-    { numRuns: 2000 },
+    { numRuns: 3000 },
   );
   assert.ok(splits > 0, "a deletion around a concurrent insertion was split at least once");
 });
 
-// ---- a reference sequencer and its clients ----
+// ---- the fake core (doc_service.odin's commands) and its clients ----
+
+const sha = (s: string) => createHash("sha256").update(Buffer.from(s)).digest("hex");
+type Res = { ok: boolean; data?: any; error?: string; needs_confirmation?: { summary: string; by: string; token?: string } };
 
 class Server {
-  text: string;
+  buf: Buffer;
   rev = 1;
   saved = 1;
-  history: DocOp[][] = [[]];
+  history: { ops: ByteOp[]; serial: bigint }[] = [{ ops: [], serial: 0n }]; // history[r - 1] made rev r
   disk: string;
+  missing = false;
   conflict = false;
-  clients: { serial: number; queue: any[] }[] = [];
-  readonly initial: string;
+  staleOnce = false; // the next doc_edit is refused stale_base (its base fell out of the history)
+  token = "";
+  path = "/work/notes.md";
+  clients: { serial: bigint; queue: any[] }[] = [];
+  readonly initial: Buffer;
   constructor(text: string) {
-    this.text = this.disk = this.initial = text;
+    this.buf = this.initial = Buffer.from(text);
+    this.disk = text;
   }
-  edit(serial: number, base: number, wire: [number, number, string][]): { ok: boolean; data?: any; error?: string } {
-    let ops = fromWire(wire, this.textAt(base));
-    if (!ops) return { ok: false, error: "bad ops" };
-    for (let r = base + 1; r <= this.rev; r++) ops = transform(ops, this.history[r - 1], false);
-    const before = this.text;
-    this.text = applyOps(this.text, ops);
-    this.rev++;
-    this.history.push(ops);
-    for (const c of this.clients) c.queue.push(c.serial === serial ? { type: "doc.ack", doc: 7, rev: this.rev } : { type: "doc.patch", doc: 7, rev: this.rev, origin: serial, ops: toWire(ops, before) });
-    return { ok: true, data: {} };
+  get text() {
+    return this.buf.toString();
   }
-  textAt(rev: number): string {
+  get eol() {
+    const nl = this.buf.indexOf(10);
+    return nl > 0 && this.buf[nl - 1] === 13 ? "\r\n" : "\n";
+  }
+  bufAt(rev: number): Buffer {
     let t = this.initial;
-    for (let r = 1; r < rev; r++) t = applyOps(t, this.history[r]);
+    for (let r = 2; r <= rev; r++) t = refApply(t, this.history[r - 1].ops);
     return t;
+  }
+  open(c: any): Res {
+    if (!c.path && !c.tab_id) return { ok: false, error: "path or tab_id" };
+    if (c.path && c.path !== this.path) return { ok: false, error: "Cannot open: no such file" };
+    return { ok: true, data: { doc_id: 7, rev: this.rev, eol: this.eol, readonly: false, dirty: this.rev !== this.saved, text: this.text } };
+  }
+  // doc_edit: doc_ops_parse, doc_edit_apply (validate against base_rev's text, rebase, apply)
+  edit(serial: number | bigint, base: number, raw: unknown): Res {
+    const who = BigInt(serial);
+    if (!Array.isArray(raw)) return { ok: false, error: "ops: a list" };
+    const ops: ByteOp[] = [];
+    for (const [i, o] of raw.entries()) {
+      if (!o || typeof o !== "object" || Array.isArray(o) || !Number.isInteger(o.at) || !Number.isInteger(o.del) || typeof o.ins !== "string") return { ok: false, error: `op ${i}: {at, del, ins}` };
+      ops.push({ at: o.at, del: o.del, ins: o.ins });
+    }
+    if (!ops.length) return { ok: false, error: "no ops" };
+    if (base > this.rev) return { ok: false, error: "base_rev is ahead of the document" };
+    if (this.staleOnce) return (this.staleOnce = false), { ok: false, error: "stale_base" };
+    const at = this.bufAt(base);
+    let prev = 0;
+    for (const [i, o] of ops.entries()) {
+      if (o.at < 0 || o.del < 0 || o.at + o.del > at.length) return { ok: false, error: `op ${i}: past the end (${at.length} bytes)` };
+      if (i > 0 && o.at < prev) return { ok: false, error: `op ${i}: ops must be sorted and must not overlap` };
+      if (!boundary(at, o.at) || !boundary(at, o.at + o.del)) return { ok: false, error: `op ${i}: not on a character boundary (UTF-8, or inside \\r\\n)` };
+      prev = o.at + o.del;
+    }
+    let out = ops;
+    for (let r = base + 1; r <= this.rev; r++) out = refTransform(out, this.history[r - 1].ops, who >= this.history[r - 1].serial); // doc_rebase
+    this.commit(out, who, serial);
+    return { ok: true, data: { rev: this.rev, rebased: base !== this.rev - 1 } };
+  }
+  private commit(ops: ByteOp[], who: bigint, wire: unknown) {
+    this.buf = refApply(this.buf, ops);
+    this.rev++;
+    this.history.push({ ops, serial: who });
+    for (const c of this.clients) c.queue.push(c.serial === who ? { type: "doc.ack", doc: 7, rev: this.rev } : { type: "doc.patch", doc: 7, rev: this.rev, origin_serial: String(wire), ops });
+  }
+  save(c: any): Res {
+    if (c.rev && c.rev !== this.rev) return { ok: false, error: `rev ${c.rev} is not the document's (${this.rev})` };
+    if (this.missing) {
+      if (c.overwrite_disk !== "missing") return { ok: false, error: DOC_MISSING };
+    } else if (this.conflict && c.overwrite_disk !== sha(this.disk)) return { ok: false, error: DOC_CONFLICT };
+    this.disk = this.text;
+    this.missing = this.conflict = false;
+    this.saved = this.rev;
+    return { ok: true, data: { saved_rev: this.rev, disk: sha(this.disk) } };
+  }
+  reload(c: any): Res {
+    if ("confirm" in c && typeof c.confirm !== "string") return { ok: false, error: "confirm: a string" };
+    if (this.rev !== this.saved && (!this.token || c.confirm !== this.token)) {
+      this.token = "tok-" + this.rev;
+      return { ok: false, error: "needs_confirmation", needs_confirmation: { summary: "discard the unsaved changes to notes.md and load it from disk?", by: "user", token: this.token } };
+    }
+    this.token = "";
+    this.commit([{ at: 0, del: this.buf.length, ins: this.disk }], 0n, 0);
+    this.saved = this.rev;
+    this.conflict = false;
+    return { ok: true, data: { rev: this.rev } };
   }
 }
 
 function connect(server: Server, serial: number) {
-  const entry = { serial, queue: [] as any[] };
+  const entry = { serial: BigInt(serial), queue: [] as any[] };
   server.clients.push(entry);
   const handlers = new Map<string, (m: any) => void>();
   const runs: any[] = [];
+  const sections = new Map<string, any>([["docs", [{ id: 7, path: server.path, tabs: [9] }]]]);
   const link: DocLink = {
+    store: { sections, subscribe: () => () => {} },
     onJson: (type, fn) => (handlers.set(type, fn), () => handlers.delete(type)),
     run: async (c: any) => {
       runs.push(c);
+      if (c.type !== "doc_open" && c.doc_id !== 7) return { ok: false, error: "no such document" };
       switch (c.type) {
         case "doc_open":
-          entry.queue.push({ type: "doc.snap", doc: 7, rev: server.rev, text: server.text, eol: "\n" });
-          return { ok: true, data: { doc_id: 7, rev: server.rev } };
+          return server.open(c);
         case "doc_edit":
           return server.edit(serial, c.base_rev, c.ops);
         case "doc_save":
-          if (server.conflict && c.overwrite_disk !== "disk-hash") return { ok: false, error: "conflict", data: { disk: { hash: "disk-hash" } } };
-          server.disk = server.text;
-          server.conflict = false;
-          server.saved = server.rev;
-          return { ok: true, data: { saved_rev: server.rev } };
+          return server.save(c);
+        case "doc_reload":
+          return server.reload(c);
         case "doc_keep":
           server.conflict = false;
           return { ok: true };
         case "doc_compare":
-          return { ok: true, data: { text: server.disk } };
+          if (c.against !== "disk") return { ok: false, error: "against: disk, head or recovery" };
+          return server.missing ? { ok: false, error: "Cannot open: no such file" } : { ok: true, data: { against: "disk", text: server.disk } };
       }
       return { ok: true };
     },
@@ -120,7 +277,7 @@ function connect(server: Server, serial: number) {
     if (m) handlers.get(m.type)?.(m);
     return !!m;
   };
-  return { link, deliver, runs, entry };
+  return { link, deliver, runs, entry, sections };
 }
 
 async function settle(...ds: (() => boolean)[]) {
@@ -138,10 +295,10 @@ async function settle(...ds: (() => boolean)[]) {
 test("proof: an optimistic edit, a server patch rebased under it, its ack, then a save", async () => {
   const server = new Server("hello world\n");
   const a = connect(server, 1);
-  const c = new DocClient(a.link, { tabId: 42 });
-  await c.open();
-  assert.deepEqual(a.runs[0], { type: "doc_open", attach: true, tab_id: 42 });
-  a.deliver();
+  const c = new DocClient(a.link, { tabId: 42 }, { serial: 1 });
+  assert.ok(await c.open());
+  assert.deepEqual(a.runs[0], { type: "doc_open", tab_id: 42, attach: true, interactive: false });
+  assert.equal(c.loading, false, "doc_open's reply is the snapshot: no event needed");
   assert.equal(c.local, "hello world\n");
   assert.ok(!c.dirty);
   // typed at once, nothing waits on the core
@@ -149,14 +306,14 @@ test("proof: an optimistic edit, a server patch rebased under it, its ack, then 
   assert.equal(c.local, "hello brave world\n");
   assert.ok(c.dirty);
   c.flushNow();
-  assert.deepEqual(a.runs.at(-1), { type: "doc_edit", doc_id: 7, base_rev: 1, ops: [[6, 0, "brave "]] });
+  assert.deepEqual(a.runs.at(-1), { type: "doc_edit", doc_id: 7, base_rev: 1, ops: [{ at: 6, del: 0, ins: "brave " }] });
   // another client's edit was sequenced first: the core rebases ours, we rebase theirs
   const b = connect(server, 2);
-  const other = new DocClient(b.link, { docId: 7 });
-  await other.open();
-  b.deliver();
+  const other = new DocClient(b.link, { docId: 7 }, { serial: 2 });
+  assert.ok(await other.open());
+  assert.deepEqual(b.runs[0], { type: "doc_open", path: "/work/notes.md", attach: true, interactive: false }, "a doc id opens by its path from State.docs");
   // (the core took ours already: simulate theirs arriving against rev 1, before our ack is seen)
-  server.edit(2, 1, [[0, 5, "HELLO"]]);
+  assert.ok(server.edit(2, 1, [{ at: 0, del: 5, ins: "HELLO" }]).ok);
   c.edit("hello brave world!\n", [18, 18]); // more typing while one batch is in flight
   await settle(a.deliver, b.deliver);
   assert.equal(c.local, "HELLO brave world!\n", "theirs under ours, our typing kept");
@@ -171,48 +328,204 @@ test("proof: an optimistic edit, a server patch rebased under it, its ack, then 
   assert.ok(await c.save());
   assert.equal(c.savedRev, server.rev);
   assert.ok(!c.dirty);
+  assert.ok(a.runs.every((r) => r.type !== "doc_edit" || r.ops.every((o: unknown) => !Array.isArray(o))), "never an array op");
   c.dispose();
   other.dispose();
 });
 
-test("proof: the disk changed under unsaved edits: save refuses, Compare shows the disk, Keep mine, Overwrite", async () => {
+test("wire: the core refuses array ops and a doc_open by doc_id; the client sends neither", async () => {
+  const server = new Server("abc");
+  assert.equal(server.edit(1, 1, [[0, 0, "x"]]).error, "op 0: {at, del, ins}");
+  assert.equal(server.open({ doc_id: 7, attach: true }).error, "path or tab_id");
+  const a = connect(server, 1);
+  a.sections.set("docs", []); // not open: nothing to resolve the id with
+  const c = new DocClient(a.link, { docId: 7 });
+  assert.equal(await c.open(), false);
+  assert.equal(c.loading, false);
+  assert.match(c.error, /not open/);
+  assert.equal(a.runs.length, 0, "no doc_open{doc_id} goes");
+  // a row with only a tab: opened by its tab
+  a.sections.set("docs", [{ id: 7, path: "", tabs: [9] }]);
+  const d = new DocClient(a.link, { docId: 7 }, { interactive: true });
+  assert.ok(await d.open());
+  assert.deepEqual(a.runs.at(-1), { type: "doc_open", tab_id: 9, attach: true, interactive: true });
+});
+
+test("stale_base and a revision gap: the client opens the same path again, its typing goes again once", async () => {
+  const server = new Server("one two");
+  const a = connect(server, 1);
+  const c = new DocClient(a.link, { docId: 7 }, { serial: 1 });
+  assert.ok(await c.open());
+  a.sections.set("docs", []); // the row is gone from State: the re-snap still knows the path
+  server.staleOnce = true;
+  c.edit("one, two");
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(c.counts.resnaps, 1);
+  assert.deepEqual(a.runs.filter((r) => r.type === "doc_open").at(-1), { type: "doc_open", path: "/work/notes.md", attach: true, interactive: false });
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(server.text, "one, two");
+  assert.equal(c.local, server.text);
+  assert.equal(c.rev, server.rev);
+  // a gap: a patch two ahead
+  assert.ok(server.edit(5, server.rev, [{ at: 0, del: 0, ins: "[" }]).ok);
+  assert.ok(server.edit(5, server.rev, [{ at: 0, del: 0, ins: "(" }]).ok);
+  a.entry.queue.shift(); // the first patch lost
+  await settle(a.deliver);
+  assert.equal(c.counts.resnaps, 2);
+  assert.equal(c.local, "([one, two");
+  assert.equal(c.rev, server.rev);
+});
+
+// The review's case: web and the Mac's window insert at one place at once. The core orders them by
+// link_serial (the lower first); the web must show the same text.
+for (const [mine, theirs, want] of [
+  [5, 9, "AB-"],
+  [9, 5, "BA-"],
+] as const) {
+  test(`tie-break: an unacked insert at the same offset as another's (serial ${mine} vs ${theirs}) converges to the core's ${want}`, async () => {
+    const server = new Server("-");
+    const w = connect(server, mine);
+    const n = connect(server, theirs);
+    const web = new DocClient(w.link, { tabId: 1 }, { serial: mine });
+    const win = new DocClient(n.link, { tabId: 2 }, { serial: String(theirs) });
+    await web.open();
+    await win.open();
+    web.edit("A-");
+    win.edit("B-");
+    win.flushNow(); // sequenced first: rev 2
+    web.flushNow(); // rebased by the core over it
+    // the window's patch reaches the web while its own batch is unacked (then its ack)
+    assert.ok(w.deliver() && w.deliver());
+    assert.equal(web.counts.patches, 1);
+    assert.equal(web.counts.resnaps, 0, "taken as a patch, not a re-snap");
+    await settle(w.deliver, n.deliver);
+    assert.equal(server.text, want);
+    assert.equal(web.local, want, "the web shows the core's text");
+    assert.equal(win.local, want);
+    assert.equal(web.confirmed, want);
+    // and the offsets it sends next land where it means
+    web.edit(web.local + "!");
+    web.flushNow();
+    await settle(w.deliver, n.deliver);
+    assert.equal(server.text, want + "!");
+    assert.equal(win.local, server.text);
+  });
+}
+
+test("proof: the disk changed under unsaved edits: save refuses (DOC_CONFLICT), Compare shows the disk, Overwrite sends its sha256, Keep mine", async () => {
   const server = new Server("one\ntwo\n");
   const a = connect(server, 1);
   const c = new DocClient(a.link, { tabId: 1 });
   await c.open();
-  a.deliver();
   c.edit("one\ntwo\nthree\n");
   c.flushNow();
   await settle(a.deliver);
   server.disk = "one\nTWO\n";
   server.conflict = true;
   assert.equal(await c.save(), false);
-  assert.deepEqual(c.conflict, { disk: "disk-hash" });
+  assert.deepEqual(c.conflict, { disk: sha("one\nTWO\n") }, "the hash of the disk's text (the core's error says no more)");
   assert.ok(c.dirty, "the edits are kept, never dropped");
   const lines = (await c.compare())!;
   assert.deepEqual(lines.filter((l) => l.op !== " ").map((l) => l.op + l.text), ["-TWO", "+two", "+three"]);
   assert.ok(await c.overwrite());
-  assert.deepEqual(a.runs.at(-1), { type: "doc_save", doc_id: 7, rev: 2, overwrite_disk: "disk-hash" });
+  assert.deepEqual(a.runs.at(-1), { type: "doc_save", doc_id: 7, rev: 2, overwrite_disk: sha("one\nTWO\n") });
   assert.equal(c.conflict, null);
   assert.equal(server.disk, "one\ntwo\nthree\n");
   server.conflict = true;
   await c.save();
   await c.keep();
   assert.equal(c.conflict, null);
+  // a conflict known only from State's row: Overwrite fetches the disk's hash first
+  server.disk = "other\n";
+  server.conflict = true;
+  c.setRow({ id: 7, conflict: true });
+  assert.deepEqual(c.conflict, { disk: "" });
+  assert.ok(await c.overwrite());
+  assert.equal(a.runs.at(-1).overwrite_disk, sha("other\n"));
+  // the file went: Overwrite recreates it with "missing"
+  server.missing = true;
+  c.edit(c.local + "four\n");
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(await c.save(), false);
+  assert.deepEqual(c.conflict, { disk: "missing" });
+  assert.ok(await c.overwrite());
+  assert.equal(a.runs.at(-1).overwrite_disk, "missing");
   c.dispose();
 });
 
-test("convergence: two clients typing at once over a reference sequencer, any delivery order", async () => {
-  let rounds = 0;
+test("reload of a dirty document: the core's confirmation token, never a boolean; then the disk's text", async () => {
+  const server = new Server("on disk\n");
+  const a = connect(server, 1);
+  const c = new DocClient(a.link, { tabId: 1 });
+  await c.open();
+  c.edit("on disk\nmine\n");
+  c.flushNow();
+  await settle(a.deliver);
+  await c.reload();
+  assert.deepEqual(a.runs.at(-1), { type: "doc_reload", doc_id: 7 });
+  assert.deepEqual(c.reloadConfirm, { summary: "discard the unsaved changes to notes.md and load it from disk?", token: server.token });
+  assert.equal(server.text, "on disk\nmine\n", "nothing reloaded yet");
+  await c.reload(c.reloadConfirm!.token);
+  assert.equal(typeof a.runs.filter((r) => r.type === "doc_reload").at(-1).confirm, "string");
+  await settle(a.deliver);
+  assert.equal(server.text, "on disk\n");
+  assert.equal(c.local, "on disk\n");
+  assert.equal(c.reloadConfirm, null);
+  assert.ok(!c.dirty);
+  assert.ok(a.runs.every((r) => r.type !== "doc_reload" || r.confirm === undefined || typeof r.confirm === "string"));
+});
+
+test("\\r\\n files: typing, deleting and multi-line edits through the \\n-only view land on whole line ends and keep \\r\\n", async () => {
+  const server = new Server("one\r\ntwo\r\nthree\r\n");
+  const a = connect(server, 1);
+  const c = new DocClient(a.link, { tabId: 1 }, { interactive: true });
+  await c.open();
+  assert.equal(c.eol, "\r\n");
+  assert.equal(c.view, "one\ntwo\nthree\n");
+  const step = async (view: string) => {
+    assert.ok(c.editView(view));
+    c.flushNow();
+    await settle(a.deliver);
+    assert.equal(c.error, "", "the core took every batch");
+    assert.equal(c.view, view);
+    assert.equal(lfView(server.text), view);
+    assert.doesNotMatch(server.text, /(^|[^\r])\n/, "every line end is \\r\\n");
+    assert.equal(c.local, server.text);
+  };
+  await step("one\ntwo!\nthree\n"); // typing at a line's end
+  await step("one\ntwo!\nnew\nthree\n"); // a new line
+  await step("one\ntwo!new\nthree\n"); // a line end deleted
+  await step("one\nX\nY\nZ\n"); // a multi-line paste over several lines
+  await step("one\nX\nY\nZ\n\n"); // an empty line at the end
+  await step("Z\n"); // lines deleted
+  // generated: any one-range edit of the view, any delivery
   await fc.assert(
-    fc.asyncProperty(fc.array(fc.tuple(fc.nat(2), fc.nat(), fc.constantFrom("", "a", "bc", "ü")), { maxLength: 24 }), async (steps) => {
-      const server = new Server("start text");
-          const ends = [connect(server, 1), connect(server, 2)];
-      const cs = ends.map((e) => new DocClient(e.link, { docId: 7 }));
-      for (const [i, c] of cs.entries()) {
-        await c.open();
-        ends[i].deliver();
+    fc.asyncProperty(fc.array(fc.tuple(fc.nat(), fc.nat(4), fc.constantFrom("", "x", "\n", "a\nb", "\n\n", "ü")), { maxLength: 12 }), async (edits) => {
+      for (const [r, d, ins] of edits) {
+        const v = c.view;
+        const at = r % (v.length + 1);
+        await step(v.slice(0, at) + ins + v.slice(Math.min(v.length, at + d)));
       }
+    }),
+    { numRuns: 60 },
+  );
+  const edits = a.runs.filter((r) => r.type === "doc_edit");
+  assert.ok(edits.length > 6);
+  c.dispose();
+});
+
+test("convergence: two clients typing at once over the fake core, any delivery order, the core's serial order", async () => {
+  let rounds = 0, patches = 0;
+  await fc.assert(
+    fc.asyncProperty(fc.array(fc.tuple(fc.nat(2), fc.nat(), fc.constantFrom("", "a", "bc", "ü", "\n")), { maxLength: 24 }), fc.boolean(), async (steps, flip) => {
+      const server = new Server("start text");
+      const serials = flip ? [7, 3] : [3, 7];
+      const ends = serials.map((n) => connect(server, n));
+      const cs = ends.map((e, i) => new DocClient(e.link, { docId: 7 }, { serial: serials[i] }));
+      for (const c of cs) await c.open();
       for (const [who, r, ins] of steps) {
         if (who === 2) {
           ends[r % 2].deliver();
@@ -228,14 +541,15 @@ test("convergence: two clients typing at once over a reference sequencer, any de
       for (const c of cs) c.flushNow();
       await settle(...ends.map((e) => e.deliver), () => (cs.forEach((c) => c.flushNow()), false));
       rounds++;
+      patches += cs[0].counts.patches + cs[1].counts.patches;
       assert.equal(cs[0].local, server.text, "client 1");
       assert.equal(cs[1].local, server.text, "client 2");
-      assert.ok(cs.every((c) => c.sent === null && c.rev === server.rev));
+      assert.ok(cs.every((c) => c.sent === null && c.rev === server.rev && c.error === ""));
       cs.forEach((c) => c.dispose());
     }),
-    { numRuns: 150 },
+    { numRuns: 200 },
   );
-  assert.ok(rounds > 0);
+  assert.ok(rounds > 0 && patches > 0, "remote batches were transformed (not only re-snapped)");
 });
 
 test("IME: marked text is never sent; the commit is", async () => {
@@ -243,7 +557,6 @@ test("IME: marked text is never sent; the commit is", async () => {
   const a = connect(server, 1);
   const c = new DocClient(a.link, { tabId: 1 });
   await c.open();
-  a.deliver();
   c.setComposing(true);
   c.edit("aにb");
   c.flushNow();
@@ -251,7 +564,7 @@ test("IME: marked text is never sent; the commit is", async () => {
   c.edit("a日本b");
   c.setComposing(false);
   c.flushNow();
-  assert.deepEqual(a.runs.at(-1).ops, [[1, 0, "日本"]]);
+  assert.deepEqual(a.runs.at(-1).ops, [{ at: 1, del: 0, ins: "日本" }]);
   c.dispose();
 });
 
@@ -262,7 +575,7 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
   await withDom(b, async ({ root }) => {
     const mod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? { metaKey: true } : { ctrlKey: true }; // ⌘ on a Mac, Ctrl elsewhere
     const server = new Server("alpha\nbeta\ngamma");
-      const a = connect(server, 1);
+    const a = connect(server, 1);
     let client: any = null;
     b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, title: "notes.md", onClient: (c: any) => (client = c) }), root as any);
     await flush();
@@ -290,7 +603,7 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
     area.selectionStart = area.selectionEnd = 8;
     area.dispatchEvent(new FakeEvent("input", { bubbles: true }));
     client.selection = [8, 8];
-    server.edit(2, server.rev, [[0, 0, ">> "]]);
+    assert.ok(server.edit(2, server.rev, [{ at: 0, del: 0, ins: ">> " }]).ok);
     await settle(a.deliver);
     await flush();
     assert.equal(area.value, ">> alpha\nbeta\ngamma\ndelta!");
@@ -322,5 +635,40 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
     assert.match(root.one("uit-find")!.textContent, /6 found/);
     box.dispatchEvent(new FakeEvent("keydown", { key: "Enter", bubbles: true }));
     assert.equal(area.selectionEnd - area.selectionStart, 1);
+  });
+});
+
+test("WebEditor: a \\r\\n file shows \\n in its text area and every edit keeps \\r\\n; a dirty reload asks first", async () => {
+  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+  await withDom(b, async ({ root }) => {
+    const server = new Server("a\r\nb\r\n");
+    const a = connect(server, 1);
+    let client: any = null;
+    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c) }), root as any);
+    await settle(a.deliver);
+    await flush();
+    assert.deepEqual(a.runs[0], { type: "doc_open", tab_id: 9, attach: true, interactive: true });
+    const area = root.one("uit-code")!;
+    assert.equal(area.value, "a\nb\n", "a <textarea> holds \\n only");
+    area.value = "a\nX\nb\n";
+    area.selectionStart = area.selectionEnd = 3;
+    area.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    client.flushNow();
+    await settle(a.deliver);
+    await flush();
+    assert.equal(server.text, "a\r\nX\r\nb\r\n");
+    assert.equal(client.error, "");
+    assert.deepEqual(client.selection, [4, 4], "the caret in the buffer: past X's \\r\\n is never inside it");
+    assert.deepEqual(client.viewSelection, [3, 3]);
+    await client.reload();
+    await flush();
+    const ask = root.one("uit-reload-confirm")!;
+    assert.equal(ask.getAttribute("role"), "alertdialog");
+    root.button("Discard and reload")!.click();
+    await settle(a.deliver);
+    await flush();
+    assert.equal(server.text, "a\r\nb\r\n");
+    assert.equal(area.value, "a\nb\n");
+    assert.equal(root.one("uit-reload-confirm"), null);
   });
 });

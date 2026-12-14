@@ -298,3 +298,67 @@ test("handoff: without the view nothing sends (drafts stay); an epoch change dro
     assert.equal(took, 1);
   });
 });
+
+test("Questions: a typed reply stays until its answer is taken (a failure keeps it to send again); a preset choice never clears it", async () => {
+  const b = await B();
+  const sideDrafts = b.drafts;
+  sideDrafts.reset();
+  await withDom(b, async ({ root }) => {
+    const calls: [string, string][] = [];
+    let outcome: () => Promise<unknown> = async () => false;
+    const answer = (id: string, t: string) => (calls.push([id, t]), outcome());
+    b.render(b.h(b.QuestionsSheet, { questions, sessionId: null, actions: { answer }, onClose() {} }), root as any);
+    await flush();
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Include mobile Safari/.test(e.textContent))[0].click();
+    await flush();
+    const box = () => root.find((e) => e.getAttribute("aria-label") === "Question reply")!;
+    box().typeIn("Only iOS 17+");
+    await flush();
+    root.find((e) => e.getAttribute("aria-label") === "Send answer")!.click();
+    await flush();
+    await flush();
+    assert.deepEqual(calls, [["q3", "Only iOS 17+"]]);
+    assert.equal(sideDrafts.get(SideDrafts.question("q3")), "Only iOS 17+", "refused: the draft is kept");
+    assert.equal(box().value, "Only iOS 17+");
+    assert.match(root.textContent, /Not sent/);
+    assert.doesNotMatch(root.textContent, /Waiting for the agent to confirm/);
+    // a link that throws: kept too, and not stuck sending
+    outcome = async () => {
+      throw new Error("link down");
+    };
+    root.find((e) => e.getAttribute("aria-label") === "Send answer")!.click();
+    await flush();
+    await flush();
+    assert.equal(sideDrafts.get(SideDrafts.question("q3")), "Only iOS 17+");
+    assert.doesNotMatch(root.textContent, /Sending…/);
+    // {ok: false} from the core: kept
+    outcome = async () => ({ ok: false });
+    root.find((e) => e.getAttribute("aria-label") === "Send answer")!.click();
+    await flush();
+    await flush();
+    assert.equal(sideDrafts.get(SideDrafts.question("q3")), "Only iOS 17+");
+    // then taken: cleared, and shown as sent (not answered)
+    outcome = async () => ({ ok: true });
+    root.find((e) => e.getAttribute("aria-label") === "Send answer")!.click();
+    await flush();
+    await flush();
+    assert.equal(sideDrafts.get(SideDrafts.question("q3")), "");
+    assert.match(root.textContent, /Waiting for the agent to confirm/);
+    assert.equal(calls.length, 4);
+  });
+  // a preset choice tapped while a reply is being written leaves the reply alone
+  sideDrafts.reset();
+  await withDom(b, async ({ root }) => {
+    const answer = async () => true;
+    b.render(b.h(b.QuestionsSheet, { questions, sessionId: null, actions: { answer }, onClose() {} }), root as any);
+    await flush();
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Keep the guest cart/.test(e.textContent))[0].click();
+    await flush();
+    root.find((e) => e.getAttribute("aria-label") === "Question reply")!.typeIn("Keep it, but");
+    await flush();
+    root.button("Keep")!.click();
+    await flush();
+    await flush();
+    assert.equal(sideDrafts.get(SideDrafts.question("q1")), "Keep it, but", "the typed draft is not clobbered");
+  });
+});

@@ -117,6 +117,11 @@
 .uit-modal { pointer-events: auto; }
 .uit-scrim { position: absolute; inset: 0; background: var(--uit-scrim); }
 .uit-dialog-title { margin: 0; font-size: 15px; }
+/* a dialog from a provider that is not bundled: no scrim, kept clear of the host's protected bars
+   (the confirmation bar sits above every uit- layer: app.css .confirm-bar, z-index 80) */
+.uit-dialog-mod > .uit-k-dialog { max-height: calc(var(--vvh, 100dvh) - 128px); }
+/* a node (not bundled) holding a protected native: it may not clip or size it away */
+.uit-guard { overflow: visible; min-width: auto; min-height: auto; }
 
 /* flags and style bytes */
 .uit-clip { overflow: hidden; text-overflow: ellipsis; }
@@ -199,6 +204,7 @@
 .uit-dirty { color: var(--uit-warm); font-size: 10px; }
 .uit-badge-ro { font-size: 11px; color: var(--uit-muted); border: 1px solid var(--uit-line); border-radius: 999px; padding: 0 6px; }
 .uit-conflict { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; background: color-mix(in srgb, var(--uit-warm) 16%, var(--uit-c-bg)); border-bottom: 1px solid var(--uit-warm); }
+.uit-reload-confirm { border-top: 1px solid var(--uit-warm); }
 .uit-find { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--uit-c-line); }
 .uit-find-input { flex: 1; min-width: 0; min-height: 26px; font: inherit; color: inherit; background: var(--uit-c-rail); border: 1px solid var(--uit-c-line); border-radius: 6px; padding: 0 6px; }
 .uit-compare { max-height: 45%; overflow: auto; border-bottom: 1px solid var(--uit-c-line); }

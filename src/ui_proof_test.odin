@@ -1679,11 +1679,12 @@ w14_r1_routes :: proc(t: ^testing.T) {
 	ui_bridge_sync_views(&b, &s)
 	proof_frame(t, &b, "atlas inbox")
 	tree = ui_bridge_tree(&b)
-	testing.expect(t, proof_find(tree, "inbox") != 0, "atlas_tab_inbox: Atlas on its Inbox")
+	testing.expect(t, proof_find(tree, "inbox", proof_find(tree, "deckhand.atlas")) != 0, "atlas_tab_inbox: Atlas on its Inbox")
 	testing.expect(t, proof_activate(&b, proof_id(tree, "section:memory")), "Memory picked")
 	proof_frame(t, &b, "atlas memory")
 	tree = ui_bridge_tree(&b)
-	testing.expect(t, proof_find(tree, "memory") != 0 && proof_find(tree, "inbox") == 0, "the user's pick wins over the request")
+	atlas := proof_find(tree, "deckhand.atlas")
+	testing.expect(t, atlas != 0 && proof_find(tree, "memory", atlas) != 0 && proof_find(tree, "inbox", atlas) == 0, "the user's pick wins over the request")
 }
 
 // R1 (UX P2): a pane whose tab is not on screen (Atlas's page stands in for the panes) has no

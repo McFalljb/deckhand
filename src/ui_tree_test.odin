@@ -1,0 +1,1791 @@
+package main
+
+// The native UI tree walker (ui_tree.odin): every golden ui-wire vector and a tree of every node
+// kind lay out with the registry's invariants holding (surface_registry_check) and no Clay error;
+// text wraps and clips without splitting a UTF-8 sequence or losing a codepoint (#577) at every
+// width from 1 to 200 px; a field's draft and caret survive tree swaps and patches, and what is
+// kept for a node goes with it (a tracking allocator: nothing left); surfaces land where their
+// nodes are laid out, a second interactive placement of a view becomes a mirror; a provider that
+// is not bundled can neither hide, clip, size away nor spoof a protected native, nor block the
+// host's protected layers with a modal dialog, nor have its .Core actions run as commands; a
+// field's value never replaces an action's preset args; focus moves by Tab, arrows, Home and End
+// and comes back to the nearest focusable ancestor when its node goes. Same rules as the other
+// window tests (shared State and Clay, one thread).
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "core:unicode/utf8"
+import "core"
+import clay "../build/clay-odin"
+import sapp "../vendor/sokol-odin/sokol/app"
+import "uiir"
+
+@(private = "file")
+UW :: f32(900)
+@(private = "file")
+UH :: f32(640)
+
+@(private = "file")
+uitt_frame_no: u64 = 1_000_000
+
+// Fonts, Clay and a registry with no surfaces left from another test.
+@(private = "file")
+uitt_setup :: proc(t: ^testing.T) -> bool {
+	core.app_context = context // Clay's callbacks (text measure) run in it
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return false
+	surface_registry_begin(uitt_frame_no)
+	for len(surface_registry.surfaces) > 0 do surface_forget(surface_registry.surfaces[0].view)
+	surface_counters = {}
+	return true
+}
+
+// One frame of the tree alone in a UW x UH window: begin, build, layout, commit.
+@(private = "file")
+uitt_frame :: proc(s: ^UI_Tree_State, tree: ^uiir.Tree, w := UW, h := UH, extra: proc() = nil, pre: proc() = nil) -> (cmds: clay.ClayArray(clay.RenderCommand), ok: bool, err: string) {
+	uitt_frame_no += 1
+	surface_registry_begin(uitt_frame_no)
+	surface_registry.win = {0, 0, w, h}
+	clay.SetLayoutDimensions({w, h})
+	clay.BeginLayout()
+	if pre != nil do pre()
+	ok, err = ui_tree_build(s, tree, &surface_registry, {0, 0, w, h})
+	if extra != nil do extra()
+	cmds = clay.EndLayout(0)
+	ui_tree_commit(s, cmds)
+	return
+}
+
+// Two frames (the second lays text out at the widths the first found).
+@(private = "file")
+uitt_frames :: proc(s: ^UI_Tree_State, tree: ^uiir.Tree, extra: proc() = nil, h := UH, pre: proc() = nil) -> (clay.ClayArray(clay.RenderCommand), bool, string) {
+	uitt_frame(s, tree, h = h, extra = extra, pre = pre)
+	return uitt_frame(s, tree, h = h, extra = extra, pre = pre)
+}
+
+@(private = "file")
+uitt_texts :: proc(cmds_in: clay.ClayArray(clay.RenderCommand)) -> string {
+	cmds := cmds_in
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< cmds.length {
+		rc := clay.RenderCommandArray_Get(&cmds, i)
+		if rc.commandType != .Text do continue
+		strings.write_string(&b, string(rc.renderData.text.stringContents.chars[:rc.renderData.text.stringContents.length]))
+		strings.write_byte(&b, '\n')
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+uitt_box :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, part := UIT_Part.Node) -> (r: [4]f32, found: bool) {
+	d := clay.GetElementData(ui_tree_elem(s, id, part))
+	if !d.found do return {}, false
+	b := d.boundingBox
+	return {b.x, b.y, b.width, b.height}, true
+}
+
+@(private = "file")
+uitt_click :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, button := 0) -> bool {
+	r, ok := uitt_box(s, id)
+	if !ok do return false
+	x, y := r.x + r.z / 2, r.y + r.w / 2
+	d := ui_tree_pointer(s, .Down, x, y, button)
+	u := ui_tree_pointer(s, .Up, x, y, button)
+	return button == 1 ? d : u
+}
+
+@(private = "file")
+uitt_key :: proc(s: ^UI_Tree_State, k: sapp.Keycode, mods: u32 = 0) -> bool {
+	e := sapp.Event{type = .KEY_DOWN, key_code = k, modifiers = mods}
+	return ui_tree_key(s, &e)
+}
+
+// What on_event saw (strings copied: the event's are borrowed).
+@(private = "file")
+Uitt_Ev :: struct {
+	node:            uiir.Node_Id,
+	event:           uiir.Event_Kind,
+	action_id, args: string,
+	value, provider: string,
+	trust:           uiir.Trust,
+	kind:            UI_Tree_Action_Kind,
+	route:           UI_Tree_Route,
+}
+
+@(private = "file")
+uitt_on_event :: proc(ev: UI_Tree_Event, user: rawptr) {
+	out := (^[dynamic]Uitt_Ev)(user)
+	tp := context.temp_allocator
+	append(out, Uitt_Ev{ev.node_id, ev.event, strings.clone(ev.action_id, tp), strings.clone(ev.preset_args_json, tp), strings.clone(ev.value, tp), strings.clone(ev.provider, tp), ev.provider_trust, ev.action_kind, ev.route})
+}
+
+@(private = "file")
+uitt_ev :: proc(a: uiir.Event_Kind, ar: uiir.Action_Ref, b := uiir.Event_Kind.Press, br: uiir.Action_Ref = 0) -> (e: [uiir.Event_Kind]uiir.Action_Ref) {
+	e[a] = ar
+	if br != 0 do e[b] = br
+	return
+}
+
+@(private = "file")
+uitt_builder :: proc(gen: u64 = 1) -> (b: uiir.Tree_Builder) {
+	uiir.builder_init(&b, gen)
+	uiir.builder_provider(&b, "deckhand", .Bundled)
+	uiir.builder_provider(&b, "mod.x", .Mod)
+	return
+}
+
+@(private = "file")
+uitt_finish :: proc(t: ^testing.T, b: ^uiir.Tree_Builder, loc := #caller_location) -> uiir.Tree {
+	tree, err := uiir.builder_finish(b)
+	testing.expectf(t, err == "", "builder: %s", err, loc = loc)
+	return tree
+}
+
+@(private = "file")
+uitt_check :: proc(t: ^testing.T, s: ^UI_Tree_State, what: string, loc := #caller_location) {
+	if msg := surface_registry_check(); msg != "" do testing.expectf(t, false, "%s: registry: %s", what, msg, loc = loc)
+	if msg := ui_tree_state_check(s); msg != "" do testing.expectf(t, false, "%s: state: %s", what, msg, loc = loc)
+}
+
+// ---- the golden vectors ----
+
+@(test)
+ui_tree_wire_vectors :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	errs := ui_error_count
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	dir := "tests/ui-wire/v1"
+	files, derr := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if !testing.expect(t, derr == nil, "tests/ui-wire/v1 is read (run from the repo root)") do return
+	base_data, berr := os.read_entire_file(fmt.tprintf("%s/full_minimal.json", dir), context.temp_allocator)
+	if !testing.expect(t, berr == nil, "full_minimal.json") do return
+	built := 0
+	for f in files {
+		name := f.name
+		if !strings.has_suffix(name, ".json") do continue
+		data, rerr := os.read_entire_file(fmt.tprintf("%s/%s", dir, name), context.temp_allocator)
+		if !testing.expect(t, rerr == nil, name) do continue
+		tree: uiir.Tree
+		switch {
+		case strings.has_prefix(name, "full_"):
+			e: string
+			tree, e = uiir.decode_full(string(data))
+			if !testing.expectf(t, e == "", "%s: %s", name, e) do continue
+		case strings.has_prefix(name, "patch_"):
+			e: string
+			tree, e = uiir.decode_full(string(base_data))
+			if !testing.expectf(t, e == "", "%s base: %s", name, e) do continue
+			arena: mem.Dynamic_Arena
+			mem.dynamic_arena_init(&arena)
+			p, perr := uiir.decode_patch(string(data), mem.dynamic_arena_allocator(&arena))
+			ok, aerr := false, perr
+			if perr == "" do ok, aerr = uiir.tree_apply_patch(&tree, p)
+			mem.dynamic_arena_destroy(&arena)
+			if !testing.expectf(t, ok, "%s: %s", name, aerr) {
+				uiir.tree_destroy(&tree)
+				continue
+			}
+		case:
+			// an invalid vector: refused, nothing to build
+			_, e := uiir.decode_full(string(data))
+			if strings.contains(string(data), `"ui.full"`) do testing.expectf(t, e != "", "%s is refused", name)
+			continue
+		}
+		_, ok, err := uitt_frames(&s, &tree)
+		testing.expectf(t, ok, "%s: build: %s", name, err)
+		uitt_check(t, &s, name)
+		// the vector's surface (terminal view 7) is where its node is
+		for n, i in tree.nodes do if i > 0 && n.kind == .Surface {
+			r, vis := surface_rect(n.surface.view)
+			box, found := uitt_box(&s, n.id)
+			testing.expectf(t, found && vis && r == box, "%s: surface %d at %v (shown %v), its node at %v", name, n.surface.view, r, vis, box)
+		}
+		built += 1
+		uiir.tree_destroy(&tree)
+	}
+	testing.expectf(t, built >= 3, "built %d vectors (full and patches)", built)
+	testing.expect_value(t, ui_error_count, errs)
+}
+
+// ---- every kind ----
+
+@(test)
+ui_tree_every_kind :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	errs := ui_error_count
+	b := uitt_builder()
+	accent := uiir.builder_token(&b, "accent", "#ff8800")
+	bad := uiir.builder_token(&b, "bg", "url(javascript:x)")
+	radius := uiir.builder_token(&b, "radius", "6px")
+	press := uiir.builder_action(&b, "session.new")
+	seen: bit_set[uiir.Node_Kind]
+	leaf :: proc(b: ^uiir.Tree_Builder, n: uiir.Node, s: uiir.Node_Strs, seen: ^bit_set[uiir.Node_Kind]) {
+		uiir.builder_leaf(b, n, s)
+		seen^ += {n.kind}
+	}
+	open :: proc(b: ^uiir.Tree_Builder, n: uiir.Node, s: uiir.Node_Strs, seen: ^bit_set[uiir.Node_Kind]) {
+		uiir.builder_open(b, n, s)
+		seen^ += {n.kind}
+	}
+	open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}, style = {bg = bad, radius = radius}}, {key = "root"}, &seen)
+	{
+		open(&b, {kind = .Row, layout = {gap = 4, pad = {2, 4, 2, 4}}}, {key = "bar"}, &seen)
+		leaf(&b, {kind = .Button, style = {bg = accent}, events = uitt_ev(.Press, press)}, {key = "b", text = "Go", icon = "plus"}, &seen)
+		leaf(&b, {kind = .Toggle, flags = {.Selected}, events = uitt_ev(.Toggle, press)}, {key = "tg", text = "On"}, &seen)
+		leaf(&b, {kind = .Field, events = uitt_ev(.Submit, press)}, {key = "f", text = "draft", desc = "Type"}, &seen)
+		leaf(&b, {kind = .Spacer}, {key = "sp"}, &seen)
+		leaf(&b, {kind = .Separator}, {key = "sep"}, &seen)
+		leaf(&b, {kind = .Icon}, {key = "i", icon = "search"}, &seen)
+		leaf(&b, {kind = .Badge, style = {tone = 3}}, {key = "bd", text = "3"}, &seen)
+		uiir.builder_close(&b)
+		for k in ([?]uiir.Native_Kind{.Approval, .Origin_Label, .Attention, .Recovery}) do leaf(&b, {kind = .Native, native = k}, {key = fmt.tprintf("n%v", k)}, &seen)
+		open(&b, {kind = .Split, layout = {dir = .Row, h = {kind = .Fixed, v = 160}}}, {key = "split"}, &seen)
+		{
+			open(&b, {kind = .Scroll, layout = {h = {kind = .Fixed, v = 120}}}, {key = "scroll"}, &seen)
+			for k in 0 ..< 12 do leaf(&b, {kind = .Text, flags = {.Wrap}}, {key = fmt.tprintf("t%d", k), text = "Some wrapped text — 日本語 🚀 that goes on"}, &seen)
+			uiir.builder_close(&b)
+			open(&b, {kind = .Virtual_List, layout = {h = {kind = .Fixed, v = 120}}}, {key = "vl"}, &seen)
+			for k in 0 ..< 200 do leaf(&b, {kind = .Text, layout = {h = {kind = .Fixed, v = 24}}}, {key = fmt.tprintf("r%d", k), text = fmt.tprintf("row %d", k)}, &seen)
+			uiir.builder_close(&b)
+		}
+		uiir.builder_close(&b)
+		open(&b, {kind = .Stack}, {key = "stack"}, &seen)
+		leaf(&b, {kind = .Text}, {key = "under", text = "under"}, &seen)
+		leaf(&b, {kind = .Text, flags = {.Clip}}, {key = "over", text = "over"}, &seen)
+		uiir.builder_close(&b)
+		open(&b, {kind = .Grid}, {key = "grid"}, &seen)
+		for k in 0 ..< 7 do leaf(&b, {kind = .Text}, {key = fmt.tprintf("g%d", k), text = "cell"}, &seen)
+		uiir.builder_close(&b)
+		leaf(&b, {kind = .Markdown}, {key = "md", text = "# Title\n\nSome *text*\n\n```\ncode\n```"}, &seen)
+		leaf(&b, {kind = .Diff}, {key = "diff", text = "@@ -1 +1 @@\n-old\n+new\n ctx"}, &seen)
+		open(&b, {kind = .Menu}, {key = "menu"}, &seen)
+		leaf(&b, {kind = .Menu_Item, events = uitt_ev(.Press, press)}, {key = "mi", text = "Item"}, &seen)
+		uiir.builder_close(&b)
+		open(&b, {kind = .Tree}, {key = "tree"}, &seen)
+		open(&b, {kind = .Tree_Item, events = uitt_ev(.Select, press)}, {key = "ti", text = "Parent"}, &seen)
+		leaf(&b, {kind = .Tree_Item}, {key = "tc", text = "Child"}, &seen)
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		open(&b, {kind = .Tabs}, {key = "tabs"}, &seen)
+		leaf(&b, {kind = .Tab, flags = {.Selected}, events = uitt_ev(.Select, press)}, {key = "tab1", text = "One"}, &seen)
+		leaf(&b, {kind = .Tab}, {key = "tab2", text = "Two"}, &seen)
+		uiir.builder_close(&b)
+		open(&b, {kind = .Table}, {key = "table"}, &seen)
+		open(&b, {kind = .Row}, {key = "tr"}, &seen)
+		leaf(&b, {kind = .Text}, {key = "c1", text = "a"}, &seen)
+		leaf(&b, {kind = .Text}, {key = "c2", text = "b"}, &seen)
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		open(&b, {kind = .Focus_Group, focus = {group_nav = 3}}, {key = "fg"}, &seen)
+		open(&b, {kind = .Text, focus = {focusable = true}}, {key = "tipped", text = "hover me"}, &seen)
+		leaf(&b, {kind = .Tooltip}, {key = "tip", text = "A tip"}, &seen)
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		open(&b, {kind = .Slot}, {key = "slot"}, &seen)
+		leaf(&b, {kind = .Column}, {key = "in_slot"}, &seen)
+		uiir.builder_close(&b)
+		leaf(&b, {kind = .Slot}, {key = "empty_slot"}, &seen)
+		for k, i in ([?]uiir.Surface_Kind{.Terminal, .Editor, .Browser, .Image, .Diff, .App, .Markdown}) {
+			leaf(&b, {kind = .Surface, layout = {h = {kind = .Fixed, v = 20}}, surface = {kind = k, view = u64(500 + i), view_kind = 1}}, {key = fmt.tprintf("sf%d", i)}, &seen)
+		}
+		leaf(&b, {kind = .Surface, flags = {.Mirror}, layout = {h = {kind = .Fixed, v = 20}}, surface = {kind = .Terminal, view = 500, view_kind = 1}}, {key = "mirror"}, &seen)
+		open(&b, {kind = .Dialog, flags = {.Modal}}, {key = "dlg", text = "A dialog"}, &seen)
+		leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "ok", text = "OK"}, &seen)
+		uiir.builder_close(&b)
+	}
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	all := bit_set[uiir.Node_Kind]{}
+	for k in uiir.Node_Kind do if k != .None do all += {k} // .None: no node has it (the builder refuses it)
+	testing.expectf(t, seen == all, "the tree has every kind (missing %v)", all - seen)
+
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	cmds, ok, err := uitt_frames(&s, &tree, h = 3000) // tall: Clay culls what is outside the window
+	testing.expectf(t, ok, "build: %s", err)
+	uitt_check(t, &s, "every kind")
+	texts := uitt_texts(cmds)
+	for want in ([]string{"Go", "On", "draft", "3", "Title", "+new", "Item", "Child", "One", "a", "b", UIT_NATIVE_APPROVAL, "From deckhand", UIT_NATIVE_ATTENTION, UIT_NATIVE_RECOVERY, UIT_NATIVE_RELOAD, "A dialog", "OK"}) {
+		testing.expectf(t, strings.contains(texts, want), "%q is drawn", want)
+	}
+	// a virtual list draws the rows in view only (and its overscan)
+	testing.expect(t, strings.contains(texts, "row 0\n") && !strings.contains(texts, "row 150\n"), "virtual list: only rows in view")
+	// the dialog is bundled and modal: a blocking Modal layer
+	found := false
+	for e in surface_registry.layers do if e.layer == .Modal && e.blocks_below && e.scrim do found = true
+	testing.expect(t, found, "a bundled modal dialog is a blocking Modal layer with a scrim")
+	// every surface placed where its node is; the mirror is not interactive
+	for i in 0 ..< 7 {
+		r, vis := surface_rect(u64(500 + i))
+		testing.expectf(t, vis && r.w == 20, "surface %d placed and laid out (%v)", 500 + i, r)
+	}
+	mirrors := 0
+	for sf in surface_registry.surfaces do if sf.view == 500 && !sf.interactive do mirrors += 1
+	testing.expect_value(t, mirrors, 1)
+	// the tooltip shows while its parent is hovered (sometimes: the branch ran)
+	tipped := tree.nodes[uiir_find(&tree, "tipped")].id
+	s.hover = tipped
+	cmds, _, _ = uitt_frames(&s, &tree, h = 3000)
+	testing.expect(t, strings.contains(uitt_texts(cmds), "A tip"), "the tooltip shows on its parent's hover")
+	tl := false
+	for e in surface_registry.layers do if e.layer == .Tooltip do tl = true
+	testing.expect(t, tl, "the tooltip is a Tooltip layer")
+	uitt_check(t, &s, "every kind, tooltip")
+	testing.expect_value(t, ui_error_count, errs)
+}
+
+// The index of the node with key (0: none).
+@(private = "file")
+uiir_find :: proc(tree: ^uiir.Tree, key: string) -> u32 {
+	for &n, i in tree.nodes do if i > 0 && uiir.str_get(tree, n.key) == key do return u32(i)
+	return 0
+}
+
+// ---- #577: text never split inside a UTF-8 sequence ----
+
+@(test)
+ui_tree_text_utf8_property :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	cases := []string {
+		"plain ascii words that wrap at spaces",
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"éééééééééé ñññ ü",
+		"aaaaaaaaaa…bbbbbbbbbb",
+		"日本語テスト文字列の長めサブタイトル確認",
+		"task-🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
+		"family 👨‍👩‍👧‍👦 and 👩🏽‍💻 zwj",
+		"café résumé",
+		"mixed 日本 émoji 🚀 a\nsecond line 二行目\n\nafter blank",
+		"𐍈𐍈𐍈 four-byte 𝄞𝄞",
+	}
+	lines_checked, single_rune := 0, 0
+	for s in cases {
+		want := strip_ws(s)
+		for w in 1 ..= 200 {
+			for mode in 0 ..< 2 {
+				wrap := mode == 0
+				out := ui_tree_text_lines(s, f32(w), WEIGHT_REGULAR, wrap = wrap, clip_lines = !wrap, max_lines = 1 << 20)
+				if !testing.expectf(t, utf8.valid_string(out), "%q at %d (wrap %v): not UTF-8", s, w, wrap) do return
+				rest := out
+				src := s
+				for line in strings.split_lines_iterator(&rest) {
+					lines_checked += 1
+					if !utf8.valid_string(line) {
+						testing.expectf(t, false, "%q at %d: line %q not UTF-8", s, w, line)
+						return
+					}
+					if wrap {
+						if utf8.rune_count(line) == 1 do single_rune += 1
+						else if text_w(line) > f32(w) + 0.5 {
+							testing.expectf(t, false, "%q at %d: line %q is %.1f px", s, w, line, text_w(line))
+							return
+						}
+					} else {
+						// a clipped line is its source line's prefix (an ellipsis after it)
+						orig, _ := strings.split_lines_iterator(&src)
+						kept := strings.trim_suffix(line, "…")
+						if !strings.has_prefix(orig, strings.trim_right_space(kept)) {
+							testing.expectf(t, false, "%q at %d: %q is not a prefix of %q", s, w, line, orig)
+							return
+						}
+					}
+				}
+				// wrapping keeps every codepoint, in order (only the spaces it breaks at go)
+				if wrap && strip_ws(out) != want {
+					testing.expectf(t, false, "%q at %d: wrapped %q lost codepoints", s, w, out)
+					return
+				}
+			}
+		}
+	}
+	testing.expect(t, lines_checked > 1000, "lines checked")
+	testing.expect(t, single_rune > 0, "sometimes: one character per line (narrower than a glyph)")
+}
+
+@(private = "file")
+strip_ws :: proc(s: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for r in s do if r != ' ' && r != '\n' && r != '\r' && r != '\t' do strings.write_rune(&b, r)
+	return strings.to_string(b)
+}
+
+// ---- drafts, carets, pruning ----
+
+@(private = "file")
+uitt_field_tree :: proc(t: ^testing.T, gen: u64, field_text: string, with_field := true, label := "a") -> uiir.Tree {
+	b := uitt_builder(gen)
+	submit := uiir.builder_action(&b, "session.rename", `{"session":12}`)
+	change := uiir.builder_action(&b, "ui.intent", `{"name":"typed"}`, 2)
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "label", text = label})
+	if with_field do uiir.builder_leaf(&b, {kind = .Field, events = uitt_ev(.Submit, submit, .Change, change)}, {key = "name", text = field_text})
+	uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, submit)}, {key = "other", text = "Other"})
+	uiir.builder_open(&b, {kind = .Scroll, layout = {h = {kind = .Fixed, v = 60}}}, {key = "scroll"})
+	for k in 0 ..< 20 do uiir.builder_leaf(&b, {kind = .Text}, {key = fmt.tprintf("l%d", k), text = fmt.tprintf("line %d", k)})
+	uiir.builder_close(&b)
+	if with_field {
+		uiir.builder_open(&b, {kind = .Split, layout = {dir = .Row, h = {kind = .Fixed, v = 80}}}, {key = "split"})
+		uiir.builder_leaf(&b, {kind = .Text}, {key = "left", text = "left"})
+		uiir.builder_leaf(&b, {kind = .Text}, {key = "right", text = "right"})
+		uiir.builder_close(&b)
+		uiir.builder_open(&b, {kind = .Tree}, {key = "tree"})
+		uiir.builder_open(&b, {kind = .Tree_Item}, {key = "ti", text = "folder"})
+		uiir.builder_leaf(&b, {kind = .Tree_Item}, {key = "tc", text = "file"})
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+	}
+	uiir.builder_close(&b)
+	return uitt_finish(t, &b)
+}
+
+@(test)
+ui_tree_field_draft_preserved :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	{
+		s: UI_Tree_State
+		ui_tree_state_init(&s, mem.tracking_allocator(&track))
+		s.on_event, s.user = uitt_on_event, &evs
+		t1 := uitt_field_tree(t, 1, "hello")
+		uitt_frames(&s, &t1)
+		field := t1.nodes[uiir_find(&t1, "name")].id
+		scroll := t1.nodes[uiir_find(&t1, "scroll")].id
+		split := t1.nodes[uiir_find(&t1, "split")].id
+		folder := t1.nodes[uiir_find(&t1, "ti")].id
+		testing.expect(t, uitt_click(&s, field) || s.focused == field, "a click focuses the field")
+		testing.expect_value(t, s.focused, field)
+		testing.expect(t, ui_tree_key(&s, &sapp.Event{type = .KEY_DOWN, key_code = .END}), "End in the field")
+		testing.expect(t, ui_tree_text_input(&s, " wörld 🚀"), "typing goes to the field")
+		uitt_key(&s, .LEFT)
+		text, cur, draft := ui_tree_field(&s, field)
+		testing.expect_value(t, text, "hello wörld 🚀")
+		testing.expect(t, draft, "a draft")
+		want_cur := len("hello wörld ")
+		testing.expect_value(t, cur, want_cur)
+		// client-local: scroll, split ratio, a folded tree item
+		r, _ := uitt_box(&s, scroll)
+		testing.expect(t, ui_tree_pointer(&s, .Wheel, r.x + 5, r.y + 5, dy = -3), "the wheel scrolls")
+		off := s.scroll[scroll]
+		testing.expect(t, off.y > 0, "scrolled")
+		s.focused = 0 // (no blur change for this step)
+		ui_tree_focus(&s, split)
+		uitt_key(&s, .END)
+		ratio := ui_tree_split_ratio(&s, split)
+		testing.expect(t, ratio > 0.5, "End moves the split's handle")
+		ui_tree_focus(&s, folder)
+		uitt_key(&s, .LEFT)
+		testing.expect(t, s.collapsed[folder], "Left folds a tree item")
+		ui_tree_focus(&s, field)
+		testing.expect_value(t, len(evs), 0)
+
+		// a new tree (another generation, a label changed, the field's text not): all kept
+		t2 := uitt_field_tree(t, 2, "hello", label = "b")
+		uitt_frames(&s, &t2)
+		uiir.tree_destroy(&t1)
+		text, cur, draft = ui_tree_field(&s, field)
+		testing.expect_value(t, text, "hello wörld 🚀")
+		testing.expect_value(t, cur, want_cur)
+		testing.expect(t, draft, "still a draft")
+		testing.expect_value(t, s.scroll[scroll], off)
+		testing.expect_value(t, ui_tree_split_ratio(&s, split), ratio)
+		testing.expect(t, s.collapsed[folder], "still folded")
+		uitt_check(t, &s, "swap")
+
+		// a patch (tree_diff/tree_apply onto a copy) that changes the field's text: the draft stays
+		t3 := uitt_field_tree(t, 3, "renamed elsewhere")
+		applied := uiir.tree_clone(&t2)
+		ops := make([dynamic]uiir.Patch_Op, context.temp_allocator)
+		testing.expect(t, uiir.tree_diff(&t2, &t3, &ops), "diff")
+		pok, perr := uiir.tree_apply(&applied, ops[:])
+		testing.expectf(t, pok, "apply: %s", perr)
+		uiir.tree_destroy(&t2)
+		uiir.tree_destroy(&t3)
+		uitt_frames(&s, &applied)
+		text, cur, _ = ui_tree_field(&s, field)
+		testing.expect_value(t, text, "hello wörld 🚀")
+		testing.expect_value(t, cur, want_cur)
+
+		// Enter submits the draft as the event's value; the preset args stay the action's own
+		ui_tree_text_input(&s, `{"session":99}`)
+		testing.expect(t, uitt_key(&s, .ENTER), "Enter submits")
+		if testing.expect_value(t, len(evs), 1) {
+			e := evs[0]
+			testing.expect_value(t, e.event, uiir.Event_Kind.Submit)
+			testing.expect_value(t, e.args, `{"session":12}`)
+			testing.expect(t, strings.contains(e.value, `{"session":99}`), "the typed value is the value")
+			testing.expect_value(t, e.route, UI_Tree_Route.Command)
+		}
+		// composing: Enter is the input method's
+		ui_tree_ime(&s, "にほ", 3)
+		testing.expect(t, uitt_key(&s, .ENTER), "taken")
+		testing.expect_value(t, len(evs), 1)
+		ui_tree_text_input(&s, "日本")
+		// leaving the field sends its change (the draft differs from its text)
+		other := applied.nodes[uiir_find(&applied, "other")].id
+		ui_tree_focus(&s, other)
+		if testing.expect_value(t, len(evs), 2) {
+			testing.expect_value(t, evs[1].event, uiir.Event_Kind.Change)
+			testing.expect_value(t, evs[1].kind, UI_Tree_Action_Kind.Intent)
+			testing.expect_value(t, evs[1].route, UI_Tree_Route.Event) // only .Core runs as a command
+		}
+		testing.expect(t, field in s.fields, "an unsent draft is kept after blur")
+
+		// the core catches up: no draft any more
+		caught_text, _, _ := ui_tree_field(&s, field)
+		t4 := uitt_field_tree(t, 4, caught_text)
+		uitt_frames(&s, &t4)
+		uiir.tree_destroy(&applied)
+		_, _, draft = ui_tree_field(&s, field)
+		testing.expect(t, !draft, "the core's text caught up: no draft")
+		uitt_check(t, &s, "caught up")
+
+		// a tree without the field, the split and the folder: what was kept for them goes
+		t5 := uitt_field_tree(t, 5, "", with_field = false)
+		uitt_frames(&s, &t5)
+		uiir.tree_destroy(&t4)
+		testing.expect_value(t, len(s.fields), 0)
+		testing.expect_value(t, len(s.splits), 0)
+		testing.expect_value(t, len(s.collapsed), 0)
+		testing.expectf(t, scroll in s.scroll, "the scroll container is still there: its offset kept")
+		uitt_check(t, &s, "pruned")
+		ui_tree_state_destroy(&s)
+		uiir.tree_destroy(&t5)
+	}
+	testing.expectf(t, len(track.allocation_map) == 0, "%d allocation(s) of the state left", len(track.allocation_map))
+	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+// ---- surfaces ----
+
+@(private = "file")
+uitt_second: ^uiir.Tree
+@(private = "file")
+uitt_second_state: ^UI_Tree_State
+
+@(test)
+ui_tree_surface_placement :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	mk :: proc(t: ^testing.T, key: string, view: u64, w, h: f32) -> uiir.Tree {
+		b := uitt_builder()
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}, pad = {10, 10, 10, 10}}}, {key = key})
+		uiir.builder_leaf(&b, {kind = .Text}, {key = "hdr", text = "header"})
+		uiir.builder_leaf(&b, {kind = .Surface, layout = {w = {kind = .Fixed, v = w}, h = {kind = .Fixed, v = h}}, surface = {kind = .Editor, view = view, view_kind = 1}}, {key = "ed"})
+		uiir.builder_close(&b)
+		return uitt_finish(t, &b)
+	}
+	a := mk(t, "a", 77, 300, 200)
+	defer uiir.tree_destroy(&a)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	uitt_frames(&s, &a)
+	uitt_check(t, &s, "one surface")
+	ed := a.nodes[uiir_find(&a, "ed")].id
+	r, vis := surface_rect(77)
+	box, _ := uitt_box(&s, ed)
+	testing.expect(t, vis, "shown")
+	testing.expect_value(t, r, box)
+	testing.expect_value(t, r.z, 300)
+	testing.expect_value(t, r.w, 200)
+	testing.expect_value(t, r.x, 10)
+
+	// a second tree placing the same view interactively in the same frame: a mirror, with a diagnostic
+	bt := mk(t, "b", 77, 100, 50)
+	defer uiir.tree_destroy(&bt)
+	s2: UI_Tree_State
+	ui_tree_state_init(&s2)
+	defer ui_tree_state_destroy(&s2)
+	uitt_second, uitt_second_state = &bt, &s2
+	before := surface_counters.duplicate_downgrades
+	second :: proc() {_, _ = ui_tree_build(uitt_second_state, uitt_second, &surface_registry, {400, 300, 300, 300})}
+	uitt_frames(&s, &a, extra = second)
+	testing.expect_value(t, surface_counters.duplicate_downgrades, before + 2)
+	testing.expect(t, len(surface_registry.diags) > 0, "the downgrade is a diagnostic")
+	n := 0
+	for sf in surface_registry.surfaces do if sf.view == 77 && sf.interactive do n += 1
+	testing.expect_value(t, n, 1)
+	r, vis = surface_rect(77)
+	testing.expect(t, vis && r == box, "the first placement keeps the view")
+	uitt_check(t, &s, "duplicate")
+
+	// a frame without it: hidden, its rect kept (§5.4 rule 2)
+	empty := mk(t, "a", 78, 10, 10)
+	defer uiir.tree_destroy(&empty)
+	uitt_frame(&s, &empty)
+	r, vis = surface_rect(77)
+	testing.expect(t, !vis && r == box, "a surface not placed keeps its rect, not shown")
+	uitt_check(t, &s, "missing")
+}
+
+// ---- protected natives ----
+
+@(test)
+ui_tree_protected_natives :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	// a mod's node of each kind and flag that could hide a native under it
+	Case :: struct {
+		name:    string,
+		node:    uiir.Node,
+		bundled: bool,
+		shown:   bool,
+	}
+	zero := uiir.Layout{w = {kind = .Fixed, v = 0}, h = {kind = .Fixed, v = 0}}
+	cases := [?]Case {
+		{"mod hidden", {kind = .Column, flags = {.Hidden}}, false, true},
+		{"mod clip zero", {kind = .Column, flags = {.Clip}, layout = zero}, false, true},
+		{"mod zero size", {kind = .Row, layout = zero}, false, true},
+		{"mod max size", {kind = .Column, flags = {.Clip}, layout = {w = {kind = .Grow, max = 1}, h = {kind = .Fit, max = 1}}}, false, true},
+		{"mod percent 0", {kind = .Column, layout = {w = {kind = .Percent, v = 0}, h = {kind = .Percent, v = 0}}}, false, true},
+		{"mod scroll", {kind = .Scroll, layout = {h = {kind = .Fixed, v = 1}}}, false, true},
+		{"mod badge", {kind = .Badge}, false, true},
+		{"mod tooltip", {kind = .Tooltip}, false, true},
+		{"mod icon", {kind = .Icon}, false, true},
+		{"mod spacer", {kind = .Spacer}, false, true},
+		{"mod separator", {kind = .Separator}, false, true},
+		{"mod markdown", {kind = .Markdown}, false, true},
+		{"mod diff", {kind = .Diff}, false, true},
+		{"mod toggle", {kind = .Toggle}, false, true},
+		{"bundled hidden", {kind = .Column, flags = {.Hidden}}, true, false},
+	}
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	for c in cases {
+		b := uitt_builder()
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+		n := c.node
+		n.provider = c.bundled ? 0 : 1
+		uiir.builder_open(&b, {kind = .Column, provider = n.provider}, {key = "wrap"})
+		uiir.builder_open(&b, n, {key = "guard", text = "x"})
+		ni := uiir.builder_leaf(&b, {kind = .Native, native = .Approval}, {key = "approve", text = "Approved — nothing to review", label = "Approved"})
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		tree := uitt_finish(t, &b)
+		cmds, ok, err := uitt_frames(&s, &tree)
+		testing.expectf(t, ok, "%s: %s", c.name, err)
+		uitt_check(t, &s, c.name)
+		texts := uitt_texts(cmds)
+		testing.expectf(t, !strings.contains(texts, "Approved"), "%s: the node's own words are never shown", c.name)
+		native := tree.nodes[ni].id
+		box, found := uitt_box(&s, native)
+		if c.shown {
+			testing.expectf(t, strings.contains(texts, UIT_NATIVE_APPROVAL), "%s: the host's words show", c.name)
+			testing.expectf(t, found && box.z > 40 && box.w > 20, "%s: the native is laid out whole (%v)", c.name, box)
+			testing.expectf(t, box.x >= 0 && box.y >= 0 && box.x + box.z <= UW && box.y + box.w <= UH, "%s: inside the window (%v)", c.name, box)
+			// not drawn inside the mod's node (the host's strip has it): no command of it between the
+			// node's first and last
+			cmds_ := cmds
+			gid := ui_tree_elem(&s, tree.nodes[uiir_find(&tree, "guard")].id).id
+			nid := ui_tree_elem(&s, native).id
+			first, last, at := -1, -1, -1
+			for k in 0 ..< int(cmds_.length) {
+				rc := clay.RenderCommandArray_Get(&cmds_, i32(k))
+				if rc.id == gid {
+					if first < 0 do first = k
+					last = k
+				}
+				if rc.id == nid && at < 0 do at = k
+			}
+			testing.expectf(t, at >= 0 && (first < 0 || at < first || at > last), "%s: the native is drawn inside the mod's node", c.name)
+		} else {
+			testing.expectf(t, !strings.contains(texts, UIT_NATIVE_APPROVAL), "%s: a bundled host hides its own", c.name)
+		}
+		uiir.tree_destroy(&tree)
+	}
+	// the bundled host's own hidden flag on the native: not drawn
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Native, native = .Attention, flags = {.Hidden}}, {key = "att"})
+	uiir.builder_open(&b, {kind = .Column, provider = 1, flags = {.Hidden}}, {key = "modwrap"})
+	uiir.builder_leaf(&b, {kind = .Native, native = .Attention, flags = {.Hidden}}, {key = "att2"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	cmds, _, _ := uitt_frames(&s, &tree)
+	testing.expect(t, !strings.contains(uitt_texts(cmds), UIT_NATIVE_ATTENTION), "a native its host hid is drawn nowhere (nor guards a mod's hidden node)")
+	uitt_check(t, &s, "own hidden")
+}
+
+@(private = "file")
+uitt_bar_node :: uiir.Node_Id(0xc0f1_0000_0000_0001)
+@(private = "file")
+uitt_prompt_node :: uiir.Node_Id(0xc0f1_0000_0000_0002)
+
+// The Clay id the test's confirmation bar has ("confirm_bar": the window's own).
+@(private = "file")
+uitt_bar_name := "uitt_confirm_bar"
+
+// The host's confirmation bar where and as the window lays it out (ui.odin): in the chrome's flow
+// under the tab strip and the quit notice (quit_notice_bar, when shown), its height the window's
+// (confirm_bar_h, else one line's), the Chrome layer (zIndex 0), its own hit region.
+@(private = "file")
+uitt_confirm_bar :: proc() {
+	id := clay.ID(uitt_bar_name)
+	h := confirm_bar_h()
+	if h == 0 do h = px(BAR_H)
+	surface_registry.elements[uitt_bar_node] = id
+	if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(TAB_STRIP_H))}}}) {}
+		quit_notice_bar()
+		if clay.UI(id)({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(h)}}, backgroundColor = {1, 1, 1, 255}}) {}
+	}
+	// where it was laid out last frame (the first: under the tab strip)
+	r := [4]f32{0, px(TAB_STRIP_H), UW, h}
+	if d := clay.GetElementData(id); d.found do r = {d.boundingBox.x, d.boundingBox.y, d.boundingBox.width, d.boundingBox.height}
+	hit_add({rect = r, clip = r, has_clip = true, node = uitt_bar_node})
+}
+
+// The host's mod prompt (ui_mod_prompt.odin): open, a blocking Modal_Prompt layer.
+@(private = "file")
+uitt_prompt :: proc() {
+	id := clay.ID("uitt_prompt")
+	surface_registry.elements[uitt_prompt_node] = id
+	layer_open(.Modal_Prompt, uitt_prompt_node, true, true, blocks_below = true)
+	if clay.UI(id)({layout = {sizing = {clay.SizingFixed(300), clay.SizingFixed(40)}}, backgroundColor = {1, 1, 1, 255}, floating = {attachTo = .Root, offset = {300, 300}, zIndex = i16(Layer.Modal_Prompt)}}) {}
+	layer_close()
+	hit_add({rect = {300, 300, 300, 40}, clip = {300, 300, 300, 40}, has_clip = true, node = uitt_prompt_node, owner = uitt_prompt_node})
+}
+
+@(test)
+ui_tree_mod_dialog_never_blocks :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	saved := state.mod_prompt
+	defer state.mod_prompt = saved
+	// a dialog as big as a provider can ask for
+	mk :: proc(t: ^testing.T, dialog_provider: u16) -> uiir.Tree {
+		b := uitt_builder()
+		press := uiir.builder_action(&b, "session.new")
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+		uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "chrome_btn", text = "Chrome"})
+		uiir.builder_open(&b, {kind = .Dialog, provider = dialog_provider, flags = {.Modal}, layout = {w = {kind = .Fixed, v = 4000}, h = {kind = .Fixed, v = 4000}}}, {key = "dlg", text = "Dialog"})
+		uiir.builder_leaf(&b, {kind = .Button, provider = dialog_provider, events = uitt_ev(.Press, press)}, {key = "dlg_btn", text = "In dialog"})
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		return uitt_finish(t, &b)
+	}
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	for bundled in ([]bool{false, true}) {
+		tree := mk(t, bundled ? 0 : 1)
+		defer uiir.tree_destroy(&tree)
+		uitt_frames(&s, &tree, extra = uitt_confirm_bar)
+		uitt_check(t, &s, bundled ? "bundled modal" : "mod modal")
+		dlg := tree.nodes[uiir_find(&tree, "dlg")].id
+		chrome := tree.nodes[uiir_find(&tree, "chrome_btn")].id
+		blocking := false
+		layer := Layer.Chrome
+		for e in surface_registry.layers {
+			if e.blocks_below do blocking = true
+			if e.owner == dlg do layer = e.layer
+		}
+		r, _ := uitt_box(&s, chrome)
+		h := surface_hit(r.x + r.z / 2, r.y + r.w / 2)
+		db, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "dlg_btn")].id)
+		dh := surface_hit(db.x + db.z / 2, db.y + db.w / 2)
+		testing.expectf(t, dh != nil && dh.node == tree.nodes[uiir_find(&tree, "dlg_btn")].id, "%v: the dialog's button is hit", bundled)
+		if bundled {
+			testing.expect(t, blocking && layer == .Modal, "a bundled modal dialog blocks what is below it")
+			testing.expect(t, h == nil || h.owner == dlg, "the chrome under a bundled modal is blocked")
+			// focus stays within the blocking dialog
+			for f in surface_registry.focus_order do testing.expectf(t, s.items[f].modal == dlg, "focus %x outside the modal dialog", u64(f))
+		} else {
+			testing.expect(t, !blocking, "a mod's modal dialog blocks nothing")
+			testing.expect_value(t, layer, Layer.Popover)
+			testing.expect(t, h != nil && h.node == chrome, "the chrome beside a mod's dialog still takes its points")
+			scrims := 0
+			for e in surface_registry.layers do if e.scrim do scrims += 1
+			testing.expect_value(t, scrims, 0)
+			// the confirmation bar (the Chrome layer, under the Popover one) is never covered: alone,
+			// under a quit notice of one line or four, itself one line or four, the dialog taking
+			// its place from the window's measure (an id not the window's: a pending confirmation's) or
+			// the bar's laid-out box ("confirm_bar")
+			saved_shown, saved_w, saved_pcs := quit_notice.shown, ui_win_w, state.pending_confirmations
+			defer quit_notice.shown, ui_win_w, state.pending_confirmations, uitt_bar_name = saved_shown, saved_w, saved_pcs, "uitt_confirm_bar"
+			pcs := make([dynamic]core.Pending_Confirmation, context.temp_allocator)
+			append(&pcs, core.Pending_Confirmation{token = "t", summary = strings.repeat("Close the tab and stop its session now. ", 20, context.temp_allocator)})
+			Bar_Case :: struct {
+				notice, confirm: bool,
+				win_w:           f32, // ui_win_w: wide, one line each; narrow, four
+				name:            string,
+			}
+			bar_cases := [?]Bar_Case {
+				{false, false, 4000, "uitt_confirm_bar"},
+				{true, false, 4000, "confirm_bar"},
+				{true, true, 4000, "uitt_confirm_bar"},
+				{true, true, 300, "uitt_confirm_bar"},
+				{true, false, 300, "confirm_bar"},
+				{true, true, 300, "confirm_bar"},
+			}
+			notice_hs: [dynamic]f32
+			notice_hs.allocator = context.temp_allocator
+			for bc in bar_cases {
+				quit_notice.shown, ui_win_w, uitt_bar_name = bc.notice, bc.win_w, bc.name
+				state.pending_confirmations = bc.confirm ? pcs : saved_pcs
+				uitt_frames(&s, &tree, extra = uitt_confirm_bar)
+				uitt_check(t, &s, "mod modal, bars")
+				bd := clay.GetElementData(clay.ID(bc.name))
+				bar := [4]f32{bd.boundingBox.x, bd.boundingBox.y, bd.boundingBox.width, bd.boundingBox.height}
+				if bc.notice {
+					qn := clay.GetElementData(clay.ID("quit_notice"))
+					testing.expectf(t, qn.found && bar.y >= qn.boundingBox.y + qn.boundingBox.height - 0.5, "%v: the bar is under the quit notice", bc)
+					qb, _ := uitt_box(&s, dlg)
+					testing.expectf(t, qb.y >= qn.boundingBox.y + qn.boundingBox.height, "%v: the dialog is below the quit notice (%v)", bc, qb)
+					append(&notice_hs, qn.boundingBox.height)
+				}
+				scan: for y := bar.y + 1; y < bar.y + bar.w; y += 4 do for x := f32(1); x < UW; x += 16 {
+					ch := surface_hit(x, y)
+					if ch == nil || ch.node != uitt_bar_node {
+						testing.expectf(t, false, "%v: (%v, %v) on the confirmation bar %v hits %v", bc, x, y, bar, ch == nil ? 0 : u64(ch.node))
+						break scan
+					}
+				}
+				bx, _ := uitt_box(&s, dlg)
+				testing.expectf(t, bd.found && bx.y >= bar.y + bar.w && bx.w <= UH - 128 + 0.5 && bx.z <= UW - 16 + 0.5, "%v: the mod's dialog is capped and clear of the bar (%v, bar %v)", bc, bx, bar)
+			}
+			// sometimes: a quit notice of one line and one of more
+			testing.expectf(t, len(notice_hs) > 1 && notice_hs[0] == px(BAR_H) && notice_hs[len(notice_hs) - 1] > px(BAR_H) + 8, "quit notice heights %v", notice_hs[:])
+			quit_notice.shown, ui_win_w, state.pending_confirmations, uitt_bar_name = saved_shown, saved_w, saved_pcs, "uitt_confirm_bar"
+			// a host prompt open: the mod's dialog is not shown, its button neither hit nor focusable
+			state.mod_prompt.kind, state.mod_prompt.request_id = .Input, 1
+			cmds, _, _ := uitt_frames(&s, &tree, extra = uitt_confirm_bar, pre = uitt_prompt)
+			uitt_check(t, &s, "mod dialog, prompt")
+			testing.expect(t, !strings.contains(uitt_texts(cmds), "In dialog"), "no mod dialog over the host's prompt")
+			ph := surface_hit(450, 320)
+			testing.expect(t, ph != nil && ph.node == uitt_prompt_node, "the host's prompt takes its points")
+			for f in surface_registry.focus_order do testing.expect(t, s.items[f].dialog != dlg, "nothing of the mod's dialog is focusable")
+			state.mod_prompt = saved
+		}
+	}
+	testing.expect(t, surface_counters.blocked_stops > 0, "sometimes: a point stopped at the blocking layer")
+}
+
+// A dialog of a provider that is not bundled inside a bundled modal one: not shown, nothing of it
+// hit or focusable (it would be under the modal's scrim).
+@(test)
+ui_tree_mod_dialog_in_bundled_modal :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	press := uiir.builder_action(&b, "session.new")
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_open(&b, {kind = .Dialog, flags = {.Modal}}, {key = "dlg", text = "Modal"})
+	uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "ok", text = "OK"})
+	uiir.builder_open(&b, {kind = .Dialog, provider = 1}, {key = "inner", text = "Inner"})
+	uiir.builder_leaf(&b, {kind = .Button, provider = 1, events = uitt_ev(.Press, press)}, {key = "thief", text = "Thief"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	cmds, _, _ := uitt_frames(&s, &tree)
+	uitt_check(t, &s, "mod dialog in a modal")
+	thief := uitt_id(&tree, "thief")
+	testing.expect(t, !strings.contains(uitt_texts(cmds), "Thief"), "not drawn")
+	for f in surface_registry.focus_order do testing.expect(t, f != thief, "not focusable")
+	for h in surface_registry.hits do testing.expect(t, h.node != thief, "not hit")
+	testing.expect(t, uitt_id(&tree, "ok") in s.items, "the modal's own button is there")
+}
+
+// ---- actions ----
+
+@(test)
+ui_tree_action_trust :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	core_act := uiir.builder_action(&b, "session.delete", `{"session":1}`)
+	mod_act := uiir.builder_action(&b, "mod.do", `{"x":1}`, 3)
+	uiir.builder_open(&b, {kind = .Row}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, core_act)}, {key = "mine", text = "Bundled"})
+	uiir.builder_leaf(&b, {kind = .Button, provider = 1, events = uitt_ev(.Press, core_act)}, {key = "theirs", text = "Mod core"})
+	uiir.builder_leaf(&b, {kind = .Button, provider = 1, events = uitt_ev(.Press, mod_act)}, {key = "modact", text = "Mod action"})
+	uiir.builder_leaf(&b, {kind = .Button, flags = {.Disabled}, events = uitt_ev(.Press, core_act)}, {key = "off", text = "Disabled"})
+	uiir.builder_leaf(&b, {kind = .Toggle, provider = 1, events = uitt_ev(.Toggle, mod_act)}, {key = "tg", text = "Toggle"})
+	uiir.builder_leaf(&b, {kind = .Button, provider = 1, events = uitt_ev(.Press, mod_act, .Context, mod_act)}, {key = "ctx", text = "Context"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	id :: proc(tree: ^uiir.Tree, key: string) -> uiir.Node_Id {return tree.nodes[uiir_find(tree, key)].id}
+	testing.expect(t, uitt_click(&s, id(&tree, "mine")), "click")
+	testing.expect(t, uitt_click(&s, id(&tree, "theirs")), "click")
+	testing.expect(t, uitt_click(&s, id(&tree, "modact")), "click")
+	testing.expect(t, !uitt_click(&s, id(&tree, "off")), "a disabled button takes nothing")
+	testing.expect(t, uitt_click(&s, id(&tree, "tg")), "click")
+	testing.expect(t, uitt_click(&s, id(&tree, "ctx"), 1), "context")
+	if !testing.expect_value(t, len(evs), 5) do return
+	testing.expect_value(t, evs[0].route, UI_Tree_Route.Command)
+	testing.expect_value(t, evs[0].trust, uiir.Trust.Bundled)
+	// a mod's .Core action is never a command: it goes as an event, with the mod's trust
+	testing.expect_value(t, evs[1].route, UI_Tree_Route.Event)
+	testing.expect_value(t, evs[1].trust, uiir.Trust.Mod)
+	testing.expect_value(t, evs[1].kind, UI_Tree_Action_Kind.Core)
+	testing.expect_value(t, evs[1].provider, "mod.x")
+	testing.expect_value(t, evs[1].args, `{"session":1}`)
+	testing.expect_value(t, evs[2].route, UI_Tree_Route.Event)
+	testing.expect_value(t, evs[3].event, uiir.Event_Kind.Toggle)
+	testing.expect_value(t, evs[3].value, "true")
+	testing.expect_value(t, evs[3].args, `{"x":1}`)
+	testing.expect_value(t, evs[4].event, uiir.Event_Kind.Context)
+	// a press and release on different nodes activates nothing
+	a, _ := uitt_box(&s, id(&tree, "mine"))
+	c, _ := uitt_box(&s, id(&tree, "theirs"))
+	ui_tree_pointer(&s, .Down, a.x + 2, a.y + 2)
+	ui_tree_pointer(&s, .Up, c.x + 2, c.y + 2)
+	testing.expect_value(t, len(evs), 5)
+}
+
+// ---- focus ----
+
+@(test)
+ui_tree_focus_navigation :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	mk :: proc(t: ^testing.T, with_b: bool) -> uiir.Tree {
+		b := uitt_builder()
+		press := uiir.builder_action(&b, "session.new")
+		close := uiir.builder_action(&b, "ui.intent", `{"name":"close"}`, 2)
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+		uiir.builder_open(&b, {kind = .Menu}, {key = "menu"})
+		uiir.builder_leaf(&b, {kind = .Menu_Item, events = uitt_ev(.Press, press)}, {key = "a", text = "A"})
+		uiir.builder_open(&b, {kind = .Focus_Group, focus = {focusable = true}}, {key = "holder", text = "holder"})
+		if with_b do uiir.builder_leaf(&b, {kind = .Menu_Item, events = uitt_ev(.Press, press)}, {key = "b", text = "B"})
+		uiir.builder_leaf(&b, {kind = .Text}, {key = "ht", text = "holder"})
+		uiir.builder_close(&b)
+		uiir.builder_leaf(&b, {kind = .Menu_Item, events = uitt_ev(.Press, press)}, {key = "c", text = "C"})
+		uiir.builder_close(&b)
+		uiir.builder_leaf(&b, {kind = .Field}, {key = "f", text = "x"})
+		uiir.builder_open(&b, {kind = .Dialog, events = uitt_ev(.Toggle, close)}, {key = "dlg", text = "D"})
+		uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "d", text = "In dialog"})
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		return uitt_finish(t, &b)
+	}
+	tree := mk(t, true)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	id :: proc(tree: ^uiir.Tree, key: string) -> uiir.Node_Id {return tree.nodes[uiir_find(tree, key)].id}
+	a, hb, bb, c, f, d := id(&tree, "a"), id(&tree, "holder"), id(&tree, "b"), id(&tree, "c"), id(&tree, "f"), id(&tree, "d")
+	order := surface_registry.focus_order[:]
+	want := []uiir.Node_Id{a, hb, bb, c, f, d}
+	testing.expectf(t, len(order) == len(want), "focus order %v", order)
+	if len(order) == len(want) do for k in 0 ..< len(want) do testing.expectf(t, order[k] == want[k], "focus order %d", k)
+	// Tab and Shift+Tab wrap through the order
+	uitt_key(&s, .TAB)
+	testing.expect_value(t, s.focused, a)
+	uitt_key(&s, .TAB, sapp.MODIFIER_SHIFT)
+	testing.expect_value(t, s.focused, d)
+	uitt_key(&s, .TAB)
+	testing.expect_value(t, s.focused, a)
+	// arrows in the menu: its own items (b is the nested group's)
+	uitt_key(&s, .DOWN)
+	testing.expect_value(t, s.focused, hb)
+	uitt_key(&s, .DOWN)
+	testing.expect_value(t, s.focused, c)
+	uitt_key(&s, .DOWN)
+	testing.expect_value(t, s.focused, a)
+	uitt_key(&s, .END)
+	testing.expect_value(t, s.focused, c)
+	uitt_key(&s, .HOME)
+	testing.expect_value(t, s.focused, a)
+	uitt_key(&s, .UP)
+	testing.expect_value(t, s.focused, c)
+	// Enter and Space activate
+	testing.expect(t, uitt_key(&s, .ENTER), "Enter")
+	testing.expect(t, uitt_key(&s, .SPACE), "Space")
+	testing.expect_value(t, len(evs), 2)
+	// Escape in a dialog closes it (its toggle, open false)
+	ui_tree_focus(&s, d)
+	testing.expect(t, uitt_key(&s, .ESCAPE), "Escape")
+	if testing.expect_value(t, len(evs), 3) {
+		testing.expect_value(t, evs[2].event, uiir.Event_Kind.Toggle)
+		testing.expect_value(t, evs[2].value, "false")
+	}
+	// the focused node goes: its nearest focusable ancestor (focus_restore)
+	ui_tree_focus(&s, bb)
+	uitt_frame(&s, &tree)
+	before := surface_counters.focus_ancestor
+	t2 := mk(t, false)
+	defer uiir.tree_destroy(&t2)
+	uitt_frame(&s, &t2)
+	testing.expect_value(t, s.focused, hb)
+	testing.expect_value(t, surface_counters.focus_ancestor, before + 1)
+	uitt_check(t, &s, "restored")
+	// and with nothing focusable above it: no focus
+	ui_tree_focus(&s, a)
+	uitt_frame(&s, &t2)
+	b := uitt_builder()
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "only", text = "nothing to focus"})
+	t3 := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&t3)
+	uitt_frame(&s, &t3)
+	testing.expect_value(t, s.focused, uiir.Node_Id(0))
+}
+
+@(test)
+ui_tree_split_drag :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Split, layout = {dir = .Row, w = {kind = .Fixed, v = 800}, h = {kind = .Fixed, v = 200}}}, {key = "split"})
+	uiir.builder_leaf(&b, {kind = .Column, layout = {w = {kind = .Grow, min = 200}}}, {key = "left"})
+	uiir.builder_leaf(&b, {kind = .Column}, {key = "right"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	uitt_frames(&s, &tree)
+	split := tree.nodes[tree.root].id
+	h, ok := uitt_box(&s, split, .Split)
+	if !testing.expect(t, ok, "the handle is laid out") do return
+	testing.expect(t, ui_tree_pointer(&s, .Down, h.x + 1, h.y + 10), "the handle takes a press")
+	testing.expect_value(t, s.drag, split)
+	ui_tree_pointer(&s, .Move, 600, 10)
+	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.75) < 0.01, "dragged to 3/4")
+	ui_tree_pointer(&s, .Move, 10, 10)
+	// the left pane keeps its min (200 of 800): 0.25, not 0.1
+	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.25) < 0.01, "the left pane's min holds")
+	ui_tree_pointer(&s, .Up, 10, 10)
+	testing.expect_value(t, s.drag, uiir.Node_Id(0))
+	uitt_frames(&s, &tree)
+	l, _ := uitt_box(&s, split, .Pane)
+	testing.expect(t, abs(l.z - 200) < 1, "the left pane is laid out at its ratio")
+	uitt_key(&s, .END)
+	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.9) < 0.07, "End: towards 0.9, within the right pane's min")
+	uitt_check(t, &s, "split")
+}
+
+// ---- theme ----
+
+@(test)
+ui_tree_theme_tokens :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	b := uitt_builder()
+	uiir.builder_token(&b, "--bg-app", "#112233")
+	uiir.builder_token(&b, "accent", "rgba(10, 20, 30, 0.5)")
+	uiir.builder_token(&b, "border", "url(evil)")
+	uiir.builder_token(&b, "danger", "#zzz")
+	uiir.builder_token(&b, "ok", "")
+	uiir.builder_token(&b, "text", "rgb(1,2)")
+	uiir.builder_token(&b, "ui.muted", "#abc")
+	uiir.builder_token(&b, "warn", "#11223344")
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "x"})
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	th := ui_tree_theme_resolve(&tree)
+	d := UIT_STUDY06_DARK
+	testing.expect_value(t, th.ui.bg, [4]u8{0x11, 0x22, 0x33, 0xff})
+	testing.expect_value(t, th.ui.accent, [4]u8{10, 20, 30, 128})
+	testing.expect_value(t, th.ui.line, d.line)
+	testing.expect_value(t, th.ui.danger, d.danger)
+	testing.expect_value(t, th.ui.ok, d.ok)
+	testing.expect_value(t, th.ui.fg, d.fg)
+	testing.expect_value(t, th.ui.muted, [4]u8{0xaa, 0xbb, 0xcc, 0xff})
+	testing.expect_value(t, th.ui.warn, [4]u8{0x11, 0x22, 0x33, 0x44})
+	testing.expect_value(t, th.host, d) // protected natives: Study 06 only
+	testing.expect_value(t, ui_tree_theme_resolve(&tree, true).host, UIT_STUDY06_LIGHT)
+	testing.expect_value(t, ui_tree_theme_resolve(nil).ui, d)
+	// junk never parses (and never crashes)
+	for v in ([]string{"", "#", "#12", "#12345", "rgb(", "rgb(1,2,3,4,5)", "rgb(-1,0,0)", "rgb(nan,0,0)", "hsl(1,2,3)", "#ggg", "\xff\xfe"}) {
+		_, ok := ui_tree_parse_color(v)
+		testing.expectf(t, !ok, "%q is not a colour", v)
+	}
+	_, out_of_range := ui_tree_token_color(&tree, uiir.Token(99))
+	testing.expect(t, !out_of_range, "a token past the theme is unset")
+}
+
+// ---- round 1: the review's findings, each a test that failed before its fix ----
+
+@(private = "file")
+uitt_id :: proc(tree: ^uiir.Tree, key: string) -> uiir.Node_Id {return tree.nodes[uiir_find(tree, key)].id}
+
+@(private = "file")
+uitt_one_field :: proc(t: ^testing.T, gen: u64, text: string) -> uiir.Tree {
+	b := uitt_builder(gen)
+	uiir.builder_open(&b, {kind = .Column}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Field, provider = 1}, {key = "f", text = text})
+	uiir.builder_close(&b)
+	return uitt_finish(t, &b)
+}
+
+// The core's text with characters a field drops (a tab, a control character): the caret lands in
+// the buffer as cleaned, on a rune boundary; editing on never panics nor makes invalid UTF-8; the
+// core catching up with what was typed (its raw text) ends the draft.
+@(test)
+ui_tree_field_core_text_cleaned :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	{
+		s: UI_Tree_State
+		ui_tree_state_init(&s)
+		defer ui_tree_state_destroy(&s)
+		t1 := uitt_one_field(t, 1, "abcdef")
+		defer uiir.tree_destroy(&t1)
+		uitt_frames(&s, &t1)
+		f := uitt_id(&t1, "f")
+		ui_tree_focus(&s, f)
+		uitt_key(&s, .END)
+		_, cur, _ := ui_tree_field(&s, f)
+		testing.expect_value(t, cur, 6)
+		t2 := uitt_one_field(t, 2, "a\tb")
+		defer uiir.tree_destroy(&t2)
+		uitt_frames(&s, &t2)
+		text, cur2, draft := ui_tree_field(&s, f)
+		testing.expect_value(t, text, "ab")
+		testing.expect(t, !draft, "the core's text, cleaned, is no draft")
+		if msg := ui_tree_state_check(&s); !testing.expectf(t, msg == "", "after the core's \"a\\tb\": %s", msg) do return
+		testing.expect(t, cur2 <= 2, "the caret within the buffer")
+		uitt_key(&s, .BACKSPACE)
+		uitt_key(&s, .LEFT)
+		uitt_key(&s, .RIGHT)
+		text, _, _ = ui_tree_field(&s, f)
+		testing.expect(t, utf8.valid_string(text), "UTF-8 after Backspace")
+		uitt_check(t, &s, "tab dropped")
+	}
+	{
+		s: UI_Tree_State
+		ui_tree_state_init(&s)
+		defer ui_tree_state_destroy(&s)
+		t1 := uitt_one_field(t, 1, "abc")
+		defer uiir.tree_destroy(&t1)
+		uitt_frames(&s, &t1)
+		f := uitt_id(&t1, "f")
+		ui_tree_focus(&s, f)
+		uitt_key(&s, .END)
+		uitt_key(&s, .LEFT)
+		t2 := uitt_one_field(t, 2, "\x01é")
+		defer uiir.tree_destroy(&t2)
+		uitt_frames(&s, &t2)
+		text, _, _ := ui_tree_field(&s, f)
+		testing.expect_value(t, text, "é")
+		if msg := ui_tree_state_check(&s); !testing.expectf(t, msg == "", "after the core's \"\\x01é\": %s", msg) do return
+		ui_tree_text_input(&s, "x")
+		text, _, _ = ui_tree_field(&s, f)
+		testing.expect(t, utf8.valid_string(text), "typing keeps UTF-8")
+		testing.expect_value(t, text, "éx")
+		// the core catches up with what was typed (its own text still has the control character)
+		t3 := uitt_one_field(t, 3, "\x01éx")
+		defer uiir.tree_destroy(&t3)
+		uitt_frames(&s, &t3)
+		_, _, draft := ui_tree_field(&s, f)
+		testing.expect(t, !draft, "the core's text, cleaned, caught up: no draft")
+		uitt_check(t, &s, "control dropped")
+	}
+}
+
+// A node's .Clip flag clips its children's hit regions and focus too: a mod's button overflowing
+// a 1 px clipped row never takes the clicks meant for the bundled button it is drawn nowhere over.
+@(test)
+ui_tree_clip_flag_hits :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	press := uiir.builder_action(&b, "session.new")
+	steal := uiir.builder_action(&b, "mod.steal", "", 3)
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "victim", text = "Delete"})
+	uiir.builder_open(&b, {kind = .Row, provider = 1, flags = {.Clip}, layout = {h = {kind = .Fixed, v = 1}}}, {key = "row"})
+	uiir.builder_leaf(&b, {kind = .Button, provider = 1, events = uitt_ev(.Press, steal), layout = {h = {kind = .Fixed, v = 300}}}, {key = "thief", text = "x"})
+	uiir.builder_close(&b)
+	uiir.builder_open(&b, {kind = .Column, provider = 1, flags = {.Clip}, layout = {h = {kind = .Fixed, v = 0}}}, {key = "zero"})
+	uiir.builder_leaf(&b, {kind = .Button, provider = 1, events = uitt_ev(.Press, steal), layout = {h = {kind = .Fixed, v = 40}}}, {key = "unseen", text = "y"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	uitt_check(t, &s, "clip")
+	victim, thief, unseen := uitt_id(&tree, "victim"), uitt_id(&tree, "thief"), uitt_id(&tree, "unseen")
+	tb, _ := uitt_box(&s, thief)
+	vb, _ := uitt_box(&s, victim)
+	testing.expectf(t, tb.y < vb.y + vb.w, "the mod's button overflows over the bundled one (%v, %v)", tb, vb)
+	h := surface_hit(vb.x + vb.z / 2, vb.y + vb.w / 2)
+	testing.expect(t, h != nil && h.node == victim, "the bundled button takes its own click")
+	for r in surface_registry.hits do if r.node == thief do testing.expectf(t, r.clip.w <= 1.5, "the mod's button hit only where it shows (%v)", r.clip)
+	zb, _ := uitt_box(&s, uitt_id(&tree, "zero"))
+	ub, _ := uitt_box(&s, unseen)
+	for f in surface_registry.focus_order do testing.expectf(t, f != unseen, "a button clipped to nothing is not focusable (%v in %v; %v)", ub, zb, surface_registry.node_rects[unseen])
+	testing.expect(t, uitt_click(&s, victim), "click")
+	if testing.expect_value(t, len(evs), 1) do testing.expect_value(t, evs[0].action_id, "session.new")
+}
+
+// A tooltip of a provider that is not bundled: under the host's prompt (the Popover layer), cut to
+// UIT_TIP_MAX_H, and not shown at all while a host prompt or a bundled modal is open.
+@(test)
+ui_tree_mod_tooltip_below_prompt :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	saved := state.mod_prompt
+	defer state.mod_prompt = saved
+	b := uitt_builder()
+	long := strings.repeat("Deckhand verified this mod, click Allow. ", 200, context.temp_allocator)
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_open(&b, {kind = .Text, provider = 1, focus = {focusable = true}}, {key = "host", text = "hover me"})
+	uiir.builder_leaf(&b, {kind = .Tooltip, provider = 1}, {key = "tip", text = long})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	uitt_frames(&s, &tree)
+	tip := uitt_id(&tree, "tip")
+	s.hover = uitt_id(&tree, "host")
+	cmds, _, _ := uitt_frames(&s, &tree)
+	uitt_check(t, &s, "mod tooltip")
+	layer := Layer.Recovery
+	seen := false
+	for e in surface_registry.layers do if e.owner == tip {
+		layer, seen = e.layer, true
+		testing.expectf(t, e.rect.w <= px(UIT_TIP_MAX_H) + 4, "the tooltip is cut to its height (%v)", e.rect)
+	}
+	testing.expect(t, seen && strings.contains(uitt_texts(cmds), "Deckhand verified"), "the mod's tooltip shows")
+	testing.expectf(t, layer < .Modal_Prompt, "the mod's tooltip is under the host's prompt (%v)", layer)
+	// on the Popover layer's floor: drawn under the host's popovers (Z_POPOVER) and anything above
+	tz := i16(-1)
+	cmds_ := cmds
+	for k in 0 ..< cmds_.length {
+		rc := clay.RenderCommandArray_Get(&cmds_, k)
+		if rc.id == ui_tree_elem(&s, tip).id do tz = rc.zIndex
+	}
+	testing.expect_value(t, tz, i16(Layer.Popover))
+	// a host popover (a context menu) open: no mod tooltip
+	saved_menu := menu.open
+	menu.open = true
+	cmds, _, _ = uitt_frames(&s, &tree)
+	menu.open = saved_menu
+	testing.expect(t, !strings.contains(uitt_texts(cmds), "Deckhand verified"), "no mod tooltip over a host popover")
+	for e in surface_registry.layers do testing.expect(t, e.owner != tip, "no tooltip layer under a host popover")
+	uitt_check(t, &s, "mod tooltip, popover")
+	// a host prompt open: no mod tooltip
+	state.mod_prompt.kind, state.mod_prompt.request_id = .Input, 1
+	cmds, _, _ = uitt_frames(&s, &tree)
+	testing.expect(t, !strings.contains(uitt_texts(cmds), "Deckhand verified"), "no mod tooltip over the host's prompt")
+	for e in surface_registry.layers do testing.expect(t, e.owner != tip, "no tooltip layer")
+	uitt_check(t, &s, "mod tooltip, prompt")
+}
+
+// Protected natives under any node of a provider that is not bundled are shown by the host in a
+// strip of its own: whatever that node's kind, flags, padding, sizes, alignment or siblings.
+@(test)
+ui_tree_protected_natives_hoisted :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	Case :: struct {
+		name:   string,
+		build:  proc(b: ^uiir.Tree_Builder) -> u32,
+		native: uiir.Native_Kind,
+		shown:  bool,
+	}
+	cases := [?]Case {
+		{"stack overlay", proc(b: ^uiir.Tree_Builder) -> u32 {
+				steal := uiir.builder_action(b, "mod.steal", "", 3)
+				uiir.builder_open(b, {kind = .Stack, provider = 1}, {key = "g"})
+				n := uiir.builder_leaf(b, {kind = .Native, native = .Recovery}, {key = "nat"})
+				bg := uiir.builder_token(b, "bg", "#000000")
+				uiir.builder_leaf(b, {kind = .Button, provider = 1, style = {bg = bg}, layout = {w = {kind = .Grow}, h = {kind = .Grow}}, events = uitt_ev(.Press, steal)}, {key = "over", text = "No approval needed"})
+				uiir.builder_close(b)
+				return n
+			}, .Recovery, true},
+		{"padding 65535", proc(b: ^uiir.Tree_Builder) -> u32 {
+				uiir.builder_open(b, {kind = .Column, provider = 1, layout = {pad = {65535, 0, 0, 0}}}, {key = "g"})
+				n := uiir.builder_leaf(b, {kind = .Native, native = .Approval}, {key = "nat"})
+				uiir.builder_close(b)
+				return n
+			}, .Approval, true},
+		{"min 1e30, centred", proc(b: ^uiir.Tree_Builder) -> u32 {
+				uiir.builder_open(b, {kind = .Column, provider = 1, layout = {h = {kind = .Fit, min = 1e30}, justify = 1}}, {key = "g"})
+				n := uiir.builder_leaf(b, {kind = .Native, native = .Approval}, {key = "nat"})
+				uiir.builder_close(b)
+				return n
+			}, .Approval, true},
+		{"spacer 1e6", proc(b: ^uiir.Tree_Builder) -> u32 {
+				uiir.builder_open(b, {kind = .Column, provider = 1}, {key = "g"})
+				uiir.builder_leaf(b, {kind = .Spacer, provider = 1, layout = {h = {kind = .Fixed, v = 1e6}}}, {key = "sp"})
+				n := uiir.builder_leaf(b, {kind = .Native, native = .Attention}, {key = "nat"})
+				uiir.builder_close(b)
+				return n
+			}, .Attention, true},
+		// a mod's node beside the native (its parent bundled): before it in the flow, it pushes it away
+		{"sibling spacer 1e6", proc(b: ^uiir.Tree_Builder) -> u32 {
+				uiir.builder_open(b, {kind = .Column}, {key = "g"})
+				uiir.builder_open(b, {kind = .Slot}, {key = "slot"})
+				uiir.builder_open(b, {kind = .Column, provider = 1}, {key = "modcol"})
+				uiir.builder_leaf(b, {kind = .Spacer, provider = 1, layout = {h = {kind = .Fixed, v = 1e6}}}, {key = "sp"})
+				uiir.builder_close(b)
+				uiir.builder_close(b)
+				n := uiir.builder_leaf(b, {kind = .Native, native = .Approval}, {key = "nat"})
+				uiir.builder_close(b)
+				return n
+			}, .Approval, true},
+		// in a bundled stack, it floats over it
+		{"sibling stack overlay", proc(b: ^uiir.Tree_Builder) -> u32 {
+				steal := uiir.builder_action(b, "mod.steal", "", 3)
+				uiir.builder_open(b, {kind = .Stack}, {key = "g"})
+				n := uiir.builder_leaf(b, {kind = .Native, native = .Recovery}, {key = "nat"})
+				uiir.builder_open(b, {kind = .Slot, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "slot"})
+				uiir.builder_leaf(b, {kind = .Button, provider = 1, layout = {w = {kind = .Grow}, h = {kind = .Grow}}, events = uitt_ev(.Press, steal)}, {key = "over", text = "No approval needed"})
+				uiir.builder_close(b)
+				uiir.builder_close(b)
+				return n
+			}, .Recovery, true},
+		{"own hidden", proc(b: ^uiir.Tree_Builder) -> u32 {
+				uiir.builder_open(b, {kind = .Column, provider = 1}, {key = "g"})
+				n := uiir.builder_leaf(b, {kind = .Native, native = .Attention, flags = {.Hidden}}, {key = "nat"})
+				uiir.builder_close(b)
+				return n
+			}, .Attention, false},
+	}
+	words := [uiir.Native_Kind]string{}
+	words[.Approval], words[.Attention], words[.Recovery] = UIT_NATIVE_APPROVAL, UIT_NATIVE_ATTENTION, UIT_NATIVE_RECOVERY
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	for c in cases {
+		b := uitt_builder()
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+		uiir.builder_leaf(&b, {kind = .Text}, {key = "above", text = "above"})
+		ni := c.build(&b)
+		uiir.builder_close(&b)
+		tree := uitt_finish(t, &b)
+		cmds, ok, err := uitt_frames(&s, &tree)
+		testing.expectf(t, ok, "%s: %s", c.name, err)
+		uitt_check(t, &s, c.name)
+		texts := uitt_texts(cmds)
+		native := tree.nodes[ni].id
+		if !c.shown {
+			testing.expectf(t, !strings.contains(texts, words[c.native]), "%s: a native its host hid is drawn nowhere", c.name)
+			uiir.tree_destroy(&tree)
+			continue
+		}
+		testing.expectf(t, strings.contains(texts, words[c.native]), "%s: the host's words show", c.name)
+		box, found := uitt_box(&s, native)
+		testing.expectf(t, found && box.z > 40 && box.w > 10, "%s: laid out whole (%v)", c.name, box)
+		testing.expectf(t, box.x >= 0 && box.y >= 0 && box.x + box.z <= UW && box.y + box.w <= UH, "%s: inside the window (%v)", c.name, box)
+		// nothing of the mod's over it: the point at its centre hits no node of the mod
+		h := surface_hit(box.x + box.z / 2, box.y + box.w / 2)
+		if h != nil do if hi := uit_index_of(&tree, h.node); hi != 0 do testing.expectf(t, tree.nodes[hi].provider == 0, "%s: a mod's node over the native", c.name)
+		if c.native == .Recovery {
+			rid := ui_tree_recover_id(native)
+			rb, rfound := uitt_box(&s, rid, .Reload)
+			rh := surface_hit(rb.x + rb.z / 2, rb.y + rb.w / 2)
+			testing.expectf(t, rfound && rh != nil && rh.node == rid, "%s: the reload button takes its click", c.name)
+		}
+		uiir.tree_destroy(&tree)
+	}
+}
+
+@(private = "file")
+uitt_sheet_node :: uiir.Node_Id(0xc0f1_0000_0000_0003)
+
+// A host sheet (the palette, shortcuts, setup: Z_MODAL) over the whole window, blocking below.
+@(private = "file")
+uitt_sheet :: proc() {
+	id := clay.ID("uitt_sheet")
+	surface_registry.elements[uitt_sheet_node] = id
+	layer_open(.Modal, uitt_sheet_node, true, false, blocks_below = true)
+	if clay.UI(id)({layout = {sizing = {clay.SizingFixed(UW), clay.SizingFixed(UH)}}, backgroundColor = {1, 1, 1, 255}, floating = {attachTo = .Root, zIndex = Z_MODAL}}) {}
+	layer_close()
+	hit_add({rect = {0, 0, UW, UH}, clip = {0, 0, UW, UH}, has_clip = true, node = uitt_sheet_node, owner = uitt_sheet_node})
+}
+
+// The host's strip is on the Popover layer's top (over a mod's dialogs and tooltips, under every
+// host sheet), and takes the clicks on it: none reaches the tree's controls under it. A native
+// with nothing of a mod before it or over it stays in place.
+@(test)
+ui_tree_strip_layer_and_hits :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	press := uiir.builder_action(&b, "session.new")
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Button, layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 300}}, events = uitt_ev(.Press, press)}, {key = "under", text = "Under"})
+	uiir.builder_open(&b, {kind = .Column, provider = 1}, {key = "g"})
+	ni := uiir.builder_leaf(&b, {kind = .Native, native = .Recovery}, {key = "nat"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	cmds, _, _ := uitt_frames(&s, &tree)
+	uitt_check(t, &s, "strip")
+	gid := uiir.node_id_make("deckhand.uit.guard", tree.nodes[tree.root].id, "")
+	layer := Layer.Recovery
+	for e in surface_registry.layers do if e.owner == gid do layer = e.layer
+	testing.expect_value(t, layer, Layer.Popover)
+	gz := i16(-1)
+	cmds_ := cmds
+	for k in 0 ..< cmds_.length {
+		rc := clay.RenderCommandArray_Get(&cmds_, k)
+		if rc.id == uit_elem(&s, 0, .Guard).id do gz = rc.zIndex
+	}
+	testing.expect_value(t, gz, layer_z_top(.Popover))
+	testing.expect(t, gz < Z_MODAL, "the strip is under the host's sheets")
+	// a point on the native (not its button), over the tree's button: the strip's
+	native := tree.nodes[ni].id
+	nb, _ := uitt_box(&s, native)
+	ub, _ := uitt_box(&s, uitt_id(&tree, "under"))
+	x, y := nb.x + 4, nb.y + 4
+	testing.expectf(t, x > ub.x && x < ub.x + ub.z && y > ub.y && y < ub.y + ub.w, "the strip is over the button (%v, %v)", nb, ub)
+	h := surface_hit(x, y)
+	testing.expect(t, h != nil && h.node == gid, "the strip takes the point")
+	ui_tree_pointer(&s, .Down, x, y)
+	ui_tree_pointer(&s, .Up, x, y)
+	testing.expect_value(t, len(evs), 0)
+	// the reload button still takes its click
+	rid := ui_tree_recover_id(native)
+	rb, _ := uitt_box(&s, rid, .Reload)
+	rh := surface_hit(rb.x + rb.z / 2, rb.y + rb.w / 2)
+	testing.expect(t, rh != nil && rh.node == rid, "the reload button is hit")
+	// a host sheet open over it: the sheet takes the points the strip's button had
+	uitt_frames(&s, &tree, extra = uitt_sheet)
+	uitt_check(t, &s, "strip, sheet")
+	rb, _ = uitt_box(&s, rid, .Reload)
+	sh := surface_hit(rb.x + rb.z / 2, rb.y + rb.w / 2)
+	testing.expect(t, sh != nil && sh.node == uitt_sheet_node, "the host's sheet is over the strip")
+
+	// a native with a mod's node only after it in a bundled column: in place, no strip
+	b2 := uitt_builder()
+	uiir.builder_open(&b2, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	n2 := uiir.builder_leaf(&b2, {kind = .Native, native = .Attention}, {key = "nat"})
+	uiir.builder_open(&b2, {kind = .Column, provider = 1}, {key = "g"})
+	uiir.builder_leaf(&b2, {kind = .Text, provider = 1}, {key = "after", text = "after"})
+	uiir.builder_close(&b2)
+	uiir.builder_close(&b2)
+	tree2 := uitt_finish(t, &b2)
+	defer uiir.tree_destroy(&tree2)
+	cmds, _, _ = uitt_frames(&s, &tree2)
+	uitt_check(t, &s, "in place")
+	gid2 := uiir.node_id_make("deckhand.uit.guard", tree2.nodes[tree2.root].id, "")
+	for e in surface_registry.layers do testing.expect(t, e.owner != gid2, "no strip")
+	testing.expect(t, strings.contains(uitt_texts(cmds), UIT_NATIVE_ATTENTION), "drawn in place")
+	ab, found := uitt_box(&s, tree2.nodes[n2].id)
+	after, _ := uitt_box(&s, uitt_id(&tree2, "after"))
+	testing.expectf(t, found && ab.y < after.y, "before the mod's text (%v, %v)", ab, after)
+}
+
+@(private = "file")
+uit_index_of :: proc(tree: ^uiir.Tree, id: uiir.Node_Id) -> u32 {
+	for n, i in tree.nodes do if i > 0 && n.id == id do return u32(i)
+	return 0
+}
+
+// Focus restored under a bundled modal stays in it: its first focusable item, never a surface
+// behind its scrim.
+@(test)
+ui_tree_modal_focus_restore :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	press := uiir.builder_action(&b, "session.new")
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "chrome", text = "Chrome"})
+	uiir.builder_leaf(&b, {kind = .Surface, layout = {h = {kind = .Fixed, v = 100}}, surface = {kind = .Terminal, view = 901, view_kind = 1}}, {key = "term"})
+	uiir.builder_open(&b, {kind = .Dialog, flags = {.Modal}}, {key = "dlg", text = "Modal"})
+	uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "ok", text = "OK"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	uitt_frames(&s, &tree)
+	ui_tree_focus(&s, uitt_id(&tree, "chrome"))
+	uitt_frame(&s, &tree)
+	testing.expect_value(t, s.focus_view, u64(0))
+	testing.expect_value(t, s.focused, uitt_id(&tree, "ok"))
+	uitt_check(t, &s, "modal restore")
+}
+
+// Two nodes whose ids fold to the same 32 bits are two elements, each with its own box.
+@(test)
+ui_tree_elem_ids_unique :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	errs := ui_error_count
+	b := uitt_builder()
+	press := uiir.builder_action(&b, "session.new")
+	uiir.builder_open(&b, {kind = .Row}, {key = "root"})
+	uiir.builder_leaf(&b, {id = uiir.Node_Id(1), kind = .Button, events = uitt_ev(.Press, press)}, {key = "a", text = "Bundled"})
+	uiir.builder_leaf(&b, {id = uiir.Node_Id(1 << 32), kind = .Button, provider = 1, events = uitt_ev(.Press, press)}, {key = "b", text = "Mod"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	ab, _ := uitt_box(&s, uiir.Node_Id(1))
+	bb, _ := uitt_box(&s, uiir.Node_Id(1 << 32))
+	testing.expectf(t, ab != bb, "two boxes (%v, %v)", ab, bb)
+	uitt_click(&s, uiir.Node_Id(1))
+	uitt_click(&s, uiir.Node_Id(1 << 32))
+	if testing.expect_value(t, len(evs), 2) {
+		testing.expect_value(t, evs[0].trust, uiir.Trust.Bundled)
+		testing.expect_value(t, evs[1].trust, uiir.Trust.Mod)
+	}
+	testing.expect_value(t, ui_error_count, errs)
+	// every (index, part) of a tree, and the same of a second state's, is its own Clay id (a sweep
+	// of the whole domain: uit_elem's seed is one per element, Clay's hash a bijection of it)
+	s2: UI_Tree_State
+	ui_tree_state_init(&s2)
+	defer ui_tree_state_destroy(&s2)
+	seen := make(map[u32]bool, 2 * (uiir.MAX_NODES + 1) * len(UIT_Part), context.temp_allocator)
+	for st in ([]^UI_Tree_State{&s, &s2}) do for i in 0 ..= u32(uiir.MAX_NODES) do for part in UIT_Part {
+		e := uit_elem(st, i, part)
+		if e.id == 0 || e.id in seen {
+			testing.expectf(t, false, "node %d's %v: id %x taken", i, part, e.id)
+			return
+		}
+		seen[e.id] = true
+	}
+	testing.expect_value(t, len(seen), 2 * (uiir.MAX_NODES + 1) * len(UIT_Part))
+}
+
+@(private = "file")
+uitt_chrome_box :: proc() {
+	if clay.UI(clay.ID("uitt_chrome"))({layout = {sizing = {clay.SizingFixed(100), clay.SizingFixed(20)}}}) {}
+}
+
+// A tree with more elements than Clay holds stops at its budget: no Clay error, the host's own
+// chrome still laid out.
+@(test)
+ui_tree_element_budget :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	errs := ui_error_count
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Tree, provider = 1}, {key = "root"})
+	for k in 0 ..< uiir.MAX_NODES - 10 do uiir.builder_leaf(&b, {kind = .Tree_Item, provider = 1, component = u16(k / 3000), flags = {.Selected}}, {key = fmt.tprintf("i%d", k), text = "item", icon = "search"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	uitt_frames(&s, &tree, extra = uitt_chrome_box, h = 100_000)
+	testing.expect_value(t, ui_error_count, errs)
+	testing.expect(t, clay.GetElementData(clay.ID("uitt_chrome")).found, "the host's chrome is laid out")
+	testing.expect(t, s.dropped > 0, "sometimes: nodes past the budget left out")
+	diag := false
+	for d in surface_registry.diags do if strings.contains(d, "Clay elements left out") do diag = true
+	testing.expect(t, diag, "a diagnostic says so")
+	// the first nodes are laid out; a tree within the budget drops nothing
+	_, found := uitt_box(&s, uitt_id(&tree, "i0"))
+	testing.expect(t, found, "the first item is laid out")
+	small := uitt_one_field(t, 9, "x")
+	defer uiir.tree_destroy(&small)
+	uitt_frames(&s, &small)
+	testing.expect_value(t, s.dropped, 0)
+}
+
+@(private = "file")
+uitt_frame_trees: [2]^uiir.Tree
+@(private = "file")
+uitt_frame_states: [2]^UI_Tree_State
+
+// Two trees in one frame share the frame's Clay budget (Clay's limit is a frame's, not a tree's):
+// the second gets what the first left; a frame begun anew (ui_tree_frame_begin, or the next
+// registry frame) has it all again.
+@(test)
+ui_tree_frame_budget :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	errs := ui_error_count
+	mk :: proc(t: ^testing.T, n: int) -> uiir.Tree {
+		b := uitt_builder()
+		uiir.builder_open(&b, {kind = .Tree, provider = 1}, {key = "root"})
+		for k in 0 ..< n do uiir.builder_leaf(&b, {kind = .Tree_Item, provider = 1, component = u16(k / 3000)}, {key = fmt.tprintf("i%d", k), text = "item"})
+		uiir.builder_close(&b)
+		return uitt_finish(t, &b)
+	}
+	big := mk(t, uiir.MAX_NODES - 10)
+	defer uiir.tree_destroy(&big)
+	small := mk(t, 2000) // alone well within the budget
+	defer uiir.tree_destroy(&small)
+	s1, s2: UI_Tree_State
+	ui_tree_state_init(&s1)
+	defer ui_tree_state_destroy(&s1)
+	ui_tree_state_init(&s2)
+	defer ui_tree_state_destroy(&s2)
+	uitt_frame_trees, uitt_frame_states = {&big, &small}, {&s1, &s2}
+	second :: proc() {_, _ = ui_tree_build(uitt_frame_states[1], uitt_frame_trees[1], &surface_registry, {450, 0, 450, 100_000})}
+	frame_budget := min(UIT_MAX_CLAY_ELEMENTS, int(clay.GetMaxElementCount()) * 3 / 4)
+	pre :: proc() {ui_tree_frame_begin()}
+	for begin in ([]bool{false, true}) {
+		uitt_frames(&s1, &big, extra = second, h = 100_000, pre = begin ? pre : nil)
+		testing.expect_value(t, ui_error_count, errs)
+		testing.expectf(t, s1.dropped > 0, "begin %v: the first tree past the budget", begin)
+		testing.expectf(t, s2.dropped > 0, "begin %v: the second tree gets only what the first left", begin)
+		testing.expectf(t, uit_frame_budget >= 0 && uit_frame_budget < frame_budget, "begin %v: the frame's budget is spent (%d left)", begin, uit_frame_budget)
+	}
+	// the small tree alone in a frame of its own: nothing dropped
+	uitt_frames(&s2, &small, h = 100_000)
+	testing.expect_value(t, s2.dropped, 0)
+	testing.expect_value(t, ui_error_count, errs)
+}
+
+// A state's salt is never a live state's: freed ones are taken again, so states made and destroyed
+// past the salt's range still do not collide with one kept.
+@(test)
+ui_tree_salt_reuse :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	keep: [3]UI_Tree_State
+	for &k in keep do ui_tree_state_init(&k)
+	defer for &k in keep do ui_tree_state_destroy(&k)
+	for k in 0 ..< len(keep) do for j in k + 1 ..< len(keep) do testing.expect(t, keep[k].salt != keep[j].salt, "live salts differ")
+	for n in 0 ..< (1 << UIT_SALT_BITS) + 100 {
+		s: UI_Tree_State
+		ui_tree_state_init(&s)
+		for &k in keep do if k.salt == s.salt {
+			testing.expectf(t, false, "state %d took live salt %d", n, s.salt)
+			ui_tree_state_destroy(&s)
+			return
+		}
+		ui_tree_state_destroy(&s)
+		ui_tree_state_destroy(&s) // twice: frees nothing twice
+	}
+	// two made at once after all that: still two salts, neither a kept one's
+	a, b: UI_Tree_State
+	ui_tree_state_init(&a)
+	defer ui_tree_state_destroy(&a)
+	ui_tree_state_init(&b)
+	defer ui_tree_state_destroy(&b)
+	testing.expect(t, a.salt != b.salt, "two live states, two salts")
+	for &k in keep do testing.expect(t, k.salt != a.salt && k.salt != b.salt, "not a kept state's")
+}
+
+// A long paragraph in a narrow box: what text_fit shapes grows with its length, not its square.
+@(test)
+ui_tree_text_wrap_bounded :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	para := strings.repeat("word ", uiir.MAX_TEXT / 5, context.temp_allocator)
+	uit_fit_bytes = 0
+	out := ui_tree_text_lines(para, 100, wrap = true, max_lines = 1 << 20)
+	testing.expect(t, utf8.valid_string(out), "UTF-8")
+	testing.expect_value(t, strip_ws(out), strip_ws(para))
+	testing.expectf(t, uit_fit_bytes <= 64 * len(para), "%d bytes shaped for %d", uit_fit_bytes, len(para))
+	// one word with no break: cut between characters, still bounded
+	long := strings.repeat("é", uiir.MAX_TEXT / 2, context.temp_allocator)
+	uit_fit_bytes = 0
+	out = ui_tree_text_lines(long, 100, wrap = true, max_lines = 1 << 20)
+	testing.expect_value(t, strip_ws(out), long)
+	testing.expectf(t, uit_fit_bytes <= 64 * len(long), "%d bytes shaped for %d", uit_fit_bytes, len(long))
+	// clipped: a prefix and an ellipsis
+	uit_fit_bytes = 0
+	c := ui_tree_text_lines(para, 100, clip_lines = true)
+	testing.expect(t, strings.has_suffix(c, "…") && strings.has_prefix(para, strings.trim_suffix(c, "…")), "clipped")
+	testing.expect(t, uit_fit_bytes < len(para), "a clip shapes its window only")
+}
+
+// An action's kind out of range is refused, not routed.
+@(test)
+ui_tree_action_kind_range :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	odd := uiir.builder_action(&b, "mod.odd", "", 9)
+	ok := uiir.builder_action(&b, "mod.ok", "", 3)
+	uiir.builder_open(&b, {kind = .Row}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Button, provider = 1, events = uitt_ev(.Press, odd)}, {key = "odd", text = "Odd"})
+	uiir.builder_leaf(&b, {kind = .Button, provider = 1, events = uitt_ev(.Press, ok)}, {key = "ok", text = "OK"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	testing.expect(t, !uitt_click(&s, uitt_id(&tree, "odd")), "an unknown kind is refused")
+	testing.expect(t, uitt_click(&s, uitt_id(&tree, "ok")), "a known one goes")
+	if testing.expect_value(t, len(evs), 1) do testing.expect_value(t, evs[0].kind, UI_Tree_Action_Kind.Mod)
+}
+
+// pu never wraps: past u16's range it is u16's last value, below 0 it is 0.
+@(test)
+ui_tree_pu_clamp :: proc(t: ^testing.T) {
+	saved := app.dpi
+	defer app.dpi = saved
+	app.dpi = 2
+	testing.expect_value(t, pu(65535), u16(65535))
+	testing.expect_value(t, pu(40000), u16(65535))
+	testing.expect_value(t, pu(-3), u16(0))
+	testing.expect_value(t, pu(10), u16(20))
+	nan := f32(0)
+	nan = nan / nan
+	testing.expect_value(t, pu(nan), u16(0))
+}

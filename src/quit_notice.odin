@@ -117,16 +117,29 @@ quit_notice_answer :: proc(h: Hit_Quit_Notice) {
 	}
 }
 
+// The bar's text, wrapped to the room left of its buttons (at most CONFIRM_LINES lines).
+@(private = "file")
+quit_notice_text :: proc() -> (text: string, lines: int) {
+	left, _ := column_widths()
+	bar_w := ui_win_w - left * app.dpi
+	used := px(2 * TERM_PAD + DOT + SP_1 + 5 * SP_2 + 6 * SP_3) + text_w("Cancel") + text_w("Stop All Sessions and Quit…") + text_w("Close Window", WEIGHT_BOLD)
+	return wrap_clip(QUIT_NOTICE_TEXT, max(bar_w - used, px(80)), CONFIRM_LINES)
+}
+
+// The bar's height (0 when it is not shown): one line's bar, taller when its text wraps.
+quit_notice_h :: proc() -> f32 {
+	if !quit_notice.shown do return 0
+	_, n := quit_notice_text()
+	return max(px(BAR_H), f32(n) * text_line_height(.UI) + px(2 * SP_2))
+}
+
 // Over the tabs, where the confirmation bar shows (ui.odin), with its look.
 quit_notice_bar :: proc() {
 	if !quit_notice.shown do return
 	th := theme()
-	left, _ := column_widths()
-	bar_w := ui_win_w - left * app.dpi
-	used := px(2 * TERM_PAD + DOT + SP_1 + 5 * SP_2 + 6 * SP_3) + text_w("Cancel") + text_w("Stop All Sessions and Quit…") + text_w("Close Window", WEIGHT_BOLD)
-	text, n := wrap_clip(QUIT_NOTICE_TEXT, max(bar_w - used, px(80)), CONFIRM_LINES)
+	text, _ := quit_notice_text()
 	if clay.UI(clay.ID("quit_notice"))({
-		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(max(px(BAR_H), f32(n) * text_line_height(.UI) + px(2 * SP_2)))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+		layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(quit_notice_h())}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
 		backgroundColor = cc(th.bg_elevated),
 		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 	}) {

@@ -41,7 +41,11 @@ assert_state open_sessions.0.panes.0.tabs.1 $prev
 assert_state open_sessions.0.focused_pane $last
 # Zoom is offered now there are two panes
 eventually
-assert_node address/zoom Zoom
+clicknode address/pane_actions
+eventually
+assert_node pane_menu/zoom Zoom
+key escape
+eventually
 # B to the right pane's strip, after A
 ui_command {"type":"move_tab","tab_id":$prev,"pane":$last}
 waitstate 3000 open_sessions.0.panes.1.tabs.# 2
@@ -83,19 +87,25 @@ waitstate 3000 open_sessions.0.layout.a.ratio 0.5
 # the strip's Split down (no room to split a 427-point pane right): the focused pane splits with a
 # new shell under it (the second pane in layout order), which has the keyboard
 assert_state open_sessions.0.focused_pane $pane0
-clicknode address/split_down
+clicknode address/pane_actions
+eventually
+clicknode pane_menu/split_down
 waitstate 5000 open_sessions.0.panes.# 4
 assert_state open_sessions.0.tabs.# 4
 assert_state open_sessions.0.layout.a.a.dir down
 assert_state open_sessions.0.active_tab $strip3
 assert_state open_sessions.0.focused_pane $pane1
 # Zoom: the focused pane fills the area, the others are not laid out; Unzoom brings them back
-clicknode address/zoom
+clicknode address/pane_actions
+eventually
+clicknode pane_menu/zoom
 waitstate 3000 open_sessions.0.zoomed_pane $pane1
 assert_state open_sessions.0.panes.0.rect.w <missing>
 eventually
-assert_node address/zoom Unzoom
-clicknode address/zoom
+clicknode address/pane_actions
+eventually
+assert_node pane_menu/zoom Unzoom
+clicknode pane_menu/zoom
 waitstate 3000 open_sessions.0.zoomed_pane <missing>
 assert_state open_sessions.0.panes.0.rect.w 427
 quit

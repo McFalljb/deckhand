@@ -101,11 +101,13 @@ assert_state open_sessions.0.focused_pane $pane0
 key enter cmd shift
 waitstate 3000 open_sessions.0.zoomed_pane $pane0
 assert_state open_sessions.0.panes.1.rect.w <missing>
-assert_node address/zoom Unzoom
 wait 300
 assert_pane_cols 0
 shot panes/zoomed
-clicknode address/zoom
+clicknode address/pane_actions
+eventually
+assert_node pane_menu/zoom Unzoom
+clicknode pane_menu/zoom
 wait 300
 assert_state open_sessions.0.zoomed_pane <missing>
 assert_state open_sessions.0.focused_pane $pane0

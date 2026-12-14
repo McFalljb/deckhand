@@ -53,7 +53,7 @@ local function tab(t, p, compact)
 	return ui.tab{key = "tab:" .. t.id, label = t.title ~= "" and t.title or kind_label(t),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
 		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 190, clip = true, h = compact and 30 or 38,
-		fg = t.id == p.active and "fg" or "muted", weight = t.id == p.active and "medium" or nil,
+		fg = t.id == p.active and "hi" or "muted", weight = t.id == p.active and "medium" or nil,
 		tone = t.waiting and "waiting" or (t.agent == "error" and "error" or nil),
 		on_press = deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
@@ -272,7 +272,7 @@ local function address(p, st, cur)
 	local title = ({ide = "Editor", jobs = "Automation", tools = "Tools"})[cur] or p.title
 	return ui.row{key = "address", h = 44, pad = {0, 10, 0, 16}, gap = 8, bg = p.dock and "dock_bg" or "rail", align = "center",
 		p.clearance and ui.spacer{key = "lights", w = 72} or false,
-		p.dock and ui.icon{key = "dock", name = "branch", fg = "dock_accent"} or
+		p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or
 			monogram and ui.badge{key = "monogram", monogram:upper(), fg = "hi", bg = "sel"} or false,
 		ui.button{key = "project_name", label = name, fg = p.dock and "dock_accent" or "text_secondary", pad = {0, 2}, weight = "medium", max_w = 150, clip = true,
 			on_press = deck.act("set_focus", {widget = "picker"})},

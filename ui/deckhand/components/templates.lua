@@ -45,7 +45,7 @@ local function context_line(p)
 	local harness = p.project and p.project.harness ~= "" and p.project.harness or "no agent focused"
 	return N(ui.row, {key = "context", gap = 6, align = "center", wrap = true, role = "status", label = "Context"},
 		ui.text{key = "where", where, weight = "semibold"},
-		ui.text{key = "harness", "/ " .. harness, tone = "secondary"},
+		ui.text{key = "harness", harness, tone = "secondary"},
 		ui.badge{key = "tools", on .. " tools", tone = "accent"},
 		pending > 0 and ui.badge{key = "pending", pending .. " change" .. (pending == 1 and "" or "s") .. " pending", tone = "waiting"})
 end
@@ -58,18 +58,22 @@ local function link_of(p, tid)
 end
 
 local function preview_rows(key, list)
-	local kids = {}
+	local kids, applies = {}, 0
 	for i, x in ipairs(list) do
+		if x.status == "applies" then applies = applies + 1 end
 		kids[#kids + 1] = N(ui.row, {key = "sel:" .. i, gap = 6, align = "center", wrap = true},
-			ui.text{key = "id", x.id, lines = 1},
+			ui.text{key = "id", x.id, wrap = true},
 			ui.text{key = "mode", x.mode, tone = "muted"},
 			ui.badge{key = "status", STATUS_NAMES[x.status] or x.status, tone = STATUS_TONES[x.status] or "muted"},
 			(x.reason or "") ~= "" and ui.text{key = "reason", x.reason, tone = "muted", wrap = true})
 	end
-	return ui.column{key = key, gap = 2, role = "list", table.unpack(kids)}
+	return ui.column{key = key, gap = 5, pad = {8, 10}, bg = "rail", radius = "radius.md", role = "list",
+		ui.text{key = "summary", #list > 0 and ("Preview · " .. applies .. " of " .. #list .. " apply") or "No tool selections", tone = "secondary", weight = "medium"},
+		table.unpack(kids),
+	}
 end
 
-local function template_card(p, st, t)
+local function template_card(p, t)
 	local l = link_of(p, t.id)
 	local pid = p.project and p.project.id or 0
 	local preview
@@ -82,23 +86,24 @@ local function template_card(p, st, t)
 	end
 	local linked = 0
 	for _, x in ipairs(p.links) do if x.template == t.id and x.mode == "live" then linked = linked + 1 end end
-	return N(ui.column, {key = "template:" .. t.id, gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = t.name},
+	return N(ui.column, {key = "template:" .. t.id, gap = 8, pad = {10, 12}, bg = "pop", border = "line", radius = "radius.md", role = "group", label = t.name},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.text{key = "name", t.name, weight = "semibold"},
 			ui.badge{key = "rev", "rev " .. t.rev, tone = "muted"},
 			ui.badge{key = "harness", t.harness, tone = "secondary"},
-			(t.model or "") ~= "" and ui.text{key = "model", t.model, tone = "muted", lines = 1},
+			(t.model or "") ~= "" and ui.text{key = "model", t.model, tone = "muted", wrap = true},
 			l and ui.badge{key = "link", l.mode == "live" and "Live" or ("Pinned · rev " .. l.pinned_rev), tone = l.mode == "live" and "accent" or "secondary"},
-			l and #(l.overrides or {}) > 0 and ui.badge{key = "overrides", #l.overrides .. " overridden locally", tone = "waiting"}),
+			l and l.mode == "live" and ui.badge{key = "sync_state", l.applied_rev == t.rev and "Synced" or "Sync pending", tone = l.applied_rev == t.rev and "done" or "waiting"},
+			l and #(l.overrides or {}) > 0 and ui.badge{key = "overrides", #l.overrides .. " local override" .. (#l.overrides == 1 and "" or "s"), tone = "waiting"}),
 		preview,
-		N(ui.row, {key = "actions", gap = 4, wrap = true},
-			pid ~= 0 and not l and ui.button{key = "live", label = "Apply · Live",
+		N(ui.row, {key = "actions", gap = 4, justify = "end", wrap = true},
+			pid ~= 0 and not l and ui.button{key = "live", h = 27, pad = {0, 8}, label = "Apply · Live", bg = "sel", fg = "hi",
 				on_press = deck.act("setup_template_apply", {template_id = t.id, project_id = pid, mode = "live"})},
-			pid ~= 0 and not l and ui.button{key = "pinned", label = "Apply · Pinned",
+			pid ~= 0 and not l and ui.button{key = "pinned", h = 27, pad = {0, 8}, label = "Apply · Pinned", fg = "hi",
 				on_press = deck.act("setup_template_apply", {template_id = t.id, project_id = pid, mode = "pinned"})},
-			l and ui.button{key = "unlink", label = "Unlink", on_press = deck.act("setup_template_unlink", {project_id = pid})},
-			linked > 0 and ui.button{key = "sync", label = "Sync " .. linked .. " Live", on_press = deck.act("setup_template_sync", {template_id = t.id})},
-			ui.button{key = "edit", label = "Edit", on_press = ui.intent("edit", {id = t.id, name = t.name, harness = t.harness})}))
+			l and ui.button{key = "unlink", h = 27, pad = {0, 8}, label = "Unlink", on_press = deck.act("setup_template_unlink", {project_id = pid})},
+			linked > 0 and ui.button{key = "sync", h = 27, pad = {0, 8}, label = "Sync " .. linked .. " Live", fg = "hi", bg = "sel", icon = "refresh", on_press = deck.act("setup_template_sync", {template_id = t.id})},
+			ui.button{key = "edit", h = 27, pad = {0, 8}, label = "Edit", on_press = ui.intent("edit", {id = t.id, name = t.name, harness = t.harness})}))
 end
 
 -- the selections a new template saves: this project's own choices (its workspace entries, a
@@ -133,28 +138,28 @@ local function editor(p, st)
 	else
 		args.selections = selections(p)
 	end
-	return ui.column{key = "editor", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Save a setup",
+	return ui.column{key = "editor", gap = 8, pad = {10, 12}, bg = "pop", border = "line", radius = "radius.md", role = "group", label = "Save a setup",
 		ui.text{key = "title", st.edit_id ~= "" and "Edit setup" or "Save this project's setup", weight = "semibold"},
-		ui.field{key = "name", value = st.name, placeholder = "Setup name", on_change = ui.intent("name")},
+		ui.field{key = "name", bg = "bg_field", value = st.name, placeholder = "Setup name", on_change = ui.intent("name")},
 		ui.text{key = "what", #args.selections .. " tools on " .. harness .. " (references only: never credentials or approvals)", tone = "muted", wrap = true},
-		ui.row{key = "actions", gap = 4,
-			ui.button{key = "save", label = "Save", disabled = st.name == "" or missing, on_press = deck.act("setup_template_save", args)},
-			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("cancel")},
+		ui.row{key = "actions", gap = 4, justify = "end", wrap = true,
+			ui.button{key = "save", h = 27, pad = {0, 8}, fg = "hi", bg = "sel", label = "Save", disabled = st.name == "" or missing, on_press = deck.act("setup_template_save", args)},
+			ui.button{key = "cancel", h = 27, pad = {0, 8}, label = "Cancel", on_press = ui.intent("cancel")},
 		},
 	}
 end
 
 local function body(p, st, compact)
 	local cards = {}
-	for _, t in ipairs(p.templates) do cards[#cards + 1] = template_card(p, st, t) end
+	for _, t in ipairs(p.templates) do cards[#cards + 1] = template_card(p, t) end
 	local undo = p.undo.area == "templates" and (p.undo.change_id or 0) > 0
-	return N(ui.column, {key = "templates", gap = 8, grow = 1, role = "region", label = "Setup templates"},
+	return N(ui.column, {key = "templates", gap = 10, grow = 1, role = "region", label = "Setup templates"},
 		context_line(p),
-		N(ui.row, {key = "head", gap = 6, align = "center"},
+		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.text{key = "title", "Setup templates", weight = "semibold"},
 			ui.spacer{key = "gap", grow = 1},
-			undo and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
-			not st.editing and ui.button{key = "new", label = "Save setup…", on_press = ui.intent("edit", {id = "", name = "", harness = ""}), disabled = not p.project}),
+			undo and ui.button{key = "undo", h = 27, pad = {0, 8}, fg = "hi", bg = "selected", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
+			not st.editing and ui.button{key = "new", h = 27, pad = {0, 8}, label = "Save setup…", icon = "plus", bg = "sel", fg = "hi", on_press = ui.intent("edit", {id = "", name = "", harness = ""}), disabled = not p.project}),
 		(p.error or "") ~= "" and ui.text{key = "error", p.error, tone = "error", wrap = true, role = "alert"},
 		st.editing and editor(p, st),
 		#cards == 0 and ui.text{key = "empty", "No setups saved yet", tone = "muted"},

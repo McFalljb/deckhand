@@ -28,9 +28,10 @@ end
 local SECTIONS = {
 	{id = "chat", name = "Chat"},
 	{id = "inbox", name = "Inbox"},
-	{id = "insights", name = "Insights"},
+	{id = "insights", name = "Cases"},
 	{id = "memory", name = "Memory"},
 	{id = "log", name = "Ship's Log", short = "Log"},
+	{id = "controls", name = "Controls"},
 	{id = "tools", name = "Tools & Instructions", short = "Tools"},
 	{id = "mods", name = "Mods"},
 	{id = "jobs", name = "Jobs"},
@@ -70,7 +71,7 @@ local function chat(p)
 	return ui.column{key = "start", grow = 1, gap = 8, align = "center", justify = "center", role = "status", label = "Atlas is not running",
 		ui.text{key = "title", p.name .. " is not running", weight = "semibold"},
 		ui.text{key = "hint", "Start " .. p.name .. " to chat here", tone = "muted"},
-		ui.button{key = "start", label = "Start " .. p.name, on_press = deck.act("start_home", {})},
+		ui.button{key = "start", h = 27, pad = {0, 8}, label = "Start " .. p.name, on_press = deck.act("start_home", {})},
 	}
 end
 
@@ -84,7 +85,7 @@ local function card(p, st, c)
 		local kids = {}
 		if (c.preview or "") ~= "" then kids[#kids + 1] = ui.text{key = "preview", c.preview, wrap = true} end
 		if c.policy then
-			kids[#kids + 1] = ui.text{key = "policy", c.policy.kind .. ": " .. (c.policy.rule or "") .. " (threshold " .. (c.policy.threshold or 0) .. ")", wrap = true}
+			kids[#kids + 1] = ui.text{key = "policy", c.policy.kind:gsub("_", " ") .. ": " .. (c.policy.rule or "") .. " (threshold " .. (c.policy.threshold or 0) .. ")", wrap = true}
 			kids[#kids + 1] = ui.text{key = "check", "Would have fired in " .. (c.policy.would_fire or 0) .. " of " .. (c.policy.sessions or 0) .. " recent sessions", tone = "secondary", wrap = true}
 		end
 		if c.fix then
@@ -92,25 +93,26 @@ local function card(p, st, c)
 			if (c.fix.cause or "") ~= "" then kids[#kids + 1] = ui.text{key = "cause", c.fix.cause, tone = "secondary", wrap = true} end
 		end
 		if (c.custom or "") ~= "" then kids[#kids + 1] = ui.text{key = "custom", "Runs " .. c.custom, wrap = true} end
-		if (c.scope or "") ~= "" then kids[#kids + 1] = ui.text{key = "scope", c.scope, tone = "muted", wrap = true} end
 		if (c.conflict or "") ~= "" then kids[#kids + 1] = ui.text{key = "conflict", c.conflict, tone = "waiting", wrap = true} end
-		details = ui.column{key = "details", gap = 2, pad = 6, bg = "bg_field", radius = "radius.sm", table.unpack(kids)}
+		details = ui.column{key = "details", gap = 5, pad = 10, bg = "bg_field", radius = "radius.md", table.unpack(kids)}
 	end
-	return N(ui.column, {key = "card:" .. c.id, gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "listitem", label = c.summary},
+	return N(ui.column, {key = "card:" .. c.id, gap = 7, pad = {11, 13}, bg = retired and "rail" or "pop", border = "line", radius = "radius.md", role = "listitem", label = c.summary},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
-			ui.badge{key = "kind", retired and (c.kind .. " (retired)") or (KIND_NAMES[c.kind] or c.kind), tone = retired and "muted" or "accent"},
-			ui.badge{key = "origin", c.provenance or "atlas", tone = "secondary"},
+			ui.badge{key = "kind", retired and (c.kind:gsub("_", " ") .. " · retired") or (KIND_NAMES[c.kind] or c.kind), tone = retired and "muted" or "accent"},
+			ui.text{key = "origin", c.provenance or "Atlas", tone = "secondary", wrap = true},
+			(c.scope or "") ~= "" and ui.text{key = "scope", c.scope, tone = "secondary", wrap = true},
 			c.case and ui.badge{key = "case", "Case · " .. (c.case.status or ""), tone = "muted"},
 			(c.seen_sessions or 0) > 1 and ui.text{key = "seen", "seen in " .. c.seen_sessions .. " sessions", tone = "muted"}),
-		ui.text{key = "summary", c.summary ~= "" and c.summary or c.id, weight = "medium", wrap = true},
+		ui.text{key = "summary", c.summary ~= "" and c.summary or c.id, weight = "semibold", fg = retired and "muted" or "fg", wrap = true},
 		(c.why or "") ~= "" and not retired and ui.text{key = "why", c.why, tone = "secondary", wrap = true},
-		retired and ui.text{key = "retired", "This legacy learning proposal was retired; dismiss it.", tone = "muted", wrap = true},
+		retired and ui.text{key = "retired", "No longer available for approval.", tone = "muted", wrap = true},
 		details,
-		N(ui.row, {key = "actions", gap = 4, wrap = true},
-			not retired and ui.button{key = "approve", label = "Approve", disabled = web, on_press = deck.act("proposal_approve", {id = c.id})},
-			ui.button{key = "dismiss", label = "Dismiss", disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id})},
-			not retired and ui.button{key = "never", label = "Don't suggest again", disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id, remember = true})},
-			not retired and ui.button{key = "preview", label = open and "Hide preview" or "Preview", on_press = ui.intent("preview", {id = c.id})},
+		N(ui.row, {key = "actions", gap = 4, justify = "end", wrap = true},
+			not retired and ui.button{key = "approve", h = 27, pad = {0, 8}, label = "Approve", bg = "sel", fg = "hi", disabled = web, on_press = deck.act("proposal_approve", {id = c.id})},
+			ui.button{key = "dismiss", h = 27, pad = {0, 8}, label = "Dismiss", disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id})},
+			not retired and ui.button{key = "never", h = 27, pad = {0, 8}, label = "Don't suggest again", tone = "secondary", disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id, remember = true})},
+			not retired and ui.button{key = "chat", h = 27, pad = {0, 8}, label = "Open chat", fg = "purple", on_press = ui.intent("section", {id = "chat", serial = p.want_serial})},
+			not retired and ui.button{key = "preview", h = 27, pad = {0, 8}, fg = "hi", label = open and "Hide preview" or "Preview", on_press = ui.intent("preview", {id = c.id})},
 			here_only(web)))
 end
 
@@ -121,10 +123,10 @@ local function inbox(p, st)
 	end
 	local undo = (p.undo.change_id or 0) > 0
 	return N(ui.column, {key = "inbox", gap = 8, role = "region", label = "Inbox"},
-		N(ui.row, {key = "head", gap = 6, align = "center"},
+		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.text{key = "title", #active .. " to decide", weight = "semibold"},
 			ui.spacer{key = "gap", grow = 1},
-			undo and ui.button{key = "undo", label = "Undo last approval", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})}),
+			undo and ui.button{key = "undo", h = 27, pad = {0, 8}, fg = "hi", bg = "selected", label = "Undo last approval", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})}),
 		(p.inbox.error or "") ~= "" and ui.text{key = "error", p.inbox.error, tone = "error", wrap = true, role = "alert"},
 		#active == 0 and ui.text{key = "empty", "Nothing waiting for you", tone = "muted"},
 		#active > 0 and ui.column{key = "active", gap = 6, role = "list", table.unpack(active)},
@@ -136,25 +138,26 @@ end
 local function case_row(p, st, c)
 	local web = p.web
 	local open = c.group == "open"
-	return N(ui.column, {key = "case:" .. c.id, gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "listitem", label = c.title},
+	return N(ui.column, {key = "case:" .. c.id, gap = 7, pad = {11, 13}, bg = "pop", border = "line", radius = "radius.md", role = "listitem", label = c.title},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.badge{key = "tier", "Tier " .. (c.tier or 0), tone = c.tier == 1 and "error" or "muted"},
-			ui.text{key = "title", c.title, weight = "medium", wrap = true},
+			ui.text{key = "title", c.title, weight = "semibold", wrap = true},
+			ui.badge{key = "occurrences", (c.occurrences or 0) .. (c.occurrences == 1 and " occurrence" or " occurrences"), tone = "accent"},
 			ui.badge{key = "status", c.status, tone = c.investigating and "running" or "secondary"},
 			c.muted and ui.badge{key = "muted", "Muted", tone = "muted"}),
-		ui.text{key = "facts", (c.occurrences or 0) .. " occurrences · " .. (c.sessions or 0) .. " sessions · " .. (c.friction_minutes or 0) .. " min lost",
+		ui.text{key = "facts", (c.sessions or 0) .. " sessions · " .. (c.friction_minutes or 0) .. " min lost",
 			tone = "secondary", wrap = true},
 		(c.evidence_summary or "") ~= "" and ui.text{key = "evidence", c.evidence_summary, tone = "muted", wrap = true},
 		(c.cause or "") ~= "" and ui.text{key = "cause", "Cause: " .. c.cause, wrap = true},
-		N(ui.row, {key = "actions", gap = 4, wrap = true},
-			open and ui.button{key = "investigate", label = c.investigating and "Investigating…" or "Investigate", disabled = web or c.investigating,
+		N(ui.row, {key = "actions", gap = 4, justify = "end", wrap = true},
+			open and ui.button{key = "investigate", h = 27, pad = {0, 8}, label = c.investigating and "Investigating…" or "Investigate", disabled = web or c.investigating,
 				on_press = deck.act("atlas_investigate", {case_id = c.id})},
-			open and not c.breakage and ui.button{key = "mute", label = "Mute 30 days", disabled = web, on_press = deck.act("atlas_case_mute", {case_id = c.id, days = 30})},
-			c.muted and ui.button{key = "unmute", label = "Unmute", disabled = web, on_press = deck.act("atlas_case_unmute", {case_id = c.id})},
-			c.group ~= "closed" and ui.button{key = "resolve", label = "Resolve", disabled = web, on_press = deck.act("atlas_case_resolve", {case_id = c.id})},
-			c.fix_session and ui.button{key = "fix", label = "Preview Fix Session", on_press = deck.act("atlas_fix_session_preview", {case_id = c.id})},
-			c.fix_isolated and ui.button{key = "fix_isolated", label = "Preview in a worktree", on_press = deck.act("atlas_fix_session_preview", {case_id = c.id, isolate = true})},
-			ui.button{key = "issue", label = "Draft issue", on_press = deck.act("atlas_case_issue_draft", {case_id = c.id})},
+			open and not c.breakage and ui.button{key = "mute", h = 27, pad = {0, 8}, label = "Mute 30 days", disabled = web, on_press = deck.act("atlas_case_mute", {case_id = c.id, days = 30})},
+			c.muted and ui.button{key = "unmute", h = 27, pad = {0, 8}, label = "Unmute", disabled = web, on_press = deck.act("atlas_case_unmute", {case_id = c.id})},
+			c.group ~= "closed" and ui.button{key = "resolve", h = 27, pad = {0, 8}, label = "Close", disabled = web, on_press = deck.act("atlas_case_resolve", {case_id = c.id})},
+			c.fix_session and ui.button{key = "fix", h = 27, pad = {0, 8}, label = "Open fix session…", bg = "sel", fg = "hi", on_press = deck.act("atlas_fix_session_preview", {case_id = c.id})},
+			c.fix_isolated and ui.button{key = "fix_isolated", h = 27, pad = {0, 8}, label = "Preview in worktree…", fg = "hi", on_press = deck.act("atlas_fix_session_preview", {case_id = c.id, isolate = true})},
+			ui.button{key = "issue", h = 27, pad = {0, 8}, label = "Draft issue", on_press = deck.act("atlas_case_issue_draft", {case_id = c.id})},
 			here_only(web)))
 end
 
@@ -162,16 +165,16 @@ local function finding_row(f)
 	local acts = {}
 	for _, a in ipairs(f.actions or {}) do
 		local x = FINDING_ACTS[a]
-		if x then acts[#acts + 1] = ui.button{key = "act:" .. a, label = x[1], on_press = deck.act(x[2], with(x[3], {id = f.id, v = f.v}))} end
+		if x then acts[#acts + 1] = ui.button{key = "act:" .. a, h = 27, pad = {0, 8}, label = x[1], on_press = deck.act(x[2], with(x[3], {id = f.id, v = f.v}))} end
 	end
-	return N(ui.column, {key = "finding:" .. f.id, gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "listitem", label = f.title},
+	return N(ui.column, {key = "finding:" .. f.id, gap = 7, pad = {11, 13}, bg = "pop", border = "line", radius = "radius.md", role = "listitem", label = f.title},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.text{key = "title", f.title, weight = "medium", wrap = true},
 			ui.badge{key = "status", f.status, tone = "secondary"},
 			(f.lane or "") ~= "" and ui.badge{key = "lane", f.lane, tone = "running"}),
 		(f.cause or "") ~= "" and ui.text{key = "cause", f.cause, tone = "secondary", wrap = true},
 		(f.blocker or "") ~= "" and ui.text{key = "blocker", f.blocker, tone = "waiting", wrap = true},
-		#acts > 0 and ui.row{key = "actions", gap = 4, wrap = true, table.unpack(acts)})
+		#acts > 0 and ui.row{key = "actions", gap = 4, justify = "end", wrap = true, table.unpack(acts)})
 end
 
 local function insights(p, st)
@@ -186,14 +189,14 @@ local function insights(p, st)
 	end
 	local tabs = {}
 	for _, g in ipairs({{"open", "Open"}, {"muted", "Muted"}, {"closed", "Closed"}}) do
-		tabs[#tabs + 1] = ui.tab{key = "filter:" .. g[1], label = g[2] .. " " .. counts[g[1]], active = st.cases == g[1], on_press = ui.intent("cases", {group = g[1]})}
+		tabs[#tabs + 1] = ui.tab{key = "filter:" .. g[1], h = 27, pad = {0, 8}, label = g[2] .. " " .. counts[g[1]], active = st.cases == g[1], bg = st.cases == g[1] and "sel" or nil, on_press = ui.intent("cases", {group = g[1]})}
 	end
-	return N(ui.column, {key = "insights", gap = 8, role = "region", label = "Insights"},
+	return N(ui.column, {key = "insights", gap = 8, role = "region", label = "Cases"},
 		ui.tabs{key = "filters", label = "Cases", table.unpack(tabs)},
 		(p.cases.error or "") ~= "" and ui.text{key = "error", p.cases.error, tone = "error", wrap = true, role = "alert"},
 		ui.column{key = "cases", gap = 6, role = "list", table.unpack(rows)},
 		#rows == 0 and ui.text{key = "empty", "No cases here", tone = "muted"},
-		ui.text{key = "findings_title", "Loop v4 Findings", weight = "semibold"},
+		ui.text{key = "findings_title", "Findings", weight = "semibold"},
 		(p.findings.error or "") ~= "" and ui.text{key = "findings_error", p.findings.error, tone = "error", wrap = true},
 		ui.column{key = "findings", gap = 6, role = "list", table.unpack(finds)},
 		#finds == 0 and ui.text{key = "findings_empty", "No findings here", tone = "muted"})
@@ -219,7 +222,7 @@ local function memory(p, st)
 				ui.badge{key = "kind", x.kind, tone = "secondary"},
 				ui.text{key = "preview", x.preview, wrap = true, grow = 1},
 				x.locked and ui.badge{key = "locked", "Locked", tone = "muted"},
-				ui.button{key = "lock", label = x.locked and "Unlock" or "Lock", disabled = web,
+				ui.button{key = "lock", h = 27, pad = {0, 8}, label = x.locked and "Unlock" or "Lock", disabled = web,
 					on_press = deck.act("memory_curate", {op = x.locked and "unlock" or "lock", id = x.id, version = x.version})})
 		end
 	end
@@ -231,39 +234,65 @@ local function memory(p, st)
 			here_only(web)),
 		ui.text{key = "stats", (m.total or 0) .. " notes · USER.md " .. (caps.user_used or 0) .. "/" .. (caps.user_cap or 0) .. " · MEMORY.md " .. (caps.memory_used or 0) .. "/" .. (caps.memory_cap or 0)
 			.. " · transcripts kept " .. ((m.fts_retention_days or 0) == 0 and "forever" or (m.fts_retention_days .. " days")), tone = "muted", wrap = true},
-		N(ui.row, {key = "index", gap = 6, align = "center"},
+		N(ui.row, {key = "index", gap = 6, wrap = true, align = "center"},
 			m.indexing and ui.badge{key = "indexing", "Indexing…", tone = "running"},
-			ui.button{key = "rebuild", label = "Rebuild index", disabled = m.indexing, on_press = deck.act("memory_rebuild", {async = true})}),
-		ui.field{key = "search", value = st.query, placeholder = "Search notes", on_change = ui.intent("query")},
-		N(ui.row, {key = "remember", gap = 4, align = "center"},
-			ui.field{key = "text", value = st.remember, placeholder = "Remember…", grow = 1, on_change = ui.intent("remember")},
-			ui.button{key = "save", label = "Remember", disabled = st.remember == "", on_press = deck.act("remember", {text = st.remember})}),
+			ui.button{key = "rebuild", h = 27, pad = {0, 8}, label = "Rebuild index", disabled = m.indexing, on_press = deck.act("memory_rebuild", {async = true})}),
+		ui.field{key = "search", bg = "bg_field", value = st.query, placeholder = "Search notes", on_change = ui.intent("query")},
+		N(ui.row, {key = "remember", gap = 4, wrap = true, align = "center"},
+			ui.field{key = "text", bg = "bg_field", value = st.remember, placeholder = "Remember…", grow = 1, on_change = ui.intent("remember")},
+			ui.button{key = "save", h = 27, pad = {0, 8}, fg = "hi", bg = "sel", label = "Remember", disabled = st.remember == "", on_press = deck.act("remember", {text = st.remember})}),
 		(m.error or "") ~= "" and ui.text{key = "error", m.error, tone = "error", wrap = true},
 		ui.column{key = "notes", gap = 2, role = "list", table.unpack(notes)},
 		#notes == 0 and ui.text{key = "empty", st.query ~= "" and "No notes match" or "No notes yet", tone = "muted"})
 end
 
 -- ---- Ship's Log ----
+-- The sandbox has no OS clock. Convert Unix seconds to a UTC civil date using
+-- March-based years, so leap day falls at the end of each 400-year cycle.
+local function timestamp(ts)
+	local days = ts // 86400 + 719468
+	local era, day = days // 146097, days % 146097
+	local y = (day - day // 1460 + day // 36524 - day // 146096) // 365
+	day = day - (365 * y + y // 4 - y // 100)
+	local m = (5 * day + 2) // 153
+	return string.format("%04d-%02d-%02d · %02d:%02d UTC", era * 400 + y + (m >= 10 and 1 or 0),
+		(m + 2) % 12 + 1, day - (153 * m + 2) // 5 + 1, ts // 3600 % 24, ts // 60 % 60)
+end
+
+local function controls(p)
+	local s, web = p.safety, p.web
+	return N(ui.row, {key = "safety", gap = 8, pad = 10, bg = "rail", radius = "radius.md", border = "line", wrap = true, role = "group", label = "Safety"},
+		ui.toggle{key = "learning", label = "Learning paused", on = s.learning_paused, disabled = web and s.learning_paused,
+			on_toggle = deck.act("set_learning_paused", {paused = not s.learning_paused})},
+		ui.toggle{key = "mods", label = "Mods paused", on = s.mods_paused, disabled = web and s.mods_paused,
+			on_toggle = deck.act("set_mods_paused", {paused = not s.mods_paused})},
+		ui.badge{key = "dial", "Mods · " .. (s.dial_mods or "—"), tone = "muted"},
+		ui.badge{key = "memory_dial", "Memory · " .. (s.dial_atlas_memory or "—"), tone = "muted"},
+		ui.badge{key = "skills_dial", "Skills · " .. (s.dial_atlas_skills or "—"), tone = "muted"},
+		ui.button{key = "check", h = 27, pad = {0, 8}, label = "Check integrity", on_press = deck.act("ledger_check", {})})
+end
+
 local function ship_log(p, st)
-	local lg, s, web = p.log, p.safety, p.web
+	local lg, web = p.log, p.web
 	local rows = {}
 	for _, c in ipairs(lg.items or {}) do
 		if st.log_kind == "all" or c.kind == st.log_kind then
-			rows[#rows + 1] = N(ui.column, {key = "change:" .. c.change_id, gap = 2, pad = {4, 8}, role = "listitem", label = c.summary},
+			rows[#rows + 1] = N(ui.column, {key = "change:" .. c.change_id, gap = 5, pad = {9, 12}, bg = "pop", border = "line", radius = "radius.md", role = "listitem", label = c.summary},
 				N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+					(c.ts or 0) > 0 and ui.badge{key = "time", timestamp(c.ts), tone = "secondary"},
 					ui.badge{key = "actor", c.actor ~= "" and c.actor or "unknown", tone = c.actor == "user" and "secondary" or "accent"},
 					ui.badge{key = "kind", c.kind, tone = "muted"},
 					ui.text{key = "action", c.action, tone = "secondary"},
-					ui.text{key = "entry", c.entry, lines = 1},
+					ui.text{key = "entry", c.entry, tone = "secondary", wrap = true},
 					ui.spacer{key = "gap", grow = 1},
 					ui.text{key = "id", "#" .. c.change_id, tone = "muted"},
-					c.undoable and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = c.change_id})}),
-				(c.summary or "") ~= "" and ui.text{key = "summary", c.summary, tone = "muted", wrap = true})
+					c.undoable and ui.button{key = "undo", h = 27, pad = {0, 8}, fg = "hi", bg = "selected", label = "Undo", on_press = deck.act("ledger_undo", {change_id = c.change_id})}),
+				(c.summary or "") ~= "" and ui.text{key = "summary", c.summary, weight = "medium", wrap = true})
 		end
 	end
 	local kinds = {}
 	for _, k in ipairs(LOG_KINDS) do
-		kinds[#kinds + 1] = ui.tab{key = "kind:" .. k, label = k == "all" and "All" or k, active = st.log_kind == k, on_press = ui.intent("log_kind", {kind = k})}
+		kinds[#kinds + 1] = ui.tab{key = "kind:" .. k, h = 27, pad = {0, 8}, label = k == "all" and "All" or k, active = st.log_kind == k, bg = st.log_kind == k and "sel" or nil, on_press = ui.intent("log_kind", {kind = k})}
 	end
 	local adopted = {}
 	for _, a in ipairs(lg.adoptions or {}) do
@@ -272,19 +301,13 @@ local function ship_log(p, st)
 			ui.text{key = "name", a.name, weight = "medium"},
 			ui.text{key = "harness", a.harness, tone = "secondary"},
 			a.restored and ui.badge{key = "restored", "Restored", tone = "muted"},
-			not a.restored and ui.button{key = "restore", label = "Restore", disabled = web, on_press = deck.act("adoption_restore", {id = a.id})})
+			not a.restored and ui.button{key = "restore", h = 27, pad = {0, 8}, label = "Restore", disabled = web, on_press = deck.act("adoption_restore", {id = a.id})})
 	end
 	return N(ui.column, {key = "log", gap = 8, role = "region", label = "Ship's Log"},
-		N(ui.row, {key = "safety", gap = 8, wrap = true, role = "group", label = "Safety"},
-			ui.toggle{key = "learning", label = "Learning paused", on = s.learning_paused, disabled = web and s.learning_paused,
-				on_toggle = deck.act("set_learning_paused", {paused = not s.learning_paused})},
-			ui.toggle{key = "mods", label = "Mods paused", on = s.mods_paused, disabled = web and s.mods_paused,
-				on_toggle = deck.act("set_mods_paused", {paused = not s.mods_paused})},
-			ui.badge{key = "dial", "Dial: mods " .. (s.dial_mods or "") .. " · memory " .. (s.dial_atlas_memory or "") .. " · skills " .. (s.dial_atlas_skills or ""), tone = "muted"},
-			ui.button{key = "check", label = "Check integrity", on_press = deck.act("ledger_check", {})}),
+		controls(p),
 		ui.scroll{key = "kinds", axis = "x", ui.tabs{key = "list", label = "Kind", table.unpack(kinds)}},
 		(lg.error or "") ~= "" and ui.text{key = "error", lg.error, tone = "error", wrap = true, role = "alert"},
-		ui.column{key = "changes", gap = 2, role = "list", table.unpack(rows)},
+		ui.column{key = "changes", gap = 7, role = "list", table.unpack(rows)},
 		#rows == 0 and ui.text{key = "empty", "No changes recorded", tone = "muted"},
 		#adopted > 0 and ui.text{key = "adoptions_title", "Adopted", weight = "semibold"},
 		#adopted > 0 and ui.column{key = "adoptions", gap = 2, role = "list", table.unpack(adopted)})
@@ -296,7 +319,7 @@ local function mods(p)
 	for _, m in ipairs(p.mods.items or {}) do
 		local stt = MOD_STATES[m.status] or {m.status, "muted"}
 		local held = m.status == "disabled" or m.status == "disabled_blame"
-		rows[#rows + 1] = N(ui.column, {key = "mod:" .. m.id, gap = 2, pad = {6, 8}, role = "listitem", label = m.name},
+		rows[#rows + 1] = N(ui.column, {key = "mod:" .. m.id, gap = 6, pad = {10, 12}, bg = "pop", border = "line", radius = "radius.md", role = "listitem", label = m.name},
 			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 				ui.text{key = "name", m.name ~= "" and m.name or m.id, weight = "medium"},
 				(m.version or "") ~= "" and ui.text{key = "version", "v" .. m.version, tone = "muted"},
@@ -305,12 +328,12 @@ local function mods(p)
 			(m.description or "") ~= "" and ui.text{key = "description", m.description, tone = "secondary", wrap = true},
 			#(m.pending_caps or {}) > 0 and ui.text{key = "caps", "Asks for: " .. table.concat(m.pending_caps, ", "), tone = "waiting", wrap = true},
 			(m.last_error or "") ~= "" and ui.text{key = "last_error", m.last_error, tone = "error", wrap = true},
-			N(ui.row, {key = "actions", gap = 4, wrap = true},
-				(m.status == "pending_approval" or held) and ui.button{key = "approve", label = held and "Enable" or "Approve", disabled = web,
+			N(ui.row, {key = "actions", gap = 4, justify = "end", wrap = true},
+				(m.status == "pending_approval" or held) and ui.button{key = "approve", h = 27, pad = {0, 8}, label = held and "Enable" or "Approve", disabled = web,
 					on_press = deck.act("mod_approve", {id = m.id, hash = m.hash})},
-				m.status ~= "disabled" and ui.button{key = "disable", label = "Disable", on_press = deck.act("mod_disable", {id = m.id})},
-				ui.button{key = "revert", label = "Revert", on_press = deck.act("mod_revert", {id = m.id})},
-				ui.button{key = "reload", label = "Reload", disabled = web, on_press = deck.act("mod_reload", {id = m.id})},
+				m.status ~= "disabled" and ui.button{key = "disable", h = 27, pad = {0, 8}, label = "Disable", on_press = deck.act("mod_disable", {id = m.id})},
+				ui.button{key = "revert", h = 27, pad = {0, 8}, label = "Revert", on_press = deck.act("mod_revert", {id = m.id})},
+				ui.button{key = "reload", h = 27, pad = {0, 8}, label = "Reload", disabled = web, on_press = deck.act("mod_reload", {id = m.id})},
 				here_only(web)))
 	end
 	return N(ui.column, {key = "mods", gap = 8, role = "region", label = "Mods"},
@@ -318,9 +341,9 @@ local function mods(p)
 			ui.text{key = "title", #rows .. " mods", weight = "semibold"},
 			p.mods.paused and ui.badge{key = "paused", "Paused", tone = "waiting"},
 			ui.spacer{key = "gap", grow = 1},
-			ui.button{key = "reload_all", label = "Reload all", disabled = web, on_press = deck.act("mod_reload", {})}),
+			ui.button{key = "reload_all", h = 27, pad = {0, 8}, label = "Reload all", disabled = web, on_press = deck.act("mod_reload", {})}),
 		(p.mods.error or "") ~= "" and ui.text{key = "error", p.mods.error, tone = "error", wrap = true},
-		ui.column{key = "list", gap = 2, role = "list", table.unpack(rows)},
+		ui.column{key = "list", gap = 7, role = "list", table.unpack(rows)},
 		#rows == 0 and ui.text{key = "empty", "No mods", tone = "muted"})
 end
 
@@ -330,6 +353,7 @@ local function section(p, st, s)
 	if s == "insights" then return insights(p, st) end
 	if s == "memory" then return memory(p, st) end
 	if s == "log" then return ship_log(p, st) end
+	if s == "controls" then return controls(p) end
 	if s == "mods" then return mods(p) end
 	if s == "tools" then
 		return ui.column{key = "tools_instructions", gap = 12,
@@ -346,19 +370,24 @@ local function switcher(p, st, compact, sec)
 	for _, s in ipairs(SECTIONS) do
 		local label = compact and (s.short or s.name) or s.name
 		if s.id == "inbox" and p.pending > 0 then label = label .. " " .. p.pending end
-		tabs[#tabs + 1] = ui.tab{key = "section:" .. s.id, label = label, active = sec == s.id,
+		tabs[#tabs + 1] = ui.tab{key = "section:" .. s.id, h = 27, pad = {0, 8}, label = label, active = sec == s.id,
+			bg = sec == s.id and "sel" or nil, fg = sec == s.id and "hi" or "muted",
 			on_press = ui.intent("section", {id = s.id, serial = p.want_serial})}
 	end
 	return ui.scroll{key = "sections", axis = "x", ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}}
 end
 
 local function header(p)
-	return N(ui.row, {key = "header", gap = 6, align = "center", wrap = true, role = "status", label = p.name},
-		ui.text{key = "name", p.name, weight = "semibold"},
-		ui.badge{key = "running", p.tab ~= 0 and "Running" or "Not running", tone = p.tab ~= 0 and "running" or "muted"},
-		p.health.paused and ui.badge{key = "health", "Paused: " .. ((p.health.error or "") ~= "" and p.health.error or "model unavailable"), tone = "error"},
-		p.health.paused and not p.web and ui.button{key = "retry", label = "Retry", on_press = deck.act("atlas_health_retry", {})},
-		p.safety.learning_paused and ui.badge{key = "learning", "Learning paused", tone = "waiting"})
+	local s = p.safety
+	return N(ui.row, {key = "header", gap = 7, align = "center", wrap = true, role = "status", label = p.name},
+		ui.text{key = "name", "✦ " .. p.name, weight = "semibold", fg = "purple"},
+		ui.badge{key = "running", p.tab ~= 0 and "Running" or "Not running", tone = p.tab ~= 0 and "done" or "muted"},
+		p.health.paused and ui.badge{key = "health", "Paused", tone = "error"},
+		p.health.paused and ui.text{key = "reason", (p.health.error or "") ~= "" and p.health.error or "Model unavailable", tone = "error", wrap = true},
+		p.health.paused and not p.web and ui.button{key = "retry", h = 27, pad = {0, 8}, label = "Retry", on_press = deck.act("atlas_health_retry", {})},
+		ui.spacer{key = "gap", grow = 1},
+		ui.badge{key = "learning", s.learning_paused and "Learning paused" or (s.atlas_learns and "Learning on" or "Learning off"), tone = s.learning_paused and "waiting" or "secondary"},
+		ui.badge{key = "mods", s.mods_paused and "Mods paused" or (s.mods_enabled and "Mods on" or "Mods off"), tone = s.mods_paused and "waiting" or "secondary"})
 end
 
 -- The section shown: one an Atlas action asked for (deck.view.window, the window's atlas_tab_*
@@ -370,9 +399,10 @@ end
 
 local function body(p, st, compact)
 	local sec = shown(p, st)
-	return ui.column{key = "atlas", gap = 8, grow = 1, pad = compact and 6 or 12, role = "main", label = "Atlas",
+	return ui.column{key = "atlas", bg = "bg", gap = 10, grow = 1, pad = compact and 8 or 14, role = "main", label = "Atlas",
 		header(p),
 		switcher(p, st, compact, sec),
+		ui.separator{key = "section_line"},
 		sec == "chat" and section(p, st, sec) or ui.scroll{key = "content", grow = 1, section(p, st, sec)},
 	}
 end

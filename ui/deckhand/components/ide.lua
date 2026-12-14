@@ -32,7 +32,7 @@ local function project_files(p, st)
 	if q ~= "" then
 		for _, e in ipairs(p.entries) do
 			if not e.dir and #rows < 200 and matches(q, e.rel or e.name) then
-				rows[#rows + 1] = ui.tree_item{key = "path:" .. (e.rel or e.name), label = e.name, desc = e.rel,
+				rows[#rows + 1] = ui.tree_item{key = "path:" .. (e.rel or e.name), label = e.name, icon = "file", desc = e.rel,
 					on_press = deck.act("open_file", {path = e.path}), on_context = ui.intent("rename", {path = e.path, rel = e.rel or e.name})}
 			end
 		end
@@ -44,21 +44,21 @@ local function project_files(p, st)
 			while #stack > 1 and rel:sub(1, #stack[#stack].rel + 1) ~= stack[#stack].rel .. "/" do
 				local top = table.remove(stack)
 				local parent = stack[#stack].kids
-				parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name,
+				parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name, icon = "folder", tone = "secondary", weight = "medium",
 					on_context = ui.intent("rename", {path = top.path, rel = top.rel}), table.unpack(top.kids)}
 			end
 			if e.dir then
 				stack[#stack + 1] = {rel = rel, name = e.name, path = e.path, kids = {}}
 			else
 				local kids = stack[#stack].kids
-				kids[#kids + 1] = ui.tree_item{key = "path:" .. rel, label = e.name, on_press = deck.act("open_file", {path = e.path}),
+				kids[#kids + 1] = ui.tree_item{key = "path:" .. rel, label = e.name, icon = "file", on_press = deck.act("open_file", {path = e.path}),
 					on_context = ui.intent("rename", {path = e.path, rel = rel})}
 			end
 		end
 		while #stack > 1 do
 			local top = table.remove(stack)
 			local parent = stack[#stack].kids
-			parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name,
+			parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name, icon = "folder", tone = "secondary", weight = "medium",
 				on_context = ui.intent("rename", {path = top.path, rel = top.rel}), table.unpack(top.kids)}
 		end
 	end
@@ -71,9 +71,10 @@ end
 -- New file, New folder and Rename: a name inside the project's folder (p.root), then the command.
 local function file_ops(p, st)
 	if p.root == "" then return false end
-	local bar = ui.row{key = "file_ops", gap = 4, wrap = true,
-		ui.button{key = "new_file", label = "New file", selected = st.op == "file", on_press = ui.intent("op", {op = "file"})},
-		ui.button{key = "new_folder", label = "New folder", selected = st.op == "folder", on_press = ui.intent("op", {op = "folder"})},
+	local bar = ui.row{key = "file_ops", gap = 3, wrap = true, role = "toolbar", label = "Project files",
+		ui.button{key = "new_file", h = 27, pad = {0, 5}, label = "File", icon = "new_file", fg = "hi", selected = st.op == "file", on_press = ui.intent("op", {op = "file"})},
+		ui.button{key = "new_folder", h = 27, pad = {0, 5}, label = "Folder", icon = "new_folder", fg = "hi", selected = st.op == "folder", on_press = ui.intent("op", {op = "folder"})},
+		ui.button{key = "refresh", h = 27, pad = {0, 5}, label = "Refresh", icon = "refresh", fg = "muted", on_press = {kind = "native", action = "files_refresh", args = {}}},
 	}
 	if st.op == "" then return bar end
 	local name = st.name:gsub("^/+", "")
@@ -85,11 +86,11 @@ local function file_ops(p, st)
 	elseif ok and st.op == "rename" then act = deck.act("rename_path", {from = st.from, to = target}) end
 	return ui.column{key = "file_ops_box", gap = 4,
 		bar,
-		ui.row{key = "file_form", gap = 4, align = "center",
-			ui.field{key = "file_name", value = st.name, grow = 1, on_change = ui.intent("name"),
-				placeholder = st.op == "rename" and "New name inside the project" or (st.op == "folder" and "Folder name (e.g. src/lib)" or "File name (e.g. src/main.odin)")},
-			ui.button{key = "file_go", label = st.op == "rename" and "Rename" or "Create", disabled = not ok, on_press = act},
-			ui.button{key = "file_cancel", label = "Cancel", on_press = ui.intent("op", {op = ""})},
+		ui.row{key = "file_form", gap = 5, pad = 6, bg = "pop", radius = "radius.md", border = "line", wrap = true,
+			ui.field{key = "file_name", w = 220, value = st.name, bg = "bg_field", on_change = ui.intent("name"),
+				placeholder = st.op == "rename" and "New path in project" or (st.op == "folder" and "Folder · src/lib" or "File · src/main.odin")},
+			ui.button{key = "file_go", h = 27, pad = {0, 8}, label = st.op == "rename" and "Rename" or "Create", bg = "sel", fg = "hi", disabled = not ok, on_press = act},
+			ui.button{key = "file_cancel", h = 27, pad = {0, 8}, label = "Cancel", tone = "secondary", on_press = ui.intent("op", {op = ""})},
 		},
 	}
 end
@@ -102,35 +103,40 @@ local function explorer(p, st, doc)
 			if d.dirty then marks[#marks + 1] = "●" end
 			marks[#marks + 1] = d.preview and "Preview" or "Pinned"
 			rows[#rows + 1] = ui.tree_item{key = "file:" .. d.tab, label = d.name ~= "" and d.name or d.title,
-				desc = table.concat(marks, " · "), selected = d.doc ~= 0 and d.doc == doc,
+				icon = d.kind == "markdown" and "file_doc" or "file_code", desc = table.concat(marks, " · "), selected = d.doc ~= 0 and d.doc == doc,
 				on_press = ui.intent("open", {doc = d.doc, tab = d.tab})}
 		end
 	end
 	for _, o in ipairs(p.open) do
 		if not p.in_session[o.id] and matches(st.filter, o.name) then
 			rows[#rows + 1] = ui.tree_item{key = "doc:" .. o.id, label = o.name, desc = o.dirty and "● Open elsewhere" or "Open elsewhere",
-				selected = o.id == doc, on_press = ui.intent("open", {doc = o.id, tab = 0})}
+				icon = "file", selected = o.id == doc, on_press = ui.intent("open", {doc = o.id, tab = 0})}
 		end
 	end
-	return ui.column{key = "explorer", gap = 8, w = 250, grow = 1, pad = 12, bg = "rail",
-		ui.text{key = "title", "Explorer", weight = "semibold", fg = "muted"},
-		ui.field{key = "filter", bg = "bg_field", value = st.filter, placeholder = "Filter files", on_change = ui.intent("filter")},
-		#rows > 0 and ui.tree{key = "files", label = "Open files", table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
-		ui.text{key = "find_title", "Find in project", weight = "semibold", fg = "muted"},
+	return ui.column{key = "explorer", gap = 7, w = 256, h = "grow", pad = {10, 9}, bg = "rail",
+		ui.text{key = "title", "Explorer", weight = "semibold"},
+		ui.row{key = "search", pad = {0, 6}, bg = "bg_field", border = "line", radius = "radius.md", align = "center",
+			ui.icon{key = "icon", name = "search", fg = "muted"},
+			ui.field{key = "filter", bg = "bg_field", border = "bg_field", w = "grow", value = st.filter, placeholder = "Filter files", on_change = ui.intent("filter")},
+		},
+		#rows > 0 and ui.scroll{key = "open_scroll", max_h = 160, ui.tree{key = "files", label = "Open files", gap = 2, table.unpack(rows)}} or ui.text{key = "empty", "No open files", tone = "muted"},
+		ui.separator{key = "open_line"},
+		ui.text{key = "find_title", "Find in project", weight = "semibold", tone = "secondary"},
 		ui.field{key = "find", bg = "bg_field", value = st.find, placeholder = "Search the project", on_change = ui.intent("find"),
 			on_submit = st.find ~= "" and deck.act("set_files_filter", {text = st.find}) or nil},
-		ui.text{key = "project_title", "Project files", weight = "semibold", fg = "muted"},
+		ui.text{key = "project_title", "Project files", weight = "semibold", tone = "secondary"},
 		file_ops(p, st),
 		project_files(p, st),
 	}
 end
 
 local function checkout(p, st)
-	local kids = {ui.text{key = "label", p.checkouts[1] and ("Checkout · " .. p.checkouts[1]) or "Checkout · the project's folder", tone = "secondary"},
+	local kids = {ui.icon{key = "branch", name = "branch", fg = "muted"},
+		ui.text{key = "label", wrap = true, p.checkouts[1] and ("Checkout · " .. p.checkouts[1]) or "Checkout · the project's folder", tone = "secondary"},
 		ui.spacer{key = "gap", grow = 1},
-		ui.button{key = "changes", label = "Changes", disabled = p.session == 0, on_press = p.session ~= 0 and deck.act("changes_open", {session = p.session}) or nil},
+		ui.button{key = "changes", h = 27, pad = {0, 8}, label = "Changes", bg = "sel", fg = "hi", disabled = p.session == 0, on_press = p.session ~= 0 and deck.act("changes_open", {session = p.session}) or nil},
 	}
-	return ui.row{key = "checkout", pad = {4, 14}, gap = 6, align = "center", table.unpack(kids)}
+	return ui.row{key = "checkout", wrap = true, bg = "rail", pad = {5, 12}, gap = 6, align = "center", table.unpack(kids)}
 end
 
 local function editor(d, st)
@@ -141,17 +147,18 @@ local function editor(d, st)
 	local md = d.kind == "markdown"
 	local bar = {ui.text{key = "name", (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title), weight = "medium"},
 		ui.spacer{key = "gap", grow = 1}}
-	if d.preview then bar[#bar + 1] = ui.button{key = "keep", label = "Keep open", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
+	if d.preview then bar[#bar + 1] = ui.button{key = "keep", h = 27, pad = {0, 8}, label = "Keep open", bg = "sel", fg = "hi", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
 	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = st.source, on_toggle = ui.intent("source")} end
 	bar[#bar + 1] = ui.toggle{key = "outline", label = "Outline", on = st.outline, on_toggle = ui.intent("outline")}
-	return ui.column{key = "document", grow = 1, gap = 4,
-		ui.row{key = "doc_bar", pad = {4, 14}, gap = 6, align = "center", table.unpack(bar)},
-		ui.row{key = "doc_body", grow = 1, gap = 6,
+	return ui.column{key = "document", grow = 1, bg = "bg",
+		ui.row{key = "doc_bar", wrap = true, bg = "rail", pad = {5, 12}, gap = 6, align = "center", table.unpack(bar)},
+		ui.separator{key = "doc_line"},
+		ui.row{key = "doc_body", grow = 1,
 			ui.surface{key = "editor", kind = (md and not st.source) and "markdown" or "editor", view = "doc:" .. d.doc, grow = 1, min_w = 200, min_h = 120},
-			st.outline and ui.column{key = "outline", w = 200, gap = 4,
+			st.outline and ui.column{key = "outline", w = 200, h = "grow", pad = 10, gap = 6, bg = "rail",
 				ui.text{key = "title", "Outline", weight = "semibold", fg = "muted"},
 				ui.text{key = "hint", "The editor lists this file's symbols; go to one with ⇧⌘O", tone = "muted", wrap = true},
-				ui.button{key = "goto", label = "Go to symbol…", on_press = deck.act("set_focus", {widget = "palette"})},
+				ui.button{key = "goto", h = 27, pad = {0, 8}, label = "Go to symbol…", on_press = deck.act("set_focus", {widget = "palette"})},
 			} or false,
 		},
 	}
@@ -190,7 +197,7 @@ return ui.component{
 	compact = function(p, st, ctx)
 		local rows = {}
 		for _, d in ipairs(p.docs) do
-			rows[#rows + 1] = ui.button{key = "file:" .. d.tab, label = (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title),
+			rows[#rows + 1] = ui.button{key = "file:" .. d.tab, h = 27, pad = {0, 8}, icon = "file", w = "grow", clip = true, selected = p.active == d.tab, label = (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title),
 				on_press = deck.act("focus_tab", {tab_id = d.tab})}
 		end
 		return ui.column{key = "ide", gap = 4,

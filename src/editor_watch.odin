@@ -238,9 +238,10 @@ editor_tick :: proc() {
 	}
 	if len(editors) > 0 && time.tick_since(watch.last_poll) > core.EDITOR_POLL {
 		watch.last_poll = time.tick_now()
-		for id, e in editors {
-			editor_check_disk(e)
-			md_embeds_check_disk(md_view_of(id), e)
+		// by tab: a core document's reload waits for the core, and that wait may close tabs (doc_client.odin)
+		for id in editor_tabs_now() {
+			if e := editor_of(id); e != nil do editor_check_disk(e)
+			if e := editor_of(id); e != nil do md_embeds_check_disk(md_view_of(id), e)
 		}
 	}
 	// every editor on screen (any pane's: an outside change shows in its gutter there too)
@@ -259,8 +260,9 @@ editor_tick :: proc() {
 editor_path_changed :: proc(path: string, flags: u32 = 0) {
 	core.fs_model_changed(path, flags)
 	in_git := strings.contains(path, "/.git/") || strings.has_suffix(path, "/.git")
-	for _, e in editors {
-		if e.view != .File do continue
+	for id in editor_tabs_now() {
+		e := editor_of(id)
+		if e == nil || e.view != .File do continue // (closed by an earlier one's wait: doc_client.odin)
 		rp := core.fs_real(e.path)
 		if in_git {
 			repo := path[:strings.index(path, "/.git")]

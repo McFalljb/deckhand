@@ -228,6 +228,7 @@ client_core_reconnect :: proc() -> (why: string, final: bool) {
 		cw.sock_close(client.sock) // it never sent state: the core sees the end and lets it go
 		client.lost = true
 	}
+	if why == "" do doc_win_relink_all() // the documents: opened again at the next flush (doc_client.odin)
 	if why == "" && core.autotest_active do fmt.printfln("[autotest] core: reattached to pid %d", client.core_pid)
 	if why == "" && client.replaced_other_login {
 		client.replaced_other_login = false
@@ -410,7 +411,9 @@ client_core_hello :: proc(fd: core.Sock_Fd, run: string) -> (hello: Core_Hello, 
 	hello.skew = cw.skew_check(cw.GENERATION, gen, core.core_version(), core.json_path(reply, "result.data.version"))
 	hello.build = strings.clone(core.json_path(reply, "result.data.build"), context.temp_allocator)
 	client_peer = peer
-	client.core_pid = peer.pid
+	start := core.holder_pid_start(peer.pid) // while the socket ties the pid to it
+	if peer.pid != client.core_pid || start != client.core_start do client.core_epoch += 1 // another core: its document ids are its own (doc_client.odin)
+	client.core_pid, client.core_start = peer.pid, start
 	client.sock = new(cw.Sock_Transport, runtime.heap_allocator())
 	client_peer_refused = {}
 	cw.sock_open(client.sock, fd, peer_check = proc(fd: core.Sock_Fd, data: rawptr) -> bool {

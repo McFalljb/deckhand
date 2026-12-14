@@ -28,6 +28,7 @@ package core
 //   {"type":"window.tab_facts","tab_id":T,"facts":{...}|null}   ...of one tab (Tab_Facts)
 // Core -> window:
 //   state.full / state.delta (state_wire.odin)
+//   {"type":"doc.patch","doc_id":D,"rev":R,...}   another client's batch on a document it shows (doc_wire.odin)
 //   {"type":"result","id":"7","request_id":N,"result":{...}}   the socket's reply (reply_json)
 //   {"type":"toast","text":"…","err":false}
 //   {"type":"window.request","id":"q3","request":{"op":"open_url",...}}   id "": no reply wanted
@@ -73,6 +74,7 @@ WINDOW_COMMANDS := [?]typeid {
 	Harness_Install, // a separate core: the setup sheet's Install, Update or Close (harness_install.odin)
 	Fs_Changed, // a separate core: what the window's file watcher saw (fs_model.odin)
 	Holder_Restart, // a separate core: the palette's Restart session holder (holder_restart.odin)
+	Doc_Reload, // an editor's Reload the user chose (its banner, or reload_file the core confirmed): no second ask (doc_client.odin)
 }
 
 // What a frame from the core is (window_msg_parse).
@@ -88,6 +90,7 @@ Window_Msg_Kind :: enum u8 {
 	Window_Request, // window_request_parse takes the text
 	Confirmation_Parked, // text (its summary), by_user (err)
 	Finished, // a pending command of its own ended: request_id, result (window_link_finished)
+	Doc_Patch, // another client's batch on a document it shows: doc_patch_parse takes the text (doc_wire.odin)
 }
 
 Window_Msg :: struct {
@@ -991,6 +994,8 @@ window_msg_parse :: proc(text: string) -> (m: Window_Msg, err: string) {
 		m.kind = .Confirmation_Parked
 		m.text = string(obj["summary"].(json.String) or_else "")
 		m.err = bool(obj["by_user"].(json.Boolean) or_else false)
+	case "doc.patch":
+		m.kind = .Doc_Patch
 	}
 	return m, ""
 }
@@ -1970,6 +1975,17 @@ window_link_hub_serial :: proc() -> u64 {return link != nil && link.hub ? link.s
 
 // The attached link's number in this run (0: none).
 window_link_serial :: proc() -> u64 {return link != nil ? link.serial : 0}
+
+// The caller the attached link's commands run as, so whose document attachments it carries
+// (doc_wire.odin): the window's or a paired browser's. ok false: none attached, or a hub (another
+// machine's core: its documents are its own).
+window_link_doc_caller :: proc() -> (c: Caller, ok: bool) {
+	if !window_attached() || link.hub do return {}, false
+	return {kind = .UI, web = link.web, web_device = link.web ? web_device_key(link.web_device) : 0}, true
+}
+
+// A doc.* message to the attached link (doc_wire.odin). False: none, or it was refused.
+window_link_send_doc :: proc(text: string) -> bool {return window_attached() && link_send(text)}
 
 @(private = "file")
 link_serials: u64

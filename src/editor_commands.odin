@@ -31,6 +31,7 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 		if tab_id == 0 do return core.fail("no tab for the file"), false
 		e := editor_of(tab_id)
 		if e == nil do e = editor_new(tab_id, c.path)
+		if e == nil do return core.fail("the tab closed"), false
 		if c.line > 0 do ed_goto(e, c.line, c.col)
 		r = {ok = true, created_id = tab_id}
 		if e.refused != "" do r.data = fmt.aprintf(`{{"refused":%s}}`, quoted(e.refused))
@@ -46,6 +47,7 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 		if e.view != .File do return core.fail("a diff view cannot be saved"), false
 		// never over a write we have not seen (the watcher may not have told us yet)
 		editor_check_disk(e)
+		if editor_of(c.tab_id) != e do return core.fail(DOC_TAB_GONE), false // its wait ran the tab's view_drop
 		if e.disk_changed do return core.fail("the file changed on disk: reload_file or keep_buffer first"), false
 		// a JSON settings file pi reads: only what pi can read (settings_files.odin)
 		if kind := core.settings_json_kind(e.path); kind != .None {
@@ -58,6 +60,7 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 			}
 		}
 		if err := editor_save(e); err != "" {
+			if editor_of(c.tab_id) != e do return core.fail(err), false
 			delete(e.notice)
 			e.notice = strings.clone(err)
 			return core.fail(err), false
@@ -79,6 +82,12 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 		// unsaved changes: the core asked first (another caller's reload is confirmed)
 		if e.disk_changed {
 			editor_take_disk(e)
+		} else if doc_win_of(e) != nil {
+			if _, _, refused := disk_read(e.path, context.temp_allocator); refused != "" {
+				editor_reopen(e) // binary, huge or not a file now: the tab says why
+				return {ok = true}, true
+			}
+			if err := doc_win_reload(e); err != "" do return core.fail(err), false // the core's document takes the file (doc_client.odin)
 		} else {
 			data, st, refused := disk_read(e.path, context.temp_allocator)
 			if refused != "" {
@@ -89,6 +98,7 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 			e.disk_hash = text_hash(data)
 			e.disk = st
 		}
+		if editor_of(c.tab_id) != e do return {ok = true}, true // its wait ran the tab's view_drop
 		if e.refused == "" do e.saved_group = len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0
 		return {ok = true}, true
 	case core.Keep_Buffer:
@@ -162,13 +172,24 @@ quoted :: proc(s: string) -> string {
 	return strings.to_string(b)
 }
 
-// A new editor for a file tab (State gets the tab; this is the runtime side).
+// The editors' tabs now (temp): a loop that may wait for the core (a core document's reload or
+// save) goes by these, since that wait may close tabs.
+editor_tabs_now :: proc() -> []u64 {
+	ids := make([dynamic]u64, 0, len(editors), context.temp_allocator)
+	for id in editors do append(&ids, id)
+	return ids[:]
+}
+
+// A new editor for a file tab (State gets the tab; this is the runtime side). nil: the tab went
+// while its document opened (the wait ran its view_drop: doc_client.odin).
 editor_new :: proc(tab_id: u64, path: string) -> ^Editor {
 	e := new(Editor)
 	e.tab_id = tab_id
 	e.wrap = false
 	editor_load(e, path)
 	editors[tab_id] = e
+	doc_win_attach(e) // the core's document of the file: its text (an unsaved one's), shared with its other views (doc_client.odin)
+	if editor_of(tab_id) != e do return nil // its wait ran the tab's view_drop: gone
 	if e.refused == "" do git_load_head(e) // the gutter's HEAD text, on a worker
 	watch_sync()
 	return e
@@ -178,6 +199,8 @@ editor_new :: proc(tab_id: u64, path: string) -> ^Editor {
 editor_drop :: proc(tab_id: u64) {
 	e := editor_of(tab_id)
 	if e == nil do return
+	doc_win_view_gone(e, close = true, discard = true) // the tab closed: its typing, then its view (the last one's unsaved text goes: the user confirmed)
+	if editor_of(tab_id) != e do return // its wait ran this tab's view_drop, which did it all
 	editor_free(e)
 	delete_key(&editors, tab_id)
 	watch_sync()

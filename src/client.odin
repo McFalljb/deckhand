@@ -70,6 +70,8 @@ Client :: struct {
 	// a separate core (client_core.odin): the link is core.sock, `state` is core.state itself
 	sock:      ^cw.Sock_Transport,
 	core_pid:  i32,
+	core_start: i64, // the core's start time (core.holder_pid_start): with core_pid, which core it is
+	core_epoch: u64, // another core than the last one (a restart; never a reconnect to the same one): +1 (doc_client.odin)
 	replaced_other_login: bool, // client_core_dial stopped a core from another login (#202): toasted once attached
 	refused_core_pid: i32, // the last dial's core (core_peer_check passed) refused this window's hello for its code's identifier (main.odin core_offer_restart); 0: none
 	abandoned: map[string]bool, // results that came past CLIENT_WAIT: dropped when they come
@@ -164,6 +166,7 @@ client_host_set :: proc(on: bool) {
 // the window owed and answers no_window for its tabs; the replica stays as it was. Main thread.
 client_detach :: proc() {
 	if !client.attached do return
+	doc_win_flush_all() // the typing goes first: the core keeps it in the documents (doc_client.odin)
 	core.core_detach_window()
 	client.attached, client.detached = false, true
 	term_views_drop_all() // the window.s terminal copies go with it: their channels are gone (term_view_stream.odin)
@@ -181,6 +184,7 @@ client_reattach :: proc() {
 	client_raw(core.window_msg_subscribe())
 	core.window_link_pump()
 	client_facts()
+	doc_win_relink_all() // what the documents took meanwhile: opened again at the next flush
 }
 
 // The link is up (tabhost_link.odin sends on it).
@@ -252,6 +256,11 @@ client_run :: proc(cmd: core.Command) -> core.Result {
 client_call :: proc(cmd: core.Command, kind: core.Caller_Kind = .UI) -> core.Result {
 	assert(kind == .UI || kind == .Internal)
 	if kind == .UI && client_lost_refuse() do return core.fail(LOST_NOTE)
+	when ODIN_TEST {
+		if client_call_hook != nil {
+			if r, done := client_call_hook(cmd, kind); done do return r
+		}
+	}
 	if !client.attached do return core.run_command(cmd, {kind = kind})
 	client_facts()
 	id := client_id()
@@ -269,6 +278,10 @@ client_call :: proc(cmd: core.Command, kind: core.Caller_Kind = .UI) -> core.Res
 	for core.window_link_pump() && !(id in client.results) {} // past the pump's cap too: it waits for its result
 	return client_take(id)
 }
+
+// Tests: stands in for client_call's wait (what the window's frames may run meanwhile, a reply that
+// never came: pending); done: its result is the call's.
+client_call_hook: proc(cmd: core.Command, kind: core.Caller_Kind) -> (r: core.Result, done: bool)
 
 // One of core.WINDOW_COMMANDS, no result. Any thread: off the main thread it is queued on the
 // link and the core reads it at its next drain (platform.wake).
@@ -300,6 +313,7 @@ client_after_tick :: proc() {
 		deferred_release(&client.deferred)
 		client.released = now
 	}
+	doc_win_flush_all() // the frame's typing to the core's documents (doc_client.odin)
 	every := app.redraw ? SWEEP_MS : SWEEP_IDLE_MS
 	sweep := time.tick_diff(client.swept, now) >= time.Duration(every) * time.Millisecond
 	if sweep do client.swept = now
@@ -329,6 +343,7 @@ client_on_drain :: proc() {
 // Before handling an event: the replica holds what timers and other threads' commands did.
 client_before_event :: proc() {
 	if !client.attached do return
+	doc_win_flush_all() // typing before this event reaches the core's documents first (doc_client.odin)
 	if client.sock != nil do client_io(0)
 	else do core.window_link_flush()
 	if client.focus_wait != "" { // which widget has the keyboard, before this event is routed (ui_do)
@@ -621,6 +636,8 @@ client_on_frames :: proc() {
 			client.receiving = true
 		case .Confirmation_Parked:
 			app.redraw = true // the confirmation bar shows it from the replica, with the delta that follows
+		case .Doc_Patch:
+			doc_win_on_patch(text) // another client's batch on a document the window shows (doc_client.odin)
 		case .Unknown:
 		}
 	}

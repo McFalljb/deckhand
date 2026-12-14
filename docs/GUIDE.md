@@ -2133,6 +2133,10 @@ Deckhand has a small code editor with syntax highlighting.
   **Compare** (a diff with the disk), **Keep mine** (your next save overwrites the file) and
   **Reload** (take the disk's version; one undo step). A file deleted on disk shows "Deleted on
   disk: ⌘S saves it again".
+- **One file, one text**: the same file open in two tabs (or in a browser over web access) is one
+  document: what you type in one shows in the other at once, and saving or **Keep mine** in one
+  counts for both. Deckhand's background core holds the text, so when the window closes or crashes
+  with unsaved changes while the core keeps running, opening the file again shows them, unsaved.
 - **Images**: a PNG, JPEG, GIF (its first frame) or BMP shows as a picture, read-only: centred,
   shrunk to fit the pane (never enlarged past its own size), over a checkerboard where it is
   transparent, with its type, size in pixels and file size under it. It follows the file on disk.

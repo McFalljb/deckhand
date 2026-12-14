@@ -11,7 +11,8 @@ package deckhand_ui_host
 //
 //   deckhand-ui-host --config-fd N [--keepalive-fd M]
 //       the config (JSON, read once and closed): {"package": {"files": [{path, provider, trust,
-//       source}]}, "look": "deckhand.study06", "light": false, "platform": "web"}. The host never
+//       source}]}, "look": "deckhand.graphite", "light": false, "platform": "web"}; a later
+//       config.theme line changes the look and appearance. The host never
 //       reads a source from disk in this mode: the core sent the bytes it read (O_NOFOLLOW).
 //       Exits when stdin ends or the keepalive fd closes (the core went).
 //   deckhand-ui-host --ui-dir DIR [--auto-ack]      (tests and development)

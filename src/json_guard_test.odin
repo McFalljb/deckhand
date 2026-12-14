@@ -749,6 +749,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/uilua/package_load.odin", "package_from_json", "jg.parse_string", "", ""}, // the UI package over the config fd (UI_HOST_PACKAGE_MAX)
 		{"src/uilua/reload.odin", "host_terminal_tab", "jg.parse_string", "", ""}, // the tabs projection (the core's own)
 		{"src/uilua/host.odin", "host_state_load", "jg.parse_string", "", ""}, // saved ui.state (Deckhand's own file)
+		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // a ui.event's args (in a headless line, UI_HOST_LINE_MAX)
+		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // the action's preset args (one Str, MAX_TEXT)
 		{"src/uilua/headless.odin", "headless_handle", "jg.parse_string", "", ""}, // the core's view.* and relayed ui.* lines (UI_HOST_LINE_MAX)
 		{"tools/deckhand-ui-host/main.odin", "main", "jg.parse_string", "", ""}, // the config fd (CONFIG_MAX_BYTES)
 		{"tools/deckhand-cli/json_util.odin", "parse_obj", "jg.parse_string", "", ""}, // Claude Code's hook input (the read-only guard), Deckhand's replies

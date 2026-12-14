@@ -6,16 +6,24 @@ package core
 // which composes the bundled ui/ package with the same src/uilua code as the window's local VM.
 // The core never links Lua (scripts/check-core-boundary.sh): it speaks JSON lines to the host.
 //
-// - Config over an inherited fd (--config-fd, an unlinked 0600 file: mod_create_mem_file_fd):
-//   the package's bytes as the core read them (O_NOFOLLOW, each file and the whole size-capped),
-//   so the host never reads a source from disk. A keepalive pipe (--keepalive-fd): the host exits
-//   when the core goes.
+// - Started with posix_spawn under fork_lock (pty.odin; never a plain fork, #78), its pipes
+//   close-on-exec from birth, so no concurrent spawn inherits them. Config over fd 3 (an
+//   unlinked 0600 file: mod_create_mem_file_fd): the package's bytes as the core read them
+//   (O_NOFOLLOW | O_NONBLOCK, fstat on the opened fd, each file and the whole size-capped), so
+//   the host never reads a source from disk. A keepalive pipe on fd 4: the host exits when the
+//   core goes. Its stdin is a socket written with SIGPIPE off (F_SETNOSIGPIPE on macOS,
+//   MSG_NOSIGNAL on Linux): a host that died is a write error, never a signal that kills an
+//   in-process core (the window's).
 // - In (stdin): view.full once, then view.delta with the deck.view selectors that changed
-//   (ui_view.odin, a browser's scope), and the browser's ui.subscribe / ui.event / ui.ack /
-//   ui.unsubscribe (channel 0 JSON, additive: window_link.odin relays them here), each with
-//   "client" set to the link's.
+//   (ui_view.odin, a browser's scope), config.theme when the user's look or appearance
+//   changes, and the browser's ui.subscribe / ui.event / ui.ack / ui.unsubscribe (channel 0
+//   JSON, additive: window_link.odin relays them here), each with "client" set to the link's.
+//   A link that went is a ui.unsubscribe for its client.
 // - Out (stdout): "<client>\t<message>" lines; ui.full / ui.patch / ui.reset go to that client's
-//   link verbatim. When the host dies the subscribed browser gets ui.reset{why:"host_restart"}.
+//   link verbatim. Every way the host goes (it died, it stopped reading, a write failed, a line
+//   over UI_HOST_LINE_MAX, an idle stop) tells a subscribed browser ui.reset{why} first.
+// - Stopping never blocks the tick: SIGTERM, then the tick reaps it (WNOHANG), with SIGKILL
+//   after UI_HOST_KILL_GRACE: no zombie.
 // - It stops UI_HOST_IDLE_STOP after the last subscriber went (no idle work).
 
 import "core:encoding/json"
@@ -24,32 +32,47 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:time"
 
 FEATURE_UI_TREE :: "ui_tree_v1"
 UI_HOST_IDLE_STOP :: 60 * time.Second
+UI_HOST_KILL_GRACE :: 2 * time.Second // SIGTERM to SIGKILL
 UI_HOST_FILE_MAX :: 256 * 1024
 UI_HOST_PACKAGE_MAX :: 8 * 1024 * 1024
 UI_HOST_LINE_MAX :: 8 * 1024 * 1024
 UI_HOST_WRITE_MAX :: 16 * 1024 * 1024 // queued for the host: past this it is stuck, and stopped
+UI_HOST_CONFIG_FD :: 3 // the host's fds (its argv says so)
+UI_HOST_KEEPALIVE_FD :: 4
+
+// A host told to stop and not reaped yet.
+Ui_Stopping :: struct {
+	pid:    i32,
+	since:  time.Tick,
+	killed: bool,
+}
 
 Ui_Supervisor :: struct {
 	pid:          i32,
-	stdin_fd:     posix.FD, // ours to write (the host's stdin)
+	stdin_fd:     posix.FD, // ours to write (the host's stdin: a socket)
 	stdout_fd:    posix.FD, // ours to read
 	keepalive_fd: posix.FD,
 	rbuf:         [dynamic]u8,
 	wbuf:         [dynamic]u8,
 	sent:         map[string]u64, // selector -> the hash the host has
 	sent_version: u64,
+	sent_look:    string, // the look and appearance the host has (sent_look: a literal or owned)
+	sent_light:   bool,
 	subscribers:  map[string]bool, // client ids
 	last_sub:     time.Tick, // when the last subscriber left (or the host started)
+	stopping:     [dynamic]Ui_Stopping,
 	bin_override: string, // tests
 	dir_override: string, // tests: the ui/ folder
 	starts:       int,
 	stops:        int,
 	resets:       int,
+	last_reset:   string, // the last ui.reset's why (a literal)
 	relayed:      int,
 }
 
@@ -95,29 +118,21 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 	m["client"] = json.String(client)
 	text, err := json.marshal(m, {}, context.temp_allocator)
 	if err != nil do return
-	ui_supervisor_write(string(text))
+	ui_supervisor_write(string(text)) // nothing, if that stopped it
 }
 
-// Each core tick: what changed in deck.view to the host, the host's lines to their clients, a
-// host that died reaped (its browser told to subscribe again), an idle host stopped.
+// Each core tick: stopped hosts reaped; what changed in deck.view and the look to the host, the
+// host's lines to their clients, a host that died reaped (its browser told to subscribe again),
+// an idle host stopped.
 ui_supervisor_tick :: proc() {
+	ui_supervisor_reap()
 	if !ui_supervisor_running() do return
-	// a browser that went (another link now) is no subscriber
-	if len(ui_sup.subscribers) > 0 && (!window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers) {
-		for k in ui_sup.subscribers do delete(k)
-		clear(&ui_sup.subscribers)
-		ui_sup.last_sub = time.tick_now()
-	}
+	ui_supervisor_link_check()
 	st: i32
 	if r := posix.waitpid(posix.pid_t(ui_sup.pid), &st, {.NOHANG}); r == posix.pid_t(ui_sup.pid) {
+		ui_supervisor_reset("host_restart")
 		ui_sup.pid = 0
 		ui_supervisor_close()
-		if len(ui_sup.subscribers) > 0 {
-			ui_sup.resets += 1
-			window_link_send(`{"v":1,"type":"ui.reset","why":"host_restart"}`)
-		}
-		for k in ui_sup.subscribers do delete(k)
-		clear(&ui_sup.subscribers)
 		return
 	}
 	if len(ui_sup.subscribers) == 0 && time.tick_since(ui_sup.last_sub) > UI_HOST_IDLE_STOP {
@@ -125,8 +140,66 @@ ui_supervisor_tick :: proc() {
 		return
 	}
 	ui_supervisor_views()
+	ui_supervisor_theme()
 	ui_supervisor_flush()
 	ui_supervisor_read()
+}
+
+// A browser that went (another link now, or none) is no subscriber: the host is told, so its
+// client (and the profile it kept active) goes too.
+ui_supervisor_link_check :: proc() {
+	if len(ui_sup.subscribers) == 0 do return
+	if window_link_web() && ui_supervisor_client_id() in ui_sup.subscribers do return
+	gone := make([dynamic]string, context.temp_allocator)
+	for k in ui_sup.subscribers do append(&gone, k)
+	clear(&ui_sup.subscribers)
+	ui_sup.last_sub = time.tick_now()
+	for k in gone {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"type":"ui.unsubscribe","client":`)
+		json_quote(&b, k)
+		strings.write_byte(&b, '}')
+		ui_supervisor_write(strings.to_string(b))
+		delete(k)
+	}
+}
+
+// Tells the subscribed browser ui.reset{why} (it subscribes again) and drops the subscribers.
+@(private = "file")
+ui_supervisor_reset :: proc(why: string) {
+	if len(ui_sup.subscribers) == 0 do return
+	ui_sup.resets += 1
+	ui_sup.last_reset = why
+	if window_link_web() && ui_supervisor_client_id() in ui_sup.subscribers {
+		window_link_send(fmt.tprintf(`{{"v":1,"type":"ui.reset","why":"%s"}}`, why))
+	}
+	for k in ui_sup.subscribers do delete(k)
+	clear(&ui_sup.subscribers)
+}
+
+// The host's look: the user's theme ("deckhand.<theme>"), and light or dark.
+@(private = "file")
+ui_supervisor_look :: proc() -> (look: string, light: bool) {
+	return fmt.tprintf("deckhand.%s", enum_wire_name(state.settings.theme)), theme_is_light()
+}
+
+// config.theme when the look or the appearance changed since the host had them.
+ui_supervisor_theme :: proc() {
+	if !ui_supervisor_running() do return
+	look, light := ui_supervisor_look()
+	if look == ui_sup.sent_look && light == ui_sup.sent_light do return
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"type":"config.theme","look":`)
+	json_quote(&b, look)
+	fmt.sbprintf(&b, `,"light":%v}}`, light)
+	ui_supervisor_set_look(look, light)
+	ui_supervisor_write(strings.to_string(b))
+}
+
+@(private = "file")
+ui_supervisor_set_look :: proc(look: string, light: bool) {
+	delete(ui_sup.sent_look)
+	ui_sup.sent_look, ui_sup.sent_light = strings.clone(look), light
 }
 
 // view.full (first) or view.delta: the selectors whose JSON changed since the host had them.
@@ -155,8 +228,10 @@ ui_supervisor_views :: proc() {
 	if n > 0 || full do ui_supervisor_write(strings.to_string(b))
 }
 
-@(private = "file")
+// Queues a line for the running host (none: dropped, never kept for the next one).
+@(private)
 ui_supervisor_write :: proc(line: string) {
+	if !ui_supervisor_running() do return
 	if len(ui_sup.wbuf) + len(line) + 1 > UI_HOST_WRITE_MAX {
 		log_ln("Deckhand: the UI host does not read its input: stopped")
 		ui_supervisor_stop()
@@ -167,14 +242,16 @@ ui_supervisor_write :: proc(line: string) {
 	ui_supervisor_flush()
 }
 
-@(private = "file")
+@(private)
 ui_supervisor_flush :: proc() {
+	flags: posix.Msg_Flags
+	when ODIN_OS == .Linux do flags = {.NOSIGNAL}
 	for len(ui_sup.wbuf) > 0 && ui_sup.stdin_fd >= 0 {
-		n := posix.write(ui_sup.stdin_fd, raw_data(ui_sup.wbuf[:]), uint(len(ui_sup.wbuf)))
+		n := posix.send(ui_sup.stdin_fd, raw_data(ui_sup.wbuf[:]), len(ui_sup.wbuf), flags)
 		if n < 0 {
 			e := posix.errno()
 			if e == .EINTR do continue
-			if e != .EAGAIN && e != .EWOULDBLOCK do ui_supervisor_stop()
+			if e != .EAGAIN && e != .EWOULDBLOCK do ui_supervisor_stop() // EPIPE: it went
 			return
 		}
 		remove_range(&ui_sup.wbuf, 0, int(n))
@@ -182,7 +259,7 @@ ui_supervisor_flush :: proc() {
 }
 
 // The host's lines: a client's message to its link (the subscribed browser's only).
-@(private = "file")
+@(private)
 ui_supervisor_read :: proc() {
 	for ui_sup.stdout_fd >= 0 {
 		chunk: [65536]u8
@@ -196,7 +273,7 @@ ui_supervisor_read :: proc() {
 		append(&ui_sup.rbuf, ..chunk[:n])
 		if len(ui_sup.rbuf) > UI_HOST_LINE_MAX {
 			log_ln("Deckhand: the UI host sent a line over the limit: stopped")
-			ui_supervisor_stop()
+			ui_supervisor_stop("too_large")
 			return
 		}
 	}
@@ -233,22 +310,30 @@ ui_host_bin_find :: proc() -> string {
 	return ""
 }
 
-// The bundled ui/ folder: Core.app's Resources/ui (beside it, or from the app's MacOS/), the
-// tarball's ui/, a dev build's repository ui/ (build/../ui).
+// The bundled ui/ folder (what it finds loads as bundled: natives allowed).
 ui_host_ui_dir_find :: proc() -> string {
 	if ui_sup.dir_override != "" do return ui_sup.dir_override
 	exe := holder_own_exe()
 	if exe == "" do return ""
-	dir := filepath.dir(exe)
-	for cand in ([]string{fmt.tprintf("%s/../Resources/ui", dir), fmt.tprintf("%s/../Helpers/Deckhand Core.app/Contents/Resources/ui", dir), fmt.tprintf("%s/ui", dir), fmt.tprintf("%s/../ui", dir)}) {
-		if os.is_file(fmt.tprintf("%s/api.lua", cand)) do return cand
-	}
+	return ui_host_ui_dir_in(filepath.dir(exe))
+}
+
+// The bundled ui/ folder for an executable in dir: Core.app's Resources/ui (beside it, or from
+// the app's MacOS/), the tarball's ui/ beside the binaries, and a repository build's ui/
+// (<repo>/build/../ui, only when dir is a "build" folder beside the repository's src/uilua).
+// Never an arbitrary <dir>/../ui (a tarball unpacked in ~/Downloads must not load ~/Downloads/ui).
+ui_host_ui_dir_in :: proc(dir: string) -> string {
+	cands := make([dynamic]string, context.temp_allocator)
+	append(&cands, fmt.tprintf("%s/../Resources/ui", dir), fmt.tprintf("%s/../Helpers/Deckhand Core.app/Contents/Resources/ui", dir), fmt.tprintf("%s/ui", dir))
+	if filepath.base(dir) == "build" && os.is_dir(fmt.tprintf("%s/../src/uilua", dir)) do append(&cands, fmt.tprintf("%s/../ui", dir))
+	for cand in cands do if os.is_file(fmt.tprintf("%s/api.lua", cand)) do return cand
 	return ""
 }
 
 // The package JSON ({"files":[{path, provider, trust, source}]}) of the ui/ folder at root:
-// .lua files only, O_NOFOLLOW (a link is refused), each under UI_HOST_FILE_MAX, the whole
-// under UI_HOST_PACKAGE_MAX. Temp.
+// .lua files only, O_NOFOLLOW (a link is refused) and O_NONBLOCK (a FIFO swapped in never
+// blocks the tick), checked with fstat on the opened fd (a regular file under UI_HOST_FILE_MAX,
+// the whole under UI_HOST_PACKAGE_MAX; one that grows while read is refused). Temp.
 ui_host_package_json :: proc(root: string) -> (text: string, err: string) {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"files":[`)
@@ -282,19 +367,9 @@ ui_host_package_json :: proc(root: string) -> (text: string, err: string) {
 				continue
 			}
 			if !posix.S_ISREG(st.st_mode) || !strings.has_suffix(name, ".lua") do continue
-			if st.st_size < 0 || int(st.st_size) > UI_HOST_FILE_MAX || total^ + int(st.st_size) > UI_HOST_PACKAGE_MAX do return fmt.tprintf("%s: over the size limit", child)
-			ffd := posix.openat(fd, cname, {.NOFOLLOW, .CLOEXEC})
-			if ffd < 0 do return fmt.tprintf("%s: cannot open", child)
-			buf := make([]u8, int(st.st_size), context.temp_allocator)
-			got := 0
-			for got < len(buf) {
-				r := posix.read(ffd, &buf[got], uint(len(buf)) - uint(got))
-				if r < 0 && posix.errno() == .EINTR do continue
-				if r <= 0 do break
-				got += int(r)
-			}
-			posix.close(ffd)
-			total^ += got
+			body, rerr := ui_host_read_at(fd, cname, child, UI_HOST_PACKAGE_MAX - total^)
+			if rerr != "" do return rerr
+			total^ += len(body)
 			slash := strings.index_byte(child, '/')
 			provider := slash > 0 ? child[:slash] : "deckhand"
 			if n^ > 0 do strings.write_byte(b, ',')
@@ -304,7 +379,7 @@ ui_host_package_json :: proc(root: string) -> (text: string, err: string) {
 			strings.write_string(b, `,"provider":`)
 			json_quote(b, provider)
 			strings.write_string(b, `,"trust":"bundled","source":`)
-			json_quote(b, string(buf[:got]))
+			json_quote(b, body)
 			strings.write_byte(b, '}')
 		}
 		return ""
@@ -315,6 +390,30 @@ ui_host_package_json :: proc(root: string) -> (text: string, err: string) {
 	return strings.to_string(b), ""
 }
 
+// One package file, as package_load.odin's read_file_at: what was opened is what is checked.
+@(private = "file")
+ui_host_read_at :: proc(dir_fd: posix.FD, name: cstring, rel: string, room: int) -> (body: string, err: string) {
+	fd := posix.openat(dir_fd, name, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return "", posix.errno() == .ELOOP ? fmt.tprintf("%s: a link (refused)", rel) : fmt.tprintf("%s: cannot open", rel)
+	defer posix.close(fd)
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return "", fmt.tprintf("%s: not a regular file", rel)
+	if st.st_size < 0 || int(st.st_size) > UI_HOST_FILE_MAX || int(st.st_size) > room do return "", fmt.tprintf("%s: over the size limit", rel)
+	buf := make([]u8, int(st.st_size) + 1, context.temp_allocator)
+	got := 0
+	for got < len(buf) {
+		r := posix.read(fd, &buf[got], uint(len(buf)) - uint(got))
+		if r < 0 {
+			if posix.errno() == .EINTR do continue
+			return "", fmt.tprintf("%s: cannot read", rel)
+		}
+		if r == 0 do break
+		got += int(r)
+	}
+	if got > int(st.st_size) do return "", fmt.tprintf("%s: changed while it was read", rel)
+	return string(buf[:got]), ""
+}
+
 // Starts the host. "" or why not.
 ui_supervisor_start :: proc() -> string {
 	bin := ui_host_bin_find()
@@ -323,59 +422,82 @@ ui_supervisor_start :: proc() -> string {
 	if root == "" do return "the bundled ui/ folder not found"
 	pkg, perr := ui_host_package_json(root)
 	if perr != "" do return perr
+	look, light := ui_supervisor_look()
 	cb := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&cb, `{{"package":%s,"look":"deckhand.study06","light":%v,"platform":"web"}}`, pkg, theme_is_light())
-	cfg_fd, cok := mod_create_mem_file_fd(strings.to_string(cb))
+	fmt.sbprintf(&cb, `{{"package":%s,"look":`, pkg)
+	json_quote(&cb, look)
+	fmt.sbprintf(&cb, `,"light":%v,"platform":"web"}}`, light)
+	cfg_fd, cok := mod_create_mem_file_fd(strings.to_string(cb)) // close-on-exec
 	if !cok do return "cannot make the config fd"
-	posix.fcntl(cfg_fd, .SETFD, 0)
-	in_p, out_p, ka_p: [2]posix.FD
-	if posix.pipe(&in_p) != .OK {
-		posix.close(cfg_fd)
-		return "cannot make a pipe"
-	}
-	if posix.pipe(&out_p) != .OK {
-		posix.close(cfg_fd); posix.close(in_p[0]); posix.close(in_p[1])
-		return "cannot make a pipe"
-	}
-	if posix.pipe(&ka_p) != .OK {
-		posix.close(cfg_fd); posix.close(in_p[0]); posix.close(in_p[1]); posix.close(out_p[0]); posix.close(out_p[1])
-		return "cannot make a pipe"
-	}
-	for fd in ([]posix.FD{in_p[1], out_p[0], ka_p[1]}) do posix.fcntl(fd, .SETFD, posix.FD_CLOEXEC)
-	cbin := strings.clone_to_cstring(bin, context.temp_allocator)
-	cfg_arg := strings.clone_to_cstring(fmt.tprintf("%d", int(cfg_fd)), context.temp_allocator)
-	ka_arg := strings.clone_to_cstring(fmt.tprintf("%d", int(ka_p[0])), context.temp_allocator)
-	argv := [6]cstring{cbin, "--config-fd", cfg_arg, "--keepalive-fd", ka_arg, nil}
-	pid := posix.fork()
-	if pid < 0 {
-		for fd in ([]posix.FD{cfg_fd, in_p[0], in_p[1], out_p[0], out_p[1], ka_p[0], ka_p[1]}) do posix.close(fd)
-		return "fork failed"
-	}
-	if pid == 0 {
-		// the child: async-signal-safe calls only
-		posix.dup2(in_p[0], 0)
-		posix.dup2(out_p[1], 1)
-		for fd := posix.FD(3); fd < posix.FD(1024); fd += 1 {
-			if fd == cfg_fd || fd == ka_p[0] do continue
-			posix.close(fd)
+
+	// every descriptor close-on-exec before any other thread can spawn (fork_lock, pty.odin);
+	// the ones the child gets go to fixed numbers (0, 1, 3, 4) by its file actions
+	in_s, out_p, ka_p: [2]posix.FD = {-1, -1}, {-1, -1}, {-1, -1}
+	ok := false
+	sync.rw_mutex_lock(&fork_lock)
+	if posix.socketpair(.UNIX, .STREAM, .IP, &in_s) == .OK && posix.pipe(&out_p) == .OK && posix.pipe(&ka_p) == .OK {
+		ok = true
+		for fd in ([]posix.FD{in_s[0], in_s[1], out_p[0], out_p[1], ka_p[0], ka_p[1]}) do ok = ok && posix.fcntl(fd, .SETFD, i32(posix.FD_CLOEXEC)) >= 0
+		// above the child's fixed numbers, so no file action overwrites another's source
+		for fd in ([]^posix.FD{&cfg_fd, &ka_p[0], &in_s[0], &out_p[1]}) {
+			if !ok || fd^ > UI_HOST_KEEPALIVE_FD do continue
+			hi := posix.FD(posix.fcntl(fd^, .DUPFD_CLOEXEC, i32(10)))
+			posix.close(fd^)
+			fd^ = hi
+			ok = hi >= 0
 		}
-		posix.execv(cbin, raw_data(argv[:]))
-		posix._exit(127)
 	}
+	sync.rw_mutex_unlock(&fork_lock)
+	all := []posix.FD{cfg_fd, in_s[0], in_s[1], out_p[0], out_p[1], ka_p[0], ka_p[1]}
+	if !ok {
+		for fd in all do if fd >= 0 do posix.close(fd)
+		return "cannot make a pipe"
+	}
+	cbin := strings.clone_to_cstring(bin, context.temp_allocator)
+	cfg_arg := strings.clone_to_cstring(fmt.tprintf("%d", UI_HOST_CONFIG_FD), context.temp_allocator)
+	ka_arg := strings.clone_to_cstring(fmt.tprintf("%d", UI_HOST_KEEPALIVE_FD), context.temp_allocator)
+	argv := [6]cstring{cbin, "--config-fd", cfg_arg, "--keepalive-fd", ka_arg, nil}
+	attr, fa: [512]u8 // opaque (a pointer on macOS, a struct elsewhere)
+	posix_spawnattr_init(&attr)
+	defer posix_spawnattr_destroy(&attr)
+	posix_spawnattr_setflags(&attr, i16(POSIX_SPAWN_CLOEXEC_DEFAULT))
+	posix_spawn_file_actions_init(&fa)
+	defer posix_spawn_file_actions_destroy(&fa)
+	posix_spawn_file_actions_adddup2(&fa, i32(in_s[0]), 0)
+	posix_spawn_file_actions_adddup2(&fa, i32(out_p[1]), 1)
+	posix_spawn_file_actions_adddup2(&fa, i32(cfg_fd), UI_HOST_CONFIG_FD)
+	posix_spawn_file_actions_adddup2(&fa, i32(ka_p[0]), UI_HOST_KEEPALIVE_FD)
+	when ODIN_OS == .Darwin do posix_spawn_file_actions_addinherit_np(&fa, 2) // its diagnostics: our stderr
+	pid: posix.pid_t
+	sync.rw_mutex_shared_lock(&fork_lock)
+	serr := posix.posix_spawn(&pid, cbin, rawptr(&fa), rawptr(&attr), raw_data(argv[:]), posix.environ)
+	sync.rw_mutex_shared_unlock(&fork_lock)
 	posix.close(cfg_fd)
-	posix.close(in_p[0])
+	posix.close(in_s[0])
 	posix.close(out_p[1])
 	posix.close(ka_p[0])
-	for fd in ([]posix.FD{in_p[1], out_p[0]}) {
+	if serr != .NONE {
+		for fd in ([]posix.FD{in_s[1], out_p[0], ka_p[1]}) do posix.close(fd)
+		return "the UI host did not start"
+	}
+	// a host gone mid-write: an error, not SIGPIPE (an in-process core may not ignore it)
+	when ODIN_OS == .Darwin {
+		F_SETNOSIGPIPE :: 73
+		posix.fcntl(in_s[1], posix.FCNTL_Cmd(F_SETNOSIGPIPE), i32(1))
+	}
+	for fd in ([]posix.FD{in_s[1], out_p[0]}) {
 		fl := posix.fcntl(fd, .GETFL)
 		if fl >= 0 do posix.fcntl(fd, .SETFL, fl | i32(posix.O_NONBLOCK))
 	}
-	ui_sup.pid, ui_sup.stdin_fd, ui_sup.stdout_fd, ui_sup.keepalive_fd = i32(pid), in_p[1], out_p[0], ka_p[1]
+	ui_sup.pid, ui_sup.stdin_fd, ui_sup.stdout_fd, ui_sup.keepalive_fd = i32(pid), in_s[1], out_p[0], ka_p[1]
 	ui_sup.last_sub = time.tick_now()
 	ui_sup.starts += 1
+	clear(&ui_sup.rbuf)
+	clear(&ui_sup.wbuf)
 	for k in ui_sup.sent do delete(k)
 	clear(&ui_sup.sent)
 	ui_sup.sent_version = 0
+	ui_supervisor_set_look(look, light)
 	return ""
 }
 
@@ -391,19 +513,34 @@ ui_supervisor_close :: proc() {
 	clear(&ui_sup.sent)
 }
 
-// Stops the host (its keepalive closes: it exits), and reaps it.
-ui_supervisor_stop :: proc() {
+// Stops the host: its subscribed browser is told (ui.reset{why}), its pipes and keepalive
+// close, SIGTERM; ui_supervisor_reap reaps it (never a wait here: the tick goes on).
+ui_supervisor_stop :: proc(why := "host_restart") {
 	if ui_sup.pid <= 0 do return
+	ui_supervisor_reset(why)
 	pid := ui_sup.pid
 	ui_sup.pid = 0
 	ui_supervisor_close()
 	posix.kill(posix.pid_t(pid), .SIGTERM)
-	st: i32
-	for i := 0; i < 50; i += 1 {
-		if posix.waitpid(posix.pid_t(pid), &st, {.NOHANG}) != 0 do break
-		time.sleep(10 * time.Millisecond)
-	}
+	append(&ui_sup.stopping, Ui_Stopping{pid = pid, since = time.tick_now()})
 	ui_sup.stops += 1
-	for k in ui_sup.subscribers do delete(k)
-	clear(&ui_sup.subscribers)
+	ui_supervisor_reap()
+}
+
+// Reaps the stopped hosts that exited (WNOHANG); SIGKILL to one still there after
+// UI_HOST_KILL_GRACE.
+ui_supervisor_reap :: proc() {
+	for i := len(ui_sup.stopping) - 1; i >= 0; i -= 1 {
+		s := &ui_sup.stopping[i]
+		st: i32
+		r := posix.waitpid(posix.pid_t(s.pid), &st, {.NOHANG})
+		if r == posix.pid_t(s.pid) || (r < 0 && posix.errno() == .ECHILD) {
+			unordered_remove(&ui_sup.stopping, i)
+			continue
+		}
+		if !s.killed && time.tick_since(s.since) > UI_HOST_KILL_GRACE {
+			posix.kill(posix.pid_t(s.pid), .SIGKILL)
+			s.killed = true
+		}
+	}
 }

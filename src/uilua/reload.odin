@@ -2,7 +2,7 @@ package uilua
 
 // Transactional reload, rollback and pre-Lua recovery (W03).
 //
-// host_reload builds a candidate generation in a fresh VM (every module loads in .Load, where
+// host_reload builds a candidate generation in fresh VMs (every module loads in .Load, where
 // side effects are disabled; render and select stay pure), composes every active profile from it
 // and checks each tree (uiir_check). Only when all of that succeeds does it swap: the candidate
 // becomes the current generation and its trees are committed, between two host calls (the
@@ -40,27 +40,21 @@ default_id :: proc(path, provider: string) -> string {
 	return fmt.tprintf("%s.%s", provider, stem)
 }
 
-// Loads pkg into a new generation (nil on failure: the reason is in diags).
+// Loads pkg into a new generation (nil on failure: the reason is in diags). Bundled files load
+// into the bundled VM, user and mod files into the untrusted one (api.lua into both).
 @(private)
 generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Generation {
 	context.allocator = h.allocator
 	g := new(Generation)
 	g.components = make([dynamic]Component)
-	g.themes = make(map[string]string)
+	g.themes = make(map[string]Theme_Ref)
+	g.replaces = make(map[string][dynamic]Replacement)
+	g.state_ready = make(map[string]bool)
 	g.providers = make([dynamic]Gen_Provider)
 	g.conflicts = make([dynamic]Conflict)
 	for &m in g.units do m = make(map[string]^Unit)
 	h.numbers += 1
 	g.number = h.numbers
-	vm, err := lua.ui_vm_create({ud = h, view_fn = host_view_fn, effect_fn = host_effect_fn, query_fn = host_query_fn}, h.allocator)
-	if err != "" {
-		host_diag(diags, BUNDLED_PROVIDER, "", "", 0, DIAG_ERROR, err)
-		delete(err)
-		g.vm = nil
-		generation_destroy(h, g)
-		return nil
-	}
-	g.vm = vm
 	fail :: proc(h: ^Host, g: ^Generation, diags: ^[dynamic]Diag, provider, component, file, text: string) -> ^Generation {
 		host_diag(diags, provider, component, file, 0, DIAG_ERROR, text)
 		generation_destroy(h, g)
@@ -69,22 +63,39 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 
 	files := make([dynamic]^Package_File, context.temp_allocator)
 	for &f in pkg.files do if f.path == API_FILE do append(&files, &f)
+	untrusted := false
 	for &f in pkg.files {
 		if f.path == API_FILE do continue
 		if f.trust != .Bundled && (h.safe_mode || h.quarantined[f.provider]) do continue
+		if f.trust != .Bundled do untrusted = true
 		append(&files, &f)
 	}
 	if len(files) == 0 || files[0].path != API_FILE do return fail(h, g, diags, BUNDLED_PROVIDER, "", API_FILE, "the package has no api.lua")
-	for f in files {
-		if e := lua.ui_vm_load(vm, f.path, f.source, f.provider, f.path, context.temp_allocator); e != "" {
-			return fail(h, g, diags, f.provider, "", f.path, e)
+	for vi in 0 ..< (untrusted ? 2 : 1) {
+		vm, err := lua.ui_vm_create({ud = h, view_fn = host_view_fn, effect_fn = host_effect_fn, query_fn = host_query_fn}, h.allocator)
+		if err != "" {
+			g2 := fail(h, g, diags, BUNDLED_PROVIDER, "", "", err)
+			delete(err)
+			return g2
 		}
+		g.vms[vi] = vm
+	}
+	for f in files {
 		if f.path == API_FILE {
-			rev, ok := lua.ui_vm_module_int(vm, API_FILE, "API_REVISION")
-			if !ok || rev != uiir.API_REVISION {
-				return fail(h, g, diags, f.provider, "", f.path, fmt.tprintf("%s: API_REVISION is %d, this host speaks %d", f.path, rev, uiir.API_REVISION))
+			for vm in g.vms {
+				if vm == nil do continue
+				if e := lua.ui_vm_load(vm, f.path, f.source, f.provider, f.path, context.temp_allocator); e != "" do return fail(h, g, diags, f.provider, "", f.path, e)
+				rev, ok := lua.ui_vm_module_int(vm, API_FILE, "API_REVISION")
+				if !ok || rev != uiir.API_REVISION {
+					return fail(h, g, diags, f.provider, "", f.path, fmt.tprintf("%s: API_REVISION is %d, this host speaks %d", f.path, rev, uiir.API_REVISION))
+				}
 			}
 			continue
+		}
+		vi := f.trust == .Bundled ? VM_BUNDLED : VM_UNTRUSTED
+		vm := g.vms[vi]
+		if e := lua.ui_vm_load(vm, f.path, f.source, f.provider, f.path, context.temp_allocator); e != "" {
+			return fail(h, g, diags, f.provider, "", f.path, e)
 		}
 		switch lua.ui_vm_module_kind(vm, f.path) {
 		case .Component:
@@ -96,12 +107,13 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 			if !info.has_render {
 				return fail(h, g, diags, f.provider, id, f.path, fmt.tprintf("%s: component %s has no render function", f.path, id))
 			}
-			append(&g.components, Component{strings.clone(id), strings.clone(f.path), strings.clone(f.provider), strings.clone(f.path), strings.clone(info.slot), f.trust, info.order, info.has_state})
+			if len(g.components) >= MAX_COMPONENTS do return fail(h, g, diags, f.provider, id, f.path, fmt.tprintf("%s: too many components (over %d)", f.path, MAX_COMPONENTS))
+			append(&g.components, Component{strings.clone(id), strings.clone(f.path), strings.clone(f.provider), strings.clone(f.path), strings.clone(info.slot), f.trust, info.order, info.has_state, vi})
 		case .Theme:
 			id, ok := lua.ui_vm_module_str(vm, f.path, "id", context.temp_allocator)
 			if !ok do id = default_id(f.path, f.provider)
 			if id in g.themes do return fail(h, g, diags, f.provider, "", f.path, fmt.tprintf("%s: theme %s is defined twice", f.path, id))
-			g.themes[strings.clone(id)] = strings.clone(f.path)
+			g.themes[strings.clone(id)] = {strings.clone(f.path), vi}
 		case .None, .Value:
 			return fail(h, g, diags, f.provider, "", f.path, fmt.tprintf("%s: returns neither ui.component{{...}} nor a theme", f.path))
 		}
@@ -110,12 +122,23 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		for f in pkg.files do if f.provider == provider do return f.trust
 		return .User
 	}
-	for l in vm.layouts {
-		id := fmt.tprintf("layout.%s", l.name)
-		append(&g.components, Component{strings.clone(id), fmt.aprintf("layout:%s", l.name), strings.clone(l.provider), strings.clone(l.file), "", trust_of(pkg, l.provider), 0, false})
+	for vm, vi in g.vms {
+		if vm == nil do continue
+		for l in vm.layouts {
+			if len(g.components) >= MAX_COMPONENTS do return fail(h, g, diags, l.provider, "", l.file, fmt.tprintf("%s: too many components (over %d)", l.file, MAX_COMPONENTS))
+			id := fmt.tprintf("layout.%s", l.name)
+			trust := vi == int(VM_BUNDLED) ? uiir.Trust.Bundled : trust_of(pkg, l.provider)
+			if trust == .Bundled && vi != int(VM_BUNDLED) do trust = .User
+			append(&g.components, Component{strings.clone(id), fmt.aprintf("layout:%s", l.name), strings.clone(l.provider), strings.clone(l.file), "", trust, 0, false, u8(vi)})
+		}
+		for t in vm.themes do if t.name not_in g.themes do g.themes[strings.clone(t.name)] = {fmt.aprintf("theme:%s", t.name), u8(vi)}
 	}
-	for t in vm.themes do if t.name not_in g.themes do g.themes[strings.clone(t.name)] = fmt.aprintf("theme:%s", t.name)
-	if find_component(g, h.root) == nil do return fail(h, g, diags, BUNDLED_PROVIDER, h.root, "", fmt.tprintf("no root component %s", h.root))
+	if find_component(g, h.root) == nil {
+		if h.root == DEFAULT_ROOT || find_component(g, DEFAULT_ROOT) == nil do return fail(h, g, diags, BUNDLED_PROVIDER, h.root, "", fmt.tprintf("no root component %s", h.root))
+		host_diag(diags, "", h.root, "", 0, DIAG_WARN, fmt.tprintf("no root component %s: %s instead", h.root, DEFAULT_ROOT))
+		delete(h.root)
+		h.root = strings.clone(DEFAULT_ROOT)
+	}
 
 	// providers: the bundled one first, then in path order; each hashed over its files
 	order := make([dynamic]string, context.temp_allocator)
@@ -140,12 +163,15 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		append(&g.providers, p)
 	}
 
-	// conflicting replacements: surfaced, never decided by load order
-	for r in vm.replaces {
+	// replacements, by target (bundled ones first); conflicting ones are surfaced, never
+	// decided by load order
+	for vm in g.vms do if vm != nil do for r in vm.replaces {
 		if find_component(g, r.by) == nil {
 			host_diag(diags, r.provider, r.target, r.file, r.line, DIAG_WARN, fmt.tprintf("deck.ui.replace(%s, %s): no component %s", r.target, r.by, r.by))
 			continue
 		}
+		if r.target not_in g.replaces do g.replaces[r.target] = make([dynamic]Replacement)
+		append(&g.replaces[r.target], Replacement{r.by, r.wrap})
 		known := false
 		for &c in g.conflicts do if c.target == r.target {
 			known = true
@@ -166,22 +192,8 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 	}
 
 	if !resolve_theme(h, g, diags) do return fail(h, g, diags, BUNDLED_PROVIDER, "", "", fmt.tprintf("no usable theme (wanted %s, then %s)", h.look, DEFAULT_LOOK))
-	lua.ui_vm_set_tokens(vm, g.tokens)
-
-	for &c in g.components {
-		if !c.has_state do continue
-		key := state_key(&c)
-		stored, had := h.state_store[key]
-		if d := lua.ui_vm_state_init(vm, c.module, key, stored.json, stored.schema, context.temp_allocator); d != "" {
-			host_diag(diags, c.provider, c.id, c.file, 0, DIAG_WARN, d)
-			if had {
-				k, v := delete_key(&h.state_store, key)
-				delete(k)
-				delete(v.json)
-			}
-		}
-	}
-	return g
+	for vm in g.vms do if vm != nil do lua.ui_vm_set_tokens(vm, g.tokens)
+	return g // ui.state: each instance's, when it first renders (state_ensure)
 }
 
 // The look's tokens in the host's appearance, checked; else the default's (with a diagnostic).
@@ -189,12 +201,13 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 resolve_theme :: proc(h: ^Host, g: ^Generation, diags: ^[dynamic]Diag) -> bool {
 	for id, i in ([]string{h.look, DEFAULT_LOOK}) {
 		if i == 1 && id == h.look do break
-		module, ok := g.themes[id]
+		ref, ok := g.themes[id]
 		if !ok {
 			host_diag(diags, "", "", "", 0, DIAG_WARN, fmt.tprintf("no theme %s", id))
 			continue
 		}
-		toks, err := lua.ui_vm_theme_tokens(g.vm, module, h.light ? "light" : "dark", h.allocator)
+		module := ref.module
+		toks, err := lua.ui_vm_theme_tokens(g.vms[ref.vm], module, h.light ? "light" : "dark", h.allocator)
 		if err != "" {
 			host_diag(diags, "", "", module, 0, DIAG_ERROR, fmt.tprintf("theme %s: %s", id, err))
 			delete(err, h.allocator)
@@ -212,8 +225,19 @@ resolve_theme :: proc(h: ^Host, g: ^Generation, diags: ^[dynamic]Diag) -> bool {
 }
 
 // Loads pkg (nil: the last package again, e.g. after a quarantine) as described above. True:
-// the new generation is committed.
+// the new generation is committed. The failure that turns safe mode on reloads once more, at
+// once, without user and mod code.
 host_reload :: proc(h: ^Host, pkg: ^Package) -> bool {
+	was_safe := h.safe_mode
+	h.reloading += 1
+	ok := reload_once(h, pkg)
+	h.reloading -= 1
+	if !ok && h.safe_mode && !was_safe do return host_reload(h, nil)
+	return ok
+}
+
+@(private)
+reload_once :: proc(h: ^Host, pkg: ^Package) -> bool {
 	context.allocator = h.allocator
 	h.reloads += 1
 	if pkg != nil {
@@ -221,27 +245,27 @@ host_reload :: proc(h: ^Host, pkg: ^Package) -> bool {
 		h.pkg, h.has_pkg = package_clone(pkg, h.allocator), true
 	}
 	if !h.has_pkg do return false
-	was_safe := h.safe_mode
 	cand_diags := make([dynamic]Diag)
 	defer delete(cand_diags)
 	g := generation_build(h, &h.pkg, &cand_diags)
 	trees: [2]uiir.Tree
+	insts: [2]map[uiir.Node_Id]string
 	made: [2]bool
 	ok := g != nil
 	if ok do for p in 0 ..< len(h.profiles) {
 		if !h.profiles[p].active do continue
-		t, err, failed := compose(h, g, u8(p), h.profiles[p].gen + 1, &cand_diags)
+		t, err, failed, inst := compose(h, g, u8(p), h.profiles[p].gen + 1, &cand_diags)
 		if err != "" || len(failed) > 0 {
 			if err != "" do host_diag(&cand_diags, "", h.root, "", 0, DIAG_ERROR, fmt.tprintf("the new tree does not validate: %s", err))
-			else do uiir.tree_destroy(&t)
+			else {uiir.tree_destroy(&t); inst_free(h, &inst)}
 			ok = false
 			break
 		}
-		trees[p], made[p] = t, true
+		trees[p], insts[p], made[p] = t, inst, true
 	}
 	if !ok {
 		h.reload_failures += 1
-		for p in 0 ..< len(trees) do if made[p] do uiir.tree_destroy(&trees[p])
+		for p in 0 ..< len(trees) do if made[p] {uiir.tree_destroy(&trees[p]); inst_free(h, &insts[p])}
 		if g != nil do generation_destroy(h, g)
 		for d in cand_diags {
 			if len(h.diags) >= MAX_DIAGS {diag_free(h.diags[0]); ordered_remove(&h.diags, 0)}
@@ -253,7 +277,6 @@ host_reload :: proc(h: ^Host, pkg: ^Package) -> bool {
 		} else {
 			host_recovery_commit(h)
 		}
-		if h.safe_mode && !was_safe do return host_reload(h, nil) // once: without user and mod code
 		return false
 	}
 	old := h.cur
@@ -272,7 +295,7 @@ host_reload :: proc(h: ^Host, pkg: ^Package) -> bool {
 		if len(h.diags) >= MAX_DIAGS {diag_free(h.diags[0]); ordered_remove(&h.diags, 0)}
 		append(&h.diags, d)
 	}
-	for p in 0 ..< len(trees) do if made[p] do profile_commit(h, u8(p), &trees[p])
+	for p in 0 ..< len(trees) do if made[p] do profile_commit(h, u8(p), &trees[p], insts[p])
 	if old != nil do generation_destroy(h, old)
 	h.fail_count = 0
 	return true
@@ -324,7 +347,7 @@ host_recovery_commit :: proc(h: ^Host) {
 	for p in 0 ..< len(h.profiles) {
 		if !h.profiles[p].active do continue
 		t := recovery_tree(u8(p), h.view_rev, host_terminal_tab(h), reason, h.diags[:], h.allocator)
-		profile_commit(h, u8(p), &t, recovery = true)
+		profile_commit(h, u8(p), &t, nil, recovery = true)
 	}
 }
 

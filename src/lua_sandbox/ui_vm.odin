@@ -18,6 +18,14 @@ package lua_sandbox
 // whose text is the slot id (its walked children are the fallback); ui.use(id) is a Slot node
 // "use:<id>" and ctx.original() a Slot node "original:": the host (src/uilua) composes them.
 //
+// Isolation. Each module runs with its own _ENV (its globals are its own; _G is that table),
+// reading through a frozen base: the safe base functions, the standard libraries, ui and deck,
+// each a userdata proxy (rawset cannot reach it, its metatable is protected), and no `load`.
+// The host runs bundled code in one VM and user and mod code in another (src/uilua), so no
+// module can change what another calls, and one that exhausts its VM's memory cap starves only
+// that VM: a call that hit the cap fails even when a pcall swallowed it, and the VM is not used
+// again. render() gets ui.state read-only.
+//
 // Budgets are per call (ui_budget_start): UI_DEFAULT_MAX_INSTRUCTIONS per render (§4.3: 2 M),
 // UI_DEFAULT_MAX_MEM for the VM (32 MiB, trusted).
 
@@ -41,6 +49,17 @@ UI_REG_MODS :: "__dh_ui_mods" // module name -> what it returned
 UI_REG_STATE :: "__dh_ui_state" // state key -> ui.state table
 UI_REG_HELPERS :: "__dh_ui_helpers" // UI_PRELUDE's functions
 UI_REG_BACKING :: "__dh_ui_backing" // the table behind the read-only `ui` (ui.tokens)
+UI_REG_BASE :: "__dh_ui_base" // what a module's _ENV reads through: frozen stdlib, ui, deck
+UI_REG_ENV_MT :: "__dh_ui_env_mt" // every module _ENV's (protected) metatable
+
+// Registrations per VM: far below a u16 index (the host's component index), and each one a
+// bounded amount of host memory outside the Lua cap.
+UI_MAX_EXTENDS :: 4096
+UI_MAX_REPLACES :: 1024
+UI_MAX_COMMANDS :: 1024
+UI_MAX_KEYBINDINGS :: 1024
+UI_MAX_LAYOUTS :: 256
+UI_MAX_THEMES :: 256
 
 UI_Phase :: enum u8 {Idle, Load, Select, Render, Intent}
 UI_PHASE_NAMES := [UI_Phase]string {
@@ -125,6 +144,7 @@ UI_VM :: struct {
 	keybindings: [dynamic]UI_Keybinding,
 	layouts:     [dynamic]UI_Named, // deck.ui.layout: modules "layout:<name>"
 	themes:      [dynamic]UI_Named, // deck.ui.theme: modules "theme:<id>"
+	oom:         bool, // a call hit the memory cap: the VM is not used again (host calls refuse)
 }
 
 UI_Module_Kind :: enum u8 {None, Component, Theme, Value}
@@ -213,6 +233,28 @@ function h.flatten(spec, appearance)
 	walk("", toks, 0)
 	table.sort(out, function(a, b) return a[1] < b[1] end)
 	return out
+end
+-- render()'s view of ui.state: reads see the state (nested tables too), writes raise. A rawset
+-- lands on this throwaway proxy only, never the state.
+function h.readonly(t)
+	local p = {}
+	return setmetatable(p, {
+		__index = function(_, k)
+			local v = t[k]
+			if type(v) == "table" then return h.readonly(v) end
+			return v
+		end,
+		__newindex = function() error("ui.state is read-only in render(): change it in an intent", 2) end,
+		__len = function() return #t end,
+		__pairs = function()
+			return function(_, k)
+				local nk, nv = next(t, k)
+				if type(nv) == "table" then nv = h.readonly(nv) end
+				return nk, nv
+			end, p, nil
+		end,
+		__metatable = false,
+	})
 end
 return h
 `
@@ -457,6 +499,7 @@ ui_arg_str :: proc "contextless" (L: ^State, i: c.int, what: string) -> string {
 ui_extend_cb :: proc "c" (L: ^State) -> c.int {
 	ui_check_budget(L)
 	vm := ui_load_only(L, "deck.ui.extend")
+	if len(vm.extends) >= UI_MAX_EXTENDS do return ui_raise(L, "deck.ui.extend: too many (over %d)", UI_MAX_EXTENDS)
 	slot := ui_arg_str(L, 1, "deck.ui.extend")
 	comp := ui_arg_str(L, 2, "deck.ui.extend")
 	order: i64
@@ -474,6 +517,7 @@ ui_extend_cb :: proc "c" (L: ^State) -> c.int {
 ui_replace_cb :: proc "c" (L: ^State) -> c.int {
 	ui_check_budget(L)
 	vm := ui_load_only(L, "deck.ui.replace")
+	if len(vm.replaces) >= UI_MAX_REPLACES do return ui_raise(L, "deck.ui.replace: too many (over %d)", UI_MAX_REPLACES)
 	target := ui_arg_str(L, 1, "deck.ui.replace")
 	by := ui_arg_str(L, 2, "deck.ui.replace")
 	wrap := false
@@ -493,6 +537,7 @@ ui_replace_cb :: proc "c" (L: ^State) -> c.int {
 ui_layout_cb :: proc "c" (L: ^State) -> c.int {
 	ui_check_budget(L)
 	vm := ui_load_only(L, "deck.ui.layout")
+	if len(vm.layouts) >= UI_MAX_LAYOUTS do return ui_raise(L, "deck.ui.layout: too many (over %d)", UI_MAX_LAYOUTS)
 	name := ui_arg_str(L, 1, "deck.ui.layout")
 	context = runtime.default_context()
 	module := fmt.tprintf("layout:%s", name)
@@ -522,6 +567,7 @@ ui_layout_cb :: proc "c" (L: ^State) -> c.int {
 ui_theme_cb :: proc "c" (L: ^State) -> c.int {
 	ui_check_budget(L)
 	vm := ui_load_only(L, "deck.ui.theme")
+	if len(vm.themes) >= UI_MAX_THEMES do return ui_raise(L, "deck.ui.theme: too many (over %d)", UI_MAX_THEMES)
 	id := ui_arg_str(L, 1, "deck.ui.theme")
 	if lua_type(L, 2) != LUA_TTABLE do return ui_raise(L, "deck.ui.theme: want (id, {appearance = {dark = tokens, light = tokens}})")
 	context = runtime.default_context()
@@ -542,6 +588,7 @@ ui_theme_cb :: proc "c" (L: ^State) -> c.int {
 ui_command_cb :: proc "c" (L: ^State) -> c.int {
 	ui_check_budget(L)
 	vm := ui_load_only(L, "deck.ui.command")
+	if len(vm.commands) >= UI_MAX_COMMANDS do return ui_raise(L, "deck.ui.command: too many (over %d)", UI_MAX_COMMANDS)
 	id := ui_arg_str(L, 1, "deck.ui.command")
 	title, action: string
 	if lua_type(L, 2) == LUA_TTABLE {
@@ -562,6 +609,7 @@ ui_command_cb :: proc "c" (L: ^State) -> c.int {
 ui_keybinding_cb :: proc "c" (L: ^State) -> c.int {
 	ui_check_budget(L)
 	vm := ui_load_only(L, "deck.ui.keybinding")
+	if len(vm.keybindings) >= UI_MAX_KEYBINDINGS do return ui_raise(L, "deck.ui.keybinding: too many (over %d)", UI_MAX_KEYBINDINGS)
 	chord := ui_arg_str(L, 1, "deck.ui.keybinding")
 	action := ui_arg_str(L, 2, "deck.ui.keybinding")
 	context = runtime.default_context()
@@ -729,7 +777,6 @@ ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setfield(L, ui_backing, "tokens")
 	lua_pushvalue(L, ui_backing)
 	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_BACKING)
-	lua_setglobal(L, "ui")
 
 	// deck
 	lua_createtable(L, 0, 8)
@@ -751,11 +798,13 @@ ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setfield(L, -2, "list")
 	lua_pushcfunction(L, ui_actions_applicable_cb)
 	lua_setfield(L, -2, "applicable")
+	ui_proxy(L)
 	lua_setfield(L, deck, "actions")
 
 	lua_createtable(L, 0, 1) // deck.timer
 	lua_pushcfunction(L, ui_timer_cb)
 	lua_setfield(L, -2, "after")
+	ui_proxy(L)
 	lua_setfield(L, deck, "timer")
 
 	lua_createtable(L, 0, 10) // deck.ui
@@ -777,25 +826,73 @@ ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setfield(L, -2, "inspect")
 	lua_pushcfunction(L, ui_restore_cb)
 	lua_setfield(L, -2, "restore")
+	ui_proxy(L)
 	lua_setfield(L, deck, "ui")
-	lua_setglobal(L, "deck")
 
-	// both read-only (a module cannot swap a constructor for every other module)
-	for name in ([]cstring{"ui", "deck"}) {
+	// What a module sees (ui_vm_load gives each its own _ENV reading through this): the safe
+	// base functions, the standard libraries, ui and deck. Everything shared is frozen: a
+	// userdata proxy (no rawset reaches it, its metatable is protected), so no module can
+	// change what another module (or a bundled component) calls. The real globals (the
+	// prelude's) are never reachable from a module; neither is `load` (it would run a chunk there).
+	lua_createtable(L, 0, 32)
+	base := lua_gettop(L)
+	for name in ([]cstring{
+		"assert", "error", "ipairs", "next", "pairs", "pcall", "print", "rawequal", "rawget", "rawlen", "rawset",
+		"select", "setmetatable", "getmetatable", "tonumber", "tostring", "type", "xpcall", "_VERSION",
+	}) {
 		lua_getglobal(L, name)
-		lua_createtable(L, 0, 0)
-		lua_createtable(L, 0, 3)
-		lua_pushvalue(L, -3)
-		lua_setfield(L, -2, "__index")
-		lua_pushcfunction(L, deck_readonly_newindex)
-		lua_setfield(L, -2, "__newindex")
+		lua_setfield(L, base, name)
+	}
+	for name in ([]cstring{"string", "table", "math", "utf8", "coroutine"}) {
+		lua_getglobal(L, name)
+		ui_proxy(L)
+		lua_setfield(L, base, name)
+	}
+	lua_pushvalue(L, ui_backing)
+	ui_proxy(L)
+	lua_setfield(L, base, "ui")
+	lua_pushvalue(L, deck)
+	ui_proxy(L)
+	lua_setfield(L, base, "deck")
+	lua_pushvalue(L, base)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_BASE)
+	lua_createtable(L, 0, 2)
+	lua_pushvalue(L, base)
+	lua_setfield(L, -2, "__index")
+	lua_pushboolean(L, 0)
+	lua_setfield(L, -2, "__metatable")
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_ENV_MT)
+	// ("").rep reads the real string table: getmetatable("") must not hand it out
+	lua_pushstring(L, "")
+	if lua_getmetatable(L, -1) != 0 {
 		lua_pushboolean(L, 0)
 		lua_setfield(L, -2, "__metatable")
-		lua_setmetatable(L, -2)
-		lua_setglobal(L, name)
-		lua_pop(L, 1)
 	}
+	lua_settop(L, 0)
 	return 0
+}
+
+// Replaces the table on the top with a read-only proxy of it: a userdata (rawset refuses it)
+// whose protected metatable reads through to the table and refuses writes.
+@(private = "file")
+ui_proxy :: proc "contextless" (L: ^State) {
+	t := lua_absindex(L, -1)
+	lua_newuserdatauv(L, 0, 0)
+	lua_createtable(L, 0, 3)
+	lua_pushvalue(L, t)
+	lua_setfield(L, -2, "__index")
+	lua_pushcfunction(L, ui_readonly_newindex)
+	lua_setfield(L, -2, "__newindex")
+	lua_pushboolean(L, 0)
+	lua_setfield(L, -2, "__metatable")
+	lua_setmetatable(L, -2)
+	lua_remove(L, t)
+}
+
+@(private = "file")
+ui_readonly_newindex :: proc "c" (L: ^State) -> c.int {
+	lua_pushstring(L, "read-only: ui, deck and the standard libraries cannot be changed")
+	return lua_error(L)
 }
 
 // ---- lifecycle ----
@@ -878,6 +975,16 @@ ui_call_error :: proc(vm: ^UI_VM, st: c.int) -> string {
 	return "Lua error"
 }
 
+// A call failed: Lua raised, a budget ran out, or it hit the memory cap (even one a pcall in
+// the module swallowed: the VM is then at its cap, so it is not used again).
+@(private = "file")
+ui_failed :: proc(vm: ^UI_VM, st: c.int) -> bool {
+	if vm.sb.mem_exceeded || st == LUA_ERRMEM do vm.oom = true
+	return st != LUA_OK || vm.sb.budget_exceeded || vm.oom
+}
+
+UI_OOM :: "memory limit exceeded (this VM is not used again)"
+
 // Loads module (a text chunk named "@<file>", so errors say file:line) in .Load and keeps what
 // it returns. err: "" or the reason (allocator's).
 ui_vm_load :: proc(vm: ^UI_VM, module, source, provider, file: string, allocator := context.allocator) -> (err: string) {
@@ -886,13 +993,21 @@ ui_vm_load :: proc(vm: ^UI_VM, module, source, provider, file: string, allocator
 	defer {lua_settop(L, top); vm.phase = .Idle; vm.provider, vm.file = "", ""}
 	if len(source) > 0 && source[0] == 0x1b do return strings.clone("binary bytecode chunks are not allowed in sandbox", allocator)
 	if len(source) > UI_MAX_MODULE_BYTES do return fmt.aprintf("%s: over %d bytes", file, UI_MAX_MODULE_BYTES, allocator = allocator)
+	if vm.oom do return strings.clone(UI_OOM, allocator)
 	vm.provider, vm.file = provider, file
 	cname := strings.clone_to_cstring(fmt.tprintf("@%s", file), context.temp_allocator)
 	ui_budget_start(vm, .Load)
 	if st := luaL_loadbufferx(L, len(source) > 0 ? raw_data(source) : nil, c.size_t(len(source)), cname, "t"); st != LUA_OK {
 		return strings.clone(ui_call_error(vm, st), allocator)
 	}
-	if st := lua_pcall(L, 0, 1, 0); st != LUA_OK || vm.sb.budget_exceeded {
+	// its own _ENV: globals it sets are its own (_G is that table); reads go through the frozen base
+	lua_createtable(L, 0, 4)
+	lua_pushvalue(L, -1)
+	lua_setfield(L, -2, "_G")
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_ENV_MT)
+	lua_setmetatable(L, -2)
+	if lua_setupvalue(L, -2, 1) == nil do lua_pop(L, 1)
+	if st := lua_pcall(L, 0, 1, 0); ui_failed(vm, st) {
 		return strings.clone(ui_call_error(vm, st), allocator)
 	}
 	if lua_type(L, -1) == LUA_TNIL do return fmt.aprintf("%s: a ui module must return a value (ui.component{{...}} or a theme)", file, allocator = allocator)
@@ -1015,6 +1130,7 @@ ui_vm_set_tokens :: proc(vm: ^UI_VM, tokens: [][2]string) {
 		lua_push_odin_string(L, t[0])
 		lua_rawset(L, -3)
 	}
+	ui_proxy(L)
 	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_BACKING)
 	lua_pushstring(L, "tokens")
 	lua_pushvalue(L, -3)
@@ -1024,6 +1140,7 @@ ui_vm_set_tokens :: proc(vm: ^UI_VM, tokens: [][2]string) {
 // A theme module's tokens in one appearance ("dark" | "light"), flattened ("term.ansi.1") and
 // sorted (allocator's; free with ui_vm_tokens_free).
 ui_vm_theme_tokens :: proc(vm: ^UI_VM, module, appearance: string, allocator := context.allocator) -> (tokens: [][2]string, err: string) {
+	if vm.oom do return nil, strings.clone(UI_OOM, allocator)
 	L := vm.L
 	top := lua_gettop(L)
 	defer {lua_settop(L, top); vm.phase = .Idle}
@@ -1035,7 +1152,7 @@ ui_vm_theme_tokens :: proc(vm: ^UI_VM, module, appearance: string, allocator := 
 	lua_remove(L, -2)
 	lua_push_odin_string(L, appearance)
 	ui_budget_start(vm, .Select)
-	if st := lua_pcall(L, 2, 1, 0); st != LUA_OK do return nil, strings.clone(ui_call_error(vm, st), allocator)
+	if st := lua_pcall(L, 2, 1, 0); ui_failed(vm, st) do return nil, strings.clone(ui_call_error(vm, st), allocator)
 	n := int(lua_rawlen(L, -1))
 	tokens = make([][2]string, n, allocator)
 	for i in 0 ..< n {
@@ -1061,6 +1178,7 @@ ui_vm_tokens_free :: proc(tokens: [][2]string, allocator := context.allocator) {
 // was saved (stored_json, from schema stored_schema); a schema mismatch without a working
 // migrate resets to the defaults and returns why (a diagnostic, allocator's).
 ui_vm_state_init :: proc(vm: ^UI_VM, module, state_key, stored_json: string, stored_schema: i64, allocator := context.allocator) -> (diag: string) {
+	if vm.oom do return strings.clone(UI_OOM, allocator)
 	L := vm.L
 	top := lua_gettop(L)
 	defer {lua_settop(L, top); vm.phase = .Idle}
@@ -1070,7 +1188,8 @@ ui_vm_state_init :: proc(vm: ^UI_VM, module, state_key, stored_json: string, sto
 	if stored_json == "" || !ui_push_json(L, stored_json) do lua_pushnil(L)
 	lua_pushinteger(L, stored_schema)
 	ui_budget_start(vm, .Select)
-	if st := lua_pcall(L, 3, 2, 0); st != LUA_OK {
+	if st := lua_pcall(L, 3, 2, 0); ui_failed(vm, st) {
+		if vm.oom do return strings.clone(UI_OOM, allocator)
 		msg := strings.clone(ui_call_error(vm, st), allocator)
 		lua_settop(L, top)
 		lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
@@ -1090,6 +1209,7 @@ ui_vm_state_init :: proc(vm: ^UI_VM, module, state_key, stored_json: string, sto
 
 // The instance's persisted fields (component.state.persist) as JSON, and its schema.
 ui_vm_state_export :: proc(vm: ^UI_VM, module, state_key: string, allocator := context.allocator) -> (text: string, schema: i64, ok: bool) {
+	if vm.oom do return "", 0, false
 	L := vm.L
 	top := lua_gettop(L)
 	defer {lua_settop(L, top); vm.phase = .Idle}
@@ -1102,7 +1222,7 @@ ui_vm_state_export :: proc(vm: ^UI_VM, module, state_key: string, allocator := c
 	lua_copy(L, -1, -2)
 	lua_pop(L, 1)
 	ui_budget_start(vm, .Select)
-	if lua_pcall(L, 2, 2, 0) != LUA_OK do return "", 0, false
+	if st := lua_pcall(L, 2, 2, 0); ui_failed(vm, st) do return "", 0, false
 	schema = lua_tointegerx(L, -1, nil)
 	b := strings.builder_make(allocator)
 	seen := make(map[rawptr]bool, 8, context.temp_allocator)
@@ -1115,6 +1235,7 @@ ui_vm_state_export :: proc(vm: ^UI_VM, module, state_key: string, allocator := c
 
 // Runs component.intents[name](st, args) in .Intent (the one phase with side effects).
 ui_vm_intent :: proc(vm: ^UI_VM, module, state_key, name, args_json: string, allocator := context.allocator) -> (err: string) {
+	if vm.oom do return strings.clone(UI_OOM, allocator)
 	L := vm.L
 	top := lua_gettop(L)
 	defer {lua_settop(L, top); vm.phase = .Idle}
@@ -1125,7 +1246,7 @@ ui_vm_intent :: proc(vm: ^UI_VM, module, state_key, name, args_json: string, all
 	ui_push_state(L, state_key)
 	if args_json == "" || !ui_push_json(L, args_json) do lua_createtable(L, 0, 0)
 	ui_budget_start(vm, .Intent)
-	if st := lua_pcall(L, 2, 0, 0); st != LUA_OK || vm.sb.budget_exceeded do return strings.clone(ui_call_error(vm, st), allocator)
+	if st := lua_pcall(L, 2, 0, 0); ui_failed(vm, st) do return strings.clone(ui_call_error(vm, st), allocator)
 	return ""
 }
 
@@ -1167,6 +1288,7 @@ ui_walk_fail :: proc(w: ^UI_Walk, line: u32, format: string, args: ..any) {
 // theme's tokens; ids from keys). touched: the host's view_fn records select's reads.
 // err (allocator's) names the file and line when Lua or the walker knows them.
 ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocator) -> (frag: uiir.Tree, err: string, line: u32) {
+	if vm.oom do return {}, strings.clone(UI_OOM, allocator), 0
 	L := vm.L
 	top := lua_gettop(L)
 	defer {lua_settop(L, top); vm.phase = .Idle}
@@ -1187,7 +1309,7 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 		lua_pushboolean(L, 0)
 		lua_setfield(L, -2, "__metatable")
 		lua_setmetatable(L, -2)
-		if st := lua_pcall(L, 1, 1, 0); st != LUA_OK || vm.sb.budget_exceeded {
+		if st := lua_pcall(L, 1, 1, 0); ui_failed(vm, st) {
 			return {}, strings.clone(ui_call_error(vm, st), allocator), 0
 		}
 	} else {
@@ -1206,7 +1328,12 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 		return {}, fmt.aprintf("%s: component %s has no render function", in_.file, in_.component, allocator = allocator), 0
 	}
 	lua_pushvalue(L, props)
+	// st, read-only (render stays pure: the window's and the headless host's renders agree)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_HELPERS)
+	lua_getfield(L, -1, "readonly")
+	lua_remove(L, -2)
 	ui_push_state(L, in_.state_key)
+	if st := lua_pcall(L, 1, 1, 0); ui_failed(vm, st) do return {}, strings.clone(ui_call_error(vm, st), allocator), 0
 	lua_createtable(L, 0, 3)
 	lua_push_odin_string(L, int(in_.profile) < len(uiir.PROFILE_NAMES) ? uiir.PROFILE_NAMES[in_.profile] : "")
 	lua_setfield(L, -2, "profile")
@@ -1217,7 +1344,7 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 		lua_setfield(L, -2, "original")
 	}
 	ui_budget_start(vm, .Render)
-	if st := lua_pcall(L, 3, 1, 0); st != LUA_OK || vm.sb.budget_exceeded {
+	if st := lua_pcall(L, 3, 1, 0); ui_failed(vm, st) {
 		return {}, strings.clone(ui_call_error(vm, st), allocator), 0
 	}
 
@@ -1231,7 +1358,7 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 	lua_pushlightuserdata(L, w)
 	lua_pushvalue(L, -3)
 	st := lua_pcall(L, 2, 0, 0)
-	if st != LUA_OK || vm.sb.budget_exceeded {
+	if ui_failed(vm, st) {
 		uiir.builder_destroy(&w.b)
 		return {}, strings.clone(ui_call_error(vm, st), allocator), 0
 	}

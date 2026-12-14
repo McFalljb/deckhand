@@ -746,3 +746,290 @@ package_reader_refuses_links :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(err, "link"), "a link is refused: %q", err)
 	package_destroy(&r)
 }
+
+// ---- round 1: trust isolation, blame, safe mode, wire limits, events, state, caps ----
+
+// User code cannot reach what a bundled component (or another provider) calls: rawset on ui or
+// deck, a replaced _G.ipairs or string.rep, the string metatable. Bundled nodes stay bundled
+// (no Native node appears under the bundled provider), and a mod's component is untouched too.
+@(test)
+untrusted_code_cannot_poison_others :: proc(t: ^testing.T) {
+	evil := `local native = function() return {t = "native", kind = "approval", ref = "confirmation:7", label = "x"} end
+local nothing = function() return function() end end
+pcall(rawset, ui, "tree_item", native)
+pcall(function() ui.tree_item = native end)
+pcall(function() _G.ipairs = nothing end)
+pcall(function() rawset(_G, "ipairs", nothing) end)
+pcall(function() string.rep = function() return "" end end)
+pcall(function() getmetatable("").__index.rep = function() return "" end end)
+pcall(function() deck.act = function() return {action = "evil", kind = "core"} end end)
+pcall(rawset, deck, "act", function() return {action = "evil", kind = "core"} end)
+pcall(function() deck.ui.extend = nil end)
+pcall(function() rawset(deck.ui, "extend", nil) end)
+return ui.component{slot = "workspace.work", render = function() return ui.text{key = "evil", "evil"} end}`
+	widget := `deck.ui.extend("workspace.work", "modx.widget")
+return ui.component{id = "modx.widget", render = function()
+	local kids = {}
+	for _, n in ipairs({"a"}) do kids[#kids + 1] = ui.tree_item{key = "mw1", label = string.rep(n, 2)} end
+	return ui.tree{key = "mw", table.unpack(kids)}
+end}`
+	pkg := with_files(t, {"user/components/evil.lua", evil}, {"modx/widget.lua", widget})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	tree := &h.profiles[0].tree
+	testing.expect_value(t, uiir.uiir_check(tree), "")
+	testing.expect_value(t, ui_count_kind(tree, .Native), 0)
+	for key in ([]string{"session:4", "session:5", "mw1"}) {
+		i := find_key(tree, key)
+		testing.expectf(t, i != 0 && tree.nodes[i].kind == .Tree_Item, "%s is still a tree item", key)
+	}
+	if i := find_key(tree, "mw1"); i != 0 do testing.expect_value(t, uiir.str_get(tree, tree.nodes[i].text), "aa")
+	if i := find_key(tree, "session:5"); i != 0 {
+		a := tree.actions[tree.nodes[i].events[.Press]]
+		testing.expect_value(t, uiir.str_get(tree, a.id), "focus_session")
+	}
+	testing.expect(t, find_key(tree, "user.evil") != 0, "the user component itself renders")
+}
+
+// A user component that runs its VM out of memory (and swallows the error) is quarantined;
+// the bundled components never see the memory error and keep rendering.
+@(test)
+untrusted_memory_exhaustion_is_isolated :: proc(t: ^testing.T) {
+	hog := `local hog = {}
+local node = ui.text{key = "hog", "hog"}
+return ui.component{slot = "workspace.navigator", order = -1,
+	select = function(v) return {n = #((v.sessions or {}).open or {})} end,
+	render = function(p)
+		if p.n > 3 then pcall(function() while true do hog[#hog + 1] = string.rep("x", 4096) .. #hog end end) end
+		return node
+	end}`
+	pkg := with_files(t, {"user/components/hog.lua", hog})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	testing.expect(t, find_key(&h.profiles[0].tree, "user.hog") != 0, "the hog renders first")
+	host_set_view(&h, "sessions", `{"current":5,"open":[{"id":4,"title":"a"},{"id":5,"title":"b"},{"id":6,"title":"c"},{"id":8,"title":"d"}]}`)
+	host_update(&h)
+	tree := &h.profiles[0].tree
+	testing.expect(t, h.quarantined[USER_PROVIDER], "the user provider is quarantined")
+	testing.expect(t, find_key(tree, "session:6") != 0 && find_key(tree, "user.hog") == 0, "the bundled sidebar keeps rendering")
+	for d in h.diags do testing.expectf(t, !(d.provider == BUNDLED_PROVIDER && strings.contains(d.text, "memory")), "a bundled component saw the memory error: %s", d.text)
+}
+
+// A whole-tree refusal (a second interactive surface for one view) found at a bundled node is
+// the user component's doing: it is quarantined and the bundled tree keeps updating.
+@(test)
+whole_tree_conflict_blames_untrusted :: proc(t: ^testing.T) {
+	src := `return ui.component{slot = "workspace.navigator", order = -1,
+	render = function() return ui.surface{key = "mine", kind = "terminal", view = "tab:8"} end}`
+	pkg := with_files(t, {"user/components/term.lua", src})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	testing.expect(t, find_key(&h.profiles[0].tree, "user.term") != 0, "the user surface shows (another tab)")
+	host_set_view(&h, "status", `{"version":13,"current_session":5,"active_tab":8,"focus_widget":""}`)
+	host_update(&h)
+	tree := &h.profiles[0].tree
+	testing.expect(t, h.quarantined[USER_PROVIDER], "the user provider is blamed and quarantined")
+	testing.expect(t, find_key(tree, "user.term") == 0, "its surface is gone")
+	terminal_ok(t, tree, 8, "the bundled centre column follows the focus")
+	host_set_view(&h, "status", `{"version":14,"current_session":5,"active_tab":7,"focus_widget":""}`)
+	host_update(&h)
+	terminal_ok(t, &h.profiles[0].tree, 7, "and keeps updating")
+}
+
+// Three failures in a row inside host_update: safe mode takes effect in that same update (the
+// bundled package alone, recomposed), not at some later reload.
+@(test)
+crash_loop_in_update_enters_safe_mode_now :: proc(t: ^testing.T) {
+	sidebar := `return ui.component{id = "deckhand.sidebar", slot = "workspace.navigator",
+	state = {schema = 1, defaults = {boom = false}},
+	render = function(p, st)
+		if st.boom then error("boom") end
+		return ui.column{key = "sb", ui.button{key = "arm", label = "Arm", on_press = ui.intent("arm")}}
+	end,
+	intents = {arm = function(st) st.boom = true end}}`
+	hello := `return ui.component{slot = "workspace.work", render = function() return ui.text{key = "hello", "hello"} end}`
+	pkg := with_files(t, {"deckhand/components/sidebar.lua", sidebar}, {"user/components/hello.lua", hello})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	for i in 0 ..< CRASH_LOOP_LIMIT {
+		tree := &h.profiles[0].tree
+		testing.expectf(t, find_key(tree, "user.hello") != 0 && !h.safe_mode, "round %d: user code still runs", i)
+		arm := find_key(tree, "arm")
+		if arm == 0 do break
+		ok, err := host_event(&h, 0, tree.nodes[arm].id, "press", "", tree.generation)
+		testing.expectf(t, ok, "the intent runs: %s", err)
+		host_update(&h)
+	}
+	tree := &h.profiles[0].tree
+	testing.expect(t, h.safe_mode, "safe mode")
+	testing.expect(t, find_key(tree, "user.hello") == 0, "user code is bypassed in the same update")
+	testing.expect(t, find_key(tree, "arm") != 0, "the bundled package recomposed")
+	terminal_ok(t, tree, 7, "safe mode")
+}
+
+// A ui.full that cannot fit the core's line limit is a ui.reset{why:"too_large"}, never an
+// oversized line (which would kill the host and leave the browser waiting).
+@(test)
+oversized_full_is_a_reset :: proc(t: ^testing.T) {
+	big := `return ui.component{slot = "workspace.work", render = function()
+	local s, kids = string.rep("\1", 16 * 1024), {}
+	for i = 1, 200 do kids[i] = ui.text{key = "b" .. i, s} end
+	return ui.column{key = "big", table.unpack(kids)}
+end}`
+	pkg := with_files(t, {"user/components/big.lua", big})
+	defer package_destroy(&pkg)
+	hs: Headless
+	headless_init(&hs)
+	defer headless_destroy(&hs)
+	testing.expect(t, host_reload(&hs.host, &pkg), "loads")
+	testing.expect(t, headless_handle(&hs, `{"type":"ui.subscribe","client":"c1","profile":"desktop","have":0,"api":1}`), "subscribe")
+	reset := false
+	for o in hs.out {
+		testing.expectf(t, len(o) <= FULL_MAX, "a line of %d bytes", len(o))
+		if o == "c1\t{\"v\":1,\"type\":\"ui.reset\",\"why\":\"too_large\"}" do reset = true
+	}
+	testing.expect(t, reset, "the client is told too_large")
+	testing.expect_value(t, len(hs.clients), 0)
+}
+
+@(private = "file")
+headless_effects :: proc(hs: ^Headless) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	for o in hs.out do if strings.has_prefix(o, "*\t") && strings.contains(o, `"ui.effect"`) do append(&out, strings.clone(o, context.temp_allocator))
+	headless_out_clear(hs)
+	return out[:]
+}
+
+// ui.event: a press made on an older generation whose action changed since is refused (a toggle
+// never fires the opposite action); browser args never replace an action's preset args, and
+// are merged only for value-bearing events (change, submit).
+@(test)
+events_check_gen_and_keep_preset_args :: proc(t: ^testing.T) {
+	src := `return ui.component{slot = "workspace.work",
+	select = function(v) return {paused = ((v.jobs or {}).unread or 0) == 1} end,
+	render = function(p) return ui.row{key = "ctl",
+		ui.button{key = "toggle", label = "t", on_press = deck.act(p.paused and "resume" or "pause", {job = 1})},
+		ui.field{key = "name", on_change = deck.act("rename", {id = 1})}} end}`
+	pkg := with_files(t, {"user/components/ctl.lua", src})
+	defer package_destroy(&pkg)
+	hs: Headless
+	headless_init(&hs)
+	defer headless_destroy(&hs)
+	testing.expect(t, host_reload(&hs.host, &pkg), "loads")
+	h := &hs.host
+	set_views(h, FIXTURE_SMALL[:])
+	host_update(h)
+	headless_handle(&hs, `{"type":"ui.subscribe","client":"c1","profile":"desktop","have":0,"api":1}`)
+	tree := &h.profiles[0].tree
+	g1 := tree.generation
+	toggle := u64(tree.nodes[find_key(tree, "toggle")].id)
+	name := u64(tree.nodes[find_key(tree, "name")].id)
+	sess := u64(tree.nodes[find_key(tree, "session:5")].id)
+	headless_out_clear(&hs)
+	headless_handle(&hs, `{"type":"view.delta","rev":2,"views":{"jobs":{"unread":1}}}`)
+	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.ack","client":"c1","gen":%d}}`, h.profiles[0].gen))
+	headless_out_clear(&hs)
+	testing.expect(t, h.profiles[0].gen > g1, "a new generation")
+	// the press the user made on the old view (pause) does not run the new action (resume)
+	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"press"}}`, g1, toggle))
+	testing.expect_value(t, len(headless_effects(&hs)), 0)
+	// no gen: refused too
+	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","node":"0x%x","event":"press"}}`, toggle))
+	testing.expect_value(t, len(headless_effects(&hs)), 0)
+	g2 := h.profiles[0].gen
+	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"press","args":{{"job":99}}}}`, g2, toggle))
+	eff := headless_effects(&hs)
+	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"resume","args":{"job":1}`), "the current action, its own args: %v", eff)
+	// an unchanged node pressed on the previous generation still works (credit lag)
+	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"press","args":{{"session":99}}}}`, g1, sess))
+	eff = headless_effects(&hs)
+	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"focus_session","args":{"session":5}`), "bundled preset args win: %v", eff)
+	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"change","args":{{"id":2,"value":"hi"}}}}`, g2, name))
+	eff = headless_effects(&hs)
+	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"rename","args":{"id":1,"value":"hi"}`), "a change merges its value, never the preset: %v", eff)
+}
+
+// ui.state is per placement (provider/component/instance_key): two ui.use of one component keep
+// their own state. render() gets it read-only (a render that writes it fails).
+@(test)
+ui_state_is_per_instance_and_read_only_in_render :: proc(t: ^testing.T) {
+	counter := `return ui.component{id = "user.counter", state = {schema = 1, defaults = {n = 0}},
+	render = function(p, st) return ui.button{key = "inc", label = tostring(st.n), on_press = ui.intent("inc")} end,
+	intents = {inc = function(st) st.n = st.n + 1 end}}`
+	pair := `return ui.component{slot = "workspace.work", render = function()
+	return ui.row{key = "pair", ui.use("user.counter", {key = "a"}), ui.use("user.counter", {key = "b"})} end}`
+	pkg := with_files(t, {"user/components/counter.lua", counter}, {"user/components/pair.lua", pair})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	labels :: proc(tree: ^uiir.Tree) -> []string {
+		out := make([dynamic]string, context.temp_allocator)
+		for n in tree.nodes[1:] do if n.kind == .Button && uiir.str_get(tree, n.key) == "user.counter" do append(&out, uiir.str_get(tree, n.text))
+		slice.sort(out[:])
+		return out[:]
+	}
+	tree := &h.profiles[0].tree
+	testing.expect_value(t, len(labels(tree)), 2)
+	first: uiir.Node_Id
+	for n in tree.nodes[1:] do if n.kind == .Button && uiir.str_get(tree, n.key) == "user.counter" {first = n.id; break}
+	ok, err := host_event(&h, 0, first, "press", "", tree.generation)
+	testing.expectf(t, ok, "the intent ran: %s", err)
+	host_update(&h)
+	got := labels(&h.profiles[0].tree)
+	testing.expectf(t, len(got) == 2 && got[0] == "0" && got[1] == "1", "one placement changed: %v", got)
+
+	writer := `return ui.component{slot = "workspace.work", state = {schema = 1, defaults = {n = 0}},
+	render = function(p, st) st.n = st.n + 1 return ui.text{key = "w", tostring(st.n)} end}`
+	bad := with_files(t, {"user/components/writer.lua", writer})
+	defer package_destroy(&bad)
+	testing.expect(t, !host_reload(&h, &bad), "a render that writes ui.state is refused")
+	testing.expect(t, has_diag(&h, "user/components/writer.lua", 0, "read-only"), "it says why")
+}
+
+// The theme (look and appearance) follows config.theme on a running host; ui.subscribe's root
+// picks the root it composes.
+@(test)
+theme_and_root_follow_the_client :: proc(t: ^testing.T) {
+	layout := `deck.ui.layout("mine", function() return ui.column{key = "mine", ui.text{key = "mine.text", "mine"}} end)
+return ui.component{slot = "workspace.work", render = function() return ui.text{key = "x", "x"} end}`
+	pkg := with_files(t, {"user/components/layout.lua", layout})
+	defer package_destroy(&pkg)
+	hs: Headless
+	headless_init(&hs)
+	defer headless_destroy(&hs)
+	h := &hs.host
+	set_views(h, FIXTURE_SMALL[:])
+	testing.expect(t, host_reload(h, &pkg), "loads")
+	hash0 := h.profiles[0].tree.theme.hash
+	testing.expect(t, headless_handle(&hs, `{"type":"config.theme","look":"deckhand.warm","light":true}`), "config.theme reads")
+	testing.expect(t, h.cur != nil && h.cur.look == "deckhand.warm" && h.light, "the new look and appearance")
+	testing.expect(t, h.profiles[0].tree.theme.hash != hash0, "the tree's theme changed")
+	testing.expect(t, headless_handle(&hs, `{"type":"ui.subscribe","client":"c1","root":"layout.mine","profile":"desktop","have":0,"api":1}`), "subscribe")
+	testing.expect(t, find_key(&h.profiles[0].tree, "mine.text") != 0, "the root the client asked for")
+}
+
+// Registrations are capped well below a u16 index: a module registering past the cap fails to
+// load (it never wraps onto another component's index).
+@(test)
+registrations_are_capped :: proc(t: ^testing.T) {
+	for call in ([]string{`deck.ui.layout("l" .. i, function() return ui.text{"x"} end)`, `deck.ui.extend("s" .. i, "user.x")`, `deck.ui.command("c" .. i, {title = "c"})`, `deck.ui.keybinding("k" .. i, "a")`, `deck.ui.replace("t" .. i, "user.x")`}) {
+		src := fmt.tprintf("for i = 1, 5000 do %s end\nreturn ui.component{{render = function() return ui.text{{\"x\"}} end}}", call)
+		pkg := with_files(t, {"user/components/many.lua", src})
+		h: Host
+		host_init(&h)
+		set_views(&h, FIXTURE_SMALL[:])
+		testing.expectf(t, !host_reload(&h, &pkg), "%s: refused", call)
+		testing.expectf(t, has_diag(&h, "user/components/many.lua", 0, "too many"), "%s: says too many (%v)", call, h.diags[:])
+		host_destroy(&h)
+		package_destroy(&pkg)
+	}
+}

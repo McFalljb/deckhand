@@ -13,6 +13,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 
 @(private = "file")
 uvt_state :: proc() -> State {
@@ -196,6 +197,12 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && client == "w9" && strings.has_prefix(msg, `{"v":1,"type":"ui.full"`), "a ui.full for w9: %.200s", line)
 	ui_supervisor_stop()
 	testing.expect(t, ui_sup.pid == 0 && ui_sup.stdin_fd < 0 && ui_sup.stops == 1, "stopped")
+	for i := 0; i < 300 && len(ui_sup.stopping) > 0; i += 1 {
+		ui_supervisor_reap() // never a wait in stop: the tick reaps it
+		time.sleep(10 * time.Millisecond)
+	}
 	st: i32
 	testing.expect(t, posix.waitpid(posix.pid_t(pid), &st, {.NOHANG}) < 0, "reaped")
+	delete(ui_sup.stopping)
+	delete(ui_sup.sent_look)
 }

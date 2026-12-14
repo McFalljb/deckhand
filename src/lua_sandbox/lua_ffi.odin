@@ -107,6 +107,9 @@ foreign lua_lib {
 	lua_rawset :: proc(L: ^State, idx: c.int) ---
 	lua_rawseti :: proc(L: ^State, idx: c.int, n: i64) ---
 	lua_setmetatable :: proc(L: ^State, objindex: c.int) -> c.int ---
+	lua_getmetatable :: proc(L: ^State, objindex: c.int) -> c.int ---
+	lua_newuserdatauv :: proc(L: ^State, sz: c.size_t, nuvalue: c.int) -> rawptr ---
+	lua_setupvalue :: proc(L: ^State, funcindex: c.int, n: c.int) -> cstring ---
 
 	lua_pcallk :: proc(L: ^State, nargs: c.int, nresults: c.int, errfunc: c.int, ctx: c.ptrdiff_t, k: KFunction) -> c.int ---
 	lua_error :: proc(L: ^State) -> c.int ---

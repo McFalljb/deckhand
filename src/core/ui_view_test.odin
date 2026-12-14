@@ -829,6 +829,39 @@ ui_supervisor_cp_reads_atlas_when_it_moved :: proc(t: ^testing.T) {
 	testing.expect(t, atlas, "UI_CP_ATLAS_REFRESH passed: Atlas's lists (a Case the loop found)")
 }
 
+// Heavy Settings / Tool Library disk inventory (skills, subagent profiles, policies, overlays)
+// stays off during normal desk ticks and 3-second UI_CP_REFRESH polls, gathers on demand when
+// Settings or Tools is opened, and refreshes at most on UI_CP_ATLAS_REFRESH unless stores or the
+// focused project moved.
+@(test)
+ui_supervisor_settings_gathers_on_demand :: proc(t: ^testing.T) {
+	saved, saved_parts := ui_sup, ui_control_plane_part_rev
+	saved_focus, saved_tab := state.focus_widget, state.layout.left_tab
+	defer {
+		ui_sup = saved
+		ui_control_plane_part_rev = saved_parts
+		state.focus_widget, state.layout.left_tab = saved_focus, saved_tab
+	}
+	t0 := time.tick_now()
+	ui_sup = {}
+	state.focus_widget = ""
+	state.layout.left_tab = .Sessions
+	testing.expect(t, !ui_supervisor_settings_stale(t0, 1), "closed Settings/Tools: never scans on idle")
+	state.focus_widget = "settings"
+	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "opening Settings: gathers on demand")
+	ui_sup.settings_read, ui_sup.settings_rev, ui_sup.settings_project, ui_sup.settings_at = true, ui_control_plane_part_rev[.Stores], 1, t0
+	testing.expect(t, !ui_supervisor_settings_stale(time.tick_add(t0, UI_CP_REFRESH + time.Second), 1), "3s UI_CP_REFRESH does not re-scan Settings")
+	testing.expect(t, ui_supervisor_settings_stale(t0, 2), "project switch refreshes Settings inventory")
+	ui_control_plane_bump({.Stores})
+	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "store mutation refreshes Settings inventory")
+	ui_sup.settings_rev = ui_control_plane_part_rev[.Stores]
+	testing.expect(t, ui_supervisor_settings_stale(time.tick_add(t0, UI_CP_ATLAS_REFRESH), 1), "slow refresh interval refreshes Settings")
+	state.focus_widget = ""
+	state.layout.left_tab = .Tools
+	ui_sup.settings_read = false
+	testing.expect(t, ui_supervisor_settings_stale(t0, 1), "Tools mode gathers on demand")
+}
+
 // A new proposal or a finished memory sync (atlas_live_state_sync, every tick) moves Atlas's part
 // of the snapshot, so the Inbox's list follows its count; nothing new moves nothing.
 @(test)

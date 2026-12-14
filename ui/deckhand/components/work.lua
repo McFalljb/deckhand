@@ -184,7 +184,7 @@ local function alerts(t)
 			ui.text{key = "waiting", held.count .. (held.count == 1 and " message" or " messages") .. " from " .. who .. " waiting…",
 				desc = held.preview, grow = 1, wrap = true, tone = "waiting"},
 			ui.button{key = "send_now", label = "Send now", bg = "sel", fg = "hi", on_press = deck.act("claude_held", {tab_id = t.id, op = "send"})},
-			ui.button{key = "drop", label = "Drop", desc = "Drop all waiting messages", on_press = deck.act("claude_held", {tab_id = t.id, op = "drop"})}}
+			ui.button{key = "drop", label = "Drop", on_press = deck.act("claude_held", {tab_id = t.id, op = "drop"})}}
 	end
 	for i, warning in ipairs(t and t.harness_warnings or {}) do
 		rows[#rows + 1] = ui.text{key = "warning:" .. i, warning, tone = "waiting", wrap = true}
@@ -269,7 +269,7 @@ local function address(p)
 		return ui.row{key = "address", h = 44, pad = {0, 14}, gap = 8, bg = "atlas_bg", border = "atlas_line", align = "center",
 			p.clearance and ui.spacer{key = "lights", w = 72} or false,
 			ui.text{key = "project_name", "✦ Atlas", fg = "atlas_accent", weight = "semibold"},
-			ui.text{key = "session_title", "/   Across projects", grow = 1, weight = "medium"},
+			ui.text{key = "session_title", "/   Across projects", w = "grow", weight = "medium"},
 			ui.button{key = "back", label = "← Back", h = 28, fg = "atlas_accent", border = "atlas_line", on_press = deck.act("set_home", {open = false})}}
 	end
 	local controls = p.session ~= 0
@@ -282,12 +282,11 @@ local function address(p)
 		ui.text{key = "session_title", p.title, weight = "semibold", w = "grow", clip = true},
 		p.checkout and ui.button{key = "checkout", icon = "branch", label = p.checkout, h = 27, max_w = 150, clip = true, tone = "secondary",
 			on_press = ui.intent("checkouts")} or false,
-		controls and ui.button{key = "split_right", label = "Split right", desc = "Add a pane to the right", h = 27, pad = {0, 5},
+		controls and ui.button{key = "split_right", label = "Split right", h = 27, pad = {0, 6},
 			on_press = deck.act("split_pane", {direction = "right"})} or false,
-		controls and ui.button{key = "split_down", label = "Split down", desc = "Add a pane below", h = 27, pad = {0, 5},
+		controls and ui.button{key = "split_down", label = "Split down", h = 27, pad = {0, 6},
 			on_press = deck.act("split_pane", {direction = "down"})} or false,
-		controls and ui.button{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", h = 27, pad = {0, 5},
-			desc = p.zoomed ~= 0 and "Show all panes" or "Zoom the focused pane",
+		controls and ui.button{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", h = 27, pad = {0, 6},
 			disabled = p.panes < 2 and p.zoomed == 0, selected = p.zoomed ~= 0, on_press = deck.act("zoom_pane", {})} or false,
 	}
 end

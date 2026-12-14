@@ -93,7 +93,7 @@ local function overlay(p, compact)
 		if compact or not p.left then return ui.slot("picker.library", {key = "library_links"}) end
 		return nil
 	end
-	if p.overlay == "fleet" then return ui.use(o.component, {key = p.overlay}) end
+	if p.overlay == "fleet" then return ui.column{key = "overlay:fleet", ui.use(o.component, {key = p.overlay})} end
 	-- closing Set up Deckhand is its Skip (setup_sheet: it opens by itself no more)
 	local close = p.overlay == "setup" and deck.act("setup_sheet", {open = false}) or deck.act("set_focus", {widget = ""})
 	return ui.dialog{key = "overlay:" .. p.overlay, title = o.title, modal = true, on_toggle = close,
@@ -113,7 +113,7 @@ local function rails(p)
 	-- The outer split always reserves the same share for the navigator. Only
 	-- the inner split divides the remaining space with the Inspector.
 	local rest = p.left and 1136 or 1396
-	local body = ui.column{key = "work", grow = p.right and rest - 282 or rest, min_w = 320, bg = "bg",
+	local body = ui.column{key = "work", grow = p.right and rest - 281.5 or rest, min_w = 320, bg = "bg",
 		ui.use("deckhand.update_bar", {key = "update_bar"}),
 		ui.use("deckhand.handoff", {key = "handoff"}),
 		ui.slot("workspace.work", {key = "work.bar"}),
@@ -128,7 +128,7 @@ local function rails(p)
 	}
 	if p.right then
 		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, min_w = 560, body,
-			ui.slot("workspace.inspector", {key = "inspector", grow = 282, min_w = 240, bg = "rail"})}
+			ui.slot("workspace.inspector", {key = "inspector", grow = 281.5, min_w = 240, bg = "rail"})}
 	end
 	if not p.left then return body end
 	return ui.split{key = "rail:left", ratio_key = "rail:left", grow = 1,

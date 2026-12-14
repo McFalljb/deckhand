@@ -336,16 +336,28 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen
 	cp := cp
 	local: core.Ui_Control_Plane
+	files_only := false
 	if b == ui_bridge_live && cp == nil && client.attached && s == state {
 		ed, sx: u64
 		e := active_editor()
 		if e != nil do ed, sx = e.gen, e.sx.gen
 		// The window's git caches are asynchronous and do not bump the core's State.
-		if unchanged && b.synced_cp == core.ui_control_plane_rev && b.synced_ledger == core.ledger_generation() && !core.ui_views_due() &&
+		cp_same := b.synced_cp == core.ui_control_plane_rev && b.synced_ledger == core.ledger_generation() && !core.ui_views_due()
+		if unchanged && cp_same &&
 		   b.synced_editor == ed && b.synced_syntax == sx && time.tick_since(b.files_at) < UI_BRIDGE_WATCH {return false}
+		files_only = unchanged && cp_same
 		b.synced_cp, b.synced_ledger = core.ui_control_plane_rev, core.ledger_generation()
 		b.synced_editor, b.synced_syntax, b.files_at = ed, sx, time.tick_now()
-		local = core.ui_window_view()
+		if files_only {
+			root := core.uv_files_root(s)
+			if root != "" do if repo := core.wt_repo_for(root); repo != nil do local.worktrees = repo.checkouts[:]
+			if t := core.active_tab(); t != nil do if changes, ok := t.kind.(core.Changes_Tab); ok {
+				local.changes = core.changes_repo(changes.root)
+				core.changes_ask(local.changes)
+			}
+		} else {
+			local = core.ui_window_view()
+		}
 		if b.search.root == core.uv_files_root(s) do local.search = b.search.hits[:]
 		syms := editor_symbols(e)
 		local.outline = make([]core.Ui_Outline_Symbol, len(syms), context.temp_allocator)
@@ -364,17 +376,22 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		else do b.view_hashes[strings.clone(sel)] = hash
 		b.counters.view_pushes += 1
 	}
-	for sel in core.UI_VIEW_SELECTORS {
-		if sel == "client" do continue // the host's own, per profile
-		text, hash := core.ui_view_json(s, sel, scope, cp)
-		push(b, sel, text, hash)
-	}
-	// the window's own (never the headless host's: web and phone have no window action table)
-	actions := ui_bridge_actions_json(s)
-	push(b, "actions", actions, core.ui_view_hash(actions))
-	if !scope.web {
-		win := ui_bridge_window_json(s, b.result_json)
-		push(b, "window", win, core.ui_view_hash(win))
+	if files_only {
+		text, hash := core.ui_view_json(s, "files", scope, cp)
+		push(b, "files", text, hash)
+	} else {
+		for sel in core.UI_VIEW_SELECTORS {
+			if sel == "client" do continue // the host's own, per profile
+			text, hash := core.ui_view_json(s, sel, scope, cp)
+			push(b, sel, text, hash)
+		}
+		// the window's own (never the headless host's: web and phone have no window action table)
+		actions := ui_bridge_actions_json(s)
+		push(b, "actions", actions, core.ui_view_hash(actions))
+		if !scope.web {
+			win := ui_bridge_window_json(s, b.result_json)
+			push(b, "window", win, core.ui_view_hash(win))
+		}
 	}
 	return uilua.host_update(&b.host)[b.cfg.profile]
 }
@@ -725,7 +742,8 @@ ui_bridge_finished :: proc(ev: core.Event) {
 
 @(private = "file")
 ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result) {
-	if b.cfg.platform == "web" || res.remote != 0 || (res.ok && res.data == "") do return
+	if b.cfg.platform == "web" || res.remote != 0 || res.pending do return
+	if res.ok && res.data == "" && id != "changes_commit" && id != "action_item_answer" do return
 	b.query_request = 0
 	out := strings.builder_make(context.temp_allocator)
 	b.result_seq += 1

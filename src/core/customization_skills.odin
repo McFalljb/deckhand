@@ -295,13 +295,14 @@ native_skill_scan_dir :: proc(
 	if skills_root == "" do return
 	clean_root, _ := filepath.clean(skills_root, context.temp_allocator)
 	if clean_root == "" || !strings.has_prefix(clean_root, "/") do return
-	if customization_is_agy_profile_path(clean_root) || settings_credential_name(clean_root) || settings_credential(clean_root) {
-		return
-	}
-	if real_root := fs_real(clean_root); real_root != "" && customization_is_agy_profile_path(real_root) {
+	if customization_is_agy_profile_path(clean_root) || settings_credential_name(clean_root) {
 		return
 	}
 	if !os.is_dir(clean_root) do return
+	if settings_credential(clean_root) do return
+	if real_root := fs_real(clean_root); real_root != "" && customization_is_agy_profile_path(real_root) {
+		return
+	}
 
 	entries, derr := os.read_all_directory_by_path(clean_root, context.temp_allocator)
 	if derr != nil do return
@@ -320,10 +321,11 @@ native_skill_scan_dir :: proc(
 		key := fmt.tprintf("%s\x00%s", sdir, account)
 		if seen^[key] do continue
 
-		if customization_is_agy_profile_path(sdir) || settings_credential_name(sdir) || settings_credential(sdir) {
+		if customization_is_agy_profile_path(sdir) || settings_credential_name(sdir) {
 			continue
 		}
 		if !os.is_dir(sdir) do continue
+		if settings_credential(sdir) do continue
 
 		skill_md := fmt.tprintf("%s/SKILL.md", sdir)
 		is_sym := memory_is_symlink_path(sdir) || memory_is_symlink_path(skill_md)

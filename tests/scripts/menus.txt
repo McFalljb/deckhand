@@ -88,7 +88,7 @@ command {"type":"new_shell_tab","session":$open0}
 waitstate 5000 open_sessions.0.tabs.# 2
 rclicknode tabs/tab:$strip1
 eventually
-assert_node strip/tab_menu Split right|Split down|Move to next pane|Close tab|Cancel
+assert_node strip/tab_menu Split right|Split down|Move to next pane|Close tab
 assert_state open_sessions.0.tabs.# 2
 shot menus/tab-menu
 # Split right: the shell to a pane of its own
@@ -109,8 +109,8 @@ assert_state open_sessions.0.layout.dir down
 # the pi tab's menu has no Close tab
 rclicknode tabs/tab:$strip0
 eventually
-assert_node strip/tab_menu Split right|Split down|Move to next pane|Cancel
-clicknode tab_menu/cancel
+assert_node strip/tab_menu Split right|Split down|Move to next pane|Restart session
+key escape
 eventually
 # Keep open: a preview tab's (a file opened as a preview)
 command {"type":"open_file","path":"$homedir/code/alpha/notes.md","preview":true}
@@ -118,7 +118,7 @@ waitstate 5000 open_sessions.0.tabs.# 3
 assert_state open_sessions.0.tabs.2.preview true
 rclicknode tabs/tab:$strip2
 eventually
-assert_node strip/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab|Cancel
+assert_node strip/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab
 clicknode tab_menu/keep
 eventually
 assert_state open_sessions.0.tabs.2.preview <missing>

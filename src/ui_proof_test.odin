@@ -1806,28 +1806,70 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 		proof_frame(t, &b, "dock settled")
 		tree = ui_bridge_tree(&b)
 		form := proof_find(tree, "deckhand.dry_dock_create")
-		for key in ([]string{"name", "alias", "source", "branch", "create"}) {
-			id := proof_id(tree, key, form)
-			it := b.tree_state.items[id]
-			testing.expectf(t, form != 0 && it.owner != 0 && it.owner == b.tree_state.top_modal, "%s is on top", key)
-			if key != "create" {
+		// Step 1: name + manual Folders entry, then Step 2 Review -> Create.
+		{
+			name_id := proof_id(tree, "name", form)
+			it := b.tree_state.items[name_id]
+			testing.expect(t, form != 0 && it.owner != 0 && it.owner == b.tree_state.top_modal, "name is on top")
+			proof_click(&b, name_id)
+			testing.expect(t, b.tree_state.focused == name_id && name_id != 0, "name takes clicks")
+			ui_bridge_text(&b, "test")
+			proof_frame(t, &b, "edit name")
+			proof_frame(t, &b, "edited name")
+			tree = ui_bridge_tree(&b)
+			form = proof_find(tree, "deckhand.dry_dock_create")
+			folders_id := proof_id(tree, "folders", form)
+			testing.expect(t, proof_click(&b, folders_id), "Folders tab takes clicks")
+			proof_frame(t, &b, "folders tab")
+			tree = ui_bridge_tree(&b)
+			form = proof_find(tree, "deckhand.dry_dock_create")
+			for pair in ([][2]string{{"folder_source", "/tmp/test"}, {"folder_alias", "test"}, {"folder_branch", "main"}}) {
+				id := proof_id(tree, pair[0], form)
+				it = b.tree_state.items[id]
+				testing.expectf(t, form != 0 && it.owner != 0 && it.owner == b.tree_state.top_modal, "%s is on top", pair[0])
 				proof_click(&b, id)
-				testing.expectf(t, b.tree_state.focused == id && id != 0, "%s takes clicks", key)
-				ui_bridge_text(&b, "test")
+				testing.expectf(t, b.tree_state.focused == id && id != 0, "%s takes clicks", pair[0])
+				ui_bridge_text(&b, pair[1])
 				proof_frame(t, &b, "edit")
 				proof_frame(t, &b, "edited")
 				tree = ui_bridge_tree(&b)
-			} else do testing.expect(t, proof_click(&b, id), "Create takes clicks")
+				form = proof_find(tree, "deckhand.dry_dock_create")
+			}
+			testing.expect(t, proof_click(&b, proof_id(tree, "add_row", form)), "Add folder takes clicks")
+			proof_frame(t, &b, "added row")
+			tree = ui_bridge_tree(&b)
+			form = proof_find(tree, "deckhand.dry_dock_create")
+			testing.expect(t, proof_click(&b, proof_id(tree, "review", form)), "Review setup takes clicks")
+			proof_frame(t, &b, "review step")
+			tree = ui_bridge_tree(&b)
+			form = proof_find(tree, "deckhand.dry_dock_create")
+			create_id := proof_id(tree, "create", form)
+			it = b.tree_state.items[create_id]
+			testing.expect(t, form != 0 && it.owner != 0 && it.owner == b.tree_state.top_modal, "create is on top")
+			testing.expect(t, proof_click(&b, create_id), "Create takes clicks")
 		}
 		if via_list {
-			testing.expect(t, proof_click(&b, proof_id(tree, "close", proof_find(tree, "dialog"))))
+			proof_frame(t, &b, "after create")
+			tree = ui_bridge_tree(&b)
+			if dlg := proof_find(tree, "dialog"); dlg != 0 {
+				// Escape closes a modal dialog even when no control inside it has focus.
+				b.tree_state.focused = 0
+				testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}), "Escape dismisses unfocused modal dialog")
+				proof_frame(t, &b, "after escape modal")
+				testing.expect(t, proof_find(ui_bridge_tree(&b), "dialog") == 0, "modal dialog closed on Escape")
+			}
 		} else {
-			// A button activation releases keyboard focus. Escape from a field dismisses the modal.
+			// Reopen and verify Escape from a focused field dismisses the modal.
+			proof_focus(t, &b, &s, "dry_dock")
+			proof_frame(t, &b, "reopen dock")
+			tree = ui_bridge_tree(&b)
+			form = proof_find(tree, "deckhand.dry_dock_create")
 			name := proof_id(tree, "name", form)
 			proof_click(&b, name)
 			testing.expect_value(t, b.tree_state.focused, name)
+			before_esc := proof_ran("set_focus")
 			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}))
-			testing.expect_value(t, proof_ran("set_focus"), before_focus + 2)
+			testing.expect_value(t, proof_ran("set_focus"), before_esc + 1)
 			proof_focus(t, &b, &s, "")
 		}
 		proof_frame(t, &b, "close form")

@@ -187,3 +187,24 @@ porting to the Lua tree's steps before a full `./build.sh scenes --all` can pass
 
 The sibling `w15-rc` lane owns `tests/scripts/`; this list is the state at `b355fc68`, not after
 its fixes.
+
+### Study 06 / Wave A + Wave B overhaul & UI freeze fix
+
+- **Wave A (plumbing):** Added window-scoped command result delivery (`window.last_result`),
+  project search, editor symbol outline, git worktrees/changes, saved session history, and
+  control-plane projections for Settings, Tool Library, Atlas, Dry Docks, and Jobs while preserving
+  web/hub redaction and trust boundaries.
+- **Wave B (4 reviewed lanes, merged):** Full Study 06 visual & UX parity plus `origin/main`
+  feature recovery across Bridge/Projects/Chats/Palette/Deck (Lane 1), Work/IDE/Jobs/Inspector/
+  Changes/Answer (Lane 2), 20-section Settings + Tool Library + Mods/Skills/Crew/Policies/Overlays
+  (Lane 3), and Violet Atlas + Sea-Glass Dry Docks (Lane 4). Fixed Clay leaf-node clip overflow,
+  modal `Escape` dismissal when unfocused, and address-bar alignment.
+- **UI freeze fix:** Eliminated 6.08 s periodic stalls on 1,500-project Macs: memoized `fs_real`
+  during control-plane gathers, scoped instruction native discovery to the active workspace, checked
+  existence before `realpath`/symlink-ancestor walks in customization/skill/subagent discovery
+  (keeping credential & agy-profile guards first), moved heavy Settings/Tools disk inventory to
+  on-demand cached refresh (60 s / store-bump / project-change), added trusted-VM decoded view
+  caching invalidated on `host_set_view`, and restricted 500 ms async polls to the `files`
+  selector when State & control-plane revisions are unchanged. Steady-state gather dropped from
+  ~6,077 ms to ~3.5 ms (~1,700× faster) and click Lua recomposition dropped from ~32–36 ms to
+  ~0.3–3 ms (~15× faster).

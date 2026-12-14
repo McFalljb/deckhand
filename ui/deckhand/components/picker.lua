@@ -183,13 +183,14 @@ return ui.component{
 	id = "deckhand.picker",
 	state = {schema = 1, defaults = defaults},
 	select = function(v)
-		local ws, ss, status = v.workspaces or {}, v.sessions or {}, v.status or {}
+		local status = v.status or {}
 		local r = (v.window or {}).request or {}
 		local request = r.id == "new_session_flags" or (r.id or ""):match("^new_%a+_tab_flags$")
 		if status.focus_widget ~= "picker" and request then
 			defaults.consumed = r.serial or 0
 			return {closed = true}
 		end
+		local ws, ss = v.workspaces or {}, v.sessions or {}
 		local chat_history = ss.chat_history or {}
 		local p = {projects = {}, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project, chat = chat_history[1] and chat_history[1].project_id,
 			request = request and r or {}, session = status.current_session or ss.current or 0,

@@ -45,14 +45,18 @@ File, Edit, View, Window, Help). When you forget one: **⌘K** searches every ac
 The window uses the Study 06 layout (with any look: [Appearance](#appearance)). From left to right:
 
 - **The navigator** (⌘B shows or hides it). **The Bridge** starts with **+ New…** for a new
-  session and **Atlas**. Right-click **New…** for **New Dry Dock**, **Search** (⌘K), **Fleet**,
-  **Notifications**, **Usage** and **Deck** (the [Deck view](#what-needs-you-everywhere)).
-  ⌥⌘A visits the next session needing you. Use **Find open
-  sessions**, **All** and **Needs you** to narrow the list. Each card shows the session name,
-  project and status. Right-click it for actions. Click the eye to show hidden sessions.
-  Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**, **Chats**,
-  **Open folder…**, **All jobs**, **All workspace tools** and **Tool library**, with **Settings**
-  (⌘,) below the divider. Both tools shortcuts open **Tools** without changing the pane layout.
+  session and **Atlas**, with **Fleet** and **Notifications** buttons in the header. Right-click
+  **New…** for **New Dry Dock**, **Search** (⌘K), **Fleet**, **Notifications**, **Usage** and
+  **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you.
+  Use **Find open sessions**, **All**, **Needs you** and **Working** to narrow the list, the sort
+  button for order, and the eye to show hidden sessions. Each card shows the session name, project
+  and status; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
+  unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
+  session**. Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**,
+  **Chats**, **Open folder…**, **All jobs**, **All workspace tools** and **Tool library**, with
+  **Settings** (⌘,) below the divider. **Projects** and **Chats** open the shared two-pane
+  project/history library with **Resume** and session launch options. Both tools shortcuts open
+  **Tools** without changing the pane layout.
 - **The work column**, with a mode switcher at its top: **Sessions · IDE · Jobs · Tools**.
   **Sessions** shows the session you are looking at: its tab strip (each tab named by its title,
   harness or kind, with an unsaved-changes dot, **Preview**, its permission mode and what needs
@@ -70,9 +74,10 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   project tools) and the notifications. **Context** beside the session tabs toggles the Inspector.
   **Usage** stays at the bottom; **Details ↗** opens the dashboard, as does **Usage** in the
   palette. An update never takes the keyboard.
-- **Atlas** (⌘J): Atlas's Control Center takes the panes' place, with its sections **Chat**,
-  **Inbox**, **Cases**, **Memory**, **Ship's Log** (recorded changes, **Undo** and **Restore**),
-  **Controls** (pauses and integrity check), **Tools & Instructions**, **Mods** and **Jobs**.
+- **Atlas** (⌘J): Atlas's violet Control Center takes the panes' place with **← Back** and five
+  tabs: **Chat**, **Inbox**, **Memory**, **Insights** (tracked Findings and Cases), and **Ship's
+  Log** (recorded changes with **Undo**, confirmed bulk **Undo since**, and **Restore**). Settings,
+  Tools, Mods and Jobs live in their primary destinations instead of duplicating them here.
   See [Atlas](#atlas).
 
 While a newer Deckhand is offered, downloading or ready, **the update bar** sits over the work
@@ -1176,9 +1181,10 @@ as for Codex.
 A Dry Dock starts one session with folders from several places. It is a way to start work, not a
 separate process for finishing it.
 
-**New Dry Dock** (right-click **New…** or open the **Dry Docks** dialog) opens **Create Dry
-Dock**: give it a name, then add each folder with an alias (the folder's name in the dock:
-letters, digits, `.`, `-` and `_`) and how to include it:
+**New Dry Dock** (right-click **New…** or open the **Dry Docks** dialog) opens the two-step
+**Create Dry Dock** wizard. Step 1 sets the dock name and picks folders from **Projects** or
+**Folders** with an alias (the folder's name in the dock: letters, digits, `.`, `-` and `_`) and
+how to include each one:
 
 - **Clone**: a separate repository, cloned from a local one (committed work; optional branch).
 - **Worktree**: a separate checkout that shares the source repository's Git data. **Live:**
@@ -1187,14 +1193,15 @@ letters, digits, `.`, `-` and `_`) and how to include it:
   the same rules as an ordinary copy.
 - **Symlink**: the original folder or file itself. **Live:** every write changes the original.
 
-A Worktree or Symlink row shows a **Live writes** badge and a warning, and Deckhand asks you to
-confirm before it makes them. Two aliases that differ only in case or spaces are a duplicate:
-**Create** stays off until you fix it. Selecting folders sets the starting folder, not a sandbox.
-The dock is made in `<data dir>/docks/<id>`, one folder per alias; if any folder fails, nothing is
-kept (no half-made dock, worktree or branch). **Create** adds the dock's folder as an ordinary
-project and selects it, so a new session starts there with the same editor, terminal and Tools as
-any other. **Save as recipe** keeps the name and folders to make the same dock again; the list's
-**Recipe:** rows do that.
+Step 2 (**Review setup →**) previews the folder tree, requires an explicit acknowledgement when
+any folder is live-linked, and creates and opens the dock (**Create & open session**) or saves it
+as a recipe (**Save as recipe**). Two aliases that differ only in case or spaces are a duplicate:
+**Review setup →** stays off until you fix it. Selecting folders sets the starting folder, not a
+sandbox. The dock is made in `<data dir>/docks/<id>`, one folder per alias; if any folder fails,
+nothing is kept (no half-made dock, worktree or branch). **Create & open session** adds the dock's
+folder as an ordinary project and selects it, so a new session starts there with the same editor,
+terminal and Tools as any other. **Templates / Recipes** in the **Dry Docks** dialog lists saved
+recipes to prefill the wizard.
 
 When the selected project is a dock, its header shows the folder and live-write counts,
 **New Dry Dock** and **Resources · IDE · Jobs · Tools**. In **Resources**, **Other Dry Docks**
@@ -1279,11 +1286,11 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   says "No closed tab to reopen".
 - **Right-click a tab** for its menu: **Split right** and **Split down** (the tab moves into the
   new pane when its pane holds other tabs), **Move to next pane**, **Keep open** (a preview tab),
-  **Close tab** (not on the pi tab: close the session instead) and **Cancel**. A right click alone
-  changes nothing.
+  **Close tab** (not on the pi tab: close the session instead), and **Restart session** on pi or
+  Claude-kind tabs. Press Esc or click outside to close it. A right click alone changes nothing.
 - **The New tab menu** (**+** in the tab strip, **New tab** on a phone) opens a **Shell**,
-  **Claude Code**, **Codex**, **Antigravity**, **Copilot**, **Browser** or **Changes** tab, or
-  **App tab…**: type the command to run and **Open**.
+  **Claude Code**, **Codex**, **Antigravity**, **Copilot**, **Browser**, **Changes**, **App tab…**,
+  **New pi session**, **Editor** or **Markdown** tab.
 - **Reload and Restart to update.** The tab on screen shows **Reload** when a file its agent reads
   at start changed: for pi it reloads pi in place; for Claude Code, Codex and Copilot it restarts
   the running tabs of that kind on their conversations, after you confirm. A pi tab on an older Deckhand pi integration shows
@@ -2300,12 +2307,14 @@ at its **Keyboard & Menus** section. Esc closes the innermost thing first: the s
 section, then Settings itself, and the keyboard goes back to the pane it came from. Only you, at
 this window, open it: not Atlas or another agent, not a script, not another machine.
 
-On the left is a rail of fourteen sections: **General**, **Appearance & Themes**, **Harnesses**,
-**Instructions**, **Tools & Templates**, **Crew / Subagents**, **Agent Access**, **Atlas &
-Memory**, **Browser & Apps**, **Machines & SSH**, **Web & Phone / Push**, **Keyboard & Menus**,
-**Edit UI** and **Updates & Mods / Safety Dial**. The search box on top searches every setting by
-its label and the section names. **Instructions** edits the file in the same editor as an editor
-tab (one document, never a second copy); **Edit UI** is the [component
+On the left is a grouped rail of twenty sections: **Workspace** (**General**, **Appearance**,
+**Inspector**, **Notifications**, **Sessions & files**), **Coding** (**Harnesses**,
+**Instructions**, **Tool library**, **Templates**, **Crew & Subagents**, **Skills**), **Atlas &
+Automation** (**Atlas**, **Job defaults**), and **System** (**Machines & SSH**, **Web & Phone**,
+**Safety & Policies** including Lua mods management, **Agent Access**, **Keyboard & Menus**,
+**Edit UI**, **Updates**). The search box on top searches every setting by its label and section
+names and jumps straight to matching sections. **Instructions** edits the file in the same editor
+as an editor tab (one document, never a second copy); **Edit UI** is the [component
 explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
 section's controls. The sections below describe each setting where it lives.
 
@@ -3260,14 +3269,14 @@ when the build session finishes").
   **Atlas: Jobs** open those sections too. Selecting any project or session in the navigator
   switches straight back to it. (Older scripts and saved workspaces that reference "Dock the
   agent's drawer" remain supported.)
-- **The Control Center**: Atlas is one page with its sections in a rail: **Chat** (Atlas's own pi
-  terminal, or **Start Atlas**), **Inbox**, **Cases**, **Memory**, **Ship's Log** (the change
-  ledger: who made each change and its **Undo**, adopted files with **Restore**), **Controls**,
-  **Tools & Instructions**, **Mods** (each mod's state with
-  **Approve**, **Disable**, **Revert** and **Reload**) and **Jobs**. On a phone the sections are a
-  strip of short names over one section. Files you open from Atlas open as ordinary tabs of its
-  Home session, which keeps its own tab strip and split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the
-  active tab, never Atlas itself).
+- **The Control Center**: Atlas is one violet-accented page with **← Back** and five tabs:
+  **Chat** (Atlas's own pi terminal, or **Start Atlas**), **Inbox**, **Memory**, **Insights**
+  (tracked Findings and Cases), and **Ship's Log** (the change ledger: who made each change,
+  **Undo**, confirmed Mac-only **Undo since**, and **Restore** for dismissed items). Mods, Tools,
+  Settings and Jobs are managed in **Settings** and the main workspace rather than duplicated
+  inside Atlas. On a phone the sections are a strip of short names over one section. Files you
+  open from Atlas open as ordinary tabs of its Home session, which keeps its own tab strip and
+  split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the active tab, never Atlas itself).
 - **Files opened from Atlas**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
 - **The Inspector beside Atlas** (⌥⌘B): shows a calm status card (Atlas's running/working status, **Model** picker button, and `Learning on · N waiting` or `Learning off`, clickable to open **Inbox**) that expands only for real exceptions (undo breaker tripped, daily budget >90%, or learning/mods paused), followed by Atlas's own live **Subagents**, **Background Shells**, **Todos**, and mod panels, with **Usage** pinned at the bottom.
 - While Deckhand is in the background, Atlas finishing or

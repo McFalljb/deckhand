@@ -942,7 +942,12 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 	if n.style.radius != 0 && int(n.style.radius) <= len(w.t.theme.tokens) {
 		if r, ok := uit_parse_len(uiir.str_get(w.t, w.t.theme.tokens[n.style.radius - 1].value)); ok do d.cornerRadius = clay.CornerRadiusAll(px(r))
 	}
-	if .Clip in n.flags && n.kind != .Toggle do d.clip = {horizontal = true, vertical = true}
+	// Clay keeps only 100 persistent scrollContainerDatas slots for clipped elements.
+	// Leaf text/button/tab/menu_item/badge controls already ellipsize their own labels
+	// to their box width; only containers or nodes with children need a Clay clip scissor.
+	if .Clip in n.flags && (n.first_child != 0 || (n.kind != .Toggle && n.kind != .Text && n.kind != .Button && n.kind != .Menu_Item && n.kind != .Tab && n.kind != .Badge)) {
+		d.clip = {horizontal = true, vertical = true}
+	}
 	return d
 }
 
@@ -2237,6 +2242,9 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	if t == nil || e.type != .KEY_DOWN do return false
 	if e.key_code == .ESCAPE && s.popup != 0 {
 		if pop := s.items[s.popup]; pop.modal == s.top_modal do return uit_dispatch(s, pop.index, .Toggle, "false")
+	}
+	if e.key_code == .ESCAPE && s.focused == 0 && s.top_modal != 0 {
+		if di := uit_index(t, s.top_modal); di != 0 do return uit_dispatch(s, di, .Toggle, "false")
 	}
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 	cmd := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0

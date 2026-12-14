@@ -80,6 +80,12 @@ Ui_Supervisor :: struct {
 	atlas_rev:    u64, // ui_control_plane_part_rev[.Atlas] when atlas was read
 	atlas_ledger: u64, // ledger_generation() when atlas was read (the Ship's Log)
 	atlas_at:     time.Tick,
+	settings:         Ui_Cp_Settings, // Settings & Tool Library disk inventory (in settings_arena)
+	settings_arena:   virtual.Arena,
+	settings_read:    bool,
+	settings_rev:     u64,
+	settings_project: u64,
+	settings_at:      time.Tick,
 	cp_project:   u64, // ui_control_plane_focus when cp was read
 	cp_harness:   string, // (a literal: enum_wire_name)
 	cp_at:        time.Tick,
@@ -372,10 +378,22 @@ ui_supervisor_views :: proc() {
 	if n > 0 || full do ui_supervisor_write(strings.to_string(b))
 }
 
+// Whether any active view reads the heavy Settings / Tool Library disk inventory (skills,
+// subagent profiles, policies, harness overlays, plugins, MCP servers, models).
+ui_supervisor_wants_settings :: proc() -> bool {
+	return ui_supervisor_running() ||
+		state.focus_widget == "settings" ||
+		state.focus_widget == "shortcuts" ||
+		state.focus_widget == "setup" ||
+		state.layout.left_tab == .Tools
+}
+
 // The local bridge shares the supervisor's read-only store arenas in this process.
 // A copied snapshot may borrow window-only data for the duration of one projection.
 ui_views_due :: proc() -> bool {
-	return !ui_sup.cp.gathered || time.tick_since(ui_sup.cp_at) >= UI_CP_REFRESH || time.tick_since(ui_sup.atlas_at) >= UI_CP_ATLAS_REFRESH
+	if !ui_sup.cp.gathered || time.tick_since(ui_sup.cp_at) >= UI_CP_REFRESH || time.tick_since(ui_sup.atlas_at) >= UI_CP_ATLAS_REFRESH do return true
+	if ui_supervisor_wants_settings() && (!ui_sup.settings_read || time.tick_since(ui_sup.settings_at) >= UI_CP_ATLAS_REFRESH) do return true
+	return false
 }
 
 ui_window_view :: proc() -> (view: Ui_Control_Plane) {
@@ -404,14 +422,25 @@ ui_window_view_free :: proc() {
 @(private = "file")
 ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 	project, harness := ui_control_plane_focus(&state)
-	stores, atlas := ui_supervisor_cp_stale(time.tick_now(), project, harness)
+	now := time.tick_now()
+	stores, atlas := ui_supervisor_cp_stale(now, project, harness)
+	settings := ui_supervisor_settings_stale(now, project)
 	if stores {
 		virtual.arena_destroy(&ui_sup.cp_arena)
 		ui_sup.cp = {}
 		if virtual.arena_init_growing(&ui_sup.cp_arena) == nil {
 			context.temp_allocator = virtual.arena_allocator(&ui_sup.cp_arena) // the gather's temp copies live in the arena
-			ui_sup.cp = ui_control_plane_gather(atlas = false)
+			ui_sup.cp = ui_control_plane_gather(atlas = false, settings = false)
 			ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = ui_control_plane_part_rev[.Stores], project, harness, time.tick_now()
+		}
+	}
+	if settings {
+		virtual.arena_destroy(&ui_sup.settings_arena)
+		ui_sup.settings, ui_sup.settings_read = {}, false
+		if virtual.arena_init_growing(&ui_sup.settings_arena) == nil {
+			context.temp_allocator = virtual.arena_allocator(&ui_sup.settings_arena)
+			ui_sup.settings = ui_control_plane_gather_settings(project)
+			ui_sup.settings_read, ui_sup.settings_rev, ui_sup.settings_project, ui_sup.settings_at = true, ui_control_plane_part_rev[.Stores], project, time.tick_now()
 		}
 	}
 	if atlas {
@@ -425,9 +454,18 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 		}
 	}
 	ui_sup.cp.atlas = ui_sup.atlas
+	ui_cp_apply_settings(&ui_sup.cp, ui_sup.settings)
 	// in memory: as they are now
 	ui_sup.cp.undo_change, ui_sup.cp.undo_area = ui_control_plane_undo.change_id, ui_control_plane_undo.area
 	return &ui_sup.cp
+}
+
+// Whether the heavy Settings / Tool Library inventory should be gathered now. Never runs on the
+// 3-second UI_CP_REFRESH timer when Settings/Tools is closed, and refreshes at most every
+// UI_CP_ATLAS_REFRESH while open unless stores or the focused project changed.
+ui_supervisor_settings_stale :: proc(now: time.Tick, project: u64) -> bool {
+	if !ui_supervisor_wants_settings() do return false
+	return !ui_sup.settings_read || ui_sup.settings_rev != ui_control_plane_part_rev[.Stores] || ui_sup.settings_project != project || time.tick_diff(ui_sup.settings_at, now) >= UI_CP_ATLAS_REFRESH
 }
 
 // Which part of the snapshot must be read again (now: the tick it is; project, harness: the focus
@@ -445,7 +483,9 @@ ui_supervisor_cp_stale :: proc(now: time.Tick, project: u64, harness: string) ->
 ui_supervisor_cp_free :: proc() {
 	virtual.arena_destroy(&ui_sup.cp_arena)
 	virtual.arena_destroy(&ui_sup.atlas_arena)
+	virtual.arena_destroy(&ui_sup.settings_arena)
 	ui_sup.cp, ui_sup.atlas, ui_sup.atlas_read = {}, {}, false
+	ui_sup.settings, ui_sup.settings_read, ui_sup.settings_project = {}, false, 0
 	ui_sup.cp_project, ui_sup.cp_harness = 0, ""
 }
 

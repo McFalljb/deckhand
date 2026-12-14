@@ -104,7 +104,7 @@ waveb_work :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "new_menu", "new:pi")].sem.label), "New pi session")
 	work_expect(t, work_event(t, &h, "new_menu", "new:pi"), `"action":"new_chat","args":{"project_id":1}`)
 	testing.expect_value(t, len(h.effects), 1)
-	for k in ([]string{"split_right", "split_down", "zoom"}) do testing.expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, "address", k)].sem.desc) != "")
+	for k in ([]string{"split_right", "split_down", "zoom"}) do testing.expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, "address", k)].text) != "")
 	work_event(t, &h, "tab_row", "new")
 	work_event(t, &h, "new_menu", "new:markdown")
 	work_event(t, &h, "open_file", "path", "change", `{"value":"notes.md"}`)

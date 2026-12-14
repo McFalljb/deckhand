@@ -1148,3 +1148,45 @@ providers_keep_one_trust :: proc(t: ^testing.T) {
 	testing.expect(t, has_diag(&h, "mixed/a.lua", 0, "mixes"), "the mixed provider is named")
 	for p in h.cur.providers do if p.id == BUNDLED_PROVIDER do testing.expect(t, p.trust == .Bundled, "deckhand stays bundled")
 }
+
+// The bundled VM's decoded-view cache reuses unchanged selectors across components and
+// invalidates immediately when host_set_view updates or deletes a selector.
+@(test)
+bundled_view_cache_invalidates_on_update_and_delete :: proc(t: ^testing.T) {
+	reader := `return ui.component{id = "deckhand.cache_probe", slot = "workspace.work",
+	select = function(v)
+		local ws = v.workspaces or {}
+		local st = v.status or {}
+		return {label = (ws.items and ws.items[1] and ws.items[1].label) or "none", tab = st.active_tab or 0}
+	end,
+	render = function(p) return ui.text{key = "probe", p.label .. ":" .. tostring(p.tab)} end}`
+	pkg := with_files(t, {"deckhand/components/cache_probe.lua", reader})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	host_set_view(&h, "workspaces", `{"selected":1,"items":[{"id":1,"label":"Alpha"}]}`)
+	host_set_view(&h, "status", `{"active_tab":7}`)
+	host_update(&h)
+	tree := &h.profiles[0].tree
+	probe := find_key(tree, "probe")
+	testing.expect_value(t, uiir.str_get(tree, tree.nodes[probe].text), "Alpha:7")
+	// Status changes while workspaces stays cached: still reads Alpha and sees the new tab.
+	host_set_view(&h, "status", `{"active_tab":8}`)
+	host_update(&h)
+	tree = &h.profiles[0].tree
+	probe = find_key(tree, "probe")
+	testing.expect_value(t, uiir.str_get(tree, tree.nodes[probe].text), "Alpha:8")
+	// Updating workspaces invalidates the cache immediately.
+	host_set_view(&h, "workspaces", `{"selected":1,"items":[{"id":1,"label":"Beta"}]}`)
+	host_update(&h)
+	tree = &h.profiles[0].tree
+	probe = find_key(tree, "probe")
+	testing.expect_value(t, uiir.str_get(tree, tree.nodes[probe].text), "Beta:8")
+	// Deleting workspaces clears the cache immediately.
+	host_set_view(&h, "workspaces", "")
+	host_update(&h)
+	tree = &h.profiles[0].tree
+	probe = find_key(tree, "probe")
+	testing.expect_value(t, uiir.str_get(tree, tree.nodes[probe].text), "none:8")
+}

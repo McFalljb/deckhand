@@ -624,9 +624,11 @@ customization_probe_native_file :: proc(
 	if seen^[key] do return
 	seen^[key] = true
 
-	if customization_is_agy_profile_path(clean) || settings_credential_name(clean) || settings_credential(clean) {
+	if customization_is_agy_profile_path(clean) || settings_credential_name(clean) {
 		return
 	}
+	if path_kind(clean) != .File do return
+	if settings_credential(clean) do return
 	has_sym := path_has_symlink_ancestor(clean, stop_at_home = true)
 	text, exists, is_reg, rerr := customization_read_native_bounded(clean, CUSTOMIZATION_INSTRUCTION_MAX_BYTES, nofollow = false, allocator = context.temp_allocator)
 	if !exists || rerr != "" || !is_reg do return
@@ -826,10 +828,12 @@ customization_discover_native_instructions :: proc(allocator := context.temp_all
 		pr := strings.trim_right(p.cwd, "/")
 		if only_project_for_path != "" && !customization_project_matches_target(pr, target_clean, target_real) do continue
 		if show_slow_path(p.cwd) do continue
+		gh_dir := fmt.tprintf("%s/.github", pr)
+		if !os.is_dir(gh_dir) do continue
 		plabel := p.name != "" ? p.name : filepath.base(pr)
-		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/.github/copilot-instructions.md", pr), true, allocator)
+		customization_probe_native_file(&raw, &seen, "copilot", plabel, fmt.tprintf("%s/copilot-instructions.md", gh_dir), true, allocator)
 		rem := 64
-		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/.github/instructions", pr), plabel, 0, &rem, allocator)
+		customization_scan_copilot_instructions_dir(&raw, &seen, fmt.tprintf("%s/instructions", gh_dir), plabel, 0, &rem, allocator)
 	}
 
 	return customization_dedup_native_instructions(raw[:], allocator)

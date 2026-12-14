@@ -113,6 +113,16 @@ Ui_Cp_Plugin :: struct {
 	enabled: bool,
 }
 
+Ui_Cp_Settings :: struct {
+	models:   []Pi_Model_Entry,
+	plugins:  [dynamic]Ui_Cp_Plugin,
+	mcp:      [dynamic]Ui_Cp_Mcp,
+	skills:   Atlas_Wire_Skills_Inventory,
+	profiles: Atlas_Wire_Subagent_Profiles,
+	policies: Atlas_Wire_Policy_List,
+	overlays: struct {overlays: []Ui_Cp_Overlay},
+}
+
 Ui_Control_Plane :: struct {
 	models:          []Pi_Model_Entry,
 	plugins:         [dynamic]Ui_Cp_Plugin,
@@ -242,8 +252,14 @@ ui_cp_data_u64 :: proc(data, key: string) -> (v: u64) {
 }
 
 // The snapshot now (temp). Reads the stores; never writes one. atlas = false: Atlas's lists stay
-// empty (the supervisor reads them apart: ui_control_plane_gather_atlas).
-ui_control_plane_gather :: proc(atlas := true) -> (cp: Ui_Control_Plane) {
+// empty (the supervisor reads them apart: ui_control_plane_gather_atlas). settings = false: the
+// heavy Settings/Tools disk inventory stays empty (the supervisor reads it on demand:
+// ui_control_plane_gather_settings).
+ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Control_Plane) {
+	memo := make(map[string]string, 128, context.temp_allocator)
+	prev_memo := fs_real_memo
+	if prev_memo == nil do fs_real_memo = &memo
+	defer fs_real_memo = prev_memo
 	cp.gathered = true
 	cp.harnesses = ui_cp_harnesses()
 	cp.pi_extensions = pi_integration_optional()
@@ -259,13 +275,48 @@ ui_control_plane_gather :: proc(atlas := true) -> (cp: Ui_Control_Plane) {
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
 	ui_cp_grants(&cp)
-	ui_cp_settings(&cp)
+	if settings do ui_cp_settings(&cp)
 	if atlas do ui_cp_atlas(&cp.atlas)
 	return
 }
 
+// Heavy Settings & Tool Library inventory (temp): skills, subagent profiles, policies, harness
+// overlays, plugins, MCP servers and pi models. Gathered on demand by the supervisor.
+ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
+	memo := make(map[string]string, 128, context.temp_allocator)
+	prev_memo := fs_real_memo
+	if prev_memo == nil do fs_real_memo = &memo
+	defer fs_real_memo = prev_memo
+	tmp := Ui_Control_Plane{project = project}
+	ui_cp_settings(&tmp)
+	s = {
+		models   = tmp.models,
+		plugins  = tmp.plugins,
+		mcp      = tmp.mcp,
+		skills   = tmp.skills,
+		profiles = tmp.profiles,
+		policies = tmp.policies,
+		overlays = tmp.overlays,
+	}
+	return
+}
+
+ui_cp_apply_settings :: proc(cp: ^Ui_Control_Plane, s: Ui_Cp_Settings) {
+	cp.models   = s.models
+	cp.plugins  = s.plugins
+	cp.mcp      = s.mcp
+	cp.skills   = s.skills
+	cp.profiles = s.profiles
+	cp.policies = s.policies
+	cp.overlays = s.overlays
+}
+
 // Atlas's lists now (temp): what ui_control_plane_gather reads of them.
 ui_control_plane_gather_atlas :: proc() -> (a: Ui_Cp_Atlas) {
+	memo := make(map[string]string, 128, context.temp_allocator)
+	prev_memo := fs_real_memo
+	if prev_memo == nil do fs_real_memo = &memo
+	defer fs_real_memo = prev_memo
 	ui_cp_atlas(&a)
 	return
 }
@@ -417,8 +468,9 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 	w08_lock()
 	ev := instruction_evidence_load()
 	w08_unlock()
+	natives := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = cp.workspace)
 	for a in harness_adapters() {
-		input := instruction_plan_input(a, cp.workspace)
+		input := instruction_plan_input_with_natives(a, cp.workspace, natives[:])
 		p, perr := instruction_plan_resolve(input)
 		if perr != "" {
 			append(&skipped, a.id)

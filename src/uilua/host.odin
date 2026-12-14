@@ -342,6 +342,7 @@ host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
 			delete(k)
 			delete(v.json)
 			h.rev_counter += 1
+			if h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], selector)
 		}
 		return true
 	}
@@ -353,10 +354,12 @@ host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
 		delete(v.json)
 		h.rev_counter += 1
 		v.json, v.hash, v.rev = strings.clone(canon), hash, h.rev_counter
+		if h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], selector)
 		return true
 	}
 	h.rev_counter += 1
 	h.views[strings.clone(selector)] = View{strings.clone(canon), hash, h.rev_counter}
+	if h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], selector)
 	return true
 }
 

@@ -945,6 +945,16 @@ instruction_read_source :: proc(path: string) -> Instruction_Source {
 
 // The real sources of one harness in a workspace ("" = no project).
 instruction_plan_input :: proc(a: Harness_Adapter, workspace: string) -> Instruction_Plan_Input {
+	natives: []Native_Instruction_File
+	if a.builtin {
+		found := customization_discover_native_instructions(context.temp_allocator, only_project_for_path = workspace)
+		natives = found[:]
+	}
+	return instruction_plan_input_with_natives(a, workspace, natives)
+}
+
+@(private = "package")
+instruction_plan_input_with_natives :: proc(a: Harness_Adapter, workspace: string, native_instructions: []Native_Instruction_File) -> Instruction_Plan_Input {
 	input := Instruction_Plan_Input{harness = a.id, workspace = workspace}
 	idir := rule_instructions_dir()
 	if idir != "" && !memory_is_symlink_path(idir) {
@@ -965,7 +975,7 @@ instruction_plan_input :: proc(a: Harness_Adapter, workspace: string) -> Instruc
 		for rel in a.native_files do append(&natives, instruction_read_source(fmt.tprintf("%s/%s", workspace, rel)))
 	}
 	if a.builtin {
-		for nf in customization_discover_native_instructions() {
+		for nf in native_instructions {
 			if nf.harness != a.id do continue
 			s := instruction_read_source(nf.source_path)
 			if s.exists do append(&natives, s)

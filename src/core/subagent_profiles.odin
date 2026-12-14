@@ -882,8 +882,9 @@ subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocat
 	for p in state.projects {
 		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
 		if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+		if !os.is_dir(p.cwd) do continue
 		real_cwd := strings.trim_right(fs_real(p.cwd), "/")
-		if real_cwd == "" || !os.is_dir(real_cwd) || memory_is_symlink_path(real_cwd) do continue
+		if real_cwd == "" || memory_is_symlink_path(real_cwd) do continue
 		if seen_projs[real_cwd] do continue
 		seen_projs[strings.clone(real_cwd, context.temp_allocator)] = true
 
@@ -1013,10 +1014,10 @@ subagent_scan_native_tree :: proc(
 	if dir == "" || depth > SUBAGENT_SCAN_MAX_DEPTH do return
 	if root_count^ >= SUBAGENT_CUSTOM_FILES_MAX_PER_ROOT || len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do return
 	if customization_is_agy_profile_path(dir) || customization_is_deckhand_owned_path(dir) do return
-	stop_home := scope_kind == "global"
-	if path_has_symlink_ancestor(dir, stop_at_home = stop_home) do return
 	ok_dir, _, _ := subagent_verify_dir_nofollow(dir)
 	if !ok_dir do return
+	stop_home := scope_kind == "global"
+	if path_has_symlink_ancestor(dir, stop_at_home = stop_home) do return
 
 	real_dir := strings.trim_right(fs_real(dir), "/")
 	if real_dir == "" do return
@@ -1167,8 +1168,9 @@ subagent_discover_custom_files :: proc(allocator := context.temp_allocator) -> [
 	for p in state.projects {
 		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
 		if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+		if !os.is_dir(p.cwd) do continue
 		real_cwd := strings.trim_right(fs_real(p.cwd), "/")
-		if real_cwd == "" || !os.is_dir(real_cwd) || memory_is_symlink_path(real_cwd) do continue
+		if real_cwd == "" || memory_is_symlink_path(real_cwd) do continue
 		if seen_projs[real_cwd] do continue
 		seen_projs[strings.clone(real_cwd, context.temp_allocator)] = true
 

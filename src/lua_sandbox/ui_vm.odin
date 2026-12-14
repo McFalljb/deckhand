@@ -61,6 +61,7 @@ UI_PATTERN_COST_MAX :: f64(1 << 22)
 UI_REG_MODS :: "__dh_ui_mods" // module name -> what it returned
 UI_REG_STATE :: "__dh_ui_state" // state key -> ui.state table
 UI_REG_HELPERS :: "__dh_ui_helpers" // UI_PRELUDE's functions
+UI_REG_VIEW_CACHE :: "__dh_ui_view_cache" // selector -> decoded Lua table (trusted VM only; invalidated on view change)
 UI_REG_BACKING :: "__dh_ui_backing" // the table behind the read-only `ui` (ui.tokens)
 UI_REG_BASE :: "__dh_ui_base" // what a module's _ENV reads through: frozen stdlib, ui, deck
 UI_REG_ENV_MT :: "__dh_ui_env_mt" // every module _ENV's (protected) metatable
@@ -763,11 +764,48 @@ ui_view_index_cb :: proc "c" (L: ^State) -> c.int {
 		lua_pushnil(L)
 		return 1
 	}
+	cacheable := vm.cfg.trusted && key != "client" && key != "__inspect"
+	if cacheable {
+		if lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_VIEW_CACHE) == LUA_TTABLE {
+			lua_pushvalue(L, 2)
+			if lua_rawget(L, -2) != LUA_TNIL {
+				lua_remove(L, -2) // drop cache table, keep decoded value
+				lua_pushvalue(L, 2)
+				lua_pushvalue(L, -2)
+				lua_rawset(L, lua_upvalueindex(1))
+				return 1
+			}
+			lua_pop(L, 2) // nil + cache table
+		} else {
+			lua_pop(L, 1)
+		}
+	}
 	if !ui_push_json(L, text) do return ui_raise(L, "deck.view.%s: the selector's JSON does not decode", key)
+	if cacheable {
+		if lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_VIEW_CACHE) == LUA_TTABLE {
+			lua_pushvalue(L, 2)
+			lua_pushvalue(L, -3)
+			lua_rawset(L, -3)
+		}
+		lua_pop(L, 1)
+	}
 	lua_pushvalue(L, 2)
 	lua_pushvalue(L, -2)
 	lua_rawset(L, lua_upvalueindex(1))
 	return 1
+}
+
+// Clears one selector from the VM's decoded-view cache (called by the host when that selector's
+// JSON changes or is removed).
+ui_vm_invalidate_view :: proc(vm: ^UI_VM, selector: string) {
+	if vm == nil || vm.L == nil || vm.oom || !vm.cfg.trusted do return
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	if lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_VIEW_CACHE) != LUA_TTABLE do return
+	lua_push_odin_string(L, selector)
+	lua_pushnil(L)
+	lua_rawset(L, -3)
 }
 
 @(private = "file")
@@ -1011,6 +1049,8 @@ ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
 	lua_createtable(L, 0, 16)
 	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
+	lua_createtable(L, 0, 16)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_VIEW_CACHE)
 	pre := UI_PRELUDE
 	if luaL_loadbufferx(L, raw_data(pre), c.size_t(len(pre)), "@ui_prelude", "t") != LUA_OK do return lua_error(L)
 	lua_pcall(L, 0, 1, 0)

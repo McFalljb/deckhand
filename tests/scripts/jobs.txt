@@ -183,7 +183,7 @@ assert_state jobs.1.owner other
 assert_state jobs.1.owner_name Other
 clicknode scope/all
 eventually
-assert_node job:blk1/head/owner Other
+assert_no_node job:blk1/head/owner
 assert_node job:ok1/head/owner proj
 shot jobs/grouped-dark
 # Reassign owner: Atlas, then back to proj (its folder and runs stay)
@@ -205,16 +205,16 @@ assert_no_node job:blk1
 clicknode scope/all
 eventually
 # ---- New job…: the form; Create writes the note (enabled), owned by proj
-clicknode deckhand.jobs/head/new
+clicknode deckhand.job_sheet/new
 eventually
-assert_node deckhand.jobs/form/title New job
-clicknode form/name
+assert_node deckhand.job_sheet/form/title New job
+clicknode fields/name
 type zz sheet job
-clicknode form/schedule
+clicknode fields/schedule
 type 15 8 * * *
-clicknode form/prompt
+clicknode fields/prompt
 type Check the build.
-clicknode form/owners/for:* 3
+clicknode fields/owners/for:* 3
 eventually
 shot jobs/sheet-new-dark
 clicknode form/actions/create

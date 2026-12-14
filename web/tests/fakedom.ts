@@ -492,7 +492,9 @@ export function makeApp(opts: { phone?: boolean; sections?: Record<string, any>;
       Object.assign(app.overlay, o);
     },
     fit: () => null,
-    async unpair() {},
+    async unpair() {
+      return true;
+    },
   };
   return { app, store, commands, toasts };
 }

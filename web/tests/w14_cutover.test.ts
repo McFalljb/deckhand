@@ -69,6 +69,37 @@ test("structure: web/src/app is the shell and its primitives; no legacy screen e
   assert.match(readFileSync(join(src, "main.ts"), "utf8"), /import \{ start \} from "\.\/app\/App\.tsx";/);
 });
 
+// Review W14 r1: no dead legacy code left behind: every module in web/src is reached from the
+// page's entry (main.ts), but atlas_wire.gen.ts (no UI: src/core/atlas_wire_test.odin pins it),
+// and the deleted Atlas page's and strips' view helpers are gone from state.ts and status.ts.
+test("structure: every web/src module is reached from main.ts; the legacy Atlas and strip helpers are gone", () => {
+  const seen = new Set<string>();
+  const visit = (p: string) => {
+    if (seen.has(p)) return;
+    seen.add(p);
+    for (const m of readFileSync(p, "utf8").matchAll(/(?:from\s+|import\s*\(\s*|import\s+)["'](\.[^"']+)["']/g)) {
+      const t = join(dirname(p), m[1]);
+      if (/\.tsx?$/.test(t) && existsSync(t)) visit(t);
+    }
+  };
+  visit(join(src, "main.ts"));
+  const all: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d)) {
+      const p = join(d, f);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.tsx?$/.test(f)) all.push(p);
+    }
+  };
+  walk(src);
+  const unreached = all.filter((p) => !seen.has(p)).map((p) => relative(src, p).replace(/\\/g, "/"));
+  assert.deepEqual(unreached, ["app/atlas_wire.gen.ts"]);
+  const state = readFileSync(join(src, "state.ts"), "utf8");
+  for (const n of ["atlasViewOf", "atlasInboxBadge", "isPinnedTab", "isTerminalTab", "atlasPending", "atlasHealthKey", "memorySyncGen"]) assert.doesNotMatch(state, new RegExp(`\\b${n}\\b`), n);
+  const status = readFileSync(join(src, "status.ts"), "utf8");
+  for (const n of ["stripView", "sessionView"]) assert.doesNotMatch(status, new RegExp(`\\b${n}\\b`), n);
+});
+
 // ---- the bundle: the shell, the tree's renderer and surfaces, a stand-in terminal ----
 
 // term.ts's stand-in: a TermView recording what the page asks of it; type() is the user typing,
@@ -84,9 +115,9 @@ export function createTerm() {
     fit() { return { cols: 100, rows: 30, cellW: 8, cellH: 16 }; },
     scrollToBottom() {}, focus() {}, blur() {},
     setKeyboard(on) { v.keyboard.push(on); }, setCovered() {}, showKeyboard() {}, setScrollReports() {}, stopScroll() {}, setPinch() {},
-    screenText() { return ""; }, allText() { return ""; },
+    screenText() { return "SCREEN TEXT"; }, allText(n) { return "ALL TEXT " + n; },
     paste(t) { for (const f of cb.input) f(enc.encode(t)); },
-    appCursor() { return false; }, setLight() {}, setFontSize() {},
+    appCursor() { return false; }, setLight() {}, fonts: [], setFontSize(px) { v.fonts.push(px); },
     onInput(f) { cb.input.push(f); }, onScrollInput(f) { cb.scroll.push(f); }, onPlainInput(f) { cb.plain.push(f); },
     onArmed() {}, onDisarm() {}, resetField() {}, onScrollState() {}, onOutput() {}, onPinch() {}, onLink() {},
     dispose() { v.disposed = true; },
@@ -97,7 +128,8 @@ export function createTerm() {
 }`;
 const B = () =>
   loadBundle(
-    `export { Shell, Main, recoveryWhy } from "./App.tsx";
+    `export { Shell, Main, recoveryWhy, startPaired, unpairBrowser } from "./App.tsx";
+export { termFontSize } from "./Term.tsx";
 export { SurfaceView } from "../uitree/Surfaces.tsx";
 export { UiTreeView, growRatio } from "../uitree/Renderer.tsx";
 export { UiTreeClient, decodeFull } from "../uitree/store.ts";
@@ -143,7 +175,7 @@ function paired(b: any, opts: { phone?: boolean; sections?: Record<string, any>;
   m.app.link = w.link;
   m.app.run = (c: any) => w.link.run(c);
   m.app.ui = client;
-  m.app.unpair = () => void w.runs.push({ type: "unpaired" });
+  m.app.unpair = async () => (w.runs.push({ type: "unpaired" }), true);
   return { ...m, ...w, client };
 }
 
@@ -184,7 +216,7 @@ test("paired and up: the shell draws UiTreeHost (desktop and phone widths), neve
       noLegacy(root, profile);
       // the terminal surface: a phone's has the key bar, a desktop's none
       assert.equal(!!root.one("keybar"), phone, `${profile}: the key bar`);
-      if (phone) assert.deepEqual(root.one("keybar")!.findAll((e) => e.localName === "button").map((e) => e.textContent), ["Esc", "Tab", "←", "↓", "↑", "→", "^C", "⇧Tab", "Ctrl", "Alt", "Paste"]);
+      if (phone) assert.deepEqual(root.one("keybar")!.findAll((e) => e.localName === "button").map((e) => e.textContent), ["Esc", "Tab", "←", "↓", "↑", "→", "^C", "⇧Tab", "Ctrl", "Alt", "Paste", "Select", "Copy"]);
       assert.ok(root.one("device-btn"), "This browser's button");
     });
   }
@@ -484,5 +516,353 @@ test("a mirror terminal is a read-only live preview: output and credit only, nev
     const typed = p.frames.filter((f) => f.kind === Kind.Data).map((f) => new TextDecoder().decode(f.payload)).join("");
     assert.match(typed, /rm -rf build\r/);
     assert.ok(view.keyboard.includes(true), "it has the keyboard");
+  });
+});
+
+// ---- Review W14 r1 fixes ----
+
+test("a first ui.full the page refuses (malformed, a part out of order): the recovery with Try again and Reload page, never Loading forever", async () => {
+  const b = await B();
+  const bad = [
+    { v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x1", tokens: {} }, root: "0x9", nodes: [{ id: "0x1", k: "nope" }], actions: [], providers: [] },
+    { ...JSON.parse(desk("desktop")[0]), part: 2, parts: 3 },
+  ];
+  for (const m of bad) {
+    await withDom(b, async ({ root }) => {
+      const p = paired(b);
+      p.client.start();
+      p.link.emit(m);
+      assert.equal(p.client.tree, null);
+      assert.ok(p.client.error, "refused");
+      shell(b, root, p.app);
+      await flush();
+      assert.doesNotMatch(root.textContent, /Loading the interface/);
+      const rec = root.one("recovery");
+      assert.ok(rec, "the recovery");
+      assert.equal(rec!.getAttribute("role"), "alert");
+      assert.ok(rec!.button("Reload page"));
+      const asked = p.json.length;
+      rec!.button("Try again")!.click();
+      assert.equal(p.json.length, asked + 1);
+      assert.equal(p.json.at(-1).type, "ui.subscribe");
+      // a good ui.full gives the tree back
+      p.link.emit(JSON.parse(desk("desktop")[0]));
+      shell(b, root, p.app);
+      await flush();
+      assert.equal(root.one("recovery"), null);
+      assert.ok(root.one("uit-host"));
+    });
+  }
+});
+
+test("pairing again in the same page gives the view back to this page (the guard owns it once the link is up)", async () => {
+  const b = await B();
+  const guard = new b.HandoffGuard(true);
+  // the Mac revoked this browser: the link is not controlled, the guard loses the view
+  guard.follow(false);
+  assert.equal(guard.owner, false);
+  const starts: any[] = [];
+  b.startPaired(guard, { start: (take: boolean) => void starts.push(take) });
+  assert.deepEqual(starts, [true], "the link starts with the user's take");
+  assert.equal(guard.owner, false, "not before the link has it");
+  guard.follow(true); // up
+  assert.equal(guard.owner, true);
+});
+
+test("Unpair: a failure says so and keeps the sheet open (no reload); only a success reloads", async () => {
+  const b = await B();
+  for (const ok of [false, true]) {
+    const toasts: [string, boolean][] = [];
+    let reloads = 0;
+    const r = await b.unpairBrowser({ unpair: async () => ok, toast: (t: string, err: boolean) => void toasts.push([t, err]), reload: () => void reloads++ });
+    assert.equal(r, ok);
+    assert.equal(reloads, ok ? 1 : 0);
+    assert.equal(toasts.length, ok ? 0 : 1);
+    if (!ok) assert.equal(toasts[0][1], true, "an error toast");
+  }
+  // the sheet: open after a failed unpair, its button busy only while it runs
+  await withDom(b, async ({ root }) => {
+    const p = paired(b);
+    let finish: (v: boolean) => void = () => {};
+    p.app.unpair = () => new Promise<boolean>((res) => (finish = res));
+    p.app.overlay.device = true;
+    shell(b, root, p.app);
+    await flush();
+    const btn = root.button("Unpair")!;
+    btn.click();
+    shell(b, root, p.app);
+    await flush();
+    assert.equal(root.button("Unpairing…")?.disabled, true);
+    finish(false);
+    await settle();
+    shell(b, root, p.app);
+    await flush();
+    assert.equal(p.app.overlay.device, true, "still open");
+    assert.equal(root.button("Unpair")?.disabled, false);
+  });
+});
+
+test("SplitView: switching to another split key (another session's \"panes\") never shows the first one's dragged ratio", async () => {
+  const b = await B();
+  await withDom(b, async ({ root, storage }) => {
+    const withKey = (key: number, w: [number, number]) => {
+      const t = splitTree("row", w);
+      t.nodes[0].l.split = key;
+      const r = b.decodeFull(t);
+      assert.ok(r.ok);
+      return r.value;
+    };
+    const draw = (key: number, w: [number, number]) => b.render(b.h(b.UiTreeView, { tree: withKey(key, w), dispatch: () => true, surface: () => null }), root as any);
+    const handle = () => root.one("uit-split-handle")!;
+    draw(77, [0.3, 0.7]);
+    await flush();
+    const box = root.one("uit-k-split")!;
+    box.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 500, right: 1000, bottom: 500 }) as any;
+    handle().dispatchEvent(new FakeEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1 }));
+    handle().dispatchEvent(Object.assign(new FakeEvent("pointermove", { bubbles: true, pointerId: 1, clientX: 420 })));
+    handle().dispatchEvent(new FakeEvent("pointerup", { bubbles: true, pointerId: 1 }));
+    await flush();
+    assert.equal(storage.get("deckhand.uitree.split.77"), "0.42");
+    // the same node, another session's split key: the core's share there
+    draw(88, [0.3, 0.7]);
+    await flush();
+    assert.equal(handle().getAttribute("aria-valuenow"), "30", "not session A's 42");
+    // one the user dragged before: theirs
+    storage.set("deckhand.uitree.split.99", "0.6");
+    draw(99, [0.3, 0.7]);
+    await flush();
+    assert.equal(handle().getAttribute("aria-valuenow"), "60");
+    // back: the first one's
+    draw(77, [0.3, 0.7]);
+    await flush();
+    assert.equal(handle().getAttribute("aria-valuenow"), "42");
+    assert.equal(storage.get("deckhand.uitree.split.88"), undefined, "nothing written under another key");
+  });
+});
+
+test("a terminal that goes before its term.attached comes detaches that channel once the answer arrives (no orphaned core stream)", async () => {
+  const b = await B();
+  for (const mirror of [true, false]) {
+    await withDom(b, async ({ root }) => {
+      const p = paired(b);
+      const t = termTree(mirror);
+      (t.nodes[1] as any).sf.view = mirror ? "0x15" : "0x16"; // tabs no other test kept
+      const r = b.decodeFull(t);
+      const deps = { link: p.link, host: "Studio Mac", phone: false, dispatch: () => true };
+      b.render(b.h(b.AppCtx.Provider, { value: p.app }, b.h(b.UiTreeView, { tree: r.value, dispatch: () => true, surface: (n: any) => b.h(b.SurfaceView, { node: n, deps }) })), root as any);
+      await flush();
+      const attach = p.json.find((m: any) => m.type === "term.attach");
+      assert.ok(attach);
+      b.render(null, root as any);
+      await flush();
+      assert.equal(p.json.filter((m: any) => m.type === "term.detach").length, 0, "nothing attached yet");
+      // another stream's answer is left alone
+      p.link.emit({ type: "term.attached", id: "other.1", tab_id: 9, channel: 4, offset: 0 });
+      assert.equal(p.json.filter((m: any) => m.type === "term.detach").length, 0);
+      p.link.emit({ type: "term.attached", id: attach.id, tab_id: attach.tab_id, channel: 5, offset: 0 });
+      assert.deepEqual(p.json.filter((m: any) => m.type === "term.detach"), [{ type: "term.detach", channel: 5 }], mirror ? "mirror" : "pane");
+      assert.equal(p.channels.has(5), false, "no channel handler left");
+      // once only
+      p.link.emit({ type: "term.attached", id: attach.id, tab_id: attach.tab_id, channel: 5, offset: 0 });
+      assert.equal(p.json.filter((m: any) => m.type === "term.detach").length, 1);
+    });
+  }
+});
+
+// A phone's terminal surface for tab 7 (an agent tab of `kind`, waiting or not), attached on channel 3.
+// Kept terminals are the page's (module) own: each call takes a tab id no other test attached.
+async function phoneTerm(b: any, root: FakeElement, kind: object, mark: string, id: number, p?: any) {
+  const tab = (tid: number) => ({ id: tid, machine: 0, title: "", status: "running", kind, agent: "unknown", prog: { state: "none", kind: "" } });
+  p ??= paired(b, {
+    phone: true,
+    sections: {
+      sessions: { open_sessions: [{ id: 3, machine: 0, project_id: 1, active_tab: id, title: "" }], current_session: 3, home: 0 },
+      "tabs:3": [tab(id), tab(id + 1)],
+      "webst:3": { from: id, tabs: { [id]: [mark, mark === "waiting" ? "permission" : "working", -1], [id + 1]: ["none", "idle", -1] } },
+    },
+  });
+  const t = termTree(false);
+  (t.nodes[1] as any).sf.view = "0x" + id.toString(16);
+  const r = b.decodeFull(t);
+  assert.ok(r.ok);
+  const deps = { link: p.link, host: "Studio Mac", phone: true, dispatch: () => true };
+  const draw = () =>
+    b.render(
+      b.h(b.AppCtx.Provider, { value: p.app }, [b.h(b.UiTreeView, { tree: r.value, dispatch: () => true, surface: (n: any) => b.h(b.SurfaceView, { node: n, deps }) }), b.h(b.Shell, { app: p.app, screen: { kind: "away", n: 1, title: "", text: "", button: "", act: () => {} }, reconnecting: false, toasts: [], guard: new b.HandoffGuard(true), onPaired: () => {} })]),
+      root as any,
+    );
+  const before = b.termViews.length;
+  draw();
+  await flush();
+  const attach = p.json.filter((m: any) => m.type === "term.attach").at(-1);
+  if (attach) p.link.emit({ type: "term.attached", id: attach.id, tab_id: id, channel: 3, offset: 0 }); // else: its kept terminal
+  await flush();
+  draw();
+  await flush();
+  return { p, draw, view: b.termViews[before] ?? b.termViews.at(-1) };
+}
+const sent = (p: any) => p.frames.filter((f: any) => f.kind === Kind.Data).map((f: any) => new TextDecoder().decode(f.payload));
+
+test("phone terminal, agent tab: the message composer by default (dictation-friendly), Send pastes then Enter, Keys/Compose toggle, a draft per tab", async () => {
+  const b = await B();
+  await withDom(b, async ({ root }) => {
+    const { p, draw, view } = await phoneTerm(b, root, { claude_tab: {} }, "working", 31);
+    const field = () => root.find((e) => e.getAttribute("aria-label") === "Message composer");
+    const f = field()!;
+    assert.ok(f, "the composer");
+    assert.equal(f.localName, "textarea");
+    assert.equal(f.getAttribute("autocorrect"), "on");
+    assert.equal(f.getAttribute("autocapitalize"), "sentences");
+    assert.equal(root.one("keybar"), null, "no raw key bar while composing");
+    assert.ok(view.keyboard.length && view.keyboard.at(-1) === false, "the terminal does not take the keyboard under the composer");
+    const send = () => root.find((e) => e.getAttribute("aria-label") === "Send")!;
+    assert.equal(send().disabled, true, "nothing to send");
+    send().click();
+    assert.deepEqual(sent(p), [], "an empty send is nothing (never a bare Enter into a prompt)");
+    // "/" starts a slash command
+    root.find((e) => e.getAttribute("aria-label") === "Insert slash command")!.click();
+    draw();
+    await flush();
+    assert.equal(field()!.value, "/");
+    field()!.typeIn("fix the build");
+    draw();
+    await flush();
+    assert.equal(send().disabled, false);
+    send().click();
+    await wait(60);
+    assert.deepEqual(sent(p), ["fix the build", "\r"], "the text as a paste, Enter apart");
+    draw();
+    await flush();
+    assert.equal(field()!.value, "", "cleared after sending");
+    // Cmd+Enter sends from a hardware keyboard; plain Enter is a new line
+    field()!.typeIn("second");
+    const enter = new FakeEvent("keydown", { key: "Enter", bubbles: true });
+    field()!.dispatchEvent(enter);
+    assert.deepEqual(sent(p).length, 2, "plain Enter sends nothing");
+    field()!.dispatchEvent(Object.assign(new FakeEvent("keydown", { key: "Enter", bubbles: true }), { metaKey: true }));
+    await wait(60);
+    assert.deepEqual(sent(p).slice(2), ["second", "\r"]);
+    // a draft stays with its tab: type in tab 31, go to Keys, back: still there
+    field()!.typeIn("draft for 31");
+    draw();
+    await flush();
+    root.find((e) => e.getAttribute("aria-label") === "Switch to terminal keys")!.click();
+    draw();
+    await flush();
+    assert.equal(field(), null);
+    assert.ok(root.one("keybar"), "the raw key bar");
+    assert.ok(view.keyboard.at(-1) === true, "the terminal has the keyboard again");
+    const compose = root.find((e) => e.getAttribute("aria-label") === "Switch to message composer")!;
+    assert.ok(compose.hasClass("has-draft"), "the toggle shows a draft waits");
+    compose.click();
+    draw();
+    await flush();
+    assert.equal(field()!.value, "draft for 31");
+    // per tab: tab 32 of the same session (its terminal in this surface now) has its own draft;
+    // back on tab 31, its draft is there
+    await phoneTerm(b, root, {}, "working", 32, p);
+    assert.equal(field()!.value, "", "tab 32: its own draft");
+    field()!.typeIn("for 32");
+    await phoneTerm(b, root, {}, "working", 31, p);
+    assert.equal(field()!.value, "draft for 31", "tab 31's draft after tab 32");
+    await phoneTerm(b, root, {}, "working", 32, p);
+    assert.equal(field()!.value, "for 32");
+  });
+  // a closed tab's draft goes: tab 31 is in no open session here
+  await withDom(b, async ({ root }) => {
+    await phoneTerm(b, root, { claude_tab: {} }, "working", 35);
+    await phoneTerm(b, root, { claude_tab: {} }, "working", 31);
+    assert.equal(root.find((e) => e.getAttribute("aria-label") === "Message composer")!.value, "", "pruned with its tab");
+  });
+  // a shell tab: raw keys, no composer
+  await withDom(b, async ({ root }) => {
+    await phoneTerm(b, root, { shell_tab: {} }, "working", 33);
+    assert.equal(root.find((e) => e.getAttribute("aria-label") === "Message composer"), null);
+    assert.equal(root.find((e) => e.getAttribute("aria-label") === "Switch to message composer"), null);
+    assert.ok(root.one("keybar"));
+  });
+});
+
+test("phone terminal, a waiting agent: quick replies (1 2 3 y n, arrows, Enter, Esc, ^C) in the harness's order, each sent as typed", async () => {
+  const b = await B();
+  const orders: [object, string[]][] = [
+    [{ claude_tab: {} }, ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]],
+    [{ claude_tab: { codex: true } }, ["1", "2", "3", "↑", "↓", "Enter", "Esc", "^C", "y", "n"]],
+    [{ pi_tab: {} }, ["y", "n", "↑", "↓", "Enter", "Esc", "^C", "1", "2", "3"]],
+  ];
+  let id = 41;
+  for (const [kind, want] of orders) {
+    await withDom(b, async ({ root }) => {
+      const { p } = await phoneTerm(b, root, kind, "waiting", (id += 2));
+      const bar = root.find((e) => e.getAttribute("aria-label") === "Quick replies")!;
+      assert.ok(bar, "the quick-reply bar");
+      assert.deepEqual(bar.findAll((e) => e.localName === "button").map((e) => e.textContent), want);
+      for (const k of ["1", "y", "Enter", "^C"]) bar.button(k)!.click();
+      bar.find((e) => e.getAttribute("aria-label") === "Up")!.click();
+      assert.deepEqual(sent(p), ["1", "y", "\r", "\x03", "\x1b[A"]);
+      assert.ok(root.find((e) => e.getAttribute("aria-label") === "Message composer"), "the composer under it");
+    });
+  }
+  // not waiting: no quick replies
+  await withDom(b, async ({ root }) => {
+    await phoneTerm(b, root, { claude_tab: {} }, "working", 49);
+    assert.equal(root.find((e) => e.getAttribute("aria-label") === "Quick replies"), null);
+  });
+});
+
+test("phone terminal: Select text opens the terminal's text in a sheet (Copy copies it), Copy screen text the screen's; both cover the terminal", async () => {
+  const b = await B();
+  await withDom(b, async ({ root }) => {
+    const { p, draw } = await phoneTerm(b, root, { shell_tab: {} }, "working", 51);
+    const bar = root.one("keybar")!;
+    bar.find((e) => e.getAttribute("aria-label") === "Select text")!.click();
+    assert.equal(p.app.overlay.select, "ALL TEXT 5000", "the scrollback's last rows and the screen");
+    draw();
+    await flush();
+    const sheet = root.find((e) => e.getAttribute("role") === "dialog" && e.getAttribute("aria-label") === "Select text")!;
+    assert.ok(sheet, "the select sheet");
+    assert.match(sheet.one("select-text")!.textContent, /ALL TEXT 5000/);
+    sheet.button("Close")!.click();
+    assert.equal(p.app.overlay.select, null);
+    draw();
+    await flush();
+    root.one("keybar")!.find((e) => e.getAttribute("aria-label") === "Copy screen text")!.click();
+    assert.equal(p.app.overlay.copy, "SCREEN TEXT");
+  });
+  // from the composer's bar too
+  await withDom(b, async ({ root }) => {
+    const { p } = await phoneTerm(b, root, { claude_tab: {} }, "working", 53);
+    root.find((e) => e.getAttribute("aria-label") === "Message tools")!.find((e) => e.getAttribute("aria-label") === "Select text")!.click();
+    assert.equal(p.app.overlay.select, "ALL TEXT 5000");
+  });
+});
+
+test("This browser: Text smaller / larger (A− A+) step every terminal's size, clamped, and kept", async () => {
+  const b = await B();
+  await withDom(b, async ({ root, storage }) => {
+    const { p, draw, view } = await phoneTerm(b, root, { shell_tab: {} }, "working", 61);
+    p.app.overlay.device = true;
+    draw();
+    await flush();
+    const sheet = root.find((e) => e.getAttribute("role") === "dialog" && e.getAttribute("aria-label") === "This browser")!;
+    const smaller = () => sheet.find((e) => e.getAttribute("aria-label") === "Text smaller")!;
+    const larger = () => sheet.find((e) => e.getAttribute("aria-label") === "Text larger")!;
+    assert.equal(smaller().textContent, "A−");
+    assert.equal(larger().textContent, "A+");
+    const base = b.termFontSize();
+    larger().click();
+    assert.equal(b.termFontSize(), base + 1);
+    assert.equal(storage.get("deckhand.termFont"), String(base + 1));
+    assert.equal(view.fonts.at(-1), base + 1, "the shown terminal too");
+    smaller().click();
+    smaller().click();
+    assert.equal(b.termFontSize(), base - 1);
+    for (let i = 0; i < 40; i++) smaller().click();
+    const min = b.termFontSize();
+    smaller().click();
+    assert.equal(b.termFontSize(), min, "clamped");
+    draw();
+    await flush();
+    assert.match(sheet.textContent, new RegExp(`${min} px`));
   });
 });

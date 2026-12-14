@@ -1,5 +1,5 @@
 // What every component reaches: the link, the replica, running a command, and the page's own
-// overlays (a link waiting for a tap, text to copy, the This browser sheet), toasts. One context,
+// overlays (a link waiting for a tap, text to copy or select, the This browser sheet), toasts. One context,
 // no store library. Everything else on screen is the core's UI tree (uitree/Host.tsx).
 
 import { createContext } from "preact";
@@ -11,10 +11,11 @@ import type { UiTreeClient } from "../uitree/store.ts";
 export interface Overlay {
   link: string | null; // a URL waiting for a tap
   copy: string | null; // text to copy by hand (no async clipboard here)
+  select: string | null; // a terminal's text to select from (Term.tsx PhoneTerm's Select text)
   device: boolean; // the This browser sheet (push notifications, unpair)
 }
 
-export const NO_OVERLAY: Overlay = { link: null, copy: null, device: false };
+export const NO_OVERLAY: Overlay = { link: null, copy: null, select: null, device: false };
 
 export interface App {
   link: Link;
@@ -26,7 +27,7 @@ export interface App {
   setOverlay(o: Partial<Overlay>): void;
   // the terminal pane that has the keyboard, for window.request term_fit
   fit(): { cols: number; rows: number; cellW: number; cellH: number } | null;
-  unpair(): void;
+  unpair(): Promise<boolean>; // false: not unpaired (said so; the page stays)
   // The core's UI tree (ui_tree_v1): what the page shows once paired (uitree/Host.tsx).
   ui?: UiTreeClient;
 }
@@ -42,7 +43,7 @@ export const useApp = () => useContext(AppCtx);
 
 // One of the page's overlays is over the terminal: nothing types into or scrolls its program.
 export function covering(o: Overlay): boolean {
-  return !!(o.link || o.copy !== null || o.device);
+  return !!(o.link || o.copy !== null || o.select !== null || o.device);
 }
 
 // The terminal text size keys (⌘= ⌘- ⌘0; Ctrl+Shift off a Mac, Ctrl alone is the terminal's):

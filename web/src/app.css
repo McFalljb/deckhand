@@ -143,6 +143,22 @@ a { color: inherit; }
 .key:active { background: var(--selected); }
 .key.on { background: var(--accent); border-color: var(--accent); color: var(--text-on-accent); }
 .show-kb { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: var(--tap); margin: 0 6px 6px; font-size: 15px; touch-action: manipulation; }
+.phone-term-row { flex: none; display: flex; gap: 6px; margin: 0 6px 6px; }
+.phone-term-row .show-kb { flex: 1; margin: 0; }
+.composer-toggle { flex: none; display: flex; align-items: center; gap: 6px; min-height: var(--tap); touch-action: manipulation; }
+.composer-toggle.has-draft { border-color: var(--accent); color: var(--accent); }
+/* quick replies while the tab waits for the user (over the key bar or the composer) */
+.quick-replies { border-top-color: var(--waiting); }
+/* an agent's message composer: its tools, then the box and Send */
+.composer-tools { flex: none; display: flex; gap: 6px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; border-top: 1px solid var(--border); background: var(--bg-sidebar); }
+.composer-tools::-webkit-scrollbar { display: none; }
+.composer-pill { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-elevated); font-size: 13px; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.composer-pill.mono { font-family: var(--font-mono); }
+.composer-pill.mode-btn { margin-left: auto; }
+.composer-pill:active { background: var(--selected); }
+.composer-row { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 4px 6px 6px; background: var(--bg-sidebar); }
+.composer-input { flex: 1; min-width: 0; min-height: 44px; max-height: 132px; resize: none; font-size: 16px; line-height: 1.35; overflow-y: hidden; }
+.composer-send { flex: none; width: var(--tap); min-height: var(--tap); display: inline-grid; place-items: center; padding: 0; }
 
 /* ---- the page's sheets ---- */
 .scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; animation: fade 120ms var(--ease); }
@@ -163,6 +179,7 @@ a { color: inherit; }
 .sheet-title { font-weight: 600; font-size: 15px; margin-bottom: 8px; }
 .sheet-url { font-family: var(--font-mono); font-size: 13px; word-break: break-all; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-field); }
 .copy-area { font: 13px/1.4 var(--font-mono); resize: vertical; }
+.select-text { max-height: 50vh; overflow: auto; margin: 0; padding: 8px; border-radius: var(--radius-sm); background: var(--bg-field); font: 12px/1.35 var(--font-mono); white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; }
 .prompt-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 
 /* This browser: a small corner button (outside the tree), and its sheet's rows */
@@ -270,7 +287,8 @@ a { color: inherit; }
     transform: translate(-50%, -100%);
   }
   .status-line { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 6px); }
-  .device-btn { width: 32px; height: 32px; }
+  /* top-right, clear of the phone terminal's bottom bars (key bar, Show keyboard, the composer) */
+  .device-btn { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 6px); right: calc(env(safe-area-inset-right) + 6px); bottom: auto; left: auto; width: 32px; height: 32px; }
 
   /* Prevent iOS Safari auto-zoom on focused inputs/textareas/selects (< 16 px zooms the page). */
   input:not([type="checkbox"]), textarea, select, .field, .copy-area {

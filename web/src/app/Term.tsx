@@ -1,15 +1,30 @@
 // A terminal in a pane: one xterm.js copy (term.ts) and its stream (termstream.ts), attached to the
 // tab the pane shows. Only shown tabs are attached; the core alone answers queries and sizes it.
-// A phone's terminal surface adds the key bar (PhoneTerm); a mirror (a view another pane holds) is
+// A phone's terminal surface adds the key bar, an agent's message composer and quick replies (PhoneTerm); a mirror (a view another pane holds) is
 // a read-only live preview that never types, focuses or resizes (TermMirror).
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useReducer, useRef, useState } from "preact/hooks";
 import { createTerm, type Fit, type TermView } from "../term.ts";
 import { TermStream } from "../termstream.ts";
-import { ReopenGuard } from "../state.ts";
+import { agentTabKind, ReopenGuard } from "../state.ts";
+import { tabView } from "../status.ts";
 import { covering, useApp } from "./ctx.ts";
 import { Icon } from "./icons.tsx";
-import { AT_BOTTOM, arrowSeq, newestButtonLabel, nextScrollBackState, readClipboardForPaste, SHIFT_TAB, type ScrollBackState } from "../termkeys.ts";
+import {
+  AT_BOTTOM,
+  arrowSeq,
+  composeSend,
+  composerHeight,
+  insertTextAt,
+  isComposerSendKey,
+  newestButtonLabel,
+  nextScrollBackState,
+  quickReplyKeys,
+  readClipboardForPaste,
+  SHIFT_TAB,
+  TabMemo,
+  type ScrollBackState,
+} from "../termkeys.ts";
 import { applyMods } from "../phoneinput.ts";
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { storageGet, storageSet } from "../ui/dom.ts";
@@ -225,17 +240,30 @@ export function TermPane(props: {
   );
 }
 
-// ---- a phone's terminal: the key bar ----
+// ---- a phone's terminal: the key bar, the composer, quick replies ----
 // The pane, its "↓ Newest" once scrolled back, and under it the key bar (Esc, Tab, the arrows, ^C,
-// ⇧Tab, sticky Ctrl and Alt for the next typed character, Paste) and Show keyboard: raw keys always
-// in reach. A key-bar key ends any word the phone keyboard is composing first.
+// ⇧Tab, sticky Ctrl and Alt for the next typed character, Paste, Select text, Copy screen text) and
+// Show keyboard: raw keys always in reach. A key-bar key ends any word the phone keyboard is
+// composing first. An agent's tab (pi, Claude, Codex, …) opens on the message composer instead
+// (dictation and autocorrect; its draft kept per tab), Keys a tap away; while the tab waits for the
+// user, quick replies (1 2 3 y n …) sit over either.
 const enc = new TextEncoder();
+const SELECT_ROWS = 5000; // Select text: the last rows of the scrollback and the screen
+const drafts = new TabMemo<string>(); // a tab's unsent message
+const keysMode = new TabMemo<boolean>(); // an agent's tab switched to Keys
 export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: boolean; onFocus?: () => void }) {
   const app = useApp();
   const term = useRef<TermHandle | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [, tick] = useReducer((x: number) => x + 1, 0);
   const [mods, setModsState] = useState({ ctrl: false, alt: false });
   const modsRef = useRef(mods);
   const [scrollBack, setScrollBack] = useState<ScrollBackState>(AT_BOTTOM);
+  const tab = app.store.tab(props.tabId)?.tab;
+  const harness = agentTabKind(tab);
+  const composing = !!harness && !keysMode.get(props.tabId);
+  const waiting = !!tab && tabView(app.store, tab).dot === "waiting";
+  const draft = drafts.get(props.tabId) ?? "";
   const setMods = (m: { ctrl: boolean; alt: boolean }) => {
     modsRef.current = m;
     setModsState(m);
@@ -272,8 +300,84 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
     term.current?.view.resetField();
     term.current?.view.paste(res.text); // bracketed when the program asked; out through onInput
   };
+
+  // drafts and modes of tabs that closed go
+  useEffect(() => {
+    if (!app.store.ready) return;
+    const live = new Set<number>([props.tabId]);
+    for (const s of app.store.openSessions) for (const t of app.store.tabs(s.id)) live.add(t.id);
+    drafts.prune(live);
+    keysMode.prune(live);
+  }, [app.store.version, props.tabId]);
+
+  // the box grows with its text
+  useEffect(() => {
+    const f = field.current;
+    if (!f) return;
+    f.style.height = "auto";
+    const m = composerHeight(f.scrollHeight || 0);
+    f.style.height = `${m.height}px`;
+    f.style.overflowY = m.overflowY;
+  }, [composing, props.tabId, draft]);
+
+  const setDraft = (text: string) => {
+    drafts.set(props.tabId, text);
+    tick(0);
+  };
+  const setComposing = (on: boolean, focus = false) => {
+    keysMode.set(props.tabId, on ? undefined : true);
+    clearMods();
+    tick(0);
+    if (on && focus) {
+      term.current?.view.showKeyboard(); // inside the tap: iOS raises the keyboard for the box
+      focusBox.current = true; // the box, once drawn
+    }
+  };
+  const focusBox = useRef(false);
+  useEffect(() => {
+    if (!composing || !focusBox.current) return;
+    focusBox.current = false;
+    field.current?.focus();
+  }, [composing]);
+  const send = () => {
+    const t = term.current;
+    const text = field.current?.value ?? draft;
+    const plan = composeSend(text, !!t?.stream.attached);
+    if ("noop" in plan) return;
+    if ("keep" in plan) return void app.toast(plan.error, true);
+    setDraft("");
+    const serial = app.link.serial;
+    t!.view.resetField();
+    t!.view.paste(plan.paste); // bracketed when the program asked; out through onInput
+    window.setTimeout(() => {
+      if (t!.stream.attached && app.link.serial === serial) {
+        t!.view.resetField();
+        t!.stream.input(enc.encode("\r"));
+      } else app.toast("Disconnected before sending Enter: check the prompt", true);
+    }, 30); // Enter after the paste, apart
+  };
+  const insertSlash = () => {
+    const f = field.current;
+    const cur = f?.value ?? draft;
+    const at = f && document.activeElement === f ? [f.selectionStart, f.selectionEnd] : [cur.length, cur.length];
+    const next = insertTextAt(cur, at[0], at[1], "/");
+    setDraft(next.text);
+    if (f) {
+      f.value = next.text;
+      f.focus();
+      f.setSelectionRange(next.cursor, next.cursor);
+    }
+  };
+  const selectText = () => app.setOverlay({ select: term.current?.view.allText(SELECT_ROWS) ?? "" });
+  const copyScreen = () => app.setOverlay({ copy: term.current?.view.screenText() ?? "" });
+
   const K = (label: string, fn: () => void, aria?: string, on = false) => (
     <button key={label} type="button" class={"key" + (on ? " on" : "")} aria-label={aria ?? label} aria-pressed={on || undefined} onPointerDown={(e) => e.preventDefault()} onClick={fn}>
+      {label}
+    </button>
+  );
+  const Pill = (label: preact.ComponentChildren, aria: string, fn: () => void, cls = "") => (
+    <button type="button" class={"composer-pill" + cls} aria-label={aria} onPointerDown={(e) => e.preventDefault()} onClick={fn}>
       {label}
     </button>
   );
@@ -284,7 +388,7 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
           tabId={props.tabId}
           attachable={props.attachable}
           focused={props.focused}
-          keyboard
+          keyboard={!composing}
           onFocus={props.onFocus}
           armed={() => modsRef.current.ctrl || modsRef.current.alt}
           disarm={clearMods}
@@ -307,23 +411,93 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
           </button>
         ) : null}
       </div>
-      <div class="keybar" role="toolbar" aria-label="Terminal keys">
-        {K("Esc", () => key("\x1b"))}
-        {K("Tab", () => key("\t"))}
-        {K("←", () => arrow("D"), "Left")}
-        {K("↓", () => arrow("B"), "Down")}
-        {K("↑", () => arrow("A"), "Up")}
-        {K("→", () => arrow("C"), "Right")}
-        {K("^C", () => plain("\x03"), "Control C")}
-        {K("⇧Tab", () => plain(SHIFT_TAB), "Shift Tab")}
-        {K("Ctrl", () => setMods({ ...modsRef.current, ctrl: !modsRef.current.ctrl }), "Ctrl", mods.ctrl)}
-        {K("Alt", () => setMods({ ...modsRef.current, alt: !modsRef.current.alt }), "Alt", mods.alt)}
-        {K("Paste", () => void paste(), "Paste from clipboard")}
-      </div>
-      <button type="button" class="btn show-kb" onPointerDown={(e) => e.preventDefault()} onClick={() => term.current?.view.showKeyboard()}>
-        <Icon name="keyboard" size={18} />
-        <span>Show keyboard</span>
-      </button>
+      {waiting ? (
+        <div class="keybar quick-replies" role="toolbar" aria-label="Quick replies">
+          {quickReplyKeys(harness).map((q) =>
+            q.kind === "arrow" ? K(q.label, () => arrow(q.dir), q.aria) : q.kind === "ctrl_c" ? K(q.label, () => plain("\x03"), q.aria) : K(q.label, () => plain(q.seq), q.aria),
+          )}
+        </div>
+      ) : null}
+      {composing ? (
+        <>
+          <div class="composer-tools" role="toolbar" aria-label="Message tools">
+            {Pill("/", "Insert slash command", insertSlash, " mono")}
+            {Pill("⇧Tab", "Shift Tab", () => plain(SHIFT_TAB), " mono")}
+            {Pill("Select", "Select text", selectText)}
+            {Pill("Copy", "Copy screen text", copyScreen)}
+            {Pill(
+              <>
+                <Icon name="keyboard" size={14} />
+                <span>Keys</span>
+              </>,
+              "Switch to terminal keys",
+              () => setComposing(false),
+              " mode-btn",
+            )}
+          </div>
+          <div class="composer-row">
+            <textarea
+              ref={field}
+              class="field composer-input"
+              rows={1}
+              value={draft}
+              placeholder="Message or dictate…"
+              autocomplete="off"
+              autocorrect="on"
+              autocapitalize="sentences"
+              spellcheck={true}
+              enterkeyhint="enter"
+              aria-label="Message composer"
+              onInput={(e) => setDraft((e.currentTarget as HTMLTextAreaElement).value)}
+              onKeyDown={(e) => {
+                if (isComposerSendKey(e)) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+            <button type="button" class="btn primary composer-send" aria-label="Send" disabled={draft.trim().length === 0} onPointerDown={(e) => e.preventDefault()} onClick={send}>
+              <Icon name="send" size={16} />
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div class="keybar" role="toolbar" aria-label="Terminal keys">
+            {K("Esc", () => key("\x1b"))}
+            {K("Tab", () => key("\t"))}
+            {K("←", () => arrow("D"), "Left")}
+            {K("↓", () => arrow("B"), "Down")}
+            {K("↑", () => arrow("A"), "Up")}
+            {K("→", () => arrow("C"), "Right")}
+            {K("^C", () => plain("\x03"), "Control C")}
+            {K("⇧Tab", () => plain(SHIFT_TAB), "Shift Tab")}
+            {K("Ctrl", () => setMods({ ...modsRef.current, ctrl: !modsRef.current.ctrl }), "Ctrl", mods.ctrl)}
+            {K("Alt", () => setMods({ ...modsRef.current, alt: !modsRef.current.alt }), "Alt", mods.alt)}
+            {K("Paste", () => void paste(), "Paste from clipboard")}
+            {K("Select", selectText, "Select text")}
+            {K("Copy", copyScreen, "Copy screen text")}
+          </div>
+          <div class="phone-term-row">
+            <button type="button" class="btn show-kb" onPointerDown={(e) => e.preventDefault()} onClick={() => term.current?.view.showKeyboard()}>
+              <Icon name="keyboard" size={18} />
+              <span>Show keyboard</span>
+            </button>
+            {harness ? (
+              <button
+                type="button"
+                class={"btn composer-toggle" + (draft ? " has-draft" : "")}
+                aria-label="Switch to message composer"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => setComposing(true, true)}
+              >
+                <Icon name="compose" size={16} />
+                <span>Compose</span>
+              </button>
+            ) : null}
+          </div>
+        </>
+      )}
     </div>
   );
 }

@@ -7,7 +7,22 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fc from "fast-check";
-import { AT_BOTTOM, arrowSeq, newestButtonLabel, nextScrollBackState, readClipboardForPaste, SHIFT_TAB } from "../src/termkeys.ts";
+import {
+  AT_BOTTOM,
+  arrowSeq,
+  COMPOSER_MAX_HEIGHT,
+  COMPOSER_MIN_HEIGHT,
+  composeSend,
+  composerHeight,
+  insertTextAt,
+  isComposerSendKey,
+  newestButtonLabel,
+  nextScrollBackState,
+  quickReplyKeys,
+  readClipboardForPaste,
+  SHIFT_TAB,
+  TabMemo,
+} from "../src/termkeys.ts";
 import { covering, NO_OVERLAY } from "../src/app/ctx.ts";
 import { REOPEN_TRIES, ReopenGuard } from "../src/state.ts";
 import { scrollBackOutputLines } from "../src/termtext.ts";
@@ -62,7 +77,7 @@ test("key bar Paste: the clipboard's text, or why not (not connected, no secure 
 
 test("covering: any of the page's sheets is over the terminal; none, nothing", () => {
   assert.equal(covering(NO_OVERLAY), false);
-  for (const o of [{ link: "https://x" }, { copy: "" }, { copy: "t" }, { device: true }]) assert.equal(covering({ ...NO_OVERLAY, ...o }), true, JSON.stringify(o));
+  for (const o of [{ link: "https://x" }, { copy: "" }, { copy: "t" }, { select: "" }, { select: "all" }, { device: true }]) assert.equal(covering({ ...NO_OVERLAY, ...o }), true, JSON.stringify(o));
 });
 
 test("ReopenGuard: a restarted tab reattaches, capped (no loop); exited resets the cap", () => {
@@ -89,4 +104,65 @@ test("sha256Hex agrees with node's crypto on any text (UTF-8, block edges)", () 
   const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
   for (const s of ["", "abc", "a".repeat(55), "a".repeat(56), "a".repeat(64), "x".repeat(300), "polling_loop\u0000bash:sleep 5 é 🚀"]) assert.equal(sha256Hex(s), sha(s));
   fc.assert(fc.property(fc.string({ unit: "grapheme", maxLength: 200 }), (s) => sha256Hex(s) === sha(s)), { seed: 14, numRuns: 200 });
+});
+
+// The phone's message composer (Term.tsx PhoneTerm) and its quick replies.
+test("composer: a blank send is nothing, a detached one keeps the text, else the text as typed; only Cmd/Ctrl+Enter sends", () => {
+  fc.assert(
+    fc.property(fc.string(), fc.boolean(), (text, attached) => {
+      const p = composeSend(text, attached);
+      if (text.trim() === "") assert.deepEqual(p, { noop: true });
+      else if (!attached) assert.ok("keep" in p);
+      else assert.deepEqual(p, { paste: text });
+    }),
+    { seed: 14 },
+  );
+  assert.equal(isComposerSendKey({ key: "Enter" }), false);
+  assert.equal(isComposerSendKey({ key: "Enter", metaKey: true }), true);
+  assert.equal(isComposerSendKey({ key: "Enter", ctrlKey: true }), true);
+  assert.equal(isComposerSendKey({ key: "Enter", metaKey: true, isComposing: true }), false);
+  assert.equal(isComposerSendKey({ key: "a", metaKey: true }), false);
+});
+
+test("composer: its height is monotone and clamped, scrolling only past the cap; an insert puts the caret after it", () => {
+  fc.assert(
+    fc.property(fc.nat(1000), fc.nat(1000), (a, b) => {
+      const [x, y] = [composerHeight(Math.min(a, b)), composerHeight(Math.max(a, b))];
+      assert.ok(x.height <= y.height);
+      assert.ok(x.height >= COMPOSER_MIN_HEIGHT && y.height <= COMPOSER_MAX_HEIGHT);
+      assert.equal(y.overflowY, Math.max(a, b) > COMPOSER_MAX_HEIGHT ? "auto" : "hidden");
+    }),
+    { seed: 14 },
+  );
+  fc.assert(
+    fc.property(fc.string(), fc.integer({ min: -5, max: 50 }), fc.integer({ min: -5, max: 50 }), fc.string(), (d, s, e, t) => {
+      const r = insertTextAt(d, s, e, t);
+      const a = Math.max(0, Math.min(s, d.length));
+      assert.equal(r.text.slice(r.cursor - t.length, r.cursor), t);
+      assert.equal(r.text.slice(0, a), d.slice(0, a), "the text before stays");
+    }),
+    { seed: 14 },
+  );
+});
+
+test("composer drafts and modes: per tab, an empty one is none, a closed tab's goes on prune", () => {
+  const m = new TabMemo<string>();
+  m.set(1, "a");
+  m.set(2, "b");
+  m.set(3, "");
+  assert.equal(m.size, 2);
+  assert.equal(m.get(1), "a");
+  m.prune(new Set([2]));
+  assert.equal(m.get(1), undefined);
+  assert.equal(m.get(2), "b");
+  m.set(2, undefined);
+  assert.equal(m.size, 0);
+});
+
+test("quick replies: every harness gets the same ten keys (1 2 3 y n ↑ ↓ Enter Esc ^C), in its own order", () => {
+  const ten = ["1", "2", "3", "y", "n", "↑", "↓", "Enter", "Esc", "^C"].sort();
+  for (const h of ["claude", "codex", "pi", "agy", "copilot", null]) assert.deepEqual(quickReplyKeys(h).map((k) => k.label).sort(), ten, String(h));
+  assert.equal(quickReplyKeys("claude")[0].label, "1");
+  assert.equal(quickReplyKeys("pi")[0].label, "y");
+  for (const k of quickReplyKeys(null)) if (k.kind === "seq") assert.equal(k.seq, { Enter: "\r", Esc: "\x1b" }[k.label] ?? k.label);
 });

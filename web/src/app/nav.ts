@@ -34,6 +34,16 @@ export class PendingRoute {
   }
 }
 
+// Takes the waiting destination (PendingRoute.take) and, when one is taken, clears it from the URL
+// (path and query kept): a reload (a core update, Reload page) never runs it again and so never
+// moves the shared view back to an old notification's session.
+type Win = { location: { hash: string; pathname: string; search: string }; history: { replaceState(state: unknown, title: string, url: string): void } };
+export function takeRoute(route: PendingRoute, hasView: boolean, win: Win): ReturnType<typeof routeCommand> {
+  const c = route.take(hasView);
+  if (c && win.location.hash) win.history.replaceState(null, "", win.location.pathname + win.location.search);
+  return c;
+}
+
 type Target = { addEventListener(t: string, f: (e: any) => void): void; removeEventListener(t: string, f: (e: any) => void): void };
 
 // hashchange and the service worker's message, each to onRoute with the page's hash; returns the

@@ -16,8 +16,9 @@ import { UiTreeClient } from "../uitree/store.ts";
 import { UiTreeHost } from "../uitree/Host.tsx";
 import { HandoffGuard } from "../uitree/inspector.ts";
 import { AppCtx, NO_OVERLAY, textSizeKey, useApp, type App, type Overlay, type ToastAction } from "./ctx.ts";
-import { listenRoutes, PendingRoute } from "./nav.ts";
+import { listenRoutes, PendingRoute, takeRoute } from "./nav.ts";
 import { fitFor, focusedFit, setTermFont, termFontSize } from "./Term.tsx";
+import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { Icon } from "./icons.tsx";
 
 const PHONE = "(max-width: 760px)";
@@ -221,17 +222,21 @@ function Root() {
     overlay,
     setOverlay: (o) => setOverlayState((x) => ({ ...x, ...o })),
     fit: focusedFit,
-    async unpair() {
-      await unpair();
-      location.hash = "";
-      location.reload();
-    },
+    unpair: () =>
+      unpairBrowser({
+        unpair,
+        toast,
+        reload: () => {
+          location.hash = "";
+          location.reload();
+        },
+      }),
   };
 
   // a notification's destination, once this page has the view (never by a reconnect alone)
   guard.follow(ui.controlled);
   useEffect(() => {
-    const cmd = route.take(screen.kind === "main" && link.up && link.store.ready && !!ui.tree && ui.controlled && guard.owner);
+    const cmd = takeRoute(route, screen.kind === "main" && link.up && link.store.ready && !!ui.tree && ui.controlled && guard.owner, window);
     if (cmd) void app.run(cmd);
   });
 
@@ -244,10 +249,26 @@ function Root() {
       guard={guard}
       onPaired={() => {
         setScreen({ kind: "main" });
-        link.start(true); // just paired: the user wants the sessions here
+        startPaired(guard, link);
       }}
     />
   );
+}
+
+// Just paired (again, in this page too): the user wants the sessions here, so the link starts with
+// their take and the guard gives this page the view once the link has it (an unpair before lost it).
+export function startPaired(guard: HandoffGuard, link: { start(take: boolean): void }): void {
+  guard.requestTakeBack();
+  link.start(true);
+}
+
+// Unpair this browser: the page reloads (to the pair screen) only once the server let go; a failure
+// says so and leaves the page as it is (still paired, the sheet open).
+export async function unpairBrowser(d: { unpair: () => Promise<boolean>; toast: (text: string, err: boolean) => void; reload: () => void }): Promise<boolean> {
+  const ok = await d.unpair();
+  if (ok) d.reload();
+  else d.toast("Could not unpair this browser: check the connection and try again", true);
+  return ok;
 }
 
 // What the page draws for a screen: pairing, another device has the view, or the tree; the
@@ -273,6 +294,7 @@ export function Shell(props: { app: App; screen: Screen; reconnecting: boolean; 
       {screen.kind === "main" ? <ConfirmBar /> : null}
       <LinkSheet />
       <CopySheet />
+      <SelectSheet />
       {screen.kind !== "pair" ? <DeviceSheet /> : null}
       <Toasts items={props.toasts} />
     </AppCtx.Provider>
@@ -328,11 +350,13 @@ function Away({ s }: { s: Extract<Screen, { kind: "away" }> }) {
 
 // Why the page shows its emergency recovery instead of the tree ("" none): a core that serves no
 // tree (no ui_tree_v1), one whose tree this page cannot read (api_mismatch: a reload brings the
-// current page), or whose UI host could not start (host_unavailable).
-export type RecoveryWhy = "" | "unsupported" | "api_mismatch" | "host_unavailable";
+// current page), whose UI host could not start (host_unavailable), or no tree yet and the last
+// ui.full refused (malformed, a chunk out of order: refused).
+export type RecoveryWhy = "" | "unsupported" | "api_mismatch" | "host_unavailable" | "refused";
 export function recoveryWhy(ui: UiTreeClient | undefined): RecoveryWhy {
   if (!ui || !ui.supported) return "unsupported";
   if (ui.reset === "api_mismatch" || ui.reset === "host_unavailable") return ui.reset;
+  if (!ui.tree && ui.error) return "refused";
   return "";
 }
 
@@ -366,6 +390,10 @@ const RECOVERY: Record<Exclude<RecoveryWhy, "">, { title: string; text: (host: s
     title: "The interface could not start",
     text: (host) => `Deckhand's interface could not start on ${host}. Your sessions keep running, and anything waiting for your approval still shows below.`,
   },
+  refused: {
+    title: "The interface did not load",
+    text: (host) => `This page could not read the interface ${host} sent. Try again, or reload the page. Your sessions keep running.`,
+  },
 };
 
 // The minimal recovery the page owns (no Lua): what happened, and the way back.
@@ -373,17 +401,18 @@ function Recovery({ why }: { why: Exclude<RecoveryWhy, ""> }) {
   const app = useApp();
   const host = app.store.machines.find((m) => m.no === 0)?.name || "your Mac";
   const r = RECOVERY[why];
+  const retry = why === "host_unavailable" || why === "refused";
   return (
     <div class="away recovery" role="alert">
       <div class="away-box">
         <h1>{r.title}</h1>
         <p class="muted">{r.text(host)}</p>
-        {why === "host_unavailable" ? (
+        {retry ? (
           <button type="button" class="btn primary wide" onClick={() => app.ui?.start()}>
             Try again
           </button>
         ) : null}
-        <button type="button" class={"btn wide" + (why === "host_unavailable" ? "" : " primary")} onClick={() => location.reload()}>
+        <button type="button" class={"btn wide" + (retry ? "" : " primary")} onClick={() => location.reload()}>
           Reload page
         </button>
       </div>
@@ -520,6 +549,47 @@ function CopySheet() {
   );
 }
 
+// A terminal's text to select from (PhoneTerm's Select text: a drag on a phone's terminal scrolls,
+// it never selects). Copy copies what is selected in it, else all of it; the selection is kept as
+// it changes, since the tap on Copy may clear it first.
+function SelectSheet() {
+  const app = useApp();
+  const text = app.overlay.select;
+  const pre = useRef<HTMLPreElement>(null);
+  const picked = useRef("");
+  useEffect(() => {
+    if (text === null) return;
+    picked.current = "";
+    const el = pre.current;
+    if (el) el.scrollTop = el.scrollHeight; // the newest line
+    const changed = () => {
+      const sel = document.getSelection?.();
+      const inside = !!sel && sel.rangeCount > 0 && !!el && el.contains(sel.anchorNode) && el.contains(sel.focusNode);
+      if (inside) picked.current = sel!.toString();
+    };
+    document.addEventListener("selectionchange", changed);
+    return () => document.removeEventListener("selectionchange", changed);
+  }, [text]);
+  if (text === null) return null;
+  const close = () => app.setOverlay({ select: null });
+  return (
+    <div class="scrim" onMouseDown={close}>
+      <div class={"sheet" + (app.phone ? " bottom" : "")} role="dialog" aria-label="Select text" onMouseDown={(e) => e.stopPropagation()}>
+        <div class="sheet-title">Select text</div>
+        <pre ref={pre} class="select-text">{text}</pre>
+        <div class="prompt-actions">
+          <button type="button" class="btn" onClick={close}>
+            Close
+          </button>
+          <button type="button" class="btn primary" onClick={() => app.setOverlay({ select: null, copy: picked.current || text })}>
+            Copy
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ---- This browser: what only the page can do (a browser's own push opt-in, unpairing it) ----
 
 function DeviceButton() {
@@ -533,6 +603,7 @@ function DeviceButton() {
 
 export function DeviceSheet() {
   const app = useApp();
+  const [unpairing, setUnpairing] = useState(false);
   if (!app.overlay.device) return null;
   const close = () => app.setOverlay({ device: false });
   return (
@@ -540,13 +611,23 @@ export function DeviceSheet() {
       <div class={"sheet" + (app.phone ? " bottom" : "")} role="dialog" aria-label="This browser" onMouseDown={(e) => e.stopPropagation()}>
         <div class="sheet-title">This browser</div>
         <PushRow />
+        <TextSizeRow />
         <div class="device-row">
           <span class="device-text">
             <span class="device-title">Unpair this browser</span>
             <span class="device-sub">It forgets this Deckhand; pairing again needs a new code.</span>
           </span>
-          <button type="button" class="btn small danger" onClick={() => app.unpair()}>
-            Unpair
+          <button
+            type="button"
+            class="btn small danger"
+            disabled={unpairing}
+            onClick={async () => {
+              setUnpairing(true);
+              const ok = await app.unpair();
+              if (!ok) setUnpairing(false); // a success reloads the page
+            }}
+          >
+            {unpairing ? "Unpairing…" : "Unpair"}
           </button>
         </div>
         <div class="prompt-actions">
@@ -555,6 +636,31 @@ export function DeviceSheet() {
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+// Terminal text smaller / larger (every terminal on this page, kept in this browser; ⌘- ⌘= and a
+// two-finger pinch do the same).
+function TextSizeRow() {
+  const [, tick] = useReducer((x: number) => x + 1, 0);
+  const size = termFontSize();
+  const step = (d: number) => {
+    setTermFont(termFontSize() + d);
+    tick(0);
+  };
+  return (
+    <div class="device-row">
+      <span class="device-text">
+        <span class="device-title">Terminal text</span>
+        <span class="device-sub">{size} px</span>
+      </span>
+      <button type="button" class="btn small" aria-label="Text smaller" disabled={size <= TERM_FONT_MIN} onClick={() => step(-1)}>
+        A−
+      </button>
+      <button type="button" class="btn small" aria-label="Text larger" disabled={size >= TERM_FONT_MAX} onClick={() => step(1)}>
+        A+
+      </button>
     </div>
   );
 }

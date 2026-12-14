@@ -220,16 +220,20 @@ function ownRatio(n: UiNode): number | null {
 
 function SplitView(props: { node: UiNode; tree: UiTree; attrs: Record<string, any>; kids: VNode[] }) {
   const { node } = props;
-  const [own, setRatio] = useState(() => ownRatio(node));
+  // the user's ratio is per split key: the same node may draw another split (another session's
+  // "panes"), whose own ratio (or the core's) it shows, never the one dragged here before
+  const key = splitKey(node);
+  const [mine, setMine] = useState(() => ({ key, v: ownRatio(node) }));
+  const own = mine.key === key ? mine.v : ownRatio(node);
   const ratio = own ?? growRatio(node, props.tree); // the core's, followed until the user drags
   const box = useRef<HTMLDivElement>(null);
   const drag = useRef<number | null>(null);
   const row = node.layout.dir === "row";
   const set = (r: number) => {
     const v = Math.min(0.9, Math.max(0.1, r));
-    setRatio(v);
+    setMine({ key, v });
     try {
-      globalThis.localStorage?.setItem(splitKey(node), String(v));
+      globalThis.localStorage?.setItem(key, String(v));
     } catch {
       /* private mode */
     }

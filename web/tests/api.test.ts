@@ -47,6 +47,20 @@ test("the cookie alone is not paired: no key here shows the pairing screen", asy
   assert.equal((await whoami())?.paired, true);
 });
 
+// Review W14 r1: an unpair the server did not take keeps this browser's key (it is still paired
+// there), and says so (false).
+test("an unpair that fails (network or a refusal) keeps the key and answers false", async () => {
+  store.set("deckhand.key", KEY);
+  answer = () => ({ status: 500, body: {} });
+  assert.equal(await unpair(), false);
+  assert.equal(pairKey(), KEY, "a refused unpair keeps the key");
+  answer = () => {
+    throw new Error("offline");
+  };
+  assert.equal(await unpair(), false);
+  assert.equal(pairKey(), KEY);
+});
+
 test("unpair sends the key and forgets it", async () => {
   store.set("deckhand.key", KEY);
   answer = () => ({ status: 200, body: { paired: false } });

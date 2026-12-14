@@ -82,6 +82,7 @@ export class TermStream {
   }
 
   detach(): void {
+    this.abandonPending();
     if (this.attached) this.link.sendJson({ type: "term.detach", channel: this.channel });
     if (this.attached) this.focus(false);
     this.dropChannel();
@@ -114,6 +115,23 @@ export class TermStream {
   // What a new terminal's pane fits (window.request term_fit), null: not known.
   currentFit(): Fit | null {
     return this.view.fit();
+  }
+
+  // A term.attach still unanswered when the stream lets go (the pane went, another tab): the core
+  // opens that stream anyway, so its late term.attached (on the same socket) is detached at once,
+  // else it streams into nothing until the socket closes. One-shot.
+  private abandonPending(): void {
+    const id = this.attachId;
+    if (!id) return;
+    const serial = this.link.serial;
+    const off = this.link.onJson("term.attached", (m) => {
+      const stale = this.link.serial !== serial; // another socket: that stream went with the old one
+      if (!stale && String(m.id ?? "") !== id) return;
+      off();
+      const ch = Number(m.channel) || 0;
+      if (!stale && !m.error && ch && this.link.up) this.link.sendJson({ type: "term.detach", channel: ch });
+    });
+    this.attachId = "";
   }
 
   private sendAttach(): void {

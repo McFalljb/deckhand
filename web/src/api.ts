@@ -79,7 +79,8 @@ export async function unpair(): Promise<boolean> {
   try {
     const k = pairKey();
     const r = await fetch("/api/unpair", { method: "POST", credentials: "same-origin", headers: k ? { "X-Deckhand-Key": k } : {} });
-    forgetKey();
+    // forgotten only once the server let go: a refused unpair is still paired there
+    if (r.ok) forgetKey();
     return r.ok;
   } catch {
     return false;

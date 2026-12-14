@@ -7,7 +7,7 @@ import fc from "fast-check";
 import { Store } from "../src/state.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { listenRoutes, PendingRoute, routeCommand, SW_NAVIGATE } from "../src/app/nav.ts";
+import { listenRoutes, PendingRoute, routeCommand, SW_NAVIGATE, takeRoute } from "../src/app/nav.ts";
 import { HandoffGuard } from "../src/uitree/inspector.ts";
 
 // A window and service worker whose events the test sends.
@@ -116,6 +116,36 @@ test("a destination waits for the view: never sent by a reconnect alone, once af
     { seed: 14, numRuns: 400 },
   );
   for (const [k, n] of Object.entries(sometimes)) assert.ok(n > 0, k);
+});
+
+// Review W14 r1: a destination taken leaves the URL, so a reload (a core update, Reload page) never
+// moves the shared view back to an old notification's session. Without the view nothing is taken
+// and the hash stays for the user's take.
+test("a taken destination clears the hash (pathname and search kept): a reload runs nothing again", () => {
+  const replaced: any[] = [];
+  const win = {
+    location: { hash: "#s/5", pathname: "/app", search: "?x=1" },
+    history: {
+      replaceState(state: unknown, title: string, url: string) {
+        replaced.push([state, title, url]);
+        win.location.hash = url.includes("#") ? url.slice(url.indexOf("#")) : "";
+      },
+    },
+  };
+  const route = new PendingRoute();
+  route.offer(win.location.hash);
+  assert.equal(takeRoute(route, false, win), null, "no view: nothing taken");
+  assert.equal(win.location.hash, "#s/5", "kept for the user's take");
+  assert.deepEqual(replaced, []);
+  assert.deepEqual(takeRoute(route, true, win), { type: "focus_session", session: 5 });
+  assert.deepEqual(replaced, [[null, "", "/app?x=1"]]);
+  assert.equal(win.location.hash, "");
+  // the page reloads: the same URL offers nothing
+  const again = new PendingRoute();
+  again.offer(win.location.hash);
+  assert.equal(again.waiting, false);
+  assert.equal(takeRoute(again, true, win), null);
+  assert.equal(replaced.length, 1, "nothing taken, the URL left alone");
 });
 
 test("replica: tab edits and focus survive deltas and reconnects", () => {

@@ -945,3 +945,64 @@ slice_eq :: proc(a, b: []string) -> bool {
 	for x, i in a do if x != b[i] do return false
 	return true
 }
+
+// W15 parity projections: what the Lua desk's restored controls send must be in the view, and
+// nothing new leaks. sessions: a row's pi session id, hidden, the Bridge's view and sort; tabs: an
+// agent tab's reload ("update": an older pi than the one on disk; "" for a shell), its pending
+// comments (texts redacted for a browser) and, in the window's scope only, Continue elsewhere's
+// pi_handoff arguments (to a machine that takes one, never one that does not); settings.updates:
+// dismissed and why it failed (redacted); files.root: the window's only.
+@(test)
+ui_view_w15_parity :: proc(t: ^testing.T) {
+	s := uvt_state()
+	os_ := &s.open_sessions[0]
+	os_.pi_session_id = "pi-abc"
+	s.sidebar.hidden_sessions = make([dynamic]string, context.temp_allocator)
+	append(&s.sidebar.hidden_sessions, "pi-abc")
+	s.sidebar.view = .Attention
+	s.sidebar.sort[.Sessions] = .Name
+	s.reload.pi_version = "2.0"
+	os_.tabs[0].reload.version = "1.0"
+	os_.comments = make([dynamic]Pending_Comment, context.temp_allocator)
+	append(&os_.comments, Pending_Comment{id = 9, tab_id = 104, text = "look at /Users/someone/secret-path/repo/x.ts"})
+	// buildbox (online) takes a pi conversation and has a project of the same folder name; nuc does not take one
+	s.settings.remote_machines = true
+	ms := make([]Machine_View, 2, context.temp_allocator)
+	ms[0] = {no = 2, name = "buildbox", status = .Online, pi_handoff = true, core_run = "run-1"}
+	ms[1] = {no = 3, name = "nuc", status = .Online, pi_handoff = false, core_run = "run-2"}
+	s.machines = ms
+	append(&s.projects, Project{id = 2 << MACHINE_ID_SHIFT | 5, machine = 2, cwd = "/home/me/repo", label = "repo"})
+	append(&s.projects, Project{id = 3 << MACHINE_ID_SHIFT | 6, machine = 3, cwd = "/home/me/repo", label = "repo"})
+	s.live.update = {offered = true, dismissed = true, phase = .Failed, message = "could not write /Users/someone/secret-path/Deckhand.app"}
+	s.layout.left_tab = .Files
+	win, _ := uvt_all(&s, {}, nil)
+	web, _ := uvt_all(&s, {web = true}, nil)
+	for texts in ([]map[string]string{win, web}) {
+		for sel, text in texts {
+			_, err := json.parse_string(text, allocator = context.temp_allocator)
+			testing.expectf(t, err == nil, "%s parses: %v", sel, err)
+		}
+		ss := texts["sessions"]
+		testing.expectf(t, strings.contains(ss, `"view":"attention","sort":"name","show_hidden":false`), "the Bridge's view and sort: %s", ss)
+		testing.expectf(t, strings.contains(ss, `"pi_session_id":"pi-abc","hidden":true`), "the row's id and hidden: %s", ss)
+		tabs := texts["tabs"]
+		testing.expectf(t, strings.contains(tabs, `"reload":"update"`), "the pi tab on an older pi: %s", tabs)
+		testing.expectf(t, strings.contains(tabs, `"comment_list":[{"id":9,`), "the codex tab's comment: %s", tabs)
+		testing.expect(t, strings.count(tabs, `"reload":""`) == 3, "the other tabs: no reload")
+		testing.expectf(t, strings.contains(texts["settings"], `"offered":true,"dismissed":true,"message":"could not write `), "updates: %s", texts["settings"])
+	}
+	testing.expectf(t, strings.contains(win["tabs"], `"handoff":[{"project_id":1,"pi_session_id":"pi-abc","to_project_id":2199023255557,"run":"run-1","folder":"/home/me/repo","machine":2,"label":"buildbox in repo"}]`), "Continue elsewhere: buildbox only: %s", win["tabs"])
+	testing.expect(t, strings.count(win["tabs"], `"handoff":`) == 1, "only the pi tab")
+	testing.expectf(t, !strings.contains(web["tabs"], `"handoff"`), "a browser never gets a handoff (its folders): %s", web["tabs"])
+	testing.expect(t, strings.contains(win["files"], `"root":`) && !strings.contains(web["files"], `"root":`), "files.root: the window's only")
+	for sel in ([]string{"tabs", "settings", "sessions", "files"}) do testing.expectf(t, !strings.contains(web[sel], "secret-path"), "%s: no path for a browser: %s", sel, web[sel])
+	testing.expect(t, strings.contains(win["tabs"], "secret-path/repo/x.ts") && strings.contains(win["settings"], "secret-path/Deckhand.app"), "the window's own scope keeps them")
+	// the machine that takes it goes offline: no row (sometimes / always: the row came and went)
+	ms[0].status = .Offline
+	again, _ := uvt_all(&s, {}, nil)
+	testing.expectf(t, strings.contains(again["tabs"], `"handoff":[]`), "offline: no target: %s", again["tabs"])
+	// remote machines off: none at all
+	s.settings.remote_machines = false
+	off, _ := uvt_all(&s, {}, nil)
+	testing.expect(t, !strings.contains(off["tabs"], `"handoff"`), "Machines over SSH off: no handoff")
+}

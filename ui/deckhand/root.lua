@@ -11,7 +11,9 @@
 -- as a dialog on their focus (OVERLAYS; Settings › Edit UI places Edit UI too).
 -- The compact profile (a phone) stacks the same slots around one visible tab. Reads
 -- deck.view.status and .panes (each pane's tab kind): nothing a notification, a job, a session
--- list or a tab's agent state, loading or comments changes.
+-- list or a tab's agent state, loading or comments changes. Deckhand's update bar is its own
+-- component (deckhand.update_bar, reading deck.view.settings.updates), so an update offered
+-- re-renders it alone.
 -- macOS: the window's traffic lights sit centred in the top bar (src/native/platform_macos.m,
 -- src/theme.odin TAB_STRIP_H): the navigator starts under them, so nothing it draws is covered.
 local TITLEBAR_H = 40
@@ -138,6 +140,7 @@ return ui.component{
 					pad = p.mac and {TITLEBAR_H, 0, 0, 0} or nil,
 					fallback = ui.text{"No navigator", tone = "muted"}}),
 				ui.column{key = "work", grow = 1,
+					ui.use("deckhand.update_bar", {key = "update_bar"}),
 					ui.use("deckhand.handoff", {key = "handoff"}),
 					ui.slot("workspace.work", {key = "work.bar"}),
 					p.atlas and ui.use("deckhand.atlas", {key = "atlas"}) or panes(p, false),
@@ -154,6 +157,7 @@ return ui.component{
 			approvals(p, "approvals"),
 			ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
 				ui.slot("workspace.navigator", {key = "navigator"}),
+				ui.use("deckhand.update_bar", {key = "update_bar"}),
 				ui.use("deckhand.handoff", {key = "handoff"}),
 				ui.slot("workspace.work", {key = "work.bar"}),
 				p.atlas and ui.use("deckhand.atlas", {key = "atlas"}) or panes(p, true),

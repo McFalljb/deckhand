@@ -127,6 +127,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "sessions":
 		uv_u(&b, `{"current":`, s.current_session)
 		uv_u(&b, `,"home":`, s.home)
+		// the Bridge's view and sort (W15: All / Needs you, the sort cycle, Show hidden)
+		uv_s(&b, `,"view":`, enum_wire_name(s.sidebar.view))
+		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Sessions]))
+		uv_b(&b, `,"show_hidden":`, s.sidebar.show_hidden)
 		strings.write_string(&b, `,"open":[`)
 		for &os, i in s.open_sessions {
 			if i > 0 do strings.write_byte(&b, ',')
@@ -149,6 +153,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				working ||= t.agent == .Working
 			}
 			uv_b(&b, `,"pinned":`, os.pi_session_id != "" && uv_has(s.sidebar.pinned_sessions[:], os.pi_session_id))
+			// the row's Pin / Hide (set_pinned, set_hidden by pi session id): an id, never a path
+			uv_s(&b, `,"pi_session_id":`, os.pi_session_id)
+			uv_b(&b, `,"hidden":`, os.pi_session_id != "" && uv_has(s.sidebar.hidden_sessions[:], os.pi_session_id))
 			uv_u(&b, `,"shown_at":`, u64(max(os.shown_at, 0) / 1_000_000_000))
 			uv_b(&b, `,"waiting":`, waiting)
 			uv_b(&b, `,"unseen":`, unseen)
@@ -235,6 +242,23 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			comments := 0
 			for &c in os.comments do if c.tab_id == t.id do comments += 1
 			uv_u(&b, `,"comments":`, u64(comments))
+			// W15: the pending comments to edit (comment_edit), their text redacted for a browser
+			strings.write_string(&b, `,"comment_list":[`)
+			nc := 0
+			for &c in os.comments do if c.tab_id == t.id {
+				if nc > 0 do strings.write_byte(&b, ',')
+				nc += 1
+				uv_u(&b, `{"id":`, c.id)
+				uv_s(&b, `,"text":`, uv_text(c.text, paths))
+				uv_b(&b, `,"resolved":`, c.resolved)
+				strings.write_byte(&b, '}')
+			}
+			strings.write_byte(&b, ']')
+			// W15: a running agent tab's reload bar: "changed" (a file it reads changed: Reload) or
+			// "update" (it started on an older pi or claude than the one on disk: Restart to update)
+			uv_s(&b, `,"reload":`, uv_tab_reload(s, &t))
+			// W15: Continue this conversation on another machine (pi_handoff): this Mac's window only
+			if paths && kind == "pi" && t.machine == 0 do uv_pi_handoff(&b, s, &os)
 			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, "]}")
@@ -272,6 +296,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"checkouts":`, u64(len(s.files.checkouts)))
 		// the IDE (W09 D05): the left column's tab and each checkout's folder by its name only
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
+		// the IDE's New file / New folder (create_file, create_dir): the project's folder, the window's only
+		if paths && (s.layout.left_tab == .Files || s.focus_widget == "palette") do uv_s(&b, `,"root":`, uv_files_root(s))
 		strings.write_string(&b, `,"checkout_names":[`)
 		for &c, i in s.files.checkouts {
 			if i > 0 do strings.write_byte(&b, ',')
@@ -529,6 +555,60 @@ uv_files_root :: proc(s: ^State) -> string {
 	base = fs_real(base)
 	for c in s.files.checkouts do if c.base == base && cos.is_dir(c.path) do return c.path
 	return base
+}
+
+// A running agent tab's reload bar (W15): "update" when it started on another pi (or claude) than
+// the one on disk now, or on an older core's bundled pi integration; "changed" when a file it
+// reads at start changed since; "" otherwise (reload.odin, claude_reload.odin: the same tests,
+// over s).
+uv_tab_reload :: proc(s: ^State, t: ^Tab) -> string {
+	if t.status != .Running || t.machine != 0 do return ""
+	#partial switch _ in t.kind {
+	case Pi_Tab:
+		v := s.reload.pi_version
+		if (v != "" && t.reload.version != "" && t.reload.version != v) || t.reload.integration_stale do return "update"
+	case Claude_Tab:
+		if !harness_is_claude(tab_harness(t^)) do return t.reload.stale ? "changed" : ""
+		v := s.reload.claude.ident
+		if v != "" && t.reload.version != "" && t.reload.version != v do return "update"
+	case:
+		return ""
+	}
+	return t.reload.stale ? "changed" : ""
+}
+
+// Continue this conversation on <machine> (W15; pi_handoff.odin): os's pi session goes to a project
+// of the same folder name on an online machine that takes one, as pi_handoff_targets lists them
+// (over s; whether its transcript file is here the core checks when it is asked). `,"handoff":[...]`:
+// each pi_handoff's own arguments {project_id, pi_session_id, to_project_id, run, folder}, then the
+// row's machine and label; nothing for a session that cannot go anywhere.
+uv_pi_handoff :: proc(b: ^strings.Builder, s: ^State, os: ^Open_Session) {
+	if !s.settings.remote_machines || len(s.machines) == 0 || os.home || os.machine != 0 || os.pi_session_id == "" do return
+	if id_machine(os.project_id) != 0 do return
+	name := ""
+	for &p in s.projects do if p.id == os.project_id && p.machine == 0 && p.group == .Projects do name = handoff_name(p.cwd)
+	if name == "" do return
+	strings.write_string(b, `,"handoff":[`)
+	n := 0
+	for &m in s.machines {
+		if m.status != .Online || !m.pi_handoff do continue
+		for &rp in s.projects {
+			if rp.machine != m.no || id_machine(rp.id) != m.no || rp.group != .Projects || handoff_name(rp.cwd) != name do continue
+			if n >= HANDOFF_MAX do break
+			if n > 0 do strings.write_byte(b, ',')
+			n += 1
+			// pi_handoff's own arguments, then what the row says
+			uv_u(b, `{"project_id":`, os.project_id)
+			uv_s(b, `,"pi_session_id":`, os.pi_session_id)
+			uv_u(b, `,"to_project_id":`, rp.id)
+			uv_s(b, `,"run":`, m.core_run)
+			uv_s(b, `,"folder":`, rp.cwd)
+			uv_u(b, `,"machine":`, m.no)
+			uv_s(b, `,"label":`, strings.concatenate({m.name, " in ", name}, context.temp_allocator))
+			strings.write_byte(b, '}')
+		}
+	}
+	strings.write_byte(b, ']')
 }
 
 // The project's files and folders (fs_project_files: git's view, else a walk; cached) as
@@ -1070,6 +1150,9 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 	uv_s(b, `,"phase":`, enum_wire_name(u.phase))
 	uv_s(b, `,"latest":`, u.release.version)
 	uv_b(b, `,"offered":`, u.offered)
+	uv_b(b, `,"dismissed":`, u.dismissed)
+	uv_s(b, `,"message":`, uv_text(u.message, paths))
+	uv_s(b, `,"effects":`, uv_text(u.effects, paths))
 	uv_b(b, `,"checks_off":`, u.checks_off)
 	uv_b(b, `,"can_install":`, u.can_install)
 	uv_s(b, `,"cannot":`, uv_text(u.cannot, paths))

@@ -41,6 +41,7 @@ local function view(p, st, compact)
 		rows[#rows + 1] = ui.row{key = "harness:" .. h.id, gap = 9, h = 29,
 			ui.icon{key = "icon", name = "harness_" .. h.id, fg = h.installed and "hi" or "muted"},
 			ui.text{key = "name", h.name, weight = "medium", w = "grow"},
+			h.id == "agy" and not h.installed and not p.web and ui.button{key = "install", label = "Install", h = 26, on_press = deck.act("install_agy", {})} or false,
 			ui.badge{key = "state", h.installed and "Installed" or "Not installed", tone = h.installed and "done" or "muted"},
 		}
 	end

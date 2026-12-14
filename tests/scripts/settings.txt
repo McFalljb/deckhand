@@ -1,5 +1,5 @@
 # The Settings overlay (tests/scripts/settings.sh): deckhand.settings, a modal dialog with a rail
-# of fourteen sections, a live search over every registry setting, and Esc unwinding one layer at
+# of grouped sections, a live search over every registry setting, and Esc unwinding one layer at
 # a time. A `wait` after anything that closes an overlay.
 wait 1500
 assert_state open_sessions.# 1
@@ -9,10 +9,33 @@ key comma cmd
 eventually
 assert_state focus.id settings
 assert_menu settings_tab checked
-assert_focused deckhand.settings/header/search
-assert_node body/rail General|Appearance & Themes|Harnesses|Instructions|Tools & Templates|Crew / Subagents|Agent Access|Atlas & Memory|Browser & Apps|Machines & SSH|Web & Phone / Push|Keyboard & Menus|Edit UI|Updates & Mods / Safety Dial
+assert_focused nav/header/search
+assert_node nav/rail WORKSPACE|General|Appearance|Inspector|Notifications|Sessions & files|CODING|Harnesses|Instructions|Tool library|Templates|Crew & Subagents|Skills|ATLAS & AUTOMATION|Atlas|Job defaults|SYSTEM|Machines & SSH|Web & Phone|Safety & Policies|Agent Access|Keyboard & Menus|Edit UI|Updates
+assert_node header/breadcrumb Settings / General
+assert_node header/scope-tag This Mac
+assert_node header/esc ✕
+assert_node footer/done Done
 assert_drawn Set up Deckhand
 shot settings/page-dark
+assert_drawn Return to proj
+clicknode rail/section:instructions
+eventually
+shot settings/instructions-dark
+clicknode rail/section:tools
+eventually
+assert_drawn Inherit
+assert_drawn Global default
+shot settings/tools-dark
+clicknode inventory
+eventually
+assert_drawn WORKSPACE INVENTORY
+assert_drawn Workspace ·
+assert_not_drawn Workspace · 0
+assert_not_drawn No matching workspaces
+shot settings/overview-dark
+clicknode head/library
+eventually
+assert_drawn Global default
 # ---- a section from the rail: Harnesses, its summary of the agents and pi's extension switches
 clicknode rail/section:harnesses
 eventually
@@ -21,7 +44,7 @@ assert_drawn Session-note reminder
 assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
 shot settings/agents-dark
-# the last sections are on screen to click (the rail never runs past the dialog's bottom)
+# The last rail sections must be clickable without scrolling or searching.
 clicknode rail/section:updates
 eventually
 assert_node update_actions/check Check for updates
@@ -46,11 +69,20 @@ clicknode setting:pi_ext_notes/control:pi_ext_notes
 eventually
 assert_state settings.pi_extensions.notes false
 shot settings/search-dark
+clicknode jump:pi_ext_notes
+eventually
+assert_node header/breadcrumb Settings / Harnesses
+assert_drawn Session-note reminder
+clicknode header/search
+type reminder
+eventually
+assert_drawn 1 of 77 settings
 # the Esc button: the search first (Settings stays, on its section)
-clicknode header/esc
+clicknode header/back
 eventually
 assert_no_node content/results
 assert_state focus.id settings
+wait 250
 # ---- Atlas & Memory's Atlas learns switch: found by the search, this Mac's only
 clicknode header/search
 type atlas learns
@@ -59,14 +91,14 @@ assert_drawn Atlas learns
 assert_drawn Master switch for Atlas
 assert_drawn Only you, at this Mac
 # a search that matches nothing says so; no credentials, whatever is typed
-clicknode header/esc
+clicknode header/back
 eventually
 clicknode header/search
 type token
 eventually
 assert_not_drawn token.json
 assert_not_drawn DUMMY-AUTH-SECRET
-clicknode header/esc
+clicknode header/back
 eventually
 # ---- ⌘/: the same overlay on Keyboard & Menus (focus shortcuts); each menu's shortcuts as the
 # menu bar has them. A section picked there is ordinary Settings again, the keyboard on the rail
@@ -83,7 +115,7 @@ assert_drawn Set up Deckhand
 # (the click keeps the keyboard off the search: a tab takes no focus)
 assert_focused -
 # ---- Esc: the section (back to General), then Settings itself (the keyboard to the pane)
-clicknode header/esc
+clicknode header/back
 eventually
 clicknode header/esc
 eventually

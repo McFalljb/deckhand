@@ -1,0 +1,748 @@
+package uilua
+
+// The UI runtime's contracts (W02, W03), through the host's own entry points and the headless
+// line protocol, over the bundled ui/ package:
+// - render() and select() are pure: every side effect raises there (and at load), works in an intent;
+// - a selector change re-renders exactly the units that read it (terminal output is none);
+// - a failed load, render or validation keeps the last good tree (its terminal surface too) and
+//   says which file and line; a late failure quarantines its provider; three in a row: safe mode;
+//   100 mixed reloads leave nothing behind (the tracking allocator, the VM counter);
+// - the window's path and the headless host (in process and the real binary) make the same bytes;
+// - every Lua theme passes theme_check in both appearances; ui/api.lua agrees with the Odin.
+
+import "core:fmt"
+import "core:math/rand"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sys/posix"
+import "core:testing"
+import lua "../lua_sandbox"
+import "../uiir"
+
+UI_DIR :: #directory + "/../../ui"
+
+@(private = "file")
+bundled :: proc(t: ^testing.T) -> Package {
+	p: Package
+	err := package_read_bundled(&p, UI_DIR)
+	testing.expectf(t, err == "", "the bundled package reads: %s", err)
+	return p
+}
+
+// The bundled package plus extra files (provider "user" unless the path says another).
+@(private = "file")
+with_files :: proc(t: ^testing.T, files: ..[2]string) -> Package {
+	p := bundled(t)
+	for f in files {
+		provider := USER_PROVIDER
+		trust := uiir.Trust.User
+		if strings.has_prefix(f[0], "modx/") {provider, trust = "modx", .Mod}
+		replaced := false
+		for &x in p.files do if x.path == f[0] {
+			delete(x.source, p.files.allocator)
+			x.source = strings.clone(f[1], p.files.allocator)
+			replaced = true
+		}
+		if !replaced do testing.expect_value(t, package_add(&p, f[0], provider, trust, f[1]), "")
+	}
+	package_seal(&p)
+	return p
+}
+
+// A small desk: two sessions, the second current, its terminal tab 7 focused.
+FIXTURE_SMALL := [?][2]string {
+	{"workspaces", `{"selected":1,"items":[{"id":1,"label":"deckhand","name":"","missing":false}]}`},
+	{"sessions", `{"current":5,"open":[{"id":4,"project":1,"title":"Fix the build","home":false},{"id":5,"project":1,"title":"Ship it","home":false},{"id":9,"project":0,"title":"Atlas","home":true}]}`},
+	{"status", `{"version":12,"current_session":5,"active_tab":7,"focus_widget":""}`},
+	{"attention", `{"confirmations":[],"waiting":0}`},
+	{"notifications", `{"unread":1,"items":[{"id":3,"kind":"finished","title":"Fix the build","read":false}]}`},
+	{"jobs", `{"items":[],"unread":0}`},
+	{"tabs", `{"items":[{"id":7,"session":5,"kind":"shell","title":"zsh"}]}`},
+}
+
+@(private = "file")
+set_views :: proc(h: ^Host, views: [][2]string, rev: u64 = 1) {
+	h.view_rev = rev
+	for v in views do assert(host_set_view(h, v[0], v[1]), v[0])
+}
+
+@(private = "file")
+start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package) -> bool {
+	host_init(h)
+	set_views(h, FIXTURE_SMALL[:])
+	ok := host_reload(h, pkg)
+	testing.expectf(t, ok, "the package loads: %v", h.diags[:])
+	return ok
+}
+
+// The node index of key in t, 0 if none.
+@(private = "file")
+find_key :: proc(t: ^uiir.Tree, key: string) -> u32 {
+	for i in 1 ..< len(t.nodes) do if uiir.str_get(t, t.nodes[i].key) == key do return u32(i)
+	return 0
+}
+
+@(private = "file")
+terminal_ok :: proc(t: ^testing.T, tree: ^uiir.Tree, tab: u64, what: string) {
+	i := find_key(tree, "terminal")
+	if i == 0 do i = find_key(tree, "recovery.terminal")
+	testing.expectf(t, i != 0, "%s: the terminal surface is in the tree", what)
+	if i == 0 do return
+	n := tree.nodes[i]
+	testing.expectf(t, n.kind == .Surface && n.surface.kind == .Terminal && n.surface.view == tab && .Mirror not_in n.flags, "%s: an interactive terminal surface for tab %d (%v)", what, tab, n.surface)
+}
+
+@(private = "file")
+has_diag :: proc(h: ^Host, file: string, line: u32, text: string) -> bool {
+	for d in h.diags do if d.file == file && (line == 0 || d.line == line) && strings.contains(d.text, text) do return true
+	return false
+}
+
+@(test)
+bundled_package_composes :: proc(t: ^testing.T) {
+	pkg := bundled(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	tree := &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect_value(t, uiir.uiir_check(tree), "")
+	terminal_ok(t, tree, 7, "desktop")
+	for key in ([]string{"navigator", "deckhand.sidebar", "session:4", "session:5", "deckhand.inspector", "notice:3"}) {
+		testing.expectf(t, find_key(tree, key) != 0, "%s is placed", key)
+	}
+	testing.expect(t, find_key(tree, "session:9") == 0, "Atlas's home session is not listed")
+	sel := tree.nodes[find_key(tree, "session:5")]
+	testing.expect(t, .Selected in sel.flags, "the current session is selected")
+	testing.expect_value(t, len(h.diags), 0)
+	// the compact profile: the same package, its compact renders
+	host_activate(&h, PROFILE_COMPACT)
+	ct := &h.profiles[PROFILE_COMPACT].tree
+	testing.expect_value(t, uiir.uiir_check(ct), "")
+	terminal_ok(t, ct, 7, "compact")
+	testing.expect(t, ct.nodes[find_key(ct, "deckhand.sidebar")].kind == .Tabs, "compact: the sidebar is a tab strip")
+	testing.expect_value(t, ui_count_kind(ct, .Tree_Item), 0)
+}
+
+@(private = "file")
+ui_count_kind :: proc(t: ^uiir.Tree, k: uiir.Node_Kind) -> int {
+	n := 0
+	for x in t.nodes[1:] do if x.kind == k do n += 1
+	return n
+}
+
+ROOT_WITH :: `return ui.component{id = "deckhand.root", select = function(v) $SELECT return {} end, render = function(p, st, ctx) $RENDER return ui.column{key = "r", ui.surface{key = "terminal", kind = "terminal", view = "tab:7"}} end}`
+ROOT_INTENT :: `return ui.component{id = "deckhand.root", render = function(p, st, ctx) return ui.column{key = "r", ui.button{key = "b", label = "Go", on_press = ui.intent("go")}, ui.surface{key = "terminal", kind = "terminal", view = "tab:7"}} end, intents = {go = function(st, a) $INTENT end}}`
+
+@(private = "file")
+fill :: proc(template: string, pairs: ..[2]string) -> string {
+	s := template
+	for p in pairs do s, _ = strings.replace_all(s, p[0], p[1], context.temp_allocator)
+	return s
+}
+
+// Side effects raise in render(), select() and at load, and work in an intent.
+@(test)
+render_and_select_are_pure :: proc(t: ^testing.T) {
+	calls := [?]string{`deck.actions.dispatch(deck.act("focus_tab", {tab_id = 1}))`, `deck.exec({argv = {"true"}})`, `deck.timer.after(10, "go")`, `deck.ui.restore("deckhand.sidebar")`}
+	for call in calls {
+		for where_ in ([]string{"select", "render", "load"}) {
+			src := fill(ROOT_WITH, {"$SELECT", where_ == "select" ? call : ""}, {"$RENDER", where_ == "render" ? call : ""})
+			if where_ == "load" do src = strings.concatenate({call, "\n", src}, context.temp_allocator)
+			pkg := with_files(t, {"deckhand/root.lua", src})
+			h: Host
+			host_init(&h)
+			set_views(&h, FIXTURE_SMALL[:])
+			testing.expectf(t, !host_reload(&h, &pkg), "%s in %s is refused", call, where_)
+			phase := where_ == "load" ? "load" : fmt.tprintf("%s()", where_)
+			testing.expectf(t, has_diag(&h, "deckhand/root.lua", 0, fmt.tprintf("side effects are disabled in %s", phase)), "%s in %s: the diagnostic says so: %v", call, where_, h.diags[:])
+			testing.expect_value(t, len(h.effects), 0)
+			// never a good generation: the recovery tree, and the terminal still reachable
+			testing.expect(t, h.profiles[PROFILE_DESKTOP].recovery, "recovery tree")
+			terminal_ok(t, &h.profiles[PROFILE_DESKTOP].tree, 7, "recovery")
+			host_destroy(&h)
+			package_destroy(&pkg)
+		}
+		// an intent may act
+		src := fill(ROOT_INTENT, {"$INTENT", call})
+		pkg := with_files(t, {"deckhand/root.lua", src})
+		h: Host
+		if start(t, &h, &pkg) {
+			tree := &h.profiles[PROFILE_DESKTOP].tree
+			ok, err := host_event(&h, PROFILE_DESKTOP, tree.nodes[find_key(tree, "b")].id, "press")
+			testing.expectf(t, ok, "%s in an intent: %s", call, err)
+			if !strings.contains(call, "restore") do testing.expectf(t, len(h.effects) == 1, "%s: one effect (%d)", call, len(h.effects))
+		}
+		host_destroy(&h)
+		package_destroy(&pkg)
+	}
+}
+
+// Only the units whose selectors changed re-render.
+@(test)
+invalidation_follows_selectors :: proc(t: ^testing.T) {
+	pkg := bundled(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	host_activate(&h, PROFILE_COMPACT)
+	counts :: proc(h: ^Host) -> [3][2]int {
+		r: [3][2]int
+		for p in 0 ..< 2 {
+			r[0][p] = host_renders(h, u8(p), "deckhand.root")
+			r[1][p] = host_renders(h, u8(p), "deckhand.sidebar")
+			r[2][p] = host_renders(h, u8(p), "deckhand.inspector")
+		}
+		return r
+	}
+	c0 := counts(&h)
+	for p in 0 ..< 2 do for u in 0 ..< 3 do testing.expectf(t, c0[u][p] == 1, "unit %d profile %d rendered once (%d)", u, p, c0[u][p])
+	gen0 := h.profiles[0].gen
+
+	// a terminal printing changes no selector; a job finishing changes one nobody reads
+	host_update(&h)
+	h.view_rev += 1
+	host_set_view(&h, "jobs", `{"items":[{"id":"j1","name":"nightly","running":true}],"unread":1}`)
+	changed := host_update(&h)
+	testing.expect_value(t, counts(&h), c0)
+	testing.expect(t, !changed[0] && !changed[1], "no new tree")
+	testing.expect_value(t, h.profiles[0].gen, gen0)
+
+	// a notification: the inspector only (both profiles)
+	host_set_view(&h, "notifications", `{"unread":2,"items":[{"id":3,"kind":"finished","title":"Fix the build","read":false},{"id":4,"kind":"waiting","title":"Ship it","read":false}]}`)
+	host_update(&h)
+	c1 := counts(&h)
+	for p in 0 ..< 2 {
+		testing.expectf(t, c1[0][p] == c0[0][p] && c1[1][p] == c0[1][p], "profile %d: root and sidebar not re-evaluated (%v -> %v)", p, c0, c1)
+		testing.expectf(t, c1[2][p] == c0[2][p] + 1, "profile %d: the inspector re-rendered once", p)
+	}
+	// the same JSON again (keys in another order): no revision, nothing re-renders
+	host_set_view(&h, "notifications", `{"items":[{"title":"Fix the build","id":3,"kind":"finished","read":false},{"id":4,"kind":"waiting","title":"Ship it","read":false}],"unread":2}`)
+	host_update(&h)
+	testing.expect_value(t, counts(&h), c1)
+
+	// a session opens: the sidebar only
+	host_set_view(&h, "sessions", `{"current":5,"open":[{"id":4,"project":1,"title":"Fix the build","home":false},{"id":5,"project":1,"title":"Ship it","home":false},{"id":6,"project":1,"title":"New","home":false}]}`)
+	host_update(&h)
+	c2 := counts(&h)
+	for p in 0 ..< 2 {
+		testing.expectf(t, c2[1][p] == c1[1][p] + 1 && c2[0][p] == c1[0][p] && c2[2][p] == c1[2][p], "profile %d: the sidebar alone (%v -> %v)", p, c1, c2)
+	}
+	testing.expect(t, find_key(&h.profiles[0].tree, "session:6") != 0, "the new session is listed")
+	// the patch from the last tree to this one: the new row and its parent's children
+	ops := make([dynamic]uiir.Patch_Op, context.temp_allocator)
+	testing.expect(t, uiir.tree_diff(&h.profiles[0].prev, &h.profiles[0].tree, &ops), "a patch says it")
+	puts := 0
+	for op in ops do if _, is := op.(uiir.Put); is do puts += 1
+	testing.expect_value(t, puts, 1)
+}
+
+// W03: failures keep the last good tree (and the terminal) and name the file and line.
+@(test)
+failures_keep_the_last_good_tree :: proc(t: ^testing.T) {
+	pkg := bundled(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	good := uiir.tree_clone(&h.profiles[0].tree)
+	defer uiir.tree_destroy(&good)
+	OV :: "user/overrides/deckhand.sidebar.lua"
+	cases := [?]struct {
+		what, src, text: string,
+		line:            u32,
+	} {
+		{"a syntax error", "return ui.component{\n  render = function(p)\n    return ui.column{key = 1,\n  end,\n}\n", "", 4},
+		{"an error in render", "return ui.component{\n  slot = \"workspace.navigator\",\n  render = function(p)\n    error(\"boom\")\n  end,\n}\n", "boom", 4},
+		{"an unknown token", "return ui.component{\n  render = function(p)\n    return ui.column{key = \"x\",\n      ui.text{\"hi\", fg = \"no-such-token\"},\n    }\n  end,\n}\n", "not a theme token", 4},
+		{"a native node from user code", "return ui.component{\n  render = function(p)\n    return ui.native{kind = \"approval\", ref = \"x\"}\n  end,\n}\n", "not bundled", 0},
+		{"a second interactive terminal", "return ui.component{\n  render = function(p)\n    return ui.surface{key = \"t2\", kind = \"terminal\", view = \"tab:7\"}\n  end,\n}\n", "second interactive surface", 0},
+		{"a budget blown", "return ui.component{\n  render = function(p)\n    while true do end\n  end,\n}\n", "instruction budget exceeded", 0},
+		{"no value", "local x = 1\n", "must return a value", 0},
+	}
+	for c in cases {
+		bad := with_files(t, {OV, c.src})
+		ok := host_reload(&h, &bad)
+		package_destroy(&bad)
+		testing.expectf(t, !ok, "%s: refused", c.what)
+		tree := &h.profiles[0].tree
+		ops := make([dynamic]uiir.Patch_Op, context.temp_allocator)
+		g := good
+		g.generation, g.view_rev = tree.generation, tree.view_rev
+		testing.expectf(t, uiir.tree_diff(&g, tree, &ops), "%s: the last good tree, plus diagnostics", c.what)
+		for op in ops {
+			_, is_diag := op.(uiir.Diag)
+			testing.expectf(t, is_diag, "%s: only diagnostics changed (%v)", c.what, op)
+		}
+		terminal_ok(t, tree, 7, c.what)
+		// the second of two interactive surfaces is the root's own terminal (the override's came first)
+		file := strings.contains(c.what, "second") ? "deckhand/root.lua" : OV
+		testing.expectf(t, has_diag(&h, file, c.line, c.text), "%s: the diagnostic names %s:%d (%v)", c.what, file, c.line, h.diags[:])
+		testing.expect(t, len(tree.diags) > 0, "the tree carries the diagnostic")
+		// fail_count: the next good reload resets it (before safe mode)
+		if h.fail_count >= CRASH_LOOP_LIMIT - 1 {
+			testing.expect(t, host_reload(&h, &pkg), "a good reload")
+			testing.expect_value(t, h.fail_count, 0)
+			uiir.tree_destroy(&good)
+			good = uiir.tree_clone(&h.profiles[0].tree) // a new generation: its providers' too
+		}
+	}
+	testing.expect(t, !h.safe_mode, "never three in a row")
+}
+
+// A late failure (after commit) quarantines its provider and brings the stock UI back.
+@(test)
+late_failure_quarantines :: proc(t: ^testing.T) {
+	src := `return ui.component{
+	select = function(v) return {n = #((v.sessions or {}).open or {})} end,
+	render = function(p)
+		if p.n > 3 then error("too many sessions") end
+		return ui.column{key = "mine", ui.text{key = "hello", "custom sidebar"}}
+	end,
+}`
+	pkg := with_files(t, {"user/overrides/deckhand.sidebar.lua", src})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	tree := &h.profiles[0].tree
+	testing.expect(t, find_key(tree, "hello") != 0, "the override shows")
+	testing.expect(t, find_key(tree, "session:4") == 0, "instead of the stock sidebar")
+	host_set_view(&h, "sessions", `{"current":5,"open":[{"id":1},{"id":2},{"id":3},{"id":4,"title":"x"}]}`)
+	host_update(&h)
+	tree = &h.profiles[0].tree
+	testing.expect(t, h.quarantined[USER_PROVIDER], "the user provider is quarantined")
+	testing.expect_value(t, h.quarantines, 1)
+	testing.expect(t, find_key(tree, "hello") == 0 && find_key(tree, "session:4") != 0, "the stock sidebar is back")
+	testing.expect(t, has_diag(&h, "user/overrides/deckhand.sidebar.lua", 4, "too many sessions"), "the render's file and line")
+	terminal_ok(t, tree, 7, "after quarantine")
+	testing.expect_value(t, uiir.uiir_check(tree), "")
+}
+
+// Three failures in a row: safe mode loads the bundled package alone.
+@(test)
+crash_loop_enters_safe_mode :: proc(t: ^testing.T) {
+	broken := with_files(t, {"user/components/bad.lua", "return ui.component{slot = \"workspace.inspector\", render = function() error(\"no\") end}"})
+	defer package_destroy(&broken)
+	h: Host
+	defer host_destroy(&h)
+	host_init(&h)
+	set_views(&h, FIXTURE_SMALL[:])
+	for i in 0 ..< CRASH_LOOP_LIMIT - 1 {
+		testing.expect(t, !host_reload(&h, &broken), "refused")
+		testing.expect(t, !h.safe_mode, "not yet")
+		testing.expect(t, h.profiles[0].recovery, "the recovery tree meanwhile")
+		terminal_ok(t, &h.profiles[0].tree, 7, "recovery")
+	}
+	testing.expect(t, host_reload(&h, &broken), "the third failure: safe mode, and the bundled package loads")
+	testing.expect(t, h.safe_mode, "safe mode")
+	testing.expect(t, !h.profiles[0].recovery, "a real tree")
+	terminal_ok(t, &h.profiles[0].tree, 7, "safe mode")
+	testing.expect(t, find_key(&h.profiles[0].tree, "user.bad") == 0, "user code bypassed")
+}
+
+// 100 reloads, good and bad mixed: no leak (the tracking allocator), one VM alive at most.
+@(test)
+reloads_do_not_leak :: proc(t: ^testing.T) {
+	live0 := lua.ui_vm_live_count()
+	good := bundled(t)
+	defer package_destroy(&good)
+	bads := [?]Package {
+		with_files(t, {"user/overrides/deckhand.sidebar.lua", "return ui.component{render = function() error('x') end}"}),
+		with_files(t, {"user/overrides/deckhand.sidebar.lua", "return ui.component{"}),
+		with_files(t, {"user/overrides/deckhand.inspector.lua", "return ui.component{render = function() return ui.text{fg = 'nope', 'x'} end}"}),
+		with_files(t, {"deckhand/root.lua", "return 5"}),
+	}
+	defer for &b in bads do package_destroy(&b)
+	h: Host
+	host_init(&h)
+	set_views(&h, FIXTURE_SMALL[:])
+	r := rand.create(7)
+	oks, fails := 0, 0
+	for i in 0 ..< 100 {
+		if rand.int_max(3, rand.default_random_generator(&r)) == 0 {
+			if host_reload(&h, &good) do oks += 1
+		} else {
+			b := &bads[rand.int_max(len(bads), rand.default_random_generator(&r))]
+			if !host_reload(&h, b) do fails += 1
+			if h.safe_mode do host_clear_safe_mode(&h)
+		}
+		testing.expect(t, lua.ui_vm_live_count() <= live0 + 1, "at most the current generation's VM")
+		testing.expect_value(t, uiir.uiir_check(&h.profiles[0].tree), "")
+		terminal_ok(t, &h.profiles[0].tree, 7, "mixed")
+		free_all(context.temp_allocator)
+	}
+	testing.expectf(t, oks > 10 && fails > 30, "both ran (%d good, %d bad)", oks, fails)
+	host_destroy(&h)
+	testing.expect_value(t, lua.ui_vm_live_count(), live0)
+}
+
+// deck.ui.replace: one replacement applies (wrapping: ctx.original places the original); two
+// providers replacing the same component is surfaced and neither applies until chosen.
+@(test)
+replacements_and_conflicts :: proc(t: ^testing.T) {
+	wrap := `deck.ui.replace("deckhand.inspector", "user.framed", {wrap = true})
+return ui.component{id = "user.framed", render = function(p, st, ctx) return ui.column{key = "frame", ui.text{key = "banner", "framed"}, ctx.original()} end}`
+	pkg := with_files(t, {"user/components/framed.lua", wrap})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	tree := &h.profiles[0].tree
+	f := find_key(tree, "banner")
+	testing.expect(t, f != 0 && find_key(tree, "notice:3") != 0, "the wrapper and the original")
+	// deck.ui.inspect finds the component and its source
+	info := host_inspect(&h, "user.framed")
+	testing.expectf(t, strings.contains(info, `"component":"user.framed"`) && strings.contains(info, `"provider":"user"`) && strings.contains(info, `"file":"user/components/framed.lua"`), "inspect: %s", info)
+	testing.expect(t, strings.contains(info, `"bounds":null`) && strings.contains(info, `"generation":`), "inspect has every field")
+
+	other := `deck.ui.replace("deckhand.inspector", "modx.other")
+return ui.component{id = "modx.other", render = function() return ui.column{key = "o", ui.text{key = "other", "other"}} end}`
+	both := with_files(t, {"user/components/framed.lua", wrap}, {"modx/other.lua", other})
+	defer package_destroy(&both)
+	testing.expect(t, host_reload(&h, &both), "loads")
+	tree = &h.profiles[0].tree
+	testing.expect(t, find_key(tree, "banner") == 0 && find_key(tree, "other") == 0 && find_key(tree, "notice:3") != 0, "a conflict: neither applies")
+	testing.expect(t, has_diag(&h, "", 0, "conflict"), "the conflict is surfaced")
+	host_choose(&h, "deckhand.inspector", "modx.other")
+	host_update(&h)
+	tree = &h.profiles[0].tree
+	testing.expect(t, find_key(tree, "other") != 0 && find_key(tree, "banner") == 0, "the user's choice applies")
+	host_restore(&h, "deckhand.inspector")
+	host_update(&h)
+	tree = &h.profiles[0].tree
+	testing.expect(t, find_key(tree, "other") == 0 && find_key(tree, "notice:3") != 0, "restore: the stock component")
+}
+
+// ui.state: an intent changes it, the persisted fields survive a reload, a schema change without
+// migrate resets that component's state (with a diagnostic).
+@(test)
+ui_state_persists_and_migrates :: proc(t: ^testing.T) {
+	pkg := bundled(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	tree := &h.profiles[0].tree
+	ok, err := host_event(&h, 0, tree.nodes[find_key(tree, "collapse")].id, "press")
+	testing.expectf(t, ok, "the intent ran: %s", err)
+	host_update(&h)
+	tree = &h.profiles[0].tree
+	testing.expect(t, find_key(tree, "sessions") == 0, "collapsed")
+	saved := host_state_json(&h, context.temp_allocator)
+	testing.expect_value(t, saved, `{"deckhand/deckhand.sidebar/":{"data":{"collapsed":true},"schema":1}}`)
+
+	h2: Host
+	host_init(&h2)
+	defer host_destroy(&h2)
+	set_views(&h2, FIXTURE_SMALL[:])
+	testing.expect(t, host_state_load(&h2, saved), "loads")
+	testing.expect(t, host_reload(&h2, &pkg), "reload")
+	testing.expect(t, find_key(&h2.profiles[0].tree, "sessions") == 0, "still collapsed after a restart")
+
+	h3: Host
+	host_init(&h3)
+	defer host_destroy(&h3)
+	set_views(&h3, FIXTURE_SMALL[:])
+	host_state_load(&h3, `{"deckhand/deckhand.sidebar/":{"data":{"collapsed":true},"schema":7}}`)
+	testing.expect(t, host_reload(&h3, &pkg), "reload")
+	testing.expect(t, find_key(&h3.profiles[0].tree, "sessions") != 0, "reset to the defaults")
+	testing.expect(t, has_diag(&h3, "deckhand/components/sidebar.lua", 0, "reset"), "with a diagnostic")
+	_, has := h3.state_store["deckhand/deckhand.sidebar/"]
+	testing.expect(t, !has, "the stale state is dropped")
+}
+
+// The window's path (Host driven directly) and the headless host's line protocol (in process,
+// and the real deckhand-ui-host binary) make byte-identical ui.full and ui.patch sequences for
+// both profiles, and applying the patches to the first full gives the last.
+@(test)
+window_and_headless_agree :: proc(t: ^testing.T) {
+	pkg := bundled(t)
+	defer package_destroy(&pkg)
+	deltas := parity_deltas(40)
+	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		// the window: Host directly
+		window := make([dynamic]string, context.temp_allocator)
+		{
+			h: Host
+			host_init(&h)
+			testing.expect(t, host_reload(&h, &pkg), "window loads")
+			set_views(&h, FIXTURE_SMALL[:], 1)
+			host_update(&h)
+			host_activate(&h, profile)
+			sent := h.profiles[profile].gen
+			append(&window, uiir.encode_full(&h.profiles[profile].tree, context.temp_allocator))
+			for d, i in deltas {
+				h.view_rev = u64(i + 2)
+				host_set_view(&h, d[0], d[1])
+				host_update(&h)
+				pr := &h.profiles[profile]
+				if pr.gen == sent do continue
+				msg := profile_patch(&h, profile, sent)
+				append(&window, msg != "" ? msg : uiir.encode_full(&pr.tree, context.temp_allocator))
+				sent = pr.gen
+			}
+			host_destroy(&h)
+		}
+		// headless, in process
+		lines := parity_lines(t, &pkg, profile, deltas)
+		in_proc := make([dynamic]string, context.temp_allocator)
+		{
+			hs: Headless
+			headless_init(&hs)
+			testing.expect(t, host_reload(&hs.host, &pkg), "headless loads")
+			for l, i in lines {
+				testing.expectf(t, headless_handle(&hs, l), "line %d reads", i)
+				for o in hs.out {
+					tab := strings.index_byte(o, '\t')
+					if o[:tab] == "c1" do append(&in_proc, strings.clone(o[tab + 1:], context.temp_allocator))
+				}
+				headless_out_clear(&hs)
+				// ack all: credit never runs out here
+				if len(in_proc) > 0 do headless_handle(&hs, fmt.tprintf(`{{"type":"ui.ack","client":"c1","gen":%d}}`, parity_last_gen(in_proc[:])))
+				headless_out_clear(&hs)
+			}
+			headless_destroy(&hs)
+		}
+		testing.expectf(t, len(window) == len(in_proc) && len(window) > 5, "%s: the same number of messages (%d, %d)", uiir.PROFILE_NAMES[profile], len(window), len(in_proc))
+		for i in 0 ..< min(len(window), len(in_proc)) do testing.expectf(t, window[i] == in_proc[i], "%s message %d:\n%s\n%s", uiir.PROFILE_NAMES[profile], i, window[i], in_proc[i])
+		parity_replay(t, window[:])
+
+		// the real binary, when built (build.sh test builds it first)
+		bin := #directory + "/../../build/deckhand-ui-host"
+		if !os.exists(bin) {
+			testing.expectf(t, false, "%s is not built: odin build tools/deckhand-ui-host -out:build/deckhand-ui-host", bin)
+			continue
+		}
+		got := parity_binary(t, bin, lines)
+		testing.expectf(t, len(got) == len(window), "binary %s: %d messages, want %d", uiir.PROFILE_NAMES[profile], len(got), len(window))
+		for i in 0 ..< min(len(window), len(got)) do testing.expectf(t, window[i] == got[i], "binary %s message %d differs", uiir.PROFILE_NAMES[profile], i)
+	}
+}
+
+@(private = "file")
+parity_last_gen :: proc(msgs: []string) -> u64 {
+	if len(msgs) == 0 do return 0
+	m := msgs[len(msgs) - 1]
+	i := strings.index(m, `"gen":`) + 6
+	j := i
+	for j < len(m) && m[j] >= '0' && m[j] <= '9' do j += 1
+	n: u64
+	for c in m[i:j] do n = n * 10 + u64(c - '0')
+	return n
+}
+
+// Deterministic random deltas over the selectors the package reads and some it does not.
+@(private = "file")
+parity_deltas :: proc(n: int) -> [][2]string {
+	r := rand.create(42)
+	gen := rand.default_random_generator(&r)
+	out := make([][2]string, n, context.temp_allocator)
+	for i in 0 ..< n {
+		switch rand.int_max(4, gen) {
+		case 0:
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, `{"current":5,"open":[`)
+			k := 1 + rand.int_max(6, gen)
+			for j in 0 ..< k {
+				if j > 0 do strings.write_byte(&b, ',')
+				fmt.sbprintf(&b, `{{"id":%d,"project":1,"title":"s%d","home":false}}`, 3 + j, rand.int_max(3, gen))
+			}
+			strings.write_string(&b, "]}")
+			out[i] = {"sessions", strings.to_string(b)}
+		case 1:
+			out[i] = {"notifications", fmt.tprintf(`{{"unread":%d,"items":[{{"id":%d,"kind":"finished","title":"n","read":%v}}]}}`, rand.int_max(4, gen), 1 + rand.int_max(3, gen), rand.int_max(2, gen) == 0)}
+		case 2:
+			out[i] = {"status", fmt.tprintf(`{{"active_tab":%d}}`, 7 + rand.int_max(2, gen))}
+		case 3:
+			out[i] = {"jobs", fmt.tprintf(`{{"unread":%d}}`, rand.int_max(5, gen))}
+		}
+	}
+	return out
+}
+
+// The headless input for the fixture and the deltas.
+@(private = "file")
+parity_lines :: proc(t: ^testing.T, pkg: ^Package, profile: u8, deltas: [][2]string) -> []string {
+	lines := make([dynamic]string, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"type":"view.full","rev":1,"views":{`)
+	for v, i in FIXTURE_SMALL {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `"%s":%s`, v[0], v[1])
+	}
+	strings.write_string(&b, "}}")
+	append(&lines, strings.to_string(b))
+	append(&lines, fmt.tprintf(`{{"type":"ui.subscribe","client":"c1","profile":"%s","have":0,"api":1}}`, uiir.PROFILE_NAMES[profile]))
+	for d, i in deltas do append(&lines, fmt.tprintf(`{{"type":"view.delta","rev":%d,"views":{{"%s":%s}}}}`, i + 2, d[0], d[1]))
+	return lines[:]
+}
+
+// Applying each patch to the tree so far gives the next full.
+@(private = "file")
+parity_replay :: proc(t: ^testing.T, msgs: []string) {
+	cur: uiir.Tree
+	has := false
+	for m in msgs {
+		if strings.contains(m[:40], `"ui.full"`) {
+			if has do uiir.tree_destroy(&cur)
+			tr, err := uiir.decode_full(m)
+			testing.expectf(t, err == "", "decode_full: %s", err)
+			cur, has = tr, err == ""
+			continue
+		}
+		p, err := uiir.decode_patch(m, context.temp_allocator)
+		testing.expectf(t, err == "" && has, "decode_patch: %s", err)
+		if err != "" || !has do continue
+		ok, aerr := uiir.tree_apply_patch(&cur, p)
+		testing.expectf(t, ok, "apply: %s", aerr)
+	}
+	if has do uiir.tree_destroy(&cur)
+}
+
+// Runs the binary over lines (--ui-dir: the same bundled package), acking every generation;
+// returns c1's messages.
+@(private = "file")
+parity_binary :: proc(t: ^testing.T, bin: string, lines: []string) -> []string {
+	input := strings.builder_make(context.temp_allocator)
+	for l in lines do fmt.sbprintf(&input, "%s\n", l)
+	in_path := fmt.tprintf("%s/uilua-parity-%d.in", os.get_env("TMPDIR", context.temp_allocator) != "" ? strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/") : "/tmp", posix.getpid())
+	_ = os.write_entire_file(in_path, transmute([]u8)strings.to_string(input))
+	defer os.remove(in_path)
+	cmd := strings.clone_to_cstring(fmt.tprintf("'%s' --ui-dir '%s' --auto-ack < '%s'", bin, UI_DIR, in_path), context.temp_allocator)
+	f := posix.popen(cmd, "r")
+	if f == nil {
+		testing.expect(t, false, "popen")
+		return nil
+	}
+	out := make([dynamic]u8, context.temp_allocator)
+	buf: [65536]u8
+	for {
+		n := posix.fread(&buf[0], 1, len(buf), f)
+		if n == 0 do break
+		append(&out, ..buf[:n])
+	}
+	st := posix.pclose(f)
+	testing.expectf(t, st == 0, "the binary exits 0 (%d)", st)
+	msgs := make([dynamic]string, context.temp_allocator)
+	for l in strings.split_lines(string(out[:]), context.temp_allocator) {
+		tab := strings.index_byte(l, '\t')
+		if tab > 0 && l[:tab] == "c1" do append(&msgs, l[tab + 1:])
+	}
+	return msgs[:]
+}
+
+// Every Lua theme passes theme_check in both appearances (8 palettes), and the check bites.
+@(test)
+themes_pass_contrast :: proc(t: ^testing.T) {
+	pkg := bundled(t)
+	defer package_destroy(&pkg)
+	vm, err := lua.ui_vm_create({})
+	testing.expect_value(t, err, "")
+	defer lua.ui_vm_destroy(vm)
+	checked := 0
+	names: []string
+	for f in pkg.files {
+		if !strings.contains(f.path, "/themes/") do continue
+		testing.expect_value(t, lua.ui_vm_load(vm, f.path, f.source, f.provider, f.path, context.temp_allocator), "")
+		for light in ([]bool{false, true}) {
+			toks, terr := lua.ui_vm_theme_tokens(vm, f.path, light ? "light" : "dark", context.temp_allocator)
+			testing.expectf(t, terr == "", "%s: %s", f.path, terr)
+			testing.expectf(t, theme_check(toks, light) == "", "%s %s: %s", f.path, light ? "light" : "dark", theme_check(toks, light))
+			// every theme gives the same token names (components may use any of them)
+			if names == nil {
+				names = make([]string, len(toks), context.temp_allocator)
+				for x, i in toks do names[i] = x[0]
+			} else {
+				testing.expectf(t, len(names) == len(toks), "%s: %d tokens, not %d", f.path, len(toks), len(names))
+				for x, i in toks do if i < len(names) do testing.expectf(t, names[i] == x[0], "%s: token %s", f.path, x[0])
+			}
+			// a muted text colour too close to its background fails (the check bites)
+			bad := make([][2]string, len(toks), context.temp_allocator)
+			copy(bad, toks)
+			for &x in bad do if x[0] == "text_muted" do x[1] = token_value(toks, "bg_elevated")
+			testing.expect(t, theme_check(bad, light) != "", "a failing palette fails")
+			checked += 1
+		}
+	}
+	testing.expect_value(t, checked, 8)
+	// ui/api.lua lists the same token names
+	api_ok := lua.ui_vm_load(vm, API_FILE, package_source(&pkg, API_FILE), BUNDLED_PROVIDER, API_FILE, context.temp_allocator)
+	testing.expect_value(t, api_ok, "")
+	toks, _ := lua.ui_vm_module_strings(vm, API_FILE, "tokens", context.temp_allocator)
+	testing.expect_value(t, len(toks), len(names))
+	for x, i in toks do if i < len(names) do testing.expect_value(t, x, names[i])
+}
+
+@(private = "file")
+package_source :: proc(p: ^Package, path: string) -> string {
+	for f in p.files do if f.path == path do return f.source
+	return ""
+}
+
+// ui/api.lua agrees with the Odin it was generated from.
+@(test)
+api_lua_agrees :: proc(t: ^testing.T) {
+	pkg := bundled(t)
+	defer package_destroy(&pkg)
+	vm, _ := lua.ui_vm_create({})
+	defer lua.ui_vm_destroy(vm)
+	testing.expect_value(t, lua.ui_vm_load(vm, API_FILE, package_source(&pkg, API_FILE), BUNDLED_PROVIDER, API_FILE, context.temp_allocator), "")
+	rev, _ := lua.ui_vm_module_int(vm, API_FILE, "API_REVISION")
+	testing.expect_value(t, rev, i64(uiir.API_REVISION))
+	ir, _ := lua.ui_vm_module_int(vm, API_FILE, "IR_WIRE")
+	testing.expect_value(t, ir, i64(uiir.IR_WIRE))
+	same :: proc(t: ^testing.T, vm: ^lua.UI_VM, field: string, want: []string) {
+		got, ok := lua.ui_vm_module_strings(vm, API_FILE, field, context.temp_allocator)
+		testing.expectf(t, ok && len(got) == len(want), "api.%s: %v, want %v", field, got, want)
+		for g, i in got do if i < len(want) do testing.expectf(t, g == want[i], "api.%s[%d] = %s, want %s", field, i, g, want[i])
+	}
+	same(t, vm, "node_kinds", slice.enumerated_array(&uiir.NODE_KIND_NAMES)[1:])
+	same(t, vm, "surface_kinds", slice.enumerated_array(&uiir.SURFACE_KIND_NAMES)[1:])
+	same(t, vm, "native_kinds", slice.enumerated_array(&uiir.NATIVE_KIND_NAMES)[1:])
+	same(t, vm, "events", slice.enumerated_array(&uiir.EVENT_NAMES))
+	same(t, vm, "profiles", uiir.PROFILE_NAMES[:])
+	same(t, vm, "tones", lua.UI_TONE_NAMES[1:])
+	same(t, vm, "weights", lua.UI_WEIGHT_NAMES[1:])
+	same(t, vm, "aligns", lua.UI_ALIGN_NAMES[1:])
+	same(t, vm, "motions", lua.UI_MOTION_NAMES[1:])
+	same(t, vm, "navs", lua.UI_NAV_NAMES[1:])
+	same(t, vm, "lives", lua.UI_LIVE_NAMES[1:])
+	same(t, vm, "roles", lua.UI_ROLE_NAMES[1:])
+	same(t, vm, "action_kinds", lua.UI_ACTION_KIND_NAMES[:])
+}
+
+// The package reader: O_NOFOLLOW (a linked file is refused), hashes over the bytes, JSON round trip.
+@(test)
+package_reader_refuses_links :: proc(t: ^testing.T) {
+	dir := fmt.tprintf("%s/uilua-pkg-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator) != "" ? os.get_env("TMPDIR", context.temp_allocator) : "/tmp", "/"), posix.getpid())
+	os.make_directory(dir)
+	os.make_directory(fmt.tprintf("%s/ui", dir))
+	os.make_directory(fmt.tprintf("%s/ui/components", dir))
+	defer {
+		os.remove(fmt.tprintf("%s/ui/components/a.lua", dir))
+		os.remove(fmt.tprintf("%s/ui/components/b.lua", dir))
+		os.remove(fmt.tprintf("%s/ui/components", dir))
+		os.remove(fmt.tprintf("%s/ui", dir))
+		os.remove(dir)
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/ui/components/a.lua", dir), transmute([]u8)string("return 1"))
+	p: Package
+	testing.expect_value(t, package_read_user(&p, dir), "")
+	testing.expect_value(t, len(p.files), 1)
+	if len(p.files) == 1 do testing.expect_value(t, p.files[0].path, "user/components/a.lua")
+	h1 := p.hash
+	text := package_to_json(&p, context.temp_allocator)
+	q: Package
+	testing.expect_value(t, package_from_json(&q, text), "")
+	testing.expect(t, q.hash == h1, "the hash survives the round trip")
+	package_destroy(&q)
+	package_destroy(&p)
+	posix.symlink(strings.clone_to_cstring(UI_DIR + "/api.lua", context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/ui/components/b.lua", dir), context.temp_allocator))
+	r: Package
+	err := package_read_user(&r, dir)
+	testing.expectf(t, strings.contains(err, "link"), "a link is refused: %q", err)
+	package_destroy(&r)
+}

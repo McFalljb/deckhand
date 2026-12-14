@@ -537,7 +537,8 @@ write_json_string :: proc(b: ^strings.Builder, s: string) {
 
 // Encodes Lua value at `idx` to JSON without allocating any Lua objects (all temporary
 // structures live in `alloc`, an Odin arena). Validates UTF-8 on all strings and keys.
-@(private = "file")
+// Package-private: the UI VM (ui_vm.odin) encodes action args and persisted ui.state with it.
+@(private)
 lua_to_json :: proc(L: ^State, idx: c.int, b: ^strings.Builder, depth: int, seen: ^map[rawptr]bool, max_bytes: int, alloc: mem.Allocator) -> string {
 	if depth > MAX_JSON_DEPTH do return "JSON nesting depth exceeded (max 32)"
 	if strings.builder_len(b^) > max_bytes do return "JSON size limit exceeded (max 256 KiB)"

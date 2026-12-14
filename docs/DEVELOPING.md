@@ -579,6 +579,10 @@ Deckhand Core.app       the core: State, commands, the control socket, persisten
       └─ --config-fd + core.sock (.Mod tokens)
           deckhand-mod-host     supervised Lua 5.4.7 mod host (tools/deckhand-mod-host): one
                                 shared host for display-only mods, dedicated hosts for elevated caps
+      └─ --config-fd + pipes, while a browser subscribes to the UI tree (ui.subscribe)
+          deckhand-ui-host      the headless Lua UI host (tools/deckhand-ui-host, src/uilua): composes
+                                the bundled ui/ package from deck.view projections (core/ui_view.odin);
+                                stopped 60 s after the last subscriber (core/ui_supervisor.odin)
 ```
 
 - **The window** is a client. It dials `core.sock` in the runtime dir; when nothing answers it
@@ -747,6 +751,10 @@ core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin, core/mod_exec.
 ui_mod_surfaces.odin, ui_mod_prompt.odin  mod UI surfaces and interactive mod prompts
 lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)
 ../tools/deckhand-mod-host/  supervised Lua mod host child process
+lua_sandbox/ui_vm.odin, uilua/  the Lua UI runtime: the UI VM profile (pure select/render), the component host (slots, replace/wrap, ui.state, inspect), transactional reload with rollback and safe mode, the package reader
+core/ui_view.odin, core/ui_supervisor.odin  deck.view projections (redacted), the headless UI host's supervisor
+../tools/deckhand-ui-host/  the headless Lua UI host child process
+../ui/              the bundled Lua UI package (api.lua, deckhand/root.lua, components, themes)
 ../examples/mods/   dogfood Lua mods (blocked-permission-bell, finished-sessions-panel, worktree-session, git-fetch-all)
 core/jobs*.odin, ui_jobs.odin, ui_job_sheet.odin  jobs
 core/loop_findings.odin  loop v4's findings: the store (<data dir>/loop/findings.json) of each Case's fix facts (PR attempts, the change seen live, the measurement; status derived), its typed operations, seeding the retro fixes

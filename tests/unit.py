@@ -815,14 +815,16 @@ def main():
                 script = f"scripts/build-{lib}.sh"
                 if subprocess.run([os.path.join(ROOT, script)]).returncode != 0:
                     sys.exit(f"unit.py: {script} failed")
-            mod_host_tmp = "build/.deckhand-mod-host.new"
-            mod_host_cmd = ["odin", "build", "tools/deckhand-mod-host", "-out:" + mod_host_tmp, "-o:speed"]
-            if sys.platform == "darwin":
-                mod_host_cmd.append("-minimum-os-version:14.0")
-            if subprocess.run(mod_host_cmd).returncode != 0:
-                sys.exit("unit.py: the test build failed: build/deckhand-mod-host")
-            os.replace(mod_host_tmp, "build/deckhand-mod-host")
-            built.append("build/deckhand-mod-host")
+            # the mod host and the headless UI host, which the core's tests run
+            for host in ("deckhand-mod-host", "deckhand-ui-host"):
+                host_tmp = f"build/.{host}.new"
+                host_cmd = ["odin", "build", f"tools/{host}", "-out:" + host_tmp, "-o:speed"]
+                if sys.platform == "darwin":
+                    host_cmd.append("-minimum-os-version:14.0")
+                if subprocess.run(host_cmd).returncode != 0:
+                    sys.exit(f"unit.py: the test build failed: build/{host}")
+                os.replace(host_tmp, f"build/{host}")
+                built.append(f"build/{host}")
         # every package at once: with ODIN_MODULE_PER_FILE each keeps several cores busy only part of the time
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
         procs = []

@@ -73,6 +73,8 @@ foreign lua_lib {
 	lua_gettop :: proc(L: ^State) -> c.int ---
 	lua_settop :: proc(L: ^State, idx: c.int) ---
 	lua_pushvalue :: proc(L: ^State, idx: c.int) ---
+	lua_rotate :: proc(L: ^State, idx: c.int, n: c.int) ---
+	lua_copy :: proc(L: ^State, fromidx: c.int, toidx: c.int) ---
 	lua_checkstack :: proc(L: ^State, n: c.int) -> c.int ---
 
 	lua_isinteger :: proc(L: ^State, idx: c.int) -> c.int ---
@@ -110,6 +112,8 @@ foreign lua_lib {
 	lua_error :: proc(L: ^State) -> c.int ---
 	lua_next :: proc(L: ^State, idx: c.int) -> c.int ---
 	lua_sethook :: proc(L: ^State, func: Hook_Proc, mask: c.int, count: c.int) ---
+	lua_getstack :: proc(L: ^State, level: c.int, ar: ^Debug) -> c.int ---
+	lua_getinfo :: proc(L: ^State, what: cstring, ar: ^Debug) -> c.int ---
 
 	luaL_loadbufferx :: proc(L: ^State, buff: rawptr, sz: c.size_t, name: cstring, mode: cstring) -> c.int ---
 	luaL_requiref :: proc(L: ^State, modname: cstring, openf: CFunction, glb: c.int) ---
@@ -124,6 +128,11 @@ foreign lua_lib {
 
 lua_pop :: proc "contextless" (L: ^State, n: c.int) {
 	lua_settop(L, -n - 1)
+}
+
+lua_remove :: proc "contextless" (L: ^State, idx: c.int) {
+	lua_rotate(L, idx, -1)
+	lua_pop(L, 1)
 }
 
 lua_pushcfunction :: proc "contextless" (L: ^State, fn: CFunction) {

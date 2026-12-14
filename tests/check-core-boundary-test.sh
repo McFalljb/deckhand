@@ -56,6 +56,8 @@ for p in jsonguard trust corewire updatesig; do
 done
 printf 'package holderwire\n\nimport "core:fmt"\nimport jg "../jsonguard"\n' > "$T/src/holderwire/clean.odin"
 printf 'package uiir\n\nimport "base:runtime"\nimport "core:fmt"\nimport jg "../jsonguard"\n' > "$T/src/uiir/clean.odin"
+mkdir -p "$T/src/uilua"
+printf 'package uilua\n\nimport "core:fmt"\nimport "../uiir"\nimport jg "../jsonguard"\nimport lua "../lua_sandbox"\n' > "$T/src/uilua/clean.odin"
 "$CHECK" "$T" >/dev/null || { echo "check-core-boundary-test: a clean tree failed"; "$CHECK" "$T"; exit 1; }
 
 fails=0 planted=0
@@ -111,6 +113,12 @@ plant uiir "the core" 'import "../core"'
 plant uiir "lua_sandbox" 'import "../lua_sandbox"'
 plant uiir "the window package" 'import "../"'
 plant holder "uiir" 'import "../uiir"'
+plant core "lua_sandbox" 'import lua "../lua_sandbox"'
+plant core "uilua" 'import "../uilua"'
+plant uilua "the core" 'import "../core"'
+plant uilua "the window package" 'import "../"'
+plant uilua "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
+plant uilua "a shim" 'foreign import dhframes "../../build/dh_frames.a"'
 plant holder "sokol" 'import sapp "../../vendor/sokol-odin/sokol/app"'
 if [ $fails != 0 ]; then exit 1; fi
 echo "check-core-boundary-test: ok ($planted planted imports refused)"

@@ -6,7 +6,7 @@ package uilua
 // - each renders a tree uiir_check accepts, in the desktop and the compact profile, with no
 //   diagnostic, and the compact one is never wider than a phone;
 // - Settings places every one of the registry's 77 rows (read from the registry's own source) in
-//   exactly one of its 13 sections, its search finds each row by its label and each section by its
+//   exactly one of its 14 sections, its search finds each row by its label and each section by its
 //   name, a narrower query never finds more (monotone, a subset), and Esc unwinds one layer at a time;
 // - Settings › Instructions edits the shared AGENTS.md in the real editor: an interactive
 //   ui.surface on the Document Service's document;
@@ -339,7 +339,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
 	D :: PROFILE_DESKTOP
-	SECTIONS := [?]string{"general", "appearance", "harnesses", "instructions", "tools", "crew", "agent_access", "atlas", "browser", "machines", "web", "keyboard", "updates"}
+	SECTIONS := [?]string{"general", "appearance", "harnesses", "instructions", "tools", "crew", "agent_access", "atlas", "browser", "machines", "web", "keyboard", "edit_ui", "updates"}
 	// always: every row in exactly one section; sometimes: every section opens (the bespoke ones place their components)
 	seen := make(map[string]int, context.temp_allocator)
 	for sid in SECTIONS {
@@ -351,7 +351,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
 		for id, n in placed(tr) do seen[id] += n
 		switch sid {
-		case "instructions", "agent_access": testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
+		case "instructions", "agent_access", "edit_ui": testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
 		case "tools": testing.expect(t, first_key(tr, "tools") != 0 && first_key(tr, "templates") != 0, "tools places the library and the templates")
 		}
 	}
@@ -370,7 +370,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		got := search(t, &h, label)
 		testing.expectf(t, got[r.id] == 1, "searching %q finds %s", label, r.id)
 	}
-	names := [?]string{"General", "Appearance & Themes", "Harnesses", "Instructions", "Tools & Templates", "Crew / Subagents", "Agent Access", "Atlas & Memory", "Browser & Apps", "Machines & SSH", "Web & Phone / Push", "Keyboard & Menus", "Updates & Mods / Safety Dial"}
+	names := [?]string{"General", "Appearance & Themes", "Harnesses", "Instructions", "Tools & Templates", "Crew / Subagents", "Agent Access", "Atlas & Memory", "Browser & Apps", "Machines & SSH", "Web & Phone / Push", "Keyboard & Menus", "Edit UI", "Updates & Mods / Safety Dial"}
 	for name, i in names {
 		search(t, &h, name)
 		testing.expectf(t, find_in(&h.profiles[D].tree, "results", fmt.tprintf("goto:%s", SECTIONS[i])) != 0, "searching %q finds its section", name)

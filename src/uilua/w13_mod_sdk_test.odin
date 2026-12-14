@@ -190,7 +190,7 @@ w13_authoring_loop :: proc(t: ^testing.T) {
 	c, _ = w13_comp(&h, "deckhand.sidebar")
 	testing.expectf(t, c.status == "conflict" && len(c.replacers) == 2, "inspect: a conflict (%v)", c)
 	snap = inspect_snapshot_json(&h, false)
-	testing.expect(t, strings.contains(snap, `"conflicts":[{"component":"deckhand.sidebar","winner":"","candidates":[{"provider":"moda","by":"moda.side"},{"provider":"modb","by":"modb.side"}]}]`), "the snapshot's conflict")
+	testing.expect(t, strings.contains(snap, `"conflicts":[{"component":"deckhand.sidebar","winner":"","has_bundled":true,"candidates":[{"provider":"moda","by":"moda.side"},{"provider":"modb","by":"modb.side"}]}]`), "the snapshot's conflict")
 	box := w13_key(tr, "conflict:deckhand.sidebar")
 	testing.expect(t, box != 0, "Edit UI shows the Conflict Chooser")
 
@@ -762,4 +762,74 @@ w13_user_copy_write_failure :: proc(t: ^testing.T) {
 	path, created, err = host_user_copy(&h, "deckhand.sidebar")
 	testing.expect(t, created && err == "", "the next copy is made")
 	testing.expect_value(t, w13_read(path), w13_read(UI_DIR + "/deckhand/components/sidebar.lua"))
+}
+
+// W14 (review_w13_r2 P2): ten mods each shipping a theme with the same explicit id. Every
+// duplicate is left out in one trial (batched like a component defined twice), and the load
+// never ends on the recovery tree: the bundled UI comes up.
+@(test)
+w14_duplicate_themes_batch_and_never_recover :: proc(t: ^testing.T) {
+	dir := w13_dir("dupthemes")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	src := w13_read(UI_DIR + "/deckhand/themes/graphite.lua")
+	src, _ = strings.replace(src, `id = "deckhand.graphite"`, `id = "dup.look"`, 1, context.temp_allocator)
+	testing.expect(t, strings.contains(src, `id = "dup.look"`), "the theme's id replaced")
+	for i in 0 ..< 10 do w13_write(fmt.tprintf("%s/theme%d/ui/look.lua", mods, i), src)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, "") do return
+	testing.expect(t, h.cur != nil && !h.profiles[0].recovery, "the bundled UI, never the recovery tree")
+	testing.expect_value(t, len(h.excluded), 9)
+	testing.expectf(t, h.numbers == 2, "one trial found every duplicate, then the commit: %d", h.numbers)
+}
+
+// When the trials run out with the load still failing, every user and mod file is left out and
+// the bundled UI loads (host_load never ends on the recovery tree because of untrusted files).
+@(test)
+w14_host_load_cap_falls_back_to_bundled :: proc(t: ^testing.T) {
+	dir := w13_dir("capfallback")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	for i in 0 ..< 3 do w13_write(fmt.tprintf("%s/bad%d/ui/a.lua", mods, i), BROKEN_X)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	pkg := w13_pkg(t, data, mods, "")
+	defer package_destroy(&pkg)
+	// a trial that blames nothing (as a failure no file can be blamed for would): the first
+	// trial's probes are dropped by a fault, so the loop stops with nothing left out
+	host_load_blame_fault = true
+	ok := host_load(&h, &pkg)
+	host_load_blame_fault = false
+	testing.expectf(t, ok, "loads: %v", h.diags[:])
+	testing.expect(t, h.cur != nil && !h.profiles[0].recovery, "the bundled UI, never the recovery tree")
+	for i in 0 ..< 3 do testing.expectf(t, fmt.tprintf("mods/bad%d/a.lua", i) in h.excluded, "bad%d is left out", i)
+	host_authoring_check(&h)
+}
+
+// has_bundled in the snapshot gates Restore default (a mod-only component in error has none),
+// and Edit a copy needs the bundled component standing (not a mod's replacement).
+@(test)
+w14_edit_ui_gates_restore_and_copy :: proc(t: ^testing.T) {
+	dir := w13_dir("gates")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	w13_write(fmt.tprintf("%s/modx/ui/panel.lua", mods), MODX)
+	w13_write(fmt.tprintf("%s/moda/ui/side.lua", mods), MOD_A)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, W13_ROOT) do return
+	host_update(&h)
+	snap := inspect_snapshot_json(&h, false)
+	testing.expect(t, strings.contains(snap, `"id":"modx.panel","provider":"modx"`), "modx.panel in the snapshot")
+	x, _ := w13_comp(&h, "modx.panel")
+	s, _ := w13_comp(&h, "deckhand.sidebar")
+	testing.expect(t, !x.has_bundled && s.has_bundled, "has_bundled: only for a component with a bundled one")
+	testing.expect(t, strings.contains(snap, `"has_bundled":false`) && strings.contains(snap, `"has_bundled":true`), "the snapshot says so")
+	tr := &h.profiles[0].tree
+	testing.expect(t, w13_key(tr, "restore", "comp:modx.panel") == 0, "no Restore default for a mod-only component")
+	testing.expect(t, s.provider == "moda" && w13_key(tr, "copy", "comp:deckhand.sidebar") == 0, "no Edit a copy while a mod's replacement stands in")
 }

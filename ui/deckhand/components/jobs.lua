@@ -193,6 +193,7 @@ end
 
 return ui.component{
 	id = "deckhand.jobs",
+	slot = "workspace.jobs", -- deckhand.work's Jobs mode (Atlas › Jobs places it too)
 	state = {schema = 1, defaults = {scope = "project", open = "", reassign = "", creating = false,
 		f_name = "", f_schedule = "", f_prompt = "", f_folder = "", f_owner = 0, f_special = "none"}, persist = {"scope"}},
 	select = function(v)

@@ -1,12 +1,13 @@
 -- deckhand.settings: the Settings overlay (D06). A modal dialog above the desk with a rail of
--- thirteen sections, a live search across every registry setting (deck.view.settings.items: all
+-- fourteen sections, a live search across every registry setting (deck.view.settings.items: all
 -- of src/core/settings_registry.odin's SETTINGS, with their exact labels, kinds and values) and
 -- the section names, and an Esc that unwinds one layer at a time: the search, then the section,
 -- then Settings itself (the keyboard goes back to the pane it came from).
 --
 -- The bespoke sections place their own components: Instructions (deckhand.instructions, with
 -- the real editor inside Settings as a ui.surface on the shared document), Tools & Templates
--- (deckhand.tools, deckhand.templates) and Agent Access (deckhand.agent_access). A row only this
+-- (deckhand.tools, deckhand.templates), Agent Access (deckhand.agent_access) and Edit UI
+-- (deckhand.edit_ui, the Component Explorer). A row only this
 -- Mac's user may change says so, and a browser sees it read-only.
 --
 -- Compact (a phone): a section list, then one section's controls in a vertical scroll; nothing
@@ -25,6 +26,7 @@ local SECTIONS = {
 	{id = "machines", name = "Machines & SSH", words = "machines remote ssh hub"},
 	{id = "web", name = "Web & Phone / Push", words = "web browser phone pair push devices"},
 	{id = "keyboard", name = "Keyboard & Menus", words = "keys shortcuts keyboard menus"},
+	{id = "edit_ui", name = "Edit UI", words = "edit ui components override mod theme lua reload safe mode conflict"},
 	{id = "updates", name = "Updates & Mods / Safety Dial", words = "update version mods safety dial autonomy signature"},
 }
 
@@ -286,6 +288,7 @@ local function section(p, sid)
 		return {ui.use("deckhand.tools", {key = "tools"}), ui.use("deckhand.templates", {key = "templates"})}
 	end
 	if sid == "agent_access" then return {ui.use("deckhand.agent_access", {key = "agent_access"})} end
+	if sid == "edit_ui" then return {ui.use("deckhand.edit_ui", {key = "edit_ui"})} end
 	if sid == "crew" then return crew(p) end
 	if sid == "browser" then return browser() end
 	local out = {}

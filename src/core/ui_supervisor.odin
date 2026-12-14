@@ -10,7 +10,11 @@ package core
 //   close-on-exec from birth, so no concurrent spawn inherits them. Config over fd 3 (an
 //   unlinked 0600 file: mod_create_mem_file_fd): the package's bytes as the core read them
 //   (O_NOFOLLOW | O_NONBLOCK, fstat on the opened fd, each file and the whole size-capped), so
-//   the host never reads a source from disk. A keepalive pipe on fd 4: the host exits when the
+//   the host never reads a source from disk: the bundled ui/, the user's <data_dir>/ui overrides
+//   and components (trust user) and each approved running mod's approved ui/ bytes
+//   (mods_running_ui; trust mod: never an unapproved or drifted mod's), with the user's pins
+//   (<data_dir>/ui/winners.json, which the window's bridge saves). When that package or the pins
+//   move (checked every UI_HOST_PACKAGE_CHECK) the host is restarted on the new one. A keepalive pipe on fd 4: the host exits when the
 //   core goes. Its stdin is a socket written with SIGPIPE off (F_SETNOSIGPIPE on macOS,
 //   MSG_NOSIGNAL on Linux): a host that died is a write error, never a signal that kills an
 //   in-process core (the window's).
@@ -28,6 +32,7 @@ package core
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
@@ -84,6 +89,10 @@ Ui_Supervisor :: struct {
 	stopping:     [dynamic]Ui_Stopping,
 	bin_override: string, // tests
 	dir_override: string, // tests: the ui/ folder
+	data_override: string, // tests: the data folder (<data>/ui overrides, components, winners.json)
+	cfg_hash:     u64, // the config the running host started with (its package, pins, look)
+	cfg_at:       time.Tick, // when the package was last compared with the files
+	package_restarts: int,
 	starts:       int,
 	stops:        int,
 	resets:       int,
@@ -155,10 +164,32 @@ ui_supervisor_tick :: proc() {
 		ui_supervisor_stop()
 		return
 	}
+	if ui_supervisor_package_moved() {
+		// the user's files, a pin or the approved mods changed: a host on the new package (the
+		// browser subscribes again: ui.reset)
+		ui_sup.package_restarts += 1
+		ui_supervisor_stop("ui_changed")
+		return
+	}
 	ui_supervisor_views()
 	ui_supervisor_theme()
 	ui_supervisor_flush()
 	ui_supervisor_read()
+}
+
+UI_HOST_PACKAGE_CHECK :: 2 * time.Second
+
+// Every UI_HOST_PACKAGE_CHECK: has the package the host would start with now (the user's
+// overrides, the pins, a mod approved, revoked or drifted) moved from the running host's? The
+// look is not compared (config.theme carries it).
+ui_supervisor_package_moved :: proc(now := time.Tick{}) -> bool {
+	if !ui_supervisor_running() do return false
+	now := now
+	if now == {} do now = time.tick_now()
+	if time.tick_diff(ui_sup.cfg_at, now) < UI_HOST_PACKAGE_CHECK do return false
+	ui_sup.cfg_at = now
+	_, key, err := ui_supervisor_config()
+	return err == "" && key != ui_sup.cfg_hash
 }
 
 // A browser that went (another link now, or none) is no subscriber: the host is told, so its
@@ -422,59 +453,152 @@ ui_host_ui_dir_in :: proc(dir: string, app_bundle := ODIN_OS == .Darwin) -> stri
 // blocks the tick), checked with fstat on the opened fd (a regular file under UI_HOST_FILE_MAX,
 // the whole under UI_HOST_PACKAGE_MAX; one that grows while read is refused). Temp.
 ui_host_package_json :: proc(root: string) -> (text: string, err: string) {
+	return ui_host_package_full_json(root, "", nil)
+}
+
+// A mod's approved UI files for the headless host (mods_running_ui's).
+Ui_Host_Mod :: struct {
+	id:    string,
+	files: [][2]string, // {path under ui/, source}
+}
+
+// The package JSON as the window's bridge composes it (ui_host_bridge.odin): the bundled ui/
+// folder at root (trust "bundled"), then the user's own files under <data_dir>/ui/overrides and
+// <data_dir>/ui/components as "user/overrides/…" and "user/components/…" (trust "user"; a folder
+// that does not read is left out, logged: the rest still loads), then each approved running mod's
+// approved bytes as "mods/<id>/…" (trust "mod"; never read from its folder here). Temp.
+ui_host_package_full_json :: proc(root, data_dir: string, mods: []Ui_Host_Mod) -> (text: string, err: string) {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"files":[`)
 	n, total := 0, 0
-	walk :: proc(b: ^strings.Builder, dir, rel: string, depth: int, n, total: ^int) -> string {
-		if depth > 6 do return "folders nested too deeply"
-		fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-		if fd < 0 do return fmt.tprintf("%s: cannot open (or a link)", dir)
-		d := posix.fdopendir(fd)
-		if d == nil {
-			posix.close(fd)
-			return fmt.tprintf("%s: cannot read", dir)
-		}
-		defer posix.closedir(d)
-		names := make([dynamic]string, context.temp_allocator)
-		for {
-			e := posix.readdir(d)
-			if e == nil do break
-			name := strings.clone(string(cstring(raw_data(e.d_name[:]))), context.temp_allocator)
-			if !strings.has_prefix(name, ".") do append(&names, name)
-		}
-		slice.sort(names[:])
-		for name in names {
-			child := rel == "" ? name : fmt.tprintf("%s/%s", rel, name)
-			cname := strings.clone_to_cstring(name, context.temp_allocator)
-			st: posix.stat_t
-			if posix.fstatat(fd, cname, &st, {.SYMLINK_NOFOLLOW}) != .OK do return fmt.tprintf("%s: cannot stat", child)
-			if posix.S_ISLNK(st.st_mode) do return fmt.tprintf("%s: a link (refused)", child)
-			if posix.S_ISDIR(st.st_mode) {
-				if e := walk(b, fmt.tprintf("%s/%s", dir, name), child, depth + 1, n, total); e != "" do return e
-				continue
-			}
-			if !posix.S_ISREG(st.st_mode) || !strings.has_suffix(name, ".lua") do continue
-			body, rerr := ui_host_read_at(fd, cname, child, UI_HOST_PACKAGE_MAX - total^)
-			if rerr != "" do return rerr
-			total^ += len(body)
-			slash := strings.index_byte(child, '/')
-			provider := slash > 0 ? child[:slash] : "deckhand"
-			if n^ > 0 do strings.write_byte(b, ',')
-			n^ += 1
-			strings.write_string(b, `{"path":`)
-			json_quote(b, child)
-			strings.write_string(b, `,"provider":`)
-			json_quote(b, provider)
-			strings.write_string(b, `,"trust":"bundled","source":`)
-			json_quote(b, body)
-			strings.write_byte(b, '}')
-		}
-		return ""
-	}
-	if e := walk(&b, root, "", 0, &n, &total); e != "" do return "", e
+	if e := ui_host_walk(&b, root, "", "", "bundled", 0, &n, &total); e != "" do return "", e
 	if n == 0 do return "", "the ui folder has no .lua files"
+	if data_dir != "" do for sub in ([]string{"overrides", "components"}) {
+		dir := fmt.tprintf("%s/ui/%s", strings.trim_right(data_dir, "/"), sub)
+		if !os.is_dir(dir) do continue
+		// a user folder that does not read: left out whole (what it added so far undone)
+		mark, mn, mtotal := strings.builder_len(b), n, total
+		if e := ui_host_walk(&b, dir, fmt.tprintf("user/%s", sub), "user", "user", 1, &n, &total); e != "" {
+			log_ln("Deckhand: the UI host leaves out", dir, ":", e)
+			resize(&b.buf, mark)
+			n, total = mn, mtotal
+		}
+	}
+	for m in mods {
+		if m.id == "" || m.id == "deckhand" || m.id == "user" || strings.contains_any(m.id, "/\\") || strings.has_prefix(m.id, ".") do continue
+		for f in m.files {
+			if f[0] == "" || strings.contains(f[0], "..") || strings.has_prefix(f[0], "/") || !strings.has_suffix(f[0], ".lua") do continue
+			if len(f[1]) > UI_HOST_FILE_MAX || total + len(f[1]) > UI_HOST_PACKAGE_MAX do return "", fmt.tprintf("%s: over the size limit", m.id)
+			total += len(f[1])
+			ui_host_file_json(&b, &n, fmt.tprintf("mods/%s/%s", m.id, f[0]), m.id, "mod", f[1])
+		}
+	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b), ""
+}
+
+@(private = "file")
+ui_host_file_json :: proc(b: ^strings.Builder, n: ^int, path, provider, trust, body: string) {
+	if n^ > 0 do strings.write_byte(b, ',')
+	n^ += 1
+	strings.write_string(b, `{"path":`)
+	json_quote(b, path)
+	strings.write_string(b, `,"provider":`)
+	json_quote(b, provider)
+	strings.write_string(b, `,"trust":`)
+	json_quote(b, trust)
+	strings.write_string(b, `,"source":`)
+	json_quote(b, body)
+	strings.write_byte(b, '}')
+}
+
+// The .lua files under dir as rel/…: provider the first folder of the path (bundled), or the
+// given one.
+@(private = "file")
+ui_host_walk :: proc(b: ^strings.Builder, dir, rel, provider, trust: string, depth: int, n, total: ^int) -> string {
+	if depth > 6 do return "folders nested too deeply"
+	fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return fmt.tprintf("%s: cannot open (or a link)", dir)
+	d := posix.fdopendir(fd)
+	if d == nil {
+		posix.close(fd)
+		return fmt.tprintf("%s: cannot read", dir)
+	}
+	defer posix.closedir(d)
+	names := make([dynamic]string, context.temp_allocator)
+	for {
+		e := posix.readdir(d)
+		if e == nil do break
+		name := strings.clone(string(cstring(raw_data(e.d_name[:]))), context.temp_allocator)
+		if !strings.has_prefix(name, ".") do append(&names, name)
+	}
+	slice.sort(names[:])
+	for name in names {
+		child := rel == "" ? name : fmt.tprintf("%s/%s", rel, name)
+		cname := strings.clone_to_cstring(name, context.temp_allocator)
+		st: posix.stat_t
+		if posix.fstatat(fd, cname, &st, {.SYMLINK_NOFOLLOW}) != .OK do return fmt.tprintf("%s: cannot stat", child)
+		if posix.S_ISLNK(st.st_mode) do return fmt.tprintf("%s: a link (refused)", child)
+		if posix.S_ISDIR(st.st_mode) {
+			if e := ui_host_walk(b, fmt.tprintf("%s/%s", dir, name), child, provider, trust, depth + 1, n, total); e != "" do return e
+			continue
+		}
+		if !posix.S_ISREG(st.st_mode) || !strings.has_suffix(name, ".lua") do continue
+		body, rerr := ui_host_read_at(fd, cname, child, UI_HOST_PACKAGE_MAX - total^)
+		if rerr != "" do return rerr
+		total^ += len(body)
+		prov := provider
+		if prov == "" {
+			slash := strings.index_byte(child, '/')
+			prov = slash > 0 ? child[:slash] : "deckhand"
+		}
+		ui_host_file_json(b, n, child, prov, trust, body)
+	}
+	return ""
+}
+
+// The user's conflict-chooser pins (<data_dir>/ui/winners.json, the window's bridge writes them):
+// the flat {"<component>":"<provider>"} object, or "" when there is none or it is not one.
+ui_host_winners_json :: proc(data_dir: string) -> string {
+	if data_dir == "" do return ""
+	path := fmt.tprintf("%s/ui/winners.json", strings.trim_right(data_dir, "/"))
+	if !os.is_file(path) do return ""
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil || len(data) > UI_HOST_FILE_MAX do return ""
+	v, perr := json.parse(data, .JSON, true, context.temp_allocator)
+	o, ok := v.(json.Object)
+	if perr != nil || !ok do return ""
+	for _, x in o do if _, is := x.(json.String); !is do return ""
+	return string(data)
+}
+
+// The running approved mods' UI files now (mods_running_ui: approved, running, not drifted, the
+// folder on disk still the approved bytes). Temp.
+ui_host_mods :: proc() -> []Ui_Host_Mod {
+	running := mods_running_ui()
+	out := make([]Ui_Host_Mod, len(running), context.temp_allocator)
+	for m, i in running do out[i] = {m.id, m.files}
+	return out
+}
+
+// The whole config the host starts with: the package (bundled, the user's, the approved mods'),
+// the pins, the look and the platform; key: what restarts the host when it moves (the package and
+// the pins, not the look: config.theme carries that). Temp.
+ui_supervisor_config :: proc() -> (cfg: string, key: u64, err: string) {
+	root := ui_host_ui_dir_find()
+	if root == "" do return "", 0, "the bundled ui/ folder not found"
+	data := ui_sup.data_override != "" ? ui_sup.data_override : home_root
+	pkg, perr := ui_host_package_full_json(root, data, ui_host_mods())
+	if perr != "" do return "", 0, perr
+	look, light := ui_supervisor_look()
+	cb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&cb, `{{"package":%s`, pkg)
+	if w := ui_host_winners_json(data); w != "" do fmt.sbprintf(&cb, `,"winners":%s`, w)
+	key = hash.fnv64a(cb.buf[:])
+	strings.write_string(&cb, `,"look":`)
+	json_quote(&cb, look)
+	fmt.sbprintf(&cb, `,"light":%v,"platform":"web"}}`, light)
+	return strings.to_string(cb), key, ""
 }
 
 // One package file, as package_load.odin's read_file_at: what was opened is what is checked.
@@ -505,16 +629,10 @@ ui_host_read_at :: proc(dir_fd: posix.FD, name: cstring, rel: string, room: int)
 ui_supervisor_start :: proc() -> string {
 	bin := ui_host_bin_find()
 	if bin == "" do return "deckhand-ui-host not found"
-	root := ui_host_ui_dir_find()
-	if root == "" do return "the bundled ui/ folder not found"
-	pkg, perr := ui_host_package_json(root)
-	if perr != "" do return perr
+	cfg, key, cerr := ui_supervisor_config()
+	if cerr != "" do return cerr
 	look, light := ui_supervisor_look()
-	cb := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&cb, `{{"package":%s,"look":`, pkg)
-	json_quote(&cb, look)
-	fmt.sbprintf(&cb, `,"light":%v,"platform":"web"}}`, light)
-	cfg_fd, cok := mod_create_mem_file_fd(strings.to_string(cb)) // close-on-exec
+	cfg_fd, cok := mod_create_mem_file_fd(cfg) // close-on-exec
 	if !cok do return "cannot make the config fd"
 
 	// every descriptor close-on-exec before any other thread can spawn (fork_lock, pty.odin);
@@ -584,6 +702,8 @@ ui_supervisor_start :: proc() -> string {
 	for k in ui_sup.sent do delete(k)
 	clear(&ui_sup.sent)
 	ui_sup.sent_version = 0
+	ui_sup.cfg_hash = key
+	ui_sup.cfg_at = time.tick_now()
 	ui_supervisor_set_look(look, light)
 	return ""
 }

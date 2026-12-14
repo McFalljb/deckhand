@@ -6,9 +6,16 @@
 -- lifetime; Lua never sees its text. A tab is shown by exactly one interactive surface (a zoomed
 -- pane hides the others); the focused one is keyed "terminal" when it is a terminal.
 -- The panes are laid out as the core's layout tree (nested splits, each its direction and share).
+-- Atlas's page (deckhand.atlas) takes the panes' place while its Home session, a pinned Atlas
+-- view or focus "atlas" is up; Edit UI (deckhand.edit_ui) opens as a dialog on focus "edit_ui"
+-- (Settings › Edit UI places it too).
 -- The compact profile (a phone) stacks the same slots around one visible tab. Reads
 -- deck.view.status and .panes (each pane's tab kind): nothing a notification, a job, a session
 -- list or a tab's agent state, loading or comments changes.
+-- macOS: the window's traffic lights sit centred in the top bar (src/native/platform_macos.m,
+-- src/theme.odin TAB_STRIP_H): the navigator starts under them, so nothing it draws is covered.
+local TITLEBAR_H = 40
+
 local SURFACE = {shell = "terminal", pi = "terminal", claude = "terminal", editor = "editor", browser = "browser",
 	app = "app", markdown = "markdown", changes = "diff"}
 
@@ -84,9 +91,14 @@ return ui.component{
 			if s.session == cur then list, zoomed, tree, kind = s.panes or {}, s.zoomed or 0, s.layout, s.active_kind or "" end
 		end
 		table.sort(list, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
+		local fw = st.focus_widget or ""
 		return {
 			tab = st.active_tab or 0, session = cur, panes = list, zoomed = zoomed, layout = tree, kind = kind,
-			settings = st.focus_widget == "settings", confirmations = av.confirmations or {},
+			settings = fw == "settings", confirmations = av.confirmations or {},
+			-- Atlas's page stands in the work area for its Home session, a pinned Atlas view or ⌘J
+			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
+			edit_ui = fw == "edit_ui",
+			mac = (v.client or {}).platform == "macos",
 		}
 	end,
 	render = function(p, st, ctx)
@@ -95,16 +107,19 @@ return ui.component{
 			(not p.settings) and approvals(p, "approvals") or nil,
 			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", align = "start",
 				ui.slot("workspace.navigator", {key = "navigator", w = 300, grow = 1, bg = "rail", border = "line",
+					pad = p.mac and {TITLEBAR_H, 0, 0, 0} or nil,
 					fallback = ui.text{"No navigator", tone = "muted"}}),
 				ui.column{key = "work", grow = 1,
 					ui.use("deckhand.handoff", {key = "handoff"}),
 					ui.slot("workspace.work", {key = "work.bar"}),
-					panes(p, false),
+					p.atlas and ui.use("deckhand.atlas", {key = "atlas"}) or panes(p, false),
 				},
 				ui.slot("workspace.inspector", {key = "inspector", w = 320, grow = 1, bg = "rail", border = "line"}),
 			},
 			ui.slot("workspace.overlay", {key = "overlay"}),
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
+			p.edit_ui and ui.dialog{key = "edit_ui_dialog", title = "Edit UI", modal = true,
+				ui.use("deckhand.edit_ui", {key = "edit_ui"})} or nil,
 			(p.settings and #p.confirmations > 0) and ui.dialog{key = "approval", title = "Approval needed", modal = true,
 				approvals(p, "approvals")} or nil)
 	end,
@@ -115,10 +130,11 @@ return ui.component{
 				ui.slot("workspace.navigator", {key = "navigator"}),
 				ui.use("deckhand.handoff", {key = "handoff"}),
 				ui.slot("workspace.work", {key = "work.bar"}),
-				panes(p, true),
+				p.atlas and ui.use("deckhand.atlas", {key = "atlas"}) or panes(p, true),
 				ui.slot("workspace.inspector", {key = "inspector"}),
 				ui.slot("workspace.overlay", {key = "overlay"}),
 			},
-			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil)
+			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
+			p.edit_ui and ui.use("deckhand.edit_ui", {key = "edit_ui"}) or nil)
 	end,
 }

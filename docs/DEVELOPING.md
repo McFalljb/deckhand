@@ -782,7 +782,7 @@ lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `d
 lua_sandbox/ui_vm.odin, uilua/  the Lua UI runtime: the UI VM profile (pure select/render), the component host (slots, replace/wrap, ui.state, inspect), transactional reload with rollback and safe mode, the package reader
 core/ui_view.odin, core/ui_supervisor.odin  deck.view projections (redacted), the headless UI host's supervisor
 ../tools/deckhand-ui-host/  the headless Lua UI host child process
-ui_host_bridge.odin  the window's live UI bridge: its own uilua.Host over the window's deck.view, the tree laid out by ui_tree.odin, input routed by provider trust; `DECKHAND_UI_TREE=1` (test builds) shows it in place of the Odin screens until the W14 cutover
+ui_host_bridge.odin  the window's UI: its own uilua.Host over the window's deck.view (bundled ui/, the user's <data>/ui files, approved mods' ui/), the tree laid out by ui_tree.odin, input routed by provider trust; Edit UI's native actions and the conflict pins (<data>/ui/winners.json)
 ../ui/              the bundled Lua UI package (api.lua, deckhand/root.lua, components, themes)
 ../examples/mods/   dogfood Lua mods (blocked-permission-bell, finished-sessions-panel, worktree-session, git-fetch-all)
 core/jobs*.odin, ui_jobs.odin, ui_job_sheet.odin  jobs

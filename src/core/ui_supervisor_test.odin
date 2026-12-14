@@ -277,3 +277,51 @@ ui_supervisor_unsubscribes_a_replaced_link :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(ui_sup.subscribers), 1)
 	}
 }
+
+// W14: the headless host (web and phone) composes what the window composes: the user's own
+// <data>/ui files as trust "user", each approved running mod's approved bytes as trust "mod" (never
+// read from its folder here), and the user's pins (winners.json). A user folder holding a link is
+// left out whole (the rest loads). A changed override restarts the host on the new package.
+@(test)
+ui_supervisor_sends_user_mod_files_and_pins :: proc(t: ^testing.T) {
+	saved := ui_sup
+	defer ui_sup = saved
+	defer uist_free()
+	data := fmt.tprintf("/tmp/deckhand-uisup-%d-data", posix.getpid())
+	defer os.remove_all(data)
+	for d in ([]string{"", "/ui", "/ui/overrides", "/ui/components"}) do os.make_directory(fmt.tprintf("%s%s", data, d))
+	OVR :: `return ui.component{id = "deckhand.sidebar", render = function() return ui.text{"mine"} end}`
+	_ = os.write_entire_file(fmt.tprintf("%s/ui/overrides/deckhand.sidebar.lua", data), transmute([]u8)string(OVR))
+	_ = os.write_entire_file(fmt.tprintf("%s/ui/components/x.lua", data), transmute([]u8)string("return ui.component{render = function() return ui.text{\"x\"} end}"))
+	posix.symlink("/etc/hosts", strings.clone_to_cstring(fmt.tprintf("%s/ui/components/evil.lua", data), context.temp_allocator))
+	_ = os.write_entire_file(fmt.tprintf("%s/ui/winners.json", data), transmute([]u8)string(`{"deckhand.sidebar":"moda"}`))
+
+	pkg, err := ui_host_package_full_json(#directory + "/../../ui", data, {{"moda", {{"side.lua", "return 1"}, {"../up.lua", "x"}}}})
+	testing.expect_value(t, err, "")
+	testing.expect(t, strings.contains(pkg, `{"path":"user/overrides/deckhand.sidebar.lua","provider":"user","trust":"user"`), "the user's override, as the user's")
+	testing.expect(t, !strings.contains(pkg, "user/components/"), "a user folder with a link is left out whole")
+	testing.expect(t, strings.contains(pkg, `{"path":"mods/moda/side.lua","provider":"moda","trust":"mod","source":"return 1"}`), "the mod's approved bytes, as the mod's")
+	testing.expect(t, !strings.contains(pkg, "up.lua"), "no path out of the mod's ui/")
+	testing.expect(t, strings.contains(pkg, `"provider":"deckhand","trust":"bundled"`), "the bundled package")
+	testing.expect_value(t, ui_host_winners_json(data), `{"deckhand.sidebar":"moda"}`)
+	_ = os.write_entire_file(fmt.tprintf("%s/ui/winners.json", data), transmute([]u8)string(`{"a":1}`))
+	testing.expect_value(t, ui_host_winners_json(data), "") // not a map of strings: no pins
+	_ = os.write_entire_file(fmt.tprintf("%s/ui/winners.json", data), transmute([]u8)string(`{"deckhand.sidebar":"moda"}`))
+
+	// the host gets it on its config fd
+	cfg_out := fmt.tprintf("/tmp/deckhand-uisup-%d-cfg.txt", posix.getpid())
+	defer os.remove(cfg_out)
+	bin := uist_fake(fmt.tprintf("cat <&3 > '%s'; exec sleep 30", cfg_out))
+	defer os.remove(bin)
+	ui_sup = Ui_Supervisor{stdin_fd = -1, stdout_fd = -1, keepalive_fd = -1, bin_override = bin, dir_override = #directory + "/../../ui", data_override = data}
+	if e := ui_supervisor_start(); e != "" {testing.expectf(t, false, "starts: %s", e); return}
+	defer ui_supervisor_stop()
+	got := uist_input(cfg_out, `"platform":"web"`)
+	testing.expect(t, strings.contains(got, `"trust":"user"`) && strings.contains(got, `"winners":{"deckhand.sidebar":"moda"}`), "the config carries the user's files and pins")
+
+	// nothing moved: the host stays; an override edited: a host on the new package
+	far := time.tick_add(time.tick_now(), 10 * time.Second)
+	testing.expect(t, !ui_supervisor_package_moved(far), "the same package: no restart")
+	_ = os.write_entire_file(fmt.tprintf("%s/ui/overrides/deckhand.sidebar.lua", data), transmute([]u8)string(OVR + "\n-- edited"))
+	testing.expect(t, ui_supervisor_package_moved(time.tick_add(far, 10 * time.Second)), "an edited override: a restart")
+}

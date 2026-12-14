@@ -167,14 +167,14 @@ package_read_mods :: proc(p: ^Package, mods_root: string) -> string {
 }
 
 // Adds an approved mod's UI files: {path under its ui/, source} (the core's mods_running_ui: the
-// bytes the user approved), paths "<mod_id>/…", provider mod_id, trust .Mod. The caller says
+// bytes the user approved), paths "mods/<mod_id>/…" (as package_read_mods), provider mod_id, trust .Mod. The caller says
 // which mods are approved and gives their approved bytes (the core's mod policy); this never
 // decides it, and never reads a mod's folder itself.
 package_add_mod :: proc(p: ^Package, mod_id: string, files: [][2]string) -> string {
 	if mod_id == "" || mod_id == BUNDLED_PROVIDER || mod_id == USER_PROVIDER || strings.contains_any(mod_id, "/.\\") do return fmt.tprintf("%s: not a mod id", mod_id)
 	for f in files {
 		if f[0] == "" || strings.contains(f[0], "..") || strings.has_prefix(f[0], "/") || !strings.has_suffix(f[0], ".lua") do return fmt.tprintf("%s: not a UI file path: %s", mod_id, f[0])
-		if err := package_add(p, fmt.tprintf("%s/%s", mod_id, f[0]), mod_id, .Mod, f[1]); err != "" do return err
+		if err := package_add(p, fmt.tprintf("%s/%s/%s", MODS_PREFIX, mod_id, f[0]), mod_id, .Mod, f[1]); err != "" do return err
 	}
 	package_seal(p)
 	return ""

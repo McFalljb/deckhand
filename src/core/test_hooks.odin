@@ -87,7 +87,6 @@ Hook :: enum u8 {
 	Copilot_Bin, // the copilot binary the lookup finds (copilot.odin); test mode and unit tests find copilot only so
 	Copilot_Plugin, // the bundled Copilot plugin folder override for tests (copilot.odin)
 	Mod_Host_Bin, // the deckhand-mod-host binary override for tests (mod_host.odin)
-	Ui_Tree, // 1: the window lays out the Lua UI tree in place of its Odin screens (ui_host_bridge.odin; until the W14 cutover)
 }
 
 when TEST_HOOKS {
@@ -145,7 +144,6 @@ when TEST_HOOKS {
 		.Copilot_Bin      = "DECKHAND_COPILOT_BIN",
 		.Copilot_Plugin   = "DECKHAND_COPILOT_PLUGIN",
 		.Mod_Host_Bin     = "DECKHAND_MOD_HOST_BIN",
-		.Ui_Tree          = "DECKHAND_UI_TREE",
 	}
 }
 

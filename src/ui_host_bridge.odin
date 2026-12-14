@@ -33,20 +33,28 @@ package main
 //             other effects (deck.exec, timers) belong to the mod host and are refused here;
 //   .Host     the host's own: the recovery notice's reload, safe mode on and off.
 //
-// Reload is transactional (uilua.host_reload): a package that does not load, render or validate
-// keeps the last good tree and adds a diagnostic naming the file and line; with no good
-// generation at all the pre-Lua recovery tree shows (a Recovery native and the focused terminal).
+// Reload is resilient (uilua.host_load): a user or mod file that does not load, render or validate
+// is left out (its diagnostic names the file and line; the bundled component stands in) and the
+// rest loads; each trial is transactional, so a package that still fails keeps the last good tree;
+// with no good generation at all the pre-Lua recovery tree shows (a Recovery native and the focused
+// terminal). The user's conflict-chooser pins (deck.ui.choose) are saved to <data_dir>/ui/
+// winners.json (atomic, 0600) whenever they change and loaded before the first load; the
+// headless host serving web and phone gets the same pins (core/ui_supervisor.odin).
+//
+// Edit UI's native actions (a bundled provider's kind "native" dispatch only): ui_edit_copy
+// copies the stock component to <data_dir>/ui/overrides (uilua.host_user_copy, never over an
+// existing file) and opens it (open_file), ui_reload reads the package again, ui_safe_mode_off
+// lets user and mod code load again and reloads.
 // ui_bridge_watch reads the package again every UI_BRIDGE_WATCH and reloads when its hash moved.
 // The mods' files come from cfg.mods_of at every read (live: core.mods_running_ui, the approved
 // bytes of each mod that runs and whose folder, ui/ included, is still exactly what the user
 // approved): a mod approved since loads, one revoked, held, disabled or drifted is dropped.
 //
-// Opt-in until the W14 cutover: DECKHAND_UI_TREE=1 (a test-build hook, compiled out of release)
-// makes the live window lay out the Lua tree in place of the Odin screens (ui_bridge_live);
-// otherwise nothing here runs and the legacy UI is unchanged.
+// The live window always lays out through it (ui_bridge_live, started at the end of init).
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -121,10 +129,11 @@ UI_Host_Bridge :: struct {
 	mod_caps:    map[string]core.Mod_Caps, // the running mods' approved caps (keys owned), as of the last package read
 	synced:      u64, // the State.version the views were last projected from (0: never)
 	last_check:  string, // the last surface_registry_check failure (owned; "" none)
+	winners:     string, // the pins as last saved or loaded (owned; host_winners_json's)
 	counters:    UI_Bridge_Counters,
 }
 
-// The live window's bridge (DECKHAND_UI_TREE=1), nil otherwise.
+// The live window's bridge (nil before init started it and after cleanup).
 ui_bridge_live: ^UI_Host_Bridge
 
 ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
@@ -146,6 +155,8 @@ ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
 	b.view_hashes = make(map[string]u64)
 	b.pending = make([dynamic]UI_Bridge_Event)
 	b.mod_caps = make(map[string]core.Mod_Caps)
+	uilua.host_set_paths(&b.host, b.cfg.ui_dir, b.cfg.data_dir, b.cfg.data_dir != "" ? fmt.tprintf("%s/mods", strings.trim_right(b.cfg.data_dir, "/")) : "")
+	ui_bridge_winners_load(b)
 	ok := ui_bridge_reload(b)
 	b.watch_at = time.tick_now()
 	return ok
@@ -165,7 +176,44 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	delete(b.cfg.data_dir)
 	delete(b.cfg.platform)
 	delete(b.last_check)
+	delete(b.winners)
 	b^ = {}
+}
+
+// <data_dir>/ui/winners.json ("": no data dir).
+ui_bridge_winners_path :: proc(b: ^UI_Host_Bridge) -> string {
+	if b.cfg.data_dir == "" do return ""
+	return fmt.tprintf("%s/ui/winners.json", strings.trim_right(b.cfg.data_dir, "/"))
+}
+
+// The saved pins into the host (before a load: resolution follows them, never load order). A file
+// that is not a map of strings loads nothing (and is left for the user as it is).
+@(private = "file")
+ui_bridge_winners_load :: proc(b: ^UI_Host_Bridge) {
+	path := ui_bridge_winners_path(b)
+	if path == "" || !os.is_file(path) do return
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil || len(data) > uilua.PACKAGE_FILE_MAX do return
+	if uilua.host_winners_load(&b.host, string(data)) {
+		delete(b.winners)
+		b.winners = uilua.host_winners_json(&b.host)
+	}
+}
+
+// The pins saved when they moved since the last save or load (atomic, 0600: core.write_atomic).
+// True: written.
+ui_bridge_winners_save :: proc(b: ^UI_Host_Bridge) -> bool {
+	path := ui_bridge_winners_path(b)
+	if path == "" do return false
+	now := uilua.host_winners_json(&b.host, context.temp_allocator)
+	if now == b.winners || (b.winners == "" && now == "{}") do return false
+	if err := core.write_atomic(path, now); err != "" {
+		uilua.host_diag(&b.host.diags, uilua.BUNDLED_PROVIDER, "", "", 0, uilua.DIAG_WARN, fmt.tprintf("the UI choices were not saved: %s", err))
+		return false
+	}
+	delete(b.winners)
+	b.winners = strings.clone(now)
+	return true
 }
 
 // The package as it is on disk now (the caller's: package_destroy): the bundled ui/, then the
@@ -213,7 +261,7 @@ ui_bridge_package :: proc(b: ^UI_Host_Bridge) -> (pkg: uilua.Package) {
 	return
 }
 
-// Loads the package again (transactional: uilua.host_reload). True: a new generation committed.
+// Loads the package again (resilient: uilua.host_load). True: a new generation committed.
 ui_bridge_reload :: proc(b: ^UI_Host_Bridge) -> bool {
 	pkg := ui_bridge_package(b)
 	defer uilua.package_destroy(&pkg)
@@ -225,7 +273,7 @@ ui_bridge_reload_pkg :: proc(b: ^UI_Host_Bridge, pkg: ^uilua.Package) -> bool {
 	b.pkg_hash = pkg.hash
 	b.reload_want = false
 	b.counters.reloads += 1
-	ok := uilua.host_reload(&b.host, pkg)
+	ok := uilua.host_load(&b.host, pkg) // a broken user or mod file left out, the rest loads
 	if !ok {
 		b.counters.reload_failures += 1
 		// nothing loaded ever: the pre-Lua recovery tree (host_reload committed it for the
@@ -449,6 +497,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 		hok, herr := uilua.host_event(&b.host, b.cfg.profile, ev.node, uiir.EVENT_NAMES[ev.event], args, ev.gen)
 		ui_bridge_effects(b, ev.provider, ev.trust)
 		uilua.host_update(&b.host)
+		ui_bridge_winners_save(b) // a deck.ui.choose the intent made
 		return hok, herr
 	case .Host:
 		b.counters.host_actions += 1
@@ -499,6 +548,21 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 				if merr == nil do args = string(text)
 			}
 		}
+		if kind, _ := o["kind"].(json.String); kind == "native" {
+			// the window's own (Edit UI): a bundled provider's only, never a core command
+			if trust != .Bundled {
+				b.counters.effects_refused += 1
+				ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run the window's %s", provider, id))
+				continue
+			}
+			if why := ui_bridge_native(b, string(id), o["args"]); why != "" {
+				b.counters.effects_refused += 1
+				ui_bridge_refuse(b, provider, fmt.tprintf("%s: %s", id, why))
+				continue
+			}
+			b.counters.effects_run += 1
+			continue
+		}
 		if trust == .Mod {
 			// a mod acts as itself: only ever mod.action{mod_id, action_id}, never client_call
 			// (.UI) with a command it names (its args stay the mod's: the event carries none)
@@ -527,13 +591,41 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 	}
 }
 
-// ---- the live window (DECKHAND_UI_TREE=1) ----
+// Edit UI's native actions (see the top of the file). "" or why not.
+ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> string {
+	switch id {
+	case "ui_edit_copy":
+		o, _ := args.(json.Object)
+		comp, _ := o["component"].(json.String)
+		if comp == "" do return "no component"
+		path, _, err := uilua.host_user_copy(&b.host, string(comp))
+		if err != "" do return err
+		ui_bridge_request_reload(b) // the copy loads (an existing copy is the user's, opened as it is)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"path":`)
+		uilua.json_str(&sb, path)
+		strings.write_byte(&sb, '}')
+		cmd, cerr := ui_bridge_command("open_file", strings.to_string(sb), "", .Press)
+		if cerr != "" do return cerr
+		if res := ui_bridge_run(b, cmd); !res.ok do return res.error
+	case "ui_reload":
+		ui_bridge_request_reload(b)
+	case "ui_safe_mode_off":
+		uilua.host_clear_safe_mode(&b.host)
+		ui_bridge_request_reload(b)
+	case:
+		return "not a native action of this window"
+	}
+	return ""
+}
 
-// Starts the live bridge when the test-build hook asks for it (never in a release build): at the
-// end of init, once the data dir is migrated and chosen (core.home_root: test mode's
-// build/test-data too), the core is up (in process or attached) and its mod host has scanned.
+// ---- the live window ----
+
+// Starts the live bridge at the end of init, once the data dir is migrated and chosen
+// (core.home_root: test mode's build/test-data too), the core is up (in process or attached) and
+// its mod host has scanned.
 ui_bridge_live_start :: proc() {
-	if core.hook_env(.Ui_Tree) != "1" || ui_bridge_live != nil do return
+	if ui_bridge_live != nil do return
 	b := new(UI_Host_Bridge)
 	ui_bridge_init(b, {ui_dir = core.ui_host_ui_dir_find(), data_dir = core.home_root, mods_of = ui_bridge_live_mods, profile = uilua.PROFILE_DESKTOP})
 	ui_bridge_live = b

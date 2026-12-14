@@ -53,6 +53,7 @@ Inspect_Component :: struct {
 	id, provider, source, slot, winner, render, status, last_error: string,
 	trust:                                                       uiir.Trust,
 	overridden, restored:                                        bool,
+	has_bundled:                                                 bool, // a bundled component of this id exists (Restore default can act)
 	copyable:                                                    bool, // Edit a copy: bundled, and its copy would load (no bundled-only call)
 	extensions:                                                  []Inspect_Ext,
 	replacers:                                                   []Inspect_Replacer,
@@ -140,6 +141,7 @@ host_load :: proc(h: ^Host, pkg: ^Package) -> bool {
 		h.probing = false
 		first = nil
 		if ok do return true
+		if host_load_blame_fault do probes_clear(h)
 		added := 0
 		for b in h.probes {
 			if b.file == "" || b.file in h.excluded {
@@ -152,8 +154,28 @@ host_load :: proc(h: ^Host, pkg: ^Package) -> bool {
 		clear(&h.probes)
 		if added == 0 do break
 	}
+	if !h.safe_mode && untrusted > 0 && first == nil && h.has_pkg {
+		// the trials ran out (or found nothing more to blame): one more with what they left out;
+		// still failing, every user and mod file is left out too, so the bundled UI comes up
+		// (never the recovery screen because of broken untrusted files)
+		probes_clear(h)
+		h.probing = true
+		ok := reload_once(h, nil)
+		h.probing = false
+		probes_clear(h)
+		if ok do return true
+		a := h.allocator
+		for f in h.pkg.files do if f.trust != .Bundled && f.path not_in h.excluded {
+			text := fmt.aprintf("%s: left out: the UI did not load with it after %d tries", f.path, HOST_LOAD_TRIALS_MAX, allocator = a)
+			h.excluded[strings.clone(f.path, a)] = Excluded{strings.clone(f.path, a), strings.clone(f.provider, a), strings.clone(default_id(f.path, f.provider), a), text, 0}
+		}
+	}
 	return host_reload(h, first)
 }
+
+// Tests: a failed trial blames no file (as a failure nothing can be blamed for).
+@(private, thread_local)
+host_load_blame_fault: bool
 
 // The provider the user wants standing for component id: "" clears the pin (and a restore:
 // back to the automatic rule, where competing replacements make none apply), "deckhand" the
@@ -367,6 +389,7 @@ host_inspect_components :: proc(h: ^Host) -> []Inspect_Component {
 		ic.id = id
 		base := find_component(g, id, bundled_only = true)
 		has_bundled := base != nil && base.trust == .Bundled
+		ic.has_bundled = has_bundled
 		for c in g.components do if c.id == id && c.trust != .Bundled && has_bundled do ic.overridden = true
 		ic.restored = h.restored[id]
 		ic.winner = h.winners[id] or_else ""
@@ -456,7 +479,7 @@ inspect_snapshot_json :: proc(h: ^Host, redact: bool) -> string {
 		json_str(&b, c.slot)
 		strings.write_string(&b, `,"winner":`)
 		json_str(&b, c.winner)
-		fmt.sbprintf(&b, `,"overridden":%v,"restored":%v,"copyable":%v,"diagnostics":%d,"last_error":`, c.overridden, c.restored, c.copyable, c.diagnostics)
+		fmt.sbprintf(&b, `,"overridden":%v,"restored":%v,"has_bundled":%v,"copyable":%v,"diagnostics":%d,"last_error":`, c.overridden, c.restored, c.has_bundled, c.copyable, c.diagnostics)
 		json_str(&b, c.last_error)
 		strings.write_byte(&b, ',')
 		file_fields(h, &b, c.source, redact)
@@ -497,6 +520,7 @@ inspect_snapshot_json :: proc(h: ^Host, redact: bool) -> string {
 			json_str(&b, c.target)
 			strings.write_string(&b, `,"winner":`)
 			json_str(&b, h.winners[c.target] or_else "")
+			fmt.sbprintf(&b, `,"has_bundled":%v`, has_bundled(g, c.target))
 			strings.write_string(&b, `,"candidates":[`)
 			k := 0
 			for r in g.replaces[c.target] or_else nil {

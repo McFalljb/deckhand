@@ -14,19 +14,23 @@ package main
 // outlive the frame and the input routed until the next ui_tree_build.
 //
 // Protected natives (approval, origin_label, attention, recovery) are drawn by the host only,
-// in the host's palette and words, never from a node's text, style or the tree's theme. One with
-// a node of a provider that is not bundled anywhere above it is not laid out in place at all: the
-// host draws it in a strip of its own over the tree (the Modal layer, under Modal_Prompt), so no
-// such node can hide, clip, scroll, size, pad, align, push or overlay it away. A native its own
-// bundled host hid (or a bundled node above it hid) is drawn nowhere. Only a bundled provider's
-// dialog is modal (a scrim that blocks what is below); another's floats in the Popover layer,
-// capped and kept clear of the host's tab strip and confirmation bar, and (like another's tooltip)
-// is not shown at all while a host prompt or a bundled modal is open.
+// in the host's palette and words, never from a node's text, style or the tree's theme. One that a
+// node of a provider that is not bundled could move or cover (one above it, one in a subtree
+// before it in the flow of any node above it, one beside it in a stack) is not laid out in place
+// at all: the host draws it in a strip of its own over the tree (the Popover layer's top: over
+// another provider's dialogs and tooltips, under the host's sheets and prompts; its clicks its
+// own), so no such node can hide, clip, scroll, size, pad, align, push or overlay it away. A native
+// its own bundled host hid (or a bundled node above it hid) is drawn nowhere. Only a bundled
+// provider's dialog is modal (a scrim that blocks what is below); another's floats in the Popover
+// layer, capped and kept below the host's tab strip, quit notice and confirmation bar, and (like
+// another's tooltip, on the Popover layer's floor) is not shown at all while a host prompt or a
+// bundled modal is open; another's tooltip neither while a host popover or menu is.
 //
 // A node's .Clip clips its children's hit regions and focus as it clips their pixels. Clay element
 // ids are the node's index in the tree and a part, under a salt per state: no two elements of a
-// frame's trees share one (ui_tree_elem). A tree emits at most UIT_MAX_CLAY_ELEMENTS elements;
-// past that its nodes are left out, with a diagnostic, before Clay's own limit blanks the window.
+// frame's trees share one (ui_tree_elem; a destroyed state's salt is reused). A frame's trees
+// together emit at most UIT_MAX_CLAY_ELEMENTS elements (ui_tree_frame_begin); past that their
+// nodes are left out, with a diagnostic, before Clay's own limit blanks the window.
 //
 // Nothing in the live app calls this yet (W05/W06 connect it).
 
@@ -375,12 +379,35 @@ UI_Tree_State :: struct {
 }
 
 @(private = "file")
-uit_salt_next: u32
+uit_salt_next: u32 // salts never given yet start here
+@(private = "file")
+uit_salt_free: [1 << UIT_SALT_BITS]u16 // salts of destroyed states, taken first
+@(private = "file")
+uit_salt_nfree: int
+
+uit_frame_budget: int // Clay elements this frame's trees may still emit (all ui_tree_builds of a frame together)
+@(private = "file")
+uit_frame_begun: bool // ui_tree_frame_begin was called and no tree built since
+@(private = "file")
+uit_frame_of: u64 // the registry frame uit_frame_budget counts
+
+// A new frame's Clay budget for its trees (Clay's limit is the frame's, the host's included).
+// Optional: the first ui_tree_build of a registry frame not begun begins it.
+ui_tree_frame_begin :: proc() {
+	uit_frame_budget = min(UIT_MAX_CLAY_ELEMENTS, int(clay.GetMaxElementCount()) * 3 / 4)
+	uit_frame_begun = true
+}
 
 ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s^ = {allocator = allocator}
-	s.salt = uit_salt_next & (1 << UIT_SALT_BITS - 1)
-	uit_salt_next += 1
+	if uit_salt_nfree > 0 {
+		uit_salt_nfree -= 1
+		s.salt = u32(uit_salt_free[uit_salt_nfree])
+	} else {
+		// past 8192 live states (none freed) a salt is shared: their trees' ids may collide
+		s.salt = uit_salt_next & (1 << UIT_SALT_BITS - 1)
+		uit_salt_next += 1
+	}
 	s.fields = make(map[uiir.Node_Id]UI_Tree_Field, allocator)
 	s.scroll = make(map[uiir.Node_Id][2]f32, allocator)
 	s.splits = make(map[u64]f32, allocator)
@@ -405,6 +432,11 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.items)
 	delete(s.order)
 	delete(s.clips)
+	// its salt is free again (once: a state destroyed twice, or never made, has no allocator)
+	if s.allocator.procedure != nil && uit_salt_next <= 1 << UIT_SALT_BITS && uit_salt_nfree < len(uit_salt_free) {
+		uit_salt_free[uit_salt_nfree] = u16(s.salt)
+		uit_salt_nfree += 1
+	}
 	s^ = {}
 }
 
@@ -511,7 +543,7 @@ UIT_SALT_BITS :: 32 - 15 - 4 // what is left of a Clay id's seed after the node'
 
 // The Clay id of node i's part. clay.ID(label, seed) is a bijection of the seed for one label
 // (each step of Clay__HashString is invertible on u32), and the seed (salt, index, part) is one
-// per element: no two elements of a tree collide, nor two states' trees until 8192 states.
+// per element: no two elements of a tree collide, nor two live states' trees until 8192 states.
 uit_elem :: proc(s: ^UI_Tree_State, i: u32, part := UIT_Part.Node) -> clay.ElementId {
 	return clay.ID("uit", s.salt << 19 | (i & 0x7fff) << 4 | u32(part))
 }
@@ -531,21 +563,44 @@ uit_trusted :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
 @(private = "file")
 uit_host_hidden :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {return .Hidden in n.flags && uit_trusted(t, n)}
 
-// The protected natives the host draws in its own strip, in tree order: each with a node of a
-// provider that is not bundled anywhere above it, neither hidden itself nor under a bundled node
-// that is hidden (the host's own choices).
+// The protected natives the host draws in its own strip, in tree order: each that a node of a
+// provider that is not bundled could move or cover (one above it; one in a subtree before it, or
+// on either side of it in a stack, under any node above it), neither hidden itself nor under a
+// bundled node that is hidden (the host's own choices).
 @(private = "file")
 uit_hoisted :: proc(t: ^uiir.Tree) -> (list: [dynamic]u32, set: map[u32]bool) {
 	list = make([dynamic]u32, context.temp_allocator)
 	set = make(map[u32]bool, 8, context.temp_allocator)
+	// the nodes with one not bundled in their subtree (themselves included)
+	alien_sub: map[u32]bool
 	for &n, i in t.nodes {
 		if i == 0 || n.kind != .Native || uit_host_hidden(t, &n) do continue
+		if alien_sub == nil {
+			alien_sub = make(map[u32]bool, 64, context.temp_allocator)
+			for &m, k in t.nodes {
+				if k == 0 || uit_trusted(t, &m) do continue
+				for q, d := u32(k), 0; q != 0 && int(q) < len(t.nodes) && d <= uiir.MAX_DEPTH && !alien_sub[q]; d += 1 {
+					alien_sub[q] = true
+					q = t.nodes[q].parent
+				}
+			}
+		}
 		alien, hidden := false, false
+		c := u32(i)
 		p := n.parent
 		for d := 0; p != 0 && int(p) < len(t.nodes) && d <= uiir.MAX_DEPTH; d += 1 {
 			pn := &t.nodes[p]
 			if !uit_trusted(t, pn) do alien = true
 			else if .Hidden in pn.flags do hidden = true
+			// its siblings before it in the flow; in a stack, every one
+			for sib := pn.first_child; sib != 0 && !alien; sib = t.nodes[sib].next_sibling {
+				if sib == c {
+					if pn.kind != .Stack do break
+					continue
+				}
+				if alien_sub[sib] do alien = true
+			}
+			c = p
 			p = pn.parent
 		}
 		if alien && !hidden {
@@ -622,8 +677,12 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	win := reg.win
 	if win.z <= 0 || win.w <= 0 do win = bounds
 	hoist, hoisted := uit_hoisted(t)
-	budget := min(UIT_MAX_CLAY_ELEMENTS, int(clay.GetMaxElementCount()) * 3 / 4)
+	// what the frame's trees built before this one left (a registry frame not begun: begun here)
+	if !uit_frame_begun && uit_frame_of != reg.frame do ui_tree_frame_begin()
+	uit_frame_begun, uit_frame_of = false, reg.frame
+	budget := max(0, uit_frame_budget)
 	w := Walker{s = state, t = t, reg = reg, pal = &state.theme.ui, host = &state.theme.host, hoisted = hoisted, bounds = bounds, win = win}
+	defer uit_frame_budget = max(0, budget - w.elems)
 	w.popups = !state.host_modal && !mod_prompt_open() && !uit_bundled_modal(t)
 	// the host's strip is laid out last: its natives' room is kept from the start
 	w.budget = max(0, budget - (len(hoist) + 1) * UIT_NODE_ELEMS)
@@ -658,9 +717,10 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 @(private = "file")
 ctx_root :: proc(w: ^Walker) -> Ctx {return {clip = -1, layer = .Chrome, fg = w.pal.fg}}
 
-// The host's strip of protected natives (uit_hoisted's) over the top of the tree: the Modal
-// layer's last zIndex, under Modal_Prompt and above every node a provider lays out; clipped to the
-// tree's bounds, no node of the tree around it.
+// The host's strip of protected natives (uit_hoisted's) over the top of the tree: the Popover
+// layer's last zIndex, over a provider's dialogs and tooltips (its floor) and under every host
+// sheet and prompt (Z_MODAL and up); clipped to the tree's bounds, no node of the tree around it.
+// It takes the clicks on it (a hit region of its own): none passes to the tree's controls below.
 @(private = "file")
 uit_strip :: proc(w: ^Walker, natives: []u32) {
 	t, s := w.t, w.s
@@ -668,15 +728,17 @@ uit_strip :: proc(w: ^Walker, natives: []u32) {
 	gelem := uit_elem(s, 0, .Guard)
 	w.reg.elements[gid] = gelem
 	if !uit_room_for(w, 1) do return
-	layer_open(.Modal, gid, false, false)
+	layer_open(.Popover, gid, false, false)
 	defer layer_close()
 	if clay.UI(gelem)({
 		layout = {sizing = {clay.SizingFixed(w.bounds.z), clay.SizingFit({max = max(w.bounds.w, 0)})}, layoutDirection = .TopToBottom},
-		floating = {attachTo = .Root, offset = {w.bounds.x, w.bounds.y}, zIndex = i16(Layer.Modal_Prompt) - 1},
+		floating = {attachTo = .Root, offset = {w.bounds.x, w.bounds.y}, zIndex = layer_z_top(.Popover)},
 		clip = {horizontal = true, vertical = true},
 	}) {
 		ctx := ctx_root(w)
-		ctx.owner, ctx.layer = gid, .Modal
+		ctx.owner, ctx.layer = gid, .Popover
+		// the strip's own region first: its natives' (a recovery's button) are above it
+		uit_item(w, 0, ctx, gelem, hit = true, id = gid)
 		ctx.clip = uit_clip_push(s, gelem, -1)
 		for i in natives do uit_native(w, i, ctx)
 	}
@@ -889,8 +951,10 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 		return
 	}
 	if n.kind == .Slot && n.first_child == 0 do return
-	// a provider that is not bundled: no dialog or tooltip while a host modal is open
+	// a provider that is not bundled: no dialog or tooltip while a host modal is open, no tooltip
+	// while a host popover or menu is
 	if (n.kind == .Dialog || n.kind == .Tooltip) && !w.popups && !uit_trusted(t, n) do return
+	if n.kind == .Tooltip && !uit_trusted(t, n) && overlay_active() do return
 	if !uit_room_for(w) do return
 	id := n.id
 	elem := uit_elem(w.s, i)
@@ -1416,7 +1480,11 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	maxw, maxh := max(w.win.z - px(16), 0), max(w.win.w - px(32), 0)
 	top := f32(0)
 	if !trusted {
-		top = max(px(UIT_MOD_DIALOG_TOP), px(TAB_STRIP_H) + confirm_bar_h() + px(SP_2))
+		// the chrome's flow (ui.odin): tab strip, quit notice, confirmation bar; and the bar's
+		// laid-out bottom (last frame's) when it is there
+		bar_bottom := f32(0)
+		if bar := clay.GetElementData(clay.ID("confirm_bar")); bar.found do bar_bottom = bar.boundingBox.y + bar.boundingBox.height - w.win.y + px(SP_2)
+		top = max(px(UIT_MOD_DIALOG_TOP), px(TAB_STRIP_H) + quit_notice_h() + confirm_bar_h() + px(SP_2), bar_bottom)
 		maxh = max(w.win.w - top - px(UIT_MOD_DIALOG_BOTTOM), 0)
 	}
 	cap :: proc(a: clay.SizingAxis, least, hi: f32) -> clay.SizingAxis {
@@ -1462,10 +1530,10 @@ uit_tooltip :: proc(w: ^Walker, i: u32, ctx: Ctx, parent: Ctx) {
 	p := place_popover({b.boundingBox.x, b.boundingBox.y, b.boundingBox.width, b.boundingBox.height}, pref_w, px(26), w.win.z, w.win.w)
 	elem := uit_elem(s, i)
 	w.reg.elements[n.id] = elem
-	// a bundled tooltip on the Tooltip layer; another's on the Popover one's top, under every host
-	// modal and prompt (and not shown while one is open: uit_node)
+	// a bundled tooltip on the Tooltip layer; another's on the Popover one's floor, under the host's
+	// popovers and every host modal and prompt (and not shown while one is open: uit_node)
 	layer, z := Layer.Tooltip, i16(Layer.Tooltip)
-	if !uit_trusted(t, n) do layer, z = .Popover, layer_z_top(.Popover)
+	if !uit_trusted(t, n) do layer, z = .Popover, i16(Layer.Popover)
 	layer_open(layer, n.id, false, false)
 	defer layer_close()
 	if clay.UI(elem)({

@@ -83,6 +83,11 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 	for &f in pkg.files {
 		if f.path == API_FILE do continue
 		if f.trust != .Bundled && (h.safe_mode || h.quarantined[f.provider]) do continue
+		if ex, has := h.excluded[f.path]; has && f.trust != .Bundled {
+			// host_load left it out: say why every generation, and that the file is untouched
+			host_diag(diags, f.provider, ex.component, f.path, ex.line, DIAG_ERROR, fmt.tprintf("%s (not loaded: the bundled component stands in; %s is unchanged on disk)", ex.text, f.path))
+			continue
+		}
 		if why := provider_refusal(pkg, &f); why != "" {
 			host_diag(diags, f.provider, "", f.path, 0, DIAG_ERROR, fmt.tprintf("%s: refused: %s", f.path, why))
 			continue
@@ -92,7 +97,7 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 	}
 	if len(files) == 0 || files[0].path != API_FILE do return fail(h, g, diags, BUNDLED_PROVIDER, "", API_FILE, "the package has no api.lua")
 	for vi in 0 ..< (untrusted ? 2 : 1) {
-		vm, err := lua.ui_vm_create({ud = h, view_fn = host_view_fn, effect_fn = host_effect_fn, query_fn = host_query_fn}, h.allocator)
+		vm, err := lua.ui_vm_create({ud = h, view_fn = host_view_fn, effect_fn = host_effect_fn, query_fn = host_query_fn, trusted = vi == int(VM_BUNDLED)}, h.allocator)
 		if err != "" {
 			g2 := fail(h, g, diags, BUNDLED_PROVIDER, "", "", err)
 			delete(err)
@@ -116,6 +121,10 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		vm := g.vms[vi]
 		if e := lua.ui_vm_load(vm, f.path, f.source, f.provider, f.path, context.temp_allocator); e != "" {
 			return fail(h, g, diags, f.provider, "", f.path, e)
+		}
+		// ui.component{api = N} (or a theme's api): written for another UI API revision
+		if api, has := lua.ui_vm_module_int(vm, f.path, "api"); has && api != uiir.API_REVISION {
+			return fail(h, g, diags, f.provider, default_id(f.path, f.provider), f.path, fmt.tprintf("%s:1: incompatible api_version: written for UI API %d, this host speaks %d (update the file to API %d)", f.path, api, uiir.API_REVISION, uiir.API_REVISION))
 		}
 		switch lua.ui_vm_module_kind(vm, f.path) {
 		case .Component:
@@ -208,6 +217,7 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 	for c in g.conflicts {
 		if len(c.bys) < 2 do continue
 		if _, ok := h.chosen[c.target]; ok do continue
+		if _, ok := h.winners[c.target]; ok do continue
 		host_diag(diags, "", c.target, "", 0, DIAG_WARN, fmt.tprintf("replacements for %s conflict (%s): choose one; until then none applies", c.target, strings.join(c.bys[:], ", ", context.temp_allocator)))
 	}
 
@@ -276,6 +286,10 @@ reload_once :: proc(h: ^Host, pkg: ^Package) -> bool {
 		if !h.profiles[p].active do continue
 		t, err, failed, inst := compose(h, g, u8(p), h.profiles[p].gen + 1, &cand_diags)
 		if err != "" || len(failed) > 0 {
+			if h.probing do for f in failed do if f.trust != .Bundled {
+				probe_blame(h, f.provider, f.id, f.file, cand_diags[:])
+				break
+			}
 			if err != "" do host_diag(&cand_diags, "", h.root, "", 0, DIAG_ERROR, fmt.tprintf("the new tree does not validate: %s", err))
 			else {uiir.tree_destroy(&t); inst_free(h, &inst)}
 			ok = false
@@ -287,6 +301,15 @@ reload_once :: proc(h: ^Host, pkg: ^Package) -> bool {
 		h.reload_failures += 1
 		for p in 0 ..< len(trees) do if made[p] {uiir.tree_destroy(&trees[p]); inst_free(h, &insts[p])}
 		if g != nil do generation_destroy(h, g)
+		if h.probing {
+			// host_load's trial: keep the blame (a load failure names its file), touch nothing else
+			if h.probe.file == "" do for d in cand_diags do if d.level == DIAG_ERROR && probe_untrusted(h, d.file) && d.file not_in h.excluded {
+				probe_blame(h, d.provider, d.component, d.file, cand_diags[:])
+				break
+			}
+			for d in cand_diags do diag_free(d)
+			return false
+		}
 		for d in cand_diags {
 			if len(h.diags) >= MAX_DIAGS {diag_free(h.diags[0]); ordered_remove(&h.diags, 0)}
 			append(&h.diags, d)

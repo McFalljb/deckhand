@@ -167,6 +167,17 @@ Host :: struct {
 	recording:    ^Unit,
 	numbers:      u64, // generations made
 	reloading:    int, // host_reload is running (host_update leaves the safe-mode reload to it)
+	// authoring (inspect.odin)
+	winners:      map[string]string, // component -> the provider the user pinned ("deckhand": the default)
+	excluded:     map[string]Excluded, // package path -> why host_load left that user or mod file out
+	probing:      bool, // host_load's trial reload: nothing counted or committed, the blame kept
+	probe:        Excluded, // that trial's blame (owned; file "": none)
+	composing:    ^Generation, // the generation compose is placing (the snapshot describes it)
+	compose_diags: ^[dynamic]Diag, // and its diagnostics
+	in_event:     bool, // an intent is running (a winner change waits for the caller's host_update)
+	inspect_hash: u64, // the snapshot's hash, and its revision (selector SNAPSHOT_SELECTOR)
+	inspect_rev:  u64,
+	ui_dir, data_dir, mods_dir: string, // where package paths live on this machine ("": unknown)
 	// counters (rule 5: the hard branches ran)
 	reloads, reload_failures, quarantines, late_failures, renders: int,
 }
@@ -180,6 +191,8 @@ host_init :: proc(h: ^Host, allocator := context.allocator) {
 	h.quarantined = make(map[string]bool)
 	h.restored = make(map[string]bool)
 	h.chosen = make(map[string]string)
+	h.winners = make(map[string]string)
+	h.excluded = make(map[string]Excluded)
 	h.state_store = make(map[string]Stored_State)
 	h.effects = make([dynamic]Effect)
 	h.look = strings.clone(DEFAULT_LOOK)
@@ -207,6 +220,14 @@ host_destroy :: proc(h: ^Host) {
 	delete(h.restored)
 	for k, v in h.chosen {delete(k); delete(v)}
 	delete(h.chosen)
+	for k, v in h.winners {delete(k); delete(v)}
+	delete(h.winners)
+	excluded_clear(h)
+	delete(h.excluded)
+	excluded_free(h, h.probe)
+	delete(h.ui_dir)
+	delete(h.data_dir)
+	delete(h.mods_dir)
 	for k, v in h.state_store {delete(k); delete(v.json)}
 	delete(h.state_store)
 	host_effects_clear(h)
@@ -339,6 +360,7 @@ host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
 @(private)
 view_rev_of :: proc(h: ^Host, selector: string) -> u64 {
 	if selector == "client" do return 1
+	if selector == SNAPSHOT_SELECTOR do return h.inspect_rev
 	if v, ok := h.views[selector]; ok do return v.rev
 	return 0
 }
@@ -354,8 +376,8 @@ host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
 	return "", false
 }
 
-@(private)
-host_recording_profile: u8 // the profile of the render in progress (one render at a time per thread)
+@(private, thread_local)
+host_recording_profile: u8 // the profile of the render in progress (one render at a time per thread: tests run hosts on several)
 
 @(private)
 client_json :: proc(h: ^Host, profile: u8) -> string {
@@ -382,6 +404,18 @@ host_query_fn :: proc(ud: rawptr, what, arg: string) -> string {
 		return host_inspect(h, arg)
 	case "restore":
 		host_restore(h, arg)
+	case "snapshot":
+		if u := h.recording; u != nil {
+			if _, has := u.deps[SNAPSHOT_SELECTOR]; !has do u.deps[strings.clone(SNAPSHOT_SELECTOR, h.allocator)] = h.inspect_rev
+		}
+		return inspect_snapshot_json(h, h.recording != nil && host_recording_profile == PROFILE_COMPACT || h.platform == "web")
+	case "choose":
+		v, err := jg.parse_string(arg, .JSON, true, context.temp_allocator)
+		if o, ok := v.(json.Object); err == nil && ok {
+			c, _ := o["component"].(json.String)
+			p, _ := o["provider"].(json.String)
+			host_set_override_winner(h, string(c), string(p))
+		}
 	}
 	return "null"
 }
@@ -443,6 +477,11 @@ replacement_for :: proc(h: ^Host, g: ^Generation, target: string) -> (by: string
 	if h.restored[target] do return "", false, "", false
 	list, has := g.replaces[target]
 	if !has do return "", false, "", false
+	if w, pinned := h.winners[target]; pinned {
+		// the user's pick: that provider's replacement, else none (the default or an override)
+		for r in list do if r.provider == w && find_component(g, r.by) != nil do return r.by, r.wrap, r.provider, true
+		return "", false, "", false
+	}
 	n := 0
 	for r in list {
 		if find_component(g, r.by) == nil do continue
@@ -709,6 +748,9 @@ compose :: proc(h: ^Host, g: ^Generation, profile: u8, gen: u64, diags: ^[dynami
 	b: uiir.Tree_Builder
 	uiir.builder_init(&b, gen, h.view_rev, profile, h.allocator)
 	c := Compose{h = h, g = g, b = &b, profile = profile, diags = diags}
+	saved_g, saved_d := h.composing, h.compose_diags
+	h.composing, h.compose_diags = g, diags
+	defer {h.composing, h.compose_diags = saved_g, saved_d}
 	c.stack = make([dynamic]string, context.temp_allocator)
 	c.units = make([dynamic]string, context.temp_allocator)
 	c.insts = make([dynamic]string, context.temp_allocator)
@@ -779,6 +821,7 @@ units_sweep :: proc(h: ^Host, g: ^Generation, profile: u8) {
 // Marks dirty every unit whose selectors changed since it rendered.
 @(private)
 invalidate :: proc(h: ^Host, g: ^Generation) {
+	inspect_refresh(h)
 	for &m in g.units do for _, u in m {
 		if u.dirty do continue
 		for sel, rev in u.deps do if view_rev_of(h, sel) != rev {u.dirty = true; break}
@@ -957,7 +1000,10 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 	comp := &h.cur.components[n.component - 1]
 	key := state_key(comp, pr.inst[node] or_else "")
 	state_ensure(h, h.cur, comp, key, &h.diags)
-	if e := lua.ui_vm_intent(h.cur.vms[comp.vm], comp.module, key, id, args, context.temp_allocator); e != "" {
+	h.in_event = true
+	e := lua.ui_vm_intent(h.cur.vms[comp.vm], comp.module, key, id, args, context.temp_allocator)
+	h.in_event = false
+	if e != "" {
 		host_diag(&h.diags, comp.provider, comp.id, comp.file, 0, DIAG_ERROR, e)
 		switch {
 		case note_failure(h) && h.reloading == 0 && h.has_pkg:

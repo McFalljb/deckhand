@@ -1,0 +1,246 @@
+# The Lua UI API (revision 1)
+
+This is the reference for Deckhand's programmable interface: the contract a Lua UI component is
+written against, how a user override or a mod extends or replaces a stock component, what stays
+protected, and how a broken file is reported and recovered from. It matches `ui/api.lua`
+revision 1 (`API_REVISION = 1`, `IR_WIRE = 1`); a unit test (`src/uilua/api_contract_test.odin`)
+fails when this page, `ui/api.lua` and the Odin sources (`src/uiir`, `src/lua_sandbox/ui_vm.odin`,
+`src/uilua`) drift apart. The design behind it is
+[W01 §3](programmable-ide/W01-ARCHITECTURE.md#3-shared-lua-ui-contract). There is no
+compatibility promise before 1.0: a component says which revision it was written for
+(`api = 1`), and another revision is refused with a diagnostic, never run half-understood.
+
+## Where components live
+
+| Path | Provider | Trust |
+| --- | --- | --- |
+| `ui/deckhand/**.lua` (inside the app) | `deckhand` | `bundled` |
+| `<data_dir>/ui/overrides/<component id>.lua` | `user` | `user`: stands for the bundled component with that id |
+| `<data_dir>/ui/components/<name>.lua` | `user` | `user`: a new one-file component, id `user.<name>` |
+| `<data_dir>/mods/<mod id>/ui/**.lua` | the mod id | `mod` |
+
+A file returns `ui.component{...}` (or a theme table). Its id defaults to
+`<provider>.<file name>`; an override's file name is the id it stands for. Each module runs with its
+own globals; `ui` and `deck` are read-only and shared. Bundled code runs in one Lua VM, user and mod
+code in another, so nothing a user or mod file does can change what a bundled component calls.
+Selectors, intents, budgets (2 M instructions per render, 32 MiB per VM) and purity are those of
+the runtime: `select()` and `render()` may not act; only an intent may.
+
+## A minimal component
+
+```lua
+-- <data_dir>/ui/components/hello.lua: a one-file component (id user.hello) in the inspector
+deck.ui.extend("workspace.inspector", "user.hello", {order = 10})
+
+return ui.component{
+	id = "user.hello",
+	api = 1,
+	state = {schema = 1, defaults = {open = true}, persist = {"open"}},
+	select = function(v)
+		return {waiting = (v.attention or {}).waiting or 0}
+	end,
+	render = function(p, st, ctx)
+		return ui.column{key = "hello", gap = 4, pad = 8,
+			ui.row{key = "head", gap = 6, align = "center",
+				ui.text{key = "title", "Hello", weight = "semibold"},
+				ui.badge{key = "n", tostring(p.waiting), tone = "waiting"},
+				ui.button{key = "toggle", label = st.open and "Hide" or "Show", on_press = ui.intent("toggle")},
+			},
+			st.open and ui.button{key = "next", label = "Go to next", on_press = deck.act("next_needing_you", {})},
+		}
+	end,
+	intents = {toggle = function(st) st.open = not st.open end},
+}
+```
+
+Save it and choose **Reload UI** in Edit UI: the next tree has it. A mistake does not take the UI
+down: see [Broken files](#broken-files-safe-mode-and-diagnostics).
+
+## The component
+
+`ui.component{...}` takes these fields (`id`, `slot`, `order`, `api`, `select`, `render`, `compact`, `state`, `intents`):
+
+- `id`, `slot`, `order`: its identity, and the slot it extends (like `deck.ui.extend`) in that order.
+- `api`: the UI API revision it was written for. Another revision is refused with an
+  "incompatible api_version" diagnostic and its stock counterpart stands in.
+- `select(view)`: reads `deck.view` (below) and returns the props `render` gets. Only the
+  selectors it read make it run again.
+- `render(props, st, ctx)` and `compact(props, st, ctx)` (the phone profile, when given): return
+  one node. `st` is the instance's `ui.state`, read-only here. `ctx.profile` is `desktop` or
+  `compact`, `ctx.component` its id, `ctx.original()` (a wrapping replacement) the component it
+  replaced.
+- `state`: `{schema, defaults, persist, migrate}`; `persist` lists the fields saved across restarts.
+- `intents`: `{name = function(st, args) ... end}`, the only place a component may change `st`
+  or act (`deck.actions.dispatch`, `deck.exec`, `deck.timer.after`, `deck.ui.restore`,
+  `deck.ui.choose`).
+
+## `ui`: nodes
+
+Constructors return plain tables; children go in the array part (`false`/`nil` children are
+skipped, so `cond and ui.text{...}` works). Each node kind has its constructor:
+`ui.row`, `ui.column`, `ui.stack`, `ui.grid`, `ui.split`, `ui.scroll`, `ui.virtual_list`, `ui.spacer`, `ui.separator`, `ui.text`, `ui.icon`, `ui.badge`, `ui.markdown`, `ui.diff`, `ui.button`, `ui.toggle`, `ui.field`, `ui.menu`, `ui.menu_item`, `ui.tree`, `ui.tree_item`, `ui.tabs`, `ui.tab`, `ui.table`, `ui.dialog`, `ui.tooltip`, `ui.focus_group`, `ui.slot`, `ui.surface`, `ui.native`.
+`ui.slot(id, {fallback = node})` is a slot other components extend, `ui.use(component_id,
+{key = ...})` places a component by id, `ui.component{...}` defines one and `ui.intent(name, args)`
+names the component's own intent (`ui.slot`, `ui.use`, `ui.component`, `ui.intent`). `ui.api` is the revision and
+`ui.tokens` the theme's token names.
+
+`ui.surface{kind = ..., view = "tab:<id>" | "doc:<id>"}` is a native view Odin owns (pixels, input,
+clipping, lifetime); kinds: `terminal`, `editor`, `browser`, `image`, `diff`, `app`, `markdown`. One interactive surface per view: another is a
+read-only `mirror`. Lua never sees terminal text or document content.
+
+### Props
+
+The walker reads exactly these props: `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `fallback`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+
+- Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
+- `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
+- `tone`: `default`, `muted`, `secondary`, `accent`, `running`, `waiting`, `done`, `error`, `on_accent`.
+- `weight`: `regular`, `medium`, `semibold`, `bold`.
+- `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`.
+- `motion`: `hover`, `switch`, `slide`.
+- `nav` (`ui.focus_group`): `vertical`, `horizontal`, `grid`.
+- `live`: `polite`, `assertive`.
+- `role`: `button`, `link`, `heading`, `list`, `listitem`, `tab`, `tablist`, `tree`, `treeitem`, `dialog`, `status`, `region`, `navigation`, `main`, `complementary`, `toolbar`, `menu`, `menuitem`, `textbox`, `checkbox`, `img`, `separator`, `alert`, `log`, `group`.
+- `icon`, `ui.icon{name = ...}`: a free-form icon name the client draws; there is no closed icon
+  list in revision 1 (an unknown name draws nothing).
+- Kind-specific: `text` (or `[1]`), `label`, `desc`, `axis` (`ui.scroll`), `dir` and `ratio_key`
+  (`ui.split`), `on` (`ui.toggle`), `value` and `placeholder` (`ui.field`), `title` and `modal`
+  (`ui.dialog`), `src` (`ui.markdown`), `view` and `mirror` (`ui.surface`), `kind` and `ref`
+  (`ui.surface`, `ui.native`), `items`, `render` and `key` (`ui.virtual_list`), `fallback`
+  (`ui.slot`).
+
+### Events and actions
+
+Events: `press`, `change`, `submit`, `select`, `toggle`, `drop`, `context`, given as `on_<event>` props whose value is an action. Action kinds:
+`core`, `native`, `intent`, `mod`:
+
+- `deck.act(id, args)`: a core command, sent by the client as the user with the node's
+  provenance `{provider, component, node}` (so a command's own authority rules still apply).
+- `ui.intent(name, args)`: the component's own intent, run in its VM.
+- `{action = id, args = ..., kind = "native"}`: a window action (bundled components).
+- `{action = id, args = ..., kind = "mod"}`: the mod's own action (`mod.action`, under the mod's
+  identity).
+
+A `change` or `submit` event merges the client's `{value = ...}` into the action's args (never over
+them). An event on a node of an older tree is refused unless that node's action is unchanged.
+
+## `deck`
+
+- `deck.log`, `deck.act`, `deck.exec`: `deck.log(...)` writes to the UI log; `deck.act(id, args)`
+  makes a core action; `deck.exec(spec)` runs a command (an intent's effect).
+- `deck.actions`: `deck.actions.dispatch`, `deck.actions.list`, `deck.actions.applicable`.
+- `deck.timer`: `deck.timer.after``(ms, intent_name)` runs an intent later.
+- `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`. `deck.view.client` is
+  `{profile, platform, caps}` (`platform` is `"web"` in a browser). Projections never carry
+  confirmation tokens, secrets or terminal output.
+- `deck.ui`: `deck.ui.extend`, `deck.ui.replace`, `deck.ui.layout`, `deck.ui.theme`, `deck.ui.command`, `deck.ui.keybinding`, `deck.ui.inspect`, `deck.ui.restore`, `deck.ui.choose` (and `deck.ui.api`):
+  - `deck.ui.extend(slot, component_id, {order = n})`: place a component in a slot, ordered by
+    `order` then id. Slots of the stock shell: `workspace.navigator`, `workspace.work`, `workspace.inspector`.
+  - `deck.ui.replace(component_id, by_id, {wrap = true})`: put `by_id` in the component's place;
+    with `wrap`, `ctx.original()` places the original inside it.
+  - `deck.ui.layout(name, render | ui.component{...})`: a root layout the user may pick.
+  - `deck.ui.theme(id, {name, appearance = {dark = tokens, light = tokens}})`: a theme (or a file
+    returning that table with an `id`).
+  - `deck.ui.command(id, {title, action})`, `deck.ui.keybinding(chord, action_id)`: palette entries
+    and keys.
+  - `deck.ui.inspect(node_key | component_id)`: one node's `{id, component, provider, source, bounds,
+    focus, overflow, generation, diag}` (an intent only). `deck.ui.inspect()` with no argument is the
+    authoring snapshot (bundled components, in `select` or an intent): `{components, conflicts,
+    diagnostics, broken, themes, active_theme, safe_mode, local}`.
+  - `deck.ui.restore(component_id)`: drop its override and replacement (an intent).
+  - `deck.ui.choose(component_id, provider_id)`: the user's pick among competing replacements (an
+    intent of a bundled component): a provider id pins it, `"deckhand"` restores the default, `""`
+    clears the pin.
+  These registrations (`extend`, `replace`, `layout`, `theme`, `command`, `keybinding`) are made
+  while the file loads, and only then.
+
+## `ui.state`
+
+Namespaced `provider/component/instance`; `defaults` fill it, `persist` fields are saved to
+`<data_dir>/ui-state.json`. A schema change without a working `migrate` resets that instance with a
+diagnostic. It is read-only in `render`.
+
+## Extending, replacing and conflicts
+
+- **Extend** adds a component to a slot beside what is there: nothing bundled changes.
+- **Override**: `<data_dir>/ui/overrides/<id>.lua` stands for the bundled component `<id>` until it
+  is restored. Edit UI's **Edit a copy** writes the bundled source there first (never over an
+  existing file).
+- **Replace**: `deck.ui.replace(target, by)` puts `by` in the target's place. One provider replacing
+  a component applies at once.
+- **Conflicts**: two or more providers replacing the same component is a conflict. Load order
+  never decides: none of them applies (the stock component shows) and a diagnostic names them until
+  the user picks a winner in Edit UI's **Conflict Chooser** (`deck.ui.choose`; `Restore default`
+  pins the bundled one). The pins are one flat map, `{"<component>": "<provider>"}`, saved and
+  restored as such, applied at once (the tree recomposes) and kept across reloads.
+
+## Protected host boundaries
+
+Some things are never Lua's, whatever the trust:
+
+- `ui.native` (kinds `approval`, `origin_label`, `attention`, `recovery`) is drawn and answered by Odin. Only bundled code
+  may place one: a user or mod file that tries is refused (the tree fails `uiir_check`). So no
+  component can draw a fake approval, spoof a tab's origin label, fake attention or hide recovery,
+  and Lua never sees a confirmation's token.
+- An event carries its node's provenance; a core command runs as the user only through the core's
+  own authority checks, and a `mod` action runs as the mod.
+- A user or mod file cannot claim the bundled provider (its files are refused), and a provider
+  mixing user and mod files loads none of them.
+- `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can
+  neither read every provider's state nor pick itself as a winner.
+- From a browser or a phone the snapshot carries file names only, never this Mac's paths, and
+  Edit UI's local-disk actions (**Open source**, **Edit a copy**, **Reload UI**) are off with
+  "At your Mac".
+
+## Broken files, safe mode and diagnostics
+
+A user or mod file with a syntax error, a runtime error in `select`/`render`, an incompatible
+`api`, or a tree `uiir_check` refuses (an unknown token, a native node, a second interactive
+surface) never takes the interface down:
+
+1. The load is transactional: a reload builds a new generation and swaps only if every profile's
+   tree validates; otherwise the last good tree stays, with a diagnostic naming the provider, the
+   file and the line.
+2. When the UI loads (`host_load`), each such file is left out and the rest loads: the bundled
+   component stands in for that one component only. Edit UI lists it under **Problems** with its
+   exact error, file and line, "Using the bundled … meanwhile; your file is unchanged", and
+   **Open source**.
+3. Your file is never deleted, moved or rewritten: it stays byte for byte as you left it. Fix it
+   and reload.
+4. A provider failing after it loaded (a render that starts failing) is quarantined: the stock UI
+   comes back for it.
+5. Three failures in a row turn on **safe mode**: only the bundled UI loads until you leave it (Edit
+   UI's **Leave safe mode**). With no working UI at all, a recovery screen keeps the terminal
+   reachable.
+
+Diagnostics carry `{provider, component, file, line, level, text}`; levels `info`, `warn`, `error`.
+
+## Edit UI
+
+`deckhand.edit_ui` (place it with `ui.use("deckhand.edit_ui")`) is the Component Explorer: every
+registered component with its active provider, its slots and extensions and a status badge
+(**Bundled**, **Modified**, **Added**, **Conflict**, **Error**); a filter by component id or
+provider; the Conflict Chooser; Problems (failed files and warnings); **Open source** (the core's
+`open_file` in the editor), **Edit a copy**, **Restore default**, **Reload UI** and, in safe mode,
+**Leave safe mode**.
+
+## Themes
+
+A theme gives every token name below (the bundled themes all do; components may use any of them)
+in a `dark` and a `light` appearance, and passes the contrast check (`theme_check`) in the
+appearance in use, else the default look is used with a diagnostic. Tokens:
+`accent`, `bg`, `bg_app`, `bg_elevated`, `bg_field`, `bg_panel`, `bg_sidebar`, `border`, `done`, `editor.current_line`, `editor.diff_added`, `editor.diff_modified`, `editor.diff_removed`, `editor.find_match`, `editor.line_number`, `editor.syntax.attribute`, `editor.syntax.comment`, `editor.syntax.constant`, `editor.syntax.escape`, `editor.syntax.function`, `editor.syntax.heading`, `editor.syntax.keyword`, `editor.syntax.link`, `editor.syntax.number`, `editor.syntax.operator`, `editor.syntax.plain`, `editor.syntax.property`, `editor.syntax.punctuation`, `editor.syntax.string`, `editor.syntax.tag`, `editor.syntax.type`, `error`, `fg`, `font_family`, `green`, `hi`, `hover`, `line`, `muted`, `pane_dim`, `pop`, `purple`, `radius.lg`, `radius.md`, `radius.sm`, `rail`, `running`, `scrim`, `sel`, `selected`, `selection`, `shadow`, `term.ansi.1`, `term.ansi.10`, `term.ansi.11`, `term.ansi.12`, `term.ansi.13`, `term.ansi.14`, `term.ansi.15`, `term.ansi.16`, `term.ansi.2`, `term.ansi.3`, `term.ansi.4`, `term.ansi.5`, `term.ansi.6`, `term.ansi.7`, `term.ansi.8`, `term.ansi.9`, `term.bg`, `term.cursor`, `term.fg`, `term_selection`, `text`, `text_muted`, `text_on_accent`, `text_secondary`, `waiting`, `warm`.
+
+## Examples
+
+`examples/mods/` holds four mods. Each keeps its `mod.toml` and `init.lua` (core hooks) and adds
+`ui/` components on this contract:
+
+- `finished-sessions-panel/ui/panel.lua`: extends `workspace.inspector` (a slot) with a component
+  and `ui.state`.
+- `worktree-session/ui/sidebar.lua`: replaces `deckhand.sidebar`, wrapping it (`ctx.original()`).
+- `blocked-permission-bell/ui/badge.lua` and `ui/theme.lua`: a work-bar badge (`workspace.work`) and
+  a custom theme (`blocked-permission-bell.amber`).
+- `git-fetch-all/ui/fetch.lua`: a palette command (`deck.ui.command`) and a `mod` action button.
+
+Trust names: `bundled`, `user`, `mod`; view kinds: `tab`, `doc`; profiles: `desktop`, `compact`.

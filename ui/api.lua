@@ -1,7 +1,241 @@
--- The UI API, revision 1 (W01 §3.2): what a component may use. Generated from src/uiir
--- (node kinds, surface and native kinds, events, profiles) and src/lua_sandbox/ui_vm.odin (the
--- prop names the walker reads); token names are the themes' (ui/deckhand/themes/*.lua: every
--- theme gives the same ones). uilua_test checks every list against the Odin it came from.
+-- The UI API, revision 1 (W01 §3.2; the reference is docs/UI-API.md): what a component may use.
+-- Generated from src/uiir (node kinds, surface and native kinds, events, profiles, trusts) and
+-- src/lua_sandbox/ui_vm.odin (the prop names the walker reads, the ui/deck functions, the
+-- ui.component fields); token names are the themes' (ui/deckhand/themes/*.lua: every theme
+-- gives the same ones). uilua_test and api_contract_test check every list against the Odin it
+-- came from, and that docs/UI-API.md names every entry.
+--
+-- Editor support (LuaLS / lua-language-server): add this file to "workspace.library" in your
+-- .luarc.json; the ---@ annotations below type `ui`, `deck` and a component's functions.
+
+---@alias UiKey string|integer
+---@alias UiSize number|"grow"|"fit"|string  -- a number (points), "grow", "fit" or "N%"
+---@alias UiTone "default"|"muted"|"secondary"|"accent"|"running"|"waiting"|"done"|"error"|"on_accent"
+---@alias UiWeight "regular"|"medium"|"semibold"|"bold"
+---@alias UiAlign "start"|"center"|"end"|"stretch"|"between"
+---@alias UiMotion "hover"|"switch"|"slide"
+---@alias UiNav "vertical"|"horizontal"|"grid"
+---@alias UiLive "polite"|"assertive"
+---@alias UiRole "button"|"link"|"heading"|"list"|"listitem"|"tab"|"tablist"|"tree"|"treeitem"|"dialog"|"status"|"region"|"navigation"|"main"|"complementary"|"toolbar"|"menu"|"menuitem"|"textbox"|"checkbox"|"img"|"separator"|"alert"|"log"|"group"
+---@alias UiSurfaceKind "terminal"|"editor"|"browser"|"image"|"diff"|"app"|"markdown"
+---@alias UiNativeKind "approval"|"origin_label"|"attention"|"recovery"
+---@alias UiActionKind "core"|"native"|"intent"|"mod"
+---@alias UiProfile "desktop"|"compact"
+---@alias UiToken string  -- a theme token name (api.tokens), e.g. "bg_panel", "radius.md"
+
+---An event's action: deck.act(id, args) (a core command), ui.intent(name, args) (the component's
+---own intent) or {action = id, args = {...}, kind = "native"|"mod"}.
+---@class UiAction
+---@field action string
+---@field args? table
+---@field kind? UiActionKind
+
+---A node: what ui.* constructors return ({t = kind, key = ..., props..., [1..n] = children}).
+---@class UiNode: table
+
+---The props every node may take (the walker reads exactly these: api.props).
+---@class UiProps
+---@field key? UiKey             -- stable identity among siblings (a logical id, never a row index)
+---@field text? string           -- also [1]: ui.text{"hello"}
+---@field label? string          -- accessible name (and a button's text)
+---@field desc? string           -- accessible description / tooltip
+---@field icon? string           -- an icon name the client draws (free-form; unknown: none)
+---@field w? UiSize
+---@field h? UiSize
+---@field grow? boolean|number
+---@field min_w? number
+---@field max_w? number
+---@field min_h? number
+---@field max_h? number
+---@field pad? number|number[]   -- n, {v, h} or {top, right, bottom, left}
+---@field gap? number
+---@field align? UiAlign
+---@field justify? UiAlign
+---@field bg? UiToken
+---@field fg? UiToken
+---@field border? UiToken
+---@field radius? UiToken
+---@field weight? UiWeight
+---@field tone? UiTone
+---@field motion? UiMotion
+---@field role? UiRole
+---@field live? UiLive
+---@field focusable? boolean
+---@field focus_order? integer
+---@field hidden? boolean
+---@field selected? boolean
+---@field active? boolean        -- the same flag as selected (tabs)
+---@field disabled? boolean
+---@field wrap? boolean
+---@field clip? boolean
+---@field on_press? UiAction
+---@field on_change? UiAction
+---@field on_submit? UiAction
+---@field on_select? UiAction
+---@field on_toggle? UiAction
+---@field on_drop? UiAction
+---@field on_context? UiAction
+---@field [integer] UiNode|string|false|nil  -- children (false/nil: skipped)
+
+---@class UiScrollProps: UiProps
+---@field axis? "x"|"y"
+---@class UiSplitProps: UiProps
+---@field dir? "row"|"column"|"vertical"
+---@field ratio_key? string
+---@class UiFocusGroupProps: UiProps
+---@field nav? UiNav
+---@class UiToggleProps: UiProps
+---@field on? boolean
+---@class UiFieldProps: UiProps
+---@field value? string
+---@field placeholder? string
+---@class UiDialogProps: UiProps
+---@field title? string
+---@field modal? boolean
+---@class UiMarkdownProps: UiProps
+---@field src? string
+---@class UiDiffProps: UiProps
+---@field view? string
+---@class UiIconProps: UiProps
+---@field name? string
+---@class UiVirtualListProps: UiProps
+---@field items table
+---@field render fun(item: any): UiNode
+---@field key? fun(item: any): UiKey
+---@class UiSurfaceProps: UiProps
+---@field kind UiSurfaceKind
+---@field view string|integer    -- "tab:<id>" | "doc:<id>" (a number: a tab id)
+---@field mirror? boolean
+---@class UiNativeProps: UiProps
+---@field kind UiNativeKind      -- bundled components only (protected: Odin draws and answers it)
+---@field ref? string
+---@class UiSlotProps: UiProps
+---@field fallback? UiNode
+
+---What render() and compact() get as ctx.
+---@class UiCtx
+---@field profile UiProfile
+---@field component string
+---@field original? fun(): UiNode  -- a wrapping replacement: the component it replaced
+
+---@class UiState
+---@field schema? integer
+---@field defaults? table
+---@field persist? string[]
+---@field migrate? fun(old: table, from: integer): table
+
+---@class UiComponentSpec
+---@field id? string             -- default: "<provider>.<file name>"
+---@field slot? string           -- extend this slot (like deck.ui.extend)
+---@field order? integer
+---@field api? integer           -- the UI API it was written for (another: refused, with a diagnostic)
+---@field select? fun(view: DeckView): table
+---@field render fun(props: table, st: table, ctx: UiCtx): UiNode
+---@field compact? fun(props: table, st: table, ctx: UiCtx): UiNode
+---@field state? UiState
+---@field intents? table<string, fun(st: table, args: table)>
+
+---@class UI
+---@field api integer
+---@field tokens table<string, string>  -- the theme's token names (values stay in the host)
+---@field row fun(props: UiProps|string): UiNode
+---@field column fun(props: UiProps|string): UiNode
+---@field stack fun(props: UiProps|string): UiNode
+---@field grid fun(props: UiProps|string): UiNode
+---@field split fun(props: UiSplitProps): UiNode
+---@field scroll fun(props: UiScrollProps): UiNode
+---@field virtual_list fun(props: UiVirtualListProps): UiNode
+---@field spacer fun(props?: UiProps): UiNode
+---@field separator fun(props?: UiProps): UiNode
+---@field text fun(props: UiProps|string): UiNode
+---@field icon fun(props: UiIconProps): UiNode
+---@field badge fun(props: UiProps|string): UiNode
+---@field markdown fun(props: UiMarkdownProps): UiNode
+---@field diff fun(props: UiDiffProps): UiNode
+---@field button fun(props: UiProps): UiNode
+---@field toggle fun(props: UiToggleProps): UiNode
+---@field field fun(props: UiFieldProps): UiNode
+---@field menu fun(props: UiProps): UiNode
+---@field menu_item fun(props: UiProps): UiNode
+---@field tree fun(props: UiProps): UiNode
+---@field tree_item fun(props: UiProps): UiNode
+---@field tabs fun(props: UiProps): UiNode
+---@field tab fun(props: UiProps): UiNode
+---@field table fun(props: UiProps): UiNode
+---@field dialog fun(props: UiDialogProps): UiNode
+---@field tooltip fun(props: UiProps): UiNode
+---@field focus_group fun(props: UiFocusGroupProps): UiNode
+---@field surface fun(props: UiSurfaceProps): UiNode
+---@field native fun(props: UiNativeProps): UiNode
+---@field slot fun(id: string, props?: UiSlotProps): UiNode
+---@field use fun(component_id: string, props?: {key?: UiKey}): UiNode
+---@field component fun(spec: UiComponentSpec): UiComponentSpec
+---@field intent fun(name: string, args?: table): UiAction
+
+---deck.view: select()'s argument; each field a selector's JSON (read = a dependency).
+---@class DeckView
+---@field workspaces? table
+---@field sessions? table
+---@field agents? table
+---@field tabs? table
+---@field panes? table
+---@field files? table
+---@field docs? table
+---@field jobs? table
+---@field atlas? table
+---@field settings? table
+---@field status? table
+---@field usage? table
+---@field tools? table
+---@field mods? table
+---@field notifications? table
+---@field attention? table
+---@field client? {profile: UiProfile, platform: string, caps: table}
+
+---The deck.ui.inspect() snapshot (bundled components; select or an intent).
+---@class DeckUiSnapshot
+---@field components table[]     -- {id, provider, trust, status, render, slot, winner, overridden, restored, diagnostics, last_error, name, source?, path?, override_path?, extensions, replacers}
+---@field conflicts table[]      -- {component, winner, candidates = {{provider, by}}}
+---@field diagnostics table[]    -- {provider, component, name, source?, path?, line, level, text}
+---@field broken table[]         -- {provider, component, name, source?, path?, line, text, fallback}
+---@field themes string[]
+---@field active_theme string
+---@field safe_mode boolean
+---@field local boolean          -- false: a web or compact client (no paths)
+
+---@class DeckUi
+---@field api integer
+---@field extend fun(slot: string, component_id: string, opts?: {order?: integer})
+---@field replace fun(component_id: string, by_id: string, opts?: {wrap?: boolean})
+---@field layout fun(name: string, render: (fun(props: table, st: table, ctx: UiCtx): UiNode)|UiComponentSpec)
+---@field theme fun(id: string, theme: {name?: string, appearance: {dark: table, light: table}})
+---@field command fun(id: string, spec?: {title?: string, action?: string})
+---@field keybinding fun(chord: string, action_id: string)
+---@field inspect (fun(node_key_or_component_id: string): table|nil)|(fun(): DeckUiSnapshot)
+---@field restore fun(component_id: string)
+---@field choose fun(component_id: string, provider_id: string)
+
+---@class DeckActions
+---@field dispatch fun(action: UiAction)
+---@field list fun(): {id: string, title: string, action: string}[]
+---@field applicable fun(id: string, args?: table): boolean
+
+---@class DeckTimer
+---@field after fun(ms: integer, intent_name: string)
+
+---@class Deck
+---@field log fun(...: any)
+---@field act fun(id: string, args?: table): UiAction
+---@field exec fun(spec: {argv?: string[], cmd?: string, cwd?: string})
+---@field actions DeckActions
+---@field timer DeckTimer
+---@field ui DeckUi
+
+---@type UI
+ui = ui
+---@type Deck
+deck = deck
+
 return {
 	API_REVISION = 1,
 	IR_WIRE = 1,
@@ -50,6 +284,24 @@ return {
 	},
 	action_kinds = {
 		"core", "native", "intent", "mod",
+	},
+	view_kinds = {"tab", "doc"},
+	trusts = {"bundled", "user", "mod"},
+	-- ui.* beside the node constructors (node_kinds minus "slot": ui.slot is its own)
+	ui_functions = {"slot", "use", "component", "intent"},
+	deck_functions = {"log", "act", "exec"},
+	deck_ui = {"extend", "replace", "layout", "theme", "command", "keybinding", "inspect", "restore", "choose"},
+	deck_actions = {"dispatch", "list", "applicable"},
+	deck_timer = {"after"},
+	component_fields = {"id", "slot", "order", "api", "select", "render", "compact", "state", "intents"},
+	-- the props the walker reads (sorted)
+	props = {
+		"active", "align", "axis", "bg", "border", "clip", "desc", "dir", "disabled", "fallback",
+		"fg", "focus_order", "focusable", "gap", "grow", "h", "hidden", "icon", "items", "justify",
+		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
+		"motion", "name", "nav", "on", "on_change", "on_context", "on_drop", "on_press", "on_select", "on_submit",
+		"on_toggle", "pad", "placeholder", "radius", "ratio_key", "ref", "render", "role", "selected", "src",
+		"text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
 	slots = {"workspace.navigator", "workspace.work", "workspace.inspector"},
 	selectors = {

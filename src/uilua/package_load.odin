@@ -23,6 +23,7 @@ PACKAGE_FILES_MAX :: 512
 PACKAGE_DEPTH_MAX :: 6
 BUNDLED_PROVIDER :: "deckhand"
 USER_PROVIDER :: "user"
+MODS_PREFIX :: "mods" // a mod's UI files: "mods/<id>/<name>.lua" (provider <id>, trust Mod)
 
 Package_File :: struct {
 	path:     string, // relative, "/"-separated: "deckhand/root.lua", "user/overrides/deckhand.sidebar.lua"
@@ -122,6 +123,51 @@ package_read_user :: proc(p: ^Package, data_dir: string) -> string {
 	}
 	package_seal(p)
 	return ""
+}
+
+// Adds every mod's UI files: <mods_root>/<id>/ui/**.lua as "mods/<id>/…" (provider <id>, trust
+// Mod; W01 §3.1). A mod without a ui/ folder (its init.lua hooks only) adds nothing; an id that
+// is not [a-z0-9._-] or names the bundled or user provider is skipped. Which mods are approved
+// and enabled is the core's to decide (it passes only those): this reads what is there.
+package_read_mods :: proc(p: ^Package, mods_root: string) -> string {
+	root := strings.trim_right(mods_root, "/")
+	croot := strings.clone_to_cstring(root, context.temp_allocator)
+	if posix.access(croot, {}) != .OK do return ""
+	fd := posix.open(croot, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 do return fmt.tprintf("%s: cannot open the folder", root)
+	d := posix.fdopendir(fd)
+	if d == nil {
+		posix.close(fd)
+		return fmt.tprintf("%s: cannot read the folder", root)
+	}
+	ids := make([dynamic]string, context.temp_allocator)
+	for {
+		e := posix.readdir(d)
+		if e == nil do break
+		n := strings.clone(string(cstring(raw_data(e.d_name[:]))), context.temp_allocator)
+		if mod_id_ok(n) do append(&ids, n)
+	}
+	posix.closedir(d)
+	slice.sort(ids[:])
+	for id in ids {
+		dir := fmt.tprintf("%s/%s/ui", root, id)
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(dir, context.temp_allocator), &st) != .OK || !posix.S_ISDIR(st.st_mode) do continue
+		err := package_read_dir(p, dir, fmt.tprintf("%s/%s", MODS_PREFIX, id), 1, proc(rel: string) -> (string, uiir.Trust) {
+			rest := rel[len(MODS_PREFIX) + 1:]
+			return rest[:strings.index_byte(rest, '/')], .Mod
+		})
+		if err != "" do return err
+	}
+	package_seal(p)
+	return ""
+}
+
+@(private = "file")
+mod_id_ok :: proc(id: string) -> bool {
+	if id == "" || id[0] == '.' || id == BUNDLED_PROVIDER || id == USER_PROVIDER || id == MODS_PREFIX || len(id) > 64 do return false
+	for ch in id do if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_' || ch == '.') do return false
+	return true
 }
 
 @(private = "file")

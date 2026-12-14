@@ -1754,7 +1754,11 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	}
 	cap :: proc(a: clay.SizingAxis, least, hi: f32) -> clay.SizingAxis {
 		if a.type == .Fixed do return clay.SizingFixed(min(a.constraints.sizeMinMax.min, hi))
-		if a.type == .Grow do return clay.SizingFixed(hi) // grown: the room the window leaves it (Settings)
+		if a.type == .Grow {
+			// Settings grows to the available height, up to its design maximum.
+			limit := a.constraints.sizeMinMax.max
+			return clay.SizingFixed(limit > 0 ? min(limit, hi) : hi)
+		}
 		lo := least
 		if a.type != .Percent do lo = max(lo, a.constraints.sizeMinMax.min)
 		return clay.SizingFit({min = min(lo, hi), max = hi})

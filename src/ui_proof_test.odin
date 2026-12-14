@@ -963,12 +963,13 @@ w06_click_leaves_keys_to_terminal :: proc(t: ^testing.T) {
 	if !testing.expect(t, tree != nil, "the desk") do return
 
 	clicked := 0
-	for kind in ([]uiir.Node_Kind{.Tab, .Tree_Item}) {
+	for kind in ([]uiir.Node_Kind{.Tab, .Button}) {
 		tree = ui_bridge_tree(&b)
 		id := uiir.Node_Id(0)
 		r: [4]f32
 		for n, i in tree.nodes {
 			if i == 0 || n.kind != kind || n.events[.Press] == 0 && n.events[.Select] == 0 do continue
+			if kind == .Button && !strings.has_prefix(uiir.str_get(tree, n.key), "session:") do continue
 			box, bok := proof_box(&b, n.id)
 			if !bok || box.z < 2 || box.w < 2 do continue
 			id, r = n.id, box
@@ -1224,6 +1225,9 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expectf(t, slice.contains(proof_actions_ran[:], "setup"), "the window action ran (%v, %v)", proof_actions_ran[:], b.host.diags[:])
 	testing.expect_value(t, b.counters.effects_refused, 0)
 	// Subfolders is a list: Open must name which native folder picker to run.
+	testing.expect(t, proof_activate(&b, proof_id(tree, "section:browser")))
+	proof_frame(t, &b, "Sessions & files")
+	tree = ui_bridge_tree(&b)
 	testing.expect(t, proof_activate(&b, proof_id(tree, "open_subfolders")))
 	proof_frame(t, &b, "folder choices")
 	tree = ui_bridge_tree(&b)
@@ -1438,7 +1442,7 @@ w14_r1_layout_and_left_tab :: proc(t: ^testing.T) {
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
 	tree := ui_bridge_tree(&b)
-	testing.expect(t, proof_find(tree, "navigator") != 0 && proof_find(tree, "inspector") != 0, "both shown")
+	testing.expect(t, proof_find(tree, "navigator") != 0 && proof_find(tree, "deckhand.inspector") != 0, "both shown")
 	for c in ([][2]bool{{false, true}, {true, false}, {false, false}, {true, true}}) {
 		s.layout.left_open, s.layout.right_open = c[0], c[1]
 		s.version += 1
@@ -1446,7 +1450,7 @@ w14_r1_layout_and_left_tab :: proc(t: ^testing.T) {
 		proof_frame(t, &b, "layout")
 		tree = ui_bridge_tree(&b)
 		testing.expectf(t, (proof_find(tree, "navigator") != 0) == c[0], "⌘B: the navigator shown %v", c[0])
-		testing.expectf(t, (proof_find(tree, "inspector") != 0) == c[1], "⌥⌘B: the inspector shown %v", c[1])
+		testing.expectf(t, (proof_find(tree, "deckhand.inspector") != 0) == c[1], "⌥⌘B: the inspector shown %v", c[1])
 	}
 	// the left tab is the work mode
 	for c in ([]struct {tab: core.Left_Tab, key: string}{{.Jobs, "jobs"}, {.Files, "ide"}, {.Tools, "tools"}, {.Sessions, "strip"}}) {

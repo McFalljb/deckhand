@@ -254,6 +254,19 @@ Tree_Builder :: struct {
 	views:         map[[2]u64]u32, // interactive surface (view_kind, view) -> node
 	per_component: map[u32]int,
 	err:           string,
+	// Stable action slots (builder_reuse_actions): an action the previous tree had keeps its slot,
+	// so a node whose action did not change keeps its event refs and a patch never re-puts it
+	// because an action was added or removed before it. reuse: each action's free slots there,
+	// highest first (pop: lowest); free: the slots empty there, highest first.
+	reuse:         map[Action_Key][dynamic]u32,
+	free:          [dynamic]u32,
+}
+
+// An action's identity for builder_reuse_actions (strings: the previous tree's, alive while
+// the builder runs).
+Action_Key :: struct {
+	id, args: string,
+	kind:     u8,
 }
 
 builder_init :: proc(b: ^Tree_Builder, generation: u64 = 1, view_rev: u64 = 0, profile: u8 = 0, allocator := context.allocator) {
@@ -273,7 +286,43 @@ builder_destroy :: proc(b: ^Tree_Builder) {
 	delete(b.ids)
 	delete(b.views)
 	delete(b.per_component)
+	for _, v in b.reuse do delete(v)
+	delete(b.reuse)
+	delete(b.free)
 	b^ = {}
+}
+
+// Offers the previous tree's action slots (call before the first builder_action; prev must
+// outlive the builder): an identical action (id, args, kind) takes its old slot, one per use in
+// pre-order, and a new one takes a slot that was empty there, else the end. Slots no action took
+// stay empty (cleared: a patch's Act clears them on the client) and the trailing ones are
+// trimmed (builder_finish), so the table never grows past the live actions plus one build's
+// churn. A table over half of MAX_ACTIONS that is mostly empty is compacted instead: no reuse,
+// dense from 1 (one larger patch, then stable again).
+builder_reuse_actions :: proc(b: ^Tree_Builder, prev: ^Tree) {
+	if b.err != "" || prev == nil || len(prev.actions) <= 1 || len(b.tree.actions) != 1 do return
+	live := 0
+	for a in prev.actions[1:] do if a.id.len != 0 do live += 1
+	slots := len(prev.actions) - 1
+	if slots > MAX_ACTIONS / 2 && live * 2 < slots do return
+	allocator := b.tree.actions.allocator
+	if b.reuse == nil do b.reuse = make(map[Action_Key][dynamic]u32, allocator)
+	if b.free.allocator.procedure == nil do b.free = make([dynamic]u32, allocator)
+	for i := len(prev.actions) - 1; i >= 1; i -= 1 {
+		a := prev.actions[i]
+		if a.id.len == 0 {
+			append(&b.free, u32(i))
+			continue
+		}
+		k := Action_Key{str_get(prev, a.id), str_get(prev, a.args_json), a.kind}
+		list, ok := &b.reuse[k]
+		if !ok {
+			b.reuse[k] = make([dynamic]u32, 0, 1, allocator)
+			list = &b.reuse[k]
+		}
+		append(list, u32(i))
+	}
+	resize(&b.tree.actions, len(prev.actions)) // every slot empty until an action takes it
 }
 
 // The tree (now the caller's: tree_destroy it), or the first refusal (and nothing to free).
@@ -281,6 +330,8 @@ builder_finish :: proc(b: ^Tree_Builder) -> (t: Tree, err: string) {
 	if b.err == "" && len(b.stack) != 0 do builder_fail(b, "a node is still open")
 	err = b.err
 	if err == "" {
+		// slots reuse left empty at the end: none trailing (uiir_check)
+		for len(b.tree.actions) > 1 && b.tree.actions[len(b.tree.actions) - 1].id.len == 0 do pop(&b.tree.actions)
 		t = b.tree
 		b.tree = {}
 	}
@@ -337,7 +388,21 @@ builder_action :: proc(b: ^Tree_Builder, id: string, args_json: string = "", kin
 		if !ok {builder_fail(b, "action args are not JSON"); return 0}
 	}
 	if !builder_str(b, "action args over MAX_TEXT", id, args) do return 0
-	append(&b.tree.actions, Action{str_put(&b.tree, id), str_put(&b.tree, args), kind})
+	a := Action{str_put(&b.tree, id), str_put(&b.tree, args), kind}
+	if b.reuse != nil {
+		if list, ok := &b.reuse[Action_Key{id, args, kind}]; ok && len(list) > 0 {
+			slot := pop(list)
+			b.tree.actions[slot] = a
+			return Action_Ref(slot)
+		}
+		for len(b.free) > 0 {
+			slot := pop(&b.free)
+			if b.tree.actions[slot].id.len != 0 do continue
+			b.tree.actions[slot] = a
+			return Action_Ref(slot)
+		}
+	}
+	append(&b.tree.actions, a)
 	return Action_Ref(len(b.tree.actions) - 1)
 }
 

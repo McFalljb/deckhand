@@ -51,7 +51,7 @@ return {
 	action_kinds = {
 		"core", "native", "intent", "mod",
 	},
-	slots = {"workspace.navigator", "workspace.work", "workspace.inspector"},
+	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections"},
 	selectors = {
 		"workspaces", "sessions", "agents", "tabs", "panes", "files", "docs", "jobs", "atlas",
 		"settings", "status", "usage", "tools", "mods", "notifications", "attention", "client",

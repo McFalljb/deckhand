@@ -23,6 +23,7 @@ html, body {
   color: var(--text);
   font: 14px/1.35 var(--font-ui);
   -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
   -webkit-text-size-adjust: 100%;
   overscroll-behavior: none;
 }
@@ -87,7 +88,7 @@ a { color: inherit; }
 
 /* ---- the terminal (Term.tsx) ---- */
 .term-host { position: absolute; inset: 0; background: var(--bg-app); }
-.term { position: absolute; inset: 8px 4px 4px 12px; }
+.term { position: absolute; inset: 16px 8px 4px 18px; overflow: hidden; }
 .term-fill { position: absolute; inset: 0; }
 /* the browser pans nothing on a terminal (a drag is its own scroll: termtouch.ts, which also cancels
    the touch once it scrolls); a pinch still zooms the page on desktop/tablet, while on phones
@@ -136,7 +137,7 @@ a { color: inherit; }
 /* a phone's terminal: the pane, then its key bar and Show keyboard (raw keys always in reach) */
 .phone-term-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .phone-term { position: relative; flex: 1; min-height: 0; }
-.phone-term .term { inset: 4px 2px 0 6px; }
+.phone-term .term { inset: 16px 6px 0 18px; }
 .keybar { flex: none; display: flex; gap: 4px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; border-top: 1px solid var(--border); background: var(--bg-sidebar); }
 .keybar::-webkit-scrollbar { display: none; }
 .key { flex: 1 0 auto; min-width: var(--tap); height: var(--tap); padding: 0 6px; white-space: nowrap; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-elevated); font: 13px var(--font-mono); cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
@@ -152,15 +153,21 @@ a { color: inherit; }
 /* an agent's message composer: its tools, then the box and Send */
 .composer-tools { flex: none; display: flex; gap: 4px; padding: 0 12px; overflow-x: auto; scrollbar-width: none; border-top: 1px solid var(--uit-line); background: var(--uit-rail); }
 .composer-tools::-webkit-scrollbar { display: none; }
-.composer-pill { flex: none; display: inline-flex; justify-content: center; align-items: center; gap: 4px; min-height: var(--tap); min-width: var(--tap); padding: 0 8px; border: none; border-radius: 10px; background: transparent; color: var(--uit-fg); font-size: 13px; font-weight: 540; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.composer-pill { flex: none; display: inline-flex; justify-content: center; align-items: center; gap: 4px; min-height: var(--tap); min-width: var(--tap); padding: 0 8px; border: none; border-radius: 10px; background: transparent; color: var(--uit-fg); transition: background-color 120ms var(--ease); font-size: 13px; font-weight: 540; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .composer-pill.mono { font-family: var(--font-mono); }
 .composer-pill.mode-btn { margin-left: auto; color: var(--uit-hi); }
+@media (hover: hover) {
+  .composer-pill:hover { background: var(--uit-hover); }
+  .btn.composer-send:enabled:hover { background: color-mix(in srgb, var(--uit-hi) 90%, var(--uit-fg)); }
+}
 .composer-pill:active { background: var(--uit-sel); }
-.composer-row { flex: none; display: flex; align-items: flex-end; gap: 6px; margin: 0 13px 12px; padding: 4px 5px 4px 10px; border: 1px solid var(--uit-line); border-radius: 14px; background: var(--uit-field); }
-.composer-row:focus-within { border-color: var(--uit-hi); }
+.composer-row { flex: none; display: flex; align-items: flex-end; gap: 6px; margin: 0 13px 14px; padding: 4px 5px 4px 10px; border: 1px solid color-mix(in srgb, var(--uit-line) 90%, var(--uit-hi)); border-radius: 14px; background: var(--uit-field); transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease); }
+.composer-row:focus-within { border-color: var(--uit-hi); box-shadow: 0 0 0 3px color-mix(in srgb, var(--uit-hi) 14%, transparent); }
+.composer-input::placeholder { color: var(--uit-muted); }
 .composer-input, .composer-input:focus { flex: 1; min-width: 0; min-height: var(--tap); max-height: 132px; padding: 10px 0; border: 0; box-shadow: none; background: transparent; color: var(--uit-fg); resize: none; font-size: 16px; line-height: 1.35; overflow-y: hidden; }
 .btn.composer-send { flex: none; width: var(--tap); min-height: var(--tap); display: inline-grid; place-items: center; padding: 0; border: none; border-radius: 11px; background: var(--uit-hi); color: var(--text-on-accent); }
-.composer-send .icon { width: 21px; height: 21px; }
+.btn.composer-send:enabled:active { background: color-mix(in srgb, var(--uit-hi) 80%, var(--uit-fg)); }
+.composer-send .icon { width: 22px; height: 22px; stroke-width: 1.1; }
 
 /* ---- the page's sheets ---- */
 .scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; animation: fade 120ms var(--ease); }
@@ -292,6 +299,9 @@ a { color: inherit; }
   /* top-right, clear of the phone terminal's bottom bars (key bar, Show keyboard, the composer),
      with reserved clearance on the compact navigator so it never overlaps Bridge's Next button */
   .device-btn { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 6px); right: calc(env(safe-area-inset-right) + 6px); bottom: auto; left: auto; width: 32px; height: 32px; }
+  @media (min-height: 571px) {
+    :root:not([data-kbd="1"]) .main-shell:has(.uit-session-head) ~ .device-btn { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 14px); }
+  }
   .uit-host-compact [data-uit-key="navigator"] { padding-right: calc(env(safe-area-inset-right) + 42px); }
 
   /* Prevent iOS Safari auto-zoom on focused inputs/textareas/selects (< 16 px zooms the page). */

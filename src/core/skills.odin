@@ -32,7 +32,8 @@ import sq "../sqlite"
 // ---- commands ----
 
 Skill_List :: struct {
-	status: string `cmd:"omit"`, // "", "draft", "active", "stale", "archived"
+	edit_path: string `cmd:"omit,red=bytes"`,
+	status:    string `cmd:"omit"`, // "", "draft", "active", "stale", "archived"
 }
 
 Skill_Write :: struct {
@@ -41,6 +42,8 @@ Skill_Write :: struct {
 	description:      string `cmd:"omit,red=bytes"`,
 	body:             string `cmd:"omit,red=bytes"`,
 	expected_version: int    `cmd:"omit,nonneg"`,   // CAS version for update/archive
+	expected_path:    string `cmd:"omit,red=bytes"`,
+	expected_hash:    string `cmd:"omit,red=bytes"`,
 	evidence:         string `cmd:"omit,red=bytes"`,
 	locked:           bool   `cmd:"omit"`,
 	unlock:           bool   `cmd:"omit"`,
@@ -1912,6 +1915,28 @@ skill_write_scope_projects_json :: proc(b: ^strings.Builder, projects: []string,
 }
 
 skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
+	if c.edit_path != "" {
+		if !memory_is_local_user(caller) do return fail("only the local user can open a skill for editing"), false
+		name := filepath.base(filepath.dir(c.edit_path))
+		if !skill_name_ok(name) || c.edit_path != skill_file_path(name) do return fail("not a managed skill"), false
+		sync.lock(&skills_mu)
+		defer sync.unlock(&skills_mu)
+		path, _, err := skills_resolve_file_path(skills_store_dir(), name)
+		if err != "" do return fail(err), false
+		if why := tool_edit_check(path, c.edit_path); why != "" do return fail(why), false
+		raw, exists, rerr := memory_read_text_nofollow(path)
+		if rerr != "" || !exists do return fail("Skill no longer available"), false
+		meta, body, ok, why := skill_parse_frontmatter(raw)
+		if !ok do return fail(why), false
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"skills":[],"active_count":0,"draft_count":0,"total":0,"edit":{"path":`); json_quote(&b, path)
+		strings.write_string(&b, `,"name":`); json_quote(&b, name)
+		strings.write_string(&b, `,"description":`); json_quote(&b, meta.description)
+		strings.write_string(&b, `,"text":`); json_quote(&b, body)
+		strings.write_string(&b, `,"hash":`); json_quote(&b, customization_sha256_hex(raw))
+		fmt.sbprintf(&b, `,"version":%d}}}}`, meta.version)
+		return {ok = true, data = strings.to_string(b)}, false
+	}
 	status_filter := strings.to_lower(strings.trim_space(c.status), context.temp_allocator)
 	if status_filter != "" && !skill_status_ok(status_filter) {
 		return fail("status must be draft, active, stale, or archived"), false
@@ -2078,6 +2103,14 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 
 	prev_raw, prev_exists, rerr := memory_read_text_nofollow(abs_path)
 	if rerr != "" do return fail(rerr), false
+
+	if c.expected_path != "" {
+		if !is_local || c.expected_hash == "" do return fail("a local editor snapshot is required"), false
+		if why := tool_edit_check(abs_path, c.expected_path); why != "" do return fail(why), false
+	}
+	if c.expected_hash != "" && (!is_local || !prev_exists || customization_sha256_hex(prev_raw) != c.expected_hash) {
+		return fail("Skill changed on disk. Reopen it before saving."), false
+	}
 
 	existing_meta: Skill_Meta
 	existing_body := ""

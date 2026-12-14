@@ -170,6 +170,18 @@ docs_live: [dynamic]^Doc
 // originator of a doc_edit gets its reply as the ack instead of its own patch). Tests swap it.
 doc_patch_hook: proc(d: ^Doc, b: ^Doc_Batch) = doc_patch_broadcast
 
+// Settings edits a snapshot through the owning skill/profile writer. Don't
+// compete with a dirty editor (including a second path to the same file).
+@(private = "package")
+tool_edit_check :: proc(path, expected_path: string) -> string {
+	if path != expected_path do return "Tool location changed. Reopen the file."
+	_, st := path_stat(path)
+	if d := doc_by_key({path = path, dev = st.dev, ino = st.inode}); d != nil && (doc_dirty(d) || d.conflict != nil || d.readonly) {
+		return "Resolve the open editor’s changes before editing this tool."
+	}
+	return ""
+}
+
 doc_find :: proc(id: Doc_Id) -> ^Doc {
 	for d in docs_live do if d.id == id do return d
 	return nil

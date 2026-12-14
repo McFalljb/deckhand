@@ -804,3 +804,25 @@ w10_tool_library_native_controls :: proc(t: ^testing.T) {
 	press(t, &h, 0, find_in(&h.profiles[0].tree, "tool:prompt:fix", "default"), "prompt", "toggle")
 	testing.expect(t, effect_has(&h, `"action":"catalog_set_activation"`, `"tool_id":"prompt:fix"`), "a catalog global")
 }
+
+// The workspace in the inspector, not the active session, owns every override.
+@(test)
+workspace_inventory_management :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.tools") do return
+	w10_view(&h, "workspaces", `{"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"}]}`)
+	w10_view(&h, "status", `{"left_tab":"inventory"}`)
+	tr := &h.profiles[0].tree
+	for key in ([]string{"project:2", "choose", "choice:skill:review", "filter:Overrides", "manage"}) {
+		press(t, &h, 0, first_key(tr, key), key)
+	}
+	testing.expect(t, has(texts_in(tr, "inspector", "name"), "harbor"), "picked project survives filtering")
+	press(t, &h, 0, find_in(tr, "active:skill:review", "on"), "turn on for harbor")
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activation"`, `"project_id":2`, `"tool_id":"skill:review"`, `"mode":"on"`), "only the selected workspace")
+	press(t, &h, 0, first_key(tr, "library"), "return")
+	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`), "return to sessions")
+	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+}

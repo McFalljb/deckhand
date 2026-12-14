@@ -23,6 +23,8 @@ local function skill(p, st, x, i)
 			ui.badge{key = "trust", x.trusted and "Trusted" or "Needs review", tone = x.trusted and "done" or "waiting"},
 			ui.badge{key = "status", x.status or "Native", tone = "muted"}},
 		p.local_user and ui.row{key = "actions", gap = 6, wrap = true,
+			not native and not archived and x.path and x.path ~= "" and ui.button{key = "edit:" .. x.id, label = "Edit here →", bg = "hi", fg = "text_on_accent",
+				on_press = ui.intent("edit", {path = x.path})} or false,
 			native and x.path and ui.button{key = "adopt", label = adopting and "Confirm adoption" or "Adopt…", disabled = adopting and result.conflict or false,
 				on_press = deck.act("skill_adopt", {source_path = x.path, expected_digest = adopting or nil})} or false,
 			not native and ui.toggle{key = "enable", label = "Enabled", on = x.enabled, on_toggle = toggle} or false,
@@ -43,11 +45,12 @@ return ui.component{
 	select = function(v)
 		local local_user = (v.client or {}).platform == "macos"
 		local result = local_user and (v.window or {}).last_result or {}
-		if result.command ~= "skill_verify" and result.command ~= "skill_adopt" then result = {} end
-		return {rows = (v.settings or {}).skills or {}, local_user = local_user, result = result}
+		local edit = (result.data or {}).edit
+		return {rows = (v.settings or {}).skills or {}, local_user = local_user, result = result, edit = edit}
 	end,
 	render = function(p, st)
 		local rows = {}
+		if p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) then rows[1] = ui.use("deckhand.tool_editor", {key = "editor"}) end
 		for i, x in ipairs(p.rows) do rows[#rows + 1] = skill(p, st, x, i) end
 		return ui.column{key = "skills", gap = 10,
 			p.local_user and ui.column{key = "create", gap = 6,
@@ -59,6 +62,10 @@ return ui.component{
 				or ui.text{key = "here", "Only you, at this Mac", tone = "muted"}, table.unpack(rows)}
 	end,
 	intents = {
+		edit = function(st, a)
+			st.editing = a.path
+			deck.actions.dispatch(deck.act("skill_list", {edit_path = a.path}))
+		end,
 		input = function(st, a) st[a.key] = a.value end,
 		purge = function(st, a) st.purge = a.id end,
 		remove = function(st, a)

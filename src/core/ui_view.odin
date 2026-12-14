@@ -2060,7 +2060,11 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 		uv_b(b, `,"trusted":`, !x.assets.has_assets || (x.assets.trusted && !x.assets.dirty))
 		uv_b(b, `,"enabled":`, !x.scope_invalid && x.status == "active")
 		uv_u(b, `,"version":`, u64(max(0, x.version)))
-		if paths do uv_s(b, `,"path":`, x.path)
+		if paths {
+			uv_s(b, `,"path":`, skill_file_path(x.name))
+			uv_s(b, `,"description":`, x.description)
+			uv_b(b, `,"locked":`, x.locked)
+		}
 		strings.write_byte(b, '}')
 	}
 	for &x, i in cp.skills.native_skills {
@@ -2086,7 +2090,12 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 			uv_s(b, `,"model":`, uv_text(x.model, paths))
 			uv_b(b, `,"archived":`, archived)
 			uv_b(b, `,"builtin":`, x.is_builtin)
-			if paths do uv_s(b, `,"project_cwd":`, x.project_path)
+			if paths {
+				uv_s(b, `,"project_cwd":`, x.project_path)
+				uv_s(b, `,"path":`, x.path)
+				uv_s(b, `,"description":`, x.description)
+				uv_s(b, `,"hash":`, x.exists ? x.hash : SUBAGENT_PROFILE_HASH_ABSENT)
+			}
 			strings.write_byte(b, '}')
 		}
 	}

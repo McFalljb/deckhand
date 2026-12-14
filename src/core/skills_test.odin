@@ -1559,3 +1559,53 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 		testing.expectf(t, ctx_o == "" && sk_int(d_o, "chars") == 0, "off-topic false positive %q: %s", q, ctx_o)
 	}
 }
+
+// Settings must edit just the selected file, even without a session. An editor
+// outside Deckhand can change its bytes without touching the skill version.
+@(test)
+settings_tool_edit_exact_source :: proc(t: ^testing.T) {
+	context.allocator = tk_atlas_lock(t)
+	sk_env_begin(t, "tool-edit")
+	ui := Caller{kind = .UI}
+	for name in ([]string{"one", "two"}) {
+		sk_parse_data(t, run_command(Skill_Write{op = "add", name = name, description = name, body = name}, ui))
+	}
+	for skill in ([]bool{true, false}) {
+		path := skill ? skill_file_path("two") : fmt.tprintf("%s/reviewer.md", subagent_profiles_dir())
+		get := skill ? "skill_list" : "subagent_profiles_get"
+		cmd, err := parse_command(fmt.tprintf(`{{"type":"%s","edit_path":"%s"}}`, get, path), context.temp_allocator)
+		if !testing.expect_value(t, err, "") do continue
+		for kind in ([]Caller_Kind{.Control, .Mod}) do testing.expect(t, !run_command(cmd, Caller{kind = kind}).ok, "private editor")
+		r := sk_parse_data(t, run_command(cmd, ui))
+		e, ok := r["edit"].(json.Object)
+		if !testing.expect(t, ok, "selected source") do continue
+		testing.expect_value(t, sk_str(e, "path"), path)
+		if skill do testing.expect_value(t, sk_str(e, "text"), "two")
+		else do testing.expect_value(t, sk_str(e, "hash"), "absent")
+		args := skill ? `"type":"skill_write","name":"two","op":"update","expected_version":1,"body":"changed"` : `"type":"subagent_profile_set","role":"reviewer","text":"changed"`
+		save, why := parse_command(fmt.tprintf(`{{%s,"expected_path":"%s","expected_hash":"%s"}}`, args, path, sk_str(e, "hash")), context.temp_allocator)
+		if !testing.expect_value(t, why, "") do continue
+		if skill {
+			doc := sk_parse_data(t, run_command(Doc_Open{path = path, attach = true}, ui))
+			id := u64(sk_int(doc, "doc_id"))
+			dirty := run_command(Doc_Edit{doc_id = id, base_rev = u64(sk_int(doc, "rev")), ops = []string{`{"at":0,"del":0,"ins":"draft"}`}}, ui)
+			testing.expect(t, dirty.ok, dirty.error)
+			testing.expect(t, !run_command(cmd, ui).ok && !run_command(save, ui).ok, "a dirty open editor owns the file")
+			testing.expect(t, run_command(Doc_Close{doc_id = id, discard = true}, ui).ok)
+			old, _, _ := memory_read_text_nofollow(path)
+			outside := fmt.tprintf("%s\nexternal", old)
+			testing.expect_value(t, os.write_entire_file(path, transmute([]u8)outside), nil)
+			testing.expect(t, !run_command(save, ui).ok, "same version but new content")
+			actual, _, _ := memory_read_text_nofollow(path)
+			testing.expect_value(t, actual, outside)
+			testing.expect_value(t, os.write_entire_file(path, transmute([]u8)old), nil)
+		}
+		sk_parse_data(t, run_command(save, ui))
+		testing.expect(t, !run_command(save, ui).ok, "stale write must fail")
+		reopen := sk_parse_data(t, run_command(cmd, ui))
+		testing.expect_value(t, strings.trim_space(sk_str(reopen["edit"].(json.Object), "text")), "changed")
+	}
+	other, _, _ := memory_read_text_nofollow(skill_file_path("one"))
+	_, body, _, _ := skill_parse_frontmatter(other)
+	testing.expect_value(t, body, "one")
+}

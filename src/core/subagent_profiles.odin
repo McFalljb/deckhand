@@ -25,7 +25,9 @@ import "core:time"
 
 // ---- commands ----
 
-Subagent_Profiles_Get :: struct {}
+Subagent_Profiles_Get :: struct {
+	edit_path: string `cmd:"omit,red=bytes"`,
+}
 
 Subagent_Profile_Set :: struct {
 	role:            string          `cmd:"red=bytes"`,               // built-in role or existing custom slug [a-z0-9][a-z0-9_-]{0,63}
@@ -34,6 +36,7 @@ Subagent_Profile_Set :: struct {
 	text:            Maybe(string)   `cmd:"omit,red=bytes"`,          // full markdown (frontmatter + body) when editing/seeding
 	reset:           bool            `cmd:"omit"`,                    // true = unlink <role>.md to revert to built-in default (or delete custom)
 	expected_hash:   string          `cmd:"omit,red=bytes"`,          // optional CAS SHA-256 hex of current raw file
+	expected_path:   string          `cmd:"omit,red=bytes"`,
 	description:     Maybe(string)   `cmd:"omit,red=bytes"`,          // optional frontmatter patch: description
 	mode:            Maybe(string)   `cmd:"omit,red=bytes"`,          // optional frontmatter patch: "writer" | "read-only" | ""
 	model:           Maybe(string)   `cmd:"omit,red=bytes"`,          // optional frontmatter patch: model id | "inherit" | ""
@@ -1352,6 +1355,38 @@ subagent_file_mtime :: proc(path: string) -> i64 {
 }
 
 subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) -> (Result, bool) {
+	if c.edit_path != "" {
+		if !memory_is_local_user(caller) do return fail("only the local user can open a profile for editing"), false
+		// Resolve only a registered profile. A built-in gets a draft, not a file,
+		// until Save; the absent hash protects concurrent first customizations.
+		slug, builtin, valid := subagent_profile_normalize_slug(strings.trim_suffix(filepath.base(c.edit_path), ".md"), context.temp_allocator)
+		if !valid do return fail("invalid profile"), false
+		scope, cwd := "global", ""
+		if filepath.dir(c.edit_path) != subagent_profiles_dir() {
+			scope, cwd = "project", filepath.dir(filepath.dir(filepath.dir(c.edit_path)))
+		}
+		tp, err := subagent_resolve_target_paths(scope, cwd, slug)
+		if err != "" do return fail(err), false
+		if why := tool_edit_check(tp.abs_path, c.edit_path); why != "" do return fail(why), false
+		raw, size, exists, why := subagent_read_file_bounded_nofollow(tp.abs_path, SUBAGENT_PROFILE_RAW_READ_CAP, context.temp_allocator)
+		if why != "" do return fail(why), false
+		if size > i64(len(raw)) do return fail("Profile exceeds the editing limit"), false
+		hash := SUBAGENT_PROFILE_HASH_ABSENT
+		if exists do hash = customization_sha256_hex(raw)
+		else if builtin && scope == "global" {
+			m, _ := subagent_role_meta(slug)
+			raw = subagent_default_body_norm(m, context.temp_allocator)
+		} else do return fail("Profile no longer available"), false
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"agents_dir":"","profiles":[],"archived":[],"custom_files":[],"templates":[],"edit":{"path":`); json_quote(&b, tp.abs_path)
+		strings.write_string(&b, `,"role":`); json_quote(&b, slug)
+		strings.write_string(&b, `,"scope":`); json_quote(&b, scope)
+		strings.write_string(&b, `,"project_cwd":`); json_quote(&b, tp.project_path)
+		strings.write_string(&b, `,"text":`); json_quote(&b, raw)
+		strings.write_string(&b, `,"hash":`); json_quote(&b, hash)
+		strings.write_string(&b, "}}")
+		return {ok = true, data = strings.to_string(b)}, false
+	}
 	proj_sess, is_proj := memory_caller_project_session(caller)
 	scoped := is_proj && proj_sess != nil
 	// Unbound .Panel callers (no session) and unbound remote hub control callers
@@ -1896,6 +1931,10 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 		return fail("role must be worker, reviewer, researcher, simplifier, or an existing custom profile"), false
 	}
 
+	if c.expected_path != "" {
+		if c.expected_hash == "" do return fail("a profile snapshot is required"), false
+		if why := tool_edit_check(tp.abs_path, c.expected_path); why != "" do return fail(why), false
+	}
 	if c.expected_hash != "" {
 		if c.expected_hash == SUBAGENT_PROFILE_HASH_ABSENT {
 			if prev_exists {

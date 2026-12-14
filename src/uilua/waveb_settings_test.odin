@@ -71,7 +71,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
 			"claude_accounts":[{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
-			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom"}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
+			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md"}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
 			"harness_overlays":[{"id":"pin","harness":"pi","row_id":"pi","content":{"min_version":"1.0.0"}}]}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "reload: %v", h.diags[:]) do return
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
@@ -213,8 +213,35 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			section(t, &h, p, "tools")
 			for key in ([]string{"list", "detail", "inherit", "on", "off"}) do testing.expectf(t, waveb_find(tr, key) != 0, "tool library: %s", key)
 			waveb_fire(t, &h, p, "off", "press", "", `"action":"catalog_set_activation"`, `"mode":"off"`, `"project_id":1`)
-			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"open_file"`, `"path":"/skills/check/SKILL.md"`)
-			for e in h.effects do testing.expect(t, !strings.contains(e.json, `"background":true`), "no exact skill doc: open visibly")
+			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check/SKILL.md"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"command":"skill_list","ok":true,"data":{"edit":{"path":"/skills/check/SKILL.md","name":"check","version":2,"hash":"snapshot","description":"Test skill","text":"First line"}}}}`))
+			host_update(&h)
+			if waveb_find(tr, "tool-source") != 0 {
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "tool-source")].text), "First line")
+				waveb_fire(t, &h, p, "tool-description", "change", `{"value":"Improved"}`)
+				waveb_fire(t, &h, p, "tool-source", "change", `{"value":"First line\nSecond line"}`)
+				waveb_fire(t, &h, p, "tool-save", "press", "", `"action":"skill_write"`, `"name":"check"`, `"expected_path":"/skills/check/SKILL.md"`, `"expected_version":2`, `"expected_hash":"snapshot"`, `"description":"Improved"`, `"body":"First line\nSecond line"`)
+				h.view_rev += 1
+				assert(host_set_view(&h, "window", `{"last_result":{"seq":3,"command":"skill_write","ok":false,"error":"changed on disk"}}`))
+				host_update(&h)
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "tool-source")].text), "First line\nSecond line")
+				waveb_fire(t, &h, p, "tool-cancel")
+				waveb_fire(t, &h, p, "tool-discard")
+				testing.expect_value(t, len(h.effects), 0)
+				testing.expect_value(t, waveb_find(tr, "tool-source"), 0)
+			} else do testing.expect(t, false, "Edit here must open a real in-Settings editor")
+			waveb_fire(t, &h, p, "tool:subagent:custom")
+			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":4,"command":"subagent_profiles_get","ok":true,"data":{"edit":{"path":"/agents/custom.md","role":"custom","scope":"global","hash":"agent-hash","text":"Original"}}}}`))
+			host_update(&h)
+			waveb_fire(t, &h, p, "tool-source", "change", `{"value":"Changed"}`)
+			waveb_fire(t, &h, p, "tool-save", "press", "", `"action":"subagent_profile_set"`, `"role":"custom"`, `"scope":"global"`, `"text":"Changed"`, `"expected_hash":"agent-hash"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":5,"command":"subagent_profile_set","ok":true,"data":{"role":"custom","path":"/agents/custom.md"}}}`))
+			host_update(&h)
+			testing.expect_value(t, waveb_find(tr, "tool-source"), 0)
 			waveb_fire(t, &h, p, "tool:instruction:shared")
 			waveb_fire(t, &h, p, "actions/edit")
 			testing.expect_value(t, tr.nodes[waveb_find(tr, "detail/editor")].surface.view, 77)

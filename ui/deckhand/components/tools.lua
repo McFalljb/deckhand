@@ -171,68 +171,157 @@ local function search(st, overview)
 			bg = "bg_field", border = "bg_field", w = "grow", on_change = ui.intent("search", {overview = overview})}}
 end
 
+local MATRIX = {"skills", "mcp", "subagents", "prompts", "extensions", "mods"}
 local function overview(p, st, compact)
-	local tabs, rows, kinds, docks, seen = {}, {}, {}, {}, {}
-	for _, d in ipairs(p.docks) do if d.project and d.project > 0 then docks[d.project] = d.name end end
-	for _, t in ipairs(p.items) do kinds[t.id] = t.kind end
+	local tabs, choices, rows, spaces, hosts, seen, columns = {}, {}, {}, {}, {}, {}, {}
+	local focus = p.project and p.project.id
+	local selected, traced
+	for _, m in ipairs(p.machines) do hosts[m.no] = m.name end
 	for _, k in ipairs({"All", "Projects", "Dry Docks", "Overrides"}) do
 		tabs[#tabs + 1] = chip("filter:" .. k, k, st.filter == k, ui.intent("filter", {name = k}))
 	end
-	local function matrix_row(key, text, dock, counts, project)
-		local cells = {ui.text{key = "name", text, weight = "semibold", w = "grow", clip = true}}
-		for _, k in ipairs(KINDS) do
-			local name = k == "mcp" and "MCP" or KIND_NAMES[k]
-			cells[#cells + 1] = ui.text{key = k, counts and tostring(counts[k] or 0) or (compact and name:sub(1, 1) or name),
-				w = compact and 23 or (k == "extensions" and 84 or 60), tone = counts and "secondary" or "muted"}
+	local function choice(id, name)
+		choices[#choices + 1] = ui.menu_item{key = "choice:" .. id, label = name, selected = st.tracked == id, on_press = ui.intent("track", {id = id})}
+	end
+	choice("", "All tools · counts")
+	for _, t in ipairs(p.items) do if not t["local"] and t.global and t.kind ~= "instructions" then
+		choice(t.id, t.name)
+		if t.id == st.tracked then traced = t end
+	end end
+	for j, x in ipairs(p.compare.workspaces or {}) do if (x.project or 0) > 0 then columns[x.project] = j end end
+	local by_id = {}
+	for _, row in ipairs(p.compare.rows or {}) do by_id[row.id] = row.cells end
+	-- Never reuse the current session's here-resolution for a different project.
+	-- Unconfigured workspaces have only the library defaults until a rule is saved.
+	local function resolution(w, t)
+		if w.id == focus and t.here then return t.here end
+		local cell = (by_id[t.id] or {})[w.column]
+		if cell then return cell end
+		if not t["local"] then return t.global end
+	end
+	local function add(key, id, label, path, machine, dock, column)
+		if id > 0 then
+			if seen[id] then return end
+			seen[id] = true
 		end
-		return ui.row{key = key, pad = {11, 6}, gap = 3, align = "center", bg = not counts and "rail" or (p.project and p.project.id == project and "sel" or nil),
-			on_press = project and project > 0 and ui.intent("workspace", {project = project}) or nil,
-			ui.icon{key = "icon", name = dock and "branch" or "folder", fg = dock and "dock_accent" or "hi"}, table.unpack(cells)}
+		local host = hosts[machine] or (machine == 0 and "This Mac" or "Remote")
+		local kind = dock and "Dry Dock" or "Project"
+		if st.filter == "Projects" and dock or st.filter == "Dry Docks" and not dock then return end
+		if not (label .. " " .. host .. " " .. kind):lower():find(st.workspace_query:lower(), 1, true) then return end
+		local w = {key = key, id = id, label = label, path = path, host = host, dock = dock, kind = kind, machine = machine,
+			column = column or columns[id], counts = {}, active = 0, inherited = 0, overrides = 0}
+		for _, t in ipairs(p.items) do if t.kind ~= "instructions" and t.global then
+			local r = resolution(w, t)
+			if r and r.on then
+				w.counts[t.kind] = (w.counts[t.kind] or 0) + 1
+				w.active = w.active + 1
+				if r.source == "global" then w.inherited = w.inherited + 1 end
+			end
+			if r and r.source == "workspace" then w.overrides = w.overrides + 1 end
+		end end
+		w.trace = traced and resolution(w, traced)
+		if st.filter == "Overrides" and (traced and (not w.trace or w.trace.source ~= "workspace") or w.overrides == 0) then return end
+		spaces[#spaces + 1] = w
+		if key == st.workspace or (not st.workspace and id == focus) then selected = w end
 	end
-	local function add(key, project, label, counts, override, dock)
-		local keep = st.filter == "All" or (st.filter == "Projects" and not dock) or (st.filter == "Dry Docks" and dock) or (st.filter == "Overrides" and override)
-		if keep and label:lower():find(st.workspace_query:lower(), 1, true) then rows[#rows + 1] = matrix_row(key, label, dock, counts, project) end
-	end
-	for j, w in ipairs(p.compare.workspaces or {}) do
-		local dock, counts, override = docks[w.project], {}, false
-		if (w.project or 0) > 0 then seen[w.project] = true end
-		for _, row in ipairs(p.compare.rows or {}) do
-			local cell, kind = (row.cells or {})[j], kinds[row.id]
-			if cell and kind then
-				if cell.on then counts[kind] = (counts[kind] or 0) + 1 end
-				if cell.source == "workspace" then override = true end
+	for _, d in ipairs(p.docks) do add("dock:" .. d.id, d.project or 0, d.name, d.root, 0, true) end
+	for _, pr in ipairs(p.projects) do add("project:" .. pr.id, pr.id, pr.label or pr.name or "", pr.cwd, pr.machine or 0) end
+	if focus then add("project:" .. focus, focus, p.project.label, p.project.workspace, 0) end
+	for j, x in ipairs(p.compare.workspaces or {}) do add("workspace:" .. j, x.project or 0, x.label or "", x.key, 0, false, j) end
+	selected = selected or spaces[1]
+	local show = selected and not st.hidden and (not compact or st.inspected)
+	local small = compact or (p.settings and show)
+	local function matrix_row(w)
+		local picked = selected == w and w ~= nil
+		local cells = {}
+		if w then
+			cells[1] = ui.icon{key = "icon", name = w.dock and "branch" or "folder", fg = w.dock and "dock_accent" or "hi"}
+			cells[2] = ui.column{key = "workspace", gap = 3, w = "grow",
+				ui.text{key = "name", w.label, weight = "semibold", clip = true},
+				ui.text{key = "host", (w.dock and w.kind or w.host) .. (not w.column and w.id ~= focus and " · Defaults" or ""), tone = "muted", clip = true}}
+		else cells[1] = ui.text{key = "header", "Workspace · " .. #spaces, w = "grow", tone = "secondary"} end
+		if traced then
+			local on = w and w.trace and w.trace.on
+			cells[#cells + 1] = ui.text{key = "state", not w and "Status" or on and "On" or "Off", tone = on and "done" or "muted", w = 56}
+			cells[#cells + 1] = ui.text{key = "source", not w and "Source" or w.trace and w.trace.source or "Unavailable", w = 94, tone = "secondary"}
+		else
+			for _, k in ipairs(MATRIX) do
+				local name = k == "mcp" and "MCP" or k == "subagents" and "Agents" or KIND_NAMES[k]
+				cells[#cells + 1] = ui.text{key = k, w and tostring(w.counts[k] or "–") or (small and name:sub(1, 1) or name),
+					w = small and 24 or (k == "extensions" and 84 or 56), tone = w and "secondary" or "muted"}
 			end
 		end
-		add("workspace:" .. j, w.project, dock or w.label or "", counts, override, dock)
+		return ui.row{key = w and w.key or "labels", h = w and 55 or 34, pad = {0, 8}, gap = 5, align = "center", selected = picked,
+			bg = not w and "rail" or picked and "bg_panel" or nil, border = picked and "line" or nil, radius = "radius.md",
+			on_press = w and ui.intent("workspace", {key = w.key}) or nil, table.unpack(cells)}
 	end
-	-- The comparison projection covers saved catalog workspaces only. A fresh
-	-- project still has a real here-resolution; other new projects inherit defaults.
-	local here, defaults = {}, {}
-	for _, t in ipairs(p.items) do
-		if t.here and t.here.on then here[t.kind] = (here[t.kind] or 0) + 1 end
-		if not t["local"] and t.global and t.global.on then defaults[t.kind] = (defaults[t.kind] or 0) + 1 end
+	for _, w in ipairs(spaces) do rows[#rows + 1] = matrix_row(w) end
+	local toggle = ui.intent("inspector", {hide = show or false})
+	local function inspector(w)
+		local managing = st.manage == w.key
+		local active = {}
+		local editable = w.id > 0 and w.machine == 0 and not p.web
+		for _, t in ipairs(p.items) do if t.kind ~= "instructions" and t.global then
+			local r = resolution(w, t)
+			if r and (r.on or managing) and (not managing or not st.only or st.only == t.id) then
+				local can = editable and not t.locked and r.source ~= "missing" and r.source ~= "unsupported" and r.source ~= "external" and r.source ~= "restricted"
+				local controls = {}
+				if can and managing then
+					for _, label in ipairs({"Inherit", "On", "Off"}) do
+						local chosen = (r.source == "workspace" and (r.on and "On" or "Off") or "Inherit") == label
+						controls[#controls + 1] = ui.button{key = label:lower(), label = label, h = 26, w = "grow", bg = chosen and "sel" or "bg_field",
+							on_press = act(w.id, t.id, label:lower())}
+					end
+				end
+				active[#active + 1] = N(ui.column, {key = "active:" .. t.id, gap = 4},
+					ui.row{key = "tool", align = "center", gap = 7, h = 40,
+						on_press = ui.intent("manage", {key = w.key, id = t.id}),
+						ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "hi"},
+						ui.text{key = "name", t.name, w = "grow", clip = true}, ui.text{key = "source", r.source or "", tone = "muted"}},
+					#controls > 0 and ui.row{key = "modes", gap = 2, table.unpack(controls)})
+			end
+		end end
+		local label = w.active .. " active tools"
+		local summary = w.inherited .. " inherited · " .. w.overrides .. " overrides"
+		if traced then
+			label = traced.name
+			summary = "Default: " .. (traced.global.on and "On" or "Off") .. " · " .. (w.trace and w.trace.source or "Unavailable") .. " · " .. (w.trace and w.trace.on and "On" or "Off")
+		end
+		return ui.column{key = "inspector", bg = "rail", w = compact and "grow" or p.settings and 258 or 318, grow = compact and 1 or nil,
+			ui.row{key = "head", h = 46, pad = {0, 12}, align = "center", ui.text{key = "title", "Workspace details", weight = "semibold", w = "grow"},
+				ui.button{key = "hide", icon = "sidebar_right", on_press = toggle}},
+			ui.separator{key = "line"},
+			N(ui.scroll, {key = "contents", grow = 1, pad = 15, gap = 13},
+				ui.text{key = "kind", (w.kind .. " · " .. w.host):upper(), tone = "muted"},
+				ui.text{key = "name", w.label, role = "heading", weight = "bold", wrap = true},
+				w.path and ui.text{key = "path", w.path, wrap = true, tone = "muted"},
+				ui.column{key = "card", pad = 13, gap = 10, bg = "bg_panel", radius = "radius.md", border = "line",
+					ui.text{key = "total", label, weight = "semibold", wrap = true}, ui.text{key = "summary", summary, tone = "secondary", wrap = true}},
+				editable and ui.button{key = "manage", label = not managing and "Manage tools →" or st.only and "All tools" or "Done", bg = "hi", fg = "text_on_accent", h = 30,
+					on_press = ui.intent("manage", {key = (not managing or st.only) and w.key or nil})}
+					or ui.text{key = "readonly", w.machine ~= 0 and "Manage on the workspace’s Mac" or p.web and "Manage at your Mac" or "Open this workspace to manage its tools", tone = "muted", wrap = true},
+				p.undo.area == "tools" and (p.undo.change_id or 0) > 0 and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
+				ui.text{key = "caption", managing and "WORKSPACE TOOLS" or "ACTIVE IN THIS WORKSPACE", tone = "muted"},
+				ui.column{key = "active", gap = 5, table.unpack(active)})}
 	end
-	if p.project and not seen[p.project.id] then
-		local id = p.project.id
-		seen[id] = true
-		add("project:" .. id, id, docks[id] or p.project.label, here, false, docks[id])
-	end
-	for _, pr in ipairs(p.projects) do if not seen[pr.id] then
-		add("project:" .. pr.id, pr.id, (docks[pr.id] or pr.label or pr.name) .. " · Defaults", defaults, false, docks[pr.id])
-	end end
-	for _, d in ipairs(p.docks) do if (d.project or 0) == 0 then
-		add("dock:" .. d.id, 0, d.name .. " · Defaults", defaults, false, true)
-	end end
-	return ui.column{key = "overview", gap = 12, grow = 1, pad = 12,
-		ui.row{key = "head", align = "center", gap = 6, wrap = true,
-			ui.text{key = "title", "All workspace tools", weight = "semibold", w = "grow"},
-			ui.button{key = "library", label = "‹ Tool library", on_press = ui.intent("overview")}},
-		ui.row{key = "tabs", gap = 4, wrap = true, table.unpack(tabs)},
-		ui.column{key = "hero", pad = 18, gap = 8, bg = "sel", radius = "radius.lg", border = "line",
-			ui.text{key = "eyebrow", "WORKSPACE INVENTORY", fg = "hi"}, ui.text{key = "question", "What’s active where?", role = "heading", weight = "bold"},
-			ui.text{key = "hint", "Compare active tools or select a workspace to manage its overrides.", tone = "secondary", wrap = true}},
-		search(st, true), matrix_row("labels", "Workspace · " .. #rows),
-		ui.scroll{key = "matrix", grow = 1, gap = 3, #rows == 0 and ui.text{key = "empty", "No matching workspaces", tone = "muted"} or false, table.unpack(rows)}}
+	local back = p.project and p.project.label or "Sessions"
+	if p.session ~= "" then back = back .. " · " .. p.session end
+	local main = N(ui.column, {key = "overview", grow = 1, bg = "bg"},
+		ui.row{key = "head", align = "center", gap = 6, pad = {0, 12}, h = 46, bg = "rail",
+			ui.icon{key = "icon", name = "sliders", fg = "hi"}, ui.text{key = "title", "All workspace tools", weight = "semibold", w = "grow"},
+			ui.button{key = "library", label = p.inventory and (compact and "← Back" or "← " .. back) or "‹ Tool library", border = "line", h = 29, pad = {0, 8},
+				on_press = p.inventory and deck.act("set_left_tab", {tab = "sessions"}) or ui.intent("overview")},
+			selected and ui.button{key = "inspect", icon = "sidebar_right", selected = show, on_press = toggle} or false},
+		ui.row{key = "tabs", gap = 4, pad = {4, 10}, wrap = true, table.unpack(tabs)}, ui.separator{key = "line"},
+		N(ui.column, {key = "body", grow = 1, pad = {16, compact and 8 or 22}, gap = 13},
+			ui.column{key = "hero", pad = 18, gap = 9, bg = "sel", radius = "radius.lg", border = "line",
+				ui.text{key = "eyebrow", "WORKSPACE INVENTORY", fg = "hi"}, ui.text{key = "question", "What’s active where?", role = "heading", weight = "bold"},
+				ui.text{key = "hint", "Compare the active tool counts, or pick one global tool to trace its defaults and overrides.", tone = "secondary", wrap = true}},
+			ui.row{key = "find", gap = 7, search(st, true), ui.button{key = "choose", icon = "chevron_down", label = traced and traced.name or "All tools · counts", h = 32, bg = "pop", border = "line", on_press = ui.intent("track")}},
+			st.choosing and ui.scroll{key = "choices", h = 145, ui.menu{key = "options", table.unpack(choices)}},
+			ui.scroll{key = "matrix", grow = 1, gap = 1, matrix_row(), #rows == 0 and ui.text{key = "empty", "No matching workspaces", tone = "muted"} or false, table.unpack(rows)}))
+	if compact and show then return inspector(selected) end
+	return N(ui.row, {key = "inventory-body", grow = 1}, main, show and ui.separator{key = "divider"}, show and inspector(selected))
 end
 
 local function filters(p, st)
@@ -258,12 +347,14 @@ local function matches(p, st, t, project)
 	if f == "Disabled" and r.on then return false end
 	if f == "Needs review" and r.source ~= "restricted" and r.runtime ~= "unavailable" and not p.review[t.name] then return false end
 	if f == "Available" and project and not r.on and r.workspace == "inherit" and not st.all then return false end
-	local text = table.concat({t.name, t.id, t.owner or "", t.origin or "", r.source or "", t["local"] and "project" or "global"}, " "):lower()
+	local x = p.defs[t.id] or {}
+	local text = table.concat({t.name, t.id, t.owner or "", t.origin or "", r.source or "", t["local"] and "project" or "global",
+		x.path or "", x.description or "", x.harness or "", KIND_NAMES[t.kind] or ""}, " "):lower()
 	return text:find(st.query:lower(), 1, true) ~= nil
 end
 
 local function master(p, st, t, project, active)
-	local r = project and t.here or t.global or {}
+	local r = (project or p.settings) and t.here or t.global or {}
 	local pick = ui.intent("select", {id = t.id})
 	return N(ui.column, {key = "tool:" .. t.id, gap = 4, pad = 8, radius = "radius.md", selected = active, bg = active and "sel" or nil, on_press = pick},
 		ui.row{key = "head", gap = 6, align = "center", on_press = pick,
@@ -271,7 +362,8 @@ local function master(p, st, t, project, active)
 			ui.column{key = "title", gap = 3, w = "grow",
 				ui.text{key = "name", t.name, weight = "semibold", clip = true},
 				ui.text{key = "scope", (KIND_NAMES[t.kind] or t.kind) .. " · " .. (t["local"] and "Project" or "Global"), tone = "secondary"}},
-			ui.button{key = "select", label = "›", w = 24, on_press = pick}},
+			p.settings and ui.text{key = "indicator", not r.on and t.global and "Off" or t.locked and "Locked" or "", tone = t.locked and "done" or "muted"}
+			or ui.button{key = "select", label = "›", w = 24, on_press = pick}},
 		not p.settings and N(ui.row, {key = "status", gap = 4, wrap = true},
 			ui.badge{key = "source", r.source or "", tone = "muted"},
 			project and ui.badge{key = "runtime", RUNTIME_NAMES[r.runtime] or r.runtime or "", tone = RUNTIME_TONES[r.runtime] or "muted"},
@@ -284,12 +376,13 @@ local function detail(p, st, t)
 	local g, r = t.global or {}, t.here or t.global or {}
 	local source = t.origin or ""
 	local shared = t.id == "instruction:shared"
-	local path = t.path or (t.kind == "skills" and p.paths[t.name] or nil)
+	local x = p.defs[t.id] or {}
+	local path = x.path
 	if shared then path = p.shared.path end
-	local edit = path and path:sub(1, 1) == "/" and not p.web
+	local edit = path and path:sub(1, 1) == "/" and p.local_user
 	-- A tab's basename cannot identify a document. Only the instruction projection
 	-- or an editor with this exact path can supply an inline buffer.
-	local file = shared and p.shared or p.docs[path]
+	local file = shared and p.shared or nil
 	if edit and st.edit == path and file and (file.doc or 0) > 0 then
 		return ui.column{key = "detail", grow = 1, gap = 8, pad = 10,
 			ui.row{key = "bar", gap = 6, align = "center",
@@ -312,30 +405,52 @@ local function detail(p, st, t)
 		return ui.row{key = key, gap = 6, ui.text{key = "label", label, tone = "muted", w = "grow"}, ui.text{key = "value", value, weight = "medium", wrap = true}}
 	end
 	local desc = (r.reason or "") ~= "" and r.reason or (r.next_action or "")
+	if (x.description or "") ~= "" then desc = x.description end
 	if desc == "" then desc = (KIND_NAMES[t.kind] or t.kind) .. " · " .. (RUNTIME_NAMES[r.runtime] or r.source or "") end
-	return N(ui.scroll, {key = "detail", grow = 1, gap = 11, pad = 14, bg = "bg_panel"},
+	local host = (x.harness or "") ~= "" and x.harness or (t.kind == "skills" or t.kind == "subagents") and "All agents" or t.owner or ""
+	local can_global = p.settings and t.global and not t["local"] and g.source ~= "missing" and g.source ~= "unsupported" and g.source ~= "external" and not native_global(p, t, g)
+	local verb = g.on and "Disable globally" or "Enable globally"
+	local confirm = can_global and st.confirm == t.id and st.default == g.on
+	return N(ui.scroll, {key = "detail", grow = 1, gap = 11, pad = 16, bg = "bg_panel"},
 		ui.row{key = "head", gap = 6, align = "center",
 			ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "purple"},
 			ui.text{key = "kind", (KIND_NAMES[t.kind] or t.kind):upper(), tone = "muted", w = "grow"},
-			ui.badge{key = "state", r.on and "Enabled" or "Disabled", tone = r.on and "done" or "muted"}},
+			ui.text{key = "state", (r.on or not t.global) and "Enabled" or "Disabled", tone = (r.on or not t.global) and "done" or "muted"}},
 		ui.text{key = "name", t.name, role = "heading", weight = "bold", wrap = true},
 		ui.text{key = "description", desc, tone = "secondary", wrap = true},
 		N(ui.column, {key = "scope-card", gap = 9, pad = 12, bg = "rail", border = "line", radius = "radius.md"},
-			pair("defined", "Defined in", t["local"] and "Project" or "Global"), pair("host", "Host", t.owner or ""),
+			pair("defined", "Defined in", t["local"] and "Project" or "Global"), pair("host", "Host", host),
 			ui.text{key = "file-label", "Source file", tone = "muted"}, ui.text{key = "file", path or (source ~= "" and source or t.id), fg = "hi", wrap = true},
-			pair("global-default", "Global default", g.on and "On" or "Off"),
-			p.project and ui.text{key = "project", "Project · " .. p.project.label .. " · " .. (r.source or ""), tone = "secondary", wrap = true},
+			t.global and not t["local"] and pair("global-default", "Global default", g.on and "On" or "Off"),
+			p.project and t.here and ui.text{key = "project", "Project · " .. p.project.label .. " · " .. (r.source or ""), tone = "secondary", wrap = true},
 			#modes > 0 and ui.row{key = "activation", pad = 3, bg = "bg_field", radius = "radius.md", table.unpack(modes)}),
-		controls(p, t),
-		N(ui.row, {key = "actions", gap = 5, wrap = true},
-			edit and ui.button{key = "edit", label = file and "Edit here →" or "Open in editor →", bg = "hi", fg = "text_on_accent",
-				on_press = file and ui.intent("edit", {path = path, open = (file.doc or 0) == 0}) or deck.act("open_file", {path = path})},
-			ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})}),
+		edit and t.kind == "skills" and x.version and ui.row{key = "protection", gap = 5, align = "center",
+			ui.text{key = "label", "Global · Protect from Atlas edits", w = "grow", wrap = true},
+			ui.button{key = "lock", label = t.locked and "Locked" or "Unlocked", bg = "pop", border = "line",
+				on_press = deck.act("skill_write", {op = "update", name = x.name, expected_version = x.version, locked = not t.locked, unlock = t.locked == true})}},
+		edit and t.kind == "subagents" and ui.row{key = "profile-model", gap = 6, align = "center",
+			ui.field{key = "model", value = st.model_path == path and st.model or x.model or "", w = "grow", placeholder = "Model · Inherit", bg = "bg_field",
+				on_change = ui.intent("model", {path = path, hash = x.hash})},
+			ui.button{key = "model-save", label = "Save model", disabled = st.model_path ~= path,
+				on_press = deck.act("subagent_profile_set", {role = x.role or x.id, scope = x.scope, project_cwd = x.project_cwd, expected_path = path,
+					expected_hash = st.model_hash, model = st.model or ""})}},
+		not can_global and controls(p, t),
+		N(ui.row, {key = "actions", gap = 7, wrap = true},
+			edit and ui.button{key = "edit", label = "Edit here →", h = 30, pad = {0, 9}, bg = "hi", fg = "text_on_accent",
+				on_press = shared and ui.intent("edit", {path = path, open = (file.doc or 0) == 0}) or ui.intent("source", {path = path, kind = t.kind})},
+			can_global and ui.button{key = "default", label = verb .. "…", h = 30, pad = {0, 9}, border = "line", bg = "pop",
+				on_press = ui.intent("confirm", {id = t.id, current = g.on})},
+			t.global and ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})}),
+		confirm and ui.dialog{key = "global-confirm", modal = true, label = verb, w = 450, pad = 16, gap = 12, on_toggle = ui.intent("confirm"),
+			ui.text{key = "title", verb .. "?", weight = "bold"},
+			ui.text{key = "impact", "Change the default for " .. t.name .. " in all workspaces, including new ones. Explicit overrides stay as they are.", wrap = true},
+			ui.row{key = "confirm-actions", gap = 7, justify = "end", ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("confirm")},
+				ui.button{key = "apply", label = verb, bg = "hi", fg = "text_on_accent", on_press = ui.intent("confirm", {apply = t.id, current = g.on})}}},
 		st.trace == t.id and trace(p, st))
 end
 
 local function body(p, st, compact)
-	if st.overview then return overview(p, st, compact) end
+	if p.inventory or st.overview then return overview(p, st, compact) end
 	local project = not p.settings and st.scope == "project" and p.project and p.project.id or nil
 	local items, rows, selected = {}, {}, nil
 	for _, t in ipairs(p.items) do if matches(p, st, t, project) then
@@ -348,10 +463,12 @@ local function body(p, st, compact)
 	local grid = compact and ui.column or ui.row
 	return N(ui.column, {key = "tools", gap = 10, pad = p.settings and 0 or 10, grow = 1, role = "region", label = "Tool library"},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = compact},
-			ui.text{key = "title", "Tool library", role = "heading", weight = "bold", w = "grow"},
+			ui.column{key = "heading", w = "grow", gap = 3,
+				ui.text{key = "title", "Tool library", role = "heading", weight = "bold"},
+				ui.text{key = "subtitle", "Shared settings · " .. (p.project and "Global + " .. p.project.label or "Global"), tone = "muted"}},
 			undo and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
 			ui.button{key = "inventory", label = "All workspace tools", on_press = ui.intent("overview")},
-			not p.web and ui.button{key = "new", icon = "plus", label = st.new and "Cancel" or "New", bg = "pop", border = "line", on_press = ui.intent("new")}),
+			p.local_user and ui.button{key = "new", icon = "plus", label = st.new and "Cancel" or "New", bg = "pop", border = "line", h = 30, pad = {0, 10}, on_press = ui.intent("new", {crew = st.kind == "subagents"})}),
 		not p.settings and N(ui.row, {key = "scope", gap = 5, wrap = true},
 			p.project and chip("project", "Workspace", project ~= nil, ui.intent("scope", {scope = "project"})),
 			chip("global", "Library", not project, ui.intent("scope", {scope = "global"})),
@@ -363,40 +480,57 @@ local function body(p, st, compact)
 			ui.scroll{key = "list", w = not compact and "40%" or nil, h = compact and "40%" or "grow", gap = 2, pad = 7, role = "list",
 				ui.text{key = "count", #rows .. " RESULTS", tone = "muted", pad = 6}, table.unpack(rows)},
 			ui.separator{key = "divider"},
-			st.new and ui.scroll{key = "new-form", grow = 1, pad = 10, ui.use(st.kind == "subagents" and "deckhand.settings_crew" or "deckhand.settings_skills", {key = "create"})}
-				or detail(p, st, selected)})
+			st.new and ui.scroll{key = "new-form", grow = 1, pad = 10, gap = 8,
+				ui.row{key = "create-kind", gap = 4,
+					chip("create-skill", "New skill", not st.crew, ui.intent("create", {crew = false})),
+					chip("create-agent", "New profile", st.crew, ui.intent("create", {crew = true}))},
+				ui.use(st.crew and "deckhand.settings_crew" or "deckhand.settings_skills", {key = "create"})}
+				or detail(p, st, selected)},
+		not st.new and p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) and ui.use("deckhand.tool_editor", {key = "editor"}))
 end
 
 return ui.component{
 	id = "deckhand.tools",
 	state = {schema = 1, defaults = {scope = "project", query = "", kind = "all", harness = "", trace = "", compare = false, all = false,
-		show = "Available", filter = "All", workspace_query = ""}, persist = {"scope", "kind"}},
+		show = "Available", filter = "All", workspace_query = "", tracked = ""}, persist = {"scope", "kind"}},
 	select = function(v)
 		local t, s = v.tools or {}, v.settings or {}
-		local c, exts, paths, review = t.catalog or {}, {}, {}, {}
-		local root, docs = "", {}
-		for _, x in ipairs((v.docs or {}).items or {}) do
-			if x.path and x.kind == "editor" and (x.doc or 0) > 0 then docs[x.path] = x end
-		end
+		local c, exts, defs, review, items, seen = t.catalog or {}, {}, {}, {}, {}, {}
+		local fw = (v.status or {}).focus_widget
+		local settings = fw == "settings" or fw == "settings_tools"
+		local project = type(t.project) == "table" and t.project or nil
+		local local_user = (v.client or {}).platform == "macos"
 		for _, r in ipairs(s.items or {}) do
 			if (r.ext or "") ~= "" and type(r.value) == "boolean" then exts[r.ext] = r.value end
-			if r.id == "main_folder" then root = r.value or "" end
 		end
-		for _, x in ipairs(s.skills or {}) do if x.source == "deckhand" then
+		for _, x in ipairs(s.skills or {}) do if x.source == "deckhand" and x.status ~= "archived" then
 			review[x.name] = not x.trusted
-			if x.path then paths[x.name] = x.path:sub(1, 1) == "/" and x.path or (root ~= "" and root .. "/" .. x.path or nil) end
+			defs["skill:" .. x.name] = x
 		end end
-		return {docs = docs, items = c.items or {}, error = c.error, caps = t.caps or {}, adapters = t.adapters or {}, paths = paths, review = review,
+		for _, x in ipairs(c.items or {}) do items[#items + 1], seen[x.id] = x, true end
+		-- The native catalog lists built-in roles only. Include the user's actual
+		-- profiles without inventing catalog activation switches for those rows.
+		for _, x in ipairs(s.subagent_profiles or {}) do
+			local scoped = x.scope == "project"
+			if not x.archived and (not scoped or (project and x.project_cwd == project.workspace)) then
+				local id = (scoped and "profile:project:" or "subagent:") .. x.id
+				defs[id] = x
+				if settings and not seen[id] then items[#items + 1] = {id = id, name = x.name, kind = "subagents", ["local"] = scoped} end
+			end
+		end
+		local reply = local_user and (v.window or {}).last_result or {}
+		return {items = items, error = c.error, caps = t.caps or {}, adapters = t.adapters or {}, defs = defs, review = review,
 			compare = t.compare or {}, undo = t.undo or {}, exts = exts, docks = (v.workspaces or {}).docks or {}, projects = (v.workspaces or {}).items or {},
-			project = type(t.project) == "table" and t.project or nil, shared = (t.instructions or {}).shared or {},
-			web = (v.client or {}).platform == "web", settings = (v.status or {}).focus_widget == "settings"}
+			project = project, shared = (t.instructions or {}).shared or {}, local_user = local_user, edit = (reply.data or {}).edit,
+			web = (v.client or {}).platform == "web", settings = settings, inventory = (v.status or {}).left_tab == "inventory" and not settings,
+			machines = (v.workspaces or {}).machines or {}, session = (v.tabs or {}).session_title or ""}
 	end,
 	render = function(p, st) return body(p, st, false) end,
 	compact = function(p, st) return body(p, st, true) end,
 	intents = {
 		search = function(st, a) if a.overview then st.workspace_query = a.value or "" else st.query = a.value or "" end end,
 		scope = function(st, a) st.scope = a.scope end,
-		kind = function(st, a) st.kind = a.kind end,
+		kind = function(st, a) st.kind, st.query, st.new = a.kind, "", false end,
 		harness = function(st, a) st.harness = a.id end,
 		trace = function(st, a) st.trace, st.selected = a.id or "", a.id end,
 		select = function(st, a) st.selected, st.trace, st.new, st.edit = a.id, "", false, nil end,
@@ -405,11 +539,21 @@ return ui.component{
 		show = function(st, a) st.show, st.open = a.name or st.show, not st.open end,
 		overview = function(st) st.overview = not st.overview end,
 		filter = function(st, a) st.filter = a.name end,
-		workspace = function(st, a)
-			st.scope, st.overview = "project", false
-			deck.actions.dispatch(deck.act("select_project", {project_id = a.project}))
+		workspace = function(st, a) st.workspace, st.hidden, st.inspected, st.manage, st.only = a.key, false, true, nil, nil end,
+		inspector = function(st, a) st.hidden, st.inspected = a.hide, not a.hide end,
+		manage = function(st, a) st.manage, st.only = a.key, a.id end,
+		track = function(st, a) st.choosing, st.tracked = not st.choosing, a.id or st.tracked end,
+		new = function(st, a) st.new, st.crew = not st.new, a.crew end,
+		create = function(st, a) st.crew = a.crew end,
+		source = function(st, a)
+			st.editing = a.path
+			deck.actions.dispatch(deck.act(a.kind == "skills" and "skill_list" or "subagent_profiles_get", {edit_path = a.path}))
 		end,
-		new = function(st) st.new = not st.new end,
+		model = function(st, a) st.model_path, st.model_hash, st.model = a.path, a.hash, a.value or "" end,
+		confirm = function(st, a)
+			st.confirm, st.default = a.id, a.current
+			if a.apply then deck.actions.dispatch(act(0, a.apply, a.current and "off" or "on")) end
+		end,
 		edit = function(st, a)
 			st.edit = a.path
 			if a.open then deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true})) end

@@ -318,7 +318,8 @@ w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
 		testing.expect(t, !h.profiles[p].recovery, "not the recovery tree")
 		for c, i in W10_COMPONENTS {
 			// ui.use places the component under a slot node of that key, its root taking the key too
-			slot := first_key(tr, c)
+			slot: u32
+			for k in keyed(tr, c) do if tr.nodes[k].kind == .Slot { slot = k; break } // not the embedded Instructions inside Settings
 			root := slot != 0 ? tr.nodes[slot].first_child : 0
 			testing.expectf(t, slot != 0 && tr.nodes[slot].kind == .Slot && root != 0 && tr.nodes[root].kind == kinds[i] && uiir.str_get(tr, tr.nodes[root].key) == c,
 				"profile %d: %s renders its %v", p, c, kinds[i])
@@ -340,7 +341,25 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
 	D :: PROFILE_DESKTOP
-	SECTIONS := [?]string{"general", "appearance", "inspector", "notifications", "browser", "harnesses", "instructions", "tools", "templates", "crew", "skills", "atlas", "jobs", "machines", "web", "safety", "agent_access", "keyboard", "edit_ui", "updates"}
+	SECTIONS := [?]string{"appearance", "inspector", "notifications", "browser", "harnesses", "instructions", "tools", "atlas", "jobs", "machines", "safety"}
+	SUBPAGES := [?][2]string{
+		{"appearance", "updates"}, {"appearance", "keyboard"}, {"appearance", "edit_ui"}, {"harnesses", "templates"}, {"harnesses", "crew"},
+		{"harnesses", "skills"}, {"harnesses", "overlays"}, {"atlas", "learning"}, {"machines", "web"}, {"safety", "agent_access"},
+		{"safety", "confirmations"}, {"safety", "policies"}, {"safety", "mods"},
+	}
+	// A direct Tool library request overrides the current page, not the next normal opening.
+	initial := &h.profiles[D].tree
+	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Instructions"))
+	w10_view(&h, "status", `{"focus_widget":"settings_tools"}`)
+	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Tool library"))
+	w10_view(&h, "status", `{"focus_widget":"settings"}`)
+	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Instructions"))
+	w10_view(&h, "status", `{"focus_widget":"settings_tools"}`)
+	press(t, &h, D, find_in(initial, "rail", "section:atlas"), "go from direct tools to Atlas")
+	testing.expect(t, effect_has(&h, `"action":"set_focus"`, `"widget":"settings"`))
+	host_effects_clear(&h)
+	w10_view(&h, "status", `{"focus_widget":"settings"}`)
+	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Atlas"))
 	// always: every row in exactly one section; sometimes: every section opens (the bespoke ones place their components)
 	seen := make(map[string]int, context.temp_allocator)
 	for sid in SECTIONS {
@@ -352,7 +371,18 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
 		for id, n in placed(tr) do seen[id] += n
 		switch sid {
-		case "instructions", "agent_access", "edit_ui", "tools", "templates": testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
+		case "instructions", "tools": testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
+		}
+		for pair in SUBPAGES {
+			if pair[0] != sid do continue
+			id := pair[1]
+			if !press(t, &h, D, find_in(tr, "content", fmt.tprintf("sub:%s", id)), id) do continue
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			for key, n in placed(tr) do seen[key] += n
+			switch id {
+			case "agent_access", "edit_ui", "templates", "crew", "skills", "policies", "overlays": testing.expectf(t, first_key(tr, id) != 0, "%s places its component", id)
+			}
+			press(t, &h, D, first_key(tr, "back"), "back to section")
 		}
 	}
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
@@ -370,10 +400,14 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		got := search(t, &h, label)
 		testing.expectf(t, got[r.id] == 1, "searching %q finds %s", label, r.id)
 	}
-	names := [?]string{"General", "Appearance", "Inspector", "Notifications", "Sessions & files", "Harnesses", "Instructions", "Tool library", "Templates", "Crew & Subagents", "Skills", "Atlas", "Job defaults", "Machines & SSH", "Web & Phone", "Safety & Policies", "Agent Access", "Keyboard & Menus", "Edit UI", "Updates"}
+	names := [?]string{"Appearance", "Inspector", "Notifications", "Sessions & files", "Harnesses", "Instructions", "Tool library", "Atlas", "Job defaults", "Machines", "Safety"}
 	for name, i in names {
 		search(t, &h, name)
 		testing.expectf(t, find_in(&h.profiles[D].tree, "results", fmt.tprintf("goto:%s", SECTIONS[i])) != 0, "searching %q finds its section", name)
+	}
+	for pair in SUBPAGES {
+		search(t, &h, pair[1])
+		testing.expectf(t, find_in(&h.profiles[D].tree, "results", fmt.tprintf("goto:%s", pair[1])) != 0, "search finds %s", pair[1])
 	}
 	// the empty query is no search: a section, and no results
 	all := search(t, &h, "")
@@ -391,11 +425,9 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	search(t, &h, "control")
 	testing.expect(t, has(texts_in(&h.profiles[D].tree, "setting:control_token", "here"), "Only you, at this Mac"), "control_token: this Mac only")
 
-	// Esc unwinds one layer: the search, then the section, then Settings (the keyboard goes back)
+	// Esc unwinds one layer: the search, then Settings (the keyboard goes back)
 	press(t, &h, D, first_key(&h.profiles[D].tree, "back"), "esc: the search")
 	testing.expect(t, first_key(&h.profiles[D].tree, "results") == 0, "the search is gone")
-	testing.expect_value(t, len(h.effects), 0)
-	press(t, &h, D, first_key(&h.profiles[D].tree, "back"), "esc: the section")
 	testing.expect_value(t, len(h.effects), 0)
 	press(t, &h, D, first_key(&h.profiles[D].tree, "esc"), "esc: Settings")
 	testing.expectf(t, effect_has(&h, `"action":"set_focus"`, `"widget":""`), "closing Settings gives the keyboard back: %v", h.effects[:])
@@ -413,7 +445,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	host_activate(&h, PROFILE_COMPACT)
 	C :: PROFILE_COMPACT
 	press(t, &h, C, first_key(&h.profiles[C].tree, "back"), "compact: back to the section list")
-	testing.expect(t, first_key(&h.profiles[C].tree, "section:general") != 0, "the section list")
+	testing.expect(t, first_key(&h.profiles[C].tree, "section:appearance") != 0, "the section list")
 	for sid in SECTIONS {
 		tr := &h.profiles[C].tree
 		if !press(t, &h, C, find_in(tr, "content", fmt.tprintf("section:%s", sid)), sid) do continue

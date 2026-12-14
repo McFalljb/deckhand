@@ -82,27 +82,33 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			tr := &h.profiles[p].tree
 			for key in ([]string{"breadcrumb", "scope-tag", "esc", "done"}) do testing.expectf(t, waveb_find(tr, key) != 0, "chrome: %s", key)
 			if p == PROFILE_DESKTOP {
-				for key in ([]string{"general", "harnesses", "atlas", "machines"}) {
+				for key in ([]string{"appearance", "harnesses", "atlas", "machines"}) {
 					testing.expect(t, waveb_find(tr, fmt.tprintf("group:%s", key)) != 0, key)
 					n := tr.nodes[waveb_find(tr, fmt.tprintf("section:%s", key))]
 					testing.expect(t, uiir.str_get(tr, n.icon) != "", key)
 				}
 				// The 860 pt scene leaves about 660 pt below search and above the footer.
 				rail := waveb_find(tr, "nav/rail")
-				height := 0
+				height, sections := 0, 0
 				for i := tr.nodes[rail].first_child; i != 0; i = tr.nodes[i].next_sibling {
 					n := tr.nodes[i]
+					if n.kind == .Tab do sections += 1
 					height += int(tr.nodes[rail].layout.gap)
 					height += n.kind == .Tab ? int(n.layout.h.v) : 16 + int(n.layout.pad[0] + n.layout.pad[2])
 				}
-				testing.expectf(t, rail != 0 && height <= 660, "all rail sections through Updates must fit: %d pt", height)
+				testing.expect_value(t, sections, 11)
+				testing.expectf(t, rail != 0 && height <= 660, "all rail sections through Safety must fit: %d pt", height)
 			}
 			section :: proc(t: ^testing.T, h: ^Host, p: u8, id: string) {
 				key := fmt.tprintf("section:%s", id)
-				if waveb_find(&h.profiles[p].tree, key) == 0 do waveb_fire(t, h, p, "back")
+				for step in 0 ..< 2 { // compact: subpage → section → list
+					if waveb_find(&h.profiles[p].tree, key) != 0 do break
+					waveb_fire(t, h, p, "back")
+				}
 				waveb_fire(t, h, p, key)
 			}
-			section(t, &h, p, "web")
+			section(t, &h, p, "machines")
+			waveb_fire(t, &h, p, "sub:web")
 			code := waveb_find(tr, "pair-code")
 			if platform == "macos" {
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[code].text), "135-246")
@@ -113,6 +119,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				assert(host_set_view(&h, "atlas", `{"safety":{"mods_paused":false},"mods":{"items":[{"id":"demo","name":"Demo","status":"pending_approval","version":"1","hash":"abc"}]}}`))
 				host_update(&h)
 				section(t, &h, p, "safety")
+				waveb_fire(t, &h, p, "sub:mods")
 				for key in ([]string{"approve", "reload", "reload_all", "disable", "revert", "pause_mods"}) {
 					i := waveb_find(tr, key)
 					local_only := key == "approve" || key == "reload" || key == "reload_all"
@@ -141,13 +148,17 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--verbose"}`)
 			waveb_fire(t, &h, p, "save:pi_default_flags", "press", "", `"action":"set_harness_flags"`, `"harness":"pi"`, `"flags":"--verbose"`)
 			waveb_fire(t, &h, p, "default:work", "press", "", `"action":"set_claude_account_default"`, `"account":"work"`)
+			waveb_fire(t, &h, p, "sub:overlays")
 			waveb_fire(t, &h, p, "save:pin", "press", "", `"action":"harness_overlay_set"`, `"row_id":"pi"`, `"min_version":"1.0.0"`)
 			section(t, &h, p, "appearance")
 			waveb_fire(t, &h, p, "look:study06", "press", "", `"action":"set_theme"`, `"name":"study06"`)
 			section(t, &h, p, "safety")
 			waveb_fire(t, &h, p, "dial_mods:strict", "press", "", `"action":"set_safety_dial"`, `"area":"mods"`, `"level":"strict"`)
+			waveb_fire(t, &h, p, "sub:confirmations")
 			waveb_fire(t, &h, p, "script:fs_write:trusted", "press", "", `"action":"set_confirm_policy"`, `"class":"fs_write"`, `"caller":"script"`, `"mode":"trusted"`)
 			waveb_fire(t, &h, p, "shell:always", "press", "", `"action":"set_close_confirm"`, `"tab_kind":"shell"`, `"rule":"always"`)
+			waveb_fire(t, &h, p, "back")
+			waveb_fire(t, &h, p, "sub:policies")
 			waveb_fire(t, &h, p, "edit:retry", "press", "", `"action":"policy_list"`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"last_result":{"command":"policy_list","ok":true,"data":{"policies":[{"id":"retry","kind":"exact_retry_blocker","enabled":true,"threshold":3,"shadow_mode":true,"scope_harnesses":"pi"}]}}}`))
@@ -156,6 +167,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			testing.expect(t, !strings.contains(shadow, "restarts"), "saving preserves an existing shadow period")
 			waveb_fire(t, &h, p, "toggle:retry", "toggle", "", `"action":"policy_set"`, `"kind":"exact_retry_blocker"`, `"enabled":false`, `"scope_harnesses":"pi"`)
 			section(t, &h, p, "atlas")
+			waveb_fire(t, &h, p, "sub:learning")
 			waveb_fire(t, &h, p, "input:agent_name", "change", `{"value":"Pilot"}`)
 			waveb_fire(t, &h, p, "save:agent_name", "press", "", `"action":"set_agent_name"`, `"name":"Pilot"`)
 			waveb_fire(t, &h, p, "control:review_model")
@@ -173,7 +185,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			section(t, &h, p, "machines")
 			waveb_fire(t, &h, p, "input:target", "change", `{"value":"dev@build"}`)
 			waveb_fire(t, &h, p, "control:machine_add", "press", "", `"action":"machine_add"`, `"target":"dev@build"`)
-			section(t, &h, p, "skills")
+			section(t, &h, p, "harnesses")
+			waveb_fire(t, &h, p, "sub:skills")
 			waveb_fire(t, &h, p, "verify:check", "press", "", `"action":"skill_verify"`, `"name":"check"`)
 			waveb_fire(t, &h, p, "actions/remove")
 			testing.expect_value(t, len(h.effects), 0)
@@ -194,7 +207,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				testing.expect_value(t, waveb_find(tr, "editor/confirm"), 0)
 				testing.expect(t, waveb_find(tr, "shared-editor") == 0 && waveb_find(tr, "shared/edit") != 0, "one confirmation closes the editor")
 			}
-			section(t, &h, p, "crew")
+			section(t, &h, p, "harnesses")
+			waveb_fire(t, &h, p, "sub:crew")
 			waveb_fire(t, &h, p, "archive:custom", "press", "", `"action":"subagent_profile_archive"`, `"role":"custom"`, `"archived":true`)
 			section(t, &h, p, "tools")
 			for key in ([]string{"list", "detail", "inherit", "on", "off"}) do testing.expectf(t, waveb_find(tr, key) != 0, "tool library: %s", key)

@@ -48,19 +48,29 @@ return ui.component{
 		local rows, full = {}, {}
 		for _, x in ipairs(p.full) do full[x.id] = x end
 		for i, x in ipairs(p.rows) do
-			local policy = full[x.id]
-			rows[#rows + 1] = ui.column{key = "policy:" .. i, gap = 6,
+			local policy = st.editing == x.id and full[x.id] or nil
+			rows[#rows + 1] = ui.column{key = "policy:" .. i, gap = 8, pad = 14, bg = "bg_panel", border = "line", radius = "radius.md",
 				ui.row{key = "head", wrap = true, gap = 6,
-					ui.text{key = "name", x.id .. " · " .. x.name, weight = "medium"},
+					ui.text{key = "name", (x.name:gsub("_", " ")) .. " · " .. x.id, weight = "semibold", wrap = true},
 					ui.badge{key = "state", x.enabled and "Enabled" or "Disabled", tone = x.enabled and "done" or "muted"},
-					p.local_user and not policy and ui.button{key = "edit:" .. x.id, label = "Edit…", on_press = deck.act("policy_list", {})} or false},
+					p.local_user and ui.button{key = "edit:" .. x.id, label = policy and "Cancel" or "Edit…", on_press = ui.intent("edit", {id = x.id, close = policy ~= nil})} or false},
 				ui.text{key = "summary", x.summary or "", tone = "secondary", wrap = true},
 				p.local_user and policy and editor(st, policy) or false}
 		end
-		rows[#rows + 1] = p.local_user and editor(st) or ui.text{key = "here", "Only you, at this Mac", tone = "muted"}
-		return ui.column{key = "policies", gap = 10, ui.text{key = "title", "Policies & guardrails", weight = "semibold"}, table.unpack(rows)}
+		if st.creating and p.local_user then table.insert(rows, 1, editor(st)) end
+		return ui.column{key = "policies", gap = 14,
+			p.local_user and ui.button{key = "new", label = st.creating and "Cancel" or "New policy", icon = not st.creating and "plus" or nil,
+				on_press = ui.intent("new")} or ui.text{key = "here", "Only you, at this Mac", tone = "muted"}, table.unpack(rows)}
 	end,
 	intents = {
+		new = function(st) st.creating, st.editing = not st.creating, nil end,
+		edit = function(st, a)
+			st.creating, st.editing = false, nil
+			if not a.close then
+				st.editing = a.id
+				deck.actions.dispatch(deck.act("policy_list", {}))
+			end
+		end,
 		pick = function(st, a) st[a.key] = a.value end,
 		note = function(st, a) st.notes[a.id] = a.value end,
 	},

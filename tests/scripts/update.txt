@@ -42,14 +42,14 @@ eventually
 assert_no_node deckhand.update_bar/what
 key comma cmd
 eventually
-clicknode rail/section:updates
+clicknode rail/section:appearance
+eventually
+clicknode sub:updates
 eventually
 assert_node update-status/version/current Deckhand 0.1.0
 clicknode update_actions/check
 waitstate 10000 update.dismissed false
 shot update/settings-updates
-clicknode header/esc
-eventually
 clicknode header/esc
 eventually
 assert_state focus.kind terminal

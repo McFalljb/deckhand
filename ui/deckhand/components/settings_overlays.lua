@@ -15,9 +15,9 @@ local function form(st, x)
 	field("install_cmd", "Install command", content.install_cmd)
 	field("update_cmd", "Update command", content.update_cmd)
 	local pending = x.status == "pending"
-	return ui.column{key = "overlay:" .. id, gap = 8, pad = 12, border = "line", radius = "radius.md", bg = "bg_panel",
+	return ui.column{key = "overlay:" .. id, gap = 12, pad = 14, border = "line", radius = "radius.md", bg = "bg_panel",
 		ui.text{key = "title", x.id and (x.harness .. " · " .. x.row_id .. " · " .. (x.status or "") .. " · " .. (x.scope or "")) or "New overlay", weight = "semibold", wrap = true},
-		ui.column{key = "fields", gap = 5, table.unpack(fields)},
+		ui.column{key = "fields", gap = 9, table.unpack(fields)},
 		ui.row{key = "actions", gap = 6, wrap = true,
 			ui.button{key = "save:" .. id, label = x.id and "Save as new overlay" or "Create overlay", bg = "sel", disabled = not args.harness or not args.row_id or not (args.min_version or args.install_cmd or args.update_cmd), on_press = deck.act("harness_overlay_set", args)},
 			pending and ui.button{key = "approve", label = "Approve", on_press = deck.act("harness_overlay_approve", {overlay_id = id})} or false,
@@ -32,10 +32,14 @@ return ui.component{
 	render = function(p, st)
 		local rows = {}
 		if p.local_user then
+			rows[1] = ui.button{key = "new", label = st.creating and "Cancel" or "New overlay", on_press = ui.intent("new")}
+			if st.creating then rows[#rows + 1] = form(st, {}) end
 			for _, x in ipairs(p.rows) do rows[#rows + 1] = form(st, x) end
-			rows[#rows + 1] = form(st, {})
 		else rows[1] = ui.text{key = "here", "Only you, at this Mac", tone = "muted"} end
-		return ui.column{key = "overlays", gap = 10, ui.text{key = "title", "Harness overlays", weight = "semibold"}, table.unpack(rows)}
+		return ui.column{key = "overlays", gap = 14, ui.text{key = "intro", "Propose version requirements and install or update commands for review.", tone = "muted", wrap = true}, table.unpack(rows)}
 	end,
-	intents = {input = function(st, a) st.values[a.key] = a.value end},
+	intents = {
+		new = function(st) st.creating = not st.creating end,
+		input = function(st, a) st.values[a.key] = a.value end,
+	},
 }

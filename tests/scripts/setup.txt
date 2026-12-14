@@ -27,7 +27,7 @@ assert_state settings.setup_seen true
 assert_state settings.home_dir $homedir/notes/agents-demo
 assert_state settings.folders.jobs.path $homedir/notes/agents-demo/jobs
 assert_state settings.notes_env.value $homedir/notes/agents-demo
-# chats in a folder of their own (Settings › General › Chats folder…): ~/Chats, which has a chat
+# chats in a folder of their own (Settings › Sessions & files › Chats folder…): ~/Chats, which has a chat
 ui_command {"type":"set_folder","kind":"chats","path":"$homedir/Chats"}
 assert_result ok true
 assert_state settings.folders.chats.path $homedir/Chats
@@ -46,11 +46,15 @@ command {"type":"set_home_dir","path":"$homedir"}
 assert_result error not allowed for this caller
 command {"type":"set_folder","kind":"jobs","path":"$homedir"}
 assert_result error not allowed for this caller
-# Settings › General › Set up Deckhand's Open… reopens it, the main folder in its field; Skip
+# Settings › Appearance › Set up Deckhand's Open… reopens it, the main folder in its field; Skip
 # closes it, nothing changes
 key comma cmd
 eventually
 assert_state focus.id settings
+type set up deckhand
+eventually
+clicknode jump:setup
+eventually
 clicknode setting:setup/control:setup
 eventually
 assert_state focus.id setup

@@ -288,8 +288,6 @@ assert_not_drawn sk-ant-api03
 shot jobs/settings-light
 clicknode header/esc
 eventually
-clicknode header/esc
-eventually
 assert_state focus.kind terminal
 ui_command {"type":"set_appearance","mode":"dark"}
 wait 500

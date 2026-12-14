@@ -184,7 +184,8 @@ w15_update_bar_and_settings :: proc(t: ^testing.T) {
 	// Settings › Updates, both profiles
 	w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0,"focus_widget":"settings"}`)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-		w15_section(t, &h, p, "updates")
+		w15_section(t, &h, p, "appearance")
+		w15_fire(t, &h, p, "press", "", "deckhand.settings", "sub:updates")
 		w15_set(&h, "settings", w15_updates(`"phase":"none","offered":true,"can_install":true`))
 		box := []string{"deckhand.settings", "update-status", "update_actions"}
 		for c in ([][2]string{{"check", "update_check"}, {"download", "update_download"}, {"later", "update_later"}, {"skip", "update_skip"}}) {

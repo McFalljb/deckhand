@@ -10,17 +10,23 @@ eventually
 assert_state focus.id settings
 assert_menu settings_tab checked
 assert_focused nav/header/search
-assert_node nav/rail WORKSPACE|General|Appearance|Inspector|Notifications|Sessions & files|CODING|Harnesses|Instructions|Tool library|Templates|Crew & Subagents|Skills|ATLAS & AUTOMATION|Atlas|Job defaults|SYSTEM|Machines & SSH|Web & Phone|Safety & Policies|Agent Access|Keyboard & Menus|Edit UI|Updates
-assert_node header/breadcrumb Settings / General
-assert_node header/scope-tag This Mac
+assert_node nav/rail WORKSPACE|Appearance|Inspector|Notifications|Sessions & files|CODING|Harnesses|Instructions|Tool library|ATLAS & AUTOMATION|Atlas|Job defaults|SYSTEM|Machines|Safety
+assert_node header/breadcrumb Settings / Instructions
+assert_node header/scope-tag Shared + proj
 assert_node header/esc ✕
 assert_node footer/done Done
-assert_drawn Set up Deckhand
+assert_drawn Shared AGENTS.md
 shot settings/page-dark
 assert_drawn Return to proj
 clicknode rail/section:instructions
 eventually
 shot settings/instructions-dark
+clicknode rail/section:atlas
+eventually
+assert_node header/breadcrumb Settings / Atlas
+assert_node header/scope-tag Global
+assert_drawn Atlas learns
+shot settings/atlas-dark
 clicknode rail/section:tools
 eventually
 assert_drawn Inherit
@@ -45,11 +51,22 @@ assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
 shot settings/agents-dark
 # The last rail sections must be clickable without scrolling or searching.
-clicknode rail/section:updates
+clicknode rail/section:safety
+eventually
+assert_not_drawn Create policy
+clicknode sub:policies
+eventually
+assert_drawn New policy
+assert_not_drawn Create policy
+clicknode rail/section:appearance
+eventually
+clicknode sub:updates
 eventually
 assert_node update_actions/check Check for updates
 assert_drawn Deckhand development build
-clicknode rail/section:keyboard
+clicknode header/back
+eventually
+clicknode sub:keyboard
 eventually
 assert_drawn Keyboard & Menus
 # ---- the search follows each key: a pi extension's switch, the user's toggle for the pi tabs
@@ -108,15 +125,13 @@ assert_state focus.id shortcuts
 assert_drawn Keyboard & Menus
 assert_drawn ⌘,
 shot settings/keyboard-dark
-clicknode rail/section:general
+clicknode rail/section:appearance
 eventually
 assert_state focus.id settings
-assert_drawn Set up Deckhand
+assert_drawn Reduce motion
 # (the click keeps the keyboard off the search: a tab takes no focus)
 assert_focused -
-# ---- Esc: the section (back to General), then Settings itself (the keyboard to the pane)
-clicknode header/back
-eventually
+# ---- Close Settings itself (the keyboard returns to the pane)
 clicknode header/esc
 eventually
 assert_state focus.kind terminal
@@ -175,7 +190,7 @@ assert_result ok false
 ui_command {"type":"set_appearance","mode":"light"}
 key comma cmd
 eventually
-clicknode rail/section:general
+clicknode rail/section:appearance
 eventually
 assert_window light
 shot settings/page-light

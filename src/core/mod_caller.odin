@@ -180,7 +180,7 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	     "memory_search", "memory_open",
 	     "editor_state", "list_dir", "find_files", "changes_list", "notifications_list",
 	     "session_info", "app_declared", "app_events", "app_screenshot",
-	     "pi_wait_idle", "claude_wait_idle":
+	     "pi_wait_idle", "claude_wait_idle", "harness_capabilities", "catalog_list":
 		return .Read_State, true
 
 	// .Focus: opening/focusing views, sessions, tabs, panes

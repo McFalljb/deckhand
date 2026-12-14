@@ -1,0 +1,538 @@
+package core
+
+// W08 harness services (harness_caps.odin, tool_catalog.odin, setup_templates.odin): the
+// capability matrix invariant, the resolver against a reference twin over every small
+// combination, fail-closed refusals that leave the files as they were, instruction plans and
+// stale evidence after an external edit, live-synced templates with local overrides and grouped,
+// conflict-aware undo, and an invented harness adapter working through the same generic paths.
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import jg "../jsonguard"
+
+@(private = "file")
+W8_Env :: struct {
+	using ir: IR_Env,
+	proj_b:   string,
+	proj_c:   string,
+	home_dir: string,
+}
+
+@(private = "file")
+w8_begin :: proc(t: ^testing.T, tag: string) -> W8_Env {
+	e := W8_Env{ir = ir_env_begin(t, tag)}
+	e.proj_b = fmt.tprintf("%s/proj-b", e.root)
+	e.proj_c = fmt.tprintf("%s/proj-c", e.root)
+	e.home_dir = fmt.tprintf("%s/home", e.root)
+	for d in ([]string{e.proj_b, e.proj_c, e.home_dir, fmt.tprintf("%s/instructions", e.notes)}) do os.make_directory_all(d)
+	append(&state.projects, Project{id = 43, name = "b", cwd = e.proj_b})
+	append(&state.projects, Project{id = 44, name = "c", cwd = e.proj_c})
+	w08_reset(e.data_root)
+	catalog_skill_source = false
+	customization_home_override = e.home_dir
+	testing.cleanup(t, proc(p: rawptr) {
+		customization_home_override = ""
+		catalog_skill_source = true
+		w08_reset()
+	}, nil)
+	return e
+}
+
+@(private = "file")
+w8_def :: proc(id, kind: string, default_on := false) -> Tool_Def {
+	return {id = id, name = id, kind = kind, owner = "user", origin = "test", review = "approved", default_on = default_on}
+}
+
+// Writes the catalog's definitions directly (as a user-created catalog file would hold them).
+@(private = "file")
+w8_seed_catalog :: proc(t: ^testing.T, defs: []Tool_Def) {
+	f := Catalog_File{v = CATALOG_VERSION}
+	f.defs = make([dynamic]Tool_Def, context.temp_allocator)
+	append(&f.defs, ..defs)
+	testing.expect(t, tk_write(catalog_file_path(), w08_encode(f)))
+}
+
+@(private = "file")
+w8_obj :: proc(t: ^testing.T, r: Result, loc := #caller_location) -> json.Object {
+	testing.expectf(t, r.ok, "command failed: %s", r.error, loc = loc)
+	if !r.ok do return nil
+	v, err := jg.parse_string(r.data, allocator = context.temp_allocator)
+	testing.expectf(t, err == nil, "bad JSON %v: %s", err, r.data, loc = loc)
+	o, _ := v.(json.Object)
+	return o
+}
+
+@(private = "file")
+w8_find :: proc(arr: json.Value, key, val: string) -> json.Object {
+	a, _ := arr.(json.Array)
+	for x in a {
+		o, _ := x.(json.Object)
+		if s, _ := o[key].(json.String); s == val do return o
+	}
+	return nil
+}
+
+@(private = "file")
+w8_str :: proc(o: json.Object, key: string) -> string {
+	s, _ := o[key].(json.String)
+	return s
+}
+
+// A tool's resolution in catalog_list.
+@(private = "file")
+w8_res :: proc(t: ^testing.T, project: u64, harness, id: string, loc := #caller_location) -> json.Object {
+	o := w8_obj(t, run_command(Catalog_List{project_id = project, harness = harness}, {kind = .UI}), loc)
+	tool := w8_find(o["tools"], "name", id)
+	testing.expectf(t, tool != nil, "%s not listed", id, loc = loc)
+	r, _ := tool["resolution"].(json.Object)
+	return r
+}
+
+@(private = "file")
+w8_bool :: proc(o: json.Object, key: string) -> bool {
+	b, _ := o[key].(json.Boolean)
+	return bool(b)
+}
+
+@(private = "file")
+w8_num :: proc(o: json.Object, key: string) -> int {
+	f, _ := o[key].(json.Float)
+	return int(f)
+}
+
+@(private = "file")
+w8_read :: proc(path: string) -> string {
+	b, _ := os.read_entire_file(path, context.temp_allocator)
+	return string(b)
+}
+
+@(private = "file")
+w8_templates_check :: proc(t: ^testing.T, loc := #caller_location) {
+	tf, _, _, err := templates_load()
+	testing.expect_value(t, err, "", loc = loc)
+	testing.expect_value(t, setup_templates_check(&tf), "", loc = loc)
+}
+
+@(test)
+w08_harness_caps_matrix_invariants :: proc(t: ^testing.T) {
+	testing.expect_value(t, harness_caps_check(), "")
+	// one row per kind for every built-in adapter (5 x 7)
+	for a in HARNESS_ADAPTERS_BUILTIN {
+		for k in Cap_Kind {
+			_, ok := harness_caps_row(a.id, k)
+			testing.expectf(t, ok, "%s has no %v row", a.id, k)
+		}
+		mods, _ := harness_caps_row(a.id, .Mods)
+		testing.expectf(t, mods.ops == {}, "%s: mods are not agent tools", a.id)
+	}
+	// Claude user MCP is informational: externally managed, never a toggle.
+	mcp, _ := harness_caps_row("claude", .MCP)
+	testing.expect(t, .Externally_Managed in mcp.ops && mcp.ops & {.Local_Activate, .Session_Select, .Edit, .Create} == {} && mcp.apply == .None)
+	// The invariant refuses a fake toggle, timing without the operation, and a mod "tool".
+	bad := []Harness_Capability_Row{
+		{harness = "x", kind = .MCP, ops = {.Inspect, .Externally_Managed, .Local_Activate}},
+		{harness = "x", kind = .Skills, ops = {.Inspect, .Local_Activate}, apply = .Reload},
+		{harness = "x", kind = .Mods, ops = {.Inspect}},
+		{harness = "x", kind = .Skills, ops = {.Local_Activate}, apply = .Live},
+		{harness = "x", kind = .Skills, ops = {.Inspect, .Local_Activate}, apply = .None},
+	}
+	for r in bad do testing.expectf(t, harness_caps_row_problem(r) != "", "accepted %v", r)
+	// Registration refuses a built-in id, a bad id, a row the invariant refuses; leaves nothing behind.
+	before := len(harness_adapters())
+	testing.expect(t, harness_adapter_register({id = "pi"}, nil) != "")
+	testing.expect(t, harness_adapter_register({id = "Bad Id"}, nil) != "")
+	testing.expect(t, harness_adapter_register({id = "w8x"}, bad[:1]) != "")
+	testing.expect_value(t, len(harness_adapters()), before)
+	testing.expect_value(t, harness_caps_check(), "")
+}
+
+// The reference twin of the resolver's precedence (tool_catalog.odin header).
+@(private = "file")
+w8_ref :: proc(default_on: bool, global, ws: Activation_Mode, template, locked: bool, restriction, harness_case: int) -> (bool, Resolve_Source) {
+	switch harness_case {
+	case 2: return false, .External
+	case 3, 4: return false, .Unsupported
+	}
+	if restriction != 0 do return false, .Restricted
+	g := global == .Inherit ? default_on : global == .On
+	if locked do return g, .Lock
+	if ws != .Inherit do return ws == .On, template ? .Template : .Workspace
+	return g, .Global
+}
+
+@(test)
+w08_resolver_precedence_truth_table :: proc(t: ^testing.T) {
+	root := tk_dir(t, "w8tt")
+	ws := fmt.tprintf("%s/ws", root)
+	other := fmt.tprintf("%s/other", root)
+	os.make_directory_all(ws)
+	os.make_directory_all(other)
+	HARNESS := [5]struct {harness, kind: string}{{"", "skills"}, {"pi", "skills"}, {"claude", "mcp"}, {"codex", "subagents"}, {"nosuch", "skills"}}
+	hits: [Resolve_Source]int
+	n := 0
+	for default_on in ([]bool{false, true}) do for global in Activation_Mode do for wsm in Activation_Mode do for template in ([]bool{false, true}) do for locked in ([]bool{false, true}) do for restriction in 0 ..< 5 do for hc in 0 ..< 5 {
+		d := w8_def("tool:x", HARNESS[hc].kind, default_on)
+		d.locked = locked
+		switch restriction {
+		case 1: d.review_required, d.review = true, "needs_review"
+		case 2: d.invalid = true
+		case 3: d.projects = make([dynamic]string, context.temp_allocator); append(&d.projects, other)
+		case 4: d.models = make([dynamic]string, context.temp_allocator); append(&d.models, "haiku")
+		}
+		f := Catalog_File{v = 1}
+		f.globals = make([dynamic]Catalog_Entry, context.temp_allocator)
+		f.workspaces = make([dynamic]Catalog_Workspace, context.temp_allocator)
+		catalog_put(&f.globals, d.id, global, "user")
+		w := catalog_workspace(&f, ws, create = true)
+		catalog_put(&w.tools, d.id, wsm, template ? "template:t1" : "user")
+		defs := []Tool_Def{d}
+		r := catalog_resolve(&f, defs, {ws, HARNESS[hc].harness, ""}, d.id)
+		want_on, want_src := w8_ref(default_on, global, wsm, template, locked, restriction, hc)
+		if r.on != want_on || r.source != want_src {
+			testing.expectf(t, false, "default=%v global=%v ws=%v template=%v locked=%v restriction=%d harness=%v: got %v/%v want %v/%v (%s)", default_on, global, wsm, template, locked, restriction, HARNESS[hc], r.on, r.source, want_on, want_src, r.reason)
+		}
+		// always: a blocked tool is never on, whatever the preferences say
+		if r.source <= .Restricted do testing.expect(t, !r.on)
+		hits[r.source] += 1
+		n += 1
+	}
+	testing.expect_value(t, n, 2 * 3 * 3 * 2 * 2 * 5 * 5)
+	for src in Resolve_Source do if src != .Missing do testing.expectf(t, hits[src] > 0, "%v never hit", src)
+	// a project inside the scope and a matching model pass; a local definition stays local
+	d := w8_def("tool:y", "skills", true)
+	d.projects = make([dynamic]string, context.temp_allocator)
+	append(&d.projects, ws)
+	d.models = make([dynamic]string, context.temp_allocator)
+	append(&d.models, "haiku")
+	f := Catalog_File{v = 1}
+	testing.expect_value(t, catalog_resolve(&f, []Tool_Def{d}, {ws, "pi", "anthropic/claude-haiku-4-5"}, d.id).source, Resolve_Source.Global)
+	testing.expect_value(t, catalog_resolve(&f, []Tool_Def{d}, {other, "pi", "anthropic/claude-haiku-4-5"}, d.id).source, Resolve_Source.Restricted)
+	l := w8_def("tool:local", "skills", true)
+	l.project = ws
+	testing.expect_value(t, catalog_resolve(&f, []Tool_Def{l}, {ws, "pi", ""}, l.id).source, Resolve_Source.Global)
+	testing.expect_value(t, catalog_resolve(&f, []Tool_Def{l}, {other, "pi", ""}, l.id).source, Resolve_Source.Missing)
+	testing.expect_value(t, catalog_resolve(&f, []Tool_Def{l}, {ws, "pi", ""}, "tool:none").source, Resolve_Source.Missing)
+}
+
+@(test)
+w08_catalog_fail_closed_refusals_and_undo :: proc(t: ^testing.T) {
+	e := w8_begin(t, "w8cat")
+	locked := w8_def("skill:locked", "skills", true)
+	locked.locked = true
+	review := w8_def("skill:review", "skills")
+	review.review_required, review.review = true, "needs_review"
+	w8_seed_catalog(t, []Tool_Def{locked, review, w8_def("skill:a", "skills"), w8_def("skill:on", "skills", true), w8_def("prompt:p", "prompts", true)})
+	ui := Caller{kind = .UI}
+	path := catalog_file_path()
+	seeded := w8_read(path)
+
+	// A lock refuses a workspace change and leaves the file as it was.
+	r := run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:locked", mode = "off"}, ui)
+	testing.expect(t, !r.ok && strings.contains(r.error, "locked"), r.error)
+	testing.expect_value(t, w8_read(path), seeded)
+	// Unknown tool, bad mode, web caller: refused, unchanged.
+	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:nope", mode = "on"}, ui).ok)
+	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:a", mode = "maybe"}, ui).ok)
+	testing.expect_value(t, w8_read(path), seeded)
+
+	// A preference over a restriction is kept but never bypasses it (fail closed).
+	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:review", mode = "on"}, ui)
+	testing.expect(t, r.ok, r.error)
+	res := w8_res(t, 42, "pi", "skill:review")
+	testing.expect(t, w8_bool(res, "on") == false && w8_str(res, "source") == "restricted", fmt.tprint(res))
+
+	// Workspace On, then undo restores the exact previous file.
+	before := w8_read(path)
+	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:a", mode = "on"}, ui)
+	o := w8_obj(t, r)
+	cid := u64(w8_num(o, "change_id"))
+	res = w8_res(t, 42, "pi", "skill:a")
+	testing.expect(t, w8_bool(res, "on") == true && w8_str(res, "source") == "workspace", fmt.tprint(res))
+	testing.expect(t, w8_bool(w8_res(t, 43, "pi", "skill:a"), "on") == false)
+	u := run_command(Ledger_Undo{change_id = cid}, ui)
+	testing.expect(t, u.ok, u.error)
+	testing.expect_value(t, w8_read(path), before)
+	// Re-adding a tool whose global default is on stores Inherit, not a pinned On.
+	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:on", mode = "off"}, ui)
+	testing.expect(t, r.ok)
+	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:on", mode = "on"}, ui)
+	res = w8_res(t, 42, "pi", "skill:on")
+	testing.expect(t, w8_str(res, "source") == "global" && w8_bool(res, "on") == true, fmt.tprint(res))
+
+	// Runtime: no tab = configured; a tab on an older digest = pending reload (pi); the same = loaded.
+	testing.expect_value(t, w8_str(res, "runtime"), "configured")
+	catalog_note_applied(e.proj_dir, "pi", "old")
+	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "skill:on"), "runtime"), "pending_reload")
+	lo := w8_obj(t, run_command(Catalog_List{project_id = 42, harness = "pi"}, ui))
+	catalog_note_applied(e.proj_dir, "pi", w8_str(lo, "digest"))
+	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "skill:on"), "runtime"), "confirmed_loaded")
+	catalog_note_applied(e.proj_dir, "claude", "old")
+	testing.expect_value(t, w8_str(w8_res(t, 42, "claude", "prompt:p"), "runtime"), "restart_required")
+	// Claude applies skills by itself and reports nothing: Unknown stays unknown.
+	testing.expect_value(t, w8_str(w8_res(t, 42, "claude", "skill:on"), "runtime"), "unknown")
+
+	// trace and compare name every workspace
+	tr := w8_obj(t, run_command(Catalog_List{trace = "skill:on", compare = true}, ui))
+	trace, _ := tr["trace"].(json.Object)
+	testing.expect(t, w8_find(trace["in"], "workspace", e.proj_dir) != nil, fmt.tprint(tr))
+
+	// An unreadable catalog fails closed: every command refuses, nothing is overwritten.
+	testing.expect(t, tk_write(path, "{broken"))
+	testing.expect(t, !run_command(Catalog_List{project_id = 42}, ui).ok)
+	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:a", mode = "on"}, ui).ok)
+	testing.expect_value(t, w8_read(path), "{broken")
+}
+
+@(test)
+w08_instruction_plan_layers_and_stale_evidence :: proc(t: ^testing.T) {
+	// Pure: each adapter's own order; native project file not duplicated; replace drops shared.
+	shared := Instruction_Source{"/n/AGENTS.md", "shared rules\n", true}
+	project := Instruction_Source{"/p/AGENTS.md", "project rules\n", true}
+	add := Instruction_Source{"/n/CLAUDE.md", "claude only\n", true}
+	pi, perr := instruction_plan_resolve({harness = "pi", workspace = "/p", shared = shared, project = project})
+	testing.expect_value(t, perr, "")
+	testing.expect_value(t, pi.managed_text, "shared rules\n")
+	for l in pi.layers do if l.kind == .Project do testing.expect_value(t, l.delivery, Instruction_Delivery.Native)
+	cl, _ := instruction_plan_resolve({harness = "claude", workspace = "/p", shared = shared, project = project, addition = add, addition_mode = .Append})
+	testing.expect_value(t, cl.managed_text, "shared rules\n\nproject rules\n\nclaude only\n")
+	// Editing the Claude addition does not change pi.
+	add2 := add
+	add2.text = "claude changed\n"
+	cl2, _ := instruction_plan_resolve({harness = "claude", workspace = "/p", shared = shared, project = project, addition = add2, addition_mode = .Append})
+	pi2, _ := instruction_plan_resolve({harness = "pi", workspace = "/p", shared = shared, project = project, addition = add2, addition_mode = .Inherit})
+	testing.expect(t, cl2.managed_digest != cl.managed_digest && pi2.managed_digest == pi.managed_digest)
+	rep, _ := instruction_plan_resolve({harness = "claude", shared = shared, addition = add, addition_mode = .Replace, natives = []Instruction_Source{{"/h/CLAUDE.md", "native\n", true}}})
+	testing.expect_value(t, rep.managed_text, "claude only\n")
+	testing.expect(t, len(rep.conflicts) > 0)
+	dup, _ := instruction_plan_resolve({harness = "claude", shared = shared, natives = []Instruction_Source{{"/h/CLAUDE.md", "shared rules\n", true}}})
+	testing.expect_value(t, dup.managed_text, "")
+	_, uerr := instruction_plan_resolve({harness = "nosuch"})
+	testing.expect(t, uerr != "")
+
+	// Real files through the command: apply, evidence fresh; an external edit makes it stale at once.
+	e := w8_begin(t, "w8ins")
+	ui := Caller{kind = .UI}
+	idir := fmt.tprintf("%s/instructions", e.notes)
+	testing.expect(t, tk_write(fmt.tprintf("%s/AGENTS.md", idir), "global rules\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/CLAUDE.md", idir), "claude addition\n"))
+	native := fmt.tprintf("%s/CLAUDE.md", e.proj_dir)
+	testing.expect(t, tk_write(native, "project claude native\n"))
+	o := w8_obj(t, run_command(Instruction_Plan{project_id = 42, harness = "claude", apply = true}, ui))
+	testing.expect(t, w8_bool(o, "partial") == false, fmt.tprint(o))
+	target := w8_find(o["targets"], "harness", "claude")
+	testing.expect_value(t, w8_str(target, "status"), "applied")
+	dest := w8_str(target, "destination")
+	testing.expect_value(t, w8_read(dest), "global rules\n\nclaude addition\n")
+	cid := u64(w8_num(target, "change_id"))
+	plan_ev :: proc(t: ^testing.T) -> json.Object {
+		o := w8_obj(t, run_command(Instruction_Plan{project_id = 42, harness = "claude"}, {kind = .UI}))
+		p := w8_find(o["plans"], "harness", "claude")
+		ev, _ := p["evidence"].(json.Object)
+		return ev
+	}
+	testing.expect_value(t, w8_str(plan_ev(t), "status"), "fresh")
+	testing.expect(t, tk_write(native, "edited outside Deckhand\n"))
+	ev := plan_ev(t)
+	testing.expect(t, w8_str(ev, "status") == "stale" && strings.contains(w8_str(ev, "reason"), native), fmt.tprint(ev))
+	testing.expect(t, tk_write(native, "project claude native\n"))
+	testing.expect_value(t, w8_str(plan_ev(t), "status"), "fresh")
+	testing.expect(t, tk_write(dest, "tampered\n"))
+	testing.expect_value(t, w8_str(plan_ev(t), "status"), "stale")
+	// The destination was changed after apply: undo refuses rather than overwrite it.
+	testing.expect(t, !run_command(Ledger_Undo{change_id = cid}, ui).ok)
+	testing.expect_value(t, w8_read(dest), "tampered\n")
+
+	// Partial application per target: one destination unwritable, the others still applied.
+	pi_dest := instruction_plan_destination("pi", e.proj_dir)
+	os.make_directory_all(pi_dest) // a folder where the file goes
+	o = w8_obj(t, run_command(Instruction_Plan{project_id = 42, apply = true}, ui))
+	testing.expect(t, w8_bool(o, "partial") == true, fmt.tprint(o))
+	testing.expect_value(t, w8_str(w8_find(o["targets"], "harness", "pi"), "status"), "failed")
+	testing.expect_value(t, w8_str(w8_find(o["targets"], "harness", "codex"), "status"), "applied")
+}
+
+@(test)
+w08_template_live_sync_overrides_and_grouped_undo :: proc(t: ^testing.T) {
+	e := w8_begin(t, "w8tpl")
+	ui := Caller{kind = .UI}
+	review := w8_def("skill:r", "skills")
+	review.review_required, review.review = true, "needs_review"
+	w8_seed_catalog(t, []Tool_Def{w8_def("skill:a", "skills"), w8_def("skill:b", "skills"), w8_def("prompt:c", "prompts"), review, w8_def("mcp:x", "mcp")})
+	cpath, tpath := catalog_file_path(), templates_file_path()
+
+	// References only: a malformed or secret-looking selection is refused.
+	testing.expect(t, !run_command(Setup_Template_Save{name = "Bad", harness = "claude", selections = []string{"token=sk-secret"}}, ui).ok)
+	testing.expect(t, !run_command(Setup_Template_Save{name = "Bad", harness = "nosuch"}, ui).ok)
+
+	o := w8_obj(t, run_command(Setup_Template_Save{name = "Review setup", harness = "claude", selections = []string{"skill:a=on", "skill:b=off", "skill:r=on", "skill:gone=on", "mcp:x=on"}}, ui))
+	id := w8_str(o, "id")
+	testing.expect_value(t, id, "review-setup")
+	for p in ([]u64{42, 43}) {
+		testing.expect(t, run_command(Setup_Template_Apply{template_id = id, project_id = p}, ui).ok)
+	}
+	ap := w8_obj(t, run_command(Setup_Template_Apply{template_id = id, project_id = 44, mode = "pinned"}, ui))
+	pv, _ := ap["preview"].(json.Object)
+	want := [?][2]string{{"skill:a", "applies"}, {"skill:b", "applies"}, {"skill:r", "blocked"}, {"skill:gone", "missing"}, {"mcp:x", "unmanaged"}}
+	for kv in want do testing.expectf(t, w8_str(w8_find(pv["items"], "id", kv[0]), "status") == kv[1], "%s: %v", kv[0], pv)
+	w8_templates_check(t)
+
+	// A local override in project 42.
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:a", mode = "off"}, ui).ok)
+	// Edit (rev 2) without sync: the preview says what would happen, nothing moves.
+	cat_before_edit := w8_read(cpath)
+	o = w8_obj(t, run_command(Setup_Template_Save{id = id, name = "Review setup", harness = "claude", selections = []string{"skill:a=on", "skill:b=on", "prompt:c=on"}}, ui))
+	testing.expect(t, w8_num(o, "rev") == 2 && w8_num(o, "sync_change_id") == 0, fmt.tprint(o))
+	testing.expect_value(t, w8_str(w8_find(w8_find(o["previews"], "project_id", e.proj_dir)["items"], "id", "skill:a"), "status"), "overridden_locally")
+	testing.expect_value(t, w8_read(cpath), cat_before_edit)
+
+	cat_pre, tpl_pre := w8_read(cpath), w8_read(tpath)
+	s := w8_obj(t, run_command(Setup_Template_Sync{template_id = id}, ui))
+	sync_cid := u64(w8_num(s, "change_id"))
+	testing.expect(t, sync_cid > 0 && w8_num(s, "synced") == 2, fmt.tprint(s))
+	w8_templates_check(t)
+	// Live B follows; A keeps its override; pinned C stays at rev 1.
+	on :: proc(t: ^testing.T, p: u64, id: string) -> bool {return w8_bool(w8_res(t, p, "claude", id), "on") == true}
+	testing.expect(t, on(t, 43, "skill:a") && on(t, 43, "skill:b") && on(t, 43, "prompt:c"))
+	testing.expect(t, !on(t, 42, "skill:a") && on(t, 42, "skill:b") && on(t, 42, "prompt:c"))
+	testing.expect(t, on(t, 44, "skill:a") && !on(t, 44, "skill:b") && !on(t, 44, "prompt:c"))
+	testing.expect_value(t, w8_str(w8_res(t, 43, "claude", "skill:b"), "source"), "template")
+
+	// One undo restores every project and the links exactly (one group over both files).
+	u := run_command(Ledger_Undo{change_id = sync_cid}, ui)
+	testing.expect(t, u.ok, u.error)
+	testing.expect_value(t, w8_read(cpath), cat_pre)
+	testing.expect_value(t, w8_read(tpath), tpl_pre)
+	w8_templates_check(t)
+	testing.expect(t, !on(t, 43, "prompt:c"))
+
+	// A later edit makes the sync's undo refuse (conflict-aware), and nothing moves.
+	s = w8_obj(t, run_command(Setup_Template_Sync{template_id = id}, ui))
+	sync_cid = u64(w8_num(s, "change_id"))
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 43, tool_id = "skill:b", mode = "off"}, ui).ok)
+	mid_c, mid_t := w8_read(cpath), w8_read(tpath)
+	testing.expect(t, !run_command(Ledger_Undo{change_id = sync_cid}, ui).ok)
+	testing.expect(t, w8_read(cpath) == mid_c && w8_read(tpath) == mid_t)
+	// The override made after the sync is kept by the next sync.
+	s = w8_obj(t, run_command(Setup_Template_Sync{template_id = id}, ui))
+	testing.expect(t, !on(t, 43, "skill:b"))
+
+	// An out-of-band edit of the catalog after a sync: undo refuses and keeps the edit.
+	s = w8_obj(t, run_command(Setup_Template_Sync{template_id = id}, ui))
+	sync_cid = u64(w8_num(s, "change_id"))
+	edited := strings.concatenate({w8_read(cpath), " "}, context.temp_allocator)
+	testing.expect(t, tk_write(cpath, edited))
+	testing.expect(t, !run_command(Ledger_Undo{change_id = sync_cid}, ui).ok)
+	testing.expect_value(t, w8_read(cpath), edited)
+
+	// Unknown keys (a credential smuggled into the file) are never written back.
+	tp := w8_read(tpath)
+	testing.expect(t, tk_write(tpath, strings.concatenate({`{"credentials":"sk-secret",`, tp[1:]}, context.temp_allocator)))
+	testing.expect(t, run_command(Setup_Template_Save{id = id, name = "Review setup", harness = "claude", selections = []string{"skill:a=on"}}, ui).ok)
+	testing.expect(t, !strings.contains(w8_read(tpath), "sk-secret"))
+
+	// Unlink keeps the project's activations as its own.
+	testing.expect(t, run_command(Setup_Template_Unlink{project_id = 43}, ui).ok)
+	testing.expect_value(t, w8_str(w8_res(t, 43, "claude", "skill:a"), "source"), "workspace")
+	w8_templates_check(t)
+}
+
+// Release-Preflight §4: an invented local harness with terminals, instructions and one tool kind
+// (prompts), no runtime acknowledgement and no reload, through setup, Context, Tools, templates,
+// instructions and recovery with no harness-specific code.
+@(test)
+w08_unfamiliar_fixture_adapter_proof :: proc(t: ^testing.T) {
+	ID :: "fixturebox"
+	// No branch names it, and the generic services name no harness at all.
+	for src in ([]string{#load("harness_caps.odin", string), #load("tool_catalog.odin", string), #load("setup_templates.odin", string)}) {
+		testing.expect(t, !strings.contains(src, ID))
+	}
+	for src in ([]string{#load("tool_catalog.odin", string), #load("setup_templates.odin", string)}) {
+		for h in ([]string{`"pi"`, `"claude"`, `"codex"`, `"agy"`, `"copilot"`}) do testing.expectf(t, !strings.contains(src, h), "a generic service names %s", h)
+	}
+	e := w8_begin(t, "w8fx")
+	ui := Caller{kind = .UI}
+	reg :: proc() -> string {
+		return harness_adapter_register(
+			{id = ID, name = "Fixture Box", terminals = true, instruction_order = []Instruction_Layer_Kind{.Shared, .Project, .Harness_Addition, .Native_Unmanaged}, native_files = []string{"FIXTURE.md"}},
+			[]Harness_Capability_Row{
+				{harness = ID, kind = .Instructions, ops = {.Inspect, .Edit, .Local_Activate}, apply = .Next_Launch},
+				{harness = ID, kind = .Prompts, ops = {.Inspect, .Create, .Edit, .Local_Activate, .Session_Select}, apply = .Next_Launch},
+			},
+		)
+	}
+	testing.expect_value(t, reg(), "")
+	defer harness_adapter_unregister(ID)
+	testing.expect_value(t, harness_caps_check(), "")
+
+	// Setup: the same projection, the same keys as a built-in adapter.
+	keys :: proc(o: json.Object) -> string {
+		ks := make([dynamic]string, context.temp_allocator)
+		for k in o do append(&ks, k)
+		slice_sort_strings(ks[:])
+		return strings.join(ks[:], ",", context.temp_allocator)
+	}
+	fx := w8_obj(t, run_command(Harness_Capabilities{harness = ID}, ui))
+	pi := w8_obj(t, run_command(Harness_Capabilities{harness = "pi"}, ui))
+	fa, _ := fx["adapters"].(json.Array)
+	pa, _ := pi["adapters"].(json.Array)
+	testing.expect(t, len(fa) == 1 && len(pa) == 1)
+	testing.expect_value(t, keys(fa[0].(json.Object)), keys(pa[0].(json.Object)))
+	testing.expect_value(t, keys(w8_find(fa[0].(json.Object)["rows"], "kind", "prompts")), keys(w8_find(pa[0].(json.Object)["rows"], "kind", "prompts")))
+
+	// Tools and Context: prompts resolve; skills are unsupported; Unknown stays unknown.
+	w8_seed_catalog(t, []Tool_Def{w8_def("prompt:c", "prompts", true), w8_def("skill:a", "skills", true)})
+	r := w8_res(t, 42, ID, "prompt:c")
+	testing.expect(t, w8_bool(r, "on") == true && w8_str(r, "runtime") == "configured" && w8_str(r, "apply") == "next_launch", fmt.tprint(r))
+	testing.expect_value(t, w8_str(w8_res(t, 42, ID, "skill:a"), "source"), "unsupported")
+	lo := w8_obj(t, run_command(Catalog_List{project_id = 42, harness = ID}, ui))
+	catalog_note_applied(e.proj_dir, ID, w8_str(lo, "digest")) // even the same digest is no evidence
+	testing.expect_value(t, w8_str(w8_res(t, 42, ID, "prompt:c"), "runtime"), "unknown")
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "prompt:c", mode = "off"}, ui).ok)
+	testing.expect(t, w8_bool(w8_res(t, 42, ID, "prompt:c"), "on") == false)
+
+	// Templates.
+	o := w8_obj(t, run_command(Setup_Template_Save{name = "Fixture", harness = ID, selections = []string{"prompt:c=on", "skill:a=on"}}, ui))
+	tid := w8_str(o, "id")
+	ap := w8_obj(t, run_command(Setup_Template_Apply{template_id = tid, project_id = 43}, ui))
+	pv, _ := ap["preview"].(json.Object)
+	testing.expect_value(t, w8_str(w8_find(pv["items"], "id", "prompt:c"), "status"), "applies")
+	testing.expect_value(t, w8_str(w8_find(pv["items"], "id", "skill:a"), "status"), "blocked")
+	testing.expect_value(t, w8_str(w8_res(t, 43, ID, "prompt:c"), "source"), "template")
+
+	// Instructions: its own order, its native file, evidence invalidated by an external edit.
+	testing.expect(t, tk_write(fmt.tprintf("%s/instructions/AGENTS.md", e.notes), "global\n"))
+	testing.expect(t, tk_write(fmt.tprintf("%s/instructions/%s.md", e.notes, ID), "fixture addition\n"))
+	native := fmt.tprintf("%s/FIXTURE.md", e.proj_dir)
+	testing.expect(t, tk_write(native, "fixture native\n"))
+	ip := w8_obj(t, run_command(Instruction_Plan{project_id = 42, harness = ID, apply = true}, ui))
+	plan := w8_find(ip["plans"], "harness", ID)
+	testing.expect_value(t, w8_str(plan, "managed_text"), "global\n\nfixture addition\n")
+	testing.expect(t, w8_find(plan["layers"], "path", native) != nil)
+	testing.expect_value(t, w8_str(w8_find(ip["targets"], "harness", ID), "status"), "applied")
+	testing.expect(t, tk_write(native, "changed\n"))
+	ip = w8_obj(t, run_command(Instruction_Plan{project_id = 42, harness = ID}, ui))
+	ev, _ := w8_find(ip["plans"], "harness", ID)["evidence"].(json.Object)
+	testing.expect_value(t, w8_str(ev, "status"), "stale")
+
+	// Recovery: the adapter goes away — refusals and blocked items, nothing written or lost —
+	// then comes back and everything resolves again.
+	testing.expect(t, harness_adapter_unregister(ID))
+	cat := w8_read(catalog_file_path())
+	testing.expect(t, !run_command(Catalog_List{project_id = 42, harness = ID}, ui).ok)
+	sp := w8_obj(t, run_command(Setup_Template_Sync{template_id = tid, preview = true}, ui))
+	testing.expect_value(t, w8_str(w8_find(w8_find(sp["previews"], "project_id", e.proj_b)["items"], "id", "prompt:c"), "status"), "blocked")
+	testing.expect_value(t, w8_read(catalog_file_path()), cat)
+	testing.expect_value(t, reg(), "")
+	testing.expect_value(t, w8_str(w8_res(t, 43, ID, "prompt:c"), "source"), "template")
+	testing.expect_value(t, harness_caps_check(), "")
+}
+
+@(private = "file")
+slice_sort_strings :: proc(s: []string) {
+	for i in 1 ..< len(s) {
+		for j := i; j > 0 && s[j] < s[j - 1]; j -= 1 do s[j], s[j - 1] = s[j - 1], s[j]
+	}
+}

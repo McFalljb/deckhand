@@ -95,10 +95,11 @@ harness_run_now :: proc() -> Harness_Run_Live {
 	return {term_id = r.term_id, item = r.item, action = r.action, command = r.command, status = r.status, exit = r.exit}
 }
 
-// Each tick, while a window is attached over core.sock: state.live again, if it changed (made
+// Each tick, while a window is attached (over core.sock or in process): state.live again, if it changed (made
 // in the temp allocator to compare, then again in an arena of its own).
 core_live_tick :: proc() {
-	if !window_link_is_sock() do return
+	// any window's link: in process too, the window's replica is what its Lua UI reads
+	if !window_attached() do return
 	// a hub (another machine's core) shows this machine's checklist on its row: looked at once per
 	// hub link, and again when the login shell's answer about pi comes
 	if window_link_hub() || window_link_web() { // a browser shows it too: which coding agents are installed here

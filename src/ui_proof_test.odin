@@ -1324,6 +1324,9 @@ w14_r1_first_run_setup :: proc(t: ^testing.T) {
 	field := proof_id(tree, "folder", proof_find(tree, "deckhand.setup"))
 	if !testing.expect(t, field != 0 && proof_find(tree, "overlay:setup") != 0, "Set up Deckhand's dialog and its folder field") do return
 	testing.expect(t, proof_find(tree, "harness:pi") != 0 && proof_find(tree, "harness:claude") != 0, "the agents found are listed")
+	// each by its own name (pi is pi, never Claude Code)
+	wj := ui_bridge_window_json(state)
+	testing.expectf(t, strings.contains(wj, `{"id":"pi","name":"pi",`) && strings.contains(wj, `{"id":"claude","name":"Claude Code",`), "the agents' names: %s", wj)
 	// a click in the field, typed text: the field's
 	r, rok := proof_box(&b, field)
 	testing.expect(t, rok, "the field is laid out")
@@ -1334,8 +1337,11 @@ w14_r1_first_run_setup :: proc(t: ^testing.T) {
 	for c in "/tmp/notes" do testing.expectf(t, proof_ev(.CHAR, ch = c), "%c is the field's", c)
 	text, _, _ := ui_tree_field(&b.tree_state, field)
 	testing.expect_value(t, text, "/tmp/notes")
-	// Enter: the main folder set with the sheet's close
+	// Enter: the main folder set with the sheet's close (typed since the last frame: the field's
+	// Change now, its Submit with the next frame, as the tree built after the Change has it)
 	testing.expect(t, proof_ev(.KEY_DOWN, .ENTER), "Enter is the field's")
+	proof_frame(t, &b, "the submit's frame")
+	ui_bridge_drain(&b) // (the live window drains after each frame)
 	testing.expectf(t, slice.contains(proof_opened[:], "home:/tmp/notes:true"), "Finish set the main folder and closes the sheet (%v, %v)", proof_opened[:], b.host.diags[:])
 	// Skip: closed, seen
 	proof_frame(t, &b, "after finish")

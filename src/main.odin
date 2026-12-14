@@ -786,18 +786,9 @@ event :: proc(e: ^sapp.Event) {
 	// the Lua tree takes the pointer and the keys it wants first; ⌘ chords and what it leaves go
 	// on to the window's own handling (ui_host_bridge.odin)
 	if ui_bridge_live_event(e) {
-		if e.type == .MOUSE_DOWN { // DBG
-			h := surface_hit(e.mouse_x, e.mouse_y)
-			if h != nil {
-				b := ui_bridge_live
-				it, ok := b.tree_state.items[h.node]
-				fmt.println("DBG tree took down", e.mouse_x, e.mouse_y, h.node, ok, it.role, ok ? script_node_path(b.tree_state.tree, it.index) : "", ok ? b.tree_state.tree.nodes[it.index].kind : nil, h.layer)
-			} else do fmt.println("DBG tree took down, no hit")
-		}
 		app.redraw = true
 		return
 	}
-	if e.type == .MOUSE_DOWN do fmt.println("DBG down past tree", e.mouse_x, e.mouse_y, overlay_active(), toast_event != nil) // DBG
 	if e.type == .KEY_DOWN {
 		// ⌘K the palette, ⌘J Atlas, ⌘, Settings, ⌘/ the keyboard's section of Settings, ⇧⌘N a new session
 		switch {

@@ -1,8 +1,7 @@
 #!/bin/sh
 # Every right-click menu, row by row, in test mode (tests/scripts/menus.txt):
-# each row's effect, or the toast that says why it could not. Session rows
-# (Open group, listing, ⓘ), sort menus, project rows, the "+" menu, the Files
-# tab, the editor, the worktree switcher, a job row.
+# each row's effect. The Bridge's session rows and project headers, the tab
+# strip's tabs, the IDE's Project Files rows, the editor's text.
 # Fixtures: a fake HOME and pi store (a session file WITH pi-subagents'
 # same-named folder beside it, a session without a header), a git project
 # with a worktree and files, a notes folder with one job, a fake pi for

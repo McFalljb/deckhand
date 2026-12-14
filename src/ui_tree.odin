@@ -291,6 +291,11 @@ uit_clip :: proc(s: string, max_w: f32, weight: u16) -> string {
 UI_Tree_Field :: struct {
 	field: Text_Field,
 	dirty: bool, // typed since the node's text was last taken (a draft)
+	live:  bool, // typed since the last frame: its Change goes with the next one (uit_field_edited)
+	sent:  bool, // the draft as it is went as a Change (leaving the field does not send it again)
+	// Enter came before that Change went: the Change now, the Submit with the next frame's tree
+	// (built after the Change: an action that names the typed value names it then)
+	submit: bool,
 }
 
 UI_Tree_Role :: enum u8 {Node, Split_Handle, Scroll, Recover}
@@ -350,6 +355,7 @@ UI_Tree_State :: struct {
 	scroll:      map[uiir.Node_Id][2]f32,
 	splits:      map[u64]f32, // ratio by split key (layout.split_ratio_key, else the node id)
 	split_base:  map[u64]f32, // the children's grow share when the hand set that ratio (uit_split_ratio)
+	split_sent:  map[u64]u64, // the view revision a hand's ratio was committed at (uit_split_commit)
 	collapsed:   map[uiir.Node_Id]bool, // tree items folded
 	fades:       map[uiir.Node_Id]Fade, // hover transitions
 	hover:       uiir.Node_Id,
@@ -360,6 +366,7 @@ UI_Tree_State :: struct {
 	focus_chain: [dynamic]uiir.Node_Id, // the focused node's ancestors and itself, in the tree it was last seen in
 	drag:        uiir.Node_Id, // the split whose handle is dragged
 	drag_grab:   f32, // where on its handle the press was (from the handle's leading edge, framebuffer px)
+	drag_moved:  bool, // the drag moved its handle (a release then commits the ratio; a click alone does not)
 	marked:      [dynamic]u8, // IME composition in the focused field
 	ime_caret:   int,
 	theme:       UI_Tree_Theme,
@@ -414,6 +421,7 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s.scroll = make(map[uiir.Node_Id][2]f32, allocator)
 	s.splits = make(map[u64]f32, allocator)
 	s.split_base = make(map[u64]f32, allocator)
+	s.split_sent = make(map[u64]u64, allocator)
 	s.collapsed = make(map[uiir.Node_Id]bool, allocator)
 	s.fades = make(map[uiir.Node_Id]Fade, allocator)
 	s.focus_chain = make([dynamic]uiir.Node_Id, allocator)
@@ -429,6 +437,7 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.scroll)
 	delete(s.splits)
 	delete(s.split_base)
+	delete(s.split_sent)
 	delete(s.collapsed)
 	delete(s.fades)
 	delete(s.focus_chain)
@@ -494,6 +503,9 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	clear(&dead_keys)
 	for k in s.split_base do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.split_base, k)
+	clear(&dead_keys)
+	for k in s.split_sent do if k not_in keys do append(&dead_keys, k)
+	for k in dead_keys do delete_key(&s.split_sent, k)
 	if s.hover not_in live do s.hover = 0
 	if s.active not_in live do s.active = 0
 	if s.drag not_in live do s.drag = 0
@@ -679,6 +691,16 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 			tf_insert(&f.field, text)
 			f.field.cursor = uit_snap(tf_text(&f.field), min(cur, len(f.field.buf)))
 			f.field.anchor = f.field.cursor
+		}
+		// typed since the last frame and still not the tree's text: its Change, once per frame
+		// (against this tree's generation: the keys of one frame never make the next stale)
+		if f.live {
+			f.live = false
+			if f.dirty && t.nodes[idx].events[.Change] != 0 do f.sent = uit_dispatch(state, idx, .Change, tf_text(&f.field))
+		}
+		if f.submit {
+			f.submit = false
+			if t.nodes[idx].events[.Submit] != 0 do uit_dispatch(state, idx, .Submit, tf_text(&f.field))
 		}
 	}
 	win := reg.win
@@ -870,16 +892,17 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 	d.layout.layoutDirection = row ? .LeftToRight : .TopToBottom
 	#partial switch n.kind {
 	case .Row, .Column, .Focus_Group, .Slot, .None, .Tabs:
-		// ALIGN: stretch, center, flex-end, flex-start, baseline (cross axis); JUSTIFY: start,
-		// center, end, ... (main axis). A row centres its children by default (uitree.css).
+		// ALIGN (cross axis) and JUSTIFY (main axis) as the Lua VM writes them (UI_ALIGN_NAMES:
+		// 0 unset, start, center, end, stretch, between; Clay has no stretch or between: start).
+		// A row centres its children by default (uitree.css).
 		cross := l.align
-		if cross == 0 && row do cross = 1
+		if cross == 0 && row do cross = 2
 		main := l.justify
-		ax := [5]clay.LayoutAlignmentX{.Left, .Center, .Right, .Left, .Left}
-		ay := [5]clay.LayoutAlignmentY{.Top, .Center, .Bottom, .Top, .Top}
-		mx := [5]clay.LayoutAlignmentX{.Left, .Center, .Right, .Left, .Center}
-		my := [5]clay.LayoutAlignmentY{.Top, .Center, .Bottom, .Top, .Center}
-		c, m := int(min(cross, 4)), int(min(main, 4))
+		ax := [6]clay.LayoutAlignmentX{.Left, .Left, .Center, .Right, .Left, .Left}
+		ay := [6]clay.LayoutAlignmentY{.Top, .Top, .Center, .Bottom, .Top, .Top}
+		mx := ax
+		my := ay
+		c, m := int(min(cross, 5)), int(min(main, 5))
 		if row do d.layout.childAlignment = {mx[m], ay[c]}
 		else do d.layout.childAlignment = {ax[c], my[m]}
 	}
@@ -1441,14 +1464,18 @@ uit_grow_ratio :: proc(t: ^uiir.Tree, i: u32) -> f32 {
 
 // Split i's ratio as shown: the hand's (a drag, a key) while its children's grow weights stay what
 // they were when it was set; once they move (the drag's set_split came back from the core, an
-// equalize, another window) the weights' share again.
+// equalize, another window), or a view newer than the one it was committed at comes with the same
+// weights (the core refused it, or it changed nothing), the weights' share again.
 uit_split_ratio :: proc(s: ^UI_Tree_State, i: u32) -> f32 {
 	key := uit_split_key(s.tree.nodes[i])
 	g := uit_grow_ratio(s.tree, i)
 	if r, ok := s.splits[key]; ok {
-		if b, has := s.split_base[key]; !has || b == g do return r
+		rev, sent := s.split_sent[key]
+		settled := sent && s.tree.view_rev > rev
+		if b, has := s.split_base[key]; (!has || b == g) && !settled do return r
 		delete_key(&s.splits, key)
 		delete_key(&s.split_base, key)
+		delete_key(&s.split_sent, key)
 	}
 	return g
 }
@@ -1458,7 +1485,9 @@ uit_split_ratio :: proc(s: ^UI_Tree_State, i: u32) -> f32 {
 @(private = "file")
 uit_split_commit :: proc(s: ^UI_Tree_State, i: u32) {
 	if s.tree.nodes[i].events[.Change] == 0 do return
-	uit_dispatch(s, i, .Change, fmt.tprintf("%.4f", uit_split_ratio(s, i)))
+	if uit_dispatch(s, i, .Change, fmt.tprintf("%.5f", uit_split_ratio(s, i))) { // (the core's per_100k)
+		s.split_sent[uit_split_key(s.tree.nodes[i])] = s.tree.view_rev
+	}
 }
 
 // A split's ratio set from a drag or a key: within [0.1, 0.9] and leaving each pane its least
@@ -1468,6 +1497,7 @@ uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
 	t := s.tree
 	n := &t.nodes[i]
 	s.split_base[uit_split_key(n^)] = uit_grow_ratio(t, i)
+	delete_key(&s.split_sent, uit_split_key(n^)) // the hand's again: kept until it commits
 	lo, hi := f32(0.1), f32(0.9)
 	{
 		if b := clay.GetElementData(uit_elem(s, i)); b.found {
@@ -1598,6 +1628,9 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 		if a.type != .Percent do lo = max(lo, a.constraints.sizeMinMax.min)
 		return clay.SizingFit({min = min(lo, hi), max = hi})
 	}
+	// a grown dialog (Settings) is the window's height, its own scrolls inside: it never scrolls as a
+	// whole (Clay would not fit its children to it then: they would run past its bottom)
+	grown := d.layout.sizing.height.type == .Grow
 	d.layout.sizing = {cap(d.layout.sizing.width, px(420), maxw), cap(d.layout.sizing.height, 0, maxh)}
 	if d.layout.padding == {} do d.layout.padding = {pu(16), pu(16), pu(16), pu(16)}
 	if d.layout.childGap == 0 do d.layout.childGap = pu(10)
@@ -1605,7 +1638,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	if d.border.width == {} do d.border = {color = cc(pal.line), width = clay.BorderOutside(pu(1))}
 	if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(12))
 	off := s.scroll[id]
-	d.clip = {vertical = true, childOffset = {0, -off.y}}
+	if !grown do d.clip = {vertical = true, childOffset = {0, -off.y}}
 	d.floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, zIndex = z}
 	if !trusted do d.floating = {attachTo = .Root, attachment = {.CenterTop, .CenterTop}, offset = {0, w.win.y + top}, zIndex = z}
 	uit_item(w, i, ctx, elem, role = .Scroll, hit = true)
@@ -1861,8 +1894,9 @@ uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 	if from != 0 && s.tree != nil {
 		if f, ok := &s.fields[from]; ok {
 			if idx := uit_index(s.tree, from); idx != 0 {
-				if f.dirty && tf_text(&f.field) != uit_field_text(uiir.str_get(s.tree, s.tree.nodes[idx].text), f.field.multiline) do uit_dispatch(s, idx, .Change, tf_text(&f.field))
+				if f.dirty && !f.sent && tf_text(&f.field) != uit_field_text(uiir.str_get(s.tree, s.tree.nodes[idx].text), f.field.multiline) do uit_dispatch(s, idx, .Change, tf_text(&f.field))
 			}
+			f.live, f.sent = false, false // (sent now, if at all)
 			if !f.dirty {
 				delete(f.field.buf)
 				delete_key(&s.fields, from)
@@ -1920,6 +1954,8 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		case .Down:
 			s.active = 0
 			uit_set_focus(s, 0)
+		case .Up:
+			s.active = 0 // a tree button pressed, then the pointer let go over a surface: not left pressed
 		case .Move:
 			s.hover = 0
 		}
@@ -1935,6 +1971,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 					row := t.nodes[sp.index].layout.dir == .Row
 					r := row ? (x - s.drag_grab - b.x) / max(1, b.z) : (y - s.drag_grab - b.y) / max(1, b.w)
 					uit_split_set(s, sp.index, r)
+					s.drag_moved = true
 				}
 			}
 			return true
@@ -1962,6 +1999,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				return true
 			}
 			s.drag = n.id
+			s.drag_moved = false
 			s.drag_grab = px(UIT_SPLIT_HANDLE) / 2
 			if hb, found := uit_box(uit_elem(s, it.index, .Split)); found do s.drag_grab = n.layout.dir == .Row ? x - hb.x : y - hb.y
 			return true
@@ -1985,8 +2023,18 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		was := s.active
 		s.active = 0
 		if s.drag != 0 {
-			if sp, ok := s.items[s.drag]; ok do uit_split_commit(s, sp.index)
-			s.drag = 0
+			// a press and release without a move (a click, a double-click's first) sets nothing: no
+			// set_split, and no ratio of the hand's left over the core's
+			if sp, ok := s.items[s.drag]; ok {
+				if s.drag_moved do uit_split_commit(s, sp.index)
+				else {
+					key := uit_split_key(t.nodes[sp.index])
+					delete_key(&s.splits, key)
+					delete_key(&s.split_base, key)
+					delete_key(&s.split_sent, key)
+				}
+			}
+			s.drag, s.drag_moved = 0, false
 			return true
 		}
 		if it == nil || was != id do return false
@@ -2068,7 +2116,15 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		case .ENTER, .KP_ENTER:
 			if f.field.multiline && !cmd {
 				tf_insert(&f.field, "\n")
-				f.dirty = true
+				uit_field_edited(s, it.index, f)
+				return true
+			}
+			// typed since the last frame: its Change now, the Submit with the next frame (what it
+			// runs may name the field's value, as the tree built after the Change has it)
+			if f.live && f.dirty && n.events[.Change] != 0 {
+				f.live = false
+				f.sent = uit_dispatch(s, it.index, .Change, tf_text(&f.field))
+				f.submit = true
 				return true
 			}
 			uit_dispatch(s, it.index, .Submit, tf_text(&f.field))
@@ -2094,7 +2150,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 			before := len(f.field.buf)
 			text_before := strings.clone(tf_text(&f.field), context.temp_allocator)
 			if tf_edit_key(&f.field, e) {
-				if len(f.field.buf) != before || tf_text(&f.field) != text_before do f.dirty = true
+				if len(f.field.buf) != before || tf_text(&f.field) != text_before do uit_field_edited(s, it.index, f)
 				return true
 			}
 		}
@@ -2166,8 +2222,16 @@ ui_tree_text_input :: proc(s: ^UI_Tree_State, text: string) -> bool {
 	s.ime_caret = 0
 	before := len(f.field.buf)
 	tf_insert(&f.field, text)
-	if len(f.field.buf) != before || text != "" do f.dirty = true
+	if len(f.field.buf) != before || text != "" do uit_field_edited(s, idx, f)
 	return true
+}
+
+// The hand changed a field's text: a draft (kept until the tree's text catches up) whose Change
+// goes with the next frame (ui_tree_build), so a search or filter follows the keys as they are
+// typed (leaving the field sends it again only when the tree has not caught up)
+@(private = "file")
+uit_field_edited :: proc(s: ^UI_Tree_State, idx: u32, f: ^UI_Tree_Field) {
+	f.dirty, f.live, f.sent = true, true, false
 }
 
 // The input method's composition in the focused field ("" ends it) and its caret (bytes in it).

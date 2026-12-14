@@ -1,100 +1,112 @@
-# The Settings page (tests/scripts/settings.sh). A `wait` after anything that closes an overlay.
-# Its items by `clickid spi @KEY` (settings_page_slot): a section's name, an action's id, a pi
-# extension's name, or a file's path by its end.
+# The Settings overlay (tests/scripts/settings.sh): deckhand.settings, a modal dialog with a rail
+# of fourteen sections, a live search over every registry setting, and Esc unwinding one layer at
+# a time. A `wait` after anything that closes an overlay.
 wait 1500
 assert_state open_sessions.# 1
-# ---- ⌘, shows the page in the centre with the keyboard; no session on screen
+# ---- ⌘, opens it over the desk with the keyboard in its search; the rail lists every section
 key comma cmd
 eventually
-assert_state focus.id settings_page
+assert_state focus.id settings
 assert_menu settings_tab checked
-assert_drawn Appearance
+assert_focused deckhand.settings/header/search
+assert_node body/rail General|Appearance & Themes|Harnesses|Instructions|Tools & Templates|Crew / Subagents|Agent Access|Atlas & Memory|Browser & Apps|Machines & SSH|Web & Phone / Push|Keyboard & Menus|Edit UI|Updates & Mods / Safety Dial
+assert_drawn Set up Deckhand
 shot settings/page-dark
-# ---- Harnesses & Accounts (its first card); the search lists pi's files by an allowlist, never
-# credentials or pi's own folders (a search: the rows stay at the top of a short window)
-clickid spi @Agents
-wait 500
-assert_drawn Harnesses & Accounts
-shot settings/agents-dark
-type agent/
+# ---- a section from the rail: Harnesses, its summary of the agents and pi's extension switches
+clicknode rail/section:harnesses
 eventually
-assert_drawn models.json
-assert_drawn AGENTS.md
-assert_drawn prompts/
+assert_node content/harness-summary/title pi, Claude Code, Codex, Antigravity and Copilot
+assert_drawn Session-note reminder
+assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
-assert_not_drawn models-store
-assert_not_drawn DUMMY-AUTH-SECRET
-assert_not_drawn npm/
-assert_not_drawn logs/
-assert_not_drawn sessions/
-shot settings/search-dark
-# ---- a file row's menu (right click), as the old Settings tab's: none of Rename or Trash for
-# pi's own config files
-rclickid spi @agent/settings.json
+shot settings/agents-dark
+# the last sections are on screen to click (the rail never runs past the dialog's bottom)
+clicknode rail/section:updates
 eventually
-assert_menurows Open|Open in preview|-|Reveal in Finder|Copy path
-key escape
-wait 200
-# ---- a folder shows its files in the search; credentials stay hidden inside it
-clickid spi @agent/prompts
+assert_node update_actions/check Check for updates
+assert_drawn Deckhand development build
+clicknode rail/section:keyboard
 eventually
-assert_drawn fix.md
-assert_not_drawn token.json
-assert_not_drawn .env
-assert_not_drawn DUMMY-AUTH-SECRET
-shot settings/prompts-search
-# a prompt: New file… (the page's field, then it opens), Rename…, Move to Trash…
-rclickid spi @prompts/fix.md
-eventually
-assert_menurows Open|Open in preview|Open Markdown preview|-|New file…|New folder…|-|Rename…|Move to Trash…|-|Reveal in Finder|Copy path
-shot settings/menu-prompt
-key escape
-wait 200
-# Esc clears the search; typing searches inside folders too; still no credentials
-key escape
-wait 200
-assert_state focus.id settings_page
-type token
-wait 300
-assert_not_drawn token.json
-assert_not_drawn DUMMY-AUTH-SECRET
-key escape
-wait 200
-# ---- a pi extension's switch: the user's toggle, for the pi tabs started from now on
+assert_drawn Keyboard & Menus
+# ---- the search follows each key: a pi extension's switch, the user's toggle for the pi tabs
+# started from now on
+clicknode header/search
 type reminder
 eventually
-assert_drawn Session-note reminder
+assert_drawn 1 of 77 settings
+assert_node setting:pi_ext_notes/head/label Session-note reminder
 assert_state settings.pi_extensions.notes false
-clickid spi @notes
+clicknode setting:pi_ext_notes/control:pi_ext_notes
 eventually
 assert_state settings.pi_extensions.notes true
-clickid spi @notes
+# (the switch drawn on again before the next click)
+wait 300
+clicknode setting:pi_ext_notes/control:pi_ext_notes
 eventually
 assert_state settings.pi_extensions.notes false
-key escape
-wait 200
-# ---- Atlas & Learning's Atlas learns switch: found by the search, this Mac's only
+shot settings/search-dark
+# the Esc button: the search first (Settings stays, on its section)
+clicknode header/esc
+eventually
+assert_no_node content/results
+assert_state focus.id settings
+# ---- Atlas & Memory's Atlas learns switch: found by the search, this Mac's only
+clicknode header/search
 type atlas learns
 eventually
 assert_drawn Atlas learns
 assert_drawn Master switch for Atlas
-key escape
-wait 200
-# ---- settings.json opens in an editor tab of the session the page was opened from, behind
-# the page (Settings stays); the toast's Show goes to it
-type settings.json
+assert_drawn Only you, at this Mac
+# a search that matches nothing says so; no credentials, whatever is typed
+clicknode header/esc
 eventually
-clickid spi @agent/settings.json
+clicknode header/search
+type token
 eventually
-assert_state open_sessions.0.tabs.# 2
-assert_state open_sessions.0.tabs.1.title settings.json
-assert_state current_session 0
-assert_state focus.id settings_page
-assert_drawn Opened settings.json in
-clickid toast_action
+assert_not_drawn token.json
+assert_not_drawn DUMMY-AUTH-SECRET
+clicknode header/esc
+eventually
+# ---- ⌘/: the same overlay on Keyboard & Menus (focus shortcuts); each menu's shortcuts as the
+# menu bar has them. A section picked there is ordinary Settings again, the keyboard on the rail
+key slash cmd
+eventually
+assert_state focus.id shortcuts
+assert_drawn Keyboard & Menus
+assert_drawn ⌘,
+shot settings/keyboard-dark
+clicknode rail/section:general
+eventually
+assert_state focus.id settings
+assert_drawn Set up Deckhand
+# (the click keeps the keyboard off the search: a tab takes no focus)
+assert_focused -
+# ---- Esc: the section (back to General), then Settings itself (the keyboard to the pane)
+clicknode header/esc
+eventually
+clicknode header/esc
+eventually
+assert_state focus.kind terminal
+# ⌘, again shows it, ⌘, closes it
+key comma cmd
+eventually
+assert_state focus.id settings
+key comma cmd
 eventually
 assert_state focus.kind terminal
 wait 200
+# ---- pi's files from the palette: settings.json opens in an editor tab of the session
+key k cmd
+eventually
+assert_focused deckhand.palette/query
+type edit pi settings
+eventually
+assert_palette 0 action:edit_pi_settings
+key enter
+eventually
+assert_state open_sessions.0.tabs.# 2
+assert_state open_sessions.0.tabs.1.title settings.json
+wait 300
 # invalid JSON is not saved: the status line says where
 type x
 key s cmd
@@ -108,34 +120,10 @@ wait 300
 assert_not_drawn not saved
 wait 300
 assert_state reload.from_save true
-shot settings/saved-bar
-clickid reload_later
-wait 300
-assert_not_drawn pi settings changed
-# ---- Create: the project's missing .pi/settings.json, made on the click, then opened
-key comma cmd
-eventually
-assert_state focus.id settings_page
-clickid spi @Project
-eventually
-assert_drawn Create
-clickid spi @.pi/settings.json
-eventually
-assert_state open_sessions.0.tabs.2.title settings.json
-assert_file $homedir/proj/.pi/settings.json {}
-# ---- Esc goes back to the session; ⌘, again shows it, ⌘, closes it
-key escape
-eventually
-assert_state focus.kind terminal
-key comma cmd
-eventually
-assert_state focus.id settings_page
-key comma cmd
-eventually
-assert_state focus.kind terminal
-# ---- the palette has the files too
+# ---- the palette has the other files too
 key k cmd
-wait 200
+eventually
+assert_focused deckhand.palette/query
 type edit pi models
 eventually
 assert_palette 0 action:edit_pi_models
@@ -147,17 +135,15 @@ assert_result ok false
 assert_result error credentials file: managed by pi (/login), not opened
 ui_command {"type":"open_file","path":"$homedir/.pi/agent/prompts/token.json"}
 assert_result ok false
-# ---- only the user at this window opens the page
-command {"type":"set_focus","widget":"settings_page"}
+# ---- only the user at this window opens it
+command {"type":"set_focus","widget":"settings"}
 assert_result ok false
 # ---- light
 ui_command {"type":"set_appearance","mode":"light"}
 key comma cmd
-wait 300
-clickid spi @Agents
-wait 300
-type agent/
-wait 300
+eventually
+clicknode rail/section:harnesses
+eventually
 shot settings/agents-light
 cpu_begin
 wait 1500

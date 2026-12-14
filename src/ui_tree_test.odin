@@ -499,6 +499,12 @@ ui_tree_field_draft_preserved :: proc(t: ^testing.T) {
 		// a new tree (another generation, a label changed, the field's text not): all kept
 		t2 := uitt_field_tree(t, 2, "hello", label = "b")
 		uitt_frames(&s, &t2)
+		// the typing's Change went with the next frame, once (a search follows the keys)
+		if testing.expect_value(t, len(evs), 1) {
+			testing.expect_value(t, evs[0].event, uiir.Event_Kind.Change)
+			testing.expect_value(t, evs[0].value, "hello wörld 🚀")
+		}
+		clear(&evs)
 		uiir.tree_destroy(&t1)
 		text, cur, draft = ui_tree_field(&s, field)
 		testing.expect_value(t, text, "hello wörld 🚀")
@@ -523,11 +529,14 @@ ui_tree_field_draft_preserved :: proc(t: ^testing.T) {
 		testing.expect_value(t, text, "hello wörld 🚀")
 		testing.expect_value(t, cur, want_cur)
 
-		// Enter submits the draft as the event's value; the preset args stay the action's own
+		// Enter submits the draft as the event's value (typed since the last frame: its Change
+		// goes first, the Submit with the next frame); the preset args stay the action's own
 		ui_tree_text_input(&s, `{"session":99}`)
 		testing.expect(t, uitt_key(&s, .ENTER), "Enter submits")
-		if testing.expect_value(t, len(evs), 1) {
-			e := evs[0]
+		uitt_frames(&s, &applied)
+		if testing.expect_value(t, len(evs), 2) {
+			testing.expect_value(t, evs[0].event, uiir.Event_Kind.Change)
+			e := evs[1]
 			testing.expect_value(t, e.event, uiir.Event_Kind.Submit)
 			testing.expect_value(t, e.args, `{"session":12}`)
 			testing.expect(t, strings.contains(e.value, `{"session":99}`), "the typed value is the value")
@@ -536,15 +545,15 @@ ui_tree_field_draft_preserved :: proc(t: ^testing.T) {
 		// composing: Enter is the input method's
 		ui_tree_ime(&s, "にほ", 3)
 		testing.expect(t, uitt_key(&s, .ENTER), "taken")
-		testing.expect_value(t, len(evs), 1)
+		testing.expect_value(t, len(evs), 2)
 		ui_tree_text_input(&s, "日本")
 		// leaving the field sends its change (the draft differs from its text)
 		other := applied.nodes[uiir_find(&applied, "other")].id
 		ui_tree_focus(&s, other)
-		if testing.expect_value(t, len(evs), 2) {
-			testing.expect_value(t, evs[1].event, uiir.Event_Kind.Change)
-			testing.expect_value(t, evs[1].kind, UI_Tree_Action_Kind.Intent)
-			testing.expect_value(t, evs[1].route, UI_Tree_Route.Event) // only .Core runs as a command
+		if testing.expect_value(t, len(evs), 3) {
+			testing.expect_value(t, evs[2].event, uiir.Event_Kind.Change)
+			testing.expect_value(t, evs[2].kind, UI_Tree_Action_Kind.Intent)
+			testing.expect_value(t, evs[2].route, UI_Tree_Route.Event) // only .Core runs as a command
 		}
 		testing.expect(t, field in s.fields, "an unsent draft is kept after blur")
 
@@ -1104,6 +1113,135 @@ ui_tree_split_drag :: proc(t: ^testing.T) {
 	uitt_key(&s, .END)
 	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.9) < 0.07, "End: towards 0.9, within the right pane's min")
 	uitt_check(t, &s, "split")
+}
+
+// A split's handle commits its ratio (its Change: the bundled root's set_split) only when a drag
+// moved it, at the core's precision (per_100k); the hand's ratio gives way to the core's once a
+// newer view comes, even with the weights unchanged (the core refused it).
+@(test)
+ui_tree_split_commit :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	mk :: proc(t: ^testing.T, rev: u64) -> uiir.Tree {
+		b: uiir.Tree_Builder
+		uiir.builder_init(&b, rev, rev)
+		uiir.builder_provider(&b, "deckhand", .Bundled)
+		change := uiir.builder_action(&b, "set_split", `{"split":1}`)
+		uiir.builder_open(&b, {kind = .Split, events = uitt_ev(.Change, change), layout = {dir = .Row, w = {kind = .Fixed, v = 800}, h = {kind = .Fixed, v = 200}}}, {key = "split"})
+		uiir.builder_leaf(&b, {kind = .Column, layout = {w = {kind = .Grow}}}, {key = "left"})
+		uiir.builder_leaf(&b, {kind = .Column, layout = {w = {kind = .Grow}}}, {key = "right"})
+		uiir.builder_close(&b)
+		return uitt_finish(t, &b)
+	}
+	tree := mk(t, 1)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	split := tree.nodes[tree.root].id
+	h, ok := uitt_box(&s, split, .Split)
+	if !testing.expect(t, ok, "the handle is laid out") do return
+	// a press and release without a move: nothing sent, nothing kept
+	ui_tree_pointer(&s, .Down, h.x + 1, h.y + 10)
+	ui_tree_pointer(&s, .Up, h.x + 1, h.y + 10)
+	testing.expect_value(t, len(evs), 0)
+	testing.expect_value(t, len(s.splits), 0)
+	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.5) < 0.001, "the weights' share")
+	// a drag: one Change, at five decimals
+	ui_tree_pointer(&s, .Down, h.x + 1, h.y + 10)
+	ui_tree_pointer(&s, .Move, 600, 10)
+	ui_tree_pointer(&s, .Up, 600, 10)
+	if testing.expect_value(t, len(evs), 1) {
+		_, _, frac := strings.partition(evs[0].value, ".")
+		testing.expectf(t, len(frac) == 5, "five decimals: %q", evs[0].value)
+	}
+	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.75) < 0.01, "the hand's ratio while the view is the one it was sent at")
+	// a newer view with the same weights (refused): the core's again
+	t2 := mk(t, 2)
+	defer uiir.tree_destroy(&t2)
+	uitt_frames(&s, &t2)
+	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.5) < 0.001, "the core's share once a newer view came")
+	testing.expect_value(t, len(s.splits), 0)
+	uitt_check(t, &s, "split commit")
+}
+
+// A row's align as the Lua VM writes it (UI_ALIGN_NAMES: start, center, end): a short child at
+// the top, the middle and the bottom of a tall row; and a grown dialog (Settings) fits its
+// children to its height (its scroll inside scrolls), never running them past its bottom.
+@(test)
+ui_tree_align_and_grown_dialog :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	for a, k in ([]u8{1, 2, 3}) {
+		uiir.builder_open(&b, {kind = .Row, layout = {align = a, h = {kind = .Fixed, v = 100}}}, {key = fmt.tprintf("row%d", k)})
+		uiir.builder_leaf(&b, {kind = .Column, layout = {w = {kind = .Fixed, v = 20}, h = {kind = .Fixed, v = 20}}}, {key = fmt.tprintf("kid%d", k)})
+		uiir.builder_close(&b)
+	}
+	uiir.builder_open(&b, {kind = .Dialog, flags = {.Modal}, layout = {w = {kind = .Grow, v = 1}, h = {kind = .Grow, v = 1}}}, {key = "dlg", text = "Grown"})
+	uiir.builder_open(&b, {kind = .Row, layout = {w = {kind = .Grow, v = 1}, h = {kind = .Grow, v = 1}}}, {key = "body"})
+	uiir.builder_open(&b, {kind = .Scroll, layout = {w = {kind = .Grow, v = 1}, h = {kind = .Grow, v = 1}}}, {key = "content"})
+	for k in 0 ..< 40 do uiir.builder_leaf(&b, {kind = .Column, layout = {w = {kind = .Fixed, v = 50}, h = {kind = .Fixed, v = 40}}}, {key = fmt.tprintf("c%d", k)})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	uitt_frames(&s, &tree)
+	for want, k in ([]f32{0, 40, 80}) {
+		row, _ := uitt_box(&s, uitt_id(&tree, fmt.tprintf("row%d", k)))
+		kid, ok := uitt_box(&s, uitt_id(&tree, fmt.tprintf("kid%d", k)))
+		testing.expectf(t, ok && abs((kid.y - row.y) - px(want)) < 1, "align %d: the child %.0f below the row's top, want %.0f", k + 1, kid.y - row.y, px(want))
+	}
+	dlg, dok := uitt_box(&s, uitt_id(&tree, "dlg"))
+	body, bok := uitt_box(&s, uitt_id(&tree, "body"))
+	if testing.expect(t, dok && bok, "the dialog and its body are laid out") {
+		testing.expectf(t, body.y + body.w <= dlg.y + dlg.w + 1, "the body (%v) inside the dialog (%v)", body, dlg)
+	}
+	uitt_check(t, &s, "align")
+}
+
+// A tree button pressed, then the pointer let go over a surface: the release is the surface's,
+// and the button is not left pressed.
+@(test)
+ui_tree_release_over_surface :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	press := uiir.builder_action(&b, "session.new")
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "btn", text = "Go"})
+	// (focusable, as a pane's terminal is: a node the tree hits, whose pixels are the window's)
+	uiir.builder_leaf(&b, {kind = .Surface, focus = {focusable = true}, layout = {h = {kind = .Fixed, v = 100}}, surface = {kind = .Terminal, view = 901, view_kind = 1}}, {key = "term"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	bb, _ := uitt_box(&s, uitt_id(&tree, "btn"))
+	tb, tok := uitt_box(&s, uitt_id(&tree, "term"))
+	if !testing.expect(t, tok, "the surface is laid out") do return
+	testing.expect(t, ui_tree_pointer(&s, .Down, bb.x + bb.z / 2, bb.y + bb.w / 2), "the button takes the press")
+	testing.expect_value(t, s.active, uitt_id(&tree, "btn"))
+	testing.expect(t, !ui_tree_pointer(&s, .Up, tb.x + tb.z / 2, tb.y + tb.w / 2), "the release over the surface is the window's")
+	testing.expect_value(t, s.active, uiir.Node_Id(0))
+	testing.expect_value(t, len(evs), 0)
+	uitt_check(t, &s, "release over surface")
 }
 
 // ---- theme ----
@@ -1793,4 +1931,37 @@ ui_tree_pu_clamp :: proc(t: ^testing.T) {
 	nan := f32(0)
 	nan = nan / nan
 	testing.expect_value(t, pu(nan), u16(0))
+}
+
+// Enter right after typing (no frame between): the field's Change goes now, its Submit with the
+// next frame (an action built from the field's value names what was typed); then none again.
+@(test)
+ui_tree_submit_sends_typed_change :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	s.on_event, s.user = uitt_on_event, &evs
+	t1 := uitt_field_tree(t, 1, "")
+	defer uiir.tree_destroy(&t1)
+	uitt_frames(&s, &t1)
+	field := t1.nodes[uiir_find(&t1, "name")].id
+	ui_tree_focus(&s, field)
+	testing.expect(t, ui_tree_text_input(&s, "Alpha One"), "typing goes to the field")
+	testing.expect(t, uitt_key(&s, .ENTER), "Enter submits")
+	if testing.expect_value(t, len(evs), 1) {
+		testing.expect_value(t, evs[0].event, uiir.Event_Kind.Change)
+		testing.expect_value(t, evs[0].value, "Alpha One")
+	}
+	uitt_frames(&s, &t1)
+	if testing.expect_value(t, len(evs), 2) {
+		testing.expect_value(t, evs[1].event, uiir.Event_Kind.Submit)
+		testing.expect_value(t, evs[1].value, "Alpha One")
+	}
+	clear(&evs)
+	uitt_frames(&s, &t1)
+	testing.expect_value(t, len(evs), 0) // sent already: never twice
 }

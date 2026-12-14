@@ -42,6 +42,9 @@ odin build src -out:"$BIN" -define:DECKHAND_UPDATE_TEST=true -minimum-os-version
 odin build src/holder -out:"$W/deckhand-core" -minimum-os-version:14.0 &
 wait
 [ -x "$BIN" ] && [ -x "$W/deckhand-core" ] || { echo "update scene: the build failed"; exit 1; }
+# the bundled Lua UI beside the binary, as a tarball has it (ui_host_ui_dir_in: <dir>/ui; a build
+# folder that is not the repository's build/ finds no other)
+cp -R ui "$W/ui"
 codesign -f -s - -i dev.deckhand.core "$W/deckhand-core" 2>/dev/null
 # with a separate core (DECKHAND_SEPARATE_CORE=1): the core with the same test define, beside the
 # holder (core_serve_bin_find); the core runs the updates, the window shows them
@@ -189,6 +192,7 @@ id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$W/install/Deckhand
 # 4b: another copy (another executable, its own data dir) in the minute the holder waits
 mkdir -p "$W/other" "$W/data-other"
 cp "$BIN" "$W/other/deckhand-update-test"
+cp -R ui "$W/other/ui"
 [ "${DECKHAND_SEPARATE_CORE:-1}" = 1 ] && cp "$W/deckhand-core-serve" "$W/deckhand-core" "$W/other/" # its own core, beside it
 HOME="$FAKE_HOME" SHELL=/bin/sh DECKHAND_SCRIPT=tests/scripts/update-4b.txt DECKHAND_SCRIPT_FAIL_FAST=1 DECKHAND_DATA_DIR="$W/data-other" DECKHAND_RUNTIME_DIR="$RUN" \
   "$W/other/deckhand-update-test" > "$W/run4b.log" 2>&1 || true

@@ -552,6 +552,11 @@ window_link_queue_histories :: proc(t: ^testing.T) {
 				testing.expectf(t, false, "%v: expected full state with sort %v, replica %v: %s", steps, want, replica.sidebar.sort[.Projects], window_link_diverged(&replica))
 				return
 			}
+			// what a flush sends now (the runtime's live section, made by the flush itself) reaches
+			// the replica as a window's would, before the check compares them
+			from := len(wl_frames)
+			window_link_flush()
+			for f in wl_frames[from:] do if why := replica_apply(&replica, f); !testing.expectf(t, why == "", "%v: %s", steps, why) do return
 			if why := window_link_check(&replica); !testing.expectf(t, why == "", "%v: %s", steps, why) do return
 		}
 	}

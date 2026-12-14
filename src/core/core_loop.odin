@@ -51,7 +51,7 @@ core_tick_body :: proc() {
 	persist_tick()
 	files_sessions_sweep() // a Files session whose file never opened (files_session.odin)
 	titles_tick() // titles the worker read (titles.odin)
-	web_view_tick() // a browser's open sessions: their titles and ages, at most once a second each (web_view.odin)
+	web_view_tick() // the open sessions: their titles and ages, at most once a second each (web_view.odin)
 	jobs_tick() // Atlas's jobs: notes, the clock, running runs (jobs.odin)
 	memory_sync_tick() // async/pending memory_rebuild completions and toasts (memory_index.odin)
 	atlas_live_state_sync() // zero-disk-IO sync of state.atlas_pending & state.memory_indexing (atlas_overview.odin)

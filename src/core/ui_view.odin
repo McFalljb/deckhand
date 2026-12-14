@@ -1730,7 +1730,11 @@ uv_job :: proc(b: ^strings.Builder, s: ^State, j: ^Job_Row, cp: ^Ui_Control_Plan
 	v: ^Job_View
 	for &x in cp.jobs do if x.id == j.id do v = &x
 	uv_s(b, `,"owner_kind":`, enum_wire_name(j.owner))
-	uv_u(b, `,"owner_project":`, v != nil ? v.owner_project : 0)
+	// the owning project: the core's Job_View, else the row's own (the window's view has no
+	// snapshot: its Project scope must still list the workspace's jobs)
+	owner := v != nil ? v.owner_project : 0
+	if v == nil do if o := job_owner_of(j^, owner_projects()); o.kind == .Project do owner = o.project
+	uv_u(b, `,"owner_project":`, owner)
 	uv_s(b, `,"for_project":`, paths ? j.project : uv_base(j.project))
 	uv_u(b, `,"machine":`, j.machine)
 	uv_s(b, `,"paused_why":`, uv_red(j.paused_why, paths))

@@ -61,8 +61,10 @@ function sizeCss(s: Size, axis: "width" | "height", parentDir: "row" | "column" 
   if (s.max) out[maxK] = `${s.max}px`;
 }
 
-const ALIGN = ["stretch", "center", "flex-end", "flex-start", "baseline"];
-const JUSTIFY = ["flex-start", "center", "flex-end", "space-between", "space-around"];
+// layout.align and .justify as the Lua VM writes them (UI_ALIGN_NAMES: 0 unset, start, center,
+// end, stretch, between)
+const ALIGN = ["", "flex-start", "center", "flex-end", "stretch", "stretch"];
+const JUSTIFY = ["", "flex-start", "center", "flex-end", "flex-start", "space-between"];
 
 // A node's inline style: its layout (in its parent's direction) and its tokens.
 export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"] }, parentDir: "row" | "column" | null): Record<string, string> {

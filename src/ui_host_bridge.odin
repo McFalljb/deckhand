@@ -393,7 +393,7 @@ ui_bridge_window_json :: proc(s: ^core.State) -> string {
 			strings.write_string(&b, `{"id":`)
 			core.json_quote(&b, core.enum_wire_name(h))
 			strings.write_string(&b, `,"name":`)
-			core.json_quote(&b, core.harness_title(h))
+			core.json_quote(&b, h == .Pi ? "pi" : core.harness_title(h)) // (harness_title names a Claude-record tab's: never pi)
 			fmt.sbprintf(&b, `,"installed":%v}`, found)
 		}
 		found, why := core.setup_detect()
@@ -832,10 +832,13 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
 	// an overlay opened by any way (⌘K, a menu, an action, a command): its first field takes the
 	// keyboard once laid out; one closed wants nothing any more
+	// (Settings and its keyboard section, ⌘/, are one overlay: a section clicked there keeps the keyboard where it is)
+	settings_pane :: proc(w: string) -> bool {return w == "settings" || w == "shortcuts"}
 	if state.focus_widget != ui_bridge_overlay_seen {
+		same := settings_pane(state.focus_widget) && settings_pane(ui_bridge_overlay_seen)
 		delete(ui_bridge_overlay_seen)
 		ui_bridge_overlay_seen = strings.clone(state.focus_widget)
-		ui_bridge_field_want = lua_overlay_focused()
+		if !same do ui_bridge_field_want = lua_overlay_focused()
 	}
 	if ui_bridge_field_want && ui_bridge_field_focus_first(b) do ui_bridge_field_want = false
 	ui_bridge_focus_try(b)
@@ -1079,9 +1082,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 			if e.modifiers & (sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT) != 0 || !ui_bridge_field_focused() do return false
 			#partial switch e.key_code {
 			case .A, .C, .X, .LEFT, .RIGHT, .BACKSPACE:
-				took := ui_bridge_key(b, e)
-				fmt.println("DBG cmd key", e.key_code, took) // DBG
-				return took
+				return ui_bridge_key(b, e)
 			}
 			return false
 		}

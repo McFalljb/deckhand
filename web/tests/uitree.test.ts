@@ -14,7 +14,7 @@ import {
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
 import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, type UiTree, type PatchOp } from "../src/uitree/types.ts";
-import { placePopover, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
+import { nodeStyle, placePopover, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
 import { FakeEvent, flush, loadBundle, withDom, type FakeElement } from "./fakedom.ts";
 
@@ -874,4 +874,15 @@ test("tree item: a disabled one ignores Enter and Space as it ignores a click; a
     item("on").dispatchEvent(new FakeEvent("keydown", { key: "Enter", bubbles: true }));
     assert.deepEqual(events, [["0x3", "select"]]);
   });
+});
+
+test("tokens: align and justify read as the Lua VM writes them (0 unset, start, center, end, stretch, between)", () => {
+  const size = { kind: "fit" as const, v: 0, min: 0, max: 0 };
+  const style = { bg: 0, fg: 0, border: 0, radius: 0, weight: 0, tone: 0, motion: 0 };
+  const at = (align: number, justify: number) =>
+    nodeStyle({ kind: "row", style, layout: { w: size, h: size, pad: [0, 0, 0, 0], gap: 0, dir: "row", align, justify, split: 0 } }, null);
+  assert.equal(at(0, 0).alignItems, undefined);
+  assert.equal(at(0, 0).justifyContent, undefined);
+  assert.deepEqual([1, 2, 3, 4, 5].map((a) => at(a, 0).alignItems), ["flex-start", "center", "flex-end", "stretch", "stretch"]);
+  assert.deepEqual([1, 2, 3, 4, 5].map((j) => at(0, j).justifyContent), ["flex-start", "center", "flex-end", "flex-start", "space-between"]);
 });

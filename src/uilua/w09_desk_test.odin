@@ -519,7 +519,9 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", "open:picker")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.picker", "project:3")), "on buildbox"), "the remote Harbor says its machine")
-	testing.expect(t, .Disabled in tree.nodes[w9_path(tree, "deckhand.picker", "start")].flags, "no project: Start is off")
+	// until one is picked, the selected project (1) is: Start is on
+	testing.expect(t, .Selected in tree.nodes[w9_path(tree, "deckhand.picker", "project:1")].flags, "the selected project is picked")
+	testing.expect(t, .Disabled not_in tree.nodes[w9_path(tree, "deckhand.picker", "start")].flags, "the selected project: Start is on")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "harness:claude")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "project:2")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "account:1")

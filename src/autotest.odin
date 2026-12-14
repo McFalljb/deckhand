@@ -1516,6 +1516,22 @@ expand_vars :: proc(s: string) -> string {
 	}
 	out := s
 	for v in vars do out, _ = strings.replace_all(out, v[0], v[1], context.temp_allocator)
+	// $job0 …: the id of the job at that place (state.jobs, by note file name; highest first)
+	if strings.contains(out, "$job") do for k := len(state.jobs) - 1; k >= 0; k -= 1 {
+		out, _ = strings.replace_all(out, fmt.tprintf("$job%d", k), state.jobs[k].id, context.temp_allocator)
+	}
+	// $open0 …: the id of the open session at that place (state.open_sessions; highest first)
+	if strings.contains(out, "$open") do for k := len(state.open_sessions) - 1; k >= 0; k -= 1 {
+		out, _ = strings.replace_all(out, fmt.tprintf("$open%d", k), fmt.tprint(state.open_sessions[k].id), context.temp_allocator)
+	}
+	// $projrow0 …: the project id of the Projects tree's row at that place (0: a group row; highest first)
+	if strings.contains(out, "$projrow") {
+		rows := core.sidebar_projects()
+		for k := len(rows) - 1; k >= 0; k -= 1 {
+			id := rows[k].project != nil ? rows[k].project.id : 0
+			out, _ = strings.replace_all(out, fmt.tprintf("$projrow%d", k), fmt.tprint(id), context.temp_allocator)
+		}
+	}
 	// $strip0 …: the id of the current session's tab at that place in its tabs (highest first: $strip1
 	// is not in $strip10)
 	if cs != nil && strings.contains(out, "$strip") do for k := len(cs.tabs) - 1; k >= 0; k -= 1 {
@@ -1674,8 +1690,9 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		msg = ok ? fmt.tprint("assert ok: no node", rest) : fmt.tprintf("ASSERT FAILED node %s is laid out", rest)
 	case "assert_palette":
 		// assert_palette N KEY: the palette's Nth result (deckhand.palette's results menu) is KEY
+		if len(args) < 2 do return false, "ASSERT FAILED palette: usage assert_palette N KEY"
 		got := "<none>"
-		if t, s, res := script_node_find("palette/results", 0); res != 0 {
+		if t, s, res := script_node_find("deckhand.palette/results", 0); res != 0 {
 			k := 0
 			for c := t.nodes[res].first_child; c != 0; c = t.nodes[c].next_sibling {
 				if _, laid := script_node_box(s, c); !laid do continue
@@ -1686,8 +1703,8 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 				k += 1
 			}
 		}
-		ok = len(args) > 1 && got == args[1]
-		msg = ok ? fmt.tprint("assert ok: palette", args[0], "=", got) : fmt.tprintf("ASSERT FAILED palette %s: got %s, want %s", args[0], got, len(args) > 1 ? args[1] : "?")
+		ok = got == args[1]
+		msg = ok ? fmt.tprint("assert ok: palette", args[0], "=", got) : fmt.tprintf("ASSERT FAILED palette %s: got %s, want %s", args[0], got, args[1])
 	case "assert_rows":
 		section, _, want := strings.partition(rest, " ")
 		got := script_rows_text(section)
@@ -1997,7 +2014,11 @@ script_node_point :: proc(args: []string) -> (x, y: f32, why: string) {
 	if i == 0 do return 0, 0, fmt.tprintf("no node %s %d laid out", args[0], nth)
 	b, _ := script_node_box(s, i)
 	x, y = b.x + b.width / 2, b.y + b.height / 2
+	// a tree item with rows under it: its own label row (its centre is one of theirs)
+	if n := &t.nodes[i]; n.kind == .Tree_Item && n.first_child != 0 do y = b.y + min(b.height, px(UIT_ROW_H)) / 2
 	h := surface_hit(x, y)
+	// a native surface (a terminal, an editor): no hit region of the tree's; its pane takes the click
+	if h == nil && t.nodes[i].kind == .Surface && pane_at(x, y) != nil do return x, y, ""
 	if h == nil do return x, y, fmt.tprintf("node %s %d: nothing to hit at its centre", args[0], nth)
 	it, ok := s.items[h.node]
 	if !ok || !node_within(t, it.index, i) && !node_within(t, i, it.index) {
@@ -2022,12 +2043,21 @@ script_tree_tip :: proc() -> string {
 }
 
 // The live tree's node texts and labels under KEYPATH [N] (not its own) in pre-order, "|"-joined: buttons and
-// menu items by their label, text by its text (temp). "-": none laid out.
+// menu items by their label, text by its text (temp); a leaf (nothing under it with one): its own. "-": none.
 script_node_texts :: proc(pattern: string, nth: int) -> string {
 	t, s, root := script_node_find(pattern, nth)
 	if root == 0 do return "-"
 	b := strings.builder_make(context.temp_allocator)
 	n := 0
+	// a tree item with rows under it: its own label first (the header the user reads), then theirs
+	if rn := &t.nodes[root]; rn.kind == .Tree_Item && rn.first_child != 0 {
+		l := uiir.str_get(t, rn.text)
+		if l == "" do l = uiir.str_get(t, rn.sem.label)
+		if l != "" {
+			strings.write_string(&b, l)
+			n += 1
+		}
+	}
 	for i in root ..< u32(len(t.nodes)) {
 		if i == root || !node_within(t, i, root) do continue // what is under it, not the node's own
 		if _, ok := script_node_box(s, i); !ok do continue
@@ -2039,7 +2069,13 @@ script_node_texts :: proc(pattern: string, nth: int) -> string {
 		strings.write_string(&b, txt)
 		n += 1
 	}
-	return n == 0 ? "-" : strings.to_string(b)
+	if n == 0 { // a leaf (a button, a text): its own
+		nd := &t.nodes[root]
+		txt := uiir.str_get(t, nd.text)
+		if txt == "" && nd.kind != .Text do txt = uiir.str_get(t, nd.sem.label)
+		return txt == "" ? "-" : txt
+	}
+	return strings.to_string(b)
 }
 
 // tree_dump [KEYPATH]: every laid-out node (under KEYPATH's first match) to the log: its path,

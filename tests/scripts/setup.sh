@@ -1,15 +1,16 @@
 #!/bin/sh
-# The first-run sheet end to end in test mode (quiet), against a fake HOME, a
+# Set up Deckhand end to end in test mode (quiet), against a fake HOME, a
 # fake vault and a temp data dir (never the user's notes, ~/.pi or home):
 # ~/.pi/agent/AGENTS.md names a repo (README.md only) and a vault (sessions/
-# and README.md): the vault is pre-filled; separate chats (~/Chats has a
-# chat); Done makes sessions/, jobs/, memory/, atlas/ in the vault (not
-# chats/), touches nothing else, writes ~/Chats/AGENTS.md; the Jobs tab
-# writes a draft into the vault's jobs/; pi tabs get PI_KIT_NOTES_DIR=<vault>.
+# and README.md): the sheet's folder is pre-filled with the vault; Finish
+# makes sessions/, jobs/, memory/, atlas/ and chats/ in it and touches nothing
+# else; chats then move to ~/Chats (Settings' Chats folder), which gets its
+# AGENTS.md; the Jobs tab writes a draft into the vault's jobs/; pi tabs get
+# PI_KIT_NOTES_DIR=<vault>.
 # A second start: no sheet, and a PI_KIT_NOTES_DIR in Deckhand's environment or exported by the
 # login profile (a fake login shell) is ignored.
-# Then the Claude accounts step (two found plus one picked and one typed in by hand, one
-# without Claude Code's files) and a home with one account (no step).
+# Then Claude Code accounts (two found besides ~/.claude, one added from outside HOME and one
+# without Claude Code's files, one renamed, one removed, the default chosen) and a home with one.
 # Screenshots: build/shots/setup/.
 # Usage: tests/scripts/setup.sh
 set -eu
@@ -52,11 +53,10 @@ if grep -qE "ASSERT FAILED|TIMEOUT|no element|unknown command" "$W/run.log" || !
 chk() { if ! eval "$2"; then echo "FAILED: $1"; fail=1; fi; }
 # a folder's entries on one line (no colours, whatever CLICOLOR_FORCE says; C sort order)
 lsq() { env -u CLICOLOR_FORCE -u CLICOLOR ls -A "$1" | LC_ALL=C sort | tr '\n' ' '; }
-for d in sessions jobs memory atlas; do chk "$d/ made in the vault" '[ -d "$VAULT/$d" ]'; done
-chk "no chats/ in the vault (separate chats)" '[ ! -e "$VAULT/chats" ]'
+for d in sessions jobs memory atlas chats; do chk "$d/ made in the vault" '[ -d "$VAULT/$d" ]'; done
 chk "README.md untouched" '[ "$(cat "$VAULT/README.md")" = "# Notes rules" ]'
 chk "the session note untouched" '[ "$(cat "$VAULT/sessions/2026-10-30-x.md")" = "a session note" ]'
-chk "the vault: only the subfolders added" '[ "$(lsq "$VAULT")" = "README.md atlas jobs memory projects sessions " ]'
+chk "the vault: only the subfolders added" '[ "$(lsq "$VAULT")" = "README.md atlas chats jobs memory projects sessions " ]'
 chk "the repo untouched" '[ "$(lsq "$REPO")" = "README.md " ]'
 chk "pi's AGENTS.md untouched" 'grep -q "^- Notes live in" "$FAKE_HOME/.pi/agent/AGENTS.md" && [ "$(lsq "$FAKE_HOME/.pi/agent")" = "AGENTS.md sessions " ]'
 chk "no ~/Deckhand" '[ ! -e "$FAKE_HOME/deckhand" ]'

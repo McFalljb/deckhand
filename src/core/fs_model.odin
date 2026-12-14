@@ -801,8 +801,13 @@ file_list_done :: proc(c: File_List_Done) {
 project_list :: proc(root: string) -> []string {
 	out := make([dynamic]string)
 	if res, ok := git_run(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"); ok {
+		// a tracked file deleted or renamed in the folder is in the index still: not listed
+		gone := make(map[string]bool, 16, context.temp_allocator)
+		if del, dok := git_run(root, "ls-files", "-z", "--deleted"); dok {
+			for p in strings.split(del, "\x00", context.temp_allocator) do if p != "" do gone[p] = true
+		}
 		for p in strings.split(res, "\x00", context.temp_allocator) {
-			if p == "" || len(out) >= FILE_LIST_MAX do continue
+			if p == "" || gone[p] || len(out) >= FILE_LIST_MAX do continue
 			append(&out, strings.clone(p))
 		}
 	} else {

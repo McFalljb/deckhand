@@ -157,7 +157,7 @@ local function form(p, st, web)
 	return ui.column{key = "form", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "New job",
 		ui.text{key = "title", "New job", weight = "semibold"},
 		ui.field{key = "name", value = st.f_name, placeholder = "Name", on_change = ui.intent("f", {field = "f_name"})},
-		ui.field{key = "schedule", value = st.f_schedule, placeholder = "Schedule (manual, hourly, daily 09:00, every 30m)", on_change = ui.intent("f", {field = "f_schedule"})},
+		ui.field{key = "schedule", value = st.f_schedule, placeholder = "Schedule (manual, every 30m, at 2026-12-01 09:00, cron: 15 8 * * *)", on_change = ui.intent("f", {field = "f_schedule"})},
 		ui.field{key = "prompt", value = st.f_prompt, placeholder = "What pi should do", on_change = ui.intent("f", {field = "f_prompt"})},
 		not web and ui.field{key = "folder", value = st.f_folder, placeholder = "Folder it runs in (default: the owner's)", on_change = ui.intent("f", {field = "f_folder"})} or ui.spacer{key = "folder"},
 		ui.text{key = "owner_title", "Owner", tone = "secondary"},
@@ -187,7 +187,8 @@ local function body(p, st, compact)
 			(p.other_machines or 0) > 0 and not compact and ui.badge{key = "machines", p.other_machines .. " on other machines", tone = "muted"},
 			ui.button{key = "new", label = st.creating and "Close" or "New job…", on_press = ui.intent("new")}),
 		st.creating and form(p, st, web),
-		ui.column{key = "list", gap = 2, role = "list", table.unpack(rows)},
+		-- (a scroll: every job reachable however many there are)
+		ui.scroll{key = "list", grow = 1, gap = 2, role = "list", table.unpack(rows)},
 		#rows == 0 and ui.text{key = "empty", scope == "project" and "No jobs belong to this workspace" or "No jobs yet", tone = "muted"})
 end
 

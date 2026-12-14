@@ -3,12 +3,11 @@
 # ~/.pi/agent (settings.json with packages, models.json, an extension's
 # config, and an auth.json holding a dummy secret), a fake pi that prints
 # its arguments, a temp data dir (never the user's files).
-# ⌘, shows the Settings page in the centre: pi's files by an allowlist
-# (never sessions/, npm/, logs…), a pi extension's switch, a folder's files
-# in the search (credentials hidden inside it), settings.json opens in an
-# editor tab of the session; invalid JSON is not saved; a valid save offers
-# to reload pi; the project's missing .pi/settings.json made on Create;
-# credential files are never shown or opened; only the user opens the page;
+# ⌘, opens the Settings overlay (deckhand.settings): its rail of sections,
+# a live search, a pi extension's switch, ⌘/ on Keyboard & Menus, Esc one
+# layer at a time; settings.json opens from the palette in an editor tab of
+# the session; invalid JSON is not saved; a valid save offers to reload pi;
+# credential files are never shown or opened; only the user opens Settings;
 # the dummy secret never shows (not drawn, not in the log or Deckhand's data).
 # Screenshots: build/shots/settings/.
 # Usage: tests/scripts/settings.sh
@@ -48,7 +47,5 @@ if grep -qE "ASSERT FAILED|TIMEOUT|no element" "$W/run.log" || ! grep -q "done:"
 if grep -rh DUMMY-AUTH-SECRET "$W/run.log" "$W/data" | grep -v "assert_not_drawn\|assert ok: not drawn"; then echo "SECRET LEAKED"; fail=1; fi
 cmp -s "$AD/settings.json" "$W/settings.before" || { echo "settings.json changed (an invalid save was written?)"; fail=1; }
 grep -qF "$SECRET" "$AD/auth.json" || { echo "auth.json changed"; fail=1; }
-grep -q '"theirs"' "$PROJ/.pi/settings.json" 2>/dev/null && { echo "Create wrote over a file"; fail=1; }
-[ -f "$PROJ/.pi/settings.json" ] || { echo "Create made no .pi/settings.json"; fail=1; }
 if [ $fail = 1 ]; then echo "settings scene failed (log: $W/run.log)"; exit 1; fi
 echo "settings scene ok"

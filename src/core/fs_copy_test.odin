@@ -800,3 +800,26 @@ restore_path_folder_opened_in_the_trash :: proc(t: ^testing.T) {
 	testing.expect(t, r.ok, r.error)
 	testing.expect_value(t, cread(fmt.tprintf("%s/x.txt", d)), "x")
 }
+
+// A tracked file renamed in the folder (not yet committed): the project's files list the new name,
+// never the old one, which git's index still has (the IDE's Project Files and ⌘P would open it).
+@(test)
+project_files_leave_out_deleted_tracked :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	inbox_drain()
+	proj, _ := csetup(t, "lsdel")
+	_, gok := git_run(proj, "init", "-q")
+	testing.expect(t, gok, "git init")
+	tk_write(fmt.tprintf("%s/a.txt", proj), "a")
+	tk_write(fmt.tprintf("%s/keep.txt", proj), "k")
+	_, aok := git_run(proj, "add", "-A")
+	testing.expect(t, aok, "git add")
+	testing.expect(t, os.rename(fmt.tprintf("%s/a.txt", proj), fmt.tprintf("%s/b.txt", proj)) == nil, "rename")
+	list := fs_project_files(proj)
+	has :: proc(list: []string, x: string) -> bool {
+		for y in list do if y == x do return true
+		return false
+	}
+	testing.expect(t, has(list, "b.txt") && has(list, "keep.txt"), "the new name and the untouched file")
+	testing.expect(t, !has(list, "a.txt"), "not the old name")
+}

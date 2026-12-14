@@ -255,16 +255,17 @@ web_view_cached :: proc(sections: [][2]string) -> [][2]string {
 	return web_view_last.sections[:]
 }
 
-// While a browser is attached: each open session's file looked at (title, stamp), at most once a
-// second (open_session_refresh), and the watched projects listed again now and then.
+// Each open session's file looked at (title, stamp), at most once a second (open_session_refresh):
+// the Lua desk's rows and a browser's read the title from the view, which never reads a file. While
+// a browser is attached: the watched projects listed again now and then.
 web_view_tick :: proc() {
-	if !window_link_web() do return
 	for &s in state.open_sessions {
 		if s.home do continue
 		before := s.mtime
 		open_session_refresh(&s)
 		if s.mtime != before do window_state_changed()
 	}
+	if !window_link_web() do return
 	for &w in web_watch do if time.tick_since(w.at) >= WEB_WATCH_RESCAN do web_watch_list(&w)
 	// a bar that came or went with time alone (no command, no section change): a flush
 	if bh := hash.fnv64a(transmute([]u8)web_bars_json()); bh != web_bars_seen {

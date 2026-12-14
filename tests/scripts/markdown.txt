@@ -1,18 +1,15 @@
 # Markdown scene (tests/scripts/markdown.sh). Tabs: 0 pi, 1 README.md, 2 other.md, 3 the guide.
 wait 800
-command {"type":"select_project","project_id":$project}
-wait 200
-clickid sess 0
+# (the Bridge lists open sessions only: a stored one opens by open_session, as the CLI does)
+command {"type":"open_session","project_id":$project,"pi_session_id":"mmmm-1"}
+assert_result ok true
 waitfor ARGS: --session 15000
-# ---- open from the Files tab's row menu: Open, Open in preview, Open to the side, Open Markdown preview
-key e cmd shift
-wait 400
-rclickid frow 1
-wait 200
-clickid menurow 3
-wait 300
-key e cmd shift
-wait 200
+# ---- open README.md's Markdown preview (the Files row menu's Open Markdown preview: markdown_open;
+# a click on it in the IDE's Project Files is open_file, the editor)
+command {"type":"markdown_open","path":"$homedir/proj/README.md"}
+assert_result ok true
+eventually
+assert_state open_sessions.0.tabs.# 2
 assert_state open_sessions.0.tabs.1.kind markdown
 assert_state open_sessions.0.tabs.1.title README.md
 assert_state open_sessions.0.tabs.1.source false

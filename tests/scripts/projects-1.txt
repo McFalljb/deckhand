@@ -54,6 +54,35 @@ key escape
 eventually
 assert_no_node sort_menu
 shot projects/bridge
+# Global destinations replace the work area without covering the Bridge.
+clicknode deckhand.dry_dock_reopen/open_docks
+eventually
+assert_state layout.left_tab docks
+assert_node yard/header/title Dry Docks
+assert_no_node deckhand.work
+shot projects/yard
+clicknode banner/copy/actions/new
+eventually
+assert_node dry_dock_wizard/head/title/heading Create Dry Dock
+shot projects/create-dock
+key escape
+eventually
+assert_no_node dry_dock_wizard
+clicknode yard/header/back_session
+eventually
+assert_state layout.left_tab sessions
+# A menu deep link shows Atlas without launching a real session.
+ui_command {"type":"set_focus","widget":"atlas"}
+eventually
+assert_node deckhand.atlas/header/section Across projects
+shot projects/atlas
+clicknode section:inbox
+eventually
+assert_node deckhand.atlas/header/section Inbox
+shot projects/inbox
+clicknode deckhand.atlas/header/back
+eventually
+assert_no_node deckhand.atlas
 clicknode open:picker
 eventually
 assert_state focus.id picker

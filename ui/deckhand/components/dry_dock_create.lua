@@ -275,7 +275,7 @@ local function setup(p, st, compact)
 		ui.row{key = "actions", gap = 8, pad = {10, 18}, wrap = compact,
 			ui.text{key = "hint", hint, w = "grow", tone = "secondary", wrap = true},
 			ui.button{key = "cancel", label = p.direct and "Cancel" or "Back", tone = "muted", on_press = ui.intent("cancel", {direct = p.direct})},
-			ui.button{key = "review", label = "Review setup →", h = 30, weight = "semibold", bg = ui.tokens.dock_accent or "green", fg = "text_on_accent", disabled = hint ~= "",
+			ui.button{key = "review", label = "Review setup →", h = 30, weight = "semibold", bg = hint ~= "" and "dock_sel" or ui.tokens.dock_accent or "green", fg = hint ~= "" and "muted" or "text_on_accent", disabled = hint ~= "",
 				on_press = hint == "" and ui.intent("review") or nil}}}
 end
 
@@ -364,7 +364,7 @@ return ui.component{
 	end,
 	render = function(p, st, ctx)
 		local compact = ctx.profile == "compact"
-		if p.direct then return wizard(p, st, compact) end
+		if p.direct and ctx.placement ~= "yard" then return wizard(p, st, compact) end
 		return ui.column{key = "dock_page", grow = 1, w = "grow",
 			st.creating and ui.dialog{key = "dialog", w = st.review and 710 or 968, pad = 1, gap = 1, modal = true,
 				on_toggle = ui.intent("cancel"), wizard(p, st, compact)} or false,

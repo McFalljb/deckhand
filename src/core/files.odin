@@ -66,7 +66,9 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 		// the Settings tab is gone (Settings is a page in the centre now: ui_settings_page.odin): an
 		// older caller's or a saved workspace's "settings" shows Sessions; the page opens for the user only
 		tab := c.tab == .Settings ? Left_Tab.Sessions : c.tab
-		if state.layout.left_tab == tab && (state.layout.left_open || c.keep_layout) do return {ok = true}, false
+		leave_atlas := caller.kind == .UI && state.focus_widget == "atlas"
+		if !leave_atlas && state.layout.left_tab == tab && (state.layout.left_open || c.keep_layout) do return {ok = true}, false
+		if leave_atlas do state.focus_widget = ""
 		if state.layout.left_tab != .Sessions && tab != .Sessions && state.layout.left_tab != tab && state.files.filter != "" {
 			// between the two trees the filter starts over: it was typed for the other one (they share the field)
 			delete(state.files.filter)

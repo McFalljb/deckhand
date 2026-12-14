@@ -80,8 +80,17 @@ clicknode section:inbox
 eventually
 assert_node deckhand.atlas/header/section Inbox
 shot projects/inbox
-clicknode deckhand.atlas/header/back
+clicknode deckhand.dry_dock_reopen/open_docks
 eventually
+assert_state focus.id <missing>
+clicknode yard/header/back_session
+eventually
+assert_no_node deckhand.atlas
+ui_command {"type":"set_focus","widget":"atlas"}
+eventually
+clicknode session:$open0
+eventually
+assert_state focus.id <missing>
 assert_no_node deckhand.atlas
 clicknode open:picker
 eventually

@@ -310,7 +310,7 @@ local function overview(p, st, compact)
 		ui.row{key = "head", align = "center", gap = 6, pad = {0, 12}, h = 46, bg = "rail",
 			ui.icon{key = "icon", name = "sliders", fg = "hi"}, ui.text{key = "title", "All workspace tools", weight = "semibold", w = "grow"},
 			ui.button{key = "library", label = p.inventory and (compact and "← Back" or "← " .. back) or "‹ Tool library", border = "line", h = 29, pad = {0, 8},
-				on_press = p.inventory and deck.act("set_left_tab", {tab = "sessions"}) or ui.intent("overview")},
+				on_press = p.inventory and deck.act("set_left_tab", {tab = "sessions", keep_layout = true}) or ui.intent("overview")},
 			selected and ui.button{key = "inspect", icon = "sidebar_right", selected = show, on_press = toggle} or false},
 		ui.row{key = "tabs", gap = 4, pad = {4, 10}, wrap = true, table.unpack(tabs)}, ui.separator{key = "line"},
 		N(ui.column, {key = "body", grow = 1, pad = {16, compact and 8 or 22}, gap = 13},
@@ -525,8 +525,11 @@ return ui.component{
 			web = (v.client or {}).platform == "web", settings = settings, inventory = (v.status or {}).left_tab == "inventory" and not settings,
 			machines = (v.workspaces or {}).machines or {}, session = (v.tabs or {}).session_title or ""}
 	end,
-	render = function(p, st) return body(p, st, false) end,
-	compact = function(p, st) return body(p, st, true) end,
+	render = function(p, st, ctx)
+		-- Opening Settings over the inventory must not replace the underlying canvas.
+		if ctx.placement == "inventory" then p.inventory, p.settings = true, false end
+		return body(p, st, ctx.profile == "compact")
+	end,
 	intents = {
 		search = function(st, a) if a.overview then st.workspace_query = a.value or "" else st.query = a.value or "" end end,
 		scope = function(st, a) st.scope = a.scope end,

@@ -1265,7 +1265,10 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		wrap, clipped := .Wrap in n.flags, .Clip in n.flags
 		if (wrap || clipped) && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 		text := uiir.str_get(t, n.text)
-		room := uit_room(w, elem) - f32(d.layout.padding.left + d.layout.padding.right)
+		width := d.layout.sizing.width
+		// A newly placed fixed-width label already knows its wrapping width.
+		room := width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem)
+		room -= f32(d.layout.padding.left + d.layout.padding.right)
 		shown := ui_tree_text_lines(text, room, weight, wrap, clipped)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		ring(&d, focused && focusable, pal)
@@ -1323,8 +1326,10 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				d.backgroundColor = {}
 				d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
 				d.cornerRadius = {}
-			} else if n.kind == .Button && n.layout.w.kind == .Grow {
+			} else if n.kind == .Button && n.layout.w.kind == .Grow && n.first_child != 0 {
 				d.border = {color = cc(pal.accent), width = {left = pu(2)}}
+			} else if n.kind == .Button && n.style.bg == 0 {
+				d.border = {color = cc(with_alpha(pal.accent, 0.35)), width = clay.BorderOutside(pu(1))}
 			}
 		}
 		if n.kind == .Menu_Item && (parent.layer == .Popover || parent.layer == .Modal_Popover) {

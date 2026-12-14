@@ -158,7 +158,6 @@ return ui.component{
 		end
 		local fw = st.focus_widget or ""
 		local tab = st.left_tab or (v.files or {}).left_tab or "sessions"
-		if tab == "docks" and fw == "dry_dock" then tab = "sessions" end
 		-- window.request outlives its overlay, including native Escape and Cmd-K.
 		-- The inactive component observes it without mounting any dialog controls.
 		local id = ((v.window or {}).request or {}).id or ""

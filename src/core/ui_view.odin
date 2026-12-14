@@ -131,6 +131,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "sessions":
 		uv_u(&b, `{"current":`, s.current_session)
 		uv_u(&b, `,"home":`, s.home)
+		tab := s.layout.left_tab
+		if tab == .Docks || tab == .All_Jobs || tab == .Inventory || (tab == .Sessions && (s.focus_widget == "atlas" || s.home_open)) {
+			uv_b(&b, `,"global_view":`, true)
+		}
 		count: u64
 		for &os in s.open_sessions do if !os.home do count += 1
 		uv_u(&b, `,"count":`, count)

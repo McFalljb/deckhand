@@ -605,6 +605,7 @@ unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, 
 	frag, err, _ := lua.ui_vm_render(g.vms[rendered.vm], {
 		module    = rendered.module,
 		component = rendered.id,
+		placement = inst[strings.last_index_byte(inst, '/') + 1:],
 		provider  = rendered.provider,
 		trust     = rendered.trust,
 		file      = rendered.file,

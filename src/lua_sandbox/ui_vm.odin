@@ -187,6 +187,7 @@ UI_Component_Info :: struct {
 UI_Render_In :: struct {
 	module:    string, // the component's module (registry key)
 	component: string, // its id (ctx.component)
+	placement: string, // the ui.use key, not the private state key
 	provider:  string,
 	trust:     uiir.Trust,
 	file:      string, // Node.src.file of what it makes
@@ -1665,6 +1666,8 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 	lua_setfield(L, -2, "profile")
 	lua_push_odin_string(L, in_.component)
 	lua_setfield(L, -2, "component")
+	lua_push_odin_string(L, in_.placement)
+	lua_setfield(L, -2, "placement")
 	if in_.original {
 		lua_pushcfunction(L, ui_original_cb)
 		lua_setfield(L, -2, "original")

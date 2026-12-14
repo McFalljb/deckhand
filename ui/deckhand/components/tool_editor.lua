@@ -44,7 +44,7 @@ local function editor(p, st, ctx)
 				ui.text{key = "label", "EDITING IN PLACE", tone = "muted", weight = "medium"},
 				ui.row{key = "file", pad = 9, gap = 6, radius = "radius.md", bg = "sel", ui.icon{key = "icon", name = "file_doc"},
 					ui.text{key = "filename", filename, clip = true, w = "grow"}},
-				ui.text{key = "path", x.path or "", fg = "hi", wrap = true},
+				ui.text{key = "path", x.path or "", fg = "hi", w = 196, wrap = true},
 				ui.text{key = "scope", x.scope == "project" and "This profile belongs to this project." or "Saving changes the shared definition for every workspace that uses it.", tone = "muted", wrap = true}} or false,
 			ui.scroll{key = "fields", grow = 1, h = "grow", pad = 16, gap = 10,
 				compact and ui.text{key = "path", x.path or "", fg = "hi", wrap = true} or false,

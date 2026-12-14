@@ -1828,7 +1828,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.widget == "setup" do window_setup_sheet(.Begin) // the first-run sheet starts at step 1 (ui_setup.odin)
 		state.focus_widget = strings.clone(c.widget)
 		if c.widget == "sidebar_filter" || c.widget == "rename_project" || c.widget == "rename_session" do state.layout.left_open = true // its field must show
-		if c.widget == "sidebar_filter" || c.widget == "rename_project" || c.widget == "rename_session" do state.layout.left_tab = .Sessions
+		if c.widget == "atlas" || c.widget == "sidebar_filter" || c.widget == "rename_project" || c.widget == "rename_session" do state.layout.left_tab = .Sessions
 		if strings.has_prefix(c.widget, "files") {
 			state.layout.left_open = true
 			if state.layout.left_tab == .Sessions do state.layout.left_tab = .Files // the Settings tab is a tree too
@@ -3733,6 +3733,7 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	// A session picked from the Bridge replaces the cross-workspace canvas,
 	// even when the session behind it was already current.
 	if caller.kind == .UI && (reveal || id == state.home || state.layout.left_tab == .Docks || state.layout.left_tab == .Inventory || state.layout.left_tab == .All_Jobs) {
+		if state.focus_widget == "atlas" do state.focus_widget = ""
 		state.layout.left_tab = .Sessions
 	}
 	// a session made current is laid out again; until then its panes' rects come from its tree

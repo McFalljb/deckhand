@@ -191,9 +191,14 @@ local function reset(st)
 	st.creating, st.templates, st.query = false, false, ""
 end
 
+-- Esc and Close unmount this placement. Keep the wizard non-persistent so a
+-- remount starts from exactly the same state as Cancel, including ack = false.
+local defaults = {}
+reset(defaults)
+
 return ui.component{
 	id = "deckhand.dry_dock_create",
-	state = {schema = 1, defaults = {name = "", rows = {}, alias = "", source = "", branch = "", query = "", search = ""}},
+	state = {schema = 1, defaults = defaults},
 	select = function(v)
 		local ws = v.workspaces or {}
 		local open, harness, session = {}, {}, {}
@@ -210,7 +215,7 @@ return ui.component{
 	render = function(p, st, ctx)
 		local compact = ctx.profile == "compact"
 		if not p.direct and not st.creating then return yard(p, st, compact) end
-		return ui.column{key = "dry_dock_create", role = "group", label = "Create Dry Dock", gap = 12, w = compact and "grow" or 920,
+		return ui.column{key = "dry_dock_create", role = "group", label = "Create Dry Dock", gap = 12, w = "grow", max_w = 920,
 			ui.text{key = "step", st.review and "Review Dry Dock / 2 of 2" or "Create Dry Dock / 1 of 2", fg = (ui.tokens.dock_accent or "green"), weight = "semibold"},
 			st.review and review(p, st) or setup(p, st, compact)}
 	end,

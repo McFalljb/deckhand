@@ -115,7 +115,7 @@ end
 local function reply(p, st, command)
 	local r, pending = p.result, st.pending
 	if pending and pending.command == command and r.command == command and (r.seq or 0) > pending.seq then
-		if not r.ok then return nil, r.error end
+		if not r.ok then return nil, r.error or r.reason or "Command failed" end
 		if type(r.data) == "table" then return r.data end
 	end
 end
@@ -166,7 +166,7 @@ local function case_preview(p, st, c)
 		ui.text{key = "prompt", d.prompt or "", wrap = true, pad = 10, bg = "bg_field"},
 		ui.row{key = "actions", gap = 5, wrap = true, close(),
 			ui.button{key = "open_fix", label = "Open Fix Session", bg = (ui.tokens.atlas_accent or "purple"), fg = "text_on_accent", disabled = not ready,
-				on_press = ready and ui.intent("confirm", {command = "atlas_fix_session_open", args = {case_id = c.id, project_id = project,
+				on_press = ready and ui.intent("confirm", {command = "atlas_fix_session_open", seq = p.result.seq, args = {case_id = c.id, project_id = project,
 					expected_prompt_hash = d.prompt_hash, isolate = pending.args.isolate}}) or nil}}}
 end
 
@@ -220,7 +220,7 @@ local function merge_preview(p, st, f)
 		ui.text{key = "files", table.concat(d.files or {}, "\n"), wrap = true},
 		ui.row{key = "actions", gap = 4, wrap = true, close(),
 			ui.button{key = "confirm_merge", label = "Confirm merge", bg = (ui.tokens.atlas_accent or "purple"), fg = "text_on_accent",
-				on_press = ui.intent("confirm", {command = "loop_finding_merge_confirm", args = {id = f.id, v = f.v, merge_token = d.merge_token}})}}}
+				on_press = ui.intent("confirm", {command = "loop_finding_merge_confirm", seq = p.result.seq, args = {id = f.id, v = f.v, merge_token = d.merge_token}})}}}
 end
 
 local function finding_row(p, st, f)
@@ -243,6 +243,22 @@ local function finding_row(p, st, f)
 		#acts > 0 and ui.row{key = "actions", gap = 4, justify = "end", wrap = true, table.unpack(acts)}, merge_preview(p, st, f))
 end
 
+-- A confirmation may change or remove the reviewed row. Show failures above the lists.
+local function confirmation_result(p, st)
+	local command = st.pending and st.pending.command
+	if command ~= "loop_finding_merge_confirm" and command ~= "atlas_fix_session_open" then return end
+	if (p.result.seq or 0) <= st.pending.seq then
+		return ui.text{key = "waiting", command == "atlas_fix_session_open" and "Opening Fix Session…" or "Confirming merge…", role = "status"}
+	end
+	local d, err = reply(p, st, command)
+	if not err and (not d or d.ok ~= false) then return end
+	local status = d and d.status or "refused"
+	local reason = err or d.reason or ""
+	return ui.row{key = "outcome", gap = 6, pad = 10, wrap = true, role = "alert", bg = "rail",
+		ui.text{key = "reason", status .. ": " .. reason, tone = "error", grow = 1, wrap = true},
+		ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("close")}}
+end
+
 local function insights(p, st)
 	local rows, counts = {}, {open = 0, muted = 0, closed = 0}
 	for _, c in ipairs(p.cases.items or {}) do
@@ -258,6 +274,7 @@ local function insights(p, st)
 		tabs[#tabs + 1] = ui.tab{key = "filter:" .. g[1], h = 27, pad = {0, 8}, label = g[2] .. " " .. counts[g[1]], active = st.cases == g[1], bg = st.cases == g[1] and "sel" or nil, on_press = ui.intent("cases", {group = g[1]})}
 	end
 	return N(ui.column, {key = "insights", gap = 8, role = "region", label = "Cases"},
+		confirmation_result(p, st),
 		ui.tabs{key = "filters", label = "Cases", table.unpack(tabs)},
 		(p.cases.error or "") ~= "" and ui.text{key = "error", p.cases.error, tone = "error", wrap = true, role = "alert"},
 		ui.column{key = "cases", gap = 6, role = "list", table.unpack(rows)},
@@ -287,11 +304,17 @@ local function chips(st, key, values)
 	return ui.row{key = key .. "s", gap = 4, wrap = true, table.unpack(picks)}
 end
 
+-- Match memory_write's marker check, including [REDACTED JWT] and [REDACTED PRIVATE KEY].
+local function redacted(text) return text:find("[REDACTED", 1, true) ~= nil end
+
 local function note(st, x, web)
 	local show = st.note == x.id
-	local body, edit = x.body or x.text or "", st.edit == x.id
+	local body = x.body or x.text or ""
+	local masked = redacted(body)
+	local edit = st.edit == x.id and not masked
 	local function curate(op, to) return deck.act("memory_curate", {op = op, id = x.id, version = x.version, to = to}) end
 	local blocked = web or x.locked or x.archived
+	local can_save = edit and not blocked and st.text ~= "" and st.version == x.version and not redacted(st.text)
 	return N(ui.column, {key = "note:" .. x.id, gap = 6, pad = 12, bg = "pop", border = "line", radius = "radius.md", role = "listitem"},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.badge{key = "tier", x.tier, fg = (ui.tokens.atlas_accent or "purple"), bg = (ui.tokens.atlas_sel or "sel")},
@@ -302,11 +325,12 @@ local function note(st, x, web)
 			ui.button{key = "lock", label = x.locked and "Unlock" or "Lock", disabled = web or x.archived, on_press = curate(x.locked and "unlock" or "lock")}),
 		show and ui.text{key = "metadata", table.concat({x.date or "", x.project or "", x.source or ""}, " · "), tone = "secondary", wrap = true},
 		show and ui.text{key = "body", body, wrap = true},
+		show and masked and ui.text{key = "redacted", "Contains redacted text — edit in file on disk", tone = "waiting", wrap = true},
 		show and edit and ui.field{key = "edit_body", value = st.text, bg = "bg_field", on_change = ui.intent("text")},
 		show and N(ui.row, {key = "actions", gap = 5, wrap = true},
-			ui.button{key = "edit", label = edit and "Cancel" or "Edit", disabled = blocked, on_press = ui.intent("edit", {id = x.id, text = body, version = x.version})},
-			edit and ui.button{key = "save_note", label = "Save", disabled = blocked or st.text == "" or st.version ~= x.version,
-				on_press = ui.intent("save_note")},
+			ui.button{key = "edit", label = edit and "Cancel" or "Edit", disabled = blocked or masked,
+				on_press = not blocked and not masked and ui.intent("edit", {id = x.id, text = body, version = x.version}) or nil},
+			edit and ui.button{key = "save_note", label = "Save", disabled = not can_save, on_press = can_save and ui.intent("save_note") or nil},
 			not edit and ui.button{key = "archive", label = "Archive", disabled = blocked, on_press = curate("archive")},
 			not edit and ui.button{key = "move", label = x.tier == "loaded" and "Move to recall" or "Load into memory", disabled = blocked,
 				on_press = curate("move", x.tier == "loaded" and "recall" or "memory")}))
@@ -390,9 +414,14 @@ local function ship_log(p, st)
 					ui.text{key = "entry", c.entry, tone = "secondary", wrap = true},
 					ui.spacer{key = "gap", grow = 1},
 					ui.text{key = "id", "#" .. c.change_id, tone = "muted"},
-					(c.ts or 0) > 0 and ui.button{key = "since", label = "Undo since", desc = "Undo all changes since this time", on_press = deck.act("ledger_undo", {since_ts = c.ts})},
+					(c.ts or 0) > 0 and ui.button{key = "since", label = "Undo since", desc = "Undo all changes since this time", disabled = web,
+						on_press = not web and ui.intent("undo_since", {ts = c.ts, id = c.change_id}) or nil},
 					c.undoable and ui.button{key = "undo", h = 27, pad = {0, 8}, fg = "hi", bg = "selected", label = "Undo", on_press = deck.act("ledger_undo", {change_id = c.change_id})}),
-				(c.summary or "") ~= "" and ui.text{key = "summary", c.summary, weight = "medium", wrap = true})
+				(c.summary or "") ~= "" and ui.text{key = "summary", c.summary, weight = "medium", wrap = true},
+				not web and st.undo_since and st.undo_id == c.change_id and st.undo_since == c.ts and ui.row{key = "confirm", gap = 6, wrap = true,
+					ui.text{key = "warning", "Undo every change since " .. timestamp(c.ts) .. "? This can't be redone.", tone = "waiting", wrap = true},
+					ui.button{key = "confirm_undo", label = "Confirm Undo", on_press = ui.intent("confirm_undo", {ts = c.ts})},
+					ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("undo_since")}})
 		end
 	end
 	local kinds = {}
@@ -480,12 +509,12 @@ return ui.component{
 	intents = {
 		back = function(st, a)
 			-- Menu deep links can show Atlas without ever opening the Home session.
-			st.pending, st.draft = nil, nil
+			st.pending, st.draft, st.undo_since = nil, nil, nil
 			if a.focus then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 			deck.actions.dispatch(deck.act("set_home", {open = false}))
 		end,
 		section = function(st, a)
-			st.section, st.pending, st.draft = a.id, nil, nil
+			st.section, st.pending, st.draft, st.undo_since = a.id, nil, nil, nil
 			if a.serial > st.seen then st.seen = a.serial end
 		end,
 		request = function(st, a)
@@ -493,7 +522,8 @@ return ui.component{
 			deck.actions.dispatch(deck.act(a.command, a.args))
 		end,
 		confirm = function(st, a)
-			st.pending = nil
+			-- Retain the reply binding, not the one-shot token or preview arguments.
+			st.pending = {command = a.command, seq = a.seq, args = {}}
 			deck.actions.dispatch(deck.act(a.command, a.args))
 		end,
 		close = function(st) st.pending, st.draft = nil, nil end,
@@ -508,11 +538,18 @@ return ui.component{
 		edit = function(st, a) st.edit, st.text, st.version = st.edit ~= a.id and a.id or nil, a.text, a.version end,
 		text = function(st, a) st.text = a.value or "" end,
 		save_note = function(st)
+			if not st.edit or redacted(st.text) then return end
 			deck.actions.dispatch(deck.act("memory_write", {op = "update", id = st.edit, version = st.version, text = st.text}))
 			st.edit = nil
 		end,
 		remember = function(st, a) st.remember = a.value or "" end,
-		log_kind = function(st, a) st.log_kind = a.kind end,
-		dismissed = function(st) st.dismissed = not st.dismissed end,
+		undo_since = function(st, a) st.undo_since, st.undo_id = a.ts, a.id end,
+		confirm_undo = function(st, a)
+			if not st.undo_since or st.undo_since ~= a.ts then return end
+			deck.actions.dispatch(deck.act("ledger_undo", {since_ts = st.undo_since}))
+			st.undo_since, st.undo_id = nil, nil
+		end,
+		log_kind = function(st, a) st.log_kind, st.undo_since = a.kind, nil end,
+		dismissed = function(st) st.dismissed, st.undo_since = not st.dismissed, nil end,
 	},
 }

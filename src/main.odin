@@ -618,6 +618,16 @@ frame :: proc "c" () {
 		if cs != nil && len(cs.panes) == 0 do if p := core.session_focused_pane(cs); p != nil do p.rect = app.pane // the implicit pane: the centre's
 		panes_fit_terms() // every terminal tab to its pane's rect (ui_panes.odin)
 	}
+	// the surface & layer registry in shadow: filled from this layout, read by nothing yet
+	// (surface_registry.odin); its invariants checked in test builds
+	surface_registry_shadow(cmds, w, h)
+	when core.TEST_HOOKS {
+		@(static) reported: bool
+		if msg := surface_registry_check(); msg != "" && !reported {
+			reported = true
+			fmt.eprintln("surface registry:", msg)
+		}
+	}
 	if app.pane.z > 0 && !client_separate() do core.persist_after_layout(skip = app.pending_start)
 	browser_tick() // browser tabs follow the pane; new textures (browser.odin)
 	annot_tick() // their annotation overlays and markers (browser_annotate.odin)

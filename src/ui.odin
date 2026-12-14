@@ -2172,11 +2172,7 @@ ui_hit :: proc() -> Hit {
 	if picker_open() && modal_open() do return picker_hit() // picker opened from inside another modal (Z_MODAL_POPOVER)
 	if menu.open && modal_open() do return menu_hit() // dropdown opened from inside another modal (Z_MODAL_POPOVER)
 	if peek_is_open() do return peek_hit() // a peek's scrim covers everything: nothing under it is hit (ui_peek.odin)
-	if palette_is_open() {
-		// the palette covers everything: nothing under it is hit
-		for i in palette.first ..< palette.first + palette_vis_rows() do if clay.PointerOver(clay.ID("palrow", u32(i))) do return Hit_Palette_Row(i)
-		return nil
-	}
+	if palette_is_open() do return palette_hit() // the palette covers everything: nothing under it is hit
 	if shortcuts_open() do return sheet_hit() // so does the shortcuts sheet
 	if setup_open() do return setup_hit() // and the first-run sheet (ui_setup.odin)
 	if job_sheet_open() do return job_sheet_hit() // and the job sheet (ui_job_sheet.odin)
@@ -2187,6 +2183,19 @@ ui_hit :: proc() -> Hit {
 	if menu.open do return menu_hit() // the menu covers everything too
 	if h := toolbar_hit(); h != nil do return h
 	if h := ui_hit_lookup(); h != nil do return h // layout-registered interactive controls (ui_kit.odin)
+	return ui_hit_rest()
+}
+
+// The palette's rows under the pointer.
+palette_hit :: proc() -> Hit {
+	for i in palette.first ..< palette.first + palette_vis_rows() do if clay.PointerOver(clay.ID("palrow", u32(i))) do return Hit_Palette_Row(i)
+	return nil
+}
+
+// The chrome's hits after the toolbar and the layout-registered controls (ui_hit), when no
+// overlay covers it; the surface registry's shadow resolves its Chrome layer with it too
+// (surface_registry.odin).
+ui_hit_rest :: proc() -> Hit {
 	// the per-tab bars below are tested with the ids of the pane under the pointer (cid)
 	old_ids := ids_pane_begin(hit_pane())
 	defer ids_pane_end(old_ids)

@@ -156,7 +156,7 @@ tw_frames :: proc() {
 			tr_write(tr, fmt.tprintf("! window toast %q%s", m.text, m.err ? " error" : ""))
 		case .Confirmation_Parked:
 			tr_write(tr, fmt.tprintf("! window parked %q%s", m.text, m.err ? " by_user" : ""))
-		case .Term:
+		case .Term, .Doc_Patch:
 			tr_write(tr, fmt.tprintf("! window %s", text))
 		case .Tab_Host_Call:
 			if tw_host_call != nil do tw_host_call(text)

@@ -79,6 +79,12 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 		// unsaved changes: the core asked first (another caller's reload is confirmed)
 		if e.disk_changed {
 			editor_take_disk(e)
+		} else if doc_win_of(e) != nil {
+			if _, _, refused := disk_read(e.path, context.temp_allocator); refused != "" {
+				editor_reopen(e) // binary, huge or not a file now: the tab says why
+				return {ok = true}, true
+			}
+			if err := doc_win_reload(e); err != "" do return core.fail(err), false // the core's document takes the file (doc_client.odin)
 		} else {
 			data, st, refused := disk_read(e.path, context.temp_allocator)
 			if refused != "" {
@@ -169,6 +175,7 @@ editor_new :: proc(tab_id: u64, path: string) -> ^Editor {
 	e.wrap = false
 	editor_load(e, path)
 	editors[tab_id] = e
+	doc_win_attach(e) // the core's document of the file: its text (an unsaved one's), shared with its other views (doc_client.odin)
 	if e.refused == "" do git_load_head(e) // the gutter's HEAD text, on a worker
 	watch_sync()
 	return e
@@ -178,6 +185,7 @@ editor_new :: proc(tab_id: u64, path: string) -> ^Editor {
 editor_drop :: proc(tab_id: u64) {
 	e := editor_of(tab_id)
 	if e == nil do return
+	doc_win_view_gone(e, close = true, discard = true) // the tab closed: its typing, then its view (the last one's unsaved text goes: the user confirmed)
 	editor_free(e)
 	delete_key(&editors, tab_id)
 	watch_sync()

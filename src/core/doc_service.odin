@@ -9,8 +9,8 @@ package core
 // the Settings inline editor and a second pane edit the same live buffer (§6.4).
 //
 // Content never goes into State or get_state: State.docs carries rows (Doc_Row); the text goes to
-// the client that asks (doc_open's snapshot, doc_compare) and, once a window link carries them,
-// doc.patch messages (doc_patch_hook). The doc_* commands send no event (their ops and answers
+// the client that asks (doc_open's snapshot, doc_compare) and, to the attached link's client when
+// it has a view of the document, doc.patch messages (doc_patch_hook, doc_wire.odin). The doc_* commands send no event (their ops and answers
 // hold file content: command_sends_no_event).
 //
 // Ops: {at, del, ins}: replace the bytes [at, at+del) of the document at the batch's base with
@@ -166,9 +166,9 @@ Doc_Row :: struct {
 @(private = "file")
 docs_live: [dynamic]^Doc
 
-// Set by whoever carries doc.patch to attached clients (a window link): called after every
-// accepted batch (the originator gets an ack instead of its own patch).
-doc_patch_hook: proc(d: ^Doc, b: ^Doc_Batch)
+// Called after every accepted batch: doc.patch to the attached link (doc_wire.odin; the
+// originator of a doc_edit gets its reply as the ack instead of its own patch). Tests swap it.
+doc_patch_hook: proc(d: ^Doc, b: ^Doc_Batch) = doc_patch_broadcast
 
 doc_find :: proc(id: Doc_Id) -> ^Doc {
 	for d in docs_live do if d.id == id do return d
@@ -591,6 +591,7 @@ doc_open_path :: proc(path: string, client: Doc_Client, tab_id: u64 = 0, attach 
 		if why != "" do return nil, why
 		d = new(Doc)
 		d.id = Doc_Id(new_id())
+		for doc_find(d.id) != nil do d.id = Doc_Id(new_id()) // never a live one's (ids restart with a fresh State)
 		_, co := workspace_ids_for(real)
 		d.key = {path = strings.clone(real), dev = base.dev, ino = base.ino, checkout = u64(co)}
 		tb_init(&d.buf, data)
@@ -602,7 +603,16 @@ doc_open_path :: proc(path: string, client: Doc_Client, tab_id: u64 = 0, attach 
 		d.recovery = doc_recovery_class(real, len(data), d.readonly)
 		append(&docs_live, d)
 	}
-	if attach do doc_attach(d, client, tab_id, interactive, view)
+	if attach {
+		// a tab shows one document: the client's view of that tab on another one goes (its file
+		// changed under the tab)
+		if tab_id != 0 {
+			others := make([dynamic]^Doc, context.temp_allocator)
+			for x in docs_live do if x != d do for a in x.attachments do if a.client.link_serial == client.link_serial && a.tab_id == tab_id {append(&others, x); break}
+			for x in others do doc_detach(x, client, tab_id, false)
+		}
+		doc_attach(d, client, tab_id, interactive, view)
+	}
 	return d, ""
 }
 
@@ -1063,13 +1073,18 @@ doc_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		d, why := doc_open_path(p, doc_client_of(caller), tab, c.attach, c.interactive, view)
 		if why != "" do return fail(why), false
 		text := tb_text(&d.buf, context.temp_allocator)
-		return {ok = true, data = doc_json("doc_id", u64(d.id), "rev", d.rev, "eol", d.eol, "readonly", d.readonly, "dirty", doc_dirty(d), "text", text)}, true
+		// link_serial: the caller's own (doc_patch's origin_serial order), as a string (a u64)
+		serial := fmt.tprint(doc_client_of(caller).link_serial)
+		return {ok = true, data = doc_json("doc_id", u64(d.id), "rev", d.rev, "saved_rev", d.saved_rev, "eol", d.eol, "readonly", d.readonly, "dirty", doc_dirty(d), "link_serial", serial, "text", text)}, true
 	case Doc_Edit:
 		d, fr := doc_of(c.doc_id, caller)
 		if d == nil do return fr, false
 		ops, perr := doc_ops_parse(c.ops)
 		if perr != "" do return fail(perr), false
-		rev, rebased, err := doc_edit_apply(d, doc_client_of(caller), c.base_rev, ops, c.group)
+		client := doc_client_of(caller)
+		doc_acking = client.link_serial // its own batch: this reply is its ack (doc_wire.odin)
+		rev, rebased, err := doc_edit_apply(d, client, c.base_rev, ops, c.group)
+		doc_acking = nil
 		if err != "" do return fail(err), false
 		return {ok = true, data = doc_json("rev", rev, "rebased", rebased)}, true
 	case Doc_Save:

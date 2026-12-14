@@ -213,6 +213,15 @@ editor_save :: proc(e: ^Editor) -> string {
 	if e.view != .File do return "this view is read-only"
 	if e.refused != "" do return e.refused
 	if e.readonly do return "a read-only copy: not saved"
+	if doc_win_of(e) != nil {
+		// a core document's view: the core writes it (doc_save), every view of it is saved then
+		err := doc_win_save(e)
+		if err == "" {
+			e.break_group = true
+			app.redraw = true
+		}
+		return err
+	}
 	target := e.path
 	if real := posix.realpath(strings.clone_to_cstring(e.path, context.temp_allocator), nil); real != nil {
 		target = strings.clone(string(real), context.temp_allocator)
@@ -275,6 +284,7 @@ editor_drop_disk_text :: proc(e: ^Editor) {
 // file that cannot be shown leaves a read-only tab that says why.
 editor_reopen :: proc(e: ^Editor) {
 	path := strings.clone(e.path, context.temp_allocator)
+	doc_win_view_gone(e, close = true) // its view of the core's document, made again after the load
 	image_free(e)
 	e.image_tab = false
 	tb_destroy(&e.buf)
@@ -297,6 +307,7 @@ editor_reopen :: proc(e: ^Editor) {
 	e.gen += 1
 	e.git.stale = true
 	editor_load(e, path)
+	if e.tab_id != 0 && editor_of(e.tab_id) == e do doc_win_attach(e)
 	app.redraw = true
 }
 
@@ -335,6 +346,19 @@ editor_check_disk :: proc(e: ^Editor) {
 	if h == e.disk_hash && !was_missing {
 		app.redraw = true
 		return // touched, or our own save
+	}
+	if w := doc_win_of(e); w != nil {
+		// a core document's view: the core follows the file (doc_client.odin)
+		if w.pre < 0 && !w.inflight && buffer_hash(&e.buf) == h {
+			doc_win_mark_clean(w) // it did already (its own check came first): the text is the file's
+			return
+		}
+		if !editor_dirty(e) && !e.disk_changed {
+			if doc_win_reload(e) == "" do return
+		}
+		set_disk_text(e, string(data))
+		e.disk_hash = h
+		return
 	}
 	if !editor_dirty(e) && !e.disk_changed {
 		editor_reload_text(e, string(data))
@@ -417,6 +441,10 @@ editor_take_disk :: proc(e: ^Editor) {
 		editor_reopen(e) // not showable now: the tab says why
 		return
 	}
+	if doc_win_of(e) != nil {
+		// the core's document takes the file now (it reads it again: the newest)
+		if doc_win_reload(e) == "" do return
+	}
 	if e.disk_text != "" || tb_len(&e.buf) > 0 do editor_reload_text(e, e.disk_text)
 	e.disk_hash = text_hash(transmute([]u8)e.disk_text)
 	editor_drop_disk_text(e)
@@ -426,5 +454,6 @@ editor_take_disk :: proc(e: ^Editor) {
 editor_keep_mine :: proc(e: ^Editor) {
 	editor_drop_disk_text(e)
 	e.saved_group = max(u64) // dirty until saved, even after undoing back
+	doc_win_keep(e) // a core document's: its conflict and its other views' banners too
 	app.redraw = true
 }

@@ -702,6 +702,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/ledger.odin", "ledger_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/core/mod_host.odin", "mod_state_load", "jg.parse_string", "", ""}, // <data_dir>/mod-state.json (0600, MOD_STATE_MAX)
 		{"src/core/doc_service.odin", "doc_ops_parse", "jg.unmarshal_string", "", ""}, // doc_edit's ops: objects the command parser already read (a socket line, socket_line_max)
+		{"src/core/doc_wire.odin", "doc_patch_parse", "jg.unmarshal_string", "", ""}, // the window reads a doc.patch frame (the link's frame cap, MAX_PAYLOAD)
+		{"src/core/doc_wire.odin", "doc_open_reply_parse", "jg.unmarshal_string", "", ""}, // the window reads doc_open's data (a result frame of its core's)
 		{"src/core/doc_journal.odin", "doc_journal_read", "jg.unmarshal_string", "", ""}, // a recovery journal's header line (<data_dir>/recovery, 0600, size checked first)
 		{"src/core/doc_journal.odin", "doc_journal_read", "jg.parse_string", "", ""}, // a recovery journal's records (CRC-checked first)
 		{"src/core/workspace_id.odin", "ws_reg_load", "jg.unmarshal", "", ""}, // <data_dir>/workspace-ids.json, the core's own

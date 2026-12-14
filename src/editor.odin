@@ -54,6 +54,7 @@ UNDO_MAX :: 1000 // groups kept
 
 Editor :: struct {
 	tab_id:      u64,
+	doc:         core.Doc_Id, // the core's document it is a view of (doc_client.odin; 0: none)
 	path:        string, // absolute (owned)
 	view:        core.Editor_View,
 	buf:         Text_Buffer,
@@ -136,6 +137,8 @@ active_editor :: proc() -> ^Editor {
 
 editor_dirty :: proc(e: ^Editor) -> bool {
 	if e == nil || e.view != .File do return false
+	// the views of one core document share it: its first view's history says (doc_client.odin)
+	if p := doc_win_primary(e); p != nil && p != e do return top_group(p) != p.saved_group
 	return top_group(e) != e.saved_group
 }
 
@@ -143,6 +146,7 @@ editor_dirty :: proc(e: ^Editor) -> bool {
 top_group :: proc(e: ^Editor) -> u64 {return len(e.undo) > 0 ? e.undo[len(e.undo) - 1].id : 0}
 
 editor_free :: proc(e: ^Editor) {
+	doc_win_view_gone(e, close = false) // the core's document stays (its view goes with the tab: editor_drop)
 	ed_outline_close_for(e)
 	tb_destroy(&e.buf)
 	syntax_close(&e.sx)
@@ -711,6 +715,7 @@ apply_raw :: proc(e: ^Editor, lo, hi: int, text: string) {
 	e.git.stale = true
 	e.follow = true
 	app.redraw = true
+	doc_win_local_edit(e, lo, hi, text) // a core document's view: the core and its other views get it (doc_client.odin)
 }
 
 @(private = "file")
@@ -810,6 +815,33 @@ record_multi :: proc(e: ^Editor, ops: []Edit_Op, kind: Edit_Kind, before: [2]int
 		group_free(&e.undo[0])
 		ordered_remove(&e.undo, 0)
 	}
+}
+
+// Another client's batch (a core document's doc.patch, or the edit of another view of the same
+// document: doc_client.odin): ops sorted and not overlapping, on the text now. Carets and
+// selections move with the text (at an insert right at one, it stays before), the scroll stays,
+// and it is one undo step, as a reload is; a read-only view takes it too (it is the file's text).
+ed_apply_remote :: proc(e: ^Editor, ops: []core.Doc_Op) {
+	if len(ops) == 0 do return
+	mp :: proc(p: int, ops: []core.Doc_Op) -> int {return core.doc_pos_map(p, ops, false, true)}
+	before := [2]int{e.anchor, e.cursor}
+	before_extra := len(e.extra_cursors) > 0 ? slice.clone(e.extra_cursors[:]) : nil
+	a, c := mp(e.anchor, ops), mp(e.cursor, ops)
+	for &x in e.extra_cursors do x.pos, x.anchor, x.goal_col = mp(x.pos, ops), mp(x.anchor, ops), -1
+	follow := e.follow
+	rec := make([dynamic]Edit_Op, 0, len(ops), context.temp_allocator)
+	#reverse for o in ops {
+		removed := tb_copy(&e.buf, o.at, o.del)
+		apply_raw(e, o.at, o.at + o.del, o.ins)
+		append(&rec, Edit_Op{at = o.at, removed = removed, inserted = strings.clone(o.ins)})
+	}
+	e.anchor, e.cursor = a, c
+	if len(e.extra_cursors) > 0 do ed_normalize_cursors(e)
+	e.follow = follow
+	e.mc_search_pos = -1
+	e.break_group = true
+	record_multi(e, rec[:], .Other, before, before_extra)
+	e.break_group = true
 }
 
 ed_undo :: proc(e: ^Editor) -> bool {

@@ -228,6 +228,7 @@ client_core_reconnect :: proc() -> (why: string, final: bool) {
 		cw.sock_close(client.sock) // it never sent state: the core sees the end and lets it go
 		client.lost = true
 	}
+	if why == "" do doc_win_relink_all() // the documents: opened again at the next flush (doc_client.odin)
 	if why == "" && core.autotest_active do fmt.printfln("[autotest] core: reattached to pid %d", client.core_pid)
 	if why == "" && client.replaced_other_login {
 		client.replaced_other_login = false

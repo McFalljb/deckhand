@@ -163,6 +163,7 @@ client_host_set :: proc(on: bool) {
 // the window owed and answers no_window for its tabs; the replica stays as it was. Main thread.
 client_detach :: proc() {
 	if !client.attached do return
+	doc_win_flush_all() // the typing goes first: the core keeps it in the documents (doc_client.odin)
 	core.core_detach_window()
 	client.attached, client.detached = false, true
 	term_views_drop_all() // the window.s terminal copies go with it: their channels are gone (term_view_stream.odin)
@@ -180,6 +181,7 @@ client_reattach :: proc() {
 	client_raw(core.window_msg_subscribe())
 	core.window_link_pump()
 	client_facts()
+	doc_win_relink_all() // what the documents took meanwhile: opened again at the next flush
 }
 
 // The link is up (tabhost_link.odin sends on it).
@@ -299,6 +301,7 @@ client_after_tick :: proc() {
 		deferred_release(&client.deferred)
 		client.released = now
 	}
+	doc_win_flush_all() // the frame's typing to the core's documents (doc_client.odin)
 	every := app.redraw ? SWEEP_MS : SWEEP_IDLE_MS
 	sweep := time.tick_diff(client.swept, now) >= time.Duration(every) * time.Millisecond
 	if sweep do client.swept = now
@@ -328,6 +331,7 @@ client_on_drain :: proc() {
 // Before handling an event: the replica holds what timers and other threads' commands did.
 client_before_event :: proc() {
 	if !client.attached do return
+	doc_win_flush_all() // typing before this event reaches the core's documents first (doc_client.odin)
 	if client.sock != nil do client_io(0)
 	else do core.window_link_flush()
 	if client.focus_wait != "" { // which widget has the keyboard, before this event is routed (ui_do)
@@ -620,6 +624,8 @@ client_on_frames :: proc() {
 			client.receiving = true
 		case .Confirmation_Parked:
 			app.redraw = true // the confirmation bar shows it from the replica, with the delta that follows
+		case .Doc_Patch:
+			doc_win_on_patch(text) // another client's batch on a document the window shows (doc_client.odin)
 		case .Unknown:
 		}
 	}

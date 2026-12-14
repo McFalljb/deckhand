@@ -431,7 +431,8 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	host_set_view(&h, "panes", W9_VIEWS[4][1])
 	host_update(&h)
 	// split and new tabs
-	eff := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "split_right")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "pane_actions")
+	eff := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "pane_menu", "split_right")
 	testing.expect(t, w9_effect(eff, `"action":"split_pane","args":{"direction":"right"}`), "split right")
 	// compact: one visible tab
 	host_update(&h)
@@ -539,6 +540,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.picker", "project:3")), "on buildbox"), "the remote Harbor says its machine")
 	// until one is picked, the selected project (1) is: Start is on
 	testing.expect(t, .Selected in tree.nodes[w9_path(tree, "deckhand.picker", "project:1")].flags, "the selected project is picked")
+	testing.expect_value(t, len(w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "create")), 0) // choose a terminal before starting
 	testing.expect(t, .Disabled not_in tree.nodes[w9_path(tree, "deckhand.picker", "start")].flags, "the selected project: Start is on")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "harness:claude")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "project:2")
@@ -591,6 +593,10 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "section:usage")), "42% used"), "usage")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "section:context")), "1 tools on here"), "context")
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "section:crew", "row:w1") != 0 && w9_path(tree, "deckhand.inspector", "section:panels", "row:d1") != 0, "Crew and other panels")
+	testing.expect(t, w9_path(tree, "section:todos", "row:t1") == 0, "completed rows are tucked away")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:todos", "completed")
+	testing.expect(t, w9_path(tree, "section:todos", "row:t1") != 0, "completed rows are available")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:questions", "quick")
 	// a choice answers its question; a draft of its own answers by text
 	eff := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:questions", "opt:2")
 	testing.expectf(t, w9_effect(eff, `"action":"action_item_answer"`, `"item_id":"q1"`, `"rev":3`, `"selected":[1]`, `"tab_id":10`), "a choice: %v", eff)
@@ -716,6 +722,7 @@ w09_inspector_rows_and_answers :: proc(t: ^testing.T) {
 	testing.expect(t, sh != 0, "pi's shells panel is shown")
 	for k in ([]string{"row:sh1", "row:sh1#2", "row:sh1#3"}) do testing.expectf(t, w9_under(tree, sh, k) != 0, "shells %s", k)
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "panel:13:shells", "row:sh1", "acts", "act:kill#2") != 0, "a repeated action id its own key")
+	for q in ([]string{"q:10:q1", "q:10:q2", "q:12:q1"}) do w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", q, "quick")
 	// drafts: one per agent's question
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"ten"}`, "deckhand.inspector", "q:10:q1", "draft")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"twelve"}`, "deckhand.inspector", "q:12:q1", "draft")
@@ -766,6 +773,7 @@ w09_inspector_web_at_your_mac :: proc(t: ^testing.T) {
 			what := fmt.tprintf("%s web=%v", uiir.PROFILE_NAMES[p], web)
 			testing.expect_value(t, uiir.uiir_check(tree), "")
 			ins := w9_path(tree, "deckhand.inspector")
+			if w9_path(tree, "section:questions", "opt:1") == 0 do w9_fire(t, &h, p, "press", "", "deckhand.inspector", "section:questions", "quick")
 			for k in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}, {"deckhand.inspector", "section:crew", "row:w1", "draft"}}) {
 				i := w9_path(tree, ..k)
 				testing.expectf(t, i != 0, "%s: %v shown", what, k)

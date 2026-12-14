@@ -57,19 +57,19 @@ local function results(p, st)
 			add("quick:" .. key, title, "Action", icon, act)
 		end
 		local settings = deck.act("set_focus", {widget = "settings"})
-		local tools = deck.act("set_left_tab", {tab = "tools", keep_layout = true})
+		local library = deck.act("set_focus", {widget = "settings_tools"})
 		quick("instructions", "Shared instructions", "file", settings)
-		quick("library", "Tool library", "file_package", tools)
+		quick("library", "Tool library", "file_package", library)
 		quick("new", "New session", "plus", deck.act("set_focus", {widget = "picker"}))
 		quick("dock", "Create Dry Dock", "branch", deck.act("set_focus", {widget = "dry_dock"}))
 		quick("inbox", "Atlas inbox", "file_agent", p.live and {kind = "native", action = "atlas_tab_inbox"} or deck.act("set_home", {open = true}))
 		quick("bridge", "The Bridge · Sessions", "file_shell", deck.act("set_left_tab", {tab = "sessions"}))
-		quick("crew", "Crew · Subagent profiles", "file_agent", settings)
+		quick("crew", "Crew · Subagent profiles", "file_agent", library)
 		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_home", {open = true}))
 		quick("settings", "Settings", "sliders", settings)
 		quick("folder", "Open folder…", "folder_open", p.web and deck.act("set_focus", {widget = "picker"}) or {kind = "native", action = "add_project"})
-		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "jobs", keep_layout = true}))
-		quick("tools", "All workspace tools", "deck", tools)
+		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
+		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
 	end
 	for _, pr in ipairs(p.projects) do projects[pr.id] = (pr.name ~= "" and pr.name) or pr.label end
@@ -115,7 +115,7 @@ local function view(p, st, compact)
 		}
 	end
 	return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or 498, gap = 10, role = "region",
-		ui.field{key = "query", icon = "search", value = st.query, placeholder = "Search sessions, projects, files and actions", w = "grow", h = 38, bg = "bg_field",
+		ui.field{key = "query", icon = "search", value = st.query, placeholder = "Search sessions, projects, files and actions", w = "grow", h = 40, bg = "bg_field", border = "hi",
 			on_change = ui.intent("query"), on_submit = first and ui.intent("run", {act = first.act}) or nil},
 		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 340 or 420, gap = 1, table.unpack(rows)}
 			or ui.text{key = "empty", "Nothing matches", pad = 12, tone = "muted"},

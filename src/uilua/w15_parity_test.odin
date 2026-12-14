@@ -280,7 +280,7 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 		testing.expectf(t, w15_effect(eff, c[1]), "phone %s: %v", c[0], eff)
 	}
 	// Rename project: a project header's right-click (desktop), the menu's Rename project… (both)
-	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "group:project:1")
+	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "group:project:1", "fold")
 	w15_fire(t, &h, D, "change", `{"value":"Harbor"}`, "deckhand.sidebar", "rename_form", "rename_name")
 	eff := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "rename_form", "rename_save")
 	testing.expectf(t, w15_effect(eff, `"action":"rename_project","args":{"name":"Harbor","project_id":1}`), "desktop rename: %v", eff)

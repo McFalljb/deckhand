@@ -17,7 +17,7 @@ local TONE = {accent = "accent", muted = "muted", dim = "muted", warning = "wait
 
 local function fold(st, id, kids, extra)
 	local folded = st.folded[id] == true
-	return ui.column{key = "section:" .. id, gap = 6, pad = {5, 0, 0, 0}, role = "region",
+	return ui.column{key = "section:" .. id, gap = 3, pad = {4, 0, 0, 0}, role = "region",
 		ui.row{key = "head", align = "center", gap = 6, h = 32,
 			ui.button{key = "fold", icon = folded and "chevron_right" or "chevron_down", label = SECTIONS[id],
 				w = "grow", weight = "semibold", pad = {0, 2}, on_press = ui.intent("fold", {id = id})},
@@ -67,20 +67,22 @@ local function panel_row(a, panel, r, rkey, st, web, expanded)
 	if r.head then return ui.text{key = rkey, label, weight = "semibold", fg = "muted"} end
 	local sec = PANEL_SECTION[panel.id]
 	local done = r.badge == "done" or r.tone == "success"
-	local icon = sec == "shells" and "file_shell" or (done and "check" or "mark_idle")
+	local icon = sec == "shells" and "file_shell" or done and "check" or
+		(r.badge == "waiting" and "alert" or (r.badge == "running" or r.badge == "working") and "clock" or "mark_idle")
 	local elapsed = sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+m%s*%d+s)")
 		or (sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+s)%f[%W]"))
 	local status = ({waiting = "Reply needed", running = "Running", working = "Running"})[r.badge] or r.badge
 	local tone = r.badge == "waiting" and "waiting" or (status == "Running" and "accent" or TONE[r.tone])
 	local inspect = not expanded and (sec == "shells" or sec == "crew") and (r.indent or 0) == 0
-	return ui.column{key = rkey, gap = 3, pad = {sec == "todos" and 3 or 6, 4 + 8 * (r.indent or 0)},
+	return ui.column{key = rkey, gap = 3, pad = {sec == "todos" and 2 or 5, 4 + 8 * (r.indent or 0)},
 		ui.row{key = "line", gap = 6, align = "center",
 			ui.icon{key = "icon", name = icon, tone = tone or (sec == "shells" and "done" or "muted")},
-			inspect and ui.button{key = "inspect", label = label, h = 24, pad = {0, 1}, grow = 1, clip = true, weight = "medium",
+			inspect and ui.button{key = "inspect", label = label, h = 21, pad = {0, 1}, grow = 1, clip = true, weight = sec == "crew" and "semibold" or nil,
 				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session})}
 				or ui.text{key = "text", label, weight = sec == "crew" and "medium" or nil, grow = 1, wrap = expanded, clip = not expanded},
 			(r.badge or "") ~= "" and sec ~= "crew" and ui.badge{key = "badge", status, tone = tone or "secondary"} or false,
 			elapsed and ui.text{key = "elapsed", elapsed, tone = "muted"} or false,
+			inspect and sec == "shells" and ui.icon{key = "more", name = "chevron_right", tone = "muted"} or false,
 		},
 		expanded and r.text ~= label and ui.text{key = "detail", r.text, wrap = true, tone = "secondary"} or false,
 		(r.subtitle or "") ~= "" and ui.text{key = "sub", r.subtitle, tone = "muted", clip = not expanded, wrap = expanded, pad = {0, 0, 0, 22}} or false,
@@ -91,8 +93,15 @@ local function panel_row(a, panel, r, rkey, st, web, expanded)
 	}
 end
 
+local function progress(key, done, total, color, width)
+	return ui.row{key = key, w = width or "grow", h = 3, bg = "line", radius = "radius.sm",
+		done > 0 and ui.row{key = "done", grow = done, h = 3, bg = color, radius = "radius.sm"} or false,
+		done < total and ui.spacer{key = "remaining", h = 3, grow = total - done} or false}
+end
+
 local function gather(p, st)
 	local s = {questions = {}, todos = {}, crew = {}, shells = {}, panels = {}}
+	local completed, crew_done = st.completed == p.session, 0
 	local open_q, todo_done, todo_all, crew_n, waiting, running, shells = 0, 0, 0, 0, 0, 0, 0
 	for _, a in ipairs(p.agents) do
 		for _, q in ipairs(a.action_items or {}) do
@@ -110,12 +119,16 @@ local function gather(p, st)
 					show = not expanded or st.row == "" or st.row == a.tab .. ":" .. panel.id .. ":" .. rkey
 					if sec == "todos" then
 						todo_all = todo_all + 1
-						if r.tone == "success" or r.badge == "done" then todo_done = todo_done + 1 end
+						if r.tone == "success" or r.badge == "done" then
+							todo_done = todo_done + 1
+							show = completed
+						end
 					elseif sec == "crew" then
 						crew_n = crew_n + 1
 						if crew_n > 3 and not expanded then show = false end
 						if r.tone == "warning" or r.badge == "waiting" then waiting = waiting + 1
-						elseif r.badge == "running" or r.badge == "working" then running = running + 1 end
+						elseif r.badge == "running" or r.badge == "working" then running = running + 1
+						elseif r.tone == "success" or r.badge == "done" then crew_done = crew_done + 1 end
 					elseif sec == "shells" then shells = shells + 1 end
 				end
 				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p.web, expanded) end
@@ -126,12 +139,13 @@ local function gather(p, st)
 		end
 	end
 	if crew_n > 3 and (st.section ~= "crew" or st.session ~= p.session) then
-		s.crew[#s.crew + 1] = ui.button{key = "view_all", label = "View all " .. crew_n .. " →", h = 25, fg = "hi",
+		s.crew[#s.crew + 1] = ui.button{key = "view_all", label = "View all " .. crew_n .. (crew_done > 0 and " · " .. crew_done .. " done" or "") .. " →", h = 25, fg = "hi",
 			on_press = ui.intent("drill", {section = "crew", session = p.session})}
 	end
-	if todo_all > 0 then
-		table.insert(s.todos, 1, ui.row{key = "progress", h = 3, bg = "line", radius = "radius.sm",
-			todo_done > 0 and ui.spacer{key = "done", w = math.floor(100 * todo_done / todo_all) .. "%", h = 3, bg = "green", radius = "radius.sm"} or false})
+	if todo_all > 0 then table.insert(s.todos, 1, progress("progress", todo_done, todo_all, "green")) end
+	if todo_done > 0 then
+		s.todos[#s.todos + 1] = ui.button{key = "completed", label = (completed and "Hide " or "Show ") .. todo_done .. " completed",
+			pad = {0, 22}, h = 22, fg = "hi", on_press = ui.intent("completed", {session = p.session})}
 	end
 	return s, {questions = open_q, todo_done = todo_done, todo_all = todo_all, crew = crew_n, waiting = waiting, running = running, shells = shells}
 end
@@ -139,13 +153,13 @@ end
 local function usage_rows(p)
 	local rows = {}
 	for i, u in ipairs(p.usage) do
-		local bar = (u.bars or {})[1]
+		local bar
+		for _, w in ipairs(u.bars or {}) do if w.known and (not bar or w.used > bar.used) then bar = w end end
 		local value = bar and bar.known and bar.used
 		local used = value and ((bar.name or "") .. " " .. value .. "% used") or ((u.status or "") ~= "" and u.status or "not read")
 		rows[#rows + 1] = ui.row{key = "usage:" .. i, gap = 6, align = "center",
 			ui.text{key = "who", u.label ~= "" and u.label or u.source, grow = 1, clip = true},
-			value and ui.row{key = "meter", w = 76, h = 4, bg = "line", radius = "radius.sm",
-				value > 0 and ui.spacer{key = "bar", h = 4, w = value .. "%", bg = value >= 80 and "warm" or "hi", radius = "radius.sm"} or false} or false,
+			value and progress("meter", math.min(100, value), 100, value >= 80 and "warm" or "hi", 64) or false,
 			ui.text{key = "used", u.limit_hit and "Limit" or used, tone = u.limit_hit and "error" or "secondary"},
 		}
 	end
@@ -257,11 +271,20 @@ local function workspace_details(p)
 		rows[#rows + 1] = ui.button{key = "tools", label = "Tools · " .. p.tools_on, fg = "dock_accent", on_press = deck.act("set_left_tab", {tab = "tools", keep_layout = true})}
 	elseif p.mode == "files" then
 		local d = p.doc
-		rows[1] = ui.text{key = "document", d and ((d.name or d.title) .. (d.dirty and " · Modified" or "")) or "No file selected", weight = "semibold", wrap = true}
-		rows[2] = ui.text{key = "outline", "OUTLINE", tone = "muted"}
+		rows[1] = ui.text{key = "project", "PROJECT · " .. p.project, tone = "muted", clip = true}
+		rows[2] = ui.column{key = "document", pad = 12, gap = 6, bg = "pop", radius = "radius.md", border = "line",
+			ui.text{key = "name", d and ((d.name or d.title) .. (d.dirty and " · Modified" or "")) or "No file selected", weight = "semibold", wrap = true},
+			ui.text{key = "counts", #p.docs .. " open · " .. p.dirty .. " unsaved", tone = "muted"}}
+		rows[3] = ui.text{key = "outline", "OUTLINE", tone = "muted"}
 		for i, sym in ipairs(p.symbols) do
-			rows[#rows + 1] = ui.button{key = "symbol:" .. i, label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true, h = 26,
+			rows[#rows + 1] = ui.button{key = "symbol:" .. i, icon = "file_code", label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true, h = 26,
 				pad = {0, 4, 0, 4 + (sym.depth or 0) * 10}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
+		end
+		if #p.symbols == 0 then rows[#rows + 1] = ui.text{key = "none", "No outline", tone = "muted"} end
+		if #p.docs > 0 then rows[#rows + 1] = ui.text{key = "files", "OPEN FILES", tone = "muted"} end
+		for _, x in ipairs(p.docs) do
+			rows[#rows + 1] = ui.button{key = "file:" .. x.tab, icon = "file", label = (x.name or x.title) .. (x.dirty and " •" or ""),
+				selected = x.tab == p.active, h = 28, clip = true, on_press = deck.act("focus_tab", {tab_id = x.tab})}
 		end
 	else
 		rows[1] = ui.text{key = "project", p.project, weight = "semibold"}
@@ -305,8 +328,8 @@ local function sections(p, st, s, counts, compact)
 	local crew = {}
 	if counts.waiting > 0 then crew[#crew + 1] = counts.waiting .. " waiting" end
 	if counts.running > 0 then crew[#crew + 1] = counts.running .. " running" end
-	add("questions", s.questions, ui.text{key = "questions", counts.questions .. " open", tone = "waiting"})
-	add("todos", s.todos, ui.text{key = "todo", counts.todo_done .. "/" .. counts.todo_all, tone = "done"})
+	add("questions", s.questions, ui.text{key = "questions", counts.questions .. " open", tone = "muted"})
+	add("todos", s.todos, ui.text{key = "todo", counts.todo_done .. "/" .. counts.todo_all, tone = "muted"})
 	add("crew", s.crew, ui.text{key = "crew", #crew > 0 and table.concat(crew, " · ") or tostring(counts.crew), tone = counts.waiting > 0 and "waiting" or "accent"})
 	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), tone = "muted"})
 	add("panels", s.panels)
@@ -317,16 +340,16 @@ local function sections(p, st, s, counts, compact)
 	return kids
 end
 
-local function usage(p)
+local function usage(p, st)
 	local rows = usage_rows(p)
 	return ui.column{key = "section:usage", pad = {10, 14}, gap = 6,
 		ui.row{key = "heading", gap = 4,
-			ui.text{key = "title", "Usage", weight = "semibold"},
+			ui.button{key = "title", label = "Usage", icon = st.folded.usage and "chevron_right" or "chevron_down", pad = {0, 1}, h = 24, weight = "semibold", on_press = ui.intent("fold", {id = "usage"})},
 			ui.text{key = "where", "· This Mac", tone = "muted"},
 			ui.spacer{key = "gap", grow = 1},
 			ui.button{key = "details", label = "Details ↗", h = 24, tone = "accent", on_press = deck.act("set_focus", {widget = "usage"})},
 		},
-		#rows > 0 and ui.scroll{key = "summary", h = math.min(#rows, 3) * 23, gap = 4, table.unpack(rows)}
+		st.folded.usage and ui.text{key = "summary", #rows .. " accounts", tone = "muted"} or #rows > 0 and ui.scroll{key = "summary", h = math.min(#rows, 3) * 23, gap = 4, table.unpack(rows)}
 			or ui.text{key = "none", "No usage reported", tone = "muted"},
 	}
 end
@@ -348,6 +371,7 @@ local function pick(v)
 	local files = mode == "files" and v.files or {}
 	local jobs = mode == "jobs" and v.jobs or {}
 	local dock, doc, job, host
+	local docs, dirty = {}, 0
 	host = "This Mac"
 	if mode == "tools" or (mode == "sessions" and cur ~= 0 and cur_project ~= 0) then
 		local ws = v.workspaces or {}
@@ -358,7 +382,13 @@ local function pick(v)
 			for _, d in ipairs(ws.docks or {}) do if d.project == cur_project then dock = d; break end end
 		end
 	elseif mode == "files" then
-		for _, d in ipairs((v.docs or {}).items or {}) do if d.tab == st.active_tab then doc = d end end
+		for _, d in ipairs((v.docs or {}).items or {}) do
+			if d.session == cur and d.kind ~= "changes" then
+				docs[#docs + 1] = d
+				if d.dirty then dirty = dirty + 1 end
+				if d.tab == st.active_tab then doc = d end
+			end
+		end
 	elseif mode == "jobs" then
 		for _, j in ipairs(jobs.items or {}) do
 			if not job or (j.last_status == "needs_you" and job.last_status ~= "needs_you") then job = j end
@@ -367,7 +397,7 @@ local function pick(v)
 		if job and (job.machine or 0) ~= 0 then host = "Machine " .. job.machine end
 	end
 	local titles = {jobs = "Job details", atlas = "Atlas status", files = "Document", tools = "Workspace details"}
-	return {mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, job = job, host = host, paused = jobs.paused,
+	return {mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
 		agents = agents, usage = us.items or {}, project = project, tools_on = on, web = web}
@@ -386,7 +416,7 @@ return ui.component{
 		return ui.column{key = "inspector", grow = 1, role = "complementary",
 			header(p), ui.separator{key = "header_line"},
 			ui.scroll{key = "sections", grow = 1, pad = {0, 14}, table.unpack(kids)},
-			ui.separator{key = "usage_line"}, (p.mode == "sessions" or p.mode == "atlas") and usage(p) or false,
+			ui.separator{key = "usage_line"}, (p.mode == "sessions" or p.mode == "atlas") and usage(p, st) or false,
 		}
 	end,
 	-- Study 03's pull-up Inspector: collapsed, peek, expanded (only the user opens it)
@@ -417,6 +447,7 @@ return ui.component{
 		}
 	end,
 	intents = {
+		completed = function(st, a) st.completed = st.completed ~= a.session and a.session or nil end,
 		fold = function(st, a) st.folded[a.id] = not st.folded[a.id] end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
 		drill = function(st, a) st.section, st.row, st.session = a.section or "", a.row or "", a.session or 0 end,

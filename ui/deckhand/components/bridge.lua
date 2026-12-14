@@ -46,7 +46,7 @@ local function overlay(st)
 end
 
 local function header(p)
-	return ui.row{key = "header", h = 40, pad = {0, 8}, gap = 2,
+	return ui.row{key = "header", h = 45, pad = {0, 12}, gap = 2,
 		p.mac and ui.spacer{key = "lights", w = 70} or false,
 		ui.text{key = "title", "The Bridge", weight = "semibold", role = "heading"},
 		ui.spacer{key = "gap", grow = 1},
@@ -66,7 +66,7 @@ return ui.component{
 		local a, n = v.attention or {}, v.notifications or {}
 		return {home_open = (v.status or {}).home_open == true, mac = (v.client or {}).platform == "macos",
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
-			errors = a.errors or 0, unread = n.unread or 0}
+			errors = a.errors or 0, unread = n.unread or 0, proposals = ((v.atlas or {}).status or {}).pending_proposals or 0}
 	end,
 	render = function(p, st, ctx)
 		local c = counts(p)
@@ -75,12 +75,12 @@ return ui.component{
 		end
 		return ui.column{key = "bridge", role = "navigation",
 			header(p), ui.separator{key = "header_line"},
-			ui.row{key = "primary", pad = {10, 12, 9, 12}, gap = 8,
+			ui.row{key = "primary", pad = {12, 12, 10, 12}, gap = 8,
 				ui.button{key = "open:picker", label = "New…", icon = "plus", grow = 1, h = 32, justify = "center",
 					bg = "pop", border = "line", radius = "radius.md", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more")},
-				ui.button{key = "atlas", label = "✦ Atlas", grow = 1, h = 32, justify = "center",
+				ui.button{key = "atlas", label = "Atlas", icon = "file_agent", grow = 1, h = 32, justify = "center",
 					bg = p.home_open and "sel" or "pop", border = "line", radius = "radius.md", weight = "medium", fg = "purple", on_press = deck.act("set_home", {open = not p.home_open}),
-					p.unread > 0 and ui.badge{key = "unread", tostring(p.unread), fg = "purple"} or false},
+					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = "purple"} or false},
 			},
 			(#c > 0) and ui.row{key = "counts", gap = 4, pad = {0, 12, 6, 12}, wrap = true, table.unpack(c)} or false,
 			st.more and ui.menu{key = "bridge_menu", w = 190, on_toggle = ui.intent("more"),

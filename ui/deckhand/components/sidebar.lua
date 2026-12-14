@@ -29,21 +29,29 @@ local function mark(s)
 end
 
 local HARNESS = {pi = "harness_pi", claude = "harness_claude", codex = "harness_codex", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell"}
-local function row(s, p, prefix)
+local function row(s, p)
 	local desc, tone = mark(s)
 	local g = p.group_of[s.project or 0]
+	local active = s.id == p.current
+	local sid = s.pi_session_id or ""
 	if s.waiting then desc = "Needs you · Waiting" end
 	if s.unseen and not s.working and not (s.waiting or s.question or s.error) then desc, tone = "Finished · Unread", "done" end
-	desc = (g and g.label or "Chats") .. " · " .. (desc or "Ready") .. (s.hidden and " · Hidden" or "")
-	return ui.tree_item{
-		key = prefix .. s.id,
-		label = title(s), desc = desc, tone = tone or "muted", weight = "semibold",
-		icon = HARNESS[s.agent] or "harness_pi",
-		pad = {8, 10}, radius = "radius.md",
-		selected = s.id == p.current,
-		on_press = deck.act("focus_session", {session = s.id}),
-		on_context = ui.intent("row_menu", {session = s.id}),
-	}
+	local place, status = (g and g.label or "Chats") .. " ·", (desc or "Ready") .. (s.hidden and " · Hidden" or "")
+	return ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center",
+		ui.button{key = "session:" .. s.id, selected = active, bg = active and "sel" or nil, w = "grow", h = p.dense and 35 or 52,
+			pad = {0, 8}, gap = 9, radius = "radius.md",
+			on_press = deck.act("focus_session", {session = s.id}),
+			on_context = ui.intent("row_menu", {session = s.id}),
+			ui.icon{key = "harness", name = HARNESS[s.agent] or "harness_pi", fg = s.agent == "claude" and "warm" or s.agent == "codex" and "green" or "hi"},
+			ui.column{key = "copy", w = "grow", gap = 3,
+				ui.text{key = "title", title(s), weight = active and "semibold" or nil, clip = true},
+				not p.dense and ui.row{key = "meta", gap = 3,
+					ui.text{key = "place", place, tone = "muted", max_w = 105, clip = true},
+					ui.text{key = "state", status, h = 15, tone = tone or "muted", w = "grow", clip = true}} or false},
+			p.dense and tone and ui.icon{key = "status", name = "mark_idle", tone = tone} or false,
+		p.dense and ui.tooltip{key = "info", place .. " " .. status} or false},
+		sid ~= "" and ui.button{key = "pin:" .. s.id, label = s.pinned and "★" or "☆", pad = {0, 5}, fg = s.pinned and "hi" or "muted",
+			on_press = deck.act("set_pinned", {pi_session_id = sid, pinned = not s.pinned}), ui.tooltip{key = "tip", s.pinned and "Unpin" or "Pin"}} or false}
 end
 
 -- What needs the user, as the Needs you view and the attention sort rank it (set_sort's
@@ -56,14 +64,16 @@ local function tier(s)
 	return 4
 end
 
--- the rows in the section's sort (recent: the core's order, as it lists them)
+-- The flat list sorts by last shown; grouped projects retain their core order.
 local SORTS = {"recent", "name", "created", "attention"}
 local SORT_LABEL = {recent = "Recent", name = "Name", created = "Created", attention = "Needs you first"}
 local function sorted(list, by)
-	if by == "recent" or SORT_LABEL[by] == nil then return list end
+	if SORT_LABEL[by] == nil then return list end
 	local out = {table.unpack(list)}
 	table.sort(out, function(a, b)
-		if by == "name" then
+		if by == "recent" then
+			if (a.shown_at or 0) ~= (b.shown_at or 0) then return (a.shown_at or 0) > (b.shown_at or 0) end
+		elseif by == "name" then
 			local x, y = title(a):lower(), title(b):lower()
 			if x ~= y then return x < y end
 		elseif by == "created" then
@@ -81,32 +91,46 @@ end
 local MACHINE_STATUS = {online = "Online", connecting = "Connecting…", offline = "Offline", needs_login = "Needs login",
 	needs_update = "Needs update", not_installed = "Not installed", taken = "Taken back", refused = "Refused"}
 
--- The groups of one machine's sessions: Dry Docks, projects, then Chats.
+local function section(p, key, label, rows, group)
+	local closed = p.folded[key]
+	return ui.column{key = key, gap = 1,
+		ui.button{key = "fold", icon = closed and "chevron_right" or "chevron_down", label = label,
+			desc = group and group.desc or tostring(#rows), h = 25, pad = {0, 7}, tone = "muted", w = "grow",
+			on_press = ui.intent("fold", {key = key}),
+			on_context = group and group.project and ui.intent("rename", {project = group.project, name = group.name}) or nil},
+		table.unpack(closed and {} or rows)}
+end
+
+-- Flat by recency unless grouped by project. The machine view keeps its
+-- cross-machine shortcuts above the individual computers' project trees.
 local function groups(p, list, kids)
 	local by, order = {}, {}
-	for _, s in ipairs(sorted(list, p.sort)) do
+	for _, s in ipairs(p.grouped and p.sort == "recent" and list or sorted(list, p.sort)) do
 		local g = p.group_of[s.project or 0] or {key = "chats", label = "Chats"}
+		if not p.grouped then
+			g = g.dock and {key = "docks", label = "Dry Docks"} or {key = "recent", label = SORT_LABEL[p.sort] or "Recent"}
+		end
 		if not by[g.key] then
 			by[g.key] = {g = g, rows = {}}
 			order[#order + 1] = g.key
 		end
-		by[g.key].rows[#by[g.key].rows + 1] = row(s, p, "session:")
+		local rows = by[g.key].rows
+		rows[#rows + 1] = row(s, p)
 	end
 	for _, k in ipairs(order) do
 		local x = by[k]
-		kids[#kids + 1] = ui.tree_item{key = "group:" .. k, label = x.g.label, desc = x.g.desc, align = "stretch", tone = "muted",
-			on_context = x.g.project and ui.intent("rename", {project = x.g.project, name = x.g.name}) or nil,
-			table.unpack(x.rows)}
+		kids[#kids + 1] = section(p, "group:" .. k, x.g.label, x.rows, x.g)
 	end
 end
 
 local function list(p, st)
 	local shown = {}
+	p.dense, p.folded, p.grouped = st.dense, st.folded or {}, st.grouped or #p.machines > 0
 	for _, s in ipairs(p.open) do
 		local g = p.group_of[s.project or 0]
 		-- a hidden one shows with Hidden on, or while it needs the user (waiting work always shows)
-		if not s.home and (not st.working or s.working) and (not s.hidden or p.show_hidden or tier(s) == 1)
-			and matches(st.query, title(s), g and g.label or "Chats", p.machine_name[s.machine or 0] or "") then
+		if not s.home and (not st.working or s.working) and (not st.needs or p.view ~= "attention" or tier(s) == 1) and (not s.hidden or p.show_hidden or tier(s) == 1)
+			and matches(st.query, title(s), g and g.label or "Chats", p.machine_name[s.machine or 0] or "", s.agent or "", mark(s) or "Ready") then
 			shown[#shown + 1] = s
 		end
 	end
@@ -114,33 +138,27 @@ local function list(p, st)
 	-- Needs you: one list of the open sessions on every machine, by what needs the user
 	if p.view == "attention" then
 		local by = {{}, {}, {}, {}}
-		for _, s in ipairs(sorted(shown, "attention")) do table.insert(by[tier(s)], row(s, p, "session:")) end
+		for _, s in ipairs(sorted(shown, "attention")) do table.insert(by[tier(s)], row(s, p)) end
 		for i, x in ipairs(TIERS) do
-			if #by[i] > 0 then kids[#kids + 1] = ui.tree_item{key = "tier:" .. x.key, label = x.label, desc = tostring(#by[i]), align = "stretch", tone = "muted", table.unpack(by[i])} end
+			if #by[i] > 0 then kids[#kids + 1] = section(p, "tier:" .. x.key, x.label, by[i]) end
 		end
 		return kids, #shown
 	end
-	-- Pinned and Recent (the recently shown, not the current one)
 	local pinned, recent = {}, {}
-	for _, s in ipairs(shown) do
-		if s.pinned then pinned[#pinned + 1] = row(s, p, "session:") end
+	for _, s in ipairs(sorted(shown, "recent")) do
+		if s.pinned then pinned[#pinned + 1] = row(s, p)
+		elseif #p.machines > 0 and (s.shown_at or 0) > 0 and s.id ~= p.current and #recent < 5 then
+			recent[#recent + 1] = row(s, p)
+		end
 	end
-	local by_recent = {}
-	for _, s in ipairs(shown) do
-		if (s.shown_at or 0) > 0 and s.id ~= p.current and not s.pinned then by_recent[#by_recent + 1] = s end
-	end
-	table.sort(by_recent, function(a, b) return a.shown_at > b.shown_at or (a.shown_at == b.shown_at and a.id < b.id) end)
-	for i, s in ipairs(by_recent) do
-		if i > 5 then break end
-		recent[#recent + 1] = row(s, p, "session:")
-	end
-	if #pinned > 0 then kids[#kids + 1] = ui.tree_item{key = "pinned", label = "Pinned", desc = tostring(#pinned), align = "stretch", tone = "muted", table.unpack(pinned)} end
-	if #recent > 0 then kids[#kids + 1] = ui.tree_item{key = "recent", label = "Recent", desc = tostring(#recent), align = "stretch", tone = "muted", table.unpack(recent)} end
+	if #pinned > 0 then kids[#kids + 1] = section(p, "pinned", "Pinned", pinned) end
+	if #recent > 0 then kids[#kids + 1] = section(p, "recent", "Recent", recent) end
 	-- this Mac's, then each machine's under its header
 	local here, away = {}, {}
 	for _, s in ipairs(shown) do
 		local m = s.machine or 0
-		if m == 0 then here[#here + 1] = s
+		if m == 0 then
+			if not s.pinned or p.grouped then here[#here + 1] = s end
 		else
 			away[m] = away[m] or {}
 			table.insert(away[m], s)
@@ -175,29 +193,32 @@ local ROW_OPS = {
 }
 
 local function view_bar(p, st)
-	local needs, working = 0, 0
+	local needs, working, count = 0, 0, 0
 	for _, s in ipairs(p.open) do
-		if not s.home then
+		if not s.home and (not s.hidden or p.show_hidden or tier(s) == 1) then
+			count = count + 1
 			if tier(s) == 1 then needs = needs + 1 end
 			if s.working then working = working + 1 end
 		end
 	end
-	local function pill(key, title, active, tone)
-		return ui.button{key = "view:" .. key, label = title, selected = active, h = 25, pad = {0, 4},
-			bg = active and "selected" or nil, fg = tone or (active and "fg" or "muted"), on_press = ui.intent("view", {id = key})}
+	local function pill(key, label, active, tone)
+		return ui.button{key = "view:" .. key, label = label, selected = active, h = 25, pad = {0, 4},
+			bg = active and "pop" or nil, fg = tone or (active and "fg" or "muted"), on_press = ui.intent("view", {id = key})}
 	end
 	return ui.column{key = "view_bar",
-		ui.row{key = "filters", gap = 3, pad = {0, 8, 6, 8}, align = "center", wrap = true,
-			pill("all", p.count and "All " .. p.count or "All", not st.working and p.view ~= "attention"),
-			pill("attention", "Needs you " .. needs, not st.working and p.view == "attention", needs > 0 and "warm" or nil),
-			pill("working", "Working " .. working, st.working)},
+		not st.collapsed and ui.row{key = "filters", gap = 3, pad = {0, 10, 8, 10}, align = "center",
+			pill("all", "All " .. count, not st.working and p.view ~= "attention"), ui.spacer{key = "gap1", w = "grow"},
+			pill("attention", "Needs you " .. needs, not st.working and p.view == "attention", needs > 0 and "warm" or nil), ui.spacer{key = "gap2", w = "grow"},
+			pill("working", "Working " .. working, st.working, working > 0 and "hi" or nil)} or false,
 		ui.separator{key = "list_line"},
-		ui.row{key = "", h = 32, pad = {0, 8}, gap = 2,
-			ui.button{key = "sort", icon = "sort", label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"), h = 25, pad = {0, 4}, tone = "muted", on_press = ui.intent("sort")},
-			ui.spacer{key = "gap", w = "grow"},
-			ui.button{key = "show_hidden", label = "Show hidden", icon = p.show_hidden and "eye" or "eye_off", h = 25, pad = {0, 3}, tone = "muted", selected = p.show_hidden,
-				on_press = deck.act("set_filter", {show_hidden = not p.show_hidden})},
-			ui.button{key = "more", label = "…", h = 25, pad = {0, 3}, disabled = p.current == 0, on_press = ui.intent("row_menu", {session = p.current})}},
+		ui.row{key = "header", h = 34, pad = {0, 10}, gap = 2,
+			ui.button{key = "collapse", label = "OPEN SESSIONS", w = "grow", h = 25, pad = {0, 5}, tone = "muted", weight = "semibold",
+				icon = st.collapsed and "chevron_right" or nil, on_press = ui.intent("toggle")},
+			ui.button{key = "sort", icon = "sort", h = 25, pad = {0, 4}, tone = "muted", on_press = ui.intent("sort"),
+				ui.tooltip{key = "tip", "Sort: " .. (SORT_LABEL[p.sort] or "Recent")}},
+			ui.button{key = "show_hidden", icon = p.show_hidden and "eye" or "eye_off", h = 25, pad = {0, 4}, fg = p.show_hidden and "hi" or "muted", selected = p.show_hidden,
+				on_press = deck.act("set_filter", {show_hidden = not p.show_hidden}), ui.tooltip{key = "tip", p.show_hidden and "Hide hidden sessions" or "Show hidden"}},
+			ui.button{key = "more", label = "…", h = 25, pad = {0, 4}, disabled = p.current == 0, on_press = ui.intent("row_menu", {session = p.current})}},
 	}
 end
 
@@ -208,6 +229,10 @@ local function sort_menu(p, st)
 		items[i] = ui.menu_item{key = by, label = SORT_LABEL[by], selected = p.sort == by, icon = p.sort == by and "check" or nil,
 			on_press = ui.intent("sort", {by = by})}
 	end
+	if #p.machines == 0 then
+		items[#items + 1] = ui.menu_item{key = "group", label = "Group by project", icon = st.grouped and "check" or nil, on_press = ui.intent("group")}
+	end
+	items[#items + 1] = ui.menu_item{key = "density", label = "Compact rows", icon = st.dense and "check" or nil, on_press = ui.intent("density")}
 	return ui.menu{key = "sort_menu", w = 190, on_toggle = ui.intent("sort"), table.unpack(items)}
 end
 
@@ -272,10 +297,10 @@ return ui.component{
 				project = pr.id, name = pr.name or ""}
 		end
 		for _, d in ipairs(ws.docks or {}) do
-			if (d.project or 0) ~= 0 then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name} end
+			if (d.project or 0) ~= 0 then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name, dock = true} end
 		end
 		for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
-		return {open = ss.open or {}, count = ss.count, current = ss.current or 0, group_of = group_of,
+		return {open = ss.open or {}, current = ss.current or 0, group_of = group_of,
 			machines = ws.machines or {}, machine_name = machine_name,
 			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
@@ -285,24 +310,19 @@ return ui.component{
 		local open = not st.collapsed
 		return ui.column{key = "sidebar", grow = 1, role = "navigation",
 			open and ui.row{key = "search", pad = {0, 12, 8, 12},
-				ui.field{key = "filter", icon = "search", w = "grow", h = 30, value = st.query, placeholder = "Find open sessions",
+				ui.field{key = "filter", icon = "search", w = "grow", h = 33, value = st.query, placeholder = "Find open sessions",
 					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query")}} or false,
-			open and view_bar(p, st) or false,
-			ui.row{key = "header", h = 32, pad = {0, 16},
-				ui.text{key = "title", "OPEN SESSIONS", weight = "semibold", tone = "muted"},
-				ui.spacer{key = "gap", grow = 1},
-				ui.button{key = "collapse", icon = st.collapsed and "chevron_right" or "chevron_down", tone = "muted", on_press = ui.intent("toggle")},
-			},
+			view_bar(p, st),
 			sort_menu(p, st), machine_menu(st),
 			st.page and ui.dialog{key = "page", title = "Open web page", modal = true, on_toggle = ui.intent("page"),
 				ui.field{key = "port", placeholder = "Port on the machine · Enter to open", on_submit = ui.intent("page")}} or false,
 			st.peek and ui.dialog{key = "peek_dialog", title = st.peek.title, modal = true, w = 680, on_toggle = ui.intent("peek"),
 				ui.surface{key = "mirror", kind = "terminal", view = "tab:" .. st.peek.tab, mirror = true, h = 340},
 				ui.button{key = "done", label = "Done", on_press = ui.intent("peek")}} or false,
-			open and row_menu(p, st) or false,
+			row_menu(p, st),
 			open and rename_form(p, st) or false,
 			ui.scroll{key = "session_scroll", grow = 1, pad = {0, 8},
-				open and ui.tree{key = "sessions", label = "Open sessions", table.unpack(kids)} or false,
+				open and ui.column{key = "sessions", gap = 3, table.unpack(kids)} or false,
 				(open and n == 0 and st.query ~= "") and ui.text{key = "no_match", "Nothing matches", tone = "muted"} or false,
 			},
 		}
@@ -323,10 +343,16 @@ return ui.component{
 	end,
 	intents = {
 		toggle = function(st) st.collapsed = not st.collapsed end,
+		fold = function(st, a)
+			st.folded = st.folded or {}
+			st.folded[a.key] = not st.folded[a.key]
+		end,
+		group = function(st) st.grouped, st.sorting = not st.grouped, false end,
+		density = function(st) st.dense, st.sorting = not st.dense, false end,
 		query = function(st, a) st.query = a.value or "" end,
 		-- a session's actions: open (again: closed); one of them runs and closes them
 		view = function(st, a)
-			st.working = a.id == "working"
+			st.working, st.needs = a.id == "working", a.id == "attention"
 			deck.actions.dispatch(deck.act("set_sidebar_view", {view = a.id == "attention" and "attention" or "projects"}))
 		end,
 		sort = function(st, a)

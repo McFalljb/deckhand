@@ -177,7 +177,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		status(&h, `{"focus_widget":""}`)
 		if p == PROFILE_COMPACT do testing.expect(t, host_reload(&h, nil))
 		status(&h, picker)
-		testing.expect(t, node(tr, "flags") == 0 && node(tr, "flags_toggle") != 0, "Escape consumes tab flags")
+		testing.expect(t, node(tr, "flags") == 0 && node(tr, "create", node(tr, "deckhand.picker")) != 0, "Escape consumes tab flags")
 		fire(t, &h, p, node(tr, "filter", node(tr, "deckhand.picker")), "change", `{"value":"Beacon"}`)
 		testing.expect(t, node(tr, "resume:old") == 0 && node(tr, "empty_history") == 0, "fallback project has not been scanned")
 		e = fire(t, &h, p, node(tr, "load_recent"))

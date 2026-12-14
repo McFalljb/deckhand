@@ -14,8 +14,12 @@ command {"type":"open_session","project_id":$project,"pi_session_id":"b2"}
 assert_result ok true
 waitstate 15000 open_sessions.# 2
 waitstate 15000 open_sessions.1.tabs.0.status running
+clicknode view_bar/sort
+eventually
+clicknode sort_menu/group
+eventually
 # ==== the session row's menu (right-click; the … button is the current one's) ====
-rclicknode group:*/session:$open0
+rclicknode group:*/row:*/session:$open0
 eventually
 assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Hide|Mark as unread|Restart session|New session in project|Rename project…|Close session
 shot menus/row-menu
@@ -24,27 +28,27 @@ key escape
 eventually
 assert_no_node deckhand.sidebar/row_menu
 # Pin: the row joins Pinned; the menu says Unpin; Unpin
-rclicknode group:*/session:$open0
+rclicknode group:*/row:*/session:$open0
 eventually
 clicknode row_menu/pin
 eventually
-assert_node pinned/session:$open0 Alpha work
-rclicknode group:*/session:$open0
+assert_node pinned/row:*/session:$open0/copy/title Alpha work
+rclicknode group:*/row:*/session:$open0
 eventually
 assert_node deckhand.sidebar/row_menu Peek|Focus|Unpin|Hide|Mark as unread|Restart session|New session in project|Rename project…|Close session
 clicknode row_menu/pin
 eventually
 assert_no_node pinned
 # Hide: gone from the list until Hidden is on (then tagged); Show brings it back
-rclicknode group:*/session:$open0
+rclicknode group:*/row:*/session:$open0
 eventually
 clicknode row_menu/hide
 eventually
-assert_no_node group:*/session:$open0
+assert_no_node group:*/row:*/session:$open0
 clicknode view_bar/show_hidden
 eventually
 assert_state sidebar.show_hidden true
-rclicknode group:*/session:$open0
+rclicknode group:*/row:*/session:$open0
 eventually
 assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Show|Mark as unread|Restart session|New session in project|Rename project…|Close session
 clicknode row_menu/hide
@@ -52,17 +56,17 @@ eventually
 clicknode view_bar/show_hidden
 eventually
 assert_state sidebar.show_hidden false
-assert_node group:*/session:$open0 Alpha work
+assert_node group:*/row:*/session:$open0/copy/title Alpha work
 # Mark as unread: its active tab unread (shown on another session's row: the focused one is read)
 command {"type":"focus_session","session":$open1}
 eventually
-rclicknode group:*/session:$open0
+rclicknode group:*/row:*/session:$open0
 eventually
 clicknode row_menu/unread
 eventually
 waitstate 5000 open_sessions.0.tabs.0.agent_status.unseen true
 # Rename project…: its name field; Enter saves it; the header shows it
-rclicknode group:*/session:$open0
+rclicknode group:*/row:*/session:$open0
 eventually
 clicknode row_menu/rename_project
 eventually
@@ -73,9 +77,10 @@ type Alpha One
 eventually
 key enter
 eventually
-assert_node sessions/group:project:* Alpha One|Alpha work
+assert_node sessions/group:project:*/fold Alpha One
+assert_node sessions/group:project:*/row:*/session:$open0/copy/title Alpha work
 # ==== the project header's menu: its Rename (right-click), Cancel keeps the name ====
-rclicknode sessions/group:project:*
+rclicknode sessions/group:project:*/fold
 eventually
 assert_node deckhand.sidebar/rename_form Alpha One|Save|Cancel
 clicknode rename_form/rename_cancel
@@ -193,7 +198,7 @@ assert_state focus.id editor_goto
 key escape
 eventually
 # ==== the session row's Close session: the core asks while something runs ====
-rclicknode group:*/session:$open1
+rclicknode group:*/row:*/session:$open1
 eventually
 clicknode row_menu/close
 eventually

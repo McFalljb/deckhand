@@ -75,8 +75,8 @@ local function project_list(p, st, compact)
 			bg = st.scope == scope and "sel" or nil, on_press = ui.intent("scope", {id = scope})}
 	end
 	pills[4], pills[5] = ui.spacer{key = "gap", w = "grow"}, ui.text{key = "count", tostring(#list), tone = "muted"}
-	return chosen, ui.column{key = "projects", w = compact and "grow" or 270, h = compact and 215 or "grow", pad = 10, gap = 8, bg = "rail",
-		ui.field{key = "filter", icon = "search", value = st.filter, placeholder = "Project, branch or machine", h = 32, bg = "bg_field",
+	return chosen, ui.column{key = "projects", w = compact and "grow" or 348, h = compact and 215 or "grow", pad = {14, 12, 0, 12}, gap = 8, bg = "rail",
+		ui.field{key = "filter", icon = "search", value = st.filter, placeholder = "Project, branch or machine", h = 33, bg = "bg_field", border = "line",
 			on_change = ui.intent("filter"), on_submit = chosen and (chosen.id == p.chat and finish(deck.act("new_chat", {project_id = chosen.id})) or ui.intent("project", {id = chosen.id})) or nil},
 		ui.row{key = "filters", gap = 4, table.unpack(pills)},
 		#list > 0 and ui.scroll{key = "list", grow = 1, gap = 2, table.unpack(list)} or ui.text{key = "no_projects", "No matching projects", tone = "muted"}}
@@ -102,6 +102,7 @@ local function launch(p, st, pr, n, compact)
 				on_press = ui.intent("preset", {id = template.id})}
 		end
 	end
+	local creating = st.creating or requested ~= ""
 	local flags = st.flags_open or requested ~= ""
 	local argv = words(flags and st.flags or "")
 	local enabled = argv and (not h or h.installed) and (not tab or p.session > 0)
@@ -115,29 +116,34 @@ local function launch(p, st, pr, n, compact)
 		return ui.button{key = key, label = title, icon = icon, border = "line", h = 30, pad = {0, 7}, on_press = finish(
 			deck.act("set_left_tab", {tab = to, keep_layout = true}), {select = pr.id ~= p.chat and pr.id or nil})}
 	end
-	return ui.column{key = "", gap = 9, pad = 12, border = "line", radius = "radius.lg", bg = "rail",
+	return ui.column{key = "launch", gap = 11, pad = 14, border = "line", radius = "radius.lg", bg = "pop",
 		ui.row{key = "branch", gap = 6, ui.icon{key = "icon", name = "branch", fg = "hi"},
 			ui.text{key = "name", pr.branch, w = "grow", clip = true}, ui.text{key = "count", n .. " open", tone = "muted"}},
-		ui.row{key = "", gap = 6, wrap = compact,
-			ui.button{key = "start", label = tab and "New " .. NAMES[id] .. " tab" or "New session", h = 30, weight = "semibold",
+		not creating and ui.row{key = "modes", gap = 7, wrap = compact,
+			ui.button{key = "create", label = pr.id == p.chat and "New chat" or "New session", h = 30, weight = "semibold",
+				bg = "hi", fg = "text_on_accent", on_press = ui.intent("create")},
+			mode("ide", "IDE", "files", "file_code"),
+			mode("jobs", "Jobs · " .. (p.jobs[pr.id] or 0), "jobs", "clock"),
+			mode("tools", "Tools", "tools", "deck")} or false,
+		not creating and ui.text{key = "hint", "Sessions, IDE and Jobs share this project.", tone = "muted", wrap = true} or false,
+		creating and ui.row{key = "actions", gap = 6, wrap = compact,
+			ui.button{key = "start", label = tab and "New " .. NAMES[id] .. " tab" or "Start in " .. pr.name, h = 30, max_w = 220, clip = true, weight = "semibold",
 				bg = enabled and "hi" or "sel", fg = enabled and "text_on_accent" or "muted", disabled = not enabled, on_press = start},
-			not tab and mode("ide", "IDE", "files", "file") or false,
-			not tab and mode("jobs", "Jobs · " .. (p.jobs[pr.id] or 0), "jobs", "clock") or false,
-			not tab and mode("tools", "Tools", "tools", "file_package") or false,
-			requested == "" and ui.button{key = "flags_toggle", label = "Flags…", h = 27, fg = "hi", pad = {0, 4}, on_press = ui.intent("flags_toggle")} or false},
-		(compact and ui.row or ui.tabs){key = "harnesses", label = "Primary terminal", gap = 4, wrap = compact, table.unpack(tabs)},
-		h and not h.installed and ui.text{key = "missing", NAMES[id] .. " is not installed", tone = "waiting"} or false,
-		#accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,
-		#presets > 0 and ui.row{key = "presets", gap = 4, wrap = true, ui.text{key = "hint", "Apply setup to project", tone = "muted"}, table.unpack(presets)} or false,
+			requested == "" and ui.button{key = "flags_toggle", label = "Flags…", h = 27, fg = "hi", pad = {0, 4}, on_press = ui.intent("flags_toggle")} or false,
+			requested == "" and ui.button{key = "cancel", label = "Cancel", h = 27, on_press = ui.intent("create")} or false} or false,
+		creating and (compact and ui.row or ui.tabs){key = "harnesses", label = "Primary terminal", gap = 4, wrap = compact, table.unpack(tabs)} or false,
+		creating and h and not h.installed and ui.text{key = "missing", NAMES[id] .. " is not installed", tone = "waiting"} or false,
+		creating and #accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,
+		creating and #presets > 0 and ui.row{key = "presets", gap = 4, wrap = true, ui.text{key = "hint", "Apply setup to project", tone = "muted"}, table.unpack(presets)} or false,
 		flags and ui.field{key = "flags", value = st.flags, placeholder = "Extra flags · saved defaults apply automatically", h = 30, bg = "bg_field",
 			on_change = ui.intent("flags"), on_submit = start} or false,
 		not argv and ui.text{key = "invalid", "Finish the quote or escape before starting", tone = "waiting"} or false}
 end
 
 local function detail(p, st, pr, compact)
-	if not pr then return ui.text{key = "empty", "Select a project or open a folder.", pad = 18, tone = "muted"} end
+	if not pr then return ui.text{key = "empty", "Try a different search or filter.", pad = 18, tone = "muted"} end
 	local rows, n = {}, 0
-	local path = pr.path
+	local path = pr.path:gsub("^/Users/[^/]+/", "~/")
 	if #path > 56 then path = path:gsub("^.*(/[^/]+/[^/]+/[^/]+)$", "…%1") end
 	local function heading(key, title) rows[#rows + 1] = ui.text{key = key, title, pad = {12, 0, 2, 0}, weight = "semibold", tone = "muted"} end
 	local function session(x, open)
@@ -147,7 +153,7 @@ local function detail(p, st, pr, compact)
 		rows[#rows + 1] = ui.button{key = (open and "open:" or "resume:") .. x.id, icon = "clock", fg = open and "green" or "muted", h = 50, w = "grow",
 			disabled = x.gone, on_press = not x.gone and finish(act) or nil,
 			ui.column{key = "copy", w = "grow", gap = 3,
-				ui.text{key = "name", title, clip = true, fg = "fg"}, ui.text{key = "subtitle", (x.harness or x.agent or "pi") .. " · " .. status, clip = true, tone = "muted"}},
+				ui.text{key = "name", title, clip = true, fg = "fg"}, ui.text{key = "subtitle", (NAMES[x.harness or x.agent] or x.harness or x.agent or "pi") .. " · " .. status, clip = true, tone = "muted"}},
 			ui.text{key = "action", open and "Open" or x.gone and "Missing" or "Resume", fg = open and "hi" or "muted"}}
 		rows[#rows + 1] = ui.separator{key = "line:" .. #rows}
 	end
@@ -166,7 +172,7 @@ local function detail(p, st, pr, compact)
 		for _, x in ipairs(pr.id == p.chat and p.chat_history or p.history) do if x.project_id == pr.id then session(x, false) end end
 		if #rows == before then rows[#rows + 1] = ui.text{key = "empty_history", "No recent sessions", tone = "muted"} end
 	end
-	return ui.scroll{key = "", grow = 1, w = compact and "grow" or 587, pad = compact and 8 or 18, gap = 7,
+	return ui.scroll{key = "detail", grow = 1, w = "grow", pad = compact and 8 or 22, gap = 7,
 		ui.row{key = "project", gap = 10, h = 48, tile(pr, 40),
 			ui.column{key = "copy", gap = 4, w = "grow", ui.text{key = "name", pr.name, weight = "semibold", clip = true},
 				ui.text{key = "path", pr.host .. (path ~= "" and " · " .. path or ""), clip = true, tone = "muted"}}},
@@ -176,7 +182,7 @@ end
 local function view(p, st, compact)
 	if p.closed then return ui.row{key = "closed", hidden = true} end
 	local pr, list = project_list(p, st, compact)
-	return (compact and ui.column or ui.row){key = "body", h = 540, list, ui.separator{key = "divide"}, detail(p, st, pr, compact)}
+	return (compact and ui.column or ui.row){key = "body", h = compact and 540 or 586, list, ui.separator{key = "divide"}, detail(p, st, pr, compact)}
 end
 
 return ui.component{
@@ -219,6 +225,7 @@ return ui.component{
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,
 	intents = {
+		create = function(st) st.creating, st.flags_open = not st.creating, false end,
 		filter = function(st, a) st.filter, st.preset = a.value or "", nil end,
 		scope = function(st, a) st.scope, st.preset = a.id, nil end,
 		project = function(st, a)

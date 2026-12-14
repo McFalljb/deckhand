@@ -238,9 +238,18 @@ invalidation_follows_selectors :: proc(t: ^testing.T) {
 	// the patch from the last tree to this one: the new row and its parent's children
 	ops := make([dynamic]uiir.Patch_Op, context.temp_allocator)
 	testing.expect(t, uiir.tree_diff(&h.profiles[0].prev, &h.profiles[0].tree, &ops), "a patch says it")
-	puts := 0
-	for op in ops do if _, is := op.(uiir.Put); is do puts += 1
-	testing.expect_value(t, puts, 1)
+	// The new row is composite; the only replacements outside it are its two counts.
+	rows := 0
+	added := make(map[uiir.Node_Id]bool, context.temp_allocator)
+	for op in ops do if put, is := op.(uiir.Put); is {
+		if put.s.key == "row:6" do rows += 1
+		if put.s.key == "row:6" || added[put.parent] {
+			added[put.id] = true
+		} else {
+			testing.expectf(t, put.s.key == "view:all" || put.s.key == "fold", "only counts outside the new row: %s", put.s.key)
+		}
+	}
+	testing.expect_value(t, rows, 1)
 	host_set_view(&h, "status", `{"current_session":5,"active_tab":8,"focus_widget":"settings"}`)
 	host_update(&h)
 	c3 := counts(&h)
@@ -794,7 +803,7 @@ end}`
 	testing.expect_value(t, ui_count_kind(tree, .Native), 0)
 	for key in ([]string{"session:4", "session:5", "mw1"}) {
 		i := find_key(tree, key)
-		testing.expectf(t, i != 0 && tree.nodes[i].kind == .Tree_Item, "%s is still a tree item", key)
+		testing.expectf(t, i != 0 && tree.nodes[i].kind == (key == "mw1" ? uiir.Node_Kind.Tree_Item : uiir.Node_Kind.Button), "%s keeps its original kind", key)
 	}
 	if i := find_key(tree, "mw1"); i != 0 do testing.expect_value(t, uiir.str_get(tree, tree.nodes[i].text), "aa")
 	if i := find_key(tree, "session:5"); i != 0 {

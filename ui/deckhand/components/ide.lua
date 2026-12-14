@@ -95,7 +95,7 @@ local function file_ops(p, st)
 			ui.button{key = "trash", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
 		} or false,
 		ui.row{key = "file_form", gap = 5, pad = 6, bg = "pop", radius = "radius.md", border = "line", wrap = true,
-			ui.field{key = "file_name", w = 220, value = st.name, bg = "bg_field", on_change = ui.intent("name"),
+			ui.field{key = "file_name", w = 194, value = st.name, bg = "bg_field", on_change = ui.intent("name"),
 				placeholder = st.op == "rename" and "New path in project" or (st.op == "folder" and "Folder · src/lib" or "File · src/main.odin")},
 			ui.button{key = "file_go", h = 27, pad = {0, 8}, label = st.op == "rename" and "Rename" or "Create", bg = "sel", fg = "hi", disabled = not ok, on_press = act},
 			ui.button{key = "file_cancel", h = 27, pad = {0, 8}, label = "Cancel", tone = "secondary", on_press = ui.intent("op", {op = ""})},
@@ -121,8 +121,8 @@ local function explorer(p, st, doc)
 				icon = "file", selected = o.id == doc, on_press = ui.intent("open", {active = p.active, doc = o.id, tab = 0})}
 		end
 	end
-	return ui.column{key = "explorer", gap = 7, w = 256, h = "grow", pad = {10, 9}, bg = "rail",
-		ui.text{key = "title", "Explorer", weight = "semibold"},
+	return ui.column{key = "explorer", gap = 7, w = 228, h = "grow", pad = {10, 9}, bg = "rail",
+		ui.text{key = "title", "Files", weight = "semibold"},
 		ui.row{key = "search", pad = {0, 6}, bg = "bg_field", border = "line", radius = "radius.md", align = "center",
 			ui.icon{key = "icon", name = "search", fg = "muted"},
 			ui.field{key = "filter", bg = "bg_field", border = "bg_field", w = "grow", value = st.filter, placeholder = "Filter files", on_change = ui.intent("filter")},
@@ -164,14 +164,21 @@ end
 local function editor(d, st, p)
 	if d == nil or d.doc == 0 then
 		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center",
-			ui.text{key = "hint", "Open a file from the Explorer", tone = "muted"}}
+			ui.text{key = "hint", "Choose a file to edit.", tone = "muted"}}
 	end
 	local md = d.kind == "markdown"
 	local bar = {ui.text{key = "name", (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title), weight = "medium"},
 		ui.spacer{key = "gap", grow = 1}}
 	if d.preview then bar[#bar + 1] = ui.button{key = "keep", h = 27, pad = {0, 8}, label = "Keep open", bg = "sel", fg = "hi", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
 	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = st.source, on_toggle = ui.intent("source")} end
-	if not md and d.tab == p.active then bar[#bar + 1] = ui.toggle{key = "outline", label = "Outline", on = st.outline, on_toggle = ui.intent("outline")} end
+	if not md and d.tab == p.active then
+		if not p.web then
+			bar[#bar + 1] = ui.button{key = "find_file", icon = "search", h = 27, pad = {0, 5}, on_press = {kind = "native", action = "find_in_file"}, ui.tooltip{key = "tip", "Find in file"}}
+		end
+		bar[#bar + 1] = ui.toggle{key = "outline", label = "Outline", on = st.outline, on_toggle = ui.intent("outline")}
+		bar[#bar + 1] = ui.button{key = "save", label = "Save", h = 27, pad = {0, 8}, bg = "hi", fg = "text_on_accent", disabled = not d.dirty,
+			on_press = deck.act("save_file", {tab_id = d.tab})}
+	end
 	return ui.column{key = "document", grow = 1, bg = "bg",
 		ui.row{key = "doc_bar", wrap = true, bg = "rail", pad = {5, 12}, gap = 6, align = "center", table.unpack(bar)},
 		ui.separator{key = "doc_line"},
@@ -201,21 +208,33 @@ return ui.component{
 		local result = (v.window or {}).last_result or {}
 		local restore = result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
 		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
-		return {symbols = fv.outline_symbols or {},
+		return {symbols = fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
 			active = st.active_tab or 0, entries = fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
 	end,
 	render = function(p, st, ctx)
-		local cur
+		local cur, tabs = nil, {}
 		local tab = st.opened_from == p.active and st.tab ~= 0 and st.tab or p.active
-		for _, d in ipairs(p.docs) do if d.tab == tab then cur = d end end
+		for _, d in ipairs(p.docs) do
+			if d.tab == tab then cur = d end
+			if d.doc ~= 0 then
+				tabs[#tabs + 1] = ui.tab{key = "tab:" .. d.tab, label = (d.name ~= "" and d.name or d.title) .. (d.dirty and " •" or ""),
+					active = d.tab == tab, icon = d.kind == "markdown" and "file_doc" or "file_code", h = 36, max_w = 160, clip = true,
+					on_press = ui.intent("open", {active = p.active, doc = d.doc, tab = d.tab})}
+				tabs[#tabs + 1] = ui.button{key = "close:" .. d.tab, icon = "close", h = 24, w = 22, pad = {0, 4}, tone = "muted",
+					on_press = deck.act("close_tab", {tab_id = d.tab})}
+			end
+		end
 		if st.doc ~= 0 and st.tab == 0 and st.opened_from == p.active then
 			for _, o in ipairs(p.open) do if o.id == st.doc then cur = {doc = o.id, tab = 0, name = o.name, title = o.name, dirty = o.dirty, kind = "editor"} end end
 		end
 		return ui.column{key = "ide", grow = 1, role = "region",
 			checkout(p, st), ui.separator{key = "bar_line"},
-			ui.row{key = "panes", grow = 1, explorer(p, st, cur and cur.doc or 0), ui.separator{key = "pane_line"}, editor(cur, st, p)},
+			ui.row{key = "panes", grow = 1, explorer(p, st, cur and cur.doc or 0), ui.separator{key = "pane_line"},
+				ui.column{key = "workspace", grow = 1,
+					#tabs > 0 and ui.scroll{key = "tab_scroll", axis = "x", h = 36, ui.tabs{key = "tabs", table.unpack(tabs)}} or false,
+					editor(cur, st, p)}},
 		}
 	end,
 	compact = function(p, st, ctx)

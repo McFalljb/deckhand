@@ -139,6 +139,7 @@ Mod_Propose :: struct {
 	manifest_toml: string `cmd:"red=bytes"`,
 	init_lua:      string `cmd:"red=bytes"`,
 	why:           string `cmd:"omit,red=bytes"`,
+	base_hash:     string `cmd:"omit"`, // the revision (mod_list's hash) the edit was made from: a granted write needs it to still be on disk
 }
 
 Mod_Approve :: struct {
@@ -1926,10 +1927,11 @@ mod_policy_accepts :: proc(cand: ^Mod_Snapshot, approved: ^Mod_Snapshot, origin:
 	if origin == .Local_User && cand.manifest.created_by == "user" {
 		return true
 	}
-	// inside a grant: the user's mod, as long as its execution powers stay what they approved
+	// inside a grant (and its undo): the user's mod, as long as its execution powers stay what
+	// they approved: a mod with code-running powers loads only as the very bytes approved
 	if origin == .Granted && cand.manifest.created_by == "user" {
-		if .Exec in cand.manifest.capabilities do return approved != nil && approved.hash == cand.hash
-		return approved == nil || (cand.manifest.capabilities - approved.manifest.capabilities) == {}
+		if cand.manifest.capabilities & MOD_CAPS_RUN_CODE != {} do return approved != nil && approved.hash == cand.hash
+		return approved != nil && (cand.manifest.capabilities - approved.manifest.capabilities) == {}
 	}
 	// exec runs any command on this Mac: every new version of an exec mod (new code or manifest,
 	// exec new or kept) waits for the user's approval, whatever the Safety Dial says (Free
@@ -2542,7 +2544,7 @@ mod_plan_install :: proc(d: ^Ledger_Data, item: Ledger_Record_Item, manifest, sc
 }
 
 @(private = "file")
-mod_install_files :: proc(plan: Ledger_Record_Plan, id, manifest, script: string, local: bool) -> (old_manifest, old_script: string, had_prev: bool, err: string) {
+mod_install_files :: proc(plan: Ledger_Record_Plan, id, manifest, script: string, local: bool, expect_hash := "") -> (old_manifest, old_script: string, had_prev: bool, err: string) {
 	root := mod_mods_dir()
 	if root == "" || !private_dir(root) do return "", "", false, "cannot create mods directory"
 	dir := fmt.tprintf("%s/%s", strings.trim_right(root, "/"), id)
@@ -2561,6 +2563,8 @@ mod_install_files :: proc(plan: Ledger_Record_Plan, id, manifest, script: string
 		if !ok do return "", "", false, why
 		if ledger_payload_hash(LEDGER_FILE_DOMAIN, previous[i], context.temp_allocator) != original[i].digest do return "", "", false, "mod changed on disk"
 	}
+	// expect_hash: the revision checked before (a granted write, an undo): still the one replaced
+	if expect_hash != "" && mod_snapshot_hash(previous[0], previous[1]) != expect_hash do return "", "", false, "mod changed on disk"
 	if !local && original[0].digest != "missing" {
 		if m, valid, _ := mod_manifest_parse(previous[0], expected_id = id, allocator = context.temp_allocator); valid && m.created_by == "user" {
 			return "", "", false, "cannot overwrite user-owned mod; propose a separate mod id instead"
@@ -2654,7 +2658,7 @@ mod_user_owned :: proc(r: ^Mod_Record) -> bool {
 // to the record and reloads. Takes ownership of snap. active: its ledger entry is active (else
 // pending); local: may overwrite a user-owned mod (the user, their agent access, their undo).
 @(private = "file")
-mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, active, local: bool) -> (r: ^Mod_Record, err: string) {
+mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin, who, why: string, active, local: bool, expect_hash := "") -> (r: ^Mod_Record, err: string) {
 	snap := snap
 	root := mod_mods_dir(context.temp_allocator)
 	if root == "" {
@@ -2683,7 +2687,7 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 		}
 		canon_dir = plan.entries[0].path
 		ierr: string
-		prev_toml, prev_lua, had_prev, ierr = mod_install_files(plan, id, snap.toml_src, snap.lua_src, local)
+		prev_toml, prev_lua, had_prev, ierr = mod_install_files(plan, id, snap.toml_src, snap.lua_src, local, expect_hash)
 		if ierr != "" {
 			mod_snapshot_free(&snap)
 			return nil, ierr
@@ -2707,14 +2711,20 @@ mod_install_snapshot :: proc(id: string, snap: Mod_Snapshot, origin: Mod_Origin,
 	return r, ""
 }
 
+// Capabilities that amount to running code: commands (exec), typing into shells and agent tabs
+// (send_text), opening processes (run_process), writing files (file_write) or acting on the web
+// (network). A mod holding one has its code as an executable payload.
+MOD_CAPS_RUN_CODE :: Mod_Caps{.Exec, .Send_Text, .Run_Process, .File_Write, .Network}
+
 // What makes an edit to a user's mod material even inside a grant (Release-Plan §04 step 4):
-// new execution powers. An exec mod's code is its executable payload, so any change to it waits
-// for the user's approval (hash-pinned, W01 §2.2); added capabilities need one decision.
+// new execution powers. The code of a mod that can run code is its executable payload, so any
+// change to it waits for the user's approval (hash-pinned, W01 §2.2); added capabilities need
+// one decision.
 @(private = "file")
 mod_grant_material :: proc(r: ^Mod_Record, disk: Mod_Snapshot, cand: ^Mod_Snapshot) -> string {
 	base := r.has_approved ? r.approved.manifest.capabilities : disk.manifest.capabilities
-	if (.Exec in cand.manifest.capabilities || .Exec in base) && cand.hash != disk.hash {
-		return "this mod runs commands on this Mac: a new version of it needs your approval"
+	if (cand.manifest.capabilities | base) & MOD_CAPS_RUN_CODE != {} && cand.hash != disk.hash {
+		return "this mod can run commands, type into tabs, write files or use the network: a new version of it needs your approval"
 	}
 	if added := cand.manifest.capabilities - base; added != {} {
 		return fmt.tprintf("this change adds capabilities %s: it needs your decision", mod_caps_json(added, context.temp_allocator))
@@ -2734,12 +2744,22 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 	s := delegation_store()
 	target := Grant_Target{.Mod, c.id}
 	ticket, decision := delegation_begin(s, delegation_caller_of(caller), .Mod_Source, target, disk.hash)
+	conflict := ""
 	if _, allowed := decision.(Grant_Allow); allowed {
-		if why := mod_grant_material(r, disk, snap); why != "" do decision = Grant_Ask_Material{why}
+		if !r.has_approved || disk.hash != r.approved.hash {
+			// out-of-band bytes the user never approved: never the base of an agent's edit (its
+			// undo would install them as the user's own)
+			decision = Grant_Ask_Material{"this mod on disk is not the version you approved: approve or revert it before an agent edits it"}
+		} else if why := mod_grant_material(r, disk, snap); why != "" {
+			decision = Grant_Ask_Material{why}
+		} else if c.base_hash != disk.hash {
+			conflict = c.base_hash == "" ? "send base_hash: the revision (mod_list hash) this edit was made from" : "the mod changed since that revision: read it again"
+		}
 	}
 	if deny, denied := decision.(Grant_Deny); denied do return fail(deny.why), false
-	if _, allowed := decision.(Grant_Allow); !allowed {
+	if _, allowed := decision.(Grant_Allow); !allowed || conflict != "" {
 		name, why := decision_name(decision)
+		if conflict != "" do name, why = "conflict", conflict
 		b := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&b, `{{"id":"%s","status":"%s","applied":false,"decision":"%s","why":`, r.id, enum_wire_name(mod_status(r)), name)
 		json_quote(&b, why)
@@ -2752,6 +2772,7 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 	// Commit: the grant and the revision on disk again, then the history entry, then the files.
 	now_disk, _, nok, nerr := mod_snapshot_read(root, c.id, false, context.temp_allocator)
 	if !nok do return fail(nerr), false
+	if now_disk.hash != c.base_hash do return fail("the mod changed since that revision: read it again"), false
 	recheck := delegation_commit_check(s, ticket, now_disk.hash)
 	if deny, denied := recheck.(Grant_Deny); denied do return fail(deny.why), false
 	base := [2]Grant_Group_File{{MOD_MANIFEST_FILE, disk.toml_src}, {MOD_ENTRY_FILE, disk.lua_src}}
@@ -2760,9 +2781,9 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 	who := fmt.tprintf("grant:%d", ticket.grant_id)
 	why := c.why != "" ? c.why : "agent edit under agent access"
 	snap_owned^ = false
-	rec, err := mod_install_snapshot(c.id, snap^, .Granted, who, why, true, true)
+	rec, err := mod_install_snapshot(c.id, snap^, .Granted, who, why, true, true, expect_hash = c.base_hash)
 	if err != "" {
-		delegation_rollback(s, undo_text)
+		delegation_rollback(s, undo_text, group)
 		return fail(err), false
 	}
 	return {ok = true, data = fmt.tprintf(`{{"id":"%s","status":"%s","host_mode":"%s","applied":true,"decision":"allow","grant":%d,"group":%d}}`,
@@ -2771,7 +2792,9 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 
 // Undo of a delegation history group (delegation.odin): puts back the group's base files only
 // while the mod on disk is still the agent's last write (expect_hash); otherwise reports the
-// current revision as a conflict and writes nothing.
+// current revision as a conflict and writes nothing. The base loads by itself only within what
+// is approved now (mod_policy_accepts, .Granted); more capabilities, or code-running ones that
+// are not the approved bytes, wait for the user's approval like any other new version.
 mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, why: string) -> (current: string, conflict: bool, err: string) {
 	mod_host_ensure_init()
 	if !mod_id_ok(id) do return "", false, "invalid mod_id"
@@ -2793,7 +2816,9 @@ mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, wh
 		mod_snapshot_free(&snap)
 		return "", false, "the saved base is not the user's mod"
 	}
-	if _, ierr := mod_install_snapshot(id, snap, .Local_User, "user", why, true, true); ierr != "" do return "", false, ierr
+	r := mod_host.mods[id]
+	accepted := mod_policy_accepts(&snap, r != nil && r.has_approved ? &r.approved : nil, .Granted)
+	if _, ierr := mod_install_snapshot(id, snap, .Granted, "user", why, accepted, true, expect_hash = expect_hash); ierr != "" do return "", false, ierr
 	return disk.hash, false, ""
 }
 

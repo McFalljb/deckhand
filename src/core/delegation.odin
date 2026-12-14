@@ -22,7 +22,15 @@ package core
 // - Every write under a grant joins one history group per (grant, target, launch) until the user
 //   or someone else edits the target, the launch ends or it idles: 20 saves are one Undo. Undo
 //   restores the group's base only while the target is still what the agent last wrote; after a
-//   later edit it returns a comparison and writes nothing.
+//   later edit it returns a comparison and writes nothing. A group's base files are kept outside
+//   grants.json, in <data_dir>/grant-bases/<group>/ (0700, files 0600, never through a symlink),
+//   and grants.json is never saved larger than it is loaded (GRANTS_FILE_MAX). An undo is
+//   recorded before its files are written, and nothing is written when that record fails.
+// - An agent is one account: a tab of a named account is its folder's name and a digest of its
+//   whole path (delegation_account_profile); the shared "default" profile (every tab on the
+//   default account) is covered only by a grant naming the tab's project.
+// - An explicit Strict Safety Dial, now or as migrated, makes agents only propose in its area; a
+//   Strict set now holds over every grant.
 // - The undo-rate breaker suspends only the grant whose groups were undone (Suspended_Breaker),
 //   never every agent's or every mod's work; ledger changes made under a grant ("grant:<id>")
 //   are left out of the global mod and learning breakers (ledger.odin).
@@ -35,6 +43,7 @@ package core
 
 import "base:runtime"
 import "core:crypto"
+import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:mem/virtual"
@@ -46,6 +55,8 @@ import "core:sys/posix"
 import "core:time"
 
 GRANTS_FILE :: "grants.json"
+GRANT_BASES_DIR :: "grant-bases" // <data_dir>/grant-bases/<group id>/<file>: each group's base copies
+AGENT_PROFILE_SHARED :: "default" // every tab on a harness's default account: per project only
 GRANTS_VERSION :: 1
 GRANTS_FILE_MAX :: 16 * 1024 * 1024
 GRANTS_MAX :: 256 // records kept, revoked ones dropped oldest first
@@ -201,7 +212,8 @@ GRANT_GROUP_STATE_NAMES := [Grant_Group_State]string {
 	.Undone = "undone",
 }
 
-// A file's content before the group's first write (its base, restored by Undo).
+// A file's content before the group's first write (its base, restored by Undo). Kept in
+// grant-bases/<group>/<name>; a group records only the names.
 Grant_Group_File :: struct {
 	name: string,
 	base: string,
@@ -219,7 +231,7 @@ Grant_Group :: struct {
 	state:     Grant_Group_State,
 	base_hash: string, // the target's revision before the first write
 	last_hash: string, // and after the last one: Undo restores only while the target still is this
-	files:     [dynamic]Grant_Group_File,
+	files:     [dynamic]string, // its base files' names (grant-bases/<id>/<name>)
 }
 
 Delegation_File :: struct {
@@ -357,13 +369,77 @@ delegation_reset :: proc(dir := "", s: ^Delegation_Store = nil) {
 	s.boot = delegation_new_boot()
 }
 
-delegation_path :: proc(s: ^Delegation_Store, allocator := context.temp_allocator) -> string {
+@(private = "file")
+delegation_dir :: proc(s: ^Delegation_Store) -> string {
 	d := s.dir
 	if d == "" do d = home_root
 	if d == "" do d = data_dir(context.temp_allocator)
-	d = strings.trim_right(d, "/")
+	return strings.trim_right(d, "/")
+}
+
+delegation_path :: proc(s: ^Delegation_Store, allocator := context.temp_allocator) -> string {
+	d := delegation_dir(s)
 	if d == "" do return ""
 	return fmt.aprintf("%s/%s", d, GRANTS_FILE, allocator = allocator)
+}
+
+// ---- group bases: <data_dir>/grant-bases/<group>/<name> ----
+
+@(private = "file")
+grant_base_name_ok :: proc(name: string) -> bool {
+	return name == MOD_MANIFEST_FILE || name == MOD_ENTRY_FILE
+}
+
+// The bases folder (made 0700, never a symlink); "" with why when it cannot be used.
+@(private = "file")
+delegation_bases_root :: proc(s: ^Delegation_Store, create: bool) -> (root, err: string) {
+	d := delegation_dir(s)
+	if d == "" do return "", "no data directory"
+	root = fmt.tprintf("%s/%s", d, GRANT_BASES_DIR)
+	if memory_is_symlink_path(root) do return "", "refused a symlink for the grant bases folder"
+	if create && !private_dir(root) do return "", "cannot create the grant bases folder"
+	if memory_is_symlink_path(root) do return "", "refused a symlink for the grant bases folder"
+	return root, ""
+}
+
+// Writes a new group's base files (0600, each through an O_EXCL|O_NOFOLLOW temp file) into a
+// fresh 0700 folder of its own.
+@(private = "file")
+delegation_bases_write :: proc(s: ^Delegation_Store, group: u64, files: []Grant_Group_File) -> string {
+	root, err := delegation_bases_root(s, create = true)
+	if err != "" do return err
+	dir := fmt.tprintf("%s/%d", root, group)
+	if why := adoption_remove_recursive_nofollow(dir); why != "" do return fmt.tprintf("grant bases: %s", why) // a store reset left it
+	if posix.mkdir(strings.clone_to_cstring(dir, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR}) != .OK do return "cannot create a grant base folder"
+	for f in files {
+		if !grant_base_name_ok(f.name) do return "invalid grant base file"
+		if why := json_store_write(fmt.tprintf("%s/%s", dir, f.name), f.base); why != "" do return why
+	}
+	return ""
+}
+
+// Reads a group's base files back (temp), never through a symlink.
+@(private = "file")
+delegation_bases_read :: proc(s: ^Delegation_Store, grp: Grant_Group) -> (files: [dynamic]Grant_Group_File, err: string) {
+	root, rerr := delegation_bases_root(s, create = false)
+	if rerr != "" do return nil, rerr
+	dir := fmt.tprintf("%s/%d", root, grp.id)
+	if memory_is_symlink_path(dir) do return nil, "refused a symlink for a grant base folder"
+	files = make([dynamic]Grant_Group_File, 0, len(grp.files), context.temp_allocator)
+	for name in grp.files {
+		if !grant_base_name_ok(name) do return nil, "invalid grant base file"
+		text, exists, why := memory_read_text_nofollow(fmt.tprintf("%s/%s", dir, name))
+		if why != "" do return nil, fmt.tprintf("grant base: %s", why)
+		if !exists do return nil, "this history group's saved base is gone: it cannot be undone"
+		append(&files, Grant_Group_File{name = name, base = text})
+	}
+	return files, ""
+}
+
+@(private = "file")
+delegation_bases_remove :: proc(s: ^Delegation_Store, group: u64) {
+	root, err := delegation_bases_root(s, create = false)
+	if err == "" do _ = adoption_remove_recursive_nofollow(fmt.tprintf("%s/%d", root, group))
 }
 
 // Loads grants.json once: missing = migrate the Safety Dial; Session grants of another launch end;
@@ -434,7 +510,11 @@ delegation_migrate :: proc(d: ^Delegation_File) {
 delegation_save_locked :: proc(s: ^Delegation_Store) -> string {
 	if s.unreadable != "" do return s.unreadable
 	if err := delegation_data_check(&s.data); err != "" do return fmt.tprintf("grants: %s", err)
-	return json_store_save(delegation_path(s), s.data)
+	text := json_store_encode(s.data)
+	if text == "" do return "grants: could not encode them"
+	// never a file the next launch refuses to load (and so loses every grant and history group)
+	if len(text) > GRANTS_FILE_MAX do return "grants: too large to save: revoke some access first"
+	return json_store_write(delegation_path(s), text)
 }
 
 // The core's store, loaded.
@@ -474,6 +554,8 @@ delegation_data_check :: proc(d: ^Delegation_File) -> string {
 		if grp.commits < 1 do return "group without a commit"
 		if grant_target_refusal(grp.target) != "" do return "invalid group target"
 		if len(grp.base_hash) != 64 || len(grp.last_hash) != 64 do return "group revision hashes"
+		if len(grp.files) > 2 do return "group base files"
+		for name in grp.files do if !grant_base_name_ok(name) do return "group base files"
 		if grp.state == .Open {
 			if !seen[grp.grant_id] do return "open group of an unknown grant"
 			key := fmt.tprintf("%d/%d/%s", grp.grant_id, int(grp.target.kind), grp.target.id)
@@ -589,10 +671,26 @@ delegation_caller_of :: proc(caller: Caller) -> (gc: Grant_Caller) {
 		}
 		account := ""
 		if ct, is := tab.kind.(Claude_Tab); is do account = ct.account
-		gc.agent = {harness = enum_wire_name(tab_harness(tab^)), profile = account != "" ? filepath.base(account) : "default"}
+		gc.agent = {harness = enum_wire_name(tab_harness(tab^)), profile = account != "" ? delegation_account_profile(account) : AGENT_PROFILE_SHARED}
 	case .None, .Internal, .UI, .App, .Tab_Host:
 	}
 	return
+}
+
+// The profile of a tab on a named account (an account folder): the folder's name, for people,
+// and a digest of its whole path, so two folders of one name are two agents ("work-1a2b...").
+delegation_account_profile :: proc(account: string) -> string {
+	clean, _ := filepath.clean(account, context.temp_allocator)
+	sum := hash.hash_string(.SHA256, clean, context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	for c in transmute([]u8)filepath.base(clean) {
+		if strings.builder_len(b) >= 48 do break
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		strings.write_byte(&b, ok ? c : '_')
+	}
+	if strings.builder_len(b) == 0 do strings.write_string(&b, "account")
+	fmt.sbprintf(&b, "-%s", hex.encode(sum[:8], context.temp_allocator))
+	return strings.to_string(b)
 }
 
 // ---- the decision ----
@@ -603,16 +701,23 @@ grant_has_target :: proc(g: Grant, tg: Grant_Target) -> bool {
 	return false
 }
 
-// A grant naming projects holds only in them; one naming none is not bound to a workspace.
+// A grant naming projects holds only in them; one naming none is not bound to a workspace,
+// except for the shared default profile (every tab on the default account), held per project.
 @(private = "file")
-grant_project_ok :: proc(g: Grant, project: u64) -> bool {
+grant_project_ok :: proc(g: Grant, project: u64, shared: bool) -> bool {
 	named := false
 	for x in g.targets {
 		if x.kind != .Project do continue
 		named = true
-		if n, ok := strconv.parse_u64(x.id); ok && n == project do return true
+		if n, ok := strconv.parse_u64(x.id); ok && n == project && project != 0 do return true
 	}
-	return !named
+	return !named && !shared
+}
+
+@(private = "file")
+grant_names_project :: proc(targets: []Grant_Target) -> bool {
+	for x in targets do if x.kind == .Project do return true
+	return false
 }
 
 @(private = "file")
@@ -643,12 +748,15 @@ delegation_check_locked :: proc(s: ^Delegation_Store, caller: Grant_Caller, acti
 	}
 	if why := grant_target_refusal(target); why != "" do return Grant_Deny{why}
 	if s.unreadable != "" do return Grant_Propose{s.unreadable}
+	// a Strict dial set now (after the one-time migration) holds over every grant
+	if safety_dial_of(grant_action_area(action)) == .Strict do return Grant_Propose{"agents only propose changes here (your Strict setting)"}
+	shared := caller.agent.profile == AGENT_PROFILE_SHARED
 	other_place, held := "", ""
 	for g in s.data.grants {
 		if g.agent != caller.agent || action not_in g.actions do continue
 		if !grant_has_target(g, target) do continue
-		if !grant_project_ok(g, caller.project) {
-			other_place = "this would extend the agent's access to another workspace"
+		if !grant_project_ok(g, caller.project, shared) {
+			other_place = shared ? "the default account's access is kept per project: allow this project too?" : "this would extend the agent's access to another workspace"
 			continue
 		}
 		if grant_live(s, g) do return Grant_Allow{g.id}
@@ -719,19 +827,28 @@ delegation_record :: proc(s: ^Delegation_Store, t: Grant_Ticket, before_hash, af
 		open.state = .Closed
 		open = nil
 	}
+	pruned: [dynamic]u64
+	pruned.allocator = context.temp_allocator
+	new_group := false
 	if open != nil {
 		open.commits += 1
 		open.last_ts = now
 		open.last_hash = strings.clone(after_hash, a)
 	} else {
-		delegation_prune_groups(&s.data)
+		delegation_prune_groups(&s.data, &pruned)
 		grp := Grant_Group{
 			id = s.data.next_group, grant_id = t.grant_id, target = {t.target.kind, strings.clone(t.target.id, a)},
 			boot = strings.clone(s.boot, a), opened_ts = now, last_ts = now, commits = 1, state = .Open,
 			base_hash = strings.clone(before_hash, a), last_hash = strings.clone(after_hash, a),
-			files = make([dynamic]Grant_Group_File, 0, len(base), a),
+			files = make([dynamic]string, 0, len(base), a),
 		}
-		for f in base do append(&grp.files, Grant_Group_File{name = strings.clone(f.name, a), base = strings.clone(f.base, a)})
+		for f in base do append(&grp.files, strings.clone(f.name, a))
+		if err = delegation_bases_write(s, grp.id, base); err != "" {
+			delegation_bases_remove(s, grp.id)
+			delegation_restore_locked(s, undo_text)
+			return 0, "", err
+		}
+		new_group = true
 		s.data.next_group += 1
 		append(&s.data.groups, grp)
 		g.groups += 1
@@ -745,19 +862,25 @@ delegation_record :: proc(s: ^Delegation_Store, t: Grant_Ticket, before_hash, af
 	}
 	group_id = open.id
 	if err = delegation_save_locked(s); err != "" {
+		if new_group do delegation_bases_remove(s, group_id)
 		delegation_restore_locked(s, undo_text)
 		return 0, "", err
 	}
+	for id in pruned do delegation_bases_remove(s, id)
 	return group_id, undo_text, ""
 }
 
 // Puts back the store as undo_text had it (delegation_record's): the write it recorded failed.
-delegation_rollback :: proc(s: ^Delegation_Store, undo_text: string) {
+// group: the group that write joined or opened (its base copies go when it is gone).
+delegation_rollback :: proc(s: ^Delegation_Store, undo_text: string, group: u64) {
 	sync.lock(&s.mu)
 	defer sync.unlock(&s.mu)
 	if undo_text == "" do return
 	_ = json_store_write(delegation_path(s), undo_text)
 	delegation_restore_locked(s, undo_text)
+	kept := false
+	for grp in s.data.groups do if grp.id == group do kept = true
+	if !kept do delegation_bases_remove(s, group)
 }
 
 @(private = "file")
@@ -766,13 +889,15 @@ delegation_restore_locked :: proc(s: ^Delegation_Store, text: string) {
 	if json_store_decode(text, &data, delegation_alloc(s)) do s.data = data
 }
 
-// Drops finished groups (and their base copies), oldest first, to make room for one more.
+// Drops finished groups, oldest first, to make room for one more; pruned: their ids (their base
+// copies are removed once the store without them is saved).
 @(private = "file")
-delegation_prune_groups :: proc(d: ^Delegation_File) {
+delegation_prune_groups :: proc(d: ^Delegation_File, pruned: ^[dynamic]u64) {
 	for len(d.groups) >= GRANT_GROUPS_MAX {
 		drop := -1
 		for grp, i in d.groups do if grp.state != .Open && (drop < 0 || grp.last_ts < d.groups[drop].last_ts) do drop = i
 		if drop < 0 do drop = 0
+		append(pruned, d.groups[drop].id)
 		ordered_remove(&d.groups, drop)
 	}
 }
@@ -864,6 +989,9 @@ delegation_grant_create :: proc(s: ^Delegation_Store, caller: Caller, c: Grant_C
 		if terr != "" do return 0, terr
 		if !grant_has_target(Grant{targets = targets}, tg) do append(&targets, tg)
 	}
+	if agent.profile == AGENT_PROFILE_SHARED && !grant_names_project(targets[:]) {
+		return 0, "the default account is every such tab: name the project (project:<id>) this access is for"
+	}
 
 	sync.lock(&s.mu)
 	defer sync.unlock(&s.mu)
@@ -948,7 +1076,7 @@ delegation_grant_narrow :: proc(s: ^Delegation_Store, caller: Caller, c: Grant_N
 	for raw in c.targets {
 		tg, terr := grant_target_parse(raw)
 		if terr != "" do return false, terr
-		append(&keep, tg)
+		if !grant_has_target(Grant{targets = keep}, tg) do append(&keep, tg)
 	}
 	sync.lock(&s.mu)
 	defer sync.unlock(&s.mu)
@@ -962,7 +1090,13 @@ delegation_grant_narrow :: proc(s: ^Delegation_Store, caller: Caller, c: Grant_N
 		if actions == {} do return false, "nothing left: revoke it instead"
 	} else do actions = g.actions
 	for tg in keep do if !grant_has_target(g^, tg) do return false, fmt.tprintf("narrowing never adds a target (%s)", grant_target_name(tg))
-	if actions == g.actions && (len(keep) == 0 || len(keep) == len(g.targets)) do return false, ""
+	// a project target is also where the grant holds: without one it holds in every workspace
+	if len(keep) > 0 && grant_names_project(g.targets[:]) && !grant_names_project(keep[:]) {
+		return false, "keep at least one of its projects: without one this access would hold in every workspace (revoke it instead)"
+	}
+	same_targets := true
+	if len(keep) > 0 do for tg in g.targets do if !grant_has_target(Grant{targets = keep}, tg) do same_targets = false
+	if actions == g.actions && same_targets do return false, ""
 	before_actions, before_targets := g.actions, g.targets
 	g.actions = actions
 	if len(keep) > 0 {
@@ -1082,12 +1216,55 @@ apply_grant_undo_group :: proc(c: Grant_Undo_Group, caller: Caller) -> (Result, 
 		return fail("no such history group"), false
 	}
 	grp := s.data.groups[idx]
+	fail_locked :: proc(s: ^Delegation_Store, why: string) -> (Result, bool) {
+		sync.unlock(&s.mu)
+		return fail(why), false
+	}
+	if grp.state == .Undone do return fail_locked(s, "that history group is already undone")
+	if grp.target.kind != .Mod do return fail_locked(s, "undo for this kind of target is not available yet")
+	files, ferr := delegation_bases_read(s, grp)
+	if ferr != "" do return fail_locked(s, ferr)
+	toml, lua := "", ""
+	for f in files {
+		switch f.name {
+		case MOD_MANIFEST_FILE: toml = f.base
+		case MOD_ENTRY_FILE:    lua = f.base
+		}
+	}
+	if mod_snapshot_hash(toml, lua) != grp.base_hash do return fail_locked(s, "this history group's saved base was changed: it cannot be undone")
+
+	// Record the undo (and its breaker count) first: when that cannot be saved, nothing is written.
+	grant_before: Grant
+	g := delegation_grant_locked(s, grp.grant_id)
+	if g != nil do grant_before = g^
+	tripped := false
+	s.data.groups[idx].state = .Undone
+	if g != nil {
+		g.undone_groups = min(g.undone_groups + 1, g.groups)
+		tripped = delegation_breaker_locked(g)
+	}
+	// takes back only what this undo changed (another command may have changed the grant since)
+	put_back :: proc(s: ^Delegation_Store, group: u64, state: Grant_Group_State, g: ^Grant, before: Grant, tripped: bool) {
+		for &x in s.data.groups do if x.id == group do x.state = state
+		if g == nil do return
+		g.undone_groups = min(before.undone_groups, g.groups)
+		if tripped && g.state == .Suspended_Breaker do g.state, g.ended = before.state, before.ended
+	}
+	if err := delegation_save_locked(s); err != "" {
+		put_back(s, grp.id, grp.state, g, grant_before, tripped)
+		return fail_locked(s, fmt.tprintf("nothing undone: %s", err))
+	}
 	sync.unlock(&s.mu)
-	if grp.state == .Undone do return fail("that history group is already undone"), false
-	if grp.target.kind != .Mod do return fail("undo for this kind of target is not available yet"), false
 
 	why := fmt.tprintf("undo agent change group %d (grant %d)", grp.id, grp.grant_id)
-	current, conflict, err := mod_grant_restore(grp.target.id, grp.files[:], grp.last_hash, why)
+	current, conflict, err := mod_grant_restore(grp.target.id, files[:], grp.last_hash, why)
+	if err != "" || conflict {
+		sync.lock(&s.mu)
+		put_back(s, grp.id, grp.state, g != nil ? delegation_grant_locked(s, grp.grant_id) : nil, grant_before, tripped)
+		serr := delegation_save_locked(s)
+		sync.unlock(&s.mu)
+		if err == "" && serr != "" do err = fmt.tprintf("nothing undone, but its record could not be put back: %s", serr)
+	}
 	if err != "" do return fail(err), false
 	if conflict {
 		b := strings.builder_make(context.temp_allocator)
@@ -1098,15 +1275,6 @@ apply_grant_undo_group :: proc(c: Grant_Undo_Group, caller: Caller) -> (Result, 
 		return {ok = true, data = strings.to_string(b)}, false
 	}
 
-	sync.lock(&s.mu)
-	defer sync.unlock(&s.mu)
-	tripped := false
-	for &x in s.data.groups do if x.id == grp.id do x.state = .Undone
-	if g := delegation_grant_locked(s, grp.grant_id); g != nil {
-		g.undone_groups = min(g.undone_groups + 1, g.groups)
-		tripped = delegation_breaker_locked(g)
-	}
-	_ = delegation_save_locked(s)
 	if tripped {
 		notify_atlas_warning(fmt.tprintf("grant-breaker-%d", grp.grant_id), "Agent access suspended (high undo rate)",
 			"More than 30% of this agent's changes under one grant were undone: only that access is suspended. Resume or revoke it in Settings › Agent access.")

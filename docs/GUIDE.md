@@ -3175,7 +3175,14 @@ An agent never takes over a mod you made. When you give an agent access to one o
 you revoke it), its edits are written in place and hot-reloaded without asking, and all its saves
 in a row are one history entry you undo at once (`grant_undo_group`); if you edited the mod after
 it, Undo shows the difference instead of overwriting your edit. Without that access the agent
-only gets a preview. A change that lets the mod run commands or adds permissions still asks.
+only gets a preview. A change that adds permissions still asks, and so does any new code for a
+mod that can run commands, type into tabs, open processes, write files or use the network. An
+agent edits only the version you approved: if the mod's files changed outside Deckhand it asks
+first, and if you saved the mod since the agent read it, its edit is a conflict and nothing is
+written. Undo never approves more permissions than the mod has now: such a version waits for your
+approval. An agent is one Claude or Codex account; tabs on the default account get access only in
+the projects you name. A Strict Safety Dial makes agents only propose there, whatever access they
+have.
 Pause, narrow or revoke the access any time (`grant_pause`, `grant_narrow`, `grant_revoke`);
 revoking stops further edits at once, survives a restart and undoes nothing by itself. If you undo
 too many of one agent's changes, only that access is suspended, never your other mods.

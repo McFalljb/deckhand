@@ -203,6 +203,7 @@ Mod_Panel_Action.mod_id
 Mod_Panel_Action.panel_id
 Mod_Panel_Remove.panel_id
 Mod_Panel_Set.panel_id
+Mod_Propose.base_hash
 Mod_Propose.id
 Mod_Register_Action.action_id
 Mod_Register_Action.subtitle

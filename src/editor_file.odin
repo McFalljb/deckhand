@@ -215,7 +215,9 @@ editor_save :: proc(e: ^Editor) -> string {
 	if e.readonly do return "a read-only copy: not saved"
 	if doc_win_of(e) != nil {
 		// a core document's view: the core writes it (doc_save), every view of it is saved then
+		tab := e.tab_id
 		err := doc_win_save(e)
+		if editor_of(tab) != e do return err != "" ? err : DOC_TAB_GONE // its wait ran the tab's view_drop
 		if err == "" {
 			e.break_group = true
 			app.redraw = true
@@ -284,7 +286,9 @@ editor_drop_disk_text :: proc(e: ^Editor) {
 // file that cannot be shown leaves a read-only tab that says why.
 editor_reopen :: proc(e: ^Editor) {
 	path := strings.clone(e.path, context.temp_allocator)
+	tab := e.tab_id
 	doc_win_view_gone(e, close = true) // its view of the core's document, made again after the load
+	if tab != 0 && editor_of(tab) != e do return // its wait ran the tab's view_drop: gone
 	image_free(e)
 	e.image_tab = false
 	tb_destroy(&e.buf)
@@ -353,8 +357,10 @@ editor_check_disk :: proc(e: ^Editor) {
 			doc_win_mark_clean(w) // it did already (its own check came first): the text is the file's
 			return
 		}
-		if !editor_dirty(e) && !e.disk_changed {
-			if doc_win_reload(e) == "" do return
+		// never over unsaved text, the view's or the core's (another client's edits)
+		if !editor_dirty(e) && !w.core_dirty && !e.disk_changed {
+			tab := e.tab_id
+			if doc_win_reload(e) == "" || editor_of(tab) != e do return
 		}
 		set_disk_text(e, string(data))
 		e.disk_hash = h
@@ -443,7 +449,8 @@ editor_take_disk :: proc(e: ^Editor) {
 	}
 	if doc_win_of(e) != nil {
 		// the core's document takes the file now (it reads it again: the newest)
-		if doc_win_reload(e) == "" do return
+		tab := e.tab_id
+		if doc_win_reload(e) == "" || editor_of(tab) != e do return
 	}
 	if e.disk_text != "" || tb_len(&e.buf) > 0 do editor_reload_text(e, e.disk_text)
 	e.disk_hash = text_hash(transmute([]u8)e.disk_text)

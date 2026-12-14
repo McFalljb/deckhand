@@ -72,6 +72,7 @@ tab_view_moved :: proc(tab_id: u64, path: string) {
 	e := editor_of(tab_id)
 	if e == nil do return
 	doc_win_view_gone(e, close = true, discard = true) // the old path's document: its text goes on in the new one's
+	if editor_of(tab_id) != e do return // its wait ran the tab's view_drop
 	delete(e.path)
 	e.path = strings.clone(path)
 	e.disk, _ = disk_stamp(path)
@@ -81,7 +82,7 @@ tab_view_moved :: proc(tab_id: u64, path: string) {
 
 // window.files_deleted: the buffers of files under `under` look at the disk again.
 tab_views_files_deleted :: proc(under: string) {
-	for _, ed in editors do if core.within(core.fs_real(ed.path), under) do editor_check_disk(ed)
+	for id in editor_tabs_now() do if ed := editor_of(id); ed != nil && core.within(core.fs_real(ed.path), under) do editor_check_disk(ed)
 }
 
 // window.changes_diff: the Changes tab's diff editor shows text, or why there is none (message;

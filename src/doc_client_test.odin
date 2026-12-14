@@ -308,3 +308,452 @@ doc_client_core_undo_comes_back :: proc(t: ^testing.T) {
 	testing.expect_value(t, dc_text(e), "abcx\n")
 	dc_check(t)
 }
+
+// ---- replies that never came, re-entrant calls, a restarted core (doc_client.odin) ----
+
+@(private = "file")
+dc_hook_ran: bool // the hooked command ran in the core before its reply was lost
+
+@(private = "file")
+dc_hook_tab: u64 // the tab a hook drops (a view_drop read while the window waits)
+
+@(private = "file")
+dc_hook_calls: int
+
+// A doc_edit's reply that never came (CLIENT_WAIT, a lost link): the core took it or not (dc_hook_ran).
+@(private = "file")
+dc_edit_pending :: proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+	if _, is := cmd.(core.Doc_Edit); !is do return {}, false
+	client_call_hook = nil
+	if dc_hook_ran do core.run_command(cmd, {kind = kind})
+	return {ok = true, pending = true}, true
+}
+
+@(private = "file")
+dc_save_pending :: proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+	if _, is := cmd.(core.Doc_Save); !is do return {}, false
+	client_call_hook = nil
+	if dc_hook_ran do core.run_command(cmd, {kind = kind})
+	return {ok = true, pending = true}, true
+}
+
+@(private = "file")
+dc_open_pending :: proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+	if _, is := cmd.(core.Doc_Open); !is do return {}, false
+	client_call_hook = nil
+	core.run_command(cmd, {kind = kind}) // the core attached the tab; its reply is late
+	return {ok = true, pending = true}, true
+}
+
+// A command that runs, and while the window waits for its reply the tab's view_drop is read.
+@(private = "file")
+dc_drop_on: enum {
+	Open,
+	Save,
+	Edit,
+}
+
+@(private = "file")
+dc_drop_during :: proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+	#partial switch _ in cmd {
+	case core.Doc_Open: if dc_drop_on != .Open do return {}, false
+	case core.Doc_Save: if dc_drop_on != .Save do return {}, false
+	case core.Doc_Edit: if dc_drop_on != .Edit do return {}, false
+	case: return {}, false
+	}
+	client_call_hook = nil
+	r := core.run_command(cmd, {kind = kind})
+	editor_drop(dc_hook_tab)
+	return r, true
+}
+
+@(private = "file")
+dc_count_opens :: proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+	if _, is := cmd.(core.Doc_Open); is do dc_hook_calls += 1
+	return {}, false
+}
+
+// A doc_edit whose reply never came is not confirmed: the typing stays, the document is opened
+// again and the core's text says whether it took the batch: the typing is there once, whether the
+// core took it or not, with or without another's batch meanwhile.
+@(test)
+doc_client_pending_edit_is_never_taken_as_confirmed :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	for took in ([]bool{false, true}) do for others in ([]bool{false, true}) {
+		e := dc_open(t, dc_file(dir, fmt.tprintf("p-%v-%v.txt", took, others), "abc\n"))
+		if e == nil do return
+		w := doc_win_of(e)
+		ed_set_cursor(e, 3, false)
+		ed_insert(e, "X")
+		dc_hook_ran = took
+		client_call_hook = dc_edit_pending
+		doc_win_flush(w)
+		client_call_hook = nil
+		testing.expect_value(t, dc_text(e), "abcX\n")
+		if !dc_check(t) do return
+		if others do testing.expect(t, dc_remote(e, core.doc_find(e.doc).rev, {at = 0, ins = "W"}, DC_WEB).ok)
+		doc_win_flush_all()
+		want := others ? "WabcX\n" : "abcX\n"
+		testing.expectf(t, dc_text(e) == want, "took=%v others=%v: window %q", took, others, dc_text(e))
+		testing.expectf(t, dc_core_text(e) == want, "took=%v others=%v: core %q", took, others, dc_core_text(e))
+		testing.expect(t, !w.need_resnap && !w.inflight && w.pre < 0)
+		if !dc_check(t) do return
+		editor_drop(e.tab_id)
+	}
+	testing.expect_value(t, len(doc_wins), 0)
+}
+
+// A save whose reply never came is not a save: the tab stays dirty (closing it asks), and the
+// next save writes it.
+@(test)
+doc_client_pending_save_stays_dirty :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	for took in ([]bool{false, true}) {
+		path := dc_file(dir, fmt.tprintf("s-%v.txt", took), "saved\n")
+		e := dc_open(t, path)
+		if e == nil do return
+		ed_insert(e, "new ")
+		doc_win_flush_all()
+		dc_hook_ran = took
+		client_call_hook = dc_save_pending
+		err := editor_save(e)
+		client_call_hook = nil
+		testing.expectf(t, err != "", "took=%v: a pending save is not saved", took)
+		testing.expect(t, editor_dirty(e), "still dirty: closing the tab asks")
+		testing.expect_value(t, editor_save(e), "")
+		testing.expect(t, !editor_dirty(e))
+		data, _ := os.read_entire_file(path, context.temp_allocator)
+		testing.expect_value(t, string(data), "new saved\n")
+		dc_check(t)
+		editor_drop(e.tab_id)
+	}
+}
+
+// A doc_open whose reply never came (the core attached the tab): the editor is attached again
+// shortly, the typing it took meanwhile kept.
+@(test)
+doc_client_pending_attach_attaches_again :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	path := dc_file(dir, "a.txt", "file\n")
+	client_call_hook = dc_open_pending
+	e := editor_new(core.new_id(), path)
+	client_call_hook = nil
+	if !testing.expect(t, e != nil) do return
+	testing.expect_value(t, e.doc, core.Doc_Id(0))
+	ed_insert(e, "typed ")
+	time.sleep(150 * time.Millisecond) // the retry's wait
+	doc_win_flush_all()
+	testing.expect(t, e.doc != 0, "attached again")
+	testing.expect_value(t, dc_text(e), "typed file\n")
+	testing.expect_value(t, dc_core_text(e), "typed file\n")
+	dc_check(t)
+}
+
+// Over DOC_BATCH_BYTES_MAX inserted at once (a paste of 1.6 MiB): sent in parts of whole characters
+// that never split a "\r\n" (nor leave a "\r" before the text's "\n"), and saved.
+@(test)
+doc_client_large_paste_goes_in_parts :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	path := dc_file(dir, "big.txt", "head\nend\r\n")
+	e := dc_open(t, path)
+	if e == nil do return
+	b := strings.builder_make(context.temp_allocator)
+	for _ in 0 ..< 512 * 1024 - 1 do strings.write_byte(&b, 'a')
+	strings.write_byte(&b, '\r') // the first part's last byte: the document's "\n" follows it
+	for strings.builder_len(b) < 1600 * 1024 do strings.write_string(&b, "ab\r\n😀é")
+	big := strings.to_string(b)
+	ed_replace(e, 4, 4, big)
+	doc_win_flush_all()
+	w := doc_win_of(e)
+	testing.expect_value(t, w.refused, "")
+	testing.expect(t, dc_core_text(e) == dc_text(e), "the core has every part")
+	testing.expect(t, w.counts.sent >= 4, "in parts")
+	testing.expect_value(t, editor_save(e), "")
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, string(data) == dc_text(e) && len(data) == len(big) + 10, "saved whole")
+	testing.expect(t, !editor_dirty(e))
+	dc_check(t)
+}
+
+// A view_drop read while the window waits for a document command's reply (the nested frame
+// loop): the editor and the document it freed are never used after, nothing leaks.
+@(test)
+doc_client_view_drop_while_waiting :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	path := dc_file(dir, "re.txt", "text\n")
+	// during the attach's doc_open
+	dc_hook_tab = core.new_id()
+	dc_drop_on = .Open
+	client_call_hook = dc_drop_during
+	e := editor_new(dc_hook_tab, path)
+	client_call_hook = nil
+	testing.expect(t, e == nil, "the tab went: no editor")
+	testing.expect(t, editor_of(dc_hook_tab) == nil)
+	testing.expect_value(t, len(doc_wins), 0)
+	// during a save's doc_save
+	e = dc_open(t, path)
+	if e == nil do return
+	ed_insert(e, "x")
+	doc_win_flush_all()
+	dc_hook_tab = e.tab_id
+	dc_drop_on = .Save
+	client_call_hook = dc_drop_during
+	err := editor_save(e)
+	client_call_hook = nil
+	testing.expect(t, err != "", "the tab went: not reported saved")
+	testing.expect(t, editor_of(dc_hook_tab) == nil)
+	testing.expect_value(t, len(doc_wins), 0)
+	// during the closing tab's own last doc_edit (a new tab: the core still has the last one's record)
+	e = editor_new(core.new_id(), path)
+	if !testing.expect(t, e != nil && e.doc != 0) do return
+	ed_insert(e, "y")
+	dc_hook_tab = e.tab_id
+	dc_drop_on = .Edit
+	client_call_hook = dc_drop_during
+	editor_drop(e.tab_id)
+	client_call_hook = nil
+	testing.expect(t, editor_of(dc_hook_tab) == nil)
+	testing.expect_value(t, len(doc_wins), 0)
+	dc_check(t)
+}
+
+// The core restarts (its documents gone, their ids given out again): the window's views keep
+// their whole text, acknowledged but unsaved edits too, even when the new core gives the file the
+// old id, or another view's old id; one flush settles every document.
+@(test)
+doc_client_core_restart_keeps_the_unsaved_text :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	epoch := client.core_epoch
+	defer client.core_epoch = epoch
+	pa, pb := dc_file(dir, "ra.txt", "alpha\n"), dc_file(dir, "rb.txt", "beta\n")
+	a, b := dc_open(t, pa), dc_open(t, pb)
+	if a == nil || b == nil do return
+	ida, idb := a.doc, b.doc
+	ed_insert(a, "A1 ")
+	ed_insert(b, "B1 ")
+	doc_win_flush_all() // acknowledged: the old core's unsaved text
+	ed_insert(a, "A2 ") // unsent
+	ta, tb := dc_text(a), dc_text(b)
+	// a restart that gives a's file a's old id
+	core.doc_service_reset()
+	client.core_epoch += 1
+	state.next_id = u64(ida) - 1
+	doc_win_relink_all()
+	doc_win_flush(doc_win_of(a))
+	testing.expect_value(t, a.doc, ida)
+	doc_win_flush_all()
+	testing.expect_value(t, dc_text(a), ta)
+	testing.expect_value(t, dc_text(b), tb)
+	testing.expect_value(t, dc_core_text(a), ta)
+	testing.expect_value(t, dc_core_text(b), tb)
+	if !dc_check(t) do return
+	// another restart that gives b's file a's old id first
+	ida = a.doc
+	core.doc_service_reset()
+	client.core_epoch += 1
+	state.next_id = u64(ida) - 1
+	doc_win_relink_all()
+	doc_win_flush(doc_win_of(b))
+	testing.expect_value(t, b.doc, ida)
+	doc_win_flush_all()
+	wa, wb := doc_win_of(a), doc_win_of(b)
+	testing.expect(t, wa != nil && wb != nil && !wa.need_resnap && !wb.need_resnap, "both opened again in one flush")
+	testing.expect_value(t, dc_text(a), ta)
+	testing.expect_value(t, dc_core_text(a), ta)
+	testing.expect_value(t, dc_core_text(b), tb)
+	_ = idb
+	dc_check(t)
+}
+
+// A dirty document whose file was deleted opens again (the core's live one, by its path) and is
+// saved by making the file again.
+@(test)
+doc_client_deleted_file_resnaps_and_saves :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	path := dc_file(dir, "gone.txt", "keep\n")
+	e := dc_open(t, path)
+	if e == nil do return
+	ed_insert(e, "mine ")
+	doc_win_flush_all()
+	os.remove(path)
+	w := doc_win_of(e)
+	w.need_resnap = true
+	doc_win_flush_all()
+	testing.expect(t, !w.need_resnap, "opened again")
+	testing.expect_value(t, editor_save(e), "")
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(data), "mine keep\n")
+	dc_check(t)
+}
+
+// A document that cannot be opened again (a restarted core, the file gone) is not asked for every
+// frame, its text stays, and a save says why.
+@(test)
+doc_client_resnap_that_fails_waits :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	epoch := client.core_epoch
+	defer client.core_epoch = epoch
+	path := dc_file(dir, "lost.txt", "keep\n")
+	e := dc_open(t, path)
+	if e == nil do return
+	ed_insert(e, "mine ")
+	doc_win_flush_all()
+	core.doc_service_reset()
+	client.core_epoch += 1
+	os.remove(path)
+	doc_win_relink_all()
+	dc_hook_calls = 0
+	client_call_hook = dc_count_opens
+	for _ in 0 ..< 5 do doc_win_flush_all()
+	client_call_hook = nil
+	testing.expect_value(t, dc_hook_calls, 1)
+	err := editor_save(e)
+	testing.expectf(t, strings.contains(err, "no such file"), "why: %q", err)
+	testing.expect_value(t, dc_text(e), "mine keep\n")
+	dc_check(t)
+}
+
+// The file changed on disk while the core's document is dirty (another client's edits) though the
+// view's own history is clean: never reloaded without asking (the banner).
+@(test)
+doc_client_disk_change_never_reloads_a_dirty_document :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	path := dc_file(dir, "d.txt", "a\n")
+	e := dc_open(t, path)
+	if e == nil do return
+	w := doc_win_of(e)
+	testing.expect(t, dc_remote(e, w.rev, {at = 0, ins = "W"}, DC_WEB).ok)
+	ed_undo(e) // the view's own history back to clean; the core's document is still dirty
+	doc_win_flush_all()
+	testing.expect(t, !editor_dirty(e) && w.core_dirty)
+	time.sleep(5 * time.Millisecond)
+	_ = os.write_entire_file(path, transmute([]u8)string("theirs\n"))
+	editor_check_disk(e)
+	testing.expect(t, e.disk_changed, "the banner, not a reload")
+	testing.expect_value(t, dc_core_text(e), "a\n")
+	dc_check(t)
+}
+
+// A patch the window never got (a dropped frame): a save of the revision it has is refused, and
+// the document is opened again, so the next save works; a save of revision 0 (the core's current)
+// writes the core's text: the view takes it then.
+@(test)
+doc_client_save_after_a_lost_patch_recovers :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	path := dc_file(dir, "l.txt", "x\n")
+	e := dc_open(t, path)
+	if e == nil do return
+	w := doc_win_of(e)
+	client_host_set(false)
+	testing.expect(t, dc_remote(e, w.rev, {at = 0, ins = "W"}, DC_WEB).ok)
+	client_host_set(true)
+	testing.expect_value(t, editor_save(e), "")
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(data), "Wx\n")
+	testing.expect_value(t, dc_text(e), "Wx\n")
+	testing.expect(t, !editor_dirty(e))
+	if !dc_check(t) do return
+	ed_insert(e, "y")
+	doc_win_flush_all()
+	client_host_set(false)
+	testing.expect(t, dc_remote(e, w.rev, {at = 0, ins = "V"}, DC_WEB).ok)
+	client_host_set(true)
+	err := editor_save(e)
+	testing.expectf(t, strings.contains(err, "is not the document's"), "refused: %q", err)
+	testing.expect(t, w.need_resnap, "opened again at the next flush")
+	doc_win_flush_all()
+	testing.expect_value(t, editor_save(e), "")
+	data, _ = os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(data), dc_text(e))
+	testing.expect(t, strings.has_prefix(dc_text(e), "V"), "the patch it missed")
+	dc_check(t)
+}
+
+// A tab's file moved onto a path another tab shows: one document, every view the moved tab's text.
+@(test)
+doc_client_move_onto_an_open_file_keeps_one_text :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	pa, pb := dc_file(dir, "ma.txt", "from a\n"), dc_file(dir, "mb.txt", "b's\n")
+	a, b := dc_open(t, pa), dc_open(t, pb)
+	if a == nil || b == nil do return
+	ed_insert(a, "typed ")
+	ed_insert(b, "B ")
+	testing.expect(t, os.rename(pa, pb) == nil)
+	tab_view_moved(a.tab_id, pb)
+	testing.expect(t, a.doc != 0 && a.doc == b.doc, "one document")
+	testing.expect_value(t, dc_text(a), "typed from a\n")
+	testing.expect_value(t, dc_text(b), "typed from a\n")
+	if !dc_check(t) do return
+	doc_win_flush_all()
+	testing.expect_value(t, dc_core_text(b), "typed from a\n")
+	dc_check(t)
+}
+
+// A patch at the unsent range's edge that makes a "\r\n" there: the range moves onto whole line
+// ends, the batch is taken. And typing while a batch is in flight, then a patch before its reply:
+// the range is measured on the text with that batch.
+@(test)
+doc_client_patch_keeps_the_unsent_range_whole :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	e := dc_open(t, dc_file(dir, "cr.txt", "x\ry"))
+	if e == nil do return
+	w := doc_win_of(e)
+	ed_replace(e, 2, 2, "Z")
+	testing.expect(t, dc_remote(e, w.rev, {at = 2, del = 1, ins = "\nQ"}, DC_WEB).ok)
+	testing.expect_value(t, dc_text(e), "x\rZ\nQ")
+	if !dc_check(t) do return
+	doc_win_flush_all()
+	testing.expect_value(t, w.refused, "")
+	testing.expect_value(t, dc_core_text(e), "x\rZ\nQ")
+	if !dc_check(t) do return
+	// in flight
+	e2 := dc_open(t, dc_file(dir, "fl.txt", "abcd"))
+	if e2 == nil do return
+	dc_hook_tab = e2.tab_id
+	ed_replace(e2, 0, 0, "X")
+	client_call_hook = proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+		if _, is := cmd.(core.Doc_Edit); !is do return {}, false
+		client_call_hook = nil
+		e := editor_of(dc_hook_tab)
+		ed_replace(e, 5, 5, "Y") // typing while the batch is out (a nested editor command)
+		dc_remote(e, core.doc_find(e.doc).rev, {at = 2, ins = "W"}, DC_WEB) // a patch before its reply
+		return core.run_command(cmd, {kind = kind}), true
+	}
+	doc_win_flush(doc_win_of(e2))
+	client_call_hook = nil
+	if !dc_check(t) do return
+	doc_win_flush_all()
+	testing.expect_value(t, dc_text(e2), "XabWcdY")
+	testing.expect_value(t, dc_core_text(e2), "XabWcdY")
+	dc_check(t)
+}

@@ -70,6 +70,8 @@ Client :: struct {
 	// a separate core (client_core.odin): the link is core.sock, `state` is core.state itself
 	sock:      ^cw.Sock_Transport,
 	core_pid:  i32,
+	core_start: i64, // the core's start time (core.holder_pid_start): with core_pid, which core it is
+	core_epoch: u64, // another core than the last one (a restart; never a reconnect to the same one): +1 (doc_client.odin)
 	replaced_other_login: bool, // client_core_dial stopped a core from another login (#202): toasted once attached
 	abandoned: map[string]bool, // results that came past CLIENT_WAIT: dropped when they come
 	focus_wait: string, // a separate core: the last Set_Focus's id, waited for before the next event (client_before_event; heap)
@@ -253,6 +255,11 @@ client_run :: proc(cmd: core.Command) -> core.Result {
 client_call :: proc(cmd: core.Command, kind: core.Caller_Kind = .UI) -> core.Result {
 	assert(kind == .UI || kind == .Internal)
 	if kind == .UI && client_lost_refuse() do return core.fail(LOST_NOTE)
+	when ODIN_TEST {
+		if client_call_hook != nil {
+			if r, done := client_call_hook(cmd, kind); done do return r
+		}
+	}
 	if !client.attached do return core.run_command(cmd, {kind = kind})
 	client_facts()
 	id := client_id()
@@ -270,6 +277,10 @@ client_call :: proc(cmd: core.Command, kind: core.Caller_Kind = .UI) -> core.Res
 	for core.window_link_pump() && !(id in client.results) {} // past the pump's cap too: it waits for its result
 	return client_take(id)
 }
+
+// Tests: stands in for client_call's wait (what the window's frames may run meanwhile, a reply that
+// never came: pending); done: its result is the call's.
+client_call_hook: proc(cmd: core.Command, kind: core.Caller_Kind) -> (r: core.Result, done: bool)
 
 // One of core.WINDOW_COMMANDS, no result. Any thread: off the main thread it is queued on the
 // link and the core reads it at its next drain (platform.wake).

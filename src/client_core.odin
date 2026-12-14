@@ -404,7 +404,9 @@ client_core_hello :: proc(fd: core.Sock_Fd, run: string) -> (hello: Core_Hello, 
 	hello.skew = cw.skew_check(cw.GENERATION, gen, core.core_version(), core.json_path(reply, "result.data.version"))
 	hello.build = strings.clone(core.json_path(reply, "result.data.build"), context.temp_allocator)
 	client_peer = peer
-	client.core_pid = peer.pid
+	start := core.holder_pid_start(peer.pid) // while the socket ties the pid to it
+	if peer.pid != client.core_pid || start != client.core_start do client.core_epoch += 1 // another core: its document ids are its own (doc_client.odin)
+	client.core_pid, client.core_start = peer.pid, start
 	client.sock = new(cw.Sock_Transport, runtime.heap_allocator())
 	client_peer_refused = {}
 	cw.sock_open(client.sock, fd, peer_check = proc(fd: core.Sock_Fd, data: rawptr) -> bool {

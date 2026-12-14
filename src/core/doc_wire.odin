@@ -128,6 +128,8 @@ Doc_Open_Reply :: struct {
 	readonly:    bool,
 	eol:         string,
 	link_serial: u64,
+	mine_rev:    u64, // the last revision of the caller's own batches in the history (0: none)
+	history_rev: u64, // the oldest base the history reaches
 	text:        string,
 }
 
@@ -140,10 +142,12 @@ doc_open_reply_parse :: proc(data: string) -> (r: Doc_Open_Reply, ok: bool) {
 		readonly:    bool,
 		eol:         string,
 		link_serial: string,
+		mine_rev:    u64,
+		history_rev: u64,
 		text:        string,
 	}
 	if jg.unmarshal_string(data, &x, .JSON, context.temp_allocator) != nil || x.doc_id == 0 do return {}, false
 	serial, sok := doc_serial_parse(x.link_serial)
 	if !sok do return {}, false
-	return {doc_id = x.doc_id, rev = x.rev, saved_rev = x.saved_rev, dirty = x.dirty, readonly = x.readonly, eol = x.eol, link_serial = serial, text = x.text}, true
+	return {doc_id = x.doc_id, rev = x.rev, saved_rev = x.saved_rev, dirty = x.dirty, readonly = x.readonly, eol = x.eol, link_serial = serial, mine_rev = x.mine_rev, history_rev = x.history_rev, text = x.text}, true
 }

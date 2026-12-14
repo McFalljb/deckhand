@@ -342,6 +342,14 @@ doc_history_from :: proc(d: ^Doc, base: u64) -> (int, bool) {
 	return int(base + 1 - first), true
 }
 
+// The last revision of the client's own batches the history still holds (0: none), and the
+// oldest base it reaches (a client's batch on an older base: not known whether it is there).
+doc_history_mine :: proc(d: ^Doc, serial: u64) -> (mine, oldest: u64) {
+	oldest = len(d.history) > 0 ? d.history[0].rev - 1 : d.rev
+	#reverse for b in d.history do if b.origin.link_serial == serial do return b.rev, oldest
+	return 0, oldest
+}
+
 // ops (a batch on the document at base) moved over everything accepted since (temp).
 doc_rebase :: proc(d: ^Doc, origin: Doc_Client, base: u64, ops: []Doc_Op) -> (out: []Doc_Op, ok: bool) {
 	from := doc_history_from(d, base) or_return
@@ -583,9 +591,14 @@ doc_open_path :: proc(path: string, client: Doc_Client, tab_id: u64 = 0, attach 
 	real := fs_real(path)
 	if real == "" do real = path
 	kind, st := path_stat(real)
-	if kind == .Missing do return nil, "Cannot open: no such file"
 	key := Doc_Key{path = real, dev = st.dev, ino = st.inode}
-	d = doc_by_key(key)
+	if kind == .Missing {
+		// a live document's file deleted: the document still is (its text, unsaved; a save with
+		// overwrite_disk "missing" makes the file again)
+		key.dev, key.ino = 0, 0
+		d = doc_by_key(key)
+		if d == nil do return nil, "Cannot open: no such file"
+	} else do d = doc_by_key(key)
 	if d == nil {
 		data, base, why := doc_disk_read(real)
 		if why != "" do return nil, why
@@ -1074,8 +1087,12 @@ doc_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if why != "" do return fail(why), false
 		text := tb_text(&d.buf, context.temp_allocator)
 		// link_serial: the caller's own (doc_patch's origin_serial order), as a string (a u64)
-		serial := fmt.tprint(doc_client_of(caller).link_serial)
-		return {ok = true, data = doc_json("doc_id", u64(d.id), "rev", d.rev, "saved_rev", d.saved_rev, "eol", d.eol, "readonly", d.readonly, "dirty", doc_dirty(d), "link_serial", serial, "text", text)}, true
+		// mine_rev, history_rev: whether a batch of the caller's whose reply it never got was taken
+		// (doc_history_mine)
+		n := doc_client_of(caller).link_serial
+		serial := fmt.tprint(n)
+		mine, oldest := doc_history_mine(d, n)
+		return {ok = true, data = doc_json("doc_id", u64(d.id), "rev", d.rev, "saved_rev", d.saved_rev, "eol", d.eol, "readonly", d.readonly, "dirty", doc_dirty(d), "link_serial", serial, "mine_rev", mine, "history_rev", oldest, "text", text)}, true
 	case Doc_Edit:
 		d, fr := doc_of(c.doc_id, caller)
 		if d == nil do return fr, false

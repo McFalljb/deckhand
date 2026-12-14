@@ -281,6 +281,7 @@ md_view_free :: proc(v: ^Md_View) {
 // The runtime side of a Markdown tab: its read-only editor and its view.
 md_view_new :: proc(tab_id: u64, path: string) -> ^Md_View {
 	e := editor_new(tab_id, path)
+	if e == nil do return nil // its wait ran the tab's view_drop
 	e.readonly = true
 	e.always_readonly = true
 	e.wrap = true
@@ -2205,6 +2206,7 @@ markdown_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) 
 		if tab_id == 0 do return core.fail("no tab for the file"), false
 		v := md_view_of(tab_id)
 		if v == nil do v = md_view_new(tab_id, c.path)
+		if v == nil do return core.fail("the tab closed"), false
 		if c.anchor != "" {
 			delete(v.want)
 			v.want = strings.clone(c.anchor)

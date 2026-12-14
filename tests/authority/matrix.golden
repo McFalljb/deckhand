@@ -485,7 +485,7 @@ loop_finding_fix                             user          Y  .   Y   .   .     
 loop_finding_merge_preview                   user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 loop_finding_merge_confirm                   user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 harness_capabilities                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
-catalog_list                                 query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
+catalog_list                                 query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 catalog_set_activation                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 instruction_plan                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 setup_template_save                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .

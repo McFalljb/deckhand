@@ -253,6 +253,9 @@ catalog_load :: proc() -> (f: Catalog_File, text: string, exists: bool, err: str
 	if jg.unmarshal_string(text, &f, allocator = context.temp_allocator) != nil do return {}, text, true, "tool-catalog.json is unreadable (left as it is)"
 	if f.v > CATALOG_VERSION do return {}, text, true, "tool-catalog.json is from a newer Deckhand"
 	if len(f.defs) > CATALOG_MAX_DEFS || len(f.workspaces) > CATALOG_MAX_WORKSPACES do return {}, text, true, "tool-catalog.json is over its limits"
+	// A shared skill's id belongs to the skills source (its lock, scope and review gate): a catalog
+	// definition may never shadow one.
+	for d in f.defs do if strings.has_prefix(d.id, "skill:") do return {}, text, true, fmt.tprintf("tool-catalog.json defines %q: skill: ids are the shared skills' (left as it is)", d.id)
 	return
 }
 
@@ -372,12 +375,14 @@ catalog_put :: proc(list: ^[dynamic]Catalog_Entry, id: string, mode: Activation_
 	e.origin = origin
 }
 
-// The definition's global default with the catalog's global choice applied.
+// The definition's global default with the catalog's global choice applied. An unreadable global
+// choice is Off, never the default (as an unreadable workspace choice is).
 catalog_global_on :: proc(f: ^Catalog_File, d: ^Tool_Def) -> (on: bool, mode: Activation_Mode) {
 	on = d.default_on
 	if e, _ := catalog_entry(&f.globals, d.id); e != nil {
 		m, ok := activation_mode_parse(e.mode)
-		if ok && m != .Inherit {
+		if !ok do m = .Off
+		if m != .Inherit {
 			mode = m
 			on = m == .On
 		}
@@ -649,8 +654,15 @@ Catalog_Set_Activation :: struct {
 	mode:       string `cmd:"red=bytes"`, // inherit | on | off
 }
 
-catalog_list_apply :: proc(c: Catalog_List) -> (Result, bool) {
-	ws, werr := catalog_workspace_key(c.project_id)
+// A project tab (skills_resolve_caller_scope) sees its own project only: another project_id is
+// refused, definitions local or scoped to other projects are withheld, and trace and compare
+// cover its own workspace. The local user, Atlas and the Home tab see every workspace.
+catalog_list_apply :: proc(c: Catalog_List, caller: Caller) -> (Result, bool) {
+	sc, sc_err := skills_resolve_caller_scope(caller, c.project_id, "project tabs can only list the catalog for their own project")
+	if sc_err != "" do return fail(sc_err), false
+	project_id := c.project_id
+	if sc.scoped do project_id = sc.session.project_id
+	ws, werr := catalog_workspace_key(project_id)
 	if werr != "" do return fail(werr), false
 	harness := strings.to_lower(strings.trim_space(c.harness), context.temp_allocator)
 	if harness != "" {
@@ -672,6 +684,15 @@ catalog_list_apply :: proc(c: Catalog_List) -> (Result, bool) {
 	strings.write_string(&b, `,"digest":`); json_quote(&b, digest)
 	fmt.sbprintf(&b, `,"tab_observed":%v,"tools":[`, has_tab)
 	n := 0
+	if sc.scoped {
+		mine := make([dynamic]Tool_Def, 0, len(defs), context.temp_allocator)
+		for d in defs {
+			if d.project != "" && d.project != ws do continue
+			if len(d.projects) > 0 && (ws == "" || !scope_matches(Artifact_Scope{projects = d.projects[:]}, ws, "", "")) do continue
+			append(&mine, d)
+		}
+		defs = mine[:]
+	}
 	for d in defs {
 		if c.kind != "" && d.kind != c.kind do continue
 		r := catalog_resolve(&f, defs, ctx, d.id)
@@ -688,6 +709,11 @@ catalog_list_apply :: proc(c: Catalog_List) -> (Result, bool) {
 	}
 	strings.write_byte(&b, ']')
 	known := catalog_known_workspaces(&f, tf.links[:])
+	if sc.scoped {
+		only := make([dynamic]string, 0, 1, context.temp_allocator)
+		if ws != "" do append(&only, ws)
+		known = only[:]
+	}
 	if c.trace != "" {
 		strings.write_string(&b, `,"trace":`)
 		catalog_trace_tool(&b, &f, defs, known, c.trace, harness, ctx.model)
@@ -926,10 +952,9 @@ instruction_plan_input :: proc(a: Harness_Adapter, workspace: string) -> Instruc
 	natives := make([dynamic]Instruction_Source, context.temp_allocator)
 	if workspace != "" {
 		input.project = instruction_read_source(fmt.tprintf("%s/AGENTS.md", workspace))
-		for rel in a.native_files {
-			s := instruction_read_source(fmt.tprintf("%s/%s", workspace, rel))
-			if s.exists do append(&natives, s)
-		}
+		// An absent one is kept too (exists false): evidence records it, so creating it later
+		// makes the evidence stale. The planner skips sources that do not exist.
+		for rel in a.native_files do append(&natives, instruction_read_source(fmt.tprintf("%s/%s", workspace, rel)))
 	}
 	if a.builtin {
 		for nf in customization_discover_native_instructions() {
@@ -1005,8 +1030,9 @@ instruction_evidence_check :: proc(e: Instruction_Evidence) -> (fresh: bool, rea
 
 // Writes each plan's managed text to its destination (atomic, backed up and undoable through the
 // ledger: ledger_undo with the target's change_id), verifies it and records per-target evidence.
-// One target failing leaves the others applied (partial); each says what happened.
-instruction_plan_apply :: proc(plans: []Effective_Instructions, inputs: []Instruction_Plan_Input, who: string) -> []Instruction_Evidence {
+// One target failing leaves the others applied (partial); each says what happened. save_err: the
+// evidence could not be recorded (the writes stand; the reply is partial).
+instruction_plan_apply :: proc(plans: []Effective_Instructions, inputs: []Instruction_Plan_Input, who: string) -> (applied: []Instruction_Evidence, save_err: string) {
 	out := make([dynamic]Instruction_Evidence, 0, len(plans), context.temp_allocator)
 	ev := instruction_evidence_load()
 	if ev.targets == nil do ev.targets = make([dynamic]Instruction_Evidence, context.temp_allocator)
@@ -1049,8 +1075,8 @@ instruction_plan_apply :: proc(plans: []Effective_Instructions, inputs: []Instru
 		}
 		append(&out, e)
 	}
-	_ = json_store_save(fmt.tprintf("%s/%s", instruction_plans_dir(), INSTRUCTION_EVIDENCE_FILE), ev)
-	return out[:]
+	save_err = json_store_save(fmt.tprintf("%s/%s", instruction_plans_dir(), INSTRUCTION_EVIDENCE_FILE), ev)
+	return out[:], save_err
 }
 
 // ---- instruction_plan ----
@@ -1086,7 +1112,8 @@ instruction_plan_apply_cmd :: proc(c: Instruction_Plan, caller: Caller) -> (Resu
 	w08_lock()
 	defer w08_unlock()
 	applied: []Instruction_Evidence
-	if c.apply do applied = instruction_plan_apply(plans[:], inputs[:], customization_ledger_who(caller))
+	evidence_err: string
+	if c.apply do applied, evidence_err = instruction_plan_apply(plans[:], inputs[:], customization_ledger_who(caller))
 	ev := instruction_evidence_load()
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"workspace":`); json_quote(&b, ws)
@@ -1135,7 +1162,11 @@ instruction_plan_apply_cmd :: proc(c: Instruction_Plan, caller: Caller) -> (Resu
 	}
 	strings.write_byte(&b, ']')
 	if c.apply {
-		partial := false
+		partial := evidence_err != ""
+		if partial {
+			strings.write_string(&b, `,"evidence_error":`)
+			json_quote(&b, evidence_err)
+		}
 		strings.write_string(&b, `,"targets":[`)
 		for e, i in applied {
 			if e.status == "failed" do partial = true

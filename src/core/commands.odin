@@ -2242,7 +2242,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Harness_Capabilities:
 		return harness_capabilities_apply(c)
 	case Catalog_List:
-		return catalog_list_apply(c)
+		return catalog_list_apply(c, caller)
 	case Catalog_Set_Activation:
 		return catalog_set_activation_apply(c, caller)
 	case Instruction_Plan:

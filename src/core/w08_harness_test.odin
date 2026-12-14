@@ -220,69 +220,69 @@ w08_resolver_precedence_truth_table :: proc(t: ^testing.T) {
 @(test)
 w08_catalog_fail_closed_refusals_and_undo :: proc(t: ^testing.T) {
 	e := w8_begin(t, "w8cat")
-	locked := w8_def("skill:locked", "skills", true)
+	locked := w8_def("sk:locked", "skills", true)
 	locked.locked = true
-	review := w8_def("skill:review", "skills")
+	review := w8_def("sk:review", "skills")
 	review.review_required, review.review = true, "needs_review"
-	w8_seed_catalog(t, []Tool_Def{locked, review, w8_def("skill:a", "skills"), w8_def("skill:on", "skills", true), w8_def("prompt:p", "prompts", true)})
+	w8_seed_catalog(t, []Tool_Def{locked, review, w8_def("sk:a", "skills"), w8_def("sk:on", "skills", true), w8_def("prompt:p", "prompts", true)})
 	ui := Caller{kind = .UI}
 	path := catalog_file_path()
 	seeded := w8_read(path)
 
 	// A lock refuses a workspace change and leaves the file as it was.
-	r := run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:locked", mode = "off"}, ui)
+	r := run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:locked", mode = "off"}, ui)
 	testing.expect(t, !r.ok && strings.contains(r.error, "locked"), r.error)
 	testing.expect_value(t, w8_read(path), seeded)
 	// Unknown tool, bad mode, web caller: refused, unchanged.
-	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:nope", mode = "on"}, ui).ok)
-	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:a", mode = "maybe"}, ui).ok)
+	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:nope", mode = "on"}, ui).ok)
+	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:a", mode = "maybe"}, ui).ok)
 	testing.expect_value(t, w8_read(path), seeded)
 
 	// A preference over a restriction is kept but never bypasses it (fail closed).
-	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:review", mode = "on"}, ui)
+	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:review", mode = "on"}, ui)
 	testing.expect(t, r.ok, r.error)
-	res := w8_res(t, 42, "pi", "skill:review")
+	res := w8_res(t, 42, "pi", "sk:review")
 	testing.expect(t, w8_bool(res, "on") == false && w8_str(res, "source") == "restricted", fmt.tprint(res))
 
 	// Workspace On, then undo restores the exact previous file.
 	before := w8_read(path)
-	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:a", mode = "on"}, ui)
+	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:a", mode = "on"}, ui)
 	o := w8_obj(t, r)
 	cid := u64(w8_num(o, "change_id"))
-	res = w8_res(t, 42, "pi", "skill:a")
+	res = w8_res(t, 42, "pi", "sk:a")
 	testing.expect(t, w8_bool(res, "on") == true && w8_str(res, "source") == "workspace", fmt.tprint(res))
-	testing.expect(t, w8_bool(w8_res(t, 43, "pi", "skill:a"), "on") == false)
+	testing.expect(t, w8_bool(w8_res(t, 43, "pi", "sk:a"), "on") == false)
 	u := run_command(Ledger_Undo{change_id = cid}, ui)
 	testing.expect(t, u.ok, u.error)
 	testing.expect_value(t, w8_read(path), before)
 	// Re-adding a tool whose global default is on stores Inherit, not a pinned On.
-	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:on", mode = "off"}, ui)
+	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:on", mode = "off"}, ui)
 	testing.expect(t, r.ok)
-	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:on", mode = "on"}, ui)
-	res = w8_res(t, 42, "pi", "skill:on")
+	r = run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:on", mode = "on"}, ui)
+	res = w8_res(t, 42, "pi", "sk:on")
 	testing.expect(t, w8_str(res, "source") == "global" && w8_bool(res, "on") == true, fmt.tprint(res))
 
 	// Runtime: no tab = configured; a tab on an older digest = pending reload (pi); the same = loaded.
 	testing.expect_value(t, w8_str(res, "runtime"), "configured")
 	catalog_note_applied(e.proj_dir, "pi", "old")
-	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "skill:on"), "runtime"), "pending_reload")
+	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "sk:on"), "runtime"), "pending_reload")
 	lo := w8_obj(t, run_command(Catalog_List{project_id = 42, harness = "pi"}, ui))
 	catalog_note_applied(e.proj_dir, "pi", w8_str(lo, "digest"))
-	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "skill:on"), "runtime"), "confirmed_loaded")
+	testing.expect_value(t, w8_str(w8_res(t, 42, "pi", "sk:on"), "runtime"), "confirmed_loaded")
 	catalog_note_applied(e.proj_dir, "claude", "old")
 	testing.expect_value(t, w8_str(w8_res(t, 42, "claude", "prompt:p"), "runtime"), "restart_required")
 	// Claude applies skills by itself and reports nothing: Unknown stays unknown.
-	testing.expect_value(t, w8_str(w8_res(t, 42, "claude", "skill:on"), "runtime"), "unknown")
+	testing.expect_value(t, w8_str(w8_res(t, 42, "claude", "sk:on"), "runtime"), "unknown")
 
 	// trace and compare name every workspace
-	tr := w8_obj(t, run_command(Catalog_List{trace = "skill:on", compare = true}, ui))
+	tr := w8_obj(t, run_command(Catalog_List{trace = "sk:on", compare = true}, ui))
 	trace, _ := tr["trace"].(json.Object)
 	testing.expect(t, w8_find(trace["in"], "workspace", e.proj_dir) != nil, fmt.tprint(tr))
 
 	// An unreadable catalog fails closed: every command refuses, nothing is overwritten.
 	testing.expect(t, tk_write(path, "{broken"))
 	testing.expect(t, !run_command(Catalog_List{project_id = 42}, ui).ok)
-	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:a", mode = "on"}, ui).ok)
+	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:a", mode = "on"}, ui).ok)
 	testing.expect_value(t, w8_read(path), "{broken")
 }
 
@@ -358,16 +358,16 @@ w08_instruction_plan_layers_and_stale_evidence :: proc(t: ^testing.T) {
 w08_template_live_sync_overrides_and_grouped_undo :: proc(t: ^testing.T) {
 	e := w8_begin(t, "w8tpl")
 	ui := Caller{kind = .UI}
-	review := w8_def("skill:r", "skills")
+	review := w8_def("sk:r", "skills")
 	review.review_required, review.review = true, "needs_review"
-	w8_seed_catalog(t, []Tool_Def{w8_def("skill:a", "skills"), w8_def("skill:b", "skills"), w8_def("prompt:c", "prompts"), review, w8_def("mcp:x", "mcp")})
+	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills"), w8_def("sk:b", "skills"), w8_def("prompt:c", "prompts"), review, w8_def("mcp:x", "mcp")})
 	cpath, tpath := catalog_file_path(), templates_file_path()
 
 	// References only: a malformed or secret-looking selection is refused.
 	testing.expect(t, !run_command(Setup_Template_Save{name = "Bad", harness = "claude", selections = []string{"token=sk-secret"}}, ui).ok)
 	testing.expect(t, !run_command(Setup_Template_Save{name = "Bad", harness = "nosuch"}, ui).ok)
 
-	o := w8_obj(t, run_command(Setup_Template_Save{name = "Review setup", harness = "claude", selections = []string{"skill:a=on", "skill:b=off", "skill:r=on", "skill:gone=on", "mcp:x=on"}}, ui))
+	o := w8_obj(t, run_command(Setup_Template_Save{name = "Review setup", harness = "claude", selections = []string{"sk:a=on", "sk:b=off", "sk:r=on", "sk:gone=on", "mcp:x=on"}}, ui))
 	id := w8_str(o, "id")
 	testing.expect_value(t, id, "review-setup")
 	for p in ([]u64{42, 43}) {
@@ -375,17 +375,17 @@ w08_template_live_sync_overrides_and_grouped_undo :: proc(t: ^testing.T) {
 	}
 	ap := w8_obj(t, run_command(Setup_Template_Apply{template_id = id, project_id = 44, mode = "pinned"}, ui))
 	pv, _ := ap["preview"].(json.Object)
-	want := [?][2]string{{"skill:a", "applies"}, {"skill:b", "applies"}, {"skill:r", "blocked"}, {"skill:gone", "missing"}, {"mcp:x", "unmanaged"}}
+	want := [?][2]string{{"sk:a", "applies"}, {"sk:b", "applies"}, {"sk:r", "blocked"}, {"sk:gone", "missing"}, {"mcp:x", "unmanaged"}}
 	for kv in want do testing.expectf(t, w8_str(w8_find(pv["items"], "id", kv[0]), "status") == kv[1], "%s: %v", kv[0], pv)
 	w8_templates_check(t)
 
 	// A local override in project 42.
-	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "skill:a", mode = "off"}, ui).ok)
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:a", mode = "off"}, ui).ok)
 	// Edit (rev 2) without sync: the preview says what would happen, nothing moves.
 	cat_before_edit := w8_read(cpath)
-	o = w8_obj(t, run_command(Setup_Template_Save{id = id, name = "Review setup", harness = "claude", selections = []string{"skill:a=on", "skill:b=on", "prompt:c=on"}}, ui))
+	o = w8_obj(t, run_command(Setup_Template_Save{id = id, name = "Review setup", harness = "claude", selections = []string{"sk:a=on", "sk:b=on", "prompt:c=on"}}, ui))
 	testing.expect(t, w8_num(o, "rev") == 2 && w8_num(o, "sync_change_id") == 0, fmt.tprint(o))
-	testing.expect_value(t, w8_str(w8_find(w8_find(o["previews"], "project_id", e.proj_dir)["items"], "id", "skill:a"), "status"), "overridden_locally")
+	testing.expect_value(t, w8_str(w8_find(w8_find(o["previews"], "project_id", e.proj_dir)["items"], "id", "sk:a"), "status"), "overridden_locally")
 	testing.expect_value(t, w8_read(cpath), cat_before_edit)
 
 	cat_pre, tpl_pre := w8_read(cpath), w8_read(tpath)
@@ -395,10 +395,10 @@ w08_template_live_sync_overrides_and_grouped_undo :: proc(t: ^testing.T) {
 	w8_templates_check(t)
 	// Live B follows; A keeps its override; pinned C stays at rev 1.
 	on :: proc(t: ^testing.T, p: u64, id: string) -> bool {return w8_bool(w8_res(t, p, "claude", id), "on") == true}
-	testing.expect(t, on(t, 43, "skill:a") && on(t, 43, "skill:b") && on(t, 43, "prompt:c"))
-	testing.expect(t, !on(t, 42, "skill:a") && on(t, 42, "skill:b") && on(t, 42, "prompt:c"))
-	testing.expect(t, on(t, 44, "skill:a") && !on(t, 44, "skill:b") && !on(t, 44, "prompt:c"))
-	testing.expect_value(t, w8_str(w8_res(t, 43, "claude", "skill:b"), "source"), "template")
+	testing.expect(t, on(t, 43, "sk:a") && on(t, 43, "sk:b") && on(t, 43, "prompt:c"))
+	testing.expect(t, !on(t, 42, "sk:a") && on(t, 42, "sk:b") && on(t, 42, "prompt:c"))
+	testing.expect(t, on(t, 44, "sk:a") && !on(t, 44, "sk:b") && !on(t, 44, "prompt:c"))
+	testing.expect_value(t, w8_str(w8_res(t, 43, "claude", "sk:b"), "source"), "template")
 
 	// One undo restores every project and the links exactly (one group over both files).
 	u := run_command(Ledger_Undo{change_id = sync_cid}, ui)
@@ -411,13 +411,13 @@ w08_template_live_sync_overrides_and_grouped_undo :: proc(t: ^testing.T) {
 	// A later edit makes the sync's undo refuse (conflict-aware), and nothing moves.
 	s = w8_obj(t, run_command(Setup_Template_Sync{template_id = id}, ui))
 	sync_cid = u64(w8_num(s, "change_id"))
-	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 43, tool_id = "skill:b", mode = "off"}, ui).ok)
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 43, tool_id = "sk:b", mode = "off"}, ui).ok)
 	mid_c, mid_t := w8_read(cpath), w8_read(tpath)
 	testing.expect(t, !run_command(Ledger_Undo{change_id = sync_cid}, ui).ok)
 	testing.expect(t, w8_read(cpath) == mid_c && w8_read(tpath) == mid_t)
 	// The override made after the sync is kept by the next sync.
 	s = w8_obj(t, run_command(Setup_Template_Sync{template_id = id}, ui))
-	testing.expect(t, !on(t, 43, "skill:b"))
+	testing.expect(t, !on(t, 43, "sk:b"))
 
 	// An out-of-band edit of the catalog after a sync: undo refuses and keeps the edit.
 	s = w8_obj(t, run_command(Setup_Template_Sync{template_id = id}, ui))
@@ -430,12 +430,12 @@ w08_template_live_sync_overrides_and_grouped_undo :: proc(t: ^testing.T) {
 	// Unknown keys (a credential smuggled into the file) are never written back.
 	tp := w8_read(tpath)
 	testing.expect(t, tk_write(tpath, strings.concatenate({`{"credentials":"sk-secret",`, tp[1:]}, context.temp_allocator)))
-	testing.expect(t, run_command(Setup_Template_Save{id = id, name = "Review setup", harness = "claude", selections = []string{"skill:a=on"}}, ui).ok)
+	testing.expect(t, run_command(Setup_Template_Save{id = id, name = "Review setup", harness = "claude", selections = []string{"sk:a=on"}}, ui).ok)
 	testing.expect(t, !strings.contains(w8_read(tpath), "sk-secret"))
 
 	// Unlink keeps the project's activations as its own.
 	testing.expect(t, run_command(Setup_Template_Unlink{project_id = 43}, ui).ok)
-	testing.expect_value(t, w8_str(w8_res(t, 43, "claude", "skill:a"), "source"), "workspace")
+	testing.expect_value(t, w8_str(w8_res(t, 43, "claude", "sk:a"), "source"), "workspace")
 	w8_templates_check(t)
 }
 
@@ -483,10 +483,10 @@ w08_unfamiliar_fixture_adapter_proof :: proc(t: ^testing.T) {
 	testing.expect_value(t, keys(w8_find(fa[0].(json.Object)["rows"], "kind", "prompts")), keys(w8_find(pa[0].(json.Object)["rows"], "kind", "prompts")))
 
 	// Tools and Context: prompts resolve; skills are unsupported; Unknown stays unknown.
-	w8_seed_catalog(t, []Tool_Def{w8_def("prompt:c", "prompts", true), w8_def("skill:a", "skills", true)})
+	w8_seed_catalog(t, []Tool_Def{w8_def("prompt:c", "prompts", true), w8_def("sk:a", "skills", true)})
 	r := w8_res(t, 42, ID, "prompt:c")
 	testing.expect(t, w8_bool(r, "on") == true && w8_str(r, "runtime") == "configured" && w8_str(r, "apply") == "next_launch", fmt.tprint(r))
-	testing.expect_value(t, w8_str(w8_res(t, 42, ID, "skill:a"), "source"), "unsupported")
+	testing.expect_value(t, w8_str(w8_res(t, 42, ID, "sk:a"), "source"), "unsupported")
 	lo := w8_obj(t, run_command(Catalog_List{project_id = 42, harness = ID}, ui))
 	catalog_note_applied(e.proj_dir, ID, w8_str(lo, "digest")) // even the same digest is no evidence
 	testing.expect_value(t, w8_str(w8_res(t, 42, ID, "prompt:c"), "runtime"), "unknown")
@@ -494,12 +494,12 @@ w08_unfamiliar_fixture_adapter_proof :: proc(t: ^testing.T) {
 	testing.expect(t, w8_bool(w8_res(t, 42, ID, "prompt:c"), "on") == false)
 
 	// Templates.
-	o := w8_obj(t, run_command(Setup_Template_Save{name = "Fixture", harness = ID, selections = []string{"prompt:c=on", "skill:a=on"}}, ui))
+	o := w8_obj(t, run_command(Setup_Template_Save{name = "Fixture", harness = ID, selections = []string{"prompt:c=on", "sk:a=on"}}, ui))
 	tid := w8_str(o, "id")
 	ap := w8_obj(t, run_command(Setup_Template_Apply{template_id = tid, project_id = 43}, ui))
 	pv, _ := ap["preview"].(json.Object)
 	testing.expect_value(t, w8_str(w8_find(pv["items"], "id", "prompt:c"), "status"), "applies")
-	testing.expect_value(t, w8_str(w8_find(pv["items"], "id", "skill:a"), "status"), "blocked")
+	testing.expect_value(t, w8_str(w8_find(pv["items"], "id", "sk:a"), "status"), "blocked")
 	testing.expect_value(t, w8_str(w8_res(t, 43, ID, "prompt:c"), "source"), "template")
 
 	// Instructions: its own order, its native file, evidence invalidated by an external edit.
@@ -528,6 +528,142 @@ w08_unfamiliar_fixture_adapter_proof :: proc(t: ^testing.T) {
 	testing.expect_value(t, reg(), "")
 	testing.expect_value(t, w8_str(w8_res(t, 43, ID, "prompt:c"), "source"), "template")
 	testing.expect_value(t, harness_caps_check(), "")
+}
+
+// catalog_list is the skill commands' kind of read: denied to mods, and a project tab sees its own
+// project only (another project_id refused; trace and compare over its own workspace; definitions
+// local to or scoped to another project withheld). The local user sees everything.
+@(test)
+w08_catalog_list_caller_scope :: proc(t: ^testing.T) {
+	e := w8_begin(t, "w8scope")
+	ui := Caller{kind = .UI}
+	local_b := w8_def("prompt:b-local", "prompts", true)
+	local_b.project = e.proj_b
+	only_b := w8_def("sk:only-b", "skills", true)
+	only_b.projects = make([dynamic]string, context.temp_allocator)
+	append(&only_b.projects, e.proj_b)
+	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills"), local_b, only_b})
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 43, tool_id = "sk:a", mode = "on"}, ui).ok)
+
+	_, mod_ok := mod_cap_for_command("catalog_list", .Query)
+	testing.expect(t, !mod_ok, "catalog_list is denied to mods")
+	denied := false
+	for d in MOD_DENIED_COMMANDS do if d == "catalog_list" do denied = true
+	testing.expect(t, denied)
+
+	tabs := make([dynamic]Tab, 0, 1, context.temp_allocator)
+	append(&tabs, Tab{id = 801, kind = Pi_Tab{}})
+	cs_with_sessions(t, 0, []Open_Session{{id = 501, project_id = 42, cwd = e.proj_dir, agent = .Pi, tabs = tabs}})
+	tab := Caller{kind = .Panel, tab_id = 801}
+	r := run_command(Catalog_List{project_id = 43, compare = true}, tab)
+	testing.expect(t, !r.ok && strings.contains(r.error, "own project"), r.error)
+	r = run_command(Catalog_List{compare = true, trace = "sk:a"}, tab)
+	o := w8_obj(t, r)
+	testing.expect_value(t, w8_str(o, "workspace"), e.proj_dir)
+	for leak in ([]string{e.proj_b, "prompt:b-local", "sk:only-b"}) do testing.expectf(t, !strings.contains(r.data, leak), "a project tab saw %q: %s", leak, r.data)
+	testing.expect(t, w8_find(o["tools"], "name", "sk:a") != nil)
+	// the same reply for its own project_id
+	testing.expect_value(t, run_command(Catalog_List{project_id = 42, compare = true, trace = "sk:a"}, tab).data, r.data)
+
+	u := run_command(Catalog_List{compare = true, trace = "sk:a"}, ui)
+	testing.expect(t, u.ok && strings.contains(u.data, e.proj_b) && strings.contains(u.data, "sk:only-b"), u.data)
+}
+
+// A Live sync never overwrites a choice the project made itself, in or out of the template's
+// selections; re-applying pinned moves the pin to the template's current revision.
+@(test)
+w08_template_keeps_local_choices_and_repins :: proc(t: ^testing.T) {
+	e := w8_begin(t, "w8keep")
+	ui := Caller{kind = .UI}
+	w8_seed_catalog(t, []Tool_Def{w8_def("sk:a", "skills"), w8_def("sk:b", "skills"), w8_def("prompt:c", "prompts")})
+	o := w8_obj(t, run_command(Setup_Template_Save{name = "Keep", harness = "claude", selections = []string{"sk:a=on"}}, ui))
+	id := w8_str(o, "id")
+	// project 43 chose prompt:c off before it linked; project 42 chooses sk:b off after
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 43, tool_id = "prompt:c", mode = "off"}, ui).ok)
+	testing.expect(t, run_command(Setup_Template_Apply{template_id = id, project_id = 42}, ui).ok)
+	testing.expect(t, run_command(Setup_Template_Apply{template_id = id, project_id = 43}, ui).ok)
+	testing.expect(t, run_command(Setup_Template_Apply{template_id = id, project_id = 44, mode = "pinned"}, ui).ok)
+	testing.expect(t, run_command(Catalog_Set_Activation{project_id = 42, tool_id = "sk:b", mode = "off"}, ui).ok)
+
+	o = w8_obj(t, run_command(Setup_Template_Save{id = id, name = "Keep", harness = "claude", selections = []string{"sk:a=on", "sk:b=on", "prompt:c=on"}, sync = true}, ui))
+	testing.expect(t, w8_num(o, "sync_change_id") > 0, fmt.tprint(o))
+	p42 := w8_find(o["previews"], "project_id", e.proj_dir)
+	p43 := w8_find(o["previews"], "project_id", e.proj_b)
+	testing.expect_value(t, w8_str(w8_find(p42["items"], "id", "sk:b"), "status"), "overridden_locally")
+	testing.expect_value(t, w8_str(w8_find(p43["items"], "id", "prompt:c"), "status"), "overridden_locally")
+	b42 := w8_res(t, 42, "claude", "sk:b")
+	testing.expect(t, w8_bool(b42, "on") == false && w8_str(b42, "source") == "workspace", fmt.tprint(b42))
+	c43 := w8_res(t, 43, "claude", "prompt:c")
+	testing.expect(t, w8_bool(c43, "on") == false && w8_str(c43, "source") == "workspace", fmt.tprint(c43))
+	testing.expect(t, w8_bool(w8_res(t, 42, "claude", "prompt:c"), "on") == true)
+	// the template drops sk:b again: the project's own off stays
+	testing.expect(t, run_command(Setup_Template_Save{id = id, name = "Keep", harness = "claude", selections = []string{"sk:a=on"}, sync = true}, ui).ok)
+	testing.expect_value(t, w8_str(w8_res(t, 42, "claude", "sk:b"), "source"), "workspace")
+	testing.expect(t, w8_bool(w8_res(t, 42, "claude", "sk:b"), "on") == false)
+	w8_templates_check(t)
+
+	// 44 is pinned at rev 1; re-applying pinned pins the current revision (3)
+	testing.expect(t, !w8_bool(w8_res(t, 44, "claude", "sk:b"), "on"))
+	ap := w8_obj(t, run_command(Setup_Template_Apply{template_id = id, project_id = 44, mode = "pinned"}, ui))
+	pv, _ := ap["preview"].(json.Object)
+	testing.expect_value(t, w8_num(pv, "rev"), 3)
+	tf, _, _, _ := templates_load()
+	testing.expect_value(t, template_link_find(&tf, e.proj_c).pinned_rev, 3)
+	w8_templates_check(t)
+}
+
+// Instruction evidence: a native file absent at apply time that appears later makes it stale; a
+// failed evidence save is reported (partial), never claimed as success.
+@(test)
+w08_instruction_evidence_absent_native_and_save_error :: proc(t: ^testing.T) {
+	e := w8_begin(t, "w8abs")
+	ui := Caller{kind = .UI}
+	testing.expect(t, tk_write(fmt.tprintf("%s/instructions/AGENTS.md", e.notes), "global rules\n"))
+	o := w8_obj(t, run_command(Instruction_Plan{project_id = 42, harness = "claude", apply = true}, ui))
+	testing.expect(t, w8_bool(o, "partial") == false, fmt.tprint(o))
+	ev_status :: proc(t: ^testing.T) -> string {
+		o := w8_obj(t, run_command(Instruction_Plan{project_id = 42, harness = "claude"}, {kind = .UI}))
+		ev, _ := w8_find(o["plans"], "harness", "claude")["evidence"].(json.Object)
+		return w8_str(ev, "status")
+	}
+	testing.expect_value(t, ev_status(t), "fresh")
+	testing.expect(t, tk_write(fmt.tprintf("%s/CLAUDE.md", e.proj_dir), "new native layer\n"))
+	testing.expect_value(t, ev_status(t), "stale")
+
+	// evidence.json cannot be written (a folder in its place): the reply says so
+	ev_path := fmt.tprintf("%s/%s", instruction_plans_dir(), INSTRUCTION_EVIDENCE_FILE)
+	testing.expect(t, os.remove(ev_path) == nil)
+	testing.expect(t, os.make_directory_all(ev_path) == nil)
+	testing.expect(t, tk_write(fmt.tprintf("%s/instructions/AGENTS.md", e.notes), "changed rules\n"))
+	o = w8_obj(t, run_command(Instruction_Plan{project_id = 42, harness = "claude", apply = true}, ui))
+	testing.expect(t, w8_bool(o, "partial") == true && w8_str(o, "evidence_error") != "", fmt.tprint(o))
+}
+
+// Unreadable or shadowing catalog data fails closed: an unreadable global choice is off (as an
+// unreadable workspace choice is), and a catalog definition may not take a shared skill's id.
+@(test)
+w08_catalog_global_mode_and_skill_shadow_fail_closed :: proc(t: ^testing.T) {
+	w8_begin(t, "w8shadow")
+	ui := Caller{kind = .UI}
+	f := Catalog_File{v = CATALOG_VERSION}
+	f.defs = make([dynamic]Tool_Def, context.temp_allocator)
+	append(&f.defs, w8_def("tool:x", "prompts", true))
+	f.globals = make([dynamic]Catalog_Entry, context.temp_allocator)
+	append(&f.globals, Catalog_Entry{id = "tool:x", mode = "OFF", origin = "user"})
+	testing.expect(t, tk_write(catalog_file_path(), w08_encode(f)))
+	r := w8_res(t, 0, "", "tool:x")
+	testing.expect(t, w8_bool(r, "on") == false, fmt.tprint(r))
+	r = w8_res(t, 42, "", "tool:x")
+	testing.expect(t, w8_bool(r, "on") == false, fmt.tprint(r))
+
+	append(&f.defs, w8_def("skill:foo", "skills", true))
+	path := catalog_file_path()
+	testing.expect(t, tk_write(path, w08_encode(f)))
+	seeded := w8_read(path)
+	l := run_command(Catalog_List{project_id = 42}, ui)
+	testing.expect(t, !l.ok && strings.contains(l.error, "skill:"), l.error)
+	testing.expect(t, !run_command(Catalog_Set_Activation{project_id = 42, tool_id = "tool:x", mode = "on"}, ui).ok)
+	testing.expect_value(t, w8_read(path), seeded)
 }
 
 @(private = "file")

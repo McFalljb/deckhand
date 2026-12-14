@@ -21,7 +21,6 @@ reply commands[*].type
   = commands[18] = {type = "memory_open"}
   = commands[19] = {type = "harness_capabilities"}
   = commands[1] = {type = "list_commands"}
-  = commands[20] = {type = "catalog_list"}
   = commands[2] = {type = "describe"}
   = commands[3] = {type = "session_info"}
   = commands[4] = {type = "pi_wait_idle"}
@@ -106,7 +105,6 @@ reply commands[*].type
   = commands[148] = {type = "mod_style_clear"}
   = commands[149] = {type = "harness_capabilities"}
   = commands[14] = {type = "split_pane"}
-  = commands[150] = {type = "catalog_list"}
   = commands[15] = {type = "close_pane"}
   = commands[16] = {type = "focus_pane"}
   = commands[17] = {type = "move_tab"}

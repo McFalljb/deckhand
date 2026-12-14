@@ -157,6 +157,7 @@ MOD_DENIED_COMMANDS := [?]string {
 	"skill_adopt",
 	"skills_adopt_all",
 	"skills_trust_all",
+	"catalog_list",
 }
 
 // Returns whether `who` is within the hard ceiling for Caller_Kind.Mod.
@@ -180,7 +181,7 @@ mod_cap_for_command :: proc(type: string, who: Command_Who) -> (cap: Mod_Cap, al
 	     "memory_search", "memory_open",
 	     "editor_state", "list_dir", "find_files", "changes_list", "notifications_list",
 	     "session_info", "app_declared", "app_events", "app_screenshot",
-	     "pi_wait_idle", "claude_wait_idle", "harness_capabilities", "catalog_list":
+	     "pi_wait_idle", "claude_wait_idle", "harness_capabilities":
 		return .Read_State, true
 
 	// .Focus: opening/focusing views, sessions, tabs, panes

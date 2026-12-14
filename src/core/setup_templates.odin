@@ -8,7 +8,8 @@ package core
 //     credentials, previous consent, terminal data or copied instructions (it has no field for
 //     them, and a file's unknown keys are dropped).
 //   Template_Link{project_id, template_id, mode Live | Pinned(rev), overrides}: per project. An
-//     override is a local choice for one selection: no sync ever touches it.
+//     override is a local choice for one selection: no sync ever touches it, nor any workspace
+//     choice not written by this template (origin other than "template:<id>": overridden_locally).
 //
 // An edit bumps rev (the previous selections stay in history, for Pinned links). Before any write,
 // template_preview_sync reports per selection: applies, blocked (unsupported target, restriction,
@@ -190,13 +191,16 @@ template_preview_sync :: proc(cf: ^Catalog_File, defs: []Tool_Def, t: ^Setup_Tem
 		case r.source == .Unsupported || r.source == .Restricted || r.source == .Lock:
 			item.status, item.reason = .Blocked, r.reason
 		case:
+			cur: ^Catalog_Entry
+			if ws != nil do cur, _ = catalog_entry(&ws.tools, s.id)
 			if o, _ := catalog_selection_find(l.overrides[:], s.id); o != nil {
 				item.status, item.reason = .Overridden_Locally, fmt.tprintf("kept: this project's own choice is %s", o.mode)
+			} else if cur != nil && cur.origin != origin {
+				// a choice the project made itself (not this template's): never overwritten
+				item.status, item.reason = .Overridden_Locally, fmt.tprintf("kept: this project's own choice is %s", cur.mode)
 			} else {
 				item.status = .Applies
-				cur: ^Catalog_Entry
-				if ws != nil do cur, _ = catalog_entry(&ws.tools, s.id)
-				item.change = cur == nil || cur.mode != s.mode || cur.origin != origin
+				item.change = cur == nil || cur.mode != s.mode
 			}
 		}
 		append(&p.items, item)
@@ -218,6 +222,7 @@ template_apply_preview :: proc(cf: ^Catalog_File, t: ^Setup_Template, l: ^Templa
 	ws := catalog_workspace(cf, l.project_id, create = true)
 	for it in p.items {
 		if it.status != .Applies do continue
+		if cur, _ := catalog_entry(&ws.tools, it.id); cur != nil && cur.origin != origin do continue // the project's own choice
 		m, _ := activation_mode_parse(it.mode)
 		catalog_put(&ws.tools, it.id, m, origin)
 	}
@@ -404,7 +409,7 @@ setup_template_apply_apply :: proc(c: Setup_Template_Apply, caller: Caller) -> (
 		l = &tf.links[len(tf.links) - 1]
 	}
 	l.mode = mode
-	if mode == "pinned" && l.pinned_rev == 0 do l.pinned_rev = t.rev
+	if mode == "pinned" do l.pinned_rev = t.rev // (re-)pinned at the current revision
 	if mode == "live" do l.pinned_rev = 0
 	defs := catalog_defs(&cf)
 	p := template_preview_sync(&cf, defs, t, l)

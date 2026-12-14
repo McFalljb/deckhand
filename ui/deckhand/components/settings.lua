@@ -215,6 +215,8 @@ end
 -- user's only: a browser sees them disabled.
 local function machines(p, st)
 	local kids = {}
+	-- digits only: tonumber would take "0x1F90", "1e3", "3000.5", "-1" and " 3000 "
+	local port = (st.port or ""):match("^%d+$") and tonumber(st.port) or nil
 	for _, m in ipairs(p.machines.items or {}) do
 		local online = m.status == "online"
 		local paging = st.page_for == m.no
@@ -233,8 +235,8 @@ local function machines(p, st)
 				ui.button{key = "remove", label = "Remove", disabled = p.web, on_press = deck.act("machine_remove", {no = m.no})}),
 			paging and ui.row{key = "page_form", gap = 6, align = "center",
 				ui.field{key = "port", value = st.port, placeholder = "Port on " .. m.name .. " (e.g. 3000)", grow = 1, on_change = ui.intent("port")},
-				ui.button{key = "open", label = "Open", disabled = tonumber(st.port) == nil,
-					on_press = tonumber(st.port) and deck.act("machine_open_page", {no = m.no, port = tonumber(st.port)}) or nil},
+				ui.button{key = "open", label = "Open", disabled = port == nil,
+					on_press = port and deck.act("machine_open_page", {no = m.no, port = port}) or nil},
 			})
 	end
 	if #kids == 0 then kids[1] = ui.text{key = "none", "No machines yet", tone = "muted"} end

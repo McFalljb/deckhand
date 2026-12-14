@@ -157,6 +157,10 @@ w15_update_bar_and_settings :: proc(t: ^testing.T) {
 		eff := w15_fire(t, &h, p, "press", "", "deckhand.update_bar", "install")
 		testing.expectf(t, w15_effect(eff, `"action":"update_install"`), "ready: Restart to update: %v", eff)
 		testing.expect(t, !w15_has(&h, p, "deckhand.update_bar", "download") && !w15_has(&h, p, "deckhand.update_bar", "skip"), "ready: no download or skip")
+		// ready, then Later: hidden too
+		w15_set(&h, "settings", w15_updates(`"phase":"ready","offered":true,"dismissed":true,"can_install":true`))
+		rb := h.profiles[p].tree.nodes[w15_path(&h.profiles[p].tree, "deckhand.update_bar")]
+		testing.expect(t, .Hidden in rb.flags && !w15_has(&h, p, "deckhand.update_bar", "install"), "ready, Later: the bar hides")
 		// Later'd: hidden (toggle-off identity with nothing offered)
 		w15_set(&h, "settings", w15_updates(`"phase":"none","offered":true,"dismissed":true`))
 		bn := h.profiles[p].tree.nodes[w15_path(&h.profiles[p].tree, "deckhand.update_bar")]
@@ -368,6 +372,22 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 	w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0}`)
 	eff := w15_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "tab_tools", "reload")
 	testing.expectf(t, w15_effect(eff, `"action":"pi_restart_updated"`), "pi update: %v", eff)
+	// a changed Codex or Copilot tab: Reload restarts that harness's tabs, never Claude Code's
+	for hn in ([]string{"codex", "copilot"}) {
+		ht, _ := strings.replace(W15_VIEWS[3][1], `"harness":"claude","status":"exited"`, fmt.tprintf(`"harness":"%s","status":"running","reload":"changed"`, hn), 1, context.temp_allocator)
+		w15_set(&h, "tabs", ht)
+		w15_set(&h, "status", `{"current_session":5,"active_tab":12,"machine":0}`)
+		eff = w15_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "tab_tools", "reload")
+		testing.expectf(t, w15_effect(eff, fmt.tprintf(`"action":"claude_restart_changed","args":{{"harness":"%s"}}`, hn)), "%s Reload: %v", hn, eff)
+	}
+	// a comment the browser sees shortened ("redacted"): Delete only, never an Edit that would clobber its paths
+	rt, _ := strings.replace(W15_VIEWS[3][1], `"resolved":false}`, `"resolved":false,"redacted":true}`, 1, context.temp_allocator)
+	w15_set(&h, "tabs", rt)
+	w15_set(&h, "status", `{"current_session":5,"active_tab":14,"machine":0}`)
+	w15_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "deckhand.work", "tab_tools", "comment_list")
+	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.work", "comment_list_rows", "comment:77", "edit"), "redacted: no Edit")
+	eff = w15_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "comment_list_rows", "comment:77", "delete")
+	testing.expectf(t, w15_effect(eff, `"action":"comment_delete","args":{"comment_id":77}`), "redacted: Delete: %v", eff)
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 
@@ -391,6 +411,12 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 		w15_fire(t, &h, p, "change", `{"value":"3000"}`, ..append_elems(row, "page_form", "port"))
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(row, "page_form", "open"))
 		testing.expectf(t, w15_effect(eff, `"action":"machine_open_page","args":{"no":2,"port":3000}`), "Open page: %v", eff)
+		// digits only: hex, exponent, decimal, negative and padded ports leave Open disabled
+		for bad in ([]string{"0x1F90", "1e3", "3000.5", "-1", " 3000 ", ""}) {
+			w15_fire(t, &h, p, "change", fmt.tprintf(`{{"value":"%s"}}`, bad), ..append_elems(row, "page_form", "port"))
+			pt := &h.profiles[p].tree
+			testing.expectf(t, .Disabled in pt.nodes[w15_path(pt, ..append_elems(row, "page_form", "open"))].flags, "port %q: Open disabled", bad)
+		}
 		tree := &h.profiles[p].tree
 		testing.expect(t, .Disabled in tree.nodes[w15_path(tree, "deckhand.settings", "machine:3", "page")].flags, "an offline machine: no page")
 	}

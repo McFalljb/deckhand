@@ -11,7 +11,7 @@ local function view(p, compact)
 	local u = p.u
 	local phase = u.phase or "none"
 	local kids = {}
-	if phase == "ready" then
+	if phase == "ready" and not u.dismissed then
 		kids[#kids + 1] = ui.text{key = "what", "Deckhand " .. (u.latest or "") .. " is ready", weight = "medium", live = "polite"}
 		if (u.effects or "") ~= "" then kids[#kids + 1] = ui.text{key = "effects", u.effects, tone = "muted", wrap = true} end
 		kids[#kids + 1] = ui.spacer{key = "gap", grow = 1}

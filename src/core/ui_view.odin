@@ -243,14 +243,18 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			for &c in os.comments do if c.tab_id == t.id do comments += 1
 			uv_u(&b, `,"comments":`, u64(comments))
 			// W15: the pending comments to edit (comment_edit), their text redacted for a browser
+			// ("redacted":true when that changed it)
 			strings.write_string(&b, `,"comment_list":[`)
 			nc := 0
 			for &c in os.comments do if c.tab_id == t.id {
 				if nc > 0 do strings.write_byte(&b, ',')
 				nc += 1
 				uv_u(&b, `{"id":`, c.id)
-				uv_s(&b, `,"text":`, uv_text(c.text, paths))
+				text := uv_text(c.text, paths)
+				uv_s(&b, `,"text":`, text)
 				uv_b(&b, `,"resolved":`, c.resolved)
+				// its paths shortened: an edit of this text would clobber them (the desk offers Delete only)
+				if text != c.text do strings.write_string(&b, `,"redacted":true`)
 				strings.write_byte(&b, '}')
 			}
 			strings.write_byte(&b, ']')
@@ -568,7 +572,9 @@ uv_tab_reload :: proc(s: ^State, t: ^Tab) -> string {
 		v := s.reload.pi_version
 		if (v != "" && t.reload.version != "" && t.reload.version != v) || t.reload.integration_stale do return "update"
 	case Claude_Tab:
-		if !harness_is_claude(tab_harness(t^)) do return t.reload.stale ? "changed" : ""
+		h := tab_harness(t^)
+		if h == .Agy do return "" // Antigravity tabs have no reload bar yet (claude_reload.odin refuses it)
+		if !harness_is_claude(h) do return t.reload.stale ? "changed" : ""
 		v := s.reload.claude.ident
 		if v != "" && t.reload.version != "" && t.reload.version != v do return "update"
 	case:

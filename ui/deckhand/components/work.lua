@@ -116,7 +116,7 @@ local function tab_tools(t, p, st)
 		kids[#kids + 1] = ui.button{key = "reload", label = "Restart to update pi", on_press = deck.act("pi_restart_updated", {})}
 	elseif t.reload == "changed" and t.kind == "claude" then
 		kids[#kids + 1] = ui.button{key = "reload", label = "Reload", desc = "A file it reads at start changed",
-			on_press = deck.act("claude_restart_changed", {harness = t.harness == "codex" and "codex" or nil})}
+			on_press = deck.act("claude_restart_changed", {harness = (t.harness == "codex" or t.harness == "copilot") and t.harness or nil})}
 	elseif t.reload == "update" and t.kind == "claude" then
 		kids[#kids + 1] = ui.button{key = "reload", label = "Restart to update Claude Code", on_press = deck.act("claude_restart_changed", {update = true})}
 	end
@@ -167,7 +167,8 @@ local function comment_list(t, st)
 		else
 			rows[#rows + 1] = ui.row{key = "comment:" .. c.id, gap = 4, align = "center",
 				ui.text{key = "text", c.text, grow = 1, wrap = true, tone = c.resolved and "muted" or nil},
-				ui.button{key = "edit", label = "Edit", on_press = ui.intent("edit", {id = c.id, text = c.text})},
+				-- a browser's text has its paths shortened: saving it would clobber them, so Delete only
+				not c.redacted and ui.button{key = "edit", label = "Edit", on_press = ui.intent("edit", {id = c.id, text = c.text})},
 				ui.button{key = "delete", label = "Delete", on_press = deck.act("comment_delete", {comment_id = c.id})},
 			}
 		end

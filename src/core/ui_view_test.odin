@@ -1005,4 +1005,28 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 	s.settings.remote_machines = false
 	off, _ := uvt_all(&s, {}, nil)
 	testing.expect(t, !strings.contains(off["tabs"], `"handoff"`), "Machines over SSH off: no handoff")
+	// a comment whose text the browser sees shortened is marked redacted (the desk offers no Edit:
+	// saving it would clobber its paths); one with no path, and the window's own, are not
+	testing.expectf(t, strings.count(web["tabs"], `"redacted":true`) == 1, "the browser's shortened comment: %s", web["tabs"])
+	testing.expect(t, !strings.contains(win["tabs"], `"redacted"`), "the window keeps the paths: nothing redacted")
+	os_.comments[0].text = "make it blue"
+	plain, _ := uvt_all(&s, {web = true}, nil)
+	testing.expectf(t, !strings.contains(plain["tabs"], `"redacted"`), "no path: editable: %s", plain["tabs"])
+	// a stale agent tab's Reload: Codex and Copilot "changed"; Antigravity never (the core refuses it)
+	ct := &os_.tabs[3]
+	ct.reload.stale = true
+	for c in ([]struct {
+		h:    Harness,
+		want: string,
+	}{{.Codex, `"reload":"changed"`}, {.Copilot, `"reload":"changed"`}, {.Agy, ""}}) {
+		k := ct.kind.(Claude_Tab)
+		k.harness = c.h
+		ct.kind = k
+		got, _ := uvt_all(&s, {}, nil)
+		if c.want != "" {
+			testing.expectf(t, strings.contains(got["tabs"], c.want), "%v stale: %s", c.h, got["tabs"])
+		} else {
+			testing.expectf(t, !strings.contains(got["tabs"], `"reload":"changed"`) && strings.count(got["tabs"], `"reload":""`) == 3, "%v: no reload bar: %s", c.h, got["tabs"])
+		}
+	}
 }

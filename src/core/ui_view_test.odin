@@ -234,7 +234,7 @@ ui_view_redacts :: proc(t: ^testing.T) {
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) do for with_cp in ([]bool{false, true}) {
 		texts, _ := uvt_all(&s, scope, with_cp ? &cp : nil)
 		for sel, text in texts {
-			for secret in ([]string{`"token"`, `"token":`, `"confirm":`, `"confirm_key":`, `"confirm_cmd":`, `"command":{`, `"harness_flags"`, `"account_hash":`, `"secret":`, `"base_hash"`, `"last_hash"`,
+			for secret in ([]string{`"token"`, `"token":`, `"confirm":`, `"confirm_key":`, `"confirm_cmd":`, `"command":{`, `"harness_flags"`, `"default_flags"`, `"last_result"`, `"pairing_code"`, `"account_hash":`, `"secret":`, `"base_hash"`, `"last_hash"`,
 				"TOKEN-sekrit", "KEY-sekrit", "FLAG-sekrit", "ACCT-sekrit", "HASH-sekrit", "0123456789abcdef", GH_SEKRIT, "SKILL-BODY-sekrit", "SKILL-PREVIEW-sekrit", "snap-sekrit"}) {
 				testing.expectf(t, !strings.contains(text, secret), "%s (%v) leaks %q: %s", sel, scope, secret, text)
 			}
@@ -1028,5 +1028,85 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 		} else {
 			testing.expectf(t, !strings.contains(got["tabs"], `"reload":"changed"`) && strings.count(got["tabs"], `"reload":""`) == 3, "%v: no reload bar: %s", c.h, got["tabs"])
 		}
+	}
+}
+
+@(test)
+ui_view_history_and_usage :: proc(t: ^testing.T) {
+	s := uvt_state()
+	s.selected_project = 1
+	s.sessions = make([dynamic]Session, context.temp_allocator)
+	append(&s.sessions, Session{id = "saved", title = "Resume /secret-path/demo", harness = .Codex, path = "/secret-path/session"}, Session{id = "live"})
+	s.open_sessions[0].pi_session_id = "live"
+	s.chats = make([dynamic]Session, context.temp_allocator)
+	append(&s.projects, Project{id = 3, group = .Chats})
+	append(&s.chats, Session{id = "chat", path = "/secret-path/chat"})
+	s.usage[0].today = {input = 4, output = 5, cache_read = 6, cache_write = 7, cost = 1.25}
+	s.usage[0].models = uvt_slice([]Usage_Model_Totals{{model = "tiny", today = s.usage[0].today}})
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		h, _ := ui_view_json(&s, "sessions", scope)
+		testing.expect(t, strings.contains(h, `"history":[{"id":"saved"`) && strings.contains(h, `"chat_history":[{"id":"chat"`))
+		testing.expect(t, !strings.contains(h, `"resume_id":"live"`))
+		testing.expect(t, strings.contains(h, "/secret-path/") == (!scope.web && !scope.hub))
+		u, _ := ui_view_json(&s, "usage", scope)
+		testing.expect(t, strings.contains(u, `"totals":{"today":{"tokens":22`) && strings.contains(u, `"model":"tiny"`) && strings.contains(u, `"cost":1.25`))
+	}
+}
+
+@(test)
+ui_view_controls_and_ide :: proc(t: ^testing.T) {
+	s := uvt_state()
+	cp := uvt_cp()
+	secret := "/Users/example/secret-path/fixture"
+	cp.atlas.memory.items[0].text = secret
+	cp.atlas.dismissed.entries = uvt_slice([]Atlas_Wire_Rejection{{id = "d1", summary = secret}})
+	cp.atlas.cases.cases[0].evidence_refs = uvt_slice([]string{"sess_a", secret})
+	cp.atlas.notes_warning = secret
+	cp.models = uvt_slice([]Pi_Model_Entry{{id = "example:model"}})
+	cp.skills.native_skills = uvt_slice([]Atlas_Wire_Native_Skill{{name = "docs", source_path = secret}})
+	cp.skills.deckhand_skills = uvt_slice([]Atlas_Wire_Deckhand_Skill{{name = "review", path = secret, status = "active"}})
+	cp.profiles.profiles = uvt_slice([]Atlas_Wire_Subagent_Profile{{slug = "writer", project_path = secret}})
+	cp.profiles.archived = uvt_slice([]Atlas_Wire_Subagent_Profile{{slug = "former"}})
+	cp.policies.policies = uvt_slice([]Atlas_Wire_Policy{{id = "p1", rule = secret}})
+	cp.overlays.overlays = uvt_slice([]Ui_Cp_Overlay{{overlay_id = "o1", install_cmd = secret}})
+	cp.plugins = make([dynamic]Ui_Cp_Plugin, context.temp_allocator)
+	cp.mcp = make([dynamic]Ui_Cp_Mcp, context.temp_allocator)
+	append(&cp.plugins, Ui_Cp_Plugin{"codex", secret, "checker", true})
+	append(&cp.mcp, Ui_Cp_Mcp{"claude", secret, "tools", "stdio"})
+	ui_cp_codex_mcp(&cp, "work", "[mcp_servers.demo]\ncommand = \"no_values\"\n[mcp_servers.demo.env]\n")
+	s.settings.confirm[.Control][.Delete] = .Trusted
+	s.settings.confirm_close[.Shell] = .Always
+	s.settings.job_limits = {max_cost = 0.25, fail_pause = 4}
+	s.settings.bell_off = {.Waiting}
+	s.settings.pi_path = secret
+	cp.harnesses[0].state = "too_old"
+	cp.outline = uvt_slice([]Ui_Outline_Symbol{{"entry", "fn", 3, 9, 0}})
+	cp.search = uvt_slice([]Ui_Search_Match{{secret, "found", 17}})
+	cp.worktrees = uvt_slice([]Wt_Checkout{{path = secret, branch = "feat", dirty = 2}})
+	r := Changes_Repo{root = secret, files = make([dynamic]Change_File, context.temp_allocator)}
+	append(&r.files, Change_File{path = "code", status = 'M', staged = .Partly, unstaged = true, added = 7, removed = 2})
+	cp.changes = &r
+	o := &s.open_sessions[0]
+	o.active_tab = 105
+	append(&o.tabs, Tab{id = 105, kind = Changes_Tab{root = secret}})
+	ct := &o.tabs[3].kind.(Claude_Tab)
+	ct.held = make([dynamic]Claude_Held, context.temp_allocator)
+	append(&ct.held, Claude_Held{1, secret, "Atlas"})
+	o.tabs[3].live = {holder_lost = true, claude_status = "Hooks missing"}
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		local := !scope.web && !scope.hub
+		views, _ := uvt_all(&s, scope, &cp)
+		for sel, text in views {
+			_, err := json.parse_string(text, allocator = context.temp_allocator)
+			testing.expectf(t, err == nil && (local || !strings.contains(text, "secret-path")), "%s: valid and scoped", sel)
+		}
+		for want in ([]string{`"update_available":true`, `"model":""`, `"id":"writer"`, `"id":"former"`, `"name":"docs"`, `"id":"review"`, `"id":"p1"`, `"id":"o1"`, `"name":"checker"`, `"transport":"stdio"`, `"name":"demo"`, `"kind":"waiting","bell":false`, `"tab_kind":"shell","rule":"always"`, `"fail_pause":4`, `"max_cost":0.25`, `"id":"example:model"`}) {
+			testing.expectf(t, strings.contains(views["settings"], want), "settings: %s", want)
+		}
+		testing.expect_value(t, strings.contains(views["settings"], `"class":"delete","mode":"trusted"`), local)
+		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"evidence_refs":["sess_a"`, `"body":`, `"archived":false`, `"notes_warning":`, `"receipts_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
+		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))
+		testing.expect(t, strings.contains(views["files"], `"show_ignored":true`))
+		for want in ([]string{`"branch":"feat"`, `"name":"entry"`, `"line":17`, `"selected":105`, `"staged":true,"unstaged":true`, `"additions":7,"deletions":2`}) do testing.expectf(t, strings.contains(views["files"], want) == local, "files: %s", want)
 	}
 }

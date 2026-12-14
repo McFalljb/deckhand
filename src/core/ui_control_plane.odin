@@ -102,7 +102,30 @@ Ui_Cp_Grant :: struct {
 	state: string, // GRANT_STATE_NAMES, or "expired"
 }
 
+Ui_Cp_Overlay :: struct {
+	overlay_id, owner_kind, mod_id, harness, row_id, status, min_version, install_cmd, update_cmd: string,
+}
+
+Ui_Cp_Mcp :: struct {harness, account, name, transport: string}
+
+Ui_Cp_Plugin :: struct {
+	harness, account, name: string,
+	enabled: bool,
+}
+
 Ui_Control_Plane :: struct {
+	models:          []Pi_Model_Entry,
+	plugins:         [dynamic]Ui_Cp_Plugin,
+	mcp:             [dynamic]Ui_Cp_Mcp,
+	skills:          Atlas_Wire_Skills_Inventory,
+	profiles:        Atlas_Wire_Subagent_Profiles,
+	policies:        Atlas_Wire_Policy_List,
+	overlays:        struct {overlays: []Ui_Cp_Overlay},
+	// Window-only, borrowed for one projection; never held in the store arenas.
+	worktrees:       []Wt_Checkout,
+	changes:         ^Changes_Repo,
+	outline:         []Ui_Outline_Symbol,
+	search:          []Ui_Search_Match,
 	gathered:        bool,
 	harnesses:       []Ui_Cp_Harness,
 	// the focused project (the current session's) and its tab's harness
@@ -136,6 +159,8 @@ Ui_Control_Plane :: struct {
 // the Inbox, Cases, Loop v4 Findings, the ledger, adoptions, mods and memory notes. An error is
 // that list's alone (the rest still show).
 Ui_Cp_Atlas :: struct {
+	dismissed:       Atlas_Wire_Rejection_List,
+	notes_warning:   string,
 	proposals:       Atlas_Wire_Proposal_List,
 	proposals_error: string,
 	cases:           Atlas_Wire_Cases_List,
@@ -181,7 +206,9 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 		if id == 0 do id = ui_cp_data_u64(r.data, `change_id\":`)
 		if id != 0 do ui_control_plane_undo = {id, "atlas"}
 		else if ui_control_plane_undo.area == "atlas" do ui_control_plane_undo = {}
-	case Proposal_Dismiss, Policy_Set, Policy_Suggest, Rejection_Restore, Atlas_Case_Mute, Atlas_Case_Unmute, Atlas_Case_Resolve,
+	case Policy_Set:
+		ui_control_plane_bump({.Stores, .Atlas})
+	case Proposal_Dismiss, Policy_Suggest, Rejection_Restore, Atlas_Case_Mute, Atlas_Case_Unmute, Atlas_Case_Resolve,
 	     Atlas_Investigate, Atlas_Fix_Session_Open, Loop_Finding_Decide, Loop_Finding_Fix, Loop_Finding_Merge_Confirm,
 	     Memory_Write, Remember, Memory_Curate, Memory_Rebuild, Adoption_Restore, Adoption_Purge, Set_Learning_Paused, Set_Mods_Paused,
 	     Restart_Without_Mods:
@@ -191,6 +218,10 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 		ui_control_plane_bump({})
 	// the native catalog sources' and the harnesses' stores: pi extensions, mods (also Atlas's Mods), accounts
 	case Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose:
+		ui_control_plane_bump({.Stores, .Atlas})
+	case Skill_Write, Skill_Graduate, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge,
+	     Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Profile_Archive,
+	     Subagent_Profile_Purge, Subagent_Adopt, Subagents_Adopt_All, Harness_Overlay_Set, Harness_Overlay_Approve, Harness_Overlay_Remove, Instructions_Adopt:
 		ui_control_plane_bump({.Stores, .Atlas})
 	case Set_Pi_Extension, Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
 	     Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account, Set_Antigravity_Account_Default:
@@ -228,6 +259,7 @@ ui_control_plane_gather :: proc(atlas := true) -> (cp: Ui_Control_Plane) {
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
 	ui_cp_grants(&cp)
+	ui_cp_settings(&cp)
 	if atlas do ui_cp_atlas(&cp.atlas)
 	return
 }
@@ -263,6 +295,11 @@ ui_cp_harnesses :: proc() -> []Ui_Cp_Harness {
 		x.id = enum_wire_name(h)
 		x.name = x.id
 		for a in harness_adapters() do if a.id == x.id do x.name = a.name
+		for it in state.live.checklist {
+			r, ok := harness_row(it.id)
+			if !ok || r.harness != h || r.kind != .Harness do continue
+			x.state, x.version, x.installed = enum_wire_name(it.state), strings.clone(it.version, context.temp_allocator), it.state != .Missing
+		}
 		for it in harness_items {
 			r := HARNESS_MANIFEST[it.row]
 			if r.harness != h || r.kind != .Harness do continue
@@ -270,6 +307,22 @@ ui_cp_harnesses :: proc() -> []Ui_Cp_Harness {
 			x.version = strings.clone(it.version, context.temp_allocator)
 			x.installed = it.state != .Missing
 			break
+		}
+		// The local replica does not receive the hub checklist. Use the same
+		// binary/manifest facts without launching a login or update command.
+		if x.state == "" {
+			bin, found := harness_installed(h)
+			x.installed = found
+			x.state = found ? "ok" : "missing"
+			if found {
+				x.version = strings.clone(harness_version_of(h, bin), context.temp_allocator)
+				if h == .Pi && x.version == "" do x.version = strings.clone(state.reload.pi_version, context.temp_allocator)
+				for row in HARNESS_MANIFEST do if row.harness == h && row.kind == .Harness {
+					min_version := harness_effective_row(row).min_version
+					if x.version != "" && min_version != "" && claude_version_below(x.version, min_version) do x.state = "too_old"
+					break
+				}
+			}
 		}
 		if h == .Codex do x.signed_out = codex_login_state() == .Signed_Out
 		if h == .Claude || h == .Codex || h == .Agy {
@@ -298,6 +351,8 @@ ui_cp_project_of :: proc(key: string) -> (u64, string) {
 
 @(private = "file")
 ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
+	// catalog_observed copies the digest under its own guard on the same mutex.
+	obs, has_tab := catalog_observed(cp.workspace, cp.harness)
 	w08_lock()
 	defer w08_unlock()
 	f, _, _, err := catalog_load()
@@ -310,7 +365,6 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	defs := catalog_defs(&f)
 	gctx := Catalog_Context{}
 	pctx := Catalog_Context{cp.workspace, cp.harness, ""}
-	obs, has_tab := catalog_observed(cp.workspace, cp.harness)
 	digest := cp.has_project ? catalog_digest(&f, defs, pctx) : ""
 	tools := make([]Ui_Cp_Tool, len(defs), context.temp_allocator)
 	for d, i in defs {
@@ -401,6 +455,9 @@ ui_cp_decode :: proc(r: Result, out: ^$T) -> string {
 ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	me := Caller{kind = .UI}
 	r: Result
+	a.notes_warning = agent_prompt_warning()
+	r, _ = rejection_list_apply(Rejection_List{}, me)
+	ui_cp_decode(r, &a.dismissed)
 	r, _ = proposal_list_apply(Proposal_List{brief = true}, me)
 	a.proposals_error = ui_cp_decode(r, &a.proposals)
 	a.cases_error = ui_cp_decode(atlas_cases_project(Atlas_Cases_List{include_muted = true, limit = UI_CP_CASES_LIMIT}, me, "", ""), &a.cases)
@@ -413,4 +470,51 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	a.mods_error = ui_cp_decode(r, &a.mods)
 	r, _ = memory_list_apply(Memory_List{limit = UI_CP_MEMORY_LIMIT}, me)
 	a.memory_error = ui_cp_decode(r, &a.memory)
+}
+
+// Use the same read-only inventory sources as the local user's commands. Never
+// retain the account homes, MCP arguments, plugin configuration or profile bodies in a view.
+@(private = "file")
+ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
+	me := Caller{kind = .UI}
+	if state.focus_widget == "settings" || state.focus_widget == "setup" {
+		claude_lists_want()
+		pi_models_refresh()
+	}
+	cp.models = pi_models_snapshot()
+	r, _ := skills_inventory_apply(Skills_Inventory{project_id = cp.project}, me)
+	ui_cp_decode(r, &cp.skills)
+	r, _ = subagent_profiles_get_apply(Subagent_Profiles_Get{}, me)
+	ui_cp_decode(r, &cp.profiles)
+	r, _ = policy_list_apply(Policy_List{}, me)
+	ui_cp_decode(r, &cp.policies)
+	r, _ = apply_harness_overlay_list({})
+	ui_cp_decode(r, &cp.overlays)
+	cp.plugins.allocator, cp.mcp.allocator = context.temp_allocator, context.temp_allocator
+	for a in claude_accounts(.Claude) {
+		name := strings.clone(a.label, context.temp_allocator)
+		plugins, servers, _ := claude_lists_of(a.dir)
+		for plugin in plugins do append(&cp.plugins, Ui_Cp_Plugin{"claude", name, plugin.id, plugin.enabled})
+		for server in servers do append(&cp.mcp, Ui_Cp_Mcp{"claude", name, server.name, server.transport})
+	}
+	for a in claude_accounts(.Codex) {
+		name := strings.clone(a.label, context.temp_allocator)
+		for plugin in codex_plugins_of(a.dir) do append(&cp.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
+		path, _ := filepath.join({a.dir, "config.toml"}, context.temp_allocator)
+		if raw, ok := review_read_text_bounded(path, 1 << 20, true); ok do ui_cp_codex_mcp(cp, name, raw)
+	}
+}
+
+// Codex uses [mcp_servers.name] tables. Only project a valid server name;
+// never the command, URL, environment, or any other configuration values.
+ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string) {
+	rest := raw
+	for row in strings.split_lines_iterator(&rest) {
+		line, _, _ := strings.partition(row, "#")
+		line = strings.trim_space(line)
+		if !strings.has_prefix(line, "[mcp_servers.") || !strings.has_suffix(line, "]") do continue
+		id := strings.trim(line[len("[mcp_servers.") : len(line)-1], " \"'")
+		if !codex_profile_ok(id) || strings.contains(id, ".") do continue
+		append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, ""})
+	}
 }

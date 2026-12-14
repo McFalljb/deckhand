@@ -206,6 +206,20 @@ surface_field_event :: proc(e: ^sapp.Event) -> bool {
 
 // ---- the bars, inside a placed surface ----
 
+// The registry and native input use tab ids. Resolve doc:<id> to the pane
+// showing that document before registering it, never to a numerically equal tab.
+surface_doc_tab :: proc(cs: ^core.Open_Session, doc: u64) -> u64 {
+	if cs == nil || doc == 0 do return 0
+	match: u64
+	for &p in cs.panes {
+		if e := editor_of(p.active); e != nil && u64(e.doc) == doc {
+			if p.active == cs.active_tab do return p.active
+			match = p.active
+		}
+	}
+	return match
+}
+
 // The pane of the session on screen showing view (a tab id) now: nil when none does.
 surface_pane :: proc(view: u64) -> ^core.Pane {
 	cs := core.cur_view()

@@ -4725,6 +4725,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Find in terminal | ⌘F | the terminal or agent tab on screen: the scrollback find bar |
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
+| Search in project… | ⇧⌘F | find text in project files |
+| Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | in a browser tab: its address field |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
 | Select all occurrences | ⇧⌘L | select all occurrences of the current selection or word |
@@ -4777,6 +4779,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | Recent session, Least recent session | `` ⌥⌘` ``, `` ⌥⇧⌘` `` | the last one you looked at; the oldest |
 | Go to open session 1–6 | ⌥⌘1–⌥⌘6 | the Open section's rows |
 | Mark as unread, Mark all sessions as read | ⇧⌘U, ⌥⇧⌘U | the tab (or session) on screen, on its machine; every open session on this Mac and every online machine |
+| Peek at next needing you | ⌃⌥⌘A | open Fleet without switching sessions |
 | Bring all to front |  | |
 
 **Help**
@@ -4858,6 +4861,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | New Codex tab |  | Codex in the session on screen, with Deckhand's hooks and tools ([Codex tabs](#codex-tabs)) |
 | New Antigravity tab |  | agy in the session on screen, on agy's own sign-in ([Antigravity tabs](#antigravity-tabs)) |
 | New Copilot tab |  | GitHub Copilot CLI in the session on screen, with Deckhand's plugin and MCP server ([Copilot tabs](#copilot-tabs)) |
+| New session with flags…, New Claude tab with flags…, New Codex tab with flags…, New Antigravity tab with flags…, New Copilot tab with flags… |  | open the picker for a single start |
 | Default Claude Code flags…, Default Codex flags…, Default Antigravity flags…, Default Copilot flags…, Default pi flags… |  | the flags that go before a tab's own in every start of that agent you make (Settings › Harnesses & Accounts; only you, at this Mac) |
 | Skip permissions in new tabs |  | on or off: your new Claude tabs start with `--dangerously-skip-permissions` (asks first when turned on) |
 | Full access in new Codex tabs |  | on or off: your new Codex tabs start with `--dangerously-bypass-approvals-and-sandbox` (asks first when turned on) |
@@ -4979,6 +4983,8 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Find in terminal | ⌘F in a terminal tab | search the terminal screen and scrollback |
 | Previous prompt | ⇧⌘↑ | jump to the previous OSC 133 shell prompt |
 | Next prompt | ⇧⌘↓ | jump to the next OSC 133 shell prompt |
+| Search in project… | ⇧⌘F | find text in project files |
+| Go to symbol… | ⇧⌘O | the active editor’s outline |
 | Go to line… | ⌘L | |
 | Select next occurrence | ⌘D in editor | select word under cursor or add next case-sensitive occurrence |
 | Select all occurrences | ⇧⌘L | select all occurrences of the current selection or word |
@@ -4992,6 +4998,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Edit UI… |  | the interface's Lua components ([Edit UI](#lua-ui-components-and-edit-ui)) |
 | New Dry Dock… |  | Create Dry Dock ([Dry Docks](#dry-docks)) |
 | Collapse all folders, Refresh files, Hide ignored files |  | the Files tab's project files |
+| Reveal active file in Files |  | open Files at the current editor’s file |
 | Reveal in Finder |  | the Files tab's project folder, or the editor's file |
 | Refresh settings files |  | read the settings files again and open the Settings page |
 | Show jobs |  | the Jobs tab |
@@ -5063,10 +5070,8 @@ actions on this Mac's files are off ("At your Mac"). The reference is
 
 Planned; this guide covers each once it ships:
 
-- **Back in the Lua window** (drawn by the native screens W14 retired): searching file contents
-  across the project (⇧⌘F), Go to symbol (⇧⌘O, and `@` in ⌘P), Peek at next needing you
-  (⌃⌥⌘A), **New app tab…** (picking a project's `.deckhand/apps.json` entry) and the **…with
-  flags** tabs and sessions in the palette, the Files tab's other file operations (F2, Cut, Copy,
+- **Back in the Lua window** (drawn by the native screens W14 retired): `@` in ⌘P,
+  **New app tab…** (picking a project's `.deckhand/apps.json` entry), the Files tab's other file operations (F2, Cut, Copy,
   Paste, Duplicate, Move to Trash and ⌘⌫, Undo, dragging rows onto panes or other apps, dropping
   files from Finder) and the worktree picker (**Clean up…**). They are not in this build's window.
 

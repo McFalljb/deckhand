@@ -344,7 +344,7 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 // view.full (first) or view.delta: the selectors whose JSON changed since the host had them.
 @(private = "file")
 ui_supervisor_views :: proc() {
-	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 do return
+	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
 	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web"}
 	view := ui_supervisor_cp()^
 	view.jobs = jobs_view() // in memory: every send (a run going now moves every second)
@@ -370,6 +370,28 @@ ui_supervisor_views :: proc() {
 	ui_sup.sent_cp_rev = ui_control_plane_rev
 	ui_sup.sent_ledger = ui_sup.atlas_ledger
 	if n > 0 || full do ui_supervisor_write(strings.to_string(b))
+}
+
+// The local bridge shares the supervisor's read-only store arenas in this process.
+// A copied snapshot may borrow window-only data for the duration of one projection.
+ui_views_due :: proc() -> bool {
+	return !ui_sup.cp.gathered || time.tick_since(ui_sup.cp_at) >= UI_CP_REFRESH || time.tick_since(ui_sup.atlas_at) >= UI_CP_ATLAS_REFRESH
+}
+
+ui_window_view :: proc() -> (view: Ui_Control_Plane) {
+	view = ui_supervisor_cp()^
+	view.jobs = jobs_view()
+	root := uv_files_root(&state)
+	if root != "" do if repo := wt_repo_for(root); repo != nil do view.worktrees = repo.checkouts[:]
+	if t := active_tab(); t != nil do if changes, ok := t.kind.(Changes_Tab); ok {
+		view.changes = changes_repo(changes.root)
+		changes_ask(view.changes)
+	}
+	return
+}
+
+ui_window_view_free :: proc() {
+	if !ui_supervisor_running() do ui_supervisor_cp_free()
 }
 
 // The control plane's stores, read again when a command changed them, the focus moved to another

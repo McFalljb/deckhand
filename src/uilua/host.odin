@@ -165,6 +165,7 @@ Host :: struct {
 	state_store:  map[string]Stored_State,
 	effects:      [dynamic]Effect,
 	recording:    ^Unit,
+	bundled_view: bool, // true only inside the bundled VM’s select/render
 	numbers:      u64, // generations made
 	reloading:    int, // host_reload is running (host_update leaves the safe-mode reload to it)
 	// authoring (inspect.odin)
@@ -371,6 +372,9 @@ view_rev_of :: proc(h: ^Host, selector: string) -> u64 {
 @(private)
 host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
 	h := (^Host)(ud)
+	// The local window holds private command replies and default flags. No user or mod
+	// component may read them, even when replacing or wrapping a bundled component.
+	if selector == "window" && (!h.bundled_view || h.platform == "web") do return "", false
 	if u := h.recording; u != nil {
 		if _, has := u.deps[selector]; !has do u.deps[strings.clone(selector, h.allocator)] = view_rev_of(h, selector)
 	}
@@ -594,6 +598,7 @@ unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, 
 	}
 	state_ensure(h, g, rendered, skey, c.diags)
 	h.recording, host_recording_profile = u, c.profile
+	h.bundled_view = rendered.trust == .Bundled && rendered.vm == VM_BUNDLED
 	frag, err, _ := lua.ui_vm_render(g.vms[rendered.vm], {
 		module    = rendered.module,
 		component = rendered.id,
@@ -606,6 +611,7 @@ unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, 
 		state_key = skey,
 	}, h.allocator)
 	h.recording = nil
+	h.bundled_view = false
 	u.renders += 1
 	h.renders += 1
 	u.dirty = false

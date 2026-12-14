@@ -577,7 +577,6 @@ ui_tree_elem :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, part := UIT_Part.Node)
 	return uit_elem(s, s.tree != nil ? uit_index(s.tree, id) : 0, part)
 }
 
-@(private = "file")
 uit_trusted :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
 	return int(n.provider) < len(t.providers) && t.providers[n.provider].trust == .Bundled
 }
@@ -1440,14 +1439,18 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		} else do d.layout.layoutDirection = .TopToBottom // its tab's bars, then its content (pane_chrome.odin)
 		w.reg.elements[id] = elem
 		layer := ctx.layer == .Chrome ? Layer.Surfaces : ctx.layer
-		surface_place(n.surface.view, n.surface.kind, id, 0, layer, !mirror)
+		view := n.surface.view
+		if n.surface.view_kind == 2 do view = surface_doc_tab(core.cur_view(), view)
+		if view != 0 do surface_place(view, n.surface.kind, id, 0, layer, !mirror)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit && !mirror, focus = focusable && !mirror)
 		if clay.UI(elem)(d) {
-			if mirror do clay.TextDynamic("Shown in another pane", txt_single(pal.muted, FONT_UI_SMALL))
+			if mirror {
+				if !trusted || n.surface.kind != .Terminal do clay.TextDynamic("Shown in another pane", txt_single(pal.muted, FONT_UI_SMALL))
+			}
 			// the bars in a box of the surface's own size (a percent box has no content size): they
 			// never make the surface wider than its place, even in a split's clipping pane, where a
 			// grown child takes its content's size; inside it they shrink to fit as in any box
-			else do if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) do pane_chrome_layout(n.surface.view)
+			if !mirror do if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) do pane_chrome_layout(view)
 		}
 	case .Native:
 		uit_native(w, i, parent)
@@ -1929,6 +1932,14 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}
 	surface_registry_commit(cmds)
+	// A read-only terminal paints after its owning dialog, clipped by all scroll
+	// parents. It never joins that dialog's hit list or the keyboard focus order.
+	for &entry in reg.surfaces do if entry.visible && !entry.interactive && entry.kind == .Terminal {
+		it, ok := state.items[entry.node]
+		if !ok || !uit_trusted(state.tree, &state.tree.nodes[it.index]) do continue
+		entry.clip = uit_meet(entry.rect, it.clip >= 0 ? rects[it.clip] : win)
+		for &layer in reg.layers do if layer.owner == it.owner do layer.surfaces = true
+	}
 	if state.focused == 0 do return
 	for f in reg.focus_order do if f == state.focused do return
 	// the tree it was in, as far as focus_restore reads it: the chain of ids, each the parent of the next

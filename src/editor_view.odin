@@ -1421,7 +1421,6 @@ editor_current_line :: proc(e: ^Editor) -> int {
 	return ed_line_of(e, e.cursor) + 1
 }
 
-@(private = "file")
 ed_outline_toggle :: proc(e: ^Editor, at: [2]f32, align_r: bool) {
 	if e == nil || e.view != .File || e.image_tab || e.refused != "" do return
 	if ed_outline.open && ed_outline.editor == e {

@@ -415,7 +415,7 @@ window_hooks_app :: proc() -> core.Window_Hooks {
 	return {
 		state_changed = proc() {app.redraw = true},
 		test_step = autotest_step,
-		test_event = proc(ev: core.Event) {notification_on_event(ev); autotest_on_event(ev)}, // an inline notification reply's (notifications.odin)
+		test_event = proc(ev: core.Event) {ui_bridge_finished(ev); notification_on_event(ev); autotest_on_event(ev)}, // an inline notification reply's (notifications.odin)
 		test_facts = client.host ? client_test_facts : nil, // the unit tests' host link (client.odin)
 	}
 }
@@ -724,7 +724,7 @@ event_os :: proc "c" (e: ^sapp.Event) {
 
 // The overlays the Lua root shows on a focus (ui/deckhand/root.lua OVERLAYS, Settings): Esc the
 // tree did not take gives the keyboard back to the pane.
-LUA_OVERLAY_FOCUS :: [?]string{"palette", "picker", "fleet", "usage", "notifications", "edit_ui", "settings", "atlas", "shortcuts", "setup", "dry_dock"}
+LUA_OVERLAY_FOCUS :: [?]string{"project_search", "palette", "picker", "fleet", "usage", "notifications", "edit_ui", "settings", "atlas", "shortcuts", "setup", "dry_dock"}
 
 lua_overlay_focused :: proc() -> bool {
 	for w in LUA_OVERLAY_FOCUS do if state.focus_widget == w do return true

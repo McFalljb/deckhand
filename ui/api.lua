@@ -175,6 +175,7 @@
 ---deck.view: select()'s argument; each field a selector's JSON (read = a dependency).
 ---@class DeckView
 ---@field workspaces? table
+---@field window? {last_result?: {seq: integer, command: string, ok: boolean, error: string, data: any}, default_flags: table<string, string>, request?: table} Bundled local components only
 ---@field sessions? table
 ---@field agents? table
 ---@field tabs? table
@@ -309,8 +310,10 @@ return {
 		"settings", "status", "usage", "tools", "mods", "notifications", "attention", "client",
 	},
 	tokens = {
-		"accent", "bg", "bg_app", "bg_elevated", "bg_field", "bg_panel",
-		"bg_sidebar", "border", "done", "editor.current_line", "editor.diff_added", "editor.diff_modified",
+		"accent", "atlas_accent", "atlas_bg", "atlas_line", "atlas_sel",
+		"bg", "bg_app", "bg_elevated", "bg_field", "bg_panel",
+		"bg_sidebar", "border", "dock_accent", "dock_bg", "dock_line", "dock_sel",
+		"done", "editor.current_line", "editor.diff_added", "editor.diff_modified",
 		"editor.diff_removed", "editor.find_match", "editor.line_number", "editor.syntax.attribute", "editor.syntax.comment", "editor.syntax.constant",
 		"editor.syntax.escape", "editor.syntax.function", "editor.syntax.heading", "editor.syntax.keyword", "editor.syntax.link", "editor.syntax.number",
 		"editor.syntax.operator", "editor.syntax.plain", "editor.syntax.property", "editor.syntax.punctuation", "editor.syntax.string", "editor.syntax.tag",

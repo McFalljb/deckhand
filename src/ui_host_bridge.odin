@@ -61,11 +61,14 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "core:path/filepath"
+import "core:sys/posix"
 import "core"
 import jg "jsonguard"
 import lua "lua_sandbox"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
+import sgl "../vendor/sokol-odin/sokol/gl"
 import "uiir"
 import "uilua"
 
@@ -131,7 +134,17 @@ UI_Host_Bridge :: struct {
 	pending:     [dynamic]UI_Bridge_Event,
 	mod_caps:    map[string]core.Mod_Caps, // the running mods' approved caps (keys owned), as of the last package read
 	synced:      u64, // the State.version the views were last projected from (0: never)
+	synced_cp, synced_ledger, synced_editor, synced_syntax: u64,
+	files_at: time.Tick,
 	synced_window: u64, // ui_bridge_window_gen then
+	search: UI_Bridge_Search,
+	result_json: string, // last bundled query only, owned by this window
+	result_seq: u64,
+	pair_until: i64,
+	pair_seen: bool,
+	query_request: u64,
+	query_type: string, // static command id
+	query_sock: rawptr,
 	last_check:  string, // the last surface_registry_check failure (owned; "" none)
 	winners:     string, // the pins as last saved or loaded (owned; host_winners_json's)
 	counters:    UI_Bridge_Counters,
@@ -167,6 +180,7 @@ ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
 }
 
 ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
+	if b == ui_bridge_live do core.ui_window_view_free()
 	ui_tree_state_destroy(&b.tree_state)
 	if b.has_shown do uiir.tree_destroy(&b.shown)
 	uilua.host_destroy(&b.host)
@@ -181,6 +195,8 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	delete(b.cfg.platform)
 	delete(b.last_check)
 	delete(b.winners)
+	ui_bridge_search_free(&b.search)
+	delete(b.result_json)
 	b^ = {}
 }
 
@@ -310,12 +326,36 @@ ui_bridge_watch :: proc(b: ^UI_Host_Bridge, now := time.Tick{}) -> bool {
 // paths included: this is the window's own view), then host_update. True: the window's profile
 // has a new tree.
 ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Control_Plane = nil) -> bool {
+	if b.pair_until > 0 && s.live.web.pairing == b.pair_until do b.pair_seen = true
+	if b.pair_until > 0 && (time.to_unix_seconds(time.now()) >= b.pair_until || (b.pair_seen && s.live.web.pairing != b.pair_until)) {
+		delete(b.result_json)
+		b.result_json, b.pair_until = "", 0
+		ui_bridge_window_gen += 1
+	}
 	// nothing changed since (a frame with no command): no projection at all
-	if cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen do return false
+	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen
+	cp := cp
+	local: core.Ui_Control_Plane
+	if b == ui_bridge_live && cp == nil && client.attached && s == state {
+		ed, sx: u64
+		e := active_editor()
+		if e != nil do ed, sx = e.gen, e.sx.gen
+		// The window's git caches are asynchronous and do not bump the core's State.
+		if unchanged && b.synced_cp == core.ui_control_plane_rev && b.synced_ledger == core.ledger_generation() && !core.ui_views_due() &&
+		   b.synced_editor == ed && b.synced_syntax == sx && time.tick_since(b.files_at) < UI_BRIDGE_WATCH {return false}
+		b.synced_cp, b.synced_ledger = core.ui_control_plane_rev, core.ledger_generation()
+		b.synced_editor, b.synced_syntax, b.files_at = ed, sx, time.tick_now()
+		local = core.ui_window_view()
+		if b.search.root == core.uv_files_root(s) do local.search = b.search.hits[:]
+		syms := editor_symbols(e)
+		local.outline = make([]core.Ui_Outline_Symbol, len(syms), context.temp_allocator)
+		for x, i in syms do local.outline[i] = {x.name, SYMBOL_KIND_LABELS[x.kind], x.line, x.end_line, x.depth}
+		cp = &local
+	} else if unchanged do return false
 	b.synced = s.version
 	b.synced_window = ui_bridge_window_gen
 	ui_bridge_sync_look(b, s)
-	scope := core.Ui_View_Scope{profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
+	scope := core.Ui_View_Scope{web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
 	b.host.view_rev = s.version
 	push :: proc(b: ^UI_Host_Bridge, sel, text: string, hash: u64) {
 		if old, has := b.view_hashes[sel]; has && old == hash do return
@@ -332,8 +372,10 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	// the window's own (never the headless host's: web and phone have no window action table)
 	actions := ui_bridge_actions_json(s)
 	push(b, "actions", actions, core.ui_view_hash(actions))
-	win := ui_bridge_window_json(s)
-	push(b, "window", win, core.ui_view_hash(win))
+	if !scope.web {
+		win := ui_bridge_window_json(s, b.result_json)
+		push(b, "window", win, core.ui_view_hash(win))
+	}
 	return uilua.host_update(&b.host)[b.cfg.profile]
 }
 
@@ -353,6 +395,12 @@ ui_bridge_sync_look :: proc(b: ^UI_Host_Bridge, s: ^core.State) {
 
 // Moves when a window-side selector ("window") changes with no State change.
 ui_bridge_window_gen: u64
+ui_bridge_requested: struct {id: string, serial, tab: u64}
+
+ui_bridge_request :: proc(id: string, tab: u64 = 0) {
+	ui_bridge_window_gen += 1
+	ui_bridge_requested = {id, ui_bridge_window_gen, tab}
+}
 
 // The Atlas section an Atlas action asked for (atlas_tab_*): deckhand.atlas opens on it once
 // (serial: a request newer than the one the page last applied).
@@ -380,11 +428,26 @@ atlas_chat_open :: proc() {
 // deck.view.window: the window's own: navigation requests, and while Set up Deckhand is open
 // (focus "setup") what it shows: the agents found (looked for, never run), the main folder set and
 // the one found (core.setup_detect). Never a browser's (web and phone set up no Mac).
-ui_bridge_window_json :: proc(s: ^core.State) -> string {
+ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"atlas_section":`)
 	core.json_quote(&b, ui_bridge_atlas_want.section)
 	fmt.sbprintf(&b, `,"atlas_serial":%d`, ui_bridge_atlas_want.serial)
+	if ui_bridge_requested.id != "" {
+		fmt.sbprintf(&b, `,"request":{{"id":"%s","serial":%d,"tab":%d}}`, ui_bridge_requested.id, ui_bridge_requested.serial, ui_bridge_requested.tab)
+	}
+	if result != "" {
+		strings.write_string(&b, `,"last_result":`)
+		strings.write_string(&b, result)
+	}
+	strings.write_string(&b, `,"default_flags":{`)
+	for h, i in core.Harness {
+		if i > 0 do strings.write_byte(&b, ',')
+		core.json_quote(&b, core.enum_wire_name(h))
+		strings.write_byte(&b, ':')
+		core.json_quote(&b, s.settings.harness_flags[h])
+	}
+	strings.write_byte(&b, '}')
 	if s.focus_widget == "setup" {
 		strings.write_string(&b, `,"setup":{"harnesses":[`)
 		for h, i in core.Harness {
@@ -626,6 +689,69 @@ ui_bridge_refuse :: proc(b: ^UI_Host_Bridge, provider, why: string) -> string {
 	return why
 }
 
+// Both direct actions and intent effects use this path. Copy only Result.data and the
+// outcome, never a confirmation token. A successful no-data command (e.g. set_focus)
+// doesn't overwrite a preview before its consumer has rendered it.
+@(private = "file")
+ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result {
+	id := core.command_type(cmd)
+	res: core.Result
+	spec := core.command_spec(id)
+	if b.cfg.run == nil && b == ui_bridge_live && spec != nil && spec.long_running {
+		if client_lost_refuse() do return core.fail(LOST_NOTE)
+		request: u64
+		if client.sock != nil do res, request = client_call_wait(cmd, CLIENT_WAIT)
+		else do res, request = client_run_with_req_id(cmd)
+		if res.pending && request != 0 && res.remote == 0 {
+			b.query_request, b.query_type, b.query_sock = request, id, rawptr(client.sock)
+		}
+	} else do res = ui_bridge_run(b, cmd)
+	if res.ok && core.replica_process && b == ui_bridge_live do core.ui_control_plane_note(cmd, res)
+	ui_bridge_result(b, id, res)
+	return res
+}
+
+// Only the pending request issued by this window can supply a private result.
+// Finished also carries other callers' events in process, so never capture by type.
+ui_bridge_finished :: proc(ev: core.Event) {
+	b := ui_bridge_live
+	if b == nil || b.query_request == 0 do return
+	f, ok := ev.(core.Finished_Event)
+	if !ok || f.request_id != b.query_request || rawptr(client.sock) != b.query_sock do return
+	b.query_request = 0
+	ui_bridge_result(b, b.query_type, f.result)
+	app.redraw = true
+}
+
+@(private = "file")
+ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result) {
+	if b.cfg.platform == "web" || res.remote != 0 || (res.ok && res.data == "") do return
+	b.query_request = 0
+	out := strings.builder_make(context.temp_allocator)
+	b.result_seq += 1
+	b.pair_until, b.pair_seen = 0, false
+	fmt.sbprintf(&out, `{{"seq":%d,"command":`, b.result_seq)
+	core.json_quote(&out, id)
+	fmt.sbprintf(&out, `,"ok":%v,"error":`, res.ok)
+	core.json_quote(&out, res.error)
+	strings.write_string(&out, `,"data":`)
+	data := "null"
+	if res.data != "" {
+		if canon, valid := uiir.canonical_json(res.data, context.temp_allocator); valid {
+			data = canon
+			if id == "web_pair" {
+				expiry: struct {until: i64}
+				if ok, _ := core.atlas_wire_decode(data, &expiry); ok do b.pair_until = expiry.until
+			}
+		}
+	}
+	strings.write_string(&out, data)
+	strings.write_byte(&out, '}')
+	delete(b.result_json)
+	b.result_json = strings.clone(strings.to_string(out), b.pending.allocator)
+	ui_bridge_window_gen += 1
+}
+
 // Runs one activation by its route (see the top of the file). ok: it ran; why: what refused it.
 ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool, why: string) {
 	switch ev.route {
@@ -637,7 +763,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 		cmd, err := ui_bridge_command(ev.action_id, ev.args, ev.value, ev.event, split)
 		if err != "" do return false, ui_bridge_refuse(b, ev.provider, fmt.tprintf("%s: %s", ev.action_id, err))
 		b.counters.commands += 1
-		res := ui_bridge_run(b, cmd)
+		res := ui_bridge_bundled(b, cmd)
 		return res.ok, res.error
 	case .Event:
 		b.counters.events += 1
@@ -746,7 +872,8 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 			continue
 		}
 		b.counters.effects_run += 1
-		ui_bridge_run(b, cmd)
+		if trust == .Bundled do ui_bridge_bundled(b, cmd)
+		else do ui_bridge_run(b, cmd)
 	}
 }
 
@@ -784,6 +911,27 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 			return ""
 		}
 		return "unknown subfolder"
+	case "search_project":
+		o, _ := args.(json.Object)
+		text, ok := o["text"].(json.String)
+		if !ok {
+			ui_bridge_action_run(id)
+			return ""
+		}
+		if b.cfg.platform == "web" do return "only in the local window"
+		ui_bridge_search_free(&b.search)
+		ui_bridge_window_gen += 1
+		if text == "" do return ""
+		root := core.uv_files_root(state)
+		a := b.pending.allocator
+		creds := core.credential_snapshot(a)
+		if root == "" || root == "/" || root == creds.real_home || core.credential_path_snap(root, &creds) {
+			core.credential_snapshot_free(&creds, a)
+			return "select a project folder"
+		}
+		b.search = {root = strings.clone(root, a), query = strings.clone(string(text), a), creds = creds,
+		            hits = make([dynamic]core.Ui_Search_Match, a), marks = core.credential_mark_cache_init(a)}
+		app.redraw = true
 	case "setup_done":
 		// Set up Deckhand's Finish (deckhand.setup): the main folder, and the sheet closed when it
 		// is set (set_home_dir's UI-only setup: never a field a dispatch's JSON may carry)
@@ -802,6 +950,103 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 
 // Runs a window action for the bridge (action_run; a test replaces it to see what ran).
 ui_bridge_action_run: proc(id: string) = proc(id: string) {action_run(id)}
+
+// Literal content search is an explicit, bundled local action, not a side effect
+// of reading a selector. Yield between files and bound the amount retained.
+UI_Bridge_Search :: struct {
+	root, query: string,
+	next: int,
+	creds: core.Credential_Snapshot,
+	marks: core.Credential_Mark_Cache,
+	hits: [dynamic]core.Ui_Search_Match,
+}
+
+ui_bridge_search_free :: proc(s: ^UI_Bridge_Search) {
+	if s.root == "" do return
+	a := s.hits.allocator
+	for x in s.hits {
+		delete(x.path, a)
+		delete(x.text, a)
+	}
+	delete(s.hits)
+	delete(s.root, a)
+	delete(s.query, a)
+	core.credential_snapshot_free(&s.creds, a)
+	core.credential_mark_cache_free(&s.marks)
+	s^ = {}
+}
+
+ui_bridge_search_step :: proc(s: ^UI_Bridge_Search) {
+	if s.root == "" || s.next < 0 do return
+	if s.root != core.uv_files_root(state) {
+		ui_bridge_search_free(s)
+		return
+	}
+	files := core.fs_project_files(s.root)
+	buf := make([dynamic]u8, context.temp_allocator)
+	started := time.tick_now()
+	before := len(s.hits)
+	for s.next < len(files) && len(s.hits) < 200 {
+		if time.tick_since(started) >= 3 * time.Millisecond do break
+		rel := files[s.next]
+		s.next += 1
+		if rel == "" || core.fs_in_git(rel) || core.wt_secret_name(filepath.base(rel)) do continue
+		path := fmt.tprintf("%s/%s", s.root, rel)
+		if core.credential_path_snap(path, &s.creds, &s.marks) || core.show_secret(path, s.creds.real_home) do continue
+		data, ok := ui_search_text(s.root, path, &s.creds, &s.marks, &buf)
+		if !ok || !strings.contains(string(data), s.query) do continue
+		rest, line := string(data), 0
+		for row in strings.split_lines_iterator(&rest) {
+			line += 1
+			if !strings.contains(row, s.query) do continue
+			a := s.hits.allocator
+			append(&s.hits, core.Ui_Search_Match{strings.clone(path, a), strings.clone(core.cut_utf8(row, 320), a), line})
+			if len(s.hits) == 200 do break
+		}
+	}
+	if before != len(s.hits) do ui_bridge_window_gen += 1
+	if s.next == len(files) || len(s.hits) >= 200 do s.next = -1
+	else do app.redraw = true
+}
+
+@(private = "file")
+ui_search_text :: proc(root, abs_path: string, creds: ^core.Credential_Snapshot, marks: ^core.Credential_Mark_Cache, buf: ^[dynamic]u8) -> ([]u8, bool) {
+	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
+	// Refuse direct file symlinks (O_NOFOLLOW) and never block on FIFOs (O_NONBLOCK).
+	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return nil, false
+	defer posix.close(fd)
+
+	sb: posix.stat_t
+	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, false
+	if sb.st_size <= 0 || i64(sb.st_size) > 1 << 20 do return nil, false
+	if core.credential_inode(u64(sb.st_dev), u64(sb.st_ino), creds.ids) do return nil, false
+
+	// Resolve real path of the open fd to catch symlinked parent directories pointing into
+	// credential or secret folders (fail closed if kernel cannot resolve path).
+	real := core.fd_real_path(fd)
+	if real == "" || !strings.has_prefix(real, root) || len(real) <= len(root) || real[len(root)] != '/' do return nil, false
+	if core.wt_secret_name(filepath.base(real)) || core.fs_in_git(real) do return nil, false
+	if core.show_secret(real, creds.real_home) || core.credential_path_snap(real, creds, marks) do return nil, false
+
+	want := int(sb.st_size)
+	resize(buf, want)
+	got := 0
+	for got < want {
+		n := posix.read(fd, raw_data(buf[got:want]), uint(want - got))
+		if n > 0 {
+			got += int(n)
+			continue
+		}
+		if n == 0 do break
+		if posix.errno() == .EINTR do continue
+		return nil, false
+	}
+	if got <= 0 do return nil, false
+	data := buf[:got]
+	if core.looks_binary(data) do return nil, false
+	return data, true
+}
 
 // ---- the live window ----
 
@@ -841,6 +1086,7 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	if ui_bridge_live == nil do ui_bridge_live_start()
 	b := ui_bridge_live
 	ui_bridge_watch(b)
+	ui_bridge_search_step(&b.search)
 	ui_bridge_sync_views(b, state)
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
@@ -927,6 +1173,12 @@ ui_bridge_field_focus_first :: proc(b: ^UI_Host_Bridge) -> bool {
 	return false
 }
 
+ui_bridge_interactive_rect :: proc(view: u64) -> ([4]f32, bool) {
+	idx, ok := surface_registry.by_view[view]
+	if !ok || !surface_registry.surfaces[idx].interactive do return {}, false
+	return surface_rect(view)
+}
+
 // Each pane's rect from where the tree placed its tab's surface (the terminals fit to them). No
 // session yet: the work area (ui_bridge_work_area), so a launch's first session
 // (app.pending_start) still starts.
@@ -944,7 +1196,7 @@ ui_bridge_live_panes :: proc() {
 	// a pane whose tab is not on screen (Atlas's page stands in for the panes, a zoom hides it) has
 	// none: no press or wheel falls through to a terminal the user cannot see (pane_at, in_pane)
 	for &p in cs.panes {
-		if r, vis := surface_rect(p.active); vis {
+		if r, vis := ui_bridge_interactive_rect(p.active); vis {
 			p.frame = r
 			p.rect = r
 			if c, ok := pane_content_rect(&p); ok do p.rect = c
@@ -954,7 +1206,7 @@ ui_bridge_live_panes :: proc() {
 		}
 	}
 	if t := core.active_tab(); t != nil {
-		if r, vis := surface_rect(t.id); vis {
+		if r, vis := ui_bridge_interactive_rect(t.id); vis {
 			app.pane = r
 			if p := core.session_focused_pane(cs); p != nil {
 				if len(cs.panes) == 0 do p.rect, p.frame = r, r
@@ -989,6 +1241,32 @@ ui_bridge_work_area :: proc(b: ^UI_Host_Bridge) -> (r: [4]f32) {
 
 // The live window's surfaces, after the tree's chrome: the panes' tabs where the tree placed them.
 ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
+	if b := ui_bridge_live; b != nil && b.tree_state.tree != nil {
+		for &entry in surface_registry.surfaces {
+			if !entry.visible || entry.interactive || entry.kind != .Terminal || entry.layer != layer do continue
+			it, ok := b.tree_state.items[entry.node]
+			if !ok || (layer != .Surfaces && it.owner != owner) do continue
+			n := &b.tree_state.tree.nodes[it.index]
+			if !uit_trusted(b.tree_state.tree, n) || .Mirror not_in n.flags || n.surface.view_kind != 1 do continue
+			if _, tab, _ := find_tab(entry.view); tab == nil do continue
+			clip := entry.clip
+			if clip.z < 1 || clip.w < 1 do continue
+			if v := term_view_of(entry.view); v != nil && v.gt != nil {
+				// Borrow the rendered grid, not the interactive view's input geometry.
+				// Never fit the PTY to Peek, even when its real pane is off screen.
+				mirror := v^
+				mirror.x, mirror.y, mirror.w, mirror.h = entry.rect.x, entry.rect.y, entry.rect.z, entry.rect.w
+				mirror.focused = false
+				sgl.end()
+				sgl.scissor_rect(i32(clip.x), i32(clip.y), i32(clip.z), i32(clip.w), true)
+				sgl.begin_quads()
+				term_draw(&mirror)
+				sgl.end()
+				sgl.scissor_rect(0, 0, 1 << 15, 1 << 15, true)
+				sgl.begin_quads()
+			}
+		}
+	}
 	if layer != .Surfaces do return
 	t := active_view()
 	typing := state.focus_widget == "" && !ui_bridge_field_focused()

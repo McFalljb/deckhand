@@ -73,10 +73,10 @@ bell_sound_step :: proc(g: core.Bell_Group) -> core.Set_Bell {
 }
 bell_sound_detail :: proc(g: core.Bell_Group) -> string {return core.BELL_SOUND_LABELS[core.bell_sound_of(state.settings, g)]}
 
-// A Default flags row's hint: the line as set, or none.
+// A Default flags row's hint: never echo possibly sensitive flags into the shared action list.
 flags_default_hint :: proc(h: core.Harness) -> string {
 	if state.settings.harness_flags[h] == "" do return "None · added before a tab's own flags, in the tabs you start"
-	return fmt.tprintf("%s · before a tab's own flags", state.settings.harness_flags[h])
+	return "Configured · before a tab's own flags"
 }
 
 SORT_SHORT := [core.Sort_By]string{.Recent = "Recent", .Name = "Name", .Created = "Created", .Attention = "Attention"}
@@ -234,6 +234,23 @@ ACTIONS := [?]Action {
 		if cs == nil || cs.missing || !core.copilot_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Copilot}, true
 	}},
+	// The picker consumes the request once (window.request.serial), then runs the
+	// chosen harness command with the user's flags. Opening it never starts an agent.
+	{id = "new_session_flags", label = "New session with flags…", make = proc() -> (core.Command, bool) {
+		return core.Set_Focus{"picker"}, core.find_project(state.selected_project) != nil
+	}, prepare = proc() {ui_bridge_request("new_session_flags")}},
+	{id = "new_claude_tab_flags", label = "New Claude tab with flags…", make = proc() -> (core.Command, bool) {
+		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing
+	}, prepare = proc() {ui_bridge_request("new_claude_tab_flags")}},
+	{id = "new_codex_tab_flags", label = "New Codex tab with flags…", make = proc() -> (core.Command, bool) {
+		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing
+	}, prepare = proc() {ui_bridge_request("new_codex_tab_flags")}},
+	{id = "new_agy_tab_flags", label = "New Antigravity tab with flags…", make = proc() -> (core.Command, bool) {
+		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing
+	}, prepare = proc() {ui_bridge_request("new_agy_tab_flags")}},
+	{id = "new_copilot_tab_flags", label = "New Copilot tab with flags…", make = proc() -> (core.Command, bool) {
+		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing
+	}, prepare = proc() {ui_bridge_request("new_copilot_tab_flags")}},
 	{id = "claude_held_send", label = "Claude: send the waiting message now", make = proc() -> (core.Command, bool) {
 		t := core.active_tab()
 		if t == nil do return nil, false
@@ -827,6 +844,27 @@ ACTIONS := [?]Action {
 	{id = "term_next_prompt", label = "Next prompt", keys = "⇧⌘↓", make = proc() -> (core.Command, bool) {
 		return nil, term_search_target() != nil
 	}, ui = proc() {term_jump_prompt(term_search_target(), 1)}},
+	{id = "search_project", label = "Search in project…", keys = "⇧⌘F", make = proc() -> (core.Command, bool) {
+		return core.Set_Focus{"project_search"}, core.uv_files_root(state) != ""
+	}},
+	{id = "goto_symbol", label = "Go to symbol…", keys = "⇧⌘O", make = proc() -> (core.Command, bool) {
+		e := active_editor()
+		return nil, e != nil && e.view == .File && e.refused == "" && !e.image_tab
+	}, ui = proc() {
+		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
+		ed_outline_toggle(active_editor(), {app.pane.x, app.pane.y}, false)
+	}},
+	{id = "peek_next_needing_you", label = "Peek at next needing you", keys = "⌃⌥⌘A", make = proc() -> (core.Command, bool) {
+		return lua_focus("fleet")
+	}, prepare = proc() {
+		_, tab := core.next_needing_target()
+		ui_bridge_request("peek_next_needing_you", tab != nil ? tab.id : 0)
+	}},
+	{id = "files_reveal_active", label = "Reveal active file in Files", make = proc() -> (core.Command, bool) {
+		e := active_editor()
+		if e == nil || e.view != .File do return nil, false
+		return core.Files_Reveal{path = e.path}, true
+	}, prepare = proc() {ui_do(core.Set_Left_Tab{tab = .Files})}},
 	{id = "goto_line", label = "Go to line…", keys = "⌘L", make = proc() -> (core.Command, bool) {
 		e := active_editor()
 		if e == nil || e.refused != "" || md_preview_for(e) != nil do return nil, false

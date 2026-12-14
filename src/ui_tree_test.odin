@@ -2029,3 +2029,47 @@ ui_tree_submit_sends_typed_change :: proc(t: ^testing.T) {
 	uitt_frames(&s, &t1)
 	testing.expect_value(t, len(evs), 1)
 }
+
+@(test)
+ui_tree_read_only_peek_and_doc :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Dialog, flags = {.Modal}, layout = {w = {kind = .Fixed, v = 500}, h = {kind = .Fixed, v = 300}}}, {key = "fleet"})
+	uiir.builder_leaf(&b, {kind = .Surface, flags = {.Mirror}, layout = {h = {kind = .Fixed, v = 200}}, surface = {kind = .Terminal, view = 907, view_kind = 1}}, {key = "peek"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	cmds, ok, err := uitt_frames(&s, &tree)
+	testing.expectf(t, ok && !strings.contains(uitt_texts(cmds), "Shown in another pane"), "Peek: %s", err)
+	r, vis := surface_rect(907)
+	_, interactive := ui_bridge_interactive_rect(907)
+	testing.expect(t, vis && r.w > 0 && !interactive, "peek has a rect but cannot resize or take over a pane")
+	paint := false
+	for layer in surface_registry.layers do if layer.layer == .Modal && layer.surfaces do paint = true
+	testing.expect(t, paint, "paint on top of Fleet, not under it")
+	old := editors
+	editors = make(map[u64]^Editor, context.temp_allocator)
+	defer editors = old
+	e := Editor{doc = 75}
+	editors[77] = &e
+	cs := core.Open_Session{panes = make([dynamic]core.Pane, context.temp_allocator)}
+	append(&cs.panes, core.Pane{active = 77})
+	testing.expect_value(t, surface_doc_tab(&cs, 75), u64(77))
+	testing.expect_value(t, surface_doc_tab(&cs, 77), u64(0))
+}
+
+@(test)
+ui_tree_dock_atlas_contrast :: proc(t: ^testing.T) {
+	for look in core.Theme_Id do for light in ([]bool{false, true}) {
+		th := light ? &THEMES_LIGHT[look] : &THEMES[look]
+		for bg in ([2]core.Rgba{th.dock_bg, th.dock_sel}) do testing.expectf(t, core.contrast_ratio(th.dock_accent, bg) >= 4.5, "%v dock accent", look)
+		for bg in ([2]core.Rgba{th.atlas_bg, th.atlas_sel}) do testing.expectf(t, core.contrast_ratio(th.atlas_accent, bg) >= 4.5, "%v atlas accent", look)
+		cfg := theme_font_config(th)
+		testing.expect(t, cfg.ui_family == DEFAULT_UI_FAMILY && cfg.mono_families[0] == th.font_family)
+	}
+}

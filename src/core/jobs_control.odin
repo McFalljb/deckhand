@@ -121,7 +121,7 @@ job_caller_label :: proc(c: Caller) -> string {
 
 // The commands that create, edit, delete, run, stop or pause jobs (Decision 2: a job's Deckhand
 // connection never does). Reading them (job_list, job_runs, job_open) stays allowed.
-JOB_COMMANDS := [?]string{"job_create", "job_save", "job_delete", "job_set_enabled", "job_run_now", "job_stop", "jobs_pause", "jobs_resume", "job_mark_read", "job_sheet", "set_pi_path", "set_job_limits"}
+JOB_COMMANDS := [?]string{"job_create", "job_save", "job_delete", "job_set_enabled", "job_owner_reassign", "job_run_now", "job_stop", "jobs_pause", "jobs_resume", "job_mark_read", "job_sheet", "set_pi_path", "set_job_limits"}
 
 job_command_type :: proc(type: string) -> bool {
 	for x in JOB_COMMANDS do if x == type do return true

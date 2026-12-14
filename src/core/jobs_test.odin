@@ -576,3 +576,171 @@ jobs_first_check_waits_for_jobs_dir_then_retires_and_latches :: proc(t: ^testing
 	jobs_check(now + 60)
 	testing.expect(t, !jobs_any_running(), "subsequent jobs_check does not launch retired job")
 }
+
+// job_owner_reassign (W11): only the note's owner (for_project:) moves; its folder (where it
+// runs), its id and so every run's run_dir stay. A project by id needs no folder from a browser;
+// an unknown project or job is refused with the note unchanged; the user's only.
+@(test)
+job_owner_reassign_keeps_the_run_target :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t)
+	ui := Caller{kind = .UI}
+	web := fmt.aprintf("%s/web", fx.home)
+	os.make_directory_all(web)
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = web, name = strings.clone("web")})
+	work := fmt.tprintf("%s/work", fx.dir)
+	r := run_command(Job_Create{name = "Nightly", schedule = "manual", prompt = "Check.", folder = work}, ui)
+	testing.expect(t, r.ok, r.error)
+	run_command(Jobs_Sync{})
+	if !testing.expect_value(t, len(state.jobs), 1) do return
+	id := strings.clone(state.jobs[0].id, context.temp_allocator)
+	path := strings.clone(state.jobs[0].path, context.temp_allocator)
+	folder := strings.clone(state.jobs[0].folder, context.temp_allocator)
+	run_dir := strings.clone(job_data_dir(id), context.temp_allocator)
+	note :: proc(path: string) -> string {
+		d, _ := os.read_entire_file(path, context.temp_allocator)
+		return string(d)
+	}
+	before := note(path)
+	// refusals: the note stays as it was
+	testing.expect(t, !run_command(Job_Owner_Reassign{job = id, project_id = 99}, ui).ok, "an unknown project")
+	testing.expect(t, !run_command(Job_Owner_Reassign{job = "nope", owner = "atlas"}, ui).ok, "an unknown job")
+	testing.expect(t, !run_command(Job_Owner_Reassign{job = id, owner = "~/no/such/project"}, ui).ok, "an owner that names no project")
+	testing.expect(t, !run_command(Job_Owner_Reassign{job = id, owner = "atlas"}, Caller{kind = .Control}).ok, "the user's only")
+	testing.expect_value(t, note(path), before)
+	cases := [?]struct {
+		cmd:   Job_Owner_Reassign,
+		owner: Job_Owner_Kind,
+		line:  string,
+	}{
+		{{job = id, project_id = 1}, .Project, "for_project: ~/web"},
+		{{job = id, owner = "chats"}, .Chats, "for_project: chats"},
+		{{job = id, owner = "none"}, .Other, "for_project: none"},
+	}
+	for c in cases {
+		rr := run_command(c.cmd, ui)
+		testing.expectf(t, rr.ok, "%v: %s", c.cmd, rr.error)
+		run_command(Jobs_Sync{})
+		row := state.jobs[0]
+		testing.expectf(t, strings.contains(note(path), c.line), "%v: %s", c.cmd, note(path))
+		testing.expectf(t, row.owner == c.owner, "%v: owner %v", c.cmd, row.owner)
+		testing.expect_value(t, row.id, id)
+		testing.expect_value(t, row.folder, folder)
+		testing.expect_value(t, job_data_dir(row.id), run_dir)
+	}
+	// the same owner again: nothing changes
+	again := note(path)
+	_, changed := jobs_apply(Job_Owner_Reassign{job = id, owner = "none"}, ui)
+	testing.expect(t, !changed && note(path) == again, "no change, no write")
+}
+
+// A note without its frontmatter's for_project: line (what job_owner_reassign may change).
+@(private = "file")
+note_minus_for_project :: proc(text: string) -> string {
+	_, _, front_end, ok := note_split(text)
+	if !ok do return text
+	b := strings.builder_make(context.temp_allocator)
+	for l, i in strings.split_after(text[:front_end], "\n", context.temp_allocator) {
+		if i > 0 && strings.has_prefix(l, "for_project:") do continue
+		strings.write_string(&b, l)
+	}
+	strings.write_string(&b, text[front_end:])
+	return strings.to_string(b)
+}
+
+// job_owner_reassign changes the note's for_project: line and no other byte, whatever the note
+// (one the job sheet writes, more steps than it lists, a ## Recent runs between steps, the legacy
+// shape, CRLF, with or without a for_project: line), for every owner; reassigning twice is the
+// same as once; Atlas, Chats and none need no main folder (only job_create's folder does).
+@(test)
+job_owner_reassign_changes_only_its_line :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved := state
+	defer state = saved
+	state = {}
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	web := strings.concatenate({home, "/work/web"}, context.temp_allocator)
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = web})
+	testing.expect_value(t, folder_of(.Atlas), "") // no main folder
+	FRONT :: "---\nid: own1\nenabled: true\nschedule: manual\nfolder: ~/work/api\n# a comment\naccess: read\n"
+	RECENT :: "## Recent runs\n" + RECENT_MARKER + "\n- 2026-12-09 ok\n"
+	many := strings.builder_make(context.temp_allocator)
+	strings.write_string(&many, FRONT + "---\n# Many\n\n")
+	for k in 0 ..< JOB_STEPS_MAX + 1 do fmt.sbprintf(&many, "## Prompt: s%d\nStep %d.\n\n", k, k)
+	split := FRONT + "for_project: \"~/x\"\n---\n# Split\n\n## Prompt: a\nx\n\n" + RECENT + "\n## Prompt: b\ny\n" // a ## Recent runs between steps
+	crlf, _ := strings.replace_all(split, "\n", "\r\n", context.temp_allocator)
+	notes := [?]string{
+		job_template("own2", "Simple", "daily 09:00", "Check.", "~/work/api", "2026-12-14"), // as job_create writes it
+		job_template("own3", "Owned", "manual", "Check.", "~/work/api", "2026-12-14", "chats"),
+		strings.to_string(many), // more steps than the sheet lists
+		split,
+		FRONT + "---\n# Legacy\n\n## Script: findings\n```sh\ncollect\n```\n\n## Handoff\nFix {key}.\n", // the legacy shape
+		crlf,
+	}
+	OWNERS :: [?][2]string{{"atlas", "atlas"}, {"Chats", "chats"}, {"none", "none"}, {"~/work/web", "~/work/web"}, {"web", "~/work/web"}, {"", ""}}
+	n := 0
+	for note in notes {
+		before := job_parse(note, "/n/jobs/x.md", context.temp_allocator)
+		for o in OWNERS {
+			out, err := job_owner_reassign(note, o[0])
+			if !testing.expectf(t, err == "", "%q: %s", o[0], err) do continue
+			testing.expectf(t, note_minus_for_project(out) == note_minus_for_project(note), "%q: only for_project: changed:\n%s\n---- was:\n%s", o[0], out, note)
+			vals, _, ok := note_front_values(out)
+			testing.expectf(t, ok && (vals["for_project"] or_else "") == o[1], "%q: for_project is %q: %v", o[0], o[1], vals)
+			again, _ := job_owner_reassign(out, o[0])
+			testing.expect(t, again == out, "idempotent")
+			after := job_parse(out, "/n/jobs/x.md", context.temp_allocator)
+			testing.expect(t, after.folder == before.folder && after.id == before.id && after.err == before.err, "its folder and id stay (so every run's run_dir)")
+			n += 1
+		}
+	}
+	testing.expect_value(t, n, len(notes) * len(OWNERS))
+	// refusals: no such project, a note without a frontmatter
+	_, err := job_owner_reassign(notes[0], "~/no/such/project")
+	testing.expect(t, err != "", "an owner that names no project")
+	_, err = job_owner_reassign("# no frontmatter\n", "atlas")
+	testing.expect(t, err != "", "a note without a frontmatter")
+}
+
+// job_create's project_id names one project of two that share a folder name (a name could not:
+// "several projects have this name"); it is written as that project's folder; an unknown id is
+// refused with nothing written.
+@(test)
+job_create_by_project_id :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t)
+	ui := Caller{kind = .UI}
+	a := fmt.aprintf("%s/a/app", fx.home)
+	b := fmt.aprintf("%s/b/app", fx.home)
+	for d in ([]string{a, b}) do os.make_directory_all(d)
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = a}, Project{id = 2, group = .Projects, cwd = b})
+	testing.expect(t, !run_command(Job_Create{name = "By name", for_project = "app"}, ui).ok, "by name: ambiguous")
+	testing.expect(t, !run_command(Job_Create{name = "Nobody", project_id = 99}, ui).ok, "an unknown project")
+	r := run_command(Job_Create{name = "Lint", schedule = "manual", prompt = "Lint.", project_id = 2}, ui)
+	if !testing.expect(t, r.ok, r.error) do return
+	run_command(Jobs_Sync{})
+	if !testing.expect_value(t, len(state.jobs), 1) do return
+	d, _ := os.read_entire_file(state.jobs[0].path, context.temp_allocator)
+	testing.expectf(t, strings.contains(string(d), "for_project: ~/b/app") && strings.contains(string(d), "folder: ~/b/app"), "project 2's folder: %s", string(d))
+	o := job_owner_of(state.jobs[0], owner_projects())
+	testing.expect(t, o.kind == .Project && o.project == 2, "owned by project 2")
+}
+
+// The job rows rebuilt (Jobs_Sync with a change) move ui_control_plane_rev, so deck.view's jobs
+// is sent again even when the change is only the scheduler's.
+@(test)
+jobs_sync_moves_the_control_plane :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t)
+	saved := ui_control_plane_rev
+	defer ui_control_plane_rev = saved
+	r := run_command(Job_Create{name = "Nightly", schedule = "manual", prompt = "Check.", folder = fmt.tprintf("%s/work", fx.dir)}, Caller{kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	before := ui_control_plane_rev
+	run_command(Jobs_Sync{})
+	testing.expect(t, ui_control_plane_rev > before, "the rows changed: the views follow")
+	before = ui_control_plane_rev
+	run_command(Jobs_Sync{})
+	testing.expect_value(t, ui_control_plane_rev, before) // nothing changed: nothing moves
+}

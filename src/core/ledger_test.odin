@@ -2261,3 +2261,23 @@ ledger_small_scope_recovery :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, sometimes, bit_set[Witness]{.Restoring, .Held, .Released, .Both, .Eviction, .Alias, .Offline, .Recovered})
 }
+
+// ledger_changes_list (deck.view's Ship's Log, ui_control_plane.odin) is Ledger_List's answer for
+// this Mac's user without its entries: the same changes (newest first, at most limit), and no
+// entry, so no prev_snapshot is encoded however large the ledger.
+@(test)
+ledger_changes_list_skips_the_entries :: proc(t: ^testing.T) {
+	root := lt_home(t, "changes-only")
+	dir := lt_sub(root, "d")
+	_ = lt_group(t, dir, "g", 3)
+	full, _ := apply_ledger_list({limit = 2}, {kind = .UI})
+	testing.expect(t, full.ok && strings.contains(full.data, `"prev_snapshot_path":`), "a full list carries the entries' snapshots")
+	r := ledger_changes_list(2)
+	testing.expect(t, r.ok, r.error)
+	testing.expectf(t, !strings.contains(r.data, "prev_snapshot") && strings.contains(r.data, `"entries":[]`), "no entry: %s", r.data)
+	strip :: proc(s: string) -> string {return s[strings.index(s, `"changes":`):]}
+	testing.expect_value(t, strip(r.data), strip(full.data))
+	l: Atlas_Wire_Ledger_List
+	ok, err := atlas_wire_decode(r.data, &l)
+	testing.expectf(t, ok && len(l.changes) == 2 && len(l.entries) == 0, "decodes as Ledger_List's answer: %s", err)
+}

@@ -25,6 +25,8 @@ atlas_live_state_sync :: proc() {
 	rev_err := hh.paused ? hh.reason : ""
 	apm := hh.auth_paused_model
 	if state.atlas_pending != pending || state.memory_indexing != indexing || state.memory_sync_gen != sync_gen || state.review_provider_error != rev_err || state.auth_paused_model != apm {
+		// a proposal or mod came or went, or a memory sync finished: Atlas's lists (deck.view) moved
+		if state.atlas_pending != pending || state.memory_sync_gen != sync_gen do ui_control_plane_bump({.Atlas})
 		state.atlas_pending = pending
 		state.memory_indexing = indexing
 		state.memory_sync_gen = sync_gen
@@ -53,6 +55,7 @@ atlas_overview_apply :: proc(c: Atlas_Overview, caller: Caller) -> (Result, bool
 	// Keep live state fields in sync whenever overview is queried.
 	indexing, docs, chunks, db_bytes := memory_index_stats_read()
 	if state.atlas_pending != total_pending || state.memory_indexing != indexing {
+		if state.atlas_pending != total_pending do ui_control_plane_bump({.Atlas})
 		state.atlas_pending = total_pending
 		state.memory_indexing = indexing
 		window_state_changed()

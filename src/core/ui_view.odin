@@ -18,6 +18,7 @@ package core
 // Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly and
 // the hosts canonicalize the JSON (uiir.canonical_json).
 
+import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
@@ -45,10 +46,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "workspaces":
 		uv_u(&b, `{"selected":`, s.selected_project)
 		strings.write_string(&b, `,"items":[`)
+		bases := uv_project_bases(s)
 		for &p, i in s.projects {
 			if i > 0 do strings.write_byte(&b, ',')
 			uv_u(&b, `{"id":`, p.id)
-			uv_s(&b, `,"label":`, p.label)
+			uv_s(&b, `,"label":`, uv_project_label(&p, bases, paths))
 			uv_s(&b, `,"name":`, p.name)
 			uv_u(&b, `,"machine":`, p.machine)
 			uv_b(&b, `,"missing":`, p.missing)
@@ -333,16 +335,20 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `,"last_at":`, u64(max(j.last_at, 0)))
 			uv_u(&b, `,"next_due":`, u64(max(j.next_due, 0)))
 			uv_s(&b, `,"progress":`, j.progress)
-			uv_s(&b, `,"owner":`, j.owner_name)
+			uv_s(&b, `,"owner":`, uv_label(j.owner_name, paths)) // a project's shown name: its label (a path) when two share a name
+			uv_job(&b, s, &j, cp, paths)
 			strings.write_byte(&b, '}')
 		}
-		strings.write_string(&b, "]}")
+		strings.write_byte(&b, ']')
+		uv_jobs(&b, s, cp, paths)
+		strings.write_byte(&b, '}')
 	case "atlas":
 		uv_u(&b, `{"pending":`, u64(max(s.atlas_pending, 0)))
 		uv_b(&b, `,"memory_indexing":`, s.memory_indexing)
 		uv_b(&b, `,"paused":`, s.review_provider_error != "" || s.auth_paused_model != "")
 		uv_u(&b, `,"unread":`, u64(max(s.agent.unread, 0)))
 		uv_b(&b, `,"open":`, s.home_open)
+		uv_atlas(&b, s, cp, paths)
 		strings.write_byte(&b, '}')
 	case "settings":
 		// a whitelist: never harness_flags (they may hold a secret), never the confirm policies
@@ -707,6 +713,32 @@ uv_base :: proc(path: string) -> string {
 	return path
 }
 
+// What project_display_bases counts, over s (not the global State): the listed projects without a
+// rename, by their folder's name. Every such project counts (the sidebar also leaves out hidden
+// ones): at worst a project shows its label, which uv_project_label keeps from a browser.
+@(private = "file")
+uv_project_bases :: proc(s: ^State) -> map[string]Project_Display_Base {
+	bases := make(map[string]Project_Display_Base, context.temp_allocator)
+	for &q in s.projects {
+		if q.group != .Projects || q.name != "" do continue
+		base := filepath.base(q.cwd)
+		if cur, ok := bases[base]; ok {
+			if cur.id != q.id do bases[base] = {count = cur.count + 1, id = cur.id}
+		} else {
+			bases[base] = {count = 1, id = q.id}
+		}
+	}
+	return bases
+}
+
+// A project's name as the sidebar shows it (project_display_cached: its rename, else its folder's
+// name, else (two of one name) its label), never Project.label as it is: that is its folder
+// (short_label), so a browser or a hub gets only the folder's last part.
+@(private = "file")
+uv_project_label :: proc(p: ^Project, bases: map[string]Project_Display_Base, paths: bool) -> string {
+	return uv_label(project_display_cached(p^, bases), paths)
+}
+
 // An account's label for a scope: a label that is a folder (two accounts of one name: the later
 // is labelled by its folder, path_tilde) is its folder's name for a browser or a hub.
 @(private = "file")
@@ -1015,7 +1047,8 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	strings.write_string(b, `],"project":`)
 	if cp.has_project {
 		label := ""
-		for &p in s.projects do if p.id == cp.project do label = p.label != "" ? p.label : p.name
+		bases := uv_project_bases(s)
+		for &p in s.projects do if p.id == cp.project do label = uv_project_label(&p, bases, paths)
 		uv_u(b, `{"id":`, cp.project)
 		uv_s(b, `,"label":`, label)
 		uv_s(b, `,"harness":`, cp.harness)
@@ -1042,7 +1075,7 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	for &w, i in cp.workspaces {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_u(b, `{"project":`, w.project)
-		uv_s(b, `,"label":`, w.label != "" ? w.label : paths ? w.key : uv_base(w.key))
+		uv_s(b, `,"label":`, w.label != "" ? uv_label(w.label, paths) : paths ? w.key : uv_base(w.key))
 		if paths do uv_s(b, `,"key":`, w.key)
 		strings.write_byte(b, '}')
 	}
@@ -1086,7 +1119,7 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	for &l, i in cp.links {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_u(b, `{"project":`, l.project)
-		uv_s(b, `,"label":`, l.label != "" ? l.label : paths ? l.link.project_id : uv_base(l.link.project_id))
+		uv_s(b, `,"label":`, l.label != "" ? uv_label(l.label, paths) : paths ? l.link.project_id : uv_base(l.link.project_id))
 		if paths do uv_s(b, `,"key":`, l.link.project_id)
 		uv_s(b, `,"template":`, l.link.template_id)
 		uv_s(b, `,"mode":`, l.link.mode)
@@ -1217,4 +1250,356 @@ uv_access :: proc(b: ^strings.Builder, cp: ^Ui_Control_Plane, paths: bool) {
 		strings.write_byte(b, '}')
 	}
 	strings.write_string(b, "]}")
+}
+
+// ---- W11 automation: Atlas (D10, with the Ship's Log) and Jobs (D11) ----
+
+// A number that may be negative or fractional, as a whole number (minutes, rates: display only).
+@(private = "file")
+uv_n :: proc(b: ^strings.Builder, key: string, v: f64) {
+	uv_u(b, key, v > 0 ? u64(v + 0.5) : 0)
+}
+
+// A text the user reads in a list: its secrets redacted (redact_secrets), and for a browser or
+// a hub its paths by their last part (uv_text).
+@(private = "file")
+uv_red :: proc(text: string, paths: bool) -> string {
+	if text == "" do return ""
+	return uv_text(redact_secrets(text), paths)
+}
+
+// Atlas's home tab (its pi, the Chat's terminal): the Home session's first pi tab (0 = none).
+@(private = "file")
+uv_atlas_tab :: proc(s: ^State) -> (session, tab: u64) {
+	for &os in s.open_sessions {
+		if !os.home && os.id != s.home do continue
+		for &t in os.tabs do if _, is := t.kind.(Pi_Tab); is do return os.id, t.id
+		return os.id, 0
+	}
+	return s.home, 0
+}
+
+// The proposal kinds the Inbox acts on; every other kind (a retired one, #619-#621, or one this
+// core does not know) is a dismiss-only card.
+@(private = "file")
+uv_proposal_active :: proc(kind: string) -> bool {
+	return proposal_is_active_kind(kind)
+}
+
+@(private = "file")
+uv_case_group :: proc(c: ^Atlas_Wire_Case) -> string {
+	if c.muted do return "muted"
+	if !atlas_case_is_open_status(c.status) do return "closed"
+	return "open"
+}
+
+@(private = "file")
+uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bool) {
+	st := &s.settings
+	a := &cp.atlas
+	session, tab := uv_atlas_tab(s)
+	uv_s(b, `,"name":`, st.agent_name != "" ? st.agent_name : AGENT_NAME_DEFAULT)
+	uv_u(b, `,"session":`, session)
+	uv_u(b, `,"tab":`, tab)
+	uv_b(b, `,"gathered":`, cp.gathered)
+	uv_b(b, `,"health":{"paused":`, s.review_provider_error != "" || s.auth_paused_model != "")
+	uv_s(b, `,"model":`, s.auth_paused_model)
+	uv_s(b, `,"error":`, uv_red(s.review_provider_error, paths))
+	uv_s(b, `},"safety":{"dial_mods":`, enum_wire_name(st.dial_mods))
+	uv_s(b, `,"dial_atlas_memory":`, enum_wire_name(st.dial_atlas_memory))
+	uv_s(b, `,"dial_atlas_skills":`, enum_wire_name(st.dial_atlas_skills))
+	uv_b(b, `,"atlas_learns":`, st.atlas_learns)
+	uv_b(b, `,"learning_paused":`, st.learning_paused)
+	uv_b(b, `,"mods_enabled":`, st.mods_enabled)
+	uv_b(b, `,"mods_paused":`, st.mods_paused)
+	strings.write_byte(b, '}')
+	// the Inbox
+	uv_s(b, `,"inbox":{"error":`, uv_red(a.proposals_error, paths))
+	uv_u(b, `,"count":`, u64(max(a.proposals.count, 0)))
+	strings.write_string(b, `,"items":[`)
+	for &p, i in a.proposals.proposals {
+		if i > 0 do strings.write_byte(b, ',')
+		active := uv_proposal_active(p.kind)
+		uv_s(b, `{"id":`, p.id)
+		uv_s(b, `,"kind":`, p.kind)
+		uv_b(b, `,"retired":`, !active)
+		uv_s(b, `,"summary":`, uv_red(p.summary, paths))
+		uv_u(b, `,"created_ts":`, u64(max(p.created_ts, 0)))
+		// a retired card is body-less: its id, kind and summary to dismiss it by, nothing else
+		if !active {
+			strings.write_byte(b, '}')
+			continue
+		}
+		uv_s(b, `,"why":`, uv_red(p.why, paths))
+		uv_s(b, `,"case_id":`, p.case_id)
+		uv_s(b, `,"scope":`, uv_red(proposal_format_inline_scope(p.scope_projects, p.scope_harnesses, p.scope_models), paths))
+		uv_u(b, `,"seen_sessions":`, u64(max(p.seen_sessions, 0)))
+		uv_s(b, `,"provenance":`, p.is_pattern ? "pattern" : p.case_id != "" ? "case" : "atlas")
+		uv_s(b, `,"delivery":`, uv_red(p.delivery, paths))
+		uv_s(b, `,"target":`, uv_base(p.target_file))
+		uv_s(b, `,"preview":`, uv_red(p.preview, paths))
+		uv_s(b, `,"conflict":`, uv_red(p.conflict_note, paths))
+		uv_s(b, `,"similar":`, uv_red(p.similar_to, paths))
+		switch p.kind {
+		case "policy":
+			uv_s(b, `,"policy":{"kind":`, p.policy_kind)
+			uv_s(b, `,"rule":`, uv_red(p.policy_rule, paths))
+			uv_u(b, `,"threshold":`, u64(max(p.policy_threshold, 0)))
+			uv_b(b, `,"shadow":`, p.policy_shadow_mode)
+			uv_u(b, `,"would_fire":`, u64(max(p.check_would_fire, 0)))
+			uv_u(b, `,"sessions":`, u64(max(p.check_total_sessions, 0)))
+			uv_b(b, `,"enough_data":`, p.check_enough_data)
+			uv_s(b, `,"check":`, uv_red(p.check_summary, paths))
+			strings.write_byte(b, '}')
+		case "customization":
+			uv_s(b, `,"custom":`, p.custom_cmd_type) // the command's type only: never its arguments
+		case "fix_brief":
+			f := &p.payload
+			uv_s(b, `,"fix":{"target_kind":`, f.fix_target_kind)
+			uv_s(b, `,"target_name":`, uv_red(f.fix_target_name, paths))
+			uv_s(b, `,"cause":`, uv_red(f.fix_cause, paths))
+			uv_b(b, `,"core_stamped":`, f.fix_core_stamped)
+			uv_b(b, `,"unverified":`, f.fix_unverified_source)
+			uv_u(b, `,"evidence":`, u64(len(f.fix_evidence_refs)))
+			strings.write_byte(b, '}')
+		}
+		if p.linked_case.case_id != "" {
+			c := &p.linked_case
+			uv_s(b, `,"case":{"id":`, c.case_id)
+			uv_s(b, `,"title":`, uv_red(c.title, paths))
+			uv_s(b, `,"status":`, c.status)
+			uv_u(b, `,"tier":`, u64(max(c.severity_tier, 0)))
+			uv_s(b, `,"watching":`, uv_red(c.watching, paths))
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, '}')
+	}
+	uv_u(b, `]},"undo":{"change_id":`, cp.undo_area == "atlas" ? cp.undo_change : 0)
+	// Insights: Cases and Loop v4 Findings
+	uv_s(b, `},"cases":{"error":`, uv_red(a.cases_error, paths))
+	uv_u(b, `,"total":`, u64(max(a.cases.total, 0)))
+	uv_u(b, `,"muted":`, u64(max(a.cases.muted_count, 0)))
+	strings.write_string(b, `,"items":[`)
+	for &c, i in a.cases.cases {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"id":`, c.case_id)
+		uv_s(b, `,"title":`, uv_red(c.title, paths))
+		uv_s(b, `,"summary":`, uv_red(c.summary, paths))
+		uv_s(b, `,"cause":`, uv_red(c.cause, paths))
+		uv_s(b, `,"status":`, c.status)
+		uv_s(b, `,"group":`, uv_case_group(&c))
+		uv_s(b, `,"source":`, c.source_kind)
+		uv_u(b, `,"tier":`, u64(max(c.severity_tier, 0)))
+		uv_u(b, `,"occurrences":`, u64(max(c.current_hits, c.distinct_root_sessions, 0)))
+		uv_u(b, `,"sessions":`, u64(max(c.distinct_root_sessions, 0)))
+		uv_u(b, `,"projects":`, u64(max(c.distinct_projects, 0)))
+		uv_n(b, `,"friction_minutes":`, c.friction_minutes)
+		uv_u(b, `,"first_seen_ts":`, u64(max(c.first_seen_ts, 0)))
+		uv_u(b, `,"last_seen_ts":`, u64(max(c.last_seen_ts, 0)))
+		uv_u(b, `,"evidence":`, u64(len(c.evidence_refs)))
+		uv_s(b, `,"evidence_summary":`, uv_red(c.last_finding_summary != "" ? c.last_finding_summary : c.actual, paths))
+		uv_s(b, `,"verdict":`, c.last_verdict)
+		uv_s(b, `,"confidence":`, c.last_confidence)
+		uv_b(b, `,"investigating":`, c.status == "investigating" || c.investigate_started_ts != 0)
+		uv_b(b, `,"muted":`, c.muted)
+		uv_u(b, `,"mute_expires_ts":`, u64(max(c.mute_expires_ts, 0)))
+		uv_b(b, `,"breakage":`, c.severity_tier == 1) // never muted (atlas_case_mute refuses it)
+		uv_s(b, `,"target_kind":`, c.target_kind)
+		uv_s(b, `,"target_name":`, uv_red(c.target_name, paths))
+		uv_u(b, `,"origin_project":`, c.origin_project_id)
+		fix := c.core_stamped && !c.unverified_source && atlas_case_is_open_status(c.status)
+		uv_b(b, `,"fix_session":`, fix)
+		uv_b(b, `,"fix_isolated":`, fix && paths) // an isolated worktree: this Mac's user only
+		uv_b(b, `,"unverified":`, c.unverified_source)
+		uv_s(b, `,"proposal":`, c.linked_proposal_id)
+		uv_u(b, `,"applied_change_id":`, c.applied_change_id)
+		strings.write_byte(b, '}')
+	}
+	uv_s(b, `]},"findings":{"error":`, uv_red(a.findings_error, paths))
+	strings.write_string(b, `,"items":[`)
+	for &f, i in a.findings.findings {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"id":`, f.id)
+		uv_u(b, `,"v":`, f.v)
+		uv_s(b, `,"title":`, uv_red(f.title, paths))
+		uv_s(b, `,"cause":`, uv_red(f.cause, paths))
+		uv_s(b, `,"change":`, uv_red(f.change, paths))
+		uv_s(b, `,"status":`, f.status)
+		uv_s(b, `,"group":`, f.group)
+		uv_s(b, `,"case_id":`, f.case_id)
+		uv_arr(b, `,"actions":`, f.actions)
+		uv_s(b, `,"blocker":`, uv_red(f.merge_ready_reason != "" ? f.merge_ready_reason : f.lane_blocker, paths))
+		uv_s(b, `,"lane":`, f.lane_phase)
+		uv_u(b, `,"attempts":`, u64(len(f.attempts)))
+		uv_u(b, `,"updated_at":`, u64(max(f.updated_at, 0)))
+		if paths do uv_s(b, `,"worktree":`, f.lane_worktree)
+		strings.write_byte(b, '}')
+	}
+	// Memory: the switches, the index and the newest notes
+	uv_b(b, `]},"memory":{"indexing":`, s.memory_indexing)
+	uv_b(b, `,"atlas_learns":`, st.atlas_learns)
+	uv_b(b, `,"learning_paused":`, st.learning_paused)
+	uv_b(b, `,"prompt_recall":`, st.prompt_recall_enabled)
+	uv_b(b, `,"cross_project":`, st.memory_cross_project)
+	uv_u(b, `,"fts_retention_days":`, u64(max(st.memory_fts_retention_days, 0)))
+	uv_s(b, `,"error":`, uv_red(a.memory_error, paths))
+	uv_u(b, `,"total":`, u64(max(a.memory.total, 0)))
+	m := &a.memory.capacities
+	uv_u(b, `,"capacities":{"user_used":`, u64(max(m.user_used, 0)))
+	uv_u(b, `,"user_cap":`, u64(max(m.user_cap, 0)))
+	uv_u(b, `,"memory_used":`, u64(max(m.memory_used, 0)))
+	uv_u(b, `,"memory_cap":`, u64(max(m.memory_cap, 0)))
+	strings.write_string(b, `},"recent":[`)
+	for &x, i in a.memory.items {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"id":`, x.id)
+		uv_u(b, `,"version":`, u64(max(x.version, 0)))
+		uv_s(b, `,"tier":`, x.tier)
+		uv_s(b, `,"kind":`, x.kind)
+		uv_s(b, `,"source":`, x.source)
+		uv_s(b, `,"project":`, paths ? x.project : uv_base(x.project))
+		uv_s(b, `,"date":`, x.date)
+		uv_b(b, `,"locked":`, x.locked)
+		uv_s(b, `,"file":`, paths ? x.file : uv_base(x.file))
+		uv_s(b, `,"preview":`, uv_red(x.preview, paths))
+		strings.write_byte(b, '}')
+	}
+	// the Ship's Log (Activity & Audit): the ledger's changes, newest first, and adoptions
+	uv_s(b, `]},"log":{"error":`, uv_red(a.ledger_error != "" ? a.ledger_error : a.ledger.reject_reason, paths))
+	uv_b(b, `,"rejected":`, a.ledger.rejected)
+	strings.write_string(b, `,"items":[`)
+	for &c, i in a.ledger.changes {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_u(b, `{"change_id":`, c.change_id)
+		uv_u(b, `,"ts":`, u64(max(c.ts, 0)))
+		uv_s(b, `,"actor":`, uv_red(c.who, paths))
+		uv_s(b, `,"kind":`, c.kind)
+		uv_s(b, `,"action":`, c.action)
+		uv_s(b, `,"entry":`, paths ? c.entry_id : uv_base(c.entry_id))
+		uv_s(b, `,"summary":`, uv_red(c.diff_summary != "" ? c.diff_summary : c.why, paths))
+		uv_s(b, `,"why":`, uv_red(c.why, paths))
+		uv_b(b, `,"undoable":`, c.undoable)
+		uv_u(b, `,"linked":`, c.linked_change_id)
+		strings.write_byte(b, '}')
+	}
+	uv_s(b, `],"adoptions_error":`, uv_red(a.adoptions_error, paths))
+	strings.write_string(b, `,"adoptions":[`)
+	for &x, i in a.adoptions.adoptions {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"id":`, x.id)
+		uv_s(b, `,"kind":`, x.kind)
+		uv_s(b, `,"harness":`, x.harness)
+		uv_s(b, `,"name":`, uv_base(strings.trim_right(x.source_path, "/\\")))
+		uv_u(b, `,"ts":`, u64(max(x.ts, 0)))
+		uv_b(b, `,"restored":`, x.restored)
+		uv_b(b, `,"archived":`, x.archived)
+		if paths {
+			uv_s(b, `,"source":`, x.source_path)
+			uv_s(b, `,"dest":`, x.dest_path)
+		}
+		strings.write_byte(b, '}')
+	}
+	// Mods: each with what may be done to it now
+	uv_b(b, `]},"mods":{"enabled":`, a.mods.enabled || st.mods_enabled)
+	uv_b(b, `,"paused":`, st.mods_paused)
+	uv_s(b, `,"dial":`, enum_wire_name(st.dial_mods))
+	uv_s(b, `,"error":`, uv_red(a.mods_error, paths))
+	strings.write_string(b, `,"items":[`)
+	for &x, i in a.mods.mods {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"id":`, x.id)
+		uv_s(b, `,"name":`, x.name)
+		uv_s(b, `,"version":`, x.version)
+		uv_s(b, `,"description":`, uv_red(x.description, paths))
+		uv_s(b, `,"created_by":`, x.created_by)
+		uv_s(b, `,"status":`, x.status)
+		uv_s(b, `,"hold":`, x.hold)
+		uv_s(b, `,"hash":`, x.hash)
+		uv_arr(b, `,"caps":`, x.caps)
+		uv_arr(b, `,"pending_caps":`, x.pending_caps)
+		uv_u(b, `,"errors":`, u64(max(x.errors, 0)))
+		uv_s(b, `,"last_error":`, uv_red(x.last_error, paths))
+		uv_b(b, `,"archived":`, x.archived)
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, "]}")
+}
+
+// One job's row beyond what it had (W11): its owner kind and project, its note's limits, model
+// and prompt, where it runs (this Mac's window only; never its run folders), and its run history.
+@(private = "file")
+uv_job :: proc(b: ^strings.Builder, s: ^State, j: ^Job_Row, cp: ^Ui_Control_Plane, paths: bool) {
+	v: ^Job_View
+	for &x in cp.jobs do if x.id == j.id do v = &x
+	uv_s(b, `,"owner_kind":`, enum_wire_name(j.owner))
+	uv_u(b, `,"owner_project":`, v != nil ? v.owner_project : 0)
+	uv_s(b, `,"for_project":`, paths ? j.project : uv_base(j.project))
+	uv_u(b, `,"machine":`, j.machine)
+	uv_s(b, `,"paused_why":`, uv_red(j.paused_why, paths))
+	uv_s(b, `,"error":`, uv_red(j.err, paths))
+	strings.write_string(b, `,"warnings":[`)
+	for w, i in j.warnings {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, uv_red(w, paths))
+	}
+	strings.write_string(b, `],"needs_you":[`)
+	for w, i in j.needs_you {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, uv_red(w, paths))
+	}
+	strings.write_string(b, `],"history":[`)
+	for w, i in j.recent {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, uv_red(w, paths))
+	}
+	strings.write_byte(b, ']')
+	uv_s(b, `,"last_run":`, j.last_run)
+	uv_s(b, `,"harness":`, "pi") // a job's agent is pi (jobs_run.odin)
+	if paths do uv_s(b, `,"folder":`, j.folder) // never its run folder (the header's rule, every scope)
+	if v == nil do return
+	uv_s(b, `,"model":`, v.model)
+	uv_s(b, `,"prompt":`, uv_text(v.prompt, paths))
+	uv_u(b, `,"timeout":`, u64(max(v.timeout, 0)))
+	uv_u(b, `,"max_turns":`, u64(max(v.max_turns, 0)))
+	uv_u(b, `,"steps":`, u64(max(v.steps, 0)))
+}
+
+// The jobs' globals (W11): the kill switch, the limits, the runs going now, and the workspaces a
+// job may belong to (job_owner_reassign).
+@(private = "file")
+uv_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bool) {
+	l := &s.settings.job_limits
+	uv_b(b, `,"paused":`, s.settings.jobs_paused)
+	uv_u(b, `,"limits":{"timeout":`, u64(max(l.timeout, 0)))
+	uv_u(b, `,"concurrency":`, u64(max(l.concurrency, 0)))
+	uv_u(b, `,"max_turns":`, u64(max(l.max_turns, 0)))
+	strings.write_string(b, `},"runs":[`)
+	n := 0
+	for &v in cp.jobs {
+		if !v.running do continue
+		if n > 0 do strings.write_byte(b, ',')
+		n += 1
+		uv_s(b, `{"id":`, v.run)
+		uv_s(b, `,"job_id":`, v.id)
+		uv_s(b, `,"status":`, "running")
+		uv_u(b, `,"started_at":`, u64(max(v.started, 0)))
+		uv_u(b, `,"duration":`, u64(max(v.duration, 0)))
+		uv_u(b, `,"turns":`, u64(max(v.turns, 0)))
+		uv_u(b, `,"exit_code":`, u64(max(v.exit_code, 0)))
+		uv_s(b, `,"log_tail":`, uv_text(v.log_tail, paths)) // redacted (jobs_view), no folder for a browser or a hub
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, `],"workspaces":[`)
+	n = 0
+	bases := uv_project_bases(s)
+	for &p in s.projects {
+		if p.group != .Projects || p.machine != 0 do continue
+		if n > 0 do strings.write_byte(b, ',')
+		n += 1
+		uv_u(b, `{"id":`, p.id)
+		uv_s(b, `,"label":`, uv_project_label(&p, bases, paths))
+		uv_b(b, `,"missing":`, p.missing)
+		strings.write_byte(b, '}')
+	}
+	strings.write_byte(b, ']')
 }

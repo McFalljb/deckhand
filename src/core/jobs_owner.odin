@@ -271,12 +271,62 @@ jobs_owners_refresh :: proc() {
 // A job's note with only its owner changed (for_project: a project's folder or name, atlas, chats,
 // none; "" = unset). The owner is display only: the run target (folder:, where it runs) and the
 // job's id (its data folder, so every run's run_dir under job_data_dir) stay exactly as they were,
-// whatever folder the new owner has. err: the value names no owner, or the note does not parse.
+// whatever folder the new owner has. Only the frontmatter's for_project: line is replaced, added
+// or (unset) taken out: every other byte stays, so a note the job sheet cannot show (more steps
+// than it lists, a ## Recent runs between steps, a legacy shape) is reassigned too; Atlas needs no
+// main folder here (only job_create's folder does). err: the value names no owner, or the note's
+// frontmatter does not parse.
 job_owner_reassign :: proc(text, value: string) -> (out: string, err: string) {
-	for_project, _, oerr := job_owner_for_create(one_line(value, context.temp_allocator))
-	if oerr != "" do return "", oerr
-	f, ferr := job_form_from_note(text)
-	if ferr != "" do return "", ferr
-	f.for_project = for_project
-	return job_note_apply_form(text, f, check = false)
+	v := strings.trim_space(one_line(value, context.temp_allocator))
+	for_project := ""
+	switch low := strings.to_lower(v, context.temp_allocator); low {
+	case "":
+	case "atlas", "chats", "none":
+		for_project = low
+	case:
+		p, why := owner_project_named(v, owner_projects())
+		if p == nil do return "", strings.concatenate({"for_project: ", why, " (a project's folder or name, or atlas, chats, none)"}, context.temp_allocator)
+		for_project = path_tilde(p.cwd)
+	}
+	if _, ferr, ok := note_front_values(text); !ok do return "", ferr
+	return job_note_set_for_project(text, for_project), ""
+}
+
+// The for_project value of a listed project of this Mac's by id (its folder, `~/…`), as
+// job_owner_reassign and job_create's project_id write it; ok = false: no such project.
+owner_project_value :: proc(id: u64) -> (value: string, ok: bool) {
+	for p in owner_projects() do if p.id == id do return path_tilde(p.cwd), true
+	return "", false
+}
+
+// text with the frontmatter's `for_project:` line set to value (added before the closing --- when
+// missing; taken out when value is ""); every other byte stays (temp allocator). The note must have
+// a frontmatter (note_split).
+@(private = "file")
+job_note_set_for_project :: proc(text, value: string) -> string {
+	_, _, front_end, _ := note_split(text)
+	line := value != "" ? strings.concatenate({"for_project: ", yaml_quote(value)}, context.temp_allocator) : ""
+	b := strings.builder_make(context.temp_allocator)
+	done := false
+	for l, i in strings.split_after(text[:front_end], "\n", context.temp_allocator) {
+		bare := strings.trim_right(l, "\r\n")
+		if !done && i > 0 && strings.has_prefix(bare, "for_project:") {
+			if line != "" {
+				strings.write_string(&b, line)
+				strings.write_string(&b, l[len(bare):])
+			}
+			done = true
+			continue
+		}
+		if !done && i > 0 && bare == "---" { 	// the closing line: add it before
+			if line != "" {
+				strings.write_string(&b, line)
+				strings.write_string(&b, note_eol(text))
+			}
+			done = true
+		}
+		strings.write_string(&b, l)
+	}
+	strings.write_string(&b, text[front_end:])
+	return strings.to_string(b)
 }

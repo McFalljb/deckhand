@@ -207,6 +207,15 @@ Ledger_Store :: struct {
 @(private = "file")
 ledger_store: Ledger_Store
 
+// Moves after every write of ledger.json (any thread): what the UI supervisor reads Atlas's
+// lists again on (the Ship's Log), with no list of the commands that record a change.
+@(private = "file")
+ledger_writes: u64
+
+ledger_generation :: proc() -> u64 {
+	return sync.atomic_load(&ledger_writes)
+}
+
 // Test hook: if non-nil, called right before ledger_write_atomic writes ledger.json.
 @(private)
 ledger_write_fail_hook: proc() -> bool
@@ -727,6 +736,7 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 		posix.unlink(ctmp)
 		return false, err_s
 	}
+	sync.atomic_add(&ledger_writes, 1)
 	return true, ""
 }
 
@@ -2761,7 +2771,18 @@ apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {
 	}
 	limit := c.limit > 0 ? min(c.limit, LEDGER_MAX_CHANGES) : 50
 	is_local := caller.kind == .Internal || (caller.kind == .UI && !caller_from_hub(caller) && !caller_from_web(caller))
+	return {ok = true, data = ledger_list_json(filter_kind, limit, entries = true, prev_snapshot = is_local)}, false
+}
 
+// Ledger_List's answer without its entries (so no entry and no prev_snapshot is encoded): the
+// newest changes only, for a reader that shows only them (deck.view's Ship's Log,
+// ui_control_plane.odin), whatever the ledger's size.
+ledger_changes_list :: proc(limit: int) -> Result {
+	return {ok = true, data = ledger_list_json(nil, limit > 0 ? min(limit, LEDGER_MAX_CHANGES) : 50, entries = false, prev_snapshot = false)}
+}
+
+@(private = "file")
+ledger_list_json :: proc(filter_kind: Maybe(Ledger_Kind), limit: int, entries, prev_snapshot: bool) -> string {
 	sync.lock(&ledger_store.mu)
 	defer sync.unlock(&ledger_store.mu)
 	ledger_ensure_loaded_locked()
@@ -2774,11 +2795,11 @@ apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {
 	}
 	strings.write_string(&b, `,"entries":[`)
 	n_entries := 0
-	for e in ledger_store.data.entries {
+	if entries do for e in ledger_store.data.entries {
 		if fk, has := filter_kind.?; has && e.kind != fk do continue
 		if n_entries > 0 do strings.write_byte(&b, ',')
 		n_entries += 1
-		write_ledger_entry(&b, e, include_internal = false, include_prev_snapshot = is_local)
+		write_ledger_entry(&b, e, include_internal = false, include_prev_snapshot = prev_snapshot)
 	}
 	strings.write_string(&b, `],"changes":[`)
 	n_changes := 0
@@ -2790,7 +2811,7 @@ apply_ledger_list :: proc(c: Ledger_List, caller: Caller) -> (Result, bool) {
 		write_ledger_change(&b, ch)
 	}
 	strings.write_string(&b, "]}")
-	return {ok = true, data = strings.to_string(b)}, false
+	return strings.to_string(b)
 }
 
 // Three-phase ledger_check:

@@ -16,11 +16,16 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
+// A project's label is its folder as production makes it (short_label: `~/…` in the home folder,
+// else the whole path, e.g. /Volumes/…); no rename.
 @(private = "file")
 uvt_state :: proc() -> State {
 	s: State
 	s.projects = make([dynamic]Project, context.temp_allocator)
-	append(&s.projects, Project{id = 1, label = "repo", name = "repo", cwd = "/Users/someone/secret-path/repo"})
+	append(&s.projects, Project{id = 1, label = short_label("/Users/someone/secret-path/repo"), cwd = "/Users/someone/secret-path/repo"})
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	acme := strings.concatenate({home, "/secret-path/acme"}, context.temp_allocator)
+	append(&s.projects, Project{id = 2, group = .Projects, label = short_label(acme), cwd = acme})
 	s.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	os_ := Open_Session{id = 10, project_id = 1, title = "work", cwd = "/Users/someone/secret-path/repo"}
 	os_.tabs = make([dynamic]Tab, context.temp_allocator)
@@ -69,7 +74,7 @@ uvt_cp :: proc() -> Ui_Control_Plane {
 	tools[1] = {name = "compact", owner = "user", origin = "mods", locked = true, global = {id = "mod:compact", kind = "mods", on = true, source = .Lock}, project = {id = "mod:compact", kind = "mods", on = true, source = .Lock}}
 	cp.tools = tools
 	ws := make([]Ui_Cp_Workspace, 2, a)
-	ws[0] = {key = "/Users/someone/secret-path/repo", project = 1, label = "repo"}
+	ws[0] = {key = "/Users/someone/secret-path/repo", project = 1, label = "~/secret-path/repo"} // a label that is a folder
 	ws[1] = {key = "/Users/someone/secret-path/other"}
 	cp.workspaces = ws
 	cells := make([]Ui_Cp_Cell, 2, a)
@@ -79,7 +84,7 @@ uvt_cp :: proc() -> Ui_Control_Plane {
 	tpl.selections = make([dynamic]Template_Selection, a)
 	append(&tpl.selections, Template_Selection{"skill:review", "on"})
 	cp.templates = uvt_slice([]Setup_Template{tpl})
-	link := Ui_Cp_Link{link = {project_id = "/Users/someone/secret-path/other", template_id = "base", mode = "live", applied_rev = 2}}
+	link := Ui_Cp_Link{link = {project_id = "/Users/someone/secret-path/other", template_id = "base", mode = "live", applied_rev = 2}, label = "/Volumes/ext-secret/other"}
 	link.preview.items = make([dynamic]Template_Preview_Item, a)
 	append(&link.preview.items, Template_Preview_Item{id = "skill:review", mode = "on", status = .Overridden_Locally, reason = "a local choice in /Users/someone/secret-path/other"})
 	cp.links = uvt_slice([]Ui_Cp_Link{link})
@@ -114,7 +119,8 @@ uvt_atlas :: proc(cp: ^Ui_Control_Plane) {
 		 preview = "token: " + GH_SEKRIT, scope_projects = "/Users/someone/secret-path/repo", policy_kind = "exact_retry_blocker", policy_rule = "block the same call", policy_threshold = 3, check_would_fire = 4, check_total_sessions = 30},
 		{id = "p2", kind = "fix_brief", case_id = "case_a", summary = "Fix bash", payload = {fix_target_kind = "tool", fix_target_name = "bash", fix_core_stamped = true, fix_cause = "cd /Users/someone/secret-path/repo fails"},
 		 linked_case = {case_id = "case_a", status = "observed", title = "Bash fails", severity_tier = 2}},
-		{id = "p3", kind = "skill", summary = "An old skill", skill_body = "SKILL-BODY-sekrit", preview = "SKILL-PREVIEW-sekrit"},
+		{id = "p3", kind = "skill", summary = "An old skill", skill_body = "SKILL-BODY-sekrit", preview = "SKILL-PREVIEW-sekrit", why = "RETIRED-why", scope_projects = "RETIRED-scope",
+		 delivery = "RETIRED-delivery", target_file = "/x/RETIRED-target.md", conflict_note = "RETIRED-conflict", similar_to = "RETIRED-similar", case_id = "RETIRED-case"},
 		{id = "p4", kind = "customization", summary = "Use the Warm look", custom_cmd_type = "set_theme"},
 	})}
 	a.cases = {total = 3, muted_count = 1, cases = uvt_slice([]Atlas_Wire_Case{
@@ -131,7 +137,7 @@ uvt_atlas :: proc(cp: ^Ui_Control_Plane) {
 	a.adoptions = {adoptions = uvt_slice([]Atlas_Wire_Adoption{{id = "a1", kind = "skill", harness = "claude", source_path = "/Users/someone/secret-path/.claude/skills/review", dest_path = "/Users/someone/secret-path/notes/skills/review", ts = 5}})}
 	a.mods = {enabled = true, mods = uvt_slice([]Atlas_Wire_Mod{{id = "compact", name = "Compact", status = "pending_approval", hash = "abc123", pending_caps = uvt_slice([]string{"display"}), last_error = "/Users/someone/secret-path/mods/compact/init.lua:3: boom"}})}
 	a.memory = {total = 1, items = uvt_slice([]Atlas_Wire_Memory_Item{{id = "mem_1", tier = "loaded", kind = "fact", file = "memory/MEMORY.md", project = "/Users/someone/secret-path/repo", preview = "api_key = " + GH_SEKRIT}})}
-	cp.jobs = uvt_slice([]Job_View{{id = "nightly", model = "anthropic/x", prompt = "Check /Users/someone/secret-path/repo", run_dir = "/Users/someone/secret-path/data/jobs/nightly/runs",
+	cp.jobs = uvt_slice([]Job_View{{id = "nightly", model = "anthropic/x", prompt = "Check /Users/someone/secret-path/repo",
 		timeout = 600, steps = 1, owner_project = 1, running = true, run = "2026-12-14-0100", started = 100, duration = 30, log_tail = "ran in /Users/someone/secret-path/repo"}})
 }
 
@@ -139,7 +145,7 @@ uvt_atlas :: proc(cp: ^Ui_Control_Plane) {
 @(private = "file")
 uvt_jobs :: proc(s: ^State) {
 	r := Job_Row{id = "nightly", name = "Nightly", path = "/Users/someone/secret-path/notes/jobs/nightly.md", project = "~/secret-path/repo", folder = "/Users/someone/secret-path/repo",
-		schedule = "daily 09:00", enabled = true, running = true, owner = .Project, owner_name = "repo", last_status = "ok", last_run = "2026-12-13-0900"}
+		schedule = "daily 09:00", enabled = true, running = true, owner = .Project, owner_name = "~/secret-path/repo", last_status = "ok", last_run = "2026-12-13-0900"} // two projects named repo: its label
 	r.recent = make([dynamic]string, context.temp_allocator)
 	append(&r.recent, "ok: built /Users/someone/secret-path/repo")
 	s.jobs = make([dynamic]Job_Row, context.temp_allocator)
@@ -207,6 +213,27 @@ ui_view_redacts :: proc(t: ^testing.T) {
 	}
 	// sometimes: the window's own scope does carry the paths, and attention the confirmation
 	testing.expect(t, hits > 0, "the window's scope carries paths")
+	// a retired Inbox card is body-less in every scope: its id, kind, summary and age, nothing else
+	retired := 0
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		at, _ := ui_view_json(&s, "atlas", scope, &cp)
+		testing.expectf(t, !strings.contains(at, "RETIRED-"), "%v: a retired card's body: %s", scope, at)
+		v, err := json.parse_string(at, allocator = context.temp_allocator)
+		if !testing.expect(t, err == nil, "atlas parses") do continue
+		for c in v.(json.Object)["inbox"].(json.Object)["items"].(json.Array) {
+			o := c.(json.Object)
+			if !bool(o["retired"].(json.Boolean)) do continue
+			retired += 1
+			for k in o do testing.expectf(t, k == "id" || k == "kind" || k == "retired" || k == "summary" || k == "created_ts", "%v: a retired card has %s", scope, k)
+		}
+	}
+	testing.expect_value(t, retired, 3)
+	// a project's label is its folder: a browser or a hub sees its shown name only (never ~/… or /Volumes/…)
+	for scope in ([]Ui_View_Scope{{web = true}, {hub = true}}) {
+		texts, _ := uvt_all(&s, scope, &cp)
+		for sel, text in texts do testing.expectf(t, !strings.contains(text, `"~/`) && !strings.contains(text, `"/Volumes/`), "%s (%v): a label that is a folder: %s", sel, scope, text)
+		testing.expectf(t, strings.contains(texts["workspaces"], `"label":"repo"`) && strings.contains(texts["workspaces"], `"label":"acme"`), "the shown names: %s", texts["workspaces"])
+	}
 	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
 		texts, _ := uvt_all(&s, scope, &cp)
 		testing.expect(t, strings.contains(texts["agents"], `"profile":"work"`), "a profile without its account digest")
@@ -556,7 +583,7 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 			testing.expectf(t, r == !(str(c, "kind") == "fix_brief" || str(c, "kind") == "policy" || str(c, "kind") == "customization"), "%s: retired iff not active", str(c, "kind"))
 			if r {
 				retired += 1
-				testing.expect(t, str(c, "preview") == "", "a retired card carries no body")
+				testing.expect(t, "preview" not_in c.(json.Object), "a retired card carries no body")
 			}
 		}
 		testing.expect_value(t, retired, 1)
@@ -592,16 +619,16 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		for k in ([]string{"unread", "limit_reached", "other_machines", "limits", "workspaces"}) do testing.expectf(t, k in jv.(json.Object), "jobs has %s", k)
 		job := arr(jv, "items")[0]
 		testing.expect(t, str(job, "id") == "nightly" && str(job, "schedule") == "daily 09:00" && flag(job, "enabled"), "the job's row as it was")
-		testing.expect(t, num(job, "owner_project") == 1 && str(job, "owner_kind") == "project" && str(job, "owner") == "repo", "its owner")
+		testing.expect(t, num(job, "owner_project") == 1 && str(job, "owner_kind") == "project" && str(job, "owner") == (local ? "~/secret-path/repo" : "repo"), "its owner (a label that is a folder: its name for a browser)")
 		testing.expect(t, num(job, "timeout") == 600 && str(job, "model") == "anthropic/x" && str(job, "harness") == "pi", "its note")
-		testing.expect_value(t, "run_dir" in job.(json.Object), local)
+		testing.expect(t, "run_dir" not_in job.(json.Object), "never a run folder, in any scope")
 		testing.expect_value(t, "folder" in job.(json.Object), local)
 		testing.expect_value(t, len(arr(job, "history")), 1)
 		runs := arr(jv, "runs")
 		testing.expect(t, len(runs) == 1 && str(runs[0], "job_id") == "nightly" && num(runs[0], "duration") == 30, "the run going now")
 		testing.expect_value(t, str(runs[0], "log_tail"), local ? "ran in /Users/someone/secret-path/repo" : "ran in repo")
 		ws := arr(jv, "workspaces")
-		testing.expect(t, len(ws) == 1 && num(ws[0], "id") == 1 && str(ws[0], "label") == "repo", "the workspaces a job may belong to")
+		testing.expectf(t, len(ws) == 2 && num(ws[0], "id") == 1 && str(ws[0], "label") == "repo" && str(ws[1], "label") == "acme", "the workspaces a job may belong to, by their shown names: %v", ws)
 	}
 	// nil: the same keys, the lists empty
 	at, _ := ui_view_json(&s, "atlas", {web = true})
@@ -629,4 +656,84 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 	}
 	ui_control_plane_note(Proposal_Approve{id = "p"}, {ok = true, data = `{"approved":true,"id":"p","kind":"policy","detail":"{\"change_id\":77}"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 77 && ui_control_plane_undo.area == "atlas", "the approved change is the Inbox's undo")
+	// a fix brief approved after it changes nothing: no Undo (never 77's, which it did not do)
+	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"fix_brief"}`})
+	testing.expect(t, ui_control_plane_undo == {}, "a fix brief clears the Inbox's undo")
+	// another area's Undo (Tools, Templates) is not the Inbox's to clear
+	ui_control_plane_undo = {12, "tools"}
+	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"fix_brief"}`})
+	testing.expect(t, ui_control_plane_undo.change_id == 12 && ui_control_plane_undo.area == "tools", "the Tools' undo stays")
+	// which part the supervisor reads again: Atlas's commands Atlas's lists, the jobs' none (every
+	// send reads them), the W10 ones the stores; each moves the revision once
+	parts := [?]struct {
+		cmd:   Command,
+		parts: bit_set[Ui_Cp_Part],
+	}{
+		{Proposal_Dismiss{id = "p"}, {.Atlas}}, {Atlas_Case_Mute{}, {.Atlas}}, {Memory_Rebuild{}, {.Atlas}}, {Job_Run_Now{}, {}}, {Job_Owner_Reassign{}, {}},
+		{Catalog_Set_Activation{}, {.Stores}}, {Grant_Pause{}, {.Stores}}, {Ledger_Undo{}, {.Stores, .Atlas}}, {Mod_Approve{id = "m"}, {.Stores, .Atlas}},
+		{Proposal_Approve{id = "p"}, {.Stores, .Atlas}},
+	}
+	for c in parts {
+		before, pb := ui_control_plane_rev, ui_control_plane_part_rev
+		ui_control_plane_note(c.cmd, {ok = true})
+		testing.expectf(t, ui_control_plane_rev == before + 1, "%v moves the revision once", c.cmd)
+		for p in Ui_Cp_Part do testing.expectf(t, ui_control_plane_part_rev[p] == pb[p] + (p in c.parts ? 1 : 0), "%v: part %v", c.cmd, p)
+	}
+}
+
+// The supervisor reads the W10 stores again on their revision, a new focus or UI_CP_REFRESH, and
+// Atlas's lists (files that grow: the ledger, the Inbox, Cases) only when they moved (their part's
+// revision: a command, a new proposal, a memory sync) or UI_CP_ATLAS_REFRESH: never because
+// UI_CP_REFRESH passed while State kept changing.
+@(test)
+ui_supervisor_cp_reads_atlas_when_it_moved :: proc(t: ^testing.T) {
+	saved, saved_rev, saved_parts := ui_sup, ui_control_plane_rev, ui_control_plane_part_rev
+	defer {
+		ui_sup = saved
+		ui_control_plane_rev, ui_control_plane_part_rev = saved_rev, saved_parts
+	}
+	t0 := time.tick_now()
+	ui_sup = {}
+	stores, atlas := ui_supervisor_cp_stale(t0, 1, "pi")
+	testing.expect(t, stores && atlas, "nothing read yet: both")
+	ui_sup.cp.gathered, ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = true, ui_control_plane_part_rev[.Stores], 1, "pi", t0
+	ui_sup.atlas_read, ui_sup.atlas_rev, ui_sup.atlas_at = true, ui_control_plane_part_rev[.Atlas], t0
+	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
+	testing.expect(t, !stores && !atlas, "just read: neither")
+	later := time.tick_add(t0, UI_CP_REFRESH + time.Second)
+	stores, atlas = ui_supervisor_cp_stale(later, 1, "pi")
+	testing.expect(t, stores && !atlas, "UI_CP_REFRESH passed: the stores, not Atlas's lists")
+	stores, atlas = ui_supervisor_cp_stale(t0, 2, "pi")
+	testing.expect(t, stores && !atlas, "another project: the stores (Atlas's lists have no focus)")
+	ui_control_plane_bump({}) // a job's run moved
+	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
+	testing.expect(t, !stores && !atlas, "a job moved: nothing to read (the jobs are read at every send)")
+	ui_control_plane_bump({.Atlas}) // a new proposal (atlas_live_state_sync)
+	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
+	testing.expect(t, !stores && atlas, "Atlas's lists moved: them only")
+	ui_sup.atlas_rev = ui_control_plane_part_rev[.Atlas]
+	stores, atlas = ui_supervisor_cp_stale(time.tick_add(t0, UI_CP_ATLAS_REFRESH), 1, "pi")
+	testing.expect(t, atlas, "UI_CP_ATLAS_REFRESH passed: Atlas's lists (a Case the loop found)")
+}
+
+// A new proposal or a finished memory sync (atlas_live_state_sync, every tick) moves Atlas's part
+// of the snapshot, so the Inbox's list follows its count; nothing new moves nothing.
+@(test)
+atlas_live_state_sync_moves_the_inbox :: proc(t: ^testing.T) {
+	saved_rev, saved_parts := ui_control_plane_rev, ui_control_plane_part_rev
+	saved_pending, saved_gen, saved_err, saved_model, saved_idx := state.atlas_pending, state.memory_sync_gen, state.review_provider_error, state.auth_paused_model, state.memory_indexing
+	defer {
+		ui_control_plane_rev, ui_control_plane_part_rev = saved_rev, saved_parts
+		state.atlas_pending, state.memory_sync_gen, state.review_provider_error, state.auth_paused_model, state.memory_indexing = saved_pending, saved_gen, saved_err, saved_model, saved_idx
+	}
+	atlas_live_state_sync() // as things are
+	rev, a := ui_control_plane_rev, ui_control_plane_part_rev[.Atlas]
+	atlas_live_state_sync()
+	testing.expect(t, ui_control_plane_rev == rev && ui_control_plane_part_rev[.Atlas] == a, "nothing new: nothing moves")
+	state.atlas_pending += 7 // the count it will find again differs: a proposal came or went
+	atlas_live_state_sync()
+	testing.expect(t, ui_control_plane_rev == rev + 1 && ui_control_plane_part_rev[.Atlas] == a + 1, "the Inbox's count moved: Atlas's lists are read again")
+	state.memory_sync_gen += 1
+	atlas_live_state_sync()
+	testing.expect(t, ui_control_plane_part_rev[.Atlas] == a + 2, "a memory sync finished: so are they")
 }

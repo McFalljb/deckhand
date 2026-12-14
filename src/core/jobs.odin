@@ -270,6 +270,7 @@ Job_Create :: struct {
 	prompt:   string `cmd:"omit,red=bytes,last"`, // the user's text: its length only in the log
 	folder:   string `cmd:"omit"`,
 	for_project: string `cmd:"omit"`, // the owner: a project (folder or name), atlas, chats, none; "" = none set (jobs_owner.odin)
+	project_id:  u64    `cmd:"omit"`, // the owner: a listed project (wins over for_project), as job_owner_reassign takes it
 }
 // The job sheet's Create / Save (ui_job_sheet.odin): the whole note.
 Job_Save :: struct {
@@ -402,7 +403,14 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		sched.dirty = true
 		return {ok = true}, true
 	case Job_Create:
-		path, err := job_create(c.name, c.schedule, c.prompt, c.folder, c.for_project)
+		// a project by id (as job_owner_reassign takes it): no folder or name from a browser, and
+		// never one of two projects that share a name
+		owner := c.for_project
+		if c.project_id != 0 {
+			ok: bool
+			if owner, ok = owner_project_value(c.project_id); !ok do return fail("no such project"), false
+		}
+		path, err := job_create(c.name, c.schedule, c.prompt, c.folder, owner)
 		if err != "" do return fail(err), false
 		jobs_scan(true)
 		// the user's New job: the draft opens in an editor tab to fill in
@@ -452,9 +460,8 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if j == nil do return fail("no such job"), false
 		value := c.owner
 		if c.project_id != 0 {
-			value = ""
-			for p in owner_projects() do if p.id == c.project_id do value = path_tilde(p.cwd)
-			if value == "" do return fail("no such project"), false
+			ok: bool
+			if value, ok = owner_project_value(c.project_id); !ok do return fail("no such project"), false
 		}
 		text, rerr := os.read_entire_file(j.path, context.temp_allocator)
 		if rerr != nil do return fail("cannot read the note"), false
@@ -514,7 +521,9 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		state.jobs_limit_reached = period_limit_reached(jobs_now())
 		return {ok = true}, l^ != old
 	case Jobs_Sync:
-		return {ok = true}, jobs_rows_build()
+		ch := jobs_rows_build()
+		if ch do ui_control_plane_bump({}) // deck.view's jobs (ui_control_plane.odin)
+		return {ok = true}, ch
 	case Jobs_Tick:
 		jobs_tick()
 		return {ok = true}, false
@@ -971,6 +980,8 @@ jobs_tick :: proc() {
 		sched.watch_at = time.tick_now()
 		for j in sched.jobs do if j.run != nil do run_watch(j.run, now)
 		jobs_handoff_watch()
+		// a run going now: its duration, turns and log tail moved (deck.view's jobs reads them)
+		if jobs_any_running() do ui_control_plane_bump({})
 	}
 	if sched.dirty {
 		sched.dirty = false
@@ -2249,10 +2260,10 @@ jobs_rows_build :: proc() -> bool {
 jobs_rows_free_all :: proc() {jobs_rows_free()}
 
 // What deck.view's "jobs" shows of a job beyond its row (ui_control_plane.odin): its note's
-// limits, model, prompt and owner project, its data folder (every run's run_dir is in it) and its
-// run going now. The prompt and the run's text are redacted (redact_secrets) and cut short.
+// limits, model, prompt and owner project and its run going now (never a run folder). The prompt
+// and the run's text are redacted (redact_secrets) and cut short.
 Job_View :: struct {
-	id, model, prompt, run_dir: string,
+	id, model, prompt:          string,
 	timeout:                    i64, // seconds; 0 = the global limit
 	max_turns, steps:           int,
 	owner_project:              u64, // the owning project (jobs_owner.odin; 0 = Atlas, Chats or Other)
@@ -2276,7 +2287,7 @@ jobs_view :: proc() -> []Job_View {
 		j := job_by_id(row.id)
 		if j == nil do continue
 		d := j.def
-		v := Job_View{id = row.id, model = d.model, timeout = d.timeout, max_turns = d.max_turns, steps = len(d.steps), run_dir = fmt.tprintf("%s/runs", job_data_dir(d.id))}
+		v := Job_View{id = row.id, model = d.model, timeout = d.timeout, max_turns = d.max_turns, steps = len(d.steps)}
 		if o := job_owner_of(row, projects); o.kind == .Project do v.owner_project = o.project
 		p := one_line(redact_secrets(d.prompt), context.temp_allocator)
 		if len(p) > JOB_VIEW_PROMPT_MAX {

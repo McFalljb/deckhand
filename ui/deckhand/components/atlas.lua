@@ -47,6 +47,8 @@ local FINDING_ACTS = {
 	fix = {"Fix", "loop_finding_fix", {action = "fix"}}, stop = {"Stop", "loop_finding_fix", {action = "stop"}},
 	revert = {"Revert", "loop_finding_fix", {action = "revert"}}, merge_preview = {"Merge…", "loop_finding_merge_preview", {}},
 	later = {"Later", "loop_finding_decide", {kind = "later"}}, keep = {"Keep", "loop_finding_decide", {kind = "keep"}},
+	-- not_this needs one of LOOP_REASONS (loop_findings.odin); the core offers it with the first
+	not_this = {"Not this", "loop_finding_decide", {kind = "not_this", reason = "not_a_problem"}},
 	restore = {"Restore", "loop_finding_decide", {kind = "restore"}}, untracked = {"Untracked", "loop_finding_decide", {kind = "untracked"}},
 }
 

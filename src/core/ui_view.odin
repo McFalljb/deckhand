@@ -18,6 +18,7 @@ package core
 // Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly and
 // the hosts canonicalize the JSON (uiir.canonical_json).
 
+import "core:path/filepath"
 import "core:strings"
 import "core:time"
 
@@ -45,10 +46,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "workspaces":
 		uv_u(&b, `{"selected":`, s.selected_project)
 		strings.write_string(&b, `,"items":[`)
+		bases := uv_project_bases(s)
 		for &p, i in s.projects {
 			if i > 0 do strings.write_byte(&b, ',')
 			uv_u(&b, `{"id":`, p.id)
-			uv_s(&b, `,"label":`, p.label)
+			uv_s(&b, `,"label":`, uv_project_label(&p, bases, paths))
 			uv_s(&b, `,"name":`, p.name)
 			uv_u(&b, `,"machine":`, p.machine)
 			uv_b(&b, `,"missing":`, p.missing)
@@ -188,7 +190,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `,"last_at":`, u64(max(j.last_at, 0)))
 			uv_u(&b, `,"next_due":`, u64(max(j.next_due, 0)))
 			uv_s(&b, `,"progress":`, j.progress)
-			uv_s(&b, `,"owner":`, j.owner_name)
+			uv_s(&b, `,"owner":`, uv_label(j.owner_name, paths)) // a project's shown name: its label (a path) when two share a name
 			uv_job(&b, s, &j, cp, paths)
 			strings.write_byte(&b, '}')
 		}
@@ -439,6 +441,32 @@ uv_path_end :: proc(text: string, i: int) -> int {
 uv_base :: proc(path: string) -> string {
 	if i := strings.last_index_any(path, "/\\"); i >= 0 do return path[i + 1:]
 	return path
+}
+
+// What project_display_bases counts, over s (not the global State): the listed projects without a
+// rename, by their folder's name. Every such project counts (the sidebar also leaves out hidden
+// ones): at worst a project shows its label, which uv_project_label keeps from a browser.
+@(private = "file")
+uv_project_bases :: proc(s: ^State) -> map[string]Project_Display_Base {
+	bases := make(map[string]Project_Display_Base, context.temp_allocator)
+	for &q in s.projects {
+		if q.group != .Projects || q.name != "" do continue
+		base := filepath.base(q.cwd)
+		if cur, ok := bases[base]; ok {
+			if cur.id != q.id do bases[base] = {count = cur.count + 1, id = cur.id}
+		} else {
+			bases[base] = {count = 1, id = q.id}
+		}
+	}
+	return bases
+}
+
+// A project's name as the sidebar shows it (project_display_cached: its rename, else its folder's
+// name, else (two of one name) its label), never Project.label as it is: that is its folder
+// (short_label), so a browser or a hub gets only the folder's last part.
+@(private = "file")
+uv_project_label :: proc(p: ^Project, bases: map[string]Project_Display_Base, paths: bool) -> string {
+	return uv_label(project_display_cached(p^, bases), paths)
 }
 
 // An account's label for a scope: a label that is a folder (two accounts of one name: the later
@@ -749,7 +777,8 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	strings.write_string(b, `],"project":`)
 	if cp.has_project {
 		label := ""
-		for &p in s.projects do if p.id == cp.project do label = p.label != "" ? p.label : p.name
+		bases := uv_project_bases(s)
+		for &p in s.projects do if p.id == cp.project do label = uv_project_label(&p, bases, paths)
 		uv_u(b, `{"id":`, cp.project)
 		uv_s(b, `,"label":`, label)
 		uv_s(b, `,"harness":`, cp.harness)
@@ -776,7 +805,7 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	for &w, i in cp.workspaces {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_u(b, `{"project":`, w.project)
-		uv_s(b, `,"label":`, w.label != "" ? w.label : paths ? w.key : uv_base(w.key))
+		uv_s(b, `,"label":`, w.label != "" ? uv_label(w.label, paths) : paths ? w.key : uv_base(w.key))
 		if paths do uv_s(b, `,"key":`, w.key)
 		strings.write_byte(b, '}')
 	}
@@ -820,7 +849,7 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	for &l, i in cp.links {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_u(b, `{"project":`, l.project)
-		uv_s(b, `,"label":`, l.label != "" ? l.label : paths ? l.link.project_id : uv_base(l.link.project_id))
+		uv_s(b, `,"label":`, l.label != "" ? uv_label(l.label, paths) : paths ? l.link.project_id : uv_base(l.link.project_id))
 		if paths do uv_s(b, `,"key":`, l.link.project_id)
 		uv_s(b, `,"template":`, l.link.template_id)
 		uv_s(b, `,"mode":`, l.link.mode)
@@ -1025,18 +1054,23 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 		uv_s(b, `,"kind":`, p.kind)
 		uv_b(b, `,"retired":`, !active)
 		uv_s(b, `,"summary":`, uv_red(p.summary, paths))
+		uv_u(b, `,"created_ts":`, u64(max(p.created_ts, 0)))
+		// a retired card is body-less: its id, kind and summary to dismiss it by, nothing else
+		if !active {
+			strings.write_byte(b, '}')
+			continue
+		}
 		uv_s(b, `,"why":`, uv_red(p.why, paths))
 		uv_s(b, `,"case_id":`, p.case_id)
 		uv_s(b, `,"scope":`, uv_red(proposal_format_inline_scope(p.scope_projects, p.scope_harnesses, p.scope_models), paths))
 		uv_u(b, `,"seen_sessions":`, u64(max(p.seen_sessions, 0)))
-		uv_u(b, `,"created_ts":`, u64(max(p.created_ts, 0)))
 		uv_s(b, `,"provenance":`, p.is_pattern ? "pattern" : p.case_id != "" ? "case" : "atlas")
 		uv_s(b, `,"delivery":`, uv_red(p.delivery, paths))
 		uv_s(b, `,"target":`, uv_base(p.target_file))
-		uv_s(b, `,"preview":`, active ? uv_red(p.preview, paths) : "")
+		uv_s(b, `,"preview":`, uv_red(p.preview, paths))
 		uv_s(b, `,"conflict":`, uv_red(p.conflict_note, paths))
 		uv_s(b, `,"similar":`, uv_red(p.similar_to, paths))
-		if active do switch p.kind {
+		switch p.kind {
 		case "policy":
 			uv_s(b, `,"policy":{"kind":`, p.policy_kind)
 			uv_s(b, `,"rule":`, uv_red(p.policy_rule, paths))
@@ -1222,7 +1256,7 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 }
 
 // One job's row beyond what it had (W11): its owner kind and project, its note's limits, model
-// and prompt, where it runs and its run folders (this Mac's window only), and its run history.
+// and prompt, where it runs (this Mac's window only; never its run folders), and its run history.
 @(private = "file")
 uv_job :: proc(b: ^strings.Builder, s: ^State, j: ^Job_Row, cp: ^Ui_Control_Plane, paths: bool) {
 	v: ^Job_View
@@ -1251,10 +1285,7 @@ uv_job :: proc(b: ^strings.Builder, s: ^State, j: ^Job_Row, cp: ^Ui_Control_Plan
 	strings.write_byte(b, ']')
 	uv_s(b, `,"last_run":`, j.last_run)
 	uv_s(b, `,"harness":`, "pi") // a job's agent is pi (jobs_run.odin)
-	if paths {
-		uv_s(b, `,"folder":`, j.folder)
-		if v != nil do uv_s(b, `,"run_dir":`, v.run_dir)
-	}
+	if paths do uv_s(b, `,"folder":`, j.folder) // never its run folder (the header's rule, every scope)
 	if v == nil do return
 	uv_s(b, `,"model":`, v.model)
 	uv_s(b, `,"prompt":`, uv_text(v.prompt, paths))
@@ -1290,12 +1321,13 @@ uv_jobs :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bo
 	}
 	strings.write_string(b, `],"workspaces":[`)
 	n = 0
+	bases := uv_project_bases(s)
 	for &p in s.projects {
 		if p.group != .Projects || p.machine != 0 do continue
 		if n > 0 do strings.write_byte(b, ',')
 		n += 1
 		uv_u(b, `{"id":`, p.id)
-		uv_s(b, `,"label":`, p.label != "" ? p.label : p.name != "" ? p.name : uv_base(p.cwd))
+		uv_s(b, `,"label":`, uv_project_label(&p, bases, paths))
 		uv_b(b, `,"missing":`, p.missing)
 		strings.write_byte(b, '}')
 	}

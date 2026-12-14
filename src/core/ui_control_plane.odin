@@ -9,8 +9,12 @@ package core
 // empty lists.
 //
 // ui_control_plane_rev moves after every successful command that changes one of those stores
-// (ui_control_plane_note, from run_command), so the UI host supervisor sends the views again
-// even though state.version did not move.
+// (ui_control_plane_note, from run_command), and when what Atlas's lists and the jobs show moves
+// on its own (a new proposal or memory sync: atlas_live_state_sync; a job's rows or its run going
+// now: Jobs_Sync, Jobs_Tick), so the UI host supervisor sends the views again even though
+// state.version did not move. ui_control_plane_part_rev says which part the supervisor must read
+// again: the W10 stores, or Atlas's (read only when it moved: the ledger, the Inbox and Cases are
+// files); the jobs are in memory (jobs_view), read at every send.
 //
 // The snapshot holds what the stores hold, paths included: ui_view.odin's whitelist decides what
 // a scope sees (never a path for a browser or a hub, never an account hash, never a flag).
@@ -20,8 +24,21 @@ import "core:strings"
 
 
 // Bumped after a command that changed the catalog, templates, instruction plans, grants, pi
-// extensions, mods or accounts.
+// extensions, mods or accounts, Atlas's stores or the jobs (ui_control_plane_bump).
 ui_control_plane_rev: u64
+
+Ui_Cp_Part :: enum {
+	Stores, // the W10 stores: catalog, templates, instruction plans, grants, pi extensions, accounts
+	Atlas, // Atlas's lists: the Inbox, Cases, Findings, the ledger, adoptions, mods, memory
+}
+ui_control_plane_part_rev: [Ui_Cp_Part]u64
+
+// The views must be sent again; parts: what the snapshot must read again ({}: only the jobs,
+// which every send reads).
+ui_control_plane_bump :: proc(parts: bit_set[Ui_Cp_Part]) {
+	ui_control_plane_rev += 1
+	for p in parts do ui_control_plane_part_rev[p] += 1
+}
 // The last tool activation or setup template change (its ledger change: ledger_undo takes the
 // whole group back), for the Tools and Templates Undo.
 ui_control_plane_undo: struct {
@@ -142,34 +159,41 @@ UI_CP_CASES_LIMIT :: 100
 ui_control_plane_note :: proc(cmd: Command, r: Result) {
 	#partial switch c in cmd {
 	case Catalog_Set_Activation, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
-		ui_control_plane_rev += 1
+		ui_control_plane_bump({.Stores})
 		_, is_catalog := cmd.(Catalog_Set_Activation)
 		id := ui_cp_data_u64(r.data, `"sync_change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `"change_id":`)
 		if id != 0 do ui_control_plane_undo = {id, is_catalog ? "tools" : "templates"}
-	case Grant_Create, Grant_Pause, Grant_Resume, Grant_Revoke, Grant_Narrow, Grant_Undo_Group, Ledger_Undo:
-		ui_control_plane_rev += 1
-		if _, is := cmd.(Ledger_Undo); is do ui_control_plane_undo = {}
+	case Grant_Create, Grant_Pause, Grant_Resume, Grant_Revoke, Grant_Narrow, Grant_Undo_Group:
+		ui_control_plane_bump({.Stores})
+	case Ledger_Undo:
+		ui_control_plane_bump({.Stores, .Atlas}) // a tool or template change, or an Atlas one (the Ship's Log)
+		ui_control_plane_undo = {}
 	case Instruction_Plan:
-		if c.apply do ui_control_plane_rev += 1
+		if c.apply do ui_control_plane_bump({.Stores})
 	// W11: Atlas's stores (the Inbox, Cases, Findings, policies, memory, adoptions) and the jobs
 	case Proposal_Approve:
-		ui_control_plane_rev += 1
-		// the approved change, for the Inbox's Undo (a fix brief changes nothing: none)
+		ui_control_plane_bump({.Stores, .Atlas}) // a customization may change any store
+		// the approved change, for the Inbox's Undo; a fix brief changes nothing: no Undo (never an
+		// older approval's, which would take back what the user did not just approve)
 		id := ui_cp_data_u64(r.data, `"change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `change_id\":`)
 		if id != 0 do ui_control_plane_undo = {id, "atlas"}
+		else if ui_control_plane_undo.area == "atlas" do ui_control_plane_undo = {}
 	case Proposal_Dismiss, Policy_Set, Policy_Suggest, Rejection_Restore, Atlas_Case_Mute, Atlas_Case_Unmute, Atlas_Case_Resolve,
 	     Atlas_Investigate, Atlas_Fix_Session_Open, Loop_Finding_Decide, Loop_Finding_Fix, Loop_Finding_Merge_Confirm,
 	     Memory_Write, Remember, Memory_Curate, Memory_Rebuild, Adoption_Restore, Adoption_Purge, Set_Learning_Paused, Set_Mods_Paused,
-	     Restart_Without_Mods, Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read,
-	     Job_Set_Enabled, Job_Delete, Job_Owner_Reassign, Job_Run_Done:
-		ui_control_plane_rev += 1
-	// the native catalog sources' and the harnesses' stores: pi extensions, mods, accounts
-	case Set_Pi_Extension, Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose,
-	     Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
+	     Restart_Without_Mods:
+		ui_control_plane_bump({.Atlas})
+	case Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Set_Enabled, Job_Delete,
+	     Job_Owner_Reassign, Job_Run_Done:
+		ui_control_plane_bump({})
+	// the native catalog sources' and the harnesses' stores: pi extensions, mods (also Atlas's Mods), accounts
+	case Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose:
+		ui_control_plane_bump({.Stores, .Atlas})
+	case Set_Pi_Extension, Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
 	     Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account, Set_Antigravity_Account_Default:
-		ui_control_plane_rev += 1
+		ui_control_plane_bump({.Stores})
 	}
 }
 
@@ -185,8 +209,9 @@ ui_cp_data_u64 :: proc(data, key: string) -> (v: u64) {
 	return
 }
 
-// The snapshot now (temp). Reads the stores; never writes one.
-ui_control_plane_gather :: proc() -> (cp: Ui_Control_Plane) {
+// The snapshot now (temp). Reads the stores; never writes one. atlas = false: Atlas's lists stay
+// empty (the supervisor reads them apart: ui_control_plane_gather_atlas).
+ui_control_plane_gather :: proc(atlas := true) -> (cp: Ui_Control_Plane) {
 	cp.gathered = true
 	cp.harnesses = ui_cp_harnesses()
 	cp.pi_extensions = pi_integration_optional()
@@ -202,8 +227,14 @@ ui_control_plane_gather :: proc() -> (cp: Ui_Control_Plane) {
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
 	ui_cp_grants(&cp)
-	ui_cp_atlas(&cp.atlas)
+	if atlas do ui_cp_atlas(&cp.atlas)
 	cp.jobs = jobs_view()
+	return
+}
+
+// Atlas's lists now (temp): what ui_control_plane_gather reads of them.
+ui_control_plane_gather_atlas :: proc() -> (a: Ui_Cp_Atlas) {
+	ui_cp_atlas(&a)
 	return
 }
 
@@ -260,7 +291,7 @@ ui_cp_project_of :: proc(key: string) -> (u64, string) {
 	for &p in state.projects {
 		if p.machine != 0 || p.cwd == "" do continue
 		clean, _ := filepath.clean(p.cwd, context.temp_allocator)
-		if clean == key do return p.id, p.label != "" ? p.label : p.name
+		if clean == key do return p.id, project_display(p) // its shown name: never Project.label as it is (a path)
 	}
 	return 0, ""
 }
@@ -374,8 +405,8 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	a.proposals_error = ui_cp_decode(r, &a.proposals)
 	a.cases_error = ui_cp_decode(atlas_cases_project(Atlas_Cases_List{include_muted = true, limit = UI_CP_CASES_LIMIT}, me, "", ""), &a.cases)
 	a.findings_error = ui_cp_decode(loop_findings_read(Loop_Findings_List{include_closed = true}), &a.findings)
-	r, _ = apply_ledger_list(Ledger_List{limit = UI_CP_LEDGER_LIMIT}, me)
-	a.ledger_error = ui_cp_decode(r, &a.ledger)
+	// the changes only: never every entry's prev_snapshot, which the Ship's Log does not show
+	a.ledger_error = ui_cp_decode(ledger_changes_list(UI_CP_LEDGER_LIMIT), &a.ledger)
 	r, _ = adoption_list_apply(Adoption_List{}, me)
 	a.adoptions_error = ui_cp_decode(r, &a.adoptions)
 	r, _ = apply_mod_list(Mod_List{})

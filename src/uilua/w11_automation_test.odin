@@ -24,6 +24,8 @@ import "../uiir"
 @(private = "file")
 COMMAND_TABLE_SRC :: #directory + "/../core/command_table.odin"
 @(private = "file")
+LOOP_FINDINGS_SRC :: #directory + "/../core/loop_findings.odin"
+@(private = "file")
 COMPONENTS_DIR :: #directory + "/../../ui/deckhand/components"
 
 @(private = "file")
@@ -58,7 +60,7 @@ W11_ATLAS :: `{"pending":3,"memory_indexing":false,"paused":false,"unread":0,"op
 W11_JOBS :: `{"unread":1,"limit_reached":false,"other_machines":0,"paused":false,"limits":{"timeout":0,"concurrency":2,"max_turns":0},
 "items":[
  {"id":"nightly","name":"Nightly","schedule":"daily 09:00","enabled":true,"running":true,"queued":false,"paused":false,"broken":false,"unread":1,"last_status":"ok","last_headline":"built","owner":"deckhand","owner_kind":"project","owner_project":1,
-  "history":["ok: built","needs_you: one question"],"last_run":"r1","harness":"pi","model":"anthropic/x","prompt":"Check the build","timeout":600,"steps":1,"folder":"/Users/x/deckhand","run_dir":"/Users/x/data/jobs/nightly/runs"},
+  "history":["ok: built","needs_you: one question"],"last_run":"r1","harness":"pi","model":"anthropic/x","prompt":"Check the build","timeout":600,"steps":1,"folder":"/Users/x/deckhand"},
  {"id":"weekly","name":"Weekly","schedule":"weekly","enabled":false,"running":false,"owner":"harbor","owner_kind":"project","owner_project":2,"history":[],"harness":"pi"},
  {"id":"digest","name":"Digest","schedule":"manual","enabled":true,"running":false,"owner":"Atlas","owner_kind":"atlas","owner_project":0,"history":[],"harness":"pi"}],
 "runs":[{"id":"r2","job_id":"nightly","status":"running","started_at":100,"duration":95,"turns":4,"exit_code":0,"log_tail":"compiling the core"}],
@@ -482,7 +484,7 @@ w11_jobs :: proc(t: ^testing.T) {
 	testing.expect(t, w11_in(tr, "history", "run:2") != 0, "the run history")
 	tail := w11_in(tr, "log", "tail")
 	testing.expect(t, tail != 0 && uiir.str_get(tr, tr.nodes[tail].text) == "compiling the core", "the running run's log")
-	testing.expect(t, w11_in(tr, "job:nightly", "facts") != 0, "its model, timeout and run folder")
+	testing.expect(t, w11_in(tr, "job:nightly", "facts") != 0, "its model and timeout")
 	// New job: name, schedule, prompt, owner
 	w11_tap(t, &h, D, "head", "new")
 	w11_tap(t, &h, D, "form", "name", "change", `{"value":"Lint"}`)
@@ -490,7 +492,8 @@ w11_jobs :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, "form", "prompt", "change", `{"value":"Run the linter"}`)
 	w11_tap(t, &h, D, "form", "for:1")
 	w11_tap(t, &h, D, "form", "create")
-	w11_sent(t, &h, "job_create", `"name":"Lint"`, `"schedule":"daily 08:00"`, `"prompt":"Run the linter"`, `"for_project":"deckhand"`)
+	w11_sent(t, &h, "job_create", `"name":"Lint"`, `"schedule":"daily 08:00"`, `"prompt":"Run the linter"`, `"project_id":1`)
+	testing.expect(t, !strings.contains(w11_effect(&h, "job_create"), "for_project"), "a workspace by its id, never its label (two may share a name)")
 	w11_tap(t, &h, D, "job:nightly", "delete")
 	testing.expect(t, .Disabled in h.profiles[D].tree.nodes[w11_in(&h.profiles[D].tree, "job:nightly", "delete")].flags, "a running job is not deleted")
 	w11_tap(t, &h, D, "scope", "all")
@@ -531,4 +534,105 @@ w11_every_act_is_a_command :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, n >= 30, "the components' acts were read")
+}
+
+// Every action the core lists for a Loop v4 Finding (loop_findings.odin: its appends and the
+// decisions it tries) has a button in Atlas › Insights that sends a core command with only its own
+// arguments; "Not this" carries one of the core's reasons.
+@(test)
+w11_every_finding_action_has_a_button :: proc(t: ^testing.T) {
+	src, err := os.read_entire_file(LOOP_FINDINGS_SRC, context.temp_allocator)
+	testing.expectf(t, err == nil, "reads %s", LOOP_FINDINGS_SRC)
+	text := string(src)
+	names := make([dynamic]string, context.temp_allocator)
+	rest := text
+	for {
+		i := strings.index(rest, `append(&actions, "`)
+		if i < 0 do break
+		rest = rest[i + len(`append(&actions, "`):]
+		name := rest[:strings.index_byte(rest, '"')]
+		if !slice_has(names[:], name) do append(&names, name)
+	}
+	// the decisions: Loop_Decide's kinds ("" = restore)
+	DECIDE :: `for kind in ([]string{"later", "not_this", "", "keep", "untracked"})`
+	testing.expectf(t, strings.contains(text, DECIDE) && strings.contains(text, `kind == "" ? "restore" : kind`), "the core's decisions are %s", DECIDE)
+	for k in ([]string{"later", "not_this", "restore", "keep", "untracked"}) do append(&names, k)
+	testing.expectf(t, len(names) >= 9 && slice_has(names[:], "merge_preview") && slice_has(names[:], "stop"), "the core's actions: %v", names[:])
+	testing.expect(t, strings.contains(text, `LOOP_REASONS := []string{"not_a_problem",`), "not_this's reason is one of LOOP_REASONS")
+
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w11_start(t, &h, &pkg, "macos", "deckhand.atlas") do return
+	all := strings.builder_make(context.temp_allocator)
+	for n, i in names do fmt.sbprintf(&all, `%s"%s"`, i > 0 ? "," : "", n)
+	view, _ := strings.replace(W11_ATLAS, `"actions":["fix","later"]`, fmt.tprintf(`"actions":[%s]`, strings.to_string(all)), 1, context.temp_allocator)
+	h.view_rev += 1
+	assert(host_set_view(&h, "atlas", view))
+	host_update(&h)
+	D :: PROFILE_DESKTOP
+	w11_tap(t, &h, D, "deckhand.atlas", "section:insights")
+	for n in names {
+		act := fmt.tprintf("act:%s", n)
+		testing.expectf(t, w11_in(&h.profiles[D].tree, "finding:f1", act) != 0, "%s has a button", n)
+	}
+	w11_tap(t, &h, D, "finding:f1", "act:not_this")
+	w11_sent(t, &h, "loop_finding_decide", `"kind":"not_this"`, `"reason":"not_a_problem"`, `"id":"f1"`, `"v":2`)
+	testing.expect(t, w11_effects_known(t, &h, w11_commands(t)) >= 1, "a core command with its own arguments")
+	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+}
+
+@(private = "file")
+slice_has :: proc(xs: []string, x: string) -> bool {
+	for y in xs do if y == x do return true
+	return false
+}
+
+// Atlas's own session (Home: no workspace focused) opens Jobs on All jobs, never on an empty,
+// disabled Project tab; and a job's Run now, Stop and Delete follow its row's running, whichever
+// moment the runs list is from (a run the row has not yet, or no more, says).
+@(test)
+w11_jobs_scope_and_running :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w11_start(t, &h, &pkg, "macos", "deckhand.jobs") do return
+	D :: PROFILE_DESKTOP
+	count :: proc(tr: ^uiir.Tree) -> (n: int) {
+		for i in 1 ..< len(tr.nodes) do if strings.has_prefix(uiir.str_get(tr, tr.nodes[i].key), "job:") do n += 1
+		return
+	}
+	// no workspace focused (current_session names no open session)
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"current_session":0}`))
+	host_update(&h)
+	tr := &h.profiles[D].tree
+	testing.expect_value(t, count(tr), 3)
+	all := w11_in(tr, "scope", "all")
+	proj := w11_in(tr, "scope", "project")
+	testing.expect(t, all != 0 && .Selected in tr.nodes[all].flags, "All jobs is the tab shown")
+	testing.expect(t, proj != 0 && .Disabled in tr.nodes[proj].flags && .Selected not_in tr.nodes[proj].flags, "Project: disabled, not shown")
+	testing.expect(t, w11_first(tr, "job:digest") != 0, "Atlas's own job is there")
+	// the row says running, the runs list does not have it yet: Stop, no Run now, no Delete
+	h.view_rev += 1
+	lag, _ := strings.replace(W11_JOBS, `"runs":[{"id":"r2"`, `"runs":[{"id":"r2x","job_id":"other"},{"id":"r2"`, 1, context.temp_allocator)
+	lag, _ = strings.replace(lag, `"job_id":"nightly","status":"running"`, `"job_id":"gone","status":"running"`, 1, context.temp_allocator)
+	// and the other way: weekly is in the runs list, its row says it stopped
+	lag, _ = strings.replace(lag, `"runs":[`, `"runs":[{"id":"r9","job_id":"weekly","status":"running","duration":3},`, 1, context.temp_allocator)
+	assert(host_set_view(&h, "jobs", lag))
+	host_update(&h)
+	tr = &h.profiles[D].tree
+	for id in ([]string{"nightly", "weekly", "digest"}) {
+		row := fmt.tprintf("job:%s", id)
+		running := id == "nightly"
+		testing.expectf(t, (w11_in(tr, row, "stop") != 0) == running && (w11_in(tr, row, "run") != 0) == !running, "%s: Stop iff its row runs, Run now iff not", id)
+		badge := w11_in(tr, row, "running") != 0
+		testing.expectf(t, badge == running, "%s: the running badge", id)
+		del := w11_in(tr, row, "delete")
+		testing.expectf(t, del != 0 && (.Disabled in tr.nodes[del].flags) == running, "%s: Delete disabled iff it runs", id)
+	}
+	w11_tap(t, &h, D, "job:weekly", "more")
+	testing.expect(t, w11_in(&h.profiles[D].tree, "job:weekly", "log") == 0, "no running log for a row that does not run")
 }

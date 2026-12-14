@@ -1,7 +1,8 @@
 -- deckhand.jobs: Jobs (D11). Every job note Deckhand schedules (deck.view.jobs: the scheduler's
 -- rows, each with its owner from jobs_owner.odin, its note's schedule, limits, model and prompt,
 -- and the run going now), seen two ways:
---   Project: the jobs the focused workspace owns (a Dry Dock's too: it is a workspace);
+--   Project: the jobs the focused workspace owns (a Dry Dock's too: it is a workspace; no
+--            workspace focused, as on Atlas's Home session: All jobs);
 --   All jobs: every job, with its owner.
 -- The kill switch pauses every job (jobs_pause) and resumes them (jobs_resume): neither takes an
 -- `on`. Each job: Run now, Stop, Enable or Disable, Delete (the core asks first), Reassign owner
@@ -33,11 +34,17 @@ local function owner_label(j)
 	return j.owner_kind == "atlas" and "Atlas" or j.owner_kind == "chats" and "Chats" or "Other"
 end
 
+-- the scope shown: the one chosen, but All where no workspace is focused (Home, Atlas's own
+-- session): Project would be a disabled tab with nothing in it
+local function scope_of(p, st)
+	return p.project == 0 and "all" or st.scope
+end
+
 -- the jobs this scope lists: Project, the focused workspace's own; All, every one
 local function visible(p, st)
 	local out = {}
 	for _, j in ipairs(p.items) do
-		if st.scope ~= "project" or (p.project ~= 0 and j.owner_project == p.project) then out[#out + 1] = j end
+		if scope_of(p, st) ~= "project" or j.owner_project == p.project then out[#out + 1] = j end
 	end
 	return out
 end
@@ -80,7 +87,8 @@ local function history(p, j, web)
 	for i, l in ipairs(j.history or {}) do
 		lines[#lines + 1] = ui.text{key = "run:" .. i, l, tone = i == 1 and "default" or "secondary", wrap = true}
 	end
-	local r = run_of(p, j.id)
+	-- the run going now's log: only while the row says it runs (the runs may say an older moment)
+	local r = j.running == true and run_of(p, j.id) or nil
 	return N(ui.column, {key = "history", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "log", label = "Run history"},
 		ui.text{key = "title", "Run history", weight = "semibold"},
 		#lines == 0 and ui.text{key = "none", "No runs yet", tone = "muted"},
@@ -93,17 +101,18 @@ local function history(p, j, web)
 end
 
 local function job_row(p, st, j, web)
-	local r = run_of(p, j.id)
+	-- running: the row's own word (State), so Run now, Stop and Delete never disagree with its badge,
+	-- whatever moment the runs list is from
+	local running = j.running == true
 	local open = st.open == j.id
 	local facts = {}
 	if (j.model or "") ~= "" then facts[#facts + 1] = j.model end
 	if (j.timeout or 0) > 0 then facts[#facts + 1] = "timeout " .. duration(j.timeout) end
-	if (j.run_dir or "") ~= "" then facts[#facts + 1] = "runs in " .. j.run_dir end
 	return N(ui.column, {key = "job:" .. j.id, gap = 4, pad = {6, 8}, role = "listitem", label = j.name, selected = open},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.text{key = "name", j.name, weight = "medium"},
 			ui.badge{key = "schedule", j.schedule ~= "" and j.schedule or "manual", tone = "muted"},
-			st.scope ~= "project" and ui.badge{key = "owner", owner_label(j), tone = "secondary"},
+			scope_of(p, st) ~= "project" and ui.badge{key = "owner", owner_label(j), tone = "secondary"},
 			j.running and ui.badge{key = "running", (j.progress or "") ~= "" and j.progress or "Running", tone = "running"},
 			j.queued and ui.badge{key = "queued", "Queued", tone = "waiting"},
 			not j.enabled and ui.badge{key = "disabled", "Disabled", tone = "muted"},
@@ -119,14 +128,14 @@ local function job_row(p, st, j, web)
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, tone = "muted", wrap = true},
 		#facts > 0 and ui.text{key = "facts", table.concat(facts, " · "), tone = "muted", wrap = true},
 		N(ui.row, {key = "actions", gap = 4, wrap = true},
-			not r and ui.button{key = "run", label = "Run now", disabled = p.paused, on_press = deck.act("job_run_now", {job = j.id})},
-			r and ui.button{key = "stop", label = "Stop", on_press = deck.act("job_stop", {job = j.id})},
+			not running and ui.button{key = "run", label = "Run now", disabled = p.paused, on_press = deck.act("job_run_now", {job = j.id})},
+			running and ui.button{key = "stop", label = "Stop", on_press = deck.act("job_stop", {job = j.id})},
 			j.paused and ui.button{key = "resume", label = "Resume", on_press = deck.act("jobs_resume", {job = j.id})},
 			not j.paused and ui.button{key = "pause_one", label = "Pause", on_press = deck.act("jobs_pause", {job = j.id})},
 			ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
 			not web and ui.button{key = "edit", label = "Edit", on_press = deck.act("job_open", {job = j.id, what = "note"})},
 			ui.button{key = "owner", label = "Reassign owner", on_press = ui.intent("reassign", {id = j.id})},
-			ui.button{key = "delete", label = "Delete", disabled = r ~= nil, on_press = deck.act("job_delete", {job = j.id})}),
+			ui.button{key = "delete", label = "Delete", disabled = running, on_press = deck.act("job_delete", {job = j.id})}),
 		st.reassign == j.id and reassign(p, j),
 		open and history(p, j, web))
 end
@@ -138,13 +147,12 @@ local function form(p, st, web)
 	for _, o in ipairs({{"atlas", "Atlas"}, {"chats", "Chats"}}) do
 		owners[#owners + 1] = ui.button{key = "for:" .. o[1], label = o[2], selected = st.f_special == o[1], on_press = ui.intent("f_owner", {id = 0, special = o[1]})}
 	end
-	local label
 	for _, w in ipairs(p.workspaces) do
 		owners[#owners + 1] = ui.button{key = "for:" .. w.id, label = w.label, selected = st.f_owner == w.id, on_press = ui.intent("f_owner", {id = w.id, special = ""})}
-		if st.f_owner == w.id then label = w.label end
 	end
 	local args = {name = st.f_name, schedule = st.f_schedule ~= "" and st.f_schedule or "manual", prompt = st.f_prompt}
-	if st.f_special ~= "" then args.for_project = st.f_special elseif label then args.for_project = label end
+	-- a workspace by its id (its label is a name, which two workspaces may share)
+	if st.f_special ~= "" then args.for_project = st.f_special elseif st.f_owner ~= 0 then args.project_id = st.f_owner end
 	if not web and st.f_folder ~= "" then args.folder = st.f_folder end
 	return ui.column{key = "form", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "New job",
 		ui.text{key = "title", "New job", weight = "semibold"},
@@ -165,21 +173,22 @@ end
 local function body(p, st, compact)
 	local web = p.web
 	local rows = {}
+	local scope = scope_of(p, st)
 	for _, j in ipairs(visible(p, st)) do rows[#rows + 1] = job_row(p, st, j, web) end
 	return N(ui.column, {key = "jobs", gap = 8, grow = 1, role = "region", label = "Jobs"},
 		kill_switch(p),
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.tabs{key = "scope", label = "Scope",
 				ui.tab{key = "project", label = compact and "Project" or ("Project · " .. (p.project_label ~= "" and p.project_label or "none")),
-					active = st.scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})},
-				ui.tab{key = "all", label = "All jobs", active = st.scope ~= "project", on_press = ui.intent("scope", {scope = "all"})},
+					active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})},
+				ui.tab{key = "all", label = "All jobs", active = scope ~= "project", on_press = ui.intent("scope", {scope = "all"})},
 			},
 			ui.spacer{key = "gap", grow = 1},
 			(p.other_machines or 0) > 0 and not compact and ui.badge{key = "machines", p.other_machines .. " on other machines", tone = "muted"},
 			ui.button{key = "new", label = st.creating and "Close" or "New job…", on_press = ui.intent("new")}),
 		st.creating and form(p, st, web),
 		ui.column{key = "list", gap = 2, role = "list", table.unpack(rows)},
-		#rows == 0 and ui.text{key = "empty", st.scope == "project" and "No jobs belong to this workspace" or "No jobs yet", tone = "muted"})
+		#rows == 0 and ui.text{key = "empty", scope == "project" and "No jobs belong to this workspace" or "No jobs yet", tone = "muted"})
 end
 
 return ui.component{

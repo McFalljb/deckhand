@@ -8,8 +8,7 @@
 -- browser's pending comments (sent now: comments_send_now), a Markdown tab's preview/source switch.
 -- The mode follows the layout's left tab (deck.view.files.left_tab: sessions, files → IDE, jobs),
 -- so View › Jobs, File › New job, ⇧⌘E and the menus' checkmarks say what is on screen; a mode tab
--- clicked sets that left tab (set_left_tab); Tools is this component's own (until the left tab
--- moves). Reads deck.view.tabs, .panes, .status and .files' left tab (never .sessions: opening a
+-- clicked sets that left tab (set_left_tab); Tools is also a layout tab. Reads deck.view.tabs, .panes, .status and .files' left tab (never .sessions: opening a
 -- session re-renders only the session list). Compact (a phone): one row of tabs (agent, shell,
 -- changes first) and New.
 -- W15: a tab's right-click (a long press) opens its menu, never closes it by itself: Split right,
@@ -21,70 +20,13 @@
 -- machine that takes it) and its pending comments to edit or delete (comment_edit,
 -- comment_delete). New tab also opens Codex, Antigravity and Copilot (new_claude_tab's harness)
 -- and an app tab from a command (new_app_tab).
-local SURFACE = {shell = "terminal", pi = "terminal", claude = "terminal", editor = "editor", browser = "browser",
-	app = "app", markdown = "markdown", changes = "diff"}
-
-local function surface(p, tab, kind_name, focused, i, weight)
-	local kind = SURFACE[kind_name ~= "" and kind_name or "shell"]
-	if kind == nil then
-		return ui.column{key = "pane:" .. i, grow = weight or 1, align = "center", justify = "center",
-			ui.text{key = "other", "This tab is drawn by its own view", tone = "muted"}}
-	end
-	local key = focused and (kind == "terminal" and "terminal" or kind) or ("pane:" .. i)
-	return ui.surface{key = key, kind = kind, view = "tab:" .. tab, grow = weight or 1, min_w = 200, min_h = 120}
-end
-
--- The core's layout tree as nested splits: each split its direction (right: side by side; down:
--- stacked), its set_split id as the ratio key and its children's shares as grow weights.
-local function layout(p, n, weight, depth, top)
-	if type(n) ~= "table" or depth > 16 then return nil end
-	if n.pane ~= nil then
-		local pane
-		for _, x in ipairs(p.leaves) do if x.id == n.pane then pane = x end end
-		if pane == nil or (pane.active or 0) == 0 then return nil end
-		return surface(p, pane.active, pane.kind or "", pane.active == p.active, pane.id, weight)
-	end
-	local share = n.per_100k and n.per_100k / 100000 or (n.per_mille or 500) / 1000
-	share = math.min(math.max(share, 0.05), 0.95)
-	local a, b = layout(p, n.a, share, depth + 1), layout(p, n.b, 1 - share, depth + 1)
-	if a == nil then return layout(p, n.b, weight, depth + 1, top) end -- one side shows nothing: the other takes its place
-	if b == nil then return layout(p, n.a, weight, depth + 1, top) end
-	-- a divider the hand moved (a drag, its keys, a double-click evening it): the core's set_split,
-	-- the ratio as its value (the window sends it as "ratio"), so the layout keeps it and restores it
-	return ui.split{key = top and "panes" or ("split:" .. tostring(n.split)), grow = weight, dir = n.dir == "down" and "vertical" or nil,
-		ratio_key = "split:" .. tostring(n.split), on_change = deck.act("set_split", {split = n.split}), a, b}
-end
-
-local function panes(p, compact)
-	if p.active == 0 then
-		return ui.column{key = "no_session", grow = 1, ui.use("deckhand.welcome", {key = "welcome"})}
-	end
-	local list = p.leaves
-	if compact or #list < 2 or p.zoomed ~= 0 then
-		return surface(p, p.active, p.kind, true, 0) -- one pane on screen: the focused tab's
-	end
-	local tree = p.layout and layout(p, p.layout, 1, 0, true)
-	if tree ~= nil then return tree end
-	local leaves = {}
-	for _, pane in ipairs(list) do
-		if pane.active ~= 0 then leaves[#leaves + 1] = surface(p, pane.active, pane.kind or "", pane.active == p.active, pane.id) end
-	end
-	return ui.split{key = "panes", grow = 1, ratio_key = "session:" .. p.session, table.unpack(leaves)}
-end
-
 local KIND = {pi = "pi", shell = "Shell", editor = "Editor", changes = "Changes", markdown = "Markdown",
 	browser = "Browser", app = "App", claude = "Claude Code", atlas_view = "Atlas"}
 local HARNESS = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 local MODES = {{id = "sessions", label = "Sessions"}, {id = "ide", label = "IDE"}, {id = "jobs", label = "Jobs"}, {id = "tools", label = "Tools"}}
 -- the layout's left tab each mode is, and back (settings, the old tab, shows Sessions)
-local TAB_OF = {sessions = "sessions", ide = "files", jobs = "jobs"}
-local MODE_OF = {sessions = "sessions", files = "ide", changes = "ide", jobs = "jobs", settings = "sessions"}
-
--- The mode on screen: Tools while it was picked on this left tab, else the left tab's.
-local function mode(p, st)
-	if st.mode == "tools" and st.tools_on == p.left_tab then return "tools" end
-	return MODE_OF[p.left_tab] or "sessions"
-end
+local TAB_OF = {sessions = "sessions", ide = "files", jobs = "jobs", tools = "tools"}
+local MODE_OF = {sessions = "sessions", files = "ide", changes = "ide", jobs = "jobs", tools = "tools", settings = "sessions"}
 
 -- What a tab is called in the strip: its harness for an agent tab, else its kind.
 local function kind_label(t)
@@ -110,7 +52,7 @@ local function tab(t, p, compact)
 	local d = marks(t)
 	return ui.tab{key = "tab:" .. t.id, label = t.title ~= "" and t.title or kind_label(t),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
-		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 190, clip = true, h = compact and 30 or 37,
+		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 190, clip = true, h = compact and 30 or 34,
 		fg = t.id == p.active and "fg" or "muted", weight = t.id == p.active and "medium" or nil,
 		tone = t.waiting and "waiting" or (t.agent == "error" and "error" or nil),
 		on_press = deck.act("focus_tab", {tab_id = t.id}),
@@ -141,7 +83,7 @@ local function tab_menu(p, st)
 		if id == t.pane and #p.pane_ids > 1 then next_pane = p.pane_ids[i % #p.pane_ids + 1] end
 	end
 	local closeable = not t.pinned and t.kind ~= "pi"
-	return ui.menu{key = "tab_menu", w = 204, label = t.title ~= "" and t.title or kind_label(t),
+	return ui.menu{key = "tab_menu", on_toggle = ui.intent("dismiss"), w = 204, label = t.title ~= "" and t.title or kind_label(t),
 		ui.menu_item{key = "split_right", label = "Split right", on_press = ui.intent("tab_do", {op = "split_right", tab = t.id, move = others > 0})},
 		ui.menu_item{key = "split_down", label = "Split down", on_press = ui.intent("tab_do", {op = "split_down", tab = t.id, move = others > 0})},
 		ui.menu_item{key = "move", label = "Move to next pane", disabled = next_pane == 0,
@@ -156,7 +98,7 @@ end
 
 -- The focused tab's own tools: Restart an exited agent, Reload, Continue elsewhere, Keep a
 -- preview, Markdown source, browser comments (send, edit, delete), close.
-local function tab_tools(t, p, st)
+local function tab_tools(t, p, st, compact)
 	if t == nil then return false end
 	local kids = {}
 	-- Restart for an exited agent tab: pi's, or a Claude-record tab's (Claude Code, Codex, Antigravity, Copilot)
@@ -189,7 +131,7 @@ local function tab_tools(t, p, st)
 	if #(t.comment_list or {}) > 0 then
 		kids[#kids + 1] = ui.toggle{key = "comment_list", label = "Edit comments", on = st.comments_open, on_toggle = ui.intent("comments")}
 	end
-	if not t.pinned and t.kind ~= "pi" then
+	if not t.pinned and t.kind ~= "pi" and compact then
 		kids[#kids + 1] = ui.button{key = "close", icon = "close", w = 28, clip = true, label = "Close tab", on_press = deck.act("close_tab", {tab_id = t.id})}
 	end
 	if #kids == 0 then return false end
@@ -202,10 +144,10 @@ local function handoff_menu(t, st)
 	local rows = {}
 	for i, h in ipairs(t.handoff) do
 		rows[#rows + 1] = ui.menu_item{key = "to:" .. h.to_project_id, label = "Continue on " .. h.label,
-			on_press = deck.act("pi_handoff", {project_id = h.project_id, pi_session_id = h.pi_session_id,
+			on_press = ui.intent("continue", {project_id = h.project_id, pi_session_id = h.pi_session_id,
 				to_project_id = h.to_project_id, run = h.run, folder = h.folder})}
 	end
-	return ui.menu{key = "handoff_menu", w = 264, label = "Continue this conversation on", table.unpack(rows)}
+	return ui.menu{key = "handoff_menu", on_toggle = ui.intent("dismiss"), w = 264, label = "Continue this conversation on", table.unpack(rows)}
 end
 
 -- The focused tab's pending comments: each its text, Edit (a field, then Save: comment_edit) and Delete.
@@ -235,6 +177,12 @@ local function strip(p, st, compact)
 	local tabs, focused = {}, nil
 	for _, t in ipairs(p.tabs) do
 		tabs[#tabs + 1] = tab(t, p, compact)
+		if not compact and t.kind == "pi" then
+			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
+		elseif not compact and not t.pinned then
+			tabs[#tabs + 1] = ui.button{key = "close:" .. t.id, icon = "close", label = "Close tab", tone = "muted",
+				clip = true, w = 22, h = 24, pad = {0, 4}, on_press = deck.act("close_tab", {tab_id = t.id})}
+		end
 		if t.id == p.active then focused = t end
 	end
 	if p.session == 0 then
@@ -259,7 +207,7 @@ local function strip(p, st, compact)
 			ui.tabs{key = "tabs", table.unpack(tabs)},
 			ui.row{key = "tab_actions", gap = 4,
 				ui.button{key = "new", label = st.new_open and "Close" or "New tab", on_press = ui.intent("new_menu")},
-				tab_tools(focused, p, st),
+				tab_tools(focused, p, st, compact),
 			},
 			st.new_open and ui.menu{key = "new_menu", table.unpack(new)} or false,
 			app,
@@ -269,40 +217,26 @@ local function strip(p, st, compact)
 		}
 	end
 	return ui.column{key = "strip",
-		ui.row{key = "tab_row", h = 38, pad = {0, 14}, gap = 6,
+		ui.row{key = "tab_row", h = 34, pad = {0, 12}, gap = 6,
 			ui.scroll{key = "tab_scroll", grow = 1, axis = "x", ui.tabs{key = "tabs", table.unpack(tabs)}},
-			tab_tools(focused, p, st),
-			ui.button{key = "new", icon = "plus", selected = st.new_open, on_press = ui.intent("new_menu")},
+			tab_tools(focused, p, st, compact),
+			ui.button{key = "new", icon = "plus", h = 28, fg = st.new_open and "hi" or "muted", on_press = ui.intent("new_menu")},
 			ui.button{key = "context", label = "Context", icon = "sidebar_right", h = 26, fg = "hi",
-				bg = p.right and "pop" or nil, border = "line", on_press = deck.act("set_layout", {right_open = not p.right})},
-			st.new_open and ui.menu{key = "new_menu", w = 192, table.unpack(new)} or false,
-			tab_menu(p, st),
-			handoff_menu(focused, st),
+				bg = p.right and "sel" or "pop", on_press = deck.act("set_layout", {right_open = not p.right})},
 		},
+		st.new_open and ui.menu{key = "new_menu", w = 192, on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
+		tab_menu(p, st),
+		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
 		app,
 		comment_list(focused, st),
 	}
 end
 
-local function body(p, st, compact)
-	local m = mode(p, st)
-	if m == "ide" then return ui.use("deckhand.ide", {key = "ide", grow = 1}) end
-	if m == "tools" then return ui.use("deckhand.tools", {key = "tools", grow = 1}) end
-	if m == "jobs" then
-		return ui.slot("workspace.jobs", {key = "jobs", grow = 1,
-			fallback = ui.text{key = "jobs_empty", "Jobs appear here (Atlas › Jobs keeps running them meanwhile)", tone = "muted"}})
-	end
-	return ui.column{key = "session", grow = 1,
-		strip(p, st, compact),
-		p.atlas and ui.use("deckhand.atlas", {key = "atlas", grow = 1}) or panes(p, compact),
-	}
-end
-
 local function address(p)
 	local controls = p.session ~= 0
 	local monogram = p.project:match("^%a%a?")
-	return ui.row{key = "address", h = 46, pad = {0, 14}, gap = 6, bg = "rail",
+	return ui.row{key = "address", h = 40, pad = {0, 14}, gap = 6, bg = "rail",
 		p.clearance and ui.spacer{key = "lights", w = 72} or false,
 		monogram and ui.badge{key = "monogram", monogram:upper(), fg = "hi"} or false,
 		ui.text{key = "project_name", p.project, weight = "medium", max_w = 170},
@@ -320,21 +254,21 @@ end
 
 local function view(p, st, compact)
 	local modes = {}
-	local cur = mode(p, st)
+	local cur = MODE_OF[p.left_tab] or "sessions"
 	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck"}
 	for _, m in ipairs(MODES) do
 		local n = p.counts[m.id]
 		modes[#modes + 1] = ui.tab{key = "mode:" .. m.id, label = m.label .. (not compact and n and ("  " .. n) or ""),
-			icon = not compact and icons[m.id] or nil, active = cur == m.id, h = 29,
+			icon = not compact and icons[m.id] or nil, active = cur == m.id, h = 26,
 			fg = cur == m.id and "hi" or "muted", bg = cur == m.id and "sel" or nil,
 			on_press = ui.intent("mode", {mode = m.id, left_tab = p.left_tab})}
 	end
-	return ui.column{key = "work", grow = 1, bg = "bg",
+	return ui.column{key = "work", bg = "rail",
 		not compact and address(p) or false,
 		not compact and ui.separator{key = "address_line"} or false,
 		ui.tabs{key = "modes", label = "Work modes", pad = compact and 4 or {4, 14}, gap = 4, bg = "rail", table.unpack(modes)},
 		ui.separator{key = "mode_line"},
-		body(p, st, compact),
+		cur == "sessions" and strip(p, st, compact) or false,
 	}
 end
 
@@ -342,17 +276,17 @@ return ui.component{
 	id = "deckhand.work",
 	slot = "workspace.work",
 	order = 10, -- under a Dry Dock's header
-	state = {schema = 1, defaults = {mode = "sessions", tools_on = "", new_open = false, menu_tab = 0, handoff_open = false,
-		comments_open = false, editing = 0, edit_text = "", app_open = false, app_command = ""}, persist = {"mode", "tools_on"}},
+	state = {schema = 1, defaults = {new_open = false, menu_tab = 0, handoff_open = false,
+		comments_open = false, editing = 0, edit_text = "", app_open = false, app_command = ""}},
 	select = function(v)
 		local st, tv, pv, fv = v.status or {}, v.tabs or {}, v.panes or {}, v.files or {}
 		local cur = st.current_session or 0
 		local tabs = {}
 		for _, t in ipairs(tv.items or {}) do if t.session == cur then tabs[#tabs + 1] = t end end
-		local leaves, zoomed, pane_ids, tree, kind = {}, 0, {}, nil, ""
+		local leaves, zoomed, pane_ids = {}, 0, {}
 		for _, s in ipairs(pv.sessions or {}) do
 			if s.session == cur then
-				zoomed, tree, kind = s.zoomed or 0, s.layout, s.active_kind or ""
+				zoomed = s.zoomed or 0
 				leaves = {table.unpack(s.panes or {})}
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
 				for _, x in ipairs(leaves) do pane_ids[#pane_ids + 1] = x.id end
@@ -363,21 +297,18 @@ return ui.component{
 			if x.id == (st.session_project or ws.selected) then project = (x.name or "") ~= "" and x.name or x.label or project end
 		end
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
-			leaves = leaves, layout = tree, kind = kind, project = project, right = st.right_open ~= false,
-			atlas = st.focus_widget == "atlas" or st.home_open == true or kind == "atlas_view",
-			title = (st.session_title or "") ~= "" and st.session_title or (cur == 0 and "" or "Untitled session"),
+			project = project, right = st.right_open ~= false,
+			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
 			checkout = (fv.checkout_names or {})[1], clearance = st.left_open == false and (v.client or {}).platform == "macos",
-			counts = {sessions = st.session_count, jobs = st.job_count, tools = #(((v.tools or {}).catalog or {}).items or {})},
-			pane_ids = pane_ids, left_tab = fv.left_tab or "sessions"}
+			counts = {sessions = st.session_count, jobs = tv.job_count, tools = #(((v.tools or {}).catalog or {}).items or {})},
+			pane_ids = pane_ids, left_tab = st.left_tab or fv.left_tab or "sessions"}
 	end,
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
 	intents = {
 		mode = function(st, a)
-			if a.mode == "tools" then
-				st.mode, st.tools_on = "tools", a.left_tab or ""
-			elseif TAB_OF[a.mode] then
-				st.mode = a.mode
+			st.new_open, st.menu_tab, st.handoff_open = false, 0, false
+			if TAB_OF[a.mode] then
 				-- the layout's left tab: what the menus check and View › Jobs shows (the mode follows it);
 				-- a navigator hidden with ⌘B stays hidden (keep_layout)
 				if TAB_OF[a.mode] ~= a.left_tab then deck.actions.dispatch(deck.act("set_left_tab", {tab = TAB_OF[a.mode], keep_layout = true})) end
@@ -399,7 +330,12 @@ return ui.component{
 			local op = TAB_OPS[a.op]
 			if op then deck.actions.dispatch(op(a)) end
 		end,
-		handoff = function(st) st.handoff_open = not st.handoff_open end,
+		dismiss = function(st) st.new_open, st.menu_tab, st.handoff_open = false, 0, false end,
+		handoff = function(st) st.new_open, st.menu_tab, st.handoff_open = false, 0, not st.handoff_open end,
+		continue = function(st, a)
+			st.handoff_open = false
+			deck.actions.dispatch(deck.act("pi_handoff", a))
+		end,
 		comments = function(st) st.comments_open = not st.comments_open; st.editing = 0 end,
 		edit = function(st, a)
 			if st.editing == a.id then st.editing = 0 else st.editing, st.edit_text = a.id or 0, a.text or "" end

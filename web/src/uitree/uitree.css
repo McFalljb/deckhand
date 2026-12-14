@@ -107,6 +107,10 @@
 }
 .uit-k-column > .uit-k-menu[data-ui-trusted="1"][data-uit-key$="_menu"] { top: calc(100% + 4px); }
 .uit-k-column > .uit-k-menu[data-ui-trusted="1"][data-uit-key="row_menu"] { top: var(--uit-row); right: 4px; left: auto; }
+.uit-p-desktop .uit-k-menu[data-ui-trusted="1"][data-uit-key="new_menu"] { right: 100px; left: auto; }
+.uit-p-desktop .uit-k-menu[data-ui-trusted="1"][data-uit-key$="_menu"] { max-width: 92vw; border-radius: 9px; }
+.uit-p-desktop .uit-k-menu.uit-from-mod { flex: none; max-height: 40vh; }
+.uit-p-desktop .uit-k-menu_item { min-height: 28px; font-size: 12.5px; }
 .uit-k-tabs { gap: 3px; border-bottom: 1px solid var(--uit-c-line); overflow-x: auto; scrollbar-width: none; flex: none; }
 .uit-k-tab { flex: none; padding-inline: 10px; max-width: 220px; font-size: 12.5px; color: var(--uit-c-muted); border-radius: 0; }
 .uit-k-tab[aria-selected="true"] { color: var(--uit-c-accent); box-shadow: inset 0 -2px var(--uit-c-accent); }

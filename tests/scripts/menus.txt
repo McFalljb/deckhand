@@ -18,12 +18,12 @@ waitstate 15000 open_sessions.1.tabs.0.status running
 # ==== the session row's menu (right-click; the … button is the current one's) ====
 rclicknode group:*/session:$open0
 eventually
-assert_node deckhand.sidebar/header/row_menu Pin|Hide|Mark as unread|Rename project…|Close session|Cancel
+assert_node deckhand.sidebar/row_menu Pin|Hide|Mark as unread|Rename project…|Close session|Cancel
 shot menus/row-menu
 # Cancel: closed, nothing changed
 clicknode row_menu/cancel
 eventually
-assert_no_node deckhand.sidebar/header/row_menu
+assert_no_node deckhand.sidebar/row_menu
 # Pin: the row joins Pinned; the menu says Unpin; Unpin
 rclicknode group:*/session:$open0
 eventually
@@ -32,7 +32,7 @@ eventually
 assert_node pinned/session:$open0 Alpha work
 rclicknode group:*/session:$open0
 eventually
-assert_node deckhand.sidebar/header/row_menu Unpin|Hide|Mark as unread|Rename project…|Close session|Cancel
+assert_node deckhand.sidebar/row_menu Unpin|Hide|Mark as unread|Rename project…|Close session|Cancel
 clicknode row_menu/pin
 eventually
 assert_no_node pinned
@@ -47,7 +47,7 @@ eventually
 assert_state sidebar.show_hidden true
 rclicknode group:*/session:$open0
 eventually
-assert_node deckhand.sidebar/header/row_menu Pin|Show|Mark as unread|Rename project…|Close session|Cancel
+assert_node deckhand.sidebar/row_menu Pin|Show|Mark as unread|Rename project…|Close session|Cancel
 clicknode row_menu/hide
 eventually
 clicknode view_bar/show_hidden
@@ -89,7 +89,7 @@ command {"type":"new_shell_tab","session":$open0}
 waitstate 5000 open_sessions.0.tabs.# 2
 rclicknode tabs/tab:$strip1
 eventually
-assert_node strip/tab_row/tab_menu Split right|Split down|Move to next pane|Close tab|Cancel
+assert_node strip/tab_menu Split right|Split down|Move to next pane|Close tab|Cancel
 assert_state open_sessions.0.tabs.# 2
 shot menus/tab-menu
 # Split right: the shell to a pane of its own
@@ -110,7 +110,7 @@ assert_state open_sessions.0.layout.dir down
 # the pi tab's menu has no Close tab
 rclicknode tabs/tab:$strip0
 eventually
-assert_node strip/tab_row/tab_menu Split right|Split down|Move to next pane|Cancel
+assert_node strip/tab_menu Split right|Split down|Move to next pane|Cancel
 clicknode tab_menu/cancel
 eventually
 # Keep open: a preview tab's (a file opened as a preview)
@@ -119,7 +119,7 @@ waitstate 5000 open_sessions.0.tabs.# 3
 assert_state open_sessions.0.tabs.2.preview true
 rclicknode tabs/tab:$strip2
 eventually
-assert_node strip/tab_row/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab|Cancel
+assert_node strip/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab|Cancel
 clicknode tab_menu/keep
 eventually
 assert_state open_sessions.0.tabs.2.preview <missing>

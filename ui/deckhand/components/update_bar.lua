@@ -31,13 +31,14 @@ local function view(p, compact)
 		kids[#kids + 1] = ui.button{key = "skip", label = "Skip", on_press = deck.act("update_skip", {})}
 	end
 	if #kids == 0 then return ui.row{key = "update_bar", hidden = true} end
-	return ui.row{key = "update_bar", gap = 6, align = "center", wrap = true, pad = compact and 4 or {4, 8}, bg = "bg_elevated",
+	return ui.row{key = "update_bar", gap = 6, align = "center", wrap = true, pad = compact and 4 or {4, 8, 4, p.clearance and 82 or 8}, bg = "bg_elevated",
 		border = "line", role = "status", table.unpack(kids)}
 end
 
 return ui.component{
 	id = "deckhand.update_bar",
-	select = function(v) return {u = (v.settings or {}).updates or {}} end,
+	select = function(v) return {u = (v.settings or {}).updates or {},
+		clearance = (v.status or {}).left_open == false and (v.client or {}).platform == "macos"} end,
 	render = function(p) return view(p, false) end,
 	compact = function(p) return view(p, true) end,
 }

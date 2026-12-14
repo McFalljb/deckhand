@@ -156,8 +156,10 @@ proof_setup :: proc(t: ^testing.T) -> bool {
 // One window frame through the bridge: built, committed, the registry's invariants holding.
 @(private = "file")
 proof_frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #caller_location) -> clay.ClayArray(clay.RenderCommand) {
+	errs := ui_error_count
 	proof_frame_no += 1
 	cmds, ok, err := ui_bridge_frame(b, proof_frame_no, {0, 0, PROOF_W, PROOF_H})
+	testing.expectf(t, ui_error_count == errs, "%s: no Clay errors", what, loc = loc)
 	testing.expectf(t, ok && err == "", "%s: the frame builds and surface_registry_check holds: %s", what, err, loc = loc)
 	testing.expectf(t, ui_tree_state_check(&b.tree_state) == "", "%s: %s", what, ui_tree_state_check(&b.tree_state), loc = loc)
 	return cmds
@@ -1216,6 +1218,15 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expect(t, proof_activate(&b, open), "Open… activates")
 	testing.expectf(t, slice.contains(proof_actions_ran[:], "setup"), "the window action ran (%v, %v)", proof_actions_ran[:], b.host.diags[:])
 	testing.expect_value(t, b.counters.effects_refused, 0)
+	// Subfolders is a list: Open must name which native folder picker to run.
+	testing.expect(t, proof_activate(&b, proof_id(tree, "open_subfolders")))
+	proof_frame(t, &b, "folder choices")
+	tree = ui_bridge_tree(&b)
+	testing.expect(t, proof_activate(&b, proof_id(tree, "folder:jobs")))
+	testing.expect(t, slice.contains(proof_actions_ran[:], "folder_change"))
+	proof_frame(t, &b, "folder picked")
+	tree = ui_bridge_tree(&b)
+	testing.expect(t, proof_find(tree, "folder:jobs") == 0)
 	// every registry row naming a window action reaches it
 	n := 0
 	for r in core.SETTINGS do if r.action != "" && action_by_id(r.action) != nil {
@@ -1433,13 +1444,15 @@ w14_r1_layout_and_left_tab :: proc(t: ^testing.T) {
 		testing.expectf(t, (proof_find(tree, "inspector") != 0) == c[1], "⌥⌘B: the inspector shown %v", c[1])
 	}
 	// the left tab is the work mode
-	for c in ([]struct {tab: core.Left_Tab, key: string}{{.Jobs, "jobs"}, {.Files, "ide"}, {.Sessions, "strip"}}) {
+	for c in ([]struct {tab: core.Left_Tab, key: string}{{.Jobs, "jobs"}, {.Files, "ide"}, {.Tools, "tools"}, {.Sessions, "strip"}}) {
 		s.layout.left_tab = c.tab
 		s.version += 1
 		ui_bridge_sync_views(&b, &s)
 		proof_frame(t, &b, "left tab")
 		tree = ui_bridge_tree(&b)
-		testing.expectf(t, proof_find(tree, c.key, proof_find(tree, "deckhand.work")) != 0, "left tab %v shows %s", c.tab, c.key)
+		testing.expectf(t, proof_find(tree, c.key) != 0, "left tab %v shows %s", c.tab, c.key)
+		_, placed := surface_rect(7)
+		testing.expectf(t, placed == (c.tab == .Sessions), "%v: only Sessions places the terminal", c.tab)
 	}
 	// a mode tab clicked: the left tab set (set_left_tab), the navigator left as it is (keep_layout)
 	testing.expect(t, proof_activate(&b, proof_id(tree, "mode:jobs")), "the Jobs mode tab")
@@ -1460,12 +1473,8 @@ w14_r1_layout_and_left_tab :: proc(t: ^testing.T) {
 		testing.expect(t, core.run_command(core.Set_Left_Tab{tab = .Jobs}, {kind = .UI}).ok)
 		testing.expect(t, state.layout.left_open, "View › Jobs: shown")
 	}
-	// Tools is the component's own: the left tab stays
-	n := len(proof_opened)
 	testing.expect(t, proof_activate(&b, proof_id(tree, "mode:tools")), "the Tools mode tab")
-	testing.expect_value(t, len(proof_opened), n)
-	proof_frame(t, &b, "tools")
-	testing.expect(t, proof_find(ui_bridge_tree(&b), "deckhand.tools") != 0 || proof_find(ui_bridge_tree(&b), "tools") != 0, "Tools shows")
+	testing.expect(t, slice.contains(proof_opened[:], "left_tab:Tools:keep"), "Tools also switches the root canvas")
 	// the menus' checkmarks say the left tab, the navigator open or not
 	saved := state.layout
 	defer state.layout = saved
@@ -1728,4 +1737,110 @@ w14_r2_window_follows_the_look :: proc(t: ^testing.T) {
 		testing.expect(t, st != 0, "the Study 06 look button")
 		if i := proof_find(tree, "look:study06"); i != 0 do testing.expect(t, .Disabled not_in tree.nodes[i].flags, "Study 06: selectable")
 	}
+}
+
+// Popovers must be reachable above the canvas, and yield to Escape and a click elsewhere.
+@(test)
+desk_popup_and_modal_input :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("deskinput")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	for esc in ([]bool{true, false}) {
+		tree := ui_bridge_tree(&b)
+		trigger := proof_id(tree, "new", proof_find(tree, "strip"))
+		testing.expect(t, proof_click(&b, trigger))
+		proof_frame(t, &b, "open new")
+		proof_frame(t, &b, "new settled")
+		tree = ui_bridge_tree(&b)
+		button, _ := proof_box(&b, trigger)
+		menu, shown := proof_box(&b, proof_id(tree, "new_menu"))
+		testing.expectf(t, shown && menu.y >= button.y + button.w && menu.y < button.y + button.w + 12 && menu.x <= button.x && menu.x + menu.z >= button.x, "menu %v under + %v", menu, button)
+		if esc {
+			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}), "Escape dismisses the menu")
+		} else {
+			box, _ := surface_rect(7)
+			ui_bridge_pointer(&b, .Down, box.x + 5, box.y + 5)
+			ui_bridge_pointer(&b, .Up, box.x + 5, box.y + 5)
+		}
+		proof_frame(t, &b, "dismiss menu")
+		testing.expect(t, proof_find(ui_bridge_tree(&b), "new_menu") == 0, "the popover closed")
+	}
+	// Switching providers (work to sidebar) dismisses the previous menu too.
+	before := ui_bridge_tree(&b)
+	testing.expect(t, proof_click(&b, proof_id(before, "new", proof_find(before, "strip"))))
+	proof_frame(t, &b, "new before row")
+	row, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "session:4"))
+	testing.expect(t, ui_bridge_pointer(&b, .Down, row.x + 6, row.y + 6, 1))
+	proof_frame(t, &b, "context menu")
+	active := ui_bridge_tree(&b)
+	choices, visible := proof_box(&b, proof_id(active, "row_menu"))
+	testing.expectf(t, visible && choices.y >= row.y + row.w && choices.y < row.y + row.w + 12, "menu %v follows row %v", choices, row)
+	testing.expect(t, proof_find(active, "new_menu") == 0, "only the row menu remains")
+	ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE})
+	proof_frame(t, &b, "dismiss row")
+	for via_list in ([]bool{false, true}) {
+		if via_list {
+			testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "open_docks")))
+			proof_frame(t, &b, "dock list")
+		} else {
+			box, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "open:picker"))
+			testing.expect(t, ui_bridge_pointer(&b, .Down, box.x + 5, box.y + 5, 1))
+			proof_frame(t, &b, "bridge menu")
+		}
+		tree := ui_bridge_tree(&b)
+		trigger := via_list ? proof_id(tree, "new", proof_find(tree, "dry_docks")) : proof_id(tree, "open:dock")
+		testing.expect(t, proof_click(&b, trigger))
+		proof_frame(t, &b, "dock form")
+		proof_frame(t, &b, "dock settled")
+		tree = ui_bridge_tree(&b)
+		form := proof_find(tree, "deckhand.dry_dock_create")
+		for key in ([]string{"name", "alias", "source", "branch", "create"}) {
+			id := proof_id(tree, key, form)
+			it := b.tree_state.items[id]
+			testing.expectf(t, form != 0 && it.owner != 0 && it.owner == b.tree_state.top_modal, "%s is on top", key)
+			if key != "create" {
+				proof_click(&b, id)
+				testing.expectf(t, b.tree_state.focused == id && id != 0, "%s takes clicks", key)
+				ui_bridge_text(&b, "test")
+				proof_frame(t, &b, "edit")
+				proof_frame(t, &b, "edited")
+				tree = ui_bridge_tree(&b)
+			} else do testing.expect(t, proof_click(&b, id), "Create takes clicks")
+		}
+		testing.expect(t, proof_click(&b, proof_id(tree, "close", proof_find(tree, "dialog"))))
+		proof_frame(t, &b, "close form")
+	}
+}
+
+// Edit UI copies keep the same commands visible, without acquiring a popover layer.
+@(test)
+desk_menu_in_editable_copy :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("deskcopy", {"overrides/deckhand.work.lua", #load("../ui/deckhand/components/work.lua", string)})
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	tree := ui_bridge_tree(&b)
+	testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "strip"))))
+	proof_frame(t, &b, "copied menu")
+	proof_frame(t, &b, "copied menu settled")
+	tree = ui_bridge_tree(&b)
+	menu := proof_find(tree, "new_menu")
+	if !testing.expect(t, menu != 0 && tree.providers[tree.nodes[menu].provider].trust == .User, "a real user override") do return
+	end := proof_id(tree, "new:app", menu)
+	item, found := proof_box(&b, end)
+	canvas, placed := surface_rect(7)
+	testing.expectf(t, found && placed && item.y + item.w <= canvas.y, "even the last item %v is above the terminal %v", item, canvas)
+	testing.expect_value(t, b.tree_state.items[end].owner, uiir.Node_Id(0))
+	testing.expect(t, proof_click(&b, end))
+	proof_frame(t, &b, "app field")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "app_form") != 0)
 }

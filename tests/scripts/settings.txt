@@ -3,6 +3,7 @@
 # a time. A `wait` after anything that closes an overlay.
 wait 1500
 assert_state open_sessions.# 1
+assert_window dark
 # ---- ⌘, opens it over the desk with the keyboard in its search; the rail lists every section
 key comma cmd
 eventually
@@ -34,7 +35,7 @@ clicknode header/search
 type reminder
 eventually
 assert_drawn 1 of 77 settings
-assert_node setting:pi_ext_notes/head/label Session-note reminder
+assert_node setting:pi_ext_notes/head/title/label Session-note reminder
 assert_state settings.pi_extensions.notes false
 clicknode setting:pi_ext_notes/control:pi_ext_notes
 eventually
@@ -142,6 +143,10 @@ assert_result ok false
 ui_command {"type":"set_appearance","mode":"light"}
 key comma cmd
 eventually
+clicknode rail/section:general
+eventually
+assert_window light
+shot settings/page-light
 clicknode rail/section:harnesses
 eventually
 shot settings/agents-light

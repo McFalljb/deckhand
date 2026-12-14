@@ -381,6 +381,9 @@ UI_Tree_State :: struct {
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
 	clips:       [dynamic]UI_Tree_Clip,
 	top_modal:   uiir.Node_Id,
+	popup:       uiir.Node_Id, // a dismissible menu, never an inline list of results
+	trigger:     uiir.Node_Id,
+	anchor:      [4]f32, // the triggering control's box before the intent changes the tree
 	host_modal:  bool, // set by the host: one of its modals or prompts is open (mod_prompt_open is read too)
 	dropped:     int, // nodes left out of this frame's layout past UIT_MAX_CLAY_ELEMENTS
 	salt:        u32, // this state's Clay ids (ui_tree_elem)
@@ -669,7 +672,7 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	clear(&state.items)
 	clear(&state.order)
 	clear(&state.clips)
-	state.top_modal = 0
+	state.top_modal, state.popup = 0, 0
 	state.dropped = 0
 	state.tree = t
 	uit_prune(state, t)
@@ -704,7 +707,7 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 		}
 		if f.submit {
 			f.submit = false
-			if t.nodes[idx].events[.Submit] != 0 do uit_dispatch(state, idx, .Submit, tf_text(&f.field))
+			if .Disabled not_in t.nodes[idx].flags && t.nodes[idx].events[.Submit] != 0 do uit_dispatch(state, idx, .Submit, tf_text(&f.field))
 		}
 	}
 	win := reg.win
@@ -838,11 +841,11 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 	if clay.UI(elem)(col) {
 		c := n.first_child
 		for c != 0 {
-			if clay.UI()({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}, childGap = row.layout.childGap, childAlignment = row.layout.childAlignment}}) {
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = row.layout.childGap, childAlignment = row.layout.childAlignment}}) {
 				used, k := f32(0), 0
 				for c != 0 {
 					cw := f32(0)
-					if b := clay.GetElementData(uit_elem(s, c)); b.found do cw = b.boundingBox.width
+					if b := clay.GetElementData(uit_elem(s, c)); b.found && t.nodes[c].kind != .Spacer do cw = b.boundingBox.width
 					if k > 0 && used + gap + cw > room do break
 					uit_node(w, c, ctx)
 					used += (k > 0 ? gap : 0) + cw
@@ -924,11 +927,23 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 	}
 	if c, ok := ui_tree_token_color(w.t, n.style.bg); ok do d.backgroundColor = cc(c)
 	else if .Selected in n.flags && n.kind != .Toggle do d.backgroundColor = cc(w.pal.sel)
-	if c, ok := ui_tree_token_color(w.t, n.style.border); ok do d.border = {color = cc(c), width = clay.BorderOutside(pu(1))}
+	if c, ok := ui_tree_token_color(w.t, n.style.border); ok {
+		d.border = {color = cc(c), width = clay.BorderOutside(pu(1))}
+		if c == w.pal.warn {
+			if n.kind == .Column do d.border.width = {left = pu(2)}
+			else do d.border.color = cc(with_alpha(c, 0.45))
+		}
+		if n.kind == .Button && n.style.fg != 0 {
+			if tint, ok := ui_tree_token_color(w.t, n.style.fg); ok && tint != w.pal.warn {
+				d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), with_alpha(tint, 0.06)))
+				d.border.color = cc(with_alpha(tint, 0.30))
+			}
+		}
+	}
 	if n.style.radius != 0 && int(n.style.radius) <= len(w.t.theme.tokens) {
 		if r, ok := uit_parse_len(uiir.str_get(w.t, w.t.theme.tokens[n.style.radius - 1].value)); ok do d.cornerRadius = clay.CornerRadiusAll(px(r))
 	}
-	if .Clip in n.flags do d.clip = {horizontal = true, vertical = true}
+	if .Clip in n.flags && n.kind != .Toggle do d.clip = {horizontal = true, vertical = true}
 	return d
 }
 
@@ -960,7 +975,7 @@ uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 uit_weight :: proc(n: ^uiir.Node) -> u16 {
 	font := u16(WEIGHT_REGULAR)
 	if (n.kind == .Text || n.kind == .Tree_Item && n.first_child != 0) && (n.style.tone == 2 || n.style.tone == 3) ||
-	   n.layout.h.kind == .Fixed && n.layout.h.v <= 29 {
+	   n.layout.h.kind == .Fixed && n.layout.h.v <= 25 {
 		font = FONT_UI_SMALL
 	}
 	switch n.style.weight {
@@ -1114,27 +1129,43 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		case .Table:
 			ctx.row = true
 		}
-		// A horizontal trigger row anchors a popup. A menu in a column (picker results,
-		// recipes, etc.) stays in flow. Only bundled chrome may float above surfaces.
-		popup := n.kind == .Menu && trusted && parent.dir == uiir.Dir.Row
+		// on_toggle opts a menu into dismissal. Copies in a user or mod component
+		// stay in the column's flow: only bundled chrome may float over a surface.
+		menu := n.kind == .Menu && n.events[.Toggle] != 0
+		popup := trusted && (menu || n.kind == .Menu && parent.dir == uiir.Dir.Row)
+		if menu && (trusted || s.popup == 0) do s.popup = id
+		role := UI_Tree_Role.Node
 		if popup {
 			ctx.owner, ctx.layer, ctx.clip = id, .Popover, -1
 			if ctx.modal != 0 do ctx.layer = .Modal_Popover
 			w.reg.elements[id] = elem
 			layer_open(ctx.layer, id, false, false)
-			d.floating = {attachTo = .Parent, attachment = {.RightTop, .RightBottom}, offset = {0, px(3)}, zIndex = i16(ctx.layer)}
-			if box, ok := uit_box(elem); ok {
-				shadow := d
-				shadow.layout.sizing = {clay.SizingFixed(box.z + px(4)), clay.SizingFixed(box.w + px(4))}
-				shadow.floating.offset = {px(2), px(5)}
-				shadow.backgroundColor, shadow.border = cc(with_alpha(pal.scrim, 0.55)), {}
-				sid := uiir.node_id_make("deckhand.uit.shadow", id, "")
-				w.reg.elements[sid] = uit_elem(s, i, .Scrim)
-				layer_claim(sid)
-				if clay.UI(w.reg.elements[sid])(shadow) {}
+			h := px(8)
+			for c := n.first_child; c != 0; c = t.nodes[c].next_sibling do h += px(28)
+			anchor := s.anchor
+			if !menu do anchor, _ = uit_box(uit_elem(s, n.parent)) // a legacy menu in a trigger row
+			width := px(max(180, n.layout.w.v))
+			if anchor.x > w.win.z / 2 do anchor.x += anchor.z - width
+			p := place_popover(anchor, width, h, w.win.z, w.win.w)
+			d.layout.sizing = {clay.SizingFixed(p.w), clay.SizingFixed(p.h)}
+			d.cornerRadius = clay.CornerRadiusAll(px(9))
+			d.backgroundColor = cc(uit_over(pal.pop, with_alpha(pal.accent, 0.025)))
+			d.border.color = cc(uit_over(pal.line, with_alpha(pal.accent, 0.11)))
+			d.floating = {attachTo = .Root, offset = {p.x, p.y}, zIndex = i16(ctx.layer)}
+			shadow := d
+			shadow.layout.sizing = {clay.SizingFixed(p.w + px(4)), clay.SizingFixed(p.h + px(4))}
+			shadow.floating.offset = {p.x - px(2), p.y + px(2)}
+			shadow.backgroundColor, shadow.border = cc(with_alpha(pal.scrim, 0.55)), {}
+			sid := uiir.node_id_make("deckhand.uit.shadow", id, "")
+			w.reg.elements[sid] = uit_elem(s, i, .Scrim)
+			layer_claim(sid)
+			if clay.UI(w.reg.elements[sid])(shadow) {}
+			if p.scrolling {
+				role = .Scroll
+				d.clip = {horizontal = true, vertical = true, childOffset = {0, -s.scroll[id].y}}
 			}
 		}
-		uit_item(w, i, ctx, elem, event = ev, hit = hit || popup, focus = focusable)
+		uit_item(w, i, ctx, elem, role = role, event = ev, hit = hit || popup, focus = focusable)
 		uit_clip_kids(w, &d, elem, &ctx)
 		if n.kind == .Row && .Wrap in n.flags {
 			uit_wrap_row(w, i, ctx, elem, d)
@@ -1260,7 +1291,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				pad_x := f32(SP_1 + 2)
 				if clay.UI()({
 					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(pad_x), pu(pad_x), 0, 0}, childAlignment = {x = .Center, y = .Center}},
-					backgroundColor = cc(with_alpha(col, 0.16)),
+					backgroundColor = cc(with_alpha(col, 0.12)),
 					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 				}) {
 					clay.TextDynamic(label, txt_single(col, FONT_UI_SMALL))
@@ -1278,20 +1309,23 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		d.layout.childAlignment = {y = .Center}
 		if d.layout.padding == {} do d.layout.padding = {pu(10), pu(10), 0, 0}
 		if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingFit({min = px(UIT_ROW_H)})
+		if n.kind == .Menu_Item && (parent.layer == .Popover || parent.layer == .Modal_Popover) do d.layout.sizing.height = clay.SizingFixed(px(28))
 		if n.layout.justify == 2 do d.layout.childAlignment.x = .Center
 		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
 		h := .Disabled in n.flags ? 0 : uit_hover(w, id)
 		fg := ctx.fg
 		if .Selected in n.flags && d.border.width == {} {
 			if n.kind == .Tab && n.style.bg == 0 {
-				d.backgroundColor = cc(pal.hover)
+				d.backgroundColor = {}
 				d.border = {color = cc(pal.accent), width = {bottom = pu(2)}}
 				d.cornerRadius = {}
-			} else if n.kind == .Button {
+			} else if n.kind == .Button && n.style.bg == 0 {
 				d.border = {color = cc(with_alpha(pal.accent, 0.35)), width = clay.BorderOutside(pu(1))}
 			}
 		}
-		d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), with_alpha(pal.hover, h)))
+		if n.kind == .Menu_Item && (parent.layer == .Popover || parent.layer == .Modal_Popover) {
+			d.backgroundColor = cc(with_alpha(pal.accent, h * 0.1))
+		} else do d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), with_alpha(pal.hover, h)))
 		ring(&d, focused, pal)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		uit_clip_kids(w, &d, elem, &ctx)
@@ -1323,15 +1357,15 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		on := .Selected in n.flags
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		if clay.UI(elem)(d) {
-			track := on ? pal.accent : pal.line
+			track := on ? pal.accent : uit_over(pal.line, with_alpha(pal.muted, 0.25))
 			if clay.UI()({
-				layout = {sizing = {clay.SizingFixed(px(28)), clay.SizingFixed(px(16))}, padding = {on ? pu(14) : pu(2), 0, pu(2), 0}},
+				layout = {sizing = {clay.SizingFixed(px(26)), clay.SizingFixed(px(14))}, padding = {on ? pu(14) : pu(2), 0, pu(2), 0}},
 				backgroundColor = cc(.Disabled in n.flags ? with_alpha(track, 0.5) : track),
 				cornerRadius = clay.CornerRadiusAll(px(8)),
 			}) {
-				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(12)), clay.SizingFixed(px(12))}}, backgroundColor = cc(pal.fg), cornerRadius = clay.CornerRadiusAll(px(6))}) {}
+				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(10)), clay.SizingFixed(px(10))}}, backgroundColor = cc(on ? pal.bg : pal.fg), cornerRadius = clay.CornerRadiusAll(px(6))}) {}
 			}
-			if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(ctx.fg, weight))
+			if label := uit_label(w, n); label != "" && .Clip not_in n.flags do clay.TextDynamic(label, txt_single(ctx.fg, weight))
 		}
 	case .Field:
 		uit_field(w, i, ctx, elem, focusable, hit)
@@ -1349,7 +1383,8 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				backgroundColor = cc(uit_over(bg, with_alpha(pal.hover, h))),
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			}
-			if .Selected in n.flags && n.style.border == 0 do ld.border = {color = cc(with_alpha(pal.accent, 0.35)), width = clay.BorderOutside(pu(1))}
+			if d.cornerRadius != {} do ld.cornerRadius = d.cornerRadius
+			if .Selected in n.flags && n.style.border == 0 do ld.border = {color = cc(with_alpha(pal.accent, 0.22)), width = clay.BorderOutside(pu(1))}
 			ring(&ld, focused, pal)
 			if clay.UI(uit_elem(s, i, .Label))(ld) {
 				if n.first_child != 0 do icon(s.collapsed[id] ? .Chevron_Right : .Chevron_Down, pal.muted, ICON_SIZE_SM)
@@ -1358,6 +1393,11 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				room := uit_room(w, elem) - f32(pad.left + pad.right)
 				if ic != .None do room -= px(ICON_SIZE_SM + 8)
 				label, desc := uit_label(w, n), uiir.str_get(t, n.sem.desc)
+				if n.first_child != 0 && desc == "" && n.layout.align == 4 {
+					count := 0
+					for c := n.first_child; c != 0; c = t.nodes[c].next_sibling do count += 1
+					desc = fmt.tprintf("%d", count)
+				}
 				if n.first_child == 0 && desc != "" {
 					if ic != .None do room -= px(ICON_SIZE_SM + 8)
 					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(3)}}) {
@@ -1629,6 +1669,11 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 		}
 	}
 	room := uit_room(w, elem) - f32(d.layout.padding.left + d.layout.padding.right)
+	ic := uit_icon(uiir.str_get(t, n.icon))
+	if ic != .None {
+		d.layout.childGap = pu(7)
+		room -= px(ICON_SIZE_SM + 7)
+	}
 	// single line: scrolled so the caret shows
 	scroll_x := f32(0)
 	if !multi && focused {
@@ -1640,6 +1685,7 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 	it := uit_item(w, i, ctx, elem, event = n.events[.Submit], hit = hit, focus = focusable)
 	it.text = text_elem
 	if clay.UI(elem)(d) {
+		if ic != .None do icon(ic, pal.muted, ICON_SIZE_SM)
 		if clay.UI(text_elem)({layout = {sizing = {multi ? clay.SizingGrow() : clay.SizingFit(), clay.SizingFit()}}}) {
 			if text == "" {
 				if ph := uiir.str_get(t, n.sem.desc); ph != "" do uit_text(clip(ph, room), txt_single(pal.muted))
@@ -1947,6 +1993,9 @@ uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := ""
 		// provider's .Core included) goes as a ui.event, run as that provider
 		route            = kind == .Core && p.trust == .Bundled ? .Command : .Event,
 	}
+	if ev == .Context || ev == .Press {
+		if box, ok := uit_box(ui_tree_elem(s, n.id)); ok do s.trigger, s.anchor = n.id, box
+	}
 	if s.on_event != nil do s.on_event(e, s.user)
 	return true
 }
@@ -2023,6 +2072,14 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 	t := s.tree
 	if t == nil do return false
 	id, it := uit_hit_node(s, x, y)
+	if kind == .Down && s.popup != 0 && id != s.trigger {
+		pop := s.items[s.popup]
+		inside := false
+		if it != nil {
+			for i := it.index; i != 0; i = t.nodes[i].parent do if t.nodes[i].id == s.popup {inside = true; break}
+		}
+		if !inside && pop.modal == s.top_modal do uit_dispatch(s, pop.index, .Toggle, "false")
+	}
 	// a surface's own pixels (its terminal, editor, page or app) are the window's: a press there
 	// takes the tree's focus off what it had and goes on to the surface's handlers (and
 	// pane_press, which focuses its pane), as do a move, a release and the wheel
@@ -2167,6 +2224,9 @@ uit_clears_on_escape :: proc(key: string) -> bool {
 ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	t := s.tree
 	if t == nil || e.type != .KEY_DOWN do return false
+	if e.key_code == .ESCAPE && s.popup != 0 {
+		if pop := s.items[s.popup]; pop.modal == s.top_modal do return uit_dispatch(s, pop.index, .Toggle, "false")
+	}
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 	cmd := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0
 	if e.key_code == .TAB {

@@ -2,7 +2,7 @@
 -- header). A live filter, Pinned and Recent, then every open session grouped by
 -- machine (a header with its link's status when there are other machines), then by Dry Dock,
 -- project or Chats; each row marks what needs the user (waiting, error, question, unread) and
--- whether it works. It reads workspaces, sessions and the status count, so nothing else
+-- whether it works. It reads workspaces and sessions, so nothing else
 -- (a terminal printing, a job finishing, a notification) re-renders it. Compact (a phone): the
 -- open sessions as a tab strip (one visible session at a time).
 -- W15: the view bar (All / Needs you: set_sidebar_view; Sort: set_sort's cycle; Hidden:
@@ -43,9 +43,9 @@ local function row(s, p, prefix)
 	desc = (g and g.label or "Chats") .. " · " .. (desc or "Ready") .. (s.hidden and " · Hidden" or "")
 	return ui.tree_item{
 		key = prefix .. s.id,
-		label = title(s), desc = desc, tone = tone or "muted", weight = "medium",
+		label = title(s), desc = desc, tone = tone or "muted", weight = "semibold",
 		icon = HARNESS[s.agent] or "harness_pi",
-		pad = {7, 10}, radius = "radius.md",
+		pad = {8, 10}, radius = "radius.md",
 		selected = s.id == p.current,
 		on_press = deck.act("focus_session", {session = s.id}),
 		on_context = ui.intent("row_menu", {session = s.id}),
@@ -185,15 +185,15 @@ local function view_bar(p, st)
 	local needs = 0
 	for _, s in ipairs(p.open) do if not s.home and tier(s) == 1 then needs = needs + 1 end end
 	return ui.row{key = "view_bar", gap = 4, pad = {0, 12, 6, 12}, align = "center",
-		ui.button{key = "view:all", label = "All " .. p.count, selected = p.view ~= "attention", h = 25, pad = {0, 5},
-			fg = p.view ~= "attention" and "hi" or "muted", on_press = deck.act("set_sidebar_view", {view = "projects"})},
+		ui.button{key = "view:all", label = p.count and "All " .. p.count or "All", selected = p.view ~= "attention", h = 25, pad = {0, 5},
+			bg = p.view ~= "attention" and "selected" or nil, fg = p.view ~= "attention" and "fg" or "muted", on_press = deck.act("set_sidebar_view", {view = "projects"})},
 		ui.button{key = "view:attention", label = "Needs you " .. needs, selected = p.view == "attention", h = 25, pad = {0, 5},
-			fg = p.view == "attention" and "hi" or "muted", on_press = deck.act("set_sidebar_view", {view = "attention"})},
+			bg = p.view == "attention" and "selected" or nil, fg = needs > 0 and "warm" or "muted", on_press = deck.act("set_sidebar_view", {view = "attention"})},
 		ui.spacer{key = "gap", grow = 1},
 		ui.button{key = "sort", icon = "sort", label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"), clip = true, w = 22, h = 25, pad = {0, 3}, tone = "muted",
 			on_press = deck.act("set_sort", {section = "sessions", by = next_sort})},
-		ui.toggle{key = "show_hidden", label = "Hidden", h = 25, tone = "muted", on = p.show_hidden,
-			on_toggle = deck.act("set_filter", {show_hidden = not p.show_hidden})},
+		ui.button{key = "show_hidden", label = "Show hidden", icon = p.show_hidden and "eye" or "eye_off", clip = true, w = 22, h = 25, pad = {0, 3}, tone = "muted", selected = p.show_hidden,
+			on_press = deck.act("set_filter", {show_hidden = not p.show_hidden})},
 		ui.button{key = "more", label = "…", h = 25, pad = {0, 3}, disabled = p.current == 0,
 			on_press = ui.intent("row_menu", {session = p.current})},
 	}
@@ -207,7 +207,7 @@ local function row_menu(p, st)
 	if s == nil then return false end
 	local sid = s.pi_session_id or ""
 	local g = p.group_of[s.project or 0]
-	return ui.menu{key = "row_menu", label = title(s), w = 198,
+	return ui.menu{key = "row_menu", label = title(s), w = 198, on_toggle = ui.intent("row_menu"),
 		ui.menu_item{key = "pin", label = s.pinned and "Unpin" or "Pin", disabled = sid == "",
 			on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
 		ui.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "",
@@ -248,7 +248,7 @@ return ui.component{
 			if (d.project or 0) ~= 0 then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name} end
 		end
 		for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
-		return {open = ss.open or {}, count = (v.status or {}).session_count or #(ss.open or {}), current = ss.current or 0, group_of = group_of,
+		return {open = ss.open or {}, count = ss.count, current = ss.current or 0, group_of = group_of,
 			machines = ws.machines or {}, machine_name = machine_name,
 			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
@@ -258,7 +258,7 @@ return ui.component{
 		local open = not st.collapsed
 		return ui.column{key = "sidebar", grow = 1, role = "navigation",
 			open and ui.row{key = "search", pad = {0, 12, 8, 12},
-				ui.field{key = "filter", w = "grow", h = 33, value = st.query, placeholder = "Find open sessions",
+				ui.field{key = "filter", icon = "search", w = "grow", h = 30, value = st.query, placeholder = "Find open sessions",
 					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query")}} or false,
 			open and view_bar(p, st) or false,
 			ui.separator{key = "list_line"},
@@ -266,8 +266,8 @@ return ui.component{
 				ui.text{key = "title", "OPEN SESSIONS", weight = "semibold", tone = "muted"},
 				ui.spacer{key = "gap", grow = 1},
 				ui.button{key = "collapse", icon = st.collapsed and "chevron_right" or "chevron_down", tone = "muted", on_press = ui.intent("toggle")},
-				open and row_menu(p, st) or false,
 			},
+			open and row_menu(p, st) or false,
 			open and rename_form(p, st) or false,
 			ui.scroll{key = "session_scroll", grow = 1, pad = {0, 8},
 				open and ui.tree{key = "sessions", label = "Open sessions", table.unpack(kids)} or false,

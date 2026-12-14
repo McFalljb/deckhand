@@ -1463,8 +1463,8 @@ Set_Left_Tab.zero	log	{"type":"set_left_tab","tab":"sessions"}
 Set_Left_Tab.zero	var	{"set_left_tab":{"tab":"sessions","keep_layout":false}}
 Set_Left_Tab.a	log	{"type":"set_left_tab","tab":"files","keep_layout":true}
 Set_Left_Tab.a	var	{"set_left_tab":{"tab":"files","keep_layout":true}}
-Set_Left_Tab.b	log	{"type":"set_left_tab","tab":"jobs"}
-Set_Left_Tab.b	var	{"set_left_tab":{"tab":"jobs","keep_layout":false}}
+Set_Left_Tab.b	log	{"type":"set_left_tab","tab":"tools"}
+Set_Left_Tab.b	var	{"set_left_tab":{"tab":"tools","keep_layout":false}}
 Files_Expand.zero	log	{"type":"files_expand","path":"","expanded":false}
 Files_Expand.zero	var	{"files_expand":{"path":"","expanded":false}}
 Files_Expand.a	log	{"type":"files_expand","path":"s486 \"q\\\" \n\t ✓","expanded":true}

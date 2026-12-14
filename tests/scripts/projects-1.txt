@@ -43,7 +43,7 @@ assert_rows open C: fast vs steady
 # Sort, Hidden, the current session's …)
 eventually
 assert_node sessions/group:*/session:$open0 C: fast vs steady
-assert_node deckhand.sidebar/view_bar All 1|Needs you 0|Sort: Recent|Hidden|…
+assert_node deckhand.sidebar/view_bar All 1|Needs you 0|Sort: Recent|Show hidden|…
 shot projects/bridge
 # Show hidden: the temp and the missing folder, tagged
 command {"type":"set_filter","show_hidden":true}

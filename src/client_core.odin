@@ -248,6 +248,8 @@ client_core_subscribe :: proc() -> string {
 		if client.lost do return fmt.tprintf("Deckhand's background core sent no state (the connection ended: %s)", client_link_end_text())
 		return "Deckhand's background core sent no state within 15 s"
 	}
+	// A separate core applied its defaults before this window connected.
+	if win_os.set_appearance != nil do win_os.set_appearance(state.settings.appearance)
 	client_facts()
 	return ""
 }

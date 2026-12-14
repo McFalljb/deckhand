@@ -81,7 +81,7 @@ return ui.component{
 		return ui.column{key = "docks",
 			ui.separator{key = "footer_line"},
 			ui.row{key = "bar", pad = {6, 8, 0, 8},
-				ui.button{key = "open_docks", label = "Dry Docks", icon = "branch", desc = tostring(#p.docks), w = "grow", h = 29,
+				ui.button{key = "open_docks", label = "Dry Docks", icon = "branch", desc = tostring(#p.docks), w = "grow", h = 27,
 					on_press = ui.intent("toggle")},
 			},
 			st.open and ui.dialog{key = "dialog", w = 560, modal = true, on_toggle = ui.intent("toggle"),

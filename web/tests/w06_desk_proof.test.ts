@@ -343,3 +343,41 @@ test("phone (compact): the pull-up Inspector stays collapsed, leaves the termina
   });
   client.stop();
 });
+
+test("desktop menus clear the tab strip and canvas, including editable copies", async () => {
+  const b = await B();
+  const { link, sent } = fakeLink(41);
+  const client = new b.UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }) });
+  client.start();
+  const m = JSON.parse(lines("desktop")[0]);
+  const strip = m.nodes.find((n: any) => n.key === "strip");
+  const trigger = m.nodes.find((n: any) => n.key === "new");
+  link.emit(m);
+  await withDom(b, async ({ root }) => {
+    const { app } = makeApp();
+    Object.assign(window, { innerHeight: 800 });
+    b.render(b.h(b.AppCtx.Provider, { value: app }, b.h(b.UiTreeHost, { client, surface: () => null })), root as any);
+    await flush();
+    const plus = root.find((e) => e.getAttribute("data-uit-id") === trigger.id)!;
+    plus.click();
+    strip.c.push("0x11", "0x12");
+    for (const pv of [0, 1]) m.nodes.push({ id: pv ? "0x12" : "0x11", pv, p: strip.id, k: "menu", key: pv ? "tab_menu" : "new_menu", e: { toggle: trigger.e.press } });
+    link.emit({ ...m, gen: ++m.gen });
+    await flush();
+    const menu = root.find((e) => e.getAttribute("data-uit-key") === "new_menu")!;
+    const copy = root.find((e) => e.getAttribute("data-uit-key") === "tab_menu")!;
+    assert.equal(menu.style.position, "fixed");
+    assert.equal(menu.style.inset, `${plus.getBoundingClientRect().bottom + 4}px auto auto 8px`);
+    assert.ok(copy.closest(".uit-k-column"));
+    assert.equal(copy.closest(".uit-k-scroll"), null);
+    assert.notEqual(copy.style.position, "fixed");
+    assert.ok(copy.hasClass("uit-from-mod"));
+    for (const e of [new FakeEvent("keydown", { key: "Escape" }), new FakeEvent("pointerdown")]) {
+      e.target = root;
+      root.ownerDocument.dispatchEvent(e);
+      assert.equal(sent.at(-1).node, "0x11");
+      assert.equal(sent.at(-1).event, "toggle");
+    }
+  });
+  client.stop();
+});

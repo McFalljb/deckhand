@@ -140,13 +140,50 @@ function rove(items: HTMLElement[], current: number) {
   items.forEach((el, k) => el.setAttribute("tabindex", k === current ? "0" : "-1"));
 }
 
-function GroupBox(props: { nav: number; attrs: Record<string, any>; tag?: string; children: ComponentChildren }) {
+// Keep the actual trigger (including which copy of a session row) across the wire round trip.
+const menuTrigger = new WeakMap<Element, HTMLElement>();
+function rememberTrigger(e: Event) {
+  const trigger = e.currentTarget as HTMLElement;
+  const root = trigger?.closest(".uit-root");
+  if (root) menuTrigger.set(root, trigger);
+}
+
+function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, any>; tag?: string; children: ComponentChildren }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const items = navItems(ref.current!);
     const cur = items.findIndex((el) => el.getAttribute("tabindex") === "0");
     rove(items, cur < 0 ? 0 : cur);
   });
+  const env = useEnvBox();
+  useLayoutEffect(() => {
+    const id = props.popup;
+    const el = ref.current!;
+    if (!id) return;
+    const trigger = menuTrigger.get(el.closest(".uit-root")!);
+    if (trigger) {
+      const a = trigger.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const p = placePopover([a.left, a.top, a.width, a.height], box.width, box.height, window.innerWidth, window.innerHeight);
+      Object.assign(el.style, { position: "fixed", inset: `${p.y}px auto auto ${p.x}px`, maxHeight: `${p.h}px` });
+    }
+    const close = () => env.current.dispatch(id, "toggle", { open: false });
+    const outside = (e: PointerEvent) => {
+      if (!el.contains(e.target as Node) && !trigger?.contains(e.target as Node)) close();
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && close()) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, [props.popup]);
   const Tag = (props.tag ?? "div") as any;
   return (
     <Tag
@@ -522,6 +559,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   }
   const dispatch = (event: EventKind, args?: Record<string, unknown>) => (e?: Event) => {
     if (hasFlag(n, "disabled")) return;
+    if (e && event === "press") rememberTrigger(e);
     if (env.dispatch(n.id, event, args) && e && event !== "change") e.preventDefault?.();
   };
   const dir = childDir(n);
@@ -564,7 +602,11 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   if (n.focus.on && !INTERACTIVE.has(n.kind)) attrs.tabIndex = 0;
   if (n.events[6]) {
     attrs.onContextMenu = (e: MouseEvent) => {
-      if (env.dispatch(n.id, "context", { x: e.clientX, y: e.clientY })) e.preventDefault();
+      rememberTrigger(e);
+      if (env.dispatch(n.id, "context", { x: e.clientX, y: e.clientY })) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
     };
   }
   if (n.events[5]) {
@@ -605,7 +647,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "tree":
     case "tabs":
       return (
-        <GroupBox nav={nav} attrs={attrs}>
+        <GroupBox nav={nav} attrs={attrs} popup={trusted && n.kind === "menu" && n.events[4] && env.tree.profile === "desktop" ? n.id : undefined}>
           {desc}
           {kids()}
         </GroupBox>
@@ -673,7 +715,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
           <span class="uit-toggle-track" aria-hidden="true">
             <span class="uit-toggle-knob" />
           </span>
-          {label}
+          {!hasFlag(n, "clip") && label}
           {desc}
         </button>
       );

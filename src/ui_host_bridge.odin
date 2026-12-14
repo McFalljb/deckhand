@@ -497,6 +497,9 @@ ui_bridge_frame :: proc(b: ^UI_Host_Bridge, frame: u64, bounds: [4]f32, extra: p
 	surface_registry_begin(frame)
 	surface_registry.win = bounds
 	clay.SetLayoutDimensions({bounds.x + bounds.z, bounds.y + bounds.w})
+	// Clay retains every clipped element until this sweep. Give it no input:
+	// the tree owns the offsets, but retired menus and fields must release their slots.
+	clay.UpdateScrollContainers(false, {}, 0)
 	clay.BeginLayout()
 	ui_tree_frame_begin()
 	if t := ui_bridge_show(b); t != nil {
@@ -769,6 +772,18 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 	case "ui_safe_mode_off":
 		uilua.host_clear_safe_mode(&b.host)
 		ui_bridge_request_reload(b)
+	case "folder_change":
+		o, _ := args.(json.Object)
+		folder, _ := o["folder"].(json.String)
+		for k in core.Folder_Kind {
+			if core.enum_wire_name(k) != string(folder) do continue
+			prev := folder_pick_kind
+			defer folder_pick_kind = prev
+			folder_pick_kind = k
+			ui_bridge_action_run(id)
+			return ""
+		}
+		return "unknown subfolder"
 	case "setup_done":
 		// Set up Deckhand's Finish (deckhand.setup): the main folder, and the sheet closed when it
 		// is set (set_home_dir's UI-only setup: never a field a dispatch's JSON may carry)
@@ -1016,7 +1031,9 @@ native_widget_focused :: proc() -> bool {
 // cannot see.
 ui_bridge_keys_contained :: proc() -> bool {
 	if lua_overlay_focused() && state.focus_widget != "atlas" do return true
-	if !ui_bridge_atlas_up() do return false
+	// A live desk can replace the panes with IDE, Jobs, Tools or a custom canvas.
+	// Consult what was actually placed, including Atlas's visible Chat exception.
+	if !ui_bridge_atlas_up() && (ui_bridge_live == nil || core.key_tab_view() == nil) do return false
 	kt := ui_bridge_key_tab()
 	if kt == nil do return true
 	_, vis := surface_rect(kt.id)

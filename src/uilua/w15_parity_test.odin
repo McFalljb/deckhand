@@ -142,6 +142,14 @@ w15_update_bar_and_settings :: proc(t: ^testing.T) {
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		w15_set(&h, "settings", w15_updates(`"phase":"none","offered":true,"dismissed":false,"can_install":true`))
+		if p == PROFILE_DESKTOP {
+			w15_set(&h, "client", `{"platform":"macos"}`)
+			w15_set(&h, "status", `{"current_session":5,"active_tab":10,"left_open":false,"machine":2}`)
+			for component in ([]string{"deckhand.update_bar", "deckhand.handoff"}) {
+				tree := &h.profiles[p].tree
+				testing.expectf(t, tree.nodes[w15_path(tree, component)].layout.pad[3] >= 72, "%s clears traffic lights", component)
+			}
+		}
 		bar := []string{"deckhand.update_bar"}
 		for c in ([][2]string{{"download", "update_download"}, {"later", "update_later"}, {"skip", "update_skip"}}) {
 			eff := w15_fire(t, &h, p, "press", "", ..append_elems(bar, c[0]))
@@ -236,7 +244,7 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 		testing.expectf(t, w15_effect(eff, `"action":"set_sidebar_view","args":{"view":"projects"}`), "All: %v", eff)
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(bar, "sort"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_sort","args":{"by":"name","section":"sessions"}`), "Sort: recent → name: %v", eff)
-		eff = w15_fire(t, &h, p, "toggle", "", ..append_elems(bar, "show_hidden"))
+		eff = w15_fire(t, &h, p, p == D ? "press" : "toggle", "", ..append_elems(bar, "show_hidden"))
 		testing.expectf(t, w15_effect(eff, `"action":"set_filter","args":{"show_hidden":true}`), "Hidden: %v", eff)
 	}
 	// desktop: right-click a row that is not the current one; each action closes the menu and sends its command
@@ -352,10 +360,12 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0}`)
 		eff = w15_fire(t, &h, p, "press", "", "deckhand.work", "tab_tools", "reload")
 		testing.expectf(t, w15_effect(eff, `"action":"pi_reload","args":{"tab_id":10}`), "%s: Reload: %v", what, eff)
+		w15_fire(t, &h, p, "press", "", "deckhand.work", "new")
 		w15_fire(t, &h, p, "press", "", "deckhand.work", "tab_tools", "handoff")
+		testing.expect(t, !w15_has(&h, p, "deckhand.work", "new_menu"), "handoff replaces New")
 		eff = w15_fire(t, &h, p, "press", "", "deckhand.work", "handoff_menu", "to:8589934593")
 		testing.expectf(t, w15_effect(eff, `"action":"pi_handoff","args":{"folder":"/home/me/deckhand","pi_session_id":"pi-5","project_id":1,"run":"run-7","to_project_id":8589934593}`), "%s: pi_handoff: %v", what, eff)
-		w15_fire(t, &h, p, "press", "", "deckhand.work", "tab_tools", "handoff")
+		testing.expect(t, !w15_has(&h, p, "deckhand.work", "handoff_menu"), "the choice closes the menu")
 		// the browser tab's comment: Edit, then Save
 		w15_set(&h, "status", `{"current_session":5,"active_tab":14,"machine":0}`)
 		w15_fire(t, &h, p, "toggle", "", "deckhand.work", "tab_tools", "comment_list")

@@ -85,7 +85,10 @@ PI_SIGN_IN_FILES :: [?]string{"auth.json", "oauth.json", "mcp-auth.json", "model
 settings_credential :: proc(path: string, ids: []Cred_Id = nil) -> bool {
 	if path == "" do return false
 	clean, _ := filepath.clean(path, context.temp_allocator)
-	if credential_path(clean) || credential_path(fs_real(clean)) do return true
+	if credential_path(clean) do return true
+	// Most FSEvents already carry the real path. Check a distinct symlink target,
+	// but don't resolve every provider's protected folders twice for the same name.
+	if real := fs_real(clean); real != clean && credential_path(real) do return true
 	if k, st := path_stat(clean); k == .File do return credential_inode(st.dev, st.inode, ids)
 	return false
 }

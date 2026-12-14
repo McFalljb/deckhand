@@ -109,8 +109,8 @@ local function job_row(p, st, j, web)
 	if (j.model or "") ~= "" then facts[#facts + 1] = j.model end
 	if (j.timeout or 0) > 0 then facts[#facts + 1] = "timeout " .. duration(j.timeout) end
 	return N(ui.column, {key = "job:" .. j.id, gap = 4, pad = {7, 10}, radius = "radius.md", role = "listitem", label = j.name, selected = open},
-		N(ui.row, {key = "head", gap = 6, align = "center"},
-			ui.text{key = "name", j.name, weight = "semibold", clip = true},
+		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+			ui.text{key = "name", j.name, weight = "semibold", w = 146, clip = true},
 			ui.badge{key = "schedule", j.schedule ~= "" and j.schedule or "manual", tone = "muted"},
 			scope_of(p, st) ~= "project" and ui.badge{key = "owner", owner_label(j), tone = "secondary"},
 			j.running and ui.badge{key = "running", (j.progress or "") ~= "" and j.progress or "Running", tone = "running"},
@@ -118,7 +118,7 @@ local function job_row(p, st, j, web)
 			not j.enabled and ui.badge{key = "disabled", "Disabled", tone = "muted"},
 			j.paused and ui.badge{key = "paused", "Paused", tone = "waiting"},
 			j.broken and ui.badge{key = "broken", "Note does not parse", tone = "error"},
-			(j.last_status or "") ~= "" and ui.badge{key = "last", j.last_status, tone = STATUS_TONES[j.last_status] or "error"},
+			(j.last_status or "") ~= "" and ui.badge{key = "last", (j.last_status:gsub("_", " ")), tone = STATUS_TONES[j.last_status] or "error"},
 			(j.unread or 0) > 0 and ui.badge{key = "unread", j.unread .. " unread", tone = "accent"},
 			ui.spacer{key = "gap", grow = 1},
 			ui.button{key = "more", tone = "accent", label = open and "Less" or "More", on_press = ui.intent("open", {id = j.id})}),
@@ -128,14 +128,14 @@ local function job_row(p, st, j, web)
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, tone = "muted", wrap = true},
 		#facts > 0 and ui.text{key = "facts", table.concat(facts, " · "), tone = "muted", wrap = true},
 		N(ui.row, {key = "actions", gap = 4, wrap = true},
-			not running and ui.button{key = "run", label = "Run now", icon = "play", tone = "accent", disabled = p.paused, on_press = deck.act("job_run_now", {job = j.id})},
-			running and ui.button{key = "stop", label = "Stop", on_press = deck.act("job_stop", {job = j.id})},
-			j.paused and ui.button{key = "resume", label = "Resume", on_press = deck.act("jobs_resume", {job = j.id})},
-			not j.paused and ui.button{key = "pause_one", label = "Pause", on_press = deck.act("jobs_pause", {job = j.id})},
-			ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
-			not web and ui.button{key = "edit", label = "Edit", on_press = deck.act("job_open", {job = j.id, what = "note"})},
-			ui.button{key = "owner", label = "Reassign owner", on_press = ui.intent("reassign", {id = j.id})},
-			ui.button{key = "delete", label = "Delete", tone = "error", disabled = running, on_press = deck.act("job_delete", {job = j.id})}),
+			not running and ui.button{h = 26, pad = {0, 7}, key = "run", label = "Run now", icon = "play", tone = "accent", disabled = p.paused, on_press = deck.act("job_run_now", {job = j.id})},
+			running and ui.button{h = 26, pad = {0, 7}, key = "stop", label = "Stop", on_press = deck.act("job_stop", {job = j.id})},
+			j.paused and ui.button{h = 26, pad = {0, 7}, key = "resume", label = "Resume", on_press = deck.act("jobs_resume", {job = j.id})},
+			not j.paused and ui.button{h = 26, pad = {0, 7}, key = "pause_one", label = "Pause", on_press = deck.act("jobs_pause", {job = j.id})},
+			ui.toggle{h = 26, key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
+			not web and ui.button{h = 26, pad = {0, 7}, key = "edit", label = "Edit", on_press = deck.act("job_open", {job = j.id, what = "note"})},
+			ui.button{h = 26, pad = {0, 7}, key = "owner", label = "Reassign owner", on_press = ui.intent("reassign", {id = j.id})},
+			ui.button{h = 26, pad = {0, 7}, key = "delete", label = "Delete", tone = "error", disabled = running, on_press = deck.act("job_delete", {job = j.id})}),
 		st.reassign == j.id and reassign(p, j),
 		open and history(p, j, web))
 end
@@ -180,7 +180,7 @@ local function body(p, st, compact)
 	end
 	return N(ui.column, {key = "jobs", gap = 8, pad = compact and 6 or {14, 18}, grow = 1, role = "region", label = "Jobs"},
 		kill_switch(p),
-		N(ui.row, {key = "head", gap = 6, align = "center"},
+		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.tabs{key = "scope", label = "Scope",
 				ui.tab{key = "project", label = compact and "Project" or ("Project · " .. (p.project_label ~= "" and p.project_label or "none")),
 					active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})},
@@ -188,10 +188,10 @@ local function body(p, st, compact)
 			},
 			ui.spacer{key = "gap", grow = 1},
 			(p.other_machines or 0) > 0 and not compact and ui.badge{key = "machines", p.other_machines .. " on other machines", tone = "muted"},
-			ui.button{key = "new", bg = "pop", border = "line", icon = "plus", label = st.creating and "Close" or "New job…", on_press = ui.intent("new")}),
+			ui.button{key = "new", h = 28, bg = "pop", border = "line", icon = "plus", label = st.creating and "Close" or "New job…", on_press = ui.intent("new")}),
 		st.creating and form(p, st, web),
 		-- (a scroll: every job reachable however many there are)
-		ui.scroll{key = "list", grow = 1, gap = 2, role = "list", table.unpack(rows)},
+		ui.scroll{key = "list", grow = 1, gap = 2, pad = {0, 0, 24, 0}, role = "list", table.unpack(rows)},
 		#rows == 0 and ui.text{key = "empty", scope == "project" and "No jobs belong to this workspace" or "No jobs yet", tone = "muted"})
 end
 

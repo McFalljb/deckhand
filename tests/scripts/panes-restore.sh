@@ -29,7 +29,7 @@ run() { # n
   fi
 }
 run 1
-grep -q '"panes":{"tree":{"split":"right","ratio":0.344' "$W/data/workspace.json" || { echo "no panes saved"; cat "$W/data/workspace.json"; exit 1; }
+grep -q '"panes":{"tree":{"split":"right","ratio":0.359' "$W/data/workspace.json" || { echo "no panes saved"; cat "$W/data/workspace.json"; exit 1; }
 run 2
 # the same layout: per pane in leaf order its tabs' titles and shown tab, the ratios, the focused pane
 python3 - "$ROOT/build/panes-restore-before.json" "$ROOT/build/panes-restore-after.json" <<'PY'

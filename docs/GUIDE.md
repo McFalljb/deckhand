@@ -44,17 +44,19 @@ File, Edit, View, Window, Help). When you forget one: **⌘K** searches every ac
 
 The window uses the Study 06 layout (with any look: [Appearance](#appearance)). From left to right:
 
-- **The navigator** (⌘B shows or hides it). **The Bridge** starts with **Next** (the next
-  session that needs you, as ⌥⌘A), **+ New…** for a new session and **Atlas**. Use **Find open
+- **The navigator** (⌘B shows or hides it). **The Bridge** starts with **+ New…** for a new
+  session and **Atlas**. Right-click **New…** for **New Dry Dock**, **Search** (⌘K) and
+  **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you. Use **Find open
   sessions**, **All** and **Needs you** to narrow the list. Each card shows the session name,
   project and status. Right-click it for actions. Below the list are [Dry Docks](#dry-docks),
-  **Projects**, **Deck** (the [Deck view](#what-needs-you-everywhere)), **Open folder…**,
-  **Search** (⌘K), **Fleet**, **Notifications**, **New Dry Dock**, **Usage** and **Settings**.
+  **Projects**, **Chats**, **Open folder…**, **All jobs**, **Fleet**, **Notifications**,
+  **Usage** and **Settings**. Click the eye to show hidden sessions.
 - **The work column**, with a mode switcher at its top: **Sessions · IDE · Jobs · Tools**.
   **Sessions** shows the session you are looking at: its tab strip (each tab named by its title,
   harness or kind, with an unsaved-changes dot, **Preview**, its permission mode and what needs
   you, and **+** for a floating new-tab menu) over its panes (pi, a shell, a file, the session's changes, a
-  browser or an app tab). **IDE** is the project's files and the editor ([The Files
+  browser or an app tab). Close a tab with its **×**. Esc or a click outside a menu closes it.
+  **IDE** is the project's files and the editor ([The Files
   tab](#the-files-tab); ⇧⌘E), **Jobs** is Atlas's jobs ([The Jobs tab](#the-jobs-tab)) and
   **Tools** the tool library. View › Sessions, Files and Jobs pick the same modes. **Settings**
   (⌘,) opens over the window: see [The Settings page](#the-settings-page).
@@ -3111,7 +3113,7 @@ in the row, and neither can be undone.
 
 ### Folders
 
-The main folder (**Main folder…**) and **Subfolders**, each one default or yours: see [Your folders](#your-folders).
+The main folder (**Main folder…**) and **Subfolders** (choose **Open…**, then the folder to change), each one default or yours: see [Your folders](#your-folders).
 While no main folder is set, it offers **Set up…**.
 
 **Missing project folders: N · Remove…** shows while some of this Mac's projects point at a

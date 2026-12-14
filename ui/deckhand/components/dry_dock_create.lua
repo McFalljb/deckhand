@@ -79,7 +79,7 @@ local function form(p, st, compact)
 		recipes[#recipes + 1] = ui.menu_item{key = "recipe:" .. r.id, label = r.name,
 			on_press = ui.intent("load_recipe", {name = r.name, resources = r.resources})}
 	end
-	return ui.dialog{key = "dry_dock_create", title = "Create Dry Dock", modal = false, pad = compact and 8 or 12, gap = 8,
+	return ui.column{key = "dry_dock_create", role = "group", label = "Create Dry Dock", pad = compact and 8 or 12, gap = 8,
 		ui.field{key = "name", value = st.name, placeholder = "Dry Dock name", on_change = ui.intent("name")},
 		#recipes > 0 and ui.menu{key = "recipes", label = "Start from a recipe", table.unpack(recipes)} or false,
 		ui.column{key = "rows", gap = 6, table.unpack(rows)},

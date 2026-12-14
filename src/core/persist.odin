@@ -883,7 +883,7 @@ workspace_restore :: proc(text: string) -> string {
 	// settings first: the look applies before anything is drawn
 	if st, is := root["settings"].(json.Object); is {
 		// Older workspaces omitted Graphite and System. Keep their appearance on upgrade.
-		state.settings.theme, state.settings.appearance = .Graphite, .System
+		state.settings.theme = .Graphite
 		if cf, cok := st["confirm"].(json.Object); cok {
 			for ck in Caller_Kind {
 				if ck == .None || ck == .UI || ck == .Internal do continue
@@ -901,7 +901,12 @@ workspace_restore :: proc(text: string) -> string {
 		if rm, rok := st["reduce_motion"].(json.Boolean); rok do run(Set_Reduce_Motion{on = bool(rm)})
 		if dp, dok := st["dim_panes"].(json.Boolean); dok do run(Set_Dim_Panes{on = bool(dp)})
 		if pt, pok := num_of(st, "terminal_text_size"); pok do run(Set_Terminal_Text_Size{pt = int(pt)})
-		if ap, aok := enum_of(st, "appearance", enum_wire_name([Appearance]string)^); aok do run(Set_Appearance{mode = ap})
+		if ap, aok := enum_of(st, "appearance", enum_wire_name([Appearance]string)^); aok {
+			run(Set_Appearance{mode = ap})
+		} else {
+			state.settings.appearance = .System
+			window_set_appearance(.System)
+		}
 		if ts, tok := enum_of(st, "text_size", enum_wire_name([Text_Size]string)^); tok do run(Set_Text_Size{size = ts})
 		// chats_readonly (the removed Start chats read-only) in an older file: ignored
 		if sp, sok := st["claude_skip_permissions"].(json.Boolean); sok do run(Set_Claude_Default_Flags{skip_permissions = bool(sp), harness = .Claude})

@@ -75,12 +75,12 @@ assert_state open_sessions.0.panes.0.tabs.# 1
 assert_state open_sessions.0.panes.1.tabs.# 1
 assert_state open_sessions.0.panes.2.tabs.0 $pitab
 shot panes-drag/three
-# a drag of the first divider (A's pane from 385 to 325 of the 770), then equalize: even again
+# a drag of the first divider (A's pane from 427 to 367 of the 854), then equalize: even again
 divider pane 0 -60
-waitstate 3000 open_sessions.0.layout.a.ratio 0.422
+waitstate 3000 open_sessions.0.layout.a.ratio 0.43
 ui_command {"type":"equalize_panes","session":$session}
 waitstate 3000 open_sessions.0.layout.a.ratio 0.5
-# the strip's Split down (no room to split a 385-point pane right): the focused pane splits with a
+# the strip's Split down (no room to split a 427-point pane right): the focused pane splits with a
 # new shell under it (the second pane in layout order), which has the keyboard
 assert_state open_sessions.0.focused_pane $pane0
 clicknode address/split_down
@@ -97,5 +97,5 @@ eventually
 assert_node address/zoom Unzoom
 clicknode address/zoom
 waitstate 3000 open_sessions.0.zoomed_pane <missing>
-assert_state open_sessions.0.panes.0.rect.w 385
+assert_state open_sessions.0.panes.0.rect.w 427
 quit

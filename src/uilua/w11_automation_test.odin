@@ -437,6 +437,9 @@ w11_jobs :: proc(t: ^testing.T) {
 	// Project: the focused workspace's (session 5, project 1) own jobs; All: every job
 	tr := &h.profiles[D].tree
 	testing.expect_value(t, count(tr), 1)
+	for parent in ([]string{"deckhand.jobs", "job:nightly"}) {
+		testing.expectf(t, .Wrap in tr.nodes[w11_in(tr, parent, "head")].flags, "%s wraps on narrow screens", parent)
+	}
 	testing.expect(t, w11_first(tr, "job:nightly") != 0, "project 1's job")
 	w11_tap(t, &h, D, "scope", "all")
 	tr = &h.profiles[D].tree

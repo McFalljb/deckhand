@@ -92,7 +92,7 @@ W9_PLACE :: `return ui.component{id = "user.w9_place", slot = "workspace.overlay
 W9_MOD_PANEL :: `return ui.component{id = "user.w9_panel", slot = "inspector.sections", render = function() return ui.text{key = "user.w9_panel", "Deploy status"} end}`
 
 @(private = "file")
-W9_FILES := [?]string{"root.lua", "components/bridge.lua", "components/sidebar.lua", "components/work.lua", "components/ide.lua",
+W9_FILES := [?]string{"root.lua", "components/bridge.lua", "components/navigation.lua", "components/sidebar.lua", "components/work.lua", "components/ide.lua",
 	"components/inspector.lua", "components/palette.lua", "components/picker.lua", "components/notifications.lua",
 	"components/handoff.lua", "components/welcome.lua", "components/fleet.lua", "components/usage.lua"}
 
@@ -359,7 +359,7 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	interactive, _ = w9_one_interactive(t, tree, "unzoomed")
 	testing.expect_value(t, interactive, 8)
 	// Peek a waiting tab that is on screen: a mirror, never a second interactive surface
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", "open:fleet")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.navigation", "open:fleet")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.fleet", "agent:12", "peek")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, uiir.uiir_check(tree), "")
@@ -497,23 +497,26 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	testing.expect(t, w9_effect(eff, `"action":"machine_connect","args":{"no":2}`), "machine_connect")
 	// the header: counts, Next and the quick actions
 	tree = &h.profiles[PROFILE_DESKTOP].tree
-	br := w9_path(tree, "deckhand.bridge")
-	for k in ([]string{"waiting", "approval", "questions", "errors", "unread", "next", "open:picker", "open:dock", "folder", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
+	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	br := w9_path(tree, "navigator")
+	for k in ([]string{"waiting", "approval", "questions", "errors", "unread", "next", "open:picker", "open:dock", "folder", "jobs", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
 		testing.expectf(t, w9_under(tree, br, k) != 0, "the Bridge's %s", k)
 	}
 	for c in ([][2]string{{"next", `"action":"next_needing_you"`}, {"deck", `"action":"show_no_session"`}, {"atlas", `"action":"set_home","args":{"open":true}`}, {"settings", `"widget":"settings"`}}) {
-		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", c[0])
+		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", c[0])
 		testing.expectf(t, w9_effect(eff, c[1]), "%s: %v", c[0], eff)
 	}
 	// each overlay opens in place and closes (toggle-off identity)
 	for o in ([][2]string{{"picker", "deckhand.picker"}, {"palette", "deckhand.palette"}, {"fleet", "deckhand.fleet"}, {"usage", "deckhand.usage"}, {"bell", "deckhand.notifications"}, {"dock", "deckhand.dry_dock_create"}}) {
-		w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", fmt.tprintf("open:%s", o[0]))
+		if o[0] == "palette" || o[0] == "dock" do w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
+		w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", fmt.tprintf("open:%s", o[0]))
 		tree = &h.profiles[PROFILE_DESKTOP].tree
 		testing.expect_value(t, uiir.uiir_check(tree), "")
-		testing.expectf(t, w9_path(tree, "deckhand.bridge", o[1]) != 0, "%s opens", o[1])
-		w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", fmt.tprintf("open:%s", o[0]))
+		testing.expectf(t, w9_path(tree, "navigator", o[1]) != 0, "%s opens", o[1])
+		w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", "dialog", "close")
 		tree = &h.profiles[PROFILE_DESKTOP].tree
-		testing.expectf(t, w9_path(tree, "deckhand.bridge", o[1]) == 0, "%s closes", o[1])
+		testing.expectf(t, w9_path(tree, "navigator", o[1]) == 0, "%s closes", o[1])
 	}
 	// the picker: Claude Code in Harbor on buildbox (two Harbors apart), its account
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", "open:picker")
@@ -534,6 +537,8 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "start")
 	testing.expectf(t, w9_effect(eff, `"action":"new_chat","args":{"project_id":2}`), "pi: new_chat: %v", eff)
 	// the palette: a session, a project, a file and a mod's action by every word
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", "dialog", "close")
+	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", "open:palette")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"refresh things"}`, "deckhand.palette", "query")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.palette", "query")

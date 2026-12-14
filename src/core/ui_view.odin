@@ -127,6 +127,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "sessions":
 		uv_u(&b, `{"current":`, s.current_session)
 		uv_u(&b, `,"home":`, s.home)
+		count: u64
+		for &os in s.open_sessions do if !os.home do count += 1
+		uv_u(&b, `,"count":`, count)
 		// the Bridge's view and sort (W15: All / Needs you, the sort cycle, Show hidden)
 		uv_s(&b, `,"view":`, enum_wire_name(s.sidebar.view))
 		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Sessions]))
@@ -203,7 +206,13 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		if !scope.hub do uv_access(&b, cp, paths) // this machine's grants: never another machine's view (grant_list)
 		strings.write_byte(&b, '}')
 	case "tabs":
-		strings.write_string(&b, `{"items":[`)
+		// Work-bar metadata, not part of status (every focus reader).
+		uv_u(&b, `{"job_count":`, u64(len(s.jobs)))
+		for &os in s.open_sessions do if os.id == s.current_session {
+			uv_s(&b, `,"session_title":`, os.title)
+			break
+		}
+		strings.write_string(&b, `,"items":[`)
 		n := 0
 		for &os in s.open_sessions do for &t in os.tabs {
 			if n > 0 do strings.write_byte(&b, ',')
@@ -410,10 +419,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `{"current_session":`, s.current_session)
 		uv_u(&b, `,"active_tab":`, active)
 		// The address and mode counts need no subscription to every session or job update.
-		uv_s(&b, `,"session_title":`, cur != nil ? cur.title : "")
+		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
 		uv_u(&b, `,"session_project":`, cur != nil ? cur.project_id : s.selected_project)
 		uv_u(&b, `,"session_count":`, open)
-		uv_u(&b, `,"job_count":`, u64(len(s.jobs)))
 		uv_s(&b, `,"focus_widget":`, s.focus_widget)
 		uv_b(&b, `,"home_open":`, s.home_open)
 		uv_b(&b, `,"system_light":`, s.system_light)

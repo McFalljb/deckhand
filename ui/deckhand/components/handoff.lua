@@ -21,7 +21,7 @@ local function view(p, compact)
 		end
 	end
 	if #kids == 0 then return ui.row{key = "handoff", hidden = true} end
-	return ui.row{key = "handoff", gap = 6, align = "center", pad = compact and 4 or {4, 8}, bg = "bg_elevated", border = "line", role = "status",
+	return ui.row{key = "handoff", gap = 6, align = "center", pad = compact and 4 or {4, 8, 4, p.clearance and 82 or 8}, bg = "bg_elevated", border = "line", role = "status",
 		table.unpack(kids)}
 end
 
@@ -31,7 +31,8 @@ return ui.component{
 		local n, st, ws = v.notifications or {}, v.status or {}, v.workspaces or {}
 		local machines = {}
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m end
-		return {viewer = (n.web or {}).viewer or "", session = st.current_session or 0, machine = st.machine or 0, machines = machines}
+		return {clearance = st.left_open == false and (v.client or {}).platform == "macos",
+			viewer = (n.web or {}).viewer or "", session = st.current_session or 0, machine = st.machine or 0, machines = machines}
 	end,
 	render = function(p) return view(p, false) end,
 	compact = function(p) return view(p, true) end,

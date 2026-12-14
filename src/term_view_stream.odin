@@ -129,6 +129,7 @@ active_view :: proc() -> ^Term_View {
 	return nil
 }
 key_view :: proc() -> ^Term_View {
+	if ui_bridge_keys_contained() do return nil
 	if tab := ui_bridge_key_tab(); tab != nil do return term_view_of(tab.id) // Atlas's Chat too (ui_host_bridge.odin)
 	return nil
 }

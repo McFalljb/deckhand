@@ -550,7 +550,7 @@ never inside `.git`; a pi tab's bridge cannot send these).
 
 | type | fields | effect |
 |---|---|---|
-| `set_left_tab` | `tab` (`sessions`\|`files`\|`settings`\|`jobs`), `keep_layout`? | what the left column shows (also shows a hidden left column, unless `keep_layout`: the work column's mode tabs, whose mode is the work column's, leave a left column hidden with ⌘B hidden); ⇧⌘E (Files) and the switch at the top of the column; switching between trees clears the filter. `settings` (the old Settings tab, also in a saved workspace) shows Sessions: Settings is now a page in the centre that only the user opens (⌘,; `set_focus` `settings_page` is the user's, never another machine's) |
+| `set_left_tab` | `tab` (`sessions`\|`files`\|`settings`\|`jobs`\|`tools`), `keep_layout`? | what the left column shows (also shows a hidden left column, unless `keep_layout`: the work column's mode tabs, whose mode is the work column's, leave a left column hidden with ⌘B hidden); ⇧⌘E (Files) and the switch at the top of the column; switching between trees clears the filter. `settings` (the old Settings tab, also in a saved workspace) shows Sessions: Settings is now a page in the centre that only the user opens (⌘,; `set_focus` `settings_page` is the user's, never another machine's) |
 | `files_expand` | `path`, `expanded` | opens or closes a folder in its tree (closing keeps the folders below open for next time); a tree's root is always open |
 | `files_collapse_all` | `root` | closes every folder of the tree at that folder |
 | `files_reveal` | `path` | opens the folders above `path` and selects its row (the tab does this for the editor file on screen) |

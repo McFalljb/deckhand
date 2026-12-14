@@ -347,18 +347,18 @@ THEMES := [core.Theme_Id]Theme {
 	// Study 06 (the Lua window's default look, ui/deckhand/themes/study06.lua): the same values.
 	.Study06 = {
 		font_family    = "JetBrains Mono",
-		bg_app         = {0x11, 0x14, 0x19, 255},
-		bg_sidebar     = {0x18, 0x1c, 0x22, 255},
-		bg_panel       = {0x18, 0x1c, 0x22, 255},
-		bg_elevated    = {0x1c, 0x21, 0x2a, 255},
-		bg_field       = {0x0e, 0x11, 0x16, 255},
+		bg_app         = {0x0d, 0x10, 0x16, 255},
+		bg_sidebar     = {0x11, 0x15, 0x1d, 255},
+		bg_panel       = {0x11, 0x15, 0x1d, 255},
+		bg_elevated    = {0x16, 0x1b, 0x24, 255},
+		bg_field       = {0x13, 0x18, 0x22, 255},
 		hover          = {255, 255, 255, 12},
-		selected       = {255, 255, 255, 20},
+		selected       = {0x1d, 0x25, 0x34, 255},
 		text           = {0xe6, 0xeb, 0xf3, 255},
 		text_secondary = {0xa0, 0xac, 0xbd, 255},
 		text_muted     = {0x7b, 0x85, 0x97, 255},
 		text_on_accent = {0x0b, 0x10, 0x20, 255},
-		border         = {0x2b, 0x30, 0x3a, 255},
+		border         = {0x1e, 0x25, 0x32, 255},
 		accent         = {0x98, 0xc3, 0xff, 255},
 		selection      = {152, 195, 255, 90},
 		scrim          = {0, 0, 0, 110},
@@ -367,7 +367,7 @@ THEMES := [core.Theme_Id]Theme {
 		waiting        = {0xef, 0xbf, 0x7c, 255},
 		done           = {0x7b, 0xdc, 0xc0, 255},
 		error          = {0xf2, 0x87, 0x7f, 255},
-		term_selection = {0x24, 0x36, 0x4f, 255},
+		term_selection = {0x1f, 0x2b, 0x3d, 255},
 	},
 }
 
@@ -464,20 +464,20 @@ THEMES_LIGHT := [core.Theme_Id]Theme {
 	// Study 06 light (ui/deckhand/themes/study06.lua): the same values.
 	.Study06 = {
 		font_family    = "JetBrains Mono",
-		bg_app         = {0xf7, 0xf8, 0xfa, 255},
-		bg_sidebar     = {0xee, 0xf1, 0xf5, 255},
-		bg_panel       = {0xee, 0xf1, 0xf5, 255},
+		bg_app         = {0xff, 0xff, 0xff, 255},
+		bg_sidebar     = {0xf6, 0xf7, 0xf9, 255},
+		bg_panel       = {0xff, 0xff, 0xff, 255},
 		bg_elevated    = {0xff, 0xff, 0xff, 255},
 		bg_field       = {0xff, 0xff, 0xff, 255},
 		hover          = {0, 0, 0, 10},
 		selected       = {0, 0, 0, 20},
-		text           = {0x16, 0x1a, 0x21, 255},
+		text           = {0x11, 0x18, 0x27, 255},
 		text_secondary = {0x4a, 0x53, 0x63, 255},
 		text_muted     = {0x6b, 0x74, 0x84, 255},
 		text_on_accent = {0xff, 0xff, 0xff, 255},
-		border         = {0xdd, 0xe2, 0xea, 255},
-		accent         = {0x2b, 0x62, 0xc9, 255},
-		selection      = {43, 98, 201, 60},
+		border         = {0xe2, 0xe6, 0xee, 255},
+		accent         = {0x25, 0x63, 0xeb, 255},
+		selection      = {37, 99, 235, 60},
 		scrim          = {0, 0, 0, 60},
 		shadow         = {0, 0, 0, 26},
 		running        = {0x0b, 0x6a, 0x80, 255},
@@ -507,8 +507,12 @@ theme_font_config :: proc(th: ^Theme) -> Font_Config {
 	cfg.mono_families = families[:n]
 	cfg.mono_pt = term_text_pt()
 	cfg.ui_family = DEFAULT_UI_FAMILY
-	cfg.ui_pt = TYPE_UI_PX[state.settings.text_size][0]
-	cfg.ui_small_pt = TYPE_UI_PX[state.settings.text_size][1]
+	size := state.settings.text_size
+	if state.settings.theme == .Study06 && size == .Default {
+		cfg.ui_pt, cfg.ui_small_pt = 13, 11
+	} else {
+		cfg.ui_pt, cfg.ui_small_pt = TYPE_UI_PX[size][0], TYPE_UI_PX[size][1]
+	}
 	return cfg
 }
 

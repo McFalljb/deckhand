@@ -422,6 +422,20 @@ atlas_chat_and_dialogs_contain_the_keys :: proc(t: ^testing.T) {
 	ime_commit("あ")
 	testing.expect_value(t, sent(&p), "a\x15あ")
 	testing.expect_value(t, sent(&h), "")
+	// A work canvas replaced the panes. No text, Enter or interrupt reaches a hidden PTY.
+	shown(9402, false)
+	bridge: UI_Host_Bridge
+	ui_bridge_live = &bridge
+	mode := state.layout.left_tab
+	for tab in ([]core.Left_Tab{.Files, .Jobs, .Tools}) {
+		state.layout.left_tab = tab
+		type('y', &p, &h)
+		event(&sapp.Event{type = .KEY_DOWN, key_code = .ENTER})
+		event(&sapp.Event{type = .KEY_DOWN, key_code = .C, modifiers = sapp.MODIFIER_CTRL})
+		testing.expect_value(t, sent(&p), "")
+	}
+	state.layout.left_tab = mode
+	ui_bridge_live = nil
 	// Atlas opened by its focus over the project session, on its Chat: the Home tab's terminal
 	state.focus_widget = "atlas"
 	shown(9402, false)

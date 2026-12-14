@@ -113,7 +113,7 @@ local function control(r, web)
 		else
 			act = deck.act(r.command, SWITCH_ARGS[r.command] and SWITCH_ARGS[r.command](r, not on) or {on = not on})
 		end
-		return ui.toggle{key = key, on = on, disabled = locked, on_toggle = act}
+		return ui.toggle{key = key, label = r.label, clip = true, on = on, disabled = locked, on_toggle = act}
 	elseif r.kind == "choice" then
 		local kids = {}
 		for i, c in ipairs(r.choices or {}) do
@@ -132,11 +132,15 @@ local function control(r, web)
 			ui.button{key = "more", label = "+", disabled = locked or v >= TERM_MAX, on_press = deck.act(r.command, {pt = more})},
 		}
 	end
+	if r.id == "subfolders" then
+		return ui.button{key = "open_subfolders", label = "Open…", h = 28, bg = "pop", border = "line",
+			disabled = web, on_press = ui.intent("folders")}
+	end
 	-- button, status, list, grid: the window's own action for the row (actions.odin); a row with
 	-- none has no button (never one that does nothing)
 	if (r.action or "") == "" then return nil end
 	local label = r.read_only and "Show" or "Open…"
-	return ui.button{key = key, label = label, disabled = locked, on_press = native(r.action, {setting = r.id})}
+	return ui.button{key = key, label = label, h = 28, bg = "pop", border = "line", disabled = locked, on_press = native(r.action, {setting = r.id})}
 end
 
 local function row(r, web, show_section)
@@ -148,23 +152,16 @@ local function row(r, web, show_section)
 	if type(r.value) == "string" and r.value ~= "" and r.kind ~= "choice" then
 		value = ui.text{key = "value", r.value, tone = "secondary", lines = 1}
 	end
-	if r.kind == "switch" then
-		return N(ui.row, {key = "setting:" .. r.id, gap = 12, pad = {10, 4}, role = "listitem", label = r.label},
-			N(ui.column, {key = "head", gap = 4, w = "grow"},
-				ui.text{key = "label", r.label, weight = "medium", wrap = true},
-				(r.hint or "") ~= "" and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
-				show_section and ui.badge{key = "where", section_name(place(r)), tone = "muted"},
-				table.unpack(badges)),
-			control(r, web))
-	end
-	return N(ui.column, {key = "setting:" .. r.id, gap = 4, pad = {10, 4}, role = "listitem", label = r.label},
-		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+	local inline = r.kind ~= "choice" and r.kind ~= "stepper"
+	local head = N(ui.column, {key = "head", gap = 4, w = inline and "grow" or nil},
+		N(ui.row, {key = "title", gap = 6, wrap = true},
 			ui.text{key = "label", (r.label:gsub("…$", "")), weight = "medium"},
 			show_section and ui.badge{key = "where", section_name(place(r)), tone = "muted"},
 			table.unpack(badges)),
-		(r.hint ~= nil and r.hint ~= "") and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
-		value,
-		control(r, web))
+		(r.hint or "") ~= "" and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
+		value)
+	return N(inline and ui.row or ui.column, {key = "setting:" .. r.id, gap = inline and 12 or 4,
+		pad = {10, 4}, role = "listitem", label = r.label}, head, control(r, web))
 end
 
 -- the rows of one section, under their cards, in the registry's order
@@ -184,7 +181,7 @@ local function cards(p, sid)
 			if #kids > 0 then kids[#kids + 1] = ui.separator{key = "line:" .. r.id} end
 			kids[#kids + 1] = row(r, p.web, false)
 		end
-		out[#out + 1] = N(ui.column, {key = "card:" .. c, gap = 2, pad = 12, bg = "rail", border = "line", radius = "radius.md", role = "group",
+		out[#out + 1] = N(ui.column, {key = "card:" .. c, gap = 2, pad = 12, bg = "bg_panel", border = "line", radius = "radius.md", role = "group",
 			label = c ~= "_" and c or section_name(sid)},
 			c ~= "_" and ui.text{key = "title", c, weight = "semibold"},
 			table.unpack(kids))
@@ -397,6 +394,17 @@ local function results(p, q)
 		(#rows == 0 and #secs == 0) and ui.text{key = "none", "Nothing matches", tone = "muted"})
 end
 
+local function folders(st)
+	if not st.folders then return false end
+	local choices = {}
+	for _, name in ipairs({"Sessions", "Jobs", "Memory", "Atlas", "Chats"}) do
+		local key = name:lower()
+		choices[#choices + 1] = ui.menu_item{key = "folder:" .. key, icon = "folder", label = name .. "…",
+			on_press = ui.intent("folders", {folder = key})}
+	end
+	return ui.menu{key = "folder_menu", label = "Change subfolder", w = 190, on_toggle = ui.intent("folders"), table.unpack(choices)}
+end
+
 local function header(p, st)
 	return ui.row{key = "header", gap = 6, align = "center", pad = {6, 8},
 		ui.field{key = "search", bg = "bg_field", h = 33, value = st.query, placeholder = "Search " .. p.count .. " settings", grow = 1, on_change = ui.intent("search")},
@@ -406,7 +414,7 @@ end
 
 return ui.component{
 	id = "deckhand.settings",
-	state = {schema = 1, defaults = {section = "general", query = "", picked = false, page_for = 0, port = ""}, persist = {"section"}},
+	state = {schema = 1, defaults = {section = "general", query = "", picked = false, folders = false, page_for = 0, port = ""}, persist = {"section"}},
 	select = function(v)
 		local s, c, t, w = v.settings or {}, v.client or {}, v.tools or {}, v.window or {}
 		local items = s.items or {}
@@ -428,7 +436,7 @@ return ui.component{
 		end
 		local body = st.query ~= "" and {results(p, st.query)} or section(p, sec, st)
 		return ui.dialog{key = "settings", title = "Settings", modal = true, w = 1000, grow = 1, bg = "pop", role = "dialog",
-			header(p, st),
+			header(p, st), folders(st),
 			ui.row{key = "body", grow = 1, gap = 0, align = "start",
 				-- the sections down the side (a column of tabs; ↑ ↓ move along it)
 				ui.focus_group{key = "rail", w = 246, h = "grow", pad = 10, dir = "column", nav = "vertical", role = "tablist", label = "Settings sections",
@@ -453,11 +461,15 @@ return ui.component{
 			table.insert(body, 1, ui.text{key = "title", section_name(sec), weight = "semibold", wrap = true})
 		end
 		return ui.dialog{key = "settings", title = "Settings", modal = true, grow = 1, bg = "bg_elevated",
-			header(p, st),
+			header(p, st), folders(st),
 			ui.scroll{key = "content", grow = 1, pad = 8, gap = 6, table.unpack(body)},
 		}
 	end,
 	intents = {
+		folders = function(st, a)
+			st.folders = not st.folders
+			if a.folder then deck.actions.dispatch(native("folder_change", {folder = a.folder})) end
+		end,
 		section = function(st, a)
 			st.section, st.query, st.picked = a.id, "", true
 			-- opened as Shortcuts: a section picked is ordinary Settings again

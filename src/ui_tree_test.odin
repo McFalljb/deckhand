@@ -2009,6 +2009,16 @@ ui_tree_submit_sends_typed_change :: proc(t: ^testing.T) {
 	uitt_frames(&s, &t1)
 	testing.expect_value(t, len(evs), 0) // sent already: never twice
 
+	// A refusal after Change must also cancel the queued Submit, including on re-enable.
+	testing.expect(t, ui_tree_text_input(&s, "!"))
+	testing.expect(t, uitt_key(&s, .ENTER))
+	t1.nodes[uiir_find(&t1, "name")].flags += {.Disabled}
+	uitt_frames(&s, &t1)
+	t1.nodes[uiir_find(&t1, "name")].flags -= {.Disabled}
+	uitt_frames(&s, &t1)
+	testing.expect_value(t, len(evs), 1)
+	clear(&evs)
+	ui_tree_focus(&s, field)
 	// Closing the form between Change and Submit cancels the deferred action, even on reopen.
 	testing.expect(t, ui_tree_text_input(&s, "!"))
 	testing.expect(t, uitt_key(&s, .ENTER))

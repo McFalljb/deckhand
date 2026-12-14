@@ -127,7 +127,8 @@ window_request_round_trips :: proc(t: ^testing.T) {
 	testing.expect_value(t, fw.last.text, "https://example.invalid/")
 	window_reveal("/tmp/x")
 	testing.expect_value(t, fw.last.path, "/tmp/x")
-	window_set_appearance(.Dark)
+	settings_defaults()
+	testing.expect_value(t, fw.last.op, Window_Op.Appearance)
 	testing.expect_value(t, fw.last.mode, Appearance.Dark)
 	testing.expect(t, window_copy_selection(5), "a selection")
 	term: Term

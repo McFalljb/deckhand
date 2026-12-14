@@ -109,6 +109,10 @@ bundled_package_composes :: proc(t: ^testing.T) {
 	tree := &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, uiir.uiir_check(tree), "")
 	terminal_ok(t, tree, 7, "desktop")
+	testing.expect_value(t, uiir.str_get(tree, tree.nodes[find_key(tree, "navigator")].text), "workspace.navigator")
+	for p := tree.nodes[find_key(tree, "terminal")].parent; p != 0; p = tree.nodes[p].parent {
+		testing.expect(t, uiir.str_get(tree, tree.nodes[p].key) != "deckhand.work", "the root, not the work bar, owns the panes")
+	}
 	for key in ([]string{"navigator", "deckhand.sidebar", "session:4", "session:5", "deckhand.inspector", "notice:3"}) {
 		testing.expectf(t, find_key(tree, key) != 0, "%s is placed", key)
 	}
@@ -237,6 +241,13 @@ invalidation_follows_selectors :: proc(t: ^testing.T) {
 	puts := 0
 	for op in ops do if _, is := op.(uiir.Put); is do puts += 1
 	testing.expect_value(t, puts, 1)
+	host_set_view(&h, "status", `{"current_session":5,"active_tab":8,"focus_widget":"settings"}`)
+	host_update(&h)
+	c3 := counts(&h)
+	testing.expect_value(t, c3[1], c2[1]) // focus changes don't rebuild the session list
+	host_set_view(&h, "workspaces", `{"items":[],"selected":0}`)
+	host_update(&h)
+	testing.expect_value(t, counts(&h)[0], c3[0]) // a link update doesn't rebuild the root
 }
 
 // W03: failures keep the last good tree (and the terminal) and name the file and line.
@@ -277,8 +288,8 @@ failures_keep_the_last_good_tree :: proc(t: ^testing.T) {
 			testing.expectf(t, is_diag, "%s: only diagnostics changed (%v)", c.what, op)
 		}
 		terminal_ok(t, tree, 7, c.what)
-		// the second of two interactive surfaces is the work canvas's terminal (the override's came first)
-		file := strings.contains(c.what, "second") ? "deckhand/components/work.lua" : OV
+		// the second of two interactive surfaces is the root's terminal (the override's came first)
+		file := strings.contains(c.what, "second") ? "deckhand/root.lua" : OV
 		testing.expectf(t, has_diag(&h, file, c.line, c.text), "%s: the diagnostic names %s:%d (%v)", c.what, file, c.line, h.diags[:])
 		testing.expect(t, len(tree.diags) > 0, "the tree carries the diagnostic")
 		// fail_count: the next good reload resets it (before safe mode)

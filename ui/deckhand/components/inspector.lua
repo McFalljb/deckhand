@@ -61,10 +61,10 @@ local function question(a, q, st, web)
 			on_press = ready and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, selected = #sel > 0 and sel or nil, text = draft ~= "" and draft or nil, rev = q.rev}) or nil}
 	elseif texted then
 		local ready = not web and draft ~= ""
-		send = ui.button{key = "send", label = "Answer →", h = 25, fg = "warm", bg = "rail", border = "line", disabled = not ready,
+		send = ui.button{key = "send", label = "Answer →", h = 25, fg = "warm", bg = "rail", border = "warm", disabled = not ready,
 			on_press = ready and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, text = draft, rev = q.rev}) or nil}
 	end
-	return ui.column{key = "q:" .. a.tab .. ":" .. q.id, gap = 6, pad = 10, bg = "pop", border = "line", radius = "radius.md",
+	return ui.column{key = "q:" .. a.tab .. ":" .. q.id, gap = 6, pad = 10, bg = "pop", border = "warm", radius = "radius.md",
 		ui.text{key = "title", q.title, weight = "medium", wrap = true},
 		(q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
 		#opts > 0 and ui.row{key = "options", gap = 4, wrap = true, table.unpack(opts)} or false,
@@ -108,14 +108,20 @@ local function panel_row(a, panel, r, i, seen, st, web)
 	local sec = PANEL_SECTION[panel.id]
 	local done = r.badge == "done" or r.tone == "success"
 	local icon = sec == "shells" and "file_shell" or (done and "check" or "mark_idle")
+	local elapsed = sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+m%s*%d+s)")
+		or (sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+s)%f[%W]"))
+	local status = ({waiting = "Reply needed", running = "Running", working = "Running"})[r.badge] or r.badge
+	local tone = r.badge == "waiting" and "waiting" or (status == "Running" and "accent" or TONE[r.tone])
 	return ui.column{key = rkey, gap = 3, pad = {sec == "todos" and 3 or 6, 4 + 8 * (r.indent or 0)},
 		ui.row{key = "line", gap = 6, align = "center",
-			ui.icon{key = "icon", name = icon, tone = TONE[r.tone] or (sec == "shells" and "done" or "muted")},
+			ui.icon{key = "icon", name = icon, tone = tone or (sec == "shells" and "done" or "muted")},
 			ui.text{key = "text", label, weight = sec == "crew" and "medium" or nil, clip = true},
-			(r.badge or "") ~= "" and ui.badge{key = "badge", r.badge, tone = TONE[r.tone] or "secondary"} or false,
+			(r.badge or "") ~= "" and sec ~= "crew" and ui.badge{key = "badge", status, tone = tone or "secondary"} or false,
+			elapsed and ui.text{key = "elapsed", elapsed, tone = "muted"} or false,
 		},
 		(r.subtitle or "") ~= "" and ui.text{key = "sub", r.subtitle, tone = "muted", clip = true, pad = {0, 0, 0, 22}} or false,
-		#acts > 0 and ui.row{key = "acts", gap = 4, table.unpack(acts)} or false,
+		sec == "crew" and (status or "") ~= "" and ui.text{key = "badge", status, tone = tone or "secondary", pad = {0, 0, 0, 22}} or false,
+		#acts > 0 and ui.row{key = "acts", gap = 4, wrap = true, table.unpack(acts)} or false,
 		reply and ui.row{key = "reply", gap = 4,
 			ui.field{key = "draft", value = draft, placeholder = reply.prompt, grow = 1, disabled = web,
 				on_change = (not web) and ui.intent("draft", {id = rk}) or nil},
@@ -155,6 +161,10 @@ local function gather(p, st)
 				table.unpack(rows)}
 		end
 	end
+	if todo_all > 0 then
+		table.insert(s.todos, 1, ui.row{key = "progress", h = 3, bg = "line", radius = "radius.sm",
+			todo_done > 0 and ui.spacer{key = "done", w = math.floor(100 * todo_done / todo_all) .. "%", h = 3, bg = "green", radius = "radius.sm"} or false})
+	end
 	return s, {questions = open_q, todo_done = todo_done, todo_all = todo_all, crew = crew_n, waiting = waiting, running = running, shells = shells}
 end
 
@@ -164,7 +174,7 @@ local function usage_rows(p)
 		local bar = (u.bars or {})[1]
 		local used = (bar and bar.known) and (bar.used .. "% used") or (u.status ~= "" and u.status or "not read")
 		rows[#rows + 1] = ui.row{key = "usage:" .. i, gap = 6,
-			ui.text{key = "who", u.source .. " · " .. u.label, grow = 1, lines = 1},
+			ui.text{key = "who", u.label ~= "" and u.label or u.source, grow = 1, clip = true},
 			ui.badge{key = "used", u.limit_hit and "limit reached" or used, tone = u.limit_hit and "error" or "secondary"},
 		}
 	end
@@ -198,7 +208,13 @@ local function notices(p)
 	local kids = {}
 	for i, n in ipairs(p.items) do
 		if i > 20 then break end
-		kids[#kids + 1] = ui.text{key = "notice:" .. n.id, n.title ~= "" and n.title or n.kind, tone = n.read and "muted" or "default", lines = 1}
+		local destination = (n.tab or 0) ~= 0 and deck.act("focus_tab", {tab_id = n.tab})
+			or ((n.session or 0) ~= 0 and deck.act("focus_session", {session = n.session}) or deck.act("notifications_mark_read", {id = n.id}))
+		local detail = ((n.kind or "Notification"):gsub("^job_", ""):gsub("_", " "):gsub("^%l", string.upper))
+		if (n.place or "") ~= "" then detail = n.place .. " · " .. detail end
+		kids[#kids + 1] = ui.tree_item{key = "notice:" .. n.id, label = (n.title or "") ~= "" and n.title or detail,
+			desc = detail, icon = (n.job or "") ~= "" and "clock" or "bell", pad = {6, 5},
+			weight = not n.read and "medium" or nil, tone = n.read and "muted" or "accent", on_press = destination}
 	end
 	return kids
 end
@@ -217,6 +233,7 @@ local function header(p)
 			ui.text{key = "subtitle", sub, tone = "muted", clip = true},
 		},
 		n > 0 and ui.badge{key = "unread", tostring(n), tone = "waiting", live = "polite"} or false,
+		ui.button{key = "settings", icon = "sliders", tone = "muted", pad = {0, 4}, on_press = deck.act("set_focus", {widget = "settings"})},
 		ui.button{key = "hide_inspector", icon = "sidebar_right", tone = "muted", pad = {0, 4}, on_press = deck.act("set_layout", {right_open = false})},
 	}
 end

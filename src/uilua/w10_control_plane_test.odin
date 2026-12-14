@@ -403,6 +403,9 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 
 	// a switch dispatches its command with the opposite value
 	press(t, &h, D, find_in(&h.profiles[D].tree, "rail", "section:appearance"), "appearance")
+	settings_tree := &h.profiles[D].tree
+	sw := find_in(settings_tree, "setting:reduce_motion", "control:reduce_motion")
+	testing.expect(t, uiir.str_get(settings_tree, settings_tree.nodes[sw].sem.label) != "", "a named switch")
 	press(t, &h, D, find_in(&h.profiles[D].tree, "setting:reduce_motion", "control:reduce_motion"), "reduce motion", "toggle")
 	testing.expectf(t, effect_has(&h, `"action":"set_reduce_motion"`, `"on":false`), "the switch's command: %v", h.effects[:])
 

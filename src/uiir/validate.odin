@@ -6,7 +6,8 @@ import "core:unicode/utf8"
 // "" when t is a well-formed tree, else what is wrong (temp-allocated). Checks: the sentinels,
 // the limits (nodes, depth, strings, actions, nodes per component), every Str in bounds, at most
 // MAX_TEXT and UTF-8, unique nonzero Node_Ids, kinds and enums in range, tokens in the theme
-// (sorted, unique names), events naming actions, parent/child links agreeing with no cycle and
+// (sorted, unique names), events naming actions, no trailing cleared action (tree_apply drops
+// them), parent/child links agreeing with no cycle and
 // no node unreachable from the root, one interactive surface per view, Native only from a
 // Bundled provider. O(nodes + strings). Run at commit in tests and simulations (AGENTS.md rule 1).
 uiir_check :: proc(t: ^Tree) -> string {
@@ -36,6 +37,7 @@ uiir_check :: proc(t: ^Tree) -> string {
 		if !str_ok(t, a.id) || !str_ok(t, a.args_json) do return fmt.tprintf("action %d: a bad string", i)
 		if a.id.len == 0 && (a.args_json.len != 0 || a.kind != 0) do return fmt.tprintf("action %d: cleared but not empty", i)
 	}
+	if len(t.actions) > 1 && t.actions[len(t.actions) - 1].id.len == 0 do return "a trailing cleared action"
 	for d, i in t.diags {
 		if int(d.provider) >= len(t.providers) do return fmt.tprintf("diagnostic %d: an unknown provider", i)
 		if !str_ok(t, d.component) || !str_ok(t, d.src.file) || !str_ok(t, d.text) do return fmt.tprintf("diagnostic %d: a bad string", i)
@@ -44,6 +46,7 @@ uiir_check :: proc(t: ^Tree) -> string {
 	n := u32(len(t.nodes))
 	if (t.root == 0) != (n == 1) || t.root >= n do return "the root is missing or out of range"
 	if t.root != 0 && t.nodes[t.root].parent != 0 do return "the root has a parent"
+	if t.root != 0 && t.nodes[t.root].next_sibling != 0 do return "the root has a sibling"
 	ids := make(map[Node_Id]u32, int(n), context.temp_allocator)
 	views := make(map[[2]u64]u32, 16, context.temp_allocator)
 	per_component := make(map[u32]int, 16, context.temp_allocator)

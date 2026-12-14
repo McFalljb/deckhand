@@ -118,6 +118,8 @@ check_refuses_each_mutant :: proc(t: ^testing.T) {
 		{"an orphan", "orphan", proc(t: ^Tree) {t.nodes[8].next_sibling = 0}},
 		{"a link out of range", "out of range", proc(t: ^Tree) {t.nodes[2].next_sibling = 99}},
 		{"the root with a parent", "root has a parent", proc(t: ^Tree) {t.nodes[1].parent = 2}},
+		{"the root with a sibling", "root has a sibling", proc(t: ^Tree) {t.nodes[1].next_sibling = 2}},
+		{"a trailing cleared action", "trailing", proc(t: ^Tree) {append(&t.actions, Action{})}},
 		{"the root out of range", "root", proc(t: ^Tree) {t.root = 50}},
 		{"no root", "root", proc(t: ^Tree) {t.root = 0}},
 		{"node 0 not zero", "sentinel", proc(t: ^Tree) {t.nodes[0].kind = .Row}},
@@ -135,7 +137,7 @@ check_refuses_each_mutant :: proc(t: ^testing.T) {
 		{"kind out of range", "kind", proc(t: ^Tree) {t.nodes[4].kind = Node_Kind(200)}},
 		{"a token not in the theme", "token", proc(t: ^Tree) {t.nodes[3].style.fg = 3}},
 		{"an event to no action", "event", proc(t: ^Tree) {t.nodes[3].events[.Context] = 99}},
-		{"an event to a cleared action", "event", proc(t: ^Tree) {t.actions[2] = {}}},
+		{"an event to a cleared action", "event", proc(t: ^Tree) {t.actions[1] = {}}},
 		{"a cleared action with args", "cleared", proc(t: ^Tree) {t.actions[2].id = {}}},
 		{"two interactive surfaces for a view", "two interactive surfaces", proc(t: ^Tree) {
 				t.nodes[8].kind = .Surface
@@ -263,6 +265,9 @@ builder_refuses_at_the_write :: proc(t: ^testing.T) {
 		{"an event to no action", "event", proc(b: ^Tree_Builder) {builder_leaf(b, {kind = .Button, events = ev(.Press, 1)}, {})}},
 		{"an action without an id", "action", proc(b: ^Tree_Builder) {builder_action(b, "")}},
 		{"action args that are not JSON", "JSON", proc(b: ^Tree_Builder) {builder_action(b, "a", "{nope")}},
+		// refused before canonicalizing, though the canonical form (`{}`) would fit
+		{"action args over MAX_TEXT", "MAX_TEXT", proc(b: ^Tree_Builder) {builder_action(b, "a", strings.concatenate({strings.repeat(" ", MAX_TEXT, context.temp_allocator), "{}"}, context.temp_allocator))}},
+		{"action args with an unsafe integer", "JSON", proc(b: ^Tree_Builder) {builder_action(b, "a", `{"n":18446744073709551617}`)}},
 		{"two interactive surfaces", "second interactive surface", proc(b: ^Tree_Builder) {
 				builder_open(b, {kind = .Row}, {})
 				builder_leaf(b, {kind = .Surface, surface = {kind = .Editor, view = 3}}, {key = "a"})
@@ -304,6 +309,38 @@ builder_refuses_at_the_write :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// Each write's strings together count against MAX_STRINGS: a builder never hands out a tree
+// uiir_check refuses. Two strings that each fit, padded to one MAX_TEXT short of the limit.
+@(test)
+builder_counts_a_write_s_strings_together :: proc(t: ^testing.T) {
+	half := strings.repeat("x", MAX_TEXT / 2 + 1, context.temp_allocator)
+	Write :: proc(b: ^Tree_Builder, s: string)
+	writes := []Write {
+		proc(b: ^Tree_Builder, s: string) {builder_leaf(b, {kind = .Text}, {text = s, label = s})},
+		proc(b: ^Tree_Builder, s: string) {builder_token(b, s, s)},
+		proc(b: ^Tree_Builder, s: string) {builder_action(b, s, fmt.tprintf(`"%s"`, s[2:]))},
+		proc(b: ^Tree_Builder, s: string) {builder_diag(b, 0, s, "", 0, 0, s)},
+	}
+	for w, i in writes {
+		for pad in ([]int{MAX_STRINGS - MAX_TEXT, MAX_STRINGS - 2 * MAX_TEXT}) {
+			b: Tree_Builder
+			builder_init(&b)
+			builder_provider(&b, "deckhand", .Bundled)
+			if i != 0 do builder_leaf(&b, {kind = .Row}, {})
+			resize(&b.tree.strings, pad)
+			w(&b, half)
+			tr, err := builder_finish(&b)
+			if pad == MAX_STRINGS - MAX_TEXT {
+				testing.expectf(t, strings.contains(err, "MAX_STRINGS"), "write %d: %q", i, err)
+			} else if testing.expectf(t, err == "", "write %d: %q", i, err) {
+				testing.expect_value(t, uiir_check(&tr), "")
+			}
+			tree_destroy(&tr)
+		}
+	}
+	free_all(context.temp_allocator)
+}
+
 // ---- codec ----
 
 @(test)
@@ -327,6 +364,15 @@ codec_round_trips :: proc(t: ^testing.T) {
 	}
 	_, bad := canonical_json(`{"a":1e999}`, context.temp_allocator)
 	testing.expect(t, !bad)
+	// integers outside ±(2^53 - 1) are refused, not wrapped; the bounds and floats pass
+	for raw in ([]string{`{"n":18446744073709551617}`, `{"n":9223372036854775808}`, `[9007199254740993]`, `-9007199254740992`, `[1,{"a":[100000000000000000000]}]`}) {
+		_, ok := canonical_json(raw, context.temp_allocator)
+		testing.expectf(t, !ok, "%s: canonicalized", raw)
+	}
+	for rw in ([][2]string{{`[9007199254740991,-9007199254740991,0,-0]`, `[9007199254740991,-9007199254740991,0,0]`}, {`{"s":"18446744073709551617","f":1.5e3}`, `{"f":1500,"s":"18446744073709551617"}`}, {`["\"9007199254740993"]`, `["\"9007199254740993"]`}}) {
+		c, ok := canonical_json(rw[0], context.temp_allocator)
+		testing.expectf(t, ok && c == rw[1], "%s: %q %v", rw[0], c, ok)
+	}
 
 	// inspect
 	ins := encode_inspect_node(&s, 3, context.temp_allocator)
@@ -347,7 +393,15 @@ decode_refuses_bad_messages :: proc(t: ^testing.T) {
 		{`"v":1`, `"v":2`, "wire version"},
 		{`"type":"ui.full"`, `"type":"ui.patch"`, "type"},
 		{`"gen":812`, `"gen":-1`, "gen"},
-		{`"gen":812`, `"gen":9007199254740992`, "gen"},
+		{`"gen":812`, `"gen":9007199254740992`, "unsafe integer"},
+		// integers JS cannot read exactly, or past 64 bits (refused before the parse wraps them)
+		{`"gen":812`, `"gen":18446744073709551617`, "unsafe integer"},
+		{`"gen":812`, `"gen":9223372036854775808`, "unsafe integer"},
+		{`"gen":812`, `"gen":9007199254740993`, "unsafe integer"},
+		{`"session":12`, `"session":18446744073709551617`, "unsafe integer"},
+		{`"session":12`, `"session":-9007199254740992`, "unsafe integer"},
+		// a trailing cleared slot: tree_apply drops those, so no tree has one
+		{`],"providers":`, `,null],"providers":`, "trailing"},
 		{`"gen":812,`, ``, "gen"},
 		{`"k":"button"`, `"k":"buton"`, "unknown"},
 		{`"k":"button"`, `"k":"none"`, "kind"},
@@ -380,6 +434,10 @@ decode_refuses_bad_messages :: proc(t: ^testing.T) {
 		msg := fmt.tprintf(`{{"v":1,"type":"ui.patch","base":1,"gen":2,"view_rev":0,"ops":%s}}`, bad)
 		_, err := decode_patch(msg, context.temp_allocator)
 		testing.expectf(t, err != "", "%s decoded", bad)
+	}
+	for bad in ([]string{`{"v":18446744073709551617,"type":"ui.patch","base":18446744073709551617,"gen":2,"view_rev":0,"ops":[]}`, `{"v":1,"type":"ui.patch","base":1,"gen":2,"view_rev":0,"ops":[["act",1,{"id":"a","args":9223372036854775808}]]}`}) {
+		_, err := decode_patch(bad, context.temp_allocator)
+		testing.expectf(t, strings.contains(err, "unsafe integer"), "%s: %q", bad, err)
 	}
 	free_all(context.temp_allocator)
 }
@@ -469,6 +527,7 @@ apply_refusals_change_nothing :: proc(t: ^testing.T) {
 		{"orphan", {Put{55, id(&s, 2), {kind = .Text}, {}}}}, // put but never listed
 		{"its parent is not", {Put{id(&s, 3), id(&s, 7), {kind = .Button}, {}}}}, // moved without kids
 		{"the root", {Del{id(&s, 1)}}},
+		{"the root with a parent", {Put{id(&s, 1), id(&s, 2), {kind = .Column}, {key = "root"}}}},
 		{"no node", {Del{id(&s, 7)}, Text{id(&s, 8), "gone"}}},
 		{"no node", {Del{id(&s, 7)}, Del{id(&s, 7)}}},
 		{"MAX_TEXT", {Text{id(&s, 4), strings.repeat("x", MAX_TEXT + 1, context.temp_allocator)}}},
@@ -490,6 +549,48 @@ apply_refusals_change_nothing :: proc(t: ^testing.T) {
 	ok, err := tree_apply_patch(&s, p)
 	testing.expect(t, !ok && strings.contains(err, "base"), err)
 	testing.expect_value(t, s.generation, 812)
+	// a patch must move the generation forward
+	for gen in ([]u64{812, 3}) {
+		ok, err = tree_apply_patch(&s, {base = 812, gen = gen})
+		testing.expectf(t, !ok && strings.contains(err, "generation"), "gen %d: %v %q", gen, ok, err)
+		testing.expect_value(t, s.generation, 812)
+	}
+	ok, err = tree_apply_patch(&s, {base = 812, gen = 813})
+	testing.expect(t, ok, err)
+	free_all(context.temp_allocator)
+}
+
+// del takes the subtree as linked now: a child an earlier kids op moved elsewhere stays.
+@(test)
+apply_del_keeps_a_moved_child :: proc(t: ^testing.T) {
+	// root -> [D -> [X, Y], P]
+	b: Tree_Builder
+	builder_init(&b)
+	builder_provider(&b, "deckhand", .Bundled)
+	builder_open(&b, {id = 1, kind = .Column}, {})
+	builder_open(&b, {id = 2, kind = .Column}, {})
+	builder_leaf(&b, {id = 3, kind = .Text}, {})
+	builder_leaf(&b, {id = 4, kind = .Text}, {})
+	builder_close(&b)
+	builder_leaf(&b, {id = 5, kind = .Column}, {})
+	builder_close(&b)
+	tr, err := builder_finish(&b)
+	assert(err == "", err)
+	defer tree_destroy(&tr)
+	c := tree_clone(&tr)
+	ok, aerr := tree_apply(&c, {Kids{5, {4}}, Del{2}}) // Y moved under P, then D deleted
+	if testing.expect(t, ok, aerr) {
+		testing.expect_value(t, len(c.nodes), 4) // root, P, Y
+		found := false
+		for n in c.nodes[1:] do if n.id == 4 do found = c.nodes[n.parent].id == 5
+		testing.expect(t, found, "Y is not under P")
+	}
+	tree_destroy(&c)
+	// X moved instead: kids cut D's chain after X, so Y is unreachable and the patch is refused
+	before := encode_full(&tr, context.temp_allocator)
+	ok, aerr = tree_apply(&tr, {Kids{5, {3}}, Del{2}})
+	testing.expect(t, !ok && strings.contains(aerr, "orphan"), aerr)
+	testing.expect_value(t, encode_full(&tr, context.temp_allocator), before)
 	free_all(context.temp_allocator)
 }
 

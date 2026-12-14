@@ -471,6 +471,7 @@ write_diag :: proc(w: ^strings.Builder, provider, component, file: string, line:
 // escaped as the encoder does): what action args are stored and sent as, so equal args are
 // equal bytes. False when s is not JSON (or a number is not finite).
 canonical_json :: proc(s: string, allocator := context.allocator) -> (string, bool) {
+	if !ints_safe(s) do return "", false
 	arena: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil do return "", false
 	defer virtual.arena_destroy(&arena)
@@ -482,6 +483,31 @@ canonical_json :: proc(s: string, allocator := context.allocator) -> (string, bo
 		return "", false
 	}
 	return strings.to_string(w), true
+}
+
+// False when JSON text s has an integer literal outside ±MAX_SAFE_INT: what a JS client cannot
+// read exactly, and (past 64 bits) what json.parse silently wraps. Run before parsing; skips
+// strings, and leaves literals with a fraction or exponent to the float rules.
+@(private)
+ints_safe :: proc(s: string) -> bool {
+	for i := 0; i < len(s); i += 1 {
+		switch s[i] {
+		case '"':
+			for i += 1; i < len(s) && s[i] != '"'; i += 1 do if s[i] == '\\' do i += 1
+		case '0' ..= '9':
+			start := i
+			for i < len(s) && s[i] >= '0' && s[i] <= '9' do i += 1
+			if i < len(s) && (s[i] == '.' || s[i] == 'e' || s[i] == 'E') {
+				for i < len(s) && strings.index_byte("0123456789.eE+-", s[i]) >= 0 do i += 1
+			} else {
+				if i - start > 16 do return false // 2^53 - 1 has 16 digits
+				v, ok := strconv.parse_u64_of_base(s[start:i], 10)
+				if !ok || v > MAX_SAFE_INT do return false
+			}
+			i -= 1
+		}
+	}
+	return true
 }
 
 @(private)
@@ -622,6 +648,10 @@ need :: proc(d: ^Dec, o: json.Object, key: string) -> json.Value {
 parse_message :: proc(d: ^Dec, s: string, arena: ^virtual.Arena, type: string) -> json.Object {
 	if virtual.arena_init_growing(arena) != nil {
 		fail(d, "out of memory")
+		return nil
+	}
+	if !ints_safe(s) {
+		fail(d, "an unsafe integer (outside ±(2^53 - 1))")
 		return nil
 	}
 	v, err := jg.parse_string(s, .JSON, true, virtual.arena_allocator(arena))

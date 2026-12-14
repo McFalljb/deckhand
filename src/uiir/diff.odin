@@ -52,11 +52,11 @@ Patch :: struct {
 
 // Semantics of the ops, in order (tree_apply):
 // - put: create the node (no children yet) or replace an existing one's fields, keeping its
-//   children; parent must exist (0 only for the root);
+//   children; parent must exist (0 for the root, and only for it);
 // - kids: set a node's children (each child's parent too), in order;
 // - text: set a node's text;
-// - del: remove the node and every node in its subtree (as linked now); later ops may put an
-//   id again;
+// - del: remove the node and every node in its subtree (as linked now: a chain ends at the
+//   first child an earlier kids op gave another parent); later ops may put an id again;
 // - act: set action slot index (an empty id clears it; trailing cleared slots are dropped);
 // - theme: replace the theme; diag: append a diagnostic (provider by id).
 // After the ops the tree is rebuilt in pre-order from the root (so equal trees are equal
@@ -176,6 +176,8 @@ tree_apply :: proc(t: ^Tree, ops: []Patch_Op) -> (ok: bool, err: string) {
 			p: u32
 			if o.parent == 0 {
 				if o.id != w.nodes[w.root].id do return false, fmt.tprintf("put: node %x without a parent", u64(o.id))
+			} else if o.id == w.nodes[w.root].id {
+				return false, "put: the root with a parent"
 			} else {
 				msg: string
 				if p, msg = lookup(ids, o.parent, "put's parent"); msg != "" do return false, msg
@@ -228,7 +230,7 @@ tree_apply :: proc(t: ^Tree, ops: []Patch_Op) -> (ok: bool, err: string) {
 				if dead[j] do continue
 				dead[j] = true
 				delete_key(&ids, w.nodes[j].id)
-				for c := w.nodes[j].first_child; c != 0 && len(stack) <= len(w.nodes); c = w.nodes[c].next_sibling do append(&stack, c)
+				for c := w.nodes[j].first_child; c != 0 && w.nodes[c].parent == j && len(stack) <= len(w.nodes); c = w.nodes[c].next_sibling do append(&stack, c)
 			}
 		case Act:
 			if o.index == 0 || o.index > MAX_ACTIONS do return false, "act: index out of range"
@@ -264,10 +266,11 @@ tree_apply :: proc(t: ^Tree, ops: []Patch_Op) -> (ok: bool, err: string) {
 	return true, ""
 }
 
-// tree_apply for a whole ui.patch: refused (t unchanged) unless p.base is t's generation; then
-// t takes p's generation and view_rev.
+// tree_apply for a whole ui.patch: refused (t unchanged) unless p.base is t's generation and
+// p.gen is past it; then t takes p's generation and view_rev.
 tree_apply_patch :: proc(t: ^Tree, p: Patch) -> (ok: bool, err: string) {
 	if p.base != t.generation do return false, fmt.tprintf("patch base %d, tree generation %d", p.base, t.generation)
+	if p.gen <= p.base do return false, fmt.tprintf("patch generation %d not past its base %d", p.gen, p.base)
 	if p.gen > MAX_SAFE_INT || p.view_rev > MAX_SAFE_INT do return false, "a generation over MAX_SAFE_INT"
 	ok, err = tree_apply(t, p.ops)
 	if ok do t.generation, t.base_generation, t.view_rev = p.gen, p.base, p.view_rev

@@ -292,16 +292,22 @@ builder_fail :: proc(b: ^Tree_Builder, msg: string) {
 	if b.err == "" do b.err = msg
 }
 
+// The strings one write appends, checked together: each at most MAX_TEXT (else what) and UTF-8,
+// and all of them still within MAX_STRINGS.
 @(private)
-builder_str :: proc(b: ^Tree_Builder, s: string, what: string) -> bool {
-	if len(s) > MAX_TEXT {builder_fail(b, what); return false}
-	if len(b.tree.strings) + len(s) > MAX_STRINGS {builder_fail(b, "strings over MAX_STRINGS"); return false}
-	if !utf8.valid_string(s) {builder_fail(b, "a string is not UTF-8"); return false}
+builder_str :: proc(b: ^Tree_Builder, what: string, strs: ..string) -> bool {
+	total := len(b.tree.strings)
+	for s in strs {
+		if len(s) > MAX_TEXT {builder_fail(b, what); return false}
+		if !utf8.valid_string(s) {builder_fail(b, "a string is not UTF-8"); return false}
+		total += len(s)
+	}
+	if total > MAX_STRINGS {builder_fail(b, "strings over MAX_STRINGS"); return false}
 	return true
 }
 
 builder_provider :: proc(b: ^Tree_Builder, id: string, trust: Trust, generation: u64 = 0, hash: [32]u8 = {}) -> u16 {
-	if b.err != "" || !builder_str(b, id, "a provider id over MAX_TEXT") do return 0
+	if b.err != "" || !builder_str(b, "a provider id over MAX_TEXT", id) do return 0
 	if id == "" || len(b.tree.providers) >= int(max(u16)) {builder_fail(b, "a provider needs an id"); return 0}
 	if generation > MAX_SAFE_INT {builder_fail(b, "a provider generation over MAX_SAFE_INT"); return 0}
 	for &p in b.tree.providers do if str_get(&b.tree, p.id) == id {builder_fail(b, "a provider added twice"); return 0}
@@ -311,7 +317,7 @@ builder_provider :: proc(b: ^Tree_Builder, id: string, trust: Trust, generation:
 
 // Tokens are added in ascending name order (strictly: unique).
 builder_token :: proc(b: ^Tree_Builder, name, value: string) -> Token {
-	if b.err != "" || !builder_str(b, name, "a token name over MAX_TEXT") || !builder_str(b, value, "a token value over MAX_TEXT") do return 0
+	if b.err != "" || !builder_str(b, "a token over MAX_TEXT", name, value) do return 0
 	toks := &b.tree.theme.tokens
 	if name == "" || len(toks) >= int(max(u16)) {builder_fail(b, "a token needs a name"); return 0}
 	if len(toks) > 0 && str_get(&b.tree, toks[len(toks) - 1].name) >= name {builder_fail(b, "tokens out of order"); return 0}
@@ -320,22 +326,23 @@ builder_token :: proc(b: ^Tree_Builder, name, value: string) -> Token {
 }
 
 builder_action :: proc(b: ^Tree_Builder, id: string, args_json: string = "", kind: u8 = 0) -> Action_Ref {
-	if b.err != "" || !builder_str(b, id, "an action id over MAX_TEXT") do return 0
+	if b.err != "" || !builder_str(b, "an action id over MAX_TEXT", id) do return 0
 	if id == "" {builder_fail(b, "an action needs an id"); return 0}
 	if len(b.tree.actions) > MAX_ACTIONS {builder_fail(b, "actions over MAX_ACTIONS"); return 0}
 	args := ""
 	if args_json != "" {
+		if len(args_json) > MAX_TEXT {builder_fail(b, "action args over MAX_TEXT"); return 0} // before parsing
 		ok: bool
 		args, ok = canonical_json(args_json, context.temp_allocator)
 		if !ok {builder_fail(b, "action args are not JSON"); return 0}
-		if !builder_str(b, args, "action args over MAX_TEXT") do return 0
 	}
+	if !builder_str(b, "action args over MAX_TEXT", id, args) do return 0
 	append(&b.tree.actions, Action{str_put(&b.tree, id), str_put(&b.tree, args), kind})
 	return Action_Ref(len(b.tree.actions) - 1)
 }
 
 builder_diag :: proc(b: ^Tree_Builder, provider: u16, component, file: string, line: u32, level: u8, text: string) {
-	if b.err != "" || !builder_str(b, component, "a diagnostic over MAX_TEXT") || !builder_str(b, file, "a diagnostic over MAX_TEXT") || !builder_str(b, text, "a diagnostic over MAX_TEXT") do return
+	if b.err != "" || !builder_str(b, "a diagnostic over MAX_TEXT", component, file, text) do return
 	if int(provider) >= len(b.tree.providers) {builder_fail(b, "a diagnostic's provider is unknown"); return}
 	append(&b.tree.diags, Diagnostic{provider, str_put(&b.tree, component), {str_put(&b.tree, file), line}, level, str_put(&b.tree, text)})
 }
@@ -398,7 +405,7 @@ builder_check_node :: proc(b: ^Tree_Builder, n: Node, s: Node_Strs, parent: u32)
 	case int(n.provider) >= len(t.providers): builder_fail(b, "a node's provider is unknown")
 	}
 	if b.err != "" do return
-	for str in ([]string{s.key, s.label, s.desc, s.text, s.icon, s.file}) do if !builder_str(b, str, "a string over MAX_TEXT") do return
+	if !builder_str(b, "a string over MAX_TEXT", s.key, s.label, s.desc, s.text, s.icon, s.file) do return
 	n := n
 	if msg := node_fields_check(t, &n); msg != "" {builder_fail(b, msg); return}
 	if n.kind == .Surface && .Mirror not_in n.flags && ([2]u64{u64(n.surface.view_kind), n.surface.view} in b.views) {

@@ -134,6 +134,7 @@ export { SurfaceView } from "../uitree/Surfaces.tsx";
 export { UiTreeView, growRatio } from "../uitree/Renderer.tsx";
 export { UiTreeClient, decodeFull } from "../uitree/store.ts";
 export { HandoffGuard } from "../uitree/inspector.ts";
+export { TermStream } from "../termstream.ts";
 export { views as termViews } from "../term.ts";`,
     TERM,
   );
@@ -864,5 +865,59 @@ test("This browser: Text smaller / larger (A− A+) step every terminal's size, 
     draw();
     await flush();
     assert.match(sheet.textContent, new RegExp(`${min} px`));
+  });
+});
+
+test("phone terminal: sticky Alt armed on a shell tab is cleared before Composer Send on an agent tab", async () => {
+  const b = await B();
+  await withDom(b, async ({ root }) => {
+    const p = paired(b, {
+      phone: true,
+      sections: {
+        sessions: { open_sessions: [{ id: 3, machine: 0, project_id: 1, active_tab: 71, title: "" }], current_session: 3, home: 0 },
+        "tabs:3": [
+          { id: 71, machine: 0, title: "", status: "running", kind: { shell_tab: {} }, agent: "unknown", prog: { state: "none", kind: "" } },
+          { id: 72, machine: 0, title: "", status: "running", kind: { claude_tab: {} }, agent: "unknown", prog: { state: "none", kind: "" } },
+        ],
+        "webst:3": { from: 71, tabs: { 71: ["working", "working", -1], 72: ["working", "working", -1] } },
+      },
+    });
+    const { draw } = await phoneTerm(b, root, { shell_tab: {} }, "working", 71, p);
+    const alt = root.find((e) => e.localName === "button" && e.textContent === "Alt")!;
+    assert.ok(alt, "Alt sticky button on shell keybar");
+    alt.click();
+    draw();
+    await flush();
+    // Switch the same PhoneTerm surface to Claude tab 72 (composing mode)
+    await phoneTerm(b, root, { claude_tab: {} }, "working", 72, p);
+    const f = root.find((e) => e.getAttribute("aria-label") === "Message composer")!;
+    assert.ok(f, "composer shown on agent tab");
+    f.typeIn("fix the tests");
+    await flush();
+    root.find((e) => e.getAttribute("aria-label") === "Send")!.click();
+    await wait(60);
+    const out = sent(p);
+    assert.equal(out[0], "fix the tests", "no stray ESC prefix from armed Alt");
+    assert.equal(out[1], "\r");
+  });
+});
+
+test("TermStream: reattach() while an earlier attach is pending detaches the late channel", async () => {
+  const b = await B();
+  await withDom(b, async () => {
+    const p = paired(b);
+    const view: any = { reset: () => {}, write: () => {}, fit: () => ({ cols: 80, rows: 24 }), cols: 80, rows: 24, onInput: () => {}, onScrollInput: () => {} };
+    const s = new b.TermStream(p.link, view);
+    s.attach(42);
+    const first = p.json.filter((m: any) => m.type === "term.attach").at(-1);
+    assert.ok(first, "first attach sent");
+    s.reattach();
+    const second = p.json.filter((m: any) => m.type === "term.attach").at(-1);
+    assert.ok(second && second.id !== first.id, "second attach sent");
+    // Late reply for first attach arrives: must immediately detach its channel
+    p.link.emit({ type: "term.attached", id: first.id, tab_id: 42, channel: 9, offset: 0 });
+    const detaches = p.json.filter((m: any) => m.type === "term.detach" && m.channel === 9);
+    assert.equal(detaches.length, 1, "orphaned pending channel detached once");
+    s.dispose();
   });
 });

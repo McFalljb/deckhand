@@ -339,7 +339,11 @@ export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: 
     focusBox.current = false;
     field.current?.focus();
   }, [composing]);
+  useEffect(() => {
+    clearMods();
+  }, [composing, props.tabId]);
   const send = () => {
+    clearMods();
     const t = term.current;
     const text = field.current?.value ?? draft;
     const plan = composeSend(text, !!t?.stream.attached);

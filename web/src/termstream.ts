@@ -76,6 +76,7 @@ export class TermStream {
   // The link came up again: a fresh channel and snapshot.
   reattach(): void {
     if (!this.tabId) return;
+    this.abandonPending();
     this.dropChannel();
     this.sentFit = null;
     this.sendAttach();

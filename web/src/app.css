@@ -287,8 +287,10 @@ a { color: inherit; }
     transform: translate(-50%, -100%);
   }
   .status-line { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 6px); }
-  /* top-right, clear of the phone terminal's bottom bars (key bar, Show keyboard, the composer) */
+  /* top-right, clear of the phone terminal's bottom bars (key bar, Show keyboard, the composer),
+     with reserved clearance on the compact navigator so it never overlaps Bridge's Next button */
   .device-btn { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 6px); right: calc(env(safe-area-inset-right) + 6px); bottom: auto; left: auto; width: 32px; height: 32px; }
+  .uit-host-compact [data-uit-key="navigator"] { padding-right: calc(env(safe-area-inset-right) + 42px); }
 
   /* Prevent iOS Safari auto-zoom on focused inputs/textareas/selects (< 16 px zooms the page). */
   input:not([type="checkbox"]), textarea, select, .field, .copy-area {

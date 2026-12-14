@@ -1802,7 +1802,7 @@ uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item) -> 
 }
 
 // A pointer at (x, y) (framebuffer px): Move hovers (and drags a split's handle), Down presses
-// and focuses (button 1: the context event), Up activates what Down pressed, Wheel scrolls the
+// (a field or split handle: and focuses; anything else: clears the focus) (button 1: the context event), Up activates what Down pressed, Wheel scrolls the
 // nearest scroll container under it by (dx, dy). true when the tree took it.
 ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, button := 0, dx: f32 = 0, dy: f32 = 0) -> bool {
 	t := s.tree
@@ -1839,7 +1839,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			uit_set_focus(s, n.id)
 			return true
 		}
-		uit_set_focus(s, it.focus ? id : 0)
+		// only a field keeps the keyboard on a click (a macOS control's way): a tab, button, row,
+		// toggle or menu item hands it back to what it shows (a terminal's Enter, Tab, arrows)
+		uit_set_focus(s, it.focus && it.role == .Node && n.kind == .Field ? id : 0)
 		if it.role == .Node && n.kind == .Field {
 			if f, ok := &s.fields[id]; ok {
 				if b, found := uit_box(it.text); found && !f.field.multiline {

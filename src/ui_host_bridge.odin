@@ -24,12 +24,12 @@ package main
 //               user     (the user's own <data_dir>/ui files on this Mac) the user's command only
 //                        when anyone may send it (never User_Here, User or internal ones), it asks
 //                        no confirmation and is not long running;
-//               mod      never the user's command: a mod acts as itself (mod_caller.odin). The
-//                        command must be one a mod may be granted (core.mod_cap_for_command) under
-//                        a capability the user approved for that mod, ask no confirmation and not
-//                        be long running; then the window sends mod.action{mod_id, action_id}
-//                        and the mod host runs it under the mod's own token and caps. Anything
-//                        else (a {display} mod's send_text, save_file, job_create...) is refused;
+//               mod      never the user's command: a mod acts as itself (mod_caller.odin). Its
+//                        dispatch only ever raises mod.action{mod_id, action_id} (no args), while
+//                        the mod runs approved and the id is well formed (core.mod_id_ok); the mod
+//                        host acts on the event under the mod's own token and approved caps. An id
+//                        naming a core command (send_text...) runs nothing as the user; a mod not
+//                        running approved (revoked, held, drifted) is refused;
 //             other effects (deck.exec, timers) belong to the mod host and are refused here;
 //   .Host     the host's own: the recovery notice's reload, safe mode on and off.
 //
@@ -398,19 +398,13 @@ ui_bridge_untrusted_may :: proc(action_id: string) -> bool {
 	return !asks
 }
 
-// May mod mod_id (approved caps: caps) ask for this command? Fail closed: a command a mod may be
-// granted at all (core.mod_cap_for_command: never User, User_Here, internal ones), under a cap
-// the user approved for it, asking no confirmation and not long running. "" or why not.
+// May mod mod_id raise mod.action{mod_id, action_id} from the window? Only while it runs approved
+// (its caps as of the last package read), with a well-formed action id (core.mod_id_ok). The
+// window never runs the command an id may name: the mod host acts on the event under the mod's
+// own token and approved caps. "" or why not.
 ui_bridge_mod_may :: proc(b: ^UI_Host_Bridge, mod_id, action_id: string) -> string {
-	caps, running := b.mod_caps[mod_id]
-	if !running do return fmt.tprintf("%s is not a running approved mod", mod_id)
-	spec := core.command_spec(action_id)
-	if spec == nil do return fmt.tprintf("%s is not a command", action_id)
-	cap, grantable := core.mod_cap_for_command(spec.type, spec.who)
-	if !grantable do return fmt.tprintf("a mod may never run %s", action_id)
-	if cap not_in caps do return fmt.tprintf("%s needs the %s capability, which %s was not approved for", action_id, core.enum_wire_name(cap), mod_id)
-	_, asks := spec.confirm.?
-	if asks || spec.long_running do return fmt.tprintf("%s needs the user or a confirmation", action_id)
+	if mod_id not_in b.mod_caps do return fmt.tprintf("%s is not a running approved mod", mod_id)
+	if !core.mod_id_ok(action_id) do return fmt.tprintf("%q is not a mod action id", action_id)
 	return ""
 }
 
@@ -506,10 +500,11 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 			}
 		}
 		if trust == .Mod {
-			// a mod acts as itself: never client_call (.UI) with the command it names
+			// a mod acts as itself: only ever mod.action{mod_id, action_id}, never client_call
+			// (.UI) with a command it names (its args stay the mod's: the event carries none)
 			if why := ui_bridge_mod_may(b, provider, string(id)); why != "" {
 				b.counters.effects_refused += 1
-				ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run %s from the window: %s", provider, id, why))
+				ui_bridge_refuse(b, provider, fmt.tprintf("%s may not raise %s from the window: %s", provider, id, why))
 				continue
 			}
 			b.counters.effects_run += 1
@@ -649,10 +644,15 @@ ui_bridge_field_focused :: proc() -> bool {
 
 // An OS event for the live tree: pointer events, keys without ⌘/Ctrl, typed text, a paste into a
 // focused tree field. Tab is the tree's only while it has the keyboard (ui_tree_key). Nothing
-// while a host overlay has the input. True: taken.
+// while a host overlay has the input; no key, text or paste while a native widget has the
+// keyboard (state.focus_widget: find, rename, a filter). True: taken.
 ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	b := ui_bridge_live
 	if ui_bridge_overlay_active() do return false
+	#partial switch e.type {
+	case .KEY_DOWN, .CHAR, .CLIPBOARD_PASTED:
+		if state.focus_widget != "" do return false
+	}
 	#partial switch e.type {
 	case .MOUSE_MOVE:
 		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y)
@@ -679,7 +679,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 
 // The input method's committed text for a focused tree field (ime_commit). True: it took it.
 ui_bridge_ime_commit :: proc(text: string) -> bool {
-	if ui_bridge_overlay_active() || !ui_bridge_field_focused() do return false
+	if ui_bridge_overlay_active() || state.focus_widget != "" || !ui_bridge_field_focused() do return false
 	ui_bridge_text(ui_bridge_live, text)
 	return true
 }
@@ -689,7 +689,7 @@ ui_bridge_ime_commit :: proc(text: string) -> bool {
 ui_bridge_ime_marked :: proc(text: string, caret: int) -> bool {
 	b := ui_bridge_live
 	if b == nil do return false
-	if ui_bridge_overlay_active() || !ui_bridge_field_focused() {
+	if ui_bridge_overlay_active() || state.focus_widget != "" || !ui_bridge_field_focused() {
 		if len(b.tree_state.marked) > 0 do ui_tree_ime(&b.tree_state, "")
 		return false
 	}

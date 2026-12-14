@@ -11,7 +11,7 @@
 // UTF-8 byte offsets (doc_ops_parse), converted against the text each batch applies to. No offset
 // ever falls inside a character or between a "\r\n"'s two characters (doc_ops_validate).
 
-import { sha256Hex } from "../app/atlas/harness.ts";
+import { sha256Hex } from "../sha256.ts";
 
 export interface DocOp {
   at: number;

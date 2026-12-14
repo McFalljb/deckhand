@@ -1,0 +1,92 @@
+// A terminal surface's helpers that need no DOM: the "↓ Newest" scroll-back state, the key bar's
+// sequences and Paste (src/termkeys.ts), what covers a terminal (app/ctx.ts), reopening a stream
+// after Restart (state.ts ReopenGuard), and the SHA-256 the web editor's Overwrite sends
+// (src/sha256.ts).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fc from "fast-check";
+import { AT_BOTTOM, arrowSeq, newestButtonLabel, nextScrollBackState, readClipboardForPaste, SHIFT_TAB } from "../src/termkeys.ts";
+import { covering, NO_OVERLAY } from "../src/app/ctx.ts";
+import { REOPEN_TRIES, ReopenGuard } from "../src/state.ts";
+import { scrollBackOutputLines } from "../src/termtext.ts";
+import { sha256Hex } from "../src/sha256.ts";
+
+test("scroll-back: scrolled up counts new output; back at the bottom, an alternate screen or a reset clears it", () => {
+  let s = AT_BOTTOM;
+  assert.equal(nextScrollBackState(s, { kind: "output", lines: 5 }), AT_BOTTOM);
+  assert.equal(nextScrollBackState(s, { kind: "scroll", baseY: 50, viewportY: 50, alternate: false }), AT_BOTTOM);
+  s = nextScrollBackState(s, { kind: "scroll", baseY: 50, viewportY: 20, alternate: false });
+  assert.deepEqual(s, { scrolledUp: true, newOutput: 0 });
+  assert.equal(newestButtonLabel(s), "↓ Newest");
+  s = nextScrollBackState(s, { kind: "output", lines: 3 });
+  assert.deepEqual(s, { scrolledUp: true, newOutput: 3 });
+  assert.equal(newestButtonLabel(s), "↓ Newest · 3");
+  assert.equal(nextScrollBackState(s, { kind: "output", lines: 0 }), s);
+  assert.equal(nextScrollBackState(s, { kind: "output" }), s);
+  assert.equal(nextScrollBackState(s, { kind: "scroll", baseY: 53, viewportY: 20, alternate: false }), s);
+  s = nextScrollBackState(s, { kind: "output", lines: 120 });
+  assert.equal(newestButtonLabel(s), "↓ Newest · 99+");
+  assert.deepEqual(nextScrollBackState(s, { kind: "scroll", baseY: 0, viewportY: 0, alternate: true }), AT_BOTTOM);
+  assert.deepEqual(nextScrollBackState(s, { kind: "scroll", baseY: 173, viewportY: 173, alternate: false }), AT_BOTTOM);
+  assert.deepEqual(nextScrollBackState(s, { kind: "reset" }), AT_BOTTOM);
+  for (const [b0, b1, cap, nl, want] of [[100, 100, 5000, 0, 0], [100, 100, 5000, 3, 0], [100, 104, 5000, 4, 4], [5000, 5000, 5000, 0, 0], [5000, 5000, 5000, 2, 2]]) {
+    assert.equal(scrollBackOutputLines(b0, b1, cap, nl), want);
+  }
+});
+
+test("key bar: arrows as the program's cursor mode asks, sticky Ctrl/Alt as xterm modifiers; Shift+Tab", () => {
+  for (const d of ["A", "B", "C", "D"] as const) {
+    assert.equal(arrowSeq(d, { ctrl: false, alt: false }, false), `\x1b[${d}`);
+    assert.equal(arrowSeq(d, { ctrl: false, alt: false }, true), `\x1bO${d}`);
+    assert.equal(arrowSeq(d, { ctrl: true, alt: false }, true), `\x1b[1;5${d}`);
+    assert.equal(arrowSeq(d, { ctrl: false, alt: true }, false), `\x1b[1;3${d}`);
+    assert.equal(arrowSeq(d, { ctrl: true, alt: true }, false), `\x1b[1;5${d}`, "Ctrl wins");
+  }
+  assert.equal(SHIFT_TAB, "\x1b[Z");
+});
+
+test("key bar Paste: the clipboard's text, or why not (not connected, no secure context, blocked, empty)", async () => {
+  const deny = async (): Promise<string> => {
+    throw new Error("NotAllowedError");
+  };
+  assert.deepEqual(await readClipboardForPaste({ readText: async () => "hello world", secureContext: true, attached: true }), { kind: "pasted", text: "hello world" });
+  assert.deepEqual(await readClipboardForPaste({ readText: async () => "", secureContext: true, attached: true }), { kind: "empty", message: "Clipboard is empty." });
+  assert.deepEqual(await readClipboardForPaste({ readText: async () => "x", secureContext: true, attached: false }), { kind: "empty", message: "Terminal is not connected." });
+  for (const r of [await readClipboardForPaste({ readText: null, secureContext: false, attached: true }), await readClipboardForPaste({ readText: deny, secureContext: true, attached: true })]) {
+    assert.equal(r.kind, "fallback");
+    assert.match(r.kind === "fallback" ? r.message : "", /phone's Paste/);
+  }
+});
+
+test("covering: any of the page's sheets is over the terminal; none, nothing", () => {
+  assert.equal(covering(NO_OVERLAY), false);
+  for (const o of [{ link: "https://x" }, { copy: "" }, { copy: "t" }, { device: true }]) assert.equal(covering({ ...NO_OVERLAY, ...o }), true, JSON.stringify(o));
+});
+
+test("ReopenGuard: a restarted tab reattaches, capped (no loop); exited resets the cap", () => {
+  const g1 = new ReopenGuard();
+  assert.equal(g1.want("running", true), true);
+  g1.live();
+  assert.equal(g1.want("exited", true), false);
+  assert.equal(g1.want("running", true), true);
+  assert.equal(g1.want("running", false), false);
+  assert.equal(g1.want(undefined, true), false);
+  const g2 = new ReopenGuard();
+  let tries = 0;
+  for (let i = 0; i < 50; i++) if (g2.want("running", true)) tries++;
+  assert.equal(tries, REOPEN_TRIES, "capped: no loop");
+  g2.status("exited");
+  assert.equal(g2.want("running", true), true, "exited resets cap for next Restart");
+  const g3 = new ReopenGuard();
+  assert.equal(g3.want("running", true), true);
+  g3.status("exited");
+  assert.equal(g3.want("running", true), true, "error before bytes does not block next Restart");
+});
+
+test("sha256Hex agrees with node's crypto on any text (UTF-8, block edges)", () => {
+  const sha = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+  for (const s of ["", "abc", "a".repeat(55), "a".repeat(56), "a".repeat(64), "x".repeat(300), "polling_loop\u0000bash:sleep 5 é 🚀"]) assert.equal(sha256Hex(s), sha(s));
+  fc.assert(fc.property(fc.string({ unit: "grapheme", maxLength: 200 }), (s) => sha256Hex(s) === sha(s)), { seed: 14, numRuns: 200 });
+});

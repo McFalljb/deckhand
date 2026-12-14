@@ -1,23 +1,17 @@
-// The page's routes (src/app/nav.ts): every way to one (a click's go, a link or push tap's
-// hashchange, a push tap for the route already showing: the service worker's message) shows it
-// and closes this page's Atlas over it, on a desktop as on a phone.
+// A notification's destination (src/app/nav.ts): the hash a push tap opens (a link, a hashchange,
+// the service worker's message for the URL already showing) becomes the core command that shows it
+// in the UI tree, run once and only while this page has the view (HandoffGuard): a reconnect or a
+// wake alone never moves control. And the replica those commands change (state.ts).
 
 import fc from "fast-check";
 import { Store } from "../src/state.ts";
-import { windowSlice } from "../src/app/windowing.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { go, hashFor, listenRoutes, parseHash, routed, SW_NAVIGATE } from "../src/app/nav.ts";
-import { NO_OVERLAY } from "./fakedom.ts";
+import { listenRoutes, PendingRoute, routeCommand, SW_NAVIGATE } from "../src/app/nav.ts";
+import { HandoffGuard } from "../src/uitree/inspector.ts";
 
-// Root's state as navigate sees it, and a window and service worker whose events the test sends.
+// A window and service worker whose events the test sends.
 function page(hash = "") {
-  const st = { route: parseHash(hash), overlay: { ...NO_OVERLAY, atlas: true, panels: 4 }, done: 0 };
-  const setters = {
-    setRoute: (r: any) => void (st.route = r),
-    setOverlay: (f: (o: any) => any) => void (st.overlay = f(st.overlay)),
-    done: () => void st.done++,
-  };
   const target = () => {
     const ls = new Map<string, Set<(e: any) => void>>();
     return {
@@ -26,65 +20,109 @@ function page(hash = "") {
       send: (t: string, e: any = {}) => ls.get(t)?.forEach((f) => f(e)),
     };
   };
-  const win = { ...target(), location: { hash } };
-  const sw = target();
-  return { st, setters, win, sw };
+  return { win: { ...target(), location: { hash } }, sw: target() };
 }
 
-test("routes: the hash read and written back", () => {
-  for (const [hash, route, back] of [
-    ["#s/5", { screen: "session", session: 5, project: 0 }, "s/5"],
-    ["#deck", { screen: "deck", session: 0, project: 0 }, "deck"],
-    ["", { screen: "home", session: 0, project: 0 }, ""],
-    ["#jobs", { screen: "home", session: 0, project: 0 }, ""],
-    ["#s/abc", { screen: "home", session: 0, project: 0 }, ""],
+test("routes: a push's URL hash is the core command that shows it; anything else is none", () => {
+  for (const [hash, cmd] of [
+    ["#s/5", { type: "focus_session", session: 5 }],
+    ["s/42", { type: "focus_session", session: 42 }],
+    ["#deck", { type: "show_no_session" }],
+    ["", null],
+    ["#jobs", null],
+    ["#s/abc", null],
+    ["#s/0", null],
+    ["#s/-3", null],
+    ["#s/1.5", null],
+    ["#s/99999999999999999", null],
   ] as const) {
-    assert.deepEqual(parseHash(hash), route, hash);
-    assert.equal(hashFor(parseHash(hash)), back, hash);
+    assert.deepEqual(routeCommand(hash), cmd, hash);
   }
 });
 
-test("routed: only Atlas closes; no Atlas, the same overlay (no redraw)", () => {
-  assert.deepEqual(routed({ ...NO_OVERLAY, atlas: true, panels: 4 }), { ...NO_OVERLAY, panels: 4 });
-  const kept = { ...NO_OVERLAY, panels: 4 };
-  assert.equal(routed(kept), kept);
-});
-
-test("every way to a route closes Atlas over it: go, a hashchange, the service worker's message", () => {
-  const ways: [string, (p: ReturnType<typeof page>) => void, object][] = [
-    ["go (a sidebar row, New session, the Bell, Answer)", (p) => go(p.setters, p.win.location, p.st.route, { screen: "session", session: 5 }), { screen: "session", session: 5, project: 0 }],
-    ["hashchange (a link, a push tap to another route)", (p) => ((p.win.location.hash = "#s/7"), p.win.send("hashchange")), { screen: "session", session: 7, project: 0 }],
-    ["the service worker's message (a push tap to the route showing)", (p) => p.sw.send("message", { data: { type: SW_NAVIGATE } }), { screen: "session", session: 9, project: 0 }],
-  ];
-  for (const [what, act, route] of ways) {
-    const p = page("#s/9");
-    const unlisten = listenRoutes(p.win, p.sw, p.setters);
-    act(p);
-    assert.deepEqual(p.st.route, route, what);
-    assert.equal(p.st.overlay.atlas, false, `${what}: Atlas closes`);
-    assert.equal(p.st.overlay.panels, 4, `${what}: the Panels sheet stays`);
-    assert.equal(p.st.done, 1, `${what}: the first-open landing is over`);
-    unlisten();
-    p.st.overlay.atlas = true;
-    p.win.send("hashchange");
-    p.sw.send("message", { data: { type: SW_NAVIGATE } });
-    assert.equal(p.st.overlay.atlas, true, `${what}: unlistened`);
-  }
-  // go writes the hash; another message type does nothing
-  const p = page("");
-  listenRoutes(p.win, p.sw, p.setters);
-  go(p.setters, p.win.location, p.st.route, { screen: "deck" });
-  assert.equal(p.win.location.hash, "deck");
-  p.st.overlay.atlas = true;
+test("every way a push tap reaches the page: a hashchange, the service worker's message; unlistened, none", () => {
+  const p = page("#s/9");
+  const got: string[] = [];
+  const unlisten = listenRoutes(p.win, p.sw, (h) => got.push(h));
+  p.win.location.hash = "#s/7";
+  p.win.send("hashchange");
+  p.sw.send("message", { data: { type: SW_NAVIGATE } }); // the URL already showing
   p.sw.send("message", { data: { type: "other" } });
-  assert.equal(p.st.overlay.atlas, true);
+  assert.deepEqual(got, ["#s/7", "#s/7"]);
+  unlisten();
+  p.win.send("hashchange");
+  p.sw.send("message", { data: { type: SW_NAVIGATE } });
+  assert.equal(got.length, 2, "unlistened");
 });
 
-test("replica: tab edits, focus, routes and visible rows survive deltas and reconnects", () => {
+// The page's rule (App.tsx Root): a destination runs when the page has the view, which the guard
+// gives back only after the user's own take. Every sequence of offers, losses, reconnects and user
+// takes: a command goes only while the guard owns the view, at most once per offer, the latest one.
+test("a destination waits for the view: never sent by a reconnect alone, once after the user's take", () => {
+  const sometimes = { sentNow: 0, heldWithoutView: 0, reconnectNoSend: 0, sentAfterTake: 0 };
+  const op = fc.oneof(
+    fc.record({ k: fc.constant("offer" as const), hash: fc.constantFrom("#s/5", "#s/8", "#deck", "#jobs") }),
+    fc.constant({ k: "lose" as const }),
+    fc.constant({ k: "reconnect" as const }),
+    fc.constant({ k: "take" as const }),
+  );
+  fc.assert(
+    fc.property(fc.array(op, { maxLength: 12 }), (ops) => {
+      const guard = new HandoffGuard(true);
+      const route = new PendingRoute();
+      let controlled = true;
+      let want: object | null = null; // the reference: the latest offered destination not yet sent
+      const sent: object[] = [];
+      const step = () => {
+        guard.follow(controlled);
+        const has = controlled && guard.owner;
+        const cmd = route.take(has);
+        if (cmd) sent.push(cmd);
+        // always: a send only with the view, and it is the latest destination
+        if (cmd) {
+          assert.ok(has);
+          assert.deepEqual(cmd, want);
+          want = null;
+        }
+        if (!has && want) sometimes.heldWithoutView++;
+        assert.equal(route.waiting, want !== null);
+        return cmd;
+      };
+      for (const o of ops) {
+        if (o.k === "offer") {
+          route.offer(o.hash);
+          want = routeCommand(o.hash);
+          if (step()) sometimes.sentNow++;
+        } else if (o.k === "lose") {
+          controlled = false;
+          step();
+        } else if (o.k === "reconnect") {
+          // the link has the view again on its own: the guard keeps it lost
+          const wasOwner = guard.owner;
+          controlled = true;
+          const cmd = step();
+          if (!wasOwner) {
+            assert.equal(cmd, null, "a reconnect alone sends nothing");
+            assert.equal(guard.owner, false);
+            if (want) sometimes.reconnectNoSend++;
+          }
+        } else {
+          guard.requestTakeBack();
+          controlled = true;
+          if (step()) sometimes.sentAfterTake++;
+        }
+      }
+    }),
+    { seed: 14, numRuns: 400 },
+  );
+  for (const [k, n] of Object.entries(sometimes)) assert.ok(n > 0, k);
+});
+
+test("replica: tab edits and focus survive deltas and reconnects", () => {
   // The first tab of each session is permanent; opening the second focuses it.
   const initial = () => ({ current: 1, focus: [0, 10, 20], extra: new Set<number>(), version: 1, stale: false });
   type Model = ReturnType<typeof initial>;
-  type Replica = ReturnType<typeof page> & { store: Store };
+  type Replica = { store: Store };
   const sessions = (m: Model) => ({
     current_session: m.current,
     open_sessions: [1, 2].map((id) => ({ id, project_id: id, active_tab: m.focus[id] })),
@@ -93,17 +131,12 @@ test("replica: tab edits, focus, routes and visible rows survive deltas and reco
     Object.assign(m, initial());
     const state = { sessions: sessions(m), projects: { selected_project: 1 }, "tabs:1": [{ id: 10 }], "tabs:2": [{ id: 20 }] };
     assert.ok(p.store.applyFull({ version: 1, state }));
-    go(p.setters, p.win.location, p.st.route, { screen: "session", session: 1 });
   }
-  function validateState(m: Model, p: Replica, lo: number, hi: number) {
+  function validateState(m: Model, p: Replica) {
     const s = p.store;
     assert.deepEqual([s.version, s.stale, s.ready], [m.version, m.stale, true]);
     assert.equal(s.currentSession, m.current);
     assert.equal(s.selectedProject, m.current);
-    const route = { screen: "session", session: m.current, project: 0 } as const;
-    assert.deepEqual(p.st.route, route);
-    assert.equal(p.win.location.hash, `s/${m.current}`);
-    assert.deepEqual(parseHash(p.win.location.hash), route);
     assert.deepEqual(s.openSessions.map((x) => x.id), [1, 2]);
     for (const id of [1, 2]) {
       const ids = s.tabs(id).map((t) => t.id);
@@ -113,17 +146,11 @@ test("replica: tab edits, focus, routes and visible rows survive deltas and reco
       assert.equal(s.tab(id * 10 + 1)?.session.id, m.extra.has(id) ? id : undefined);
       assert.deepEqual(s.panels(id * 10 + 1).map((x) => x.id), m.extra.has(id) ? ["tasks"] : []);
     }
-    // The viewport touches both rows on an edge. Spacers conserve the full height.
-    const rows = s.openSessions.flatMap((x) => s.tabs(x.id)).map((t) => ({ h: t.id }));
-    const slice = windowSlice(rows, lo, hi);
-    const heights = rows.flatMap(({ h }, i) => Array(h).fill(i));
-    assert.deepEqual(slice.map((p) => p.i), [...new Set(heights.slice(Math.max(0, lo - 1), hi + 1))]);
-    if (slice.length) assert.equal(slice.reduce((n, p) => n + p.before + rows[p.i].h + p.after, 0), heights.length);
   }
   const sometimes = { add: 0, remove: 0, switch: 0, delta: 0, reconnect: 0, reset: 0, refused: 0, noop: 0 };
   const ops = fc.constantFrom("add", "remove", "switch", "disconnect", "full", "refuse");
-  const command = fc.tuple(ops, fc.constantFrom(1, 2), fc.nat(65), fc.nat(40)).map(([op, id, lo, width]): fc.Command<Model, Replica> => ({
-    toString: () => `${op}(${id},${lo},${width})`,
+  const command = fc.tuple(ops, fc.constantFrom(1, 2)).map(([op, id]): fc.Command<Model, Replica> => ({
+    toString: () => `${op}(${id})`,
     check: (m) => op === "full" || op === "disconnect" || op === "refuse" || (!m.stale &&
       (op === "switch" ? m.current !== id : m.extra.has(id) === (op === "remove"))),
     run(m, p) {
@@ -145,7 +172,6 @@ test("replica: tab edits, focus, routes and visible rows survive deltas and reco
       } else {
         const sections: Record<string, unknown> = {};
         if (op === "switch") {
-          go(p.setters, p.win.location, p.st.route, { session: id });
           m.current = id;
           sections.projects = { selected_project: id };
         } else {
@@ -163,12 +189,12 @@ test("replica: tab edits, focus, routes and visible rows survive deltas and reco
       }
       stop();
       assert.equal(calls, noop || op === "refuse" ? 0 : 1);
-      validateState(m, p, lo, lo + width);
+      validateState(m, p);
     },
   }));
   fc.assert(fc.property(fc.commands([command], { maxCommands: 30, size: "max" }), (commands) => {
     fc.modelRun(() => {
-      const model = initial(), real = { ...page(), store: new Store() };
+      const model = initial(), real = { store: new Store() };
       reset(model, real);
       return { model, real };
     }, commands);

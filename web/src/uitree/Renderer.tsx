@@ -190,16 +190,38 @@ function FieldView(props: { node: UiNode; attrs: Record<string, any> }) {
 }
 
 // ---- split panes: the ratio is the page's (kept per split key) ----
+// Until the user drags one, a split shows the core's ratio: its first child's grow weight over all
+// its children's (the bundled root writes a layout's per_mille as the two sides' grow weights).
 
 const splitKey = (n: UiNode) => `deckhand.uitree.split.${n.layout.split || n.key || n.id}`;
-function readRatio(n: UiNode): number {
-  const v = Number(globalThis.localStorage?.getItem(splitKey(n)));
-  return v > 0.05 && v < 0.95 ? v : 0.5;
+
+// A child's grow weight along the split's axis (else the other axis'); 0: not a grow size.
+const growOf = (c: UiNode | undefined, row: boolean): number => {
+  if (!c) return 0;
+  const [main, cross] = row ? [c.layout.w, c.layout.h] : [c.layout.h, c.layout.w];
+  const s = main.kind === "grow" ? main : cross.kind === "grow" ? cross : null;
+  return s ? s.v || 1 : 0;
+};
+
+// The first pane's share from the children's grow weights, 0.5 when they say none.
+export function growRatio(n: UiNode, tree: UiTree): number {
+  const row = n.layout.dir === "row";
+  const w = n.children.map((id) => growOf(tree.nodes.get(id), row));
+  const total = w.reduce((a, b) => a + b, 0);
+  const r = total > 0 && w[0] > 0 ? w[0] / total : 0.5;
+  return Number.isFinite(r) ? Math.min(0.95, Math.max(0.05, r)) : 0.5;
 }
 
-function SplitView(props: { node: UiNode; attrs: Record<string, any>; kids: VNode[] }) {
+// The user's own ratio for this split (a drag, kept in localStorage), null: none.
+function ownRatio(n: UiNode): number | null {
+  const v = Number(globalThis.localStorage?.getItem(splitKey(n)));
+  return v > 0.05 && v < 0.95 ? v : null;
+}
+
+function SplitView(props: { node: UiNode; tree: UiTree; attrs: Record<string, any>; kids: VNode[] }) {
   const { node } = props;
-  const [ratio, setRatio] = useState(() => readRatio(node));
+  const [own, setRatio] = useState(() => ownRatio(node));
+  const ratio = own ?? growRatio(node, props.tree); // the core's, followed until the user drags
   const box = useRef<HTMLDivElement>(null);
   const drag = useRef<number | null>(null);
   const row = node.layout.dir === "row";
@@ -525,7 +547,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         </GroupBox>
       );
     case "split":
-      return <SplitView node={n} attrs={attrs} kids={kids()} />;
+      return <SplitView node={n} tree={env.tree} attrs={attrs} kids={kids()} />;
     case "scroll":
       return (
         <div {...attrs} tabIndex={attrs.tabIndex ?? 0}>

@@ -1,5 +1,6 @@
-// What every component reaches: the link, the replica, running a command, and the app-wide
-// overlays (menus, sheets, the bell, toasts). One context, no store library.
+// What every component reaches: the link, the replica, running a command, and the page's own
+// overlays (a link waiting for a tap, text to copy, the This browser sheet), toasts. One context,
+// no store library. Everything else on screen is the core's UI tree (uitree/Host.tsx).
 
 import { createContext } from "preact";
 import { useContext } from "preact/hooks";
@@ -7,26 +8,13 @@ import type { Link, Result } from "../link.ts";
 import type { Store } from "../state.ts";
 import type { UiTreeClient } from "../uitree/store.ts";
 
-export interface MenuItem {
-  label?: string;
-  sep?: boolean;
-  check?: boolean;
-  danger?: boolean;
-  note?: boolean; // a line of text, not an action
-  keys?: string;
-  run?: () => void;
-}
-
 export interface Overlay {
-  menu: { items: MenuItem[]; x: number; y: number } | null;
-  bell: boolean | { x: number; y: number }; // open; on a desktop, at its button's foot
-  sheet: { title: string; body?: string; items: MenuItem[] } | null;
   link: string | null; // a URL waiting for a tap
   copy: string | null; // text to copy by hand (no async clipboard here)
-  atlas: boolean; // this page's own Atlas (AtlasPage.tsx), never the Mac's home_open
-  select: string | null; // the Select text sheet: the terminal's text (Phone.tsx SelectSheet)
-  panels: number | null; // the sheet of a session's agent panels (Phone.tsx PanelsSheet): that session's id
+  device: boolean; // the This browser sheet (push notifications, unpair)
 }
+
+export const NO_OVERLAY: Overlay = { link: null, copy: null, device: false };
 
 export interface App {
   link: Link;
@@ -36,16 +24,10 @@ export interface App {
   toast(text: string, err?: boolean, action?: ToastAction): void;
   overlay: Overlay;
   setOverlay(o: Partial<Overlay>): void;
-  // the session the page shows (home: none; deck: the phone's Deck)
-  route: { screen: "home" | "session" | "deck"; session: number; project: number };
-  go(r: Partial<App["route"]>): void;
-  // the terminal pane that has the keyboard (desktop), for window.request term_fit and keys
+  // the terminal pane that has the keyboard, for window.request term_fit
   fit(): { cols: number; rows: number; cellW: number; cellH: number } | null;
   unpair(): void;
-  // Draws what a click asked for at once, before the core's state says it (wished).
-  wish(key: string, value: unknown): void;
-  // The core's UI tree (ui_tree_v1): once it has one, Main draws it (uitree/Host.tsx) instead of
-  // this page's own screens.
+  // The core's UI tree (ui_tree_v1): what the page shows once paired (uitree/Host.tsx).
   ui?: UiTreeClient;
 }
 
@@ -58,9 +40,9 @@ export interface ToastAction {
 export const AppCtx = createContext<App>(null as unknown as App);
 export const useApp = () => useContext(AppCtx);
 
-export function menuAt(app: App, e: { clientX: number; clientY: number }, items: MenuItem[]): void {
-  if (app.phone) app.setOverlay({ sheet: { title: "", items } });
-  else app.setOverlay({ menu: { items, x: e.clientX, y: e.clientY } });
+// One of the page's overlays is over the terminal: nothing types into or scrolls its program.
+export function covering(o: Overlay): boolean {
+  return !!(o.link || o.copy !== null || o.device);
 }
 
 // The terminal text size keys (⌘= ⌘- ⌘0; Ctrl+Shift off a Mac, Ctrl alone is the terminal's):
@@ -70,33 +52,4 @@ const TEXT_SIZE_KEYS: Record<string, number> = { Equal: 1, Minus: -1, Digit0: 0 
 export function textSizeKey(e: KeyboardEvent): number | null {
   const mod = IS_MAC ? e.metaKey && !e.ctrlKey && !e.shiftKey : e.ctrlKey && e.shiftKey && !e.metaKey;
   return mod && !e.altKey && e.code in TEXT_SIZE_KEYS ? TEXT_SIZE_KEYS[e.code] : null;
-}
-
-// "2m", "3h", "4d" since a time in ns (State's time.Time); "" unknown.
-export function ago(ns: number | undefined, now = Date.now()): string {
-  if (!ns || ns <= 0) return "";
-  const s = Math.max(0, Math.floor((now - ns / 1e6) / 1000));
-  if (s < 60) return "now";
-  if (s < 3600) return Math.floor(s / 60) + "m";
-  if (s < 86400) return Math.floor(s / 3600) + "h";
-  return Math.floor(s / 86400) + "d";
-}
-
-// A click's effect drawn before the core confirms it: the wished value until the core's state
-// equals it, or for WISH_MS at most (a refused command: the state's value comes back).
-const WISH_MS = 3000;
-export const wishes = new Map<string, { v: unknown; at: number }>();
-export function wished<T>(key: string, actual: T, eq: (a: T, b: T) => boolean = Object.is): T {
-  const w = wishes.get(key);
-  if (!w) return actual;
-  if (eq(w.v as T, actual) || performance.now() - w.at > WISH_MS) {
-    wishes.delete(key);
-    return actual;
-  }
-  return w.v as T;
-}
-
-// The session the page shows (0: none).
-export function shownSession(app: App): number {
-  return app.route.screen === "session" ? app.route.session : 0;
 }

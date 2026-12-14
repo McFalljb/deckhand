@@ -103,7 +103,7 @@ export function groupQuestions(qs: readonly Question[], sessionId: number | null
 }
 
 // Drafts the Inspector and the Questions list keep: one per worker per session and one per
-// question, never the terminal composer's (phone.ts ComposerDrafts holds those).
+// question, never the terminal's own input.
 export class SideDrafts {
   private m = new Map<string, string>();
   static worker(session: number, worker: string): string {

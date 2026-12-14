@@ -3,7 +3,8 @@
 // editor over the core's document (WebEditor.tsx), a diff a unified diff with file jumps and a note
 // back to the agent, Markdown a safe preview with its source. A browser, app or image surface lives
 // only in the native window: a card says so and names the machine. A mirror (a view another pane
-// holds) is a placeholder, never a second interactive copy.
+// holds) is never a second interactive copy: a terminal's is a read-only live preview (Term.tsx
+// TermMirror: no keys, no focus, never term.resize), any other kind's a placeholder.
 
 import { useEffect, useMemo, useReducer, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
@@ -11,7 +12,7 @@ import { hasFlag, viewNumber, VIEW_KIND, type UiNode } from "./types.ts";
 import { parseMarkdown, type Block, type Inline } from "./markdown.ts";
 import { DocClient, lineDiff, type DiffLine, type DocLink } from "./doc.ts";
 import { WebEditor } from "./WebEditor.tsx";
-import { TermPane } from "../app/Term.tsx";
+import { PhoneTerm, TermMirror, TermPane } from "../app/Term.tsx";
 
 // ---- Markdown ----
 
@@ -277,9 +278,14 @@ function TermSurface(props: { node: UiNode; deps: SurfaceDeps }) {
     activeTerm = tabId;
     for (const fn of termListeners) fn();
   };
+  // a phone's: the key bar under it (raw keys always in reach)
   return (
     <div class="uit-term" onPointerDown={take} onFocusIn={take}>
-      <TermPane tabId={tabId} attachable={tabId > 0} focused={activeTerm === tabId} keyboard={!props.deps.phone} />
+      {props.deps.phone ? (
+        <PhoneTerm tabId={tabId} attachable={tabId > 0} focused={activeTerm === tabId} />
+      ) : (
+        <TermPane tabId={tabId} attachable={tabId > 0} focused={activeTerm === tabId} keyboard />
+      )}
     </div>
   );
 }
@@ -287,6 +293,13 @@ function TermSurface(props: { node: UiNode; deps: SurfaceDeps }) {
 export function SurfaceView(props: { node: UiNode; deps: SurfaceDeps }) {
   const { node, deps } = props;
   if (hasFlag(node, "mirror")) {
+    if (node.surface.kind === "terminal") {
+      return (
+        <div class="uit-term uit-term-mirror">
+          <TermMirror tabId={viewNumber(node.surface.view)} />
+        </div>
+      );
+    }
     return (
       <div class="uit-mirror" role="note">
         Shown in another pane

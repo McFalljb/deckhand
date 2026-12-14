@@ -1,15 +1,18 @@
 // A terminal in a pane: one xterm.js copy (term.ts) and its stream (termstream.ts), attached to the
 // tab the pane shows. Only shown tabs are attached; the core alone answers queries and sizes it.
+// A phone's terminal surface adds the key bar (PhoneTerm); a mirror (a view another pane holds) is
+// a read-only live preview that never types, focuses or resizes (TermMirror).
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createTerm, type Fit, type TermView } from "../term.ts";
 import { TermStream } from "../termstream.ts";
 import { ReopenGuard } from "../state.ts";
-import { useApp } from "./ctx.ts";
-import { AT_BOTTOM, covering, nextScrollBackState, type ScrollBackState } from "./phone.ts";
+import { covering, useApp } from "./ctx.ts";
+import { Icon } from "./icons.tsx";
+import { AT_BOTTOM, arrowSeq, newestButtonLabel, nextScrollBackState, readClipboardForPaste, SHIFT_TAB, type ScrollBackState } from "../termkeys.ts";
+import { applyMods } from "../phoneinput.ts";
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { storageGet, storageSet } from "../ui/dom.ts";
-import { barsFor } from "./bars.ts";
 
 export interface TermHandle {
   view: TermView;
@@ -71,7 +74,6 @@ export function TermPane(props: {
   attachable: boolean; // the tab has a terminal the core can stream (running, has_term)
   focused: boolean;
   keyboard: boolean; // typing goes straight in (desktop, or a phone's own keyboard through the terminal's field)
-  inDrawer?: boolean; // the Atlas drawer's own terminal: the drawer does not cover it
   onFocus?: () => void;
   onInput?: (b: Uint8Array) => Uint8Array; // the phone's sticky modifiers
   armed?: () => boolean; // one of them is down for the next typed character
@@ -141,7 +143,7 @@ export function TermPane(props: {
     return () => {
       ro.disconnect();
       document.removeEventListener("visibilitychange", vis);
-      hide(true); // the Deck, another session: kept for coming back
+      hide(true); // another session, another layout: kept for coming back
     };
   }, []);
 
@@ -200,23 +202,16 @@ export function TermPane(props: {
     t.view.setKeyboard(props.focused && props.keyboard, app.phone && touch);
   }, [props.focused, props.keyboard, props.tabId, app.phone, touch]);
 
-  // a touch scroll in a TUI sends what the wheel would only into the pane typed into (the phone's
-  // one tab takes its text field's typing even when its keys do not go straight in), and not while
-  // a menu or sheet is over it (a coast stops). setCovered blocks stdin & blurs when
+  // a touch scroll in a TUI sends what the wheel would only into the pane typed into, and not
+  // while one of the page's sheets is over it (a coast stops). setCovered blocks stdin & blurs when
   // covered and re-enables stdin on uncover without stealing focus from newly opened inputs.
-  const covered = covering(app.overlay, !!props.inDrawer);
+  const covered = covering(app.overlay);
   const reports = props.focused && !covered;
   useEffect(() => {
     h.current?.view.setCovered(covered);
     h.current?.view.setScrollReports(reports);
     h.current?.view.setPinch(app.phone && reports);
   }, [covered, reports, props.tabId, app.phone]);
-  // a bar that asks something (a permission) comes up over the tab: a coast stops there
-  const found = app.store.tab(props.tabId);
-  const bars = found ? barsFor(app.store, found.tab).length : 0;
-  useEffect(() => {
-    if (bars) h.current?.view.stopScroll();
-  }, [bars]);
 
   useEffect(() => {
     h.current?.view.setLight(light);
@@ -230,8 +225,151 @@ export function TermPane(props: {
   );
 }
 
+// ---- a phone's terminal: the key bar ----
+// The pane, its "↓ Newest" once scrolled back, and under it the key bar (Esc, Tab, the arrows, ^C,
+// ⇧Tab, sticky Ctrl and Alt for the next typed character, Paste) and Show keyboard: raw keys always
+// in reach. A key-bar key ends any word the phone keyboard is composing first.
+const enc = new TextEncoder();
+export function PhoneTerm(props: { tabId: number; attachable: boolean; focused: boolean; onFocus?: () => void }) {
+  const app = useApp();
+  const term = useRef<TermHandle | null>(null);
+  const [mods, setModsState] = useState({ ctrl: false, alt: false });
+  const modsRef = useRef(mods);
+  const [scrollBack, setScrollBack] = useState<ScrollBackState>(AT_BOTTOM);
+  const setMods = (m: { ctrl: boolean; alt: boolean }) => {
+    modsRef.current = m;
+    setModsState(m);
+  };
+  const clearMods = () => {
+    if (modsRef.current.ctrl || modsRef.current.alt) setMods({ ctrl: false, alt: false });
+  };
+  const withMods = (b: Uint8Array): Uint8Array => {
+    const m = modsRef.current;
+    if (!m.ctrl && !m.alt) return b;
+    clearMods();
+    return applyMods(b, m);
+  };
+  const input = (b: Uint8Array) => {
+    term.current?.view.resetField();
+    term.current?.stream.input(b);
+  };
+  const key = (seq: string) => input(withMods(enc.encode(seq)));
+  const plain = (seq: string) => (clearMods(), input(enc.encode(seq)));
+  const arrow = (d: "A" | "B" | "C" | "D") => {
+    const m = modsRef.current;
+    clearMods();
+    input(enc.encode(arrowSeq(d, m, !!term.current?.view.appCursor())));
+  };
+  const paste = async () => {
+    const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    const res = await readClipboardForPaste({
+      readText: clip?.readText ? () => clip.readText() : null,
+      secureContext: !!window.isSecureContext,
+      attached: !!term.current?.stream.attached,
+    });
+    if (res.kind !== "pasted") return app.toast(res.message);
+    clearMods();
+    term.current?.view.resetField();
+    term.current?.view.paste(res.text); // bracketed when the program asked; out through onInput
+  };
+  const K = (label: string, fn: () => void, aria?: string, on = false) => (
+    <button key={label} type="button" class={"key" + (on ? " on" : "")} aria-label={aria ?? label} aria-pressed={on || undefined} onPointerDown={(e) => e.preventDefault()} onClick={fn}>
+      {label}
+    </button>
+  );
+  return (
+    <div class="phone-term-wrap">
+      <div class="phone-term">
+        <TermPane
+          tabId={props.tabId}
+          attachable={props.attachable}
+          focused={props.focused}
+          keyboard
+          onFocus={props.onFocus}
+          armed={() => modsRef.current.ctrl || modsRef.current.alt}
+          disarm={clearMods}
+          onInput={withMods}
+          onScrollBack={setScrollBack}
+          handleRef={(h) => (term.current = h)}
+        />
+        {scrollBack.scrolledUp ? (
+          <button
+            type="button"
+            class={"term-newest" + (scrollBack.newOutput > 0 ? " has-new" : "")}
+            aria-label="Jump to newest output"
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              term.current?.view.stopScroll();
+              term.current?.view.scrollToBottom();
+            }}
+          >
+            {newestButtonLabel(scrollBack)}
+          </button>
+        ) : null}
+      </div>
+      <div class="keybar" role="toolbar" aria-label="Terminal keys">
+        {K("Esc", () => key("\x1b"))}
+        {K("Tab", () => key("\t"))}
+        {K("←", () => arrow("D"), "Left")}
+        {K("↓", () => arrow("B"), "Down")}
+        {K("↑", () => arrow("A"), "Up")}
+        {K("→", () => arrow("C"), "Right")}
+        {K("^C", () => plain("\x03"), "Control C")}
+        {K("⇧Tab", () => plain(SHIFT_TAB), "Shift Tab")}
+        {K("Ctrl", () => setMods({ ...modsRef.current, ctrl: !modsRef.current.ctrl }), "Ctrl", mods.ctrl)}
+        {K("Alt", () => setMods({ ...modsRef.current, alt: !modsRef.current.alt }), "Alt", mods.alt)}
+        {K("Paste", () => void paste(), "Paste from clipboard")}
+      </div>
+      <button type="button" class="btn show-kb" onPointerDown={(e) => e.preventDefault()} onClick={() => term.current?.view.showKeyboard()}>
+        <Icon name="keyboard" size={18} />
+        <span>Show keyboard</span>
+      </button>
+    </div>
+  );
+}
+
+// ---- a mirror: a read-only live preview ----
+// A view another pane holds (Fleet Peek on another session's agent): its own stream on its own
+// channel, read-only (termstream.ts): output shows, nothing goes back. No key, paste, wheel
+// report or focus report is sent and it never asks for term.resize (the holding pane sizes the
+// terminal); it never takes the keyboard and is never kept for later.
+export function TermMirror(props: { tabId: number }) {
+  const app = useApp();
+  const box = useRef<HTMLDivElement>(null);
+  const [note, setNote] = useState("");
+  const linkUp = app.link.up;
+  const linkSerial = app.link.serial;
+  useEffect(() => {
+    if (!props.tabId || !linkUp) return;
+    const el = document.createElement("div");
+    el.className = "term-fill";
+    const view = createTerm({ light: document.documentElement.dataset.light === "1", fontSize: termFontSize() });
+    const stream = new TermStream(app.link, view, true);
+    box.current!.appendChild(el);
+    view.mount(el);
+    view.setKeyboard(false);
+    view.setScrollReports(false);
+    view.setPinch(false);
+    view.onLink((url) => app.setOverlay({ link: url }));
+    stream.events((e) => setNote(e.kind === "error" ? "No terminal for this tab yet." : e.kind === "closed" ? "This tab's terminal closed." : ""));
+    stream.attach(props.tabId);
+    return () => {
+      stream.dispose();
+      view.dispose();
+      el.remove();
+    };
+  }, [props.tabId, linkUp, linkSerial]);
+  return (
+    <div class="term-host term-mirror" role="region" aria-label="Read-only preview of another pane's terminal">
+      <div class="term" ref={box} />
+      <span class="term-mirror-badge">Read-only preview</span>
+      {note ? <div class="term-note">{note}</div> : null}
+    </div>
+  );
+}
+
 // ---- kept terminals ----
-// A pane that shows another tab, or goes (Deck, Settings, another session), keeps its terminal
+// A pane that shows another tab, or goes (another session, another layout), keeps its terminal
 // attached here, the last few only: showing that tab again needs no snapshot, and its scrollback
 // is all there. Kept ones still take their tab's output (credit as on screen), never the keyboard;
 // past the few, the oldest is detached and dropped (shown again: a fresh snapshot, as before).

@@ -90,10 +90,3 @@ test("applyTermCovered disables stdin and blurs on cover, and re-enables stdin w
   assert.equal(term.textarea.inputMode, "none");
   assert.equal(focusCalls, 0);
 });
-
-test("phone findings wrap long evidence and decision controls at 760px and below", () => {
-  assert.match(css, /\.finding\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/);
-  const phone = css.split("@media (max-width: 760px)")[1]?.split("\n}")[0] ?? "";
-  assert.match(phone, /\.finding \.atlas-btn-row\s*\{[^}]*flex-wrap:\s*wrap/);
-  assert.match(phone, /\.finding \.btn\s*\{[^}]*min-height:\s*var\(--tap\)[^}]*max-width:\s*100%/);
-});

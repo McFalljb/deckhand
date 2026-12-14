@@ -1,5 +1,6 @@
-// The page's tree view: what App.tsx shows in place of its own screens once the core serves a UI
-// tree (hello features ui_tree_v1 and a ui.full in hand). Desktop and phone draw the same host-
+// The page's tree view: what App.tsx shows once paired and the core serves a UI tree (hello
+// features ui_tree_v1 and a ui.full in hand); the page has no screens of its own besides pairing,
+// the connection's and the emergency recovery (App.tsx). Desktop and phone draw the same host-
 // composed tree (profile "desktop" or "compact"); this adds only what the page itself owns: the
 // recovery view after a ui.reset, the handoff banner (View here / Take Back), the tree's
 // diagnostics, and the terminal / editor / platform surfaces. On a phone (compact) it also holds
@@ -23,6 +24,7 @@ export function UiTreeHost(props: {
   natives?: Partial<Record<NativeKind, (node: UiNode, tree: UiTree) => ComponentChildren>>;
   children?: ComponentChildren; // the page's own layers over the tree
   surface?: (node: UiNode) => ComponentChildren; // a surface's view (default: SurfaceView)
+  guard?: HandoffGuard; // the page's (App.tsx: its notification destinations follow it too)
 }) {
   const app = useApp();
   const { client } = props;
@@ -30,7 +32,8 @@ export function UiTreeHost(props: {
   useEffect(() => client.subscribe(() => tick(0)), [client]);
   // the handoff guard follows the link: losing the view is immediate, getting it back only once
   // the link has it again after the user's tap (never optimistically, never by a reconnect)
-  const guard = useRef(new HandoffGuard(client.controlled)).current;
+  const own = useRef<HandoffGuard | null>(null);
+  const guard = props.guard ?? (own.current ??= new HandoffGuard(client.controlled));
   guard.follow(client.controlled);
   const tree = client.tree;
   if (!tree) return null;
@@ -94,7 +97,7 @@ export function UiTreeHost(props: {
 // another device has the view.
 function PhoneSessionInspector(props: { guard: HandoffGuard }) {
   const app = useApp();
-  const session = app.route.session || app.store.currentSession;
+  const session = app.store.currentSession;
   if (!session) return null;
   const model = inspectorModel(app.store as unknown as InspectorSource, session);
   const g = props.guard;

@@ -1,0 +1,592 @@
+package uilua
+
+// W10 control plane components (ui/deckhand/components: settings, instructions, tools,
+// templates, agent_access) over the bundled package, as deck.view's control plane projections
+// (core/ui_view.odin) shape them. Requirements (Release-Plan D06-D09, D16; W00 §3.5):
+// - each renders a tree uiir_check accepts, in the desktop and the compact profile, with no
+//   diagnostic, and the compact one is never wider than a phone;
+// - Settings places every one of the registry's 77 rows (read from the registry's own source) in
+//   exactly one of its 13 sections, its search finds each row by its label and each section by its
+//   name, a narrower query never finds more (monotone, a subset), and Esc unwinds one layer at a time;
+// - Settings › Instructions edits the shared AGENTS.md in the real editor: an interactive
+//   ui.surface on the Document Service's document;
+// - Instructions shows delivery (managed, native, excluded), freshness and conflicts; Tools the
+//   resolution source, runtime state, Trace and Compare; Templates Live vs Pinned, local
+//   overrides, Sync and the grouped Undo; Agent access Active, Paused and Suspended grants with
+//   Pause, Resume, Narrow, Revoke and Undo group, and each control dispatches its command.
+
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+import "../uiir"
+
+@(private = "file")
+REGISTRY_SRC :: #directory + "/../core/settings_registry.odin"
+
+@(private = "file")
+W10_Row :: struct {
+	id, section, card, label, hint, keywords, kind, command, ext: string,
+	choices:                                                      [dynamic][2]string,
+}
+
+// The value of `key = "…"` (or `key = .Name`, lowercased) in one registry line ("" if none).
+@(private = "file")
+w10_field :: proc(line, key: string) -> string {
+	i := strings.index(line, key)
+	if i < 0 do return ""
+	rest := line[i + len(key):]
+	if strings.has_prefix(rest, "\"") {
+		j := strings.index_byte(rest[1:], '"')
+		return j < 0 ? "" : rest[1:j + 1]
+	}
+	if strings.has_prefix(rest, ".") {
+		j := 1
+		for j < len(rest) && (rest[j] == '_' || rest[j] >= 'a' && rest[j] <= 'z' || rest[j] >= 'A' && rest[j] <= 'Z') do j += 1
+		return strings.to_lower(rest[1:j], context.temp_allocator)
+	}
+	return ""
+}
+
+// The SETTINGS rows, read from settings_registry.odin itself (temp).
+@(private = "file")
+w10_registry :: proc(t: ^testing.T) -> []W10_Row {
+	data, err := os.read_entire_file(REGISTRY_SRC, context.temp_allocator)
+	testing.expectf(t, err == nil, "reads %s", REGISTRY_SRC)
+	text := string(data)
+	start := strings.index(text, "SETTINGS := [?]Setting {")
+	testing.expect(t, start >= 0, "the SETTINGS table")
+	if start < 0 do return nil
+	text = text[start:]
+	text = text[:strings.index(text, "\n}\n")]
+	rows := make([dynamic]W10_Row, context.temp_allocator)
+	for line in strings.split_lines(text, context.temp_allocator) {
+		l := strings.trim_space(line)
+		if !strings.has_prefix(l, "{id = \"") do continue
+		r := W10_Row{id = w10_field(l, "id = "), section = w10_field(l, "section = "), card = w10_field(l, "card = "),
+			label = w10_field(l, "label = "), hint = w10_field(l, "hint = "), keywords = w10_field(l, "keywords = "),
+			kind = w10_field(l, "kind = "), command = w10_field(l, "command = "), ext = w10_field(l, "ext = ")}
+		r.choices = make([dynamic][2]string, context.temp_allocator)
+		if c := strings.index(l, "choices = {"); c >= 0 {
+			rest := l[c + len("choices = {"):]
+			for strings.has_prefix(rest, "{\"") {
+				a := rest[2:]
+				q := strings.index_byte(a, '"')
+				b := a[q + 4:] // `", "`
+				q2 := strings.index_byte(b, '"')
+				append(&r.choices, [2]string{a[:q], b[:q2]})
+				rest = strings.trim_left(b[q2 + 2:], ", ") // `"}`
+			}
+		}
+		append(&rows, r)
+	}
+	return rows[:]
+}
+
+@(private = "file")
+w10_settings_json :: proc(rows: []W10_Row) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"theme":"graphite","appearance":"system","count":%d,"items":[`, len(rows))
+	for r, i in rows {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `{{"id":%q,"section":%q,"card":%q,"label":%q,"hint":%q,"keywords":%q,"kind":%q,"command":%q,"ext":%q,"action":"","badge":"","this_mac_only":%v,"read_only":false,"choices":[`,
+			r.id, r.section, r.card, r.label, r.hint, r.keywords, r.kind, r.command, r.ext, r.id == "control_token")
+		for c, j in r.choices {
+			if j > 0 do strings.write_byte(&b, ',')
+			fmt.sbprintf(&b, `{{"action":%q,"name":%q}}`, c[0], c[1])
+		}
+		strings.write_byte(&b, ']')
+		switch r.kind {
+		case "switch": strings.write_string(&b, `,"value":true`)
+		case "choice": fmt.sbprintf(&b, `,"value":%q`, len(r.choices) > 0 ? strings.to_lower(r.choices[0][1], context.temp_allocator) : "")
+		case "stepper": strings.write_string(&b, `,"value":13`)
+		}
+		strings.write_byte(&b, '}')
+	}
+	strings.write_string(&b, `],"sections":[{"id":"agents","name":"Harnesses & Accounts","keywords":"coding agents"}],`)
+	strings.write_string(&b, `"looks":[{"id":"study06","name":"Study 06","theme":"deckhand.study06","action":"","current":false},{"id":"graphite","name":"Graphite","theme":"deckhand.graphite","action":"look_graphite","current":true},{"id":"warm","name":"Warm","theme":"deckhand.warm","action":"look_warm","current":false},{"id":"ghostty","name":"Ghostty","theme":"deckhand.ghostty","action":"look_ghostty","current":false}],`)
+	strings.write_string(&b, `"harnesses":[{"id":"pi","name":"pi","installed":true,"version":"0.70.0","accounts":[]},{"id":"claude","name":"Claude Code","installed":true,"version":"2.1.0","accounts":["default","work"],"chosen":"work","plan":"max"},{"id":"codex","name":"Codex","installed":true,"signed_out":true,"accounts":["default"]},{"id":"agy","name":"Antigravity","installed":false,"accounts":[]},{"id":"copilot","name":"GitHub Copilot","installed":false,"accounts":[]}],`)
+	strings.write_string(&b, `"machines":{"enabled":true,"items":[{"no":1,"name":"studio","status":"online","version":"0.25.0"}]},`)
+	strings.write_string(&b, `"web":{"enabled":true,"listening":true,"failed":false,"pairing":true,"devices":[{"id":"d1","name":"Phone","linked":true}]},`)
+	strings.write_string(&b, `"safety":{"dial_mods":"strict","dial_atlas_memory":"balanced","dial_atlas_skills":"free","mods_paused":true},`)
+	strings.write_string(&b, `"updates":{"current":"0.25.0","phase":"none","latest":"0.26.0","signed":true,"cannot":""}}`)
+	return strings.to_string(b)
+}
+
+@(private = "file")
+W10_TOOLS :: `{"actions":[],"kinds":["skills","subagents","prompts","extensions","mods","mcp","instructions"],
+"adapters":[{"id":"pi","name":"pi"},{"id":"claude","name":"Claude Code"}],
+"caps":[{"harness":"pi","kind":"skills","ops":["inspect","local_activate","reload"]},{"harness":"pi","kind":"subagents","ops":["local_activate"]},{"harness":"pi","kind":"extensions","ops":["local_activate"]},{"harness":"pi","kind":"mcp","ops":[]},{"harness":"claude","kind":"mcp","ops":["inspect","externally_managed"]},{"harness":"claude","kind":"skills","ops":["local_activate"]}],
+"project":{"id":1,"label":"deckhand","harness":"pi"},
+"catalog":{"error":"","items":[
+ {"id":"skill:review","name":"review","kind":"skills","owner":"user","version":"3","locked":false,
+  "global":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[{"step":"definition","outcome":"global"},{"step":"global","outcome":"on"}]},
+  "here":{"on":true,"source":"workspace","workspace":"on","runtime":"pending_reload","next_action":"reload the tab","steps":[{"step":"definition","outcome":"global"},{"step":"workspace","outcome":"on"}]}},
+ {"id":"subagent:worker","name":"Worker","kind":"subagents","owner":"deckhand","locked":false,
+  "global":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[]},
+  "here":{"on":true,"source":"template","workspace":"on","origin":"template:base","runtime":"confirmed_loaded","steps":[]}},
+ {"id":"mcp:claude:github","name":"github","kind":"mcp","owner":"claude","locked":false,
+  "global":{"on":false,"source":"external","workspace":"inherit","runtime":"externally_managed","steps":[]},
+  "here":{"on":false,"source":"external","workspace":"off","reason":"claude manages mcp itself","runtime":"externally_managed","steps":[]}},
+ {"id":"extension:guardrails","name":"guardrails","kind":"extensions","owner":"deckhand","locked":false,
+  "global":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[]},
+  "here":{"on":false,"source":"workspace","workspace":"off","runtime":"restart_required","steps":[]}},
+ {"id":"mod:compact","name":"compact","kind":"mods","owner":"user","locked":true,
+  "global":{"on":true,"source":"lock","workspace":"inherit","runtime":"configured","steps":[]},
+  "here":{"on":true,"source":"lock","workspace":"inherit","runtime":"unavailable","steps":[]}},
+ {"id":"prompt:fix","name":"fix","kind":"prompts","owner":"user","locked":false,
+  "global":{"on":false,"source":"global","workspace":"inherit","runtime":"configured","steps":[]},
+  "here":{"on":false,"source":"global","workspace":"inherit","runtime":"configured","steps":[]}}]},
+"compare":{"workspaces":[{"project":1,"label":"deckhand"},{"project":2,"label":"harbor"}],"rows":[
+ {"id":"skill:review","global_on":true,"differs":true,"cells":[{"on":true,"source":"workspace"},{"on":false,"source":"workspace"}]},
+ {"id":"prompt:fix","global_on":false,"differs":false,"cells":[{"on":false,"source":"global"},{"on":false,"source":"global"}]}]},
+"templates":{"error":"","items":[
+ {"id":"base","rev":2,"name":"Base","harness":"pi","selections":[{"id":"skill:review","mode":"on"},{"id":"subagent:worker","mode":"on"}]},
+ {"id":"lean","rev":1,"name":"Lean","harness":"claude","selections":[{"id":"mcp:claude:github","mode":"on"},{"id":"gone:x","mode":"on"},{"id":"skill:review","mode":"on"}]}],
+ "links":[{"project":1,"label":"deckhand","template":"base","mode":"live","pinned_rev":0,"applied_rev":2,"overrides":[{"id":"skill:review","mode":"off"}],
+  "preview":{"rev":2,"items":[{"id":"skill:review","mode":"on","status":"overridden_locally","reason":"a local choice"},{"id":"subagent:worker","mode":"on","status":"applies"},{"id":"mcp:claude:github","mode":"on","status":"unmanaged"},{"id":"gone:x","mode":"on","status":"missing"},{"id":"extension:guardrails","mode":"on","status":"blocked"}],"removed":[]}},
+  {"project":2,"label":"harbor","template":"lean","mode":"pinned","pinned_rev":1,"applied_rev":1,"overrides":[],"preview":{"rev":1,"items":[],"removed":[]}}]},
+"instructions":{"shared":{"doc":77,"dirty":true,"present":true},"plans":[
+ {"harness":"pi","apply":"reload","evidence":"fresh","change_id":12,"conflicts":[],"layers":[
+  {"kind":"native_unmanaged","delivery":"native","reason":"unmanaged: the harness reads it itself","present":true,"name":"AGENTS.md"},
+  {"kind":"shared","delivery":"managed","present":true,"name":"AGENTS.md"},
+  {"kind":"harness_addition","delivery":"excluded","reason":"inherit: no harness addition","present":false,"name":"pi.md"}]},
+ {"harness":"claude","apply":"restart","evidence":"stale","reason":"AGENTS.md changed on disk","change_id":0,"conflicts":["duplicate: AGENTS.md and CLAUDE.md"],"layers":[
+  {"kind":"native_unmanaged","delivery":"native","present":true,"name":"CLAUDE.md"},
+  {"kind":"shared","delivery":"excluded","reason":"the harness already reads the same text in CLAUDE.md","present":true,"name":"AGENTS.md"}]}],
+ "unsupported":["copilot"]},
+"undo":{"change_id":41,"area":"templates"}}`
+
+@(private = "file")
+W10_AGENTS :: `{"items":[],"access":{"error":"","propose_only":["mods"],"grants":[
+ {"id":1,"harness":"claude","profile":"work","actions":["skill","mod_source"],"targets":[{"kind":"mod","id":"compact","label":"compact"}],"duration":"until_revoked","created_from":"ui_action","last_used_ts":100,"state":"active","groups":2,"undone_groups":0},
+ {"id":2,"harness":"pi","profile":"default","actions":["theme"],"targets":[{"kind":"project","id":"1","label":"1"}],"duration":"session","last_used_ts":0,"state":"paused","groups":0},
+ {"id":3,"harness":"codex","profile":"default","actions":["prompt","instruction"],"targets":[{"kind":"file","id":"","label":"a file on this Mac"}],"duration":"until_revoked","last_used_ts":5,"state":"suspended_breaker","groups":6,"undone_groups":3}],
+ "groups":[{"id":10,"grant":1,"target":{"kind":"mod","id":"compact","label":"compact"},"commits":3,"state":"closed"}]}}`
+
+@(private = "file")
+w10_root :: proc(uses: ..string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `return ui.component{id = "deckhand.root", render = function(p, st, ctx) return ui.column{key = "shell", grow = 1, `)
+	for u in uses do fmt.sbprintf(&b, `ui.use(%q, {{key = %q}}), `, u, u)
+	strings.write_string(&b, `ui.surface{key = "terminal", kind = "terminal", view = "tab:7", grow = 1}} end}`)
+	return strings.to_string(b)
+}
+
+@(private = "file")
+w10_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package, uses: ..string) -> bool {
+	pkg^ = with_root(t, w10_root(..uses))
+	host_init(h)
+	h.view_rev = 1
+	for v in FIXTURE_SMALL do assert(host_set_view(h, v[0], v[1]), v[0])
+	assert(host_set_view(h, "settings", w10_settings_json(w10_registry(t))))
+	assert(host_set_view(h, "tools", W10_TOOLS))
+	assert(host_set_view(h, "agents", W10_AGENTS))
+	assert(host_set_view(h, "client", `{"profile":"desktop","platform":"macos"}`))
+	ok := host_reload(h, pkg)
+	testing.expectf(t, ok, "the package loads: %v", h.diags[:])
+	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+	return ok
+}
+
+@(private = "file")
+with_root :: proc(t: ^testing.T, src: string) -> Package {
+	p: Package
+	err := package_read_bundled(&p, UI_DIR)
+	testing.expectf(t, err == "", "the bundled package reads: %s", err)
+	for &x in p.files do if x.path == "deckhand/root.lua" {
+		delete(x.source, p.files.allocator)
+		x.source = strings.clone(src, p.files.allocator)
+	}
+	package_seal(&p)
+	return p
+}
+
+// The first node with this key (0: none).
+@(private = "file")
+first_key :: proc(tr: ^uiir.Tree, key: string) -> u32 {
+	for i in 1 ..< len(tr.nodes) do if uiir.str_get(tr, tr.nodes[i].key) == key do return u32(i)
+	return 0
+}
+
+// Every node index with this key (temp).
+@(private = "file")
+keyed :: proc(tr: ^uiir.Tree, key: string) -> []u32 {
+	out := make([dynamic]u32, context.temp_allocator)
+	for i in 1 ..< len(tr.nodes) do if uiir.str_get(tr, tr.nodes[i].key) == key do append(&out, u32(i))
+	return out[:]
+}
+
+@(private = "file")
+under :: proc(tr: ^uiir.Tree, i: u32, ancestor: string) -> bool {
+	for p := tr.nodes[i].parent; p != 0; p = tr.nodes[p].parent do if uiir.str_get(tr, tr.nodes[p].key) == ancestor do return true
+	return false
+}
+
+// The node with key under an ancestor with key ancestor (0: none).
+@(private = "file")
+find_in :: proc(tr: ^uiir.Tree, ancestor, key: string) -> u32 {
+	for i in keyed(tr, key) do if under(tr, i, ancestor) do return i
+	return 0
+}
+
+// The texts of every node with this key under ancestor (sorted, temp).
+@(private = "file")
+texts_in :: proc(tr: ^uiir.Tree, ancestor, key: string) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	for i in keyed(tr, key) do if ancestor == "" || under(tr, i, ancestor) do append(&out, uiir.str_get(tr, tr.nodes[i].text))
+	slice.sort(out[:])
+	return out[:]
+}
+
+@(private = "file")
+has :: proc(list: []string, x: string) -> bool {
+	for y in list do if y == x do return true
+	return false
+}
+
+// The setting ids placed in a tree (temp).
+@(private = "file")
+placed :: proc(tr: ^uiir.Tree) -> map[string]int {
+	out := make(map[string]int, context.temp_allocator)
+	for i in 1 ..< len(tr.nodes) {
+		k := uiir.str_get(tr, tr.nodes[i].key)
+		if strings.has_prefix(k, "setting:") do out[k[len("setting:"):]] += 1
+	}
+	return out
+}
+
+// Presses the node (an intent runs and the trees update; a command is an effect).
+@(private = "file")
+press :: proc(t: ^testing.T, h: ^Host, p: u8, i: u32, what: string, event := "press", args := "") -> bool {
+	if i == 0 {
+		testing.expectf(t, false, "%s: no such node", what)
+		return false
+	}
+	tr := &h.profiles[p].tree
+	ok, err := host_event(h, p, tr.nodes[i].id, event, args)
+	testing.expectf(t, ok, "%s: %s (node %d of %d, profile %d, active %v)", what, err, i, len(tr.nodes), p, h.profiles[p].has)
+	host_update(h)
+	return ok
+}
+
+@(private = "file")
+effect_has :: proc(h: ^Host, parts: ..string) -> bool {
+	outer: for e in h.effects {
+		for p in parts do if !strings.contains(e.json, p) do continue outer
+		return true
+	}
+	return false
+}
+
+// A compact tree is never wider than a phone: no fixed width over 360.
+@(private = "file")
+narrow_enough :: proc(t: ^testing.T, tr: ^uiir.Tree, what: string) {
+	for i in 1 ..< len(tr.nodes) {
+		n := tr.nodes[i]
+		if n.layout.w.kind == .Fixed && n.layout.w.v > 360 {
+			testing.expectf(t, false, "%s: %s is %v wide on a phone", what, uiir.str_get(tr, n.key), n.layout.w.v)
+		}
+	}
+}
+
+W10_COMPONENTS :: [?]string{"deckhand.settings", "deckhand.instructions", "deckhand.tools", "deckhand.templates", "deckhand.agent_access"}
+
+@(test)
+w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	comps := W10_COMPONENTS
+	if !w10_start(t, &h, &pkg, ..comps[:]) do return
+	kinds := [?]uiir.Node_Kind{.Dialog, .Column, .Column, .Column, .Column}
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		testing.expectf(t, uiir.uiir_check(tr) == "", "profile %d: %s", p, uiir.uiir_check(tr))
+		testing.expect(t, !h.profiles[p].recovery, "not the recovery tree")
+		for c, i in W10_COMPONENTS {
+			// ui.use places the component under a slot node of that key, its root taking the key too
+			slot := first_key(tr, c)
+			root := slot != 0 ? tr.nodes[slot].first_child : 0
+			testing.expectf(t, slot != 0 && tr.nodes[slot].kind == .Slot && root != 0 && tr.nodes[root].kind == kinds[i] && uiir.str_get(tr, tr.nodes[root].key) == c,
+				"profile %d: %s renders its %v", p, c, kinds[i])
+		}
+		term := first_key(tr, "terminal")
+		testing.expect(t, term != 0 && tr.nodes[term].surface.kind == .Terminal, "the terminal is still there")
+		if p == PROFILE_COMPACT do narrow_enough(t, tr, "compact")
+	}
+	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+}
+
+@(test)
+w10_settings_sections_and_search :: proc(t: ^testing.T) {
+	rows := w10_registry(t)
+	testing.expect_value(t, len(rows), 77)
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
+	D :: PROFILE_DESKTOP
+	SECTIONS := [?]string{"general", "appearance", "harnesses", "instructions", "tools", "crew", "agent_access", "atlas", "browser", "machines", "web", "keyboard", "updates"}
+	// always: every row in exactly one section; sometimes: every section opens (the bespoke ones place their components)
+	seen := make(map[string]int, context.temp_allocator)
+	for sid in SECTIONS {
+		tr := &h.profiles[D].tree
+		if !press(t, &h, D, find_in(tr, "rail", fmt.tprintf("section:%s", sid)), sid) do continue
+		tr = &h.profiles[D].tree
+		testing.expectf(t, uiir.uiir_check(tr) == "", "%s: %s", sid, uiir.uiir_check(tr))
+		tab := tr.nodes[find_in(tr, "rail", fmt.tprintf("section:%s", sid))]
+		testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
+		for id, n in placed(tr) do seen[id] += n
+		switch sid {
+		case "instructions", "agent_access": testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
+		case "tools": testing.expect(t, first_key(tr, "tools") != 0 && first_key(tr, "templates") != 0, "tools places the library and the templates")
+		}
+	}
+	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+	for r in rows do testing.expectf(t, seen[r.id] == 1, "%s is in exactly one section (%d)", r.id, seen[r.id])
+	testing.expect_value(t, len(seen), len(rows))
+
+	search :: proc(t: ^testing.T, h: ^Host, q: string) -> map[string]int {
+		tr := &h.profiles[D].tree
+		press(t, h, D, first_key(tr, "search"), q, "change", fmt.tprintf(`{{"value":%q}}`, q))
+		return placed(&h.profiles[D].tree)
+	}
+	// each row by its label (the row's own words), each section by its name
+	for r in rows {
+		label, _ := strings.replace_all(r.label, "…", "", context.temp_allocator)
+		got := search(t, &h, label)
+		testing.expectf(t, got[r.id] == 1, "searching %q finds %s", label, r.id)
+	}
+	names := [?]string{"General", "Appearance & Themes", "Harnesses", "Instructions", "Tools & Templates", "Crew / Subagents", "Agent Access", "Atlas & Memory", "Browser & Apps", "Machines & SSH", "Web & Phone / Push", "Keyboard & Menus", "Updates & Mods / Safety Dial"}
+	for name, i in names {
+		search(t, &h, name)
+		testing.expectf(t, find_in(&h.profiles[D].tree, "results", fmt.tprintf("goto:%s", SECTIONS[i])) != 0, "searching %q finds its section", name)
+	}
+	// the empty query is no search: a section, and no results
+	all := search(t, &h, "")
+	testing.expect(t, first_key(&h.profiles[D].tree, "results") == 0, "no query: no results")
+	_ = all
+	// monotone: a narrower query finds a subset
+	wide := search(t, &h, "claude")
+	narrow := search(t, &h, "claude usage")
+	testing.expect(t, len(narrow) > 0 && len(narrow) < len(wide), "a narrower query finds fewer")
+	for id in narrow do testing.expectf(t, id in wide, "%s: a subset", id)
+	none := search(t, &h, "zzqx-nothing")
+	testing.expect_value(t, len(none), 0)
+	testing.expect(t, find_in(&h.profiles[D].tree, "results", "none") != 0, "says nothing matches")
+	// a row only this Mac's user may change says so
+	search(t, &h, "control")
+	testing.expect(t, has(texts_in(&h.profiles[D].tree, "setting:control_token", "here"), "Only you, at this Mac"), "control_token: this Mac only")
+
+	// Esc unwinds one layer: the search, then the section, then Settings (the keyboard goes back)
+	press(t, &h, D, first_key(&h.profiles[D].tree, "esc"), "esc: the search")
+	testing.expect(t, first_key(&h.profiles[D].tree, "results") == 0, "the search is gone")
+	testing.expect_value(t, len(h.effects), 0)
+	press(t, &h, D, first_key(&h.profiles[D].tree, "esc"), "esc: the section")
+	testing.expect_value(t, len(h.effects), 0)
+	press(t, &h, D, first_key(&h.profiles[D].tree, "esc"), "esc: Settings")
+	testing.expectf(t, effect_has(&h, `"action":"set_focus"`, `"widget":""`), "closing Settings gives the keyboard back: %v", h.effects[:])
+	host_effects_clear(&h)
+
+	// a switch dispatches its command with the opposite value
+	press(t, &h, D, find_in(&h.profiles[D].tree, "rail", "section:appearance"), "appearance")
+	press(t, &h, D, find_in(&h.profiles[D].tree, "setting:reduce_motion", "control:reduce_motion"), "reduce motion", "toggle")
+	testing.expectf(t, effect_has(&h, `"action":"set_reduce_motion"`, `"on":false`), "the switch's command: %v", h.effects[:])
+
+	// compact: the section list, then one section, never wider than a phone
+	host_activate(&h, PROFILE_COMPACT)
+	C :: PROFILE_COMPACT
+	press(t, &h, C, first_key(&h.profiles[C].tree, "esc"), "compact: back to the section list")
+	testing.expect(t, first_key(&h.profiles[C].tree, "section:general") != 0, "the section list")
+	for sid in SECTIONS {
+		tr := &h.profiles[C].tree
+		if !press(t, &h, C, find_in(tr, "content", fmt.tprintf("section:%s", sid)), sid) do continue
+		tr = &h.profiles[C].tree
+		testing.expectf(t, uiir.uiir_check(tr) == "", "compact %s: %s", sid, uiir.uiir_check(tr))
+		narrow_enough(t, tr, sid)
+		press(t, &h, C, first_key(tr, "esc"), "compact: back")
+	}
+	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+}
+
+// Settings › Instructions: the shared AGENTS.md in the real editor (the Document Service's document).
+@(test)
+w10_settings_edits_instructions_inline :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "rail", "section:instructions"), "instructions")
+	testing.expect(t, first_key(&h.profiles[0].tree, "shared-editor") == 0, "no editor until asked")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "instructions", "edit"), "edit")
+	tr := &h.profiles[0].tree
+	testing.expect_value(t, uiir.uiir_check(tr), "")
+	i := find_in(tr, "deckhand.settings", "shared-editor")
+	testing.expect(t, i != 0, "the editor is inside Settings")
+	if i == 0 do return
+	n := tr.nodes[i]
+	testing.expectf(t, n.kind == .Surface && n.surface.kind == .Editor && n.surface.view_kind == 2 && n.surface.view == 77 && .Mirror not_in n.flags,
+		"an interactive editor surface on doc 77: %v", n.surface)
+	testing.expect(t, has(texts_in(tr, "editor", "dirty"), "Unsaved"), "the dirty state shows")
+	press(t, &h, 0, find_in(tr, "editor", "save"), "save")
+	testing.expectf(t, effect_has(&h, `"action":"doc_save"`, `"doc_id":77`), "save: %v", h.effects[:])
+}
+
+@(test)
+w10_instructions_preview :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.instructions") do return
+	tr := &h.profiles[0].tree
+	delivery := texts_in(tr, "plan:pi", "delivery")
+	for d in ([]string{"managed", "native", "excluded"}) do testing.expectf(t, has(delivery, d), "pi has a %s layer: %v", d, delivery)
+	testing.expect(t, has(texts_in(tr, "plan:pi", "freshness"), "fresh"), "pi: fresh")
+	testing.expect(t, has(texts_in(tr, "plan:claude", "freshness"), "stale"), "claude: stale")
+	testing.expect(t, find_in(tr, "plan:claude", "conflict:1") != 0 && find_in(tr, "plan:pi", "conflict:1") == 0, "the conflict is claude's")
+	testing.expect(t, first_key(tr, "unsupported") != 0, "an adapter without instruction support is named")
+	// layers in the adapter's order
+	order := texts_in(tr, "plan:pi", "order")
+	testing.expect_value(t, len(order), 3)
+	press(t, &h, 0, find_in(tr, "plan:pi", "undo"), "undo")
+	testing.expectf(t, effect_has(&h, `"action":"ledger_undo"`, `"change_id":12`), "undo: %v", h.effects[:])
+	testing.expect(t, find_in(&h.profiles[0].tree, "plan:claude", "undo") == 0, "nothing to undo for a plan never applied")
+	press(t, &h, 0, first_key(&h.profiles[0].tree, "apply"), "apply")
+	testing.expectf(t, effect_has(&h, `"action":"instruction_plan"`, `"apply":true`, `"project_id":1`), "apply: %v", h.effects[:])
+	host_activate(&h, PROFILE_COMPACT)
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
+}
+
+@(test)
+w10_tool_library :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.tools") do return
+	tr := &h.profiles[0].tree
+	// Project tools: what is on here or turned off here, not the whole library
+	for id in ([]string{"skill:review", "subagent:worker", "mcp:claude:github", "extension:guardrails", "mod:compact"}) {
+		testing.expectf(t, first_key(tr, fmt.tprintf("tool:%s", id)) != 0, "%s is listed", id)
+	}
+	testing.expect(t, first_key(tr, "tool:prompt:fix") == 0, "a tool neither on nor chosen here is not")
+	runtime := texts_in(tr, "list", "runtime")
+	for r in ([]string{"Reload pending", "Loaded", "Restart required", "Managed by the harness", "Unavailable"}) do testing.expectf(t, has(runtime, r), "runtime %q: %v", r, runtime)
+	sources := texts_in(tr, "list", "source")
+	for s in ([]string{"workspace", "template", "external", "lock"}) do testing.expectf(t, has(sources, s), "source %q: %v", s, sources)
+	testing.expect(t, find_in(tr, "tool:mcp:claude:github", "controls") == 0, "an externally managed tool has no toggle")
+	testing.expect(t, find_in(tr, "tool:mod:compact", "locked") != 0, "a locked tool says so")
+	// Add here
+	press(t, &h, 0, find_in(tr, "tool:extension:guardrails", "add"), "add")
+	testing.expectf(t, effect_has(&h, `"action":"catalog_set_activation"`, `"mode":"on"`, `"project_id":1`, `"tool_id":"extension:guardrails"`), "add: %v", h.effects[:])
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "tool:skill:review", "inherit"), "inherit")
+	testing.expect(t, effect_has(&h, `"mode":"inherit"`, `"tool_id":"skill:review"`), "inherit")
+	// Trace
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "tool:skill:review", "trace"), "trace")
+	tr = &h.profiles[0].tree
+	testing.expect(t, find_in(tr, "trace", "global") != 0 && find_in(tr, "trace", "here") != 0, "the trace shows both resolutions")
+	testing.expect(t, len(keyed(tr, "step:2")) >= 2, "with their steps")
+	testing.expect(t, find_in(tr, "trace", "in:2") != 0, "and every workspace")
+	// Compare
+	press(t, &h, 0, first_key(tr, "compare"), "compare")
+	tr = &h.profiles[0].tree
+	row := find_in(tr, "compare", "row:skill:review")
+	testing.expect(t, row != 0 && .Selected in tr.nodes[row].flags, "a tool that differs stands out")
+	testing.expect(t, .Selected not_in tr.nodes[find_in(tr, "compare", "row:prompt:fix")].flags, "one that does not, does not")
+	// a kind filter: only that kind
+	press(t, &h, 0, find_in(tr, "kinds", "kind:mcp"), "kind")
+	tr = &h.profiles[0].tree
+	n := 0
+	for i in 1 ..< len(tr.nodes) do if strings.has_prefix(uiir.str_get(tr, tr.nodes[i].key), "tool:") do n += 1
+	testing.expect_value(t, n, 1)
+	// the Library: the global default and its lock
+	press(t, &h, 0, find_in(tr, "kinds", "kind:all"), "all kinds")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "scope", "global"), "library")
+	tr = &h.profiles[0].tree
+	testing.expect(t, first_key(tr, "tool:prompt:fix") != 0, "the library lists every tool")
+	press(t, &h, 0, find_in(tr, "tool:prompt:fix", "default"), "default", "toggle")
+	testing.expect(t, effect_has(&h, `"project_id":0`, `"tool_id":"prompt:fix"`, `"mode":"on"`), "a global default")
+	// a harness filter: what that harness can turn on (claude: skills only of these)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "harnesses", "harness:claude"), "harness")
+	tr = &h.profiles[0].tree
+	testing.expect(t, first_key(tr, "tool:skill:review") != 0 && first_key(tr, "tool:extension:guardrails") == 0, "claude: skills, not pi extensions")
+	host_activate(&h, PROFILE_COMPACT)
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
+	narrow_enough(t, &h.profiles[1].tree, "tools")
+}
+
+@(test)
+w10_setup_templates :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.templates") do return
+	tr := &h.profiles[0].tree
+	testing.expect(t, has(texts_in(tr, "template:base", "link"), "Live"), "base is linked Live here")
+	testing.expect(t, find_in(tr, "template:base", "overrides") != 0, "with a local override")
+	status := texts_in(tr, "template:base", "status")
+	for s in ([]string{"Applies", "Blocked", "Missing", "Overridden locally", "Unmanaged"}) do testing.expectf(t, has(status, s), "base: %q (%v)", s, status)
+	// lean is not linked here: Live or Pinned, and a preview from the resolver
+	testing.expect(t, find_in(tr, "template:lean", "link") == 0, "lean is not linked here")
+	lean := texts_in(tr, "template:lean", "status")
+	testing.expectf(t, has(lean, "Unmanaged") && has(lean, "Missing"), "lean's preview: %v", lean)
+	press(t, &h, 0, find_in(tr, "template:lean", "pinned"), "pinned")
+	testing.expectf(t, effect_has(&h, `"action":"setup_template_apply"`, `"mode":"pinned"`, `"template_id":"lean"`, `"project_id":1`), "pinned: %v", h.effects[:])
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "template:base", "sync"), "sync")
+	testing.expect(t, effect_has(&h, `"action":"setup_template_sync"`, `"template_id":"base"`), "sync all Live")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "template:base", "unlink"), "unlink")
+	testing.expect(t, effect_has(&h, `"action":"setup_template_unlink"`, `"project_id":1`), "unlink")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "deckhand.templates", "undo"), "undo")
+	testing.expect(t, effect_has(&h, `"action":"ledger_undo"`, `"change_id":41`), "the grouped undo")
+	testing.expect(t, first_key(&h.profiles[0].tree, "pending") != 0, "the context line counts changes waiting for a reload")
+	// save this project's setup
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "deckhand.templates", "new"), "new")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "name"), "name", "change", `{"value":"Harbor"}`)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "save"), "save")
+	testing.expectf(t, effect_has(&h, `"action":"setup_template_save"`, `"name":"Harbor"`, `"skill:review=on"`), "save: %v", h.effects[:])
+	host_activate(&h, PROFILE_COMPACT)
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
+}
+
+@(test)
+w10_agent_access :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.agent_access") do return
+	tr := &h.profiles[0].tree
+	states := texts_in(tr, "deckhand.agent_access", "state")
+	for s in ([]string{"Active", "Paused", "Suspended"}) do testing.expectf(t, has(states, s), "%s grant: %v", s, states)
+	testing.expect(t, find_in(tr, "grant:1", "pause") != 0 && find_in(tr, "grant:1", "resume") == 0, "active: Pause")
+	testing.expect(t, find_in(tr, "grant:2", "resume") != 0 && find_in(tr, "grant:2", "pause") == 0, "paused: Resume")
+	testing.expect(t, find_in(tr, "grant:3", "resume") != 0 && find_in(tr, "grant:3", "breaker") != 0, "suspended: why, and Resume")
+	for g in 1 ..= 3 do testing.expectf(t, find_in(tr, fmt.tprintf("grant:%d", g), "revoke") != 0, "grant %d: Revoke", g)
+	testing.expect(t, has(texts_in(tr, "grant:3", "where"), "Where: file a file on this Mac"), "a file target without its path")
+	press(t, &h, 0, find_in(tr, "grant:1", "pause"), "pause")
+	testing.expect(t, effect_has(&h, `"action":"grant_pause"`, `"id":1`), "pause")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "grant:3", "resume"), "resume")
+	testing.expect(t, effect_has(&h, `"action":"grant_resume"`, `"id":3`), "resume")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "grant:2", "revoke"), "revoke")
+	testing.expect(t, effect_has(&h, `"action":"grant_revoke"`, `"id":2`), "revoke")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "group:10", "undo"), "undo group")
+	testing.expect(t, effect_has(&h, `"action":"grant_undo_group"`, `"group":10`), "undo group")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "grant:1", "narrow"), "narrow")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "grant:1", "drop:skill"), "drop skill")
+	testing.expectf(t, effect_has(&h, `"action":"grant_narrow"`, `"actions":["mod_source"]`), "narrow to a subset: %v", h.effects[:])
+	// a new grant: chosen actions, this project, until revoked, from the UI
+	press(t, &h, 0, first_key(&h.profiles[0].tree, "new"), "new")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "create", "action:theme"), "theme", "toggle")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "create", "grant"), "grant")
+	testing.expectf(t, effect_has(&h, `"action":"grant_create"`, `"actions":["theme"]`, `"targets":["project:1"]`, `"created_from":"ui_action"`), "create: %v", h.effects[:])
+	host_activate(&h, PROFILE_COMPACT)
+	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
+}

@@ -32,15 +32,77 @@ uvt_state :: proc() -> State {
 	append(&s.pending_confirmations, Pending_Confirmation{token = "TOKEN-sekrit-1234", summary = "Close tab", key = "KEY-sekrit", command = Close_Tab{tab_id = 101, confirm = "TOKEN-sekrit-1234"}, class = .Tab_Close, id = 7})
 	s.settings.harness_flags[.Claude] = "--api-key FLAG-sekrit"
 	s.settings.harness_flags[.Pi] = "--token FLAG-sekrit-pi"
+	u := make([]Usage_Account, 1, context.temp_allocator)
+	u[0] = Usage_Account{key = "claude:/Users/someone/secret-path/.claude", source = .Claude, home = "/Users/someone/secret-path/.claude", label = "work", plan = "max", account_hash = "ACCT-sekrit", error = "/Users/someone/secret-path failed"}
+	s.usage = u
 	return s
 }
 
+// The control plane's stores (ui_control_plane.odin) with a secret or a path wherever one could
+// be: a workspace (a folder), a template link (its project's folder), a tool's origin, a grant's
+// file target and its profile's account digest, the instruction layers and plans (temp).
+// A temp copy of a slice literal (which lives on the caller's stack).
 @(private = "file")
-uvt_all :: proc(s: ^State, scope: Ui_View_Scope) -> (texts: map[string]string, hashes: map[string]u64) {
+uvt_slice :: proc(x: []$T) -> []T {
+	out := make([]T, len(x), context.temp_allocator)
+	copy(out, x)
+	return out
+}
+
+@(private = "file")
+uvt_cp :: proc() -> Ui_Control_Plane {
+	a := context.temp_allocator
+	cp := Ui_Control_Plane{gathered = true, project = 1, workspace = "/Users/someone/secret-path/repo", harness = "pi", has_project = true}
+	cp.shared_path = "/Users/someone/secret-path/notes/instructions/AGENTS.md"
+	hs := make([]Ui_Cp_Harness, 2, a)
+	hs[0] = {id = "pi", name = "pi", installed = true, state = "ok", version = "0.70.0"}
+	hs[1] = {id = "claude", name = "Claude Code", installed = true, accounts = uvt_slice([]string{"default", "work"}), chosen = "work"}
+	cp.harnesses = hs
+	steps := make([dynamic]Resolve_Step, a)
+	append(&steps, Resolve_Step{"definition", "global"})
+	tools := make([]Ui_Cp_Tool, 2, a)
+	tools[0] = {name = "review", owner = "user", origin = "/Users/someone/secret-path/skills/review/SKILL.md", version = "3",
+		global = {id = "skill:review", kind = "skills", on = true, source = .Global, steps = steps},
+		project = {id = "skill:review", kind = "skills", on = true, source = .Workspace, runtime = .Pending_Reload, reason = "the same text as /Users/someone/secret-path/repo/AGENTS.md", steps = steps}}
+	tools[1] = {name = "compact", owner = "user", origin = "mods", locked = true, global = {id = "mod:compact", kind = "mods", on = true, source = .Lock}, project = {id = "mod:compact", kind = "mods", on = true, source = .Lock}}
+	cp.tools = tools
+	ws := make([]Ui_Cp_Workspace, 2, a)
+	ws[0] = {key = "/Users/someone/secret-path/repo", project = 1, label = "repo"}
+	ws[1] = {key = "/Users/someone/secret-path/other"}
+	cp.workspaces = ws
+	cells := make([]Ui_Cp_Cell, 2, a)
+	cells[0] = {true, .Workspace}
+	cp.compare = uvt_slice([]Ui_Cp_Compare{{id = "skill:review", global_on = true, differs = true, cells = cells}})
+	tpl := Setup_Template{id = "base", rev = 2, name = "Base", harness = "pi", provenance = {source = "user_direct", created_from = "/Users/someone/secret-path/repo"}}
+	tpl.selections = make([dynamic]Template_Selection, a)
+	append(&tpl.selections, Template_Selection{"skill:review", "on"})
+	cp.templates = uvt_slice([]Setup_Template{tpl})
+	link := Ui_Cp_Link{link = {project_id = "/Users/someone/secret-path/other", template_id = "base", mode = "live", applied_rev = 2}}
+	link.preview.items = make([dynamic]Template_Preview_Item, a)
+	append(&link.preview.items, Template_Preview_Item{id = "skill:review", mode = "on", status = .Overridden_Locally, reason = "a local choice in /Users/someone/secret-path/other"})
+	cp.links = uvt_slice([]Ui_Cp_Link{link})
+	plan := Ui_Cp_Plan{evidence = "stale", reason = "/Users/someone/secret-path/repo/AGENTS.md changed on disk", destination = "/Users/someone/secret-path/data/plans/pi/x.md"}
+	plan.plan = {harness = "pi", apply = .Reload}
+	plan.plan.layers = make([dynamic]Instruction_Layer, a)
+	append(&plan.plan.layers, Instruction_Layer{kind = .Project, path = "/Users/someone/secret-path/repo/AGENTS.md", digest = "d", delivery = .Native, reason = "the harness reads it itself"})
+	plan.plan.conflicts = make([dynamic]string, a)
+	append(&plan.plan.conflicts, "duplicate: /Users/someone/secret-path/repo/AGENTS.md and /Users/someone/secret-path/repo/CLAUDE.md")
+	cp.plans = uvt_slice([]Ui_Cp_Plan{plan})
+	g := Grant{id = 5, agent = {"claude", "work-0123456789abcdef"}, actions = {.Skill, .Mod_Source}, duration = .Until_Revoked, state = .Active, user = "someone"}
+	g.targets = make([dynamic]Grant_Target, a)
+	append(&g.targets, Grant_Target{.Mod, "compact"}, Grant_Target{.File, "/Users/someone/secret-path/notes.md"})
+	cp.grants = uvt_slice([]Ui_Cp_Grant{{g, "active"}, {Grant{id = 6, agent = {"pi", "default"}, state = .Suspended_Breaker}, "suspended_breaker"}})
+	cp.groups = uvt_slice([]Grant_Group{{id = 9, grant_id = 5, target = {.File, "/Users/someone/secret-path/notes.md"}, commits = 2, state = .Closed, base_hash = "HASH-sekrit", last_hash = "HASH-sekrit"}})
+	cp.propose_only = uvt_slice([]string{"mods"})
+	return cp
+}
+
+@(private = "file")
+uvt_all :: proc(s: ^State, scope: Ui_View_Scope, cp: ^Ui_Control_Plane = nil) -> (texts: map[string]string, hashes: map[string]u64) {
 	texts = make(map[string]string, context.temp_allocator)
 	hashes = make(map[string]u64, context.temp_allocator)
 	for sel in UI_VIEW_SELECTORS {
-		t, h := ui_view_json(s, sel, scope)
+		t, h := ui_view_json(s, sel, scope, cp)
 		texts[sel], hashes[sel] = t, h
 	}
 	return
@@ -71,14 +133,20 @@ ui_view_selectors_are_objects :: proc(t: ^testing.T) {
 	}
 }
 
+// Never a secret: no secret key (a confirmation's token, command or key, the harness flags, an
+// account hash) and none of the secret values (sentinels), in any scope, with or without the
+// control plane; no path for a browser or a hub. The registry's own words ("Copy a control
+// token") are no secret and are projected as they are.
 @(test)
 ui_view_redacts :: proc(t: ^testing.T) {
 	s := uvt_state()
+	cp := uvt_cp()
 	hits := 0
-	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
-		texts, _ := uvt_all(&s, scope)
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) do for with_cp in ([]bool{false, true}) {
+		texts, _ := uvt_all(&s, scope, with_cp ? &cp : nil)
 		for sel, text in texts {
-			for secret in ([]string{"TOKEN-sekrit", "KEY-sekrit", "FLAG-sekrit", "harness_flags", "token", "confirm\""}) {
+			for secret in ([]string{`"token"`, `"token":`, `"confirm":`, `"confirm_key":`, `"confirm_cmd":`, `"command":{`, `"harness_flags"`, `"account_hash":`, `"secret":`, `"base_hash"`, `"last_hash"`,
+				"TOKEN-sekrit", "KEY-sekrit", "FLAG-sekrit", "ACCT-sekrit", "HASH-sekrit", "0123456789abcdef"}) {
 				testing.expectf(t, !strings.contains(text, secret), "%s (%v) leaks %q: %s", sel, scope, secret, text)
 			}
 			if (scope.web || scope.hub) do testing.expectf(t, !strings.contains(text, "secret-path"), "%s: no path for a browser or a hub", sel)
@@ -87,6 +155,17 @@ ui_view_redacts :: proc(t: ^testing.T) {
 	}
 	// sometimes: the window's own scope does carry the paths, and attention the confirmation
 	testing.expect(t, hits > 0, "the window's scope carries paths")
+	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
+		texts, _ := uvt_all(&s, scope, &cp)
+		testing.expect(t, strings.contains(texts["agents"], `"profile":"work"`), "a profile without its account digest")
+		testing.expect(t, strings.contains(texts["settings"], `"label":"Copy a control token"`), "the registry's words as they are")
+		if scope.web {
+			testing.expect(t, strings.contains(texts["agents"], `"label":"a file on this Mac"`), "a file target, without its path")
+			testing.expect(t, strings.contains(texts["tools"], `"name":"AGENTS.md"`) && strings.contains(texts["tools"], "duplicate: AGENTS.md and CLAUDE.md"), "a layer and a conflict by file name")
+		} else {
+			testing.expect(t, strings.contains(texts["agents"], `"label":"notes.md"`) && strings.contains(texts["tools"], `"path":"/Users/someone/secret-path/repo/AGENTS.md"`), "this Mac's window sees the files")
+		}
+	}
 	att, _ := ui_view_json(&s, "attention", {web = true})
 	testing.expect(t, strings.contains(att, `"summary":"Close tab"`) && strings.contains(att, `"id":7`), "the confirmation's summary and id are there")
 }
@@ -109,6 +188,19 @@ ui_view_invalidation :: proc(t: ^testing.T) {
 	s.settings.harness_flags[.Codex] = "--other"
 	_, flags := uvt_all(&s, {web = true})
 	for sel in UI_VIEW_SELECTORS do testing.expectf(t, flags[sel] == renamed[sel], "%s moved on a harness flag", sel)
+	// the control plane: a grant paused moves agents, not tools; a template edit moves tools, not agents
+	cp := uvt_cp()
+	_, c0 := uvt_all(&s, {web = true}, &cp)
+	cp.grants[0].state = "paused"
+	_, c1 := uvt_all(&s, {web = true}, &cp)
+	testing.expect(t, c1["agents"] != c0["agents"] && c1["tools"] == c0["tools"] && c1["settings"] == c0["settings"], "a grant: agents only")
+	cp.templates[0].name = "Renamed"
+	_, c2 := uvt_all(&s, {web = true}, &cp)
+	testing.expect(t, c2["tools"] != c1["tools"] && c2["agents"] == c1["agents"], "a template: tools only")
+	cp.grants[0].state = "active"
+	cp.templates[0].name = "Base"
+	_, c3 := uvt_all(&s, {web = true}, &cp)
+	for sel in UI_VIEW_SELECTORS do testing.expectf(t, c3[sel] == c0[sel], "%s: back to the same hash", sel)
 	// the theme: settings moves
 	s.settings.reduce_motion = true
 	_, motion := uvt_all(&s, {web = true})
@@ -205,4 +297,59 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	testing.expect(t, posix.waitpid(posix.pid_t(pid), &st, {.NOHANG}) < 0, "reaped")
 	delete(ui_sup.stopping)
 	delete(ui_sup.sent_look)
+}
+
+// The control plane's projections (W10): every registry row once with its exact label, kind and
+// section; the looks; the harnesses; the catalog in the global view and here; templates and their
+// links; instruction plans; grants. Additive: the fields that were there still are.
+@(test)
+ui_view_control_plane :: proc(t: ^testing.T) {
+	s := uvt_state()
+	cp := uvt_cp()
+	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
+		texts, _ := uvt_all(&s, scope, &cp)
+		sv, err := json.parse_string(texts["settings"], allocator = context.temp_allocator)
+		testing.expect(t, err == nil, "settings parses")
+		so := sv.(json.Object)
+		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
+		items := so["items"].(json.Array)
+		testing.expect_value(t, len(items), len(SETTINGS))
+		testing.expect_value(t, len(SETTINGS), 77)
+		testing.expect_value(t, int(so["count"].(json.Float)), 77)
+		for &r, i in SETTINGS {
+			it := items[i].(json.Object)
+			testing.expectf(t, it["id"].(json.String) == r.id && it["label"].(json.String) == r.label && it["kind"].(json.String) == enum_wire_name(r.kind) && it["section"].(json.String) == enum_wire_name(r.section),
+				"row %d is %s as the registry has it", i, r.id)
+			testing.expectf(t, it["this_mac_only"].(json.Boolean) == setting_this_mac_only(&r), "%s: this Mac only", r.id)
+		}
+		testing.expect_value(t, len(so["sections"].(json.Array)), len(Setting_Section))
+		testing.expect_value(t, len(so["looks"].(json.Array)), 4)
+		testing.expect_value(t, len(so["harnesses"].(json.Array)), 2)
+		for k in ([]string{"machines", "web", "safety", "updates", "shortcuts"}) do testing.expectf(t, k in so, "settings has %s", k)
+
+		tv, terr := json.parse_string(texts["tools"], allocator = context.temp_allocator)
+		testing.expect(t, terr == nil, "tools parses")
+		to := tv.(json.Object)
+		testing.expect(t, "actions" in to, "tools keeps its actions")
+		testing.expect_value(t, len(to["kinds"].(json.Array)), len(Cap_Kind))
+		cat := to["catalog"].(json.Object)["items"].(json.Array)
+		testing.expect_value(t, len(cat), 2)
+		here := cat[0].(json.Object)["here"].(json.Object)
+		testing.expect(t, here["runtime"].(json.String) == "pending_reload" && here["source"].(json.String) == "workspace", "the project's resolution")
+		testing.expect_value(t, len(to["templates"].(json.Object)["links"].(json.Array)), 1)
+		testing.expect_value(t, len(to["instructions"].(json.Object)["plans"].(json.Array)), 1)
+		testing.expect(t, len(to["caps"].(json.Array)) >= len(HARNESS_CAPS_BUILTIN), "the capability matrix")
+
+		av, aerr := json.parse_string(texts["agents"], allocator = context.temp_allocator)
+		testing.expect(t, aerr == nil, "agents parses")
+		ao := av.(json.Object)
+		testing.expect(t, "items" in ao, "agents keeps its items")
+		grants := ao["access"].(json.Object)["grants"].(json.Array)
+		testing.expect_value(t, len(grants), 2)
+		testing.expect(t, grants[1].(json.Object)["state"].(json.String) == "suspended_breaker", "the breaker's state")
+		testing.expect(t, strings.contains(texts["mods"], `"id":"mod:compact"`), "mods lists the catalog's mods")
+	}
+	// nil: the same selectors, the lists empty
+	texts, _ := uvt_all(&s, {web = true})
+	testing.expect(t, strings.contains(texts["agents"], `"grants":[]`) && strings.contains(texts["tools"], `"plans":[]`), "no control plane: empty lists")
 }

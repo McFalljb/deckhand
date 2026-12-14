@@ -32,10 +32,12 @@ w8_begin :: proc(t: ^testing.T, tag: string) -> W8_Env {
 	append(&state.projects, Project{id = 44, name = "c", cwd = e.proj_c})
 	w08_reset(e.data_root)
 	catalog_skill_source = false
+	catalog_native_sources = false
 	customization_home_override = e.home_dir
 	testing.cleanup(t, proc(p: rawptr) {
 		customization_home_override = ""
 		catalog_skill_source = true
+		catalog_native_sources = true
 		w08_reset()
 	}, nil)
 	return e

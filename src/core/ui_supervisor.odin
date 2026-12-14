@@ -28,6 +28,7 @@ package core
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -62,6 +63,12 @@ Ui_Supervisor :: struct {
 	wbuf:         [dynamic]u8,
 	sent:         map[string]u64, // selector -> the hash the host has
 	sent_version: u64,
+	sent_cp_rev:  u64, // ui_control_plane_rev when the host last got the views
+	cp:           Ui_Control_Plane, // the control plane's stores as last read (in cp_arena)
+	cp_arena:     virtual.Arena,
+	cp_rev:       u64, // ui_control_plane_rev when cp was read
+	cp_focus:     [2]u64, // the current session and its focused tab when cp was read
+	cp_at:        time.Tick,
 	sent_look:    string, // the look and appearance the host has (sent_look: a literal or owned)
 	sent_light:   bool,
 	subscribers:  map[string]bool, // client ids
@@ -206,15 +213,16 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 // view.full (first) or view.delta: the selectors whose JSON changed since the host had them.
 @(private = "file")
 ui_supervisor_views :: proc() {
-	if ui_sup.sent_version == state.version && len(ui_sup.sent) > 0 do return
+	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && len(ui_sup.sent) > 0 do return
 	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web"}
+	cp := ui_supervisor_cp()
 	full := len(ui_sup.sent) == 0
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"type":"%s","rev":%d,"views":{{`, full ? "view.full" : "view.delta", state.version)
 	n := 0
 	for sel in UI_VIEW_SELECTORS {
 		if sel == "client" do continue // the host's own, per profile
-		text, hash := ui_view_json(&state, sel, scope)
+		text, hash := ui_view_json(&state, sel, scope, cp)
 		if old, has := ui_sup.sent[sel]; has && old == hash do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1
@@ -226,8 +234,30 @@ ui_supervisor_views :: proc() {
 	}
 	strings.write_string(&b, "}}")
 	ui_sup.sent_version = state.version
+	ui_sup.sent_cp_rev = ui_control_plane_rev
 	if n > 0 || full do ui_supervisor_write(strings.to_string(b))
 }
+
+// The control plane's stores, read again when a command changed them, the focus moved to another
+// session or tab, or UI_CP_REFRESH passed (an edit outside Deckhand): never on every State change.
+@(private = "file")
+ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
+	focus: [2]u64
+	focus[0] = state.current_session
+	if os_ := find_session(state.current_session); os_ != nil do if t := session_focused_tab(os_); t != nil do focus[1] = t.id
+	if ui_sup.cp.gathered && ui_sup.cp_rev == ui_control_plane_rev && ui_sup.cp_focus == focus && time.tick_since(ui_sup.cp_at) < UI_CP_REFRESH do return &ui_sup.cp
+	virtual.arena_destroy(&ui_sup.cp_arena)
+	ui_sup.cp = {}
+	if virtual.arena_init_growing(&ui_sup.cp_arena) != nil do return &ui_sup.cp
+	{
+		context.temp_allocator = virtual.arena_allocator(&ui_sup.cp_arena) // the gather's temp copies live in the arena
+		ui_sup.cp = ui_control_plane_gather()
+	}
+	ui_sup.cp_rev, ui_sup.cp_focus, ui_sup.cp_at = ui_control_plane_rev, focus, time.tick_now()
+	return &ui_sup.cp
+}
+
+UI_CP_REFRESH :: 3 * time.Second
 
 // Queues a line for the running host (none: dropped, never kept for the next one).
 @(private)

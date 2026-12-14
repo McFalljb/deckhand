@@ -1,0 +1,217 @@
+-- deckhand.tools: the Tool Library (D08). One catalog of Skills, Subagents, Prompts, Extensions,
+-- Mods, MCP servers and Instructions (deck.view.tools.catalog: every definition resolved by
+-- tool_catalog.odin's resolver), seen two ways:
+--   Library (global): each tool's global default, its owner, origin and version; Lock is the
+--     definition's own (workspaces and templates cannot change a locked tool).
+--   Project tools: what resolves in the focused project, for its harness: Add (on here), Remove
+--     (off here), Inherit (back to the global default), with the resolution's source (missing,
+--     unsupported, external, restricted, lock, workspace, template, global) and the running tab's
+--     state (confirmed_loaded, pending_reload, restart_required, externally_managed, unavailable).
+-- Filter by kind and by harness (the capability matrix says which harness can turn a kind on).
+-- Every change is one ledger change: Undo takes the last one back (ledger_undo). Compare shows
+-- every workspace side by side; Trace shows how one tool resolved, step by step.
+
+local function N(ctor, props, ...)
+	for i = 1, select("#", ...) do
+		local c = select(i, ...)
+		if c then props[#props + 1] = c end
+	end
+	return ctor(props)
+end
+
+local KINDS = {"skills", "subagents", "prompts", "extensions", "mods", "mcp", "instructions"}
+local KIND_NAMES = {skills = "Skills", subagents = "Subagents", prompts = "Prompts", extensions = "Extensions",
+	mods = "Mods", mcp = "MCP", instructions = "Instructions"}
+local RUNTIME_TONES = {
+	confirmed_loaded = "done", pending_reload = "waiting", restart_required = "waiting",
+	externally_managed = "secondary", unavailable = "muted", configured = "muted", unknown = "muted",
+}
+local RUNTIME_NAMES = {
+	confirmed_loaded = "Loaded", pending_reload = "Reload pending", restart_required = "Restart required",
+	externally_managed = "Managed by the harness", unavailable = "Unavailable", configured = "Configured", unknown = "Not verified",
+}
+
+-- can this harness turn this kind on or off (the capability matrix)
+local function can_toggle(caps, harness, kind)
+	if harness == "" then return true end
+	for _, r in ipairs(caps) do
+		if r.harness == harness and r.kind == kind then
+			for _, op in ipairs(r.ops or {}) do
+				if op == "local_activate" or op == "session_select" then return true end
+			end
+			return false
+		end
+	end
+	return false
+end
+
+local function act(project, id, mode)
+	return deck.act("catalog_set_activation", {project_id = project, tool_id = id, mode = mode})
+end
+
+local function controls(p, t, project)
+	local r = project and t.here or t.global
+	if not r then return nil end
+	if r.source == "external" or r.source == "missing" or r.source == "unsupported" then return nil end
+	if project then
+		if t.locked then return ui.badge{key = "locked", "Locked", tone = "muted"} end
+		return N(ui.row, {key = "controls", gap = 4},
+			not r.on and ui.button{key = "add", label = "Add", on_press = act(project, t.id, "on")},
+			r.on and ui.button{key = "remove", label = "Remove here", on_press = act(project, t.id, "off")},
+			r.workspace ~= "inherit" and ui.button{key = "inherit", label = "Inherit", on_press = act(project, t.id, "inherit")})
+	end
+	return ui.row{key = "controls", gap = 4,
+		ui.toggle{key = "default", label = "On by default", on = r.on, on_toggle = act(0, t.id, r.on and "off" or "on")},
+		ui.badge{key = "lock", t.locked and "Locked" or "Not locked", tone = t.locked and "secondary" or "muted"},
+	}
+end
+
+local function tool_row(p, st, t, project)
+	local r = project and t.here or t.global or {}
+	return N(ui.column, {key = "tool:" .. t.id, gap = 2, pad = {4, 8}, role = "listitem", label = t.name},
+		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+			ui.text{key = "name", t.name, weight = "medium"},
+			ui.badge{key = "kind", KIND_NAMES[t.kind] or t.kind, tone = "muted"},
+			ui.badge{key = "source", r.source or "", tone = r.on and "accent" or "muted"},
+			project and ui.badge{key = "runtime", RUNTIME_NAMES[r.runtime] or r.runtime, tone = RUNTIME_TONES[r.runtime] or "muted"},
+			(t.owner or "") ~= "" and ui.text{key = "owner", t.owner, tone = "secondary"},
+			(t.version or "") ~= "" and ui.text{key = "version", "v" .. t.version, tone = "muted"},
+			ui.spacer{key = "gap", grow = 1},
+			ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})}),
+		(r.reason or "") ~= "" and ui.text{key = "reason", r.reason, tone = "muted", wrap = true},
+		(r.next_action or "") ~= "" and ui.text{key = "next", r.next_action, tone = "secondary", wrap = true},
+		controls(p, t, project))
+end
+
+-- the trace drawer: one tool's steps in the global view and here, and its outcome in every workspace
+local function trace(p, st)
+	local t
+	for _, x in ipairs(p.items) do if x.id == st.trace then t = x end end
+	if not t then return nil end
+	local function steps(key, title, r)
+		if not r then return nil end
+		local kids = {}
+		for i, s in ipairs(r.steps or {}) do
+			kids[#kids + 1] = ui.row{key = "step:" .. i, gap = 6,
+				ui.text{key = "step", s.step, weight = "medium"},
+				ui.text{key = "outcome", s.outcome, tone = "secondary", wrap = true},
+			}
+		end
+		return ui.column{key = key, gap = 2,
+			ui.text{key = "title", title .. ": " .. (r.on and "on" or "off") .. " (" .. r.source .. ")", weight = "semibold"},
+			table.unpack(kids),
+		}
+	end
+	local cells = {}
+	for _, row in ipairs(p.compare.rows or {}) do
+		if row.id == t.id then
+			for j, c in ipairs(row.cells or {}) do
+				local w = (p.compare.workspaces or {})[j] or {}
+				cells[#cells + 1] = ui.row{key = "in:" .. j, gap = 6,
+					ui.text{key = "where", w.label or "", lines = 1},
+					ui.badge{key = "on", c.on and "on" or "off", tone = c.on and "accent" or "muted"},
+					ui.text{key = "source", c.source, tone = "muted"},
+				}
+			end
+		end
+	end
+	return N(ui.column, {key = "trace", gap = 6, pad = 8, bg = "bg_panel", radius = "radius.md", role = "complementary", label = "Trace " .. t.name},
+		ui.row{key = "head", gap = 6, align = "center",
+			ui.text{key = "title", "Trace: " .. t.name, weight = "semibold"},
+			ui.spacer{key = "gap", grow = 1},
+			ui.button{key = "close", label = "Close", on_press = ui.intent("trace", {id = ""})},
+		},
+		steps("global", "Global", t.global),
+		steps("here", "Here", t.here),
+		#cells > 0 and ui.column{key = "workspaces", gap = 2, table.unpack(cells)})
+end
+
+-- every workspace side by side: one row per tool, one cell per workspace
+local function compare(p)
+	local ws = p.compare.workspaces or {}
+	local head = {ui.text{key = "tool", "Tool", weight = "semibold", w = 180}, ui.text{key = "global", "Global", weight = "semibold", w = 70}}
+	for j, w in ipairs(ws) do head[#head + 1] = ui.text{key = "ws:" .. j, w.label or "", weight = "semibold", w = 90, lines = 1} end
+	local rows = {ui.row{key = "head", gap = 4, table.unpack(head)}}
+	for _, r in ipairs(p.compare.rows or {}) do
+		local cells = {
+			ui.text{key = "tool", r.id, w = 180, lines = 1},
+			ui.badge{key = "global", r.global_on and "on" or "off", tone = r.global_on and "accent" or "muted", w = 70},
+		}
+		for j, c in ipairs(r.cells or {}) do
+			cells[#cells + 1] = ui.badge{key = "ws:" .. j, c.on and "on" or "off", tone = c.on ~= r.global_on and "waiting" or "muted", w = 90}
+		end
+		rows[#rows + 1] = ui.row{key = "row:" .. r.id, gap = 4, selected = r.differs, table.unpack(cells)}
+	end
+	return ui.scroll{key = "compare", axis = "x", role = "region", label = "Compare workspaces",
+		ui.column{key = "matrix", gap = 2, table.unpack(rows)},
+	}
+end
+
+local function filters(p, st, compact)
+	local kinds = {ui.tab{key = "kind:all", label = "All", active = st.kind == "all", on_press = ui.intent("kind", {kind = "all"})}}
+	for _, k in ipairs(KINDS) do
+		kinds[#kinds + 1] = ui.tab{key = "kind:" .. k, label = KIND_NAMES[k], active = st.kind == k, on_press = ui.intent("kind", {kind = k})}
+	end
+	local hs = {ui.tab{key = "harness:all", label = "Any harness", active = st.harness == "", on_press = ui.intent("harness", {id = ""})}}
+	for _, a in ipairs(p.adapters) do
+		hs[#hs + 1] = ui.tab{key = "harness:" .. a.id, label = a.name, active = st.harness == a.id, on_press = ui.intent("harness", {id = a.id})}
+	end
+	return ui.column{key = "filters", gap = 4,
+		ui.scroll{key = "kinds", axis = "x", ui.tabs{key = "list", label = "Kind", table.unpack(kinds)}},
+		ui.scroll{key = "harnesses", axis = "x", ui.tabs{key = "list", label = "Harness", table.unpack(hs)}},
+	}
+end
+
+local function body(p, st, compact)
+	local project = st.scope == "project" and p.project and p.project.id or nil
+	local rows = {}
+	for _, t in ipairs(p.items) do
+		local r = project and t.here or t.global
+		local keep = (st.kind == "all" or t.kind == st.kind) and can_toggle(p.caps, st.harness, t.kind)
+		-- Project tools: what is on here (plus what was turned off here), never the whole library
+		if keep and project and r and not r.on and r.workspace == "inherit" and not st.all then keep = false end
+		if keep then rows[#rows + 1] = tool_row(p, st, t, project) end
+	end
+	local undo = p.undo.area == "tools" and (p.undo.change_id or 0) > 0
+	return N(ui.column, {key = "tools", gap = 8, grow = 1, role = "region", label = "Tools"},
+		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+			ui.tabs{key = "scope", label = "Scope",
+				ui.tab{key = "global", label = "Library", active = st.scope ~= "project", on_press = ui.intent("scope", {scope = "global"})},
+				ui.tab{key = "project", label = p.project and ("Project · " .. (p.project.label or "")) or "Project",
+					active = st.scope == "project", disabled = not p.project, on_press = ui.intent("scope", {scope = "project"})},
+			},
+			ui.spacer{key = "gap", grow = 1},
+			project and ui.button{key = "all", label = st.all and "Enabled only" or "Add from library…", on_press = ui.intent("all")},
+			undo and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
+			not compact and ui.button{key = "compare", label = st.compare and "Hide comparison" or "Compare workspaces", on_press = ui.intent("compare")}),
+		(p.error or "") ~= "" and ui.text{key = "error", p.error, tone = "error", wrap = true, role = "alert"},
+		filters(p, st, compact),
+		st.trace ~= "" and trace(p, st),
+		st.compare and not compact and compare(p),
+		ui.column{key = "list", gap = 2, role = "list", table.unpack(rows)},
+		#rows == 0 and ui.text{key = "empty", "No tools match", tone = "muted"})
+end
+
+return ui.component{
+	id = "deckhand.tools",
+	state = {schema = 1, defaults = {scope = "project", kind = "all", harness = "", trace = "", compare = false, all = false}, persist = {"scope", "kind"}},
+	select = function(v)
+		local t = v.tools or {}
+		local c = t.catalog or {}
+		return {
+			items = c.items or {}, error = c.error, caps = t.caps or {}, adapters = t.adapters or {},
+			compare = t.compare or {}, undo = t.undo or {},
+			project = type(t.project) == "table" and t.project or nil,
+		}
+	end,
+	render = function(p, st, ctx) return body(p, st, false) end,
+	compact = function(p, st, ctx) return body(p, st, true) end,
+	intents = {
+		scope = function(st, a) st.scope = a.scope end,
+		kind = function(st, a) st.kind = a.kind end,
+		harness = function(st, a) st.harness = a.id end,
+		trace = function(st, a) st.trace = a.id or "" end,
+		compare = function(st) st.compare = not st.compare end,
+		all = function(st) st.all = not st.all end,
+	},
+}

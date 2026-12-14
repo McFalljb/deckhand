@@ -1281,3 +1281,37 @@ apply_grant_undo_group :: proc(c: Grant_Undo_Group, caller: Caller) -> (Result, 
 	}
 	return {ok = true, data = fmt.tprintf(`{{"undone":true,"conflict":false,"group":%d,"suspended":%v}}`, grp.id, tripped)}, false
 }
+
+// The grants that are not revoked and the open or closed history groups, for deck.view
+// (ui_control_plane.odin): temp copies, without a launch id, base copies or revision hashes.
+delegation_view_snapshot :: proc() -> (grants: []Ui_Cp_Grant, groups: []Grant_Group, propose_only: []string, err: string) {
+	s := delegation_store()
+	sync.lock(&s.mu)
+	defer sync.unlock(&s.mu)
+	delegation_load_locked(s)
+	a := context.temp_allocator
+	if s.unreadable != "" do err = strings.clone(s.unreadable, a)
+	gs := make([dynamic]Ui_Cp_Grant, 0, len(s.data.grants), a)
+	for g in s.data.grants {
+		if g.state == .Revoked do continue
+		x := g
+		x.user, x.machine, x.ended, x.boot = strings.clone(g.user, a), strings.clone(g.machine, a), strings.clone(g.ended, a), ""
+		x.agent = {strings.clone(g.agent.harness, a), strings.clone(g.agent.profile, a)}
+		x.targets = make([dynamic]Grant_Target, 0, len(g.targets), a)
+		for tg in g.targets do append(&x.targets, Grant_Target{tg.kind, strings.clone(tg.id, a)})
+		st := GRANT_STATE_NAMES[g.state]
+		if g.state == .Active && !grant_live(s, g) do st = "expired"
+		append(&gs, Ui_Cp_Grant{x, st})
+	}
+	grs := make([dynamic]Grant_Group, 0, len(s.data.groups), a)
+	for grp in s.data.groups {
+		if grp.state != .Open && grp.state != .Closed do continue
+		x := grp
+		x.target = {grp.target.kind, strings.clone(grp.target.id, a)}
+		x.boot, x.base_hash, x.last_hash, x.files = "", "", "", nil
+		append(&grs, x)
+	}
+	po := make([dynamic]string, a)
+	for area in s.data.propose_only do append(&po, SAFETY_AREA_NAMES[area])
+	return gs[:], grs[:], po[:], err
+}

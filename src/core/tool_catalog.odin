@@ -187,6 +187,8 @@ catalog_store: struct {
 
 // Tests: false leaves out the shared skills source (hermetic definitions).
 catalog_skill_source := true
+// Tests: false leaves out the other native sources (catalog_native_defs: hermetic definitions).
+catalog_native_sources := true
 
 catalog_dir :: proc(allocator := context.temp_allocator) -> string {
 	if catalog_store.dir_override != "" do return strings.clone(catalog_store.dir_override, allocator)
@@ -231,7 +233,7 @@ catalog_note_applied :: proc(workspace, harness, digest: string) {
 	if digest != "" do catalog_store.observed[strings.clone(key, h)] = strings.clone(digest, h)
 }
 
-@(private = "file")
+@(private)
 catalog_observed :: proc(workspace, harness: string) -> (string, bool) {
 	sync.guard(&catalog_store.mu)
 	v, ok := catalog_store.observed[fmt.tprintf("%s\x00%s", workspace, harness)]
@@ -340,8 +342,14 @@ catalog_defs :: proc(f: ^Catalog_File) -> []Tool_Def {
 			append(&out, d)
 		}
 	}
+	if catalog_native_sources do for d in catalog_native_defs() {
+		if seen[d.id] do continue
+		seen[d.id] = true
+		append(&out, d)
+	}
 	return out[:]
 }
+
 
 catalog_def_find :: proc(defs: []Tool_Def, id: string) -> (^Tool_Def, bool) {
 	for &d in defs do if d.id == id do return &d, true

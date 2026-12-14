@@ -139,6 +139,9 @@ tk_reset :: proc() -> runtime.Allocator {
 	}
 	clear(&terms)
 	inbox_drain()
+	doc_service_reset() // the core's documents and working sets (doc_service.odin, workspace_id.odin)
+	working_sets_reset()
+	workspace_ids_reset()
 	state = State {
 		layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT},
 	}

@@ -38,6 +38,11 @@ ui_command_fill :: proc(i, round: int) -> Command {
 		c.args = `{"k":[1,"two"]}`
 	case Mod_Exec:
 		c.env = `{"K":"v"}`
+	case Doc_Edit:
+		// one key each: the parser re-marshals each op, and a JSON object's keys have no order
+		ops := make([]string, 2, context.temp_allocator) // not a literal: it outlives this frame
+		ops[0], ops[1] = `{"at":1}`, `{"ins":"x"}`
+		c.ops = ops
 	case App_Input:
 		// one key each: the parser re-marshals each event, and a JSON object's keys have no order
 		ev := make([]string, 2, context.temp_allocator) // not a literal: it outlives this frame

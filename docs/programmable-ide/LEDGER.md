@@ -25,7 +25,7 @@
 | W04 | Study 06 tokens/themes, native UI tree walker (`src/ui_tree.odin`), web/phone IR renderer (`web/src/uitree/`) | Pending | Wave 3A/3B |
 | W05 | Proof A: live Inspector section replacement, badge, broken reload recovery | Pending | Wave 3A |
 | W06 | Integrated desk proof: navigator, 2 tabs, split terminal/editor, Settings overlay, one-file user sidebar mod, desktop web (windowless + Linux), phone Inspector, perf/latency | Pending | Wave 3 |
-| W07 | Core-owned Document Service (`src/core/doc_*`), workspace/checkout IDs, IDE working sets, job owner vs run target | **Review R1 fixes** | `a7226c13` reviewed (R1 P1s found); fix lane running |
+| W07 | Core-owned Document Service (`src/core/doc_*`), workspace/checkout IDs, IDE working sets, job owner vs run target | **Done** | Merged after R2 clean pass (`7dd9325a`, 61/61 combined W07+W08+W08A+docs+json_guard tests passing) |
 | W08 | Harness capability matrix, unified tool catalog/resolver, instruction plans, live-synced Setup Templates (`src/core/setup_templates.odin`), fixture adapter proof | **Done** | Merged after R2 clean pass (`a84b70e7`, 1098/1098 core tests, fixture adapter proof) |
 | W08A | Delegated Agent Access D16 (`src/core/delegation.odin`, provenance, grouped undo, safety-dial migration) | **Done** | Merged after R2 security pass (`af5f7a3e`, 16/16 delegation tests, 42/42 contract tests, `.Harness_Overlay` hardened) |
 | W09 | Full Desk, IDE, Inspector, Palette, Notifications, Handoff, Onboarding, Skipper (native + desktop web + phone) | Pending | Wave 4A |

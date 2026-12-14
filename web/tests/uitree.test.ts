@@ -491,6 +491,8 @@ function everyKind(): any {
     if (k === "native") o.n = "origin_label";
     if (k === "toggle" || k === "tab" || k === "tree_item") o.fl = ["selected"];
     if (k === "dialog") o.fl = ["modal"];
+    if (["icon", "button", "menu_item", "tree_item", "tab", "badge"].includes(k)) o.i = "Chevron_Right";
+    if (["menu_item", "tree_item"].includes(k)) o.sem = { desc: "Working" };
     if (k === "split") o.l = { dir: "row" };
     const id = add(o);
     if (k === "table") for (const r of ["r1", "r2"]) add({ k: "text", key: "c", t: r }, add({ k: "row", key: r }, id));
@@ -522,6 +524,15 @@ test("renderer: every Node_Kind draws, with its ARIA; natives are protected; a m
     assert.deepEqual(role("tab").map((e) => e.getAttribute("aria-selected")), ["false", "false", "true"], "the selected flag, not the kids'");
     assert.equal(role("dialog")[0].getAttribute("aria-modal"), "true");
     assert.equal(role("treeitem")[0].getAttribute("aria-level"), "1");
+    const icons = root.findAll((e) => e.localName === "svg" && e.getAttribute("data-icon") === "Chevron_Right");
+    assert.equal(icons.length, 6, "each icon-bearing kind draws a vector, including standalone icons");
+    for (const icon of icons) assert.ok(icon.find((e) => e.localName === "path" && !!e.getAttribute("d")));
+    for (const r of ["menuitem", "treeitem"]) {
+      const item = role(r).find((e) => e.getAttribute("aria-describedby"))!;
+      const desc = item.find((e) => e.getAttribute("id") === item.getAttribute("aria-describedby"))!;
+      assert.equal(desc.textContent, "Working");
+      assert.ok(!desc.hasClass("uit-sr"), "the same description is visible and linked for screen readers");
+    }
     const btn = root.one("uit-k-button")!;
     assert.match(btn.getAttribute("aria-describedby") ?? "", /^uit-tip-/);
     const live = root.find((e) => e.getAttribute("data-uit-key") === "live")!;

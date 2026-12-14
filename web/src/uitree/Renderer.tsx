@@ -26,6 +26,8 @@ export interface RenderEnv {
 // node is never drawn again only because the env object is new.
 export const UiEnv = createContext<{ current: RenderEnv }>({ current: null as unknown as RenderEnv });
 const useEnvBox = () => useContext(UiEnv);
+// The host's replica can update without the slot node changing (e.g. an unread note).
+export const InspectorSlot = createContext<(content: ComponentChildren) => ComponentChildren>((content) => content);
 
 // sem.role: the ARIA role a component asks for (0: the kind's own).
 export const ROLES = ["", "region", "navigation", "list", "listitem", "status", "alert", "toolbar", "group", "heading", "main", "complementary", "banner", "search", "form", "article", "log"] as const;
@@ -37,6 +39,47 @@ const LIVE = [undefined, "polite", "assertive"] as const;
 // a focus group's arrows when its node says none: the kind's own
 const KIND_NAV: Partial<Record<UiNode["kind"], number>> = { menu: 1, tree: 1, tabs: 2, focus_group: 1 };
 const INTERACTIVE = new Set<UiNode["kind"]>(["button", "toggle", "field", "menu_item", "tree_item", "tab"]);
+
+// Study 06 and Phone 03 share a 24-unit grid. Only paths from this table reach the SVG.
+const ICONS: Record<string, string> = {
+  plus: "M5 12h14M12 5v14", search: "M16 10a6 6 0 1 1-12 0 6 6 0 1 1 12 0M15 15l6 6",
+  sliders: "M3 7h6M13 7h8M3 17h10M17 17h4M9 4v6h4V4zM13 14v6h4v-6z",
+  sparkles: "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z", terminal: "M4 6l6 6-6 6M12 18h8",
+  code: "M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16", clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", folder: "M3 6h6l2 2h10v11H3zM3 10h18",
+  pin: "M9 3h6v2l-1 1v5l4 3v1H6v-1l4-3V6L9 5zM12 15v6", bell: "M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20h4",
+  split: "M3 4h18v16H3zM12 4v16", sidebar_left: "M3 4h18v16H3zM9 4v16", sidebar_right: "M3 4h18v16H3zM15 4v16",
+  users: "M8 13a4 4 0 1 0 0-8 4 4 0 1 0 0 8M1 20Q8 10 15 20M16 5q6 4 0 8M17 16q4 0 5 4",
+  anchor: "M15 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M12 8v13M7 11h10M3 14q1 6 9 7 8-1 9-7M2 17l1-3 3 1M18 15l3-1 1 3",
+  chevron_down: "M6 9l6 6 6-6", chevron_right: "M9 5l7 7-7 7", chevron_left: "M15 5l-7 7 7 7", chevron_up: "M6 15l6-6 6 6",
+  arrow_left: "M10 5l-7 7 7 7M3 12h18", more: "M5 11v2M12 11v2M19 11v2", check: "M5 12l5 5L20 7", x: "M6 6l12 12M18 6L6 18",
+  help: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 1 1 5 2l-2 2v1M12 17h.1", external: "M14 3h7v7M21 3L10 14M10 5H4v15h15v-6",
+  layers: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5", chat: "M4 4h16v12H9l-5 4z",
+  question: "M5 3h14q3 0 3 3v10q0 3-3 3H9l-5 3v-3q-2 0-2-3V6q0-3 3-3zM9.5 9c0-3 5-3 5 0 0 2-2.5 2-2.5 4M12 15.5h.01",
+  todo: "M3 6l2 2 4-4M12 6h9M3 13l2 2 4-4M12 13h9M4 20h4M12 20h9", usage: "M4 20v-6M10 20V9M16 20V4M22 20v-8",
+  expand: "M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6", shrink: "M4 10h6V4M14 4v6h6M20 14h-6v6M10 20v-6H4",
+  pi: "M3 7h18M9 7l-2 11M15 7v8q0 4 5 2", claude: "M12 3v18M3 12h18M5 5l14 14M5 19L19 5M8 4l8 16M4 16l16-8",
+  file: "M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h6", play: "M6 4l13 8-13 8z", pause: "M7 4v16M17 4v16",
+  alert: "M12 3l10 17H2zM12 9v4m0 3v.1", dot: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+};
+const ALIASES: Record<string, string> = {
+  settings: "sliders", atlas: "sparkles", shell: "terminal", term: "terminal", ide: "code", jobs: "clock", deck: "grid", tools: "grid",
+  dry_dock: "anchor", crew: "users", sidebar: "sidebar_left", sidebar_left_on: "sidebar_left", sidebar_right_on: "sidebar_right",
+  close: "x", chevron: "chevron_right", context: "layers", questions: "question", todos: "todo", folder_open: "folder",
+  harness_pi: "pi", logo_pi: "pi", harness_claude: "claude", logo_claude: "claude", harness_codex: "terminal",
+  file_doc: "file", file_code: "code", file_agent: "sparkles", file_shell: "terminal", mark_done: "check", mark_question: "question",
+};
+// Older bundled trees name these actions by key but don't send an icon.
+const ACTION_ICONS: Record<string, string> = {
+  "mode:sessions": "terminal", "mode:ide": "code", "mode:jobs": "clock", "mode:tools": "grid", "open:picker": "plus",
+  "open:dock": "anchor", "open:palette": "search", "open:bell": "bell", "open:usage": "usage", "open:fleet": "users",
+  folder: "folder", atlas: "sparkles", settings: "sliders", pin: "pin", split_right: "split", context: "layers",
+};
+export function UiIcon({ name }: { name: string }) {
+  const key = name.toLowerCase().replace(/[- ]/g, "_");
+  const path = ICONS[ALIASES[key] ?? key];
+  return <svg class="uit-icon" data-icon={name} viewBox="0 0 24 24" aria-hidden="true"><path d={typeof path === "string" ? path : ICONS.dot} /></svg>;
+}
 
 // ---- focus groups: Arrow / Home / End / Escape over the items of one group ----
 
@@ -522,7 +565,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       env.dispatch(n.id, "drop", { text: e.dataTransfer?.getData("text/plain") ?? "" });
     };
   }
-  const desc = n.sem.desc && n.kind !== "field" ? <span id={descId(n.id)} class="uit-sr">{n.sem.desc}</span> : null;
+  const rich = n.kind === "button" || n.kind === "menu_item" || n.kind === "tree_item";
+  const desc = n.sem.desc && n.kind !== "field" ? <span id={descId(n.id)} class={rich ? "uit-desc uit-cut" : "uit-sr"}>{n.sem.desc}</span> : null;
+  const icon = n.icon || (trusted && Object.hasOwn(ACTION_ICONS, n.key) ? ACTION_ICONS[n.key] : "");
   const label = n.text || n.sem.label;
   const nav = n.focus.nav || KIND_NAV[n.kind] || 0;
 
@@ -532,14 +577,17 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "stack":
     case "grid":
     case "slot":
-    case "none":
-      if (n.kind === "slot" && !n.children.length) return null;
-      return (
+    case "none": {
+      const inspector = trusted && n.kind === "slot" && n.text === "workspace.inspector" && env.tree.profile === "compact";
+      if (n.kind === "slot" && !n.children.length && !inspector) return null;
+      const content = (
         <div {...attrs} data-slot={n.kind === "slot" ? n.key : undefined}>
           {desc}
           {kids()}
         </div>
       );
+      return inspector ? <InspectorSlot.Consumer>{(wrap) => wrap(content)}</InspectorSlot.Consumer> : content;
+    }
     case "focus_group":
     case "menu":
     case "tree":
@@ -574,11 +622,11 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         </span>
       );
     case "icon":
-      return <span {...attrs} data-icon={n.icon || n.text} aria-hidden={n.sem.label ? undefined : "true"} role={n.sem.label ? "img" : attrs.role} />;
+      return <span {...attrs} data-icon={n.icon || n.text} aria-hidden={n.sem.label ? undefined : "true"} role={n.sem.label ? "img" : attrs.role}><UiIcon name={n.icon || n.text} />{desc}</span>;
     case "badge":
       return (
         <span {...attrs}>
-          {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
+          {icon ? <UiIcon name={icon} /> : null}
           {n.text}
           {desc}
         </span>
@@ -601,8 +649,8 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "menu_item":
       return (
         <button {...attrs} type="button" disabled={disabled} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
-          {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
-          {label}
+          {icon ? <UiIcon name={icon} /> : null}
+          <span class="uit-label">{label}</span>
           {desc}
           {kids()}
         </button>
@@ -623,18 +671,18 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       return (
         <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), dispatch(pickSelect(n))(e))}>
           <span class="uit-tree-label">
-            {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
-            {label}
+            {icon ? <UiIcon name={icon} /> : null}
+            <span class="uit-label">{label}</span>
+            {desc}
           </span>
-          {desc}
           {n.children.length ? <div role="group" class="uit-tree-group">{kids()}</div> : null}
         </div>
       );
     case "tab":
       return (
         <button {...attrs} type="button" role="tab" aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch(pickSelect(n))}>
-          {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
-          {label}
+          {icon ? <UiIcon name={icon} /> : null}
+          <span class="uit-label">{label}</span>
           {desc}
         </button>
       );

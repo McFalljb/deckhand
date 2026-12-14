@@ -150,15 +150,17 @@ a { color: inherit; }
 /* quick replies while the tab waits for the user (over the key bar or the composer) */
 .quick-replies { border-top-color: var(--waiting); }
 /* an agent's message composer: its tools, then the box and Send */
-.composer-tools { flex: none; display: flex; gap: 6px; padding: 4px 6px; overflow-x: auto; scrollbar-width: none; border-top: 1px solid var(--border); background: var(--bg-sidebar); }
+.composer-tools { flex: none; display: flex; gap: 4px; padding: 0 12px; overflow-x: auto; scrollbar-width: none; border-top: 1px solid var(--uit-line); background: var(--uit-rail); }
 .composer-tools::-webkit-scrollbar { display: none; }
-.composer-pill { flex: none; display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-elevated); font-size: 13px; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.composer-pill { flex: none; display: inline-flex; justify-content: center; align-items: center; gap: 4px; min-height: var(--tap); min-width: var(--tap); padding: 0 8px; border: none; border-radius: 10px; background: transparent; color: var(--uit-fg); font-size: 13px; font-weight: 540; cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
 .composer-pill.mono { font-family: var(--font-mono); }
-.composer-pill.mode-btn { margin-left: auto; }
-.composer-pill:active { background: var(--selected); }
-.composer-row { flex: none; display: flex; align-items: flex-end; gap: 6px; padding: 4px 6px 6px; background: var(--bg-sidebar); }
-.composer-input { flex: 1; min-width: 0; min-height: 44px; max-height: 132px; resize: none; font-size: 16px; line-height: 1.35; overflow-y: hidden; }
-.composer-send { flex: none; width: var(--tap); min-height: var(--tap); display: inline-grid; place-items: center; padding: 0; }
+.composer-pill.mode-btn { margin-left: auto; color: var(--uit-hi); }
+.composer-pill:active { background: var(--uit-sel); }
+.composer-row { flex: none; display: flex; align-items: flex-end; gap: 6px; margin: 0 13px 12px; padding: 4px 5px 4px 10px; border: 1px solid var(--uit-line); border-radius: 14px; background: var(--uit-field); }
+.composer-row:focus-within { border-color: var(--uit-hi); }
+.composer-input, .composer-input:focus { flex: 1; min-width: 0; min-height: var(--tap); max-height: 132px; padding: 10px 0; border: 0; box-shadow: none; background: transparent; color: var(--uit-fg); resize: none; font-size: 16px; line-height: 1.35; overflow-y: hidden; }
+.btn.composer-send { flex: none; width: var(--tap); min-height: var(--tap); display: inline-grid; place-items: center; padding: 0; border: none; border-radius: 11px; background: var(--uit-hi); color: var(--text-on-accent); }
+.composer-send .icon { width: 21px; height: 21px; }
 
 /* ---- the page's sheets ---- */
 .scrim { position: fixed; inset: 0; z-index: 30; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; animation: fade 120ms var(--ease); }

@@ -23,18 +23,32 @@ local function reset(at)
 	return string.format("Reset %s %02d:%02d UTC", day, at // 3600 % 24, at // 60 % 60)
 end
 
-local function account(i, u, compact)
+local PERIODS = {{"today", "Today"}, {"week", "7d"}, {"month", "30d"}}
+local function amount(x)
+	return string.format("%d tokens · $%.2f", x and x.tokens or 0, x and x.cost or 0)
+end
+
+local function account(i, u, compact, period)
 	local bars = {}
 	for j, w in ipairs(u.bars or {}) do
 		local tone = not w.known and "muted" or (w.used >= 90 and "error" or (w.used >= 75 and "waiting" or "done"))
-		bars[#bars + 1] = ui.row{key = "bar:" .. j, gap = 8, pad = {3, 0},
-			ui.text{key = "name", window_name(w), w = "grow", clip = true},
-			(w.resets_at or 0) > 0 and ui.text{key = "reset", reset(w.resets_at), tone = "muted"} or false,
-			ui.badge{key = "used", w.known and (w.used .. "%") or "Unknown", tone = tone},
+		bars[#bars + 1] = ui.column{key = "bar:" .. j, gap = 4, pad = {3, 0},
+			ui.row{key = "label", gap = 8, wrap = compact,
+				ui.text{key = "name", window_name(w), w = "grow", clip = true},
+				(w.resets_at or 0) > 0 and ui.text{key = "reset", reset(w.resets_at), tone = "muted"} or false,
+				ui.badge{key = "used", w.known and (w.used .. "%") or "Unknown", tone = tone}},
+			ui.row{key = "track", h = 4, bg = "line", radius = "radius.sm",
+				w.known and w.used > 0 and ui.spacer{key = "fill", h = 4, w = math.min(100, w.used) .. "%", bg = tone, radius = "radius.sm"} or false},
 		}
 	end
+	local models = {}
+	for j, m in ipairs(u.models or {}) do
+		models[j] = ui.row{key = "model:" .. j, gap = 6, wrap = compact,
+			ui.text{key = "name", m.model, w = "grow", tone = "muted", clip = true},
+			ui.text{key = "amount", amount(m[period])}}
+	end
 	local icon = u.source == "antigravity" and "agy" or u.source
-	local name = SOURCE[u.source] or u.source
+	local name = (u.provider or "") ~= "" and u.provider or SOURCE[u.source] or u.source or "Provider"
 	if (u.label or "") ~= "" and u.label ~= name then name = name .. " · " .. u.label end
 	return ui.column{key = "account:" .. i, gap = 7, pad = compact and 9 or 12, bg = "rail", border = "line", radius = "radius.md",
 		ui.row{key = "head", gap = 7, wrap = compact,
@@ -45,22 +59,32 @@ local function account(i, u, compact)
 			u.failed and ui.badge{key = "failed", "Read failed", tone = "error"} or false,
 			u.reading and ui.badge{key = "reading", "Reading…", tone = "running"} or false,
 		},
+		u[period] and ui.text{key = "subtotal", amount(u[period]), fg = "hi"} or false,
+		#models > 0 and ui.column{key = "models", gap = 4, table.unpack(models)} or false,
 		#bars > 0 and ui.separator{key = "line"} or false,
 		#bars > 0 and ui.column{key = "bars", gap = 2, table.unpack(bars)} or false,
-		(u.credits or "") ~= "" and ui.text{key = "credits", "Credits: " .. u.credits, tone = "muted", wrap = true} or false,
+		(u.extra_spend or "") ~= "" and ui.text{key = "extra", u.extra_spend, fg = "warm", wrap = true} or false,
+		(u.credits or "") ~= "" and u.credits ~= u.extra_spend and ui.text{key = "credits", "Credits: " .. u.credits, tone = "muted", wrap = true} or false,
 	}
 end
 
-local function view(p, compact)
-	local rows = {}
-	for i, u in ipairs(p.items) do rows[#rows + 1] = account(i, u, compact) end
+local function view(p, st, compact)
+	local rows, cards = {}, {}
+	for i, range in ipairs(PERIODS) do
+		local key, active = range[1], st.period == range[1]
+		cards[i] = ui.button{key = "period:" .. key, w = "grow", pad = 8, selected = active, bg = active and "sel" or "rail",
+			on_press = ui.intent("period", {id = key}), ui.column{key = "card", gap = 4,
+				ui.text{key = "label", range[2], fg = active and "hi" or "muted", weight = "semibold"},
+				ui.text{key = "total", amount(p.totals[key]), wrap = true}}}
+	end
+	for i, u in ipairs(p.items) do rows[#rows + 1] = account(i, u, compact, st.period) end
 	return ui.column{key = "usage", gap = 10, w = compact and "grow" or 498, role = "region",
 		ui.row{key = "header", gap = 6,
-			ui.spacer{key = "gap", w = "grow"},
+			ui.text{key = "caption", "Tokens & cost · USD", w = "grow", weight = "semibold"},
 			ui.button{key = "refresh", label = "Refresh", icon = "refresh", h = 27, fg = "hi", on_press = deck.act("refresh_usage")},
-			-- The Bridge supplies its own Close; only close focus-owned dialogs here.
 			p.focused and ui.button{key = "close", label = "Close", h = 27, tone = "muted", on_press = deck.act("set_focus", {widget = ""})} or false,
 		},
+		(compact and ui.column or ui.row){key = "periods", gap = 6, table.unpack(cards)},
 		#rows > 0 and ui.scroll{key = "accounts", max_h = compact and 350 or 436, gap = 8, table.unpack(rows)}
 			or ui.text{key = "empty", "No account read yet", tone = "muted", pad = 12},
 		#rows > 0 and ui.text{key = "hint", "Usage and reset times as of the last refresh.", tone = "muted"} or false,
@@ -69,7 +93,12 @@ end
 
 return ui.component{
 	id = "deckhand.usage",
-	select = function(v) return {items = (v.usage or {}).items or {}, focused = (v.status or {}).focus_widget == "usage"} end,
-	render = function(p) return view(p, false) end,
-	compact = function(p) return view(p, true) end,
+	state = {schema = 1, defaults = {period = "today"}},
+	select = function(v)
+		local u = v.usage or {}
+		return {items = u.items or {}, totals = u.totals or {}, focused = (v.status or {}).focus_widget == "usage"}
+	end,
+	render = function(p, st) return view(p, st, false) end,
+	compact = function(p, st) return view(p, st, true) end,
+	intents = {period = function(st, a) st.period = a.id end},
 }

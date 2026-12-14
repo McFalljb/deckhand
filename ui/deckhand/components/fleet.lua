@@ -14,6 +14,11 @@ local function rank(a)
 	return 9
 end
 
+local consumed = 0
+local function leave(p, act)
+	return ui.intent("leave", {serial = p.serial, act = act})
+end
+
 local WHY = {"Waiting", "Error", "Question", "Unread"}
 
 local function machine(p, m, compact)
@@ -31,11 +36,12 @@ local function machine(p, m, compact)
 		m.no ~= 0 and ui.button{key = "connect", label = "Reconnect", h = 27, tone = "secondary", disabled = p.web,
 			on_press = deck.act("machine_connect", {no = m.no})} or false,
 		count > 0 and ui.button{key = "open", label = "Open", h = 27, fg = "hi", bg = "pop", radius = "radius.md", disabled = not online,
-			on_press = deck.act("focus_session", {session = p.first[m.no]})} or false,
+			on_press = leave(p, deck.act("focus_session", {session = p.first[m.no]}))} or false,
 	}
 end
 
 local function view(p, st, compact)
+	local peek = st.serial == p.serial and st.peek or p.tab
 	local list = {}
 	for _, a in ipairs(p.agents) do if rank(a) < 9 then list[#list + 1] = a end end
 	table.sort(list, function(x, y) return rank(x) < rank(y) or (rank(x) == rank(y) and x.tab < y.tab) end)
@@ -44,29 +50,29 @@ local function view(p, st, compact)
 		rows[#rows + 1] = ui.row{key = "agent:" .. a.tab, gap = 6, pad = {5, 8}, bg = "rail", radius = "radius.md",
 			ui.badge{key = "why", WHY[rank(a)], tone = rank(a) == 2 and "error" or "waiting"},
 			ui.text{key = "who", a.harness .. " · session " .. a.session, w = "grow", clip = true},
-			(not compact) and ui.button{key = "peek", h = 26, tone = "muted", label = st.peek == a.tab and "Hide" or "Peek", on_press = ui.intent("peek", {tab = a.tab})} or false,
-			ui.button{key = "go", h = 26, fg = "hi", label = "Open", on_press = deck.act("focus_tab", {tab_id = a.tab})},
+			(not compact) and ui.button{key = "peek", h = 26, tone = "muted", label = peek == a.tab and "Hide" or "Peek", on_press = ui.intent("peek", {tab = a.tab, current = peek, serial = p.serial})} or false,
+			ui.button{key = "go", h = 26, fg = "hi", label = "Open", on_press = leave(p, deck.act("focus_tab", {tab_id = a.tab}))},
 		}
 	end
 	local machines = {machine(p, {no = 0, name = "This Mac", status = "online"}, compact)}
 	for _, m in ipairs(p.machines) do machines[#machines + 1] = machine(p, m, compact) end
 	local peeking = false
-	for _, a in ipairs(list) do if a.tab == st.peek then peeking = true end end
-	return ui.column{key = "fleet", gap = 9, w = compact and "grow" or 498, role = "region",
+	for _, a in ipairs(list) do if a.tab == peek then peeking = true end end
+	return ui.dialog{key = "fleet", title = "Fleet", gap = 9, w = compact and "grow" or 530, modal = true, on_toggle = leave(p),
 		ui.row{key = "header", gap = 6, align = "center",
 			ui.badge{key = "count", #list .. " need you", tone = #list > 0 and "waiting" or "muted", live = "polite"},
 			ui.spacer{key = "gap", grow = 1},
-			ui.button{key = "next", h = 27, fg = "hi", label = "Next", disabled = #list == 0, on_press = deck.act("next_needing_you")},
-			ui.button{key = "deck", h = 27, tone = "muted", label = "Deck", on_press = deck.act("show_no_session")},
+			ui.button{key = "next", h = 27, fg = "hi", label = "Next", disabled = #list == 0, on_press = leave(p, deck.act("next_needing_you"))},
+			ui.button{key = "deck", h = 27, tone = "muted", label = "Deck", on_press = leave(p, deck.act("show_no_session"))},
 		},
 		ui.scroll{key = "machines", max_h = 242, gap = 6, table.unpack(machines)},
 		ui.row{key = "manage", gap = 6,
 			ui.text{key = "hint", #machines == 1 and "No remote machines added" or "Machines & SSH", w = "grow", tone = "muted", clip = true},
-			ui.button{key = "settings", label = "Settings…", icon = "sliders", h = 26, tone = "secondary", on_press = deck.act("set_focus", {widget = "settings"})},
+			ui.button{key = "settings", label = "Settings…", icon = "sliders", h = 26, tone = "secondary", on_press = leave(p, deck.act("set_focus", {widget = "settings"}))},
 		},
 		ui.separator{key = "line"},
 		#rows > 0 and ui.scroll{key = "agents", max_h = 216, gap = 4, table.unpack(rows)} or ui.text{key = "calm", "Nothing needs you", tone = "muted"},
-		(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. st.peek, mirror = true, h = 220, min_w = 200} or false,
+		(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. peek, mirror = true, h = 220, min_w = 200} or false,
 	}
 end
 
@@ -82,9 +88,18 @@ return ui.component{
 				count[no], first[no] = (count[no] or 0) + 1, first[no] or s.id
 			end
 		end
-		return {agents = ag.items or {}, machines = ws.machines or {}, count = count, first = first, web = (v.client or {}).platform == "web"}
+		local r = (v.window or {}).request or {}
+		local request = (v.status or {}).focus_widget == "fleet" and r.id == "peek_next_needing_you" and (r.serial or 0) > consumed
+		return {serial = request and r.serial or 0, tab = request and r.tab or 0, agents = ag.items or {}, machines = ws.machines or {}, count = count, first = first, web = (v.client or {}).platform == "web"}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,
-	intents = {peek = function(st, a) st.peek = (st.peek == a.tab) and 0 or (a.tab or 0) end},
+	intents = {
+		peek = function(st, a) st.serial, st.peek = a.serial, a.current == a.tab and 0 or a.tab end,
+		leave = function(st, a)
+			consumed = math.max(consumed, a.serial)
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			if a.act then deck.actions.dispatch(a.act) end
+		end,
+	},
 }

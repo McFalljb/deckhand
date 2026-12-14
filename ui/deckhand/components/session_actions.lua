@@ -1,6 +1,6 @@
 -- deckhand.session_actions: the phone's Bridge controls (W15; workspace.navigator, under
 -- deckhand.sidebar's tab strip). The same as the desktop navigator's view bar and row menu
--- (deckhand.sidebar): All / Needs you (set_sidebar_view), the sort cycle (set_sort), Hidden
+-- (deckhand.sidebar): All / Needs you (set_sidebar_view), the sort menu (set_sort), Hidden
 -- (set_filter show_hidden), and … for the session on screen: Pin / Unpin (set_pinned), Hide /
 -- Show (set_hidden), Mark as unread (set_unread on its active tab), Rename project…
 -- (rename_project) and Close session (close_session: the core asks while something runs).
@@ -17,8 +17,6 @@ local ROW_OPS = {
 }
 
 local function view(p, st)
-	local next_sort = "recent"
-	for i, x in ipairs(SORTS) do if x == p.sort then next_sort = SORTS[i % #SORTS + 1] end end
 	local s = p.cur
 	local kids = {
 		ui.row{key = "view_bar", gap = 4, align = "center", wrap = true,
@@ -27,16 +25,24 @@ local function view(p, st)
 			ui.button{key = "view:attention", label = "Needs you", selected = p.view == "attention",
 				on_press = deck.act("set_sidebar_view", {view = "attention"})},
 			ui.button{key = "sort", label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"),
-				on_press = deck.act("set_sort", {section = "sessions", by = next_sort})},
+				on_press = ui.intent("sort")},
 			ui.toggle{key = "show_hidden", label = "Hidden", on = p.show_hidden,
 				on_toggle = deck.act("set_filter", {show_hidden = not p.show_hidden})},
 			ui.button{key = "more", label = st.open and "Close" or "…", desc = "This session's actions", disabled = s == nil,
 				on_press = ui.intent("menu")},
 		},
 	}
+	if st.sorting then
+		local items = {}
+		for i, by in ipairs(SORTS) do
+			items[i] = ui.menu_item{key = by, label = SORT_LABEL[by], selected = p.sort == by, icon = p.sort == by and "check" or nil,
+				on_press = ui.intent("sort", {by = by})}
+		end
+		kids[#kids + 1] = ui.menu{key = "sort_menu", w = 190, on_toggle = ui.intent("sort"), table.unpack(items)}
+	end
 	if st.open and s ~= nil then
 		local sid = s.pi_session_id or ""
-		kids[#kids + 1] = ui.menu{key = "row_menu", label = (s.title or "") ~= "" and s.title or "Untitled session",
+		kids[#kids + 1] = ui.menu{key = "row_menu", on_toggle = ui.intent("menu"), label = (s.title or "") ~= "" and s.title or "Untitled session",
 			ui.menu_item{key = "pin", label = s.pinned and "Unpin" or "Pin", disabled = sid == "",
 				on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
 			ui.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "",
@@ -76,7 +82,11 @@ return ui.component{
 	render = function() return ui.column{key = "session_actions", hidden = true} end,
 	compact = function(p, st) return view(p, st) end,
 	intents = {
-		menu = function(st) st.open = not st.open end,
+		sort = function(st, a)
+			st.open, st.sorting = false, not st.sorting
+			if a.by then deck.actions.dispatch(deck.act("set_sort", {section = "sessions", by = a.by})) end
+		end,
+		menu = function(st) st.sorting, st.open = false, not st.open end,
 		row_do = function(st, a)
 			st.open = false
 			local op = ROW_OPS[a.op]

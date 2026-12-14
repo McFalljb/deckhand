@@ -34,8 +34,11 @@ shot projects/nested
 command {"type":"select_project","project_id":$projrow9}
 eventually
 assert_rows sessions C: fast vs steady
-command {"type":"open_session","project_id":$project,"pi_session_id":"c1"}
-assert_result ok true
+clicknode open:projects
+eventually
+assert_node resume:c1/action Resume
+shot projects/resume
+clicknode resume:c1
 waitfor ARGS: --session 15000
 assert_state open_sessions.0.cwd $homedir/workspace/projects/_scratch/batch-run-1/try-C
 assert_rows open C: fast vs steady
@@ -43,8 +46,27 @@ assert_rows open C: fast vs steady
 # Sort, Hidden, the current session's …)
 eventually
 assert_node sessions/group:*/session:$open0 C: fast vs steady
-assert_node deckhand.sidebar/view_bar All 1|Needs you 0|Sort: Recent|Show hidden|…
+assert_node deckhand.sidebar/view_bar All 1|Needs you 0|Working 0|Sort: Recent|Show hidden|…
 shot projects/bridge
+clicknode open:picker
+eventually
+assert_state focus.id picker
+shot projects/start-work
+key escape
+eventually
+clicknode open:projects
+eventually
+shot projects/library
+clicknode footer/chats
+eventually
+shot projects/chats
+key escape
+eventually
+menu palette
+eventually
+shot projects/quick-switch
+key escape
+eventually
 # Show hidden: the temp and the missing folder, tagged
 command {"type":"set_filter","show_hidden":true}
 wait 200

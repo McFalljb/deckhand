@@ -47,7 +47,7 @@ assert_rows open C: fast vs steady
 eventually
 assert_node sessions/group:*/row:*/session:$open0/copy/title C: fast vs steady
 assert_node deckhand.sidebar/view_bar All 1|Needs you 0|Working 0|OPEN SESSIONS|…
-clicknode view_bar/sort
+clicknode view_bar/header/sort
 eventually
 assert_node sort_menu Recent|Name|Created|Needs you first|Group by project|Compact rows
 key escape

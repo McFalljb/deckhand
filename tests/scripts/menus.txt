@@ -14,7 +14,7 @@ command {"type":"open_session","project_id":$project,"pi_session_id":"b2"}
 assert_result ok true
 waitstate 15000 open_sessions.# 2
 waitstate 15000 open_sessions.1.tabs.0.status running
-clicknode view_bar/sort
+clicknode view_bar/header/sort
 eventually
 clicknode sort_menu/group
 eventually
@@ -45,7 +45,7 @@ eventually
 clicknode row_menu/hide
 eventually
 assert_no_node group:*/row:*/session:$open0
-clicknode view_bar/show_hidden
+clicknode view_bar/header/show_hidden
 eventually
 assert_state sidebar.show_hidden true
 rclicknode group:*/row:*/session:$open0
@@ -53,7 +53,7 @@ eventually
 assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Show|Mark as unread|Restart session|New session in project|Rename project…|Close session
 clicknode row_menu/hide
 eventually
-clicknode view_bar/show_hidden
+clicknode view_bar/header/show_hidden
 eventually
 assert_state sidebar.show_hidden false
 assert_node group:*/row:*/session:$open0/copy/title Alpha work

@@ -39,17 +39,17 @@ assert_state layout.left_tab all_jobs
 assert_node details/header/title Job details
 clicknode job:blk1/description/name
 eventually
+shot jobs/all-overview-dark
 clicknode detail/Runs
 eventually
-assert_node details/history/title Run history
+assert_node history/title Run history
 clicknode detail/Note
 eventually
-assert_node details/edit Edit note →
+assert_node job_details:blk1/edit Edit note →
 shot jobs/all-note-dark
 clicknode detail/Overview
 eventually
-shot jobs/all-overview-dark
-clicknode deckhand.jobs/address/back
+clicknode jobs/address/back
 eventually
 assert_state layout.left_tab sessions
 clicknode modes/mode:jobs

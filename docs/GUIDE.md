@@ -1196,11 +1196,11 @@ how to include each one:
 - **Symlink**: the original folder or file itself. **Live:** every write changes the original.
 
 Step 2 (**Review setup →**) previews the folder tree, requires an explicit acknowledgement when
-any folder is live-linked, and creates and opens the dock (**Create & open session**) or saves it
+any folder is live-linked, and creates and opens the dock (**Create & open project**) or saves it
 as a recipe (**Save as recipe**). Two aliases that differ only in case or spaces are a duplicate:
 **Review setup →** stays off until you fix it. Selecting folders sets the starting folder, not a
 sandbox. The dock is made in `<data dir>/docks/<id>`, one folder per alias; if any folder fails,
-nothing is kept (no half-made dock, worktree or branch). **Create & open session** adds the dock's
+nothing is kept (no half-made dock, worktree or branch). **Create & open project** adds the dock's
 folder as an ordinary project and selects it, so a new session starts there with the same editor,
 terminal and Tools as any other. **Templates** in the **Dry Docks** yard lists saved
 recipes to prefill the wizard.
@@ -2319,6 +2319,14 @@ names and jumps straight to matching sections. **Instructions** edits the file i
 as an editor tab (one document, never a second copy); **Edit UI** is the [component
 explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
 section's controls. The sections below describe each setting where it lives.
+
+**Tool library** in the Bridge opens the same library as **Settings → Tool library**.
+On this Mac, select **Skills** or **Crew**, choose a managed skill or agent profile and use
+**Edit here →**. Edit the skill description and instructions, or the profile Markdown, then
+**Save**. **Cancel** asks before discarding a draft. If the file changed in another editor,
+resolve that change and reopen the tool rather than overwriting it. Large files open in the full
+editor. Editing a shared definition affects everyone using it; to change just one workspace,
+open **All workspace tools**, select the workspace, and choose **Manage tools** instead.
 
 - **Every control runs what it ran before**: the same action as its row in the palette
   or the menu bar, with the same confirmations. The page adds no settings of its own.

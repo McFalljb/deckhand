@@ -367,7 +367,7 @@ local function pick(v)
 	end
 	local cur_project = st.session_project or 0
 	local mode = st.left_tab or "sessions"
-	if mode == "sessions" and st.home_open then mode, project = "atlas", "Atlas" end
+	if mode == "sessions" and (st.home_open or st.focus_widget == "atlas") then mode, project = "atlas", "Atlas" end
 	local files = mode == "files" and v.files or {}
 	local jobs = mode == "jobs" and v.jobs or {}
 	local dock, doc, job, host

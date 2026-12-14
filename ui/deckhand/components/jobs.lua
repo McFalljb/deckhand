@@ -192,25 +192,25 @@ local function inspector(p, st, j, group)
 	local state, tone = status(j)
 	local tabs = {}
 	for _, label in ipairs({"Overview", "Runs", "Note"}) do
-		tabs[#tabs + 1] = ui.tab{key = label, label = label, active = st.detail == label, grow = 1, justify = "center", h = 28,
+		tabs[#tabs + 1] = ui.tab{key = label, label = label, active = st.detail == label, w = 88, justify = "center", h = 28,
 			bg = st.detail == label and "sel" or nil, on_press = ui.intent("detail", {tab = label})}
 	end
 	local note = st.detail == "Note"
-	return ui.column{key = "details", w = 306, bg = "rail", head, ui.separator{key = "line"},
-		N(ui.scroll, {key = "job_details:" .. j.id, grow = 1, pad = 16, gap = 14},
+	return ui.column{key = "details", w = 306, h = "grow", bg = "rail", head, ui.separator{key = "line"},
+		N(ui.scroll, {key = "job_details:" .. j.id, w = 306, grow = 1, pad = 16, gap = 14},
 			ui.row{key = "state", align = "center", ui.text{key = "host", (p.machines[j.machine] or "This Mac"):upper(), tone = "muted", w = "grow"},
 				ui.text{key = "status", state, tone = tone}},
 			ui.text{key = "name", j.name, weight = "bold", role = "heading", wrap = true},
 			N(ui.column, {key = "summary", bg = "sel", pad = 14, gap = 8, radius = "radius.md"},
 				ui.text{key = "owner_label", "Belongs to", tone = "muted"}, ui.text{key = "owner", owner_label(j), weight = "semibold", wrap = true},
 				(j.folder or "") ~= "" and ui.text{key = "location", "Runs in", tone = "muted"},
-				(j.folder or "") ~= "" and ui.text{key = "folder", j.folder, fg = "hi", wrap = true},
+				(j.folder or "") ~= "" and ui.text{key = "folder", j.folder, fg = "hi", w = 244, wrap = true},
 				ui.text{key = "schedule", j.schedule or "Manual", tone = "secondary", wrap = true}),
 			N(ui.row, {key = "actions", gap = 6, wrap = true},
 				ui.button{key = "run", label = j.running and "Stop" or "Run now", icon = j.running and "pause" or "play", bg = "hi", fg = "text_on_accent",
 					disabled = not j.running and p.paused, on_press = deck.act(j.running and "job_stop" or "job_run_now", {job = j.id})},
 				ui.button{key = "pause", label = j.paused and "Resume" or "Pause", on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id})}),
-			ui.tabs{key = "detail", label = "Job details", pad = 3, bg = "bg", table.unpack(tabs)},
+			ui.tabs{key = "detail", label = "Job details", h = 34, w = 274, pad = 3, bg = "bg", table.unpack(tabs)},
 			st.detail == "Runs" and history(p, j, p.web),
 			st.detail ~= "Runs" and ui.text{key = "prompt", (j.prompt or "") ~= "" and j.prompt or "No prompt available", wrap = true, tone = "secondary"},
 			not note and (j.progress or "") ~= "" and ui.text{key = "progress", j.progress, wrap = true, fg = "hi"},
@@ -282,7 +282,7 @@ local function body(p, st, compact)
 		ui.scroll{key = "list", grow = 1, gap = 2, pad = {0, 0, 24, 0}, role = "list", table.unpack(rows)},
 		kill_switch(p))
 	if not p.global or compact or not p.right then return list end
-	return ui.row{key = "all_jobs", grow = 1, list, inspector(p, st, selected, owner)}
+	return ui.row{key = "all_jobs", grow = 1, align = "stretch", list, inspector(p, st, selected, owner)}
 end
 
 return ui.component{

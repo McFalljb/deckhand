@@ -1,6 +1,6 @@
 -- Only the bundled, local window receives these one-file replies. Keep the
 -- draft in transient component state, never in a selector or persisted state.
-local function editor(p, st)
+local function editor(p, st, ctx)
 	local seq = p.seq or 0
 	local read = p.command == "skill_list" or p.command == "subagent_profiles_get"
 	local file = read and p.ok and (p.data or {}).edit or nil
@@ -28,19 +28,35 @@ local function editor(p, st)
 			name = x.name, version = x.version, path = x.path, hash = x.hash,
 			description = field == "text" and description or nil, text = field == "description" and text or nil})
 	end
-	return ui.dialog{key = "tool-editor", label = "Edit tool", modal = true, w = 760, grow = 1, gap = 10, pad = 18, bg = "pop", on_toggle = close,
-		ui.row{key = "head", align = "center", gap = 8,
-			ui.text{key = "title", "Edit · " .. (x.name or x.role or "Tool"), weight = "bold", w = "grow"},
-			dirty and ui.badge{key = "dirty", "Unsaved", tone = "waiting"} or false},
-		ui.text{key = "path", x.path or "", fg = "hi", wrap = true},
-		not p.ok and ui.text{key = "error", p.error or "Could not edit this tool", tone = "error", wrap = true} or false,
-		long and ui.text{key = "limit", dirty and "This draft exceeds the field size limit. You can still save it here." or "This file is too large for Settings. Open it in the full editor.", tone = "waiting", wrap = true} or false,
-		ui.scroll{key = "fields", grow = 1, gap = 8,
-			x.name and not long and ui.field{key = "tool-description", value = description, placeholder = "Description", wrap = true,
-				bg = "bg_field", on_change = change("description")} or false,
-			x.path and not long and ui.field{key = "tool-source", value = text, placeholder = "Markdown", wrap = true, h = #text < 600 and breaks < 12 and 380 or nil,
-				bg = "bg_field", on_change = change("text")} or false},
-		ui.row{key = "actions", align = "center", gap = 7, wrap = true,
+	local compact, preview = ctx.profile == "compact", st.preview == seq
+	local name = x.name or x.role or "Tool"
+	local filename = x.name and "SKILL.md" or name .. ".md"
+	return ui.dialog{key = "tool-editor", label = "Edit tool", modal = true, w = compact and "grow" or 1120,
+		grow = 1, max_h = 754, gap = 1, pad = 1, bg = "pop", on_toggle = close,
+		ui.row{key = "head", h = 49, pad = {0, 16}, align = "center", gap = 8,
+			ui.button{key = "back", label = "‹ Back", fg = "hi", on_press = close},
+			ui.text{key = "title", (x.role and "Crew" or "Skills") .. " / " .. name, weight = "semibold", w = "grow", clip = true},
+			dirty and ui.badge{key = "dirty", "Unsaved", tone = "waiting"} or false,
+			x.path and not long and ui.button{key = "preview", label = preview and "Edit" or "Preview", border = "line", on_press = ui.intent("preview", {seq = seq})} or false},
+		ui.separator{key = "top"},
+		ui.row{key = "body", grow = 1, align = "stretch",
+			not compact and ui.column{key = "context", w = 228, h = "grow", pad = 16, gap = 13, bg = "bg_sidebar",
+				ui.text{key = "label", "EDITING IN PLACE", tone = "muted", weight = "medium"},
+				ui.row{key = "file", pad = 9, gap = 6, radius = "radius.md", bg = "sel", ui.icon{key = "icon", name = "file_doc"},
+					ui.text{key = "filename", filename, clip = true, w = "grow"}},
+				ui.text{key = "path", x.path or "", fg = "hi", wrap = true},
+				ui.text{key = "scope", x.scope == "project" and "This profile belongs to this project." or "Saving changes the shared definition for every workspace that uses it.", tone = "muted", wrap = true}} or false,
+			ui.scroll{key = "fields", grow = 1, h = "grow", pad = 16, gap = 10,
+				compact and ui.text{key = "path", x.path or "", fg = "hi", wrap = true} or false,
+				not p.ok and ui.text{key = "error", p.error or "Could not edit this tool", tone = "error", wrap = true} or false,
+				long and ui.text{key = "limit", dirty and "This draft exceeds the field size limit. You can still save it here." or "This file is too large for Settings. Open it in the full editor.", tone = "waiting", wrap = true} or false,
+				x.name and not long and not preview and ui.field{key = "tool-description", value = description, placeholder = "Description", wrap = true,
+					bg = "bg_field", on_change = change("description")} or false,
+				x.path and not long and (preview and ui.markdown{key = "markdown", src = text} or ui.field{key = "tool-source", value = text, placeholder = "Markdown", wrap = true, h = #text < 600 and breaks < 12 and 460 or nil,
+					bg = "bg_field", on_change = change("text")}) or false}},
+		ui.separator{key = "bottom"},
+		ui.row{key = "actions", pad = {8, 16}, align = "center", gap = 7, wrap = true,
+			not compact and ui.text{key = "format", "Markdown · UTF-8  /  " .. (breaks + 1) .. " lines", tone = "muted"} or false,
 			confirm and ui.text{key = "question", "Discard unsaved changes?", tone = "waiting"} or false,
 			ui.spacer{key = "gap", grow = 1},
 			ui.button{key = "tool-cancel", label = confirm and "Keep editing" or "Cancel", on_press = confirm and ui.intent("keep") or close},
@@ -82,6 +98,7 @@ return ui.component{
 			st.closed, st.draft, st.confirm, st.saving = a.seq, nil, nil, nil
 		end,
 		keep = function(st) st.confirm = nil end,
+		preview = function(st, a) st.preview = st.preview ~= a.seq and a.seq or nil end,
 		open = function(st, a)
 			st.closed = a.seq
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))

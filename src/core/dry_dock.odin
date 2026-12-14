@@ -37,6 +37,7 @@ package core
 // overwritten, every command refuses (fail closed). State.dry_docks and State.dock_recipes
 // mirror it for the views (ui_view.odin "workspaces"; paths only for this Mac's window).
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem/virtual"
@@ -57,7 +58,19 @@ DRY_DOCK_RESOURCES_MAX :: 32
 DRY_DOCK_ALIAS_MAX :: 64
 DRY_DOCK_NAME_MAX :: 120
 DRY_DOCK_TEXT_MAX :: 2000
-DRY_DOCK_GIT_TIMEOUT :: 120 * time.Second
+// The core runs a command's git and copy work on its own thread, and its caller waits for the
+// reply, so one command's work is bounded as a whole: every git call of one create, add or remove
+// shares DRY_DOCK_BUDGET (not a timeout each), a resource is not started once it is spent, and a
+// copy is bounded by FS_COPY_MAX_* (2 GB). Undoing what a failed command made still gets
+// DRY_DOCK_UNDO_TIMEOUT per git call when the budget is spent. Each git runs in its own process
+// group, killed whole on its timeout (helpers such as index-pack included) before a rollback
+// removes its folder.
+DRY_DOCK_BUDGET := 120 * time.Second // a var: tests shorten it
+DRY_DOCK_UNDO_TIMEOUT :: 10 * time.Second
+DRY_DOCK_OUT_OF_TIME :: "out of time: a Dry Dock command's git work is limited to two minutes in all"
+
+@(private = "file")
+dry_dock_deadline: time.Tick // this command's (dry_dock_apply)
 
 DRY_DOCK_METHODS := [?]string{"clone", "worktree", "copy", "symlink"}
 
@@ -167,13 +180,18 @@ dry_docks_root :: proc() -> (string, string) {
 	return r, ""
 }
 
-// The file (temp). Missing: empty. Unreadable, over its limits or newer: err (fail closed).
+// The file (temp). Missing (lstat says ENOENT, nothing else): empty. Unreadable (any other lstat
+// error too: a folder that cannot be searched, a loop, I/O), over its limits or newer: err (fail
+// closed: a save never writes over a file it could not read).
 dry_docks_load :: proc() -> (f: Dry_Docks_File, err: string) {
 	f.v = DRY_DOCKS_VERSION
 	p := dry_docks_path()
 	if p == "" do return f, "no data directory"
 	st: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(p, context.temp_allocator), &st) != .OK do return f, "" // none yet
+	if posix.lstat(strings.clone_to_cstring(p, context.temp_allocator), &st) != .OK {
+		if posix.errno() == .ENOENT do return f, "" // none yet
+		return {}, fmt.tprintf("dry_docks.json cannot be checked: %s (left as it is)", strings.to_lower(string(posix.strerror(posix.errno())), context.temp_allocator))
+	}
 	if !posix.S_ISREG(st.st_mode) do return {}, "dry_docks.json is not a file (left as it is)"
 	if i64(st.st_size) > DRY_DOCKS_MAX_BYTES do return {}, "dry_docks.json is over its size limit (left as it is)"
 	data, rerr := os.read_entire_file_from_path(p, context.temp_allocator)
@@ -224,6 +242,35 @@ dry_docks_state_sync :: proc(f: ^Dry_Docks_File) {
 	}
 }
 
+// State's docks and recipes without their paths (temp; strings shared with State): what a browser's
+// or a hub's state stream gets (state_wire.odin; paths are this Mac's window's only).
+dry_docks_without_paths :: proc(s: ^State) -> (docks: [dynamic]Dry_Dock, recipes: [dynamic]Dry_Dock_Recipe) {
+	docks = make([dynamic]Dry_Dock, 0, len(s.dry_docks), context.temp_allocator)
+	for d in s.dry_docks {
+		x := d
+		x.root_dir = ""
+		x.resources = make([dynamic]Dry_Dock_Resource, 0, len(d.resources), context.temp_allocator)
+		for r in d.resources {
+			y := r
+			y.source_path, y.mount_path = "", ""
+			append(&x.resources, y)
+		}
+		append(&docks, x)
+	}
+	recipes = make([dynamic]Dry_Dock_Recipe, 0, len(s.dock_recipes), context.temp_allocator)
+	for r in s.dock_recipes {
+		x := r
+		x.resources = make([dynamic]Dry_Dock_Recipe_Resource, 0, len(r.resources), context.temp_allocator)
+		for e in r.resources {
+			y := e
+			y.source_path = ""
+			append(&x.resources, y)
+		}
+		append(&recipes, x)
+	}
+	return
+}
+
 @(private = "file")
 dry_dock_free :: proc(d: ^Dry_Dock) {
 	for r in d.resources {
@@ -255,12 +302,21 @@ dry_docks_load_state :: proc() {
 
 // ---- invariants ----
 
-// "" when the file's docks and recipes hold every rule; else the first broken one.
+// "" when the file's docks and recipes hold every rule; else the first broken one. A dock's folder
+// is exactly <data_dir>/docks/<id> (the data folder's real path): a file edited or restored with
+// another can never aim a remove outside it.
 dry_dock_check :: proc(f: ^Dry_Docks_File) -> string {
+	docks := ""
+	if len(f.docks) > 0 {
+		dd := fs_real(data_dir(context.temp_allocator))
+		if dd == "" do return "no data directory for the docks' folders"
+		docks = strings.concatenate({dd, "/", DRY_DOCKS_DIR}, context.temp_allocator)
+	}
 	for d, i in f.docks {
 		if d.id == "" || dry_dock_slug(d.id) != d.id do return fmt.tprintf("dock %d: bad id %q", i, d.id)
 		for e in f.docks[:i] do if e.id == d.id do return fmt.tprintf("dock %q twice", d.id)
 		if !filepath.is_abs(d.root_dir) do return fmt.tprintf("dock %q: its folder is not absolute", d.id)
+		if !within(d.root_dir, docks) || d.root_dir != strings.concatenate({docks, "/", d.id}, context.temp_allocator) do return fmt.tprintf("dock %q: its folder is not %s/%s", d.id, docks, d.id)
 		if len(d.resources) > DRY_DOCK_RESOURCES_MAX do return fmt.tprintf("dock %q: too many resources", d.id)
 		for r, j in d.resources {
 			_, key, aerr := dry_dock_alias_norm(r.alias)
@@ -403,13 +459,14 @@ dry_dock_validate :: proc(list: []Dry_Dock_Recipe_Resource, existing: []Dry_Dock
 }
 
 // The source as its method needs it (its real path; clone and worktree: the repository's top
-// folder): there, never Deckhand's own data, a credential place or inside .git.
+// folder): there, never Deckhand's own data (in it, or a folder holding it), a credential place or
+// inside .git.
 dry_dock_source_check :: proc(method, src: string) -> (real, err: string) {
 	if !os.exists(src) do return "", "the source is missing"
 	real = fs_real(src)
 	if real == "" do return "", "the source is missing"
 	if fs_in_git(real) do return "", "not inside .git"
-	if dd := fs_real(data_dir(context.temp_allocator)); dd != "" && within(real, dd) do return "", "not inside Deckhand's own data"
+	if dd := fs_real(data_dir(context.temp_allocator)); dd != "" && (within(real, dd) || within(dd, real)) do return "", "not Deckhand's own data, a folder inside it or one holding it"
 	if fs_credential_place(real) do return "", "a credential folder cannot be a resource"
 	switch method {
 	case "clone", "worktree":
@@ -427,15 +484,21 @@ dry_dock_source_check :: proc(method, src: string) -> (real, err: string) {
 
 // ---- the disk ----
 
+// git in its own process group, within what is left of the command's budget (undo: at least
+// DRY_DOCK_UNDO_TIMEOUT).
 @(private = "file")
-dry_dock_git :: proc(dir: string, args: ..string) -> (out: string, ok: bool) {
+dry_dock_git :: proc(dir: string, undo: bool, args: ..string) -> (out: string, ok: bool) {
+	left := time.tick_diff(time.tick_now(), dry_dock_deadline)
+	if undo do left = max(left, DRY_DOCK_UNDO_TIMEOUT)
+	if left <= 0 do return DRY_DOCK_OUT_OF_TIME, false
 	cmd := make([dynamic]string, context.temp_allocator)
 	flags := GIT_FLAGS
 	append(&cmd, ..flags[:])
 	if dir != "" do append(&cmd, "-C", dir)
 	append(&cmd, ..args)
-	o, code, ran := run_bounded_exit("", cmd[:], DRY_DOCK_GIT_TIMEOUT, merge_stderr = true)
-	return one_line(strings.trim_space(o), context.temp_allocator), ran && code == 0
+	o, code, ran := run_bounded_exit("", cmd[:], left, pgroup = true, merge_stderr = true)
+	if !ran do return time.tick_diff(time.tick_now(), dry_dock_deadline) <= 0 ? DRY_DOCK_OUT_OF_TIME : "git did not run", false
+	return one_line(strings.trim_space(o), context.temp_allocator), code == 0
 }
 
 @(private = "file")
@@ -450,6 +513,7 @@ dry_dock_mount :: proc(root: string, r: Dry_Dock_Recipe_Resource) -> (res: Dry_D
 	mount := strings.concatenate({root, "/", r.alias}, context.temp_allocator)
 	res = {alias = r.alias, method = r.method, source_path = r.source_path, mount_path = mount, branch = r.branch, live_write_warning = dry_dock_live_warning(r.method)}
 	if _, there := dry_dock_lstat(mount); there do return res, "its folder in the dock is taken", false
+	if time.tick_diff(time.tick_now(), dry_dock_deadline) <= 0 do return res, DRY_DOCK_OUT_OF_TIME, false
 	touched = true
 	switch r.method {
 	case "clone":
@@ -457,19 +521,19 @@ dry_dock_mount :: proc(root: string, r: Dry_Dock_Recipe_Resource) -> (res: Dry_D
 		append(&args, "clone", "--quiet", "--no-recurse-submodules")
 		if r.branch != "" do append(&args, "--branch", r.branch)
 		append(&args, "--", r.source_path, mount)
-		if out, ok := dry_dock_git("", ..args[:]); !ok do return res, fmt.tprintf("git clone failed: %s", out), true
+		if out, ok := dry_dock_git("", false, ..args[:]); !ok do return res, fmt.tprintf("git clone failed: %s", out), true
 	case "worktree":
 		args := make([dynamic]string, context.temp_allocator)
 		append(&args, "worktree", "add", "--quiet")
 		if r.branch == "" {
 			append(&args, "--detach", "--", mount)
-		} else if _, exists := dry_dock_git(r.source_path, "rev-parse", "--verify", "--quiet", strings.concatenate({"refs/heads/", r.branch}, context.temp_allocator)); exists {
+		} else if _, exists := dry_dock_git(r.source_path, false, "rev-parse", "--verify", "--quiet", strings.concatenate({"refs/heads/", r.branch}, context.temp_allocator)); exists {
 			append(&args, "--", mount, r.branch)
 		} else {
 			append(&args, "-b", r.branch, "--", mount)
 			res.made_branch = true
 		}
-		if out, ok := dry_dock_git(r.source_path, ..args[:]); !ok {
+		if out, ok := dry_dock_git(r.source_path, false, ..args[:]); !ok {
 			res.made_branch = false
 			return res, fmt.tprintf("git worktree add failed: %s", out), true
 		}
@@ -485,8 +549,11 @@ dry_dock_mount :: proc(root: string, r: Dry_Dock_Recipe_Resource) -> (res: Dry_D
 	return res, "", true
 }
 
-// A snapshot of a folder (fs_copy_run's walker: links never followed, made exclusively): .git
-// folders and secrets (show_secret) left out, within FS_COPY_MAX_*.
+// A snapshot of a folder (fs_copy_run's walker: links never followed, made exclusively), within
+// FS_COPY_MAX_*. Left out by fs_copy_plan's rules for the user's own copy: .git folders, secrets
+// (show_secret) and credentials (copy_credential: sign-in files by name and by inode; every entry
+// by the full rule in or below a folder that is a credential place by where it is or what it
+// holds: copy_marked_folder, pi's agent folder).
 @(private = "file")
 dry_dock_copy :: proc(from, to: string) -> string {
 	arena: virtual.Arena
@@ -496,15 +563,21 @@ dry_dock_copy :: proc(from, to: string) -> string {
 	st, ok := dry_dock_lstat(from)
 	if !ok || !posix.S_ISDIR(st.st_mode) do return "a copy needs a folder"
 	home := fs_real(os.get_env("HOME", context.temp_allocator))
+	ids := credential_ids() // read once for the whole tree
+	none: [1]Cred_Id
+	if len(ids) == 0 do ids = none[:0] // never nil (nil reads them again, per entry)
+	in_place := fs_credential_place(from)
+	for ad in ([2]string{pi_agent_dir(), fs_real(pi_agent_dir())}) do if ad != "" && within(from, strings.trim_right(ad, "/")) do in_place = true
 	items := make([dynamic]Fs_Copy_Item, a)
 	root, _ := copy_item_of(&st, "", "", 0)
 	append(&items, root)
 	Frame :: struct {
 		path, rel: string,
 		depth:     int,
+		place:     bool, // it or a folder above it is a credential place: its entries get the full rule
 	}
 	stack := make([dynamic]Frame, context.temp_allocator)
-	append(&stack, Frame{from, "", 0})
+	append(&stack, Frame{from, "", 0, in_place || copy_marked_folder(from)})
 	bytes: i64
 	for len(stack) > 0 {
 		f := pop(&stack)
@@ -516,6 +589,7 @@ dry_dock_copy :: proc(from, to: string) -> string {
 			rel := f.rel == "" ? name : strings.concatenate({f.rel, "/", name}, context.temp_allocator)
 			est, eok := dry_dock_lstat(full)
 			if !eok || strings.equal_fold(name, ".git") || show_secret(full, home) do continue
+			if !posix.S_ISDIR(est.st_mode) && copy_credential(full, f.place || posix.S_ISLNK(est.st_mode), ids, &est) do continue
 			it, kind_ok := copy_item_of(&est, strings.clone(name, a), strings.clone(rel, a), f.depth + 1)
 			if !kind_ok do continue
 			if it.kind == .File {
@@ -524,7 +598,7 @@ dry_dock_copy :: proc(from, to: string) -> string {
 			}
 			if it.kind == .Dir {
 				if it.depth > FS_COPY_MAX_DEPTH do return fmt.tprintf("too deep to copy: more than %d folders inside each other", FS_COPY_MAX_DEPTH)
-				append(&stack, Frame{full, rel, it.depth})
+				append(&stack, Frame{full, rel, it.depth, f.place || copy_marked_folder(full)})
 			}
 			append(&items, it)
 		}
@@ -549,17 +623,25 @@ dry_dock_unmount :: proc(root: string, r: Dry_Dock_Resource, rollback: bool) -> 
 	case "worktree":
 		if there {
 			if posix.S_ISLNK(st.st_mode) do return "it is a link now: left as it is"
+			if !rollback {
+				// git worktree remove only refuses uncommitted changes: commits on a detached HEAD
+				// that no branch, tag or remote reaches would be orphaned (and later pruned).
+				// Not --all: it counts every worktree's HEAD, this one's too.
+				n, ok := dry_dock_git(r.mount_path, false, "rev-list", "--count", "HEAD", "--not", "--branches", "--tags", "--remotes")
+				if !ok do return fmt.tprintf("cannot tell whether the worktree's commits are on a branch (%s): nothing was removed", n)
+				if n != "0" do return fmt.tprintf("the worktree has %s commit(s) on no branch (a detached HEAD): removing it would lose them. Make a branch for them first (git branch <name> in %s); nothing was removed", n, r.mount_path)
+			}
 			args := make([dynamic]string, context.temp_allocator)
 			append(&args, "worktree", "remove")
 			if rollback do append(&args, "--force")
 			append(&args, "--", r.mount_path)
-			if out, ok := dry_dock_git(r.source_path, ..args[:]); !ok {
+			if out, ok := dry_dock_git(r.source_path, rollback, ..args[:]); !ok {
 				return rollback ? fmt.tprintf("git worktree remove failed: %s", out) : fmt.tprintf("the worktree has changes or is locked (%s): commit or discard them first; nothing was removed", out)
 			}
 		} else {
-			dry_dock_git(r.source_path, "worktree", "prune")
+			dry_dock_git(r.source_path, rollback, "worktree", "prune")
 		}
-		if rollback && r.made_branch && r.branch != "" do dry_dock_git(r.source_path, "branch", "-D", "--", r.branch)
+		if rollback && r.made_branch && r.branch != "" do dry_dock_git(r.source_path, true, "branch", "-D", "--", r.branch)
 	case "clone", "copy":
 		if !there do return ""
 		if !posix.S_ISDIR(st.st_mode) do return "it is not a folder any more: left as it is"
@@ -711,11 +793,40 @@ dry_dock_live_summary :: proc(what: string, list: []Dry_Dock_Recipe_Resource) ->
 	return strings.trim_right(strings.to_string(b), ";")
 }
 
+// confirm_gate (the user's, always asked) bound to key, what the question was about (the resolved
+// resources): same_target sees only the command's own fields, so a recipe or resource that
+// changed after the user was asked makes the old token refuse (nothing is done), and a new ask
+// parks a new question instead of returning the stale one.
+@(private = "file")
+dry_dock_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, what, key: string) -> (r: Result, go_on, changed: bool) {
+	for p, i in state.pending_confirmations {
+		if p.key == key || !same_target(p.command, cmd) do continue
+		if (token != "" && p.token != token) || (token == "" && !same_confirm_caller(p.caller, caller)) do continue
+		pending_confirmation_remove(i)
+		window_state_changed()
+		if token != "" do return fail("it changed since you were asked: nothing was done; ask again"), false, true
+		changed = true
+		break
+	}
+	gr, ok, ch := confirm_gate(cmd, class, caller, token, what, force_ask = true)
+	if !ok && gr.confirm_id != 0 {
+		for &p in state.pending_confirmations do if p.id == gr.confirm_id && p.key == "" do p.key = strings.clone(key, runtime.heap_allocator())
+	}
+	return gr, ok, changed || ch
+}
+
+// A resource's key for dry_dock_gate.
+@(private = "file")
+dry_dock_key :: proc(b: ^strings.Builder, alias, method, source, branch: string) {
+	fmt.sbprintf(b, "%s\x00%s\x00%s\x00%s\n", alias, method, source, branch)
+}
+
 dry_dock_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 	paths := !caller_from_web(caller) && !caller_from_hub(caller)
 	if _, is_list := cmd.(Dry_Dock_List); !is_list && !paths do return fail("Dry Docks are made on this Mac, from its window"), false
 	f, lerr := dry_docks_load()
 	if lerr != "" do return fail(lerr), false
+	dry_dock_deadline = time.tick_add(time.tick_now(), DRY_DOCK_BUDGET)
 	now := time.to_unix_seconds(time.now())
 	b := strings.builder_make(context.temp_allocator)
 	#partial switch c in cmd {
@@ -772,7 +883,9 @@ dry_dock_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		live := false
 		for r in list do live ||= dry_dock_live(r.method)
 		if live {
-			gr, go_on, ch := confirm_gate(cmd, .Fs_Write, caller, c.confirm, dry_dock_live_summary(fmt.tprintf("Create Dry Dock “%s”?", name), list[:]), force_ask = true)
+			key := strings.builder_make(context.temp_allocator)
+			for r in list do dry_dock_key(&key, r.alias, r.method, r.source_path, r.branch)
+			gr, go_on, ch := dry_dock_gate(cmd, .Fs_Write, caller, c.confirm, dry_dock_live_summary(fmt.tprintf("Create Dry Dock “%s”?", name), list[:]), strings.to_string(key))
 			if !go_on do return gr, ch
 			changed = ch
 		}
@@ -872,7 +985,9 @@ dry_dock_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		changed := false
 		if r.method != "symlink" {
 			what := r.method == "worktree" ? fmt.tprintf("Remove the worktree %s from Dry Dock “%s”? Its folder goes; the repository and its branches stay.", r.alias, d.name) : fmt.tprintf("Delete the dock's own %s %s from Dry Dock “%s”? Its files go (the source %s is not touched).", r.method, r.alias, d.name, r.source_path)
-			gr, go_on, ch := confirm_gate(cmd, .Delete, caller, c.confirm, what, force_ask = true)
+			key := strings.builder_make(context.temp_allocator)
+			dry_dock_key(&key, r.alias, r.method, r.source_path, r.branch)
+			gr, go_on, ch := dry_dock_gate(cmd, .Delete, caller, c.confirm, what, strings.to_string(key))
 			if !go_on do return gr, ch
 			changed = ch
 		}

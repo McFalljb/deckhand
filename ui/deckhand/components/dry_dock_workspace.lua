@@ -34,16 +34,22 @@ local function add_form(d, st)
 		if r.alias:lower() == trim(st.alias):lower() then taken = true end
 	end
 	local ok = trim(st.alias) ~= "" and trim(st.source) ~= "" and not taken
+	local git = st.method == "clone" or st.method == "worktree"
+	local args = {dock_id = d.id, alias = trim(st.alias), method = st.method, source_path = trim(st.source)}
+	-- a worktree with no branch is detached: its commits are kept only on a branch (the core
+	-- refuses to remove one whose commits no branch holds)
+	if git and trim(st.branch) ~= "" then args.branch = trim(st.branch) end
 	return ui.column{key = "add", gap = 4,
 		ui.row{key = "fields", gap = 6,
 			ui.field{key = "alias", value = st.alias, placeholder = "alias", w = 120, on_change = ui.intent("alias")},
 			ui.field{key = "source", value = st.source, placeholder = "/path/to/folder", grow = 1, on_change = ui.intent("source")},
+			git and ui.field{key = "branch", value = st.branch, placeholder = "branch (optional)", w = 140, on_change = ui.intent("branch")} or false,
 		},
 		ui.row{key = "methods", gap = 4, role = "toolbar", table.unpack(picks)},
 		taken and ui.text{key = "duplicate", "Duplicate alias: this dock already has " .. trim(st.alias), tone = "error", role = "alert"} or false,
 		(st.method == "worktree" or st.method == "symlink") and ui.text{key = "live_warning", "Live: writes here change the original folder or the shared Git repository.", tone = "waiting", role = "alert"} or false,
 		ui.button{key = "add_button", label = "Add", disabled = not ok,
-			on_press = ok and deck.act("dry_dock_add_resource", {dock_id = d.id, alias = trim(st.alias), method = st.method, source_path = trim(st.source)}) or nil},
+			on_press = ok and deck.act("dry_dock_add_resource", args) or nil},
 	}
 end
 
@@ -90,7 +96,7 @@ end
 return ui.component{
 	id = "deckhand.dry_dock_workspace",
 	slot = "workspace.work",
-	state = {schema = 1, defaults = {view = "resources", alias = "", source = "", method = "clone"}, persist = {"view"}},
+	state = {schema = 1, defaults = {view = "resources", alias = "", source = "", method = "clone", branch = ""}, persist = {"view"}},
 	select = function(v)
 		local ws = v.workspaces or {}
 		return {docks = ws.docks or {}, selected = ws.selected or 0}
@@ -101,6 +107,7 @@ return ui.component{
 		view = function(st, a) if a.view == "resources" or a.view == "ide" or a.view == "jobs" or a.view == "tools" then st.view = a.view end end,
 		alias = function(st, a) st.alias = a.value or "" end,
 		source = function(st, a) st.source = a.value or "" end,
+		branch = function(st, a) st.branch = a.value or "" end,
 		method = function(st, a) st.method = a.method end,
 	},
 }

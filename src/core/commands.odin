@@ -3126,7 +3126,7 @@ confirmation_consumed: u64
 
 // Compares two callers for confirmation dedupe & per-caller limits.
 // For .Mod, compares (kind, mod_id) so cap updates or token rotations don't create duplicates or bypass limits.
-@(private = "file")
+@(private) // dry_dock.odin's dry_dock_gate too
 same_confirm_caller :: proc(a, b: Caller) -> bool {
 	if a.kind == .Mod || b.kind == .Mod do return a.kind == b.kind && a.mod_id == b.mod_id
 	return a == b
@@ -3343,7 +3343,7 @@ bridge_target :: proc(tab: ^Tab, caller: Caller) -> (r: Result, bad: bool) {
 	return {}, false
 }
 
-@(private = "file")
+@(private) // dry_dock.odin's dry_dock_gate too
 same_target :: proc(a, b: Command) -> bool {
 	#partial switch x in a {
 	case Close_Tab:

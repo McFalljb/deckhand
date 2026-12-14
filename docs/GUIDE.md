@@ -1203,7 +1203,8 @@ letters, digits, `.`, `-` and `_`) and how to include it:
 - **Clone**: a separate repository, cloned from a local one (committed work; optional branch).
 - **Worktree**: a separate checkout that shares the source repository's Git data. **Live:**
   commits, branches and stashes made there are in the source repository.
-- **Copy**: a snapshot of a folder (its `.git` and secrets are left out).
+- **Copy**: a snapshot of a folder. Its `.git` folders, secrets and sign-in files are left out, by
+  the same rules as an ordinary copy.
 - **Symlink**: the original folder or file itself. **Live:** every write changes the original.
 
 A Worktree or Symlink row shows a **Live writes** badge and a warning, and Deckhand asks you to
@@ -1217,8 +1218,12 @@ any other. **Save as recipe** keeps the name and folders to make the same dock a
 
 When the selected project is a dock, its header shows **Resources · IDE · Jobs · Tools**.
 Resources lists each folder with its method; **Unlink** removes a symlink only (never what it
-points to), **Remove** takes out a worktree (refused while it has uncommitted changes; the
-repository and its branches stay) or deletes the dock's own clone or copy after you confirm. A dock
+points to), **Remove** takes out a worktree (refused while it has uncommitted changes, or commits
+that no branch holds; the repository and its branches stay) or deletes the dock's own clone or
+copy after you confirm. **Add** takes the same fields as a row of **Create Dry Dock**. A worktree
+added without a branch has no branch of its own (a detached HEAD), so make a branch before you
+remove one that has commits. A source can't be Deckhand's own data folder or a folder that holds
+it. A dock
 has its own tool choices: a source project's are not imported, and a change in the dock does not
 rewrite the source project. Closing a dock's session is an ordinary close: its files stay, and
 nothing is copied back, merged or cleaned up. The **Dry Docks** search finds docks and recipes by

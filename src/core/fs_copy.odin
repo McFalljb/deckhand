@@ -282,7 +282,7 @@ copy_credential_check :: proc(full, rel: string, is_dir, user, full_rule: bool, 
 // Whether a folder is a credential place by what it holds (fs_credential_place's own test,
 // fs_credential_holder): one holding Claude's sign-in or account file, a .codex folder holding
 // auth.json, an agy profile by its marks (one no account names too, a backup of one).
-@(private = "file")
+@(private) // dry_dock.odin's copy plans too
 copy_marked_folder :: proc(d: string) -> bool {
 	if strings.equal_fold(filepath.base(d), ".codex") && path_kind(strings.concatenate({d, "/auth.json"}, context.temp_allocator)) != .Missing do return true // a link too
 	return fs_credential_holder(d)
@@ -295,7 +295,7 @@ copy_marked_folder :: proc(d: string) -> bool {
 // itself are left: Claude's sign-in and account file names in any case, Codex's .codex/auth.json,
 // and another name (a hard link) for a sign-in file (credential_inode). Its full rule walks every
 // folder above the entry for each entry (milliseconds each on a 20,000-entry tree).
-@(private = "file")
+@(private) // dry_dock.odin's copy plans too
 copy_credential :: proc(full: string, full_rule: bool, ids: []Cred_Id, st: ^posix.stat_t) -> bool {
 	if full_rule || st == nil do return settings_credential(full, ids)
 	base := strings.to_lower(filepath.base(full), context.temp_allocator)

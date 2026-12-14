@@ -13,9 +13,11 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -56,7 +58,7 @@ dd_git :: proc(t: ^testing.T, dir: string, args: ..string) -> string {
 	cmd := make([dynamic]string, context.temp_allocator)
 	append(&cmd, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-C", dir)
 	append(&cmd, ..args)
-	out, code, ran := run_bounded_exit("", cmd[:], DRY_DOCK_GIT_TIMEOUT, merge_stderr = true)
+	out, code, ran := run_bounded_exit("", cmd[:], 120 * time.Second, merge_stderr = true)
 	testing.expectf(t, ran && code == 0, "git %v: %s", args, out)
 	return strings.trim_space(out)
 }
@@ -420,19 +422,32 @@ dry_dock_persistence_round_trip :: proc(t: ^testing.T) {
 // dry_dock_check catches each planted fault in a good file (and passes the good one).
 @(test)
 dry_dock_check_catches_faults :: proc(t: ^testing.T) {
+	_, a := dd_env(t)
+	context.allocator = a
+	// a dock's folder is <data_dir>/docks/<id> (by its real path)
 	good :: proc() -> Dry_Docks_File {
 		f := Dry_Docks_File{v = DRY_DOCKS_VERSION}
 		f.docks = make([dynamic]Dry_Dock, context.temp_allocator)
-		d := Dry_Dock{id = "d", name = "D", root_dir = "/docks/d"}
+		root := fmt.tprintf("%s/%s/d", fs_real(data_dir(context.temp_allocator)), DRY_DOCKS_DIR)
+		d := Dry_Dock{id = "d", name = "D", root_dir = root}
 		d.resources = make([dynamic]Dry_Dock_Resource, context.temp_allocator)
-		append(&d.resources, Dry_Dock_Resource{alias = "a", method = "copy", source_path = "/s", mount_path = "/docks/d/a"})
-		append(&d.resources, Dry_Dock_Resource{alias = "b", method = "symlink", source_path = "/s", mount_path = "/docks/d/b", live_write_warning = DRY_DOCK_LIVE_SYMLINK})
+		append(&d.resources, Dry_Dock_Resource{alias = "a", method = "copy", source_path = "/s", mount_path = fmt.tprintf("%s/a", root)})
+		append(&d.resources, Dry_Dock_Resource{alias = "b", method = "symlink", source_path = "/s", mount_path = fmt.tprintf("%s/b", root), live_write_warning = DRY_DOCK_LIVE_SYMLINK})
 		append(&f.docks, d)
 		return f
+	}
+	// the dock's folder moved, its resources still mounted at their aliases in it
+	move :: proc(f: ^Dry_Docks_File, root: string) {
+		f.docks[0].root_dir = root
+		for &r in f.docks[0].resources do r.mount_path = fmt.tprintf("%s/%s", root, r.alias)
 	}
 	g := good()
 	testing.expect_value(t, dry_dock_check(&g), "")
 	faults := [?]proc(f: ^Dry_Docks_File) {
+		proc(f: ^Dry_Docks_File) {move(f, "/Users/x")}, // outside the docks' folder
+		proc(f: ^Dry_Docks_File) {move(f, fmt.tprintf("%s/%s/other", fs_real(data_dir(context.temp_allocator)), DRY_DOCKS_DIR))}, // another dock's folder
+		proc(f: ^Dry_Docks_File) {move(f, fmt.tprintf("%s/%s", fs_real(data_dir(context.temp_allocator)), DRY_DOCKS_DIR))}, // the docks' folder itself
+		proc(f: ^Dry_Docks_File) {move(f, fmt.tprintf("%s/%s/d/../../x", fs_real(data_dir(context.temp_allocator)), DRY_DOCKS_DIR))},
 		proc(f: ^Dry_Docks_File) {f.docks[0].resources[1].alias = "A"}, // a duplicate by case
 		proc(f: ^Dry_Docks_File) {f.docks[0].resources[1].live_write_warning = ""}, // a live one unmarked
 		proc(f: ^Dry_Docks_File) {f.docks[0].resources[0].live_write_warning = "x"}, // an isolated one marked
@@ -488,4 +503,166 @@ dry_dock_in_the_workspaces_view :: proc(t: ^testing.T) {
 	docks_of :: proc(text: string) -> string {return text[strings.index(text, `"docks":`):]}
 	testing.expect(t, strings.contains(docks_of(win), e.dir), "the window's docks have their paths")
 	testing.expectf(t, !strings.contains(docks_of(web), e.dir) && !strings.contains(docks_of(hub), e.dir), "a browser's and a hub's docks do not: %s", docks_of(web))
+}
+
+// A copy leaves out every credential the ordinary copy leaves out (fs_copy_plan's rules: Claude's
+// and Codex's sign-in files, a folder that is a credential place by what it holds, secrets), and
+// no source may hold Deckhand's own data folder (a copy or link of it would carry dry_docks.json and
+// the rest of Deckhand's data into the dock).
+@(test)
+dry_dock_copy_leaves_credentials_out :: proc(t: ^testing.T) {
+	e, a := dd_env(t)
+	context.allocator = a
+	// a source that holds Deckhand's data folder: refused for every method, nothing made
+	for m in ([]string{"copy", "symlink"}) {
+		r := dd_run(t, Dry_Dock_Create{name = "Data", resources = dd_list(dd_res("all", m, e.dir))})
+		testing.expectf(t, !r.ok && strings.contains(r.error, "Deckhand's own data"), "%s of a folder holding the data folder: %s", m, r.error)
+		dd_nothing(t, e, "a source holding the data folder")
+	}
+	src := fmt.tprintf("%s/dotfiles", e.dir)
+	for d in ([]string{".codex", ".claude", "cfg", "sub"}) do os.make_directory_all(fmt.tprintf("%s/%s", src, d))
+	files := [?]string{".codex/auth.json", ".claude/.credentials.json", "cfg/.claude.json", "cfg/.claude.json.backup", "cfg/notes.txt", ".netrc", "keep.txt", "sub/keep.txt"}
+	for f in files do testing.expect(t, tk_write(fmt.tprintf("%s/%s", src, f), "x\n"))
+	r := dd_run(t, Dry_Dock_Create{name = "Creds", resources = dd_list(dd_res("dots", "copy", src))})
+	if !testing.expectf(t, r.ok, "created: %s", r.error) do return
+	snap := fmt.tprintf("%s/dots", state.dry_docks[0].root_dir)
+	for f in files {
+		kept := f == "keep.txt" || f == "sub/keep.txt" // cfg holds Claude's account file: a credential place, all of it left out
+		testing.expectf(t, os.exists(fmt.tprintf("%s/%s", snap, f)) == kept, "%s: copied %v", f, kept)
+	}
+}
+
+// A worktree on no branch (detached: the Add form's default) whose HEAD has commits no branch, tag
+// or remote reaches is never removed (removing it would orphan them); with no such commits, or
+// once a branch holds them, it goes.
+@(test)
+dry_dock_detached_worktree_keeps_its_commits :: proc(t: ^testing.T) {
+	e, a := dd_env(t)
+	context.allocator = a
+	r := dd_run(t, Dry_Dock_Create{name = "Det", resources = dd_list(dd_res("snap", "copy", e.folder))})
+	if !testing.expectf(t, r.ok, "created: %s", r.error) do return
+	id := strings.clone(state.dry_docks[0].id, context.temp_allocator)
+	root := strings.clone(state.dry_docks[0].root_dir, context.temp_allocator)
+	// detached, nothing new: removed
+	r = dd_run(t, Dry_Dock_Add_Resource{dock_id = id, alias = "clean", method = "worktree", source_path = e.repo})
+	testing.expectf(t, r.ok, "added: %s", r.error)
+	r = dd_run(t, Dry_Dock_Remove_Resource{dock_id = id, alias = "clean"})
+	testing.expectf(t, r.ok && !os.exists(fmt.tprintf("%s/clean", root)), "a detached worktree with nothing new goes: %s", r.error)
+	// detached with a new commit: refused, everything stays
+	r = dd_run(t, Dry_Dock_Add_Resource{dock_id = id, alias = "wt", method = "worktree", source_path = e.repo})
+	testing.expectf(t, r.ok, "added: %s", r.error)
+	wt := fmt.tprintf("%s/wt", root)
+	tk_write(fmt.tprintf("%s/n.txt", wt), "new\n")
+	dd_git(t, wt, "add", "n.txt")
+	dd_git(t, wt, "commit", "-q", "-m", "detached work")
+	head := dd_git(t, wt, "rev-parse", "HEAD")
+	r = dd_run(t, Dry_Dock_Remove_Resource{dock_id = id, alias = "wt"})
+	testing.expectf(t, !r.ok && strings.contains(r.error, "no branch"), "refused: %s", r.error)
+	testing.expect(t, os.exists(fmt.tprintf("%s/n.txt", wt)), "its folder stays")
+	testing.expect_value(t, len(state.dry_docks[0].resources), 2)
+	testing.expect_value(t, dd_git(t, wt, "rev-parse", "HEAD"), head)
+	// a branch holds the commit now: removed, and the commit stays on the branch
+	dd_git(t, wt, "branch", "saved")
+	r = dd_run(t, Dry_Dock_Remove_Resource{dock_id = id, alias = "wt"})
+	testing.expectf(t, r.ok && !os.exists(wt), "goes once a branch holds it: %s", r.error)
+	testing.expect_value(t, dd_git(t, e.repo, "rev-parse", "saved"), head)
+}
+
+// An lstat error other than "no such file" (here: the data folder cannot be searched) is never
+// taken for "no file yet": the load fails closed, so a save can never write over the docks.
+@(test)
+dry_dock_load_fails_closed_on_lstat_errors :: proc(t: ^testing.T) {
+	e, a := dd_env(t)
+	context.allocator = a
+	r := dd_run(t, Dry_Dock_Recipe_Save{name = "Keep me", resources = dd_list(dd_res("x", "symlink", e.other))})
+	testing.expect(t, r.ok, r.error)
+	path := fmt.tprintf("%s/%s", e.data, DRY_DOCKS_FILE)
+	before := dd_read(path)
+	cdata := strings.clone_to_cstring(e.data, context.temp_allocator)
+	testing.expect(t, posix.chmod(cdata, {.IRUSR, .IWUSR}) == .OK, "chmod")
+	_, err := dry_docks_load()
+	r = run_command(Dry_Dock_Recipe_Save{name = "Other", resources = dd_list(dd_res("y", "symlink", e.other))}, DD_UI)
+	posix.chmod(cdata, {.IRUSR, .IWUSR, .IXUSR})
+	testing.expectf(t, err != "", "an unsearchable data folder fails closed: %q", err)
+	testing.expect(t, !r.ok, "a command refuses")
+	testing.expect_value(t, dd_read(path), before)
+}
+
+// A parked confirmation is for the resources the user was shown: a recipe or a resource that
+// changes before the answer makes the old token refuse, and nothing is made or removed.
+@(test)
+dry_dock_confirmation_bound_to_resources :: proc(t: ^testing.T) {
+	e, a := dd_env(t)
+	context.allocator = a
+	r := dd_run(t, Dry_Dock_Recipe_Save{name = "R", resources = dd_list(dd_res("live", "symlink", e.other))})
+	testing.expect(t, r.ok, r.error)
+	rid := strings.clone(state.dock_recipes[0].id, context.temp_allocator)
+	ask := run_command(Dry_Dock_Create{recipe_id = rid}, DD_UI)
+	testing.expect(t, ask.error == "needs_confirmation" && strings.contains(ask.confirm_summary, "live"), ask.confirm_summary)
+	// the recipe changes before the answer: a worktree the user never saw
+	r = dd_run(t, Dry_Dock_Recipe_Save{id = rid, name = "R", resources = dd_list(dd_res("wt", "worktree", e.repo, "dock/r"))})
+	testing.expect(t, r.ok, r.error)
+	r = run_command(Dry_Dock_Create{recipe_id = rid, confirm = ask.confirm_token}, DD_UI)
+	testing.expectf(t, !r.ok, "the old token refuses: %v", r.error)
+	testing.expectf(t, len(state.dry_docks) == 0 && len(dd_names(fmt.tprintf("%s/%s", e.data, DRY_DOCKS_DIR))) == 0, "a stale recipe token: nothing made")
+	testing.expect_value(t, dd_git(t, e.repo, "branch", "--list", "dock/r"), "")
+	// asked again: the question names the worktree now, and its token works
+	ask = run_command(Dry_Dock_Create{recipe_id = rid}, DD_UI)
+	testing.expect(t, ask.error == "needs_confirmation" && strings.contains(ask.confirm_summary, "wt is a worktree"), ask.confirm_summary)
+	r = dd_run(t, Dry_Dock_Create{recipe_id = rid, confirm = ask.confirm_token})
+	testing.expectf(t, r.ok, "made: %s", r.error)
+	// a resource that changes before a remove is answered: the old token refuses
+	id := strings.clone(state.dry_docks[0].id, context.temp_allocator)
+	r = dd_run(t, Dry_Dock_Add_Resource{dock_id = id, alias = "snap", method = "copy", source_path = e.folder})
+	testing.expect(t, r.ok, r.error)
+	ask = run_command(Dry_Dock_Remove_Resource{dock_id = id, alias = "snap"}, DD_UI)
+	testing.expect(t, ask.error == "needs_confirmation", ask.error)
+	f, lerr := dry_docks_load()
+	testing.expect_value(t, lerr, "")
+	for &x in f.docks[0].resources do if x.alias == "snap" do x.source_path = e.other
+	testing.expect_value(t, dry_docks_save(&f), "")
+	r = run_command(Dry_Dock_Remove_Resource{dock_id = id, alias = "snap", confirm = ask.confirm_token}, DD_UI)
+	testing.expectf(t, !r.ok, "the old token refuses: %v", r.error)
+	testing.expect(t, os.exists(fmt.tprintf("%s/snap/f.txt", state.dry_docks[0].root_dir)), "the copy stays")
+}
+
+// One command's git work shares one budget, and a git over it is killed with its whole process
+// group (a helper it started, as index-pack, too) before the rollback removes its folder: nothing
+// keeps writing into the dock, and nothing is kept. A fake git (first on PATH) starts a child,
+// makes the clone's folder and hangs.
+@(test)
+dry_dock_git_budget_kills_its_process_group :: proc(t: ^testing.T) {
+	e, a := dd_env(t)
+	context.allocator = a
+	bin := fmt.tprintf("%s/bin", e.dir)
+	os.make_directory_all(bin)
+	pidfile := fmt.tprintf("%s/child.pid", e.dir)
+	git := fmt.tprintf(`#!/bin/sh
+for a; do last="$a"; done
+mkdir -p "$last"
+sleep 60 &
+echo $! > %s
+wait
+`, pidfile)
+	testing.expect(t, tk_write(fmt.tprintf("%s/git", bin), git))
+	os.chmod(fmt.tprintf("%s/git", bin), {.Read_User, .Write_User, .Execute_User})
+	tk_env(t, "PATH", fmt.tprintf("%s:%s", bin, os.get_env("PATH", context.temp_allocator)))
+	saved := DRY_DOCK_BUDGET
+	defer DRY_DOCK_BUDGET = saved
+	DRY_DOCK_BUDGET = 700 * time.Millisecond
+	started := time.tick_now()
+	r := run_command(Dry_Dock_Create{name = "Slow", resources = dd_list(dd_res("a", "clone", e.repo), dd_res("b", "clone", e.repo))}, DD_UI)
+	took := time.tick_since(started)
+	testing.expectf(t, !r.ok && strings.contains(r.error, "out of time"), "over its budget: %s", r.error)
+	testing.expectf(t, took < 5 * time.Second, "the budget is for the whole command (took %v)", took)
+	dd_nothing(t, e, "a git over its budget")
+	pid, perr := strconv.parse_int(strings.trim_space(dd_read(pidfile)))
+	if !testing.expectf(t, perr && pid > 1, "the child's pid: %q", dd_read(pidfile)) do return
+	alive := true
+	for _ in 0 ..< 100 {
+		if posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK && posix.errno() == .ESRCH {alive = false; break}
+		time.sleep(20 * time.Millisecond)
+	}
+	if alive do posix.kill(posix.pid_t(pid), .SIGKILL) // never left behind by the test
+	testing.expect(t, !alive, "git's child was killed with it")
 }

@@ -161,6 +161,16 @@ state_sections :: proc(s: ^State) -> [dynamic][2]string {
 			append(&out, [2]string{sec.name, strings.to_string(b)})
 			continue
 		}
+		if sec.name == "dry_docks" && s == &state && (window_link_hub() || window_link_web()) {
+			// Dry Docks' paths are this Mac's window's only (dry_dock.odin): a hub's or a
+			// browser's stream gets them blank
+			saved_docks, saved_recipes := s.dry_docks, s.dock_recipes
+			s.dry_docks, s.dock_recipes = dry_docks_without_paths(s)
+			wire_write_fields(&b, s, type_info_of(State), sec.fields)
+			s.dry_docks, s.dock_recipes = saved_docks, saved_recipes
+			append(&out, [2]string{sec.name, strings.to_string(b)})
+			continue
+		}
 		if sec.name == "claude" {
 			// Copilot history goes in a separate grow-only field so older builds never read
 			// unknown harnesses inside claude_history as Claude Code records.

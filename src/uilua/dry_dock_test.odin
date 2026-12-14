@@ -125,6 +125,20 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	add = dd_under(tree, dd_key(tree, "deckhand.dry_dock_workspace"), "add")
 	testing.expect(t, dd_under(tree, add, "duplicate") == 0 && .Disabled not_in tree.nodes[dd_under(tree, add, "add_button")].flags, "fixed: Add is on")
+	// a worktree (or clone) can be given a branch (else it is detached), and Add sends it
+	testing.expect(t, dd_under(tree, add, "branch") != 0, "clone: a branch field")
+	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_workspace", "add", "method:worktree")
+	dd_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":" dock/docs "}`, "deckhand.dry_dock_workspace", "add", "branch")
+	host_effects_clear(&h)
+	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_workspace", "add", "add_button")
+	testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"dry_dock_add_resource"`) && strings.contains(h.effects[0].json, `"branch":"dock/docs"`) && strings.contains(h.effects[0].json, `"method":"worktree"`), "add sent with its branch: %v", h.effects[:])
+	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_workspace", "add", "method:copy")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	add = dd_under(tree, dd_key(tree, "deckhand.dry_dock_workspace"), "add")
+	testing.expect(t, dd_under(tree, add, "branch") == 0, "copy: no branch field")
+	host_effects_clear(&h)
+	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_workspace", "add", "add_button")
+	testing.expectf(t, len(h.effects) == 1 && !strings.contains(h.effects[0].json, `"branch"`), "a copy sends no branch: %v", h.effects[:])
 	// the reopen list: both docks and the recipe; a query narrows by every word
 	ro := dd_key(tree, "deckhand.dry_dock_reopen")
 	for k in ([]string{"dock:harbor", "dock:beacon", "recipe:r1", "new", "query"}) do testing.expectf(t, dd_under(tree, ro, k) != 0, "%s listed", k)

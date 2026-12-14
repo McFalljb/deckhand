@@ -1213,7 +1213,10 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
 	tree := ui_bridge_tree(&b)
-	// Settings › General: the Set up Deckhand row's Open…
+	// Settings › Appearance: the Set up Deckhand row's Open…
+	testing.expect(t, proof_activate(&b, proof_id(tree, "section:appearance")))
+	proof_frame(t, &b, "Appearance")
+	tree = ui_bridge_tree(&b)
 	row := proof_find(tree, "setting:setup")
 	open := proof_id(tree, "control:setup", row)
 	if !testing.expect(t, row != 0 && open != 0, "Settings' Set up Deckhand row and its Open…") do return
@@ -1622,7 +1625,7 @@ w14_r1_routes :: proc(t: ^testing.T) {
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
 	tree := proof_focus(t, &b, &s, "settings")
-	testing.expect(t, proof_find(tree, "settings") != 0 && proof_find(tree, "setting:shortcuts") == 0, "Settings opens on General")
+	testing.expect(t, proof_find(tree, "settings") != 0 && proof_find(tree, "setting:shortcuts") == 0, "ordinary Settings does not force Keyboard")
 	tree = proof_focus(t, &b, &s, "shortcuts")
 	testing.expect(t, proof_find(tree, "setting:shortcuts") != 0, "Shortcuts: Settings on its Keyboard section, never a blank screen")
 	// a section picked: Settings as usual again (its focus back to settings)
@@ -1788,7 +1791,10 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 	for via_list in ([]bool{false, true}) {
 		if via_list {
 			testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "open_docks")))
-			proof_frame(t, &b, "dock list")
+			testing.expect(t, slice.contains(proof_opened[:], "left_tab:Docks:keep"), "open the Yard in the work area")
+			s.layout.left_tab = .Docks
+			proof_focus(t, &b, &s, "")
+			testing.expect(t, b.tree_state.top_modal == 0, "the Yard itself is not a dialog")
 		} else {
 			box, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "open:picker"))
 			testing.expect(t, ui_bridge_pointer(&b, .Down, box.x + 5, box.y + 5, 1))

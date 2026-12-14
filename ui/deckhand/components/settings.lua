@@ -1,49 +1,41 @@
--- deckhand.settings: the Settings overlay (D06). A modal dialog above the desk with a rail of
--- fourteen sections, a live search across every registry setting (deck.view.settings.items: all
--- of src/core/settings_registry.odin's SETTINGS, with their exact labels, kinds and values) and
--- the section names, and an Esc that unwinds one layer at a time: the search, then the section,
--- then Settings itself (the keyboard goes back to the pane it came from). Opened on focus
--- "shortcuts" (⌘/, the palette's Shortcuts) it shows the Keyboard section until the user picks
--- another (which makes the focus "settings" again). Keyboard & Menus lists each menu's shortcuts
--- as the menu bar has them (deck.view.window.menus: the window's own).
---
--- The bespoke sections place their own components: Instructions (deckhand.instructions, with
--- the real editor inside Settings as a ui.surface on the shared document), Tools & Templates
--- (deckhand.tools, deckhand.templates), Agent Access (deckhand.agent_access) and Edit UI
--- (deckhand.edit_ui, the Component Explorer). A row only this
--- Mac's user may change says so, and a browser sees it read-only.
---
--- Compact (a phone): a section list, then one section's controls in a vertical scroll; nothing
--- wider than the screen.
-
+-- Settings: the registry owns setting identities, wire values and permissions.
+-- Sections organize those rows alongside the library and document editors.
 local SECTIONS = {
-	{id = "general", name = "General", words = "sessions folders safety notifications setup"},
-	{id = "appearance", name = "Appearance & Themes", words = "look theme light dark text motion"},
-	{id = "harnesses", name = "Harnesses", words = "pi claude codex antigravity copilot accounts"},
-	{id = "instructions", name = "Instructions", words = "agents.md shared rules effective preview"},
-	{id = "tools", name = "Tools & Templates", words = "skills subagents prompts extensions mods mcp setup template library"},
-	{id = "crew", name = "Crew / Subagents", words = "subagents worker reviewer researcher simplifier crew profiles"},
-	{id = "agent_access", name = "Agent Access", words = "grants delegation permission agent access revoke"},
-	{id = "atlas", name = "Atlas & Memory", words = "atlas memory learning models jobs automation"},
-	{id = "browser", name = "Browser & Apps", words = "browser web page app tabs"},
-	{id = "machines", name = "Machines & SSH", words = "machines remote ssh hub"},
-	{id = "web", name = "Web & Phone / Push", words = "web browser phone pair push devices"},
-	{id = "keyboard", name = "Keyboard & Menus", words = "keys shortcuts keyboard menus"},
-	{id = "edit_ui", name = "Edit UI", words = "edit ui components override mod theme lua reload safe mode conflict"},
-	{id = "updates", name = "Updates & Mods / Safety Dial", words = "update version mods safety dial autonomy signature"},
+	{id = "general", name = "General", group = "WORKSPACE", icon = "sliders", words = "setup"},
+	{id = "appearance", name = "Appearance", icon = "eye", words = "look themes dark light"},
+	{id = "inspector", name = "Inspector", icon = "sidebar_right", words = "panels folds width"},
+	{id = "notifications", name = "Notifications", icon = "bell", words = "sound dock"},
+	{id = "browser", name = "Sessions & files", icon = "folder", words = "browser apps folders"},
+	{id = "harnesses", name = "Harnesses", group = "CODING", icon = "file_shell", words = "pi claude codex antigravity copilot accounts overlays"},
+	{id = "instructions", name = "Instructions", icon = "file_doc", words = "agents.md shared rules preview", scope = "Shared"},
+	{id = "tools", name = "Tool library", icon = "deck", words = "skills prompts extensions mods mcp", scope = "Global"},
+	{id = "templates", name = "Templates", icon = "file_package", scope = "Global"},
+	{id = "crew", name = "Crew & Subagents", icon = "chat", words = "profiles clone archive", scope = "Global"},
+	{id = "skills", name = "Skills", icon = "file_agent", words = "trust verify adopt", scope = "Global"},
+	{id = "atlas", name = "Atlas", group = "ATLAS & AUTOMATION", icon = "file_agent", words = "learning memory models", scope = "Global"},
+	{id = "jobs", name = "Job defaults", icon = "clock", words = "jobs automation limits", scope = "Global"},
+	{id = "machines", name = "Machines & SSH", group = "SYSTEM", icon = "file_shell", words = "remote hub"},
+	{id = "web", name = "Web & Phone", icon = "reveal", words = "browser pair push devices"},
+	{id = "safety", name = "Safety & Policies", icon = "mark_permission", words = "guardrails dials prompts"},
+	{id = "agent_access", name = "Agent Access", icon = "mark_auth", words = "grants delegation revoke"},
+	{id = "keyboard", name = "Keyboard & Menus", icon = "file_config", words = "keys shortcuts"},
+	{id = "edit_ui", name = "Edit UI", icon = "compose", words = "components override mods lua reload"},
+	{id = "updates", name = "Updates", icon = "refresh", words = "version signature"},
 }
-
--- Where a registry row sits: its id first, else its registry section.
 local PLACE_BY_ID = {
-	update_checks = "updates", setup = "general", shortcuts = "keyboard", control_token = "general",
-	dial_mods = "updates", dial_atlas_memory = "updates", dial_atlas_skills = "updates",
+	update_checks = "updates", setup = "general", subfolders = "general", shortcuts = "keyboard", control_token = "general",
+	dial_mods = "safety", dial_atlas_memory = "safety", dial_atlas_skills = "safety", confirm_policy = "safety", confirm_close = "safety",
 	web_access = "web", web_listen = "web", web_pair = "web", web_devices = "web",
 }
 local PLACE_BY_SECTION = {
-	appearance = "appearance", sessions = "general", notifications = "general", agents = "harnesses",
-	instructions = "instructions", subagents = "crew", skills = "tools", atlas = "atlas",
-	policies = "agent_access", jobs = "atlas", mods = "updates", machines = "machines", project = "tools",
+	appearance = "appearance", sessions = "browser", notifications = "notifications", agents = "harnesses",
+	atlas = "atlas", jobs = "jobs", mods = "safety", machines = "machines",
 }
+
+local function input(st, id, value, placeholder)
+	return ui.field{key = "input:" .. id, value = st.draft[id] or tostring(value or ""), placeholder = placeholder,
+		bg = "bg_field", h = 30, w = "grow", on_change = ui.intent("input", {id = id})}
+end
 
 -- a node whose optional children may be nil (`cond and ui.x{} or nil`): the nils are dropped,
 -- so no hole ever cuts a child list short
@@ -101,124 +93,6 @@ local CHOICE_ARG = {set_appearance = "mode", set_theme = "name", set_text_size =
 -- terminal text: 0 (the look's) or TERM_MIN..TERM_MAX points (set_terminal_text_size)
 local TERM_MIN, TERM_MAX = 9, 28
 
-local function control(r, web)
-	local locked = web and r.this_mac_only
-	local key = "control:" .. r.id
-	if r.kind == "switch" then
-		local on = r.value == true
-		local two = SWITCH_COMMANDS[r.command]
-		local act
-		if two then
-			act = deck.act(on and two.off or two.on, {})
-		else
-			act = deck.act(r.command, SWITCH_ARGS[r.command] and SWITCH_ARGS[r.command](r, not on) or {on = not on})
-		end
-		return ui.toggle{key = key, label = r.label, clip = true, on = on, disabled = locked, on_toggle = act}
-	elseif r.kind == "choice" then
-		local kids = {}
-		for i, c in ipairs(r.choices or {}) do
-			local name = string.lower(c.name)
-			kids[#kids + 1] = ui.button{key = "choice:" .. i, label = c.name, selected = r.value == name, disabled = locked,
-				on_press = deck.act(r.command, {[CHOICE_ARG[r.command] or "value"] = name})}
-		end
-		return ui.row{key = key, gap = 4, wrap = true, table.unpack(kids)}
-	elseif r.kind == "stepper" then
-		local v = tonumber(r.value) or 0
-		local less = v <= TERM_MIN and 0 or math.min(v - 1, TERM_MAX)
-		local more = v < TERM_MIN and TERM_MIN or math.min(v + 1, TERM_MAX)
-		return ui.row{key = key, gap = 4, align = "center",
-			ui.button{key = "less", label = "−", disabled = locked or v == 0, on_press = deck.act(r.command, {pt = less})},
-			ui.text{key = "value", v == 0 and "Default" or (tostring(v) .. " pt")},
-			ui.button{key = "more", label = "+", disabled = locked or v >= TERM_MAX, on_press = deck.act(r.command, {pt = more})},
-		}
-	end
-	if r.id == "subfolders" then
-		return ui.button{key = "open_subfolders", label = "Open…", h = 28, bg = "pop", border = "line",
-			disabled = web, on_press = ui.intent("folders")}
-	end
-	-- button, status, list, grid: the window's own action for the row (actions.odin); a row with
-	-- none has no button (never one that does nothing)
-	if (r.action or "") == "" then return nil end
-	local label = r.read_only and "Show" or "Open…"
-	return ui.button{key = key, label = label, h = 28, bg = "pop", border = "line", disabled = locked, on_press = native(r.action, {setting = r.id})}
-end
-
-local function row(r, web, show_section)
-	local badges = {}
-	if r.badge ~= nil and r.badge ~= "" then badges[#badges + 1] = ui.badge{key = "applies", r.badge, tone = "muted"} end
-	if r.this_mac_only then badges[#badges + 1] = ui.badge{key = "here", "Only you, at this Mac", tone = "secondary"} end
-	if r.read_only then badges[#badges + 1] = ui.badge{key = "ro", "Read-only", tone = "muted"} end
-	local value
-	if type(r.value) == "string" and r.value ~= "" and r.kind ~= "choice" then
-		value = ui.text{key = "value", r.value, tone = "secondary", lines = 1}
-	end
-	local inline = r.kind ~= "choice" and r.kind ~= "stepper"
-	local head = N(ui.column, {key = "head", gap = 4, w = inline and "grow" or nil},
-		N(ui.row, {key = "title", gap = 6, wrap = true},
-			ui.text{key = "label", (r.label:gsub("…$", "")), weight = "medium"},
-			show_section and ui.badge{key = "where", section_name(place(r)), tone = "muted"},
-			table.unpack(badges)),
-		(r.hint or "") ~= "" and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
-		value)
-	return N(inline and ui.row or ui.column, {key = "setting:" .. r.id, gap = inline and 12 or 4,
-		pad = {10, 4}, role = "listitem", label = r.label}, head, control(r, web))
-end
-
--- the rows of one section, under their cards, in the registry's order
-local function cards(p, sid)
-	local order, by = {}, {}
-	for _, r in ipairs(p.items) do
-		if place(r) == sid then
-			local c = r.card ~= "" and r.card or "_"
-			if not by[c] then by[c] = {}; order[#order + 1] = c end
-			by[c][#by[c] + 1] = r
-		end
-	end
-	local out = {}
-	for _, c in ipairs(order) do
-		local kids = {}
-		for _, r in ipairs(by[c]) do
-			if #kids > 0 then kids[#kids + 1] = ui.separator{key = "line:" .. r.id} end
-			kids[#kids + 1] = row(r, p.web, false)
-		end
-		out[#out + 1] = N(ui.column, {key = "card:" .. c, gap = 2, pad = 12, bg = "bg_panel", border = "line", radius = "radius.md", role = "group",
-			label = c ~= "_" and c or section_name(sid)},
-			c ~= "_" and ui.text{key = "title", c, weight = "semibold"},
-			table.unpack(kids))
-	end
-	return out
-end
-
-local function harness_cards(p)
-	local out = {}
-	for _, h in ipairs(p.harnesses) do
-		local state = h.installed and (h.version ~= "" and h.version or "Installed") or "Not installed"
-		out[#out + 1] = N(ui.row, {key = "harness:" .. h.id, gap = 6, align = "center", wrap = true, pad = {4, 8}},
-			ui.text{key = "name", h.name, weight = "medium"},
-			ui.badge{key = "state", state, tone = h.installed and "done" or "waiting"},
-			h.signed_out and ui.badge{key = "auth", "Signed out", tone = "error"},
-			#(h.accounts or {}) > 0 and ui.badge{key = "accounts", #h.accounts .. " account" .. (#h.accounts == 1 and "" or "s"), tone = "muted"},
-			(h.chosen or "") ~= "" and ui.text{key = "chosen", "New tabs: " .. h.chosen, tone = "secondary", lines = 1},
-			(h.plan or "") ~= "" and ui.badge{key = "plan", h.plan, tone = "muted"})
-	end
-	return ui.column{key = "harness-summary", gap = 2, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Harnesses",
-		ui.text{key = "title", "pi, Claude Code, Codex, Antigravity and Copilot", weight = "semibold"},
-		table.unpack(out),
-	}
-end
-
-local function looks(p)
-	local kids = {}
-	for _, l in ipairs(p.looks) do
-		kids[#kids + 1] = ui.button{key = "look:" .. l.id, label = l.name .. " (dark · light)", selected = l.current,
-			disabled = l.action == "", on_press = l.action ~= "" and native(l.action) or nil}
-	end
-	return ui.column{key = "looks", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Looks",
-		ui.text{key = "title", "Looks", weight = "semibold"},
-		ui.row{key = "list", gap = 4, wrap = true, table.unpack(kids)},
-	}
-end
-
 -- Settings › Machines: each machine's Connect (machine_connect: connect now, or Take back), Log in
 -- (machine_login, when its ssh wants a password), Open page (machine_open_page: a port of its own
 -- 127.0.0.1 in a browser tab here) and Remove (machine_remove: the core asks first). This Mac's
@@ -236,16 +110,20 @@ local function machines(p, st)
 				ui.badge{key = "status", m.status, tone = online and "done" or "muted"},
 				(m.version or "") ~= "" and ui.text{key = "version", m.version, tone = "muted"},
 				ui.spacer{key = "gap", grow = 1},
-				ui.button{key = "connect", label = online and "Reconnect" or "Connect", disabled = p.web,
+				ui.button{key = "connect", label = m.status == "taken" and "Take back" or (online and "Reconnect" or "Connect"), disabled = p.web,
 					on_press = deck.act("machine_connect", {no = m.no})},
 				m.status == "needs_login" and ui.button{key = "login", label = "Log in", disabled = p.web,
 					on_press = deck.act("machine_login", {no = m.no})},
 				ui.button{key = "page", label = paging and "Cancel" or "Open page…", disabled = p.web or not online,
 					on_press = ui.intent("page", {no = m.no})},
 				ui.button{key = "remove", label = "Remove", disabled = p.web, on_press = deck.act("machine_remove", {no = m.no})}),
+			not p.web and ui.row{key = "rename", gap = 6,
+				input(st, "machine:" .. m.no, m.name, "Machine name"),
+				ui.button{key = "rename", label = "Rename", on_press = deck.act("machine_rename", {no = m.no, name = st.draft["machine:" .. m.no] or m.name})},
+			},
 			paging and ui.row{key = "page_form", gap = 6, align = "center",
 				ui.field{key = "port", value = st.port, placeholder = "Port on " .. m.name .. " (e.g. 3000)", grow = 1, on_change = ui.intent("port")},
-				ui.button{key = "open", label = "Open", disabled = port == nil,
+				ui.button{key = "open", label = "Open", disabled = not port or port < 1 or port > 65535,
 					on_press = port and deck.act("machine_open_page", {no = m.no, port = port}) or nil},
 			})
 	end
@@ -260,7 +138,7 @@ local function web(p)
 		kids[#kids + 1] = N(ui.row, {key = "device:" .. d.id, gap = 6, align = "center"},
 			ui.text{key = "name", d.name ~= "" and d.name or d.id, weight = "medium"},
 			d.linked and ui.badge{key = "linked", "Connected", tone = "done"},
-			ui.button{key = "revoke", label = "Revoke", on_press = deck.act("web_revoke", {id = d.id})})
+			ui.button{key = "revoke", label = "Revoke", disabled = p.web, on_press = deck.act("web_revoke", {id = d.id})})
 	end
 	return ui.column{key = "web-status", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Web access",
 		N(ui.row, {key = "state", gap = 6},
@@ -281,10 +159,6 @@ local PHASE = {none = "Up to date", checking = "Checking…", downloading = "Dow
 local function updates(p)
 	local u, s = p.updates, p.safety
 	local phase = u.phase or "none"
-	local dials = {}
-	for _, d in ipairs({{"dial_mods", "Mods"}, {"dial_atlas_memory", "Atlas Memory"}, {"dial_atlas_skills", "Atlas Skills"}}) do
-		dials[#dials + 1] = ui.badge{key = d[1], d[2] .. ": " .. (s[d[1]] or "balanced"), tone = "secondary"}
-	end
 	local offer = u.offered and phase ~= "downloading" and phase ~= "ready"
 	return N(ui.column, {key = "update-status", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Updates"},
 		N(ui.row, {key = "version", gap = 6, wrap = true},
@@ -302,34 +176,7 @@ local function updates(p)
 			offer and ui.button{key = "later", label = "Later", on_press = deck.act("update_later", {})},
 			offer and ui.button{key = "skip", label = "Skip this version", on_press = deck.act("update_skip", {})},
 			(phase == "ready" and u.can_install) and ui.button{key = "install", label = "Restart to update", on_press = deck.act("update_install", {})}),
-		ui.row{key = "dials", gap = 4, wrap = true, table.unpack(dials)},
 		(s.mods_paused or s.learning_paused) and ui.badge{key = "paused", "Paused by you", tone = "waiting"})
-end
-
-local function crew(p)
-	local kids = {}
-	for _, t in ipairs(p.tools) do
-		if t.kind == "subagents" then
-			local g = t.global or {}
-			kids[#kids + 1] = ui.row{key = "crew:" .. t.id, gap = 6, align = "center",
-				ui.text{key = "name", t.name, weight = "medium"},
-				ui.badge{key = "source", g.source or "", tone = "muted"},
-				ui.toggle{key = "on", label = "On by default", on = g.on == true, disabled = t.locked,
-					on_toggle = deck.act("catalog_set_activation", {project_id = 0, tool_id = t.id, mode = g.on and "off" or "on"})},
-			}
-		end
-	end
-	if #kids == 0 then kids[1] = ui.text{key = "none", "No subagents in the library", tone = "muted"} end
-	return {ui.column{key = "crew-list", gap = 2, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Crew", table.unpack(kids)}}
-end
-
-local function browser()
-	return {ui.column{key = "browser-info", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Browser & Apps",
-		ui.text{key = "about", "Browser and app tabs open beside terminals; their controls live in each tab.", wrap = true},
-		ui.row{key = "actions", gap = 4,
-			ui.button{key = "browser", label = "Open a browser tab", on_press = deck.act("browser_open", {})},
-		},
-	}}
 end
 
 -- Keyboard & Menus: each menu's shortcuts, as the menu bar has them (the window's: none on the web)
@@ -350,50 +197,6 @@ local function shortcuts(p)
 	return out
 end
 
--- one section's content
-local function section(p, sid, st)
-	if sid == "instructions" then return {ui.use("deckhand.instructions", {key = "instructions"})} end
-	if sid == "tools" then
-		return {ui.use("deckhand.tools", {key = "tools"}), ui.use("deckhand.templates", {key = "templates"})}
-	end
-	if sid == "agent_access" then return {ui.use("deckhand.agent_access", {key = "agent_access"})} end
-	if sid == "edit_ui" then return {ui.use("deckhand.edit_ui", {key = "edit_ui"})} end
-	if sid == "crew" then return crew(p) end
-	if sid == "browser" then return browser() end
-	local out = {}
-	if sid == "harnesses" then out[#out + 1] = harness_cards(p) end
-	if sid == "appearance" then out[#out + 1] = looks(p) end
-	if sid == "machines" then out[#out + 1] = machines(p, st) end
-	if sid == "web" then out[#out + 1] = web(p) end
-	if sid == "updates" then out[#out + 1] = updates(p) end
-	for _, c in ipairs(cards(p, sid)) do out[#out + 1] = c end
-	if sid == "keyboard" then for _, c in ipairs(shortcuts(p)) do out[#out + 1] = c end end
-	return out
-end
-
--- the search: every matching setting (with its section) and every matching section
-local function results(p, q)
-	local words = split(q)
-	local secs, rows = {}, {}
-	for _, s in ipairs(SECTIONS) do
-		if matches(words, s.name, s.words) then
-			secs[#secs + 1] = ui.button{key = "goto:" .. s.id, label = s.name, on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
-		end
-	end
-	local secnames = {}
-	for _, s in ipairs(p.sections) do secnames[s.id] = s.name .. " " .. (s.keywords or "") end
-	for _, r in ipairs(p.items) do
-		if matches(words, r.label, r.hint, r.keywords, r.card, section_name(place(r)), secnames[r.section] or "") then
-			rows[#rows + 1] = row(r, p.web, true)
-		end
-	end
-	return N(ui.column, {key = "results", gap = 6, role = "region", label = "Search results"},
-		ui.text{key = "count", (#rows) .. " of " .. p.count .. " settings", tone = "muted", live = "polite"},
-		#secs > 0 and ui.row{key = "sections", gap = 4, wrap = true, table.unpack(secs)},
-		ui.column{key = "rows", gap = 2, role = "list", table.unpack(rows)},
-		(#rows == 0 and #secs == 0) and ui.text{key = "none", "Nothing matches", tone = "muted"})
-end
-
 local function folders(st)
 	if not st.folders then return false end
 	local choices = {}
@@ -405,92 +208,441 @@ local function folders(st)
 	return ui.menu{key = "folder_menu", label = "Change subfolder", w = 190, on_toggle = ui.intent("folders"), table.unpack(choices)}
 end
 
-local function header(p, st)
-	return ui.row{key = "header", gap = 6, align = "center", pad = {6, 8},
-		ui.field{key = "search", bg = "bg_field", h = 33, value = st.query, placeholder = "Search " .. p.count .. " settings", grow = 1, on_change = ui.intent("search")},
-		ui.button{key = "esc", label = "Esc", desc = "Back one layer", on_press = ui.intent("back")},
+local function local_only()
+	return ui.text{key = "here", "Only you, at this Mac", tone = "muted", wrap = true}
+end
+
+local function save_field(st, id, label, value, cmd, arg, args)
+	local text = st.draft[id] or tostring(value or "")
+	local numeric = cmd == "set_job_limits"
+	local number = numeric and tonumber(text)
+	local money = id == "max_cost" or id == "day" or id == "week" or id == "month"
+	local bad = numeric and (not number or number < 0 or number == math.huge or (not money and number % 1 ~= 0))
+	args = args or {}
+	args[arg] = number or text
+	return ui.row{key = "control:" .. id, gap = 6, align = "center",
+		numeric and ui.text{key = "label", label, w = "40%", wrap = true} or false,
+		input(st, id, value, label),
+		ui.button{key = "save:" .. id, label = "Save", h = 29, disabled = bad, bg = "sel", fg = "hi",
+			on_press = not bad and deck.act(cmd, args) or nil},
 	}
+end
+
+local function title(value)
+	return (tostring(value):gsub("^%l", string.upper):gsub("_", " "))
+end
+
+local function segments(id, values, current, action, disabled)
+	local kids = {}
+	for _, v in ipairs(values or {}) do
+		local label = type(v) == "number" and (v == 0 and "Unlimited" or v .. " days") or title(v)
+		kids[#kids + 1] = ui.button{key = id .. ":" .. v, label = label, h = 27, pad = {0, 8}, disabled = disabled,
+			selected = current == v, bg = current == v and "sel" or "bg_field", fg = current == v and "hi" or "muted", on_press = action(v)}
+	end
+	return ui.row{key = "choices:" .. id, gap = 2, pad = 2, wrap = true, bg = "bg_field", radius = "radius.md", table.unpack(kids)}
+end
+
+local function rules(p, close)
+	local rows = {}
+	local key = close and "close_confirm" or "confirm_policy"
+	for _, item in ipairs(p.settings[key] or {}) do
+		local id = close and item.tab_kind or item.caller .. ":" .. item.class
+		rows[#rows + 1] = ui.row{key = id, gap = 6, wrap = true, align = "center",
+			ui.text{key = "label", close and title(id) or title(item.caller) .. " · " .. title(item.class), w = "grow", wrap = true},
+			segments(id, p.choices[key], item.rule or item.mode, function(v)
+				if close then return deck.act("set_close_confirm", {tab_kind = item.tab_kind, rule = v}) end
+				return deck.act("set_confirm_policy", {caller = item.caller, class = item.class, mode = v})
+			end, p.web and not close),
+		}
+	end
+	return ui.column{key = key, gap = 4, table.unpack(rows)}
+end
+
+local function notifications(p)
+	local rows = {ui.row{key = "head", gap = 4,
+		ui.text{key = "kind", "Activity", w = "grow"}, ui.text{key = "bell", "Bell", w = 48},
+		ui.text{key = "os", "OS", w = "30%"}, ui.text{key = "sound", "Sound", w = "24%"}}}
+	for _, row in ipairs(p.settings.notifications or {}) do
+		local function cycle(key, arg, width)
+			local options = p.choices[key] or {}
+			local next_value = options[1]
+			for i, v in ipairs(options) do if v == row[key] then next_value = options[i + 1] or options[1] end end
+			return ui.button{key = key .. ":" .. row.kind, label = title(row[key]),
+				w = width, h = 29, bg = "pop", border = "line", disabled = p.web or not next_value,
+				on_press = deck.act("set_notifications", {[arg] = {[row.kind] = next_value}})}
+		end
+		rows[#rows + 1] = ui.row{key = row.kind, gap = 4, align = "center",
+			ui.text{key = "kind", title(row.kind), w = "grow"},
+			ui.toggle{key = "bell:" .. row.kind, label = title(row.kind) .. " bell", clip = true, w = 48, disabled = p.web,
+				on = row.bell, on_toggle = deck.act("set_notifications", {[row.kind] = not row.bell})},
+			cycle("os", "macos", "30%"), cycle("sound", "sound", "24%"),
+		}
+	end
+	return ui.column{key = "grid", gap = 6, table.unpack(rows)}
+end
+
+local function accounts(p, st, harness)
+	if p.web then return local_only() end
+	local rows = {}
+	if harness == "claude" then
+		for i, a in ipairs(p.settings.claude_accounts or {}) do
+			local key = "account:" .. a.id
+			rows[#rows + 1] = ui.column{key = "account:" .. i, gap = 5,
+				ui.row{key = "head", gap = 6, align = "center", wrap = true,
+					ui.text{key = "name", a.name, weight = "medium", w = "grow"},
+					ui.button{key = "default:" .. a.id, label = a.is_default and "Default" or "Set default", disabled = a.is_default,
+						on_press = deck.act("set_claude_account_default", {account = a.id})},
+					ui.button{key = "remove", label = "Remove", on_press = deck.act("remove_claude_account", {account = a.id})}},
+				ui.row{key = "rename", gap = 6, input(st, key, a.name, "Account name"),
+					ui.button{key = "rename", label = "Rename", on_press = deck.act("rename_claude_account", {account = a.id, label = st.draft[key] or a.name})}},
+			}
+		end
+	end
+	local dir, label = harness .. "_dir", harness .. "_label"
+	local args = {dir = st.draft[dir], label = st.draft[label]}
+	if harness ~= "agy" then args.harness = harness end
+	rows[#rows + 1] = ui.column{key = "new", gap = 5,
+		input(st, dir, "", "Account folder"), ui.row{key = "add", gap = 6, input(st, label, "", "Optional name"),
+			ui.button{key = "add", label = "Add account", bg = "sel", disabled = (args.dir or "") == "",
+				on_press = deck.act(harness == "agy" and "add_antigravity_account" or "add_claude_account", args)}}}
+	return ui.column{key = "accounts", gap = 12, table.unpack(rows)}
+end
+
+local function integrations(p, harness, mcp)
+	local rows = {}
+	for i, x in ipairs((mcp and p.settings.mcp_servers or p.settings.plugins) or {}) do
+		if x.harness == harness then
+			local state = mcp and (x.transport or "") or (x.enabled and "Enabled" or "Disabled")
+			rows[#rows + 1] = ui.row{key = "item:" .. i, gap = 6, wrap = true,
+				ui.text{key = "name", x.name, weight = "medium"}, ui.text{key = "account", x.account or "", tone = "muted"},
+				state ~= "" and ui.badge{key = "state", state, tone = "secondary"} or false}
+		end
+	end
+	if #rows == 0 then return ui.text{key = "none", "None configured", tone = "muted"} end
+	return ui.column{key = "integrations", gap = 6, table.unpack(rows)}
+end
+
+local function model(p, st, r)
+	local chat = r.id == "atlas_model"
+	local command = chat and "set_agent_model" or (r.id == "review_model" and "set_atlas_model" or "set_investigator_model")
+	local current = chat and (r.value or "") or p.settings[r.id == "review_model" and "learning_model" or "investigator_model"] or ""
+	local open = st.model == r.id
+	local rows = {}
+	if open then
+		local function option(key, id)
+			return ui.menu_item{key = key, label = id == "" and "Default" or id, h = 28, selected = current == id,
+				on_press = ui.intent("model", {command = command, model = id})}
+		end
+		rows[1] = option("default", "")
+		for i, m in ipairs(p.choices.models or {}) do rows[#rows + 1] = option("model:" .. i, m.id) end
+	end
+	return ui.column{key = "model", gap = 4,
+		ui.button{key = "control:" .. r.id, label = current ~= "" and current or "Default", icon = "chevron_down", h = 29,
+			bg = "pop", border = "line", disabled = not chat and p.web, on_press = ui.intent("model", {id = r.id})},
+		open and ui.scroll{key = "choices", max_h = 180, ui.menu{key = "models", table.unpack(rows)}} or false}
+end
+
+local function pairing(p)
+	if p.web then return local_only() end
+	local reply = p.result
+	local data = reply.command == "web_pair" and reply.ok and reply.data or {}
+	local remaining = p.now and data["until"] and data["until"] - p.now or data.expires_in or 0
+	local expiry = data["until"] and string.format(" · %02d:%02d UTC", data["until"] // 3600 % 24, data["until"] // 60 % 60) or ""
+	return ui.column{key = "pairing", gap = 8,
+		ui.button{key = "control:web_pair", label = "Pair a browser", bg = "sel", fg = "hi", h = 30,
+			disabled = not p.web_access.listening, on_press = deck.act("web_pair", {})},
+		data.code and remaining > 0 and ui.column{key = "code", bg = "sel", radius = "radius.md", pad = 14, gap = 6,
+			ui.text{key = "title", "ONE-TIME PAIRING CODE", tone = "secondary"},
+			ui.text{key = "pair-code", tostring(data.code), weight = "bold", fg = "hi"},
+			ui.text{key = "address", data.address or "", wrap = true},
+			ui.text{key = "expiry", (p.now and "Expires in " or "Valid for ") .. remaining .. " seconds" .. expiry, tone = "secondary"}} or false,
+		reply.command == "web_pair" and not reply.ok and ui.text{key = "error", reply.error or "Pairing failed", tone = "error", wrap = true} or false}
+end
+
+local LIMITS = {{"max_cost", "Per run ($)"}, {"timeout", "Timeout (seconds)"}, {"max_turns", "Turns"}, {"day", "Daily ($)"},
+	{"week", "Weekly ($)"}, {"month", "Monthly ($)"}, {"concurrency", "Concurrent runs"}, {"loop_calls", "Loop calls"},
+	{"stall", "Stall threshold"}, {"fail_pause", "Pause after failures"}}
+local ACTION_LABELS = {control_token = "Copy", main_folder = "Choose folder…", chats_dir = "Choose folder…", rescan = "Rescan",
+	refresh_shell_env = "Refresh", reload_all_pi = "Reload", restart_all_claude = "Restart", jobs = "Show jobs"}
+
+local function control(p, st, r)
+	local id, cmd = r.id, r.command
+	local locked = p.web and r.this_mac_only
+	local key = "control:" .. id
+	local harness = id:match("^(%w+)_")
+	if r.kind == "switch" then
+		local on, two = r.value == true, SWITCH_COMMANDS[cmd]
+		local act = two and deck.act(on and two.off or two.on, {}) or deck.act(cmd, SWITCH_ARGS[cmd] and SWITCH_ARGS[cmd](r, not on) or {on = not on})
+		return ui.toggle{key = key, label = r.label, clip = true, w = 44, on = on, disabled = locked, on_toggle = act}
+	elseif r.kind == "choice" then
+		local kids = {}
+		for i, c in ipairs(r.choices or {}) do
+			local value = c.action:match("^[^_]+_(.+)$")
+			kids[#kids + 1] = ui.button{key = id == "look" and "look:" .. value or "choice:" .. i, label = c.name, h = 28, pad = {0, 8}, selected = r.value == value,
+				bg = r.value == value and "sel" or "bg_field", disabled = locked, on_press = deck.act(cmd, {[CHOICE_ARG[cmd]] = value})}
+		end
+		return ui.row{key = key, gap = 3, wrap = true, table.unpack(kids)}
+	elseif r.kind == "stepper" then
+		local v = tonumber(r.value) or 0
+		return ui.row{key = key, gap = 6, align = "center",
+			ui.button{key = "less", label = "−", disabled = locked or v == 0, on_press = deck.act(cmd, {pt = v <= TERM_MIN and 0 or math.min(v - 1, TERM_MAX)})},
+			ui.text{key = "value", v == 0 and "Default" or (v .. " pt")},
+			ui.button{key = "more", label = "+", disabled = locked or v >= TERM_MAX, on_press = deck.act(cmd, {pt = v < TERM_MIN and TERM_MIN or math.min(v + 1, TERM_MAX)})}}
+	elseif cmd == "set_harness_flags" then
+		if p.web or not p.flags then return local_only() end
+		return save_field(st, id, "Default flags", p.flags[harness], cmd, "flags", {harness = harness})
+	elseif cmd == "set_safety_dial" then
+		return segments(id, p.choices.safety, p.safety[id], function(v) return deck.act(cmd, {area = id:sub(6), level = v}) end, p.web)
+	elseif id == "confirm_policy" or id == "confirm_close" then
+		if p.web and id == "confirm_policy" then return local_only() end
+		return rules(p, id == "confirm_close")
+	elseif id == "notify_grid" then return notifications(p)
+	elseif id == "agent_name" then return save_field(st, id, "Atlas", p.settings.agent_name, cmd, "name")
+	elseif id == "atlas_model" or id == "review_model" or id == "investigator_model" then return model(p, st, r)
+	elseif id == "memory_fts_retention_days" then
+		return segments(id, p.choices.memory_fts_retention, p.settings.memory_fts_retention, function(v) return deck.act(cmd, {days = v}) end, p.web)
+	elseif id == "job_limits" then
+		local rows = {}
+		for _, x in ipairs(LIMITS) do rows[#rows + 1] = save_field(st, x[1], x[2], (p.settings.job_limits or {})[x[1]] or 0, "set_job_limits", x[1]) end
+		return ui.column{key = key, gap = 6, table.unpack(rows)}
+	elseif id == "pi_path" or id == "web_listen" then
+		if p.web then return local_only() end
+		return save_field(st, id, r.label, p.settings[id], cmd, id == "pi_path" and "path" or "address")
+	elseif id == "web_pair" then return pairing(p)
+	elseif id == "web_devices" then return web(p)
+	elseif id == "machine_add" then
+		if p.web then return local_only() end
+		return ui.column{key = "machine-form", gap = 5, input(st, "machine_name", "", "Machine name"),
+			ui.row{key = "address", gap = 5, input(st, "target", "", "user@host or SSH alias"),
+				ui.button{key = key, label = "Add machine", h = 30, bg = "sel", disabled = (st.draft.target or "") == "",
+					on_press = deck.act("machine_add", {target = st.draft.target, name = st.draft.machine_name})}}}
+	elseif id == "machines" then return machines(p, st)
+	elseif id:match("_accounts$") then return accounts(p, st, harness)
+	elseif id:match("_plugins$") then return integrations(p, harness, false)
+	elseif id == "claude_mcp" then return integrations(p, harness, true)
+	elseif r.kind == "status" then
+		for _, h in ipairs(p.settings.harnesses or {}) do if h.id == harness then
+			local state = h.installed and ((h.version or "") ~= "" and h.version or "Installed") or "Not installed"
+			return N(ui.row, {key = key, gap = 6, wrap = true, align = "center"},
+				ui.badge{key = "state", state, tone = h.installed and "done" or "waiting"},
+				h.signed_out and ui.badge{key = "auth", "Signed out", tone = "error"},
+				(h.plan or "") ~= "" and ui.badge{key = "plan", h.plan, tone = "secondary"},
+				h.update_available and ui.badge{key = "available", "Update available", tone = "waiting"},
+				h.id == "agy" and (not h.installed or h.update_available) and ui.button{key = "install", label = h.installed and "Update" or "Install",
+					disabled = p.web, on_press = deck.act("install_agy", {})})
+		end end
+	elseif id == "setup" then return ui.button{key = key, label = "Set up…", h = 29, bg = "sel", disabled = p.web, on_press = native("setup")}
+	elseif id == "shortcuts" and #p.menus > 0 then return ui.button{key = key, label = st.hide_keys and "Show shortcuts" or "Hide shortcuts", on_press = ui.intent("keys")}
+	elseif id == "subfolders" then return ui.button{key = "open_subfolders", label = "Change…", disabled = p.web, on_press = ui.intent("folders")}
+	elseif ACTION_LABELS[id] and (r.action or "") ~= "" then
+		return ui.button{key = key, label = ACTION_LABELS[id], h = 29, bg = "pop", border = "line", disabled = locked, on_press = native(r.action, {setting = id})}
+	end
+end
+
+local function scope(p, sid)
+	for _, s in ipairs(SECTIONS) do if s.id == sid then
+		local suffix = (sid == "tools" or sid == "instructions") and p.project ~= "" and " + " .. p.project or ""
+		return (s.scope or "This Mac") .. suffix
+	end end
+	return "This Mac"
+end
+
+local function row(p, st, r, search)
+	local sid = place(r)
+	local inline = r.kind == "switch" or r.kind == "stepper" or r.kind == "status" or ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders"
+	local highlighted = st.highlight == r.id
+	local jump = search and ui.intent("section", {id = sid, highlight = r.id, shortcuts = p.start ~= nil}) or nil
+	local head = N(ui.column, {key = "head", gap = 4, w = (inline or search) and "grow" or nil, on_press = jump},
+		N(ui.row, {key = "title", gap = 6, wrap = true},
+			ui.text{key = "label", (r.label:gsub("…$", "")), weight = "semibold"},
+			(r.badge or "") ~= "" and ui.badge{key = "applies", r.badge, tone = "muted"},
+			r.this_mac_only and (search or p.web) and local_only()),
+		search and ui.text{key = "where", section_name(sid) .. " · " .. scope(p, sid), fg = "hi"},
+		(r.hint or "") ~= "" and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
+		not search and ACTION_LABELS[r.id] and type(r.value) == "string" and r.value ~= "" and ui.text{key = "value", r.value, tone = "secondary", wrap = true})
+	local c = (not search or r.kind == "switch") and control(p, st, r)
+	return N((inline or search) and ui.row or ui.column, {key = "setting:" .. r.id, gap = 9, pad = {11, 6},
+		align = (inline or search) and "center" or nil, bg = highlighted and "sel" or nil, radius = "radius.md", role = "listitem", label = r.label},
+		head, c, search and ui.button{key = "jump:" .. r.id, label = "›", on_press = jump})
+end
+
+local function cards(p, st, sid)
+	local order, by = {}, {}
+	for _, r in ipairs(p.items) do if place(r) == sid then
+		local c = r.card or ""
+		if not by[c] then by[c] = {}; order[#order + 1] = c end
+		local list = by[c]
+		if r.id == st.highlight then
+			table.insert(list, 1, r)
+			for i, name in ipairs(order) do if name == c then table.remove(order, i); break end end
+			table.insert(order, 1, c)
+		else list[#list + 1] = r end
+	end end
+	local out = {}
+	for _, c in ipairs(order) do
+		local kids = {}
+		for _, r in ipairs(by[c]) do
+			if #kids > 0 then kids[#kids + 1] = ui.separator{key = "line:" .. r.id} end
+			kids[#kids + 1] = row(p, st, r, false)
+		end
+		if c == "Codex" then
+			kids[#kids + 1] = ui.text{key = "mcp", "MCP servers", weight = "semibold"}
+			kids[#kids + 1] = integrations(p, "codex", true)
+		end
+		out[#out + 1] = N(ui.column, {key = "card:" .. c, gap = 2, pad = 10, bg = "bg_panel", border = "line", radius = "radius.md", role = "group",
+			label = c ~= "" and c or section_name(sid)}, c ~= "" and ui.text{key = "title", c:upper(), tone = "muted", weight = "medium"}, table.unpack(kids))
+	end
+	return out
+end
+
+local COMPONENT = {tools = "tools", instructions = "instructions", templates = "templates", agent_access = "agent_access",
+	edit_ui = "edit_ui", skills = "settings_skills", crew = "settings_crew"}
+local function section(p, sid, st)
+	local out = {}
+	if sid ~= "tools" then out[1] = ui.text{key = "title", section_name(sid), role = "heading", weight = "bold"} end
+	if COMPONENT[sid] then
+		out[#out + 1] = ui.use("deckhand." .. COMPONENT[sid], {key = sid, grow = 1})
+		return out
+	end
+	if sid == "harnesses" then
+		out[#out + 1] = ui.row{key = "harness-summary", ui.text{key = "title", "pi, Claude Code, Codex, Antigravity and Copilot", tone = "muted", wrap = true}}
+	elseif sid == "updates" then out[#out + 1] = updates(p)
+	elseif sid == "inspector" then
+		out[#out + 1] = ui.column{key = "layout", pad = 12, gap = 10, bg = "bg_panel", border = "line", radius = "radius.md",
+			ui.toggle{key = "show", label = "Show Inspector", on = p.inspector, on_toggle = deck.act("set_layout", {right_open = not p.inspector})},
+			ui.text{key = "width", "Inspector width · " .. p.width .. " px", tone = "muted"},
+			segments("width", {"240", "284", "320", "400", "480"}, tostring(p.width), function(v) return deck.act("set_layout", {right_width = tonumber(v)}) end),
+			ui.button{key = "reset", label = "Reset panel folds & width", on_press = ui.intent("reset")}}
+	end
+	for _, c in ipairs(cards(p, st, sid)) do out[#out + 1] = c end
+	if sid == "keyboard" and not st.hide_keys then for _, c in ipairs(shortcuts(p)) do out[#out + 1] = c end
+	elseif sid == "browser" then
+		out[#out + 1] = ui.column{key = "apps", gap = 7, pad = 12, bg = "bg_panel", radius = "radius.md",
+			ui.button{key = "open_subfolders", label = "Change subfolder…", icon = "folder", disabled = p.web, on_press = ui.intent("folders")},
+			ui.text{key = "label", "Browser & apps", weight = "semibold"},
+			ui.row{key = "browser", gap = 6, input(st, "url", "", "Web address"),
+				ui.button{key = "open", label = "Open browser tab", on_press = deck.act("browser_open", {url = (st.draft.url or "") ~= "" and st.draft.url or "about:blank"})}},
+			ui.row{key = "app", gap = 6, input(st, "app", "", "Declared app name"),
+				ui.button{key = "open", label = "Open app tab", disabled = (st.draft.app or "") == "", on_press = deck.act("new_app_tab", {name = st.draft.app})}}}
+	elseif sid == "harnesses" then out[#out + 1] = ui.use("deckhand.settings_overlays", {key = "overlays"})
+	elseif sid == "safety" then out[#out + 1] = ui.use("deckhand.settings_policies", {key = "policies"})
+	elseif sid == "machines" and #p.items == 0 then out[#out + 1] = machines(p, st) end
+	return out
+end
+
+local function results(p, st)
+	local words, secs, rows = split(st.query), {}, {}
+	for _, s in ipairs(SECTIONS) do if matches(words, s.name, s.words or "") then
+		secs[#secs + 1] = ui.button{key = "goto:" .. s.id, label = s.name, icon = s.icon, on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
+	end end
+	for _, r in ipairs(p.items) do
+		if matches(words, r.label, r.hint or "", r.keywords or "", r.card or "", section_name(place(r))) then rows[#rows + 1] = row(p, st, r, true) end
+	end
+	return N(ui.column, {key = "results", gap = 6, role = "region", label = "Search results"},
+		ui.text{key = "count", #rows .. " of " .. p.count .. " settings", tone = "muted", live = "polite"},
+		#secs > 0 and ui.row{key = "sections", gap = 4, wrap = true, table.unpack(secs)},
+		ui.column{key = "rows", gap = 2, role = "list", table.unpack(rows)},
+		(#rows == 0 and #secs == 0) and ui.text{key = "none", "Nothing matches", tone = "muted"})
+end
+
+local function search(st)
+	return ui.row{key = "header", gap = 6, pad = {0, 7}, h = 33, align = "center", bg = "bg_field", border = "line", radius = "radius.md",
+		ui.icon{key = "icon", name = "search", fg = "muted"},
+		ui.field{key = "search", bg = "bg_field", border = "bg_field", value = st.query, placeholder = "Search settings", w = "grow", on_change = ui.intent("search")}}
+end
+
+local function dialog(p, st, compact)
+	local sec = p.start or st.section
+	local searching, rail = st.query ~= "", {}
+	local list = compact and not st.picked and not p.start and not searching
+	if not compact or list then
+		for _, s in ipairs(SECTIONS) do
+			if s.group then rail[#rail + 1] = ui.text{key = "group:" .. s.id, s.group, pad = {6, 7}, weight = "medium", tone = "muted"} end
+			local active = not searching and sec == s.id
+			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, icon = s.icon, w = "grow", h = 29, pad = {0, 8}, radius = "radius.md",
+				label = s.name, active = active, bg = active and "sel" or nil, fg = active and "hi" or "fg",
+				on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
+		end
+	end
+	local body = list and rail or (searching and {results(p, st)} or section(p, sec, st))
+	local close = ui.intent("close")
+	local back = ui.intent("back")
+	local content = sec == "tools" and not searching and not list and ui.column or ui.scroll
+	return ui.dialog{key = "settings", label = "Settings", modal = true, gap = 1, pad = 1, w = compact and "grow" or (sec == "tools" and 1120 or 960),
+		grow = 1, bg = "pop", role = "dialog", on_toggle = back,
+		ui.row{key = "header", gap = 8, align = "center", pad = {7, 14}, h = 49,
+			(st.picked or searching) and ui.button{key = "back", label = "‹ Settings", fg = "hi", on_press = back} or false,
+			ui.text{key = "breadcrumb", list and "Settings" or ((compact and "" or "Settings / ") .. (searching and "Search" or section_name(sec))), weight = "semibold", w = "grow", clip = true},
+			ui.badge{key = "scope-tag", searching and "All scopes" or scope(p, sec), fg = "hi"},
+			ui.button{key = "esc", label = "✕", h = 30, w = 32, pad = {0, 6}, on_press = close}},
+		ui.separator{key = "top"}, folders(st),
+		compact and ui.column{key = "nav", search(st)} or false,
+		ui.row{key = "body", grow = 1, gap = 0, align = "stretch",
+			not compact and ui.column{key = "nav", w = 220, pad = 10, gap = 7, bg = "bg_sidebar",
+				search(st), ui.scroll{key = "rail", grow = 1, gap = 1, role = "tablist", label = "Settings sections", table.unpack(rail)}} or false,
+			not compact and ui.separator{key = "rail_line"} or false,
+			content{key = "content", grow = 1, pad = compact and 8 or 20, gap = compact and 6 or 13, role = "main", label = section_name(sec), table.unpack(body)}},
+		ui.separator{key = "bottom"},
+		ui.row{key = "footer", pad = {8, 15}, align = "center", gap = 6,
+			ui.text{key = "origin", "Return to " .. p.origin, tone = "muted", w = "grow", clip = true},
+			ui.button{key = "done", label = "Done", h = 30, pad = {0, 12}, bg = "bg_panel", border = "line", radius = "radius.md", on_press = close}}}
 end
 
 return ui.component{
 	id = "deckhand.settings",
-	state = {schema = 1, defaults = {section = "general", query = "", picked = false, folders = false, page_for = 0, port = ""}, persist = {"section"}},
+	state = {schema = 1, defaults = {section = "general", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}},
 	select = function(v)
-		local s, c, t, w = v.settings or {}, v.client or {}, v.tools or {}, v.window or {}
-		local items = s.items or {}
-		return {
-			start = (v.status or {}).focus_widget == "shortcuts" and "keyboard" or nil,
-			items = items, sections = s.sections or {}, count = s.count or #items, looks = s.looks or {},
-			harnesses = s.harnesses or {}, machines = s.machines or {}, web_access = s.web or {},
-			safety = s.safety or {}, updates = s.updates or {}, web = c.platform == "web",
-			tools = (t.catalog or {}).items or {}, menus = w.menus or {},
-		}
-	end,
-	render = function(p, st, ctx)
-		local rail = {}
-		local sec = p.start or st.section
-		for _, s in ipairs(SECTIONS) do
-			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, w = "grow", h = 32, label = s.name, active = st.query == "" and sec == s.id,
-				bg = st.query == "" and sec == s.id and "sel" or nil,
-				on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
+		local s, t, status = v.settings or {}, v.tools or {}, v.status or {}
+		local remote = (v.client or {}).platform ~= "macos"
+		local w = not remote and v.window or {}
+		local project = (t.project or {}).label or ""
+		local origin = project ~= "" and project or "workspace"
+		for _, x in ipairs((v.sessions or {}).open or {}) do
+			if x.id == status.current_session and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
 		end
-		local body = st.query ~= "" and {results(p, st.query)} or section(p, sec, st)
-		return ui.dialog{key = "settings", title = "Settings", modal = true, w = 1000, grow = 1, bg = "pop", role = "dialog",
-			header(p, st), folders(st),
-			ui.row{key = "body", grow = 1, gap = 0, align = "start",
-				-- the sections down the side (a column of tabs; ↑ ↓ move along it)
-				ui.focus_group{key = "rail", w = 246, h = "grow", pad = 10, dir = "column", nav = "vertical", role = "tablist", label = "Settings sections",
-					bg = "bg_sidebar", table.unpack(rail)},
-				ui.separator{key = "rail_line"},
-				ui.scroll{key = "content", grow = 1, pad = 18, gap = 12, role = "main", label = section_name(sec), table.unpack(body)},
-			},
-		}
-	end,
-	compact = function(p, st, ctx)
-		local body
-		if st.query ~= "" then
-			body = {results(p, st.query)}
-		elseif not st.picked and not p.start then
-			body = {}
-			for _, s in ipairs(SECTIONS) do
-				body[#body + 1] = ui.button{key = "section:" .. s.id, label = s.name, on_press = ui.intent("section", {id = s.id})}
-			end
-		else
-			local sec = p.start or st.section
-			body = section(p, sec, st)
-			table.insert(body, 1, ui.text{key = "title", section_name(sec), weight = "semibold", wrap = true})
+		for _, x in ipairs((v.tabs or {}).items or {}) do
+			if x.id == status.active_tab and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
 		end
-		return ui.dialog{key = "settings", title = "Settings", modal = true, grow = 1, bg = "bg_elevated",
-			header(p, st), folders(st),
-			ui.scroll{key = "content", grow = 1, pad = 8, gap = 6, table.unpack(body)},
-		}
+		return {start = status.focus_widget == "shortcuts" and "keyboard" or nil, project = project, origin = origin,
+			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
+			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, updates = s.updates or {},
+			web = remote, menus = w.menus or {}, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
+			inspector = status.right_open == true, width = status.right_width or 284}
 	end,
+	render = function(p, st) return dialog(p, st, false) end,
+	compact = function(p, st) return dialog(p, st, true) end,
 	intents = {
+		keys = function(st) st.hide_keys = not st.hide_keys end,
 		folders = function(st, a)
 			st.folders = not st.folders
 			if a.folder then deck.actions.dispatch(native("folder_change", {folder = a.folder})) end
 		end,
 		section = function(st, a)
-			st.section, st.query, st.picked = a.id, "", true
-			-- opened as Shortcuts: a section picked is ordinary Settings again
+			st.section, st.query, st.picked, st.highlight, st.model, st.folders = a.id, "", true, a.highlight, nil, false
 			if a.shortcuts then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
 		end,
-		search = function(st, a) st.query = a.value or "" end,
-		-- a machine's Open page…: its port field (again: closed)
+		input = function(st, a) st.draft[a.id] = a.value or "" end,
+		search = function(st, a) st.query, st.highlight = a.value or "", nil end,
 		page = function(st, a)
 			if st.page_for == a.no then st.page_for = 0 else st.page_for, st.port = a.no or 0, "" end
 		end,
 		port = function(st, a) st.port = a.value or "" end,
-		-- Esc: the search, then the section (compact: back to the list), then Settings itself
+		model = function(st, a)
+			if a.command then deck.actions.dispatch(deck.act(a.command, {model = a.model})) end
+			if st.model == a.id then st.model = nil else st.model = a.id end
+		end,
+		reset = function()
+			for _, id in ipairs({"crew", "shells", "todos", "panels"}) do deck.actions.dispatch(deck.act("set_panel_collapsed", {panel = id, collapsed = false})) end
+			deck.actions.dispatch(deck.act("set_layout", {right_open = true, right_width = 284}))
+		end,
+		close = function(st)
+			st.picked, st.query, st.draft = false, "", {}
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+		end,
 		back = function(st)
-			if st.query ~= "" then
-				st.query = ""
-			elseif st.picked then
-				st.picked = false
-				if st.section ~= "general" then st.section = "general" end
-			else
-				deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
-			end
+			if st.query ~= "" then st.query = ""
+			elseif st.picked then st.picked, st.section, st.highlight = false, "general", nil
+			else deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 		end,
 	},
 }

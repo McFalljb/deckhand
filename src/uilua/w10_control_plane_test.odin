@@ -6,7 +6,7 @@ package uilua
 // - each renders a tree uiir_check accepts, in the desktop and the compact profile, with no
 //   diagnostic, and the compact one is never wider than a phone;
 // - Settings places every one of the registry's 77 rows (read from the registry's own source) in
-//   exactly one of its 14 sections, its search finds each row by its label and each section by its
+//   exactly one of its grouped sections, its search finds each row by its label and each section by its
 //   name, a narrower query never finds more (monotone, a subset), and Esc unwinds one layer at a time;
 // - Settings › Instructions edits the shared AGENTS.md in the real editor: an interactive
 //   ui.surface on the Document Service's document;
@@ -260,7 +260,8 @@ placed :: proc(tr: ^uiir.Tree) -> map[string]int {
 	out := make(map[string]int, context.temp_allocator)
 	for i in 1 ..< len(tr.nodes) {
 		k := uiir.str_get(tr, tr.nodes[i].key)
-		if strings.has_prefix(k, "setting:") do out[k[len("setting:"):]] += 1
+		// A section change releases the previous tree; keep the observed ids for the sweep.
+		if strings.has_prefix(k, "setting:") do out[strings.clone(k[len("setting:"):], context.temp_allocator)] += 1
 	}
 	return out
 }
@@ -339,7 +340,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
 	D :: PROFILE_DESKTOP
-	SECTIONS := [?]string{"general", "appearance", "harnesses", "instructions", "tools", "crew", "agent_access", "atlas", "browser", "machines", "web", "keyboard", "edit_ui", "updates"}
+	SECTIONS := [?]string{"general", "appearance", "inspector", "notifications", "browser", "harnesses", "instructions", "tools", "templates", "crew", "skills", "atlas", "jobs", "machines", "web", "safety", "agent_access", "keyboard", "edit_ui", "updates"}
 	// always: every row in exactly one section; sometimes: every section opens (the bespoke ones place their components)
 	seen := make(map[string]int, context.temp_allocator)
 	for sid in SECTIONS {
@@ -351,8 +352,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		testing.expectf(t, .Selected in tab.flags, "%s is the selected section", sid)
 		for id, n in placed(tr) do seen[id] += n
 		switch sid {
-		case "instructions", "agent_access", "edit_ui": testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
-		case "tools": testing.expect(t, first_key(tr, "tools") != 0 && first_key(tr, "templates") != 0, "tools places the library and the templates")
+		case "instructions", "agent_access", "edit_ui", "tools", "templates": testing.expectf(t, first_key(tr, sid) != 0, "%s places its component", sid)
 		}
 	}
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
@@ -370,7 +370,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		got := search(t, &h, label)
 		testing.expectf(t, got[r.id] == 1, "searching %q finds %s", label, r.id)
 	}
-	names := [?]string{"General", "Appearance & Themes", "Harnesses", "Instructions", "Tools & Templates", "Crew / Subagents", "Agent Access", "Atlas & Memory", "Browser & Apps", "Machines & SSH", "Web & Phone / Push", "Keyboard & Menus", "Edit UI", "Updates & Mods / Safety Dial"}
+	names := [?]string{"General", "Appearance", "Inspector", "Notifications", "Sessions & files", "Harnesses", "Instructions", "Tool library", "Templates", "Crew & Subagents", "Skills", "Atlas", "Job defaults", "Machines & SSH", "Web & Phone", "Safety & Policies", "Agent Access", "Keyboard & Menus", "Edit UI", "Updates"}
 	for name, i in names {
 		search(t, &h, name)
 		testing.expectf(t, find_in(&h.profiles[D].tree, "results", fmt.tprintf("goto:%s", SECTIONS[i])) != 0, "searching %q finds its section", name)
@@ -392,10 +392,10 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	testing.expect(t, has(texts_in(&h.profiles[D].tree, "setting:control_token", "here"), "Only you, at this Mac"), "control_token: this Mac only")
 
 	// Esc unwinds one layer: the search, then the section, then Settings (the keyboard goes back)
-	press(t, &h, D, first_key(&h.profiles[D].tree, "esc"), "esc: the search")
+	press(t, &h, D, first_key(&h.profiles[D].tree, "back"), "esc: the search")
 	testing.expect(t, first_key(&h.profiles[D].tree, "results") == 0, "the search is gone")
 	testing.expect_value(t, len(h.effects), 0)
-	press(t, &h, D, first_key(&h.profiles[D].tree, "esc"), "esc: the section")
+	press(t, &h, D, first_key(&h.profiles[D].tree, "back"), "esc: the section")
 	testing.expect_value(t, len(h.effects), 0)
 	press(t, &h, D, first_key(&h.profiles[D].tree, "esc"), "esc: Settings")
 	testing.expectf(t, effect_has(&h, `"action":"set_focus"`, `"widget":""`), "closing Settings gives the keyboard back: %v", h.effects[:])
@@ -412,7 +412,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	// compact: the section list, then one section, never wider than a phone
 	host_activate(&h, PROFILE_COMPACT)
 	C :: PROFILE_COMPACT
-	press(t, &h, C, first_key(&h.profiles[C].tree, "esc"), "compact: back to the section list")
+	press(t, &h, C, first_key(&h.profiles[C].tree, "back"), "compact: back to the section list")
 	testing.expect(t, first_key(&h.profiles[C].tree, "section:general") != 0, "the section list")
 	for sid in SECTIONS {
 		tr := &h.profiles[C].tree
@@ -420,7 +420,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		tr = &h.profiles[C].tree
 		testing.expectf(t, uiir.uiir_check(tr) == "", "compact %s: %s", sid, uiir.uiir_check(tr))
 		narrow_enough(t, tr, sid)
-		press(t, &h, C, first_key(tr, "esc"), "compact: back")
+		press(t, &h, C, first_key(tr, "back"), "compact: back")
 	}
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
@@ -700,7 +700,7 @@ w10_settings_jobs_kill_switch :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
 	rows := w10_registry(t)
-	press(t, &h, 0, find_in(&h.profiles[0].tree, "rail", "section:atlas"), "atlas")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "rail", "section:jobs"), "Job defaults")
 	for paused in ([]bool{true, false}) {
 		over := make(map[string]string, context.temp_allocator)
 		over["jobs_paused"] = paused ? "true" : "false"

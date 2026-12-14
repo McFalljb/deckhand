@@ -74,17 +74,27 @@ local function question(a, q, st, web)
 	}
 end
 
+-- A key for id unique among its siblings: the id the first time, then id#2, id#3 (pi's
+-- continuation rows repeat their head's id); #i (its place) without an id. '#' is never in an id.
+local function unique_key(seen, id, i)
+	if (id or "") == "" then return "#" .. tostring(i) end
+	local n = (seen[id] or 0) + 1
+	seen[id] = n
+	return n == 1 and id or (id .. "#" .. tostring(n))
+end
+
 -- A panel row: its text, badge and its own actions (Crew: reply, pause, stop). i: its place in
--- the panel (the key of a row without an id: plain rows, heads, "+N more").
-local function panel_row(a, panel, r, i, st, web)
-	local rkey = "row:" .. ((r.id or "") ~= "" and r.id or ("#" .. tostring(i)))
-	local acts = {}
+-- the panel (the key of a row without an id: plain rows, heads, "+N more"); seen: the panel's
+-- row ids so far (a continuation row repeats its head's id).
+local function panel_row(a, panel, r, i, seen, st, web)
+	local rkey = "row:" .. unique_key(seen, r.id, i)
+	local acts, seen = {}, {}
 	local reply
 	for j, x in ipairs(r.actions or {}) do
 		if (x.prompt or "") ~= "" then
 			reply = x
 		else
-			acts[#acts + 1] = ui.button{key = "act:" .. ((x.id or "") ~= "" and x.id or ("#" .. tostring(j))), label = x.label .. (x.asks and "…" or ""),
+			acts[#acts + 1] = ui.button{key = "act:" .. unique_key(seen, x.id, j), label = x.label .. (x.asks and "…" or ""),
 				disabled = web, on_press = (not web) and deck.act("panel.action", {tab_id = a.tab, panel = panel.id, row = r.id, action = x.id}) or nil}
 		end
 	end
@@ -120,9 +130,9 @@ local function gather(p, st)
 		end
 		for _, panel in ipairs(a.panels or {}) do
 			local sec = PANEL_SECTION[panel.id] or "panels"
-			local rows = {}
+			local rows, seen = {}, {}
 			for i, r in ipairs(panel.rows or {}) do
-				rows[#rows + 1] = panel_row(a, panel, r, i, st, p.web)
+				rows[#rows + 1] = panel_row(a, panel, r, i, seen, st, p.web)
 				if not r.head then
 					if sec == "todos" then
 						todo_all = todo_all + 1

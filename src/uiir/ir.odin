@@ -258,8 +258,10 @@ Tree_Builder :: struct {
 	// so a node whose action did not change keeps its event refs and a patch never re-puts it
 	// because an action was added or removed before it. reuse: each action's free slots there,
 	// highest first (pop: lowest); free: the slots empty there, highest first.
+	// drained: the table filled and every slot still in reuse moved to free (once per build).
 	reuse:         map[Action_Key][dynamic]u32,
 	free:          [dynamic]u32,
+	drained:       bool,
 }
 
 // An action's identity for builder_reuse_actions (strings: the previous tree's, alive while
@@ -403,10 +405,19 @@ builder_action :: proc(b: ^Tree_Builder, id: string, args_json: string = "", kin
 		}
 	}
 	if len(b.tree.actions) > MAX_ACTIONS {
-		// the table is full: a slot an old action left (still unclaimed in this build), else refused
-		for _, &list in b.reuse {
-			if len(list) == 0 do continue
-			slot := pop(&list)
+		// the table is full: a slot an old action left (still unclaimed in this build), else
+		// refused. The first time, every unclaimed slot moves to free (one pass per build, not a
+		// scan of reuse per action); then each is a pop.
+		if b.reuse != nil && !b.drained {
+			b.drained = true
+			for _, &list in b.reuse {
+				append(&b.free, ..list[:])
+				clear(&list)
+			}
+		}
+		for len(b.free) > 0 {
+			slot := pop(&b.free)
+			if b.tree.actions[slot].id.len != 0 do continue
 			b.tree.actions[slot] = a
 			return Action_Ref(slot)
 		}

@@ -367,15 +367,15 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	testing.expect(t, peek.kind == .Surface && .Mirror in peek.flags && peek.surface.view == 12, "Peek mirrors tab 12")
 	_, mirrors := w9_one_interactive(t, tree, "peek")
 	testing.expect_value(t, mirrors, 1)
-	// Peek a waiting tab no pane shows (another session's): its own surface, not a mirror (a
-	// mirror of nothing shows only "Shown in another pane")
+	// Peek a waiting tab no pane shows (another session's): still a mirror (W09 round 2: an
+	// interactive Peek would fit the agent's PTY to the Peek box and take its keys)
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.fleet", "agent:30", "peek")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, uiir.uiir_check(tree), "")
 	peek = tree.nodes[w9_path(tree, "deckhand.fleet", "peek_view")]
-	testing.expect(t, peek.kind == .Surface && .Mirror not_in peek.flags && peek.surface.view == 30, "Peek shows tab 30 itself")
+	testing.expect(t, peek.kind == .Surface && .Mirror in peek.flags && peek.surface.view == 30, "Peek mirrors tab 30")
 	interactive, mirrors = w9_one_interactive(t, tree, "peek elsewhere")
-	testing.expect(t, interactive == 9 && mirrors == 0, "one more interactive surface, no mirror")
+	testing.expect(t, interactive == 8 && mirrors == 1, "no more interactive surfaces, one mirror")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.fleet", "agent:30", "peek") // hide
 	// the focused tab's tools: each acts on its tab
 	for c in ([][3]string{{"16", "keep", `"action":"keep_tab","args":{"tab_id":16}`}, {"17", "comments", `"action":"comments_send_now","args":{"session":5,"tab_id":17}`},
@@ -649,7 +649,12 @@ W9_AGENTS_ROWS :: `{"items":[` +
 	`{"id":"","text":"Background · 2 running","title":"","subtitle":"","badge":"","tone":"normal","head":true,"indent":0,"actions":[]},` +
 	`{"id":"","text":"● bash · npm test","title":"","subtitle":"","badge":"","tone":"accent","head":false,"indent":0,"actions":[]},` +
 	`{"id":"","text":"● bash · npm run dev","title":"","subtitle":"","badge":"","tone":"accent","head":false,"indent":0,"actions":[]},` +
-	`{"id":"","text":"Deckhand can't stop these: ask Claude","title":"","subtitle":"","badge":"","tone":"dim","head":false,"indent":0,"actions":[]}]}]}]}`
+	`{"id":"","text":"Deckhand can't stop these: ask Claude","title":"","subtitle":"","badge":"","tone":"dim","head":false,"indent":0,"actions":[]}]}]},` +
+	`{"session":5,"tab":13,"kind":"pi","state":"working","status":"running","waiting":false,"question":false,"unseen":false,"blockers":0,"harness":"pi","model":"","action_items":[],` +
+	`"panels":[{"id":"shells","title":"Shells","rows":[` +
+	`{"id":"sh1","text":"sh1 5s","title":"","subtitle":"","badge":"","tone":"normal","head":false,"indent":0,"actions":[{"id":"kill","label":"Kill","asks":false,"prompt":""},{"id":"kill","label":"Kill","asks":false,"prompt":""}]},` +
+	`{"id":"sh1","text":"  npm test","title":"","subtitle":"","badge":"","tone":"normal","head":false,"indent":1,"actions":[]},` +
+	`{"id":"sh1","text":"  watching","title":"","subtitle":"","badge":"","tone":"normal","head":false,"indent":1,"actions":[]}]}]}]}`
 
 @(private = "file")
 w9_views_with :: proc(name, json: string) -> [dynamic][2]string {
@@ -681,6 +686,11 @@ w09_inspector_rows_and_answers :: proc(t: ^testing.T) {
 	for k in ([]string{"row:#1", "row:a1", "row:#3", "row:#4", "row:#5"}) do testing.expectf(t, w9_under(tree, sub, k) != 0, "subagents %s", k)
 	for k in ([]string{"row:#1", "row:#2", "row:#3", "row:#4"}) do testing.expectf(t, w9_under(tree, bg, k) != 0, "background %s", k)
 	testing.expect(t, strings.contains(w9_texts(tree, bg), "npm run dev"), "every shell row")
+	// pi's continuation rows share their head's id (docs/PROTOCOL.md): each its own key
+	sh := w9_path(tree, "deckhand.inspector", "panel:13:shells")
+	testing.expect(t, sh != 0, "pi's shells panel is shown")
+	for k in ([]string{"row:sh1", "row:sh1#2", "row:sh1#3"}) do testing.expectf(t, w9_under(tree, sh, k) != 0, "shells %s", k)
+	testing.expect(t, w9_path(tree, "deckhand.inspector", "panel:13:shells", "row:sh1", "acts", "act:kill#2") != 0, "a repeated action id its own key")
 	// drafts: one per agent's question
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"ten"}`, "deckhand.inspector", "q:10:q1", "draft")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"twelve"}`, "deckhand.inspector", "q:12:q1", "draft")

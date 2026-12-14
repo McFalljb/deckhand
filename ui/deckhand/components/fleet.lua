@@ -2,10 +2,10 @@
 -- needs the user across this Mac and every machine, by session (waiting first, then errors,
 -- questions, unread); Next goes to the next one (next_needing_you). Deck shows no session in the
 -- centre, every session running on (show_no_session). Peek looks at one waiting agent's tab
--- without switching: its terminal; a mirror (ui.surface mirror = true) when the root already
--- shows that tab in one of this session's panes (never a second interactive surface for it),
--- else the tab itself (a mirror of a tab no pane holds shows nothing). Machines show their
--- link's status. Reads deck.view.agents, .workspaces (.machines), .status and .panes.
+-- without switching: a mirror of its terminal (ui.surface mirror = true: never a second
+-- interactive surface for that tab, even one no pane shows: an interactive Peek would fit the
+-- agent's PTY to the Peek box and take its keys; the focused one stays the root's). Machines
+-- show their link's status. Reads deck.view.agents and deck.view.workspaces (.machines).
 local function rank(a)
 	if a.waiting then return 1 end
 	if a.state == "error" then return 2 end
@@ -15,13 +15,6 @@ local function rank(a)
 end
 
 local WHY = {"Waiting", "Error", "Question", "Unread"}
-
--- The root holds tab interactively (deckhand.root: the focused tab's pane alone when zoomed or
--- one pane, else every pane's active tab).
-local function shown(p, tab)
-	for _, x in ipairs(p.on_screen) do if x == tab then return true end end
-	return false
-end
 
 local function view(p, st, compact)
 	local list = {}
@@ -52,7 +45,7 @@ local function view(p, st, compact)
 		},
 		#machines > 0 and ui.row{key = "machines", gap = 4, wrap = true, table.unpack(machines)} or false,
 		#rows > 0 and ui.column{key = "agents", gap = 4, table.unpack(rows)} or ui.text{key = "calm", "Nothing needs you", tone = "muted"},
-		(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. st.peek, mirror = shown(p, st.peek), h = 220, min_w = 200} or false,
+		(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. st.peek, mirror = true, h = 220, min_w = 200} or false,
 	}
 end
 
@@ -60,18 +53,8 @@ return ui.component{
 	id = "deckhand.fleet",
 	state = {schema = 1, defaults = {peek = 0}},
 	select = function(v)
-		local ag, ws, stv, pv = v.agents or {}, v.workspaces or {}, v.status or {}, v.panes or {}
-		local cur, active = stv.current_session or 0, stv.active_tab or 0
-		local on_screen = {}
-		if active ~= 0 then
-			for _, s in ipairs(pv.sessions or {}) do
-				if s.session == cur and #(s.panes or {}) >= 2 and (s.zoomed or 0) == 0 then
-					for _, x in ipairs(s.panes) do if (x.active or 0) ~= 0 then on_screen[#on_screen + 1] = x.active end end
-				end
-			end
-			if #on_screen == 0 then on_screen[1] = active end
-		end
-		return {agents = ag.items or {}, machines = ws.machines or {}, on_screen = on_screen}
+		local ag, ws = v.agents or {}, v.workspaces or {}
+		return {agents = ag.items or {}, machines = ws.machines or {}}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

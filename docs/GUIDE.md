@@ -71,6 +71,10 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **Undo**; the learning and mods pauses; the integrity check; adopted files with **Restore**),
   **Tools & Instructions**, **Mods** and **Jobs**. See [Atlas](#atlas).
 
+While a newer Deckhand is offered, downloading or ready, **the update bar** sits over the work
+column (on the Mac and in a browser) with **Update**, **Later**, **Skip** and, once it is ready,
+**Restart to update** ([Updates](#updates)).
+
 The palette (⌘K), **New Session** (⇧⌘N; ⌘N starts a new chat), **Fleet**, **Usage**, the bell's notifications and
 **Edit UI** open as dialogs over the window; Esc closes one and gives the keyboard back to the
 pane it came from. ⌘T opens a shell tab in the session on screen. On macOS the window's traffic
@@ -568,6 +572,22 @@ The Sessions tab has three sections, and a fourth at its foot:
   limits you have used (Codex and Claude Code; see [Usage](#usage)). Click its header to fold it to one
   line per account.
 
+**The view bar** over the list:
+
+- **All** shows the projects list.
+- **Needs you** shows one list of your open sessions grouped as **Needs you**, **Finished**,
+  **Working** and **Idle**.
+- **Sort** cycles the order of sessions: **Recent**, **Name**, **Created** and **Needs you
+  first**.
+- **Hidden** also lists the sessions you hid. A session that needs you shows either way.
+- **…** opens the menu of the session on screen.
+
+**Right-click a session row** for its menu: **Pin** (or **Unpin**), **Hide** (or **Show**),
+**Mark as unread**, **Rename project…**, **Close session** (it asks first) and **Cancel**. A right
+click alone changes nothing. **Right-click a project's header** to rename it: type the name and
+**Save** (empty: the folder's name). On a phone the same view bar and **…** sit under the tab
+strip, and **…** acts on the session on screen: show a session first, then use its **…**.
+
 **Other machines** (with **Machines over SSH** on, as it is by default). **+ Add a machine…** at
 the end of the sidebar (or **Add a machine…** in the palette) opens the add field in Settings ›
 Machines. Type how you reach it with ssh, `user@host` or a name from `~/.ssh/config`, then Enter
@@ -635,7 +655,9 @@ pi sessions (not Claude Code or Codex), only from this Mac to another machine, o
 click in this window (not Atlas, a script or another machine viewing this one), one at a time,
 at most 256 MB. Paths in the history still name this Mac's folders, and your working tree does
 not go with it: push or sync it yourself. Sending the same conversation again opens the same
-session there; after more turns here it makes another one.
+session there; after more turns here it makes another one. In the window it is also **Continue
+elsewhere…** in a pi tab's tools, shown while some online machine can take it: pick **Continue on
+<machine and project>** (`pi_handoff`). It is only in this Mac's window, never a browser's.
 
 **Working in its sessions.** While one of its sessions is on screen, the top bar shows a quiet
 **on <machine>** before its tabs, and the window's title and the tabs' tooltips start with the
@@ -1192,8 +1214,7 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
 - **To open a shell tab**, click **+** in the tab strip or press ⌘T. It starts your login shell
   in the session's folder.
 - **To open an app tab** (a program that draws into the tab, such as a game engine), pick
-  **New app tab…** in the **+** menu, then type the command to run (or pick one
-  of the project's `.deckhand/apps.json` entries) and press Enter. It runs in the session's
+  **App tab…** in the **+** menu, then type the command to run and click **Open**. It runs in the session's
   folder; its output goes to a log. Keys, clicks and the wheel go to the app while it is on
   screen and nothing else has the keyboard. If the app exits, its last picture stays, dimmed,
   under a bar with **Restart** and **Log**; if it stops drawing, the bar says "No frames for Ns",
@@ -1240,13 +1261,23 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   (unsaved changes are gone), a browser tab its address, a Claude tab its conversation (resumed),
   a Changes tab its checkout, and a shell tab a **new** shell in its folder ("Reopened a new
   terminal in …": what ran there is gone). App tabs are not reopened: open them again from the
-  **+** menu's **New app tab…**; nor is another machine's page (its connection ends with its tab), or any page at `127.0.0.1`, where those open. A close counts once
+  **+** menu's **App tab…**; nor is another machine's page (its connection ends with its tab), or any page at `127.0.0.1`, where those open. A close counts once
   it happens: if it asks first and you press **Cancel**, it is forgotten, and pressing × again
   while it asks is still one. The list is in the window's memory only, never saved; a tab whose
   session you closed since is skipped. With nothing to reopen it
   says "No closed tab to reopen".
-- **Right-click a tab** for its menu: **Split pane right**, **Split pane down**, the **Move tab to
-  the pane …** that apply, and **Close tab** (on the pi tab: **Close session**, which asks first).
+- **Right-click a tab** for its menu: **Split right** and **Split down** (the tab moves into the
+  new pane when its pane holds other tabs), **Move to next pane**, **Keep open** (a preview tab),
+  **Close tab** (not on the pi tab: close the session instead) and **Cancel**. A right click alone
+  changes nothing.
+- **The New tab menu** (**+** in the tab strip, **New tab** on a phone) opens a **Shell**,
+  **Claude Code**, **Codex**, **Antigravity**, **Copilot**, **Browser** or **Changes** tab, or
+  **App tab…**: type the command to run and **Open**.
+- **Reload and Restart to update.** The tab on screen shows **Reload** when a file its agent reads
+  at start changed: for pi it reloads pi in place; for Claude Code, Codex and Copilot it restarts
+  the running tabs of that kind on their conversations, after you confirm. A pi tab on an older Deckhand pi integration shows
+  **Restart to update pi**, and a Claude Code tab whose Claude Code was updated **Restart to update
+  Claude Code** ([Hot reload](#hot-reload)). Antigravity tabs show neither.
 - **To split the centre into panes**, press ⌘D (**Split pane right**) or ⇧⌘D (**Split pane
   down**), or pick either at the end of the **+** menu (the ⌄ beside **+**, or a pane's own
   **+**) or a tab's right-click menu: the pane with the keyboard splits in two and a new shell opens in the new half. A
@@ -1311,7 +1342,8 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   selector, so you can go on in the same session on another model (for example after a rate
   limit); not when pi was not found (code 127: see Troubleshooting). Opening the session again
   (its row, the palette, the bell) restarts it too. If pi cannot start, the tab stays as it was
-  and a message says so.
+  and a message says so. An exited Claude Code, Codex, Antigravity or Copilot tab shows
+  **Restart** too, which resumes its conversation.
 - **To restart a session's agent process fresh**, click the circular arrow (**Restart session**) in
   the tab strip, choose **Restart session** from the session's row menu or **File › Restart
   session**, or run "Restart session" in the palette. Unlike `/reload`, this stops the old agent
@@ -1959,6 +1991,9 @@ Either way a bar ("Comment on `src/main.odin:42`:", "Comment on button “Save�
   - **Code jump**: click a Code comment's `file:line` badge to jump straight to that file and line.
   - **Edit** (change its text; **Save** or Enter, **Cancel** or Esc) and **Delete** per comment.
     **Clear** removes them all; nothing is sent.
+- **Edit comments** in the tools of a tab with pending comments lists them, each with **Edit** (a
+  field, then **Save**) and **Delete**. In a browser, a comment whose text had this Mac's paths
+  shortened offers **Delete** only, so saving can't overwrite the paths.
 - **Send to agent** sends all open (unresolved) comments on their own, formatted with `file:line`
   citations for code comments, as a message "Here are my comments:". It is disabled, and the strip
   says why, while no open comments remain, the session's pi is not running, Deckhand's bridge is
@@ -2165,12 +2200,14 @@ of the session you looked at last, and works with no session open.
   file does not open (sign-ins, too large, binary, gone) shows as a toast.
 - **On a phone** the IDE lists the session's open files and **Changes**; editing at length is for a
   larger screen.
+- **New file** and **New folder** in the Explorer ask for a name inside the project's folder
+  (`src/main.odin`, `src/lib`) and **Create** it. **Right-click** a file or folder in Project files
+  for **Rename**: type its new name inside the project. A name with `..` is refused.
 - **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
   gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
-  Creating, renaming, moving, copying and trashing files from the tree (New file…, New folder…,
-  Rename… and F2, Cut, Copy, Paste, Duplicate, Move to Trash and ⌘⌫, Undo, dragging rows onto
-  panes or other apps, dropping files from Finder) are [coming back](#coming-soon); until then
-  use a shell tab, your agent or Finder.
+  Moving, copying and trashing files from the tree (F2, Cut, Copy, Paste, Duplicate, Move to
+  Trash and ⌘⌫, Undo, dragging rows onto panes or other apps, dropping files from Finder) are
+  [coming back](#coming-soon); until then use a shell tab, your agent or Finder.
 - **A folder macOS protects** (Desktop, Documents, Downloads, iCloud Drive, removable and network
   volumes) lists nothing until you allow Deckhand in **System Settings › Privacy & Security ›
   Files and Folders** (or **Full Disk Access**). Releases keep what you allow across updates
@@ -2877,6 +2914,11 @@ here (a page's question in a browser tab's bar, a download, a popup, a mod's pro
 holder to keep), or switch this Mac to its previous core: its machine **Update** still hands this
 Mac's sessions over to the new core. A browser you paired can't do any of these either. Allow only
 machines you trust as yourself.
+
+**In the Settings dialog** (**Machines & SSH**) each machine has **Connect** (**Reconnect** once
+it is online), **Log in** when it needs you to log in, **Open page…** (a port on that machine,
+digits only, then **Open**; off while the machine is offline) and **Remove** (it asks first).
+These are this Mac's alone: in a browser they show disabled.
 
 #### Web access
 
@@ -4293,14 +4335,16 @@ nothing about you (only `User-Agent: Deckhand/<version>`). Pre-releases and draf
 offered. If the check fails (offline, GitHub down) nothing shows; the attempt is in
 `commands.log`.
 
-**When a newer version exists**, a bar over the centre says "Deckhand 0.5.1 is available":
+**When a newer version exists**, the update bar over the work column says "Deckhand 0.5.1 is
+available":
 
-- **Release notes**: the release's page on GitHub, in your browser.
-- **Skip this version**: it is not offered again (a newer one is). **Check for Updates…** offers
-  it again.
+- **Skip** (**Skip this version** in Settings): it is not offered again (a newer one is).
+  **Check for Updates…** offers it again.
 - **Later**: hides the bar until the next check finds a release.
 - **Update**: downloads the release and checks it. Nothing is replaced yet, and you can keep
-  working. Then the bar says "Deckhand 0.5.1 is ready" with **Restart to update**.
+  working. The bar says "Downloading Deckhand 0.5.1…" meanwhile, then "Deckhand 0.5.1 is ready"
+  with **Restart to update** and **Later**. A failed download says why, with **Update**, **Later**
+  and **Skip** again.
 - **Restart to update**: replaces Deckhand and restarts the window. Your sessions **carry on
   through the update**: the new window installs its Deckhand Core, and the running one hands your
   sessions over to it, each screen exactly as it was (a pi turn keeps running). Browser pages
@@ -4355,8 +4399,12 @@ by the `list_commands` and `describe` queries), or `deckhand do <file.lua>` (san
 scripts running as a capability-bounded `mod` caller with `deck.call`, `deck.args`, and `deck.log`),
 which starts Deckhand Core if it isn't running.
 
-**When Deckhand cannot replace itself**, the bar says why and offers only **Release notes**:
-when it runs from a folder you cannot write to, from a disk image, or from macOS's temporary
+**Settings › Updates** (the **Updates & Mods / Safety Dial** section) shows the version and where
+the update stands (**Up to date**, **Checking…**, **Update available**, **Downloading…**, **Ready
+to install** or **Update failed** with its reason), with **Check for updates** and, as they
+apply, **Download update**, **Later**, **Skip this version** and **Restart to update**.
+
+**When Deckhand cannot replace itself**, **Restart to update** stays off: when it runs from a folder you cannot write to, from a disk image, or from macOS's temporary
 read-only copy (App Translocation: move `Deckhand.app` to Applications with Finder and open it
 from there). A development build (`build/Deckhand.app`) does not check for updates.
 
@@ -4768,7 +4816,7 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | → ← | Open, close a folder |
 | Home, End | The first, the last row |
 | Enter, Space | Open the file |
-| F2 | Files: rename ([coming back](#coming-soon)) |
+| F2 | Files: rename ([coming back](#coming-soon); right-click a row for **Rename**) |
 | ⌘⌫ | Files: move the selection to Trash ([coming back](#coming-soon)) |
 
 **Atlas's Chat tab**: ⌃L opens pi's model selector (the Model button).
@@ -4996,10 +5044,10 @@ Planned; this guide covers each once it ships:
 
 - **Back in the Lua window** (drawn by the native screens W14 retired): searching file contents
   across the project (⇧⌘F), Go to symbol (⇧⌘O, and `@` in ⌘P), Peek at next needing you
-  (⌃⌥⌘A), **New app tab…** and the **…with flags** tabs and sessions in the palette, the Files
-  tab's file operations (New file…, New folder…, Rename… and F2, Cut, Copy, Paste, Duplicate,
-  Move to Trash and ⌘⌫, Undo, dragging rows onto panes or other apps, dropping files from
-  Finder) and the worktree picker (**Clean up…**). They are not in this build's window.
+  (⌃⌥⌘A), **New app tab…** (picking a project's `.deckhand/apps.json` entry) and the **…with
+  flags** tabs and sessions in the palette, the Files tab's other file operations (F2, Cut, Copy,
+  Paste, Duplicate, Move to Trash and ⌘⌫, Undo, dragging rows onto panes or other apps, dropping
+  files from Finder) and the worktree picker (**Clean up…**). They are not in this build's window.
 
 - **Jobs after Stop All Sessions and across a restart of the Mac** (Deckhand Core started at
   login), heartbeat jobs, and Atlas's shared memory (design:

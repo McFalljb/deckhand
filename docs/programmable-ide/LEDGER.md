@@ -37,7 +37,7 @@ Commits are on `feat/programmable-ide` (`git log --oneline origin/main..b355fc68
 | W12 | Dry Dock (Clone, Worktree, Copy, Symlink; no lifecycle) | **Done** | `3c8a0132`, `6871dc36`, `3bb736f2`, merge `77b5504d` | `src/uilua/dry_dock_test.odin`; core service tests (credential-safe copies, bounded git, fail-closed load) |
 | W13 | Mod SDK, UI API reference, Edit UI component explorer, ported examples, packaged replacement proof | **Done** | `53c5749d`, `e2543c54`, `e9e2e322`, merge `5d32c9f1` | `docs/UI-API.md`; `src/uilua/w13_mod_sdk_test.odin`, `api_contract_test.odin` (drift guard) |
 | W14 | Cutover: bundle id flip, Skipper icons, zero legacy native and web UI | **Done** | flip: `1a8f2605`, `05d8d9dd`, `3273d26b`, merge `ed4a82e3`; web: `7ad3390b`, `89a55b8d`, `20e53770`, merge `c163cd82`; native: `6a7b4280`, `d45ba3cb`, `f61d80c0`, `7b6cd631`, merge `b355fc68` | Counts below |
-| W15 | Release candidate: CI, scenes, Linux, docs, adversarial review, evidence, owner-only checklist | **In progress** | docs/ledger/CI hygiene on `feat/pi-w15-docs`; RC fixes on the sibling `w15-rc` lane | CI covers `src/uiir`, `src/uilua` and the UI host on macOS and Linux; `ui/` and `tools/deckhand-ui-host` are scene app inputs; DEVELOPING/TESTING document the programmable UI |
+| W15 | Release candidate: CI, scenes, Linux, docs, adversarial review, evidence, owner-only checklist | **In progress** | docs/ledger/CI hygiene: `a854eb81` on `feat/pi-w15-docs`; parity: `4b7864d7`, review fixes `4180b381` on `feat/pi-w15-parity`; security: `20c415b7`, review fixes `5227fb56` on `feat/pi-w15-sec`; RC fixes on the sibling `w15-rc` lane | CI covers `src/uiir`, `src/uilua` and the UI host on macOS and Linux; `ui/` and `tools/deckhand-ui-host` are scene app inputs; DEVELOPING/TESTING document the programmable UI; RC audits and their fixes below |
 
 ## Verified metrics
 
@@ -62,6 +62,48 @@ Commits are on `feat/programmable-ide` (`git log --oneline origin/main..b355fc68
   `src/core/holder_install.odin`), v3 signing the default (the release gate refuses otherwise),
   the Skipper app icon, and the data-dir move `pi-desk` → `Deckhand` with a symlink at the old
   path (a pre-flip core is restarted, the old link collected).
+
+## W15 RC audits and fixes
+
+Two cross-lane audits of `origin/main..b355fc68` (read-only; the reports are
+`review_w15_rc_features.md` and `review_w15_rc_security.md` in the run's scratch folder):
+
+- **Features (verdict: block).** The cutover and the architecture contracts held (core boundary,
+  grow-only schemas, `HOLDER_REV`, bundle id, no retired item revived). L6 feature preservation
+  did not: P0 no screen could download an update; P1 the navigator's row menus, pin/hide, sort,
+  rename project and Attention view were gone, a tab's right click closed it, and pi's "continue
+  on another machine", Settings › Machines actions, file create/rename and comment edit/delete
+  had no control.
+- **Security.** Every trust boundary traced held. Findings: P1 the web `DocClient` re-sent a
+  batch whose reply was lost (duplicated text); P2 a mod's `ui/` files were left out of a
+  proposal snapshot's hash; P3 backtracking Lua patterns in the untrusted UI VM; P4 redo stopped
+  grouping on a full undo stack.
+
+The fixes, each with tests that fail before it (not pushed or merged at the time of writing):
+
+- **Parity, `feat/pi-w15-parity`:** `4b7864d7`, then review fixes `4180b381`. The update bar and
+  Settings › Updates; the navigator view bar (All / Needs you, Sort, Hidden) and its right-click
+  and phone `…` menus (Pin, Hide, Mark as unread, Rename project, Close session); the tab menu
+  (Split right/down, Move to next pane, Keep open, Close tab), Restart for exited agent tabs,
+  Reload / Restart to update (pi, Claude Code, Codex, Copilot), and the New tab menu (Codex,
+  Antigravity, Copilot, App tab…); `pi_handoff` (**Continue elsewhere…**) and Settings › Machines
+  (Connect/Reconnect, Log in, Open page…, Remove; this Mac only); IDE New file, New folder and
+  Rename; comment Edit and Delete (Delete only for a browser's path-shortened text). Tests:
+  `src/uilua/w15_parity_test.odin` (5) and `ui_view_w15_parity`; `odin test src/uilua`
+  **79/79**; full `python3 tests/unit.py` 2136/2136 at `4b7864d7`.
+- **Security, `feat/pi-w15-sec`:** `20c415b7`, then review fixes `5227fb56`. `DocClient` keeps a
+  lost or in-flight batch as unsure and settles it by `mine_rev`; a proposal for an approved mod
+  keeps the approved `ui/` (a dropped `ui/` file stays drift), and undo after a `ui/` change is a
+  conflict; the untrusted UI VM's `string` pattern caps ([UI-API.md](../UI-API.md#where-components-live));
+  redo joins one group and a full stack evicts one. Tests: `cd web && npm run check` **182/182**;
+  `odin test src/lua_sandbox` **19/19**; the new core tests in `delegation_test` and
+  `doc_service_test` (83/83 delegation, doc and mod tests).
+- **Docs, `feat/pi-w15-docs`:** GUIDE documents the restored controls and drops them from Coming
+  soon; UI-API documents the pattern caps; this ledger.
+
+Still open from those lanes: `./build.sh scenes --changed` was not run on either; the shared
+`link_serial` across `DocClient`s on one device (security review, P2) is not addressed; the
+`finished-sessions-panel` example still calls `deck.panel.set` (a `lua_sandbox` test depends on it).
 
 ## Owner-Only Release Checklist
 

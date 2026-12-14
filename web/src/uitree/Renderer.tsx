@@ -40,6 +40,12 @@ const INTERACTIVE = new Set<UiNode["kind"]>(["button", "toggle", "field", "menu_
 
 // ---- focus groups: Arrow / Home / End / Escape over the items of one group ----
 
+// A tab's or tree item's activation: its select action, else the press it has (ui_tree.odin's
+// uit_activation): a tab written with on_press works on both clients.
+function pickSelect(n: UiNode): "select" | "press" {
+  return n.events[0] && !n.events[3] ? "press" : "select";
+}
+
 function navItems(group: Element): HTMLElement[] {
   const out: HTMLElement[] = [];
   const walk = (el: Element) => {
@@ -589,7 +595,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       return <FieldView node={n} attrs={attrs} />;
     case "tree_item":
       return (
-        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch("select")(e))} onKeyDown={(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), env.dispatch(n.id, "select"))}>
+        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), env.dispatch(n.id, pickSelect(n)))}>
           <span class="uit-tree-label">
             {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
             {label}
@@ -600,7 +606,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       );
     case "tab":
       return (
-        <button {...attrs} type="button" role="tab" aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch("select")}>
+        <button {...attrs} type="button" role="tab" aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch(pickSelect(n))}>
           {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
           {label}
           {desc}

@@ -934,7 +934,8 @@ uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
 uit_activation :: proc(n: ^uiir.Node) -> uiir.Event_Kind {
 	#partial switch n.kind {
 	case .Toggle:           return .Toggle
-	case .Tab, .Tree_Item:  return .Select
+	// each its kind's own event, else the other one it has (a tab with on_press only: press)
+	case .Tab, .Tree_Item:  return n.events[.Press] != 0 && n.events[.Select] == 0 ? .Press : .Select
 	case .Field:            return .Submit
 	case .Button, .Menu_Item: return n.events[.Select] != 0 && n.events[.Press] == 0 ? .Select : .Press
 	}

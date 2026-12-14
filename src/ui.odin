@@ -637,6 +637,7 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	project_search_sync() // and project search (project_search.odin)
 	atlas_page_sync() // and the Atlas Control Center (ui_atlas.odin)
 	confirm_bar_sync_focus()
+	if ui_bridge_live != nil do return ui_bridge_live_layout(w, h) // DECKHAND_UI_TREE=1 (ui_host_bridge.odin)
 	clay.SetLayoutDimensions({w, h})
 	chrome_scroll_flush() // the wheel since the last layout, once (chrome_scroll.odin)
 	clay.BeginLayout()
@@ -689,6 +690,23 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	if atlas_inbox_reveal() do scroll_adjusted = true
 	if panels_scroll_clamp() do scroll_adjusted = true // drawn again at the clamped offset (ui_wants_frame)
 	return cmds
+}
+
+// DECKHAND_UI_TREE=1: the host's own layers over the Lua tree (ui_host_bridge.odin), in its
+// layout: the confirmation bar the approval natives point at, menus, the palette, a mod's
+// prompt, toasts and tooltips.
+ui_bridge_host_overlays :: proc() {
+	w, h := ui_win_w, ui_win_h
+	if len(state.pending_confirmations) > 0 {
+		if clay.UI(clay.ID("uit_confirm"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, layoutDirection = .TopToBottom}, floating = {attachTo = .Root, zIndex = i16(Layer.Modal_Prompt)}}) {
+			confirm_bar(state.pending_confirmations[0])
+		}
+	}
+	menu_layout(w, h)
+	if palette_is_open() do palette_layout(w, h)
+	if mod_prompt_open() do mod_prompt_layout(w, h)
+	toast_layout(w, h)
+	tooltip_layout(w, h)
 }
 
 // The keyboard must not reach a field that is not on screen (a Job Sheet form field behind the Run

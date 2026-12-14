@@ -4430,6 +4430,13 @@ terminal prompts offer **Reply** / **Open** to jump straight into that tab witho
 keystrokes from the Deck. Inside a session, when another session or tab needs attention, a
 **Next** pill in the header (or a horizontal swipe across the session header bar) jumps straight
 to the next or previous waiting target in Deck attention order.
+When the core composes the page from the Lua UI (its UI tree), a session also has a pull-up
+**Inspector** above the composer: collapsed it shows only a dot for an unread update and the Crew
+count; tap or pull it up to **Peek**, again (or **Expand**) for the Crew, background shells and mod
+panels. It never opens by itself and never takes the keyboard from the terminal. A reply to a
+Crew member is that worker's own draft (kept per session and device, never in the terminal's
+composer). While another device has the view, the **View here** / **Take Back** banner shows and
+nothing is sent from the Inspector until you tap it; a reconnect alone never takes the view back.
 **Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
 **Chat** tab) open with a persistent, auto-growing multi-line **message composer** docked under the
 terminal with autocorrect, autocapitalize, spellcheck and dictation enabled. Inside the composer,

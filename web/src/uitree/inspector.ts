@@ -160,3 +160,41 @@ export class HandoffGuard {
     return this.owner && epoch === this.epoch;
   }
 }
+
+// What inspectorModel reads of the replica (state.ts Store): structural, so a test hands a plain
+// object.
+export interface InspectorSource {
+  openSessions: readonly { id: number; title: string; home?: boolean }[];
+  tabs(sessionId: number): readonly { id: number; kind: Record<string, unknown> | null; title: string; status: string; agent: string; waiting: boolean; prog?: { title?: string } }[];
+  modPanels: readonly { mod_id: string; session_id: number; panel_id: string; kind: string; title?: string }[];
+  notices: { items?: readonly { id?: number | string; kind?: string; title?: string; read?: boolean; session?: number }[] } | undefined;
+}
+
+// A session's Inspector from the replica: its Crew (the agent tabs after the main one), its
+// background shells, its unread updates and its mod panels. Todos, usage and questions have no
+// source on the wire yet: empty, never invented.
+export function inspectorModel(src: InspectorSource, sessionId: number): InspectorModel {
+  const s = src.openSessions.find((x) => x.id === sessionId);
+  const tabs = src.tabs(sessionId);
+  const kindOf = (t: { kind: Record<string, unknown> | null }) => Object.keys(t.kind ?? {})[0] ?? "";
+  const crew: InspectorWorker[] = tabs
+    .slice(1)
+    .filter((t) => ["pi", "claude", "pi_tab", "claude_tab"].includes(kindOf(t)))
+    .map((t) => ({
+      id: String(t.id),
+      name: t.title || "Agent",
+      task: t.prog?.title ?? "",
+      model: kindOf(t).startsWith("claude") ? "Claude" : "pi",
+      state: t.status === "exited" ? "stopped" : t.waiting ? "waiting" : "working",
+    }));
+  const shells: InspectorShell[] = tabs
+    .filter((t) => ["shell", "shell_tab"].includes(kindOf(t)))
+    .map((t) => ({ id: String(t.id), title: t.title || "Shell", status: t.status === "running" ? "Running" : t.status, output: "" }));
+  const notes: InspectorNote[] = (src.notices?.items ?? [])
+    .filter((n) => n.session === sessionId)
+    .map((n) => ({ id: String(n.id ?? ""), author: n.kind ?? "update", text: n.title ?? "", fresh: !n.read }));
+  const panels: InspectorPanel[] = src.modPanels
+    .filter((p) => p.session_id === sessionId)
+    .map((p) => ({ id: `${p.mod_id}:${p.panel_id}`, title: p.title || p.panel_id, meta: p.kind, provider: p.mod_id }));
+  return { sessionId, sessionName: s?.title ?? "", todos: [], crew, shells, notes, usage: [], panels, questions: [] };
+}

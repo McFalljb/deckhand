@@ -322,6 +322,15 @@ mod_should_run :: proc(r: ^Mod_Record) -> bool {
 	return r.hold == .None && r.has_approved && r.approved.manifest.enabled && mods_active()
 }
 
+// The mods whose approved version runs and whose files have not drifted since: {id, folder}
+// (temp; the window's UI bridge loads their ui/ files, ui_host_bridge.odin).
+mods_running_dirs :: proc() -> [][2]string {
+	out := make([dynamic][2]string, context.temp_allocator)
+	if !mod_host.init do return out[:]
+	for id, r in mod_host.mods do if mod_should_run(r) && !r.drift do append(&out, [2]string{id, r.dir})
+	return out[:]
+}
+
 // Returns the manifest to display in UI/listings: candidate if pending, else approved, else nil.
 mod_display_manifest :: proc(r: ^Mod_Record) -> ^Mod_Manifest {
 	if r.has_candidate do return &r.candidate.manifest

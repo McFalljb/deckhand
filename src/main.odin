@@ -80,6 +80,7 @@ init :: proc "c" () {
 		os.exit(1)
 	}
 	ui_init()
+	ui_bridge_live_start() // DECKHAND_UI_TREE=1: the Lua UI tree in place of the Odin screens (ui_host_bridge.odin)
 	core.platform = platform_app()
 	win_os = win_os_app() // the window's own (win_os.odin)
 	// the saved setting: never the user's own workspace.json in test mode without a data dir
@@ -646,7 +647,9 @@ frame :: proc "c" () {
 	peek_after_layout() // the peeked terminal's place in its panel; a tab never laid out gets its grid (ui_peek.odin)
 	harness_run_keep_sheet() // a running install keeps the setup sheet (harness_install.odin)
 	harness_term_layout() // the setup sheet's install terminal (ui_harness.odin)
-	if x, y, tw, th, ok := ui_terminal_rect(); ok {
+	if ui_bridge_live != nil {
+		ui_bridge_live_panes() // the panes where the tree placed their surfaces (ui_host_bridge.odin)
+	} else if x, y, tw, th, ok := ui_terminal_rect(); ok {
 		app.pane = {x, y, tw, th}
 		cs := core.cur()
 		ui_pane_rects(cs) // each pane's content rect (panes.odin): the core's (get_state, the room checks; M4: a fact)
@@ -658,7 +661,7 @@ frame :: proc "c" () {
 	// the surface & layer registry in shadow: filled from this layout, read by nothing yet
 	// (surface_registry.odin); its invariants and diagnostics reported in test builds (each
 	// distinct one once; a scene fails on it)
-	surface_registry_shadow(cmds, w, h)
+	if ui_bridge_live == nil do surface_registry_shadow(cmds, w, h) // the tree filled it itself
 	when core.TEST_HOOKS {
 		surface_registry_report(surface_registry_check())
 		for d in surface_registry.diags do surface_registry_report(d)
@@ -683,10 +686,15 @@ frame :: proc "c" () {
 	draw_begin(w, h)
 	// chrome, the current panes, then a tab drag's drop indicator and ghost, the palette, menus, popover, sheet, tooltip
 	overlay := frame_overlay_start(cmds)
-	ui_draw(cmds, 0, overlay)
+	if ui_bridge_live != nil {
+		paint_layers(cmds, ui_bridge_draw_surfaces) // the tree's layers, its surfaces at their place
+		overlay = cmds.length
+	} else do ui_draw(cmds, 0, overlay)
 	typing := state.focus_widget == "" // no text field has the keyboard
 	// the tab each pane shows, in its pane (pages and apps too); marked text in the focused one's (panes.odin)
-	if cs := core.cur(); cs != nil && len(cs.panes) > 1 {
+	if ui_bridge_live != nil {
+		// drawn by paint_layers above
+	} else if cs := core.cur(); cs != nil && len(cs.panes) > 1 {
 		panes_draw(cs, t, typing) // and their dim, the focus line, a zoom's outline (ui_pane_motion.odin)
 	} else if p := core.focused_pane(); p != nil {
 		pane_draw(p, t, typing)
@@ -800,6 +808,12 @@ event :: proc(e: ^sapp.Event) {
 	// a Files drag takes every key, paste and dropped file until it ends (Esc cancels): before the
 	// global shortcuts, so none acts mid-drag and nothing reaches a terminal (ui_files.odin)
 	if files_drag_event(e) do return
+	// DECKHAND_UI_TREE=1: the Lua tree takes the pointer and the keys it wants first; ⌘ chords
+	// and what it leaves go on to the window's own handling (ui_host_bridge.odin)
+	if ui_bridge_live != nil && ui_bridge_live_event(e) {
+		app.redraw = true
+		return
+	}
 	// ⌘K opens the palette from anywhere, and closes it
 	if e.type == .KEY_DOWN && e.key_code == .K && only_cmd {
 		ime_cancel()
@@ -1981,6 +1995,7 @@ utf8_string :: proc(r: rune) -> string {
 
 cleanup :: proc "c" () {
 	context = core.app_context
+	ui_bridge_live_stop()
 	if client_separate() { // the core's things are the core process's
 		confirm_bar_reset()
 		ui_async_shutdown()

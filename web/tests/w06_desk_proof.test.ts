@@ -1,0 +1,251 @@
+// W06's windowless web and phone proof (Release-Plan W06; Deckhand-Handoff/Web-and-Phone.md "Prove
+// the same editable layout mod on native and desktop web, including Mac window closed and Linux
+// core only"). The input is what the real headless build/deckhand-ui-host sent, with no window at
+// all, for the bundled package plus an outside author's one-file sidebar replacement
+// (user/components/my_sidebar.lua): src/ui_proof_test.odin's
+// w06_proof_b_integrated_desk_and_outside_mod writes tests/ui-wire/w06/desk_<profile>.jsonl from
+// the binary's own stdout (-define:DECKHAND_UPDATE_TEST=true) after checking it byte for byte
+// against the host in process. Here:
+// 1. desktop web decodes those bytes exactly, and draws the user's sidebar, the tab strip, the
+//    split terminal + editor surfaces, Settings and the protected approval over it;
+// 2. a ui.patch ahead of the replica's view_rev is held (no ack, the tree drawn unchanged) until
+//    the replica catches up, then applied once;
+// 3. the phone (compact) shows Phone Study 03's Inspector collapsed (never opened by itself),
+//    leaves the terminal's focus alone, keeps a worker's reply draft apart from the terminal and
+//    from other sessions, and sends nothing while another device has the view until the user
+//    takes it back (HandoffGuard).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
+import { decodeFullText, decodePatchText, encodeFull, encodePatch, uiirCheck, type UiLink } from "../src/uitree/store.ts";
+import type { UiTree } from "../src/uitree/types.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const lines = (profile: string) => readFileSync(join(here, "..", "..", "tests", "ui-wire", "w06", `desk_${profile}.jsonl`), "utf8").split("\n").filter(Boolean);
+
+const B = () =>
+  loadBundle(`export { UiTreeHost } from "../uitree/Host.tsx";\nexport { UiTreeClient } from "../uitree/store.ts";\nexport { sideDrafts } from "../uitree/inspector.ts";`);
+
+function fakeLink(version = 0) {
+  const sent: any[] = [];
+  const runs: any[] = [];
+  const handlers = new Map<string, Set<(m: any) => void>>();
+  const storeSubs = new Set<() => void>();
+  const store = { version, subscribe: (fn: () => void) => (storeSubs.add(fn), () => storeSubs.delete(fn)) };
+  const link: UiLink & { emit(m: any): void; bump(v: number): void } = {
+    get up() {
+      return true;
+    },
+    features: ["ui_tree_v1"],
+    store,
+    sendJson: (m) => (sent.push(m), true),
+    onJson: (type, fn) => {
+      let s = handlers.get(type);
+      if (!s) handlers.set(type, (s = new Set()));
+      s.add(fn);
+      return () => s!.delete(fn);
+    },
+    run: async (c) => (runs.push(c), { ok: true }),
+    emit: (m) => handlers.get(m.type)?.forEach((fn) => fn(m)),
+    bump: (v) => {
+      store.version = v;
+      storeSubs.forEach((fn) => fn());
+    },
+  };
+  return { link, sent, runs };
+}
+
+const byKey = (t: UiTree, key: string) => [...t.nodes.values()].filter((n) => n.key === key);
+const userSidebar = (t: UiTree) => byKey(t, "deckhand.sidebar").find((n) => t.providers[n.provider]?.id === "user" && t.providers[n.provider]?.trust === "user");
+
+test("the binary's bytes: every ui.full and ui.patch decodes and re-encodes exactly, and applies", () => {
+  for (const profile of ["desktop", "compact"]) {
+    const [full, ...patches] = lines(profile);
+    const r = decodeFullText(full);
+    assert.ok(r.ok, r.ok ? "" : r.err);
+    assert.equal(encodeFull(r.value), full, `${profile}: ui.full byte for byte`);
+    assert.equal(uiirCheck(r.value), "");
+    assert.equal(r.value.profile, profile);
+    assert.ok(patches.length >= 1, `${profile}: a patch`);
+    for (const p of patches) {
+      const d = decodePatchText(p);
+      assert.ok(d.ok, d.ok ? "" : d.err);
+      assert.equal(encodePatch(d.value), p, `${profile}: ui.patch byte for byte`);
+    }
+    // the outside author's sidebar stands for the stock one; no path or token reached the browser
+    assert.ok(userSidebar(r.value), `${profile}: the user's sidebar`);
+    assert.equal(byKey(r.value, "sessions").length, 0, `${profile}: not the stock sidebar`);
+    assert.ok(!full.includes("/tmp/deckhand") && !full.includes("TOKEN-never-shown"));
+  }
+});
+
+test("desktop web, Mac window closed: the user's sidebar, tabs, split terminal + editor, Settings and the approval over it", async () => {
+  const b = await B();
+  const [full, patch] = lines("desktop");
+  const { link, runs } = fakeLink(41);
+  const client = new b.UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }) });
+  client.start();
+  link.emit(JSON.parse(full));
+  const t: UiTree = client.tree;
+  assert.ok(t);
+  const surfaces = [...t.nodes.values()].filter((n) => n.kind === "surface").map((n) => `${n.surface!.kind}:${n.surface!.view}`);
+  assert.ok(surfaces.includes("terminal:0x7") && surfaces.includes("editor:0x8"), surfaces.join(" "));
+  const split = byKey(t, "split:1")[0];
+  assert.equal(split?.kind, "split");
+  await withDom(b, async ({ root }) => {
+    const { app } = makeApp();
+    const drawn: string[] = [];
+    const surface = (n: any) => (drawn.push(`${n.surface.kind}:${n.surface.view}`), b.h("div", { class: "fake-surface", "data-kind": n.surface.kind }));
+    b.render(b.h(b.AppCtx.Provider, { value: app }, b.h(b.UiTreeHost, { client, surface })), root as any);
+    await flush();
+    assert.match(root.textContent, /My sessions/);
+    assert.match(root.textContent, /Fix the build/);
+    assert.deepEqual(drawn.sort(), ["editor:0x8", "terminal:0x7"]);
+    const tabs = root.findAll((e) => e.getAttribute("role") === "tab");
+    assert.ok(tabs.length >= 3, "the tab strip (and Settings' rail)");
+    const dialogs = root.all("uit-k-dialog");
+    assert.ok(dialogs.length >= 2, "Settings and the approval layer");
+    const natives = root.all("uit-native").filter((e) => e.getAttribute("data-protected") === "");
+    assert.ok(natives.length >= 1, "the protected approval");
+    assert.match(root.textContent, /Approval needed/);
+    // the approval layer comes after Settings in the document: painted over it
+    const order = root.findAll((e) => e.hasClass("uit-k-dialog") || e.hasClass("uit-native")).map((e) => (e.hasClass("uit-native") ? "native" : e.getAttribute("data-uit-key")));
+    assert.ok(order.indexOf("deckhand.settings") >= 0 && order.lastIndexOf("native") > order.indexOf("deckhand.settings"), order.join(" "));
+    // a tab of the strip (written with on_press, like the bundled sidebar's rows) runs its action
+    const editorTab = root.find((e) => e.getAttribute("role") === "tab" && e.textContent === "main.odin");
+    assert.ok(editorTab, "the editor's tab");
+    editorTab!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    await flush();
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].type, "focus_tab");
+    assert.equal(runs[0].tab_id, 8);
+    assert.ok(patch);
+  });
+  client.stop();
+});
+
+test("delayed link: a ui.patch ahead of view_rev is held, unacked and undrawn, until the replica catches up", async () => {
+  const b = await B();
+  const [full, patch] = lines("desktop");
+  const { link, sent } = fakeLink(41);
+  const client = new b.UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }) });
+  client.start();
+  link.emit(JSON.parse(full));
+  const gen0 = client.tree.gen;
+  sent.length = 0;
+  await withDom(b, async ({ root }) => {
+    const { app } = makeApp();
+    let renders = 0;
+    const surface = () => (renders++, b.h("div", { class: "fake-surface" }));
+    b.render(b.h(b.AppCtx.Provider, { value: app }, b.h(b.UiTreeHost, { client, surface })), root as any);
+    await flush();
+    const before = root.textContent;
+    const tree0 = client.tree;
+    const p = JSON.parse(patch);
+    assert.equal(p.view_rev, 42);
+    link.emit(p); // the replica is still at 41
+    await flush();
+    assert.equal(client.tree, tree0, "held: the same tree");
+    assert.equal(sent.length, 0, "not acked while held");
+    assert.equal(root.textContent, before, "nothing redrawn: no flicker");
+    assert.doesNotMatch(root.textContent, /Fix the build \(again\)/);
+    link.bump(42);
+    await flush();
+    assert.equal(client.tree.gen, gen0 + 1, "applied once the replica caught up");
+    assert.deepEqual(sent, [{ type: "ui.ack", gen: gen0 + 1 }]);
+    assert.match(root.textContent, /Fix the build \(again\)/);
+    assert.ok(renders >= 2);
+  });
+  client.stop();
+});
+
+test("phone (compact): the pull-up Inspector stays collapsed, leaves the terminal's focus, keeps side drafts apart; nothing goes without the view", async () => {
+  const b = await B();
+  b.sideDrafts.reset();
+  const [full] = lines("compact");
+  const { link } = fakeLink(41);
+  const client = new b.UiTreeClient(link, { profile: () => "compact", viewport: () => ({ w: 390, h: 844, scale: 3 }) });
+  client.start();
+  link.emit(JSON.parse(full));
+  assert.equal(client.tree.profile, "compact");
+  const tab = (id: number, title: string, kind: string, extra: any = {}) => ({ id, machine: 0, kind: { [kind]: {} }, title, status: "running", agent: "working", waiting: false, question: false, unseen: false, ...extra });
+  const sections = {
+    sessions: { open_sessions: [{ id: 5, machine: 0, agent: "pi", pi_session_id: "", project_id: 1, cwd: "", active_tab: 7, title: "Ship it" }, { id: 4, machine: 0, agent: "pi", pi_session_id: "", project_id: 1, cwd: "", active_tab: 40, title: "Fix the build" }], current_session: 5, home: 0 },
+    "tabs:5": [tab(7, "pi", "pi_tab"), tab(41, "Reviewer", "pi_tab"), tab(9, "zsh", "shell_tab")],
+    "tabs:4": [tab(40, "pi", "pi_tab"), tab(42, "Researcher", "pi_tab")],
+    notifications: { notices: { items: [] } },
+  };
+  await withDom(b, async ({ root }) => {
+    const { app, store, commands } = makeApp({ phone: true, sections });
+    app.route = { screen: "session", session: 5, project: 1 };
+    (app.link as any).takeBack = () => client.setControlled(true);
+    const doc = (root as any).ownerDocument;
+    const surface = () => b.h("textarea", { class: "fake-terminal", "aria-label": "Terminal input" });
+    const draw = () => b.render(b.h(b.AppCtx.Provider, { value: app }, b.h(b.UiTreeHost, { client, surface })), root as any);
+    draw();
+    await flush();
+    // the terminal has the keyboard, with half a prompt
+    const term = root.find((e) => e.hasClass("fake-terminal")) as FakeElement;
+    term.value = "git rebase -i ma";
+    term.focus();
+    assert.equal(doc.activeElement, term);
+    const insp = () => root.find((e) => e.hasClass("uit-insp"));
+    assert.ok(insp()?.hasClass("uit-insp-collapsed"), "collapsed: never opened by itself");
+    assert.equal(insp()?.getAttribute("data-session"), "5");
+    assert.match(root.textContent, /Inspector/);
+    // an update arrives while collapsed: only the dot changes; no focus moves, nothing is sent
+    store.applyDelta({ version: 2, sections: { notifications: { notices: { items: [{ id: 1, kind: "finished", title: "Tests passed", read: false, session: 5 }] } } } });
+    draw();
+    await flush();
+    assert.ok(insp()?.hasClass("uit-insp-collapsed"), "still collapsed");
+    assert.ok(root.find((e) => e.hasClass("uit-insp-dot")), "the dot");
+    assert.equal(doc.activeElement, term, "the terminal keeps the keyboard");
+    assert.equal(term.value, "git rebase -i ma");
+    assert.equal(commands.length, 0, "nothing sent");
+    // the user opens it, the Crew, the Reviewer, and writes to it: a draft of its own
+    const click = (el: FakeElement | null | undefined) => {
+      assert.ok(el, "a control to click");
+      el!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    };
+    click(root.find((e) => e.getAttribute("aria-label") === "Open inspector"));
+    await flush();
+    click(root.find((e) => e.hasClass("uit-insp-row") && /Crew/.test(e.textContent)));
+    await flush();
+    click(root.find((e) => e.hasClass("uit-insp-row") && /Reviewer/.test(e.textContent)));
+    await flush();
+    const box = root.find((e) => e.getAttribute("aria-label") === "Reply to Reviewer") as FakeElement;
+    assert.ok(box, "the Reviewer's reply box");
+    box.value = "Check Safari too";
+    box.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    await flush();
+    assert.equal(b.sideDrafts.get("w:5:41"), "Check Safari too");
+    assert.equal(b.sideDrafts.get("w:4:41"), "", "another session's is its own");
+    assert.equal(term.value, "git rebase -i ma", "the terminal's prompt untouched");
+    // another device takes the view: the send is off, the draft stays
+    client.setControlled(false);
+    draw();
+    await flush();
+    assert.match(root.textContent, /Your drafts stay on this device/);
+    const send = () => root.find((e) => e.getAttribute("aria-label") === "Send to Reviewer") as FakeElement;
+    assert.equal(send().disabled, true, "no send without the view");
+    // a reconnect alone (the link says controlled again) never takes it back
+    client.setControlled(true);
+    draw();
+    await flush();
+    assert.ok(root.find((e) => e.hasClass("uit-handoff")), "still asks the user");
+    assert.equal(send().disabled, true, "and still sends nothing");
+    click(root.find((e) => e.hasClass("uit-handoff"))?.find((e) => e.localName === "button"));
+    draw();
+    await flush();
+    assert.equal(root.find((e) => e.hasClass("uit-handoff")), null, "the user took it back");
+    assert.equal(send().disabled, false, "the send is back");
+    click(send());
+    await flush();
+    assert.deepEqual(commands, [{ type: "pi_prompt", tab_id: 41, text: "Check Safari too" }], "the reply went to the worker, never the terminal");
+  });
+  client.stop();
+});

@@ -93,6 +93,7 @@ TIMING = [
     "editor_perf_50k",
     "syntax_large_parse",
     "buffer_large_file",
+    "w06_perf_budget_measurement",
 ]
 # Slow tests that get a process of their own (their file's other tests run in another): the slowest
 # chunk bounds the parallel phase

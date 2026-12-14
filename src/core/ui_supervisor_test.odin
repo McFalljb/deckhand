@@ -253,6 +253,7 @@ ui_supervisor_line_limit_is_per_line :: proc(t: ^testing.T) {
 // client (w4) is still unsubscribed at the host, the current one kept.
 @(test)
 ui_supervisor_unsubscribes_a_replaced_link :: proc(t: ^testing.T) {
+	when TEST_HOOKS {
 	saved := ui_sup
 	defer ui_sup = saved
 	defer uist_free()
@@ -274,4 +275,5 @@ ui_supervisor_unsubscribes_a_replaced_link :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(got, `"client":"w5"`), "the current one is not unsubscribed")
 	ui_supervisor_link_check() // idempotent
 	testing.expect_value(t, len(ui_sup.subscribers), 1)
+	}
 }

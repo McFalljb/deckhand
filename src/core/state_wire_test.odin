@@ -755,13 +755,15 @@ state_wire_dry_docks_paths_window_only :: proc(t: ^testing.T) {
 	}
 	window := section()
 	testing.expectf(t, strings.count(window, SECRET) == 4, "the window's has every path: %s", window)
-	web_link, hub_link := Window_Link{web = true}, Window_Link{hub = true}
-	for l in ([]^Window_Link{&web_link, &hub_link}) {
-		prev := window_link_swap_for_test(l)
-		text := section()
-		window_link_swap_for_test(prev)
-		testing.expectf(t, text != "" && !strings.contains(text, SECRET), "web %v hub %v: no paths: %s", l.web, l.hub, text)
-		testing.expect(t, strings.contains(text, `"alias":"api"`) && strings.contains(text, `"live_write_warning":"Live`), text)
+	when TEST_HOOKS {
+		web_link, hub_link := Window_Link{web = true}, Window_Link{hub = true}
+		for l in ([]^Window_Link{&web_link, &hub_link}) {
+			prev := window_link_swap_for_test(l)
+			text := section()
+			window_link_swap_for_test(prev)
+			testing.expectf(t, text != "" && !strings.contains(text, SECRET), "web %v hub %v: no paths: %s", l.web, l.hub, text)
+			testing.expect(t, strings.contains(text, `"alias":"api"`) && strings.contains(text, `"live_write_warning":"Live`), text)
+		}
 	}
 	// State itself is as it was
 	testing.expect_value(t, section(), window)

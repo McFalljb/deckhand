@@ -32,50 +32,6 @@ end
 -- Mac (who = .User_Here): a browser or a hub sees them off, with why.
 local AT_MAC = "At your Mac"
 
--- One agent's action item: its choices and a reply draft of its own (keyed by tab and item: two
--- agents' items with one id never share a draft). Single choice answers with one press; multi
--- choice picks options (ui.state) and Submit sends them all.
-local function question(a, q, st, web)
-	local k = tostring(a.tab) .. ":" .. tostring(q.id)
-	local draft = st.drafts[k] or ""
-	local multi = q.mode == "multi"
-	local picked = st.picked[k] or {}
-	local off = web or q.status ~= "open"
-	local opts, sel = {}, {}
-	for i, o in ipairs(q.options or {}) do
-		if multi then
-			if picked[tostring(i)] then sel[#sel + 1] = i - 1 end
-			opts[#opts + 1] = ui.toggle{key = "opt:" .. i, label = o.label, desc = o.description, on = picked[tostring(i)] == true,
-				disabled = off, on_toggle = (not off) and ui.intent("pick", {id = k, i = i}) or nil}
-		else
-			opts[#opts + 1] = ui.button{key = "opt:" .. i, label = o.label, desc = o.description,
-				disabled = q.mode == "open" or off,
-				on_press = (not off) and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, selected = {i - 1}, rev = q.rev}) or nil}
-		end
-	end
-	local texted = q.free_text or q.mode == "open"
-	local send
-	if multi then
-		local ready = not off and (#sel > 0 or draft ~= "")
-		send = ui.button{key = "send", label = "Submit", disabled = not ready,
-			on_press = ready and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, selected = #sel > 0 and sel or nil, text = draft ~= "" and draft or nil, rev = q.rev}) or nil}
-	elseif texted then
-		local ready = not web and draft ~= ""
-		send = ui.button{key = "send", label = "Answer →", h = 25, fg = "warm", bg = "rail", border = "warm", disabled = not ready,
-			on_press = ready and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, text = draft, rev = q.rev}) or nil}
-	end
-	return ui.column{key = "q:" .. a.tab .. ":" .. q.id, gap = 6, pad = 10, bg = "pop", border = "warm", radius = "radius.md",
-		ui.text{key = "title", q.title, weight = "medium", wrap = true},
-		(q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
-		#opts > 0 and ui.row{key = "options", gap = 4, wrap = true, table.unpack(opts)} or false,
-		texted and ui.field{key = "draft", value = draft, placeholder = "Reply to this question", disabled = web,
-			on_change = (not web) and ui.intent("draft", {id = k}) or nil} or false,
-		send or false,
-		web and ui.text{key = "at_mac", AT_MAC, tone = "muted"} or false,
-		q.status ~= "open" and ui.text{key = "pending", "Answered: the agent has not taken it yet", tone = "muted"} or false,
-	}
-end
-
 -- A key for id unique among its siblings: the id the first time, then id#2, id#3 (pi's
 -- continuation rows repeat their head's id); #i (its place) without an id. '#' is never in an id.
 local function unique_key(seen, id, i)
@@ -85,26 +41,30 @@ local function unique_key(seen, id, i)
 	return n == 1 and id or (id .. "#" .. tostring(n))
 end
 
--- A panel row: its text, badge and its own actions (Crew: reply, pause, stop). i: its place in
--- the panel (the key of a row without an id: plain rows, heads, "+N more"); seen: the panel's
--- row ids so far (a continuation row repeats its head's id).
-local function panel_row(a, panel, r, i, seen, st, web)
-	local rkey = "row:" .. unique_key(seen, r.id, i)
-	local acts, seen = {}, {}
-	local reply
+-- A panel can offer several prompts (Steer, Message) and ordinary actions.
+-- Keep every draft scoped to its tab, panel, row and action.
+local function panel_row(a, panel, r, rkey, st, web, expanded)
+	local acts, replies, seen = {}, {}, {}
+	local rk = tostring(a.tab) .. ":" .. panel.id .. ":" .. rkey
 	for j, x in ipairs(r.actions or {}) do
+		local key = unique_key(seen, x.id, j)
+		local args = {tab_id = a.tab, panel = panel.id, row = r.id, action = x.id}
 		if (x.prompt or "") ~= "" then
-			reply = x
+			local id = rk .. ":" .. key
+			args.text = st.drafts[id] or ""
+			local ready = not web and args.text:find("%S") ~= nil
+			replies[#replies + 1] = ui.row{key = "reply:" .. key, gap = 4,
+				ui.field{key = "draft", value = args.text, placeholder = x.prompt, grow = 1, disabled = web,
+					on_change = (not web) and ui.intent("draft", {id = id}) or nil},
+				ui.button{key = "send", label = x.label, disabled = not ready,
+					on_press = ready and deck.act("panel.action", args) or nil}}
 		else
-			acts[#acts + 1] = ui.button{key = "act:" .. unique_key(seen, x.id, j), label = x.label .. (x.asks and "…" or ""),
-				disabled = web, on_press = (not web) and deck.act("panel.action", {tab_id = a.tab, panel = panel.id, row = r.id, action = x.id}) or nil}
+			acts[#acts + 1] = ui.button{key = "act:" .. key, label = x.label .. (x.asks and "…" or ""),
+				disabled = web, on_press = not web and deck.act("panel.action", args) or nil}
 		end
 	end
-	local rk = tostring(a.tab) .. ":" .. panel.id .. ":" .. rkey
-	local draft = st.drafts[rk] or ""
-	local label = (r.title ~= "" and r.title) or r.text
+	local label = ((r.title or "") ~= "" and r.title) or r.text
 	if r.head then return ui.text{key = rkey, label, weight = "semibold", fg = "muted"} end
-	local ready = not web and draft ~= ""
 	local sec = PANEL_SECTION[panel.id]
 	local done = r.badge == "done" or r.tone == "success"
 	local icon = sec == "shells" and "file_shell" or (done and "check" or "mark_idle")
@@ -112,23 +72,22 @@ local function panel_row(a, panel, r, i, seen, st, web)
 		or (sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+s)%f[%W]"))
 	local status = ({waiting = "Reply needed", running = "Running", working = "Running"})[r.badge] or r.badge
 	local tone = r.badge == "waiting" and "waiting" or (status == "Running" and "accent" or TONE[r.tone])
+	local inspect = not expanded and (sec == "shells" or sec == "crew") and (r.indent or 0) == 0
 	return ui.column{key = rkey, gap = 3, pad = {sec == "todos" and 3 or 6, 4 + 8 * (r.indent or 0)},
 		ui.row{key = "line", gap = 6, align = "center",
 			ui.icon{key = "icon", name = icon, tone = tone or (sec == "shells" and "done" or "muted")},
-			ui.text{key = "text", label, weight = sec == "crew" and "medium" or nil, clip = true},
+			inspect and ui.button{key = "inspect", label = label, h = 24, pad = {0, 1}, grow = 1, clip = true, weight = "medium",
+				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session})}
+				or ui.text{key = "text", label, weight = sec == "crew" and "medium" or nil, grow = 1, wrap = expanded, clip = not expanded},
 			(r.badge or "") ~= "" and sec ~= "crew" and ui.badge{key = "badge", status, tone = tone or "secondary"} or false,
 			elapsed and ui.text{key = "elapsed", elapsed, tone = "muted"} or false,
 		},
-		(r.subtitle or "") ~= "" and ui.text{key = "sub", r.subtitle, tone = "muted", clip = true, pad = {0, 0, 0, 22}} or false,
+		expanded and r.text ~= label and ui.text{key = "detail", r.text, wrap = true, tone = "secondary"} or false,
+		(r.subtitle or "") ~= "" and ui.text{key = "sub", r.subtitle, tone = "muted", clip = not expanded, wrap = expanded, pad = {0, 0, 0, 22}} or false,
 		sec == "crew" and (status or "") ~= "" and ui.text{key = "badge", status, tone = tone or "secondary", pad = {0, 0, 0, 22}} or false,
 		#acts > 0 and ui.row{key = "acts", gap = 4, wrap = true, table.unpack(acts)} or false,
-		reply and ui.row{key = "reply", gap = 4,
-			ui.field{key = "draft", value = draft, placeholder = reply.prompt, grow = 1, disabled = web,
-				on_change = (not web) and ui.intent("draft", {id = rk}) or nil},
-			ui.button{key = "send", label = reply.label, disabled = not ready,
-				on_press = ready and deck.act("panel.action", {tab_id = a.tab, panel = panel.id, row = r.id, action = reply.id, text = draft}) or nil},
-		} or false,
-		(web and (#acts > 0 or reply)) and ui.text{key = "at_mac", AT_MAC, tone = "muted"} or false,
+		#replies > 0 and ui.column{key = "reply", gap = 4, table.unpack(replies)} or false,
+		(web and (#acts > 0 or #replies > 0)) and ui.text{key = "at_mac", AT_MAC, tone = "muted"} or false,
 	}
 end
 
@@ -137,29 +96,38 @@ local function gather(p, st)
 	local open_q, todo_done, todo_all, crew_n, waiting, running, shells = 0, 0, 0, 0, 0, 0, 0
 	for _, a in ipairs(p.agents) do
 		for _, q in ipairs(a.action_items or {}) do
-			s.questions[#s.questions + 1] = question(a, q, st, p.web)
+			if #s.questions == 0 then s.questions[1] = ui.use("deckhand.answer", {key = "answers"}) end
 			if q.status == "open" then open_q = open_q + 1 end
 		end
 		for _, panel in ipairs(a.panels or {}) do
 			local sec = PANEL_SECTION[panel.id] or "panels"
 			local rows, seen = {}, {}
+			local expanded = st.section == sec and st.session == p.session
+			local show = true
 			for i, r in ipairs(panel.rows or {}) do
-				rows[#rows + 1] = panel_row(a, panel, r, i, seen, st, p.web)
-				if not r.head then
+				local rkey = "row:" .. unique_key(seen, r.id, i)
+				if not r.head and (r.indent or 0) == 0 then
+					show = not expanded or st.row == "" or st.row == a.tab .. ":" .. panel.id .. ":" .. rkey
 					if sec == "todos" then
 						todo_all = todo_all + 1
 						if r.tone == "success" or r.badge == "done" then todo_done = todo_done + 1 end
 					elseif sec == "crew" then
 						crew_n = crew_n + 1
+						if crew_n > 3 and not expanded then show = false end
 						if r.tone == "warning" or r.badge == "waiting" then waiting = waiting + 1
 						elseif r.badge == "running" or r.badge == "working" then running = running + 1 end
 					elseif sec == "shells" then shells = shells + 1 end
 				end
+				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p.web, expanded) end
 			end
 			s[sec][#s[sec] + 1] = ui.column{key = "panel:" .. a.tab .. ":" .. panel.id, gap = 2,
 				sec == "panels" and ui.text{key = "title", panel.title ~= "" and panel.title or panel.id, weight = "medium"} or false,
 				table.unpack(rows)}
 		end
+	end
+	if crew_n > 3 and (st.section ~= "crew" or st.session ~= p.session) then
+		s.crew[#s.crew + 1] = ui.button{key = "view_all", label = "View all " .. crew_n .. " →", h = 25, fg = "hi",
+			on_press = ui.intent("drill", {section = "crew", session = p.session})}
 	end
 	if todo_all > 0 then
 		table.insert(s.todos, 1, ui.row{key = "progress", h = 3, bg = "line", radius = "radius.sm",
@@ -172,10 +140,13 @@ local function usage_rows(p)
 	local rows = {}
 	for i, u in ipairs(p.usage) do
 		local bar = (u.bars or {})[1]
-		local used = (bar and bar.known) and (bar.used .. "% used") or (u.status ~= "" and u.status or "not read")
-		rows[#rows + 1] = ui.row{key = "usage:" .. i, gap = 6,
+		local value = bar and bar.known and bar.used
+		local used = value and ((bar.name or "") .. " " .. value .. "% used") or ((u.status or "") ~= "" and u.status or "not read")
+		rows[#rows + 1] = ui.row{key = "usage:" .. i, gap = 6, align = "center",
 			ui.text{key = "who", u.label ~= "" and u.label or u.source, grow = 1, clip = true},
-			ui.badge{key = "used", u.limit_hit and "limit reached" or used, tone = u.limit_hit and "error" or "secondary"},
+			value and ui.row{key = "meter", w = 76, h = 4, bg = "line", radius = "radius.sm",
+				value > 0 and ui.spacer{key = "bar", h = 4, w = value .. "%", bg = value >= 80 and "warm" or "hi", radius = "radius.sm"} or false} or false,
+			ui.text{key = "used", u.limit_hit and "Limit" or used, tone = u.limit_hit and "error" or "secondary"},
 		}
 	end
 	return rows
@@ -227,10 +198,12 @@ local function header(p)
 		sub = sub .. " · " .. a.harness .. (status and (" · " .. status) or "")
 	end
 	local n = p.unread + #p.confirmations + p.waiting
-	return ui.row{key = "header", h = 46, pad = {6, 14}, gap = 6,
+	local fill = p.mode == "atlas" and "atlas_bg" or (p.dock and "dock_bg" or nil)
+	local fg = p.mode == "atlas" and "atlas_accent" or (p.dock and "dock_accent" or nil)
+	return ui.row{key = "header", h = 46, pad = {6, 14}, gap = 6, bg = fill, align = "center",
 		ui.column{key = "address", w = "grow", gap = 1,
-			ui.text{key = "title", "Inspector", weight = "semibold"},
-			ui.text{key = "subtitle", sub, tone = "muted", clip = true},
+			ui.text{key = "title", p.title, fg = fg, weight = "semibold"},
+			(p.mode == "atlas" or p.mode == "sessions") and ui.text{key = "subtitle", sub, tone = "muted", clip = true} or false,
 		},
 		n > 0 and ui.badge{key = "unread", tostring(n), tone = "waiting", live = "polite"} or false,
 		ui.button{key = "settings", icon = "sliders", tone = "muted", pad = {0, 4}, on_press = deck.act("set_focus", {widget = "settings"})},
@@ -238,8 +211,94 @@ local function header(p)
 	}
 end
 
+local function job_details(p)
+	local j = p.job
+	if not j then return ui.text{key = "none", "No jobs yet", tone = "muted"} end
+	local args = {job = j.id}
+	local status = j.running and "Running" or (j.paused and "Paused") or ({needs_you = "Needs you", ok = "Passed"})[j.last_status]
+		or ((j.last_status or "") ~= "" and j.last_status) or (j.enabled and "Ready" or "Disabled")
+	return ui.column{key = "job_details", w = "100%", pad = {16, 0}, gap = 12,
+		ui.row{key = "head", gap = 6,
+			ui.text{key = "host", p.host:upper(), w = "grow", clip = true, tone = "muted"},
+			ui.text{key = "state", status, weight = "medium", fg = j.running and "hi" or (status == "Needs you" and "warm" or "muted")}},
+		ui.text{key = "name", j.name, weight = "semibold", role = "heading", wrap = true},
+		ui.column{key = "summary", w = "grow", gap = 7, pad = 12, bg = "sel", radius = "radius.md", border = "line",
+			ui.text{key = "owner_title", "Belongs to", tone = "muted"},
+			ui.text{key = "owner", j.owner_kind == "other" and "Standalone" or j.owner or "Standalone", weight = "medium", wrap = true},
+			ui.text{key = "folder_title", "Runs in", tone = "muted"},
+			ui.text{key = "folder", (j.folder or "") ~= "" and j.folder or "Default folder", w = "grow", max_w = 220, wrap = true, fg = "hi"},
+			ui.text{key = "schedule", j.schedule or "Manual", tone = "secondary"}},
+		ui.row{key = "actions", gap = 5, wrap = true,
+			j.running and ui.button{key = "stop", label = "Stop", icon = "pause", bg = "hi", fg = "text_on_accent", on_press = deck.act("job_stop", args)}
+				or ui.button{key = "run", label = "Run now", icon = "play", bg = "hi", fg = "text_on_accent", disabled = p.paused, on_press = deck.act("job_run_now", args)},
+			j.paused and ui.button{key = "resume", label = "Resume", on_press = deck.act("jobs_resume", args)}
+				or ui.button{key = "pause", label = "Pause", on_press = deck.act("jobs_pause", args)}},
+		ui.row{key = "manage", gap = 5, wrap = true,
+			not p.web and ui.button{key = "edit", label = "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
+			ui.button{key = "delete", label = "Delete", tone = "error", disabled = j.running, on_press = deck.act("job_delete", args)}},
+		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"} or false,
+		(j.last_headline or "") ~= "" and ui.text{key = "last", j.last_headline, wrap = true} or false,
+		(j.last_run or "") ~= "" and not p.web and ui.button{key = "report", label = "Last report →", fg = "hi", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
+	}
+end
+
+local function workspace_details(p)
+	local rows = {}
+	if p.dock then
+		rows[1] = ui.text{key = "name", "Dry Dock · " .. p.dock.name, weight = "semibold", fg = "dock_accent", wrap = true}
+		for _, r in ipairs(p.dock.resources or {}) do
+			rows[#rows + 1] = ui.column{key = "folder:" .. r.alias, gap = 3, pad = 6, bg = "dock_bg", border = "dock_line", radius = "radius.md",
+				ui.row{key = "head", align = "center", gap = 5,
+					ui.text{key = "alias", r.alias .. "/", weight = "semibold", grow = 1, clip = true},
+					ui.badge{key = "method", r.method, fg = "dock_accent", bg = "dock_sel"}},
+				(r.source or "") ~= "" and ui.text{key = "source", r.source, clip = true, tone = "secondary"} or false,
+				r.live_write and ui.text{key = "warning", r.live_write_warning or "Changes affect the original.", tone = "waiting", wrap = true} or false}
+		end
+		rows[#rows + 1] = ui.button{key = "tools", label = "Tools · " .. p.tools_on, fg = "dock_accent", on_press = deck.act("set_left_tab", {tab = "tools", keep_layout = true})}
+	elseif p.mode == "files" then
+		local d = p.doc
+		rows[1] = ui.text{key = "document", d and ((d.name or d.title) .. (d.dirty and " · Modified" or "")) or "No file selected", weight = "semibold", wrap = true}
+		rows[2] = ui.text{key = "outline", "OUTLINE", tone = "muted"}
+		for i, sym in ipairs(p.symbols) do
+			rows[#rows + 1] = ui.button{key = "symbol:" .. i, label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true, h = 26,
+				pad = {0, 4, 0, 4 + (sym.depth or 0) * 10}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
+		end
+	else
+		rows[1] = ui.text{key = "project", p.project, weight = "semibold"}
+		rows[2] = ui.text{key = "count", p.tools_on .. " active tools", bg = "sel", pad = 12, radius = "radius.md"}
+		for i, tool in ipairs(p.tools) do
+			if tool.here and tool.here.on then
+				rows[#rows + 1] = ui.row{key = "tool:" .. i, gap = 6, pad = {6, 0},
+					ui.text{key = "name", tool.name or tool.id, grow = 1, clip = true},
+					ui.text{key = "scope", tool.here.source or "", tone = "muted"}}
+			end
+		end
+	end
+	return ui.column{key = "details", pad = {14, 0}, gap = 9, table.unpack(rows)}
+end
+
 local function sections(p, st, s, counts, compact)
+	if p.mode == "jobs" then return {job_details(p)} end
+	if p.mode == "files" or p.mode == "tools" then return {workspace_details(p)} end
+	if st.section ~= "" and st.session == p.session and s[st.section] then
+		return {ui.column{key = "drill", gap = 8, pad = {10, 0},
+			ui.button{key = "back", label = "← Back", fg = "hi", on_press = ui.intent("drill", {})},
+			ui.text{key = "title", SECTIONS[st.section], weight = "semibold"},
+			table.unpack(s[st.section])}}
+	end
 	local kids = {}
+	if p.mode == "atlas" then
+		local h = p.health
+		kids[1] = ui.column{key = "atlas_health", pad = 12, gap = 10, bg = "atlas_bg", border = "atlas_line", radius = "radius.md",
+			ui.row{key = "status", gap = 6,
+				ui.text{key = "title", "Atlas", fg = "atlas_accent", weight = "semibold", grow = 1},
+				ui.text{key = "learning", h.learning_on and "Learning on" or "Learning paused", tone = h.learning_on and "done" or "waiting"}},
+			ui.row{key = "model", gap = 6,
+				ui.text{key = "label", "Model", grow = 1},
+				ui.badge{key = "name", (h.model or "") ~= "" and h.model or "Default", fg = "atlas_accent", bg = "atlas_sel"}},
+			ui.button{key = "inbox", label = (h.pending_proposals or 0) .. " proposals in Inbox →", fg = "atlas_accent",
+				on_press = {kind = "native", action = "atlas_tab_inbox", args = {}}}}
+	end
 	local function add(id, list, extra)
 		if #list > 0 then kids[#kids + 1] = fold(st, id, list, extra) end
 	end
@@ -251,6 +310,7 @@ local function sections(p, st, s, counts, compact)
 	add("crew", s.crew, ui.text{key = "crew", #crew > 0 and table.concat(crew, " · ") or tostring(counts.crew), tone = counts.waiting > 0 and "waiting" or "accent"})
 	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), tone = "muted"})
 	add("panels", s.panels)
+	if p.dock then kids[#kids + 1] = workspace_details(p) end
 	if compact then add("usage", usage_rows(p)) end
 	add("context", context_rows(p))
 	add("notices", notices(p))
@@ -282,17 +342,41 @@ local function pick(v)
 		project = tl.project.label or ""
 		for _, t in ipairs((tl.catalog or {}).items or {}) do if t.here and t.here.on then on = on + 1 end end
 	end
-	if project == "" then
-		for _, x in ipairs((v.workspaces or {}).items or {}) do if x.id == st.session_project then project = x.label or "" end end
+	local cur_project = st.session_project or 0
+	local mode = st.left_tab or "sessions"
+	if mode == "sessions" and st.home_open then mode, project = "atlas", "Atlas" end
+	local files = mode == "files" and v.files or {}
+	local jobs = mode == "jobs" and v.jobs or {}
+	local dock, doc, job, host
+	host = "This Mac"
+	if mode == "tools" or (mode == "sessions" and cur ~= 0 and cur_project ~= 0) then
+		local ws = v.workspaces or {}
+		if project == "" then
+			for _, x in ipairs(ws.items or {}) do if x.id == cur_project then project = x.label or "" end end
+		end
+		if mode == "sessions" then
+			for _, d in ipairs(ws.docks or {}) do if d.project == cur_project then dock = d; break end end
+		end
+	elseif mode == "files" then
+		for _, d in ipairs((v.docs or {}).items or {}) do if d.tab == st.active_tab then doc = d end end
+	elseif mode == "jobs" then
+		for _, j in ipairs(jobs.items or {}) do
+			if not job or (j.last_status == "needs_you" and job.last_status ~= "needs_you") then job = j end
+			if j.running then job = j; break end
+		end
+		if job and (job.machine or 0) ~= 0 then host = "Machine " .. job.machine end
 	end
-	return {confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
+	local titles = {jobs = "Job details", atlas = "Atlas status", files = "Document", tools = "Workspace details"}
+	return {mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, job = job, host = host, paused = jobs.paused,
+		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
+		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
 		agents = agents, usage = us.items or {}, project = project, tools_on = on, web = web}
 end
 
 return ui.component{
 	id = "deckhand.inspector",
 	slot = "workspace.inspector",
-	state = {schema = 1, defaults = {folded = {}, drafts = {}, picked = {}, size = "collapsed"}},
+	state = {schema = 1, defaults = {folded = {}, drafts = {}, section = "", row = "", session = 0, size = "collapsed"}},
 	select = pick,
 	render = function(p, st, ctx)
 		local s, counts = gather(p, st)
@@ -302,7 +386,7 @@ return ui.component{
 		return ui.column{key = "inspector", grow = 1, role = "complementary",
 			header(p), ui.separator{key = "header_line"},
 			ui.scroll{key = "sections", grow = 1, pad = {0, 14}, table.unpack(kids)},
-			ui.separator{key = "usage_line"}, usage(p),
+			ui.separator{key = "usage_line"}, (p.mode == "sessions" or p.mode == "atlas") and usage(p) or false,
 		}
 	end,
 	-- Study 03's pull-up Inspector: collapsed, peek, expanded (only the user opens it)
@@ -335,12 +419,7 @@ return ui.component{
 	intents = {
 		fold = function(st, a) st.folded[a.id] = not st.folded[a.id] end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
-		pick = function(st, a)
-			local m = st.picked[a.id] or {}
-			local i = tostring(a.i)
-			m[i] = (not m[i]) or nil
-			st.picked[a.id] = m
-		end,
+		drill = function(st, a) st.section, st.row, st.session = a.section or "", a.row or "", a.session or 0 end,
 		size = function(st, a) if a.size == "collapsed" or a.size == "peek" or a.size == "expanded" then st.size = a.size end end,
 	},
 }

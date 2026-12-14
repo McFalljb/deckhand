@@ -1389,6 +1389,23 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:
+		// In Quick switch, ⌘1…9 select a result, not a tab behind the dialog.
+		if state.focus_widget == "palette" && e.modifiers == sapp.MODIFIER_SUPER && e.key_code >= ._1 && e.key_code <= ._9 {
+			s := &b.tree_state
+			nth := int(e.key_code) - int(sapp.Keycode._1)
+			if t := s.tree; t != nil && s.top_modal != 0 do for &n in t.nodes {
+				if n.kind != .Menu_Item || n.parent == 0 || uiir.str_get(t, t.nodes[n.parent].key) != "results" || !uit_trusted(t, &n) do continue
+				it, ok := s.items[n.id]
+				if !ok || it.modal != s.top_modal do continue
+				if nth == 0 {
+					if .Disabled not_in n.flags do uit_activate(s, n.id, &it)
+					ui_bridge_drain(b)
+					break
+				}
+				nth -= 1
+			}
+			return true
+		}
 		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0 && e.key_code != .ENTER {
 			// a focused field's own ⌘ keys (tf_edit_key: Edit › Select All, Copy, Cut; ⌘← ⌘→ ⌘⌫);
 			// every other chord is the menus' and the window's

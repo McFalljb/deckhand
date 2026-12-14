@@ -2080,7 +2080,7 @@ uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 ui_tree_focus :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) {uit_set_focus(s, node)}
 
 // The activation of item it (a click, Enter or Space).
-@(private = "file")
+@(private = "package")
 uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item) -> bool {
 	t := s.tree
 	switch it.role {

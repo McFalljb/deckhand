@@ -55,15 +55,23 @@ key k cmd
 assert_state focus.kind terminal
 # a destructive action from the palette still asks (same path as ⌘W)
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type new shell
+eventually
 assert_palette 0 action:new_shell_tab
 key enter
 eventually
 assert_state focus.kind terminal
 assert_state open_sessions.1.tabs.# 2
+assert_no_node deckhand.palette
 ui_command {"type":"set_close_confirm","tab_kind":"shell","rule":"always"}
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type close tab
+eventually
+shot polish/close-tab
 assert_palette 0 action:close_tab
 key enter
 eventually
@@ -74,7 +82,10 @@ eventually
 assert_state pending_confirmations.# 0
 # ghostty look via the palette, title bar shot
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type ghostty
+eventually
 assert_palette 0 action:look_ghostty
 key enter
 eventually
@@ -85,6 +96,8 @@ shot polish/titlebar-ghostty
 # ---- text field: mouse and word moves (rename field: "~/code/pi-desk")
 # the rename field (the project row's menu has Rename… too)
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type rename project
 key enter
 eventually

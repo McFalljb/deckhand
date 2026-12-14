@@ -5,9 +5,7 @@
 -- and the project's files (deck.view.files.entries: the window's only, never a browser's), any of
 -- which it opens; Enter runs the first. A row run closes the palette first. Every word of the
 -- query must match. Reads deck.view.actions, .workspaces, .sessions, .docs, .files and .tools.
--- Closing the overlay unmounts it. Seed its next transient state with just
--- the last action key in this provider VM, never a query, payload or path.
-local defaults = {query = ""}
+-- A theme action reloads the VM. Retain its action key, never a query, payload or path.
 local DESK = {
 	{title = "Next needing you", action = "next_needing_you"},
 	{title = "Deck: every session", action = "show_no_session"},
@@ -86,6 +84,14 @@ local function results(p, st)
 				deck.act("focus_session", {session = s.id}), false, projects[s.project])
 		end
 	end
+	if query ~= "" then
+		for _, list in ipairs({p.history, p.chats}) do
+			for _, s in ipairs(list) do
+				add("session:" .. s.id, s.title or "Untitled session", "Session", "chat",
+					deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, projects[s.project_id])
+			end
+		end
+	end
 	for _, d in ipairs(p.docs) do
 		add("file:" .. d.tab, (d.name ~= "" and d.name) or d.title, "File", "file", deck.act("focus_tab", {tab_id = d.tab}))
 	end
@@ -109,7 +115,7 @@ local function results(p, st)
 end
 
 local function run(r)
-	return ui.intent("run", {act = r.act, recent = r.group == "Action" and r.key or nil})
+	return ui.intent("run", {act = r.act, recent = (r.key:match("^action:") or r.key:match("^quick:")) and r.key or nil})
 end
 
 local function view(p, st, compact)
@@ -137,13 +143,14 @@ end
 
 return ui.component{
 	id = "deckhand.palette",
-	state = {schema = 1, defaults = defaults},
+	state = {schema = 1, defaults = {query = "", recent = ""}, persist = {"recent"}},
 	select = function(v)
 		local ws, ss, dv, tl, av, fv = v.workspaces or {}, v.sessions or {}, v.docs or {}, v.tools or {}, v.actions or {}, v.files or {}
 		local tab = (v.status or {}).active_tab or 0
 		local editor
 		for _, x in ipairs((v.tabs or {}).items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
-		return {projects = ws.items or {}, sessions = ss.open or {}, docs = dv.items or {}, mod_actions = tl.actions or {},
+		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
+			docs = dv.items or {}, mod_actions = tl.actions or {},
 			tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
 			live = av.live == true, actions = av.items or {}, entries = fv.entries or {}}
 	end,
@@ -155,7 +162,7 @@ return ui.component{
 		-- own keeps the focus it sets)
 		run = function(st, a)
 			st.query = ""
-			if a.recent then st.recent, defaults.recent = a.recent, a.recent end
+			if a.recent then st.recent = a.recent end
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			if type(a.act) == "table" then deck.actions.dispatch(a.act) end
 		end,

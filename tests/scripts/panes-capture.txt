@@ -32,7 +32,7 @@ mousecell click 2 0 pane=1
 assert_state open_sessions.0.focused_pane $pane1
 # from line 5 of A's editor (under the work bar, the tab strip and the editor's own bars) to line 10's
 # height in B
-drag 400 260 900 349 held
+drag 400 260 900 360 held
 eventually
 assert_state open_sessions.0.focused_pane $pane0
 command {"type":"editor_state","tab_id":$tab}

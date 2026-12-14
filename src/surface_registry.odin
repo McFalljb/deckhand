@@ -20,6 +20,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:strings"
 import "core"
 import clay "../build/clay-odin"
 import "uiir"
@@ -69,6 +70,7 @@ Layer_Entry :: struct {
 
 Hit_Region :: struct {
 	rect, clip: [4]f32,
+	has_clip:   bool, // clip given (an empty one: hit nowhere); else the region's own rect
 	layer:      Layer,
 	order:      u32, // paint order: a later region is above an earlier one
 	node:       uiir.Node_Id,
@@ -98,7 +100,7 @@ Surface_Registry :: struct {
 	pending:     [dynamic]Layer_Entry, // layer_open's, placed by commit
 	claims:      map[u32]int, // a Clay element id that starts a pending layer -> its index
 	open_stack:  [dynamic]int,
-	diags:       [dynamic]string, // this frame's (temp strings)
+	diags:       [dynamic]string, // this frame's (in diags' allocator: they outlive the frame's temp one; begin frees them)
 }
 
 // How often each guarded branch ran (never reset by the registry; tests reset it).
@@ -190,7 +192,8 @@ surface_registry_alloc :: proc() {
 
 @(private = "file")
 reg_diag :: proc(format: string, args: ..any) {
-	append(&surface_registry.diags, fmt.aprintf(format, ..args, allocator = context.temp_allocator))
+	d := &surface_registry.diags
+	append(d, fmt.aprintf(format, ..args, allocator = d.allocator))
 }
 
 @(private = "file")
@@ -255,6 +258,7 @@ surface_registry_begin :: proc(frame: u64) {
 	clear(&r.pending)
 	clear(&r.claims)
 	clear(&r.open_stack)
+	for s in r.diags do delete(s, r.diags.allocator)
 	clear(&r.diags)
 	r.centre = {}
 	r.cmds_len = 0
@@ -402,7 +406,7 @@ surface_registry_commit :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 			}
 			e.rect = rect_meet(e.rect, r.win)
 		}
-		if e.resolve != nil do append(&r.hits, Hit_Region{rect = r.win, clip = e.rect, layer = e.layer, order = u32(len(r.hits)), owner = e.owner, resolve = e.resolve})
+		if e.resolve != nil do append(&r.hits, Hit_Region{rect = r.win, clip = e.rect, has_clip = true, layer = e.layer, order = u32(len(r.hits)), owner = e.owner, resolve = e.resolve})
 	}
 
 	// hit regions into their layers (one whose layer did not paint goes)
@@ -413,7 +417,7 @@ surface_registry_commit :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 		for e, ei in r.layers do if e.owner == h.owner {
 			hh.entry = i32(ei)
 			hh.layer = e.layer
-			hh.clip = rect_meet(h.clip.z > 0 || h.clip.w > 0 ? h.clip : h.rect, e.rect)
+			hh.clip = rect_meet(h.has_clip ? h.clip : h.rect, e.rect)
 		}
 		if hh.entry < 0 do continue
 		r.hits[keep] = hh
@@ -606,6 +610,21 @@ surface_registry_check :: proc() -> string {
 	return ""
 }
 
+REPORTED_MAX :: 256 // distinct messages remembered; past that, more go unreported
+
+// A broken invariant or a diagnostic of the registry (frame(), test-hook builds): each distinct
+// message once on stderr, and in a scene each distinct one fails the script (script_fail), so a
+// layout that breaks the registry fails the scene that shows it.
+surface_registry_report :: proc(msg: string) {
+	@(static) reported: map[string]struct{}
+	if msg == "" || msg in reported || len(reported) >= REPORTED_MAX do return
+	heap := runtime.heap_allocator()
+	if reported == nil do reported = make(map[string]struct{}, 16, heap)
+	reported[strings.clone(msg, heap)] = {}
+	fmt.eprintln("surface registry:", msg)
+	if core.autotest_active do script_fail("surface registry:", msg)
+}
+
 // ---- W01 shadow: filled from today's names, read by nothing yet (§5.6) ----
 
 @(private = "file")
@@ -641,7 +660,7 @@ surface_registry_shadow :: proc(cmds: clay.ClayArray(clay.RenderCommand), w, h: 
 
 	// the chrome: ui_hit's chain under the overlays, the layout-registered controls between the
 	// toolbar and the rest (as ui_hit tries them)
-	hit_add({rect = r.win, clip = r.win, owner = REG_CHROME_NODE, resolve = ui_hit_rest})
+	hit_add({rect = r.win, clip = r.win, has_clip = true, owner = REG_CHROME_NODE, resolve = ui_hit_rest})
 	cs := core.cur()
 	for e in ui_hits {
 		d := clay.GetElementData(e.id)
@@ -657,9 +676,9 @@ surface_registry_shadow :: proc(cmds: clay.ClayArray(clay.RenderCommand), w, h: 
 		if e.pane_id != 0 && cs != nil {
 			if p := core.session_pane(cs, e.pane_id); p != nil && p.frame.z > 0 do clip = rect_meet(clip, p.frame)
 		}
-		hit_add({rect = {b.x, b.y, b.width, b.height}, clip = clip, owner = REG_CHROME_NODE, legacy = e.hit, pane = e.pane_id, tip = e.tip})
+		hit_add({rect = {b.x, b.y, b.width, b.height}, clip = clip, has_clip = true, owner = REG_CHROME_NODE, legacy = e.hit, pane = e.pane_id, tip = e.tip})
 	}
-	hit_add({rect = r.win, clip = r.win, owner = REG_CHROME_NODE, resolve = toolbar_hit})
+	hit_add({rect = r.win, clip = r.win, has_clip = true, owner = REG_CHROME_NODE, resolve = toolbar_hit})
 
 	// the overlays: FRAME_OVERLAY_NAMES's, blocking where ui_hit's chain stops
 	pop := z_for_popover()
@@ -711,12 +730,21 @@ surface_registry_shadow :: proc(cmds: clay.ClayArray(clay.RenderCommand), w, h: 
 		} else if p := core.session_focused_pane(vs); p != nil do find_bar(p)
 	}
 
-	// the surfaces: each pane's shown tab, and a peek's (a mirror: it takes no keys)
-	if cs != nil {
+	// the surfaces: each pane's shown tab, and a peek's (a mirror: it takes no keys). Where
+	// main.odin draws one pane alone (pane_draw): a session with no panes (its implicit pane,
+	// s.active_tab at app.pane: ui_terminal_rect's element) or another machine's (its focused pane)
+	if cs != nil && len(cs.panes) > 0 {
 		for &p in cs.panes {
 			if p.active == 0 do continue
 			_, tab, _ := find_tab(p.active)
 			surface_place(p.active, shadow_kind(tab), shadow_node(pid(&p, "pane_body")), p.id, .Surfaces, true, frame_node = shadow_node(pid(&p, "pane")))
+		}
+	} else if vs := core.cur_view(); vs != nil {
+		if p := core.session_focused_pane(vs); p != nil && p.active != 0 {
+			body := pid(p, "pane_body")
+			if len(vs.panes) == 0 && clay.GetElementData(pid(p, "terminal")).found do body = pid(p, "terminal")
+			_, tab, _ := find_tab(p.active)
+			surface_place(p.active, shadow_kind(tab), shadow_node(body), p.id, .Surfaces, true, frame_node = shadow_node(pid(p, "pane")))
 		}
 	}
 	if v := peek_view(); v != nil && peek_is_open() do surface_place(v.tab_id, .Terminal, shadow_node(clay.ID("peek_term")), 0, .Modal, false)

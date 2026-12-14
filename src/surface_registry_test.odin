@@ -10,6 +10,8 @@ package main
 // frame keeps its size. Same rules as the other window tests (shared State, one thread).
 
 import "base:runtime"
+import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -22,24 +24,33 @@ SR_W :: f32(1280)
 @(private = "file")
 SR_H :: f32(800)
 
-// What frame() does between the layout and drawing, up to the registry's shadow.
+// What frame() does between the layout and drawing, up to the registry's shadow: the panes'
+// rects (another machine's session's too) and app.pane, the implicit pane's.
 @(private = "file")
 sr_frame :: proc(w := SR_W, h := SR_H) -> clay.ClayArray(clay.RenderCommand) {
 	cmds := ui_layout(w, h)
 	peek_after_layout()
-	if cs := core.cur(); cs != nil do ui_pane_rects(cs)
+	cs := core.cur()
+	if cs != nil do ui_pane_rects(cs)
+	if rs := find_session(state.current_session); rs != nil && rs != cs do ui_pane_rects(rs)
+	if x, y, tw, th, ok := ui_terminal_rect(); ok do app.pane = {x, y, tw, th}
 	surface_registry_shadow(cmds, w, h)
 	return cmds
 }
 
-// One paint step: a command range at an alpha, or native surfaces drawn.
+// One paint step: a command range at an alpha, or native surfaces drawn (the layer entry's).
 @(private = "file")
 Sr_Paint :: struct {
 	from, to: i32,
 	alpha:    f32,
 	surface:  bool,
 	layer:    Layer,
+	owner:    uiir.Node_Id,
 }
+
+// The node shadow_node gives a Clay element named today (without registering it).
+@(private = "file")
+sr_node :: proc(name: string) -> uiir.Node_Id {return uiir.Node_Id(0xc1a7_0000_0000_0000 | u64(clay.ID(name).id))}
 
 @(private = "file")
 sr_paints: [dynamic]Sr_Paint
@@ -62,23 +73,25 @@ sr_push :: proc(from, to: i32, alpha: f32) {
 sr_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {sr_push(from, to, draw_alpha)}
 
 @(private = "file")
-sr_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {append(&sr_paints, Sr_Paint{surface = true, layer = layer})}
+sr_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {append(&sr_paints, Sr_Paint{surface = true, layer = layer, owner = owner})}
 
 // main.odin's frame: chrome, the panes, then the overlays (a peek's range at its fade, its
-// terminal after it).
+// terminal after it), and last the setup sheet's install terminal (harness_term_draw) while the
+// sheet shows.
 @(private = "file")
 sr_legacy_paint :: proc(cmds: clay.ClayArray(clay.RenderCommand)) -> []Sr_Paint {
 	clear(&sr_paints)
 	overlay := frame_overlay_start(cmds)
 	sr_push(0, overlay, 1)
-	append(&sr_paints, Sr_Paint{surface = true, layer = .Surfaces})
+	append(&sr_paints, Sr_Paint{surface = true, layer = .Surfaces, owner = REG_SURFACES_NODE})
 	if peek_is_open() {
 		pf, pt := peek_commands(cmds)
 		sr_push(overlay, pf, 1)
 		sr_push(pf, pt, peek_progress())
-		append(&sr_paints, Sr_Paint{surface = true, layer = .Modal})
+		append(&sr_paints, Sr_Paint{surface = true, layer = .Modal, owner = sr_node("peek_scrim")})
 		sr_push(pt, cmds.length, 1)
 	} else do sr_push(overlay, cmds.length, 1)
+	if setup_open() do append(&sr_paints, Sr_Paint{surface = true, layer = .Modal, owner = sr_node("setup_scrim")})
 	out := make([]Sr_Paint, len(sr_paints), context.temp_allocator)
 	copy(out, sr_paints[:])
 	return out
@@ -100,8 +113,20 @@ sr_equivalent :: proc(t: ^testing.T, scene: string, cmds: clay.ClayArray(clay.Re
 	reg := &surface_registry
 	if msg := surface_registry_check(); msg != "" do testing.expectf(t, false, "%s: check: %s", scene, msg)
 
-	// geometry: each pane's content and frame, the panes' area
-	if cs := core.cur(); cs != nil {
+	// geometry: each pane's content and frame, the panes' area; the one pane main.odin draws
+	// alone (pane_draw) where a session has no panes (its implicit pane, at app.pane) or is
+	// another machine's (its focused pane), and focus falls back to its surface (§5.5)
+	cs, vs := core.cur(), core.cur_view()
+	if vs != nil && (cs == nil || len(cs.panes) == 0) {
+		if p := core.session_focused_pane(vs); p != nil && p.active != 0 {
+			want := pane_rect(p)
+			r, vis := surface_rect(p.active)
+			testing.expectf(t, vis && r == want, "%s: the lone pane's rect %v (shown %v), legacy %v", scene, r, vis, want)
+			_, view := focus_restore(0, nil, p.id)
+			testing.expectf(t, view == p.active, "%s: focus falls back to tab %d's surface, got %d", scene, p.active, view)
+		}
+	}
+	if cs != nil {
 		for p in cs.panes {
 			r, vis := surface_rect(p.active)
 			if p.rect == {} {
@@ -119,6 +144,25 @@ sr_equivalent :: proc(t: ^testing.T, scene: string, cmds: clay.ClayArray(clay.Re
 	overlay := frame_overlay_start(cmds)
 	testing.expectf(t, len(reg.layers) >= 2 && reg.layers[0].cmd_to == overlay && reg.layers[1].cmd_from == overlay, "%s: chrome ends at %d, frame_overlay_start %d", scene, reg.layers[0].cmd_to, overlay)
 	legacy, got := sr_legacy_paint(cmds), sr_registry_paint(cmds)
+	if setup_open() {
+		// harness_term_draw: main.odin draws it after everything; the registry right after the
+		// setup sheet's range, below toasts and tooltips (§5.3's intended order). Equal otherwise.
+		harness := sr_node("setup_scrim")
+		n := len(legacy)
+		testing.expectf(t, n > 0 && legacy[n - 1].surface && legacy[n - 1].owner == harness, "%s: legacy draws the install terminal last", scene)
+		hi := -1
+		for p, i in got do if p.surface && p.owner == harness do hi = i
+		sheet := ui_overlay_start(cmds, "setup_scrim")
+		if testing.expectf(t, hi > 0 && !got[hi - 1].surface, "%s: the registry draws the install terminal after a range: %v", scene, got) {
+			at := got[hi - 1].to
+			testing.expectf(t, sheet < at, "%s: the install terminal after the sheet (%d) starts, at %d", scene, sheet, at)
+			for i in sheet ..< at do testing.expectf(t, cmds.internalArray[i].zIndex < Z_TOAST, "%s: command %d (z %d) under the install terminal", scene, i, cmds.internalArray[i].zIndex)
+			if at < cmds.length do testing.expectf(t, cmds.internalArray[at].zIndex > layer_z_top(.Modal), "%s: the sheet's range ends at %d (z %d)", scene, at, cmds.internalArray[at].zIndex)
+		}
+		// without it, the same ranges
+		legacy = sr_without(legacy, harness)
+		got = sr_without(got, harness)
+	}
 	same := len(legacy) == len(got)
 	if same do for p, i in legacy do if p != got[i] do same = false
 	testing.expectf(t, same, "%s: paint\n  registry %v\n  legacy   %v", scene, got, legacy)
@@ -146,6 +190,27 @@ sr_equivalent :: proc(t: ^testing.T, scene: string, cmds: clay.ClayArray(clay.Re
 	}
 	testing.expectf(t, bad == 0, "%s: %d grid points differ", scene, bad)
 	return
+}
+
+// A paint sequence without the surfaces step of owner, adjacent ranges at one alpha merged.
+@(private = "file")
+sr_without :: proc(steps: []Sr_Paint, owner: uiir.Node_Id) -> []Sr_Paint {
+	clear(&sr_paints)
+	for p in steps {
+		if p.surface && p.owner == owner do continue
+		if p.surface do append(&sr_paints, p)
+		else do sr_push(p.from, p.to, p.alpha)
+	}
+	out := make([]Sr_Paint, len(sr_paints), context.temp_allocator)
+	copy(out, sr_paints[:])
+	return out
+}
+
+// A session with no panes (one read back from its snapshot): its implicit pane shows s.active_tab.
+@(private = "file")
+sr_unsplit :: proc(s: ^core.Open_Session) {
+	core.session_panes_free(s)
+	for &tab in s.tabs do tab.pane = 0
 }
 
 // Two sessions (100 shown, 200 another to peek at); 100 split into two panes.
@@ -236,10 +301,46 @@ surface_registry_shadow_equivalence :: proc(t: ^testing.T) {
 	state.mod_prompt = {}
 	mod_prompt_ui = {}
 
+	// the setup sheet, a toast over it: its install terminal between the two (§5.3)
+	ui_do(core.Set_Focus{"setup"})
+	core.inbox_drain()
+	toast_show("over the sheet")
+	cmds = sr_frame()
+	testing.expect(t, setup_open(), "the setup sheet")
+	_ = sr_equivalent(t, "setup sheet", cmds)
+	toast_clear()
+	ui_do(core.Set_Focus{""})
+	core.inbox_drain()
+
+	// an unsplit session read back from its snapshot: no panes, its implicit one at app.pane
+	pk_reset()
+	pk_session(100, "Here", pk_tab(101), pk_tab(102))
+	state.current_session = 100
+	_ = pk_view(101, 80, 24)
+	_ = pk_view(102, 80, 24)
+	sr_unsplit(&state.open_sessions[0])
+	cmds = sr_frame()
+	testing.expect_value(t, len(core.cur().panes), 0)
+	focus_pane := surface_counters.focus_pane
+	testing.expect(t, sr_equivalent(t, "unsplit session", cmds) > 0, "unsplit session: something to hit")
+
+	// another machine's session (core.cur() nil): its focused pane, with and without panes
+	pk_session(300, "Remote", pk_tab(301))
+	state.open_sessions[1].machine = 5
+	state.current_session = 300
+	_ = pk_view(301, 80, 24)
+	cmds = sr_frame()
+	testing.expect(t, core.cur() == nil && core.cur_view() != nil, "another machine's session shown")
+	_ = sr_equivalent(t, "remote view", cmds)
+	sr_unsplit(&state.open_sessions[1])
+	cmds = sr_frame()
+	_ = sr_equivalent(t, "remote view, no panes", cmds)
+
 	// sometimes: every scene hit the chrome, the surfaces' layer had no regions, the modals and
-	// popovers were hit and stopped at
+	// popovers were hit and stopped at; the lone panes' focus fell back to their surface
 	c := surface_counters
 	testing.expectf(t, c.hits[.Chrome] > 0 && c.hits[.Modal] > 0 && c.hits[.Modal_Popover] > 0 && c.blocked_stops > stops, "sometimes: %v", c)
+	testing.expectf(t, c.focus_pane >= focus_pane + 3, "sometimes: the lone panes' fallbacks: %v", c)
 }
 
 // Split panes whose tabs have bars of layout-registered controls (a dead pi tab's Restart bar:
@@ -506,4 +607,73 @@ surface_registry_focus_restore :: proc(t: ^testing.T) {
 
 	c := surface_counters
 	testing.expectf(t, c.focus_exact > 0 && c.focus_ancestor > 0 && c.focus_pane > 0, "sometimes: %v", c)
+}
+
+// A region whose clip came out empty (its scroll container laid out at zero size, its pane off
+// the window) is hit nowhere, as legacy ui_hit_lookup skips it (PointerOver(clip_id) false); one
+// given no clip is clipped by its own rect.
+@(test)
+surface_registry_empty_clip_not_hit :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer surface_registry_begin(surface_registry.frame + 1)
+	sr_manual()
+	hit_add({rect = {10, 10, 50, 50}, clip = {30, 30, 0, 0}, has_clip = true, owner = REG_CHROME_NODE, legacy = Hit_Home{}}) // zero-area clip
+	hit_add({rect = {100, 10, 50, 50}, clip = {100, 10, 50, 0}, has_clip = true, owner = REG_CHROME_NODE, legacy = Hit_Home{}}) // zero height
+	hit_add({rect = {200, 10, 50, 50}, clip = {500, 500, 10, 10}, has_clip = true, owner = REG_CHROME_NODE, legacy = Hit_Home{}}) // off the window
+	hit_add({rect = {300, 10, 50, 50}, owner = REG_CHROME_NODE, legacy = Hit_New{}}) // no clip
+	surface_registry_commit({})
+	testing.expect_value(t, surface_registry_check(), "")
+	for x in ([3]f32{20, 120, 220}) do testing.expectf(t, surface_hit(x + 10, 30) == nil, "(%v, 30): an empty clip is hit nowhere", x + 10)
+	if h := surface_hit(320, 30); testing.expect(t, h != nil, "no clip: its rect") do testing.expect(t, h.legacy == Hit(Hit_New{}))
+}
+
+// The registry's diagnostics outlive the frame's temp allocator (frame() frees it after every
+// frame; an event handler reads them between frames) and the next frame frees them.
+@(test)
+surface_registry_diags_outlive_temp :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	reg := &surface_registry
+	defer surface_registry_begin(reg.frame + 1)
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	sr_manual()
+	saved := reg.diags
+	reg.diags = make([dynamic]string, 0, 4, mem.tracking_allocator(&track))
+	defer {
+		delete(reg.diags)
+		reg.diags = saved
+	}
+	arrays := len(track.allocation_map) // the array's own
+	layer_close() // without layer_open: a diagnostic
+	testing.expect_value(t, len(reg.diags), 1)
+	testing.expectf(t, len(track.allocation_map) == arrays + 1, "the diagnostic in the registry's allocator: %d allocations", len(track.allocation_map) - arrays)
+	free_all(context.temp_allocator)
+	junk := make([]u8, 256, context.temp_allocator) // what the next frame's temp strings write
+	for &b in junk do b = 'X'
+	testing.expect_value(t, reg.diags[0], "layer_close without layer_open")
+	surface_registry_begin(reg.frame + 1)
+	testing.expect_value(t, len(reg.diags), 0)
+	testing.expectf(t, len(track.allocation_map) == arrays, "begin freed them: %d left", len(track.allocation_map) - arrays)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+// frame()'s report (test-hook builds): every distinct broken invariant or diagnostic fails a
+// scene, each once; outside a scene each distinct one is only printed, once.
+@(test)
+surface_registry_report_each_distinct :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	active, fails, fast := core.autotest_active, autotest.failures, autotest.fail_fast
+	defer core.autotest_active, autotest.failures, autotest.fail_fast = active, fails, fast
+	core.autotest_active, autotest.failures, autotest.fail_fast = true, 0, false
+	tag := time.tick_now()._nsec // messages no earlier run reported
+	a, b := fmt.tprintf("sr report %d: one", tag), fmt.tprintf("sr report %d: two", tag)
+	surface_registry_report(a)
+	surface_registry_report(a)
+	surface_registry_report("")
+	surface_registry_report(b)
+	testing.expect_value(t, autotest.failures, 2)
+	core.autotest_active = false
+	surface_registry_report(fmt.tprintf("sr report %d: three", tag))
+	testing.expect_value(t, autotest.failures, 2)
 }

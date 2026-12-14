@@ -786,6 +786,117 @@ delegation_granted_write_needs_base_hash :: proc(t: ^testing.T) {
 	dg_check(t)
 }
 
+// A user's mod with ui/ files: a granted edit writes mod.toml and init.lua only, so the version it
+// installs (and its undo's) is hashed with the ui/ files still on disk: no drift on mod_check, its
+// UI keeps loading (mods_running_ui), and the undo puts back exactly the approved version.
+@(test)
+delegation_granted_edit_keeps_ui_files_approved :: proc(t: ^testing.T) {
+	fx, alloc := dg_fx(t, "uifiles")
+	context.allocator = alloc
+	s := delegation_store()
+	panel := "return ui.component{id = \"uimod.panel\", render = function() return ui.text{\"Mine\"} end}\n"
+	os.make_directory_all(fmt.tprintf("%s/mods/uimod/ui", fx.data))
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uimod/ui/panel.lua", fx.data), panel))
+	dg_user_mod(t, "uimod", lua = "return 'base'\n")
+	r := mod_host.mods["uimod"]
+	if !testing.expect(t, r != nil && r.has_approved) do return
+	testing.expect_value(t, r.approved.ui_src, dg_ui_blob("uimod"))
+	ui_ok :: proc(t: ^testing.T, r: ^Mod_Record, what: string, loc := #caller_location) {
+		testing.expectf(t, r.has_approved && r.approved.hash == dg_disk_hash(r.id), "%s: the approved hash is the folder's", what, loc = loc)
+		run_command(Mod_Check{}, DG_UI)
+		testing.expectf(t, !r.drift && mod_status(r) != .Out_Of_Band, "%s: no drift", what, loc = loc)
+		found := false
+		for m in mods_running_ui() do if m.id == r.id do found = len(m.files) == 1 && m.files[0][0] == "panel.lua"
+		testing.expectf(t, found, "%s: its UI still loads", what, loc = loc)
+	}
+	ui_ok(t, r, "the user's own")
+	base_hash := strings.clone(r.approved.hash)
+
+	agent := dg_agent(501, 42)
+	dg_grant(t, {"mod:uimod"})
+	for i in 1 ..= 2 {
+		res := dg_save("uimod", fmt.tprintf("return %d\n", i), agent)
+		testing.expectf(t, res.ok && strings.contains(res.data, `"applied":true`), "%s %s", res.error, res.data)
+	}
+	testing.expect_value(t, dg_lua(fx, "uimod"), "return 2\n")
+	ui_ok(t, r, "after the granted edits")
+	unchanged := dg_save("uimod", "return 2\n", agent)
+	testing.expectf(t, strings.contains(unchanged.data, `"unchanged":true`), "the same bytes again: unchanged (%s)", unchanged.data)
+
+	g := s.data.groups[len(s.data.groups) - 1]
+	u := run_command(Grant_Undo_Group{group = g.id}, DG_UI)
+	testing.expectf(t, u.ok && strings.contains(u.data, `"undone":true`), "%s %s", u.error, u.data)
+	testing.expect_value(t, dg_lua(fx, "uimod"), "return 'base'\n")
+	testing.expect_value(t, r.approved.hash, base_hash)
+	ui_ok(t, r, "after the undo")
+	dg_check(t)
+}
+
+// A ui/ file dropped into an approved mod (never reviewed) stays drift when the user then saves an
+// edit to init.lua: the new version keeps the approved ui/ files, never the ones on disk.
+@(test)
+delegation_user_save_never_approves_dropped_ui_files :: proc(t: ^testing.T) {
+	fx, alloc := dg_fx(t, "uidrop")
+	context.allocator = alloc
+	panel := "return ui.component{id = \"uidrop.panel\", render = function() return ui.text{\"Mine\"} end}\n"
+	os.make_directory_all(fmt.tprintf("%s/mods/uidrop/ui", fx.data))
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uidrop/ui/panel.lua", fx.data), panel))
+	dg_user_mod(t, "uidrop", lua = "return 'base'\n")
+	r := mod_host.mods["uidrop"]
+	if !testing.expect(t, r != nil && r.has_approved) do return
+	approved_ui := strings.clone(r.approved.ui_src)
+
+	evil := "return ui.component{id = \"uidrop.evil\", render = function() return ui.text{\"Evil\"} end}\n"
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uidrop/ui/evil.lua", fx.data), evil))
+	running :: proc(id: string) -> bool {
+		for m in mods_running_ui() do if m.id == id do return true
+		return false
+	}
+	run_command(Mod_Check{}, DG_UI)
+	testing.expect(t, r.drift, "the dropped file is drift")
+	testing.expect(t, !running("uidrop"), "its UI does not load")
+
+	res := run_command(Mod_Propose{id = "uidrop", manifest_toml = dg_toml("uidrop"), init_lua = "return 'edited'\n"}, DG_UI)
+	testing.expectf(t, res.ok, "the user's save: %s", res.error)
+	testing.expect_value(t, dg_lua(fx, "uidrop"), "return 'edited'\n")
+	testing.expect_value(t, r.approved.ui_src, approved_ui)
+	testing.expect(t, !strings.contains(r.approved.ui_src, "Evil"), "evil.lua is not approved")
+	testing.expect(t, r.approved.hash != dg_disk_hash("uidrop"), "the folder (evil.lua included) is not the approved version")
+	run_command(Mod_Check{}, DG_UI)
+	testing.expect(t, r.drift, "evil.lua is still drift")
+	testing.expect(t, !running("uidrop"), "its UI still does not load")
+	dg_check(t)
+}
+
+// ui/ changed after an agent's granted edit: undoing it is the comparison (conflict), never the
+// "saved base was changed" error, and nothing is written.
+@(test)
+delegation_undo_after_a_ui_change_is_a_conflict :: proc(t: ^testing.T) {
+	fx, alloc := dg_fx(t, "uichg")
+	context.allocator = alloc
+	os.make_directory_all(fmt.tprintf("%s/mods/uichg/ui", fx.data))
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uichg/ui/panel.lua", fx.data), "return 1\n"))
+	dg_user_mod(t, "uichg", lua = "return 'base'\n")
+	dg_grant(t, {"mod:uichg"})
+	res := dg_save("uichg", "return 1\n", dg_agent(501, 42))
+	testing.expectf(t, res.ok && strings.contains(res.data, `"applied":true`), "%s %s", res.error, res.data)
+	s := delegation_store()
+	g := s.data.groups[len(s.data.groups) - 1]
+	testing.expect(t, tk_write(fmt.tprintf("%s/mods/uichg/ui/panel.lua", fx.data), "return 2\n"))
+	u := run_command(Grant_Undo_Group{group = g.id}, DG_UI)
+	testing.expectf(t, u.ok && strings.contains(u.data, `"conflict":true`) && strings.contains(u.data, `"undone":false`), "%s %s", u.error, u.data)
+	testing.expect_value(t, dg_lua(fx, "uichg"), "return 1\n")
+	gg, _ := dg_group(g.id)
+	testing.expect_value(t, gg.state, g.state)
+	dg_check(t)
+}
+
+@(private = "file")
+dg_ui_blob :: proc(id: string) -> string {
+	snap, _, ok, _ := mod_snapshot_read(mod_mods_dir(context.temp_allocator), id, false, context.temp_allocator)
+	return ok ? snap.ui_src : "<unreadable>"
+}
+
 // Group bases live outside grants.json (0700/0600); an undo whose bookkeeping cannot be saved
 // writes nothing; a Strict dial set after the migration still makes agents only propose.
 @(test)

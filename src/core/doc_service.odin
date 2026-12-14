@@ -413,10 +413,14 @@ doc_edit_apply :: proc(d: ^Doc, origin: Doc_Client, base_rev: u64, ops_in: []Doc
 		} else {
 			doc_group_push(&d.undo, origin, group != 0 ? group : u64(d.rev) | 1 << 63, entry)
 		}
-	case .Undo:
-		doc_group_push(&d.redo, origin, u64(d.rev) | 1 << 63, entry)
-	case .Redo:
-		doc_group_push(&d.undo, origin, u64(d.rev) | 1 << 63, entry)
+	case .Undo, .Redo:
+		// group: the one this undo's (redo's) first batch started (doc_undo_apply), joined in place
+		stack := kind == .Undo ? &d.redo : &d.undo
+		if top := len(stack) > 0 ? &stack[len(stack) - 1] : nil; group != 0 && top != nil && top.id == group && top.origin.link_serial == origin.link_serial {
+			append(&top.entries, entry)
+		} else {
+			doc_group_push(stack, origin, u64(d.rev) | 1 << 63, entry)
+		}
 	}
 	d.journal_dirty = d.recovery == .Eligible
 	d.journal_last = time.tick_now()
@@ -486,16 +490,11 @@ doc_undo_apply :: proc(d: ^Doc, origin: Doc_Client, redo := false) -> (rev: u64,
 	defer doc_group_free(&g)
 	// the inverses land on the other stack as one group, as this one was
 	other := redo ? &d.undo : &d.redo
-	n0 := len(other)
-	defer if len(other) > n0 + 1 {
-		for i in n0 + 1 ..< len(other) {
-			append(&other[n0].entries, ..other[i].entries[:])
-			delete(other[i].entries)
-		}
-		resize(other, n0 + 1)
-	}
+	// the first pushes it, the rest join it: a full stack evicts one group, never part of this one
+	join: u64
 	for ops in plan {
-		if _, _, aerr := doc_edit_apply(d, origin, d.rev, ops, 0, redo ? .Redo : .Undo); aerr != "" do return d.rev, aerr // never: checked above on the same text
+		if _, _, aerr := doc_edit_apply(d, origin, d.rev, ops, join, redo ? .Redo : .Undo); aerr != "" do return d.rev, aerr // never: checked above on the same text
+		if join == 0 do join = other[len(other) - 1].id
 	}
 	return d.rev, ""
 }

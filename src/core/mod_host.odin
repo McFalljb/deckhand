@@ -1263,7 +1263,8 @@ mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_a
 }
 
 // Validates and constructs an immutable Mod_Snapshot from raw bytes.
-// ui_src: the mod's ui/ files (mod_ui_read's blob; a proposal's bytes carry none).
+// ui_src: the mod's ui/ files (mod_ui_read's blob; a proposal's bytes carry none: its caller
+// passes the approved ones, or for a mod with no approved version the ones on disk).
 mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: bool, a: runtime.Allocator, ui_src := "") -> (snap: Mod_Snapshot, ok: bool, err: string) {
 	if !mod_id_ok(id) do return {}, false, "invalid mod_id"
 	if lerr := mod_validate_lua_source(lua_src); lerr != "" do return {}, false, lerr
@@ -1282,6 +1283,20 @@ mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: boo
 		hash     = mod_snapshot_hash(toml_src, lua_src, a, ui_src),
 	}
 	return snap, true, ""
+}
+
+// The mod's ui/ files on disk now (mod_ui_read's blob; "" without a folder or ui/ yet): for a
+// proposal of a mod with no approved version, which writes only mod.toml and init.lua and waits
+// for an approval that covers these too.
+mod_ui_on_disk :: proc(id: string) -> (blob: string, err: string) {
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" do return "", ""
+	fd, _, ok, why := mod_open_dir_checked(root, id)
+	if !ok do return "", why == "mod directory not found" || why == "mods directory missing" ? "" : why
+	defer posix.close(fd)
+	ui, uok, uerr := mod_ui_read(fd)
+	if !uok do return "", uerr
+	return ui, ""
 }
 
 // Reads and validates a mod directory on disk (mod.toml + init.lua), refusing any symlink escape.
@@ -2736,8 +2751,19 @@ apply_mod_propose :: proc(c: Mod_Propose, caller: Caller) -> (Result, bool) {
 
 	// Build & validate snapshot (including Lua syntax check) BEFORE writing any files to disk.
 	a := runtime.heap_allocator()
-	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a)
 	existing, has_existing := mod_host.mods[c.id]
+	// A proposal carries mod.toml and init.lua only; its ui/ files stay as they are. An approved
+	// mod's new version keeps the approved ui/ bytes (ones changed on disk since stay drift until the
+	// user approves them); only a mod with no approved version takes the ones on disk.
+	ui_src := ""
+	if has_existing && existing.has_approved {
+		ui_src = existing.approved.ui_src
+	} else {
+		uerr: string
+		ui_src, uerr = mod_ui_on_disk(c.id)
+		if uerr != "" do return fail(uerr), false
+	}
+	snap, sok, serr := mod_snapshot_from_bytes(c.id, c.manifest_toml, c.init_lua, check_syntax = true, a = a, ui_src = ui_src)
 	// Agents / non-local callers never take over a user-owned mod: an edit keeps created_by =
 	// "user" and goes through the user's agent access (delegation.odin), else it is a preview.
 	user_owned := has_existing && !is_local_user && mod_user_owned(existing)
@@ -2885,6 +2911,14 @@ mod_propose_delegated :: proc(r: ^Mod_Record, c: Mod_Propose, snap: ^Mod_Snapsho
 	disk, _, dok, derr := mod_snapshot_read(root, c.id, false, context.temp_allocator)
 	if !dok do return fail(derr), false
 	if disk.manifest.created_by != "user" do return fail("cannot overwrite user-owned mod; propose a separate mod id instead"), false
+	// the ui/ files of this one read of the folder, the one checked against the approved hash below
+	if snap.ui_src != disk.ui_src {
+		ha := runtime.heap_allocator()
+		delete(snap.ui_src, ha)
+		delete(snap.hash, ha)
+		snap.ui_src = strings.clone(disk.ui_src, ha)
+		snap.hash = mod_snapshot_hash(snap.toml_src, snap.lua_src, ha, snap.ui_src)
+	}
 	s := delegation_store()
 	target := Grant_Target{.Mod, c.id}
 	ticket, decision := delegation_begin(s, delegation_caller_of(caller), .Mod_Source, target, disk.hash)
@@ -2954,7 +2988,7 @@ mod_grant_restore :: proc(id: string, files: []Grant_Group_File, expect_hash, wh
 		case MOD_ENTRY_FILE:    lua = f.base
 		}
 	}
-	snap, sok, serr := mod_snapshot_from_bytes(id, toml, lua, check_syntax = true, a = runtime.heap_allocator())
+	snap, sok, serr := mod_snapshot_from_bytes(id, toml, lua, check_syntax = true, a = runtime.heap_allocator(), ui_src = disk.ui_src) // ui/ stays on disk
 	if !sok do return "", false, serr
 	if snap.manifest.created_by != "user" {
 		mod_snapshot_free(&snap)

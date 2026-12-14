@@ -40,6 +40,10 @@ export const DOC_STALE_BASE = "stale_base";
 export const DOC_CONFLICT = "conflict: the file changed on disk (doc_compare, then doc_reload, doc_keep or doc_save with overwrite_disk)";
 export const DOC_MISSING = 'the file is gone from disk (doc_save with overwrite_disk "missing" recreates it)';
 export const isConflict = (e: string | undefined) => !!e && (e === DOC_CONFLICT || e.startsWith("conflict:"));
+// The link's answers when a command's reply never came (link.ts): the core may have run it.
+export const DOC_LINK_DROPPED = "the connection to Deckhand dropped";
+export const DOC_NO_ANSWER = "no answer from Deckhand";
+const replyLost = (e: string | undefined) => e === DOC_LINK_DROPPED || e === DOC_NO_ANSWER;
 
 // ---- link serials (doc_client_of) ----
 
@@ -319,6 +323,9 @@ export class DocClient {
   confirmed = ""; // the text at rev
   sent: string | null = null; // confirmed + our batch in flight
   pending: DocOp[] | null = null; // that batch, against confirmed
+  // a batch whose reply never came (against confirmed) and the revision it was sent on: the core may
+  // have taken it; the next snapshot's mine_rev says (src/doc_client.odin's unsure batch)
+  private unsure: { ops: DocOp[]; rev: number } | null = null;
   local = ""; // what the page holds: sent (or confirmed) + typing not sent yet (the file's own line ends)
   eol = "\n";
   readonly = false;
@@ -478,16 +485,28 @@ export class DocClient {
     this.takeSnap({ ...m, text });
   }
 
-  // A whole text ({doc_id | doc, rev, eol, readonly, dirty, saved_rev?, text}): our unconfirmed
-  // typing goes again on it as one batch, moved over what changed since confirmed (the others'
-  // batches, as one range) and snapped to whole characters and line ends.
+  // A whole text ({doc_id | doc, rev, eol, readonly, dirty, saved_rev?, mine_rev?, history_rev?,
+  // text}): our unconfirmed typing goes again on it as one batch, moved over what changed since
+  // confirmed (the others' batches, as one range) and snapped to whole characters and line ends.
+  // A batch whose reply never came counts as the core says: taken (mine_rev past the revision it
+  // was sent on) it is in text already and only the typing after it goes again; not taken, it goes
+  // again; not known (the history no longer reaches that revision) the page's text goes whole.
   private takeSnap(d: any): void {
     const text = String(d.text);
+    const sameDoc = !!this.docId && Number(d.doc_id ?? d.doc) === this.docId;
     this.docId = Number(d.doc_id ?? d.doc) || this.docId;
     if (serialOf(d.link_serial) !== null) this.serial = serialOf(d.link_serial)!;
     this.counts.snaps++;
     const wasLoading = this.loading;
-    const mineOps = wasLoading ? [] : transform(diffOp(this.confirmed, this.local), diffOp(this.confirmed, text), false);
+    let base = this.confirmed;
+    let known = true;
+    const u = this.unsure;
+    this.unsure = null;
+    if (u && sameDoc && !wasLoading) {
+      if (Number(d.mine_rev) > u.rev) base = applyOps(this.confirmed, u.ops); // the core took it
+      else if (Number(d.history_rev) > u.rev) known = false;
+    }
+    const mineOps = wasLoading ? [] : known ? transform(diffOp(base, this.local), diffOp(base, text), false) : diffOp(text, this.local);
     this.confirmed = text;
     this.rev = Number(d.rev) || 0;
     if (typeof d.saved_rev === "number") this.savedRev = d.saved_rev;
@@ -517,6 +536,8 @@ export class DocClient {
   // failed one (rev and confirmed may not agree): the next flush tries again first.
   private resnap(): Promise<void> {
     this.counts.resnaps++;
+    // a batch still in flight may be in the snapshot's text: mine_rev says (as a lost reply's)
+    if (this.sent !== null && this.pending !== null && this.unsure === null) this.unsure = { ops: this.pending, rev: this.rev };
     this.sent = null;
     this.pending = null;
     this.resnapping = true;
@@ -568,6 +589,8 @@ export class DocClient {
       // others' batches came between (their patches not here): ours is in the core's text, so only
       // the typing after it goes again on the new snapshot
       this.confirmed = this.sent;
+      this.sent = null;
+      this.pending = null;
       return void this.resnap();
     }
     this.counts.acks++;
@@ -627,10 +650,21 @@ export class DocClient {
     this.pending = ops;
     this.counts.sent++;
     const base = this.rev;
+    const batch = this.counts.sent;
     void this.link.run({ type: "doc_edit", doc_id: this.docId, base_rev: base, ops: wire }).then((r) => {
       if (r.ok) this.takeAck(Number(r.data?.rev));
-      else if (r.error === DOC_STALE_BASE) void this.resnap();
-      else if (this.sent !== null && this.rev === base) {
+      else if (r.error === DOC_STALE_BASE) {
+        // refused: not in the core's text (its typing stays in local)
+        this.sent = null;
+        this.pending = null;
+        void this.resnap();
+      }
+      else if (replyLost(r.error) && this.sent !== null && this.pending && this.counts.sent === batch) {
+        // its reply never came: the core may have taken it. Never again on the old base: the
+        // re-snap asks (mine_rev), and until one succeeds nothing goes
+        this.unsure = { ops: this.pending, rev: base };
+        void this.resnap();
+      } else if (this.sent !== null && this.rev === base) {
         // refused (readonly, too large): the text stays as typed, nothing is confirmed
         this.error = r.error || "The edit was not taken";
         this.sent = null;
@@ -693,6 +727,9 @@ export class DocClient {
       this.error = "";
       // the disk's text replaces our typing: none of it goes again
       this.local = this.confirmed;
+      this.unsure = null;
+      this.sent = null;
+      this.pending = null;
       if (this.flushTimer) clearTimeout(this.flushTimer);
       this.flushTimer = null;
       await this.resnap();

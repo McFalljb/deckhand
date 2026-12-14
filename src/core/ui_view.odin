@@ -53,7 +53,18 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `,"machine":`, p.machine)
 			uv_b(&b, `,"missing":`, p.missing)
 			uv_b(&b, `,"repo":`, p.repo)
+			uv_b(&b, `,"pinned":`, uv_has(s.sidebar.pinned_projects[:], p.cwd))
 			if paths do uv_s(&b, `,"cwd":`, p.cwd)
+			strings.write_byte(&b, '}')
+		}
+		// the Bridge's machine headers (W09 D02): a name and its link's status, never its ssh target
+		strings.write_string(&b, `],"machines":[`)
+		for &m, i in s.machines {
+			if i > 0 do strings.write_byte(&b, ',')
+			uv_u(&b, `{"no":`, m.no)
+			uv_s(&b, `,"name":`, m.name)
+			uv_s(&b, `,"status":`, enum_wire_name(m.status))
+			uv_s(&b, `,"os":`, m.os)
 			strings.write_byte(&b, '}')
 		}
 		// Dry Docks (dry_dock.odin): project is the dock's folder's project here (0: none yet), so
@@ -122,6 +133,23 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"agent":`, enum_wire_name(os.agent))
 			uv_u(&b, `,"active_tab":`, os.active_tab)
 			uv_u(&b, `,"tabs":`, u64(len(os.tabs)))
+			// the Bridge's row (W09 D02): pinned, recency and what needs the user, from its tabs
+			waiting, unseen, question, errored, working := false, false, false, false, false
+			for &t in os.tabs {
+				waiting ||= t.waiting
+				unseen ||= t.unseen
+				question ||= t.question || len(t.action_items) > 0
+				errored ||= t.agent == .Error
+				working ||= t.agent == .Working
+			}
+			uv_b(&b, `,"pinned":`, os.pi_session_id != "" && uv_has(s.sidebar.pinned_sessions[:], os.pi_session_id))
+			uv_u(&b, `,"shown_at":`, u64(max(os.shown_at, 0) / 1_000_000_000))
+			uv_b(&b, `,"waiting":`, waiting)
+			uv_b(&b, `,"unseen":`, unseen)
+			uv_b(&b, `,"question":`, question)
+			uv_b(&b, `,"error":`, errored)
+			uv_b(&b, `,"working":`, working)
+			uv_b(&b, `,"job":`, os.origin_job != "")
 			if paths do uv_s(&b, `,"cwd":`, os.cwd)
 			strings.write_byte(&b, '}')
 		}
@@ -154,6 +182,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"unseen":`, t.unseen)
 			uv_u(&b, `,"blockers":`, u64(len(t.blockers)))
 			uv_s(&b, `,"harness":`, enum_wire_name(tab_harness(t)))
+			uv_s(&b, `,"model":`, uv_tab_model(t))
+			uv_agent_side(&b, &t, paths)
 			strings.write_byte(&b, '}')
 		}
 		strings.write_byte(&b, ']')
@@ -175,6 +205,30 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"unseen":`, t.unseen)
 			uv_b(&b, `,"waiting":`, t.waiting)
 			uv_u(&b, `,"machine":`, t.machine)
+			// the tab strip (W09 D03): harness, agent state, dirty dot, preview, permission mode
+			kind := tab_kind_name(t.kind)
+			uv_s(&b, `,"harness":`, kind == "pi" || kind == "claude" ? enum_wire_name(tab_harness(t)) : "")
+			uv_s(&b, `,"agent":`, enum_wire_name(t.agent))
+			uv_b(&b, `,"question":`, t.question)
+			uv_s(&b, `,"model":`, uv_tab_model(t))
+			mode, preview, source, loading := "", false, false, false
+			doc_path := ""
+			#partial switch k in t.kind {
+			case Claude_Tab:   mode = k.permission_mode
+			case Editor_Tab:   preview, doc_path = k.preview, k.path
+			case Markdown_Tab: source, doc_path = k.source, k.path
+			case Browser_Tab:  loading = k.loading
+			}
+			doc, dirty := uv_doc(s, doc_path)
+			uv_s(&b, `,"permission_mode":`, mode)
+			uv_b(&b, `,"preview":`, preview)
+			uv_b(&b, `,"source":`, source)
+			uv_b(&b, `,"loading":`, loading)
+			uv_u(&b, `,"doc":`, doc)
+			uv_b(&b, `,"dirty":`, dirty)
+			comments := 0
+			for &c in os.comments do if c.tab_id == t.id do comments += 1
+			uv_u(&b, `,"comments":`, u64(comments))
 			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, "]}")
@@ -185,15 +239,24 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `{"session":`, os.id)
 			uv_u(&b, `,"focused":`, os.focused_pane)
 			uv_u(&b, `,"zoomed":`, os.zoomed_pane)
+			uv_s(&b, `,"active_kind":`, uv_tab_kind_of(&os, os.active_tab))
 			strings.write_string(&b, `,"panes":[`)
 			for p, j in os.panes {
 				if j > 0 do strings.write_byte(&b, ',')
 				uv_u(&b, `{"id":`, p.id)
 				uv_u(&b, `,"active":`, p.active)
+				uv_s(&b, `,"kind":`, uv_tab_kind_of(&os, p.active)) // what the Desk's root draws it as
 				uv_u(&b, `,"slot":`, u64(max(p.slot, 0)))
 				strings.write_byte(&b, '}')
 			}
-			strings.write_string(&b, "]}")
+			strings.write_byte(&b, ']')
+			// the layout tree (W09 D03): a leaf {"pane"}; a split {"split" (set_split's id), "dir"
+			// (right: side by side; down: stacked), "per_mille" (child a's share), "a", "b"}
+			if os.root >= 0 && os.root < len(os.nodes) {
+				strings.write_string(&b, `,"layout":`)
+				uv_layout(&b, &os, os.root, 0)
+			}
+			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, "]}")
 	case "files":
@@ -201,7 +264,14 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_b(&b, `,"hide_ignored":`, s.files.hide_ignored)
 		uv_u(&b, `,"roots":`, u64(len(s.files.expanded)))
 		uv_u(&b, `,"checkouts":`, u64(len(s.files.checkouts)))
-		strings.write_byte(&b, '}')
+		// the IDE (W09 D05): the left column's tab and each checkout's folder by its name only
+		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
+		strings.write_string(&b, `,"checkout_names":[`)
+		for &c, i in s.files.checkouts {
+			if i > 0 do strings.write_byte(&b, ',')
+			json_quote(&b, uv_base(strings.trim_right(c.path, "/\\")))
+		}
+		strings.write_string(&b, "]}")
 	case "docs":
 		strings.write_string(&b, `{"items":[`)
 		n := 0
@@ -214,9 +284,34 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `,"session":`, os.id)
 			uv_s(&b, `,"kind":`, kind)
 			uv_s(&b, `,"title":`, t.title)
+			path, preview := "", false
+			#partial switch k in t.kind {
+			case Editor_Tab:   path, preview = k.path, k.preview
+			case Markdown_Tab: path = k.path
+			}
+			doc, dirty := uv_doc(s, path)
+			uv_u(&b, `,"doc":`, doc)
+			uv_b(&b, `,"dirty":`, dirty)
+			uv_b(&b, `,"preview":`, preview)
+			uv_b(&b, `,"pinned":`, t.pinned)
+			uv_s(&b, `,"name":`, uv_base(path))
 			strings.write_byte(&b, '}')
 		}
-		strings.write_string(&b, "]}")
+		// the core's open documents (doc_service.odin): by file name, never their folder
+		strings.write_string(&b, `],"open":[`)
+		for &d, i in s.docs {
+			if i > 0 do strings.write_byte(&b, ',')
+			uv_u(&b, `{"id":`, u64(d.id))
+			uv_s(&b, `,"name":`, uv_base(d.path))
+			uv_b(&b, `,"dirty":`, d.dirty)
+			uv_b(&b, `,"conflict":`, d.conflict)
+			uv_b(&b, `,"readonly":`, d.readonly)
+			uv_b(&b, `,"missing":`, d.missing)
+			uv_u(&b, `,"tabs":`, u64(len(d.tabs)))
+			strings.write_byte(&b, '}')
+		}
+		uv_u(&b, `],"recoverable":`, u64(len(s.docs_recoverable)))
+		strings.write_byte(&b, '}')
 	case "jobs":
 		uv_u(&b, `{"unread":`, u64(max(s.jobs_unread, 0)))
 		uv_b(&b, `,"limit_reached":`, s.jobs_limit_reached)
@@ -274,6 +369,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"left_width":`, u64(max(s.layout.left_width, 0)))
 		uv_u(&b, `,"right_width":`, u64(max(s.layout.right_width, 0)))
 		uv_u(&b, `,"reload_gen":`, s.reload.gen)
+		uv_u(&b, `,"machine":`, cur != nil ? cur.machine : 0)
 		strings.write_byte(&b, '}')
 	case "usage":
 		// never an account's hash or home folder, nor the error text (it may name a path)
@@ -287,6 +383,21 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"limit_hit":`, u.limit_hit)
 			uv_b(&b, `,"failed":`, u.error != "")
 			uv_u(&b, `,"windows":`, u64(len(u.windows)))
+			// the Usage dashboard (W09): each limit window's share, length and reset; credits as said
+			uv_s(&b, `,"credits":`, u.credits)
+			uv_b(&b, `,"reading":`, u.reading)
+			uv_u(&b, `,"read_at":`, u64(max(u.read_at, 0)))
+			strings.write_string(&b, `,"bars":[`)
+			for &w, j in u.windows {
+				if j > 0 do strings.write_byte(&b, ',')
+				uv_s(&b, `{"name":`, w.name)
+				uv_b(&b, `,"known":`, w.used_percent >= 0)
+				uv_u(&b, `,"used":`, u64(clamp(w.used_percent, 0, 100) + 0.5))
+				uv_u(&b, `,"window_mins":`, u64(max(w.window_mins, 0)))
+				uv_u(&b, `,"resets_at":`, u64(max(w.resets_at, 0)))
+				strings.write_byte(&b, '}')
+			}
+			strings.write_byte(&b, ']')
 			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, "]}")
@@ -347,7 +458,14 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `,"at":`, u64(max(time.to_unix_seconds(n.at), 0)))
 			strings.write_byte(&b, '}')
 		}
-		strings.write_string(&b, "]}")
+		// web access and explicit handoff (W09 D05): which paired browser holds the view, by name
+		w := &s.live.web
+		viewer := ""
+		for &d in w.devices do if d.linked do viewer = d.name
+		uv_b(&b, `],"web":{"listening":`, w.listening)
+		uv_u(&b, `,"devices":`, u64(len(w.devices)))
+		uv_s(&b, `,"viewer":`, viewer)
+		strings.write_string(&b, `,"push":"per_browser"}}`)
 	case "attention":
 		// a confirmation's id, summary and class: never its token, command or key
 		strings.write_string(&b, `{"confirmations":[`)
@@ -358,13 +476,17 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"class":`, enum_wire_name(p.class))
 			strings.write_byte(&b, '}')
 		}
-		waiting, unseen := 0, 0
+		waiting, unseen, questions, errors := 0, 0, 0, 0
 		for &os in s.open_sessions do for &t in os.tabs {
 			if t.waiting do waiting += 1
 			if t.unseen do unseen += 1
+			if t.agent == .Error do errors += 1
+			for &x in t.action_items do if x.status == .Open do questions += 1
 		}
 		uv_u(&b, `],"waiting":`, u64(waiting))
 		uv_u(&b, `,"unseen":`, u64(unseen))
+		uv_u(&b, `,"questions":`, u64(questions))
+		uv_u(&b, `,"errors":`, u64(errors))
 		uv_b(&b, `,"comments_ask":`, s.comments_ask != {})
 		uv_b(&b, `,"holder_ask":`, s.holder_ask.pid != 0)
 		strings.write_byte(&b, '}')
@@ -396,6 +518,104 @@ uv_u :: proc(b: ^strings.Builder, key: string, v: u64) {
 uv_s :: proc(b: ^strings.Builder, key, v: string) {
 	strings.write_string(b, key)
 	json_quote(b, v)
+}
+
+@(private = "file")
+uv_has :: proc(list: []string, x: string) -> bool {
+	if x == "" do return false
+	for y in list do if y == x do return true
+	return false
+}
+
+// The model an agent tab last reported ("" = not said).
+@(private = "file")
+uv_tab_model :: proc(t: Tab) -> string {
+	#partial switch k in t.kind {
+	case Pi_Tab:     return k.model
+	case Claude_Tab: return k.model
+	}
+	return ""
+}
+
+// An agent tab's side channel for the Inspector (W09 D04): its open questions (action items) and
+// its panels (Crew, Todos, Background shells …) as rows. Never a row's worktree folder; for a
+// browser or a hub every path in a text is its last part (uv_text).
+@(private = "file")
+uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
+	strings.write_string(b, `,"action_items":[`)
+	for &x, i in t.action_items {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"id":`, x.id)
+		uv_u(b, `,"rev":`, x.rev)
+		uv_s(b, `,"title":`, uv_text(x.title, paths))
+		uv_s(b, `,"context":`, uv_text(x.body, paths))
+		uv_s(b, `,"mode":`, enum_wire_name(x.mode))
+		uv_s(b, `,"status":`, enum_wire_name(x.status))
+		uv_b(b, `,"free_text":`, x.allow_free_text)
+		strings.write_string(b, `,"options":[`)
+		for &o, j in x.options {
+			if j > 0 do strings.write_byte(b, ',')
+			uv_s(b, `{"label":`, uv_text(o.label, paths))
+			uv_s(b, `,"description":`, uv_text(o.description, paths))
+			strings.write_byte(b, '}')
+		}
+		strings.write_string(b, "]}")
+	}
+	strings.write_string(b, `],"panels":[`)
+	for &p, i in t.panels {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"id":`, p.id)
+		uv_s(b, `,"title":`, uv_text(p.title, paths))
+		strings.write_string(b, `,"rows":[`)
+		for &r, j in p.rows {
+			if j > 0 do strings.write_byte(b, ',')
+			uv_s(b, `{"id":`, uv_text(r.id, paths))
+			uv_s(b, `,"text":`, uv_text(r.text, paths))
+			uv_s(b, `,"title":`, uv_text(r.title, paths))
+			uv_s(b, `,"subtitle":`, uv_text(r.subtitle, paths))
+			uv_s(b, `,"badge":`, uv_text(r.badge, paths))
+			uv_s(b, `,"tone":`, enum_wire_name(r.tone))
+			uv_b(b, `,"head":`, r.head)
+			uv_u(b, `,"indent":`, u64(clamp(r.indent, 0, PANEL_INDENT_MAX)))
+			strings.write_string(b, `,"actions":[`)
+			for &a, k in r.actions {
+				if k > 0 do strings.write_byte(b, ',')
+				uv_s(b, `{"id":`, uv_text(a.id, paths))
+				uv_s(b, `,"label":`, uv_text(a.label, paths))
+				uv_b(b, `,"asks":`, a.confirm) // the row action asks to confirm first (never a token: "confirm" is one on the wire)
+				uv_s(b, `,"prompt":`, uv_text(a.prompt, paths))
+				strings.write_byte(b, '}')
+			}
+			strings.write_string(b, "]}")
+		}
+		strings.write_string(b, "]}")
+	}
+	strings.write_byte(b, ']')
+}
+
+// The kind of a session's tab ("" when it has none of that id).
+@(private = "file")
+uv_tab_kind_of :: proc(os: ^Open_Session, tab: u64) -> string {
+	for &t in os.tabs do if t.id == tab do return tab_kind_name(t.kind)
+	return ""
+}
+
+@(private = "file")
+uv_layout :: proc(b: ^strings.Builder, os: ^Open_Session, i, depth: int) {
+	n := os.nodes[i]
+	if n.leaf || depth > PANES_MAX || n.a < 0 || n.a >= len(os.nodes) || n.b < 0 || n.b >= len(os.nodes) {
+		uv_u(b, `{"pane":`, n.pane)
+		strings.write_byte(b, '}')
+		return
+	}
+	uv_u(b, `{"split":`, n.id)
+	uv_s(b, `,"dir":`, enum_wire_name(n.dir))
+	uv_u(b, `,"per_mille":`, u64(clamp(int(n.ratio * 1000 + 0.5), 0, 1000)))
+	strings.write_string(b, `,"a":`)
+	uv_layout(b, os, n.a, depth + 1)
+	strings.write_string(b, `,"b":`)
+	uv_layout(b, os, n.b, depth + 1)
+	strings.write_byte(b, '}')
 }
 
 @(private = "file")

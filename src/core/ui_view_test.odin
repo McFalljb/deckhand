@@ -26,15 +26,44 @@ uvt_state :: proc() -> State {
 	os_.tabs = make([dynamic]Tab, context.temp_allocator)
 	append(&os_.tabs, Tab{id = 100, kind = Pi_Tab{}, title = "pi", status = .Running, agent = .Working})
 	append(&os_.tabs, Tab{id = 101, kind = Shell_Tab{}, title = "zsh", status = .Running})
-	append(&os_.tabs, Tab{id = 102, kind = Editor_Tab{}, title = "main.odin", status = .Running})
+	append(&os_.tabs, Tab{id = 102, kind = Editor_Tab{path = "/Users/someone/secret-path/repo/main.odin", preview = true}, title = "main.odin", status = .Running})
+	append(&os_.tabs, Tab{id = 104, kind = Claude_Tab{harness = .Codex, model = "gpt-5", permission_mode = "plan", account = "/Users/someone/secret-path/.codex"}, title = "codex", status = .Running, waiting = true})
+	// the Inspector's side channel (W09 D04): a question and a Crew panel, paths in their texts
+	pi := &os_.tabs[0]
+	pi.kind = Pi_Tab{model = "anthropic/opus"}
+	pi.action_items = make([dynamic]Action_Item, context.temp_allocator)
+	opts := make([dynamic]Action_Item_Option, context.temp_allocator)
+	append(&opts, Action_Item_Option{label = "Ship", description = "see /Users/someone/secret-path/repo/PLAN.md"})
+	append(&pi.action_items, Action_Item{id = "q1", rev = 2, title = "Ship it?", body = "read /Users/someone/secret-path/repo/NOTES.md", mode = .Single, options = opts, allow_free_text = true})
+	pi.panels = make([dynamic]Panel, context.temp_allocator)
+	rows := make([dynamic]Panel_Row, context.temp_allocator)
+	acts := make([]Panel_Row_Action, 2, context.temp_allocator)
+	acts[0] = {id = "stop", label = "Stop", confirm = true}
+	// an extension's row: a path in its badge, an action's id, label and prompt, and the row's id
+	acts[1] = {id = "open /Users/someone/secret-path/repo/a.log", label = "Open /Users/someone/secret-path/repo/a.log", prompt = "Reply about /Users/someone/secret-path/repo"}
+	append(&rows, Panel_Row{id = "w1", text = "Reviewer in /Users/someone/secret-path/repo", badge = "running", tone = .Accent, actions = acts, worktree_cwd = "/Users/someone/secret-path/wt"})
+	append(&rows, Panel_Row{id = "/Users/someone/secret-path/repo/b.log", text = "a log", badge = "in /Users/someone/secret-path/repo"})
+	append(&pi.panels, Panel{id = "subagents", title = "Crew", rows = rows})
 	append(&s.open_sessions, os_)
+	s.docs = make([dynamic]Doc_Row, context.temp_allocator)
+	append(&s.docs, Doc_Row{id = 4, path = "/Users/someone/secret-path/repo/main.odin", dirty = true})
+	s.sidebar.pinned_projects = make([dynamic]string, context.temp_allocator)
+	append(&s.sidebar.pinned_projects, "/Users/someone/secret-path/repo")
+	s.files.checkouts = make([dynamic]Files_Checkout, context.temp_allocator)
+	append(&s.files.checkouts, Files_Checkout{base = "/Users/someone/secret-path/repo", path = "/Users/someone/secret-path/repo-wt"})
+	ms := make([]Machine_View, 1, context.temp_allocator)
+	ms[0] = {no = 2, name = "buildbox", target = "someone@secret-path.example", status = .Online, os = "linux"}
+	s.machines = ms
 	s.current_session = 10
 	s.pending_confirmations = make([dynamic]Pending_Confirmation, context.temp_allocator)
 	append(&s.pending_confirmations, Pending_Confirmation{token = "TOKEN-sekrit-1234", summary = "Close tab", key = "KEY-sekrit", command = Close_Tab{tab_id = 101, confirm = "TOKEN-sekrit-1234"}, class = .Tab_Close, id = 7})
 	s.settings.harness_flags[.Claude] = "--api-key FLAG-sekrit"
 	s.settings.harness_flags[.Pi] = "--token FLAG-sekrit-pi"
 	u := make([]Usage_Account, 1, context.temp_allocator)
-	u[0] = Usage_Account{key = "claude:/Users/someone/secret-path/.claude", source = .Claude, home = "/Users/someone/secret-path/.claude", label = "~/secret-path/.claude-work", plan = "max", account_hash = "ACCT-sekrit", error = "/Users/someone/secret-path failed"}
+	wins := make([]Usage_Window, 2, context.temp_allocator)
+	wins[0] = {used_percent = 42.4, window_mins = 300, resets_at = 1_800_000_000}
+	wins[1] = {name = "opus", used_percent = -1}
+	u[0] = Usage_Account{key = "claude:/Users/someone/secret-path/.claude", source = .Claude, home = "/Users/someone/secret-path/.claude", label = "~/secret-path/.claude-work", plan = "max", account_hash = "ACCT-sekrit", error = "/Users/someone/secret-path failed", windows = wins}
 	s.usage = u
 	return s
 }
@@ -471,4 +500,82 @@ ui_control_plane_focus_is_the_project :: proc(t: ^testing.T) {
 	s.current_session = 0
 	p3, h3 := ui_control_plane_focus(&s)
 	testing.expect(t, p3 == 0 && h3 == "", "no session: no focus")
+}
+
+// The Desk's fields (W09 D01–D05): the Bridge's pins, recency, needs-you marks and machine
+// headers; the tab strip's harness, dirty dot, preview and permission mode; the Inspector's
+// questions and Crew rows; the IDE's documents and checkouts by name; usage bars; who holds the
+// view. A browser or a hub gets them all without a path: every text by its last part, never a
+// row's worktree folder, a machine's ssh target or an account's folder.
+@(test)
+ui_view_w09_desk_fields :: proc(t: ^testing.T) {
+	s := uvt_state()
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		texts, _ := uvt_all(&s, scope)
+		want := [?][2]string{
+			{"workspaces", `"pinned":true`}, {"workspaces", `"machines":[{"no":2,"name":"buildbox","status":"online","os":"linux"}]`},
+			{"sessions", `"waiting":true`}, {"sessions", `"question":true`}, {"sessions", `"working":true`}, {"sessions", `"shown_at":0`},
+			{"tabs", `"harness":"codex"`}, {"tabs", `"permission_mode":"plan"`}, {"tabs", `"model":"gpt-5"`},
+			{"tabs", `"preview":true,"source":false,"loading":false,"doc":4,"dirty":true`},
+			{"agents", `"model":"anthropic/opus"`}, {"agents", `"action_items":[{"id":"q1","rev":2,"title":"Ship it?"`},
+			{"agents", `"free_text":true`}, {"agents", `"panels":[{"id":"subagents","title":"Crew","rows":[{"id":"w1"`},
+			{"agents", `"actions":[{"id":"stop","label":"Stop","asks":true,"prompt":""},`},
+			{"docs", `"name":"main.odin"`}, {"docs", `"open":[{"id":4,"name":"main.odin","dirty":true`},
+			{"files", `"checkout_names":["repo-wt"]`}, {"files", `"left_tab":`},
+			{"usage", `"bars":[{"name":"","known":true,"used":42,"window_mins":300,"resets_at":1800000000},{"name":"opus","known":false,"used":0`},
+			{"notifications", `"web":{"listening":false,"devices":0,"viewer":"","push":"per_browser"}`},
+			{"attention", `"questions":1,"errors":0`}, {"status", `"machine":0`},
+		}
+		for w in want do testing.expectf(t, strings.contains(texts[w[0]], w[1]), "%s (%v) has %s: %s", w[0], scope, w[1], texts[w[0]])
+		for sel, text in texts {
+			for leak in ([]string{"worktree_cwd", "/wt\""}) do testing.expectf(t, !strings.contains(text, leak), "%s (%v) leaks %q", sel, scope, leak)
+			if scope.web || scope.hub do for leak in ([]string{"someone@", `"target"`, ".codex\""}) do testing.expectf(t, !strings.contains(text, leak), "%s (%v) leaks %q", sel, scope, leak)
+			if sel != "settings" do testing.expectf(t, !strings.contains(text, "someone@"), "%s (%v): no machine's ssh target", sel, scope)
+		}
+		if scope.web || scope.hub {
+			testing.expect(t, strings.contains(texts["agents"], `"context":"read NOTES.md"`) && strings.contains(texts["agents"], `"text":"Reviewer in repo"`) && strings.contains(texts["agents"], `"description":"see PLAN.md"`), "texts by their last part")
+			for w in ([]string{`"badge":"in repo"`, `"id":"b.log"`, `{"id":"open a.log","label":"Open a.log","asks":false,"prompt":"Reply about repo"}`}) {
+				testing.expectf(t, strings.contains(texts["agents"], w), "a row's badge, id and action by their last part (%v): %s", scope, w)
+			}
+		} else {
+			testing.expect(t, strings.contains(texts["agents"], `"context":"read /Users/someone/secret-path/repo/NOTES.md"`), "this Mac's window sees the text as it is")
+		}
+	}
+	// toggle-off identity: an answered question and a closed panel leave agents as it was without them
+	base, _ := ui_view_json(&s, "agents", {web = true})
+	saved_items, saved_panels := s.open_sessions[0].tabs[0].action_items, s.open_sessions[0].tabs[0].panels
+	s.open_sessions[0].tabs[0].action_items, s.open_sessions[0].tabs[0].panels = nil, nil
+	without, _ := ui_view_json(&s, "agents", {web = true})
+	testing.expect(t, without != base && strings.contains(without, `"action_items":[],"panels":[]`), "none: empty lists")
+	att, _ := ui_view_json(&s, "attention", {web = true})
+	testing.expect(t, strings.contains(att, `"questions":0`), "no question counted")
+	s.open_sessions[0].tabs[0].action_items, s.open_sessions[0].tabs[0].panels = saved_items, saved_panels
+	again, _ := ui_view_json(&s, "agents", {web = true})
+	testing.expect_value(t, again, base)
+}
+
+// Requirement (W09 round 1, D03): panes projects the session's layout tree as it is (each
+// split's set_split id, its direction and child a's share; each leaf's pane), so the Desk lays
+// out "right" and "down" splits and nested mixes as the core does; a session with no layout has
+// none (the flat list stays).
+@(test)
+ui_view_panes_layout :: proc(t: ^testing.T) {
+	s := uvt_state()
+	os := &s.open_sessions[0]
+	none, _ := ui_view_json(&s, "panes", {web = true})
+	testing.expect(t, !strings.contains(none, `"layout"`), "no layout: none projected")
+	os.panes = make([dynamic]Pane, context.temp_allocator)
+	append(&os.panes, Pane{id = 1, active = 100, slot = 0}, Pane{id = 2, active = 101, slot = 1}, Pane{id = 3, active = 102, slot = 2})
+	os.nodes = make([dynamic]Layout_Node, context.temp_allocator)
+	append(&os.nodes, Layout_Node{id = 50, dir = .Right, ratio = 0.5, a = 1, b = 2, parent = -1}, Layout_Node{id = 1, leaf = true, pane = 1, parent = 0},
+		Layout_Node{id = 51, dir = .Down, ratio = 0.3, a = 3, b = 4, parent = 0}, Layout_Node{id = 2, leaf = true, pane = 2, parent = 2}, Layout_Node{id = 3, leaf = true, pane = 3, parent = 2})
+	os.root = 0
+	os.active_tab = 100
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		text, _ := ui_view_json(&s, "panes", scope)
+		testing.expectf(t, strings.contains(text, `"layout":{"split":50,"dir":"right","per_mille":500,"a":{"pane":1},"b":{"split":51,"dir":"down","per_mille":300,"a":{"pane":2},"b":{"pane":3}}}`), "the tree (%v): %s", scope, text)
+		testing.expectf(t, strings.contains(text, `"active_kind":"pi","panes":[{"id":1,"active":100,"kind":"pi","slot":0},{"id":2,"active":101,"kind":"shell","slot":1},{"id":3,"active":102,"kind":"editor","slot":2}]`), "each pane's tab kind: %s", text)
+		_, err := json.parse_string(text, allocator = context.temp_allocator)
+		testing.expect(t, err == nil, "JSON")
+	}
 }

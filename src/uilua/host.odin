@@ -708,6 +708,8 @@ compose_blame :: proc(c: ^Compose) -> ^Component {
 compose :: proc(h: ^Host, g: ^Generation, profile: u8, gen: u64, diags: ^[dynamic]Diag) -> (t: uiir.Tree, err: string, failed: [dynamic]^Component, inst: map[uiir.Node_Id]string) {
 	b: uiir.Tree_Builder
 	uiir.builder_init(&b, gen, h.view_rev, profile, h.allocator)
+	// the committed tree's action slots: an unchanged node keeps its event refs (a patch is what changed)
+	if h.profiles[profile].has && !h.profiles[profile].recovery do uiir.builder_reuse_actions(&b, &h.profiles[profile].tree)
 	c := Compose{h = h, g = g, b = &b, profile = profile, diags = diags}
 	c.stack = make([dynamic]string, context.temp_allocator)
 	c.units = make([dynamic]string, context.temp_allocator)

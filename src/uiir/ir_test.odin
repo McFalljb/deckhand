@@ -1019,3 +1019,182 @@ golden_vectors :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(cerr, "cycle"), "invalid_cycle: %q", cerr)
 	free_all(context.temp_allocator)
 }
+
+// ---- stable action slots (builder_reuse_actions) ----
+
+// A list: a row per id (its own action) and a tail button after them; built over prev's slots.
+@(private = "file")
+slots_tree :: proc(ids: []int, prev: ^Tree) -> Tree {
+	b: Tree_Builder
+	builder_init(&b, 2, 1)
+	if prev != nil do builder_reuse_actions(&b, prev)
+	builder_provider(&b, "deckhand", .Bundled)
+	builder_open(&b, {kind = .Column}, {key = "root"})
+	for id in ids {
+		a := builder_action(&b, "focus_session", fmt.tprintf(`{{"session":%d}}`, id))
+		builder_leaf(&b, {kind = .Button, events = ev(.Press, a)}, {key = fmt.tprintf("row:%d", id), text = "row"})
+	}
+	tail := builder_action(&b, "next_needing_you")
+	builder_leaf(&b, {kind = .Button, events = ev(.Press, tail)}, {key = "tail", text = "Next"})
+	builder_close(&b)
+	tr, err := builder_finish(&b)
+	assert(err == "", err)
+	return tr
+}
+
+// Requirements (W09 invalidation): an action-bearing node added early in pre-order re-puts no
+// later node whose action is unchanged (the patch is the new node, its parent's kids and the
+// action slot); the patch applies to the old tree giving the new one, and the full with empty
+// slots round-trips; insert/remove churn keeps the table bounded (live actions plus one build's
+// churn) and every tree valid; a table over half MAX_ACTIONS that is mostly empty is compacted.
+@(test)
+action_slots_are_stable :: proc(t: ^testing.T) {
+	prev := slots_tree({4, 5}, nil)
+	defer tree_destroy(&prev)
+	next := slots_tree({3, 4, 5}, &prev)
+	defer tree_destroy(&next)
+	testing.expect_value(t, uiir_check(&next), "")
+	ops := make([dynamic]Patch_Op, context.temp_allocator)
+	testing.expect(t, tree_diff(&prev, &next, &ops), "a patch says it")
+	puts, acts := 0, 0
+	for op in ops {
+		#partial switch o in op {
+		case Put: puts += 1; testing.expect(t, str_get(&next, next.nodes[node_index_of(&next, o.id)].key) == "row:3", "only the new row is put")
+		case Act: acts += 1
+		}
+	}
+	testing.expect_value(t, puts, 1)
+	testing.expect_value(t, acts, 1)
+	// the same without reuse: the old (dense) allocation re-puts every later row (the fault this fixes)
+	dense := slots_tree({3, 4, 5}, nil)
+	defer tree_destroy(&dense)
+	dops := make([dynamic]Patch_Op, context.temp_allocator)
+	tree_diff(&prev, &dense, &dops)
+	dputs := 0
+	for op in dops do if _, is := op.(Put); is do dputs += 1
+	testing.expect(t, dputs > 1, "dense allocation re-puts later rows")
+	// apply(prev, diff) == next; a removal leaves an empty slot that round-trips through the codec
+	c := tree_clone(&prev)
+	defer tree_destroy(&c)
+	ok, err := tree_apply(&c, ops[:])
+	testing.expect(t, ok, err)
+	eq, why := tree_equal(&c, &next)
+	testing.expect(t, eq, why)
+	holed := slots_tree({3, 5}, &next)
+	defer tree_destroy(&holed)
+	testing.expect_value(t, uiir_check(&holed), "")
+	empty := 0
+	for a in holed.actions[1:] do if a.id.len == 0 do empty += 1
+	testing.expect_value(t, empty, 1)
+	full := encode_full(&holed, context.temp_allocator)
+	back, derr := decode_full(full)
+	testing.expect_value(t, derr, "")
+	beq, bwhy := tree_equal(&back, &holed)
+	testing.expect(t, beq, bwhy)
+	tree_destroy(&back)
+	hops := make([dynamic]Patch_Op, context.temp_allocator)
+	testing.expect(t, tree_diff(&next, &holed, &hops), "removal is a patch")
+	c2 := tree_clone(&next)
+	defer tree_destroy(&c2)
+	ok, err = tree_apply(&c2, hops[:])
+	testing.expect(t, ok, err)
+	eq, why = tree_equal(&c2, &holed)
+	testing.expect(t, eq, why)
+	// churn: 2000 rounds of insert one, remove one, over a window of 20 live rows: bounded
+	r := rand.create(7)
+	gen := rand.default_random_generator(&r)
+	cur := slots_tree({}, nil)
+	live := make([dynamic]int)
+	defer delete(live)
+	next_id := 100
+	max_slots := 0
+	for round in 0 ..< 2000 {
+		if len(live) < 20 || (len(live) < 24 && rand.int_max(2, gen) == 0) {
+			inject_at(&live, rand.int_max(len(live) + 1, gen), next_id)
+			next_id += 1
+		} else {
+			ordered_remove(&live, rand.int_max(len(live), gen))
+		}
+		nt := slots_tree(live[:], &cur)
+		if msg := uiir_check(&nt); msg != "" {
+			testing.expectf(t, false, "round %d: %s", round, msg)
+			tree_destroy(&nt)
+			break
+		}
+		max_slots = max(max_slots, len(nt.actions) - 1)
+		tree_destroy(&cur)
+		cur = nt
+		free_all(context.temp_allocator)
+	}
+	tree_destroy(&cur)
+	testing.expectf(t, max_slots <= 26, "the table stays bounded: %d slots for at most 25 live actions", max_slots)
+	// compaction: a mostly empty table over MAX_ACTIONS/2 is not reused
+	big: Tree_Builder
+	builder_init(&big, 1, 1)
+	builder_provider(&big, "deckhand", .Bundled)
+	builder_open(&big, {kind = .Column}, {key = "root"})
+	for i in 0 ..< MAX_ACTIONS / 2 + 10 do builder_action(&big, "x", fmt.tprintf(`{{"i":%d}}`, i))
+	last := builder_action(&big, "keep")
+	builder_leaf(&big, {kind = .Button, events = ev(.Press, last)}, {key = "b", text = "b"})
+	builder_close(&big)
+	sparse, serr := builder_finish(&big)
+	testing.expect_value(t, serr, "")
+	for i in 1 ..< len(sparse.actions) - 1 do sparse.actions[i] = {} // only "keep" is live
+	compact := slots_tree({1}, &sparse)
+	testing.expect_value(t, len(compact.actions), 3) // dense again: row:1 and tail
+	tree_destroy(&compact)
+	tree_destroy(&sparse)
+}
+
+@(private = "file")
+node_index_of :: proc(t: ^Tree, id: Node_Id) -> u32 {
+	for i in 1 ..< len(t.nodes) do if t.nodes[i].id == id do return u32(i)
+	return 0
+}
+
+// A tree of n actions with args offset+i on one node (prev: reuse its slots), or its refusal.
+@(private = "file")
+full_actions_tree :: proc(n, offset: int, prev: ^Tree) -> (Tree, string) {
+	b: Tree_Builder
+	builder_init(&b, 1, 1)
+	if prev != nil do builder_reuse_actions(&b, prev)
+	builder_provider(&b, "deckhand", .Bundled)
+	first: Action_Ref
+	for i in 0 ..< n {
+		a := builder_action(&b, "x", fmt.tprintf(`{{"i":%d}}`, offset + i))
+		if i == 0 do first = a
+	}
+	builder_leaf(&b, {kind = .Button, events = ev(.Press, first)}, {key = "root", text = "b"})
+	return builder_finish(&b)
+}
+
+// Requirement (W09 round 1): reuse never refuses a compose that has at most MAX_ACTIONS live
+// actions. A committed tree with exactly MAX_ACTIONS recomposes unchanged and with every
+// action's args changed (the freed slots are offered to the new actions); MAX_ACTIONS + 1 live
+// actions is still refused.
+@(test)
+action_reuse_at_max_actions :: proc(t: ^testing.T) {
+	prev, err := full_actions_tree(MAX_ACTIONS, 0, nil)
+	defer tree_destroy(&prev)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, len(prev.actions) - 1, MAX_ACTIONS)
+	same, serr := full_actions_tree(MAX_ACTIONS, 0, &prev)
+	defer tree_destroy(&same)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, uiir_check(&same), "")
+	eq, why := tree_equal(&prev, &same)
+	testing.expect(t, eq, why)
+	changed, cerr := full_actions_tree(MAX_ACTIONS, MAX_ACTIONS, &prev)
+	defer tree_destroy(&changed)
+	testing.expect_value(t, cerr, "")
+	testing.expect_value(t, uiir_check(&changed), "")
+	testing.expect_value(t, len(changed.actions) - 1, MAX_ACTIONS)
+	half, herr := full_actions_tree(MAX_ACTIONS, MAX_ACTIONS / 2, &prev) // half kept, half new
+	defer tree_destroy(&half)
+	testing.expect_value(t, herr, "")
+	testing.expect_value(t, uiir_check(&half), "")
+	over, oerr := full_actions_tree(MAX_ACTIONS + 1, 0, &prev)
+	defer tree_destroy(&over)
+	testing.expect_value(t, oerr, "actions over MAX_ACTIONS")
+	free_all(context.temp_allocator)
+}

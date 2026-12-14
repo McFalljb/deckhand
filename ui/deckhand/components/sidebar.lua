@@ -32,11 +32,11 @@ local HARNESS = {pi = "harness_pi", claude = "harness_claude", codex = "harness_
 local function row(s, p)
 	local desc, tone = mark(s)
 	local g = p.group_of[s.project or 0]
-	local active = s.id == p.current
+	local active = s.id == p.selected
 	local sid = s.pi_session_id or ""
 	if s.waiting then desc = "Needs you · Waiting" end
 	if s.unseen and not s.working and not (s.waiting or s.question or s.error) then desc, tone = "Finished · Unread", "done" end
-	local place, status = (g and g.label or "Chats") .. " ·", (desc or "Ready") .. (s.hidden and " · Hidden" or "")
+	local meta = (g and g.label or "Chats") .. " · " .. (desc or "Ready") .. (s.hidden and " · Hidden" or "")
 	return ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center",
 		ui.button{key = "session:" .. s.id, selected = active, bg = active and "sel" or nil, w = "grow", h = p.dense and 35 or 52,
 			pad = {0, 8}, gap = 9, radius = "radius.md",
@@ -45,13 +45,11 @@ local function row(s, p)
 			ui.icon{key = "harness", name = HARNESS[s.agent] or "harness_pi", fg = s.agent == "claude" and "warm" or s.agent == "codex" and "green" or "hi"},
 			ui.column{key = "copy", w = "grow", gap = 3,
 				ui.text{key = "title", title(s), weight = active and "semibold" or nil, clip = true},
-				not p.dense and ui.row{key = "meta", gap = 3,
-					ui.text{key = "place", place, tone = "muted", max_w = 105, clip = true},
-					ui.text{key = "state", status, h = 15, tone = tone or "muted", w = "grow", clip = true}} or false},
+				not p.dense and ui.text{key = "meta", meta, h = 15, tone = tone or "muted", clip = true} or false},
 			p.dense and tone and ui.icon{key = "status", name = "mark_idle", tone = tone} or false,
-		p.dense and ui.tooltip{key = "info", place .. " " .. status} or false},
-		sid ~= "" and ui.button{key = "pin:" .. s.id, label = s.pinned and "★" or "☆", pad = {0, 5}, fg = s.pinned and "hi" or "muted",
-			on_press = deck.act("set_pinned", {pi_session_id = sid, pinned = not s.pinned}), ui.tooltip{key = "tip", s.pinned and "Unpin" or "Pin"}} or false}
+			p.dense and ui.tooltip{key = "info", meta} or false},
+		s.pinned and sid ~= "" and ui.button{key = "pin:" .. s.id, label = "★", pad = {0, 5}, fg = "hi",
+			on_press = deck.act("set_pinned", {pi_session_id = sid, pinned = false}), ui.tooltip{key = "tip", "Unpin"}} or false}
 end
 
 -- What needs the user, as the Needs you view and the attention sort rank it (set_sort's
@@ -300,7 +298,8 @@ return ui.component{
 			if (d.project or 0) ~= 0 then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name, dock = true} end
 		end
 		for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
-		return {open = ss.open or {}, current = ss.current or 0, group_of = group_of,
+		-- The core projects global-page selection here, so focus changes alone never invalidate this list.
+		return {open = ss.open or {}, current = ss.current or 0, selected = not ss.global_view and ss.current, group_of = group_of,
 			machines = ws.machines or {}, machine_name = machine_name,
 			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
@@ -337,7 +336,7 @@ return ui.component{
 		for _, s in ipairs(sorted(list, p.view == "attention" and "attention" or p.sort)) do
 			local desc = mark(s)
 			tabs[#tabs + 1] = ui.tab{key = "session:" .. s.id, label = (s.title ~= nil and s.title ~= "") and s.title or "Untitled",
-				desc = desc, active = s.id == p.current, on_press = deck.act("focus_session", {session = s.id})}
+				desc = desc, active = s.id == p.selected, on_press = deck.act("focus_session", {session = s.id})}
 		end
 		return ui.tabs{key = "sessions", table.unpack(tabs)}
 	end,

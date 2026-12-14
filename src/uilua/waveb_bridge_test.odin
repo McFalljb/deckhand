@@ -188,5 +188,18 @@ waveb_bridge :: proc(t: ^testing.T) {
 		fire(t, &h, p, node(tr, "project:3"))
 		e = fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
 		testing.expect(t, strings.contains(e, `"action":"new_claude_tab"`) && strings.contains(e, `"project_id":3`) && !strings.contains(e, `"session":`), e)
+		if p == PROFILE_DESKTOP {
+			side := node(tr, "deckhand.sidebar")
+			// A global page owns selection, not the session still running underneath it.
+			host_set_view(&h, "sessions", `{"current":4,"global_view":true,"open":[{"id":4,"project":1,"pi_session_id":"s4"}]}`)
+			status(&h, `{"focus_widget":"atlas"}`)
+			atlas := node(tr, "atlas", node(tr, "deckhand.bridge"))
+			testing.expect(t, .Selected in tr.nodes[atlas].flags && .Selected not_in tr.nodes[node(tr, "session:4", side)].flags)
+			testing.expect(t, node(tr, "pin:4", side) == 0, "unpinned sessions still have Pin in their menu")
+			testing.expect(t, strings.contains(fire(t, &h, p, atlas), `"widget":""`), "exit an Atlas deep link")
+			host_set_view(&h, "sessions", `{"current":4,"open":[{"id":4,"project":1,"pi_session_id":"s4"}]}`)
+			status(&h, `{}`)
+			testing.expect(t, .Selected in tr.nodes[node(tr, "session:4", side)].flags)
+		}
 	}
 }

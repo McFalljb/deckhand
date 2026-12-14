@@ -13,7 +13,7 @@ local function view(p, st, compact)
 			dialog = ui.dialog{key = "library", modal = true, w = compact and "grow" or 920, pad = 1, gap = 1, on_toggle = close,
 				ui.row{key = "head", h = 48, pad = {0, 14}, gap = 8,
 					ui.text{key = "title", mode == "projects" and "Projects" or "Start work", w = "grow", role = "heading", weight = "semibold"},
-					ui.button{key = "dock", label = "Create Dry Dock", icon = "branch", bg = "dock_bg", fg = "dock_accent", border = "dock_line",
+					ui.button{key = "dock", label = "Create Dry Dock", icon = "anchor", bg = "dock_bg", fg = "dock_accent", border = "dock_line",
 						on_press = deck.act("set_focus", {widget = "dry_dock"})},
 					ui.button{key = "close", icon = "close", tone = "muted", on_press = close}},
 				ui.separator{key = "line"},

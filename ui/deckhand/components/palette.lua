@@ -5,6 +5,9 @@
 -- and the project's files (deck.view.files.entries: the window's only, never a browser's), any of
 -- which it opens; Enter runs the first. A row run closes the palette first. Every word of the
 -- query must match. Reads deck.view.actions, .workspaces, .sessions, .docs, .files and .tools.
+-- Closing the overlay unmounts it. Seed its next transient state with just
+-- the last action key in this provider VM, never a query, payload or path.
+local defaults = {query = ""}
 local DESK = {
 	{title = "Next needing you", action = "next_needing_you"},
 	{title = "Deck: every session", action = "show_no_session"},
@@ -35,9 +38,13 @@ local function results(p, st)
 	local out, projects = {}, {}
 	local query = st.query
 	local function add(key, label, group, icon, act, disabled, detail)
-		if #out < 60 and matches(query, label) then
-			out[#out + 1] = {key = key, label = label, group = group, icon = icon, act = act, disabled = disabled, detail = detail}
-		end
+		local recent = query == "" and key == st.recent and not disabled
+		if not recent and (#out >= 60 or not matches(query, label)) then return end
+		local row = {key = key, label = label, group = group, icon = icon, act = act, disabled = disabled, detail = detail}
+		if recent then
+			if #out == 60 then out[60] = nil end
+			table.insert(out, 1, row)
+		else out[#out + 1] = row end
 	end
 	if query:sub(1, 1) == "@" or query:sub(1, 1) == ":" then
 		local prefix = query:sub(1, 1)
@@ -61,7 +68,7 @@ local function results(p, st)
 		quick("instructions", "Shared instructions", "file", settings)
 		quick("library", "Tool library", "file_package", library)
 		quick("new", "New session", "plus", deck.act("set_focus", {widget = "picker"}))
-		quick("dock", "Create Dry Dock", "branch", deck.act("set_focus", {widget = "dry_dock"}))
+		quick("dock", "Create Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
 		quick("inbox", "Atlas inbox", "file_agent", p.live and {kind = "native", action = "atlas_tab_inbox"} or deck.act("set_home", {open = true}))
 		quick("bridge", "The Bridge · Sessions", "file_shell", deck.act("set_left_tab", {tab = "sessions"}))
 		quick("crew", "Crew · Subagent profiles", "file_agent", library)
@@ -101,13 +108,17 @@ local function results(p, st)
 	return out
 end
 
+local function run(r)
+	return ui.intent("run", {act = r.act, recent = r.group == "Action" and r.key or nil})
+end
+
 local function view(p, st, compact)
 	local rows, first = {}, nil
 	for _, r in ipairs(results(p, st)) do
 		if not first and not r.disabled then first = r end
 		local selected = first == r
 		rows[#rows + 1] = ui.menu_item{key = r.key, w = compact and "grow" or 492, pad = {0, 10}, h = 34, selected = selected, bg = selected and "sel" or "pop", disabled = r.disabled,
-			on_press = not r.disabled and ui.intent("run", {act = r.act}) or nil,
+			on_press = not r.disabled and run(r) or nil,
 			ui.icon{key = "icon", name = r.icon, fg = "hi"},
 			ui.text{key = "title", r.label, w = "grow", clip = true, weight = selected and "semibold" or nil},
 			(r.detail or "") ~= "" and ui.text{key = "detail", r.detail, max_w = 156, clip = true, tone = "muted"} or false,
@@ -116,7 +127,7 @@ local function view(p, st, compact)
 	end
 	return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or 498, gap = 10, role = "region",
 		ui.field{key = "query", icon = "search", value = st.query, placeholder = "Search sessions, projects, files and actions", w = "grow", h = 40, bg = "bg_field", border = "hi",
-			on_change = ui.intent("query"), on_submit = first and ui.intent("run", {act = first.act}) or nil},
+			on_change = ui.intent("query"), on_submit = first and run(first) or nil},
 		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 340 or 420, gap = 1, table.unpack(rows)}
 			or ui.text{key = "empty", "Nothing matches", pad = 12, tone = "muted"},
 		ui.separator{key = "line"},
@@ -126,7 +137,7 @@ end
 
 return ui.component{
 	id = "deckhand.palette",
-	state = {schema = 1, defaults = {query = ""}},
+	state = {schema = 1, defaults = defaults},
 	select = function(v)
 		local ws, ss, dv, tl, av, fv = v.workspaces or {}, v.sessions or {}, v.docs or {}, v.tools or {}, v.actions or {}, v.files or {}
 		local tab = (v.status or {}).active_tab or 0
@@ -144,6 +155,7 @@ return ui.component{
 		-- own keeps the focus it sets)
 		run = function(st, a)
 			st.query = ""
+			if a.recent then st.recent, defaults.recent = a.recent, a.recent end
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			if type(a.act) == "table" then deck.actions.dispatch(a.act) end
 		end,

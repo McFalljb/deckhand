@@ -78,6 +78,15 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "action:new_chat")].flags, "first enabled action")
 				fire(t, &h, profile, comp, "query", "submit")
 				testing.expectf(t, len(h.effects) > 0 && strings.contains(h.effects[len(h.effects)-1].json, `"action":"new_chat"`), "%v", h.effects[:])
+				// Reopening an empty palette leads with the last action, not a saved query or command.
+				host_set_view(&h, "status", `{}`)
+				host_update(&h)
+				host_set_view(&h, "status", `{"focus_widget":"palette"}`)
+				host_update(&h)
+				first := tr.nodes[lookup(tr, comp, "results")].first_child
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[first].key), "action:new_chat")
+				testing.expect(t, .Selected in tr.nodes[first].flags)
+				testing.expect_value(t, uiir.uiir_check(tr), "")
 				h.view_rev += 1
 				host_set_view(&h, "sessions", `{"open":[{"id":7,"project":1,"title":"Fix login"}]}`)
 				host_update(&h)

@@ -25,7 +25,7 @@ local function actions(p, st)
 	end
 	row1[#row1 + 1] = ui.button{key = "folder", label = "Open Folder", selected = st.open == "folder", on_press = ui.intent("open", {id = "folder"})}
 	row2[#row2 + 1] = ui.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
-	row2[#row2 + 1] = ui.button{key = "atlas", label = "Atlas", on_press = deck.act("set_home", {open = not p.home_open})}
+	row2[#row2 + 1] = ui.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
 	row2[#row2 + 1] = ui.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
 	return ui.column{key = "actions", gap = 4, role = "toolbar",
 		ui.row{key = "primary", gap = 4, wrap = true, table.unpack(row1)},
@@ -63,8 +63,10 @@ return ui.component{
 	order = -20, -- first: its header and actions never shift the session rows' focus order
 	state = {schema = 1, defaults = {open = "", path = "", drawer = false, more = false}},
 	select = function(v)
-		local a, n = v.attention or {}, v.notifications or {}
-		return {home_open = (v.status or {}).home_open == true, mac = (v.client or {}).platform == "macos",
+		local a, n, status = v.attention or {}, v.notifications or {}, v.status or {}
+		local deep_link = status.focus_widget == "atlas"
+		return {home_open = deep_link or status.home_open == true, mac = (v.client or {}).platform == "macos",
+			atlas_action = deep_link and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not status.home_open}),
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
 			errors = a.errors or 0, unread = n.unread or 0, proposals = ((v.atlas or {}).status or {}).pending_proposals or 0}
 	end,
@@ -79,7 +81,7 @@ return ui.component{
 				ui.button{key = "open:picker", label = "New…", icon = "plus", grow = 1, h = 32, justify = "center",
 					bg = "pop", border = "line", radius = "radius.md", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more")},
 				ui.button{key = "atlas", label = "Atlas", icon = "file_agent", grow = 1, h = 32, justify = "center",
-					bg = p.home_open and "sel" or "pop", border = "line", radius = "radius.md", weight = "medium", fg = "purple", on_press = deck.act("set_home", {open = not p.home_open}),
+					bg = p.home_open and "sel" or "pop", border = "line", radius = "radius.md", weight = "medium", fg = "purple", selected = p.home_open, on_press = p.atlas_action,
 					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = "purple"} or false},
 			},
 			(#c > 0) and ui.row{key = "counts", gap = 4, pad = {0, 12, 6, 12}, wrap = true, table.unpack(c)} or false,

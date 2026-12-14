@@ -163,6 +163,90 @@ test("delayed link: a ui.patch ahead of view_rev is held, unacked and undrawn, u
   client.stop();
 });
 
+test("compact bundled Inspector: Questions raises the real rows in one tap; folding keeps only protected notices", async () => {
+  const b = await B();
+  const { link, sent } = fakeLink(41);
+  const client = new b.UiTreeClient(link, { profile: () => "compact", viewport: () => ({ w: 390, h: 844, scale: 3 }) });
+  client.start();
+  const m = JSON.parse(lines("compact")[0]);
+  const stock = (key: string) => m.nodes.find((n: any) => n.key === key);
+  const bar = stock("inspector_bar"), expand = stock("expand"), inspector = stock("deckhand.inspector");
+  bar.c.unshift("0x11");
+  m.nodes.push({ id: "0x11", p: bar.id, k: "badge", key: "questions", t: "2 questions" });
+  link.emit(m);
+  await withDom(b, async ({ root }) => {
+    const { app } = makeApp({ phone: true, sections: { sessions: { open_sessions: [{ id: 5, project_id: 1, active_tab: 7 }], current_session: 5, home: 0 } } });
+    b.render(b.h(b.AppCtx.Provider, { value: app }, b.h(b.UiTreeHost, { client, surface: () => null })), root as any);
+    await flush();
+    const sheet = () => root.one("uit-insp")!;
+    const events = () => sent.filter((e) => e.type === "ui.event").map((e) => [e.gen, e.node, e.event]);
+    sheet().one("uit-insp-title")!.click();
+    await flush();
+    assert.deepEqual(events(), [], "the overview does not send");
+    sheet().all("uit-insp-row").find((e) => e.textContent.includes("Questions"))!.click();
+    await flush();
+    assert.deepEqual(events(), [[m.gen, expand.id, "press"]], "request peek");
+    // The core only sends protected notices and a summary at peek. The same button now expands.
+    inspector.c.push("0x12");
+    const sections = { id: "0x12", p: inspector.id, k: "scroll", key: "sections", c: ["0x13", "0x14"] };
+    m.nodes.push(sections, { id: "0x13", p: sections.id, k: "native", key: "confirm:3", n: "approval" },
+      { id: "0x14", p: sections.id, k: "text", key: "peek", t: "2 questions · no background shells" });
+    expand.t = expand.sem.label = "Expand";
+    m.actions[expand.e.press - 1].args.size = "expanded";
+    link.emit({ ...m, gen: ++m.gen });
+    await flush();
+    assert.deepEqual(events(), [[m.gen - 1, expand.id, "press"], [m.gen, expand.id, "press"]]);
+    assert.equal(sheet().all("uit-native-approval").length, 1);
+    assert.equal(sheet().button("Expand"), null);
+    bar.c = bar.c.filter((id: string) => id !== expand.id);
+    m.nodes = m.nodes.filter((n: any) => n !== expand && n.key !== "peek");
+    sections.c = ["0x13", "0x15"];
+    m.nodes.push({ id: "0x15", p: sections.id, k: "column", key: "section:questions", c: ["0x16", "0x17"] },
+      { id: "0x16", p: "0x15", k: "text", key: "q:7:1", t: "Which folder?" },
+      { id: "0x17", p: "0x15", k: "text", key: "q:7:2", t: "Which branch?" });
+    link.emit({ ...m, gen: ++m.gen });
+    await flush();
+    assert.match(sheet().textContent, /Which folder\?.*Which branch\?/);
+    assert.equal(sheet().all("uit-native-approval").length, 1);
+    sheet().one("uit-insp-title")!.click();
+    await flush();
+    assert.ok(sheet().hasClass("uit-insp-collapsed"));
+    assert.equal(sheet().all("uit-native-approval").length, 1);
+    assert.doesNotMatch(sheet().textContent, /Which folder|Which branch|need you|Peek/);
+    assert.equal(events().length, 2);
+  });
+  client.stop();
+});
+
+test("compact Session tools: closing hides new_menu and tab_menu with their controls", async () => {
+  const b = await B();
+  const { link } = fakeLink(41);
+  const client = new b.UiTreeClient(link, { profile: () => "compact", viewport: () => ({ w: 390, h: 844, scale: 3 }) });
+  client.start();
+  const m = JSON.parse(lines("compact")[0]);
+  const strip = m.nodes.find((n: any) => n.key === "strip");
+  strip.c.push("0x11", "0x12");
+  m.nodes.push({ id: "0x11", p: strip.id, k: "menu", key: "new_menu" }, { id: "0x12", p: strip.id, k: "menu", key: "tab_menu" });
+  link.emit(m);
+  await withDom(b, async ({ root }) => {
+    const { app } = makeApp({ phone: true, sections: { sessions: { open_sessions: [{ id: 5, project_id: 1, active_tab: 7 }], current_session: 5, home: 0 } } });
+    b.render(b.h(b.AppCtx.Provider, { value: app }, b.h(b.UiTreeHost, { client, surface: () => null })), root as any);
+    await flush();
+    const tools = root.find((e) => e.getAttribute("aria-label") === "Session tools")!;
+    tools.click();
+    await flush();
+    const menu = root.find((e) => e.getAttribute("data-uit-key") === "new_menu")!;
+    assert.ok(menu.closest(".uit-show-tools"));
+    tools.click();
+    await flush();
+    assert.ok(menu.closest(".uit-session.uit-show-tab"));
+    const css = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
+    const hide = /\.uit-session:not\(\.uit-show-tools\)([^{}]+)\{\s*display: none;/.exec(css)?.[1] ?? "";
+    for (const key of ["tab_actions", "new_menu", "tab_menu"]) assert.ok(hide.includes(`[data-uit-key="${key}"]`), key);
+  });
+  client.stop();
+});
+
 test("phone (compact): the pull-up Inspector stays collapsed, leaves the terminal's focus, keeps side drafts apart; nothing goes without the view", async () => {
   const b = await B();
   b.sideDrafts.reset();

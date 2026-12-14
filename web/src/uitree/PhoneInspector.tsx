@@ -10,7 +10,7 @@
 // The Questions list is non-blocking: grouped Waiting for you / Work continues / Answered, a draft
 // per question, and closing it puts focus and the caret back where they were.
 
-import { useEffect, useReducer, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { UiIcon } from "./Renderer.tsx";
 import { groupQuestions, LEVELS, sideDrafts, SideDrafts, summary, type InspectorLevel, type InspectorModel, type Question } from "./inspector.ts";
@@ -43,7 +43,7 @@ function restore(p: ReturnPoint | null) {
   if (p.start !== null && p.end !== null) (p.el as HTMLInputElement).setSelectionRange?.(p.start, p.end);
 }
 
-const TITLES: Record<string, string> = { overview: "Inspector", details: "Session details", notes: "Agent updates", todo: "Todos", crew: "Crew", shells: "Background shells", usage: "Usage" };
+const TITLES: Record<string, string> = { overview: "Inspector", details: "Session details", questions: "Questions", notes: "Agent updates", todo: "Todos", crew: "Crew", shells: "Background shells", usage: "Usage" };
 
 // An action's outcome: taken unless false, {ok: false}, a throw or a rejection.
 async function taken(send: () => unknown): Promise<boolean> {
@@ -91,16 +91,19 @@ function Draft(props: { k: string; label: string; placeholder: string; disabled?
   );
 }
 
-export interface InspectorCounts {
+export interface CoreInspector {
   questions: number;
   done: number;
   total: number;
+  content: ComponentChildren;
+  notices: ComponentChildren;
+  expand?: { step: string; send(): void };
+  unfoldQuestions?(): void;
 }
 
 export function PhoneInspector(props: {
-  counts?: InspectorCounts;
+  core?: CoreInspector;
   model: InspectorModel;
-  children?: ComponentChildren; // the bundled Inspector slot, including its own actions and protected natives
   actions: InspectorActions;
   canSend?: boolean; // this page has the view (handoff): else replies wait as drafts
   epoch?: number; // the handoff epoch: a change drops open decisions (a stop confirm, an open question)
@@ -108,10 +111,11 @@ export function PhoneInspector(props: {
 }) {
   const m = props.model;
   const s = summary(m);
-  if (props.counts && !m.questions.length) s.open = props.counts.questions;
-  if (props.counts && !m.todos.length) {
-    s.done = props.counts.done;
-    s.total = props.counts.total;
+  const core = props.core;
+  if (core && !m.questions.length) s.open = core.questions;
+  if (core && !m.todos.length) {
+    s.done = core.done;
+    s.total = core.total;
   }
   const [level, setLevel] = useState<InspectorLevel>("collapsed");
   const [view, setView] = useState("overview");
@@ -143,6 +147,14 @@ export function PhoneInspector(props: {
   const title = worker?.name ?? shell?.title ?? panel?.title ?? TITLES[view] ?? "Inspector";
   const isOpen = level !== "collapsed";
   const full = level === "expanded";
+  const details = isOpen && (view === "details" || view === "questions");
+  // The stock compact tree sends only the bar, then a summary, then the actual rows. Follow
+  // its two size intents only after a user asks, once per step (the node id stays the same).
+  useLayoutEffect(() => {
+    if (!details || !canSend) return;
+    if (core?.expand) core.expand.send();
+    else if (view === "questions") core?.unfoldQuestions?.();
+  }, [view, core?.expand?.step]);
   const latest = m.notes[0];
   const unread = m.notes.filter((n) => n.fresh).length;
   const pct = s.total ? Math.round((100 * s.done) / s.total) : 0;
@@ -201,9 +213,8 @@ export function PhoneInspector(props: {
         {props.panel?.(panel.id) ?? <p>{panel.meta}</p>}
       </>
     );
-  } else if (view === "details") {
-    // The actual rows and actions belong to the core, not the replica's draft sheets.
-    body = null;
+  } else if (details && core) {
+    body = core.expand ? <p class="uit-muted" role="status">Loading session details…</p> : <div class="uit-insp-core">{core.content}</div>;
   } else if (view === "notes") {
     body = m.notes.map((n) => (
       <article key={n.id} class="uit-insp-note">
@@ -242,7 +253,7 @@ export function PhoneInspector(props: {
             <span class="uit-insp-note-text">{latest.text}</span>
           </button>
         ) : null}
-        {row(() => s.open && !m.questions.length ? open("details") : setQuestions(returnPoint()), "Questions", s.open ? `${s.open} open` : "None open", "question")}
+        {row(() => s.open && !m.questions.length ? open("questions") : setQuestions(returnPoint()), "Questions", s.open ? `${s.open} open` : "None open", "question")}
         {s.total ? (
           <div class="uit-insp-progress">
             {row(() => open(m.todos.length ? "todo" : "details"), "Todos", `${s.done} / ${s.total}`, "todo")}
@@ -256,8 +267,8 @@ export function PhoneInspector(props: {
         {full && m.shells.length ? <div class="uit-insp-inline">{m.shells.map((x) => <div key={x.id}>{row(() => open("shell:" + x.id), x.title, x.status)}</div>)}</div> : null}
         {m.panels.map((p) => <div key={p.id}>{row(() => open("panel:" + p.id), p.title, p.meta)}</div>)}
         {m.usage.length ? row(() => open("usage"), "Usage", `${m.usage[0].pct}% · week`, "usage") : null}
-        {props.children ? row(() => open("details"), "Session details", "", "layers") : null}
-        {!s.total && !m.crew.length && !m.shells.length && !props.children ? <p class="uit-muted">Agent updates and tasks appear here as work starts.</p> : null}
+        {core ? row(() => open("details"), "Session details", "", "layers") : null}
+        {!s.total && !m.crew.length && !m.shells.length && !core ? <p class="uit-muted">Agent updates and tasks appear here as work starts.</p> : null}
       </>
     );
   }
@@ -312,10 +323,10 @@ export function PhoneInspector(props: {
             </>
           ) : null}
         </div>
-        {isOpen || props.children ? (
+        {isOpen || core?.notices ? (
           <div class="uit-insp-body" key={view}>
+            {!details || core?.expand ? core?.notices : null}
             {isOpen ? body : null}
-            {props.children ? <div class={isOpen && view === "details" ? "uit-insp-core" : "uit-insp-folded"}>{props.children}</div> : null}
           </div>
         ) : null}
       </section>

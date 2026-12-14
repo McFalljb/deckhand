@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { FakeEvent, flush, loadBundle, withDom } from "./fakedom.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const srcDir = join(here, "..", "src");
@@ -89,6 +90,31 @@ test("applyTermCovered disables stdin and blurs on cover, and re-enables stdin w
   assert.equal(term.options.disableStdin, true);
   assert.equal(term.textarea.inputMode, "none");
   assert.equal(focusCalls, 0);
+});
+
+test("compact: visual viewport resize triggers the keyboard layout even with a tall layout viewport", async () => {
+  const b = await loadBundle(`export { start } from "./App.tsx";`);
+  await withDom(b, async ({ root }) => {
+    const vv = Object.assign(root.ownerDocument.createElement("div"), { height: 844, offsetTop: 0 });
+    Object.assign(window, { innerHeight: 844, visualViewport: vv });
+    const saved = { location: globalThis.location, fetch: globalThis.fetch };
+    try {
+      Object.assign(globalThis, { location: { hash: "" }, fetch: async () => ({ ok: false }) });
+      b.start(root);
+      await flush();
+      for (const height of [844, 400, 570, 571, 844]) {
+        vv.height = height;
+        vv.dispatchEvent(new FakeEvent("resize"));
+        const html = root.ownerDocument.documentElement;
+        assert.equal(html.style["--vvh"], `${height}px`);
+        assert.equal(html.dataset.kbd === "1", height <= 570, `visual height ${height}`);
+      }
+      const tree = readFileSync(join(srcDir, "uitree", "uitree.css"), "utf8");
+      assert.match(tree, /\[data-kbd="1"\][^{}]*\.uit-insp-peek[^{}]*\{[^}]*height: var\(--uit-handle\)/);
+    } finally {
+      Object.assign(globalThis, saved);
+    }
+  });
 });
 
 // Review W14 r1: on a phone the This browser button sits in the top-right corner, clear of the

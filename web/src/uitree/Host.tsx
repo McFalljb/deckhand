@@ -13,11 +13,11 @@ import { useEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { useApp } from "../app/ctx.ts";
 import type { UiTreeClient } from "./store.ts";
-import type { NativeKind, UiNode, UiTree } from "./types.ts";
+import { ACTION_KIND, type NativeKind, type UiNode, type UiTree } from "./types.ts";
 import { agentTabKind } from "../state.ts";
 import { InspectorSlot, UiIcon, UiTreeView } from "./Renderer.tsx";
 import { SurfaceView, type SurfaceDeps } from "./Surfaces.tsx";
-import { HandoffBanner, PhoneInspector, type InspectorActions, type InspectorCounts } from "./PhoneInspector.tsx";
+import { HandoffBanner, PhoneInspector, type InspectorActions, type CoreInspector } from "./PhoneInspector.tsx";
 import { HandoffGuard, inspectorModel, workerPrompt, type InspectorSource } from "./inspector.ts";
 
 export function UiTreeHost(props: {
@@ -54,7 +54,19 @@ export function UiTreeHost(props: {
   const shell = compact ? child(tree.nodes.get(tree.root), "shell") : undefined;
   const inspector = child(shell, "inspector");
   const hasSlot = inspector?.kind === "slot" && inspector.text === "workspace.inspector";
-  const bar = child(child(inspector, "deckhand.inspector"), "inspector_bar");
+  const stock = child(inspector, "deckhand.inspector");
+  const bar = child(stock, "inspector_bar");
+  // Follow only the bundled Inspector's own UI intents, never a similarly named mod or command.
+  const intent = (button: UiNode | undefined, name: string) => {
+    if (button?.kind !== "button") return;
+    const action = tree.actions[button.events[0]];
+    if (action?.kind === ACTION_KIND.intent && action.id === name) {
+      return { step: action.args, send: () => guard.owner && client.tree === tree && client.dispatch(button.id, "press") };
+    }
+  };
+  const expand = intent(child(bar, "expand"), "size");
+  const section = child(child(stock, "sections"), "section:questions");
+  const unfoldQuestions = !child(section, "body") ? intent(child(child(section, "head"), "fold"), "fold")?.send : undefined;
   // The bundled bar supplies counts even when the replica has no individual questions or tasks.
   const questions = Number(child(bar, "questions")?.text.match(/^\d+/)?.[0] || 0);
   const [done, total] = child(bar, "todo")?.text.match(/^\d+\s*\/\s*\d+$/)?.[0].split("/").map(Number) ?? [0, 0];
@@ -92,7 +104,9 @@ export function UiTreeHost(props: {
           <button type="button" aria-label="Session tools" aria-expanded={drawer === "tools"} onClick={() => toggle("tools")}><UiIcon name={drawer === "tools" ? "x" : "more"} /></button>
         </header>
       ) : null}
-      <InspectorSlot.Provider value={(content) => session && hasSlot ? <PhoneSessionInspector guard={guard} counts={{ questions, done, total }}>{content}</PhoneSessionInspector> : content}>
+      <InspectorSlot.Provider value={(content, notices) => session && hasSlot ? (
+        <PhoneSessionInspector guard={guard} core={{ questions, done, total, content, notices, expand, unfoldQuestions }} />
+      ) : content}>
         <UiTreeView
           tree={tree}
           class={nav ? "uit-session uit-show-" + (drawer || "tab") : undefined}
@@ -125,7 +139,7 @@ export function UiTreeHost(props: {
 // The shown session's pull-up Inspector (the phone): its model from the replica, its replies and
 // stops through each worker's own command (never the terminal's composer), nothing sent while
 // another device has the view.
-function PhoneSessionInspector(props: { guard: HandoffGuard; counts?: InspectorCounts; children?: ComponentChildren }) {
+function PhoneSessionInspector(props: { guard: HandoffGuard; core?: CoreInspector }) {
   const app = useApp();
   const session = app.store.currentSession;
   if (!session) return null;
@@ -140,5 +154,5 @@ function PhoneSessionInspector(props: { guard: HandoffGuard; counts?: InspectorC
     stop: (worker) => void (g.owner && app.run({ type: "close_tab", tab_id: Number(worker) })),
     answer: () => false, // no question source on the wire yet: the reply stays a draft
   };
-  return <PhoneInspector model={model} counts={props.counts} actions={actions} canSend={g.owner} epoch={g.epoch}>{props.children}</PhoneInspector>;
+  return <PhoneInspector model={model} core={props.core} actions={actions} canSend={g.owner} epoch={g.epoch} />;
 }

@@ -27,7 +27,7 @@ export interface RenderEnv {
 export const UiEnv = createContext<{ current: RenderEnv }>({ current: null as unknown as RenderEnv });
 const useEnvBox = () => useContext(UiEnv);
 // The host's replica can update without the slot node changing (e.g. an unread note).
-export const InspectorSlot = createContext<(content: ComponentChildren) => ComponentChildren>((content) => content);
+export const InspectorSlot = createContext<(content: ComponentChildren, notices: ComponentChildren) => ComponentChildren>((content) => content);
 
 // sem.role: the ARIA role a component asks for (0: the kind's own).
 export const ROLES = ["", "region", "navigation", "list", "listitem", "status", "alert", "toolbar", "group", "heading", "main", "complementary", "banner", "search", "form", "article", "log"] as const;
@@ -75,6 +75,13 @@ const ACTION_ICONS: Record<string, string> = {
   "open:dock": "anchor", "open:palette": "search", "open:bell": "bell", "open:usage": "usage", "open:fleet": "users",
   folder: "folder", atlas: "sparkles", settings: "sliders", pin: "pin", split_right: "split", context: "layers",
 };
+function stockIcon(key: string): string {
+  if (Object.hasOwn(ACTION_ICONS, key)) return ACTION_ICONS[key];
+  if (key.startsWith("session:")) return "chat";
+  if (key.startsWith("tab:")) return "terminal";
+  if (key.startsWith("project:")) return "folder";
+  return "";
+}
 export function UiIcon({ name }: { name: string }) {
   const key = name.toLowerCase().replace(/[- ]/g, "_");
   const path = ICONS[ALIASES[key] ?? key];
@@ -124,6 +131,7 @@ export function groupKey(group: HTMLElement, nav: number, e: KeyboardEvent): boo
   } else return false;
   rove(items, to);
   items[to].focus({ preventScroll: true });
+  items[to].scrollIntoView?.({ block: "nearest", inline: "nearest" });
   return true;
 }
 
@@ -544,6 +552,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     style,
     role: role || undefined,
     "data-uit-id": n.id,
+    "data-ui-trusted": trusted ? "1" : undefined,
     "data-uit-key": n.key || undefined,
     "data-uit-guard": guard ? "" : undefined,
     "aria-label": n.sem.label || undefined,
@@ -567,7 +576,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   }
   const rich = n.kind === "button" || n.kind === "menu_item" || n.kind === "tree_item";
   const desc = n.sem.desc && n.kind !== "field" ? <span id={descId(n.id)} class={rich ? "uit-desc uit-cut" : "uit-sr"}>{n.sem.desc}</span> : null;
-  const icon = n.icon || (trusted && Object.hasOwn(ACTION_ICONS, n.key) ? ACTION_ICONS[n.key] : "");
+  const icon = n.icon || (trusted ? stockIcon(n.key) : "");
   const label = n.text || n.sem.label;
   const nav = n.focus.nav || KIND_NAV[n.kind] || 0;
 
@@ -586,7 +595,10 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
           {kids()}
         </div>
       );
-      return inspector ? <InspectorSlot.Consumer>{(wrap) => wrap(content)}</InspectorSlot.Consumer> : content;
+      if (!inspector) return content;
+      // Fold the slot without folding away its protected notices or exposing its other controls.
+      const notices = nativesUnder(env.tree, n).filter((x) => x.native !== "origin_label");
+      return <InspectorSlot.Consumer>{(wrap) => wrap(content, notices.length ? notices.map((x) => <NativeView key={x.id} node={x} env={env} />) : null)}</InspectorSlot.Consumer>;
     }
     case "focus_group":
     case "menu":

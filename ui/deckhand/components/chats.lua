@@ -1,6 +1,5 @@
 -- The Chats folder is a real project id for launch/resume, but never for select_project.
 local function view(p, st, compact)
-	if st.closed then return ui.row{key = "closed", hidden = true} end
 	local rows, query = {}, st.query:lower()
 	local function run(act) return ui.intent("run", {act = act}) end
 	local function add(x, open)
@@ -47,6 +46,8 @@ return ui.component{
 				break
 			end
 		end
+		path = path:gsub("^/Users/[^/]+/", "~/")
+		if #path > 48 then path = path:gsub("^~/.+(/[^/]+/[^/]+)$", "~/…%1") end
 		return {history = history, open = ss.open or {}, id = id, path = path}
 	end,
 	render = function(p, st) return view(p, st, false) end,
@@ -54,7 +55,6 @@ return ui.component{
 	intents = {
 		query = function(st, a) st.query = a.value or "" end,
 		run = function(st, a)
-			st.closed = true
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			if a.act then deck.actions.dispatch(a.act) end
 		end,

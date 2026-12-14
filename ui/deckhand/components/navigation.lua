@@ -9,7 +9,7 @@ return ui.component{
 		end
 		local tools = deck.act("set_left_tab", {tab = "tools", keep_layout = true})
 		return ui.column{key = "actions", pad = {0, 8, 6, 8}, role = "navigation",
-			ui.use("deckhand.projects", {key = "library_links"}),
+			ui.slot("picker.library", {key = "library_links"}),
 			nav("folder", "folder_open", "Open folder…", nil, p.web and ui.intent("folder") or {kind = "native", action = "add_project"}),
 			nav("jobs", "clock", "All jobs", tostring(p.jobs or 0), deck.act("set_left_tab", {tab = "jobs", keep_layout = true})),
 			nav("tools", "deck", "All workspace tools", nil, tools),

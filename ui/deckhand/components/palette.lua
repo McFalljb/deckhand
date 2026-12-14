@@ -129,8 +129,11 @@ return ui.component{
 	state = {schema = 1, defaults = {query = ""}},
 	select = function(v)
 		local ws, ss, dv, tl, av, fv = v.workspaces or {}, v.sessions or {}, v.docs or {}, v.tools or {}, v.actions or {}, v.files or {}
+		local tab = (v.status or {}).active_tab or 0
+		local editor
+		for _, x in ipairs((v.tabs or {}).items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
 		return {projects = ws.items or {}, sessions = ss.open or {}, docs = dv.items or {}, mod_actions = tl.actions or {},
-			tab = (v.status or {}).active_tab or 0, symbols = fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
+			tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = (v.client or {}).platform == "web",
 			live = av.live == true, actions = av.items or {}, entries = fv.entries or {}}
 	end,
 	render = function(p, st) return view(p, st, false) end,

@@ -18,7 +18,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		defer host_destroy(&h)
 		h.view_rev = 1
 		for v in ([][2]string{
-			{"workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor"},{"id":2,"label":"Chats"}],"machines":[{"no":2,"name":"Studio","status":"offline"}]}`},
+			{"workspaces", `{"selected":1,"items":[{"id":3,"label":"Beacon","pinned":true},{"id":1,"label":"Harbor"},{"id":2,"label":"Chats","cwd":"/Users/test/Deckhand/chats"}],"machines":[{"no":2,"name":"Studio","status":"offline"}]}`},
 			{"sessions", `{"open":[{"id":4,"project":1,"title":"Fix checkout","active_tab":10,"waiting":true},{"id":5,"project":1,"title":"Tests","working":true},{"id":6,"project":2,"title":"Plan"}],` +
 				`"history":[{"id":"old","project_id":1,"title":"Previous","resume_id":"saved"},{"id":"missing","project_id":1,"gone":true}],` +
 				`"chat_history":[{"id":"chat","project_id":2,"title":"Planning"},{"id":"lost","project_id":2,"gone":true}]}`},
@@ -26,7 +26,8 @@ waveb_bridge :: proc(t: ^testing.T) {
 			{"notifications", `{"unread":2}`},
 			{"usage", `{"totals":{"today":{"tokens":41,"cost":1.5},"week":{"tokens":52,"cost":2.75},"month":{"tokens":63,"cost":3}},"items":[{"source":"pi","status":"ok","provider":"Test","extra_spend":"extra usage $5","models":[{"model":"sample","week":{"tokens":37,"cost":1}}]}]}`},
 			{"files", `{"outline_symbols":[{"name":"parse","line":11}]}`},
-			{"window", `{"request":{"serial":1,"id":"peek_next_needing_you","tab":10},"default_flags":{"pi":"not for palette"}}`},
+			{"tabs", `{"items":[{"id":10,"kind":"pi"},{"id":18,"kind":"editor"}]}`},
+			{"window", `{"default_flags":{"pi":"not for palette"}}`},
 		}) {testing.expect(t, host_set_view(&h, v[0], v[1]), v[0])}
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		host_activate(&h, p)
@@ -69,6 +70,16 @@ waveb_bridge :: proc(t: ^testing.T) {
 		}
 		if p == PROFILE_DESKTOP {
 			for k in ([]string{"rail:left", "rail:right", "open:fleet", "open:bell", "counts", "view:working"}) do testing.expect(t, node(tr, k) != 0, k)
+			// The two sides of the outer split must keep the same share as the Inspector toggles.
+			weights :: proc(tr: ^uiir.Tree) -> [2]f32 {
+				left := tr.nodes[node(tr, "rail:left")].first_child
+				return {tr.nodes[left].layout.w.v, tr.nodes[tr.nodes[left].next_sibling].layout.w.v}
+			}
+			shown := weights(tr)
+			status(&h, `{"right_open":false}`)
+			hidden := weights(tr)
+			testing.expect(t, shown[0] > 0 && shown[1] > 0 && shown[0]*hidden[1] == shown[1]*hidden[0], "stable Bridge width")
+			status(&h, `{}`)
 			side := node(tr, "deckhand.sidebar")
 			testing.expect_value(t, fire(t, &h, p, node(tr, "sort", side)), "")
 			testing.expect(t, node(tr, "sort_menu") != 0)
@@ -79,6 +90,30 @@ waveb_bridge :: proc(t: ^testing.T) {
 			menu := node(tr, "row_menu")
 			testing.expect(t, menu != 0 && node(tr, "cancel", menu) == 0)
 			for k in ([]string{"peek", "focus", "pin", "hide", "unread", "restart", "new", "rename_project", "close"}) do testing.expect(t, node(tr, k, menu) != 0, k)
+			// The core owns focus. An external Escape sends no component intent.
+			entries := 0
+			for round in 0 ..< 3 {
+				for link in ([][2]string{{"open:projects", "Projects"}, {"open:chats", "Chats"}, {"open:picker", "Start work"}}) {
+					e := fire(t, &h, p, node(tr, link[0]))
+					testing.expectf(t, strings.contains(e, `"action":"set_focus"`) && strings.contains(e, `"widget":"picker"`), "%s takes focus: %s", link[0], e)
+					status(&h, `{"focus_widget":"picker"}`)
+					header := node(tr, "head", node(tr, "deckhand.chats"))
+					if link[1] != "Chats" {
+						header = node(tr, "head", node(tr, "library", node(tr, "deckhand.projects")))
+						list := node(tr, "list", node(tr, "projects", node(tr, "deckhand.picker")))
+						testing.expect_value(t, uiir.str_get(tr, tr.nodes[tr.nodes[list].first_child].key), "row:1")
+						fire(t, &h, p, node(tr, "project:1"))
+					} else {
+						testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "folder", node(tr, "deckhand.chats"))].text), "~/Deckhand/chats")
+						fire(t, &h, p, node(tr, "query", node(tr, "deckhand.chats")), "change", `{"value":"test"}`)
+					}
+					testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "title", header)].text), link[1])
+					status(&h, `{"focus_widget":""}`)
+					testing.expect(t, node(tr, "deckhand.picker") == 0 && node(tr, "deckhand.chats") == 0, "Escape closed the library")
+				}
+				if round == 0 do entries = len(h.state_store)
+				testing.expect_value(t, len(h.state_store), entries)
+			}
 			status(&h, `{"home_open":true}`)
 			testing.expect(t, strings.contains(fire(t, &h, p, node(tr, "atlas", node(tr, "deckhand.bridge"))), `"open":false`))
 			status(&h, `{"left_open":false}`)
@@ -87,23 +122,36 @@ waveb_bridge :: proc(t: ^testing.T) {
 		status(&h, `{"focus_widget":"picker"}`)
 		check(t, &h, p)
 		for c in ([][4]string{{"old", "missing", "1", "saved"}, {"chat", "lost", "2", "chat"}}) {
-			if c[0] == "chat" do fire(t, &h, p, node(tr, "chats", node(tr, "deckhand.picker")))
+			if c[0] == "chat" {
+				e := fire(t, &h, p, node(tr, "chats", node(tr, "footer", node(tr, "deckhand.projects"))))
+				testing.expect(t, strings.contains(e, `"widget":"picker"`), "Chats keeps picker focus")
+			}
 			gone := node(tr, fmt.tprintf("resume:%s", c[1]))
 			testing.expect(t, gone != 0 && .Disabled in tr.nodes[gone].flags && tr.nodes[gone].events[.Press] == 0, "gone is inert")
 			e := fire(t, &h, p, node(tr, fmt.tprintf("resume:%s", c[0])))
 			for w in ([]string{`"action":"open_session"`, fmt.tprintf(`"project_id":%s`, c[2]), fmt.tprintf(`"pi_session_id":%q`, c[3])}) do testing.expectf(t, strings.contains(e, w), "%s: %s", w, e)
 		}
+		status(&h, `{"focus_widget":""}`)
+		host_set_view(&h, "window", `{"request":{"serial":1,"id":"peek_next_needing_you","tab":10},"default_flags":{"pi":"not for palette"}}`)
 		status(&h, `{"focus_widget":"fleet"}`)
 		if p == PROFILE_DESKTOP {
 			peek := tr.nodes[node(tr, "peek_view")]
 			testing.expect(t, .Mirror in peek.flags && peek.surface.view == 10)
+			status(&h, `{"focus_widget":""}`)
+			testing.expect(t, host_reload(&h, nil))
+			status(&h, `{"focus_widget":"fleet"}`)
+			testing.expect(t, node(tr, "peek_view") == 0, "Escape consumes Fleet Peek")
 		}
-		status(&h, `{"focus_widget":"palette","active_tab":18}`)
+		status(&h, `{"focus_widget":"palette","active_tab":10}`)
 		check(t, &h, p)
 		for k in ([]string{"quick:instructions", "quick:library", "quick:new", "quick:dock", "quick:inbox", "quick:bridge", "quick:crew", "quick:log", "quick:settings", "quick:folder", "quick:jobs", "quick:tools", "quick:deck"}) do testing.expect(t, node(tr, k) != 0, k)
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "hint", node(tr, "deckhand.palette"))].text), "↑ ↓ Navigate   ↵ Open   Esc Close")
 		for n in tr.nodes do testing.expect(t, !strings.contains(uiir.str_get(tr, n.text), "not for palette"))
 		for q in ([]string{"@par", ":11"}) {
+			status(&h, `{"focus_widget":"palette","active_tab":10}`)
+			fire(t, &h, p, node(tr, "query"), "change", fmt.tprintf(`{{"value":%q}}`, q))
+			testing.expect(t, node(tr, "results", node(tr, "deckhand.palette")) == 0 && tr.nodes[node(tr, "query")].events[.Submit] == 0, "no terminal jump")
+			status(&h, `{"focus_widget":"palette","active_tab":18}`)
 			fire(t, &h, p, node(tr, "query"), "change", fmt.tprintf(`{{"value":%q}}`, q))
 			e := fire(t, &h, p, node(tr, "query"), "submit")
 			testing.expectf(t, strings.contains(e, `"action":"goto"`) && strings.contains(e, `"line":11`) && strings.contains(e, `"tab_id":18`), "%s", e)
@@ -116,9 +164,29 @@ waveb_bridge :: proc(t: ^testing.T) {
 			if c[0] == "week" do testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "amount", node(tr, "model:1"))].text), "37 tokens · $1.00")
 		}
 		host_set_view(&h, "window", `{"request":{"id":"new_codex_tab_flags","serial":2}}`)
-		status(&h, `{"focus_widget":"picker","current_session":4}`)
+		picker :: `{"focus_widget":"picker","current_session":4,"session_project":1}`
+		status(&h, picker)
 		fire(t, &h, p, node(tr, "flags"), "change", `{"value":"--model 'two words'"}`)
 		e := fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
 		for w in ([]string{`"action":"new_claude_tab"`, `"harness":"codex"`, `"session":4`, `"args":["--model","two words"]`}) do testing.expectf(t, strings.contains(e, w), "%s: %s", w, e)
+		status(&h, `{"focus_widget":""}`)
+		host_set_view(&h, "window", `{"request":{"id":"new_codex_tab_flags","serial":7}}`)
+		status(&h, picker)
+		testing.expect(t, node(tr, "flags") != 0, "new serial requests flags")
+		fire(t, &h, p, node(tr, "project:1"))
+		status(&h, `{"focus_widget":""}`)
+		if p == PROFILE_COMPACT do testing.expect(t, host_reload(&h, nil))
+		status(&h, picker)
+		testing.expect(t, node(tr, "flags") == 0 && node(tr, "flags_toggle") != 0, "Escape consumes tab flags")
+		fire(t, &h, p, node(tr, "filter", node(tr, "deckhand.picker")), "change", `{"value":"Beacon"}`)
+		testing.expect(t, node(tr, "resume:old") == 0 && node(tr, "empty_history") == 0, "fallback project has not been scanned")
+		e = fire(t, &h, p, node(tr, "load_recent"))
+		testing.expect(t, strings.contains(e, `"action":"select_project"`) && strings.contains(e, `"project_id":3`), e)
+		status(&h, `{"focus_widget":""}`)
+		host_set_view(&h, "window", `{"request":{"id":"new_codex_tab_flags","serial":8}}`)
+		status(&h, picker)
+		fire(t, &h, p, node(tr, "project:3"))
+		e = fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
+		testing.expect(t, strings.contains(e, `"action":"new_claude_tab"`) && strings.contains(e, `"project_id":3`) && !strings.contains(e, `"session":`), e)
 	}
 }

@@ -54,16 +54,36 @@ assert_state focus.id picker
 shot projects/start-work
 key escape
 eventually
+assert_state focus.id <missing>
+assert_no_node deckhand.picker
 clicknode open:projects
 eventually
+assert_state focus.id picker
+assert_node library/head/title Projects
 shot projects/library
+key escape
+eventually
+assert_state focus.id <missing>
+assert_no_node deckhand.picker
+assert_not_screen ^[
+clicknode open:projects
+eventually
 clicknode footer/chats
 eventually
+assert_state focus.id picker
+assert_node deckhand.chats/head/title Chats
 shot projects/chats
 key escape
 eventually
+assert_state focus.id <missing>
+assert_no_node deckhand.chats
+assert_no_node deckhand.picker
+assert_not_screen ^[
 menu palette
 eventually
+assert_state focus.id palette
+assert_no_node deckhand.chats
+assert_not_screen ^[
 shot projects/quick-switch
 key escape
 eventually

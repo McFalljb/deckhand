@@ -71,6 +71,7 @@ Client :: struct {
 	sock:      ^cw.Sock_Transport,
 	core_pid:  i32,
 	replaced_other_login: bool, // client_core_dial stopped a core from another login (#202): toasted once attached
+	refused_core_pid: i32, // the last dial's core (core_peer_check passed) refused this window's hello for its code's identifier (main.odin core_offer_restart); 0: none
 	abandoned: map[string]bool, // results that came past CLIENT_WAIT: dropped when they come
 	focus_wait: string, // a separate core: the last Set_Focus's id, waited for before the next event (client_before_event; heap)
 	lost:      bool, // the core's connection ended

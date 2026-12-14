@@ -639,7 +639,7 @@ elif [ "$MODE" != test ]; then
   # a bare binary (DECKHAND_NO_CEF): sign with the window identifier so the separate core accepts it,
   # and link build/pi-desk for older scripts
   sign_resolve
-  sign_code -i dev.pi-desk.app "$OUT"
+  sign_code -i dev.deckhand.app "$OUT"
   rm -f build/pi-desk && ln -s deckhand build/pi-desk
 fi
 

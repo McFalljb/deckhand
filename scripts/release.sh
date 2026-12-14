@@ -191,6 +191,10 @@ BUILT=build/$APP_NAME
 EXE_NAME=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$BUILT/Contents/Info.plist" 2>/dev/null || true)
 EXE=$BUILT/Contents/MacOS/$EXE_NAME
 [ -n "$EXE_NAME" ] && [ -x "$EXE" ] || { echo "release: no $BUILT with its executable (run ./build.sh; UPDATE_APP must be what build.sh makes)" >&2; exit 1; }
+# the bundle id since the flip (scripts/bundle-app.sh, UPDATE_BUNDLE_ID; docs/DEVELOPING.md "The rename")
+BUILT_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$BUILT/Contents/Info.plist" 2>/dev/null || true)
+[ "$BUILT_ID" = dev.deckhand.app ] ||
+  { echo "release: $BUILT has bundle id \"$BUILT_ID\", not dev.deckhand.app" >&2; exit 1; }
 # the app must trust the release key, and never the test key (a test build would trust the
 # public test key: -define:DECKHAND_UPDATE_TEST)
 LC_ALL=C grep -aqF "$APP_PUB" "$EXE" ||
@@ -374,7 +378,10 @@ CDHASH=$(codesign -d -vvv "$APP" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 CHECK_CDHASH=$(codesign -d -vvv "$TMP/check/$APP_NAME" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 [ -n "$CDHASH" ] && [ "$CDHASH" = "$CHECK_CDHASH" ] ||
   { echo "release: the zipped app's CDHash ($CHECK_CDHASH) is not the built one's ($CDHASH)" >&2; exit 1; }
-build/update-sign sign "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$DIST/$NAME.zip.sig"
+# v3 (deckhand update v3) since the bundle id flip: Deckhand 0.1.6 and older cannot take it
+build/update-sign sign --v3 "$KEY" "$VERSION" "$DIST/$NAME.zip" "$CDHASH" "$DIST/$NAME.zip.sig"
+[ "$(head -1 "$DIST/$NAME.zip.sig")" = "deckhand-update-sig v3" ] ||
+  { echo "release: $DIST/$NAME.zip.sig is not v3 ($(head -1 "$DIST/$NAME.zip.sig"))" >&2; exit 1; }
 build/update-sign verify "$SIGN_PUB" "$VERSION" "$DIST/$NAME.zip" "$DIST/$NAME.zip.sig"
 
 # the new zip, installed by the current release's updater (its source at its tag: a release

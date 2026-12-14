@@ -25,11 +25,12 @@ APP=build/Deckhand.app
 C=$APP/Contents
 FW_NAME="Chromium Embedded Framework.framework"
 VERSION=$(sed -n 's/^CEF_VERSION=//p' vendor/cef/VERSION)
-# the bundle id stays Deckhand's (docs/DEVELOPING.md): macOS keeps notification settings by it.
+# the bundle id since the rename's flip (docs/DEVELOPING.md "The rename"; pre-flip builds were
+# dev.pi-desk.app): macOS keeps notification settings by it, so the flip asks for them once more.
 # Privacy permissions (camera, microphone, location, Bluetooth, folders) also depend on the code signature:
 # kept across rebuilds and updates when signed with the same certificate (scripts/sign.sh), asked
 # for again after each one when signed ad hoc.
-ID=dev.pi-desk.app
+ID=dev.deckhand.app
 NAME=Deckhand
 
 plist() { # PATH EXECUTABLE ID NAME [LSUIElement]

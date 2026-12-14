@@ -172,6 +172,14 @@ window_hello_refusal :: proc(h: Window_Hello) -> string {
 	return ""
 }
 
+// A window hello's refusal (result.error) for the window's code's identifier: what a core from
+// before the bundle id flip says to a dev.deckhand.app window (its WINDOW_IDS has dev.pi-desk.app
+// only; every release since 0.2.0 words it so). The window may then offer to restart that core
+// (main.odin core_offer_restart).
+CORE_REFUSED_IDENTITY :: "the window's code is not Deckhand's (Wrong_Identity)"
+
+core_refused_identity :: proc(err: string) -> bool {return strings.contains(err, CORE_REFUSED_IDENTITY)}
+
 // The hello of `deckhand-core-serve web on|off|pair|list|revoke|listen` (coremain/web_cli.odin): a
 // line hello with "peer":"web-admin", the window token, and op and arg. Its checks, as a window's
 // minus the code check: the token (a file only this user reads); this user, still the process

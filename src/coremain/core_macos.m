@@ -50,7 +50,8 @@ static BOOL core_launch_bundle_id(NSString *bundleId) {
 
 // When no GUI window is attached and the user clicks a banner posted by Deckhand Core,
 // bring up Deckhand.app so they land right in their workspace.
-// Deckhand's shipped bundle ID is dev.pi-desk.app (scripts/bundle-app.sh), with dev.deckhand.app as fallback.
+// Deckhand's shipped bundle ID is dev.deckhand.app (scripts/bundle-app.sh), with the pre-flip
+// dev.pi-desk.app as fallback (an older bundle still installed).
 @interface DHCoreNoteDelegate : NSObject <UNUserNotificationCenterDelegate>
 @end
 @implementation DHCoreNoteDelegate
@@ -66,8 +67,8 @@ didReceiveNotificationResponse:(UNNotificationResponse *)response
     NSString *actionId = response.actionIdentifier ?: @"";
     if (![actionId isEqualToString:UNNotificationDismissActionIdentifier]) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            if (!core_launch_bundle_id(@"dev.pi-desk.app")) {
-                core_launch_bundle_id(@"dev.deckhand.app");
+            if (!core_launch_bundle_id(@"dev.deckhand.app")) {
+                core_launch_bundle_id(@"dev.pi-desk.app");
             }
         });
     }

@@ -84,6 +84,7 @@ init :: proc "c" () {
 	win_os = win_os_app() // the window's own (win_os.odin)
 	// the saved setting: never the user's own workspace.json in test mode without a data dir
 	// (that run's is build/test-data, as home_root below)
+	core.data_dir_migrate() // the bundle id flip's move: …/pi-desk to …/Deckhand, with a link back
 	mode_data := core.data_dir(context.temp_allocator)
 	if core.hook_env(.Script) != "" && core.hook_env(.Data_Dir) == "" {
 		cwd, _ := os.get_working_directory(context.temp_allocator)
@@ -257,6 +258,8 @@ init_separate :: proc(note := "") -> bool {
 	why := client_core_connect(core.home_root)
 	// a leftover Deckhand process holds the data dir's lock (#78): the user may end it, then the core starts
 	if why != "" && !core.autotest_active && instance_offer_end(why, core.instance_holder_now(core.home_root)) do why = client_core_connect(core.home_root)
+	// a background core from before the bundle id flip refused this window: the user may restart it
+	if why != "" && !core.autotest_active && core_offer_restart(why) do why = client_core_connect(core.home_root)
 	if why != "" && client_core_offer_previous() do why = client_core_connect(core.home_root)
 	if why != "" {
 		wlog("Deckhand: cannot start the background core:", why)
@@ -314,6 +317,38 @@ instance_offer_end :: proc(why: string, h: core.Lock_Holder) -> bool {
 	if core.lock_holder_end(h) do return true
 	platform_alert("Deckhand can't start", fmt.tprintf("%s could not be ended. Quit it in Activity Monitor, then open Deckhand again.", core.lock_holder_text(h)))
 	os.exit(1)
+}
+
+CORE_RESTART_STOP_WAIT :: 20 * time.Second // its SIGTERM's save and handover, then SIGKILL
+
+// The background core refused this window's hello for its identifier (why; client_core_hello
+// noted its pid): a core from before the bundle id flip (dev.pi-desk.app to dev.deckhand.app), still
+// running after a manual upgrade (a DMG, Homebrew) or before the updater's relaunch reached it.
+// When it is verified (core.lock_holder_restartable_core: core_peer_check passed it as this user's
+// Deckhand core, and it is the one process holding core.lock, a Deckhand Core.app's
+// deckhand-core-serve), the user is asked to restart it: it is stopped cleanly (its sessions stay
+// in the session holder) and true = gone, connect again (this app's core starts and adopts them).
+// Declined, unverified or not stopped: false, and the alert after it offers what it did before
+// (sessions in Deckhand itself, or Quit).
+core_offer_restart :: proc(why: string) -> bool {
+	pid := client.refused_core_pid
+	if pid == 0 do return false
+	h := core.instance_holder_now(core.home_root)
+	if !core.lock_holder_restartable_core(why, pid, h) {
+		wlog(fmt.tprintf("Deckhand: background core: pid %d refused this window, but is not the verified holder of core.lock (%s): not offered a restart", pid, h.pid != 0 ? core.lock_holder_text(h) : "none"))
+		return false
+	}
+	text := fmt.tprintf("Deckhand's app identifier changed from dev.pi-desk.app to dev.deckhand.app in this version, and the background core from the earlier version (%s) does not accept this window.\n\nRestart it to connect: it stops cleanly (held sessions keep running; running jobs stop), and this version's background core starts and picks them up.", core.lock_holder_text(h))
+	if !platform_ask("Restart Deckhand's background core", text, "Restart Background Core", "Not Now") do return false
+	wlog(fmt.tprintf("Deckhand: background core: restarting pid %d (refused this window's identifier)", h.pid))
+	if !core.lock_holder_core_stop(h, CORE_RESTART_STOP_WAIT) {
+		platform_alert("Deckhand can't restart its background core", fmt.tprintf("%s could not be stopped. Quit it in Activity Monitor (deckhand-core-serve), then open Deckhand again.", core.lock_holder_text(h)))
+		return false
+	}
+	// its locks went with it; a moment for the kernel to let the flocks go
+	deadline := time.tick_add(time.tick_now(), 2 * time.Second)
+	for core.instance_holder_now(core.home_root).pid == h.pid && time.tick_diff(time.tick_now(), deadline) > 0 do time.sleep(50 * time.Millisecond)
+	return true
 }
 
 // The app's platform layer: every entry set (a nil one would make its

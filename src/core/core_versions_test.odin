@@ -70,6 +70,37 @@ core_collect_keeps_pi_tab_versions :: proc(t: ^testing.T) {
 	}
 }
 
+// After the flip's move (data_dir_move: …/pi-desk renamed to …/Deckhand, a link back), a process
+// started before it names its install dir by the old path: kept. A pi-desk that is a folder of
+// its own (not the move's link) is another data dir: what it names never keeps a version here.
+@(test)
+core_collect_through_old_link :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	home := fmt.tprintf("/tmp/dkcl-%d", time.now()._nsec % 1_000_000_000)
+	defer remove_tree(home)
+	new, old := data_dir_names(home)
+	vdir := fmt.tprintf("%s/core", new)
+	cur, running := "0.3.0-cccccccccccc", "0.1.0-aaaaaaaaaaaa"
+	for k in ([]string{cur, running}) do testing.expect_value(t, os.make_directory_all(fmt.tprintf("%s/%s", vdir, k)), nil)
+	testing.expect_value(t, core_make_current(vdir, cur), "")
+	in_use := fmt.tprintf("%s/core/%s/Deckhand Core.app/Contents/MacOS/deckhand-core hold --run r\n", old, running)
+	// old is a folder of its own: not this data dir's name
+	testing.expect_value(t, os.make_directory_all(old), nil)
+	testing.expect_value(t, data_dir_old_link(new), "")
+	os.remove(old)
+	when ODIN_OS == .Darwin {
+		testing.expect(t, os.symlink(new, old) == nil, "the move's link")
+		testing.expect_value(t, data_dir_old_link(new), old)
+		testing.expect_value(t, data_dir_old_link(old), "") // only the new name has an old one
+		core_collect(vdir, in_use)
+		testing.expect(t, os.is_dir(fmt.tprintf("%s/%s", vdir, running)), "a version a pre-move process runs from (named by the old path) was collected")
+		os.remove(old)
+	}
+	core_collect(vdir, in_use) // no link: the old path is not this data dir's
+	testing.expect(t, !os.is_dir(fmt.tprintf("%s/%s", vdir, running)), "another data dir's command line kept a version")
+	testing.expect(t, os.is_dir(fmt.tprintf("%s/%s", vdir, cur)), "current was collected")
+}
+
 // An install holds <vdir>/.install.lock from before its version's folder is made until current
 // points at it: a collection that finds the lock taken removes nothing (it would take the new
 // folder for an unused one), and the next collection does its work.

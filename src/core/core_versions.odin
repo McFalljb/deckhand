@@ -239,6 +239,12 @@ core_collect :: proc(vdir, in_use: string, keep: []u64 = nil, unknown := false) 
 		real = strings.clone(string(r), context.temp_allocator)
 		posix.free(r)
 	}
+	// ...or by the data dir's old name, when that is the flip's link to vdir's (data_dir_move): a
+	// process started before the move (a holder, a keeper, a mod host) names <old>/core/<name>/
+	via_old := ""
+	if filepath.base(vdir) == "core" {
+		if old := data_dir_old_link(filepath.dir(vdir)); old != "" do via_old = fmt.tprintf("%s/core", old)
+	}
 	links := []string{core_link_read(vdir, CORE_CURRENT), core_link_read(vdir, CORE_PREVIOUS)}
 	entries, err := os.read_all_directory_by_path(vdir, context.temp_allocator)
 	if err != nil do return
@@ -249,6 +255,7 @@ core_collect :: proc(vdir, in_use: string, keep: []u64 = nil, unknown := false) 
 		if posix.lstat(strings.clone_to_cstring(e.fullpath, context.temp_allocator), &st) != .OK || !posix.S_ISDIR(st.st_mode) do continue
 		if strings.contains(in_use, fmt.tprintf("%s/%s/", vdir, e.name)) do continue
 		if real != "" && strings.contains(in_use, fmt.tprintf("%s/%s/", real, e.name)) do continue
+		if via_old != "" && strings.contains(in_use, fmt.tprintf("%s/%s/", via_old, e.name)) do continue
 		if b, ok := core_key_build(e.name); ok && slice.contains(keep, b) do continue
 		log_ln("Deckhand: background core: removing an unused version,", e.fullpath)
 		remove_tree(e.fullpath)

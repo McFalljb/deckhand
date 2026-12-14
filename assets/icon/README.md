@@ -1,13 +1,21 @@
 # App icon
 
-Deckhand's icon: the letter D as a ship's porthole, its counter glass showing waves.
+Deckhand's icon: Skipper, a deckhand robot in an orange watch cap (a `>_` prompt on its band),
+on a navy squircle.
 
 | File | What |
 |---|---|
 | `deckhand.svg` | the source, 1024 × 1024 (the macOS Big Sur grid: an 824 squircle at 100,100) |
 | `Deckhand.icns` | what the app bundle carries (`CFBundleIconFile`, copied by `scripts/bundle-app.sh`) |
-| `dp_gen.py` | the generator: `python3 dp_gen.py OUTDIR` writes six variants, `dp-1.svg` … `dp-6.svg`; `deckhand.svg` is `dp-5.svg` |
+| `Mark.svg` | Skipper alone, 32 × 32, for small sizes: the browser client's tab icon (`web/build.mjs`) |
+| `dp_gen.py` | the former icon's generator (the letter D as a porthole), kept for reference |
 
 To rebuild the `.icns` after changing the SVG: render it at 1024 px (any SVG renderer that keeps
-transparency, e.g. headless Chrome's `--screenshot`), make the ten sizes of an `.iconset` with
-`sips -z N N` (16, 32, 128, 256, 512 and their `@2x`), then `iconutil -c icns Deckhand.iconset`.
+transparency: `sips -s format png deckhand.svg --out Deckhand.png`, or headless Chrome's
+`--screenshot`), make the ten sizes of an `.iconset` with `sips -z N N` (16, 32, 128, 256, 512 and
+their `@2x`), then `iconutil -c icns Deckhand.iconset`.
+
+The browser client's PNGs (`web/public/apple-touch-icon.png` 180, `icon-192.png`, `icon-512.png`)
+are full bleed and opaque (Home Screen icons are masked by the OS: `purpose: any maskable`): the
+same drawing with the squircle replaced by a square of its gradient and the view box
+`60 60 904 904`, rendered with `sips` and sized with `sips -z N N`, the alpha channel dropped.

@@ -36,9 +36,10 @@ Mode :: enum {
 	Developer_Id, // from D0: the Apple anchor and our Team ID, hardened runtime
 }
 
-// The window's signing identifiers the core accepts (§10.3). The rename's 0.2.1 flip adds
-// "dev.deckhand.app" here (docs/DEVELOPING.md "The rename").
-WINDOW_IDS :: []string{"dev.pi-desk.app"}
+// The window's signing identifiers the core accepts (§10.3). The rename's flip made the bundle id
+// "dev.deckhand.app"; "dev.pi-desk.app" stays until the alias period ends, so a pre-flip window
+// (a rollback, or a handover from an older bundle) still attaches (docs/DEVELOPING.md "The rename").
+WINDOW_IDS :: []string{"dev.pi-desk.app", "dev.deckhand.app"}
 // The core's and the holder's (Deckhand Core.app, scripts/bundle-app.sh).
 CORE_IDS :: []string{"dev.deckhand.core"}
 

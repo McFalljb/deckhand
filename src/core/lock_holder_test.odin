@@ -13,6 +13,7 @@ import "core:sys/posix"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "../trust"
 
 // A job's pi keeps the run lock (spawned with it), the lookup names pi as its holder, and the
 // alert's text says so; nothing else signals it.
@@ -27,7 +28,7 @@ lock_holder_names_spawned_child :: proc(t: ^testing.T) {
 	posix.close(posix.FD(r.lock_fd))
 	if !testing.expect(t, ok, "run_spawn") do return
 	defer {
-		posix.kill(-r.pid, .SIGKILL)
+		if p := r.pid; p > 0 do posix.kill(-p, .SIGKILL)
 		thread.join(r.th)
 		thread.destroy(r.th)
 	}
@@ -129,4 +130,133 @@ lock_holder_still_rechecks :: proc(t: ^testing.T) {
 	now = h
 	now.pid = 4243
 	testing.expect(t, !lock_holder_still(h, now, true), "another pid")
+}
+
+// The bundle id flip (docs/DEVELOPING.md "The flip"): a background core from before it refuses
+// the new window with the identifier refusal, which every release since 0.2.0 words as this one
+// does (window_hello_refusal); only that refusal is a restart's reason.
+@(test)
+lock_holder_restart_refusal_text :: proc(t: ^testing.T) {
+	h := Window_Hello{token_ok = true, same_user = true, still = true, code = .Wrong_Identity}
+	testing.expect(t, core_refused_identity(window_hello_refusal(h)), window_hello_refusal(h))
+	for d in ([]trust.Decision{.Bad_Signature, .Wrong_Signer, .No_Code, .No_Runtime, .Debuggable}) {
+		h.code = d
+		testing.expectf(t, !core_refused_identity(window_hello_refusal(h)), "%v: %q", d, window_hello_refusal(h))
+	}
+	h.code = .Allow
+	h.same_user = false
+	testing.expect(t, !core_refused_identity(window_hello_refusal(h)), "another user")
+	testing.expect(t, !core_refused_identity(""), "no refusal")
+	testing.expect(t, core_refused_identity(fmt.tprintf("the background core refused this window: %s", CORE_REFUSED_IDENTITY)), "as the window words it (client_core_hello)")
+}
+
+@(test)
+lock_exe_core_serve_paths :: proc(t: ^testing.T) {
+	yes := []string{
+		"/Applications/Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand-core-serve",
+		"/Users/me/Library/Application Support/pi-desk/core/0.5.0-aaaaaaaaaaaa/Deckhand Core.app/Contents/MacOS/deckhand-core-serve",
+		"/Users/me/Library/Application Support/Deckhand/core/0.6.0-bbbbbbbbbbbb/Deckhand Core.app/Contents/MacOS/deckhand-core-serve",
+	}
+	no := []string{
+		"/Applications/Deckhand.app/Contents/MacOS/Deckhand", // the window
+		"/Applications/Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand-core", // the session holder
+		"/Applications/Deckhand.app/Contents/Helpers/Other Core.app/Contents/MacOS/deckhand-core-serve",
+		"/Applications/Deckhand.app/Contents/Helpers/Deckhand Core.app/MacOS/deckhand-core-serve",
+		"/tmp/deckhand-core-serve",
+		"/tmp/Deckhand Core.app/Contents/MacOS/deckhand-core-serve2",
+		"/bin/sleep",
+		"",
+	}
+	for p in yes do testing.expectf(t, lock_exe_core_serve(p), "%q", p)
+	for p in no do testing.expectf(t, !lock_exe_core_serve(p), "%q", p)
+}
+
+// A process holding core.lock, spawned as run_spawn starts a job (the lock fd its own): exe is
+// what it runs. Its thread reaps it (no zombie left for lock_proc_ident); r outlives it (the
+// thread has its pointer).
+@(private = "file")
+lh_spawn_holder :: proc(t: ^testing.T, r: ^Job_Run, dir, exe: string) -> (ok: bool) {
+	path := filepath.join({dir, CORE_LOCK_FILE}, context.temp_allocator) or_else ""
+	r^ = Job_Run{dir = dir, lock_fd = run_lock(path)}
+	if !testing.expect(t, r.lock_fd >= 0, "the lock") do return
+	ok = run_spawn(r, {exe, "30"}, []string{"PATH=/usr/bin:/bin"}, dir, filepath.join({dir, "stderr.log"}, context.temp_allocator) or_else "")
+	posix.close(posix.FD(r.lock_fd))
+	testing.expect(t, ok, "run_spawn")
+	return
+}
+
+// (a) A Deckhand core (a Deckhand Core.app's deckhand-core-serve) holding core.lock that refused
+// this window for its identifier qualifies for Restart Background Core, and is stopped by it: the
+// lock is free after. Anything else about it (another refusal, another pid on core.sock, a second
+// holder, no start time) never qualifies.
+@(test)
+lock_holder_restart_core_verified :: proc(t: ^testing.T) {
+	dir, _ := os.make_directory_temp("", "lockcore-*", context.temp_allocator)
+	defer os.remove_all(dir)
+	macos := filepath.join({dir, "Deckhand Core.app", "Contents", "MacOS"}, context.temp_allocator) or_else ""
+	testing.expect_value(t, os.make_directory_all(macos), nil)
+	exe := filepath.join({macos, CORE_SERVE_BIN}, context.temp_allocator) or_else ""
+	_, _, cp := run_bounded_exit("", {"/bin/cp", "/bin/sleep", exe}, 10 * time.Second)
+	if !testing.expect(t, cp, "a copy of sleep as deckhand-core-serve") do return
+	when ODIN_OS == .Darwin do run_bounded_exit("", {"/usr/bin/codesign", "-f", "-s", "-", exe}, 30 * time.Second) // a copy of a platform binary runs only re-signed
+	r: Job_Run
+	if !lh_spawn_holder(t, &r, dir, exe) do return
+	pid := r.pid // its thread sets r.pid to 0 once it reaped it (kill(-0) is our own group)
+	defer {
+		if p := r.pid; p > 0 do posix.kill(-p, .SIGKILL)
+		thread.join(r.th)
+		thread.destroy(r.th)
+	}
+	h := instance_holder_of(dir, .Running)
+	testing.expect_value(t, h.pid, i32(pid))
+	testing.expectf(t, lock_exe_core_serve(h.exe), "its program: %q", h.exe)
+	refusal := fmt.tprintf("the background core refused this window: %s", CORE_REFUSED_IDENTITY)
+	testing.expect(t, lock_holder_restartable_core(refusal, h.pid, h), "a verified pre-flip core is offered the restart")
+	testing.expect(t, !lock_holder_restartable_core("the background core refused this window: This Deckhand is older than the one last used with these sessions", h.pid, h), "another refusal")
+	testing.expect(t, !lock_holder_restartable_core(refusal, h.pid + 1, h), "core.sock's peer is another process")
+	testing.expect(t, !lock_holder_restartable_core(refusal, 0, h), "no peer")
+	b := h
+	b.others = 1
+	testing.expect(t, !lock_holder_restartable_core(refusal, h.pid, b), "a second process with core.lock")
+	b = h
+	b.start = 0
+	testing.expect(t, !lock_holder_restartable_core(refusal, h.pid, b), "no start time")
+	b = h
+	b.pid, b.exe = i32(posix.getpid()), h.exe
+	testing.expect(t, !lock_holder_restartable_core(refusal, b.pid, b), "this process")
+	testing.expect(t, lock_holder_core_stop(h, 2 * time.Second), "stopped")
+	_, alive := lock_proc_ident(i32(pid))
+	testing.expect(t, !alive, "gone (a zombie at most, until its thread reaps it)")
+	testing.expect_value(t, instance_holder_now(dir).pid, i32(0)) // its lock went with it
+}
+
+// (b) An unrelated process (sleep) holding core.lock never qualifies, even with the identifier
+// refusal and its pid as core.sock's peer, and is never signalled; nor is a record that claims a
+// core's executable at its pid (lock_holder_core_stop checks the process again).
+@(test)
+lock_holder_restart_core_never_unverified :: proc(t: ^testing.T) {
+	dir, _ := os.make_directory_temp("", "lockother-*", context.temp_allocator)
+	defer os.remove_all(dir)
+	r: Job_Run
+	if !lh_spawn_holder(t, &r, dir, "/bin/sleep") do return
+	defer {
+		if p := r.pid; p > 0 do posix.kill(-p, .SIGKILL)
+		thread.join(r.th)
+		thread.destroy(r.th)
+	}
+	h := instance_holder_of(dir, .Running)
+	testing.expect_value(t, h.pid, i32(r.pid))
+	refusal := fmt.tprintf("the background core refused this window: %s", CORE_REFUSED_IDENTITY)
+	testing.expect(t, !lock_holder_restartable_core(refusal, h.pid, h), "sleep is not a core")
+	testing.expect(t, !lock_holder_core_stop(h, 10 * time.Millisecond), "nor stopped")
+	fake := h
+	fake.exe = "/Applications/Deckhand.app/Contents/Helpers/Deckhand Core.app/Contents/MacOS/deckhand-core-serve"
+	testing.expect(t, lock_holder_restartable_core(refusal, fake.pid, fake), "the record alone would qualify")
+	testing.expect(t, !lock_holder_core_stop(fake, 10 * time.Millisecond), "the re-check finds another program: never signalled")
+	win := h
+	win.exe = "/Applications/Deckhand.app/Contents/MacOS/Deckhand"
+	testing.expect(t, !lock_holder_restartable_core(refusal, win.pid, win), "a window")
+	st: i32
+	testing.expect_value(t, posix.waitpid(r.pid, &st, {.NOHANG}), posix.pid_t(0)) // still running
+	testing.expect(t, posix.kill(r.pid, posix.Signal(0)) == .OK, "still running")
 }

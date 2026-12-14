@@ -201,9 +201,11 @@ done
 # update-sign: none only for the tarball, and only in v3; a zip still needs its CDHash
 U="$W/usign"; rm -rf "$U"; mkdir -p "$U"
 echo x > "$U/$LNAME"; echo x > "$U/deckhand-$LV-macos-arm64.zip"
-build/update-sign sign "$K/private/k" $LV "$U/$LNAME" none "$U/s" >/dev/null 2>&1 && bad "update-sign: a v2 tarball .sig was made" || ok "update-sign: a tarball needs --v3"
+build/update-sign sign --v2 "$K/private/k" $LV "$U/$LNAME" none "$U/s" >/dev/null 2>&1 && bad "update-sign: a v2 tarball .sig was made" || ok "update-sign: a tarball needs v3"
 build/update-sign sign --v3 "$K/private/k" $LV "$U/$LNAME" 0123456789abcdef0123456789abcdef01234567 "$U/s" >/dev/null 2>&1 && bad "update-sign: a tarball signed with a CDHash" || ok "update-sign: a tarball's cdhash is none"
 build/update-sign sign --v3 "$K/private/k" $LV "$U/deckhand-$LV-macos-arm64.zip" none "$U/s" >/dev/null 2>&1 && bad "update-sign: a zip signed with cdhash none" || ok "update-sign: a zip needs its CDHash"
+build/update-sign sign "$K/private/k" $LV "$U/deckhand-$LV-macos-arm64.zip" 0123456789abcdef0123456789abcdef01234567 "$U/d.sig" >/dev/null
+[ "$(head -1 "$U/d.sig")" = "deckhand-update-sig v3" ] && ok "update-sign: a zip is signed v3 by default (the bundle id flip)" || bad "update-sign: the default zip .sig's head: $(head -1 "$U/d.sig")"
 build/update-sign sign --v3 "$K/private/k" $LV "$U/$LNAME" none "$U/t.sig" >/dev/null
 sed 's/^deckhand-update-sig v3$/pi-desk-update-sig v2/' "$U/t.sig" > "$U/t2.sig"
 build/update-sign verify "$TEST_PUB" $LV "$U/$LNAME" "$U/t2.sig" >/dev/null 2>&1 && bad "update-sign: a v2 cdhash none .sig verified" || ok "update-sign: a v2 cdhash none .sig refused"

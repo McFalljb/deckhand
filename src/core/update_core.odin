@@ -19,16 +19,16 @@ UPDATE_REPO :: "McFalljb/deckhand"
 UPDATE_API_URL :: "https://api.github.com/repos/" + UPDATE_REPO + "/releases/latest"
 UPDATE_DOWNLOAD_URL :: "https://github.com/" + UPDATE_REPO + "/releases/download/" // + tag/name
 UPDATE_RELEASES_URL :: "https://github.com/" + UPDATE_REPO + "/releases"
-// Deckhand's bundle id, kept from pi-desk until a later release (macOS keeps permissions and notification
-// settings by it): what this build is.
-UPDATE_BUNDLE_ID :: "dev.pi-desk.app"
-// The bundle id from that release on (the rename's second step: docs/DEVELOPING.md, "The rename"). An
-// update may have either, so 0.2.0 can take 0.2.1; Deckhand 0.1.6 and older take only the old one.
-UPDATE_BUNDLE_ID_NEXT :: "dev.deckhand.app"
+// Deckhand's bundle id since the flip (the rename's second step: docs/DEVELOPING.md, "The rename"):
+// what this build is. macOS keeps notification settings by it.
+UPDATE_BUNDLE_ID :: "dev.deckhand.app"
+// The bundle id before the flip, kept from pi-desk. An update may have either, so a pre-flip build
+// takes the flip and this one can roll back to a pre-flip release.
+UPDATE_BUNDLE_ID_PREV :: "dev.pi-desk.app"
 
 // Whether an update's bundle id is one of Deckhand's.
 update_bundle_id_ok :: proc(id: string) -> bool {
-	return id == UPDATE_BUNDLE_ID || id == UPDATE_BUNDLE_ID_NEXT
+	return id == UPDATE_BUNDLE_ID || id == UPDATE_BUNDLE_ID_PREV
 }
 // The bundle a release zip holds, exactly; updates install under the running bundle's own name.
 // (scripts/release.sh reads it from here.)

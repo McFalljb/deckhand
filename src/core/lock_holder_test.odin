@@ -28,7 +28,7 @@ lock_holder_names_spawned_child :: proc(t: ^testing.T) {
 	posix.close(posix.FD(r.lock_fd))
 	if !testing.expect(t, ok, "run_spawn") do return
 	defer {
-		posix.kill(-r.pid, .SIGKILL)
+		if p := r.pid; p > 0 do posix.kill(-p, .SIGKILL)
 		thread.join(r.th)
 		thread.destroy(r.th)
 	}
@@ -240,7 +240,7 @@ lock_holder_restart_core_never_unverified :: proc(t: ^testing.T) {
 	r: Job_Run
 	if !lh_spawn_holder(t, &r, dir, "/bin/sleep") do return
 	defer {
-		posix.kill(-r.pid, .SIGKILL)
+		if p := r.pid; p > 0 do posix.kill(-p, .SIGKILL)
 		thread.join(r.th)
 		thread.destroy(r.th)
 	}

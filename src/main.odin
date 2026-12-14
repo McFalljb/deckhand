@@ -338,7 +338,7 @@ core_offer_restart :: proc(why: string) -> bool {
 		wlog(fmt.tprintf("Deckhand: background core: pid %d refused this window, but is not the verified holder of core.lock (%s): not offered a restart", pid, h.pid != 0 ? core.lock_holder_text(h) : "none"))
 		return false
 	}
-	text := fmt.tprintf("Deckhand's app identifier changed from dev.pi-desk.app to dev.deckhand.app in this version, and the background core from the earlier version (%s) does not accept this window.\n\nRestart it to connect: it stops cleanly, your sessions keep running, and this version's background core starts and picks them up.", core.lock_holder_text(h))
+	text := fmt.tprintf("Deckhand's app identifier changed from dev.pi-desk.app to dev.deckhand.app in this version, and the background core from the earlier version (%s) does not accept this window.\n\nRestart it to connect: it stops cleanly (held sessions keep running; running jobs stop), and this version's background core starts and picks them up.", core.lock_holder_text(h))
 	if !platform_ask("Restart Deckhand's background core", text, "Restart Background Core", "Not Now") do return false
 	wlog(fmt.tprintf("Deckhand: background core: restarting pid %d (refused this window's identifier)", h.pid))
 	if !core.lock_holder_core_stop(h, CORE_RESTART_STOP_WAIT) {

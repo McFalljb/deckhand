@@ -4568,13 +4568,13 @@ working, so your data and setup carry over and nothing you rely on breaks:
   (Deckhand never moves it: `git mv` it when you like);
 - your main folder, wherever it is (`~/pi-desk` stays `~/pi-desk`).
 
-The app's bundle id was `dev.pi-desk.app` through 0.5.0; the next release changes it to
+The app's bundle id was `dev.pi-desk.app` through 0.25.0; this release changes it to
 `dev.deckhand.app`, and macOS then asks once more, one time only, for notifications and privacy
 grants (folder access, camera, microphone: see [Updates](#updates)). Install it with Restart to
 update and your sessions carry over as usual. If you install it by hand (a DMG, Homebrew) while
 the earlier version's background core still runs, that core does not accept the new window:
-Deckhand asks once to **Restart Background Core**, which stops it cleanly (your sessions keep
-running) and starts the new one, which picks them up. Not Now offers what it did before: run the
+Deckhand asks once to **Restart Background Core**, which stops it cleanly (held sessions keep
+running; running jobs stop) and starts the new one, which picks them up. Not Now offers what it did before: run the
 sessions in Deckhand itself, or Quit. Deckhand 0.1.6 and older
 cannot take that update: update to 0.2.0 first, or install again by hand. Going back to an older
 release still works: it is still Deckhand to the updater, and reads the moved data dir through

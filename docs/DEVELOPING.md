@@ -106,16 +106,16 @@ id and the old signature format, so the rename takes two releases:
   - The data dir is `~/Library/Application Support/Deckhand` if it exists, else `…/pi-desk`, where
     every older install keeps its data. `.deckhand/apps.json` is read first, else
     `.pi-desk/apps.json`.
-  - The bundle id stayed `dev.pi-desk.app` (through 0.5.0) and releases were signed in the v2
+  - The bundle id stayed `dev.pi-desk.app` (through 0.25.0) and releases were signed in the v2
     format (`pi-desk update v2`), but the updater also accepts `dev.deckhand.app` and v3
-    (`deckhand update v3`), so 0.2.0 can take the flip.
-- **The flip (done: the release after 0.5.0).** The bundle id is `dev.deckhand.app`
+    (`deckhand update v3`), so 0.2.0 and newer can take the flip.
+- **The flip (done: the release after 0.25.0).** The bundle id is `dev.deckhand.app`
   (`scripts/bundle-app.sh`, the CEF helpers `dev.deckhand.app.helper*`; `build.sh`'s bare binary;
   `UPDATE_BUNDLE_ID` in `src/core/update_core.odin`), and `scripts/release.sh` asserts it and
   signs the app's zip v3 (`build/update-sign`'s default; `--v2` makes the old format). The updater
   still accepts `dev.pi-desk.app` (`UPDATE_BUNDLE_ID_PREV`), so a rollback to a pre-flip release
   installs. `WINDOW_IDS` in `src/trust/trust.odin` has both ids (`HOLDER_REV` 10): from this
-  release on, a core and holder accept both windows. A pre-flip core (0.5.0 and older:
+  release on, a core and holder accept both windows. A pre-flip core (0.25.0 and older:
   `WINDOW_IDS` is `dev.pi-desk.app` alone) refuses the new window (`Wrong_Identity`), so:
   - The in-app updater (Restart to update) ends the old core itself: it hands the live terminals
     to the session holder with a successor secret, the relaunch helper gives it to the new app's

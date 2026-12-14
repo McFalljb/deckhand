@@ -153,7 +153,7 @@ scripts/check-release-build.sh "$I/Contents/MacOS/Deckhand" "$CORE/Contents/MacO
 # the flip (5. above)
 id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$I/Contents/Info.plist" 2>/dev/null || true)
 [ "$id" = dev.deckhand.app ] || { echo "update-from-release: the installed bundle id is '$id', not dev.deckhand.app"; fail=1; }
-if ! grep -q '"dev.deckhand.app"' "$PREVDIR/src/trust/trust.odin"; then
+if ! grep -Eq '^WINDOW_IDS ::.*"dev\.deckhand\.app"' "$PREVDIR/src/trust/trust.odin"; then
   for f in src/holder/holder.odin src/core/holder_install.odin; do
     grep -Eq '^HOLDER_REV :: 10( |$)' "$f" || { echo "update-from-release: over pre-flip $PREV, $f's HOLDER_REV is not the flip's 10"; fail=1; }
   done

@@ -27,7 +27,7 @@
 | W06 | Integrated desk proof: navigator, 2 tabs, split terminal/editor, Settings overlay, one-file user sidebar mod, desktop web (windowless + Linux), phone Inspector, perf/latency | Pending | Wave 3 |
 | W07 | Core-owned Document Service (`src/core/doc_*`), workspace/checkout IDs, IDE working sets, job owner vs run target | **Review R1 fixes** | `a7226c13` reviewed (R1 P1s found); fix lane running |
 | W08 | Harness capability matrix, unified tool catalog/resolver, instruction plans, live-synced Setup Templates (`src/core/setup_templates.odin`), fixture adapter proof | **Done** | Merged after R2 clean pass (`a84b70e7`, 1098/1098 core tests, fixture adapter proof) |
-| W08A | Delegated Agent Access D16 (`src/core/delegation.odin`, provenance, grouped undo, safety-dial migration) | **Review R1 fixes** | `8b2956cb` reviewed (R1 security P1s found); fix lane running |
+| W08A | Delegated Agent Access D16 (`src/core/delegation.odin`, provenance, grouped undo, safety-dial migration) | **Done** | Merged after R2 security pass (`af5f7a3e`, 16/16 delegation tests, 42/42 contract tests, `.Harness_Overlay` hardened) |
 | W09 | Full Desk, IDE, Inspector, Palette, Notifications, Handoff, Onboarding, Skipper (native + desktop web + phone) | Pending | Wave 4A |
 | W10 | Control Plane: Settings overlay + inline shared editor, Instructions, Tool Library, Project Tools, Context, Setups, Agent Access | Pending | Wave 4B |
 | W11 | Automation: Atlas Control Center, Ship's Log, Jobs | Pending | Wave 4C |

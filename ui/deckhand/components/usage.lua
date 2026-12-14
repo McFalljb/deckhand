@@ -16,23 +16,20 @@ local function window_name(w)
 	return m > 0 and (w.name .. " · " .. label) or w.name
 end
 
--- Pure renders have no wall clock. Anchor the duration to this account's last reading.
-local function reset(w, read)
-	if (read or 0) == 0 or (w.resets_at or 0) <= read then return nil end
-	local mins = (w.resets_at - read + 59) // 60
-	if mins >= 1440 then return (mins // 1440) .. "d " .. (mins % 1440 // 60) .. "h" end
-	if mins >= 60 then return (mins // 60) .. "h " .. (mins % 60) .. "m" end
-	return mins .. "m"
+-- Pure renders have no wall clock. Show the reported reset in UTC (Unix day zero was Thursday).
+local DAYS = {"Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"}
+local function reset(at)
+	local day = DAYS[at // 86400 % 7 + 1]
+	return string.format("Reset %s %02d:%02d UTC", day, at // 3600 % 24, at // 60 % 60)
 end
 
 local function account(i, u, compact)
 	local bars = {}
 	for j, w in ipairs(u.bars or {}) do
 		local tone = not w.known and "muted" or (w.used >= 90 and "error" or (w.used >= 75 and "waiting" or "done"))
-		local duration = reset(w, u.read_at)
 		bars[#bars + 1] = ui.row{key = "bar:" .. j, gap = 8, pad = {3, 0},
 			ui.text{key = "name", window_name(w), w = "grow", clip = true},
-			duration and ui.text{key = "reset", "Resets in " .. duration, tone = "muted"} or false,
+			(w.resets_at or 0) > 0 and ui.text{key = "reset", reset(w.resets_at), tone = "muted"} or false,
 			ui.badge{key = "used", w.known and (w.used .. "%") or "Unknown", tone = tone},
 		}
 	end
@@ -59,7 +56,6 @@ local function view(p, compact)
 	for i, u in ipairs(p.items) do rows[#rows + 1] = account(i, u, compact) end
 	return ui.column{key = "usage", gap = 10, w = compact and "grow" or 498, role = "region",
 		ui.row{key = "header", gap = 6,
-			ui.text{key = "title", "Account limits", weight = "semibold", role = "heading"},
 			ui.spacer{key = "gap", w = "grow"},
 			ui.button{key = "refresh", label = "Refresh", icon = "refresh", h = 27, fg = "hi", on_press = deck.act("refresh_usage")},
 			-- The Bridge supplies its own Close; only close focus-owned dialogs here.

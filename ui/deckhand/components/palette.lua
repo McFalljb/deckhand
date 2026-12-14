@@ -33,7 +33,7 @@ end
 local function results(p, st)
 	local out, projects, sessions = {}, {}, {}
 	local function add(key, label, group, icon, detail, act, shortcut, disabled)
-		if #out < 40 and matches(st.query, label .. " " .. group .. " " .. (shortcut or "") .. " " .. (detail or "")) then
+		if #out < 40 and matches(st.query, label) then
 			out[#out + 1] = {key = key, label = label, group = group, icon = icon, detail = detail, act = act, shortcut = shortcut, disabled = disabled}
 		end
 	end

@@ -62,10 +62,6 @@ local function view(p, st, compact)
 	local go = start(p, st, chosen)
 	local tabs = compact and ui.row or ui.tabs
 	return ui.column{key = "picker", gap = 10, w = compact and "grow" or 498, role = "region",
-		ui.row{key = "head",
-			ui.text{key = "title", "Coding agent", tone = "muted", weight = "medium"},
-			ui.spacer{key = "gap", w = "grow"}, ui.badge{key = "esc", "Esc", tone = "muted"},
-		},
 		tabs{key = "harnesses", label = "Harness", role = "tablist", gap = 4, wrap = compact, table.unpack(harnesses)},
 		h and not h.installed and ui.text{key = "missing", NAMES[st.harness] .. " is not installed", tone = "waiting"} or false,
 		#accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,

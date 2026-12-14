@@ -54,7 +54,6 @@ local function view(p, st, compact)
 	for _, a in ipairs(list) do if a.tab == st.peek then peeking = true end end
 	return ui.column{key = "fleet", gap = 9, w = compact and "grow" or 498, role = "region",
 		ui.row{key = "header", gap = 6, align = "center",
-			ui.text{key = "title", "Machines", weight = "semibold", role = "heading"},
 			ui.badge{key = "count", #list .. " need you", tone = #list > 0 and "waiting" or "muted", live = "polite"},
 			ui.spacer{key = "gap", grow = 1},
 			ui.button{key = "next", h = 27, fg = "hi", label = "Next", disabled = #list == 0, on_press = deck.act("next_needing_you")},

@@ -19,7 +19,9 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 		defer host_destroy(&h)
 		h.view_rev = 1
 		for v in ([][2]string{
-			{"workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor","cwd":"/src/harbor"},{"id":2,"label":"Chats"}],"machines":[{"no":3,"name":"Builder","status":"offline"}]}`},
+			{"workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor","cwd":"~/code/harbor","repo":true},{"id":2,"label":"Chats"},` +
+				`{"id":3,"label":"Home","cwd":"~"},{"id":4,"label":"Home alias","cwd":"/Users/test"},{"id":5,"label":"Parent","cwd":"~/notes/.."}],` +
+				`"machines":[{"no":3,"name":"Builder","status":"offline"}]}`},
 			{"actions", `{"live":true,"items":[{"id":"close_tab","title":"Close tab","enabled":false},{"id":"new_chat","title":"New chat","shortcut":"⌘N","enabled":true}]}`},
 			{"window", `{"setup":{"suggested":"~/Notes","harnesses":[{"id":"pi","name":"pi","installed":true}]}}`},
 			{"notifications", `{"unread":1,"items":[{"id":9,"kind":"waiting","title":"Choose a branch","place":"Harbor","tab":12}]}`},
@@ -39,6 +41,15 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			}
 			return 0
 		}
+		fire :: proc(t: ^testing.T, h: ^Host, profile: u8, comp, key, event: string, args := "") {
+			tr := &h.profiles[profile].tree
+			i := lookup(tr, comp, key)
+			if !testing.expectf(t, i != 0, "%s/%s in profile %d", comp, key, profile) do return
+			host_effects_clear(h)
+			ok, why := host_event(h, profile, tr.nodes[i].id, event, args, tr.generation)
+			testing.expect(t, ok, why)
+			host_update(h)
+		}
 		for id in ([]string{"welcome", "palette", "picker", "setup", "fleet", "notifications", "usage"}) {
 			comp := fmt.tprintf("deckhand.%s", id)
 			h.view_rev += 1
@@ -53,30 +64,58 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			}
 			key, event, want := "", "press", ""
 			switch id {
-			case "welcome": key, want = "new", `"widget":"picker"`
+			case "welcome":
+				if profile == PROFILE_COMPACT {
+					testing.expect(t, lookup(tr, comp, "shortcuts") == 0, "phone has no keyboard strip")
+				} else {
+					testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "key")].text), "⇧⌘N")
+				}
+				testing.expect(t, lookup(tr, comp, "folder") != 0, "Open folder available")
+				key, want = "new", `"widget":"picker"`
 			case "palette":
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "action:new_chat")].flags, "first enabled action")
-				key, event, want = "query", "submit", `"action":"new_chat"`
+				fire(t, &h, profile, comp, "query", "submit")
+				testing.expectf(t, len(h.effects) > 0 && strings.contains(h.effects[len(h.effects)-1].json, `"action":"new_chat"`), "%v", h.effects[:])
+				h.view_rev += 1
+				host_set_view(&h, "sessions", `{"open":[{"id":7,"project":1,"title":"Fix login"}]}`)
+				host_update(&h)
+				fire(t, &h, profile, comp, "query", "change", `{"value":"harbor"}`)
+				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "project:1")].flags, "project beats session detail")
+				key, event, want = "query", "submit", `"action":"select_project"`
 			case "picker":
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "project:1")].flags, "selected project")
-				field := lookup(tr, comp, "filter")
-				ok, why := host_event(&h, profile, tr.nodes[field].id, "change", `{"value":"chats"}`, tr.generation)
-				testing.expect(t, ok, why)
-				host_update(&h)
+				fire(t, &h, profile, comp, "filter", "change", `{"value":"chats"}`)
 				testing.expect(t, lookup(tr, comp, "project:1") == 0, "filter narrows projects")
 				key, event, want = "filter", "submit", `"project_id":2`
-			case "setup": key, event, want = "folder", "submit", `"action":"setup_done"`
+			case "setup":
+				testing.expect(t, lookup(tr, comp, "pick") == 0, "no safe alternative to the detected folder")
+				// After editing the field, Pick can restore the detected path but must not
+				// suggest the repo, home, or an unrequested ~/Documents.
+				fire(t, &h, profile, comp, "folder", "change", `{"value":"~/Draft"}`)
+				fire(t, &h, profile, comp, "pick", "press")
+				paths := lookup(tr, comp, "paths")
+				count := 0
+				for i := tr.nodes[paths].first_child; i != 0; i = tr.nodes[i].next_sibling {
+					testing.expect_value(t, uiir.str_get(tr, tr.nodes[i].sem.label), "~/Notes")
+					count += 1
+				}
+				testing.expect_value(t, count, 1)
+				key, event, want = "folder", "submit", `"action":"setup_done"`
 			case "fleet": key, want = "connect", `"action":"machine_connect"`
-			case "notifications": key, want = "n:9", `"action":"focus_tab"`
+			case "notifications":
+				key, want = "n:9", `"action":"focus_tab"`
+				group := tr.nodes[tr.nodes[lookup(tr, comp, key)].parent].kind
+				testing.expect(t, group == .Menu || group == .Focus_Group, "arrow navigation between notifications")
 			case "usage":
+				reset := uiir.str_get(tr, tr.nodes[lookup(tr, comp, "reset")].text)
+				// Unix 3700 is Thursday 01:01 UTC, not "Resets in 1h" from the stale reading.
+				testing.expect(t, strings.contains(reset, "Thu 01:01 UTC") && !strings.contains(reset, "Resets in"), reset)
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "used")].text), "82%")
 				key, want = "refresh", `"action":"refresh_usage"`
 			}
-			i := lookup(tr, comp, key)
-			if !testing.expectf(t, i != 0, "%s/%s in profile %d", comp, key, profile) do continue
-			host_effects_clear(&h)
-			ok, why := host_event(&h, profile, tr.nodes[i].id, event, "", tr.generation)
-			testing.expect(t, ok, why)
+			title := uiir.str_get(tr, tr.nodes[lookup(tr, comp, "title")].text)
+			testing.expect(t, title != "Inbox" && title != "Machines" && title != "Account limits" && title != "Coding agent", title)
+			fire(t, &h, profile, comp, key, event)
 			testing.expectf(t, len(h.effects) > 0 && strings.contains(h.effects[len(h.effects)-1].json, want), "%s: %v", id, h.effects[:])
 		}
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])

@@ -1,13 +1,12 @@
 -- The empty desk. The picker owns harness availability and project selection.
 local function view(p, st, compact)
 	local hints = {}
-	for _, hint in ipairs({{"⌘N", "New session"}, {"⌘K", "Command palette"}, {"⌘,", "Settings"}}) do
+	for _, hint in ipairs({{"⇧⌘N", "New session"}, {"⌘K", "Command palette"}, {"⌘,", "Settings"}}) do
 		hints[#hints + 1] = ui.row{key = hint[1], gap = 5,
 			ui.badge{key = "key", hint[1], tone = "muted"},
 			ui.text{key = "action", hint[2], tone = "muted"},
 		}
 	end
-	local strip = compact and ui.column or ui.row
 	return ui.column{key = "welcome", grow = 1, pad = compact and 8 or 16, align = "center", justify = "center", role = "region",
 		ui.column{key = "card", w = "grow", max_w = 520, pad = compact and 14 or 22, gap = 14, align = "center",
 			bg = "rail", border = "line", radius = "radius.lg",
@@ -24,8 +23,8 @@ local function view(p, st, compact)
 			},
 			p.web and st.folder and ui.field{key = "path", w = "grow", bg = "bg_field", placeholder = "Folder on this Mac · Enter to open",
 				on_submit = ui.intent("add")} or false,
-			ui.separator{key = "line", w = "grow"},
-			strip{key = "shortcuts", gap = compact and 6 or 12, table.unpack(hints)},
+			not compact and ui.separator{key = "line", w = "grow"} or false,
+			not compact and ui.row{key = "shortcuts", gap = 12, table.unpack(hints)} or false,
 		},
 	}
 end

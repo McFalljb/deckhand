@@ -37,13 +37,13 @@ local function view(p, compact)
 	local web = p.web
 	return ui.column{key = "bell", gap = 10, w = compact and "grow" or 498, role = "region",
 		ui.row{key = "header", gap = 6,
-			ui.text{key = "title", "Inbox", weight = "semibold", role = "heading"},
-			ui.badge{key = "unread", tostring(p.unread), tone = p.unread > 0 and "accent" or "muted", live = "polite"},
+			ui.badge{key = "unread", p.unread .. " unread", tone = p.unread > 0 and "accent" or "muted", live = "polite"},
 			ui.spacer{key = "gap", w = "grow"},
 			ui.button{key = "read_all", label = "Mark all read", h = 27, fg = "hi", disabled = p.unread == 0, on_press = deck.act("notifications_mark_read", {all = true})},
 			ui.button{key = "clear", label = "Clear", h = 27, tone = "muted", disabled = #p.items == 0, on_press = deck.act("notifications_clear")},
 		},
-		#rows > 0 and ui.scroll{key = "items", max_h = compact and 320 or 410, gap = 6, role = "menu", table.unpack(rows)}
+		#rows > 0 and ui.scroll{key = "items", max_h = compact and 320 or 410,
+			ui.menu{key = "", gap = 6, table.unpack(rows)}}
 			or ui.text{key = "empty", "Nothing new", tone = "muted", pad = 14},
 		ui.separator{key = "line"},
 		ui.text{key = "web", web.listening and ("Web access on · " .. (web.devices or 0) .. " paired · Enable Web Push in each browser.")

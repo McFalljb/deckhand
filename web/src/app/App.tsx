@@ -16,6 +16,8 @@ import { fitFor, focusedFit, setTermFont, termFontSize } from "./Term.tsx";
 import { pairScreen } from "../ui/pair.ts";
 import { forgetTypingMode, initialPhoneScreen } from "./phone.ts";
 import { storageGet, storageRemove } from "../ui/dom.ts";
+import { UiTreeClient } from "../uitree/store.ts";
+import { UiTreeHost } from "../uitree/Host.tsx";
 
 const PHONE = "(max-width: 760px)";
 const NO_OVERLAY: Overlay = { menu: null, bell: false, sheet: null, link: null, copy: null, atlas: false, panels: null, select: null };
@@ -61,13 +63,29 @@ function Root() {
         status: (s: LinkStatus) => onStatus(s),
         toast: (text, err) => toast(text, err),
         request: (req) => onRequest(req),
-        up: () => tick(0),
+        up: () => {
+          if (ui.supported) ui.start(); // the core serves a UI tree: ask for it (again after a reconnect)
+          tick(0);
+        },
       }),
     [],
   );
+  const ui = useMemo(
+    () =>
+      new UiTreeClient(link, {
+        profile: () => (window.matchMedia(PHONE).matches ? "compact" : "desktop"),
+        viewport: () => ({ w: window.innerWidth, h: window.innerHeight, scale: window.devicePixelRatio || 1 }),
+      }),
+    [link],
+  );
+  useEffect(() => ui.subscribe(() => tick(0)), [ui]);
+  useEffect(() => ui.setProfile(phone ? "compact" : "desktop"), [phone]);
 
   function onStatus(s: LinkStatus) {
     setReconnecting(s.kind === "reconnecting");
+    // handoff: a page without the view sends no UI events; only a user's take gives it back (link.ts)
+    if (s.kind === "up") ui.setControlled(true);
+    else if (s.kind === "displaced" || s.kind === "stopped" || s.kind === "unpaired") ui.setControlled(false);
     switch (s.kind) {
       case "up":
         setScreen((x) => (x.kind === "away" ? { kind: "main" } : x));
@@ -207,6 +225,7 @@ function Root() {
     link,
     store: link.store,
     phone,
+    ui,
     async run(command: object): Promise<Result> {
       const r = await link.run(command);
       // needs_confirmation by the user: it waits in the confirmation bar, from state
@@ -322,6 +341,13 @@ export function Main() {
   const { store } = app;
   if (!store.ready) return <div class="loading">Connecting…</div>;
   const stale = store.stale || app.link.status.kind === "reconnecting";
+  if (app.ui?.tree) {
+    return (
+      <div class={"main-shell" + (stale ? " stale" : "")}>
+        <UiTreeHost client={app.ui} />
+      </div>
+    );
+  }
   const session = app.route.screen === "session" && app.route.session ? <PhoneSession id={app.route.session} /> : null;
   return (
     <div class={"main-shell" + (stale ? " stale" : "")}>

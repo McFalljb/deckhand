@@ -1,0 +1,852 @@
+// The UI tree in the browser (web/src/uitree): the frozen golden vectors of tests/ui-wire/v1/
+// replayed byte for byte against the Odin codec, the applier's all-or-nothing refusals, generated
+// trees through encode/decode and diff/apply, the ui.* conversation with a link, the renderer for
+// every Node_Kind, focus groups, field drafts across patches, tokens, placement and the CSS.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import fc from "fast-check";
+import {
+  applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
+  treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
+} from "../src/uitree/store.ts";
+import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { placePopover, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
+import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
+import { FakeEvent, flush, loadBundle, withDom, type FakeElement } from "./fakedom.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const golden = (name: string) => readFileSync(join(here, "..", "..", "tests", "ui-wire", "v1", name + ".json"), "utf8");
+const ok = <T>(r: { ok: true; value: T } | { ok: false; err: string }): T => {
+  if (!r.ok) assert.fail(r.err);
+  return r.value;
+};
+const full = () => ok(decodeFullText(golden("full_minimal")));
+
+// ---- golden vectors (byte parity with src/uiir) ----
+
+test("golden full_minimal: decodes (text and object), passes uiir_check, re-encodes to its exact bytes", () => {
+  const bytes = golden("full_minimal");
+  const t = full();
+  assert.equal(uiirCheck(t), "");
+  assert.equal(encodeFull(t), bytes);
+  assert.equal(encodeFull(ok(decodeFull(JSON.parse(bytes)))), bytes, "the object link.ts hands over decodes the same");
+  assert.equal(t.gen, 812);
+  assert.equal(t.viewRev, 4471);
+  assert.equal(t.nodes.size, 9);
+  assert.equal(t.nodes.get("0x5d7681a40affd61f")!.text, 'Rename "it" — ü');
+  assert.equal(t.nodes.get("0xdcbfa3a97f601cd3")!.layout.h.v, 240.5);
+  assert.deepEqual(t.actions[2], { id: "ui.intent", args: '{"args":[1,2.5,"x"],"name":"pick"}', kind: 2 });
+});
+
+for (const name of ["patch_edit", "patch_delete_subtree"]) {
+  test(`golden ${name}: re-encodes to its bytes, applies, and tree_diff of the result gives the vector again`, () => {
+    const bytes = golden(name);
+    const p = ok(decodePatchText(bytes));
+    assert.equal(encodePatch(p), bytes);
+    const base = full();
+    const before = encodeFull(base);
+    const a = applyPatch(base, p);
+    assert.ok(a.ok, a.ok ? "" : a.err);
+    assert.equal(encodeFull(base), before, "the old tree is untouched");
+    assert.equal(uiirCheck(a.tree), "");
+    assert.equal(a.tree.gen, 813);
+    assert.equal(a.tree.base, 812);
+    assert.equal(a.tree.viewRev, 4472);
+    // the Odin test made the vector as tree_diff(base, want): the same diff of our result is the
+    // same bytes, so our applied tree is the tree Odin's applier gives
+    assert.equal(encodePatch({ base: 812, gen: 813, viewRev: 4472, ops: treeDiff(base, a.tree)! }), bytes);
+    // and the decoded full of our result reads back equal
+    assert.deepEqual(treeEqual(ok(decodeFullText(encodeFull(a.tree))), a.tree), [true, ""]);
+  });
+}
+
+test("golden patches: what they change, and every untouched subtree keeps its node objects", () => {
+  const base = full();
+  const edit = applyPatch(base, ok(decodePatchText(golden("patch_edit"))));
+  assert.ok(edit.ok);
+  const t = edit.tree;
+  assert.equal(t.nodes.get("0x5569a6aea7a661f0")!.text, "4 waiting");
+  assert.deepEqual(t.nodes.get("0x345c555856486d36")!.children, ["0x5d7681a40affd61f", "0x5569a6aea7a661f0", "0x92b882be8da80675"]);
+  assert.deepEqual(t.actions[3], { id: "session.new", args: "", kind: 0 });
+  for (const id of ["0xdcbfa3a97f601cd3", "0x4b13ce045d05e7ce", "0xaaf604bd0c801382", "0xd62b57136598bb12", "0x5d7681a40affd61f"]) {
+    assert.equal(t.nodes.get(id), base.nodes.get(id), `${id} kept`);
+  }
+  for (const id of ["0x8c05a2a60add85e9", "0x345c555856486d36", "0x5569a6aea7a661f0"]) assert.notEqual(t.nodes.get(id), base.nodes.get(id), `${id} new`);
+  const del = applyPatch(base, ok(decodePatchText(golden("patch_delete_subtree"))));
+  assert.ok(del.ok);
+  assert.equal(del.tree.nodes.size, 6);
+  for (const id of ["0xaaf604bd0c801382", "0xd62b57136598bb12", "0xd62b56136598b95f"]) assert.ok(!del.tree.nodes.has(id));
+});
+
+test("golden invalid_cycle: refused as a cycle, from text and from an object", () => {
+  const r = decodeFullText(golden("invalid_cycle"));
+  assert.ok(!r.ok && /cycle/.test(r.err), JSON.stringify(r));
+  const o = decodeFull(JSON.parse(golden("invalid_cycle")));
+  assert.ok(!o.ok && /cycle/.test(o.err));
+});
+
+// ---- refusals: all or nothing ----
+
+const bad = (ops: PatchOp[], re: RegExp) => {
+  const t = full();
+  const before = encodeFull(t);
+  const r = applyOps(t, ops);
+  assert.ok(!r.ok, `${re} should refuse`);
+  assert.match(r.err, re);
+  assert.equal(encodeFull(t), before);
+};
+
+test("apply: each refusal leaves the tree as it was, even after ops that would have worked", () => {
+  const good = ok(decodePatchText(golden("patch_edit"))).ops;
+  // every prefix of a good patch followed by a failing op: refused, nothing changed
+  for (let i = 0; i <= good.length; i++) bad([...good.slice(0, i), { op: "del", id: "0x1234" }], /no node/);
+  bad([{ op: "del", id: "0x8c05a2a60add85e9" }], /del: the root/);
+  bad([{ op: "kids", id: "0x345c555856486d36", kids: ["0x345c555856486d36"] }], /its own child/);
+  bad([{ op: "kids", id: "0x345c555856486d36", kids: ["0x5d7681a40affd61f", "0x5d7681a40affd61f"] }], /a child twice/);
+  bad([{ op: "act", index: 1, id: "", args: "{}", kind: 0 }], /cleared slot with args/);
+  bad([{ op: "act", index: 0, id: "x", args: "", kind: 0 }], /index out of range/);
+  const put = (id: string, parent: string, kind = "text" as const) => ({ op: "put" as const, id, parent, node: { ...full().nodes.get("0x5569a6aea7a661f0")!, kind } });
+  bad([put("0x77", "0x0")], /without a parent/);
+  bad([put("0x8c05a2a60add85e9", "0x345c555856486d36")], /root with a parent/);
+  bad([put("0x77", "0x345c555856486d36")], /orphan/); // put alone: not in any kids list
+  // a node moved by put to another parent but still listed by the old one
+  bad([put("0x5569a6aea7a661f0", "0xaaf604bd0c801382")], /not the node listing it/);
+  // a native node from a user provider; a mirror flag on a text; a second interactive surface
+  const native = { ...full().nodes.get("0x4b13ce045d05e7ce")!, provider: 1 };
+  bad([{ op: "put", id: "0x4b13ce045d05e7ce", parent: "0x8c05a2a60add85e9", node: native }], /not bundled/);
+  bad([{ op: "put", id: "0x5569a6aea7a661f0", parent: "0x345c555856486d36", node: { ...full().nodes.get("0x5569a6aea7a661f0")!, flags: 1 << 7 } }], /mirror/);
+  const term = full().nodes.get("0xdcbfa3a97f601cd3")!;
+  bad([{ op: "put", id: "0x99", parent: "0x345c555856486d36", node: term }, { op: "kids", id: "0x345c555856486d36", kids: ["0x5d7681a40affd61f", "0x5569a6aea7a661f0", "0x99"] }], /two interactive surfaces/);
+});
+
+test("apply: trailing cleared actions are dropped, a cleared slot in the middle stays null", () => {
+  const t = full();
+  const r = applyOps(t, [{ op: "act", index: 2, id: "", args: "", kind: 0 }, { op: "put", id: "0xd62b57136598bb12", parent: "0xaaf604bd0c801382", node: { ...t.nodes.get("0xd62b57136598bb12")!, events: [0, 0, 0, 0, 0, 0, 0] } }]);
+  assert.ok(r.ok, r.ok ? "" : r.err);
+  assert.equal(r.tree.actions.length, 2);
+  const m = applyOps(t, [{ op: "act", index: 1, id: "", args: "", kind: 0 }, { op: "put", id: "0x5d7681a40affd61f", parent: "0x345c555856486d36", node: { ...t.nodes.get("0x5d7681a40affd61f")!, events: [0, 0, 0, 0, 0, 0, 0] } }]);
+  assert.ok(m.ok, m.ok ? "" : m.err);
+  assert.deepEqual(m.tree.actions.slice(0, 2), [null, null]);
+});
+
+test("patch headers: a stale base is told apart, gen must pass base, safe integers only", () => {
+  const t = full();
+  const r = applyPatch(t, { base: 811, gen: 812, viewRev: 1, ops: [] });
+  assert.ok(!r.ok && r.stale);
+  const g = applyPatch(t, { base: 812, gen: 812, viewRev: 1, ops: [] });
+  assert.ok(!g.ok && !g.stale);
+  const b = golden("patch_edit");
+  assert.ok(!decodePatchText(b.replace('"gen":813', '"gen":9007199254740992')).ok, "past 2^53 - 1");
+  assert.ok(!decodePatchText(b.replace('"gen":813', '"gen":813.0')).ok, "a float where an integer goes");
+  assert.ok(!decodePatchText(b.replace('"v":1', '"v":2')).ok, "another wire version");
+  assert.ok(!decodePatchText(b.replace('"type":"ui.patch"', '"type":"ui.full"')).ok);
+  assert.ok(!decodePatchText(b.replace('["act"', '["nope"')).ok, "an unknown op");
+  assert.ok(!decodePatchText(b.replace('"0x92b882be8da80675"', '"0x"')).ok, "an empty id");
+  assert.ok(!decodePatchText(b.replace('"0x92b882be8da80675"', '"0x0092b882be8da806751"')).ok, "an id over 16 digits");
+  assert.equal(ok(decodePatchText(b.replace('"0x92b882be8da80675"', '"0x92B882BE8DA80675"'))).ops[1].op === "put" && (ok(decodePatchText(b.replace('"0x92b882be8da80675"', '"0x92B882BE8DA80675"'))).ops[1] as any).id, "0x92b882be8da80675", "upper case and a leading zero read as the same id");
+  assert.ok(!decodePatchText(b.replace('["text","0x5569a6aea7a661f0","4 waiting"]', '["text","0x5569a6aea7a661f0"]')).ok, "a text op without its text");
+  assert.ok(decodePatchText(b.replace('"view_rev":4472', '"view_rev":4472,"later":{"x":[1,2]}')).ok, "unknown keys are the wire growing");
+  assert.ok(!decodeFullText(golden("full_minimal").replace('"part":1,"parts":1', '"part":1,"parts":2')).ok, "a chunk alone");
+  assert.ok(!decodeFullText(golden("full_minimal").replace('"api":1', '"api":2')).ok, "another API revision");
+  assert.ok(!decodeFullText(golden("full_minimal").replace('"trust":"user"', '"trust":"root"')).ok, "an unknown trust");
+  const moved = decodeFullText(golden("full_minimal").replace('"key":"count","p":"0x345c555856486d36"', '"key":"count","p":"0x8c05a2a60add85e9"'));
+  assert.ok(!moved.ok && /not the node listing it/.test(moved.err), "a child naming another parent than its lister");
+  const orphan = decodeFullText(golden("full_minimal").replace('"c":["0x5d7681a40affd61f","0x5569a6aea7a661f0"]', '"c":["0x5d7681a40affd61f"]'));
+  assert.ok(!orphan.ok && /orphan/.test(orphan.err), "a node no one lists");
+  assert.ok(!decodeFullText(golden("full_minimal").replace('"weight":2', '"weight":256')).ok, "a u8 past 255");
+});
+
+test("canonical numbers: Odin's shortest 'g' for f32 sizes and f64 args", () => {
+  assert.equal(formatFloat(240.5, 32), "240.5");
+  assert.equal(formatFloat(80, 32), "80");
+  assert.equal(formatFloat(Math.fround(0.1), 32), "0.1");
+  assert.equal(formatFloat(2.5, 64), "2.5");
+  assert.equal(formatFloat(1e6, 64), "1e+06");
+  assert.equal(formatFloat(123456, 64), "123456");
+  assert.equal(formatFloat(1234567.5, 64), "1.2345675e+06");
+  assert.equal(formatFloat(0.0001, 64), "0.0001");
+  assert.equal(formatFloat(0.00001, 64), "1e-05");
+  assert.equal(formatFloat(-3.25, 64), "-3.25");
+  assert.equal(formatFloat(1e100, 64), "1e+100");
+  // every f32 the format writes reads back to itself (a sweep over exponents and mantissas)
+  fc.assert(fc.property(fc.float({ noNaN: true, noDefaultInfinity: true }), (x) => Math.fround(Number(formatFloat(x, 32))) === x || x === 0));
+});
+
+// ---- generated trees: encode/decode and diff/apply round trips ----
+
+interface Spec {
+  id: number;
+  parent: number; // index into specs (-1: the root)
+  kind: string;
+  text: string;
+  key: string;
+  w: number;
+}
+const textArb = fc.oneof(fc.constant(""), fc.string({ maxLength: 6 }), fc.constantFrom('q"uote\\', "tab\tnew\nline", "ü—✓", "\u0001ctl", "😀"));
+const kindArb = fc.constantFrom("row", "column", "text", "button", "badge", "stack", "scroll", "spacer");
+const specsArb = fc.array(fc.record({ parent: fc.nat(), kind: kindArb, text: textArb, w: fc.constantFrom(0, 1, 12.5, 0.3) }), { minLength: 1, maxLength: 14 }).map((xs) =>
+  xs.map((x, i): Spec => ({ id: 0x100 + i, parent: i === 0 ? -1 : x.parent % i, kind: x.kind, text: x.text, key: "k" + i, w: x.w })),
+);
+function treeOf(specs: Spec[], gen = 5): UiTree {
+  const hex = (n: number) => "0x" + n.toString(16);
+  const nodes = specs.map((s, i) => {
+    const o: any = { id: hex(s.id), k: s.kind, key: s.key };
+    if (s.parent >= 0) o.p = hex(specs[s.parent].id);
+    const kids = specs.filter((c) => c.parent === i).map((c) => hex(c.id));
+    if (kids.length) o.c = kids;
+    if (s.text) o.t = s.text;
+    if (s.w) o.l = { w: { k: "fixed", v: s.w } };
+    return o;
+  });
+  return ok(decodeFull({ v: 1, type: "ui.full", gen, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x1", tokens: { a: "#fff" } }, root: hex(specs[0].id), nodes, actions: [], providers: [{ id: "deckhand", trust: "bundled" }] }));
+}
+// another version of the same tree: texts changed, subtrees dropped, nodes added, kids reordered
+const mutate = (specs: Spec[], seed: number[]): Spec[] => {
+  let out = specs.map((s) => ({ ...s }));
+  seed.forEach((r, j) => {
+    const i = r % out.length;
+    switch (j % 4) {
+      case 0: out[i].text = out[i].text + "!"; break;
+      case 1: if (i > 0) { const gone = new Set([i]); for (let more = true; more; ) { more = false; out.forEach((x, k) => { if (!gone.has(k) && gone.has(x.parent)) (gone.add(k), (more = true)); }); }
+        const keep = out.map((_, k) => !gone.has(k)); const idx: number[] = []; let n = 0; keep.forEach((y) => idx.push(y ? n++ : -1));
+        out = out.filter((_, k) => keep[k]).map((s) => ({ ...s, parent: s.parent < 0 ? -1 : idx[s.parent] })); } break;
+      case 2: out.push({ id: 0x900 + j, parent: i, kind: "text", text: "new", key: "n" + j, w: 0 }); break;
+      case 3: {
+        // swap two siblings (their places in the parent's kids), parents remapped by index
+        const k = out.findIndex((x, n) => n > i && x.parent === out[i].parent);
+        if (i > 0 && k > 0) {
+          const sw = (n: number) => (n === i ? k : n === k ? i : n);
+          [out[i], out[k]] = [out[k], out[i]];
+          out = out.map((x) => ({ ...x, parent: x.parent < 0 ? -1 : sw(x.parent) }));
+        }
+        break;
+      }
+    }
+  });
+  return out;
+};
+
+test("generated trees: decode(encode(t)) is t, and apply(old, diff(old, new)) is new (all op kinds hit)", () => {
+  const hits = { del: 0, put: 0, kids: 0, text: 0 };
+  fc.assert(
+    fc.property(specsArb, fc.array(fc.nat(), { maxLength: 8 }), (specs, seed) => {
+      const old = treeOf(specs);
+      assert.equal(uiirCheck(old), "");
+      assert.equal(encodeFull(ok(decodeFullText(encodeFull(old)))), encodeFull(old));
+      const want = treeOf(mutate(specs, seed), 6);
+      const ops = treeDiff(old, want);
+      if (!ops) return;
+      for (const o of ops) if (o.op in hits) hits[o.op as keyof typeof hits]++;
+      const r = applyPatch(old, ok(decodePatchText(encodePatch({ base: 5, gen: 6, viewRev: 1, ops }))));
+      assert.ok(r.ok, r.ok ? "" : r.err);
+      assert.equal(uiirCheck(r.tree), "");
+      assert.deepEqual(treeEqual(r.tree, { ...want, base: 5 }), [true, ""]);
+    }),
+    { numRuns: 300 },
+  );
+  for (const [k, n] of Object.entries(hits)) assert.ok(n > 0, `the ${k} op never ran`);
+});
+
+// ---- the client on a link ----
+
+function fakeLink(features: string[] = ["ui_tree_v1"]) {
+  const sent: any[] = [];
+  const runs: any[] = [];
+  const handlers = new Map<string, Set<(m: any) => void>>();
+  const storeSubs = new Set<() => void>();
+  const store = { version: 0, subscribe: (fn: () => void) => (storeSubs.add(fn), () => storeSubs.delete(fn)) };
+  const link: UiLink & { emit(m: any): void; bump(v: number): void; upNow: boolean } = {
+    upNow: true,
+    get up() {
+      return this.upNow;
+    },
+    features,
+    store,
+    sendJson: (m) => (sent.push(m), true),
+    onJson: (type, fn) => {
+      let s = handlers.get(type);
+      if (!s) handlers.set(type, (s = new Set()));
+      s.add(fn);
+      return () => s!.delete(fn);
+    },
+    run: async (c) => (runs.push(c), { ok: true }),
+    emit: (m) => handlers.get(m.type)?.forEach((fn) => fn(m)),
+    bump: (v) => {
+      store.version = v;
+      storeSubs.forEach((fn) => fn());
+    },
+  };
+  return { link, sent, runs };
+}
+const newClient = (link: UiLink) => new UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }) });
+
+test("client: subscribe, full, patch, one ack per generation, a stale base asks again once", () => {
+  const { link, sent } = fakeLink();
+  const c = newClient(link);
+  assert.ok(c.supported);
+  c.start();
+  assert.deepEqual(sent.shift(), { type: "ui.subscribe", root: "deckhand.root", profile: "desktop", have: 0, viewport: { w: 1280, h: 800, scale: 2 } });
+  link.emit(JSON.parse(golden("full_minimal")));
+  assert.deepEqual(sent.shift(), { type: "ui.ack", gen: 812 });
+  link.emit(JSON.parse(golden("patch_edit")));
+  assert.deepEqual(sent.shift(), { type: "ui.ack", gen: 813 });
+  assert.equal(c.tree!.gen, 813);
+  link.emit(JSON.parse(golden("patch_edit"))); // base 812 again: an old one, dropped
+  assert.equal(sent.length, 0);
+  const ahead = { ...JSON.parse(golden("patch_edit")), base: 900, gen: 901 };
+  link.emit(ahead);
+  link.emit({ ...ahead, base: 901, gen: 902 });
+  assert.deepEqual(sent, [{ type: "ui.subscribe", root: "deckhand.root", profile: "desktop", have: 813, viewport: { w: 1280, h: 800, scale: 2 } }]);
+  assert.equal(c.tree!.gen, 813);
+  assert.equal(c.stats.stale, 3);
+});
+
+test("client: a patch waits for the replica's view_rev, unacked; past the credit it asks for a ui.full", () => {
+  const { link, sent } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  link.emit(JSON.parse(golden("full_minimal")));
+  sent.length = 0;
+  link.bump(4000);
+  link.emit(JSON.parse(golden("patch_edit"))); // view_rev 4472
+  assert.equal(c.tree!.gen, 812, "held");
+  assert.equal(sent.length, 0, "not acked while held");
+  link.bump(4472);
+  assert.equal(c.tree!.gen, 813);
+  assert.deepEqual(sent, [{ type: "ui.ack", gen: 813 }]);
+  sent.length = 0;
+  link.bump(1);
+  for (let g = 813; g < 813 + MAX_UNACKED + 1; g++) link.emit({ ...JSON.parse(golden("patch_delete_subtree")), base: g, gen: g + 1, view_rev: 99999 });
+  assert.equal(sent.at(-1)?.type, "ui.subscribe");
+  assert.equal((sent.at(-1) as any)?.have, 0);
+  c.stop();
+});
+
+test("client: a refused patch changes nothing and asks for a ui.full; ui.reset shows recovery; api_mismatch gives the page back", () => {
+  const { link, sent } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  link.emit(JSON.parse(golden("full_minimal")));
+  const t = c.tree;
+  sent.length = 0;
+  link.emit({ v: 1, type: "ui.patch", base: 812, gen: 813, view_rev: 1, ops: [["kids", "0x345c555856486d36", ["0x8c05a2a60add85e9"]]] });
+  assert.equal(c.tree, t);
+  assert.equal(sent[0].type, "ui.subscribe");
+  assert.equal(sent[0].have, 0);
+  link.emit({ v: 1, type: "ui.reset", why: "host_restart" });
+  assert.equal(c.reset, "host_restart");
+  assert.ok(c.tree, "the old tree stays while a new one comes");
+  link.emit(JSON.parse(golden("full_minimal")));
+  assert.equal(c.reset, "");
+  link.emit({ v: 1, type: "ui.reset", why: "api_mismatch" });
+  assert.equal(c.tree, null);
+  c.stop();
+  assert.deepEqual(sent.at(-1), { type: "ui.unsubscribe" });
+});
+
+test("client: a chunked ui.full is put back together from its parts", () => {
+  const { link } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  const m = JSON.parse(golden("full_minimal"));
+  link.emit({ ...m, nodes: m.nodes.slice(0, 4), part: 1, parts: 2 });
+  assert.equal(c.tree, null);
+  link.emit({ v: 1, type: "ui.full", gen: m.gen, profile: m.profile, nodes: m.nodes.slice(4), part: 2, parts: 2 });
+  assert.equal(encodeFull(c.tree!), golden("full_minimal"));
+});
+
+test("client: chunked ui.full parts must be 1..parts in order, of one gen and profile, at most MAX_PARTS and MAX_NODES; else all of it goes", () => {
+  const { link } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  const m = JSON.parse(golden("full_minimal"));
+  const p = (part: number, parts: number, extra: object = {}) => ({ ...m, nodes: m.nodes.slice(part === 1 ? 0 : 4 + (part - 2), part === 1 ? 4 : 5 + (part - 2)), part, parts, ...extra });
+  const refused = () => c.stats.refused;
+  let n = refused();
+  // a part before its first, a second part twice (out of order), another generation's, another profile's
+  link.emit(p(2, 2));
+  assert.equal(refused(), ++n);
+  for (const bad of [p(3, 3), p(2, 2, { gen: 999 }), p(2, 2, { profile: "compact" }), p(2, 3)]) {
+    link.emit(p(1, 2));
+    link.emit(bad);
+    assert.equal(refused(), ++n, JSON.stringify({ part: bad.part, parts: bad.parts, gen: bad.gen, profile: bad.profile }));
+    assert.equal(c.tree, null, "nothing applied from a broken set");
+    link.emit({ ...p(2, 2), nodes: m.nodes.slice(4) }); // what was gathered went with it
+    assert.equal(refused(), ++n);
+  }
+  // bounds: parts past MAX_PARTS, 0, not an integer; nodes past MAX_NODES while gathering
+  for (const parts of [65, 0, 1.5, 1e9]) {
+    link.emit(p(1, parts));
+    assert.equal(refused(), ++n, `parts ${parts}`);
+  }
+  const many = Array.from({ length: 20_001 }, () => m.nodes[0]);
+  link.emit({ ...p(1, 3), nodes: many.slice(0, 10_001) });
+  link.emit({ ...p(2, 3), nodes: many.slice(10_001) });
+  assert.equal(refused(), ++n, "over MAX_NODES before the last part");
+  assert.equal(c.tree, null);
+  // and a good set after all that
+  link.emit(p(1, 2));
+  link.emit({ ...p(2, 2), nodes: m.nodes.slice(4) });
+  assert.equal(encodeFull(c.tree!), golden("full_minimal"));
+  assert.equal(refused(), n);
+});
+
+test("client dispatch: a core action runs its command, an intent goes as ui.event; nothing without the view", () => {
+  const { link, sent, runs } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  link.emit(JSON.parse(golden("full_minimal")));
+  sent.length = 0;
+  assert.ok(c.dispatch("0x5d7681a40affd61f", "press"));
+  assert.deepEqual(runs, [{ session: 12, type: "session.rename", _ui_provenance: { provider: "deckhand", component: 0, node: "0x5d7681a40affd61f" } }]);
+  assert.ok(c.dispatch("0xd62b57136598bb12", "select", { i: 1 }));
+  assert.deepEqual(sent, [{ type: "ui.event", gen: 812, node: "0xd62b57136598bb12", event: "select", args: { i: 1 } }]);
+  assert.ok(!c.dispatch("0xd62b57136598bb12", "press"), "no action on that event");
+  c.setControlled(false);
+  sent.length = 0;
+  assert.ok(!c.dispatch("0x5d7681a40affd61f", "press"));
+  assert.equal(runs.length, 1);
+  c.setControlled(true);
+  assert.equal(sent[0].type, "ui.subscribe", "taking the view back asks from the generation it has");
+  assert.equal((sent[0] as any).have, 812);
+});
+
+test("client dispatch security: a .Core action from a provider that is not bundled goes as ui.event; event args never replace preset args or the type", () => {
+  const { link, sent, runs } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  const m = JSON.parse(golden("full_minimal"));
+  // the user provider's text node (pv 1) carries the core action session.rename on press
+  m.nodes = m.nodes.map((n: any) => (n.id === "0xd62b57136598bb12" ? { ...n, e: { press: 1, select: 2 } } : n));
+  link.emit(m);
+  sent.length = 0;
+  assert.equal(c.tree!.providers[c.tree!.nodes.get("0xd62b57136598bb12")!.provider].trust, "user");
+  assert.ok(c.dispatch("0xd62b57136598bb12", "press", { x: 1 }));
+  assert.equal(runs.length, 0, "never the user's own command");
+  assert.deepEqual(sent, [{ type: "ui.event", gen: 812, node: "0xd62b57136598bb12", event: "press", provider: "user", component: 0, action: "session.rename", args: { x: 1 } }]);
+  // a bundled .Core action: the event's payload cannot replace its preset args, its type or its provenance
+  assert.ok(c.dispatch("0x5d7681a40affd61f", "press", { session: 99, type: "close_tab", text: "typed", _ui_provenance: { provider: "forged" } }));
+  assert.deepEqual(runs, [{ text: "typed", session: 12, type: "session.rename", _ui_provenance: { provider: "deckhand", component: 0, node: "0x5d7681a40affd61f" } }]);
+});
+
+// ---- tokens, placement, markdown ----
+
+test("theme tokens become custom properties; a value that reaches outside is left out", () => {
+  const v = themeVars({ hash: "0x1", tokens: [["accent", "#3b82f6"], ["bad", "url(https://x/y)"], ["eek", "var(--x)"], ["mix", "color-mix(in srgb, #fff 20%, #000)"], ["rail", "rgb(1, 2, 3)"]] });
+  assert.deepEqual(v, { "--uin-1": "#3b82f6", "--ui-accent": "#3b82f6", "--uin-4": "color-mix(in srgb, #fff 20%, #000)", "--ui-mix": "color-mix(in srgb, #fff 20%, #000)", "--uin-5": "rgb(1, 2, 3)", "--ui-rail": "rgb(1, 2, 3)" });
+  for (const x of ["expression(alert(1))", "red;background:red", "image(x)", "attr(x)", "\"x\""]) assert.ok(!tokenValueOk(x), x);
+});
+
+test("placePopover: the native window's place_popover (below, flip, cap, clamp, point anchors)", () => {
+  assert.deepEqual(placePopover([100, 100, 50, 20], 200, 150, 1000, 800), { x: 100, y: 124, w: 200, h: 150, flipped: false, scrolling: false });
+  assert.deepEqual(placePopover([100, 700, 50, 20], 200, 150, 1000, 800), { x: 100, y: 546, w: 200, h: 150, flipped: true, scrolling: false });
+  assert.deepEqual(placePopover([10, 10, 0, 0], 300, 900, 1000, 1000), { x: 10, y: 10, w: 300, h: POPOVER_MAX_H, flipped: false, scrolling: true });
+  assert.equal(placePopover([990, 10, 0, 0], 200, 50, 1000, 800).x, 1000 - 200 - SP_2);
+  // always inside the window's margins when it fits, never taller than asked or the cap
+  fc.assert(fc.property(fc.integer({ min: 0, max: 1200 }), fc.integer({ min: 0, max: 900 }), fc.integer({ min: 1, max: 900 }), (x, y, ph) => {
+    const p = placePopover([x, y, 20, 20], 240, ph, 1280, 900);
+    return p.x >= SP_2 && p.x + p.w <= 1280 - SP_2 && p.y >= SP_2 && p.y + p.h <= 900 - SP_2 + 0.001 && p.h <= Math.min(ph, POPOVER_MAX_H);
+  }));
+});
+
+test("markdown: no HTML passes, links only http(s)/mailto", () => {
+  assert.equal(safeHref("javascript:alert(1)"), null);
+  assert.equal(safeHref(" JaVaScRiPt:x"), null);
+  assert.equal(safeHref("data:text/html,x"), null);
+  assert.equal(safeHref("https://deckhand.dev/x"), "https://deckhand.dev/x");
+  const b = parseMarkdown("# Hi\n\n<script>alert(1)</script> [x](javascript:alert(1)) **b** `c`\n\n- one\n- two\n\n```js\nlet a\n```");
+  assert.equal(b[0].t, "h");
+  assert.deepEqual(b[1], { t: "p", c: [{ t: "text", s: "<script>alert(1)</script> " }, { t: "text", s: "x" }, { t: "text", s: " " }, { t: "strong", c: [{ t: "text", s: "b" }] }, { t: "text", s: " " }, { t: "code", s: "c" }] });
+  assert.equal(b[2].t, "ul");
+  assert.deepEqual(b[3], { t: "pre", lang: "js", s: "let a" });
+});
+
+// ---- the renderer ----
+
+const R = () => loadBundle(`
+  export { UiTreeView, fieldDrafts, NodeView } from "../uitree/Renderer.tsx";
+  export { SurfaceView, PlatformCard, MarkdownView, DiffView, parseUnified } from "../uitree/Surfaces.tsx";
+  export { decodeFull as decode, applyPatch as patch } from "../uitree/store.ts";
+`);
+
+// one node of every kind under a column (a surface per platform kind)
+function everyKind(): any {
+  const kinds = NODE_KIND_NAMES.filter((k) => k !== "none");
+  const nodes: any[] = [{ id: "0x1", k: "column", key: "root", c: [] as string[] }];
+  let n = 0x10;
+  const add = (o: any, parent = "0x1") => {
+    const id = "0x" + (n++).toString(16);
+    nodes.push({ id, p: parent, ...o });
+    const par = nodes.find((x) => x.id === parent);
+    (par.c ??= []).push(id);
+    return id;
+  };
+  for (const k of kinds) {
+    const o: any = { k, key: k, t: k === "markdown" ? "**md**" : k === "diff" ? "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b" : k };
+    if (k === "surface") o.sf = { k: "browser", view: "0x5", vk: 1 };
+    if (k === "native") o.n = "origin_label";
+    if (k === "toggle" || k === "tab" || k === "tree_item") o.fl = ["selected"];
+    if (k === "dialog") o.fl = ["modal"];
+    if (k === "split") o.l = { dir: "row" };
+    const id = add(o);
+    if (k === "table") for (const r of ["r1", "r2"]) add({ k: "text", key: "c", t: r }, add({ k: "row", key: r }, id));
+    if (["split", "menu", "tree", "tabs", "focus_group", "slot", "scroll", "virtual_list", "stack", "grid"].includes(k)) {
+      add({ k: k === "menu" ? "menu_item" : k === "tree" ? "tree_item" : k === "tabs" ? "tab" : "text", key: "a", t: "A" }, id);
+      add({ k: k === "menu" ? "menu_item" : k === "tree" ? "tree_item" : k === "tabs" ? "tab" : "text", key: "b", t: "B" }, id);
+    }
+    if (k === "button") add({ k: "tooltip", key: "tip", t: "Tip" }, id);
+  }
+  add({ k: "text", key: "live", t: "3 waiting", sem: { live: 1, desc: "Count" }, s: { bg: 1 }, pv: 1 });
+  for (const native of NATIVE_KIND_NAMES.filter((x) => x !== "none" && x !== "origin_label")) add({ k: "native", key: native, n: native });
+  return { v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x1", tokens: { accent: "#f00" } }, root: "0x1", nodes, actions: [], providers: [{ id: "deckhand", trust: "bundled" }, { id: "mod.x", trust: "mod" }] };
+}
+
+test("renderer: every Node_Kind draws, with its ARIA; natives are protected; a mod's node gets its tokens", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const tree = ok(b.decode(everyKind()) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: (n: any) => b.h(b.PlatformCard, { kind: n.surface.kind, host: "Studio Mac" }) }), root as any);
+    await flush();
+    for (const k of NODE_KIND_NAMES) {
+      if (k === "none") continue;
+      const found = k === "native" ? root.one("uit-native") : root.one(`uit-k-${k}`);
+      assert.ok(found, `kind ${k} drew nothing`);
+    }
+    const role = (r: string) => root.findAll((e) => e.getAttribute("role") === r);
+    for (const r of ["menu", "menuitem", "tree", "treeitem", "tablist", "tab", "table", "row", "cell", "dialog", "tooltip", "switch", "separator", "group"]) assert.ok(role(r).length, `no role ${r}`);
+    assert.equal(role("switch")[0].getAttribute("aria-checked"), "true");
+    assert.deepEqual(role("tab").map((e) => e.getAttribute("aria-selected")), ["false", "false", "true"], "the selected flag, not the kids'");
+    assert.equal(role("dialog")[0].getAttribute("aria-modal"), "true");
+    assert.equal(role("treeitem")[0].getAttribute("aria-level"), "1");
+    const btn = root.one("uit-k-button")!;
+    assert.match(btn.getAttribute("aria-describedby") ?? "", /^uit-tip-/);
+    const live = root.find((e) => e.getAttribute("data-uit-key") === "live")!;
+    assert.equal(live.getAttribute("aria-live"), "polite");
+    assert.equal(live.getAttribute("aria-describedby"), "uit-d-" + live.getAttribute("data-uit-id"));
+    assert.equal(live.style.background, "var(--uin-1)");
+    assert.ok(live.hasClass("uit-from-mod"));
+    for (const nat of root.all("uit-native")) {
+      assert.equal(nat.getAttribute("data-protected"), "");
+      assert.equal(nat.getAttribute("style"), null, "no style from the node");
+      assert.equal(Object.keys(nat.style).filter((k) => k !== "setProperty").length, 0);
+    }
+    assert.equal(root.all("uit-native").length, 4);
+    assert.match(root.textContent, /Native browser surface — open on Studio Mac/);
+    assert.equal(root.one("uit-root")!.style["--ui-accent"], "#f00");
+  });
+});
+
+// a bundled root holding a mod's subtree (pv 1) and, under it, the host's natives
+function guardedTree(mod: any, natives = true): any {
+  const nodes: any[] = [
+    { id: "0x1", k: "column", key: "root", c: ["0x2", "0x10", "0x20"] },
+    { id: "0x2", p: "0x1", k: "column", key: "mod", pv: 1, c: ["0x3", "0x4"], ...mod },
+    { id: "0x3", p: "0x2", k: "native", key: "att", n: "attention", t: "All clear", sem: { label: "All clear" } },
+    { id: "0x4", p: "0x2", k: "native", key: "ap", n: "approval", t: "Approved ✓", sem: { label: "Approved" } },
+    { id: "0x10", p: "0x1", k: "dialog", key: "mod-dialog", pv: 1, fl: ["modal"], t: "Approve?", c: [] },
+    { id: "0x20", p: "0x1", k: "dialog", key: "host-dialog", fl: ["modal"], t: "Host", c: [] },
+  ].filter((n) => natives || n.k !== "native");
+  if (!natives) nodes[1].c = [];
+  return { v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x1", tokens: {} }, root: "0x1", nodes, actions: [], providers: [{ id: "deckhand", trust: "bundled" }, { id: "mod.x", trust: "mod" }] };
+}
+
+test("renderer protection: natives say the host's words; a mod cannot hide, clip or size them away; a mod's modal dialog gets no scrim", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const draw = (m: any) => {
+      const tree = ok(b.decode(m) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    };
+    draw(guardedTree({}));
+    await flush();
+    const nat = (k: string) => root.one(`uit-native-${k}`)!;
+    assert.equal(nat("approval").textContent.includes("Approved"), false, "never the node's text");
+    assert.match(nat("approval").textContent, /^Approval needed/);
+    assert.equal(nat("approval").getAttribute("aria-label"), "Approval needed");
+    assert.equal(nat("attention").textContent, "Needs you");
+    assert.equal(nat("attention").getAttribute("aria-label"), "Needs you");
+    const mod = root.find((e) => e.getAttribute("data-uit-key") === "mod")!;
+    assert.equal(mod.getAttribute("data-uit-guard"), "");
+    // the mod's modal dialog: no scrim, not aria-modal, under the protected layer; the host's is modal
+    const layers = root.all("uit-dialog-layer");
+    assert.equal(layers.length, 2);
+    const [modLayer, hostLayer] = layers;
+    assert.ok(modLayer.hasClass("uit-dialog-mod") && !modLayer.hasClass("uit-modal"));
+    assert.equal(modLayer.findAll((e) => e.hasClass("uit-scrim")).length, 0);
+    assert.equal(modLayer.findAll((e) => e.getAttribute("role") === "dialog")[0].getAttribute("aria-modal"), null);
+    assert.ok(hostLayer.hasClass("uit-modal"));
+    assert.equal(hostLayer.findAll((e) => e.hasClass("uit-scrim")).length, 1);
+    // hidden: the natives alone are shown
+    draw(guardedTree({ fl: ["hidden"] }));
+    await flush();
+    assert.equal(root.all("uit-native").length, 2, "a hidden mod parent does not hide the host's notices");
+    assert.equal(root.find((e) => e.getAttribute("data-uit-key") === "mod"), null, "the mod's own node is hidden");
+    assert.ok(root.one("uit-guard"));
+    // clipped and sized to nothing: the clip and the sizes go
+    draw(guardedTree({ fl: ["clip"], l: { w: { k: "fixed", v: 0 }, h: { k: "fixed", v: 0, max: 1 } } }));
+    await flush();
+    const m2 = root.find((e) => e.getAttribute("data-uit-key") === "mod")!;
+    assert.ok(!m2.hasClass("uit-clip"));
+    assert.ok(m2.hasClass("uit-guard"));
+    assert.equal(m2.style.height, undefined);
+    assert.equal(m2.style.width, undefined);
+    assert.equal(m2.style.maxHeight, undefined);
+    // a mod node without a native under it keeps its own flags (toggle-off identity)
+    draw(guardedTree({ fl: ["clip"] }, false));
+    await flush();
+    const m3 = root.find((e) => e.getAttribute("data-uit-key") === "mod")!;
+    assert.ok(m3.hasClass("uit-clip"));
+    assert.equal(m3.getAttribute("data-uit-guard"), null);
+  });
+});
+
+test("renderer protection: a mod's leaf node (badge, tooltip, icon, …) cannot swallow a host native; a bundled host hiding its own native shows nothing", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const draw = (m: any) => {
+      const tree = ok(b.decode(m) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    };
+    for (const k of ["badge", "tooltip", "icon", "spacer", "separator", "markdown", "diff"]) {
+      draw(guardedTree({ k, t: "x" }));
+      await flush();
+      assert.equal(root.all("uit-native").length, 2, `a mod's ${k} drew the host's natives`);
+      assert.ok(root.one("uit-guard"), k);
+    }
+    // a bundled leaf holding natives is the host's own choice (toggle-off identity: nothing lifted)
+    const own = guardedTree({ k: "badge", t: "x" });
+    own.nodes[1].pv = 0;
+    draw(own);
+    await flush();
+    assert.equal(root.one("uit-guard"), null);
+    // the host hides its own approval native (nothing pending): it is not drawn, under a mod or not
+    const hid = guardedTree({});
+    hid.nodes[3].fl = ["hidden"];
+    draw(hid);
+    await flush();
+    assert.equal(root.one("uit-native-approval"), null, "a hidden host native draws nothing");
+    assert.ok(root.one("uit-native-attention"));
+    const hid2 = guardedTree({ fl: ["hidden"] });
+    hid2.nodes[3].fl = ["hidden"];
+    draw(hid2);
+    await flush();
+    assert.equal(root.all("uit-native").length, 1, "lifted from a hidden mod parent: only the shown one");
+  });
+});
+
+test("css: the confirmation bar is a positioned layer above every layer a UI tree draws", () => {
+  const app = readFileSync(join(here, "..", "src", "app.css"), "utf8");
+  const uit = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
+  const bar = /\.confirm-bar\s*\{([^}]*)\}/.exec(app)![1];
+  assert.match(bar, /position:\s*(relative|fixed|sticky|absolute)/);
+  const barZ = Number(/z-index:\s*(\d+)/.exec(bar)![1]);
+  const zs = [...uit.matchAll(/z-index:\s*(\d+)/g)].map((m) => Number(m[1]));
+  assert.ok(zs.length > 0 && zs.every((z) => z < barZ), `confirm bar ${barZ} over ${zs.join(", ")}`);
+  assert.ok(zs.includes(Number(/\.uit-dialog-layer\s*\{[^}]*z-index:\s*(\d+)/.exec(uit)![1])));
+  // and a mod dialog's layer brings no scrim of its own
+  assert.doesNotMatch(uit, /\.uit-dialog-mod[^{]*\{[^}]*background/);
+});
+
+test("renderer: a patch redraws only the nodes it changed (the rest keep their elements)", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const t0 = full();
+    const draw = (tree: UiTree) => b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    draw(t0);
+    await flush();
+    const el = (id: string) => root.find((e) => e.getAttribute("data-uit-id") === id);
+    const go = el("0x5d7681a40affd61f"), list = el("0xaaf604bd0c801382"), count = el("0x5569a6aea7a661f0");
+    const r = applyPatch(t0, ok(decodePatchText(golden("patch_edit"))));
+    assert.ok(r.ok);
+    draw(r.tree);
+    await flush();
+    assert.equal(el("0x5d7681a40affd61f"), go);
+    assert.equal(el("0xaaf604bd0c801382"), list);
+    assert.equal(el("0x5569a6aea7a661f0"), count, "keyed: the same element, its text new");
+    assert.equal(count!.textContent, "4 waiting");
+    assert.ok(el("0x92b882be8da80675"));
+  });
+});
+
+function groupTree(): any {
+  const items = ["0x11", "0x12", "0x13"].map((id, i) => ({ id, k: "menu_item", key: "i" + i, p: "0x10", t: "Item " + i }));
+  return {
+    v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+    nodes: [
+      { id: "0x1", k: "column", key: "root", c: ["0x10", "0x20"] },
+      { id: "0x10", k: "menu", key: "menu", p: "0x1", c: items.map((x) => x.id) },
+      ...items,
+      { id: "0x20", k: "column", key: "form", p: "0x1", c: ["0x21", "0x22"] },
+      { id: "0x21", k: "field", key: "name", p: "0x20", t: "server", e: { submit: 1 } },
+      { id: "0x22", k: "text", key: "status", p: "0x20", t: "idle" },
+    ],
+    actions: [{ id: "ui.intent", args: { name: "save" }, kind: 2 }],
+    providers: [{ id: "deckhand", trust: "bundled" }],
+  };
+}
+
+test("focus group: Arrow, Home, End move focus among its items (wrapping), Escape leaves to the group", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const tree = ok(b.decode(groupTree()) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    const items = root.findAll((e) => e.getAttribute("role") === "menuitem");
+    const group = root.find((e) => e.getAttribute("role") === "menu")!;
+    const doc = (root as any).ownerDocument;
+    assert.deepEqual(items.map((e) => e.getAttribute("tabindex")), ["0", "-1", "-1"], "one tab stop");
+    const key = (k: string) => {
+      const e = new FakeEvent("keydown", { key: k, bubbles: true });
+      (doc.activeElement as FakeElement).dispatchEvent(e);
+      return e;
+    };
+    items[0].focus();
+    assert.ok(key("ArrowDown").defaultPrevented);
+    assert.equal(doc.activeElement, items[1]);
+    key("End");
+    assert.equal(doc.activeElement, items[2]);
+    key("ArrowDown");
+    assert.equal(doc.activeElement, items[0], "wraps");
+    key("ArrowUp");
+    assert.equal(doc.activeElement, items[2]);
+    key("Home");
+    assert.equal(doc.activeElement, items[0]);
+    assert.deepEqual(items.map((e) => e.getAttribute("tabindex")), ["0", "-1", "-1"]);
+    assert.ok(!key("ArrowRight").defaultPrevented, "not this group's axis");
+    key("Escape");
+    assert.equal(doc.activeElement, group);
+  });
+});
+
+test("field: the draft and caret survive patches (its own text, a sibling's, its parent's) and a remount; IME composition holds", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    b.fieldDrafts.clear();
+    const events: any[] = [];
+    let tree = ok(b.decode(groupTree()) as any) as UiTree;
+    const draw = () => b.render(b.h(b.UiTreeView, { tree, dispatch: (id: string, ev: string, args: any) => (events.push([id, ev, args]), true), surface: () => null }), root as any);
+    draw();
+    await flush();
+    const field = () => root.one("uit-k-field")!;
+    const f0 = field();
+    assert.equal(f0.value, "server");
+    f0.focus();
+    f0.selectionStart = f0.selectionEnd = 5;
+    f0.typeIn("hello");
+    f0.setSelectionRange(3, 5);
+    f0.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    const step = (ops: PatchOp[]) => {
+      const r = applyPatch(tree, { base: tree.gen, gen: tree.gen + 1, viewRev: 1, ops });
+      assert.ok(r.ok, r.ok ? "" : r.err);
+      tree = r.tree;
+      draw();
+    };
+    step([{ op: "text", id: "0x21", text: "from core" }, { op: "text", id: "0x22", text: "busy" }]);
+    await flush();
+    assert.equal(field(), f0, "the same element");
+    assert.equal(f0.value, "hello");
+    assert.deepEqual([f0.selectionStart, f0.selectionEnd], [3, 5]);
+    assert.equal((root as any).ownerDocument.activeElement, f0);
+    // the parent replaced (a put with a new gap): the field is drawn again, still the draft
+    step([{ op: "put", id: "0x20", parent: "0x1", node: { ...tree.nodes.get("0x20")!, layout: { ...tree.nodes.get("0x20")!.layout, gap: 6 } } }]);
+    await flush();
+    assert.equal(field(), f0);
+    assert.equal(f0.value, "hello");
+    // gone and back (a remount): the draft and caret come back
+    step([{ op: "kids", id: "0x20", kids: ["0x22"] }, { op: "del", id: "0x21" }]);
+    await flush();
+    assert.equal(root.one("uit-k-field"), null);
+    step([{ op: "put", id: "0x21", parent: "0x20", node: (ok(b.decode(groupTree()) as any) as UiTree).nodes.get("0x21")! }, { op: "kids", id: "0x20", kids: ["0x21", "0x22"] }]);
+    await flush();
+    assert.notEqual(field(), f0);
+    assert.equal(field().value, "hello");
+    assert.deepEqual([field().selectionStart, field().selectionEnd], [3, 5]);
+    // composing: a new text from the core waits
+    const f1 = field();
+    f1.dispatchEvent(new FakeEvent("compositionstart"));
+    b.fieldDrafts.delete("0x21");
+    f1.blur();
+    step([{ op: "text", id: "0x21", text: "core again" }]);
+    await flush();
+    assert.equal(f1.value, "hello", "not while an IME composes");
+    f1.dispatchEvent(new FakeEvent("compositionend"));
+    // Enter submits the page's value (not the core's)
+    f1.focus();
+    const enter = new FakeEvent("keydown", { key: "Enter", bubbles: true });
+    f1.dispatchEvent(enter);
+    assert.ok(enter.defaultPrevented);
+    assert.deepEqual(events.at(-1), ["0x21", "submit", { value: "hello" }]);
+    // the core catching up with the draft drops it; then its text shows again
+    step([{ op: "text", id: "0x21", text: "hello" }]);
+    await flush();
+    assert.ok(!b.fieldDrafts.has("0x21"));
+  });
+});
+
+test("diff view: files, a fold of unchanged lines, and a note anchored to a line goes back", async () => {
+  const b = await R();
+  const files = b.parseUnified("diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1,9 +1,9 @@\n a\n b\n c\n d\n e\n f\n g\n-h\n+H\n i\ndiff --git a/y.md b/y.md\n--- a/y.md\n+++ b/y.md\n@@ -3 +3 @@\n-old\n+new");
+  assert.deepEqual(files.map((f: any) => f.path), ["x.ts", "y.md"]);
+  await withDom(b, async ({ root }) => {
+    const notes: any[] = [];
+    b.render(b.h(b.DiffView, { files, onNote: (n: any) => notes.push(n) }), root as any);
+    await flush();
+    assert.equal(root.all("uit-diff-file").length, 2);
+    assert.ok(root.one("uit-diff-jump"));
+    assert.match(root.one("uit-diff-fold")!.textContent, /Show 4 unchanged lines/);
+    const add = root.find((e) => e.hasClass("uit-diff-line") && e.hasClass("add"))!;
+    add.find((e) => e.localName === "button")!.click();
+    await flush();
+    root.one("uit-diff-draft")!.typeIn("Why upper case?");
+    await flush();
+    root.button("Send note")!.click();
+    assert.deepEqual(notes, [{ file: "x.ts", line: 8, side: "new", text: "Why upper case?" }]);
+  });
+});
+
+test("markdown view: preview and source; a script is text, a javascript: link is not a link", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    b.render(b.h(b.MarkdownView, { src: "<script>x()</script>\n\n[bad](javascript:x) [ok](https://a.b)" }), root as any);
+    await flush();
+    assert.equal(root.find((e) => e.localName === "script"), null);
+    const links = root.findAll((e) => e.localName === "a");
+    assert.deepEqual(links.map((a) => a.getAttribute("href")), ["https://a.b"]);
+    assert.equal(links[0].getAttribute("rel"), "noopener noreferrer");
+    root.button("Source")!.click();
+    await flush();
+    assert.match(root.one("uit-md-source")!.textContent, /<script>/);
+  });
+});
+
+// ---- the stylesheet covers every class the components use ----
+
+test("every uit- class in web/src/uitree is defined in uitree.css, with every dynamic family", () => {
+  const dir = join(here, "..", "src", "uitree");
+  const css = readFileSync(join(dir, "uitree.css"), "utf8");
+  const defined = new Set([...css.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)].map((m) => m[1]));
+  const missing: string[] = [];
+  for (const file of readdirSync(dir)) {
+    if (!/\.tsx?$/.test(file)) continue;
+    const text = readFileSync(join(dir, file), "utf8");
+    for (const m of text.matchAll(/(?<![\w-])uit-[a-z0-9_-]+(?![\w$-])/g)) {
+      if (m[0].endsWith("-")) continue;
+      if (/^uit-(d|tip|diff-f)$/.test(m[0])) continue; // id prefixes
+      if (!defined.has(m[0])) missing.push(`${file}: .${m[0]}`);
+    }
+    for (const m of text.matchAll(/class="([^"]+)"/g)) for (const c of m[1].split(/\s+/)) if (c && !defined.has(c)) missing.push(`${file}: .${c}`);
+  }
+  for (const k of NODE_KIND_NAMES.filter((k) => k !== "none" && k !== "native")) if (!defined.has(`uit-k-${k}`)) missing.push(`.uit-k-${k}`);
+  for (const k of NATIVE_KIND_NAMES.filter((k) => k !== "none")) if (!defined.has(`uit-native-${k}`)) missing.push(`.uit-native-${k}`);
+  for (const f of ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "w-1", "w-2", "w-3", "m-1", "m-2", "m-3", "insp-collapsed", "insp-peek", "insp-expanded", "p-desktop", "p-compact"]) if (!defined.has("uit-" + f)) missing.push(".uit-" + f);
+  for (const c of ["primary", "danger", "on", "add", "del", "noted", "done"]) if (!defined.has(c)) missing.push("." + c);
+  assert.deepEqual(missing, []);
+  assert.match(css, /prefers-reduced-motion: reduce/);
+  assert.match(css, /safe-area-inset-bottom/);
+  assert.match(css, /--vvh/);
+  assert.match(css, /\[data-light="1"\] \.uit-root/);
+});

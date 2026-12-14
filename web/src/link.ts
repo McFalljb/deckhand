@@ -97,6 +97,9 @@ export class Link {
     if (ev?.persisted || this.helloDone || this.store.ready) this.wake();
   };
 
+  // the hello's features (ui_tree_v1, doc_service_v1, …): what this core serves
+  features: readonly string[] = [];
+
   private hooks: LinkHooks;
   constructor(hooks: LinkHooks) {
     this.hooks = hooks;
@@ -478,6 +481,7 @@ export class Link {
       return;
     }
     if (core) this.core = core;
+    this.features = Array.isArray(r.data?.features) ? r.data.features.map(String) : [];
     this.helloDone = true;
     this.awaitingFull = true;
     this.takeAt = 0; // answered: the view is here (or the Mac kept it: web.taken follows)

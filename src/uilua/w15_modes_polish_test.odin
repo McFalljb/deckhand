@@ -71,7 +71,7 @@ w15_modes_polish :: proc(t: ^testing.T) {
 			host_update(&h)
 			testing.expect(t, lookup(tree, "tool:skill:review") != 0 && (lookup(tree, "tool:skill:lint") == 0) == (query != ""), "filter and clear")
 		}
-		for tab in ([]string{"section:log", "section:controls", "section:inbox"}) {
+		for tab in ([]string{"section:log", "section:memory", "section:inbox"}) {
 			i := lookup(tree, tab)
 			if !testing.expect(t, i != 0, tab) do break
 			ok, err := host_event(&h, p, tree.nodes[i].id, "press", "")

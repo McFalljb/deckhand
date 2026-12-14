@@ -210,13 +210,35 @@ local function looks(p)
 	}
 end
 
-local function machines(p)
+-- Settings › Machines: each machine's Connect (machine_connect: connect now, or Take back), Log in
+-- (machine_login, when its ssh wants a password), Open page (machine_open_page: a port of its own
+-- 127.0.0.1 in a browser tab here) and Remove (machine_remove: the core asks first). This Mac's
+-- user's only: a browser sees them disabled.
+local function machines(p, st)
 	local kids = {}
+	-- digits only: tonumber would take "0x1F90", "1e3", "3000.5", "-1" and " 3000 "
+	local port = (st.port or ""):match("^%d+$") and tonumber(st.port) or nil
 	for _, m in ipairs(p.machines.items or {}) do
-		kids[#kids + 1] = N(ui.row, {key = "machine:" .. m.no, gap = 6, align = "center"},
-			ui.text{key = "name", m.name, weight = "medium"},
-			ui.badge{key = "status", m.status, tone = m.status == "online" and "done" or "muted"},
-			(m.version or "") ~= "" and ui.text{key = "version", m.version, tone = "muted"})
+		local online = m.status == "online"
+		local paging = st.page_for == m.no
+		kids[#kids + 1] = N(ui.column, {key = "machine:" .. m.no, gap = 2},
+			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+				ui.text{key = "name", m.name, weight = "medium"},
+				ui.badge{key = "status", m.status, tone = online and "done" or "muted"},
+				(m.version or "") ~= "" and ui.text{key = "version", m.version, tone = "muted"},
+				ui.spacer{key = "gap", grow = 1},
+				ui.button{key = "connect", label = online and "Reconnect" or "Connect", disabled = p.web,
+					on_press = deck.act("machine_connect", {no = m.no})},
+				m.status == "needs_login" and ui.button{key = "login", label = "Log in", disabled = p.web,
+					on_press = deck.act("machine_login", {no = m.no})},
+				ui.button{key = "page", label = paging and "Cancel" or "Open page…", disabled = p.web or not online,
+					on_press = ui.intent("page", {no = m.no})},
+				ui.button{key = "remove", label = "Remove", disabled = p.web, on_press = deck.act("machine_remove", {no = m.no})}),
+			paging and ui.row{key = "page_form", gap = 6, align = "center",
+				ui.field{key = "port", value = st.port, placeholder = "Port on " .. m.name .. " (e.g. 3000)", grow = 1, on_change = ui.intent("port")},
+				ui.button{key = "open", label = "Open", disabled = port == nil,
+					on_press = port and deck.act("machine_open_page", {no = m.no, port = port}) or nil},
+			})
 	end
 	if #kids == 0 then kids[1] = ui.text{key = "none", "No machines yet", tone = "muted"} end
 	return ui.column{key = "machine-list", gap = 2, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Machines", table.unpack(kids)}
@@ -241,19 +263,36 @@ local function web(p)
 	}
 end
 
+-- Settings › Updates: the version, its phase, and the commands of Deckhand's update bar
+-- (deckhand.update_bar): Check for updates (update_check), Download (update_download), Later
+-- (update_later), Skip this version (update_skip) and, once it is ready, Restart to update
+-- (update_install). All the user's.
+local PHASE = {none = "Up to date", checking = "Checking…", downloading = "Downloading…", ready = "Ready to install",
+	failed = "Update failed", installed = "Installed"}
 local function updates(p)
 	local u, s = p.updates, p.safety
+	local phase = u.phase or "none"
 	local dials = {}
 	for _, d in ipairs({{"dial_mods", "Mods"}, {"dial_atlas_memory", "Atlas Memory"}, {"dial_atlas_skills", "Atlas Skills"}}) do
 		dials[#dials + 1] = ui.badge{key = d[1], d[2] .. ": " .. (s[d[1]] or "balanced"), tone = "secondary"}
 	end
+	local offer = u.offered and phase ~= "downloading" and phase ~= "ready"
 	return N(ui.column, {key = "update-status", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Updates"},
 		N(ui.row, {key = "version", gap = 6, wrap = true},
 			ui.text{key = "current", "Deckhand " .. ((u.current or "") ~= "" and u.current or "development build"), weight = "medium"},
 			(u.latest or "") ~= "" and ui.badge{key = "latest", "Latest " .. u.latest, tone = "accent"},
 			ui.badge{key = "signed", u.signed and "Signed release" or "No signature seen", tone = u.signed and "done" or "muted"},
-			ui.badge{key = "phase", u.phase or "none", tone = "muted"}),
+			ui.badge{key = "phase", (offer and phase ~= "failed") and "Update available" or (PHASE[phase] or phase),
+				tone = phase == "failed" and "error" or (phase == "ready" and "done" or (phase == "downloading" and "running" or "muted"))}),
+		(phase == "failed" and (u.message or "") ~= "") and ui.text{key = "message", u.message, tone = "error", wrap = true, live = "polite"},
 		(u.cannot or "") ~= "" and ui.text{key = "cannot", u.cannot, tone = "muted", wrap = true},
+		N(ui.row, {key = "update_actions", gap = 4, wrap = true},
+			ui.button{key = "check", label = "Check for updates", disabled = phase == "checking" or phase == "downloading",
+				on_press = deck.act("update_check", {})},
+			offer and ui.button{key = "download", label = "Download update", on_press = deck.act("update_download", {})},
+			offer and ui.button{key = "later", label = "Later", on_press = deck.act("update_later", {})},
+			offer and ui.button{key = "skip", label = "Skip this version", on_press = deck.act("update_skip", {})},
+			(phase == "ready" and u.can_install) and ui.button{key = "install", label = "Restart to update", on_press = deck.act("update_install", {})}),
 		ui.row{key = "dials", gap = 4, wrap = true, table.unpack(dials)},
 		(s.mods_paused or s.learning_paused) and ui.badge{key = "paused", "Paused by you", tone = "waiting"})
 end
@@ -303,7 +342,7 @@ local function shortcuts(p)
 end
 
 -- one section's content
-local function section(p, sid)
+local function section(p, sid, st)
 	if sid == "instructions" then return {ui.use("deckhand.instructions", {key = "instructions"})} end
 	if sid == "tools" then
 		return {ui.use("deckhand.tools", {key = "tools"}), ui.use("deckhand.templates", {key = "templates"})}
@@ -315,7 +354,7 @@ local function section(p, sid)
 	local out = {}
 	if sid == "harnesses" then out[#out + 1] = harness_cards(p) end
 	if sid == "appearance" then out[#out + 1] = looks(p) end
-	if sid == "machines" then out[#out + 1] = machines(p) end
+	if sid == "machines" then out[#out + 1] = machines(p, st) end
 	if sid == "web" then out[#out + 1] = web(p) end
 	if sid == "updates" then out[#out + 1] = updates(p) end
 	for _, c in ipairs(cards(p, sid)) do out[#out + 1] = c end
@@ -355,7 +394,7 @@ end
 
 return ui.component{
 	id = "deckhand.settings",
-	state = {schema = 1, defaults = {section = "general", query = "", picked = false}, persist = {"section"}},
+	state = {schema = 1, defaults = {section = "general", query = "", picked = false, page_for = 0, port = ""}, persist = {"section"}},
 	select = function(v)
 		local s, c, t, w = v.settings or {}, v.client or {}, v.tools or {}, v.window or {}
 		local items = s.items or {}
@@ -374,7 +413,7 @@ return ui.component{
 			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, label = s.name, active = st.query == "" and sec == s.id,
 				on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
 		end
-		local body = st.query ~= "" and {results(p, st.query)} or section(p, sec)
+		local body = st.query ~= "" and {results(p, st.query)} or section(p, sec, st)
 		return ui.dialog{key = "settings", title = "Settings", modal = true, grow = 1, bg = "bg_elevated", role = "dialog",
 			header(p, st),
 			ui.row{key = "body", grow = 1, gap = 0, align = "start",
@@ -396,7 +435,7 @@ return ui.component{
 			end
 		else
 			local sec = p.start or st.section
-			body = section(p, sec)
+			body = section(p, sec, st)
 			table.insert(body, 1, ui.text{key = "title", section_name(sec), weight = "semibold", wrap = true})
 		end
 		return ui.dialog{key = "settings", title = "Settings", modal = true, grow = 1, bg = "bg_elevated",
@@ -411,6 +450,11 @@ return ui.component{
 			if a.shortcuts then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
 		end,
 		search = function(st, a) st.query = a.value or "" end,
+		-- a machine's Open page…: its port field (again: closed)
+		page = function(st, a)
+			if st.page_for == a.no then st.page_for = 0 else st.page_for, st.port = a.no or 0, "" end
+		end,
+		port = function(st, a) st.port = a.value or "" end,
 		-- Esc: the search, then the section (compact: back to the list), then Settings itself
 		back = function(st)
 			if st.query ~= "" then

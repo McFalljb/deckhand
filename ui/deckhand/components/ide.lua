@@ -10,6 +10,9 @@
 -- list_worktrees).
 -- Paths reach Lua only in the window's own view (files.entries; a browser's is empty): the open
 -- files are named by their last part, the core resolves them.
+-- W15: New file and New folder (create_file, create_dir: a name inside the project's folder,
+-- deck.view.files.root) and Rename (rename_path: right-click a file or folder of Project Files,
+-- then its new name inside the project). The window's own view only (a browser has no root).
 -- Reads deck.view.docs, .files, .tabs and .status. Compact (a phone): the open files and Changes;
 -- sustained editing stays on a larger layout (Web-and-Phone).
 local function matches(q, s)
@@ -30,7 +33,7 @@ local function project_files(p, st)
 		for _, e in ipairs(p.entries) do
 			if not e.dir and #rows < 200 and matches(q, e.rel or e.name) then
 				rows[#rows + 1] = ui.tree_item{key = "path:" .. (e.rel or e.name), label = e.name, desc = e.rel,
-					on_press = deck.act("open_file", {path = e.path})}
+					on_press = deck.act("open_file", {path = e.path}), on_context = ui.intent("rename", {path = e.path, rel = e.rel or e.name})}
 			end
 		end
 	else
@@ -41,25 +44,54 @@ local function project_files(p, st)
 			while #stack > 1 and rel:sub(1, #stack[#stack].rel + 1) ~= stack[#stack].rel .. "/" do
 				local top = table.remove(stack)
 				local parent = stack[#stack].kids
-				parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name, table.unpack(top.kids)}
+				parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name,
+					on_context = ui.intent("rename", {path = top.path, rel = top.rel}), table.unpack(top.kids)}
 			end
 			if e.dir then
-				stack[#stack + 1] = {rel = rel, name = e.name, kids = {}}
+				stack[#stack + 1] = {rel = rel, name = e.name, path = e.path, kids = {}}
 			else
 				local kids = stack[#stack].kids
-				kids[#kids + 1] = ui.tree_item{key = "path:" .. rel, label = e.name, on_press = deck.act("open_file", {path = e.path})}
+				kids[#kids + 1] = ui.tree_item{key = "path:" .. rel, label = e.name, on_press = deck.act("open_file", {path = e.path}),
+					on_context = ui.intent("rename", {path = e.path, rel = rel})}
 			end
 		end
 		while #stack > 1 do
 			local top = table.remove(stack)
 			local parent = stack[#stack].kids
-			parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name, table.unpack(top.kids)}
+			parent[#parent + 1] = ui.tree_item{key = "dir:" .. top.rel, label = top.name,
+				on_context = ui.intent("rename", {path = top.path, rel = top.rel}), table.unpack(top.kids)}
 		end
 	end
 	if #rows == 0 then
 		return ui.text{key = "project_empty", q ~= "" and "No file matches" or "No project files", tone = "muted"}
 	end
 	return ui.scroll{key = "project_scroll", grow = 1, ui.tree{key = "project", label = "Project files", table.unpack(rows)}}
+end
+
+-- New file, New folder and Rename: a name inside the project's folder (p.root), then the command.
+local function file_ops(p, st)
+	if p.root == "" then return false end
+	local bar = ui.row{key = "file_ops", gap = 4, wrap = true,
+		ui.button{key = "new_file", label = "New file", selected = st.op == "file", on_press = ui.intent("op", {op = "file"})},
+		ui.button{key = "new_folder", label = "New folder", selected = st.op == "folder", on_press = ui.intent("op", {op = "folder"})},
+	}
+	if st.op == "" then return bar end
+	local name = st.name:gsub("^/+", "")
+	local ok = name ~= "" and not name:find("%.%.")
+	local target = (p.root:gsub("/+$", "")) .. "/" .. name
+	local act
+	if ok and st.op == "file" then act = deck.act("create_file", {path = target})
+	elseif ok and st.op == "folder" then act = deck.act("create_dir", {path = target})
+	elseif ok and st.op == "rename" then act = deck.act("rename_path", {from = st.from, to = target}) end
+	return ui.column{key = "file_ops_box", gap = 4,
+		bar,
+		ui.row{key = "file_form", gap = 4, align = "center",
+			ui.field{key = "file_name", value = st.name, grow = 1, on_change = ui.intent("name"),
+				placeholder = st.op == "rename" and "New name inside the project" or (st.op == "folder" and "Folder name (e.g. src/lib)" or "File name (e.g. src/main.odin)")},
+			ui.button{key = "file_go", label = st.op == "rename" and "Rename" or "Create", disabled = not ok, on_press = act},
+			ui.button{key = "file_cancel", label = "Cancel", on_press = ui.intent("op", {op = ""})},
+		},
+	}
 end
 
 local function explorer(p, st, doc)
@@ -88,6 +120,7 @@ local function explorer(p, st, doc)
 		ui.field{key = "find", value = st.find, placeholder = "Search the project", on_change = ui.intent("find"),
 			on_submit = st.find ~= "" and deck.act("set_files_filter", {text = st.find}) or nil},
 		ui.text{key = "project_title", "Project files", weight = "semibold", fg = "muted"},
+		file_ops(p, st),
 		project_files(p, st),
 	}
 end
@@ -126,7 +159,7 @@ end
 
 return ui.component{
 	id = "deckhand.ide",
-	state = {schema = 1, defaults = {filter = "", find = "", doc = 0, tab = 0, source = false, outline = false}},
+	state = {schema = 1, defaults = {filter = "", find = "", doc = 0, tab = 0, source = false, outline = false, op = "", name = "", from = ""}},
 	select = function(v)
 		local st, dv, fv = v.status or {}, v.docs or {}, v.files or {}
 		local cur = st.current_session or 0
@@ -138,7 +171,7 @@ return ui.component{
 			end
 		end
 		return {session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
-			active = st.active_tab or 0, entries = fv.entries or {}, find = fv.filter or ""}
+			active = st.active_tab or 0, entries = fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
 	end,
 	render = function(p, st, ctx)
 		-- the document: the IDE's own choice, else the session's focused file tab
@@ -171,5 +204,11 @@ return ui.component{
 		open = function(st, a) st.doc, st.tab = a.doc or 0, a.tab or 0 end,
 		source = function(st) st.source = not st.source end,
 		outline = function(st) st.outline = not st.outline end,
+		-- New file / New folder (again, or Cancel: closed); a file's right-click: Rename
+		op = function(st, a)
+			if a.op == "" or st.op == a.op then st.op = "" else st.op, st.name, st.from = a.op, "", "" end
+		end,
+		rename = function(st, a) st.op, st.from, st.name = "rename", a.path or "", a.rel or "" end,
+		name = function(st, a) st.name = a.value or "" end,
 	},
 }

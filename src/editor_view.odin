@@ -396,11 +396,9 @@ editor_draw :: proc(e: ^Editor, x, y, w, h: f32) {
 	sgl_scissor(0, 0, 1 << 15, 1 << 15)
 	// gutter: line numbers on each line's first row, git marks, code comment indicators
 	if e.view == .File {
-		rel_file, has_rel := editor_comment_file(e)
 		for r in rows {
 			if r.line == cur_line && sel_lo == sel_hi do draw_rect(m.gutter_x, r.y, m.x - px(SP_1) - m.gutter_x, m.lh, ec.current_line)
 			if r.sub == 0 {
-				if has_rel do editor_gutter_draw_comment_dot(e.tab_id, rel_file, r.line + 1, m.gutter_x, r.y, m.lh)
 				num := fmt.tprint(r.line + 1)
 				nx := m.gutter_x + px(EDITOR_GUTTER_PAD) + f32(m.digits - len(num)) * m.cw
 				ncol := r.line == cur_line ? th.text_secondary : ec.line_number
@@ -449,7 +447,7 @@ draw_status_line :: proc(e: ^Editor, x, y, w, h: f32) {
 		switch {
 		case e.view == .Diff_Head: left = "Diff with HEAD (read-only)"
 		case e.view == .Diff_Disk: left = "Diff with the file on disk (read-only)"
-		case e.view == .Changes:   left = changes_status_text(e.tab_id)
+		case e.view == .Changes:   left = "Changes"
 		case e.view == .File && e.readonly && e.refused == "": left = e.codex_view_only ? "Read-only: Codex's hooks (edit them in Codex or your own editor)" : "Read-only copy"
 		case e.missing:            left = "Deleted on disk: ⌘S saves it again"
 		case editor_dirty(e):      left = "Unsaved changes"
@@ -529,7 +527,7 @@ editors_frame_begin :: proc() {
 // The point is over editor e's text, in its pane (panes.odin), not under the palette.
 editor_text_hit :: proc(e: ^Editor, mx, my: f32) -> bool {
 	if e == nil || !e.area_drawn do return false
-	if palette_is_open() do return false
+	if over_overlay() do return false
 	s := core.cur()
 	p := core.pane_of_tab(s, e.tab_id)
 	if p == nil do p = core.session_focused_pane(s) // a session with no panes yet: its implicit one
@@ -567,7 +565,7 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		if state.focus_widget != "" do return false
 		return editor_key(e, ev)
 	case .MOUSE_DOWN:
-		if palette_is_open() do return false
+		if over_overlay() do return false
 		if ev.mouse_button == .LEFT && editor_bar_click(e, ev.mouse_x, ev.mouse_y) do return true
 		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
 		right := ev.mouse_button == .RIGHT || (ev.mouse_button == .LEFT && ev.modifiers & sapp.MODIFIER_CTRL != 0)
@@ -583,7 +581,6 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event) -> bool {
 		}
 		if ev.mouse_button != .LEFT do return false
 		if e.refused != "" do return true
-		if editor_gutter_comment_click(e, ev.mouse_x, ev.mouse_y) do return true
 		if state.focus_widget != "" do ui_do(core.Set_Focus{""})
 		ime_cancel()
 		if ev.modifiers & sapp.MODIFIER_ALT != 0 && !e.readonly {
@@ -1313,25 +1310,7 @@ editor_tools :: proc(e: ^Editor) -> []Tool {
 	return out[:]
 }
 
-// The toolbar button under the pointer (ui_hit), as a Hit for hover and tooltips.
-editor_tool_hit :: proc() -> Hit {
-	e := active_editor()
-	if e == nil do return nil
-	for _, i in editor_tools(e) do if clay.PointerOver(ed_cid(e, "ed_tool", u32(i))) do return Hit_Editor_Tool(i)
-	return nil
-}
 
-// A toolbar button's tooltip: the action table's label and shortcut where it
-// runs an action (hit_tip, ui_toolbar.odin).
-editor_tool_tip :: proc(i: int) -> (label, keys: string) {
-	e := active_editor()
-	if e == nil do return "", ""
-	tools := editor_tools(e)
-	if i < 0 || i >= len(tools) do return "", ""
-	t := tools[i]
-	if t.act != "" do if a := action_by_id(t.act); a != nil do return action_label(a), a.keys
-	return t.tip, t.keys
-}
 
 // Clay: the toolbar row (first of the editor's bars): button groups split by
 // a thin separator, then the file's path on the right. Groups that do not fit
@@ -1355,9 +1334,13 @@ toolbar_layout :: proc(e: ^Editor, host_w: f32) {
 		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
 	}) {
 		for t, i in tools[:shown] {
-			if t.gap && i > 0 do group_separator()
+			if t.gap && i > 0 {
+				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(GAP_GROUP)), clay.SizingFixed(px(SEPARATOR_H))}, childAlignment = {x = .Center}}}) {
+					if clay.UI()({layout = {sizing = {clay.SizingFixed(px(core.BORDER_W)), clay.SizingGrow()}}, backgroundColor = cc(th.border)}) {}
+				}
+			}
 			id := ed_cid(e, "ed_tool", u32(i))
-			hovered := ui_hover == Hit(Hit_Editor_Tool(i)) && t.enabled
+			hovered := clay.PointerOver(id) && t.enabled
 			bg := t.on ? with_alpha(th.accent, 0.3) : (hovered ? mix(th.bg_app, th.text, TINT_BUTTON_HOVER) : core.Rgba{})
 			col := !t.enabled ? th.text_muted : (hovered || t.on ? th.text : th.text_secondary)
 			if clay.UI(id)({
@@ -1391,7 +1374,6 @@ toolbar_click :: proc(e: ^Editor) -> bool {
 	for t, i in editor_tools(e) {
 		if !clay.PointerOver(ed_cid(e, "ed_tool", u32(i))) do continue
 		if !t.enabled do return true
-		tip_dismiss()
 		if t.act != "" do action_run(t.act) // as from the palette (prepare included)
 		else if t.step != .None do editor_run_action_for(e, t.step)
 		return true

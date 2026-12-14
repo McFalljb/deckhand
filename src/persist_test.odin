@@ -138,35 +138,6 @@ workspace_round_trip :: proc(t: ^testing.T) {
 }
 
 @(test)
-workspace_saves_nothing_sensitive :: proc(t: ^testing.T) {
-	context.allocator = ws_reset()
-	a := tmp_dir("a")
-	ws_home({a}, {"aaaa-1"})
-	core.rescan_now()
-	r := core.run_command(core.Open_Session_Cmd{project_id = project_by(a).id, pi_session_id = "aaaa-1"})
-	s := core.find_session(r.created_id)
-	pi := s.tabs[0].id
-	r = core.run_command(core.New_Shell_Tab{session = s.id})
-	shell := r.created_id
-	core.run_command(core.Send_Text{tab_id = shell, text = "echo typed-secret\n"})
-	core.run_command(core.Panel_Set{tab_id = pi, panel = "todos", title = "Todos", rows = {{text = "row-secret"}}}, {kind = .Panel, tab_id = pi})
-	core.run_command(core.Pi_Status_Update{tab_id = pi, agent = .Working, blockers = {"blocker-secret"}})
-	q := core.run_command(core.Quit{}, {kind = .UI}) // running tabs: parks a confirmation
-	testing.expect(t, q.confirm_token != "")
-	core.run_command(core.Set_Confirm_Policy{caller = .Script, class = .Tab_Close, mode = .Trusted})
-	c := core.run_command(core.Close_Tab{tab_id = pi + 100}, {kind = .Script})
-	_ = c
-	tf_set(&rename_field, "field-secret")
-	core.run_command(core.Set_Focus{widget = "rename_project"})
-
-	text := core.workspace_json()
-	for bad in ([]string{q.confirm_token, "typed-secret", "row-secret", "blocker-secret", "field-secret", "rename_project", "working", "token", "pending", "Todos"}) {
-		testing.expectf(t, !strings.contains(text, bad), "workspace contains %q:\n%s", bad, text)
-	}
-	tf_set(&rename_field, "")
-}
-
-@(test)
 workspace_atomic_write :: proc(t: ^testing.T) {
 	context.allocator = ws_reset()
 	dir := tmp_dir("atomic")
@@ -601,4 +572,31 @@ keep_sessions_default_not_saved :: proc(t: ^testing.T) {
 	testing.expect(t, !state.settings.keep_sessions, "never chosen: off under the default-off build")
 	testing.expect_value(t, core.workspace_restore(chose_on), "")
 	testing.expect(t, state.settings.keep_sessions, "chosen on: stays on")
+}
+
+@(test)
+workspace_saves_nothing_sensitive :: proc(t: ^testing.T) {
+	context.allocator = ws_reset()
+	a := tmp_dir("a")
+	ws_home({a}, {"aaaa-1"})
+	core.rescan_now()
+	r := core.run_command(core.Open_Session_Cmd{project_id = project_by(a).id, pi_session_id = "aaaa-1"})
+	s := core.find_session(r.created_id)
+	pi := s.tabs[0].id
+	r = core.run_command(core.New_Shell_Tab{session = s.id})
+	shell := r.created_id
+	core.run_command(core.Send_Text{tab_id = shell, text = "echo typed-secret\n"})
+	core.run_command(core.Panel_Set{tab_id = pi, panel = "todos", title = "Todos", rows = {{text = "row-secret"}}}, {kind = .Panel, tab_id = pi})
+	core.run_command(core.Pi_Status_Update{tab_id = pi, agent = .Working, blockers = {"blocker-secret"}})
+	q := core.run_command(core.Quit{}, {kind = .UI}) // running tabs: parks a confirmation
+	testing.expect(t, q.confirm_token != "")
+	core.run_command(core.Set_Confirm_Policy{caller = .Script, class = .Tab_Close, mode = .Trusted})
+	c := core.run_command(core.Close_Tab{tab_id = pi + 100}, {kind = .Script})
+	_ = c
+	core.run_command(core.Set_Focus{widget = "rename_project"})
+
+	text := core.workspace_json()
+	for bad in ([]string{q.confirm_token, "typed-secret", "row-secret", "blocker-secret", "field-secret", "rename_project", "working", "token", "pending", "Todos"}) {
+		testing.expectf(t, !strings.contains(text, bad), "workspace contains %q:\n%s", bad, text)
+	}
 }

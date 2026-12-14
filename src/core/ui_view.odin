@@ -13,12 +13,16 @@ package core
 // secret), account hashes and homes, run folders, raw buffers, terminal output. For a browser
 // or a hub (scope.web / scope.hub) paths are left out too (cwd, folders). Nothing a terminal
 // printing changes is in one (output_recent, has_term, bridge_at, status_since, prog, live), so
-// terminal output re-renders no component.
+// terminal output re-renders no component. One read beyond State: files.entries, the window's own
+// scope only (never a browser's or a hub's), lists the project's files (fs_project_files, cached
+// until something under the folder changes).
 //
 // Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly and
 // the hosts canonicalize the JSON (uiir.canonical_json).
 
+import cos "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -273,6 +277,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if i > 0 do strings.write_byte(&b, ',')
 			json_quote(&b, uv_base(strings.trim_right(c.path, "/\\")))
 		}
+		// the IDE's Project Files and the palette's files (⌘P): this Mac's window only; a browser or
+		// a hub never gets a path (entries stays empty)
+		strings.write_string(&b, `],"entries":[`)
+		if paths do uv_files_entries(&b, s)
 		strings.write_string(&b, "]}")
 	case "docs":
 		strings.write_string(&b, `{"items":[`)
@@ -506,6 +514,105 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	}
 	text = strings.to_string(b)
 	return text, ui_view_hash(text)
+}
+
+UI_VIEW_FILES_MAX :: 500 // the Project Files entries projected at most
+UI_VIEW_FILES_SKIP :: [?]string{".git", "node_modules", "build"}
+
+// The folder the Project Files list shows: the current session's (this Mac's, not Home), else the
+// selected project's; the checkout picked for it (as files_root_for) when it is there. "" none.
+uv_files_root :: proc(s: ^State) -> string {
+	base := ""
+	for &os in s.open_sessions do if os.id == s.current_session && os.machine == 0 && !os.home do base = os.cwd
+	if base == "" do for &p in s.projects do if p.id == s.selected_project && p.machine == 0 do base = p.cwd
+	if base == "" do return ""
+	base = fs_real(base)
+	for c in s.files.checkouts do if c.base == base && cos.is_dir(c.path) do return c.path
+	return base
+}
+
+// The project's files and folders (fs_project_files: git's view, else a walk; cached) as
+// {path (absolute), rel, name, dir}, without .git, node_modules or build, at most
+// UI_VIEW_FILES_MAX. Which ones: breadth first (the root's folders and files, then theirs, ...;
+// at each folder its folders first, then names), so a root file is listed in any large project;
+// in what order: depth first, folders first (a tree's rows: every kept entry's folder is kept).
+// Only while something shows them (the IDE's Project Files: left tab files; the palette), and
+// never for "/" or the home folder (a walk there would reach ~/Library and the privacy prompts).
+@(private = "file")
+uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
+	if s.layout.left_tab != .Files && s.focus_widget != "palette" do return
+	root := uv_files_root(s)
+	if root == "" || !cos.is_dir(root) do return // a folder not (or no longer) there lists nothing
+	home := strings.trim_right(cos.get_env("HOME", context.temp_allocator), "/")
+	if strings.trim_right(root, "/") == "" || (home != "" && (root == home || root == fs_real(home))) do return
+	Dir :: struct {
+		dirs:  [dynamic]string, // child folder names
+		files: [dynamic]string, // file names
+		keep:  int, // how many of dirs then files are listed (the breadth-first fill)
+	}
+	tree := make(map[string]^Dir, 64, context.temp_allocator)
+	dir_of :: proc(tree: ^map[string]^Dir, rel: string) -> ^Dir {
+		if d, ok := tree[rel]; ok do return d
+		d := new(Dir, context.temp_allocator)
+		d.dirs = make([dynamic]string, context.temp_allocator)
+		d.files = make([dynamic]string, context.temp_allocator)
+		tree[rel] = d
+		return d
+	}
+	skip :: proc(rel: string) -> bool {
+		for part in strings.split(rel, "/", context.temp_allocator) do for x in UI_VIEW_FILES_SKIP do if part == x do return true
+		return false
+	}
+	join :: proc(rel, name: string) -> string {return rel == "" ? name : strings.concatenate({rel, "/", name}, context.temp_allocator)}
+	dir_of(&tree, "")
+	for rel in fs_project_files(root) {
+		if rel == "" || skip(rel) do continue
+		parent := ""
+		rest := rel
+		for {
+			slash := strings.index_byte(rest, '/')
+			if slash < 0 do break
+			name := rest[:slash]
+			here := join(parent, name)
+			if here not_in tree do append(&dir_of(&tree, parent).dirs, name)
+			dir_of(&tree, here)
+			parent, rest = here, rest[slash + 1:]
+		}
+		append(&dir_of(&tree, parent).files, rest)
+	}
+	// breadth first: which entries are listed
+	room := UI_VIEW_FILES_MAX
+	queue := make([dynamic]string, 0, 64, context.temp_allocator)
+	append(&queue, "")
+	for i := 0; i < len(queue) && room > 0; i += 1 {
+		d := tree[queue[i]]
+		slice.sort_by(d.dirs[:], fs_name_less)
+		slice.sort_by(d.files[:], fs_name_less)
+		d.keep = min(room, len(d.dirs) + len(d.files))
+		room -= d.keep
+		for name in d.dirs[:min(d.keep, len(d.dirs))] do append(&queue, join(queue[i], name))
+	}
+	// depth first: the order they are listed in
+	n := 0
+	emit :: proc(b: ^strings.Builder, n: ^int, root, rel, name: string, dir: bool) {
+		if n^ > 0 do strings.write_byte(b, ',')
+		n^ += 1
+		uv_s(b, `{"path":`, strings.concatenate({strings.trim_right(root, "/"), "/", rel}, context.temp_allocator))
+		uv_s(b, `,"rel":`, rel)
+		uv_s(b, `,"name":`, name)
+		uv_b(b, `,"dir":`, dir)
+		strings.write_byte(b, '}')
+	}
+	walk :: proc(b: ^strings.Builder, n: ^int, tree: ^map[string]^Dir, root, rel: string) {
+		d := tree[rel]
+		for name, i in d.dirs do if i < d.keep {
+			child := join(rel, name)
+			emit(b, n, root, child, name, true)
+			walk(b, n, tree, root, child)
+		}
+		for name, i in d.files do if len(d.dirs) + i < d.keep do emit(b, n, root, join(rel, name), name, false)
+	}
+	walk(b, &n, &tree, root, "")
 }
 
 ui_view_hash :: proc(text: string) -> u64 {
@@ -880,7 +987,7 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		strings.write_byte(b, '}')
 	}
 	// the looks: the Lua package's (ui/deckhand/themes) and the compiled ones they mirror
-	LOOKS :: [?][3]string{{"study06", "Study 06", ""}, {"graphite", "Graphite", "look_graphite"}, {"warm", "Warm", "look_warm"}, {"ghostty", "Ghostty", "look_ghostty"}}
+	LOOKS :: [?][3]string{{"study06", "Study 06", "look_study06"}, {"graphite", "Graphite", "look_graphite"}, {"warm", "Warm", "look_warm"}, {"ghostty", "Ghostty", "look_ghostty"}}
 	strings.write_string(b, `],"looks":[`)
 	for l, i in LOOKS {
 		if i > 0 do strings.write_byte(b, ',')

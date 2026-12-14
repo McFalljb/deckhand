@@ -716,7 +716,7 @@ the one you just built (`src/core/holder_restart.odin`; no palette entry in a re
 lost mid-run (a send timed out, a rejoin failed) shows a bar in the window with its own **Restart
 session holder** in every build: it attaches again to a holder that still answers, offers to stop
 one that does not, and starts a new one when it is gone (`holder_recover`,
-`src/core/holder_recover.odin`, `src/ui_holder.odin`; users: [How Deckhand
+`src/core/holder_recover.odin`; users: [How Deckhand
 runs](GUIDE.md#how-deckhand-runs)). `DECKHAND_HOLDER_REV=N` (test builds) makes the app take its bundled holder
 for rev N. The re-exec tests use `build/deckhand-core-hooks`, built with test hooks.
 
@@ -748,7 +748,6 @@ core/core_loop.odin core_tick: inbox, terminals, persistence, jobs, Claude
 core/core_live.odin runtime a separate window shows that is not State
 core/core_handover.odin, core_versions.odin  handing a core over; installed cores, current and previous
 core/holder_*.odin  the core's side of the holder: client, install, adopt, successor, restart, recover
-ui_holder.odin      the lost-holder bar and its Restart session holder
 core/launchd_darwin.odin  launching the core or holder outside the app (launchd detach)
 core/inbox.odin     command inbox: any thread submits, the main thread drains
 core/events.odin    events, the command log, own-event filter
@@ -765,60 +764,61 @@ core/login_env.odin the login shell's environment (Launch environment, below)
 core/sessions.odin, titles.odin  pi's sessions and their titles
 core/claude*.odin   Claude Code tabs (CLAUDE-TABS.md); ../tools/deckhand-cli/ the CLI its plugin runs
 core/codex.odin     Codex tabs: command line, per-run hooks and MCP server, version rule (CODEX.md)
-core/usage.odin, usage_codex.odin, usage_claude.odin, usage_pi.odin, ui_usage.odin, ui_usage_page.odin  quota and usage per account/provider plus the full Usage page (Parent vs Subagents & By Role breakdown): Codex's app-server, Claude Code's status line & background check, pi/Antigravity local session transcripts, the USAGE section (GUIDE.md "Usage", CODEX.md §6b, CLAUDE-TABS.md §6c)
-core/harness*.odin, ui_harness.odin  which coding agents are installed; the checklist's install and update; harness_overlay.odin: user/mod rule overlays with unconditional guards (HARNESSES.md §6a)
+core/usage.odin, usage_codex.odin, usage_claude.odin, usage_pi.odin, ../ui/deckhand/components/usage.lua  quota and usage per account/provider plus the Usage overlay (Parent vs Subagents & By Role breakdown): Codex's app-server, Claude Code's status line & background check, pi/Antigravity local session transcripts, the USAGE section (GUIDE.md "Usage", CODEX.md §6b, CLAUDE-TABS.md §6c)
+core/harness*.odin  which coding agents are installed; the checklist's install and update; harness_overlay.odin: user/mod rule overlays with unconditional guards (HARNESSES.md §6a)
 core/pi_integration.odin  the bundled pi integration (HARNESSES.md)
 core/subagent_frontmatter.odin, core/subagent_profiles.odin, core/subagent_export.odin  unified YAML frontmatter parser/serializer/linter, Codex .toml parser, built-in & custom global/project subagent CRUD, 7 templates, 5-harness discovery/shadowing/reversible adoption, and non-mutating content-addressed 5-harness export
-core/panel_action.odin, ui_panel.odin  structured right-sidebar panel rows (context progress bars, cost, indent rails, collapsible workflow/nested trees, inline prompt bar) and local-user panel.action dispatch (pi bridge + Claude/Antigravity transcript open)
-core/agent.odin, drawer.odin  Atlas and its drawer (ATLAS.md)
+core/panel_action.odin  structured right-sidebar panel rows (context progress bars, cost, indent rails, collapsible workflow/nested trees, inline prompt bar) and local-user panel.action dispatch (pi bridge + Claude/Antigravity transcript open)
+core/agent.odin, ../ui/deckhand/components/atlas.lua  Atlas and its page (ATLAS.md)
 core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dial, master switches and emergency pauses
 core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 (schema v12) memory/transcript index with per-role subagent telemetry and typed Loaded/Recall memory store
 core/papercuts.odin, core/atlas_runner.odin, core/atlas_investigate.odin, core/skills.odin, core/atlas_problems.odin, core/pending_proposals.odin  papercut reports, shared Atlas runner & on-demand Case investigation, shared skills, subagent retry_loop/high_compaction detectors, and Inbox-staged proposals (`policy`, `customization`, `fix_brief`; ATLAS.md §6a)
-ui_atlas_page.odin  the Atlas Page (Inbox, Memory, Instructions & Skills including Subagent Profiles, Mods, Jobs, History & Safety)
 core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin, core/mod_exec.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles, mods' commands (exec)
-ui_mod_surfaces.odin, ui_mod_prompt.odin  mod UI surfaces and interactive mod prompts
+ui_mod_prompt.odin  interactive mod prompts (a protected host overlay over the Lua tree)
 lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)
 ../tools/deckhand-mod-host/  supervised Lua mod host child process
-lua_sandbox/ui_vm.odin, uilua/  the Lua UI runtime: the UI VM profile (pure select/render), the component host (slots, replace/wrap, ui.state, inspect), transactional reload with rollback and safe mode, the package reader
+lua_sandbox/ui_vm.odin, uilua/  the Lua UI runtime: the UI VM profile (pure select/render), the component host (slots, replace/wrap, ui.state, inspect), resilient loading (uilua.host_load: a broken user or mod file left out), safe mode, the package reader
 core/ui_view.odin, core/ui_supervisor.odin  deck.view projections (redacted), the headless UI host's supervisor
 ../tools/deckhand-ui-host/  the headless Lua UI host child process
-ui_host_bridge.odin  the window's live UI bridge: its own uilua.Host over the window's deck.view, the tree laid out by ui_tree.odin, input routed by provider trust; `DECKHAND_UI_TREE=1` (test builds) shows it in place of the Odin screens until the W14 cutover
+ui_host_bridge.odin  the window's UI: its own uilua.Host over the window's deck.view (bundled ui/, the user's <data>/ui files, approved mods' ui/), the tree laid out by ui_tree.odin, input routed by provider trust; Edit UI's native actions and the conflict pins (<data>/ui/winners.json)
 ../ui/              the bundled Lua UI package (api.lua, deckhand/root.lua, components, themes)
 ../examples/mods/   dogfood Lua mods (blocked-permission-bell, finished-sessions-panel, worktree-session, git-fetch-all)
-core/jobs*.odin, ui_jobs.odin, ui_job_sheet.odin  jobs
+core/jobs*.odin, ../ui/deckhand/components/jobs.lua  jobs
 core/loop_findings.odin  loop v4's findings: the store (<data dir>/loop/findings.json) of each Case's fix facts (PR attempts, the change seen live, the measurement; status derived), its typed operations, seeding the retro fixes
-core/update*.odin, ui_update.odin  Deckhand's own updates
+core/update*.odin  Deckhand's own updates
 core/agent_status.odin  each terminal tab's status (OSC 7501, the bridge), unread, roll-ups
-core/notify.odin, ui_bell.odin  the bell
-core/sidebar.odin, ui_sidebar.odin  the left column (the Projects tree and the Attention view)
+core/notify.odin, ../ui/deckhand/components/notifications.lua  the bell
+core/sidebar.odin, ../ui/deckhand/components/sidebar.lua  the left column (the Projects tree and the Attention view)
 core/needing_you.odin  what needs you, in order, on every machine: next needing you, the Attention view, the fleet pill, the Dock badge
 core/mark_read.odin  mark all read
-ui_fleet.odin, ui_deck.odin, ui_peek.odin  the fleet pill and the empty centre, the Deck view, Peek
+../ui/deckhand/components/fleet.lua  the fleet overlay
 closed_tabs.odin    Reopen closed tab (the window's memory only)
 core/machines.odin  other machines over SSH: the registry, the link, statuses (PROTOCOL.md §5a)
 core/machine_mirror.odin, machine_route.odin  their sessions, jobs and bells here; commands run there
 core/machine_install.odin, machine_page.odin  install and update a machine's core; a machine's web page in a local tab
 core/window_sock.odin  the window's and the hub's door on core.sock (sshd check, Allow other machines)
 core/web*.odin      web access (PROTOCOL.md §5b): the HTTP listener and WebSocket, pairing, the embedded client, the browser's views (the sidebar, the Deck, its push notifications)
-coremain/web_cli.odin  `deckhand-core-serve web …`; ui_web.odin  Settings › Machines › Web access
+coremain/web_cli.odin  `deckhand-core-serve web …`
 ../web/             the browser client (TypeScript; The browser client, above; includes web/src/app/AtlasPage.tsx, Bars.tsx)
-core/handoff.odin, ui_handoff.odin  new session on another machine
+core/handoff.odin, ../ui/deckhand/components/handoff.lua  new session on another machine
 core/pi_handoff.odin  Continue this conversation on <machine>: pi only, this Mac outward (#115)
 coremain/connect.odin  `deckhand-core-serve connect`: the far end of a machine's ssh link
 core/systemd_unit.odin, launch_linux.odin, proc_linux.odin  the Linux core: its systemd unit, launching, /proc
 core/lock_holder.odin  who holds a lock file when a second core is refused
-core/files.odin, fs_model.odin, ui_files.odin  the Files tab (and the Settings page's file row menu)
-files_drag_out*.odin  rows dragged out of the window (AppKit: native/dragout_macos.m)
-core/changes.odin, ui_changes.odin  the Changes tab
+core/files.odin, fs_model.odin  the core's file operations (Settings' file rows)
+core/changes.odin, diff_view.odin  changes and their diff tabs
 core/settings_files.odin  Settings' files and rows: agents' settings files by an allowlist
 core/settings_registry.odin  every setting: its section, card, label, action and command
-ui_settings_page.odin  the Settings page (⌘,): sections, search, cards; the gear is Quick settings (ui_toolbar.odin)
+../ui/deckhand/components/settings.lua  Settings (⌘,): sections, search, cards
 editor*.odin, core/editor*_core.odin  editor tabs
 markdown*.odin      the Markdown parser and preview
 browser*.odin, core/browser*.odin  browser tabs (BROWSER.md); app_tab.odin, frames.odin app tabs (ENGINE-BRIDGE.md)
-core/panes*.odin, panes_drag.odin, ui_panes.odin  split panes
+core/panes*.odin, pane_geometry.odin  split panes (placed by the Lua tree)
+pane_chrome.odin    the bars inside a surface: browser, terminal find, editor toolbar, breadcrumbs and outline, the app-tab bar
 actions.odin        user-facing actions (label, shortcut, command): the palette, buttons, menus
-palette.odin, menubar.odin, ui_toolbar.odin, ui.odin  the palette, menu bar, top bar, Clay layout
+menubar.odin, ui.odin  the menu bar; the Clay lifecycle, primitives and the host's protected overlays
+ui_tree.odin, ui_overlay.odin  the Lua tree laid out natively; the protected overlays' placement
+../ui/deckhand/root.lua  the window's whole UI: the navigator, the work column, Atlas, the overlays (palette, New Session, fleet, usage, notifications, Edit UI)
 theme.odin, font.odin, text_*.odin, icons.odin, logos.odin  looks, text, icons
 native/             Obj-C and C shims: platform, CEF, frames, editor (FSEvents without WatchRoot: editor_watch.odin stats each root; Trash)
 platform*.odin, win_os.odin  what the window asks of the OS
@@ -904,7 +904,7 @@ triple-click a line, Shift+click extends, ⌘C copies.
 
 ## Looks
 
-`set_theme {"name": "graphite" | "warm" | "ghostty"}` switches the look live, and
+`set_theme {"name": "graphite" | "warm" | "ghostty" | "study06"}` switches the look live, and
 `set_reduce_motion {"on": true}` turns off fades and the running pulse. Every size, colour and
 timing the chrome uses is a token in `src/theme.odin`, so `ui.odin` has no raw numbers or colours.
 A look also sets the terminals' default colours through libghostty-vt, so pi's TUI blends with the
@@ -1046,8 +1046,10 @@ Unit tests: `src/core/login_env_test.odin` (fake shells, never yours).
 have their own shell scripts in `tests/scripts/`, each with a header saying what it checks.
 [TESTING.md](TESTING.md#scenes) lists them by tier; `tests/scenes.txt` is the list the runner reads.
 
-The layout audit (`src/layout_audit_test.odin`, in `./build.sh test`) checks that no text or icon
-overlaps another or leaves its row, bar or column, at 800–2000 px, in every look, light and dark.
+The window's layout invariants (`surface_registry_check`, `src/surface_registry.odin`) hold on every
+frame the Lua tree lays out: the live window checks them each frame in test builds, and the tree's
+proofs (`src/ui_proof_test.odin`, `src/ui_tree_test.odin`, in `./build.sh test`) fail on any frame
+that breaks them.
 
 To see the project tree your own session store would give, without running the app (paths only,
 from the newest session header of each folder):

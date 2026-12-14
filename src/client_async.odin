@@ -234,20 +234,14 @@ checked_ops_clear :: proc(abandon := false) {
 ui_async_tick :: proc() -> bool {
 	changed := false
 	if checked_ops_tick() do changed = true
-	if settings_page_tick() do changed = true
-	if usage_page_tick() do changed = true
 	if browser_async_tick() do changed = true
 	if annot_async_tick() do changed = true
-	if job_sheet_tick() do changed = true
 	return changed
 }
 
 // Frees all pending window async state on shutdown (main.odin cleanup).
 ui_async_shutdown :: proc() {
 	checked_ops_clear(abandon = false)
-	settings_page_async_clear(abandon = false)
-	usage_page_async_clear(abandon = false)
 	browser_async_clear(abandon = false)
 	annot_async_clear(abandon = false)
-	job_sheet_async_clear(abandon = false)
 }

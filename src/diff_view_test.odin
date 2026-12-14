@@ -578,26 +578,6 @@ diff_truncated_hunk_incomplete :: proc(t: ^testing.T) {
 	}
 }
 
-// soft-wrap gutter hit-testing uses row_breaks() word-wrap at spaces.
-@(test)
-editor_gutter_soft_wrap_word_break :: proc(t: ^testing.T) {
-	ed := Editor {
-		wrap = true,
-		area = Layout_Metrics{y = 0, h = 200, lh = 20, cols = 10},
-	}
-	tb_init(&ed.buf, transmute([]u8)strings.clone("aaaaaa bbbbbbbbbbbbb\nsecond line\n"))
-	defer {
-		tb_destroy(&ed.buf)
-		delete(ed.scratch_draw)
-		delete(ed.breaks)
-	}
-	// Line 0 wraps at the space after "aaaaaa " into 3 rows: "aaaaaa ", "bbbbbbbbbb", "bbb"
-	testing.expect_value(t, editor_gutter_line_at_y(&ed, 5), 0)
-	testing.expect_value(t, editor_gutter_line_at_y(&ed, 25), 0)
-	testing.expect_value(t, editor_gutter_line_at_y(&ed, 45), 0)
-	testing.expect_value(t, editor_gutter_line_at_y(&ed, 65), 1)
-}
-
 // Diff comment anchor strictly uses dl.new_line > 0 (never old_line on Removed).
 @(test)
 diff_comment_anchor_strictly_new_line :: proc(t: ^testing.T) {
@@ -642,85 +622,4 @@ diff_doc_ensure_skips_unchanged_rebuild :: proc(t: ^testing.T) {
 	ed.gen = 3
 	doc3 := diff_doc_ensure(tab_id, &ed)
 	testing.expect(t, strings.contains(doc3.raw, "+c"), "changed text must rebuild Diff_Doc")
-}
-
-// Nested repo & submodule code_comment_base round-trip + editor_comment_file caching (0 leaks).
-@(test)
-code_comment_nested_repo_and_cache_roundtrip :: proc(t: ^testing.T) {
-	a := dv_tracked(t)
-
-	root := core.tk_dir(t, "comment-nested")
-	outer := fmt.aprintf("%s/outer", root, allocator = a)
-	sub := fmt.aprintf("%s/sub", outer, allocator = a)
-	x_file := fmt.aprintf("%s/x.c", sub, allocator = a)
-	defer {
-		delete(outer, a)
-		delete(sub, a)
-		delete(x_file, a)
-	}
-	_ = os.make_directory_all(sub)
-	_, ok := dv_git(outer, "init", "-q")
-	if !testing.expect(t, ok, "git init outer") do return
-	_, ok = dv_git(sub, "init", "-q")
-	if !testing.expect(t, ok, "git init sub") do return
-	_ = os.write_entire_file(x_file, transmute([]u8)string("int x = 1;\n"))
-
-	// Save & restore state.open_sessions cleanly
-	saved_sessions := state.open_sessions
-	defer {
-		state.open_sessions = saved_sessions
-	}
-	outer_tab_id := u64(700_001)
-	sub_tab_id := u64(700_002)
-	s_outer := core.Open_Session{id = 700_010, cwd = outer}
-	s_outer.tabs = make([dynamic]core.Tab, a)
-	append(&s_outer.tabs, core.Tab{id = outer_tab_id, kind = core.Changes_Tab{root = sub}})
-	s_sub := core.Open_Session{id = 700_020, cwd = sub}
-	s_sub.tabs = make([dynamic]core.Tab, a)
-	append(&s_sub.tabs, core.Tab{id = sub_tab_id, kind = core.Changes_Tab{root = sub}})
-	sessions := make([dynamic]core.Open_Session, a)
-	append(&sessions, s_outer, s_sub)
-	defer {
-		delete(sessions[0].tabs)
-		delete(sessions[1].tabs)
-		delete(sessions)
-	}
-	state.open_sessions = sessions
-
-	// 1. Outer-repo session with nested sub-repo Changes tab: /w/outer + /w/outer/sub/x.c -> "sub/x.c" -> /w/outer/sub/x.c
-	rel_outer, ok_outer := code_comment_rel_path(outer_tab_id, x_file)
-	testing.expect(t, ok_outer, "outer rel ok")
-	testing.expect_value(t, rel_outer, "sub/x.c")
-	testing.expect_value(t, code_comment_full_path(&state.open_sessions[0], rel_outer), x_file)
-
-	// 2. Sub-repo session: /w/outer/sub + /w/outer/sub/x.c -> "x.c" -> /w/outer/sub/x.c
-	rel_sub, ok_sub := code_comment_rel_path(sub_tab_id, x_file)
-	testing.expect(t, ok_sub, "sub rel ok")
-	testing.expect_value(t, rel_sub, "x.c")
-	testing.expect_value(t, code_comment_full_path(&state.open_sessions[1], rel_sub), x_file)
-
-	// 3. editor_comment_file caches cleanly across frames and invalidates on path/tab change (0 leaks)
-	prev_alloc := context.allocator
-	context.allocator = a
-	defer { context.allocator = prev_alloc }
-
-	ed := new(Editor, a)
-	ed.tab_id = outer_tab_id
-	ed.path = strings.clone(x_file, a)
-	defer editor_free(ed)
-
-	c1, ok1 := editor_comment_file(ed)
-	testing.expect(t, ok1, "cache miss 1 ok")
-	testing.expect_value(t, c1, "sub/x.c")
-	ptr1 := raw_data(ed.comment_file)
-
-	// Second call with same path & tab_id returns cached slice (no reallocation)
-	c2, ok2 := editor_comment_file(ed)
-	testing.expect(t, ok2 && c2 == "sub/x.c" && raw_data(ed.comment_file) == ptr1, "cached hit reuses allocation")
-
-	// Switching tab_id invalidates cache and recomputes for sub-repo session
-	ed.tab_id = sub_tab_id
-	c3, ok3 := editor_comment_file(ed)
-	testing.expect(t, ok3, "cache invalidation on tab change ok")
-	testing.expect_value(t, c3, "x.c")
 }

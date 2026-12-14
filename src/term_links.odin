@@ -641,7 +641,9 @@ term_link_clear :: proc(t: ^Term_View) {
 // looks up the link under the pointer (only while the pointer is over it);
 // every other terminal has none. The pointer becomes a hand over one.
 term_links_frame :: proc() {
-	t := pane_view(hit_pane()) // the terminal of the pane under the pointer (panes.odin)
+	hp := pane_at(app.pointer.x, app.pointer.y)
+	if hp == nil do hp = core.focused_pane()
+	t := pane_view(hp) // the terminal of the pane under the pointer (pane_geometry.odin)
 	p := app.pointer
 	none := [2]f32{-1e9, -1e9}
 	on := false

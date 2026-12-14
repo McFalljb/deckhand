@@ -757,118 +757,6 @@ socket_tokens_persistence_state_machine :: proc(t: ^testing.T) {
 
 // ---- 6. Pi bridge lifecycle, token swap, snapshot isolation, and Issue #321 pi_rename contract ----
 
-@(test)
-socket_pi_bridge_lifecycle_and_rename :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	env := skt_begin(t, with_pi = true)
-	core.tk_env(t, "HOME", env.dir)
-	core.titles_clear()
-	testing.cleanup(t, proc(_: rawptr) { context.allocator = runtime.heap_allocator(); core.titles_clear(); menu.target = nil }, nil)
-	core.titles_load(env.dir)
-
-	// Prime >1 MiB .jsonl session file for Issue #321 immediate zero-read rename check.
-	sess_path := fmt.tprintf("%s/2026-10-30T10-00-00-000Z_abc-big.jsonl", env.dir)
-	{
-		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"abc-big","cwd":"%s"}}` + "\n", env.dir)
-		pad := strings.repeat("x", 1000, context.temp_allocator)
-		for _ in 0 ..< 1100 do fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":"%s"}}}}` + "\n", pad)
-		strings.write_string(&b, `{"type":"session_info","id":"s1","name":"Old title"}` + "\n")
-		testing.expect_value(t, os.write_entire_file(sess_path, transmute([]u8)strings.to_string(b)), nil)
-	}
-	fi, fi_err := os.stat(sess_path, context.temp_allocator); testing.expect(t, fi_err == nil)
-	_ = core.title_of(sess_path, fi.size, fi.modification_time, allocator = context.temp_allocator)
-	for core.titles_busy() do time.sleep(time.Millisecond); core.titles_tick()
-	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "Old title")
-
-	s1, pitab, env_tok := skt_pi_tab(t, env)
-	proj1 := state.selected_project
-	core.run_command(core.Add_Project{cwd = "/"}, SKT_UI)
-	s2, _, _ := skt_pi_tab(t, env)
-	core.run_command(core.Select_Project{project_id = proj1}, SKT_UI)
-	other_id := strings.clone(core.find_session(s2).pi_session_id, context.temp_allocator)
-	testing.expect(t, !strings.contains(core.state_json(), env_tok) && !core.pi_rename_offered("abc-big"))
-
-	// Single-use env token -> multi-use reconnect token (vs reusable script token); panel snapshot isolation.
-	bridge, r := skt_hello(env, env_tok)
-	re_tok := strings.clone(core.json_path(r, "result.data.reconnect_token"), context.temp_allocator)
-	testing.expect(t, len(re_tok) == 64 && re_tok != env_tok && core.json_path(r, "result.data.capabilities.#") == "4" && core.json_path(r, "result.data.capabilities.1") == "panels" && core.json_path(r, "result.data.tab_id") == fmt.tprint(pitab))
-	ea, ra := skt_hello(env, env_tok); testing.expect_value(t, core.json_path(ra, "result.error"), "unknown token"); skt_close(ea)
-	re1, rr1 := skt_hello(env, re_tok); testing.expect(t, core.json_path(rr1, "result.data.tab_id") == fmt.tprint(pitab) && core.json_path(rr1, "result.data.reconnect_token") == "<missing>"); skt_close(re1)
-	core.run_command(core.Quit{}, SKT_UI); testing.expect_value(t, len(state.pending_confirmations), 1)
-	snap := skt_cmd(bridge, `{"type":"get_state"}`)
-	testing.expect(t, core.json_path(snap, "result.data.open_sessions.#") == "1" && core.json_path(snap, "result.data.open_sessions.0.id") == fmt.tprint(s1) && core.json_path(snap, "result.data.projects.#") == "1" && core.json_path(snap, "result.data.projects.0.cwd") == resolved("/tmp") && core.json_path(snap, "result.data.sessions.#") == "0" && core.json_path(snap, "result.data.pending_confirmations.#") == "0")
-	ctl, _ := skt_hello(env, core.socket_mint_token({kind = .Control}, context.temp_allocator))
-	testing.expect_value(t, core.json_path(skt_cmd(ctl, `{"type":"get_state"}`), "result.data.open_sessions.#"), "2")
-	core.run_command(core.Cancel_Confirmation{token = state.pending_confirmations[0].token}, SKT_UI)
-
-	// Panel commands, pi.session duplicate refusal, pi.status/question/waiting, and control pi_prompt/pi_reload.
-	testing.expect_value(t, core.json_path(skt_cmd(bridge, `{"type":"add_project","cwd":"/"}`), "result.error"), "not allowed for this caller")
-	testing.expect_value(t, core.json_path(skt_req(bridge, "p", fmt.tprintf(`{{"id":"p","v":1,"type":"panel.set","tab_id":%d,"panel":"x","rows":[]}}`, pitab + 100)), "result.error"), "not allowed for this caller")
-	testing.expect_value(t, core.json_path(skt_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"x"}`), "result.error"), "missing field rows")
-	testing.expect_value(t, core.json_path(skt_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"todos","rows":[{"text":"kept"}]}`), "result.ok"), "true")
-	testing.expect_value(t, core.json_path(skt_req(bridge, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"%s","session_file":"","cwd":"/"}}`, other_id)), "result.error"), "this pi session is open in another tab")
-	testing.expect_value(t, core.json_path(skt_req(bridge, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"abc-big","session_file":"%s","cwd":"%s"}}`, sess_path, env.dir)), "result.ok"), "true")
-	testing.expect_value(t, core.json_path(skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"question":true,"blockers":[]}`), "result.ok"), "true")
-	for core.titles_busy() do time.sleep(time.Millisecond); core.titles_tick()
-	_, pt, _ := core.find_tab(pitab)
-	testing.expect(t, !core.close_needs_confirm(pt^) && core.json_path(core.state_json(), "open_sessions.0.tabs.0.question") == "true")
-	testing.expect_value(t, core.json_path(skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"busy","waiting":false}`), "result.error"), "unknown agent busy")
-	skt_send(ctl, fmt.tprintf(`{{"id":"p1","v":1,"type":"command","command":{{"type":"pi_prompt","tab_id":%d,"text":"hello pi"}}}}`, pitab))
-	req := skt_recv(bridge); rep := skt_recv(ctl)
-	testing.expect(t, core.json_path(req, "type") == "pi.prompt" && core.json_path(rep, "result.pending") == "true")
-	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
-	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.ok"), "true")
-
-	// Issue #321 pi_rename: menu offer, immediate title/cache/TSV update with 0 bytes read, failed rename & refusal table.
-	rename_item :: proc() -> bool { menu.target = Menu_Session{pi_session_id = "abc-big", project_id = state.selected_project}; defer menu.target = nil; for it in menu_items() do if it.rename do return true; return false }
-	testing.expect(t, core.pi_rename_offered("abc-big") && rename_item() && len(state.sessions) == 1 && state.sessions[0].title == "Old title")
-	ver_before, bytes_before := state.version, core.title_bytes_read
-	skt_send(ctl, `{"id":"r1","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"  New shiny title  "}}`)
-	req = skt_recv(bridge); _ = skt_recv(ctl)
-	testing.expect(t, core.json_path(req, "type") == "pi.name" && core.json_path(req, "name") == "New shiny title")
-	f, oerr := os.open(sess_path, {.Write, .Append}); testing.expect_value(t, oerr, nil)
-	if oerr == nil { os.write_string(f, `{"type":"session_info","id":"s2","name":"New shiny title"}` + "\n"); os.close(f) }
-	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
-	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.ok"), "true")
-	os_sess := core.find_session(s1)
-	testing.expect(t, state.sessions[0].title == "New shiny title" && core.open_session_title(os_sess) == "New shiny title" && core.title_cached(sess_path, context.temp_allocator) == "New shiny title" && state.version > ver_before && core.title_bytes_read == bytes_before && strings.contains(skt_file(fmt.tprintf("%s/session-titles.tsv", env.dir)), "New shiny title"))
-	skt_send(ctl, `{"id":"r2","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"Nope"}}`)
-	req = skt_recv(bridge); _ = skt_recv(ctl)
-	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":false,"error":"pi is busy"}}}}`, core.json_path(req, "id")))
-	testing.expect(t, core.json_path(skt_recv(ctl), "result.error") == "pi is busy" && state.sessions[0].title == "New shiny title")
-	for rc in ([]struct { st, cmd, want: string }{
-		{`{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":true,"blockers":[]}`, fmt.tprintf(`{{"type":"pi_prompt","tab_id":%d,"text":"x"}}`, pitab), "pi is waiting for the user"},
-		{"", `{"type":"pi_rename","pi_session_id":"abc-big","name":"x"}`, "pi is busy: rename it once it is idle"},
-		{`{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":["sh1"]}`, `{"type":"pi_rename","pi_session_id":"abc-big","name":"x"}`, "pi is busy: rename it once it is idle"},
-		{`{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":[]}`, `{"type":"pi_rename","pi_session_id":"abc-big","name":"a\nb"}`, "the name must be one line, without control characters"},
-		{"", fmt.tprintf(`{{"type":"pi_rename","pi_session_id":"abc-big","name":"%s"}}`, strings.repeat("n", 81, context.temp_allocator)), "the name is too long (at most 80 characters)"},
-		{"", `{"type":"pi_rename","pi_session_id":"other","name":"x"}`, "this pi session is not open in a running pi tab here: open it, then rename it (or type /name in pi)"},
-	}) {
-		if rc.st != "" do skt_req(bridge, "b", rc.st)
-		testing.expect_value(t, core.json_path(skt_cmd(ctl, rc.cmd), "result.error"), rc.want)
-	}
-	testing.expect_value(t, core.json_path(skt_cmd(ctl, fmt.tprintf(`{{"type":"pi_reload","tab_id":%d}}`, pitab)), "result.needs_confirmation.by"), "user")
-
-	// Overlapping reconnect preserves status+panels ("reconnecting"); last disconnect clears them ("disconnected"); Tab_Exited revokes.
-	skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":false,"blockers":[]}`)
-	skt_send(ctl, fmt.tprintf(`{{"id":"w1","v":1,"type":"command","command":{{"type":"pi_wait_idle","tab_id":%d,"timeout_ms":5000}}}}`, pitab))
-	_ = skt_recv(bridge); _ = skt_recv(ctl)
-	new_b, _ := skt_hello(env, re_tok); skt_close(bridge)
-	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.error"), "the pi tab's bridge is reconnecting")
-	skt_req(ctl, "sync", `{"id":"sync","v":1,"type":"unsubscribe"}`); core.inbox_drain()
-	testing.expect(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.agent") == "working" && core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#") == "1")
-	skt_send(ctl, fmt.tprintf(`{{"id":"w2","v":1,"type":"command","command":{{"type":"pi_wait_idle","tab_id":%d,"timeout_ms":5000}}}}`, pitab))
-	_ = skt_recv(new_b); _ = skt_recv(ctl); skt_close(new_b)
-	testing.expect(t, core.json_path(skt_recv(ctl), "result.error") == "the pi tab's bridge disconnected" && skt_agent_is("unknown") && core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#") == "0")
-	testing.expect_value(t, core.json_path(skt_cmd(ctl, fmt.tprintf(`{{"type":"pi_wait_idle","tab_id":%d}}`, pitab)), "result.error"), "no bridge connected for this tab")
-	b_end, _ := skt_hello(env, re_tok)
-	core.run_command(core.Tab_Exited{tab_id = pitab})
-	testing.expect(t, skt_closed(b_end) && !core.pi_rename_offered("abc-big") && !rename_item()); skt_close(b_end)
-	b_dead, r_dead := skt_hello(env, re_tok); testing.expect_value(t, core.json_path(r_dead, "result.error"), "unknown token"); skt_close(b_dead)
-	skt_check(t)
-}
-
 // ---- 7. Claude token scope, process-tree ancestry, and revocation (docs/CLAUDE-TABS.md:838) ----
 
 @(test)
@@ -1165,5 +1053,116 @@ socket_app_and_concurrency_races :: proc(t: ^testing.T) {
 	d := time.tick_diff(time.tick_now(), autotest.wait_request_deadline)
 	testing.expect(t, autotest.failures == 0 && autotest.wait_request != 0 && d > 600 * time.Second && d <= 610 * time.Second)
 	app_fail_pending(tab, "the test ended", "tab_gone"); core.inbox_drain(); testing.expect_value(t, autotest.wait_request, u64(0))
+	skt_check(t)
+}
+
+@(test)
+socket_pi_bridge_lifecycle_and_rename :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	env := skt_begin(t, with_pi = true)
+	core.tk_env(t, "HOME", env.dir)
+	core.titles_clear()
+	testing.cleanup(t, proc(_: rawptr) { context.allocator = runtime.heap_allocator(); core.titles_clear(); menu.target = nil }, nil)
+	core.titles_load(env.dir)
+
+	// Prime >1 MiB .jsonl session file for Issue #321 immediate zero-read rename check.
+	sess_path := fmt.tprintf("%s/2026-10-30T10-00-00-000Z_abc-big.jsonl", env.dir)
+	{
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, `{{"type":"session","version":3,"id":"abc-big","cwd":"%s"}}` + "\n", env.dir)
+		pad := strings.repeat("x", 1000, context.temp_allocator)
+		for _ in 0 ..< 1100 do fmt.sbprintf(&b, `{{"type":"message","message":{{"role":"assistant","content":"%s"}}}}` + "\n", pad)
+		strings.write_string(&b, `{"type":"session_info","id":"s1","name":"Old title"}` + "\n")
+		testing.expect_value(t, os.write_entire_file(sess_path, transmute([]u8)strings.to_string(b)), nil)
+	}
+	fi, fi_err := os.stat(sess_path, context.temp_allocator); testing.expect(t, fi_err == nil)
+	_ = core.title_of(sess_path, fi.size, fi.modification_time, allocator = context.temp_allocator)
+	for core.titles_busy() do time.sleep(time.Millisecond); core.titles_tick()
+	testing.expect_value(t, core.title_cached(sess_path, context.temp_allocator), "Old title")
+
+	s1, pitab, env_tok := skt_pi_tab(t, env)
+	proj1 := state.selected_project
+	core.run_command(core.Add_Project{cwd = "/"}, SKT_UI)
+	s2, _, _ := skt_pi_tab(t, env)
+	core.run_command(core.Select_Project{project_id = proj1}, SKT_UI)
+	other_id := strings.clone(core.find_session(s2).pi_session_id, context.temp_allocator)
+	testing.expect(t, !strings.contains(core.state_json(), env_tok) && !core.pi_rename_offered("abc-big"))
+
+	// Single-use env token -> multi-use reconnect token (vs reusable script token); panel snapshot isolation.
+	bridge, r := skt_hello(env, env_tok)
+	re_tok := strings.clone(core.json_path(r, "result.data.reconnect_token"), context.temp_allocator)
+	testing.expect(t, len(re_tok) == 64 && re_tok != env_tok && core.json_path(r, "result.data.capabilities.#") == "4" && core.json_path(r, "result.data.capabilities.1") == "panels" && core.json_path(r, "result.data.tab_id") == fmt.tprint(pitab))
+	ea, ra := skt_hello(env, env_tok); testing.expect_value(t, core.json_path(ra, "result.error"), "unknown token"); skt_close(ea)
+	re1, rr1 := skt_hello(env, re_tok); testing.expect(t, core.json_path(rr1, "result.data.tab_id") == fmt.tprint(pitab) && core.json_path(rr1, "result.data.reconnect_token") == "<missing>"); skt_close(re1)
+	core.run_command(core.Quit{}, SKT_UI); testing.expect_value(t, len(state.pending_confirmations), 1)
+	snap := skt_cmd(bridge, `{"type":"get_state"}`)
+	testing.expect(t, core.json_path(snap, "result.data.open_sessions.#") == "1" && core.json_path(snap, "result.data.open_sessions.0.id") == fmt.tprint(s1) && core.json_path(snap, "result.data.projects.#") == "1" && core.json_path(snap, "result.data.projects.0.cwd") == resolved("/tmp") && core.json_path(snap, "result.data.sessions.#") == "0" && core.json_path(snap, "result.data.pending_confirmations.#") == "0")
+	ctl, _ := skt_hello(env, core.socket_mint_token({kind = .Control}, context.temp_allocator))
+	testing.expect_value(t, core.json_path(skt_cmd(ctl, `{"type":"get_state"}`), "result.data.open_sessions.#"), "2")
+	core.run_command(core.Cancel_Confirmation{token = state.pending_confirmations[0].token}, SKT_UI)
+
+	// Panel commands, pi.session duplicate refusal, pi.status/question/waiting, and control pi_prompt/pi_reload.
+	testing.expect_value(t, core.json_path(skt_cmd(bridge, `{"type":"add_project","cwd":"/"}`), "result.error"), "not allowed for this caller")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "p", fmt.tprintf(`{{"id":"p","v":1,"type":"panel.set","tab_id":%d,"panel":"x","rows":[]}}`, pitab + 100)), "result.error"), "not allowed for this caller")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"x"}`), "result.error"), "missing field rows")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "p", `{"id":"p","v":1,"type":"panel.set","panel":"todos","rows":[{"text":"kept"}]}`), "result.ok"), "true")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"%s","session_file":"","cwd":"/"}}`, other_id)), "result.error"), "this pi session is open in another tab")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "s", fmt.tprintf(`{{"id":"s","v":1,"type":"pi.session","pi_session_id":"abc-big","session_file":"%s","cwd":"%s"}}`, sess_path, env.dir)), "result.ok"), "true")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"question":true,"blockers":[]}`), "result.ok"), "true")
+	for core.titles_busy() do time.sleep(time.Millisecond); core.titles_tick()
+	_, pt, _ := core.find_tab(pitab)
+	testing.expect(t, !core.close_needs_confirm(pt^) && core.json_path(core.state_json(), "open_sessions.0.tabs.0.question") == "true")
+	testing.expect_value(t, core.json_path(skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"busy","waiting":false}`), "result.error"), "unknown agent busy")
+	skt_send(ctl, fmt.tprintf(`{{"id":"p1","v":1,"type":"command","command":{{"type":"pi_prompt","tab_id":%d,"text":"hello pi"}}}}`, pitab))
+	req := skt_recv(bridge); rep := skt_recv(ctl)
+	testing.expect(t, core.json_path(req, "type") == "pi.prompt" && core.json_path(rep, "result.pending") == "true")
+	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
+	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.ok"), "true")
+
+	// Issue #321 pi_rename: offered, immediate title/cache/TSV update with 0 bytes read, failed rename & refusal table.
+	testing.expect(t, core.pi_rename_offered("abc-big") && len(state.sessions) == 1 && state.sessions[0].title == "Old title")
+	ver_before, bytes_before := state.version, core.title_bytes_read
+	skt_send(ctl, `{"id":"r1","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"  New shiny title  "}}`)
+	req = skt_recv(bridge); _ = skt_recv(ctl)
+	testing.expect(t, core.json_path(req, "type") == "pi.name" && core.json_path(req, "name") == "New shiny title")
+	f, oerr := os.open(sess_path, {.Write, .Append}); testing.expect_value(t, oerr, nil)
+	if oerr == nil { os.write_string(f, `{"type":"session_info","id":"s2","name":"New shiny title"}` + "\n"); os.close(f) }
+	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":true}}}}`, core.json_path(req, "id")))
+	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.ok"), "true")
+	os_sess := core.find_session(s1)
+	testing.expect(t, state.sessions[0].title == "New shiny title" && core.open_session_title(os_sess) == "New shiny title" && core.title_cached(sess_path, context.temp_allocator) == "New shiny title" && state.version > ver_before && core.title_bytes_read == bytes_before && strings.contains(skt_file(fmt.tprintf("%s/session-titles.tsv", env.dir)), "New shiny title"))
+	skt_send(ctl, `{"id":"r2","v":1,"type":"command","command":{"type":"pi_rename","pi_session_id":"abc-big","name":"Nope"}}`)
+	req = skt_recv(bridge); _ = skt_recv(ctl)
+	skt_send(bridge, fmt.tprintf(`{{"id":"%s","v":1,"type":"result","result":{{"ok":false,"error":"pi is busy"}}}}`, core.json_path(req, "id")))
+	testing.expect(t, core.json_path(skt_recv(ctl), "result.error") == "pi is busy" && state.sessions[0].title == "New shiny title")
+	for rc in ([]struct { st, cmd, want: string }{
+		{`{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":true,"blockers":[]}`, fmt.tprintf(`{{"type":"pi_prompt","tab_id":%d,"text":"x"}}`, pitab), "pi is waiting for the user"},
+		{"", `{"type":"pi_rename","pi_session_id":"abc-big","name":"x"}`, "pi is busy: rename it once it is idle"},
+		{`{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":["sh1"]}`, `{"type":"pi_rename","pi_session_id":"abc-big","name":"x"}`, "pi is busy: rename it once it is idle"},
+		{`{"id":"b","v":1,"type":"pi.status","agent":"idle","waiting":false,"blockers":[]}`, `{"type":"pi_rename","pi_session_id":"abc-big","name":"a\nb"}`, "the name must be one line, without control characters"},
+		{"", fmt.tprintf(`{{"type":"pi_rename","pi_session_id":"abc-big","name":"%s"}}`, strings.repeat("n", 81, context.temp_allocator)), "the name is too long (at most 80 characters)"},
+		{"", `{"type":"pi_rename","pi_session_id":"other","name":"x"}`, "this pi session is not open in a running pi tab here: open it, then rename it (or type /name in pi)"},
+	}) {
+		if rc.st != "" do skt_req(bridge, "b", rc.st)
+		testing.expect_value(t, core.json_path(skt_cmd(ctl, rc.cmd), "result.error"), rc.want)
+	}
+	testing.expect_value(t, core.json_path(skt_cmd(ctl, fmt.tprintf(`{{"type":"pi_reload","tab_id":%d}}`, pitab)), "result.needs_confirmation.by"), "user")
+
+	// Overlapping reconnect preserves status+panels ("reconnecting"); last disconnect clears them ("disconnected"); Tab_Exited revokes.
+	skt_req(bridge, "b", `{"id":"b","v":1,"type":"pi.status","agent":"working","waiting":false,"blockers":[]}`)
+	skt_send(ctl, fmt.tprintf(`{{"id":"w1","v":1,"type":"command","command":{{"type":"pi_wait_idle","tab_id":%d,"timeout_ms":5000}}}}`, pitab))
+	_ = skt_recv(bridge); _ = skt_recv(ctl)
+	new_b, _ := skt_hello(env, re_tok); skt_close(bridge)
+	testing.expect_value(t, core.json_path(skt_recv(ctl), "result.error"), "the pi tab's bridge is reconnecting")
+	skt_req(ctl, "sync", `{"id":"sync","v":1,"type":"unsubscribe"}`); core.inbox_drain()
+	testing.expect(t, core.json_path(core.state_json(), "open_sessions.0.tabs.0.agent") == "working" && core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#") == "1")
+	skt_send(ctl, fmt.tprintf(`{{"id":"w2","v":1,"type":"command","command":{{"type":"pi_wait_idle","tab_id":%d,"timeout_ms":5000}}}}`, pitab))
+	_ = skt_recv(new_b); _ = skt_recv(ctl); skt_close(new_b)
+	testing.expect(t, core.json_path(skt_recv(ctl), "result.error") == "the pi tab's bridge disconnected" && skt_agent_is("unknown") && core.json_path(core.state_json(), "open_sessions.0.tabs.0.panels.#") == "0")
+	testing.expect_value(t, core.json_path(skt_cmd(ctl, fmt.tprintf(`{{"type":"pi_wait_idle","tab_id":%d}}`, pitab)), "result.error"), "no bridge connected for this tab")
+	b_end, _ := skt_hello(env, re_tok)
+	core.run_command(core.Tab_Exited{tab_id = pitab})
+	testing.expect(t, skt_closed(b_end) && !core.pi_rename_offered("abc-big")); skt_close(b_end)
+	b_dead, r_dead := skt_hello(env, re_tok); testing.expect_value(t, core.json_path(r_dead, "result.error"), "unknown token"); skt_close(b_dead)
 	skt_check(t)
 }

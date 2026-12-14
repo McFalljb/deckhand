@@ -7,6 +7,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import "core"
 
 Notification_Action :: enum u8 {
@@ -103,30 +104,12 @@ notification_on_event :: proc(ev: core.Event) {
 	})
 }
 
-@(private = "file")
-notification_save_draft_if_exists :: proc(tab_id: u64, item_id, text: string) {
-	if tab_id == 0 || item_id == "" || text == "" do return
-	_, tab, _ := find_tab(tab_id)
-	if tab == nil do return
-	for &it in tab.action_items {
-		if it.id == item_id {
-			action_item_save_reply_draft(tab_id, &it, text)
-			return
-		}
-	}
-}
-
 notification_finish_reply :: proc(tab_id: u64, item_id, user_text: string, working, ok: bool, err: string) {
 	if !ok {
-		notification_save_draft_if_exists(tab_id, item_id, user_text)
 		msg := err != "" ? err : "could not submit answer"
 		toast_show(fmt.tprintf("Action item reply failed: %s", msg), true)
 		app.redraw = true
 		return
-	}
-	action_item_delete_draft(tab_id, item_id)
-	if action_item_open() && action_item_ui.tab_id == tab_id && action_item_ui.item_id == item_id {
-		action_item_close(save_draft = false)
 	}
 	toast_show(working ? "Reply queued for end of turn" : "Reply sent", false)
 	app.redraw = true
@@ -167,16 +150,8 @@ notification_responses_tick :: proc() -> bool {
 // Closes overlays/pages that would obscure the navigated session or Jobs view.
 @(private = "file")
 notification_clear_overlays :: proc() {
-	if settings_page_shown() do settings_page_off()
-	usage_page_off()
-	deck.on = false
-	if action_item_open() do action_item_close(save_draft = true)
-	if peek_is_open() do peek_close()
 	if menu.open do menu_close()
-	switch state.focus_widget {
-	case "settings_page", "palette", "notifications", "settings", "shortcuts":
-		ui_do(core.Set_Focus{""})
-	}
+	if lua_overlay_focused() do ui_do(core.Set_Focus{""}) // a Lua dialog (ui/deckhand/root.lua)
 }
 
 // Submits an inline notification reply to an open free-text action item via Action_Item_Answer.
@@ -245,19 +220,16 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 		return false
 	}
 	if tab.status != .Running {
-		action_item_save_reply_draft(tab.id, item, resp.user_text)
 		toast_show("Reply not sent: that tab exited", true)
 		app.redraw = true
 		return false
 	}
 	if item.status != .Open {
-		action_item_save_reply_draft(tab.id, item, resp.user_text)
 		toast_show("Reply not sent: this question was already answered", true)
 		app.redraw = true
 		return false
 	}
 	if item.mode != .Open && !item.allow_free_text {
-		action_item_save_reply_draft(tab.id, item, resp.user_text)
 		toast_show("Reply not sent: this question requires choosing an option. Answer in Deckhand", true)
 		app.redraw = true
 		return false
@@ -265,7 +237,6 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 
 	cur_rev := item.rev > 0 ? item.rev : 1
 	if cur_rev != resp.action_item_rev {
-		action_item_save_reply_draft(tab.id, item, resp.user_text)
 		toast_show("The agent changed this question. Review it in Deckhand and answer again.", true)
 		app.redraw = true
 		return false
@@ -276,12 +247,12 @@ notification_handle_reply :: proc(resp: Notification_Response) -> bool {
 	working := tab.agent == .Working
 	notif_clear_early()
 	notif_replies.calling = true
-	r, rid := ui_send_user_cmd(core.Action_Item_Answer{
+	r, rid := notification_send_user_cmd(core.Action_Item_Answer{
 		tab_id  = tab_id,
 		item_id = item_id,
 		text    = resp.user_text,
 		rev     = resp.action_item_rev,
-	}, ACTION_ITEM_ANSWER_WAIT)
+	}, NOTIFICATION_ANSWER_WAIT)
 	notif_replies.calling = false
 	if !r.ok {
 		notif_clear_early()
@@ -336,7 +307,10 @@ notification_response_handle :: proc(resp: Notification_Response) -> bool {
 		}
 		if s.home do return false // stale/home session: ignore safely
 		notification_clear_overlays()
-		attention_go(resp.session_id)
+		if core.session_need(s) != core.NEED_NONE {
+			if tab := core.session_need_tab(s, core.session_need(s)); tab != nil && s.machine == 0 do ui_do(core.Focus_Tab{tab_id = tab.id})
+			else do ui_do(core.Focus_Session{session = s.id})
+		} else do ui_do(core.Focus_Session{session = s.id, reopen = true}) // a dead pi starts again
 		if resp.tab_id != 0 {
 			if ts, t, _ := find_tab(resp.tab_id); ts != nil && ts.id == resp.session_id && t != nil {
 				ui_do(core.Focus_Tab{tab_id = resp.tab_id})
@@ -349,14 +323,12 @@ notification_response_handle :: proc(resp: Notification_Response) -> bool {
 	if resp.kind == "job" || resp.job_id != "" {
 		notification_clear_overlays()
 		ui_do(core.Set_Left_Tab{tab = .Jobs})
-		if resp.job_id != "" do jobs_expand(resp.job_id)
 		app.redraw = true
 		return true
 	}
 	if resp.kind == "atlas" {
-		if peek_is_open() do peek_close()
-		if menu.open do menu_close()
-		atlas_page_open(.Chat)
+		notification_clear_overlays()
+		ui_do(core.Set_Home{open = true}) // Atlas (deckhand.atlas)
 		return true
 	}
 	return false
@@ -374,4 +346,28 @@ notification_responses_drain :: proc() -> bool {
 		handled = true
 	}
 	return handled
+}
+
+NOTIFICATION_ANSWER_WAIT :: 5 * time.Second
+
+// Sends a local-user command synchronously across both transports (in-process inbox and
+// separate-core socket) and returns its Result and request_id.
+@(private = "file")
+notification_send_user_cmd :: proc(cmd: core.Command, wait: time.Duration) -> (r: core.Result, request_id: u64) {
+	if !client.attached {
+		reply: core.Reply
+		request_id = core.inbox_submit(cmd, {kind = .UI}, &reply)
+		core.inbox_drain()
+		r = core.result_clone(reply.result, context.temp_allocator)
+		core.result_free(reply.result)
+		return
+	}
+	if client.sock != nil do return client_call_wait(cmd, wait)
+	client_facts()
+	id := client_next_id()
+	client_send_raw(core.window_msg_command(cmd, id))
+	for core.window_link_pump() {}
+	core.inbox_drain()
+	request_id = client.pending[id] or_else 0
+	return client_take_result(id), request_id
 }

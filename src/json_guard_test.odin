@@ -694,7 +694,6 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/web_http.odin", "web_ping_reply", "jg.parse_string", "", ""}, // a browser's channel 0 heartbeat ping (at most WEB_PING_MAX)
 		{"src/core/web_push.odin", "web_push_subscribe_parse", "jg.parse_string", "", ""}, // /api/push/subscribe body (at most WEB_BODY_MAX)
 		{"src/core/web_push.odin", "web_push_unsubscribe_parse", "jg.parse_string", "", ""}, // /api/push/unsubscribe body (at most WEB_BODY_MAX)
-		{"src/palette.odin", "investigate_apply_locked", "jg.unmarshal_string", "", ""},
 		{"src/core/update_core.odin", "release_parse", "jg.parse_string", "", ""}, // the network
 		{"src/core/json_store.odin", "json_store_decode", "jg.unmarshal_string", "", ""}, // Deckhand's own files (machines.json, web-devices.json, web_push_*.json, update.json, claude-hints.json), size-capped
 		{"src/core/holder_adopt.odin", "handover_parse", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
@@ -753,6 +752,9 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/uilua/package_load.odin", "package_from_json", "jg.parse_string", "", ""}, // the UI package over the config fd (UI_HOST_PACKAGE_MAX)
 		{"src/uilua/reload.odin", "host_terminal_tab", "jg.parse_string", "", ""}, // the tabs projection (the core's own)
 		{"src/uilua/host.odin", "host_state_load", "jg.parse_string", "", ""}, // saved ui.state (Deckhand's own file)
+		{"src/uilua/host.odin", "host_query_fn", "jg.parse_string", "", ""}, // deck.ui.choose's {component, provider} (the UI VM's own JSON)
+		{"src/uilua/inspect.odin", "host_winners_load", "jg.parse_string", "", ""}, // the pins (<data_dir>/ui/winners.json, UI_HOST_FILE_MAX)
+		{"src/core/ui_supervisor.odin", "ui_host_winners_json", "jg.parse_string", "", ""}, // the pins file (UI_HOST_FILE_MAX) for the host's config
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // a ui.event's args (in a headless line, UI_HOST_LINE_MAX)
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // the action's preset args (one Str, MAX_TEXT)
 		{"src/ui_host_bridge.odin", "ui_bridge_command", "jg.parse_string", "", ""}, // a bundled action's preset args (one Str, MAX_TEXT)

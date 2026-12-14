@@ -407,17 +407,17 @@ update_offer_flow :: proc(t: ^testing.T) {
 	testing.expect(t, core.upd.known && core.upd.current == "0.1.0")
 	// a check's answer: offered
 	core.run_command(core.Update_Checked{body = release_json("v0.1.1")})
-	testing.expect(t, core.upd.offered && update_bar_shows())
+	testing.expect(t, core.upd.offered && u_offer_shows())
 	testing.expect(t, core.upd.last_ok > 0)
 	sj := core.state_json()
 	testing.expect(t, strings.contains(sj, `"update":{"checks":true,"current":"0.1.0","phase":"none","available":true,"latest":"0.1.1"`), sj)
 	// Later hides; the same release again keeps it hidden; a newer one shows
 	core.run_command(core.Update_Later{}, U_UI)
-	testing.expect(t, !update_bar_shows())
+	testing.expect(t, !u_offer_shows())
 	core.run_command(core.Update_Checked{body = release_json("v0.1.1")})
-	testing.expect(t, !update_bar_shows(), "Later holds for the same version")
+	testing.expect(t, !u_offer_shows(), "Later holds for the same version")
 	core.run_command(core.Update_Checked{body = release_json("v0.1.2")})
-	testing.expect(t, update_bar_shows(), "a newer one shows again")
+	testing.expect(t, u_offer_shows(), "a newer one shows again")
 	// Skip: saved, not offered again
 	r := core.run_command(core.Update_Skip{}, U_UI)
 	testing.expect(t, r.ok)
@@ -458,9 +458,7 @@ update_download_refusals :: proc(t: ^testing.T) {
 	core.run_command(core.Update_Checked{body = release_json("v0.1.1")})
 	r = core.run_command(core.Update_Download{}, U_UI)
 	testing.expect(t, !r.ok && strings.contains(r.error, "cannot write"), r.error)
-	msg, parts := update_bar_parts()
-	testing.expect(t, strings.contains(msg, "cannot write"), msg)
-	for p in parts do testing.expect(t, p != .Update, "no Update button where it cannot install")
+	testing.expect(t, strings.contains(core.update_view().cannot, "cannot write"), core.update_view().cannot)
 	// an installable place, but this build's key is the placeholder (not test mode)
 	core.run_command(core.Update_Env{version = "0.1.0", bundle = "/Applications/Deckhand.app"})
 	core.upd.phase = .None
@@ -671,22 +669,6 @@ update_check_keeps_ready :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.upd.staged, "/x/.deckhand-update-0.1.1.app")
 }
 
-// 9. Install waits for the job sheet's unsaved changes, as Quit does.
-@(test)
-update_install_respects_job_sheet :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	u_reset()
-	defer u_reset()
-	defer job_sheet = {}
-	core.run_command(core.Update_Env{version = "0.1.0", bundle = "/nonexistent/Deckhand.app"})
-	core.run_command(core.Update_Checked{body = release_json("v0.1.1")})
-	core.upd.phase = .Ready
-	core.update_set_staged_for_test("/nonexistent/.deckhand-update-0.1.1.app")
-	job_sheet.open = true
-	job_sheet.start = "not what the sheet holds"
-	r := core.run_command(core.Update_Install{}, U_UI)
-	testing.expect(t, !r.ok && strings.contains(r.error, "job sheet"), r.error)
-}
 
 // The install-time check also refuses anything writable by group or others.
 @(test)
@@ -748,4 +730,13 @@ update_effects_wording :: proc(t: ^testing.T) {
 		testing.expectf(t, got == c.want, "case %d: %q", i, got)
 		testing.expectf(t, !strings.contains(got, "restart"), "case %d: %q", i, got)
 	}
+}
+
+// What an update offer shows now (the core's update view): downloading or installed, or offered
+// and not put off.
+@(private = "file")
+u_offer_shows :: proc() -> bool {
+	u := core.update_view()
+	if u.phase == .Downloading || u.phase == .Installed do return true
+	return u.offered && !u.dismissed
 }

@@ -3,17 +3,12 @@ package main
 // The Surface & Layer Registry (docs/programmable-ide/W01-ARCHITECTURE.md §5): one committed
 // record per frame of where each view's surface is (terminal, editor, browser...), which Clay
 // render commands each layer paints, what a point hits (topmost layer first, stopping at a layer
-// that blocks those below), and the focus order. It replaces three hand-kept copies of one
-// ordering: the paint split (FRAME_OVERLAY_NAMES, main.odin), the hit chain (ui_hit) and the
-// geometry read back from named Clay elements (ui_pane_rects).
+// that blocks those below), and the focus order: the one record of the paint split, the hit order
+// and the panes' geometry.
 //
-// W01 runs it in shadow (§5.6): surface_registry_shadow fills it each frame from today's names
-// (pid(p, "pane_body"), "panes", FRAME_OVERLAY_NAMES, ui_hits) and nothing reads it yet, so what
-// the window draws and hits is unchanged. In shadow a layer's own hit test is still the legacy
-// proc of what it shows (Hit_Region.resolve: picker_hit, peek_hit...); which layer gets the point
-// and what blocks what is the registry's. Those resolvers read the pointer as ui_hit does, so in
-// shadow surface_hit(x, y) means "at the current pointer". W02–W04 switch the consumers; W14
-// deletes the names.
+// Since the W14 cutover the Lua tree (ui_tree.odin) fills it every frame and the window reads
+// it: where each surface draws, what a point hits, the focus order; the host's protected overlays
+// (ui_bridge_host_overlays) are layers of it too.
 //
 // surface_registry_check runs the §5.4 invariants (each frame in test builds), and
 // surface_counters counts the branches they guard (AGENTS.md rule 5).
@@ -65,7 +60,6 @@ Layer_Entry :: struct {
 	alpha:            f32, // peek fade etc.
 	surfaces:         bool, // paint_layers calls draw_surfaces(layer, owner) after its range
 	z_max:            i16, // the last Clay zIndex its range takes (0: its layer's last)
-	resolve:          proc() -> Hit, // shadow: its legacy hit test (a region over the window)
 }
 
 Hit_Region :: struct {
@@ -75,13 +69,11 @@ Hit_Region :: struct {
 	order:      u32, // paint order: a later region is above an earlier one
 	node:       uiir.Node_Id,
 	event:      uiir.Action_Ref,
-	legacy:     Hit, // only during migration
 	pane:       u64, // != 0: hit only when the pane under the point (hit_pane's) is this one
 	tip:        string,
 	cursor:     u8,
 	owner:      uiir.Node_Id, // the layer entry it belongs to (its owner)
 	entry:      i32, // its index in layers (commit)
-	resolve:    proc() -> Hit, // shadow: a legacy hit test; nil from it falls through to below
 }
 
 Surface_Registry :: struct {
@@ -95,7 +87,7 @@ Surface_Registry :: struct {
 	// beyond §5.1
 	win:         [4]f32,
 	cmds_len:    i32,
-	elements:    map[uiir.Node_Id]clay.ElementId, // shadow: nodes named by today's Clay ids
+	elements:    map[uiir.Node_Id]clay.ElementId, // nodes and the Clay elements laid out for them
 	node_rects:  map[uiir.Node_Id][4]f32, // rects given directly (native surfaces, focus nodes)
 	pending:     [dynamic]Layer_Entry, // layer_open's, placed by commit
 	claims:      map[u32]int, // a Clay element id that starts a pending layer -> its index
@@ -315,10 +307,10 @@ surface_forget :: proc(view: u64) {
 
 // Brackets a floating element: commit gives the layer the render commands from the owner's
 // first one (or a layer_claim'ed element's) on.
-layer_open :: proc(layer: Layer, owner: uiir.Node_Id, modal, scrim: bool, blocks_below := false, alpha: f32 = 1, surfaces := false, z_max: i16 = 0, resolve: proc() -> Hit = nil) {
+layer_open :: proc(layer: Layer, owner: uiir.Node_Id, modal, scrim: bool, blocks_below := false, alpha: f32 = 1, surfaces := false, z_max: i16 = 0) {
 	surface_registry_alloc()
 	r := &surface_registry
-	append(&r.pending, Layer_Entry{layer = layer, owner = owner, modal = modal, scrim = scrim, blocks_below = blocks_below, alpha = alpha, surfaces = surfaces, z_max = z_max, resolve = resolve})
+	append(&r.pending, Layer_Entry{layer = layer, owner = owner, modal = modal, scrim = scrim, blocks_below = blocks_below, alpha = alpha, surfaces = surfaces, z_max = z_max})
 	append(&r.open_stack, len(r.pending) - 1)
 	layer_claim(owner)
 }
@@ -406,7 +398,6 @@ surface_registry_commit :: proc(cmds: clay.ClayArray(clay.RenderCommand)) {
 			}
 			e.rect = rect_meet(e.rect, r.win)
 		}
-		if e.resolve != nil do append(&r.hits, Hit_Region{rect = r.win, clip = e.rect, has_clip = true, layer = e.layer, order = u32(len(r.hits)), owner = e.owner, resolve = e.resolve})
 	}
 
 	// hit regions into their layers (one whose layer did not paint goes)
@@ -472,11 +463,6 @@ surface_hit_at :: proc(x, y: f32, resolve: bool) -> (^Hit_Region, int) {
 				hp := pane_at(x, y)
 				if hp == nil do hp = core.focused_pane()
 				if hp == nil || hp.id != h.pane do continue
-			}
-			if h.resolve != nil && resolve {
-				got := h.resolve()
-				if got == nil do continue
-				h.legacy = got
 			}
 			return h, e
 		}
@@ -623,139 +609,4 @@ surface_registry_report :: proc(msg: string) {
 	reported[strings.clone(msg, heap)] = {}
 	fmt.eprintln("surface registry:", msg)
 	if core.autotest_active do script_fail("surface registry:", msg)
-}
-
-// ---- W01 shadow: filled from today's names, read by nothing yet (§5.6) ----
-
-@(private = "file")
-Shadow_Layer :: struct {
-	names:   []string,
-	z:       i16,
-	blocks:  bool,
-	scrim:   bool,
-	resolve: proc() -> Hit,
-}
-
-@(private = "file")
-shadow_nothing :: proc() -> Hit {return nil}
-
-@(private = "file")
-shadow_kind :: proc(tab: ^core.Tab) -> uiir.Surface_Kind {
-	if tab == nil do return .None
-	#partial switch _ in tab.kind {
-	case core.Editor_Tab:   return .Editor
-	case core.Changes_Tab:  return .Diff
-	case core.Markdown_Tab: return .Markdown
-	case core.Browser_Tab:  return .Browser
-	case core.App_Tab:      return .App
-	}
-	return .Terminal
-}
-
-// This frame's registry from the layout just made (frame(), after ui_pane_rects).
-surface_registry_shadow :: proc(cmds: clay.ClayArray(clay.RenderCommand), w, h: f32) {
-	surface_registry_begin(ui_layout_pass)
-	r := &surface_registry
-	r.win = {0, 0, w, h}
-
-	// the chrome: ui_hit's chain under the overlays, the layout-registered controls between the
-	// toolbar and the rest (as ui_hit tries them)
-	hit_add({rect = r.win, clip = r.win, has_clip = true, owner = REG_CHROME_NODE, resolve = ui_hit_rest})
-	cs := core.cur()
-	for e in ui_hits {
-		d := clay.GetElementData(e.id)
-		if !d.found do continue
-		b := d.boundingBox
-		clip := r.win
-		if e.clip_id.id != 0 {
-			cd := clay.GetElementData(e.clip_id)
-			if !cd.found do continue
-			cb := cd.boundingBox
-			clip = rect_meet(clip, {cb.x, cb.y, cb.width, cb.height})
-		}
-		if e.pane_id != 0 && cs != nil {
-			if p := core.session_pane(cs, e.pane_id); p != nil && p.frame.z > 0 do clip = rect_meet(clip, p.frame)
-		}
-		hit_add({rect = {b.x, b.y, b.width, b.height}, clip = clip, has_clip = true, owner = REG_CHROME_NODE, legacy = e.hit, pane = e.pane_id, tip = e.tip})
-	}
-	hit_add({rect = r.win, clip = r.win, has_clip = true, owner = REG_CHROME_NODE, resolve = toolbar_hit})
-
-	// the overlays: FRAME_OVERLAY_NAMES's, blocking where ui_hit's chain stops
-	pop := z_for_popover()
-	shadow := [?]Shadow_Layer {
-		{names = {"tab_drop"}, z = 7},
-		{names = {"tab_ghost"}, z = 7},
-		{names = {"palette_scrim"}, z = Z_MODAL, blocks = true, scrim = true, resolve = palette_hit},
-		{names = {"ed_outline_shadow", "ed_outline"}, z = Z_POPOVER},
-		{names = {"menu_shadow", "menu"}, z = pop, blocks = true, resolve = menu_hit},
-		{names = {"picker_shadow", "picker"}, z = pop, blocks = true, resolve = picker_hit},
-		{names = {"settings_shadow", "settings_pop"}, z = Z_POPOVER, blocks = true, resolve = settings_hit},
-		{names = {"bell_shadow", "bell_pop"}, z = Z_POPOVER, blocks = true, resolve = bell_hit},
-		{names = {"sheet_scrim"}, z = Z_MODAL, blocks = true, scrim = true, resolve = sheet_hit},
-		{names = {"setup_scrim"}, z = Z_MODAL, blocks = true, scrim = true, resolve = setup_hit},
-		{names = {"jobsheet_scrim"}, z = Z_MODAL, blocks = true, scrim = true, resolve = job_sheet_hit},
-		{names = {"act_scrim"}, z = Z_MODAL, blocks = true, scrim = true, resolve = action_item_hit},
-		{names = {"peek_scrim"}, z = PEEK_Z_SCRIM, blocks = true, scrim = true, resolve = peek_hit},
-		{names = {"files_pane_drop"}, z = 19},
-		{names = {"files_drag"}, z = Z_MODAL},
-		{names = {"linktip"}, z = Z_TOOLTIP},
-		{names = {"toast"}, z = Z_TOAST},
-		{names = {"tooltip"}, z = Z_TOOLTIP},
-		{names = {"pg_tooltip"}, z = Z_TOOLTIP},
-		{names = {"mod_prompt_scrim"}, z = Z_MODAL_PROMPT, blocks = true, scrim = true, resolve = shadow_nothing},
-	}
-	for s in shadow {
-		owner := shadow_node(clay.ID(s.names[0]))
-		if s.names[0] == "peek_scrim" {
-			// (peek_progress only while it shows, as frame() calls it: it notes the fade's frames)
-			alpha := peek_is_open() ? peek_progress() : 1
-			layer_open(.Modal, owner, true, true, blocks_below = true, alpha = alpha, surfaces = true, z_max = PEEK_Z_BOX, resolve = s.resolve)
-		} else {
-			layer_open(layer_of_z(s.z), owner, s.blocks, s.scrim, blocks_below = s.blocks, surfaces = s.names[0] == "setup_scrim", resolve = s.resolve)
-		}
-		for name in s.names[1:] do layer_claim(shadow_node(clay.ID(name)))
-		layer_close()
-	}
-	// a terminal's find bar, above the terminals (term_search_overlay_start's)
-	if vs := core.cur_view(); vs != nil {
-		find_bar :: proc(p: ^core.Pane) {
-			if t := pane_view(p); t != nil && t.search.open {
-				layer_open(.Chrome_Over, shadow_node(pidi(p, "term_find_shadow", 0)), false, false)
-				layer_claim(shadow_node(pid(p, "term_find_bar")))
-				layer_close()
-			}
-		}
-		if len(vs.panes) > 1 {
-			for &p in vs.panes do find_bar(&p)
-		} else if p := core.session_focused_pane(vs); p != nil do find_bar(p)
-	}
-
-	// the surfaces: each pane's shown tab, and a peek's (a mirror: it takes no keys). Where
-	// main.odin draws one pane alone (pane_draw): a session with no panes (its implicit pane,
-	// s.active_tab at app.pane: ui_terminal_rect's element) or another machine's (its focused pane)
-	if cs != nil && len(cs.panes) > 0 {
-		for &p in cs.panes {
-			if p.active == 0 do continue
-			_, tab, _ := find_tab(p.active)
-			surface_place(p.active, shadow_kind(tab), shadow_node(pid(&p, "pane_body")), p.id, .Surfaces, true, frame_node = shadow_node(pid(&p, "pane")))
-		}
-	} else if vs := core.cur_view(); vs != nil {
-		if p := core.session_focused_pane(vs); p != nil && p.active != 0 {
-			body := pid(p, "pane_body")
-			if len(vs.panes) == 0 && clay.GetElementData(pid(p, "terminal")).found do body = pid(p, "terminal")
-			_, tab, _ := find_tab(p.active)
-			surface_place(p.active, shadow_kind(tab), shadow_node(body), p.id, .Surfaces, true, frame_node = shadow_node(pid(p, "pane")))
-		}
-	}
-	if v := peek_view(); v != nil && peek_is_open() do surface_place(v.tab_id, .Terminal, shadow_node(clay.ID("peek_term")), 0, .Modal, false)
-	for i := len(r.surfaces) - 1; i >= 0; i -= 1 {
-		if i >= len(r.surfaces) do continue
-		if s, _, _ := find_tab(r.surfaces[i].view); s == nil do surface_forget(r.surfaces[i].view)
-	}
-
-	surface_registry_commit(cmds)
-	if d := clay.GetElementData(clay.ID("panes")); d.found {
-		b := d.boundingBox
-		r.centre = {b.x, b.y, b.width, b.height}
-	}
 }

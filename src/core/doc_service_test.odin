@@ -1045,3 +1045,48 @@ doc_job_owner_is_not_its_run_target :: proc(t: ^testing.T) {
 	_, err := job_owner_reassign(JOB_NOTE, "~/no/such/project")
 	testing.expect(t, err != "")
 }
+
+// The core's own batch from the file (a reload, a clean document following its file) reaches a
+// view as a doc.patch that says the document is saved at that revision: never as unsaved core
+// text (a view that took it so would refuse the next change on disk as a conflict). An edit's
+// patch says unsaved, as before.
+@(test)
+doc_patch_from_disk_says_saved :: proc(t: ^testing.T) {
+	dir, a := doc_env(t)
+	context.allocator = a
+	@(static) seen: [dynamic]Doc_Patch_Msg
+	clear(&seen)
+	saved_hook := doc_patch_hook
+	defer doc_patch_hook = saved_hook
+	doc_patch_hook = proc(d: ^Doc, b: ^Doc_Batch) {
+		m, ok := doc_patch_parse(doc_patch_json(d, b))
+		if ok do append(&seen, m)
+	}
+	f := strings.concatenate({dir, "/f.md"}, context.temp_allocator)
+	tk_write(f, "one\n")
+	id, _ := opened(t, {path = f, attach = true})
+	d := doc_find(Doc_Id(id))
+	if !testing.expect(t, d != nil) do return
+	// an edit: unsaved
+	testing.expect(t, edit(id, d.rev, `{"at":0,"del":0,"ins":"x"}`).ok)
+	if testing.expect_value(t, len(seen), 1) do testing.expect(t, seen[0].dirty && seen[0].saved_rev < seen[0].rev, "an edit's patch: unsaved")
+	// a reload (confirmed: the edit is unsaved): the file's text, saved at its revision
+	rr := run_command(Doc_Reload{doc_id = id}, DOC_UI)
+	rr = run_command(Doc_Reload{doc_id = id, confirm = rr.confirm_token}, DOC_UI)
+	testing.expectf(t, rr.ok, "%v", rr)
+	if testing.expect_value(t, len(seen), 2) do testing.expectf(t, !seen[1].dirty && seen[1].saved_rev == seen[1].rev && seen[1].rev == d.rev, "a reload's patch: saved (%v)", seen[1])
+	testing.expect(t, !doc_dirty(d), "clean after the reload")
+	// the file changes under a clean document: it follows, and says saved
+	time.sleep(2 * time.Millisecond)
+	tk_write(f, "two\n")
+	testing.expect(t, doc_poll_disk(d), "followed the file")
+	if testing.expect_value(t, len(seen), 3) do testing.expectf(t, !seen[2].dirty && seen[2].saved_rev == seen[2].rev && seen[2].rev == d.rev, "a follow's patch: saved (%v)", seen[2])
+	testing.expect(t, !doc_dirty(d) && d.saved_rev == d.rev, "clean after following")
+	// a refused replacement (not UTF-8) leaves the saved state as it was
+	before_saved, before_base := d.saved_rev, d.saved_is_base
+	ok, _ := doc_replace_text(d, "\xff\xfe", {kind = .Core, caller = {kind = .Internal}}, from_disk = true)
+	testing.expect(t, !ok, "not UTF-8: refused")
+	testing.expect(t, d.saved_rev == before_saved && d.saved_is_base == before_base, "refused: the saved state unchanged")
+	delete(seen)
+	seen = {}
+}

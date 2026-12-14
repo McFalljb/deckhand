@@ -354,9 +354,9 @@ pi_reload_dispatch_idempotence_and_callers :: proc(t: ^testing.T) {
 	r_status(shells, .Idle, blockers = {"shell sh1: npm test", "subagent review"})
 	r_tab(nob).agent = .Unknown
 	r_changed("/home/.pi/agent/settings.json")
-	testing.expect_value(t, reload_counts(false), Reload_Counts{idle = 1, busy = 2, no_bridge = 1})
-	msg, can := reload_message(false)
-	testing.expect(t, msg == "pi settings changed — Reload 1 idle tab · 2 busy when idle" && can && reload_bar_shows(), msg)
+	testing.expect_value(t, core.reload_counts(false), core.Reload_Counts{idle = 1, busy = 2, no_bridge = 1})
+	msg, can := core.reload_message(false)
+	testing.expect(t, msg == "pi settings changed — Reload 1 idle tab · 2 busy when idle" && can && core.reload_bar_shows(), msg)
 
 	// Blocker confirmation -> idle sent, busy & shells queued
 	r := core.run_command(core.Pi_Reload_All{only_changed = true}, R_UI)
@@ -365,7 +365,7 @@ pi_reload_dispatch_idempotence_and_callers :: proc(t: ^testing.T) {
 	r = core.run_command(core.Pi_Reload_All{only_changed = true, confirm = r.confirm_token}, R_UI)
 	testing.expect(t, r.ok && r.data == fmt.tprintf(`{{"reloading":[%d],"queued":[%d,%d],"no_bridge":[%d]}}`, idle, busy, shells, nob), r.data)
 	testing.expect(t, r_tab(idle).reload.step == .Reload_Kicked && r_tab(busy).reload.queued == .Reload && r_tab(shells).reload.note == "waits for shell sh1: npm test" && r_tab(nob).reload.queued == .None, "queued states")
-	msg, can = reload_message(false)
+	msg, can = core.reload_message(false)
 	testing.expect(t, msg == "Reloading pi — 2 tabs wait until idle" && !can, msg)
 
 	// Double-kick idempotence: status + stray Reload_Kick before/during/after send at most 1 request
@@ -398,10 +398,10 @@ pi_reload_dispatch_idempotence_and_callers :: proc(t: ^testing.T) {
 
 	// Later hides bar & drops queue; next change re-shows; no-blocker reload executes without confirm
 	core.run_command(core.Pi_Reload_Later{}, R_UI)
-	testing.expect(t, r_tab(busy).reload.queued == .None && !reload_bar_shows(), "Later dropped queue")
+	testing.expect(t, r_tab(busy).reload.queued == .None && !core.reload_bar_shows(), "Later dropped queue")
 	r_changed("/home/.pi/agent/extensions/x.ts")
 	r_status(busy, .Idle)
-	testing.expect(t, reload_bar_shows() && core.run_command(core.Pi_Reload_All{only_changed = true}, R_UI).ok, "immediate reload without blockers")
+	testing.expect(t, core.reload_bar_shows() && core.run_command(core.Pi_Reload_All{only_changed = true}, R_UI).ok, "immediate reload without blockers")
 
 	// Caller authority: Control always user-confirmed even under Auto; Script obeys Auto; single Pi_Reload names blockers
 	cids := r_reset(t, "alpha", "beta")
@@ -432,12 +432,12 @@ pi_reload_version_drift_and_reprobe :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.pkg_version(pkg), "1.0.0")
 
 	core.reload_tick()
-	testing.expect(t, state.reload.pi_version == "1.0.0" && r_tab(ids[0]).reload.version == "1.0.0" && !restart_bar_shows(), "initial version")
+	testing.expect(t, state.reload.pi_version == "1.0.0" && r_tab(ids[0]).reload.version == "1.0.0" && !core.restart_bar_shows(), "initial version")
 	r_w(pkg, `{"name":"pi","version":"1.10.0"}`)
 	core.reload_poll()
-	testing.expect(t, core.reload_flush(r_far()) && state.reload.pi_version == "1.10.0" && core.reload_outdated(r_tab(ids[0])) && restart_bar_shows(), "version drift")
+	testing.expect(t, core.reload_flush(r_far()) && state.reload.pi_version == "1.10.0" && core.reload_outdated(r_tab(ids[0])) && core.restart_bar_shows(), "version drift")
 	r_status(ids[1], .Working)
-	msg, can := reload_message(true)
+	msg, can := core.reload_message(true)
 	testing.expect(t, msg == "pi updated to 1.10.0 — Restart 1 idle tab · 1 busy when idle" && can, msg)
 
 	// New tab picks up new version
@@ -480,7 +480,7 @@ pi_reload_version_drift_and_reprobe :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	testing.expect(t, r_tab(ids[1]).reload.note == "not restarted: pi has not reported its session file" && r_tab(ids[1]).reload.queued == .None && len(r_sends) == 2, "no session_file")
 	core.run_command(core.Pi_Reload_Later{restart = true}, R_UI)
-	testing.expect(t, !restart_bar_shows(), "Later hides restart bar")
+	testing.expect(t, !core.restart_bar_shows(), "Later hides restart bar")
 
 	// Reprobe when DECKHAND_PI_PACKAGE moves
 	pkg2 := fmt.tprintf("%s/b.json", dir)
@@ -552,11 +552,11 @@ claude_reload_classify_sources_and_save :: proc(t: ^testing.T) {
 	// settings_after_save before any Claude tab exists: live silent, global CLAUDE.md shows info bar
 	core.settings_after_save(0, fmt.tprintf("%s/settings.json", cfg))
 	core.claude_reload_flush(r_far())
-	testing.expect(t, len(state.reload.claude.changed) == 0 && !claude_bar_shows(false), "live save silent")
+	testing.expect(t, len(state.reload.claude.changed) == 0 && !core.claude_bar_shows(false), "live save silent")
 	core.settings_after_save(0, fmt.tprintf("%s/CLAUDE.md", cfg))
 	core.claude_reload_flush(r_far())
-	msg, can := claude_reload_message(false)
-	testing.expect(t, state.reload.claude.from_save && claude_bar_shows(false) && msg == "Claude Code settings changed — new Claude tabs use it" && !can, msg)
+	msg, can := core.claude_reload_message(false)
+	testing.expect(t, state.reload.claude.from_save && core.claude_bar_shows(false) && msg == "Claude Code settings changed — new Claude tabs use it" && !can, msg)
 
 	// Running Claude tab: commands poll, enabledPlugins (key order, broken JSON, local, note_save), nested rules save
 	core.claude_reload_watch_reset()
@@ -573,7 +573,7 @@ claude_reload_classify_sources_and_save :: proc(t: ^testing.T) {
 	r_w(user, `{"model":"yy","enabledPlugins":{"a@m":true}}`)
 	r_w(fmt.tprintf("%s/.claude/commands/c.md", proj), "do it\n")
 	core.claude_reload_poll_now()
-	testing.expect(t, len(state.reload.claude.changed) == 1 && slice.contains(state.reload.claude.changed[:], fmt.tprintf("%s/.claude/commands", proj)) && tb.reload.stale && claude_bar_shows(false) && !reload_bar_shows(), "commands poll shows Claude bar only")
+	testing.expect(t, len(state.reload.claude.changed) == 1 && slice.contains(state.reload.claude.changed[:], fmt.tprintf("%s/.claude/commands", proj)) && tb.reload.stale && core.claude_bar_shows(false) && !core.reload_bar_shows(), "commands poll shows Claude bar only")
 
 	// enabledPlugins diff, key-order invariance, broken JSON ignored, local settings, note_save
 	core.run_command(core.Claude_Reload_Later{})
@@ -637,21 +637,21 @@ claude_reload_restart_policy_and_all :: proc(t: ^testing.T) {
 	cr_report(busy, "0c1a0de0-aaaa-4222-8333-444455556662", "submitted")
 	core.claude_reload_tick()
 
-	// Nothing changed: changed refused, restart_all_claude offered & POP_ACTIONS wired
-	testing.expect(t, !claude_bar_shows(false) && !core.run_command(core.Claude_Restart_Changed{}, R_UI).ok, "nothing changed")
-	testing.expect(t, action_ok("restart_all_claude") && !action_ok("restart_changed_claude") && POP_ACTIONS[.Restart_Claude] == "restart_all_claude", "action availability")
+	// Nothing changed: changed refused, restart_all_claude offered
+	testing.expect(t, !core.claude_bar_shows(false) && !core.run_command(core.Claude_Restart_Changed{}, R_UI).ok, "nothing changed")
+	testing.expect(t, action_ok("restart_all_claude") && !action_ok("restart_changed_claude"), "action availability")
 	testing.expect(t, strings.contains(core.command_spec("claude_restart_changed").args, "all?"), "spec has all?")
 
 	// Scoped watch + Later + message
 	testing.expect(t, core.run_command(core.Claude_Reload_Watch{paths = {fmt.tprintf("%s/CLAUDE.md", cfg)}, scopes = {""}}).ok)
-	msg, can := claude_reload_message(false)
+	msg, can := core.claude_reload_message(false)
 	testing.expect(t, msg == "Claude Code settings changed — Restart 1 idle Claude tab · 1 busy when idle" && can, msg)
 	core.run_command(core.Claude_Reload_Later{})
 	for &x in core.find_session(sess).tabs do x.reload.stale = false
 	core.run_command(core.Claude_Reload_Watch{paths = {"/elsewhere/CLAUDE.md"}, scopes = {"/elsewhere"}})
-	testing.expect(t, !claude_bar_shows(false), "other folder ignored")
+	testing.expect(t, !core.claude_bar_shows(false), "other folder ignored")
 	core.run_command(core.Claude_Reload_Watch{paths = {fmt.tprintf("%s/CLAUDE.md", proj)}, scopes = {proj}})
-	testing.expect(t, claude_bar_shows(false), "project scope re-shows")
+	testing.expect(t, core.claude_bar_shows(false), "project scope re-shows")
 
 	// Confirmed restart: idle restarts with --resume + user flags; busy queued & held while typing; no-session untouched
 	r := core.run_command(core.Claude_Restart_Changed{}, R_UI)
@@ -771,13 +771,13 @@ claude_reload_version_and_silent_subagent :: proc(t: ^testing.T) {
 	cr_report(other, "0c1a0de0-aaaa-4222-8333-444455556672", "submitted")
 	core.claude_reload_tick(); core.claude_reload_poll_now(); core.claude_reload_tick()
 	_, tb, _ := core.find_tab(id)
-	testing.expect(t, state.reload.claude.version == "2.1.300" && tb.reload.version == "2.1.300" && !claude_bar_shows(true), "initial version")
+	testing.expect(t, state.reload.claude.version == "2.1.300" && tb.reload.version == "2.1.300" && !core.claude_bar_shows(true), "initial version")
 	os.remove(link); os.symlink(fmt.tprintf("%s/2.1.301", vers), link)
 	core.claude_reload_poll_now()
-	msg, can := claude_reload_message(true)
+	msg, can := core.claude_reload_message(true)
 	testing.expect(t, state.reload.claude.version == "2.1.301" && core.claude_reload_outdated(tb) && strings.has_prefix(msg, "Claude Code updated to 2.1.301") && can, msg)
 	core.run_command(core.Claude_Reload_Later{update = true})
-	testing.expect(t, !claude_bar_shows(true), "Later hides update")
+	testing.expect(t, !core.claude_bar_shows(true), "Later hides update")
 	state.reload.claude.update_dismissed = false
 	ru := core.run_command(core.Claude_Restart_Changed{update = true}, R_UI)
 	os.remove(args)
@@ -795,13 +795,13 @@ claude_reload_version_and_silent_subagent :: proc(t: ^testing.T) {
 	rc := core.run_command(core.Claude_Restart_Changed{}, R_UI)
 	testing.expect(t, core.run_command(core.Claude_Restart_Changed{confirm = rc.confirm_token}, R_UI).ok)
 	testing.expect_value(t, core.run_command(core.Claude_Restart_Anyway{tab_id = id}, R_UI).error, "this tab's restart waits until it is idle (a subagent runs)")
-	ts, _ := claude_reload_silent_tab(false)
+	ts, _ := core.claude_reload_silent_tab(false)
 	testing.expect(t, ts == nil && !strings.contains(core.web_bars_json(), "claude_restart_anyway"), "not stale yet")
 	when core.TEST_HOOKS { core.claude_agents_clock_skew = core.CLAUDE_AGENT_STALE + 5 * time.Minute }
 	core.claude_reload_tick()
 	_, tb, _ = core.find_tab(id)
 	why: string
-	ts, why = claude_reload_silent_tab(false)
+	ts, why = core.claude_reload_silent_tab(false)
 	wb := core.web_bars_json()
 	testing.expect(t, tb.status == .Running && tb.reload.queued == .Restart && ts != nil && ts.id == id && why == "a subagent silent for 2h 05m", why)
 	testing.expect(t, strings.contains(wb, fmt.tprintf(`{{"label":"Restart anyway","command":{{"type":"claude_restart_anyway","tab_id":%d}}}}`, id)) && strings.contains(wb, ": a subagent silent for 2h 05m") && core.web_may_run("claude_restart_anyway", core.command_spec("claude_restart_anyway").who), wb)

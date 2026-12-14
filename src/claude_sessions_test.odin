@@ -221,56 +221,6 @@ claude_session_pin_hide_filters :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.session_status(c), core.Row_Status.Error)
 }
 
-// A click on a closed Claude row (open_session with its id, as the row sends) resumes it in a
-// Claude-only session: --resume with the user's saved flags for the user, none for anyone else.
-// An open one is focused, a Claude tab in a pi session included.
-@(test)
-claude_session_resume_from_row :: proc(t: ^testing.T) {
-	context.allocator = cs_reset()
-	dir, pid := cs_project("resume")
-	sid := "c4c4c4c4-0000-4000-8000-000000000001"
-	r := core.run_command(core.New_Claude_Session{project_id = pid, args = {"--model", "m", "--dangerously-skip-permissions"}, harness = .Claude}, CS_UI)
-	main := core.find_session(r.created_id).tabs[0].id
-	core.run_command(core.Claude_Session_Report{tab_id = main, session_id = sid}, CS_SCRIPT)
-	core.run_command(core.Claude_Turn_Report{tab_id = main, state = "idle"}, CS_SCRIPT)
-	core.run_command(core.Close_Session{session = r.created_id}, CS_UI)
-	argf := fmt.tprintf("%s/argv", dir)
-	plugin := core.claude_staged_plugin_dir(os.get_env("DECKHAND_CLAUDE_PLUGIN", context.temp_allocator))
-	bare := fmt.tprintf("--plugin-dir\n%s\n%s--resume\n%s\n", plugin, core.usage_claude_settings_argv_for_test(), sid) // Deckhand's status line (usage_claude.odin), then the resume
-	for caller in ([]core.Caller{CS_CONTROL, CS_SCRIPT, CS_UI}) {
-		os.remove(argf)
-		os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf(`printf '%%s\n' "$@" > %s.tmp; mv %s.tmp %s; exec sleep 30`, argf, argf, argf))
-		rr := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = sid}, caller)
-		testing.expect(t, rr.ok, rr.error)
-		s := core.find_session(rr.created_id)
-		testing.expect(t, s != nil && s.agent == .Claude && s.pi_session_id == sid, "a Claude-only session")
-		want := caller.kind == .UI ? fmt.tprintf("%s--model\nm\n--dangerously-skip-permissions\n", bare) : bare
-		testing.expect_value(t, cs_wait_file(argf), want)
-		if caller.kind == .UI do testing.expect_value(t, state.current_session, s.id)
-		// again: the open one, focused for the user
-		again := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = sid}, CS_UI)
-		testing.expect_value(t, again.created_id, s.id)
-		core.run_command(core.Claude_Turn_Report{tab_id = s.tabs[0].id, state = "idle"}, CS_SCRIPT)
-		core.run_command(core.Close_Session{session = s.id}, CS_UI)
-	}
-	// claude_resume opens a Claude-only session as well
-	rr := core.run_command(core.Claude_Resume{claude_session_id = sid}, CS_UI)
-	testing.expect(t, rr.ok, rr.error)
-	s, _, _ := core.find_tab(rr.created_id)
-	testing.expect(t, s != nil && s.agent == .Claude)
-	// another project's id is not this project's row
-	_, other := cs_project("resume-other")
-	testing.expect(t, !core.run_command(core.Open_Session_Cmd{project_id = other, pi_session_id = sid}, CS_UI).ok)
-	// the project menu: one New session (the harness picker), New Claude tab, no "Resume Claude: …" list (the rows replace it)
-	menu_open(Menu_Project(pid), {})
-	labels := make([dynamic]string, context.temp_allocator)
-	for it in menu_items() do append(&labels, it.label)
-	menu_close()
-	all := strings.join(labels[:], "|", context.temp_allocator)
-	testing.expect(t, strings.contains(all, "New session") && strings.contains(all, "New Claude tab") && !strings.contains(all, "New Claude session"), all)
-	testing.expect(t, !strings.contains(all, "Resume Claude"), all)
-}
-
 // Saved and restored: a Claude-only session comes back not started, as a Claude-only session, and
 // starts with --resume and its flags when shown. One whose id never came is not saved.
 @(test)
@@ -353,36 +303,6 @@ claude_session_migration :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(state.open_sessions), 1)
 }
 
-// A Claude-only session whose claude exited: it stays, shows, focuses, reports and closes; nothing
-// of pi's (restart, comments, the bell's pi rules) trips on it.
-@(test)
-claude_session_dead :: proc(t: ^testing.T) {
-	context.allocator = cs_reset()
-	_, pid := cs_project("dead")
-	sid := "c7c7c7c7-0000-4000-8000-000000000001"
-	sess, main := cs_claude_session(t, pid, sid, "dies")
-	core.run_command(core.New_Chat{project_id = pid}, CS_UI) // another session on screen
-	testing.expect(t, core.run_command(core.Tab_Exited{tab_id = main, exit = {known = true, code = 1}}, {kind = .Internal}).ok)
-	s := core.find_session(sess)
-	testing.expect(t, s != nil && s.tabs[0].status == .Exited)
-	// shown (not reopened: reopening restarts it in place, claude_review_test rv_dead_dup)
-	testing.expect(t, core.run_command(core.Focus_Session{session = sess}, CS_UI).ok)
-	st, _ := core.session_row_status(s)
-	_ = st
-	_ = core.session_explain(s)
-	_ = core.state_json()
-	_ = core.workspace_json()
-	ok, _ := core.comments_ready(s)
-	testing.expect(t, !ok, "no pi to take comments")
-	_ = core.open_session_title(s)
-	_, _, _ = tab_label(s, s.tabs[0])
-	testing.expect(t, core.run_command(core.Set_Unread{pi_session_id = sid, unread = true}, CS_UI).ok)
-	testing.expect(t, !core.run_command(core.Pi_Restart{tab_id = main}, CS_UI).ok, "not a pi tab")
-	r := core.run_command(core.Close_Session{session = sess}, CS_UI)
-	testing.expect(t, r.ok, r.error)
-	testing.expect(t, core.find_session(sess) == nil)
-}
-
 // Whether Claude Code is installed: a `claude` file that can run, on the login PATH or where its
 // installer puts it (~/.local/bin, ~/.claude/local); found by stat only, never run.
 @(test)
@@ -412,70 +332,6 @@ claude_detection :: proc(t: ^testing.T) {
 	write(fmt.tprintf("%s/.claude/local/claude", home), 0o755)
 	testing.expect(t, core.harness_find(.Claude, "", home, "") != "", "the old ~/.claude/local")
 	testing.expect(t, core.harness_find(.Claude, "", "relative", "") == "", "a relative HOME is not searched")
-}
-
-// Without Claude Code: the buttons stay, say so and explain instead of opening dead tabs; agents
-// get the same answer; the history's rows still list; a recheck (Refresh shell environment, a
-// Claude tab that exited 127) flips it.
-@(test)
-claude_not_installed :: proc(t: ^testing.T) {
-	context.allocator = cs_reset()
-	_, pid := cs_project("missing")
-	sid := "c8c8c8c8-0000-4000-8000-000000000001"
-	sess, _ := cs_claude_session(t, pid, sid, "made before")
-	core.run_command(core.Claude_Turn_Report{tab_id = core.find_session(sess).tabs[0].id, state = "idle"}, CS_SCRIPT)
-	core.run_command(core.Close_Session{session = sess}, CS_UI)
-	pisess := core.run_command(core.New_Chat{project_id = pid}, CS_UI).created_id
-	// no claude anywhere: a PATH and HOME without it (the user's click looks again: it is not there)
-	old_path := strings.clone(os.get_env("PATH", context.temp_allocator))
-	old_home := strings.clone(os.get_env("HOME", context.temp_allocator))
-	defer {
-		os.set_env("PATH", old_path)
-		os.set_env("HOME", old_home)
-	}
-	os.set_env("PATH", "/usr/bin:/bin")
-	os.set_env("HOME", cs_dir("missing-home"))
-	core.harness_found[.Claude] = .Unknown
-	n_open := len(state.open_sessions)
-	for cmd in ([]core.Command{core.New_Claude_Session{project_id = pid, harness = .Claude}, core.New_Claude_Tab{session = pisess, harness = .Claude}, core.New_Claude_Tab{project_id = pid, harness = .Claude}, core.Claude_Resume{claude_session_id = sid}, core.Open_Session_Cmd{project_id = pid, pi_session_id = sid}}) {
-		for caller in ([]core.Caller{CS_UI, CS_CONTROL}) {
-			r := core.run_command(cmd, caller)
-			testing.expectf(t, !r.ok && strings.contains(r.error, "not installed"), "%v: %v", core.command_type(cmd), r.error)
-		}
-	}
-	testing.expect_value(t, len(state.open_sessions), n_open)
-	testing.expect_value(t, len(core.find_session(pisess).tabs), 1)
-	testing.expect(t, strings.contains(toast.text, "claude.ai/install.sh"), toast.text)
-	testing.expect(t, strings.contains(toast.text, "npm or a managed install: code.claude.com/docs/en/setup"), toast.text) // other setups: the setup page
-	// the rows still list (Deckhand's own records)
-	testing.expect(t, strings.contains(cs_row_ids(), "made before(c)"), cs_row_ids())
-	// the menus offer no Claude rows (one-harness users see nothing extra; harness.odin)
-	menu_open(Menu_Project(pid), {})
-	labels := make([dynamic]string, context.temp_allocator)
-	for it in menu_items() do append(&labels, it.label)
-	menu_close()
-	all := strings.join(labels[:], "|", context.temp_allocator)
-	testing.expect(t, !strings.contains(all, "Claude"), all)
-	testing.expect(t, strings.contains(core.state_json(), `"claude_installed":false`))
-	// pi works as ever
-	testing.expect(t, core.run_command(core.New_Chat{project_id = pid}, CS_UI).ok)
-	testing.expect(t, core.run_command(core.New_Shell_Tab{session = pisess}, CS_UI).ok)
-	// a recheck: the cache is dropped and looked up again
-	core.harness_found[.Claude] = .No
-	core.run_command(core.Refresh_Shell_Env_Done{ok = false}, {kind = .Internal})
-	testing.expect_value(t, core.harness_found[.Claude], core.Claude_Found.Unknown)
-	core.harness_found[.Claude] = .Yes
-	tab := core.run_command(core.New_Claude_Tab{session = pisess, harness = .Claude}, CS_SCRIPT).created_id
-	testing.expect(t, tab != 0)
-	core.run_command(core.Tab_Exited{tab_id = tab, exit = {known = true, code = 127}}, {kind = .Internal})
-	testing.expect_value(t, core.harness_found[.Claude], core.Claude_Found.Unknown)
-	// installed meanwhile (the native installer's ~/.local/bin): the user's next click finds it
-	home := os.get_env("HOME", context.temp_allocator)
-	os.make_directory_all(fmt.tprintf("%s/.local/bin", home))
-	_ = os.write_entire_file(fmt.tprintf("%s/.local/bin/claude", home), transmute([]u8)string("#!/bin/sh\nexit 1\n"))
-	posix.chmod(strings.clone_to_cstring(fmt.tprintf("%s/.local/bin/claude", home), context.temp_allocator), transmute(posix.mode_t)u16(0o755))
-	core.harness_found[.Claude] = .No
-	testing.expect(t, core.run_command(core.New_Claude_Session{project_id = pid, harness = .Claude}, CS_UI).ok, "found again at the click")
 }
 
 // Restored Claude tabs and sessions when claude has gone since: not started (no process), each

@@ -62,9 +62,9 @@ local function component_row(p, c, compact)
 		N(ui.row, {key = "actions", gap = 4, wrap = true},
 			disk_button(p, "open", "Open source", c.path, deck.act("open_file", {path = c.path or ""})),
 			-- (not for a component calling what only bundled code may: its copy would not load)
-			c.copyable and not c.overridden and disk_button(p, "copy", "Edit a copy", c.override_path,
+			c.trust == "bundled" and c.copyable and not c.overridden and disk_button(p, "copy", "Edit a copy", c.override_path,
 				native("ui_edit_copy", {component = c.id})),
-			modified and ui.button{key = "restore", label = "Restore default", on_press = ui.intent("restore", {component = c.id})},
+			modified and c.has_bundled and ui.button{key = "restore", label = "Restore default", on_press = ui.intent("restore", {component = c.id})},
 			c.winner ~= "" and ui.button{key = "unpin", label = "Clear choice", on_press = ui.intent("choose", {component = c.id, provider = ""})}))
 end
 
@@ -77,8 +77,10 @@ local function chooser(p)
 			picks[#picks + 1] = ui.button{key = "pick:" .. i, label = "Use " .. cand.provider, selected = c.winner == cand.provider,
 				on_press = ui.intent("choose", {component = c.component, provider = cand.provider})}
 		end
-		picks[#picks + 1] = ui.button{key = "default", label = "Restore default", selected = c.winner == "deckhand",
-			on_press = ui.intent("restore", {component = c.component})}
+		if c.has_bundled then
+			picks[#picks + 1] = ui.button{key = "default", label = "Restore default", selected = c.winner == "deckhand",
+				on_press = ui.intent("restore", {component = c.component})}
+		end
 		rows[#rows + 1] = ui.column{key = "conflict:" .. c.component, gap = 4, role = "group", label = "Conflict " .. c.component,
 			ui.text{key = "what", c.component .. ": " .. #(c.candidates or {}) .. " replacements",
 				weight = "medium"},

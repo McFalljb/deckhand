@@ -359,30 +359,3 @@ needing_you_remote_focus_result :: proc(t: ^testing.T) {
 		testing.expect(t, res.pending, "forwarded: its finished comes later")
 	}
 }
-
-// A text field with the keyboard (the sidebar filter, a browser's address): ⌘A alone selects all;
-// ⌥⌘A and ⌥⇧⌘A pass on to the menu bar (next, previous needing you), and ⌃⌘A selects nothing.
-@(test)
-needing_you_keys_pass_text_fields :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	nn_reset()
-	defer {
-		tf_set(&filter_field, "")
-		nn_reset()
-	}
-	state.focus_widget = "sidebar_filter"
-	S, A, SH, C := u32(sapp.MODIFIER_SUPER), u32(sapp.MODIFIER_ALT), u32(sapp.MODIFIER_SHIFT), u32(sapp.MODIFIER_CTRL)
-	for mods in ([]u32{S | A, S | A | SH, S | C}) {
-		tf_set(&filter_field, "abc")
-		tf_end(&filter_field, false) // tf_set selects all: nothing selected
-		e := sapp.Event{type = .KEY_DOWN, key_code = .A, modifiers = mods}
-		took := widget_event(&e)
-		testing.expectf(t, tf_selected_text(&filter_field) == "", "mods %x: selected %q", mods, tf_selected_text(&filter_field))
-		if mods & A != 0 do testing.expectf(t, !took, "mods %x: the field kept it", mods)
-	}
-	tf_set(&filter_field, "abc")
-	tf_end(&filter_field, false)
-	e := sapp.Event{type = .KEY_DOWN, key_code = .A, modifiers = S}
-	testing.expect(t, widget_event(&e))
-	testing.expect_value(t, tf_selected_text(&filter_field), "abc")
-}

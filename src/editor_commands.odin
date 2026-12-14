@@ -65,9 +65,6 @@ editor_apply :: proc(cmd: core.Command, caller: core.Caller, tab_id: u64 = 0) ->
 			e.notice = strings.clone(err)
 			return core.fail(err), false
 		}
-		// Atlas's own files, skills, subagents, instructions: in Atlas's tab or (opened from
-		// Settings: settings_open_file) any session's, Settings and Atlas show the saved file
-		if atlas_is_managed_path(e.path) do atlas_after_file_tab_change()
 		return {ok = true}, true // the core offers a reload for a file pi reads at start
 	case core.Goto_Line:
 		_, _, e := editor_tab(c.tab_id)

@@ -703,7 +703,7 @@ term_jump_prompt :: proc(t: ^Term_View, delta: int) -> bool {
 
 // The focused terminal view eligible for ⌘F / prompt jumping (any pane terminal, including Atlas Chat).
 term_search_target :: proc() -> ^Term_View {
-	if deck_shown() || usage_page_shown() || settings_page_shown() || project_search_shown() do return nil
+	if core.cur_view() == nil || lua_overlay_focused() do return nil // the Deck view, a Lua dialog
 	return active_view()
 }
 

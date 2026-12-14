@@ -1141,7 +1141,16 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		col := n.style.tone != 0 || n.style.fg != 0 ? ctx.fg : pal.accent
 		if clay.UI(elem)(d) {
 			if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, col, ICON_SIZE_SM)
-			ui_badge(uiir.str_get(t, n.text), col)
+			if label := uiir.str_get(t, n.text); label != "" {
+				pad_x := f32(SP_1 + 2)
+				if clay.UI()({
+					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(pad_x), pu(pad_x), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = cc(with_alpha(col, 0.16)),
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					clay.TextDynamic(label, txt_single(col, FONT_UI_SMALL))
+				}
+			}
 		}
 	case .Markdown, .Diff:
 		d := uit_decl(w, n, .Column)
@@ -1237,13 +1246,17 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if mirror {
 			d.layout.childAlignment = {.Center, .Center}
 			if d.backgroundColor == {} do d.backgroundColor = cc(pal.rail)
-		}
+		} else do d.layout.layoutDirection = .TopToBottom // its tab's bars, then its content (pane_chrome.odin)
 		w.reg.elements[id] = elem
 		layer := ctx.layer == .Chrome ? Layer.Surfaces : ctx.layer
 		surface_place(n.surface.view, n.surface.kind, id, 0, layer, !mirror)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit && !mirror, focus = focusable && !mirror)
 		if clay.UI(elem)(d) {
 			if mirror do clay.TextDynamic("Shown in another pane", txt_single(pal.muted, FONT_UI_SMALL))
+			// the bars in a box of the surface's own size (a percent box has no content size): they
+			// never make the surface wider than its place, even in a split's clipping pane, where a
+			// grown child takes its content's size; inside it they shrink to fit as in any box
+			else do if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) do pane_chrome_layout(n.surface.view)
 		}
 	case .Native:
 		uit_native(w, i, parent)
@@ -1902,6 +1915,15 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 // End within a focus group (a split's handle: its ratio; a tree item: Left folds, Right opens), Enter
 // and Space activate, Escape closes the dialog it is in; a field edits (tf_edit_key) and submits on
 // Enter (a multi-line one on ⌘/Ctrl+Enter), never while composing. true when the tree took it.
+// A filter or search field (by its key: "filter", "search", "find", "query", or "…:filter"),
+// which Esc clears; text typed anywhere else is never thrown away by Esc.
+uit_clears_on_escape :: proc(key: string) -> bool {
+	switch key {
+	case "filter", "search", "find", "query": return true
+	}
+	return strings.has_suffix(key, ":filter")
+}
+
 ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	t := s.tree
 	if t == nil || e.type != .KEY_DOWN do return false
@@ -1909,8 +1931,14 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	cmd := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0
 	if e.key_code == .TAB {
 		// only while the tree has the keyboard: a Tab typed in a terminal or an editor (shell
-		// completion) is theirs, never a jump into the tree
-		if s.focused == 0 do return false
+		// completion) is theirs, never a jump into the tree; but under a blocking dialog (nothing
+		// focused in it: a toggle clicked, a dialog with no field) Tab goes into the dialog, its
+		// first (last) focusable control (the focus order holds only its items then)
+		if s.focused == 0 {
+			if s.top_modal == 0 do return false
+			uit_set_focus(s, focus_next(0, shift))
+			return s.focused != 0
+		}
 		uit_set_focus(s, focus_next(s.focused, shift))
 		return s.focused != 0
 	}
@@ -1936,6 +1964,17 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 				return true
 			}
 		case .ESCAPE:
+			// a field outside a dialog: Esc gives the keyboard back (the pane's again), and a filter
+			// or search field (the Bridge's session filter, ⌥⇧⌘F) is cleared too; any other field
+			// (a reply's draft, a job's prompt) keeps its text. In a dialog Esc closes the dialog
+			if it.dialog == 0 {
+				if uit_clears_on_escape(uiir.str_get(t, n.key)) && tf_text(&f.field) != "" {
+					tf_set(&f.field, "")
+					f.dirty = true
+				}
+				uit_set_focus(s, 0)
+				return true
+			}
 		case:
 			before := len(f.field.buf)
 			text_before := strings.clone(tf_text(&f.field), context.temp_allocator)

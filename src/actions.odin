@@ -6,9 +6,8 @@ import "core:os"
 import "core:strings"
 import "core"
 
-// User-facing actions: the commands the command palette (palette.odin)
-// offers by name, and the labels and shortcuts of the buttons that run them
-// (ui_toolbar.odin: tooltips, the shortcuts sheet). One row per action; to
+// User-facing actions: the commands the menu bar (menubar.odin) and the shortcuts run by name,
+// and the labels and shortcuts the Lua UI (ui/deckhand) shows for them. One row per action; to
 // expose a new command, add a row.
 // `make` builds the command from the current state; the palette submits it
 // through the inbox as the user (caller ui), exactly as a click does, so
@@ -49,14 +48,59 @@ remote_machines_on       :: proc() -> bool {return state.settings.remote_machine
 tidy_projects_on         :: proc() -> bool {return !state.settings.tidy_off}
 memory_cross_project_on  :: proc() -> bool {return state.settings.memory_cross_project}
 
-// The palette's Edit … settings entries (settings_files.odin): in the current session; while the
-// Settings page shows (no session is current there, #116) behind it, as its own rows open
-// (run_action: settings_open_file), in the session it was opened from, else Atlas's.
+// The Edit … settings entries (settings_files.odin): in the current session, else Atlas's.
 @(private = "file")
 settings_file_entry :: proc(group, label: string) -> (core.Command, bool) {
-	if !settings_page_shown() do return core.settings_file_action(group, label)
-	s := settings_page_session()
-	return core.settings_file_action(group, label, s != 0 ? s : state.home)
+	if core.cur() != nil do return core.settings_file_action(group, label)
+	return core.settings_file_action(group, label, state.home)
+}
+
+// The overlay focuses the Lua root shows (ui/deckhand/root.lua): an action's UI step.
+@(private = "file")
+lua_focus :: proc(widget: string) -> (core.Command, bool) {return core.Set_Focus{widget}, true}
+
+// The gear's bell grid: the next choice for a group.
+bell_os_step :: proc(g: core.Bell_Group) -> core.Set_Bell {
+	c: core.Set_Bell
+	c.macos[g] = core.os_when_next(core.bell_os_when(state.settings, g))
+	return c
+}
+bell_os_detail :: proc(g: core.Bell_Group) -> string {return core.OS_WHEN_NAMES[core.bell_os_when(state.settings, g)]}
+bell_sound_step :: proc(g: core.Bell_Group) -> core.Set_Bell {
+	c: core.Set_Bell
+	c.sound[g] = core.bell_sound_next(core.bell_sound_of(state.settings, g))
+	return c
+}
+bell_sound_detail :: proc(g: core.Bell_Group) -> string {return core.BELL_SOUND_LABELS[core.bell_sound_of(state.settings, g)]}
+
+// A Default flags row's hint: the line as set, or none.
+flags_default_hint :: proc(h: core.Harness) -> string {
+	if state.settings.harness_flags[h] == "" do return "None · added before a tab's own flags, in the tabs you start"
+	return fmt.tprintf("%s · before a tab's own flags", state.settings.harness_flags[h])
+}
+
+SORT_SHORT := [core.Sort_By]string{.Recent = "Recent", .Name = "Name", .Created = "Created", .Attention = "Attention"}
+
+// The user's "New session" in project pid: the only harness at once, else the Lua picker
+// (deckhand.picker, focus "picker").
+new_session_ui :: proc(pid: u64) {
+	p := core.find_project(pid)
+	if p == nil do return
+	for h in core.Harness do core.harness_installed_now(h) // looked up again (stat only): one installed since is offered
+	items := core.new_session_choices(p, "")
+	switch len(items) {
+	case 0:
+		if core.id_machine(pid) != 0 {
+			toast_show(core.machine_no_harness_note(core.id_machine(pid)))
+			ui_do_menu(core.New_Chat{project_id = pid}, "New session")
+		} else do toast_show(core.NO_HARNESS, err = true)
+	case 1:
+		if h, ok := core.harness_of(items[0].cmd); ok do client_internal(core.Set_Last_Harness{harness = h})
+		ui_do_menu(items[0].cmd, p.group == .Chats ? "New chat" : "New session")
+	case:
+		if p.id != state.selected_project do ui_do(core.Select_Project{p.id})
+		ui_do(core.Set_Focus{"picker"})
+	}
 }
 
 // The folder a pick_folder action got (valid while its make runs).
@@ -65,9 +109,7 @@ action_folder: string
 folder_pick_kind: core.Folder_Kind
 
 ACTIONS := [?]Action {
-	{id = "palette", label = "Search or run a command", keys = "⌘K", no_palette = true, prepare = proc() {
-		if !palette_is_open() do palette_reset()
-	}, make = proc() -> (core.Command, bool) {return core.Set_Focus{"palette"}, true}},
+	{id = "palette", label = "Search or run a command", keys = "⌘K", no_palette = true, make = proc() -> (core.Command, bool) {return core.Set_Focus{"palette"}, true}},
 	{id = "confirm_pending", label = "Confirm pending prompt", make = proc() -> (core.Command, bool) {
 		if len(state.pending_confirmations) == 0 do return nil, false
 		return nil, true
@@ -106,16 +148,6 @@ ACTIONS := [?]Action {
 		p := core.find_project(state.selected_project)
 		return p != nil ? fmt.tprintf("in %s", core.project_name(p^)) : ""
 	}},
-	// a fresh session in the project of the same name on another machine (ui_handoff.odin)
-	{id = "new_session_elsewhere", label = "New session on another machine…", make = proc() -> (core.Command, bool) {
-		if !handoff_action_ok() do return nil, false
-		return core.Select_Project{state.selected_project}, true
-	}, ui = handoff_action_ui},
-	// a copy of the current pi session's conversation, forked there as a new session (ui_handoff.odin)
-	{id = "continue_elsewhere", label = "Continue this conversation on another machine…", make = proc() -> (core.Command, bool) {
-		if !pi_handoff_action_ok() do return nil, false
-		return core.Focus_Session{session = state.current_session}, true
-	}, ui = pi_handoff_action_ui},
 	{id = "claude_skip_permissions", make = proc() -> (core.Command, bool) {
 		return core.Set_Claude_Default_Flags{skip_permissions = !state.settings.claude_skip_permissions, harness = .Claude}, true
 	}, detail = proc() -> string {return state.settings.claude_skip_permissions ? "Claude Code · on: --dangerously-skip-permissions in the tabs you start" : "Claude Code · off"}, done = proc() -> string {return turns("Skip permissions", state.settings.claude_skip_permissions)}},
@@ -129,19 +161,19 @@ ACTIONS := [?]Action {
 	// Default flags… per harness (Settings › Harnesses & Accounts; ui_flags.odin): the page's field
 	{id = "claude_default_flags", title = proc() -> string {return "Default Claude Code flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Claude, flags = state.settings.harness_flags[.Claude]}, true
-	}, ui = proc() {settings_page_flags_edit(.Claude)}, detail = proc() -> string {return flags_default_hint(.Claude)}},
+	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Claude)}},
 	{id = "codex_default_flags", title = proc() -> string {return "Default Codex flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Codex, flags = state.settings.harness_flags[.Codex]}, true
-	}, ui = proc() {settings_page_flags_edit(.Codex)}, detail = proc() -> string {return flags_default_hint(.Codex)}},
+	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Codex)}},
 	{id = "agy_default_flags", title = proc() -> string {return "Default Antigravity flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Agy, flags = state.settings.harness_flags[.Agy]}, true
-	}, ui = proc() {settings_page_flags_edit(.Agy)}, detail = proc() -> string {return flags_default_hint(.Agy)}},
+	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Agy)}},
 	{id = "copilot_default_flags", title = proc() -> string {return "Default Copilot flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Copilot, flags = state.settings.harness_flags[.Copilot]}, true
-	}, ui = proc() {settings_page_flags_edit(.Copilot)}, detail = proc() -> string {return flags_default_hint(.Copilot)}},
+	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Copilot)}},
 	{id = "pi_default_flags", title = proc() -> string {return "Default pi flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Pi, flags = state.settings.harness_flags[.Pi]}, true
-	}, ui = proc() {settings_page_flags_edit(.Pi)}, detail = proc() -> string {return flags_default_hint(.Pi)}},
+	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Pi)}},
 	{id = "codex_full_access", make = proc() -> (core.Command, bool) {
 		return core.Set_Claude_Default_Flags{skip_permissions = !state.settings.codex_full_access, harness = .Codex}, true
 	}, detail = proc() -> string {return state.settings.codex_full_access ? "Codex · on: --dangerously-bypass-approvals-and-sandbox in the tabs you start" : "Codex · off"}, done = proc() -> string {return turns("Codex full access", state.settings.codex_full_access)}},
@@ -202,31 +234,6 @@ ACTIONS := [?]Action {
 		if cs == nil || cs.missing || !core.copilot_offered(cs.id) do return nil, false
 		return core.New_Claude_Tab{session = cs.id, harness = .Copilot}, true
 	}},
-	// the same starts with the user's flags first (ui_flags.odin): the palette asks for them
-	{id = "new_claude_tab_flags", label = "New Claude tab with flags…", make = proc() -> (core.Command, bool) {
-		cs := core.cur()
-		if cs == nil || cs.missing || !core.claude_offered(cs.id) do return nil, false // another machine's: its Claude Code (harness.odin)
-		return core.New_Claude_Tab{session = cs.id, harness = .Claude}, true
-	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Claude})}},
-	{id = "new_codex_tab_flags", label = "New Codex tab with flags…", make = proc() -> (core.Command, bool) {
-		cs := core.cur()
-		if cs == nil || cs.missing || !core.codex_offered(cs.id) do return nil, false // another machine's: its Codex (harness.odin)
-		return core.New_Claude_Tab{session = cs.id, harness = .Codex}, true
-	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Codex})}},
-	{id = "new_agy_tab_flags", label = "New Antigravity tab with flags…", make = proc() -> (core.Command, bool) {
-		cs := core.cur()
-		if cs == nil || cs.missing || !core.agy_offered(cs.id) do return nil, false
-		return core.New_Claude_Tab{session = cs.id, harness = .Agy}, true
-	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Agy})}},
-	{id = "new_copilot_tab_flags", label = "New Copilot tab with flags…", make = proc() -> (core.Command, bool) {
-		cs := core.cur()
-		if cs == nil || cs.missing || !core.copilot_offered(cs.id) do return nil, false
-		return core.New_Claude_Tab{session = cs.id, harness = .Copilot}, true
-	}, ui = proc() {if cs := core.cur(); cs != nil do flags_open(core.New_Claude_Tab{session = cs.id, harness = .Copilot})}},
-	{id = "new_session_flags", label = "New session with flags…", make = proc() -> (core.Command, bool) {
-		if core.find_project(state.selected_project) == nil || !flags_picker_any(state.selected_project) do return nil, false
-		return core.New_Chat{project_id = state.selected_project}, true
-	}, ui = proc() {new_session_ui(state.selected_project, flags = true)}},
 	{id = "claude_held_send", label = "Claude: send the waiting message now", make = proc() -> (core.Command, bool) {
 		t := core.active_tab()
 		if t == nil do return nil, false
@@ -344,8 +351,8 @@ ACTIONS := [?]Action {
 	{id = "reopen_closed_tab", label = "Reopen closed tab", keys = "⇧⌘T", make = proc() -> (core.Command, bool) {return nil, true}, ui = closed_tab_reopen},
 	{id = "ask_agent", label = "Ask Atlas…", title = proc() -> string {return fmt.tprintf("Ask %s…", core.agent_name())}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false // Atlas runs on pi (harness.odin)
-		return nil, true
-	}, ui = proc() {atlas_page_open(.Chat)}},
+		return core.Set_Home{open = true}, true
+	}, ui = atlas_chat_open},
 	// pi's own model selector in Atlas's terminal (agent.odin)
 	{id = "agent_model", title = proc() -> string {return core.setting_title("atlas_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
@@ -359,24 +366,20 @@ ACTIONS := [?]Action {
 	{id = "review_model", title = proc() -> string {return core.setting_title("review_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = settings_page_review_model_edit, detail = proc() -> string {
+	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {
 		m := core.atlas_effective_model()
 		return m != "" ? m : "Not set"
 	}},
 	{id = "investigator_model", title = proc() -> string {return core.setting_title("investigator_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = settings_page_investigator_model_edit, detail = proc() -> string {
+	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {
 		m := state.settings.investigator_model
 		return m != "" ? m : "Not set"
 	}},
 	{id = "memory_cross_project", checked = memory_cross_project_on, toggle_name = "Cross-project memory search", make = proc() -> (core.Command, bool) {
 		return core.Set_Memory_Cross_Project{on = !memory_cross_project_on()}, true
 	}},
-	{id = "investigate_problem", label = "Investigate a problem…", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() do return nil, false
-		return core.Set_Focus{"palette"}, true
-	}, prepare = palette_open_problems, detail = proc() -> string {return "Sends redacted transcript & tool-output excerpts to investigator model"}},
 	// Atlas's prompt file (<data dir>/atlas/ATLAS.md), in an editor tab
 	{id = "agent_prompt", label = "Atlas: edit prompt", title = proc() -> string {return fmt.tprintf("%s: edit prompt", core.agent_name())}, make = proc() -> (core.Command, bool) {
 		if core.cur() == nil || core.home_root == "" do return nil, false
@@ -384,71 +387,46 @@ ACTIONS := [?]Action {
 		if p == "" do return nil, false
 		return core.Open_File{path = p}, true
 	}},
-	// Direct section jump actions for Atlas Control Center (5 pinned live ops tabs + legacy redirects)
+	// Direct section jumps into Atlas's page (deckhand.atlas opens on the section: atlas_open_section)
 	{id = "atlas_tab_chat", label = "Atlas: Chat", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
-		return nil, true
-	}, ui = proc() {atlas_page_open(.Chat)}},
+		return core.Set_Home{open = true}, true
+	}, ui = atlas_chat_open},
 	{id = "atlas_tab_inbox", label = "Atlas: Inbox", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {atlas_page_open(.Inbox)}},
+	}, ui = proc() {atlas_open_section("inbox")}},
 	{id = "atlas_tab_memory", label = "Atlas: Memory", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {atlas_page_open(.Memory)}},
+	}, ui = proc() {atlas_open_section("memory")}},
 	{id = "atlas_tab_insights", label = "Atlas: Insights & Problems", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {atlas_page_open(.Insights)}},
+	}, ui = proc() {atlas_open_section("insights")}},
 	{id = "atlas_tab_history_safety", label = "Atlas: Activity & Audit", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {atlas_page_open(.History_Safety)}},
-	// Legacy palette jump actions kept for compatibility; redirect cleanly to Settings / Jobs sidebar.
+	}, ui = proc() {atlas_open_section("log")}},
 	{id = "atlas_tab_skills_rules", label = "Atlas: Instructions & Skills", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {settings_page_open(.Subagents)}},
+	}, ui = proc() {atlas_open_section("tools")}},
 	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {settings_page_open(.Mods)}},
+	}, ui = proc() {atlas_open_section("mods")}},
 	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {
-		settings_page_off()
-		usage_page_off()
-		ui_do(core.Set_Left_Tab{tab = .Jobs})
-	}},
-	// Self-Improving Harness v2: inspect what applies to the focused tab + Inbox triage palette entries
-	{id = "atlas_applied_to_tab", label = "Atlas: what's applied to this tab", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() do return nil, false
-		return nil, true
-	}, ui = atlas_open_applied_to_tab},
-	{id = "atlas_inbox_approve", label = "Atlas Inbox: turn on selected", make = proc() -> (core.Command, bool) {
-		av, ok := atlas_active_view()
-		if !core.atlas_offered() || !ok || av != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
-		return nil, true
-	}, ui = proc() {_ = atlas_inbox_triage("approve")}},
-	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: dismiss", make = proc() -> (core.Command, bool) {
-		av, ok := atlas_active_view()
-		if !core.atlas_offered() || !ok || av != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
-		return nil, true
-	}, ui = proc() {_ = atlas_inbox_triage("dismiss")}},
-	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {
-		av, ok := atlas_active_view()
-		if !core.atlas_offered() || !ok || av != .Inbox || len(atlas_page.proposals) == 0 do return nil, false
-		return nil, true
-	}, ui = proc() {_ = atlas_inbox_triage("dismiss_once")}},
+	}, ui = proc() {atlas_open_section("jobs")}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true
 	}, detail = proc() -> string {return state.jobs_unread > 0 ? fmt.tprintf("%d unread", state.jobs_unread) : ""}},
 	{id = "job_new", label = "New job", make = proc() -> (core.Command, bool) {
 		if core.folder_of(.Jobs) == "" do return nil, false
-		return core.Job_Sheet{open = true}, true // the job sheet (ui_job_sheet.odin)
+		return core.Set_Left_Tab{tab = .Jobs}, true // Jobs (ui/deckhand/components/jobs.lua): its New job
 	}},
 	// the main folder and its subfolders (folders.odin), the first-run sheet (ui_setup.odin)
 	{id = "setup", make = proc() -> (core.Command, bool) {
@@ -477,19 +455,6 @@ ACTIONS := [?]Action {
 	{id = "agy_account_add", pick_folder = true, make = proc() -> (core.Command, bool) {
 		if action_folder == "" do return nil, false
 		return core.Add_Antigravity_Account{dir = action_folder}, true
-	}},
-	// the setup sheet's "Choose…" buttons: the picked folder goes into the sheet
-	{id = "setup_pick_main", label = "Choose another folder…", no_palette = true, pick_folder = true, make = proc() -> (core.Command, bool) {
-		if action_folder != "" do setup_picked(false, action_folder)
-		return core.Set_Focus{"setup"}, true
-	}},
-	{id = "setup_pick_account", label = "Add folder…", no_palette = true, pick_folder = true, make = proc() -> (core.Command, bool) {
-		if action_folder != "" do setup_account_picked(action_folder)
-		return core.Set_Focus{"setup"}, true
-	}},
-	{id = "setup_pick_chats", label = "Choose separate folder…", no_palette = true, pick_folder = true, make = proc() -> (core.Command, bool) {
-		if action_folder != "" do setup_picked(true, action_folder)
-		return core.Set_Focus{"setup"}, true
 	}},
 	{id = "jobs_pause_all", label = "Pause all jobs", make = proc() -> (core.Command, bool) {
 		if state.settings.jobs_paused do return nil, false
@@ -555,17 +520,12 @@ ACTIONS := [?]Action {
 	{id = "toggle_right", label = "Toggle right panels", keys = "⌥⌘B", make = proc() -> (core.Command, bool) {
 		return core.Set_Layout{right_open = !state.layout.right_open}, true
 	}},
-	{id = "answer_action_item", label = "Answer open action item", make = proc() -> (core.Command, bool) {
-		pt := action_item_active_tab()
-		if pt == nil || len(pt.action_items) == 0 do return nil, false
-		return core.Focus_Take{widget = "action_item"}, true
-	}, ui = proc() {action_item_open_first()}, detail = action_item_palette_detail},
 	// the Settings page in the centre (ui_settings_page.odin): the user's only, as its focus widget
 	{id = "settings", label = "Settings…", keys = "⌘,", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"settings_page"}, true
-	}, ui = proc() {settings_page_open()}},
+		return core.Set_Focus{"settings"}, true // deckhand.settings (ui/deckhand/root.lua)
+	}},
 	{id = "quick_settings", label = "Quick settings", no_palette = true, make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"settings"}, true // the gear's popover (ui_toolbar.odin)
+		return core.Set_Focus{"settings"}, true
 	}},
 	{id = "edit_pi_settings", label = "Edit pi settings (settings.json)", make = proc() -> (core.Command, bool) {return settings_file_entry("pi", "settings.json")}},
 	{id = "edit_pi_models", label = "Edit pi models (models.json)", make = proc() -> (core.Command, bool) {return settings_file_entry("pi", "models.json")}},
@@ -576,8 +536,9 @@ ACTIONS := [?]Action {
 	{id = "edit_claude_md", label = "Edit global CLAUDE.md", make = proc() -> (core.Command, bool) {return settings_file_entry("claude", "CLAUDE.md")}},
 	{id = "edit_claude_project_settings", label = "Edit project Claude settings", make = proc() -> (core.Command, bool) {return settings_file_entry("claude-project", ".claude/settings.json")}, detail = proc() -> string {return ".claude/settings.json"}},
 	{id = "shortcuts", keys = "⌘/", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"shortcuts"}, true // the shortcuts sheet (ui_toolbar.odin)
+		return core.Set_Focus{"shortcuts"}, true // Settings on its Keyboard section (deckhand.settings)
 	}},
+	{id = "look_study06", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Study06}, true}, detail = proc() -> string {return state.settings.theme == .Study06 ? "current" : ""}},
 	{id = "look_graphite", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Graphite}, true}, detail = proc() -> string {return state.settings.theme == .Graphite ? "current" : ""}},
 	{id = "look_warm", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Warm}, true}, detail = proc() -> string {return state.settings.theme == .Warm ? "current" : ""}},
 	{id = "look_ghostty", make = proc() -> (core.Command, bool) {return core.Set_Theme{.Ghostty}, true}, detail = proc() -> string {return state.settings.theme == .Ghostty ? "current" : ""}},
@@ -600,7 +561,7 @@ ACTIONS := [?]Action {
 		if len(state.usage) == 0 do return nil, false
 		return core.Refresh_Usage{}, true
 	}, detail = proc() -> string {return "plan limits, from each agent"}},
-	{id = "usage_page", label = "Usage", make = proc() -> (core.Command, bool) {return nil, true}, ui = proc() {usage_page_open()}, detail = proc() -> string {return "plan limits and per-provider token & cost totals"}},
+	{id = "usage_page", label = "Usage", make = proc() -> (core.Command, bool) {return lua_focus("usage")}, detail = proc() -> string {return "plan limits and per-provider token & cost totals"}},
 	// login_env.odin: Dock and Finder launches only (a terminal's environment is that terminal's)
 	{id = "refresh_shell_env", make = proc() -> (core.Command, bool) {return core.Refresh_Shell_Env{}, true}, detail = proc() -> string {
 		return core.login_env.gui ? "new tabs only" : "uses the terminal's"
@@ -616,25 +577,14 @@ ACTIONS := [?]Action {
 	// the machines themselves: the same add field, commands and Settings group as the sidebar's
 	// with Machines over SSH off: its Settings row (Turn on) and why, never turned on for the user
 	{id = "machine_add", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"settings_page"}, true
+		return core.Set_Focus{"settings"}, true // Settings › Machines: its add field and its switch
 	}, ui = proc() {
-		if state.settings.remote_machines {
-			machine_add_open()
-			return
-		}
-		settings_page_open(.Machines) // its switch is there
-		toast_show("Turn on Machines over SSH to add a machine")
+		ui_do(core.Set_Focus{"settings"})
+		if !state.settings.remote_machines do toast_show("Turn on Machines over SSH to add a machine")
 	}, detail = proc() -> string {return "over ssh"}},
-	{id = "machine_remove", label = "Remove a machine…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"palette"}, state.settings.remote_machines && len(state.machines) > 0
-	}, prepare = proc() {palette_open_machines(.Remove)}},
-	{id = "machine_connect", label = "Connect to a machine", make = proc() -> (core.Command, bool) {
-		if state.settings.remote_machines do for m in state.machines do if machine_connectable(m) do return core.Set_Focus{"palette"}, true
-		return nil, false
-	}, prepare = proc() {palette_open_machines(.Connect)}},
 	{id = "machines_settings", label = "Machines settings…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"settings_page"}, state.settings.remote_machines || state.settings.machines_reachable
-	}, ui = proc() {settings_page_open(.Machines)}},
+		return core.Set_Focus{"settings"}, state.settings.remote_machines || state.settings.machines_reachable
+	}},
 	// a separate core only (core_handover.odin): the sessions go back to the core before the last update
 	{id = "use_previous_core", label = "Use previous core", make = proc() -> (core.Command, bool) {
 		return core.Core_Handover{to = core.CORE_PREVIOUS}, client_separate()
@@ -696,22 +646,12 @@ ACTIONS := [?]Action {
 		if action_folder == "" do return core.Add_Project{}, true // listing: always available
 		return core.Add_Project{cwd = action_folder}, true
 	}},
-	{id = "rename_project", label = "Rename project", prepare = proc() {
-		if p := core.find_project(state.selected_project); p != nil do tf_set(&rename_field, core.project_name(p^))
-	}, make = proc() -> (core.Command, bool) {
-		if core.find_project(state.selected_project) == nil do return nil, false
-		return core.Set_Focus{"rename_project"}, true
-	}},
 	// the left column (sidebar.odin): pins, hiding, filter, sort
-	{id = "filter", label = "Filter projects and sessions", keys = "⌥⇧⌘F", prepare = proc() {
-		tf_set(&filter_field, state.sidebar.filter)
-		tf_select_all(&filter_field)
-	}, make = proc() -> (core.Command, bool) {return core.Set_Focus{"sidebar_filter"}, true}},
-	// project-wide content search (project_search.odin)
-	{id = "search_project", label = "Search in project…", keys = "⇧⌘F", make = proc() -> (core.Command, bool) {
-		if project_search_shown() || project_search_root() != "" do return nil, true
-		return nil, false
-	}, ui = project_search_toggle},
+	// the Bridge's session filter (deckhand.sidebar's field) takes the keyboard; Esc clears it
+	{id = "filter", label = "Filter projects and sessions", keys = "⌥⇧⌘F", make = proc() -> (core.Command, bool) {return nil, true}, ui = proc() {
+		if !state.layout.left_open do ui_do(core.Set_Layout{left_open = true})
+		ui_bridge_focus_want("deckhand.sidebar", "filter")
+	}},
 	{id = "clear_filter", label = "Clear filter", make = proc() -> (core.Command, bool) {
 		if !core.sidebar_filtering() do return nil, false
 		return core.Set_Filter{text = "", running = false, waiting = false, pinned = false}, true
@@ -810,8 +750,6 @@ ACTIONS := [?]Action {
 	// the core picks where (core/needing_you.odin): "Nothing needs you" when nothing does
 	{id = "next_needing_you", label = "Next needing you", keys = "⌥⌘A", make = proc() -> (core.Command, bool) {return core.Next_Needing_You{}, true}},
 	{id = "prev_needing_you", label = "Previous needing you", keys = "⌥⇧⌘A", make = proc() -> (core.Command, bool) {return core.Next_Needing_You{back = true}, true}},
-	// what ⌥⌘A would go to, in a panel over the centre, without leaving what is on screen (ui_peek.odin)
-	{id = "peek_next_needing_you", label = "Peek at next needing you", keys = "⌃⌥⌘A", make = proc() -> (core.Command, bool) {return core.Next_Needing_You{}, true}, ui = proc() {peek_next()}},
 	// "finished, not seen" by hand (core/agent_status.odin's set_unread, as the row menu's Mark as unread)
 	{id = "mark_unread", label = "Mark as unread", keys = "⇧⌘U", make = mark_unread},
 	// the core decides per tab as it applies (core/mark_read.odin): "Marked N as read", "Nothing unread"
@@ -854,21 +792,6 @@ ACTIONS := [?]Action {
 		if !is do return nil, false
 		return core.Open_File{path = mt.path}, true
 	}},
-	// another machine's web page in a local browser tab (machine_page.odin): the palette asks for its port
-	{id = "machine_open_page", label = "Open a machine's web page…", make = proc() -> (core.Command, bool) {
-		for m in state.machines do if m.status == .Online do return core.Set_Focus{"palette"}, true
-		return nil, false
-	}, prepare = proc() {palette_open_pages(0)}},
-	// app tabs (app_tab.odin): the palette asks for a command line, or lists .deckhand/apps.json's
-	{id = "new_app_tab", label = "New app tab…", make = proc() -> (core.Command, bool) {
-		cs := core.cur()
-		if cs == nil do return nil, false
-		return core.Set_Focus{"palette"}, true
-	}, prepare = proc() {
-		palette_reset()
-		palette.apps = true
-		palette.was_open = true
-	}},
 	{id = "app_inspect", label = "Inspect app boxes", make = proc() -> (core.Command, bool) {
 		a := tab_app()
 		if a == nil do return nil, false
@@ -880,11 +803,7 @@ ACTIONS := [?]Action {
 	// editor (editor_*.odin)
 	{id = "open_file", label = "Open file…", keys = "⌘P", make = proc() -> (core.Command, bool) {
 		if core.fs_base_dir() == "" || core.cur() == nil do return nil, false
-		return core.Set_Focus{"palette"}, true
-	}, prepare = proc() {
-		palette_reset()
-		palette.files = true
-		palette.was_open = true
+		return core.Set_Focus{"palette"}, true // deckhand.palette: its open files
 	}},
 	{id = "save_file", label = "Save", keys = "⌘S", make = proc() -> (core.Command, bool) {
 		e := active_editor()
@@ -917,13 +836,6 @@ ACTIONS := [?]Action {
 			e.bar = .Goto
 			tf_set(&e.find.goto_line, "")
 		}
-	}},
-	{id = "goto_symbol", label = "Go to symbol…", keys = "⇧⌘O", make = proc() -> (core.Command, bool) {
-		e := active_editor()
-		if e == nil || e.refused != "" || e.image_tab do return nil, false
-		return core.Set_Focus{"palette"}, true
-	}, prepare = proc() {
-		if active_editor() != nil do palette_open_symbols_prepare()
 	}},
 	{id = "select_next_occurrence", label = "Select next occurrence", make = proc() -> (core.Command, bool) {
 		e := active_editor()
@@ -970,27 +882,29 @@ ACTIONS := [?]Action {
 		if e == nil || e.tab_id == 0 || e.view != .File || e.refused != "" || !e.git.in_repo do return nil, false
 		return core.Diff_File{e.tab_id, .Diff_Head}, true
 	}},
-	// the Files tab (ui_files.odin)
-	{id = "show_files", label = "Files", keys = "⇧⌘E", prepare = proc() {
-		if state.layout.left_tab != .Files do ui_do(core.Set_Left_Tab{tab = .Files})
-	}, make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"files"}, true // the Files tab, with the keyboard (opens the left column)
+	// the Deck (no session on screen), and from it back to the session it took off screen (else
+	// the first open one)
+	{id = "deck_view", label = "Toggle Deck view", keys = "⇧⌘\\", make = proc() -> (core.Command, bool) {
+		if core.cur_view() != nil do return core.Show_No_Session{}, true
+		if s := core.find_session(state.shown_before); s != nil && !s.home do return core.Focus_Session{session = s.id}, true
+		for s in core.sidebar_open() do return core.Focus_Session{session = s.id}, true
+		return nil, false
 	}},
-	{id = "deck_view", label = "Toggle Deck view", keys = "⇧⌘\\", make = proc() -> (core.Command, bool) {return nil, true}, ui = deck_toggle}, // the window's own: no command (ui_deck.odin)
-	{id = "attention_view", label = "Toggle Attention view", keys = "⌥⌘.", make = proc() -> (core.Command, bool) {return core.Set_Sidebar_View{view = attention_view_next()}, true}, ui = attention_view_toggle}, // ui_sidebar.odin
-	{id = "show_sessions", label = "Sessions and projects", prepare = proc() {
-		if state.focus_widget == "files" do ui_do(core.Set_Focus{""}) // the Files or Settings tree had the keyboard
-	}, make = proc() -> (core.Command, bool) {
+	{id = "attention_view", label = "Toggle Attention view", keys = "⌥⌘.", make = proc() -> (core.Command, bool) {
+		shown := state.layout.left_open && state.layout.left_tab == .Sessions
+		return core.Set_Sidebar_View{view = shown && state.sidebar.view == .Attention ? .Projects : .Attention}, true
+	}},
+	{id = "show_sessions", label = "Sessions and projects", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Sessions}, true
 	}},
-	{id = "files_new_file", label = "New file…", make = proc() -> (core.Command, bool) {
-		if core.files_root() == "" || files_new_target() == "" do return nil, false
-		return core.Set_Focus{"files_name"}, true
-	}, prepare = proc() {files_begin_edit(.New_File, files_new_target(), "", focus = false)}},
-	{id = "files_new_folder", label = "New folder…", make = proc() -> (core.Command, bool) {
-		if core.files_root() == "" || files_new_target() == "" do return nil, false
-		return core.Set_Focus{"files_name"}, true
-	}, prepare = proc() {files_begin_edit(.New_Folder, files_new_target(), "", focus = false)}},
+	// the IDE's Project Files (deckhand.work's IDE mode: the files tab maps to it)
+	{id = "show_files", label = "Files", keys = "⇧⌘E", make = proc() -> (core.Command, bool) {
+		return core.Set_Left_Tab{tab = .Files}, true
+	}},
+	// the Lua root's dialogs by their focus (ui/deckhand/root.lua OVERLAYS)
+	{id = "show_fleet", label = "Fleet", make = proc() -> (core.Command, bool) {return lua_focus("fleet")}, ui = proc() {lua_overlay_toggle("fleet")}},
+	{id = "edit_ui", label = "Edit UI…", make = proc() -> (core.Command, bool) {return lua_focus("edit_ui")}, ui = proc() {lua_overlay_toggle("edit_ui")}},
+	{id = "new_dry_dock", label = "New Dry Dock…", make = proc() -> (core.Command, bool) {return lua_focus("dry_dock")}, ui = proc() {lua_overlay_toggle("dry_dock")}},
 	{id = "files_collapse_all", label = "Collapse all folders", make = proc() -> (core.Command, bool) {
 		root := core.files_root()
 		if root == "" do return nil, false
@@ -1018,16 +932,9 @@ ACTIONS := [?]Action {
 		if p == "" || !strings.has_prefix(p, root) || !os.exists(p) do p = root
 		return core.Reveal_In_Finder{path = p}, true
 	}},
-	{id = "files_reveal_active", label = "Reveal active file in Files", make = proc() -> (core.Command, bool) {
-		e := active_editor()
-		if e == nil || e.view != .File do return nil, false
-		return core.Files_Reveal{path = e.path}, true
-	}, prepare = proc() {
-		if !files_shown() do ui_do(core.Set_Left_Tab{tab = .Files})
-	}},
 	{id = "settings_refresh", label = "Refresh settings files", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"settings_page"}, true
-	}, ui = settings_page_open_default, prepare = proc() {
+		return core.Set_Focus{"settings"}, true
+	}, prepare = proc() {
 		// every listing the page's search reads is read again
 		ad := core.settings_agent_dir()
 		core.files_path_changed(ad)
@@ -1035,7 +942,6 @@ ACTIONS := [?]Action {
 		if cwd := core.settings_project_cwd(); cwd != "" do core.fs_model_changed(strings.concatenate({cwd, "/.pi"}, context.temp_allocator))
 		core.harness_checklist_refresh() // the Harnesses & Accounts rows look again (ui_harness.odin)
 		core.settings_gen += 1
-		settings_invalidate_atlas_resources()
 	}},
 	{id = "reveal_file", label = "Reveal in Finder", make = proc() -> (core.Command, bool) {
 		e := active_editor()
@@ -1149,13 +1055,12 @@ action_run :: proc(id: string, menu := "") {
 	defer client.busy -= 1
 	a := action_by_id(id)
 	if a == nil do return
-	if id != "quit" && (job_sheet_open() || action_item_open()) do return // modal: nothing behind it takes over (menubar.odin greys these)
-	if peek_action(id) do return // a peek's own (⌥⌘A, Close tab: the peek's); any other closes it first (ui_peek.odin)
+	if id != "quit" && mod_prompt_open() do return // modal: nothing behind it takes over (menubar.odin greys these)
 	if a.pick_folder {
-		for &b, i in ACTIONS do if &b == a do palette.pick_for = i + 1
-		delete(palette.pick_menu)
-		palette.pick_menu = strings.clone(menu) // its result toast after the picker (palette_run_deferred)
-		if core.platform.run_later != nil do core.platform.run_later(palette_run_deferred)
+		for &b, i in ACTIONS do if &b == a do action_pick.pick_for = i + 1
+		delete(action_pick.pick_menu)
+		action_pick.pick_menu = strings.clone(menu) // its result toast after the picker (action_run_deferred)
+		if core.platform.run_later != nil do core.platform.run_later(action_run_deferred)
 		return
 	}
 	run_action(a, menu)
@@ -1163,6 +1068,17 @@ action_run :: proc(id: string, menu := "") {
 
 // What the action is called now (its title, else its label).
 action_label :: proc(a: ^Action) -> string {return a.title != nil ? a.title() : a.label}
+
+// What the palette (⌘K) calls an action: its title or label (a setting's comes from the settings
+// registry: settings_labels_init), else what it switches, else its id in words ("Reload all
+// pi"): never a raw id.
+action_palette_title :: proc(a: ^Action) -> string {
+	if t := action_label(a); t != "" do return t
+	if a.toggle_name != "" do return a.toggle_name
+	words, _ := strings.replace_all(a.id, "_", " ", context.temp_allocator)
+	if words == "" do return ""
+	return strings.concatenate({strings.to_upper(words[:1], context.temp_allocator), words[1:]}, context.temp_allocator)
+}
 
 // The action applies now (its make succeeds): its button is enabled.
 action_ok :: proc(id: string) -> bool {
@@ -1191,4 +1107,65 @@ SHORTCUTS_EXTRA := [?]struct {
 	{"Deck view", "Deck view: move between the cards, open one, back", "←→↑↓, ↩, Esc"},
 	{"Files tab", "Files: move to Trash", "⌘⌫"},
 	{"Files tab", "Files: rename", "F2"},
+}
+
+// A pick_folder action waiting for the folder picker (action_run_deferred).
+action_pick: struct {
+	pick_for:  int, // ACTIONS index + 1 (0: none)
+	pick_menu: string, // owned: the menu row's label that ran it
+}
+
+// The folder picker of an action like "Add project…", run outside every
+// input handler and frame: it is a modal loop, and sokol keeps calling
+// frame() inside it (the display link runs in the modal run loop mode).
+// platform.run_later schedules it on the main queue; tests call it directly.
+action_run_deferred :: proc() {
+	if action_pick.pick_for == 0 do return
+	a := &ACTIONS[action_pick.pick_for - 1]
+	action_pick.pick_for = 0
+	menu := action_pick.pick_menu
+	action_pick.pick_menu = ""
+	defer delete(menu)
+	if win_os.pick_folder == nil do return
+	action_folder = strings.clone(win_os.pick_folder()) // heap: frames ran during the modal loop
+	defer {
+		delete(action_folder)
+		action_folder = ""
+	}
+	if action_folder != "" do run_action(a, menu)
+}
+
+// menu: the context menu row's label that ran it (its outcome is shown, menu_result).
+run_action :: proc(a: ^Action, menu := "") {
+	cmd, ok := a.make()
+	if !ok {
+		// a menu row that cannot run now: say so (the palette and menu bar grey these instead)
+		if menu != "" do toast_show(fmt.tprintf("%s: not available now", strings.trim_suffix(menu, "…")), err = true)
+		return
+	}
+	// Read the result toast before the command changes what it reads.
+	done := ""
+	if a.done != nil do done = strings.clone(a.done(), context.temp_allocator)
+	else if a.checked != nil && a.toggle_name != "" do done = turns(a.toggle_name, a.checked())
+	if a.prepare != nil do a.prepare()
+	if a.ui != nil {
+		a.ui()
+		return
+	}
+	label := menu != "" ? menu : action_label(a)
+	if label == "" do label = a.id
+	if done != "" {
+		ui_do_checked(cmd, label, done)
+	} else if menu != "" {
+		ui_do_menu(cmd, menu)
+	} else {
+		// Focus changes and Save_File handle their own feedback (Save_File renders errors inline
+		// in e.notice and clears them on save; a 4s global toast would linger after re-saving).
+		#partial switch _ in cmd {
+		case core.Set_Focus, core.Save_File:
+			ui_do(cmd)
+		case:
+			ui_do_checked(cmd, label)
+		}
+	}
 }

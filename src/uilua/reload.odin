@@ -156,7 +156,11 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		case .Theme:
 			id, ok := lua.ui_vm_module_str(vm, f.path, "id", context.temp_allocator)
 			if !ok do id = default_id(f.path, f.provider)
-			if id in g.themes do return fail(h, g, diags, f.provider, "", f.path, fmt.tprintf("%s: theme %s is defined twice", f.path, id))
+			if id in g.themes {
+				text := fmt.tprintf("%s: theme %s is defined twice", f.path, id)
+				if probe_skip(h, f, diags, "", text) {skipped = true; continue}
+				return fail(h, g, diags, f.provider, "", f.path, text)
+			}
 			g.themes[strings.clone(id)] = {strings.clone(f.path), vi}
 		case .None, .Value:
 			text := fmt.tprintf("%s: returns neither ui.component{{...}} nor a theme", f.path)

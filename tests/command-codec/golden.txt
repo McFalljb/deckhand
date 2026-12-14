@@ -885,8 +885,8 @@ Set_Theme.zero	log	{"type":"set_theme","name":"graphite"}
 Set_Theme.zero	var	{"set_theme":{"name":"graphite"}}
 Set_Theme.a	log	{"type":"set_theme","name":"warm"}
 Set_Theme.a	var	{"set_theme":{"name":"warm"}}
-Set_Theme.b	log	{"type":"set_theme","name":"ghostty"}
-Set_Theme.b	var	{"set_theme":{"name":"ghostty"}}
+Set_Theme.b	log	{"type":"set_theme","name":"study06"}
+Set_Theme.b	var	{"set_theme":{"name":"study06"}}
 Set_Reduce_Motion.zero	log	{"type":"set_reduce_motion","on":false}
 Set_Reduce_Motion.zero	var	{"set_reduce_motion":{"on":false}}
 Set_Reduce_Motion.a	log	{"type":"set_reduce_motion","on":true}
@@ -1460,11 +1460,11 @@ Doc_Recover.b	var	{"doc_recover":{"journal_id":"shell sh480: run it","action":"h
 Doc_Recover.c	log	{"type":"doc_recover","journal_id":"https://user:pass@host480.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret480#frag","action":"https://user:pass@host481.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret481#frag"}
 Doc_Recover.c	var	{"doc_recover":{"journal_id":"https://user:pass@host480.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret480#frag","action":"https://user:pass@host481.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret481#frag"}}
 Set_Left_Tab.zero	log	{"type":"set_left_tab","tab":"sessions"}
-Set_Left_Tab.zero	var	{"set_left_tab":{"tab":"sessions"}}
-Set_Left_Tab.a	log	{"type":"set_left_tab","tab":"files"}
-Set_Left_Tab.a	var	{"set_left_tab":{"tab":"files"}}
+Set_Left_Tab.zero	var	{"set_left_tab":{"tab":"sessions","keep_layout":false}}
+Set_Left_Tab.a	log	{"type":"set_left_tab","tab":"files","keep_layout":true}
+Set_Left_Tab.a	var	{"set_left_tab":{"tab":"files","keep_layout":true}}
 Set_Left_Tab.b	log	{"type":"set_left_tab","tab":"jobs"}
-Set_Left_Tab.b	var	{"set_left_tab":{"tab":"jobs"}}
+Set_Left_Tab.b	var	{"set_left_tab":{"tab":"jobs","keep_layout":false}}
 Files_Expand.zero	log	{"type":"files_expand","path":"","expanded":false}
 Files_Expand.zero	var	{"files_expand":{"path":"","expanded":false}}
 Files_Expand.a	log	{"type":"files_expand","path":"s486 \"q\\\" \n\t ✓","expanded":true}
@@ -4821,7 +4821,7 @@ doc_undo	parse.digest	39dc50ab651e31f0 21
 doc_redo	parse.digest	0c1b6f512a4b0179 21
 doc_close	parse.digest	ed6286aa1befd4bc 41
 doc_recover	parse.digest	f8544078f6161204 31
-set_left_tab	parse.digest	541828e19b23b4f3 21
+set_left_tab	parse.digest	c3e3fce6852ef61d 31
 files_expand	parse.digest	c5317bad702d8b60 31
 files_collapse_all	parse.digest	ed563e708d06cedc 21
 files_reveal	parse.digest	b389091b5f818021 21

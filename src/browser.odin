@@ -837,7 +837,7 @@ browser_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	if b == nil do return false
 	r := pane_rect(p)
 	// the toolbar: Back, Forward, Reload / Stop, the URL field (browser_nav.odin)
-	if e.type == .MOUSE_DOWN && !(palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open()) && browser_bar_click(p, e) do return true
+	if e.type == .MOUSE_DOWN && !over_overlay() && browser_bar_click(p, e) do return true
 	if b.cef == 0 {
 		// the page closed itself: its Reload button (ui.odin) opens it again
 		if e.type == .MOUSE_DOWN && b.closed_by_page && cinside("browser_reload", e.mouse_x, e.mouse_y) {
@@ -849,10 +849,7 @@ browser_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	vx, vy := c.int((e.mouse_x - r.x) / app.dpi), c.int((e.mouse_y - r.y) / app.dpi)
 	button: c.int = e.mouse_button == .RIGHT ? 2 : e.mouse_button == .MIDDLE ? 1 : 0
 	flag: c.int = button == 0 ? CEF_FLAG_LEFT_BUTTON : button == 1 ? 1 << 5 : 1 << 6
-	// drawer.odin's over_overlay (file-private there): the palette, a menu, a popover, a sheet;
-	// the job sheet is modal (main.odin's event() takes its input first; this holds without that)
-	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open()
-	covered := overlay
+	covered := over_overlay() // a Lua dialog, a menu, a mod's prompt (pane_chrome.odin)
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP:
 		if state.focus_widget != "" do return false

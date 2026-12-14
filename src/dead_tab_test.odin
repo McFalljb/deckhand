@@ -186,27 +186,6 @@ pi_restart_command :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(toast.text, "desk-bridge"), "no blame on a missing bridge alone")
 }
 
-// The bell's entry for a pi that exited, on a session still open: its tab
-// shows, and pi starts again (as every other way of opening it).
-@(test)
-dead_tab_bell_restarts :: proc(t: ^testing.T) {
-	context.allocator = d_reset()
-	defer d_done()
-	pid := d_home()
-	os.set_env("DECKHAND_CMD", "exit 1")
-	sess := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "dddd-1"}, D_SCRIPT).created_id
-	tab := core.find_session(sess).tabs[0].id
-	state.current_session = 0 // not on screen: the exit makes an entry
-	testing.expect(t, core.tk_wait_exited(tab))
-	testing.expect_value(t, len(state.notices.items), 1)
-	os.set_env("DECKHAND_CMD", "sleep 30")
-	bell_activate(state.notices.items[0].id)
-	core.inbox_drain()
-	_, tb, _ := core.find_tab(tab)
-	testing.expect_value(t, tb.status, core.Tab_Status.Running)
-	testing.expect_value(t, state.current_session, sess)
-}
-
 // A restart whose pi cannot start leaves the dead tab as it was (its
 // output, how it ended, the bar) and says so.
 @(test)

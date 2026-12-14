@@ -2,8 +2,8 @@ package main
 
 // The gear's text size (Settings.text_size): the command (its JSON: tests/command-codec/golden.txt),
 // saving and restoring it, the fonts it opens, proportional measuring at each size (text
-// field caret and clicks, ellipsis), the gear's keyboard order. The layout at
-// every size is checked in layout_audit_test.odin.
+// field caret and clicks, ellipsis), the gear's keyboard order. The window's layout invariants
+// hold on every frame the tree lays out (surface_registry_check: ui_proof_test.odin).
 
 import "base:runtime"
 import "core:strings"
@@ -144,19 +144,8 @@ text_size_field_math :: proc(t: ^testing.T) {
 	}
 }
 
-// The keyboard walks Quick settings' rows top to bottom: each row once, All settings… last.
-@(test)
-gear_keyboard_order :: proc(t: ^testing.T) {
-	seen: [Pop_Item]int
-	for it in POP_ORDER do seen[it] += 1
-	for it in Pop_Item do testing.expectf(t, seen[it] <= 1, "%v is %d times in POP_ORDER", it, seen[it])
-	order := POP_ORDER
-	testing.expect_value(t, order[6], Pop_Item.Text_Small) // right under Look
-	testing.expect_value(t, order[len(order) - 1], Pop_Item.Settings_Files)
-}
-
-// A size change reaches the layout at once: Clay's cached text widths are
-// measured again (a section header's width matches the new font's).
+// A size change reaches the layout at once: Clay's cached text widths are measured again (every
+// one-line text the window lays out is as wide as its font now measures it).
 @(test)
 text_size_relayout :: proc(t: ^testing.T) {
 	context.allocator = tk_window_reset()
@@ -170,23 +159,27 @@ text_size_relayout :: proc(t: ^testing.T) {
 	}
 	if !testing.expect(t, ts_fonts(.Default), "fonts") do return
 	if ui_memory == nil do ui_init()
-	header_w :: proc() -> (w: f32, found: bool) {
+	// the texts laid out, and how many of them are as wide as their font measures them now
+	texts :: proc() -> (n, match: int) {
 		cmds := ui_layout(1400, 860)
 		for i in 0 ..< cmds.length {
 			c := &cmds.internalArray[i]
 			if c.commandType != .Text do continue
 			td := c.renderData.text
-			if string(td.stringContents.chars[:td.stringContents.length]) == "PROJECTS" do return c.boundingBox.width, true
+			str := strings.trim_space(string(td.stringContents.chars[:td.stringContents.length]))
+			if len(str) < 3 do continue
+			n += 1
+			if abs(c.boundingBox.width - text_w(str, td.fontId)) < 0.5 do match += 1
 		}
 		return
 	}
-	_, _ = header_w() // measured at the default size
+	n0, _ := texts() // measured at the default size
 	for size in ([]core.Text_Size{.Large, .Small, .Default}) {
 		ts_fonts(size)
-		w, found := header_w()
-		if !testing.expectf(t, found, "%v: the Projects header", size) do return
-		want := text_w("PROJECTS", FONT_UI_SMALL | WEIGHT_HEADER)
-		testing.expectf(t, abs(w - want) < 0.5, "%v: laid out %.1f wide, the font measures %.1f", size, w, want)
+		_, _ = texts() // the settle pass
+		n, match := texts()
+		testing.expectf(t, n > 0 && n0 > 0, "%v: texts laid out", size)
+		testing.expectf(t, match * 10 >= n * 9, "%v: %d of %d texts as wide as the font measures them", size, match, n)
 	}
 }
 

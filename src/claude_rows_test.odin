@@ -400,28 +400,6 @@ claude_rows_send_and_close :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(core.find_session(sess).comments), 1)
 }
 
-// Changes' review button asks the session's agent: Claude's main tab in a Claude-only session.
-@(test)
-claude_rows_review_target :: proc(t: ^testing.T) {
-	context.allocator = r_reset()
-	defer r_done()
-	dir := r_dir("review")
-	pid := core.run_command(core.Add_Project{cwd = dir}, R_UI).created_id
-	sess, main := r_claude_session(t, pid)
-	cmd, label := changes_review_command(core.find_session(sess), "Review it.")
-	p, is := cmd.(core.Claude_Prompt)
-	testing.expect(t, is, "a Claude prompt")
-	testing.expect_value(t, p.tab_id, main)
-	testing.expect_value(t, label, "Ask Claude to review")
-	// a pi session: pi
-	pis := core.run_command(core.New_Chat{project_id = pid}, R_UI).created_id
-	cmd, label = changes_review_command(core.find_session(pis), "Review it.")
-	pp, ispi := cmd.(core.Pi_Prompt)
-	testing.expect(t, ispi, "pi's")
-	testing.expect_value(t, pp.tab_id, core.find_session(pis).tabs[0].id)
-	testing.expect_value(t, label, "Ask pi to review")
-}
-
 // Claude tabs get PI_KIT_NOTES_DIR as pi tabs do (folders.odin notes_env), and it is Deckhand's
 // even when the login profile exports its own (NOTES_DIR_SH runs after it); with no main folder,
 // none at all. A fake login shell plays the profile.
@@ -527,46 +505,6 @@ claude_rows_launch_needs_its_project :: proc(t: ^testing.T) {
 	// a failed Add_Project (Chats' folder, an empty path): no project to start in
 	testing.expect_value(t, launch_project(core.Result{ok = false, created_id = pid}), u64(0))
 	testing.expect_value(t, launch_project(core.Result{ok = true, created_id = pid}), pid)
-}
-
-@(test)
-claude_rows_polish :: proc(t: ^testing.T) {
-	context.allocator = r_reset()
-	defer r_done()
-	dir := r_dir("polish")
-	pid := core.run_command(core.Add_Project{cwd = dir}, R_UI).created_id
-	sess, tab := r_claude_session(t, pid)
-	s := core.find_session(sess)
-	// the close prompt names Claude in a Claude-only session
-	msg, send := comments_ask_text(s, nil, 2)
-	testing.expect(t, strings.contains(msg, "Claude") && !strings.contains(msg, "pi"), msg)
-	testing.expect_value(t, send, "Send now")
-	b := core.Tab{title = "Page"}
-	msg, send = comments_ask_text(s, &b, 1)
-	testing.expect(t, strings.contains(msg, "not sent to Claude yet"), msg)
-	testing.expect_value(t, send, "Send and close")
-	testing.expect_value(t, comments_agent_word(s), "Claude")
-	// ⓘ only with a history entry
-	testing.expect(t, session_row_has_info(core.Session{id = "x"}), "a pi row")
-	testing.expect(t, !session_row_has_info(core.Session{id = "a8a8a8a8-0000-4000-8000-000000000009", claude = true}), "no history entry")
-	sid := "a8a8a8a8-0000-4000-8000-000000000001"
-	core.run_command(core.Claude_Session_Report{tab_id = tab, session_id = sid, source = "startup"}, R_SCRIPT)
-	testing.expect(t, session_row_has_info(core.Session{id = sid, claude = true}))
-	// /clear: the new entry keeps the tab's model
-	core.run_command(core.Claude_Model_Report{tab_id = tab, model = "claude-sonnet-5"}, R_SCRIPT)
-	sid2 := "a8a8a8a8-0000-4000-8000-000000000002"
-	core.run_command(core.Claude_Session_Report{tab_id = tab, session_id = sid2, source = "clear"}, R_SCRIPT)
-	rec, _ := core.claude_record(sid2)
-	if testing.expect(t, rec != nil) do testing.expect_value(t, rec.model, "claude-sonnet-5")
-	// a model switch is saved
-	before := core.persist.gen
-	core.persist_on_event(core.Command_Event{changed = true, command = core.Claude_Model_Report{tab_id = tab, model = "m"}})
-	testing.expect(t, core.persist.gen != before, "a model switch marks the workspace dirty")
-	// the review button only with a Claude tab first
-	odd := core.Open_Session{agent = .Claude}
-	append(&odd.tabs, core.Tab{id = 5, kind = core.Shell_Tab{}})
-	cmd, _ := changes_review_command(&odd, "x")
-	testing.expect(t, cmd == nil, "not a Claude tab")
 }
 
 // Audit: `deckhand DIR` with Codex the only harness installed starts a Codex session there, as

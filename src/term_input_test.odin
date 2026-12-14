@@ -355,3 +355,114 @@ terminal_through_the_app :: proc(t: ^testing.T) {
 	e.type = .FOCUSED
 	event(&e)
 }
+
+// R2 (UX P1, sec P2): what the keys reach while Atlas's page or a Lua dialog covers the panes,
+// through the app's event handler and the input method. A project session on screen, a Home
+// session whose Pi tab is Atlas's Chat terminal:
+//   - Atlas opened by its focus (Atlas: Inbox, then Chat) with its Chat on screen: a character,
+//     ⌘⌫ and the input method's text go to the Home tab, never the hidden project terminal;
+//   - Atlas on a section without Chat, or a Lua dialog with no field (the palette): none of them
+//     reach any terminal, and the input method's composition is cancelled;
+//   - nothing covering the panes: the project terminal gets them as always.
+// Ask Atlas… and Atlas: Chat put the Home session on screen as ⌘J does (Set_Home).
+@(test)
+atlas_chat_and_dialogs_contain_the_keys :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	p, h: Term_View
+	_ = test_term(&p)
+	_ = test_term(&h)
+	p.tab_id, h.tab_id = 9402, 9412
+	ps := core.Open_Session{id = 9401}
+	append(&ps.tabs, core.Tab{id = 9402, kind = core.Shell_Tab{}})
+	ps.active_tab = 9402
+	hs := core.Open_Session{id = 9411, home = true}
+	append(&hs.tabs, core.Tab{id = 9412, kind = core.Pi_Tab{}})
+	hs.active_tab = 9412
+	saved_sessions, saved_current, saved_home, saved_open, saved_focus := state.open_sessions, state.current_session, state.home, state.home_open, state.focus_widget
+	saved_live := ui_bridge_live
+	state.open_sessions = {}
+	append(&state.open_sessions, ps, hs)
+	state.current_session, state.home, state.home_open = 9401, 9411, false
+	state.focus_widget = ""
+	ui_bridge_live = nil
+	term_views[9402], term_views[9412] = &p, &h
+	defer {
+		delete_key(&term_views, 9402)
+		delete_key(&term_views, 9412)
+		for &x in state.open_sessions do delete(x.tabs)
+		delete(state.open_sessions)
+		state.open_sessions, state.current_session, state.home, state.home_open = saved_sessions, saved_current, saved_home, saved_open
+		state.focus_widget, ui_bridge_live = saved_focus, saved_live
+		surface_forget(9412)
+		surface_forget(9402)
+		test_term_free(&p); test_term_free(&h)
+	}
+	// a typed character (its KEY_DOWN, which the terminal leaves to the CHAR, clears what an
+	// earlier ⌘⌫ marked handled: char_handled)
+	type :: proc(c: rune, views: ..^Term_View) {
+		app.key_taken, app.key_in_widget = false, false
+		for v in views do v.char_handled = false
+		e := sapp.Event{type = .CHAR, char_code = u32(c)}
+		event(&e)
+	}
+	cmd_bs :: proc() {
+		e := sapp.Event{type = .KEY_DOWN, key_code = .BACKSPACE, modifiers = sapp.MODIFIER_SUPER}
+		event(&e)
+	}
+	shown :: proc(view: u64, on: bool) {
+		surface_forget(view)
+		if !on do return
+		surface_place(view, .Terminal, 1, 0, .Surfaces, true)
+		surface_registry.surfaces[surface_registry.by_view[view]].visible = true
+	}
+	// nothing covers the panes: the project's terminal
+	shown(9402, true)
+	type('a', &p, &h)
+	cmd_bs()
+	ime_commit("あ")
+	testing.expect_value(t, sent(&p), "a\x15あ")
+	testing.expect_value(t, sent(&h), "")
+	// Atlas opened by its focus over the project session, on its Chat: the Home tab's terminal
+	state.focus_widget = "atlas"
+	shown(9402, false)
+	shown(9412, true)
+	testing.expect(t, !ui_bridge_keys_contained() && ui_bridge_key_tab() != nil && ui_bridge_key_tab().id == 9412, "Atlas's Chat takes the keys")
+	type('x', &p, &h)
+	cmd_bs()
+	ime_commit("い")
+	testing.expect_value(t, sent(&h), "x\x15い")
+	testing.expect_value(t, sent(&p), "")
+	// Atlas on its Inbox: no terminal on screen, nothing reaches one
+	shown(9412, false)
+	cancels := ime.os_cancels
+	type('y', &p, &h)
+	cmd_bs()
+	ime_set_marked("か", 1)
+	ime_commit("う")
+	testing.expect_value(t, sent(&h), "")
+	testing.expect_value(t, sent(&p), "")
+	testing.expect(t, ime.os_cancels == cancels + 1 && ime.marked == "", "the composition cancelled, never shown on a hidden terminal")
+	// a Lua dialog with no field over the project's terminal: the same
+	state.focus_widget = "palette"
+	shown(9402, true)
+	type('z', &p, &h)
+	cmd_bs()
+	ime_set_marked("さ", 1)
+	ime_commit("え")
+	testing.expect_value(t, sent(&p), "")
+	testing.expect_value(t, ime.os_cancels, cancels + 2)
+	// the Home session on screen (⌘J, Ask Atlas…, Atlas: Chat): its tab is the key tab
+	state.focus_widget, state.current_session, state.home_open = "atlas", 9411, true
+	shown(9402, false)
+	shown(9412, true)
+	type('w', &p, &h)
+	testing.expect_value(t, sent(&h), "w")
+	for id in ([]string{"ask_agent", "atlas_tab_chat"}) {
+		a := action_by_id(id)
+		if !testing.expectf(t, a != nil && a.ui == atlas_chat_open, "%s opens Atlas's Chat", id) do continue
+		if cmd, ok := a.make(); ok {
+			sh, is := cmd.(core.Set_Home)
+			testing.expectf(t, is && sh.open, "%s: the Home session on screen (%v)", id, cmd)
+		}
+	}
+}

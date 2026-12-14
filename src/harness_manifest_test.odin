@@ -546,29 +546,6 @@ harness_run_never_sudo :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 0 && strings.contains(out, "Deckhand doesn't run sudo; run this yourself:") && strings.contains(out, "  npm install -g x") && strings.contains(out, "sudo exit 1") && strings.contains(out, "askpass /usr/bin/false"), "%d %s", code, out)
 }
 
-// Keys reach the run's terminal only while it runs and shows, never ⌘ keys, and not Enter in the
-// first second after the click (the habitual Enter must not answer a y/N).
-@(test)
-harness_run_keys :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	saved := core.harness_run
-	defer core.harness_run = saved
-	now := time.tick_now()
-	core.harness_run = {status = .Running, started = now}
-	enter := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
-	cr := sapp.Event{type = .CHAR, char_code = '\r'}
-	a := sapp.Event{type = .CHAR, char_code = 'y'}
-	testing.expect(t, !harness_run_takes_key(&enter, true, now), "Enter at once: not the terminal's")
-	testing.expect(t, !harness_run_takes_key(&cr, true, time.tick_add(now, 500 * time.Millisecond)))
-	testing.expect(t, harness_run_takes_key(&a, true, now), "other keys are")
-	testing.expect(t, harness_run_takes_key(&enter, true, time.tick_add(now, 1100 * time.Millisecond)), "Enter after a second is")
-	testing.expect(t, !harness_run_takes_key(&a, false, now), "never while the terminal does not show")
-	q := sapp.Event{type = .KEY_DOWN, key_code = .Q, modifiers = sapp.MODIFIER_SUPER}
-	testing.expect(t, !harness_run_takes_key(&q, true, now), "⌘Q quits")
-	core.harness_run.status = .Done
-	testing.expect(t, !harness_run_takes_key(&a, true, now), "a finished run takes nothing")
-}
-
 // An agent cannot move the keyboard off the setup sheet while an install runs there; the user can.
 @(test)
 harness_run_holds_the_sheet :: proc(t: ^testing.T) {
@@ -787,37 +764,6 @@ harness_no_sudo_folder :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(why, "sudo"), "refused: %q", why)
 	testing.expect(t, core.harness_run.status != .Running)
 	if core.harness_run.status == .Running do core.harness_run_dismiss()
-}
-
-// While an install runs on the setup sheet nothing moves the keyboard off it, the user's menus
-// included (⌘, a job sheet, the agent's drawer, closing the sheet): its terminal (⌃C) stays reachable.
-@(test)
-harness_run_keeps_the_sheet :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	saved := core.harness_run
-	defer core.harness_run = saved
-	old := state.focus_widget
-	defer state.focus_widget = old
-	state.focus_widget = "setup"
-	core.harness_run = {status = .Running}
-	ui := core.Caller{kind = .UI}
-	r := core.run_command(core.Set_Focus{widget = "settings"}, ui)
-	testing.expectf(t, !r.ok && state.focus_widget == "setup", "⌘, : %v", r.error)
-	r = core.run_command(core.Set_Focus{widget = ""}, ui)
-	testing.expect(t, !r.ok && state.focus_widget == "setup")
-	r = core.run_command(core.Setup_Sheet{open = false}, ui)
-	testing.expect(t, !r.ok && state.focus_widget == "setup", "the sheet does not close")
-	r = core.run_command(core.Job_Sheet{open = true}, ui)
-	testing.expect(t, !r.ok && !job_sheet_open() && state.focus_widget == "setup", "no job sheet over it")
-	// anything else that moved it: back on the sheet's next frame, on the run's step
-	state.focus_widget = "agent_input"
-	setup_ui.step = 2
-	harness_run_keep_sheet()
-	testing.expect_value(t, state.focus_widget, "setup")
-	testing.expect_value(t, setup_step_kind(), core.Setup_Step.Agents)
-	core.harness_run.status = .Done
-	testing.expect(t, core.run_command(core.Set_Focus{widget = ""}, ui).ok, "after the run")
-	setup_ui.step = 0
 }
 
 @(test)

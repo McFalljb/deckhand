@@ -2,16 +2,25 @@ package main
 
 // Bounded modal prompt overlay for `mod_ui_prompt` (deck.ui.input / deck.ui.pick).
 // Reads `state.mod_prompt` and submits `core.Mod_UI_Prompt_Reply` on Enter/click or Esc.
-// Long `.Pick` lists (>= PICKER_SEARCH_THRESHOLD) show a sticky fuzzy search filter,
-// virtualize rows with core.files_visible, and draw a scroll_thumb so they never overflow.
+// A protected host overlay (ui.odin ui_bridge_host_overlays): the mod asks, the user answers here,
+// never in the mod's own UI. Long `.Pick` lists (>= MOD_PROMPT_SEARCH_MIN) show a sticky filter
+// (every word of it, case-insensitive) and virtualize rows with core.files_visible.
 
 import "core:fmt"
+import "core:strings"
 import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 
 MOD_PROMPT_ROW_H :: MENU_ROW_H
+MOD_PROMPT_SEARCH_MIN :: 8 // a pick list this long gets a filter
+MOD_PROMPT_SEARCH_H :: 28
+
+// A pick list's row that matches the filter: its index in the items.
+Mod_Prompt_Match :: struct {
+	index: int,
+}
 
 Mod_Prompt_UI :: struct {
 	last_req:  u64,
@@ -31,7 +40,7 @@ mod_prompt_open :: proc() -> bool {
 }
 
 mod_prompt_pick_searchable :: proc() -> bool {
-	return mod_prompt_open() && state.mod_prompt.kind == .Pick && len(state.mod_prompt.items) >= PICKER_SEARCH_THRESHOLD
+	return mod_prompt_open() && state.mod_prompt.kind == .Pick && len(state.mod_prompt.items) >= MOD_PROMPT_SEARCH_MIN
 }
 
 mod_prompt_sync :: proc() {
@@ -47,17 +56,26 @@ mod_prompt_sync :: proc() {
 		mod_prompt_ui.view_h = 260
 		mod_prompt_ui.first_vis = 0
 		mod_prompt_ui.last_vis = 0
-		if picker_open() do picker_close(cancelled = true)
-		if menu.open do menu_close()
-		tip_dismiss()
-		set_hover(nil, false)
 	}
 }
 
+// The items every word of the filter is in (any case), in their order (temp).
 @(private = "file")
-mod_prompt_filtered :: proc() -> []Picker_String_Match {
-	q := mod_prompt_pick_searchable() ? tf_text(&mod_prompt_ui.filter) : ""
-	return picker_filter_strings(state.mod_prompt.items[:], q, context.temp_allocator)
+mod_prompt_filtered :: proc() -> []Mod_Prompt_Match {
+	q := mod_prompt_pick_searchable() ? strings.to_lower(tf_text(&mod_prompt_ui.filter), context.temp_allocator) : ""
+	words := strings.fields(q, context.temp_allocator)
+	out := make([dynamic]Mod_Prompt_Match, context.temp_allocator)
+	outer: for item, i in state.mod_prompt.items {
+		low := strings.to_lower(item, context.temp_allocator)
+		for w in words do if !strings.contains(low, w) do continue outer
+		append(&out, Mod_Prompt_Match{i})
+	}
+	return out[:]
+}
+
+// The weight the focused field's text is drawn in (ui_draw_field_cursor).
+mod_prompt_field_weight :: proc() -> u16 {
+	return state.mod_prompt.kind == .Pick ? FONT_UI_SMALL : WEIGHT_REGULAR
 }
 
 @(private = "file")
@@ -221,7 +239,7 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 		if is_pick {
 			ms := mod_prompt_filtered()
 			if len(ms) > 0 {
-				delta := picker_scroll_delta(e)
+				delta := -e.scroll_y * MOD_PROMPT_ROW_H
 				vh := mod_prompt_ui.view_h > 0 ? mod_prompt_ui.view_h : 260
 				_, _, clamped := core.files_visible(len(ms), mod_prompt_ui.scroll + delta, vh, MOD_PROMPT_ROW_H)
 				if clamped != mod_prompt_ui.scroll {
@@ -233,16 +251,16 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 		return true
 	case .MOUSE_DOWN:
 		if e.mouse_button == .LEFT {
-			clay.SetPointerState({e.mouse_x, e.mouse_y}, false)
-			if clay.PointerOver(clay.ID("mod_prompt_cancel")) {
+			x, y := e.mouse_x, e.mouse_y
+			if inside(clay.ID("mod_prompt_cancel"), x, y) {
 				mod_prompt_submit(false)
 				return true
 			}
-			if is_input && clay.PointerOver(clay.ID("mod_prompt_ok")) {
+			if is_input && inside(clay.ID("mod_prompt_ok"), x, y) {
 				mod_prompt_submit(true, tf_text(&mod_prompt_ui.field))
 				return true
 			}
-			if pick_search && tf_text(&mod_prompt_ui.filter) != "" && clay.PointerOver(clay.ID("mod_prompt_filter_clear")) {
+			if pick_search && tf_text(&mod_prompt_ui.filter) != "" && inside(clay.ID("mod_prompt_filter_clear"), x, y) {
 				tf_set(&mod_prompt_ui.filter, "")
 				mod_prompt_ui.filter.scroll_x = 0
 				mod_prompt_ui.selected = 0
@@ -255,7 +273,7 @@ mod_prompt_event :: proc(e: ^sapp.Event) -> bool {
 				lo := clamp(mod_prompt_ui.first_vis, 0, len(ms))
 				hi := clamp(mod_prompt_ui.last_vis, lo, len(ms))
 				for mi in lo ..< hi {
-					if clay.PointerOver(clay.ID("mod_prompt_item", u32(mi))) {
+					if inside(clay.ID("mod_prompt_item", u32(mi)), x, y) {
 						mod_prompt_submit(true, state.mod_prompt.items[ms[mi].index])
 						return true
 					}
@@ -321,7 +339,7 @@ mod_prompt_layout :: proc(w, h: f32) {
 						placeholder = "Filter options…",
 						focused     = true,
 						width       = inner_w,
-						height      = PICKER_SEARCH_H,
+						height      = MOD_PROMPT_SEARCH_H,
 						radius      = RADIUS_SM,
 						bg          = th.bg_field,
 						weight      = FONT_UI_SMALL,
@@ -348,7 +366,7 @@ mod_prompt_layout :: proc(w, h: f32) {
 				mod_prompt_ui.last_vis = last
 				offset_pt := sc - f32(first) * MOD_PROMPT_ROW_H
 				overflow := content_pt > view_pt + 0.5
-				row_w := overflow ? max(inner_w - px(FILES_SCROLL_THUMB + 2), px(64)) : inner_w
+				row_w := inner_w
 				list_h_px := px(view_pt)
 
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(list_h_px)}, childGap = pu(overflow ? 2 : 0)}}) {
@@ -375,9 +393,6 @@ mod_prompt_layout :: proc(w, h: f32) {
 								}
 							}
 						}
-					}
-					if overflow {
-						scroll_thumb(list_h_px, px(content_pt), px(sc), clay.ID("mod_prompt_thumb"))
 					}
 				}
 				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childGap = pu(SP_2)}}) {

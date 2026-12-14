@@ -55,7 +55,8 @@ MENUBAR := [?]Bar_Item {
 		{action = "check_updates"}, // Deckhand's own updates (update.odin)
 		SEP,
 		{action = "settings"},
-		{action = "setup"}, // "Set up Deckhand…": the first-run sheet (ui_setup.odin)
+		{action = "setup"}, // "Set up Deckhand…": the first-run sheet (deckhand.setup)
+		{action = "edit_ui"}, // "Edit UI…": the Component Explorer (deckhand.edit_ui)
 		SEP,
 		{id = "hide", title = "Hide Deckhand", keys = "⌘H", native = .Hide},
 		{id = "hide_others", title = "Hide others", keys = "⌥⌘H", native = .Hide_Others},
@@ -71,6 +72,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "new_claude_tab"},
 		{action = "new_browser_tab"},
 		{action = "add_project"},
+		{action = "new_dry_dock"}, // "New Dry Dock…" (deckhand.dry_dock_create)
 		{action = "machine_add"}, // Machines over SSH (machines.odin): while it is off, Settings' row to turn it on
 		{action = "open_file"},
 		SEP,
@@ -82,12 +84,12 @@ MENUBAR := [?]Bar_Item {
 		{action = "save_file", ok = proc() -> bool {return editor_dirty(active_editor())}},
 	}},
 	{title = "Edit", sub = []Bar_Item {
-		{id = "undo", title = "Undo", keys = "⌘Z", ok = proc() -> bool {return edit_undo_ok() || files_undo_ok()}}, // the Files tree's too (ui_files_undo.odin)
+		{id = "undo", title = "Undo", keys = "⌘Z", ok = proc() -> bool {return edit_undo_ok()}},
 		{id = "redo", title = "Redo", keys = "⇧⌘Z", ok = edit_undo_ok},
 		SEP,
-		{id = "cut", title = "Cut", keys = "⌘X", ok = proc() -> bool {return edit_target() == .Field || edit_target() == .Editor && !active_editor().readonly || files_tree_keys()}},
-		{id = "copy", title = "Copy", keys = "⌘C", ok = proc() -> bool {return edit_target() != .None || files_tree_keys()}},
-		{id = "paste", title = "Paste", keys = "⌘V", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Terminal || t == .Editor && !active_editor().readonly || files_tree_keys() && files_clip_has()}},
+		{id = "cut", title = "Cut", keys = "⌘X", ok = proc() -> bool {return edit_target() == .Field || edit_target() == .Editor && !active_editor().readonly}},
+		{id = "copy", title = "Copy", keys = "⌘C", ok = proc() -> bool {return edit_target() != .None}},
+		{id = "paste", title = "Paste", keys = "⌘V", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Terminal || t == .Editor && !active_editor().readonly}},
 		{id = "select_all", title = "Select all", keys = "⌘A", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Editor}},
 		{action = "select_all_occurrences"},
 		SEP,
@@ -99,9 +101,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "term_find", title = "Find in terminal"},
 		{action = "term_prev_prompt"},
 		{action = "term_next_prompt"},
-		{action = "search_project"},
 		{action = "goto_line"},
-		{action = "goto_symbol"},
 		SEP,
 		{action = "filter"},
 	}},
@@ -109,10 +109,11 @@ MENUBAR := [?]Bar_Item {
 		{action = "toggle_left", check = proc() -> bool {return state.layout.left_open}},
 		{action = "show_sessions", title = "Sessions", check = proc() -> bool {return left_tab_shown(.Sessions)}},
 		{action = "attention_view", title = "Attention view", check = proc() -> bool {return left_tab_shown(.Sessions) && state.sidebar.view == .Attention}},
-		{action = "deck_view", title = "Deck view", check = proc() -> bool {return deck_shown()}},
+		{action = "deck_view", title = "Deck view", check = proc() -> bool {return core.cur_view() == nil}},
+		{id = "settings_tab", action = "settings", title = "Settings", no_key = true, check = proc() -> bool {return state.focus_widget == "settings"}},
 		{action = "show_files", title = "Files", check = proc() -> bool {return left_tab_shown(.Files)}},
-		{id = "settings_tab", action = "settings", title = "Settings", no_key = true, check = proc() -> bool {return settings_page_shown()}},
 		{action = "show_jobs", title = "Jobs", check = proc() -> bool {return left_tab_shown(.Jobs)}},
+		{action = "show_fleet", title = "Fleet", check = proc() -> bool {return state.focus_widget == "fleet"}},
 		{action = "changes_open"}, // "Show changes"
 		{action = "toggle_right", check = proc() -> bool {return state.layout.right_open}},
 		SEP,
@@ -127,6 +128,7 @@ MENUBAR := [?]Bar_Item {
 			{action = "appearance_dark", title = "Dark", check = proc() -> bool {return state.settings.appearance == .Dark}},
 		}},
 		{title = "Look", sub = []Bar_Item {
+			{action = "look_study06", title = "Study 06", check = proc() -> bool {return state.settings.theme == .Study06}},
 			{action = "look_graphite", title = "Graphite", check = proc() -> bool {return state.settings.theme == .Graphite}},
 			{action = "look_warm", title = "Warm", check = proc() -> bool {return state.settings.theme == .Warm}},
 			{action = "look_ghostty", title = "Ghostty", check = proc() -> bool {return state.settings.theme == .Ghostty}},
@@ -179,7 +181,6 @@ MENUBAR := [?]Bar_Item {
 		{action = "prev_session"},
 		{action = "next_needing_you"},
 		{action = "prev_needing_you"},
-		{action = "peek_next_needing_you"},
 		{action = "recent_session"},
 		{action = "least_recent_session"},
 		{action = "session_1"},
@@ -199,7 +200,9 @@ MENUBAR := [?]Bar_Item {
 	}},
 }
 
-left_tab_shown :: proc(t: core.Left_Tab) -> bool {return state.layout.left_open && state.layout.left_tab == t}
+// The work area's mode is the left tab (deckhand.work: sessions, files → IDE, jobs), shown with the
+// navigator open or not.
+left_tab_shown :: proc(t: core.Left_Tab) -> bool {return state.layout.left_tab == t}
 
 // What the Edit menu's items act on: what has the keyboard.
 Edit_Target :: enum {
@@ -211,6 +214,7 @@ Edit_Target :: enum {
 
 edit_target :: proc() -> Edit_Target {
 	if f, _, _ := focused_field(); f != nil do return .Field
+	if ui_bridge_field_focused() do return .Field // a field of the Lua tree
 	if e := active_editor(); state.focus_widget == "" && e != nil && md_preview_for(e) == nil do return .Editor
 	if kt := core.key_tab(); kt != nil && kt.has_term && state.focus_widget == "" do return .Terminal
 	return .None
@@ -280,7 +284,7 @@ menubar_state :: proc(tag: int) -> (enabled, checked: bool) {
 	if it.action != "" do enabled = action_ok(it.action)
 	// the job sheet is modal: the menu's actions wait (Quit asks it first;
 	// the Edit menu's keys go to its fields)
-	if enabled && it.action != "" && it.action != "quit" && (job_sheet_open() || action_item_open()) do enabled = false
+	if enabled && it.action != "" && it.action != "quit" && mod_prompt_open() do enabled = false
 	if enabled && it.ok != nil do enabled = it.ok()
 	checked = it.check != nil && it.check()
 	return

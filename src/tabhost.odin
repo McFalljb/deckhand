@@ -42,7 +42,7 @@ tab_view :: proc(kind: core.Tab_Kind) -> ^Tab_View {
 	case core.Editor_Tab:
 		return &editor_host // editor_view.odin
 	case core.Changes_Tab:
-		return &changes_host // ui_changes.odin
+		return &changes_host // diff_view.odin
 	case core.Markdown_Tab:
 		return &markdown_host // markdown_view.odin
 	case core.Browser_Tab:

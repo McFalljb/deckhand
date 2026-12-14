@@ -33,18 +33,28 @@ package main
 //             other effects (deck.exec, timers) belong to the mod host and are refused here;
 //   .Host     the host's own: the recovery notice's reload, safe mode on and off.
 //
-// Reload is transactional (uilua.host_reload): a package that does not load, render or validate
-// keeps the last good tree and adds a diagnostic naming the file and line; with no good
-// generation at all the pre-Lua recovery tree shows (a Recovery native and the focused terminal).
+// Reload is resilient (uilua.host_load): a user or mod file that does not load, render or validate
+// is left out (its diagnostic names the file and line; the bundled component stands in) and the
+// rest loads; each trial is transactional, so a package that still fails keeps the last good tree;
+// with no good generation at all the pre-Lua recovery tree shows (a Recovery native and the focused
+// terminal). The user's conflict-chooser pins (deck.ui.choose) are saved to <data_dir>/ui/
+// winners.json (atomic, 0600) whenever they change and loaded before the first load; the
+// headless host serving web and phone gets the same pins (core/ui_supervisor.odin).
+//
+// The window's native actions (a bundled provider's kind "native" dispatch only): ui_edit_copy
+// copies the stock component to <data_dir>/ui/overrides (uilua.host_user_copy, never over an
+// existing file) and opens it (open_file), ui_reload reads the package again, ui_safe_mode_off
+// lets user and mod code load again and reloads. Any other id naming a window action (ACTIONS:
+// Settings' "Open…" rows, the palette's window actions) runs it as the user's click (action_run);
+// an unknown id, or any native dispatch from a user or mod provider, is refused.
 // ui_bridge_watch reads the package again every UI_BRIDGE_WATCH and reloads when its hash moved.
 // The mods' files come from cfg.mods_of at every read (live: core.mods_running_ui, the approved
 // bytes of each mod that runs and whose folder, ui/ included, is still exactly what the user
 // approved): a mod approved since loads, one revoked, held, disabled or drifted is dropped.
 //
-// Opt-in until the W14 cutover: DECKHAND_UI_TREE=1 (a test-build hook, compiled out of release)
-// makes the live window lay out the Lua tree in place of the Odin screens (ui_bridge_live);
-// otherwise nothing here runs and the legacy UI is unchanged.
+// The live window always lays out through it (ui_bridge_live, started at the end of init).
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:slice"
@@ -120,11 +130,13 @@ UI_Host_Bridge :: struct {
 	pending:     [dynamic]UI_Bridge_Event,
 	mod_caps:    map[string]core.Mod_Caps, // the running mods' approved caps (keys owned), as of the last package read
 	synced:      u64, // the State.version the views were last projected from (0: never)
+	synced_window: u64, // ui_bridge_window_gen then
 	last_check:  string, // the last surface_registry_check failure (owned; "" none)
+	winners:     string, // the pins as last saved or loaded (owned; host_winners_json's)
 	counters:    UI_Bridge_Counters,
 }
 
-// The live window's bridge (DECKHAND_UI_TREE=1), nil otherwise.
+// The live window's bridge (nil before init started it and after cleanup).
 ui_bridge_live: ^UI_Host_Bridge
 
 ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
@@ -146,6 +158,8 @@ ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
 	b.view_hashes = make(map[string]u64)
 	b.pending = make([dynamic]UI_Bridge_Event)
 	b.mod_caps = make(map[string]core.Mod_Caps)
+	uilua.host_set_paths(&b.host, b.cfg.ui_dir, b.cfg.data_dir, b.cfg.data_dir != "" ? fmt.tprintf("%s/mods", strings.trim_right(b.cfg.data_dir, "/")) : "")
+	ui_bridge_winners_load(b)
 	ok := ui_bridge_reload(b)
 	b.watch_at = time.tick_now()
 	return ok
@@ -165,7 +179,46 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	delete(b.cfg.data_dir)
 	delete(b.cfg.platform)
 	delete(b.last_check)
+	delete(b.winners)
 	b^ = {}
+}
+
+// <data_dir>/ui/winners.json ("": no data dir).
+ui_bridge_winners_path :: proc(b: ^UI_Host_Bridge) -> string {
+	if b.cfg.data_dir == "" do return ""
+	return fmt.tprintf("%s/ui/winners.json", strings.trim_right(b.cfg.data_dir, "/"))
+}
+
+// The saved pins into the host (before a load: resolution follows them, never load order). A file
+// that is not a map of strings loads nothing (and is left for the user as it is); a link, a FIFO
+// or a file over the limit is refused before it is read (core.ui_host_read_file, as the headless
+// host's supervisor reads it).
+@(private = "file")
+ui_bridge_winners_load :: proc(b: ^UI_Host_Bridge) {
+	path := ui_bridge_winners_path(b)
+	if path == "" do return
+	data, err := core.ui_host_read_file(path, uilua.PACKAGE_FILE_MAX)
+	if err != "" do return
+	if uilua.host_winners_load(&b.host, data) {
+		delete(b.winners)
+		b.winners = uilua.host_winners_json(&b.host)
+	}
+}
+
+// The pins saved when they moved since the last save or load (atomic, 0600: core.write_atomic).
+// True: written.
+ui_bridge_winners_save :: proc(b: ^UI_Host_Bridge) -> bool {
+	path := ui_bridge_winners_path(b)
+	if path == "" do return false
+	now := uilua.host_winners_json(&b.host, context.temp_allocator)
+	if now == b.winners || (b.winners == "" && now == "{}") do return false
+	if err := core.write_atomic(path, now); err != "" {
+		uilua.host_diag(&b.host.diags, uilua.BUNDLED_PROVIDER, "", "", 0, uilua.DIAG_WARN, fmt.tprintf("the UI choices were not saved: %s", err))
+		return false
+	}
+	delete(b.winners)
+	b.winners = strings.clone(now)
+	return true
 }
 
 // The package as it is on disk now (the caller's: package_destroy): the bundled ui/, then the
@@ -213,7 +266,7 @@ ui_bridge_package :: proc(b: ^UI_Host_Bridge) -> (pkg: uilua.Package) {
 	return
 }
 
-// Loads the package again (transactional: uilua.host_reload). True: a new generation committed.
+// Loads the package again (resilient: uilua.host_load). True: a new generation committed.
 ui_bridge_reload :: proc(b: ^UI_Host_Bridge) -> bool {
 	pkg := ui_bridge_package(b)
 	defer uilua.package_destroy(&pkg)
@@ -225,7 +278,7 @@ ui_bridge_reload_pkg :: proc(b: ^UI_Host_Bridge, pkg: ^uilua.Package) -> bool {
 	b.pkg_hash = pkg.hash
 	b.reload_want = false
 	b.counters.reloads += 1
-	ok := uilua.host_reload(&b.host, pkg)
+	ok := uilua.host_load(&b.host, pkg) // a broken user or mod file left out, the rest loads
 	if !ok {
 		b.counters.reload_failures += 1
 		// nothing loaded ever: the pre-Lua recovery tree (host_reload committed it for the
@@ -257,20 +310,131 @@ ui_bridge_watch :: proc(b: ^UI_Host_Bridge, now := time.Tick{}) -> bool {
 // has a new tree.
 ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Control_Plane = nil) -> bool {
 	// nothing changed since (a frame with no command): no projection at all
-	if cp == nil && b.synced != 0 && b.synced == s.version do return false
+	if cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen do return false
 	b.synced = s.version
+	b.synced_window = ui_bridge_window_gen
+	ui_bridge_sync_look(b, s)
 	scope := core.Ui_View_Scope{profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
 	b.host.view_rev = s.version
-	for sel in core.UI_VIEW_SELECTORS {
-		if sel == "client" do continue // the host's own, per profile
-		text, hash := core.ui_view_json(s, sel, scope, cp)
-		if old, has := b.view_hashes[sel]; has && old == hash do continue
-		if !uilua.host_set_view(&b.host, sel, text) do continue
+	push :: proc(b: ^UI_Host_Bridge, sel, text: string, hash: u64) {
+		if old, has := b.view_hashes[sel]; has && old == hash do return
+		if !uilua.host_set_view(&b.host, sel, text) do return
 		if sel in b.view_hashes do b.view_hashes[sel] = hash
 		else do b.view_hashes[strings.clone(sel)] = hash
 		b.counters.view_pushes += 1
 	}
+	for sel in core.UI_VIEW_SELECTORS {
+		if sel == "client" do continue // the host's own, per profile
+		text, hash := core.ui_view_json(s, sel, scope, cp)
+		push(b, sel, text, hash)
+	}
+	// the window's own (never the headless host's: web and phone have no window action table)
+	actions := ui_bridge_actions_json(s)
+	push(b, "actions", actions, core.ui_view_hash(actions))
+	win := ui_bridge_window_json(s)
+	push(b, "window", win, core.ui_view_hash(win))
 	return uilua.host_update(&b.host)[b.cfg.profile]
+}
+
+// The window's look and appearance are the user's (Settings › Look, View › Look), as the headless
+// host's are (core's ui_supervisor_look: "deckhand.<theme>", light or dark): a change resolves the
+// theme again (host_reload), so the Lua chrome follows the terminals and the editor.
+@(private = "file")
+ui_bridge_sync_look :: proc(b: ^UI_Host_Bridge, s: ^core.State) {
+	look := fmt.tprintf("deckhand.%s", core.enum_wire_name(s.settings.theme))
+	light := s.settings.appearance == .Light || (s.settings.appearance == .System && s.system_light)
+	if look == b.host.look && light == b.host.light do return
+	delete(b.host.look, b.host.allocator)
+	b.host.look = strings.clone(look, b.host.allocator)
+	b.host.light = light
+	if b.host.has_pkg do uilua.host_reload(&b.host, nil)
+}
+
+// Moves when a window-side selector ("window") changes with no State change.
+ui_bridge_window_gen: u64
+
+// The Atlas section an Atlas action asked for (atlas_tab_*): deckhand.atlas opens on it once
+// (serial: a request newer than the one the page last applied).
+ui_bridge_atlas_want: struct {
+	section: string, // a literal
+	serial:  i64,
+}
+
+// Opens Atlas's page on one of its sections (deckhand.atlas: chat, inbox, insights, memory, log,
+// tools, mods, jobs).
+atlas_open_section :: proc(section: string) {
+	ui_bridge_atlas_want.section = section
+	ui_bridge_atlas_want.serial = max(time.to_unix_nanoseconds(time.now()) / 1_000_000, ui_bridge_atlas_want.serial + 1)
+	ui_bridge_window_gen += 1
+	if state.focus_widget != "atlas" do ui_do(core.Set_Focus{"atlas"})
+}
+
+// Atlas's Chat (Ask Atlas…, Atlas: Chat): its Home session on screen as ⌘J shows it (Set_Home,
+// the actions' make: the keys go to its terminal), Atlas's page on Chat.
+atlas_chat_open :: proc() {
+	ui_do(core.Set_Home{open = true})
+	atlas_open_section("chat")
+}
+
+// deck.view.window: the window's own: navigation requests, and while Set up Deckhand is open
+// (focus "setup") what it shows: the agents found (looked for, never run), the main folder set and
+// the one found (core.setup_detect). Never a browser's (web and phone set up no Mac).
+ui_bridge_window_json :: proc(s: ^core.State) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"atlas_section":`)
+	core.json_quote(&b, ui_bridge_atlas_want.section)
+	fmt.sbprintf(&b, `,"atlas_serial":%d`, ui_bridge_atlas_want.serial)
+	if s.focus_widget == "setup" {
+		strings.write_string(&b, `,"setup":{"harnesses":[`)
+		for h, i in core.Harness {
+			if i > 0 do strings.write_byte(&b, ',')
+			_, found := core.harness_installed(h)
+			strings.write_string(&b, `{"id":`)
+			core.json_quote(&b, core.enum_wire_name(h))
+			strings.write_string(&b, `,"name":`)
+			core.json_quote(&b, core.harness_title(h))
+			fmt.sbprintf(&b, `,"installed":%v}`, found)
+		}
+		found, why := core.setup_detect()
+		strings.write_string(&b, `],"home_dir":`)
+		core.json_quote(&b, s.settings.home_dir)
+		strings.write_string(&b, `,"suggested":`)
+		core.json_quote(&b, found)
+		strings.write_string(&b, `,"why":`)
+		core.json_quote(&b, why)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}
+
+// deck.view.actions: the window's action table (actions.odin) for the palette (⌘K): every action
+// but a no_palette one, its title, detail, shortcut and whether it applies now (its make). Read
+// only while the palette has the focus (make may look at the disk, as the menus' do when they
+// open); otherwise live is false and the palette shows its own rows.
+ui_bridge_actions_json :: proc(s: ^core.State) -> string {
+	if s.focus_widget != "palette" do return `{"live":false,"items":[]}`
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"live":true,"items":[`)
+	n := 0
+	for &a in ACTIONS {
+		if a.no_palette do continue
+		if n > 0 do strings.write_byte(&b, ',')
+		n += 1
+		title := action_palette_title(&a)
+		_, ok := a.make()
+		strings.write_string(&b, `{"id":`)
+		core.json_quote(&b, a.id)
+		strings.write_string(&b, `,"title":`)
+		core.json_quote(&b, title)
+		strings.write_string(&b, `,"detail":`)
+		core.json_quote(&b, a.detail != nil ? a.detail() : "")
+		strings.write_string(&b, `,"shortcut":`)
+		core.json_quote(&b, a.keys)
+		fmt.sbprintf(&b, `,"enabled":%v}`, ok)
+	}
+	strings.write_string(&b, "]}")
+	return strings.to_string(b)
 }
 
 // The tree the window's profile has committed (nil: none yet).
@@ -449,6 +613,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 		hok, herr := uilua.host_event(&b.host, b.cfg.profile, ev.node, uiir.EVENT_NAMES[ev.event], args, ev.gen)
 		ui_bridge_effects(b, ev.provider, ev.trust)
 		uilua.host_update(&b.host)
+		ui_bridge_winners_save(b) // a deck.ui.choose the intent made
 		return hok, herr
 	case .Host:
 		b.counters.host_actions += 1
@@ -499,6 +664,21 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 				if merr == nil do args = string(text)
 			}
 		}
+		if kind, _ := o["kind"].(json.String); kind == "native" {
+			// the window's own (Edit UI, its actions): a bundled provider's only
+			if trust != .Bundled {
+				b.counters.effects_refused += 1
+				ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run the window's %s", provider, id))
+				continue
+			}
+			if why := ui_bridge_native(b, string(id), o["args"]); why != "" {
+				b.counters.effects_refused += 1
+				ui_bridge_refuse(b, provider, fmt.tprintf("%s: %s", id, why))
+				continue
+			}
+			b.counters.effects_run += 1
+			continue
+		}
 		if trust == .Mod {
 			// a mod acts as itself: only ever mod.action{mod_id, action_id}, never client_call
 			// (.UI) with a command it names (its args stay the mod's: the event carries none)
@@ -527,13 +707,56 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 	}
 }
 
-// ---- the live window (DECKHAND_UI_TREE=1) ----
+// The window's native actions (see the top of the file). "" or why not.
+ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> string {
+	switch id {
+	case "ui_edit_copy":
+		o, _ := args.(json.Object)
+		comp, _ := o["component"].(json.String)
+		if comp == "" do return "no component"
+		path, _, err := uilua.host_user_copy(&b.host, string(comp))
+		if err != "" do return err
+		ui_bridge_request_reload(b) // the copy loads (an existing copy is the user's, opened as it is)
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"path":`)
+		uilua.json_str(&sb, path)
+		strings.write_byte(&sb, '}')
+		cmd, cerr := ui_bridge_command("open_file", strings.to_string(sb), "", .Press)
+		if cerr != "" do return cerr
+		if res := ui_bridge_run(b, cmd); !res.ok do return res.error
+	case "ui_reload":
+		ui_bridge_request_reload(b)
+	case "ui_safe_mode_off":
+		uilua.host_clear_safe_mode(&b.host)
+		ui_bridge_request_reload(b)
+	case "setup_done":
+		// Set up Deckhand's Finish (deckhand.setup): the main folder, and the sheet closed when it
+		// is set (set_home_dir's UI-only setup: never a field a dispatch's JSON may carry)
+		o, _ := args.(json.Object)
+		path, _ := o["path"].(json.String)
+		if path == "" do return "no folder"
+		if res := ui_bridge_run(b, core.Set_Home_Dir{path = string(path), setup = true}); !res.ok do return res.error
+	case:
+		// a window action (actions.odin: Settings' "Open…" rows, the palette's actions), run as the
+		// user's click on it; the caller is bundled (ui_bridge_effects refuses any other)
+		if action_by_id(id) == nil do return "not a native action of this window"
+		ui_bridge_action_run(id)
+	}
+	return ""
+}
 
-// Starts the live bridge when the test-build hook asks for it (never in a release build): at the
-// end of init, once the data dir is migrated and chosen (core.home_root: test mode's
-// build/test-data too), the core is up (in process or attached) and its mod host has scanned.
+// Runs a window action for the bridge (action_run; a test replaces it to see what ran).
+ui_bridge_action_run: proc(id: string) = proc(id: string) {action_run(id)}
+
+// ---- the live window ----
+
+// Starts the live bridge at the end of init, once the data dir is migrated and chosen
+// (core.home_root: test mode's build/test-data too), the core is up (in process or attached) and
+// its mod host has scanned. It lives as long as the window: the heap's, whoever calls (a first
+// ui_layout before it, as in a test, starts it).
 ui_bridge_live_start :: proc() {
-	if core.hook_env(.Ui_Tree) != "1" || ui_bridge_live != nil do return
+	if ui_bridge_live != nil do return
+	context.allocator = runtime.heap_allocator()
 	b := new(UI_Host_Bridge)
 	ui_bridge_init(b, {ui_dir = core.ui_host_ui_dir_find(), data_dir = core.home_root, mods_of = ui_bridge_live_mods, profile = uilua.PROFILE_DESKTOP})
 	ui_bridge_live = b
@@ -560,13 +783,80 @@ ui_bridge_live_stop :: proc() {
 // The live window's layout (ui_layout in tree mode): the views, a reload the watch found, the
 // tree, and the host's own overlays and confirmation bar over it.
 ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
+	if ui_bridge_live == nil do ui_bridge_live_start()
 	b := ui_bridge_live
 	ui_bridge_watch(b)
 	ui_bridge_sync_views(b, state)
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
+	if ui_bridge_field_want && ui_bridge_field_focus_first(b) do ui_bridge_field_want = false
+	ui_bridge_focus_try(b)
 	return cmds
+}
+
+// A field of the tree an action gives the keyboard to (⌥⇧⌘F: the Bridge's session filter), by
+// its key under a component's node; done once it is laid out, dropped when it is still not there
+// after UI_BRIDGE_FOCUS_LAYOUTS layouts (the sidebar collapsed, no sidebar in the slot): it never
+// takes the keyboard later (Show clicked while typing in a terminal).
+ui_bridge_focus_req: struct {
+	under, key: string, // literals
+	layouts:    int, // the layouts that did not find it
+}
+
+UI_BRIDGE_FOCUS_LAYOUTS :: 2
+
+ui_bridge_focus_want :: proc(under, key: string) {
+	ui_bridge_focus_req = {under, key, 0}
+	app.redraw = true
+}
+
+// After a layout: the requested field takes the focus, or the request ages (and expires).
+ui_bridge_focus_try :: proc(b: ^UI_Host_Bridge) {
+	r := &ui_bridge_focus_req
+	if r.key == "" do return
+	r.layouts += 1
+	if ui_bridge_focus_key(b, r.under, r.key) || r.layouts >= UI_BRIDGE_FOCUS_LAYOUTS do r^ = {}
+}
+
+// The field keyed key under the node keyed under (a component's placement) takes the focus. True:
+// it did.
+ui_bridge_focus_key :: proc(b: ^UI_Host_Bridge, under, key: string) -> bool {
+	if b == nil || !b.has_shown do return false
+	t := &b.shown
+	for n, i in t.nodes {
+		if i == 0 || n.kind != .Field || uiir.str_get(t, n.key) != key do continue
+		inside := false
+		for p := n.parent; p != 0 && !inside; p = t.nodes[p].parent do inside = uiir.str_get(t, t.nodes[p].key) == under
+		if !inside do continue
+		it, ok := b.tree_state.items[n.id]
+		if !ok || !it.focus do continue
+		ui_tree_focus(&b.tree_state, n.id)
+		app.redraw = true
+		return b.tree_state.focused == n.id
+	}
+	return false
+}
+
+// A Lua overlay just opened by its focus (lua_overlay_toggle: ⌘K, the menus): its first field
+// takes the keyboard once it is laid out.
+ui_bridge_field_want: bool
+
+ui_bridge_focus_field_want :: proc() {ui_bridge_field_want = true}
+
+// The first field in a modal dialog of the tree, in focus order, gets the focus. True: one did.
+@(private = "file")
+ui_bridge_field_focus_first :: proc(b: ^UI_Host_Bridge) -> bool {
+	if b == nil do return false
+	for id in b.tree_state.order {
+		it, ok := b.tree_state.items[id]
+		if !ok || it.modal == 0 || !it.focus do continue
+		if id not_in b.tree_state.fields do continue
+		ui_tree_focus(&b.tree_state, id)
+		app.redraw = true
+		return true
+	}
+	return false
 }
 
 // Each pane's rect from where the tree placed its tab's surface (the terminals fit to them). No
@@ -574,21 +864,34 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 // (app.pending_start) still starts.
 ui_bridge_live_panes :: proc() {
 	app.pane = {}
+	// the panes' area: the room and ratio checks' (panes_commands.odin), a pane not placed yet's (tab_rect)
+	app.centre = ui_bridge_work_area(ui_bridge_live)
+	core.pane_centre_set(app.centre.z, app.centre.w, app.dpi)
 	cs := core.cur()
 	if cs == nil {
-		app.pane = ui_bridge_work_area(ui_bridge_live)
+		app.pane = app.centre
 		return
 	}
+	// p.frame: its surface; p.rect: below its bars there, where its tab's content draws (pane_chrome.odin);
+	// a pane whose tab is not on screen (Atlas's page stands in for the panes, a zoom hides it) has
+	// none: no press or wheel falls through to a terminal the user cannot see (pane_at, in_pane)
 	for &p in cs.panes {
 		if r, vis := surface_rect(p.active); vis {
-			p.rect, p.frame = r, r
-			if app.pane.z == 0 do app.pane = r
+			p.frame = r
+			p.rect = r
+			if c, ok := pane_content_rect(&p); ok do p.rect = c
+			if app.pane.z == 0 do app.pane = p.rect
+		} else {
+			p.frame, p.rect = {}, {}
 		}
 	}
 	if t := core.active_tab(); t != nil {
 		if r, vis := surface_rect(t.id); vis {
 			app.pane = r
-			if p := core.session_focused_pane(cs); p != nil && len(cs.panes) == 0 do p.rect = r
+			if p := core.session_focused_pane(cs); p != nil {
+				if len(cs.panes) == 0 do p.rect, p.frame = r, r
+				if c, ok := pane_content_rect(p); ok do app.pane = c
+			}
 		}
 	}
 	if app.pane.z > 0 do panes_fit_terms()
@@ -632,7 +935,64 @@ ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 // the picker, a mod's prompt, the confirmation bar with the keyboard. (Its layer also blocks the
 // tree's regions: ui_bridge_host_overlays.)
 ui_bridge_overlay_active :: proc() -> bool {
-	return palette_is_open() || menu.open || picker_open() || mod_prompt_open() || confirm_bar_is_focused()
+	return menu.open || ed_outline.open || mod_prompt_open() || confirm_bar_is_focused()
+}
+
+// A split handle of the tree is being dragged (the terminals' resize is throttled meanwhile).
+ui_bridge_split_dragging :: proc() -> bool {
+	b := ui_bridge_live
+	return b != nil && b.tree_state.drag != 0
+}
+
+// A native widget has the keyboard: a surface bar's field that surface_focused_field serves
+// (pane_chrome.odin: a browser's address, find and prompt, a terminal's find, a page comment, the
+// editor's find, replace and go-to). Never another focus name (a Lua dialog's, or one no native
+// widget draws any more: the tree's fields keep the keys then).
+native_widget_focused :: proc() -> bool {
+	switch state.focus_widget {
+	case "browser_url", "browser_find", "browser_prompt", "term_find", "comment_new", "editor_find", "editor_replace", "editor_goto":
+		return true
+	}
+	return false
+}
+
+// The keys the tree leaves stay out of the panes: a Lua dialog covers them (by its focus: the
+// palette, New Session, Fleet, Usage, the bell, Settings…), or Atlas's page stands in for them
+// (ui/deckhand/root.lua) and the terminal the keys would go to (ui_bridge_key_tab) is not on
+// screen (Atlas on its Inbox, Memory…). No key, text or paste then reaches a terminal the user
+// cannot see.
+ui_bridge_keys_contained :: proc() -> bool {
+	if lua_overlay_focused() && state.focus_widget != "atlas" do return true
+	if !ui_bridge_atlas_up() do return false
+	kt := ui_bridge_key_tab()
+	if kt == nil do return true
+	_, vis := surface_rect(kt.id)
+	return !vis
+}
+
+// Atlas's page stands in for the panes (root.lua: focus "atlas", the Home session shown, an
+// Atlas view tab).
+@(private = "file")
+ui_bridge_atlas_up :: proc() -> bool {
+	if state.focus_widget == "atlas" || state.home_open do return true
+	t := core.active_tab()
+	return t != nil && core.tab_kind_name(t.kind) == "atlas_view"
+}
+
+// The tab the keys go to: the focused pane's (core.key_tab_view), except while Atlas's page
+// stands in for the panes with its Chat on screen (the Home tab's terminal) and the focused
+// pane's tab is not: then the Home tab, the terminal the user sees (Atlas opened by its focus
+// over a project session).
+ui_bridge_key_tab :: proc() -> ^core.Tab {
+	kt := core.key_tab_view()
+	if !ui_bridge_atlas_up() do return kt
+	if kt != nil {
+		if _, vis := surface_rect(kt.id); vis do return kt
+	}
+	if ht := core.home_tab(); ht != nil {
+		if _, vis := surface_rect(ht.id); vis do return ht
+	}
+	return kt
 }
 
 // A field of the live tree has the keyboard: typed text, a paste and the input method's text go to
@@ -648,10 +1008,10 @@ ui_bridge_field_focused :: proc() -> bool {
 // keyboard (state.focus_widget: find, rename, a filter). True: taken.
 ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	b := ui_bridge_live
-	if ui_bridge_overlay_active() do return false
+	if b == nil || ui_bridge_overlay_active() do return false
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .CLIPBOARD_PASTED:
-		if state.focus_widget != "" do return false
+		if native_widget_focused() do return false
 	}
 	#partial switch e.type {
 	case .MOUSE_MOVE:
@@ -679,7 +1039,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 
 // The input method's committed text for a focused tree field (ime_commit). True: it took it.
 ui_bridge_ime_commit :: proc(text: string) -> bool {
-	if ui_bridge_overlay_active() || state.focus_widget != "" || !ui_bridge_field_focused() do return false
+	if ui_bridge_overlay_active() || native_widget_focused() || !ui_bridge_field_focused() do return false
 	ui_bridge_text(ui_bridge_live, text)
 	return true
 }
@@ -689,7 +1049,7 @@ ui_bridge_ime_commit :: proc(text: string) -> bool {
 ui_bridge_ime_marked :: proc(text: string, caret: int) -> bool {
 	b := ui_bridge_live
 	if b == nil do return false
-	if ui_bridge_overlay_active() || state.focus_widget != "" || !ui_bridge_field_focused() {
+	if ui_bridge_overlay_active() || native_widget_focused() || !ui_bridge_field_focused() {
 		if len(b.tree_state.marked) > 0 do ui_tree_ime(&b.tree_state, "")
 		return false
 	}

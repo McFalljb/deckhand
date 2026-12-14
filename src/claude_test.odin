@@ -402,34 +402,6 @@ claude_deliver_needs_bracketed_paste :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(ct.held), 0)
 }
 
-// Send now never goes into a dialog (Enter would pick its highlighted answer) nor before Claude
-// is up; the bar shows what waits.
-@(test)
-claude_send_now_waits_for_dialogs :: proc(t: ^testing.T) {
-	context.allocator = cl_reset()
-	dir, sess := cl_session(t, "dialog")
-	got := fmt.tprintf("%s/claude-stdin", dir)
-	os.set_env("DECKHAND_CLAUDE_CMD", fmt.tprintf("exec cat > %s", got))
-	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
-	_, tab, ct := core.claude_tab_of(id)
-	cl_paste_mode(id)
-	core.run_command(core.Claude_Prompt{tab_id = id, text = strings.concatenate({"deploy\tit now\nplease ", strings.repeat("z", 200)})}, core.Caller{kind = .Control})
-	r := core.run_command(core.Claude_Held_Op{tab_id = id, op = "send"}, CL_UI)
-	testing.expect_value(t, r.error, "Claude is starting: answer Claude first")
-	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "waiting"}, CL_SCRIPT)
-	r = core.run_command(core.Claude_Held_Op{tab_id = id, op = "send"}, CL_UI)
-	testing.expect_value(t, r.error, "Claude is waiting for you: answer Claude first")
-	testing.expect_value(t, cl_read_after(got, 100), "")
-	testing.expect_value(t, len(ct.held), 1)
-	msg := claude_held_message(tab, ct)
-	testing.expect(t, strings.contains(msg, "“deploy it now"), msg)
-	testing.expect(t, !strings.contains_any(msg, "\t\n") && !strings.contains(msg, "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), msg)
-	// idle, something typed: Send now goes (the user's call)
-	core.run_command(core.Claude_Turn_Report{tab_id = id, state = "idle"}, CL_SCRIPT)
-	core.claude_note_typed(tab)
-	testing.expect(t, core.run_command(core.Claude_Held_Op{tab_id = id, op = "send"}, CL_UI).ok)
-}
-
 // Text from agents never becomes a Claude Code command: ! (shell), / (slash command), # (memory).
 @(test)
 claude_prompt_no_commands :: proc(t: ^testing.T) {
@@ -586,27 +558,6 @@ claude_send_now_only_idle :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(ct.held), 1)
 	core.run_command(core.Program_Status{tab_id = id, summary = {state = .Idle, app = "claude-code", records = 1, progress = -1}})
 	testing.expect(t, core.run_command(core.Claude_Held_Op{tab_id = id, op = "send"}, CL_UI).ok)
-}
-
-// Agents' text: no control characters but tab and newline, no leading &; the bar's preview has
-// no bidi or invisible characters.
-@(test)
-claude_prompt_controls_and_preview :: proc(t: ^testing.T) {
-	context.allocator = cl_reset()
-	_, sess := cl_session(t, "ctl")
-	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, CL_UI).created_id
-	control := core.Caller{kind = .Control}
-	for bad in ([]string{"a\x1b[201~b", "a\rb", "a\x00b", "a\x7fb", "a\x03", "& background", "  &x"}) {
-		r := core.run_command(core.Claude_Prompt{tab_id = id, text = bad}, control)
-		testing.expectf(t, !r.ok, "%q accepted", bad)
-	}
-	testing.expect(t, core.run_command(core.Claude_Prompt{tab_id = id, text = "tabs\tand\nlines & more"}, control).ok)
-	core.run_command(core.Claude_Held_Op{tab_id = id, op = "drop"}, CL_UI)
-	core.run_command(core.Claude_Prompt{tab_id = id, text = "safe\u202etxt.exe\u200b\u2066x\ufeffy"}, control)
-	_, tab, ct := core.claude_tab_of(id)
-	msg := claude_held_message(tab, ct)
-	testing.expect(t, strings.contains(msg, "“safetxt.exexy"), msg)
-	for r in ([]rune{0x202e, 0x200b, 0x2066, 0xfeff}) do testing.expectf(t, !strings.contains_rune(msg, r), "%x in %q", r, msg)
 }
 
 // OSC 7501 (agent_status.odin) and the hooks must both say idle: a held text never goes into a

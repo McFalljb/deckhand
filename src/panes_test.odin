@@ -195,14 +195,6 @@ pn_action_offered :: proc(id: string) -> bool {
 	return false
 }
 
-@(private = "file")
-pn_layout_passes :: proc(s: ^core.Open_Session, w, h: f32, passes := 3) {
-	for _ in 0 ..< passes {
-		_ = ui_layout(w, h)
-		ui_pane_rects(s)
-	}
-}
-
 // ---- 1. Small-scope exhaustive DFS + reference twin (Rules 1, 2, 5, 6) ----
 
 @(test)
@@ -483,135 +475,6 @@ panes_geometry_limits_and_ids_properties :: proc(t: ^testing.T) {
 
 // ---- 3. Accessors, bell/seen, snapshot, keyboard routing, pane actions, and menus ----
 
-@(test)
-panes_accessors_visibility_and_keys_matrix :: proc(t: ^testing.T) {
-	context.allocator = pn_begin(t)
-	x := pn_two(t)
-	br, ap := browsers[x.browser], apps[x.app_id]
-
-	// Snapshot contract.
-	js := core.state_json()
-	split := x.s.nodes[x.s.root].id
-	for w in ([]string{
-		fmt.tprintf(`"focused_pane":%d`, x.b),
-		fmt.tprintf(`"panes":[{{"id":%d,"slot":0,"active_tab":%d,"tabs":[%d,%d]}},{{"id":%d,"slot":1,"active_tab":%d,"tabs":[%d,%d,%d]}}]`, x.a, x.shell, x.pi, x.shell, x.b, x.browser, x.editor, x.browser, x.app_id),
-		fmt.tprintf(`"layout":{{"split":%d,"dir":"right","ratio":0.500,"a":{{"pane":%d}},"b":{{"pane":%d}}}}`, split, x.a, x.b),
-		fmt.tprintf(`"id":%d,"kind":"shell","title":"shell 1","status":"running","pane":%d,"on_screen":true`, x.shell, x.a),
-		fmt.tprintf(`"id":%d,"kind":"pi","title":"pi","status":"running","pane":%d,"on_screen":false`, x.pi, x.a),
-	}) {
-		testing.expectf(t, strings.contains(js, w), "snapshot missing %s", w)
-	}
-
-	// Focused vs explicit-pane accessors + keyboard target ownership across B (browser/editor/app) & A (shell).
-	testing.expect(t, core.active_tab().id == x.browser && core.key_tab().id == x.browser && core.key_term() == nil && tab_browser() == br && browser_wants_keys(br) && !app_wants_keys(ap))
-	core.session_show_tab(x.s, x.editor)
-	testing.expect(t, tab_editor() == editors[x.editor] && active_editor() == editors[x.editor] && tab_browser() == nil)
-	core.session_show_tab(x.s, x.app_id)
-	testing.expect(t, tab_app() == ap && app_wants_keys(ap) && !browser_wants_keys(br) && core.tab_on_screen(x.shell) && !core.tab_focused(x.shell))
-	state.focus_widget = "palette"
-	testing.expect(t, !app_wants_keys(ap))
-	state.focus_widget = ""
-	state.current_session = 0
-	testing.expect(t, !core.tab_on_screen(x.shell) && !core.tab_focused(x.app_id))
-	state.current_session = x.s.id
-	core.session_show_tab(x.s, x.browser)
-	state.focus_widget = "browser_url"; browser_url_tab = x.browser
-	testing.expect(t, !browser_url_check())
-	core.session_show_tab(x.s, x.shell)
-	testing.expect(t, browser_url_check() && core.key_term() == x.term && core.active_term() == x.term && pane_app(core.session_pane(x.s, x.b)) == nil && core.pane_term(core.session_pane(x.s, x.a)) == x.term)
-	core.inbox_drain(); state.focus_widget = ""; browser_url_tab = 0
-
-	// Bell, seen, and live unfocused texture tabs (browser/app + Browser_Tabs on_screen).
-	core.session_show_tab(x.s, x.pi, focus = false)
-	core.session_show_tab(x.s, x.editor)
-	testing.expect(t, core.status_on_screen(x.s, x.pi) && core.status_on_screen(x.s, x.editor) && !core.status_on_screen(x.s, x.browser) && core.notify_on_screen(x.s.id))
-	app.window_active = false; client_test_facts()
-	testing.expect(t, !core.status_on_screen(x.s, x.pi) && !core.notify_on_screen(x.s.id))
-	app.window_active = true; client_test_facts()
-	for &tab in x.s.tabs do tab.unseen = true
-	testing.expect_value(t, len(core.status_wants_seen()), 2)
-	core.status_seen(x.s)
-	for tab in x.s.tabs do testing.expect(t, tab.unseen != (tab.id == x.pi || tab.id == x.editor))
-	core.session_show_tab(x.s, x.shell, focus = false)
-	testing.expect(t, !core.notify_on_screen(x.s.id))
-	core.session_show_tab(x.s, x.pi, focus = false)
-	core.run_command(core.Pi_Status_Update{tab_id = x.pi, agent = .Working}, {kind = .Panel, tab_id = x.pi})
-	core.run_command(core.Pi_Status_Update{tab_id = x.pi, agent = .Idle}, {kind = .Panel, tab_id = x.pi})
-	_, pt, _ := core.find_tab(x.pi)
-	testing.expect(t, !pt.unseen && len(state.notices.items) == 0)
-
-	core.session_show_tab(x.s, x.browser, focus = false)
-	core.run_command(core.Focus_Pane{pane = x.a}, PT_UI)
-	testing.expect(t, core.tab_on_screen(x.browser) && !browser_wants_keys(br))
-	bt_res := core.run_command(core.Browser_Tabs{session = x.s.id}, {kind = .Control})
-	testing.expectf(t, strings.contains(bt_res.data, `"on_screen":true`), "%s", bt_res.data)
-	core.session_show_tab(x.s, x.app_id, focus = false)
-	testing.expect(t, core.tab_on_screen(x.app_id) && !app_wants_keys(ap) && pane_app(core.session_pane(x.s, x.b)) == ap)
-
-	// Per-pane tab keys, pane actions (2-pane & 1-pane), key fallthrough, and Markdown preview pane routing.
-	_, ed, _ := core.find_tab(x.editor)
-	ed.kind = core.Markdown_Tab{path = "/tmp/pt/a.md"}
-	mv_md := new(Md_View)
-	md_views[x.editor] = mv_md
-	Md_Clean :: struct { id: u64, v: ^Md_View }
-	testing.cleanup(t, proc(p: rawptr) {
-		c := (^Md_Clean)(p); delete_key(&md_views, c.id); free(c.v, runtime.heap_allocator()); free(c, runtime.heap_allocator())
-	}, new_clone(Md_Clean{x.editor, mv_md}, runtime.heap_allocator()))
-	core.session_show_tab(x.s, x.editor, focus = false)
-	testing.expect(t, md_preview_shown(core.session_pane(x.s, x.b)) && !md_preview_shown(core.session_pane(x.s, x.a)))
-
-	core.session_show_tab(x.s, x.browser)
-	testing.expect(t, pn_focus_id(tab_nth(0)) == x.editor && pn_focus_id(tab_nth(2)) == x.app_id && pn_focus_id(tab_step(1)) == x.app_id && pn_focus_id(tab_step(-1)) == x.editor)
-	_, ok3 := tab_nth(3)
-	testing.expect(t, !ok3)
-	core.session_show_tab(x.s, x.app_id)
-	testing.expect_value(t, pn_focus_id(tab_step(1)), x.editor)
-	for a in ACTIONS do if a.id == "close_tab" {
-		cmd, ok2 := a.make()
-		ct, is := cmd.(core.Close_Tab)
-		testing.expect(t, ok2 && is && ct.tab_id == x.app_id)
-	}
-	core.session_show_tab(x.s, x.shell)
-	testing.expect(t, pn_focus_id(tab_nth(0)) == x.pi && pn_focus_id(tab_step(1)) == x.pi)
-
-	core.session_show_tab(x.s, x.browser)
-	c1, ok1 := pane_split_action(.Right); c2, ok2 := pane_move_action(.Left); c3, ok3b := pane_move_action(.Down); c4, ok4 := pane_focus_action(.Left); _, ok_r := pane_focus_action(.Right)
-	testing.expect(t, ok1 && c1.(core.Split_Pane).direction == .Right && c1.(core.Split_Pane).tab_id == 0)
-	testing.expect(t, ok2 && c2.(core.Move_Tab).tab_id == x.browser && c2.(core.Move_Tab).pane == x.a)
-	testing.expect(t, ok3b && c3.(core.Split_Pane).direction == .Down && c3.(core.Split_Pane).pane == x.b)
-	testing.expect(t, ok4 && c4.(core.Focus_Pane).direction == "left" && !ok_r)
-	k, kok := parse_keys("⌃⇧⌘←")
-	testing.expect(t, kok && k.code == .LEFT && k.mods == sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT | sapp.MODIFIER_CTRL)
-
-	core.run_command(core.Close_Pane{pane = x.b}, PT_UI)
-	_, ok_f := pane_focus_action(.Left)
-	c5, ok5 := pane_move_action(.Right)
-	testing.expect(t, !ok_f && ok5 && c5.(core.Split_Pane).tab_id == x.browser && !pn_action_offered("close_pane"))
-	w_ev := sapp.Event{type = .KEY_DOWN, key_code = .W, modifiers = sapp.MODIFIER_SUPER | sapp.MODIFIER_SHIFT}
-	d_ev := sapp.Event{type = .KEY_DOWN, key_code = .D, modifiers = sapp.MODIFIER_SUPER}
-	core.pane_centre_set(300, 300, 1)
-	testing.expect(t, !pane_key(&w_ev) && pane_key(&d_ev))
-	core.inbox_drain()
-	testing.expect_value(t, len(core.terms), 1)
-
-	// Menu_New & Menu_Tab items.
-	s := pt_one(1)
-	labels :: proc() -> string {
-		b := strings.builder_make(context.temp_allocator)
-		for it in menu_items() do if !it.sep do fmt.sbprintf(&b, "%s|", it.label)
-		return strings.to_string(b)
-	}
-	menu.target = Menu_New{}
-	testing.expect(t, strings.has_suffix(labels(), "Split pane right|Split pane down|"))
-	core.run_command(core.Focus_Tab{s.tabs[1].id}, PT_UI); menu.target = Menu_Tab(s.tabs[1].id)
-	testing.expect_value(t, labels(), "Split pane right|Split pane down|Move tab to the pane left|Move tab to the pane right|Move tab to the pane above|Move tab to the pane below|Close tab|")
-	core.run_command(core.Focus_Tab{s.tabs[0].id}, PT_UI); menu.target = Menu_Tab(s.tabs[0].id)
-	items := menu_items()
-	cs, is_cs := items[len(items) - 1].cmd.(core.Close_Session)
-	testing.expect(t, strings.has_prefix(labels(), "Split pane right|Split pane down|") && strings.has_suffix(labels(), "|Close session|") && is_cs && cs.ask)
-	menu_close()
-}
-
 // ---- 4. Agent opens land behind in agent's pane (name referenced in docs/plans/split-panes.md:19) ----
 
 @(test)
@@ -693,268 +556,29 @@ panes_tab_rect :: proc(t: ^testing.T) {
 	context.allocator = pn_begin(t)
 	x := pn_two(t)
 	testing.cleanup(t, proc(p: rawptr) { app.pane = (^[4]f32)(p)^; free(p, runtime.heap_allocator()) }, new_clone(app.pane, runtime.heap_allocator()))
-	app.pane, app.dpi = {100, 50, 1000, 600}, 1
-	testing.expect_value(t, tab_rect(x.shell), [4]f32{100, 50 + TAB_STRIP_H, 499.5, 600 - TAB_STRIP_H})
-	testing.expect_value(t, tab_rect(x.app_id), [4]f32{600.5, 50 + TAB_STRIP_H, 499.5, 600 - TAB_STRIP_H})
+	testing.cleanup(t, proc(p: rawptr) { app.centre = (^[4]f32)(p)^; free(p, runtime.heap_allocator()) }, new_clone(app.centre, runtime.heap_allocator()))
+	app.pane, app.centre, app.dpi = {100, 50, 1000, 600}, {100, 50, 1000, 600}, 1
+	// not placed yet: its place in the panes' area (one session-wide tab strip: none per pane)
+	testing.expect_value(t, tab_rect(x.shell), [4]f32{100, 50, 499.5, 600})
+	testing.expect_value(t, tab_rect(x.app_id), [4]f32{600.5, 50, 499.5, 600})
 	core.session_pane(x.s, x.b).rect = {610, 52, 480, 590}
 	testing.expect(t, tab_rect(x.browser) == {610, 52, 480, 590} && pane_rect(core.session_pane(x.s, x.b)) == {610, 52, 480, 590})
 	state.current_session = 0
-	testing.expect_value(t, tab_rect(x.browser), [4]f32{600.5, 50 + TAB_STRIP_H, 499.5, 600 - TAB_STRIP_H})
+	testing.expect_value(t, tab_rect(x.browser), [4]f32{600.5, 50, 499.5, 600})
 	state.current_session = x.s.id
 	testing.expect_value(t, tab_rect(987654), app.pane)
 	pa := core.session_pane(x.s, x.a)
 	pa.frame, pa.rect = {0, 0, 500, 600}, {0, 140, 500, 460}
 	core.session_show_tab(x.s, x.pi, focus = false)
-	testing.expect_value(t, term_target_rect(x.shell), [4]f32{0, TAB_STRIP_H, 500, 600 - TAB_STRIP_H})
+	testing.expect_value(t, term_target_rect(x.shell), [4]f32{0, 0, 500, 600}) // not shown: the pane's surface, not the shown tab's bars
+	core.session_show_tab(x.s, x.shell, focus = false)
+	testing.expect_value(t, term_target_rect(x.shell), [4]f32{0, 140, 500, 460}) // shown: below its bars
+	app.centre, core.session_pane(x.s, x.b).rect = {}, {}
+	testing.expect_value(t, tab_rect(x.app_id), app.pane) // no panes' area yet: the work area
 	s := pt_one(1)
 	testing.expect_value(t, tab_rect(s.tabs[1].id), app.pane)
 }
 
 // ---- 6. Pointer press/capture, terminal drags, leave events, and editor hit/paging ----
 
-@(test)
-panes_pointer_capture_drag_and_leave :: proc(t: ^testing.T) {
-	context.allocator = pn_begin(t)
-	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
-	x := pn_two(t)
-	testing.cleanup(t, proc(p: rawptr) { app.pane = (^[4]f32)(p)^; free(p, runtime.heap_allocator()) }, new_clone(app.pane, runtime.heap_allocator()))
-
-	// Drags survive focus switch while on screen, end when leaving screen.
-	core.session_pane(x.s, x.a).rect = {0, 0, 100, 100}
-	core.session_pane(x.s, x.b).rect = {101, 0, 100, 100}
-	core.session_show_tab(x.s, x.shell); drags_follow_focus(); x.view.mouse_down = true
-	core.session_show_tab(x.s, x.browser); drags_follow_focus()
-	testing.expect(t, x.view.mouse_down)
-	core.session_show_tab(x.s, x.pi); drags_follow_focus()
-	testing.expect(t, !x.view.mouse_down)
-
-	// H3 press click-through, capture, overlay refusal, and editor find-bar non-interference.
-	core.session_show_tab(x.s, x.shell, focus = false); core.session_show_tab(x.s, x.browser); drags_follow_focus()
-	e_a := sapp.Event{type = .MOUSE_DOWN, mouse_x = 50, mouse_y = 50, mouse_button = .LEFT}
-	e_b := sapp.Event{type = .MOUSE_DOWN, mouse_x = 150, mouse_y = 50, mouse_button = .LEFT}
-	mv := sapp.Event{type = .MOUSE_MOVE, mouse_x = 150, mouse_y = 50}
-	k_ev := sapp.Event{type = .KEY_DOWN}
-	pane_press(&e_a); x.view.mouse_down = true; drags_follow_focus()
-	testing.expect(t, x.view.mouse_down && x.s.focused_pane == x.a && pointer_capture.pane == x.a && event_pane(&mv).id == x.a)
-	pane_release()
-	testing.expect(t, pointer_capture.pane == 0 && event_pane(&mv).id == x.b && event_pane(&k_ev).id == x.a)
-	pane_press(&e_b)
-	testing.expect(t, x.s.focused_pane == x.b && browser_wants_keys(browsers[x.browser]))
-	pane_release()
-	core.run_command(core.Focus_Pane{pane = x.a}, PT_UI)
-	state.focus_widget = "palette"; pane_press(&e_b); state.focus_widget = ""; core.inbox_drain()
-	testing.expect(t, x.s.focused_pane == x.a && pointer_capture.pane == 0)
-	core.session_show_tab(x.s, x.editor); state.focus_widget = "editor_find"
-	mv_a := sapp.Event{type = .MOUSE_MOVE, mouse_x = 10, mouse_y = 10}
-	testing.expect(t, !editor_bar_event(core.session_pane(x.s, x.a), &mv_a))
-	core.inbox_drain(); testing.expect_value(t, state.focus_widget, "editor_find"); state.focus_widget = ""
-
-	// Layout-driven pointer leave across panes & left column (suppressed while capture held).
-	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
-	core.session_show_tab(x.s, x.app_id)
-	ap := apps[x.app_id]; ap.inspect = true
-	pn_layout_passes(x.s, 1400, 860)
-	pa, pb := core.session_pane(x.s, x.a), core.session_pane(x.s, x.b)
-	e := sapp.Event{type = .MOUSE_MOVE, mouse_x = pb.rect.x + pb.rect.z / 2, mouse_y = pb.rect.y + pb.rect.w / 2}
-	event(&e); testing.expect(t, ap.hin)
-	e = {type = .MOUSE_MOVE, mouse_x = pa.rect.x + pa.rect.z / 2, mouse_y = pa.rect.y + pa.rect.w / 2}
-	event(&e); testing.expect(t, !ap.hin)
-	e = {type = .MOUSE_MOVE, mouse_x = pb.rect.x + pb.rect.z / 2, mouse_y = pb.rect.y + pb.rect.w / 2}
-	event(&e); testing.expect(t, ap.hin)
-	e = {type = .MOUSE_MOVE, mouse_x = px(40), mouse_y = pb.rect.y + pb.rect.w / 2}
-	event(&e); testing.expect(t, !ap.hin && pointer_pane == 0)
-	e = {type = .MOUSE_MOVE, mouse_x = pb.rect.x + pb.rect.z / 2, mouse_y = pb.rect.y + pb.rect.w / 2}
-	event(&e); pointer_capture = {pane = x.b}
-	e = {type = .MOUSE_MOVE, mouse_x = px(40), mouse_y = pb.rect.y + pb.rect.w / 2}
-	event(&e); testing.expect_value(t, pointer_pane, x.b)
-	pointer_capture = {}; core.inbox_drain()
-
-	// Editor frame hit-test & pre-first-draw PageUp/PageDown.
-	s := pt_one(2)
-	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT}
-	_ = ui_layout(1400, 860)
-	d := clay.GetElementData(clay.ID("terminal"))
-	if !testing.expect(t, d.found) do return
-	cx, cy := d.boundingBox.x + d.boundingBox.width / 2, d.boundingBox.y + d.boundingBox.height / 2
-	m, ed := new(Editor), new(Editor)
-	m.tab_id, ed.tab_id = s.tabs[1].id, s.tabs[2].id
-	editors[m.tab_id], editors[ed.tab_id] = m, ed
-	testing.cleanup(t, proc(p: rawptr) {
-		ep := (^[2]u64)(p); delete_key(&editors, ep[0]); delete_key(&editors, ep[1]); free(ep, runtime.heap_allocator())
-	}, new_clone([2]u64{m.tab_id, ed.tab_id}, runtime.heap_allocator()))
-	editors_frame_begin(); m.area, m.area_drawn = {lh = 20, cw = 8, rows = 10, cols = 40}, true
-	testing.expect(t, editor_text_hit(m, cx, cy))
-	editors_frame_begin(); ed.area, ed.area_drawn = {lh = 20, cw = 8, rows = 10, cols = 40}, true
-	editors_frame_begin()
-	testing.expect(t, !editor_text_hit(m, cx, cy) && !editor_text_hit(ed, cx, cy))
-	app.pane = {0, 0, 800, 600}
-	buf := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< 500 do fmt.sbprintf(&buf, "line %d\n", i)
-	ed.goal_col, ed.readonly, ed.eol, ed.indent_w, ed.area, ed.area_drawn = -1, true, "\n", 4, {}, false
-	tb_init(&ed.buf, transmute([]u8)strings.clone(strings.to_string(buf)))
-	up, down := sapp.Event{type = .KEY_DOWN, key_code = .PAGE_UP}, sapp.Event{type = .KEY_DOWN, key_code = .PAGE_DOWN}
-	editor_event(ed, &up); testing.expect_value(t, ed.top, 0)
-	editor_event(ed, &down); testing.expect(t, ed.top > 0 && ed.top < 100)
-}
-
 // ---- 7. Split layout, divider drag, room minimums, narrow-pane bar/field bounds, and browser page plan ----
-
-@(test)
-panes_layout_divider_room_and_narrow_bars :: proc(t: ^testing.T) {
-	context.allocator = pn_begin(t)
-	if !testing.expect(t, tk_ui_fonts(), "fonts") do return
-
-	// Part A: Split layout, strips, tab/"+" hits, divider drag + clamp + double-click, room check, and Changes stability.
-	s := pn_one(t, 3)
-	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
-	ids := [4]u64{s.tabs[0].id, s.tabs[1].id, s.tabs[2].id, s.tabs[3].id}
-	a := s.focused_pane
-	b := core.run_command(core.Split_Pane{direction = .Right, tab_id = ids[3]}, PT_UI).created_id
-	split := s.nodes[s.root].id
-	_ = ui_layout(1400, 860); ui_pane_rects(s)
-	pa, pb := core.session_pane(s, a), core.session_pane(s, b)
-	testing.expect(t, pa.rect.z > 0 && abs(pb.rect.x - (pa.rect.x + pa.rect.z + core.BORDER_W)) < 1 && abs(pa.rect.z - pb.rect.z) <= 1)
-	strip := clay.GetElementData(pid(pb, "pane_strip")).boundingBox
-	testing.expect(t, clay.GetElementData(pid(pa, "pane_strip")).found && pb.frame.y == strip.y && pb.rect.y >= strip.y + strip.height)
-	nb := clay.GetElementData(pid(pb, "pane_new")).boundingBox
-	app.pointer = {nb.x + nb.width / 2, nb.y + nb.height / 2}; clay.SetPointerState(app.pointer, false); _ = ui_layout(1400, 860)
-	testing.expect_value(t, ui_hit(), Hit(Hit_Pane_New(b)))
-	pane_click(Hit_Pane_New(b))
-	nm, is_new := menu.target.(Menu_New)
-	testing.expect(t, menu.open && is_new && nm.pane == b && len(menu_items()) > 0 && menu_items()[0].label == "New shell tab")
-	for it in menu_items() do testing.expect(t, it.label != "New chat" && !strings.has_prefix(it.label, "New session"))
-	menu_close()
-
-	div := clay.GetElementData(clay.ID("pane_div", u32(split))).boundingBox
-	dx, dy := div.x, div.y + 100
-	testing.expect(t, pane_divider_at(dx + DIVIDER_HIT / 2 - 0.5, dy) == split && pane_divider_at(dx + DIVIDER_HIT, dy) == 0)
-	pane_divider_press(split, 1); pane_divider_move(dx - 100, dy)
-	testing.expect(t, pane_drag.active && pane_drag.ratio < 0.5 && s.nodes[s.root].ratio == 0.5)
-	pane_divider_move(0, dy); pane_divider_release(); core.inbox_drain()
-	_ = ui_layout(1400, 860); ui_pane_rects(s)
-	testing.expect(t, abs(s.panes[0].rect.z - core.PANE_MIN_W) < 1)
-	pane_divider_press(split, 2); core.inbox_drain()
-	testing.expect(t, s.nodes[s.root].ratio == 0.5 && !pane_drag.active)
-
-	_ = ui_layout(1000, 860); ui_pane_rects(s)
-	testing.expect(t, core.run_command(core.Set_Split{split = split, ratio = 0.95}, PT_UI).ok)
-	_ = ui_layout(1000, 860); ui_pane_rects(s)
-	testing.expect(t, core.session_pane(s, b).rect.z >= core.PANE_MIN_W - 1)
-	testing.expect_value(t, core.run_command(core.Split_Pane{pane = a, direction = .Right, tab_id = ids[1]}, PT_UI).error, "not enough room")
-	testing.expect(t, s.nodes[s.root].ratio > 0.55)
-	testing.expect(t, core.run_command(core.Equalize_Panes{}, PT_UI).ok)
-	testing.expect_value(t, s.nodes[s.root].ratio, f32(0.5))
-	_ = ui_layout(1400, 860); ui_pane_rects(s)
-	testing.expect(t, core.run_command(core.Split_Pane{pane = b, direction = .Down, tab_id = ids[2]}, PT_UI).ok)
-	_ = ui_layout(1400, 860); ui_pane_rects(s)
-	for p in s.panes do testing.expect(t, p.rect.z >= core.PANE_MIN_W && p.rect.w >= core.PANE_MIN_H - TAB_STRIP_H)
-	_ = ui_layout(1000, 860); ui_pane_rects(s)
-	testing.expect_value(t, core.run_command(core.Split_Pane{pane = b, direction = .Right}, PT_UI).error, "not enough room")
-	pn_check(t, s)
-
-	// Changes tab does not refresh on repeated layouts.
-	sc := pt_one(1)
-	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
-	repo := new(core.Changes_Repo); repo.root = "/tmp/pt-changes"; append(&core.changes_repos, repo)
-	cid := core.pane_add_tab(sc, core.Tab{id = core.new_id(), kind = core.Changes_Tab{root = repo.root}, title = "Changes", status = .Running}).id
-	cv := new(core.Changes_View); cv.tab_id, cv.root = cid, repo.root; core.changes_views[cid] = cv
-	Ch_Clean :: struct { r: ^core.Changes_Repo, id: u64, v: ^core.Changes_View }
-	testing.cleanup(t, proc(p: rawptr) {
-		c := (^Ch_Clean)(p)
-		for it, i in core.changes_repos do if it == c.r { ordered_remove(&core.changes_repos, i); break }
-		free(c.r, runtime.heap_allocator()); delete_key(&core.changes_views, c.id); free(c.v, runtime.heap_allocator()); free(c, runtime.heap_allocator())
-	}, new_clone(Ch_Clean{repo, cid, cv}, runtime.heap_allocator()))
-	testing.expect(t, core.run_command(core.Split_Pane{direction = .Right, tab_id = sc.tabs[1].id}, PT_UI).ok)
-	core.session_show_tab(sc, cid, focus = false); _ = ui_layout(1400, 860); gen := repo.gen
-	_ = ui_layout(1400, 860); _ = ui_layout(1400, 860)
-	testing.expect_value(t, repo.gen, gen)
-
-	// Part B: Narrow-pane URL/prompt fields, clipped bar hit bounds, and agent strip buttons.
-	x := pn_two(t)
-	testing.cleanup(t, proc(p: rawptr) {
-		id := (^u64)(p)^
-		delete_key(&page_extras, id)
-		if at, ok := agent_tabs[id]; ok { delete_key(&agent_tabs, id); free(at, runtime.heap_allocator()) }
-		free(p, runtime.heap_allocator())
-	}, new_clone(x.browser, runtime.heap_allocator()))
-	state.layout = {left_width = core.LEFT_WIDTH_DEFAULT, right_width = core.RIGHT_WIDTH_DEFAULT, left_open = true}
-	state.focus_widget = "browser_url"; browser_url_tab = x.browser; _ = ui_layout(1400, 860)
-	pb = core.session_pane(x.s, x.b)
-	f, tid, bid := focused_field()
-	testing.expect(t, f == &browser_url_field && clay.GetElementData(bid).found && clay.GetElementData(tid).found && bid.id == pid(pb, "br_url_box").id)
-	state.focus_widget = ""; browser_url_tab = 0
-
-	pn_layout_passes(x.s, 800, 860)
-	pb = core.session_pane(x.s, x.b)
-	share: f32
-	for r in core.pane_rects(x.s, app.centre, px(core.BORDER_W), px(core.PANE_MIN_W), px(core.PANE_MIN_H)) do if r.pane == x.b do share = r.rect.z
-	testing.expect(t, clay.GetElementData(pid(pb, "browser_bar")).found && abs(pb.rect.z - share) < 1 && pb.frame.x + pb.frame.z <= 800.5)
-
-	state.layout.right_open = true
-	pe := page_extra(x.browser); pe.perm = PERM_NOTIFICATIONS; pe.dialog, pe.dialog_kind = true, .Prompt
-	pn_layout_passes(x.s, 1180, 860); pb = core.session_pane(x.s, x.b); right := pb.frame.x + pb.frame.z
-	testing.expectf(t, right < 1180 - px(100), "the right column is beside B: %v", pb.frame)
-	old_p := ids_pane_begin(pb)
-	outside_clicks := 0
-	for name in ([]string{"browser_bar", "pg_perm", "pg_dialog"}) {
-		d := clay.GetElementData(pid(pb, name))
-		testing.expect(t, d.found && d.boundingBox.x + d.boundingBox.width <= right + 0.5)
-		y := d.boundingBox.y + d.boundingBox.height / 2
-		for xx := right + 2; xx < 1178; xx += 16 {
-			outside_clicks += 1
-			e := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = xx, mouse_y = y}
-			testing.expect(t, !browser_polish_event(pb, &e) && !browser_bar_click(pb, &e) && !annot_event(pb, &e))
-		}
-	}
-	testing.expect(t, outside_clicks > 0)
-	ids_pane_end(old_p); core.inbox_drain()
-
-	pe.perm = 0; page_prompt_tab = x.browser; state.focus_widget = "browser_prompt"
-	pn_layout_passes(x.s, 1180, 860); pb = core.session_pane(x.s, x.b); right = pb.frame.x + pb.frame.z
-	pd := clay.GetElementData(pid(pb, "pg_prompt_box"))
-	if testing.expect(t, pd.found && pd.boundingBox.x + pd.boundingBox.width > right + 4) {
-		ep := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = right + 2, mouse_y = pd.boundingBox.y + pd.boundingBox.height / 2}
-		testing.expect(t, !widget_event(&ep)); core.inbox_drain()
-		testing.expect_value(t, state.focus_widget, "")
-	}
-	page_prompt_tab = 0; pe.dialog = false
-
-	state.layout.right_open = false
-	_, bt, _ := core.find_tab(x.browser)
-	bt.kind = core.Browser_Tab{url = "https://a-rather-long-host-name.example.com/and/a/long/path?with=a&query=too"}
-	x.s.nodes[0].ratio = 0.95
-	at := agent_tab(x.browser); at.want_console, at.want_net = true, true
-	for handback in ([]bool{false, true}) {
-		at.user_control = handback; pn_layout_passes(x.s, 1100, 860); pb = core.session_pane(x.s, x.b)
-		testing.expect(t, abs(pb.frame.z - px(core.PANE_MIN_W)) < 2)
-		r_edge := pb.frame.x + pb.frame.z
-		for name in ([]string{handback ? "br_agent_handback" : "br_agent_takeover", "br_agent_stop"}) {
-			d := clay.GetElementData(pid(pb, name))
-			testing.expect(t, d.found && d.boundingBox.x >= pb.frame.x && d.boundingBox.x + d.boundingBox.width <= r_edge + 0.5)
-			op := ids_pane_begin(pb)
-			ec := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = d.boundingBox.x + d.boundingBox.width / 2, mouse_y = d.boundingBox.y + d.boundingBox.height / 2}
-			testing.expect(t, browser_bar_click(pb, &ec))
-			ids_pane_end(op)
-		}
-	}
-	at.user_control = true; testing.expect(t, pn_action_offered("browser_agent_handback") && pn_action_offered("browser_agent_stop"))
-	at.user_control = false; testing.expect(t, !pn_action_offered("browser_agent_handback") && pn_action_offered("browser_agent_takeover"))
-	core.inbox_drain()
-
-	// Part C: Browser page plan & per-tab bars click guard.
-	p1 := browser_page_plan({{session = 1, wants = true, visible = true, shown = 10}, {session = 1, wants = true, visible = true, shown = 11}, {session = 1, live = true, shown = 5}, {session = 1, live = true, visible = true, shown = 12}}, 0)
-	p2 := browser_page_plan({{session = 1, wants = true, visible = true, shown = 10}, {session = 1, live = true, visible = true, shown = 12}}, 0)
-	testing.expect(t, len(p1.unload) == 1 && p1.unload[0] == 2 && len(p1.load) == 1 && len(p1.wait) == 1 && len(p2.unload) == 0 && len(p2.wait) == 1)
-
-	other := core.new_id()
-	core.pane_add_tab(x.s, core.Tab{id = other, kind = core.Browser_Tab{url = "about:blank"}, title = "Other", status = .Running}, pane = x.a)
-	br := new(Browser); br.tab_id = other; browsers[other] = br
-	Br_Clean :: struct { id: u64, br: ^Browser }
-	testing.cleanup(t, proc(p: rawptr) { c := (^Br_Clean)(p); delete_key(&browsers, c.id); free(c.br, runtime.heap_allocator()); free(c, runtime.heap_allocator()) }, new_clone(Br_Clean{other, br}, runtime.heap_allocator()))
-	core.session_show_tab(x.s, other, focus = false)
-	t0 := time.tick_now(); bars_note(x.browser, t0); bars_note(other, t0)
-	later := time.tick_add(t0, BARS_GUARD + time.Millisecond); bars_note(other, later)
-	testing.expect(t, bars_click_ok(x.browser, later) && bars_click_ok(other, later))
-	core.session_show_tab(x.s, x.shell, focus = false); browser_polish_pending_tick(); core.session_show_tab(x.s, other, focus = false)
-	testing.expect(t, !bars_click_ok(other, time.tick_add(later, time.Millisecond)))
-}

@@ -106,6 +106,12 @@ Diff_Doc :: struct {
 	drawn:        bool,
 }
 
+// A Changes tab: its selected file's diff, drawn by Deckhand (tabhost.odin).
+changes_host := Tab_View {
+	display = .Drawn,
+	draw = diff_view_draw,
+}
+
 diff_docs: map[u64]^Diff_Doc
 
 diff_view_drop :: proc(tab_id: u64) {
@@ -738,14 +744,7 @@ diff_draw_hunk_row :: proc(
 @(private = "file")
 diff_draw_gutter_badge :: proc(tab_id: u64, rel_file: string, anchor_line: int, gx, ry, gw, lh, baseline, cw: f32, hovered: bool, can_comment: bool) {
 	th := theme()
-	open_n, res_n := code_comments_on_line(tab_id, rel_file, anchor_line)
-	if open_n > 0 || res_n > 0 {
-		col := open_n > 0 ? th.accent : th.done
-		dot_sz := px(DOT + 1)
-		dx := gx + (gw - dot_sz) / 2
-		dy := ry + (lh - dot_sz) / 2
-		draw_rect(dx, dy, dot_sz, dot_sz, col)
-	} else if hovered && can_comment {
+	if hovered && can_comment {
 		draw_rect(gx + px(1), ry + px(2), max(gw - px(2), cw), max(lh - px(4), cw), with_alpha(th.accent, 0.22))
 		diff_draw_cell('+', gx + (gw - cw) / 2, ry + baseline, th.accent)
 	}
@@ -757,7 +756,7 @@ diff_draw_status_line :: proc(e: ^Editor, doc: ^Diff_Doc, v: ^core.Changes_View,
 	draw_rect(x, y, w, h, th.bg_app)
 	draw_rect(x, y, w, px(core.BORDER_W), th.border)
 	ty := y + (h - text_line_height(.UI_Small)) / 2
-	left := changes_status_text(e.tab_id)
+	left := "Changes"
 	draw_text(x + px(TERM_PAD), ty, left, th.text_muted, .UI_Small)
 	mode := v != nil && v.split_mode ? "Split" : "Unified"
 	lang := doc.lang_name != "" ? doc.lang_name : "plain text"
@@ -821,10 +820,7 @@ diff_view_draw :: proc(tab_id: u64, x, y, w, h: f32) {
 	busy := vbusy != ""
 	showing_staged := core.changes_view_showing_staged(v, f)
 	can_stage_hunk := f != nil && f.scope == .Uncommitted && f.status != '?' && f.status != 'U' && f.index_status != 'T' && f.work_status != 'T' && !f.credential
-	rel_file, can_comment := "", false
-	if v != nil && f != nil {
-		rel_file, can_comment = editor_comment_file(e)
-	}
+	rel_file, can_comment := "", false // code comments went with the Comments strip
 
 	if v != nil && v.split_mode {
 		diff_draw_split(tab_id, e, doc, x, y, w, body_h, lh, cw, baseline, digits, badge_w, pal, ec, th, can_stage_hunk, showing_staged, busy, rel_file, can_comment)
@@ -1130,7 +1126,7 @@ diff_view_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 		}
 		return false
 	case .MOUSE_DOWN:
-		if palette_is_open() || menu.open || ev.mouse_button != .LEFT do return false
+		if over_overlay() || ev.mouse_button != .LEFT do return false
 		if !editor_text_hit(e, ev.mouse_x, ev.mouse_y) do return false
 		mx, my := ev.mouse_x, ev.mouse_y
 		// 1. Per-hunk Stage / Unstage button
@@ -1141,21 +1137,6 @@ diff_view_event :: proc(p: ^core.Pane, ev: ^sapp.Event) -> bool {
 					hk := doc.hunks[b.hunk_idx]
 					if hk.complete && hk.header != "" {
 						ui_do_checked(core.Changes_Stage_Hunk{tab_id = v.tab_id, path = f.path, status = core.change_status_wire(f.status), hunk = hk.header, reverse = b.reverse}, b.reverse ? "Unstage hunk" : "Stage hunk")
-					}
-				}
-				app.redraw = true
-				return true
-			}
-		}
-		// 2. Gutter line number / "+" click-to-comment
-		for g in doc.gutter_hits {
-			if mx >= g.x && mx < g.x + g.w && my >= g.y && my < g.y + g.h {
-				_, f := core.changes_selected(v)
-				if f != nil && g.line > 0 {
-					if rel, ok := editor_comment_file(e); ok {
-						snippet := ""
-						if g.line_idx >= 0 && g.line_idx < len(doc.lines) do snippet = doc.lines[g.line_idx].code
-						comments_draft_code(v.tab_id, rel, g.line, 0, snippet)
 					}
 				}
 				app.redraw = true

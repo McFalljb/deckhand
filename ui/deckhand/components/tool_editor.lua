@@ -16,6 +16,7 @@ local function editor(p, st)
 	local x = draft or file or {}
 	local text, description = x.text or "", x.description or ""
 	local dirty = draft ~= nil
+	local _, breaks = text:gsub("\n", "")
 	local close = ui.intent("cancel", {seq = seq, dirty = dirty})
 	-- Leave room for the action's escaped metadata under the UI string cap.
 	local long = #text > 16384 or (x.name and (#text + #description > 15000 or
@@ -37,13 +38,13 @@ local function editor(p, st)
 		ui.scroll{key = "fields", grow = 1, gap = 8,
 			x.name and not long and ui.field{key = "tool-description", value = description, placeholder = "Description", wrap = true,
 				bg = "bg_field", on_change = change("description")} or false,
-			x.path and not long and ui.field{key = "tool-source", value = text, placeholder = "Markdown", wrap = true, min_h = 300,
+			x.path and not long and ui.field{key = "tool-source", value = text, placeholder = "Markdown", wrap = true, h = #text < 600 and breaks < 12 and 380 or nil,
 				bg = "bg_field", on_change = change("text")} or false},
 		ui.row{key = "actions", align = "center", gap = 7, wrap = true,
 			confirm and ui.text{key = "question", "Discard unsaved changes?", tone = "waiting"} or false,
 			ui.spacer{key = "gap", grow = 1},
 			ui.button{key = "tool-cancel", label = confirm and "Keep editing" or "Cancel", on_press = confirm and ui.intent("keep") or close},
-			confirm and ui.button{key = "tool-discard", label = "Discard", on_press = ui.intent("cancel", {seq = seq})}
+			confirm and ui.button{key = "tool-discard", label = "Discard", on_press = ui.intent("cancel", {seq = seq, discard = true})}
 				or long and not dirty and ui.button{key = "open", label = "Open in editor →", on_press = ui.intent("open", {seq = seq, path = x.path})}
 				or x.path and ui.button{key = "tool-save", label = "Save", bg = "hi", fg = "text_on_accent",
 					disabled = not ready,
@@ -77,7 +78,7 @@ return ui.component{
 			end
 		end,
 		cancel = function(st, a)
-			if a.dirty then st.confirm = a.seq; return end
+			if not a.discard and (a.dirty or (st.draft and st.seq == a.seq)) then st.confirm = a.seq; return end
 			st.closed, st.draft, st.confirm, st.saving = a.seq, nil, nil, nil
 		end,
 		keep = function(st) st.confirm = nil end,

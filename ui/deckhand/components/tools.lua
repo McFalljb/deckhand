@@ -230,7 +230,7 @@ local function overview(p, st, compact)
 	for j, x in ipairs(p.compare.workspaces or {}) do add("workspace:" .. j, x.project or 0, x.label or "", x.key, 0, false, j) end
 	selected = selected or spaces[1]
 	local show = selected and not st.hidden and (not compact or st.inspected)
-	local small = compact or (p.settings and show)
+	local small = compact
 	local function matrix_row(w)
 		local picked = selected == w and w ~= nil
 		local cells = {}
@@ -248,7 +248,7 @@ local function overview(p, st, compact)
 			for _, k in ipairs(MATRIX) do
 				local name = k == "mcp" and "MCP" or k == "subagents" and "Agents" or KIND_NAMES[k]
 				cells[#cells + 1] = ui.text{key = k, w and tostring(w.counts[k] or "–") or (small and name:sub(1, 1) or name),
-					w = small and 24 or (k == "extensions" and 84 or 56), tone = w and "secondary" or "muted"}
+					w = small and 24 or (k == "extensions" and 80 or 53), tone = w and "secondary" or "muted"}
 			end
 		end
 		return ui.row{key = w and w.key or "labels", h = w and 55 or 34, pad = {0, 8}, gap = 5, align = "center", selected = picked,
@@ -287,17 +287,17 @@ local function overview(p, st, compact)
 			label = traced.name
 			summary = "Default: " .. (traced.global.on and "On" or "Off") .. " · " .. (w.trace and w.trace.source or "Unavailable") .. " · " .. (w.trace and w.trace.on and "On" or "Off")
 		end
-		return ui.column{key = "inspector", bg = "rail", w = compact and "grow" or p.settings and 258 or 318, grow = compact and 1 or nil,
+		return ui.column{key = "inspector", bg = "rail", w = compact and "grow" or p.settings and 258 or 318, h = "grow",
 			ui.row{key = "head", h = 46, pad = {0, 12}, align = "center", ui.text{key = "title", "Workspace details", weight = "semibold", w = "grow"},
 				ui.button{key = "hide", icon = "sidebar_right", on_press = toggle}},
 			ui.separator{key = "line"},
 			N(ui.scroll, {key = "contents", grow = 1, pad = 15, gap = 13},
 				ui.text{key = "kind", (w.kind .. " · " .. w.host):upper(), tone = "muted"},
 				ui.text{key = "name", w.label, role = "heading", weight = "bold", wrap = true},
-				w.path and ui.text{key = "path", w.path, wrap = true, tone = "muted"},
+				w.path and ui.text{key = "path", w.path, w = "grow", wrap = true, tone = "muted"},
 				ui.column{key = "card", pad = 13, gap = 10, bg = "bg_panel", radius = "radius.md", border = "line",
 					ui.text{key = "total", label, weight = "semibold", wrap = true}, ui.text{key = "summary", summary, tone = "secondary", wrap = true}},
-				editable and ui.button{key = "manage", label = not managing and "Manage tools →" or st.only and "All tools" or "Done", bg = "hi", fg = "text_on_accent", h = 30,
+				editable and ui.button{key = "manage", w = "100%", label = not managing and "Manage tools →" or st.only and "All tools" or "Done", bg = "hi", fg = "text_on_accent", h = 30,
 					on_press = ui.intent("manage", {key = (not managing or st.only) and w.key or nil})}
 					or ui.text{key = "readonly", w.machine ~= 0 and "Manage on the workspace’s Mac" or p.web and "Manage at your Mac" or "Open this workspace to manage its tools", tone = "muted", wrap = true},
 				p.undo.area == "tools" and (p.undo.change_id or 0) > 0 and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
@@ -306,7 +306,7 @@ local function overview(p, st, compact)
 	end
 	local back = p.project and p.project.label or "Sessions"
 	if p.session ~= "" then back = back .. " · " .. p.session end
-	local main = N(ui.column, {key = "overview", grow = 1, bg = "bg"},
+	local main = N(ui.column, {key = "overview", w = "grow", h = "grow", bg = "bg"},
 		ui.row{key = "head", align = "center", gap = 6, pad = {0, 12}, h = 46, bg = "rail",
 			ui.icon{key = "icon", name = "sliders", fg = "hi"}, ui.text{key = "title", "All workspace tools", weight = "semibold", w = "grow"},
 			ui.button{key = "library", label = p.inventory and (compact and "← Back" or "← " .. back) or "‹ Tool library", border = "line", h = 29, pad = {0, 8},
@@ -316,7 +316,7 @@ local function overview(p, st, compact)
 		N(ui.column, {key = "body", grow = 1, pad = {16, compact and 8 or 22}, gap = 13},
 			ui.column{key = "hero", pad = 18, gap = 9, bg = "sel", radius = "radius.lg", border = "line",
 				ui.text{key = "eyebrow", "WORKSPACE INVENTORY", fg = "hi"}, ui.text{key = "question", "What’s active where?", role = "heading", weight = "bold"},
-				ui.text{key = "hint", "Compare the active tool counts, or pick one global tool to trace its defaults and overrides.", tone = "secondary", wrap = true}},
+				ui.text{key = "hint", "Compare the active tool counts, or pick one global tool to trace its defaults and overrides.", w = "grow", tone = "secondary", wrap = true}},
 			ui.row{key = "find", gap = 7, search(st, true), ui.button{key = "choose", icon = "chevron_down", label = traced and traced.name or "All tools · counts", h = 32, bg = "pop", border = "line", on_press = ui.intent("track")}},
 			st.choosing and ui.scroll{key = "choices", h = 145, ui.menu{key = "options", table.unpack(choices)}},
 			ui.scroll{key = "matrix", grow = 1, gap = 1, matrix_row(), #rows == 0 and ui.text{key = "empty", "No matching workspaces", tone = "muted"} or false, table.unpack(rows)}))
@@ -356,7 +356,7 @@ end
 local function master(p, st, t, project, active)
 	local r = (project or p.settings) and t.here or t.global or {}
 	local pick = ui.intent("select", {id = t.id})
-	return N(ui.column, {key = "tool:" .. t.id, gap = 4, pad = 8, radius = "radius.md", selected = active, bg = active and "sel" or nil, on_press = pick},
+	return N(ui.column, {key = "tool:" .. t.id, gap = 4, pad = p.settings and {11, 8} or 8, radius = "radius.md", selected = active, bg = active and "sel" or nil, on_press = pick},
 		ui.row{key = "head", gap = 6, align = "center", on_press = pick,
 			ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "hi"},
 			ui.column{key = "title", gap = 3, w = "grow",
@@ -371,7 +371,7 @@ local function master(p, st, t, project, active)
 		not p.settings and controls(p, t, project))
 end
 
-local function detail(p, st, t)
+local function detail(p, st, t, compact)
 	if not t then return ui.text{key = "empty", "No tools match", tone = "muted"} end
 	local g, r = t.global or {}, t.here or t.global or {}
 	local source = t.origin or ""
@@ -411,16 +411,16 @@ local function detail(p, st, t)
 	local can_global = p.settings and t.global and not t["local"] and g.source ~= "missing" and g.source ~= "unsupported" and g.source ~= "external" and not native_global(p, t, g)
 	local verb = g.on and "Disable globally" or "Enable globally"
 	local confirm = can_global and st.confirm == t.id and st.default == g.on
-	return N(ui.scroll, {key = "detail", grow = 1, gap = 11, pad = 16, bg = "bg_panel"},
+	return N(ui.scroll, {key = "detail", w = compact and "grow" or "60%", h = "grow", gap = 12, pad = 16, bg = "bg_panel"},
 		ui.row{key = "head", gap = 6, align = "center",
 			ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "purple"},
 			ui.text{key = "kind", (KIND_NAMES[t.kind] or t.kind):upper(), tone = "muted", w = "grow"},
 			ui.text{key = "state", (r.on or not t.global) and "Enabled" or "Disabled", tone = (r.on or not t.global) and "done" or "muted"}},
 		ui.text{key = "name", t.name, role = "heading", weight = "bold", wrap = true},
-		ui.text{key = "description", desc, tone = "secondary", wrap = true},
-		N(ui.column, {key = "scope-card", gap = 9, pad = 12, bg = "rail", border = "line", radius = "radius.md"},
+		ui.text{key = "description", desc, w = "100%", tone = "secondary", wrap = true},
+		N(ui.column, {key = "scope-card", w = "100%", gap = 10, pad = 13, bg = "bg_panel", border = "line", radius = "radius.md"},
 			pair("defined", "Defined in", t["local"] and "Project" or "Global"), pair("host", "Host", host),
-			ui.text{key = "file-label", "Source file", tone = "muted"}, ui.text{key = "file", path or (source ~= "" and source or t.id), fg = "hi", wrap = true},
+			ui.text{key = "file-label", "Source file", tone = "muted"}, ui.text{key = "file", path or (source ~= "" and source or t.id), w = "100%", fg = "hi", wrap = true},
 			t.global and not t["local"] and pair("global-default", "Global default", g.on and "On" or "Off"),
 			p.project and t.here and ui.text{key = "project", "Project · " .. p.project.label .. " · " .. (r.source or ""), tone = "secondary", wrap = true},
 			#modes > 0 and ui.row{key = "activation", pad = 3, bg = "bg_field", radius = "radius.md", table.unpack(modes)}),
@@ -485,7 +485,7 @@ local function body(p, st, compact)
 					chip("create-skill", "New skill", not st.crew, ui.intent("create", {crew = false})),
 					chip("create-agent", "New profile", st.crew, ui.intent("create", {crew = true}))},
 				ui.use(st.crew and "deckhand.settings_crew" or "deckhand.settings_skills", {key = "create"})}
-				or detail(p, st, selected)},
+				or detail(p, st, selected, compact)},
 		not st.new and p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) and ui.use("deckhand.tool_editor", {key = "editor"}))
 end
 

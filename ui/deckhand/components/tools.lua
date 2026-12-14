@@ -407,20 +407,53 @@ local function detail(p, st, t, compact)
 	local desc = (r.reason or "") ~= "" and r.reason or (r.next_action or "")
 	if (x.description or "") ~= "" then desc = x.description end
 	if desc == "" then desc = (KIND_NAMES[t.kind] or t.kind) .. " · " .. (RUNTIME_NAMES[r.runtime] or r.source or "") end
-	local host = (x.harness or "") ~= "" and x.harness or (t.kind == "skills" or t.kind == "subagents") and "All agents" or t.owner or ""
+	local crew = t.kind == "subagents"
+	local host = (x.harness or "") ~= "" and x.harness or t.kind == "skills" and "All agents" or t.owner or ""
+	local role = (x.role or "") ~= "" and x.role or x.id
+	local reset = crew and edit and x.builtin and x.customized and (x.hash or "") ~= ""
+	local resetting = reset and st.reset == path and st.reset_hash == x.hash
+	local profile
+	if crew and role then
+		local harnesses = table.concat(x.harnesses or {}, ", ")
+		local projects = table.concat(x.projects or {}, ", ")
+		if projects == "" then projects = x.scope == "project" and (x.project_cwd or "This project") or "All projects" end
+		local model = (x.model or "") ~= "" and x.model or "Inherit"
+		local thinking = (x.thinking or "") ~= "" and x.thinking or "Inherit"
+		profile = N(ui.column, {key = "host", w = "100%", gap = 6},
+			ui.text{key = "role", "Role: " .. role .. ((x.mode or "") ~= "" and "  ·  Mode: " .. x.mode or ""), wrap = true},
+			ui.text{key = "model-info", "Model: " .. model .. (p.local_user and "  ·  Thinking: " .. thinking or ""), wrap = true},
+			p.local_user and ui.text{key = "sharing-harnesses", "Harnesses: " .. (harnesses ~= "" and harnesses or "All harnesses"), wrap = true},
+			p.local_user and ui.text{key = "sharing-projects", "Projects: " .. projects, wrap = true},
+			p.local_user and x.lines and x.estimated_tokens and ui.text{key = "size", x.lines .. " lines  ·  ~" .. x.estimated_tokens .. " tokens", tone = "muted"})
+	end
 	local can_global = p.settings and t.global and not t["local"] and g.source ~= "missing" and g.source ~= "unsupported" and g.source ~= "external" and not native_global(p, t, g)
 	local verb = g.on and "Disable globally" or "Enable globally"
 	local confirm = can_global and st.confirm == t.id and st.default == g.on
+	local actions = N(ui.row, {key = "actions", gap = 7, wrap = true},
+		edit and ui.button{key = "edit", label = crew and "Edit prompt & sharing" or "Edit here →", h = 30, pad = {0, 9}, bg = "hi", fg = "text_on_accent",
+			on_press = shared and ui.intent("edit", {path = path, open = (file.doc or 0) == 0}) or ui.intent("source", {path = path, kind = t.kind})},
+		reset and ui.button{key = "reset", label = resetting and "Confirm reset" or "Reset to default…",
+			on_press = resetting and ui.intent("reset", {args = {role = role, scope = x.scope, project_cwd = x.project_cwd, reset = true, expected_hash = x.hash, expected_path = path}})
+				or ui.intent("reset", {path = path, hash = x.hash})},
+		resetting and ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("reset")},
+		can_global and ui.button{key = "default", label = verb .. "…", h = 30, pad = {0, 9}, border = "line", bg = "pop",
+			on_press = ui.intent("confirm", {id = t.id, current = g.on})},
+		t.global and ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})})
 	return N(ui.scroll, {key = "detail", w = compact and "grow" or "60%", h = "grow", gap = 12, pad = 16, bg = "bg_panel"},
 		ui.row{key = "head", gap = 6, align = "center",
 			ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "purple"},
 			ui.text{key = "kind", (KIND_NAMES[t.kind] or t.kind):upper(), tone = "muted", w = "grow"},
 			ui.text{key = "state", (r.on or not t.global) and "Enabled" or "Disabled", tone = (r.on or not t.global) and "done" or "muted"}},
 		ui.text{key = "name", t.name, role = "heading", weight = "bold", wrap = true},
+		crew and actions,
+		resetting and ui.text{key = "impact", "Replace the custom prompt and settings with the built-in defaults?", tone = "waiting", wrap = true},
+		crew and not p.local_user and ui.text{key = "here", "Edit prompt and sharing at your Mac.", tone = "muted", wrap = true},
+		crew and role and p.local_user and not edit and ui.text{key = "missing", "Set a main folder to edit this profile.", tone = "waiting", wrap = true},
 		ui.text{key = "description", desc, w = "100%", tone = "secondary", wrap = true},
 		N(ui.column, {key = "scope-card", w = "100%", gap = 10, pad = 13, bg = "bg_panel", border = "line", radius = "radius.md"},
-			pair("defined", "Defined in", t["local"] and "Project" or "Global"), pair("host", "Host", host),
-			ui.text{key = "file-label", "Source file", tone = "muted"}, ui.text{key = "file", path or (source ~= "" and source or t.id), w = "100%", fg = "hi", wrap = true},
+			pair("defined", "Defined in", t["local"] and "Project" or "Global"), profile or not crew and pair("host", "Host", host),
+			ui.text{key = "file-label", crew and "Source" or "Source file", tone = "muted"},
+			ui.text{key = "file", (path or "") ~= "" and path or x.builtin and "Built-in" or (source ~= "" and source or t.id), w = "100%", fg = "hi", wrap = true},
 			t.global and not t["local"] and pair("global-default", "Global default", g.on and "On" or "Off"),
 			p.project and t.here and ui.text{key = "project", "Project · " .. p.project.label .. " · " .. (r.source or ""), tone = "secondary", wrap = true},
 			#modes > 0 and ui.row{key = "activation", pad = 3, bg = "bg_field", radius = "radius.md", table.unpack(modes)}),
@@ -428,19 +461,14 @@ local function detail(p, st, t, compact)
 			ui.text{key = "label", "Global · Protect from Atlas edits", w = "grow", wrap = true},
 			ui.button{key = "lock", label = t.locked and "Locked" or "Unlocked", bg = "pop", border = "line",
 				on_press = deck.act("skill_write", {op = "update", name = x.name, expected_version = x.version, locked = not t.locked, unlock = t.locked == true})}},
-		edit and t.kind == "subagents" and ui.row{key = "profile-model", gap = 6, align = "center",
+		edit and crew and ui.row{key = "profile-model", gap = 6, align = "center",
 			ui.field{key = "model", value = st.model_path == path and st.model or x.model or "", w = "grow", placeholder = "Model · Inherit", bg = "bg_field",
 				on_change = ui.intent("model", {path = path, hash = x.hash})},
 			ui.button{key = "model-save", label = "Save model", disabled = st.model_path ~= path,
-				on_press = deck.act("subagent_profile_set", {role = x.role or x.id, scope = x.scope, project_cwd = x.project_cwd, expected_path = path,
+				on_press = deck.act("subagent_profile_set", {role = role, scope = x.scope, project_cwd = x.project_cwd, expected_path = path,
 					expected_hash = st.model_hash, model = st.model or ""})}},
 		not can_global and controls(p, t),
-		N(ui.row, {key = "actions", gap = 7, wrap = true},
-			edit and ui.button{key = "edit", label = "Edit here →", h = 30, pad = {0, 9}, bg = "hi", fg = "text_on_accent",
-				on_press = shared and ui.intent("edit", {path = path, open = (file.doc or 0) == 0}) or ui.intent("source", {path = path, kind = t.kind})},
-			can_global and ui.button{key = "default", label = verb .. "…", h = 30, pad = {0, 9}, border = "line", bg = "pop",
-				on_press = ui.intent("confirm", {id = t.id, current = g.on})},
-			t.global and ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})}),
+		not crew and actions,
 		confirm and ui.dialog{key = "global-confirm", modal = true, label = verb, w = 450, pad = 16, gap = 12, on_toggle = ui.intent("confirm"),
 			ui.text{key = "title", verb .. "?", weight = "bold"},
 			ui.text{key = "impact", "Change the default for " .. t.name .. " in all workspaces, including new ones. Explicit overrides stay as they are.", wrap = true},
@@ -486,7 +514,7 @@ local function body(p, st, compact)
 					chip("create-agent", "New profile", st.crew, ui.intent("create", {crew = true}))},
 				ui.use(st.crew and "deckhand.settings_crew" or "deckhand.settings_skills", {key = "create"})}
 				or detail(p, st, selected, compact)},
-		not st.new and p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) and ui.use("deckhand.tool_editor", {key = "editor"}))
+		not st.new and p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) and ui.use("deckhand.tool_editor", {key = "editor"}))
 end
 
 return ui.component{
@@ -521,7 +549,7 @@ return ui.component{
 		local reply = local_user and (v.window or {}).last_result or {}
 		return {items = items, error = c.error, caps = t.caps or {}, adapters = t.adapters or {}, defs = defs, review = review,
 			compare = t.compare or {}, undo = t.undo or {}, exts = exts, docks = (v.workspaces or {}).docks or {}, projects = (v.workspaces or {}).items or {},
-			project = project, shared = (t.instructions or {}).shared or {}, local_user = local_user, edit = (reply.data or {}).edit,
+			project = project, shared = (t.instructions or {}).shared or {}, local_user = local_user, edit_path = ((reply.data or {}).edit or {}).path,
 			web = (v.client or {}).platform == "web", settings = settings, inventory = (v.status or {}).left_tab == "inventory" and not settings,
 			machines = (v.workspaces or {}).machines or {}, session = (v.tabs or {}).session_title or ""}
 	end,
@@ -551,6 +579,13 @@ return ui.component{
 		source = function(st, a)
 			st.editing = a.path
 			deck.actions.dispatch(deck.act(a.kind == "skills" and "skill_list" or "subagent_profiles_get", {edit_path = a.path}))
+		end,
+		reset = function(st, a)
+			st.reset, st.reset_hash = a.path, a.hash
+			if a.args then
+				if st.model_path == a.args.expected_path then st.model_path = nil end
+				deck.actions.dispatch(deck.act("subagent_profile_set", a.args))
+			end
 		end,
 		model = function(st, a) st.model_path, st.model_hash, st.model = a.path, a.hash, a.value or "" end,
 		confirm = function(st, a)

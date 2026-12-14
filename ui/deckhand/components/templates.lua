@@ -101,27 +101,45 @@ local function template_card(p, st, t)
 			ui.button{key = "edit", label = "Edit", on_press = ui.intent("edit", {id = t.id, name = t.name, harness = t.harness})}))
 end
 
--- the selections a new template saves: what is on in this project now
+-- the selections a new template saves: this project's own choices (its workspace entries, a
+-- template's included), on or off; never what is only on by default (global) or locked
 local function selections(p)
 	local out = {}
+	if not p.project then return out end
 	for _, t in ipairs(p.items) do
 		local r = t.here or {}
-		if r.on and (r.source == "workspace" or r.source == "template" or r.source == "global") then out[#out + 1] = t.id .. "=on" end
+		if r.source == "workspace" or r.source == "template" then out[#out + 1] = t.id .. (r.on and "=on" or "=off") end
 	end
 	return out
 end
 
+local function template_of(p, id)
+	for _, t in ipairs(p.templates) do if t.id == id then return t end end
+	return nil
+end
+
+-- Save: a new template takes this project's choices; an edit keeps the template's own
+-- selections and model (whatever project is focused, or none)
 local function editor(p, st)
 	local harness = st.harness ~= "" and st.harness or (p.project and p.project.harness ~= "" and p.project.harness or "pi")
-	local args = {name = st.name, harness = harness, selections = selections(p)}
-	if st.edit_id ~= "" then args.id = st.edit_id end
+	local args = {name = st.name, harness = harness}
+	local missing = false
+	if st.edit_id ~= "" then
+		local t = template_of(p, st.edit_id)
+		missing = t == nil
+		args.id, args.selections = st.edit_id, {}
+		for _, s in ipairs(t and t.selections or {}) do args.selections[#args.selections + 1] = s.id .. "=" .. s.mode end
+		if t and (t.model or "") ~= "" then args.model = t.model end
+	else
+		args.selections = selections(p)
+	end
 	return ui.column{key = "editor", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Save a setup",
 		ui.text{key = "title", st.edit_id ~= "" and "Edit setup" or "Save this project's setup", weight = "semibold"},
 		ui.field{key = "name", value = st.name, placeholder = "Setup name", on_change = ui.intent("name")},
 		ui.text{key = "what", #args.selections .. " tools on " .. harness .. " (references only: never credentials or approvals)", tone = "muted", wrap = true},
 		ui.row{key = "actions", gap = 4,
-			ui.button{key = "save", label = "Save", disabled = st.name == "", on_press = deck.act("setup_template_save", args)},
-			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("edit", {id = "", name = "", harness = ""})},
+			ui.button{key = "save", label = "Save", disabled = st.name == "" or missing, on_press = deck.act("setup_template_save", args)},
+			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("cancel")},
 		},
 	}
 end
@@ -161,6 +179,7 @@ return ui.component{
 			st.editing = not (st.editing and (a.id or "") == st.edit_id)
 			st.edit_id, st.name, st.harness = a.id or "", a.name or "", a.harness or ""
 		end,
+		cancel = function(st) st.editing, st.edit_id, st.name, st.harness = false, "", "", "" end,
 		name = function(st, a) st.name = a.value or "" end,
 	},
 }

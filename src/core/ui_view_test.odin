@@ -9,6 +9,7 @@ package core
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
@@ -33,7 +34,7 @@ uvt_state :: proc() -> State {
 	s.settings.harness_flags[.Claude] = "--api-key FLAG-sekrit"
 	s.settings.harness_flags[.Pi] = "--token FLAG-sekrit-pi"
 	u := make([]Usage_Account, 1, context.temp_allocator)
-	u[0] = Usage_Account{key = "claude:/Users/someone/secret-path/.claude", source = .Claude, home = "/Users/someone/secret-path/.claude", label = "work", plan = "max", account_hash = "ACCT-sekrit", error = "/Users/someone/secret-path failed"}
+	u[0] = Usage_Account{key = "claude:/Users/someone/secret-path/.claude", source = .Claude, home = "/Users/someone/secret-path/.claude", label = "~/secret-path/.claude-work", plan = "max", account_hash = "ACCT-sekrit", error = "/Users/someone/secret-path failed"}
 	s.usage = u
 	return s
 }
@@ -56,7 +57,8 @@ uvt_cp :: proc() -> Ui_Control_Plane {
 	cp.shared_path = "/Users/someone/secret-path/notes/instructions/AGENTS.md"
 	hs := make([]Ui_Cp_Harness, 2, a)
 	hs[0] = {id = "pi", name = "pi", installed = true, state = "ok", version = "0.70.0"}
-	hs[1] = {id = "claude", name = "Claude Code", installed = true, accounts = uvt_slice([]string{"default", "work"}), chosen = "work"}
+	// two accounts of one name: the later is labelled by its folder (accounts_make's path_tilde)
+	hs[1] = {id = "claude", name = "Claude Code", installed = true, accounts = uvt_slice([]string{"default", "work", "/Volumes/ext-secret/.claude-work", "~/a-secret/.claude-work"}), chosen = "/Volumes/ext-secret/.claude-work"}
 	cp.harnesses = hs
 	steps := make([dynamic]Resolve_Step, a)
 	append(&steps, Resolve_Step{"definition", "global"})
@@ -149,7 +151,7 @@ ui_view_redacts :: proc(t: ^testing.T) {
 				"TOKEN-sekrit", "KEY-sekrit", "FLAG-sekrit", "ACCT-sekrit", "HASH-sekrit", "0123456789abcdef"}) {
 				testing.expectf(t, !strings.contains(text, secret), "%s (%v) leaks %q: %s", sel, scope, secret, text)
 			}
-			if (scope.web || scope.hub) do testing.expectf(t, !strings.contains(text, "secret-path"), "%s: no path for a browser or a hub", sel)
+			if (scope.web || scope.hub) do for p in ([]string{"secret-path", "ext-secret", "a-secret"}) do testing.expectf(t, !strings.contains(text, p), "%s: no path for a browser or a hub (%s): %s", sel, p, text)
 			if strings.contains(text, "secret-path") do hits += 1
 		}
 	}
@@ -160,6 +162,8 @@ ui_view_redacts :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(texts["agents"], `"profile":"work"`), "a profile without its account digest")
 		testing.expect(t, strings.contains(texts["settings"], `"label":"Copy a control token"`), "the registry's words as they are")
 		if scope.web {
+			testing.expectf(t, strings.contains(texts["settings"], `"accounts":["default","work",".claude-work",".claude-work"],"chosen":".claude-work"`), "an account labelled by its folder: the folder's name only: %s", texts["settings"])
+			testing.expect(t, strings.contains(texts["usage"], `"label":".claude-work"`), "a usage account by its folder's name only")
 			testing.expect(t, strings.contains(texts["agents"], `"label":"a file on this Mac"`), "a file target, without its path")
 			testing.expect(t, strings.contains(texts["tools"], `"name":"AGENTS.md"`) && strings.contains(texts["tools"], "duplicate: AGENTS.md and CLAUDE.md"), "a layer and a conflict by file name")
 		} else {
@@ -272,6 +276,10 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	if err != "" do return
 	defer ui_supervisor_stop()
 	pid := ui_sup.pid
+	// a control plane snapshot as a view send leaves it (its arena holds the gather's copies)
+	testing.expect(t, virtual.arena_init_growing(&ui_sup.cp_arena) == nil, "an arena")
+	_ = strings.clone("scratch", virtual.arena_allocator(&ui_sup.cp_arena))
+	ui_sup.cp.gathered = true
 	in_ := "{\"type\":\"view.full\",\"rev\":1,\"views\":{}}\n{\"type\":\"ui.subscribe\",\"client\":\"w9\",\"profile\":\"desktop\",\"have\":0,\"api\":1}\n"
 	testing.expect(t, posix.write(ui_sup.stdin_fd, raw_data(in_), uint(len(in_))) == len(in_), "written")
 	got := make([dynamic]u8, context.temp_allocator)
@@ -289,6 +297,7 @@ ui_supervisor_runs_the_host :: proc(t: ^testing.T) {
 	testing.expectf(t, ok && client == "w9" && strings.has_prefix(msg, `{"v":1,"type":"ui.full"`), "a ui.full for w9: %.200s", line)
 	ui_supervisor_stop()
 	testing.expect(t, ui_sup.pid == 0 && ui_sup.stdin_fd < 0 && ui_sup.stops == 1, "stopped")
+	testing.expect(t, !ui_sup.cp.gathered && ui_sup.cp_arena.curr_block == nil && ui_sup.cp_arena.total_reserved == 0, "the snapshot and its arena are freed")
 	for i := 0; i < 300 && len(ui_sup.stopping) > 0; i += 1 {
 		ui_supervisor_reap() // never a wait in stop: the tick reaps it
 		time.sleep(10 * time.Millisecond)
@@ -352,4 +361,114 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 	// nil: the same selectors, the lists empty
 	texts, _ := uvt_all(&s, {web = true})
 	testing.expect(t, strings.contains(texts["agents"], `"grants":[]`) && strings.contains(texts["tools"], `"plans":[]`), "no control plane: empty lists")
+}
+
+// A text that names a file, for a browser or a hub: each path is its last part, wherever it
+// stands (after a quote, a paren, file://, project:, ~), whatever it holds (spaces); text that
+// is no path stays as it is. This Mac's window sees the text unchanged.
+@(test)
+ui_view_redacts_paths_in_text :: proc(t: ^testing.T) {
+	s := uvt_state()
+	cp := uvt_cp()
+	CASES := [?][2]string {
+		{"duplicate: /Users/jane doe/My Repo/AGENTS.md and /Users/jane doe/My Repo/CLAUDE.md", "duplicate: AGENTS.md and CLAUDE.md"},
+		{`read "/Users/jane doe/notes.md" twice`, `read "notes.md" twice`},
+		{"(/Users/jane/x/y.md)", "(y.md)"},
+		{"from file:///Users/jane/proj/z.md, then", "from file:z.md, then"},
+		{"project:/Users/jane/proj", "project:proj"},
+		{"~/jane-stuff/a.md changed", "a.md changed"},
+		{`C:\Users\jane\b.md`, "b.md"},
+		{"/Users/jane/repo/", "repo/"},
+		{"and/or 1/2 stays", "and/or 1/2 stays"},
+		{"no path at all", "no path at all"},
+	}
+	for c in CASES {
+		cp.templates[0].provenance.created_from = c[0]
+		for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+			text, _ := ui_view_json(&s, "tools", scope, &cp)
+			v, err := json.parse_string(text, allocator = context.temp_allocator)
+			testing.expect(t, err == nil, "tools parses")
+			if err != nil do continue
+			got := string(v.(json.Object)["templates"].(json.Object)["items"].(json.Array)[0].(json.Object)["created_from"].(json.String))
+			want := scope == (Ui_View_Scope{}) ? c[0] : c[1]
+			testing.expectf(t, got == want, "%v: %q -> %q, want %q", scope, c[0], got, want)
+			if scope != (Ui_View_Scope{}) do testing.expectf(t, !strings.contains(got, "jane"), "%q leaks a folder: %q", c[0], got)
+		}
+	}
+}
+
+// Agent access is this machine's: never in another machine's (a hub's) view, as grant_list
+// refuses it ("never another machine"); a browser on this Mac sees it.
+@(test)
+ui_view_access_not_for_a_hub :: proc(t: ^testing.T) {
+	s := uvt_state()
+	cp := uvt_cp()
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		text, _ := ui_view_json(&s, "agents", scope, &cp)
+		_, err := json.parse_string(text, allocator = context.temp_allocator)
+		testing.expect(t, err == nil, "agents parses")
+		testing.expectf(t, strings.contains(text, `"access":`) == !scope.hub, "%v: access %s", scope, scope.hub ? "left out" : "there")
+		testing.expect(t, strings.contains(text, `"items":[`), "the agents themselves are there")
+	}
+}
+
+// The client selector names the browser a browser: settings and agent access read
+// platform == "web" for their this-Mac-only and fresh-pairing rules.
+@(test)
+ui_view_client_platform :: proc(t: ^testing.T) {
+	s := uvt_state()
+	web, _ := ui_view_json(&s, "client", {web = true})
+	testing.expectf(t, strings.contains(web, `"platform":"web"`), "a browser's: %s", web)
+	mac, _ := ui_view_json(&s, "client", {})
+	testing.expectf(t, !strings.contains(mac, `"platform":"web"`), "this Mac's window: %s", mac)
+	given, _ := ui_view_json(&s, "client", {platform = "linux"})
+	testing.expect(t, strings.contains(given, `"platform":"linux"`), "a platform given is kept")
+}
+
+// The views are sent again after every command that changes a store the control plane snapshot
+// reads (pi extensions, mods, accounts), not only the catalog's; a command that changes none
+// leaves the revision.
+@(test)
+ui_control_plane_rev_moves :: proc(t: ^testing.T) {
+	saved := ui_control_plane_rev
+	defer ui_control_plane_rev = saved
+	moving := [?]Command{
+		Set_Pi_Extension{name = "guardrails", on = true}, Mod_Approve{id = "m"}, Mod_Disable{id = "m"}, Mod_Revert{id = "m"}, Mod_Reload{}, Mod_Propose{id = "m"},
+		Add_Claude_Account{dir = "/x"}, Rename_Claude_Account{account = "x"}, Remove_Claude_Account{account = "x"}, Set_Claude_Account_Default{},
+		Add_Antigravity_Account{}, Rename_Antigravity_Account{account = "x"}, Remove_Antigravity_Account{account = "x"}, Set_Antigravity_Account_Default{},
+		Catalog_Set_Activation{}, Grant_Pause{},
+	}
+	for c in moving {
+		before := ui_control_plane_rev
+		ui_control_plane_note(c, {ok = true})
+		testing.expectf(t, ui_control_plane_rev == before + 1, "%v moves the revision", c)
+	}
+	before := ui_control_plane_rev
+	ui_control_plane_note(Set_Reduce_Motion{on = true}, {ok = true})
+	testing.expect(t, ui_control_plane_rev == before, "a command outside the control plane does not")
+}
+
+// The snapshot's focus is what the gather reads (the focused project and its agent's harness):
+// another tab of the same harness in the same project is the same focus; another project is not.
+@(test)
+ui_control_plane_focus_is_the_project :: proc(t: ^testing.T) {
+	s := uvt_state()
+	append(&s.open_sessions[0].tabs, Tab{id = 103, kind = Pi_Tab{}, title = "pi 2", status = .Running})
+	s.open_sessions[0].active_tab = 100
+	p0, h0 := ui_control_plane_focus(&s)
+	testing.expect(t, p0 == 1 && h0 == "pi", "project 1, pi")
+	s.open_sessions[0].active_tab = 103
+	p1, h1 := ui_control_plane_focus(&s)
+	testing.expect(t, p1 == p0 && h1 == h0, "another pi tab: the same focus")
+	other := Open_Session{id = 11, project_id = 2, title = "other"}
+	other.tabs = make([dynamic]Tab, context.temp_allocator)
+	append(&other.tabs, Tab{id = 200, kind = Pi_Tab{}, title = "pi", status = .Running})
+	other.active_tab = 200
+	append(&s.open_sessions, other)
+	s.current_session = 11
+	p2, _ := ui_control_plane_focus(&s)
+	testing.expect(t, p2 == 2, "another project: another focus")
+	s.current_session = 0
+	p3, h3 := ui_control_plane_focus(&s)
+	testing.expect(t, p3 == 0 && h3 == "", "no session: no focus")
 }

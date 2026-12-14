@@ -14,6 +14,9 @@ import "core:strings"
 // (their on/off is Settings' switch: the definition's default), installed Lua mods, the default
 // Claude Code account's user MCP servers (Claude manages them: informational) and the shared
 // AGENTS.md. Prompts have no native source: the catalog's own definitions carry them.
+// The ids are a contract with the Tool Library (ui/deckhand/components/tools.lua): no catalog
+// default toggle for "mcp:claude:<name>" (Claude Code manages it), and "extension:<name>" is
+// switched with set_pi_extension{name} (its real on/off), never a catalog global.
 catalog_native_defs :: proc() -> []Tool_Def {
 	a := context.temp_allocator
 	out := make([dynamic]Tool_Def, a)

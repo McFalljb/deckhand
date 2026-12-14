@@ -67,7 +67,8 @@ Ui_Supervisor :: struct {
 	cp:           Ui_Control_Plane, // the control plane's stores as last read (in cp_arena)
 	cp_arena:     virtual.Arena,
 	cp_rev:       u64, // ui_control_plane_rev when cp was read
-	cp_focus:     [2]u64, // the current session and its focused tab when cp was read
+	cp_project:   u64, // ui_control_plane_focus when cp was read
+	cp_harness:   string, // (a literal: enum_wire_name)
 	cp_at:        time.Tick,
 	sent_look:    string, // the look and appearance the host has (sent_look: a literal or owned)
 	sent_light:   bool,
@@ -140,6 +141,7 @@ ui_supervisor_tick :: proc() {
 		ui_supervisor_reset("host_restart")
 		ui_sup.pid = 0
 		ui_supervisor_close()
+		ui_supervisor_cp_free()
 		return
 	}
 	if len(ui_sup.subscribers) == 0 && time.tick_since(ui_sup.last_sub) > UI_HOST_IDLE_STOP {
@@ -239,22 +241,29 @@ ui_supervisor_views :: proc() {
 }
 
 // The control plane's stores, read again when a command changed them, the focus moved to another
-// session or tab, or UI_CP_REFRESH passed (an edit outside Deckhand): never on every State change.
+// project or agent harness (what the gather reads: not every tab switch), or UI_CP_REFRESH
+// passed (an edit outside Deckhand): never on every State change.
 @(private = "file")
 ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
-	focus: [2]u64
-	focus[0] = state.current_session
-	if os_ := find_session(state.current_session); os_ != nil do if t := session_focused_tab(os_); t != nil do focus[1] = t.id
-	if ui_sup.cp.gathered && ui_sup.cp_rev == ui_control_plane_rev && ui_sup.cp_focus == focus && time.tick_since(ui_sup.cp_at) < UI_CP_REFRESH do return &ui_sup.cp
-	virtual.arena_destroy(&ui_sup.cp_arena)
-	ui_sup.cp = {}
+	project, harness := ui_control_plane_focus(&state)
+	if ui_sup.cp.gathered && ui_sup.cp_rev == ui_control_plane_rev && ui_sup.cp_project == project && ui_sup.cp_harness == harness && time.tick_since(ui_sup.cp_at) < UI_CP_REFRESH do return &ui_sup.cp
+	ui_supervisor_cp_free()
 	if virtual.arena_init_growing(&ui_sup.cp_arena) != nil do return &ui_sup.cp
 	{
 		context.temp_allocator = virtual.arena_allocator(&ui_sup.cp_arena) // the gather's temp copies live in the arena
 		ui_sup.cp = ui_control_plane_gather()
 	}
-	ui_sup.cp_rev, ui_sup.cp_focus, ui_sup.cp_at = ui_control_plane_rev, focus, time.tick_now()
+	ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = ui_control_plane_rev, project, harness, time.tick_now()
 	return &ui_sup.cp
+}
+
+// The snapshot and everything its gather left in the arena, gone (a host stopped or died: the
+// next one reads the stores again).
+@(private = "file")
+ui_supervisor_cp_free :: proc() {
+	virtual.arena_destroy(&ui_sup.cp_arena)
+	ui_sup.cp = {}
+	ui_sup.cp_project, ui_sup.cp_harness = 0, ""
 }
 
 UI_CP_REFRESH :: 3 * time.Second
@@ -559,6 +568,7 @@ ui_supervisor_stop :: proc(why := "host_restart") {
 	pid := ui_sup.pid
 	ui_sup.pid = 0
 	ui_supervisor_close()
+	ui_supervisor_cp_free()
 	posix.kill(posix.pid_t(pid), .SIGTERM)
 	append(&ui_sup.stopping, Ui_Stopping{pid = pid, since = time.tick_now()})
 	ui_sup.stops += 1

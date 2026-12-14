@@ -19,7 +19,8 @@ import "core:path/filepath"
 import "core:strings"
 
 
-// Bumped after a command that changed the catalog, templates, instruction plans or grants.
+// Bumped after a command that changed the catalog, templates, instruction plans, grants, pi
+// extensions, mods or accounts.
 ui_control_plane_rev: u64
 // The last tool activation or setup template change (its ledger change: ledger_undo takes the
 // whole group back), for the Tools and Templates Undo.
@@ -124,6 +125,11 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 		if _, is := cmd.(Ledger_Undo); is do ui_control_plane_undo = {}
 	case Instruction_Plan:
 		if c.apply do ui_control_plane_rev += 1
+	// the native catalog sources' and the harnesses' stores: pi extensions, mods, accounts
+	case Set_Pi_Extension, Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose,
+	     Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
+	     Add_Antigravity_Account, Rename_Antigravity_Account, Remove_Antigravity_Account, Set_Antigravity_Account_Default:
+		ui_control_plane_rev += 1
 	}
 }
 
@@ -146,20 +152,33 @@ ui_control_plane_gather :: proc() -> (cp: Ui_Control_Plane) {
 	cp.pi_extensions = pi_integration_optional()
 	cp.undo_change, cp.undo_area = ui_control_plane_undo.change_id, ui_control_plane_undo.area
 	// the focused project and harness
-	if os_ := find_session(state.current_session); os_ != nil && os_.project_id != 0 {
-		if ws, err := catalog_workspace_key(os_.project_id); err == "" && ws != "" {
-			cp.project, cp.workspace, cp.has_project = os_.project_id, ws, true
-		}
-		if t := session_focused_tab(os_); t != nil {
-			#partial switch _ in t.kind {
-			case Pi_Tab, Claude_Tab:
-				cp.harness = enum_wire_name(tab_harness(t^))
-			}
+	project, harness := ui_control_plane_focus(&state)
+	if project != 0 {
+		if ws, err := catalog_workspace_key(project); err == "" && ws != "" {
+			cp.project, cp.workspace, cp.has_project = project, ws, true
 		}
 	}
+	cp.harness = harness
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
 	ui_cp_grants(&cp)
+	return
+}
+
+// What the gather reads of the focus: the current session's project and its focused agent tab's
+// harness ("" for another kind of tab). A switch between tabs that keeps both reads nothing new.
+ui_control_plane_focus :: proc(s: ^State) -> (project: u64, harness: string) {
+	for &os_ in s.open_sessions {
+		if os_.id != s.current_session do continue
+		project = os_.project_id
+		if t := session_focused_tab(&os_); t != nil {
+			#partial switch _ in t.kind {
+			case Pi_Tab, Claude_Tab:
+				harness = enum_wire_name(tab_harness(t^))
+			}
+		}
+		return
+	}
 	return
 }
 

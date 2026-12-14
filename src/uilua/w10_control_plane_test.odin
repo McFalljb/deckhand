@@ -84,8 +84,9 @@ w10_registry :: proc(t: ^testing.T) -> []W10_Row {
 	return rows[:]
 }
 
+// over: a row id -> its raw JSON value instead of the kind's default.
 @(private = "file")
-w10_settings_json :: proc(rows: []W10_Row) -> string {
+w10_settings_json :: proc(rows: []W10_Row, over: map[string]string = nil) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"theme":"graphite","appearance":"system","count":%d,"items":[`, len(rows))
 	for r, i in rows {
@@ -97,6 +98,10 @@ w10_settings_json :: proc(rows: []W10_Row) -> string {
 			fmt.sbprintf(&b, `{{"action":%q,"name":%q}}`, c[0], c[1])
 		}
 		strings.write_byte(&b, ']')
+		if v, has := over[r.id]; has {
+			fmt.sbprintf(&b, `,"value":%s}}`, v)
+			continue
+		}
 		switch r.kind {
 		case "switch": strings.write_string(&b, `,"value":true`)
 		case "choice": fmt.sbprintf(&b, `,"value":%q`, len(r.choices) > 0 ? strings.to_lower(r.choices[0][1], context.temp_allocator) : "")
@@ -127,7 +132,7 @@ W10_TOOLS :: `{"actions":[],"kinds":["skills","subagents","prompts","extensions"
   "global":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[]},
   "here":{"on":true,"source":"template","workspace":"on","origin":"template:base","runtime":"confirmed_loaded","steps":[]}},
  {"id":"mcp:claude:github","name":"github","kind":"mcp","owner":"claude","locked":false,
-  "global":{"on":false,"source":"external","workspace":"inherit","runtime":"externally_managed","steps":[]},
+  "global":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[]},
   "here":{"on":false,"source":"external","workspace":"off","reason":"claude manages mcp itself","runtime":"externally_managed","steps":[]}},
  {"id":"extension:guardrails","name":"guardrails","kind":"extensions","owner":"deckhand","locked":false,
   "global":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[]},
@@ -137,12 +142,15 @@ W10_TOOLS :: `{"actions":[],"kinds":["skills","subagents","prompts","extensions"
   "here":{"on":true,"source":"lock","workspace":"inherit","runtime":"unavailable","steps":[]}},
  {"id":"prompt:fix","name":"fix","kind":"prompts","owner":"user","locked":false,
   "global":{"on":false,"source":"global","workspace":"inherit","runtime":"configured","steps":[]},
-  "here":{"on":false,"source":"global","workspace":"inherit","runtime":"configured","steps":[]}}]},
+  "here":{"on":false,"source":"global","workspace":"inherit","runtime":"configured","steps":[]}},
+ {"id":"skill:lint","name":"lint","kind":"skills","owner":"user","locked":false,
+  "global":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[]},
+  "here":{"on":true,"source":"global","workspace":"inherit","runtime":"configured","steps":[]}}]},
 "compare":{"workspaces":[{"project":1,"label":"deckhand"},{"project":2,"label":"harbor"}],"rows":[
  {"id":"skill:review","global_on":true,"differs":true,"cells":[{"on":true,"source":"workspace"},{"on":false,"source":"workspace"}]},
  {"id":"prompt:fix","global_on":false,"differs":false,"cells":[{"on":false,"source":"global"},{"on":false,"source":"global"}]}]},
 "templates":{"error":"","items":[
- {"id":"base","rev":2,"name":"Base","harness":"pi","selections":[{"id":"skill:review","mode":"on"},{"id":"subagent:worker","mode":"on"}]},
+ {"id":"base","rev":2,"name":"Base","harness":"pi","model":"anthropic/x","selections":[{"id":"skill:review","mode":"on"},{"id":"subagent:worker","mode":"on"}]},
  {"id":"lean","rev":1,"name":"Lean","harness":"claude","selections":[{"id":"mcp:claude:github","mode":"on"},{"id":"gone:x","mode":"on"},{"id":"skill:review","mode":"on"}]}],
  "links":[{"project":1,"label":"deckhand","template":"base","mode":"live","pinned_rev":0,"applied_rev":2,"overrides":[{"id":"skill:review","mode":"off"}],
   "preview":{"rev":2,"items":[{"id":"skill:review","mode":"on","status":"overridden_locally","reason":"a local choice"},{"id":"subagent:worker","mode":"on","status":"applies"},{"id":"mcp:claude:github","mode":"on","status":"unmanaged"},{"id":"gone:x","mode":"on","status":"missing"},{"id":"extension:guardrails","mode":"on","status":"blocked"}],"removed":[]}},
@@ -589,4 +597,143 @@ w10_agent_access :: proc(t: ^testing.T) {
 	testing.expectf(t, effect_has(&h, `"action":"grant_create"`, `"actions":["theme"]`, `"targets":["project:1"]`, `"created_from":"ui_action"`), "create: %v", h.effects[:])
 	host_activate(&h, PROFILE_COMPACT)
 	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
+}
+
+// A view replaced (the core sent it again) and the trees rendered over it.
+@(private = "file")
+w10_view :: proc(h: ^Host, selector, text: string) {
+	h.view_rev += 1
+	assert(host_set_view(h, selector, text), selector)
+	host_update(h)
+}
+
+// The last effect that names this action (its JSON; "" if none).
+@(private = "file")
+effect_of :: proc(h: ^Host, action: string) -> string {
+	key := fmt.tprintf(`"action":%q`, action)
+	for i := len(h.effects) - 1; i >= 0; i -= 1 do if strings.contains(h.effects[i].json, key) do return h.effects[i].json
+	return ""
+}
+
+// Edit keeps the template's own setup: its selections and model, whatever project is focused
+// (none, or one that does not follow it); only a new template takes this project's own choices
+// (its workspace and template entries, on and off), never what is merely on by default.
+@(test)
+w10_template_edit_keeps_its_own_setup :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.templates") do return
+	// another project's template, edited from this one: its selections, not this project's
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "template:lean", "edit"), "edit lean")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "save"), "save lean")
+	lean := effect_of(&h, "setup_template_save")
+	testing.expectf(t, strings.contains(lean, `"id":"lean"`) && strings.contains(lean, `"selections":["mcp:claude:github=on","gone:x=on","skill:review=on"]`), "lean keeps its selections: %s", lean)
+	testing.expectf(t, !strings.contains(lean, "subagent:worker") && !strings.contains(lean, "skill:lint"), "nothing of this project's: %s", lean)
+	host_effects_clear(&h)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "cancel"), "cancel")
+
+	// no project focused: rename Base; its selections and model stay
+	none, _ := strings.replace(W10_TOOLS, `"project":{"id":1,"label":"deckhand","harness":"pi"}`, `"project":null`, 1, context.temp_allocator)
+	w10_view(&h, "tools", none)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "template:base", "edit"), "edit base")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "name"), "name", "change", `{"value":"Base 2"}`)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "save"), "save base")
+	base := effect_of(&h, "setup_template_save")
+	testing.expectf(t, strings.contains(base, `"id":"base"`) && strings.contains(base, `"name":"Base 2"`) && strings.contains(base, `"model":"anthropic/x"`) &&
+		strings.contains(base, `"selections":["skill:review=on","subagent:worker=on"]`), "base keeps its selections and model: %s", base)
+	host_effects_clear(&h)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "cancel"), "cancel")
+
+	// a new template from this project: its own choices, never what is only on by default
+	w10_view(&h, "tools", W10_TOOLS)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "deckhand.templates", "new"), "new")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "name"), "name", "change", `{"value":"Harbor"}`)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "editor", "save"), "save new")
+	fresh := effect_of(&h, "setup_template_save")
+	testing.expectf(t, strings.contains(fresh, `"selections":["skill:review=on","subagent:worker=on","extension:guardrails=off"]`), "this project's own choices: %s", fresh)
+	testing.expectf(t, !strings.contains(fresh, `"id":`) && !strings.contains(fresh, "skill:lint") && !strings.contains(fresh, "mod:compact"), "a new one, without the defaults: %s", fresh)
+}
+
+// The jobs kill switch: on is jobs_pause, off is jobs_resume (neither takes an `on`).
+@(test)
+w10_settings_jobs_kill_switch :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
+	rows := w10_registry(t)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "rail", "section:atlas"), "atlas")
+	for paused in ([]bool{true, false}) {
+		over := make(map[string]string, context.temp_allocator)
+		over["jobs_paused"] = paused ? "true" : "false"
+		w10_view(&h, "settings", w10_settings_json(rows, over))
+		host_effects_clear(&h)
+		press(t, &h, 0, find_in(&h.profiles[0].tree, "setting:jobs_paused", "control:jobs_paused"), "pause all jobs", "toggle")
+		want := paused ? "jobs_resume" : "jobs_pause"
+		e := effect_of(&h, want)
+		testing.expectf(t, e != "" && !strings.contains(e, `"on"`), "paused=%v: %s with no on: %v", paused, want, h.effects[:])
+	}
+}
+
+// Terminal text: 0 (the look's) or 9-28 points, so the stepper goes 0 <-> 9 and stops at 28.
+@(test)
+w10_settings_terminal_text_steps :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
+	rows := w10_registry(t)
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "rail", "section:appearance"), "appearance")
+	// value -> what − and + send (-1: disabled)
+	CASES := [?][3]int{{0, -1, 9}, {9, 0, 10}, {13, 12, 14}, {28, 27, -1}}
+	for c in CASES {
+		over := make(map[string]string, context.temp_allocator)
+		over["term_text"] = fmt.tprintf("%d", c[0])
+		w10_view(&h, "settings", w10_settings_json(rows, over))
+		for b, k in ([]string{"less", "more"}) {
+			tr := &h.profiles[0].tree
+			i := find_in(tr, "control:term_text", b)
+			testing.expectf(t, i != 0, "%d: %s", c[0], b)
+			if i == 0 do continue
+			if c[k + 1] < 0 {
+				testing.expectf(t, .Disabled in tr.nodes[i].flags, "%d: %s is disabled", c[0], b)
+				continue
+			}
+			host_effects_clear(&h)
+			press(t, &h, 0, i, b)
+			e := effect_of(&h, "set_terminal_text_size")
+			testing.expectf(t, strings.contains(e, fmt.tprintf(`"pt":%d}`, c[k + 1])), "%d %s: pt %d (%s)", c[0], b, c[k + 1], e)
+		}
+	}
+}
+
+// Native catalog tools: Claude Code's MCP servers are Claude's (no global toggle); a pi
+// extension's switch is set_pi_extension, showing the extension's real state (Settings').
+@(test)
+w10_tool_library_native_controls :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.tools") do return
+	over := make(map[string]string, context.temp_allocator)
+	over["pi_ext_guardrails"] = "false"
+	w10_view(&h, "settings", w10_settings_json(w10_registry(t), over))
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "scope", "global"), "library")
+	tr := &h.profiles[0].tree
+	testing.expect(t, find_in(tr, "tool:mcp:claude:github", "default") == 0, "no global toggle for Claude's MCP server")
+	testing.expect(t, find_in(tr, "tool:mcp:claude:github", "external") != 0, "it says Claude Code manages it")
+	g := find_in(tr, "tool:extension:guardrails", "default")
+	testing.expect(t, g != 0 && .Selected not_in tr.nodes[g].flags, "guardrails shows Settings' state (off), not the catalog default (on)")
+	host_effects_clear(&h)
+	press(t, &h, 0, g, "guardrails", "toggle")
+	e := effect_of(&h, "set_pi_extension")
+	testing.expectf(t, strings.contains(e, `"name":"guardrails"`) && strings.contains(e, `"on":true`) && effect_of(&h, "catalog_set_activation") == "", "set_pi_extension: %v", h.effects[:])
+	// a plain catalog tool keeps its catalog default
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "tool:prompt:fix", "default"), "prompt", "toggle")
+	testing.expect(t, effect_has(&h, `"action":"catalog_set_activation"`, `"tool_id":"prompt:fix"`), "a catalog global")
 }

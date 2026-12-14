@@ -8,6 +8,8 @@
 --     unsupported, external, restricted, lock, workspace, template, global) and the running tab's
 --     state (confirmed_loaded, pending_reload, restart_required, externally_managed, unavailable).
 -- Filter by kind and by harness (the capability matrix says which harness can turn a kind on).
+-- Claude Code's own MCP servers say Claude manages them, and a pi extension's switch is
+-- set_pi_extension (Settings' switch), not a catalog default.
 -- Every change is one ledger change: Undo takes the last one back (ledger_undo). Compare shows
 -- every workspace side by side; Trace shows how one tool resolved, step by step.
 
@@ -49,10 +51,31 @@ local function act(project, id, mode)
 	return deck.act("catalog_set_activation", {project_id = project, tool_id = id, mode = mode})
 end
 
+-- Native tools Deckhand does not switch through the catalog (catalog_sources.odin): Claude Code's
+-- own MCP servers (Claude manages them: no toggle), and pi's optional extensions (their switch is
+-- set_pi_extension, showing their real state, Settings' value)
+local function native_global(p, t, r)
+	if string.sub(t.id, 1, 11) == "mcp:claude:" then
+		return ui.badge{key = "external", "Managed by Claude Code", tone = "secondary"}
+	end
+	if string.sub(t.id, 1, 10) == "extension:" then
+		local on = p.exts[t.name]
+		if on == nil then on = r.on == true end
+		return ui.row{key = "controls", gap = 4,
+			ui.toggle{key = "default", label = "On for new pi tabs", on = on, on_toggle = deck.act("set_pi_extension", {name = t.name, on = not on})},
+		}
+	end
+	return nil
+end
+
 local function controls(p, t, project)
 	local r = project and t.here or t.global
 	if not r then return nil end
 	if r.source == "external" or r.source == "missing" or r.source == "unsupported" then return nil end
+	if not project then
+		local n = native_global(p, t, r)
+		if n then return n end
+	end
 	if project then
 		if t.locked then return ui.badge{key = "locked", "Locked", tone = "muted"} end
 		return N(ui.row, {key = "controls", gap = 4},
@@ -198,9 +221,13 @@ return ui.component{
 	select = function(v)
 		local t = v.tools or {}
 		local c = t.catalog or {}
+		local exts = {}
+		for _, r in ipairs((v.settings or {}).items or {}) do
+			if (r.ext or "") ~= "" and type(r.value) == "boolean" then exts[r.ext] = r.value end
+		end
 		return {
 			items = c.items or {}, error = c.error, caps = t.caps or {}, adapters = t.adapters or {},
-			compare = t.compare or {}, undo = t.undo or {},
+			compare = t.compare or {}, undo = t.undo or {}, exts = exts,
 			project = type(t.project) == "table" and t.project or nil,
 		}
 	end,

@@ -90,15 +90,25 @@ local SWITCH_ARGS = {
 	end,
 	set_notifications = function(r, on) return {dock = on} end,
 }
+-- a switch whose on and off are two commands (no `on` argument): the jobs kill switch
+local SWITCH_COMMANDS = {jobs_pause = {on = "jobs_pause", off = "jobs_resume"}}
 local CHOICE_ARG = {set_appearance = "mode", set_theme = "name", set_text_size = "size"}
+-- terminal text: 0 (the look's) or TERM_MIN..TERM_MAX points (set_terminal_text_size)
+local TERM_MIN, TERM_MAX = 9, 28
 
 local function control(r, web)
 	local locked = web and r.this_mac_only
 	local key = "control:" .. r.id
 	if r.kind == "switch" then
 		local on = r.value == true
-		local args = SWITCH_ARGS[r.command] and SWITCH_ARGS[r.command](r, not on) or {on = not on}
-		return ui.toggle{key = key, label = r.label, on = on, disabled = locked, on_toggle = deck.act(r.command, args)}
+		local two = SWITCH_COMMANDS[r.command]
+		local act
+		if two then
+			act = deck.act(on and two.off or two.on, {})
+		else
+			act = deck.act(r.command, SWITCH_ARGS[r.command] and SWITCH_ARGS[r.command](r, not on) or {on = not on})
+		end
+		return ui.toggle{key = key, label = r.label, on = on, disabled = locked, on_toggle = act}
 	elseif r.kind == "choice" then
 		local kids = {}
 		for i, c in ipairs(r.choices or {}) do
@@ -109,10 +119,12 @@ local function control(r, web)
 		return ui.row{key = key, gap = 4, wrap = true, table.unpack(kids)}
 	elseif r.kind == "stepper" then
 		local v = tonumber(r.value) or 0
+		local less = v <= TERM_MIN and 0 or math.min(v - 1, TERM_MAX)
+		local more = v < TERM_MIN and TERM_MIN or math.min(v + 1, TERM_MAX)
 		return ui.row{key = key, gap = 4, align = "center",
-			ui.button{key = "less", label = "−", disabled = locked, on_press = deck.act(r.command, {pt = math.max(v - 1, 0)})},
+			ui.button{key = "less", label = "−", disabled = locked or v == 0, on_press = deck.act(r.command, {pt = less})},
 			ui.text{key = "value", v == 0 and "Default" or (tostring(v) .. " pt")},
-			ui.button{key = "more", label = "+", disabled = locked, on_press = deck.act(r.command, {pt = v + 1})},
+			ui.button{key = "more", label = "+", disabled = locked or v >= TERM_MAX, on_press = deck.act(r.command, {pt = more})},
 		}
 	end
 	-- button, status, list, grid: the window's own control for the row

@@ -107,7 +107,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			strings.write_byte(&b, '}')
 		}
 		strings.write_byte(&b, ']')
-		uv_access(&b, cp, paths)
+		if !scope.hub do uv_access(&b, cp, paths) // this machine's grants: never another machine's view (grant_list)
 		strings.write_byte(&b, '}')
 	case "tabs":
 		strings.write_string(&b, `{"items":[`)
@@ -230,7 +230,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `{"items":[`)
 		for &u, i in s.usage {
 			if i > 0 do strings.write_byte(&b, ',')
-			uv_s(&b, `{"label":`, u.label)
+			uv_s(&b, `{"label":`, uv_label(u.label, paths))
 			uv_s(&b, `,"source":`, enum_wire_name(u.source))
 			uv_s(&b, `,"plan":`, u.plan)
 			uv_s(&b, `,"status":`, enum_wire_name(u.status))
@@ -320,7 +320,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_byte(&b, '}')
 	case "client":
 		uv_s(&b, `{"profile":`, scope.profile != "" ? scope.profile : "desktop")
-		uv_s(&b, `,"platform":`, scope.platform != "" ? scope.platform : ODIN_OS == .Darwin ? "macos" : "linux")
+		platform := scope.platform != "" ? scope.platform : scope.web ? "web" : ODIN_OS == .Darwin ? "macos" : "linux"
+		uv_s(&b, `,"platform":`, platform)
 		strings.write_string(&b, `,"caps":{"surfaces":true}}`)
 	case:
 		return "", 0
@@ -355,33 +356,93 @@ uv_b :: proc(b: ^strings.Builder, key: string, v: bool) {
 
 // ---- the control plane (W10: Settings, Instructions, Tools, Templates, Agent access) ----
 
-// A text for a scope: without paths, every word that is an absolute or home path is its last
-// part ("/Users/x/repo/AGENTS.md" -> "AGENTS.md"): a reason or a conflict that names a file.
+// A text for a scope: without paths, every path in it is its last part ("/Users/x/repo/AGENTS.md"
+// -> "AGENTS.md"): a reason or a conflict that names a file. A path starts at "/", "~/" or "C:\"
+// after a start, a space or a mark ("(", a quote, "file://", "project:"), runs to a quote, a
+// paren, a bracket or a line end, and across a space only to a word that goes on with a "/" (a
+// folder with a space: "/Users/jane doe/x" is one path). Text without a path stays as it is.
 @(private = "file")
 uv_text :: proc(text: string, paths: bool) -> string {
-	if paths || (strings.index_byte(text, '/') < 0) do return text
+	if paths || strings.index_any(text, "/\\") < 0 do return text
 	b := strings.builder_make(context.temp_allocator)
-	rest := text
-	for len(rest) > 0 {
-		i := strings.index_any(rest, " \t\n")
-		word := i < 0 ? rest : rest[:i]
-		if strings.has_prefix(word, "/") || strings.has_prefix(word, "~/") {
-			base := word
-			if j := strings.last_index_byte(strings.trim_right(word, "/,.:;"), '/'); j >= 0 do base = word[j + 1:]
-			strings.write_string(&b, base)
-		} else do strings.write_string(&b, word)
-		if i < 0 do break
-		strings.write_byte(&b, rest[i])
-		rest = rest[i + 1:]
+	i := 0
+	for i < len(text) {
+		if !uv_path_at(text, i) {
+			strings.write_byte(&b, text[i])
+			i += 1
+			continue
+		}
+		end := uv_path_end(text, i)
+		p := text[i:end]
+		core := strings.trim_right(p, ".,:;!?/\\")
+		strings.write_string(&b, uv_base(core))
+		strings.write_string(&b, p[len(core):])
+		i = end
 	}
 	return strings.to_string(b)
+}
+
+@(private = "file")
+uv_word_char :: proc(c: u8) -> bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-'
+}
+
+@(private = "file")
+uv_path_end_char :: proc(c: u8) -> bool {
+	switch c {
+	case '\n', '\r', '"', '\'', '`', '(', ')', '[', ']', '<', '>', '{', '}', '|':
+		return true
+	}
+	return false
+}
+
+// Does a path start at text[i] (uv_text)?
+@(private = "file")
+uv_path_at :: proc(text: string, i: int) -> bool {
+	if i > 0 && uv_word_char(text[i - 1]) do return false
+	c := text[i]
+	next := i + 1 < len(text) ? text[i + 1] : 0
+	switch {
+	case c == '/':
+		return true
+	case c == '~':
+		return next == '/'
+	case (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') && next == ':':
+		return i + 2 < len(text) && (text[i + 2] == '\\' || text[i + 2] == '/')
+	}
+	return false
+}
+
+// Where the path that starts at text[i] ends (uv_text).
+@(private = "file")
+uv_path_end :: proc(text: string, i: int) -> int {
+	j := i
+	for {
+		for j < len(text) && text[j] != ' ' && text[j] != '\t' && !uv_path_end_char(text[j]) do j += 1
+		if j >= len(text) || uv_path_end_char(text[j]) do return j
+		// a space: the path goes on only to a word that goes on with a separator ("doe/My")
+		k := j
+		for k < len(text) && (text[k] == ' ' || text[k] == '\t') do k += 1
+		w := k
+		for w < len(text) && text[w] != ' ' && text[w] != '\t' && text[w] != '/' && text[w] != '\\' && !uv_path_end_char(text[w]) do w += 1
+		if w >= len(text) || w == k || (text[w] != '/' && text[w] != '\\') do return j
+		j = w
+	}
 }
 
 // A file's last part (never its folder).
 @(private = "file")
 uv_base :: proc(path: string) -> string {
-	if i := strings.last_index_byte(path, '/'); i >= 0 do return path[i + 1:]
+	if i := strings.last_index_any(path, "/\\"); i >= 0 do return path[i + 1:]
 	return path
+}
+
+// An account's label for a scope: a label that is a folder (two accounts of one name: the later
+// is labelled by its folder, path_tilde) is its folder's name for a browser or a hub.
+@(private = "file")
+uv_label :: proc(label: string, paths: bool) -> string {
+	if paths || strings.index_any(label, "/\\") < 0 do return label
+	return uv_base(strings.trim_right(label, "/\\"))
 }
 
 // An agent profile without its account digest ("work-0123456789abcdef" -> "work"): the digest
@@ -537,8 +598,12 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_s(b, `,"state":`, h.state)
 		uv_s(b, `,"version":`, h.version)
 		uv_b(b, `,"signed_out":`, h.signed_out)
-		uv_arr(b, `,"accounts":`, h.accounts)
-		uv_s(b, `,"chosen":`, h.chosen)
+		strings.write_string(b, `,"accounts":[`)
+		for a, j in h.accounts {
+			if j > 0 do strings.write_byte(b, ',')
+			json_quote(b, uv_label(a, paths))
+		}
+		uv_s(b, `],"chosen":`, uv_label(h.chosen, paths))
 		src := h.id == "agy" ? "antigravity" : h.id
 		plan, usage := "", ""
 		for &u in s.usage do if enum_wire_name(u.source) == src {
@@ -695,7 +760,7 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 		uv_s(b, `,"name":`, t.name)
 		uv_s(b, `,"kind":`, t.global.kind)
 		uv_s(b, `,"owner":`, t.owner)
-		uv_s(b, `,"origin":`, paths ? t.origin : uv_text(t.origin, false))
+		uv_s(b, `,"origin":`, paths ? t.origin : uv_base(t.origin))
 		uv_s(b, `,"version":`, t.version)
 		uv_b(b, `,"local":`, t.local)
 		uv_b(b, `,"locked":`, t.locked)

@@ -502,6 +502,12 @@ setup_template_save                          user          Y  Y   Y   .   .     
 setup_template_apply                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 setup_template_sync                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 setup_template_unlink                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+dry_dock_create                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+dry_dock_list                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+dry_dock_add_resource                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+dry_dock_remove_resource                     user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+dry_dock_recipe_save                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+dry_dock_recipe_delete                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 grant_create                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 grant_list                                   user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 grant_pause                                  user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .

@@ -177,6 +177,7 @@ init :: proc "c" () {
 		core.persist_load(app_args.fresh)
 		core.claude_disk_launching = false
 		core.doc_journal_scan() // unsaved documents' recovery copies from a crash (doc_journal.odin)
+		core.dry_docks_load_state() // the Dry Docks the views list (dry_dock.odin)
 	}
 	// the session holder: tabs whose processes it kept since the last run get them back now
 	// (holder_adopt.odin); with keep_sessions on it is connected (or launched) here

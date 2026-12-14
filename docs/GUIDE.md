@@ -1191,6 +1191,42 @@ Accounts › Claude Code (both on by default; only you can change them):
 `.claude.json`, and never calls an Anthropic endpoint itself.** It keeps only the numbers and times,
 as for Codex.
 
+### Dry Docks
+
+A Dry Dock starts one session with folders from several places. It is a way to start work, not a
+separate process for finishing it.
+
+**New Dry Dock** (in the navigator's **Dry Docks** list, above the sessions) opens **Create Dry
+Dock**: give it a name, then add each folder with an alias (the folder's name in the dock:
+letters, digits, `.`, `-` and `_`) and how to include it:
+
+- **Clone**: a separate repository, cloned from a local one (committed work; optional branch).
+- **Worktree**: a separate checkout that shares the source repository's Git data. **Live:**
+  commits, branches and stashes made there are in the source repository.
+- **Copy**: a snapshot of a folder (its `.git` and secrets are left out).
+- **Symlink**: the original folder or file itself. **Live:** every write changes the original.
+
+A Worktree or Symlink row shows a **Live writes** badge and a warning, and Deckhand asks you to
+confirm before it makes them. Two aliases that differ only in case or spaces are a duplicate:
+**Create** stays off until you fix it. Selecting folders sets the starting folder, not a sandbox.
+The dock is made in `<data dir>/docks/<id>`, one folder per alias; if any folder fails, nothing is
+kept (no half-made dock, worktree or branch). **Create** adds the dock's folder as an ordinary
+project and selects it, so a new session starts there with the same editor, terminal and Tools as
+any other. **Save as recipe** keeps the name and folders to make the same dock again; the list's
+**Recipe:** rows do that.
+
+When the selected project is a dock, its header shows **Resources · IDE · Jobs · Tools**.
+Resources lists each folder with its method; **Unlink** removes a symlink only (never what it
+points to), **Remove** takes out a worktree (refused while it has uncommitted changes; the
+repository and its branches stay) or deletes the dock's own clone or copy after you confirm. A dock
+has its own tool choices: a source project's are not imported, and a change in the dock does not
+rewrite the source project. Closing a dock's session is an ordinary close: its files stay, and
+nothing is copied back, merged or cleaned up. The **Dry Docks** search finds docks and recipes by
+name, alias or method (on a phone, behind the **Dry Docks** button). The commands behind it
+(`dry_dock_create`, `dry_dock_list`, `dry_dock_add_resource`, `dry_dock_remove_resource`,
+`dry_dock_recipe_save`, `dry_dock_recipe_delete`: [PROTOCOL.md](PROTOCOL.md)) are the user's
+only; agents cannot send them, and a browser or another machine can list docks but not make them.
+
 ## Tabs
 
 Each open session has one main tab, always first: **pi**, or **Claude** or **Codex** in a Claude or

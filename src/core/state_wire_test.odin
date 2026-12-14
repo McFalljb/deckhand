@@ -624,6 +624,7 @@ state_wire_every_parked_command_comes_back :: proc(t: ^testing.T) {
 		f := Sw_Fill{a = context.temp_allocator}
 		cmd: Command
 		sw_fill_variant(&cmd, type_info_of(Command), i, &f)
+		if c, is := &cmd.(Dry_Dock_Create); is do c.resources = dry_dock_sample_resources(1) // raw_list: JSON objects
 		spec := command_spec(command_type(cmd))
 		if spec == nil || spec.confirm == nil do continue
 		n += 1

@@ -572,6 +572,8 @@ State :: struct {
 	mod_styles:            [dynamic]Mod_Style, // mod sidebar/file styles (mod_surfaces.odin; UI stream only, never in get_state)
 	docs:                  [dynamic]Doc_Row, // the core's open documents, no content (doc_service.odin; not saved)
 	docs_recoverable:      [dynamic]Doc_Recoverable, // recovery copies found at start (doc_journal.odin; not saved)
+	dry_docks:             [dynamic]Dry_Dock, // Dry Docks (dry_dock.odin; <data_dir>/dry_docks.json, not workspace.json)
+	dock_recipes:          [dynamic]Dry_Dock_Recipe, // saved Dry Dock recipes (dry_dock.odin)
 }
 
 // A session holder whose code is not ours answered (holder_client.odin Refused_Code): the window

@@ -1130,6 +1130,13 @@ Command :: union {
 	Setup_Template_Apply,
 	Setup_Template_Sync,
 	Setup_Template_Unlink,
+	// W12 Dry Docks: folders from several places for one ordinary session (dry_dock.odin)
+	Dry_Dock_Create,
+	Dry_Dock_List,
+	Dry_Dock_Add_Resource,
+	Dry_Dock_Remove_Resource,
+	Dry_Dock_Recipe_Save,
+	Dry_Dock_Recipe_Delete,
 	// D16 delegated agent access: the user's grants (delegation.odin)
 	Grant_Create,
 	Grant_List,
@@ -1316,6 +1323,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, retired curator/rules/AGENTS.md stubs, unified instructions, subagent profiles, skills & adoption commands, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
 	case Loop_Findings_List, Loop_Finding_Get, Loop_Finding_Decide, Loop_Finding_Fix, Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm: q3 = true // private evidence, owner notes, fix lanes, and merge tokens
 	case Harness_Capabilities, Catalog_List, Catalog_Set_Activation, Instruction_Plan, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink: q3 = true // the capability matrix, catalog resolutions, instruction plans (their text) and setup templates: caller's only, never broadcast in an event (harness_caps.odin, tool_catalog.odin, setup_templates.odin)
+	case Dry_Dock_Create, Dry_Dock_List, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource, Dry_Dock_Recipe_Save, Dry_Dock_Recipe_Delete: q3 = true // folders and their paths: the caller's only, never broadcast in an event; State.dry_docks says what changed (dry_dock.odin)
 	case Grant_List:           q3 = true // who may change what: the user's view only (delegation.odin)
 	case Ledger_List:          q3 = true // ledger query: caller's only, never broadcast in an event (ledger.odin)
 	case Mod_Exec, Mod_Exec_Status: q3 = true // a command line and its output: the mod's only; mod.exec.done is its one log line (mod_exec.odin)
@@ -2281,6 +2289,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return setup_template_sync_apply(c, caller)
 	case Setup_Template_Unlink:
 		return setup_template_unlink_apply(c, caller)
+	case Dry_Dock_Create, Dry_Dock_List, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource, Dry_Dock_Recipe_Save, Dry_Dock_Recipe_Delete:
+		return dry_dock_apply(cmd, caller)
 	case Grant_Create:
 		return apply_grant_create(c, caller)
 	case Grant_List:
@@ -3427,6 +3437,17 @@ same_target :: proc(a, b: Command) -> bool {
 	case Doc_Reload:
 		y, ok := b.(Doc_Reload)
 		return ok && x.doc_id == y.doc_id
+	case Dry_Dock_Create: // the same dock: name, recipe, open and every resource
+		y, ok := b.(Dry_Dock_Create)
+		if !ok || x.name != y.name || x.recipe_id != y.recipe_id || x.open != y.open || len(x.resources) != len(y.resources) do return false
+		for r, i in x.resources do if r != y.resources[i] do return false
+		return true
+	case Dry_Dock_Add_Resource:
+		y, ok := b.(Dry_Dock_Add_Resource)
+		return ok && x.dock_id == y.dock_id && x.alias == y.alias && x.method == y.method && x.source_path == y.source_path && x.branch == y.branch
+	case Dry_Dock_Remove_Resource:
+		y, ok := b.(Dry_Dock_Remove_Resource)
+		return ok && x.dock_id == y.dock_id && x.alias == y.alias
 	case Doc_Save:
 		y, ok := b.(Doc_Save)
 		return ok && x.doc_id == y.doc_id && x.rev == y.rev && x.overwrite_disk == y.overwrite_disk

@@ -30,7 +30,7 @@ local function editor(st, x)
 		not x and choices(st, "kind", KINDS) or false,
 		not x and kind == "command_guard" and choices(st, "rule", RULES) or false,
 		ui.field{key = "why", value = args.why, placeholder = "Why use this guardrail?", on_change = ui.intent("note", {id = key})},
-		args.shadow_mode and ui.text{key = "shadow", "Saving restarts the seven-day shadow period.", tone = "waiting", wrap = true} or false,
+		args.shadow_mode and ui.text{key = "shadow", "Saving keeps the existing shadow period.", tone = "muted", wrap = true} or false,
 		ui.row{key = "actions", gap = 6, wrap = true,
 			x and ui.toggle{key = "toggle:" .. id, label = "Enabled", on = args.enabled, on_toggle = deck.act("policy_set", toggle)} or false,
 			ui.button{key = "save", label = x and "Save" or "Create policy", disabled = id == "", bg = "sel", on_press = save}}}

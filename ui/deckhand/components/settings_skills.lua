@@ -14,6 +14,8 @@ local function skill(p, st, x, i)
 	else toggle = deck.act("skill_graduate", a) end
 	local remove = native and {kind = "native", source_path = x.path} or {kind = "deckhand", name = x.name, expected_version = x.version}
 	local purge = archived and not native
+	local target = native and x.path or x.id
+	local confirming = not purge and target and st.remove == target and st.remove_version == x.version
 	return ui.column{key = "skill:" .. i, pad = 12, gap = 8, bg = "bg_panel", border = "line", radius = "radius.md",
 		ui.row{key = "head", gap = 6, wrap = true, align = "center",
 			ui.text{key = "name", x.name, weight = "semibold"}, ui.badge{key = "scope", x.scope or "global", tone = "secondary"},
@@ -26,8 +28,11 @@ local function skill(p, st, x, i)
 			not native and ui.toggle{key = "enable", label = "Enabled", on = x.enabled, on_toggle = toggle} or false,
 			not native and not x.trusted and ui.button{key = "trust", label = "Trust assets", on_press = deck.act("skill_trust_assets", {name = x.name})} or false,
 			not native and ui.button{key = "verify:" .. x.id, label = "Verify", on_press = deck.act("skill_verify", {name = x.name})} or false,
-			ui.button{key = "remove", label = purge and (st.purge == x.id and "Confirm permanent deletion" or "Purge…") or "Remove",
-				on_press = purge and (st.purge == x.id and deck.act("skill_purge", a) or ui.intent("purge", {id = x.id})) or deck.act("skill_remove", remove)}} or false,
+			purge and ui.button{key = "remove", label = st.purge == x.id and "Confirm permanent deletion" or "Purge…",
+				on_press = st.purge == x.id and deck.act("skill_purge", a) or ui.intent("purge", {id = x.id})}
+				or confirming and ui.button{key = "confirm_remove", label = "Confirm remove", on_press = ui.intent("remove", {args = remove})}
+				or ui.button{key = "remove", label = "Remove", on_press = ui.intent("remove", {id = target, version = x.version})},
+			confirming and ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("remove")} or false} or false,
 		adopting and ui.text{key = "preview", (result.conflict and "Conflict: " or "Copy to ") .. (result.dest_path or result.slug or x.name) .. " · " .. (result.file_count or 1) .. " files", wrap = true} or false,
 		verified and ui.text{key = "verify-result", (result.lint_ok and "Lint passed" or "Lint failed") .. " · " .. (result.status or "") .. " · Missing commands: " .. #(result.commands_missing or {}), wrap = true} or false}
 end
@@ -53,5 +58,12 @@ return ui.component{
 					on_press = deck.act("skill_write", {op = "add", name = st.name, description = st.description, body = st.body})}}
 				or ui.text{key = "here", "Only you, at this Mac", tone = "muted"}, table.unpack(rows)}
 	end,
-	intents = {input = function(st, a) st[a.key] = a.value end, purge = function(st, a) st.purge = a.id end},
+	intents = {
+		input = function(st, a) st[a.key] = a.value end,
+		purge = function(st, a) st.purge = a.id end,
+		remove = function(st, a)
+			st.remove, st.remove_version = a.id, a.version
+			if a.args then deck.actions.dispatch(deck.act("skill_remove", a.args)) end
+		end,
+	},
 }

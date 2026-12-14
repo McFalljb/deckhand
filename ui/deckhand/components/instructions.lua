@@ -90,9 +90,9 @@ local function editor(p, st, file)
 		st.leaving and file.dirty and ui.column{key = "confirm", gap = 7, bg = "rail", pad = 12,
 			ui.text{key = "question", "Save changes before leaving?", weight = "semibold"},
 			ui.row{key = "actions", gap = 6, wrap = true,
-				ui.button{key = "discard", label = "Discard", on_press = deck.act("doc_reload", {doc_id = doc})},
+				ui.button{key = "discard", label = "Discard", on_press = ui.intent("leave", {doc = doc, discard = true})},
 				ui.button{key = "keep", label = "Keep editing", on_press = ui.intent("keep")},
-				ui.button{key = "save", label = "Save", bg = "sel", on_press = save}}} or false,
+				ui.button{key = "save", label = "Save", bg = "sel", on_press = ui.intent("leave", {doc = doc})}}} or false,
 		st.preview and ui.scroll{key = "preview-body", h = 340,
 			preview and ui.markdown{key = "markdown", src = preview} or ui.text{key = "message", "Choose Preview to refresh this document.", tone = "muted"}}
 			or ui.surface{key = "shared-editor", kind = "editor", view = "doc:" .. doc, h = 340, min_w = 200},
@@ -184,7 +184,11 @@ return ui.component{
 			st.preview = a.path ~= nil
 			if a.path then deck.actions.dispatch(deck.act("doc_open", {path = a.path})) end
 		end,
-		leave = function(st, a) if a.dirty then st.leaving = true else st.editing = nil end end,
+		leave = function(st, a)
+			if a.dirty then st.leaving = true; return end
+			if a.doc then deck.actions.dispatch(deck.act(a.discard and "doc_reload" or "doc_save", {doc_id = a.doc})) end
+			st.editing, st.leaving, st.preview = nil, false, false
+		end,
 		keep = function(st) st.leaving = false end,
 	},
 }

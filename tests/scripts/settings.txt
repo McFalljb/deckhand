@@ -44,18 +44,12 @@ assert_drawn Session-note reminder
 assert_not_drawn DUMMY-AUTH-SECRET
 assert_not_drawn auth.json
 shot settings/agents-dark
-# Jump to a section below the fold from the rail search.
-clicknode header/search
-type updates
-eventually
-clicknode sections/goto:updates
+# The last rail sections must be clickable without scrolling or searching.
+clicknode rail/section:updates
 eventually
 assert_node update_actions/check Check for updates
 assert_drawn Deckhand development build
-clicknode header/search
-type keyboard
-eventually
-clicknode sections/goto:keyboard
+clicknode rail/section:keyboard
 eventually
 assert_drawn Keyboard & Menus
 # ---- the search follows each key: a pi extension's switch, the user's toggle for the pi tabs

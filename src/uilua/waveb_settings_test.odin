@@ -9,7 +9,11 @@ import "../uiir"
 
 @(private = "file")
 waveb_find :: proc(tree: ^uiir.Tree, key: string) -> u32 {
-	for n, i in tree.nodes do if uiir.str_get(tree, n.key) == key do return u32(i)
+	slash := strings.index(key, "/")
+	for n, i in tree.nodes {
+		if uiir.str_get(tree, n.key) != key[slash + 1:] do continue
+		if slash < 0 || uiir.str_get(tree, tree.nodes[n.parent].key) == key[:slash] do return u32(i)
+	}
 	return 0
 }
 
@@ -45,8 +49,12 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
 		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
-		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
-		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"catalog":{"items":[{"id":"skill:check","name":"Check","kind":"skills","global":{"on":true,"source":"global"},"here":{"on":true,"source":"global","workspace":"inherit"}}]}}`))
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings","active_tab":7}`))
+		assert(host_set_view(&h, "tabs", `{"items":[{"id":7,"session":5,"kind":"editor","title":"AGENTS.md"}]}`))
+		assert(host_set_view(&h, "docs", `{"items":[{"tab":7,"kind":"editor","name":"AGENTS.md","path":"/project/AGENTS.md","doc":99}]}`))
+		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"shared":{"path":"/shared/AGENTS.md","doc":77,"dirty":true}},"catalog":{"items":[
+			{"id":"skill:check","name":"check","kind":"skills","global":{"on":true,"source":"global"},"here":{"on":true,"source":"global","workspace":"inherit"}},
+			{"id":"instruction:shared","name":"Shared AGENTS.md","kind":"instructions"}]}}`))
 		assert(host_set_view(&h, "window", `{"default_flags":{"pi":"--offline"},"last_result":{"seq":1,"command":"web_pair","ok":true,"data":{"code":"135-246","address":"localhost","expires_in":25}}}`))
 		assert(host_set_view(&h, "settings", `{"items":[
 			{"id":"look","section":"appearance","kind":"choice","label":"Look","command":"set_theme","choices":[{"action":"look_study06","name":"Study 06"}]},
@@ -62,7 +70,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"choices":{"models":[{"id":"local/model"}],"memory_fts_retention":[30,90,365,0],"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"],"close_confirm":["auto","always","never"],"os":["always","never"],"sound":["none","pop"]},
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
-			"claude_accounts":[{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","enabled":true,"version":2}],
+			"claude_accounts":[{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
 			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom"}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
 			"harness_overlays":[{"id":"pin","harness":"pi","row_id":"pi","content":{"min_version":"1.0.0"}}]}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "reload: %v", h.diags[:]) do return
@@ -79,6 +87,15 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 					n := tr.nodes[waveb_find(tr, fmt.tprintf("section:%s", key))]
 					testing.expect(t, uiir.str_get(tr, n.icon) != "", key)
 				}
+				// The 860 pt scene leaves about 660 pt below search and above the footer.
+				rail := waveb_find(tr, "nav/rail")
+				height := 0
+				for i := tr.nodes[rail].first_child; i != 0; i = tr.nodes[i].next_sibling {
+					n := tr.nodes[i]
+					height += int(tr.nodes[rail].layout.gap)
+					height += n.kind == .Tab ? int(n.layout.h.v) : 16 + int(n.layout.pad[0] + n.layout.pad[2])
+				}
+				testing.expectf(t, rail != 0 && height <= 660, "all rail sections through Updates must fit: %d pt", height)
 			}
 			section :: proc(t: ^testing.T, h: ^Host, p: u8, id: string) {
 				key := fmt.tprintf("section:%s", id)
@@ -91,6 +108,31 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[code].text), "135-246")
 				waveb_fire(t, &h, p, "control:web_pair", "press", "", `"action":"web_pair"`)
 			} else do testing.expect_value(t, code, 0)
+			if p == PROFILE_DESKTOP {
+				h.view_rev += 1
+				assert(host_set_view(&h, "atlas", `{"safety":{"mods_paused":false},"mods":{"items":[{"id":"demo","name":"Demo","status":"pending_approval","version":"1","hash":"abc"}]}}`))
+				host_update(&h)
+				section(t, &h, p, "safety")
+				for key in ([]string{"approve", "reload", "reload_all", "disable", "revert", "pause_mods"}) {
+					i := waveb_find(tr, key)
+					local_only := key == "approve" || key == "reload" || key == "reload_all"
+					testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (platform == "web" && local_only), "%s: %s permission", platform, key)
+				}
+				if platform == "macos" {
+					waveb_fire(t, &h, p, "approve", "press", "", `"action":"mod_approve"`, `"id":"demo"`, `"hash":"abc"`)
+					waveb_fire(t, &h, p, "reload", "press", "", `"action":"mod_reload"`, `"id":"demo"`)
+					waveb_fire(t, &h, p, "reload_all", "press", "", `"action":"mod_reload"`)
+				}
+				waveb_fire(t, &h, p, "disable", "press", "", `"action":"mod_disable"`, `"id":"demo"`)
+				waveb_fire(t, &h, p, "revert", "press", "", `"action":"mod_revert"`, `"id":"demo"`)
+				waveb_fire(t, &h, p, "pause_mods", "press", "", `"action":"set_mods_paused"`, `"paused":true`)
+				h.view_rev += 1
+				assert(host_set_view(&h, "atlas", `{"safety":{"mods_paused":true},"mods":{"items":[]}}`))
+				host_update(&h)
+				resume := waveb_find(tr, "pause_mods")
+				testing.expect(t, resume != 0 && (.Disabled in tr.nodes[resume].flags) == (platform == "web"), "resume only at this Mac")
+				if platform == "macos" do waveb_fire(t, &h, p, "pause_mods", "press", "", `"action":"set_mods_paused"`, `"paused":false`)
+			}
 			section(t, &h, p, "harnesses")
 			if platform == "web" {
 				testing.expect_value(t, waveb_find(tr, "input:pi_default_flags"), 0)
@@ -108,8 +150,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "shell:always", "press", "", `"action":"set_close_confirm"`, `"tab_kind":"shell"`, `"rule":"always"`)
 			waveb_fire(t, &h, p, "edit:retry", "press", "", `"action":"policy_list"`)
 			h.view_rev += 1
-			assert(host_set_view(&h, "window", `{"last_result":{"command":"policy_list","ok":true,"data":{"policies":[{"id":"retry","kind":"exact_retry_blocker","enabled":true,"threshold":3,"scope_harnesses":"pi"}]}}}`))
+			assert(host_set_view(&h, "window", `{"last_result":{"command":"policy_list","ok":true,"data":{"policies":[{"id":"retry","kind":"exact_retry_blocker","enabled":true,"threshold":3,"shadow_mode":true,"scope_harnesses":"pi"}]}}}`))
 			host_update(&h)
+			shadow := uiir.str_get(tr, tr.nodes[waveb_find(tr, "shadow")].text)
+			testing.expect(t, !strings.contains(shadow, "restarts"), "saving preserves an existing shadow period")
 			waveb_fire(t, &h, p, "toggle:retry", "toggle", "", `"action":"policy_set"`, `"kind":"exact_retry_blocker"`, `"enabled":false`, `"scope_harnesses":"pi"`)
 			section(t, &h, p, "atlas")
 			waveb_fire(t, &h, p, "input:agent_name", "change", `{"value":"Pilot"}`)
@@ -131,13 +175,42 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "control:machine_add", "press", "", `"action":"machine_add"`, `"target":"dev@build"`)
 			section(t, &h, p, "skills")
 			waveb_fire(t, &h, p, "verify:check", "press", "", `"action":"skill_verify"`, `"name":"check"`)
+			waveb_fire(t, &h, p, "actions/remove")
+			testing.expect_value(t, len(h.effects), 0)
+			waveb_fire(t, &h, p, "cancel")
+			testing.expect_value(t, len(h.effects), 0)
+			waveb_fire(t, &h, p, "actions/remove")
+			waveb_fire(t, &h, p, "confirm_remove", "press", "", `"action":"skill_remove"`, `"name":"check"`, `"expected_version":2`)
+			section(t, &h, p, "inspector")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "layout/reset")].sem.label), "Reset Inspector layout")
+			waveb_fire(t, &h, p, "layout/reset", "press", "", `"action":"set_layout"`, `"right_open":true`, `"right_width":284`)
+			testing.expect_value(t, len(h.effects), 1)
+			section(t, &h, p, "instructions")
+			for action in ([][2]string{{"discard", "doc_reload"}, {"save", "doc_save"}}) {
+				waveb_fire(t, &h, p, "shared/edit")
+				testing.expect_value(t, waveb_find(tr, "editor/confirm"), 0)
+				waveb_fire(t, &h, p, "bar/done")
+				waveb_fire(t, &h, p, fmt.tprintf("actions/%s", action[0]), "press", "", fmt.tprintf(`"action":"%s"`, action[1]), `"doc_id":77`)
+				testing.expect_value(t, waveb_find(tr, "editor/confirm"), 0)
+				testing.expect(t, waveb_find(tr, "shared-editor") == 0 && waveb_find(tr, "shared/edit") != 0, "one confirmation closes the editor")
+			}
 			section(t, &h, p, "crew")
 			waveb_fire(t, &h, p, "archive:custom", "press", "", `"action":"subagent_profile_archive"`, `"role":"custom"`, `"archived":true`)
 			section(t, &h, p, "tools")
 			for key in ([]string{"list", "detail", "inherit", "on", "off"}) do testing.expectf(t, waveb_find(tr, key) != 0, "tool library: %s", key)
 			waveb_fire(t, &h, p, "off", "press", "", `"action":"catalog_set_activation"`, `"mode":"off"`, `"project_id":1`)
+			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"open_file"`, `"path":"/skills/check/SKILL.md"`)
+			for e in h.effects do testing.expect(t, !strings.contains(e.json, `"background":true`), "no exact skill doc: open visibly")
+			waveb_fire(t, &h, p, "tool:instruction:shared")
+			waveb_fire(t, &h, p, "actions/edit")
+			testing.expect_value(t, tr.nodes[waveb_find(tr, "detail/editor")].surface.view, 77)
+			waveb_fire(t, &h, p, "bar/save", "press", "", `"action":"doc_save"`, `"doc_id":77`)
 			waveb_fire(t, &h, p, "inventory")
 			testing.expect(t, waveb_find(tr, "project:1") != 0, "a new project without saved overrides still has a tool inventory")
+			waveb_fire(t, &h, p, "tool_search", "change", `{"value":"no match"}`)
+			testing.expect_value(t, waveb_find(tr, "project:1"), 0)
+			waveb_fire(t, &h, p, "tool_search", "change", `{}`)
+			testing.expect(t, waveb_find(tr, "project:1") != 0, "no value clears the workspace filter")
 			waveb_fire(t, &h, p, "library")
 		}
 		testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])

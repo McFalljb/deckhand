@@ -3,7 +3,7 @@
 local SECTIONS = {
 	{id = "general", name = "General", group = "WORKSPACE", icon = "sliders", words = "setup"},
 	{id = "appearance", name = "Appearance", icon = "eye", words = "look themes dark light"},
-	{id = "inspector", name = "Inspector", icon = "sidebar_right", words = "panels folds width"},
+	{id = "inspector", name = "Inspector", icon = "sidebar_right", words = "panels layout width"},
 	{id = "notifications", name = "Notifications", icon = "bell", words = "sound dock"},
 	{id = "browser", name = "Sessions & files", icon = "folder", words = "browser apps folders"},
 	{id = "harnesses", name = "Harnesses", group = "CODING", icon = "file_shell", words = "pi claude codex antigravity copilot accounts overlays"},
@@ -16,7 +16,7 @@ local SECTIONS = {
 	{id = "jobs", name = "Job defaults", icon = "clock", words = "jobs automation limits", scope = "Global"},
 	{id = "machines", name = "Machines & SSH", group = "SYSTEM", icon = "file_shell", words = "remote hub"},
 	{id = "web", name = "Web & Phone", icon = "reveal", words = "browser pair push devices"},
-	{id = "safety", name = "Safety & Policies", icon = "mark_permission", words = "guardrails dials prompts"},
+	{id = "safety", name = "Safety & Policies", icon = "mark_permission", words = "guardrails dials prompts mods pause resume reload"},
 	{id = "agent_access", name = "Agent Access", icon = "mark_auth", words = "grants delegation revoke"},
 	{id = "keyboard", name = "Keyboard & Menus", icon = "file_config", words = "keys shortcuts"},
 	{id = "edit_ui", name = "Edit UI", icon = "compose", words = "components override mods lua reload"},
@@ -157,7 +157,8 @@ end
 local PHASE = {none = "Up to date", checking = "Checking…", downloading = "Downloading…", ready = "Ready to install",
 	failed = "Update failed", installed = "Installed"}
 local function updates(p)
-	local u, s = p.updates, p.safety
+	local u = p.updates
+	local _, s = p.mods()
 	local phase = u.phase or "none"
 	local offer = u.offered and phase ~= "downloading" and phase ~= "ready"
 	return N(ui.column, {key = "update-status", gap = 4, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group", label = "Updates"},
@@ -230,6 +231,40 @@ end
 
 local function title(value)
 	return (tostring(value):gsub("^%l", string.upper):gsub("_", " "))
+end
+
+local MOD_STATES = {
+	loaded = {"Active", "done"}, pending_approval = {"Pending approval", "waiting"}, disabled = {"Disabled", "muted"},
+	disabled_blame = {"Quarantined", "error"}, out_of_band = {"Changed outside Deckhand", "error"}, error = {"Error", "error"},
+}
+local function mods(p)
+	local list, safety = p.mods()
+	local paused, rows = safety.mods_paused, {}
+	for _, m in ipairs(list.items or {}) do
+		local held = m.status == "disabled" or m.status == "disabled_blame"
+		local status = MOD_STATES[m.status] or {title(m.status), "muted"}
+		rows[#rows + 1] = N(ui.column, {key = "mod:" .. m.id, gap = 6, pad = 10, bg = "rail", radius = "radius.md"},
+			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+				ui.text{key = "name", (m.name or "") ~= "" and m.name or m.id, weight = "semibold", wrap = true},
+				(m.version or "") ~= "" and ui.badge{key = "version", "v" .. m.version, tone = "muted"},
+				ui.badge{key = "status", status[1], tone = status[2]}),
+			#(m.pending_caps or {}) > 0 and ui.text{key = "caps", "Requests: " .. table.concat(m.pending_caps, ", "), tone = "waiting", wrap = true},
+			(m.last_error or "") ~= "" and ui.text{key = "error", m.last_error, tone = "error", wrap = true},
+			N(ui.row, {key = "actions", gap = 6, wrap = true},
+				(m.status == "pending_approval" or held) and ui.button{key = "approve", label = held and "Enable" or "Approve", disabled = p.web, bg = "sel",
+					on_press = deck.act("mod_approve", {id = m.id, hash = m.hash})},
+				m.status ~= "disabled" and ui.button{key = "disable", label = "Disable", on_press = deck.act("mod_disable", {id = m.id})},
+				ui.button{key = "revert", label = "Revert", on_press = deck.act("mod_revert", {id = m.id})},
+				ui.button{key = "reload", label = "Reload", disabled = p.web, on_press = deck.act("mod_reload", {id = m.id})}))
+	end
+	return N(ui.column, {key = "mods", gap = 8, pad = 12, bg = "bg_panel", border = "line", radius = "radius.md", role = "group", label = "Mods"},
+		ui.row{key = "head", gap = 6, align = "center", wrap = true,
+			ui.text{key = "title", "Mods", weight = "semibold", w = "grow"},
+			ui.button{key = "pause_mods", label = paused and "Resume mods" or "Pause mods", disabled = p.web and paused,
+				on_press = deck.act("set_mods_paused", {paused = not paused})},
+			ui.button{key = "reload_all", label = "Reload all mods", disabled = p.web, on_press = deck.act("mod_reload", {})}},
+		(list.error or "") ~= "" and ui.text{key = "error", list.error, tone = "error", wrap = true},
+		#rows == 0 and (list.error or "") == "" and ui.text{key = "empty", "No mods installed", tone = "muted"}, table.unpack(rows))
 end
 
 local function segments(id, values, current, action, disabled)
@@ -507,12 +542,13 @@ local function section(p, sid, st)
 	if sid == "harnesses" then
 		out[#out + 1] = ui.row{key = "harness-summary", ui.text{key = "title", "pi, Claude Code, Codex, Antigravity and Copilot", tone = "muted", wrap = true}}
 	elseif sid == "updates" then out[#out + 1] = updates(p)
+	elseif sid == "safety" and not st.highlight then out[#out + 1] = mods(p)
 	elseif sid == "inspector" then
 		out[#out + 1] = ui.column{key = "layout", pad = 12, gap = 10, bg = "bg_panel", border = "line", radius = "radius.md",
 			ui.toggle{key = "show", label = "Show Inspector", on = p.inspector, on_toggle = deck.act("set_layout", {right_open = not p.inspector})},
 			ui.text{key = "width", "Inspector width · " .. p.width .. " px", tone = "muted"},
 			segments("width", {"240", "284", "320", "400", "480"}, tostring(p.width), function(v) return deck.act("set_layout", {right_width = tonumber(v)}) end),
-			ui.button{key = "reset", label = "Reset panel folds & width", on_press = ui.intent("reset")}}
+			ui.button{key = "reset", label = "Reset Inspector layout", on_press = deck.act("set_layout", {right_open = true, right_width = 284})}}
 	end
 	for _, c in ipairs(cards(p, st, sid)) do out[#out + 1] = c end
 	if sid == "keyboard" and not st.hide_keys then for _, c in ipairs(shortcuts(p)) do out[#out + 1] = c end
@@ -525,7 +561,9 @@ local function section(p, sid, st)
 			ui.row{key = "app", gap = 6, input(st, "app", "", "Declared app name"),
 				ui.button{key = "open", label = "Open app tab", disabled = (st.draft.app or "") == "", on_press = deck.act("new_app_tab", {name = st.draft.app})}}}
 	elseif sid == "harnesses" then out[#out + 1] = ui.use("deckhand.settings_overlays", {key = "overlays"})
-	elseif sid == "safety" then out[#out + 1] = ui.use("deckhand.settings_policies", {key = "policies"})
+	elseif sid == "safety" then
+		if st.highlight then out[#out + 1] = mods(p) end
+		out[#out + 1] = ui.use("deckhand.settings_policies", {key = "policies"})
 	elseif sid == "machines" and #p.items == 0 then out[#out + 1] = machines(p, st) end
 	return out
 end
@@ -557,9 +595,9 @@ local function dialog(p, st, compact)
 	local list = compact and not st.picked and not p.start and not searching
 	if not compact or list then
 		for _, s in ipairs(SECTIONS) do
-			if s.group then rail[#rail + 1] = ui.text{key = "group:" .. s.id, s.group, pad = {6, 7}, weight = "medium", tone = "muted"} end
+			if s.group then rail[#rail + 1] = ui.text{key = "group:" .. s.id, s.group, pad = {6, 8, 2, 8}, weight = "medium", tone = "muted"} end
 			local active = not searching and sec == s.id
-			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, icon = s.icon, w = "grow", h = 29, pad = {0, 8}, radius = "radius.md",
+			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, icon = s.icon, w = "grow", h = compact and 29 or 24, pad = {0, 8}, radius = "radius.md",
 				label = s.name, active = active, bg = active and "sel" or nil, fg = active and "hi" or "fg",
 				on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
 		end
@@ -593,6 +631,11 @@ return ui.component{
 	state = {schema = 1, defaults = {section = "general", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}},
 	select = function(v)
 		local s, t, status = v.settings or {}, v.tools or {}, v.status or {}
+		-- Only Safety & Policies and Updates need to subscribe to the Atlas view.
+		local function mod_state()
+			local atlas = v.atlas or {}
+			return atlas.mods or {}, atlas.safety or s.safety or {}
+		end
 		local remote = (v.client or {}).platform ~= "macos"
 		local w = not remote and v.window or {}
 		local project = (t.project or {}).label or ""
@@ -605,7 +648,7 @@ return ui.component{
 		end
 		return {start = status.focus_widget == "shortcuts" and "keyboard" or nil, project = project, origin = origin,
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
-			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, updates = s.updates or {},
+			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},
 			web = remote, menus = w.menus or {}, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
 			inspector = status.right_open == true, width = status.right_width or 284}
 	end,
@@ -630,10 +673,6 @@ return ui.component{
 		model = function(st, a)
 			if a.command then deck.actions.dispatch(deck.act(a.command, {model = a.model})) end
 			if st.model == a.id then st.model = nil else st.model = a.id end
-		end,
-		reset = function()
-			for _, id in ipairs({"crew", "shells", "todos", "panels"}) do deck.actions.dispatch(deck.act("set_panel_collapsed", {panel = id, collapsed = false})) end
-			deck.actions.dispatch(deck.act("set_layout", {right_open = true, right_width = 284}))
 		end,
 		close = function(st)
 			st.picked, st.query, st.draft = false, "", {}

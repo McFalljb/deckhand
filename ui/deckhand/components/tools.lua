@@ -283,17 +283,21 @@ local function detail(p, st, t)
 	if not t then return ui.text{key = "empty", "No tools match", tone = "muted"} end
 	local g, r = t.global or {}, t.here or t.global or {}
 	local source = t.origin or ""
-	local path = t.kind == "skills" and p.paths[t.name] or nil
-	if t.kind == "instructions" then path = p.shared end
+	local shared = t.id == "instruction:shared"
+	local path = t.path or (t.kind == "skills" and p.paths[t.name] or nil)
+	if shared then path = p.shared.path end
 	local edit = path and path:sub(1, 1) == "/" and not p.web
-	if edit and st.edit == path and p.doc and p.doc.name == path:match("[^/]+$") and (p.doc.doc or 0) > 0 then
+	-- A tab's basename cannot identify a document. Only the instruction projection
+	-- or an editor with this exact path can supply an inline buffer.
+	local file = shared and p.shared or p.docs[path]
+	if edit and st.edit == path and file and (file.doc or 0) > 0 then
 		return ui.column{key = "detail", grow = 1, gap = 8, pad = 10,
 			ui.row{key = "bar", gap = 6, align = "center",
 				ui.text{key = "name", t.name, w = "grow", weight = "semibold"},
-				ui.badge{key = "dirty", p.doc.dirty and "Unsaved" or "Saved", tone = p.doc.dirty and "waiting" or "done"},
-				ui.button{key = "save", label = "Save ⌘S", disabled = not p.doc.dirty, on_press = deck.act("doc_save", {doc_id = p.doc.doc})},
+				ui.badge{key = "dirty", file.dirty and "Unsaved" or "Saved", tone = file.dirty and "waiting" or "done"},
+				ui.button{key = "save", label = "Save ⌘S", disabled = not file.dirty, on_press = deck.act("doc_save", {doc_id = file.doc})},
 				ui.button{key = "done", label = "Done", on_press = ui.intent("edit")}},
-			ui.surface{key = "editor", kind = "editor", view = "doc:" .. p.doc.doc, grow = 1, min_h = 140}}
+			ui.surface{key = "editor", kind = "editor", view = "doc:" .. file.doc, grow = 1, min_h = 140}}
 	end
 	local modes = {}
 	if p.project and t.here and not t.locked and r.source ~= "external" and r.source ~= "missing" and r.source ~= "unsupported" then
@@ -324,7 +328,8 @@ local function detail(p, st, t)
 			#modes > 0 and ui.row{key = "activation", pad = 3, bg = "bg_field", radius = "radius.md", table.unpack(modes)}),
 		controls(p, t),
 		N(ui.row, {key = "actions", gap = 5, wrap = true},
-			edit and ui.button{key = "edit", label = "Edit here →", bg = "hi", fg = "text_on_accent", on_press = ui.intent("edit", {path = path})},
+			edit and ui.button{key = "edit", label = file and "Edit here →" or "Open in editor →", bg = "hi", fg = "text_on_accent",
+				on_press = file and ui.intent("edit", {path = path, open = (file.doc or 0) == 0}) or deck.act("open_file", {path = path})},
 			ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})}),
 		st.trace == t.id and trace(p, st))
 end
@@ -369,9 +374,9 @@ return ui.component{
 	select = function(v)
 		local t, s = v.tools or {}, v.settings or {}
 		local c, exts, paths, review = t.catalog or {}, {}, {}, {}
-		local root, doc = "", nil
+		local root, docs = "", {}
 		for _, x in ipairs((v.docs or {}).items or {}) do
-			if x.tab == (v.status or {}).active_tab and x.kind == "editor" then doc = x end
+			if x.path and x.kind == "editor" and (x.doc or 0) > 0 then docs[x.path] = x end
 		end
 		for _, r in ipairs(s.items or {}) do
 			if (r.ext or "") ~= "" and type(r.value) == "boolean" then exts[r.ext] = r.value end
@@ -381,15 +386,15 @@ return ui.component{
 			review[x.name] = not x.trusted
 			if x.path then paths[x.name] = x.path:sub(1, 1) == "/" and x.path or (root ~= "" and root .. "/" .. x.path or nil) end
 		end end
-		return {doc = doc, items = c.items or {}, error = c.error, caps = t.caps or {}, adapters = t.adapters or {}, paths = paths, review = review,
+		return {docs = docs, items = c.items or {}, error = c.error, caps = t.caps or {}, adapters = t.adapters or {}, paths = paths, review = review,
 			compare = t.compare or {}, undo = t.undo or {}, exts = exts, docks = (v.workspaces or {}).docks or {}, projects = (v.workspaces or {}).items or {},
-			project = type(t.project) == "table" and t.project or nil, shared = ((t.instructions or {}).shared or {}).path,
+			project = type(t.project) == "table" and t.project or nil, shared = (t.instructions or {}).shared or {},
 			web = (v.client or {}).platform == "web", settings = (v.status or {}).focus_widget == "settings"}
 	end,
 	render = function(p, st) return body(p, st, false) end,
 	compact = function(p, st) return body(p, st, true) end,
 	intents = {
-		search = function(st, a) if a.overview then st.workspace_query = a.value else st.query = a.value or "" end end,
+		search = function(st, a) if a.overview then st.workspace_query = a.value or "" else st.query = a.value or "" end end,
 		scope = function(st, a) st.scope = a.scope end,
 		kind = function(st, a) st.kind = a.kind end,
 		harness = function(st, a) st.harness = a.id end,
@@ -407,7 +412,7 @@ return ui.component{
 		new = function(st) st.new = not st.new end,
 		edit = function(st, a)
 			st.edit = a.path
-			if a.path then deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true})) end
+			if a.open then deck.actions.dispatch(deck.act("open_file", {path = a.path, background = true})) end
 		end,
 	},
 }

@@ -1655,8 +1655,8 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 
 	// layout
 	#partial switch n.kind {
-	case .Column, .Menu, .Tree, .Dialog, .Virtual_List, .Table:
-		n.layout.dir = .Column
+	case .Column, .Menu, .Tree, .Dialog, .Virtual_List, .Table, .Slot:
+		n.layout.dir = .Column // a slot stacks the components extending it (uitree.css's .uit-k-slot)
 	case .Scroll:
 		n.layout.dir = .Column
 		n.flags += {.Clip}

@@ -3213,7 +3213,11 @@ waits for approval, its errors, uses and when it was last used. A mod that may r
 **Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
 setting (Free too). The version you approved keeps running until Deckhand restarts; after a
 restart the mod waits until you approve (or reject) the pending version, and never runs it
-unapproved. Your own local mods load as today.
+unapproved. Your own local mods load as today. A mod's `ui/` files (`ui/**.lua`, the panels it
+adds to the window's Lua UI) are part of the version you approve: adding or editing one after the
+approval is drift (**Run check** shows it), and the window shows none of that mod's UI until you
+approve the new version. A button in a mod's UI never acts as you: it asks the mod to act under
+the permissions you approved for it, and anything those do not cover is refused.
 
 An agent never takes over a mod you made. When you give an agent access to one of your mods
 (`grant_create`: that agent's profile, `mod_source`, `mod:<id>`; once, for this session, or until
@@ -4440,6 +4444,13 @@ terminal prompts offer **Reply** / **Open** to jump straight into that tab witho
 keystrokes from the Deck. Inside a session, when another session or tab needs attention, a
 **Next** pill in the header (or a horizontal swipe across the session header bar) jumps straight
 to the next or previous waiting target in Deck attention order.
+When the core composes the page from the Lua UI (its UI tree), a session also has a pull-up
+**Inspector** above the composer: collapsed it shows only a dot for an unread update and the Crew
+count; tap or pull it up to **Peek**, again (or **Expand**) for the Crew, background shells and mod
+panels. It never opens by itself and never takes the keyboard from the terminal. A reply to a
+Crew member is that worker's own draft (kept per session and device, never in the terminal's
+composer). While another device has the view, the **View here** / **Take Back** banner shows and
+nothing is sent from the Inspector until you tap it; a reconnect alone never takes the view back.
 **Agent tabs** (pi, Claude, Codex, Antigravity, Copilot, and Atlas's
 **Chat** tab) open with a persistent, auto-growing multi-line **message composer** docked under the
 terminal with autocorrect, autocapitalize, spellcheck and dictation enabled. Inside the composer,

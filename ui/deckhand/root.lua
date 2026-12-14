@@ -57,41 +57,68 @@ local function panes(p, compact)
 	return ui.split{key = "panes", grow = 1, ratio_key = "session:" .. p.session, table.unpack(leaves)}
 end
 
+local function approvals(p, key)
+	local kids = {}
+	for _, c in ipairs(p.confirmations) do
+		kids[#kids + 1] = ui.native{key = "approve:" .. c.id, kind = "approval", ref = "confirmation:" .. c.id, label = c.summary}
+	end
+	if #kids == 0 then return nil end
+	return ui.column{key = key, gap = 4, role = "alert", table.unpack(kids)}
+end
+
+local function N(ctor, props, ...)
+	for i = 1, select("#", ...) do
+		local c = select(i, ...)
+		if c then props[#props + 1] = c end
+	end
+	return ctor(props)
+end
+
 return ui.component{
 	id = "deckhand.root",
 	select = function(v)
-		local st, pv = v.status or {}, v.panes or {}
+		local st, pv, av = v.status or {}, v.panes or {}, v.attention or {}
 		local cur = st.current_session or 0
 		local list, zoomed, tree, kind = {}, 0, nil, ""
 		for _, s in ipairs(pv.sessions or {}) do
 			if s.session == cur then list, zoomed, tree, kind = s.panes or {}, s.zoomed or 0, s.layout, s.active_kind or "" end
 		end
 		table.sort(list, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
-		return {tab = st.active_tab or 0, session = cur, panes = list, zoomed = zoomed, layout = tree, kind = kind}
+		return {
+			tab = st.active_tab or 0, session = cur, panes = list, zoomed = zoomed, layout = tree, kind = kind,
+			settings = st.focus_widget == "settings", confirmations = av.confirmations or {},
+		}
 	end,
 	render = function(p, st, ctx)
-		return ui.stack{key = "desk", grow = 1,
-			ui.row{key = "shell", grow = 1, bg = "bg", role = "main",
-				ui.slot("workspace.navigator", {key = "navigator", w = 300, bg = "rail", border = "line",
+		return N(ui.column, {key = "desk", grow = 1, bg = "bg"},
+			-- first in the desk: no node is before it to push, cover or hide it
+			(not p.settings) and approvals(p, "approvals") or nil,
+			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", align = "start",
+				ui.slot("workspace.navigator", {key = "navigator", w = 300, grow = 1, bg = "rail", border = "line",
 					fallback = ui.text{"No navigator", tone = "muted"}}),
 				ui.column{key = "work", grow = 1,
 					ui.use("deckhand.handoff", {key = "handoff"}),
 					ui.slot("workspace.work", {key = "work.bar"}),
 					panes(p, false),
 				},
-				ui.slot("workspace.inspector", {key = "inspector", w = 320, bg = "rail", border = "line"}),
+				ui.slot("workspace.inspector", {key = "inspector", w = 320, grow = 1, bg = "rail", border = "line"}),
 			},
 			ui.slot("workspace.overlay", {key = "overlay"}),
-		}
+			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
+			(p.settings and #p.confirmations > 0) and ui.dialog{key = "approval", title = "Approval needed", modal = true,
+				approvals(p, "approvals")} or nil)
 	end,
 	compact = function(p, st, ctx)
-		return ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
-			ui.slot("workspace.navigator", {key = "navigator"}),
-			ui.use("deckhand.handoff", {key = "handoff"}),
-			ui.slot("workspace.work", {key = "work.bar"}),
-			panes(p, true),
-			ui.slot("workspace.inspector", {key = "inspector"}),
-			ui.slot("workspace.overlay", {key = "overlay"}),
-		}
+		return N(ui.column, {key = "desk", grow = 1, bg = "bg"},
+			approvals(p, "approvals"),
+			ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
+				ui.slot("workspace.navigator", {key = "navigator"}),
+				ui.use("deckhand.handoff", {key = "handoff"}),
+				ui.slot("workspace.work", {key = "work.bar"}),
+				panes(p, true),
+				ui.slot("workspace.inspector", {key = "inspector"}),
+				ui.slot("workspace.overlay", {key = "overlay"}),
+			},
+			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil)
 	end,
 }

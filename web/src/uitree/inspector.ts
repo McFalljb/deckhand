@@ -137,8 +137,28 @@ export const sideDrafts = new SideDrafts();
 export class HandoffGuard {
   owner: boolean;
   epoch = 0;
+  takeBackRequested = false; // the user tapped View here / Take Back: the link's next take is theirs
+  private controlled: boolean;
   constructor(owner = true) {
     this.owner = owner;
+    this.controlled = owner;
+  }
+  // The user's tap on View here / Take Back: the view comes back only once the link says this page
+  // has it (the next follow(true) after the tap), never before the take succeeds.
+  requestTakeBack(): void {
+    if (!this.owner) this.takeBackRequested = true;
+  }
+  // The link's controlled flag, each render: losing it loses the view at once; having it regains
+  // the view only after the user asked (a reconnect or a wake on its own never does). A take still
+  // pending or refused (controlled stays false) keeps the request and sends nothing.
+  follow(controlled: boolean): void {
+    const was = this.controlled;
+    this.controlled = controlled;
+    if (was && !controlled) this.lose();
+    if (controlled && this.takeBackRequested) {
+      this.takeBackRequested = false;
+      this.regain(true);
+    }
   }
   // Another window, machine or browser has the view now.
   lose(): void {
@@ -159,4 +179,48 @@ export class HandoffGuard {
   current(epoch: number): boolean {
     return this.owner && epoch === this.epoch;
   }
+}
+
+// A reply to a Crew worker: its harness's own prompt command (a Claude tab's claude_prompt, a pi
+// tab's pi_prompt), never the terminal's composer.
+export function workerPrompt(worker: Pick<InspectorWorker, "id" | "model">, text: string): { type: "pi_prompt" | "claude_prompt"; tab_id: number; text: string } {
+  return { type: worker.model === "Claude" ? "claude_prompt" : "pi_prompt", tab_id: Number(worker.id), text };
+}
+
+// What inspectorModel reads of the replica (state.ts Store): structural, so a test hands a plain
+// object.
+export interface InspectorSource {
+  openSessions: readonly { id: number; title: string; home?: boolean }[];
+  tabs(sessionId: number): readonly { id: number; kind: Record<string, unknown> | null; title: string; status: string; agent: string; waiting: boolean; prog?: { title?: string } }[];
+  modPanels: readonly { mod_id: string; session_id: number; panel_id: string; kind: string; title?: string }[];
+  notices: { items?: readonly { id?: number | string; kind?: string; title?: string; read?: boolean; session?: number }[] } | undefined;
+}
+
+// A session's Inspector from the replica: its Crew (the agent tabs after the main one), its
+// background shells, its unread updates and its mod panels. Todos, usage and questions have no
+// source on the wire yet: empty, never invented.
+export function inspectorModel(src: InspectorSource, sessionId: number): InspectorModel {
+  const s = src.openSessions.find((x) => x.id === sessionId);
+  const tabs = src.tabs(sessionId);
+  const kindOf = (t: { kind: Record<string, unknown> | null }) => Object.keys(t.kind ?? {})[0] ?? "";
+  const crew: InspectorWorker[] = tabs
+    .slice(1)
+    .filter((t) => ["pi", "claude", "pi_tab", "claude_tab"].includes(kindOf(t)))
+    .map((t) => ({
+      id: String(t.id),
+      name: t.title || "Agent",
+      task: t.prog?.title ?? "",
+      model: kindOf(t).startsWith("claude") ? "Claude" : "pi",
+      state: t.status === "exited" ? "stopped" : t.waiting ? "waiting" : "working",
+    }));
+  const shells: InspectorShell[] = tabs
+    .filter((t) => ["shell", "shell_tab"].includes(kindOf(t)))
+    .map((t) => ({ id: String(t.id), title: t.title || "Shell", status: t.status === "running" ? "Running" : t.status, output: "" }));
+  const notes: InspectorNote[] = (src.notices?.items ?? [])
+    .filter((n) => n.session === sessionId)
+    .map((n) => ({ id: String(n.id ?? ""), author: n.kind ?? "update", text: n.title ?? "", fresh: !n.read }));
+  const panels: InspectorPanel[] = src.modPanels
+    .filter((p) => p.session_id === sessionId)
+    .map((p) => ({ id: `${p.mod_id}:${p.panel_id}`, title: p.title || p.panel_id, meta: p.kind, provider: p.mod_id }));
+  return { sessionId, sessionName: s?.title ?? "", todos: [], crew, shells, notes, usage: [], panels, questions: [] };
 }

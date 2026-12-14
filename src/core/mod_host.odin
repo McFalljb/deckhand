@@ -189,7 +189,8 @@ Mod_Snapshot :: struct {
 	manifest: Mod_Manifest,
 	toml_src: string,
 	lua_src:  string,
-	hash:     string, // 64-hex SHA-256 of "deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua
+	ui_src:   string, // the mod's ui/ files (mod_ui_read's blob; "" none): the approval covers them too
+	hash:     string, // 64-hex SHA-256 of "deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua (|| "\x00ui\x00" || ui_src when it has any)
 }
 
 Mod_Hold :: enum u8 {
@@ -322,6 +323,36 @@ mod_should_run :: proc(r: ^Mod_Record) -> bool {
 	return r.hold == .None && r.has_approved && r.approved.manifest.enabled && mods_active()
 }
 
+// An approved mod's UI files as the window's UI bridge loads them (ui_host_bridge.odin).
+Mod_UI :: struct {
+	id:    string,
+	caps:  Mod_Caps, // its approved capabilities: what its UI's dispatches may ask for
+	files: [][2]string, // {path under ui/, source}: the approved bytes
+}
+
+// The running mods' UI files (temp), read again on every call: a mod is in it only while it
+// runs (approved, enabled, not held, mods on), has not drifted, and its folder on disk now (ui/
+// included) hashes to exactly what the user approved; its files are then the approved bytes. A
+// ui/ file dropped or edited after the approval leaves the mod out until a new version is approved.
+mods_running_ui :: proc() -> []Mod_UI {
+	out := make([dynamic]Mod_UI, context.temp_allocator)
+	if !mod_host.init do return out[:]
+	root := mod_mods_dir(context.temp_allocator)
+	if root == "" do return out[:]
+	ids := make([dynamic]string, context.temp_allocator)
+	for id, r in mod_host.mods do if mod_should_run(r) && !r.drift do append(&ids, id)
+	slice.sort(ids[:])
+	for id in ids {
+		r := mod_host.mods[id]
+		disk, _, ok, _ := mod_snapshot_read(root, id, false, context.temp_allocator)
+		if !ok || disk.hash != r.approved.hash do continue
+		files, fok := mod_ui_files(r.approved.ui_src)
+		if !fok do continue
+		append(&out, Mod_UI{id = id, caps = r.approved.manifest.capabilities, files = files})
+	}
+	return out[:]
+}
+
 // Returns the manifest to display in UI/listings: candidate if pending, else approved, else nil.
 mod_display_manifest :: proc(r: ^Mod_Record) -> ^Mod_Manifest {
 	if r.has_candidate do return &r.candidate.manifest
@@ -387,13 +418,13 @@ mod_host_state_check :: proc() -> string {
 				if err := mod_manifest_check(r.approved.manifest); err != "" do return err
 				if r.approved.manifest.id != r.id do return "approved manifest id mismatch"
 				if !mod_hex64_ok(r.approved.hash) do return "approved hash not 64-hex"
-				if r.approved.hash != mod_snapshot_hash(r.approved.toml_src, r.approved.lua_src, context.temp_allocator) do return "approved hash digest mismatch"
+				if r.approved.hash != mod_snapshot_hash(r.approved.toml_src, r.approved.lua_src, context.temp_allocator, r.approved.ui_src) do return "approved hash digest mismatch"
 			}
 			if r.has_candidate {
 				if err := mod_manifest_check(r.candidate.manifest); err != "" do return err
 				if r.candidate.manifest.id != r.id do return "candidate manifest id mismatch"
 				if !mod_hex64_ok(r.candidate.hash) do return "candidate hash not 64-hex"
-				if r.candidate.hash != mod_snapshot_hash(r.candidate.toml_src, r.candidate.lua_src, context.temp_allocator) do return "candidate hash digest mismatch"
+				if r.candidate.hash != mod_snapshot_hash(r.candidate.toml_src, r.candidate.lua_src, context.temp_allocator, r.candidate.ui_src) do return "candidate hash digest mismatch"
 				if r.has_approved && r.candidate.hash == r.approved.hash do return "candidate duplicates approved snapshot"
 			}
 			st := mod_status(r)
@@ -510,6 +541,7 @@ mod_snapshot_free :: proc(s: ^Mod_Snapshot) {
 	mod_manifest_free(&s.manifest)
 	delete(s.toml_src, a)
 	delete(s.lua_src, a)
+	delete(s.ui_src, a)
 	delete(s.hash, a)
 	s^ = {}
 }
@@ -1020,6 +1052,102 @@ mod_read_file_in_dir :: proc(dir_fd: posix.FD, name: string, max_bytes: int, all
 	return string(buf[:got]), true, ""
 }
 
+MOD_UI_DIR :: "ui"
+MOD_UI_FILES_MAX :: 256
+MOD_UI_TOTAL_MAX :: 4 * 1024 * 1024
+MOD_UI_DEPTH_MAX :: 6
+
+// A mod's UI files (its ui/ folder: the window's UI bridge loads them, ui_host_bridge.odin) as
+// the one blob its approval hash covers: every .lua file under ui/ (folders to MOD_UI_DEPTH_MAX,
+// dot names skipped), sorted by path, each "<len(path)>:<path><len(body)>:<body>". No ui/ folder:
+// "" (the hash a mod without UI files always had). Every open is O_NOFOLLOW from the mod's own
+// folder fd down: a link anywhere under ui/ is refused, as package_load.odin refuses it.
+@(private = "file")
+mod_ui_read :: proc(dir_fd: posix.FD, allocator := context.temp_allocator) -> (blob: string, ok: bool, err: string) {
+	fd := posix.openat(dir_fd, MOD_UI_DIR, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 {
+		#partial switch posix.errno() {
+		case .ENOENT: return "", true, ""
+		case .ELOOP:  return "", false, "symlink refused: ui"
+		case .ENOTDIR: return "", false, "ui is not a folder"
+		}
+		return "", false, "cannot open ui"
+	}
+	files := make([dynamic][2]string, context.temp_allocator)
+	total := 0
+	if werr := mod_ui_walk(fd, MOD_UI_DIR, 0, &files, &total); werr != "" do return "", false, werr
+	if len(files) == 0 do return "", true, ""
+	slice.sort_by(files[:], proc(a, b: [2]string) -> bool {return a[0] < b[0]})
+	b := strings.builder_make(allocator)
+	for f in files do fmt.sbprintf(&b, "%d:%s%d:%s", len(f[0]), f[0], len(f[1]), f[1])
+	return strings.to_string(b), true, ""
+}
+
+// The .lua files under the folder fd (taken: closed here), named rel/<name>, into files (temp).
+@(private = "file")
+mod_ui_walk :: proc(fd: posix.FD, rel: string, depth: int, files: ^[dynamic][2]string, total: ^int) -> string {
+	d := posix.fdopendir(fd)
+	if d == nil {
+		posix.close(fd)
+		return fmt.tprintf("cannot read %s", rel)
+	}
+	defer posix.closedir(d)
+	if depth > MOD_UI_DEPTH_MAX do return fmt.tprintf("%s: folders nested too deeply", rel)
+	names := make([dynamic]string, context.temp_allocator)
+	for {
+		e := posix.readdir(d)
+		if e == nil do break
+		n := strings.clone(string(cstring(raw_data(e.d_name[:]))), context.temp_allocator)
+		if strings.has_prefix(n, ".") do continue
+		append(&names, n)
+	}
+	slice.sort(names[:])
+	for n in names {
+		child := fmt.tprintf("%s/%s", rel, n)
+		cn := strings.clone_to_cstring(n, context.temp_allocator)
+		st: posix.stat_t
+		if posix.fstatat(fd, cn, &st, {.SYMLINK_NOFOLLOW}) != .OK do return fmt.tprintf("cannot stat %s", child)
+		switch {
+		case posix.S_ISLNK(st.st_mode):
+			return fmt.tprintf("symlink refused: %s", child)
+		case posix.S_ISDIR(st.st_mode):
+			sub := posix.openat(fd, cn, {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+			if sub < 0 do return fmt.tprintf("cannot open %s", child)
+			if err := mod_ui_walk(sub, child, depth + 1, files, total); err != "" do return err
+		case posix.S_ISREG(st.st_mode) && strings.has_suffix(n, ".lua"):
+			body, ok, err := mod_read_file_in_dir(fd, n, MOD_SCRIPT_MAX)
+			if !ok do return fmt.tprintf("%s: %s", child, err)
+			if strings.index_byte(body, 0) >= 0 || !utf8.valid_string(body) do return fmt.tprintf("%s: not UTF-8 text", child)
+			total^ += len(body)
+			if len(files) >= MOD_UI_FILES_MAX || total^ > MOD_UI_TOTAL_MAX do return "ui: too many or too large files"
+			append(files, [2]string{child[len(MOD_UI_DIR) + 1:], body})
+		}
+	}
+	return ""
+}
+
+// mod_ui_read's blob back into its files ({path under ui/, source}, temp; slices of blob).
+mod_ui_files :: proc(blob: string) -> (files: [][2]string, ok: bool) {
+	out := make([dynamic][2]string, context.temp_allocator)
+	rest := blob
+	field :: proc(rest: ^string) -> (string, bool) {
+		colon := strings.index_byte(rest^, ':')
+		if colon <= 0 do return "", false
+		n, nok := strconv.parse_int(rest[:colon], 10)
+		if !nok || n < 0 || colon + 1 + n > len(rest^) do return "", false
+		v := rest[colon + 1:colon + 1 + n]
+		rest^ = rest[colon + 1 + n:]
+		return v, true
+	}
+	for len(rest) > 0 {
+		path, pok := field(&rest)
+		body, bok := field(&rest)
+		if !pok || !bok do return nil, false
+		append(&out, [2]string{path, body})
+	}
+	return out[:], true
+}
+
 @(private = "file")
 mod_write_file_atomic :: proc(dir_path, name, body: string) -> (ok: bool, err: string) {
 	if name == "" || strings.contains_any(name, "/\\") do return false, "invalid filename"
@@ -1109,8 +1237,9 @@ mod_validate_lua_source :: proc(src: string) -> string {
 }
 
 // Computes the 64-hex SHA-256 content hash of a mod snapshot:
-// SHA-256("deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua)
-mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_allocator) -> string {
+// SHA-256("deckhand-mod-v1\x00" || len(toml) || ":" || toml || "\x00" || len(lua) || ":" || lua
+//         [|| "\x00ui\x00" || ui, only when the mod has ui/ files: a mod without any hashes as before])
+mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_allocator, ui_src := "") -> string {
 	ctx: hash.Context
 	hash.init(&ctx, .SHA256)
 	hdr := "deckhand-mod-v1\x00"
@@ -1123,13 +1252,19 @@ mod_snapshot_hash :: proc(toml_src, lua_src: string, allocator := context.temp_a
 	llen := fmt.tprintf("%d:", len(lua_src))
 	hash.update(&ctx, transmute([]u8)llen)
 	hash.update(&ctx, transmute([]u8)lua_src)
+	if ui_src != "" {
+		ui_tag := "\x00ui\x00"
+		hash.update(&ctx, transmute([]u8)ui_tag)
+		hash.update(&ctx, transmute([]u8)ui_src)
+	}
 	sum: [32]u8
 	hash.final(&ctx, sum[:])
 	return strings.clone(string(hex.encode(sum[:], context.temp_allocator)), allocator)
 }
 
 // Validates and constructs an immutable Mod_Snapshot from raw bytes.
-mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: bool, a: runtime.Allocator) -> (snap: Mod_Snapshot, ok: bool, err: string) {
+// ui_src: the mod's ui/ files (mod_ui_read's blob; a proposal's bytes carry none).
+mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: bool, a: runtime.Allocator, ui_src := "") -> (snap: Mod_Snapshot, ok: bool, err: string) {
 	if !mod_id_ok(id) do return {}, false, "invalid mod_id"
 	if lerr := mod_validate_lua_source(lua_src); lerr != "" do return {}, false, lerr
 	m, mok, merr := mod_manifest_parse(toml_src, expected_id = id, allocator = context.temp_allocator)
@@ -1143,7 +1278,8 @@ mod_snapshot_from_bytes :: proc(id, toml_src, lua_src: string, check_syntax: boo
 		manifest = mod_manifest_clone(m, a),
 		toml_src = strings.clone(toml_src, a),
 		lua_src  = strings.clone(lua_src, a),
-		hash     = mod_snapshot_hash(toml_src, lua_src, a),
+		ui_src   = strings.clone(ui_src, a),
+		hash     = mod_snapshot_hash(toml_src, lua_src, a, ui_src),
 	}
 	return snap, true, ""
 }
@@ -1160,7 +1296,10 @@ mod_snapshot_read :: proc(root, id: string, check_syntax: bool, a: runtime.Alloc
 	lua_body, lok, lerr := mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX, context.temp_allocator)
 	if !lok do return {}, "", false, lerr
 
-	s, sok, serr := mod_snapshot_from_bytes(id, toml_body, lua_body, check_syntax, a)
+	ui_body, uok, uerr := mod_ui_read(dir_fd)
+	if !uok do return {}, "", false, uerr
+
+	s, sok, serr := mod_snapshot_from_bytes(id, toml_body, lua_body, check_syntax, a, ui_body)
 	if !sok do return {}, "", false, serr
 
 	return s, strings.clone(cdir, a), true, ""
@@ -2457,12 +2596,13 @@ apply_mod_check :: proc(c: Mod_Check) -> (Result, bool) {
 		}
 		toml_body, tok, _ := mod_read_file_in_dir(dir_fd, MOD_MANIFEST_FILE, MOD_MANIFEST_MAX, context.temp_allocator)
 		lua_body, lok, _ := mod_read_file_in_dir(dir_fd, MOD_ENTRY_FILE, MOD_SCRIPT_MAX, context.temp_allocator)
+		ui_body, uok, _ := mod_ui_read(dir_fd)
 		posix.close(dir_fd)
-		if !tok || !lok {
+		if !tok || !lok || !uok {
 			r.drift = true
 			continue
 		}
-		disk_hash := mod_snapshot_hash(toml_body, lua_body, context.temp_allocator)
+		disk_hash := mod_snapshot_hash(toml_body, lua_body, context.temp_allocator, ui_body)
 		r.drift = disk_hash != r.approved.hash
 	}
 	return res, ch
@@ -2564,7 +2704,11 @@ mod_install_files :: proc(plan: Ledger_Record_Plan, id, manifest, script: string
 		if ledger_payload_hash(LEDGER_FILE_DOMAIN, previous[i], context.temp_allocator) != original[i].digest do return "", "", false, "mod changed on disk"
 	}
 	// expect_hash: the revision checked before (a granted write, an undo): still the one replaced
-	if expect_hash != "" && mod_snapshot_hash(previous[0], previous[1]) != expect_hash do return "", "", false, "mod changed on disk"
+	if expect_hash != "" {
+		ui_body, uok, uerr := mod_ui_read(fd)
+		if !uok do return "", "", false, uerr
+		if mod_snapshot_hash(previous[0], previous[1], ui_src = ui_body) != expect_hash do return "", "", false, "mod changed on disk"
+	}
 	if !local && original[0].digest != "missing" {
 		if m, valid, _ := mod_manifest_parse(previous[0], expected_id = id, allocator = context.temp_allocator); valid && m.created_by == "user" {
 			return "", "", false, "cannot overwrite user-owned mod; propose a separate mod id instead"

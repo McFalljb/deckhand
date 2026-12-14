@@ -3,8 +3,10 @@
 -- session's file tabs, filtered), Preview versus Pinned tabs (Keep makes a preview a tab of its
 -- own), the document as the core-owned editor (ui.surface{kind = "editor", view = "doc:<id>"}:
 -- one buffer per file identity, never a second writable copy; a Markdown file as its preview
--- or its source), Outline (the editor's own, go to symbol), Project Find (find_files), Changes
--- (the checkout's diff: changes_open) and the checkout and worktree switcher (list_worktrees).
+-- or its source), Outline (the editor's own, go to symbol), Project Find (the Files tree's filter:
+-- set_files_filter, shown by set_left_tab), Changes (the checkout's diff: changes_open) and the
+-- checkouts (the Files tab's checkout switcher: set_left_tab). Never a query whose reply Lua
+-- would not see (find_files, list_worktrees).
 -- Paths never reach Lua: files are named by their last part, the core resolves them.
 -- Reads deck.view.docs, .files, .tabs and .status. Compact (a phone): the open files and Changes;
 -- sustained editing stays on a larger layout (Web-and-Phone).
@@ -41,14 +43,15 @@ local function explorer(p, st, doc)
 		#rows > 0 and ui.tree{key = "files", label = "Open files", table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
 		ui.text{key = "find_title", "Find in project", weight = "semibold", fg = "muted"},
 		ui.field{key = "find", value = st.find, placeholder = "Search the project", on_change = ui.intent("find"),
-			on_submit = st.find ~= "" and deck.act("find_files", {query = st.find}) or nil},
+			on_submit = st.find ~= "" and deck.act("set_files_filter", {text = st.find}) or nil},
+		ui.button{key = "show_files", label = "Show in Files", on_press = deck.act("set_left_tab", {tab = "files"})},
 	}
 end
 
 local function checkout(p, st)
 	local kids = {ui.text{key = "label", p.checkouts[1] and ("Checkout · " .. p.checkouts[1]) or "Checkout · the project's folder", tone = "secondary"},
 		ui.spacer{key = "gap", grow = 1},
-		ui.button{key = "worktrees", label = "Worktrees", on_press = deck.act("list_worktrees", {})},
+		ui.button{key = "worktrees", label = "Worktrees", desc = "The Files tab's checkouts", on_press = deck.act("set_left_tab", {tab = "files"})},
 		ui.button{key = "changes", label = "Changes", disabled = p.session == 0, on_press = p.session ~= 0 and deck.act("changes_open", {session = p.session}) or nil},
 	}
 	return ui.row{key = "checkout", gap = 6, align = "center", table.unpack(kids)}

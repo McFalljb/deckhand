@@ -8,8 +8,8 @@
 -- own actions: panel.action, which asks to confirm where the row says so), Background shells,
 -- other agent panels, Usage (per harness and account), Context (harness, model, project tools),
 -- the notifications, and the inspector.sections slot (mod panels). An update re-renders it,
--- never takes focus. Reads deck.view.attention, .notifications, .agents, .status, .usage and
--- .tools; never .sessions.
+-- never takes focus. Reads deck.view.attention, .notifications, .agents, .status, .usage,
+-- .tools and .client (a browser: answering and a row's actions are at the Mac); never .sessions.
 local SECTIONS = {questions = "Questions", todos = "Todos", crew = "Crew", shells = "Background shells",
 	panels = "Panels", usage = "Usage", context = "Context", notices = "Notifications"}
 local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo = "todos", shells = "shells", background = "shells"}
@@ -26,44 +26,74 @@ local function fold(st, id, kids, extra)
 	}
 end
 
--- One agent's action item: its choices and a reply draft of its own.
-local function question(a, q, st)
-	local draft = st.drafts[q.id] or ""
-	local opts = {}
+-- Answering (action_item_answer) and a row's actions (panel.action) are the local user's, at this
+-- Mac (who = .User_Here): a browser or a hub sees them off, with why.
+local AT_MAC = "At your Mac"
+
+-- One agent's action item: its choices and a reply draft of its own (keyed by tab and item: two
+-- agents' items with one id never share a draft). Single choice answers with one press; multi
+-- choice picks options (ui.state) and Submit sends them all.
+local function question(a, q, st, web)
+	local k = tostring(a.tab) .. ":" .. tostring(q.id)
+	local draft = st.drafts[k] or ""
+	local multi = q.mode == "multi"
+	local picked = st.picked[k] or {}
+	local off = web or q.status ~= "open"
+	local opts, sel = {}, {}
 	for i, o in ipairs(q.options or {}) do
-		opts[#opts + 1] = ui.button{key = "opt:" .. i, label = o.label, desc = o.description,
-			disabled = q.mode == "open" or q.status ~= "open",
-			on_press = deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, selected = {i - 1}, rev = q.rev})}
+		if multi then
+			if picked[tostring(i)] then sel[#sel + 1] = i - 1 end
+			opts[#opts + 1] = ui.toggle{key = "opt:" .. i, label = o.label, desc = o.description, on = picked[tostring(i)] == true,
+				disabled = off, on_toggle = (not off) and ui.intent("pick", {id = k, i = i}) or nil}
+		else
+			opts[#opts + 1] = ui.button{key = "opt:" .. i, label = o.label, desc = o.description,
+				disabled = q.mode == "open" or off,
+				on_press = (not off) and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, selected = {i - 1}, rev = q.rev}) or nil}
+		end
+	end
+	local texted = q.free_text or q.mode == "open"
+	local send
+	if multi then
+		local ready = not off and (#sel > 0 or draft ~= "")
+		send = ui.button{key = "send", label = "Submit", disabled = not ready,
+			on_press = ready and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, selected = #sel > 0 and sel or nil, text = draft ~= "" and draft or nil, rev = q.rev}) or nil}
+	elseif texted then
+		local ready = not web and draft ~= ""
+		send = ui.button{key = "send", label = "Send answer", disabled = not ready,
+			on_press = ready and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, text = draft, rev = q.rev}) or nil}
 	end
 	return ui.column{key = "q:" .. a.tab .. ":" .. q.id, gap = 4, pad = 6, bg = "bg_elevated", radius = "radius.md",
 		ui.text{key = "title", q.title, weight = "medium", wrap = true},
 		(q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
 		#opts > 0 and ui.row{key = "options", gap = 4, wrap = true, table.unpack(opts)} or false,
-		(q.free_text or q.mode == "open") and ui.field{key = "draft", value = draft, placeholder = "Reply to this question",
-			on_change = ui.intent("draft", {id = q.id})} or false,
-		(q.free_text or q.mode == "open") and ui.button{key = "send", label = "Send answer", disabled = draft == "",
-			on_press = draft ~= "" and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, text = draft, rev = q.rev}) or nil} or false,
+		texted and ui.field{key = "draft", value = draft, placeholder = "Reply to this question", disabled = web,
+			on_change = (not web) and ui.intent("draft", {id = k}) or nil} or false,
+		send or false,
+		web and ui.text{key = "at_mac", AT_MAC, tone = "muted"} or false,
 		q.status ~= "open" and ui.text{key = "pending", "Answered: the agent has not taken it yet", tone = "muted"} or false,
 	}
 end
 
--- A panel row: its text, badge and its own actions (Crew: reply, pause, stop).
-local function panel_row(a, panel, r, st)
+-- A panel row: its text, badge and its own actions (Crew: reply, pause, stop). i: its place in
+-- the panel (the key of a row without an id: plain rows, heads, "+N more").
+local function panel_row(a, panel, r, i, st, web)
+	local rkey = "row:" .. ((r.id or "") ~= "" and r.id or ("#" .. tostring(i)))
 	local acts = {}
 	local reply
-	for _, x in ipairs(r.actions or {}) do
+	for j, x in ipairs(r.actions or {}) do
 		if (x.prompt or "") ~= "" then
 			reply = x
 		else
-			acts[#acts + 1] = ui.button{key = "act:" .. x.id, label = x.label .. (x.asks and "…" or ""),
-				on_press = deck.act("panel.action", {tab_id = a.tab, panel = panel.id, row = r.id, action = x.id})}
+			acts[#acts + 1] = ui.button{key = "act:" .. ((x.id or "") ~= "" and x.id or ("#" .. tostring(j))), label = x.label .. (x.asks and "…" or ""),
+				disabled = web, on_press = (not web) and deck.act("panel.action", {tab_id = a.tab, panel = panel.id, row = r.id, action = x.id}) or nil}
 		end
 	end
-	local rk = panel.id .. ":" .. r.id
+	local rk = tostring(a.tab) .. ":" .. panel.id .. ":" .. rkey
 	local draft = st.drafts[rk] or ""
 	local label = (r.title ~= "" and r.title) or r.text
-	if r.head then return ui.text{key = "row:" .. r.id, label, weight = "semibold", fg = "muted"} end
-	return ui.column{key = "row:" .. r.id, gap = 2, pad = {2, 4 + 8 * (r.indent or 0)},
+	if r.head then return ui.text{key = rkey, label, weight = "semibold", fg = "muted"} end
+	local ready = not web and draft ~= ""
+	return ui.column{key = rkey, gap = 2, pad = {2, 4 + 8 * (r.indent or 0)},
 		ui.row{key = "line", gap = 6, align = "center",
 			ui.text{key = "text", label, tone = TONE[r.tone], lines = 2, grow = 1},
 			(r.badge or "") ~= "" and ui.badge{key = "badge", r.badge, tone = TONE[r.tone] or "secondary"} or false,
@@ -71,10 +101,12 @@ local function panel_row(a, panel, r, st)
 		(r.subtitle or "") ~= "" and ui.text{key = "sub", r.subtitle, tone = "muted", lines = 1} or false,
 		#acts > 0 and ui.row{key = "acts", gap = 4, table.unpack(acts)} or false,
 		reply and ui.row{key = "reply", gap = 4,
-			ui.field{key = "draft", value = draft, placeholder = reply.prompt, grow = 1, on_change = ui.intent("draft", {id = rk})},
-			ui.button{key = "send", label = reply.label, disabled = draft == "",
-				on_press = draft ~= "" and deck.act("panel.action", {tab_id = a.tab, panel = panel.id, row = r.id, action = reply.id, text = draft}) or nil},
+			ui.field{key = "draft", value = draft, placeholder = reply.prompt, grow = 1, disabled = web,
+				on_change = (not web) and ui.intent("draft", {id = rk}) or nil},
+			ui.button{key = "send", label = reply.label, disabled = not ready,
+				on_press = ready and deck.act("panel.action", {tab_id = a.tab, panel = panel.id, row = r.id, action = reply.id, text = draft}) or nil},
 		} or false,
+		(web and (#acts > 0 or reply)) and ui.text{key = "at_mac", AT_MAC, tone = "muted"} or false,
 	}
 end
 
@@ -83,14 +115,14 @@ local function gather(p, st)
 	local open_q, todo_done, todo_all, crew_n = 0, 0, 0, 0
 	for _, a in ipairs(p.agents) do
 		for _, q in ipairs(a.action_items or {}) do
-			s.questions[#s.questions + 1] = question(a, q, st)
+			s.questions[#s.questions + 1] = question(a, q, st, p.web)
 			if q.status == "open" then open_q = open_q + 1 end
 		end
 		for _, panel in ipairs(a.panels or {}) do
 			local sec = PANEL_SECTION[panel.id] or "panels"
 			local rows = {}
-			for _, r in ipairs(panel.rows or {}) do
-				rows[#rows + 1] = panel_row(a, panel, r, st)
+			for i, r in ipairs(panel.rows or {}) do
+				rows[#rows + 1] = panel_row(a, panel, r, i, st, p.web)
 				if not r.head then
 					if sec == "todos" then
 						todo_all = todo_all + 1
@@ -180,6 +212,7 @@ end
 
 local function pick(v)
 	local a, n, ag, st, us, tl = v.attention or {}, v.notifications or {}, v.agents or {}, v.status or {}, v.usage or {}, v.tools or {}
+	local web = (v.client or {}).platform == "web"
 	local cur = st.current_session or 0
 	local agents = {}
 	for _, x in ipairs(ag.items or {}) do if x.session == cur then agents[#agents + 1] = x end end
@@ -189,13 +222,13 @@ local function pick(v)
 		for _, t in ipairs((tl.catalog or {}).items or {}) do if t.here and t.here.on then on = on + 1 end end
 	end
 	return {confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
-		agents = agents, usage = us.items or {}, project = project, tools_on = on}
+		agents = agents, usage = us.items or {}, project = project, tools_on = on, web = web}
 end
 
 return ui.component{
 	id = "deckhand.inspector",
 	slot = "workspace.inspector",
-	state = {schema = 1, defaults = {folded = {}, drafts = {}, size = "collapsed"}},
+	state = {schema = 1, defaults = {folded = {}, drafts = {}, picked = {}, size = "collapsed"}},
 	select = pick,
 	render = function(p, st, ctx)
 		local s, counts = gather(p, st)
@@ -237,6 +270,12 @@ return ui.component{
 	intents = {
 		fold = function(st, a) st.folded[a.id] = not st.folded[a.id] end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
+		pick = function(st, a)
+			local m = st.picked[a.id] or {}
+			local i = tostring(a.i)
+			m[i] = (not m[i]) or nil
+			st.picked[a.id] = m
+		end,
 		size = function(st, a) if a.size == "collapsed" or a.size == "peek" or a.size == "expanded" then st.size = a.size end end,
 	},
 }

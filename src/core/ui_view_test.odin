@@ -37,9 +37,12 @@ uvt_state :: proc() -> State {
 	append(&pi.action_items, Action_Item{id = "q1", rev = 2, title = "Ship it?", body = "read /Users/someone/secret-path/repo/NOTES.md", mode = .Single, options = opts, allow_free_text = true})
 	pi.panels = make([dynamic]Panel, context.temp_allocator)
 	rows := make([dynamic]Panel_Row, context.temp_allocator)
-	acts := make([]Panel_Row_Action, 1, context.temp_allocator)
+	acts := make([]Panel_Row_Action, 2, context.temp_allocator)
 	acts[0] = {id = "stop", label = "Stop", confirm = true}
+	// an extension's row: a path in its badge, an action's id, label and prompt, and the row's id
+	acts[1] = {id = "open /Users/someone/secret-path/repo/a.log", label = "Open /Users/someone/secret-path/repo/a.log", prompt = "Reply about /Users/someone/secret-path/repo"}
 	append(&rows, Panel_Row{id = "w1", text = "Reviewer in /Users/someone/secret-path/repo", badge = "running", tone = .Accent, actions = acts, worktree_cwd = "/Users/someone/secret-path/wt"})
+	append(&rows, Panel_Row{id = "/Users/someone/secret-path/repo/b.log", text = "a log", badge = "in /Users/someone/secret-path/repo"})
 	append(&pi.panels, Panel{id = "subagents", title = "Crew", rows = rows})
 	append(&s.open_sessions, os_)
 	s.docs = make([dynamic]Doc_Row, context.temp_allocator)
@@ -516,7 +519,7 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 			{"tabs", `"preview":true,"source":false,"loading":false,"doc":4,"dirty":true`},
 			{"agents", `"model":"anthropic/opus"`}, {"agents", `"action_items":[{"id":"q1","rev":2,"title":"Ship it?"`},
 			{"agents", `"free_text":true`}, {"agents", `"panels":[{"id":"subagents","title":"Crew","rows":[{"id":"w1"`},
-			{"agents", `"actions":[{"id":"stop","label":"Stop","asks":true,"prompt":""}]`},
+			{"agents", `"actions":[{"id":"stop","label":"Stop","asks":true,"prompt":""},`},
 			{"docs", `"name":"main.odin"`}, {"docs", `"open":[{"id":4,"name":"main.odin","dirty":true`},
 			{"files", `"checkout_names":["repo-wt"]`}, {"files", `"left_tab":`},
 			{"usage", `"bars":[{"name":"","known":true,"used":42,"window_mins":300,"resets_at":1800000000},{"name":"opus","known":false,"used":0`},
@@ -531,6 +534,9 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 		}
 		if scope.web || scope.hub {
 			testing.expect(t, strings.contains(texts["agents"], `"context":"read NOTES.md"`) && strings.contains(texts["agents"], `"text":"Reviewer in repo"`) && strings.contains(texts["agents"], `"description":"see PLAN.md"`), "texts by their last part")
+			for w in ([]string{`"badge":"in repo"`, `"id":"b.log"`, `{"id":"open a.log","label":"Open a.log","asks":false,"prompt":"Reply about repo"}`}) {
+				testing.expectf(t, strings.contains(texts["agents"], w), "a row's badge, id and action by their last part (%v): %s", scope, w)
+			}
 		} else {
 			testing.expect(t, strings.contains(texts["agents"], `"context":"read /Users/someone/secret-path/repo/NOTES.md"`), "this Mac's window sees the text as it is")
 		}
@@ -546,4 +552,30 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 	s.open_sessions[0].tabs[0].action_items, s.open_sessions[0].tabs[0].panels = saved_items, saved_panels
 	again, _ := ui_view_json(&s, "agents", {web = true})
 	testing.expect_value(t, again, base)
+}
+
+// Requirement (W09 round 1, D03): panes projects the session's layout tree as it is (each
+// split's set_split id, its direction and child a's share; each leaf's pane), so the Desk lays
+// out "right" and "down" splits and nested mixes as the core does; a session with no layout has
+// none (the flat list stays).
+@(test)
+ui_view_panes_layout :: proc(t: ^testing.T) {
+	s := uvt_state()
+	os := &s.open_sessions[0]
+	none, _ := ui_view_json(&s, "panes", {web = true})
+	testing.expect(t, !strings.contains(none, `"layout"`), "no layout: none projected")
+	os.panes = make([dynamic]Pane, context.temp_allocator)
+	append(&os.panes, Pane{id = 1, active = 100, slot = 0}, Pane{id = 2, active = 101, slot = 1}, Pane{id = 3, active = 102, slot = 2})
+	os.nodes = make([dynamic]Layout_Node, context.temp_allocator)
+	append(&os.nodes, Layout_Node{id = 50, dir = .Right, ratio = 0.5, a = 1, b = 2, parent = -1}, Layout_Node{id = 1, leaf = true, pane = 1, parent = 0},
+		Layout_Node{id = 51, dir = .Down, ratio = 0.3, a = 3, b = 4, parent = 0}, Layout_Node{id = 2, leaf = true, pane = 2, parent = 2}, Layout_Node{id = 3, leaf = true, pane = 3, parent = 2})
+	os.root = 0
+	os.active_tab = 100
+	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
+		text, _ := ui_view_json(&s, "panes", scope)
+		testing.expectf(t, strings.contains(text, `"layout":{"split":50,"dir":"right","per_mille":500,"a":{"pane":1},"b":{"split":51,"dir":"down","per_mille":300,"a":{"pane":2},"b":{"pane":3}}}`), "the tree (%v): %s", scope, text)
+		testing.expectf(t, strings.contains(text, `"active_kind":"pi","panes":[{"id":1,"active":100,"kind":"pi","slot":0},{"id":2,"active":101,"kind":"shell","slot":1},{"id":3,"active":102,"kind":"editor","slot":2}]`), "each pane's tab kind: %s", text)
+		_, err := json.parse_string(text, allocator = context.temp_allocator)
+		testing.expect(t, err == nil, "JSON")
+	}
 }

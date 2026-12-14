@@ -5,7 +5,7 @@
 -- Copilot, shell, editor, Markdown, Changes, browser, app, Atlas views) with its harness, a dirty
 -- dot, a preview mark (Keep makes it a tab of its own), the permission mode, what needs the user
 -- (waiting, question, unread), close and new; split right or down and zoom the focused pane; a
--- browser's annotate and comments (browser_comments), a Markdown tab's preview/source switch.
+-- browser's pending comments (sent now: comments_send_now), a Markdown tab's preview/source switch.
 -- Reads deck.view.tabs, .panes and .status (never .sessions: opening a session re-renders only
 -- the session list). Compact (a phone): one row of tabs (agent, shell, changes first) and New.
 local KIND = {pi = "pi", shell = "Shell", editor = "Editor", changes = "Changes", markdown = "Markdown",
@@ -42,16 +42,16 @@ local function tab(t, p, compact)
 end
 
 -- The focused tab's own tools: Keep a preview, Markdown source, browser comments, close.
-local function tab_tools(t)
+local function tab_tools(t, p)
 	if t == nil then return false end
 	local kids = {}
 	if t.preview then kids[#kids + 1] = ui.button{key = "keep", label = "Keep open", on_press = deck.act("keep_tab", {tab_id = t.id})} end
 	if t.kind == "markdown" then
 		kids[#kids + 1] = ui.toggle{key = "source", label = "Source", on = t.source, on_toggle = deck.act("markdown_view", {tab_id = t.id, source = not t.source})}
 	end
-	if t.kind == "browser" then
-		kids[#kids + 1] = ui.button{key = "annotate", label = (t.comments or 0) > 0 and ("Comments · " .. t.comments) or "Annotate",
-			on_press = deck.act("browser_comments", {tab_id = t.id})}
+	if t.kind == "browser" and (t.comments or 0) > 0 then
+		kids[#kids + 1] = ui.button{key = "comments", label = "Send comments · " .. t.comments,
+			on_press = deck.act("comments_send_now", {session = p.session, tab_id = t.id})}
 	end
 	if not t.pinned and t.kind ~= "pi" then
 		kids[#kids + 1] = ui.button{key = "close", label = "Close tab", on_press = deck.act("close_tab", {tab_id = t.id})}
@@ -80,7 +80,7 @@ local function strip(p, st, compact)
 			ui.tabs{key = "tabs", table.unpack(tabs)},
 			ui.row{key = "tab_actions", gap = 4,
 				ui.button{key = "new", label = st.new_open and "Close" or "New tab", on_press = ui.intent("new_menu")},
-				tab_tools(focused),
+				tab_tools(focused, p),
 			},
 			st.new_open and ui.menu{key = "new_menu", table.unpack(new)} or false,
 		}
@@ -95,7 +95,7 @@ local function strip(p, st, compact)
 				on_press = deck.act("zoom_pane", {})},
 		},
 		st.new_open and ui.menu{key = "new_menu", table.unpack(new)} or false,
-		tab_tools(focused),
+		tab_tools(focused, p),
 	}
 end
 

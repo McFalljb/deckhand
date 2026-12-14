@@ -1151,3 +1151,50 @@ node_index_of :: proc(t: ^Tree, id: Node_Id) -> u32 {
 	for i in 1 ..< len(t.nodes) do if t.nodes[i].id == id do return u32(i)
 	return 0
 }
+
+// A tree of n actions with args offset+i on one node (prev: reuse its slots), or its refusal.
+@(private = "file")
+full_actions_tree :: proc(n, offset: int, prev: ^Tree) -> (Tree, string) {
+	b: Tree_Builder
+	builder_init(&b, 1, 1)
+	if prev != nil do builder_reuse_actions(&b, prev)
+	builder_provider(&b, "deckhand", .Bundled)
+	first: Action_Ref
+	for i in 0 ..< n {
+		a := builder_action(&b, "x", fmt.tprintf(`{{"i":%d}}`, offset + i))
+		if i == 0 do first = a
+	}
+	builder_leaf(&b, {kind = .Button, events = ev(.Press, first)}, {key = "root", text = "b"})
+	return builder_finish(&b)
+}
+
+// Requirement (W09 round 1): reuse never refuses a compose that has at most MAX_ACTIONS live
+// actions. A committed tree with exactly MAX_ACTIONS recomposes unchanged and with every
+// action's args changed (the freed slots are offered to the new actions); MAX_ACTIONS + 1 live
+// actions is still refused.
+@(test)
+action_reuse_at_max_actions :: proc(t: ^testing.T) {
+	prev, err := full_actions_tree(MAX_ACTIONS, 0, nil)
+	defer tree_destroy(&prev)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, len(prev.actions) - 1, MAX_ACTIONS)
+	same, serr := full_actions_tree(MAX_ACTIONS, 0, &prev)
+	defer tree_destroy(&same)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, uiir_check(&same), "")
+	eq, why := tree_equal(&prev, &same)
+	testing.expect(t, eq, why)
+	changed, cerr := full_actions_tree(MAX_ACTIONS, MAX_ACTIONS, &prev)
+	defer tree_destroy(&changed)
+	testing.expect_value(t, cerr, "")
+	testing.expect_value(t, uiir_check(&changed), "")
+	testing.expect_value(t, len(changed.actions) - 1, MAX_ACTIONS)
+	half, herr := full_actions_tree(MAX_ACTIONS, MAX_ACTIONS / 2, &prev) // half kept, half new
+	defer tree_destroy(&half)
+	testing.expect_value(t, herr, "")
+	testing.expect_value(t, uiir_check(&half), "")
+	over, oerr := full_actions_tree(MAX_ACTIONS + 1, 0, &prev)
+	defer tree_destroy(&over)
+	testing.expect_value(t, oerr, "actions over MAX_ACTIONS")
+	free_all(context.temp_allocator)
+}

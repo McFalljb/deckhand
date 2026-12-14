@@ -294,7 +294,8 @@ builder_destroy :: proc(b: ^Tree_Builder) {
 
 // Offers the previous tree's action slots (call before the first builder_action; prev must
 // outlive the builder): an identical action (id, args, kind) takes its old slot, one per use in
-// pre-order, and a new one takes a slot that was empty there, else the end. Slots no action took
+// pre-order, and a new one takes a slot that was empty there, else the end (else, the table at
+// MAX_ACTIONS, a slot an old action left: only more than MAX_ACTIONS live actions is refused). Slots no action took
 // stay empty (cleared: a patch's Act clears them on the client) and the trailing ones are
 // trimmed (builder_finish), so the table never grows past the live actions plus one build's
 // churn. A table over half of MAX_ACTIONS that is mostly empty is compacted instead: no reuse,
@@ -379,7 +380,6 @@ builder_token :: proc(b: ^Tree_Builder, name, value: string) -> Token {
 builder_action :: proc(b: ^Tree_Builder, id: string, args_json: string = "", kind: u8 = 0) -> Action_Ref {
 	if b.err != "" || !builder_str(b, "an action id over MAX_TEXT", id) do return 0
 	if id == "" {builder_fail(b, "an action needs an id"); return 0}
-	if len(b.tree.actions) > MAX_ACTIONS {builder_fail(b, "actions over MAX_ACTIONS"); return 0}
 	args := ""
 	if args_json != "" {
 		if len(args_json) > MAX_TEXT {builder_fail(b, "action args over MAX_TEXT"); return 0} // before parsing
@@ -401,6 +401,17 @@ builder_action :: proc(b: ^Tree_Builder, id: string, args_json: string = "", kin
 			b.tree.actions[slot] = a
 			return Action_Ref(slot)
 		}
+	}
+	if len(b.tree.actions) > MAX_ACTIONS {
+		// the table is full: a slot an old action left (still unclaimed in this build), else refused
+		for _, &list in b.reuse {
+			if len(list) == 0 do continue
+			slot := pop(&list)
+			b.tree.actions[slot] = a
+			return Action_Ref(slot)
+		}
+		builder_fail(b, "actions over MAX_ACTIONS")
+		return 0
 	}
 	append(&b.tree.actions, a)
 	return Action_Ref(len(b.tree.actions) - 1)

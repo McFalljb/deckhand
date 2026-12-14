@@ -239,15 +239,24 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `{"session":`, os.id)
 			uv_u(&b, `,"focused":`, os.focused_pane)
 			uv_u(&b, `,"zoomed":`, os.zoomed_pane)
+			uv_s(&b, `,"active_kind":`, uv_tab_kind_of(&os, os.active_tab))
 			strings.write_string(&b, `,"panes":[`)
 			for p, j in os.panes {
 				if j > 0 do strings.write_byte(&b, ',')
 				uv_u(&b, `{"id":`, p.id)
 				uv_u(&b, `,"active":`, p.active)
+				uv_s(&b, `,"kind":`, uv_tab_kind_of(&os, p.active)) // what the Desk's root draws it as
 				uv_u(&b, `,"slot":`, u64(max(p.slot, 0)))
 				strings.write_byte(&b, '}')
 			}
-			strings.write_string(&b, "]}")
+			strings.write_byte(&b, ']')
+			// the layout tree (W09 D03): a leaf {"pane"}; a split {"split" (set_split's id), "dir"
+			// (right: side by side; down: stacked), "per_mille" (child a's share), "a", "b"}
+			if os.root >= 0 && os.root < len(os.nodes) {
+				strings.write_string(&b, `,"layout":`)
+				uv_layout(&b, &os, os.root, 0)
+			}
+			strings.write_byte(&b, '}')
 		}
 		strings.write_string(&b, "]}")
 	case "files":
@@ -560,21 +569,21 @@ uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
 		strings.write_string(b, `,"rows":[`)
 		for &r, j in p.rows {
 			if j > 0 do strings.write_byte(b, ',')
-			uv_s(b, `{"id":`, r.id)
+			uv_s(b, `{"id":`, uv_text(r.id, paths))
 			uv_s(b, `,"text":`, uv_text(r.text, paths))
 			uv_s(b, `,"title":`, uv_text(r.title, paths))
 			uv_s(b, `,"subtitle":`, uv_text(r.subtitle, paths))
-			uv_s(b, `,"badge":`, r.badge)
+			uv_s(b, `,"badge":`, uv_text(r.badge, paths))
 			uv_s(b, `,"tone":`, enum_wire_name(r.tone))
 			uv_b(b, `,"head":`, r.head)
 			uv_u(b, `,"indent":`, u64(clamp(r.indent, 0, PANEL_INDENT_MAX)))
 			strings.write_string(b, `,"actions":[`)
 			for &a, k in r.actions {
 				if k > 0 do strings.write_byte(b, ',')
-				uv_s(b, `{"id":`, a.id)
-				uv_s(b, `,"label":`, a.label)
+				uv_s(b, `{"id":`, uv_text(a.id, paths))
+				uv_s(b, `,"label":`, uv_text(a.label, paths))
 				uv_b(b, `,"asks":`, a.confirm) // the row action asks to confirm first (never a token: "confirm" is one on the wire)
-				uv_s(b, `,"prompt":`, a.prompt)
+				uv_s(b, `,"prompt":`, uv_text(a.prompt, paths))
 				strings.write_byte(b, '}')
 			}
 			strings.write_string(b, "]}")
@@ -582,6 +591,31 @@ uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
 		strings.write_string(b, "]}")
 	}
 	strings.write_byte(b, ']')
+}
+
+// The kind of a session's tab ("" when it has none of that id).
+@(private = "file")
+uv_tab_kind_of :: proc(os: ^Open_Session, tab: u64) -> string {
+	for &t in os.tabs do if t.id == tab do return tab_kind_name(t.kind)
+	return ""
+}
+
+@(private = "file")
+uv_layout :: proc(b: ^strings.Builder, os: ^Open_Session, i, depth: int) {
+	n := os.nodes[i]
+	if n.leaf || depth > PANES_MAX || n.a < 0 || n.a >= len(os.nodes) || n.b < 0 || n.b >= len(os.nodes) {
+		uv_u(b, `{"pane":`, n.pane)
+		strings.write_byte(b, '}')
+		return
+	}
+	uv_u(b, `{"split":`, n.id)
+	uv_s(b, `,"dir":`, enum_wire_name(n.dir))
+	uv_u(b, `,"per_mille":`, u64(clamp(int(n.ratio * 1000 + 0.5), 0, 1000)))
+	strings.write_string(b, `,"a":`)
+	uv_layout(b, os, n.a, depth + 1)
+	strings.write_string(b, `,"b":`)
+	uv_layout(b, os, n.b, depth + 1)
+	strings.write_byte(b, '}')
 }
 
 @(private = "file")

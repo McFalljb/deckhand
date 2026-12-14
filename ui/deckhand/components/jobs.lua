@@ -30,6 +30,7 @@ local function duration(s)
 end
 
 local function owner_label(j)
+	if j.owner_kind == "other" then return "Standalone" end
 	if (j.owner or "") ~= "" then return j.owner end
 	return j.owner_kind == "atlas" and "Atlas" or j.owner_kind == "chats" and "Chats" or "Other"
 end
@@ -64,7 +65,7 @@ local function groups(p, st)
 		local match = scope == "all" or scope == kind or (scope == "project" and j.owner_project == p.project)
 		if match and table.concat({j.name, owner, host, j.folder or ""}, " "):lower():find(query, 1, true) then
 			-- Keep the row under the pointer while its owner picker is open.
-			local label = st.reassign == j.id and st.original_group or (host .. " / " .. (kind == "other" and "Standalone" or owner))
+			local label = st.reassign == j.id and st.original_group or (host .. " / " .. owner)
 			if not by_owner[label] then
 				by_owner[label] = {label = label, jobs = {}}
 				list[#list + 1] = by_owner[label]
@@ -137,7 +138,7 @@ local function job_row(p, st, j, web, group, compact)
 	if (j.timeout or 0) > 0 then facts[#facts + 1] = "timeout " .. duration(j.timeout) end
 	local state, tone, icon = status(j)
 	local select = ui.intent("open", {id = j.id})
-	local schedule = (j.schedule or "manual") .. ((j.folder or "") ~= "" and " · " .. j.folder or "")
+	local schedule = (j.schedule or "manual") .. (open and (j.folder or "") ~= "" and " · " .. j.folder or "")
 	local detail = open or scope_of(p, st) == "project" or p.project == 0
 	return N(ui.column, {key = "job:" .. j.id, gap = 3, pad = {8, 10}, radius = "radius.md", role = "listitem", label = j.name,
 		selected = open, bg = open and "rail" or nil, border = open and "sel" or nil},
@@ -145,7 +146,7 @@ local function job_row(p, st, j, web, group, compact)
 			ui.icon{key = "glyph", name = icon, tone = tone},
 			ui.button{key = "name", label = j.name, weight = "semibold", h = 27, pad = {0, 2}, max_w = compact and 130 or 320, clip = true, on_press = select},
 			ui.spacer{key = "gap", grow = 1},
-			scope_of(p, st) ~= "project" and ui.badge{key = "owner", owner_label(j), tone = "muted"},
+			scope_of(p, st) ~= "project" and j.owner_kind ~= "other" and ui.badge{key = "owner", owner_label(j), tone = "muted"},
 			ui.text{key = running and "running" or "status", state, tone = tone},
 			(j.unread or 0) > 0 and ui.badge{key = "unread", tostring(j.unread), tone = "accent"},
 			ui.button{key = "more", icon = open and "chevron_down" or "chevron_right", tone = "secondary", w = 26, h = 26, pad = {0, 4}, on_press = select}),
@@ -173,47 +174,41 @@ end
 local function body(p, st, compact)
 	local scope = scope_of(p, st)
 	local rows, filters = {}, {}
+	local title = p.project_label ~= "" and p.project_label or "This project"
 	for _, f in ipairs(FILTERS) do
+		if scope == f[1] then title = f[2] end
 		filters[#filters + 1] = ui.tab{key = f[1], label = f[2], active = scope == f[1], h = 29, pad = {0, 8},
 			fg = scope == f[1] and "hi" or "muted", bg = scope == f[1] and "sel" or nil, on_press = ui.intent("scope", {scope = f[1]})}
 	end
 	filters[#filters + 1] = ui.tab{key = "project", label = p.project_label ~= "" and p.project_label or "This project", h = 29,
 		active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})}
-	local running, waiting = 0, 0
-	for _, j in ipairs(p.items) do
-		if j.running then running = running + 1 end
-		if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then waiting = waiting + 1 end
-	end
+	local total, running, waiting = 0, 0, 0
 	for i, group in ipairs(groups(p, st)) do
 		rows[#rows + 1] = ui.text{key = "group:" .. i, group.label:upper() .. "   " .. #group.jobs, weight = "medium", tone = "muted", pad = {9, 4}}
 		for _, j in ipairs(group.jobs) do
+			total = total + 1
+			if j.running then running = running + 1 end
+			if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then waiting = waiting + 1 end
 			rows[#rows + 1] = job_row(p, st, j, p.web, group.label, compact)
 			rows[#rows + 1] = ui.separator{key = "line:" .. j.id}
 		end
 	end
-	local result = p.result
-	local replied = (result.seq or 0) > st.seq and result.command == "job_create"
-	local creating = st.creating and ((result.seq or 0) == st.seq or (replied and not result.ok))
-	local close = ui.intent("close")
+	local hint = scope == "other" and "Standalone jobs belong to no project. Each has its own run folder." or nil
+	if st.query ~= "" then hint = "Matching “" .. st.query .. "”" end
 	return N(ui.column, {key = "jobs", gap = 10, pad = compact and 6 or {8, 16}, grow = 1, role = "region", label = "Jobs"},
 		ui.scroll{key = "filters", axis = "x", h = 31, ui.tabs{key = "scope", label = "Scope", table.unpack(filters)}},
 		ui.row{key = "head", gap = 10, pad = compact and 10 or {16, 18}, align = "center", wrap = true, bg = "sel", border = "line", radius = "radius.lg",
 			ui.column{key = "hero", gap = 7, w = compact and "100%" or "74%",
-				ui.text{key = "eyebrow", "ALL MACHINES", fg = "hi", weight = "medium"},
-				ui.text{key = "title", "All jobs", weight = "semibold", role = "heading"},
-				not compact and ui.text{key = "hint", "Standalone jobs belong to no project. Each has its own run folder.", tone = "secondary", wrap = true} or false,
+				ui.text{key = "eyebrow", scope == "project" and "THIS WORKSPACE" or "ALL MACHINES", fg = "hi", weight = "medium"},
+				ui.text{key = "title", scope == "all" and "All jobs" or title, weight = "semibold", role = "heading"},
+				not compact and hint and ui.text{key = "hint", hint, tone = "secondary", wrap = true} or false,
 				ui.row{key = "metrics", gap = 12, wrap = true,
-					ui.text{key = "total", #p.items .. " total", weight = "medium"},
+					ui.text{key = "total", total .. " total", weight = "medium"},
 					ui.text{key = "running", running .. " running", fg = "hi", weight = "medium"},
 					ui.text{key = "waiting", waiting .. " need you", fg = "warm", weight = "medium"},
-					p.other_machines > 0 and ui.text{key = "remote", p.other_machines .. " on other machines", tone = "muted"} or false}},
+					scope == "all" and st.query == "" and p.other_machines > 0 and ui.text{key = "remote", p.other_machines .. " on other machines", tone = "muted"} or false}},
 			ui.spacer{key = "cta_space", grow = 1},
-			ui.button{key = "new", h = 30, bg = "hi", fg = "text_on_accent", icon = "plus", label = "New job", on_press = ui.intent("new", {seq = result.seq or 0})}},
-		creating and ui.dialog{key = "form", label = "New job", modal = true, w = compact and 330 or 540, on_toggle = close,
-			ui.text{key = "title", "New job", weight = "semibold", pad = 12},
-			ui.use("deckhand.job_sheet", {key = "sheet:" .. st.form_id, w = "grow"}),
-			replied and ui.text{key = "error", result.error, tone = "error", wrap = true} or false,
-			ui.button{key = "cancel", label = "Cancel", on_press = close}},
+			ui.use("deckhand.job_sheet", {key = "sheet"})},
 		ui.field{key = "search", h = 33, bg = "bg_field", border = "line", value = st.query,
 			placeholder = "Filter by job, owner, host or folder", on_change = ui.intent("search")},
 		#rows == 0 and ui.text{key = "empty", st.query ~= "" and "No matching jobs" or (scope == "project" and "No jobs belong to this workspace" or "No jobs yet"), tone = "muted"},
@@ -224,8 +219,7 @@ end
 return ui.component{
 	id = "deckhand.jobs",
 	slot = "workspace.jobs", -- deckhand.work's Jobs mode (Atlas › Jobs places it too)
-	state = {schema = 1, defaults = {scope = "project", open = "", reassign = "", creating = false,
-		seq = 0, form_id = 0, query = ""}, persist = {"scope"}},
+	state = {schema = 1, defaults = {scope = "project", open = "", reassign = "", query = ""}, persist = {"scope"}},
 	select = function(v)
 		local j = v.jobs or {}
 		local st = v.status or {}
@@ -237,9 +231,8 @@ return ui.component{
 		local ws, docks, machines = v.workspaces or {}, {}, {}
 		for _, d in ipairs(ws.docks or {}) do if (d.project or 0) ~= 0 then docks[d.project] = true end end
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
-		local result = (v.window or {}).last_result or {}
 		return {
-			docks = docks, machines = machines, result = {seq = result.seq, command = result.command, ok = result.ok, error = result.error},
+			docks = docks, machines = machines,
 			items = j.items or {}, runs = j.runs or {}, workspaces = j.workspaces or {}, paused = j.paused == true,
 			limit_reached = j.limit_reached == true, other_machines = j.other_machines or 0,
 			project = project, project_label = label, web = (v.client or {}).platform == "web",
@@ -252,7 +245,5 @@ return ui.component{
 		search = function(st, a) st.query = a.value or "" end,
 		open = function(st, a) st.open = st.open == a.id and "" or a.id end,
 		reassign = function(st, a) st.reassign, st.original_group = st.reassign == a.id and "" or a.id, a.group end,
-		new = function(st, a) st.creating, st.seq, st.form_id = true, a.seq, st.form_id + 1 end,
-		close = function(st) st.creating = false end,
 	},
 }

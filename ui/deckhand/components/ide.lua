@@ -56,9 +56,9 @@ end
 -- New file, New folder and Rename: a name inside the project's folder (p.root), then the command.
 local function file_ops(p, st)
 	if p.root == "" then return false end
-	local undo = p.seq > st.trash_seq and p.undo and p.undo.path == st.trash_path and p.undo
+	local undo = p.undo and p.undo.seq > st.trash_seq and p.undo.path == st.trash_path and p.undo
 	local pasted = st.copied ~= "" and st.copied:match("[^/]+$")
-	local source = st.op == "rename" and st.from:sub(1, #p.root + 1) == p.root .. "/" and st.from
+	local source = (st.op == "rename" or st.op == "trash") and st.from:sub(1, #p.root + 1) == p.root .. "/" and st.from
 	local dest = source and (st.directory and source or source:match("^(.*)/")) or p.root
 	local bar = ui.row{key = "file_ops", gap = 3, wrap = true, role = "toolbar", label = "Project files",
 		ui.button{key = "new_file", h = 27, pad = {0, 5}, label = "File", icon = "new_file", fg = "hi", selected = st.op == "file", on_press = ui.intent("op", {op = "file"})},
@@ -71,7 +71,14 @@ local function file_ops(p, st)
 		undo and ui.button{key = "undo", label = "Undo Trash", h = 25, desc = undo.path,
 			on_press = ui.intent("undo", {id = undo.id})} or false,
 	}
-	if st.op == "" or (st.op == "rename" and not source) then return bar end
+	if st.op == "" or ((st.op == "rename" or st.op == "trash") and not source) then return bar end
+	if st.op == "trash" then
+		return ui.column{key = "file_ops_box", gap = 4, bar,
+			ui.text{key = "warning", "Move " .. source:sub(#p.root + 2) .. " to the Trash?", wrap = true},
+			ui.row{key = "confirm", gap = 4, wrap = true,
+				ui.button{key = "cancel_trash", label = "Cancel", on_press = ui.intent("op", {op = "rename"})},
+				ui.button{key = "confirm_trash", label = "Confirm Trash", tone = "error", on_press = ui.intent("trash", {path = source, seq = p.seq})}}}
+	end
 	local name = st.name:gsub("^/+", "")
 	local ok = name ~= "" and not name:find("%.%.")
 	local target = (p.root:gsub("/+$", "")) .. "/" .. name
@@ -85,7 +92,7 @@ local function file_ops(p, st)
 			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy")},
 			ui.button{key = "duplicate", h = 25, label = "Duplicate", on_press = deck.act("fs_copy", {from = source, to = source, unique = true})},
 			ui.button{key = "reveal", h = 25, label = "Reveal in Finder", icon = "reveal", on_press = deck.act("reveal_in_finder", {path = source})},
-			ui.button{key = "trash", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("trash", {path = source, seq = p.seq})},
+			ui.button{key = "trash", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
 		} or false,
 		ui.row{key = "file_form", gap = 5, pad = 6, bg = "pop", radius = "radius.md", border = "line", wrap = true,
 			ui.field{key = "file_name", w = 220, value = st.name, bg = "bg_field", on_change = ui.intent("name"),
@@ -175,6 +182,9 @@ local function editor(d, st, p)
 	}
 end
 
+-- Retain the last restore handle across unrelated window replies. Only a
+-- confirmed trash of this exact path after the recorded sequence can use it.
+local undo
 return ui.component{
 	id = "deckhand.ide",
 	state = {schema = 1, defaults = {filter = "", find = "", doc = 0, tab = 0, source = false, outline = false, op = "", name = "", from = "", copied = "", directory = false, trash_path = "", trash_seq = 0}},
@@ -189,14 +199,14 @@ return ui.component{
 			end
 		end
 		local result = (v.window or {}).last_result or {}
-		local undo = result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
-		return {changes = (st.left_tab or fv.left_tab) == "changes", symbols = fv.outline_symbols or {},
-			show_ignored = fv.show_ignored == true, seq = result.seq or 0, undo = undo,
+		local restore = result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
+		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
+		return {symbols = fv.outline_symbols or {},
+			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
 			active = st.active_tab or 0, entries = fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
 	end,
 	render = function(p, st, ctx)
-		if p.changes then return ui.use("deckhand.changes", {key = "changes", grow = 1}) end
 		local cur
 		local tab = st.opened_from == p.active and st.tab ~= 0 and st.tab or p.active
 		for _, d in ipairs(p.docs) do if d.tab == tab then cur = d end end
@@ -209,7 +219,6 @@ return ui.component{
 		}
 	end,
 	compact = function(p, st, ctx)
-		if p.changes then return ui.use("deckhand.changes", {key = "changes", grow = 1}) end
 		local rows = {}
 		for _, d in ipairs(p.docs) do
 			rows[#rows + 1] = ui.button{key = "file:" .. d.tab, h = 27, pad = {0, 8}, icon = "file", w = "grow", clip = true, selected = p.active == d.tab, label = (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title),
@@ -244,7 +253,8 @@ return ui.component{
 		outline = function(st) st.outline = not st.outline end,
 		-- New file / New folder (again, or Cancel: closed); a file's right-click: Rename
 		op = function(st, a)
-			if a.op == "" or st.op == a.op then st.op = "" else st.op, st.name, st.from = a.op, "", "" end
+			if a.op == "trash" or a.op == "rename" then st.op = a.op
+			elseif a.op == "" or st.op == a.op then st.op = "" else st.op, st.name, st.from = a.op, "", "" end
 		end,
 		rename = function(st, a) st.op, st.from, st.name, st.directory = "rename", a.path or "", a.rel or "", a.dir == true end,
 		name = function(st, a) st.name = a.value or "" end,

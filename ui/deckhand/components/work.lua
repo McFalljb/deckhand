@@ -26,7 +26,7 @@ local HARNESS = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Anti
 local MODES = {{id = "sessions", label = "Sessions"}, {id = "ide", label = "IDE"}, {id = "jobs", label = "Jobs"}, {id = "tools", label = "Tools"}}
 -- the layout's left tab each mode is, and back (settings, the old tab, shows Sessions)
 local TAB_OF = {sessions = "sessions", ide = "files", jobs = "jobs", tools = "tools"}
-local MODE_OF = {sessions = "sessions", files = "ide", changes = "ide", jobs = "jobs", tools = "tools", settings = "sessions"}
+local MODE_OF = {sessions = "sessions", files = "ide", jobs = "jobs", tools = "tools", settings = "sessions"}
 
 -- What a tab is called in the strip: its harness for an agent tab, else its kind.
 local function kind_label(t)
@@ -175,13 +175,8 @@ local function comment_list(t, st)
 	return ui.column{key = "comment_list_rows", gap = 2, role = "list", label = "Pending comments", table.unpack(rows)}
 end
 
-local function alerts(p, t)
+local function alerts(t)
 	local rows = {}
-	if (p.lost or (t and t.holder_lost)) and not p.web then
-		rows[#rows + 1] = ui.row{key = "holder", gap = 8, align = "center", wrap = true,
-			ui.text{key = "lost", "Session holder disconnected", tone = "waiting", grow = 1},
-			ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}}
-	end
 	local held = t and t.held_texts or {}
 	if (held.count or 0) > 0 then
 		local who = (held.who or "") ~= "" and held.who or "Atlas"
@@ -210,7 +205,7 @@ local function strip(p, st, compact)
 		if t.id == p.active then focused = t end
 	end
 	if p.session == 0 then
-		return alerts(p, nil) or ui.text{key = "strip_empty", "No session: start one from the Bridge", pad = {8, 14}, tone = "muted"}
+		return ui.text{key = "strip_empty", "No session: start one from the Bridge", pad = {8, 14}, tone = "muted"}
 	end
 	local new = {}
 	for _, k in ipairs({"shell", "claude", "codex", "agy", "copilot", "browser", "changes"}) do
@@ -218,9 +213,11 @@ local function strip(p, st, compact)
 			on_press = ui.intent("new_tab", {kind = k, session = p.session})}
 	end
 	new[#new + 1] = ui.menu_item{key = "new:app", label = "App tab…", icon = "deck", on_press = ui.intent("app_form")}
-	for _, k in ipairs({"pi", "editor", "markdown"}) do
+	new[#new + 1] = ui.menu_item{key = "new:pi", label = "New pi session", icon = ICON.pi,
+		on_press = ui.intent("new_tab", {kind = "pi", project = p.project_id})}
+	for _, k in ipairs({"editor", "markdown"}) do
 		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = KIND[k], icon = ICON[k],
-			on_press = ui.intent("new_tab", {kind = k, session = p.session, project = p.project_id, cwd = p.cwd})}
+			on_press = ui.intent("new_tab", {kind = k, session = p.session})}
 	end
 	local open_file = st.file_kind ~= "" and st.file_session == p.session and ui.row{key = "open_file", gap = 6, pad = 6,
 		ui.field{key = "path", grow = 1, value = st.path, placeholder = KIND[st.file_kind] .. " · path relative to this session",
@@ -244,7 +241,7 @@ local function strip(p, st, compact)
 				tab_tools(focused, p, st, compact),
 			},
 			st.new_open and ui.menu{key = "new_menu", on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
-			alerts(p, focused), open_file, app,
+			alerts(focused), open_file, app,
 			tab_menu(p, st),
 			handoff_menu(focused, st),
 			comment_list(focused, st),
@@ -262,7 +259,7 @@ local function strip(p, st, compact)
 		tab_menu(p, st),
 		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
-		alerts(p, focused), open_file, app,
+		alerts(focused), open_file, app,
 		comment_list(focused, st),
 	}
 end
@@ -285,11 +282,12 @@ local function address(p)
 		ui.text{key = "session_title", p.title, weight = "semibold", w = "grow", clip = true},
 		p.checkout and ui.button{key = "checkout", icon = "branch", label = p.checkout, h = 27, max_w = 150, clip = true, tone = "secondary",
 			on_press = ui.intent("checkouts")} or false,
-		controls and ui.button{key = "split_right", icon = "chevron_right", label = "Split right", clip = true, w = 28,
+		controls and ui.button{key = "split_right", label = "Split right", desc = "Add a pane to the right", h = 27, pad = {0, 5},
 			on_press = deck.act("split_pane", {direction = "right"})} or false,
-		controls and ui.button{key = "split_down", icon = "chevron_down", label = "Split down", clip = true, w = 28,
+		controls and ui.button{key = "split_down", label = "Split down", desc = "Add a pane below", h = 27, pad = {0, 5},
 			on_press = deck.act("split_pane", {direction = "down"})} or false,
-		controls and ui.button{key = "zoom", icon = "eye", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", clip = true, w = 28,
+		controls and ui.button{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", h = 27, pad = {0, 5},
+			desc = p.zoomed ~= 0 and "Show all panes" or "Zoom the focused pane",
 			disabled = p.panes < 2 and p.zoomed == 0, selected = p.zoomed ~= 0, on_press = deck.act("zoom_pane", {})} or false,
 	}
 end
@@ -313,7 +311,10 @@ end
 local function view(p, st, compact)
 	local modes = {}
 	local cur = MODE_OF[p.left_tab] or "sessions"
-	if p.home and cur == "sessions" then return ui.column{key = "work", address(p)} end
+	local holder = p.lost and not p.web and ui.row{key = "holder", role = "alert", pad = {5, 12}, bg = "pop", gap = 8, align = "center", wrap = true,
+		ui.text{key = "lost", "Session holder disconnected", tone = "waiting", grow = 1},
+		ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}} or false
+	if p.home and cur == "sessions" then return ui.column{key = "work", address(p), holder} end
 	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck"}
 	for _, m in ipairs(MODES) do
 		local n = p.counts[m.id]
@@ -323,7 +324,7 @@ local function view(p, st, compact)
 			on_press = ui.intent("mode", {mode = m.id, left_tab = p.left_tab})}
 	end
 	return ui.column{key = "work", bg = "rail",
-		not compact and address(p) or false,
+		not compact and address(p) or false, holder,
 		not compact and ui.separator{key = "address_line"} or false,
 		st.checkouts and worktrees(p) or false,
 		ui.tabs{key = "modes", label = "Work modes", pad = compact and 4 or {4, 14}, gap = 4, bg = "rail", table.unpack(modes)},
@@ -343,11 +344,11 @@ return ui.component{
 	select = function(v)
 		local st, tv, pv, fv = v.status or {}, v.tabs or {}, v.panes or {}, v.files or {}
 		local cur = st.current_session or 0
-		local tabs, changes = {}, false
+		local tabs, changes, lost = {}, false, st.holder_lost
 		for _, t in ipairs(tv.items or {}) do
 			if t.session == cur then
 				tabs[#tabs + 1] = t
-				if t.id == st.active_tab then changes = t.kind == "changes" end
+				if t.id == st.active_tab then changes, lost = t.kind == "changes", lost or t.holder_lost end
 			end
 		end
 		local leaves, zoomed, pane_ids = {}, 0, {}
@@ -361,19 +362,19 @@ return ui.component{
 		end
 		local ws, project = v.workspaces or {}, cur == 0 and "Deckhand" or "Chats"
 		local project_id = st.session_project or ws.selected or 0
-		local dock, cwd, checkout
+		local dock, checkout
 		for _, x in ipairs(ws.items or {}) do
-			if x.id == project_id then project, cwd = (x.name or "") ~= "" and x.name or x.label or project, x.cwd end
+			if x.id == project_id then project = (x.name or "") ~= "" and x.name or x.label or project end
 		end
-		for _, d in ipairs(ws.docks or {}) do if d.project == ws.selected and (d.project or 0) ~= 0 then dock = d.name end end
+		for _, d in ipairs(ws.docks or {}) do if d.project == project_id and (d.project or 0) ~= 0 then dock = d.name end end
 		for _, w in ipairs(fv.worktrees or {}) do
-			if w.current then checkout, cwd = (w.branch or "") ~= "" and w.branch or "Detached HEAD", w.path end
+			if w.current then checkout = (w.branch or "") ~= "" and w.branch or "Detached HEAD" end
 		end
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
 			project = project, right = st.right_open ~= false,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
-			changes = changes, lost = st.holder_lost, home = st.home_open, dock = dock, web = (v.client or {}).platform == "web",
-			project_id = project_id, cwd = cwd, trees = fv.worktrees or {},
+			changes = changes, lost = lost, home = st.home_open, dock = dock, web = (v.client or {}).platform == "web",
+			project_id = project_id, trees = fv.worktrees or {},
 			checkout = checkout or (fv.checkout_names or {})[1] or (#(fv.worktrees or {}) > 0 and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
 			counts = {sessions = st.session_count, jobs = tv.job_count, tools = #(((v.tools or {}).catalog or {}).items or {})},
 			pane_ids = pane_ids, left_tab = st.left_tab or fv.left_tab or "sessions"}
@@ -393,9 +394,7 @@ return ui.component{
 		new_tab = function(st, a)
 			st.new_open = false
 			local k, session = a.kind, a.session
-			if k == "pi" then
-				if (a.cwd or "") ~= "" then deck.actions.dispatch(deck.act("pi_tab_open", {cwd = a.cwd}))
-				else deck.actions.dispatch(deck.act("new_chat", {project_id = a.project})) end
+			if k == "pi" then deck.actions.dispatch(deck.act("new_chat", {project_id = a.project}))
 			elseif k == "editor" or k == "markdown" then st.file_kind, st.path, st.file_session = k, "", session
 			elseif k == "shell" then deck.actions.dispatch(deck.act("new_shell_tab", {session = session}))
 			elseif k == "browser" then deck.actions.dispatch(deck.act("browser_open", {session = session, url = "about:blank"}))

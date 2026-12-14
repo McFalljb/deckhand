@@ -198,8 +198,8 @@ local function header(p)
 		sub = sub .. " · " .. a.harness .. (status and (" · " .. status) or "")
 	end
 	local n = p.unread + #p.confirmations + p.waiting
-	local fill = p.mode == "atlas" and "atlas_bg" or (p.mode == "dock" and "dock_bg" or nil)
-	local fg = p.mode == "atlas" and "atlas_accent" or (p.mode == "dock" and "dock_accent" or nil)
+	local fill = p.mode == "atlas" and "atlas_bg" or (p.dock and "dock_bg" or nil)
+	local fg = p.mode == "atlas" and "atlas_accent" or (p.dock and "dock_accent" or nil)
 	return ui.row{key = "header", h = 46, pad = {6, 14}, gap = 6, bg = fill, align = "center",
 		ui.column{key = "address", w = "grow", gap = 1,
 			ui.text{key = "title", p.title, fg = fg, weight = "semibold"},
@@ -244,15 +244,14 @@ end
 
 local function workspace_details(p)
 	local rows = {}
-	if p.mode == "dock" then
-		rows[1] = ui.text{key = "name", p.dock.name, weight = "semibold", wrap = true}
-		rows[2] = ui.text{key = "folders", "FOLDERS", tone = "muted"}
+	if p.dock then
+		rows[1] = ui.text{key = "name", "Dry Dock · " .. p.dock.name, weight = "semibold", fg = "dock_accent", wrap = true}
 		for _, r in ipairs(p.dock.resources or {}) do
-			rows[#rows + 1] = ui.column{key = "folder:" .. r.alias, gap = 6, pad = 10, bg = "dock_bg", border = "dock_line", radius = "radius.md",
+			rows[#rows + 1] = ui.column{key = "folder:" .. r.alias, gap = 3, pad = 6, bg = "dock_bg", border = "dock_line", radius = "radius.md",
 				ui.row{key = "head", align = "center", gap = 5,
 					ui.text{key = "alias", r.alias .. "/", weight = "semibold", grow = 1, clip = true},
 					ui.badge{key = "method", r.method, fg = "dock_accent", bg = "dock_sel"}},
-				r.source and ui.text{key = "source", r.source, wrap = true, tone = "secondary"} or false,
+				(r.source or "") ~= "" and ui.text{key = "source", r.source, clip = true, tone = "secondary"} or false,
 				r.live_write and ui.text{key = "warning", r.live_write_warning or "Changes affect the original.", tone = "waiting", wrap = true} or false}
 		end
 		rows[#rows + 1] = ui.button{key = "tools", label = "Tools · " .. p.tools_on, fg = "dock_accent", on_press = deck.act("set_left_tab", {tab = "tools", keep_layout = true})}
@@ -280,7 +279,7 @@ end
 
 local function sections(p, st, s, counts, compact)
 	if p.mode == "jobs" then return {job_details(p)} end
-	if p.mode == "dock" or p.mode == "files" or p.mode == "tools" then return {workspace_details(p)} end
+	if p.mode == "files" or p.mode == "tools" then return {workspace_details(p)} end
 	if st.section ~= "" and st.session == p.session and s[st.section] then
 		return {ui.column{key = "drill", gap = 8, pad = {10, 0},
 			ui.button{key = "back", label = "← Back", fg = "hi", on_press = ui.intent("drill", {})},
@@ -311,6 +310,7 @@ local function sections(p, st, s, counts, compact)
 	add("crew", s.crew, ui.text{key = "crew", #crew > 0 and table.concat(crew, " · ") or tostring(counts.crew), tone = counts.waiting > 0 and "waiting" or "accent"})
 	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), tone = "muted"})
 	add("panels", s.panels)
+	if p.dock then kids[#kids + 1] = workspace_details(p) end
 	if compact then add("usage", usage_rows(p)) end
 	add("context", context_rows(p))
 	add("notices", notices(p))
@@ -342,17 +342,21 @@ local function pick(v)
 		project = tl.project.label or ""
 		for _, t in ipairs((tl.catalog or {}).items or {}) do if t.here and t.here.on then on = on + 1 end end
 	end
-	if project == "" then
-		for _, x in ipairs((v.workspaces or {}).items or {}) do if x.id == st.session_project then project = x.label or "" end end
-	end
-	local ws, files = v.workspaces or {}, v.files or {}
-	local mode = st.left_tab or files.left_tab or "sessions"
+	local cur_project = st.session_project or 0
+	local mode = st.left_tab or "sessions"
+	if mode == "sessions" and st.home_open then mode, project = "atlas", "Atlas" end
+	local files = mode == "files" and v.files or {}
 	local jobs = mode == "jobs" and v.jobs or {}
 	local dock, doc, job, host
 	host = "This Mac"
-	for _, d in ipairs(ws.docks or {}) do if d.project == ws.selected and (d.project or 0) ~= 0 then dock = d end end
-	if mode == "sessions" then
-		if st.home_open then mode, project = "atlas", "Atlas" elseif dock then mode = "dock" end
+	if mode == "tools" or (mode == "sessions" and cur ~= 0 and cur_project ~= 0) then
+		local ws = v.workspaces or {}
+		if project == "" then
+			for _, x in ipairs(ws.items or {}) do if x.id == cur_project then project = x.label or "" end end
+		end
+		if mode == "sessions" then
+			for _, d in ipairs(ws.docks or {}) do if d.project == cur_project then dock = d; break end end
+		end
 	elseif mode == "files" then
 		for _, d in ipairs((v.docs or {}).items or {}) do if d.tab == st.active_tab then doc = d end end
 	elseif mode == "jobs" then
@@ -360,9 +364,9 @@ local function pick(v)
 			if not job or (j.last_status == "needs_you" and job.last_status ~= "needs_you") then job = j end
 			if j.running then job = j; break end
 		end
-		for _, m in ipairs(ws.machines or {}) do if job and m.no == job.machine then host = m.name end end
+		if job and (job.machine or 0) ~= 0 then host = "Machine " .. job.machine end
 	end
-	local titles = {jobs = "Job details", atlas = "Atlas status", dock = "Dry Dock", files = "Document", tools = "Workspace details"}
+	local titles = {jobs = "Job details", atlas = "Atlas status", files = "Document", tools = "Workspace details"}
 	return {mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},

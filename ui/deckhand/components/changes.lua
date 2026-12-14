@@ -1,5 +1,4 @@
--- The same controls above a session's diff and in IDE › Changes. Drafts and
--- confirmations belong to the selected checkout; a path can have two statuses.
+-- Drafts and confirmations belong to the selected checkout; a path can have two statuses.
 local function file_row(tab, f, staged, confirming)
 	local args = {tab_id = tab, path = f.path, status = f.status}
 	local key = tab .. ":" .. f.status .. ":" .. f.path
@@ -21,13 +20,19 @@ local function file_row(tab, f, staged, confirming)
 	}
 end
 
+-- Keep a hook refusal visible when the next window reply is unrelated.
+local reply = {seq = 0}
 return ui.component{
 	id = "deckhand.changes",
 	state = {schema = 1, defaults = {staged = false, confirming = "", messages = {}}},
 	select = function(v)
 		local f, s = v.files or {}, v.status or {}
+		local result = (v.window or {}).last_result or {}
+		if result.command == "changes_commit" and (result.seq or 0) > reply.seq then
+			reply = {seq = result.seq, ok = result.ok, error = result.error}
+		end
 		return {changes = f.changes or {}, worktrees = f.worktrees or {}, session = s.current_session or 0,
-			ide = (s.left_tab or f.left_tab) == "changes", root = f.root}
+			web = (v.client or {}).platform == "web", seq = result.seq or reply.seq, reply = reply, root = f.root}
 	end,
 	render = function(p, st, ctx)
 		local c = p.changes
@@ -53,10 +58,13 @@ return ui.component{
 				end
 			end
 		end
+		local pending = st.commit_tab and p.reply.seq <= st.seq
+		local replied = st.commit_tab == tab and not pending
 		local message = st.messages[tostring(tab)] or ""
-		local ready = staged > 0 and message:find("%S") ~= nil and not c.loading and (c.error or "") == ""
+		if replied and p.reply.ok then message = "" end
+		local ready = not pending and staged > 0 and message:find("%S") ~= nil and not c.loading and (c.error or "") == ""
 		local compact = ctx.profile == "compact"
-		return ui.column{key = "changes", pad = compact and 6 or {8, 14}, gap = 6, bg = "rail", grow = p.ide and 1 or nil,
+		return ui.column{key = "changes", pad = compact and 6 or {8, 14}, gap = 6, bg = "rail",
 			ui.row{key = "head", gap = 8, align = "center", wrap = true,
 				ui.text{key = "title", "Changes", weight = "semibold"},
 				ui.text{key = "branch", c.branch or c.root or "", fg = "hi", grow = 1, clip = true},
@@ -68,18 +76,30 @@ return ui.component{
 			tab == 0 and p.session ~= 0 and ui.button{key = "open", label = "Open checkout changes", on_press = deck.act("changes_open", {session = p.session, path = p.root})} or false,
 			(c.error or "") ~= "" and ui.text{key = "error", c.error, wrap = true, tone = "error"} or false,
 			c.loading and ui.text{key = "loading", "Checking changes…", tone = "muted"} or false,
-			#rows > 0 and ui.scroll{key = "files", gap = 5, grow = p.ide and 1 or nil, max_h = not p.ide and (compact and 140 or 186) or nil, table.unpack(rows)}
+			#rows > 0 and ui.scroll{key = "files", gap = 5, max_h = compact and 140 or 186, table.unpack(rows)}
 				or ui.text{key = "empty", tab == 0 and "Select a checkout" or "No files in this group", tone = "muted"},
+			replied and not p.reply.ok and ui.text{key = "commit_error", p.reply.error, wrap = true, tone = "error"} or false,
 			tab ~= 0 and ui.row{key = "commit_bar", gap = 6,
 				ui.field{key = "message", value = message, grow = 1, bg = "bg_field", placeholder = "Commit message", on_change = ui.intent("message", {tab = tab})},
 				ui.button{key = "commit", label = "Commit", bg = "hi", fg = "text_on_accent", disabled = not ready,
-					on_press = ready and deck.act("changes_commit", {tab_id = tab, message = message}) or nil},
+					on_press = ready and ui.intent("commit", {tab = tab, message = message, seq = p.seq, web = p.web}) or nil},
 			} or false,
 		}
 	end,
 	intents = {
 		filter = function(st, a) st.staged, st.confirming = a.staged, "" end,
-		message = function(st, a) st.messages[tostring(a.tab)] = a.value or "" end,
+		message = function(st, a)
+			if st.commit_tab == a.tab then st.commit_tab = nil end
+			st.messages[tostring(a.tab)] = a.value or ""
+		end,
+		commit = function(st, a)
+			-- Render is read-only. Retire the previous successful draft before
+			-- tracking a submission for a different checkout.
+			if st.commit_tab and reply.seq > st.seq and reply.ok then st.messages[tostring(st.commit_tab)] = nil end
+			if a.web then st.messages[tostring(a.tab)] = nil
+			else st.commit_tab, st.seq = a.tab, a.seq end
+			deck.actions.dispatch(deck.act("changes_commit", {tab_id = a.tab, message = a.message}))
+		end,
 		discard = function(st, a) st.confirming = a.key or "" end,
 		confirm = function(st, a)
 			st.confirming = ""

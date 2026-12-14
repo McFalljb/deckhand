@@ -35,6 +35,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import jg "../jsonguard"
@@ -1149,6 +1150,40 @@ ui_vm_module_strings :: proc(vm: ^UI_VM, module, field: string, allocator := con
 		lua_pop(L, 1)
 	}
 	return out, true
+}
+
+// The names of the functions a module finds on one of the API tables ("ui", "deck", "deck.ui",
+// "deck.actions", "deck.timer"): every key of the table behind the read-only proxy whose value is
+// a function, sorted (allocator's). What is really registered, for api_contract_test.
+ui_vm_api_functions :: proc(vm: ^UI_VM, table: string, allocator := context.allocator) -> (out: []string, ok: bool) {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	// the proxy on the top -> the table behind it (its metatable's __index)
+	backing :: proc(L: ^State) -> bool {
+		if lua_type(L, -1) != LUA_TUSERDATA || lua_getmetatable(L, -1) == 0 do return false
+		lua_pushstring(L, "__index")
+		return lua_rawget(L, -2) == LUA_TTABLE
+	}
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_BASE)
+	parts := strings.split(table, ".", context.temp_allocator)
+	for p in parts {
+		lua_push_odin_string(L, p)
+		lua_rawget(L, -2)
+		if !backing(L) do return nil, false
+	}
+	t := lua_gettop(L)
+	names := make([dynamic]string, allocator)
+	lua_pushnil(L)
+	for lua_next(L, t) != 0 {
+		if lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TFUNCTION {
+			s, _ := lua_to_odin_string(L, -2)
+			append(&names, strings.clone(s, allocator))
+		}
+		lua_pop(L, 1)
+	}
+	slice.sort(names[:])
+	return names[:], true
 }
 
 ui_vm_component_info_free :: proc(info: ^UI_Component_Info, allocator := context.allocator) {

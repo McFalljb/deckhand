@@ -127,7 +127,8 @@ package_read_user :: proc(p: ^Package, data_dir: string) -> string {
 
 // Adds every mod's UI files: <mods_root>/<id>/ui/**.lua as "mods/<id>/…" (provider <id>, trust
 // Mod; W01 §3.1). A mod without a ui/ folder (its init.lua hooks only) adds nothing; an id that
-// is not [a-z0-9._-] or names the bundled or user provider is skipped. Which mods are approved
+// is not [a-z0-9._-] or names the bundled or user provider, or a mod or ui folder that is a link,
+// is skipped. Which mods are approved
 // and enabled is the core's to decide (it passes only those): this reads what is there.
 package_read_mods :: proc(p: ^Package, mods_root: string) -> string {
 	root := strings.trim_right(mods_root, "/")
@@ -150,8 +151,10 @@ package_read_mods :: proc(p: ^Package, mods_root: string) -> string {
 	posix.closedir(d)
 	slice.sort(ids[:])
 	for id in ids {
+		// <root>/<id> and <root>/<id>/ui: real folders, never a link (lstat each level)
 		dir := fmt.tprintf("%s/%s/ui", root, id)
 		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(fmt.tprintf("%s/%s", root, id), context.temp_allocator), &st) != .OK || !posix.S_ISDIR(st.st_mode) do continue
 		if posix.lstat(strings.clone_to_cstring(dir, context.temp_allocator), &st) != .OK || !posix.S_ISDIR(st.st_mode) do continue
 		err := package_read_dir(p, dir, fmt.tprintf("%s/%s", MODS_PREFIX, id), 1, proc(rel: string) -> (string, uiir.Trust) {
 			rest := rel[len(MODS_PREFIX) + 1:]

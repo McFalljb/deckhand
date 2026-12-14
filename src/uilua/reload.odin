@@ -77,15 +77,25 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		return nil
 	}
 
+	// A host_load trial: a user or mod file that fails to load is blamed and skipped, so one
+	// trial finds every such file (the trial still fails: the next one leaves them out).
+	probe_skip :: proc(h: ^Host, f: ^Package_File, diags: ^[dynamic]Diag, component, text: string) -> bool {
+		if !h.probing || f.trust == .Bundled do return false
+		host_diag(diags, f.provider, component, f.path, 0, DIAG_ERROR, text)
+		probe_blame(h, f.provider, component, f.path, diags[:])
+		return true
+	}
+	skipped := false
+
 	files := make([dynamic]^Package_File, context.temp_allocator)
 	for &f in pkg.files do if f.path == API_FILE do append(&files, &f)
 	untrusted := false
+	left_out := make([dynamic]^Package_File, context.temp_allocator)
 	for &f in pkg.files {
 		if f.path == API_FILE do continue
 		if f.trust != .Bundled && (h.safe_mode || h.quarantined[f.provider]) do continue
-		if ex, has := h.excluded[f.path]; has && f.trust != .Bundled {
-			// host_load left it out: say why every generation, and that the file is untouched
-			host_diag(diags, f.provider, ex.component, f.path, ex.line, DIAG_ERROR, fmt.tprintf("%s (not loaded: the bundled component stands in; %s is unchanged on disk)", ex.text, f.path))
+		if f.path in h.excluded && f.trust != .Bundled {
+			append(&left_out, &f) // said below, once the components are known
 			continue
 		}
 		if why := provider_refusal(pkg, &f); why != "" {
@@ -120,21 +130,26 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		vi := f.trust == .Bundled ? VM_BUNDLED : VM_UNTRUSTED
 		vm := g.vms[vi]
 		if e := lua.ui_vm_load(vm, f.path, f.source, f.provider, f.path, context.temp_allocator); e != "" {
+			if !vm.oom && probe_skip(h, f, diags, "", e) {skipped = true; continue}
 			return fail(h, g, diags, f.provider, "", f.path, e)
 		}
 		// ui.component{api = N} (or a theme's api): written for another UI API revision
 		if api, has := lua.ui_vm_module_int(vm, f.path, "api"); has && api != uiir.API_REVISION {
-			return fail(h, g, diags, f.provider, default_id(f.path, f.provider), f.path, fmt.tprintf("%s:1: incompatible api_version: written for UI API %d, this host speaks %d (update the file to API %d)", f.path, api, uiir.API_REVISION, uiir.API_REVISION))
+			id := default_id(f.path, f.provider)
+			text := fmt.tprintf("%s:1: incompatible api_version: written for UI API %d, this host speaks %d (update the file to API %d)", f.path, api, uiir.API_REVISION, uiir.API_REVISION)
+			if probe_skip(h, f, diags, id, text) {skipped = true; continue}
+			return fail(h, g, diags, f.provider, id, f.path, text)
 		}
 		switch lua.ui_vm_module_kind(vm, f.path) {
 		case .Component:
 			info, _ := lua.ui_vm_component_info(vm, f.path, context.temp_allocator)
 			id := info.id != "" ? info.id : default_id(f.path, f.provider)
-			for c in g.components do if c.id == id && c.trust == f.trust {
-				return fail(h, g, diags, f.provider, id, f.path, fmt.tprintf("%s: component %s is defined twice (also in %s)", f.path, id, c.file))
-			}
-			if !info.has_render {
-				return fail(h, g, diags, f.provider, id, f.path, fmt.tprintf("%s: component %s has no render function", f.path, id))
+			twice := ""
+			for c in g.components do if c.id == id && c.trust == f.trust do twice = fmt.tprintf("%s: component %s is defined twice (also in %s)", f.path, id, c.file)
+			if twice == "" && !info.has_render do twice = fmt.tprintf("%s: component %s has no render function", f.path, id)
+			if twice != "" {
+				if probe_skip(h, f, diags, id, twice) {skipped = true; continue}
+				return fail(h, g, diags, f.provider, id, f.path, twice)
 			}
 			if len(g.components) >= MAX_COMPONENTS do return fail(h, g, diags, f.provider, id, f.path, fmt.tprintf("%s: too many components (over %d)", f.path, MAX_COMPONENTS))
 			append(&g.components, Component{strings.clone(id), strings.clone(f.path), strings.clone(f.provider), strings.clone(f.path), strings.clone(info.slot), f.trust, info.order, info.has_state, vi})
@@ -144,8 +159,14 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 			if id in g.themes do return fail(h, g, diags, f.provider, "", f.path, fmt.tprintf("%s: theme %s is defined twice", f.path, id))
 			g.themes[strings.clone(id)] = {strings.clone(f.path), vi}
 		case .None, .Value:
-			return fail(h, g, diags, f.provider, "", f.path, fmt.tprintf("%s: returns neither ui.component{{...}} nor a theme", f.path))
+			text := fmt.tprintf("%s: returns neither ui.component{{...}} nor a theme", f.path)
+			if probe_skip(h, f, diags, "", text) {skipped = true; continue}
+			return fail(h, g, diags, f.provider, "", f.path, text)
 		}
+	}
+	if skipped {
+		generation_destroy(h, g)
+		return nil
 	}
 	trust_of :: proc(pkg: ^Package, provider: string) -> uiir.Trust {
 		for f in pkg.files do if f.provider == provider do return f.trust
@@ -167,6 +188,12 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		host_diag(diags, "", h.root, "", 0, DIAG_WARN, fmt.tprintf("no root component %s: %s instead", h.root, DEFAULT_ROOT))
 		delete(h.root)
 		h.root = strings.clone(DEFAULT_ROOT)
+	}
+	// what host_load left out: said every generation, with what stands in, and that the file is untouched
+	for f in left_out {
+		ex := h.excluded[f.path]
+		instead := has_bundled(g, ex.component) ? "the bundled component stands in" : "not shown meanwhile, no bundled component stands in"
+		host_diag(diags, f.provider, ex.component, f.path, ex.line, DIAG_ERROR, fmt.tprintf("%s (not loaded: %s; %s is unchanged on disk)", ex.text, instead, f.path))
 	}
 
 	// providers: the bundled one first, then in path order; each hashed over its files
@@ -269,10 +296,11 @@ host_reload :: proc(h: ^Host, pkg: ^Package) -> bool {
 @(private)
 reload_once :: proc(h: ^Host, pkg: ^Package) -> bool {
 	context.allocator = h.allocator
-	h.reloads += 1
+	if !h.probing do h.reloads += 1 // a host_load trial counts when it commits
 	if pkg != nil {
 		if h.has_pkg do package_destroy(&h.pkg)
 		h.pkg, h.has_pkg = package_clone(pkg, h.allocator), true
+		excluded_prune(h)
 	}
 	if !h.has_pkg do return false
 	cand_diags := make([dynamic]Diag)
@@ -286,10 +314,7 @@ reload_once :: proc(h: ^Host, pkg: ^Package) -> bool {
 		if !h.profiles[p].active do continue
 		t, err, failed, inst := compose(h, g, u8(p), h.profiles[p].gen + 1, &cand_diags)
 		if err != "" || len(failed) > 0 {
-			if h.probing do for f in failed do if f.trust != .Bundled {
-				probe_blame(h, f.provider, f.id, f.file, cand_diags[:])
-				break
-			}
+			if h.probing do for f in failed do if f.trust != .Bundled do probe_blame(h, f.provider, f.id, f.file, cand_diags[:])
 			if err != "" do host_diag(&cand_diags, "", h.root, "", 0, DIAG_ERROR, fmt.tprintf("the new tree does not validate: %s", err))
 			else {uiir.tree_destroy(&t); inst_free(h, &inst)}
 			ok = false
@@ -298,12 +323,12 @@ reload_once :: proc(h: ^Host, pkg: ^Package) -> bool {
 		trees[p], insts[p], made[p] = t, inst, true
 	}
 	if !ok {
-		h.reload_failures += 1
+		if !h.probing do h.reload_failures += 1
 		for p in 0 ..< len(trees) do if made[p] {uiir.tree_destroy(&trees[p]); inst_free(h, &insts[p])}
 		if g != nil do generation_destroy(h, g)
 		if h.probing {
 			// host_load's trial: keep the blame (a load failure names its file), touch nothing else
-			if h.probe.file == "" do for d in cand_diags do if d.level == DIAG_ERROR && probe_untrusted(h, d.file) && d.file not_in h.excluded {
+			if len(h.probes) == 0 do for d in cand_diags do if d.level == DIAG_ERROR && probe_untrusted(h, d.file) && d.file not_in h.excluded {
 				probe_blame(h, d.provider, d.component, d.file, cand_diags[:])
 				break
 			}
@@ -322,6 +347,7 @@ reload_once :: proc(h: ^Host, pkg: ^Package) -> bool {
 		}
 		return false
 	}
+	if h.probing do h.reloads += 1
 	old := h.cur
 	h.cur = g
 	// what is said about a quarantined provider stays (why its code is out); the rest is the

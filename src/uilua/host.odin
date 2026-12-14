@@ -171,7 +171,7 @@ Host :: struct {
 	winners:      map[string]string, // component -> the provider the user pinned ("deckhand": the default)
 	excluded:     map[string]Excluded, // package path -> why host_load left that user or mod file out
 	probing:      bool, // host_load's trial reload: nothing counted or committed, the blame kept
-	probe:        Excluded, // that trial's blame (owned; file "": none)
+	probes:       [dynamic]Excluded, // that trial's blame: every user or mod file it found broken (owned)
 	composing:    ^Generation, // the generation compose is placing (the snapshot describes it)
 	compose_diags: ^[dynamic]Diag, // and its diagnostics
 	in_event:     bool, // an intent is running (a winner change waits for the caller's host_update)
@@ -180,6 +180,7 @@ Host :: struct {
 	ui_dir, data_dir, mods_dir: string, // where package paths live on this machine ("": unknown)
 	// counters (rule 5: the hard branches ran)
 	reloads, reload_failures, quarantines, late_failures, renders: int,
+	inspect_builds: int, // snapshots inspect_refresh built (only while a unit reads it)
 }
 
 host_init :: proc(h: ^Host, allocator := context.allocator) {
@@ -193,6 +194,7 @@ host_init :: proc(h: ^Host, allocator := context.allocator) {
 	h.chosen = make(map[string]string)
 	h.winners = make(map[string]string)
 	h.excluded = make(map[string]Excluded)
+	h.probes = make([dynamic]Excluded)
 	h.state_store = make(map[string]Stored_State)
 	h.effects = make([dynamic]Effect)
 	h.look = strings.clone(DEFAULT_LOOK)
@@ -224,7 +226,8 @@ host_destroy :: proc(h: ^Host) {
 	delete(h.winners)
 	excluded_clear(h)
 	delete(h.excluded)
-	excluded_free(h, h.probe)
+	probes_clear(h)
+	delete(h.probes)
 	delete(h.ui_dir)
 	delete(h.data_dir)
 	delete(h.mods_dir)
@@ -436,10 +439,24 @@ find_component :: proc(g: ^Generation, id: string, bundled_only := false) -> ^Co
 	return found
 }
 
-// The component placed as id: its override unless restored.
+// The component placed as id: the override the user pinned, else the bundled one when restored,
+// else its override (the last one loaded) or itself. Never nil for an id g has.
 @(private)
 resolve :: proc(h: ^Host, g: ^Generation, id: string) -> ^Component {
-	return find_component(g, id, bundled_only = h.restored[id])
+	if w, pinned := h.winners[id]; pinned && w != BUNDLED_PROVIDER {
+		for &c in g.components do if c.id == id && c.provider == w do return &c
+	}
+	if h.restored[id] {
+		if c := find_component(g, id, bundled_only = true); c != nil do return c
+	}
+	return find_component(g, id)
+}
+
+// Does g have a bundled component id (what a restore brings back)?
+@(private)
+has_bundled :: proc(g: ^Generation, id: string) -> bool {
+	c := find_component(g, id, bundled_only = true)
+	return c != nil && c.trust == .Bundled
 }
 
 @(private)
@@ -821,7 +838,7 @@ units_sweep :: proc(h: ^Host, g: ^Generation, profile: u8) {
 // Marks dirty every unit whose selectors changed since it rendered.
 @(private)
 invalidate :: proc(h: ^Host, g: ^Generation) {
-	inspect_refresh(h)
+	inspect_refresh(h, g)
 	for &m in g.units do for _, u in m {
 		if u.dirty do continue
 		for sel, rev in u.deps do if view_rev_of(h, sel) != rev {u.dirty = true; break}
@@ -932,8 +949,10 @@ host_quarantine :: proc(h: ^Host, provider: string) {
 	if h.has_pkg do host_reload(h, nil)
 }
 
-// Drops component id's override or replacement (deck.ui.restore).
+// Drops component id's override or replacement (deck.ui.restore); refused for an id with no
+// bundled component (nothing to restore).
 host_restore :: proc(h: ^Host, id: string) {
+	if h.cur != nil && !has_bundled(h.cur, id) do return
 	if !h.restored[id] do h.restored[strings.clone(id, h.allocator)] = true
 	if h.cur != nil do mark_all_dirty(h.cur)
 }
@@ -988,6 +1007,8 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 		json_str(&b, id)
 		strings.write_string(&b, `,"args":`)
 		strings.write_string(&b, args == "" ? "{}" : args)
+		strings.write_string(&b, `,"kind":`) // a native action is the client's, never a core command
+		json_str(&b, int(a.kind) < len(lua.UI_ACTION_KIND_NAMES) ? lua.UI_ACTION_KIND_NAMES[a.kind] : "")
 		fmt.sbprintf(&b, `,"provenance":{{"provider":`)
 		json_str(&b, uiir.str_get(t, t.providers[n.provider].id))
 		strings.write_string(&b, `,"component":`)

@@ -151,7 +151,8 @@ main :: proc() {
 		fmt.eprintln("deckhand-ui-host: --config-fd or --ui-dir is required")
 		os.exit(2)
 	}
-	loaded := uilua.host_reload(&hs.host, &pkg)
+	// host_load: a broken user or mod file is left out (with its diagnostic), the rest loads
+	loaded := uilua.host_load(&hs.host, &pkg)
 	uilua.package_destroy(&pkg)
 	if check_dir != "" {
 		for d in hs.host.diags do fmt.eprintfln("%s:%d: [%s %s] %s", d.file, d.line, d.provider, d.component, d.text)

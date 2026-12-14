@@ -3,7 +3,7 @@
 -- replacement), its slots and extensions and a status badge (Bundled, Modified, Added, Conflict,
 -- Error); a filter by component id or provider; the Conflict Chooser when two or more providers
 -- replace one component (pick the winner or Restore default: deck.ui.choose, an intent); and
--- the failed files with their exact error, file and line, and the bundled fallback in use.
+-- the failed files with their exact error, file and line, and the bundled fallback in use (if any).
 -- It reads deck.ui.inspect() (the bundled VM's read-only snapshot) and deck.view.client.
 -- Open source and Edit a copy work on this Mac's files: from a browser (web) they are off with
 -- "At your Mac", and the snapshot carries no local path there (nor on a phone).
@@ -61,7 +61,8 @@ local function component_row(p, c, compact)
 		(c.last_error or "") ~= "" and ui.text{key = "error", c.last_error, tone = "error", wrap = true},
 		N(ui.row, {key = "actions", gap = 4, wrap = true},
 			disk_button(p, "open", "Open source", c.path, deck.act("open_file", {path = c.path or ""})),
-			c.trust == "bundled" and not c.overridden and disk_button(p, "copy", "Edit a copy", c.override_path,
+			-- (not for a component calling what only bundled code may: its copy would not load)
+			c.copyable and not c.overridden and disk_button(p, "copy", "Edit a copy", c.override_path,
 				native("ui_edit_copy", {component = c.id})),
 			modified and ui.button{key = "restore", label = "Restore default", on_press = ui.intent("restore", {component = c.id})},
 			c.winner ~= "" and ui.button{key = "unpin", label = "Clear choice", on_press = ui.intent("choose", {component = c.id, provider = ""})}))
@@ -101,7 +102,7 @@ local function failures(p)
 				ui.badge{key = "provider", b.provider, tone = "muted"},
 			},
 			ui.text{key = "error", b.text, tone = "error", wrap = true},
-			ui.text{key = "fallback", "Using the bundled " .. b.component .. " meanwhile; your file is unchanged", tone = "secondary", wrap = true},
+			ui.text{key = "fallback", (b.fallback == "bundled" and ("Using the bundled " .. b.component .. " meanwhile") or "Not shown meanwhile") .. "; your file is unchanged", tone = "secondary", wrap = true},
 			disk_button(p, "open", "Open source", b.path, deck.act("open_file", {path = b.path or "", line = b.line})),
 		}
 	end

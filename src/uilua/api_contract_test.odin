@@ -170,6 +170,46 @@ api_lua_matches_the_odin :: proc(t: ^testing.T) {
 	testing.expect(t, list_diff(lua.UI_DECK_UI_NAMES[:], lua.UI_DECK_UI_NAMES[1:]) != "", "an extra deck.ui method is caught")
 }
 
+// The functions really registered on ui, deck, deck.ui, deck.actions and deck.timer (every key
+// of the tables behind the read-only proxies) are exactly what api.lua lists (and the Odin lists
+// it is checked against): nothing unlisted is registered, nothing listed is missing.
+@(test)
+api_runtime_tables_are_exactly_the_lists :: proc(t: ^testing.T) {
+	vm := api_vm(t)
+	defer lua.ui_vm_destroy(vm)
+	cvm, _ := lua.ui_vm_create({})
+	defer lua.ui_vm_destroy(cvm)
+	sorted :: proc(xs: []string) -> []string {
+		out := slice.clone(xs, context.temp_allocator)
+		slice.sort(out)
+		return out
+	}
+	ui_names := make([dynamic]string, context.temp_allocator)
+	for k in uiir.Node_Kind do if k != .None && k != .Slot do append(&ui_names, uiir.NODE_KIND_NAMES[k])
+	append(&ui_names, ..api_list(t, vm, "ui_functions"))
+	groups := [?]struct {
+		table: string,
+		want:  []string,
+	} {
+		{"ui", ui_names[:]},
+		{"deck", api_list(t, vm, "deck_functions")},
+		{"deck.ui", api_list(t, vm, "deck_ui")},
+		{"deck.actions", api_list(t, vm, "deck_actions")},
+		{"deck.timer", api_list(t, vm, "deck_timer")},
+	}
+	for g in groups {
+		got, ok := lua.ui_vm_api_functions(cvm, g.table, context.temp_allocator)
+		testing.expectf(t, ok, "%s is a table behind a proxy", g.table)
+		d := list_diff(got, sorted(g.want))
+		testing.expectf(t, d == "", "%s registers exactly what api.lua lists: %s", g.table, d)
+	}
+	// the bite: the enumeration sees a function added behind the lists' back
+	got, _ := lua.ui_vm_api_functions(cvm, "deck", context.temp_allocator)
+	testing.expect(t, list_diff(got, sorted(lua.UI_DECK_NAMES[1:])) != "", "an unlisted deck function is caught")
+	_, ok := lua.ui_vm_api_functions(cvm, "deck.nosuch", context.temp_allocator)
+	testing.expect(t, !ok, "no such table")
+}
+
 // Every function api.lua names exists in a component's VM, as a function (and nothing called
 // so is missing): ui.<ctor>, ui.<fn>, deck.<fn>, deck.ui.<fn>, deck.actions.<fn>, deck.timer.<fn>.
 @(test)

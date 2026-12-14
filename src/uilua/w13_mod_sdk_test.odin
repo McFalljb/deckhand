@@ -302,7 +302,9 @@ w13_broken_mods_keep_their_source :: proc(t: ^testing.T) {
 		testing.expectf(t, has_w13_diag(&h, w.path, w.line, "your file is unchanged") || has_w13_diag(&h, w.path, w.line, "unchanged on disk"), "%s: the diagnostic names file and line: %v", w.path, h.diags[:])
 	}
 	snap := inspect_snapshot_json(&h, false)
-	testing.expect(t, strings.count(snap, `"fallback":"bundled"`) == 3, "the snapshot lists the three, with the fallback")
+	// the fallback: the bundled sidebar stands in; oldmod.panel and boom.panel have no bundled one
+	testing.expectf(t, strings.count(snap, `"fallback":"bundled"`) == 1 && strings.count(snap, `"fallback":"none"`) == 2, "the snapshot lists the three, with their fallback: %s", snap)
+	testing.expect(t, has_w13_diag(&h, "user/overrides/deckhand.sidebar.lua", 4, "the bundled component stands in") && has_w13_diag(&h, "mods/oldmod/panel.lua", 1, "not shown meanwhile"), "the diagnostics say what stands in")
 	c, _ := w13_comp(&h, "deckhand.sidebar")
 	testing.expect(t, c.status == "error" && c.provider == BUNDLED_PROVIDER, "inspect: the sidebar's error, the bundled one in use")
 	// the files: byte for byte, after the load, an update and another load
@@ -359,7 +361,8 @@ w13_edit_ui_profiles_and_web :: proc(t: ^testing.T) {
 				testing.expectf(t, root != 0 && tr.nodes[root].kind == .Column, "%s: Edit UI renders", what)
 				testing.expectf(t, w13_key(tr, "conflict:deckhand.sidebar", "conflicts") != 0, "%s: the conflict", what)
 				testing.expectf(t, w13_key(tr, "broken:1", "failures") != 0 && w13_key(tr, "broken:2", "failures") != 0, "%s: the failed files (boom.panel is not placed by this root: it never renders, so it never fails)", what)
-				testing.expectf(t, w13_text(tr, "Using the bundled oldmod.panel meanwhile; your file is unchanged") != 0, "%s: the fallback said", what)
+				testing.expectf(t, w13_text(tr, "Not shown meanwhile; your file is unchanged") != 0 && w13_text(tr, "Using the bundled oldmod.panel meanwhile; your file is unchanged") == 0, "%s: no bundled oldmod.panel stands in, and that is said", what)
+				testing.expectf(t, w13_text(tr, "Using the bundled deckhand.sidebar meanwhile; your file is unchanged") != 0, "%s: the bundled sidebar stands in", what)
 				for badge in ([]string{"Bundled", "Error", "Added"}) { // (the sidebar's error outranks its conflict)
 					testing.expectf(t, w13_text(tr, badge, "components") != 0, "%s: a %s badge", what, badge)
 				}
@@ -480,4 +483,283 @@ w13_example_mods_compose :: proc(t: ^testing.T) {
 		host_destroy(&h)
 		package_destroy(&pkg)
 	}
+}
+
+// ---- Round-1 review fixes ----
+
+@(private = "file")
+MODX :: `deck.ui.extend("workspace.inspector", "modx.panel")
+return ui.component{id = "modx.panel", render = function() return ui.column{key = "c", ui.button{key = "rs", label = "restore", on_press = ui.intent("go")}} end,
+	intents = {go = function() deck.ui.restore("modx.panel") end}}`
+
+// Restoring a component with no bundled counterpart (deck.ui.restore from a mod, Restore
+// default, a saved pin) is refused: the component stays as it is, and nothing that inspects or
+// composes it ever finds no component.
+@(test)
+w13_restore_without_bundled :: proc(t: ^testing.T) {
+	dir := w13_dir("restore")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	w13_write(fmt.tprintf("%s/modx/ui/panel.lua", mods), MODX)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, "") do return
+	placed :: proc(t: ^testing.T, h: ^Host, what: string) {
+		host_update(h)
+		snap := inspect_snapshot_json(h, false)
+		c, ok := w13_comp(h, "modx.panel")
+		testing.expectf(t, ok && c.provider == "modx" && strings.contains(snap, `"id":"modx.panel","provider":"modx"`), "%s: modx.panel still stands for itself", what)
+		testing.expectf(t, w13_key(&h.profiles[0].tree, "rs") != 0, "%s: modx.panel still renders", what)
+		testing.expectf(t, !h.restored["modx.panel"] && "modx.panel" not_in h.winners, "%s: no restore recorded", what)
+		host_authoring_check(h)
+	}
+	placed(t, &h, "loaded")
+	tr := &h.profiles[0].tree
+	ok, err := host_event(&h, 0, tr.nodes[w13_key(tr, "rs")].id, "press")
+	testing.expectf(t, ok, "the mod's intent runs: %s", err)
+	placed(t, &h, "deck.ui.restore")
+	host_restore(&h, "modx.panel")
+	placed(t, &h, "host_restore")
+	testing.expect(t, !host_restore_default(&h, "modx.panel"), "Restore default: no bundled modx.panel")
+	placed(t, &h, "host_restore_default")
+	testing.expect(t, !host_set_override_winner(&h, "modx.panel", BUNDLED_PROVIDER), "pin deckhand: no bundled modx.panel")
+	placed(t, &h, "host_set_override_winner")
+	testing.expect(t, host_winners_load(&h, `{"modx.panel":"deckhand","deckhand.sidebar":"deckhand"}`), "the map loads")
+	testing.expect_value(t, host_winners_json(&h, context.temp_allocator), `{"deckhand.sidebar":"deckhand"}`)
+	placed(t, &h, "host_winners_load")
+	// a map loaded before any generation: the entry is kept (nothing to check it against) and
+	// is harmless once loaded
+	h2: Host
+	defer host_destroy(&h2)
+	w13_host(&h2, data, mods)
+	testing.expect(t, host_winners_load(&h2, `{"modx.panel":"deckhand"}`), "the map loads")
+	if w13_load(t, &h2, data, mods, "") {
+		host_update(&h2)
+		_ = inspect_snapshot_json(&h2, false)
+		c, cok := w13_comp(&h2, "modx.panel")
+		testing.expect(t, cok && c.provider == "modx" && w13_key(&h2.profiles[0].tree, "rs") != 0, "a stale pin never hides it")
+	}
+}
+
+@(private = "file")
+BROKEN_X :: "return ui.component{\n  render = function(\n"
+
+// host_load leaves out a broken mod; the mod is then removed and a plain host_reload of the new
+// package runs: nothing it left out stays behind, and picking a winner works (no assert).
+@(test)
+w13_reload_prunes_excluded :: proc(t: ^testing.T) {
+	dir := w13_dir("prune")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	w13_write(fmt.tprintf("%s/x/ui/a.lua", mods), BROKEN_X)
+	w13_write(fmt.tprintf("%s/moda/ui/side.lua", mods), MOD_A)
+	w13_write(fmt.tprintf("%s/modb/ui/side.lua", mods), MOD_B)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, "") do return
+	testing.expect(t, "mods/x/a.lua" in h.excluded, "x is left out")
+	os.remove_all(fmt.tprintf("%s/x", mods))
+	pkg := w13_pkg(t, data, mods, "")
+	defer package_destroy(&pkg)
+	testing.expect(t, host_reload(&h, &pkg), "the new package loads")
+	testing.expect_value(t, len(h.excluded), 0)
+	host_authoring_check(&h)
+	testing.expect(t, host_set_override_winner(&h, "deckhand.sidebar", "modb"), "pick modb")
+	testing.expect(t, w13_text(&h.profiles[0].tree, "side from modb") != 0, "modb renders")
+	host_authoring_check(&h)
+}
+
+@(private = "file")
+w13_dispatch :: proc(h: ^Host, action: string) -> string {
+	for e in h.effects do if e.kind == "deck.actions.dispatch" && strings.contains(e.json, fmt.tprintf(`"action":"%s"`, action)) do return e.json
+	return ""
+}
+
+// Edit UI's native buttons (Edit a copy, Reload UI, Leave safe mode) reach the client as native
+// actions, its Open source as a core command: the dispatch effect says which.
+@(test)
+w13_dispatch_keeps_the_action_kind :: proc(t: ^testing.T) {
+	dir := w13_dir("dispatch")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, W13_ROOT) do return
+	D :: PROFILE_DESKTOP
+	press :: proc(t: ^testing.T, h: ^Host, i: u32, what: string) {
+		testing.expectf(t, i != 0, "%s: the node is there", what)
+		if i == 0 do return
+		ok, err := host_event(h, D, h.profiles[D].tree.nodes[i].id, "press")
+		testing.expectf(t, ok, "%s: %s", what, err)
+	}
+	tr := &h.profiles[D].tree
+	press(t, &h, w13_key(tr, "go", "copy"), "Edit a copy")
+	press(t, &h, w13_key(tr, "go", "reload"), "Reload UI")
+	press(t, &h, w13_key(tr, "go", "open"), "Open source")
+	for a in ([]string{"ui_edit_copy", "ui_reload"}) {
+		e := w13_dispatch(&h, a)
+		testing.expectf(t, strings.contains(e, `"kind":"native"`), "%s is a native action: %s", a, e)
+	}
+	e := w13_dispatch(&h, "open_file")
+	testing.expectf(t, strings.contains(e, `"kind":"core"`), "open_file is a core command: %s", e)
+	host_effects_clear(&h)
+	// safe mode: Leave safe mode
+	h.safe_mode = true
+	if !w13_load(t, &h, data, mods, W13_ROOT) do return
+	press(t, &h, w13_key(&h.profiles[D].tree, "go", "leave"), "Leave safe mode")
+	e = w13_dispatch(&h, "ui_safe_mode_off")
+	testing.expectf(t, strings.contains(e, `"kind":"native"`), "ui_safe_mode_off is a native action: %s", e)
+}
+
+@(private = "file")
+MOD_M_SIDEBAR :: `return ui.component{id = "deckhand.sidebar", render = function() return ui.column{key = "m", ui.text{key = "who", "side from m"}} end}`
+@(private = "file")
+USER_SIDEBAR :: `return ui.component{id = "deckhand.sidebar", render = function() return ui.column{key = "u", ui.text{key = "who", "side from user"}} end}`
+
+// Two overrides of one component (the user's and a mod's): the pin decides which renders.
+@(test)
+w13_pin_picks_an_override :: proc(t: ^testing.T) {
+	dir := w13_dir("pinov")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	w13_write(fmt.tprintf("%s/ui/overrides/deckhand.sidebar.lua", data), USER_SIDEBAR)
+	w13_write(fmt.tprintf("%s/m/ui/sidebar.lua", mods), MOD_M_SIDEBAR)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, W13_ROOT) do return
+	for p in ([]string{"m", USER_PROVIDER, "m"}) {
+		testing.expectf(t, host_set_override_winner(&h, "deckhand.sidebar", p), "pin %s", p)
+		tr := &h.profiles[0].tree
+		want, other := fmt.tprintf("side from %s", p == "m" ? "m" : "user"), fmt.tprintf("side from %s", p == "m" ? "user" : "m")
+		testing.expectf(t, w13_text(tr, want, "nav") != 0 && w13_text(tr, other) == 0, "pin %s: %s renders", p, want)
+		c, _ := w13_comp(&h, "deckhand.sidebar")
+		testing.expectf(t, c.provider == p, "pin %s: inspect says %s", p, c.provider)
+		host_authoring_check(&h)
+	}
+	// and the pin survives a reload
+	if w13_load(t, &h, data, mods, W13_ROOT) do testing.expect(t, w13_text(&h.profiles[0].tree, "side from m", "nav") != 0, "the pin survives a reload")
+}
+
+// Several broken mod files: every file that fails to load is left out in one trial, the trials
+// are bounded, and the probes count no reload (one reload, no failure).
+@(test)
+w13_host_load_bounded_trials :: proc(t: ^testing.T) {
+	dir := w13_dir("trials")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	for i in 0 ..< 6 do w13_write(fmt.tprintf("%s/bad%d/ui/a.lua", mods, i), BROKEN_X)
+	w13_write(fmt.tprintf("%s/boom/ui/panel.lua", mods), BROKEN_RENDER)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, "") do return
+	testing.expect_value(t, len(h.excluded), 7)
+	testing.expectf(t, h.numbers == 3, "three trials (the load failures, the render failure, the commit): %d", h.numbers)
+	testing.expect_value(t, h.reloads, 1)
+	testing.expect_value(t, h.reload_failures, 0)
+	testing.expect(t, !h.safe_mode && h.fail_count == 0, "no failure counted")
+	for i in 0 ..< 6 do testing.expectf(t, fmt.tprintf("mods/bad%d/a.lua", i) in h.excluded, "bad%d is left out", i)
+}
+
+// A mod folder that is a link (mods/evil -> elsewhere) is never followed.
+@(test)
+w13_mods_link_refused :: proc(t: ^testing.T) {
+	dir := w13_dir("link")
+	defer os.remove_all(dir)
+	mods, outside := fmt.tprintf("%s/mods", dir), fmt.tprintf("%s/outside", dir)
+	w13_write(fmt.tprintf("%s/good/ui/a.lua", mods), `return ui.component{render = function() return ui.text{"a"} end}`)
+	w13_write(fmt.tprintf("%s/ui/b.lua", outside), `return ui.component{render = function() return ui.text{"b"} end}`)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(outside, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("%s/evil", mods), context.temp_allocator)) == .OK, "the link")
+	p: Package
+	defer package_destroy(&p)
+	testing.expect_value(t, package_read_mods(&p, mods), "")
+	paths := make([dynamic]string, context.temp_allocator)
+	for f in p.files do append(&paths, f.path)
+	testing.expectf(t, len(paths) == 1 && paths[0] == "mods/good/a.lua", "only the real mod: %v", paths[:])
+}
+
+// Edit a copy is offered only where the copy would load: not for Edit UI itself (it reads the
+// snapshot, which a user copy in the untrusted VM may not), and host_user_copy refuses it too.
+@(test)
+w13_edit_a_copy_only_when_it_loads :: proc(t: ^testing.T) {
+	dir := w13_dir("copyable")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, W13_ROOT) do return
+	e, _ := w13_comp(&h, "deckhand.edit_ui")
+	s, _ := w13_comp(&h, "deckhand.sidebar")
+	testing.expect(t, !e.copyable && s.copyable, "copyable: the sidebar, not Edit UI")
+	snap := inspect_snapshot_json(&h, false)
+	testing.expect(t, strings.contains(snap, `"id":"deckhand.edit_ui"`) && strings.contains(snap, `"copyable":false`) && strings.contains(snap, `"copyable":true`), "the snapshot says so")
+	tr := &h.profiles[0].tree
+	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.edit_ui") == 0, "no Edit a copy on Edit UI")
+	testing.expect(t, w13_key(tr, "copy", "comp:deckhand.sidebar") != 0, "Edit a copy on the sidebar")
+	path, created, err := host_user_copy(&h, "deckhand.edit_ui")
+	testing.expectf(t, !created && err != "" && path == "", "refused: %s", err)
+	testing.expect_value(t, w13_read(host_override_path(&h, "deckhand.edit_ui")), "<missing>")
+}
+
+// The snapshot is built only while a placed unit reads it: an unrelated update with no reader
+// builds nothing; with Edit UI placed it is built, and Edit UI follows what it says.
+@(test)
+w13_snapshot_is_lazy :: proc(t: ^testing.T) {
+	dir := w13_dir("lazy")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	for root in ([]string{"", W13_ROOT}) {
+		h: Host
+		w13_host(&h, data, mods)
+		if w13_load(t, &h, data, mods, root) {
+			before := h.inspect_builds
+			for i in 0 ..< 3 {
+				testing.expect(t, host_set_view(&h, "status", fmt.tprintf(`{{"active_tab":7,"n":%d}}`, i)), "a view")
+				host_update(&h)
+			}
+			if root == "" {
+				testing.expectf(t, h.inspect_builds == 0, "no reader: no snapshot built (%d)", h.inspect_builds)
+			} else {
+				testing.expectf(t, h.inspect_builds >= before + 3, "a reader: built every update (%d -> %d)", before, h.inspect_builds)
+				// what it says reaches Edit UI: a pin shows as the winner
+				w13_write(fmt.tprintf("%s/moda/ui/side.lua", mods), MOD_A)
+				w13_write(fmt.tprintf("%s/modb/ui/side.lua", mods), MOD_B)
+				if w13_load(t, &h, data, mods, root) {
+					testing.expect(t, w13_text(&h.profiles[0].tree, "None applies until you choose") != 0, "the conflict shows")
+					testing.expect(t, host_set_override_winner(&h, "deckhand.sidebar", "moda"), "pin moda")
+					testing.expect(t, w13_text(&h.profiles[0].tree, "Using moda") != 0, "Edit UI shows the pin")
+				}
+				os.remove_all(fmt.tprintf("%s/moda", mods))
+				os.remove_all(fmt.tprintf("%s/modb", mods))
+			}
+		}
+		host_destroy(&h)
+	}
+}
+
+// A copy whose write fails (a full disk) leaves no half-written file behind: the next Edit a
+// copy makes a whole one.
+@(test)
+w13_user_copy_write_failure :: proc(t: ^testing.T) {
+	dir := w13_dir("copyfail")
+	defer os.remove_all(dir)
+	data, mods := fmt.tprintf("%s/data", dir), fmt.tprintf("%s/mods", dir)
+	os.make_directory(data)
+	h: Host
+	defer host_destroy(&h)
+	w13_host(&h, data, mods)
+	if !w13_load(t, &h, data, mods, "") do return
+	user_copy_fault = true
+	path, created, err := host_user_copy(&h, "deckhand.sidebar")
+	user_copy_fault = false
+	testing.expectf(t, !created && strings.contains(err, "cannot write"), "the write fails: %v %s", created, err)
+	testing.expect_value(t, w13_read(path), "<missing>")
+	path, created, err = host_user_copy(&h, "deckhand.sidebar")
+	testing.expect(t, created && err == "", "the next copy is made")
+	testing.expect_value(t, w13_read(path), w13_read(UI_DIR + "/deckhand/components/sidebar.lua"))
 }

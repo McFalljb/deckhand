@@ -53,6 +53,7 @@ Inspect_Component :: struct {
 	id, provider, source, slot, winner, render, status, last_error: string,
 	trust:                                                       uiir.Trust,
 	overridden, restored:                                        bool,
+	copyable:                                                    bool, // Edit a copy: bundled, and its copy would load (no bundled-only call)
 	extensions:                                                  []Inspect_Ext,
 	replacers:                                                   []Inspect_Replacer,
 	diagnostics:                                                 int,
@@ -75,6 +76,24 @@ excluded_clear :: proc(h: ^Host) {
 	clear(&h.excluded)
 }
 
+@(private)
+probes_clear :: proc(h: ^Host) {
+	for p in h.probes do excluded_free(h, p)
+	clear(&h.probes)
+}
+
+// Drops what is left out of files no longer in the package (a mod removed, then host_reload).
+@(private)
+excluded_prune :: proc(h: ^Host) {
+	gone := make([dynamic]string, context.temp_allocator)
+	for path in h.excluded do if !probe_untrusted(h, path) do append(&gone, path)
+	for path in gone {
+		k, v := delete_key(&h.excluded, path)
+		delete(k, h.allocator)
+		excluded_free(h, v)
+	}
+}
+
 // Is path a user or mod file of the package now loading?
 @(private)
 probe_untrusted :: proc(h: ^Host, path: string) -> bool {
@@ -83,10 +102,11 @@ probe_untrusted :: proc(h: ^Host, path: string) -> bool {
 	return false
 }
 
-// Records a failed trial's blame: the file, and the error the diagnostics give for it.
+// Records a failed trial's blame: the file (once), and the error the diagnostics give for it.
 @(private)
 probe_blame :: proc(h: ^Host, provider, component, file: string, diags: []Diag) {
-	if !probe_untrusted(h, file) do return
+	if !probe_untrusted(h, file) || file in h.excluded do return
+	for p in h.probes do if p.file == file do return
 	text, line := "", u32(0)
 	for d in diags do if d.level == DIAG_ERROR && d.file not_in h.excluded && (d.file == file || (d.provider == provider && d.component == component && component != "")) {
 		text, line = d.text, d.line
@@ -94,34 +114,43 @@ probe_blame :: proc(h: ^Host, provider, component, file: string, diags: []Diag) 
 	}
 	if text == "" do text = fmt.tprintf("%s: failed to load", file)
 	comp := component != "" ? component : default_id(file, provider)
-	excluded_free(h, h.probe)
 	a := h.allocator
-	h.probe = {strings.clone(file, a), strings.clone(provider, a), strings.clone(comp, a), strings.clone(text, a), line}
+	append(&h.probes, Excluded{strings.clone(file, a), strings.clone(provider, a), strings.clone(comp, a), strings.clone(text, a), line})
 }
+
+// Trials host_load makes before it reloads with what it found (each leaves out at least one file;
+// a trial finds every file that fails to load, then every component whose render fails).
+HOST_LOAD_TRIALS_MAX :: 8
 
 // Loads pkg (nil: the last package) leaving out each user or mod file that breaks the load,
 // so the rest (and the bundled component in a broken file's place) still composes. True: a
 // generation is committed. What is left out is re-decided on every host_load (the user fixed
-// it); host_reload keeps leaving it out until then.
+// it); host_reload keeps leaving it out until then. The trials count no reload or failure.
 host_load :: proc(h: ^Host, pkg: ^Package) -> bool {
 	excluded_clear(h)
 	src := pkg != nil ? pkg : (h.has_pkg ? &h.pkg : nil)
 	untrusted := 0
 	if src != nil do for f in src.files do if f.trust != .Bundled do untrusted += 1
 	first := pkg
-	for _ in 0 ..< untrusted {
+	for _ in 0 ..< min(untrusted, HOST_LOAD_TRIALS_MAX) {
 		if h.safe_mode do break
-		excluded_free(h, h.probe)
-		h.probe = {}
+		probes_clear(h)
 		h.probing = true
 		ok := reload_once(h, first)
 		h.probing = false
 		first = nil
 		if ok do return true
-		b := h.probe
-		if b.file == "" || b.file in h.excluded do break
-		h.excluded[strings.clone(b.file, h.allocator)] = b
-		h.probe = {}
+		added := 0
+		for b in h.probes {
+			if b.file == "" || b.file in h.excluded {
+				excluded_free(h, b)
+				continue
+			}
+			h.excluded[strings.clone(b.file, h.allocator)] = b
+			added += 1
+		}
+		clear(&h.probes)
+		if added == 0 do break
 	}
 	return host_reload(h, first)
 }
@@ -141,14 +170,14 @@ host_set_override_winner :: proc(h: ^Host, id, provider: string) -> bool {
 	}
 	if provider == "" do map_drop(h, &h.winners, id)
 	else do map_put(h, &h.winners, id, provider)
-	host_authoring_check(h)
 	recompose(h)
 	return true
 }
 
-// The bundled component stands for id again (no override, no replacement), pinned so.
+// The bundled component stands for id again (no override, no replacement), pinned so. False:
+// id has no bundled component (nothing changes).
 host_restore_default :: proc(h: ^Host, id: string) -> bool {
-	if id == "" do return false
+	if id == "" || (h.cur != nil && !has_bundled(h.cur, id)) do return false
 	map_drop(h, &h.chosen, id)
 	map_put(h, &h.winners, id, BUNDLED_PROVIDER)
 	if !h.restored[id] do h.restored[strings.clone(id, h.allocator)] = true
@@ -207,7 +236,8 @@ host_winners_json :: proc(h: ^Host, allocator := context.allocator) -> string {
 }
 
 // Replaces the pins with a saved map (host_winners_json's); false (nothing changes) unless it
-// is an object of strings.
+// is an object of strings. A "deckhand" pin for a component with no bundled one is dropped
+// (when a generation is there to say so; else resolve ignores it).
 host_winners_load :: proc(h: ^Host, text: string) -> bool {
 	v, err := jg.parse_string(text, .JSON, true, context.temp_allocator)
 	o, ok := v.(json.Object)
@@ -225,6 +255,7 @@ host_winners_load :: proc(h: ^Host, text: string) -> bool {
 	for k, x in o {
 		p := string(x.(json.String))
 		if k == "" || p == "" do continue
+		if p == BUNDLED_PROVIDER && h.cur != nil && !has_bundled(h.cur, k) do continue
 		map_put(h, &h.winners, k, p)
 		if p == BUNDLED_PROVIDER && !h.restored[k] do h.restored[strings.clone(k, h.allocator)] = true
 	}
@@ -270,10 +301,10 @@ host_user_copy :: proc(h: ^Host, id: string) -> (path: string, created: bool, er
 	c := find_component(h.cur, id, bundled_only = true)
 	if c == nil || c.trust != .Bundled do return "", false, fmt.tprintf("no bundled component %s", id)
 	if strings.contains(id, "/") || strings.has_prefix(id, ".") do return "", false, "a component id with a slash"
+	source := host_package_source(h, c.file)
+	if !source_copyable(source) do return "", false, fmt.tprintf("%s uses calls for bundled components only: a copy would not load", id)
 	path = host_override_path(h, id)
 	if path == "" do return "", false, "no data folder"
-	source := ""
-	for f in h.pkg.files do if f.path == c.file do source = f.source
 	for dir in ([]string{fmt.tprintf("%s/ui", h.data_dir), fmt.tprintf("%s/ui/overrides", h.data_dir)}) {
 		posix.mkdir(strings.clone_to_cstring(dir, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH})
 	}
@@ -285,14 +316,37 @@ host_user_copy :: proc(h: ^Host, id: string) -> (path: string, created: bool, er
 	defer posix.close(fd)
 	for off := 0; off < len(source); {
 		rest := source[off:]
-		n := posix.write(fd, raw_data(rest), uint(len(rest)))
+		n := user_copy_fault ? -1 : posix.write(fd, raw_data(rest), uint(len(rest)))
 		if n <= 0 {
-			if posix.errno() == .EINTR do continue
-			return path, true, fmt.tprintf("%s: cannot write", path)
+			if !user_copy_fault && posix.errno() == .EINTR do continue
+			// ours (O_EXCL): never leave a half-written copy to be taken for the user's
+			posix.unlink(strings.clone_to_cstring(path, context.temp_allocator))
+			return path, false, fmt.tprintf("%s: cannot write", path)
 		}
 		off += int(n)
 	}
 	return path, true, ""
+}
+
+// Tests: host_user_copy's write fails (a full disk).
+@(private, thread_local)
+user_copy_fault: bool
+
+// Calls only the bundled VM answers (deck.ui.inspect's snapshot, deck.ui.choose): a user copy of
+// a component making them runs in the untrusted VM, where they raise.
+BUNDLED_ONLY_CALLS :: [?]string{"deck.ui.inspect()", "deck.ui.choose("}
+
+@(private)
+source_copyable :: proc(source: string) -> bool {
+	for call in BUNDLED_ONLY_CALLS do if strings.contains(source, call) do return false
+	return true
+}
+
+// A package file's source ("": not in the package).
+@(private)
+host_package_source :: proc(h: ^Host, path: string) -> string {
+	if h.has_pkg do for f in h.pkg.files do if f.path == path do return f.source
+	return ""
 }
 
 // Every component of the generation compose is placing (else the current one), by id (temp).
@@ -317,10 +371,11 @@ host_inspect_components :: proc(h: ^Host) -> []Inspect_Component {
 		ic.restored = h.restored[id]
 		ic.winner = h.winners[id] or_else ""
 		active := resolve(h, g, id)
-		if by, _, prov, ok := replacement_for(h, g, id); ok {
+		if active == nil do active = find_component(g, id) // (never: id is one of g's)
+		if by, _, _, ok := replacement_for(h, g, id); ok {
 			if r := resolve(h, g, by); r != nil do active = r
-			_ = prov
 		}
+		ic.copyable = has_bundled && source_copyable(host_package_source(h, base.file))
 		ic.provider, ic.trust, ic.source, ic.slot = active.provider, active.trust, active.file, active.slot
 		exts := make([dynamic]Inspect_Ext, context.temp_allocator)
 		if active.slot != "" do append(&exts, Inspect_Ext{active.slot, active.provider, active.order})
@@ -401,7 +456,7 @@ inspect_snapshot_json :: proc(h: ^Host, redact: bool) -> string {
 		json_str(&b, c.slot)
 		strings.write_string(&b, `,"winner":`)
 		json_str(&b, c.winner)
-		fmt.sbprintf(&b, `,"overridden":%v,"restored":%v,"diagnostics":%d,"last_error":`, c.overridden, c.restored, c.diagnostics)
+		fmt.sbprintf(&b, `,"overridden":%v,"restored":%v,"copyable":%v,"diagnostics":%d,"last_error":`, c.overridden, c.restored, c.copyable, c.diagnostics)
 		json_str(&b, c.last_error)
 		strings.write_byte(&b, ',')
 		file_fields(h, &b, c.source, redact)
@@ -484,7 +539,8 @@ inspect_snapshot_json :: proc(h: ^Host, redact: bool) -> string {
 		json_str(&b, e.component)
 		fmt.sbprintf(&b, `,"line":%d,"text":`, e.line)
 		json_str(&b, e.text)
-		strings.write_string(&b, `,"fallback":"bundled",`)
+		// what stands in meanwhile: the bundled component, when there is one
+		strings.write_string(&b, g != nil && has_bundled(g, e.component) ? `,"fallback":"bundled",` : `,"fallback":"none",`)
 		file_fields(h, &b, e.file, redact)
 		strings.write_byte(&b, '}')
 	}
@@ -505,8 +561,17 @@ inspect_snapshot_json :: proc(h: ^Host, redact: bool) -> string {
 }
 
 // Bumps the snapshot's revision when what it says changed (the selects that read it re-run).
+// Built only while a unit of g reads it; with no reader the hash is forgotten, so the first
+// refresh with one bumps the revision (whatever it read then is re-read).
 @(private)
-inspect_refresh :: proc(h: ^Host) {
+inspect_refresh :: proc(h: ^Host, g: ^Generation) {
+	read := false
+	for &m in g.units do for _, u in m do if SNAPSHOT_SELECTOR in u.deps {read = true; break}
+	if !read {
+		h.inspect_hash = 0
+		return
+	}
+	h.inspect_builds += 1
 	x := hash.fnv64a(transmute([]u8)inspect_snapshot_json(h, false))
 	if x == h.inspect_hash do return
 	h.inspect_hash = x

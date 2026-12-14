@@ -147,10 +147,11 @@ them). An event on a node of an older tree is refused unless that node's action 
     focus, overflow, generation, diag}` (an intent only). `deck.ui.inspect()` with no argument is the
     authoring snapshot (bundled components, in `select` or an intent): `{components, conflicts,
     diagnostics, broken, themes, active_theme, safe_mode, local}`.
-  - `deck.ui.restore(component_id)`: drop its override and replacement (an intent).
-  - `deck.ui.choose(component_id, provider_id)`: the user's pick among competing replacements (an
-    intent of a bundled component): a provider id pins it, `"deckhand"` restores the default, `""`
-    clears the pin.
+  - `deck.ui.restore(component_id)`: drop its override and replacement (an intent; ignored for a
+    component with no bundled one).
+  - `deck.ui.choose(component_id, provider_id)`: the user's pick among competing replacements or
+    overrides (an intent of a bundled component): a provider id pins it, `"deckhand"` restores the
+    default (refused when there is no bundled one), `""` clears the pin.
   These registrations (`extend`, `replace`, `layout`, `theme`, `command`, `keybinding`) are made
   while the file loads, and only then.
 
@@ -165,14 +166,16 @@ diagnostic. It is read-only in `render`.
 - **Extend** adds a component to a slot beside what is there: nothing bundled changes.
 - **Override**: `<data_dir>/ui/overrides/<id>.lua` stands for the bundled component `<id>` until it
   is restored. Edit UI's **Edit a copy** writes the bundled source there first (never over an
-  existing file).
+  existing file). It is not offered for a component calling `deck.ui.inspect()` or
+  `deck.ui.choose` (Edit UI itself): a copy runs as user code, where those raise.
 - **Replace**: `deck.ui.replace(target, by)` puts `by` in the target's place. One provider replacing
   a component applies at once.
 - **Conflicts**: two or more providers replacing the same component is a conflict. Load order
   never decides: none of them applies (the stock component shows) and a diagnostic names them until
   the user picks a winner in Edit UI's **Conflict Chooser** (`deck.ui.choose`; `Restore default`
   pins the bundled one). The pins are one flat map, `{"<component>": "<provider>"}`, saved and
-  restored as such, applied at once (the tree recomposes) and kept across reloads.
+  restored as such, applied at once (the tree recomposes) and kept across reloads. A pin also
+  picks between two overrides of one component (yours and a mod's).
 
 ## Protected host boundaries
 
@@ -202,9 +205,9 @@ surface) never takes the interface down:
    tree validates; otherwise the last good tree stays, with a diagnostic naming the provider, the
    file and the line.
 2. When the UI loads (`host_load`), each such file is left out and the rest loads: the bundled
-   component stands in for that one component only. Edit UI lists it under **Problems** with its
-   exact error, file and line, "Using the bundled … meanwhile; your file is unchanged", and
-   **Open source**.
+   component stands in for that one component only (a component with no bundled one is not shown
+   meanwhile). Edit UI lists it under **Problems** with its exact error, file and line, "Using the
+   bundled … meanwhile" (or "Not shown meanwhile") "; your file is unchanged", and **Open source**.
 3. Your file is never deleted, moved or rewritten: it stays byte for byte as you left it. Fix it
    and reload.
 4. A provider failing after it loaded (a render that starts failing) is quarantined: the stock UI

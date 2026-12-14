@@ -14,7 +14,8 @@ package core
 // now: Jobs_Sync, Jobs_Tick), so the UI host supervisor sends the views again even though
 // state.version did not move. ui_control_plane_part_rev says which part the supervisor must read
 // again: the W10 stores, or Atlas's (read only when it moved: the ledger, the Inbox and Cases are
-// files); the jobs are in memory (jobs_view), read at every send.
+// files; any ledger write moves ledger_generation, which the supervisor reads too); the jobs are in
+// memory (jobs_view), read at every send.
 //
 // The snapshot holds what the stores hold, paths included: ui_view.odin's whitelist decides what
 // a scope sees (never a path for a browser or a hub, never an account hash, never a flag).
@@ -228,7 +229,6 @@ ui_control_plane_gather :: proc(atlas := true) -> (cp: Ui_Control_Plane) {
 	ui_cp_instructions(&cp)
 	ui_cp_grants(&cp)
 	if atlas do ui_cp_atlas(&cp.atlas)
-	cp.jobs = jobs_view()
 	return
 }
 

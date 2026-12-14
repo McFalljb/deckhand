@@ -683,7 +683,7 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 
 // The supervisor reads the W10 stores again on their revision, a new focus or UI_CP_REFRESH, and
 // Atlas's lists (files that grow: the ledger, the Inbox, Cases) only when they moved (their part's
-// revision: a command, a new proposal, a memory sync) or UI_CP_ATLAS_REFRESH: never because
+// revision: a command, a new proposal, a memory sync; any ledger write) or UI_CP_ATLAS_REFRESH: never because
 // UI_CP_REFRESH passed while State kept changing.
 @(test)
 ui_supervisor_cp_reads_atlas_when_it_moved :: proc(t: ^testing.T) {
@@ -697,7 +697,7 @@ ui_supervisor_cp_reads_atlas_when_it_moved :: proc(t: ^testing.T) {
 	stores, atlas := ui_supervisor_cp_stale(t0, 1, "pi")
 	testing.expect(t, stores && atlas, "nothing read yet: both")
 	ui_sup.cp.gathered, ui_sup.cp_rev, ui_sup.cp_project, ui_sup.cp_harness, ui_sup.cp_at = true, ui_control_plane_part_rev[.Stores], 1, "pi", t0
-	ui_sup.atlas_read, ui_sup.atlas_rev, ui_sup.atlas_at = true, ui_control_plane_part_rev[.Atlas], t0
+	ui_sup.atlas_read, ui_sup.atlas_rev, ui_sup.atlas_ledger, ui_sup.atlas_at = true, ui_control_plane_part_rev[.Atlas], ledger_generation(), t0
 	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
 	testing.expect(t, !stores && !atlas, "just read: neither")
 	later := time.tick_add(t0, UI_CP_REFRESH + time.Second)
@@ -712,6 +712,10 @@ ui_supervisor_cp_reads_atlas_when_it_moved :: proc(t: ^testing.T) {
 	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
 	testing.expect(t, !stores && atlas, "Atlas's lists moved: them only")
 	ui_sup.atlas_rev = ui_control_plane_part_rev[.Atlas]
+	ui_sup.atlas_ledger -= 1 // a ledger write by anyone (w08_catalog_fail_closed_refusals_and_undo: a real one)
+	stores, atlas = ui_supervisor_cp_stale(t0, 1, "pi")
+	testing.expect(t, !stores && atlas, "the ledger moved: the Ship's Log only")
+	ui_sup.atlas_ledger = ledger_generation()
 	stores, atlas = ui_supervisor_cp_stale(time.tick_add(t0, UI_CP_ATLAS_REFRESH), 1, "pi")
 	testing.expect(t, atlas, "UI_CP_ATLAS_REFRESH passed: Atlas's lists (a Case the loop found)")
 }

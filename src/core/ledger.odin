@@ -207,6 +207,15 @@ Ledger_Store :: struct {
 @(private = "file")
 ledger_store: Ledger_Store
 
+// Moves after every write of ledger.json (any thread): what the UI supervisor reads Atlas's
+// lists again on (the Ship's Log), with no list of the commands that record a change.
+@(private = "file")
+ledger_writes: u64
+
+ledger_generation :: proc() -> u64 {
+	return sync.atomic_load(&ledger_writes)
+}
+
 // Test hook: if non-nil, called right before ledger_write_atomic writes ledger.json.
 @(private)
 ledger_write_fail_hook: proc() -> bool
@@ -727,6 +736,7 @@ ledger_write_atomic :: proc(path, body: string) -> (ok: bool, why: string) {
 		posix.unlink(ctmp)
 		return false, err_s
 	}
+	sync.atomic_add(&ledger_writes, 1)
 	return true, ""
 }
 

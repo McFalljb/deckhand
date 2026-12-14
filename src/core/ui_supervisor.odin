@@ -64,6 +64,7 @@ Ui_Supervisor :: struct {
 	sent:         map[string]u64, // selector -> the hash the host has
 	sent_version: u64,
 	sent_cp_rev:  u64, // ui_control_plane_rev when the host last got the views
+	sent_ledger:  u64, // ledger_generation() of the Ship's Log the host last got
 	cp:           Ui_Control_Plane, // the control plane's stores as last read (in cp_arena; its atlas: atlas's)
 	cp_arena:     virtual.Arena,
 	cp_rev:       u64, // ui_control_plane_part_rev[.Stores] when cp was read
@@ -71,6 +72,7 @@ Ui_Supervisor :: struct {
 	atlas_arena:  virtual.Arena,
 	atlas_read:   bool,
 	atlas_rev:    u64, // ui_control_plane_part_rev[.Atlas] when atlas was read
+	atlas_ledger: u64, // ledger_generation() when atlas was read (the Ship's Log)
 	atlas_at:     time.Tick,
 	cp_project:   u64, // ui_control_plane_focus when cp was read
 	cp_harness:   string, // (a literal: enum_wire_name)
@@ -220,7 +222,7 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 // view.full (first) or view.delta: the selectors whose JSON changed since the host had them.
 @(private = "file")
 ui_supervisor_views :: proc() {
-	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && len(ui_sup.sent) > 0 do return
+	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 do return
 	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web"}
 	view := ui_supervisor_cp()^
 	view.jobs = jobs_view() // in memory: every send (a run going now moves every second)
@@ -244,6 +246,7 @@ ui_supervisor_views :: proc() {
 	strings.write_string(&b, "}}")
 	ui_sup.sent_version = state.version
 	ui_sup.sent_cp_rev = ui_control_plane_rev
+	ui_sup.sent_ledger = ui_sup.atlas_ledger
 	if n > 0 || full do ui_supervisor_write(strings.to_string(b))
 }
 
@@ -251,7 +254,8 @@ ui_supervisor_views :: proc() {
 // project or agent harness (what the gather reads: not every tab switch), or UI_CP_REFRESH
 // passed (an edit outside Deckhand): never on every State change. Atlas's lists apart (the
 // ledger, the Inbox and Cases are files that grow): only when they moved (a command, a new
-// proposal or memory sync: ui_control_plane_part_rev[.Atlas]) or, for what changes with no
+// proposal or memory sync: ui_control_plane_part_rev[.Atlas]; any ledger write, whoever made it:
+// ledger_generation) or, for what changes with no
 // such signal (a Case or Finding the loop found), UI_CP_ATLAS_REFRESH.
 @(private = "file")
 ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
@@ -271,8 +275,9 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 		ui_sup.atlas, ui_sup.atlas_read = {}, false
 		if virtual.arena_init_growing(&ui_sup.atlas_arena) == nil {
 			context.temp_allocator = virtual.arena_allocator(&ui_sup.atlas_arena)
+			gen := ledger_generation() // before the read: a write during it reads again next time
 			ui_sup.atlas = ui_control_plane_gather_atlas()
-			ui_sup.atlas_read, ui_sup.atlas_rev, ui_sup.atlas_at = true, ui_control_plane_part_rev[.Atlas], time.tick_now()
+			ui_sup.atlas_read, ui_sup.atlas_rev, ui_sup.atlas_ledger, ui_sup.atlas_at = true, ui_control_plane_part_rev[.Atlas], gen, time.tick_now()
 		}
 	}
 	ui_sup.cp.atlas = ui_sup.atlas
@@ -286,7 +291,7 @@ ui_supervisor_cp :: proc() -> ^Ui_Control_Plane {
 // UI_CP_ATLAS_REFRESH.
 ui_supervisor_cp_stale :: proc(now: time.Tick, project: u64, harness: string) -> (stores, atlas: bool) {
 	stores = !ui_sup.cp.gathered || ui_sup.cp_rev != ui_control_plane_part_rev[.Stores] || ui_sup.cp_project != project || ui_sup.cp_harness != harness || time.tick_diff(ui_sup.cp_at, now) >= UI_CP_REFRESH
-	atlas = !ui_sup.atlas_read || ui_sup.atlas_rev != ui_control_plane_part_rev[.Atlas] || time.tick_diff(ui_sup.atlas_at, now) >= UI_CP_ATLAS_REFRESH
+	atlas = !ui_sup.atlas_read || ui_sup.atlas_rev != ui_control_plane_part_rev[.Atlas] || ui_sup.atlas_ledger != ledger_generation() || time.tick_diff(ui_sup.atlas_at, now) >= UI_CP_ATLAS_REFRESH
 	return
 }
 

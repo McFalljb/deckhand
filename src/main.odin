@@ -80,7 +80,6 @@ init :: proc "c" () {
 		os.exit(1)
 	}
 	ui_init()
-	ui_bridge_live_start() // DECKHAND_UI_TREE=1: the Lua UI tree in place of the Odin screens (ui_host_bridge.odin)
 	core.platform = platform_app()
 	win_os = win_os_app() // the window's own (win_os.odin)
 	// the saved setting: never the user's own workspace.json in test mode without a data dir
@@ -224,6 +223,7 @@ init :: proc "c" () {
 		client_call(core.Set_Separate_Core{on = false})
 		toast_show("Sessions run in Deckhand itself: turn on Run sessions in a background core in the gear to try it again")
 	}
+	ui_bridge_live_start() // DECKHAND_UI_TREE=1: the Lua UI tree in place of the Odin screens, once the core and its mods are up (ui_host_bridge.odin)
 	app.ready = true
 	app.redraw = true
 	core.core_loop_start() // core_tick also while no frames run (core_loop.odin)
@@ -296,6 +296,7 @@ init_separate :: proc(note := "") -> bool {
 	if !core.autotest_active || core.hook_env(.Data_Dir) != "" do core.titles_load(core.data_dir(context.temp_allocator))
 	// the first-run sheet, as in process: while no main folder is set (test mode: when a scene asks)
 	if core.setup_due() && (!core.autotest_active || core.hook_env(.First_Run) == "1") do ui_do(core.Setup_Sheet{open = true})
+	ui_bridge_live_start() // DECKHAND_UI_TREE=1 (ui_host_bridge.odin): attached, the data dir chosen
 	app.ready = true
 	app.redraw = true
 	// frames stop while hidden: the core's messages are read by a timer then (and the script runs)
@@ -690,7 +691,7 @@ frame :: proc "c" () {
 		paint_layers(cmds, ui_bridge_draw_surfaces) // the tree's layers, its surfaces at their place
 		overlay = cmds.length
 	} else do ui_draw(cmds, 0, overlay)
-	typing := state.focus_widget == "" // no text field has the keyboard
+	typing := state.focus_widget == "" && !ui_bridge_field_focused() // no text field has the keyboard
 	// the tab each pane shows, in its pane (pages and apps too); marked text in the focused one's (panes.odin)
 	if ui_bridge_live != nil {
 		// drawn by paint_layers above
@@ -893,7 +894,7 @@ event :: proc(e: ^sapp.Event) {
 	}
 	// the panes' keys (ui_panes.odin): ⌘D ⇧⌘D split, ⌃⌘arrows focus, ⌃⇧⌘arrows move the tab,
 	// ⇧⌘W unsplit; from anywhere but a text field
-	if e.type == .KEY_DOWN && state.focus_widget == "" && pane_key(e) {
+	if e.type == .KEY_DOWN && state.focus_widget == "" && !ui_bridge_field_focused() && pane_key(e) {
 		ime_cancel()
 		if picker_open() do picker_close(cancelled = true)
 		if menu.open do menu_close()
@@ -1887,6 +1888,7 @@ ime_commit :: proc(text: string) {
 	ime_set_marked("", 0)
 	if peek_is_open() { 	// a peek is for looking: the text goes nowhere (ui_peek.odin)
 	} else if hidden_field_drops() { 	// a Job Sheet / Atlas field not on screen (ui.odin)
+	} else if ui_bridge_ime_commit(text) { 	// a focused field of the live tree (ui_host_bridge.odin)
 	} else if f, _, _ := focused_field(); f != nil {
 		if action_item_open() && f == &action_item_ui.field {
 			ai_field_insert(f, text)
@@ -1918,6 +1920,7 @@ ime_set_marked :: proc(text: string, caret: int) {
 	ime.marked = strings.clone(text)
 	ime.caret = caret
 	app.redraw = true
+	if ui_bridge_ime_marked(text, caret) do return // a focused field of the live tree shows it (ui_host_bridge.odin)
 	if t := key_view(); t != nil do t.changed = true
 }
 
@@ -1935,7 +1938,7 @@ ime_os_cancel :: proc() {
 
 // Option starts dead keys (é, ü) in text fields; in a terminal it is Alt.
 ime_option_composes :: proc() -> bool {
-	if state.focus_widget != "" do return true
+	if state.focus_widget != "" || ui_bridge_field_focused() do return true
 	return active_editor() != nil
 }
 

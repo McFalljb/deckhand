@@ -694,9 +694,21 @@ ui_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 
 // DECKHAND_UI_TREE=1: the host's own layers over the Lua tree (ui_host_bridge.odin), in its
 // layout: the confirmation bar the approval natives point at, menus, the palette, a mod's
-// prompt, toasts and tooltips.
+// prompt, toasts and tooltips. Each is a layer of the registry over the tree (as the legacy
+// shadow names them): the palette, a menu, the picker and a mod's prompt block everything below
+// them; the confirmation bar and a toast take the points they paint (a hit region with no tree
+// node). So a click on the bar's Allow, a palette row, a menu item or a toast's button never
+// reaches a tree node under it (uit_hit_node finds no tree item there; ui_bridge_live_event
+// leaves the event to the window's own handlers).
 ui_bridge_host_overlays :: proc() {
 	w, h := ui_win_w, ui_win_h
+	pop := z_for_popover()
+	ui_bridge_overlay_layer({"uit_confirm", "confirm_bar"}, i16(Layer.Modal_Prompt), false)
+	ui_bridge_overlay_layer({"palette_scrim"}, Z_MODAL, true)
+	ui_bridge_overlay_layer({"menu_shadow", "menu"}, pop, true)
+	ui_bridge_overlay_layer({"picker_shadow", "picker"}, pop, true)
+	ui_bridge_overlay_layer({"mod_prompt_scrim"}, Z_MODAL_PROMPT, true)
+	ui_bridge_overlay_layer({"toast"}, Z_TOAST, false)
 	if len(state.pending_confirmations) > 0 {
 		if clay.UI(clay.ID("uit_confirm"))({layout = {sizing = {clay.SizingFixed(w), clay.SizingFit()}, layoutDirection = .TopToBottom}, floating = {attachTo = .Root, zIndex = i16(Layer.Modal_Prompt)}}) {
 			confirm_bar(state.pending_confirmations[0])
@@ -707,6 +719,17 @@ ui_bridge_host_overlays :: proc() {
 	if mod_prompt_open() do mod_prompt_layout(w, h)
 	toast_layout(w, h)
 	tooltip_layout(w, h)
+}
+
+// A host overlay's layer (claimed by its Clay elements; nothing when it is not laid out): blocks
+// everything below it, or takes the points it paints (a region of no tree node).
+@(private = "file")
+ui_bridge_overlay_layer :: proc(names: []string, z: i16, blocks: bool) {
+	owner := shadow_node(clay.ID(names[0]))
+	layer_open(layer_of_z(z), owner, blocks, strings.has_suffix(names[0], "_scrim"), blocks_below = blocks)
+	for name in names[1:] do layer_claim(shadow_node(clay.ID(name)))
+	layer_close()
+	if !blocks do hit_add({rect = surface_registry.win, owner = owner})
 }
 
 // The keyboard must not reach a field that is not on screen (a Job Sheet form field behind the Run

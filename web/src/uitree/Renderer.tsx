@@ -595,7 +595,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       return <FieldView node={n} attrs={attrs} />;
     case "tree_item":
       return (
-        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), env.dispatch(n.id, pickSelect(n)))}>
+        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), dispatch(pickSelect(n))(e))}>
           <span class="uit-tree-label">
             {n.icon ? <span class="uit-icon" data-icon={n.icon} aria-hidden="true" /> : null}
             {label}

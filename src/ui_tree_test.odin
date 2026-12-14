@@ -1013,7 +1013,12 @@ ui_tree_focus_navigation :: proc(t: ^testing.T) {
 	want := []uiir.Node_Id{a, hb, bb, c, f, d}
 	testing.expectf(t, len(order) == len(want), "focus order %v", order)
 	if len(order) == len(want) do for k in 0 ..< len(want) do testing.expectf(t, order[k] == want[k], "focus order %d", k)
-	// Tab and Shift+Tab wrap through the order
+	// Tab with the keyboard elsewhere (a terminal's completion) is not the tree's
+	tab := sapp.Event{type = .KEY_DOWN, key_code = .TAB}
+	testing.expect(t, !ui_tree_key(&s, &tab), "Tab while the tree has no focus: left to the window")
+	testing.expect_value(t, s.focused, 0)
+	// Tab and Shift+Tab wrap through the order once the tree has the keyboard
+	ui_tree_focus(&s, d)
 	uitt_key(&s, .TAB)
 	testing.expect_value(t, s.focused, a)
 	uitt_key(&s, .TAB, sapp.MODIFIER_SHIFT)

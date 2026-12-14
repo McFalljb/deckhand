@@ -1906,6 +1906,9 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	shift := e.modifiers & sapp.MODIFIER_SHIFT != 0
 	cmd := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0
 	if e.key_code == .TAB {
+		// only while the tree has the keyboard: a Tab typed in a terminal or an editor (shell
+		// completion) is theirs, never a jump into the tree
+		if s.focused == 0 do return false
 		uit_set_focus(s, focus_next(s.focused, shift))
 		return s.focused != 0
 	}

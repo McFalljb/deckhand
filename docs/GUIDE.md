@@ -3209,7 +3209,11 @@ waits for approval, its errors, uses and when it was last used. A mod that may r
 **Inbox**; an exec mod's every new version waits for your **Approve**, on every Mods Safety Dial
 setting (Free too). The version you approved keeps running until Deckhand restarts; after a
 restart the mod waits until you approve (or reject) the pending version, and never runs it
-unapproved. Your own local mods load as today.
+unapproved. Your own local mods load as today. A mod's `ui/` files (`ui/**.lua`, the panels it
+adds to the window's Lua UI) are part of the version you approve: adding or editing one after the
+approval is drift (**Run check** shows it), and the window shows none of that mod's UI until you
+approve the new version. A button in a mod's UI never acts as you: it asks the mod to act under
+the permissions you approved for it, and anything those do not cover is refused.
 
 An agent never takes over a mod you made. When you give an agent access to one of your mods
 (`grant_create`: that agent's profile, `mod_source`, `mod:<id>`; once, for this session, or until

@@ -16,7 +16,7 @@ import type { NativeKind, UiNode, UiTree } from "./types.ts";
 import { UiTreeView } from "./Renderer.tsx";
 import { SurfaceView, type SurfaceDeps } from "./Surfaces.tsx";
 import { HandoffBanner, PhoneInspector, type InspectorActions } from "./PhoneInspector.tsx";
-import { HandoffGuard, inspectorModel, type InspectorSource } from "./inspector.ts";
+import { HandoffGuard, inspectorModel, workerPrompt, type InspectorSource } from "./inspector.ts";
 
 export function UiTreeHost(props: {
   client: UiTreeClient;
@@ -28,11 +28,10 @@ export function UiTreeHost(props: {
   const { client } = props;
   const [, tick] = useReducer((x: number) => x + 1, 0);
   useEffect(() => client.subscribe(() => tick(0)), [client]);
-  // the handoff guard follows the link: losing the view is immediate, getting it back only by a tap
+  // the handoff guard follows the link: losing the view is immediate, getting it back only once
+  // the link has it again after the user's tap (never optimistically, never by a reconnect)
   const guard = useRef(new HandoffGuard(client.controlled)).current;
-  const was = useRef(client.controlled);
-  if (was.current && !client.controlled) guard.lose();
-  was.current = client.controlled;
+  guard.follow(client.controlled);
   const tree = client.tree;
   if (!tree) return null;
   const host = app.store.machines.find((m) => m.no === 0)?.name || "your Mac";
@@ -50,7 +49,7 @@ export function UiTreeHost(props: {
           by={status.kind === "displaced" ? status.by : ""}
           mac={status.kind === "displaced" && !status.by}
           onTake={() => {
-            guard.regain(true);
+            guard.requestTakeBack();
             app.link.takeBack();
           }}
         />
@@ -100,7 +99,10 @@ function PhoneSessionInspector(props: { guard: HandoffGuard }) {
   const model = inspectorModel(app.store as unknown as InspectorSource, session);
   const g = props.guard;
   const actions: InspectorActions = {
-    reply: (worker, text) => (g.owner ? app.run({ type: "pi_prompt", tab_id: Number(worker), text }).then((r) => r.ok) : false),
+    reply: (worker, text) => {
+      const w = model.crew.find((c) => c.id === worker);
+      return g.owner && w ? app.run(workerPrompt(w, text)).then((r) => r.ok) : false;
+    },
     pause: () => app.toast("Pausing a worker is not available from the phone yet", true),
     stop: (worker) => void (g.owner && app.run({ type: "close_tab", tab_id: Number(worker) })),
     answer: () => false, // no question source on the wire yet: the reply stays a draft

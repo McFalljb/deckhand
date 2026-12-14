@@ -18,17 +18,28 @@ package main
 // returns, never inside the walk:
 //   .Command  a bundled provider's .Core action: the user's own command (cfg.run, client_call);
 //   .Event    any other: uilua.host_event (an intent in its component's VM, or a "deck.actions.
-//             dispatch" effect); effects then run by the provider's trust: a bundled provider's
-//             dispatch is the user's command, a user or mod provider's only when its command may
-//             be sent by anyone, asks no confirmation and is not long running (never elevated:
-//             the rest is refused and counted, with a diagnostic); other effects (deck.exec,
-//             timers) belong to the mod host and are refused here;
+//             dispatch" effect); effects then run by the provider's trust (never elevated: the
+//             rest is refused and counted, with a diagnostic):
+//               bundled  the user's command;
+//               user     (the user's own <data_dir>/ui files on this Mac) the user's command only
+//                        when anyone may send it (never User_Here, User or internal ones), it asks
+//                        no confirmation and is not long running;
+//               mod      never the user's command: a mod acts as itself (mod_caller.odin). The
+//                        command must be one a mod may be granted (core.mod_cap_for_command) under
+//                        a capability the user approved for that mod, ask no confirmation and not
+//                        be long running; then the window sends mod.action{mod_id, action_id}
+//                        and the mod host runs it under the mod's own token and caps. Anything
+//                        else (a {display} mod's send_text, save_file, job_create...) is refused;
+//             other effects (deck.exec, timers) belong to the mod host and are refused here;
 //   .Host     the host's own: the recovery notice's reload, safe mode on and off.
 //
 // Reload is transactional (uilua.host_reload): a package that does not load, render or validate
 // keeps the last good tree and adds a diagnostic naming the file and line; with no good
 // generation at all the pre-Lua recovery tree shows (a Recovery native and the focused terminal).
 // ui_bridge_watch reads the package again every UI_BRIDGE_WATCH and reloads when its hash moved.
+// The mods' files come from cfg.mods_of at every read (live: core.mods_running_ui, the approved
+// bytes of each mod that runs and whose folder, ui/ included, is still exactly what the user
+// approved): a mod approved since loads, one revoked, held, disabled or drifted is dropped.
 //
 // Opt-in until the W14 cutover: DECKHAND_UI_TREE=1 (a test-build hook, compiled out of release)
 // makes the live window lay out the Lua tree in place of the Odin screens (ui_bridge_live);
@@ -41,6 +52,7 @@ import "core:strings"
 import "core:time"
 import "core"
 import jg "jsonguard"
+import lua "lua_sandbox"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 import "uiir"
@@ -54,14 +66,19 @@ UI_BRIDGE_RECOVER :: "deckhand.ui.recover"
 UI_BRIDGE_SAFE_ON :: "deckhand.ui.safe_mode_on"
 UI_BRIDGE_SAFE_OFF :: "deckhand.ui.safe_mode_off"
 
+// A running mod's UI (temp, from cfg.mods_of): its id, approved caps and approved ui/ files.
 UI_Bridge_Mod :: struct {
-	id, dir: string, // an approved mod's id and its ui/ folder
+	id:    string,
+	caps:  core.Mod_Caps,
+	files: [][2]string, // {path under ui/, source}
 }
 
 UI_Bridge_Config :: struct {
 	ui_dir:   string, // the bundled ui/ folder ("": none: the recovery tree)
 	data_dir: string, // the user's data dir: <data_dir>/ui overrides and components ("": none)
-	mods:     []UI_Bridge_Mod, // approved UI mods (the core's mod policy decided)
+	// the running mods' UIs now (temp; nil: none): called at every package read (the core's
+	// mod policy decides; live: ui_bridge_live_mods)
+	mods_of:  proc() -> []UI_Bridge_Mod,
 	profile:  u8, // uilua.PROFILE_DESKTOP or PROFILE_COMPACT
 	platform: string, // "macos" (default), "linux", "web"
 	// runs the user's command (nil: client_call, the window's own path to the core)
@@ -73,7 +90,8 @@ UI_Bridge_Counters :: struct {
 	reloads, reload_failures, view_pushes, frames, check_failures: int,
 }
 
-// An activation, its strings copied (temp: valid until the frame's free_all).
+// An activation, its strings copied (heap: an activation queued during a frame, a field's Change
+// when it left the focus order, outlives the frame's free_all; freed when it runs or the bridge goes).
 UI_Bridge_Event :: struct {
 	gen:       u64,
 	node:      uiir.Node_Id,
@@ -100,6 +118,7 @@ UI_Host_Bridge :: struct {
 	watch_at:    time.Tick,
 	reload_want: bool,
 	pending:     [dynamic]UI_Bridge_Event,
+	mod_caps:    map[string]core.Mod_Caps, // the running mods' approved caps (keys owned), as of the last package read
 	synced:      u64, // the State.version the views were last projected from (0: never)
 	last_check:  string, // the last surface_registry_check failure (owned; "" none)
 	counters:    UI_Bridge_Counters,
@@ -115,9 +134,6 @@ ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
 	b.cfg.ui_dir = strings.clone(cfg.ui_dir)
 	b.cfg.data_dir = strings.clone(cfg.data_dir)
 	b.cfg.platform = strings.clone(cfg.platform != "" ? cfg.platform : "macos")
-	mods := make([]UI_Bridge_Mod, len(cfg.mods))
-	for m, i in cfg.mods do mods[i] = {strings.clone(m.id), strings.clone(m.dir)}
-	b.cfg.mods = mods
 	delete(b.host.platform)
 	b.host.platform = strings.clone(b.cfg.platform)
 	b.host.light = core.theme_is_light()
@@ -129,6 +145,7 @@ ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
 	b.tree_state.user = b
 	b.view_hashes = make(map[string]u64)
 	b.pending = make([dynamic]UI_Bridge_Event)
+	b.mod_caps = make(map[string]core.Mod_Caps)
 	ok := ui_bridge_reload(b)
 	b.watch_at = time.tick_now()
 	return ok
@@ -140,12 +157,13 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	uilua.host_destroy(&b.host)
 	for k in b.view_hashes do delete(k)
 	delete(b.view_hashes)
+	for &ev in b.pending do ui_bridge_event_free(&ev, b.pending.allocator)
 	delete(b.pending)
+	for k in b.mod_caps do delete(k)
+	delete(b.mod_caps)
 	delete(b.cfg.ui_dir)
 	delete(b.cfg.data_dir)
 	delete(b.cfg.platform)
-	for m in b.cfg.mods {delete(m.id); delete(m.dir)}
-	delete(b.cfg.mods)
 	delete(b.last_check)
 	b^ = {}
 }
@@ -177,7 +195,21 @@ ui_bridge_package :: proc(b: ^UI_Host_Bridge) -> (pkg: uilua.Package) {
 	if b.cfg.data_dir != "" {
 		extra(b, &pkg, uilua.USER_PROVIDER, proc(p: ^uilua.Package, dir, _: string) -> string {return uilua.package_read_user(p, dir)}, b.cfg.data_dir, "")
 	}
-	for m in b.cfg.mods do extra(b, &pkg, m.id, proc(p: ^uilua.Package, dir, id: string) -> string {return uilua.package_read_mod(p, dir, id)}, m.dir, m.id)
+	// the running mods now: their approved files, their approved caps for their dispatches
+	for k in b.mod_caps do delete(k)
+	clear(&b.mod_caps)
+	if b.cfg.mods_of != nil do for m in b.cfg.mods_of() {
+		if m.id in b.mod_caps do continue
+		b.mod_caps[strings.clone(m.id)] = m.caps
+		cand := uilua.package_clone(&pkg)
+		if err := uilua.package_add_mod(&cand, m.id, m.files); err != "" {
+			uilua.host_diag(&b.host.diags, m.id, "", "", 0, uilua.DIAG_ERROR, fmt.tprintf("%s: left out: %s", m.id, err))
+			uilua.package_destroy(&cand)
+			continue
+		}
+		uilua.package_destroy(&pkg)
+		pkg = cand
+	}
 	return
 }
 
@@ -277,7 +309,7 @@ ui_bridge_frame :: proc(b: ^UI_Host_Bridge, frame: u64, bounds: [4]f32, extra: p
 	}
 	if extra != nil do extra()
 	cmds = clay.EndLayout(0)
-	if ok do ui_tree_commit(&b.tree_state, cmds)
+	if ok do ui_tree_commit(&b.tree_state, cmds) // (may queue a Change: a dirty field that left the focus order)
 	else do surface_registry_commit(cmds)
 	if check := surface_registry_check(); check != "" {
 		b.counters.check_failures += 1
@@ -298,17 +330,26 @@ ui_bridge_on_event :: proc(ev: UI_Tree_Event, user: rawptr) {
 		b.counters.refused += 1
 		return
 	}
-	tp := context.temp_allocator
-	append(&b.pending, UI_Bridge_Event{ev.gen, ev.node_id, ev.event, strings.clone(ev.action_id, tp), ev.action_kind, strings.clone(ev.preset_args_json, tp), strings.clone(ev.value, tp), strings.clone(ev.provider, tp), ev.provider_trust, ev.route})
+	a := b.pending.allocator
+	append(&b.pending, UI_Bridge_Event{ev.gen, ev.node_id, ev.event, strings.clone(ev.action_id, a), ev.action_kind, strings.clone(ev.preset_args_json, a), strings.clone(ev.value, a), strings.clone(ev.provider, a), ev.provider_trust, ev.route})
 }
 
-// The queued activations, run in order (after the input that made them).
 @(private = "file")
+ui_bridge_event_free :: proc(ev: ^UI_Bridge_Event, a := context.allocator) {
+	delete(ev.action_id, a)
+	delete(ev.args, a)
+	delete(ev.value, a)
+	delete(ev.provider, a)
+	ev^ = {}
+}
+
+// The queued activations, run in order (after the input or the frame that made them).
 ui_bridge_drain :: proc(b: ^UI_Host_Bridge) {
 	for len(b.pending) > 0 {
 		ev := b.pending[0]
 		ordered_remove(&b.pending, 0)
 		ui_bridge_dispatch(b, ev)
+		ui_bridge_event_free(&ev, b.pending.allocator)
 	}
 }
 
@@ -348,13 +389,29 @@ ui_bridge_command :: proc(action_id, args, value: string, ev: uiir.Event_Kind) -
 	return core.parse_command(string(text), context.temp_allocator)
 }
 
-// May a provider that is not bundled have this command run (its dispatch effect, a .Core action
-// of its node)? Only what anyone may send, that asks no confirmation and is not long running.
+// May a user provider (the user's own files) have this command run as the user (its dispatch
+// effect)? Only what anyone may send, that asks no confirmation and is not long running.
 ui_bridge_untrusted_may :: proc(action_id: string) -> bool {
 	spec := core.command_spec(action_id)
 	if spec == nil || spec.who != .Anyone || spec.long_running do return false
 	_, asks := spec.confirm.?
 	return !asks
+}
+
+// May mod mod_id (approved caps: caps) ask for this command? Fail closed: a command a mod may be
+// granted at all (core.mod_cap_for_command: never User, User_Here, internal ones), under a cap
+// the user approved for it, asking no confirmation and not long running. "" or why not.
+ui_bridge_mod_may :: proc(b: ^UI_Host_Bridge, mod_id, action_id: string) -> string {
+	caps, running := b.mod_caps[mod_id]
+	if !running do return fmt.tprintf("%s is not a running approved mod", mod_id)
+	spec := core.command_spec(action_id)
+	if spec == nil do return fmt.tprintf("%s is not a command", action_id)
+	cap, grantable := core.mod_cap_for_command(spec.type, spec.who)
+	if !grantable do return fmt.tprintf("a mod may never run %s", action_id)
+	if cap not_in caps do return fmt.tprintf("%s needs the %s capability, which %s was not approved for", action_id, core.enum_wire_name(cap), mod_id)
+	_, asks := spec.confirm.?
+	if asks || spec.long_running do return fmt.tprintf("%s needs the user or a confirmation", action_id)
+	return ""
 }
 
 @(private = "file")
@@ -448,7 +505,18 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 				if merr == nil do args = string(text)
 			}
 		}
-		if trust != .Bundled && !ui_bridge_untrusted_may(string(id)) {
+		if trust == .Mod {
+			// a mod acts as itself: never client_call (.UI) with the command it names
+			if why := ui_bridge_mod_may(b, provider, string(id)); why != "" {
+				b.counters.effects_refused += 1
+				ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run %s from the window: %s", provider, id, why))
+				continue
+			}
+			b.counters.effects_run += 1
+			ui_bridge_run(b, core.Mod_Action{mod_id = provider, action_id = string(id)})
+			continue
+		}
+		if trust != .Bundled && (trust != .User || !ui_bridge_untrusted_may(string(id))) {
 			b.counters.effects_refused += 1
 			ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run %s from the window (it needs the user or a confirmation)", provider, id))
 			continue
@@ -466,14 +534,25 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 
 // ---- the live window (DECKHAND_UI_TREE=1) ----
 
-// Starts the live bridge when the test-build hook asks for it (never in a release build).
+// Starts the live bridge when the test-build hook asks for it (never in a release build): at the
+// end of init, once the data dir is migrated and chosen (core.home_root: test mode's
+// build/test-data too), the core is up (in process or attached) and its mod host has scanned.
 ui_bridge_live_start :: proc() {
 	if core.hook_env(.Ui_Tree) != "1" || ui_bridge_live != nil do return
-	mods := make([dynamic]UI_Bridge_Mod, context.temp_allocator)
-	if !client_separate() do for m in core.mods_running_dirs() do append(&mods, UI_Bridge_Mod{m[0], fmt.tprintf("%s/ui", m[1])})
 	b := new(UI_Host_Bridge)
-	ui_bridge_init(b, {ui_dir = core.ui_host_ui_dir_find(), data_dir = core.data_dir(context.temp_allocator), mods = mods[:], profile = uilua.PROFILE_DESKTOP})
+	ui_bridge_init(b, {ui_dir = core.ui_host_ui_dir_find(), data_dir = core.home_root, mods_of = ui_bridge_live_mods, profile = uilua.PROFILE_DESKTOP})
 	ui_bridge_live = b
+}
+
+// The live window's running mods, read again at every watch tick (core.mods_running_ui: approved,
+// running, not drifted, their folder on disk still the approved bytes). With a separate core the
+// mod host is that process's: none here (fail closed) until the core sends them over the link.
+ui_bridge_live_mods :: proc() -> []UI_Bridge_Mod {
+	if client_separate() do return nil
+	running := core.mods_running_ui()
+	out := make([]UI_Bridge_Mod, len(running), context.temp_allocator)
+	for m, i in running do out[i] = {m.id, m.caps, m.files}
+	return out
 }
 
 ui_bridge_live_stop :: proc() {
@@ -491,23 +570,18 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_bridge_sync_views(b, state)
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
+	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
 	return cmds
 }
 
 // Each pane's rect from where the tree placed its tab's surface (the terminals fit to them). No
-// surface placed (no session yet): the centre is the tree's work area, so a launch's first
-// session (app.pending_start) still starts.
+// session yet: the work area (ui_bridge_work_area), so a launch's first session
+// (app.pending_start) still starts.
 ui_bridge_live_panes :: proc() {
 	app.pane = {}
 	cs := core.cur()
 	if cs == nil {
-		b := ui_bridge_live
-		if !b.has_shown do return
-		for n, i in b.shown.nodes do if i > 0 && uiir.str_get(&b.shown, n.key) == "work" {
-			d := clay.GetElementData(ui_tree_elem(&b.tree_state, n.id))
-			if d.found do app.pane = {d.boundingBox.x, d.boundingBox.y, d.boundingBox.width, d.boundingBox.height}
-			break
-		}
+		app.pane = ui_bridge_work_area(ui_bridge_live)
 		return
 	}
 	for &p in cs.panes {
@@ -525,11 +599,33 @@ ui_bridge_live_panes :: proc() {
 	if app.pane.z > 0 do panes_fit_terms()
 }
 
+// Where a session's panes go, from what the tree laid out (no key names: any root): the surfaces
+// the registry has (visible now, else their last placed rect), else the box of the tree's
+// role = "main" landmark node (the desk's work row). {} when there is none.
+ui_bridge_work_area :: proc(b: ^UI_Host_Bridge) -> (r: [4]f32) {
+	join :: proc(a, b: [4]f32) -> [4]f32 {
+		if a.z <= 0 do return b
+		x, y := min(a.x, b.x), min(a.y, b.y)
+		return {x, y, max(a.x + a.z, b.x + b.z) - x, max(a.y + a.w, b.y + b.w) - y}
+	}
+	for s in surface_registry.surfaces do if s.visible && s.interactive do r = join(r, s.rect)
+	if r.z > 0 do return
+	for s in surface_registry.surfaces do if s.last_rect.z > 0 do r = join(r, s.last_rect)
+	if r.z > 0 || !b.has_shown do return
+	main_role := u8(0)
+	for name, i in lua.UI_ROLE_NAMES do if name == "main" do main_role = u8(i)
+	for n, i in b.shown.nodes do if i > 0 && main_role != 0 && n.sem.role == main_role {
+		d := clay.GetElementData(ui_tree_elem(&b.tree_state, n.id))
+		if d.found do return {d.boundingBox.x, d.boundingBox.y, d.boundingBox.width, d.boundingBox.height}
+	}
+	return
+}
+
 // The live window's surfaces, after the tree's chrome: the panes' tabs where the tree placed them.
 ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 	if layer != .Surfaces do return
 	t := active_view()
-	typing := state.focus_widget == ""
+	typing := state.focus_widget == "" && !ui_bridge_field_focused()
 	if cs := core.cur(); cs != nil && len(cs.panes) > 1 {
 		panes_draw(cs, t, typing)
 	} else if p := core.focused_pane(); p != nil {
@@ -537,9 +633,26 @@ ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 	}
 }
 
-// An OS event for the live tree: pointer events, keys without ⌘/Ctrl, typed text. True: taken.
+// A host overlay with the input (ahead of the tree, keys and pointer alike): the palette, a menu,
+// the picker, a mod's prompt, the confirmation bar with the keyboard. (Its layer also blocks the
+// tree's regions: ui_bridge_host_overlays.)
+ui_bridge_overlay_active :: proc() -> bool {
+	return palette_is_open() || menu.open || picker_open() || mod_prompt_open() || confirm_bar_is_focused()
+}
+
+// A field of the live tree has the keyboard: typed text, a paste and the input method's text go to
+// it (never to the terminal under it), and the panes' keys are left alone.
+ui_bridge_field_focused :: proc() -> bool {
+	b := ui_bridge_live
+	return b != nil && b.tree_state.focused != 0 && b.tree_state.focused in b.tree_state.fields
+}
+
+// An OS event for the live tree: pointer events, keys without ⌘/Ctrl, typed text, a paste into a
+// focused tree field. Tab is the tree's only while it has the keyboard (ui_tree_key). Nothing
+// while a host overlay has the input. True: taken.
 ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	b := ui_bridge_live
+	if ui_bridge_overlay_active() do return false
 	#partial switch e.type {
 	case .MOUSE_MOVE:
 		return ui_bridge_pointer(b, .Move, e.mouse_x, e.mouse_y)
@@ -556,6 +669,30 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 		if e.char_code < 0x20 || e.char_code == 0x7f do return false
 		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0 do return false
 		return ui_bridge_text(b, utf8_string(rune(e.char_code)))
+	case .CLIPBOARD_PASTED: // ⌘V
+		if !ui_bridge_field_focused() do return false
+		ui_bridge_text(b, clipboard_text())
+		return true
 	}
 	return false
+}
+
+// The input method's committed text for a focused tree field (ime_commit). True: it took it.
+ui_bridge_ime_commit :: proc(text: string) -> bool {
+	if ui_bridge_overlay_active() || !ui_bridge_field_focused() do return false
+	ui_bridge_text(ui_bridge_live, text)
+	return true
+}
+
+// The input method's composition (ime_set_marked): shown in a focused tree field; "" (or an
+// overlay with the input) ends the one it had.
+ui_bridge_ime_marked :: proc(text: string, caret: int) -> bool {
+	b := ui_bridge_live
+	if b == nil do return false
+	if ui_bridge_overlay_active() || !ui_bridge_field_focused() {
+		if len(b.tree_state.marked) > 0 do ui_tree_ime(&b.tree_state, "")
+		return false
+	}
+	ui_tree_ime(&b.tree_state, text, caret)
+	return true
 }

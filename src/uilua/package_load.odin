@@ -124,22 +124,19 @@ package_read_user :: proc(p: ^Package, data_dir: string) -> string {
 	return ""
 }
 
-// Adds an approved mod's UI files: every .lua under dir (<data_dir>/mods/<id>/ui), paths
-// "<mod_id>/…", provider mod_id, trust .Mod (a missing folder is fine). The caller says which
-// mods are approved (the core's mod policy); this never decides it.
-package_read_mod :: proc(p: ^Package, dir, mod_id: string) -> string {
+// Adds an approved mod's UI files: {path under its ui/, source} (the core's mods_running_ui: the
+// bytes the user approved), paths "<mod_id>/…", provider mod_id, trust .Mod. The caller says
+// which mods are approved and gives their approved bytes (the core's mod policy); this never
+// decides it, and never reads a mod's folder itself.
+package_add_mod :: proc(p: ^Package, mod_id: string, files: [][2]string) -> string {
 	if mod_id == "" || mod_id == BUNDLED_PROVIDER || mod_id == USER_PROVIDER || strings.contains_any(mod_id, "/.\\") do return fmt.tprintf("%s: not a mod id", mod_id)
-	cdir := strings.clone_to_cstring(dir, context.temp_allocator)
-	if posix.access(cdir, {}) != .OK do return ""
-	mod_provider = mod_id
-	err := package_read_dir(p, dir, mod_id, 1, proc(rel: string) -> (string, uiir.Trust) {return mod_provider, .Mod})
-	if err != "" do return err
+	for f in files {
+		if f[0] == "" || strings.contains(f[0], "..") || strings.has_prefix(f[0], "/") || !strings.has_suffix(f[0], ".lua") do return fmt.tprintf("%s: not a UI file path: %s", mod_id, f[0])
+		if err := package_add(p, fmt.tprintf("%s/%s", mod_id, f[0]), mod_id, .Mod, f[1]); err != "" do return err
+	}
 	package_seal(p)
 	return ""
 }
-
-@(private = "file", thread_local)
-mod_provider: string // package_read_mod's, for its Provider_Of (one read at a time per thread)
 
 @(private = "file")
 Provider_Of :: #type proc(rel: string) -> (string, uiir.Trust)

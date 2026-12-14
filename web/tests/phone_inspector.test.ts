@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FakeEvent, flush, loadBundle, withDom, type FakeElement, type FakeNode } from "./fakedom.ts";
-import { groupQuestions, HandoffGuard, SideDrafts, summary, type InspectorModel, type Question } from "../src/uitree/inspector.ts";
+import { groupQuestions, HandoffGuard, inspectorModel, SideDrafts, summary, workerPrompt, type InspectorModel, type Question } from "../src/uitree/inspector.ts";
 
 // the bundle's own inspector.ts (its drafts are the components')
 const B = () => loadBundle(`export { PhoneInspector, QuestionsSheet, HandoffBanner } from "../uitree/PhoneInspector.tsx";\nexport { sideDrafts as drafts } from "../uitree/inspector.ts";`);
@@ -400,4 +400,45 @@ test("Questions: a typed reply stays until its answer is taken (a failure keeps 
     await flush();
     assert.equal(sideDrafts.get(SideDrafts.question("q1")), "Keep it, but", "the typed draft is not clobbered");
   });
+});
+
+test("handoff guard: Take Back regains the view only when the link has it again after the tap", () => {
+  const g = new HandoffGuard(true);
+  g.follow(true);
+  assert.ok(g.owner);
+  g.follow(false); // another device took the view
+  assert.ok(!g.owner);
+  const lost = g.epoch;
+  g.requestTakeBack(); // the user taps Take Back: not yet theirs
+  assert.ok(!g.owner, "no send before the take succeeds");
+  g.follow(false); // still pending, or it failed
+  assert.ok(!g.owner && g.takeBackRequested);
+  g.follow(true); // the link has it: the user's take
+  assert.ok(g.owner && !g.takeBackRequested && g.epoch > lost);
+  // a reconnect that hands the view back without a tap never regains it
+  g.follow(false);
+  g.follow(true);
+  assert.ok(!g.owner, "a reconnect alone keeps the view where it is");
+  // tapped while the link already says controlled (after that reconnect): the link's next say-so
+  g.requestTakeBack();
+  assert.ok(!g.owner, "not in the tap itself");
+  g.follow(true);
+  assert.ok(g.owner);
+});
+
+test("inspector reply: a Claude worker gets claude_prompt, a pi worker pi_prompt", () => {
+  const tab = (id: number, kind: string) => ({ id, kind: { [kind]: {} }, title: kind + id, status: "running", agent: "working", waiting: false });
+  const src = {
+    openSessions: [{ id: 5, title: "S" }],
+    tabs: () => [tab(1, "pi"), tab(2, "pi"), tab(3, "claude"), tab(4, "claude_tab"), tab(5, "pi_tab")],
+    modPanels: [],
+    notices: undefined,
+  };
+  const m = inspectorModel(src, 5);
+  assert.deepEqual(m.crew.map((w) => workerPrompt(w, "hi")), [
+    { type: "pi_prompt", tab_id: 2, text: "hi" },
+    { type: "claude_prompt", tab_id: 3, text: "hi" },
+    { type: "claude_prompt", tab_id: 4, text: "hi" },
+    { type: "pi_prompt", tab_id: 5, text: "hi" },
+  ]);
 });

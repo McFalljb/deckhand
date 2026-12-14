@@ -850,3 +850,28 @@ test("every uit- class in web/src/uitree is defined in uitree.css, with every dy
   assert.match(css, /--vvh/);
   assert.match(css, /\[data-light="1"\] \.uit-root/);
 });
+
+test("tree item: a disabled one ignores Enter and Space as it ignores a click; an enabled one activates", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const events: any[] = [];
+    const tree = ok(b.decode({
+      v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+      nodes: [
+        { id: "0x1", k: "tree", key: "t", c: ["0x2", "0x3"] },
+        { id: "0x2", k: "tree_item", key: "off", p: "0x1", t: "Off", fl: ["disabled"], e: { select: 1 } },
+        { id: "0x3", k: "tree_item", key: "on", p: "0x1", t: "On", e: { select: 1 } },
+      ],
+      actions: [{ id: "ui.intent", args: {}, kind: 2 }],
+      providers: [{ id: "deckhand", trust: "bundled" }],
+    } as any) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: (id: string, ev: string) => (events.push([id, ev]), true), surface: () => null }), root as any);
+    await flush();
+    const item = (key: string) => root.find((e) => e.getAttribute("data-uit-key") === key)!;
+    for (const key of ["Enter", " "]) item("off").dispatchEvent(new FakeEvent("keydown", { key, bubbles: true }));
+    item("off").dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    assert.deepEqual(events, [], "a disabled item: no activation by key or click");
+    item("on").dispatchEvent(new FakeEvent("keydown", { key: "Enter", bubbles: true }));
+    assert.deepEqual(events, [["0x3", "select"]]);
+  });
+});

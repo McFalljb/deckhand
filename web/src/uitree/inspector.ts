@@ -137,8 +137,28 @@ export const sideDrafts = new SideDrafts();
 export class HandoffGuard {
   owner: boolean;
   epoch = 0;
+  takeBackRequested = false; // the user tapped View here / Take Back: the link's next take is theirs
+  private controlled: boolean;
   constructor(owner = true) {
     this.owner = owner;
+    this.controlled = owner;
+  }
+  // The user's tap on View here / Take Back: the view comes back only once the link says this page
+  // has it (the next follow(true) after the tap), never before the take succeeds.
+  requestTakeBack(): void {
+    if (!this.owner) this.takeBackRequested = true;
+  }
+  // The link's controlled flag, each render: losing it loses the view at once; having it regains
+  // the view only after the user asked (a reconnect or a wake on its own never does). A take still
+  // pending or refused (controlled stays false) keeps the request and sends nothing.
+  follow(controlled: boolean): void {
+    const was = this.controlled;
+    this.controlled = controlled;
+    if (was && !controlled) this.lose();
+    if (controlled && this.takeBackRequested) {
+      this.takeBackRequested = false;
+      this.regain(true);
+    }
   }
   // Another window, machine or browser has the view now.
   lose(): void {
@@ -159,6 +179,12 @@ export class HandoffGuard {
   current(epoch: number): boolean {
     return this.owner && epoch === this.epoch;
   }
+}
+
+// A reply to a Crew worker: its harness's own prompt command (a Claude tab's claude_prompt, a pi
+// tab's pi_prompt), never the terminal's composer.
+export function workerPrompt(worker: Pick<InspectorWorker, "id" | "model">, text: string): { type: "pi_prompt" | "claude_prompt"; tab_id: number; text: string } {
+  return { type: worker.model === "Claude" ? "claude_prompt" : "pi_prompt", tab_id: Number(worker.id), text };
 }
 
 // What inspectorModel reads of the replica (state.ts Store): structural, so a test hands a plain

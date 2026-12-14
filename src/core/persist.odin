@@ -129,6 +129,7 @@ persist_save :: proc() {
 // the live processes). Later calls do nothing.
 persist_quit :: proc() {
 	if persist.done do return
+	doc_journal_flush_all() // unsaved documents' recovery copies, synced (doc_journal.odin)
 	persist_save()
 	persist.done = true
 	if persist.path != "" && hook_env(.Script) != "" do log_f("Deckhand: workspace save checks %d, writes %d\n", persist.checks, persist.writes)

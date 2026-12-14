@@ -81,6 +81,11 @@ Create_File.path
 Delete_Path.path
 Delete_Path.paths
 Describe.command
+Doc_Compare.against
+Doc_Open.path
+Doc_Recover.action
+Doc_Recover.journal_id
+Doc_Save.overwrite_disk
 File_List_Done.root
 Files_Collapse_All.root
 Files_Expand.path
@@ -97,6 +102,12 @@ Fs_Copy.to
 Fs_Copy_Done.err
 Fs_Copy_Done.path
 Git_Status_Done.root
+Grant_Create.actions
+Grant_Create.harness
+Grant_Create.profile
+Grant_Create.targets
+Grant_Narrow.actions
+Grant_Narrow.targets
 Harness_Install.item
 Harness_Overlay_Approve.overlay_id
 Harness_Overlay_Remove.overlay_id
@@ -197,6 +208,7 @@ Mod_Panel_Action.mod_id
 Mod_Panel_Action.panel_id
 Mod_Panel_Remove.panel_id
 Mod_Panel_Set.panel_id
+Mod_Propose.base_hash
 Mod_Propose.id
 Mod_Register_Action.action_id
 Mod_Register_Action.subtitle

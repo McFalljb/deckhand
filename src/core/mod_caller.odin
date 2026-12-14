@@ -109,6 +109,8 @@ mod_command_parse_type :: proc(t: string) -> (mod_id, action: string, ok: bool) 
 // even when all Mod_Caps are set.
 MOD_DENIED_COMMANDS := [?]string {
 	"quit",
+	// the core's documents (doc_service.odin): a file's text and its edits, not a mod's (W07)
+	"doc_open", "doc_edit", "doc_save", "doc_reload", "doc_keep", "doc_compare", "doc_undo", "doc_redo", "doc_close",
 	"set_home",
 	"start_home",
 	"copy_selection",

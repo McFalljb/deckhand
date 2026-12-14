@@ -11,7 +11,7 @@ package core
 // get_state's top-level sections plus one per open session's tabs and panes and one per tab's
 // panels:
 //
-//   projects, sessions, view, settings, jobs, confirmations, notifications, reload, claude,
+//   projects, sessions, view, settings, jobs, confirmations, notifications, reload, claude, docs,
 //   tabs:<session id>, panes:<session id>, panels:<tab id>
 //
 // (`update` in §5.8 is not State: Deckhand's updates live in update.odin. Its name is kept.)
@@ -111,6 +111,7 @@ STATE_SECTIONS := [?]State_Section {
 	{"machines", {"machines"}}, // other machines over SSH and their links (machines.odin)
 	{"usage", {"usage", "usage_subagents"}}, // quota and usage per account + subagent breakdown (usage.odin)
 	{"mods", {"mod_actions", "mod_prompt", "mod_panels", "mod_bars", "mod_styles"}}, // registered mod actions, active UI prompt, and UI-only mod surfaces (mod_host.odin, mod_surfaces.odin)
+	{"docs", {"docs", "docs_recoverable"}}, // the core's documents and recovery copies, no content (doc_service.odin, doc_journal.odin)
 }
 
 // Sections named in §5.8 that are not State (nothing sends them yet).

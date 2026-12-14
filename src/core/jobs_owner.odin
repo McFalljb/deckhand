@@ -265,3 +265,18 @@ jobs_owners_refresh :: proc() {
 		r.owner, r.owner_name = o.kind, strings.clone(name)
 	}
 }
+
+// ---- owner vs run target ----
+
+// A job's note with only its owner changed (for_project: a project's folder or name, atlas, chats,
+// none; "" = unset). The owner is display only: the run target (folder:, where it runs) and the
+// job's id (its data folder, so every run's run_dir under job_data_dir) stay exactly as they were,
+// whatever folder the new owner has. err: the value names no owner, or the note does not parse.
+job_owner_reassign :: proc(text, value: string) -> (out: string, err: string) {
+	for_project, _, oerr := job_owner_for_create(one_line(value, context.temp_allocator))
+	if oerr != "" do return "", oerr
+	f, ferr := job_form_from_note(text)
+	if ferr != "" do return "", ferr
+	f.for_project = for_project
+	return job_note_apply_form(text, f, check = false)
+}

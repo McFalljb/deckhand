@@ -2554,6 +2554,7 @@ ledger_recent_agent_undo_stats :: proc(since_ts: i64) -> (total_agent_changes, r
 		if is_excluded(ch, since_ts) do continue
 		if ch.action != .Recorded do continue
 		if ch.who == "user" || ch.who == "user_direct" || ch.who == "baseline" do continue
+		if strings.has_prefix(ch.who, "grant:") do continue // its grant's own breaker (delegation.odin), never a global pause
 		total_agent_changes += 1
 		agent_change_ids[ch.change_id] = true
 		agent_entry_remaining[ch.entry_id] += 1
@@ -2598,6 +2599,7 @@ ledger_recent_agent_mod_undo_stats :: proc(since_ts: i64) -> (total_agent_change
 		if ch.kind != .Mod || ch.ts < since_ts do continue
 		if ch.action != .Recorded do continue
 		if ch.who == "user" || ch.who == "user_direct" || ch.who == "baseline" do continue
+		if strings.has_prefix(ch.who, "grant:") do continue // its grant's own breaker (delegation.odin), never a global pause
 		total_agent_changes += 1
 		agent_change_ids[ch.change_id] = true
 		agent_entry_remaining[ch.entry_id] += 1

@@ -168,6 +168,16 @@ fs_copy                                      anyone        Y  Y   Y   Y   Y     
 fs_copy_done                                 internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 restore_path                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 find_files                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    read_state
+doc_open                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_edit                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_save                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_reload                                   anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_keep                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_compare                                  anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_undo                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_redo                                     anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_close                                    anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    .      Y    .
+doc_recover                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 set_left_tab                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 files_expand                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 files_collapse_all                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
@@ -492,6 +502,13 @@ setup_template_save                          user          Y  Y   Y   .   .     
 setup_template_apply                         user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 setup_template_sync                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 setup_template_unlink                        user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
+grant_create                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+grant_list                                   user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+grant_pause                                  user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+grant_resume                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+grant_revoke                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+grant_narrow                                 user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+grant_undo_group                             user          Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 
 # scope: memory_cross_project false
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script

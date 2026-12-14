@@ -570,6 +570,8 @@ State :: struct {
 	mod_panels:            [dynamic]Mod_Panel, // mod UI panels (mod_surfaces.odin; UI stream only, never in get_state)
 	mod_bars:              [dynamic]Mod_Bar, // mod hint bars (mod_surfaces.odin; UI stream only, never in get_state)
 	mod_styles:            [dynamic]Mod_Style, // mod sidebar/file styles (mod_surfaces.odin; UI stream only, never in get_state)
+	docs:                  [dynamic]Doc_Row, // the core's open documents, no content (doc_service.odin; not saved)
+	docs_recoverable:      [dynamic]Doc_Recoverable, // recovery copies found at start (doc_journal.odin; not saved)
 }
 
 // A session holder whose code is not ours answered (holder_client.odin Refused_Code): the window

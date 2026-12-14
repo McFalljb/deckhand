@@ -149,11 +149,12 @@ ui_supervisor_tick :: proc() {
 // client (and the profile it kept active) goes too.
 ui_supervisor_link_check :: proc() {
 	if len(ui_sup.subscribers) == 0 do return
-	if window_link_web() && ui_supervisor_client_id() in ui_sup.subscribers do return
+	current := window_link_web() ? ui_supervisor_client_id() : ""
 	gone := make([dynamic]string, context.temp_allocator)
-	for k in ui_sup.subscribers do append(&gone, k)
-	clear(&ui_sup.subscribers)
-	ui_sup.last_sub = time.tick_now()
+	for k in ui_sup.subscribers do if k != current do append(&gone, k)
+	if len(gone) == 0 do return
+	for k in gone do delete_key(&ui_sup.subscribers, k)
+	if len(ui_sup.subscribers) == 0 do ui_sup.last_sub = time.tick_now()
 	for k in gone {
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"type":"ui.unsubscribe","client":`)
@@ -271,22 +272,27 @@ ui_supervisor_read :: proc() {
 		}
 		if n == 0 do break
 		append(&ui_sup.rbuf, ..chunk[:n])
-		if len(ui_sup.rbuf) > UI_HOST_LINE_MAX {
+		// the complete lines first: the limit is each line's (and the unterminated tail's), never
+		// the sum of lines read in one drain
+		start := 0
+		for {
+			nl := slice.linear_search(ui_sup.rbuf[start:], '\n') or_else -1
+			if nl < 0 do break
+			if nl > UI_HOST_LINE_MAX do break
+			line := strings.clone(string(ui_sup.rbuf[start:start + nl]), context.temp_allocator)
+			start += nl + 1
+			client, msg, ok := ui_supervisor_split(line)
+			if !ok do continue
+			if client in ui_sup.subscribers && client == ui_supervisor_client_id() && window_link_web() {
+				ui_sup.relayed += 1
+				window_link_send(msg)
+			}
+		}
+		remove_range(&ui_sup.rbuf, 0, start)
+		if (slice.linear_search(ui_sup.rbuf[:], '\n') or_else len(ui_sup.rbuf)) > UI_HOST_LINE_MAX {
 			log_ln("Deckhand: the UI host sent a line over the limit: stopped")
 			ui_supervisor_stop("too_large")
 			return
-		}
-	}
-	for {
-		nl := slice.linear_search(ui_sup.rbuf[:], '\n') or_else -1
-		if nl < 0 do break
-		line := strings.clone(string(ui_sup.rbuf[:nl]), context.temp_allocator)
-		remove_range(&ui_sup.rbuf, 0, nl + 1)
-		client, msg, ok := ui_supervisor_split(line)
-		if !ok do continue
-		if client in ui_sup.subscribers && client == ui_supervisor_client_id() && window_link_web() {
-			ui_sup.relayed += 1
-			window_link_send(msg)
 		}
 	}
 }
@@ -318,13 +324,15 @@ ui_host_ui_dir_find :: proc() -> string {
 	return ui_host_ui_dir_in(filepath.dir(exe))
 }
 
-// The bundled ui/ folder for an executable in dir: Core.app's Resources/ui (beside it, or from
-// the app's MacOS/), the tarball's ui/ beside the binaries, and a repository build's ui/
+// The bundled ui/ folder for an executable in dir: on macOS (app_bundle) Core.app's Resources/ui
+// (beside it, or from the app's MacOS/), the tarball's ui/ beside the binaries, and a repository build's ui/
 // (<repo>/build/../ui, only when dir is a "build" folder beside the repository's src/uilua).
 // Never an arbitrary <dir>/../ui (a tarball unpacked in ~/Downloads must not load ~/Downloads/ui).
-ui_host_ui_dir_in :: proc(dir: string) -> string {
+ui_host_ui_dir_in :: proc(dir: string, app_bundle := ODIN_OS == .Darwin) -> string {
 	cands := make([dynamic]string, context.temp_allocator)
-	append(&cands, fmt.tprintf("%s/../Resources/ui", dir), fmt.tprintf("%s/../Helpers/Deckhand Core.app/Contents/Resources/ui", dir), fmt.tprintf("%s/ui", dir))
+	// Core.app's bundle paths are macOS's only: elsewhere they lie outside the install
+	when ODIN_OS == .Darwin do if app_bundle do append(&cands, fmt.tprintf("%s/../Resources/ui", dir), fmt.tprintf("%s/../Helpers/Deckhand Core.app/Contents/Resources/ui", dir))
+	append(&cands, fmt.tprintf("%s/ui", dir))
 	if filepath.base(dir) == "build" && os.is_dir(fmt.tprintf("%s/../src/uilua", dir)) do append(&cands, fmt.tprintf("%s/../ui", dir))
 	for cand in cands do if os.is_file(fmt.tprintf("%s/api.lua", cand)) do return cand
 	return ""

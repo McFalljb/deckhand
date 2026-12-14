@@ -195,3 +195,83 @@ ui_supervisor_ui_dir_stays_in_the_install :: proc(t: ^testing.T) {
 	os.remove(fmt.tprintf("%s/src/uilua", root))
 	testing.expect_value(t, ui_host_ui_dir_in(fmt.tprintf("%s/build", root)), "") // a "build" folder that is no repository
 }
+
+// On Linux (no app bundle) a sibling Resources/ui is never looked at: a tarball unpacked next to
+// one loads its own ui/.
+@(test)
+ui_supervisor_ui_dir_ignores_bundle_paths_off_macos :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/deckhand-uisup-%d-res", posix.getpid())
+	defer os.remove_all(root)
+	for d in ([]string{"", "/tar", "/tar/ui", "/Resources", "/Resources/ui"}) do os.make_directory(fmt.tprintf("%s%s", root, d))
+	for d in ([]string{"/tar/ui", "/Resources/ui"}) do _ = os.write_entire_file(fmt.tprintf("%s%s/api.lua", root, d), transmute([]u8)string("return {}"))
+	tar := fmt.tprintf("%s/tar", root)
+	testing.expect_value(t, ui_host_ui_dir_in(tar, app_bundle = false), fmt.tprintf("%s/ui", tar))
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, ui_host_ui_dir_in(tar), fmt.tprintf("%s/../Resources/ui", tar)) // Core.app's MacOS/ -> Resources/ui
+	} else {
+		testing.expect_value(t, ui_host_ui_dir_in(tar), fmt.tprintf("%s/ui", tar))
+	}
+}
+
+// Lines are split before the size check: a legal line just under the limit followed by another
+// in the same drain is no line over the limit; one unterminated tail over it is.
+@(test)
+ui_supervisor_line_limit_is_per_line :: proc(t: ^testing.T) {
+	saved := ui_sup
+	defer ui_sup = saved
+	defer uist_free()
+	bin := uist_fake("head -c 300000 /dev/zero | tr '\\000' x; echo; exec sleep 30")
+	defer os.remove(bin)
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	// a complete line near the limit already read in this drain
+	append(&ui_sup.rbuf, ..transmute([]u8)strings.repeat("y", UI_HOST_LINE_MAX - 4096, context.temp_allocator))
+	append(&ui_sup.rbuf, '\n')
+	for i := 0; i < 500 && ui_supervisor_running() && len(ui_sup.rbuf) != 0; i += 1 {
+		pfd := [1]posix.pollfd{{fd = ui_sup.stdout_fd, events = {.IN}}}
+		if posix.poll(&pfd[0], 1, 20) > 0 do ui_supervisor_read()
+	}
+	testing.expect(t, ui_supervisor_running(), "two legal lines in one drain are no line over the limit")
+	testing.expect_value(t, len(ui_sup.rbuf), 0)
+
+	// the always half: one line over the limit stops it
+	bin2 := uist_fake(fmt.tprintf("head -c %d /dev/zero | tr '\\000' x; exec sleep 30", UI_HOST_LINE_MAX + 1))
+	defer os.remove(bin2)
+	ui_supervisor_stop()
+	ui_sup.bin_override = bin2
+	if err := ui_supervisor_start(); err != "" {testing.expectf(t, false, "starts: %s", err); return}
+	ui_sup.subscribers[strings.clone("w1")] = true
+	for i := 0; i < 1000 && ui_supervisor_running(); i += 1 {
+		pfd := [1]posix.pollfd{{fd = ui_sup.stdout_fd, events = {.IN}}}
+		if posix.poll(&pfd[0], 1, 20) > 0 do ui_supervisor_read()
+	}
+	testing.expect(t, !ui_supervisor_running(), "a line over the limit stops it")
+	testing.expect_value(t, ui_sup.last_reset, "too_large")
+}
+
+// A browser that reconnected (a new link, w5) and subscribed before the tick noticed: the old
+// client (w4) is still unsubscribed at the host, the current one kept.
+@(test)
+ui_supervisor_unsubscribes_a_replaced_link :: proc(t: ^testing.T) {
+	saved := ui_sup
+	defer ui_sup = saved
+	defer uist_free()
+	out := fmt.tprintf("/tmp/deckhand-uisup-%d-relink.txt", posix.getpid())
+	defer os.remove(out)
+	bin := uist_fake(fmt.tprintf("exec cat > '%s'", out))
+	defer os.remove(bin)
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	l := Window_Link{web = true, serial = 5}
+	old := window_link_swap_for_test(&l)
+	defer window_link_swap_for_test(old)
+	ui_sup.subscribers[strings.clone("w4")] = true
+	ui_sup.subscribers[strings.clone("w5")] = true
+	ui_supervisor_link_check()
+	testing.expect(t, "w5" in ui_sup.subscribers && "w4" not_in ui_sup.subscribers, "only the current client stays")
+	got := uist_input(out, `"client":"w4"`)
+	testing.expectf(t, strings.contains(got, `{"type":"ui.unsubscribe","client":"w4"}`), "the host is told: %q", got)
+	testing.expect(t, !strings.contains(got, `"client":"w5"`), "the current one is not unsubscribed")
+	ui_supervisor_link_check() // idempotent
+	testing.expect_value(t, len(ui_sup.subscribers), 1)
+}

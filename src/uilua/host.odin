@@ -39,6 +39,8 @@ CRASH_LOOP_LIMIT :: 3 // consecutive failures before safe mode (overrides bypass
 MAX_DIAGS :: 32
 MAX_PLACE_DEPTH :: 16
 MAX_COMPONENTS :: 2048 // per generation (component_index is a u16)
+MAX_UNITS_PER_PROVIDER :: 512 // placed in one profile's tree (each ui.use instance is a unit)
+MAX_STATE_ENTRIES_PER_PROVIDER :: 512 // persisted ui.state instances (h.state_store)
 VM_BUNDLED :: u8(0) // Generation.vms: the bundled package's VM
 VM_UNTRUSTED :: u8(1) // user and mod code's (its own memory cap and globals)
 PROFILE_DESKTOP :: u8(0)
@@ -66,10 +68,12 @@ Theme_Ref :: struct {
 	vm:     u8,
 }
 
-// A deck.ui.replace registration (by: the VM's string, alive as long as the generation).
+// A deck.ui.replace registration (by, provider: the VM's strings, alive as long as the
+// generation; provider: whose deck.ui.replace).
 Replacement :: struct {
-	by:   string,
-	wrap: bool,
+	by:       string,
+	wrap:     bool,
+	provider: string,
 }
 
 Unit :: struct {
@@ -80,6 +84,8 @@ Unit :: struct {
 	failed:    bool, // the last render failed (frag, if ok, is the one before)
 	deps:      map[string]u64, // selector -> its revision when select read it
 	renders:   int,
+	live:      bool, // placed by the compose in progress (or the last one): the rest are swept
+	state:     string, // its ui.state key ("": none; owned)
 }
 
 Conflict :: struct {
@@ -292,6 +298,7 @@ inst_free :: proc(h: ^Host, m: ^map[uiir.Node_Id]string) {
 @(private)
 unit_free :: proc(u: ^Unit) {
 	delete(u.component)
+	delete(u.state)
 	if u.ok do uiir.tree_destroy(&u.frag)
 	for k in u.deps do delete(k)
 	delete(u.deps)
@@ -432,41 +439,42 @@ state_ensure :: proc(h: ^Host, g: ^Generation, comp: ^Component, key: string, di
 
 // The replacement in target's place: one provider's (or the user's choice among several).
 @(private)
-replacement_for :: proc(h: ^Host, g: ^Generation, target: string) -> (by: string, wrap: bool, ok: bool) {
-	if h.restored[target] do return "", false, false
+replacement_for :: proc(h: ^Host, g: ^Generation, target: string) -> (by: string, wrap: bool, provider: string, ok: bool) {
+	if h.restored[target] do return "", false, "", false
 	list, has := g.replaces[target]
-	if !has do return "", false, false
+	if !has do return "", false, "", false
 	n := 0
 	for r in list {
 		if find_component(g, r.by) == nil do continue
-		if chosen, has := h.chosen[target]; has && chosen == r.by do return r.by, r.wrap, true
+		if chosen, has := h.chosen[target]; has && chosen == r.by do return r.by, r.wrap, r.provider, true
 		if n == 0 || r.by != by {
 			n += 1
-			by, wrap = r.by, r.wrap
+			by, wrap, provider = r.by, r.wrap, r.provider
 		}
 	}
-	if n == 1 do return by, wrap, true
-	return "", false, false
+	if n == 1 do return by, wrap, provider, true
+	return "", false, "", false
 }
 
-// Ids of the components extending slot, by order then id.
 @(private)
-extensions :: proc(g: ^Generation, slot: string) -> []string {
-	Ext :: struct {
-		id:    string,
-		order: i64,
-	}
+Ext :: struct {
+	id:       string,
+	order:    i64,
+	provider: string, // whose deck.ui.extend placed it ("": the component's own slot)
+}
+
+// The components extending slot, by order then id.
+@(private)
+extensions :: proc(g: ^Generation, slot: string) -> []Ext {
 	list := make([dynamic]Ext, context.temp_allocator)
-	add :: proc(list: ^[dynamic]Ext, id: string, order: i64) {
-		for e in list do if e.id == id do return
-		append(list, Ext{id, order})
+	add :: proc(list: ^[dynamic]Ext, e: Ext) {
+		for x in list do if x.id == e.id do return
+		append(list, e)
 	}
-	for c in g.components do if c.slot == slot do add(&list, c.id, c.order)
-	for vm in g.vms do if vm != nil do for e in vm.extends do if e.slot == slot && find_component(g, e.component) != nil do add(&list, e.component, e.order)
+	for c in g.components do if c.slot == slot do add(&list, Ext{c.id, c.order, ""})
+	for vm in g.vms do if vm != nil do for e in vm.extends do if e.slot == slot && find_component(g, e.component) != nil do add(&list, Ext{e.component, e.order, e.provider})
 	slice.sort_by(list[:], proc(a, b: Ext) -> bool {return a.order < b.order || (a.order == b.order && a.id < b.id)})
-	out := make([]string, len(list), context.temp_allocator)
-	for e, i in list do out[i] = e.id
-	return out
+	return list[:]
 }
 
 @(private)
@@ -484,17 +492,33 @@ Compose :: struct {
 	err_line:  u32,
 	err_other: ^Component, // the owner of the node it conflicts with (a surface or an id), if known
 	owners:    [dynamic]^Component, // tree node index -> the component that made it
+	placers:   [dynamic]string, // tree node index -> the provider (not bundled) whose extend or replace placed it
+	placer:    string, // that provider for the placement in progress ("": none)
+	err_placer, other_placer: string, // the refused node's and the one it conflicts with's
+	live:      map[string]int, // provider -> its units placed so far (MAX_UNITS_PER_PROVIDER)
 	inst:      map[uiir.Node_Id]string, // nodes with an intent -> their instance (h.allocator)
 	prov_idx:  map[string]u16,
 }
 
 // Renders the unit (key) when it has no good fragment or is dirty. False: it failed (a
-// diagnostic says why; its last good fragment, if any, stays).
+// diagnostic says why; its last good fragment, if any, stays). nil: its provider has placed
+// MAX_UNITS_PER_PROVIDER units in this tree already (a failure of that component).
 @(private)
 unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, inst: string) -> ^Unit {
 	h, g := c.h, c.g
 	units := &g.units[c.profile]
 	u, has := units[key]
+	if !has || !u.live {
+		n := c.live[rendered.provider]
+		c.live[rendered.provider] = n + 1
+		if n >= MAX_UNITS_PER_PROVIDER {
+			if n == MAX_UNITS_PER_PROVIDER {
+				host_diag(c.diags, rendered.provider, rendered.id, rendered.file, 0, DIAG_ERROR, fmt.tprintf("%s places more than %d component instances", rendered.provider, MAX_UNITS_PER_PROVIDER))
+				append(&c.failed, rendered)
+			}
+			return nil
+		}
+	}
 	if !has {
 		u = new(Unit, h.allocator)
 		u.component = strings.clone(rendered.id, h.allocator)
@@ -502,11 +526,16 @@ unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, 
 		u.dirty = true
 		units[strings.clone(key, h.allocator)] = u
 	}
+	u.live = true
 	if u.ok && !u.dirty do return u
 	if u.failed && !u.dirty do return u
 	for k in u.deps do delete(k, h.allocator)
 	clear(&u.deps)
 	skey := state_key(rendered, inst)
+	if want := rendered.has_state ? skey : ""; u.state != want {
+		delete(u.state, h.allocator)
+		u.state = strings.clone(want, h.allocator)
+	}
 	state_ensure(h, g, rendered, skey, c.diags)
 	h.recording, host_recording_profile = u, c.profile
 	frag, err, _ := lua.ui_vm_render(g.vms[rendered.vm], {
@@ -537,8 +566,16 @@ unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, 
 }
 
 // Places component id (as itself, or by its replacement) under the open node, as instance inst.
+// placer: the provider whose deck.ui.extend placed it ("": none); it, or the provider of a
+// replacement, is blamed for what the placement breaks (when not bundled).
 @(private)
-place :: proc(c: ^Compose, id: string, inst: string, as_original := false) {
+place :: proc(c: ^Compose, id: string, inst: string, as_original := false, placer := "") {
+	saved := c.placer
+	defer c.placer = saved
+	placed_by :: proc(c: ^Compose, p: string) {
+		if i, ok := c.prov_idx[p]; ok && c.g.providers[i].trust != .Bundled do c.placer = p
+	}
+	placed_by(c, placer)
 	if len(c.stack) >= MAX_PLACE_DEPTH {
 		host_diag(c.diags, "", id, "", 0, DIAG_ERROR, fmt.tprintf("components nested deeper than %d", MAX_PLACE_DEPTH))
 		return
@@ -552,10 +589,11 @@ place :: proc(c: ^Compose, id: string, inst: string, as_original := false) {
 	rendered := comp
 	wrap := false
 	if !as_original {
-		if by, w, ok := replacement_for(c.h, c.g, id); ok {
+		if by, w, prov, ok := replacement_for(c.h, c.g, id); ok {
 			if r := resolve(c.h, c.g, by); r != nil {
 				rendered, wrap = r, w
 				key = fmt.tprintf("%s>%s", id, by)
+				placed_by(c, prov)
 			}
 		}
 	}
@@ -565,7 +603,7 @@ place :: proc(c: ^Compose, id: string, inst: string, as_original := false) {
 	}
 	unit := inst == "" ? key : fmt.tprintf("%s@%s", key, inst)
 	u := unit_render(c, unit, rendered, wrap, inst)
-	if !u.ok do return
+	if u == nil || !u.ok do return
 	append(&c.stack, key)
 	append(&c.units, unit)
 	append(&c.insts, inst)
@@ -578,7 +616,7 @@ place :: proc(c: ^Compose, id: string, inst: string, as_original := false) {
 // The component that made the node the refused one conflicts with (the first interactive
 // surface for its view, or the node with its id), when the builder's refusal says which.
 @(private)
-conflict_owner :: proc(c: ^Compose, n: ^uiir.Node, s: uiir.Node_Strs) -> ^Component {
+conflict_owner :: proc(c: ^Compose, n: ^uiir.Node, s: uiir.Node_Strs) -> (owner: ^Component, placer: string) {
 	j := u32(0)
 	switch c.b.err {
 	case "a second interactive surface for a view":
@@ -591,7 +629,8 @@ conflict_owner :: proc(c: ^Compose, n: ^uiir.Node, s: uiir.Node_Strs) -> ^Compon
 			j = c.b.ids[id] or_else 0
 		}
 	}
-	return j > 0 && int(j) < len(c.owners) ? c.owners[j] : nil
+	if j == 0 || int(j) >= len(c.owners) do return nil, ""
+	return c.owners[j], c.placers[j]
 }
 
 @(private)
@@ -613,13 +652,13 @@ copy_node :: proc(c: ^Compose, frag: ^uiir.Tree, i: u32, comp: ^Component, place
 	defer uiir.builder_close(c.b)
 	if c.b.err != "" {
 		if c.err_comp == nil {
-			c.err_comp, c.err_line = comp, n.src.line
-			c.err_other = conflict_owner(c, &n, s)
+			c.err_comp, c.err_line, c.err_placer = comp, n.src.line, c.placer
+			c.err_other, c.other_placer = conflict_owner(c, &n, s)
 		}
 		return
 	}
-	for len(c.owners) <= int(at) do append(&c.owners, nil)
-	c.owners[at] = comp
+	for len(c.owners) <= int(at) {append(&c.owners, nil); append(&c.placers, "")}
+	c.owners[at], c.placers[at] = comp, c.placer
 	if intent && len(c.insts) > 0 do c.inst[c.b.tree.nodes[at].id] = strings.clone(c.insts[len(c.insts) - 1], c.h.allocator)
 	inst := len(c.insts) > 0 ? c.insts[len(c.insts) - 1] : ""
 	if n.kind == .Slot {
@@ -634,7 +673,7 @@ copy_node :: proc(c: ^Compose, frag: ^uiir.Tree, i: u32, comp: ^Component, place
 			return
 		case:
 			if exts := extensions(c.g, s.text); len(exts) > 0 {
-				for e in exts do place(c, e, inst)
+				for e in exts do place(c, e.id, inst, placer = e.provider)
 				return
 			}
 		}
@@ -644,10 +683,15 @@ copy_node :: proc(c: ^Compose, frag: ^uiir.Tree, i: u32, comp: ^Component, place
 
 // Who a tree the builder (or uiir_check) refused is blamed on: never bundled code when code
 // that is not bundled took part. The refused node's component, else the one it conflicts with,
-// else the component (not bundled) that made the most nodes; nil: bundled code alone.
+// else the provider (not bundled) whose extend or replace placed either of them (a mod placing
+// a bundled component twice), else the component (not bundled) that made the most nodes; nil:
+// bundled code alone.
 @(private)
 compose_blame :: proc(c: ^Compose) -> ^Component {
 	for cand in ([]^Component{c.err_comp, c.err_other}) do if cand != nil && cand.trust != .Bundled do return cand
+	for p in ([]string{c.err_placer, c.other_placer}) do if p != "" {
+		for &comp in c.g.components do if comp.provider == p && comp.trust != .Bundled do return &comp
+	}
 	counts := make(map[^Component]int, 8, context.temp_allocator)
 	best: ^Component
 	for o in c.owners {
@@ -670,6 +714,9 @@ compose :: proc(h: ^Host, g: ^Generation, profile: u8, gen: u64, diags: ^[dynami
 	c.insts = make([dynamic]string, context.temp_allocator)
 	c.failed = make([dynamic]^Component, context.temp_allocator)
 	c.owners = make([dynamic]^Component, context.temp_allocator)
+	c.placers = make([dynamic]string, context.temp_allocator)
+	c.live = make(map[string]int, 8, context.temp_allocator)
+	for _, u in g.units[profile] do u.live = false
 	c.inst = make(map[uiir.Node_Id]string, 16, h.allocator)
 	c.prov_idx = make(map[string]u16, len(g.providers), context.temp_allocator)
 	for p, i in g.providers {
@@ -687,6 +734,8 @@ compose :: proc(h: ^Host, g: ^Generation, profile: u8, gen: u64, diags: ^[dynami
 		if e := uiir.uiir_check(&t); e != "" {
 			uiir.tree_destroy(&t)
 			err = e
+		} else {
+			units_sweep(h, g, profile)
 		}
 	} else if e := c.err_comp; e != nil {
 		host_diag(diags, e.provider, e.id, e.file, c.err_line, DIAG_ERROR, fmt.tprintf("%s:%d: %s", e.file, c.err_line, err))
@@ -700,6 +749,31 @@ compose :: proc(h: ^Host, g: ^Generation, profile: u8, gen: u64, diags: ^[dynami
 		return {}, strings.clone(err, context.temp_allocator), failed, nil
 	}
 	return t, "", failed, c.inst
+}
+
+// Frees profile's units the last compose did not place (a ui.use key that changed, a component
+// no longer placed), and the ui.state keys no unit has any more (what was saved stays in
+// h.state_store: a placement that comes back gets it again).
+@(private)
+units_sweep :: proc(h: ^Host, g: ^Generation, profile: u8) {
+	context.allocator = h.allocator
+	units := &g.units[profile]
+	dead := make([dynamic]string, context.temp_allocator)
+	for k, u in units do if !u.live do append(&dead, k)
+	if len(dead) == 0 do return
+	for k in dead {
+		key, u := delete_key(units, k)
+		delete(key)
+		unit_free(u)
+	}
+	keep := make(map[string]bool, len(g.state_ready), context.temp_allocator)
+	for &m in g.units do for _, u in m do if u.state != "" do keep[u.state] = true
+	clear(&dead)
+	for k in g.state_ready do if k not_in keep do append(&dead, k)
+	for k in dead {
+		key, _ := delete_key(&g.state_ready, k)
+		delete(key)
+	}
 }
 
 // Marks dirty every unit whose selectors changed since it rendered.
@@ -928,9 +1002,22 @@ state_save :: proc(h: ^Host, comp: ^Component, key: string) {
 	if old, has := &h.state_store[key]; has {
 		delete(old.json, h.allocator)
 		old^ = {text, schema}
+	} else if state_count(h, comp.provider) >= MAX_STATE_ENTRIES_PER_PROVIDER {
+		delete(text, h.allocator)
+		msg := fmt.tprintf("%s keeps ui.state for more than %d instances: no more is saved", comp.provider, MAX_STATE_ENTRIES_PER_PROVIDER)
+		for d in h.diags do if d.text == msg do return
+		host_diag(&h.diags, comp.provider, comp.id, comp.file, 0, DIAG_WARN, msg)
 	} else {
 		h.state_store[strings.clone(key, h.allocator)] = {text, schema}
 	}
+}
+
+// How many instances of provider's components h.state_store keeps ("<provider>/…" keys).
+@(private)
+state_count :: proc(h: ^Host, provider: string) -> int {
+	n := 0
+	for k in h.state_store do if len(k) > len(provider) && k[len(provider)] == '/' && strings.has_prefix(k, provider) do n += 1
+	return n
 }
 
 // Every instance's persisted ui.state: {"<provider>/<component>/": {"schema": n, "data": {…}}}
@@ -966,6 +1053,8 @@ host_state_load :: proc(h: ^Host, text: string) -> bool {
 		if old, has := &h.state_store[k]; has {
 			delete(old.json, h.allocator)
 			old^ = {strings.clone(string(data), h.allocator), i64(schema)}
+		} else if slash := strings.index_byte(k, '/'); slash > 0 && state_count(h, k[:slash]) >= MAX_STATE_ENTRIES_PER_PROVIDER {
+			continue // over the provider's cap
 		} else {
 			h.state_store[strings.clone(k, h.allocator)] = {strings.clone(string(data), h.allocator), i64(schema)}
 		}

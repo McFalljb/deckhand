@@ -1033,3 +1033,107 @@ registrations_are_capped :: proc(t: ^testing.T) {
 		package_destroy(&pkg)
 	}
 }
+
+// ---- round 2: unit and state growth, placer blame, provider identity ----
+
+// A component whose ui.use keys change every render leaves no dead units behind (each update
+// sweeps the ones no active profile placed), and a provider's persisted ui.state entries are
+// capped: 20 updates of 40 fresh instances, each pressed, stay bounded.
+@(test)
+churning_instances_stay_bounded :: proc(t: ^testing.T) {
+	cell := `return ui.component{id = "user.cell", state = {schema = 1, defaults = {n = 0}},
+	render = function(p, st) return ui.button{key = "cell", label = tostring(st.n), on_press = ui.intent("inc")} end,
+	intents = {inc = function(st) st.n = st.n + 1 end}}`
+	grid := `return ui.component{slot = "workspace.work",
+	select = function(v) return {g = (v.status or {}).version or 0} end,
+	render = function(p) local k = {} for i = 1, 40 do k[i] = ui.use("user.cell", {key = tostring(p.g) .. "." .. i}) end
+		return ui.row{key = "grid", table.unpack(k)} end}`
+	pkg := with_files(t, {"user/components/cell.lua", cell}, {"user/components/grid.lua", grid})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	g := h.cur
+	base, ready := len(g.units[0]), len(g.state_ready)
+	presses := 0
+	for gen in 1 ..= 20 {
+		host_set_view(&h, "status", fmt.tprintf(`{{"version":%d,"current_session":5,"active_tab":7,"focus_widget":""}}`, 100 + gen))
+		host_update(&h)
+		tree := &h.profiles[0].tree
+		ids := make([dynamic]uiir.Node_Id, context.temp_allocator)
+		for n in tree.nodes[1:] do if n.kind == .Button && uiir.str_get(tree, n.key) == "user.cell" do append(&ids, n.id)
+		testing.expectf(t, len(ids) == 40, "update %d: 40 cells (%d)", gen, len(ids))
+		for id in ids {
+			ok, err := host_event(&h, 0, id, "press", "", tree.generation)
+			if ok do presses += 1
+			else do testing.expectf(t, false, "the intent runs: %s", err)
+		}
+		host_update(&h)
+		testing.expectf(t, len(g.units[0]) <= base, "update %d: %d units (at the start %d)", gen, len(g.units[0]), base)
+		testing.expectf(t, len(g.state_ready) <= ready, "update %d: %d ready states (at the start %d)", gen, len(g.state_ready), ready)
+	}
+	testing.expect(t, h.cur == g && !h.quarantined[USER_PROVIDER], "the same generation all along")
+	testing.expect_value(t, presses, 800)
+	testing.expectf(t, len(h.state_store) <= MAX_STATE_ENTRIES_PER_PROVIDER, "%d saved states (cap %d)", len(h.state_store), MAX_STATE_ENTRIES_PER_PROVIDER)
+	testing.expect(t, len(h.state_store) == MAX_STATE_ENTRIES_PER_PROVIDER, "the cap is reached (sometimes: the refusal ran)")
+	// the cap: one provider placing more live instances than MAX_UNITS_PER_PROVIDER fails
+	// (quarantined), the bundled tree stays
+	many := fmt.tprintf(`return ui.component{{slot = "workspace.work", render = function()
+	local k = {{}} for i = 1, %d do k[i] = ui.use("user.cell", {{key = "m" .. i}}) end
+	return ui.row{{key = "many", table.unpack(k)}} end}}`, MAX_UNITS_PER_PROVIDER + 1)
+	pkg2 := with_files(t, {"user/components/cell.lua", cell}, {"user/components/many.lua", many})
+	defer package_destroy(&pkg2)
+	testing.expect(t, !host_reload(&h, &pkg2), "a provider over the unit cap is refused")
+	testing.expect(t, has_diag(&h, "user/components/cell.lua", 0, "instances"), "it says why")
+}
+
+// A mod that places a bundled component twice (deck.ui.extend) and makes no node of its own is
+// blamed for the conflict: it is quarantined, never the user's innocent component.
+@(test)
+placer_is_blamed_for_a_bundled_conflict :: proc(t: ^testing.T) {
+	sidebar := `return ui.component{id = "deckhand.sidebar", slot = "workspace.navigator",
+	select = function(v) return {tab = (v.status or {}).active_tab or 0} end,
+	render = function(p)
+		if p.tab == 8 then return ui.column{key = "sb", ui.surface{key = "side", kind = "terminal", view = "tab:99"}} end
+		return ui.column{key = "sb", ui.text{key = "sbt", "sb"}}
+	end}`
+	twice := `deck.ui.extend("workspace.inspector", "deckhand.sidebar")
+return ui.component{id = "modx.idle", render = function() return ui.text{key = "idle", "idle"} end}`
+	hello := `return ui.component{slot = "workspace.work", render = function()
+	return ui.column{key = "hc", ui.text{key = "h1", "a"}, ui.text{key = "h2", "b"}, ui.text{key = "h3", "c"}} end}`
+	pkg := with_files(t, {"deckhand/components/sidebar.lua", sidebar}, {"modx/twice.lua", twice}, {"user/components/hello.lua", hello})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	host_set_view(&h, "status", `{"version":13,"current_session":5,"active_tab":8,"focus_widget":""}`)
+	host_update(&h)
+	testing.expect(t, h.quarantined["modx"], "the mod that placed it twice is quarantined")
+	testing.expect(t, !h.quarantined[USER_PROVIDER], "the user's component is not blamed")
+	tree := &h.profiles[0].tree
+	testing.expect(t, find_key(tree, "user.hello") != 0, "the user's component stays")
+	terminal_ok(t, tree, 8, "the tree keeps updating")
+}
+
+// A file that is not bundled cannot claim the bundled provider, and one provider cannot mix
+// trusts: those files are refused (a diagnostic says so), the rest loads.
+@(test)
+providers_keep_one_trust :: proc(t: ^testing.T) {
+	pkg := bundled(t)
+	defer package_destroy(&pkg)
+	comp :: `return ui.component{id = "$ID", slot = "workspace.work", render = function() return ui.text{key = "$ID", "x"} end}`
+	testing.expect_value(t, package_add(&pkg, "modz/fake.lua", BUNDLED_PROVIDER, .Mod, fill(comp, {"$ID", "deckhand.fake"})), "")
+	testing.expect_value(t, package_add(&pkg, "mixed/a.lua", "mixed", .Mod, fill(comp, {"$ID", "mixed.a"})), "")
+	testing.expect_value(t, package_add(&pkg, "mixed/b.lua", "mixed", .User, fill(comp, {"$ID", "mixed.b"})), "")
+	testing.expect_value(t, package_add(&pkg, "modok/c.lua", "modok", .Mod, fill(comp, {"$ID", "modok.c"})), "")
+	package_seal(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	tree := &h.profiles[0].tree
+	for key in ([]string{"deckhand.fake", "mixed.a", "mixed.b"}) do testing.expectf(t, find_key(tree, key) == 0, "%s is refused", key)
+	testing.expect(t, find_key(tree, "modok.c") != 0, "a well-formed mod loads")
+	testing.expect(t, has_diag(&h, "modz/fake.lua", 0, "bundled provider"), "the claim on deckhand is named")
+	testing.expect(t, has_diag(&h, "mixed/a.lua", 0, "mixes"), "the mixed provider is named")
+	for p in h.cur.providers do if p.id == BUNDLED_PROVIDER do testing.expect(t, p.trust == .Bundled, "deckhand stays bundled")
+}

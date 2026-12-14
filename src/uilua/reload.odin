@@ -40,6 +40,22 @@ default_id :: proc(path, provider: string) -> string {
 	return fmt.tprintf("%s.%s", provider, stem)
 }
 
+// Why file f may not load under its provider ("": it may): a provider is one trust. A file that
+// is not bundled cannot claim the bundled provider (or any provider with bundled files: it
+// would carry their provenance and never be quarantined), and a provider mixing user and mod
+// files loads none of them.
+@(private)
+provider_refusal :: proc(pkg: ^Package, f: ^Package_File) -> string {
+	if f.trust == .Bundled do return ""
+	if f.provider == BUNDLED_PROVIDER do return fmt.tprintf("a %v file claims the bundled provider %s", f.trust, f.provider)
+	for &o in pkg.files {
+		if o.provider != f.provider || o.trust == f.trust do continue
+		if o.trust == .Bundled do return fmt.tprintf("a %v file claims the bundled provider %s", f.trust, f.provider)
+		return fmt.tprintf("provider %s mixes %v and %v files", f.provider, f.trust, o.trust)
+	}
+	return ""
+}
+
 // Loads pkg into a new generation (nil on failure: the reason is in diags). Bundled files load
 // into the bundled VM, user and mod files into the untrusted one (api.lua into both).
 @(private)
@@ -67,6 +83,10 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 	for &f in pkg.files {
 		if f.path == API_FILE do continue
 		if f.trust != .Bundled && (h.safe_mode || h.quarantined[f.provider]) do continue
+		if why := provider_refusal(pkg, &f); why != "" {
+			host_diag(diags, f.provider, "", f.path, 0, DIAG_ERROR, fmt.tprintf("%s: refused: %s", f.path, why))
+			continue
+		}
 		if f.trust != .Bundled do untrusted = true
 		append(&files, &f)
 	}
@@ -171,7 +191,7 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 			continue
 		}
 		if r.target not_in g.replaces do g.replaces[r.target] = make([dynamic]Replacement)
-		append(&g.replaces[r.target], Replacement{r.by, r.wrap})
+		append(&g.replaces[r.target], Replacement{r.by, r.wrap, r.provider})
 		known := false
 		for &c in g.conflicts do if c.target == r.target {
 			known = true

@@ -218,15 +218,28 @@ test("compact bundled Inspector: Questions raises the real rows in one tap; fold
   client.stop();
 });
 
-test("compact Session tools: closing hides new_menu and tab_menu with their controls", async () => {
+const css = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
+const hiddenWithoutTools = /\.uit-session:not\(\.uit-show-tools\)([^{}]+)\{\s*display: none;/.exec(css)?.[1] ?? "";
+
+test("compact Session tools: closing hides the handoff menu with its Cancel control, never protected descendants", () => {
+  assert.ok(hiddenWithoutTools.includes('[data-uit-key="handoff_menu"]'));
+  assert.ok(hiddenWithoutTools.includes(":not(:has([data-protected]))"));
+});
+
+test("compact Session tools: the tabs' context menu stays available with tools closed", () => {
+  assert.ok(hiddenWithoutTools.includes('[data-uit-key="tab_actions"]'));
+  assert.ok(!hiddenWithoutTools.includes('[data-uit-key="tab_menu"]'));
+});
+
+test("compact Session tools: closing hides new_menu with its controls", async () => {
   const b = await B();
   const { link } = fakeLink(41);
   const client = new b.UiTreeClient(link, { profile: () => "compact", viewport: () => ({ w: 390, h: 844, scale: 3 }) });
   client.start();
   const m = JSON.parse(lines("compact")[0]);
   const strip = m.nodes.find((n: any) => n.key === "strip");
-  strip.c.push("0x11", "0x12");
-  m.nodes.push({ id: "0x11", p: strip.id, k: "menu", key: "new_menu" }, { id: "0x12", p: strip.id, k: "menu", key: "tab_menu" });
+  strip.c.push("0x11");
+  m.nodes.push({ id: "0x11", p: strip.id, k: "menu", key: "new_menu" });
   link.emit(m);
   await withDom(b, async ({ root }) => {
     const { app } = makeApp({ phone: true, sections: { sessions: { open_sessions: [{ id: 5, project_id: 1, active_tab: 7 }], current_session: 5, home: 0 } } });
@@ -240,9 +253,7 @@ test("compact Session tools: closing hides new_menu and tab_menu with their cont
     tools.click();
     await flush();
     assert.ok(menu.closest(".uit-session.uit-show-tab"));
-    const css = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
-    const hide = /\.uit-session:not\(\.uit-show-tools\)([^{}]+)\{\s*display: none;/.exec(css)?.[1] ?? "";
-    for (const key of ["tab_actions", "new_menu", "tab_menu"]) assert.ok(hide.includes(`[data-uit-key="${key}"]`), key);
+    for (const key of ["tab_actions", "new_menu"]) assert.ok(hiddenWithoutTools.includes(`[data-uit-key="${key}"]`), key);
   });
   client.stop();
 });

@@ -216,7 +216,7 @@ a { color: inherit; }
 .toast.has-act .toast-text { flex: 1; min-width: 0; }
 .toast-act { pointer-events: auto; flex: none; }
 
-/* protected: above every layer a UI tree draws (uitree.css: dialogs 20, tooltips 30) and the page's
+/* protected: above every layer a UI tree draws (uitree.css: dialogs 20/24, tooltips 30) and the page's
    own overlays, so no tree's dialog or scrim can cover or dim it */
 .confirm-bar {
   position: relative;

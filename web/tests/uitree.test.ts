@@ -665,11 +665,39 @@ test("overlay menus: only bundled popovers float; mod and user content stays ins
     const menus = root.one("uit-k-slot")!.all("uit-k-menu");
     assert.deepEqual(menus.map((el) => el.getAttribute("data-ui-trusted")), ["1", null, null]);
     assert.deepEqual(menus.map((el) => el.hasClass("uit-from-mod")), [false, true, true]);
-    const floating = /([^{}]*\.uit-k-menu[^{}]*)\{[^}]*position:\s*absolute/.exec(uitCss)![1];
-    for (const selector of floating.split(",")) assert.match(selector, /\.uit-k-menu\[data-ui-trusted="1"\]/);
-    assert.match(uitCss, /\.uit-k-slot > \.uit-from-mod[^{}]*\{[^}]*position: relative;[^}]*contain: layout paint;/);
+    const floating = [...uitCss.matchAll(/([^{}]*\.uit-k-menu\b[^{}]*)\{[^}]*position:\s*(?:absolute|fixed)/g)];
+    assert.ok(floating.length > 0);
+    for (const [, selectors] of floating) {
+      for (const selector of selectors.split(",")) assert.match(selector, /\.uit-k-menu\[data-ui-trusted="1"\]/);
+    }
+    assert.match(uitCss, /\.uit-from-mod\s*\{[^}]*isolation: isolate;/);
+    assert.match(uitCss, /\.uit-k-slot > \.uit-from-mod[^{}]*\{[^}]*position: relative;[^}]*z-index: 0;/);
     assert.match(uitCss, /\.uit-native\s*\{[^}]*position: relative;[^}]*z-index: [1-9]/);
   });
+});
+
+test("css: mod and user dialogs float below bundled dialogs and protected host controls", () => {
+  const app = readFileSync(join(here, "..", "src", "app.css"), "utf8");
+  const layer = /\.uit-dialog-layer\s*\{([^}]+)\}/.exec(uitCss)![1];
+  const mod = /\.uit-dialog-mod\s*\{([^}]+)\}/.exec(uitCss)![1];
+  assert.match(layer, /position: fixed;/);
+  assert.match(layer, /inset: 0;/);
+  assert.doesNotMatch(uitCss, /\.uit-dialog-mod\s*\{[^}]*(?:position: (?!fixed)|inset: (?!0;))/);
+  const modZ = Number(/z-index:\s*(\d+)/.exec(mod)![1]);
+  assert.equal(modZ, 20);
+  // A full-screen Inspector creates its own stacking context around protected notices.
+  const inspector = /\.uit-insp[^{}]*:has\(\[data-protected\]\)\s*\{[^}]*z-index:\s*(\d+)/.exec(uitCss);
+  assert.ok(inspector && Number(inspector[1]) > modZ, "Inspector notices above mod dialogs");
+  // Recovery/errors and approvals use .uit-native; the device sheet lives inside .scrim.
+  for (const name of ["uit-dialog-layer", "uit-native", "uit-handoff", "device-btn", "scrim", "toasts", "confirm-bar"]) {
+    const rule = new RegExp(`\\.${name}\\s*\\{[^}]*z-index:\\s*(\\d+)`).exec(uitCss + app);
+    assert.ok(rule && Number(rule[1]) > modZ, `${name} above mod dialogs`);
+  }
+});
+
+test("css: mod roots keep fixed tooltips relative to the viewport, including under guards", () => {
+  assert.match(uitCss, /\.uit-k-tooltip\s*\{[^}]*position: fixed;/);
+  assert.doesNotMatch(uitCss, /\.uit-from-mod[^{}]*\{[^}]*\bcontain:\s*[^;}]*\b(?:layout|paint|strict|content)\b/);
 });
 
 test("native recovery, confirmation and browser controls have a token-independent focus ring", () => {

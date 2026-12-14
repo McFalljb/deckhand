@@ -97,7 +97,7 @@ export interface CoreInspector {
   total: number;
   content: ComponentChildren;
   notices: ComponentChildren;
-  expand?: { step: string; send(): void };
+  expand?: { step: string; send(): boolean };
   unfoldQuestions?(): void;
 }
 
@@ -150,11 +150,17 @@ export function PhoneInspector(props: {
   const details = isOpen && (view === "details" || view === "questions");
   // The stock compact tree sends only the bar, then a summary, then the actual rows. Follow
   // its two size intents only after a user asks, once per step (the node id stays the same).
+  const sentStep = useRef<string>();
   useLayoutEffect(() => {
-    if (!details || !canSend) return;
-    if (core?.expand) core.expand.send();
-    else if (view === "questions") core?.unfoldQuestions?.();
-  }, [view, core?.expand?.step]);
+    if (!details || !canSend || !core?.expand) {
+      sentStep.current = undefined;
+      if (details && canSend && view === "questions") core?.unfoldQuestions?.();
+      return;
+    }
+    // A newer tree can refuse a stale press. Retry with its fresh intent, not after success.
+    const { step, send } = core.expand;
+    if (sentStep.current !== step) sentStep.current = send() ? step : undefined;
+  }, [details, canSend, view, core?.expand]);
   const latest = m.notes[0];
   const unread = m.notes.filter((n) => n.fresh).length;
   const pct = s.total ? Math.round((100 * s.done) / s.total) : 0;

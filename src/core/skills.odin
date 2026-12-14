@@ -1918,7 +1918,7 @@ skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
 	if c.edit_path != "" {
 		if !memory_is_local_user(caller) do return fail("only the local user can open a skill for editing"), false
 		name := filepath.base(filepath.dir(c.edit_path))
-		if !skill_name_ok(name) || c.edit_path != skill_file_path(name) do return fail("not a managed skill"), false
+		if !skill_name_ok(name) || filepath.base(c.edit_path) != "SKILL.md" do return fail("not a managed skill"), false
 		sync.lock(&skills_mu)
 		defer sync.unlock(&skills_mu)
 		path, _, err := skills_resolve_file_path(skills_store_dir(), name)

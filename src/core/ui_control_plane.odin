@@ -538,6 +538,15 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 	ui_cp_decode(r, &cp.skills)
 	r, _ = subagent_profiles_get_apply(Subagent_Profiles_Get{}, me)
 	ui_cp_decode(r, &cp.profiles)
+	// Skills and project profiles already have physical paths. Pin the global
+	// profiles to the same root as the writer, even before a built-in exists.
+	// Resolve only the root: links below it must still fail the no-follow checks.
+	root := memory_notes_root_dir()
+	if real := fs_real(root); real != "" && real != root {
+		for &x in cp.profiles.profiles do if x.scope_kind == "global" && x.path != "" {
+			x.path = strings.concatenate({real, strings.trim_prefix(x.path, root)}, context.temp_allocator)
+		}
+	}
 	r, _ = policy_list_apply(Policy_List{}, me)
 	ui_cp_decode(r, &cp.policies)
 	r, _ = apply_harness_overlay_list({})

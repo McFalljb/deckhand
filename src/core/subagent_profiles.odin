@@ -1362,8 +1362,9 @@ subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) ->
 		slug, builtin, valid := subagent_profile_normalize_slug(strings.trim_suffix(filepath.base(c.edit_path), ".md"), context.temp_allocator)
 		if !valid do return fail("invalid profile"), false
 		scope, cwd := "global", ""
-		if filepath.dir(c.edit_path) != subagent_profiles_dir() {
-			scope, cwd = "project", filepath.dir(filepath.dir(filepath.dir(c.edit_path)))
+		parent := filepath.dir(filepath.dir(c.edit_path))
+		if filepath.base(parent) == ".deckhand" {
+			scope, cwd = "project", filepath.dir(parent)
 		}
 		tp, err := subagent_resolve_target_paths(scope, cwd, slug)
 		if err != "" do return fail(err), false

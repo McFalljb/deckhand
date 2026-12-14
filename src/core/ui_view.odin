@@ -2065,7 +2065,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 		uv_b(b, `,"enabled":`, !x.scope_invalid && x.status == "active")
 		uv_u(b, `,"version":`, u64(max(0, x.version)))
 		if paths {
-			uv_s(b, `,"path":`, skill_file_path(x.name))
+			uv_s(b, `,"path":`, x.path)
 			uv_s(b, `,"description":`, x.description)
 			uv_b(b, `,"locked":`, x.locked)
 		}

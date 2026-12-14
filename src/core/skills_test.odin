@@ -1565,13 +1565,31 @@ skills_prompt_recall_ab_benchmark :: proc(t: ^testing.T) {
 @(test)
 settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
-	sk_env_begin(t, "tool-edit")
+	env := sk_env_begin(t, "tool-edit")
+	// Like /tmp -> /private/tmp on macOS: only an ancestor of the notes
+	// folder is a link. The projected path is also the editor's CAS identity.
+	store := fmt.tprintf("%s/store", env.root)
+	other_store := fmt.tprintf("%s/other", env.root)
+	link := fmt.ctprintf("%s/linked", env.root)
+	for dir in ([]string{store, other_store}) do testing.expect_value(t, os.make_directory_all(fmt.tprintf("%s/notes", dir)), nil)
+	testing.expect(t, posix.symlink(strings.clone_to_cstring(store, context.temp_allocator), link) == .OK)
+	state.settings.home_dir = fmt.tprintf("%s/notes", link)
 	ui := Caller{kind = .UI}
 	for name in ([]string{"one", "two"}) {
 		sk_parse_data(t, run_command(Skill_Write{op = "add", name = name, description = name, body = name}, ui))
 	}
+	cp: Ui_Control_Plane
+	ui_cp_apply_settings(&cp, ui_control_plane_gather_settings(0))
+	view, _ := ui_view_json(&state, "settings", {}, &cp)
+	settings := sk_parse_data(t, Result{ok = true, data = view})
 	for skill in ([]bool{true, false}) {
-		path := skill ? skill_file_path("two") : fmt.tprintf("%s/reviewer.md", subagent_profiles_dir())
+		rows := settings[skill ? "skills" : "subagent_profiles"].(json.Array)
+		path, hash := "", ""
+		for row in rows do if sk_str(row.(json.Object), "id") == (skill ? "two" : "reviewer") {
+			path, hash = sk_str(row.(json.Object), "path"), sk_str(row.(json.Object), "hash")
+		}
+		rel := skill ? "skills/two/SKILL.md" : "instructions/agents/reviewer.md"
+		testing.expect_value(t, path, fmt.tprintf("%s/notes/%s", store, rel))
 		get := skill ? "skill_list" : "subagent_profiles_get"
 		cmd, err := parse_command(fmt.tprintf(`{{"type":"%s","edit_path":"%s"}}`, get, path), context.temp_allocator)
 		if !testing.expect_value(t, err, "") do continue
@@ -1581,10 +1599,25 @@ settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 		if !testing.expect(t, ok, "selected source") do continue
 		testing.expect_value(t, sk_str(e, "path"), path)
 		if skill do testing.expect_value(t, sk_str(e, "text"), "two")
-		else do testing.expect_value(t, sk_str(e, "hash"), "absent")
+		else do testing.expect(t, hash == "absent" && sk_str(e, "hash") == hash, "the missing built-in has the same Save model and editor guard")
 		args := skill ? `"type":"skill_write","name":"two","op":"update","expected_version":1,"body":"changed"` : `"type":"subagent_profile_set","role":"reviewer","text":"changed"`
 		save, why := parse_command(fmt.tprintf(`{{%s,"expected_path":"%s","expected_hash":"%s"}}`, args, path, sk_str(e, "hash")), context.temp_allocator)
 		if !testing.expect_value(t, why, "") do continue
+		// Both targets have the same content/hash (both absent for a built-in).
+		alternate := fmt.tprintf("%s/notes/%s", other_store, rel)
+		before, exists, _ := memory_read_text_nofollow(path)
+		if exists do testing.expect(t, tk_write(alternate, before))
+		testing.expect(t, posix.unlink(link) == .OK)
+		testing.expect(t, posix.symlink(strings.clone_to_cstring(other_store, context.temp_allocator), link) == .OK)
+		testing.expect(t, !run_command(save, ui).ok, "a switched ancestor must not redirect Save")
+		if !skill {
+			model := Subagent_Profile_Set{role = "reviewer", model = string("local/model"), expected_path = path, expected_hash = hash}
+			testing.expect(t, !run_command(model, ui).ok, "a switched ancestor must not redirect Save model")
+		}
+		after, present, _ := memory_read_text_nofollow(alternate)
+		testing.expect(t, present == exists && after == before, "alternate unchanged")
+		testing.expect(t, posix.unlink(link) == .OK)
+		testing.expect(t, posix.symlink(strings.clone_to_cstring(store, context.temp_allocator), link) == .OK)
 		if skill {
 			doc := sk_parse_data(t, run_command(Doc_Open{path = path, attach = true}, ui))
 			id := u64(sk_int(doc, "doc_id"))

@@ -268,6 +268,7 @@ client_core_dial :: proc(data: string, launch := true) -> (hello: Core_Hello, wh
 	core.core_refused_take(run) // an earlier core's: not this start's
 	refused: string // why the last core launched refused to start (instance_guard), for the timeout's message
 	replaced_other := false // a core from an ended login was replaced in this dial (at most one)
+	client.refused_core_pid = 0 // this dial's (client_core_hello)
 	for {
 		if fd, ok := core.sock_connect(path); ok {
 			if core.window_token_read(run) != "" {
@@ -397,7 +398,13 @@ client_core_hello :: proc(fd: core.Sock_Fd, run: string) -> (hello: Core_Hello, 
 		if len(buf) > 1 << 20 do return {}, "the background core's hello reply is too long"
 	}
 	reply := string(buf[:nl])
-	if core.json_path(reply, "result.ok") != "true" do return {}, fmt.tprintf("the background core refused this window: %s", core.json_path(reply, "result.error"))
+	if core.json_path(reply, "result.ok") != "true" {
+		err := core.json_path(reply, "result.error")
+		// a core from before the bundle id flip (its WINDOW_IDS lacks ours), passed by
+		// core_peer_check above: main.odin may offer to restart it (core_offer_restart)
+		if core.core_refused_identity(err) do client.refused_core_pid = peer.pid
+		return {}, fmt.tprintf("the background core refused this window: %s", err)
+	}
 	if core.json_path(reply, "result.data.framed") != "true" do return {}, "the background core did not take a framed connection"
 	gen, _ := strconv.parse_i64(core.json_path(reply, "result.data.generation"))
 	hello.skew = cw.skew_check(cw.GENERATION, gen, core.core_version(), core.json_path(reply, "result.data.version"))

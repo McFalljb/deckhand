@@ -22,6 +22,8 @@ window_log_open :: proc() {
 	run, why := core.sock_runtime_dir_why(context.temp_allocator)
 	if why != "" do return
 	if !core.log_file_open(&window_log, fmt.tprintf("%s/%s", run, WINDOW_LOG)) do fmt.eprintln("Deckhand: cannot open", WINDOW_LOG, "in", run)
+	// the flip's data dir move ran before this log was open (main.odin init): its outcome, kept
+	if core.data_dir_migrate_note != "" do wlog(core.data_dir_migrate_note)
 }
 
 // Where the window's log is ("" = not open).

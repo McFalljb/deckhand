@@ -114,6 +114,57 @@ lock_holder_end :: proc(h: Lock_Holder, wait := 2 * time.Second) -> bool {
 	return !lock_holder_same(h)
 }
 
+// A background core's executable: …/Deckhand Core.app/Contents/MacOS/deckhand-core-serve (the
+// app's bundled copy, or one installed in <data>/core/<key>/: core_versions.odin). Never the
+// window, the session holder (deckhand-core) or any other program.
+lock_exe_core_serve :: proc(exe: string) -> bool {
+	if filepath.base(exe) != CORE_SERVE_BIN do return false
+	macos := filepath.dir(exe)
+	contents := filepath.dir(macos)
+	return filepath.base(macos) == "MacOS" && filepath.base(contents) == "Contents" && filepath.base(filepath.dir(contents)) == "Deckhand Core.app"
+}
+
+// The background core that refused this window's hello for its code's identifier (refusal: the
+// hello's error, core_refused_identity; a core from before the bundle id flip) may be stopped and
+// started again, after the user confirms (main.odin core_offer_restart): peer_pid is the process
+// on core.sock that core_peer_check passed (this user, Deckhand core's code identity), and h, who
+// holds the data dir's core.lock (instance_holder_now), is that same process alone, with a start
+// time, running a Deckhand Core.app's deckhand-core-serve, not us. Anything else (another
+// program, a window, a holder, another pid, a second process with the lock) never qualifies.
+lock_holder_restartable_core :: proc(refusal: string, peer_pid: i32, h: Lock_Holder) -> bool {
+	if !core_refused_identity(refusal) do return false
+	return h.pid > 1 && h.pid == peer_pid && h.pid != i32(posix.getpid()) && h.others == 0 && h.start != 0 && lock_exe_core_serve(h.exe)
+}
+
+// Stops h, a core lock_holder_restartable_core passed, after the user confirmed: SIGTERM (its
+// clean stop: the held sessions are handed to the session holder, which keeps them), then SIGKILL
+// if it is still there after wait. Before SIGTERM it is checked again to be that process (start
+// time, executable) still holding core.lock; before SIGKILL, the same process. true = it is gone
+// (its locks went with it).
+lock_holder_core_stop :: proc(h: Lock_Holder, wait := 20 * time.Second) -> bool {
+	if h.pid <= 1 || h.pid == i32(posix.getpid()) || h.start == 0 || !lock_exe_core_serve(h.exe) do return false
+	// the pid's process started at h.start is still there (a zombie or a reused pid: gone)
+	alive :: proc(h: Lock_Holder) -> (yes, same_exe: bool) {
+		now, ok := lock_proc_ident(h.pid)
+		if !ok || now.start != h.start do return false, false
+		return true, now.exe == h.exe
+	}
+	for sig, i in ([2]posix.Signal{.SIGTERM, .SIGKILL}) {
+		yes, same_exe := alive(h)
+		if !yes do return true
+		// not the program found, or (before SIGTERM) no longer holding core.lock: never signalled
+		if !same_exe || (i == 0 && !lock_pid_has(h.pid, h.dev, h.ino)) do return false
+		posix.kill(posix.pid_t(h.pid), sig)
+		deadline := time.tick_add(time.tick_now(), i == 0 ? wait : 2 * time.Second)
+		for time.tick_diff(time.tick_now(), deadline) > 0 {
+			time.sleep(50 * time.Millisecond)
+			if yes, _ := alive(h); !yes do return true
+		}
+	}
+	yes, _ := alive(h)
+	return !yes
+}
+
 when ODIN_OS == .Darwin {
 	PROC_UID_ONLY :: 4
 	PROC_PIDFDVNODEINFO :: 1

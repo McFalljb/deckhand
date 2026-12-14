@@ -172,21 +172,48 @@ data_dir_move :: proc(home: string) -> bool {
 		if posix.lstat(cold, &st) != .OK || !posix.S_ISDIR(st.st_mode) do return false
 		if posix.lstat(cnew, &st) == .OK || posix.errno() != .ENOENT do return false
 		if posix.rename(cold, cnew) != 0 {
-			log_fln("Deckhand: cannot move %s to %s: %s", old, new, posix.strerror(posix.errno()))
+			data_dir_migrate_said(fmt.tprintf("Deckhand: cannot move %s to %s: %s", old, new, posix.strerror(posix.errno())))
 			return false
 		}
 		if posix.symlink(cnew, cold) != .OK {
-			log_fln("Deckhand: moved %s to %s, but cannot link it back: %s", old, new, posix.strerror(posix.errno()))
-		} else do log_fln("Deckhand: moved %s to %s (and linked it back)", old, new)
+			data_dir_migrate_said(fmt.tprintf("Deckhand: moved %s to %s, but cannot link it back: %s", old, new, posix.strerror(posix.errno())))
+		} else do data_dir_migrate_said(fmt.tprintf("Deckhand: moved %s to %s (and linked it back)", old, new))
 		return true
 	}
 }
 
-// data_dir_move under this account's home, unless a data dir is given (DECKHAND_DATA_DIR): at a
-// core's start (the window's in-process core: src/main.odin; deckhand-core-serve: serve.odin).
-data_dir_migrate :: proc() {
-	if hook_env(.Data_Dir, context.temp_allocator) != "" do return
-	data_dir_move(data_home(TEST_HOOKS, context.temp_allocator))
+// What data_dir_move last said (a move, a rename or a link that failed; "" = nothing), heap. Also
+// on stderr at once; the window's stderr is /dev/null, so window_log_open writes it to
+// window.log too (a separate core's stderr is core.log already).
+data_dir_migrate_note: string
+
+@(private = "file")
+data_dir_migrate_said :: proc(text: string) {
+	log_ln(text)
+	delete(data_dir_migrate_note, runtime.heap_allocator())
+	data_dir_migrate_note = strings.clone(text, runtime.heap_allocator())
+}
+
+// data_dir_move under this account's home, unless a data dir is given (DECKHAND_DATA_DIR) or
+// (test builds) a script runs (DECKHAND_SCRIPT, autotest): that run's data is build/test-data,
+// and a developer's real HOME must never be touched by it. At a core's start (the window: before
+// it picks in process or separate, src/main.odin; deckhand-core-serve: serve.odin). Whether it moved.
+data_dir_migrate :: proc() -> bool {
+	if hook_env(.Data_Dir, context.temp_allocator) != "" do return false
+	when TEST_HOOKS {
+		if autotest_active || hook_env(.Script, context.temp_allocator) != "" do return false
+	}
+	return data_dir_move(data_home(TEST_HOOKS, context.temp_allocator))
+}
+
+// The data dir's old name (…/pi-desk) when it is the flip's link to data (data_dir_move's), else
+// "": a process started before the move names its files by it (core_collect). data is the new
+// name's folder under some home (…/Library/Application Support/Deckhand; Linux never moves).
+data_dir_old_link :: proc(data: string) -> string {
+	home := filepath.dir(filepath.dir(filepath.dir(data)))
+	new, old := data_dir_names(home, context.temp_allocator)
+	if new != data || !data_dir_link_to(old, new) do return ""
+	return old
 }
 
 // Whether a holder (or a running Deckhand's core) answers on a socket in <dir>/run.

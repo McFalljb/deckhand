@@ -114,14 +114,33 @@ id and the old signature format, so the rename takes two releases:
   `UPDATE_BUNDLE_ID` in `src/core/update_core.odin`), and `scripts/release.sh` asserts it and
   signs the app's zip v3 (`build/update-sign`'s default; `--v2` makes the old format). The updater
   still accepts `dev.pi-desk.app` (`UPDATE_BUNDLE_ID_PREV`), so a rollback to a pre-flip release
-  installs. `WINDOW_IDS` in `src/trust/trust.odin` has both ids (`HOLDER_REV` 10), so a running
-  pre-flip core and holder accept the new window and the other way round; the core's
-  notification click opens `dev.deckhand.app`, else `dev.pi-desk.app`. At a core's start on
-  macOS (`data_dir_migrate` in `src/core/platform.odin`), a real `…/pi-desk` folder with no
+  installs. `WINDOW_IDS` in `src/trust/trust.odin` has both ids (`HOLDER_REV` 10): from this
+  release on, a core and holder accept both windows. A pre-flip core (0.5.0 and older:
+  `WINDOW_IDS` is `dev.pi-desk.app` alone) refuses the new window (`Wrong_Identity`), so:
+  - The in-app updater (Restart to update) ends the old core itself: it hands the live terminals
+    to the session holder with a successor secret, the relaunch helper gives it to the new app's
+    window, and that window's core adopts them. Nothing is asked.
+  - A manual upgrade (a DMG, Homebrew, a reinstall) over a pre-flip core that is still running
+    finds that core on `core.sock`, refusing. The window then offers a one-time **Restart
+    Background Core** (`core_offer_restart` in `src/main.odin`), but only when the refusal is the
+    identifier one (`core_refused_identity`), `core_peer_check` passed that process (this user,
+    `dev.deckhand.core`'s code) and it is the one process holding `core.lock`, a `Deckhand
+    Core.app`'s `deckhand-core-serve` (`lock_holder_restartable_core`, `src/core/lock_holder.odin`).
+    Confirmed: SIGTERM (its clean stop hands the sessions to the holder), SIGKILL after 20 s,
+    each signal only after the process is checked again (`lock_holder_core_stop`); then the new
+    core starts and adopts the sessions. Not Now, or anything not verified, leaves the alert it
+    had before: run the sessions in Deckhand itself, or Quit. No other process is ever signalled.
+
+  The core's notification click opens `dev.deckhand.app`, else `dev.pi-desk.app`. At a core's start on
+  macOS (`data_dir_migrate` in `src/core/platform.odin`; never in a test build running a script
+  without `DECKHAND_DATA_DIR`, so a dev run never touches a real home), a real `…/pi-desk` folder with no
   `…/Deckhand` is renamed to `…/Deckhand` and a link `pi-desk -> Deckhand` takes its place:
   safe with a running core and holder (an open unix socket survives the rename; the runtime dir,
   `core.sock`, `core/<v>/` and kept tabs' `DECKHAND_SOCKET` resolve through the link), and an
-  older build reads through it. `data_dir_pick` takes the link as the new folder. Linux is
+  older build reads through it. `data_dir_pick` takes the link as the new folder, and
+  `core_collect` keeps a `core/<v>/` that a process started before the move names by the old
+  path. What the move did (or why it failed) is in `core.log`, and in `window.log` too (the
+  window moves it before that log opens: `data_dir_migrate_note`). Linux is
   unchanged. macOS asks once more for notifications and privacy grants (the DR's identifier
   changed, same certificate). Deckhand 0.1.6 and older can't take the flip: they update to 0.2.0
   first, or are reinstalled by hand. `dev.pi-desk.app` leaves `WINDOW_IDS` (with a `HOLDER_REV`

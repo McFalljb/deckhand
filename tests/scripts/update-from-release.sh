@@ -19,7 +19,12 @@
 #      /Applications), checks, downloads, checks (sha256, signature, names, links, bundle id,
 #      version, codesign, CDHash) and swaps in the new bundle;
 #   4. the installed bundle is VERSION, verifies (codesign --deep --strict), has CEF and the
-#      session holder, and carries no test hooks (scripts/check-release-build.sh).
+#      session holder, and carries no test hooks (scripts/check-release-build.sh);
+#   5. the bundle id flip (docs/DEVELOPING.md "The flip"): the zip is signed v3 (--v3, the format
+#      releases use since the flip), the installed bundle is dev.deckhand.app, and over a pre-flip
+#      $PREV (its WINDOW_IDS lacks dev.deckhand.app) this tree's HOLDER_REV is the flip's 10 in
+#      both its places; this tree's core (a test build, with a fake HOME) moves a pre-flip
+#      …/pi-desk to …/Deckhand and links it back at its start.
 # Nothing is uploaded, tagged or published; the worktree is removed at the end.
 # Usage: tests/scripts/update-from-release.sh ZIP VERSION [--prev vX.Y.Z]
 set -eu
@@ -93,7 +98,8 @@ ditto -x -k "$D/$NAME" "$W/x" # the copy: the one signed and offered
 CDHASH=$(codesign -d -vvv "$W/x/Deckhand.app" 2>&1 | sed -n 's/^CDHash=//p' | head -1)
 [ -n "$CDHASH" ] || { echo "update-from-release: the zip's Deckhand.app has no CDHash" >&2; exit 1; }
 rm -rf "$W/x"
-"$W/update-sign" sign "$W/keys/test.key" "$VERSION" "$D/$NAME" "$CDHASH" "$D/$NAME.sig" >/dev/null
+# v3, as release.sh signs since the flip: the old updater must take that format (every 0.2.0+ does)
+"$W/update-sign" sign --v3 "$W/keys/test.key" "$VERSION" "$D/$NAME" "$CDHASH" "$D/$NAME.sig" >/dev/null
 (cd "$D" && shasum -a 256 "$NAME" > "$NAME.sha256")
 printf '{"tag_name":"v%s","draft":false,"prerelease":false,"html_url":"https://example.invalid/","assets":[{"name":"%s","size":%s},{"name":"%s.sig","size":%s},{"name":"%s.sha256","size":%s}]}\n' \
   "$VERSION" "$NAME" "$(stat -f%z "$D/$NAME")" "$NAME" "$(stat -f%z "$D/$NAME.sig")" "$NAME" "$(stat -f%z "$D/$NAME.sha256")" > "$W/rel/latest.json"
@@ -144,6 +150,30 @@ codesign --verify --deep --strict "$I" || { echo "update-from-release: the insta
 CORE="$I/Contents/Helpers/Deckhand Core.app"
 [ -x "$CORE/Contents/MacOS/deckhand-core" ] || { echo "update-from-release: no session holder (Deckhand Core.app) in the installed bundle"; fail=1; }
 scripts/check-release-build.sh "$I/Contents/MacOS/Deckhand" "$CORE/Contents/MacOS/deckhand-core" "$CORE/Contents/MacOS/deckhand" || fail=1
+# the flip (5. above)
+id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$I/Contents/Info.plist" 2>/dev/null || true)
+[ "$id" = dev.deckhand.app ] || { echo "update-from-release: the installed bundle id is '$id', not dev.deckhand.app"; fail=1; }
+if ! grep -q '"dev.deckhand.app"' "$PREVDIR/src/trust/trust.odin"; then
+  for f in src/holder/holder.odin src/core/holder_install.odin; do
+    grep -Eq '^HOLDER_REV :: 10( |$)' "$f" || { echo "update-from-release: over pre-flip $PREV, $f's HOLDER_REV is not the flip's 10"; fail=1; }
+  done
+fi
+MH="$W/move-home"
+MD="$MH/Library/Application Support"
+mkdir -p "$MD/pi-desk"
+printf '{}\n' > "$MD/pi-desk/workspace.json"
+MRUN=$(mktemp -d "${TMPDIR:-/tmp}/dkufm.XXXXXX")
+if odin build src/coremain -out:"$W/deckhand-core-serve-new" -minimum-os-version:14.0 > "$W/move.log" 2>&1; then
+  # no script and no DECKHAND_DATA_DIR (data_dir_migrate runs then); an unusable --data makes it
+  # refuse at its instance lock right after the move, so no core is left running
+  env -u DECKHAND_SCRIPT -u DECKHAND_DATA_DIR -u PI_DESK_SCRIPT -u PI_DESK_DATA_DIR HOME="$MH" \
+    "$W/deckhand-core-serve-new" serve --run "$MRUN" --data /dev/null/no-data-dir >> "$W/move.log" 2>&1 || true
+  { [ -L "$MD/pi-desk" ] && [ "$(readlink "$MD/pi-desk")" = "$MD/Deckhand" ] && [ -f "$MD/Deckhand/workspace.json" ]; } ||
+    { echo "update-from-release: the core did not move pi-desk to Deckhand with a link back (log: $W/move.log)"; fail=1; }
+else
+  echo "update-from-release: this tree's core did not build (log: $W/move.log)"; fail=1
+fi
+rm -rf "$MRUN" "$MH"
 if [ $fail = 1 ]; then echo "update-from-release: FAILED (logs: $W/run.log, $W/core.log)"; exit 1; fi
 rm -rf "$W/install" "$W/rel"
 echo "update-from-release: $PREV's updater installed $VERSION"

@@ -143,3 +143,39 @@ data_dir_move_downgrade :: proc(t: ^testing.T) {
 		testing.expect_value(t, data_dir_pick(new, old), new) // an upgrade again: the new folder
 	}
 }
+
+// A test build running a script (DECKHAND_SCRIPT, or autotest) with no DECKHAND_DATA_DIR keeps
+// its data in build/test-data: the move never touches the real HOME's pi-desk folder then. With
+// neither set (a developer's plain run), the move happens as at a release's start.
+@(test)
+data_dir_migrate_not_in_script_mode :: proc(t: ^testing.T) {
+	tk_env_keep(t, "HOME", "DECKHAND_SCRIPT", "DECKHAND_DATA_DIR", "PI_DESK_SCRIPT", "PI_DESK_DATA_DIR")
+	was := autotest_active
+	defer autotest_active = was
+	home := pt_home("mg")
+	defer os.remove_all(home)
+	new, old := data_dir_names(home)
+	testing.expect(t, os.make_directory_all(old) == nil)
+	os.set_env("HOME", home)
+	os.unset_env("DECKHAND_DATA_DIR")
+	os.unset_env("PI_DESK_DATA_DIR")
+	os.unset_env("PI_DESK_SCRIPT")
+	os.set_env("DECKHAND_SCRIPT", "/tmp/a-script.txt")
+	autotest_active = false
+	testing.expect(t, !data_dir_migrate(), "a script's run moved the data dir")
+	os.unset_env("DECKHAND_SCRIPT")
+	autotest_active = true
+	testing.expect(t, !data_dir_migrate(), "an autotest run moved the data dir")
+	st: posix.stat_t
+	testing.expect(t, posix.lstat(strings.clone_to_cstring(old, context.temp_allocator), &st) == .OK && posix.S_ISDIR(st.st_mode), "old is still a folder")
+	testing.expect(t, !os.exists(new), "and new is not there")
+	autotest_active = false
+	os.set_env("DECKHAND_DATA_DIR", fmt.tprintf("%s/elsewhere", home))
+	testing.expect(t, !data_dir_migrate(), "a given data dir moved the default one")
+	os.unset_env("DECKHAND_DATA_DIR")
+	moved := data_dir_migrate()
+	when ODIN_OS == .Darwin {
+		testing.expect(t, moved, "no script, no data dir: moved")
+		testing.expect(t, strings.contains(data_dir_migrate_note, "moved") && strings.contains(data_dir_migrate_note, new), data_dir_migrate_note)
+	} else do testing.expect(t, !moved, "Linux never moves")
+}

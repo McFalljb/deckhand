@@ -491,6 +491,8 @@ function everyKind(): any {
     if (k === "native") o.n = "origin_label";
     if (k === "toggle" || k === "tab" || k === "tree_item") o.fl = ["selected"];
     if (k === "dialog") o.fl = ["modal"];
+    if (["icon", "button", "menu_item", "tree_item", "tab", "badge"].includes(k)) o.i = "Chevron_Right";
+    if (["menu_item", "tree_item"].includes(k)) o.sem = { desc: "Working" };
     if (k === "split") o.l = { dir: "row" };
     const id = add(o);
     if (k === "table") for (const r of ["r1", "r2"]) add({ k: "text", key: "c", t: r }, add({ k: "row", key: r }, id));
@@ -522,6 +524,15 @@ test("renderer: every Node_Kind draws, with its ARIA; natives are protected; a m
     assert.deepEqual(role("tab").map((e) => e.getAttribute("aria-selected")), ["false", "false", "true"], "the selected flag, not the kids'");
     assert.equal(role("dialog")[0].getAttribute("aria-modal"), "true");
     assert.equal(role("treeitem")[0].getAttribute("aria-level"), "1");
+    const icons = root.findAll((e) => e.localName === "svg" && e.getAttribute("data-icon") === "Chevron_Right");
+    assert.equal(icons.length, 6, "each icon-bearing kind draws a vector, including standalone icons");
+    for (const icon of icons) assert.ok(icon.find((e) => e.localName === "path" && !!e.getAttribute("d")));
+    for (const r of ["menuitem", "treeitem"]) {
+      const item = role(r).find((e) => e.getAttribute("aria-describedby"))!;
+      const desc = item.find((e) => e.getAttribute("id") === item.getAttribute("aria-describedby"))!;
+      assert.equal(desc.textContent, "Working");
+      assert.ok(!desc.hasClass("uit-sr"), "the same description is visible and linked for screen readers");
+    }
     const btn = root.one("uit-k-button")!;
     assert.match(btn.getAttribute("aria-describedby") ?? "", /^uit-tip-/);
     const live = root.find((e) => e.getAttribute("data-uit-key") === "live")!;
@@ -638,6 +649,83 @@ test("renderer protection: a mod's leaf node (badge, tooltip, icon, …) cannot 
   });
 });
 
+const uitCss = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
+
+test("overlay menus: only bundled popovers float; mod and user content stays inside its slot below approvals", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = guardedTree({});
+    m.providers.push({ id: "user", trust: "user" });
+    m.nodes[0].c.push("0x30");
+    m.nodes.push({ id: "0x30", p: "0x1", k: "slot", key: "overlay", t: "workspace.overlay", c: ["0x31", "0x32", "0x33"] });
+    for (const pv of [0, 1, 2]) m.nodes.push({ id: `0x3${pv + 1}`, p: "0x30", k: "menu", pv, key: `${pv}_menu` });
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    const menus = root.one("uit-k-slot")!.all("uit-k-menu");
+    assert.deepEqual(menus.map((el) => el.getAttribute("data-ui-trusted")), ["1", null, null]);
+    assert.deepEqual(menus.map((el) => el.hasClass("uit-from-mod")), [false, true, true]);
+    const floating = [...uitCss.matchAll(/([^{}]*\.uit-k-menu\b[^{}]*)\{[^}]*position:\s*(?:absolute|fixed)/g)];
+    assert.ok(floating.length > 0);
+    for (const [, selectors] of floating) {
+      for (const selector of selectors.split(",")) assert.match(selector, /\.uit-k-menu\[data-ui-trusted="1"\]/);
+    }
+    assert.match(uitCss, /\.uit-from-mod\s*\{[^}]*isolation: isolate;/);
+    assert.match(uitCss, /\.uit-k-slot > \.uit-from-mod[^{}]*\{[^}]*position: relative;[^}]*z-index: 0;/);
+    assert.match(uitCss, /\.uit-native\s*\{[^}]*position: relative;[^}]*z-index: [1-9]/);
+  });
+});
+
+test("css: mod and user dialogs float below bundled dialogs and protected host controls", () => {
+  const app = readFileSync(join(here, "..", "src", "app.css"), "utf8");
+  const layer = /\.uit-dialog-layer\s*\{([^}]+)\}/.exec(uitCss)![1];
+  const mod = /\.uit-dialog-mod\s*\{([^}]+)\}/.exec(uitCss)![1];
+  assert.match(layer, /position: fixed;/);
+  assert.match(layer, /inset: 0;/);
+  assert.doesNotMatch(uitCss, /\.uit-dialog-mod\s*\{[^}]*(?:position: (?!fixed)|inset: (?!0;))/);
+  const modZ = Number(/z-index:\s*(\d+)/.exec(mod)![1]);
+  assert.equal(modZ, 20);
+  // A full-screen Inspector creates its own stacking context around protected notices.
+  const inspector = /\.uit-insp[^{}]*:has\(\[data-protected\]\)\s*\{[^}]*z-index:\s*(\d+)/.exec(uitCss);
+  assert.ok(inspector && Number(inspector[1]) > modZ, "Inspector notices above mod dialogs");
+  // Recovery/errors and approvals use .uit-native; the device sheet lives inside .scrim.
+  for (const name of ["uit-dialog-layer", "uit-native", "uit-handoff", "device-btn", "scrim", "toasts", "confirm-bar"]) {
+    const rule = new RegExp(`\\.${name}\\s*\\{[^}]*z-index:\\s*(\\d+)`).exec(uitCss + app);
+    assert.ok(rule && Number(rule[1]) > modZ, `${name} above mod dialogs`);
+  }
+});
+
+test("css: mod roots keep fixed tooltips relative to the viewport, including under guards", () => {
+  assert.match(uitCss, /\.uit-k-tooltip\s*\{[^}]*position: fixed;/);
+  assert.doesNotMatch(uitCss, /\.uit-from-mod[^{}]*\{[^}]*\bcontain:\s*[^;}]*\b(?:layout|paint|strict|content)\b/);
+});
+
+test("native recovery, confirmation and browser controls have a token-independent focus ring", () => {
+  const focus = [...uitCss.matchAll(/([^{}]*:focus-visible[^{}]*)\{([^{}]*)\}/g)].find(([, selectors]) => selectors.includes(".uit-native"));
+  assert.ok(focus, "native focus must override the tree's transparent accent");
+  for (const name of [".recovery", ".uit-confirm", ".confirm-bar", ".device-btn", ".device-sheet"]) assert.ok(focus[1].includes(name), name);
+  assert.match(focus[2], /outline:\s*2px solid #[\da-f]{6};/i);
+  assert.doesNotMatch(focus[2], /var\(/);
+});
+
+test("renderer: stock dynamic keys supply icons without replacing explicit icons", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    m.nodes = [
+      { id: "0x1", k: "column", key: "root", c: ["0x2", "0x3", "0x4", "0x5"] },
+      { id: "0x2", p: "0x1", k: "tree_item", key: "session:9" },
+      { id: "0x3", p: "0x1", k: "tree_item", key: "project:10" },
+      { id: "0x4", p: "0x1", k: "tab", key: "tab:7" },
+      { id: "0x5", p: "0x1", k: "tab", key: "tab:8", i: "file" },
+    ];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    assert.deepEqual(root.all("uit-icon").map((e) => e.getAttribute("data-icon")), ["chat", "folder", "terminal", "file"]);
+  });
+});
+
 test("css: the confirmation bar is a positioned layer above every layer a UI tree draws", () => {
   const app = readFileSync(join(here, "..", "src", "app.css"), "utf8");
   const uit = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");
@@ -688,6 +776,22 @@ function groupTree(): any {
     providers: [{ id: "deckhand", trust: "bundled" }],
   };
 }
+
+test("tablist: End reveals the newly focused tab in a scrollable strip", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const tree = ok(b.decode(everyKind()) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    const [first, last] = root.one("uit-k-tabs")!.all("uit-k-tab");
+    const reveals: unknown[] = [];
+    last.scrollIntoView = (opts?: ScrollIntoViewOptions) => reveals.push(opts);
+    first.focus();
+    first.dispatchEvent(new FakeEvent("keydown", { key: "End", bubbles: true }));
+    assert.equal(root.ownerDocument.activeElement, last);
+    assert.deepEqual(reveals, [{ block: "nearest", inline: "nearest" }]);
+  });
+});
 
 test("focus group: Arrow, Home, End move focus among its items (wrapping), Escape leaves to the group", async () => {
   const b = await R();

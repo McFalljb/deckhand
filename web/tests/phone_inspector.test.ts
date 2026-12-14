@@ -294,6 +294,37 @@ test("Questions: grouped, a draft per question, an answer through its action sho
   });
 });
 
+test("Session details waits for ownership, retries a refused expand on the next tree and sends each step once", async () => {
+  const b = await B();
+  await withDom(b, async ({ root }) => {
+    const attempts: string[] = [];
+    const intent = (step: string) => ({ step, send: () => attempts.push(step) > 1 });
+    const peek = intent("peek");
+    const draw = (canSend: boolean, expand = peek) => {
+      const core = { expand, questions: 0, done: 0, total: 0, notices: null, content: null };
+      b.render(b.h(b.PhoneInspector, { model: model(), actions: {}, core, canSend }), root as any);
+    };
+    draw(false);
+    await flush();
+    root.one("uit-insp-title")!.click();
+    await flush();
+    root.all("uit-insp-row").find((e) => e.textContent.includes("Session details"))!.click();
+    await flush();
+    assert.deepEqual(attempts, []);
+    draw(true);
+    await flush();
+    assert.deepEqual(attempts, ["peek"], "taking the view back attempts the pending step");
+    draw(true, intent("peek"));
+    await flush();
+    draw(true, intent("peek"));
+    await flush();
+    assert.deepEqual(attempts, ["peek", "peek"], "retry a stale tree, not an accepted request");
+    draw(true, intent("expanded"));
+    await flush();
+    assert.deepEqual(attempts, ["peek", "peek", "expanded"]);
+  });
+});
+
 test("handoff: without the view nothing sends (drafts stay); an epoch change drops the open decision", async () => {
   const b = await B();
   const sideDrafts = b.drafts;

@@ -10,8 +10,9 @@
 // The Questions list is non-blocking: grouped Waiting for you / Work continues / Answered, a draft
 // per question, and closing it puts focus and the caret back where they were.
 
-import { useEffect, useReducer, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
+import { UiIcon } from "./Renderer.tsx";
 import { groupQuestions, LEVELS, sideDrafts, SideDrafts, summary, type InspectorLevel, type InspectorModel, type Question } from "./inspector.ts";
 
 export interface InspectorActions {
@@ -42,7 +43,7 @@ function restore(p: ReturnPoint | null) {
   if (p.start !== null && p.end !== null) (p.el as HTMLInputElement).setSelectionRange?.(p.start, p.end);
 }
 
-const TITLES: Record<string, string> = { overview: "Inspector", notes: "Agent updates", todo: "Todos", crew: "Crew", shells: "Background shells", usage: "Usage" };
+const TITLES: Record<string, string> = { overview: "Inspector", details: "Session details", questions: "Questions", notes: "Agent updates", todo: "Todos", crew: "Crew", shells: "Background shells", usage: "Usage" };
 
 // An action's outcome: taken unless false, {ok: false}, a throw or a rejection.
 async function taken(send: () => unknown): Promise<boolean> {
@@ -90,7 +91,18 @@ function Draft(props: { k: string; label: string; placeholder: string; disabled?
   );
 }
 
+export interface CoreInspector {
+  questions: number;
+  done: number;
+  total: number;
+  content: ComponentChildren;
+  notices: ComponentChildren;
+  expand?: { step: string; send(): boolean };
+  unfoldQuestions?(): void;
+}
+
 export function PhoneInspector(props: {
+  core?: CoreInspector;
   model: InspectorModel;
   actions: InspectorActions;
   canSend?: boolean; // this page has the view (handoff): else replies wait as drafts
@@ -99,6 +111,12 @@ export function PhoneInspector(props: {
 }) {
   const m = props.model;
   const s = summary(m);
+  const core = props.core;
+  if (core && !m.questions.length) s.open = core.questions;
+  if (core && !m.todos.length) {
+    s.done = core.done;
+    s.total = core.total;
+  }
   const [level, setLevel] = useState<InspectorLevel>("collapsed");
   const [view, setView] = useState("overview");
   const [confirmStop, setConfirmStop] = useState("");
@@ -129,16 +147,31 @@ export function PhoneInspector(props: {
   const title = worker?.name ?? shell?.title ?? panel?.title ?? TITLES[view] ?? "Inspector";
   const isOpen = level !== "collapsed";
   const full = level === "expanded";
+  const details = isOpen && (view === "details" || view === "questions");
+  // The stock compact tree sends only the bar, then a summary, then the actual rows. Follow
+  // its two size intents only after a user asks, once per step (the node id stays the same).
+  const sentStep = useRef<string>();
+  useLayoutEffect(() => {
+    if (!details || !canSend || !core?.expand) {
+      sentStep.current = undefined;
+      if (details && canSend && view === "questions") core?.unfoldQuestions?.();
+      return;
+    }
+    // A newer tree can refuse a stale press. Retry with its fresh intent, not after success.
+    const { step, send } = core.expand;
+    if (sentStep.current !== step) sentStep.current = send() ? step : undefined;
+  }, [details, canSend, view, core?.expand]);
   const latest = m.notes[0];
   const unread = m.notes.filter((n) => n.fresh).length;
   const pct = s.total ? Math.round((100 * s.done) / s.total) : 0;
   const active = m.todos.find((t) => !t.done);
 
-  const row = (onClick: () => void, title: string, meta: string, cls = "") => (
-    <button type="button" class={"uit-insp-row uit-tap" + (cls ? " " + cls : "")} onClick={onClick}>
-      <strong class="uit-cut">{title}</strong>
-      <span class="uit-grow" />
+  const row = (onClick: () => void, title: string, meta: string, icon?: string, task?: string) => (
+    <button type="button" class="uit-insp-row uit-tap" onClick={onClick}>
+      {icon ? <UiIcon name={icon} /> : null}
+      <span class="uit-grow"><strong class="uit-cut">{title}</strong>{task ? <small class="uit-cut">{task}</small> : null}</span>
       <small class="uit-cut">{meta}</small>
+      <UiIcon name="chevron_right" />
     </button>
   );
 
@@ -186,6 +219,8 @@ export function PhoneInspector(props: {
         {props.panel?.(panel.id) ?? <p>{panel.meta}</p>}
       </>
     );
+  } else if (details && core) {
+    body = core.expand ? <p class="uit-muted" role="status">Loading session details…</p> : <div class="uit-insp-core">{core.content}</div>;
   } else if (view === "notes") {
     body = m.notes.map((n) => (
       <article key={n.id} class="uit-insp-note">
@@ -205,7 +240,7 @@ export function PhoneInspector(props: {
       </>
     );
   } else if (view === "crew") {
-    body = m.crew.map((w) => <div key={w.id}>{row(() => open("worker:" + w.id), w.name, crewMeta(m.sessionId, w))}</div>);
+    body = m.crew.map((w) => <div key={w.id}>{row(() => open("worker:" + w.id), w.name, crewMeta(m.sessionId, w), "crew", w.task)}</div>);
   } else if (view === "shells") {
     body = m.shells.map((x) => <div key={x.id}>{row(() => open("shell:" + x.id), x.title, x.status)}</div>);
   } else if (view === "usage") {
@@ -224,21 +259,22 @@ export function PhoneInspector(props: {
             <span class="uit-insp-note-text">{latest.text}</span>
           </button>
         ) : null}
-        {row((() => setQuestions(returnPoint())), "Questions", s.open ? `${s.open} open` : "None open")}
-        {m.todos.length ? (
+        {row(() => s.open && !m.questions.length ? open("questions") : setQuestions(returnPoint()), "Questions", s.open ? `${s.open} open` : "None open", "question")}
+        {s.total ? (
           <div class="uit-insp-progress">
-            {row(() => open("todo"), "Todos", `${s.done} / ${s.total}`)}
-            <div class="uit-progress"><i style={{ width: `${pct}%` }} /></div>
+            {row(() => open(m.todos.length ? "todo" : "details"), "Todos", `${s.done} / ${s.total}`, "todo")}
+            <div class="uit-progress" role="progressbar" aria-label="Todo progress" aria-valuenow={pct}><i style={{ width: `${pct}%` }} /></div>
             {full && active ? <div class="uit-insp-task">● {active.text}</div> : null}
           </div>
         ) : null}
-        {m.crew.length ? row(() => open("crew"), "Crew", `${s.crew} running`) : null}
-        {full && m.crew.length ? <div class="uit-insp-inline">{m.crew.map((w) => <div key={w.id}>{row(() => open("worker:" + w.id), w.name, crewMeta(m.sessionId, w))}</div>)}</div> : null}
-        {m.shells.length ? row(() => open("shells"), "Background shells", String(m.shells.length)) : null}
+        {m.crew.length ? row(() => open("crew"), "Crew", `${s.crew} running`, "crew") : null}
+        {full && m.crew.length ? <div class="uit-insp-inline">{m.crew.map((w) => <div key={w.id}>{row(() => open("worker:" + w.id), w.name, crewMeta(m.sessionId, w), "crew", w.task)}</div>)}</div> : null}
+        {m.shells.length ? row(() => open("shells"), "Background shells", String(m.shells.length), "terminal") : null}
         {full && m.shells.length ? <div class="uit-insp-inline">{m.shells.map((x) => <div key={x.id}>{row(() => open("shell:" + x.id), x.title, x.status)}</div>)}</div> : null}
         {m.panels.map((p) => <div key={p.id}>{row(() => open("panel:" + p.id), p.title, p.meta)}</div>)}
-        {m.usage.length ? row(() => open("usage"), "Usage", `${m.usage[0].pct}% · week`) : null}
-        {!m.todos.length && !m.crew.length && !m.shells.length ? <p class="uit-muted">Agent updates and tasks appear here as work starts.</p> : null}
+        {m.usage.length ? row(() => open("usage"), "Usage", `${m.usage[0].pct}% · week`, "usage") : null}
+        {core ? row(() => open("details"), "Session details", "", "layers") : null}
+        {!s.total && !m.crew.length && !m.shells.length && !core ? <p class="uit-muted">Agent updates and tasks appear here as work starts.</p> : null}
       </>
     );
   }
@@ -273,25 +309,32 @@ export function PhoneInspector(props: {
               else if (e.key === "ArrowDown") (e.preventDefault(), step(-1));
             }}
           >
+            <UiIcon name="sidebar_right" />
             <b class="uit-cut">{isOpen ? title : "Inspector"}</b>
             {s.fresh ? <i class="uit-insp-dot" aria-label="New update" /> : null}
             <span class="uit-grow" />
             {!isOpen ? (
               <span class="uit-insp-summary">
-                {s.total ? <span class="uit-insp-chip" aria-label={`Todos ${s.done} of ${s.total}`}>☑ {s.done}/{s.total}</span> : null}
-                {m.crew.length ? <span class="uit-insp-chip" aria-label={`Crew ${m.crew.length}`}>👥 {m.crew.length}</span> : null}
-                {s.open ? <span class="uit-insp-chip" aria-label={`${s.open} open questions`}>? {s.open}</span> : null}
+                {s.total ? <span class="uit-insp-chip" aria-label={`Todos ${s.done} of ${s.total}`}><UiIcon name="todo" />{s.done}/{s.total}</span> : null}
+                {m.crew.length ? <span class="uit-insp-chip" aria-label={`Crew ${m.crew.length}`}><UiIcon name="crew" />{m.crew.length}</span> : null}
+                {s.open ? <span class="uit-insp-chip" aria-label={`${s.open} open questions`}><UiIcon name="question" />{s.open}</span> : null}
+                <UiIcon name="chevron_up" />
               </span>
             ) : null}
           </button>
           {isOpen ? (
             <>
-              <button type="button" class="uit-btn uit-tap" data-size="" aria-label={full ? "Peek at inspector" : "Expand inspector"} onClick={() => step(full ? -1 : 1)}>{full ? "⤡" : "⤢"}</button>
-              <button type="button" class="uit-btn uit-tap" data-size="" aria-label="Close inspector" onClick={() => step(-2)}>⌄</button>
+              <button type="button" class="uit-btn uit-tap" data-size="" aria-label={full ? "Peek at inspector" : "Expand inspector"} onClick={() => step(full ? -1 : 1)}><UiIcon name={full ? "shrink" : "expand"} /></button>
+              <button type="button" class="uit-btn uit-tap" data-size="" aria-label="Close inspector" onClick={() => step(-2)}><UiIcon name="chevron_down" /></button>
             </>
           ) : null}
         </div>
-        {isOpen ? <div class="uit-insp-body" key={view}>{body}</div> : null}
+        {isOpen || core?.notices ? (
+          <div class="uit-insp-body" key={view}>
+            {!details || core?.expand ? core?.notices : null}
+            {isOpen ? body : null}
+          </div>
+        ) : null}
       </section>
       {questions ? (
         <QuestionsSheet

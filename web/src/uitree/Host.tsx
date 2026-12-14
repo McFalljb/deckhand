@@ -9,14 +9,15 @@
 // this page the view back (a reconnect or a wake never does), and a lost view stops its sends and
 // drops decisions made before (their epoch), keeping the side drafts here.
 
-import { useEffect, useReducer, useRef } from "preact/hooks";
+import { useEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { useApp } from "../app/ctx.ts";
 import type { UiTreeClient } from "./store.ts";
-import type { NativeKind, UiNode, UiTree } from "./types.ts";
-import { UiTreeView } from "./Renderer.tsx";
+import { ACTION_KIND, type NativeKind, type UiNode, type UiTree } from "./types.ts";
+import { agentTabKind } from "../state.ts";
+import { InspectorSlot, UiIcon, UiTreeView } from "./Renderer.tsx";
 import { SurfaceView, type SurfaceDeps } from "./Surfaces.tsx";
-import { HandoffBanner, PhoneInspector, type InspectorActions } from "./PhoneInspector.tsx";
+import { HandoffBanner, PhoneInspector, type InspectorActions, type CoreInspector } from "./PhoneInspector.tsx";
 import { HandoffGuard, inspectorModel, workerPrompt, type InspectorSource } from "./inspector.ts";
 
 export function UiTreeHost(props: {
@@ -28,6 +29,7 @@ export function UiTreeHost(props: {
 }) {
   const app = useApp();
   const { client } = props;
+  const [drawer, setDrawer] = useState("");
   const [, tick] = useReducer((x: number) => x + 1, 0);
   useEffect(() => client.subscribe(() => tick(0)), [client]);
   // the handoff guard follows the link: losing the view is immediate, getting it back only once
@@ -45,6 +47,35 @@ export function UiTreeHost(props: {
     dispatch: (node, event, args) => client.dispatch(node, event, args),
   };
   const status = app.link.status;
+  const compact = app.phone && tree.profile === "compact";
+  const session = compact && app.store.session(app.store.currentSession);
+  // Only fold the stock shell. A replacement layout keeps its navigation and Inspector placement.
+  const child = (node: UiNode | undefined, key: string) => node?.children.map((id) => tree.nodes.get(id)!).find((n) => n.key === key && tree.providers[n.provider]?.trust === "bundled");
+  const shell = compact ? child(tree.nodes.get(tree.root), "shell") : undefined;
+  const inspector = child(shell, "inspector");
+  const hasSlot = inspector?.kind === "slot" && inspector.text === "workspace.inspector";
+  const stock = child(inspector, "deckhand.inspector");
+  const bar = child(stock, "inspector_bar");
+  // Follow only the bundled Inspector's own UI intents, never a similarly named mod or command.
+  const intent = (button: UiNode | undefined, name: string) => {
+    if (button?.kind !== "button") return;
+    const action = tree.actions[button.events[0]];
+    if (action?.kind === ACTION_KIND.intent && action.id === name) {
+      return { step: action.args, send: () => guard.owner && client.tree === tree && client.dispatch(button.id, "press") };
+    }
+  };
+  const expand = intent(child(bar, "expand"), "size");
+  const section = child(child(stock, "sections"), "section:questions");
+  const unfoldQuestions = !child(section, "body") ? intent(child(child(section, "head"), "fold"), "fold")?.send : undefined;
+  // The bundled bar supplies counts even when the replica has no individual questions or tasks.
+  const questions = Number(child(bar, "questions")?.text.match(/^\d+/)?.[0] || 0);
+  const [done, total] = child(bar, "todo")?.text.match(/^\d+\s*\/\s*\d+$/)?.[0].split("/").map(Number) ?? [0, 0];
+  const nav = session && !session.home && child(shell, "navigator");
+  const project = session && app.store.project(session.project_id);
+  const tab = session ? app.store.tab(session.active_tab)?.tab : undefined;
+  const mark = tab && app.store.tabMark(tab.id)?.[1];
+  const subtitle = session && [project && (project.name || project.label), agentTabKind(tab) || session.agent, mark && mark[0]?.toUpperCase() + mark.slice(1)].filter(Boolean).join(" · ");
+  const toggle = (which: string) => setDrawer(drawer === which ? "" : which);
   return (
     <div class={"uit-host" + (app.phone ? " uit-host-compact" : "")}>
       {!client.controlled || !guard.owner ? (
@@ -65,13 +96,26 @@ export function UiTreeHost(props: {
           </button>
         </div>
       ) : null}
-      <UiTreeView
-        tree={tree}
-        dispatch={(node, event, args) => client.dispatch(node, event, args)}
-        surface={props.surface ?? ((n) => <SurfaceView node={n} deps={deps} />)}
-        natives={props.natives}
-        recover={() => client.start()}
-      />
+      {nav && session ? (
+        <header class="uit-session-head">
+          <button type="button" aria-label="Sessions" aria-expanded={drawer === "sessions"} onClick={() => toggle("sessions")}><UiIcon name={drawer === "sessions" ? "x" : "chevron_left"} /></button>
+          <span class="uit-grow"><b class="uit-cut">{session.title || "Untitled"}</b><small class="uit-cut">{subtitle}</small></span>
+          {questions ? <span class="uit-session-count" aria-label={`${questions} questions`}><UiIcon name="question" /><b>{questions}</b></span> : null}
+          <button type="button" aria-label="Session tools" aria-expanded={drawer === "tools"} onClick={() => toggle("tools")}><UiIcon name={drawer === "tools" ? "x" : "more"} /></button>
+        </header>
+      ) : null}
+      <InspectorSlot.Provider value={(content, notices) => session && hasSlot ? (
+        <PhoneSessionInspector guard={guard} core={{ questions, done, total, content, notices, expand, unfoldQuestions }} />
+      ) : content}>
+        <UiTreeView
+          tree={tree}
+          class={nav ? "uit-session uit-show-" + (drawer || "tab") : undefined}
+          dispatch={(node, event, args) => client.dispatch(node, event, args)}
+          surface={props.surface ?? ((n) => <SurfaceView node={n} deps={deps} />)}
+          natives={props.natives}
+          recover={() => client.start()}
+        />
+      </InspectorSlot.Provider>
       {tree.diags.length ? (
         <details class="uit-diags">
           <summary>
@@ -86,7 +130,7 @@ export function UiTreeHost(props: {
           </ul>
         </details>
       ) : null}
-      {app.phone && tree.profile === "compact" ? <PhoneSessionInspector guard={guard} /> : null}
+      {compact && !hasSlot ? <PhoneSessionInspector guard={guard} /> : null}
       {props.children}
     </div>
   );
@@ -95,7 +139,7 @@ export function UiTreeHost(props: {
 // The shown session's pull-up Inspector (the phone): its model from the replica, its replies and
 // stops through each worker's own command (never the terminal's composer), nothing sent while
 // another device has the view.
-function PhoneSessionInspector(props: { guard: HandoffGuard }) {
+function PhoneSessionInspector(props: { guard: HandoffGuard; core?: CoreInspector }) {
   const app = useApp();
   const session = app.store.currentSession;
   if (!session) return null;
@@ -110,5 +154,5 @@ function PhoneSessionInspector(props: { guard: HandoffGuard }) {
     stop: (worker) => void (g.owner && app.run({ type: "close_tab", tab_id: Number(worker) })),
     answer: () => false, // no question source on the wire yet: the reply stays a draft
   };
-  return <PhoneInspector model={model} actions={actions} canSend={g.owner} epoch={g.epoch} />;
+  return <PhoneInspector model={model} core={props.core} actions={actions} canSend={g.owner} epoch={g.epoch} />;
 }

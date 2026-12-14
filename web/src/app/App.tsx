@@ -167,7 +167,9 @@ function Root() {
     mq.addEventListener("change", onMq);
     const vv = () => {
       const v = window.visualViewport;
-      document.documentElement.style.setProperty("--vvh", `${v ? v.height : window.innerHeight}px`);
+      const height = v?.height ?? window.innerHeight;
+      document.documentElement.style.setProperty("--vvh", `${height}px`);
+      document.documentElement.dataset.kbd = height <= 570 ? "1" : "0";
       document.documentElement.style.setProperty("--vvtop", `${v ? Math.max(0, v.offsetTop) : 0}px`);
     };
     window.visualViewport?.addEventListener("resize", vv);
@@ -608,7 +610,7 @@ export function DeviceSheet() {
   const close = () => app.setOverlay({ device: false });
   return (
     <div class="scrim" onMouseDown={close}>
-      <div class={"sheet" + (app.phone ? " bottom" : "")} role="dialog" aria-label="This browser" onMouseDown={(e) => e.stopPropagation()}>
+      <div class={"sheet device-sheet" + (app.phone ? " bottom" : "")} role="dialog" aria-label="This browser" onMouseDown={(e) => e.stopPropagation()}>
         <div class="sheet-title">This browser</div>
         <PushRow />
         <TextSizeRow />

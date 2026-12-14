@@ -555,7 +555,9 @@ version_only_moves_on_state_changes :: proc(t: ^testing.T) {
 @(test)
 theme_and_motion :: proc(t: ^testing.T) {
 	context.allocator = reset()
-	testing.expect_value(t, state.settings.theme, core.Theme_Id.Graphite)
+	core.settings_defaults()
+	testing.expect_value(t, state.settings.theme, core.Theme_Id.Study06)
+	testing.expect_value(t, state.settings.appearance, core.Appearance.Dark)
 	core.run_command(core.Add_Project{cwd = "/tmp"}, script)
 	sess := core.run_command(core.New_Chat{project_id = state.selected_project}, script).created_id
 	tab := core.find_session(sess).tabs[0].id
@@ -565,7 +567,7 @@ theme_and_motion :: proc(t: ^testing.T) {
 		gh.terminal_get(term.gt, .Color_Background_Default, &c)
 		return c
 	}
-	g := core.TERM_COLORS[.Graphite].bg
+	g := core.TERM_COLORS[.Study06].bg
 	testing.expect_value(t, bg_of(term), gh.Color_Rgb{g.r, g.g, g.b}) // new terminals start in the look
 	v := state.version
 	r := core.run_command(core.Set_Theme{name = .Ghostty}, script)

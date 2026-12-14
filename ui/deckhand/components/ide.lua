@@ -112,12 +112,12 @@ local function explorer(p, st, doc)
 				selected = o.id == doc, on_press = ui.intent("open", {doc = o.id, tab = 0})}
 		end
 	end
-	return ui.column{key = "explorer", gap = 4, w = 240, grow = 1,
+	return ui.column{key = "explorer", gap = 8, w = 250, grow = 1, pad = 12, bg = "rail",
 		ui.text{key = "title", "Explorer", weight = "semibold", fg = "muted"},
-		ui.field{key = "filter", value = st.filter, placeholder = "Filter files", on_change = ui.intent("filter")},
+		ui.field{key = "filter", bg = "bg_field", value = st.filter, placeholder = "Filter files", on_change = ui.intent("filter")},
 		#rows > 0 and ui.tree{key = "files", label = "Open files", table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
 		ui.text{key = "find_title", "Find in project", weight = "semibold", fg = "muted"},
-		ui.field{key = "find", value = st.find, placeholder = "Search the project", on_change = ui.intent("find"),
+		ui.field{key = "find", bg = "bg_field", value = st.find, placeholder = "Search the project", on_change = ui.intent("find"),
 			on_submit = st.find ~= "" and deck.act("set_files_filter", {text = st.find}) or nil},
 		ui.text{key = "project_title", "Project files", weight = "semibold", fg = "muted"},
 		file_ops(p, st),
@@ -130,7 +130,7 @@ local function checkout(p, st)
 		ui.spacer{key = "gap", grow = 1},
 		ui.button{key = "changes", label = "Changes", disabled = p.session == 0, on_press = p.session ~= 0 and deck.act("changes_open", {session = p.session}) or nil},
 	}
-	return ui.row{key = "checkout", gap = 6, align = "center", table.unpack(kids)}
+	return ui.row{key = "checkout", pad = {4, 14}, gap = 6, align = "center", table.unpack(kids)}
 end
 
 local function editor(d, st)
@@ -145,7 +145,7 @@ local function editor(d, st)
 	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = st.source, on_toggle = ui.intent("source")} end
 	bar[#bar + 1] = ui.toggle{key = "outline", label = "Outline", on = st.outline, on_toggle = ui.intent("outline")}
 	return ui.column{key = "document", grow = 1, gap = 4,
-		ui.row{key = "doc_bar", gap = 6, align = "center", table.unpack(bar)},
+		ui.row{key = "doc_bar", pad = {4, 14}, gap = 6, align = "center", table.unpack(bar)},
 		ui.row{key = "doc_body", grow = 1, gap = 6,
 			ui.surface{key = "editor", kind = (md and not st.source) and "markdown" or "editor", view = "doc:" .. d.doc, grow = 1, min_w = 200, min_h = 120},
 			st.outline and ui.column{key = "outline", w = 200, gap = 4,
@@ -182,9 +182,9 @@ return ui.component{
 		if cur == nil and st.doc ~= 0 then
 			for _, o in ipairs(p.open) do if o.id == st.doc then cur = {doc = o.id, tab = 0, name = o.name, title = o.name, dirty = o.dirty, kind = "editor"} end end
 		end
-		return ui.column{key = "ide", grow = 1, gap = 6, role = "region",
-			checkout(p, st),
-			ui.row{key = "panes", grow = 1, gap = 8, explorer(p, st, cur and cur.doc or 0), editor(cur, st)},
+		return ui.column{key = "ide", grow = 1, role = "region",
+			checkout(p, st), ui.separator{key = "bar_line"},
+			ui.row{key = "panes", grow = 1, explorer(p, st, cur and cur.doc or 0), ui.separator{key = "pane_line"}, editor(cur, st)},
 		}
 	end,
 	compact = function(p, st, ctx)

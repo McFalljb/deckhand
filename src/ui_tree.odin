@@ -194,7 +194,8 @@ ui_tree_theme_resolve :: proc(t: ^uiir.Tree, light := false) -> UI_Tree_Theme {
 	base := light ? UIT_STUDY06_LIGHT : UIT_STUDY06_DARK
 	th := UI_Tree_Theme{ui = base, host = base, light = light}
 	if t == nil do return th
-	for tok in t.theme.tokens {
+	// Sorted names: prefer the short Study tokens (sel, muted) to selected/text_muted.
+	#reverse for tok in t.theme.tokens {
 		slot := uit_slot(&th.ui, uiir.str_get(t, tok.name))
 		if slot == nil do continue
 		if c, ok := ui_tree_parse_color(uiir.str_get(t, tok.value)); ok do slot^ = c
@@ -681,7 +682,10 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	// (both as the field keeps it: tf_insert drops control characters, a single line's tabs...)
 	for id, &f in state.fields {
 		idx := uit_index(t, id)
-		if idx == 0 do continue
+		if idx == 0 || t.nodes[idx].kind != .Field || .Hidden in t.nodes[idx].flags {
+			f.submit = false
+			continue
+		}
 		text := uit_field_text(uiir.str_get(t, t.nodes[idx].text), f.field.multiline)
 		if f.dirty && tf_text(&f.field) == text do f.dirty = false
 		else if !f.dirty && tf_text(&f.field) != text {
@@ -855,7 +859,7 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 uit_child_dir :: proc(n: ^uiir.Node) -> Maybe(uiir.Dir) {
 	#partial switch n.kind {
 	case .Row, .Tabs: return .Row
-	case .Column, .Menu, .Tree, .Scroll, .Virtual_List, .Dialog: return .Column
+	case .Column, .Menu, .Tree, .Tree_Item, .Scroll, .Virtual_List, .Dialog: return .Column
 	case .Focus_Group, .Slot, .Split: return n.layout.dir
 	}
 	return nil
@@ -883,6 +887,18 @@ uit_axis :: proc(s: uiir.Size) -> clay.SizingAxis {
 @(private = "file")
 uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.ElementDeclaration {
 	l := n.layout
+	// CSS columns stretch blocks on the cross axis. Keep the min/max constraints and
+	// the intrinsic width of inline content, including un-sized buttons.
+	if l.w.kind == .Fit && n.parent != 0 {
+		p := &w.t.nodes[n.parent]
+		if dir_, ok := uit_child_dir(p).?; ok && dir_ == .Column && (p.layout.align == 0 || p.layout.align == 4) {
+			#partial switch n.kind {
+			case .Column, .Row, .Slot, .Scroll, .Virtual_List, .Tabs, .Tree, .Tree_Item, .Menu, .Menu_Item,
+			     .Field, .Focus_Group, .Separator, .Table, .Markdown, .Diff, .Split:
+				l.w.kind = .Grow
+			}
+		}
+	}
 	d: clay.ElementDeclaration
 	d.layout.sizing = {uit_axis(l.w), uit_axis(l.h)}
 	d.layout.padding = {pu(f32(l.pad[3])), pu(f32(l.pad[1])), pu(f32(l.pad[0])), pu(f32(l.pad[2]))}
@@ -907,7 +923,7 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 		else do d.layout.childAlignment = {ax[c], my[m]}
 	}
 	if c, ok := ui_tree_token_color(w.t, n.style.bg); ok do d.backgroundColor = cc(c)
-	else if .Selected in n.flags do d.backgroundColor = cc(w.pal.sel)
+	else if .Selected in n.flags && n.kind != .Toggle do d.backgroundColor = cc(w.pal.sel)
 	if c, ok := ui_tree_token_color(w.t, n.style.border); ok do d.border = {color = cc(c), width = clay.BorderOutside(pu(1))}
 	if n.style.radius != 0 && int(n.style.radius) <= len(w.t.theme.tokens) {
 		if r, ok := uit_parse_len(uiir.str_get(w.t, w.t.theme.tokens[n.style.radius - 1].value)); ok do d.cornerRadius = clay.CornerRadiusAll(px(r))
@@ -926,12 +942,14 @@ uit_clip_kids :: proc(w: ^Walker, d: ^clay.ElementDeclaration, elem: clay.Elemen
 @(private = "file")
 uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 	c := inherit
-	switch min(n.style.tone, 5) {
-	case 1: c = w.pal.muted
-	case 2: c = w.pal.accent
-	case 3: c = w.pal.ok
-	case 4: c = w.pal.warn
-	case 5: c = w.pal.danger
+	// UI_TONE_NAMES in lua_sandbox/ui_vm.odin: default inherits, secondary is muted.
+	switch n.style.tone {
+	case 2, 3: c = w.pal.muted
+	case 4, 5: c = w.pal.accent
+	case 6:    c = w.pal.warn
+	case 7:    c = w.pal.ok
+	case 8:    c = w.pal.danger
+	case 9:    c = w.pal.bg
 	}
 	if fc, ok := ui_tree_token_color(w.t, n.style.fg); ok do c = fc
 	if .Disabled in n.flags do c = with_alpha(c, 0.5)
@@ -940,11 +958,16 @@ uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 
 @(private = "file")
 uit_weight :: proc(n: ^uiir.Node) -> u16 {
-	switch min(n.style.weight, 3) {
-	case 2: return WEIGHT_HEADER
-	case 3: return WEIGHT_BOLD
+	font := u16(WEIGHT_REGULAR)
+	if (n.kind == .Text || n.kind == .Tree_Item && n.first_child != 0) && (n.style.tone == 2 || n.style.tone == 3) ||
+	   n.layout.h.kind == .Fixed && n.layout.h.v <= 29 {
+		font = FONT_UI_SMALL
 	}
-	return WEIGHT_REGULAR
+	switch n.style.weight {
+	case 2, 3: return font | WEIGHT_HEADER
+	case 4:    return font | WEIGHT_BOLD
+	}
+	return font
 }
 
 // The width a node had last frame (what its text wraps or clips to), else the tree's.
@@ -1088,16 +1111,35 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(8))
 		case .Tabs:
 			if d.layout.childGap == 0 do d.layout.childGap = pu(2)
-			d.border = {color = cc(pal.line), width = {bottom = pu(1)}}
 		case .Table:
-			d.layout.sizing.width = clay.SizingGrow()
 			ctx.row = true
 		}
-		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		// A horizontal trigger row anchors a popup. A menu in a column (picker results,
+		// recipes, etc.) stays in flow. Only bundled chrome may float above surfaces.
+		popup := n.kind == .Menu && trusted && parent.dir == uiir.Dir.Row
+		if popup {
+			ctx.owner, ctx.layer, ctx.clip = id, .Popover, -1
+			if ctx.modal != 0 do ctx.layer = .Modal_Popover
+			w.reg.elements[id] = elem
+			layer_open(ctx.layer, id, false, false)
+			d.floating = {attachTo = .Parent, attachment = {.RightTop, .RightBottom}, offset = {0, px(3)}, zIndex = i16(ctx.layer)}
+			if box, ok := uit_box(elem); ok {
+				shadow := d
+				shadow.layout.sizing = {clay.SizingFixed(box.z + px(4)), clay.SizingFixed(box.w + px(4))}
+				shadow.floating.offset = {px(2), px(5)}
+				shadow.backgroundColor, shadow.border = cc(with_alpha(pal.scrim, 0.55)), {}
+				sid := uiir.node_id_make("deckhand.uit.shadow", id, "")
+				w.reg.elements[sid] = uit_elem(s, i, .Scrim)
+				layer_claim(sid)
+				if clay.UI(w.reg.elements[sid])(shadow) {}
+			}
+		}
+		uit_item(w, i, ctx, elem, event = ev, hit = hit || popup, focus = focusable)
 		uit_clip_kids(w, &d, elem, &ctx)
 		if n.kind == .Row && .Wrap in n.flags {
 			uit_wrap_row(w, i, ctx, elem, d)
 		} else if clay.UI(elem)(d) do uit_kids_table(w, n, ctx)
+		if popup do layer_close()
 	case .Stack:
 		// children over each other (grid-area 1/1): the first in the flow, the rest floating on it
 		d := uit_decl(w, n, nil)
@@ -1227,7 +1269,6 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		}
 	case .Markdown, .Diff:
 		d := uit_decl(w, n, .Column)
-		if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 		room := uit_room(w, elem)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		if clay.UI(elem)(d) do uit_doc(w, n, ctx, room)
@@ -1237,30 +1278,41 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		d.layout.childAlignment = {y = .Center}
 		if d.layout.padding == {} do d.layout.padding = {pu(10), pu(10), 0, 0}
 		if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingFit({min = px(UIT_ROW_H)})
-		if n.kind == .Menu_Item && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		if n.layout.justify == 2 do d.layout.childAlignment.x = .Center
 		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
 		h := .Disabled in n.flags ? 0 : uit_hover(w, id)
-		base := core.Rgba{}
-		if n.kind == .Button {
-			base = pal.pop
-			if d.border.width == {} do d.border = {color = cc(pal.line), width = clay.BorderOutside(pu(1))}
-		}
-		if c, ok := ui_tree_token_color(t, n.style.bg); ok do base = c
-		else if .Selected in n.flags && n.kind != .Tab do base = pal.sel
-		hov := pal.hover
-		d.backgroundColor = cc(uit_over(base, with_alpha(hov, h)))
 		fg := ctx.fg
-		if n.kind == .Tab && .Selected in n.flags {
-			fg = pal.accent
-			d.border = {color = cc(pal.accent), width = {bottom = pu(2)}}
+		if .Selected in n.flags && d.border.width == {} {
+			if n.kind == .Tab && n.style.bg == 0 {
+				d.backgroundColor = cc(pal.hover)
+				d.border = {color = cc(pal.accent), width = {bottom = pu(2)}}
+				d.cornerRadius = {}
+			} else if n.kind == .Button {
+				d.border = {color = cc(with_alpha(pal.accent, 0.35)), width = clay.BorderOutside(pu(1))}
+			}
 		}
+		d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), with_alpha(pal.hover, h)))
 		ring(&d, focused, pal)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
-			if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, fg, ICON_SIZE_SM)
-			if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(fg, weight))
-			if n.kind != .Tab do uit_kids(w, n, ctx)
+			ic := uit_icon(uiir.str_get(t, n.icon))
+			if ic != .None do icon(ic, fg, ICON_SIZE_SM)
+			label := uit_label(w, n)
+			if .Clip in n.flags {
+				// A fit tab measures its own text, never the last (already clipped) label.
+				room := uit_room(w, elem)
+				if n.layout.w.kind == .Fit && n.layout.w.max > 0 do room = px(n.layout.w.max)
+				room -= f32(d.layout.padding.left + d.layout.padding.right)
+				if ic != .None do room -= px(ICON_SIZE_SM + 6)
+				label = clip(label, room, weight)
+			}
+			uit_text(label, txt_single(fg, weight))
+			if desc := uiir.str_get(t, n.sem.desc); n.kind != .Tab && desc != "" {
+				if n.layout.w.kind != .Fit do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {}
+				uit_text(clip(desc, n.layout.w.kind == .Fit ? px(180) : min(px(180), uit_room(w, elem) * 0.5), FONT_UI_SMALL), txt_single(pal.muted, FONT_UI_SMALL))
+			}
+			uit_kids(w, n, ctx)
 		}
 	case .Toggle:
 		d := uit_decl(w, n, .Row)
@@ -1285,26 +1337,52 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		uit_field(w, i, ctx, elem, focusable, hit)
 	case .Tree_Item:
 		d := uit_decl(w, n, .Column)
-		d.backgroundColor = {}
-		if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		bg, pad := to_rgba(d.backgroundColor), d.layout.padding
+		d.backgroundColor, d.layout.padding = {}, {}
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
 			h := .Disabled in n.flags ? 0 : uit_hover(w, id)
-			lbg := .Selected in n.flags ? pal.sel : core.Rgba{}
+			if pad == {} do pad = {pu(SP_2), pu(SP_2), 0, 0}
 			ld := clay.ElementDeclaration {
-				layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(UIT_ROW_H)})}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childGap = pu(6), childAlignment = {y = .Center}},
-				backgroundColor = cc(uit_over(lbg, with_alpha(pal.hover, h))),
-				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				layout = {sizing = {clay.SizingGrow(), clay.SizingFit({min = px(UIT_ROW_H)})}, padding = pad, childGap = pu(8), childAlignment = {y = .Center}},
+				backgroundColor = cc(uit_over(bg, with_alpha(pal.hover, h))),
+				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			}
+			if .Selected in n.flags && n.style.border == 0 do ld.border = {color = cc(with_alpha(pal.accent, 0.35)), width = clay.BorderOutside(pu(1))}
 			ring(&ld, focused, pal)
 			if clay.UI(uit_elem(s, i, .Label))(ld) {
 				if n.first_child != 0 do icon(s.collapsed[id] ? .Chevron_Right : .Chevron_Down, pal.muted, ICON_SIZE_SM)
-				if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, ctx.fg, ICON_SIZE_SM)
-				if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(ctx.fg, weight))
+				ic := uit_icon(uiir.str_get(t, n.icon))
+				if ic != .None do icon(ic, pal.accent, ICON_SIZE_SM)
+				room := uit_room(w, elem) - f32(pad.left + pad.right)
+				if ic != .None do room -= px(ICON_SIZE_SM + 8)
+				label, desc := uit_label(w, n), uiir.str_get(t, n.sem.desc)
+				if n.first_child == 0 && desc != "" {
+					if ic != .None do room -= px(ICON_SIZE_SM + 8)
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, layoutDirection = .TopToBottom, childGap = pu(3)}}) {
+						uit_text(clip(label, room, weight), txt_single(pal.fg, weight))
+						col := n.style.tone != 0 ? ctx.fg : pal.muted
+						if split := strings.index(desc, " · "); split >= 0 && col != pal.muted {
+							status := clip(desc[split + len(" · "):], room, FONT_UI_SMALL)
+							if clay.UI()({layout = {layoutDirection = .LeftToRight}}) {
+								uit_text(clip(desc[:split + len(" · ")], max(0, room - text_w(status, FONT_UI_SMALL)), FONT_UI_SMALL), txt_single(pal.muted, FONT_UI_SMALL))
+								uit_text(status, txt_single(col, FONT_UI_SMALL))
+							}
+						} else do uit_text(clip(desc, room, FONT_UI_SMALL), txt_single(col, FONT_UI_SMALL))
+					}
+					if ic != .None do icon(.Mark_Idle, ctx.fg, ICON_SIZE_SM)
+				} else {
+					if n.first_child != 0 do room -= px(ICON_SIZE_SM + 8)
+					uit_text(clip(label, room - text_w(desc, FONT_UI_SMALL) - px(16), weight), txt_single(ctx.fg, weight))
+					if desc != "" {
+						if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {}
+						uit_text(desc, txt_single(pal.muted, FONT_UI_SMALL))
+					}
+				}
 			}
 			if n.first_child != 0 && !s.collapsed[id] {
-				if clay.UI(uit_elem(s, i, .Kids))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_4), 0, 0, 0}, layoutDirection = .TopToBottom}}) do uit_kids(w, n, ctx)
+				if clay.UI(uit_elem(s, i, .Kids))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {n.layout.align == 4 ? 0 : pu(SP_4), 0, 0, 0}, layoutDirection = .TopToBottom}}) do uit_kids(w, n, ctx)
 			}
 		}
 	case .Dialog:
@@ -1532,13 +1610,12 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 	multi := .Wrap in n.flags
 	focused := s.focused == id
 	d := uit_decl(w, n, .Row)
-	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 	if n.layout.h.kind == .Fit do d.layout.sizing.height = multi ? clay.SizingFit({min = px(UIT_ROW_H)}) : clay.SizingFixed(px(UIT_ROW_H))
 	if d.layout.padding == {} do d.layout.padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}
 	d.layout.childAlignment = {y = multi ? .Top : .Center}
 	if d.backgroundColor == {} do d.backgroundColor = cc(pal.rail)
-	d.border = {color = cc(focused ? pal.accent : pal.line), width = clay.BorderOutside(pu(focused ? 2 : 1))}
-	d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
+	if focused || d.border.width == {} do d.border = {color = cc(focused ? pal.accent : pal.line), width = clay.BorderOutside(pu(focused ? 2 : 1))}
+	if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
 	text := uiir.str_get(t, n.text)
 	cursor := len(text)
 	marked := ""
@@ -2119,6 +2196,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 				uit_field_edited(s, it.index, f)
 				return true
 			}
+			if f.submit do return true // an Enter already queued this frame
 			// typed since the last frame: its Change now, the Submit with the next frame (what it
 			// runs may name the field's value, as the tree built after the Change has it)
 			if f.live && f.dirty && n.events[.Change] != 0 {

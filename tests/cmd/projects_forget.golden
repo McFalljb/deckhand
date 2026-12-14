@@ -50,6 +50,8 @@ set project:101.name Named
   @ workspace.json projects[4] = {cwd = "$HOME/proj"}
   @ workspace.json projects[5] = {added = true, cwd = "$HOME/gone-hand", name = "Mine"}
   @ workspace.json selected_project = "$HOME/gone-hand"
+  @ workspace.json settings.appearance = "dark"
+  @ workspace.json settings.theme = "study06"
   @ workspace.json v = 1
   ~ view.sidebar.pinned_projects.# = 1
   ~ view.sidebar.pinned_projects[0] = "$HOME/gone-pinned"
@@ -310,6 +312,8 @@ set restore
   @ workspace.json settings.forgotten_projects[0].cwd = "$HOME/still-gone"
   @ workspace.json settings.forgotten_projects[1] gone
   @ workspace.json settings.forgotten_projects[2] gone
+  ~ settings.settings.appearance = "system"
   ~ settings.settings.forgotten_projects.# = 1
   ~ settings.settings.forgotten_projects[0] = {added = 0, by_hand = false, cwd = "$HOME/still-gone", name = ""}
+  ~ settings.settings.theme = "graphite"
   ~ settings.settings.tidy_off = true

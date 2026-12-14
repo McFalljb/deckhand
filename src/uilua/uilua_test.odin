@@ -277,8 +277,8 @@ failures_keep_the_last_good_tree :: proc(t: ^testing.T) {
 			testing.expectf(t, is_diag, "%s: only diagnostics changed (%v)", c.what, op)
 		}
 		terminal_ok(t, tree, 7, c.what)
-		// the second of two interactive surfaces is the root's own terminal (the override's came first)
-		file := strings.contains(c.what, "second") ? "deckhand/root.lua" : OV
+		// the second of two interactive surfaces is the work canvas's terminal (the override's came first)
+		file := strings.contains(c.what, "second") ? "deckhand/components/work.lua" : OV
 		testing.expectf(t, has_diag(&h, file, c.line, c.text), "%s: the diagnostic names %s:%d (%v)", c.what, file, c.line, h.diags[:])
 		testing.expect(t, len(tree.diags) > 0, "the tree carries the diagnostic")
 		// fail_count: the next good reload resets it (before safe mode)

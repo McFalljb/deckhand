@@ -44,28 +44,27 @@ File, Edit, View, Window, Help). When you forget one: **⌘K** searches every ac
 
 The window uses the Study 06 layout (with any look: [Appearance](#appearance)). From left to right:
 
-- **The navigator** (⌘B shows or hides it). At its top, **The Bridge**: what needs you across
-  every session, as counts (waiting, approvals, questions, errors, unread), with **Next** (the
-  next session that needs you, as ⌥⌘A) and its quick actions: **New Session**, **New Dry Dock**
-  ([Dry Docks](#dry-docks)), **Search** (the palette, ⌘K), **Open Folder** (type a folder's path
-  to add it as a project), **Fleet**, **Usage**, the **Bell** with its unread count, **Deck** (the
-  [Deck view](#what-needs-you-everywhere)), **Atlas** and **Settings**. Under it are the Dry
-  Docks and your projects, sessions and chats ([Projects, sessions and
-  chats](#projects-sessions-and-chats)).
+- **The navigator** (⌘B shows or hides it). **The Bridge** starts with **Next** (the next
+  session that needs you, as ⌥⌘A), **+ New…** for a new session and **Atlas**. Use **Find open
+  sessions**, **All** and **Needs you** to narrow the list. Each card shows the session name,
+  project and status. Right-click it for actions. Below the list are [Dry Docks](#dry-docks),
+  **Projects**, **Deck** (the [Deck view](#what-needs-you-everywhere)), **Open folder…**,
+  **Search** (⌘K), **Fleet**, **Notifications**, **New Dry Dock**, **Usage** and **Settings**.
 - **The work column**, with a mode switcher at its top: **Sessions · IDE · Jobs · Tools**.
   **Sessions** shows the session you are looking at: its tab strip (each tab named by its title,
   harness or kind, with an unsaved-changes dot, **Preview**, its permission mode and what needs
-  you, and **+** for a new tab) over its panes (pi, a shell, a file, the session's changes, a
+  you, and **+** for a floating new-tab menu) over its panes (pi, a shell, a file, the session's changes, a
   browser or an app tab). **IDE** is the project's files and the editor ([The Files
   tab](#the-files-tab); ⇧⌘E), **Jobs** is Atlas's jobs ([The Jobs tab](#the-jobs-tab)) and
   **Tools** the tool library. View › Sessions, Files and Jobs pick the same modes. **Settings**
   (⌘,) opens over the window: see [The Settings page](#the-settings-page).
 - **The Inspector** (⌥⌘B), the right column: what the session on screen publishes, in sections
-  that each fold on their own: **Needs you** (confirmations and what is waiting), **Questions**
+  that each fold on their own: confirmations and what is waiting, **Action items**
   (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
   status and model, with **Reply**, **Pause** and **Stop** where its row offers them),
   **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
-  project tools) and the notifications. An update redraws it but never takes the keyboard.
+  project tools) and the notifications. **Context** beside the session tabs toggles the Inspector.
+  **Usage** stays at the bottom; **Details** opens the dashboard. An update never takes the keyboard.
 - **Atlas** (⌘J): Atlas's Control Center takes the panes' place, with its sections **Chat**,
   **Inbox**, **Insights**, **Memory**, **Ship's Log** (every recorded change, who made it and its
   **Undo**; the learning and mods pauses; the integrity check; adopted files with **Restore**),
@@ -78,7 +77,7 @@ column (on the Mac and in a browser) with **Update**, **Later**, **Skip** and, o
 The palette (⌘K), **New Session** (⇧⌘N; ⌘N starts a new chat), **Fleet**, **Usage**, the bell's notifications and
 **Edit UI** open as dialogs over the window; Esc closes one and gives the keyboard back to the
 pane it came from. ⌘T opens a shell tab in the session on screen. On macOS the window's traffic
-lights sit in the strip above the navigator, and empty parts of that strip move the window.
+lights sit to the left of **The Bridge** in the header.
 Hover any button to see its name and shortcut.
 
 Every part of this layout is a Lua component, drawn natively here and by a browser from the same
@@ -1169,7 +1168,7 @@ as for Codex.
 A Dry Dock starts one session with folders from several places. It is a way to start work, not a
 separate process for finishing it.
 
-**New Dry Dock** (in the navigator's **Dry Docks** list, above the sessions) opens **Create Dry
+**New Dry Dock** (below the sessions or in the **Dry Docks** dialog) opens **Create Dry
 Dock**: give it a name, then add each folder with an alias (the folder's name in the dock:
 letters, digits, `.`, `-` and `_`) and how to include it:
 
@@ -2329,6 +2328,8 @@ in an editor tab.
 **Refresh settings files** (the palette) reads the files again and opens the page.
 
 ### Appearance
+
+New installations start with the **Study 06** look and **Dark** appearance.
 
 - **Appearance**: System (follows macOS), Light or Dark.
 - **Look**: Study 06, Graphite, Warm or Ghostty. The window, the terminals and the editor follow
@@ -4005,7 +4006,7 @@ Deckhand connection") and write nothing.
 
 ## Notifications
 
-The bell (**Bell** on The Bridge) collects what happened in sessions you were **not looking at**:
+The bell (**Notifications** on The Bridge) collects what happened in sessions you were **not looking at**:
 
 | Entry | When |
 |---|---|

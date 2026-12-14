@@ -10,19 +10,21 @@
 -- the notifications, and the inspector.sections slot (mod panels). An update re-renders it,
 -- never takes focus. Reads deck.view.attention, .notifications, .agents, .status, .usage,
 -- .tools and .client (a browser: answering and a row's actions are at the Mac); never .sessions.
-local SECTIONS = {questions = "Questions", todos = "Todos", crew = "Crew", shells = "Background shells",
+local SECTIONS = {questions = "Action items", todos = "Todos", crew = "Crew", shells = "Background shells",
 	panels = "Panels", usage = "Usage", context = "Context", notices = "Notifications"}
 local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo = "todos", shells = "shells", background = "shells"}
 local TONE = {accent = "accent", muted = "muted", dim = "muted", warning = "waiting", success = "done", error = "error"}
 
 local function fold(st, id, kids, extra)
 	local folded = st.folded[id] == true
-	return ui.column{key = "section:" .. id, gap = 4, role = "region",
-		ui.row{key = "head", align = "center", gap = 6,
-			ui.button{key = "fold", label = (folded and "▸ " or "▾ ") .. SECTIONS[id], on_press = ui.intent("fold", {id = id})},
+	return ui.column{key = "section:" .. id, gap = 6, pad = {5, 0, 0, 0}, role = "region",
+		ui.row{key = "head", align = "center", gap = 6, h = 32,
+			ui.button{key = "fold", icon = folded and "chevron_right" or "chevron_down", label = SECTIONS[id],
+				w = "grow", weight = "semibold", pad = {0, 2}, on_press = ui.intent("fold", {id = id})},
 			extra or false,
 		},
-		(not folded) and ui.column{key = "body", gap = 4, table.unpack(kids)} or false,
+		(not folded) and ui.column{key = "body", gap = 5, pad = {0, 2, 6, 2}, table.unpack(kids)} or false,
+		ui.separator{key = "line"},
 	}
 end
 
@@ -59,10 +61,10 @@ local function question(a, q, st, web)
 			on_press = ready and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, selected = #sel > 0 and sel or nil, text = draft ~= "" and draft or nil, rev = q.rev}) or nil}
 	elseif texted then
 		local ready = not web and draft ~= ""
-		send = ui.button{key = "send", label = "Send answer", disabled = not ready,
+		send = ui.button{key = "send", label = "Answer →", h = 25, fg = "warm", bg = "rail", border = "line", disabled = not ready,
 			on_press = ready and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, text = draft, rev = q.rev}) or nil}
 	end
-	return ui.column{key = "q:" .. a.tab .. ":" .. q.id, gap = 4, pad = 6, bg = "bg_elevated", radius = "radius.md",
+	return ui.column{key = "q:" .. a.tab .. ":" .. q.id, gap = 6, pad = 10, bg = "pop", border = "line", radius = "radius.md",
 		ui.text{key = "title", q.title, weight = "medium", wrap = true},
 		(q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
 		#opts > 0 and ui.row{key = "options", gap = 4, wrap = true, table.unpack(opts)} or false,
@@ -103,12 +105,16 @@ local function panel_row(a, panel, r, i, seen, st, web)
 	local label = (r.title ~= "" and r.title) or r.text
 	if r.head then return ui.text{key = rkey, label, weight = "semibold", fg = "muted"} end
 	local ready = not web and draft ~= ""
-	return ui.column{key = rkey, gap = 2, pad = {2, 4 + 8 * (r.indent or 0)},
+	local sec = PANEL_SECTION[panel.id]
+	local done = r.badge == "done" or r.tone == "success"
+	local icon = sec == "shells" and "file_shell" or (done and "check" or "mark_idle")
+	return ui.column{key = rkey, gap = 3, pad = {sec == "todos" and 3 or 6, 4 + 8 * (r.indent or 0)},
 		ui.row{key = "line", gap = 6, align = "center",
-			ui.text{key = "text", label, tone = TONE[r.tone], lines = 2, grow = 1},
+			ui.icon{key = "icon", name = icon, tone = TONE[r.tone] or (sec == "shells" and "done" or "muted")},
+			ui.text{key = "text", label, weight = sec == "crew" and "medium" or nil, clip = true},
 			(r.badge or "") ~= "" and ui.badge{key = "badge", r.badge, tone = TONE[r.tone] or "secondary"} or false,
 		},
-		(r.subtitle or "") ~= "" and ui.text{key = "sub", r.subtitle, tone = "muted", lines = 1} or false,
+		(r.subtitle or "") ~= "" and ui.text{key = "sub", r.subtitle, tone = "muted", clip = true, pad = {0, 0, 0, 22}} or false,
 		#acts > 0 and ui.row{key = "acts", gap = 4, table.unpack(acts)} or false,
 		reply and ui.row{key = "reply", gap = 4,
 			ui.field{key = "draft", value = draft, placeholder = reply.prompt, grow = 1, disabled = web,
@@ -122,7 +128,7 @@ end
 
 local function gather(p, st)
 	local s = {questions = {}, todos = {}, crew = {}, shells = {}, panels = {}}
-	local open_q, todo_done, todo_all, crew_n = 0, 0, 0, 0
+	local open_q, todo_done, todo_all, crew_n, waiting, running, shells = 0, 0, 0, 0, 0, 0, 0
 	for _, a in ipairs(p.agents) do
 		for _, q in ipairs(a.action_items or {}) do
 			s.questions[#s.questions + 1] = question(a, q, st, p.web)
@@ -137,7 +143,11 @@ local function gather(p, st)
 					if sec == "todos" then
 						todo_all = todo_all + 1
 						if r.tone == "success" or r.badge == "done" then todo_done = todo_done + 1 end
-					elseif sec == "crew" then crew_n = crew_n + 1 end
+					elseif sec == "crew" then
+						crew_n = crew_n + 1
+						if r.tone == "warning" or r.badge == "waiting" then waiting = waiting + 1
+						elseif r.badge == "running" or r.badge == "working" then running = running + 1 end
+					elseif sec == "shells" then shells = shells + 1 end
 				end
 			end
 			s[sec][#s[sec] + 1] = ui.column{key = "panel:" .. a.tab .. ":" .. panel.id, gap = 2,
@@ -145,7 +155,7 @@ local function gather(p, st)
 				table.unpack(rows)}
 		end
 	end
-	return s, {questions = open_q, todo_done = todo_done, todo_all = todo_all, crew = crew_n}
+	return s, {questions = open_q, todo_done = todo_done, todo_all = todo_all, crew = crew_n, waiting = waiting, running = running, shells = shells}
 end
 
 local function usage_rows(p)
@@ -164,7 +174,7 @@ end
 local function context_rows(p)
 	local rows = {}
 	for _, a in ipairs(p.agents) do
-		rows[#rows + 1] = ui.text{key = "agent:" .. a.tab, a.harness .. (a.model ~= "" and (" · " .. a.model) or "") .. " · " .. a.state, lines = 1}
+		rows[#rows + 1] = ui.text{key = "agent:" .. a.tab, a.harness .. ((a.model or "") ~= "" and (" · " .. a.model) or "") .. " · " .. (a.state == "unknown" and a.status or a.state), clip = true}
 	end
 	if p.project ~= "" then
 		rows[#rows + 1] = ui.text{key = "tools", p.project .. " · " .. p.tools_on .. " tools on here", tone = "muted"}
@@ -193,31 +203,55 @@ local function notices(p)
 	return kids
 end
 
-local function header(p, counts)
-	return ui.row{key = "header", align = "center", gap = 6,
-		ui.text{key = "title", "Needs you", weight = "semibold"},
-		ui.badge{key = "unread", tostring(p.unread + #p.confirmations + p.waiting), tone = "accent", live = "polite"},
-		ui.spacer{key = "gap", grow = 1},
-		counts.todo_all > 0 and ui.badge{key = "todo", counts.todo_done .. "/" .. counts.todo_all, tone = "secondary"} or false,
-		counts.crew > 0 and ui.badge{key = "crew", counts.crew .. " crew", tone = "secondary"} or false,
-		counts.questions > 0 and ui.badge{key = "questions", counts.questions .. " open", tone = "waiting"} or false,
+local function header(p)
+	local a = p.agents[1]
+	local sub = p.project ~= "" and p.project or "This Mac"
+	if a then
+		local status = a.waiting and "Needs you" or ({working = "Working", error = "Error", idle = "Ready", done = "Finished"})[a.state] or a.status
+		sub = sub .. " · " .. a.harness .. (status and (" · " .. status) or "")
+	end
+	local n = p.unread + #p.confirmations + p.waiting
+	return ui.row{key = "header", h = 46, pad = {6, 14}, gap = 6,
+		ui.column{key = "address", w = "grow", gap = 1,
+			ui.text{key = "title", "Inspector", weight = "semibold"},
+			ui.text{key = "subtitle", sub, tone = "muted", clip = true},
+		},
+		n > 0 and ui.badge{key = "unread", tostring(n), tone = "waiting", live = "polite"} or false,
+		ui.button{key = "hide_inspector", icon = "sidebar_right", tone = "muted", pad = {0, 4}, on_press = deck.act("set_layout", {right_open = false})},
 	}
 end
 
-local function sections(p, st, s)
+local function sections(p, st, s, counts, compact)
 	local kids = {}
-	local function add(id, list)
-		if #list > 0 then kids[#kids + 1] = fold(st, id, list) end
+	local function add(id, list, extra)
+		if #list > 0 then kids[#kids + 1] = fold(st, id, list, extra) end
 	end
-	add("questions", s.questions)
-	add("todos", s.todos)
-	add("crew", s.crew)
-	add("shells", s.shells)
+	local crew = {}
+	if counts.waiting > 0 then crew[#crew + 1] = counts.waiting .. " waiting" end
+	if counts.running > 0 then crew[#crew + 1] = counts.running .. " running" end
+	add("questions", s.questions, ui.text{key = "questions", counts.questions .. " open", tone = "waiting"})
+	add("todos", s.todos, ui.text{key = "todo", counts.todo_done .. "/" .. counts.todo_all, tone = "done"})
+	add("crew", s.crew, ui.text{key = "crew", #crew > 0 and table.concat(crew, " · ") or tostring(counts.crew), tone = counts.waiting > 0 and "waiting" or "accent"})
+	add("shells", s.shells, ui.text{key = "shells", tostring(counts.shells), tone = "muted"})
 	add("panels", s.panels)
-	add("usage", usage_rows(p))
+	if compact then add("usage", usage_rows(p)) end
 	add("context", context_rows(p))
 	add("notices", notices(p))
 	return kids
+end
+
+local function usage(p)
+	local rows = usage_rows(p)
+	return ui.column{key = "section:usage", pad = {10, 14}, gap = 6,
+		ui.row{key = "heading", gap = 4,
+			ui.text{key = "title", "Usage", weight = "semibold"},
+			ui.text{key = "where", "· This Mac", tone = "muted"},
+			ui.spacer{key = "gap", grow = 1},
+			ui.button{key = "details", label = "Details ↗", h = 24, tone = "accent", on_press = deck.act("set_focus", {widget = "usage"})},
+		},
+		#rows > 0 and ui.scroll{key = "summary", h = math.min(#rows, 3) * 23, gap = 4, table.unpack(rows)}
+			or ui.text{key = "none", "No usage reported", tone = "muted"},
+	}
 end
 
 local function pick(v)
@@ -231,6 +265,9 @@ local function pick(v)
 		project = tl.project.label or ""
 		for _, t in ipairs((tl.catalog or {}).items or {}) do if t.here and t.here.on then on = on + 1 end end
 	end
+	if project == "" then
+		for _, x in ipairs((v.workspaces or {}).items or {}) do if x.id == st.session_project then project = x.label or "" end end
+	end
 	return {confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
 		agents = agents, usage = us.items or {}, project = project, tools_on = on, web = web}
 end
@@ -243,11 +280,12 @@ return ui.component{
 	render = function(p, st, ctx)
 		local s, counts = gather(p, st)
 		local kids = natives(p)
-		for _, k in ipairs(sections(p, st, s)) do kids[#kids + 1] = k end
+		for _, k in ipairs(sections(p, st, s, counts)) do kids[#kids + 1] = k end
 		kids[#kids + 1] = ui.slot("inspector.sections", {key = "mods"})
-		return ui.column{key = "inspector", grow = 1, pad = 8, gap = 6, role = "complementary",
-			header(p, counts),
-			ui.scroll{key = "sections", grow = 1, gap = 8, table.unpack(kids)},
+		return ui.column{key = "inspector", grow = 1, role = "complementary",
+			header(p), ui.separator{key = "header_line"},
+			ui.scroll{key = "sections", grow = 1, pad = {0, 14}, table.unpack(kids)},
+			ui.separator{key = "usage_line"}, usage(p),
 		}
 	end,
 	-- Study 03's pull-up Inspector: collapsed, peek, expanded (only the user opens it)
@@ -270,7 +308,7 @@ return ui.component{
 			kids[#kids + 1] = ui.text{key = "peek", (#s.questions > 0 and (#s.questions .. " questions · ") or "") ..
 				(#s.crew > 0 and (counts.crew .. " crew · ") or "") .. (#s.shells > 0 and "background shells running" or "no background shells"), tone = "muted"}
 		else
-			for _, k in ipairs(sections(p, st, s)) do kids[#kids + 1] = k end
+			for _, k in ipairs(sections(p, st, s, counts, true)) do kids[#kids + 1] = k end
 			kids[#kids + 1] = ui.slot("inspector.sections", {key = "mods"})
 		end
 		return ui.column{key = "inspector", gap = 6, role = "complementary", bar,

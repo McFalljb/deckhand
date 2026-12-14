@@ -214,6 +214,49 @@ ui_tree_wire_vectors :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui_error_count, errs)
 }
 
+// A block in a column reaches both edges. Opening a menu on its trigger row never moves
+// the canvas below, and the popup, not the canvas behind it, owns its click.
+@(test)
+ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s.on_event, s.user = uitt_on_event, &evs
+	for show, k in ([3]bool{false, true, false}) {
+		b := uitt_builder(u64(k + 1))
+		act := uiir.builder_action(&b, "session.new")
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "desk"})
+		uiir.builder_open(&b, {kind = .Row, layout = {h = {kind = .Fixed, v = 40}}}, {key = "bar"})
+		uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, act)}, {key = "trigger", text = "+"})
+		if show {
+			uiir.builder_open(&b, {kind = .Menu, layout = {w = {kind = .Fixed, v = 180}}}, {key = "menu"})
+			uiir.builder_leaf(&b, {kind = .Menu_Item, events = uitt_ev(.Press, act)}, {key = "item", text = "Shell"})
+			uiir.builder_close(&b)
+		}
+		uiir.builder_close(&b)
+		uiir.builder_leaf(&b, {kind = .Button, layout = {w = {kind = .Grow}, h = {kind = .Grow}}, events = uitt_ev(.Press, act)}, {key = "canvas", text = "Canvas"})
+		uiir.builder_close(&b)
+		tree := uitt_finish(t, &b)
+		defer uiir.tree_destroy(&tree)
+		uitt_frames(&s, &tree)
+		bar, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "bar")].id)
+		trigger, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "trigger")].id)
+		canvas, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "canvas")].id)
+		testing.expect(t, bar.z == UW && trigger.z > 0 && trigger.z < bar.z)
+		testing.expect_value(t, canvas, [4]f32{0, 40, UW, UH - 40})
+		if show {
+			item := tree.nodes[uiir_find(&tree, "item")].id
+			r, ok := uitt_box(&s, item)
+			testing.expect(t, ok && r.y >= canvas.y && uitt_click(&s, item))
+			if testing.expect_value(t, len(evs), 1) do testing.expect_value(t, evs[0].node, item)
+		}
+	}
+}
+
 // ---- every kind ----
 
 @(test)
@@ -1952,6 +1995,7 @@ ui_tree_submit_sends_typed_change :: proc(t: ^testing.T) {
 	ui_tree_focus(&s, field)
 	testing.expect(t, ui_tree_text_input(&s, "Alpha One"), "typing goes to the field")
 	testing.expect(t, uitt_key(&s, .ENTER), "Enter submits")
+	testing.expect(t, uitt_key(&s, .KP_ENTER), "a second Enter before the frame is consumed")
 	if testing.expect_value(t, len(evs), 1) {
 		testing.expect_value(t, evs[0].event, uiir.Event_Kind.Change)
 		testing.expect_value(t, evs[0].value, "Alpha One")
@@ -1964,4 +2008,14 @@ ui_tree_submit_sends_typed_change :: proc(t: ^testing.T) {
 	clear(&evs)
 	uitt_frames(&s, &t1)
 	testing.expect_value(t, len(evs), 0) // sent already: never twice
+
+	// Closing the form between Change and Submit cancels the deferred action, even on reopen.
+	testing.expect(t, ui_tree_text_input(&s, "!"))
+	testing.expect(t, uitt_key(&s, .ENTER))
+	testing.expect_value(t, len(evs), 1)
+	closed := uitt_field_tree(t, 2, "", false)
+	defer uiir.tree_destroy(&closed)
+	uitt_frames(&s, &closed)
+	uitt_frames(&s, &t1)
+	testing.expect_value(t, len(evs), 1)
 }

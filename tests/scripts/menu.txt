@@ -16,8 +16,8 @@ assert_menu next_session disabled
 assert_menu text_reset disabled
 assert_menu user_guide enabled
 assert_menu toggle_left checked
-assert_menu appearance_system checked
-assert_menu look_graphite checked
+assert_menu appearance_dark checked
+assert_menu look_study06 checked
 assert_menu show_jobs unchecked
 # ---- View: switches and their checkmarks
 menu toggle_left
@@ -47,10 +47,12 @@ assert_window light
 assert_menu appearance_light checked
 assert_menu appearance_system unchecked
 menu appearance_system
+assert_menu appearance_system checked
 menu look_warm
 assert_state settings.theme warm
 assert_menu look_warm checked
 menu look_graphite
+assert_menu look_graphite checked
 # ---- File and Window: tabs
 menu new_shell_tab
 wait 400

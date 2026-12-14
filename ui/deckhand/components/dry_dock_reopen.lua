@@ -1,5 +1,5 @@
 -- deckhand.dry_dock_reopen: the navigator's compact, searchable list of Dry Docks and saved
--- recipes (workspace.navigator, above the sessions). A dock reopens as the ordinary project it is
+-- recipes (workspace.navigator, below the sessions). A dock reopens as the ordinary project it is
 -- (select_project; one never opened as a project yet: add_project on its folder, this Mac's
 -- window only); a recipe makes a new dock (dry_dock_create). New Dry Dock places
 -- deckhand.dry_dock_create. Reads deck.view.workspaces only. Compact (a phone): one button that
@@ -71,13 +71,23 @@ end
 return ui.component{
 	id = "deckhand.dry_dock_reopen",
 	slot = "workspace.navigator",
-	order = -10, -- above the sessions: its focusable rows never shift theirs
+	order = 1, -- pinned below the session scroll
 	state = {schema = 1, defaults = {query = "", creating = false, open = false}, persist = {"query"}},
 	select = function(v)
 		local ws = v.workspaces or {}
 		return {docks = ws.docks or {}, recipes = ws.dock_recipes or {}, selected = ws.selected or 0}
 	end,
-	render = function(p, st, ctx) return list(p, st, false) end,
+	render = function(p, st, ctx)
+		return ui.column{key = "docks",
+			ui.separator{key = "footer_line"},
+			ui.row{key = "bar", pad = {6, 8, 0, 8},
+				ui.button{key = "open_docks", label = "Dry Docks", icon = "branch", desc = tostring(#p.docks), w = "grow", h = 29,
+					on_press = ui.intent("toggle")},
+			},
+			st.open and ui.dialog{key = "dialog", w = 560, modal = true, on_toggle = ui.intent("toggle"),
+				list(p, st, false), ui.button{key = "close", label = "Close", on_press = ui.intent("toggle")}} or false,
+		}
+	end,
 	compact = function(p, st, ctx)
 		if not st.open then
 			return ui.row{key = "dry_docks", pad = 6,

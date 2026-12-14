@@ -684,7 +684,8 @@ workspace_json :: proc() -> string {
 	open_obj(&w)
 	for tk in Tab_Kind_Id do if st.confirm_close[tk] != .Auto do ks(&w, enum_wire_name(tk), enum_wire_name(st.confirm_close[tk]))
 	close_obj(&w)
-	if st.theme != Theme_Id(0) do ks(&w, "theme", enum_wire_name(st.theme))
+	// Preserve the wire defaults: old workspaces omitted Graphite and System.
+	if st.theme != .Graphite do ks(&w, "theme", enum_wire_name(st.theme))
 	if st.reduce_motion do kb(&w, "reduce_motion", true)
 	if st.dim_panes_off do kb(&w, "dim_panes", false)
 	if st.term_text_pt != 0 do ki(&w, "terminal_text_size", st.term_text_pt)
@@ -881,6 +882,8 @@ workspace_restore :: proc(text: string) -> string {
 
 	// settings first: the look applies before anything is drawn
 	if st, is := root["settings"].(json.Object); is {
+		// Older workspaces omitted Graphite and System. Keep their appearance on upgrade.
+		state.settings.theme, state.settings.appearance = .Graphite, .System
 		if cf, cok := st["confirm"].(json.Object); cok {
 			for ck in Caller_Kind {
 				if ck == .None || ck == .UI || ck == .Internal do continue

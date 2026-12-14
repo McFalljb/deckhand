@@ -1,12 +1,5 @@
--- deckhand.bridge: The Bridge's header (W09 D01/D02; workspace.navigator, above the Dry Docks and
--- the session list deckhand.sidebar). What needs the user across every session (waiting,
--- approvals, questions, errors, unread: counts only, never a wall of question cards), Next, and
--- the quick actions: New Session (deckhand.picker), New Dry Dock, Open Folder, Search
--- (deckhand.palette), Fleet / Deck / Peek (deckhand.fleet), Usage (deckhand.usage), Atlas,
--- Settings and the bell (deckhand.notifications). The overlays are placed in line under the
--- header while open (each its own ui.use instance). Other components extend workspace.navigator
--- beside it. Reads deck.view.attention and deck.view.notifications only: opening a session never
--- re-renders it. Compact (a phone): a drawer: one row (counts, Next, Menu) that opens the actions.
+-- The Bridge places the navigator slot between its header and pinned footer. Its overlays
+-- are dialogs, not part of the scrollable session list. Compact keeps the drawer.
 local OVERLAYS = {
 	{id = "picker", label = "New Session", component = "deckhand.picker"},
 	{id = "dock", label = "New Dry Dock", component = "deckhand.dry_dock_create"},
@@ -61,31 +54,80 @@ local function overlay(st)
 	return false
 end
 
-local function header(p, st)
+local function header(p)
 	local total = p.waiting + p.approvals + p.questions + p.errors
-	return ui.row{key = "header", align = "center", gap = 6,
-		ui.text{key = "title", "Bridge", weight = "semibold", role = "heading"},
+	return ui.row{key = "header", h = 46, pad = {0, 12}, gap = 6,
+		p.mac and ui.spacer{key = "lights", w = 72} or false,
+		ui.text{key = "title", "The Bridge", weight = "semibold", role = "heading"},
 		ui.spacer{key = "gap", grow = 1},
 		ui.button{key = "next", label = "Next", disabled = total == 0, on_press = deck.act("next_needing_you")},
+		ui.button{key = "hide_rail", icon = "sidebar_left", pad = {0, 4}, tone = "muted", on_press = deck.act("set_layout", {left_open = false})},
 	}
+end
+
+local function footer(p)
+	local function nav(key, icon, label, desc, action)
+		return ui.button{key = key, icon = icon, label = label, desc = desc, w = "grow", h = 29,
+			on_press = action or ui.intent("open", {id = key:gsub("^open:", "")})}
+	end
+	return ui.column{key = "actions", pad = {0, 8, 6, 8}, role = "navigation",
+		ui.row{key = "projects",
+			nav("open:projects", "folder", "Projects", tostring(#p.projects)),
+			nav("deck", "deck", "Deck", nil, deck.act("show_no_session")),
+		},
+		nav("folder", "folder_open", "Open folder…"),
+		nav("open:palette", "search", "Search", "⌘K"),
+		ui.row{key = "machines", nav("open:fleet", "deck", "Fleet"), nav("open:bell", "bell", "Notifications", tostring(p.unread))},
+		ui.row{key = "utilities", nav("open:dock", "plus", "New Dry Dock"), nav("open:usage", "clock", "Usage")},
+		ui.separator{key = "settings_line"},
+		nav("settings", "sliders", "Settings", "⌘,", deck.act("set_focus", {widget = "settings"})),
+	}
+end
+
+local function dialog(p, st)
+	if st.open == "" then return false end
+	local title = "Open folder"
+	for _, o in ipairs(OVERLAYS) do if o.id == st.open then title = o.label end end
+	local body = overlay(st)
+	if st.open == "projects" then
+		local rows = {}
+		for _, x in ipairs(p.projects) do
+			rows[#rows + 1] = ui.menu_item{key = "project:" .. x.id, icon = "folder", label = x.label, clip = true,
+				disabled = x.missing, selected = x.id == p.selected, on_press = ui.intent("project", {id = x.id})}
+		end
+		title = "Projects"
+		body = #rows > 0 and ui.menu{key = "choices", table.unpack(rows)} or ui.text{key = "empty", "Open a folder to add a project", tone = "muted"}
+	end
+	return ui.dialog{key = "dialog", title = title, modal = true, w = 530, on_toggle = ui.intent("open"),
+		body, ui.button{key = "close", label = "Close", on_press = ui.intent("open")}}
 end
 
 return ui.component{
 	id = "deckhand.bridge",
-	slot = "workspace.navigator",
+	slot = "workspace.bridge",
 	order = -20, -- first: its header and actions never shift the session rows' focus order
 	state = {schema = 1, defaults = {open = "", path = "", drawer = false}},
 	select = function(v)
-		local a, n = v.attention or {}, v.notifications or {}
-		return {waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
+		local a, n, ws = v.attention or {}, v.notifications or {}, v.workspaces or {}
+		return {mac = (v.client or {}).platform == "macos", projects = ws.items or {}, selected = ws.selected,
+			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
 			errors = a.errors or 0, unread = n.unread or 0}
 	end,
 	render = function(p, st, ctx)
-		return ui.column{key = "bridge", gap = 6, pad = {8, 6}, role = "navigation",
-			header(p, st),
-			ui.row{key = "counts", gap = 4, wrap = true, table.unpack(counts(p))},
-			actions(p, st),
-			overlay(st),
+		local c = counts(p)
+		return ui.column{key = "bridge", grow = 1, role = "navigation",
+			header(p), ui.separator{key = "header_line"},
+			ui.row{key = "primary", pad = {10, 12, 6, 12}, gap = 8,
+				ui.button{key = "open:picker", label = "New…", icon = "plus", grow = 1, h = 32, justify = "center",
+					bg = "pop", border = "line", radius = "radius.md", weight = "semibold", on_press = ui.intent("open", {id = "picker"})},
+				ui.button{key = "atlas", label = "Atlas", icon = "file_agent", grow = 1, h = 32, justify = "center",
+					bg = "pop", border = "line", radius = "radius.md", fg = "purple", on_press = deck.act("set_home", {open = true}),
+					p.unread > 0 and ui.badge{key = "unread", tostring(p.unread), fg = "purple"} or false},
+			},
+			(#c > 1 or (#c == 1 and p.unread == 0)) and ui.row{key = "counts", gap = 4, pad = {0, 12, 6, 12}, wrap = true, table.unpack(c)} or false,
+			ui.slot("workspace.navigator", {key = "sessions_slot", grow = 1}),
+			footer(p),
+			dialog(p, st),
 		}
 	end,
 	compact = function(p, st, ctx)
@@ -99,10 +141,15 @@ return ui.component{
 			},
 			st.drawer and actions(p, st) or false,
 			st.drawer and overlay(st) or false,
+			ui.slot("workspace.navigator", {key = "sessions_slot"}),
 		}
 	end,
 	intents = {
 		open = function(st, a) st.open = (st.open == a.id) and "" or (a.id or "") end,
+		project = function(st, a)
+			st.open = ""
+			deck.actions.dispatch(deck.act("select_project", {project_id = a.id}))
+		end,
 		path = function(st, a) st.path = a.value or "" end,
 		drawer = function(st) st.drawer = not st.drawer end,
 	},

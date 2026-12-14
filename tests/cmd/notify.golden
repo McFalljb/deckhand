@@ -1339,6 +1339,7 @@ as ui
   @ workspace.json layout.right_width = 320
   @ workspace.json open_sessions.# = 0
   @ workspace.json projects.# = 0
+  @ workspace.json settings.appearance = "dark"
   @ workspace.json settings.bell.finished = false
   @ workspace.json settings.bell.jobs = false
   @ workspace.json settings.bell.macos.errors = "never"
@@ -1347,6 +1348,7 @@ as ui
   @ workspace.json settings.bell.os = false
   @ workspace.json settings.bell.sound.errors = "basso"
   @ workspace.json settings.bell.sound.waiting = "none"
+  @ workspace.json settings.theme = "study06"
   @ workspace.json v = 1
   ~ settings.settings.bell_off.# = 2
   ~ settings.settings.bell_off[0] = "finished"
@@ -1375,6 +1377,7 @@ set fresh_settings
   ~ settings.settings.bell_sound.errors = "default"
   ~ settings.settings.bell_sound.waiting = "default"
 set restore
+  ! window Appearance mode=Dark
   ~ settings.settings.bell_off.# = 2
   ~ settings.settings.bell_off[0] = "finished"
   ~ settings.settings.bell_off[1] = "jobs"
@@ -1420,6 +1423,7 @@ set fresh_settings
   ~ settings.settings.bell_sound.errors = "default"
   ~ settings.settings.bell_sound.waiting = "default"
 set restore
+  ! window Appearance mode=Dark
   ~ settings.settings.bell_off.# = 2
   ~ settings.settings.bell_off[0] = "finished"
   ~ settings.settings.bell_off[1] = "jobs"
@@ -1458,12 +1462,14 @@ set restore
   @ workspace.json settings.bell.macos.errors = "never"
   @ workspace.json settings.bell.macos.jobs = "never"
   @ workspace.json settings.bell.macos.waiting = "never"
+  ~ settings.settings.appearance = "system"
   ~ settings.settings.bell_off.# = 1
   ~ settings.settings.bell_off[0] = "jobs"
   ~ settings.settings.bell_os.errors = "never"
   ~ settings.settings.bell_os.jobs = "never"
   ~ settings.settings.bell_os.waiting = "never"
   ~ settings.settings.bell_os_off = true
+  ~ settings.settings.theme = "graphite"
 show channels
   Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
   Waiting: behind bell=true os=false sound=Tink front bell=true os=false sound=None
@@ -1474,12 +1480,14 @@ show channels
   Job_Failed: behind bell=false os=false sound=None front bell=false os=false sound=None
 fixture file workspace.json "{\"v\":1,\"settings\":{\"bell\":{\"waiting\":false}}}"
 set fresh_settings
+  ~ settings.settings.appearance = "dark"
   ~ settings.settings.bell_off.# = 0
   ~ settings.settings.bell_off[0] gone
   ~ settings.settings.bell_os.errors = "default"
   ~ settings.settings.bell_os.jobs = "default"
   ~ settings.settings.bell_os.waiting = "default"
   ~ settings.settings.bell_os_off = false
+  ~ settings.settings.theme = "study06"
 set restore
   @ workspace.json layout.collapsed.# = 0
   @ workspace.json layout.left_open = false
@@ -1491,10 +1499,12 @@ set restore
   @ workspace.json projects.# = 0
   @ workspace.json settings.bell.macos.waiting = "never"
   @ workspace.json settings.bell.sound.waiting = "none"
+  ~ settings.settings.appearance = "system"
   ~ settings.settings.bell_off.# = 1
   ~ settings.settings.bell_off[0] = "waiting"
   ~ settings.settings.bell_os.waiting = "never"
   ~ settings.settings.bell_sound.waiting = "none"
+  ~ settings.settings.theme = "graphite"
 show channels
   Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
   Waiting: behind bell=false os=false sound=None front bell=false os=false sound=None
@@ -1505,11 +1515,15 @@ show channels
   Job_Failed: behind bell=true os=true sound=None front bell=true os=false sound=None
 fixture file workspace.json "{\"v\":1,\"settings\":{\"bell\":{\"os\":true}}}"
 set fresh_settings
+  ~ settings.settings.appearance = "dark"
   ~ settings.settings.bell_off.# = 0
   ~ settings.settings.bell_off[0] gone
   ~ settings.settings.bell_os.waiting = "default"
   ~ settings.settings.bell_sound.waiting = "default"
+  ~ settings.settings.theme = "study06"
 set restore
+  ~ settings.settings.appearance = "system"
+  ~ settings.settings.theme = "graphite"
 show channels
   Finished: behind bell=true os=false sound=None front bell=true os=false sound=None
   Waiting: behind bell=true os=true sound=Tink front bell=true os=false sound=None

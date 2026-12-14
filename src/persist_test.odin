@@ -64,6 +64,19 @@ relaunch :: proc(t: ^testing.T, text: string) {
 }
 
 @(test)
+workspace_study_defaults :: proc(t: ^testing.T) {
+	context.allocator = ws_reset()
+	core.settings_defaults()
+	saved := strings.clone(core.workspace_json(), context.temp_allocator)
+	testing.expect_value(t, core.workspace_restore(`{"v":1,"settings":{}}`), "")
+	testing.expect_value(t, state.settings.theme, core.Theme_Id.Graphite)
+	testing.expect_value(t, state.settings.appearance, core.Appearance.System)
+	testing.expect_value(t, core.workspace_restore(saved), "")
+	testing.expect_value(t, state.settings.theme, core.Theme_Id.Study06)
+	testing.expect_value(t, state.settings.appearance, core.Appearance.Dark)
+}
+
+@(test)
 workspace_round_trip :: proc(t: ^testing.T) {
 	context.allocator = ws_reset()
 	a, b, hand := tmp_dir("a"), tmp_dir("b"), tmp_dir("hand")

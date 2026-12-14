@@ -113,7 +113,7 @@ local function control(r, web)
 		else
 			act = deck.act(r.command, SWITCH_ARGS[r.command] and SWITCH_ARGS[r.command](r, not on) or {on = not on})
 		end
-		return ui.toggle{key = key, label = r.label, on = on, disabled = locked, on_toggle = act}
+		return ui.toggle{key = key, on = on, disabled = locked, on_toggle = act}
 	elseif r.kind == "choice" then
 		local kids = {}
 		for i, c in ipairs(r.choices or {}) do
@@ -148,7 +148,16 @@ local function row(r, web, show_section)
 	if type(r.value) == "string" and r.value ~= "" and r.kind ~= "choice" then
 		value = ui.text{key = "value", r.value, tone = "secondary", lines = 1}
 	end
-	return N(ui.column, {key = "setting:" .. r.id, gap = 2, pad = {6, 8}, role = "listitem", label = r.label},
+	if r.kind == "switch" then
+		return N(ui.row, {key = "setting:" .. r.id, gap = 12, pad = {10, 4}, role = "listitem", label = r.label},
+			N(ui.column, {key = "head", gap = 4, w = "grow"},
+				ui.text{key = "label", r.label, weight = "medium", wrap = true},
+				(r.hint or "") ~= "" and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
+				show_section and ui.badge{key = "where", section_name(place(r)), tone = "muted"},
+				table.unpack(badges)),
+			control(r, web))
+	end
+	return N(ui.column, {key = "setting:" .. r.id, gap = 4, pad = {10, 4}, role = "listitem", label = r.label},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.text{key = "label", (r.label:gsub("…$", "")), weight = "medium"},
 			show_section and ui.badge{key = "where", section_name(place(r)), tone = "muted"},
@@ -171,8 +180,11 @@ local function cards(p, sid)
 	local out = {}
 	for _, c in ipairs(order) do
 		local kids = {}
-		for _, r in ipairs(by[c]) do kids[#kids + 1] = row(r, p.web, false) end
-		out[#out + 1] = N(ui.column, {key = "card:" .. c, gap = 2, pad = 8, bg = "bg_panel", radius = "radius.md", role = "group",
+		for _, r in ipairs(by[c]) do
+			if #kids > 0 then kids[#kids + 1] = ui.separator{key = "line:" .. r.id} end
+			kids[#kids + 1] = row(r, p.web, false)
+		end
+		out[#out + 1] = N(ui.column, {key = "card:" .. c, gap = 2, pad = 12, bg = "rail", border = "line", radius = "radius.md", role = "group",
 			label = c ~= "_" and c or section_name(sid)},
 			c ~= "_" and ui.text{key = "title", c, weight = "semibold"},
 			table.unpack(kids))
@@ -387,7 +399,7 @@ end
 
 local function header(p, st)
 	return ui.row{key = "header", gap = 6, align = "center", pad = {6, 8},
-		ui.field{key = "search", value = st.query, placeholder = "Search " .. p.count .. " settings", grow = 1, on_change = ui.intent("search")},
+		ui.field{key = "search", bg = "bg_field", h = 33, value = st.query, placeholder = "Search " .. p.count .. " settings", grow = 1, on_change = ui.intent("search")},
 		ui.button{key = "esc", label = "Esc", desc = "Back one layer", on_press = ui.intent("back")},
 	}
 end
@@ -410,17 +422,19 @@ return ui.component{
 		local rail = {}
 		local sec = p.start or st.section
 		for _, s in ipairs(SECTIONS) do
-			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, label = s.name, active = st.query == "" and sec == s.id,
+			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, w = "grow", h = 32, label = s.name, active = st.query == "" and sec == s.id,
+				bg = st.query == "" and sec == s.id and "sel" or nil,
 				on_press = ui.intent("section", {id = s.id, shortcuts = p.start ~= nil})}
 		end
 		local body = st.query ~= "" and {results(p, st.query)} or section(p, sec, st)
-		return ui.dialog{key = "settings", title = "Settings", modal = true, grow = 1, bg = "bg_elevated", role = "dialog",
+		return ui.dialog{key = "settings", title = "Settings", modal = true, w = 1000, grow = 1, bg = "pop", role = "dialog",
 			header(p, st),
 			ui.row{key = "body", grow = 1, gap = 0, align = "start",
 				-- the sections down the side (a column of tabs; ↑ ↓ move along it)
-				ui.focus_group{key = "rail", w = 220, dir = "column", nav = "vertical", role = "tablist", label = "Settings sections",
+				ui.focus_group{key = "rail", w = 246, h = "grow", pad = 10, dir = "column", nav = "vertical", role = "tablist", label = "Settings sections",
 					bg = "bg_sidebar", table.unpack(rail)},
-				ui.scroll{key = "content", grow = 1, pad = 12, gap = 8, role = "main", label = section_name(sec), table.unpack(body)},
+				ui.separator{key = "rail_line"},
+				ui.scroll{key = "content", grow = 1, pad = 18, gap = 12, role = "main", label = section_name(sec), table.unpack(body)},
 			},
 		}
 	end,

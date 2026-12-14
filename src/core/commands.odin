@@ -435,6 +435,7 @@ keep_sessions_default :: proc() -> bool {
 // The settings with a default that can change between builds, until the saved workspace says
 // otherwise (main.odin and serve.odin at start, persist.odin's load).
 settings_defaults :: proc() {
+	state.settings.theme, state.settings.appearance = .Study06, .Dark
 	state.settings.keep_sessions, state.settings.keep_sessions_chosen = keep_sessions_default(), false
 	state.settings.separate_core = separate_core_default_on
 	state.settings.remote_machines = remote_machines_default_on

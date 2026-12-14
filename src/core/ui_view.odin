@@ -400,11 +400,20 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_byte(&b, '}')
 	case "status":
 		cur: ^Open_Session
-		for &os in s.open_sessions do if os.id == s.current_session do cur = &os
+		open: u64
+		for &os in s.open_sessions {
+			if os.id == s.current_session do cur = &os
+			if !os.home do open += 1
+		}
 		active: u64
 		if cur != nil do if t := session_focused_tab(cur); t != nil do active = t.id
 		uv_u(&b, `{"current_session":`, s.current_session)
 		uv_u(&b, `,"active_tab":`, active)
+		// The address and mode counts need no subscription to every session or job update.
+		uv_s(&b, `,"session_title":`, cur != nil ? cur.title : "")
+		uv_u(&b, `,"session_project":`, cur != nil ? cur.project_id : s.selected_project)
+		uv_u(&b, `,"session_count":`, open)
+		uv_u(&b, `,"job_count":`, u64(len(s.jobs)))
 		uv_s(&b, `,"focus_widget":`, s.focus_widget)
 		uv_b(&b, `,"home_open":`, s.home_open)
 		uv_b(&b, `,"system_light":`, s.system_light)

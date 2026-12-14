@@ -199,7 +199,7 @@ local function body(p, st, compact)
 		if keep then rows[#rows + 1] = tool_row(p, st, t, project) end
 	end
 	local undo = p.undo.area == "tools" and (p.undo.change_id or 0) > 0
-	return N(ui.column, {key = "tools", gap = 8, grow = 1, role = "region", label = "Tools"},
+	return N(ui.column, {key = "tools", gap = 8, pad = compact and 6 or 14, grow = 1, role = "region", label = "Tools"},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.tabs{key = "scope", label = "Scope",
 				ui.tab{key = "global", label = "Library", active = st.scope ~= "project", on_press = ui.intent("scope", {scope = "global"})},
@@ -214,7 +214,7 @@ local function body(p, st, compact)
 		filters(p, st, compact),
 		st.trace ~= "" and trace(p, st),
 		st.compare and not compact and compare(p),
-		ui.column{key = "list", gap = 2, role = "list", table.unpack(rows)},
+		ui.scroll{key = "list", grow = 1, gap = 6, role = "list", table.unpack(rows)},
 		#rows == 0 and ui.text{key = "empty", "No tools match", tone = "muted"})
 end
 

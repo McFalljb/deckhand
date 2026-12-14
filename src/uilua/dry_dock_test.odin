@@ -141,6 +141,11 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 	testing.expectf(t, len(h.effects) == 1 && !strings.contains(h.effects[0].json, `"branch"`), "a copy sends no branch: %v", h.effects[:])
 	// the reopen list: both docks and the recipe; a query narrows by every word
 	ro := dd_key(tree, "deckhand.dry_dock_reopen")
+	testing.expect(t, dd_under(tree, ro, "open_docks") != 0 && dd_under(tree, ro, "query") == 0, "the list starts behind its footer button")
+	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_reopen", "open_docks")
+	tree = &h.profiles[PROFILE_DESKTOP].tree
+	ro = dd_key(tree, "deckhand.dry_dock_reopen")
+	testing.expect(t, .Modal in tree.nodes[dd_under(tree, ro, "dialog")].flags, "the dock list floats over the navigator")
 	for k in ([]string{"dock:harbor", "dock:beacon", "recipe:r1", "new", "query"}) do testing.expectf(t, dd_under(tree, ro, k) != 0, "%s listed", k)
 	testing.expect(t, .Selected in tree.nodes[dd_under(tree, ro, "dock:harbor")].flags, "the open dock is selected")
 	testing.expect(t, .Disabled in tree.nodes[dd_under(tree, ro, "dock:beacon")].flags, "a dock with no project and no path (a browser's view) cannot open here")
@@ -153,6 +158,7 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_reopen", "dock:harbor")
 	testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"select_project","args":{"project_id":7}`), "reopened: %v", h.effects[:])
 	testing.expect_value(t, uiir.uiir_check(&h.profiles[PROFILE_DESKTOP].tree), "")
+	dd_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.dry_dock_reopen", "close")
 	// compact: the list behind one button, then the same list
 	host_activate(&h, PROFILE_COMPACT)
 	ct := &h.profiles[PROFILE_COMPACT].tree

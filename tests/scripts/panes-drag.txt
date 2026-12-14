@@ -41,7 +41,7 @@ assert_state open_sessions.0.panes.0.tabs.1 $prev
 assert_state open_sessions.0.focused_pane $last
 # Zoom is offered now there are two panes
 eventually
-assert_node tab_row/zoom Zoom
+assert_node address/zoom Zoom
 # B to the right pane's strip, after A
 ui_command {"type":"move_tab","tab_id":$prev,"pane":$last}
 waitstate 3000 open_sessions.0.panes.1.tabs.# 2
@@ -75,27 +75,27 @@ assert_state open_sessions.0.panes.0.tabs.# 1
 assert_state open_sessions.0.panes.1.tabs.# 1
 assert_state open_sessions.0.panes.2.tabs.0 $pitab
 shot panes-drag/three
-# a drag of the first divider (A's pane from 390 to 330 of the 780), then equalize: even again
+# a drag of the first divider (A's pane from 385 to 325 of the 770), then equalize: even again
 divider pane 0 -60
-waitstate 3000 open_sessions.0.layout.a.ratio 0.423
+waitstate 3000 open_sessions.0.layout.a.ratio 0.422
 ui_command {"type":"equalize_panes","session":$session}
 waitstate 3000 open_sessions.0.layout.a.ratio 0.5
-# the strip's Split down (no room to split a 390-point pane right): the focused pane splits with a
+# the strip's Split down (no room to split a 385-point pane right): the focused pane splits with a
 # new shell under it (the second pane in layout order), which has the keyboard
 assert_state open_sessions.0.focused_pane $pane0
-clicknode tab_row/split_down
+clicknode address/split_down
 waitstate 5000 open_sessions.0.panes.# 4
 assert_state open_sessions.0.tabs.# 4
 assert_state open_sessions.0.layout.a.a.dir down
 assert_state open_sessions.0.active_tab $strip3
 assert_state open_sessions.0.focused_pane $pane1
 # Zoom: the focused pane fills the area, the others are not laid out; Unzoom brings them back
-clicknode tab_row/zoom
+clicknode address/zoom
 waitstate 3000 open_sessions.0.zoomed_pane $pane1
 assert_state open_sessions.0.panes.0.rect.w <missing>
 eventually
-assert_node tab_row/zoom Unzoom
-clicknode tab_row/zoom
+assert_node address/zoom Unzoom
+clicknode address/zoom
 waitstate 3000 open_sessions.0.zoomed_pane <missing>
-assert_state open_sessions.0.panes.0.rect.w 390
+assert_state open_sessions.0.panes.0.rect.w 385
 quit

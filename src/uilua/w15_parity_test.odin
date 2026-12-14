@@ -336,11 +336,13 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		testing.expect(t, w15_has(&h, p, "deckhand.work", "tab_menu") && !w15_has(&h, p, "deckhand.work", "tab_menu", "close"), "a pi tab's menu has no Close")
 		w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:10")
 		// New tab: Codex, Antigravity, Copilot, an app
-		w15_fire(t, &h, p, "press", "", "deckhand.work", "new")
 		for c in ([][2]string{{"new:codex", "codex"}, {"new:agy", "agy"}, {"new:copilot", "copilot"}}) {
+			w15_fire(t, &h, p, "press", "", "deckhand.work", "new")
 			eff = w15_fire(t, &h, p, "press", "", "deckhand.work", "new_menu", c[0])
 			testing.expectf(t, w15_effect(eff, `"action":"new_claude_tab"`, fmt.tprintf(`"harness":"%s"`, c[1]), `"session":5`), "%s: %s: %v", what, c[0], eff)
+			testing.expect(t, !w15_has(&h, p, "deckhand.work", "new_menu"), "the New tab menu closes after selection")
 		}
+		w15_fire(t, &h, p, "press", "", "deckhand.work", "new")
 		w15_fire(t, &h, p, "press", "", "deckhand.work", "new_menu", "new:app")
 		w15_fire(t, &h, p, "change", `{"value":"npm run dev"}`, "deckhand.work", "app_form", "app_command")
 		eff = w15_fire(t, &h, p, "press", "", "deckhand.work", "app_form", "app_open")

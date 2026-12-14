@@ -16,6 +16,8 @@ each control script ui:hub ui:web > {"type":"set_sidebar_view","view":"attention
   @ workspace.json layout.right_width = 320
   @ workspace.json open_sessions.# = 0
   @ workspace.json projects.# = 0
+  @ workspace.json settings.appearance = "dark"
+  @ workspace.json settings.theme = "study06"
   @ workspace.json sidebar.view = "attention"
   @ workspace.json v = 1
   ~ view.sidebar.view = "attention"

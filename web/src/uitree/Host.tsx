@@ -30,6 +30,7 @@ export function UiTreeHost(props: {
   const app = useApp();
   const { client } = props;
   const [drawer, setDrawer] = useState("");
+  const inspectorJump = useRef<NonNullable<CoreInspector["jumpRef"]>["current"]>(undefined);
   const [, tick] = useReducer((x: number) => x + 1, 0);
   useEffect(() => client.subscribe(() => tick(0)), [client]);
   // the handoff guard follows the link: losing the view is immediate, getting it back only once
@@ -70,7 +71,10 @@ export function UiTreeHost(props: {
   // The bundled bar supplies counts even when the replica has no individual questions or tasks.
   const questions = Number(child(bar, "questions")?.text.match(/^\d+/)?.[0] || 0);
   const [done, total] = child(bar, "todo")?.text.match(/^\d+\s*\/\s*\d+$/)?.[0].split("/").map(Number) ?? [0, 0];
-  const nav = session && !session.home && child(shell, "navigator");
+  const globalPage = child(shell, "yard") || child(shell, "inventory") || child(shell, "all_jobs");
+  const nav = session && !session.home && !globalPage && child(shell, "navigator");
+  const work = child(child(shell, "work.bar"), "deckhand.work");
+  const tabs = child(child(work, "strip"), "tabs");
   const project = session && app.store.project(session.project_id);
   const tab = session ? app.store.tab(session.active_tab)?.tab : undefined;
   const mark = tab && app.store.tabMark(tab.id)?.[1];
@@ -100,16 +104,20 @@ export function UiTreeHost(props: {
         <header class="uit-session-head">
           <button type="button" aria-label="Sessions" aria-expanded={drawer === "sessions"} onClick={() => toggle("sessions")}><UiIcon name={drawer === "sessions" ? "x" : "chevron_left"} /></button>
           <span class="uit-grow"><b class="uit-cut">{session.title || "Untitled"}</b><small class="uit-cut">{subtitle}</small></span>
-          {questions ? <span class="uit-session-count" aria-label={`${questions} questions`}><UiIcon name="question" /><b>{questions}</b></span> : null}
+          {questions ? <button type="button" class="uit-session-count" aria-label={`${questions} questions`} onClick={() => inspectorJump.current?.("questions")}><UiIcon name="question" /><b>{questions}</b></button> : null}
           <button type="button" aria-label="Session tools" aria-expanded={drawer === "tools"} onClick={() => toggle("tools")}><UiIcon name={drawer === "tools" ? "x" : "more"} /></button>
         </header>
       ) : null}
       <InspectorSlot.Provider value={(content, notices) => session && hasSlot ? (
-        <PhoneSessionInspector guard={guard} core={{ questions, done, total, content, notices, expand, unfoldQuestions }} />
+        <PhoneSessionInspector guard={guard} core={{ questions, done, total, content, notices, expand, unfoldQuestions, jumpRef: inspectorJump }} />
       ) : content}>
         <UiTreeView
           tree={tree}
           class={nav ? "uit-session uit-show-" + (drawer || "tab") : undefined}
+          sessionTabs={nav && hasSlot && tabs ? { id: tabs.id, links: <>
+            <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("crew")}>Crew</button>
+            <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("details")}>Context</button>
+          </> } : undefined}
           dispatch={(node, event, args) => client.dispatch(node, event, args)}
           surface={props.surface ?? ((n) => <SurfaceView node={n} deps={deps} />)}
           natives={props.natives}
@@ -130,7 +138,7 @@ export function UiTreeHost(props: {
           </ul>
         </details>
       ) : null}
-      {compact && !hasSlot ? <PhoneSessionInspector guard={guard} /> : null}
+      {compact && !hasSlot && !globalPage ? <PhoneSessionInspector guard={guard} /> : null}
       {props.children}
     </div>
   );

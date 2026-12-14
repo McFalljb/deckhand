@@ -1153,7 +1153,7 @@ Command :: union {
 
 // Widgets that can take keyboard focus (editor_*: the editor's find,
 // replace and go-to-line fields).
-FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt", "atlas", "edit_ui", "picker", "fleet", "usage", "dry_dock"}
+FOCUS_WIDGETS :: [?]string{"rename_project", "rename_session", "palette", "sidebar_filter", "agent_input", "atlas_input", "atlas_memory_search", "atlas_sr_search", "atlas_skill_proj_filter", "atlas_subprof_slug", "atlas_subprof_clone_slug", "atlas_subprof_meta_input", "panel_prompt", "settings", "settings_tools", "settings_page", "project_search", "shortcuts", "editor_find", "editor_replace", "editor_goto", "term_find", "files", "files_filter", "files_name", "notifications", "changes_message", "setup", "job_sheet", "comment_edit", "comment_new", "browser_url", "browser_find", "browser_prompt", "atlas", "edit_ui", "picker", "fleet", "usage", "dry_dock"}
 
 Result :: struct {
 	ok:              bool,
@@ -1601,7 +1601,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		for &s in state.open_sessions {
 			if s.home do continue
 			if s.pi_session_id == c.pi_session_id && (s.cwd == p.cwd || s.project_id == p.id) {
-				focus_session(s.id, caller)
+				focus_session(s.id, caller, reveal = true)
 				restart_if_dead(&s, caller.kind == .UI) // its pi (or the Claude tab it shows) exited: starts again, same tab and session (dead_tab.odin)
 				return {ok = true, created_id = s.id}, true
 			}
@@ -1639,7 +1639,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.session == 0 do return fail("no such session"), false
 		s, err := caller_target_session(caller, c.session)
 		if s == nil do return fail(err), false
-		focus_session(c.session, caller)
+		focus_session(c.session, caller, reveal = true)
 		if c.reopen do restart_if_dead(s, caller.kind == .UI)
 		return {ok = true}, true
 	case Show_No_Session:
@@ -1814,7 +1814,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.widget == "agent_input" && caller.kind != .UI && caller.kind != .Internal do return fail("only the user moves the keyboard into the agent's terminal"), false
 		if c.widget == "agent_input" && !state.home_open do return fail("the agent's drawer is shut"), false
 		// the overlays that take the user's keys (Space/Enter run settings) open for the user only
-		if (c.widget == "palette" || c.widget == "settings" || c.widget == "settings_page" || c.widget == "project_search" || c.widget == "shortcuts" || c.widget == "notifications" || c.widget == "setup" || c.widget == "job_sheet" || c.widget == "edit_ui" || c.widget == "picker" || c.widget == "fleet" || c.widget == "usage" || c.widget == "atlas" || c.widget == "dry_dock") && caller.kind != .UI && caller.kind != .Internal do return fail("only the user opens the palette, settings, shortcuts, notifications and setup"), false
+		if (c.widget == "palette" || c.widget == "settings" || c.widget == "settings_tools" || c.widget == "settings_page" || c.widget == "project_search" || c.widget == "shortcuts" || c.widget == "notifications" || c.widget == "setup" || c.widget == "job_sheet" || c.widget == "edit_ui" || c.widget == "picker" || c.widget == "fleet" || c.widget == "usage" || c.widget == "atlas" || c.widget == "dry_dock") && caller.kind != .UI && caller.kind != .Internal do return fail("only the user opens the palette, settings, shortcuts, notifications and setup"), false
 		// the Settings page (ui_settings_page.odin) is this window's: never another machine's core viewing this one
 		if c.widget == "settings_page" && caller_from_hub(caller) do return fail("only the user at this Mac opens Settings"), false
 		if c.widget == "project_search" && caller_from_hub(caller) do return fail("only the user at this Mac opens project search"), false
@@ -3703,7 +3703,7 @@ refresh_listing :: proc(s: ^Open_Session) {
 // run with the user's saved flags (docs/CLAUDE-TABS.md §3, §4); they stay not started until the user
 // (or Deckhand itself, or a test script) shows the session. Returns false when focus did not move
 // (symmetric Atlas gating: non-user callers neither pull the user into Atlas nor steal the user away).
-focus_session :: proc(id: u64, caller: Caller) -> bool {
+focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	prev := state.current_session
 	// Entering Atlas: require home_caller_allowed(allow_control_open = true). Refuses .Mod,
 	// .Panel, .App, .Tab_Host, and home_bound(caller) so neither a mod nor Atlas's own background
@@ -3729,6 +3729,11 @@ focus_session :: proc(id: u64, caller: Caller) -> bool {
 		if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
 			state.focus_widget = ""
 		}
+	}
+	// A session picked from the Bridge replaces the cross-workspace canvas,
+	// even when the session behind it was already current.
+	if caller.kind == .UI && (reveal || id == state.home || state.layout.left_tab == .Docks || state.layout.left_tab == .Inventory || state.layout.left_tab == .All_Jobs) {
+		state.layout.left_tab = .Sessions
 	}
 	// a session made current is laid out again; until then its panes' rects come from its tree
 	// inside the window's last centre (tab_rect, panes.odin)
@@ -3920,7 +3925,7 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 	session_panes_init(&s)
 	append(&state.open_sessions, s)
 	emit_session_opened(&state.open_sessions[len(state.open_sessions) - 1])
-	if focus do focus_session(s.id, caller) // a new session: nothing restored in it to start
+	if focus do focus_session(s.id, caller, reveal = true) // a new session: nothing restored in it to start
 	return {ok = true, created_id = s.id}, true
 }
 

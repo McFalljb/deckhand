@@ -67,6 +67,9 @@ local function panes(p, compact)
 end
 
 local function canvas(p, compact)
+	if p.left_tab == "docks" then return ui.use("deckhand.dry_dock_create", {key = "yard", grow = 1}) end
+	if p.left_tab == "inventory" then return ui.use("deckhand.tools", {key = "inventory", grow = 1}) end
+	if p.left_tab == "all_jobs" then return ui.use("deckhand.jobs", {key = "all_jobs", grow = 1}) end
 	if p.left_tab == "files" or p.left_tab == "changes" then return ui.use("deckhand.ide", {key = "ide", grow = 1}) end
 	if p.left_tab == "tools" then return ui.use("deckhand.tools", {key = "tools", grow = 1}) end
 	if p.left_tab == "jobs" then
@@ -96,6 +99,10 @@ local function overlay(p, compact)
 	if p.overlay == "fleet" then return ui.column{key = "overlay:fleet", ui.use(o.component, {key = p.overlay})} end
 	-- closing Set up Deckhand is its Skip (setup_sheet: it opens by itself no more)
 	local close = p.overlay == "setup" and deck.act("setup_sheet", {open = false}) or deck.act("set_focus", {widget = ""})
+	if p.overlay == "dry_dock" then
+		return ui.dialog{key = "overlay:dry_dock", w = 968, modal = true, on_toggle = close,
+			ui.use(o.component, {key = p.overlay})}
+	end
 	return ui.dialog{key = "overlay:" .. p.overlay, title = o.title, modal = true, on_toggle = close,
 		ui.use(o.component, {key = p.overlay})}
 end
@@ -113,10 +120,11 @@ local function rails(p)
 	-- The outer split always reserves the same share for the navigator. Only
 	-- the inner split divides the remaining space with the Inspector.
 	local rest = p.left and 1136 or 1396
-	local body = ui.column{key = "work", grow = p.right and rest - 281.5 or rest, min_w = 320, bg = "bg",
+	local right = p.right and not p.global
+	local body = ui.column{key = "work", grow = right and rest - 281.5 or rest, min_w = 320, bg = "bg",
 		ui.use("deckhand.update_bar", {key = "update_bar"}),
 		ui.use("deckhand.handoff", {key = "handoff"}),
-		ui.slot("workspace.work", {key = "work.bar"}),
+		not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
 		canvas(p, false),
 		ui.separator{key = "status_line"},
 		ui.row{key = "status", h = 28, pad = {4, 14}, gap = 8, bg = "rail", tone = "muted",
@@ -126,7 +134,7 @@ local function rails(p)
 			ui.text{key = "state", p.status, tone = "muted"},
 		},
 	}
-	if p.right then
+	if right then
 		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, min_w = 560, body,
 			ui.slot("workspace.inspector", {key = "inspector", grow = 281.5, min_w = 240, bg = "rail"})}
 	end
@@ -149,6 +157,8 @@ return ui.component{
 			end
 		end
 		local fw = st.focus_widget or ""
+		local tab = st.left_tab or (v.files or {}).left_tab or "sessions"
+		if tab == "docks" and fw == "dry_dock" then tab = "sessions" end
 		-- window.request outlives its overlay, including native Escape and Cmd-K.
 		-- The inactive component observes it without mounting any dialog controls.
 		local id = ((v.window or {}).request or {}).id or ""
@@ -160,10 +170,10 @@ return ui.component{
 		end
 		return {
 			session = cur, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
-			left_tab = st.left_tab or (v.files or {}).left_tab or "sessions",
+			left_tab = tab, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),
-			settings = fw == "settings" or fw == "shortcuts", confirmations = av.confirmations or {},
+			settings = fw == "settings" or fw == "settings_tools" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
 			overlay = OVERLAYS[fw] and fw or "", idle = target and target ~= fw and OVERLAYS[target].component,
@@ -188,9 +198,9 @@ return ui.component{
 				ui.slot("workspace.navigator", {key = "navigator"}),
 				ui.use("deckhand.update_bar", {key = "update_bar"}),
 				ui.use("deckhand.handoff", {key = "handoff"}),
-				ui.slot("workspace.work", {key = "work.bar"}),
+				not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
 				canvas(p, true),
-				ui.slot("workspace.inspector", {key = "inspector"}),
+				not p.global and ui.slot("workspace.inspector", {key = "inspector"}) or false,
 				ui.slot("workspace.overlay", {key = "overlay"}),
 			},
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,

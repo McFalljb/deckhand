@@ -70,7 +70,7 @@ local function card(p, st, c)
 		if (c.conflict or "") ~= "" then kids[#kids + 1] = ui.text{key = "conflict", c.conflict, tone = "waiting", wrap = true} end
 		details = ui.column{key = "details", gap = 5, pad = 10, bg = "bg_field", radius = "radius.md", table.unpack(kids)}
 	end
-	return N(ui.column, {key = "card:" .. c.id, gap = 7, pad = {11, 13}, bg = retired and "rail" or "pop", border = "line", radius = "radius.md", role = "listitem", label = c.summary},
+	return N(ui.column, {key = "card:" .. c.id, gap = 13, pad = {15, 16}, bg = retired and "rail" or "bg_panel", border = "line", radius = "radius.lg", role = "listitem", label = c.summary},
 		ui.text{key = "origin", ((c.scope or "") ~= "" and c.scope or "Across projects") .. " · " .. (c.provenance or "Atlas")
 			.. " · " .. ((c.target or "") ~= "" and c.target or KIND_NAMES[c.kind] or c.kind), fg = "muted", wrap = true},
 		ui.text{key = "summary", c.summary ~= "" and c.summary or c.id, weight = "semibold", fg = retired and "muted" or "fg", wrap = true},
@@ -94,7 +94,7 @@ local function inbox(p, st)
 	end
 	local undo = (p.undo.change_id or 0) > 0
 	return N(ui.column, {key = "inbox", gap = 8, role = "region", label = "Inbox"},
-		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+		undo and N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 			ui.text{key = "title", #active .. " to decide", weight = "semibold"},
 			ui.spacer{key = "gap", grow = 1},
 			undo and ui.button{key = "undo", h = 27, pad = {0, 8}, fg = "hi", bg = "selected", label = "Undo last approval", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})}),
@@ -458,7 +458,7 @@ local function body(p, st, compact)
 		if active then title = item.name end
 		tabs[#tabs + 1] = ui.tab{key = "section:" .. item.id, h = 36, pad = {0, compact and 6 or 11},
 			label = item.name,
-			active = active, bg = active and (ui.tokens.atlas_sel or "sel") or nil, fg = (active or item.id == "inbox" and p.pending > 0) and (ui.tokens.atlas_accent or "purple") or "muted",
+			active = active, icon = item.id == "chat" and "file_shell" or nil, fg = (active or item.id == "inbox" and p.pending > 0) and (ui.tokens.atlas_accent or "purple") or "muted",
 			on_press = ui.intent("section", {id = item.id, serial = p.want_serial})}
 		if item.id == "inbox" and p.pending > 0 then
 			tabs[#tabs + 1] = ui.badge{key = "pending", tostring(p.pending), fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_sel or "sel"}
@@ -466,12 +466,14 @@ local function body(p, st, compact)
 	end
 	local learning = p.learning and not p.health.paused
 	return N(ui.column, {key = "atlas", bg = "bg", grow = 1, role = "main", label = "Atlas"},
-		ui.row{key = "header", pad = {8, 14}, gap = 8, wrap = true, align = "center", bg = (ui.tokens.atlas_bg or "rail"), border = (ui.tokens.atlas_line or "line"),
-			ui.text{key = "name", "✦ " .. p.name .. "  /  " .. title, weight = "semibold", fg = (ui.tokens.atlas_accent or "purple")},
-			ui.badge{key = "learning", learning and "Learning on" or "Paused", fg = learning and "green" or "warm", bg = (ui.tokens.atlas_sel or "sel")},
-			ui.spacer{key = "space", grow = 1},
-			ui.button{key = "settings", label = "Atlas settings →", fg = (ui.tokens.atlas_accent or "purple"), on_press = deck.act("set_focus", {widget = "settings"})},
-			ui.button{key = "back", label = "← Back to session", border = (ui.tokens.atlas_line or "line"), on_press = ui.intent("back", {focus = p.focus})}},
+		ui.row{key = "header", h = 46, pad = {0, 14}, gap = 9, align = "center", bg = (ui.tokens.atlas_bg or "rail"), border = (ui.tokens.atlas_line or "line"),
+			ui.text{key = "name", "✦  " .. p.name, weight = "semibold", fg = (ui.tokens.atlas_accent or "purple")},
+			ui.text{key = "divider", "/", tone = "muted"},
+			ui.text{key = "section", sec == "chat" and "Across projects" or title, weight = "semibold", w = "grow", clip = true},
+			compact and ui.badge{key = "learning", learning and "Learning on" or "Paused", fg = learning and "green" or "warm", bg = (ui.tokens.atlas_sel or "sel")} or false,
+			ui.button{key = "back", label = compact and "←" or "←  " .. p.back, h = 29, max_w = 240, clip = true, border = (ui.tokens.atlas_line or "line"), on_press = ui.intent("back", {focus = p.focus})},
+			ui.button{key = "settings", icon = "sliders", h = 29, pad = {0, 6}, on_press = deck.act("set_focus", {widget = "settings"})},
+			not compact and ui.button{key = "inspector", icon = p.right and "sidebar_right_on" or "sidebar_right", h = 29, pad = {0, 6}, on_press = deck.act("set_layout", {right_open = not p.right})} or false},
 		ui.scroll{key = "sections", axis = "x", ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}},
 		ui.separator{key = "section_line"},
 		p.health.paused and ui.row{key = "health", gap = 6, pad = 8, wrap = true,
@@ -483,9 +485,9 @@ local function body(p, st, compact)
 			ui.column{key = "page", pad = compact and 10 or {24, 28}, gap = 12,
 				ui.text{key = "eyebrow", "ATLAS  ·  ACROSS PROJECTS", fg = "muted", weight = "medium"},
 				ui.text{key = "heading", title, weight = "bold", role = "heading"}, pages[sec](p, st),
-				ui.row{key = "links", gap = 6, wrap = true,
-					ui.button{key = "tools_link", label = "Workspace tools →", fg = (ui.tokens.atlas_accent or "purple"), on_press = deck.act("set_left_tab", {tab = "tools"})},
-					ui.button{key = "jobs_link", label = "All jobs →", fg = (ui.tokens.atlas_accent or "purple"), on_press = deck.act("set_left_tab", {tab = "jobs"})}}}})
+				sec == "log" and ui.row{key = "links", gap = 6, wrap = true,
+					ui.button{key = "tools_link", label = "All workspace tools →", fg = "atlas_accent", on_press = deck.act("set_left_tab", {tab = "inventory", keep_layout = true})},
+					ui.button{key = "jobs_link", label = "All jobs →", fg = "atlas_accent", on_press = deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true})}} or false}})
 end
 
 return ui.component{
@@ -494,9 +496,14 @@ return ui.component{
 		tier = "all", kind = "all", dismissed = false}, persist = {"section", "seen"}},
 	select = function(v)
 		local a, w = v.atlas or {}, v.window or {}
-		local status, safety = a.status or {}, a.safety or {}
+		local status, safety, desk = a.status or {}, a.safety or {}, v.status or {}
+		local back = "Back to desk"
+		for _, s in ipairs((v.sessions or {}).open or {}) do
+			if s.id == (desk.return_session or desk.current_session) and not s.home and (s.title or "") ~= "" then back = s.title; break end
+		end
 		return {
-			focus = (v.status or {}).focus_widget == "atlas", want = w.atlas_section or "", want_serial = w.atlas_serial or 0, result = w.last_result or {},
+			back = back, right = desk.right_open ~= false,
+			focus = desk.focus_widget == "atlas", want = w.atlas_section or "", want_serial = w.atlas_serial or 0, result = w.last_result or {},
 			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,
 			learning = status.learning_on or (status.learning_on == nil and safety.atlas_learns and not safety.learning_paused),
 			receipts = a.receipts_warning or "", notes = a.notes_warning or "", dismissed = a.dismissed_log or {},

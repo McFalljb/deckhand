@@ -724,7 +724,7 @@ event_os :: proc "c" (e: ^sapp.Event) {
 
 // The overlays the Lua root shows on a focus (ui/deckhand/root.lua OVERLAYS, Settings): Esc the
 // tree did not take gives the keyboard back to the pane.
-LUA_OVERLAY_FOCUS :: [?]string{"project_search", "palette", "picker", "fleet", "usage", "notifications", "edit_ui", "settings", "atlas", "shortcuts", "setup", "dry_dock"}
+LUA_OVERLAY_FOCUS :: [?]string{"project_search", "palette", "picker", "fleet", "usage", "notifications", "edit_ui", "settings", "settings_tools", "atlas", "shortcuts", "setup", "dry_dock"}
 
 lua_overlay_focused :: proc() -> bool {
 	for w in LUA_OVERLAY_FOCUS do if state.focus_widget == w do return true

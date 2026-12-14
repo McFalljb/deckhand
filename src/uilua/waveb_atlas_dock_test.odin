@@ -59,7 +59,9 @@ waveb_atlas_replies_and_browsing :: proc(t: ^testing.T) {
 		wb_token(t, tr, tr.nodes[header].style.bg, "atlas_bg")
 		wb_token(t, tr, tr.nodes[header].style.border, "atlas_line")
 		wb_token(t, tr, tr.nodes[dd_under(tr, header, "name")].style.fg, "atlas_accent")
-		for key in ([]string{"terminal", "notes_warning", "receipts_warning", "learning", "pending"}) do testing.expect(t, dd_under(tr, a, key) != 0, key)
+		for key in ([]string{"terminal", "notes_warning", "receipts_warning", "pending"}) do testing.expect(t, dd_under(tr, a, key) != 0, key)
+		// On desktop learning status belongs to the Inspector, not a second address bar.
+		testing.expect(t, dd_under(tr, tr.root, "learning") != 0)
 		for key in ([]string{"section:jobs", "section:mods", "section:tools", "section:controls"}) do testing.expect(t, dd_under(tr, a, key) == 0, key)
 		for key in ATLAS_SECTIONS do testing.expect(t, dd_under(tr, strip, fmt.tprintf("section:%s", key)) != 0, key)
 		dd_fire(t, &h, p, "press", "", "deckhand.atlas", "header", "back")

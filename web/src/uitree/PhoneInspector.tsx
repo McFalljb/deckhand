@@ -99,6 +99,7 @@ export interface CoreInspector {
   notices: ComponentChildren;
   expand?: { step: string; send(): boolean };
   unfoldQuestions?(): void;
+  jumpRef?: { current?: (target: "questions" | "crew" | "details") => void };
 }
 
 export function PhoneInspector(props: {
@@ -140,6 +141,16 @@ export function PhoneInspector(props: {
     if (level === "collapsed") setLevel("peek");
     if (v === "notes") props.actions.readNotes?.();
   };
+  // The header and tab strip open this same tray, never a second Inspector.
+  useLayoutEffect(() => {
+    const ref = core?.jumpRef;
+    if (!ref) return;
+    ref.current = (target) => {
+      if (target === "questions" && m.questions.length) setQuestions(returnPoint());
+      else open(target === "crew" && !m.crew.length ? "details" : target);
+    };
+    return () => { ref.current = undefined; };
+  });
   const back = () => setView(view.startsWith("worker:") ? "crew" : view.startsWith("shell:") ? "shells" : "overview");
   const worker = view.startsWith("worker:") ? m.crew.find((w) => w.id === view.slice(7)) : undefined;
   const shell = view.startsWith("shell:") ? m.shells.find((x) => x.id === view.slice(6)) : undefined;

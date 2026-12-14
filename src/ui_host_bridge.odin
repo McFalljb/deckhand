@@ -487,7 +487,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 	}
 	// Settings' Keyboard & Menus (⌘/): each menu's items that have a shortcut, as the menu bar
 	// shows them (menubar.odin: one source for both)
-	if s.focus_widget == "shortcuts" || s.focus_widget == "settings" {
+	if s.focus_widget == "shortcuts" || s.focus_widget == "settings" || s.focus_widget == "settings_tools" {
 		strings.write_string(&b, `,"menus":[`)
 		for &top, i in MENUBAR {
 			if i > 0 do strings.write_byte(&b, ',')
@@ -1112,7 +1112,7 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	// an overlay opened by any way (⌘K, a menu, an action, a command): its first field takes the
 	// keyboard once laid out; one closed wants nothing any more
 	// (Settings and its keyboard section, ⌘/, are one overlay: a section clicked there keeps the keyboard where it is)
-	settings_pane :: proc(w: string) -> bool {return w == "settings" || w == "shortcuts"}
+	settings_pane :: proc(w: string) -> bool {return w == "settings" || w == "settings_tools" || w == "shortcuts"}
 	if state.focus_widget != ui_bridge_overlay_seen {
 		same := settings_pane(state.focus_widget) && settings_pane(ui_bridge_overlay_seen)
 		delete(ui_bridge_overlay_seen)

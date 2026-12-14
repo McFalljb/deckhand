@@ -293,6 +293,9 @@ Left_Tab :: enum {
 	Settings, // pi's settings files as a tree (settings_files.odin, drawn by ui_files.odin)
 	Jobs, // Atlas's jobs (jobs.odin, ui_jobs.odin)
 	Tools, // workspace tools
+	Docks, // Dry Docks yard
+	Inventory, // tools across workspaces
+	All_Jobs, // jobs across workspaces
 }
 
 // The Files tab (files.odin): which folders are expanded, per tree root

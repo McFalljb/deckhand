@@ -32,6 +32,28 @@ assert_state settings.folders.jobs.path $homedir/notes/jobs
 waitstate 6000 jobs.# 14
 # Atlas's prompt: copied into the notes folder (§8)
 assert_file $notesdir/atlas/ATLAS.md Custom prompt text
+# All jobs is a cross-workspace page, not the project mode behind it.
+clicknode deckhand.navigation/jobs
+eventually
+assert_state layout.left_tab all_jobs
+assert_node details/header/title Job details
+clicknode job:blk1/description/name
+eventually
+clicknode detail/Runs
+eventually
+assert_node details/history/title Run history
+clicknode detail/Note
+eventually
+assert_node details/edit Edit note →
+shot jobs/all-note-dark
+clicknode detail/Overview
+eventually
+shot jobs/all-overview-dark
+clicknode deckhand.jobs/address/back
+eventually
+assert_state layout.left_tab sessions
+clicknode modes/mode:jobs
+eventually
 # ---- no approvals: every note runs as written (job_approve is gone: jobs_test.odin)
 clicknode scope/all
 eventually

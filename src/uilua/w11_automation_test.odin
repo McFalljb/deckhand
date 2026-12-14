@@ -372,9 +372,9 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, A, "settings")
 	w11_sent(t, &h, "set_focus", `"widget":"settings"`)
 	w11_tap(t, &h, D, A, "tools_link")
-	w11_sent(t, &h, "set_left_tab", `"tab":"tools"`)
+	w11_sent(t, &h, "set_left_tab", `"tab":"inventory"`)
 	w11_tap(t, &h, D, A, "jobs_link")
-	w11_sent(t, &h, "set_left_tab", `"tab":"jobs"`)
+	w11_sent(t, &h, "set_left_tab", `"tab":"all_jobs"`)
 	testing.expect(t, w11_effects_known(t, &h, cmds) >= 25, "every command sent is the core's")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 

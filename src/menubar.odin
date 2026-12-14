@@ -112,7 +112,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "show_sessions", title = "Sessions", check = proc() -> bool {return left_tab_shown(.Sessions)}},
 		{action = "attention_view", title = "Attention view", check = proc() -> bool {return left_tab_shown(.Sessions) && state.sidebar.view == .Attention}},
 		{action = "deck_view", title = "Deck view", check = proc() -> bool {return core.cur_view() == nil}},
-		{id = "settings_tab", action = "settings", title = "Settings", no_key = true, check = proc() -> bool {return state.focus_widget == "settings"}},
+		{id = "settings_tab", action = "settings", title = "Settings", no_key = true, check = proc() -> bool {return state.focus_widget == "settings" || state.focus_widget == "settings_tools"}},
 		{action = "show_files", title = "Files", check = proc() -> bool {return left_tab_shown(.Files)}},
 		{action = "show_jobs", title = "Jobs", check = proc() -> bool {return left_tab_shown(.Jobs)}},
 		{action = "show_fleet", title = "Fleet", check = proc() -> bool {return state.focus_widget == "fleet"}},

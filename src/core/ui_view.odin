@@ -450,6 +450,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"session_count":`, open)
 		uv_s(&b, `,"focus_widget":`, s.focus_widget)
 		uv_b(&b, `,"home_open":`, s.home_open)
+		if s.home_open do uv_u(&b, `,"return_session":`, s.last_non_home_session)
 		uv_b(&b, `,"system_light":`, s.system_light)
 		uv_b(&b, `,"left_open":`, s.layout.left_open)
 		uv_b(&b, `,"right_open":`, s.layout.right_open)

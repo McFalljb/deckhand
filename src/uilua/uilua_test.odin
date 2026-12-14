@@ -1159,8 +1159,11 @@ bundled_view_cache_invalidates_on_update_and_delete :: proc(t: ^testing.T) {
 		local st = v.status or {}
 		return {label = (ws.items and ws.items[1] and ws.items[1].label) or "none", tab = st.active_tab or 0}
 	end,
-	render = function(p) return ui.text{key = "probe", p.label .. ":" .. tostring(p.tab)} end}`
-	pkg := with_files(t, {"deckhand/components/cache_probe.lua", reader})
+	render = function(p) return ui.row{key = "row", ui.text{key = "probe", p.label .. ":" .. tostring(p.tab)}} end}`
+	pkg := bundled(t)
+	// with_files adds a user provider, which cannot register a deckhand.* component.
+	testing.expect_value(t, package_add(&pkg, "deckhand/components/cache_probe.lua", BUNDLED_PROVIDER, .Bundled, reader), "")
+	package_seal(&pkg)
 	defer package_destroy(&pkg)
 	h: Host
 	defer host_destroy(&h)
@@ -1170,6 +1173,7 @@ bundled_view_cache_invalidates_on_update_and_delete :: proc(t: ^testing.T) {
 	host_update(&h)
 	tree := &h.profiles[0].tree
 	probe := find_key(tree, "probe")
+	testing.expectf(t, probe != 0, "probe mounted: %v", h.diags[:])
 	testing.expect_value(t, uiir.str_get(tree, tree.nodes[probe].text), "Alpha:7")
 	// Status changes while workspaces stays cached: still reads Alpha and sees the new tab.
 	host_set_view(&h, "status", `{"active_tab":8}`)

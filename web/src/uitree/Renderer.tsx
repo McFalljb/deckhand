@@ -18,6 +18,7 @@ export interface RenderEnv {
   tree: UiTree;
   dispatch(node: string, event: EventKind, args?: Record<string, unknown>): boolean;
   surface(node: UiNode): ComponentChildren;
+  sessionTabs?: { id: string; links: ComponentChildren };
   natives?: Partial<Record<NativeKind, (node: UiNode, tree: UiTree) => ComponentChildren>>;
   recover?(): void;
 }
@@ -661,6 +662,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         <GroupBox nav={nav} attrs={attrs} popup={trusted && n.kind === "menu" && n.events[4] && env.tree.profile === "desktop" ? n.id : undefined}>
           {desc}
           {kids()}
+          {trusted && n.kind === "tabs" && env.sessionTabs?.id === n.id && env.sessionTabs.links}
         </GroupBox>
       );
     case "split":

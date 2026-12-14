@@ -1321,10 +1321,10 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if .Selected in n.flags && d.border.width == {} {
 			if n.kind == .Tab && n.style.bg == 0 {
 				d.backgroundColor = {}
-				d.border = {color = cc(pal.accent), width = {bottom = pu(2)}}
+				d.border = {color = cc(n.style.fg != 0 ? fg : pal.accent), width = {bottom = pu(2)}}
 				d.cornerRadius = {}
-			} else if n.kind == .Button && n.style.bg == 0 {
-				d.border = {color = cc(with_alpha(pal.accent, 0.35)), width = clay.BorderOutside(pu(1))}
+			} else if n.kind == .Button && n.layout.w.kind == .Grow {
+				d.border = {color = cc(pal.accent), width = {left = pu(2)}}
 			}
 		}
 		if n.kind == .Menu_Item && (parent.layer == .Popover || parent.layer == .Modal_Popover) {
@@ -1388,7 +1388,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 			}
 			if d.cornerRadius != {} do ld.cornerRadius = d.cornerRadius
-			if .Selected in n.flags && n.style.border == 0 do ld.border = {color = cc(with_alpha(pal.accent, 0.22)), width = clay.BorderOutside(pu(1))}
+			if .Selected in n.flags && n.style.border == 0 do ld.border = {color = cc(pal.accent), width = {left = pu(2)}}
 			ring(&ld, focused, pal)
 			if clay.UI(uit_elem(s, i, .Label))(ld) {
 				if n.first_child != 0 do icon(s.collapsed[id] ? .Chevron_Right : .Chevron_Down, pal.muted, ICON_SIZE_SM)
@@ -1772,6 +1772,17 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	if !grown do d.clip = {vertical = true, childOffset = {0, -off.y}}
 	d.floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, zIndex = z}
 	if !trusted do d.floating = {attachTo = .Root, attachment = {.CenterTop, .CenterTop}, offset = {0, w.win.y + top}, zIndex = z}
+	if modal {
+		// A floating decoration, never part of the hit tree or the dialog's sizing.
+		if prev := clay.GetElementData(elem); prev.found {
+			box := prev.boundingBox
+			if clay.UI()({
+				layout = {sizing = {clay.SizingFixed(box.width + px(8)), clay.SizingFixed(box.height + px(8))}},
+				backgroundColor = cc(with_alpha(pal.scrim, 0.4)), cornerRadius = clay.CornerRadiusAll(px(16)),
+				floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, offset = {0, px(6)}, zIndex = z},
+			}) {}
+		}
+	}
 	uit_item(w, i, ctx, elem, role = .Scroll, hit = true)
 	if clay.UI(elem)(d) {
 		ctx.clip = uit_clip_push(s, elem, -1)

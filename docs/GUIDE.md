@@ -1181,7 +1181,9 @@ as for Codex.
 A Dry Dock starts one session with folders from several places. It is a way to start work, not a
 separate process for finishing it.
 
-**New Dry Dock** (right-click **New…** or open the **Dry Docks** dialog) opens the two-step
+Select **Dry Docks** in the Bridge to browse the yard. Select a dock to inspect its folders
+and open a session, or switch to **Templates** to start from a saved recipe.
+**New Dry Dock** (from **New…** or the yard) opens the two-step
 **Create Dry Dock** wizard. Step 1 sets the dock name and picks folders from **Projects** or
 **Folders** with an alias (the folder's name in the dock: letters, digits, `.`, `-` and `_`) and
 how to include each one:
@@ -1200,7 +1202,7 @@ as a recipe (**Save as recipe**). Two aliases that differ only in case or spaces
 sandbox. The dock is made in `<data dir>/docks/<id>`, one folder per alias; if any folder fails,
 nothing is kept (no half-made dock, worktree or branch). **Create & open session** adds the dock's
 folder as an ordinary project and selects it, so a new session starts there with the same editor,
-terminal and Tools as any other. **Templates / Recipes** in the **Dry Docks** dialog lists saved
+terminal and Tools as any other. **Templates** in the **Dry Docks** yard lists saved
 recipes to prefill the wizard.
 
 When the selected project is a dock, its header shows the folder and live-write counts,
@@ -2307,12 +2309,12 @@ at its **Keyboard & Menus** section. Esc closes the innermost thing first: the s
 section, then Settings itself, and the keyboard goes back to the pane it came from. Only you, at
 this window, open it: not Atlas or another agent, not a script, not another machine.
 
-On the left is a grouped rail of twenty sections: **Workspace** (**General**, **Appearance**,
-**Inspector**, **Notifications**, **Sessions & files**), **Coding** (**Harnesses**,
-**Instructions**, **Tool library**, **Templates**, **Crew & Subagents**, **Skills**), **Atlas &
-Automation** (**Atlas**, **Job defaults**), and **System** (**Machines & SSH**, **Web & Phone**,
-**Safety & Policies** including Lua mods management, **Agent Access**, **Keyboard & Menus**,
-**Edit UI**, **Updates**). The search box on top searches every setting by its label and section
+The rail has eleven sections: **Workspace** (**Appearance**, **Inspector**, **Notifications**,
+**Sessions & files**), **Coding** (**Harnesses**, **Instructions**, **Tool library**),
+**Atlas & Automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
+Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
+templates, skills and crew management; **Machines** for Web & Phone; or **Safety** for agent
+access, policies and mods. The search box on top searches every setting by its label and section
 names and jumps straight to matching sections. **Instructions** edits the file in the same editor
 as an editor tab (one document, never a second copy); **Edit UI** is the [component
 explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
@@ -3547,8 +3549,10 @@ for **+**: a new job for that group. Folding lasts until Deckhand quits.
 **Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
 note's `for_project:` line changes (`job_owner_reassign`), so a note with more steps than the job
 sheet lists is reassigned too, and Atlas needs no main folder here; where it runs (`folder:`), its
-id and its run history (each run's folder) stay as they were. In Atlas's Jobs section, with no
-project focused (Atlas's own session), the list opens on **All jobs**.
+id and its run history (each run's folder) stay as they were. **Jobs** in a workspace starts
+with that workspace. **All jobs** in the Bridge opens a separate page grouped by machine and
+owner. Select a job for its **Overview**, **Runs** and **Note** in the Inspector. **Note**
+includes editing, enablement, reassignment and deletion. The back arrow returns to the desk.
 
 A job belongs to:
 

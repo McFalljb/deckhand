@@ -38,6 +38,7 @@ end
 -- the scope shown: the one chosen, but All where no workspace is focused (Home, Atlas's own
 -- session): Project would be a disabled tab with nothing in it
 local function scope_of(p, st)
+	if p.global then return st.filter or "all" end
 	if st.scope == "project" and p.project == 0 then return "all" end
 	return st.scope
 end
@@ -128,17 +129,27 @@ local function history(p, j, web)
 			on_press = deck.act("job_open", {job = j.id, what = "report"})})
 end
 
-local function job_row(p, st, j, web, group, compact)
+local function job_row(p, st, j, web, group, compact, selected)
 	-- running: the row's own word (State), so Run now, Stop and Delete never disagree with its badge,
 	-- whatever moment the runs list is from
 	local running = j.running == true
-	local open = st.open == j.id
+	local open = selected or st.open == j.id
 	local facts = {}
 	if (j.model or "") ~= "" then facts[#facts + 1] = j.model end
 	if (j.timeout or 0) > 0 then facts[#facts + 1] = "timeout " .. duration(j.timeout) end
 	local state, tone, icon = status(j)
-	local select = ui.intent("open", {id = j.id})
+	local select = ui.intent("open", {id = j.id, pick = p.global and not compact, show = p.global and not compact and not p.right})
 	local schedule = (j.schedule or "manual") .. (open and (j.folder or "") ~= "" and " · " .. j.folder or "")
+	if p.global and not compact then
+		return ui.row{key = "job:" .. j.id, h = 63, pad = {6, 12}, gap = 10, align = "center", radius = "radius.md",
+			role = "listitem", label = j.name, bg = selected and "rail" or nil, border = selected and "sel" or nil,
+			ui.icon{key = "glyph", name = icon, tone = tone},
+			ui.column{key = "description", grow = 1, gap = 2,
+				ui.button{key = "name", label = j.name, weight = "semibold", w = "grow", h = 25, pad = {0, 2}, clip = true, on_press = select},
+				ui.text{key = "schedule", schedule, tone = "muted", clip = true}},
+			ui.text{key = "status", state, tone = tone},
+			ui.button{key = "more", icon = "chevron_right", w = 26, pad = {0, 4}, on_press = select}}
+	end
 	local detail = open or scope_of(p, st) == "project" or p.project == 0
 	return N(ui.column, {key = "job:" .. j.id, gap = 3, pad = {8, 10}, radius = "radius.md", role = "listitem", label = j.name,
 		selected = open, bg = open and "rail" or nil, border = open and "sel" or nil},
@@ -171,6 +182,50 @@ local function job_row(p, st, j, web, group, compact)
 		open and history(p, j, web))
 end
 
+-- The cross-workspace page keeps selection next to the list. Its actions use the
+-- selected job id, never the session behind this page or a filtered-out row.
+local function inspector(p, st, j, group)
+	local head = ui.row{key = "header", h = 46, pad = {0, 14}, align = "center",
+		ui.text{key = "title", "Job details", w = "grow", weight = "semibold"},
+		ui.button{key = "hide", icon = "sidebar_right", pad = {0, 4}, on_press = deck.act("set_layout", {right_open = false})}}
+	if not j then return ui.column{key = "details", w = 306, bg = "rail", head, ui.text{key = "empty", "No job selected", pad = 16, tone = "muted"}} end
+	local state, tone = status(j)
+	local tabs = {}
+	for _, label in ipairs({"Overview", "Runs", "Note"}) do
+		tabs[#tabs + 1] = ui.tab{key = label, label = label, active = st.detail == label, grow = 1, justify = "center", h = 28,
+			bg = st.detail == label and "sel" or nil, on_press = ui.intent("detail", {tab = label})}
+	end
+	local note = st.detail == "Note"
+	return ui.column{key = "details", w = 306, bg = "rail", head, ui.separator{key = "line"},
+		N(ui.scroll, {key = "job_details:" .. j.id, grow = 1, pad = 16, gap = 14},
+			ui.row{key = "state", align = "center", ui.text{key = "host", (p.machines[j.machine] or "This Mac"):upper(), tone = "muted", w = "grow"},
+				ui.text{key = "status", state, tone = tone}},
+			ui.text{key = "name", j.name, weight = "bold", role = "heading", wrap = true},
+			N(ui.column, {key = "summary", bg = "sel", pad = 14, gap = 8, radius = "radius.md"},
+				ui.text{key = "owner_label", "Belongs to", tone = "muted"}, ui.text{key = "owner", owner_label(j), weight = "semibold", wrap = true},
+				(j.folder or "") ~= "" and ui.text{key = "location", "Runs in", tone = "muted"},
+				(j.folder or "") ~= "" and ui.text{key = "folder", j.folder, fg = "hi", wrap = true},
+				ui.text{key = "schedule", j.schedule or "Manual", tone = "secondary", wrap = true}),
+			N(ui.row, {key = "actions", gap = 6, wrap = true},
+				ui.button{key = "run", label = j.running and "Stop" or "Run now", icon = j.running and "pause" or "play", bg = "hi", fg = "text_on_accent",
+					disabled = not j.running and p.paused, on_press = deck.act(j.running and "job_stop" or "job_run_now", {job = j.id})},
+				ui.button{key = "pause", label = j.paused and "Resume" or "Pause", on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id})}),
+			ui.tabs{key = "detail", label = "Job details", pad = 3, bg = "bg", table.unpack(tabs)},
+			st.detail == "Runs" and history(p, j, p.web),
+			st.detail ~= "Runs" and ui.text{key = "prompt", (j.prompt or "") ~= "" and j.prompt or "No prompt available", wrap = true, tone = "secondary"},
+			not note and (j.progress or "") ~= "" and ui.text{key = "progress", j.progress, wrap = true, fg = "hi"},
+			not note and (j.last_headline or "") ~= "" and ui.text{key = "headline", j.last_headline, wrap = true},
+			(j.error or "") ~= "" and ui.text{key = "error", j.error, tone = "error", wrap = true},
+			(j.paused_why or "") ~= "" and ui.text{key = "why", j.paused_why, tone = "waiting", wrap = true},
+			note and (j.model or "") ~= "" and ui.text{key = "model", j.model, wrap = true},
+			note and (j.timeout or 0) > 0 and ui.text{key = "timeout", "Timeout: " .. duration(j.timeout)},
+			note and not p.web and ui.button{key = "edit", label = "Edit note →", fg = "hi", on_press = deck.act("job_open", {job = j.id, what = "note"})},
+			note and ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
+			note and ui.button{key = "reassign_owner", label = "Reassign owner…", on_press = ui.intent("reassign", {id = j.id, group = group})},
+			note and st.reassign == j.id and reassign(p, j),
+			note and ui.button{key = "delete", label = "Delete job…", tone = "error", disabled = j.running, on_press = deck.act("job_delete", {job = j.id})})}
+end
+
 local function body(p, st, compact)
 	local scope = scope_of(p, st)
 	local rows, filters = {}, {}
@@ -178,24 +233,36 @@ local function body(p, st, compact)
 	for _, f in ipairs(FILTERS) do
 		if scope == f[1] then title = f[2] end
 		filters[#filters + 1] = ui.tab{key = f[1], label = f[2], active = scope == f[1], h = 29, pad = {0, 8},
-			fg = scope == f[1] and "hi" or "muted", bg = scope == f[1] and "sel" or nil, on_press = ui.intent("scope", {scope = f[1]})}
+			fg = scope == f[1] and "hi" or "muted", bg = scope == f[1] and "sel" or nil, on_press = ui.intent(p.global and "filter" or "scope", {scope = f[1]})}
 	end
-	filters[#filters + 1] = ui.tab{key = "project", label = p.project_label ~= "" and p.project_label or "This project", h = 29,
-		active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})}
+	if not p.global then filters[#filters + 1] = ui.tab{key = "project", label = p.project_label ~= "" and p.project_label or "This project", h = 29,
+		active = scope == "project", disabled = p.project == 0, on_press = ui.intent("scope", {scope = "project"})} end
 	local total, running, waiting = 0, 0, 0
-	for i, group in ipairs(groups(p, st)) do
+	local visible, selected, owner = groups(p, st)
+	if p.global and not compact then
+		for _, group in ipairs(visible) do
+			for _, j in ipairs(group.jobs) do
+				if not selected or j.id == st.open then selected, owner = j, group.label end
+			end
+		end
+	end
+	for i, group in ipairs(visible) do
 		rows[#rows + 1] = ui.text{key = "group:" .. i, group.label:upper() .. "   " .. #group.jobs, weight = "medium", tone = "muted", pad = {9, 4}}
 		for _, j in ipairs(group.jobs) do
 			total = total + 1
 			if j.running then running = running + 1 end
 			if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then waiting = waiting + 1 end
-			rows[#rows + 1] = job_row(p, st, j, p.web, group.label, compact)
+			rows[#rows + 1] = job_row(p, st, j, p.web, group.label, compact, j == selected)
 			rows[#rows + 1] = ui.separator{key = "line:" .. j.id}
 		end
 	end
-	local hint = scope == "other" and "Standalone jobs belong to no project. Each has its own run folder." or nil
+	local hint = (scope == "other" or p.global) and "Standalone jobs belong to no project. Each has its own run folder." or nil
 	if st.query ~= "" then hint = "Matching “" .. st.query .. "”" end
-	return N(ui.column, {key = "jobs", gap = 10, pad = compact and 6 or {8, 16}, grow = 1, role = "region", label = "Jobs"},
+	local list = N(ui.column, {key = "jobs", gap = 10, pad = compact and 6 or {8, 16}, grow = 1, role = "region", label = "Jobs"},
+		p.global and ui.row{key = "address", h = 42, gap = 7, align = "center",
+			ui.icon{key = "clock", name = "clock", fg = "hi"}, ui.text{key = "title", "/   All jobs", weight = "semibold", w = "grow"},
+			ui.button{key = "back", label = "←  " .. p.back, h = 29, max_w = 260, clip = true, border = "line", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true})},
+			not compact and ui.button{key = "inspector", icon = p.right and "sidebar_right_on" or "sidebar_right", pad = {0, 4}, on_press = deck.act("set_layout", {right_open = not p.right})} or false},
 		ui.scroll{key = "filters", axis = "x", h = 31, ui.tabs{key = "scope", label = "Scope", table.unpack(filters)}},
 		ui.row{key = "head", gap = 10, pad = compact and 10 or {16, 18}, align = "center", wrap = true, bg = "sel", border = "line", radius = "radius.lg",
 			ui.column{key = "hero", gap = 7, w = compact and "100%" or "74%",
@@ -214,25 +281,30 @@ local function body(p, st, compact)
 		#rows == 0 and ui.text{key = "empty", st.query ~= "" and "No matching jobs" or (scope == "project" and "No jobs belong to this workspace" or "No jobs yet"), tone = "muted"},
 		ui.scroll{key = "list", grow = 1, gap = 2, pad = {0, 0, 24, 0}, role = "list", table.unpack(rows)},
 		kill_switch(p))
+	if not p.global or compact or not p.right then return list end
+	return ui.row{key = "all_jobs", grow = 1, list, inspector(p, st, selected, owner)}
 end
 
 return ui.component{
 	id = "deckhand.jobs",
 	slot = "workspace.jobs", -- deckhand.work's Jobs mode (Atlas › Jobs places it too)
-	state = {schema = 1, defaults = {scope = "project", open = "", reassign = "", query = ""}, persist = {"scope"}},
+	state = {schema = 1, defaults = {scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}},
 	select = function(v)
 		local j = v.jobs or {}
 		local st = v.status or {}
-		local project, label = 0, ""
+		local project, label, back = 0, "", "Back to desk"
 		for _, s in ipairs((v.sessions or {}).open or {}) do
-			if s.id == st.current_session and not s.home then project = s.project or 0 end
+			if s.id == st.current_session then
+				if not s.home then project = s.project or 0 end
+				if (s.title or "") ~= "" then back = s.title end
+			end
 		end
 		for _, w in ipairs(j.workspaces or {}) do if w.id == project then label = w.label end end
 		local ws, docks, machines = v.workspaces or {}, {}, {}
 		for _, d in ipairs(ws.docks or {}) do if (d.project or 0) ~= 0 then docks[d.project] = true end end
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
 		return {
-			docks = docks, machines = machines,
+			docks = docks, machines = machines, global = st.left_tab == "all_jobs", right = st.right_open ~= false, back = back,
 			items = j.items or {}, runs = j.runs or {}, workspaces = j.workspaces or {}, paused = j.paused == true,
 			limit_reached = j.limit_reached == true, other_machines = j.other_machines or 0,
 			project = project, project_label = label, web = (v.client or {}).platform == "web",
@@ -243,7 +315,13 @@ return ui.component{
 	intents = {
 		scope = function(st, a) st.scope, st.open, st.reassign = a.scope, "", "" end,
 		search = function(st, a) st.query = a.value or "" end,
-		open = function(st, a) st.open = st.open == a.id and "" or a.id end,
+		filter = function(st, a) st.filter, st.open, st.reassign, st.detail = a.scope, "", "", "Overview" end,
+		detail = function(st, a) st.detail = a.tab end,
+		open = function(st, a)
+			st.open = a.pick and a.id or (st.open == a.id and "" or a.id)
+			st.detail, st.reassign = "Overview", ""
+			if a.show then deck.actions.dispatch(deck.act("set_layout", {right_open = true})) end
+		end,
 		reassign = function(st, a) st.reassign, st.original_group = st.reassign == a.id and "" or a.id, a.group end,
 	},
 }

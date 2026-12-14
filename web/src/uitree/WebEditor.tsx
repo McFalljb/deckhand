@@ -6,7 +6,7 @@
 // Overwrite.
 
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
-import { DocClient, type DiffLine, type DocLink, type DocRow, type DocTarget } from "./doc.ts";
+import { DocClient, docRows, type DiffLine, type DocLink, type DocTarget } from "./doc.ts";
 import { DiffView } from "./Surfaces.tsx";
 
 export type EditorLink = DocLink;
@@ -36,10 +36,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
     const off = client.subscribe(bump);
     void client.open();
     const store = props.link.store;
-    const row = () => {
-      const rows = store?.sections.get("docs");
-      if (Array.isArray(rows)) client.setRow((rows as DocRow[]).find((r) => r.id === client.docId));
-    };
+    const row = () => client.setRow(docRows(store?.sections.get("docs")).find((r) => r.id === client.docId));
     const offStore = store?.subscribe(row);
     return () => {
       off();
@@ -65,9 +62,10 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
     const el = area.current;
     if (!el) return;
     const start = () => client.setComposing(true);
+    // the commit is read while still composing (against the area's text, not a remote batch's)
     const end = () => {
-      client.setComposing(false);
       client.editView(el.value, [el.selectionStart, el.selectionEnd]);
+      client.setComposing(false);
     };
     el.addEventListener("compositionstart", start);
     el.addEventListener("compositionend", end);

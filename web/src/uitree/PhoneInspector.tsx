@@ -15,7 +15,8 @@ import type { ComponentChildren } from "preact";
 import { groupQuestions, LEVELS, sideDrafts, SideDrafts, summary, type InspectorLevel, type InspectorModel, type Question } from "./inspector.ts";
 
 export interface InspectorActions {
-  reply(workerId: string, text: string): void;
+  // a reply's outcome, as an answer's: false, {ok: false} or a rejection keeps the draft
+  reply(workerId: string, text: string): void | boolean | Promise<boolean | { ok: boolean } | void>;
   pause(workerId: string, paused: boolean): void;
   stop(workerId: string): void;
   // an answer's outcome: false (or {ok: false}, or a rejection) keeps the reply as a draft to send again
@@ -43,6 +44,16 @@ function restore(p: ReturnPoint | null) {
 
 const TITLES: Record<string, string> = { overview: "Inspector", notes: "Agent updates", todo: "Todos", crew: "Crew", shells: "Background shells", usage: "Usage" };
 
+// An action's outcome: taken unless false, {ok: false}, a throw or a rejection.
+async function taken(send: () => unknown): Promise<boolean> {
+  try {
+    const v = await send();
+    return v !== false && !(v && typeof v === "object" && (v as { ok?: unknown }).ok === false);
+  } catch {
+    return false;
+  }
+}
+
 // onSend returning a promise owns the draft (it clears it once the send is confirmed); else the
 // draft goes as it is sent.
 function Draft(props: { k: string; label: string; placeholder: string; disabled?: boolean; onSend: (text: string) => void | Promise<unknown>; send: string }) {
@@ -51,7 +62,9 @@ function Draft(props: { k: string; label: string; placeholder: string; disabled?
   const go = () => {
     const t = sideDrafts.get(props.k).trim();
     if (!t || props.disabled) return;
-    if (!(props.onSend(t) instanceof Promise)) sideDrafts.clear(props.k);
+    const r = props.onSend(t);
+    if (r instanceof Promise) void r.then(() => tick(0), () => tick(0));
+    else sideDrafts.clear(props.k);
     tick(0);
   };
   return (
@@ -139,7 +152,9 @@ export function PhoneInspector(props: {
           <small>{worker.model} · {worker.state === "paused" ? "Paused" : worker.state === "stopped" ? "Stopped" : "Working"}</small>
         </div>
         {(worker.sent ?? []).map((t, i) => <div key={i} class="uit-insp-sent"><small>To {worker.name}</small>{t}</div>)}
-        <Draft k={k} label={`Reply to ${worker.name}`} placeholder={`Message ${worker.name}…`} send={`Send to ${worker.name}`} disabled={!canSend || worker.state === "stopped"} onSend={(t) => props.actions.reply(worker.id, t)} />
+        <Draft k={k} label={`Reply to ${worker.name}`} placeholder={`Message ${worker.name}…`} send={`Send to ${worker.name}`} disabled={!canSend || worker.state === "stopped"} onSend={async (t) => {
+            if ((await taken(() => props.actions.reply(worker.id, t))) && sideDrafts.get(k).trim() === t) sideDrafts.clear(k);
+          }} />
         <small class="uit-insp-private">Only to {worker.name}. Your main prompt won’t change.</small>
         <div class="uit-row-end">
           <button type="button" class="uit-btn uit-tap" disabled={!canSend || worker.state === "stopped"} onClick={() => props.actions.pause(worker.id, worker.state !== "paused")}>

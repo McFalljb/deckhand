@@ -364,16 +364,22 @@ function NativeView(props: { node: UiNode; env: RenderEnv }) {
 
 // ---- nodes ----
 
+// A native its own bundled host hid (nothing pending): drawn nowhere.
+const hostHidden = (t: UiTree, n: UiNode) => hasFlag(n, "hidden") && t.providers[n.provider]?.trust === "bundled";
+
+// The kinds that never draw their children: a guarded one shows the natives under it alone.
+const LEAF_KINDS = new Set(["badge", "tooltip", "icon", "spacer", "separator", "markdown", "diff"]);
+
 // The nodes from a provider that is not bundled with a protected native under them: such a node
-// may not hide, clip or size away the native (its hidden flag shows the natives alone, its clip
-// and its fixed sizes are dropped). Once per tree.
+// may not hide, clip or size away the native (its hidden flag, or a kind that draws no children,
+// shows the natives alone; its clip and its fixed sizes are dropped). Once per tree.
 const guardCache = new WeakMap<UiTree, Set<string>>();
 export function guardedNodes(t: UiTree): Set<string> {
   let out = guardCache.get(t);
   if (out) return out;
   out = new Set();
   for (const n of t.nodes.values()) {
-    if (n.kind !== "native") continue;
+    if (n.kind !== "native" || hostHidden(t, n)) continue;
     for (let p = t.nodes.get(n.parent), d = 0; p && d < 64; p = t.nodes.get(p.parent), d++) if (t.providers[p.provider]?.trust !== "bundled") out.add(p.id);
   }
   guardCache.set(t, out);
@@ -384,8 +390,9 @@ function nativesUnder(t: UiTree, n: UiNode, out: UiNode[] = [], depth = 0): UiNo
   for (const id of n.children) {
     const c = t.nodes.get(id);
     if (!c || depth > 64) continue;
-    if (c.kind === "native") out.push(c);
-    else nativesUnder(t, c, out, depth + 1);
+    if (c.kind === "native") {
+      if (!hostHidden(t, c)) out.push(c);
+    } else nativesUnder(t, c, out, depth + 1);
   }
   return out;
 }
@@ -419,10 +426,10 @@ export class NodeView extends Component<NodeProps> {
 
 function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   const { node: n } = props;
-  if (n.kind === "native") return <NativeView node={n} env={env} />;
+  if (n.kind === "native") return hostHidden(env.tree, n) ? null : <NativeView node={n} env={env} />;
   const trusted = env.tree.providers[n.provider]?.trust === "bundled";
   const guard = !trusted && guardedNodes(env.tree).has(n.id);
-  if (hasFlag(n, "hidden")) {
+  if (hasFlag(n, "hidden") || (guard && LEAF_KINDS.has(n.kind))) {
     if (!guard) return null;
     return (
       <div class="uit-guard" data-uit-guard="" data-uit-id={n.id}>

@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fc from "fast-check";
 import {
-  applyOps, byteOffset, bufIndex, charIndex, diffOp, DOC_CONFLICT, DOC_MISSING, DocClient, fromWire, lfView, mapPos, toWire, transform, viewIndex,
+  applyOps, byteOffset, bufIndex, charIndex, clamp, diffOp, DOC_CONFLICT, DOC_MISSING, DocClient, fromWire, lfView, mapPos, toWire, transform, viewIndex,
   type DocLink, type DocOp,
 } from "../src/uitree/doc.ts";
 import { FakeEvent, flush, loadBundle, withDom } from "./fakedom.ts";
@@ -246,9 +246,11 @@ function connect(server: Server, serial: number) {
   server.clients.push(entry);
   const handlers = new Map<string, (m: any) => void>();
   const runs: any[] = [];
-  const sections = new Map<string, any>([["docs", [{ id: 7, path: server.path, tabs: [9] }]]]);
+  // State's docs section as the core writes it (state_wire.odin: wire_write_fields {docs, docs_recoverable})
+  const sections = new Map<string, any>([["docs", { docs: [{ id: 7, path: server.path, tabs: [9] }], docs_recoverable: [] }]]);
+  const subs = new Set<() => void>();
   const link: DocLink = {
-    store: { sections, subscribe: () => () => {} },
+    store: { sections, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) },
     onJson: (type, fn) => (handlers.set(type, fn), () => handlers.delete(type)),
     run: async (c: any) => {
       runs.push(c);
@@ -277,7 +279,8 @@ function connect(server: Server, serial: number) {
     if (m) handlers.get(m.type)?.(m);
     return !!m;
   };
-  return { link, deliver, runs, entry, sections };
+  const notify = () => subs.forEach((fn) => fn());
+  return { link, deliver, runs, entry, sections, notify };
 }
 
 async function settle(...ds: (() => boolean)[]) {
@@ -338,14 +341,14 @@ test("wire: the core refuses array ops and a doc_open by doc_id; the client send
   assert.equal(server.edit(1, 1, [[0, 0, "x"]]).error, "op 0: {at, del, ins}");
   assert.equal(server.open({ doc_id: 7, attach: true }).error, "path or tab_id");
   const a = connect(server, 1);
-  a.sections.set("docs", []); // not open: nothing to resolve the id with
+  a.sections.set("docs", { docs: [], docs_recoverable: [] }); // not open: nothing to resolve the id with
   const c = new DocClient(a.link, { docId: 7 });
   assert.equal(await c.open(), false);
   assert.equal(c.loading, false);
   assert.match(c.error, /not open/);
   assert.equal(a.runs.length, 0, "no doc_open{doc_id} goes");
   // a row with only a tab: opened by its tab
-  a.sections.set("docs", [{ id: 7, path: "", tabs: [9] }]);
+  a.sections.set("docs", { docs: [{ id: 7, path: "", tabs: [9] }], docs_recoverable: [] });
   const d = new DocClient(a.link, { docId: 7 }, { interactive: true });
   assert.ok(await d.open());
   assert.deepEqual(a.runs.at(-1), { type: "doc_open", tab_id: 9, attach: true, interactive: true });
@@ -356,7 +359,7 @@ test("stale_base and a revision gap: the client opens the same path again, its t
   const a = connect(server, 1);
   const c = new DocClient(a.link, { docId: 7 }, { serial: 1 });
   assert.ok(await c.open());
-  a.sections.set("docs", []); // the row is gone from State: the re-snap still knows the path
+  a.sections.set("docs", { docs: [], docs_recoverable: [] }); // the row is gone from State: the re-snap still knows the path
   server.staleOnce = true;
   c.edit("one, two");
   c.flushNow();
@@ -568,6 +571,138 @@ test("IME: marked text is never sent; the commit is", async () => {
   c.dispose();
 });
 
+// ---- re-snaps (round 2): the typing moves over what others did, never splits a character ----
+
+const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+test("re-snap after an ack gap: typing made while the batch was in flight lands past another client's prefix insert", async () => {
+  const server = new Server("foo");
+  const a = connect(server, 1);
+  const c = new DocClient(a.link, { tabId: 1 }, { serial: 1 });
+  await c.open();
+  assert.ok(server.edit(9, 1, [{ at: 0, del: 0, ins: "hello " }]).ok); // the native window, sequenced first
+  c.edit("foo!");
+  c.flushNow(); // rebased by the core over it: its ack says rev 3, a gap
+  c.edit("foo!x"); // typed while that batch is in flight
+  a.entry.queue.length = 0; // no doc.patch reaches a browser (no doc_patch_hook)
+  await settle(a.deliver);
+  assert.equal(c.counts.resnaps, 1);
+  assert.equal(c.local, "hello foo!x", "the x stays after foo!, not 6 characters early");
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(server.text, "hello foo!x");
+  assert.equal(c.local, server.text);
+});
+
+test("re-snap after stale_base: another client's emoji and our typing never split a surrogate pair", async () => {
+  const server = new Server("ab");
+  const a = connect(server, 1);
+  const c = new DocClient(a.link, { tabId: 1 }, { serial: 1 });
+  await c.open();
+  assert.ok(server.edit(9, 1, [{ at: 1, del: 0, ins: "😀" }]).ok);
+  server.staleOnce = true;
+  a.entry.queue.length = 0;
+  c.edit("abZ");
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(c.counts.resnaps, 1);
+  assert.doesNotMatch(c.local, loneSurrogate);
+  assert.equal(c.local, "a😀bZ");
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(c.error, "");
+  assert.equal(server.text, "a😀bZ");
+  // clamp snaps any offset off a surrogate pair's middle and a "\r\n"'s (start down, end up)
+  assert.deepEqual(clamp([{ at: 2, del: 0, ins: "Z" }], "a😀b"), [{ at: 1, del: 0, ins: "Z" }]);
+  assert.deepEqual(clamp([{ at: 0, del: 2, ins: "" }], "a😀b"), [{ at: 0, del: 3, ins: "" }]);
+  assert.deepEqual(clamp([{ at: 2, del: 0, ins: "x" }], "a\r\nb"), [{ at: 1, del: 0, ins: "x" }]);
+  assert.deepEqual(clamp([{ at: 1, del: 1, ins: "" }], "a\r\nb"), [{ at: 1, del: 2, ins: "" }]);
+});
+
+test("a failed re-snap after an ack gap: no doc_edit goes on the stale base; the next flush re-snaps first", async () => {
+  const server = new Server("foo");
+  const a = connect(server, 1);
+  const run = a.link.run;
+  let failOpen = false;
+  a.link.run = async (cmd: any) => (failOpen && cmd.type === "doc_open" ? ((failOpen = false), { ok: false, error: "link lost" }) : run(cmd));
+  const c = new DocClient(a.link, { tabId: 1 }, { serial: 1 });
+  await c.open();
+  assert.ok(server.edit(9, 1, [{ at: 3, del: 0, ins: " bar" }]).ok);
+  c.edit("!foo");
+  c.flushNow();
+  failOpen = true;
+  a.entry.queue.length = 0;
+  await settle(a.deliver);
+  assert.match(c.error, /link lost/);
+  const edits = () => a.runs.filter((r) => r.type === "doc_edit");
+  assert.equal(edits().length, 1);
+  c.edit("!fXoo");
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(edits().length, 1, "nothing sent against the stale base");
+  assert.equal(c.local, "!fXoo bar");
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(server.text, "!fXoo bar", "our first batch is not counted twice");
+  assert.ok(edits().every((r, i) => i === 0 || r.base_rev > 1));
+  assert.equal(c.rev, server.rev);
+});
+
+test("⌘S while a batch is in flight that ends in an ack gap still saves", async () => {
+  const server = new Server("foo");
+  const a = connect(server, 1);
+  const c = new DocClient(a.link, { tabId: 1 }, { serial: 1 });
+  await c.open();
+  assert.ok(server.edit(9, 1, [{ at: 3, del: 0, ins: " bar" }]).ok);
+  c.edit("!foo");
+  c.flushNow();
+  assert.equal(await c.save(), false, "queued behind the batch");
+  a.entry.queue.length = 0;
+  await settle(a.deliver);
+  assert.equal(c.counts.resnaps, 1);
+  await settle(a.deliver);
+  assert.equal(server.disk, "!foo bar");
+  assert.equal(server.saved, server.rev);
+  assert.ok(!c.dirty);
+  // and with typing left after the re-snap: it goes first, then the save
+  assert.ok(server.edit(9, server.rev, [{ at: 0, del: 0, ins: "> " }]).ok);
+  c.edit("!foo bar.");
+  c.flushNow();
+  c.edit("!foo bar.?");
+  assert.equal(await c.save(), false);
+  a.entry.queue.length = 0;
+  await settle(a.deliver);
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(server.disk, "> !foo bar.?");
+  assert.ok(!c.dirty);
+});
+
+test("a lone \\r in an LF file: Enter after it is a new line, never merged into a \\r\\n", async () => {
+  const server = new Server("a\rb");
+  const a = connect(server, 1);
+  const c = new DocClient(a.link, { tabId: 1 });
+  await c.open();
+  assert.equal(c.eol, "\n");
+  assert.equal(c.view, "a\nb");
+  assert.ok(c.editView("a\n\nb", [2, 2]));
+  assert.equal(c.view, "a\n\nb", "the user's newline stays");
+  assert.doesNotMatch(c.local, /\r\n/);
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(c.error, "");
+  assert.equal(lfView(server.text), "a\n\nb");
+  assert.doesNotMatch(server.text, /\r\n/);
+  // a deletion joining a lone \r and a \n neither
+  const s2 = new Server("a\rX\nb");
+  const a2 = connect(s2, 1);
+  const c2 = new DocClient(a2.link, { tabId: 1 });
+  await c2.open();
+  assert.ok(c2.editView("a\n\nb"));
+  assert.equal(c2.view, "a\n\nb");
+  assert.doesNotMatch(c2.local, /\r\n/);
+});
+
 // ---- the component ----
 
 test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banner's four choices, find", async () => {
@@ -670,5 +805,58 @@ test("WebEditor: a \\r\\n file shows \\n in its text area and every edit keeps \
     assert.equal(server.text, "a\r\nb\r\n");
     assert.equal(area.value, "a\nb\n");
     assert.equal(root.one("uit-reload-confirm"), null);
+  });
+});
+
+
+test("WebEditor: State's docs section ({docs, docs_recoverable}) reaches the editor: a conflict from the row shows the banner", async () => {
+  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+  await withDom(b, async ({ root }) => {
+    const server = new Server("x\n");
+    const a = connect(server, 1);
+    b.render(b.h(b.WebEditor, { link: a.link, target: { docId: 7 } }), root as any);
+    await settle(a.deliver);
+    await flush();
+    assert.deepEqual(a.runs[0], { type: "doc_open", path: "/work/notes.md", attach: true, interactive: true });
+    assert.equal(root.one("uit-conflict"), null);
+    a.sections.set("docs", { docs: [{ id: 7, path: server.path, tabs: [9], conflict: true }], docs_recoverable: [] });
+    a.notify();
+    await flush();
+    assert.ok(root.one("uit-conflict"), "the row's conflict flag reached the editor");
+  });
+});
+
+test("WebEditor IME: another client's edit arriving mid-composition is kept when the composition commits", async () => {
+  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+  await withDom(b, async ({ root }) => {
+    const server = new Server("ab");
+    const a = connect(server, 1);
+    let client: any = null;
+    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, onClient: (c: any) => (client = c) }), root as any);
+    await settle(a.deliver);
+    await flush();
+    const area = root.one("uit-code")!;
+    assert.equal(area.value, "ab");
+    const type = (v: string, at: number) => {
+      area.value = v;
+      area.selectionStart = area.selectionEnd = at;
+      area.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    };
+    area.dispatchEvent(new FakeEvent("compositionstart", { bubbles: true }));
+    type("aにb", 2);
+    // an agent's edit lands while the IME holds marked text
+    assert.ok(server.edit(2, server.rev, [{ at: 0, del: 0, ins: ">> " }]).ok);
+    await settle(a.deliver);
+    await flush();
+    assert.equal(area.value, "aにb", "the text area is left alone while composing");
+    type("a日本b", 3);
+    area.dispatchEvent(new FakeEvent("compositionend", { bubbles: true }));
+    await flush();
+    client.flushNow();
+    await settle(a.deliver);
+    await flush();
+    assert.equal(server.text, ">> a日本b", "the remote edit survives the commit");
+    assert.equal(client.local, server.text);
+    assert.equal(area.value, ">> a日本b");
   });
 });

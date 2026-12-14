@@ -277,6 +277,13 @@ export interface DocConflict {
   disk: string; // the disk's sha256 (hex) for an explicit Overwrite, "missing" when the file went, "" not fetched yet
 }
 
+// State's "docs" section as the core writes it ({docs: Doc_Row[], docs_recoverable}, state_wire.odin);
+// a bare list is taken too.
+export function docRows(sec: any): DocRow[] {
+  const rows = Array.isArray(sec) ? sec : sec?.docs;
+  return Array.isArray(rows) ? rows : [];
+}
+
 // State.docs' row (Doc_Row): its id, file and tabs, and what the core says of it.
 export interface DocRow {
   id: number;
@@ -330,6 +337,8 @@ export class DocClient {
   private offs: (() => void)[] = [];
   private listeners = new Set<() => void>();
   private resnapping = false;
+  private needsResnap = false; // a re-snap failed: nothing goes on the stale base until one succeeds
+  private domView: string | null = null; // while an IME composes: the text area's text (it is not rewritten meanwhile)
   private openArgs: OpenArgs | null = null; // what doc_open took: a re-snap opens the same
   private readonly link: DocLink;
   private readonly target: DocTarget;
@@ -380,14 +389,32 @@ export class DocClient {
 
   // The text area's text changed: its one changed range goes into local with the file's line end
   // for each "\n" typed, every other line end kept as it was (never a "\r\n" split).
+  // While an IME composes the text area is not rewritten, so another client's batch taken meanwhile
+  // is in view but not in the area: the area's change since it was last read goes over view.
   editView(text: string, sel?: [number, number]): boolean {
     if (this.readonly || this.loading) return false;
-    const [op] = diffOp(this.view, lfView(text));
+    let want = lfView(text);
+    if (this.domView !== null) {
+      const dom = this.domView;
+      this.domView = want;
+      if (dom !== this.view) {
+        const mine = diffOp(dom, want), remote = diffOp(dom, this.view);
+        if (sel) {
+          const r2 = transform(remote, mine, true);
+          sel = [mapPos(sel[0], r2, false), mapPos(sel[1], r2, false)];
+        }
+        want = applyOps(this.view, transform(mine, remote, false));
+      }
+    }
+    const [op] = diffOp(this.view, want);
     let next = this.local;
     if (op) {
       const at = bufIndex(this.local, op.at);
       const end = bufIndex(this.local, op.at + op.del);
       next = this.local.slice(0, at) + (this.eol === "\n" ? op.ins : op.ins.replace(/\n/g, this.eol)) + this.local.slice(end);
+      // a lone "\r" before the change never takes the "\n" after it into a "\r\n" (the view had two
+      // line ends there): it becomes the file's line end, which the view shows the same
+      if (at > 0 && next.charCodeAt(at - 1) === 13 && next.charCodeAt(at) === 10) next = next.slice(0, at - 1) + this.eol + next.slice(at);
     }
     return this.edit(next, sel ? [bufIndex(next, sel[0]), bufIndex(next, sel[1])] : undefined);
   }
@@ -402,8 +429,7 @@ export class DocClient {
     if (t.tabId) return { tab_id: t.tabId };
     if (t.path) return { path: t.path };
     if (t.docId) {
-      const rows = this.link.store?.sections.get("docs");
-      const row = Array.isArray(rows) ? (rows as DocRow[]).find((r) => Number(r?.id) === t.docId) : undefined;
+      const row = docRows(this.link.store?.sections.get("docs")).find((r) => Number(r?.id) === t.docId);
       if (row && typeof row.path === "string" && row.path) return { path: row.path };
       const tab = Array.isArray(row?.tabs) ? Number(row!.tabs[0]) : 0;
       if (tab > 0) return { tab_id: tab };
@@ -453,14 +479,15 @@ export class DocClient {
   }
 
   // A whole text ({doc_id | doc, rev, eol, readonly, dirty, saved_rev?, text}): our unconfirmed
-  // typing goes again on it as one batch, at the same places.
+  // typing goes again on it as one batch, moved over what changed since confirmed (the others'
+  // batches, as one range) and snapped to whole characters and line ends.
   private takeSnap(d: any): void {
     const text = String(d.text);
     this.docId = Number(d.doc_id ?? d.doc) || this.docId;
     if (serialOf(d.link_serial) !== null) this.serial = serialOf(d.link_serial)!;
     this.counts.snaps++;
     const wasLoading = this.loading;
-    const mineOps = wasLoading ? [] : diffOp(this.confirmed, this.local);
+    const mineOps = wasLoading ? [] : transform(diffOp(this.confirmed, this.local), diffOp(this.confirmed, text), false);
     this.confirmed = text;
     this.rev = Number(d.rev) || 0;
     if (typeof d.saved_rev === "number") this.savedRev = d.saved_rev;
@@ -471,20 +498,29 @@ export class DocClient {
     this.sent = null;
     this.pending = null;
     this.resnapping = false;
+    this.needsResnap = false;
     this.local = !mineOps.length ? text : applyOps(text, clamp(mineOps, text));
     this.selection = [Math.min(this.selection[0], this.local.length), Math.min(this.selection[1], this.local.length)];
     this.loading = false;
     this.changed();
+    // a save asked for while the batch was in flight: now if nothing is left to send, else after its ack
+    if (this.saveAfterAck && this.local === this.confirmed) {
+      const s = this.saveAfterAck;
+      this.saveAfterAck = null;
+      void this.save(s.overwrite);
+    }
     this.scheduleFlush();
   }
 
   // Lost the thread (stale_base, a revision gap, a patch that does not fit): the whole text again
-  // from doc_open (the same path or tab), our typing on top. Nothing goes meanwhile.
+  // from doc_open (the same path or tab), our typing on top. Nothing goes meanwhile, nor after a
+  // failed one (rev and confirmed may not agree): the next flush tries again first.
   private resnap(): Promise<void> {
     this.counts.resnaps++;
     this.sent = null;
     this.pending = null;
     this.resnapping = true;
+    this.needsResnap = true;
     return this.snapshot().then((r) => {
       if (r.ok && typeof r.data?.text === "string") return this.takeSnap(r.data);
       this.resnapping = false;
@@ -496,7 +532,7 @@ export class DocClient {
   // ---- batches ----
 
   private onPatch(m: any): void {
-    if (!this.docId || this.resnapping || Number(m?.doc ?? m?.doc_id) !== this.docId) return;
+    if (!this.docId || this.resnapping || this.needsResnap || Number(m?.doc ?? m?.doc_id) !== this.docId) return;
     const rev = Number(m.rev);
     if (!(rev > this.rev)) return; // one we have
     if (rev !== this.rev + 1) return void this.resnap(); // a gap
@@ -522,7 +558,7 @@ export class DocClient {
   }
 
   private onAck(m: any): void {
-    if (!this.docId || this.resnapping || Number(m?.doc ?? m?.doc_id) !== this.docId || this.sent === null) return;
+    if (!this.docId || this.resnapping || this.needsResnap || Number(m?.doc ?? m?.doc_id) !== this.docId || this.sent === null) return;
     this.takeAck(Number(m.rev));
   }
 
@@ -558,7 +594,10 @@ export class DocClient {
     return true;
   }
 
+  // on: the text area holds view now and is left alone until off (after the commit's editView)
   setComposing(on: boolean): void {
+    if (on && !this.composing) this.domView = this.view;
+    if (!on) this.domView = null;
     this.composing = on;
     if (!on) this.scheduleFlush();
   }
@@ -576,6 +615,7 @@ export class DocClient {
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.flushTimer = null;
     if (this.sent !== null || this.composing || this.loading || this.resnapping || !this.docId || this.local === this.confirmed) return;
+    if (this.needsResnap) return void this.resnap();
     const ops = diffOp(this.confirmed, this.local);
     const wire = toWire(ops, this.confirmed);
     if (wire.reduce((n, o) => n + o.ins.length * 3, 0) > MAX_BATCH_BYTES) {
@@ -714,14 +754,21 @@ export class DocClient {
   }
 }
 
-// ops (against an older text) cut to fit text, never ending inside a "\r\n".
-function clamp(ops: DocOp[], text: string): DocOp[] {
+// Index i of s is between a surrogate pair's two halves or a "\r\n"'s.
+const inside = (s: string, i: number) => insideCrlf(s, i) || (i > 0 && i < s.length && hi(s.charCodeAt(i - 1)) && (s.charCodeAt(i) & 0xfc00) === 0xdc00);
+
+// ops cut to fit text, each start snapped down and end up to a whole character and line end, kept
+// sorted and non-overlapping.
+export function clamp(ops: DocOp[], text: string): DocOp[] {
   const len = text.length;
+  let prev = 0;
   return ops.map((o) => {
-    let at = Math.min(o.at, len);
-    if (insideCrlf(text, at)) at--;
-    let end = Math.max(at, Math.min(o.at + o.del, len));
-    if (insideCrlf(text, end)) end++;
+    let at = Math.max(prev, Math.min(o.at, len));
+    if (inside(text, at)) at--;
+    at = Math.max(prev, at);
+    let end = o.del ? Math.max(at, Math.min(o.at + o.del, len)) : at; // an insert stays one
+    if (inside(text, end)) end++;
+    prev = end;
     return { at, del: end - at, ins: o.ins };
   });
 }

@@ -604,6 +604,40 @@ test("renderer protection: natives say the host's words; a mod cannot hide, clip
   });
 });
 
+test("renderer protection: a mod's leaf node (badge, tooltip, icon, …) cannot swallow a host native; a bundled host hiding its own native shows nothing", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const draw = (m: any) => {
+      const tree = ok(b.decode(m) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    };
+    for (const k of ["badge", "tooltip", "icon", "spacer", "separator", "markdown", "diff"]) {
+      draw(guardedTree({ k, t: "x" }));
+      await flush();
+      assert.equal(root.all("uit-native").length, 2, `a mod's ${k} drew the host's natives`);
+      assert.ok(root.one("uit-guard"), k);
+    }
+    // a bundled leaf holding natives is the host's own choice (toggle-off identity: nothing lifted)
+    const own = guardedTree({ k: "badge", t: "x" });
+    own.nodes[1].pv = 0;
+    draw(own);
+    await flush();
+    assert.equal(root.one("uit-guard"), null);
+    // the host hides its own approval native (nothing pending): it is not drawn, under a mod or not
+    const hid = guardedTree({});
+    hid.nodes[3].fl = ["hidden"];
+    draw(hid);
+    await flush();
+    assert.equal(root.one("uit-native-approval"), null, "a hidden host native draws nothing");
+    assert.ok(root.one("uit-native-attention"));
+    const hid2 = guardedTree({ fl: ["hidden"] });
+    hid2.nodes[3].fl = ["hidden"];
+    draw(hid2);
+    await flush();
+    assert.equal(root.all("uit-native").length, 1, "lifted from a hidden mod parent: only the shown one");
+  });
+});
+
 test("css: the confirmation bar is a positioned layer above every layer a UI tree draws", () => {
   const app = readFileSync(join(here, "..", "src", "app.css"), "utf8");
   const uit = readFileSync(join(here, "..", "src", "uitree", "uitree.css"), "utf8");

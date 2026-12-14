@@ -194,6 +194,45 @@ test("keyboard size controls: arrows on the title step through the three states"
   });
 });
 
+test("worker reply: a send that fails keeps the draft; it clears only once the send is confirmed", async () => {
+  const b = await B();
+  const sideDrafts = b.drafts;
+  sideDrafts.reset();
+  await withDom(b, async ({ root }) => {
+    let outcome: any = false;
+    const sent: string[] = [];
+    const actions = { reply: async (_w: string, t: string) => (sent.push(t), outcome), pause() {}, stop() {}, answer() {} };
+    b.render(b.h(b.PhoneInspector, { model: model(), actions }), root as any);
+    await flush();
+    const btn = (label: string) => root.find((e) => e.localName === "button" && (e.getAttribute("aria-label") === label || e.textContent.trim() === label));
+    btn("Open inspector")!.click();
+    await flush();
+    btn("Expand inspector")!.click();
+    await flush();
+    root.findAll((e) => e.hasClass("uit-insp-row") && /Reviewer/.test(e.textContent))[0].click();
+    await flush();
+    const box = () => root.find((e) => e.getAttribute("aria-label") === "Reply to Reviewer")!;
+    const key = SideDrafts.worker(1, "rev");
+    box().typeIn("Add Safari");
+    await flush();
+    for (const fail of [false, { ok: false }]) {
+      outcome = fail;
+      btn("Send to Reviewer")!.click();
+      await flush();
+      await flush();
+      assert.equal(sideDrafts.get(key), "Add Safari", `kept after ${JSON.stringify(fail)}`);
+      assert.equal(box().value, "Add Safari");
+    }
+    outcome = { ok: true };
+    btn("Send to Reviewer")!.click();
+    await flush();
+    await flush();
+    assert.equal(sideDrafts.get(key), "", "cleared once sent");
+    assert.equal(box().value, "");
+    assert.deepEqual(sent, ["Add Safari", "Add Safari", "Add Safari"]);
+  });
+});
+
 test("Questions: grouped, a draft per question, an answer through its action shows sent (not answered), closing puts focus and caret back", async () => {
   const b = await B();
   const sideDrafts = b.drafts;

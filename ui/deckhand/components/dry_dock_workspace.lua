@@ -46,7 +46,7 @@ local function add_form(d, st)
 		ui.text{key = "title", "Add a folder", weight = "semibold"},
 		ui.row{key = "fields", gap = 6, wrap = true,
 			ui.field{key = "alias", bg = "bg_field", value = st.alias, placeholder = "Alias", w = 112, on_change = ui.intent("alias")},
-			ui.field{key = "source", bg = "bg_field", value = st.source, placeholder = "/path/to/folder", w = 200, on_change = ui.intent("source")},
+			ui.field{key = "source", bg = "bg_field", value = st.source, placeholder = "/path/to/folder", grow = 1, on_change = ui.intent("source")},
 			git and ui.field{key = "branch", bg = "bg_field", value = st.branch, placeholder = "Branch (optional)", w = 140, on_change = ui.intent("branch")} or false,
 		},
 		ui.row{key = "methods", gap = 4, wrap = true, role = "toolbar", table.unpack(picks)},

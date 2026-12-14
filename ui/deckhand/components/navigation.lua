@@ -1,14 +1,9 @@
 -- The navigator's fixed destinations, after the scrolling sessions and Dry Docks.
-local PAGES = {fleet = {"Fleet", "deckhand.fleet"}, bell = {"Notifications", "deckhand.notifications"},
-	usage = {"Usage", "deckhand.usage"}}
 
 local function dialog(p, st)
 	if st.open == "" then return false end
 	local title, body
-	local page = PAGES[st.open]
-	if page then
-		title, body = page[1], ui.use(page[2], {key = "overlay:" .. st.open})
-	elseif st.open == "folder" then
+	if st.open == "folder" then
 		title = "Open folder"
 		local add = st.path ~= "" and deck.act("add_project", {cwd = st.path}) or nil
 		body = ui.row{key = "folder", gap = 6,
@@ -38,22 +33,21 @@ return ui.component{
 		for _, x in ipairs((v.sessions or {}).open or {}) do
 			if not x.home and (x.project or 0) == 0 then chats[#chats + 1] = x end
 		end
-		return {projects = ws.items or {}, selected = ws.selected, chats = chats, jobs = (v.tabs or {}).job_count,
-			unread = (v.notifications or {}).unread or 0}
+		return {projects = ws.items or {}, selected = ws.selected, chats = chats, jobs = (v.tabs or {}).job_count}
 	end,
 	render = function(p, st)
 		local function nav(key, icon, label, desc, action)
 			return ui.button{key = key, icon = icon, label = label, desc = desc, w = "grow", h = 27,
 				on_press = action or ui.intent("open", {id = key:gsub("^open:", "")})}
 		end
+		local tools = deck.act("set_left_tab", {tab = "tools", keep_layout = true})
 		return ui.column{key = "actions", pad = {0, 8, 6, 8}, role = "navigation",
 			nav("open:projects", "folder", "Projects", tostring(#p.projects)),
 			nav("open:chats", "chat", "Chats", tostring(#p.chats)),
 			nav("folder", "folder_open", "Open folder…"),
 			nav("jobs", "clock", "All jobs", tostring(p.jobs or 0), deck.act("set_left_tab", {tab = "jobs", keep_layout = true})),
-			nav("open:fleet", "deck", "Fleet"),
-			nav("open:bell", "bell", "Notifications", tostring(p.unread)),
-			nav("open:usage", "clock", "Usage"),
+			nav("tools", "deck", "All workspace tools", nil, tools),
+			nav("library", "file_package", "Tool library", nil, tools),
 			ui.separator{key = "settings_line"},
 			nav("settings", "sliders", "Settings", "⌘,", deck.act("set_focus", {widget = "settings"})),
 			dialog(p, st)}

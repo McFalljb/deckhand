@@ -16,6 +16,7 @@ local DESK = {
 	{title = "Split down", action = "split_pane", args = {direction = "down"}},
 	{title = "Zoom pane", action = "zoom_pane"},
 	{title = "Equalize panes", action = "equalize_panes"},
+	{title = "Usage", action = "set_focus", args = {widget = "usage"}},
 	{title = "Refresh usage", action = "refresh_usage"},
 	{title = "Rescan projects", action = "rescan"},
 }

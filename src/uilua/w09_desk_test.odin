@@ -359,7 +359,8 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	interactive, _ = w9_one_interactive(t, tree, "unzoomed")
 	testing.expect_value(t, interactive, 8)
 	// Peek a waiting tab that is on screen: a mirror, never a second interactive surface
-	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.navigation", "open:fleet")
+	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.bridge", "open:fleet")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.fleet", "agent:12", "peek")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, uiir.uiir_check(tree), "")
@@ -500,7 +501,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	br := w9_path(tree, "navigator")
-	for k in ([]string{"waiting", "approval", "questions", "errors", "unread", "next", "open:picker", "open:dock", "folder", "jobs", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
+	for k in ([]string{"waiting", "approval", "questions", "errors", "unread", "next", "open:picker", "open:dock", "folder", "jobs", "tools", "library", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
 		testing.expectf(t, w9_under(tree, br, k) != 0, "the Bridge's %s", k)
 	}
 	for c in ([][2]string{{"next", `"action":"next_needing_you"`}, {"deck", `"action":"show_no_session"`}, {"atlas", `"action":"set_home","args":{"open":true}`}, {"settings", `"widget":"settings"`}}) {
@@ -509,7 +510,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	}
 	// each overlay opens in place and closes (toggle-off identity)
 	for o in ([][2]string{{"picker", "deckhand.picker"}, {"palette", "deckhand.palette"}, {"fleet", "deckhand.fleet"}, {"usage", "deckhand.usage"}, {"bell", "deckhand.notifications"}, {"dock", "deckhand.dry_dock_create"}}) {
-		if o[0] == "palette" || o[0] == "dock" do w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
+		if o[0] != "picker" do w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 		w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", fmt.tprintf("open:%s", o[0]))
 		tree = &h.profiles[PROFILE_DESKTOP].tree
 		testing.expect_value(t, uiir.uiir_check(tree), "")

@@ -127,6 +127,29 @@ clipping. Verified on a dev Mac:
   (runs 1–5) and `tests/scripts/release-checks.sh`: all ok;
 - `./build.sh scenes --required`: **16/16** pass.
 
+### Study 06 polish integration (`feat/programmable-ide`)
+
+**Unify Study 06 palettes, status icons and Bridge navigation** is the single follow-up to
+`9d1d5d5b` (desk `49330b35`, overlays `026fd7c5`, modes `eec29acd`, themes `7bdd6aa0`). It
+aligns the six alternate palettes with Lua, separates browser status tones, fills the icon gaps,
+restores the phone Look accent, and brings the Bridge footer, Atlas actions, Dry Dock field and
+Guide together. Verified with the pinned Odin `dev-2026-09` toolchain:
+
+- `./build.sh` and `TEST_JOBS=2 UNIT_JOBS=4 ./build.sh test` passed: **2150/2150** unit,
+  **82/82** `uilua`, **15/15** `uiir`, **19/19** `lua_sandbox`, **203/203** integrations,
+  plus wires, guards, link and target checks. The W06 proof regenerated both desk JSONL files.
+- `cd web && npm run check` passed type checking, **197/197** tests (including the W06 replay
+  and the tone/icon regression) and bundling. All eight Look/appearance combinations matched Lua
+  across 21 native, 40 generated CSS and 20 terminal colours each.
+- `./build.sh scenes --required` passed **16/16**. The separate `panes projects jobs menus
+  settings setup -j 1` run passed **6/6** and refreshed all **40** expected PNGs in `build/shots/`.
+  `--changed 9d1d5d5b --list` selected 12 scenes, including legacy full-tier scripts noted below;
+  only the requested required and capture suites were run.
+- `bash tests/scripts/update.sh` (runs 1–5), `bash tests/scripts/release-checks.sh`,
+  `scripts/check-core-boundary.sh` and `odin check src -no-entry-point -define:DECKHAND_TEST_HOOKS=false`
+  passed. The final `./build.sh` rebuilt `Deckhand.app`; all 13 `web/dist` assets matched the
+  bytes embedded in its `deckhand-core-serve` helper.
+
 ## Owner-Only Release Checklist
 
 These need the owner's hardware, accounts or credentials; no agent or CI job does them.

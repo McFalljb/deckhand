@@ -60,12 +60,23 @@ const ICONS: Record<string, string> = {
   expand: "M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6", shrink: "M4 10h6V4M14 4v6h6M20 14h-6v6M10 20v-6H4",
   pi: "M3 7h18M9 7l-2 11M15 7v8q0 4 5 2", claude: "M12 3v18M3 12h18M5 5l14 14M5 19L19 5M8 4l8 16M4 16l16-8",
   file: "M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h6", play: "M6 4l13 8-13 8z", pause: "M7 4v16M17 4v16",
+  branch: "M6 8v8M6 16c0-6 12-2 12-8M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  refresh: "M20 4v6h-6M20 10a8.5 8.5 0 1 0-.6 6", compose: "M10 4H4v16h16v-6M9 15l1-4 9-9 3 3-9 9zM17 4l3 3",
+  new_file: "M5 3h9l5 5v13H5zM14 3v5h5M9 14h6M12 11v6", new_folder: "M3 5h6l2 2h10v13H3zM9 13h6M12 10v6",
+  folder_open: "M3 19V5h6l2 2h8v3M3 19l3-9h16l-3 9z", file_package: "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5",
+  sort: "M6 20V4l-4 4M6 4l4 4M18 4v16l-4-4M18 20l4-4", collapse_all: "M3 7h14v14H3zM7 3h14v14M7 14h6",
+  reveal: "M19 14v5H3V6h6l2 2h2M13 3h8v8M21 3L11 13", split_down: "M3 4h18v16H3zM3 12h18",
+  eye: "M2 12Q12-2 22 12Q12 26 2 12zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  eye_off: "M3 3l18 18M6 6.8Q4 8 2 12q6 9 15 6M10 5q7-1 12 7l-3 4M9 9q-2 6 6 6",
+  info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 7v.2",
+  mark_idle: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0", mark_exited: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M9 12h6",
+  harness_agy: "M2 18Q7 4 12 4t10 14M8 18h8", harness_copilot: "M3 7q9-6 18 0v7l-5 5H8l-5-5zM3 8l3 5h4l2-5 2 5h4l3-5M1 10v4M23 10v4",
   alert: "M12 3l10 17H2zM12 9v4m0 3v.1", dot: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
 };
 const ALIASES: Record<string, string> = {
   settings: "sliders", atlas: "sparkles", shell: "terminal", term: "terminal", ide: "code", jobs: "clock", deck: "grid", tools: "grid",
   dry_dock: "anchor", crew: "users", sidebar: "sidebar_left", sidebar_left_on: "sidebar_left", sidebar_right_on: "sidebar_right",
-  close: "x", chevron: "chevron_right", context: "layers", questions: "question", todos: "todo", folder_open: "folder",
+  close: "x", chevron: "chevron_right", context: "layers", questions: "question", todos: "todo", split_right: "split",
   harness_pi: "pi", logo_pi: "pi", harness_claude: "claude", logo_claude: "claude", harness_codex: "terminal",
   file_doc: "file", file_code: "code", file_agent: "sparkles", file_shell: "terminal", mark_done: "check", mark_question: "question",
 };
@@ -572,7 +583,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   const cls = [
     "uit-n",
     `uit-k-${n.kind}`,
-    n.style.tone ? `uit-tone-${Math.min(n.style.tone, 5)}` : "",
+    n.style.tone ? `uit-tone-${n.style.tone}` : "",
     n.style.weight ? `uit-w-${Math.min(n.style.weight, 3)}` : "",
     n.style.motion ? `uit-m-${Math.min(n.style.motion, 3)}` : "",
     hasFlag(n, "clip") && !guard ? "uit-clip" : "",

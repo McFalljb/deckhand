@@ -45,12 +45,14 @@ File, Edit, View, Window, Help). When you forget one: **⌘K** searches every ac
 The window uses the Study 06 layout (with any look: [Appearance](#appearance)). From left to right:
 
 - **The navigator** (⌘B shows or hides it). **The Bridge** starts with **+ New…** for a new
-  session and **Atlas**. Right-click **New…** for **New Dry Dock**, **Search** (⌘K) and
-  **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you. Use **Find open
+  session and **Atlas**. Right-click **New…** for **New Dry Dock**, **Search** (⌘K), **Fleet**,
+  **Notifications**, **Usage** and **Deck** (the [Deck view](#what-needs-you-everywhere)).
+  ⌥⌘A visits the next session needing you. Use **Find open
   sessions**, **All** and **Needs you** to narrow the list. Each card shows the session name,
-  project and status. Right-click it for actions. Below the list are [Dry Docks](#dry-docks),
-  **Projects**, **Chats**, **Open folder…**, **All jobs**, **Fleet**, **Notifications**,
-  **Usage** and **Settings**. Click the eye to show hidden sessions.
+  project and status. Right-click it for actions. Click the eye to show hidden sessions.
+  Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**, **Chats**,
+  **Open folder…**, **All jobs**, **All workspace tools** and **Tool library**, with **Settings**
+  (⌘,) below the divider. Both tools shortcuts open **Tools** without changing the pane layout.
 - **The work column**, with a mode switcher at its top: **Sessions · IDE · Jobs · Tools**.
   **Sessions** shows the session you are looking at: its tab strip (each tab named by its title,
   harness or kind, with an unsaved-changes dot, **Preview**, its permission mode and what needs
@@ -66,11 +68,12 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   status and model, with **Reply**, **Pause** and **Stop** where its row offers them),
   **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
   project tools) and the notifications. **Context** beside the session tabs toggles the Inspector.
-  **Usage** stays at the bottom; **Details** opens the dashboard. An update never takes the keyboard.
+  **Usage** stays at the bottom; **Details ↗** opens the dashboard, as does **Usage** in the
+  palette. An update never takes the keyboard.
 - **Atlas** (⌘J): Atlas's Control Center takes the panes' place, with its sections **Chat**,
-  **Inbox**, **Insights**, **Memory**, **Ship's Log** (every recorded change, who made it and its
-  **Undo**; the learning and mods pauses; the integrity check; adopted files with **Restore**),
-  **Tools & Instructions**, **Mods** and **Jobs**. See [Atlas](#atlas).
+  **Inbox**, **Cases**, **Memory**, **Ship's Log** (recorded changes, **Undo** and **Restore**),
+  **Controls** (pauses and integrity check), **Tools & Instructions**, **Mods** and **Jobs**.
+  See [Atlas](#atlas).
 
 While a newer Deckhand is offered, downloading or ready, **the update bar** sits over the work
 column (on the Mac and in a browser) with **Update**, **Later**, **Skip** and, once it is ready,
@@ -81,6 +84,11 @@ The palette (⌘K), **New Session** (⇧⌘N; ⌘N starts a new chat), **Fleet**
 pane it came from. ⌘T opens a shell tab in the session on screen. On macOS the window's traffic
 lights sit to the left of **The Bridge** in the header.
 Hover any button to see its name and shortcut.
+
+In **Tools**, choose **Workspace** to manage the selected project's tools or **Library** for
+shared defaults. Search by name, owner or tool ID and filter by kind or harness. In a workspace,
+**Add from library…** shows tools not yet enabled. **Enable** and **Disable** change only this
+workspace; **Inherit** removes its override. Locked tools can't be changed here.
 
 Every part of this layout is a Lua component, drawn natively here and by a browser from the same
 description; you and your mods can change, extend or replace any of them ([Lua UI components and
@@ -167,7 +175,8 @@ window. It shows:
   Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
   are never offered. A `PI_KIT_NOTES_DIR` set in your environment or login profile that names a
   folder is offered first. With nothing found it offers `~/Deckhand`. Type any other path
-  (`~/…` or `/…`) to use that instead.
+  (`~/…` or `/…`) to use that instead. **Pick…** appears only when there's another eligible
+  local folder to choose. It lists suggestions; it doesn't open Finder.
 
 **Finish** (or Enter in the field) sets the main folder, makes its missing folders (empty;
 nothing already there is moved or changed) and closes the dialog. If the folder cannot be used,
@@ -797,12 +806,8 @@ machine's name in the navigator (that machine's alone, also while it is folded; 
 shows none). On a phone The Bridge is one row (counts, **Next** and **Bridge**, which opens its
 actions).
 
-**With no session open**, the centre shows the same counts in words instead of "No session
-open", and up to five of those sessions, the ones that need you first (in ⌥⌘A's order): each
-with its mark, its project and title, which machine it runs on (when you have more than one) and
-for how long. Click a row to go there. **Go to next** (⌥⌘A) shows while something needs you,
-next to **New chat** and **Add project…**. With nothing going on, it says "No session open" as
-before.
+**With no session open**, the Welcome card offers **New session** and **Open folder…**.
+On desktop it also shows shortcuts for a new session (⇧⌘N), the palette (⌘K) and Settings (⌘,).
 
 **The Attention view** turns the Sessions tab into one list of your open sessions on every
 machine, ordered by what needs you. Switch with **By project | Attention** at the top of the
@@ -932,14 +937,15 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 ### Everyday tasks
 
 - **To add a project**, click **+** on the PROJECTS heading and pick a folder, type its path in
-  **Open Folder** on The Bridge, or use the palette's "Add project…" (with nothing open, the centre has an
-  **Add project…** button beside **New chat**). From a terminal, `build/deckhand DIR`
+  **Open folder…** on The Bridge, or use the palette's "Add project…". From a terminal, `build/deckhand DIR`
   adds DIR and starts a new session there.
 - **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it
   twice.
-- **To start a new session in a project**, click **+ New session** under it (or the **+** on its
-  row), use the **⌄** menu, or press ⇧⌘N (in the selected project). `build/deckhand --claude DIR`
-  starts a Claude session in DIR.
+- **To start a new session in a project**, choose **New…** on The Bridge or **New session** on
+  the Welcome card. In the picker, choose a harness and account, then filter projects by name or
+  path. Check the highlighted project before pressing Enter or **Start session**. **Open folder…**
+  adds a project from Finder on the Mac; in a browser, type a path on that Mac and press Enter.
+  `build/deckhand --claude DIR` starts a Claude session in DIR.
 - **To start a new chat**, click **+ New chat** or press ⌘N.
 - **Which agent starts.** Deckhand looks for pi, Claude Code and Codex the same way, as a new tab
   would find them: on your PATH, in the folder its own installer uses, in nvm's and fnm's folders
@@ -1170,7 +1176,7 @@ as for Codex.
 A Dry Dock starts one session with folders from several places. It is a way to start work, not a
 separate process for finishing it.
 
-**New Dry Dock** (below the sessions or in the **Dry Docks** dialog) opens **Create Dry
+**New Dry Dock** (right-click **New…** or open the **Dry Docks** dialog) opens **Create Dry
 Dock**: give it a name, then add each folder with an alias (the folder's name in the dock:
 letters, digits, `.`, `-` and `_`) and how to include it:
 
@@ -1190,8 +1196,12 @@ project and selects it, so a new session starts there with the same editor, term
 any other. **Save as recipe** keeps the name and folders to make the same dock again; the list's
 **Recipe:** rows do that.
 
-When the selected project is a dock, its header shows **Resources · IDE · Jobs · Tools**.
-Resources lists each folder with its method; **Unlink** removes a symlink only (never what it
+When the selected project is a dock, its header shows the folder and live-write counts,
+**New Dry Dock** and **Resources · IDE · Jobs · Tools**. In **Resources**, **Other Dry Docks**
+appears below **Add a folder** when there are other docks. **Reopen** switches to a registered
+project; **Open** adds its folder when available on this Mac.
+
+**Resources** lists each folder with its method; **Unlink** removes a symlink only (never what it
 points to), **Remove** takes out a worktree (refused while it has uncommitted changes, or commits
 that no branch holds; the repository and its branches stay) or deletes the dock's own clone or
 copy after you confirm. **Add** takes the same fields as a row of **Create Dry Dock**. A worktree
@@ -2201,8 +2211,9 @@ of the session you looked at last, and works with no session open.
   file does not open (sign-ins, too large, binary, gone) shows as a toast.
 - **On a phone** the IDE lists the session's open files and **Changes**; editing at length is for a
   larger screen.
-- **New file** and **New folder** in the Explorer ask for a name inside the project's folder
-  (`src/main.odin`, `src/lib`) and **Create** it. **Right-click** a file or folder in Project files
+- On the Mac, choose **File** or **Folder** in the IDE Explorer, enter a name inside the project
+  (`src/main.odin`, `src/lib`) and choose **Create**. **Refresh** reloads the project files.
+  **Right-click** a file or folder in Project files
   for **Rename**: type its new name inside the project. A name with `..` is refused.
 - **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
   gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
@@ -3244,15 +3255,15 @@ when the build session finishes").
 
 - **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing ⌘J again
   returns to your previous session). From ⌘K you can also go straight to a section: **Atlas:
-  Chat**, **Atlas: Inbox**, **Atlas: Memory**, **Atlas: Insights & Problems** and **Atlas:
-  Activity & Audit** (the Ship's Log); **Atlas: Instructions & Skills**, **Atlas: Mods** and
+  Chat**, **Atlas: Inbox**, **Atlas: Memory**, **Atlas: Insights & Problems** (opens **Cases**)
+  and **Atlas: Activity & Audit** (the Ship's Log); **Atlas: Instructions & Skills**, **Atlas: Mods** and
   **Atlas: Jobs** open those sections too. Selecting any project or session in the navigator
   switches straight back to it. (Older scripts and saved workspaces that reference "Dock the
   agent's drawer" remain supported.)
 - **The Control Center**: Atlas is one page with its sections in a rail: **Chat** (Atlas's own pi
-  terminal, or **Start Atlas**), **Inbox**, **Insights**, **Memory**, **Ship's Log** (the change
-  ledger: who made each change and its **Undo**, the learning and mods pauses, the integrity check,
-  adopted files with **Restore**), **Tools & Instructions**, **Mods** (each mod's state with
+  terminal, or **Start Atlas**), **Inbox**, **Cases**, **Memory**, **Ship's Log** (the change
+  ledger: who made each change and its **Undo**, adopted files with **Restore**), **Controls**,
+  **Tools & Instructions**, **Mods** (each mod's state with
   **Approve**, **Disable**, **Revert** and **Reload**) and **Jobs**. On a phone the sections are a
   strip of short names over one section. Files you open from Atlas open as ordinary tabs of its
   Home session, which keeps its own tab strip and split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the
@@ -3312,7 +3323,7 @@ One four-step loop governs everything:
 - **Transient nudge notices:** when an enforced policy nudges a pi or Claude Code tab, a brief notice (`Deckhand nudged pi (…) · Why?` or `Deckhand nudged Claude (…) · Why?`) appears above the terminal and clears on your next prompt—no permanent pill is shown when nothing fired.
 
 **Day-in-the-life walkthroughs:**
-1. *Recurring friction to Fix brief:* A Deckhand or repository problem keeps coming up across sessions. Deckhand tracks it as a Case in **Atlas → Insights & Problems** (or a Finding in Loop v4); run **Investigate** on demand to stage a **Fix brief** card in **Atlas → Inbox** with verified session citations and a suggested fix. Open a pre-filled **Fix Session** (never auto-submitted) to apply the fix, then press `A` (**Approve**) once it is fixed so Deckhand verifies it over the next 7–14 days. For user-managed repository or harness instructions, edit them directly in **Settings → Instructions** (or approve an agent-requested **Customization** card in **Inbox**).
+1. *Recurring friction to Fix brief:* A Deckhand or repository problem keeps coming up across sessions. Deckhand tracks it as a Case in **Atlas → Cases** (or a Finding there); run **Investigate** on demand to stage a **Fix brief** card in **Atlas → Inbox** with verified session citations and a suggested fix. Open a pre-filled **Fix Session** (never auto-submitted) to apply the fix, then press `A` (**Approve**) once it is fixed so Deckhand verifies it over the next 7–14 days. For user-managed repository or harness instructions, edit them directly in **Settings → Instructions** (or approve an agent-requested **Customization** card in **Inbox**).
 2. *Model-specific retry loop (suggested from pi sessions):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy** card, scoped to pi, shows how the rule would have behaved on your past sessions once you have 20+ recent matching pi sessions (below 20, it says `"Not enough recent matching pi sessions to check yet"`), lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice. Atlas looks for these loops, and checks a rule against past sessions, in pi sessions only.
 3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Dismiss**) to clear it and remember the dismissal — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **Activity & Audit → Dismissed Suggestions**. Just want to clear a card for now without remembering it? Press `X` or `Shift+D` (**Not now**). Changed your mind after turning something on? Click **Undo** in **Activity & Audit → Change Log** (or on the policy card itself).
 
@@ -3327,7 +3338,7 @@ One four-step loop governs everything:
 - **Open Fix Session** (a core-stamped Case only: a papercut Deckhand stamped from one of your project tabs; a papercut without that stamp is refused as **Unverified source**, and any other Case, such as a detector's, has no Fix Session: investigate it or fix it by hand). `atlas_fix_session_preview` shows the exact text first: a fixed template that names the Case and tells the agent to verify the report independently, reading the fenced evidence with the read-only `atlas_case_get` tool and the sessions and files it references. The Case's own words appear only as quoted data (its title, target and `sess_#turn` evidence), never its suggested fix as instructions, and every field of the Case is scanned again for secrets, hidden direction characters and prompt injection when the text is built; one that fails refuses the preview. You pick where to fix it from your registered projects on this Mac (by project, never guessed from a folder name; where a papercut was seen is often not the repository that owns the bug); the project you chose last time for the same target is offered first, except for `tool` targets (such as `rg`), which you always pick yourself. `atlas_fix_session_open` (this Mac's user only) refuses if the text changed since its preview, then opens a new pi session in that project and puts the text into its input once pi is ready, with control characters removed. It is never sent: you read it and press Enter. Optionally, you can opt in to **Open in a new isolated worktree** (`isolate: true`), which previews offline (never fetching from remotes) a sibling worktree at `<parent>/<repo>-worktrees/fix-<case>`, branch `fix/fix-<case>`, and exact local base commit SHA; refuses if the destination or branch collides, or if the repository defines Git checkout filters (`filter=`, `filter.*`, `core.attributesfile`) or submodules; binds the full isolate tuple into `prompt_hash`; requires explicit local confirmation; records a durable `0600` intent entry in `<data_dir>/fix-worktrees.json` before creating the worktree offline without hooks, filters, or submodules (leaving any partial/failed files intact for manual inspection or Worktree Cleanup rather than auto-deleting them); and launches pi in the verified sibling worktree without ever auto-submitting the prompt. If pi does not take it in time, or exits, the text goes to the clipboard and a notice says why; if you close its session first, it is simply dropped (your clipboard is left alone) and you can open the Fix Session again at once; if an agent or another machine closes it, the text goes to the clipboard and a notice says so. The new session is linked to the Case (`linked_session_ids`, the 4 newest) with the project you opened it in, so each linked session may read the Case with `atlas_case_get` from that project only; a Fix Session closed or exited before its pi ever started is unlinked again.
 
 ### The Atlas tabs
-The Control Center's sections, in detail. **Insights** is Insights & Problems; **Ship's Log** is
+The Control Center's sections, in detail. **Ship's Log** is
 Activity & Audit; **Tools & Instructions** and **Mods** are the same views as in Settings.
 
 Every Atlas section loads its sections from a separate core without blocking the window, showing **Loading…** while waiting for a reply and a short error (keeping any rows already loaded) with **Refresh** (or **Search** / clicking a hit in Memory Search) to retry if a load fails or times out. After you change a row (approve, dismiss, restore, turn on or off, undo), its buttons show **Updating…** and take no further clicks until the refreshed data arrives.
@@ -3348,7 +3359,7 @@ The single place Deckhand asks for your approval: active staged suggestions (**F
 - a line saying what each button does, then the buttons: **Turn on** or **Approve** (`A`, omitted on retired legacy cards), **Dismiss** (`D`, never suggest it again; restore it in **Activity & Audit → Dismissed**) and **Not now** (`X` or `Shift+D`, hide it; it may come back).
 
 Approving says what actually happened once the core replies:
-- a **Fix brief**: the card says how to fix it (a pre-filled Fix Session, opened from its Case in **Insights & Problems**, when Deckhand stamped the report itself) and "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it". Nothing is changed, so there is no Undo;
+- a **Fix brief**: the card says how to fix it (a pre-filled Fix Session, opened from its Case in **Cases**, when Deckhand stamped the report itself) and "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it". Nothing is changed, so there is no Undo;
 - a persisted legacy card (**Memory note**, **Skill**, **Subagent profile**, **Skill patch**, **Rule**, **Triggered lesson**, **Hygiene cleanup**, **AGENTS.md promotion**) left on disk from an earlier version: legacy learning proposal types were retired in Loop v4, so the card shows a retired notice without an approve button — press `D` (**Dismiss**) or `X` (**Not now**) to clear it.
 
 Long queues render the first 40 cards at a time with a **Show more (N remaining)** button so frame rates stay smooth. Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle details (file/diff, **Where** controls), `A` to approve, `D` to **Dismiss** (`remember: true`), and `X` or `Shift+D` for **Not now** (`remember: false`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off; with learning on it says **Nothing needs you**, plus the fixes being verified when there are any (`Nothing needs you · 2 fixes being verified (5d left)`, each listed with its days left or **awaiting next sync**), and nothing else. If the overview or the suggestion list failed to load, it shows that error instead of **Nothing needs you**. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
@@ -3358,7 +3369,7 @@ Long queues render the first 40 cards at a time with a **Show more (N remaining)
 
 **Search** runs full-width local search across Claude Code, pi, Codex and Copilot transcripts, memory notes, and skills, with filters for **Kind** (All, Transcript, Memory, Skill), **Harness** (All, pi, Claude, Codex, Copilot), **Role** (All, User, Assistant, Tool), **Project** (All projects or one picked project) and **All accounts**; plus quick-open chips for `USER.md`, `MEMORY.md` and `FORGOTTEN.md` (opened as editor tabs in Atlas), index stats, inline context expansion, and non-blocking **Rebuild Index** (incremental) and **Full rebuild** (`memory_rebuild` with `full: true`), both showing **Indexing…** and disabled while a rebuild runs.
 
-#### Insights & Problems tab
+#### Cases tab
 - **Findings** in Cases show the problems being tracked, including the original Case or seed commit, active fix lane progress/blocker/worktree path, and allowed actions. Open **Details** for the evidence, target, scope, proposed change, repository, attempts, PR diff, checks, review, reproduction check (`repro`), deployment exposure stages (`merged → installed → loaded → exposed`), and treated-vs-control measured outcome with separate **Agent wait** and **Owner wait** deltas. Looking never starts a fix or approves a merge. The paired browser and phone show the same records; the Deck shows at most one open finding, preferring one you can act on. No push notifications are sent.
   - **Fix it** starts a bounded, isolated PR-only fix lane (`loop_finding_fix`, `action: "fix"`) in a fresh worktree with zero merge authority; **Stop** (`action: "stop"`) stops an active lane and terminates its worker process group while keeping partial worktree files on disk; **Revert** (`action: "revert"`) starts an explicit reviewed revert PR against the recorded merged commit.
   - **Review & Merge** (`loop_finding_merge_preview`) evaluates live PR readiness off the main thread and opens an inline two-step confirmation showing the repository, PR number, canonical diff link, exact base and head SHAs, line count, CI and review status, and explicit **Confirm Merge** (`loop_finding_merge_confirm`) and **Cancel** buttons — or **Continue on Mac** with the exact blocker and no confirm button whenever any service gate fails. Any held single-use `merge_token` is cleared immediately on cancel, disconnect/reconnect, finding version change, or completion.
@@ -3369,14 +3380,15 @@ Long queues render the first 40 cards at a time with a **Show more (N remaining)
   - **View in Inbox** on a Case with a linked fix waiting opens that proposal for review, even beyond the first page. Use `Tab` then `Enter` or `Space` to open it from the keyboard. Approval and dismissal stay disabled until Inbox verifies the link and shows the card. If the link cannot be verified, nothing is selected. Refresh Cases to check again or to restore links after reconnecting. Opening a card never approves or dismisses it.
   - **Case evidence** on an open, unmuted recurring error is a dated snapshot, not a live account view. It appears only in the local Mac window with the separate background core (the default). It counts indexed hits across all projects for the default accounts at the displayed cutoff plus pi, over the 14 days ending then. The detector counts distinct days using the cutoff's UTC offset for the entire period, even across a daylight-saving change. **Estimated step cost** is hits × mean seconds per tool call (total session time divided by calls in timed pi and Claude sessions in that window, or 30 seconds per hit without timings). It is not measured time lost or a ranking score. **Investigate** checks its own scope and can look across accounts as before.
   - **Investigate for Fix** is a separate, optional investigation on a current single-tool recurring error. It uses the displayed cutoff and detector scope only, not all accounts. Eligible calls include successes, errors and probes across all operations of that tool. The Investigator checks matching hit turns; the temporary result and any suggested change appear here only, **unverified**, not tracked, staged or applied. For a current, cited real problem with a fix brief, **Save as Finding** explicitly saves the diagnosis and suggested change to Findings without choosing a repository, changing the Case, or starting any work. Citations identify turns, not proof of a fix or savings. Changing the view, account or index can invalidate the run. Refresh Cases after the next detector pass to try again. Ordinary Investigate is unchanged.
-  - With learning on, open Cases or choose **Refresh** to see the latest eligible snapshot. While Insights stays visible, even in a split pane, a new eligible detector pass updates the Cases list and replaces the figures automatically. A pass with no matching errors clears them. This is a read-only update: it does not start detection or an investigation, or change mutes. Other list updates may clear the figures. After hiding the view or reconnecting, reopen Cases or choose **Refresh** to see updates again. The counts describe the index, not every file on disk. A paused or known incomplete pass (including partial transcripts or skipped oversized lines in scope) cannot supply evidence, so even after indexing finishes you may have to wait for the next scheduled detector pass. Evidence expires 15 minutes after the cutoff; refreshing the list cannot extend it. The core rechecks defaults when serving the request. An observed account change, an account refresh or a disconnect hides the snapshot. Deckhand does not poll account folders: a silent filesystem change can go unnoticed until another read or expiry. If scope, coverage or timing cannot be verified, the Case remains available without these figures.
+  - With learning on, open Cases or choose **Refresh** to see the latest eligible snapshot. While Cases stays visible, even in a split pane, a new eligible detector pass updates the Cases list and replaces the figures automatically. A pass with no matching errors clears them. This is a read-only update: it does not start detection or an investigation, or change mutes. Other list updates may clear the figures. After hiding the view or reconnecting, reopen Cases or choose **Refresh** to see updates again. The counts describe the index, not every file on disk. A paused or known incomplete pass (including partial transcripts or skipped oversized lines in scope) cannot supply evidence, so even after indexing finishes you may have to wait for the next scheduled detector pass. Evidence expires 15 minutes after the cutoff; refreshing the list cannot extend it. The core rechecks defaults when serving the request. An observed account change, an account refresh or a disconnect hides the snapshot. Deckhand does not poll account folders: a silent filesystem change can go unnoticed until another read or expiry. If scope, coverage or timing cannot be verified, the Case remains available without these figures.
   - **If counts stay hidden after account recovery:** When the window or core cannot confirm a chosen Claude or Codex default, even a matching fallback is not enough. Cases **Refresh** does not recheck the window's account list. After restoring the chosen folder or clearing the choice, press ⌘K, run **Refresh settings files** and let Settings open. This rechecks Claude accounts and, if Deckhand detects Codex, Codex accounts. The figures stay hidden while either choice is unresolved. Once confirmed, wait for a fresh eligible detector pass, then reopen Cases or choose **Refresh**. A silently ignored invalid environment override looks like an ordinary environment default.
   - **Investigate** (`atlas_investigate`, at your Mac; not for a Hygiene Case or one being verified) is queued, never busy: the card says "Queued for investigation (position N)" or "Investigating now", then shows the finding when it is done: the verdict, confidence, summary, **Cause:**, **Verified evidence:**, how many citations were checked, the suggested fix, where it went ("Sent to Inbox for your approval", "Recorded on the Case. Nothing to approve.") and **Open finding**. If the connection to Deckhand's background core ends while it is queued, the card says it lost track of it (its finding still lands on the Case if the run finishes) and **Investigate** is offered again.
-  - **Mute 30d** (`atlas_case_mute`, at your Mac) hides the Case for 30 days. A **Harness / MCP breakage** Case is never muted, so it has no Mute button.
+  - **Resolve** (`atlas_case_resolve`, at your Mac) moves the Case to **Closed** immediately.
+  - **Mute 30 days** (`atlas_case_mute`, at your Mac) hides the Case for 30 days. A **Harness / MCP breakage** Case is never muted, so it has no Mute button.
   - **Draft Issue** (`atlas_case_issue_draft`, for a Case about Deckhand itself) shows a title and body to paste into an issue, with **Copy** (it reads **Copied** once the clipboard has it) and **Close**. Deckhand posts nothing.
   - **Preview Fix Session** (`atlas_fix_session_preview`, for a core-stamped Case only: a papercut Deckhand stamped itself; an unstamped papercut, possibly hand-written, shows "Unverified source" instead, and detector, correction, skill-friction and hygiene Cases have no Fix Session at all) opens a preview under the card: **Fix in:** a registered project (the one remembered for this target first, "(remembered)"; picking another previews again), an optional **Open in a new isolated worktree** toggle (off by default; when turned on, previews offline the sibling destination, branch and exact base commit SHA, or the refusal reason if prechecks fail), then "The text a new pi session's input is pre-filled with:" and the full text. **Open Fix Session** (`atlas_fix_session_open`, at your Mac) opens a new pi tab in that project, focuses it and puts the text in its input without sending it; when **Open in a new isolated worktree** is enabled, it asks for explicit confirmation in the bar above, shows "Preparing worktree…" while creating the isolated sibling worktree offline, and reports a partial-recovery note (without auto-deleting files) if creation fails or is interrupted. If the core refuses (for example the Case or repository base changed since the preview, or one is still opening), the preview says why and shows the current text to read before you open again. **Cancel** or `Esc` closes the preview (not while it opens or prepares).
-  - **Muted (N)** (folded) lists muted Cases with "Muted for N more days", **Reason:**, "Lifts by itself if its rate doubles" and **Unmute** (`atlas_case_unmute`). **Closed (N)** (folded) lists Resolved, Auto-retired, Verified (with its result) and Unverifiable Cases, without buttons.
-  - Reloading the list (**Refresh**, or after a mute) closes an open preview or draft only when its Case changed or left the list. **Mute 30d** and **Unmute** stay pressed until the list has reloaded.
+  - **Muted** lists muted Cases with "Muted for N more days", **Reason:**, "Lifts by itself if its rate doubles" and **Unmute** (`atlas_case_unmute`). **Closed** lists resolved, auto-retired, verified and unverifiable Cases.
+  - Reloading the list (**Refresh**, or after a mute) closes an open preview or draft only when its Case changed or left the list. **Mute 30 days** and **Unmute** stay pressed until the list has reloaded.
   - `Tab` / `Shift+Tab` move between these buttons and a card's evidence chips (with an open Evidence panel, its **Close** and **Show more** right after them; inside an open preview or draft, between its own), and `Enter` or `Space` presses the focused one. The focus stays on its Case when the list reloads or reorders, and drops if that Case is gone.
 - The legacy weekly curator report (`curator_report`), routing telemetry, curator inventory, and learned instruction rules (`rule_*` / Rules Hygiene) are retired in favor of Loop v4 Fixes and **Settings → Instructions**.
 
@@ -3390,6 +3402,12 @@ Atlas's former **Instructions & Skills** tab moved to **Settings → Instruction
 - **Skills:** one list ([Skills](#skills)) with filter pills (**All** | **Deckhand** | **Native** | **Atlas learned** | **Shadowed** | **Stale** | **Archived**), plus **Adopt all native (N)…** (`skills_adopt_all`, confirmed in the detail pane, **Adopt N native skills**, with an optional **Archive the native copies** toggle that also cleans up their verified symlinks; symlinked items stay copy-only automatically) and **Sync updated files (N)** (`skills_trust_all`) when multi-file skills have untrusted or changed sibling assets. A Deckhand skill's detail shows **Created by** (**You** or **Atlas**), **Status** (`active` / `draft` / `stale` / `archived`), **Uses**, multi-file asset badges with **Sync updated files** (`skill_trust_assets`, supporting both user-owned and explicitly trusted Atlas-authored multi-file skills; untrusted sibling files are never exported), **Harnesses** toggles (**All**, **pi**, **Claude**, **Codex**, **Agy**, **Copilot**), a **Projects** button (`Projects: All projects ▾`, `Projects: <project> ▾`, `Projects: <a>, <b> ▾` or `Projects: N projects ▾`; a scope that can't be read shows **Scope unreadable** and asks you to pick it again) opening a searchable, scrollable floating multi-project checklist picker (quick **All projects** and **Only `<focused>`** preset chips; one entry per repository, its worktrees folded in and folders that no longer exist left out unless already selected; fuzzy search with no 12-row cap, currently selected projects pinned first so moved/missing paths stay removable, and **Cancel** / **Apply** via `skill_set_scope`), shadowed-skill warnings (flagging when a native skill shadows a Deckhand skill), **Activate**, **Open in editor** (its `SKILL.md`, behind Settings), and **Delete…** (local Mac user only; asks in the skill's header, then moves an unlocked skill to **Archived**). Archived Deckhand skills are hidden from the other filters and shown under **Archived** (showing `Archived (N)` when non-empty) with **Restore** (`skill_write` `op = "unarchive"`) and **Delete permanently…** (`skill_purge`, which can't be undone). **Archived** also lists skills removed into Deckhand's backups (`skill_remove`, Deckhand or native), with **Restore** (`adoption_restore`, never overwriting) and **Delete permanently…** (`adoption_purge`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (the **Native** filter, each **Native · <harness>**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Open SKILL.md**, non-destructive **Adopt…** (`skill_adopt`, with target **Scope** selection — **All projects**, **Only `<focused>`**, or projects picked in the floating multi-select project picker (**Done** commits, **Cancel** / `Esc` leaves the current scope unchanged) — offering **Adopt as `<slug>-imported`** if a skill with that name already exists in Deckhand, plus optional native archival), and on writable native skills (`can_remove: true`) inline-confirmed **Delete…** (`skill_remove`, kept as a backup that **Archived** lists; for a direct symlink only the link goes, never its target; read-only Copilot, `antigravity/profiles/`, and symlinked parent directories are never removable). - **Runtime Policies & Guardrails:** cross-harness loop-breakers and vetted `command_guard` rules with **Enable** / **Disable** and **Undo** in the policy's header, 7-day shadow summaries, and **Check past sessions for loops** (see [Policies & guardrails](#policies--guardrails)). 
 #### Mods (in Settings)
 Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses & Accounts → Harness overlays** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
+
+#### Controls
+Use **Learning paused** or **Mods paused** to pause either one. You can pause from a paired
+browser or phone, but resume only at the Mac. The badges show the current safety dials for Mods,
+Memory and Skills. **Check integrity** checks the change ledger. The same controls appear at the
+top of **Ship's Log**.
 
 #### Ship's Log (Activity & Audit)
 Live meters and audit history; the switches, Safety Dials, and Atlas learning model (**Atlas learning model…** in the palette; `set_atlas_model` / `set_review_model`, with an optional `set_investigator_model` override) live in **Settings → Atlas & Learning** (**Configure in Settings →**). It shows the 7-day Undo Rate vs. 30% auto-pause breaker, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can pause and undo, while resuming and changing dials remain local-Mac-only), **Adopted & Removed Files & Skills** (`adoption_list` / `adoption_restore`, showing archived adoptions and removed Deckhand or native skills with **Restore** for removed items, **Restore original** and inline-confirmed **Restore & remove Deckhand copy** for adoptions, and an inline **Overwrite & Restore** prompt if a file was recreated at the original path), **Dismissed Suggestions** (with **Restore**), and the unified **Change Log** with **Filter** chips by kind (All, memory, rules & prompts, skill, policy, mod; `ledger_list` `kind`; switching chips clears the list until the new one loads, and a failed load shows its error; "No recorded changes yet." means a list that loaded and is empty), one-click **Undo** (`ledger_undo`), **Undo since:** **Last 1h**, **Last 24h** or **Last 7d** (asks inline first, "Undo every tracked change since <time>? This includes your own edits to instructions, policies, skills and subagent profiles, and can't be redone.", then **Confirm Undo** runs `ledger_undo` with `since_ts`; the toast says how many changes were undone and how many were skipped, or "Nothing to undo in <window>"), and **Check Integrity** (`ledger_check`).
@@ -4008,7 +4026,7 @@ Deckhand connection") and write nothing.
 
 ## Notifications
 
-The bell (**Notifications** on The Bridge) collects what happened in sessions you were **not looking at**:
+The bell (right-click **New…** on The Bridge and choose **Notifications**) collects what happened in sessions you were **not looking at**:
 
 | Entry | When |
 |---|---|
@@ -4073,7 +4091,7 @@ The bell (**Notifications** on The Bridge) collects what happened in sessions yo
 
 ### The palette (⌘K)
 
-Press ⌘K (or **Search** on The Bridge) and type: it searches actions, open tabs, sessions (the
+Press ⌘K (or right-click **New…** on The Bridge and choose **Search**) and type: it searches actions, open tabs, sessions (the
 selected project's and every open one) and projects, and remembers what you ran recently. ↑/↓ or
 Tab move, Enter runs, ⌘1–⌘9 runs a numbered row, Esc closes. ⌘P opens it in file mode: the
 current project's files, opened or not (folders like `.git`, `node_modules` and `build` are
@@ -4294,7 +4312,7 @@ pi's), as at the Mac. When the session's agents publish panels (pi's, or a Claud
 Subagents and Background) or open action items, the panels button in the session's bar shows how
 many and opens them in a sheet, kept up to date; folding one there doesn't fold it at the Mac.
 **Atlas** opens full screen with its sections as a strip of short names (**Chat**, **Inbox**,
-**Insights**, **Memory**, **Log** for the Ship's Log, **Tools**, **Mods**, **Jobs**);
+**Cases**, **Memory**, **Log** for the Ship's Log, **Controls**, **Tools**, **Mods**, **Jobs**);
 its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
 phone's own: opening or closing it never switches to or leaves Atlas at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the

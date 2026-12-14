@@ -3,13 +3,12 @@
 --   Inbox: the active cards (fix_brief, policy, customization): Approve, Dismiss, Dismiss and
 --     never suggest again, Preview, and Undo of the last approval (its ledger change). Every other
 --     kind is a retired legacy card (#619-#621): it says so and can only be dismissed;
---   Insights: Cases (open, muted, closed) with Investigate, Mute, Unmute, Resolve, Draft issue and
---     the Fix Session preview (ordinary, and in an isolated worktree at this Mac), and Loop v4
---     Findings with the actions the core lists for each;
+--   Cases: open, muted and closed cases with Investigate, Mute, Unmute, Resolve, Draft issue and
+--     Preview Fix Session, followed by Findings with the actions the core lists for each;
 --   Memory: the recall and cross-project switches, the newest notes (a search narrows them),
 --     Remember, lock and unlock, and Rebuild of the search index;
---   Ship's Log: the ledger's changes (Activity & Audit) with who made each and its Undo, the
---     learning and mods pause, the integrity check, and adoptions with Restore;
+--   Ship's Log: ledger changes with who made each and its Undo, and adoptions with Restore;
+--   Controls (also in Ship's Log): learning and mods pauses, safety dials and Check integrity;
 --   Tools & Instructions: deckhand.instructions, deckhand.tools and deckhand.templates;
 --   Mods: each mod's state with Approve, Disable, Revert and Reload;
 --   Jobs: deckhand.jobs.
@@ -154,8 +153,8 @@ local function case_row(p, st, c)
 				on_press = deck.act("atlas_investigate", {case_id = c.id})},
 			open and not c.breakage and ui.button{key = "mute", h = 27, pad = {0, 8}, label = "Mute 30 days", disabled = web, on_press = deck.act("atlas_case_mute", {case_id = c.id, days = 30})},
 			c.muted and ui.button{key = "unmute", h = 27, pad = {0, 8}, label = "Unmute", disabled = web, on_press = deck.act("atlas_case_unmute", {case_id = c.id})},
-			c.group ~= "closed" and ui.button{key = "resolve", h = 27, pad = {0, 8}, label = "Close", disabled = web, on_press = deck.act("atlas_case_resolve", {case_id = c.id})},
-			c.fix_session and ui.button{key = "fix", h = 27, pad = {0, 8}, label = "Open fix session…", bg = "sel", fg = "hi", on_press = deck.act("atlas_fix_session_preview", {case_id = c.id})},
+			c.group ~= "closed" and ui.button{key = "resolve", h = 27, pad = {0, 8}, label = "Resolve", disabled = web, on_press = deck.act("atlas_case_resolve", {case_id = c.id})},
+			c.fix_session and ui.button{key = "fix", h = 27, pad = {0, 8}, label = "Preview Fix Session", bg = "sel", fg = "hi", on_press = deck.act("atlas_fix_session_preview", {case_id = c.id})},
 			c.fix_isolated and ui.button{key = "fix_isolated", h = 27, pad = {0, 8}, label = "Preview in worktree…", fg = "hi", on_press = deck.act("atlas_fix_session_preview", {case_id = c.id, isolate = true})},
 			ui.button{key = "issue", h = 27, pad = {0, 8}, label = "Draft issue", on_press = deck.act("atlas_case_issue_draft", {case_id = c.id})},
 			here_only(web)))

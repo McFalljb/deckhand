@@ -708,6 +708,26 @@ test("native recovery, confirmation and browser controls have a token-independen
   assert.doesNotMatch(focus[2], /var\(/);
 });
 
+test("renderer: bundled icons have vectors and status tones keep their wire identity", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const names = ["branch", "refresh", "new_file", "new_folder", "compose", "file_package", "sort", "eye", "eye_off",
+      "sidebar_left", "sidebar_right", "split_right", "split_down", "sliders", "deck", "clock", "bell", "folder_open",
+      "file_agent", "file_doc", "file_code", "file_shell", "mark_idle", "mark_exited", "collapse_all", "reveal",
+      "harness_agy", "harness_copilot", "info", "unknown"];
+    const icons = names.map((key, i) => ({ id: `0x${(i + 2).toString(16)}`, p: "0x1", k: "icon", key, i: key, s: { tone: 5 + i % 5 } }));
+    const m = groupTree();
+    m.nodes = [{ id: "0x1", k: "column", key: "root", c: icons.map((n) => n.id) }, ...icons];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    const paths = root.all("uit-icon").map((svg) => svg.find((e) => e.localName === "path")?.getAttribute("d"));
+    assert.equal(paths.length, names.length);
+    for (const tone of [5, 6, 7, 8, 9]) assert.equal(root.one(`uit-tone-${tone}`)?.getAttribute("data-icon"), names[tone - 5]);
+    for (const [i, path] of paths.slice(0, -1).entries()) assert.ok(path && path !== paths.at(-1), names[i]);
+  });
+});
+
 test("renderer: stock dynamic keys supply icons without replacing explicit icons", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
@@ -946,7 +966,7 @@ test("every uit- class in web/src/uitree is defined in uitree.css, with every dy
   }
   for (const k of NODE_KIND_NAMES.filter((k) => k !== "none" && k !== "native")) if (!defined.has(`uit-k-${k}`)) missing.push(`.uit-k-${k}`);
   for (const k of NATIVE_KIND_NAMES.filter((k) => k !== "none")) if (!defined.has(`uit-native-${k}`)) missing.push(`.uit-native-${k}`);
-  for (const f of ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "w-1", "w-2", "w-3", "m-1", "m-2", "m-3", "insp-collapsed", "insp-peek", "insp-expanded", "p-desktop", "p-compact"]) if (!defined.has("uit-" + f)) missing.push(".uit-" + f);
+  for (const f of ["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "tone-6", "tone-7", "tone-8", "tone-9", "w-1", "w-2", "w-3", "m-1", "m-2", "m-3", "insp-collapsed", "insp-peek", "insp-expanded", "p-desktop", "p-compact"]) if (!defined.has("uit-" + f)) missing.push(".uit-" + f);
   for (const c of ["primary", "danger", "on", "add", "del", "noted", "done"]) if (!defined.has(c)) missing.push("." + c);
   assert.deepEqual(missing, []);
   assert.match(css, /prefers-reduced-motion: reduce/);

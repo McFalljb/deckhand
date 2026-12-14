@@ -165,6 +165,7 @@ serve_main :: proc(args: []string) -> int {
 		core.claude_disk_launching = true
 		core.persist_load(false)
 		core.claude_disk_launching = false
+		core.doc_journal_scan() // unsaved documents' recovery copies from a crash (doc_journal.odin)
 	}
 	core.machines_reachable_grant_take() // Linux: an install over ssh let other machines connect (machine_install.odin)
 	core.machines_load() // other machines over SSH (machines.odin): links start at the loop's first turn

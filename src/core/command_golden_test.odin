@@ -155,6 +155,11 @@ cg_sample :: proc(i, seed: int) -> Command {
 			c.args = seed == 1 ? `{"k":[1,"two"]}` : `{"secret":"pw"}`
 		case Mod_Exec:
 			c.env = seed == 1 ? `{"K":"v"}` : `{"TOKEN":"pw"}`
+		case Doc_Edit:
+			// one key each: the parser re-marshals each op, and an object's keys have no order
+			ops := make([]string, 2, context.temp_allocator)
+			ops[0], ops[1] = `{"at":1}`, seed == 1 ? `{"ins":"x"}` : `{"ins":"é"}`
+			c.ops = ops
 		case App_Input:
 			// one key each: the parser re-marshals each event, and an object's keys have no order
 			ev := make([]string, 2, context.temp_allocator)

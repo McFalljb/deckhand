@@ -35,6 +35,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:mem/virtual"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import jg "../jsonguard"
@@ -84,6 +85,15 @@ UI_ROLE_NAMES := [?]string {
 UI_ACTION_KIND_NAMES := [?]string{"core", "native", "intent", "mod"}
 UI_ACTION_INTENT :: u8(2)
 UI_VIEW_KIND_NAMES := [?]string{"", "tab", "doc"}
+// The functions on ui, deck, deck.ui, deck.actions and deck.timer beside the node constructors
+// (ui_setup_cb registers deck.ui's from this list; ui/api.lua lists the same: api_contract_test).
+UI_FUNCTION_NAMES := [?]string{"slot", "use", "component", "intent"}
+UI_DECK_NAMES := [?]string{"log", "act", "exec"}
+UI_DECK_UI_NAMES := [?]string{"extend", "replace", "layout", "theme", "command", "keybinding", "inspect", "restore", "choose"}
+UI_DECK_ACTIONS_NAMES := [?]string{"dispatch", "list", "applicable"}
+UI_DECK_TIMER_NAMES := [?]string{"after"}
+// The fields of ui.component{} the host reads (api = the API revision the component was written for).
+UI_COMPONENT_FIELDS := [?]string{"id", "slot", "order", "api", "select", "render", "compact", "state", "intents"}
 // The ui.* constructors that make a node of that kind (ui.slot, ui.use, ui.component and
 // ui.intent are their own).
 UI_NODE_CTORS := [?]uiir.Node_Kind {
@@ -106,6 +116,10 @@ UI_Config :: struct {
 	effect_fn:        UI_Effect_Fn,
 	query_fn:         UI_Query_Fn,
 	log_fn:           Log_Fn,
+	// The bundled package's VM: only it may read the deck.ui.inspect() snapshot (every provider's
+	// components and diagnostics) or pin a conflict's winner (deck.ui.choose): a mod cannot read
+	// the others or choose itself.
+	trusted:          bool,
 }
 
 // Load-time registrations (owned strings; provider and file of the module that made them).
@@ -620,10 +634,24 @@ ui_keybinding_cb :: proc "c" (L: ^State) -> c.int {
 
 // deck.ui.inspect(node_key | component_id) -> {id, component, provider, source, bounds, focus,
 // overflow, generation, diag} or nil. Read-only, but not in select/render (they stay pure).
+// deck.ui.inspect() (no argument; the bundled VM only) -> the authoring snapshot {components,
+// conflicts, diagnostics, broken, themes, active_theme, safe_mode}: in select (the host records
+// it as a dependency, like a deck.view selector) or an intent, never in render.
 @(private = "file")
 ui_inspect_cb :: proc "c" (L: ^State) -> c.int {
 	ui_check_budget(L)
 	vm := ui_vm_of(L)
+	if lua_type(L, 1) == LUA_TNONE || lua_type(L, 1) == LUA_TNIL {
+		if !vm.cfg.trusted do return ui_raise(L, "deck.ui.inspect(): the snapshot is for bundled components only")
+		if vm.phase == .Render || vm.phase == .Load do return ui_raise(L, "deck.ui.inspect(): not in %s (read it in select)", UI_PHASE_NAMES[vm.phase])
+		if vm.cfg.query_fn == nil {
+			lua_pushnil(L)
+			return 1
+		}
+		context = runtime.default_context()
+		if !ui_push_json(L, vm.cfg.query_fn(vm.cfg.ud, "snapshot", "")) do lua_pushnil(L)
+		return 1
+	}
 	if vm.phase == .Select || vm.phase == .Render do return ui_raise(L, "deck.ui.inspect: not in %s (it must stay pure)", UI_PHASE_NAMES[vm.phase])
 	q := ui_arg_str(L, 1, "deck.ui.inspect")
 	if vm.cfg.query_fn == nil {
@@ -645,6 +673,28 @@ ui_restore_cb :: proc "c" (L: ^State) -> c.int {
 	id := ui_arg_str(L, 1, "deck.ui.restore")
 	context = runtime.default_context()
 	if vm.cfg.query_fn != nil do vm.cfg.query_fn(vm.cfg.ud, "restore", id)
+	return 0
+}
+
+// deck.ui.choose(component_id, provider_id): the user's pick among competing replacements (an
+// intent's side effect, the bundled VM only); "" clears the pin, "deckhand" restores the default.
+@(private = "file")
+ui_choose_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_vm_of(L)
+	ui_effects_refused(L, "deck.ui.choose")
+	if !vm.cfg.trusted do return ui_raise(L, "deck.ui.choose: only the user (a bundled component) picks a winner")
+	id := ui_arg_str(L, 1, "deck.ui.choose")
+	provider, ok := lua_to_odin_string(L, 2)
+	if !ok || len(provider) > 256 do return ui_raise(L, "deck.ui.choose: argument 2 must be a provider id string")
+	context = runtime.default_context()
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"component":`)
+	write_json_string(&b, id)
+	strings.write_string(&b, `,"provider":`)
+	write_json_string(&b, provider)
+	strings.write_byte(&b, '}')
+	if vm.cfg.query_fn != nil do vm.cfg.query_fn(vm.cfg.ud, "choose", strings.to_string(b))
 	return 0
 }
 
@@ -810,22 +860,11 @@ ui_setup_cb :: proc "c" (L: ^State) -> c.int {
 	lua_createtable(L, 0, 10) // deck.ui
 	lua_pushinteger(L, uiir.API_REVISION)
 	lua_setfield(L, -2, "api")
-	lua_pushcfunction(L, ui_extend_cb)
-	lua_setfield(L, -2, "extend")
-	lua_pushcfunction(L, ui_replace_cb)
-	lua_setfield(L, -2, "replace")
-	lua_pushcfunction(L, ui_layout_cb)
-	lua_setfield(L, -2, "layout")
-	lua_pushcfunction(L, ui_theme_cb)
-	lua_setfield(L, -2, "theme")
-	lua_pushcfunction(L, ui_command_cb)
-	lua_setfield(L, -2, "command")
-	lua_pushcfunction(L, ui_keybinding_cb)
-	lua_setfield(L, -2, "keybinding")
-	lua_pushcfunction(L, ui_inspect_cb)
-	lua_setfield(L, -2, "inspect")
-	lua_pushcfunction(L, ui_restore_cb)
-	lua_setfield(L, -2, "restore")
+	deck_ui_cbs := [len(UI_DECK_UI_NAMES)]CFunction{ui_extend_cb, ui_replace_cb, ui_layout_cb, ui_theme_cb, ui_command_cb, ui_keybinding_cb, ui_inspect_cb, ui_restore_cb, ui_choose_cb}
+	for name, i in UI_DECK_UI_NAMES {
+		lua_pushcfunction(L, deck_ui_cbs[i])
+		lua_setfield(L, -2, strings.clone_to_cstring(name, context.temp_allocator))
+	}
 	ui_proxy(L)
 	lua_setfield(L, deck, "ui")
 
@@ -1111,6 +1150,40 @@ ui_vm_module_strings :: proc(vm: ^UI_VM, module, field: string, allocator := con
 		lua_pop(L, 1)
 	}
 	return out, true
+}
+
+// The names of the functions a module finds on one of the API tables ("ui", "deck", "deck.ui",
+// "deck.actions", "deck.timer"): every key of the table behind the read-only proxy whose value is
+// a function, sorted (allocator's). What is really registered, for api_contract_test.
+ui_vm_api_functions :: proc(vm: ^UI_VM, table: string, allocator := context.allocator) -> (out: []string, ok: bool) {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	// the proxy on the top -> the table behind it (its metatable's __index)
+	backing :: proc(L: ^State) -> bool {
+		if lua_type(L, -1) != LUA_TUSERDATA || lua_getmetatable(L, -1) == 0 do return false
+		lua_pushstring(L, "__index")
+		return lua_rawget(L, -2) == LUA_TTABLE
+	}
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_BASE)
+	parts := strings.split(table, ".", context.temp_allocator)
+	for p in parts {
+		lua_push_odin_string(L, p)
+		lua_rawget(L, -2)
+		if !backing(L) do return nil, false
+	}
+	t := lua_gettop(L)
+	names := make([dynamic]string, allocator)
+	lua_pushnil(L)
+	for lua_next(L, t) != 0 {
+		if lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TFUNCTION {
+			s, _ := lua_to_odin_string(L, -2)
+			append(&names, strings.clone(s, allocator))
+		}
+		lua_pop(L, 1)
+	}
+	slice.sort(names[:])
+	return names[:], true
 }
 
 ui_vm_component_info_free :: proc(info: ^UI_Component_Info, allocator := context.allocator) {

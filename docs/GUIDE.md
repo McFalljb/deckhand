@@ -5224,6 +5224,20 @@ capability bitset (`display`, `read_state`, `focus`, `send_text`, `run_process`,
   [`examples/mods/git-fetch-all`](../examples/mods/git-fetch-all/) (palette: **Git fetch all
   projects**, results in a panel).
 
+### Lua UI components and Edit UI
+
+Mods and you can change the interface itself with Lua UI components: extend a slot with a new
+component, override a stock one (`<data_dir>/ui/overrides/<component id>.lua`) or replace it
+(`deck.ui.replace`), and add themes. A mod's components live in `<data_dir>/mods/<id>/ui/`.
+**Edit UI** lists every component, who provides it and its status (Bundled, Modified, Added,
+Conflict, Error), filters by component or provider, opens a component's source in the editor,
+makes an editable copy of a stock one, and reloads. When two mods replace the same component,
+neither applies until you pick one in its **Conflict Chooser** (or **Restore default**). A file
+with an error, or written for another UI API revision, is left out with its exact error, file and
+line, the stock component stands in, and the file itself is never changed. From a browser, the
+actions on this Mac's files are off ("At your Mac"). The reference is
+[UI-API.md](UI-API.md); the examples are in [`examples/mods`](../examples/mods/).
+
 ## Coming soon
 
 Planned; this guide covers each once it ships:

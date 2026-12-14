@@ -9,7 +9,8 @@
 --     state (confirmed_loaded, pending_reload, restart_required, externally_managed, unavailable).
 -- Filter by kind and by harness (the capability matrix says which harness can turn a kind on).
 -- Claude Code's own MCP servers say Claude manages them, and a pi extension's switch is
--- set_pi_extension (Settings' switch), not a catalog default.
+-- set_pi_extension (Settings' switch), not a catalog default; from a browser (web) that switch is
+-- off with "At your Mac" (set_pi_extension is User_Here), as in Settings.
 -- Every change is one ledger change: Undo takes the last one back (ledger_undo). Compare shows
 -- every workspace side by side; Trace shows how one tool resolved, step by step.
 
@@ -61,9 +62,11 @@ local function native_global(p, t, r)
 	if string.sub(t.id, 1, 10) == "extension:" then
 		local on = p.exts[t.name]
 		if on == nil then on = r.on == true end
-		return ui.row{key = "controls", gap = 4,
-			ui.toggle{key = "default", label = "On for new pi tabs", on = on, on_toggle = deck.act("set_pi_extension", {name = t.name, on = not on})},
-		}
+		-- set_pi_extension is this Mac's user's only (User_Here): off from a browser, saying so
+		return N(ui.row, {key = "controls", gap = 4, align = "center"},
+			ui.toggle{key = "default", label = "On for new pi tabs", on = on, disabled = p.web,
+				on_toggle = deck.act("set_pi_extension", {name = t.name, on = not on})},
+			p.web and ui.text{key = "here", "At your Mac", tone = "muted"})
 	end
 	return nil
 end
@@ -229,6 +232,7 @@ return ui.component{
 			items = c.items or {}, error = c.error, caps = t.caps or {}, adapters = t.adapters or {},
 			compare = t.compare or {}, undo = t.undo or {}, exts = exts,
 			project = type(t.project) == "table" and t.project or nil,
+			web = (v.client or {}).platform == "web",
 		}
 	end,
 	render = function(p, st, ctx) return body(p, st, false) end,

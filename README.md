@@ -183,6 +183,7 @@ Deckhand is an active, fast-moving project. Expect rough edges and occasional fo
 | [CLAUDE-TABS.md](docs/CLAUDE-TABS.md) | Claude Code tabs, bundled plugin, and multi-account setup. |
 | [CODEX.md](docs/CODEX.md) | Codex tabs, per-run tools, accounts, and limits. |
 | [BROWSER.md](docs/BROWSER.md) | Built-in Chromium tabs, Annotate/comment mode, and agent browser control. |
+| [UI-API.md](docs/UI-API.md) | The Lua UI API: components, extending and replacing the interface, conflicts, protected boundaries, broken-file recovery, and Edit UI. |
 | [PROTOCOL.md](docs/PROTOCOL.md) | Local control socket: commands, schemas, state, events, mods, and limits. |
 | [PERSISTENCE.md](docs/PERSISTENCE.md) | Everything Deckhand stores and restores (workspace, ledger, memory index, metrics, mods, overlays). |
 | [TAB-PROTOCOL.md](docs/TAB-PROTOCOL.md) | How an external program embeds as an App tab (draft). |

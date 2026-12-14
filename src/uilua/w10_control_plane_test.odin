@@ -530,6 +530,38 @@ w10_tool_library :: proc(t: ^testing.T) {
 	narrow_enough(t, &h.profiles[1].tree, "tools")
 }
 
+// W10 R2 P2: a pi extension's global switch is set_pi_extension (User_Here): from a browser it is
+// off with "At your Mac", as Settings' this_mac_only rows; at the Mac it works.
+@(test)
+w10_tools_extension_switch_is_this_mac_only :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) {
+		pkg: Package
+		h: Host
+		if w10_start(t, &h, &pkg, "deckhand.tools") {
+			delete(h.platform)
+			h.platform = strings.clone(platform)
+			testing.expect(t, host_reload(&h, &pkg), "reload") // a new generation reads deck.view.client afresh
+			press(t, &h, 0, find_in(&h.profiles[0].tree, "scope", "global"), "library")
+			tr := &h.profiles[0].tree
+			testing.expect_value(t, uiir.uiir_check(tr), "")
+			sw := find_in(tr, "tool:extension:guardrails", "default")
+			testing.expectf(t, sw != 0 && tr.nodes[sw].kind == .Toggle, "%s: the extension's switch", platform)
+			web := platform == "web"
+			if sw != 0 do testing.expectf(t, (.Disabled in tr.nodes[sw].flags) == web, "%s: disabled only from a browser", platform)
+			testing.expectf(t, has(texts_in(tr, "tool:extension:guardrails", "here"), "At your Mac") == web, "%s: the hint only from a browser", platform)
+			// a catalog default (not User_Here) stays on in both
+			other := find_in(tr, "tool:prompt:fix", "default")
+			testing.expectf(t, other != 0 && .Disabled not_in tr.nodes[other].flags, "%s: a catalog default is not this Mac only", platform)
+			if !web {
+				press(t, &h, 0, sw, "switch", "toggle")
+				testing.expectf(t, effect_has(&h, `"action":"set_pi_extension"`, `"name":"guardrails"`), "at the Mac the switch sends set_pi_extension: %v", h.effects[:])
+			}
+		}
+		host_destroy(&h)
+		package_destroy(&pkg)
+	}
+}
+
 @(test)
 w10_setup_templates :: proc(t: ^testing.T) {
 	pkg: Package

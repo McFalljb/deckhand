@@ -7,45 +7,80 @@
 -- (setup_sheet{open = false}). Reads deck.view.window.setup (the window's, while it is open: a
 -- browser never sets up this Mac) and .client.
 
-local function N(ctor, props, ...)
-	for i = 1, select("#", ...) do
-		local c = select(i, ...)
-		if c then props[#props + 1] = c end
-	end
-	return ctor(props)
-end
-
 local function folder(p, st)
 	if st.typed then return st.path end
 	if p.home ~= "" then return p.home end
 	return p.suggested
 end
 
-local function view(p, st)
+-- The OS home path isn't projected. Trust only Setup's detected suggestion for
+-- absolute paths; a workspace alone must be explicitly below ~, never ~ itself.
+local function choices(s, projects)
+	local paths, blocked = {}, {}
+	local function add(path)
+		if blocked[path] or path == s.home_dir or path:match("^~/Documents/*$") then return end
+		if not path:match("^~?/[^/]") then return end
+		for part in path:gmatch("[^/]+") do
+			if part == "." or part == ".." then return end
+		end
+		paths[#paths + 1], blocked[path] = path, true
+	end
+	for _, pr in ipairs(projects) do
+		if (pr.machine or 0) == 0 and pr.cwd and (pr.repo or pr.missing) then blocked[pr.cwd] = true end
+	end
+	add(s.suggested or "")
+	for _, pr in ipairs(projects) do
+		if (pr.machine or 0) == 0 and (pr.cwd or ""):match("^~/") then add(pr.cwd) end
+	end
+	return paths
+end
+
+local function view(p, st, compact)
 	local rows = {}
 	for _, h in ipairs(p.harnesses) do
-		rows[#rows + 1] = ui.row{key = "harness:" .. h.id, gap = 6, align = "center",
-			ui.text{key = "name", h.name, weight = "medium"},
+		rows[#rows + 1] = ui.row{key = "harness:" .. h.id, gap = 9, h = 29,
+			ui.icon{key = "icon", name = "harness_" .. h.id, fg = h.installed and "hi" or "muted"},
+			ui.text{key = "name", h.name, weight = "medium", w = "grow"},
 			ui.badge{key = "state", h.installed and "Installed" or "Not installed", tone = h.installed and "done" or "muted"},
 		}
 	end
 	if #rows == 0 then rows[1] = ui.text{key = "none", "Looking for your agents…", tone = "muted"} end
 	local path = folder(p, st)
-	return N(ui.column, {key = "setup", gap = 8, pad = 8, role = "region", label = "Set up Deckhand"},
-		ui.text{key = "intro", "Deckhand runs pi, Claude Code, Codex, Antigravity and Copilot in tabs beside your shells.", wrap = true},
+	local ready = not p.web and path ~= ""
+	local options = {}
+	for _, candidate in ipairs(p.folders) do
+		if candidate ~= path then
+			options[#options + 1] = ui.menu_item{key = "path:" .. #options, label = candidate, icon = "folder", h = 28, clip = true,
+				on_press = ui.intent("path", {value = candidate})}
+		end
+	end
+	return ui.column{key = "setup", w = compact and "grow" or 504, gap = 11, role = "region", label = "Set up Deckhand",
+		ui.text{key = "intro", "Choose where Deckhand keeps your work and check which agents are ready.", tone = "muted", wrap = true},
+		-- Layout-only containers leave folder and found directly addressable by their original paths.
+		ui.column{key = "", gap = 7, pad = 12, bg = "rail", border = "line", radius = "radius.md",
+			ui.row{key = "", gap = 6,
+				ui.text{key = "folder_title", "Main folder", weight = "semibold", w = "grow"},
+				#options > 0 and ui.button{key = "pick", label = st.picking and "Cancel" or "Pick…", icon = "folder_open", h = 28, fg = "hi",
+					bg = "pop", radius = "radius.md", disabled = p.web, on_press = ui.intent("pick")} or false,
+			},
+			ui.text{key = "folder_hint", "Deckhand creates folders for sessions, jobs, memory, Atlas and chats here.", tone = "muted", wrap = true},
+			ui.field{key = "folder", value = path, placeholder = "~/Notes", bg = "bg_field", w = "grow", h = 32, disabled = p.web,
+				on_change = ui.intent("path"), on_submit = ui.intent("finish", {found = path})},
+			st.picking and #options > 0 and ui.scroll{key = "choices", max_h = 112, ui.menu{key = "paths", table.unpack(options)}} or false,
+			(not st.typed and p.home == "" and p.why ~= "") and ui.text{key = "found", "Found: " .. p.why, tone = "secondary", wrap = true} or false,
+		},
 		ui.text{key = "agents_title", "Agents on this Mac", weight = "semibold"},
-		ui.column{key = "agents", gap = 2, role = "list", table.unpack(rows)},
-		ui.text{key = "folder_title", "Main folder", weight = "semibold"},
-		ui.text{key = "folder_hint", "sessions/, jobs/, memory/, atlas/ and chats/ live here (made if missing)", tone = "muted", wrap = true},
-		ui.field{key = "folder", value = path, placeholder = "~/Notes", on_change = ui.intent("path"), on_submit = ui.intent("finish", {found = path})},
-		(not st.typed and p.home == "" and p.why ~= "") and ui.text{key = "found", "Found: " .. p.why, tone = "secondary", wrap = true},
-		p.web and ui.text{key = "web", "Set up Deckhand at the Mac it runs on", tone = "muted"},
+		ui.column{key = "agents", gap = 2, pad = {7, 12}, bg = "rail", border = "line", radius = "radius.md", role = "list", table.unpack(rows)},
+		p.web and ui.text{key = "web", "Set up Deckhand at the Mac it runs on", tone = "muted"} or false,
 		ui.row{key = "buttons", gap = 6,
-			-- (its args stay the same while the user types: a click right after typing is never stale)
-			ui.button{key = "finish", label = "Finish", disabled = p.web or path == "",
+			ui.button{key = "skip", label = "Skip", tone = "secondary", h = 29, on_press = deck.act("setup_sheet", {open = false})},
+			ui.spacer{key = "gap", w = "grow"},
+			-- A click right after typing uses the field's latest draft, not a stale render.
+			ui.button{key = "finish", label = "Finish", disabled = not ready, h = 32, weight = "semibold", pad = {0, 15},
+				bg = ready and "hi" or "rail", fg = ready and "text_on_accent" or "muted", radius = "radius.md",
 				on_press = ui.intent("finish", {found = p.home ~= "" and p.home or p.suggested})},
-			ui.button{key = "skip", label = "Skip", on_press = deck.act("setup_sheet", {open = false})},
-		})
+		},
+	}
 end
 
 return ui.component{
@@ -53,13 +88,15 @@ return ui.component{
 	state = {schema = 1, defaults = {path = "", typed = false}},
 	select = function(v)
 		local s = (v.window or {}).setup or {}
-		return {harnesses = s.harnesses or {}, home = s.home_dir or "", suggested = s.suggested or "", why = s.why or "",
+		local folders = choices(s, (v.workspaces or {}).items or {})
+		return {folders = folders, harnesses = s.harnesses or {}, home = s.home_dir or "", suggested = s.suggested or "", why = s.why or "",
 			web = (v.client or {}).platform == "web"}
 	end,
 	render = function(p, st) return view(p, st) end,
-	compact = function(p, st) return view(p, st) end,
+	compact = function(p, st) return view(p, st, true) end,
 	intents = {
-		path = function(st, a) st.path, st.typed = a.value or "", true end,
+		pick = function(st) st.picking = not st.picking end,
+		path = function(st, a) st.path, st.typed, st.picking = a.value or "", true, false end,
 		-- Enter in the field (its text) or Finish (the text the field last gave): the main folder set,
 		-- the sheet closed
 		finish = function(st, a)

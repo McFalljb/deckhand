@@ -31,57 +31,76 @@ local function matches(q, s)
 end
 
 local function results(p, st)
-	local out = {}
-	local function add(key, label, desc, act, disabled)
-		if #out < 40 and matches(st.query, label .. " " .. desc) then
-			out[#out + 1] = {key = key, label = label, desc = desc, act = act, disabled = disabled}
+	local out, projects, sessions = {}, {}, {}
+	local function add(key, label, group, icon, detail, act, shortcut, disabled)
+		if #out < 40 and matches(st.query, label) then
+			out[#out + 1] = {key = key, label = label, group = group, icon = icon, detail = detail, act = act, shortcut = shortcut, disabled = disabled}
 		end
 	end
+	for _, pr in ipairs(p.projects) do projects[pr.id] = (pr.name ~= "" and pr.name) or pr.label end
 	for _, s in ipairs(p.sessions) do
-		if not s.home then add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", deck.act("focus_session", {session = s.id})) end
+		sessions[s.id] = projects[s.project]
+		if not s.home then
+			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Sessions", "chat", sessions[s.id] or "Session",
+				deck.act("focus_session", {session = s.id}))
+		end
 	end
 	for _, d in ipairs(p.docs) do
-		add("file:" .. d.tab, (d.name ~= nil and d.name ~= "") and d.name or d.title, "Open file", deck.act("focus_tab", {tab_id = d.tab}))
+		add("file:" .. d.tab, (d.name ~= "" and d.name) or d.title, "Open files", "file", sessions[d.session], deck.act("focus_tab", {tab_id = d.tab}))
 	end
 	if p.live then
-		-- the window's actions: one that does not apply now is listed greyed
 		for _, a in ipairs(p.actions) do
-			local desc = "Action"
-			if (a.shortcut or "") ~= "" then desc = desc .. " · " .. a.shortcut end
-			if (a.detail or "") ~= "" then desc = desc .. " · " .. a.detail end
-			add("action:" .. a.id, a.title, desc, {action = a.id, kind = "native"}, a.enabled == false)
+			add("action:" .. a.id, a.title, "Actions", "play", a.detail, {action = a.id, kind = "native"}, a.shortcut, a.enabled == false)
 		end
 	else
-		for i, a in ipairs(DESK) do add("desk:" .. i, a.title, "Action", deck.act(a.action, a.args)) end
+		for i, a in ipairs(DESK) do add("desk:" .. i, a.title, "Actions", "play", nil, deck.act(a.action, a.args)) end
 	end
 	for _, a in ipairs(p.mod_actions) do
-		add("mod:" .. a.mod .. ":" .. a.id, a.title, "Mod · " .. a.mod, deck.act("mod.action", {mod_id = a.mod, action_id = a.id}))
+		add("mod:" .. a.mod .. ":" .. a.id, a.title, "Mods", "file_package", a.mod, deck.act("mod.action", {mod_id = a.mod, action_id = a.id}))
 	end
 	for _, pr in ipairs(p.projects) do
-		add("project:" .. pr.id, (pr.name ~= "" and pr.name) or pr.label, "Project", deck.act("select_project", {project_id = pr.id}))
+		add("project:" .. pr.id, projects[pr.id], "Projects", "folder", pr.cwd, deck.act("select_project", {project_id = pr.id}))
 	end
-	-- the project's files (open or not): open_file opens one (the core resolves the path)
 	for _, e in ipairs(p.entries) do
-		if not e.dir then add("path:" .. (e.rel or e.name), e.name, "File · " .. (e.rel or e.name), deck.act("open_file", {path = e.path})) end
+		if not e.dir then add("path:" .. (e.rel or e.name), e.name, "Files", "file", e.rel, deck.act("open_file", {path = e.path})) end
 	end
 	return out
 end
 
 local function view(p, st, compact)
-	local list = results(p, st)
-	local rows = {}
-	for _, r in ipairs(list) do
-		rows[#rows + 1] = ui.menu_item{key = r.key, label = r.label, desc = r.desc, disabled = r.disabled,
-			on_press = (not r.disabled) and ui.intent("run", {act = r.act}) or nil}
+	local rows, first, group = {}, nil, nil
+	for _, r in ipairs(results(p, st)) do
+		if not first and not r.disabled then first = r end
+		local selected = first == r
+		local hint = (r.shortcut or "") ~= "" and r.shortcut or (selected and "Enter" or nil)
+		-- Keep every result a direct, activatable child of results. Section labels don't
+		-- consume a result index or a keyboard stop.
+		rows[#rows + 1] = ui.menu_item{key = r.key, pad = {0, 1}, selected = selected, bg = "pop", disabled = r.disabled,
+			on_press = not r.disabled and ui.intent("run", {act = r.act}) or nil,
+			ui.column{key = "item", w = "grow",
+				group ~= r.group and ui.text{key = "section", r.group:upper(), weight = "medium", tone = "muted", pad = {9, 9, 5, 9}} or false,
+				ui.row{key = "row", gap = 10, pad = {7, 9}, bg = selected and "sel" or nil, radius = "radius.md",
+					ui.icon{key = "icon", name = r.icon, fg = selected and "hi" or "muted", disabled = r.disabled},
+					ui.column{key = "copy", w = "grow", gap = 2,
+						ui.text{key = "title", r.label, clip = true, weight = selected and "semibold" or nil},
+						(r.detail or "") ~= "" and ui.text{key = "detail", r.detail, clip = true, tone = "muted", disabled = r.disabled} or false,
+					},
+					hint and ui.badge{key = "hint", hint, tone = selected and "accent" or "muted", disabled = r.disabled} or false,
+				},
+			},
+		}
+		group = r.group
 	end
-	local first
-	for _, r in ipairs(list) do
-		if not r.disabled then first = r; break end
-	end
-	return ui.column{key = "palette", gap = 4, pad = 6, bg = "bg_elevated", border = "line", radius = "radius.md", role = "dialog",
-		ui.field{key = "query", value = st.query, placeholder = "Search actions, sessions, projects and files",
-			on_change = ui.intent("query"), on_submit = first and ui.intent("run", {act = first.act}) or nil},
-		#rows > 0 and ui.menu{key = "results", table.unpack(rows)} or ui.text{key = "empty", "Nothing matches", tone = "muted"},
+	return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or (p.live and 548 or 498), gap = 6, role = "region",
+		-- An unkeyed layout row keeps the field at deckhand.palette/query.
+		ui.row{key = "", gap = 9,
+			ui.icon{key = "search", name = "search", tone = "muted"},
+			ui.field{key = "query", value = st.query, placeholder = "Search sessions, files and actions", w = "grow", h = 34, bg = "bg_field",
+				on_change = ui.intent("query"), on_submit = first and ui.intent("run", {act = first.act}) or nil},
+			ui.badge{key = "esc", "Esc", tone = "muted"},
+		},
+		#rows > 0 and ui.scroll{key = "results", role = "menu", max_h = compact and 340 or 412, gap = 2, table.unpack(rows)}
+			or ui.text{key = "empty", "Nothing matches", pad = 12, tone = "muted"},
 	}
 end
 

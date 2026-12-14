@@ -94,6 +94,7 @@ core_handover_start :: proc(to: string) -> Result {
 	if to == CORE_PREVIOUS {
 		if w := core_use_previous_set(home_root); w != "" do return fail(w)
 	}
+	doc_journal_flush_all() // unsaved documents: the successor restores them from their journals (doc_journal.odin)
 	handover.to = strings.clone(path)
 	handover.formats = make([]string, len(c.snapshot))
 	for f, i in c.snapshot do handover.formats[i] = strings.clone(f)

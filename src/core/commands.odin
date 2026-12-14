@@ -771,6 +771,17 @@ Command :: union {
 	Fs_Copy_Done,
 	Restore_Path,
 	Find_Files,
+	// the core's documents (doc_service.odin, doc_journal.odin)
+	Doc_Open,
+	Doc_Edit,
+	Doc_Save,
+	Doc_Reload,
+	Doc_Keep,
+	Doc_Compare,
+	Doc_Undo,
+	Doc_Redo,
+	Doc_Close,
+	Doc_Recover,
 	// the Files tab (files.odin)
 	Set_Left_Tab,
 	Files_Expand,
@@ -1305,6 +1316,10 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	_, q4 := cmd.(Editor_State)
 	_, q5 := cmd.(List_Dir)
 	_, q6 := cmd.(Find_Files) // a project's paths: its caller's only, as list_dir
+	#partial switch _ in cmd {
+	case Doc_Open, Doc_Edit, Doc_Save, Doc_Reload, Doc_Keep, Doc_Compare, Doc_Undo, Doc_Redo, Doc_Close, Doc_Recover:
+		q3 = true // a document's text and edits: the caller's only (doc_service.odin); State.docs says what changed
+	}
 	return q1 || q2 || q3 || q4 || q5 || q6
 }
 
@@ -2812,6 +2827,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return {ok = true}, sent || renamed || panel_focused
 	case Open_File, Editor_State, Save_File, Goto_Line, Reload_File, Keep_Buffer, Diff_File, Set_Wrap, List_Dir, Create_File, Create_Dir, Rename_Path, Delete_Path, Reveal_In_Finder, Keep_Tab, Git_Head_Done, Git_Status_Done, File_List_Done, Fs_Copy, Fs_Copy_Done, Restore_Path, Find_Files:
 		return tab_host_apply(cmd, caller, request_id) // editor: the window hosts it (tabhost_route.odin)
+	case Doc_Open, Doc_Edit, Doc_Save, Doc_Reload, Doc_Keep, Doc_Compare, Doc_Undo, Doc_Redo, Doc_Close, Doc_Recover:
+		return doc_apply(cmd, caller) // the core's documents (doc_service.odin)
 	case Set_Left_Tab, Files_Expand, Files_Collapse_All, Files_Reveal, Set_Files_Filter, Set_Files_Hide_Ignored:
 		return files_apply(cmd, caller)
 	case List_Worktrees, Files_Set_Root, Worktree_Cleanup, Worktree_Cleanup_Done, Worktrees_Done:
@@ -3356,6 +3373,12 @@ same_target :: proc(a, b: Command) -> bool {
 	case Markdown_Follow:
 		y, ok := b.(Markdown_Follow)
 		return ok && x.tab_id == y.tab_id && x.url == y.url
+	case Doc_Reload:
+		y, ok := b.(Doc_Reload)
+		return ok && x.doc_id == y.doc_id
+	case Doc_Save:
+		y, ok := b.(Doc_Save)
+		return ok && x.doc_id == y.doc_id && x.rev == y.rev && x.overwrite_disk == y.overwrite_disk
 	case Changes_Discard: // parked with the listed path; the second question is its own entry
 		y, ok := b.(Changes_Discard)
 		return ok && x.tab_id == y.tab_id && x.path == y.path && x.status == y.status && x.second == y.second

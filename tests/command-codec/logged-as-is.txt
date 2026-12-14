@@ -81,6 +81,11 @@ Create_File.path
 Delete_Path.path
 Delete_Path.paths
 Describe.command
+Doc_Compare.against
+Doc_Open.path
+Doc_Recover.action
+Doc_Recover.journal_id
+Doc_Save.overwrite_disk
 File_List_Done.root
 Files_Collapse_All.root
 Files_Expand.path

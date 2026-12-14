@@ -19,15 +19,15 @@
 | ID | Package | Status | Evidence / Commit |
 |---|---|---|---|
 | W00 | Baseline, inventory, #577 check, worktree | **Done** | Clean worktree at `643a9c1d`; `./build.sh` green; 2378/2378 Odin unit tests pass (incl. `#577` tests); 137/137 web tests pass; `W00-INVENTORY.md` |
-| W01 | Architectural contracts, `src/uiir`, `src/surface_registry.odin` | **In progress** | `W01-ARCHITECTURE.md` complete; Lane 1A (`src/uiir`) + Lane 1B (`src/surface_registry.odin`) running |
-| W02 | Lua UI runtime (`src/lua_sandbox/ui_vm.odin`, `src/uilua`, `tools/deckhand-ui-host`, `src/core/ui_view.odin`, `src/core/ui_supervisor.odin`) | Pending | Wave 2A |
-| W03 | Transactional reload, rollback, pre-Lua recovery & diagnostics | Pending | Wave 2A |
+| W01 | Architectural contracts, `src/uiir`, `src/surface_registry.odin` | **In progress** | `W01-ARCHITECTURE.md` complete; W01-A `src/uiir` merged after R2 clean pass (`967d307c`, 13/13 tests); W01-B `src/surface_registry.odin` running |
+| W02 | Lua UI runtime (`src/lua_sandbox/ui_vm.odin`, `src/uilua`, `tools/deckhand-ui-host`, `src/core/ui_view.odin`, `src/core/ui_supervisor.odin`) | **In progress** | Wave 2 (`programmable-ide-uilua`) |
+| W03 | Transactional reload, rollback, pre-Lua recovery & diagnostics | **In progress** | Wave 2 (`programmable-ide-uilua`) |
 | W04 | Study 06 tokens/themes, native UI tree walker (`src/ui_tree.odin`), web/phone IR renderer (`web/src/uitree/`) | Pending | Wave 3A/3B |
 | W05 | Proof A: live Inspector section replacement, badge, broken reload recovery | Pending | Wave 3A |
 | W06 | Integrated desk proof: navigator, 2 tabs, split terminal/editor, Settings overlay, one-file user sidebar mod, desktop web (windowless + Linux), phone Inspector, perf/latency | Pending | Wave 3 |
-| W07 | Core-owned Document Service (`src/core/doc_*`), workspace/checkout IDs, IDE working sets, job owner vs run target | Pending | Wave 2B |
-| W08 | Harness capability matrix, unified tool catalog/resolver, instruction plans, live-synced Setup Templates (`src/core/setup_templates.odin`), fixture adapter proof | Pending | Wave 2C |
-| W08A | Delegated Agent Access D16 (`src/core/delegation.odin`, provenance, grouped undo, safety-dial migration) | Pending | Wave 2D |
+| W07 | Core-owned Document Service (`src/core/doc_*`), workspace/checkout IDs, IDE working sets, job owner vs run target | **Review R1 fixes** | `a7226c13` reviewed (R1 P1s found); fix lane running |
+| W08 | Harness capability matrix, unified tool catalog/resolver, instruction plans, live-synced Setup Templates (`src/core/setup_templates.odin`), fixture adapter proof | **Done** | Merged after R2 clean pass (`a84b70e7`, 1098/1098 core tests, fixture adapter proof) |
+| W08A | Delegated Agent Access D16 (`src/core/delegation.odin`, provenance, grouped undo, safety-dial migration) | **Review R1 fixes** | `8b2956cb` reviewed (R1 security P1s found); fix lane running |
 | W09 | Full Desk, IDE, Inspector, Palette, Notifications, Handoff, Onboarding, Skipper (native + desktop web + phone) | Pending | Wave 4A |
 | W10 | Control Plane: Settings overlay + inline shared editor, Instructions, Tool Library, Project Tools, Context, Setups, Agent Access | Pending | Wave 4B |
 | W11 | Automation: Atlas Control Center, Ship's Log, Jobs | Pending | Wave 4C |

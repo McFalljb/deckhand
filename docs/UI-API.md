@@ -26,6 +26,21 @@ code in another, so nothing a user or mod file does can change what a bundled co
 Selectors, intents, budgets (2 M instructions per render, 32 MiB per VM) and purity are those of
 the runtime: `select()` and `render()` may not act; only an intent may.
 
+**String patterns in the user and mod VM.** There, `string.find`, `string.match`,
+`string.gmatch` and `string.gsub` (and their method forms, `s:find(…)`) refuse, with an error
+naming the pattern and "UI module", any call that could backtrack for too long:
+
+- the subject is at most 64 KiB for a plain find (`plain = true`, or a pattern with no special
+  characters) and 16 KiB for a real pattern;
+- the pattern is at most 256 bytes, with at most 8 quantifiers (`*`, `+`, `-`, `?`);
+- a pattern whose worst case on that subject is quadratic or exponential (`.-.-.-x`, `a*a*a*b`,
+  nested scans) is refused. Linear scans pass: `%S+`, trims, `gsub("%s+", " ")`, and a scan up
+  to the literal that ends it (`(.-)\n`, `<(.-)>`) on text that has that literal. Such a scan
+  over a long stretch without it (a 10 KB line with no newline) is refused: for `find` and `match`
+  it is quadratic.
+
+The bundled VM is not wrapped; Lua's own step limit stays behind both.
+
 ## A minimal component
 
 ```lua

@@ -27,6 +27,7 @@ push to `main` and the rest nightly, so don't run the whole suite locally to sta
 |---|---|---|
 | Every change | `./build.sh test`, and `./build.sh scenes --changed` if it touches the app or a scene | test ~1–1.5 min; scenes ~0.5–2 min |
 | A change in `web/` (the browser client) | `cd web && npm run check`; `tests/web-smoke.py` after `./build.sh` if it touches the core's web side | seconds |
+| A change in `ui/`, `src/uiir`, `src/uilua`, `tools/deckhand-ui-host` or `web/src/uitree/` | `./build.sh test` (and `cd web && npm run check` for `web/`); one part alone: [The programmable UI](#the-programmable-ui). `ui/` and the UI host are app inputs, so `./build.sh scenes --changed` rebuilds for them | ~1 min |
 | A change in `tests/formal/` or modeled core/holder rules | `cd tests/formal && npm ci && npm test` (lockfile-pinned Z3 SMT proofs + Quint simulation + ITF trace replay + negative-control mutants) | ~4–10 s |
 | A scene failed | that scene by name: `./build.sh scenes NAME` (the log says the script line it stopped at) | its own time |
 | A change to an `@all` file (the build, `vendor/`, the runner) or a large refactor | `./build.sh scenes --all` | ~3 min + the build |
@@ -64,8 +65,8 @@ setting's opt-out). `--separate-core` forces a separate core and leaves out scen
 - `web`: the browser client's `npm run check` in `web/` (typecheck, unit tests, build; Node 22.18);
 - `pi`: `scripts/test-js.sh` on Ubuntu for every native PR and `main` push (browser fake-DOM + bundled `integrations/pi` tests), or `scripts/test-js.sh pi` for `integrations/pi/`-only pull requests;
 - `formal`: lockfile-pinned Z3 SMT proofs and Quint protocol specs (`cd tests/formal && npm ci && npm test` on Ubuntu, Node 22.18) when `tests/formal/**` or modeled core/holder subsystems change;
-- `unit build`, `unit (1/4 … 4/4)`, `unit checks`: what `./build.sh test` runs, split so that no macOS job takes more than about 2 minutes. Two `unit build` jobs run `./build.sh test build src` and `./build.sh test build src/core` (one unit-test binary each, the mod host and the signed hooks holder with the core's; cached vendor archives and `web/dist`; `tests/unit.py --build-only --package`). They pass the binaries, with the commit they were built from, to the four `unit` jobs. Each of those runs `tests/unit.py --no-build --shard I/4` (the timing tests run alone and last on shard 1). `unit checks` runs `./build.sh test checks` with `DECKHAND_CI_MAC_UNIT=1`: every other test job (bindings, wires and holder, targets, the link check, the CLI, guards), without the checks already covered by `core-boundary`, `linux`, `pi` and `scenes`. A local `./build.sh test` still runs everything;
-- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`, all at once with the test binaries; the core's test build with `-internal-module-per-file`), the no-test-hooks core check, their wire, trust, `lua_sandbox`, holder and parallelized `src/core` unit
+- `unit build`, `unit (1/4 … 4/4)`, `unit checks`: what `./build.sh test` runs, split so that no macOS job takes more than about 2 minutes. Two `unit build` jobs run `./build.sh test build src` and `./build.sh test build src/core` (one unit-test binary each, the mod host and the signed hooks holder with the core's; cached vendor archives and `web/dist`; `tests/unit.py --build-only --package`). They pass the binaries, with the commit they were built from, to the four `unit` jobs. Each of those runs `tests/unit.py --no-build --shard I/4` (the timing tests run alone and last on shard 1). `unit checks` runs `./build.sh test checks` with `DECKHAND_CI_MAC_UNIT=1`: every other test job (bindings, wires and holder with `src/uiir`, targets, the link check, the CLI, guards), without the checks already covered by `core-boundary`, `linux`, `pi` and `scenes`, then builds `tools/deckhand-ui-host` and runs `src/uilua`'s tests (build.sh's uilua job, which `DECKHAND_CI_MAC_UNIT=1` leaves out). A local `./build.sh test` still runs everything;
+- `linux`: the core, session holder, CLI and mod-host built on Ubuntu (`-o:none`, all at once with the test binaries; the core's test build with `-internal-module-per-file`), the no-test-hooks core check, `odin check` of `tools/deckhand-ui-host`, `src/uilua` and `src/uiir` for `linux_amd64`, their wire, UI IR (`src/uiir`), trust, `lua_sandbox`, holder and parallelized `src/core` unit
   tests, then `tests/linux-core-smoke.py` (also `--default-dirs`), `tests/linux-holder-smoke.py`
   (also `--systemd`) and `tests/linux-systemd-check.sh --real`
   ([the Linux core](DEVELOPING.md#building-the-linux-core));
@@ -96,7 +97,7 @@ All of these run in `./build.sh test`.
 | `tests/browser_act_js_test.mjs`, `tests/browser_read_js_test.mjs` (node) | the page scripts on a fake DOM: the sensitive-field rule, frames, shadow slots | <1 s |
 | `integrations/pi` tests (`node --test`) | the bundled pi integration, without running pi | ~1 s |
 | `src/holderwire`, `src/corewire`, `src/uiir`, `src/trust`, `src/shellguard` | the holder wire and the window/core wire (golden vectors, fuzz, transports); the shared UI IR (`uiir_check` refusals, `ui.full`/`ui.patch` golden vectors in `tests/ui-wire/v1/`, diff/apply over generated trees); who may talk to whom; the command_guard shell matcher (a table) | seconds |
-| `src/uilua` (with `build/deckhand-ui-host`) | the Lua UI runtime: select/render refuse side effects, selector invalidation, rollback with file and line, late-failure quarantine, crash loop to safe mode, 100 mixed reloads without a leaked VM, window and headless byte parity for both profiles, contrast on every bundled palette | <1 s |
+| `src/uilua` (with `build/deckhand-ui-host`; [the programmable UI](#the-programmable-ui)) | the Lua UI runtime: select/render refuse side effects, selector invalidation, rollback with file and line, late-failure quarantine, crash loop to safe mode, 100 mixed reloads without a leaked VM, window and headless byte parity for both profiles, contrast on every bundled palette | <1 s |
 | `src/holder` | the holder in process with a fake core, and the upgrade with real processes (`build/deckhand-core-hooks`: re-execs under load, refusals, the keeper adopting) | seconds |
 | `scripts/check-core-boundary.sh` and its test | the core and holder link no window code | <1 s |
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |
@@ -210,6 +211,20 @@ output hold private data and live outside the repository.
   polling rows with no op, the exclusions, local days and rounding ties.
 
 For local-only search telemetry inspection, `python3 tests/memory_bench.py --metrics-report` summarizes 7d/30d zero-hit rate, search-to-open ratio, and latency percentiles from `<data_dir>/memory-metrics.jsonl` (and its `.1` sibling) without committing or printing private query strings.
+
+### The programmable UI
+
+The Lua UI ([DEVELOPING.md](DEVELOPING.md#the-programmable-ui)) is tested at each of its layers.
+`./build.sh test` runs all of them but the web client's; each runs alone as below.
+
+| Part | Command | What it protects |
+|---|---|---|
+| `src/uiir` | `odin test src/uiir -out:build/uiir-tests` (`build.sh`'s wires job) | `uiir_check`'s refusals, the `ui.full`/`ui.patch` codec against the golden vectors in `tests/ui-wire/v1/` (`UI_WIRE_REGOLD=1` rewrites missing ones), `apply(old, diff(old, new)) == new` over generated trees |
+| `src/uilua` with `tools/deckhand-ui-host` | `odin build tools/deckhand-ui-host -out:build/deckhand-ui-host && odin test src/uilua -out:build/uilua-tests` (`build.sh`'s ui-host and uilua jobs) | the runtime (pure select/render, selector invalidation, rollback with file and line, safe mode, 100 mixed reloads without a leaked VM), window and headless byte parity over the built host, the API contract (`api_contract_test`), the bundled components (`w09_desk_test`, `w10_control_plane_test`, `w11_automation_test`, `dry_dock_test`) and the Mod SDK (`w13_mod_sdk_test`) |
+| the Linux side | `odin check tools/deckhand-ui-host -target:linux_amd64`, `odin check src/uilua -no-entry-point -target:linux_amd64`, `odin check src/uiir -no-entry-point -target:linux_amd64` (`build.sh`'s targets job; CI's `linux` job also runs `src/uiir`'s tests there) | the headless host and the runtime build for a Linux core |
+| the core's side | `tests/unit.py --only NAME` with `src/core/ui_view_test.odin`'s and `ui_supervisor_test.odin`'s tests (they start `build/deckhand-ui-host`) | the `deck.view` projections and their redaction; the supervisor: subscribers, a dead or replaced host, the look, the user's and mods' files and pins sent to the host |
+| the window's side | `tests/unit.py` over `src/ui_tree_test.odin`, `src/surface_registry_test.odin`, `src/ui_proof_test.odin` | the native walker (layers, hits, focus, protected natives), the registry's invariants, the W05/W06 proofs, the W06 perf budget (`w06_perf_budget_measurement`: a desk frame's p95 under 4 ms, an update's under 8 ms) and `w14_no_legacy_screens` (no Odin screen builder comes back) |
+| `web/src/uitree/` | `cd web && npm run check`, or one file: `cd web && node --test tests/uitree.test.ts` (also `w06_desk_proof`, `phone_inspector`, `web_editor`, `w14_cutover`) | the renderer against the same golden trees, the phone Inspector and its handoff guard, the core-owned editor, and `w14_cutover.test.ts`: no legacy Preact screen is reachable from the page |
 
 ## Testing practices
 

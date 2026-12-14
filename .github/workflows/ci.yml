@@ -70,7 +70,7 @@ jobs:
                   src/browser*|src/core/browser*|src/native/cef*|src/native/browser_*|vendor/cef*|tests/web/*|tests/scripts/browser*|scripts/bundle-app.sh|scripts/fetch-cef.sh|scripts/sign.sh|scripts/entitlements/*|build.sh|.github/*) cef=true ;;
                 esac
                 case "$path" in
-                  tests/formal/*|src/core/commands.odin|src/core/command_table.odin|src/core/command_schema.odin|src/core/memory_index.odin|src/core/atlas_fix_session.odin|src/core/policy_check.odin|src/core/tool_calls.odin|src/core/machine_mirror.odin|src/core/machines.odin|src/core/loop_phone_merge.odin|src/core/loop_findings.odin|src/core/loop_challenger.odin|src/core/safety_dial.odin|src/core/scope.odin|src/core/window_link.odin|src/core/ledger*.odin|src/core/pending_proposals.odin|src/core/holder_client.odin|src/core/holder_successor.odin|src/holder/*|src/trust/*|src/client_core.odin|src/ui_atlas_ops.odin|.github/workflows/ci.yml) formal=true ;;
+                  tests/formal/*|src/core/commands.odin|src/core/command_table.odin|src/core/command_schema.odin|src/core/memory_index.odin|src/core/atlas_fix_session.odin|src/core/policy_check.odin|src/core/tool_calls.odin|src/core/machine_mirror.odin|src/core/machines.odin|src/core/loop_phone_merge.odin|src/core/loop_findings.odin|src/core/loop_challenger.odin|src/core/safety_dial.odin|src/core/scope.odin|src/core/window_link.odin|src/core/ledger*.odin|src/core/pending_proposals.odin|src/core/holder_client.odin|src/core/holder_successor.odin|src/holder/*|src/trust/*|src/client_core.odin|.github/workflows/ci.yml) formal=true ;;
                 esac
                 case "$path" in
                   docs/GUIDE.md|docs/PROTOCOL.md) native=true ;;
@@ -295,6 +295,9 @@ jobs:
         with: { cef: "false", web: "true", submodules: "true" }
       - name: The other test and compiler checks (bindings, wires and holder, targets, link, CLI, guards)
         run: ./build.sh test checks
+      # DECKHAND_CI_MAC_UNIT=1 leaves out build.sh's uilua job; src/uiir runs in its wires job above
+      - name: The Lua UI runtime and the headless UI host (src/uilua, tools/deckhand-ui-host)
+        run: odin build tools/deckhand-ui-host -out:build/deckhand-ui-host && odin test src/uilua -out:build/uilua-tests
 
   # The core on Linux, without the session holder (docs/plans/background-core.md §10.4 M6-L1):
   # it builds, its wires', trust rules' and portable unit tests pass, and it serves
@@ -330,6 +333,11 @@ jobs:
           job holder-hooks odin build src/holder -out:build/deckhand-core-hooks -define:DECKHAND_TEST_HOOKS=true
           job cli odin build tools/deckhand-cli -out:build/deckhand-cli -o:none
           job mod-host odin build tools/deckhand-mod-host -out:build/deckhand-mod-host -o:none
+          # the programmable UI on Linux: the headless UI host and the Lua UI runtime type-check, the UI IR's tests build
+          job check-ui-host odin check tools/deckhand-ui-host -target:linux_amd64
+          job check-uilua odin check src/uilua -no-entry-point -target:linux_amd64
+          job check-uiir odin check src/uiir -no-entry-point -target:linux_amd64
+          job uiir-tests odin build src/uiir -build-mode:test -out:build/uiir-tests
           job check-coremain odin check src/coremain -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
           # what `odin test` builds, run serially in the next steps (the holder's tests time under load)
           job holderwire-tests odin build src/holderwire -build-mode:test -out:build/holderwire-tests
@@ -345,10 +353,11 @@ jobs:
             if [ $st = FAILED ]; then echo "::error::${names[$i]} failed"; cat "build/logs/${names[$i]}.log"; fi
           done
           exit $fail
-      - name: Wire, trust and lua_sandbox tests
+      - name: Wire, UI IR, trust and lua_sandbox tests
         run: |
           build/holderwire-tests
           build/corewire-tests
+          build/uiir-tests
           build/trust-tests
           build/shellguard-tests
           build/lua-sandbox-tests

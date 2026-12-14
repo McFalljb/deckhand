@@ -1421,7 +1421,7 @@ app_focus_tick :: proc() {
 // keyboard, the job sheet is shut, no peek shows (it takes the keys: a key held in the app is let
 // go, #113) and the window is in front.
 app_wants_keys :: proc(a: ^App_Proc) -> bool {
-	return core.tab_focused(a.tab_id) && a.pid != 0 && state.focus_widget == "" && !job_sheet_open() && !action_item_open() && !peek_is_open() && app.window_active
+	return core.tab_focused(a.tab_id) && a.pid != 0 && state.focus_widget == "" && !over_overlay() && app.window_active
 }
 
 @(private = "file")
@@ -1439,8 +1439,7 @@ app_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	r := pane_rect(p)
 	if e.type == .MOUSE_DOWN && app_bar_click(a, e.mouse_x, e.mouse_y) do return true
 	if a.pid == 0 do return false
-	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open() || bell_open()
-	covered := overlay
+	covered := over_overlay() // a Lua dialog, a menu, a mod's prompt (pane_chrome.odin)
 	o := app_snap(r) // the frame's origin (app_draw)
 	x, y := (e.mouse_x - o.x) / app.dpi, (e.mouse_y - o.y) / app.dpi
 	// inspecting: the mouse over the tab is Deckhand's (hover shows a box's
@@ -1453,20 +1452,7 @@ app_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 			return a.hin
 		case .MOUSE_DOWN, .MOUSE_UP, .MOUSE_SCROLL:
 			if covered || !in_tab(r, e.mouse_x, e.mouse_y) do return false
-			// a click on a box: a comment on it for this tab's session's pi
-			if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT {
-				// copied under the lock; the crop and the bar after it (they take their time)
-				sync.lock(&core.boxes_mu)
-				list := core.boxes[a.tab_id] or_else nil
-				hit, found := core.App_Box{}, false
-				if i := core.app_box_at(list, x, y); i >= 0 {
-					hit = {id = strings.clone(list[i].id, context.temp_allocator), label = strings.clone(list[i].label, context.temp_allocator), rect = list[i].rect}
-					found = true
-				}
-				sync.unlock(&core.boxes_mu)
-				if found do comments_draft_box(a.tab_id, hit, app_box_crop(a.tab_id, hit.rect))
-			}
-			return true
+			return true // inspecting: the labels show on hover; the app gets no click
 		case .MOUSE_LEAVE:
 			a.hin = false
 			if app_hover_at(a, x, y, false) do app.redraw = true
@@ -1475,7 +1461,7 @@ app_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	}
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .KEY_UP:
-		if state.focus_widget != "" || job_sheet_open() || action_item_open() do return false
+		if state.focus_widget != "" || over_overlay() do return false
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 do return false // Deckhand's shortcuts
 	case .MOUSE_DOWN, .MOUSE_SCROLL:
 		if covered do return false
@@ -1607,20 +1593,6 @@ app_bar_click :: proc(a: ^App_Proc, x, y: f32) -> bool {
 
 // ---- the palette's app mode ("New app tab…") ----
 
-// The palette's app mode: the typed command line, then the session's
-// apps.json entries matching it.
-app_palette_results :: proc(query: string) -> []Palette_Item {
-	out := make([dynamic]Palette_Item, context.temp_allocator)
-	q := strings.trim_space(query)
-	if q != "" do append(&out, Palette_Item{kind = .App, key = "app:run", title = fmt.tprintf("Run “%s” in an app tab", q), path = strings.clone(q, context.temp_allocator), order = 0})
-	if cs := core.cur(); cs != nil {
-		for e, i in core.app_entries(cs.cwd) {
-			if q != "" && !strings.contains(strings.to_lower(e.name, context.temp_allocator), strings.to_lower(q, context.temp_allocator)) do continue
-			append(&out, Palette_Item{kind = .App, key = strings.concatenate({"app:", e.name}, context.temp_allocator), title = e.name, detail = strings.join(e.argv, " ", context.temp_allocator), order = i + 1})
-		}
-	}
-	return out[:]
-}
 
 // ---- test mode (autotest.odin hands these lines over) ----
 //

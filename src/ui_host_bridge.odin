@@ -52,6 +52,7 @@ package main
 //
 // The live window always lays out through it (ui_bridge_live, started at the end of init).
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -623,9 +624,11 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 
 // Starts the live bridge at the end of init, once the data dir is migrated and chosen
 // (core.home_root: test mode's build/test-data too), the core is up (in process or attached) and
-// its mod host has scanned.
+// its mod host has scanned. It lives as long as the window: the heap's, whoever calls (a first
+// ui_layout before it, as in a test, starts it).
 ui_bridge_live_start :: proc() {
 	if ui_bridge_live != nil do return
+	context.allocator = runtime.heap_allocator()
 	b := new(UI_Host_Bridge)
 	ui_bridge_init(b, {ui_dir = core.ui_host_ui_dir_find(), data_dir = core.home_root, mods_of = ui_bridge_live_mods, profile = uilua.PROFILE_DESKTOP})
 	ui_bridge_live = b
@@ -652,13 +655,36 @@ ui_bridge_live_stop :: proc() {
 // The live window's layout (ui_layout in tree mode): the views, a reload the watch found, the
 // tree, and the host's own overlays and confirmation bar over it.
 ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
+	if ui_bridge_live == nil do ui_bridge_live_start()
 	b := ui_bridge_live
 	ui_bridge_watch(b)
 	ui_bridge_sync_views(b, state)
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all
+	if ui_bridge_field_want && ui_bridge_field_focus_first(b) do ui_bridge_field_want = false
 	return cmds
+}
+
+// A Lua overlay just opened by its focus (lua_overlay_toggle: ⌘K, the menus): its first field
+// takes the keyboard once it is laid out.
+ui_bridge_field_want: bool
+
+ui_bridge_focus_field_want :: proc() {ui_bridge_field_want = true}
+
+// The first field in a modal dialog of the tree, in focus order, gets the focus. True: one did.
+@(private = "file")
+ui_bridge_field_focus_first :: proc(b: ^UI_Host_Bridge) -> bool {
+	if b == nil do return false
+	for id in b.tree_state.order {
+		it, ok := b.tree_state.items[id]
+		if !ok || it.modal == 0 || !it.focus do continue
+		if id not_in b.tree_state.fields do continue
+		ui_tree_focus(&b.tree_state, id)
+		app.redraw = true
+		return true
+	}
+	return false
 }
 
 // Each pane's rect from where the tree placed its tab's surface (the terminals fit to them). No
@@ -666,21 +692,30 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 // (app.pending_start) still starts.
 ui_bridge_live_panes :: proc() {
 	app.pane = {}
+	// the panes' area: the room and ratio checks' (panes_commands.odin), a pane not placed yet's (tab_rect)
+	app.centre = ui_bridge_work_area(ui_bridge_live)
+	core.pane_centre_set(app.centre.z, app.centre.w, app.dpi)
 	cs := core.cur()
 	if cs == nil {
-		app.pane = ui_bridge_work_area(ui_bridge_live)
+		app.pane = app.centre
 		return
 	}
+	// p.frame: its surface; p.rect: below its bars there, where its tab's content draws (pane_chrome.odin)
 	for &p in cs.panes {
 		if r, vis := surface_rect(p.active); vis {
-			p.rect, p.frame = r, r
-			if app.pane.z == 0 do app.pane = r
+			p.frame = r
+			p.rect = r
+			if c, ok := pane_content_rect(&p); ok do p.rect = c
+			if app.pane.z == 0 do app.pane = p.rect
 		}
 	}
 	if t := core.active_tab(); t != nil {
 		if r, vis := surface_rect(t.id); vis {
 			app.pane = r
-			if p := core.session_focused_pane(cs); p != nil && len(cs.panes) == 0 do p.rect = r
+			if p := core.session_focused_pane(cs); p != nil {
+				if len(cs.panes) == 0 do p.rect, p.frame = r, r
+				if c, ok := pane_content_rect(p); ok do app.pane = c
+			}
 		}
 	}
 	if app.pane.z > 0 do panes_fit_terms()
@@ -724,7 +759,19 @@ ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 // the picker, a mod's prompt, the confirmation bar with the keyboard. (Its layer also blocks the
 // tree's regions: ui_bridge_host_overlays.)
 ui_bridge_overlay_active :: proc() -> bool {
-	return palette_is_open() || menu.open || picker_open() || mod_prompt_open() || confirm_bar_is_focused()
+	return menu.open || ed_outline.open || mod_prompt_open() || confirm_bar_is_focused()
+}
+
+// A split handle of the tree is being dragged (the terminals' resize is throttled meanwhile).
+ui_bridge_split_dragging :: proc() -> bool {
+	b := ui_bridge_live
+	return b != nil && b.tree_state.drag != 0
+}
+
+// A native widget has the keyboard (a surface bar's field: state.focus_widget), not one of the
+// Lua root's dialogs (lua_overlay_focused: the tree's own fields take the keys there).
+native_widget_focused :: proc() -> bool {
+	return state.focus_widget != "" && !lua_overlay_focused()
 }
 
 // A field of the live tree has the keyboard: typed text, a paste and the input method's text go to
@@ -743,7 +790,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	if ui_bridge_overlay_active() do return false
 	#partial switch e.type {
 	case .KEY_DOWN, .CHAR, .CLIPBOARD_PASTED:
-		if state.focus_widget != "" do return false
+		if native_widget_focused() do return false
 	}
 	#partial switch e.type {
 	case .MOUSE_MOVE:
@@ -771,7 +818,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 
 // The input method's committed text for a focused tree field (ime_commit). True: it took it.
 ui_bridge_ime_commit :: proc(text: string) -> bool {
-	if ui_bridge_overlay_active() || state.focus_widget != "" || !ui_bridge_field_focused() do return false
+	if ui_bridge_overlay_active() || native_widget_focused() || !ui_bridge_field_focused() do return false
 	ui_bridge_text(ui_bridge_live, text)
 	return true
 }
@@ -781,7 +828,7 @@ ui_bridge_ime_commit :: proc(text: string) -> bool {
 ui_bridge_ime_marked :: proc(text: string, caret: int) -> bool {
 	b := ui_bridge_live
 	if b == nil do return false
-	if ui_bridge_overlay_active() || state.focus_widget != "" || !ui_bridge_field_focused() {
+	if ui_bridge_overlay_active() || native_widget_focused() || !ui_bridge_field_focused() {
 		if len(b.tree_state.marked) > 0 do ui_tree_ime(&b.tree_state, "")
 		return false
 	}

@@ -79,21 +79,21 @@ window_request_run :: proc(q: core.Window_Request) -> (r: core.Window_Reply) {
 		if tab_view_changes_diff(q.tab_id, q.path, q.text, q.message) do app.redraw = true
 	case .Changes_Rewind:
 		tab_view_changes_rewind(q.tab_id)
-	case .Commit_Message_Clear:
-		tf_set(&changes_message_field, "") // ui_changes.odin
+	case .Commit_Message_Clear: // the Changes list's commit field went with the Odin screens
 	case .Watch_Folder:
 		watch_folder(q.path) // editor_watch.odin
 	case .Watch_Sync:
 		watch_sync()
-	case .Setup_Sheet:
-		setup_sheet_op(q.setup, q.text) // ui_setup.odin
+	case .Setup_Sheet: // the first-run sheet went with the Odin screens: Settings and the Lua Bridge set up
 	case .Job_Sheet:
-		r.result, r.changed = job_sheet_apply(q.job_sheet, q.caller) // ui_job_sheet.odin
+		// the job sheet went with the Odin screens: Jobs (deckhand.jobs) edits jobs in place
+		if q.job_sheet.open do r.result = core.fail("the job sheet is gone: edit jobs in Jobs")
+		else do r.result = {ok = true}
 		r.result = core.result_clone(r.result, context.temp_allocator)
 	case .Job_Sheet_Saved:
-		r.ok = job_sheet_saved(q.path, q.message)
+		r.ok = false
 	case .Job_Sheet_Holds_Quit:
-		r.ok = job_sheet_holds_quit()
+		r.ok = false
 	case .Notify:
 		// a separate core's (its own platform); count 1: an "always" one, shown also in front
 		meta := q.notify_meta

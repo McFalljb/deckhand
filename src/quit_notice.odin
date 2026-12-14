@@ -120,8 +120,7 @@ quit_notice_answer :: proc(h: Hit_Quit_Notice) {
 // The bar's text, wrapped to the room left of its buttons (at most CONFIRM_LINES lines).
 @(private = "file")
 quit_notice_text :: proc() -> (text: string, lines: int) {
-	left, _ := column_widths()
-	bar_w := ui_win_w - left * app.dpi
+	bar_w := ui_win_w
 	used := px(2 * TERM_PAD + DOT + SP_1 + 5 * SP_2 + 6 * SP_3) + text_w("Cancel") + text_w("Stop All Sessions and Quit…") + text_w("Close Window", WEIGHT_BOLD)
 	return wrap_clip(QUIT_NOTICE_TEXT, max(bar_w - used, px(80)), CONFIRM_LINES)
 }
@@ -133,7 +132,7 @@ quit_notice_h :: proc() -> f32 {
 	return max(px(BAR_H), f32(n) * text_line_height(.UI) + px(2 * SP_2))
 }
 
-// Over the tabs, where the confirmation bar shows (ui.odin), with its look.
+// At the window's top, above the confirmation bar (a protected host overlay: ui.odin), with its look.
 quit_notice_bar :: proc() {
 	if !quit_notice.shown do return
 	th := theme()
@@ -150,23 +149,15 @@ quit_notice_bar :: proc() {
 			cfg.wrapMode = .Newlines
 			clay.TextDynamic(text, cfg)
 		}
-		ui_button(clay.ID(QUIT_NOTICE_IDS[.Cancel]), "Cancel", .Secondary, hovered = ui_hover == Hit(Hit_Quit_Notice.Cancel))
-		ui_button(clay.ID(QUIT_NOTICE_IDS[.Stop_All]), "Stop All Sessions and Quit…", .Secondary, hovered = ui_hover == Hit(Hit_Quit_Notice.Stop_All))
-		ui_button(clay.ID(QUIT_NOTICE_IDS[.Close]), "Close Window", .Primary, hovered = ui_hover == Hit(Hit_Quit_Notice.Close))
+		ui_button(clay.ID(QUIT_NOTICE_IDS[.Cancel]), "Cancel", .Secondary)
+		ui_button(clay.ID(QUIT_NOTICE_IDS[.Stop_All]), "Stop All Sessions and Quit…", .Secondary)
+		ui_button(clay.ID(QUIT_NOTICE_IDS[.Close]), "Close Window", .Primary)
 	}
 }
 
-quit_notice_hit :: proc() -> Hit {
-	if !quit_notice.shown do return nil
-	for id, h in QUIT_NOTICE_IDS do if clay.PointerOver(clay.ID(id)) do return h
-	return nil
-}
-
-quit_notice_tip :: proc(h: Hit_Quit_Notice) -> (label, keys: string) {
-	switch h {
-	case .Cancel: return "Keep the window open", ""
-	case .Stop_All: return "Quit Deckhand and stop every session and job (asks first)", ""
-	case .Close: return "Close the window: the sessions keep running in the background core", "⌘Q"
-	}
-	return "", ""
+// The notice's button under (x, y), if it shows.
+quit_notice_hit :: proc(x, y: f32) -> (Hit_Quit_Notice, bool) {
+	if !quit_notice.shown do return {}, false
+	for id, h in QUIT_NOTICE_IDS do if inside(clay.ID(id), x, y) do return h, true
+	return {}, false
 }

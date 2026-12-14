@@ -82,12 +82,12 @@ MENUBAR := [?]Bar_Item {
 		{action = "save_file", ok = proc() -> bool {return editor_dirty(active_editor())}},
 	}},
 	{title = "Edit", sub = []Bar_Item {
-		{id = "undo", title = "Undo", keys = "⌘Z", ok = proc() -> bool {return edit_undo_ok() || files_undo_ok()}}, // the Files tree's too (ui_files_undo.odin)
+		{id = "undo", title = "Undo", keys = "⌘Z", ok = proc() -> bool {return edit_undo_ok()}},
 		{id = "redo", title = "Redo", keys = "⇧⌘Z", ok = edit_undo_ok},
 		SEP,
-		{id = "cut", title = "Cut", keys = "⌘X", ok = proc() -> bool {return edit_target() == .Field || edit_target() == .Editor && !active_editor().readonly || files_tree_keys()}},
-		{id = "copy", title = "Copy", keys = "⌘C", ok = proc() -> bool {return edit_target() != .None || files_tree_keys()}},
-		{id = "paste", title = "Paste", keys = "⌘V", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Terminal || t == .Editor && !active_editor().readonly || files_tree_keys() && files_clip_has()}},
+		{id = "cut", title = "Cut", keys = "⌘X", ok = proc() -> bool {return edit_target() == .Field || edit_target() == .Editor && !active_editor().readonly}},
+		{id = "copy", title = "Copy", keys = "⌘C", ok = proc() -> bool {return edit_target() != .None}},
+		{id = "paste", title = "Paste", keys = "⌘V", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Terminal || t == .Editor && !active_editor().readonly}},
 		{id = "select_all", title = "Select all", keys = "⌘A", ok = proc() -> bool {t := edit_target(); return t == .Field || t == .Editor}},
 		{action = "select_all_occurrences"},
 		SEP,
@@ -99,9 +99,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "term_find", title = "Find in terminal"},
 		{action = "term_prev_prompt"},
 		{action = "term_next_prompt"},
-		{action = "search_project"},
 		{action = "goto_line"},
-		{action = "goto_symbol"},
 		SEP,
 		{action = "filter"},
 	}},
@@ -109,9 +107,8 @@ MENUBAR := [?]Bar_Item {
 		{action = "toggle_left", check = proc() -> bool {return state.layout.left_open}},
 		{action = "show_sessions", title = "Sessions", check = proc() -> bool {return left_tab_shown(.Sessions)}},
 		{action = "attention_view", title = "Attention view", check = proc() -> bool {return left_tab_shown(.Sessions) && state.sidebar.view == .Attention}},
-		{action = "deck_view", title = "Deck view", check = proc() -> bool {return deck_shown()}},
-		{action = "show_files", title = "Files", check = proc() -> bool {return left_tab_shown(.Files)}},
-		{id = "settings_tab", action = "settings", title = "Settings", no_key = true, check = proc() -> bool {return settings_page_shown()}},
+		{action = "deck_view", title = "Deck view", check = proc() -> bool {return core.cur_view() == nil}},
+		{id = "settings_tab", action = "settings", title = "Settings", no_key = true, check = proc() -> bool {return state.focus_widget == "settings"}},
 		{action = "show_jobs", title = "Jobs", check = proc() -> bool {return left_tab_shown(.Jobs)}},
 		{action = "changes_open"}, // "Show changes"
 		{action = "toggle_right", check = proc() -> bool {return state.layout.right_open}},
@@ -179,7 +176,6 @@ MENUBAR := [?]Bar_Item {
 		{action = "prev_session"},
 		{action = "next_needing_you"},
 		{action = "prev_needing_you"},
-		{action = "peek_next_needing_you"},
 		{action = "recent_session"},
 		{action = "least_recent_session"},
 		{action = "session_1"},
@@ -211,6 +207,7 @@ Edit_Target :: enum {
 
 edit_target :: proc() -> Edit_Target {
 	if f, _, _ := focused_field(); f != nil do return .Field
+	if ui_bridge_field_focused() do return .Field // a field of the Lua tree
 	if e := active_editor(); state.focus_widget == "" && e != nil && md_preview_for(e) == nil do return .Editor
 	if kt := core.key_tab(); kt != nil && kt.has_term && state.focus_widget == "" do return .Terminal
 	return .None
@@ -280,7 +277,7 @@ menubar_state :: proc(tag: int) -> (enabled, checked: bool) {
 	if it.action != "" do enabled = action_ok(it.action)
 	// the job sheet is modal: the menu's actions wait (Quit asks it first;
 	// the Edit menu's keys go to its fields)
-	if enabled && it.action != "" && it.action != "quit" && (job_sheet_open() || action_item_open()) do enabled = false
+	if enabled && it.action != "" && it.action != "quit" && mod_prompt_open() do enabled = false
 	if enabled && it.ok != nil do enabled = it.ok()
 	checked = it.check != nil && it.check()
 	return

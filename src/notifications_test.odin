@@ -13,17 +13,12 @@ import "core"
 @(private = "file")
 notif_test_reset :: proc() {
 	context.allocator = runtime.heap_allocator()
-	if action_item_open() do action_item_close(save_draft = false)
 	notification_replies_reset()
 	context.allocator = tk_window_reset()
 	state.layout.left_open = true
 	state.layout.right_open = true
-	spage.on = false
-	upage.on = false
-	deck.on = false
 	menu = {}
 	toast = {}
-	jobs_ui_set("", false)
 }
 
 @(private = "file")
@@ -66,8 +61,7 @@ notification_click_focuses_session_tab_and_closes_overlays :: proc(t: ^testing.T
 	notif_make_session(20, 200, 201)
 	state.current_session = 10
 	state.home_open = true
-	spage.on = true
-	state.focus_widget = strings.clone("settings_page")
+	state.focus_widget = strings.clone("settings") // deckhand.settings over the desk
 	append(&state.notices.items, core.Notice{id = 1, kind = .Waiting, session = 20, tab_id = 201, title = strings.clone("sess 20")})
 
 	ok := notification_response_handle(Notification_Response{
@@ -80,7 +74,7 @@ notification_click_focuses_session_tab_and_closes_overlays :: proc(t: ^testing.T
 
 	testing.expect(t, ok, "session click handled")
 	testing.expect(t, !state.home_open, "Atlas page closed")
-	testing.expect(t, !settings_page_shown(), "Settings page closed")
+	testing.expect_value(t, state.focus_widget, "") // the Settings dialog closed
 	testing.expect_value(t, state.current_session, u64(20))
 	s20 := core.find_session(20)
 	if testing.expect(t, s20 != nil, "session 20 exists") {
@@ -112,7 +106,7 @@ notification_click_job_opens_jobs_view :: proc(t: ^testing.T) {
 
 	state.layout.left_open = false
 	state.layout.left_tab = .Sessions
-	spage.on = true
+	state.focus_widget = strings.clone("settings")
 	append(&state.jobs, core.Job_Row{id = strings.clone("nightly-deps"), name = strings.clone("Nightly deps")})
 
 	ok := notification_response_handle(Notification_Response{
@@ -123,10 +117,9 @@ notification_click_job_opens_jobs_view :: proc(t: ^testing.T) {
 	core.inbox_drain()
 
 	testing.expect(t, ok, "job click handled")
-	testing.expect(t, !settings_page_shown(), "Settings page closed")
+	testing.expect_value(t, state.focus_widget, "") // the Settings dialog closed
 	testing.expect_value(t, state.layout.left_tab, core.Left_Tab.Jobs)
 	testing.expect(t, state.layout.left_open, "left sidebar opened for Jobs")
-	testing.expect_value(t, jobs_expanded(), "nightly-deps")
 }
 
 @(private = "file")

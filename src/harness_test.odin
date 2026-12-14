@@ -147,79 +147,6 @@ new_session_choices_installed :: proc(t: ^testing.T) {
 	testing.expect(t, is_cs && cs.cwd == wt, "Claude in the checkout")
 }
 
-@(test)
-new_session_ui_paths :: proc(t: ^testing.T) {
-	context.allocator = h_reset()
-	defer h_done()
-	dir := h_dir("nsui")
-	pid := core.run_command(core.Add_Project{cwd = dir}, H_UI).created_id
-	// none installed: the install hints, nothing starts, no menu
-	core.harness_installed_probe[.Pi] = proc() -> bool {return false}
-	core.harness_installed_probe[.Claude] = proc() -> bool {return false}
-	new_session_ui(pid)
-	core.inbox_drain()
-	testing.expect_value(t, toast.text, core.NO_HARNESS)
-	testing.expect(t, toast.err, "an error toast")
-	testing.expect(t, !menu.open, "no picker")
-	testing.expect_value(t, len(state.open_sessions), 0)
-	// one installed: it starts at once, no picker
-	toast_clear()
-	core.harness_installed_probe[.Pi] = proc() -> bool {return true}
-	new_session_ui(pid)
-	core.inbox_drain()
-	testing.expect(t, !menu.open, "no picker for one harness")
-	testing.expect_value(t, len(state.open_sessions), 1)
-	if len(state.open_sessions) == 1 {
-		_, is_pi := state.open_sessions[0].tabs[0].kind.(core.Pi_Tab)
-		testing.expect(t, is_pi, "a pi session")
-	}
-	testing.expect_value(t, state.settings.last_harness, core.Harness.Pi)
-	// two: the picker, its first choice selected (Enter repeats the last used)
-	core.harness_installed_probe[.Claude] = proc() -> bool {return true}
-	new_session_ui(pid)
-	testing.expect(t, menu.open, "the picker opens")
-	ns, is_ns := menu.target.(core.Menu_New_Session)
-	testing.expect(t, is_ns && ns.project_id == pid, "for this project")
-	items := menu_items()
-	testing.expect(t, menu.selected >= 0 && menu.selected < len(items) && items[menu.selected].label == "pi", "pi (the last used) is selected")
-	// a number key picks: 2 = Claude Code
-	ev := sapp.Event{type = .KEY_DOWN, key_code = ._2}
-	testing.expect(t, menu_event(&ev), "the menu takes the key")
-	core.inbox_drain()
-	testing.expect(t, !menu.open, "closed after the pick")
-	testing.expect_value(t, len(state.open_sessions), 2)
-	if len(state.open_sessions) == 2 do testing.expect_value(t, state.open_sessions[1].agent, core.Session_Agent.Claude)
-	testing.expect_value(t, state.settings.last_harness, core.Harness.Claude)
-	// next time Claude Code comes first and is selected
-	new_session_ui(pid)
-	items = menu_items()
-	testing.expect(t, menu.selected >= 0 && items[menu.selected].label == "Claude Code", "Claude Code is selected now")
-	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
-	menu_event(&esc)
-	testing.expect(t, !menu.open, "Esc closes it")
-	testing.expect_value(t, len(state.open_sessions), 2)
-}
-
-// The new-session actions (⌘N, ⇧⌘N, the menus, the palette) run the picker, not a pi command.
-@(test)
-new_session_actions_pick :: proc(t: ^testing.T) {
-	context.allocator = h_reset()
-	defer h_done()
-	dir := h_dir("nsact")
-	pid := core.run_command(core.Add_Project{cwd = dir}, H_UI).created_id
-	core.run_command(core.Select_Project{pid}, H_UI)
-	h_both()
-	action_run("new_session")
-	testing.expect(t, menu.open, "⇧⌘N: the picker")
-	menu_close()
-	testing.expect(t, action_by_id("new_claude_session") == nil, "no separate New Claude session action")
-	testing.expect(t, action_by_id("new_claude_chat") == nil, "no separate New Claude chat action")
-	// the project's menu: one "New session" row, no Claude-only session rows
-	menu_open(Menu_Project(pid), {0, 0})
-	for it in menu_items() do testing.expect(t, !strings.contains(it.label, "Claude session"), it.label)
-	menu_close()
-}
-
 // ---- Atlas and jobs need pi (for now) ----
 
 @(test)
@@ -405,18 +332,6 @@ claude_update_command_layouts :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.claude_update_command("/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"), "npm install -g @anthropic-ai/claude-code@latest")
 	testing.expect_value(t, core.claude_update_command("/opt/homebrew/Caskroom/claude-code/2.1.300/claude"), "brew upgrade --cask claude-code")
 	testing.expect_value(t, core.claude_update_command("/Users/me/.local/share/claude/versions/2.1.300"), "claude update")
-}
-
-// The gear's pi-only row is not shown without pi (one-harness users see nothing extra).
-@(test)
-gear_reload_pi_row_needs_pi :: proc(t: ^testing.T) {
-	context.allocator = h_reset()
-	defer h_done()
-	core.harness_installed_probe[.Pi] = proc() -> bool {return false}
-	testing.expect(t, !pop_item_shown(.Reload_Pi), "no Reload all pi tabs without pi")
-	core.harness_installed_probe[.Pi] = proc() -> bool {return true}
-	testing.expect(t, !pop_item_shown(.Reload_Pi), "with pi but no pi tab running (wording_names_installed_harness)")
-	testing.expect(t, pop_item_shown(.Rescan), "other rows as ever")
 }
 
 // `deckhand DIR` without --claude: pi, or Claude Code when it is the only harness installed.
@@ -723,8 +638,9 @@ new_session_ui_looks_again :: proc(t: ^testing.T) {
 	testing.expect(t, !core.claude_installed(), "no claude yet (cached)")
 	h_write(fmt.tprintf("%s/.local/bin/claude", home), "#!/bin/sh\nexit 1\n", exec = true) // never run
 	new_session_ui(pid)
-	testing.expect(t, menu.open, "Claude Code installed since: the picker offers both")
-	menu_close()
+	core.inbox_drain()
+	testing.expect_value(t, state.focus_widget, "picker") // Claude Code installed since: the picker offers both
+	state.focus_widget = ""
 }
 
 // Claude Code from nix or mise: their package manager updates it; no `claude update` to copy.
@@ -734,88 +650,6 @@ claude_update_nix_mise :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.claude_update_command("/Users/me/.local/share/mise/installs/claude-code/2.1.313/bin/claude"), "")
 	testing.expect(t, strings.contains(core.claude_update_how(""), "package manager"), core.claude_update_how(""))
 	testing.expect_value(t, core.claude_update_how("claude update"), "Update it: claude update")
-}
-
-// The picker's digits: plain or keypad; with ⌘ (⌘1…) they are not a pick.
-@(test)
-new_session_digits :: proc(t: ^testing.T) {
-	context.allocator = h_reset()
-	defer h_done()
-	pid := core.run_command(core.Add_Project{cwd = h_dir("digits")}, H_UI).created_id
-	h_both()
-	new_session_ui(pid)
-	cmd2 := sapp.Event{type = .KEY_DOWN, key_code = ._2, modifiers = sapp.MODIFIER_SUPER}
-	menu_event(&cmd2)
-	core.inbox_drain()
-	testing.expect(t, menu.open, "⌘2 is not a pick")
-	testing.expect_value(t, len(state.open_sessions), 0)
-	kp := sapp.Event{type = .KEY_DOWN, key_code = .KP_1}
-	menu_event(&kp)
-	core.inbox_drain()
-	testing.expect(t, !menu.open, "keypad 1 picks")
-	testing.expect_value(t, len(state.open_sessions), 1)
-}
-
-// The picker closes when its project goes (a rescan dropped it).
-@(test)
-new_session_picker_project_gone :: proc(t: ^testing.T) {
-	context.allocator = h_reset()
-	defer h_done()
-	pid := core.run_command(core.Add_Project{cwd = h_dir("gone")}, H_UI).created_id
-	h_both()
-	new_session_ui(pid)
-	testing.expect(t, menu.open)
-	for p, i in state.projects do if p.id == pid {
-		ordered_remove(&state.projects, i)
-		break
-	}
-	ev := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
-	menu_event(&ev)
-	testing.expect(t, !menu.open, "closed")
-	testing.expect_value(t, len(state.open_sessions), 0)
-}
-
-// Without pi, the palette offers nothing of Atlas's.
-@(test)
-atlas_palette_needs_pi :: proc(t: ^testing.T) {
-	context.allocator = h_reset()
-	defer h_done()
-	core.harness_installed_probe[.Pi] = proc() -> bool {return false}
-	for id in ([]string{"toggle_agent", "ask_agent", "agent_model", "agent_model_pop"}) do testing.expect(t, !action_ok(id), id)
-	testing.expect(t, !pop_item_shown(.Agent_Model), "the gear's Atlas model row")
-	core.harness_installed_probe[.Pi] = proc() -> bool {return true}
-	for id in ([]string{"toggle_agent", "ask_agent", "agent_model"}) do testing.expect(t, action_ok(id), id)
-}
-
-
-// The wording names the harness that applies, or neither: someone with one harness reads nothing
-// about the other (Settings' files, the palette's settings rows, the gear's reload row, details).
-@(test)
-wording_names_installed_harness :: proc(t: ^testing.T) {
-	context.allocator = h_reset()
-	defer h_done()
-	home := os.get_env("HOME", context.temp_allocator)
-	ad := fmt.tprintf("%s/.pi/agent", home)
-	os.make_directory_all(ad)
-	_ = os.write_entire_file(fmt.tprintf("%s/settings.json", ad), transmute([]u8)string("{}\n"))
-	has_pi_rows :: proc() -> bool {
-		for r in core.settings_file_rows() do if r.group == "pi" || r.group == "project" || r.group == "ext" || r.group == "atlas" do return true
-		return false
-	}
-	// pi only
-	core.harness_installed_probe[.Pi] = proc() -> bool {return true}
-	core.harness_installed_probe[.Claude] = proc() -> bool {return false}
-	testing.expect(t, has_pi_rows(), "pi's files listed")
-	// Claude Code only: no pi rows, no pi in the words
-	core.harness_installed_probe[.Pi] = proc() -> bool {return false}
-	core.harness_installed_probe[.Claude] = proc() -> bool {return true}
-	testing.expect(t, !has_pi_rows(), "no pi groups without pi")
-	h_both()
-	// details that named pi for everyone
-	testing.expect(t, !strings.contains(RIGHT_EMPTY_HINT, "pi"), RIGHT_EMPTY_HINT)
-	// the gear's Reload all pi tabs: only while a pi tab runs, as Restart all Claude tabs
-	testing.expect(t, !pop_item_shown(.Reload_Pi), "no pi tab: no reload row")
-	testing.expect(t, !pop_item_shown(.Restart_Claude), "no Claude tab: no restart row")
 }
 
 // Audit: the install and update commands the toasts and bars give are the checklist's own

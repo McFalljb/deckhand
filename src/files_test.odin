@@ -461,12 +461,6 @@ files_burst_file_list_refreshes_off_the_main_thread :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(core.files_rows_text(core.files_rows(dir)), "src/f19.c"), core.files_rows_text(core.files_rows(dir)))
 }
 
-@(test)
-files_new_names_are_checked :: proc(t: ^testing.T) {
-	for bad in ([]string{"", " ", ".", "..", "a/b", "/x"}) do testing.expectf(t, files_name_error(bad) != "", "%q accepted", bad)
-	for good in ([]string{"ok.txt", ".env", "a b", "x..y"}) do testing.expectf(t, files_name_error(good) == "", "%q refused", good)
-}
-
 // A symlink to a folder is a folder in the tree and opens in place, wherever
 // it points: outside the project (its own entries show under the link), or
 // inside it (the link opens, not the folder it points at).
@@ -605,26 +599,6 @@ files_nested_repositories_open :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(tree(), "handmade/\n  code\n"), tree())
 }
 
-// The keyboard moves past a folder's error row: it stands for no file, so
-// ↓ from the unlistable folder goes to the row below it, ↑ back over it,
-// and End on a last error row stays on its folder.
-@(test)
-files_keyboard_passes_error_rows :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := fsetup()
-	fwrite(dir, "locked/s.txt", "")
-	fwrite(dir, "zz.txt", "")
-	locked := fmt.tprintf("%s/locked", dir)
-	testing.expect(t, os.chmod(locked, {}) == nil)
-	defer os.chmod(locked, os.Permissions_Default_Directory)
-	testing.expect(t, core.run_command(core.Files_Expand{path = "locked", expanded = true}, {kind = .UI}).ok)
-	rows := core.files_rows(dir)
-	testing.expect_value(t, core.files_rows_text(rows), "locked/\n  ! Can't open: permission denied\nzz.txt\n")
-	testing.expect_value(t, files_move_target(rows, 1, false), 2) // ↓ from locked
-	testing.expect_value(t, files_move_target(rows, 1, true), 0) // ↑ from zz.txt
-	testing.expect_value(t, files_move_target(rows[:2], 1, false), 0) // End: the error row is last
-}
-
 // A symlinked folder open in place is listed again when something changes
 // in it: the change is reported by its real path.
 @(test)
@@ -675,67 +649,6 @@ files_list_dir_error_names_the_path :: proc(t: ^testing.T) {
 
 @(private = "file")
 copied_text: string
-
-// A row of a selection of several: its menu acts on them all (Move N items to Trash…, Copy paths
-// one per line) and has nothing for one row (open, new, rename); another row's menu is its own.
-@(test)
-files_menu_for_several_rows :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := fsetup()
-	fwrite(dir, "a.txt", "x")
-	fwrite(dir, "b.txt", "x")
-	fwrite(dir, "c.txt", "x")
-	win_os.set_clipboard = proc(s: string) {delete(copied_text); copied_text = strings.clone(s)}
-	rows := core.tree_rows()
-	v := core.tree_view()
-	core.files_select_in(v, rows[0].path)
-	core.files_sel_click(v, rows, 1, false, true) // ⌘-click b.txt
-	labels :: proc(path: string) -> string {
-		items := make([dynamic]core.Menu_Item, context.temp_allocator)
-		files_menu_items(path, &items)
-		b := strings.builder_make(context.temp_allocator)
-		for it in items do if !it.sep do fmt.sbprintf(&b, "%s|", it.label)
-		return strings.to_string(b)
-	}
-	a, b, c := fmt.tprintf("%s/a.txt", dir), fmt.tprintf("%s/b.txt", dir), fmt.tprintf("%s/c.txt", dir)
-	testing.expect_value(t, labels(a), "Move 2 items to Trash|Cut|Copy|Duplicate|Copy paths|Copy relative paths|")
-	items := make([dynamic]core.Menu_Item, context.temp_allocator)
-	files_menu_items(b, &items)
-	testing.expect_value(t, items[0].files, core.Files_Step.Trash) // the tree's own delete (files_trash): the selection
-	multi := files_menu_multi(b)
-	testing.expect(t, len(multi) == 2 && multi[0] == a && multi[1] == b, "the batch, in row order")
-	testing.expect(t, files_step(b, .Copy_Path), "copied")
-	testing.expect_value(t, copied_text, fmt.tprintf("%s\n%s", a, b))
-	testing.expect(t, files_step(b, .Copy_Relative), "copied")
-	testing.expect_value(t, copied_text, "a.txt\nb.txt")
-	// a row outside the selection: its own menu
-	testing.expect(t, strings.contains(labels(c), "Rename…|Move to Trash|"), labels(c))
-	delete(copied_text)
-	copied_text = ""
-}
-
-// The menu's count is the batch's after nesting (a folder and what is in it: one item), as the
-// confirmation and the browser say.
-@(test)
-files_menu_counts_the_merged_batch :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := fsetup()
-	fwrite(dir, "d/x.txt", "x")
-	fwrite(dir, "z.txt", "x")
-	testing.expect(t, core.run_command(core.Files_Expand{path = "d", expanded = true}, {kind = .UI}).ok)
-	rows := core.tree_rows()
-	v := core.tree_view()
-	core.files_select_in(v, rows[0].path) // d
-	core.files_sel_click(v, rows, 1, true, false) // to d/x.txt
-	labels :: proc(path: string) -> string {
-		items := make([dynamic]core.Menu_Item, context.temp_allocator)
-		files_menu_items(path, &items)
-		return items[0].label
-	}
-	testing.expect_value(t, labels(fmt.tprintf("%s/d", dir)), "Move to Trash")
-	core.files_sel_click(v, rows, 2, true, false) // to z.txt
-	testing.expect_value(t, labels(fmt.tprintf("%s/d", dir)), "Move 2 items to Trash")
-}
 
 // The header's eye: ignored files show dimmed by default; hidden, they leave the tree and the
 // selection (nothing the user cannot see is trashed or moved), and the choice is saved.

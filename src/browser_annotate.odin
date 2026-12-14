@@ -47,6 +47,7 @@ import "core:strings"
 import "core:time"
 import sapp "../vendor/sokol-odin/sokol/app"
 import clay "../build/clay-odin"
+import stbi "vendor:stb/image"
 
 ANNOT_WORLD :: "deckhand"
 ANNOT_BINDING :: "__pdAnnot"
@@ -625,8 +626,6 @@ annot_message :: proc(a: ^Annot, b: ^Browser, ctx: i64, m: json.Object) {
 		a.pick_seq = 0
 		r, ok := rect_of(m["r"])
 		if !ok do return
-		// a comment being typed on this tab is kept: the new pick is dropped (Cancel it first)
-		if d := comments_ui.draft; d.tab_id == a.tab_id && strings.trim_space(tf_text(&comment_new_field)) != "" do return
 		a.has_hover = false // the pick's own outline shows while its comment is written
 		p := new(Annot_Pick)
 		p.kind = t == "pick" ? .Element : .Area
@@ -647,7 +646,7 @@ annot_message :: proc(a: ^Annot, b: ^Browser, ctx: i64, m: json.Object) {
 		}
 		// the crop now (§3.3: all context when the marker is made), from the frame on screen
 		box := [4]int{int(math.floor(r.x * a.zoom)), int(math.floor(r.y * a.zoom)), int(math.ceil(r[2] * a.zoom)), int(math.ceil(r[3] * a.zoom))}
-		comments_draft_pick(a.tab_id, p, browser_box_crop(a.tab_id, box))
+		annot_draft_start(a.tab_id, p, browser_box_crop(a.tab_id, box))
 	case "layout":
 		a.layouts += 1
 		list, _ := m["m"].(json.Array)
@@ -805,18 +804,20 @@ annot_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 		app.key_taken = true
 		return true
 	}
-	overlay := palette_is_open() || menu.open || settings_open() || shortcuts_open() || setup_open() || job_sheet_open() || action_item_open()
-	covered := overlay
+	covered := over_overlay()
 	if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT && !covered {
 		if cinside("annot_toggle", e.mouse_x, e.mouse_y) {
 			annot_set(b, !a.on)
 			return true
 		}
-		// a badge (either mode): its comment, to edit in the list
-		if in_pane(r, e.mouse_x, e.mouse_y) do #reverse for h in badges {
-			r := h.rect
-			if e.mouse_x >= r.x && e.mouse_y >= r.y && e.mouse_x < r.x + r[2] && e.mouse_y < r.y + r[3] {
-				comments_edit_open(h.comment_id)
+		// the comment bar's Add and Cancel
+		if annot_draft.tab_id == b.tab_id {
+			if cinside("annot_draft_add", e.mouse_x, e.mouse_y) {
+				annot_draft_add()
+				return true
+			}
+			if cinside("annot_draft_cancel", e.mouse_x, e.mouse_y) {
+				annot_draft_end()
 				return true
 			}
 		}
@@ -921,7 +922,7 @@ annot_draw :: proc(tab_id: u64, x, y, w, h: f32) {
 	t := max(1, math.round(app.dpi))
 	origin := [2]f32{x, y}
 	// the pick being commented on
-	if d := comments_ui.draft; d.tab_id == tab_id && d.pick != nil && annot_url_key(d.pick.url) == annot_url_key(a.url) {
+	if d := annot_draft; d.tab_id == tab_id && d.pick != nil && annot_url_key(d.pick.url) == annot_url_key(a.url) {
 		p := d.pick
 		doc := [4]f32{p.box.x + p.scroll.x, p.box.y + p.scroll.y, p.box[2], p.box[3]}
 		if r, ok := clip_rect(annot_doc_to_fb(doc, a.scroll, a.zoom, app.dpi, origin), x, y, w, h); ok {
@@ -984,6 +985,83 @@ annot_draw :: proc(tab_id: u64, x, y, w, h: f32) {
 	draw_rect(cx, cy, cw, ch, th.bg_elevated)
 	draw_rect(cx, cy, cw, t, th.border)
 	draw_text(cx + pad, cy + pad / 2, shown, th.text)
+}
+
+// ---- the comment bar: a pick's comment, typed under the toolbar (pane_chrome.odin) ----
+
+// A pick being commented on: what the comment will be about until Add (its crop owned).
+Annot_Draft :: struct {
+	tab_id: u64,
+	pick:   ^Annot_Pick, // owned
+	crop:   string, // owned: the crop file taken at the pick ("" none); removed on Cancel
+}
+annot_draft: Annot_Draft
+annot_draft_field: Text_Field
+
+// A pick in comment mode: the comment bar for it, with the keyboard. The draft owns pick and crop.
+annot_draft_start :: proc(tab_id: u64, pick: ^Annot_Pick, crop: string) {
+	annot_draft_end()
+	annot_draft = {tab_id = tab_id, pick = pick, crop = crop}
+	tf_set(&annot_draft_field, "")
+	ui_do(core.Set_Focus{"comment_new"})
+	app.redraw = true
+}
+
+annot_draft_end :: proc() {
+	d := &annot_draft
+	annot_pick_free(d.pick)
+	if d.crop != "" do os.remove(d.crop) // not added: nothing else has it
+	delete(d.crop)
+	d^ = {}
+	if state.focus_widget == "comment_new" do ui_do(core.Set_Focus{""})
+	app.redraw = true
+}
+
+// Add: the comment goes to the tab's session (it owns the crop from here).
+annot_draft_add :: proc() {
+	d := annot_draft
+	text := strings.trim_space(tf_text(&annot_draft_field))
+	if d.tab_id == 0 || d.pick == nil || text == "" do return
+	annot_pick_add(d.tab_id, d.pick, text, d.crop)
+	delete(annot_draft.crop)
+	annot_draft.crop = ""
+	annot_draft_end()
+}
+
+// Deckhand quits: the draft's crop goes too (core.comments_shutdown removes the comments').
+annot_draft_shutdown :: proc() {
+	if annot_draft.crop != "" do os.remove(annot_draft.crop)
+	delete(annot_draft.crop)
+	annot_draft.crop = ""
+}
+
+// The comment bar of pane p's browser tab, while a pick of it is being commented on.
+annot_draft_layout :: proc(b: ^Browser) {
+	d := annot_draft
+	if d.tab_id != b.tab_id || d.pick == nil do return
+	th := theme()
+	head := clip(fmt.tprintf("Comment on %s:", annot_pick_head(d.pick)), min(pane_width() * 0.4, px(220)))
+	focused := state.focus_widget == "comment_new"
+	if clay.UI(cid("annot_draft_bar"))({
+		layout = {sizing = {bar_w(), clay.SizingFixed(px(ROW_H + SP_2))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
+		backgroundColor = cc(th.bg_elevated),
+		border = {color = cc(th.border), width = {bottom = pu(core.BORDER_W)}},
+	}) {
+		dot(th.accent)
+		clay.TextDynamic(head, txt_single(th.text))
+		if clay.UI(cid("annot_draft_box"))({
+			layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(BUTTON_H))}, padding = {pu(SP_2), pu(SP_2), 0, 0}, childAlignment = {y = .Center}},
+			backgroundColor = cc(th.bg_field),
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+			border = {color = cc(focused ? th.accent : th.border), width = clay.BorderOutside(pu(focused ? FOCUS_RING_W : core.BORDER_W))},
+		}) {
+			room := px(160)
+			if bd := clay.GetElementData(cid("annot_draft_box")); bd.found do room = max(bd.boundingBox.width - px(2 * SP_2), px(40))
+			ui_text_input_inner(cid("annot_draft_text"), &annot_draft_field, "What should the agent know about it?", focused, room)
+		}
+		ui_button(cid("annot_draft_cancel"), "Cancel", .Secondary, small = true)
+		ui_button(cid("annot_draft_add"), "Add", .Primary, small = true)
+	}
 }
 
 // ---- Annotate on the browser toolbar (browser_nav.odin's browser_bar_layout) ----
@@ -1142,7 +1220,7 @@ annot_script :: proc(cmd: string, args: []string, rest: string) -> (msg: string,
 		case "hover": got = a != nil && a.has_hover ? "yes" : "no"
 		case "label": got = a != nil ? a.hover_label : ""
 		case "bar":
-			d := comments_ui.draft
+			d := annot_draft
 			got = d.pick != nil ? annot_pick_head(d.pick) : "-"
 			if strings.contains(got, want) do got = want
 		case: return fmt.tprintf("annot_assert: unknown %s", args[0]), false
@@ -1161,4 +1239,62 @@ png_size :: proc(path: string) -> (w, h: int, ok: bool) {
 	if err != nil || len(data) < 24 || string(data[:8]) != "\x89PNG\r\n\x1a\n" do return
 	be :: proc(p: []u8) -> int {return int(p[0]) << 24 | int(p[1]) << 16 | int(p[2]) << 8 | int(p[3])}
 	return be(data[16:20]), be(data[20:24]), true
+}
+
+// ---- crops ----
+
+// Crops box (logical px of the frame's top-left, margin added) from the slot on screen of a
+// browser tab's frame ring into a new crop file, scaled down to COMMENT_CROP_SIDE, PNG by stb.
+// "" = no frame to crop.
+browser_box_crop :: proc(tab_id: u64, box: [4]int) -> string {
+	when ODIN_OS != .Darwin do return ""
+	b := browser_of(tab_id)
+	if b == nil do return ""
+	ring := &b.ring
+	content_w, content_h, scale := b.content_w, b.content_h, app.dpi
+	if ring.shown_gen == 0 || content_w <= 0 || content_h <= 0 do return ""
+	m := core.COMMENT_CROP_MARGIN
+	x0, y0 := max(int(f32(box[0] - m) * scale), 0), max(int(f32(box[1] - m) * scale), 0)
+	x1, y1 := min(int(f32(box[0] + box[2] + m) * scale), content_w), min(int(f32(box[1] + box[3] + m) * scale), content_h)
+	w, h := x1 - x0, y1 - y0
+	if w <= 0 || h <= 0 do return ""
+	px_buf := make([]u8, w * h * 4, context.temp_allocator)
+	if !frames_read(tab_id, ring.shown_gen, ring.shown_slot, x0, y0, w, h, px_buf) do return ""
+	k := min(1, f32(core.COMMENT_CROP_SIDE) / f32(max(w, h)))
+	dw, dh := max(int(f32(w) * k), 1), max(int(f32(h) * k), 1)
+	out := make([]u8, dw * dh * 4, context.temp_allocator)
+	for y in 0 ..< dh {
+		sy := min(int(f32(y) / k), h - 1)
+		for x in 0 ..< dw {
+			sx := min(int(f32(x) / k), w - 1)
+			s, d := (sy * w + sx) * 4, (y * dw + x) * 4
+			out[d], out[d + 1], out[d + 2], out[d + 3] = px_buf[s + 2], px_buf[s + 1], px_buf[s], 255
+		}
+	}
+	png := make([dynamic]u8, 0, len(out) / 4, context.temp_allocator)
+	sink :: proc "c" (ctx: rawptr, data: rawptr, size: c.int) {
+		context = runtime.default_context()
+		dst := (^[dynamic]u8)(ctx)
+		append(dst, ..([^]u8)(data)[:size])
+	}
+	if stbi.write_png_to_func(sink, &png, c.int(dw), c.int(dh), 4, raw_data(out), c.int(dw * 4)) == 0 do return ""
+	path := core.comments_crop_path()
+	if os.write_entire_file(path, png[:], {.Read_User, .Write_User}) != nil {
+		delete(path)
+		return ""
+	}
+	return path
+}
+
+// A comment on box of the browser tab's page, as the comment bar's Add makes (the test mode's
+// web_comment): its crop taken now. The new comment's id, else why not.
+browser_comment_add :: proc(tab_id: u64, box: [4]int, what, text: string) -> (id: u64, err: string) {
+	b := browser_of(tab_id)
+	if b == nil do return 0, "no such browser tab"
+	crop := browser_box_crop(tab_id, box)
+	r := client_call(core.Comment_Add{source = .Browser, tab_id = tab_id, what = core.browser_comment_what(box, what, b.title, b.url), text = text, crop = crop}, .Internal)
+	if !r.ok && crop != "" do os.remove(crop)
+	if crop != "" do delete(crop)
+	if r.pending do return 0, "the comment is still being added"
+	return r.created_id, r.error
 }

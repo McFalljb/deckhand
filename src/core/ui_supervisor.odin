@@ -41,6 +41,7 @@ import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:time"
+import jg "../jsonguard"
 
 FEATURE_UI_TREE :: "ui_tree_v1"
 UI_HOST_IDLE_STOP :: 60 * time.Second
@@ -565,7 +566,7 @@ ui_host_winners_json :: proc(data_dir: string) -> string {
 	if !os.is_file(path) do return ""
 	data, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil || len(data) > UI_HOST_FILE_MAX do return ""
-	v, perr := json.parse(data, .JSON, true, context.temp_allocator)
+	v, perr := jg.parse_string(string(data), .JSON, true, context.temp_allocator)
 	o, ok := v.(json.Object)
 	if perr != nil || !ok do return ""
 	for _, x in o do if _, is := x.(json.String); !is do return ""

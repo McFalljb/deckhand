@@ -98,7 +98,6 @@ TIMING = [
 # Slow tests that get a process of their own (their file's other tests run in another): the slowest
 # chunk bounds the parallel phase
 ALONE = [
-    "layout_no_overlap_1", "layout_no_overlap_2", "layout_no_overlap_3", "layout_no_overlap_4",
     "markdown_preview_audit", "state_wire_decode_is_bounded",
 ]
 # Slow files whose tests run in N processes instead of one (chunks "<stem>.1" to "<stem>.N"), for the
@@ -106,8 +105,6 @@ ALONE = [
 # (-tests:NAME). The tests are dealt out by TEST_COSTS, the costliest first, each to the part with
 # the least so far (deterministic: every shard agrees), and run in file order within a part.
 SPLIT = {
-    "settings_skills_test": 2,
-    "settings_subagents_test": 2,
     "changes_test": 2,
     "holder_client_test": 2,
     "term_view_stream_test": 2,
@@ -115,15 +112,11 @@ SPLIT = {
 # Files whose every test runs in a process of its own, however many there are: the transcript
 # scripts (docs/TESTING.md, "Transcripts"), so one that panics does not hide the others; an area's
 # file (core/transcript_AREA_test) is one of them too.
-PER_TEST = ["core/transcript_test", "ui_transcript_test"]
+PER_TEST = ["core/transcript_test"]
 PER_TEST_AREA = re.compile(r"(^|/)transcript_\w+_test$")
 # Seconds per test run alone on a quiet machine (process start included), for the SPLIT files' tests
 # of ~0.8 s or more; the others count TEST_COST_DEFAULT. Only their ratios within a file matter.
 TEST_COSTS = {
-    "settings_skills_archived_restore_purge": 0.8, "settings_skills_file_read_once": 0.6,
-    "settings_subagents_pick_and_fallback": 2.4, "settings_subagents_keys": 1.9,
-    "settings_subagents_layout_measured": 1.0, "settings_subagents_archived_restore_purge_refusal": 0.9,
-    "settings_subagents_delete_archives_and_builtins_reset": 0.8,
     "changes_stage_unstage_discard": 1.7, "changes_commit_timeout_stops_the_group": 1.3,
     "changes_commit_runs_hooks": 1.2,
     "holder_socket_liveness_and_backlog": 1.6, "holder_shell_busy_check": 1.1,
@@ -136,16 +129,11 @@ TEST_COST_DEFAULT = 0.3
 # and as the LPT scheduling fallback when build/unit-times.json is absent.
 CHUNK_WEIGHTS = {
     # a SPLIT file's weight is shared by its parts (by TEST_COSTS); an ALONE test's own is left out of its file's
-    "settings_skills_test": 21.9,
-    "settings_subagents_test": 13.0,
     "settings_files_test": 6.5,
     "changes_test": 11.5,
     "markdown_preview_audit": 10.9,
     "holder_client_test": 4.4,
-    "palette_test": 9.2,
-    "settings_md_test": 2.3,
     "core/customization_bulk_auth_test": 7.7,
-    "settings_polish_test": 5.9,
     "worktrees_test": 7.2,
     "core/atlas_investigate_test": 6.8,
     "state_wire_decode_is_bounded": 5.9,
@@ -161,19 +149,13 @@ CHUNK_WEIGHTS = {
     "files_test": 3.4,
     "socket_test": 3.4,
     "core/skill_verify_test": 3.4,
-    "settings_page_test": 3.2,
     "diff_view_test": 3.2,
-    "settings_ia_test": 4.3,
     "dead_tab_test": 3.0,
-    "layout_no_overlap_4": 3.0,
     "json_guard_test": 3.0,
     "core/login_env_test": 2.9,
     "claude_test": 2.8,
     "claude_extras_test": 2.8,
     "snapshot_test": 2.8,
-    "layout_no_overlap_2": 2.7,
-    "layout_no_overlap_1": 2.7,
-    "layout_no_overlap_3": 2.7,
     "core/customization_skills_test": 2.6,
     "core/fs_copy_test": 2.6,
     "harness_test": 2.3,
@@ -184,7 +166,6 @@ CHUNK_WEIGHTS = {
     "core/pi_provider_ext_test": 1.7,
     "docs_test": 1.7,
     "core/subagent_export_test": 1.7,
-    "layout_audit_test": 1.7,
     "client_facts_test": 1.6,
     "core/memory_query_test": 1.5,
     "client_core_test": 1.5,

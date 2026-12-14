@@ -93,28 +93,6 @@ x_args_cmd :: proc(args: string) -> string {
 
 // ---- 1. a dead Claude tab: its bar, Restart ----
 
-@(test)
-claude_dead_tab_bar :: proc(t: ^testing.T) {
-	context.allocator = x_reset()
-	defer x_done()
-	_, sess := x_session(t, "dead")
-	os.set_env("DECKHAND_CLAUDE_CMD", "exit 3")
-	id := core.run_command(core.New_Claude_Tab{session = sess, harness = .Claude}, X_UI).created_id
-	testing.expect(t, core.tk_wait_exited(id), "the fake exited")
-	_, tab, _ := core.find_tab(id)
-	testing.expect(t, core.tab_is_dead(tab), "a dead Claude tab shows the bar")
-	testing.expect_value(t, core.dead_tab_tip(tab), "Claude exited (code 3)")
-	testing.expect(t, core.dead_tab_offers_model(tab), "Restart with model… (Claude Code's /model picker: dead_tab_test.odin)")
-	testing.expect(t, strings.has_prefix(dead_tab_hover_tip(tab), "Claude exited (code 3)"), dead_tab_hover_tip(tab))
-	// not found (127): said so; Restart only
-	tab.exit = {known = true, code = 127}
-	testing.expect_value(t, core.dead_tab_tip(tab), "Claude Code isn't installed (or not on your login PATH)")
-	testing.expect(t, !core.dead_tab_offers_model(tab))
-	// the pi tab's text is unchanged
-	pt := core.Tab{kind = core.Pi_Tab{}, status = .Exited, exit = {known = true, code = 3}}
-	testing.expect_value(t, core.dead_tab_tip(&pt), "pi exited (code 3)")
-}
-
 // Restart: --resume <its session id> when it has one; the user's flags only for the user (§3);
 // a plain claude without a session id.
 @(test)
@@ -205,50 +183,6 @@ claude_restart_not_installed :: proc(t: ^testing.T) {
 	testing.expect(t, core.run_command(core.Claude_Restart{tab_id = id}, X_UI).ok)
 	_, tab, _ = core.find_tab(id)
 	testing.expect_value(t, tab.status, core.Tab_Status.Running)
-}
-
-// Opening the session again (the row: a focus that reopens) restarts its dead Claude tab when it
-// is the one shown; the bell's entry for it does too. A plain focus does not.
-@(test)
-claude_dead_reopen_and_bell :: proc(t: ^testing.T) {
-	context.allocator = x_reset()
-	defer x_done()
-	dir, sess := x_session(t, "reopen")
-	args := fmt.tprintf("%s/args", dir)
-	os.set_env("DECKHAND_CLAUDE_CMD", "exit 2")
-	id := core.run_command(core.New_Claude_Tab{session = sess, args = {"--verbose"}, harness = .Claude}, X_UI).created_id
-	testing.expect(t, core.tk_wait_exited(id))
-	os.set_env("DECKHAND_CLAUDE_CMD", x_args_cmd(args))
-	core.run_command(core.Focus_Session{session = sess}, X_UI)
-	_, tab, _ := core.find_tab(id)
-	testing.expect_value(t, tab.status, core.Tab_Status.Exited)
-	core.run_command(core.Focus_Session{session = sess, reopen = true}, X_UI)
-	_, tab, _ = core.find_tab(id)
-	testing.expect_value(t, tab.status, core.Tab_Status.Running)
-	testing.expect(t, x_file_has(args, "--verbose"), "the user's row click: their flags")
-	// not the tab shown: left alone
-	core.drop_term(id)
-	os.set_env("DECKHAND_CLAUDE_CMD", "exit 2")
-	_, _, ct := core.claude_tab_of(id)
-	core.claude_start(core.find_session(sess), core.new_term(id), id, ct, core.find_session(sess).cwd)
-	testing.expect(t, core.tk_wait_exited(id))
-	pitab := core.find_session(sess).tabs[0].id
-	core.run_command(core.Focus_Tab{tab_id = pitab}, X_UI)
-	core.run_command(core.Focus_Session{session = sess, reopen = true}, X_UI)
-	_, tab, _ = core.find_tab(id)
-	testing.expect_value(t, tab.status, core.Tab_Status.Exited)
-	// the bell's entry about it: its tab shows, and Claude starts again
-	os.set_env("DECKHAND_CLAUDE_CMD", "exec sleep 30")
-	s := core.find_session(sess)
-	state.current_session = 0 // not on screen: its entry is made
-	_, ctab, _ := core.find_tab(id)
-	core.notify_session(s, ctab, .Finished, tab_shown = true)
-	testing.expect(t, len(state.notices.items) > 0)
-	bell_activate(state.notices.items[len(state.notices.items) - 1].id)
-	core.inbox_drain()
-	_, tab, _ = core.find_tab(id)
-	testing.expect_value(t, tab.status, core.Tab_Status.Running)
-	testing.expect_value(t, core.find_session(sess).active_tab, id)
 }
 
 // A Claude whose output ended but that did not exit: a restart waits for it (the hung_pid wait,
@@ -615,30 +549,6 @@ claude_comments_send_now :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(text, "evil"), "no page text in Claude's prompt")
 	ctx := core.json_path(core.run_command(core.Claude_Comments{tab_id = id}, X_SCRIPT).data, "text")
 	testing.expect(t, strings.contains(ctx, "Comment: make it blue"), ctx)
-}
-
-// No running Claude tab shown: Send now goes to pi exactly as before (here: no bridge, so pi's
-// refusal), also with a dead Claude tab on screen.
-@(test)
-claude_comments_send_now_falls_back_to_pi :: proc(t: ^testing.T) {
-	context.allocator = x_reset()
-	defer x_done()
-	sess, br, id, _ := x_comment_setup(t, "cmpi")
-	s := core.find_session(sess)
-	pi_refusal := "Deckhand's bridge is not connected to pi in this session"
-	core.run_command(core.Focus_Tab{tab_id = br}, X_UI)
-	testing.expect(t, core.comments_claude_target(s) == nil)
-	testing.expect_value(t, core.run_command(core.Comments_Send_Now{session = sess}, X_UI).error, pi_refusal)
-	core.run_command(core.Focus_Tab{tab_id = s.tabs[0].id}, X_UI)
-	testing.expect_value(t, core.run_command(core.Comments_Send_Now{session = sess}, X_UI).error, pi_refusal)
-	// a dead Claude tab on screen: pi
-	core.run_command(core.Focus_Tab{tab_id = id}, X_UI)
-	core.run_command(core.Tab_Exited{tab_id = id})
-	testing.expect(t, core.comments_claude_target(s) == nil)
-	testing.expect_value(t, core.run_command(core.Comments_Send_Now{session = sess}, X_UI).error, pi_refusal)
-	msg, _, _ := comments_message(s)
-	testing.expect(t, strings.contains(msg, "wait: Deckhand's bridge"), msg)
-	testing.expect_value(t, len(s.comments), 1)
 }
 
 // Send now into Claude pastes only a fixed line: page-derived text (a label with `@path`, which

@@ -319,41 +319,6 @@ pi_extensions_are_the_users :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(st, "settings.pi_extensions.extra"), "true")
 }
 
-// A choice applies at a tab's next start: each pi tab keeps which optional extensions it started
-// with, and one that differs from the choices now is offered a restart ("pi extensions changed").
-@(test)
-pi_extension_change_offers_a_restart :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	pin := pi_integration_for_test(t)
-	defer pi_integration_test_done(pin)
-	old_s := state^
-	defer state^ = old_s
-	state^ = core.State{}
-	tab := core.Tab{id = 7171, kind = core.Pi_Tab{}, status = .Running, agent = .Idle}
-	tab.reload.started = true
-	tab.reload.extras = core.pi_integration_extras() // as start_pi records it
-	s := core.Open_Session{id = 7170, cwd = "/tmp"}
-	append(&s.tabs, tab)
-	append(&state.open_sessions, s)
-	t0 := &state.open_sessions[0].tabs[0]
-	testing.expect(t, !core.reload_outdated(t0) && !restart_bar_shows())
-	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "guard", on = false}, {kind = .UI}).ok)
-	testing.expect(t, core.reload_outdated(t0), "started with guard, which is off now")
-	testing.expect(t, restart_bar_shows())
-	msg, can := reload_message(true)
-	testing.expect_value(t, msg, "pi extensions changed — Restart 1 idle tab")
-	testing.expect(t, can)
-	// Later hides it; another change shows it again
-	testing.expect(t, core.run_command(core.Pi_Reload_Later{restart = true}, {kind = .UI}).ok)
-	testing.expect(t, !restart_bar_shows())
-	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "extra", on = true}, {kind = .UI}).ok)
-	testing.expect(t, restart_bar_shows())
-	// back as it started: nothing to restart
-	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "guard", on = true}, {kind = .UI}).ok)
-	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "extra", on = false}, {kind = .UI}).ok)
-	testing.expect(t, !core.reload_outdated(t0) && !restart_bar_shows())
-}
-
 // A saved choice comes back on the next start (persist), also for an extension this build lacks.
 @(test)
 pi_extension_choices_are_saved :: proc(t: ^testing.T) {
@@ -476,4 +441,39 @@ pi_job_memory_extension_loaded_when_enabled :: proc(t: ^testing.T) {
 	for a in core.job_argv("/bin/pi", "/s", "uuid", "", "", "/pre.md", "x", .Full) {
 		testing.expect(t, a != "-e", "job_argv omits -e when memory is off")
 	}
+}
+
+// A choice applies at a tab's next start: each pi tab keeps which optional extensions it started
+// with, and one that differs from the choices now is offered a restart ("pi extensions changed").
+@(test)
+pi_extension_change_offers_a_restart :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	pin := pi_integration_for_test(t)
+	defer pi_integration_test_done(pin)
+	old_s := state^
+	defer state^ = old_s
+	state^ = core.State{}
+	tab := core.Tab{id = 7171, kind = core.Pi_Tab{}, status = .Running, agent = .Idle}
+	tab.reload.started = true
+	tab.reload.extras = core.pi_integration_extras() // as start_pi records it
+	s := core.Open_Session{id = 7170, cwd = "/tmp"}
+	append(&s.tabs, tab)
+	append(&state.open_sessions, s)
+	t0 := &state.open_sessions[0].tabs[0]
+	testing.expect(t, !core.reload_outdated(t0) && !core.restart_bar_shows())
+	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "guard", on = false}, {kind = .UI}).ok)
+	testing.expect(t, core.reload_outdated(t0), "started with guard, which is off now")
+	testing.expect(t, core.restart_bar_shows())
+	msg, can := core.reload_message(true)
+	testing.expect_value(t, msg, "pi extensions changed — Restart 1 idle tab")
+	testing.expect(t, can)
+	// Later hides it; another change shows it again
+	testing.expect(t, core.run_command(core.Pi_Reload_Later{restart = true}, {kind = .UI}).ok)
+	testing.expect(t, !core.restart_bar_shows())
+	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "extra", on = true}, {kind = .UI}).ok)
+	testing.expect(t, core.restart_bar_shows())
+	// back as it started: nothing to restart
+	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "guard", on = true}, {kind = .UI}).ok)
+	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "extra", on = false}, {kind = .UI}).ok)
+	testing.expect(t, !core.reload_outdated(t0) && !core.restart_bar_shows())
 }

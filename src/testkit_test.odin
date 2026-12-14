@@ -70,6 +70,9 @@ tk_fake_client_done :: proc(fc: ^Tk_Fake_Client, restore := true) {
 tk_ui_fonts :: proc() -> bool {
 	@(static) ready: bool
 	if ready do return true
+	// text measuring (Clay's callback) runs in it, in later tests too: never a test's own allocator
+	core.app_context = context
+	core.app_context.allocator = runtime.heap_allocator()
 	app.dpi = 1
 	font.size = ATLAS_MIN
 	font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)

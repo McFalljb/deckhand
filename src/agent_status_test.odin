@@ -312,101 +312,6 @@ status_bridge_precedence :: proc(t: ^testing.T) {
 }
 
 @(test)
-status_mark_unread :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator() // State and `terms` outlive the test
-	a, b, a_pi, a_sh := as_reset()
-	defer as_done()
-	// marks the session's active tab (its pi tab)
-	r := core.run_command(core.Set_Unread{pi_session_id = "pi-alpha", unread = true}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	_, pt, _ := core.find_tab(a_pi)
-	testing.expect(t, pt.unseen)
-	testing.expect_value(t, core.session_status("pi-alpha"), core.Row_Status.Unseen)
-	// read clears every tab
-	_, sh, _ := core.find_tab(a_sh)
-	sh.unseen = true
-	core.run_command(core.Set_Unread{pi_session_id = "pi-alpha", unread = false}, {kind = .UI})
-	testing.expect(t, !pt.unseen && !sh.unseen)
-	// unread again, then looking at it reads it
-	core.run_command(core.Set_Unread{pi_session_id = "pi-alpha", unread = true}, {kind = .Control})
-	core.run_command(core.Focus_Session{session = a}, {kind = .UI})
-	testing.expect(t, !pt.unseen)
-	// the session on screen may be marked: it stays until looked at again
-	core.run_command(core.Set_Unread{pi_session_id = "pi-alpha", unread = true}, {kind = .UI})
-	testing.expect(t, pt.unseen)
-	core.run_command(core.Focus_Session{session = b}, {kind = .UI})
-	core.run_command(core.Focus_Session{session = a}, {kind = .UI})
-	testing.expect(t, !pt.unseen)
-	// errors
-	testing.expect_value(t, core.run_command(core.Set_Unread{pi_session_id = "nope", unread = true}, {kind = .UI}).error, "the session is not open")
-	testing.expect_value(t, core.run_command(core.Set_Unread{unread = true}, {kind = .UI}).error, "give tab_id or pi_session_id")
-	testing.expect_value(t, core.run_command(core.Set_Unread{tab_id = 99999, unread = true}, {kind = .UI}).error, "no such tab")
-	// over the wire
-	cmd, err := core.parse_command(`{"type":"set_unread","pi_session_id":"pi-alpha","unread":true}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect(t, core.run_command(cmd, {kind = .Script}).ok)
-	// the row menu offers it for an open session, both ways
-	menu_open(Menu_Session{project_id = state.selected_project, pi_session_id = "pi-alpha"}, {})
-	defer menu_close()
-	labels := make([dynamic]string, context.temp_allocator)
-	for it in menu_items() do append(&labels, it.label)
-	found := false
-	for l in labels do if l == "Mark as read" do found = true
-	testing.expectf(t, found, "menu: %v", labels)
-}
-
-@(test)
-status_rollup_and_attention_sort :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator() // State and `terms` outlive the test
-	a, b, a_pi, a_sh := as_reset()
-	defer as_done()
-	// a third and fourth session in the project
-	pid := state.selected_project
-	ids: [2]u64
-	for name, i in ([]string{"gamma", "delta"}) {
-		s := core.Open_Session{id = core.new_id(), project_id = pid, pi_session_id = fmt.aprintf("pi-%s", name), cwd = "/tmp/as-proj", shown_at = i64(20 + i)}
-		append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, title = "pi", status = .Running})
-		s.active_tab = s.tabs[0].id
-		append(&state.open_sessions, s)
-		ids[i] = s.tabs[0].id
-	}
-	// alpha: blocked (shell); beta: working; gamma: done unseen; delta: idle
-	as_report(a_sh, as_rep(.Blocked))
-	_, _, beta_pi := a, b, core.find_session(b).tabs[0].id
-	core.run_command(core.Pi_Status_Update{tab_id = beta_pi, agent = .Working}, {kind = .Panel, tab_id = beta_pi})
-	core.run_command(core.Set_Unread{tab_id = ids[0], unread = true}, {kind = .UI})
-	_ = a_pi
-	testing.expect_value(t, core.project_status(pid), core.Row_Status.Waiting)
-	core.run_command(core.Set_Sort{section = .Sessions, by = .Attention}, {kind = .UI})
-	titles := make([dynamic]string, context.temp_allocator)
-	for r in core.sidebar_sessions(.Sessions) do append(&titles, r.session.id)
-	testing.expectf(t, len(titles) == 4 && titles[0] == "pi-alpha" && titles[1] == "pi-gamma" && titles[2] == "pi-beta" && titles[3] == "pi-delta", "attention order: %v", titles)
-	// recent order is unchanged by status (newest shown first)
-	core.run_command(core.Set_Sort{section = .Sessions, by = .Recent}, {kind = .UI})
-	clear(&titles)
-	for r in core.sidebar_sessions(.Sessions) do append(&titles, r.session.id)
-	testing.expectf(t, titles[0] == "pi-delta", "recent order: %v", titles)
-	// pins still come first
-	append(&state.sidebar.pinned_sessions, strings.clone("pi-delta"))
-	core.run_command(core.Set_Sort{section = .Sessions, by = .Attention}, {kind = .UI})
-	testing.expect_value(t, core.sidebar_sessions(.Sessions)[0].session.id, "pi-delta")
-	// the project row rolls up: waiting wins; without it, unseen outranks working
-	core.run_command(core.Program_Status{tab_id = a_sh})
-	testing.expect_value(t, core.project_status(pid), core.Row_Status.Unseen)
-	// the wire name
-	cmd, err := core.parse_command(`{"type":"set_sort","section":"projects","by":"attention"}`, context.temp_allocator)
-	testing.expect_value(t, err, "")
-	testing.expect(t, core.run_command(cmd, {kind = .Script}).ok)
-	testing.expect_value(t, state.sidebar.sort[.Projects], core.Sort_By.Attention)
-	// and it is in the sort menu
-	menu_open(Menu_Sort(.Sessions), {})
-	defer menu_close()
-	found := false
-	for it in menu_items() do if it.label == "Needs attention" do found = true
-	testing.expect(t, found, "sort menu lists Needs attention")
-}
-
-@(test)
 status_snapshot :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // State and `terms` outlive the test
 	_, _, a_pi, a_sh := as_reset()
@@ -637,25 +542,6 @@ status_same_report_one_event :: proc(t: ^testing.T) {
 	as_w(term, "\x1b]7501;state=working:msg=SG8=\x07")
 	core.status_pump(a_sh, term)
 	testing.expect_value(t, core.status_events - n, 2)
-}
-
-// POLISH 5: a shell with only a done record still shows its output dot.
-@(test)
-status_output_dot_after_done :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator() // State and `terms` outlive the test
-	_, _, _, a_sh := as_reset()
-	defer as_done()
-	defer as_term_done()
-	term := as_term(t, a_sh, 4242)
-	as_fg = 5000
-	core.run_command(core.Focus_Tab{tab_id = a_sh}, {kind = .UI}) // on screen: the done is seen
-	as_w(term, "\x1b]7501;state=done\x07")
-	core.status_pump(a_sh, term)
-	term.last_output = time.tick_now()
-	core.tab_term_facts_tick(time.tick_now()) // into the tab's record, which the window reads
-	_, sh, _ := core.find_tab(a_sh)
-	testing.expectf(t, core.tab_status_view(sh^).dot == .None, "view %v", core.tab_status_view(sh^))
-	testing.expect_value(t, tab_strip_status(sh^, true), core.Row_Status.Running)
 }
 
 // POLISH 6: only terminal tabs are marked unread.

@@ -410,15 +410,13 @@ client_facts :: proc() {
 	if !client_link_up() || sync.current_thread_id() != client.main do return
 	heap := runtime.heap_allocator()
 	sent := false
-	f := core.Window_Facts{active = app.window_active, dpi = app.dpi, job_sheet_open = job_sheet_open(), unsaved = tab_views_unsaved_paths()}
+	f := core.Window_Facts{active = app.window_active, dpi = app.dpi, unsaved = tab_views_unsaved_paths()}
 	if client_separate() do f.case_reject_ns = core.atlas_case_rejected_through()
 	f.hidden = app_is_hidden() || window_minimised() || window_occluded() // nobody sees it: usage is not read (core usage.odin)
 	client.hidden = f.hidden
-	if f.hidden do atlas_cases_watch_stop()
-	f.usage_visible = usage_visible_now() // the USAGE section drawn unfolded (ui_usage.odin)
+	f.usage_visible = !f.hidden && state.focus_widget == "usage" // deckhand.usage open (ui/deckhand/root.lua)
 	f.fps, f.scale = platform_display()
 	f.frames_service, f.frames_device = frames_service()
-	if s, ok := setup_state_now(); ok do f.setup = s // ui_setup.odin
 	client_layout_facts(&f) // a separate core: the panes' rects (client_core.odin)
 	if text := core.window_msg_facts(&f); text != client.facts_sent && client_raw(text) {
 		delete(client.facts_sent, heap)
@@ -557,8 +555,7 @@ client_on_frames :: proc() {
 			fmt.eprintfln("[proto] core -> window %s", text[:min(len(text), 300)])
 		}
 		switch m.kind {
-		case .Case_Offer, .Case_Snapshot:
-			atlas_cases_watch_frame(m)
+		case .Case_Offer, .Case_Snapshot: // a Cases watch's frames: no window view watches Cases
 		case .Case_Reject:
 			if client_separate() {
 				core.atlas_case_reject(m.case_reject_ns)
@@ -571,7 +568,6 @@ client_on_frames :: proc() {
 				else do core.window_link_resync()
 			} else {
 				client_got_state()
-				atlas_cases_watch_check()
 				client.state_gen += 1
 				// a separate core: the Files and Settings trees' open folders and filter came in
 				// State, not through this process's commands (files.odin's cache key)
@@ -584,18 +580,7 @@ client_on_frames :: proc() {
 				delete(k, heap)
 				continue
 			}
-			if m.case_watch > 0 {
-				// Investigations require the live watch. A submitted save's reply
-				// belongs to its original watch, even after a list replacement.
-				watch := atlas_cases.watch.id
-				for &e in atlas_cases.invs {
-					if e.phase == .Done && e.fix_capture != 0 && e.async.active && e.async.req_id == m.id && e.async.sock == rawptr(client.sock) {
-						watch = e.fix_watch
-						break
-					}
-				}
-				if !client_separate() || m.case_watch != watch do m.result = {error = "Observation changed. Refresh Cases and try again."}
-			}
+			if m.case_watch > 0 do m.result = {error = "Observation changed. Refresh Cases and try again."} // no window view watches Cases
 			r := core.result_clone(m.result, heap)
 			if old, had := client.results[m.id]; had {
 				core.result_free(old)
@@ -606,12 +591,7 @@ client_on_frames :: proc() {
 				client.pending[strings.clone(m.id, heap)] = m.request_id
 			}
 		case .Finished:
-			if m.case_watch > 0 {
-				if client_separate() && m.case_watch == atlas_cases.watch.id {
-					atlas_cases_on_event(core.Finished_Event{request_id = m.request_id, result = m.result})
-				}
-				continue
-			}
+			if m.case_watch > 0 do continue // a Cases watch's: no window view watches Cases
 			core.window_test_event(core.Finished_Event{request_id = m.request_id, result = m.result}) // test mode's script waits for it (autotest_on_event)
 		case .Toast:
 			toast_show(m.text, m.err)

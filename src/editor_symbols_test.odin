@@ -258,85 +258,6 @@ int main(void) { return 0; }
 }
 
 @(test)
-symbols_palette_at_prefix_and_goto_symbol_action :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-
-	real_dir := sym_desk(t, "deckhand-sym-test")
-
-	// No editor tab active: goto_symbol MUST be disabled!
-	testing.expect(t, !action_ok("goto_symbol"), "goto_symbol disabled without active editor")
-
-	// Open an Odin file in an editor tab.
-	path := fmt.tprintf("%s/demo.odin", real_dir)
-	src := `package demo
-
-Alpha_Config :: struct {
-	x: int,
-}
-
-build_alpha :: proc() {
-}
-
-zebra_runner :: proc() {
-}
-`
-	_ = os.write_entire_file(path, transmute([]u8)src)
-	r := core.run_command(core.Open_File{path = path}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	ed := editor_of(r.created_id)
-	if !testing.expect(t, ed != nil, "editor opened") do return
-	defer editor_drop(ed.tab_id)
-
-	// Now goto_symbol MUST be enabled!
-	testing.expect(t, action_ok("goto_symbol"), "goto_symbol enabled with active editor")
-
-	// Running goto_symbol opens palette in file/symbol mode pre-filled with "@".
-	action_run("goto_symbol")
-	core.inbox_drain()
-	testing.expect(t, palette_is_open() && palette.files, "palette open in file/symbol mode")
-	testing.expect_value(t, tf_text(&palette.field), "@")
-
-	// `@` lists all 3 symbols in document order.
-	all := file_finder_results("@")
-	testing.expect_value(t, len(all), 3)
-	if len(all) == 3 {
-		testing.expect_value(t, all[0].kind, Palette_Kind.Symbol)
-		testing.expect_value(t, all[0].title, "Alpha_Config")
-		testing.expect_value(t, all[0].hint, "struct")
-		testing.expect_value(t, all[0].line, 3)
-		testing.expect_value(t, all[1].title, "build_alpha")
-		testing.expect_value(t, all[1].hint, "fn")
-		testing.expect_value(t, all[1].line, 7)
-		testing.expect_value(t, all[2].title, "zebra_runner")
-		testing.expect_value(t, all[2].line, 10)
-	}
-
-	// Fuzzy filter `@zrun` narrows to zebra_runner (line 10).
-	filtered := file_finder_results("@zrun")
-	testing.expect_value(t, len(filtered), 1)
-	if len(filtered) == 1 {
-		testing.expect_value(t, filtered[0].title, "zebra_runner")
-		testing.expect_value(t, filtered[0].line, 10)
-		// Selecting the symbol jumps the active editor directly to line 10!
-		palette_run(filtered[0])
-		core.inbox_drain()
-		testing.expect(t, !palette_is_open(), "palette closed after jump")
-		line, _ := ed_line_col(ed, ed.cursor)
-		testing.expect_value(t, line, 10)
-	}
-
-	// Live edit appends a new top-level symbol at EOF and re-querying `@added_live` picks it up immediately.
-	ed_set_cursor(ed, tb_len(&ed.buf), false)
-	ed_insert(ed, "\nadded_live_proc :: proc() {}\n")
-	added := file_finder_results("@added_live")
-	testing.expect_value(t, len(added), 1)
-	if len(added) == 1 {
-		testing.expect_value(t, added[0].title, "added_live_proc")
-		testing.expect_value(t, added[0].hint, "fn")
-	}
-}
-
-@(test)
 symbols_skip_reparse_after_syntax_timeout :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 
@@ -366,73 +287,6 @@ symbols_skip_reparse_after_syntax_timeout :: proc(t: ^testing.T) {
 	testing.expect(t, !e.sx.timed_out, "syntax_open clears timed_out")
 	e.gen += 1
 	testing.expect_value(t, len(editor_symbols(e)), 2)
-}
-
-@(test)
-symbols_ignore_hidden_project_editor_when_atlas_open :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	defer {
-		for _, x in core.terms do core.reader_stop_and_close(x)
-		state.home_open = false
-	}
-
-	real_dir := sym_desk(t, "deckhand-sym-atlas")
-
-	// Open a project editor tab (cursor starts at line 1).
-	proj_file := fmt.tprintf("%s/proj.odin", real_dir)
-	_ = os.write_entire_file(proj_file, transmute([]u8)string("package p\n\nhidden_proj_proc :: proc() {}\n"))
-	r := core.run_command(core.Open_File{path = proj_file}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	proj_ed := editor_of(r.created_id)
-	if !testing.expect(t, proj_ed != nil, "project editor opened") do return
-	defer editor_drop(proj_ed.tab_id)
-	ed_goto(proj_ed, 1, 1)
-
-	// Switch to Atlas on Chat (non-editor tab): inactive project editor must NOT be exposed or mutated!
-	hs := core.Open_Session{id = 20, home = true, cwd = strings.clone(real_dir)}
-	append(&hs.tabs, core.Tab{id = 21, kind = core.Pi_Tab{}, title = strings.clone("Chat"), pinned = true, status = .Running})
-	hs.active_tab = 21
-	core.session_panes_init(&hs)
-	append(&state.open_sessions, hs)
-	state.home = 20
-	state.current_session = 20
-	state.home_open = true
-
-	testing.expect(t, active_editor() == nil, "no active editor on Atlas Chat tab")
-	testing.expect(t, !action_ok("goto_symbol"), "goto_symbol disabled on Atlas Chat tab")
-	testing.expect_value(t, len(symbol_finder_results("")), 0)
-	testing.expect_value(t, len(file_finder_results("@hidden_proj_proc")), 0)
-
-	// Even running a stale .Symbol item for the inactive project editor must NOT move its cursor.
-	palette_run(Palette_Item{kind = .Symbol, id = proj_ed.tab_id, path = proj_ed.path, line = 3})
-	core.inbox_drain()
-	line, _ := ed_line_col(proj_ed, proj_ed.cursor)
-	testing.expect_value(t, line, 1)
-
-	// Now open a real Editor_Tab inside Atlas: symbol jump targets the Atlas file editor, leaving proj_ed untouched.
-	atlas_file := fmt.tprintf("%s/atlas.odin", real_dir)
-	atlas_src := "package a\n\natlas_only_proc :: proc() {}\n"
-	_ = os.write_entire_file(atlas_file, transmute([]u8)atlas_src)
-	ar := core.run_command(core.Open_File{path = atlas_file, session = state.home}, {kind = .UI})
-	testing.expect(t, ar.ok, ar.error)
-	atlas_ed := editor_of(ar.created_id)
-	if !testing.expect(t, atlas_ed != nil, "Atlas Editor_Tab opened") do return
-	defer editor_drop(atlas_ed.tab_id)
-
-	testing.expect(t, active_editor() == atlas_ed, "active_editor returns Atlas file tab editor")
-	testing.expect(t, action_ok("goto_symbol"), "goto_symbol enabled on Atlas file tab")
-	atlas_syms := file_finder_results("@atlas_only")
-	testing.expect_value(t, len(atlas_syms), 1)
-	if len(atlas_syms) == 1 {
-		testing.expect_value(t, atlas_syms[0].title, "atlas_only_proc")
-		testing.expect_value(t, atlas_syms[0].line, 3)
-		palette_run(atlas_syms[0])
-		core.inbox_drain()
-		aline, _ := ed_line_col(atlas_ed, atlas_ed.cursor)
-		testing.expect_value(t, aline, 3)
-	}
-	pline, _ := ed_line_col(proj_ed, proj_ed.cursor)
-	testing.expect_value(t, pline, 1)
 }
 
 @(test)
@@ -573,90 +427,6 @@ terminal body
 }
 
 @(test)
-symbols_breadcrumbs_bar_and_outline_popover :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	defer {
-		ed_outline_close()
-	}
-	if font.size == 0 {
-		app.dpi = 1
-		font.size = ATLAS_MIN
-		font.pixels = make([]u8, ATLAS_MIN * ATLAS_MIN * 4)
-		if !fonts_apply(theme_font_config(theme()), 1) do return
-		ui_init()
-	}
-
-	real_dir := sym_desk(t, "deckhand-outline-ui")
-
-	path := fmt.tprintf("%s/app.py", real_dir)
-	src := "class Service:\n    def alpha(self):\n        pass\n\n    def beta(self):\n        pass\n"
-	_ = os.write_entire_file(path, transmute([]u8)src)
-	r := core.run_command(core.Open_File{path = path}, {kind = .UI})
-	testing.expect(t, r.ok, r.error)
-	ed := editor_of(r.created_id)
-	if !testing.expect(t, ed != nil, "editor opened") do return
-	defer editor_drop(ed.tab_id)
-
-	ed_goto(ed, 3, 1)
-	_ = ui_layout(1400, 800)
-	testing.expect(t, clay.GetElementData(clay.ID("ed_crumbs")).found, "breadcrumbs bar laid out")
-	testing.expect(t, clay.GetElementData(clay.ID("ed_outline_btn")).found, "Outline button laid out")
-	testing.expect(t, clay.GetElementData(clay.ID("ed_crumb", 0)).found, "outer breadcrumb laid out")
-	testing.expect(t, clay.GetElementData(clay.ID("ed_crumb", 1)).found, "inner breadcrumb laid out")
-
-	// Click Outline button -> opens popover above editor canvas.
-	btn := clay.GetElementData(clay.ID("ed_outline_btn")).boundingBox
-	click := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = btn.x + btn.width / 2, mouse_y = btn.y + btn.height / 2}
-	event(&click)
-	core.inbox_drain()
-	testing.expect(t, ed_outline.open, "outline popover opened")
-	testing.expect(t, over_overlay(), "over_overlay true while outline popover open")
-
-	cmds := ui_layout(1400, 800)
-	testing.expect(t, clay.GetElementData(clay.ID("ed_outline")).found, "outline popover laid out")
-	testing.expect(t, ui_overlay_start(cmds, "ed_outline") < cmds.length, "outline popover in overlay pass")
-	row2 := clay.GetElementData(clay.ID("ed_out_row", 2))
-	testing.expect(t, row2.found, "3rd symbol row (beta) laid out")
-
-	// Click 3rd symbol row (beta, line 5) -> jumps cursor and closes popover!
-	rclick := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = row2.boundingBox.x + 10, mouse_y = row2.boundingBox.y + row2.boundingBox.height / 2}
-	event(&rclick)
-	core.inbox_drain()
-	testing.expect(t, !ed_outline.open, "outline closed after jump")
-	cur_l, _ := ed_line_col(ed, ed.cursor)
-	testing.expect_value(t, cur_l, 5)
-
-	// Re-open via breadcrumb click, then close via Esc.
-	_ = ui_layout(1400, 800)
-	c0 := clay.GetElementData(clay.ID("ed_crumb", 0)).boundingBox
-	cclick := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = c0.x + c0.width / 2, mouse_y = c0.y + c0.height / 2}
-	event(&cclick)
-	core.inbox_drain()
-	testing.expect(t, ed_outline.open, "breadcrumb click opens outline")
-	esc := sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}
-	event(&esc)
-	core.inbox_drain()
-	testing.expect(t, !ed_outline.open, "Esc closes outline")
-
-	// Re-open, then click outside closes outline.
-	_ = ui_layout(1400, 800)
-	event(&cclick)
-	core.inbox_drain()
-	testing.expect(t, ed_outline.open, "re-opened")
-	_ = ui_layout(1400, 800)
-	out_click := sapp.Event{type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = 10, mouse_y = 790}
-	event(&out_click)
-	core.inbox_drain()
-	testing.expect(t, !ed_outline.open, "click outside closes outline")
-
-	// Hidden on refused/image tabs.
-	ed.image_tab = true
-	_ = ui_layout(1400, 800)
-	testing.expect(t, !clay.GetElementData(clay.ID("ed_crumbs")).found, "breadcrumbs hidden on image tab")
-	ed.image_tab = false
-}
-
-@(test)
 symbols_split_pane_per_editor_cache_no_uaf_or_thrash :: proc(t: ^testing.T) {
 	// Part 1: Tracking allocator verifies two editors keep independent cached symbols
 	// without invalidating/freeing each other and with zero leaks or bad frees.
@@ -711,6 +481,7 @@ symbols_split_pane_per_editor_cache_no_uaf_or_thrash :: proc(t: ^testing.T) {
 
 	// Part 2: Full Clay split-pane layout with two editors + Outline open in the same frame.
 	context.allocator = runtime.heap_allocator()
+	core.app_context = context // what the layout's callbacks run in (main.odin's init)
 	defer ed_outline_close()
 	if font.size == 0 {
 		app.dpi = 1
@@ -759,9 +530,12 @@ symbols_split_pane_per_editor_cache_no_uaf_or_thrash :: proc(t: ^testing.T) {
 	append(&state.open_sessions, s)
 	state.current_session = s.id
 
-	// Lay out both panes twice and open Outline on the focused pane: each editor extracts ONCE.
+	// Lay out both panes twice (as frame() does: the panes' rects from the layout) and open Outline
+	// on the focused pane: each editor extracts ONCE.
 	_ = ui_layout(1400, 800)
+	ui_bridge_live_panes()
 	_ = ui_layout(1400, 800)
+	ui_bridge_live_panes()
 	pane_a := &state.open_sessions[0].panes[0]
 	pane_b := &state.open_sessions[0].panes[1]
 	testing.expect(t, clay.GetElementData(pidi(pane_a, "ed_crumbs", 0)).found, "pane A breadcrumbs laid out")
@@ -776,6 +550,7 @@ symbols_split_pane_per_editor_cache_no_uaf_or_thrash :: proc(t: ^testing.T) {
 	core.inbox_drain()
 	testing.expect(t, ed_outline.open && ed_outline.editor == ed_b, "outline opened for pane B")
 	_ = ui_layout(1400, 800)
+	ui_bridge_live_panes()
 	testing.expect(t, clay.GetElementData(clay.ID("ed_outline")).found, "outline popover laid out")
 	testing.expect_value(t, ed_a.sym_cache.extracts, u64(1))
 	testing.expect_value(t, ed_b.sym_cache.extracts, u64(1))

@@ -15,6 +15,7 @@ import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:thread"
+import "core:time"
 import "core"
 import sapp "../vendor/sokol-odin/sokol/app"
 import stbi "vendor:stb/image"
@@ -79,7 +80,7 @@ md_setup :: proc(t: ^testing.T, name, text: string) -> (dir: string, tab_id: u64
 
 @(private = "file")
 md_layout_now :: proc(t: ^testing.T, tab_id: u64) {
-	testing.expect(t, audit_ui(), "fonts")
+	testing.expect(t, tk_ui_fonts(), "fonts")
 	v, e := md_view_of(tab_id), editor_of(tab_id)
 	if v != nil && e != nil do md_ensure_layout(v, e, 900)
 }
@@ -919,4 +920,147 @@ markdown_image_worker_lifecycle_and_cancellation :: proc(t: ^testing.T) {
 	md_prepare_now(vb, 0, 600)
 	testing.expect(t, md_images.worker != nil && vb.embeds[0].pic.w == 200, "worker restarted")
 	md_view_check(t, vb)
+}
+
+// The markdown layout tests' setup (they lay out with the real fonts): text size, dpi and fonts
+// back to the defaults afterwards.
+@(private = "file")
+md_audit_begin :: proc(t: ^testing.T) -> (alloc: runtime.Allocator, ok: bool) {
+	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
+	heap := runtime.heap_allocator()
+	context.allocator = heap
+	if !testing.expect(t, tk_ui_fonts(), "fonts") do return heap, false
+	testing.cleanup(t, proc(_: rawptr) {
+		context.allocator = runtime.heap_allocator()
+		state.settings.text_size = .Default
+		app.dpi = 1
+		fonts_apply(theme_font_config(theme()), 1)
+	}, nil)
+	return heap, true
+}
+
+@(private = "file")
+MD_AUDIT_DOC :: "# A heading long enough to wrap across more than one line at the narrowest widths we lay out\n\n" +
+	"Body text with *emphasis*, **strong**, ~~struck~~, `code spans`, a [link](https://example.com), an autolink www.example.com and an ![image of a bowl of soup](soup.png). " +
+	"A very long word: Averyveryverylongwordwithoutanyspacesthatmustbecutbetweencharacters. Glued runs: a built-in assistant, **Atlas**, in a drawer; [x](#y), `z`; (**bold**).\n\n" +
+	"- [ ] an open task\n- [x] a done task\n  1. nested ordered with a long line of text that wraps at narrow widths and keeps going\n  2. second\n     - deeper\n       - deeper still with `code`\n\n" +
+	"> A quote with a [link inside](#a-heading) and enough text to wrap onto a second line at most widths.\n>\n> > A nested quote.\n\n" +
+	"| Name | Minutes | A long header for a column that has long notes | Right |\n|:-----|:-:|---|--:|\n| Soup | 30 | *hot*, with a long note that wraps inside its cell at narrow widths | 1 |\n| Salad | 5 | `cold` | 22 |\n| Averyveryverylongcellwithoutspaces | 1 | x | 333 |\n\n" +
+	"```go\nfunc main() {\n\tfmt.Println(\"a long line of code that goes on and on past the right edge of the pane at narrow widths\")\n}\n```\n\n" +
+	"```mermaid\ngraph TD\n  A --> B\n```\n\n    indented code\n\n<div>an html block</div>\n\n---\n\n###### A small heading\n\nThe end.\n"
+
+@(private = "file")
+MD_GUIDE :: #load("../docs/GUIDE.md", string)
+
+// Preview layout (md_draw, not Clay): across pane widths, text sizes & 1x/2x, no overlaps, stays
+// inside pane, shaped run widths match, and glued punctuation never starts a line alone.
+@(test)
+markdown_preview_audit :: proc(t: ^testing.T) {
+	alloc, ok := md_audit_begin(t)
+	if !ok do return
+	context.allocator = alloc
+	problems := 0
+	bad :: proc(t: ^testing.T, problems: ^int, format: string, args: ..any) {
+		problems^ += 1
+		if problems^ <= 60 do testing.expectf(t, false, format, ..args)
+	}
+	for text in ([]string{MD_AUDIT_DOC, MD_GUIDE}) {
+		v := new(Md_View)
+		v.doc = md_parse(text)
+		defer { md_free(v.doc); lay_free(&v.lay); free(v) }
+		for size in core.Text_Size do for dpi in ([]f32{1, 2}) {
+			state.settings.text_size = size
+			app.dpi = dpi
+			fonts_apply(theme_font_config(theme()), dpi)
+			for pane in ([]f32{320, 480, 700, 1000, 1400}) {
+				w := pane * dpi
+				md_layout(v, w)
+				where_ := fmt.tprintf("%v %vx pane=%v", size, dpi, pane)
+				ps := v.lay.pieces[:]
+				line_x0: map[f32]f32
+				defer delete(line_x0)
+				for p in ps do if p.kind == .Text {
+					if p.x < -0.5 || p.x + p.w > w + 0.5 do bad(t, &problems, "%s: %q outside pane (%.1f..%.1f of %.1f)", where_, p.text, p.x, p.x + p.w, w)
+					if !(p.font == .Mono && p.scale == 1 && !p.code) {
+						real := md_measure(p.text, {font = p.font, bold = p.bold, italic = p.italic, scale = p.scale})
+						if abs(real - p.w) > 0.5 && p.find >= 0 do bad(t, &problems, "%s: %q is %.1f wide, run %.1f", where_, p.text, p.w, real)
+					}
+					if x, has := line_x0[p.y]; !has || p.x < x do line_x0[p.y] = p.x
+				}
+				for p, i in ps do if p.kind == .Text && p.find >= 0 && !p.code && p.font != .Mono && len(p.text) > 0 && strings.index_byte(",.;)", p.text[0]) >= 0 {
+					if line_x0[p.y] != p.x || p.x <= 0 do continue
+					k := i - 1
+					for k >= 0 && (ps[k].kind != .Text || ps[k].y >= p.y) do k -= 1
+					if k >= 0 && line_x0[ps[k].y] == ps[k].x do continue
+					bad(t, &problems, "%s: line starts with %q (after %q)", where_, p.text, k >= 0 ? ps[k].text : "")
+				}
+				for a, i in ps do if a.kind == .Text {
+					for j := i + 1; j < len(ps) && ps[j].y < a.y + a.h - 0.5; j += 1 {
+						b := ps[j]
+						if b.kind != .Text do continue
+						if b.x < a.x + a.w - 0.5 && a.x < b.x + b.w - 0.5 && b.y < a.y + a.h - 0.5 && a.y < b.y + b.h - 0.5 {
+							bad(t, &problems, "%s: %q overlaps %q", where_, a.text, b.text)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// TIMING: linear-time layout on pathological 16 KB and 200 KB words, code spans, URLs, links.
+@(test)
+markdown_layout_pathological :: proc(t: ^testing.T) {
+	alloc, ok := md_audit_begin(t)
+	if !ok do return
+	context.allocator = alloc
+	rep :: proc(s: string, n: int) -> string {return strings.repeat(s, n, context.temp_allocator)}
+	cases :: proc(k: int) -> [4][2]string {
+		return {
+			{"a word", rep("abcdefghij", k)},
+			{"a code span", strings.concatenate({"`", rep("x=1;", k * 10 / 4), "`"}, context.temp_allocator)},
+			{"a URL", strings.concatenate({"https://example.com/", rep("a1b2c3d4e5", k)}, context.temp_allocator)},
+			{"link text", strings.concatenate({"[", rep("q", k * 10), "](x.md)"}, context.temp_allocator)},
+		}
+	}
+	run :: proc(t: ^testing.T, name, text: string, limit: time.Duration) -> (gate_ok, budget_ok: bool) {
+		v := new(Md_View)
+		v.doc = md_parse(text)
+		t0 := core.thread_cpu_now()
+		for w in ([]f32{700, 1300}) do md_layout(v, w)
+		d := core.thread_cpu_since(t0)
+		fmt.printfln("markdown layout: %s (%d KB) in %.1f ms", name, len(text) / 1000, f64(d) / f64(time.Millisecond))
+		md_free(v.doc); lay_free(&v.lay); free(v)
+		free_all(context.temp_allocator)
+		return core.perf_expect(t, fmt.tprintf("markdown layout: %s (%d KB)", name, len(text) / 1000), d, limit), d <= limit
+	}
+	small_gate, small_budget := true, true
+	for c in cases(1_600) {
+		g, b := run(t, c[0], c[1], 50 * time.Millisecond)
+		small_gate &= g; small_budget &= b
+	}
+	if !small_gate do return
+	big := cases(20_000)
+	n := len(big)
+	if !small_budget {
+		fmt.printfln("PERF OVER BUDGET markdown layout: a 16 KB case was over budget: only one 200 KB case runs")
+		n = 1
+	}
+	for c in big[:n] do run(t, c[0], c[1], time.Second)
+}
+
+// TIMING: linear-time layout on 1 MB HTML block with unclosed '<'.
+@(test)
+markdown_html_pathological :: proc(t: ^testing.T) {
+	alloc, ok := md_audit_begin(t)
+	if !ok do return
+	context.allocator = alloc
+	v := new(Md_View)
+	v.doc = md_parse(strings.concatenate({"<div>\n", strings.repeat("<a ", 350_000, context.temp_allocator), "\n"}, context.temp_allocator))
+	t0 := core.thread_cpu_now()
+	md_layout(v, 700)
+	d := core.thread_cpu_since(t0)
+	fmt.printfln("markdown layout: an unclosed '<' in HTML, 1 MB, in %.1f ms", f64(d) / f64(time.Millisecond))
+	core.perf_expect(t, "markdown_html_pathological: an unclosed '<' in HTML, 1 MB", d, time.Second)
+	md_free(v.doc); lay_free(&v.lay); free(v)
 }

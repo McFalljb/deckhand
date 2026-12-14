@@ -542,15 +542,7 @@ holder_pure_rules_and_parsers :: proc(t: ^testing.T) {
 	}
 	hits += {.Restart_Texts}
 
-	// 10. Holder lost bar copy & command caller authority.
-	msg, btn := holder_bar_text({lost = true})
-	testing.expect(t, strings.contains(msg, "stopped") && strings.contains(msg, "new tabs") && btn == "Restart session holder", msg)
-	msg, btn = holder_bar_text({lost = true, alive = true})
-	testing.expect(t, strings.contains(msg, "isn't answering") && strings.contains(msg, "new tabs") && btn == "Restart session holder", msg)
-	_, btn = holder_bar_text({lost = true, alive = true, stop = true, sessions = 2})
-	testing.expect(t, strings.contains(btn, "2 sessions"), btn)
-	_, btn = holder_bar_text({lost = true, alive = true, stop = true, sessions = 1})
-	testing.expect(t, strings.contains(btn, "1 session") && !strings.contains(btn, "sessions"), btn)
+	// 10. Holder recovery's command caller authority.
 	spec := core.command_spec("holder_recover")
 	testing.expect(t, spec != nil && spec.who == .User_Here, "holder_recover not User_Here")
 	hits += {.Bar_Texts}
@@ -1210,8 +1202,6 @@ holder_unclaimed_and_unattached_policy :: proc(t: ^testing.T) {
 		saved := core.workspace_json()
 		testing.expect(t, strings.contains(saved, `"held":3`) && strings.contains(saved, `"held":4`) && strings.contains(saved, fmt.tprintf(`"holder":"%s"`, w3.f.instance)))
 		testing.expect_value(t, core.fake_holder_count(&w3.f, .Spawn), 0)
-		_, _, extra := tab_label(s3, s3.tabs[0])
-		testing.expect(t, strings.contains(extra, "session holder"), extra)
 		if x := core.term_of(s3.tabs[2].id); x != nil do core.pty_kill_group(&x.pty, i32(posix.Signal.SIGKILL))
 		hits += {.Unattached_Waits, .Unattached_Direct_Starts}
 	}
@@ -1295,8 +1285,6 @@ holder_lost_and_recover_lifecycle :: proc(t: ^testing.T) {
 		sync.lock(&core.hc.mu); testing.expect(t, core.hc.released[9]); sync.unlock(&core.hc.mu)
 		hits += {.Recover_Alive_Attach_Only}
 
-		msg, btn := holder_bar_text(v)
-		testing.expect(t, strings.contains(btn, "Stop") && strings.contains(btn, "end") && strings.contains(msg, "can't be reached"))
 		rs := core.run_command(core.Holder_Recover{stop = true}, {kind = .UI})
 		testing.expect(t, !rs.ok && strings.contains(rs.error, "not a session holder") && sync.atomic_load(&core.hc.lost) && core.tab_held_away(tab) == 3)
 		testing.expect(t, strings.contains(core.workspace_json(), `"held":3`))

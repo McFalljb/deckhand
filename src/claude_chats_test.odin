@@ -166,36 +166,6 @@ ch_chats_full :: proc(t: ^testing.T) {
 	ch_full(t, ch_argv(env))
 }
 
-// The actions and menus offer Claude in chats: "New chat"'s harness picker (harness.odin) lists
-// Claude Code, and a Claude tab in a pi chat.
-@(test)
-ch_chats_offered :: proc(t: ^testing.T) {
-	env: Ch_Env
-	context.allocator = ch_setup(t, &env)
-	c := core.chats_project()
-	if c == nil {testing.fail(t);return}
-	core.harness_installed_probe[.Claude] = proc() -> bool {return true}
-	testing.expect(t, action_ok("new_chat"), "New chat")
-	all_choices := ""
-	for it in core.new_session_choices(c, "") do all_choices = strings.concatenate({all_choices, it.label, "|"}, context.temp_allocator)
-	testing.expect(t, strings.contains(all_choices, "Claude Code"), all_choices)
-	core.harness_installed_probe[.Claude] = nil
-	chat := core.run_command(core.New_Chat{project_id = c.id}, CH_UI).created_id
-	testing.expect(t, action_ok("new_claude_tab"), "with a chat on screen")
-	menu_open(Menu_Session{project_id = c.id, pi_session_id = core.find_session(chat).pi_session_id}, {})
-	labels := make([dynamic]string, context.temp_allocator)
-	for it in menu_items() do append(&labels, it.label)
-	menu_close()
-	all := strings.join(labels[:], "|", context.temp_allocator)
-	testing.expect(t, strings.contains(all, "New Claude tab"), all)
-	// not installed: not offered, and refused
-	core.harness_found[.Claude] = .No
-	core.harness_installed_probe[.Claude] = proc() -> bool {return false}
-	defer core.harness_installed_probe[.Claude] = nil
-	for it in core.new_session_choices(c, "") do testing.expect(t, !strings.contains(it.label, "Claude"), it.label)
-	testing.expect(t, !core.run_command(core.New_Claude_Session{project_id = c.id, harness = .Claude}, CH_UI).ok)
-}
-
 // The user's default flags (Settings: "Default Claude Code flags for new tabs"; off by default).
 // The CURRENT setting applies at each start the user makes (a new tab, session or chat, the
 // user's resume, restore and restart): it is never saved into a tab's or a record's flags, so

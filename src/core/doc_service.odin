@@ -787,7 +787,7 @@ doc_save_apply :: proc(d: ^Doc, rev: u64, overwrite_disk: string) -> (err: strin
 doc_reload_apply :: proc(d: ^Doc) -> (err: string) {
 	data, base, refused := doc_disk_read(d.key.path, context.temp_allocator)
 	if refused != "" do return refused
-	if ok, rerr := doc_replace_text(d, string(data), {link_serial = 0, kind = .Core, caller = {kind = .Internal}}); !ok do return fmt.tprintf("not reloaded: %s", rerr)
+	if ok, rerr := doc_replace_text(d, string(data), {link_serial = 0, kind = .Core, caller = {kind = .Internal}}, from_disk = true); !ok do return fmt.tprintf("not reloaded: %s", rerr)
 	d.base = base
 	d.key.dev, d.key.ino = base.dev, base.ino
 	d.saved_rev = d.rev
@@ -799,8 +799,10 @@ doc_reload_apply :: proc(d: ^Doc) -> (err: string) {
 
 // The whole text becomes text, as one core batch replacing the part that differs. ok false: the
 // batch was refused (err; e.g. text not UTF-8), the document unchanged: the caller must not take
-// it as the disk's text.
-doc_replace_text :: proc(d: ^Doc, text: string, origin: Doc_Client) -> (ok: bool, err: string) {
+// it as the disk's text. from_disk: text is the file's (a reload, a clean document following its
+// file): the batch's doc.patch says the document is saved at its revision, so a view does not
+// take it as unsaved core text (the caller sets saved_rev and the base after).
+doc_replace_text :: proc(d: ^Doc, text: string, origin: Doc_Client, from_disk := false) -> (ok: bool, err: string) {
 	n := tb_len(&d.buf)
 	pre := 0
 	for pre < n && pre < len(text) && tb_byte(&d.buf, pre) == text[pre] do pre += 1
@@ -812,7 +814,10 @@ doc_replace_text :: proc(d: ^Doc, text: string, origin: Doc_Client) -> (ok: bool
 	if pre == n && suf == 0 && len(text) == n do return true, ""
 	ops := [1]Doc_Op{{at = pre, del = n - pre - suf, ins = text[pre:len(text) - suf]}}
 	if ops[0].del == 0 && ops[0].ins == "" do return true, ""
+	saved_rev, saved_is_base := d.saved_rev, d.saved_is_base
+	if from_disk do d.saved_rev, d.saved_is_base = d.rev + 1, true // the batch's revision is the file's
 	_, _, err = doc_edit_apply(d, origin, d.rev, ops[:], 0, .Core)
+	if err != "" do d.saved_rev, d.saved_is_base = saved_rev, saved_is_base
 	return err == "", err
 }
 
@@ -842,7 +847,7 @@ doc_poll_disk :: proc(d: ^Doc) -> bool {
 		return false
 	}
 	if !doc_dirty(d) && d.conflict == nil {
-		if ok, _ := doc_replace_text(d, string(data), {kind = .Core, caller = {kind = .Internal}}); !ok {
+		if ok, _ := doc_replace_text(d, string(data), {kind = .Core, caller = {kind = .Internal}}, from_disk = true); !ok {
 			// the disk's text cannot go in (not UTF-8): a conflict, never clean on the old text
 			d.conflict = Doc_Conflict{disk = now, detected_ts = time.now()._nsec}
 			return true

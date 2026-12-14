@@ -237,46 +237,6 @@ folders_detect :: proc(t: ^testing.T) {
 	testing.expect_value(t, p, "")
 }
 
-// pi tabs and job runs get PI_KIT_NOTES_DIR=<main folder>; one inherited
-// from Deckhand's own environment never reaches a tab, nor one the login
-// profile exports (NOTES_DIR_SH, run after it: claude_rows_notes_env starts the tabs).
-@(test)
-folders_notes_env :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := fo_dir()
-	saved := fo_begin(dir)
-	defer fo_end(saved, dir)
-	testing.expect_value(t, core.notes_env(), "")
-	state.settings.home_dir = "/m"
-	testing.expect_value(t, core.notes_env(), "PI_KIT_NOTES_DIR=/m")
-	// Deckhand's own environment has one: ignored, the tab gets the main folder only
-	core.tk_env(t, "PI_KIT_NOTES_DIR", "/env")
-	testing.expect_value(t, core.notes_env(), "PI_KIT_NOTES_DIR=/m")
-	for main in ([]string{"/m", ""}) {
-		state.settings.home_dir = main
-		env := core.child_env(core.pi_extra_env(nil))
-		n := 0
-		for e in env do if strings.has_prefix(e, "PI_KIT_NOTES_DIR=") {
-			n += 1
-			testing.expect_value(t, e, "PI_KIT_NOTES_DIR=/m")
-		}
-		testing.expect_value(t, n, main == "" ? 0 : 1)
-		handoff := 0
-		for e in env do if strings.has_prefix(e, "DECKHAND_NOTES_DIR=") {
-			handoff += 1
-			testing.expect_value(t, e, fmt.tprintf("DECKHAND_NOTES_DIR=%s", main))
-		}
-		testing.expect_value(t, handoff, 1) // the handoff for NOTES_DIR_SH, even when empty
-	}
-	// NOTES_DIR_SH over what a profile left: Deckhand's value, none, or (no handoff) untouched
-	show := strings.concatenate({core.NOTES_DIR_SH, `printf '%s|%s' "${PI_KIT_NOTES_DIR-none}" "${DECKHAND_NOTES_DIR-gone}"`}, context.temp_allocator)
-	for c in ([][2]string{{"DECKHAND_NOTES_DIR=/m", "/m|gone"}, {"DECKHAND_NOTES_DIR=", "none|gone"}, {"X=1", "/theirs|gone"}}) {
-		out, ok := core.run_bounded("", {"/usr/bin/env", "-i", "PI_KIT_NOTES_DIR=/theirs", c[0], "/bin/sh", "-c", show}, 10 * time.Second)
-		testing.expect(t, ok, c[0])
-		testing.expect_value(t, out, c[1])
-	}
-}
-
 // The chats folder's AGENTS.md: written when missing, never over a file,
 // an unedited older starter upgraded (with a .bak).
 @(test)
@@ -444,43 +404,6 @@ folders_detect_reads_only_agents_md :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(fmt.tprintf("%s/AGENTS.md", agent), transmute([]u8)fmt.tprintf("Notes live in %s\n", vault))
 	got, _ := core.setup_detect()
 	testing.expect_value(t, got, vault)
-}
-
-// Done keeps the sheet open (setup not marked seen) when
-// the main folder cannot be set, and says why.
-@(test)
-folders_setup_done_fails :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := fo_dir()
-	saved := fo_begin(dir)
-	defer fo_end(saved, dir)
-	saved_focus := state.focus_widget
-	state.focus_widget = ""
-	defer {
-		delete(state.focus_widget)
-		state.focus_widget = saved_focus
-	}
-	core.inbox_drain()
-	testing.expect(t, core.run_command(core.Setup_Sheet{open = true}, {kind = .UI}).ok)
-	gone := fmt.tprintf("%s/gone", dir)
-	setup_picked(false, gone) // a picked folder, removed before Done
-	setup_ui.separate = false
-	setup_ui.step = setup_steps() - 1
-	e := sapp.Event{type = .KEY_DOWN, key_code = .ENTER}
-	setup_event(&e)
-	core.inbox_drain()
-	testing.expect_value(t, state.focus_widget, "setup")
-	testing.expect(t, !state.settings.setup_seen, "not marked seen")
-	testing.expect_value(t, state.settings.home_dir, "")
-	testing.expect(t, setup_ui.err != "", "the error shows in the sheet")
-	// the folder there: Done closes it
-	os.make_directory_all(gone)
-	setup_event(&e)
-	core.inbox_drain()
-	testing.expect_value(t, state.focus_widget, "")
-	testing.expect(t, state.settings.setup_seen, "seen")
-	testing.expect_value(t, state.settings.home_dir, gone)
-	testing.expect_value(t, setup_ui.err, "")
 }
 
 // The setup sheet also finds a notes folder named in Claude Code's own CLAUDE.md (the config

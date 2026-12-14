@@ -1141,7 +1141,16 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		col := n.style.tone != 0 || n.style.fg != 0 ? ctx.fg : pal.accent
 		if clay.UI(elem)(d) {
 			if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, col, ICON_SIZE_SM)
-			ui_badge(uiir.str_get(t, n.text), col)
+			if label := uiir.str_get(t, n.text); label != "" {
+				pad_x := f32(SP_1 + 2)
+				if clay.UI()({
+					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(pad_x), pu(pad_x), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = cc(with_alpha(col, 0.16)),
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
+				}) {
+					clay.TextDynamic(label, txt_single(col, FONT_UI_SMALL))
+				}
+			}
 		}
 	case .Markdown, .Diff:
 		d := uit_decl(w, n, .Column)
@@ -1237,13 +1246,17 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if mirror {
 			d.layout.childAlignment = {.Center, .Center}
 			if d.backgroundColor == {} do d.backgroundColor = cc(pal.rail)
-		}
+		} else do d.layout.layoutDirection = .TopToBottom // its tab's bars, then its content (pane_chrome.odin)
 		w.reg.elements[id] = elem
 		layer := ctx.layer == .Chrome ? Layer.Surfaces : ctx.layer
 		surface_place(n.surface.view, n.surface.kind, id, 0, layer, !mirror)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit && !mirror, focus = focusable && !mirror)
 		if clay.UI(elem)(d) {
 			if mirror do clay.TextDynamic("Shown in another pane", txt_single(pal.muted, FONT_UI_SMALL))
+			// the bars in a box of the surface's own size (a percent box has no content size): they
+			// never make the surface wider than its place, even in a split's clipping pane, where a
+			// grown child takes its content's size; inside it they shrink to fit as in any box
+			else do if clay.UI()({layout = {sizing = {clay.SizingPercent(1), clay.SizingPercent(1)}, layoutDirection = .TopToBottom}}) do pane_chrome_layout(n.surface.view)
 		}
 	case .Native:
 		uit_native(w, i, parent)

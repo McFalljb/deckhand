@@ -159,77 +159,6 @@ claude_secret_paths :: proc(home, cfg: string) -> []string {
 	return out[:]
 }
 
-// 1. JSON validation matrix (strict, comments, BOM), settings_json_kind classification,
-//    and live editor save refusal/undo/reload-bar contract.
-@(test)
-settings_files_json_and_save_contract :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	home, proj := sf_setup(t)
-	ad := fmt.tprintf("%s/.pi/agent", home)
-	BOM :: "\xef\xbb\xbf"
-
-	for c in ([]struct{ src: string, comments: bool, want: string }{
-		{`{"a": [1, 2.5e3, -0, true, null, "x\n"]}`, false, ""},
-		{BOM + `{"a": 1}`, false, ""},
-		{"{\n  \"a\": 1,\n}", false, "line 3, column 1: a comma before }"},
-		{"{\n  // note\n  \"a\": 1\n}", false, "line 2, column 3: expected a key in double quotes"},
-		{`{"a": 01}`, false, "line 1, column 7: a bad number"},
-		{`{"a": 1} x`, false, "line 1, column 10: more after the end of the JSON value"},
-		{`["a",]`, false, "line 1, column 6: a comma before ]"},
-		{`{"a": "b}`, false, "line 1, column 10: a string that never ends"},
-		{"", false, "line 1, column 1: unexpected end of the file"},
-		{BOM + "{\n  // a note\n  \"u\": \"http://x\", \"l\": [1, 2,],\n}\n", true, ""},
-		{"/* no */ {}", true, "line 1, column 1: a comment (JSON has none)"},
-		{"{\"a\": 1,, }", true, "line 1, column 11: a comma before }"},
-	}) {
-		testing.expect_value(t, core.json_check(c.src, comments = c.comments), c.want)
-	}
-
-	for c in ([]struct{ path: string, want: core.Json_Kind }{
-		{fmt.tprintf("%s/settings.json", ad), .Strict},
-		{fmt.tprintf("%s/keybindings.json", ad), .Strict},
-		{fmt.tprintf("%s/mcp.json", ad), .Strict},
-		{fmt.tprintf("%s/models.json", ad), .Comments},
-		{fmt.tprintf("%s/.pi/settings.json", proj), .Strict},
-		{fmt.tprintf("%s/extensions/subagent/tsconfig.json", ad), .None},
-		{fmt.tprintf("%s/extensions/subagent/config.json", ad), .None},
-		{fmt.tprintf("%s/modes.json", ad), .None},
-		{fmt.tprintf("%s/.pi/other.json", proj), .None},
-	}) {
-		testing.expect_value(t, core.settings_json_kind(c.path), c.want)
-	}
-
-	// Strict settings.json: broken edit refused without touching disk or offering reload; valid saves & triggers reload bar
-	sp := fmt.tprintf("%s/settings.json", ad)
-	before := read_file_s(sp)
-	r := core.run_command(core.Open_File{path = sp}, ui)
-	if !testing.expect(t, r.ok, r.error) do return
-	e := editor_of(r.created_id)
-	ed_goto(e, 1, 2); ed_insert(e, `"broken": ,`)
-	rs := core.run_command(core.Save_File{e.tab_id}, ui)
-	testing.expect(t, !rs.ok && strings.has_prefix(rs.error, "not saved: invalid JSON at line 1, column 12") && read_file_s(sp) == before && strings.contains(e.notice, "invalid JSON") && !core.reload_flush(), rs.error)
-	ed_undo(e); ed_insert(e, `"hideThinkingBlock": true, `)
-	testing.expect(t, core.run_command(core.Save_File{e.tab_id}, ui).ok && strings.has_prefix(read_file_s(sp), `{"hideThinkingBlock": true, "defaultModel"`), "saved valid JSON")
-	testing.expect(t, core.reload_flush() && state.reload.from_save && len(state.reload.changed) == 1 && state.reload.changed[0] == sp && reload_bar_shows(), "save offers reload")
-
-	// models.json allows // comments & trailing commas; project & extension tsconfig.json unchecked; .pi/settings.json checked
-	mp := fmt.tprintf("%s/models.json", ad)
-	em := editor_of(core.run_command(core.Open_File{path = mp}, ui).created_id)
-	ed_goto(em, 1, 1); ed_insert(em, "// mine\n"); ed_goto(em, 2, 17); ed_insert(em, ",")
-	testing.expect(t, core.run_command(core.Save_File{em.tab_id}, ui).ok && read_file_s(mp) == "// mine\n{\"providers\": {},}", "models.json comments saved")
-	for ts in ([]string{fmt.tprintf("%s/tsconfig.json", proj), fmt.tprintf("%s/extensions/subagent/tsconfig.json", ad)}) {
-		write_mode(ts, "{\n  // ok\n}\n", 0o644)
-		et := editor_of(core.run_command(core.Open_File{path = ts}, ui).created_id)
-		ed_insert(et, " ")
-		testing.expect(t, core.run_command(core.Save_File{et.tab_id}, ui).ok, "tsconfig unchecked")
-	}
-	ps := fmt.tprintf("%s/.pi/settings.json", proj)
-	write_mode(ps, "{}", 0o644)
-	ep := editor_of(core.run_command(core.Open_File{path = ps}, ui).created_id)
-	ed_insert(ep, "x")
-	testing.expect(t, !core.run_command(core.Save_File{ep.tab_id}, ui).ok, "project .pi/settings.json checked")
-}
-
 // 2. Pi credential boundary: protected names & secret dirs (0600/0644), visible code/docs/0600 ordinary files,
 //    symlinks, hard links, editor_load/TOCTOU disk swap, credential_fd, and non-leaking search.
 @(test)
@@ -777,4 +706,75 @@ settings_registry_and_tab_contracts :: proc(t: ^testing.T) {
 	spec_ok := false
 	for c in core.COMMAND_SPECS do if c.type == "set_left_tab" && strings.contains(c.does, "settings") do spec_ok = true
 	testing.expect(t, spec_ok, "set_left_tab spec mentions settings")
+}
+
+// 1. JSON validation matrix (strict, comments, BOM), settings_json_kind classification,
+//    and live editor save refusal/undo/reload-bar contract.
+@(test)
+settings_files_json_and_save_contract :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	home, proj := sf_setup(t)
+	ad := fmt.tprintf("%s/.pi/agent", home)
+	BOM :: "\xef\xbb\xbf"
+
+	for c in ([]struct{ src: string, comments: bool, want: string }{
+		{`{"a": [1, 2.5e3, -0, true, null, "x\n"]}`, false, ""},
+		{BOM + `{"a": 1}`, false, ""},
+		{"{\n  \"a\": 1,\n}", false, "line 3, column 1: a comma before }"},
+		{"{\n  // note\n  \"a\": 1\n}", false, "line 2, column 3: expected a key in double quotes"},
+		{`{"a": 01}`, false, "line 1, column 7: a bad number"},
+		{`{"a": 1} x`, false, "line 1, column 10: more after the end of the JSON value"},
+		{`["a",]`, false, "line 1, column 6: a comma before ]"},
+		{`{"a": "b}`, false, "line 1, column 10: a string that never ends"},
+		{"", false, "line 1, column 1: unexpected end of the file"},
+		{BOM + "{\n  // a note\n  \"u\": \"http://x\", \"l\": [1, 2,],\n}\n", true, ""},
+		{"/* no */ {}", true, "line 1, column 1: a comment (JSON has none)"},
+		{"{\"a\": 1,, }", true, "line 1, column 11: a comma before }"},
+	}) {
+		testing.expect_value(t, core.json_check(c.src, comments = c.comments), c.want)
+	}
+
+	for c in ([]struct{ path: string, want: core.Json_Kind }{
+		{fmt.tprintf("%s/settings.json", ad), .Strict},
+		{fmt.tprintf("%s/keybindings.json", ad), .Strict},
+		{fmt.tprintf("%s/mcp.json", ad), .Strict},
+		{fmt.tprintf("%s/models.json", ad), .Comments},
+		{fmt.tprintf("%s/.pi/settings.json", proj), .Strict},
+		{fmt.tprintf("%s/extensions/subagent/tsconfig.json", ad), .None},
+		{fmt.tprintf("%s/extensions/subagent/config.json", ad), .None},
+		{fmt.tprintf("%s/modes.json", ad), .None},
+		{fmt.tprintf("%s/.pi/other.json", proj), .None},
+	}) {
+		testing.expect_value(t, core.settings_json_kind(c.path), c.want)
+	}
+
+	// Strict settings.json: broken edit refused without touching disk or offering reload; valid saves & triggers reload bar
+	sp := fmt.tprintf("%s/settings.json", ad)
+	before := read_file_s(sp)
+	r := core.run_command(core.Open_File{path = sp}, ui)
+	if !testing.expect(t, r.ok, r.error) do return
+	e := editor_of(r.created_id)
+	ed_goto(e, 1, 2); ed_insert(e, `"broken": ,`)
+	rs := core.run_command(core.Save_File{e.tab_id}, ui)
+	testing.expect(t, !rs.ok && strings.has_prefix(rs.error, "not saved: invalid JSON at line 1, column 12") && read_file_s(sp) == before && strings.contains(e.notice, "invalid JSON") && !core.reload_flush(), rs.error)
+	ed_undo(e); ed_insert(e, `"hideThinkingBlock": true, `)
+	testing.expect(t, core.run_command(core.Save_File{e.tab_id}, ui).ok && strings.has_prefix(read_file_s(sp), `{"hideThinkingBlock": true, "defaultModel"`), "saved valid JSON")
+	testing.expect(t, core.reload_flush() && state.reload.from_save && len(state.reload.changed) == 1 && state.reload.changed[0] == sp && core.reload_bar_shows(), "save offers reload")
+
+	// models.json allows // comments & trailing commas; project & extension tsconfig.json unchecked; .pi/settings.json checked
+	mp := fmt.tprintf("%s/models.json", ad)
+	em := editor_of(core.run_command(core.Open_File{path = mp}, ui).created_id)
+	ed_goto(em, 1, 1); ed_insert(em, "// mine\n"); ed_goto(em, 2, 17); ed_insert(em, ",")
+	testing.expect(t, core.run_command(core.Save_File{em.tab_id}, ui).ok && read_file_s(mp) == "// mine\n{\"providers\": {},}", "models.json comments saved")
+	for ts in ([]string{fmt.tprintf("%s/tsconfig.json", proj), fmt.tprintf("%s/extensions/subagent/tsconfig.json", ad)}) {
+		write_mode(ts, "{\n  // ok\n}\n", 0o644)
+		et := editor_of(core.run_command(core.Open_File{path = ts}, ui).created_id)
+		ed_insert(et, " ")
+		testing.expect(t, core.run_command(core.Save_File{et.tab_id}, ui).ok, "tsconfig unchecked")
+	}
+	ps := fmt.tprintf("%s/.pi/settings.json", proj)
+	write_mode(ps, "{}", 0o644)
+	ep := editor_of(core.run_command(core.Open_File{path = ps}, ui).created_id)
+	ed_insert(ep, "x")
+	testing.expect(t, !core.run_command(core.Save_File{ep.tab_id}, ui).ok, "project .pi/settings.json checked")
 }

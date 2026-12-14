@@ -142,10 +142,9 @@ pane_view :: proc(p: ^core.Pane) -> ^Term_View {
 	if tab := core.pane_tab(core.cur_view(), p); tab != nil do return term_view_of(tab.id)
 	return nil
 }
-// The setup sheet's install run's (ui_harness.odin): attached while the sheet is open.
+// The harness install run's terminal (harness_install.odin), when the window has its copy.
 harness_view :: proc() -> ^Term_View {
-	id := core.harness_run.term_id
-	return setup_open() ? term_view_of(id) : term_view_peek(id)
+	return term_view_peek(core.harness_run.term_id)
 }
 
 // The views of the terminals on screen in the current session's panes (temp allocator).
@@ -179,7 +178,7 @@ term_fit_rect :: proc(tab_id: u64, x, y, w, h: f32) {
 	if had && f.cols == cols && f.rows == rows && f.cell == {font.cell_w, font.cell_h} do return
 	// a column divider is being dragged: the grid (and the child's PTY)
 	// follows at most every RESIZE_THROTTLE; the release resizes it exactly
-	if (divider.active || pane_dragging()) && had && time.tick_since(f.resized) < RESIZE_THROTTLE do return
+	if ui_bridge_split_dragging() && had && time.tick_since(f.resized) < RESIZE_THROTTLE do return
 	term_fits[tab_id] = {cols = cols, rows = rows, cell = {font.cell_w, font.cell_h}, resized = time.tick_now(), rect = {x, y, w, h}}
 	if !client_link_up() do return // no core to tell
 	client_frame(cw.JSON_CHANNEL, .Data, transmute([]u8)fmt.tprintf(`{{"v":%d,"type":"term.resize","tab_id":%d,"cols":%d,"rows":%d,"cell_w":%v,"cell_h":%v}}`, core.PROTOCOL_VERSION, tab_id, cols, rows, font.cell_w, font.cell_h))
@@ -197,7 +196,7 @@ term_views_tick :: proc() {
 	now := time.tick_now()
 	gone := make([dynamic]^Term_View, context.temp_allocator)
 	for id, v in term_views {
-		on := core.session_tab_shown(core.cur_view(), id) || (id == core.harness_run.term_id && setup_open()) || (peek_is_open() && id == peek.tab)
+		on := core.session_tab_shown(core.cur_view(), id)
 		if on do v.shown = now
 		// a snapshot that does not decode: attached again once a second, never every frame (the
 		// core encodes each one anew)

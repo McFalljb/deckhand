@@ -21,7 +21,6 @@ reset :: proc() {
 	for id in ids do editor_drop(id)
 	context.allocator = tk_window_reset()
 	state.layout.left_open = true
-	tf_set(&palette.field, "")
 	os.set_env("SHELL", "/bin/sh")
 	os.set_env("DECKHAND_CMD", "sleep 30")
 }
@@ -100,16 +99,6 @@ menubar_built_from_the_action_table :: proc(t: ^testing.T) {
 	testing.expect_value(t, menubar_item_title(menubar_find("notifications")), "Notifications")
 	testing.expect_value(t, menubar_item_title(menubar_find("settings")), "Settings…")
 	testing.expect_value(t, menubar_item_title(menubar_find("settings_tab")), "Settings")
-	// the sheet: grouped like the menus, every menu shortcut on it
-	rows := shortcut_rows()
-	testing.expect(t, rows[0].head && rows[0].label == "Deckhand")
-	for it in menubar_items() {
-		k := menubar_keys(it)
-		if k == "" || strings.has_prefix(it.action, "tab_") do continue
-		found := false
-		for r in rows do if r.keys == k do found = true
-		testing.expectf(t, found, "%s (%s) is not on the shortcuts sheet", menubar_item_id(it), k)
-	}
 }
 
 @(test)
@@ -175,10 +164,10 @@ menubar_enable_and_check_rules :: proc(t: ^testing.T) {
 	_, c = state_of("appearance_dark")
 	testing.expect(t, c)
 	// a text field has the keyboard: the Edit items act on it
-	core.run_command(core.Set_Focus{"palette"}, {kind = .UI})
+	core.run_command(core.Set_Focus{"browser_url"}, {kind = .UI})
 	for id in ([]string{"cut", "copy", "paste", "select_all"}) {
 		e, _ = state_of(id)
-		testing.expectf(t, e, "%s in the palette's field", id)
+		testing.expectf(t, e, "%s in the address bar", id)
 	}
 	e, _ = state_of("undo")
 	testing.expect(t, !e, "fields have no undo")

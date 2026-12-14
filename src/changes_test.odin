@@ -240,59 +240,6 @@ changes_scan_groups_and_counts :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(core.state_json(), `"kind":"changes"`), "kind in the state")
 }
 
-@(test)
-changes_diff_reading :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	f, ok := ch_setup()
-	defer ch_teardown(f)
-	if !ok do return
-	v := open_tab(t, &f)
-	if !testing.expect(t, v != nil, "opened") do return
-	e := editor_of(f.tab)
-	show :: proc(f: Ch_Fixture, v: ^core.Changes_View, path: string, scope := core.Change_Scope.Uncommitted) -> string {
-		core.changes_select(v, path, scope)
-		settle(f)
-		e := editor_of(f.tab)
-		if e.refused != "" do return strings.concatenate({"refused: ", e.refused}, context.temp_allocator)
-		return tb_text(&e.buf, context.temp_allocator)
-	}
-	// credentials and binaries: listed, never read (no worker started)
-	gen := v.diff_gen
-	testing.expect_value(t, show(f, v, ".env"), "refused: Credentials file: listed, never shown")
-	testing.expect(t, v.diff_gen == gen + 1 && !v.diff_loading && v.diff == "", "no diff read for a credential")
-	testing.expect_value(t, show(f, v, "bin.dat"), "refused: Binary file: contents not shown")
-	// untracked: shown as added
-	testing.expect_value(t, show(f, v, "untracked.txt"), "@@ -0,0 +1,2 @@ new file\n+u1\n+u2\n")
-	// a rename: both names
-	testing.expect(t, strings.contains(show(f, v, "new.txt"), "refused: Renamed from old.txt"), "pure rename")
-	// committed: against the merge base
-	c := show(f, v, "a.txt", .Committed)
-	testing.expect(t, strings.contains(c, "+four") && !strings.contains(c, "TWO"), c)
-	// the cap: 5000 lines, then 5000 more
-	long := show(f, v, "big.txt")
-	testing.expect_value(t, strings.count(long, "\n"), core.CHANGES_LINES_STEP)
-	testing.expect(t, v.diff_lines == 12001, fmt.tprint(v.diff_lines))
-	ok_more, _ := changes_tool_state(v, .More)
-	testing.expect(t, ok_more, "Show more applies")
-	changes_show_more(v)
-	testing.expect_value(t, strings.count(tb_text(&e.buf, context.temp_allocator), "\n"), 2 * core.CHANGES_LINES_STEP)
-	// next and previous file
-	core.changes_select(v, "a.txt", .Uncommitted)
-	core.changes_step(v, 1)
-	testing.expect_value(t, v.sel_path, "b.txt")
-	core.changes_step(v, -1)
-	core.changes_step(v, -1)
-	testing.expect_value(t, v.sel_path, "a.txt")
-	// the new file's line at a hunk
-	d := "@@ -1,3 +10,4 @@ x\n ctx\n-old\n+new1\n+new2\n ctx\n@@ -40,2 +50,2 @@\n a\n+b\n"
-	testing.expect_value(t, core.diff_new_line(d, 0), 10)
-	testing.expect_value(t, core.diff_new_line(d, 1), 10)
-	testing.expect_value(t, core.diff_new_line(d, 3), 11) // +new1
-	testing.expect_value(t, core.diff_new_line(d, 4), 12)
-	testing.expect_value(t, core.diff_new_line(d, 8), 51)
-	testing.expect_value(t, core.diff_hunk_start("@@ -0,0 +1 @@"), 1)
-}
-
 @(private = "file")
 flushes: int
 

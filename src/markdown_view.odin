@@ -2069,7 +2069,7 @@ md_link_at :: proc(v: ^Md_View, mx, my: f32) -> i32 {
 over_md_view :: proc(v: ^Md_View, mx, my: f32) -> bool {
 	a := v.area
 	if mx < a[0] || mx >= a[0] + a[2] || my < a[1] || my >= a[1] + a[3] do return false
-	return !palette_is_open() && !menu.open
+	return !over_overlay()
 }
 
 // Scroll delta in document framebuffer px for a Markdown preview wheel / trackpad event.

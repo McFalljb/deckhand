@@ -405,38 +405,6 @@ send :: proc(e: sapp.Event) {
 	event(&ev)
 }
 
-// The sweep command: across element NAME INDEX's box at mid height, each point
-// moved to twice with a layout after each (a frame): the second must leave
-// the hover as the first did. The box is taken once, before the first move.
-@(private = "file")
-sweep_hover :: proc(name: string, index: u32, steps: int) {
-	_ = ui_layout(sapp.widthf(), sapp.heightf())
-	d := clay.GetElementData(clay.ID(name, index))
-	if !d.found {
-		script_fail("no element", name, index)
-		return
-	}
-	b := d.boundingBox
-	y := b.y + b.height / 2
-	flips := 0
-	for i in 0 ..< steps {
-		x := b.x + 1 + (b.width - 2) * f32(i) / f32(max(steps - 1, 1))
-		send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
-		_ = ui_layout(sapp.widthf(), sapp.heightf())
-		first := fmt.tprintf("%v %v", reflect.union_variant_typeid(ui_hover), ui_hover)
-		send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
-		_ = ui_layout(sapp.widthf(), sapp.heightf())
-		again := fmt.tprintf("%v %v", reflect.union_variant_typeid(ui_hover), ui_hover)
-		if first != again {
-			flips += 1
-			if flips <= 5 do log(fmt.tprintf("hover flips at x=%.0f: %s -> %s", x / app.dpi, first, again))
-		}
-	}
-	app.redraw = true
-	autotest.asserts += 1
-	if flips == 0 do log("assert ok: sweep", name, index, "steady at", steps, "points")
-	else do script_fail(fmt.tprintf("ASSERT FAILED sweep %s %d: the hover flips at %d of %d points", name, index, flips, steps))
-}
 
 // (also the UI transcripts' `key`, ui_transcript_test.odin)
 key_event :: proc(name: string, mods: u32) {
@@ -532,16 +500,10 @@ num :: proc(s: string) -> f32 {
 }
 
 // Runs script lines until one has to wait. Called once per frame.
-// clickid's and rclickid's INDEX: a number (default 0), or @PATH for a drawn Files row by its
-// path's end (files_drawn_slot), or for the Settings page's items (spi) @KEY (settings_page_slot).
-// A path no row has fails the script.
+// clickid's and rclickid's INDEX: a number (default 0).
 script_index :: proc(args: []string) -> (u32, bool) {
 	if len(args) < 2 do return 0, true
-	if strings.has_prefix(args[1], "@") {
-		slot := args[0] == "spi" ? settings_page_slot(args[1][1:]) : files_drawn_slot(args[1][1:]) // spi: the Settings page's items
-		if slot < 0 do return 0, false // the caller tries again (script_retry), then fails
-		return u32(slot), true
-	}
+	if strings.has_prefix(args[1], "@") do return 0, false // a drawn row by its path: the Odin screens' (gone)
 	return u32(num(args[1])), true
 }
 
@@ -750,8 +712,6 @@ autotest_step :: proc() {
 		case "attach_window": // ...and comes back: the whole state again, its pages and apps as they were
 			if client_separate() do script_on_core(line)
 			else do client_reattach()
-		case "jobs_ui": // jobs_ui OPEN_ID [limits]: open a row (and the limits) on the Jobs tab
-			jobs_ui_set(len(args) > 0 && args[0] != "-" ? args[0] : "", len(args) > 1 && args[1] == "limits")
 		case "replace_in_file": // replace_in_file PATH OLD|NEW: an outside edit (another editor, an agent)
 			path, _, pair := strings.partition(strings.trim_space(expand_vars(rest)), " ")
 			old, _, new := strings.partition(pair, "|")
@@ -780,10 +740,7 @@ autotest_step :: proc() {
 				continue
 			}
 			b := d.boundingBox
-			held: u32 = tab_drag.tab != 0 ? sapp.MODIFIER_LMB : 0 // a held dragtab's button is still down
-			send({type = .MOUSE_MOVE, mouse_x = b.x + b.width / 2, mouse_y = b.y + b.height / 2, modifiers = held})
-		case "sweep":
-			sweep_hover(args[0], u32(num(args[1])), int(num(args[2])))
+			send({type = .MOUSE_MOVE, mouse_x = b.x + b.width / 2, mouse_y = b.y + b.height / 2})
 		case "clickid":
 			args := strings.fields(expand_vars(rest), context.temp_allocator)
 			eidx, iok := script_index(args)
@@ -878,79 +835,9 @@ autotest_step :: proc() {
 				send({type = .MOUSE_MOVE, mouse_x = x1 + (x2 - x1) * f, mouse_y = y1 + (y2 - y1) * f, modifiers = sapp.MODIFIER_LMB})
 			}
 			send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x2, mouse_y = y2})
-		case "dragtab":
-			x1, y1, x2, y2, ok := script_tab_drag_points(strings.fields(expand_vars(rest), context.temp_allocator))
-			if !ok {
-				if script_retry(idx) do return
-				script_fail("dragtab: no such tab or place", rest)
-				continue
-			}
-			send({type = .MOUSE_MOVE, mouse_x = x1, mouse_y = y1})
-			send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x1, mouse_y = y1})
-			for i in 1 ..= 8 {
-				f := f32(i) / 8
-				send({type = .MOUSE_MOVE, mouse_x = x1 + (x2 - x1) * f, mouse_y = y1 + (y2 - y1) * f, modifiers = sapp.MODIFIER_LMB})
-			}
-			switch args[len(args) - 1] {
-			case "esc": key_event("escape", 0)
-			case "hold": continue // the button stays down (a shot of the indicator; `key escape` ends it)
-			}
-			send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x2, mouse_y = y2})
-		case "files_time":
-			// how long the Files tree takes to lay out N frames while scrolling by DY each (logical px)
-			n, dy := int(num(args[0])), num(args[1])
-			t0 := time.tick_now()
-			for _ in 0 ..< n {
-				core.files_ui.scroll += dy
-				w, h := sapp.widthf(), sapp.heightf()
-				ui_layout(w, h)
-			}
-			ms := time.duration_milliseconds(time.tick_since(t0))
-			log(fmt.tprintf("FILES layout while scrolling: %d frames in %.1f ms (%.2f ms per frame), %d rows", n, ms, ms / f64(n), len(core.files_ui.rows)))
-			app.redraw = true
-		case "drop":
-			paths := make([dynamic]string, context.temp_allocator)
-			for a in args[1:] do append(&paths, expand_vars(a))
-			d := clay.GetElementData(clay.ID(args[0]))
-			if !d.found {
-				script_fail("no element", args[0])
-				continue
-			}
-			b := d.boundingBox
-			sidebar_drop(paths[:], b.x + b.width / 2, b.y + b.height / 2)
 		case "pick_folder":
 			delete(at.fake_folder)
 			at.fake_folder = strings.clone(expand_vars(rest))
-		case "divider":
-			if args[0] == "pane" {
-				if !script_pane_divider(args[1:]) do script_fail("divider pane: no divider after pane", args[1])
-				continue
-			}
-			which := int(num(args[0]))
-			l, r := column_widths()
-			x := which == 0 ? l * app.dpi : ui_win_w - r * app.dpi
-			if d := clay.GetElementData(clay.ID("right")); which == 1 && d.found do x = d.boundingBox.x // beside a pinned drawer too
-			if which == 2 { 	// the agent drawer's left edge, over Atlas's terminal
-				d := clay.GetElementData(clay.ID("drawer"))
-				if !d.found {
-					script_fail("divider 2: the drawer is not shown")
-					continue
-				}
-				x = d.boundingBox.x
-			}
-			y := px(TAB_STRIP_H) + 200 * app.dpi
-			if len(args) > 2 && args[1] == "clicks" {
-				for _ in 0 ..< int(num(args[2])) {
-					send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
-					send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
-				}
-				continue
-			}
-			dx := num(args[1]) * app.dpi
-			send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
-			send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
-			for i in 1 ..= 8 do send({type = .MOUSE_MOVE, mouse_x = x + dx * f32(i) / 8, mouse_y = y, modifiers = sapp.MODIFIER_LMB})
-			send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x + dx, mouse_y = y})
 		case "state":
 			t := core.active_term()
 			if t == nil do continue
@@ -1614,94 +1501,7 @@ script_pane_term :: proc(slot: string) -> ^Term_View {
 	return nil
 }
 
-// dragtab's press (the centre of tab TAB) and release points (framebuffer px), from the last
-// layout's rects (the same tab_drop_input a drag reads).
-@(private = "file")
-script_tab_drag_points :: proc(args: []string) -> (x1, y1, x2, y2: f32, ok: bool) {
-	cs := core.cur()
-	if cs == nil || len(args) < 2 do return
-	i := int(num(args[0]))
-	if i < 0 || i >= len(cs.tabs) do return
-	d := clay.GetElementData(clay.ID("tab", u32(i)))
-	if !d.found do return
-	b := d.boundingBox
-	x1, y1 = b.x + b.width / 2, b.y + b.height / 2
-	if args[1] == "outside" do return x1, y1, sapp.widthf() + 40 * app.dpi, y1 + 100 * app.dpi, true
-	if args[1] == "by" {
-		if len(args) < 4 do return
-		return x1, y1, x1 + num(args[2]) * app.dpi, y1 + num(args[3]) * app.dpi, true
-	}
-	if len(args) < 3 do return
-	input := tab_drop_input(cs, cs.tabs[i].id)
-	slot := int(num(args[2]))
-	p: Drop_Pane
-	found := false
-	for &x in cs.panes do if x.slot == slot do for dp in input.panes do if dp.id == x.id {
-		p = dp
-		found = true
-	}
-	if !found do return
-	z := p.zone
-	in_edge := px(TAB_DROP_EDGE_MIN) / 2
-	switch args[1] {
-	case "strip":
-		if len(args) < 4 || p.strip.z <= 0 do return
-		gap := int(num(args[3]))
-		y2 = p.strip.y + p.strip.w / 2
-		if gap < len(p.tabs) do x2 = p.tabs[gap].rect.x + px(2)
-		else if n := len(p.tabs); n > 0 do x2 = p.tabs[n - 1].rect.x + p.tabs[n - 1].rect.z + px(4)
-		else do x2 = p.strip.x + px(4)
-	case "centre": x2, y2 = z.x + z.z / 2, z.y + z.w / 2
-	case "left":   x2, y2 = z.x + in_edge, z.y + z.w / 2
-	case "right":  x2, y2 = z.x + z.z - in_edge, z.y + z.w / 2
-	case "up":     x2, y2 = z.x + z.z / 2, z.y + in_edge
-	case "down":   x2, y2 = z.x + z.z / 2, z.y + z.w - in_edge
-	case: return
-	}
-	return x1, y1, x2, y2, z.z > 0
-}
 
-// divider pane SLOT D [clicks N]: drags (or clicks) the divider of the nearest split that has pane
-// SLOT before it (in its first child), D logical px across the divider's line.
-@(private = "file")
-script_pane_divider :: proc(args: []string) -> bool {
-	cs := core.cur()
-	if cs == nil || len(args) < 2 do return false
-	n := int(num(args[0]))
-	pane: u64
-	for p in cs.panes do if p.slot == n do pane = p.id
-	leaf := -1
-	for x, i in cs.nodes do if x.leaf && x.pane == pane do leaf = i
-	if leaf < 0 do return false
-	split := u64(0)
-	across := true
-	for at := leaf; cs.nodes[at].parent >= 0; at = cs.nodes[at].parent {
-		par := cs.nodes[cs.nodes[at].parent]
-		if par.a == at {
-			split, across = par.id, par.dir == .Right
-			break
-		}
-	}
-	if split == 0 do return false
-	d := clay.GetElementData(clay.ID("pane_div", u32(split)))
-	if !d.found do return false
-	b := d.boundingBox
-	x, y := b.x + b.width / 2, b.y + b.height / 2
-	if args[1] == "clicks" {
-		for _ in 0 ..< (len(args) > 2 ? int(num(args[2])) : 2) {
-			send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
-			send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
-		}
-		return true
-	}
-	dd := num(args[1]) * app.dpi
-	dx, dy := across ? dd : 0, across ? 0 : dd
-	send({type = .MOUSE_MOVE, mouse_x = x, mouse_y = y})
-	send({type = .MOUSE_DOWN, mouse_button = .LEFT, mouse_x = x, mouse_y = y})
-	for i in 1 ..= 8 do send({type = .MOUSE_MOVE, mouse_x = x + dx * f32(i) / 8, mouse_y = y + dy * f32(i) / 8, modifiers = sapp.MODIFIER_LMB})
-	send({type = .MOUSE_UP, mouse_button = .LEFT, mouse_x = x + dx, mouse_y = y + dy})
-	return true
-}
 
 total_bytes_in :: proc() -> int {
 	n := 0
@@ -1727,10 +1527,10 @@ menu_rows_text :: proc() -> string {
 // what `eventually` may run again every frame, and what the wait audit runs early.
 script_is_check :: proc(cmd: string) -> bool {
 	switch cmd {
-	case "assert_file", "assert_not_file", "assert_tip", "assert_drawn", "assert_not_drawn", "assert_md", "assert_not_md",
+	case "assert_file", "assert_not_file", "assert_drawn", "assert_not_drawn", "assert_md", "assert_not_md",
 	     "assert_image_textures", "assert_opened", "assert_menurows", "assert_revealed", "assert_toast", "assert_clipboard", "assert_notice",
 	     "assert_files", "assert_not_files", "assert_rows", "assert_link", "assert_drawn_selection", "assert_screen",
-	     "assert_not_screen", "assert_palette", "assert_selection", "assert_pane_selection", "assert_pane_cols", "hittest", "assert_in_window", "assert_under", "assert_window",
+	     "assert_not_screen", "assert_selection", "assert_pane_selection", "assert_pane_cols", "hittest", "assert_in_window", "assert_under", "assert_window",
 	     "assert_menu", "assert_state", "assert_result", "assert_finished":
 		return true
 	}
@@ -1746,15 +1546,6 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		data, _ := os.read_entire_file(path, context.temp_allocator)
 		ok = strings.contains(string(data), text) == (cmd == "assert_file")
 		msg = ok ? fmt.tprint("assert ok:", cmd, path) : fmt.tprintf("ASSERT FAILED %s %s %q", cmd, path, text)
-	case "assert_tip":
-		got := ""
-		if tip_due() do app.redraw = true // as this frame would after the step (frames may be throttled)
-		if tip.shown && !tip.off {
-			label, keys := hit_tip(ui_hover)
-			got = keys != "" ? fmt.tprintf("%s %s", label, keys) : label
-		}
-		ok = got == rest
-		msg = ok ? fmt.tprint("assert ok: tooltip", fmt.tprintf("%q", got)) : fmt.tprintf("ASSERT FAILED tooltip: got %q, want %q (hover %v, shown %v, off %v)", got, rest, ui_hover, tip.shown, tip.off)
 	case "assert_drawn", "assert_not_drawn":
 		// TEXT is (not) in any text drawn now
 		cmds := ui_layout(sapp.widthf(), sapp.heightf())
@@ -1835,12 +1626,6 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 	case "assert_not_screen":
 		ok = !strings.contains(screen_text(), rest)
 		msg = ok ? fmt.tprint("assert ok: not on screen:", rest) : fmt.tprintf("ASSERT FAILED screen: %q found", rest)
-	case "assert_palette":
-		rs := palette_results()
-		i := int(num(args[0]))
-		got := i < len(rs) ? rs[i].key : "<none>"
-		ok = got == args[1]
-		msg = ok ? fmt.tprint("assert ok: palette", i, "=", got) : fmt.tprintf("ASSERT FAILED palette %d: got %s, want %s", i, got, args[1])
 	case "assert_pane_cols":
 		t := script_pane_term(args[0])
 		cs := core.cur()
@@ -1934,16 +1719,6 @@ script_rows_text :: proc(section: string) -> string {
 			for s in state.open_sessions do if s.machine == m.no do n += len(s.tabs)
 			fmt.sbprintf(&b, "%s:%s:%d", m.name, core.enum_wire_name(m.status), n)
 		}
-	case "tree":
-		// as drawn in the last layout: projects, the expanded one's sessions as >title
-		for id, i in drawn.proj {
-			if i > 0 do strings.write_byte(&b, ',')
-			if p := core.find_project(id); p != nil do strings.write_string(&b, core.project_name(p^))
-			if id != state.selected_project do continue
-			for sid in drawn.sess {
-				for l in core.sessions_with_new(.Sessions, state.sessions[:]) do if l.id == sid do fmt.sbprintf(&b, ",>%s", core.session_label(l))
-			}
-		}
 	}
 	got := strings.to_string(b)
 	return got == "" ? "-" : got
@@ -1977,7 +1752,7 @@ SHOT_MIN :: 150 * time.Millisecond
 @(private = "file")
 script_reads_layout :: proc(cmd: string) -> bool {
 	switch cmd {
-	case "clickid", "rclickid", "hover", "sweep", "dragid", "dragtab", "clickmenu", "clickmd", "clicktext", "divider", "drop":
+	case "clickid", "rclickid", "hover", "dragid", "clickmenu", "clickmd", "clicktext":
 		return true
 	}
 	return false

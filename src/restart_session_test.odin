@@ -328,35 +328,6 @@ restart_session_files_session_duplicate_and_close_cleanup :: proc(t: ^testing.T)
 }
 
 @(test)
-restart_session_ui_surfaces :: proc(t: ^testing.T) {
-	context.allocator = rs_reset()
-	defer rs_done()
-	pid, _ := rs_home()
-
-	// No session open: action not offered, menu item exists.
-	testing.expect(t, menubar_find("restart_session") != nil, "File menu has restart_session")
-	testing.expect(t, !action_ok("restart_session"), "not offered with no session")
-
-	w_no_session := top_bar_fixed_w()
-
-	// Open a pi session: action offered, top_bar_fixed_w accounts for the button, sidebar menu has it right above Close session.
-	r := core.run_command(core.Open_Session_Cmd{project_id = pid, pi_session_id = "rrrr-1"}, RS_UI)
-	if !testing.expect(t, r.ok, r.error) do return
-	testing.expect(t, action_ok("restart_session"), "offered for open pi session")
-	testing.expect_value(t, top_bar_fixed_w(), w_no_session + px(TOOL_BUTTON + SP_1))
-
-	menu_open(Menu_Session{project_id = pid, pi_session_id = strings.clone("rrrr-1")}, {})
-	items := menu_items()
-	rs_idx, cs_idx := -1, -1
-	for it, i in items {
-		if it.label == "Restart session" do rs_idx = i
-		if it.label == "Close session" do cs_idx = i
-	}
-	testing.expect(t, rs_idx >= 0 && cs_idx == rs_idx + 1, "Restart session sits right above Close session in sidebar menu")
-	menu_close()
-}
-
-@(test)
 restart_session_unknown_pi_confirms :: proc(t: ^testing.T) {
 	context.allocator = rs_reset()
 	defer rs_done()

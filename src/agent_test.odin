@@ -384,27 +384,6 @@ agent_model_from_session :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.last_model_change(""), "")
 }
 
-// Saving ATLAS.md offers to reload Atlas (pi_reload of Atlas's tab, the
-// hot-reload bar), once its bridge can take a reload; only Atlas's tab.
-@(test)
-agent_prompt_save_offers_restart :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	dir := a_reset()
-	defer a_done()
-	core.reload_watch_reset()
-	defer core.reload_watch_reset()
-	a_start(t, dir)
-	tab := core.home_tab().id
-	testing.expect_value(t, core.atlas_reloadable(), u64(0)) // pi has not reported yet
-	core.run_command(core.Pi_Status_Update{tab_id = tab, agent = .Idle}, {kind = .Panel, tab_id = tab})
-	testing.expect_value(t, core.atlas_reloadable(), tab)
-	core.settings_after_save(42, core.agent_prompt_ensure())
-	testing.expect(t, core.reload_flush(), "the save shows the bar at once")
-	testing.expect(t, core.home_tab().reload.stale, "Atlas reads its prompt")
-	msg, can := reload_message(false)
-	testing.expect(t, can && strings.has_prefix(msg, "Atlas's prompt changed — Reload 1 idle tab"), msg)
-}
-
 // The notes folder's copy (docs/ATLAS.md §8: frontmatter + the prompt) of an
 // unedited older starter is updated too, also when the notes folder is
 // restored after the startup migration; its frontmatter stays.

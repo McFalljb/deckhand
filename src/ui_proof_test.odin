@@ -11,7 +11,7 @@ package main
 //   intent changes ui.state, a subagent's state change re-renders that section alone, CJK, emoji
 //   and ZWJ text wraps on rune boundaries (#577), a scroll moves;
 // - a user badge (deck.ui.extend) and a wrapping replacement (deck.ui.replace + ctx.original());
-// - a broken reload keeps the last good tree (only diagnostics change), names the file and line,
+// - a broken save leaves that file out and the rest composes (uilua.host_load), names the file and line,
 //   crashes nothing, a stale click on the old generation is refused, the fixed file comes back;
 //   every VM is closed and nothing leaks (the test's tracking allocator);
 // - the desk: navigator, tabs, a split terminal + editor, Settings over it and the protected
@@ -407,34 +407,26 @@ w05_proof_a_inspector_live :: proc(t: ^testing.T) {
 	testing.expectf(t, b.tree_state.scroll[list].y > 0, "scrolled (%v)", b.tree_state.scroll[list])
 	proof_frame(t, &b, "scrolled")
 
-	// a broken save: the watcher reloads, the last good tree stays (only diagnostics change), the
-	// diagnostic names the file and line, nothing crashes
+	// a broken save: the watcher reloads (resilient, uilua.host_load: W14), the broken file is
+	// left out and the rest still composes (the badge stays), the diagnostic names the file and
+	// line, nothing crashes
 	good := uiir.tree_clone(ui_bridge_tree(&b))
 	defer uiir.tree_destroy(&good)
 	old_focus := proof_id(&good, "focus", proof_find(&good, "worker:41"))
 	old_gen := good.generation
 	proof_write(dir, "components/crew.lua", CREW_BROKEN)
 	testing.expect(t, ui_bridge_watch(&b, time.tick_add(time.tick_now(), time.Second)), "the watcher saw the save")
-	testing.expect_value(t, b.counters.reload_failures, 1)
+	testing.expect_value(t, b.counters.reload_failures, 0)
 	tree = ui_bridge_tree(&b)
-	ops := make([dynamic]uiir.Patch_Op, context.temp_allocator)
-	g := good
-	g.generation, g.view_rev = tree.generation, tree.view_rev
-	testing.expect(t, uiir.tree_diff(&g, tree, &ops), "a patch says the difference")
-	for op in ops {
-		_, is_diag := op.(uiir.Diag)
-		testing.expectf(t, is_diag, "only diagnostics changed (%v)", op)
-	}
+	testing.expect(t, tree.generation > old_gen, "a new generation without the broken file")
 	testing.expectf(t, proof_has_diag(&b, "user/components/crew.lua", 4, ""), "the diagnostic names crew.lua:4 (%v)", b.host.diags[:])
-	testing.expect(t, proof_find(tree, "user.crew") != 0 && proof_find(tree, "mine") != 0, "the last good section and badge stay")
+	testing.expect(t, proof_find(tree, "user.crew") == 0 && proof_find(tree, "mine") != 0, "the broken section left out, the badge stays")
 	proof_frame(t, &b, "after the broken save")
-	// a click on what the hand saw before the reload: never an orphaned callback
+	// an event for what the hand saw before the reload: never an orphaned callback
 	n_before := len(proof_runs)
-	testing.expect(t, proof_click(&b, old_focus), "the old Focus is still on screen (the last good tree)")
-	testing.expect_value(t, proof_ran("focus_tab"), 2)
-	stale, _ := uilua.host_event(&b.host, 0, old_focus, "press", "", old_gen - 1)
-	testing.expect(t, !stale, "an event from a generation two back is refused")
-	testing.expect_value(t, len(proof_runs), n_before + 1)
+	stale, _ := uilua.host_event(&b.host, 0, old_focus, "press", "", old_gen)
+	testing.expect(t, !stale, "an event from the generation before is refused")
+	testing.expect_value(t, len(proof_runs), n_before)
 	// fixed: back, from the same watcher
 	proof_write(dir, "components/crew.lua", CREW_LUA)
 	testing.expect(t, ui_bridge_watch(&b, time.tick_add(time.tick_now(), 2 * time.Second)), "the watcher saw the fix")
@@ -911,13 +903,13 @@ w06_live_event_routing :: proc(t: ^testing.T) {
 	testing.expect(t, proof_ev(.KEY_DOWN, .TAB), "Tab with the tree focused moves its focus")
 	testing.expect(t, b.tree_state.focused != note, "focus moved on")
 
-	// the palette over the tree: no key, text or paste for the tree
+	// a native field (a browser's address bar) with the keyboard: no key, text or paste for the tree
 	ui_tree_focus(&b.tree_state, note)
-	state.focus_widget = "palette"
-	testing.expect(t, !proof_ev(.CHAR, ch = 'x'), "the palette's char")
-	testing.expect(t, !proof_ev(.KEY_DOWN, .BACKSPACE), "the palette's key")
-	testing.expect(t, !proof_ev(.CLIPBOARD_PASTED), "the palette's paste")
-	testing.expect(t, !ui_bridge_ime_commit("y"), "the palette's IME text")
+	state.focus_widget = "browser_url"
+	testing.expect(t, !proof_ev(.CHAR, ch = 'x'), "the native field's char")
+	testing.expect(t, !proof_ev(.KEY_DOWN, .BACKSPACE), "the native field's key")
+	testing.expect(t, !proof_ev(.CLIPBOARD_PASTED), "the native field's paste")
+	testing.expect(t, !ui_bridge_ime_commit("y"), "the native field's IME text")
 	text, _, _ = ui_tree_field(&b.tree_state, note)
 	testing.expect_value(t, text, "pasted ✓ 日本!")
 	state.focus_widget = ""
@@ -1108,4 +1100,35 @@ w06_pending_change_survives_frame :: proc(t: ^testing.T) {
 	// it ran once, as send_text from the user's provider (a user dispatch's value is not its text:
 	// the command is refused for its missing text, which names the uncorrupted action)
 	testing.expectf(t, b.counters.events == 1 && proof_has_diag(&b, "", 0, "send_text: missing field text"), "the Change ran (%v, %v)", b.counters, b.host.diags[:])
+}
+
+// W14: the window's UI is the Lua tree only. No Odin screen builder is left: the only ui_*.odin
+// files are the Clay lifecycle and primitives (ui.odin), the tree's walker and bridge and their
+// proofs, the host's protected overlays (ui_overlay.odin, ui_mod_prompt.odin); and no legacy
+// path is back (the frame's overlay name list, the legacy hit chain, the registry's shadow, the
+// tree behind a switch).
+@(test)
+w14_no_legacy_screens :: proc(t: ^testing.T) {
+	ALLOWED :: [?]string{"ui.odin", "ui_tree.odin", "ui_tree_test.odin", "ui_host_bridge.odin", "ui_proof_test.odin", "ui_overlay.odin", "ui_mod_prompt.odin"}
+	files, err := os.read_all_directory_by_path(#directory, context.temp_allocator)
+	if !testing.expectf(t, err == nil, "read %s: %v", #directory, err) do return
+	allowed := ALLOWED
+	seen := 0
+	banned := [?]string{"FRAME_OVERLAY" + "_NAMES", "surface_registry" + "_shadow", "ui_hit" + "(", "DECKHAND_UI" + "_TREE", "Ui" + "_Tree,"}
+	for f in files {
+		if !strings.has_suffix(f.name, ".odin") do continue
+		if strings.has_prefix(f.name, "ui_") || f.name == "ui.odin" {
+			seen += 1
+			testing.expectf(t, slice.contains(allowed[:], f.name), "%s: a legacy Odin screen builder (the window's UI is the Lua tree)", f.name)
+		}
+		data, rerr := os.read_entire_file(f.fullpath, context.temp_allocator)
+		if !testing.expectf(t, rerr == nil, "read %s", f.name) do continue
+		for b in banned do testing.expectf(t, !strings.contains(string(data), b), "%s still names %q", f.name, b)
+	}
+	testing.expect(t, seen >= 5, "sometimes: the kept ui files were seen")
+	// the core's hooks: no switch puts the Odin screens back
+	hooks, herr := os.read_entire_file(fmt.tprintf("%s/core/test_hooks.odin", #directory), context.temp_allocator)
+	if testing.expect(t, herr == nil, "read core/test_hooks.odin") {
+		for b in banned do testing.expectf(t, !strings.contains(string(hooks), b), "core/test_hooks.odin still names %q", b)
+	}
 }

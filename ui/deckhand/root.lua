@@ -7,14 +7,26 @@
 -- pane hides the others); the focused one is keyed "terminal" when it is a terminal.
 -- The panes are laid out as the core's layout tree (nested splits, each its direction and share).
 -- Atlas's page (deckhand.atlas) takes the panes' place while its Home session, a pinned Atlas
--- view or focus "atlas" is up; Edit UI (deckhand.edit_ui) opens as a dialog on focus "edit_ui"
--- (Settings › Edit UI places it too).
+-- view or focus "atlas" is up; the palette, New Session, Fleet, Usage, the bell and Edit UI open
+-- as a dialog on their focus (OVERLAYS; Settings › Edit UI places Edit UI too).
 -- The compact profile (a phone) stacks the same slots around one visible tab. Reads
 -- deck.view.status and .panes (each pane's tab kind): nothing a notification, a job, a session
 -- list or a tab's agent state, loading or comments changes.
 -- macOS: the window's traffic lights sit centred in the top bar (src/native/platform_macos.m,
 -- src/theme.odin TAB_STRIP_H): the navigator starts under them, so nothing it draws is covered.
 local TITLEBAR_H = 40
+
+-- The overlays a shortcut or a menu opens by focus (set_focus{widget}: ⌘K the palette, the menus'
+-- New Session, Fleet, Usage, the bell, Edit UI): a modal dialog over the desk; Esc (its toggle)
+-- gives the keyboard back to the pane.
+local OVERLAYS = {
+	palette = {title = "Search", component = "deckhand.palette"},
+	picker = {title = "New Session", component = "deckhand.picker"},
+	fleet = {title = "Fleet", component = "deckhand.fleet"},
+	usage = {title = "Usage", component = "deckhand.usage"},
+	notifications = {title = "Notifications", component = "deckhand.notifications"},
+	edit_ui = {title = "Edit UI", component = "deckhand.edit_ui"},
+}
 
 local SURFACE = {shell = "terminal", pi = "terminal", claude = "terminal", editor = "editor", browser = "browser",
 	app = "app", markdown = "markdown", changes = "diff"}
@@ -73,6 +85,13 @@ local function approvals(p, key)
 	return ui.column{key = key, gap = 4, role = "alert", table.unpack(kids)}
 end
 
+local function overlay(p)
+	local o = OVERLAYS[p.overlay]
+	if o == nil then return nil end
+	return ui.dialog{key = "overlay:" .. p.overlay, title = o.title, modal = true, on_toggle = deck.act("set_focus", {widget = ""}),
+		ui.use(o.component, {key = p.overlay})}
+end
+
 local function N(ctor, props, ...)
 	for i = 1, select("#", ...) do
 		local c = select(i, ...)
@@ -97,7 +116,7 @@ return ui.component{
 			settings = fw == "settings", confirmations = av.confirmations or {},
 			-- Atlas's page stands in the work area for its Home session, a pinned Atlas view or ⌘J
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
-			edit_ui = fw == "edit_ui",
+			overlay = OVERLAYS[fw] and fw or "",
 			mac = (v.client or {}).platform == "macos",
 		}
 	end,
@@ -118,8 +137,7 @@ return ui.component{
 			},
 			ui.slot("workspace.overlay", {key = "overlay"}),
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
-			p.edit_ui and ui.dialog{key = "edit_ui_dialog", title = "Edit UI", modal = true,
-				ui.use("deckhand.edit_ui", {key = "edit_ui"})} or nil,
+			overlay(p),
 			(p.settings and #p.confirmations > 0) and ui.dialog{key = "approval", title = "Approval needed", modal = true,
 				approvals(p, "approvals")} or nil)
 	end,
@@ -135,6 +153,6 @@ return ui.component{
 				ui.slot("workspace.overlay", {key = "overlay"}),
 			},
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
-			p.edit_ui and ui.use("deckhand.edit_ui", {key = "edit_ui"}) or nil)
+			overlay(p))
 	end,
 }

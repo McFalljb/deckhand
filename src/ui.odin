@@ -61,7 +61,12 @@ ui_measure_text :: proc "c" (text: clay.StringSlice, config: ^clay.TextElementCo
 // ---- token helpers ----
 
 px :: proc(v: f32) -> f32 {return v * app.dpi}
-pu :: proc(v: f32) -> u16 {return u16(math.round(v * app.dpi))}
+// Logical px as Clay's u16 (padding, gaps, borders): clamped to u16's range (NaN: 0), never wrapped.
+pu :: proc(v: f32) -> u16 {
+	r := math.round(v * app.dpi)
+	if !(r > 0) do return 0
+	return u16(min(r, 65535))
+}
 cc :: proc(c: core.Rgba) -> clay.Color {return {f32(c.r), f32(c.g), f32(c.b), f32(c.a)}}
 to_rgba :: proc(c: clay.Color) -> core.Rgba {return {u8(c.r), u8(c.g), u8(c.b), u8(c.a)}}
 

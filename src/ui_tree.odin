@@ -14,12 +14,19 @@ package main
 // outlive the frame and the input routed until the next ui_tree_build.
 //
 // Protected natives (approval, origin_label, attention, recovery) are drawn by the host only,
-// in the host's palette and words, never from a node's text, style or the tree's theme. A node
-// of a provider that is not bundled above one can neither hide, clip, scroll away nor size it
-// away (its hidden flag or a kind that draws no children shows the natives alone; its clip,
-// scroll offset and fixed, percent and max sizes are dropped). Only a bundled provider's dialog
-// is modal (a scrim that blocks what is below); another's floats in the Popover layer, under
-// every host modal, prompt and protected layer.
+// in the host's palette and words, never from a node's text, style or the tree's theme. One with
+// a node of a provider that is not bundled anywhere above it is not laid out in place at all: the
+// host draws it in a strip of its own over the tree (the Modal layer, under Modal_Prompt), so no
+// such node can hide, clip, scroll, size, pad, align, push or overlay it away. A native its own
+// bundled host hid (or a bundled node above it hid) is drawn nowhere. Only a bundled provider's
+// dialog is modal (a scrim that blocks what is below); another's floats in the Popover layer,
+// capped and kept clear of the host's tab strip and confirmation bar, and (like another's tooltip)
+// is not shown at all while a host prompt or a bundled modal is open.
+//
+// A node's .Clip clips its children's hit regions and focus as it clips their pixels. Clay element
+// ids are the node's index in the tree and a part, under a salt per state: no two elements of a
+// frame's trees share one (ui_tree_elem). A tree emits at most UIT_MAX_CLAY_ELEMENTS elements;
+// past that its nodes are left out, with a diagnostic, before Clay's own limit blanks the window.
 //
 // Nothing in the live app calls this yet (W05/W06 connect it).
 
@@ -43,6 +50,13 @@ UIT_VLIST_OVERSCAN :: 6
 UIT_GRID_MIN :: 160 // a grid cell's least width (minmax(160px, 1fr))
 UIT_MAX_LINES :: 2000 // lines one text node shows at most (the last cut with an ellipsis)
 UIT_SCROLL_STEP :: SCROLL_STEP
+UIT_TIP_MAX_H :: 160 // a tooltip's greatest height (logical px)
+UIT_TIP_MAX_LINES :: 6
+UIT_MOD_DIALOG_TOP :: 112 // kept clear above a dialog that is not bundled: the tab strip and the confirmation bar
+UIT_MOD_DIALOG_BOTTOM :: 16 // and below it (together 128: uitree.css's 100dvh - 128px)
+UIT_MAX_CLAY_ELEMENTS :: 48_000 // a tree's Clay elements at most (Clay holds 65,536, the host's included)
+UIT_NODE_ELEMS :: 10 // the Clay elements one node can emit (its own, and its parent's wrapper for it)
+UIT_FIT_WINDOW :: 256 // bytes of a line's rest text_fit shapes at least (else 4 per px of width)
 
 // ---- theme ----
 
@@ -207,15 +221,65 @@ ui_tree_text_lines :: proc(s: string, max_w: f32, weight: u16 = WEIGHT_REGULAR, 
 		if n > 0 do strings.write_byte(&b, '\n')
 		p := strings.trim_right(para, "\r")
 		if wrap {
-			text, k := wrap_clip(p, max_w, max_lines - n, weight)
+			text, k := uit_wrap(p, max_w, max_lines - n, weight)
 			strings.write_string(&b, text)
 			n += max(k, 1)
 		} else {
-			strings.write_string(&b, clip(p, max_w, weight))
+			strings.write_string(&b, uit_clip(p, max_w, weight))
 			n += 1
 		}
 	}
 	return strings.to_string(b)
+}
+
+// The part of s text_fit needs to shape for a line max_w wide: UIT_FIT_WINDOW bytes or 4 per px,
+// whichever is more, cut on a rune boundary. A line is never longer than its window, so a
+// paragraph costs shaping in proportion to its length, not its length squared.
+@(private = "file")
+uit_fit_window :: proc(s: string, max_w: f32) -> string {
+	n := max(UIT_FIT_WINDOW, int(clamp(max_w, 0, 1e6)) * 4)
+	if n >= len(s) do return s
+	for n > 0 && s[n] & 0xc0 == 0x80 do n -= 1
+	return s[:n]
+}
+
+uit_fit_bytes: int // bytes given to text_fit and clip by ui_tree_text_lines (a resource counter for tests)
+
+// wrap_clip's breaking (ui.odin), each line's fit found in its window only.
+@(private = "file")
+uit_wrap :: proc(s: string, max_w: f32, max_lines: int, weight: u16) -> (text: string, n: int) {
+	kind, bold := font_id_split(weight)
+	rest := strings.trim_space(s)
+	if rest == "" || max_w <= 0 || max_lines <= 0 do return "", 0
+	b := strings.builder_make(context.temp_allocator)
+	for rest != "" {
+		if n > 0 do strings.write_byte(&b, '\n')
+		n += 1
+		win := uit_fit_window(rest, max_w)
+		uit_fit_bytes += len(win)
+		fit := text_fit(win, max_w, kind, bold, font_id_italic(weight), font_id_semibold(weight))
+		if n == max_lines || fit == len(rest) {
+			strings.write_string(&b, uit_clip(rest, max_w, weight))
+			break
+		}
+		cut := strings.last_index_byte(rest[:fit + 1], ' ') // a space right after the fit breaks there too
+		if cut <= 0 {
+			cut = fit
+			if cut == 0 do _, cut = utf8.decode_rune_in_string(rest) // not even one character fits: one per line
+		}
+		strings.write_string(&b, strings.trim_right_space(rest[:cut]))
+		rest = strings.trim_left_space(rest[cut:])
+	}
+	return strings.to_string(b), n
+}
+
+// clip (ui.odin) of s's window: more left after it shows as an ellipsis.
+@(private = "file")
+uit_clip :: proc(s: string, max_w: f32, weight: u16) -> string {
+	win := uit_fit_window(s, max_w)
+	uit_fit_bytes += len(win)
+	if len(win) == len(s) do return clip(s, max_w, weight)
+	return clip(strings.concatenate({win, "…"}, context.temp_allocator), max_w, weight)
 }
 
 // ---- state ----
@@ -303,12 +367,20 @@ UI_Tree_State :: struct {
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
 	clips:       [dynamic]UI_Tree_Clip,
 	top_modal:   uiir.Node_Id,
+	host_modal:  bool, // set by the host: one of its modals or prompts is open (mod_prompt_open is read too)
+	dropped:     int, // nodes left out of this frame's layout past UIT_MAX_CLAY_ELEMENTS
+	salt:        u32, // this state's Clay ids (ui_tree_elem)
 	on_event:    proc(ev: UI_Tree_Event, user: rawptr),
 	user:        rawptr,
 }
 
+@(private = "file")
+uit_salt_next: u32
+
 ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s^ = {allocator = allocator}
+	s.salt = uit_salt_next & (1 << UIT_SALT_BITS - 1)
+	uit_salt_next += 1
 	s.fields = make(map[uiir.Node_Id]UI_Tree_Field, allocator)
 	s.scroll = make(map[uiir.Node_Id][2]f32, allocator)
 	s.splits = make(map[u64]f32, allocator)
@@ -396,8 +468,6 @@ uit_split_key :: proc(n: uiir.Node) -> u64 {
 // ---- the walk ----
 
 @(private = "file")
-LEAF_KINDS :: bit_set[uiir.Node_Kind]{.Badge, .Tooltip, .Icon, .Spacer, .Separator, .Markdown, .Diff, .Toggle, .Field, .Tab, .Surface}
-@(private = "file")
 INTERACTIVE_KINDS :: bit_set[uiir.Node_Kind]{.Button, .Toggle, .Field, .Menu_Item, .Tree_Item, .Tab}
 
 @(private = "file")
@@ -407,7 +477,10 @@ Walker :: struct {
 	reg:     ^Surface_Registry,
 	pal:     ^UI_Tree_Palette,
 	host:    ^UI_Tree_Palette,
-	guarded: map[uiir.Node_Id]bool,
+	hoisted: map[u32]bool, // the natives drawn in the host's strip (uit_hoisted), not in place
+	popups:  bool, // a provider that is not bundled may show a dialog or tooltip (no host modal open)
+	elems:   int, // Clay elements this tree may have emitted so far (UIT_NODE_ELEMS a node)
+	budget:  int,
 	bounds:  [4]f32,
 	win:     [4]f32,
 }
@@ -429,8 +502,24 @@ Ctx :: struct {
 	row:    bool, // a table's children are rows
 }
 
-ui_tree_elem :: proc(id: uiir.Node_Id, part := "uit") -> clay.ElementId {
-	return clay.ID(part, u32(u64(id)) ~ u32(u64(id) >> 32))
+// An element a node lays out (Node: its own; the rest: around or in it).
+UIT_Part :: enum u32 {Node, Cell, Row, Stack, Label, Kids, Split, Pane, Rest, Text, Caret, Scrim, Native, Reload, Root, Guard}
+
+UIT_SALT_BITS :: 32 - 15 - 4 // what is left of a Clay id's seed after the node's index and the part
+#assert(uiir.MAX_NODES < 1 << 15)
+#assert(len(UIT_Part) <= 1 << 4)
+
+// The Clay id of node i's part. clay.ID(label, seed) is a bijection of the seed for one label
+// (each step of Clay__HashString is invertible on u32), and the seed (salt, index, part) is one
+// per element: no two elements of a tree collide, nor two states' trees until 8192 states.
+uit_elem :: proc(s: ^UI_Tree_State, i: u32, part := UIT_Part.Node) -> clay.ElementId {
+	return clay.ID("uit", s.salt << 19 | (i & 0x7fff) << 4 | u32(part))
+}
+
+// The Clay id of a node's part in the tree last built (a recovery's reload: its .Reload part).
+ui_tree_elem :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, part := UIT_Part.Node) -> clay.ElementId {
+	if it, ok := s.items[id]; ok do return uit_elem(s, it.index, part)
+	return uit_elem(s, s.tree != nil ? uit_index(s.tree, id) : 0, part)
 }
 
 @(private = "file")
@@ -442,20 +531,55 @@ uit_trusted :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {
 @(private = "file")
 uit_host_hidden :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> bool {return .Hidden in n.flags && uit_trusted(t, n)}
 
-// Every node of a provider that is not bundled with a shown protected native under it.
+// The protected natives the host draws in its own strip, in tree order: each with a node of a
+// provider that is not bundled anywhere above it, neither hidden itself nor under a bundled node
+// that is hidden (the host's own choices).
 @(private = "file")
-uit_guarded :: proc(t: ^uiir.Tree) -> map[uiir.Node_Id]bool {
-	out := make(map[uiir.Node_Id]bool, 8, context.temp_allocator)
+uit_hoisted :: proc(t: ^uiir.Tree) -> (list: [dynamic]u32, set: map[u32]bool) {
+	list = make([dynamic]u32, context.temp_allocator)
+	set = make(map[u32]bool, 8, context.temp_allocator)
 	for &n, i in t.nodes {
 		if i == 0 || n.kind != .Native || uit_host_hidden(t, &n) do continue
+		alien, hidden := false, false
 		p := n.parent
 		for d := 0; p != 0 && int(p) < len(t.nodes) && d <= uiir.MAX_DEPTH; d += 1 {
 			pn := &t.nodes[p]
-			if !uit_trusted(t, pn) do out[pn.id] = true
+			if !uit_trusted(t, pn) do alien = true
+			else if .Hidden in pn.flags do hidden = true
 			p = pn.parent
 		}
+		if alien && !hidden {
+			append(&list, u32(i))
+			set[u32(i)] = true
+		}
 	}
-	return out
+	return
+}
+
+// A bundled modal dialog is shown (none of it or above it hidden).
+@(private = "file")
+uit_bundled_modal :: proc(t: ^uiir.Tree) -> bool {
+	outer: for &n, i in t.nodes {
+		if i == 0 || n.kind != .Dialog || .Modal not_in n.flags || .Hidden in n.flags || !uit_trusted(t, &n) do continue
+		p := n.parent
+		for d := 0; p != 0 && int(p) < len(t.nodes) && d <= uiir.MAX_DEPTH; d += 1 {
+			if .Hidden in t.nodes[p].flags do continue outer
+			p = t.nodes[p].parent
+		}
+		return true
+	}
+	return false
+}
+
+// Room for one more node's elements (false: it is left out, counted in dropped).
+@(private = "file")
+uit_room_for :: proc(w: ^Walker, n := UIT_NODE_ELEMS) -> bool {
+	if w.elems + n > w.budget {
+		w.s.dropped += 1
+		return false
+	}
+	w.elems += n
+	return true
 }
 
 // Builds t into the open Clay layout within bounds (x, y, w, h) and into the registry (it must be
@@ -471,6 +595,7 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	clear(&state.order)
 	clear(&state.clips)
 	state.top_modal = 0
+	state.dropped = 0
 	state.tree = t
 	uit_prune(state, t)
 	light := core.theme_is_light()
@@ -479,34 +604,44 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 		state.theme_tree, state.theme_gen, state.theme_hash, state.theme_ok = t, t.generation, t.theme.hash, true
 	}
 	// a field the core's text caught up with is no draft; one not typed in shows the core's text
+	// (both as the field keeps it: tf_insert drops control characters, a single line's tabs...)
 	for id, &f in state.fields {
 		idx := uit_index(t, id)
 		if idx == 0 do continue
-		text := uiir.str_get(t, t.nodes[idx].text)
+		text := uit_field_text(uiir.str_get(t, t.nodes[idx].text), f.field.multiline)
 		if f.dirty && tf_text(&f.field) == text do f.dirty = false
 		else if !f.dirty && tf_text(&f.field) != text {
 			cur := f.field.cursor
 			clear(&f.field.buf)
 			f.field.cursor, f.field.anchor = 0, 0
 			tf_insert(&f.field, text)
-			f.field.cursor = uit_snap(text, min(cur, len(text)))
+			f.field.cursor = uit_snap(tf_text(&f.field), min(cur, len(f.field.buf)))
 			f.field.anchor = f.field.cursor
 		}
 	}
 	win := reg.win
 	if win.z <= 0 || win.w <= 0 do win = bounds
-	w := Walker{s = state, t = t, reg = reg, pal = &state.theme.ui, host = &state.theme.host, guarded = uit_guarded(t), bounds = bounds, win = win}
+	hoist, hoisted := uit_hoisted(t)
+	budget := min(UIT_MAX_CLAY_ELEMENTS, int(clay.GetMaxElementCount()) * 3 / 4)
+	w := Walker{s = state, t = t, reg = reg, pal = &state.theme.ui, host = &state.theme.host, hoisted = hoisted, bounds = bounds, win = win}
+	w.popups = !state.host_modal && !mod_prompt_open() && !uit_bundled_modal(t)
+	// the host's strip is laid out last: its natives' room is kept from the start
+	w.budget = max(0, budget - (len(hoist) + 1) * UIT_NODE_ELEMS)
 	if t.root == 0 do return true, ""
 	root := ctx_root(&w)
-	if clay.UI(clay.ID("uit.root", u32(u64(t.nodes[t.root].id))))({
+	root_elem := uit_elem(state, t.root, .Root)
+	if uit_room_for(&w, 1) do if clay.UI(root_elem)({
 		layout = {sizing = {clay.SizingFixed(bounds.z), clay.SizingFixed(bounds.w)}, layoutDirection = .TopToBottom},
 		backgroundColor = cc(w.pal.bg),
 		floating = {attachTo = .Root, offset = {bounds.x, bounds.y}, zIndex = 0},
 		clip = {horizontal = true, vertical = true},
 	}) {
-		root.clip = uit_clip_push(state, clay.ID("uit.root", u32(u64(t.nodes[t.root].id))), -1)
+		root.clip = uit_clip_push(state, root_elem, -1)
 		uit_node(&w, t.root, root)
 	}
+	w.budget = budget
+	if len(hoist) > 0 do uit_strip(&w, hoist[:])
+	if state.dropped > 0 do append(&reg.diags, fmt.aprintf("ui tree: %d node(s) past %d Clay elements left out", state.dropped, budget, allocator = reg.diags.allocator))
 	// where the focused node is now (its chain, for focus_restore when it goes)
 	if state.focused != 0 {
 		if idx := uit_index(t, state.focused); idx != 0 {
@@ -523,10 +658,43 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 @(private = "file")
 ctx_root :: proc(w: ^Walker) -> Ctx {return {clip = -1, layer = .Chrome, fg = w.pal.fg}}
 
+// The host's strip of protected natives (uit_hoisted's) over the top of the tree: the Modal
+// layer's last zIndex, under Modal_Prompt and above every node a provider lays out; clipped to the
+// tree's bounds, no node of the tree around it.
+@(private = "file")
+uit_strip :: proc(w: ^Walker, natives: []u32) {
+	t, s := w.t, w.s
+	gid := uiir.node_id_make("deckhand.uit.guard", t.nodes[t.root].id, "")
+	gelem := uit_elem(s, 0, .Guard)
+	w.reg.elements[gid] = gelem
+	if !uit_room_for(w, 1) do return
+	layer_open(.Modal, gid, false, false)
+	defer layer_close()
+	if clay.UI(gelem)({
+		layout = {sizing = {clay.SizingFixed(w.bounds.z), clay.SizingFit({max = max(w.bounds.w, 0)})}, layoutDirection = .TopToBottom},
+		floating = {attachTo = .Root, offset = {w.bounds.x, w.bounds.y}, zIndex = i16(Layer.Modal_Prompt) - 1},
+		clip = {horizontal = true, vertical = true},
+	}) {
+		ctx := ctx_root(w)
+		ctx.owner, ctx.layer = gid, .Modal
+		ctx.clip = uit_clip_push(s, gelem, -1)
+		for i in natives do uit_native(w, i, ctx)
+	}
+}
+
 @(private = "file")
 uit_index :: proc(t: ^uiir.Tree, id: uiir.Node_Id) -> u32 {
 	for n, i in t.nodes do if i > 0 && n.id == id do return u32(i)
 	return 0
+}
+
+// text as a field keeps it (tf_insert's cleaning; temp allocator).
+@(private = "file")
+uit_field_text :: proc(text: string, multiline: bool) -> string {
+	f := Text_Field{multiline = multiline}
+	f.buf = make([dynamic]u8, 0, len(text), context.temp_allocator)
+	tf_insert(&f, text)
+	return tf_text(&f)
 }
 
 @(private = "file")
@@ -562,20 +730,18 @@ uit_child_dir :: proc(n: ^uiir.Node) -> Maybe(uiir.Dir) {
 }
 
 @(private = "file")
-uit_axis :: proc(s: uiir.Size, guard: bool) -> clay.SizingAxis {
+uit_axis :: proc(s: uiir.Size) -> clay.SizingAxis {
 	lo, hi := max(s.min, 0), max(s.max, 0)
-	if guard do hi = 0
 	mm := clay.SizingConstraintsMinMax{px(lo), hi > 0 ? px(max(hi, lo)) : 0}
 	switch s.kind {
 	case .Fit:  return clay.SizingFit(mm)
 	case .Grow: return clay.SizingGrow(mm)
 	case .Fixed:
-		if guard do return clay.SizingFit(mm)
 		v := max(s.v, lo)
 		if hi > 0 do v = min(v, max(hi, lo))
-		return clay.SizingFixed(px(v))
+		// (Clay reads a max of 0 as none: a fixed 0 would take its content's size)
+		return clay.SizingFixed(max(px(v), 1e-3))
 	case .Percent:
-		if guard do return clay.SizingFit(mm)
 		return clay.SizingPercent(clamp(s.v / 100, 0, 1))
 	}
 	return clay.SizingFit()
@@ -583,10 +749,10 @@ uit_axis :: proc(s: uiir.Size, guard: bool) -> clay.SizingAxis {
 
 // A node's element: its layout in its parent's direction and its tokens (tokens.ts nodeStyle).
 @(private = "file")
-uit_decl :: proc(w: ^Walker, n: ^uiir.Node, guard: bool, dir: Maybe(uiir.Dir) = nil) -> clay.ElementDeclaration {
+uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.ElementDeclaration {
 	l := n.layout
 	d: clay.ElementDeclaration
-	d.layout.sizing = {uit_axis(l.w, guard), uit_axis(l.h, guard)}
+	d.layout.sizing = {uit_axis(l.w), uit_axis(l.h)}
 	d.layout.padding = {pu(f32(l.pad[3])), pu(f32(l.pad[1])), pu(f32(l.pad[0])), pu(f32(l.pad[2]))}
 	d.layout.childGap = pu(f32(l.gap))
 	row := false
@@ -613,8 +779,14 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, guard: bool, dir: Maybe(uiir.Dir) = 
 	if n.style.radius != 0 && int(n.style.radius) <= len(w.t.theme.tokens) {
 		if r, ok := uit_parse_len(uiir.str_get(w.t, w.t.theme.tokens[n.style.radius - 1].value)); ok do d.cornerRadius = clay.CornerRadiusAll(px(r))
 	}
-	if .Clip in n.flags && !guard do d.clip = {horizontal = true, vertical = true}
+	if .Clip in n.flags do d.clip = {horizontal = true, vertical = true}
 	return d
+}
+
+// A node that clips its children (d.clip): their hit regions and focus clipped by it too.
+@(private = "file")
+uit_clip_kids :: proc(w: ^Walker, d: ^clay.ElementDeclaration, elem: clay.ElementId, ctx: ^Ctx) {
+	if d.clip.horizontal || d.clip.vertical do ctx.clip = uit_clip_push(w.s, elem, ctx.clip)
 }
 
 // A node's text colour and weight: its tone, its fg token, disabled at half.
@@ -696,17 +868,6 @@ uit_kids :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
 	for c := n.first_child; c != 0; c = w.t.nodes[c].next_sibling do uit_node(w, c, ctx)
 }
 
-// The natives under i (not under another native), shown alone in a guarded node's place.
-@(private = "file")
-uit_natives_under :: proc(w: ^Walker, i: u32, ctx: Ctx, depth := 0) {
-	if depth > uiir.MAX_DEPTH do return
-	for c := w.t.nodes[i].first_child; c != 0; c = w.t.nodes[c].next_sibling {
-		cn := &w.t.nodes[c]
-		if cn.kind == .Native do uit_native(w, c, ctx)
-		else do uit_natives_under(w, c, ctx, depth + 1)
-	}
-}
-
 @(private = "file")
 uit_activation :: proc(n: ^uiir.Node) -> uiir.Event_Kind {
 	#partial switch n.kind {
@@ -722,22 +883,17 @@ uit_activation :: proc(n: ^uiir.Node) -> uiir.Event_Kind {
 uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 	t := w.t
 	n := &t.nodes[i]
+	if .Hidden in n.flags && n.kind != .Native do return
 	if n.kind == .Native {
-		uit_native(w, i, parent)
-		return
-	}
-	trusted := uit_trusted(t, n)
-	guard := !trusted && w.guarded[n.id]
-	id := n.id
-	elem := ui_tree_elem(id)
-	if .Hidden in n.flags || (guard && n.kind in LEAF_KINDS) {
-		if !guard do return
-		if clay.UI(elem)({layout = {sizing = {clay.SizingFit(), clay.SizingFit()}, layoutDirection = .TopToBottom}}) {
-			uit_natives_under(w, i, parent)
-		}
+		if !w.hoisted[i] do uit_native(w, i, parent)
 		return
 	}
 	if n.kind == .Slot && n.first_child == 0 do return
+	// a provider that is not bundled: no dialog or tooltip while a host modal is open
+	if (n.kind == .Dialog || n.kind == .Tooltip) && !w.popups && !uit_trusted(t, n) do return
+	if !uit_room_for(w) do return
+	id := n.id
+	elem := uit_elem(w.s, i)
 	ctx := parent
 	ctx.igroup, ctx.inav = parent.group, parent.nav
 	ctx.dir = uit_child_dir(n)
@@ -759,20 +915,20 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 	}
 	if parent.cell {
 		// a table cell: padded, a line under it
-		d := uit_decl(w, n, guard, ctx.dir)
+		d := uit_decl(w, n, ctx.dir)
 		d.layout.sizing.width = clay.SizingGrow()
 		d.layout.padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}
 		d.border = {color = cc(pal.line), width = {bottom = pu(1)}}
-		if clay.UI(ui_tree_elem(id, "uit.cell"))(d) {
-			uit_kind(w, i, ctx, parent, guard, elem, focusable, hit, weight)
+		if clay.UI(uit_elem(w.s, i, .Cell))(d) {
+			uit_kind(w, i, ctx, parent, elem, focusable, hit, weight)
 		}
 		return
 	}
-	uit_kind(w, i, ctx, parent, guard, elem, focusable, hit, weight)
+	uit_kind(w, i, ctx, parent, elem, focusable, hit, weight)
 }
 
 @(private = "file")
-uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem: clay.ElementId, focusable, hit: bool, weight: u16) {
+uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.ElementId, focusable, hit: bool, weight: u16) {
 	t := w.t
 	s := w.s
 	n := &t.nodes[i]
@@ -787,7 +943,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 	}
 	switch n.kind {
 	case .None, .Row, .Column, .Slot, .Focus_Group, .Menu, .Tree, .Tabs, .Table:
-		d := uit_decl(w, n, guard, ctx.dir)
+		d := uit_decl(w, n, ctx.dir)
 		#partial switch n.kind {
 		case .Menu:
 			d.layout.padding = {pu(SP_1), pu(SP_1), pu(SP_1), pu(SP_1)}
@@ -802,17 +958,19 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 			ctx.row = true
 		}
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) do uit_kids_table(w, n, ctx)
 	case .Stack:
 		// children over each other (grid-area 1/1): the first in the flow, the rest floating on it
-		d := uit_decl(w, n, guard, nil)
+		d := uit_decl(w, n, nil)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
 			k := 0
 			for c := n.first_child; c != 0; c = t.nodes[c].next_sibling {
 				if k == 0 {
 					uit_node(w, c, ctx)
-				} else if clay.UI(clay.ID("uit.stack", u32(u64(t.nodes[c].id))))({
+				} else if clay.UI(uit_elem(s, c, .Stack))({
 					layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}},
 					floating = {attachTo = .Parent, zIndex = i16(ctx.layer), clipTo = .AttachedParent},
 				}) {
@@ -823,11 +981,12 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 		}
 	case .Grid:
 		// repeat(auto-fill, minmax(160px, 1fr)), gap 8: rows of as many cells as fit last frame
-		d := uit_decl(w, n, guard, .Column)
+		d := uit_decl(w, n, .Column)
 		if d.layout.childGap == 0 do d.layout.childGap = pu(SP_2)
 		gap := f32(d.layout.childGap)
 		cols := max(1, int((uit_room(w, elem) + gap) / (px(UIT_GRID_MIN) + gap)))
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
 			c := n.first_child
 			for c != 0 {
@@ -840,15 +999,15 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 			}
 		}
 	case .Split:
-		uit_split(w, i, ctx, guard, elem)
+		uit_split(w, i, ctx, elem)
 	case .Scroll, .Virtual_List:
-		d := uit_decl(w, n, guard, .Column)
+		d := uit_decl(w, n, .Column)
 		off := s.scroll[id]
-		if !guard do d.clip = {horizontal = true, vertical = true, childOffset = {-off.x, -off.y}}
-		uit_item(w, i, ctx, elem, role = .Scroll, event = ev, hit = !guard, focus = focusable)
+		d.clip = {horizontal = true, vertical = true, childOffset = {-off.x, -off.y}}
+		uit_item(w, i, ctx, elem, role = .Scroll, event = ev, hit = true, focus = focusable)
 		if clay.UI(elem)(d) {
-			if !guard do ctx.clip = uit_clip_push(s, elem, ctx.clip)
-			if n.kind == .Scroll || guard {
+			ctx.clip = uit_clip_push(s, elem, ctx.clip)
+			if n.kind == .Scroll {
 				uit_kids(w, n, ctx)
 			} else {
 				// only the rows in view (a fixed row height: the first row's, else 28)
@@ -871,7 +1030,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 			}
 		}
 	case .Spacer:
-		d := uit_decl(w, n, guard, nil)
+		d := uit_decl(w, n, nil)
 		row := false
 		if pd, has := parent.dir.?; has do row = pd == .Row
 		if n.layout.w.kind == .Fit && n.layout.h.kind == .Fit {
@@ -880,27 +1039,28 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 		}
 		if clay.UI(elem)(d) {}
 	case .Separator:
-		d := uit_decl(w, n, guard, nil)
+		d := uit_decl(w, n, nil)
 		row := false
 		if pd, has := parent.dir.?; has do row = pd == .Row
 		d.backgroundColor = cc(pal.line)
 		d.layout.sizing = row ? {clay.SizingFixed(px(1)), clay.SizingGrow()} : {clay.SizingGrow(), clay.SizingFixed(px(1))}
 		if clay.UI(elem)(d) {}
 	case .Text:
-		d := uit_decl(w, n, guard, .Row)
-		wrap, clipped := .Wrap in n.flags, .Clip in n.flags && !guard
+		d := uit_decl(w, n, .Row)
+		wrap, clipped := .Wrap in n.flags, .Clip in n.flags
 		if (wrap || clipped) && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 		text := uiir.str_get(t, n.text)
 		room := uit_room(w, elem) - f32(d.layout.padding.left + d.layout.padding.right)
 		shown := ui_tree_text_lines(text, room, weight, wrap, clipped)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		ring(&d, focused && focusable, pal)
+		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
 			if shown != "" do clay.TextDynamic(shown, txt_wrap(ctx.fg, weight, .Newlines))
 			uit_kids(w, n, ctx)
 		}
 	case .Icon:
-		d := uit_decl(w, n, guard, nil)
+		d := uit_decl(w, n, nil)
 		d.layout.sizing = {clay.SizingFixed(px(ICON_SIZE)), clay.SizingFixed(px(ICON_SIZE))}
 		d.layout.childAlignment = {.Center, .Center}
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
@@ -910,7 +1070,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 			if ic := uit_icon(name); ic != .None do icon(ic, ctx.fg, ICON_SIZE)
 		}
 	case .Badge:
-		d := uit_decl(w, n, guard, .Row)
+		d := uit_decl(w, n, .Row)
 		d.layout.childGap = pu(SP_1)
 		d.layout.childAlignment = {y = .Center}
 		col := n.style.tone != 0 || n.style.fg != 0 ? ctx.fg : pal.accent
@@ -919,13 +1079,13 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 			ui_badge(uiir.str_get(t, n.text), col)
 		}
 	case .Markdown, .Diff:
-		d := uit_decl(w, n, guard, .Column)
+		d := uit_decl(w, n, .Column)
 		if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 		room := uit_room(w, elem)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		if clay.UI(elem)(d) do uit_doc(w, n, ctx, room)
 	case .Button, .Menu_Item, .Tab:
-		d := uit_decl(w, n, guard, .Row)
+		d := uit_decl(w, n, .Row)
 		d.layout.childGap = pu(6)
 		d.layout.childAlignment = {y = .Center}
 		if d.layout.padding == {} do d.layout.padding = {pu(10), pu(10), 0, 0}
@@ -949,13 +1109,14 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 		}
 		ring(&d, focused, pal)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
 			if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, fg, ICON_SIZE_SM)
 			if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(fg, weight))
 			if n.kind != .Tab do uit_kids(w, n, ctx)
 		}
 	case .Toggle:
-		d := uit_decl(w, n, guard, .Row)
+		d := uit_decl(w, n, .Row)
 		d.layout.childGap = pu(6)
 		d.layout.childAlignment = {y = .Center}
 		if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingFit({min = px(UIT_ROW_H)})
@@ -974,12 +1135,13 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 			if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(ctx.fg, weight))
 		}
 	case .Field:
-		uit_field(w, i, ctx, guard, elem, focusable, hit)
+		uit_field(w, i, ctx, elem, focusable, hit)
 	case .Tree_Item:
-		d := uit_decl(w, n, guard, .Column)
+		d := uit_decl(w, n, .Column)
 		d.backgroundColor = {}
 		if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
+		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
 			h := .Disabled in n.flags ? 0 : uit_hover(w, id)
 			lbg := .Selected in n.flags ? pal.sel : core.Rgba{}
@@ -989,21 +1151,21 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, guard: bool, elem
 				cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 			}
 			ring(&ld, focused, pal)
-			if clay.UI(ui_tree_elem(id, "uit.label"))(ld) {
+			if clay.UI(uit_elem(s, i, .Label))(ld) {
 				if n.first_child != 0 do icon(s.collapsed[id] ? .Chevron_Right : .Chevron_Down, pal.muted, ICON_SIZE_SM)
 				if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, ctx.fg, ICON_SIZE_SM)
 				if label := uit_label(w, n); label != "" do clay.TextDynamic(label, txt_single(ctx.fg, weight))
 			}
-			if n.first_child != 0 && (!s.collapsed[id] || guard) {
-				if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_4), 0, 0, 0}, layoutDirection = .TopToBottom}}) do uit_kids(w, n, ctx)
+			if n.first_child != 0 && !s.collapsed[id] {
+				if clay.UI(uit_elem(s, i, .Kids))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_4), 0, 0, 0}, layoutDirection = .TopToBottom}}) do uit_kids(w, n, ctx)
 			}
 		}
 	case .Dialog:
-		uit_dialog(w, i, ctx, guard, elem, trusted)
+		uit_dialog(w, i, ctx, elem, trusted)
 	case .Tooltip:
 		uit_tooltip(w, i, ctx, parent)
 	case .Surface:
-		d := uit_decl(w, n, guard, nil)
+		d := uit_decl(w, n, nil)
 		if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 		if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingGrow()
 		mirror := .Mirror in n.flags
@@ -1048,7 +1210,8 @@ uit_kids_table :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx) {
 		// a row: its children are cells
 		rc := ctx
 		rc.row, rc.cell = false, true
-		if clay.UI(ui_tree_elem(cn.id, "uit.row"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
+		if !uit_room_for(w, 1) do continue
+		if clay.UI(uit_elem(w.s, c, .Row))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {
 			for cc_ := cn.first_child; cc_ != 0; cc_ = w.t.nodes[cc_].next_sibling do uit_node(w, cc_, rc)
 		}
 	}
@@ -1062,6 +1225,7 @@ uit_doc :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx, room: f32) {
 	rest := text
 	code := false
 	for line in strings.split_lines_iterator(&rest) {
+		if !uit_room_for(w, 1) do break // an element a line
 		l := strings.trim_right(line, "\r")
 		col, weight := ctx.fg, u16(WEIGHT_REGULAR)
 		if n.kind == .Diff {
@@ -1096,25 +1260,25 @@ uit_doc :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx, room: f32) {
 }
 
 @(private = "file")
-uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, guard: bool, elem: clay.ElementId) {
+uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId) {
 	t, s := w.t, w.s
 	n := &t.nodes[i]
 	ctx := ctx_in
 	row := n.layout.dir == .Row
-	d := uit_decl(w, n, guard, n.layout.dir)
+	d := uit_decl(w, n, n.layout.dir)
 	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 	if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingGrow()
 	ratio := s.splits[uit_split_key(n^)] or_else 0.5
 	uit_item(w, i, ctx, elem)
-	handle := ui_tree_elem(n.id, "uit.split")
+	handle := uit_elem(s, i, .Split)
 	if clay.UI(elem)(d) {
 		first := n.first_child
 		if first == 0 do return
 		pane := clay.Sizing{clay.SizingPercent(ratio), clay.SizingGrow()}
 		if !row do pane = {clay.SizingGrow(), clay.SizingPercent(ratio)}
-		if clay.UI(ui_tree_elem(n.id, "uit.pane"))({layout = {sizing = pane, layoutDirection = .TopToBottom}, clip = guard ? {} : {horizontal = true, vertical = true}}) {
+		if clay.UI(uit_elem(s, i, .Pane))({layout = {sizing = pane, layoutDirection = .TopToBottom}, clip = {horizontal = true, vertical = true}}) {
 			pc := ctx
-			if !guard do pc.clip = uit_clip_push(s, ui_tree_elem(n.id, "uit.pane"), ctx.clip)
+			pc.clip = uit_clip_push(s, uit_elem(s, i, .Pane), ctx.clip)
 			uit_node(w, first, pc)
 		}
 		if t.nodes[first].next_sibling == 0 do return
@@ -1122,9 +1286,9 @@ uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, guard: bool, elem: clay.Eleme
 		on := s.focused == n.id || s.drag == n.id || s.hover == n.id
 		if clay.UI(handle)({layout = {sizing = hs}, backgroundColor = cc(on ? w.pal.accent : w.pal.line)}) {}
 		uit_item(w, i, ctx, handle, role = .Split_Handle, hit = true, focus = true)
-		if clay.UI(ui_tree_elem(n.id, "uit.rest"))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = row ? .LeftToRight : .TopToBottom}, clip = guard ? {} : {horizontal = true, vertical = true}}) {
+		if clay.UI(uit_elem(s, i, .Rest))({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = row ? .LeftToRight : .TopToBottom}, clip = {horizontal = true, vertical = true}}) {
 			pc := ctx
-			if !guard do pc.clip = uit_clip_push(s, ui_tree_elem(n.id, "uit.rest"), ctx.clip)
+			pc.clip = uit_clip_push(s, uit_elem(s, i, .Rest), ctx.clip)
 			for c := t.nodes[first].next_sibling; c != 0; c = t.nodes[c].next_sibling do uit_node(w, c, pc)
 		}
 	}
@@ -1138,7 +1302,7 @@ uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
 	n := &t.nodes[i]
 	lo, hi := f32(0.1), f32(0.9)
 	{
-		if b := clay.GetElementData(ui_tree_elem(n.id)); b.found {
+		if b := clay.GetElementData(uit_elem(s, i)); b.found {
 			total := n.layout.dir == .Row ? b.boundingBox.width : b.boundingBox.height
 			if total > 0 {
 				min_a, min_b := f32(UIT_SPLIT_MIN), f32(UIT_SPLIT_MIN)
@@ -1162,14 +1326,14 @@ uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
 }
 
 @(private = "file")
-uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, guard: bool, elem: clay.ElementId, focusable, hit: bool) {
+uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable, hit: bool) {
 	t, s := w.t, w.s
 	n := &t.nodes[i]
 	id := n.id
 	pal := w.pal
 	multi := .Wrap in n.flags
 	focused := s.focused == id
-	d := uit_decl(w, n, guard, .Row)
+	d := uit_decl(w, n, .Row)
 	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 	if n.layout.h.kind == .Fit do d.layout.sizing.height = multi ? clay.SizingFit({min = px(UIT_ROW_H)}) : clay.SizingFixed(px(UIT_ROW_H))
 	if d.layout.padding == {} do d.layout.padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}
@@ -1197,7 +1361,7 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, guard: bool, elem: clay.ElementI
 		scroll_x = max(0, cx - (room - px(CARET_W + 4)))
 	}
 	d.clip = {horizontal = true, vertical = true, childOffset = {-scroll_x, 0}}
-	text_elem := ui_tree_elem(id, "uit.text")
+	text_elem := uit_elem(s, i, .Text)
 	it := uit_item(w, i, ctx, elem, event = n.events[.Submit], hit = hit, focus = focusable)
 	it.text = text_elem
 	if clay.UI(elem)(d) {
@@ -1211,14 +1375,14 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, guard: bool, elem: clay.ElementI
 			}
 			if focused && !multi {
 				cx := text_w(text[:uit_snap(text, cursor)])
-				if clay.UI(ui_tree_elem(id, "uit.caret"))({layout = {sizing = {clay.SizingFixed(px(CARET_W)), clay.SizingFixed(px(16))}}, backgroundColor = cc(pal.accent), floating = {attachTo = .Parent, attachment = {.LeftCenter, .LeftCenter}, offset = {cx, 0}, zIndex = i16(ctx.layer), clipTo = .AttachedParent}}) {}
+				if clay.UI(uit_elem(s, i, .Caret))({layout = {sizing = {clay.SizingFixed(px(CARET_W)), clay.SizingFixed(px(16))}}, backgroundColor = cc(pal.accent), floating = {attachTo = .Parent, attachment = {.LeftCenter, .LeftCenter}, offset = {cx, 0}, zIndex = i16(ctx.layer), clipTo = .AttachedParent}}) {}
 			}
 		}
 	}
 }
 
 @(private = "file")
-uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, guard: bool, elem: clay.ElementId, trusted: bool) {
+uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, trusted: bool) {
 	t, s := w.t, w.s
 	n := &t.nodes[i]
 	id := n.id
@@ -1229,7 +1393,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, guard: bool, elem: clay.Elem
 	layer := modal ? Layer.Modal : Layer.Popover
 	z := i16(layer)
 	scrim_node := uiir.node_id_make("deckhand.uit.scrim", id, "")
-	scrim_elem := ui_tree_elem(id, "uit.scrim")
+	scrim_elem := uit_elem(s, i, .Scrim)
 	w.reg.elements[id] = elem
 	if modal do w.reg.elements[scrim_node] = scrim_elem
 	layer_open(layer, id, modal, modal, blocks_below = modal)
@@ -1246,21 +1410,34 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, guard: bool, elem: clay.Elem
 	ctx.owner, ctx.layer, ctx.clip, ctx.dialog = id, layer, -1, id
 	ctx.group, ctx.nav = 0, 0
 	if modal do ctx.modal = id
-	d := uit_decl(w, n, guard, .Column)
-	maxw := max(w.win.z - px(16), px(80))
-	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingFit({min = min(px(420), maxw), max = maxw})
-	if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingFit({max = max(w.win.w - px(32), px(80))})
+	d := uit_decl(w, n, .Column)
+	// within the window (8 px aside, 16 above and below); another provider's below the host's tab
+	// strip and confirmation bar, 128 px of the window's height kept clear (uitree.css)
+	maxw, maxh := max(w.win.z - px(16), 0), max(w.win.w - px(32), 0)
+	top := f32(0)
+	if !trusted {
+		top = max(px(UIT_MOD_DIALOG_TOP), px(TAB_STRIP_H) + confirm_bar_h() + px(SP_2))
+		maxh = max(w.win.w - top - px(UIT_MOD_DIALOG_BOTTOM), 0)
+	}
+	cap :: proc(a: clay.SizingAxis, least, hi: f32) -> clay.SizingAxis {
+		if a.type == .Fixed do return clay.SizingFixed(min(a.constraints.sizeMinMax.min, hi))
+		lo := least
+		if a.type != .Percent do lo = max(lo, a.constraints.sizeMinMax.min)
+		return clay.SizingFit({min = min(lo, hi), max = hi})
+	}
+	d.layout.sizing = {cap(d.layout.sizing.width, px(420), maxw), cap(d.layout.sizing.height, 0, maxh)}
 	if d.layout.padding == {} do d.layout.padding = {pu(16), pu(16), pu(16), pu(16)}
 	if d.layout.childGap == 0 do d.layout.childGap = pu(10)
 	if d.backgroundColor == {} do d.backgroundColor = cc(pal.pop)
 	if d.border.width == {} do d.border = {color = cc(pal.line), width = clay.BorderOutside(pu(1))}
 	if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(12))
 	off := s.scroll[id]
-	if !guard do d.clip = {vertical = true, childOffset = {0, -off.y}}
+	d.clip = {vertical = true, childOffset = {0, -off.y}}
 	d.floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, zIndex = z}
+	if !trusted do d.floating = {attachTo = .Root, attachment = {.CenterTop, .CenterTop}, offset = {0, w.win.y + top}, zIndex = z}
 	uit_item(w, i, ctx, elem, role = .Scroll, hit = true)
 	if clay.UI(elem)(d) {
-		if !guard do ctx.clip = uit_clip_push(s, elem, -1)
+		ctx.clip = uit_clip_push(s, elem, -1)
 		if title := uiir.str_get(t, n.text); title != "" do clay.TextDynamic(title, txt_single(ctx.fg, WEIGHT_HEADER))
 		uit_kids(w, n, ctx)
 	}
@@ -1283,18 +1460,23 @@ uit_tooltip :: proc(w: ^Walker, i: u32, ctx: Ctx, parent: Ctx) {
 	if text == "" do return
 	pref_w := min(text_w(text, FONT_UI_SMALL) + px(2 * SP_2) + 1, px(280))
 	p := place_popover({b.boundingBox.x, b.boundingBox.y, b.boundingBox.width, b.boundingBox.height}, pref_w, px(26), w.win.z, w.win.w)
-	elem := ui_tree_elem(n.id)
+	elem := uit_elem(s, i)
 	w.reg.elements[n.id] = elem
-	layer_open(.Tooltip, n.id, false, false)
+	// a bundled tooltip on the Tooltip layer; another's on the Popover one's top, under every host
+	// modal and prompt (and not shown while one is open: uit_node)
+	layer, z := Layer.Tooltip, i16(Layer.Tooltip)
+	if !uit_trusted(t, n) do layer, z = .Popover, layer_z_top(.Popover)
+	layer_open(layer, n.id, false, false)
 	defer layer_close()
 	if clay.UI(elem)({
-		layout = {sizing = {clay.SizingFit({max = p.w}), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
+		layout = {sizing = {clay.SizingFit({max = p.w}), clay.SizingFit({max = px(UIT_TIP_MAX_H)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
 		backgroundColor = cc(w.host.pop),
 		border = {color = cc(w.host.line), width = clay.BorderOutside(pu(1))},
 		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
-		floating = {attachTo = .Root, offset = {w.win.x + p.x, w.win.y + p.y}, zIndex = i16(Layer.Tooltip), pointerCaptureMode = .Passthrough},
+		clip = {horizontal = true, vertical = true},
+		floating = {attachTo = .Root, offset = {w.win.x + p.x, w.win.y + p.y}, zIndex = z, pointerCaptureMode = .Passthrough},
 	}) {
-		uit_text(ui_tree_text_lines(text, p.w - px(2 * SP_2), FONT_UI_SMALL, wrap = true), txt_wrap(w.host.fg, FONT_UI_SMALL, .Newlines))
+		uit_text(ui_tree_text_lines(text, p.w - px(2 * SP_2), FONT_UI_SMALL, wrap = true, max_lines = UIT_TIP_MAX_LINES), txt_wrap(w.host.fg, FONT_UI_SMALL, .Newlines))
 	}
 }
 
@@ -1314,11 +1496,11 @@ ui_tree_recover_id :: proc(native: uiir.Node_Id) -> uiir.Node_Id {return uiir.no
 uit_native :: proc(w: ^Walker, i: u32, ctx: Ctx) {
 	t := w.t
 	n := &t.nodes[i]
-	if uit_host_hidden(t, n) do return
+	if uit_host_hidden(t, n) || !uit_room_for(w) do return
 	ctx := ctx
 	ctx.igroup, ctx.inav = ctx.group, ctx.nav
 	h := w.host
-	elem := ui_tree_elem(n.id)
+	elem := uit_elem(w.s, i)
 	uit_item(w, i, ctx, elem)
 	edge := h.line
 	#partial switch n.native {
@@ -1338,7 +1520,7 @@ uit_native :: proc(w: ^Walker, i: u32, ctx: Ctx) {
 		}
 		return
 	}
-	if clay.UI(ui_tree_elem(n.id, "uit.native"))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(6))}}) {
+	if clay.UI(uit_elem(w.s, i, .Native))({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = clay.PaddingAll(pu(6))}}) {
 		if clay.UI(elem)({
 			layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, padding = {pu(SP_3), pu(SP_3), pu(10), pu(10)}, childGap = pu(SP_1), layoutDirection = .TopToBottom},
 			backgroundColor = cc(h.pop),
@@ -1356,7 +1538,7 @@ uit_native :: proc(w: ^Walker, i: u32, ctx: Ctx) {
 				if title == "" do title = UIT_NATIVE_RECOVERY
 				clay.TextDynamic(ui_tree_text_lines(title, max(uit_room(w, elem) - px(2 * SP_3), px(80)), WEIGHT_HEADER, wrap = true), txt_wrap(h.fg, WEIGHT_HEADER, .Newlines))
 				rid := ui_tree_recover_id(n.id)
-				belem := ui_tree_elem(rid, "uit.reload")
+				belem := uit_elem(w.s, i, .Reload)
 				uit_item(w, i, ctx, belem, role = .Recover, hit = true, focus = true, id = rid)
 				bd := clay.ElementDeclaration {
 					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(UIT_ROW_H))}, padding = {pu(SP_3), pu(SP_3), 0, 0}, childAlignment = {y = .Center}},
@@ -1412,11 +1594,10 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if !ok || rect.z <= 0 || rect.w <= 0 do continue
 		clip := it.clip >= 0 ? rects[it.clip] : win
 		clip = uit_meet(clip, win)
+		vis := uit_meet(rect, clip)
+		if vis.z < 0.5 || vis.w < 0.5 do continue // shown nowhere: neither hit nor focused
 		if it.hit do hit_add({rect = rect, clip = clip, has_clip = true, node = id, event = it.event, owner = it.owner})
-		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) {
-			vis := uit_meet(rect, clip)
-			if vis.z > 0 && vis.w > 0 do focus_add(id, vis)
-		}
+		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}
 	surface_registry_commit(cmds)
 	if state.focused == 0 do return
@@ -1429,6 +1610,17 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		append(&old.nodes, uiir.Node{id = state.focused, parent = u32(len(old.nodes) - 1)})
 	}
 	node, view := focus_restore(state.focused, &old, state.pane)
+	if state.top_modal != 0 {
+		// under a blocking modal focus stays in it: its first focusable item, never a surface behind its scrim
+		view = 0
+		if it, ok := state.items[node]; node == 0 || !ok || it.modal != state.top_modal {
+			node = 0
+			for f in reg.focus_order do if it_, has := state.items[f]; has && it_.modal == state.top_modal {
+				node = f
+				break
+			}
+		}
+	}
 	uit_set_focus(state, node)
 	state.focus_view = view
 }
@@ -1454,6 +1646,7 @@ uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := ""
 	a := t.actions[ref]
 	if a.id.len == 0 || int(n.provider) >= len(t.providers) do return false
 	p := t.providers[n.provider]
+	if a.kind > u8(max(UI_Tree_Action_Kind)) do return false // a kind this client does not know: refused, never routed
 	kind := UI_Tree_Action_Kind(a.kind)
 	e := UI_Tree_Event {
 		gen              = t.generation,
@@ -1495,7 +1688,7 @@ uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 	if from != 0 && s.tree != nil {
 		if f, ok := &s.fields[from]; ok {
 			if idx := uit_index(s.tree, from); idx != 0 {
-				if f.dirty && tf_text(&f.field) != uiir.str_get(s.tree, s.tree.nodes[idx].text) do uit_dispatch(s, idx, .Change, tf_text(&f.field))
+				if f.dirty && tf_text(&f.field) != uit_field_text(uiir.str_get(s.tree, s.tree.nodes[idx].text), f.field.multiline) do uit_dispatch(s, idx, .Change, tf_text(&f.field))
 			}
 			if !f.dirty {
 				delete(f.field.buf)
@@ -1550,7 +1743,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 	case .Move:
 		if s.drag != 0 {
 			if sp, ok := s.items[s.drag]; ok {
-				if b, found := uit_box(ui_tree_elem(s.drag)); found {
+				if b, found := uit_box(uit_elem(s, sp.index)); found {
 					row := t.nodes[sp.index].layout.dir == .Row
 					r := row ? (x - b.x) / max(1, b.z) : (y - b.y) / max(1, b.w)
 					uit_split_set(s, sp.index, r)

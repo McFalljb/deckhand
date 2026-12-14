@@ -536,6 +536,8 @@ export class DocClient {
   // failed one (rev and confirmed may not agree): the next flush tries again first.
   private resnap(): Promise<void> {
     this.counts.resnaps++;
+    // a batch still in flight may be in the snapshot's text: mine_rev says (as a lost reply's)
+    if (this.sent !== null && this.pending !== null && this.unsure === null) this.unsure = { ops: this.pending, rev: this.rev };
     this.sent = null;
     this.pending = null;
     this.resnapping = true;
@@ -587,6 +589,8 @@ export class DocClient {
       // others' batches came between (their patches not here): ours is in the core's text, so only
       // the typing after it goes again on the new snapshot
       this.confirmed = this.sent;
+      this.sent = null;
+      this.pending = null;
       return void this.resnap();
     }
     this.counts.acks++;
@@ -649,7 +653,12 @@ export class DocClient {
     const batch = this.counts.sent;
     void this.link.run({ type: "doc_edit", doc_id: this.docId, base_rev: base, ops: wire }).then((r) => {
       if (r.ok) this.takeAck(Number(r.data?.rev));
-      else if (r.error === DOC_STALE_BASE) void this.resnap();
+      else if (r.error === DOC_STALE_BASE) {
+        // refused: not in the core's text (its typing stays in local)
+        this.sent = null;
+        this.pending = null;
+        void this.resnap();
+      }
       else if (replyLost(r.error) && this.sent !== null && this.pending && this.counts.sent === batch) {
         // its reply never came: the core may have taken it. Never again on the old base: the
         // re-snap asks (mine_rev), and until one succeeds nothing goes
@@ -719,6 +728,8 @@ export class DocClient {
       // the disk's text replaces our typing: none of it goes again
       this.local = this.confirmed;
       this.unsure = null;
+      this.sent = null;
+      this.pending = null;
       if (this.flushTimer) clearTimeout(this.flushTimer);
       this.flushTimer = null;
       await this.resnap();

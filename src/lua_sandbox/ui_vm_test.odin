@@ -65,6 +65,25 @@ ui_vm_untrusted_patterns_refuse_backtracking :: proc(t: ^testing.T) {
 	err, _ := uvt_load(false, ok)
 	testing.expectf(t, err == "", "ordinary UI patterns work: %s", err)
 
+	// a scan up to a literal that ends the match is linear on text that has it: not refused
+	linear := `
+		local text = ("local x = 1 -- a line of code, about sixty bytes long....\n"):rep(170) -- ~10 KB
+		assert(#text > 10 * 1024 - 400 and #text < 16 * 1024)
+		local n = 0
+		for line in text:gmatch("(.-)\n") do n = n + 1 end
+		assert(n == 170)
+		assert(select(2, text:gsub("(.-)\n", "%1")) == 170)
+		local html = ("<b>bold</b> and <i>it</i>\n"):rep(400)
+		assert(select(2, html:gsub("<(.-)>", "")) == 1600)
+		local kv = ("key_name = some value\n"):rep(186) -- ~4 KB
+		assert(#kv > 4000)
+		local k, v = kv:match("(.-)=(.*)")
+		assert(k == "key_name " and #v == #kv - 10)
+		return 1
+	`
+	err, _ = uvt_load(false, linear)
+	testing.expectf(t, err == "", "(.-)\\n, <(.-)>, (.-)=(.*) on long text: %s", err)
+
 	// the bundled VM is not limited this way (its library's own step limit still holds)
 	err, _ = uvt_load(true, `assert((("a"):rep(17 * 1024)):match("^a+$")) assert(("x"):match(("x?"):rep(9))) return 1`)
 	testing.expectf(t, err == "", "bundled: %s", err)

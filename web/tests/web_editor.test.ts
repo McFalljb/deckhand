@@ -755,6 +755,38 @@ test("a lost doc_edit reply with typing after it: the core took it, only the lat
   assert.equal(c2.local, "qz");
 });
 
+// Another client's batch too large for a frame ({"resnap": true}, no ops) arrives while ours is
+// in flight: the re-snap's text has ours already (mine_rev), so it never goes twice.
+test("a resnap patch while our batch is in flight: \"abc\" once", async () => {
+  const server = new Server("");
+  const a = connect(server, 1);
+  const run = a.link.run;
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  a.link.run = async (cmd: any) => {
+    if (cmd.type !== "doc_edit" || a.runs.some((r) => r.type === "doc_edit")) return run(cmd);
+    const r = await run(cmd); // the core takes it; its reply comes late
+    await held;
+    return r;
+  };
+  const c = new DocClient(a.link, { tabId: 1 }, { serial: 1 });
+  await c.open();
+  assert.ok(server.edit(2, 1, [{ at: 0, del: 0, ins: "X" }]).ok); // the other client's, first
+  a.entry.queue.length = 0;
+  a.entry.queue.push({ type: "doc.patch", doc_id: 7, rev: 2, origin_serial: "2", resnap: true });
+  c.edit("abc");
+  c.flushNow();
+  await settle(a.deliver);
+  release();
+  await settle(a.deliver);
+  c.flushNow();
+  await settle(a.deliver);
+  assert.equal(server.text, "abcX", "never abcXabc (the lower link_serial first at one place)");
+  assert.equal(c.local, server.text);
+  assert.equal(c.confirmed, server.text);
+  assert.equal(a.runs.filter((r) => r.type === "doc_edit").length, 1);
+});
+
 test("⌘S while a batch is in flight that ends in an ack gap still saves", async () => {
   const server = new Server("foo");
   const a = connect(server, 1);

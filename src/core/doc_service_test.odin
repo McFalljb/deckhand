@@ -959,6 +959,33 @@ doc_redo_regroups_on_a_full_undo_stack :: proc(t: ^testing.T) {
 	testing.expect(t, len(d.redo) == 1 && len(d.redo[0].entries) == 3, fmt.tprint(len(d.redo)))
 }
 
+// A redone 3-batch group on a full undo stack evicts exactly one (the oldest) group, not one per
+// batch: its later batches join the group the first one started, nothing pushed in between.
+@(test)
+doc_redo_on_a_full_undo_stack_evicts_one_group :: proc(t: ^testing.T) {
+	d := doc_mem("abc")
+	defer doc_free(d)
+	a := Doc_Client{link_serial = 1}
+	b := Doc_Client{link_serial = 2}
+	for ins, i in ([]string{"X", "Y", "Z"}) {
+		_, _, err := doc_edit_apply(d, a, d.rev, {{at = 3 + i, ins = ins}}, 5)
+		testing.expect_value(t, err, "")
+	}
+	_, err := doc_undo_apply(d, a)
+	testing.expect_value(t, err, "")
+	for _ in 0 ..< DOC_UNDO_MAX do _, _, _ = doc_edit_apply(d, b, d.rev, {{at = 0, ins = "b"}})
+	testing.expect_value(t, len(d.undo), DOC_UNDO_MAX)
+	second := d.undo[1].id
+	_, err = doc_undo_apply(d, a, redo = true)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, len(d.undo), DOC_UNDO_MAX)
+	bs := 0
+	for g in d.undo do if g.origin.link_serial == b.link_serial do bs += 1
+	testing.expect_value(t, bs, DOC_UNDO_MAX - 1)
+	testing.expect_value(t, d.undo[0].id, second)
+	testing.expect_value(t, len(d.undo[len(d.undo) - 1].entries), 3)
+}
+
 // An op's end past the largest int is refused, never wrapped round (rebased or not).
 @(test)
 doc_edit_refuses_an_overflowing_op :: proc(t: ^testing.T) {

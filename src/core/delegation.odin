@@ -1232,10 +1232,14 @@ apply_grant_undo_group :: proc(c: Grant_Undo_Group, caller: Caller) -> (Result, 
 		}
 	}
 	// the base's hash covers the mod's ui/ files, which a granted edit never writes: the ones on
-	// disk (mod_grant_restore checks the folder, ui/ included, is still the agent's last write)
-	ui, uerr := mod_ui_on_disk(grp.target.id)
-	if uerr != "" do return fail_locked(s, uerr)
-	if mod_snapshot_hash(toml, lua, ui_src = ui) != grp.base_hash do return fail_locked(s, "this history group's saved base was changed: it cannot be undone")
+	// disk while the folder is still the agent's last write; changed since (ui/ too), a comparison
+	disk, _, dok, derr := mod_snapshot_read(mod_mods_dir(context.temp_allocator), grp.target.id, false, context.temp_allocator)
+	if !dok do return fail_locked(s, derr)
+	if disk.hash != grp.last_hash {
+		sync.unlock(&s.mu)
+		return delegation_undo_conflict(grp, disk.hash), false
+	}
+	if mod_snapshot_hash(toml, lua, ui_src = disk.ui_src) != grp.base_hash do return fail_locked(s, "this history group's saved base was changed: it cannot be undone")
 
 	// Record the undo (and its breaker count) first: when that cannot be saved, nothing is written.
 	grant_before: Grant
@@ -1270,20 +1274,24 @@ apply_grant_undo_group :: proc(c: Grant_Undo_Group, caller: Caller) -> (Result, 
 		if err == "" && serr != "" do err = fmt.tprintf("nothing undone, but its record could not be put back: %s", serr)
 	}
 	if err != "" do return fail(err), false
-	if conflict {
-		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, `{{"undone":false,"conflict":true,"group":%d,"target":`, grp.id)
-		json_quote(&b, grant_target_name(grp.target))
-		fmt.sbprintf(&b, `,"base_hash":"%s","agent_hash":"%s","current_hash":"%s","why":"changed after the agent's last write: compare before restoring"}}`,
-			grp.base_hash, grp.last_hash, current)
-		return {ok = true, data = strings.to_string(b)}, false
-	}
+	if conflict do return delegation_undo_conflict(grp, current), false
 
 	if tripped {
 		notify_atlas_warning(fmt.tprintf("grant-breaker-%d", grp.grant_id), "Agent access suspended (high undo rate)",
 			"More than 30% of this agent's changes under one grant were undone: only that access is suspended. Resume or revoke it in Settings › Agent access.")
 	}
 	return {ok = true, data = fmt.tprintf(`{{"undone":true,"conflict":false,"group":%d,"suspended":%v}}`, grp.id, tripped)}, false
+}
+
+// An undo's target changed after the agent's last write: the comparison, nothing written.
+@(private = "file")
+delegation_undo_conflict :: proc(grp: Grant_Group, current: string) -> Result {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"undone":false,"conflict":true,"group":%d,"target":`, grp.id)
+	json_quote(&b, grant_target_name(grp.target))
+	fmt.sbprintf(&b, `,"base_hash":"%s","agent_hash":"%s","current_hash":"%s","why":"changed after the agent's last write: compare before restoring"}}`,
+		grp.base_hash, grp.last_hash, current)
+	return {ok = true, data = strings.to_string(b)}
 }
 
 // The grants that are not revoked and the open or closed history groups, for deck.view

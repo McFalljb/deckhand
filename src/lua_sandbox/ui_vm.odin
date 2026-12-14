@@ -50,7 +50,8 @@ UI_MAX_MODULE_BYTES :: 256 * 1024
 // run in C, where the instruction hook never fires, so a pattern that backtracks a lot holds the
 // window's main thread past every budget. One is refused before it runs when its subject or
 // pattern is too long, it has too many quantifiers, or its worst case (each quantifier that can
-// backtrack: the longest run of the subject its item matches, + 1) passes UI_PATTERN_COST_MAX.
+// backtrack: the longest run of the subject its item matches, + 1; up to a literal that ends the
+// match, only its runs without that literal) passes UI_PATTERN_COST_MAX.
 UI_PATTERN_SUBJECT_MAX :: 16 * 1024
 UI_PLAIN_SUBJECT_MAX :: 64 * 1024 // find with plain = true, or a pattern without special characters
 UI_PATTERN_MAX :: 256
@@ -821,6 +822,9 @@ ui_pattern_refusal :: proc(what, s, p: string, plain: bool) -> string {
 		factor:   f64, // its ways to match when what follows fails
 		fails:    bool, // it can fail (so what is before it backtracks)
 		optional: bool, // its factor counts only when something after it can fail
+		single:   bool, // one character of set, no quantifier
+		scan:     bool, // set with * + or -: its factor is the longest run of set
+		set:      [256]bool,
 	}
 	items := make([dynamic]Item, 0, 16, context.temp_allocator)
 	quantifiers := 0
@@ -854,7 +858,7 @@ ui_pattern_refusal :: proc(what, s, p: string, plain: bool) -> string {
 		i = next
 		q: u8 = i < len(p) ? p[i] : 0
 		if q != '*' && q != '+' && q != '-' && q != '?' {
-			append(&items, Item{factor = 1, fails = true})
+			append(&items, Item{factor = 1, fails = true, single = true, set = class})
 			continue
 		}
 		i += 1
@@ -866,22 +870,39 @@ ui_pattern_refusal :: proc(what, s, p: string, plain: bool) -> string {
 			append(&items, Item{factor = 2, fails = false, optional = true})
 			continue
 		}
-		run, longest := 0, 0 // the longest run of the subject this item matches
-		for b in transmute([]u8)s {
-			run = class[b] ? run + 1 : 0
-			longest = max(longest, run)
-		}
-		append(&items, Item{factor = f64(longest + 1), fails = q == '+', optional = true})
+		append(&items, Item{factor = f64(ui_pattern_longest_run(s, class) + 1), fails = q == '+', optional = true, scan = true, set = class})
 	}
-	fails_after := false
-	#reverse for it in items {
-		if !it.optional || fails_after do cost *= it.factor
+	// A scan followed by one character c, with nothing after c that can fail ("(.-)\n", "<(.-)>",
+	// "(.-)=(.*)"): an attempt ends at the first c it can reach (a match: the search, or this
+	// match, is over), so it fails, and is tried again, only over a run without c: its factor is
+	// the longest run of its set without c. What is before it multiplies as before.
+	fails_after, fails_after_next := false, false // can items k+1.. fail; can items k+2..
+	#reverse for it, k in items {
+		factor := it.factor
+		if it.scan && k + 1 < len(items) && items[k + 1].single && !fails_after_next {
+			without: [256]bool
+			for b in 0 ..< 256 do without[b] = it.set[b] && !items[k + 1].set[b]
+			factor = f64(ui_pattern_longest_run(s, without) + 1)
+		}
+		if !it.optional || fails_after do cost *= factor
 		if cost > UI_PATTERN_COST_MAX {
 			return fmt.tprintf("string.%s: pattern too complex for a UI module (on this subject it could backtrack for too long)", what)
 		}
+		fails_after_next = fails_after
 		fails_after ||= it.fails
 	}
 	return ""
+}
+
+// The longest run of s's bytes in set.
+@(private = "file")
+ui_pattern_longest_run :: proc(s: string, set: [256]bool) -> int {
+	run, longest := 0, 0
+	for b in transmute([]u8)s {
+		run = set[b] ? run + 1 : 0
+		longest = max(longest, run)
+	}
+	return longest
 }
 
 // The bytes a pattern's single-character item at p[i:] matches (lstrlib's singlematch, its C

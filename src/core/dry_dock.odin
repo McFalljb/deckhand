@@ -308,9 +308,16 @@ dry_docks_load_state :: proc() {
 dry_dock_check :: proc(f: ^Dry_Docks_File) -> string {
 	docks := ""
 	if len(f.docks) > 0 {
-		dd := fs_real(data_dir(context.temp_allocator))
-		if dd == "" do return "no data directory for the docks' folders"
-		docks = strings.concatenate({dd, "/", DRY_DOCKS_DIR}, context.temp_allocator)
+		d := data_dir(context.temp_allocator)
+		if d == "" do return "no data directory for the docks' folders"
+		raw := strings.concatenate({d, "/", DRY_DOCKS_DIR}, context.temp_allocator)
+		if r := fs_real(raw); r != "" {
+			docks = r
+		} else {
+			dd := fs_real(d)
+			if dd == "" do return "no data directory for the docks' folders"
+			docks = strings.concatenate({dd, "/", DRY_DOCKS_DIR}, context.temp_allocator)
+		}
 	}
 	for d, i in f.docks {
 		if d.id == "" || dry_dock_slug(d.id) != d.id do return fmt.tprintf("dock %d: bad id %q", i, d.id)
@@ -798,7 +805,9 @@ dry_dock_live_summary :: proc(what: string, list: []Dry_Dock_Recipe_Resource) ->
 // changed after the user was asked makes the old token refuse (nothing is done), and a new ask
 // parks a new question instead of returning the stale one.
 @(private = "file")
-dry_dock_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, what, key: string) -> (r: Result, go_on, changed: bool) {
+dry_dock_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, what, raw_key: string) -> (r: Result, go_on, changed: bool) {
+	// Hash the resolved-resource key so Pending_Confirmation.key never puts filesystem paths on any wire.
+	key := doc_hash_hex(doc_hash_bytes(transmute([]u8)raw_key), context.temp_allocator)
 	for p, i in state.pending_confirmations {
 		if p.key == key || !same_target(p.command, cmd) do continue
 		if (token != "" && p.token != token) || (token == "" && !same_confirm_caller(p.caller, caller)) do continue
@@ -950,7 +959,9 @@ dry_dock_apply :: proc(cmd: Command, caller: Caller) -> (Result, bool) {
 		if verr != "" do return fail(verr), false
 		changed := false
 		if dry_dock_live(list[0].method) {
-			gr, go_on, ch := confirm_gate(cmd, .Fs_Write, caller, c.confirm, dry_dock_live_summary(fmt.tprintf("Add %s to Dry Dock “%s”?", list[0].alias, d.name), list[:]), force_ask = true)
+			key := strings.builder_make(context.temp_allocator)
+			dry_dock_key(&key, list[0].alias, list[0].method, list[0].source_path, list[0].branch)
+			gr, go_on, ch := dry_dock_gate(cmd, .Fs_Write, caller, c.confirm, dry_dock_live_summary(fmt.tprintf("Add %s to Dry Dock “%s”?", list[0].alias, d.name), list[:]), strings.to_string(key))
 			if !go_on do return gr, ch
 			changed = ch
 		}

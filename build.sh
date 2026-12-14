@@ -6,7 +6,7 @@
 #   ./build.sh test     binding tests (tests/), command-layer tests (src/core/*_test.odin) and the
 #                       window's (src/*_test.odin), the core boundary (scripts/check-core-boundary.sh),
 #                       the holder's, wires' and trust rules' tests (src/holder, src/holderwire, src/corewire,
-#                       src/trust),
+#                       src/trust), the shared UI IR's (src/uiir),
 #                       and the fake app for app tabs (build/fake-app, tests/fake-app/); TEST_JOBS bounds build/check jobs
 #   ./build.sh test I/N   the unit tests' shard I of N; shard 1 also runs every other test job
 #   ./build.sh test build [src|src/core]   CI (ci.yml): only what the unit tests run (their binaries,
@@ -435,6 +435,9 @@ test_wires() {
   odin test src/holderwire -out:build/holderwire-tests
   # the window/core framed wire (src/corewire): golden vectors, a fuzz pass, the in-memory transport
   odin test src/corewire -out:build/corewire-tests
+  # the shared UI IR (src/uiir): uiir_check's refusals, the ui.full/ui.patch codec and golden
+  # vectors (tests/ui-wire/v1/), apply(old, diff(old, new)) == new over generated trees
+  odin test src/uiir -out:build/uiir-tests
   # who may talk to the holder, its launcher and the app (src/trust): pure table tests
   odin test src/trust -out:build/trust-tests
   # the command_guard shell matcher the core and the CLI's hook share (src/shellguard): a table
@@ -451,7 +454,7 @@ test_targets() {
     # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
     # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
     odin check src/coremain -target:linux_amd64
-    for p in core trust corewire holderwire lua_sandbox; do odin check src/$p -no-entry-point -target:linux_amd64; done
+    for p in core trust corewire holderwire uiir lua_sandbox; do odin check src/$p -no-entry-point -target:linux_amd64; done
     odin check src/holder -target:linux_amd64
     odin check tools/deckhand-mod-host -target:linux_amd64
     odin check src/coremain -target:linux_amd64 -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3

@@ -5,6 +5,7 @@ import { createContext } from "preact";
 import { useContext } from "preact/hooks";
 import type { Link, Result } from "../link.ts";
 import type { Store } from "../state.ts";
+import type { UiTreeClient } from "../uitree/store.ts";
 
 export interface MenuItem {
   label?: string;
@@ -43,6 +44,9 @@ export interface App {
   unpair(): void;
   // Draws what a click asked for at once, before the core's state says it (wished).
   wish(key: string, value: unknown): void;
+  // The core's UI tree (ui_tree_v1): once it has one, Main draws it (uitree/Host.tsx) instead of
+  // this page's own screens.
+  ui?: UiTreeClient;
 }
 
 // A toast's button (Undo): text only.

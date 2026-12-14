@@ -1,0 +1,143 @@
+// The web side of the tree's look: the Study 06 visual tokens live in uitree.css (dark and light);
+// the tree's own theme (tree.theme.tokens) arrives as CSS custom properties on the host element,
+// each value checked first so a theme can set a colour or a length and nothing else. A node's
+// layout and style become an inline style of those properties only. Plus placePopover, the
+// native window's popover placement (src/ui_overlay.odin place_popover), for tooltips and menus.
+
+import type { Layout, Size, Style, UiNode, UiTheme } from "./types.ts";
+
+// src/theme.odin / src/ui_overlay.odin, in CSS pixels (the window's px() at scale 1)
+export const SP_1 = 4;
+export const SP_2 = 8;
+export const MENU_ROW_H = 26;
+export const POPOVER_MAX_H = 380;
+export const TAP = 44; // a touch target's least side (Phone Study 03)
+
+const TOKEN_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+// colours, lengths, numbers, simple functions of them: no url(), image(), var() or any other way
+// to reach outside the value
+const TOKEN_VALUE = /^[#A-Za-z0-9 .,%()+\-/]{0,160}$/;
+const TOKEN_FUNCS = /^(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color-mix|calc|min|max|clamp)$/i;
+
+export function tokenValueOk(v: string): boolean {
+  if (!TOKEN_VALUE.test(v)) return false;
+  for (const m of v.matchAll(/([A-Za-z-]+)\s*\(/g)) if (!TOKEN_FUNCS.test(m[1])) return false;
+  return true;
+}
+
+// The theme as custom properties: by token number (--uin-<N>: what node styles use, so a theme
+// change restyles without re-rendering a node) and --ui-<name> (what uitree.css falls back from).
+// A bad name or value is left out (the Study 06 default shows).
+export function themeVars(theme: UiTheme): Record<string, string> {
+  const out: Record<string, string> = {};
+  theme.tokens.forEach(([name, value], i) => {
+    if (!tokenValueOk(value)) return;
+    out[`--uin-${i + 1}`] = value;
+    if (TOKEN_NAME.test(name)) out[`--ui-${name.replace(/\./g, "-")}`] = value;
+  });
+  return out;
+}
+
+const tok = (n: number) => `var(--uin-${n})`;
+
+function sizeCss(s: Size, axis: "width" | "height", parentDir: "row" | "column" | null, out: Record<string, string>) {
+  const main = parentDir === (axis === "width" ? "row" : "column");
+  switch (s.kind) {
+    case "grow":
+      if (main) out.flex = `${s.v || 1} 1 0`;
+      else out.alignSelf = "stretch";
+      break;
+    case "fixed":
+      out[axis] = `${s.v}px`;
+      if (main) out.flexShrink = "0";
+      break;
+    case "percent":
+      out[axis] = `${s.v}%`;
+      break;
+  }
+  const minK = axis === "width" ? "minWidth" : "minHeight", maxK = axis === "width" ? "maxWidth" : "maxHeight";
+  if (s.min) out[minK] = `${s.min}px`;
+  else if (s.kind === "grow" && main) out[minK] = "0";
+  if (s.max) out[maxK] = `${s.max}px`;
+}
+
+const ALIGN = ["stretch", "center", "flex-end", "flex-start", "baseline"];
+const JUSTIFY = ["flex-start", "center", "flex-end", "space-between", "space-around"];
+
+// A node's inline style: its layout (in its parent's direction) and its tokens.
+export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"] }, parentDir: "row" | "column" | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  const l = n.layout;
+  sizeCss(l.w, "width", parentDir, out);
+  sizeCss(l.h, "height", parentDir, out);
+  if (l.pad.some((x) => x)) out.padding = l.pad.map((x) => `${x}px`).join(" ");
+  if (l.gap) out.gap = `${l.gap}px`;
+  if (n.kind === "row" || n.kind === "column" || n.kind === "focus_group" || n.kind === "slot") {
+    if (l.align) out.alignItems = ALIGN[l.align] ?? "stretch";
+    if (l.justify) out.justifyContent = JUSTIFY[l.justify] ?? "flex-start";
+  }
+  const s = n.style;
+  if (s.bg) out.background = tok(s.bg);
+  if (s.fg) out.color = tok(s.fg);
+  if (s.border) out.border = `1px solid ${tok(s.border)}`;
+  if (s.radius) out.borderRadius = tok(s.radius);
+  return out;
+}
+
+// The direction a container lays its children out in ("" for none: they stack or flow).
+export function childDir(n: { kind: UiNode["kind"]; layout: Layout }): "row" | "column" | null {
+  switch (n.kind) {
+    case "row":
+    case "tabs":
+      return "row";
+    case "column":
+    case "menu":
+    case "tree":
+    case "scroll":
+    case "virtual_list":
+    case "dialog":
+      return "column";
+    case "focus_group":
+    case "slot":
+    case "split":
+      return n.layout.dir;
+    default:
+      return null;
+  }
+}
+
+export interface PopoverPlacement {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  flipped: boolean;
+  scrolling: boolean;
+}
+
+// place_popover: below the anchor {x, y, w, h} when it fits (or below has at least as much room),
+// else above; height capped at min(380, the room on that side) (maxH when > 0), clamped into the
+// window with an SP_2 margin. A point anchor (w = h = 0) has no gap.
+export function placePopover(anchor: readonly [number, number, number, number], prefW: number, prefH: number, winW: number, winH: number, maxH = 0): PopoverPlacement {
+  const margin = SP_2;
+  const gap = anchor[2] > 0 || anchor[3] > 0 ? SP_1 : 0;
+  const capH = maxH > 0 ? maxH : POPOVER_MAX_H;
+  const belowTop = anchor[1] + anchor[3] + gap;
+  const spaceBelow = Math.max(0, winH - belowTop - margin);
+  const spaceAbove = Math.max(0, anchor[1] - gap - margin);
+  let flipped = false;
+  let availH = spaceBelow;
+  if (prefH > spaceBelow && spaceAbove > spaceBelow) {
+    flipped = true;
+    availH = spaceAbove;
+  }
+  const minSide = Math.min(MENU_ROW_H * 2, Math.max(winH - 2 * margin, MENU_ROW_H));
+  const limitH = Math.min(capH, Math.max(availH, minSide));
+  const scrolling = prefH > limitH + 0.5;
+  const h = scrolling ? limitH : prefH;
+  let y = flipped ? anchor[1] - gap - h : belowTop;
+  y = Math.min(Math.max(y, margin), Math.max(winH - h - margin, margin));
+  const w = Math.min(prefW, Math.max(winW - 2 * margin, 80));
+  const x = Math.min(Math.max(anchor[0], margin), Math.max(winW - w - margin, margin));
+  return { x, y, w, h, flipped, scrolling };
+}

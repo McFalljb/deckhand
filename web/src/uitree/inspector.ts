@@ -1,0 +1,162 @@
+// The phone's session Inspector (Phone Study 03, Deckhand-Handoff/Web-and-Phone.md "One
+// inspector, two layouts") as data: what a session's side panels show, the drafts kept apart from
+// the terminal's composer, the Questions list's groups, and the handoff guard. PhoneInspector.tsx
+// draws it. Nothing here sends terminal input, takes focus or opens itself.
+
+export type InspectorLevel = "collapsed" | "peek" | "expanded";
+export const LEVELS: readonly InspectorLevel[] = ["collapsed", "peek", "expanded"];
+
+export interface InspectorNote {
+  id: string;
+  author: string;
+  text: string;
+  fresh: boolean; // not read yet: the collapsed handle's dot
+  pinned?: boolean;
+}
+export interface InspectorTodo {
+  text: string;
+  done: boolean;
+}
+export type WorkerState = "working" | "paused" | "stopped" | "waiting";
+export interface InspectorWorker {
+  id: string;
+  name: string;
+  task: string;
+  model: string;
+  state: WorkerState;
+  sent?: readonly string[]; // what this page sent the worker (shown above its reply box)
+}
+export interface InspectorShell {
+  id: string;
+  title: string;
+  status: string;
+  output: string;
+}
+export interface InspectorUsage {
+  name: string;
+  pct: number;
+}
+export interface InspectorPanel {
+  id: string;
+  title: string;
+  meta: string; // a short status ("Passed · Mod")
+  provider: string; // who supplies it (a mod's id): shown as its origin
+}
+export interface Question {
+  id: string;
+  sessionId: number;
+  sessionName: string;
+  from: string; // the agent or Crew member asking
+  title: string;
+  body: string;
+  choices: readonly string[];
+  blocking: boolean | null; // null: whether the asker waits is not known
+  answered?: string; // the harness says it was answered (with this)
+  age?: string;
+}
+export interface InspectorModel {
+  sessionId: number;
+  sessionName: string;
+  todos: readonly InspectorTodo[];
+  crew: readonly InspectorWorker[];
+  shells: readonly InspectorShell[];
+  notes: readonly InspectorNote[];
+  usage: readonly InspectorUsage[];
+  panels: readonly InspectorPanel[];
+  questions: readonly Question[]; // every session's: the list scopes them
+}
+
+export interface InspectorSummary {
+  fresh: boolean;
+  done: number;
+  total: number;
+  crew: number; // running
+  open: number; // open questions in this session
+}
+
+export function summary(m: InspectorModel): InspectorSummary {
+  return {
+    fresh: m.notes.some((n) => n.fresh),
+    done: m.todos.filter((t) => t.done).length,
+    total: m.todos.length,
+    crew: m.crew.filter((w) => w.state === "working" || w.state === "waiting").length,
+    open: m.questions.filter((q) => !q.answered && q.sessionId === m.sessionId).length,
+  };
+}
+
+export interface QuestionGroups {
+  waiting: Question[]; // the asker waits for you (confirmed)
+  continues: Question[]; // work goes on without a reply, or not known
+  answered: Question[];
+}
+
+// The list's groups: one session's questions (sessionId) or every session's (null).
+export function groupQuestions(qs: readonly Question[], sessionId: number | null): QuestionGroups {
+  const g: QuestionGroups = { waiting: [], continues: [], answered: [] };
+  for (const q of qs) {
+    if (sessionId !== null && q.sessionId !== sessionId) continue;
+    if (q.answered) g.answered.push(q);
+    else if (q.blocking === true) g.waiting.push(q);
+    else g.continues.push(q);
+  }
+  return g;
+}
+
+// Drafts the Inspector and the Questions list keep: one per worker per session and one per
+// question, never the terminal composer's (phone.ts ComposerDrafts holds those).
+export class SideDrafts {
+  private m = new Map<string, string>();
+  static worker(session: number, worker: string): string {
+    return `w:${session}:${worker}`;
+  }
+  static question(id: string): string {
+    return `q:${id}`;
+  }
+  get(k: string): string {
+    return this.m.get(k) ?? "";
+  }
+  set(k: string, text: string): void {
+    if (text) this.m.set(k, text);
+    else this.m.delete(k);
+  }
+  clear(k: string): void {
+    this.m.delete(k);
+  }
+  get size(): number {
+    return this.m.size;
+  }
+  reset(): void {
+    this.m.clear();
+  }
+}
+export const sideDrafts = new SideDrafts();
+
+// Explicit handoff (View here / Take Back): which page has the view. Only the user's tap takes it;
+// a reconnect or a wake never does. Losing it stops input, drops decisions made before (their
+// epoch is gone), keeps drafts here and never replays a send.
+export class HandoffGuard {
+  owner: boolean;
+  epoch = 0;
+  constructor(owner = true) {
+    this.owner = owner;
+  }
+  // Another window, machine or browser has the view now.
+  lose(): void {
+    if (!this.owner) return;
+    this.owner = false;
+    this.epoch++;
+  }
+  // The link came back. byUser: the user tapped View here / Take Back; else (reconnect, wake,
+  // a notification) the view stays where it is.
+  regain(byUser: boolean): boolean {
+    if (this.owner) return true;
+    if (!byUser) return false;
+    this.owner = true;
+    this.epoch++;
+    return true;
+  }
+  // A decision (an answer, an approval) shown at epoch: may it still go?
+  current(epoch: number): boolean {
+    return this.owner && epoch === this.epoch;
+  }
+}

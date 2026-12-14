@@ -1,0 +1,1153 @@
+package uilua
+
+// The UI host (W01 §3, §4, DR-05): one package generation in two lua_sandbox.UI_VMs (bundled
+// code in its own; user and mod code in the other, each module with its own _ENV), its
+// components and their placement, and per profile ("desktop", "compact") the committed
+// uiir.Tree. The window's local VM and the headless deckhand-ui-host (headless.odin) both run
+// this, over the same package and the same deck.view JSON, so equal inputs make equal trees.
+//
+// Placement. The root (deckhand.root, or a deck.ui.layout) renders a fragment; a Slot node in
+// it ("workspace.navigator") takes the components that extend that slot (component.slot or
+// deck.ui.extend, ordered by order then id; none: the slot's fallback children); "use:<id>"
+// places that component; "original:" (ctx.original, in a wrapping replacement) the replaced
+// one. A user override (provider "user", the same id) stands for the bundled component until
+// deck.ui.restore. deck.ui.replace(target, by) puts by in target's place; two providers
+// replacing one target is a conflict the user resolves (host_choose): load order never decides,
+// so until then neither applies and a diagnostic says so.
+//
+// Invalidation. Each placed component is a unit ("X", or "X>Y" for Y in X's place) caching its
+// fragment and the deck.view selectors its select() read, each at the revision it saw. A
+// selector's JSON changing bumps that selector's revision; only units that read it re-render.
+// Terminal output is no selector (core/ui_view.odin keeps it out), so it rebuilds nothing.
+// An intent re-renders the units of its component (its ui.state changed).
+//
+// Strings in a committed tree are the tree's (builder copies), never the VM's.
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:mem"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+import jg "../jsonguard"
+import lua "../lua_sandbox"
+import "../uiir"
+
+DEFAULT_ROOT :: "deckhand.root"
+DEFAULT_LOOK :: "deckhand.study06"
+CRASH_LOOP_LIMIT :: 3 // consecutive failures before safe mode (overrides bypassed)
+MAX_DIAGS :: 32
+MAX_PLACE_DEPTH :: 16
+MAX_COMPONENTS :: 2048 // per generation (component_index is a u16)
+MAX_UNITS_PER_PROVIDER :: 512 // placed in one profile's tree (each ui.use instance is a unit)
+MAX_STATE_ENTRIES_PER_PROVIDER :: 512 // persisted ui.state instances (h.state_store)
+VM_BUNDLED :: u8(0) // Generation.vms: the bundled package's VM
+VM_UNTRUSTED :: u8(1) // user and mod code's (its own memory cap and globals)
+PROFILE_DESKTOP :: u8(0)
+PROFILE_COMPACT :: u8(1)
+DIAG_INFO :: u8(0)
+DIAG_WARN :: u8(1)
+DIAG_ERROR :: u8(2)
+
+Diag :: struct {
+	provider, component, file, text: string, // owned
+	line:                            u32,
+	level:                           u8,
+}
+
+Component :: struct {
+	id, module, provider, file, slot: string, // owned
+	trust:                            uiir.Trust,
+	order:                            i64,
+	has_state:                        bool,
+	vm:                               u8, // VM_BUNDLED or VM_UNTRUSTED
+}
+
+Theme_Ref :: struct {
+	module: string, // owned
+	vm:     u8,
+}
+
+// A deck.ui.replace registration (by, provider: the VM's strings, alive as long as the
+// generation; provider: whose deck.ui.replace).
+Replacement :: struct {
+	by:       string,
+	wrap:     bool,
+	provider: string,
+}
+
+Unit :: struct {
+	component: string, // the rendered component's id (owned)
+	frag:      uiir.Tree,
+	ok:        bool, // frag is a good render (the last one)
+	dirty:     bool,
+	failed:    bool, // the last render failed (frag, if ok, is the one before)
+	deps:      map[string]u64, // selector -> its revision when select read it
+	renders:   int,
+	live:      bool, // placed by the compose in progress (or the last one): the rest are swept
+	state:     string, // its ui.state key ("": none; owned)
+}
+
+Conflict :: struct {
+	target: string,
+	bys:    [dynamic]string,
+}
+
+Gen_Provider :: struct {
+	id:    string,
+	trust: uiir.Trust,
+	hash:  [32]u8,
+}
+
+Generation :: struct {
+	// Two VMs, never one: bundled code runs in its own (its globals, its memory cap), so no
+	// user or mod module can change what a bundled component calls or starve it of memory.
+	// vms[VM_UNTRUSTED] is nil when the package has no user or mod code.
+	vms:        [2]^lua.UI_VM,
+	number:     u64,
+	components: [dynamic]Component,
+	themes:     map[string]Theme_Ref, // theme id -> its module (owned)
+	replaces:   map[string][dynamic]Replacement, // target -> its replacements (keys: the VM's)
+	state_ready: map[string]bool, // ui.state keys initialized in their VM (owned)
+	tokens:     [][2]string,
+	theme_hash: u64,
+	look:       string,
+	units:      [2]map[string]^Unit, // per profile
+	providers:  [dynamic]Gen_Provider,
+	conflicts:  [dynamic]Conflict,
+}
+
+View :: struct {
+	json: string, // canonical (uiir.canonical_json), owned
+	hash: u64,
+	rev:  u64,
+}
+
+Profile :: struct {
+	active:    bool,
+	tree:      uiir.Tree, // committed
+	has:       bool,
+	prev:      uiir.Tree, // the one before (a patch's base)
+	has_prev:  bool,
+	gen:       u64, // tree.generation
+	recovery:  bool, // tree is the pre-Lua recovery tree (no good generation)
+	inst:      map[uiir.Node_Id]string, // tree's nodes with an intent -> their instance key (owned)
+}
+
+Stored_State :: struct {
+	json:   string,
+	schema: i64,
+}
+
+Effect :: struct {
+	kind, json: string,
+}
+
+Host :: struct {
+	allocator:    mem.Allocator,
+	cur:          ^Generation, // nil: no good generation (the recovery tree shows)
+	pkg:          Package, // the last package offered (quarantine reloads it without a provider)
+	has_pkg:      bool,
+	views:        map[string]View,
+	view_rev:     u64, // State.version of the views
+	rev_counter:  u64,
+	profiles:     [2]Profile,
+	diags:        [dynamic]Diag,
+	fail_count:   int, // consecutive failures
+	safe_mode:    bool, // fail_count reached CRASH_LOOP_LIMIT: user and mod code bypassed
+	quarantined:  map[string]bool, // providers
+	restored:     map[string]bool, // components whose override / replacement was dropped
+	chosen:       map[string]string, // conflict target -> the replacement the user chose
+	look:         string,
+	light:        bool,
+	root:         string,
+	platform:     string,
+	state_store:  map[string]Stored_State,
+	effects:      [dynamic]Effect,
+	recording:    ^Unit,
+	numbers:      u64, // generations made
+	reloading:    int, // host_reload is running (host_update leaves the safe-mode reload to it)
+	// counters (rule 5: the hard branches ran)
+	reloads, reload_failures, quarantines, late_failures, renders: int,
+}
+
+host_init :: proc(h: ^Host, allocator := context.allocator) {
+	h^ = {}
+	h.allocator = allocator
+	context.allocator = allocator
+	h.views = make(map[string]View)
+	h.diags = make([dynamic]Diag)
+	h.quarantined = make(map[string]bool)
+	h.restored = make(map[string]bool)
+	h.chosen = make(map[string]string)
+	h.state_store = make(map[string]Stored_State)
+	h.effects = make([dynamic]Effect)
+	h.look = strings.clone(DEFAULT_LOOK)
+	h.root = strings.clone(DEFAULT_ROOT)
+	h.platform = strings.clone("macos")
+	h.profiles[PROFILE_DESKTOP].active = true
+}
+
+host_destroy :: proc(h: ^Host) {
+	context.allocator = h.allocator
+	if h.cur != nil do generation_destroy(h, h.cur)
+	if h.has_pkg do package_destroy(&h.pkg)
+	for k, v in h.views {delete(k); delete(v.json)}
+	delete(h.views)
+	for &p in h.profiles {
+		if p.has do uiir.tree_destroy(&p.tree)
+		if p.has_prev do uiir.tree_destroy(&p.prev)
+		inst_free(h, &p.inst)
+	}
+	for d in h.diags do diag_free(d)
+	delete(h.diags)
+	for k in h.quarantined do delete(k)
+	delete(h.quarantined)
+	for k in h.restored do delete(k)
+	delete(h.restored)
+	for k, v in h.chosen {delete(k); delete(v)}
+	delete(h.chosen)
+	for k, v in h.state_store {delete(k); delete(v.json)}
+	delete(h.state_store)
+	host_effects_clear(h)
+	delete(h.effects)
+	delete(h.look)
+	delete(h.root)
+	delete(h.platform)
+	h^ = {}
+}
+
+@(private)
+diag_free :: proc(d: Diag) {
+	delete(d.provider)
+	delete(d.component)
+	delete(d.file)
+	delete(d.text)
+}
+
+// Adds a diagnostic (copied). file/line: from Lua's "file:line: …" when the text has one.
+host_diag :: proc(diags: ^[dynamic]Diag, provider, component, file: string, line: u32, level: u8, text: string) {
+	f, l := file, line
+	if lf, ll, ok := lua_location(text); ok {f, l = lf, ll}
+	if len(diags) >= MAX_DIAGS {
+		diag_free(diags[0])
+		ordered_remove(diags, 0)
+	}
+	a := diags.allocator
+	append(diags, Diag{strings.clone(provider, a), strings.clone(component, a), strings.clone(f, a), strings.clone(text, a), l, level})
+}
+
+// "deckhand/root.lua:12: attempt to …" -> ("deckhand/root.lua", 12).
+lua_location :: proc(msg: string) -> (file: string, line: u32, ok: bool) {
+	for i := 0; i < len(msg); i += 1 {
+		if msg[i] != ':' do continue
+		j := i + 1
+		for j < len(msg) && msg[j] >= '0' && msg[j] <= '9' do j += 1
+		if j > i + 1 && j < len(msg) && msg[j] == ':' && i > 0 {
+			n, _ := strconv.parse_uint(msg[i + 1:j], 10)
+			return msg[:i], u32(min(n, uint(max(u32)))), true
+		}
+	}
+	return "", 0, false
+}
+
+host_effects_clear :: proc(h: ^Host) {
+	for e in h.effects {delete(e.kind, h.allocator); delete(e.json, h.allocator)}
+	clear(&h.effects)
+}
+
+@(private)
+generation_destroy :: proc(h: ^Host, g: ^Generation) {
+	context.allocator = h.allocator
+	for vm in g.vms do if vm != nil do lua.ui_vm_destroy(vm)
+	for c in g.components {delete(c.id); delete(c.module); delete(c.provider); delete(c.file); delete(c.slot)}
+	delete(g.components)
+	for k, v in g.themes {delete(k); delete(v.module)}
+	delete(g.themes)
+	for _, v in g.replaces do delete(v)
+	delete(g.replaces)
+	for k in g.state_ready do delete(k)
+	delete(g.state_ready)
+	lua.ui_vm_tokens_free(g.tokens)
+	delete(g.look)
+	for &m in g.units {
+		for k, u in m {
+			delete(k)
+			unit_free(u)
+		}
+		delete(m)
+	}
+	for p in g.providers do delete(p.id)
+	delete(g.providers)
+	for c in g.conflicts {
+		delete(c.target)
+		for b in c.bys do delete(b)
+		delete(c.bys)
+	}
+	delete(g.conflicts)
+	free(g)
+}
+
+@(private)
+inst_free :: proc(h: ^Host, m: ^map[uiir.Node_Id]string) {
+	for _, v in m do delete(v, h.allocator)
+	delete(m^)
+	m^ = nil
+}
+
+@(private)
+unit_free :: proc(u: ^Unit) {
+	delete(u.component)
+	delete(u.state)
+	if u.ok do uiir.tree_destroy(&u.frag)
+	for k in u.deps do delete(k)
+	delete(u.deps)
+	free(u)
+}
+
+// ---- deck.view ----
+
+// Sets one selector's JSON (canonicalized; "" or "null" drops it). A changed value bumps its
+// revision: the units that read it re-render at the next host_update.
+host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
+	context.allocator = h.allocator
+	if text == "" || text == "null" {
+		if selector in h.views {
+			k, v := delete_key(&h.views, selector)
+			delete(k)
+			delete(v.json)
+			h.rev_counter += 1
+		}
+		return true
+	}
+	canon, ok := uiir.canonical_json(text, context.temp_allocator)
+	if !ok do return false
+	hash := theme_hash({{selector, canon}})
+	if v, has := &h.views[selector]; has {
+		if v.hash == hash do return true
+		delete(v.json)
+		h.rev_counter += 1
+		v.json, v.hash, v.rev = strings.clone(canon), hash, h.rev_counter
+		return true
+	}
+	h.rev_counter += 1
+	h.views[strings.clone(selector)] = View{strings.clone(canon), hash, h.rev_counter}
+	return true
+}
+
+// The selector's revision now (0: absent; "client" is per profile and never changes).
+@(private)
+view_rev_of :: proc(h: ^Host, selector: string) -> u64 {
+	if selector == "client" do return 1
+	if v, ok := h.views[selector]; ok do return v.rev
+	return 0
+}
+
+@(private)
+host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
+	h := (^Host)(ud)
+	if u := h.recording; u != nil {
+		if _, has := u.deps[selector]; !has do u.deps[strings.clone(selector, h.allocator)] = view_rev_of(h, selector)
+	}
+	if selector == "client" do return client_json(h, host_recording_profile), true
+	if v, has := h.views[selector]; has do return v.json, true
+	return "", false
+}
+
+@(private)
+host_recording_profile: u8 // the profile of the render in progress (one render at a time per thread)
+
+@(private)
+client_json :: proc(h: ^Host, profile: u8) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, `{"caps":{"surfaces":true},"platform":`)
+	json_str(&b, h.platform)
+	strings.write_string(&b, `,"profile":`)
+	json_str(&b, uiir.PROFILE_NAMES[profile])
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}
+
+@(private)
+host_effect_fn :: proc(ud: rawptr, kind, text: string) {
+	h := (^Host)(ud)
+	append(&h.effects, Effect{strings.clone(kind, h.allocator), strings.clone(text, h.allocator)})
+}
+
+@(private)
+host_query_fn :: proc(ud: rawptr, what, arg: string) -> string {
+	h := (^Host)(ud)
+	switch what {
+	case "inspect":
+		return host_inspect(h, arg)
+	case "restore":
+		host_restore(h, arg)
+	}
+	return "null"
+}
+
+// ---- components, placement ----
+
+@(private)
+find_component :: proc(g: ^Generation, id: string, bundled_only := false) -> ^Component {
+	found: ^Component
+	for &c in g.components {
+		if c.id != id do continue
+		if c.trust == .Bundled {
+			if found == nil do found = &c
+		} else if !bundled_only {
+			found = &c // an override stands for the bundled one
+		}
+	}
+	return found
+}
+
+// The component placed as id: its override unless restored.
+@(private)
+resolve :: proc(h: ^Host, g: ^Generation, id: string) -> ^Component {
+	return find_component(g, id, bundled_only = h.restored[id])
+}
+
+@(private)
+component_index :: proc(g: ^Generation, c: ^Component) -> u16 {
+	return u16(mem.ptr_sub(c, &g.components[0]) + 1)
+}
+
+// ui.state's key: provider/component/instance_key (W01 §3.2). The instance is "" where the
+// component is placed by a slot or as the root, and the placing unit and the ui.use node's key
+// for a ui.use (two placements, two states).
+@(private)
+state_key :: proc(c: ^Component, inst: string) -> string {
+	return fmt.tprintf("%s/%s/%s", c.provider, c.id, inst)
+}
+
+// The instance's ui.state made in its VM (from what was saved), once per generation.
+@(private)
+state_ensure :: proc(h: ^Host, g: ^Generation, comp: ^Component, key: string, diags: ^[dynamic]Diag) {
+	if !comp.has_state || key in g.state_ready do return
+	g.state_ready[strings.clone(key, h.allocator)] = true
+	stored, had := h.state_store[key]
+	if d := lua.ui_vm_state_init(g.vms[comp.vm], comp.module, key, stored.json, stored.schema, context.temp_allocator); d != "" {
+		host_diag(diags, comp.provider, comp.id, comp.file, 0, DIAG_WARN, d)
+		if had {
+			k, v := delete_key(&h.state_store, key)
+			delete(k, h.allocator)
+			delete(v.json, h.allocator)
+		}
+	}
+}
+
+// The replacement in target's place: one provider's (or the user's choice among several).
+@(private)
+replacement_for :: proc(h: ^Host, g: ^Generation, target: string) -> (by: string, wrap: bool, provider: string, ok: bool) {
+	if h.restored[target] do return "", false, "", false
+	list, has := g.replaces[target]
+	if !has do return "", false, "", false
+	n := 0
+	for r in list {
+		if find_component(g, r.by) == nil do continue
+		if chosen, has := h.chosen[target]; has && chosen == r.by do return r.by, r.wrap, r.provider, true
+		if n == 0 || r.by != by {
+			n += 1
+			by, wrap, provider = r.by, r.wrap, r.provider
+		}
+	}
+	if n == 1 do return by, wrap, provider, true
+	return "", false, "", false
+}
+
+@(private)
+Ext :: struct {
+	id:       string,
+	order:    i64,
+	provider: string, // whose deck.ui.extend placed it ("": the component's own slot)
+}
+
+// The components extending slot, by order then id.
+@(private)
+extensions :: proc(g: ^Generation, slot: string) -> []Ext {
+	list := make([dynamic]Ext, context.temp_allocator)
+	add :: proc(list: ^[dynamic]Ext, e: Ext) {
+		for x in list do if x.id == e.id do return
+		append(list, e)
+	}
+	for c in g.components do if c.slot == slot do add(&list, Ext{c.id, c.order, ""})
+	for vm in g.vms do if vm != nil do for e in vm.extends do if e.slot == slot && find_component(g, e.component) != nil do add(&list, Ext{e.component, e.order, e.provider})
+	slice.sort_by(list[:], proc(a, b: Ext) -> bool {return a.order < b.order || (a.order == b.order && a.id < b.id)})
+	return list[:]
+}
+
+@(private)
+Compose :: struct {
+	h:         ^Host,
+	g:         ^Generation,
+	b:         ^uiir.Tree_Builder,
+	profile:   u8,
+	diags:     ^[dynamic]Diag,
+	stack:     [dynamic]string, // the placed components' keys ("X", "X>Y"): a cycle check
+	units:     [dynamic]string, // their unit keys (with the instance)
+	insts:     [dynamic]string, // their instance keys
+	failed:    [dynamic]^Component, // rendered and failed, or blamed for the tree (late failure handling)
+	err_comp:  ^Component, // the component whose node the builder refused first, and its line
+	err_line:  u32,
+	err_other: ^Component, // the owner of the node it conflicts with (a surface or an id), if known
+	owners:    [dynamic]^Component, // tree node index -> the component that made it
+	placers:   [dynamic]string, // tree node index -> the provider (not bundled) whose extend or replace placed it
+	placer:    string, // that provider for the placement in progress ("": none)
+	err_placer, other_placer: string, // the refused node's and the one it conflicts with's
+	live:      map[string]int, // provider -> its units placed so far (MAX_UNITS_PER_PROVIDER)
+	inst:      map[uiir.Node_Id]string, // nodes with an intent -> their instance (h.allocator)
+	prov_idx:  map[string]u16,
+}
+
+// Renders the unit (key) when it has no good fragment or is dirty. False: it failed (a
+// diagnostic says why; its last good fragment, if any, stays). nil: its provider has placed
+// MAX_UNITS_PER_PROVIDER units in this tree already (a failure of that component).
+@(private)
+unit_render :: proc(c: ^Compose, key: string, rendered: ^Component, wrap: bool, inst: string) -> ^Unit {
+	h, g := c.h, c.g
+	units := &g.units[c.profile]
+	u, has := units[key]
+	if !has || !u.live {
+		n := c.live[rendered.provider]
+		c.live[rendered.provider] = n + 1
+		if n >= MAX_UNITS_PER_PROVIDER {
+			if n == MAX_UNITS_PER_PROVIDER {
+				host_diag(c.diags, rendered.provider, rendered.id, rendered.file, 0, DIAG_ERROR, fmt.tprintf("%s places more than %d component instances", rendered.provider, MAX_UNITS_PER_PROVIDER))
+				append(&c.failed, rendered)
+			}
+			return nil
+		}
+	}
+	if !has {
+		u = new(Unit, h.allocator)
+		u.component = strings.clone(rendered.id, h.allocator)
+		u.deps = make(map[string]u64, 4, h.allocator)
+		u.dirty = true
+		units[strings.clone(key, h.allocator)] = u
+	}
+	u.live = true
+	if u.ok && !u.dirty do return u
+	if u.failed && !u.dirty do return u
+	for k in u.deps do delete(k, h.allocator)
+	clear(&u.deps)
+	skey := state_key(rendered, inst)
+	if want := rendered.has_state ? skey : ""; u.state != want {
+		delete(u.state, h.allocator)
+		u.state = strings.clone(want, h.allocator)
+	}
+	state_ensure(h, g, rendered, skey, c.diags)
+	h.recording, host_recording_profile = u, c.profile
+	frag, err, _ := lua.ui_vm_render(g.vms[rendered.vm], {
+		module    = rendered.module,
+		component = rendered.id,
+		provider  = rendered.provider,
+		trust     = rendered.trust,
+		file      = rendered.file,
+		profile   = c.profile,
+		tokens    = g.tokens,
+		original  = wrap,
+		state_key = skey,
+	}, h.allocator)
+	h.recording = nil
+	u.renders += 1
+	h.renders += 1
+	u.dirty = false
+	if err != "" {
+		host_diag(c.diags, rendered.provider, rendered.id, rendered.file, 0, DIAG_ERROR, err)
+		delete(err, h.allocator)
+		u.failed = true
+		append(&c.failed, rendered)
+		return u
+	}
+	if u.ok do uiir.tree_destroy(&u.frag)
+	u.frag, u.ok, u.failed = frag, true, false
+	return u
+}
+
+// Places component id (as itself, or by its replacement) under the open node, as instance inst.
+// placer: the provider whose deck.ui.extend placed it ("": none); it, or the provider of a
+// replacement, is blamed for what the placement breaks (when not bundled).
+@(private)
+place :: proc(c: ^Compose, id: string, inst: string, as_original := false, placer := "") {
+	saved := c.placer
+	defer c.placer = saved
+	placed_by :: proc(c: ^Compose, p: string) {
+		if i, ok := c.prov_idx[p]; ok && c.g.providers[i].trust != .Bundled do c.placer = p
+	}
+	placed_by(c, placer)
+	if len(c.stack) >= MAX_PLACE_DEPTH {
+		host_diag(c.diags, "", id, "", 0, DIAG_ERROR, fmt.tprintf("components nested deeper than %d", MAX_PLACE_DEPTH))
+		return
+	}
+	comp := resolve(c.h, c.g, id)
+	if comp == nil {
+		host_diag(c.diags, "", id, "", 0, DIAG_WARN, fmt.tprintf("no component %s", id))
+		return
+	}
+	key := id
+	rendered := comp
+	wrap := false
+	if !as_original {
+		if by, w, prov, ok := replacement_for(c.h, c.g, id); ok {
+			if r := resolve(c.h, c.g, by); r != nil {
+				rendered, wrap = r, w
+				key = fmt.tprintf("%s>%s", id, by)
+				placed_by(c, prov)
+			}
+		}
+	}
+	for s in c.stack do if s == key {
+		host_diag(c.diags, rendered.provider, id, rendered.file, 0, DIAG_ERROR, fmt.tprintf("%s places itself", id))
+		return
+	}
+	unit := inst == "" ? key : fmt.tprintf("%s@%s", key, inst)
+	u := unit_render(c, unit, rendered, wrap, inst)
+	if u == nil || !u.ok do return
+	append(&c.stack, key)
+	append(&c.units, unit)
+	append(&c.insts, inst)
+	copy_node(c, &u.frag, u.frag.root, rendered, id, id)
+	pop(&c.stack)
+	pop(&c.units)
+	pop(&c.insts)
+}
+
+// The component that made the node the refused one conflicts with (the first interactive
+// surface for its view, or the node with its id), when the builder's refusal says which.
+@(private)
+conflict_owner :: proc(c: ^Compose, n: ^uiir.Node, s: uiir.Node_Strs) -> (owner: ^Component, placer: string) {
+	j := u32(0)
+	switch c.b.err {
+	case "a second interactive surface for a view":
+		j = c.b.views[{u64(n.surface.view_kind), n.surface.view}] or_else 0
+	case "a node id twice":
+		parent := u32(0)
+		if len(c.b.stack) >= 2 do parent = c.b.stack[len(c.b.stack) - 2][0]
+		if int(n.provider) < len(c.g.providers) {
+			id := uiir.node_id_make(c.g.providers[n.provider].id, c.b.tree.nodes[parent].id, s.key)
+			j = c.b.ids[id] or_else 0
+		}
+	}
+	if j == 0 || int(j) >= len(c.owners) do return nil, ""
+	return c.owners[j], c.placers[j]
+}
+
+@(private)
+copy_node :: proc(c: ^Compose, frag: ^uiir.Tree, i: u32, comp: ^Component, placed, root_key: string) {
+	n := frag.nodes[i]
+	s := uiir.node_strs(frag, &n)
+	if root_key != "" do s.key = root_key
+	n.id = 0
+	n.provider = c.prov_idx[comp.provider]
+	n.component = component_index(c.g, comp)
+	intent := false
+	for &r in n.events {
+		if r == 0 do continue
+		a := frag.actions[r]
+		if a.kind == lua.UI_ACTION_INTENT do intent = true
+		r = uiir.builder_action(c.b, uiir.str_get(frag, a.id), uiir.str_get(frag, a.args_json), a.kind)
+	}
+	at := uiir.builder_open(c.b, n, s)
+	defer uiir.builder_close(c.b)
+	if c.b.err != "" {
+		if c.err_comp == nil {
+			c.err_comp, c.err_line, c.err_placer = comp, n.src.line, c.placer
+			c.err_other, c.other_placer = conflict_owner(c, &n, s)
+		}
+		return
+	}
+	for len(c.owners) <= int(at) {append(&c.owners, nil); append(&c.placers, "")}
+	c.owners[at], c.placers[at] = comp, c.placer
+	if intent && len(c.insts) > 0 do c.inst[c.b.tree.nodes[at].id] = strings.clone(c.insts[len(c.insts) - 1], c.h.allocator)
+	inst := len(c.insts) > 0 ? c.insts[len(c.insts) - 1] : ""
+	if n.kind == .Slot {
+		switch {
+		case strings.has_prefix(s.text, "use:"):
+			// its own instance: the placing unit and this node's key
+			unit := len(c.units) > 0 ? c.units[len(c.units) - 1] : ""
+			place(c, s.text[4:], fmt.tprintf("%s/%s", unit, s.key))
+			return
+		case s.text == "original:":
+			place(c, placed, inst, as_original = true)
+			return
+		case:
+			if exts := extensions(c.g, s.text); len(exts) > 0 {
+				for e in exts do place(c, e.id, inst, placer = e.provider)
+				return
+			}
+		}
+	}
+	for ch := n.first_child; ch != 0; ch = frag.nodes[ch].next_sibling do copy_node(c, frag, ch, comp, placed, "")
+}
+
+// Who a tree the builder (or uiir_check) refused is blamed on: never bundled code when code
+// that is not bundled took part. The refused node's component, else the one it conflicts with,
+// else the provider (not bundled) whose extend or replace placed either of them (a mod placing
+// a bundled component twice), else the component (not bundled) that made the most nodes; nil:
+// bundled code alone.
+@(private)
+compose_blame :: proc(c: ^Compose) -> ^Component {
+	for cand in ([]^Component{c.err_comp, c.err_other}) do if cand != nil && cand.trust != .Bundled do return cand
+	for p in ([]string{c.err_placer, c.other_placer}) do if p != "" {
+		for &comp in c.g.components do if comp.provider == p && comp.trust != .Bundled do return &comp
+	}
+	counts := make(map[^Component]int, 8, context.temp_allocator)
+	best: ^Component
+	for o in c.owners {
+		if o == nil || o.trust == .Bundled do continue
+		counts[o] += 1
+		if best == nil || counts[o] > counts[best] do best = o
+	}
+	return best
+}
+
+// The generation composed for profile: a new tree (the caller's) passing uiir_check, and its
+// nodes' instances (the caller's: inst_free), or why not.
+@(private)
+compose :: proc(h: ^Host, g: ^Generation, profile: u8, gen: u64, diags: ^[dynamic]Diag) -> (t: uiir.Tree, err: string, failed: [dynamic]^Component, inst: map[uiir.Node_Id]string) {
+	b: uiir.Tree_Builder
+	uiir.builder_init(&b, gen, h.view_rev, profile, h.allocator)
+	c := Compose{h = h, g = g, b = &b, profile = profile, diags = diags}
+	c.stack = make([dynamic]string, context.temp_allocator)
+	c.units = make([dynamic]string, context.temp_allocator)
+	c.insts = make([dynamic]string, context.temp_allocator)
+	c.failed = make([dynamic]^Component, context.temp_allocator)
+	c.owners = make([dynamic]^Component, context.temp_allocator)
+	c.placers = make([dynamic]string, context.temp_allocator)
+	c.live = make(map[string]int, 8, context.temp_allocator)
+	for _, u in g.units[profile] do u.live = false
+	c.inst = make(map[uiir.Node_Id]string, 16, h.allocator)
+	c.prov_idx = make(map[string]u16, len(g.providers), context.temp_allocator)
+	for p, i in g.providers {
+		uiir.builder_provider(&b, p.id, p.trust, g.number, p.hash)
+		c.prov_idx[p.id] = u16(i)
+	}
+	for tok in g.tokens do uiir.builder_token(&b, tok[0], tok[1])
+	b.tree.theme.hash = g.theme_hash
+	place(&c, h.root, "")
+	if b.err == "" && b.tree.root == 0 do uiir.builder_fail(&b, fmt.tprintf("the root %s rendered nothing", h.root))
+	for d in diags do uiir.builder_diag(&b, c.prov_idx[d.provider], d.component, d.file, d.line, d.level, d.text)
+	t, err = uiir.builder_finish(&b)
+	failed = c.failed
+	if err == "" {
+		if e := uiir.uiir_check(&t); e != "" {
+			uiir.tree_destroy(&t)
+			err = e
+		} else {
+			units_sweep(h, g, profile)
+		}
+	} else if e := c.err_comp; e != nil {
+		host_diag(diags, e.provider, e.id, e.file, c.err_line, DIAG_ERROR, fmt.tprintf("%s:%d: %s", e.file, c.err_line, err))
+	}
+	if err != "" {
+		if blame := compose_blame(&c); blame != nil {
+			if blame != c.err_comp do host_diag(diags, blame.provider, blame.id, blame.file, 0, DIAG_ERROR, fmt.tprintf("the tree is refused (%s): blamed on %s, not bundled code", err, blame.id))
+			append(&failed, blame)
+		}
+		inst_free(h, &c.inst)
+		return {}, strings.clone(err, context.temp_allocator), failed, nil
+	}
+	return t, "", failed, c.inst
+}
+
+// Frees profile's units the last compose did not place (a ui.use key that changed, a component
+// no longer placed), and the ui.state keys no unit has any more (what was saved stays in
+// h.state_store: a placement that comes back gets it again).
+@(private)
+units_sweep :: proc(h: ^Host, g: ^Generation, profile: u8) {
+	context.allocator = h.allocator
+	units := &g.units[profile]
+	dead := make([dynamic]string, context.temp_allocator)
+	for k, u in units do if !u.live do append(&dead, k)
+	if len(dead) == 0 do return
+	for k in dead {
+		key, u := delete_key(units, k)
+		delete(key)
+		unit_free(u)
+	}
+	keep := make(map[string]bool, len(g.state_ready), context.temp_allocator)
+	for &m in g.units do for _, u in m do if u.state != "" do keep[u.state] = true
+	clear(&dead)
+	for k in g.state_ready do if k not_in keep do append(&dead, k)
+	for k in dead {
+		key, _ := delete_key(&g.state_ready, k)
+		delete(key)
+	}
+}
+
+// Marks dirty every unit whose selectors changed since it rendered.
+@(private)
+invalidate :: proc(h: ^Host, g: ^Generation) {
+	for &m in g.units do for _, u in m {
+		if u.dirty do continue
+		for sel, rev in u.deps do if view_rev_of(h, sel) != rev {u.dirty = true; break}
+	}
+}
+
+@(private)
+mark_component_dirty :: proc(g: ^Generation, id: string) {
+	for &m in g.units do for _, u in m do if u.component == id do u.dirty = true
+}
+
+@(private)
+mark_all_dirty :: proc(g: ^Generation) {
+	for &m in g.units do for _, u in m do u.dirty = true
+}
+
+// Commits t (and its nodes' instances, taken) as profile's tree when it differs from the
+// committed one (generation + 1).
+@(private)
+profile_commit :: proc(h: ^Host, p: u8, t: ^uiir.Tree, inst: map[uiir.Node_Id]string, recovery := false) -> bool {
+	pr := &h.profiles[p]
+	inst_free(h, &pr.inst)
+	pr.inst = inst
+	if pr.has {
+		t.generation, t.view_rev = pr.tree.generation, pr.tree.view_rev
+		same, _ := uiir.tree_equal(&pr.tree, t)
+		if same && pr.recovery == recovery {
+			uiir.tree_destroy(t)
+			return false
+		}
+	}
+	pr.gen += 1
+	t.generation, t.view_rev = pr.gen, h.view_rev
+	if pr.has_prev do uiir.tree_destroy(&pr.prev)
+	pr.prev, pr.has_prev = pr.tree, pr.has
+	pr.tree, pr.has, pr.recovery = t^, true, recovery
+	return true
+}
+
+// Composes every active profile of the current generation and commits what changed.
+// changed[p]: profile p has a new tree. A render failure from a provider that is not bundled
+// (a late failure), or a whole tree refused with such a provider in it (compose_blame),
+// quarantines that provider and reloads without it (stock comes back); a bundled component's
+// failure keeps its last good fragment. The failure that makes CRASH_LOOP_LIMIT in a row
+// turns safe mode on and reloads now: the bundled package alone, in this update.
+host_update :: proc(h: ^Host) -> (changed: [2]bool) {
+	if h.cur == nil do return
+	invalidate(h, h.cur)
+	quarantine: string
+	clean := true
+	for p in 0 ..< len(h.profiles) {
+		if !h.profiles[p].active do continue
+		t, err, failed, inst := compose(h, h.cur, u8(p), h.profiles[p].gen + 1, &h.diags)
+		for f in failed {
+			clean = false
+			h.late_failures += 1
+			if f.trust != .Bundled && quarantine == "" do quarantine = strings.clone(f.provider, context.temp_allocator)
+		}
+		if err != "" {
+			clean = false
+			host_diag(&h.diags, "", h.root, "", 0, DIAG_ERROR, fmt.tprintf("the tree does not validate: %s", err))
+			continue
+		}
+		if profile_commit(h, u8(p), &t, inst) do changed[p] = true
+	}
+	entered := !clean && note_failure(h) // only a reload that commits clears fail_count
+	switch {
+	case quarantine != "":
+		host_quarantine(h, quarantine) // in safe mode, its reload loads the bundled package alone
+	case entered && h.reloading == 0 && h.has_pkg:
+		host_reload(h, nil)
+	case:
+		return
+	}
+	for p in 0 ..< len(h.profiles) do if h.profiles[p].active do changed[p] = true
+	return
+}
+
+// Turns a profile on (the headless host: a client subscribed with it); composes it now.
+host_activate :: proc(h: ^Host, p: u8) {
+	if h.profiles[p].active do return
+	h.profiles[p].active = true
+	if h.cur == nil {
+		host_recovery_commit(h)
+		return
+	}
+	host_update(h)
+}
+
+// One more failure in a row. True: this one turned safe mode on (the caller reloads now).
+@(private)
+note_failure :: proc(h: ^Host) -> bool {
+	h.fail_count += 1
+	if h.fail_count >= CRASH_LOOP_LIMIT && !h.safe_mode {
+		h.safe_mode = true
+		host_diag(&h.diags, "", "", "", 0, DIAG_ERROR, fmt.tprintf("%d failures in a row: safe mode (user and mod UI code is bypassed until it is fixed)", h.fail_count))
+		return true
+	}
+	return false
+}
+
+// Drops provider's code: reloads the package without it (stock comes back).
+host_quarantine :: proc(h: ^Host, provider: string) {
+	if provider == "" || provider == BUNDLED_PROVIDER || h.quarantined[provider] do return
+	h.quarantined[strings.clone(provider, h.allocator)] = true
+	h.quarantines += 1
+	host_diag(&h.diags, provider, "", "", 0, DIAG_ERROR, fmt.tprintf("provider %s failed after it loaded: quarantined, the stock UI is back", provider))
+	if h.has_pkg do host_reload(h, nil)
+}
+
+// Drops component id's override or replacement (deck.ui.restore).
+host_restore :: proc(h: ^Host, id: string) {
+	if !h.restored[id] do h.restored[strings.clone(id, h.allocator)] = true
+	if h.cur != nil do mark_all_dirty(h.cur)
+}
+
+// The user chose by for target's conflicting replacements.
+host_choose :: proc(h: ^Host, target, by: string) {
+	if old, ok := h.chosen[target]; ok {
+		delete(old, h.allocator)
+		h.chosen[target] = strings.clone(by, h.allocator)
+	} else {
+		h.chosen[strings.clone(target, h.allocator)] = strings.clone(by, h.allocator)
+	}
+	if h.cur != nil do mark_all_dirty(h.cur)
+}
+
+// ---- events, state ----
+
+// A client's event on a node of profile's committed tree: an intent runs in its component's VM
+// (its component re-renders at the next host_update); a core action becomes a "dispatch" effect
+// for the client to send as a command (with the node's provenance). gen: the generation the
+// client pressed on (0: the caller's is the committed tree, the window's own); an older one is
+// refused unless it is the previous generation and the node's action there is the same (a
+// toggle never fires the action it turned into). The action's own args stand; a client's are
+// merged in (never over them) for value-bearing events only (change, submit). False: no such
+// node or event, a stale generation, or the intent failed (a diagnostic says why).
+host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json: string = "", gen: u64 = 0) -> (ok: bool, err: string) {
+	pr := &h.profiles[p]
+	if !pr.has || h.cur == nil do return false, "no tree"
+	t := &pr.tree
+	idx := node_index(t, node)
+	if idx == 0 do return false, "no such node"
+	n := &t.nodes[idx]
+	ek: uiir.Event_Kind
+	found := false
+	for name, k in uiir.EVENT_NAMES do if name == event {ek, found = k, true}
+	if !found || n.events[ek] == 0 do return false, "the node has no such event"
+	a := t.actions[n.events[ek]]
+	id, args := uiir.str_get(t, a.id), uiir.str_get(t, a.args_json)
+	if gen != 0 && gen != t.generation {
+		if !pr.has_prev || pr.prev.generation != gen do return false, "a stale generation"
+		pi := node_index(&pr.prev, node)
+		if pi == 0 || pr.prev.nodes[pi].events[ek] == 0 do return false, "a stale generation"
+		pa := pr.prev.actions[pr.prev.nodes[pi].events[ek]]
+		if pa.kind != a.kind || uiir.str_get(&pr.prev, pa.id) != id || uiir.str_get(&pr.prev, pa.args_json) != args {
+			return false, "a stale generation: the node's action changed"
+		}
+	}
+	if (ek == .Change || ek == .Submit) && args_json != "" && args_json != "{}" do args = merge_args(args, args_json)
+	if a.kind != lua.UI_ACTION_INTENT {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, `{"action":`)
+		json_str(&b, id)
+		strings.write_string(&b, `,"args":`)
+		strings.write_string(&b, args == "" ? "{}" : args)
+		fmt.sbprintf(&b, `,"provenance":{{"provider":`)
+		json_str(&b, uiir.str_get(t, t.providers[n.provider].id))
+		strings.write_string(&b, `,"component":`)
+		json_str(&b, n.component > 0 && int(n.component) <= len(h.cur.components) ? h.cur.components[n.component - 1].id : "")
+		fmt.sbprintf(&b, `,"node":"0x%x"}}}}`, u64(n.id))
+		host_effect_fn(h, "deck.actions.dispatch", strings.to_string(b))
+		return true, ""
+	}
+	if n.component == 0 || int(n.component) > len(h.cur.components) do return false, "the node has no component"
+	comp := &h.cur.components[n.component - 1]
+	key := state_key(comp, pr.inst[node] or_else "")
+	state_ensure(h, h.cur, comp, key, &h.diags)
+	if e := lua.ui_vm_intent(h.cur.vms[comp.vm], comp.module, key, id, args, context.temp_allocator); e != "" {
+		host_diag(&h.diags, comp.provider, comp.id, comp.file, 0, DIAG_ERROR, e)
+		switch {
+		case note_failure(h) && h.reloading == 0 && h.has_pkg:
+			host_reload(h, nil) // safe mode, now
+		case comp.trust != .Bundled:
+			host_quarantine(h, comp.provider)
+		}
+		return false, e
+	}
+	state_save(h, comp, key)
+	mark_component_dirty(h.cur, comp.id)
+	return true, ""
+}
+
+@(private)
+node_index :: proc(t: ^uiir.Tree, node: uiir.Node_Id) -> u32 {
+	for i in 1 ..< len(t.nodes) do if t.nodes[i].id == node do return u32(i)
+	return 0
+}
+
+// preset's keys over client's (both JSON objects; preset may be ""), sorted (temp).
+@(private)
+merge_args :: proc(preset, client: string) -> string {
+	cv, cerr := jg.parse_string(client, .JSON, true, context.temp_allocator)
+	co, cok := cv.(json.Object)
+	if cerr != nil || !cok do return preset
+	if preset != "" {
+		pv, perr := jg.parse_string(preset, .JSON, true, context.temp_allocator)
+		po, pok := pv.(json.Object)
+		if perr != nil || !pok do return preset
+		for k, v in po do co[k] = v
+	}
+	text, merr := json.marshal(co, {sort_maps_by_key = true}, context.temp_allocator)
+	return merr == nil ? string(text) : preset
+}
+
+@(private)
+state_save :: proc(h: ^Host, comp: ^Component, key: string) {
+	if !comp.has_state do return
+	text, schema, ok := lua.ui_vm_state_export(h.cur.vms[comp.vm], comp.module, key, h.allocator)
+	if !ok do return
+	if old, has := &h.state_store[key]; has {
+		delete(old.json, h.allocator)
+		old^ = {text, schema}
+	} else if state_count(h, comp.provider) >= MAX_STATE_ENTRIES_PER_PROVIDER {
+		delete(text, h.allocator)
+		msg := fmt.tprintf("%s keeps ui.state for more than %d instances: no more is saved", comp.provider, MAX_STATE_ENTRIES_PER_PROVIDER)
+		for d in h.diags do if d.text == msg do return
+		host_diag(&h.diags, comp.provider, comp.id, comp.file, 0, DIAG_WARN, msg)
+	} else {
+		h.state_store[strings.clone(key, h.allocator)] = {text, schema}
+	}
+}
+
+// How many instances of provider's components h.state_store keeps ("<provider>/…" keys).
+@(private)
+state_count :: proc(h: ^Host, provider: string) -> int {
+	n := 0
+	for k in h.state_store do if len(k) > len(provider) && k[len(provider)] == '/' && strings.has_prefix(k, provider) do n += 1
+	return n
+}
+
+// Every instance's persisted ui.state: {"<provider>/<component>/": {"schema": n, "data": {…}}}
+// (sorted keys; what the core saves to <data_dir>/ui-state.json).
+host_state_json :: proc(h: ^Host, allocator := context.allocator) -> string {
+	keys := make([dynamic]string, context.temp_allocator)
+	for k in h.state_store do append(&keys, k)
+	slice.sort(keys[:])
+	b := strings.builder_make(allocator)
+	strings.write_byte(&b, '{')
+	for k, i in keys {
+		if i > 0 do strings.write_byte(&b, ',')
+		s := h.state_store[k]
+		json_str(&b, k)
+		fmt.sbprintf(&b, `:{{"data":%s,"schema":%d}}`, s.json, s.schema)
+	}
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}
+
+// Loads saved ui.state (applied when components load: the next reload).
+host_state_load :: proc(h: ^Host, text: string) -> bool {
+	v, err := jg.parse_string(text, .JSON, true, context.temp_allocator)
+	if err != nil do return false
+	o, ok := v.(json.Object)
+	if !ok do return false
+	for k, x in o {
+		e, eok := x.(json.Object)
+		if !eok do continue
+		schema, _ := e["schema"].(json.Integer)
+		data, merr := json.marshal(e["data"], {}, context.temp_allocator)
+		if merr != nil do continue
+		if old, has := &h.state_store[k]; has {
+			delete(old.json, h.allocator)
+			old^ = {strings.clone(string(data), h.allocator), i64(schema)}
+		} else if slash := strings.index_byte(k, '/'); slash > 0 && state_count(h, k[:slash]) >= MAX_STATE_ENTRIES_PER_PROVIDER {
+			continue // over the provider's cap
+		} else {
+			h.state_store[strings.clone(k, h.allocator)] = {strings.clone(string(data), h.allocator), i64(schema)}
+		}
+	}
+	return true
+}
+
+// Resets component id's ui.state, every instance of it (drops what was saved; its defaults
+// come back).
+host_state_reset :: proc(h: ^Host, id: string) {
+	if h.cur == nil do return
+	comp := resolve(h, h.cur, id)
+	if comp == nil do return
+	prefix := state_key(comp, "")
+	keys := make([dynamic]string, context.temp_allocator)
+	for k in h.state_store do if strings.has_prefix(k, prefix) do append(&keys, k)
+	for k in keys {
+		key, v := delete_key(&h.state_store, k)
+		delete(key, h.allocator)
+		delete(v.json, h.allocator)
+	}
+	clear(&keys)
+	for k in h.cur.state_ready do if strings.has_prefix(k, prefix) do append(&keys, strings.clone(k, context.temp_allocator))
+	if len(keys) == 0 do append(&keys, prefix)
+	for k in keys {
+		if d := lua.ui_vm_state_init(h.cur.vms[comp.vm], comp.module, k, "", 0, context.temp_allocator); d != "" do host_diag(&h.diags, comp.provider, comp.id, comp.file, 0, DIAG_WARN, d)
+	}
+	mark_component_dirty(h.cur, comp.id)
+}
+
+// ---- inspect ----
+
+// deck.ui.inspect(node_key | component_id): {id, component, provider, source = {file, line},
+// bounds, focus, overflow, generation, diag} of the desktop tree's node (temp JSON; "null":
+// none). Bounds and overflow are the window's to fill (layout decides them): null and false here.
+host_inspect :: proc(h: ^Host, q: string) -> string {
+	pr := &h.profiles[PROFILE_DESKTOP]
+	if !pr.has do return "null"
+	t := &pr.tree
+	idx := u32(0)
+	if h.cur != nil {
+		if comp := resolve(h, h.cur, q); comp != nil {
+			ci := component_index(h.cur, comp)
+			for i in 1 ..< len(t.nodes) do if t.nodes[i].component == ci {idx = u32(i); break}
+		}
+	}
+	if idx == 0 do for i in 1 ..< len(t.nodes) do if uiir.str_get(t, t.nodes[i].key) == q {idx = u32(i); break}
+	if idx == 0 do return "null"
+	n := &t.nodes[idx]
+	comp_id := ""
+	if h.cur != nil && n.component > 0 && int(n.component) <= len(h.cur.components) do comp_id = h.cur.components[n.component - 1].id
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"id":"0x%x","component":`, u64(n.id))
+	json_str(&b, comp_id)
+	strings.write_string(&b, `,"provider":`)
+	json_str(&b, uiir.str_get(t, t.providers[n.provider].id))
+	strings.write_string(&b, `,"source":{"file":`)
+	json_str(&b, uiir.str_get(t, n.src.file))
+	fmt.sbprintf(&b, `,"line":%d}},"bounds":null,"focus":{{"focusable":%v,"order":%d}},"overflow":false,"generation":%d,"diag":`, n.src.line, n.focus.focusable, n.focus.order, t.generation)
+	diag := ""
+	for d in h.diags do if d.component == comp_id && comp_id != "" do diag = d.text
+	if diag == "" do strings.write_string(&b, "null")
+	else do json_str(&b, diag)
+	strings.write_byte(&b, '}')
+	return strings.to_string(b)
+}
+
+// ---- small things ----
+
+// s as a JSON string (uiir's escaping: ", \ and bytes < 0x20).
+json_str :: proc(b: ^strings.Builder, s: string) {
+	strings.write_byte(b, '"')
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		switch ch {
+		case '"': strings.write_string(b, `\"`)
+		case '\\': strings.write_string(b, `\\`)
+		case '\n': strings.write_string(b, `\n`)
+		case '\r': strings.write_string(b, `\r`)
+		case '\t': strings.write_string(b, `\t`)
+		case '\b': strings.write_string(b, `\b`)
+		case '\f': strings.write_string(b, `\f`)
+		case:
+			if ch < 0x20 do fmt.sbprintf(b, `\u%04x`, ch)
+			else do strings.write_byte(b, ch)
+		}
+	}
+	strings.write_byte(b, '"')
+}
+
+// A unit's render count (tests: what re-rendered).
+host_renders :: proc(h: ^Host, p: u8, key: string) -> int {
+	if h.cur == nil do return 0
+	if u, ok := h.cur.units[p][key]; ok do return u.renders
+	return 0
+}

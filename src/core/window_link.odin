@@ -1297,6 +1297,14 @@ link_message :: proc(text: string) -> (command: bool) {
 			return
 		}
 		link_send(reply_json(id, {ok = true, data = web_hello_data(link.web_name)}, 0))
+	case "ui.subscribe", "ui.unsubscribe", "ui.event", "ui.ack":
+		// a browser's Lua UI tree, composed by the headless UI host (ui_supervisor.odin); the
+		// native window composes its own
+		if !link.web {
+			log_ln("Deckhand: a", type, "from a link that is not a browser (refused)")
+			return
+		}
+		ui_supervisor_client_message(obj, type)
 	case "state.subscribe":
 		link.subscribed = true
 		link.dirty = false

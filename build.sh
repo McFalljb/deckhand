@@ -10,8 +10,8 @@
 #                       and the fake app for app tabs (build/fake-app, tests/fake-app/); TEST_JOBS bounds build/check jobs
 #   ./build.sh test I/N   the unit tests' shard I of N; shard 1 also runs every other test job
 #   ./build.sh test build [src|src/core]   CI (ci.yml): only what the unit tests run (their binaries,
-#                       the mod host, the hooks holder; with a package, its binary only, the mod
-#                       host and hooks holder with src/core),
+#                       the mod host, the UI host, the hooks holder; with a package, its binary only,
+#                       the mod and UI hosts and hooks holder with src/core),
 #                       for `tests/unit.py --no-build --shard I/N` on other machines
 #   ./build.sh test checks   CI (ci.yml): every test job but the unit tests (shard 1's others)
 #   ./build.sh scenes [ARGS]   build, then the test-mode scenes (tests/scenes.py ARGS; e.g.
@@ -250,6 +250,30 @@ build_mod_host() {
   odin build tools/deckhand-mod-host -out:build/.deckhand-mod-host.new $OPT -minimum-os-version:$MACOS_MIN
   printf '%s\n' "$_mh_stamp" > build/.deckhand-mod-host.stamp.new
 }
+# the headless Lua UI host (src/core/ui_supervisor.odin starts it for a browser's UI tree; src/uilua
+# over src/lua_sandbox): built like the mod host, beside (build/.deckhand-ui-host.new)
+build_ui_host() {
+  _uh_stamp="$(odin version 2>/dev/null || true)|$MODE"
+  rm -f build/.deckhand-ui-host.new build/.deckhand-ui-host.stamp.new
+  if [ "$MODE" = test ] && [ -x build/deckhand-ui-host ] \
+     && [ "$(cat build/deckhand-ui-host.stamp 2>/dev/null || :)" = "$_uh_stamp" ] \
+     && [ ! build/lua/liblua.a -nt build/deckhand-ui-host ] \
+     && [ -z "$(find tools/deckhand-ui-host src/uilua src/uiir src/lua_sandbox src/jsonguard -newer build/deckhand-ui-host 2>/dev/null)" ]; then
+    return 0
+  fi
+  odin build tools/deckhand-ui-host -out:build/.deckhand-ui-host.new $OPT -minimum-os-version:$MACOS_MIN
+  printf '%s\n' "$_uh_stamp" > build/.deckhand-ui-host.stamp.new
+}
+# `./build.sh test`'s ui-host job: built and moved in once, for the unit tests (src/core runs it)
+# and src/uilua's (window/headless parity), which wait for it
+test_ui_host() {
+  build_ui_host
+  install_new deckhand-ui-host deckhand-ui-host.stamp
+}
+test_uilua() {
+  wait_job ui-host
+  odin test src/uilua -out:build/uilua-tests
+}
 # NAME...: build/.NAME.new (where built) renamed to build/NAME, each one atomic; a binary is never
 # rewritten in place (a holder running build/deckhand-core keeps its file: a signed binary changed
 # in place is killed at its next page-in). Called once every job passed, so a failed build leaves
@@ -454,9 +478,10 @@ test_targets() {
     # the core and the holder on Linux (docs/plans/background-core.md §10.4 M6-L1, L3): type-checked here, built and
     # unit-tested by CI's linux job (docs/DEVELOPING.md "Building the Linux core"); about a second
     odin check src/coremain -target:linux_amd64
-    for p in core trust corewire holderwire uiir lua_sandbox; do odin check src/$p -no-entry-point -target:linux_amd64; done
+    for p in core trust corewire holderwire uiir lua_sandbox uilua; do odin check src/$p -no-entry-point -target:linux_amd64; done
     odin check src/holder -target:linux_amd64
     odin check tools/deckhand-mod-host -target:linux_amd64
+    odin check tools/deckhand-ui-host -target:linux_amd64
     odin check src/coremain -target:linux_amd64 -define:DECKHAND_TEST_HOOKS=false -define:DECKHAND_VERSION=1.2.3
   fi
   # the release builds compile (no test hooks: a test that uses a hook-only helper must be behind
@@ -520,6 +545,7 @@ test_unit_build() { # [package: src or src/core (tests/unit.py --package); the m
   if [ "${1:-src/core}" = src/core ]; then build_mod_host & _unit_mh=$!; fi
   python3 tests/unit.py --build-only ${1:+--package "$1"}
   if [ -n "$_unit_mh" ]; then wait $_unit_mh; install_new deckhand-mod-host deckhand-mod-host.stamp; fi
+  if [ "${1:-src/core}" = src/core ]; then wait_job ui-host; fi # the core's tests run it too
 }
 test_unit() {
   test_unit_build
@@ -554,11 +580,12 @@ case "$MODE" in
     fi
     test_start cli build_cli
     test_start mod-host build_mod_host
+    test_start ui-host build_ui_host
     test_wait || { job_times; exit 1; }
     trap - INT TERM HUP
     job_times
     # every job passed: the whole set moves in together
-    install_new deckhand-cli deckhand-mod-host deckhand-mod-host.stamp deckhand-core deckhand-core-serve
+    install_new deckhand-cli deckhand-mod-host deckhand-mod-host.stamp deckhand-ui-host deckhand-ui-host.stamp deckhand-core deckhand-core-serve
     mv -f build/.deckhand-app.new "$OUT"
     # a debug build's symbols, where a debugger looks for them: beside the binary
     if [ -d build/.deckhand-app.new.dSYM ]; then rm -rf "$OUT.dSYM"; mv build/.deckhand-app.new.dSYM "$OUT.dSYM"; fi
@@ -588,7 +615,7 @@ case "$MODE" in
     rm -f build/test/.checks-done
     # the holder with test hooks, which the unit tests and the holder's own (wires) run: first
     # (`test build src`: the window's tests don't run it)
-    if [ $part != build ] || [ "$unit_pkg" != src ]; then test_start hooks build_core_hooks; fi
+    if [ $part != build ] || [ "$unit_pkg" != src ]; then test_start hooks build_core_hooks; test_start ui-host test_ui_host; fi
     # The unit tests are the longest job: then, and their tests start as soon as their binaries
     # exist. Then the slowest jobs first so shorter checks pack cleanly into the sliding pool.
     case $part in
@@ -613,6 +640,8 @@ case "$MODE" in
         test_start fake-app build_fake_app
         # sandboxed Lua 5.4 runtime (`deckhand do`)
         test_start lua-sandbox odin test src/lua_sandbox -out:build/lua-sandbox-tests -define:ODIN_TEST_TRACK_MEMORY=false
+        # the Lua UI runtime and the headless UI host (src/uilua, tools/deckhand-ui-host)
+        test_start uilua test_uilua
       fi
     fi
     # every job but the unit tests done (the unit job is not counted): their timing group may start

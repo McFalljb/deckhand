@@ -745,6 +745,14 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/lua_sandbox/mod_vm.odin", "deck_ui_prompt_call", "jg.parse_string", "", ""},
 		{"src/lua_sandbox/mod_vm.odin", "mod_vm_dispatch", "jg.parse_string", "", ""},
 		{"tools/deckhand-mod-host/main.odin", "parse_json_obj", "jg.parse_string", "", ""},
+		{"src/lua_sandbox/ui_vm.odin", "ui_push_json", "jg.parse_string", "", ""}, // deck.view selector JSON (the core's own projections) into the UI VM
+		{"src/uilua/package_load.odin", "package_from_json", "jg.parse_string", "", ""}, // the UI package over the config fd (UI_HOST_PACKAGE_MAX)
+		{"src/uilua/reload.odin", "host_terminal_tab", "jg.parse_string", "", ""}, // the tabs projection (the core's own)
+		{"src/uilua/host.odin", "host_state_load", "jg.parse_string", "", ""}, // saved ui.state (Deckhand's own file)
+		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // a ui.event's args (in a headless line, UI_HOST_LINE_MAX)
+		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // the action's preset args (one Str, MAX_TEXT)
+		{"src/uilua/headless.odin", "headless_handle", "jg.parse_string", "", ""}, // the core's view.* and relayed ui.* lines (UI_HOST_LINE_MAX)
+		{"tools/deckhand-ui-host/main.odin", "main", "jg.parse_string", "", ""}, // the config fd (CONFIG_MAX_BYTES)
 		{"tools/deckhand-cli/json_util.odin", "parse_obj", "jg.parse_string", "", ""}, // Claude Code's hook input (the read-only guard), Deckhand's replies
 		{"tools/deckhand-cli/args.odin", "parse_cli", "jg.parse_string", "", ""}, // app input's EVENTS_JSON
 		{"tools/deckhand-cli/api.odin", "parse_kv_value", "jg.parse_string", "", ""}, // deckhand api call key=value JSON values

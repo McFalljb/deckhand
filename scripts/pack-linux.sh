@@ -44,6 +44,9 @@ odin build src/coremain -out:"$S/deckhand-core-serve" -o:speed -define:DECKHAND_
 odin build src/holder -out:"$S/deckhand-core" -o:speed
 odin build tools/deckhand-cli -out:"$S/deckhand" -o:speed
 odin build tools/deckhand-mod-host -out:"$S/deckhand-mod-host" -o:speed
+# the headless Lua UI host and its bundled package (src/core/ui_supervisor.odin finds ui/ beside it)
+odin build tools/deckhand-ui-host -out:"$S/deckhand-ui-host" -o:speed
+cp -R ui "$S/ui"
 # what pi loads (build.sh's build_pi: its tests stay behind), and the Claude Code plugin
 mkdir "$S/pi"
 cp -R integrations/pi/extensions integrations/pi/lib integrations/pi/skills integrations/pi/prompts integrations/pi/rules "$S/pi/"
@@ -51,7 +54,7 @@ cp integrations/pi/extensions.json integrations/pi/package.json integrations/pi/
 cp -R integrations/claude-code "$S/claude-code"
 cp LICENSE THIRD_PARTY_NOTICES.md "$S/"
 
-scripts/check-release-build.sh "$S/deckhand-core-serve" "$S/deckhand-core" "$S/deckhand" "$S/deckhand-mod-host"
+scripts/check-release-build.sh "$S/deckhand-core-serve" "$S/deckhand-core" "$S/deckhand" "$S/deckhand-mod-host" "$S/deckhand-ui-host"
 # the version is baked in (core_version, the install's key and the hello)
 GOT=$("$S/deckhand-core-serve" check | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')
 [ "$GOT" = "$VERSION" ] || { echo "pack-linux: deckhand-core-serve check says version '$GOT', not $VERSION" >&2; exit 1; }

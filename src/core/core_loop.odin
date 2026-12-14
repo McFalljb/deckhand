@@ -77,6 +77,7 @@ core_tick_body :: proc() {
 	app_boxes_tick() // an inspected app tab's boxes (app_tab_core.odin)
 	tab_host_tick() // the window's calls and requests past their deadline (tabhost_route.odin)
 	mod_host_tick() // supervised Lua mod hosts: reap crashes, expire mod_ui_prompt timeouts (mod_host.odin)
+	ui_supervisor_tick() // the headless UI host: deck.view deltas in, a browser's UI tree out; stopped when idle (ui_supervisor.odin)
 	if doc_service_tick() { 	// documents: disk checks, recovery journal flushes (doc_service.odin)
 		state.version += 1
 		window_state_changed()

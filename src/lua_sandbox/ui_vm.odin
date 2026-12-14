@@ -1,0 +1,1814 @@
+package lua_sandbox
+
+// The UI profile (docs/programmable-ide/W01-ARCHITECTURE.md DR-05, §3.2): a persistent VM on
+// the same sandbox as `deckhand do` and the mods (sandbox.odin: the allocation cap, the
+// instruction and wall budgets, the safe libraries, text-only chunks, no io/os/package/debug),
+// that loads a UI package's modules and renders its components.
+//
+// Phases. A module loads in .Load (deck.ui.extend/replace/layout/theme/command/keybinding may
+// register then, and only then); select(view) runs in .Select and render(props, st, ctx) in
+// .Render; an intent handler runs in .Intent. Side effects (deck.actions.dispatch, deck.exec,
+// deck.timer.after, deck.ui.restore) raise in every phase but .Intent: render and select are
+// pure, and a candidate generation (reload.odin in src/uilua) loads with side effects disabled.
+//
+// Output. render returns a node table (ui.* constructors make them: {t = kind, key = …,
+// …props, [1..n] = children}); a C-side walker (ui_walk_node) copies it straight into a
+// uiir.Tree_Builder, every string copied into the tree (Tree.strings): no Lua string or
+// callback outlives the call, so nothing borrowed crosses a generation. A slot is a Slot node
+// whose text is the slot id (its walked children are the fallback); ui.use(id) is a Slot node
+// "use:<id>" and ctx.original() a Slot node "original:": the host (src/uilua) composes them.
+//
+// Isolation. Each module runs with its own _ENV (its globals are its own; _G is that table),
+// reading through a frozen base: the safe base functions, the standard libraries, ui and deck,
+// each a userdata proxy (rawset cannot reach it, its metatable is protected), and no `load`.
+// The host runs bundled code in one VM and user and mod code in another (src/uilua), so no
+// module can change what another calls, and one that exhausts its VM's memory cap starves only
+// that VM: a call that hit the cap fails even when a pcall swallowed it, and the VM is not used
+// again. render() gets ui.state read-only.
+//
+// Budgets are per call (ui_budget_start): UI_DEFAULT_MAX_INSTRUCTIONS per render (§4.3: 2 M),
+// UI_DEFAULT_MAX_MEM for the VM (32 MiB, trusted).
+
+import "base:runtime"
+import "core:c"
+import "core:encoding/json"
+import "core:fmt"
+import "core:mem"
+import "core:mem/virtual"
+import "core:strings"
+import "core:time"
+import jg "../jsonguard"
+import "../uiir"
+
+UI_DEFAULT_MAX_MEM :: 32 * 1024 * 1024
+UI_DEFAULT_MAX_INSTRUCTIONS :: i64(2_000_000)
+UI_DEFAULT_DEADLINE :: 1 * time.Second
+UI_MAX_MODULE_BYTES :: 256 * 1024
+
+UI_REG_MODS :: "__dh_ui_mods" // module name -> what it returned
+UI_REG_STATE :: "__dh_ui_state" // state key -> ui.state table
+UI_REG_HELPERS :: "__dh_ui_helpers" // UI_PRELUDE's functions
+UI_REG_BACKING :: "__dh_ui_backing" // the table behind the read-only `ui` (ui.tokens)
+UI_REG_BASE :: "__dh_ui_base" // what a module's _ENV reads through: frozen stdlib, ui, deck
+UI_REG_ENV_MT :: "__dh_ui_env_mt" // every module _ENV's (protected) metatable
+
+// Registrations per VM: far below a u16 index (the host's component index), and each one a
+// bounded amount of host memory outside the Lua cap.
+UI_MAX_EXTENDS :: 4096
+UI_MAX_REPLACES :: 1024
+UI_MAX_COMMANDS :: 1024
+UI_MAX_KEYBINDINGS :: 1024
+UI_MAX_LAYOUTS :: 256
+UI_MAX_THEMES :: 256
+
+UI_Phase :: enum u8 {Idle, Load, Select, Render, Intent}
+UI_PHASE_NAMES := [UI_Phase]string {
+	.Idle   = "idle",
+	.Load   = "load",
+	.Select = "select()",
+	.Render = "render()",
+	.Intent = "intent",
+}
+
+// The prop names the walker reads (ui/api.lua lists the same: uilua_test checks it).
+UI_TONE_NAMES := [?]string{"", "default", "muted", "secondary", "accent", "running", "waiting", "done", "error", "on_accent"}
+UI_WEIGHT_NAMES := [?]string{"", "regular", "medium", "semibold", "bold"}
+UI_ALIGN_NAMES := [?]string{"", "start", "center", "end", "stretch", "between"}
+UI_MOTION_NAMES := [?]string{"", "hover", "switch", "slide"}
+UI_NAV_NAMES := [?]string{"", "vertical", "horizontal", "grid"}
+UI_LIVE_NAMES := [?]string{"", "polite", "assertive"}
+UI_ROLE_NAMES := [?]string {
+	"", "button", "link", "heading", "list", "listitem", "tab", "tablist", "tree", "treeitem", "dialog", "status", "region",
+	"navigation", "main", "complementary", "toolbar", "menu", "menuitem", "textbox", "checkbox", "img", "separator", "alert", "log", "group",
+}
+UI_ACTION_KIND_NAMES := [?]string{"core", "native", "intent", "mod"}
+UI_ACTION_INTENT :: u8(2)
+UI_VIEW_KIND_NAMES := [?]string{"", "tab", "doc"}
+// The ui.* constructors that make a node of that kind (ui.slot, ui.use, ui.component and
+// ui.intent are their own).
+UI_NODE_CTORS := [?]uiir.Node_Kind {
+	.Row, .Column, .Stack, .Grid, .Split, .Scroll, .Virtual_List, .Spacer, .Separator, .Text, .Icon, .Badge, .Markdown,
+	.Diff, .Button, .Toggle, .Field, .Menu, .Menu_Item, .Tree, .Tree_Item, .Tabs, .Tab, .Table, .Dialog, .Tooltip,
+	.Focus_Group, .Surface, .Native,
+}
+
+// The host's (src/uilua) side of a VM: what select() reads, where effects go, inspect/restore.
+UI_View_Fn :: #type proc(ud: rawptr, selector: string) -> (json: string, ok: bool)
+UI_Effect_Fn :: #type proc(ud: rawptr, kind, json: string)
+UI_Query_Fn :: #type proc(ud: rawptr, what, arg: string) -> (json: string)
+
+UI_Config :: struct {
+	max_mem_bytes:    int,
+	max_instructions: i64,
+	deadline:         time.Duration,
+	ud:               rawptr,
+	view_fn:          UI_View_Fn,
+	effect_fn:        UI_Effect_Fn,
+	query_fn:         UI_Query_Fn,
+	log_fn:           Log_Fn,
+}
+
+// Load-time registrations (owned strings; provider and file of the module that made them).
+UI_Extend :: struct {
+	slot, component, provider, file: string,
+	order:                           i64,
+	line:                            u32,
+}
+UI_Replace :: struct {
+	target, by, provider, file: string,
+	wrap:                       bool,
+	line:                       u32,
+}
+UI_Command :: struct {
+	id, title, action, provider: string,
+}
+UI_Keybinding :: struct {
+	chord, action, provider: string,
+}
+// A deck.ui.layout or deck.ui.theme registration: its module is "layout:<name>" / "theme:<name>".
+UI_Named :: struct {
+	name, provider, file: string,
+}
+
+UI_VM :: struct {
+	sb:          Sandbox, // first: sandbox_from_state's pointer is the VM's
+	L:           ^State,
+	cfg:         UI_Config,
+	allocator:   mem.Allocator,
+	phase:       UI_Phase,
+	provider:    string, // the module loading now (borrowed for the load)
+	file:        string,
+	extends:     [dynamic]UI_Extend,
+	replaces:    [dynamic]UI_Replace,
+	commands:    [dynamic]UI_Command,
+	keybindings: [dynamic]UI_Keybinding,
+	layouts:     [dynamic]UI_Named, // deck.ui.layout: modules "layout:<name>"
+	themes:      [dynamic]UI_Named, // deck.ui.theme: modules "theme:<id>"
+	oom:         bool, // a call hit the memory cap: the VM is not used again (host calls refuse)
+}
+
+UI_Module_Kind :: enum u8 {None, Component, Theme, Value}
+
+UI_Component_Info :: struct {
+	id, slot:                             string, // owned (allocator given)
+	order:                                i64,
+	has_select, has_render, has_compact:  bool,
+	has_state:                            bool,
+}
+
+// What one render needs to know.
+UI_Render_In :: struct {
+	module:    string, // the component's module (registry key)
+	component: string, // its id (ctx.component)
+	provider:  string,
+	trust:     uiir.Trust,
+	file:      string, // Node.src.file of what it makes
+	profile:   u8,
+	tokens:    [][2]string, // the theme's (sorted by name, unique)
+	original:  bool, // a wrapping replacement: ctx.original is offered
+	state_key: string,
+}
+
+@(private = "file", thread_local)
+ui_vm_live: int
+
+// VMs this thread created and has not destroyed yet (a resource counter for the reload tests;
+// a VM lives on the thread that made it).
+ui_vm_live_count :: proc() -> int {return ui_vm_live}
+
+@(private = "file")
+ui_vm_of :: proc "contextless" (L: ^State) -> ^UI_VM {return (^UI_VM)(sandbox_from_state(L))}
+
+// Helpers the walker and the state code need, in Lua (loaded once per VM, kept in the registry).
+@(private = "file")
+UI_PRELUDE :: `
+local function copy(v, d)
+	if type(v) ~= "table" then return v end
+	if d > 32 then error("ui.state: nested too deeply", 0) end
+	local t = {}
+	for k, x in next, v do t[k] = copy(x, d + 1) end
+	return t
+end
+local h = {}
+function h.state_make(spec, stored, stored_schema)
+	local st = type(spec.state) == "table" and spec.state or {}
+	local s = copy(st.defaults or {}, 0)
+	if stored == nil then return s, nil end
+	local schema = st.schema or 1
+	if stored_schema ~= schema then
+		if type(st.migrate) ~= "function" then
+			return s, "ui.state: saved schema " .. tostring(stored_schema) .. ", component wants " .. tostring(schema) .. " and has no migrate: reset"
+		end
+		local ok, m = pcall(st.migrate, copy(stored, 0), stored_schema)
+		if not ok or type(m) ~= "table" then return s, "ui.state: migrate failed (" .. tostring(m) .. "): reset" end
+		stored = m
+	end
+	for k, v in next, stored do s[k] = copy(v, 0) end
+	return s, nil
+end
+function h.state_pick(spec, s)
+	local st = type(spec.state) == "table" and spec.state or {}
+	local out = {}
+	if type(st.persist) == "table" then
+		for _, k in ipairs(st.persist) do if s[k] ~= nil then out[k] = copy(s[k], 0) end end
+	end
+	return out, st.schema or 1
+end
+function h.flatten(spec, appearance)
+	if type(spec) ~= "table" or type(spec.appearance) ~= "table" then
+		error("a theme returns {id, name, appearance = {dark = tokens, light = tokens}}", 0)
+	end
+	local toks = spec.appearance[appearance]
+	if type(toks) ~= "table" then error("the theme has no " .. appearance .. " appearance", 0) end
+	local out = {}
+	local function walk(prefix, t, d)
+		if d > 4 then error("theme tokens nested too deeply", 0) end
+		for k, v in next, t do
+			local name = prefix .. tostring(k)
+			if type(v) == "table" then walk(name .. ".", v, d + 1)
+			elseif type(v) == "string" or type(v) == "number" then out[#out + 1] = {name, tostring(v)}
+			else error("theme token " .. name .. ": want a string or a table", 0) end
+		end
+	end
+	walk("", toks, 0)
+	table.sort(out, function(a, b) return a[1] < b[1] end)
+	return out
+end
+-- render()'s view of ui.state: reads see the state (nested tables too), writes raise. A rawset
+-- lands on this throwaway proxy only, never the state.
+function h.readonly(t)
+	local p = {}
+	return setmetatable(p, {
+		__index = function(_, k)
+			local v = t[k]
+			if type(v) == "table" then return h.readonly(v) end
+			return v
+		end,
+		__newindex = function() error("ui.state is read-only in render(): change it in an intent", 2) end,
+		__len = function() return #t end,
+		__pairs = function()
+			return function(_, k)
+				local nk, nv = next(t, k)
+				if type(nv) == "table" then nv = h.readonly(nv) end
+				return nk, nv
+			end, p, nil
+		end,
+		__metatable = false,
+	})
+end
+return h
+`
+
+@(private = "file")
+ui_caller_line :: proc "contextless" (L: ^State) -> i64 {
+	ar: Debug
+	if lua_getstack(L, 1, &ar) != 0 && lua_getinfo(L, "l", &ar) != 0 do return i64(max(ar.currentline, 0))
+	return 0
+}
+
+// Raises msg (formatted into a stack buffer first: lua_error does not return).
+@(private = "file")
+ui_raise :: proc "contextless" (L: ^State, format: string, args: ..any) -> c.int {
+	context = runtime.default_context()
+	buf: [512]u8
+	s := fmt.bprintf(buf[:], format, ..args)
+	lua_push_odin_string(L, s)
+	return lua_error(L)
+}
+
+@(private = "file")
+ui_check_budget :: proc "contextless" (L: ^State) {
+	sb := sandbox_from_state(L)
+	if sb == nil do return
+	if reason := check_budget(L, sb, 0); reason != nil {
+		lua_pushstring(L, reason)
+		lua_error(L)
+	}
+}
+
+// t[key] = v without metamethods (v on the top, popped).
+@(private = "file")
+ui_rawset_str :: proc "contextless" (L: ^State, t: c.int, key: cstring) {
+	t := lua_absindex(L, t) // the table, counted with the value on the top
+	lua_pushstring(L, key)
+	lua_pushvalue(L, -2)
+	lua_rawset(L, t)
+	lua_pop(L, 1)
+}
+
+// Pushes t[name] without metamethods; returns its type.
+@(private = "file")
+ui_field :: proc "contextless" (L: ^State, t: c.int, name: cstring) -> c.int {
+	t := lua_absindex(L, t)
+	lua_pushstring(L, name)
+	return lua_rawget(L, t)
+}
+
+// ---- constructors ----
+
+// ui.<kind>(props | text): props.t = kind, props._line = the caller's line.
+@(private = "file")
+ui_ctor_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	tbl: c.int
+	switch lua_type(L, 1) {
+	case LUA_TTABLE:
+		tbl = 1
+	case LUA_TNONE, LUA_TNIL:
+		lua_createtable(L, 0, 2)
+		tbl = lua_gettop(L)
+	case LUA_TSTRING, LUA_TNUMBER:
+		lua_createtable(L, 1, 2)
+		lua_pushvalue(L, 1)
+		lua_rawseti(L, -2, 1)
+		tbl = lua_gettop(L)
+	case:
+		return ui_raise(L, "ui constructor: want a table of props")
+	}
+	lua_pushvalue(L, lua_upvalueindex(1))
+	ui_rawset_str(L, tbl, "t")
+	if line := ui_caller_line(L); line > 0 {
+		lua_pushinteger(L, line)
+		ui_rawset_str(L, tbl, "_line")
+	}
+	lua_pushvalue(L, tbl)
+	return 1
+}
+
+// ui.slot(id, {fallback = node}?)
+@(private = "file")
+ui_slot_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	if lua_type(L, 1) != LUA_TSTRING do return ui_raise(L, "ui.slot: want a slot id string")
+	if lua_type(L, 2) == LUA_TTABLE {
+		lua_pushvalue(L, 2)
+	} else {
+		lua_createtable(L, 0, 3)
+	}
+	tbl := lua_gettop(L)
+	lua_pushstring(L, "slot")
+	ui_rawset_str(L, tbl, "t")
+	lua_pushvalue(L, 1)
+	ui_rawset_str(L, tbl, "slot")
+	if line := ui_caller_line(L); line > 0 {
+		lua_pushinteger(L, line)
+		ui_rawset_str(L, tbl, "_line")
+	}
+	return 1
+}
+
+// ui.use(component_id, {key = …}?): the component, composed in place.
+@(private = "file")
+ui_use_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	if lua_type(L, 1) != LUA_TSTRING do return ui_raise(L, "ui.use: want a component id string")
+	if lua_type(L, 2) == LUA_TTABLE {
+		lua_pushvalue(L, 2)
+	} else {
+		lua_createtable(L, 0, 3)
+	}
+	tbl := lua_gettop(L)
+	lua_pushstring(L, "use")
+	ui_rawset_str(L, tbl, "t")
+	lua_pushvalue(L, 1)
+	ui_rawset_str(L, tbl, "id")
+	if line := ui_caller_line(L); line > 0 {
+		lua_pushinteger(L, line)
+		ui_rawset_str(L, tbl, "_line")
+	}
+	return 1
+}
+
+// ui.component{...}: a module's definition (t = "component").
+@(private = "file")
+ui_component_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	if lua_type(L, 1) != LUA_TTABLE do return ui_raise(L, "ui.component: want a table {id?, slot?, select?, render, state?, intents?, compact?}")
+	lua_pushstring(L, "component")
+	ui_rawset_str(L, 1, "t")
+	if line := ui_caller_line(L); line > 0 {
+		lua_pushinteger(L, line)
+		ui_rawset_str(L, 1, "_line")
+	}
+	lua_pushvalue(L, 1)
+	return 1
+}
+
+// ui.intent(name, args?) / deck.act(id, args?): an Action {action, args, kind} (upvalue 1: kind).
+@(private = "file")
+ui_action_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	if lua_type(L, 1) != LUA_TSTRING do return ui_raise(L, "an action needs an id string")
+	if lua_type(L, 2) != LUA_TNONE && lua_type(L, 2) != LUA_TNIL && lua_type(L, 2) != LUA_TTABLE {
+		return ui_raise(L, "an action's args must be a table")
+	}
+	has_args := lua_type(L, 2) == LUA_TTABLE
+	lua_createtable(L, 0, 3)
+	tbl := lua_gettop(L)
+	lua_pushvalue(L, 1)
+	ui_rawset_str(L, tbl, "action")
+	if has_args {
+		lua_pushvalue(L, 2)
+		ui_rawset_str(L, tbl, "args")
+	}
+	lua_pushvalue(L, lua_upvalueindex(1))
+	ui_rawset_str(L, tbl, "kind")
+	return 1
+}
+
+// ctx.original(): the wrapped component, composed in place.
+@(private = "file")
+ui_original_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	lua_createtable(L, 0, 2)
+	lua_pushstring(L, "original")
+	ui_rawset_str(L, -2, "t")
+	return 1
+}
+
+// ---- side effects (only in .Intent) ----
+
+@(private = "file")
+ui_effects_refused :: proc "contextless" (L: ^State, what: string) {
+	vm := ui_vm_of(L)
+	if vm.phase != .Intent {
+		ui_raise(L, "%s: side effects are disabled in %s (only an intent may act)", what, UI_PHASE_NAMES[vm.phase])
+	}
+}
+
+// Encodes arg 1 to JSON and hands it to the host as an effect of kind (upvalue 1).
+@(private = "file")
+ui_effect_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_vm_of(L)
+	kind, _ := lua_to_odin_string(L, lua_upvalueindex(1))
+	ui_effects_refused(L, kind)
+	if lua_type(L, 1) != LUA_TTABLE do return ui_raise(L, "%s: want a table", kind)
+	context = runtime.default_context()
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil do return ui_raise(L, "%s: out of host memory", kind)
+	a := virtual.arena_allocator(&arena)
+	b := strings.builder_make(a)
+	seen := make(map[rawptr]bool, 8, a)
+	if e := lua_to_json(L, 1, &b, 1, &seen, MAX_JSON_BYTES, a); e != "" {
+		buf: [256]u8
+		msg := fmt.bprintf(buf[:], "%s: %s", kind, e)
+		virtual.arena_destroy(&arena)
+		lua_push_odin_string(L, msg)
+		return lua_error(L)
+	}
+	if vm.cfg.effect_fn != nil do vm.cfg.effect_fn(vm.cfg.ud, kind, strings.to_string(b))
+	virtual.arena_destroy(&arena)
+	return 0
+}
+
+// deck.timer.after(ms, intent_name): an effect {ms, intent}.
+@(private = "file")
+ui_timer_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_vm_of(L)
+	ui_effects_refused(L, "deck.timer.after")
+	if lua_type(L, 1) != LUA_TNUMBER || lua_type(L, 2) != LUA_TSTRING do return ui_raise(L, "deck.timer.after: want (ms, intent name)")
+	context = runtime.default_context()
+	name, _ := lua_to_odin_string(L, 2)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"ms":%d,"intent":`, lua_tointegerx(L, 1, nil))
+	write_json_string(&b, name)
+	strings.write_byte(&b, '}')
+	if vm.cfg.effect_fn != nil do vm.cfg.effect_fn(vm.cfg.ud, "timer", strings.to_string(b))
+	return 0
+}
+
+// ---- load-time registrations ----
+
+@(private = "file")
+ui_load_only :: proc "contextless" (L: ^State, what: string) -> ^UI_VM {
+	vm := ui_vm_of(L)
+	if vm.phase != .Load do ui_raise(L, "%s can only be called while the package loads", what)
+	return vm
+}
+
+@(private = "file")
+ui_arg_str :: proc "contextless" (L: ^State, i: c.int, what: string) -> string {
+	s, ok := lua_to_odin_string(L, i)
+	if !ok || len(s) == 0 || len(s) > 256 do ui_raise(L, "%s: argument %d must be a non-empty string", what, i)
+	return s
+}
+
+@(private = "file")
+ui_extend_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_load_only(L, "deck.ui.extend")
+	if len(vm.extends) >= UI_MAX_EXTENDS do return ui_raise(L, "deck.ui.extend: too many (over %d)", UI_MAX_EXTENDS)
+	slot := ui_arg_str(L, 1, "deck.ui.extend")
+	comp := ui_arg_str(L, 2, "deck.ui.extend")
+	order: i64
+	if lua_type(L, 3) == LUA_TTABLE {
+		if ui_field(L, 3, "order") == LUA_TNUMBER do order = lua_tointegerx(L, -1, nil)
+		lua_pop(L, 1)
+	}
+	context = runtime.default_context()
+	context.allocator = vm.allocator
+	append(&vm.extends, UI_Extend{strings.clone(slot), strings.clone(comp), strings.clone(vm.provider), strings.clone(vm.file), order, u32(ui_caller_line(L))})
+	return 0
+}
+
+@(private = "file")
+ui_replace_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_load_only(L, "deck.ui.replace")
+	if len(vm.replaces) >= UI_MAX_REPLACES do return ui_raise(L, "deck.ui.replace: too many (over %d)", UI_MAX_REPLACES)
+	target := ui_arg_str(L, 1, "deck.ui.replace")
+	by := ui_arg_str(L, 2, "deck.ui.replace")
+	wrap := false
+	if lua_type(L, 3) == LUA_TTABLE {
+		ui_field(L, 3, "wrap")
+		wrap = lua_toboolean(L, -1) != 0
+		lua_pop(L, 1)
+	}
+	context = runtime.default_context()
+	context.allocator = vm.allocator
+	append(&vm.replaces, UI_Replace{strings.clone(target), strings.clone(by), strings.clone(vm.provider), strings.clone(vm.file), wrap, u32(ui_caller_line(L))})
+	return 0
+}
+
+// deck.ui.layout(name, render_fn | ui.component{...}): a root the user may pick.
+@(private = "file")
+ui_layout_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_load_only(L, "deck.ui.layout")
+	if len(vm.layouts) >= UI_MAX_LAYOUTS do return ui_raise(L, "deck.ui.layout: too many (over %d)", UI_MAX_LAYOUTS)
+	name := ui_arg_str(L, 1, "deck.ui.layout")
+	context = runtime.default_context()
+	module := fmt.tprintf("layout:%s", name)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+	lua_push_odin_string(L, module)
+	switch lua_type(L, 2) {
+	case LUA_TFUNCTION:
+		lua_createtable(L, 0, 3)
+		lua_pushstring(L, "component")
+		ui_rawset_str(L, -2, "t")
+		lua_pushvalue(L, 2)
+		ui_rawset_str(L, -2, "render")
+	case LUA_TTABLE:
+		lua_pushvalue(L, 2)
+	case:
+		return ui_raise(L, "deck.ui.layout: want (name, render function or ui.component{})")
+	}
+	lua_rawset(L, -3)
+	lua_pop(L, 1)
+	context.allocator = vm.allocator
+	append(&vm.layouts, UI_Named{strings.clone(name), strings.clone(vm.provider), strings.clone(vm.file)})
+	return 0
+}
+
+// deck.ui.theme(id, {name?, appearance = {dark = …, light = …}})
+@(private = "file")
+ui_theme_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_load_only(L, "deck.ui.theme")
+	if len(vm.themes) >= UI_MAX_THEMES do return ui_raise(L, "deck.ui.theme: too many (over %d)", UI_MAX_THEMES)
+	id := ui_arg_str(L, 1, "deck.ui.theme")
+	if lua_type(L, 2) != LUA_TTABLE do return ui_raise(L, "deck.ui.theme: want (id, {appearance = {dark = tokens, light = tokens}})")
+	context = runtime.default_context()
+	lua_pushvalue(L, 1)
+	ui_rawset_str(L, 2, "id")
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+	lua_push_odin_string(L, fmt.tprintf("theme:%s", id))
+	lua_pushvalue(L, 2)
+	lua_rawset(L, -3)
+	lua_pop(L, 1)
+	context.allocator = vm.allocator
+	append(&vm.themes, UI_Named{strings.clone(id), strings.clone(vm.provider), strings.clone(vm.file)})
+	return 0
+}
+
+// deck.ui.command(id, {title, action?})
+@(private = "file")
+ui_command_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_load_only(L, "deck.ui.command")
+	if len(vm.commands) >= UI_MAX_COMMANDS do return ui_raise(L, "deck.ui.command: too many (over %d)", UI_MAX_COMMANDS)
+	id := ui_arg_str(L, 1, "deck.ui.command")
+	title, action: string
+	if lua_type(L, 2) == LUA_TTABLE {
+		if ui_field(L, 2, "title") == LUA_TSTRING do title, _ = lua_to_odin_string(L, -1)
+		lua_pop(L, 1)
+		if ui_field(L, 2, "action") == LUA_TSTRING do action, _ = lua_to_odin_string(L, -1)
+		lua_pop(L, 1)
+	}
+	if title == "" do title = id
+	if action == "" do action = id
+	context = runtime.default_context()
+	context.allocator = vm.allocator
+	append(&vm.commands, UI_Command{strings.clone(id), strings.clone(title), strings.clone(action), strings.clone(vm.provider)})
+	return 0
+}
+
+@(private = "file")
+ui_keybinding_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_load_only(L, "deck.ui.keybinding")
+	if len(vm.keybindings) >= UI_MAX_KEYBINDINGS do return ui_raise(L, "deck.ui.keybinding: too many (over %d)", UI_MAX_KEYBINDINGS)
+	chord := ui_arg_str(L, 1, "deck.ui.keybinding")
+	action := ui_arg_str(L, 2, "deck.ui.keybinding")
+	context = runtime.default_context()
+	context.allocator = vm.allocator
+	append(&vm.keybindings, UI_Keybinding{strings.clone(chord), strings.clone(action), strings.clone(vm.provider)})
+	return 0
+}
+
+// deck.ui.inspect(node_key | component_id) -> {id, component, provider, source, bounds, focus,
+// overflow, generation, diag} or nil. Read-only, but not in select/render (they stay pure).
+@(private = "file")
+ui_inspect_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_vm_of(L)
+	if vm.phase == .Select || vm.phase == .Render do return ui_raise(L, "deck.ui.inspect: not in %s (it must stay pure)", UI_PHASE_NAMES[vm.phase])
+	q := ui_arg_str(L, 1, "deck.ui.inspect")
+	if vm.cfg.query_fn == nil {
+		lua_pushnil(L)
+		return 1
+	}
+	context = runtime.default_context()
+	text := vm.cfg.query_fn(vm.cfg.ud, "inspect", q)
+	if !ui_push_json(L, text) do lua_pushnil(L)
+	return 1
+}
+
+// deck.ui.restore(component_id): drop its override or replacement (an intent's side effect).
+@(private = "file")
+ui_restore_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_vm_of(L)
+	ui_effects_refused(L, "deck.ui.restore")
+	id := ui_arg_str(L, 1, "deck.ui.restore")
+	context = runtime.default_context()
+	if vm.cfg.query_fn != nil do vm.cfg.query_fn(vm.cfg.ud, "restore", id)
+	return 0
+}
+
+// deck.actions.list() -> {{id, title, action}} (the package's deck.ui.command registrations)
+@(private = "file")
+ui_actions_list_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_vm_of(L)
+	lua_createtable(L, c.int(len(vm.commands)), 0)
+	for cmd, i in vm.commands {
+		lua_createtable(L, 0, 3)
+		lua_push_odin_string(L, cmd.id)
+		ui_rawset_str(L, -2, "id")
+		lua_push_odin_string(L, cmd.title)
+		ui_rawset_str(L, -2, "title")
+		lua_push_odin_string(L, cmd.action)
+		ui_rawset_str(L, -2, "action")
+		lua_rawseti(L, -2, i64(i + 1))
+	}
+	return 1
+}
+
+@(private = "file")
+ui_actions_applicable_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	s, ok := lua_to_odin_string(L, 1)
+	lua_pushboolean(L, ok && len(s) > 0 ? 1 : 0)
+	return 1
+}
+
+// ---- deck.view (select's argument) ----
+
+// __index of a view proxy: the selector's JSON from the host (which records the access: the
+// dependency set), decoded once and cached in upvalue 1.
+@(private = "file")
+ui_view_index_cb :: proc "c" (L: ^State) -> c.int {
+	ui_check_budget(L)
+	vm := ui_vm_of(L)
+	if lua_type(L, 2) != LUA_TSTRING {
+		lua_pushnil(L)
+		return 1
+	}
+	lua_pushvalue(L, 2)
+	if lua_rawget(L, lua_upvalueindex(1)) != LUA_TNIL do return 1
+	lua_pop(L, 1)
+	key, _ := lua_to_odin_string(L, 2)
+	if vm.cfg.view_fn == nil {
+		lua_pushnil(L)
+		return 1
+	}
+	context = runtime.default_context()
+	text, ok := vm.cfg.view_fn(vm.cfg.ud, key)
+	if !ok {
+		lua_pushnil(L)
+		return 1
+	}
+	if !ui_push_json(L, text) do return ui_raise(L, "deck.view.%s: the selector's JSON does not decode", key)
+	lua_pushvalue(L, 2)
+	lua_pushvalue(L, -2)
+	lua_rawset(L, lua_upvalueindex(1))
+	return 1
+}
+
+@(private = "file")
+ui_push_json_cb :: proc "c" (L: ^State) -> c.int {
+	context = runtime.default_context()
+	vp := (^json.Value)(lua_topointer(L, 1))
+	if err := json_to_lua(L, vp^, 0); err != "" {
+		lua_push_odin_string(L, err)
+		return lua_error(L)
+	}
+	return 1
+}
+
+// Pushes text decoded (false: nothing pushed). Host memory is freed before any Lua error.
+@(private = "file")
+ui_push_json :: proc(L: ^State, text: string) -> bool {
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil do return false
+	v, perr := jg.parse_string(text, .JSON, true, virtual.arena_allocator(&arena))
+	if perr != nil {
+		virtual.arena_destroy(&arena)
+		return false
+	}
+	lua_pushcfunction(L, ui_push_json_cb)
+	lua_pushlightuserdata(L, &v)
+	st := lua_pcall(L, 1, 1, 0)
+	virtual.arena_destroy(&arena)
+	if st != LUA_OK {
+		lua_pop(L, 1)
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+ui_setup_cb :: proc "c" (L: ^State) -> c.int {
+	context = runtime.default_context()
+	open_safe_libs(L)
+	lua_createtable(L, 0, 16)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+	lua_createtable(L, 0, 16)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
+	pre := UI_PRELUDE
+	if luaL_loadbufferx(L, raw_data(pre), c.size_t(len(pre)), "@ui_prelude", "t") != LUA_OK do return lua_error(L)
+	lua_pcall(L, 0, 1, 0)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_HELPERS)
+
+	// ui
+	lua_createtable(L, 0, 40)
+	ui_backing := lua_gettop(L)
+	for k in UI_NODE_CTORS {
+		name := uiir.NODE_KIND_NAMES[k]
+		lua_push_odin_string(L, name)
+		lua_pushcclosure(L, ui_ctor_cb, 1)
+		lua_setfield(L, ui_backing, strings.clone_to_cstring(name, context.temp_allocator))
+	}
+	lua_pushcfunction(L, ui_slot_cb)
+	lua_setfield(L, ui_backing, "slot")
+	lua_pushcfunction(L, ui_use_cb)
+	lua_setfield(L, ui_backing, "use")
+	lua_pushcfunction(L, ui_component_cb)
+	lua_setfield(L, ui_backing, "component")
+	lua_pushstring(L, "intent")
+	lua_pushcclosure(L, ui_action_cb, 1)
+	lua_setfield(L, ui_backing, "intent")
+	lua_pushinteger(L, uiir.API_REVISION)
+	lua_setfield(L, ui_backing, "api")
+	lua_createtable(L, 0, 0) // ui.tokens: filled by ui_vm_set_tokens
+	lua_setfield(L, ui_backing, "tokens")
+	lua_pushvalue(L, ui_backing)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_BACKING)
+
+	// deck
+	lua_createtable(L, 0, 8)
+	deck := lua_gettop(L)
+	lua_pushcfunction(L, deck_log_cb)
+	lua_setfield(L, deck, "log")
+	lua_pushstring(L, "core")
+	lua_pushcclosure(L, ui_action_cb, 1)
+	lua_setfield(L, deck, "act")
+	lua_pushstring(L, "deck.exec")
+	lua_pushcclosure(L, ui_effect_cb, 1)
+	lua_setfield(L, deck, "exec")
+
+	lua_createtable(L, 0, 3) // deck.actions
+	lua_pushstring(L, "deck.actions.dispatch")
+	lua_pushcclosure(L, ui_effect_cb, 1)
+	lua_setfield(L, -2, "dispatch")
+	lua_pushcfunction(L, ui_actions_list_cb)
+	lua_setfield(L, -2, "list")
+	lua_pushcfunction(L, ui_actions_applicable_cb)
+	lua_setfield(L, -2, "applicable")
+	ui_proxy(L)
+	lua_setfield(L, deck, "actions")
+
+	lua_createtable(L, 0, 1) // deck.timer
+	lua_pushcfunction(L, ui_timer_cb)
+	lua_setfield(L, -2, "after")
+	ui_proxy(L)
+	lua_setfield(L, deck, "timer")
+
+	lua_createtable(L, 0, 10) // deck.ui
+	lua_pushinteger(L, uiir.API_REVISION)
+	lua_setfield(L, -2, "api")
+	lua_pushcfunction(L, ui_extend_cb)
+	lua_setfield(L, -2, "extend")
+	lua_pushcfunction(L, ui_replace_cb)
+	lua_setfield(L, -2, "replace")
+	lua_pushcfunction(L, ui_layout_cb)
+	lua_setfield(L, -2, "layout")
+	lua_pushcfunction(L, ui_theme_cb)
+	lua_setfield(L, -2, "theme")
+	lua_pushcfunction(L, ui_command_cb)
+	lua_setfield(L, -2, "command")
+	lua_pushcfunction(L, ui_keybinding_cb)
+	lua_setfield(L, -2, "keybinding")
+	lua_pushcfunction(L, ui_inspect_cb)
+	lua_setfield(L, -2, "inspect")
+	lua_pushcfunction(L, ui_restore_cb)
+	lua_setfield(L, -2, "restore")
+	ui_proxy(L)
+	lua_setfield(L, deck, "ui")
+
+	// What a module sees (ui_vm_load gives each its own _ENV reading through this): the safe
+	// base functions, the standard libraries, ui and deck. Everything shared is frozen: a
+	// userdata proxy (no rawset reaches it, its metatable is protected), so no module can
+	// change what another module (or a bundled component) calls. The real globals (the
+	// prelude's) are never reachable from a module; neither is `load` (it would run a chunk there).
+	lua_createtable(L, 0, 32)
+	base := lua_gettop(L)
+	for name in ([]cstring{
+		"assert", "error", "ipairs", "next", "pairs", "pcall", "print", "rawequal", "rawget", "rawlen", "rawset",
+		"select", "setmetatable", "getmetatable", "tonumber", "tostring", "type", "xpcall", "_VERSION",
+	}) {
+		lua_getglobal(L, name)
+		lua_setfield(L, base, name)
+	}
+	for name in ([]cstring{"string", "table", "math", "utf8", "coroutine"}) {
+		lua_getglobal(L, name)
+		ui_proxy(L)
+		lua_setfield(L, base, name)
+	}
+	lua_pushvalue(L, ui_backing)
+	ui_proxy(L)
+	lua_setfield(L, base, "ui")
+	lua_pushvalue(L, deck)
+	ui_proxy(L)
+	lua_setfield(L, base, "deck")
+	lua_pushvalue(L, base)
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_BASE)
+	lua_createtable(L, 0, 2)
+	lua_pushvalue(L, base)
+	lua_setfield(L, -2, "__index")
+	lua_pushboolean(L, 0)
+	lua_setfield(L, -2, "__metatable")
+	lua_setfield(L, LUA_REGISTRYINDEX, UI_REG_ENV_MT)
+	// ("").rep reads the real string table: getmetatable("") must not hand it out
+	lua_pushstring(L, "")
+	if lua_getmetatable(L, -1) != 0 {
+		lua_pushboolean(L, 0)
+		lua_setfield(L, -2, "__metatable")
+	}
+	lua_settop(L, 0)
+	return 0
+}
+
+// Replaces the table on the top with a read-only proxy of it: a userdata (rawset refuses it)
+// whose protected metatable reads through to the table and refuses writes.
+@(private = "file")
+ui_proxy :: proc "contextless" (L: ^State) {
+	t := lua_absindex(L, -1)
+	lua_newuserdatauv(L, 0, 0)
+	lua_createtable(L, 0, 3)
+	lua_pushvalue(L, t)
+	lua_setfield(L, -2, "__index")
+	lua_pushcfunction(L, ui_readonly_newindex)
+	lua_setfield(L, -2, "__newindex")
+	lua_pushboolean(L, 0)
+	lua_setfield(L, -2, "__metatable")
+	lua_setmetatable(L, -2)
+	lua_remove(L, t)
+}
+
+@(private = "file")
+ui_readonly_newindex :: proc "c" (L: ^State) -> c.int {
+	lua_pushstring(L, "read-only: ui, deck and the standard libraries cannot be changed")
+	return lua_error(L)
+}
+
+// ---- lifecycle ----
+
+ui_vm_create :: proc(cfg: UI_Config, allocator := context.allocator) -> (vm: ^UI_VM, err: string) {
+	vm = new(UI_VM, allocator)
+	vm.allocator = allocator
+	vm.cfg = cfg
+	if vm.cfg.max_mem_bytes <= 0 do vm.cfg.max_mem_bytes = UI_DEFAULT_MAX_MEM
+	if vm.cfg.max_instructions <= 0 do vm.cfg.max_instructions = UI_DEFAULT_MAX_INSTRUCTIONS
+	if vm.cfg.deadline <= 0 do vm.cfg.deadline = UI_DEFAULT_DEADLINE
+	vm.sb.cfg = Config {
+		max_mem_bytes    = vm.cfg.max_mem_bytes,
+		max_instructions = vm.cfg.max_instructions,
+		deadline         = vm.cfg.deadline,
+		log_fn           = cfg.log_fn,
+		log_ud           = cfg.ud,
+	}
+	vm.sb.started = time.tick_now()
+	vm.extends = make([dynamic]UI_Extend, allocator)
+	vm.replaces = make([dynamic]UI_Replace, allocator)
+	vm.commands = make([dynamic]UI_Command, allocator)
+	vm.keybindings = make([dynamic]UI_Keybinding, allocator)
+	vm.layouts = make([dynamic]UI_Named, allocator)
+	vm.themes = make([dynamic]UI_Named, allocator)
+	vm.L = lua_newstate(lua_alloc_cb, &vm.sb)
+	ui_vm_live += 1
+	if vm.L == nil {
+		ui_vm_destroy(vm)
+		return nil, strings.clone("failed to create Lua state", allocator)
+	}
+	lua_pushcfunction(vm.L, ui_setup_cb)
+	if st := lua_pcall(vm.L, 0, 0, 0); st != LUA_OK || vm.sb.mem_exceeded {
+		msg := "failed to initialize the UI sandbox"
+		if s, ok := lua_to_odin_string(vm.L, -1); ok && len(s) > 0 do msg = s
+		err = strings.clone(msg, allocator)
+		ui_vm_destroy(vm)
+		return nil, err
+	}
+	return vm, ""
+}
+
+ui_vm_destroy :: proc(vm: ^UI_VM) {
+	if vm == nil do return
+	if vm.L != nil do lua_close(vm.L)
+	context.allocator = vm.allocator
+	for e in vm.extends {delete(e.slot); delete(e.component); delete(e.provider); delete(e.file)}
+	for r in vm.replaces {delete(r.target); delete(r.by); delete(r.provider); delete(r.file)}
+	for m in vm.commands {delete(m.id); delete(m.title); delete(m.action); delete(m.provider)}
+	for k in vm.keybindings {delete(k.chord); delete(k.action); delete(k.provider)}
+	for n in vm.layouts {delete(n.name); delete(n.provider); delete(n.file)}
+	for n in vm.themes {delete(n.name); delete(n.provider); delete(n.file)}
+	delete(vm.extends)
+	delete(vm.replaces)
+	delete(vm.commands)
+	delete(vm.keybindings)
+	delete(vm.layouts)
+	delete(vm.themes)
+	free(vm)
+	ui_vm_live -= 1
+}
+
+@(private = "file")
+ui_budget_start :: proc(vm: ^UI_VM, phase: UI_Phase) {
+	vm.phase = phase
+	vm.sb.instructions = 0
+	vm.sb.budget_exceeded = false
+	vm.sb.budget_reason = ""
+	vm.sb.mem_exceeded = false
+	vm.sb.started = time.tick_now()
+	lua_sethook(vm.L, hook_cb, LUA_MASKCOUNT, HOOK_STEP)
+}
+
+// The error of a failed lua_pcall (temp allocator), from the top of the stack.
+@(private = "file")
+ui_call_error :: proc(vm: ^UI_VM, st: c.int) -> string {
+	if vm.sb.budget_exceeded do return vm.sb.budget_reason != "" ? vm.sb.budget_reason : "instruction budget exceeded"
+	if st == LUA_ERRMEM || vm.sb.mem_exceeded do return "memory limit exceeded"
+	if s, ok := lua_to_odin_string(vm.L, -1); ok && len(s) > 0 do return strings.clone(s, context.temp_allocator)
+	return "Lua error"
+}
+
+// A call failed: Lua raised, a budget ran out, or it hit the memory cap (even one a pcall in
+// the module swallowed: the VM is then at its cap, so it is not used again).
+@(private = "file")
+ui_failed :: proc(vm: ^UI_VM, st: c.int) -> bool {
+	if vm.sb.mem_exceeded || st == LUA_ERRMEM do vm.oom = true
+	return st != LUA_OK || vm.sb.budget_exceeded || vm.oom
+}
+
+UI_OOM :: "memory limit exceeded (this VM is not used again)"
+
+// Loads module (a text chunk named "@<file>", so errors say file:line) in .Load and keeps what
+// it returns. err: "" or the reason (allocator's).
+ui_vm_load :: proc(vm: ^UI_VM, module, source, provider, file: string, allocator := context.allocator) -> (err: string) {
+	L := vm.L
+	top := lua_gettop(L)
+	defer {lua_settop(L, top); vm.phase = .Idle; vm.provider, vm.file = "", ""}
+	if len(source) > 0 && source[0] == 0x1b do return strings.clone("binary bytecode chunks are not allowed in sandbox", allocator)
+	if len(source) > UI_MAX_MODULE_BYTES do return fmt.aprintf("%s: over %d bytes", file, UI_MAX_MODULE_BYTES, allocator = allocator)
+	if vm.oom do return strings.clone(UI_OOM, allocator)
+	vm.provider, vm.file = provider, file
+	cname := strings.clone_to_cstring(fmt.tprintf("@%s", file), context.temp_allocator)
+	ui_budget_start(vm, .Load)
+	if st := luaL_loadbufferx(L, len(source) > 0 ? raw_data(source) : nil, c.size_t(len(source)), cname, "t"); st != LUA_OK {
+		return strings.clone(ui_call_error(vm, st), allocator)
+	}
+	// its own _ENV: globals it sets are its own (_G is that table); reads go through the frozen base
+	lua_createtable(L, 0, 4)
+	lua_pushvalue(L, -1)
+	lua_setfield(L, -2, "_G")
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_ENV_MT)
+	lua_setmetatable(L, -2)
+	if lua_setupvalue(L, -2, 1) == nil do lua_pop(L, 1)
+	if st := lua_pcall(L, 0, 1, 0); ui_failed(vm, st) {
+		return strings.clone(ui_call_error(vm, st), allocator)
+	}
+	if lua_type(L, -1) == LUA_TNIL do return fmt.aprintf("%s: a ui module must return a value (ui.component{{...}} or a theme)", file, allocator = allocator)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+	lua_push_odin_string(L, module)
+	lua_pushvalue(L, -3)
+	lua_rawset(L, -3)
+	return ""
+}
+
+// Pushes registry mods[module]; returns its type.
+@(private = "file")
+ui_push_module :: proc(L: ^State, module: string) -> c.int {
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+	lua_push_odin_string(L, module)
+	t := lua_rawget(L, -2)
+	lua_remove(L, -2)
+	return t
+}
+
+ui_vm_module_kind :: proc(vm: ^UI_VM, module: string) -> UI_Module_Kind {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+	lua_push_odin_string(L, module)
+	switch lua_rawget(L, -2) {
+	case LUA_TNIL, LUA_TNONE:
+		return .None
+	case LUA_TTABLE:
+		if ui_field(L, -1, "t") == LUA_TSTRING {
+			if s, _ := lua_to_odin_string(L, -1); s == "component" do return .Component
+		}
+		lua_pop(L, 1)
+		if ui_field(L, -1, "appearance") == LUA_TTABLE do return .Theme
+	}
+	return .Value
+}
+
+ui_vm_component_info :: proc(vm: ^UI_VM, module: string, allocator := context.allocator) -> (info: UI_Component_Info, ok: bool) {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+	lua_push_odin_string(L, module)
+	if lua_rawget(L, -2) != LUA_TTABLE do return {}, false
+	spec := lua_gettop(L)
+	if ui_field(L, spec, "id") == LUA_TSTRING {s, _ := lua_to_odin_string(L, -1); info.id = strings.clone(s, allocator)}
+	lua_pop(L, 1)
+	if ui_field(L, spec, "slot") == LUA_TSTRING {s, _ := lua_to_odin_string(L, -1); info.slot = strings.clone(s, allocator)}
+	lua_pop(L, 1)
+	if ui_field(L, spec, "order") == LUA_TNUMBER do info.order = lua_tointegerx(L, -1, nil)
+	lua_pop(L, 1)
+	info.has_select = ui_field(L, spec, "select") == LUA_TFUNCTION
+	lua_pop(L, 1)
+	info.has_render = ui_field(L, spec, "render") == LUA_TFUNCTION
+	lua_pop(L, 1)
+	info.has_compact = ui_field(L, spec, "compact") == LUA_TFUNCTION
+	lua_pop(L, 1)
+	info.has_state = ui_field(L, spec, "state") == LUA_TTABLE
+	lua_pop(L, 1)
+	return info, true
+}
+
+// A module's field (a table's, read raw): an integer / a string (allocator's).
+ui_vm_module_int :: proc(vm: ^UI_VM, module, field: string) -> (v: i64, ok: bool) {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	if ui_push_module(L, module) != LUA_TTABLE do return 0, false
+	lua_push_odin_string(L, field)
+	if lua_rawget(L, -2) != LUA_TNUMBER || lua_isinteger(L, -1) == 0 do return 0, false
+	return lua_tointegerx(L, -1, nil), true
+}
+
+ui_vm_module_str :: proc(vm: ^UI_VM, module, field: string, allocator := context.allocator) -> (v: string, ok: bool) {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	if ui_push_module(L, module) != LUA_TTABLE do return "", false
+	lua_push_odin_string(L, field)
+	if lua_rawget(L, -2) != LUA_TSTRING do return "", false
+	s, _ := lua_to_odin_string(L, -1)
+	return strings.clone(s, allocator), true
+}
+
+// A module's field that is an array of strings (api.lua's lists), allocator's.
+ui_vm_module_strings :: proc(vm: ^UI_VM, module, field: string, allocator := context.allocator) -> (out: []string, ok: bool) {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	if ui_push_module(L, module) != LUA_TTABLE do return nil, false
+	lua_push_odin_string(L, field)
+	if lua_rawget(L, -2) != LUA_TTABLE do return nil, false
+	n := int(lua_rawlen(L, -1))
+	out = make([]string, n, allocator)
+	for i in 0 ..< n {
+		lua_rawgeti(L, -1, i64(i + 1))
+		s, _ := lua_to_odin_string(L, -1)
+		out[i] = strings.clone(s, allocator)
+		lua_pop(L, 1)
+	}
+	return out, true
+}
+
+ui_vm_component_info_free :: proc(info: ^UI_Component_Info, allocator := context.allocator) {
+	delete(info.id, allocator)
+	delete(info.slot, allocator)
+	info^ = {}
+}
+
+// ui.tokens = {name = name, …}: the names a component may use (values stay in the host).
+ui_vm_set_tokens :: proc(vm: ^UI_VM, tokens: [][2]string) {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	lua_createtable(L, 0, c.int(len(tokens)))
+	for t in tokens {
+		lua_push_odin_string(L, t[0])
+		lua_push_odin_string(L, t[0])
+		lua_rawset(L, -3)
+	}
+	ui_proxy(L)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_BACKING)
+	lua_pushstring(L, "tokens")
+	lua_pushvalue(L, -3)
+	lua_rawset(L, -3)
+}
+
+// A theme module's tokens in one appearance ("dark" | "light"), flattened ("term.ansi.1") and
+// sorted (allocator's; free with ui_vm_tokens_free).
+ui_vm_theme_tokens :: proc(vm: ^UI_VM, module, appearance: string, allocator := context.allocator) -> (tokens: [][2]string, err: string) {
+	if vm.oom do return nil, strings.clone(UI_OOM, allocator)
+	L := vm.L
+	top := lua_gettop(L)
+	defer {lua_settop(L, top); vm.phase = .Idle}
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_HELPERS)
+	lua_getfield(L, -1, "flatten")
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_MODS)
+	lua_push_odin_string(L, module)
+	lua_rawget(L, -2)
+	lua_remove(L, -2)
+	lua_push_odin_string(L, appearance)
+	ui_budget_start(vm, .Select)
+	if st := lua_pcall(L, 2, 1, 0); ui_failed(vm, st) do return nil, strings.clone(ui_call_error(vm, st), allocator)
+	n := int(lua_rawlen(L, -1))
+	tokens = make([][2]string, n, allocator)
+	for i in 0 ..< n {
+		lua_rawgeti(L, -1, i64(i + 1))
+		lua_rawgeti(L, -1, 1)
+		name, _ := lua_to_odin_string(L, -1)
+		lua_rawgeti(L, -2, 2)
+		value, _ := lua_to_odin_string(L, -1)
+		tokens[i] = {strings.clone(name, allocator), strings.clone(value, allocator)}
+		lua_pop(L, 3)
+	}
+	return tokens, ""
+}
+
+ui_vm_tokens_free :: proc(tokens: [][2]string, allocator := context.allocator) {
+	for t in tokens {delete(t[0], allocator); delete(t[1], allocator)}
+	delete(tokens, allocator)
+}
+
+// ---- ui.state ----
+
+// Makes the instance's ui.state (state_key) from the component's defaults and, when given, what
+// was saved (stored_json, from schema stored_schema); a schema mismatch without a working
+// migrate resets to the defaults and returns why (a diagnostic, allocator's).
+ui_vm_state_init :: proc(vm: ^UI_VM, module, state_key, stored_json: string, stored_schema: i64, allocator := context.allocator) -> (diag: string) {
+	if vm.oom do return strings.clone(UI_OOM, allocator)
+	L := vm.L
+	top := lua_gettop(L)
+	defer {lua_settop(L, top); vm.phase = .Idle}
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_HELPERS)
+	lua_getfield(L, -1, "state_make")
+	if ui_push_module(L, module) != LUA_TTABLE do return strings.clone("no such component module", allocator)
+	if stored_json == "" || !ui_push_json(L, stored_json) do lua_pushnil(L)
+	lua_pushinteger(L, stored_schema)
+	ui_budget_start(vm, .Select)
+	if st := lua_pcall(L, 3, 2, 0); ui_failed(vm, st) {
+		if vm.oom do return strings.clone(UI_OOM, allocator)
+		msg := strings.clone(ui_call_error(vm, st), allocator)
+		lua_settop(L, top)
+		lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
+		lua_push_odin_string(L, state_key)
+		lua_createtable(L, 0, 0)
+		lua_rawset(L, -3)
+		return msg
+	}
+	if s, ok := lua_to_odin_string(L, -1); ok do diag = strings.clone(s, allocator)
+	lua_pop(L, 1)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
+	lua_push_odin_string(L, state_key)
+	lua_pushvalue(L, -3)
+	lua_rawset(L, -3)
+	return
+}
+
+// The instance's persisted fields (component.state.persist) as JSON, and its schema.
+ui_vm_state_export :: proc(vm: ^UI_VM, module, state_key: string, allocator := context.allocator) -> (text: string, schema: i64, ok: bool) {
+	if vm.oom do return "", 0, false
+	L := vm.L
+	top := lua_gettop(L)
+	defer {lua_settop(L, top); vm.phase = .Idle}
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_HELPERS)
+	lua_getfield(L, -1, "state_pick")
+	if ui_push_module(L, module) != LUA_TTABLE do return "", 0, false
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
+	lua_push_odin_string(L, state_key)
+	if lua_rawget(L, -2) != LUA_TTABLE do return "", 0, false
+	lua_copy(L, -1, -2)
+	lua_pop(L, 1)
+	ui_budget_start(vm, .Select)
+	if st := lua_pcall(L, 2, 2, 0); ui_failed(vm, st) do return "", 0, false
+	schema = lua_tointegerx(L, -1, nil)
+	b := strings.builder_make(allocator)
+	seen := make(map[rawptr]bool, 8, context.temp_allocator)
+	if e := lua_to_json(L, -2, &b, 1, &seen, MAX_JSON_BYTES, context.temp_allocator); e != "" {
+		strings.builder_destroy(&b)
+		return "", 0, false
+	}
+	return strings.to_string(b), schema, true
+}
+
+// Runs component.intents[name](st, args) in .Intent (the one phase with side effects).
+ui_vm_intent :: proc(vm: ^UI_VM, module, state_key, name, args_json: string, allocator := context.allocator) -> (err: string) {
+	if vm.oom do return strings.clone(UI_OOM, allocator)
+	L := vm.L
+	top := lua_gettop(L)
+	defer {lua_settop(L, top); vm.phase = .Idle}
+	if ui_push_module(L, module) != LUA_TTABLE do return strings.clone("no such component", allocator)
+	if ui_field(L, -1, "intents") != LUA_TTABLE do return fmt.aprintf("the component has no intent %q", name, allocator = allocator)
+	lua_push_odin_string(L, name)
+	if lua_rawget(L, -2) != LUA_TFUNCTION do return fmt.aprintf("the component has no intent %q", name, allocator = allocator)
+	ui_push_state(L, state_key)
+	if args_json == "" || !ui_push_json(L, args_json) do lua_createtable(L, 0, 0)
+	ui_budget_start(vm, .Intent)
+	if st := lua_pcall(L, 2, 0, 0); ui_failed(vm, st) do return strings.clone(ui_call_error(vm, st), allocator)
+	return ""
+}
+
+@(private = "file")
+ui_push_state :: proc(L: ^State, state_key: string) {
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_STATE)
+	lua_push_odin_string(L, state_key)
+	if lua_rawget(L, -2) != LUA_TTABLE {
+		lua_pop(L, 1)
+		lua_createtable(L, 0, 0)
+		lua_push_odin_string(L, state_key)
+		lua_pushvalue(L, -2)
+		lua_rawset(L, -4)
+	}
+	lua_copy(L, -1, -2)
+	lua_pop(L, 1)
+}
+
+// ---- render ----
+
+UI_Walk :: struct {
+	b:        uiir.Tree_Builder,
+	tokens:   [][2]string,
+	file:     string,
+	err:      string,
+	err_line: u32,
+	err_buf:  [320]u8,
+}
+
+@(private = "file")
+ui_walk_fail :: proc(w: ^UI_Walk, line: u32, format: string, args: ..any) {
+	if w.err != "" do return
+	w.err = fmt.bprintf(w.err_buf[:], format, ..args)
+	w.err_line = line
+}
+
+// Runs select(view) then render(props, st, ctx) (compact on the compact profile, when the
+// component has one) and copies the node it returns into a fragment tree (one provider, the
+// theme's tokens; ids from keys). touched: the host's view_fn records select's reads.
+// err (allocator's) names the file and line when Lua or the walker knows them.
+ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocator) -> (frag: uiir.Tree, err: string, line: u32) {
+	if vm.oom do return {}, strings.clone(UI_OOM, allocator), 0
+	L := vm.L
+	top := lua_gettop(L)
+	defer {lua_settop(L, top); vm.phase = .Idle}
+	if lua_checkstack(L, 16) == 0 do return {}, strings.clone("Lua stack overflow", allocator), 0
+	if ui_push_module(L, in_.module) != LUA_TTABLE do return {}, fmt.aprintf("no component module %q", in_.module, allocator = allocator), 0
+	spec := lua_gettop(L)
+
+	// select(view) -> props
+	ui_budget_start(vm, .Select)
+	if ui_field(L, spec, "select") == LUA_TFUNCTION {
+		lua_createtable(L, 0, 0) // proxy
+		lua_createtable(L, 0, 3)
+		lua_createtable(L, 0, 8) // the cache: upvalue
+		lua_pushcclosure(L, ui_view_index_cb, 1)
+		lua_setfield(L, -2, "__index")
+		lua_pushcfunction(L, deck_readonly_newindex)
+		lua_setfield(L, -2, "__newindex")
+		lua_pushboolean(L, 0)
+		lua_setfield(L, -2, "__metatable")
+		lua_setmetatable(L, -2)
+		if st := lua_pcall(L, 1, 1, 0); ui_failed(vm, st) {
+			return {}, strings.clone(ui_call_error(vm, st), allocator), 0
+		}
+	} else {
+		lua_pop(L, 1)
+		lua_createtable(L, 0, 0)
+	}
+	props := lua_gettop(L)
+
+	// render(props, st, ctx) -> node
+	fn: c.int = LUA_TNIL
+	if in_.profile == 1 {
+		fn = ui_field(L, spec, "compact")
+		if fn != LUA_TFUNCTION do lua_pop(L, 1)
+	}
+	if fn != LUA_TFUNCTION && ui_field(L, spec, "render") != LUA_TFUNCTION {
+		return {}, fmt.aprintf("%s: component %s has no render function", in_.file, in_.component, allocator = allocator), 0
+	}
+	lua_pushvalue(L, props)
+	// st, read-only (render stays pure: the window's and the headless host's renders agree)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_HELPERS)
+	lua_getfield(L, -1, "readonly")
+	lua_remove(L, -2)
+	ui_push_state(L, in_.state_key)
+	if st := lua_pcall(L, 1, 1, 0); ui_failed(vm, st) do return {}, strings.clone(ui_call_error(vm, st), allocator), 0
+	lua_createtable(L, 0, 3)
+	lua_push_odin_string(L, int(in_.profile) < len(uiir.PROFILE_NAMES) ? uiir.PROFILE_NAMES[in_.profile] : "")
+	lua_setfield(L, -2, "profile")
+	lua_push_odin_string(L, in_.component)
+	lua_setfield(L, -2, "component")
+	if in_.original {
+		lua_pushcfunction(L, ui_original_cb)
+		lua_setfield(L, -2, "original")
+	}
+	ui_budget_start(vm, .Render)
+	if st := lua_pcall(L, 3, 1, 0); ui_failed(vm, st) {
+		return {}, strings.clone(ui_call_error(vm, st), allocator), 0
+	}
+
+	// the walk (protected: a Lua error while reading the table leaves the builder to free)
+	w := new(UI_Walk, context.temp_allocator)
+	w.tokens, w.file = in_.tokens, in_.file
+	uiir.builder_init(&w.b, 1, 0, in_.profile, allocator)
+	uiir.builder_provider(&w.b, in_.provider, in_.trust)
+	for t in in_.tokens do uiir.builder_token(&w.b, t[0], t[1])
+	lua_pushcfunction(L, ui_walk_cb)
+	lua_pushlightuserdata(L, w)
+	lua_pushvalue(L, -3)
+	st := lua_pcall(L, 2, 0, 0)
+	if ui_failed(vm, st) {
+		uiir.builder_destroy(&w.b)
+		return {}, strings.clone(ui_call_error(vm, st), allocator), 0
+	}
+	if w.err != "" {
+		uiir.builder_destroy(&w.b)
+		return {}, fmt.aprintf("%s:%d: %s", in_.file, w.err_line, w.err, allocator = allocator), w.err_line
+	}
+	t, berr := uiir.builder_finish(&w.b)
+	if berr != "" do return {}, fmt.aprintf("%s: %s", in_.file, berr, allocator = allocator), 0
+	return t, "", 0
+}
+
+@(private = "file")
+ui_walk_cb :: proc "c" (L: ^State) -> c.int {
+	context = runtime.default_context()
+	w := (^UI_Walk)(lua_topointer(L, 1))
+	ui_walk_node(L, 2, w, 1, 0, "")
+	return 0
+}
+
+@(private = "file")
+ui_get_str :: proc(L: ^State, t: c.int, name: cstring) -> (s: string, ok: bool) {
+	if ui_field(L, t, name) == LUA_TSTRING do s, ok = lua_to_odin_string(L, -1)
+	lua_pop(L, 1)
+	return
+}
+
+@(private = "file")
+ui_get_num :: proc(L: ^State, t: c.int, name: cstring) -> (f: f64, ok: bool) {
+	if ui_field(L, t, name) == LUA_TNUMBER {
+		f, ok = lua_tonumberx(L, -1, nil), true
+	}
+	lua_pop(L, 1)
+	return
+}
+
+@(private = "file")
+ui_get_bool :: proc(L: ^State, t: c.int, name: cstring) -> (b: bool, present: bool) {
+	ty := ui_field(L, t, name)
+	present = ty != LUA_TNIL
+	b = lua_toboolean(L, -1) != 0
+	lua_pop(L, 1)
+	return
+}
+
+@(private = "file")
+ui_name_index :: proc(names: []string, s: string) -> (int, bool) {
+	for n, i in names do if n == s do return i, true
+	return 0, false
+}
+
+// A named prop: its index in names (0 = unset), or a walk error.
+@(private = "file")
+ui_get_name :: proc(L: ^State, t: c.int, name: cstring, names: []string, w: ^UI_Walk, line: u32) -> u8 {
+	s, ok := ui_get_str(L, t, name)
+	if !ok do return 0
+	i, found := ui_name_index(names, s)
+	if !found || i == 0 {
+		ui_walk_fail(w, line, "%s = %q is not one of %v", name, s, names[1:])
+		return 0
+	}
+	return u8(i)
+}
+
+@(private = "file")
+ui_token :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32) -> uiir.Token {
+	s, ok := ui_get_str(L, t, name)
+	if !ok do return 0
+	lo, hi := 0, len(w.tokens)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if w.tokens[mid][0] < s do lo = mid + 1
+		else do hi = mid
+	}
+	if lo < len(w.tokens) && w.tokens[lo][0] == s do return uiir.Token(lo + 1)
+	ui_walk_fail(w, line, "%s = %q is not a theme token", name, s)
+	return 0
+}
+
+@(private = "file")
+ui_size :: proc(L: ^State, t: c.int, name: cstring, w: ^UI_Walk, line: u32) -> (sz: uiir.Size, set: bool) {
+	switch ui_field(L, t, name) {
+	case LUA_TNUMBER:
+		sz = {kind = .Fixed, v = f32(lua_tonumberx(L, -1, nil))}
+		set = true
+	case LUA_TSTRING:
+		s, _ := lua_to_odin_string(L, -1)
+		set = true
+		switch {
+		case s == "grow": sz.kind = .Grow
+		case s == "fit": sz.kind = .Fit
+		case len(s) > 1 && s[len(s) - 1] == '%':
+			v := 0.0
+			for ch in s[:len(s) - 1] {
+				if ch < '0' || ch > '9' {ui_walk_fail(w, line, "%s = %q: want a number, \"grow\", \"fit\" or \"N%%\"", name, s); break}
+				v = v * 10 + f64(ch - '0')
+			}
+			sz = {kind = .Percent, v = f32(v)}
+		case: ui_walk_fail(w, line, "%s = %q: want a number, \"grow\", \"fit\" or \"N%%\"", name, s)
+		}
+	case LUA_TNIL:
+	case:
+		ui_walk_fail(w, line, "%s: want a number or a string", name)
+	}
+	lua_pop(L, 1)
+	return
+}
+
+@(private = "file")
+ui_u16 :: proc(f: f64) -> u16 {return u16(clamp(f, 0, 65535))}
+
+@(private = "file")
+EVENT_FIELDS := [uiir.Event_Kind]cstring {
+	.Press   = "on_press",
+	.Change  = "on_change",
+	.Submit  = "on_submit",
+	.Select  = "on_select",
+	.Toggle  = "on_toggle",
+	.Drop    = "on_drop",
+	.Context = "on_context",
+}
+
+// fnv1a32 of a split's ratio key (Layout.split_ratio_key; 0 = none).
+@(private = "file")
+ui_hash32 :: proc(s: string) -> u32 {
+	h := u32(0x811c9dc5)
+	for i in 0 ..< len(s) do h = (h ~ u32(s[i])) * 0x01000193
+	return h == 0 ? 1 : h
+}
+
+// Copies the node at idx and its children into w.b (pre-order). pos: its place among its
+// siblings (an unkeyed node's key is "<kind>#<pos>"); key: one the parent chose (a virtual
+// list's item key) or "".
+@(private = "file")
+ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, key: string) {
+	if w.err != "" || w.b.err != "" do return
+	if depth >= uiir.MAX_DEPTH {ui_walk_fail(w, 0, "the tree is deeper than %d", uiir.MAX_DEPTH); return}
+	if lua_checkstack(L, 12) == 0 {ui_walk_fail(w, 0, "Lua stack overflow"); return}
+	idx := lua_absindex(L, idx)
+	if lua_type(L, idx) != LUA_TTABLE {
+		tn := lua_typename(L, lua_type(L, idx))
+		ui_walk_fail(w, 0, "a node must be a table made by a ui.* constructor (got %s)", tn != nil ? string(tn) : "?")
+		return
+	}
+	line := u32(0)
+	if f, ok := ui_get_num(L, idx, "_line"); ok do line = u32(clamp(f, 0, f64(max(u32))))
+	kname, has_kind := ui_get_str(L, idx, "t")
+	if !has_kind {ui_walk_fail(w, line, "a node without a kind (make it with a ui.* constructor)"); return}
+
+	n: uiir.Node
+	s: uiir.Node_Strs
+	s.file, n.src.line = w.file, line
+	switch kname {
+	case "slot":
+		n.kind = .Slot
+		s.text, _ = ui_get_str(L, idx, "slot")
+	case "use":
+		n.kind = .Slot
+		id, _ := ui_get_str(L, idx, "id")
+		s.text = fmt.tprintf("use:%s", id)
+	case "original":
+		n.kind = .Slot
+		s.text = "original:"
+	case "component":
+		ui_walk_fail(w, line, "ui.component{} defines a module: place another component with ui.use(id)")
+		return
+	case:
+		found := false
+		for k in uiir.Node_Kind do if k != .None && uiir.NODE_KIND_NAMES[k] == kname {n.kind, found = k, true; break}
+		if !found {ui_walk_fail(w, line, "unknown node kind %q", kname); return}
+	}
+
+	// key: the parent's choice, the node's own, else its kind and place
+	switch {
+	case key != "":
+		s.key = key
+	case:
+		switch ui_field(L, idx, "key") {
+		case LUA_TSTRING:
+			s.key, _ = lua_to_odin_string(L, -1)
+		case LUA_TNUMBER:
+			s.key = fmt.tprintf("%d", lua_tointegerx(L, -1, nil))
+		case LUA_TNIL:
+			s.key = fmt.tprintf("%s#%d", kname, pos)
+		case:
+			ui_walk_fail(w, line, "key: want a string or an integer")
+		}
+		lua_pop(L, 1)
+	}
+
+	// text: [1], text=, or the kind's own field
+	if s.text == "" {
+		if lua_rawgeti(L, idx, 1) == LUA_TSTRING || lua_type(L, -1) == LUA_TNUMBER {
+			if lua_type(L, -1) == LUA_TNUMBER do s.text = fmt.tprintf("%v", lua_tonumberx(L, -1, nil))
+			else do s.text, _ = lua_to_odin_string(L, -1)
+		}
+		lua_pop(L, 1)
+	}
+	if s.text == "" do s.text, _ = ui_get_str(L, idx, "text")
+	label, _ := ui_get_str(L, idx, "label")
+	s.label = label
+	s.desc, _ = ui_get_str(L, idx, "desc")
+	s.icon, _ = ui_get_str(L, idx, "icon")
+	#partial switch n.kind {
+	case .Button, .Menu_Item, .Tab, .Tree_Item, .Toggle, .Badge:
+		if s.text == "" do s.text = label
+	case .Dialog:
+		if s.text == "" do s.text, _ = ui_get_str(L, idx, "title")
+	case .Markdown:
+		if s.text == "" do s.text, _ = ui_get_str(L, idx, "src")
+	case .Diff:
+		if s.text == "" do s.text, _ = ui_get_str(L, idx, "view")
+	case .Field:
+		if s.text == "" do s.text, _ = ui_get_str(L, idx, "value")
+		if s.desc == "" do s.desc, _ = ui_get_str(L, idx, "placeholder")
+	case .Icon:
+		if s.icon == "" do s.icon, _ = ui_get_str(L, idx, "name")
+	case .Native:
+		if s.text == "" do s.text, _ = ui_get_str(L, idx, "ref")
+	}
+
+	// layout
+	#partial switch n.kind {
+	case .Column, .Menu, .Tree, .Dialog, .Virtual_List, .Table:
+		n.layout.dir = .Column
+	case .Scroll:
+		n.layout.dir = .Column
+		n.flags += {.Clip}
+		if ax, _ := ui_get_str(L, idx, "axis"); ax == "x" do n.layout.dir = .Row
+	case .Split:
+		if d, _ := ui_get_str(L, idx, "dir"); d == "column" || d == "vertical" do n.layout.dir = .Column
+		if rk, ok := ui_get_str(L, idx, "ratio_key"); ok do n.layout.split_ratio_key = ui_hash32(rk)
+	case .Focus_Group:
+		n.focus.group_nav = ui_get_name(L, idx, "nav", UI_NAV_NAMES[:], w, line)
+		if n.focus.group_nav != 2 do n.layout.dir = .Column
+	}
+	w_set, h_set: bool
+	n.layout.w, w_set = ui_size(L, idx, "w", w, line)
+	n.layout.h, h_set = ui_size(L, idx, "h", w, line)
+	switch ui_field(L, idx, "grow") {
+	case LUA_TBOOLEAN, LUA_TNUMBER:
+		g := lua_type(L, -1) == LUA_TNUMBER ? f32(lua_tonumberx(L, -1, nil)) : (lua_toboolean(L, -1) != 0 ? 1 : 0)
+		if g > 0 {
+			if !w_set do n.layout.w = {kind = .Grow, v = g}
+			if !h_set do n.layout.h = {kind = .Grow, v = g}
+		}
+	}
+	lua_pop(L, 1)
+	if f, ok := ui_get_num(L, idx, "min_w"); ok do n.layout.w.min = f32(f)
+	if f, ok := ui_get_num(L, idx, "max_w"); ok do n.layout.w.max = f32(f)
+	if f, ok := ui_get_num(L, idx, "min_h"); ok do n.layout.h.min = f32(f)
+	if f, ok := ui_get_num(L, idx, "max_h"); ok do n.layout.h.max = f32(f)
+	switch ui_field(L, idx, "pad") {
+	case LUA_TNUMBER:
+		p := ui_u16(lua_tonumberx(L, -1, nil))
+		n.layout.pad = {p, p, p, p}
+	case LUA_TTABLE:
+		k := int(lua_rawlen(L, -1))
+		v: [4]u16
+		for i in 0 ..< min(k, 4) {
+			lua_rawgeti(L, -1, i64(i + 1))
+			v[i] = ui_u16(lua_tonumberx(L, -1, nil))
+			lua_pop(L, 1)
+		}
+		switch k {
+		case 1: n.layout.pad = {v[0], v[0], v[0], v[0]}
+		case 2: n.layout.pad = {v[0], v[1], v[0], v[1]}
+		case 4: n.layout.pad = v
+		case: ui_walk_fail(w, line, "pad: want a number or {v, h} or {top, right, bottom, left}")
+		}
+	}
+	lua_pop(L, 1)
+	if f, ok := ui_get_num(L, idx, "gap"); ok do n.layout.gap = ui_u16(f)
+	n.layout.align = ui_get_name(L, idx, "align", UI_ALIGN_NAMES[:], w, line)
+	n.layout.justify = ui_get_name(L, idx, "justify", UI_ALIGN_NAMES[:], w, line)
+
+	// style
+	n.style.bg = ui_token(L, idx, "bg", w, line)
+	n.style.fg = ui_token(L, idx, "fg", w, line)
+	n.style.border = ui_token(L, idx, "border", w, line)
+	n.style.radius = ui_token(L, idx, "radius", w, line)
+	n.style.weight = ui_get_name(L, idx, "weight", UI_WEIGHT_NAMES[:], w, line)
+	n.style.tone = ui_get_name(L, idx, "tone", UI_TONE_NAMES[:], w, line)
+	n.style.motion = ui_get_name(L, idx, "motion", UI_MOTION_NAMES[:], w, line)
+
+	// semantics and focus
+	n.sem.role = ui_get_name(L, idx, "role", UI_ROLE_NAMES[:], w, line)
+	if n.sem.role == 0 {
+		default_role := ""
+		#partial switch n.kind {
+		case .Button: default_role = "button"
+		case .Tab: default_role = "tab"
+		case .Tabs: default_role = "tablist"
+		case .Tree: default_role = "tree"
+		case .Tree_Item: default_role = "treeitem"
+		case .Dialog: default_role = "dialog"
+		case .Menu: default_role = "menu"
+		case .Menu_Item: default_role = "menuitem"
+		case .Field: default_role = "textbox"
+		case .Toggle: default_role = "checkbox"
+		case .Separator: default_role = "separator"
+		}
+		if i, ok := ui_name_index(UI_ROLE_NAMES[:], default_role); ok do n.sem.role = u8(i)
+	}
+	n.sem.live = ui_get_name(L, idx, "live", UI_LIVE_NAMES[:], w, line)
+	#partial switch n.kind {
+	case .Button, .Toggle, .Field, .Menu_Item, .Tab, .Tree_Item:
+		n.focus.focusable = true
+	}
+	if b, ok := ui_get_bool(L, idx, "focusable"); ok do n.focus.focusable = b
+	if f, ok := ui_get_num(L, idx, "focus_order"); ok do n.focus.order = i16(clamp(f, -32768, 32767))
+
+	// flags
+	if b, _ := ui_get_bool(L, idx, "hidden"); b do n.flags += {.Hidden}
+	if b, _ := ui_get_bool(L, idx, "selected"); b do n.flags += {.Selected}
+	if b, _ := ui_get_bool(L, idx, "active"); b do n.flags += {.Selected}
+	if b, _ := ui_get_bool(L, idx, "disabled"); b do n.flags += {.Disabled}
+	if b, _ := ui_get_bool(L, idx, "wrap"); b do n.flags += {.Wrap}
+	if b, _ := ui_get_bool(L, idx, "clip"); b do n.flags += {.Clip}
+	if n.kind == .Toggle {
+		if b, _ := ui_get_bool(L, idx, "on"); b do n.flags += {.Selected}
+	}
+	if n.kind == .Dialog {
+		if b, present := ui_get_bool(L, idx, "modal"); b || !present do n.flags += {.Modal}
+	}
+	if n.kind == .Virtual_List do n.flags += {.Virtual}
+
+	// surface / native
+	if n.kind == .Surface {
+		sk, _ := ui_get_str(L, idx, "kind")
+		for k in uiir.Surface_Kind do if k != .None && uiir.SURFACE_KIND_NAMES[k] == sk do n.surface.kind = k
+		if n.surface.kind == .None {ui_walk_fail(w, line, "ui.surface: kind = %q is not a surface kind", sk); return}
+		switch ui_field(L, idx, "view") {
+		case LUA_TNUMBER:
+			n.surface.view, n.surface.view_kind = u64(max(lua_tointegerx(L, -1, nil), 0)), 1
+		case LUA_TSTRING:
+			v, _ := lua_to_odin_string(L, -1)
+			colon := strings.index_byte(v, ':')
+			vk := colon > 0 ? v[:colon] : ""
+			id: u64
+			ok := colon > 0 && colon + 1 < len(v)
+			if ok do for ch in v[colon + 1:] {
+				if ch < '0' || ch > '9' || id > max(u64) / 10 {ok = false; break}
+				id = id * 10 + u64(ch - '0')
+			}
+			ki, kok := ui_name_index(UI_VIEW_KIND_NAMES[:], vk)
+			if !ok || !kok || ki == 0 {ui_walk_fail(w, line, "ui.surface: view = %q: want \"tab:<id>\" or \"doc:<id>\"", v)}
+			n.surface.view, n.surface.view_kind = id, u8(ki)
+		}
+		lua_pop(L, 1)
+		if b, _ := ui_get_bool(L, idx, "mirror"); b do n.flags += {.Mirror}
+	}
+	if n.kind == .Native {
+		nk, _ := ui_get_str(L, idx, "kind")
+		for k in uiir.Native_Kind do if k != .None && uiir.NATIVE_KIND_NAMES[k] == nk do n.native = k
+		if n.native == .None {ui_walk_fail(w, line, "ui.native: kind = %q is not a native kind", nk); return}
+	}
+
+	// events: {action, args?, kind?} (deck.act, ui.intent)
+	for ek in uiir.Event_Kind {
+		if ui_field(L, idx, EVENT_FIELDS[ek]) == LUA_TTABLE {
+			ev := lua_gettop(L)
+			id, idok := ui_get_str(L, ev, "action")
+			kind_name, _ := ui_get_str(L, ev, "kind")
+			ki, kok := ui_name_index(UI_ACTION_KIND_NAMES[:], kind_name == "" ? "core" : kind_name)
+			args := ""
+			if ui_field(L, ev, "args") == LUA_TTABLE {
+				b := strings.builder_make(context.temp_allocator)
+				seen := make(map[rawptr]bool, 4, context.temp_allocator)
+				if e := lua_to_json(L, -1, &b, 1, &seen, uiir.MAX_TEXT, context.temp_allocator); e != "" {
+					ui_walk_fail(w, line, "%s args: %s", EVENT_FIELDS[ek], e)
+				}
+				args = strings.to_string(b)
+			}
+			lua_pop(L, 1)
+			if !idok || !kok {
+				ui_walk_fail(w, line, "%s: want an action (deck.act(id, args) or ui.intent(name, args))", EVENT_FIELDS[ek])
+			} else if w.err == "" {
+				n.events[ek] = uiir.builder_action(&w.b, id, args == "{}" ? "" : args, u8(ki))
+			}
+		} else if lua_type(L, -1) != LUA_TNIL {
+			ui_walk_fail(w, line, "%s: want an action (deck.act(id, args) or ui.intent(name, args))", EVENT_FIELDS[ek])
+		}
+		lua_pop(L, 1)
+	}
+	if w.err != "" || w.b.err != "" do return
+
+	uiir.builder_open(&w.b, n, s)
+	defer uiir.builder_close(&w.b)
+	if w.b.err != "" {
+		ui_walk_fail(w, line, "%s", w.b.err)
+		return
+	}
+
+	// children: a slot's fallback, a virtual list's items, the array part
+	switch {
+	case n.kind == .Slot:
+		if ui_field(L, idx, "fallback") == LUA_TTABLE do ui_walk_node(L, -1, w, 1, depth + 1, "")
+		lua_pop(L, 1)
+	case n.kind == .Virtual_List:
+		if ui_field(L, idx, "items") != LUA_TTABLE {
+			lua_pop(L, 1)
+			ui_walk_fail(w, line, "ui.virtual_list: want items = {…}")
+			return
+		}
+		items := lua_gettop(L)
+		if ui_field(L, idx, "render") != LUA_TFUNCTION {ui_walk_fail(w, line, "ui.virtual_list: want render = function(item)"); lua_pop(L, 2); return}
+		render := lua_gettop(L)
+		ui_field(L, idx, "key")
+		keyfn := lua_gettop(L)
+		count := int(lua_rawlen(L, items))
+		for i in 1 ..= count {
+			if w.err != "" || w.b.err != "" do break
+			k := fmt.tprintf("item#%d", i)
+			if lua_type(L, keyfn) == LUA_TFUNCTION {
+				lua_pushvalue(L, keyfn)
+				lua_rawgeti(L, items, i64(i))
+				if lua_pcall(L, 1, 1, 0) != LUA_OK {ui_walk_fail(w, line, "ui.virtual_list key: %s", ui_top_string(L)); lua_pop(L, 1); break}
+				if lua_type(L, -1) == LUA_TSTRING do k = strings.clone(ui_top_string(L), context.temp_allocator)
+				else if lua_type(L, -1) == LUA_TNUMBER do k = fmt.tprintf("%d", lua_tointegerx(L, -1, nil))
+				lua_pop(L, 1)
+			}
+			lua_pushvalue(L, render)
+			lua_rawgeti(L, items, i64(i))
+			if lua_pcall(L, 1, 1, 0) != LUA_OK {ui_walk_fail(w, line, "ui.virtual_list render: %s", ui_top_string(L)); lua_pop(L, 1); break}
+			ui_walk_node(L, -1, w, i, depth + 1, k)
+			lua_pop(L, 1)
+		}
+		lua_pop(L, 3)
+	case:
+		count := int(lua_rawlen(L, idx))
+		for i in 1 ..= count {
+			if w.err != "" || w.b.err != "" do break
+			switch lua_rawgeti(L, idx, i64(i)) {
+			case LUA_TTABLE:
+				ui_walk_node(L, -1, w, i, depth + 1, "")
+			case LUA_TSTRING, LUA_TNUMBER:
+				if i != 1 do ui_walk_fail(w, line, "child %d is text: wrap it in ui.text{}", i)
+			case LUA_TBOOLEAN, LUA_TNIL: // `cond and ui.x{}` that was false: nothing
+			case:
+				ui_walk_fail(w, line, "child %d is not a node", i)
+			}
+			lua_pop(L, 1)
+		}
+	}
+	if w.b.err != "" do ui_walk_fail(w, line, "%s", w.b.err)
+}
+
+@(private = "file")
+ui_top_string :: proc(L: ^State) -> string {
+	s, _ := lua_to_odin_string(L, -1)
+	return s
+}

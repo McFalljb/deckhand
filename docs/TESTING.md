@@ -96,6 +96,7 @@ All of these run in `./build.sh test`.
 | `tests/browser_act_js_test.mjs`, `tests/browser_read_js_test.mjs` (node) | the page scripts on a fake DOM: the sensitive-field rule, frames, shadow slots | <1 s |
 | `integrations/pi` tests (`node --test`) | the bundled pi integration, without running pi | ~1 s |
 | `src/holderwire`, `src/corewire`, `src/uiir`, `src/trust`, `src/shellguard` | the holder wire and the window/core wire (golden vectors, fuzz, transports); the shared UI IR (`uiir_check` refusals, `ui.full`/`ui.patch` golden vectors in `tests/ui-wire/v1/`, diff/apply over generated trees); who may talk to whom; the command_guard shell matcher (a table) | seconds |
+| `src/uilua` (with `build/deckhand-ui-host`) | the Lua UI runtime: select/render refuse side effects, selector invalidation, rollback with file and line, late-failure quarantine, crash loop to safe mode, 100 mixed reloads without a leaked VM, window and headless byte parity for both profiles, contrast on every bundled palette | <1 s |
 | `src/holder` | the holder in process with a fake core, and the upgrade with real processes (`build/deckhand-core-hooks`: re-execs under load, refusals, the keeper adopting) | seconds |
 | `scripts/check-core-boundary.sh` and its test | the core and holder link no window code | <1 s |
 | `odin check … -target:linux_amd64`, `odin check … -define:DECKHAND_TEST_HOOKS=false` | the Linux core and holder type-check; the release builds (Mac app and core, Linux core) compile without test hooks | ~1 s each |

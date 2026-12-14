@@ -148,6 +148,9 @@ if [ -f build/deckhand-core ]; then
   cp build/deckhand-core "$N/Contents/MacOS/deckhand-core"
   [ -f build/deckhand-cli ] && cp build/deckhand-cli "$N/Contents/MacOS/deckhand"
   [ -f build/deckhand-mod-host ] && cp build/deckhand-mod-host "$N/Contents/MacOS/deckhand-mod-host"
+  # the headless Lua UI host and the bundled ui/ package it composes (src/core/ui_supervisor.odin)
+  [ -f build/deckhand-ui-host ] && cp build/deckhand-ui-host "$N/Contents/MacOS/deckhand-ui-host"
+  [ -d ui ] && cp -R ui "$N/Contents/Resources/ui"
   # a separate core (src/coremain, §10.3 M4-C): `deckhand-core-serve serve`, the same identifier
   [ -f build/deckhand-core-serve ] && cp build/deckhand-core-serve "$N/Contents/MacOS/deckhand-core-serve"
   [ -d build/pi ] && cp -R build/pi "$N/Contents/Resources/integrations/pi"
@@ -156,6 +159,7 @@ if [ -f build/deckhand-core ]; then
   # inside out: the CLI, then the bundle (which signs its main executable, deckhand-core)
   [ -f "$N/Contents/MacOS/deckhand" ] && sign_code --identifier dev.deckhand.cli "$N/Contents/MacOS/deckhand"
   [ -f "$N/Contents/MacOS/deckhand-mod-host" ] && sign_code --identifier dev.deckhand.mod-host "$N/Contents/MacOS/deckhand-mod-host"
+  [ -f "$N/Contents/MacOS/deckhand-ui-host" ] && sign_code --identifier dev.deckhand.ui-host "$N/Contents/MacOS/deckhand-ui-host"
   [ -f "$N/Contents/MacOS/deckhand-core-serve" ] && sign_code --identifier dev.deckhand.core "$N/Contents/MacOS/deckhand-core-serve"
   sign_code "$N"
   rm -rf "$CORE_APP.old"

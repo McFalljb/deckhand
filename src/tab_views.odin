@@ -71,8 +71,10 @@ tab_view_drop :: proc(tab_id: u64) {
 tab_view_moved :: proc(tab_id: u64, path: string) {
 	e := editor_of(tab_id)
 	if e == nil do return
+	old := strings.clone(e.path, context.temp_allocator)
 	doc_win_view_gone(e, close = true, discard = true) // the old path's document: its text goes on in the new one's
 	if editor_of(tab_id) != e do return // its wait ran the tab's view_drop
+	if e.doc != 0 || e.path != old do return // its wait ran another move (or attach) of the tab: that one is the last
 	delete(e.path)
 	e.path = strings.clone(path)
 	e.disk, _ = disk_stamp(path)

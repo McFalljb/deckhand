@@ -757,3 +757,120 @@ doc_client_patch_keeps_the_unsent_range_whole :: proc(t: ^testing.T) {
 	testing.expect_value(t, dc_core_text(e2), "XabWcdY")
 	dc_check(t)
 }
+
+@(private = "file")
+dc_nested_err: string // doc_win_check inside a hook's nested frame
+
+// Another client's batch past a gap, then an agent's show_file and save_file read while the
+// window's doc_edit waits: the nested attach and save never re-snap the document under the batch
+// in flight; the re-snap runs at the next flush, the typing there once.
+@(test)
+doc_client_nested_resnap_waits_for_the_batch_in_flight :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	path := dc_file(dir, "nr.txt", "abc\n")
+	e := dc_open(t, path)
+	if e == nil do return
+	w := doc_win_of(e)
+	ed_set_cursor(e, 3, false)
+	ed_insert(e, "X")
+	dc_hook_tab = e.tab_id
+	dc_nested_err = ""
+	client_call_hook = proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+		if _, is := cmd.(core.Doc_Edit); !is do return {}, false
+		client_call_hook = nil
+		r := core.run_command(cmd, {kind = kind}) // the core takes it (r+1)
+		e := editor_of(dc_hook_tab)
+		client_host_set(false) // its patch is lost: the next one is a gap
+		dc_remote(e, core.doc_find(e.doc).rev, {at = 3, ins = "Q"}, DC_WEB)
+		client_host_set(true)
+		dc_remote(e, core.doc_find(e.doc).rev, {at = 5, ins = "Z"}, DC_WEB) // r+3: a gap
+		path := strings.clone(e.path, context.temp_allocator)
+		b := editor_new(core.new_id(), path) // an agent's show_file: attach, flush_all
+		if err := doc_win_check(); err != "" && dc_nested_err == "" do dc_nested_err = err
+		_ = doc_win_save(e) // an agent's save_file
+		if err := doc_win_check(); err != "" && dc_nested_err == "" do dc_nested_err = err
+		if b != nil do dc_hook_tab = b.tab_id
+		return r, true
+	}
+	doc_win_flush(w)
+	client_call_hook = nil
+	testing.expectf(t, dc_nested_err == "", "nested: %s", dc_nested_err)
+	if !dc_check(t) do return
+	doc_win_flush_all()
+	want := "abcQXZ\n"
+	testing.expect_value(t, dc_text(e), want)
+	testing.expect_value(t, dc_core_text(e), want)
+	if b := editor_of(dc_hook_tab); b != nil && b != e do testing.expect_value(t, dc_text(b), want)
+	testing.expect(t, !w.need_resnap && !w.inflight && !w.resnapping && w.pre < 0)
+	dc_check(t)
+}
+
+// A tab's file moved twice (A to B, then B to C) and the second move read while the first one's
+// flush waits: the tab stays C's view, never set back to B.
+@(test)
+doc_client_nested_move_during_view_gone :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	pa, pb := dc_file(dir, "na.txt", "text\n"), dc_file(dir, "nb.txt", "")
+	pc := strings.concatenate({dir, "/nc.txt"}, context.temp_allocator)
+	os.remove(pb)
+	e := dc_open(t, pa)
+	if e == nil do return
+	ed_insert(e, "typed ")
+	testing.expect(t, os.rename(pa, pb) == nil)
+	testing.expect(t, os.rename(pb, pc) == nil)
+	dc_hook_tab = e.tab_id
+	dc_drop_path = pc
+	client_call_hook = proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+		if _, is := cmd.(core.Doc_Edit); !is do return {}, false
+		client_call_hook = nil
+		r := core.run_command(cmd, {kind = kind})
+		tab_view_moved(dc_hook_tab, dc_drop_path) // the second move, read during the wait
+		return r, true
+	}
+	tab_view_moved(e.tab_id, pb)
+	client_call_hook = nil
+	if !testing.expect(t, editor_of(dc_hook_tab) == e) do return
+	testing.expect_value(t, e.path, pc)
+	testing.expect(t, e.doc != 0 && doc_win_of(e) != nil, "still a view of C's document")
+	if !dc_check(t) do return
+	doc_win_flush_all()
+	testing.expect_value(t, dc_text(e), "typed text\n")
+	testing.expect_value(t, dc_core_text(e), "typed text\n")
+	dc_check(t)
+}
+
+@(private = "file")
+dc_drop_path: string
+
+// A tab opened while the core's link is lost (its doc_open refused): attached when the core comes
+// back, never left on its own.
+@(test)
+doc_client_attach_during_outage_attaches_on_reconnect :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := dc_setup()
+	defer dc_done()
+	defer client_call_hook = nil
+	path := dc_file(dir, "o.txt", "file\n")
+	client_call_hook = proc(cmd: core.Command, kind: core.Caller_Kind) -> (core.Result, bool) {
+		if _, is := cmd.(core.Doc_Open); !is do return {}, false
+		client_call_hook = nil
+		return core.fail(LOST_NOTE), true
+	}
+	e := editor_new(core.new_id(), path)
+	client_call_hook = nil
+	if !testing.expect(t, e != nil) do return
+	testing.expect_value(t, e.doc, core.Doc_Id(0))
+	ed_insert(e, "typed ")
+	doc_win_relink_all() // the link back
+	doc_win_flush_all()
+	testing.expect(t, e.doc != 0, "attached on reconnect")
+	testing.expect_value(t, dc_text(e), "typed file\n")
+	testing.expect_value(t, dc_core_text(e), "typed file\n")
+	dc_check(t)
+}

@@ -53,6 +53,7 @@ Doc_Win :: struct {
 	sent:        [dynamic]core.Doc_Op, // that batch, on conf (owned ins)
 	unsure:      [dynamic]core.Doc_Op, // a batch on conf whose reply never came: the re-snap asks whether the core took it (owned ins)
 	need_resnap: bool, // lost the thread: doc_open again before anything is sent
+	resnapping:  bool, // a re-snap's doc_open is out: a nested one waits (need_resnap stays) until it is back
 	resnap_fails: int, // re-snaps that failed in a row (the next waits: resnap_at)
 	resnap_at:   time.Tick,
 	resnap_why:  string, // why the last one failed (a save says it)
@@ -138,8 +139,9 @@ doc_win_attach :: proc(e: ^Editor, keep_local := false) -> bool {
 		if d, ok := core.doc_open_reply_parse(r.data); r.ok && !r.pending && ok do client_call(core.Doc_Close{doc_id = d.doc_id, tab_id = tab})
 		return false
 	}
-	if r.pending {
-		// the core may have attached it: never left on its own, attached again shortly
+	if r.pending || (!r.ok && (r.error == LOST_NOTE || client.lost)) {
+		// the core may have attached it, or its link is lost: never left on its own, attached again
+		// shortly (or when the link is back: doc_win_relink_all)
 		if doc_attach_retry == nil do doc_attach_retry = make(map[u64]bool)
 		doc_attach_retry[tab] = keep_local
 		doc_attach_fails += 1
@@ -193,7 +195,7 @@ doc_win_attach :: proc(e: ^Editor, keep_local := false) -> bool {
 // The tabs whose doc_open's reply never came: attached again (their typing meanwhile kept).
 @(private = "file")
 doc_win_attach_retry :: proc() {
-	if len(doc_attach_retry) == 0 || time.tick_diff(time.tick_now(), doc_attach_at) > 0 do return
+	if len(doc_attach_retry) == 0 || client.lost || time.tick_diff(time.tick_now(), doc_attach_at) > 0 do return
 	tabs := make([dynamic]u64, 0, len(doc_attach_retry), context.temp_allocator)
 	for tab in doc_attach_retry do append(&tabs, tab)
 	for tab in tabs {
@@ -220,12 +222,12 @@ doc_win_view_gone :: proc(e: ^Editor, close: bool, discard := false) {
 	}
 	context.allocator = runtime.heap_allocator()
 	if close {
-		gen := w.gen
+		gen, old := w.gen, e.doc
 		doc_win_flush(w)
 		if editor_of(tab) != e do return // freed meanwhile
 		w = doc_win_by_gen(gen)
 		if w == nil || view_again(w, tab) != e {
-			e.doc = 0
+			if e.doc == old do e.doc = 0 // (a nested handler may have attached it to another document)
 			return
 		}
 	}
@@ -267,6 +269,7 @@ doc_win_relink_all :: proc() {
 	context.allocator = runtime.heap_allocator()
 	ws := make([dynamic]^Doc_Win, 0, len(doc_wins), context.temp_allocator)
 	for _, w in doc_wins do append(&ws, w)
+	doc_attach_fails, doc_attach_at = 0, time.tick_now() // the tabs whose attach waits: at the next flush
 	for w in ws {
 		w.need_resnap = true
 		w.resnap_fails = 0
@@ -347,7 +350,7 @@ doc_win_flush :: proc(w: ^Doc_Win, force := false) {
 @(private = "file")
 doc_win_send :: proc(w: ^Doc_Win) -> bool {
 	w := w
-	if w.need_resnap || w.inflight || w.pre < 0 || w.refused != "" do return false
+	if w.need_resnap || w.resnapping || w.inflight || w.pre < 0 || w.refused != "" do return false
 	v := view0(w)
 	if v == nil do return false
 	n := tb_len(&v.buf)
@@ -425,16 +428,20 @@ doc_win_send :: proc(w: ^Doc_Win) -> bool {
 // moved over what the others did since (one range each) when it is the same core's same document
 // (a batch whose reply never came counted as the core says: mine_rev), else the views' text whole
 // (another core: a restart; a batch not known either way). A failure waits before the next try
-// (resnap_at; force: now).
+// (resnap_at; force: now). Never while a batch or another re-snap of it is out (a nested frame in
+// their wait): need_resnap stays, the flush after does it.
 @(private = "file")
 doc_win_resnap :: proc(w: ^Doc_Win, force := false) -> bool {
 	w := w
+	if w.inflight || w.resnapping do return false
 	if !force && w.resnap_fails > 0 && time.tick_diff(time.tick_now(), w.resnap_at) > 0 do return false
 	v := view0(w)
 	if v == nil do return false
 	gen, tab := w.gen, v.tab_id
+	w.resnapping = true
 	r := client_call(core.Doc_Open{path = v.path, tab_id = tab, attach = true, interactive = true})
 	w = doc_win_by_gen(gen)
+	if w != nil do w.resnapping = false
 	v = view_again(w, tab)
 	if v == nil do return false // its views changed meanwhile: the next flush
 	d, ok := core.doc_open_reply_parse(r.data)
@@ -588,7 +595,7 @@ doc_win_save :: proc(e: ^Editor) -> string {
 	doc_win_flush(w, force = true)
 	w = doc_win_by_gen(gen)
 	if view_again(w, tab) == nil do return DOC_TAB_GONE
-	if w.need_resnap || w.inflight || w.pre >= 0 {
+	if w.need_resnap || w.resnapping || w.inflight || w.pre >= 0 {
 		if w.refused != "" do return w.refused
 		if w.need_resnap && w.resnap_why != "" do return strings.concatenate({"not saved: ", w.resnap_why}, context.temp_allocator)
 		return "not saved: the edits have not reached the core"
@@ -640,6 +647,7 @@ doc_win_reload :: proc(e: ^Editor) -> string {
 	doc_win_flush(w, force = true)
 	w = doc_win_by_gen(gen)
 	if view_again(w, tab) == nil do return DOC_TAB_GONE
+	if w.inflight || w.resnapping do return "not yet: the edits have not reached the core" // (a nested frame in their wait)
 	r := client_call(core.Doc_Reload{doc_id = u64(w.id)}, .Internal)
 	w = doc_win_by_gen(gen)
 	if view_again(w, tab) == nil do return DOC_TAB_GONE

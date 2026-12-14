@@ -289,6 +289,13 @@ Job_Delete :: struct {
 	job:     string,
 	confirm: string `cmd:"omit,red=token"`,
 }
+// A job's owner (for_project:) changed, nothing else: its folder (where it runs), its id and so
+// every run's run_dir stay (jobs_owner.odin job_owner_reassign).
+Job_Owner_Reassign :: struct {
+	job:        string,
+	owner:      string `cmd:"omit"`, // atlas, chats, none, a project's folder or name; "" = unset
+	project_id: u64    `cmd:"omit"`, // a listed project (wins over owner): no folder needed from a browser
+}
 Job_Open :: struct {
 	job:  string,
 	what: string, // note | report (the last run's summary; marks it read) | run_folder
@@ -438,6 +445,24 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if !go_on do return gr, ch
 		if !fs_trash_fn(j.path) do return fail("could not move the note to the Trash"), ch
 		sched_log("%s: note moved to the Trash", j.def.id)
+		jobs_scan(true)
+		return {ok = true}, true
+	case Job_Owner_Reassign:
+		j := job_by_id(c.job)
+		if j == nil do return fail("no such job"), false
+		value := c.owner
+		if c.project_id != 0 {
+			value = ""
+			for p in owner_projects() do if p.id == c.project_id do value = path_tilde(p.cwd)
+			if value == "" do return fail("no such project"), false
+		}
+		text, rerr := os.read_entire_file(j.path, context.temp_allocator)
+		if rerr != nil do return fail("cannot read the note"), false
+		out, err := job_owner_reassign(string(text), value)
+		if err != "" do return fail(err), false
+		if out == string(text) do return {ok = true}, false
+		if _, serr := job_note_save(j.path, out, job_note_hash(string(text))); serr != "" do return fail(serr), false
+		sched_log("%s: owner set to %q", j.def.id, value)
 		jobs_scan(true)
 		return {ok = true}, true
 	case Job_Open:
@@ -2222,6 +2247,63 @@ jobs_rows_build :: proc() -> bool {
 }
 
 jobs_rows_free_all :: proc() {jobs_rows_free()}
+
+// What deck.view's "jobs" shows of a job beyond its row (ui_control_plane.odin): its note's
+// limits, model, prompt and owner project, its data folder (every run's run_dir is in it) and its
+// run going now. The prompt and the run's text are redacted (redact_secrets) and cut short.
+Job_View :: struct {
+	id, model, prompt, run_dir: string,
+	timeout:                    i64, // seconds; 0 = the global limit
+	max_turns, steps:           int,
+	owner_project:              u64, // the owning project (jobs_owner.odin; 0 = Atlas, Chats or Other)
+	running:                    bool, // the fields below are its run's
+	run:                        string, // the run folder's name
+	scheduled_at, started:      i64,
+	duration:                   i64, // seconds so far
+	turns, exit_code:           int,
+	log_tail:                   string, // the last of its agent's text (or its error)
+}
+
+JOB_VIEW_PROMPT_MAX :: 240
+JOB_VIEW_TAIL_MAX :: 600
+
+// Each job's Job_View, in the rows' order (temp allocator).
+jobs_view :: proc() -> []Job_View {
+	out := make([dynamic]Job_View, context.temp_allocator)
+	projects := owner_projects()
+	now := jobs_now()
+	for &row in state.jobs {
+		j := job_by_id(row.id)
+		if j == nil do continue
+		d := j.def
+		v := Job_View{id = row.id, model = d.model, timeout = d.timeout, max_turns = d.max_turns, steps = len(d.steps), run_dir = fmt.tprintf("%s/runs", job_data_dir(d.id))}
+		if o := job_owner_of(row, projects); o.kind == .Project do v.owner_project = o.project
+		p := one_line(redact_secrets(d.prompt), context.temp_allocator)
+		if len(p) > JOB_VIEW_PROMPT_MAX {
+			cut := JOB_VIEW_PROMPT_MAX
+			for cut > 0 && p[cut] & 0xC0 == 0x80 do cut -= 1
+			p = fmt.tprintf("%s…", p[:cut])
+		}
+		v.prompt = p
+		if r := j.run; r != nil {
+			v.running, v.run, v.scheduled_at, v.started = true, r.name, r.scheduled_at, r.started
+			v.duration = max(now - r.started, 0)
+			sync.lock(&r.mu)
+			text := r.error_text != "" ? r.error_text : r.final_text
+			v.turns, v.exit_code = r.turns, r.exit_code
+			tail := redact_secrets(strings.clone(text, context.temp_allocator))
+			sync.unlock(&r.mu)
+			if len(tail) > JOB_VIEW_TAIL_MAX {
+				cut := len(tail) - JOB_VIEW_TAIL_MAX
+				for cut < len(tail) && tail[cut] & 0xC0 == 0x80 do cut += 1
+				tail = fmt.tprintf("…%s", tail[cut:])
+			}
+			v.log_tail = tail
+		}
+		append(&out, v)
+	}
+	return out[:]
+}
 
 @(private = "file")
 jobs_rows_free :: proc() {

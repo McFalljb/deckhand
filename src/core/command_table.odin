@@ -204,6 +204,7 @@ COMMAND_SPECS := [?]Command_Spec {
 	{type = "job_mark_read", args = "job?, run?", does = "mark a job's runs (or one run, or every job's) read", who = .Anyone},
 	{type = "job_set_enabled", args = "job, on", does = "set enabled: in the job's note; the user's", who = .User},
 	{type = "job_delete", args = "job, confirm?", does = "move a job's note to the Trash (asks first, class delete); its run history stays in the data folder", who = .Anyone, confirm = .Delete},
+	{type = "job_owner_reassign", args = "job, owner?, project_id?", does = "change only who a job belongs to (its note's for_project: owner atlas, chats, none, a project's folder or name, \"\" = unset; project_id: a listed project, wins over owner); its folder (where it runs), its id and every run's run_dir stay as they were. The user's. Never broadcast in an event", who = .User},
 	{type = "job_open", args = "job, what", does = "open a job's note (what: note) or last report (report; marks it read) in an editor tab, or show its last run folder (run_folder)", who = .Anyone},
 	{type = "set_pi_path", args = "path", does = "the pi job runs start (absolute; \"\" = pi on the jobs' PATH); the user's", who = .User_Here},
 	{type = "set_job_limits", args = "max_cost?, timeout?, max_turns?, day?, week?, month?, concurrency?, loop_calls?, stall?, fail_pause?", does = "job limits (0 = off; USD, seconds): per run, per day/week/month across jobs, runs at once; and the safety stops' thresholds (cannot be turned off); the user's", who = .User},

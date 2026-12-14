@@ -576,3 +576,60 @@ jobs_first_check_waits_for_jobs_dir_then_retires_and_latches :: proc(t: ^testing
 	jobs_check(now + 60)
 	testing.expect(t, !jobs_any_running(), "subsequent jobs_check does not launch retired job")
 }
+
+// job_owner_reassign (W11): only the note's owner (for_project:) moves; its folder (where it
+// runs), its id and so every run's run_dir stay. A project by id needs no folder from a browser;
+// an unknown project or job is refused with the note unchanged; the user's only.
+@(test)
+job_owner_reassign_keeps_the_run_target :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := hx_setup(t)
+	ui := Caller{kind = .UI}
+	web := fmt.aprintf("%s/web", fx.home)
+	os.make_directory_all(web)
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = web, name = strings.clone("web")})
+	work := fmt.tprintf("%s/work", fx.dir)
+	r := run_command(Job_Create{name = "Nightly", schedule = "manual", prompt = "Check.", folder = work}, ui)
+	testing.expect(t, r.ok, r.error)
+	run_command(Jobs_Sync{})
+	if !testing.expect_value(t, len(state.jobs), 1) do return
+	id := strings.clone(state.jobs[0].id, context.temp_allocator)
+	path := strings.clone(state.jobs[0].path, context.temp_allocator)
+	folder := strings.clone(state.jobs[0].folder, context.temp_allocator)
+	run_dir := strings.clone(job_data_dir(id), context.temp_allocator)
+	note :: proc(path: string) -> string {
+		d, _ := os.read_entire_file(path, context.temp_allocator)
+		return string(d)
+	}
+	before := note(path)
+	// refusals: the note stays as it was
+	testing.expect(t, !run_command(Job_Owner_Reassign{job = id, project_id = 99}, ui).ok, "an unknown project")
+	testing.expect(t, !run_command(Job_Owner_Reassign{job = "nope", owner = "atlas"}, ui).ok, "an unknown job")
+	testing.expect(t, !run_command(Job_Owner_Reassign{job = id, owner = "~/no/such/project"}, ui).ok, "an owner that names no project")
+	testing.expect(t, !run_command(Job_Owner_Reassign{job = id, owner = "atlas"}, Caller{kind = .Control}).ok, "the user's only")
+	testing.expect_value(t, note(path), before)
+	cases := [?]struct {
+		cmd:   Job_Owner_Reassign,
+		owner: Job_Owner_Kind,
+		line:  string,
+	}{
+		{{job = id, project_id = 1}, .Project, "for_project: ~/web"},
+		{{job = id, owner = "chats"}, .Chats, "for_project: chats"},
+		{{job = id, owner = "none"}, .Other, "for_project: none"},
+	}
+	for c in cases {
+		rr := run_command(c.cmd, ui)
+		testing.expectf(t, rr.ok, "%v: %s", c.cmd, rr.error)
+		run_command(Jobs_Sync{})
+		row := state.jobs[0]
+		testing.expectf(t, strings.contains(note(path), c.line), "%v: %s", c.cmd, note(path))
+		testing.expectf(t, row.owner == c.owner, "%v: owner %v", c.cmd, row.owner)
+		testing.expect_value(t, row.id, id)
+		testing.expect_value(t, row.folder, folder)
+		testing.expect_value(t, job_data_dir(row.id), run_dir)
+	}
+	// the same owner again: nothing changes
+	again := note(path)
+	_, changed := jobs_apply(Job_Owner_Reassign{job = id, owner = "none"}, ui)
+	testing.expect(t, !changed && note(path) == again, "no change, no write")
+}

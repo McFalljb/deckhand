@@ -3589,6 +3589,10 @@ while one has an unread run). Click its chevron to fold it; click the row to go 
 (its sessions in the Sessions tab), to Atlas or to Chats; on Other it folds. Hover it
 for **+**: a new job for that group. Folding lasts until Deckhand quits.
 
+**Reassign owner** moves a job to another group: a project, Atlas, Chats or none. Only its
+note's `for_project:` changes (`job_owner_reassign`); where it runs (`folder:`), its id and its
+run history (each run's folder) stay as they were.
+
 A job belongs to:
 
 1. what its note's `for_project:` says, when it says something: `atlas`, `chats`, `none`

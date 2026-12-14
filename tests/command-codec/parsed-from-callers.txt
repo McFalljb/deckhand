@@ -406,6 +406,9 @@ Job_Mark_Read.job
 Job_Mark_Read.run
 Job_Open.job
 Job_Open.what
+Job_Owner_Reassign.job
+Job_Owner_Reassign.owner
+Job_Owner_Reassign.project_id
 Job_Run_Now.job
 Job_Runs.job
 Job_Runs.limit

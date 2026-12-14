@@ -109,7 +109,34 @@ Ui_Control_Plane :: struct {
 	pi_extensions:   []Pi_Optional_Extension, // the integration's optional extensions, each on or off now
 	undo_change:     u64, // ui_control_plane_undo's
 	undo_area:       string,
+	// W11 automation (the "atlas" and "jobs" projections)
+	atlas:           Ui_Cp_Atlas,
+	jobs:            []Job_View, // jobs.odin jobs_view: each job beyond its row
 }
+
+// Atlas's stores as their own list commands answer the user here (atlas_wire.odin's shapes):
+// the Inbox, Cases, Loop v4 Findings, the ledger, adoptions, mods and memory notes. An error is
+// that list's alone (the rest still show).
+Ui_Cp_Atlas :: struct {
+	proposals:       Atlas_Wire_Proposal_List,
+	proposals_error: string,
+	cases:           Atlas_Wire_Cases_List,
+	cases_error:     string,
+	findings:        Atlas_Wire_Findings_List,
+	findings_error:  string,
+	ledger:          Atlas_Wire_Ledger_List,
+	ledger_error:    string,
+	adoptions:       Atlas_Wire_Adoption_List,
+	adoptions_error: string,
+	mods:            Atlas_Wire_Mod_List,
+	mods_error:      string,
+	memory:          Atlas_Wire_Memory_List,
+	memory_error:    string,
+}
+
+UI_CP_LEDGER_LIMIT :: 50
+UI_CP_MEMORY_LIMIT :: 50
+UI_CP_CASES_LIMIT :: 100
 
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result) {
@@ -125,6 +152,19 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 		if _, is := cmd.(Ledger_Undo); is do ui_control_plane_undo = {}
 	case Instruction_Plan:
 		if c.apply do ui_control_plane_rev += 1
+	// W11: Atlas's stores (the Inbox, Cases, Findings, policies, memory, adoptions) and the jobs
+	case Proposal_Approve:
+		ui_control_plane_rev += 1
+		// the approved change, for the Inbox's Undo (a fix brief changes nothing: none)
+		id := ui_cp_data_u64(r.data, `"change_id":`)
+		if id == 0 do id = ui_cp_data_u64(r.data, `change_id\":`)
+		if id != 0 do ui_control_plane_undo = {id, "atlas"}
+	case Proposal_Dismiss, Policy_Set, Policy_Suggest, Rejection_Restore, Atlas_Case_Mute, Atlas_Case_Unmute, Atlas_Case_Resolve,
+	     Atlas_Investigate, Atlas_Fix_Session_Open, Loop_Finding_Decide, Loop_Finding_Fix, Loop_Finding_Merge_Confirm,
+	     Memory_Write, Remember, Memory_Curate, Memory_Rebuild, Adoption_Restore, Adoption_Purge, Set_Learning_Paused, Set_Mods_Paused,
+	     Restart_Without_Mods, Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read,
+	     Job_Set_Enabled, Job_Delete, Job_Owner_Reassign, Job_Run_Done:
+		ui_control_plane_rev += 1
 	// the native catalog sources' and the harnesses' stores: pi extensions, mods, accounts
 	case Set_Pi_Extension, Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose,
 	     Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default,
@@ -162,6 +202,8 @@ ui_control_plane_gather :: proc() -> (cp: Ui_Control_Plane) {
 	ui_cp_catalog(&cp)
 	ui_cp_instructions(&cp)
 	ui_cp_grants(&cp)
+	ui_cp_atlas(&cp.atlas)
+	cp.jobs = jobs_view()
 	return
 }
 
@@ -312,4 +354,32 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 @(private = "file")
 ui_cp_grants :: proc(cp: ^Ui_Control_Plane) {
 	cp.grants, cp.groups, cp.propose_only, cp.grants_error = delegation_view_snapshot()
+}
+
+// One list command's answer, decoded (its error, or the decode's).
+@(private = "file")
+ui_cp_decode :: proc(r: Result, out: ^$T) -> string {
+	if !r.ok do return r.error != "" ? r.error : "unavailable"
+	if ok, err := atlas_wire_decode(r.data, out); !ok do return err
+	return ""
+}
+
+// Atlas's lists as this Mac's user reads them (the commands' own projections: redacted where
+// they redact). Reads only: no papercut ingest (atlas_cases_list's), no store written.
+@(private = "file")
+ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
+	me := Caller{kind = .UI}
+	r: Result
+	r, _ = proposal_list_apply(Proposal_List{brief = true}, me)
+	a.proposals_error = ui_cp_decode(r, &a.proposals)
+	a.cases_error = ui_cp_decode(atlas_cases_project(Atlas_Cases_List{include_muted = true, limit = UI_CP_CASES_LIMIT}, me, "", ""), &a.cases)
+	a.findings_error = ui_cp_decode(loop_findings_read(Loop_Findings_List{include_closed = true}), &a.findings)
+	r, _ = apply_ledger_list(Ledger_List{limit = UI_CP_LEDGER_LIMIT}, me)
+	a.ledger_error = ui_cp_decode(r, &a.ledger)
+	r, _ = adoption_list_apply(Adoption_List{}, me)
+	a.adoptions_error = ui_cp_decode(r, &a.adoptions)
+	r, _ = apply_mod_list(Mod_List{})
+	a.mods_error = ui_cp_decode(r, &a.mods)
+	r, _ = memory_list_apply(Memory_List{limit = UI_CP_MEMORY_LIMIT}, me)
+	a.memory_error = ui_cp_decode(r, &a.memory)
 }

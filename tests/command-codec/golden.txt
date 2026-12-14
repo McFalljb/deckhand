@@ -4585,6 +4585,14 @@ Grant_Undo_Group.a	log	{"type":"grant_undo_group","group":5}
 Grant_Undo_Group.a	var	{"grant_undo_group":{"group":5}}
 Grant_Undo_Group.b	log	{"type":"grant_undo_group","group":5000001404}
 Grant_Undo_Group.b	var	{"grant_undo_group":{"group":5000001404}}
+Job_Owner_Reassign.zero	log	{"type":"job_owner_reassign","job":""}
+Job_Owner_Reassign.zero	var	{"job_owner_reassign":{"job":"","owner":"","project_id":0}}
+Job_Owner_Reassign.a	log	{"type":"job_owner_reassign","job":"s1407 \"q\\\" \n\t ✓","owner":"s1408 \"q\\\" \n\t ✓","project_id":10}
+Job_Owner_Reassign.a	var	{"job_owner_reassign":{"job":"s1407 \"q\\\" \n\t ✓","owner":"s1408 \"q\\\" \n\t ✓","project_id":10}}
+Job_Owner_Reassign.b	log	{"type":"job_owner_reassign","job":"subagent","owner":"timer wk1408: wait","project_id":5000001409}
+Job_Owner_Reassign.b	var	{"job_owner_reassign":{"job":"subagent","owner":"timer wk1408: wait","project_id":5000001409}}
+Job_Owner_Reassign.c	log	{"type":"job_owner_reassign","job":"https://user:pass@host1407.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1407#frag","owner":"https://user:pass@host1408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1408#frag","project_id":5000001409}
+Job_Owner_Reassign.c	var	{"job_owner_reassign":{"job":"https://user:pass@host1407.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1407#frag","owner":"https://user:pass@host1408.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1408#frag","project_id":5000001409}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	aa64cefeed9f75a4 21
@@ -4759,6 +4767,7 @@ job_create	parse.digest	4ad9408bd37ba480 61
 job_mark_read	parse.digest	24b7fa7477102376 31
 job_set_enabled	parse.digest	298cd4e7645a6051 31
 job_delete	parse.digest	d7b3957c7ff4e2fa 31
+job_owner_reassign	parse.digest	75eea90b1349cb82 41
 job_open	parse.digest	2384983ab980afea 31
 set_pi_path	parse.digest	7c90b87506fe47b8 21
 set_job_limits	parse.digest	20d0883a4ba680c2 111

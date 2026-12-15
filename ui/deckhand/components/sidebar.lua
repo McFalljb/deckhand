@@ -551,6 +551,7 @@ return ui.component{
 	id = "deckhand.sidebar",
 	slot = "workspace.navigator",
 	state = {schema = 1, defaults = {collapsed = false, query = "", rename = 0, rename_text = ""}, persist = {"collapsed"}},
+	-- The host tracks only keys read from this lazy view, so a dismissed card menu subscribes to nothing.
 	select = function(v) return v end,
 	render = function(v, st, ctx)
 		local card = tonumber(ctx.placement:match("^card:(%d+):"))

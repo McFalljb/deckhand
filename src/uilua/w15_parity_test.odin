@@ -450,6 +450,27 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 
+// Neither a focus change nor a refreshed file list affects the Bridge session list.
+@(test)
+sidebar_view_invalidation :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	profiles := []u8{PROFILE_DESKTOP, PROFILE_COMPACT}
+	before: [2]int
+	for p in profiles {
+		before[p] = host_renders(&h, p, "deckhand.sidebar")
+		testing.expect(t, before[p] > 0)
+	}
+	w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0,"focus_widget":"palette"}`)
+	w15_set(&h, "files", `{"root":"/p/deckhand","page":2}`)
+	for p in profiles do testing.expect_value(t, host_renders(&h, p, "deckhand.sidebar"), before[p])
+	w15_set(&h, "sessions", `{"current":5,"open":[{"id":5,"title":"Updated session"}]}`)
+	for p in profiles do testing.expect_value(t, host_renders(&h, p, "deckhand.sidebar"), before[p]+1)
+}
+
 // The same session's card and Bridge row must offer the same session actions,
 // even when an id is missing, the toggle is reversed or the host denies info.
 @(test)

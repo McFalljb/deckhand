@@ -546,7 +546,7 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	sb := w9_path(tree, "deckhand.sidebar", "sessions")
 	for k in ([]string{"pinned", "recent", "machine:0", "machine:2"}) do testing.expectf(t, w9_under(tree, sb, k) != 0, "%s", k)
 	testing.expect(t, w9_path(tree, "deckhand.sidebar", "machine:0", "group:project:1", "session:5") != 0, "this Mac › Deckhand › Ship it")
-	testing.expect(t, w9_path(tree, "deckhand.sidebar", "machine:0", "group:dock:dock1", "session:6") != 0, "a Dry Dock's session under the dock")
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.sidebar", "recent", "session:6")), "Dry Dock · Review"), "Recent retains its Dry Dock")
 	remote := w9_path(tree, "deckhand.sidebar", "machine:2")
 	testing.expect(t, w9_under(tree, remote, "session:8") != 0 && strings.contains(w9_texts(tree, remote), "Offline"), "buildbox's session under its header, with the link's status")
 	testing.expect(t, w9_path(tree, "deckhand.sidebar", "pinned", "session:4") != 0, "Pinned")
@@ -555,19 +555,21 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	testing.expect(t, w9_count(tree, sb, "session:9") == 0, "Atlas's home session is not listed")
 	row8 := w9_texts(tree, w9_path(tree, "deckhand.sidebar", "machine:2", "session:8"))
 	testing.expect(t, strings.contains(row8, "Error"), "the error mark")
-	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.sidebar", "machine:0", "session:6")), "Waiting"), "the waiting mark")
+	testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.sidebar", "recent", "session:6")), "Waiting"), "the waiting mark")
 	before := w9_count(tree, sb, "session:5") + w9_count(tree, sb, "session:4") + w9_count(tree, sb, "session:6") + w9_count(tree, sb, "session:8")
+	testing.expect(t, before == 4, "one visible row per open session across Pinned, Recent and machines")
 	// the filter: every word
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"SHIP deckhand"}`, "deckhand.sidebar", "filter")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	sb = w9_path(tree, "deckhand.sidebar", "sessions")
-	testing.expect(t, w9_count(tree, sb, "session:5") == 1 && w9_count(tree, sb, "session:4") == 0 && w9_count(tree, sb, "session:6") > 0, "narrowed, but waiting work always stays visible")
+	testing.expect(t, w9_count(tree, sb, "session:5") == 1 && w9_count(tree, sb, "session:4") == 0 && w9_count(tree, sb, "session:6") == 0, "only matching sessions, even if others wait")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"buildbox"}`, "deckhand.sidebar", "filter")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, w9_count(tree, w9_path(tree, "deckhand.sidebar", "sessions"), "session:8") == 1, "by machine name")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"zzz"}`, "deckhand.sidebar", "filter")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
-	testing.expect(t, w9_path(tree, "deckhand.sidebar", "session:6") != 0 && w9_path(tree, "deckhand.sidebar", "session:8") == 0, "only the waiting row survives an unrelated query")
+	for k in ([]string{"session:6", "session:8", "machine:0", "machine:2", "add_machine"}) do testing.expect(t, w9_path(tree, "deckhand.sidebar", k) == 0, k)
+	testing.expect(t, w9_path(tree, "deckhand.sidebar", "no_match", "clear") != 0 && w9_path(tree, "deckhand.bridge", "next") != 0, "empty results preserve Next and a way to clear")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":""}`, "deckhand.sidebar", "filter")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	sb = w9_path(tree, "deckhand.sidebar", "sessions")
@@ -608,9 +610,10 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	br := w9_path(tree, "navigator")
-	for k in ([]string{"waiting", "approval", "questions", "errors", "unread", "next", "open:picker", "open:dock", "folder", "jobs", "tools", "library", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
+	for k in ([]string{"counts", "next", "open:picker", "open:dock", "folder", "jobs", "tools", "library", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
 		testing.expectf(t, w9_under(tree, br, k) != 0, "the Bridge's %s", k)
 	}
+	for word in ([]string{"2 waiting", "1 approval", "1 question", "1 error", "1 unread"}) do testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.bridge", "counts")), word), word)
 	for c in ([][2]string{{"next", `"action":"next_needing_you"`}, {"deck", `"action":"show_no_session"`}, {"atlas", `"action":"set_home","args":{"open":true}`}, {"settings", `"widget":"settings"`}}) {
 		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", c[0])
 		testing.expectf(t, w9_effect(eff, c[1]), "%s: %v", c[0], eff)
@@ -1287,13 +1290,13 @@ bridge_optional_filter :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
-	for filter in ([]string{"", `"filter":"other",`, `"only_waiting":true,`, `"only_pinned":true,`, ""}) {
+	for filter in ([]string{"", `"filter":"other",`, `"only_waiting":true,`, `"only_pinned":true,`, `"only_running":true,`, ""}) {
 		host_set_view(&h, "sessions", strings.concatenate({`{`, filter, `"open":[{"id":4,"waiting":true},{"id":5,"working":true,"question":true,"quick":"running"}]}`}, context.temp_allocator))
 		host_update(&h)
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 			tr := &h.profiles[p].tree
-			testing.expect(t, w9_path(tr, "deckhand.sidebar", "session:4") != 0)
-			testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:5") != 0, filter == "")
+			testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:4") != 0, filter == "" || filter == `"only_waiting":true,`)
+			testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:5") != 0, filter == "" || filter == `"only_running":true,`)
 		}
 	}
 }

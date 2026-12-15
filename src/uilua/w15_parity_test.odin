@@ -290,7 +290,7 @@ bridge_menu_parity :: proc(t: ^testing.T) {
 	}
 }
 
-// The palette, Bridge and phone use the same filter; waiting rows always survive.
+// The palette, Bridge and phone use the same filter; Waiting never bypasses an explicit filter.
 @(test)
 bridge_filter_parity :: proc(t: ^testing.T) {
 	pkg: Package
@@ -301,6 +301,7 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
 		for key in ([]string{"working", "waiting", "pinned"}) {
+			if key != "working" && p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more")
 			e := w15_fire(t, &h, p, "press", "", bar, fmt.tprintf("view:%s", key))
 			flag := key == "working" ? "running" : key
 			testing.expectf(t, w15_effect(e, `"action":"set_filter"`, fmt.tprintf(`"%s":true`, flag)), "%s: %v", key, e)
@@ -318,7 +319,7 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 		r, w, pin := flags & 1 != 0, flags & 2 != 0, flags & 4 != 0
 		w15_set(&h, "sessions", fmt.tprintf(`{{"filter":"","only_running":%v,"only_waiting":%v,"only_pinned":%v,"open":[{{"id":4,"pinned":true}},{{"id":5,"working":true}},{{"id":6,"waiting":true,"hidden":true}},{{"id":7,"working":true,"pinned":true}}]}}`, r, w, pin))
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-			for visible, i in ([]bool{!r && !w, (r || !w) && !pin, true, r || !w}) {
+			for visible, i in ([]bool{!r && !w, (r || !w) && !pin, (w || !r) && !pin, r || !w}) {
 				testing.expectf(t, w15_has(&h, p, "deckhand.sidebar", fmt.tprintf("session:%d", 4+i)) == visible, "profile %d flags %d session %d", p, flags, 4+i)
 			}
 		}
@@ -438,7 +439,10 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	for p in ([]u8{D, C}) do testing.expectf(t, !w15_has(&h, p, "deckhand.sidebar", "session:4") && w15_has(&h, p, "deckhand.sidebar", "session:5"), "%s: hidden", uiir.PROFILE_NAMES[p])
 	w15_set(&h, "sessions", fmt.tprintf(hidden, true))
 	for p in ([]u8{D, C}) do testing.expectf(t, w15_has(&h, p, "deckhand.sidebar", "session:4"), "%s: Hidden on shows it", uiir.PROFILE_NAMES[p])
-	testing.expect(t, h.profiles[C].tree.nodes[w15_path(&h.profiles[C].tree, "deckhand.sidebar")].kind == .Tabs, "compact: still a tab strip")
+	testing.expect(t, h.profiles[C].tree.nodes[w15_path(&h.profiles[C].tree, "deckhand.sidebar")].kind == .Column, "compact: sessions stack vertically")
+	w15_fire(t, &h, C, "press", "", "deckhand.sidebar", "row:4", "actions")
+	e := w15_fire(t, &h, C, "press", "", "deckhand.sidebar", "row_menu", "pin")
+	testing.expect(t, w15_effect(e, `"action":"set_pinned"`, `"pi_session_id":"pi-4"`), "the named row, not the current session")
 	// A background tab can be the unread one. Clear the whole session, not only its active tab.
 	w15_set(&h, "sessions", `{"current":5,"open":[{"id":5,"project":1,"title":"B","pi_session_id":"pi-5","active_tab":10,"unseen":true}]}`)
 	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:5")
@@ -1326,7 +1330,7 @@ bridge_machines :: proc(t: ^testing.T) {
 	testing.expect(t, w15_effect(e, `"widget":"settings:machines"`))
 	if testing.expect(t, w15_has(&h, D, "machine:2", "machine_fold")) {
 		w15_fire(t, &h, D, "press", "", "machine:2", "machine_fold")
-		testing.expect(t, w15_has(&h, D, "machine:2", "session:4") && !w15_has(&h, D, "machine:2", "session:6") && !w15_has(&h, D, "machine:2", "new:8"))
+		testing.expect(t, w15_has(&h, D, "pinned", "session:4") && !w15_has(&h, D, "machine:2", "session:4") && !w15_has(&h, D, "machine:2", "session:6") && !w15_has(&h, D, "machine:2", "new:8"))
 		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "machine:2")), "2 open"))
 		w15_fire(t, &h, D, "press", "", "machine:0", "machine_fold")
 		testing.expect(t, host_reload(&h, nil))
@@ -1342,7 +1346,7 @@ bridge_machines :: proc(t: ^testing.T) {
 	for p in ([]u8{D, C}) {
 		tree := &h.profiles[p].tree
 		for key in ([]string{"add_machine", "action"}) {
-			i := w15_path(tree, "sessions", key)
+			i := w15_path(tree, p == C ? "machine_tree" : "deckhand.sidebar", "sessions", key)
 			testing.expectf(t, i != 0 && .Disabled in tree.nodes[i].flags && strings.contains(w15_texts(tree, i), "at your Mac · Studio"), "%s: %s", uiir.PROFILE_NAMES[p], key)
 		}
 	}

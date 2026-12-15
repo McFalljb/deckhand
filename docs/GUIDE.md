@@ -45,10 +45,10 @@ File, Edit, View, Window, Help). When you forget one: **⌘K** searches every ac
 The window uses the Study 06 layout (with any look: [Appearance](#appearance)). From left to right:
 
 - **The navigator** (⌘B shows or hides it). **The Bridge** starts with **+ New…** for a new
-  session and **Atlas**, with **Fleet** and **Notifications** buttons in the header. Right-click
+  session and **Atlas**, with a **Notifications** button and a one-line **Fleet** summary. Right-click
   **New…** for **New Dry Dock**, **Search** (⌘K), **Fleet**, **Notifications**, **Usage** and
   **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you.
-  Use **Find open sessions**, **All**, **Needs you** and **Working** to narrow the list, the sort
+  Use **Find sessions**, **All**, **Needs you**, **Working** and **Filters** to narrow the list, the sort
   button for order, and the eye to show hidden sessions. Each card shows the session name, project
   and status; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
@@ -625,7 +625,7 @@ closing the session you're working in.
 - **All** shows the projects list.
 - **Needs you** shows one list of your open sessions grouped as **Needs you**, **Finished**,
   **Working** and **Idle**.
-- **Sort** cycles the order of sessions: **Recent**, **Name**, **Created** and **Needs you
+- **Sort** chooses the order of sessions: **Recent**, **Name**, **Created** and **Needs you
   first**.
 - **Hidden** also lists the sessions you hid. A session that needs you shows either way.
 - **…** opens the menu of the session on screen.
@@ -633,8 +633,7 @@ closing the session you're working in.
 **Right-click a session row** for its menu: **Pin** (or **Unpin**), **Hide** (or **Show**),
 **Mark as unread**, **Rename project…**, **Close session** (it asks first) and **Cancel**. A right
 click alone changes nothing. **Right-click a project's header** to rename it: type the name and
-**Save** (empty: the folder's name). On a phone the same view bar and **…** sit under the tab
-strip, and **…** acts on the session on screen: show a session first, then use its **…**.
+**Save** (empty: the folder's name). On a phone, open **Sessions** for search and the vertical session list. Tap a row’s **…** to act on that session.
 
 **Other machines** (with **Machines over SSH** on, as it is by default). **+ Add a machine…** at
 the end of the sidebar (or **Add a machine…** in the palette) opens the add field in Settings ›
@@ -842,20 +841,18 @@ shows its model and thinking level ("pi · model anthropic/claude-sonnet-4-5 · 
 a Claude tab shows its model; after a switch in pi it follows (an older Deckhand pi integration
 reports none).
 
-Waiting work is never hidden: hidden rows, folded sections and filters always leave sessions
-that wait for you visible.
+Hidden rows and folded sections still show waiting work. Search and quick filters show only matches; **Next** still reaches waiting sessions.
 
 ### What needs you, everywhere
 
 **The Bridge**, at the top of the navigator, counts what needs you in your open sessions, on this
 Mac and on every machine that is online, each session once at its most urgent: **waiting** (a
 permission, a question, a login), **approvals**, **questions**, **errors** and **unread**. A count
-of nothing is left out. **Next** goes to the next session that needs you, as ⌥⌘A does ([To go to
+of nothing is left out. The summary opens **Fleet**; hover for the full breakdown. **Next** goes to the next session that needs you, as ⌥⌘A does ([To go to
 what needs you](#tabs)). **Fleet** opens every agent and subagent running, across sessions and
 machines. The same numbers are on the Dock icon (the sessions that need you) and next to each
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
-shows none). On a phone The Bridge is one row (counts, **Next** and **Bridge**, which opens its
-actions).
+shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
 **With no session open**, the Welcome card offers **New…**, **New chat** and **Add project…**.
 On desktop it also shows shortcuts for a new session (⇧⌘N), the palette (⌘K) and Settings (⌘,).
@@ -892,8 +889,8 @@ IDLE  4 ›
   bottom ("3 machines · By project") goes back to the tree.
 
 **The Deck view** shows the whole fleet at a glance: the centre becomes a grid of cards, one for
-each open session on this Mac and on every machine that is online, in the Attention view's order
-(needs you, finished, working, idle), each group under its own label. Open it with ⇧⌘\ (as
+each open session on this Mac and on every machine that is online, grouped by **Needs you**,
+**Working** and **Other sessions**. Select a title to open a session or **…** for its menu. Open it with ⇧⌘\ (as
 Safari shows all its tabs), **Deck** on The Bridge, **Deck
 view** in the View menu or **Toggle Deck view** in the palette. While it shows, no session is on
 screen, as when none is open: every session keeps running, and none has a tab bar, tabs or
@@ -1071,8 +1068,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 - **To fold** a section, click its heading. A folded Open section still shows waiting sessions.
 - **To filter**, press ⌥⇧⌘F or type in the Bridge search field. Words match open sessions,
   project names and paths, and saved session and chat titles. **Working** (Filter: running),
-  **Waiting** and **Pinned** also work on the phone. Working and Waiting include either status;
-  Pinned narrows those results. Sessions waiting for you always remain visible. **All** resets
+  **Waiting** and **Pinned** also work on the phone. Under **Filters**, choose **Waiting** or **Pinned**. Working and Waiting together include either status; Pinned narrows those results. **All** resets
   the chips. Esc in the field clears only the text; **Clear filter** resets both. From the field,
   press ↑ or ↓ to move through the rows, Enter to open, or Space to peek at an open session.
 - **New sessions** started outside Deckhand (pi, Claude Code or Codex in a terminal, Codex
@@ -1341,7 +1337,7 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   window. ⌃⇥ stays the program's in the tab.)
 - **To go to an open session by its place**, press ⌥⌘1 to ⌥⌘6: the first to sixth row of the
   Bridge's current list, after sorting, filtering and folding. Each open session counts once,
-  even if it also appears in Pinned or Recent. With the navigator hidden or Open Sessions
+  in Pinned, Recent or its machine group, never in more than one. With the navigator hidden or Open Sessions
   collapsed, the shortcuts use the normal open-session order. In the Window menu and the palette they are Go to open
   session 1 (⌥⌘1), Go to open session 2 (⌥⌘2), Go to open session 3 (⌥⌘3), Go to open session 4
   (⌥⌘4), Go to open session 5 (⌥⌘5) and Go to open session 6 (⌥⌘6).
@@ -1351,8 +1347,7 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   errors, then finished and not seen, then working agents with an open action item.
   Within each group the oldest status comes first, then machine and opening order.
   **Working · Question** means work continues: it doesn't add to the Waiting count.
-  These questions stay visible by default but respect text and quick filters. Blocked sessions
-  stay visible even when filtered. **Next** appears only when there is a destination on this
+  These questions stay visible by default but respect text and quick filters. Waiting rows respect filters too; the Bridge still reports attention outside the results. **Next** appears only when there is a destination on this
   Mac or an online machine; an offline unread tab alone doesn't count.
   An answer queued for delivery no longer counts as an open question. Press again to wrap around. The session you are
   in counts only when nothing else needs you (then its next tab that does). ⌥⇧⌘A (**Previous

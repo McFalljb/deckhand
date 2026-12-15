@@ -1,34 +1,44 @@
 -- The first item of the navigator: the Bridge header and primary actions. Its overlays
 -- are dialogs, not part of the scrollable session list. Compact keeps the drawer.
+local k = ui.kit
 local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "picker:chats", dock = "dry_dock", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
-local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"dock", "New Dry Dock"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Bell"}}
+local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"dock", "New Dry Dock"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Notifications"}}
 
+-- One line, including when an update changes the number of active categories.
+-- The full breakdown is available without moving search or the session rows.
 local function counts(p)
 	local list = {}
-	local function add(key, n, label, tone)
-		if n > 0 then list[#list + 1] = ui.badge{key = key, n .. " " .. label, tone = tone, live = "polite"} end
+	local function add(n, label)
+		if n > 0 then list[#list + 1] = n .. " " .. label end
 	end
-	add("waiting", p.waiting, "waiting", "waiting")
-	add("approval", p.approvals, p.approvals == 1 and "approval" or "approvals", "error")
-	add("questions", p.questions, p.questions == 1 and "question" or "questions", "secondary")
-	add("errors", p.errors, p.errors == 1 and "error" or "errors", "error")
-	add("unread", p.unread, "unread", "accent")
-	return list
+	add(p.waiting, "waiting")
+	add(p.approvals, p.approvals == 1 and "approval" or "approvals")
+	add(p.errors, p.errors == 1 and "error" or "errors")
+	add(p.questions, p.questions == 1 and "question" or "questions")
+	add(p.unread, "unread")
+	local detail = table.concat(list, " · ")
+	local summary = #list == 0 and "Fleet" or #list > 2 and p.needing > 0 and (p.needing .. " need attention") or detail
+	return ui.row{key = "counts", min_h = 32, pad = {0, 8}, align = "center",
+		k.button{key = "open:fleet", label = "Fleet", intent = "quiet", dense = true, pad = 4, hide_label = true, icon = "deck", w = "grow",
+			on_press = ui.intent("open", {id = "fleet"}),
+			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite", tone = p.waiting > 0 and "waiting" or p.errors > 0 and "error" or "secondary"},
+			ui.tooltip{key = "detail", "Fleet · " .. (#list > 0 and detail or "No alerts")}},
+		p.needing > 0 and k.button{key = "next", label = "Next", intent = "quiet", dense = true, on_press = deck.act("next_needing_you")} or false}
 end
 
 local function actions(p, st)
 	local row1, row2 = {}, {}
-	row1[1] = p.web and ui.use("deckhand.chats", {key = "chat_button"}) or
-		ui.button{key = "new_chat", label = "New chat", icon = "chat", on_press = {kind = "native", action = "new_chat"}}
+	row1[1] = not p.mac and ui.use("deckhand.chats", {key = "chat_button"}) or
+		k.button{key = "new_chat", label = "New chat", icon = "chat", on_press = {kind = "native", action = "new_chat"}}
 	for i, o in ipairs(OVERLAYS) do
-		local btn = ui.button{key = "open:" .. o[1], label = o[1] == "bell" and ("Bell · " .. p.unread) or o[2],
+		local btn = k.button{key = "open:" .. o[1], label = o[1] == "bell" and ("Notifications · " .. p.unread) or o[2],
 			on_press = ui.intent("open", {id = o[1]})}
 		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
-	row1[#row1 + 1] = ui.button{key = "folder", label = "Open folder…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil, on_press = not p.folder_note and deck.act("set_focus", {widget = "picker:open_folder"}) or nil}
-	row2[#row2 + 1] = ui.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
-	row2[#row2 + 1] = ui.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
-	row2[#row2 + 1] = ui.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
+	row1[#row1 + 1] = k.button{key = "folder", label = "Open folder…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil, on_press = not p.folder_note and deck.act("set_focus", {widget = "picker:open_folder"}) or nil}
+	row2[#row2 + 1] = k.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
+	row2[#row2 + 1] = k.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
+	row2[#row2 + 1] = k.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
 	return ui.column{key = "actions", gap = 4, role = "toolbar",
 		ui.row{key = "primary", gap = 4, wrap = true, table.unpack(row1)},
 		ui.row{key = "secondary", gap = 4, wrap = true, table.unpack(row2)},
@@ -36,20 +46,18 @@ local function actions(p, st)
 end
 
 local function search()
-	return ui.button{key = "search", icon = "search", pad = {0, 4}, tone = "muted", on_press = ui.intent("open", {id = "palette"}),
-		ui.tooltip{key = "tip", "Quick switch · ⌘K"}}
+	return k.icon_button{key = "search", icon = "search", dense = true, label = "Quick switch · ⌘K", on_press = ui.intent("open", {id = "palette"})}
 end
 
 local function header(p)
-	return ui.row{key = "header", h = 45, pad = {0, 12}, gap = 2,
-		p.mac and ui.spacer{key = "lights", w = 70} or false,
-		ui.text{key = "title", "The Bridge", weight = "semibold", role = "heading"},
+	return ui.row{key = "header", min_h = 46, pad = {0, 8}, align = "center",
+		p.mac and ui.spacer{key = "lights", w = 70} or ui.text{key = "title", "Bridge", weight = "semibold", role = "heading", clip = true},
 		ui.spacer{key = "gap", grow = 1},
 		search(),
-		ui.button{key = "open:fleet", icon = "deck", pad = {0, 4}, tone = "muted", on_press = ui.intent("open", {id = "fleet"})},
-		ui.button{key = "open:bell", icon = "bell", label = p.unread > 0 and tostring(p.unread) or nil, pad = {0, 4},
-			fg = p.unread > 0 and "hi" or "muted", on_press = ui.intent("open", {id = "bell"})},
-		ui.button{key = "hide_rail", icon = "sidebar_left", pad = {0, 4}, tone = "muted", on_press = deck.act("set_layout", {left_open = false})},
+		k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", dense = true,
+			fg = p.unread > 0 and "accent" or "text_secondary", on_press = ui.intent("open", {id = "bell"})},
+		k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, on_press = ui.intent("more")},
+		k.icon_button{key = "hide_rail", icon = "sidebar_left", label = "Hide Bridge", dense = true, on_press = deck.act("set_layout", {left_open = false})},
 	}
 end
 
@@ -62,7 +70,7 @@ return ui.component{
 		local a, n, status = v.attention or {}, v.notifications or {}, v.navigation or v.status or {}
 		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.focus_widget == "atlas")
 		local ws = v.workspaces or {}
-		return {folder_note = ws.open_folder == false and " · at your Mac · " .. (ws.host or "Deckhand host") or nil, home_open = visible, web = (v.client or {}).platform == "web", mac = (v.client or {}).platform == "macos",
+		return {folder_note = ws.open_folder == false and " · at your Mac · " .. (ws.host or "Deckhand host") or nil, home_open = visible, mac = (v.client or {}).platform == "macos",
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			session_keys = a.session_keys or {}, needing = a.needing_you or 0,
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
@@ -78,40 +86,30 @@ return ui.component{
 			end
 			return ui.row{key = "session_keys", hidden = true, table.unpack(keys)}
 		end
-		local c = counts(p)
-		if p.needing > 0 then
-			c[#c + 1] = ui.button{key = "next", label = "Next", h = 22, on_press = deck.act("next_needing_you")}
-		end
 		return ui.column{key = "bridge", role = "navigation", w = "grow",
 			header(p), ui.separator{key = "header_line"},
-			ui.row{key = "primary", pad = {12, 12, 10, 12}, gap = 8,
-				ui.button{key = "open:picker", label = "New…", icon = "plus", grow = 1, h = 32, justify = "center",
-					bg = "pop", border = "line", radius = "radius.md", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more")},
-				ui.button{key = "atlas", label = "Atlas", icon = "file_agent", grow = 1, h = 32, justify = "center",
-					bg = p.home_open and "sel" or "pop", border = "line", radius = "radius.md", weight = "medium", fg = "purple", selected = p.home_open, on_press = p.atlas_action,
-					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = "purple"} or false},
+			ui.row{key = "primary", pad = {8, 8, 4, 8}, gap = 8,
+				k.button{key = "open:picker", label = "New…", icon = "plus", w = "grow", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more")},
+				k.button{key = "atlas", label = "Atlas", icon = "file_agent", w = "grow", fg = "atlas_accent", bg = "atlas_bg", border = "atlas_line", selected = p.home_open, on_press = p.atlas_action,
+					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = "atlas_accent"} or false},
 			},
-			(#c > 0) and ui.row{key = "counts", gap = 4, pad = {0, 12, 6, 12}, wrap = true, table.unpack(c)} or false,
-			st.more and ui.menu{key = "bridge_menu", w = 190, on_toggle = ui.intent("more"),
-				ui.menu_item{key = "open:dock", label = "New Dry Dock", icon = "plus", on_press = ui.intent("open", {id = "dock"})},
-				ui.menu_item{key = "open:palette", label = "Search", icon = "search", desc = "⌘K", on_press = ui.intent("open", {id = "palette"})},
-				ui.menu_item{key = "open:fleet", label = "Fleet", icon = "deck", on_press = ui.intent("open", {id = "fleet"})},
-				ui.menu_item{key = "open:bell", label = "Notifications", icon = "bell", desc = tostring(p.unread), on_press = ui.intent("open", {id = "bell"})},
-				ui.menu_item{key = "open:usage", label = "Usage", icon = "clock", on_press = ui.intent("open", {id = "usage"})},
-				ui.menu_item{key = "deck", label = "Deck", icon = "deck", on_press = ui.intent("deck")}} or false,
+			counts(p),
+			st.more and k.menu{key = "bridge_menu", label = "Bridge actions", w = 224, on_toggle = ui.intent("more"),
+				k.menu_item{key = "open:dock", label = "New Dry Dock", icon = "plus", on_press = ui.intent("open", {id = "dock"})},
+				k.menu_item{key = "open:palette", label = "Search", icon = "search", desc = "⌘K", on_press = ui.intent("open", {id = "palette"})},
+				k.menu_item{key = "open:fleet", label = "Fleet", icon = "deck", on_press = ui.intent("open", {id = "fleet"})},
+				k.menu_item{key = "open:bell", label = "Notifications", icon = "bell", desc = tostring(p.unread), on_press = ui.intent("open", {id = "bell"})},
+				k.menu_item{key = "open:usage", label = "Usage", icon = "clock", on_press = ui.intent("open", {id = "usage"})},
+				k.menu_item{key = "deck", label = "Deck", icon = "deck", on_press = ui.intent("deck")}} or false,
 		}
 	end,
 	compact = function(p, st, ctx)
-		local c = counts(p)
-		return ui.column{key = "bridge", gap = 4, pad = 6, role = "navigation",
-			ui.row{key = "drawer", align = "center", gap = 6,
-				ui.button{key = "menu", label = st.drawer and "Close" or "Bridge", on_press = ui.intent("drawer")},
-				ui.button{key = "open:picker", label = "New…", icon = "plus", on_press = ui.intent("open", {id = "picker"})},
-				ui.row{key = "counts", gap = 4, wrap = true, grow = 1, table.unpack(c)},
-				ui.spacer{key = "gap", grow = 1},
-				search(),
-				p.needing > 0 and ui.button{key = "next", label = "Next", on_press = deck.act("next_needing_you")} or false,
-			},
+		return ui.column{key = "bridge", gap = 4, pad = 8, role = "navigation",
+			ui.row{key = "drawer", align = "center", gap = 8,
+				k.button{key = "menu", label = st.drawer and "Close" or "Bridge", intent = "quiet", on_press = ui.intent("drawer")},
+				k.button{key = "open:picker", label = "New…", icon = "plus", on_press = ui.intent("open", {id = "picker"})},
+				ui.spacer{key = "gap", grow = 1}, search()},
+			counts(p),
 			st.drawer and actions(p, st) or false,
 		}
 	end,

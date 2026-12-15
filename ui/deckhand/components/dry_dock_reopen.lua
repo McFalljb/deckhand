@@ -8,10 +8,12 @@ return ui.component{
 		return {count = #(ws.docks or {}), active = ws.docks_active == true}
 	end,
 	render = function(p, st, ctx)
-		return ui.column{key = "docks", pad = {1, 10},
-			ui.button{key = ctx.profile == "compact" and "toggle" or "open_docks", label = "Dry Docks", icon = "anchor",
-				fg = p.active and (ui.tokens.dock_accent or "green") or "muted", selected = p.active,
-				bg = p.active and (ui.tokens.dock_sel or "sel") or nil, desc = tostring(p.count), w = "grow", h = 29,
-				on_press = deck.act("set_left_tab", {tab = "docks", keep_layout = true})}}
+		local shortcut, touch = ctx.placement == "shortcut", ctx.profile == "compact"
+		local button = ui.kit.button{key = touch and "toggle" or "open_docks", label = "Dry Docks", icon = "anchor",
+			intent = "quiet", selected = p.active, fg = p.active and "dock_accent" or "text_secondary",
+			w = shortcut and "fit" or "grow", min_h = touch and 44 or 30, justify = "start",
+			desc = p.count > 0 and tostring(p.count) or nil,
+			on_press = deck.act("set_left_tab", {tab = "docks", keep_layout = true})}
+		return ui.column{key = "docks", pad = shortcut and 0 or {0, 8}, button}
 	end,
 }

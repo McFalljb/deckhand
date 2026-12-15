@@ -1274,7 +1274,7 @@ beside the folder before continuing.
   the same rules as an ordinary copy.
 - **Symlink**: the original folder or file itself. **Live:** every write changes the original.
 
-**Step 2.** Choose **Review setup →** or press Enter in a completed name or alias field. Check the
+**Step 2.** Choose **Review setup** or press Enter in a completed name or alias field. Check the
 folder tree and acknowledge any live links or shared Git data. **Save as template** saves
 the setup and optional note for reuse. **Create & open project** adds the dock as an
 ordinary project and selects it. Use **New session** there to choose your agent.

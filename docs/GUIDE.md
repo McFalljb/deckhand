@@ -2440,13 +2440,16 @@ previews a copy for all harnesses. **Adopt into pi…**, **Adopt into Claude Cod
 instead (`instructions_adopt`). **Append** delivers the addition after the shared rules;
 **Replace** uses it instead of those rules. Neither merges files. Review the destination and
 choose **Confirm adoption**. If the file already has content, **Confirm overwrite** replaces it.
+**Archive native copy (recommended)** is on by default when available. It backs up the source
+and removes verified symlinks to it. Turn it off to leave the original in place, or choose
+**Cancel** to dismiss the preview without making changes.
 
 For one native skill, open **Harnesses → Skills → Adopt…** (`skill_adopt`). If the name is
 taken, edit **New skill name** and choose **Preview new name**. Choose **All projects**,
 **Only current project** or select several projects by name, then **Confirm adoption**.
-Both instructions and skills leave the original in place unless you select
-**Archive native copy and clean up symlinks**. This backs up the source and removes verified links to it.
-Read-only and symlinked sources are copy-only. A changed source needs a new preview. On the web,
+For skills, **Archive native copy and clean up symlinks** is off by default.
+For both skills and instructions, read-only and symlinked sources are copy-only.
+A changed source needs a new preview. On the web,
 **Edit at your Mac · <host>** identifies where you can adopt files.
 
 **Harnesses → Skills** offers **Preview adopting all skills…** and **Adopt listed skills**

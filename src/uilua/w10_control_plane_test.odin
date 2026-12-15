@@ -588,14 +588,26 @@ w10_native_adoption :: proc(t: ^testing.T) {
 	w10_view(&h, "window", `{"last_result":{"seq":1,"command":"instructions_adopt","ok":true,"data":{"dry_run":true,"source_path":"/native/AGENTS.md","target":"global","dest_path":"/shared/AGENTS.md","digest":"text","conflict":true,"can_archive":true}}}`)
 	testing.expect_value(t, find_in(tr, "native:1", "replace"), 0)
 	testing.expect(t, find_in(tr, "native:1", "overwrite") != 0)
-	press(t, &h, 0, find_in(tr, "native:1", "archive"), "archive source", "toggle")
-	press(t, &h, 0, find_in(tr, "native:1", "confirm"), "confirm overwrite")
-	testing.expect(t, effect_has(&h, `"target":"global"`, `"expected_digest":"text"`, `"archive_source":true`, `"cleanup_symlinks":true`) && !effect_has(&h, `"mode"`))
+	archive := find_in(tr, "native:1", "archive")
+	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[archive].sem.label), "recommended"))
+	for enabled in ([]bool{true, false}) {
+		if !enabled do press(t, &h, 0, archive, "keep source", "toggle")
+		host_effects_clear(&h)
+		press(t, &h, 0, find_in(tr, "native:1", "confirm"), "confirm overwrite")
+		testing.expect(t, effect_has(&h, `"target":"global"`, `"expected_digest":"text"`, fmt.tprintf(`"archive_source":%v`, enabled),
+			fmt.tprintf(`"cleanup_symlinks":%v`, enabled)) && !effect_has(&h, `"mode"`))
+	}
 	host_effects_clear(&h)
+	press(t, &h, 0, find_in(tr, "native:1", "cancel"), "cancel preview")
+	testing.expect_value(t, find_in(tr, "native:1", "preview"), 0)
+	testing.expect_value(t, len(h.effects), 0)
 	press(t, &h, 0, find_in(tr, "native:1", "adopt"), "preview harness")
 	testing.expect(t, effect_has(&h, `"action":"instructions_adopt"`, `"target":"pi"`) && !effect_has(&h, `"expected_digest"`))
-	w10_view(&h, "window", `{"last_result":{"seq":2,"command":"instructions_adopt","ok":true,"data":{"dry_run":true,"source_path":"/native/AGENTS.md","target":"pi","dest_path":"/shared/pi.md","digest":"text","can_archive":false}}}`)
-	for mode in ([]string{"replace", "append"}) {
+	for mode, i in ([]string{"replace", "append"}) {
+		w10_view(&h, "window", fmt.tprintf(`{{"last_result":{{"seq":%d,"command":"instructions_adopt","ok":true,"data":{{"dry_run":true,"source_path":"/native/AGENTS.md","target":"pi","dest_path":"/shared/pi.md","digest":"text","can_archive":false,"has_symlink_ancestor":%v}}}}}}`, i+2, i == 0))
+		testing.expect(t, .Disabled in tr.nodes[find_in(tr, "native:1", "archive")].flags)
+		reason := uiir.str_get(tr, tr.nodes[find_in(tr, "native:1", "archive-reason")].text)
+		testing.expect(t, strings.contains(reason, i == 0 ? "symlinked folder" : "read-only"), reason)
 		press(t, &h, 0, find_in(tr, "native:1", mode), mode)
 		press(t, &h, 0, find_in(tr, "native:1", "confirm"), "confirm harness")
 		testing.expect(t, effect_has(&h, `"target":"pi"`, fmt.tprintf(`"mode":%q`, mode), `"expected_digest":"text"`, `"archive_source":false`, `"cleanup_symlinks":false`))

@@ -1244,6 +1244,11 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 				account := row.(json.Object)
 				testing.expectf(t, "path" not_in account, "%s omits account paths even locally", key)
 				if local do continue
+				encoded, err := json.marshal(row, allocator = context.temp_allocator)
+				testing.expect(t, err == nil)
+				for hidden in ([]string{"@", "/", "~", "profile-folder", `"method":`, `"models":`}) {
+					testing.expectf(t, !strings.contains(string(encoded), hidden), "%s omits %s", key, hidden)
+				}
 				for hidden in ([]string{"method", "models"}) do testing.expectf(t, hidden not_in account, "%s omits %s", key, hidden)
 				for field in ([]string{"id", "name"}) do testing.expect(t, strings.index_any(account[field].(json.String), "@/~") < 0)
 			}

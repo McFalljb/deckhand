@@ -149,7 +149,7 @@ local function adoption(p, st, l, i, plan, name)
 	local harness = plan.harness
 	local preview = path ~= "" and r.dry_run and r.source_path == path and (r.target == "global" or r.target == harness) and (r.digest or "") ~= ""
 	local mode = st.mode_seq == p.seq and st.adopt_mode or (plan.mode == "replace" and "replace" or "append")
-	local archive = r.can_archive == true and st.archive_seq == p.seq
+	local archive = r.can_archive == true and st.keep_source_seq ~= p.seq
 	return N(ui.column, {key = "native:" .. i, gap = 7},
 		ui.text{key = "path", path ~= "" and path or l.name or "Native file", tone = "secondary", wrap = true},
 		ui.row{key = "targets", gap = 6, wrap = true,
@@ -157,17 +157,20 @@ local function adoption(p, st, l, i, plan, name)
 				on_press = path ~= "" and deck.act("instructions_adopt", {source_path = path, target = "global"}) or nil},
 			ui.button{key = "adopt", label = "Adopt into " .. name .. "…", disabled = path == "",
 				on_press = path ~= "" and deck.act("instructions_adopt", {source_path = path, target = harness}) or nil}},
-		preview and N(ui.column, {key = "preview", gap = 6},
+		preview and st.cancelled_seq ~= p.seq and N(ui.column, {key = "preview", gap = 6},
 			ui.text{key = "dest", "Copy to " .. r.dest_path, wrap = true},
 			r.conflict and ui.text{key = "overwrite", "Confirming will overwrite the existing instructions in this file.", tone = "waiting", wrap = true},
 			r.target == harness and ui.row{key = "delivery", gap = 6, wrap = true,
 				ui.button{key = "append", label = "Append", selected = mode == "append", on_press = ui.intent("adopt_mode", {seq = p.seq, mode = "append"})},
 				ui.button{key = "replace", label = "Replace", selected = mode == "replace", on_press = ui.intent("adopt_mode", {seq = p.seq, mode = "replace"})}},
-			ui.toggle{key = "archive", label = "Archive native copy and clean up symlinks", disabled = not r.can_archive, on = archive,
+			ui.toggle{key = "archive", label = archive and "Archive native copy (recommended)" or "Archive native copy", disabled = not r.can_archive, on = archive,
 				on_toggle = ui.intent("archive", {seq = p.seq})},
-			ui.button{key = "confirm", label = r.conflict and "Confirm overwrite" or "Confirm adoption",
-				on_press = deck.act("instructions_adopt", {source_path = path, target = r.target, mode = r.target == harness and mode or nil,
-					archive_source = archive, cleanup_symlinks = archive, expected_digest = r.digest})}))
+			not r.can_archive and ui.text{key = "archive-reason", r.has_symlink_ancestor and "Archive disabled: inside a symlinked folder (copy-only)" or "Archive disabled: source is read-only (copy-only)", tone = "muted", wrap = true},
+			ui.row{key = "actions", gap = 6, wrap = true,
+				ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("cancel_adoption", {seq = p.seq})},
+				ui.button{key = "confirm", label = r.conflict and "Confirm overwrite" or "Confirm adoption",
+					on_press = deck.act("instructions_adopt", {source_path = path, target = r.target, mode = r.target == harness and mode or nil,
+						archive_source = archive, cleanup_symlinks = archive, expected_digest = r.digest})}}))
 end
 
 local function body(p, st, ctx)
@@ -262,7 +265,8 @@ return ui.component{
 	intents = {
 		harness = function(st, a) st.harness = a.id end,
 		adopt_mode = function(st, a) st.mode_seq, st.adopt_mode = a.seq, a.mode end,
-		archive = function(st, a) st.archive_seq = st.archive_seq ~= a.seq and a.seq or nil end,
+		archive = function(st, a) st.keep_source_seq = st.keep_source_seq ~= a.seq and a.seq or nil end,
+		cancel_adoption = function(st, a) st.cancelled_seq = a.seq end,
 		project_edit = function(st, a)
 			-- The browser's exclusive create opens only the file it created.
 			deck.actions.dispatch(deck.act(a.create and "create_file" or "show_file", {path = a.path}))

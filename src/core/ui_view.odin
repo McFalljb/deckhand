@@ -214,15 +214,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Sessions]))
 		uv_b(&b, `,"show_hidden":`, s.sidebar.show_hidden)
 		uv_s(&b, `,"chat_sort":`, enum_wire_name(s.sidebar.sort[.Chats]))
-		// Never send the window's search text to another device.
-		filter: Web_Filter
-		if paths {
-			filter = {text = s.sidebar.filter, running = s.sidebar.only_running, waiting = s.sidebar.only_waiting, pinned = s.sidebar.only_pinned}
-		} else if scope.web && !scope.hub do filter = web_filter_now()
-		uv_s(&b, `,"filter":`, filter.text)
-		uv_b(&b, `,"only_running":`, filter.running)
-		uv_b(&b, `,"only_waiting":`, filter.waiting)
-		uv_b(&b, `,"only_pinned":`, filter.pinned)
+		uv_s(&b, `,"filter":`, scope.hub ? "" : s.sidebar.filter)
+		uv_b(&b, `,"only_running":`, !scope.hub && s.sidebar.only_running)
+		uv_b(&b, `,"only_waiting":`, !scope.hub && s.sidebar.only_waiting)
+		uv_b(&b, `,"only_pinned":`, !scope.hub && s.sidebar.only_pinned)
 		uv_s(&b, `,"agent_name":`, s.settings.agent_name != "" ? s.settings.agent_name : AGENT_NAME_DEFAULT)
 		strings.write_string(&b, `,"open":[`)
 		first := true
@@ -468,7 +463,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		strings.write_string(&b, "]}")
 	case "files":
-		uv_s(&b, `{"filter":`, scope.web ? "" : s.files.filter)
+		uv_s(&b, `{"filter":`, scope.hub ? "" : s.files.filter)
 		uv_b(&b, `,"hide_ignored":`, s.files.hide_ignored)
 		uv_b(&b, `,"show_ignored":`, !s.files.hide_ignored)
 		uv_u(&b, `,"roots":`, u64(len(s.files.expanded)))

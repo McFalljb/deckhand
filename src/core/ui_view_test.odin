@@ -590,8 +590,9 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 				testing.expectf(t, strings.contains(texts["status"], want), "web caller capability: %s", want)
 			}
 		}
-		testing.expect_value(t, strings.contains(texts["sessions"], `"filter":"local filter"`), !scope.web && !scope.hub)
-		testing.expect_value(t, strings.contains(texts["sessions"], `"only_waiting":true`), !scope.web && !scope.hub)
+		// The attached browser owns its sidebar; a hub still has no local filters.
+		testing.expect_value(t, strings.contains(texts["sessions"], `"filter":"local filter"`), !scope.hub)
+		testing.expect_value(t, strings.contains(texts["sessions"], `"only_waiting":true`), !scope.hub)
 		want := [?][2]string{
 			{"sessions", `"chat_sort":"name"`}, {"sessions", `"pin_index":1`}, {"workspaces", `"pin_index":0`}, {"sessions", `"pi_rename":true`},
 			{"workspaces", `"pinned":true`}, {"workspaces", `"machines":[{"no":2,"name":"buildbox","status":"online","os":"linux","hub_add_project":true,"action":`},

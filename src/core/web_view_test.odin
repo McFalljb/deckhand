@@ -197,11 +197,14 @@ web_view_bars_section :: proc(t: ^testing.T) {
 @(test)
 web_view_own_filter :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)
-	defer web_filters_reset()
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	viewport_test_device("device-a")
 	a := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-filter-alpha"}
 	b := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-filter-beta"}
 	append(&state.projects, a, b)
-	BROWSER :: Caller{kind = .UI, web = true}
+	BROWSER := Caller{kind = .UI, web = true, web_device = web_device_key("device-a")}
 	tree_and_filter :: proc() -> (tree, filter: string) {
 		secs := state_sections(&state)
 		for x in web_view_cached(secs[:]) {
@@ -221,24 +224,26 @@ web_view_own_filter :: proc(t: ^testing.T) {
 	// the browser's: its tree narrows, the window's filter stays
 	r := run_command(Set_Filter{text = "alpha", pinned = true}, BROWSER)
 	testing.expect(t, r.ok, r.error)
-	testing.expect_value(t, state.sidebar.filter, "")
-	testing.expect(t, !state.sidebar.only_pinned, "the window's quick filter stays off")
+	testing.expect_value(t, viewport_mac().filter, "")
+	testing.expect(t, !viewport_mac().pinned, "the window's quick filter stays off")
 	run_command(Set_Filter{pinned = false}, BROWSER)
 	tree, filter = tree_and_filter()
 	testing.expect_value(t, tree, fmt.tprintf(`["%d"]`, a.id))
 	testing.expect_value(t, filter, "alpha|false|false|false")
-	// the window's: its own, the browser's tree as it was
+	viewport_test_device("")
 	testing.expect(t, run_command(Set_Filter{text = "beta", running = true}, Caller{kind = .UI}).ok)
 	testing.expect_value(t, state.sidebar.filter, "beta")
 	testing.expect(t, state.sidebar.only_running)
+	viewport_test_device("device-a")
 	tree, filter = tree_and_filter()
 	testing.expect_value(t, tree, fmt.tprintf(`["%d"]`, a.id))
 	testing.expect_value(t, filter, "alpha|false|false|false")
-	testing.expect_value(t, state.sidebar.filter, "beta") // the build put the window's back
+	testing.expect_value(t, viewport_mac().filter, "beta")
 	// The Bridge searches independently on each device. Its filters never
 	// remove rows from the library's own search, on either device.
-	state.focus_widget = "picker"
 	for web in ([]bool{false, true}) {
+		viewport_test_device(web ? "device-a" : "")
+		state.focus_widget = "picker"
 		ss, _ := ui_view_json(&state, "sessions", {web = web})
 		testing.expect(t, strings.contains(ss, web ? `"filter":"alpha"` : `"filter":"beta"`))
 		testing.expect_value(t, strings.contains(ss, `"only_running":true`), !web)
@@ -250,7 +255,7 @@ web_view_own_filter :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Set_Filter{text = "", running = false, waiting = false, pinned = false}, BROWSER).ok)
 	tree, _ = tree_and_filter()
 	testing.expect_value(t, tree, both)
-	testing.expect_value(t, state.sidebar.filter, "beta")
+	testing.expect_value(t, viewport_mac().filter, "beta")
 	// Show hidden is one setting (saved), from either
 	testing.expect(t, run_command(Set_Filter{show_hidden = true}, BROWSER).ok)
 	testing.expect(t, state.sidebar.show_hidden)
@@ -282,16 +287,21 @@ web_view_atlas_offered :: proc(t: ^testing.T) {
 @(test)
 web_view_filter_is_the_senders :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)
-	defer web_filters_reset()
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	viewport_test_device("device-a")
 	a := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-sender-alpha"}
 	b := Project{id = new_id(), group = .Projects, cwd = "/tmp/web-sender-beta"}
 	append(&state.projects, a, b)
 	A := Caller{kind = .UI, web = true, web_device = web_device_key("device-a")}
 	testing.expect(t, A.web_device != 0)
 	testing.expect(t, run_command(Set_Filter{text = "alpha"}, A).ok)
-	testing.expect_value(t, web_filters[A.web_device].text, "alpha")
+	testing.expect_value(t, state.sidebar.filter, "alpha")
+	viewport_test_device("device-b")
+	testing.expect(t, !run_command(Set_Filter{text = "late"}, A).ok)
 	// the view now (no browser attached here: another device's): not narrowed by A's filter
-	testing.expect_value(t, web_filter_now().text, "")
+	testing.expect_value(t, state.sidebar.filter, "")
 	secs := state_sections(&state)
 	for x in web_view_cached(secs[:]) do if x[0] == "webtree" do testing.expect_value(t, x[1], fmt.tprintf(`["%d","%d"]`, a.id, b.id))
 	testing.expect_value(t, state.sidebar.filter, "") // nor the window's

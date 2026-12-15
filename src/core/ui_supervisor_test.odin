@@ -594,7 +594,6 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 	defer ui_sup = saved
 	ui_sup = {}
 	defer uist_free()
-	defer web_filters_reset()
 	end, attached := core_attach_window(proc() {})
 	if !testing.expect(t, attached) do return
 	defer core_detach_window()
@@ -637,11 +636,11 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 		testing.expectf(t, err == .None && json_path(string(f.payload), "type") == "toast" && json_path(string(f.payload), "err") == "true", "error toast for %s", tc.msg)
 	}
 	testing.expect_value(t, len(state.pending_confirmations), 0)
-	testing.expect_value(t, web_filter_now().text, "")
+	testing.expect_value(t, state.sidebar.filter, "")
 	ui_sup.events[1] = {l.serial, strings.clone("user"), .User, "", 0}
 	ui_supervisor_effect(user)
-	testing.expect_value(t, web_filters[web_device_key("phone")].text, "mine")
-	testing.expect_value(t, state.sidebar.filter, "")
+	testing.expect_value(t, state.sidebar.filter, "mine")
+	testing.expect_value(t, viewport_mac().filter, "")
 	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, "", 0}
 	ask := line(client, "deckhand", "bundled", close)
 	ui_supervisor_effect(ask)

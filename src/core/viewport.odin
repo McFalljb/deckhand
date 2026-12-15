@@ -116,7 +116,7 @@ viewport_stale :: proc(cmd: Command, c: Caller) -> bool {
 	#partial switch _ in cmd {
 	case Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
 	     Set_Files_Hide_Ignored, Files_Expand, Files_Collapse_All, Files_Reveal,
-	     Set_Sidebar_View, Set_Sidebar_Folded, Set_Row_Expanded: return true
+	     Set_Sidebar_View, Set_Sidebar_Folded, Set_Row_Expanded, Set_Filter: return true
 	}
 	return false
 }

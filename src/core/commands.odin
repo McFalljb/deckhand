@@ -1345,7 +1345,7 @@ Caller :: struct {
 	claude:     bool, // kind panel: a Claude tab's plugin and CLI (claude.odin), not a pi tab's bridge
 	hub:        bool, // it came over a hub link (another machine's core, on_behalf): kept with a queued command, so a hub that is gone by the time it runs still counts (caller_from_hub)
 	web:        bool, // kind ui: a paired browser's (web access, web.odin): the user, with a hub's caps and no User_Here (web_may_run)
-	web_device: u64, // with web: which paired browser (web_device_key of its device id), kept with a queued command: its own filter (web_filters)
+	web_device: u64, // with web: which paired browser (web_device_key of its device id), kept with a queued command: its own viewport
 	mod_id:       string, // kind .Mod: validated mod id bound at token mint/lookup time (never supplied by caller JSON)
 	mod_caps:     Mod_Caps, // kind .Mod: capability bitset bound at token mint/lookup time (never supplied by caller JSON)
 	mod_token_id: u64, // kind .Mod: live token id from socket_mint_mod_token (0 for synthetic unit-test callers)
@@ -2195,15 +2195,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Set_Filter:
 		sb := &state.sidebar
 		ch := false
-		if caller_from_web(caller) {
-			// a browser's filter is its own (web_view.odin web_filters); Show hidden is one setting
-			ch = web_filter_apply(c, caller.web_device != 0 ? caller.web_device : web_device_key(window_link_web_device()))
-			if b, ok := c.show_hidden.?; ok && b != sb.show_hidden {
-				sb.show_hidden = b
-				ch = true
-			}
-			return {ok = true}, ch
-		}
 		if text, ok := c.text.?; ok {
 			text = cut_utf8(one_line(text, context.temp_allocator), FILTER_MAX)
 			if text != sb.filter {

@@ -758,6 +758,8 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/ui_supervisor.odin", "ui_host_winners_json", "jg.parse_string", "", ""}, // the pins file (UI_HOST_FILE_MAX) for the host's config
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // a ui.event's args (in a headless line, UI_HOST_LINE_MAX)
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // the action's preset args (one Str, MAX_TEXT)
+		{"src/uilua/host.odin", "host_set_view", "jg.parse_string", "", ""}, // a window/web_result view already canonicalised by uiir.canonical_json (the host's own selector)
+		{"src/uilua/host.odin", "host_event", "jg.parse_string", "", ""}, // the job sheet's bundled save preset (one Str, MAX_TEXT)
 		{"src/ui_host_bridge.odin", "ui_bridge_command", "jg.parse_string", "", ""}, // a bundled action's preset args (one Str, MAX_TEXT)
 		{"src/ui_host_bridge.odin", "ui_bridge_drop_files", "jg.parse_string", "", ""}, // bundled drop target's preset args (one Str, MAX_TEXT), never a Finder payload
 		{"src/ui_host_bridge.odin", "ui_bridge_effects", "jg.parse_string", "", ""}, // a ui.event's effect args (the UI VM's own JSON)

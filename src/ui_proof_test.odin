@@ -2445,6 +2445,19 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 		proof_frame(t, &b, "dismiss menu")
 		testing.expect(t, proof_find(ui_bridge_tree(&b), "new_menu") == 0, "the popover closed")
 	}
+	// Unlike dismissal, choosing a new terminal must not send its first Enter to +.
+	for keyboard in ([]bool{false, true}) {
+		tree := ui_bridge_tree(&b)
+		testing.expect(t, proof_click(&b, proof_id(tree, "new", proof_find(tree, "strip"))))
+		proof_popup(t, &b, "new tab menu")
+		if keyboard {
+			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ENTER}))
+		} else {
+			testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "new:claude")))
+		}
+		proof_frame(t, &b, "choose new tab")
+		testing.expect(t, proof_find(ui_bridge_tree(&b), "new_menu") == 0 && b.tree_state.focused == 0, "new tab owns the keyboard")
+	}
 	// Switching providers (work to sidebar) dismisses the previous menu too.
 	before := ui_bridge_tree(&b)
 	testing.expect(t, proof_click(&b, proof_id(before, "new", proof_find(before, "strip"))))

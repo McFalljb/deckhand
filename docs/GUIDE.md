@@ -1332,7 +1332,8 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   **New app tab…** in the **+** menu. On this Mac, search the project's `.deckhand/apps.json`
   entries and press Enter to launch the selected app. To run a command you typed instead, choose
   **Run command** explicitly. It runs in the session's folder; its output goes to a log. Keys, clicks and the wheel go to the app while it is on
-  screen and nothing else has the keyboard. If the app exits, its last picture stays, dimmed,
+  screen and nothing else has the keyboard. A drag that starts in the app stays with it until
+  you release the button, even outside the tab. If the app exits, its last picture stays, dimmed,
   under a bar with **Restart** and **Log**; if it stops drawing, the bar says "No frames for Ns",
   or "not responding" with **Restart** and **Wait**. The bar's **Inspect** button (or **Inspect
   app boxes** in the palette) draws the boxes the app reports (its entities, panels…) over it:
@@ -1395,7 +1396,8 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   **Restart session**. Press Esc or click outside to close the menu. A right click alone changes nothing.
 - **The New tab menu** (**+** in the tab strip, **New tab** on a phone) opens a **Shell**,
   **Claude Code**, **Codex**, **Antigravity**, **Copilot**, **Browser**, **Changes**, **App tab…**,
-  **New pi session**, **Editor** or **Markdown** tab.
+  **New pi session**, **Editor** or **Markdown** tab. Choose a shell or agent to type directly in
+  the new terminal. Esc closes the menu and returns focus to **+**.
 - **Reload and Restart to update.** The tab on screen shows **Reload** when a file its agent reads
   at start changed: for pi it reloads pi in place; for Claude Code, Codex and Copilot it restarts
   the running tabs of that kind on their conversations, after you confirm. A pi tab on an older Deckhand pi integration shows

@@ -61,9 +61,12 @@ assert_app_log "event":"mouse","action":"down","button":"left","x":100.0,"y":80.
 app_drag 50 50 -20 -10
 app_waitlog "event":"mouse","action":"up","button":"left","x":-20.0 3000
 assert_app_log "event":"move","x":-20.0,"y":-10.0
+# Release over the rail ends capture; a later move there stays outside the app.
+app_hover -21 -11
 # a key still held when the tab goes away is released
 app_keydown g
 app_waitlog "action":"down","key":"g" 3000
+assert_not_app_log "event":"move","x":-21.0,"y":-11.0
 command {"type":"focus_tab","tab_id":$pitab}
 app_waitlog "action":"up","key":"g" 3000
 command {"type":"focus_tab","tab_id":$last}
@@ -282,7 +285,10 @@ type new app tab
 wait 200
 key enter
 wait 300
-assert_state focus.id palette
+# The palette hands off to the session’s declared-app chooser.
+eventually
+assert_node app:1/name fake
+assert_focused field:app_command/app_command
 key enter
 app_waitstatus running 20000
 assert_state open_sessions.0.tabs.1.title fake

@@ -1151,6 +1151,11 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command, delay := true) 
 			b.query_request, b.query_type, b.query_sock = request, id, rawptr(client.sock)
 		}
 	} else do res = ui_bridge_run(b, cmd)
+	// Dismissing New tab returns to +. Choosing a terminal gives it the keyboard instead.
+	if res.ok && (id == "new_claude_tab" || id == "new_shell_tab") && b.tree_state.menu_focus != 0 {
+		b.tree_state.menu_return = 0
+		ui_tree_focus(&b.tree_state, 0)
+	}
 	if res.ok && core.replica_process && b == ui_bridge_live do core.ui_control_plane_note(cmd, res)
 	// Remember only a successful local session launch, never a resume, a tab or a refused choice.
 	if res.ok && b == ui_bridge_live && b.cfg.platform != "web" && (id == "new_chat" || id == "new_claude_session") {
@@ -1274,6 +1279,7 @@ ui_bridge_finished :: proc(ev: core.Event) {
 @(private = "file")
 ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result, save_serial := u64(0)) {
 	if b.cfg.platform == "web" || res.remote != 0 || res.pending do return
+	if id == "app_declared" && res.ok && b == ui_bridge_live do ui_bridge_focus_want("app_form", "app_command")
 	if res.ok && res.data == "" && save_serial == 0 {
 		// These forms need an acknowledgement even when the saved value was unchanged.
 		switch id {

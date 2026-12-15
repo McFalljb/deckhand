@@ -806,6 +806,14 @@ event :: proc(e: ^sapp.Event) {
 		if e.type == .KEY_DOWN do app.key_taken = true
 		return
 	}
+	// A drag begun in an app keeps its moves and matching release even over Lua chrome.
+	if len(apps) > 0 && (e.type == .MOUSE_MOVE || e.type == .MOUSE_UP && int(e.mouse_button) <= 2) {
+		p := event_pane(e)
+		if a := pane_app(p); a != nil && a.buttons != {} && (e.type == .MOUSE_MOVE ? pane_shown(p) : int(e.mouse_button) in a.buttons) {
+			app_event(p, e)
+			return
+		}
+	}
 	// the Lua tree takes the pointer and the keys it wants first; ⌘ chords and what it leaves go
 	// on to the window's own handling (ui_host_bridge.odin)
 	if ui_bridge_live_event(e) {

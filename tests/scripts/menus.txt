@@ -21,7 +21,7 @@ eventually
 # ==== the session row's menu (right-click; the … button is the current one's) ====
 rclicknode group:*/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
+assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|New Claude tab here|Session info|Reveal in Finder|Copy path|Copy session info|Send to Atlas|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
 shot menus/row-menu
 # Escape: closed, nothing changed
 key escape
@@ -36,7 +36,7 @@ assert_node pinned/row:*/session:$open0/copy/title Alpha work
 assert_no_node group:*/row:*/session:$open0
 rclicknode pinned/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Unpin|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
+assert_node deckhand.sidebar/row_menu Peek|Focus|Unpin|New Claude tab here|Session info|Reveal in Finder|Copy path|Copy session info|Send to Atlas|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
 clicknode row_menu/pin
 eventually
 assert_no_node pinned
@@ -51,7 +51,7 @@ eventually
 assert_state sidebar.show_hidden true
 rclicknode group:*/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Show|Mark as unread|New session in project|Rename project…|Restart session|Close session
+assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|New Claude tab here|Session info|Reveal in Finder|Copy path|Copy session info|Send to Atlas|Show|Mark as unread|New session in project|Rename project…|Restart session|Close session
 clicknode row_menu/hide
 eventually
 clicknode view_bar/header/show_hidden

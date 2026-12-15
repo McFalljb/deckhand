@@ -517,6 +517,7 @@ local function row_menu(p, session)
 			end
 		end
 	end
+	local moves = #tabs
 	local targets = g and g.targets or {}
 	for i, target in ipairs(targets) do if not target.continue_only then
 		if target.project_id > 0 then
@@ -570,11 +571,13 @@ local function row_menu(p, session)
 			on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
 		(s.machine or 0) == 0 and sid ~= "" and (s.agent == "claude" or s.pi_rename) and ui.kit.menu_item{key = "rename", label = "Rename…",
 			on_press = ui.intent("rename_session", {sid = sid, pi = s.pi_rename, title = title(s)})} or false,
+		known and ui.separator{key = "before_info"} or false,
 		known and ui.kit.menu_item{key = "info", label = "Session info", on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
 		file and item("reveal", "Reveal in Finder", deck.act("reveal", path)) or false,
 		file and item("copy_path", "Copy path", deck.act("copy_path", path)) or false,
 		known and item("copy_info", "Copy session info", session_info(s, "clipboard")) or false,
 		known and item("send", "Send to " .. p.agent, session_info(s, "agent")) or false,
+		known and ui.separator{key = "before_hide"} or false,
 		ui.kit.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "", desc = sid == "" and "Not saved" or nil,
 			on_press = ui.intent("row_do", {op = "hide", sid = sid, on = not s.hidden})},
 		ui.kit.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", desc = (s.active_tab or 0) == 0 and "No active tab" or nil, disabled = (s.active_tab or 0) == 0,
@@ -589,6 +592,9 @@ local function row_menu(p, session)
 		ui.kit.menu_item{key = "restart", label = "Restart session", on_press = ui.intent("row_do", {op = "restart", session = s.id})},
 		ui.kit.menu_item{key = "close", label = "Close session", intent = "danger", on_press = ui.intent("row_do", {op = "close", session = s.id})},
 	}
+	-- Keep pin movement with Pin. Launch and continuation target this session,
+	-- not necessarily the current session shown by the tab strip.
+	if #tabs > moves then table.insert(tabs, moves + 1, ui.separator{key = "before_tabs"}) end
 	for i, tab in ipairs(tabs) do table.insert(menu, 4 + i, tab) end
 	return ui.kit.menu(menu)
 end

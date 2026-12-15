@@ -217,7 +217,7 @@ menu_key 45 n cmd alt
 assert_state focus.kind terminal
 menu_key 45 n cmd menu
 eventually
-assert_state focus.id picker
+assert_state focus.id picker:new
 clicknode results/chat
 clicknode harnesses/harness:claude
 clicknode chat_launch/actions/start

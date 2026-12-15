@@ -473,6 +473,7 @@ return ui.component{
 		if status.focus_widget == "picker" and status.focus_target then r = {id = status.focus_target, direct = true} end
 		local request = r.id == "new_session_flags" or (r.id or ""):match("^new_%a+_tab_flags$")
 		if status.focus_widget ~= "picker" and request then defaults.consumed = r.serial or 0 end
+		if ctx.placement == "idle" then return ui.row{key = "closed", hidden = true} end
 		local ws, ss = v.workspaces or {}, not header and v.sessions or {}
 		local library = not header and v.library or {}
 		local p = {projects = {}, names = {}, duplicates = {}, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,

@@ -205,6 +205,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		e := fire(t, &h, p, node(tr, "start", node(tr, "deckhand.picker")))
 		for w in ([]string{`"action":"new_claude_tab"`, `"harness":"codex"`, `"session":4`, `"args":["--model","two words"]`}) do testing.expectf(t, strings.contains(e, w), "%s: %s", w, e)
 		status(&h, `{"focus_widget":""}`)
+		testing.expect(t, node(tr, "filter", node(tr, "deckhand.picker")) == 0, "consuming a dismissed flags request leaves no picker controls on the desk")
 		host_set_view(&h, "window", `{"request":{"id":"new_codex_tab_flags","serial":7}}`)
 		status(&h, picker)
 		testing.expect(t, node(tr, "flags") != 0, "new serial requests flags")

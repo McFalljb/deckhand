@@ -196,6 +196,10 @@ return ui.component{
 		resize = function(_, a)
 			if not a.delta then return end
 			local width = math.floor(a.width + (a.side == "left" and a.delta or -a.delta) + 0.5)
+			-- The default rail weights are proportional. At the minimum, save
+			-- the actual logical width rather than an offset from the default.
+			if a.side == "left" and a.first < 200.5 then width = 200 end
+			if a.side == "right" and a.second < 240.5 then width = 240 end
 			deck.actions.dispatch(deck.act("set_layout", {[a.side .. "_width"] = width}))
 		end,
 	},

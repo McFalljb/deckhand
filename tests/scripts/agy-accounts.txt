@@ -82,6 +82,8 @@ ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot agy-accounts/settings-light
 ui_command {"type":"set_appearance","mode":"dark"}
+scrollnode body/content -32
+wait 200
 clicknode input:account:agy:work
 key a cmd
 type Research

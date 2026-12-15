@@ -79,6 +79,9 @@ clicknode tabs/tab:$strip2
 # Allow the editor's two-second disk poll to catch either write if the watcher misses it.
 command {"type":"editor_state","tab_id":$last}
 waitresult 3000 data.lines 5
+# The replacement buffer can arrive one replica update before the new saved revision.
+command {"type":"editor_state","tab_id":$last}
+waitresult 3000 data.dirty false
 assert_result data.lines 5
 assert_result data.dirty false
 assert_result data.disk same

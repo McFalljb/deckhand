@@ -869,7 +869,7 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result 
 		if h, ok := core.harness_of(cmd); ok do client_internal(core.Set_Last_Harness{harness = h})
 	}
 	ui_bridge_result(b, id, res)
-	if b == ui_bridge_live && b.cfg.run == nil && !res.ok && !res.pending && res.error != "" && res.error != "needs_confirmation" {
+	if b == ui_bridge_live && b.cfg.run == nil && !res.ok && !res.pending && res.error != "" && res.error != "needs_confirmation" && res.error != "pending_comments" {
 		toast_show(res.error, err = true)
 	}
 	return res
@@ -953,7 +953,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 					if box.found && numeric {
 						span := s.tree.nodes[i].layout.dir == .Row ? box.boundingBox.width : box.boundingBox.height
 						delta := (f32(ratio) - uit_grow_ratio(s.tree, i)) * span / px(1)
-						fmt.sbprintf(&sb, `,"delta":%.2f`, delta)
+						fmt.sbprintf(&sb, `,"delta":%.2f,"first":%.2f,"second":%.2f`, delta, f32(ratio)*span/px(1), (1-f32(ratio))*span/px(1) - UIT_SPLIT_HANDLE)
 					}
 				}
 			}

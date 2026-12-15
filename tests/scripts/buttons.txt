@@ -194,6 +194,7 @@ clicknode rail/section:appearance
 clicknode setting:reduce_motion/control:reduce_motion
 eventually
 assert_state settings.reduce_motion true
+wait 150
 clicknode setting:reduce_motion/control:reduce_motion
 eventually
 assert_state settings.reduce_motion false
@@ -201,6 +202,7 @@ clicknode rail/section:notifications
 clicknode setting:agent_notify/control:agent_notify
 eventually
 assert_state settings.notify false
+wait 150
 clicknode setting:agent_notify/control:agent_notify
 eventually
 assert_state settings.notify true

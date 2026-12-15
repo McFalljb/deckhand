@@ -149,7 +149,8 @@ Events: `press`, `change`, `submit`, `select`, `toggle`, `drop`, `context`, give
 
 A `change` or `submit` event merges the client's `{value = ...}` into the action's args (never over
 them). On macOS a split's `on_change` intent also receives `delta`, the change in the first
-pane's size in logical points. Its `value` is still the new ratio. A split's `on_toggle` can
+pane's size in logical points, and `first` and `second`, the two resulting pane sizes in points.
+Its `value` is still the new ratio. A split's `on_toggle` can
 supply a custom double-click reset; otherwise the two sides are equalized.
 
 For local drag and drop, the Mac window supplies the source row's preset arguments as `row`

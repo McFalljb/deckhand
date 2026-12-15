@@ -27,7 +27,7 @@ local function project_files(p, st)
 		end
 		if e.more then return ui.text{key = "note:" .. rel, e.more .. " more…", tone = "muted"} end
 		local selected = st.op ~= "" and st.from == e.path
-		local args = {path = e.path, rel = rel, dir = e.dir, expanded = e.expanded, preview = p.live and not e.dir or nil}
+		local args = {path = e.path, rel = rel, dir = e.dir, expanded = e.expanded, preview = p.live and not e.dir or nil, clear_focus = p.legacy_focus}
 		local press = ui.intent("select_file", args)
 		if q ~= "" and not first then first = press end
 		return ui.tree_item{key = (e.dir and "dir:" or "path:") .. rel, label = e.name, icon = e.dir and "folder" or "file",
@@ -291,6 +291,7 @@ return ui.component{
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
 			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
+			legacy_focus = st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
 			live = fv.visible ~= nil, page = fv.page or 0, pages = fv.pages or 0,
 			active = st.active_tab or 0, paths = paths, entries = fv.visible or fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
 	end,
@@ -393,6 +394,8 @@ return ui.component{
 			elseif a.op == "" or st.op == a.op then st.op = "" else st.op, st.name, st.from = a.op, "", "" end
 		end,
 		select_file = function(st, a)
+			-- The Lua tree owns selection, even after a client requested legacy Files focus.
+			if a.clear_focus then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 			st.move_root = nil
 			st.op, st.from, st.name, st.directory = "selected", a.path, a.rel, a.dir == true
 			if a.dir and a.expanded ~= nil then

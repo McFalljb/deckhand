@@ -271,6 +271,10 @@ def native(dir, rows):
             lines.append("key u alt cmd")
         if name == "answer":
             lines += ["eventually", "assert_drawn Guest checkout"]
+        if name in IDE and size != "1440x900":
+            # Present at full size first: the Mac may cache a previous small
+            # window's contents when it is fully occluded between shots.
+            lines += ["toast_clear", "resize 1440 900", "wait 120", "resize " + size.replace("x", " ")]
         lines += ["toast_clear", "wait 90", f"shot {dir.name}/{i}", "wait 1"]
         if name in ("ide", "changes", "loading", "inspector-shell", "desk-quiet") or name in IDE and v["docs"]["items"]:
             lines.append('command {"type":"focus_tab","tab_id":3}')

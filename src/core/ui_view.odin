@@ -922,7 +922,8 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
 	}
 	join :: proc(rel, name: string) -> string {return rel == "" ? name : strings.concatenate({rel, "/", name}, context.temp_allocator)}
 	dir_of(&tree, "")
-	for rel in fs_project_files(root) {
+	files, _ := fs_project_files_cached(root) // never git on the frame: listed on a worker the first time
+	for rel in files {
 		if rel == "" || skip(rel) do continue
 		parent := ""
 		rest := rel

@@ -924,7 +924,22 @@ ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 	}
 	small := mk("small", {"README.md", "src/main.odin", "src/deep/x.odin", "node_modules/pkg.js", "build/out.o", "a.txt"})
 	defer os.remove_all(small)
+	// the first projection never lists on the main thread (a frame waits on it: ⌘K took a
+	// second in a large repository): none yet, a worker lists them, then the views follow
+	listed :: proc(dir: string) {
+		for _ in 0 ..< 1000 {
+			inbox_drain()
+			if !fs_list_loading(fs_real(dir)) do return
+			time.sleep(5 * time.Millisecond)
+		}
+	}
+	sync, version := fs_stats.list_runs_sync, state.version
 	_, rels := view(small, {})
+	testing.expectf(t, len(rels) == 0 && fs_stats.list_runs_sync == sync, "not listed on the frame: %v", rels)
+	testing.expect(t, fs_list_loading(fs_real(small)), "a worker lists them")
+	listed(small)
+	testing.expect(t, state.version > version, "the listing's arrival projects the views again")
+	_, rels = view(small, {})
 	testing.expectf(t, slice_eq(rels, []string{"src", "src/deep", "src/deep/x.odin", "src/main.odin", "a.txt", "README.md"}), "folders first, then names, depth first; no node_modules or build: %v", rels)
 	// the palette shows them too; nothing that shows them: none (no walk on a terminal's output)
 	_, rels = view(small, {}, .Sessions, "palette")
@@ -945,6 +960,8 @@ ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 	append(&many, "README.md", "AGENTS.md", "z/y.txt")
 	big := mk("big", many[:])
 	defer os.remove_all(big)
+	view(big, {})
+	listed(big)
 	text, brels := view(big, {})
 	testing.expect_value(t, len(brels), UI_VIEW_FILES_MAX)
 	testing.expectf(t, slice.contains(brels, "README.md") && slice.contains(brels, "AGENTS.md") && slice.contains(brels, "z") && slice.contains(brels, "a/b"), "the root's entries and a's folder: %v", brels[max(0, len(brels) - 5):])

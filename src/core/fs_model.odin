@@ -749,6 +749,10 @@ fs_project_files :: proc(root: string) -> []string {
 	if root == "" do return nil
 	if fl, ok := &fs_model.files[root]; ok {
 		if fl.stale do list_refresh(root, fl) // kept meanwhile
+		if fl.list != nil || !fl.loading do return fl.list
+		// a projection's first listing still runs on a worker: this caller wants the files now
+		fs_stats.list_runs_sync += 1
+		fl.list = project_list(root)
 		return fl.list
 	}
 	window_watch_folder(root)
@@ -756,6 +760,21 @@ fs_project_files :: proc(root: string) -> []string {
 	list := project_list(root)
 	fs_model.files[strings.clone(root)] = File_List{list = list, last = time.tick_now()}
 	return list
+}
+
+// The project's files when a listing is done already; else none yet (ready false) and a worker
+// lists them (File_List_Done then refreshes the views). For what a frame waits on (the palette's
+// and Project Files' projection): git never runs on the main thread for it.
+fs_project_files_cached :: proc(root: string) -> (list: []string, ready: bool) {
+	if root == "" do return nil, true
+	if fl, ok := &fs_model.files[root]; ok {
+		if fl.stale do list_refresh(root, fl) // kept meanwhile
+		return fl.list, fl.list != nil || !fl.loading
+	}
+	window_watch_folder(root)
+	fs_model.files[strings.clone(root)] = File_List{stale = true}
+	list_refresh(root, &fs_model.files[root])
+	return nil, false
 }
 
 // Refreshes a stale list on a worker (File_List_Done), at most once per
@@ -793,6 +812,7 @@ file_list_done :: proc(c: File_List_Done) {
 	out := make([dynamic]string)
 	for p in strings.split(c.out, "\x00", context.temp_allocator) do if p != "" do append(&out, strings.clone(p))
 	fl.list = out[:]
+	state.version += 1 // the views that list them (the palette, Project Files) project them again
 	window_state_changed()
 }
 

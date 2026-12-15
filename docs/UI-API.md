@@ -156,8 +156,10 @@ supply a custom double-click reset; otherwise the two sides are equalized.
 
 For local drag and drop, the Mac window supplies the source row's preset arguments as `row`
 only to a visible bundled drop intent in the same component. A bundled target with
-`accept_files = true` can also receive one Finder path as `file`. These values do not come
-from a web event. A drop is not a file operation: the normal command checks still apply.
+`accept_files = true` can also receive one Finder path as `file`. A receiving slot with
+`folders_only = true` gets `folders` instead; `ignore_files = true` consumes the drop. A
+visible local terminal with its own `tab_id` receives shell-quoted paths as `text`.
+These values do not come from a web event. The normal command checks still apply.
 An event on a node of an older tree is refused unless that node's action is unchanged.
 
 ## `deck`

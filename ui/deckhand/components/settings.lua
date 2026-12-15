@@ -695,6 +695,11 @@ local function section(p, sid, st)
 	elseif sid == "mods" and not st.highlight then out[#out + 1] = mods(p)
 	elseif sid == "atlas" then
 		out[#out + 1] = ui.text{key = "intro", "Choose the model for Atlas and how it learns from your work.", tone = "muted", wrap = true}
+		if not p.web and p.session ~= 0 then
+			out[#out + 1] = ui.row{key = "prompt", align = "center", gap = 8, pad = 12, bg = "bg_panel", border = "line", radius = "radius.md",
+				ui.text{key = "file", "ATLAS.md", weight = "medium", w = "grow"},
+				ui.button{key = "edit", label = "Edit prompt", h = 29, bg = "pop", border = "line", on_press = ui.intent("edit_prompt")}}
+		end
 	elseif sid == "inspector" then
 		out[#out + 1] = ui.column{key = "layout", pad = 12, gap = 10, bg = "bg_panel", border = "line", radius = "radius.md",
 			ui.toggle{key = "show", label = "Show Inspector", on = p.inspector, on_toggle = deck.act("set_layout", {right_open = not p.inspector})},
@@ -823,6 +828,10 @@ return ui.component{
 	render = function(p, st) return dialog(p, st, false) end,
 	compact = function(p, st) return dialog(p, st, true) end,
 	intents = {
+		edit_prompt = function()
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(native("agent_prompt"))
+		end,
 		checks = function(st, a) st.checks = st.checks ~= a.id and a.id or nil end,
 		keys = function(st) st.hide_keys = not st.hide_keys end,
 		folders = function(st, a)

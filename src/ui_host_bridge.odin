@@ -486,7 +486,7 @@ atlas_open_section :: proc(section: string) {
 // the actions' make: the keys go to its terminal), Atlas's page on Chat.
 atlas_chat_open :: proc() {
 	ui_do(core.Set_Home{open = true})
-	atlas_open_section("chat")
+	atlas_want_section("chat")
 }
 
 // deck.view.window: the window's own: navigation requests, and while Set up Deckhand is open

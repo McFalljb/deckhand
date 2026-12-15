@@ -104,7 +104,11 @@ key escape
 wait 300
 # the palette's "edit prompt": opens ATLAS.md as an editor tab inside Atlas
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type edit prompt
+eventually
+assert_palette 0 action:agent_prompt
 key enter
 eventually
 assert_state open_sessions.1.tabs.5.title ATLAS.md

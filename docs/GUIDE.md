@@ -2226,11 +2226,15 @@ of the session you looked at last, and works with no session open.
 - **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
   gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
   Select a row and press **F2** for its actions. **Cut** then **Paste** moves it, **Copy** then
-  **Paste** copies it, and **Duplicate** makes another copy in place. **Trash…** (⌘⌫) asks for
-  confirmation; use **Undo Trash** to put the item back.
+  **Paste** copies it, and **Duplicate** makes another copy in place. Use ⌘-click to toggle a
+  row or ⇧-click to select a range. Right-click the selection for actions including **Copy paths**.
+  **Trash** (⌘⌫) can skip confirmation when every item can be restored. Choose **Undo Trash**
+  to put items back.
 - Drag a file onto the editor's drop area to open it. Drop a row on a folder to choose **Copy
   here** or **Move here**. Drop one item from Finder on a folder to copy it. **Cancel** leaves
   both folders unchanged. An unreadable folder shows **Retry**.
+- Drop folders from Finder on the Bridge to add projects. Drop onto a visible local terminal
+  to paste shell-quoted paths without pressing Return. The Inspector ignores Finder drops.
 - **A folder macOS protects** (Desktop, Documents, Downloads, iCloud Drive, removable and network
   volumes) lists nothing until you allow Deckhand in **System Settings › Privacy & Security ›
   Files and Folders** (or **Full Disk Access**). Releases keep what you allow across updates
@@ -3466,6 +3470,7 @@ new session with; when it changes, Atlas uses it from its next start.
 
 ### Its prompt
 
+- On the Mac, with a session open, choose **Settings → Atlas → Edit prompt**.
 - **ATLAS.md** is added to pi's system prompt for Atlas only. It lives in the atlas folder
   (`<main folder>/atlas/ATLAS.md`) once the main folder is set (Deckhand copies the data dir's
   `atlas/ATLAS.md` there the first time, never over a file, and keeps the old one as a

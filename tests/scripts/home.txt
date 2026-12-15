@@ -71,9 +71,13 @@ key j cmd
 wait 300
 assert_state home.open false
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type ask atlas
+eventually
+assert_palette 0 action:ask_agent
 key enter
-wait 300
+eventually
 assert_state home.open true
 assert_state focus.id <missing>
 # focusing Atlas's Chat tab via focus_tab switches cleanly to Atlas
@@ -87,14 +91,18 @@ key j cmd
 wait 300
 assert_state home.open false
 # close_session from the session row: asks while pi's status is unknown
-clickid sess 1
-wait 500
+clicknode open:picker
+eventually
+assert_node resume:dddd-4/action Resume
+clicknode resume:dddd-4
+eventually
 assert_state open_sessions.# 3
 assert_state current_session $session
-hover sess 1
+hovernode group:*/row:*/session:$session
 wait 200
 shot home/session-row-hover
-clickid sessclose 1
+rclicknode group:*/row:*/session:$session
+clicknode row_menu/close
 wait 300
 assert_state pending_confirmations.# 1
 assert_state pending_confirmations.0.command.type close_session
@@ -107,9 +115,13 @@ assert_state open_sessions.1.home true
 # the palette's Close session on the remaining one, then confirm
 command {"type":"pi.status","tab_id":$pitab,"agent":"idle","waiting":false}
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type close session
+eventually
+assert_palette 0 action:close_session
 key enter
-wait 300
+eventually
 assert_state open_sessions.# 1
 assert_state current_session 0
 # a second click on the bar right after it changes is ignored (double-click)

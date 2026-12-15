@@ -1053,9 +1053,17 @@ launch_flows :: proc(t: ^testing.T) {
 			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
 		}
 		w15_set(&h, "status", `{"focus_widget":"palette"}`)
-		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.palette", "quick:folder")), "Open in IDE…"))
 		e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:new_menu")
 		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
+		// An empty query pins only New…; searching still offers each launch command.
+		for item in ([][2]string{{"new", "New session"}, {"chat", "New chat"}, {"dock", "Dry Dock"}, {"add", "Add project"}, {"folder", "Open in IDE"}}) {
+			key := fmt.tprintf("quick:%s", item[0])
+			w15_fire(t, &h, p, "change", `{"value":""}`, "deckhand.palette", "query")
+			testing.expect(t, !w15_has(&h, p, "deckhand.palette", key), key)
+			w15_fire(t, &h, p, "change", fmt.tprintf(`{{"value":%q}}`, item[1]), "deckhand.palette", "query")
+			testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.palette", key)), item[1]), key)
+		}
+		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.palette", "quick:folder")), "Open in IDE…"))
 		if platform == "web" {
 			i := w15_path(tr, "deckhand.palette", "quick:folder")
 			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "Studio"), "no dead folder dialog")
@@ -1186,10 +1194,12 @@ launch_targets :: proc(t: ^testing.T) {
 		enter := w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
 		testing.expect(t, w15_effect(enter, `"action":"new_chat"`, `"project_id":1`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"projects"}`)
+		for key in ([]string{"navigation", "new_chat", "new", "dock", "open_folder"}) do testing.expect(t, !w15_has(&h, p, "library", key), key)
+		testing.expect(t, w15_has(&h, p, "library", "footer", "chats") && w15_has(&h, p, "projects", "list", "folder"))
 		sole := w15_fire(t, &h, p, "press", "", "deckhand.picker", "create")
 		testing.expect(t, w15_effect(sole, `"action":"new_chat"`, `"project_id":1`))
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "options")
-		testing.expect(t, w15_has(&h, p, "deckhand.picker", "flags_toggle"))
+		testing.expect(t, w15_has(&h, p, "deckhand.picker", "flags_toggle") && !w15_has(&h, p, "library", "chats"))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"choose"}`)
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "project:3")
 		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:pi") && w15_has(&h, p, "deckhand.picker", "harness:codex"))

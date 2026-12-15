@@ -324,14 +324,21 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 		testing.expect_value(t, uiir.uiir_check(tree), "")
 		testing.expect(t, w9_path(tree, "no_session", "deckhand.welcome") != 0, "the welcome in place of a session")
 		for k in ([]string{"strip_empty", "section:usage", "state"}) do testing.expect(t, w9_path(tree, k) == 0, k)
-		for k in ([]string{"new", "open_folder", "new_chat"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", "actions", k) != 0, k)
-		folder := tree.nodes[w9_path(tree, "deckhand.welcome", "open_folder")]
+		for k in ([]string{"new", "open_folder", "new_chat", "docks"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", k) == 0, k)
+		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "actions", "folder")
+		testing.expect(t, w9_effect(e, `"widget":"picker:add_project"`), "no projects: offer Add project")
+		// The native folder picker remains in New…, not on Welcome.
+		host_set_view(&h2, "status", `{"focus_widget":"picker","focus_target":"new"}`)
+		host_update(&h2)
+		folder := tree.nodes[w9_path(tree, "new_menu", "folder")]
 		testing.expect_value(t, uiir.str_get(tree, folder.sem.label), "Open in IDE…")
 		testing.expect(t, .Disabled not_in folder.flags)
-		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "open_folder")
+		e = w9_fire(t, &h2, p, "press", "", "new_menu", "folder")
 		testing.expect(t, w9_effect(e, `"action":"open_folder"`, `"kind":"native"`))
-		e = w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "new")
-		testing.expect(t, w9_effect(e, `"widget":"picker:choose"`), "no projects: reveal the project route without launching")
+		e = w9_fire(t, &h2, p, "press", "", "new_menu", "current")
+		testing.expect(t, w9_effect(e, `"widget":"picker:new_session"`), "no projects: reveal the project route without launching")
+		host_set_view(&h2, "status", `{}`)
+		host_update(&h2)
 	}
 }
 
@@ -562,6 +569,8 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				host_update(&h)
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
 				testing.expect_value(t, w9_path(tr, "deckhand.navigation", "library") == 0, width == 900)
+				testing.expect(t, w9_path(tr, "navigator", "open_docks") != 0 && w9_path(tr, "navigator", "open:chats") != 0)
+				testing.expect(t, w9_path(tr, "deckhand.navigation", "folder") == 0 && w9_path(tr, "navigator", "open:new_chat") == 0)
 				filters := w9_path(tr, "deckhand.sidebar", "filters")
 				testing.expect_value(t, tr.nodes[filters].layout.dir, width == 1440 ? uiir.Dir.Row : uiir.Dir.Column)
 				for pair in ([][3]string{{"views", "view:all", "view:attention"}, {"activity", "view:working", "filters_more"}}) {
@@ -675,9 +684,10 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	br := w9_path(tree, "navigator")
-	for k in ([]string{"counts", "next", "open:picker", "open:dock", "folder", "jobs", "tools", "library", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
+	for k in ([]string{"counts", "next", "open:picker", "jobs", "tools", "library", "open:chats", "open:palette", "open:fleet", "deck", "open:usage", "atlas", "settings", "open:bell"}) {
 		testing.expectf(t, w9_under(tree, br, k) != 0, "the Bridge's %s", k)
 	}
+	for key in ([]string{"open:dock", "folder"}) do testing.expect(t, w9_path(tree, "bridge_menu", key) == 0)
 	for word in ([]string{"2 waiting", "1 approval", "1 question", "1 error", "1 unread"}) do testing.expect(t, strings.contains(w9_texts(tree, w9_path(tree, "deckhand.bridge", "counts")), word), word)
 	for c in ([][2]string{{"next", `"action":"next_needing_you"`}, {"deck", `"action":"show_no_session"`}, {"atlas", `"action":"set_home","args":{"open":true}`}, {"settings", `"widget":"settings"`}}) {
 		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", c[0])
@@ -704,8 +714,15 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	host_update(&h)
 	// Each entry point requests its focus widget, with one dialog at the root.
 	for o in ([][3]string{{"picker", "picker:new", "new_menu"}, {"palette", "palette", "deckhand.palette"}, {"fleet", "fleet", "deckhand.fleet"}, {"usage", "usage", "deckhand.usage"}, {"bell", "notifications", "deckhand.notifications"}, {"dock", "dry_dock", "deckhand.dry_dock_create"}}) {
-		if o[0] != "picker" do w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
-		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", fmt.tprintf("open:%s", o[0]))
+		if o[0] == "dock" {
+			// New Dry Dock moved from Bridge actions to New….
+			host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new"}`)
+			host_update(&h)
+			eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "new_menu", "dock")
+		} else {
+			if o[0] != "picker" do w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
+			eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", fmt.tprintf("open:%s", o[0]))
+		}
 		testing.expectf(t, w9_effect(eff, `"action":"set_focus"`, fmt.tprintf(`"widget":%q`, o[1])), "%s: %v", o[0], eff)
 		if o[0] == "picker" {
 			host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new"}`)
@@ -789,6 +806,9 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	ct = &h.profiles[PROFILE_COMPACT].tree
 	testing.expect_value(t, uiir.uiir_check(ct), "")
 	testing.expect(t, w9_path(ct, "deckhand.bridge", "actions") != 0, "compact: the drawer opens")
+	for k in ([]string{"open:projects", "open:chats", "open:picker"}) do testing.expect(t, w9_path(ct, "deckhand.bridge", k) != 0, k)
+	for k in ([]string{"new_chat", "open:dock", "folder"}) do testing.expect(t, w9_path(ct, "deckhand.bridge", k) == 0, k)
+	testing.expect(t, w9_path(ct, "navigator", "deckhand.dry_dock_reopen", "toggle") != 0)
 	testing.expect_value(t, len(h.diags), 0)
 }
 
@@ -1131,36 +1151,30 @@ w09_library_web :: proc(t: ^testing.T) {
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
-		// No projects: a chat can start from the desk or phone drawer without opening the library.
-		for source in ([]string{"deckhand.welcome", "deckhand.bridge"}) {
-			if source == "deckhand.bridge" {
-				if p != PROFILE_COMPACT do continue
-				w9_focus(&h, "")
-				w9_fire(t, &h, p, "press", "", source, "menu")
-			}
-			e := w9_fire(t, &h, p, "press", "", source, "new_chat")
-			owner := source
-			if source == "deckhand.welcome" {
-				testing.expect(t, w9_effect(e, `"widget":"picker:new_chat"`))
-				host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
-				host_update(&h)
-				owner = "deckhand.projects"
-			} else {
-				testing.expect_value(t, len(e), 0)
-			}
-			testing.expect(t, w9_path(tr, "deckhand.picker") == 0, source)
-			w9_fire(t, &h, p, "press", "", owner, "chat_launch", "account:2")
-			e = w9_fire(t, &h, p, "press", "", owner, "chat_launch", "start")
-			testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"account":"personal"`) && !w9_effect(e, `"action":"select_project"`), "%s: %v", source, e)
-		}
+		// Even without projects, the Bridge's New… opens a standalone chat on desktop and phone.
+		e := w9_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
+		testing.expect(t, w9_effect(e, `"widget":"picker:new"`))
+		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new"}`)
+		host_update(&h)
+		e = w9_fire(t, &h, p, "press", "", "new_menu", "chat")
+		testing.expect(t, w9_effect(e, `"widget":"picker:new_chat"`))
+		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
+		host_update(&h)
+		testing.expect(t, w9_path(tr, "deckhand.picker") == 0)
+		w9_fire(t, &h, p, "press", "", "chat_launch", "account:2")
+		e = w9_fire(t, &h, p, "press", "", "chat_launch", "start")
+		testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"account":"personal"`) && !w9_effect(e, `"action":"select_project"`), "%v", e)
 		host_set_view(&h, "status", `{"focus_widget":"picker"}`)
 		host_update(&h)
 		testing.expect(t, w9_path(tr, "deckhand.projects", "folder") != 0 && w9_path(tr, "deckhand.picker", "start") == 0 && w9_path(tr, "deckhand.picker", "create") == 0, "add a real project first")
 		host_set_view(&h, "status", `{}`)
 		host_update(&h)
-		w9_fire(t, &h, p, "press", "", "deckhand.welcome", "folder")
-		e := w9_fire(t, &h, p, "submit", `{"value":"/code/Chats"}`, "deckhand.welcome", "path")
-		testing.expectf(t, len(e) == 2 && w9_effect(e, `"action":"add_project"`, `"cwd":"/code/Chats"`) && w9_effect(e, `"widget":"picker"`), "%v", e)
+		e = w9_fire(t, &h, p, "press", "", "deckhand.welcome", "folder")
+		testing.expect(t, w9_effect(e, `"widget":"picker:add_project"`))
+		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"add_project"}`)
+		host_update(&h)
+		e = w9_fire(t, &h, p, "submit", `{"value":"/code/Chats"}`, "add_project", "path")
+		testing.expectf(t, len(e) == 2 && w9_effect(e, `"action":"add_project"`, `"cwd":"/code/Chats"`) && w9_effect(e, `"widget":"picker:projects"`), "%v", e)
 		host_set_view(&h, "workspaces", `{"selected":8,"items":[{"id":8,"group":"chats","label":"Chats"},{"id":2,"label":"Chats"}]}`)
 		w9_focus(&h, "picker")
 		testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.picker", "project:2")].flags && w9_path(tr, "deckhand.picker", "project:8") == 0)
@@ -1176,13 +1190,24 @@ w09_library_web :: proc(t: ^testing.T) {
 			w9_focus(&h, "")
 			w9_focus(&h, source == "palette" ? "palette" : "picker")
 			if source == "palette" {
+				w9_fire(t, &h, p, "change", `{"value":"new chat"}`, "deckhand.palette", "query")
 				e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:chat")
+				testing.expect(t, w9_effect(e, `"widget":"picker:new_chat"`))
+				host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
+				host_update(&h)
 			} else {
-				if source == "chats" do w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "chats")
-				e = w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "new_chat")
+				// Projects now navigates to Chats; only its own footer starts a chat.
+				if source == "projects" {
+					e = w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "chats")
+					testing.expect(t, w9_effect(e, `"widget":"picker:chats"`))
+				}
+				host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"chats"}`)
+				host_update(&h)
+				testing.expect_value(t, w9_count(tr, w9_path(tr, "deckhand.chats"), "new_chat"), 1)
+				e = w9_fire(t, &h, p, "press", "", "deckhand.chats", "footer", "new_chat")
 			}
 			testing.expect(t, !w9_effect(e, `"action":"new_chat"`) && !w9_effect(e, `"action":"select_project"`) && w9_path(tr, "deckhand.picker") == 0, source)
-			owner := source == "palette" ? "deckhand.palette" : "deckhand.projects"
+			owner := "deckhand.projects"
 			launch := w9_path(tr, owner, "deckhand.chats")
 			for key in ([]string{"branch", "presets", "flags_toggle", "projects"}) do testing.expect(t, w9_under(tr, launch, key) == 0, key)
 			text := w9_texts(tr, launch)
@@ -1210,7 +1235,7 @@ w09_palette_web :: proc(t: ^testing.T) {
 	h.view_rev = 1
 	host_set_view(&h, "workspaces", `{"selected":7,"items":[{"id":7,"label":"Project"}],"machines":[{"no":3,"name":"Farm","status":"offline","action":"Connect"},{"no":4,"name":"Lab","status":"online","hub_add_project":true}]}`)
 	host_set_view(&h, "actions", `{"allowed":{"machine_connect":true,"add_project":true},"items":[` +
-		`{"id":"new_session","title":"New session","command":{"type":"new_chat","project_id":7},"enabled":true},{"id":"atlas_tab_inbox","title":"Atlas: Inbox","enabled":false},` +
+		`{"id":"new_session","title":"New session","command":{"type":"set_focus","widget":"picker:new_session"},"enabled":true},{"id":"atlas_tab_inbox","title":"Atlas: Inbox","enabled":false},` +
 		`{"id":"text_bigger","title":"Bigger text","device":true,"enabled":true},{"id":"select_next_occurrence","title":"Select next occurrence","reason":"Not in the web editor","enabled":false},` +
 		`{"id":"browser_find","title":"Browser: find in page","command":{"type":"browser_find","tab_id":57},"enabled":true},` +
 		`{"id":"deck_view","title":"Toggle Deck view","enabled":true,"command":{"type":"focus_session","session":44}},{"id":"machine_add","title":"Add a machine…","command":{"type":"set_focus","widget":"settings:machine_add"},"enabled":true},{"id":"reveal_file","title":"Reveal in Finder","reason":"Finder","enabled":false}]}`)
@@ -1229,8 +1254,10 @@ w09_palette_web :: proc(t: ^testing.T) {
 	bigger := w9_path(tr, "deckhand.palette", "action:text_bigger")
 	testing.expect_value(t, uiir.str_get(tr, tr.actions[tr.nodes[bigger].events[.Press]].id), "palette_device")
 	testing.expect(t, .Disabled in tr.nodes[w9_path(tr, "deckhand.palette", "quick:inbox")].flags, "quick alias respects atlas_offered")
-	e := w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:new")
-	testing.expect(t, w9_effect(e, `"action":"new_chat"`, `"project_id":7`), "quick alias follows selected project")
+	w9_fire(t, &h, p, "change", `{"value":"new session"}`, "deckhand.palette", "query")
+	e := w9_fire(t, &h, p, "press", "", "deckhand.palette", "action:new_session")
+	testing.expect(t, w9_effect(e, `"widget":"picker:new_session"`), "search opens the selected project's launcher")
+	w9_fire(t, &h, p, "change", `{"value":""}`, "deckhand.palette", "query")
 	e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:shortcuts")
 	testing.expect(t, w9_effect(e, `"widget":"shortcuts"`))
 	e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:all_sessions")
@@ -1352,7 +1379,13 @@ w09_large_library :: proc(t: ^testing.T) {
 		testing.expect(t, w9_effect(e, `"action":"new_chat"`, `"project_id":1600`))
 		w9_fire(t, &h, p, "change", `{"value":"No matches"}`, "deckhand.picker", "filter")
 		testing.expect(t, w9_path(tr, "deckhand.picker", "start") == 0, "a filtered-out project cannot launch")
-		w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "chats")
+		// Leave launch options before switching to Chats.
+		w9_focus(&h, "")
+		w9_focus(&h, "picker")
+		e = w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "chats")
+		testing.expect(t, w9_effect(e, `"widget":"picker:chats"`))
+		host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"chats"}`)
+		host_update(&h)
 		if !testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:]) do return
 		testing.expect(t, len(tr.nodes) < uiir.MAX_NODES_PER_COMPONENT, "bounded chats tree")
 		w9_fire(t, &h, p, "press", "", "deckhand.chats", "next")

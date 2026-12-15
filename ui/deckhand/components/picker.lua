@@ -114,7 +114,10 @@ local function project_list(p, st, compact)
 		on_change = ui.intent("filter"), on_submit = chosen and ui.intent("project", {id = chosen.id}) or nil}
 	return chosen, ui.focus_group{key = "projects", nav = "vertical", w = compact and "grow" or "40%", h = compact and "fit" or "grow", pad = compact and 4 or 12, gap = 8, bg = "bg_sidebar",
 		compact and ui.row{key = "search", gap = 4, filter, sort} or filter, k.toolbar{key = "filters", label = "Filter projects", table.unpack(pills)}, controls,
-		ui.scroll{key = "list", grow = not compact and 1 or nil, max_h = compact and 168 or nil, gap = 4, table.unpack(rows)}}, filter
+		ui.scroll{key = "list", grow = not compact and 1 or nil, max_h = compact and 168 or nil, gap = 4, table.unpack(rows)},
+		p.browsing and k.toolbar{key = "footer", label = "Library",
+			k.button{key = "chats", label = "Chats", icon = "chat", intent = "quiet", on_press = deck.act("set_focus", {widget = "picker:chats"})},
+			p.missing and k.button{key = "forget", label = "Forget missing", intent = "quiet", on_press = deck.act("projects_forget_missing")} or false} or false}, filter
 end
 
 local function launch(p, st, pr, n, compact)
@@ -483,7 +486,7 @@ return ui.component{
 		local requested = request and (r.direct or (r.serial or 0) > st.consumed)
 		local creating = not header and not st.history and (st.creating or (ctx.placement == "new_session" and st.creating == nil) or requested)
 		local library = not header and not creating and v.library or {}
-		local p = {projects = {}, names = {}, duplicates = {}, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
+		local p = {projects = {}, names = {}, duplicates = {}, browsing = ctx.placement == "picker" and not st.creating and not requested, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
 			request = request and r or {}, session = status.current_session or ss.current or 0,
 			templates = (st.creating or request or ctx.placement == "new_session") and ((v.tools or {}).templates or {}).items or {},
 			open = ss.open or {}, history = {}, project_sort = ws.sort, sort = ss.sort, show_hidden = ss.show_hidden,
@@ -522,6 +525,7 @@ return ui.component{
 				if x.id == p.session_project then p.chat_tab = {id = x.id, name = "Chats", host = host, path = x.cwd or "", missing = x.missing} end
 			else
 				if ctx.placement == "new_session" and not x.missing and (x.id == ws.selected or not p.initial and x.id == current) then p.initial = x.id end
+				if x.missing then p.missing = true end
 				p.has_projects = true
 				if names[name] then p.duplicates[name] = true end
 				names[name] = true

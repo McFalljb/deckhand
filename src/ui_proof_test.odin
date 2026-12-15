@@ -1611,6 +1611,11 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 			enabled[pair[0]] = i != 0 && .Disabled not_in tr.nodes[i].flags
 			testing.expectf(t, enabled[pair[0]] == present, "%s indexed when present", pair[1])
 		}
+		// Search the actual browser command index, not just the curated quick actions.
+		for pair in ([][2]string{{"new_session", "new session"}, {"new_chat", "new chat"}, {"new_dry_dock", "dry dock"}, {"add_project", "add project"}, {"open_folder", "open in ide"}}) {
+			event(t, &h, "query", "change", fmt.tprintf(`{{"value":%q}}`, pair[1]))
+			testing.expectf(t, proof_find(tr, fmt.tprintf("action:%s", pair[0])) != 0, "search: %s", pair[1])
+		}
 		for pair in ([][2]string{{"edit_ui", "Edit UI"}, {"open_folder", "Open in IDE…"}, {"files_refresh", "Refresh files"}, {"files_reveal_finder", "Reveal in Finder"}, {"reveal_file", "Reveal in Finder"}, {"edit_project_settings", "Edit project pi settings"}, {"edit_claude_project_settings", "Edit project Claude settings"}}) {
 			event(t, &h, "query", "change", fmt.tprintf(`{{"value":%q}}`, pair[1]))
 			key := fmt.tprintf("action:%s", pair[0])
@@ -2486,7 +2491,7 @@ bundled_welcome_and_views_first_frame :: proc(t: ^testing.T) {
 				card := proof_find(tr, "card", proof_find(tr, "welcome"))
 				sub, shown := proof_box(&b, proof_id(tr, "subtitle", card))
 				testing.expectf(t, card != 0 && shown && sub.w == text_line_height(.UI_Small), "Welcome subtitle: %v", sub)
-				testing.expectf(t, strings.contains(first, "actions: new\n") && strings.contains(first, "other: folder\n"), "Welcome rows: %s", first)
+				testing.expectf(t, strings.contains(first, "actions: new\n") && proof_find(tr, "other", card) == 0, "Welcome has one action row: %s", first)
 			}
 			testing.expectf(t, !b.tree_state.reflow, "%s %v settled before present", v.key, width)
 			retries := b.counters.wrap_retries
@@ -2730,9 +2735,15 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 			testing.expect(t, ui_bridge_pointer(&b, .Down, box.x + 5, box.y + 5, 1))
 			proof_popup(t, &b, "bridge menu")
 			for layer in surface_registry.layers do testing.expect(t, layer.layer != .Tooltip, "Bridge menu leaves no stale row or tab tooltip")
+			// Bridge actions no longer creates a dock. Dismiss it and use New….
+			testing.expect(t, proof_find(ui_bridge_tree(&b), "open:dock") == 0)
+			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}))
+			proof_frame(t, &b, "dismiss bridge menu")
+			testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "open:picker")))
+			proof_focus(t, &b, &s, "picker:new")
 		}
 		tree := ui_bridge_tree(&b)
-		trigger := via_list ? proof_id(tree, "new", proof_find(tree, "dry_docks")) : proof_id(tree, "open:dock")
+		trigger := via_list ? proof_id(tree, "new", proof_find(tree, "dry_docks")) : proof_id(tree, "dock", proof_find(tree, "new_menu"))
 		before_focus := proof_ran("set_focus")
 		testing.expect(t, proof_click(&b, trigger))
 		if !via_list {

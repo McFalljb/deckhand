@@ -119,9 +119,10 @@ assert_no_node deckhand.picker
 assert_not_screen ^[
 clicknode open:projects
 eventually
+# The link now opens Chats directly, without a second creation button.
 clicknode footer/chats
 eventually
-assert_state focus.id picker
+assert_state focus.id picker:chats
 assert_drawn Chats
 shot projects/chats
 key escape

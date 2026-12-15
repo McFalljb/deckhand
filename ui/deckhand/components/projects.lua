@@ -83,9 +83,6 @@ local function view(p, st, compact)
 	if p.focused then
 		local mode = p.target or st.opening == opening and st.serial == p.serial and st.mode or p.request or "start"
 		if mode == "choose" then mode = "new_session" end -- Legacy picker:choose focus target.
-		local function open(id)
-			return p.target and deck.act("set_focus", {widget = "picker:" .. id}) or ui.intent("open", {mode = id, serial = p.serial})
-		end
 		local close = deck.act("set_focus", {widget = ""})
 		if mode == "new" then
 			dialog = new_menu(p, compact, close)
@@ -111,16 +108,6 @@ local function view(p, st, compact)
 			local creating = mode == "new_session" or mode:match("_flags$")
 			dialog = k.dialog{key = "library", w = compact and "grow" or 920, h = "grow", max_h = 640, gap = 8, pad = 12, on_toggle = close,
 				label = mode == "projects" and "Projects" or mode:match("_tab_flags$") and "New tab" or creating and "New session" or "Start work",
-				not creating and k.toolbar{key = "navigation", label = "Library",
-					not compact and k.button{key = "open_folder", label = "Open in IDE…" .. p.folder_note, intent = "quiet", disabled = not p.can_open, on_press = p.can_open and deck.act("set_focus", {widget = "picker:open_folder"}) or nil} or false,
-					p.missing and k.button{key = "forget", label = "Forget missing", intent = "quiet", on_press = deck.act("projects_forget_missing")} or false,
-					k.button{key = "dock", label = compact and "Dry Dock" or "Create Dry Dock", icon = "anchor", intent = "quiet", on_press = deck.act("set_focus", {widget = "dry_dock"})},
-					k.button{key = "new", label = "New…", icon = "plus", intent = "quiet", on_press = deck.act("set_focus", {widget = "picker:new"})},
-					ui.spacer{key = "gap", w = "grow"},
-					k.toolbar{key = "footer", label = "Chats",
-						k.button{key = "chats", label = "Chats", icon = "chat", intent = "quiet", on_press = open("chats")},
-						k.button{key = "new_chat", label = "New chat", intent = "quiet", disabled = not p.chat, on_press = p.chat and open("new_chat") or nil}}} or false,
-				not creating and ui.separator{key = "line"} or false,
 				ui.use("deckhand.picker", {key = mode == "new_session" and mode or "picker", grow = 1})}
 		end
 	end
@@ -128,11 +115,8 @@ local function view(p, st, compact)
 	return ui.column{key = "links",
 		k.button{intent = "quiet", justify = "start", key = "open:projects", icon = "folder", label = "Projects", desc = p.projects > 0 and tostring(p.projects) or nil, w = "grow",
 			on_press = ui.intent("open", {mode = "projects", serial = p.serial})},
-		ui.row{key = "chat_links", gap = 4,
-			k.button{intent = "quiet", justify = "start", key = "open:chats", icon = "chat", label = "Chats", desc = p.chats > 0 and tostring(p.chats) or nil, w = "grow",
-				on_press = ui.intent("open", {mode = "chats", serial = p.serial})},
-			k.icon_button{key = "open:new_chat", icon = "plus", label = "New chat", disabled = not p.chat,
-				on_press = p.chat and ui.intent("open", {mode = "new_chat", serial = p.serial}) or nil}}, dialog}
+		k.button{intent = "quiet", justify = "start", key = "open:chats", icon = "chat", label = "Chats", desc = p.chats > 0 and tostring(p.chats) or nil, w = "grow",
+			on_press = ui.intent("open", {mode = "chats", serial = p.serial})}, dialog}
 end
 
 return ui.component{
@@ -140,14 +124,13 @@ return ui.component{
 	state = {schema = 1, defaults = {}},
 	select = function(v)
 		local ss, ws = v.sessions or {}, v.workspaces or {}
-		local n, count, missing, id = 0, 0, false
+		local n, count, id = 0, 0
 		local status = v.navigation or v.status or {}
 		for _, x in ipairs(ws.items or {}) do
 			if x.group == "chats" then
 				if (x.machine or 0) == 0 and not x.missing then id = x.id end
 			else
 				count = count + 1
-				if x.missing then missing = true end
 			end
 		end
 		for _, x in ipairs(ss.open or {}) do if id and not x.home and x.project == id then n = n + 1 end end
@@ -173,7 +156,7 @@ return ui.component{
 		return {can_open = can_open, folder_note = not can_open and " · at your Mac · " .. (ws.host or "Deckhand host") or "",
 			only = only, host = ws.host or "This Mac", recent = ws.recent_folders or {},
 			repositories = folders.repositories or {}, loading = folders.loading,
-			projects = count, chats = n, chat = id, missing = missing, focused = active,
+			projects = count, chats = n, chat = id, focused = active,
 			selected = ws.selected, name = window.rename_name, target = target, request = serial > consumed and r.id, serial = serial,
 			left = status.left_open ~= false, web = not can_open}
 	end,

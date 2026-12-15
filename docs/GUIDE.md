@@ -46,7 +46,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
 
 - **The navigator** (⌘B shows or hides it). **The Bridge** starts with **+ New…** for a new
   session and **Atlas**, with a **Notifications** button and a one-line **Fleet** summary. Right-click
-  **New…** for **New Dry Dock**, **Search** (⌘K), **Fleet**, **Notifications**, **Usage** and
+  **New…** for **Search** (⌘K), **Fleet**, **Notifications**, **Usage** and
   **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you.
   Use **Find sessions**, **All**, **Needs you**, **Working** and **Filters** to narrow the list, the sort
   button for order, and the eye to show hidden sessions. The filters form two rows in a narrow
@@ -55,7 +55,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   with a disconnected link for an offline session; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
   session**. Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**,
-  **Chats**, **Open in IDE…**, **All jobs**, **All workspace tools** and **Tool library**, with
+  **Chats**, **All jobs**, **All workspace tools** and **Tool library**, with
   **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder, with long paths
   shortened in the middle so the session list stays in view. **Chats** lists
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
@@ -94,7 +94,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   process state. The Mac shows **Output unavailable** in place of the terminal. Choose
   **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
   In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
-  In narrow windows, use **Bridge actions** (the **…** button) for **Open in IDE…**, **All jobs**,
+  In narrow windows, use **Bridge actions** (the **…** button) for **All jobs**,
   **All workspace tools** and **Tool library**. **Applied settings** beside the machine name
   shows the active tab’s configuration.
   On a paired desktop browser or phone, you can use the same panel buttons and **Steer** or
@@ -628,7 +628,8 @@ settings. The Developer ID will close that gap.
 The Bridge lists your open sessions. **Projects** and **Chats** open separate libraries without
 closing the session you're working in.
 
-- To register a project, choose **Projects → Add project…**. Pick a folder or paste its absolute
+- To register a project, choose **New… → Add project…** or **+ Add project…** at the end of
+  the Projects list. Pick a folder or paste its absolute
   path. On the Mac, choose a recent folder or one of the repositories found in the background
   under the main folder, its projects directory and common code folders. Adding never starts an agent.
 - To start work, find a project by name, folder, branch or machine. Choose **New session**, select
@@ -639,8 +640,8 @@ closing the session you're working in.
   sessions**. For other projects and chats, use **History** in Projects or search with ⌘K.
   Lists include the current project's saved sessions and earlier sessions from the local transcript
   index. Large lists have **Previous** and **Next**; searching matches across pages.
-- For a conversation outside a project, choose **New chat**. Find earlier conversations under
-  **Chats**. Search by title or indexed message text; choose a harness to narrow the list.
+- For a conversation outside a project, choose **New… → New chat** or **New chat** at the
+  bottom of **Chats**. Open Chats from the Bridge or while browsing Projects. Search by title or indexed message text; choose a harness to narrow the list.
   Titles match as you type. After a brief pause, **search_chats** checks the memory index for up
   to 50 matching conversations (in a browser, only the allowed default accounts). **Show hidden**
   in Chats applies only to this dialog, not Projects or the sidebar.
@@ -883,11 +884,9 @@ machines. The same numbers are on the Dock icon (the sessions that need you) and
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
-**With no session open**, choose **New session** to pick or add a project, **Open in IDE…**
-to work in the IDE without adding a project (at your Mac), or **New chat** to chat outside
-a project. **Recent work** offers recent saved sessions and the last selected project when
-available. **Add project…** and **Dry Docks** are also on the welcome card. Opening a session
-restores your Inspector layout.
+**With no session open**, the Welcome card offers **New session** or, if you have no projects,
+**Add project…**. **Recent work** offers recent saved sessions and the last selected project when
+available. Opening a session restores your Inspector layout. Use **New…** for other ways to start.
 
 **The Attention view** turns the Sessions tab into one list of your open sessions on every
 machine, ordered by what needs you. Switch with **By project | Attention** at the top of the
@@ -977,9 +976,8 @@ WORKING  3 ───────────────────────
   Deckhand and Stop All Sessions…**, ⌘Q with the background core off, a restart of the Mac),
   Deckhand opens next time on the session you were in.
 - Every card is 288 px wide, as many columns as fit, never stretched (one column: up to 360 px);
-  the grid scrolls when it is taller than the window. Opened with no session on screen, the deck
-  keeps the empty centre's buttons; with nothing open at all it says "No sessions open" and what
-  to do, with **New chat** and **Add project…**.
+  the grid scrolls when it is taller than the window. Use **New…** at the top to start work. With nothing open
+  at all, Deckhand shows the Welcome card.
 
 ### Peek
 
@@ -1041,7 +1039,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   a harness, account and optional **Extra flags**. Press Enter or the named start button, such as
   **Start pi in Harbor**. With just one installed harness and no account choice, **New session**
   in Projects starts directly; **Options…** opens the form instead. `build/deckhand --claude DIR` starts a Claude session in DIR.
-- **To start a new chat**, click **+ New chat** or choose **New chat** from **New…**. A chat uses
+- **To start a new chat**, choose **New chat** in **Chats** or **New…**. A chat uses
   the Chats folder and saved defaults, never the selected project, a template or extra flags.
 - **Which agent starts.** Deckhand looks for pi, Claude Code and Codex the same way, as a new tab
   would find them: on your PATH, in the folder its own installer uses, in nvm's and fnm's folders
@@ -1280,7 +1278,7 @@ as for Codex.
 A Dry Dock brings folders from several places into one workspace for an agent session. For
 example, work on an app and its API together without moving either source folder.
 
-Select **Dry Docks** in the Bridge or on the empty desk to browse the yard. Search **Docks** or
+Select **Dry Docks** in the Bridge to browse the yard. Search **Docks** or
 **Templates** by name, folder alias, method, agent or session title. Select a dock to see its
 folders, which writes are live, and the **Resources** and **Tools** counts. **Open →** and
 **Open session** return to the current or most recently shown open session. Otherwise they
@@ -1290,7 +1288,7 @@ opens **New session** in the dock so you can choose an agent. To pick a particul
 choose **Resume** in its row. **Load recent sessions** selects the dock's project to load its
 full local history without leaving the yard.
 
-Choose **Create Dry Dock** in the yard, **New…**, **Projects** or the command palette (⌘K).
+Choose **Create Dry Dock** in the yard, **New… → New Dry Dock** or search for `dry dock` in the command palette (⌘K).
 **Try an example** prefills a two-folder setup without creating anything. You can also start
 from a saved **Template**. Press Esc to discard the draft. In a desktop browser, both buttons
 open a preview (“Opens a preview here · create and edit at your Mac · Studio” for a Mac named Studio).
@@ -1315,7 +1313,8 @@ ordinary project and selects it. Use **New session** there to choose your agent.
 Folder selection sets the starting workspace, not a sandbox. The dock is made in
 `<data dir>/docks/<id>`, one folder per alias. If a folder fails, nothing is kept (no half-made
 folder, worktree or branch). The dock uses the same editor, terminal and Tools as any project.
-Its header shows folder aliases and modes, **New Dry Dock** and **Resources · IDE · Jobs · Tools**.
+Its header shows folder aliases and **Resources · IDE · Jobs · Tools**. **New session…** opens
+the launcher with this dock selected, even if you already have a session here.
 **Other Dry Docks** switches to another dock's project or, on the Mac, adds its folder first.
 
 **Resources** lists each folder with its method; **Unlink** removes a symlink only (never what it
@@ -1844,8 +1843,8 @@ they are never stored with a tab and never reach a tab Atlas, a script, a pi tab
 Only you, at this Mac, can change them: not an agent, a script, another machine or a paired
 browser.
 
-**Without Claude Code.** Deckhand works the same without it: **New session** and **New chat**
-start pi at once (no picker), and the Claude-only menu rows (**New Claude tab**) are not shown.
+**Without Claude Code.** If only pi is installed, **New session…** preselects pi and **New chat**
+in **New…** starts pi directly. The Claude-only menu rows (**New Claude tab**) are not shown.
 The palette's and the menu bar's **New Claude tab** read "… — Claude Code not installed", and
 running it shows how to install it (`curl -fsSL https://claude.ai/install.sh | bash`, or `brew
 install --cask claude-code`) instead of opening a tab. For other ways, such as npm or an install your organization manages, see Claude Code's
@@ -1859,8 +1858,8 @@ tab says why. If `claude` is installed but cannot start, the tab says so and how
 PATH and in pi's managed install (`$PI_CODING_AGENT_DIR/bin`, `~/.pi/agent/bin`), never running
 it; when neither has it, it asks your login shell (`command -v pi`, as a pi tab's shell would find
 it: nvm, fnm, mise or pnpm set up in `~/.zprofile`), and until that answers, pi counts as
-installed. Without pi, **New session** and **New chat** start the one you have at once (no
-picker when only one is installed), `deckhand DIR` starts Claude Code (Codex when it is the
+installed. Without pi, **New session…** preselects an installed harness. With only one choice,
+**New chat** in **New…** starts directly. `deckhand DIR` starts Claude Code (Codex when it is the
 only one installed), Atlas's
 button is not shown and ⌘J says that Atlas needs pi, and a job's run fails with "Jobs run pi,
 which was not found…" (Atlas and jobs run on pi for now). Settings and the palette
@@ -2352,7 +2351,7 @@ guide).
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
 project when no session is open. Use **Session** to go back.
 
-- **Open in IDE…** (⌘O, File, the Bridge or the palette): Browse a folder or file without adding a project.
+- **Open in IDE…** (⌘O, File, **New…** or the palette): Browse a folder or file without adding a project.
   Choose **Open file…** (⌘P) in the empty desktop editor to search by name or enter an absolute path on the Mac. You can also drop a folder or file
   on the window outside a dedicated drop target. The Bridge still adds dropped folders as
   projects, terminals paste paths, and Explorer folders offer Copy.
@@ -4228,8 +4227,8 @@ The bell (right-click **New…** on The Bridge and choose **Notifications**) col
 ### The palette (⌘K)
 
 Press ⌘K or select **Quick switch** (the magnifying glass on The Bridge, also on phone).
-Type a few letters
-of an action, tab, session, project or file. They need only appear in order: `nsess` finds **New
+The quick actions include **New…**. Search for any of its five commands individually.
+Type a few letters of an action, tab, session, project or file. They need only appear in order: `nsess` finds **New
 session**. Add a second word to narrow the results, for example a tab name and its session.
 Stronger matches come first. Up to eight recent choices break ties and appear first on reopening,
 followed by recently viewed sessions and chats, then saved conversations, newest first. Results

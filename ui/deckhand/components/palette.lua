@@ -166,9 +166,7 @@ local function results(p, st, limit)
 		local aliases = {}
 		if p.web then
 			for _, a in ipairs(p.actions) do
-				if a.id == "new_session" then aliases.new = a
-				elseif a.id == "new_chat" then aliases.chat = a
-				elseif a.id == "atlas_tab_inbox" then aliases.inbox = a
+				if a.id == "atlas_tab_inbox" then aliases.inbox = a
 				elseif a.id == "atlas_tab_history_safety" then aliases.log = a end
 			end
 		end
@@ -181,25 +179,24 @@ local function results(p, st, limit)
 		local library = deck.act("set_focus", {widget = "settings_tools"})
 		quick("instructions", "Shared instructions", "file", deck.act("set_focus", {widget = "settings_instructions"}))
 		quick("library", "Tool library", "file_package", library)
-		if query == "" or not p.live then
-			quick("new_menu", "New…", "plus", deck.act("set_focus", {widget = "picker:new"}))
-			quick("new", "New session", "plus", deck.act("set_focus", {widget = "picker"}))
+		-- Pin one launcher. Search uses the host's command index, including its enabled states.
+		local fallback = not p.live and #p.actions == 0
+		if query == "" or fallback then quick("new_menu", "New…", "plus", deck.act("set_focus", {widget = "picker:new"})) end
+		if query ~= "" and fallback then
+			quick("new", "New session", "plus", deck.act("set_focus", {widget = "picker:new_session"}))
+			quick("chat", "New chat", "chat", deck.act("set_focus", {widget = "picker:new_chat"}))
+			quick("dock", "Create Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
+			quick("add", "Add project…", "folder_open", deck.act("set_focus", {widget = "picker:add_project"}))
+			add("quick:folder", "Open in IDE…", "Action", "folder_open", p.can_open and {kind = "native", action = "open_folder"}, not p.can_open, not p.can_open and "At your Mac · " .. p.host or "⌘O")
 		end
-		quick("choose", "New session in…", "plus", deck.act("set_focus", {widget = "picker:choose"}))
 		quick("projects", "Projects", "folder", deck.act("set_focus", {widget = "picker:projects"}))
 		quick("chats", "Chats", "chat", deck.act("set_focus", {widget = "picker:chats"}))
-		quick("add", "Add project…", "folder_open", deck.act("set_focus", {widget = "picker:add_project"}))
-		if p.web then
-			quick("chat", "New chat", "chat", nil)
-			if p.session > 0 then quick("shell", "New shell tab", "file_shell", deck.act("new_shell_tab", {session = p.session})) end
-		end
-		quick("dock", "Create Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
+		if p.web and p.session > 0 then quick("shell", "New shell tab", "file_shell", deck.act("new_shell_tab", {session = p.session})) end
 		quick("inbox", "Atlas inbox", "file_agent", p.live and {kind = "native", action = "atlas_tab_inbox"} or deck.act("set_focus", {widget = "atlas:inbox"}))
 		quick("bridge", "The Bridge · Sessions", "file_shell", deck.act("set_left_tab", {tab = "sessions"}))
 		quick("crew", "Crew · Subagent profiles", "file_agent", deck.act("set_focus", {widget = "settings_crew"}))
 		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_focus", {widget = "atlas:log"}))
 		if query == "" or not p.live then quick("settings", "Settings", "sliders", settings) end
-		add("quick:folder", "Open in IDE…", "Action", "folder_open", p.can_open and {kind = "native", action = "open_folder"}, not p.can_open, not p.can_open and "At your Mac · " .. p.host or "⌘O")
 		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
@@ -376,7 +373,6 @@ local function run(r)
 end
 
 local function view(p, st, compact)
-	if st.form == "quick:chat" then return ui.column{key = "form", ui.use("deckhand.chats", {key = "chat_controls"})} end
 	if st.form == "action:browser_find" then
 		return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or 498,
 			k.field{key = "query", label = "Find in page", w = "grow", on_submit = ui.intent("browser_find"), on_toggle = ui.intent("close")}}

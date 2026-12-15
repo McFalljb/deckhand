@@ -79,9 +79,10 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			switch id {
 			case "welcome":
 				testing.expect(t, lookup(tr, comp, "shortcuts") == 0, "one launch surface without a second row of shortcuts")
-				for k in ([]string{"folder", "open_folder", "new_chat", "docks", "brand"}) do testing.expect(t, lookup(tr, comp, k) != 0, k)
+				testing.expect(t, lookup(tr, comp, "brand") != 0)
+				for k in ([]string{"folder", "open_folder", "new_chat", "docks"}) do testing.expect(t, lookup(tr, comp, k) == 0, k)
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "new")].sem.label), "New session")
-				key, want = "new", `"widget":"picker:choose"`
+				key, want = "new", `"widget":"picker:new_session"`
 			case "palette":
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "quick:instructions")].flags, "first curated destination")
 				fire(t, &h, profile, comp, "query", "change", `{"value":"ncht"}`)

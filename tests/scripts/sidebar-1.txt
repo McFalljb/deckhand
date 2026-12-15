@@ -240,9 +240,13 @@ assert_node group:project:$projrow1/row:*/session:$open0/copy/title Untitled ses
 clicknode group:project:$projrow2/heading/fold
 eventually
 assert_node group:project:$projrow2/row:*/session:$open1/copy/title Fix the flaky test
-# ---- New chat from Projects and from Chats both offer Start in Chats.
+# ---- Go from Projects to Chats and start a new conversation.
 clicknode open:projects
-clicknode footer/new_chat
+# Projects now links to Chats, which owns the New chat footer.
+clicknode footer/chats
+eventually
+assert_state focus.id picker:chats
+clicknode deckhand.chats/footer/new_chat
 eventually
 assert_node chat_launch/actions/start Start pi chat
 assert_no_node deckhand.picker/projects

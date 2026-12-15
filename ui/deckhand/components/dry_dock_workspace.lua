@@ -94,8 +94,7 @@ local function view(p, st, compact)
 			ui.icon{key = "kind", name = "anchor", fg = "dock_accent"},
 			ui.text{key = "name", d.name, weight = "semibold", role = "heading", wrap = true, fg = "dock_accent"},
 			ui.scroll{key = "mounts", axis = "x", grow = 1, ui.row{key = "pills", gap = 4, table.unpack(pills)}},
-			kit.button{key = "session", label = "New session…", icon = "plus", on_press = deck.act("set_focus", {widget = "picker"})},
-			kit.button{key = "new", label = "New Dry Dock…", icon = "plus", fg = "dock_accent", on_press = deck.act("set_focus", {widget = "dry_dock"})}},
+			kit.button{key = "session", label = "New session…", icon = "plus", on_press = ui.intent("session", {project = d.project})}},
 		ui.row{key = "modes", gap = 4, align = "center", wrap = true,
 			ui.row{key = "views", gap = 4, role = "toolbar", wrap = true, table.unpack(tabs)},
 			#other > 0 and ui.text{key = "other", "Other Dry Docks", tone = "secondary"} or false,
@@ -121,6 +120,10 @@ return ui.component{
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
 	intents = {
+		session = function(st, a)
+			deck.actions.dispatch(deck.act("select_project", {project_id = a.project}))
+			deck.actions.dispatch(deck.act("set_focus", {widget = "picker:new_session"}))
+		end,
 		resources = function(st, a)
 			if st.dock ~= a.dock then st.alias, st.source, st.branch, st.method = "", "", "", "clone" end
 			st.view, st.dock = st.dock == a.dock and st.view == "resources" and "" or "resources", a.dock

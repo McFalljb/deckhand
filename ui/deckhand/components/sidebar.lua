@@ -38,7 +38,6 @@ local function mark(s)
 	return nil, nil
 end
 
-local HARNESS = {pi = "harness_pi", claude = "harness_claude", codex = "harness_codex", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell"}
 local function session_info(s, to)
 	return deck.act("session_info", {project_id = s.project, pi_session_id = s.pi_session_id, to = to})
 end
@@ -65,20 +64,21 @@ local function row(s, p)
 	local desc, tone, icon = mark(s)
 	local g = p.group_of[s.project or 0]
 	local active = s.id == p.selected
+	if active then p.active_project = s.project end
 	local sid = s.pi_session_id or ""
 	local host = p.machine_name[s.machine or 0]
 	local place = p.page_activity[tostring(s.id)] or (g and g.label or "Chats")
 	if host then place = host .. " · " .. place end
 	if p.offline[s.machine] then
-		place, desc, tone, icon = place .. (desc and " · " .. desc or ""), "Offline", "secondary", "mark_exited"
+		place, desc, tone, icon = place .. (desc and " · " .. desc or ""), "Offline", "secondary", k.status_icon("offline")
 	end
 	local meta = (desc and desc .. " · " or "") .. (s.hidden and "Hidden · " or "") .. place
 	if (s.comments or 0) > 0 then meta = meta .. " · " .. s.comments .. (s.comments == 1 and " comment" or " comments") end
-	local action = deck.act("focus_session", {session = s.id})
+	local action = deck.act("focus_session", {session = s.id, reopen = true})
 	local menu = ui.intent("row_menu", {session = s.id})
 	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. meta)
 	local button = k.list_row{key = "session:" .. s.id, label = title(s), secondary = not p.dense and meta or nil,
-		title_elide = "end", secondary_elide = "end", icon = HARNESS[s.harness or s.agent] or "file_doc", selected = active,
+		title_elide = "end", secondary_elide = "end", icon = k.session_icon(s, g and g.key == "chats"), selected = active,
 		on_press = p.phone and ui.intent("action", {act = action}) or action,
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, tone = tone} or nil}
@@ -213,7 +213,7 @@ local function machine_projects(p, st, m, kids)
 		rows[#rows + 1] = ui.row{key = "project_row:" .. id,
 			ui.button{key = "machine_project:" .. id, icon = "folder", label = p.group_of[id].label, hide_label = true, min_h = 30, w = "grow",
 				ui.text{key = "label", p.group_of[id].label, elide = "middle", w = "grow"},
-				selected = selected, disabled = not online or pr.missing, on_context = menu, on_press = deck.act("select_project", {project_id = id})},
+				selected = selected and id ~= p.active_project, disabled = not online or pr.missing, on_context = menu, on_press = deck.act("select_project", {project_id = id})},
 			menu and k.icon_button{key = "project_more", label = "Project actions", icon = "more", dense = true, on_press = menu} or false,
 			-- Another machine's project has no menu here: a stable + on its own row starts a session there.
 			-- This Mac's projects start one from their … menu, the New… button or the palette.
@@ -392,9 +392,10 @@ local ROW_OPS = {
 }
 
 local function view_bar(p, st)
+	local wide = p.wide and not p.phone
 	local function pill(id, label, active)
 		return k.button{key = "view:" .. id, label = label, selected = active, intent = "quiet", dense = true,
-			pad = 4, w = "grow", focus_order = -1, on_press = ui.intent("view", {id = id, on = not active})}
+			pad = 4, w = wide and id == "all" and "fit" or "grow", focus_order = -1, on_press = ui.intent("view", {id = id, on = not active})}
 	end
 	local function option(id, label, active)
 		return k.menu_item{key = "view:" .. id, label = label, selected = active, icon = active and "check" or nil,
@@ -402,14 +403,14 @@ local function view_bar(p, st)
 	end
 	local extra = p.waiting and (p.pinned and "Filters · 2" or "Waiting") or p.pinned and "Pinned" or "Filters"
 	return ui.column{key = "view_bar",
-		not st.collapsed and ui.column{key = "filters", gap = 4, pad = {0, 8, 8, 8},
-			ui.row{key = "views", gap = 4,
+		not st.collapsed and (wide and ui.row or ui.column){key = "filters", wrap = wide, gap = 4, pad = {0, 8, 8, 8},
+			ui.row{key = "views", w = "grow", min_w = 110, gap = 4,
 				pill("all", "All", not p.running and not p.waiting and not p.pinned and p.view ~= "attention"),
 				pill("attention", "Needs you", p.view == "attention")},
-			ui.row{key = "activity", gap = 4,
+			ui.row{key = "activity", w = "grow", min_w = 122, gap = 4,
 				pill("working", "Working", p.running),
 				k.button{key = "filters_more", label = extra, selected = p.waiting or p.pinned, intent = "quiet", dense = true,
-					w = "grow", pad = 4, focus_order = -1, on_press = ui.intent("filters"), ui.tooltip{key = "tip", "Filters: Waiting, Pinned"}}},
+					w = wide and "fit" or "grow", pad = 4, focus_order = -1, on_press = ui.intent("filters"), ui.tooltip{key = "tip", "Filters: Waiting, Pinned"}}},
 			st.filters and k.menu{key = "filter_menu", label = "Session filters", on_toggle = ui.intent("filters"),
 				option("waiting", "Waiting", p.waiting), option("pinned", "Pinned", p.pinned)} or false} or false,
 		ui.separator{key = "list_line"},
@@ -701,6 +702,7 @@ end
 local function navigator(v, st, phone, drawer)
 	local p = props(v)
 	p.phone, p.drawer = phone, drawer
+	p.wide = v.client.width_class == "wide"
 	if phone and not drawer then p.view = "projects" end
 	local kids, n = list(p, st)
 	local query = p.query or st.query
@@ -727,7 +729,8 @@ local function navigator(v, st, phone, drawer)
 		open and rename_form(st) or false,
 		(not phone or drawer) and st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
 		open and st.project_menu and ui.use("deckhand.picker", {key = "project:" .. st.project_menu .. ":" .. st.serial}) or false,
-		drawer and rows or ui.scroll{key = "session_scroll", grow = 1, w = "100%", pad = {0, 8}, rows, empty},
+		drawer and rows or ui.scroll{key = "session_scroll", grow = 1, min_h = 48, w = "100%", clip = true, pad = {0, 8}, rows, empty},
+		not phone and ui.column{key = "footer_boundary", pad = {4, 0, 8, 0}, ui.separator{key = "footer_line"}} or false,
 		drawer and empty or false,
 	}
 end

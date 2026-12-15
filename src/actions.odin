@@ -662,7 +662,7 @@ ACTIONS := [?]Action {
 		if len(core.running_claude()) == 0 do return nil, false
 		return core.Claude_Restart_Changed{all = true}, true
 	}},
-	{id = "open_folder", label = "Open folder…", keys = "⌘O", pick_folder = true, make = proc() -> (core.Command, bool) {
+	{id = "open_folder", label = "Open in IDE…", keys = "⌘O", pick_folder = true, make = proc() -> (core.Command, bool) {
 		return core.Open_Workspace{path = action_folder}, true
 	}},
 	{id = "add_project", label = "Add project…", pick_folder = true, make = proc() -> (core.Command, bool) {
@@ -1145,7 +1145,6 @@ action_label :: proc(a: ^Action) -> string {return a.title != nil ? a.title() : 
 // registry: settings_labels_init), else what it switches, else its id in words ("Reload all
 // pi"): never a raw id.
 action_palette_title :: proc(a: ^Action) -> string {
-	if a.id == "open_folder" do return "Open folder in IDE"
 	if t := action_label(a); t != "" do return t
 	if a.toggle_name != "" do return a.toggle_name
 	words, _ := strings.replace_all(a.id, "_", " ", context.temp_allocator)
@@ -1239,7 +1238,10 @@ run_action :: proc(a: ^Action, menu := "") {
 	if core.settings_focus(state.focus_widget) || state.focus_widget == "shortcuts" {
 		#partial switch _ in cmd {
 		case core.New_Shell_Tab, core.New_Claude_Tab, core.Browser_Open:
-			if len(state.pending_confirmations) != 0 || !ui_bridge_can_leave_settings(ui_bridge_live) do return
+			if len(state.pending_confirmations) != 0 || !ui_bridge_can_leave_settings(ui_bridge_live) {
+				toast_show("Finish or cancel the current edit or prompt in Settings before opening a tab.", err = true)
+				return
+			}
 			ui_do(core.Set_Focus{})
 		}
 	}

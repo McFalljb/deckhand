@@ -475,7 +475,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	any_stale_used := ui_bridge_any_stale_used(b)
 	unchanged := !any_stale_used && cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre && b.synced_width == b.host.width_class
 	// Link drops and mirrored tabs change the replica without a local command (State.version).
-	machines := len(s.machines) > 0 ? client.state_gen : u64(0)
+	machines := client.machines_gen
 	unchanged = unchanged && b.synced_machines == machines
 	// Refining the palette's file matches invalidates only the private window selector,
 	// not every action's enablement and the entire desk on every slice.
@@ -1191,7 +1191,7 @@ ui_bridge_text :: proc(b: ^UI_Host_Bridge, text: string) -> bool {
 // The command an action names, with its preset args (never replaced by the hand's value; a
 // field's value goes as "text" where the preset has none). nil and why when it does not parse.
 // ratio: the value is a split's ratio (a ui.split's Change): it goes as "ratio", a number.
-ui_bridge_command :: proc(action_id, args, value: string, ev: uiir.Event_Kind, ratio := false) -> (core.Command, string) {
+ui_bridge_command :: proc(action_id, args, value: string, ev: uiir.Event_Kind, ratio := false, bundled_mac := false) -> (core.Command, string) {
 	obj := make(json.Object, 8, context.temp_allocator)
 	if ratio && ev == .Change {
 		r, rok := strconv.parse_f64(value)
@@ -1207,7 +1207,14 @@ ui_bridge_command :: proc(action_id, args, value: string, ev: uiir.Event_Kind, r
 	obj["type"] = json.String(action_id)
 	text, merr := json.marshal(obj, {sort_maps_by_key = true}, context.temp_allocator)
 	if merr != nil do return nil, "the command does not encode"
-	return core.parse_command(string(text), context.temp_allocator)
+	cmd, why := core.parse_command(string(text), context.temp_allocator)
+	// The normal decoder ignores UI-only fields. Only a bundled Mac row may
+	// opt into restarting an exited agent; navigating to a session never does.
+	if c, ok := cmd.(core.Focus_Session); ok && bundled_mac && bool(obj["reopen"].(json.Boolean) or_else false) {
+		c.reopen = true
+		cmd = c
+	}
+	return cmd, why
 }
 
 // May mod mod_id raise mod.action{mod_id, action_id} from the window? Only while it runs approved
@@ -1237,14 +1244,7 @@ ui_bridge_refuse :: proc(b: ^UI_Host_Bridge, provider, why: string) -> string {
 // outcome, never a confirmation token. A successful no-data command (e.g. set_focus)
 // doesn't overwrite a preview before its consumer has rendered it.
 @(private = "file")
-ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, action: core.Command, delay := true) -> core.Result {
-	cmd := action
-	// Reopening a session from the bundled desk is a user gesture. The ordinary
-	// command decoder intentionally leaves this UI-only field unset.
-	if c, ok := cmd.(core.Focus_Session); ok && b.cfg.platform == "macos" {
-		c.reopen = true
-		cmd = c
-	}
+ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command, delay := true) -> core.Result {
 	if c, ok := cmd.(core.Set_Files_Filter); ok && delay {
 		core.files_filter_delay(&b.filter_timer, c.text)
 		if c.text != "" do return {ok = true}
@@ -1461,7 +1461,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 		if ev.trust != .Bundled || ev.kind != .Core do return false, ui_bridge_refuse(b, ev.provider, fmt.tprintf("%s: only a bundled provider's core action runs as a command", ev.action_id))
 		split := false
 		if b.has_shown do if i := uit_index(&b.shown, ev.node); i != 0 do split = b.shown.nodes[i].kind == .Split
-		cmd, err := ui_bridge_command(ev.action_id, ev.args, ev.value, ev.event, split)
+		cmd, err := ui_bridge_command(ev.action_id, ev.args, ev.value, ev.event, split, bundled_mac = b.cfg.platform == "macos")
 		if err != "" do return false, ui_bridge_refuse(b, ev.provider, fmt.tprintf("%s: %s", ev.action_id, err))
 		b.counters.commands += 1
 		res := ui_bridge_bundled(b, cmd)
@@ -1605,7 +1605,7 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 			ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run %s from the window (it needs the user or a confirmation)", provider, id))
 			continue
 		}
-		cmd, cerr := ui_bridge_command(string(id), args, "", .Press)
+		cmd, cerr := ui_bridge_command(string(id), args, "", .Press, bundled_mac = trust == .Bundled && b.cfg.platform == "macos")
 		if cerr != "" {
 			b.counters.effects_refused += 1
 			ui_bridge_refuse(b, provider, fmt.tprintf("%s: %s", id, cerr))
@@ -2867,8 +2867,9 @@ ui_bridge_can_leave_settings :: proc(b: ^UI_Host_Bridge) -> bool {
 	for id, it in s.items do if it.modal == s.top_modal {
 		field := &s.tree.nodes[it.index]
 		if field.kind == .Field && uiir.str_get(s.tree, field.key) != "search" {
-			text, _, dirty := ui_tree_field(s, id)
-			if dirty || text != "" do return false
+			// The renderer owns edits until the next frame; after that Lua protects the draft.
+			_, _, dirty := ui_tree_field(s, id)
+			if dirty do return false
 		}
 	}
 	return true

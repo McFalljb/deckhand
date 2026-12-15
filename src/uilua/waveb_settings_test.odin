@@ -303,7 +303,9 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "more:agy:team")
 			waveb_fire(t, &h, p, "rename:agy:team")
 			testing.expect_value(t, waveb_find(tr, "input:account:agy:locked"), 0)
+			testing.expect(t, .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "prefill is not an edit")
 			waveb_fire(t, &h, p, "input:account:agy:team", "change", `{"value":"Research"}`)
+			testing.expect(t, .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "protect the edited name on either host")
 			waveb_fire(t, &h, p, "save:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"label":"Research"`)
 			replies := platform == "web" ? "web_result" : "window"
 			h.view_rev += 1
@@ -347,6 +349,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--verbose"}`)
 			waveb_fire(t, &h, p, "save:pi_default_flags", "press", "", `"action":"set_harness_flags"`, `"harness":"pi"`, `"flags":"--verbose"`)
+			// Restore the saved value before the other profile uses this same Settings instance.
+			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--offline"}`)
 			waveb_fire(t, &h, p, "scan:claude", "press", "", `"action":"rescan"`)
 			waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
 			waveb_fire(t, &h, p, "more:agy:default")
@@ -606,6 +610,15 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		if p == PROFILE_DESKTOP {
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "address/project_name")].sem.label), "Harbor")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "modes/mode:sessions")].sem.label), "Session  3")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "address/monogram")].text), "HA")
+			assert(host_set_view(&h, "status", `{"session_project":0}`))
+			assert(host_set_view(&h, "tabs", `{"project_sessions":0,"project_jobs":0,"project_tools":0}`))
+			host_update(&h)
+			testing.expect_value(t, waveb_find(tr, "address/monogram"), 0)
+			for tc in ([][2]string{{"sessions", "Session"}, {"jobs", "Jobs"}, {"tools", "Tools"}}) {
+				row := waveb_find(tr, fmt.tprintf("modes/mode:%s", tc[0]))
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[row].sem.label), tc[1])
+			}
 		}
 		waveb_fire(t, &h, p, "mode:settings", "press", "", `"action":"set_left_tab"`, `"tab":"project_settings"`, `"keep_layout":true`)
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"project_settings"}`))

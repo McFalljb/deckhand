@@ -49,15 +49,19 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **New…** for **New Dry Dock**, **Search** (⌘K), **Fleet**, **Notifications**, **Usage** and
   **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you.
   Use **Find sessions**, **All**, **Needs you**, **Working** and **Filters** to narrow the list, the sort
-  button for order, and the eye to show hidden sessions. Each card shows the session name, project
-  and status; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
+  button for order, and the eye to show hidden sessions. The filters form two rows in a narrow
+  Bridge. Session cards scroll above a divider; the current session is highlighted instead of
+  highlighting its project as well. Each card shows the session name, project and status,
+  with a disconnected link for an offline session; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
   session**. Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**,
-  **Chats**, **Open folder…**, **All jobs**, **All workspace tools** and **Tool library**, with
-  **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder; **Chats** lists
+  **Chats**, **Open in IDE…**, **All jobs**, **All workspace tools** and **Tool library**, with
+  **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder, with long paths
+  shortened in the middle so the session list stays in view. **Chats** lists
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
 - **The work column**, with project modes at its top: **Session · IDE · Jobs · Tools · Settings**.
+  Project initials appear only for a project, and mode counts appear only when nonzero.
   A quiet fill marks the project mode; an underline marks the active tab. Each project session
   has two independent tab strips. **Session** holds the agent, shells,
   browser pages, apps and Atlas views. **IDE** holds editors, Markdown previews and Changes
@@ -90,7 +94,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   process state. The Mac shows **Output unavailable** in place of the terminal. Choose
   **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
   In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
-  In narrow windows, use **Bridge actions** (the **…** button) for **Open folder…**, **All jobs**,
+  In narrow windows, use **Bridge actions** (the **…** button) for **Open in IDE…**, **All jobs**,
   **All workspace tools** and **Tool library**. **Applied settings** beside the machine name
   shows the active tab’s configuration.
   On a paired desktop browser or phone, you can use the same panel buttons and **Steer** or
@@ -115,7 +119,9 @@ soon as it opens. To close the top popup, click outside it, click
 **×** (**Close**), or press **Esc**. Forms that protect a draft ignore outside clicks.
 In **New job…**, **Create Dry Dock** and the tool editor, × takes the same path as Cancel or Back,
 including any unsaved-changes prompt. ⌘T opens a shell tab in the session on screen. New-tab shortcuts close Settings first,
-except when a form has unsaved input or a decision is pending. Finish or cancel it first.
+even on pages with prefilled values. If you’re composing text, have an unsaved edit or need to
+answer a prompt, a message asks you to finish or cancel first. A click outside Settings won’t
+discard a visible draft. Save it or restore the original value to use the shortcut again.
 On macOS the window's traffic
 lights sit to the left of **The Bridge** in the header.
 Keyboard focus shows a tooltip immediately. Rest the pointer on another control for half a second
@@ -652,7 +658,8 @@ closing the session you're working in.
 - **Hidden** also lists the sessions you hid. A session that needs you shows either way.
 - **…** opens the menu of the session on screen.
 
-**Right-click a session row** for its menu: **Pin** (or **Unpin**), **Hide** (or **Show**),
+**Right-click a session row** for its menu. On the Mac, a tall menu opens beside the row
+when it fits there but not above or below. The menu includes **Pin** (or **Unpin**), **Hide** (or **Show**),
 **Mark as unread**, **Rename project…**, **Close session** (it asks first) and **Cancel**. A right
 click alone changes nothing. **Right-click a project's header** to rename it: type the name and
 **Save** (empty: the folder's name). On a phone, open **Sessions** for search and the vertical session list. **Filters** reveals **Waiting** and **Pinned**. Tap a row’s **…** to act on that session.
@@ -876,7 +883,7 @@ machines. The same numbers are on the Dock icon (the sessions that need you) and
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
-**With no session open**, choose **New session** to pick or add a project, **Open folder…**
+**With no session open**, choose **New session** to pick or add a project, **Open in IDE…**
 to work in the IDE without adding a project (at your Mac), or **New chat** to chat outside
 a project. **Recent work** offers recent saved sessions and the last selected project when
 available. **Add project…** and **Dry Docks** are also on the welcome card. Opening a session
@@ -1017,12 +1024,12 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 
 - **New…** on the Bridge or command palette opens the same menu as ⌘N.
   On desktop use ⌘1 through ⌘6 there for **New session in the selected project** (with the machine name), **Choose a project…**,
-  **New chat**, **New Dry Dock**, **Add project…** and **Open folder…**, respectively.
+  **New chat**, **New Dry Dock**, **Add project…** and **Open in IDE…**, respectively.
   For a standalone chat, press **⌘N then ⌘3** or use File › New chat.
   If the browser reserves a shortcut, use the Bridge button instead.
 - **To add a project**, choose **Add project…** and pick a folder or paste its absolute path and press **Add project**.
   You can also choose **Add as project** in the IDE. In a browser the path is on the host, not
-  an upload. **Open folder…** opens the IDE without adding a project. On the Mac, use the
+  an upload. **Open in IDE…** opens the IDE without adding a project. On the Mac, use the
   palette to search recent folders by name. From a terminal, `build/deckhand DIR` adds DIR
   and starts a session there.
 - **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it twice.
@@ -1467,8 +1474,10 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   them. Click **Restart** to start pi again in the same tab on the same session. When it did not
   end cleanly the bar also has **Restart with model…**: pi starts again and opens its own model
   selector, so you can go on in the same session on another model (for example after a rate
-  limit); not when pi was not found (code 127: see Troubleshooting). Opening the session again
-  (its row, the palette, the bell) restarts it too. If pi cannot start, the tab stays as it was
+  limit); not when pi was not found (code 127: see Troubleshooting). On the Mac, choosing a session row in
+  the Bridge, Quick switch, Chats or Projects, or opening a Deck or Dry Dock session card,
+  also restarts an exited agent. Returning from the IDE, taking back the view, or following a
+  notification or Inspector link keeps the exit output instead. If pi cannot start, the tab stays as it was
   and a message says so. An exited Claude Code, Codex, Antigravity or Copilot tab shows
   **Restart** too, which resumes its conversation.
 - **To restart a session's agent process fresh**, click the circular arrow (**Restart session**) in
@@ -2340,9 +2349,8 @@ guide).
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
 project when no session is open. Use **Session** to go back.
 
-- **Open folder…** (⌘O, File or the Bridge; **Open folder in IDE** in the palette) accepts
-  either a folder or a file. Choose **Open file…** (⌘P) in the empty desktop editor to
-  search by name or enter an absolute path on the Mac. You can also drop a folder or file
+- **Open in IDE…** (⌘O, File, the Bridge or the palette): Browse a folder or file without adding a project.
+  Choose **Open file…** (⌘P) in the empty desktop editor to search by name or enter an absolute path on the Mac. You can also drop a folder or file
   on the window outside a dedicated drop target. The Bridge still adds dropped folders as
   projects, terminals paste paths, and Explorer folders offer Copy.
 - `open_workspace` keeps a file or folder in the current session if it belongs there,
@@ -2374,7 +2382,8 @@ project when no session is open. Use **Session** to go back.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
   visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
   The match count sits above the results. Each match shows the file and line; Enter opens the first.
-  In Quick switch, matching sessions show their project and machine; **Open** returns to an open session
+  In Quick switch and the Bridge, a session shows its harness icon when known, a folder for
+  other project sessions and a speech bubble for chats. Quick switch also shows the project and machine; **Open** returns to an open session
   and **Resume** reopens a saved one.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
   Use ⌘P or the palette to reach files in other sessions.
@@ -4444,7 +4453,7 @@ What the browser draws itself:
   **Clean up…** checks eligibility, then asks you to **Confirm at your Mac**. You can confirm
   or cancel from another Mac connected as a hub, but not from the browser.
   **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with
-  `folder_id`), without showing the host path. **Open folder…** and **Reveal in Finder**
+  `folder_id`), without showing the host path. **Open in IDE…** and **Reveal in Finder**
   stay at the Mac, as do recent folders and adding a folder already open there in the IDE.
 - **Session info**, **Copy session info**, **Send to Atlas** and **Copy path** work from
   the row menu. Copy in the browser’s dialog to put text on that device’s clipboard.

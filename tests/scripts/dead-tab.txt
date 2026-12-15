@@ -28,6 +28,15 @@ assert_tip pi exited (code 1)
 hovernode group:*/row:*/session:$session
 eventually
 assert_tip pi exited (code 1) — open it again to restart
+# Changing mode only navigates; the error and its terminal must survive.
+ui_command {"type":"open_workspace","path":"$homedir/code"}
+eventually
+assert_state current_session 0
+clicknode modes/mode:sessions
+eventually
+assert_node exit pi exited (code 1)
+assert_state open_sessions.0.tabs.0.status exited
+assert_screen rate_limit_error
 shot dead-tab/rate-limit
 system_appearance light
 wait 200

@@ -339,7 +339,7 @@ end
 
 local function address(p, st, cur)
 	local sessions = cur == "sessions"
-	local monogram = p.project:match("^%a%a?")
+	local monogram = p.project_id ~= 0 and p.project:match("^%a%a?")
 	local name = p.dock or p.project
 	local title = ({ide = "Editor", jobs = "Jobs", tools = "Tools", settings = "Settings"})[cur] or p.title
 	return ui.row{key = "address", min_h = 46, pad = {0, 8, 0, 12}, gap = 8, bg = p.dock and "dock_bg" or "bg_sidebar", align = "center",
@@ -464,7 +464,7 @@ local function view(p, st, compact)
 	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck", settings = "sliders"}
 	for _, m in ipairs(MODES) do
 		local n = p.counts[m.id]
-		modes[#modes + 1] = kit.button{intent = "quiet", dense = true, key = "mode:" .. m.id, label = m.label .. (not compact and n and ("  " .. n) or ""),
+		modes[#modes + 1] = kit.button{intent = "quiet", dense = true, key = "mode:" .. m.id, label = m.label .. (not compact and n and n > 0 and ("  " .. n) or ""),
 			icon = not compact and icons[m.id] or nil, selected = cur == m.id, pad = {4, compact and 4 or 8},
 			fg = cur == m.id and "accent" or "text_secondary",
 			on_press = mode(p, m.id),

@@ -1293,6 +1293,45 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's setup"), "the refusal says why")
 }
 
+// A prefilled value is not a draft. The Lua echo of an edit is not a save.
+@(test)
+settings_tab_drafts :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("settings-tab-drafts")
+	defer proof_rm(dir)
+	s := proof_state(settings_open = true)
+	clear(&s.pending_confirmations)
+	s.settings.harness_flags[.Pi] = "--example"
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	for tc in ([][2]string{{"agent_name", "Atlas"}, {"pi_default_flags", "--example"}}) {
+		tr := proof_focus(t, &b, &s, fmt.tprintf("settings:%s", tc[0]))
+		id := proof_id(tr, fmt.tprintf("input:%s", tc[0]))
+		if !testing.expectf(t, id != 0, "%s is visible", tc[0]) do continue
+		ui_tree_focus(&b.tree_state, id)
+		text, _, _ := ui_tree_field(&b.tree_state, id)
+		testing.expect_value(t, text, tc[1])
+		testing.expect(t, ui_bridge_can_leave_settings(&b), "prefill allows Cmd-T")
+		ui_tree_ime(&b.tree_state, "中")
+		testing.expect(t, !ui_bridge_can_leave_settings(&b), "composition blocks Cmd-T")
+		ui_tree_ime(&b.tree_state, "")
+		testing.expect(t, ui_bridge_text(&b, "x"))
+		testing.expect(t, !ui_bridge_can_leave_settings(&b), "unprojected edit")
+		proof_frame(t, &b, "edited")
+		ui_bridge_drain(&b)
+		proof_frame(t, &b, "echo")
+		testing.expect(t, !ui_bridge_can_leave_settings(&b), "unsaved edit survives echo")
+		tr = ui_bridge_tree(&b)
+		testing.expect(t, .No_Dismiss in tr.nodes[proof_find(tr, "deckhand.settings")].flags, "outside click guarded")
+		testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .BACKSPACE}))
+		proof_frame(t, &b, "reverted")
+		ui_bridge_drain(&b)
+		proof_frame(t, &b, "back to saved text")
+		testing.expect(t, ui_bridge_can_leave_settings(&b), "reverting allows Cmd-T")
+	}
+}
+
 // Submit through the real window effect door. The command outcome must reach
 // that Settings instance even though successful adds have no Result.data.
 @(test)
@@ -1337,15 +1376,42 @@ bridge_remote_refresh :: proc(t: ^testing.T) {
 	s.settings.remote_machines = true
 	s.machines = make([]core.Machine_View, 1, context.temp_allocator)
 	s.machines[0] = {no = 2, name = "Lab", status = .Online}
+	remote, _ := core.id_pack(2, 6)
+	tab, _ := core.id_pack(2, 61)
+	mirror := core.Open_Session{id = remote, machine = 2, title = "Build", active_tab = tab}
+	mirror.tabs = make([dynamic]core.Tab, context.temp_allocator)
+	append(&mirror.tabs, core.Tab{id = tab, machine = 2, kind = core.Pi_Tab{}})
+	append(&s.open_sessions, mirror)
+	sent: core.State_Sent
+	defer core.state_sent_free(&sent)
+	r: core.State
+	old := client.machines_gen
+	defer client.machines_gen = old
+	testing.expect_value(t, core.replica_apply(&r, core.state_full_json(&s, &sent), context.temp_allocator, machines_gen = &client.machines_gen), "")
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
-	if !proof_open(t, &b, &s, dir) do return
-	old := client.state_gen
-	defer client.state_gen = old
+	if !proof_open(t, &b, &r, dir) do return
+	apply :: proc(t: ^testing.T, b: ^UI_Host_Bridge, s, r: ^core.State, sent: ^core.State_Sent, changed: bool, loc := #caller_location) {
+		text, ok := core.state_delta_json(s, sent)
+		if !testing.expect(t, ok, "fixture sent a delta", loc = loc) do return
+		testing.expect_value(t, core.replica_apply(r, text, context.temp_allocator, machines_gen = &client.machines_gen), "", loc = loc)
+		before := b.counters.views_projected
+		ui_bridge_sync_views(b, r)
+		testing.expect_value(t, b.counters.views_projected > before, changed, loc = loc)
+	}
 	for status in ([]core.Machine_Status{.Offline, .Online}) {
+		s.live.holder_restart = !s.live.holder_restart
+		apply(t, &b, &s, &r, &sent, false)
+		s.open_sessions[0].tabs[0].waiting = !s.open_sessions[0].tabs[0].waiting
+		apply(t, &b, &s, &r, &sent, false)
+		s.open_sessions[0].title = status == .Offline ? "A" : "B"
+		apply(t, &b, &s, &r, &sent, false)
+		s.open_sessions[2].title = status == .Offline ? "Build A" : "Build B"
+		apply(t, &b, &s, &r, &sent, true)
+		s.open_sessions[2].tabs[0].waiting = !s.open_sessions[2].tabs[0].waiting
+		apply(t, &b, &s, &r, &sent, true)
 		s.machines[0].status = status
-		client.state_gen += 1
-		ui_bridge_sync_views(&b, &s)
+		apply(t, &b, &s, &r, &sent, true)
 		tr := ui_bridge_tree(&b)
 		i := proof_find(tr, "status", proof_find(tr, "machine:2"))
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[i].text), status == .Offline ? "Offline" : "Online")
@@ -1545,7 +1611,7 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 			enabled[pair[0]] = i != 0 && .Disabled not_in tr.nodes[i].flags
 			testing.expectf(t, enabled[pair[0]] == present, "%s indexed when present", pair[1])
 		}
-		for pair in ([][2]string{{"edit_ui", "Edit UI"}, {"open_folder", "Open folder in IDE"}, {"files_refresh", "Refresh files"}, {"files_reveal_finder", "Reveal in Finder"}, {"reveal_file", "Reveal in Finder"}, {"edit_project_settings", "Edit project pi settings"}, {"edit_claude_project_settings", "Edit project Claude settings"}}) {
+		for pair in ([][2]string{{"edit_ui", "Edit UI"}, {"open_folder", "Open in IDE…"}, {"files_refresh", "Refresh files"}, {"files_reveal_finder", "Reveal in Finder"}, {"reveal_file", "Reveal in Finder"}, {"edit_project_settings", "Edit project pi settings"}, {"edit_claude_project_settings", "Edit project Claude settings"}}) {
 			event(t, &h, "query", "change", fmt.tprintf(`{{"value":%q}}`, pair[1]))
 			key := fmt.tprintf("action:%s", pair[0])
 			testing.expectf(t, control(t, tr, key) == enabled[pair[0]], "%s matches its Lua control", pair[0])
@@ -2445,6 +2511,71 @@ proof_popup :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #cal
 		proof_frame(t, b, what)
 		last := uitt_wrap_layout(&b.tree_state)
 		testing.expectf(t, first == last, "%s: %q -> %q", what, first, last, loc = loc)
+	}
+}
+
+// Neither project path may push a session's hit centre outside the library.
+@(test)
+project_resume_hit :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	clear(&s.open_sessions)
+	s.current_session = 0
+	s.projects[0].cwd = "/Users/test/workspace/projects/deeply/nested/folders/with/very/long/paths/that/must/fit/the/project/list/and/the/selected/project/checkout"
+	s.sessions = make([dynamic]core.Session, context.temp_allocator)
+	append(&s.sessions, core.Session{id = "c1", title = "C: fast vs steady"})
+	s.focus_widget = "picker:projects"
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	tr := ui_bridge_tree(&b)
+	library := proof_find(tr, "library", proof_find(tr, "deckhand.projects"))
+	if !testing.expect(t, library != 0) do return
+	box, _ := proof_box(&b, tr.nodes[library].id)
+	for key in ([]string{"project:1", "pin:1", "resume:c1", "path"}) {
+		id := proof_id(tr, key, library)
+		r, visible := proof_box(&b, id)
+		testing.expectf(t, visible && r.x >= box.x && r.x + r.z <= box.x + box.z, "%s %v inside library %v", key, r, box)
+	}
+	for label in ([][2]string{{"project:1", "secondary"}, {"detail", "path"}}) {
+		parent := proof_find(tr, label[0], library)
+		bounds, _ := proof_box(&b, tr.nodes[parent].id)
+		text := proof_id(tr, label[1], parent)
+		r, ok := proof_box(&b, text)
+		shown := b.tree_state.elisions[text].shown
+		testing.expectf(t, ok && r.x + r.z <= bounds.x + bounds.z && strings.contains(shown, "…") && strings.has_suffix(shown, "checkout"), "%s: %v in %v: %q", label[1], r, bounds, shown)
+	}
+	id := proof_id(tr, "resume:c1", library)
+	testing.expect(t, proof_click(&b, id) && proof_ran("open_session") == 1, "resume the selected project session at its centre")
+}
+
+// A long context menu can use the space beside its row when neither end fits.
+@(test)
+bridge_menu_fit :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.open_sessions[0].pi_session_id = "saved"
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	row, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "session:4"))
+	testing.expect(t, ui_bridge_pointer(&b, .Down, row.x + 6, row.y + 6, 1))
+	for x in ([]f32{20, 704, 360}) {
+		b.tree_state.anchor = {x, 276, 200, 48}
+		proof_frame(t, &b, "context menu", width = 924, height = 600)
+		tr := ui_bridge_tree(&b)
+		menu := proof_find(tr, "row_menu")
+		if !testing.expect(t, menu != 0) do return
+		id := tr.nodes[menu].id
+		r, ok := proof_box(&b, id)
+		scroll := b.tree_state.items[id].role == .Scroll
+		testing.expectf(t, ok && scroll == (x == 360), "anchor %v: %v, scroll %v", x, r, scroll)
+		if x != 360 {
+			last, found := proof_box(&b, proof_id(tr, "close", menu))
+			testing.expectf(t, found && (r.x >= x+200 || r.x+r.z <= x) && last.y + last.w <= r.y + r.w, "beside the trigger: menu %v, last %v", r, last)
+		}
 	}
 }
 

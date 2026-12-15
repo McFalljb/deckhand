@@ -982,7 +982,7 @@ events_check_gen_and_keep_preset_args :: proc(t: ^testing.T) {
 	// an unchanged node pressed on the previous generation still works (credit lag)
 	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"press","args":{{"session":99}}}}`, g1, sess))
 	eff = headless_effects(&hs)
-	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"focus_session","args":{"session":5}`), "bundled preset args win: %v", eff)
+	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"focus_session","args":{"reopen":true,"session":5}`), "bundled preset args win: %v", eff)
 	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"change","args":{{"id":2,"value":"hi"}}}}`, g2, name))
 	eff = headless_effects(&hs)
 	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"rename","args":{"id":1,"value":"hi"}`), "a change merges its value, never the preset: %v", eff)
@@ -1328,7 +1328,7 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 			ui.text{key="digits", "123", tabular=true},
 			ui.text{key="short", "Long title", elide="end"},
 			k.icon_button{key="named", label="More actions", icon="more", on_press=ui.intent("more")},
-			k.list_row{key="path-row", label="Project", title_elide="end", secondary="/code/Harbor", secondary_elide="middle"},
+			k.list_row{key="path-row", label="Project", copy_clip=true, title_elide="end", secondary="/code/Harbor", secondary_elide="middle"},
 			k.list_row{key="item", label="Reports", secondary="Daily", selected=true, meta="5m", status=k.status{key="pill", state="working"}},
 			k.field{key="report", label="Report", value="draft", help="Required", error="Try again"},
 			k.feedback{key="message", kind="loading", label="Loading reports…"}}
@@ -1360,6 +1360,8 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 			copy := tree.nodes[tree.nodes[find_key(tree, row)].first_child]
 			title := tree.nodes[copy.first_child]
 			secondary := tree.nodes[title.next_sibling]
+			testing.expect_value(t, .Clip in copy.flags, row == "path-row")
+			testing.expect_value(t, secondary.layout.w.kind, row == "path-row" ? uiir.Size_Kind.Percent : uiir.Size_Kind.Fit)
 			testing.expect_value(t, .Elide_End in title.flags, row == "path-row")
 			testing.expect_value(t, .Elide_Middle in secondary.flags, row == "path-row")
 			if row == "path-row" do testing.expect_value(t, uiir.str_get(tree, secondary.sem.label), "/code/Harbor")

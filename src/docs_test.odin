@@ -22,6 +22,10 @@ docs_cover_actions_and_commands :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(core.ATLAS_GUIDE, a.label), "docs/GUIDE.md does not mention action %q (%s)", a.label, a.id)
 		if a.keys != "" do testing.expectf(t, strings.contains(core.ATLAS_GUIDE, a.keys), "docs/GUIDE.md does not list shortcut %s (%s)", a.keys, a.id)
 	}
+	// The native palette and File menu share the documented name of ⌘O.
+	open := action_by_id("open_folder")
+	testing.expect_value(t, action_palette_title(open), open.label)
+	testing.expect(t, strings.contains(core.ATLAS_GUIDE, "Browse a folder or file without adding a project"))
 	// the menu bar's own wording and shortcuts (menubar.odin)
 	for it in menubar_items() {
 		if it.title != "" do testing.expectf(t, strings.contains(core.ATLAS_GUIDE, it.title), "docs/GUIDE.md does not mention menu item %q", it.title)

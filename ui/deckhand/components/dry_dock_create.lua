@@ -535,7 +535,7 @@ return ui.component{
 			if a.project > 0 then deck.actions.dispatch(deck.act("select_project", {project_id = a.project}))
 			else deck.actions.dispatch(deck.act("add_project", a.folder_id and {folder_id = a.folder_id} or {cwd = a.root})) end
 			if a.tab then deck.actions.dispatch(mode(a.tab)); return end
-			if a.session then deck.actions.dispatch(deck.act("focus_session", {session = a.session}))
+			if a.session then deck.actions.dispatch(deck.act("focus_session", {session = a.session, reopen = true}))
 			elseif a.recent then deck.actions.dispatch(deck.act("open_session", {project_id = a.project, pi_session_id = a.recent})) end
 			deck.actions.dispatch(mode("sessions"))
 			if not a.session and not a.recent then deck.actions.dispatch(deck.act("set_focus", {widget = "picker:new_session"})) end

@@ -47,6 +47,12 @@ local states = {
 	unknown = {"Unknown", "info", "text_secondary"},
 }
 
+local HARNESS = {pi = "harness_pi", claude = "harness_claude", codex = "harness_codex", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell"}
+function kit.session_icon(session, chat)
+	if chat then return "chat" end
+	return HARNESS[session.harness] or HARNESS[session.agent] or "folder"
+end
+
 function kit.status_icon(state)
 	return (states[state] or states.unknown)[2]
 end
@@ -68,9 +74,9 @@ function kit.list_row(p)
 	named(p)
 	p.hide_label, p.w, p.min_h = true, p.w or "grow", p.secondary and 48 or 32
 	p.radius, p.pad, p.gap = "radius.md", {4, 8}, 8
-	p[1] = ui.column{key = "copy", w = "grow", gap = 4,
+	p[1] = ui.column{key = "copy", w = "grow", clip = p.copy_clip, gap = 4,
 		ui.text{key = "title", p.label, weight = "medium", code = p.code, clip = true, elide = p.title_elide},
-		p.secondary and ui.text{key = "secondary", p.secondary, tone = "secondary", clip = true, elide = p.secondary_elide} or false}
+		p.secondary and ui.text{key = "secondary", p.secondary, w = p.copy_clip and "100%" or nil, tone = "secondary", clip = true, elide = p.secondary_elide} or false}
 	p[2] = p.meta and ui.text{key = "meta", p.meta, tone = "secondary"} or false
 	p[3] = p.status or false
 	if p.leading then table.insert(p, 1, p.leading) end

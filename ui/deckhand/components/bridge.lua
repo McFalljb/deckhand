@@ -35,7 +35,7 @@ local function actions(p)
 			on_press = ui.intent("open", {id = o[1]})}
 		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
-	row1[#row1 + 1] = k.button{key = "folder", label = "Open folder…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil, on_press = not p.folder_note and deck.act("set_focus", {widget = "picker:open_folder"}) or nil}
+	row1[#row1 + 1] = k.button{key = "folder", label = "Open in IDE…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil, on_press = not p.folder_note and deck.act("set_focus", {widget = "picker:open_folder"}) or nil}
 	row2[#row2 + 1] = k.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
 	row2[#row2 + 1] = k.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
 	row2[#row2 + 1] = k.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
@@ -102,7 +102,7 @@ return ui.component{
 				k.menu_item{key = "open:bell", label = "Notifications", icon = "bell", desc = tostring(p.unread), on_press = ui.intent("open", {id = "bell"})},
 				k.menu_item{key = "open:usage", label = "Usage", icon = "clock", on_press = ui.intent("open", {id = "usage"})},
 				k.menu_item{key = "deck", label = "Deck", icon = "deck", on_press = ui.intent("deck")},
-				p.narrow and k.menu_item{key = "folder", label = "Open folder…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil,
+				p.narrow and k.menu_item{key = "folder", label = "Open in IDE…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil,
 					on_press = not p.folder_note and ui.intent("go", {action = {kind = "native", action = "open_folder"}}) or nil} or false,
 				p.narrow and k.menu_item{key = "jobs", label = "All jobs", on_press = ui.intent("go", {action = deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true})})} or false,
 				p.narrow and k.menu_item{key = "tools", label = "All workspace tools", on_press = ui.intent("go", {action = deck.act("set_left_tab", {tab = "inventory", keep_layout = true})})} or false,

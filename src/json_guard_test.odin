@@ -666,6 +666,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/term_view_stream.odin", "term_view_json", "jg.parse_string", "", ""}, // the window reads the core's term.* messages
 		{"src/term_view_stream.odin", "view_resize", "jg.unmarshal", "", ""}, // a terminal stream's RESIZE
 		{"src/core/persist.odin", "workspace_restore", "jg.parse_string", "", ""},
+		{"src/core/persist.odin", "restore_offline_files", "jg.parse_string", "", ""}, // a standalone folder's tabs, re-marshalled from workspace.json parsed above
 		{"src/core/pi_integration.odin", "manifest_load", "jg.unmarshal", "", ""},
 		{"src/core/reload.odin", "settings_digest", "jg.parse", "", ""},
 		{"src/core/reload.odin", "pkg_version", "jg.parse", "", ""},

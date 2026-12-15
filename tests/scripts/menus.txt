@@ -78,10 +78,11 @@ type Alpha One
 eventually
 key enter
 eventually
-assert_node sessions/group:project:*/heading/fold Alpha One
-assert_node sessions/group:project:*/row:*/session:$open0/copy/title Alpha work
+# On a machine-enabled desk the project group belongs to this Mac, not directly to sessions.
+assert_node group:project:*/heading/fold/label Alpha One
+assert_node group:project:*/row:*/session:$open0/copy/title Alpha work
 # ==== the project header's menu: its Rename (right-click), Cancel keeps the name ====
-rclicknode sessions/group:project:*/heading/fold
+rclicknode group:project:*/heading/fold
 eventually
 assert_node project_menu/rename Rename…
 clicknode project_menu/rename
@@ -91,14 +92,14 @@ assert_node rename_form/actions Cancel|Save
 clicknode rename_form/actions/cancel
 eventually
 assert_no_node rename_form
-# ==== the tab strip's tab menu (right-click; never closes a tab by itself) ====
+# Each Session or IDE pane owns a tab strip; right-click must never close a tab by itself.
 command {"type":"focus_session","session":$open0}
 eventually
 command {"type":"new_shell_tab","session":$open0}
 waitstate 5000 open_sessions.0.tabs.# 2
 rclicknode tabs/tab:$strip1
 eventually
-assert_node strip/tab_menu Split right|Split down|Move to next pane|Close tab
+assert_node session_strip/deckhand.tab_strip/tab_menu Split right|Split down|Move to next pane|Close tab
 assert_state open_sessions.0.tabs.# 2
 shot menus/tab-menu
 # Split right: the shell to a pane of its own
@@ -116,10 +117,10 @@ eventually
 clicknode tab_menu/split_down
 waitstate 5000 open_sessions.0.panes.# 2
 assert_state open_sessions.0.layout.dir down
-# the pi tab's menu has no Close tab
+# The pi tab can move below or close the session, but has no Close tab.
 rclicknode tabs/tab:$strip0
 eventually
-assert_node strip/tab_menu Split right|Split down|Move to next pane|Restart session
+assert_node session_strip/deckhand.tab_strip/tab_menu Split right|Split down|Move to next pane|Move tab to the pane below|Restart session|Close session
 key escape
 eventually
 # Keep open: a preview tab's (a file opened as a preview)
@@ -128,7 +129,7 @@ waitstate 5000 open_sessions.0.tabs.# 3
 assert_state open_sessions.0.tabs.2.preview true
 rclicknode tabs/tab:$strip2
 eventually
-assert_node strip:*/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab
+assert_node strip:*/deckhand.tab_strip/tab_menu Split right|Split down|Move to next pane|Keep open|Close tab
 clicknode tab_menu/keep
 eventually
 assert_state open_sessions.0.tabs.2.preview <missing>
@@ -164,10 +165,8 @@ assert_no_node project/path:a.txt
 clicknode project/path:b.txt
 eventually
 assert_state open_sessions.0.tabs.2.title b.txt
-# IDE and Sessions fill the same canvas; return to the opened tab’s pane.
-clicknode modes/mode:sessions
-eventually
-rclicknode panes/editor
+# File tabs now live in the IDE, not the Session canvas.
+rclicknode doc_body/editor
 eventually
 assert_menurows Cut|Copy|Paste|Select all|-|Indent|Outdent|Find…|Go to line…|-|Diff with HEAD|Reveal in Finder
 shot menus/editor-menu
@@ -175,30 +174,30 @@ clickmenu Select all
 command {"type":"editor_state","tab_id":$strip2}
 waitresult 3000 data.selection.to.line 4
 assert_result data.selection.from.line 1
-rclicknode panes/editor
+rclicknode doc_body/editor
 eventually
 clipboard_clear
 clickmenu Copy
 eventually
 assert_clipboard hello\nworld\nchanged\n
-rclicknode panes/editor
+rclicknode doc_body/editor
 eventually
 clickmenu Indent
 command {"type":"editor_state","tab_id":$strip2}
 waitresult 3000 data.dirty true
-rclicknode panes/editor
+rclicknode doc_body/editor
 eventually
 clickmenu Outdent
 command {"type":"editor_state","tab_id":$strip2}
 waitresult 3000 data.bytes 20
-rclicknode panes/editor
+rclicknode doc_body/editor
 eventually
 clickmenu Find…
 eventually
 assert_state focus.id editor_find
 key escape
 eventually
-rclicknode panes/editor
+rclicknode doc_body/editor
 eventually
 clickmenu Go to line…
 eventually

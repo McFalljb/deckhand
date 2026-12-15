@@ -8,9 +8,9 @@ assert_state focus.id setup
 assert_state settings.setup_seen false
 assert_state settings.home_dir
 # the agents (looked for, never run) and the folder found, in the field
-assert_node deckhand.setup/agents_title Agents on this Mac
-assert_node deckhand.setup/agents/harness:pi/name pi
-assert_node deckhand.setup/agents/harness:claude/name Claude Code
+assert_node deckhand.setup/checklist/heading/agents_title Agents on this Mac
+assert_node deckhand.setup/checklist/agents/harness:pi/header/expand:pi pi
+assert_node deckhand.setup/checklist/agents/harness:claude/header/expand:claude Claude Code
 assert_node deckhand.setup/found Found: named in ~/.pi/agent/AGENTS.md; it has a sessions/ folder
 assert_focused deckhand.setup/folder
 shot setup/sheet-dark

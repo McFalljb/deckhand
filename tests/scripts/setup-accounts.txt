@@ -5,7 +5,7 @@
 # removed, Work the default; Skip closes the sheet, the accounts as set.
 wait 1500
 assert_state focus.id setup
-assert_node deckhand.setup/agents/harness:claude/name Claude Code
+assert_node deckhand.setup/checklist/agents/harness:claude/header/expand:claude Claude Code
 assert_state claude_accounts.# 3
 assert_state claude_accounts.0.label Claude
 assert_state claude_accounts.1.label Work

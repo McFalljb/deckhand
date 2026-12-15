@@ -3,7 +3,7 @@
 wait 1500
 assert_state focus.id setup
 assert_state claude_accounts.# 1
-assert_node deckhand.setup/agents/harness:claude/name Claude Code
+assert_node deckhand.setup/checklist/agents/harness:claude/header/expand:claude Claude Code
 shot setup/one-account-dark
 clicknode deckhand.setup/buttons/skip
 eventually

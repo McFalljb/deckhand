@@ -161,7 +161,7 @@ ui_supervisor_unsubscribes_a_dropped_link :: proc(t: ^testing.T) {
 	if !uist_start(t, bin) do return
 	defer ui_supervisor_stop()
 	ui_sup.subscribers[strings.clone("w77")] = true
-	ui_sup.events[1] = {77, strings.clone("deckhand"), .Bundled}
+	ui_sup.events[1] = {77, strings.clone("deckhand"), .Bundled, ""}
 	ui_supervisor_link_check() // no browser link now: w77 went
 	testing.expect_value(t, len(ui_sup.subscribers), 0)
 	testing.expect_value(t, len(ui_sup.events), 0)
@@ -520,7 +520,7 @@ ui_supervisor_browser_intent :: proc(t: ^testing.T) {
 	phone := `{"type":"ui.subscribe","root":"deckhand.bridge","profile":"compact"}`
 	uist_send(t, end, sub)
 	// A host which missed the last 256 tickets must not wedge every subsequent press.
-	for i in 1 ..= 256 do ui_sup.events[json.Integer(i)] = {window_link_serial(), strings.clone("deckhand"), .Bundled}
+	for i in 1 ..= 256 do ui_sup.events[json.Integer(i)] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
 	ui_sup.ticket = 256
 	uist_press(t, end, "open:fleet")
 	uist_send(t, end, phone)
@@ -533,8 +533,21 @@ ui_supervisor_browser_intent :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.focus_widget, "notifications")
 	testing.expect(t, 1 not_in ui_sup.events && 2 not_in ui_sup.events && 3 not_in ui_sup.events)
 	testing.expect_value(t, ui_sup.effects_refused, 0)
+	// A second click on an old, now missing button is an ordinary race.
+	uist_send(t, end, `{"type":"ui.event","gen":1,"event":"press","node":"0xdead"}`)
+	for {
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		if err != .None do break
+		testing.expect(t, json_path(string(f.payload), "type") != "toast", "no stale-control toast")
+	}
 	uist_send(t, end, `{"type":"ui.unsubscribe"}`)
 	testing.expect_value(t, len(ui_sup.events), 0)
+	// Even after an explicit unsubscribe the lingering host contains private state.
+	starts := ui_sup.starts
+	window_link_for_test().serial += 1
+	uist_send(t, end, sub)
+	uist_read_full(t, end)
+	testing.expect_value(t, ui_sup.starts, starts + 1)
 }
 
 // Press a component from a real user file or approved mod in the host's package.
@@ -599,11 +612,11 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 	user := line(client, "user", "user", filter)
 	ui_supervisor_effect(user) // no event
 	testing.expect_value(t, ui_sup.effects_refused, 1)
-	ui_sup.events[1] = {l.serial, strings.clone("user"), .User}
+	ui_sup.events[1] = {l.serial, strings.clone("user"), .User, ""}
 	ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"","trust":"","effects":[]}}`, client))
 	_, stale := cw.mem_recv(end, context.temp_allocator)
 	testing.expect(t, stale != .None && 1 not_in ui_sup.events, "a stale press is silent")
-	ui_sup.events[1] = {l.serial + 1, strings.clone("user"), .User}
+	ui_sup.events[1] = {l.serial + 1, strings.clone("user"), .User, ""}
 	ui_supervisor_effect(user)
 	testing.expect_value(t, ui_sup.effects_refused, 2)
 	for tc in ([]struct{provider: string, trust: uiir.Trust, msg: string}{
@@ -616,7 +629,7 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 		{"deckhand", .Bundled, line(client, "deckhand", "bundled", `{"kind":"native","action":"set_filter","args":{"text":"mine"}}`)},
 		{"deckhand", .Bundled, line(client, "deckhand", "bundled", `{"action":"set_notify","args":{"on":true}}`)},
 	}) {
-		ui_sup.events[1] = {l.serial, strings.clone(tc.provider), tc.trust}
+		ui_sup.events[1] = {l.serial, strings.clone(tc.provider), tc.trust, ""}
 		before := ui_sup.effects_refused
 		ui_supervisor_effect(tc.msg)
 		testing.expect_value(t, ui_sup.effects_refused, before + 1)
@@ -625,11 +638,11 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(state.pending_confirmations), 0)
 	testing.expect_value(t, web_filter_now().text, "")
-	ui_sup.events[1] = {l.serial, strings.clone("user"), .User}
+	ui_sup.events[1] = {l.serial, strings.clone("user"), .User, ""}
 	ui_supervisor_effect(user)
 	testing.expect_value(t, web_filters[web_device_key("phone")].text, "mine")
 	testing.expect_value(t, state.sidebar.filter, "")
-	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled}
+	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, ""}
 	ask := line(client, "deckhand", "bundled", close)
 	ui_supervisor_effect(ask)
 	if testing.expect_value(t, len(state.pending_confirmations), 1) {
@@ -661,7 +674,7 @@ ui_supervisor_nested_stop :: proc(t: ^testing.T) {
 	if !uist_start(t, bin) do return
 	defer ui_supervisor_stop()
 	ui_sup.subscribers[strings.clone(client)] = true
-	ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled}
+	ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
 	pfd := posix.pollfd{fd = ui_sup.stdout_fd, events = {.IN}}
 	if posix.poll(&pfd, 1, 2000) > 0 do ui_supervisor_read()
 	testing.expect(t, !ui_supervisor_running() && len(ui_sup.rbuf) == 0)
@@ -687,18 +700,61 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	defer core_detach_window()
 	window_link_for_test().web = true
 	ui_sup.subscribers[strings.clone(ui_supervisor_client_id())] = true
+	// An id-less, unfollowed request has no finished message to clean up its entry.
+	l := window_link_for_test()
+	sock: cw.Sock_Transport
+	l.sock = &sock
+	link_web_result("fs_copy", {pending = true}, 31)
+	testing.expect_value(t, len(l.web_results), 0)
+	l.following[32] = false
+	link_web_result("fs_copy", {pending = true}, 32)
+	testing.expect_value(t, l.web_results[32], "fs_copy")
+	l.sock = nil
 	msg := `{"type":"command","id":"w","now":true,"command":{"type":"changes_commit","tab_id":999,"message":"not for Lua"}}`
 	uist_send(t, end, msg)
 	out := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(out, `"command":"changes_commit"`) && strings.contains(out, `"ok":false`) && !strings.contains(out, "not for Lua"), out)
 	clear(&ui_sup.wbuf)
+	// A parse refusal and a cancelled confirmation must also finish the submitted draft.
+	client := ui_supervisor_client_id()
+	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, ""}
+	ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"changes_commit","args":{{"tab_id":"bad"}}}}}}]}}`, client))
+	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"changes_commit","ok":false`), "parse refusal")
+	clear(&ui_sup.wbuf)
+	for provider in ([]string{"deckhand", "wrong"}) {
+		ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, "changes_commit"}
+		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"%s","trust":"bundled","overflow":true,"effects":[]}}`, client, provider))
+		testing.expectf(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"changes_commit","ok":false`), "failed draft on overflow/refusal: %s", provider)
+		clear(&ui_sup.wbuf)
+	}
+	append(&state.pending_confirmations, Pending_Confirmation{command = Delete_Path{path = "/unused"}, caller = {kind = .UI, web = true}, token = "fixture"})
+	uist_send(t, end, window_msg_command(Cancel_Confirmation{token = "fixture"}, "cancel", now = true))
+	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"delete_path","ok":false`) && !strings.contains(string(ui_sup.wbuf[:]), "fixture"), "dismissed")
+	clear(&ui_sup.wbuf)
 	root := tk_dir(t, "restore-web")
 	tk_shell_session(root)
 	state.layout.left_tab = .Files
 	ui_sup.explorer_hash = ui_view_hash(fs_real(root))
+	hits := fmt.tprintf(`{{"root":"%s","paths":["notes.md","../outside","secret.pem",".GIT/config","/absolute"]}}`, fs_real(root))
+	link_web_result("find_files", {ok = true, data = hits}, 0, "notes")
+	search := string(ui_sup.wbuf[:])
+	testing.expect(t, strings.contains(search, `"paths":["notes.md"]`) && !strings.contains(search, root), "only relative, checked matches")
+	clear(&ui_sup.wbuf)
 	link_web_result("delete_path", {ok = true, data = fmt.tprintf(`{{"trashed":1,"restore":[{{"id":"restore-one","path":"%s/a.txt"}}]}}`, fs_real(root))}, 0)
 	restored := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(restored, "restore-one") && strings.contains(restored, "/a.txt") && !strings.contains(restored, root), "scoped single-file undo")
+	link_web_result("delete_path", {ok = true, data = `{"trashed":3}`}, 0)
+	link_web_result("rescan", {ok = true}, 0)
+	trash, scan := false, false
+	for {
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		if err != .None do break
+		if json_path(string(f.payload), "type") != "toast" || json_path(string(f.payload), "err") != "false" do continue
+		text := json_path(string(f.payload), "text")
+		trash ||= strings.contains(text, "3") && strings.contains(text, "Trash")
+		scan ||= strings.contains(text, "scan")
+	}
+	testing.expect(t, trash && scan, "trash summary and rescan success")
 	clear(&ui_sup.wbuf)
 	window_link_for_test().serial += 1
 	uist_send(t, end, msg)
@@ -715,7 +771,7 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	ui_sup = {}
 	defer uist_free()
 	defer files_test_cleanup()
-	_, attached := core_attach_window(proc() {})
+	end, attached := core_attach_window(proc() {})
 	if !testing.expect(t, attached) do return
 	defer core_detach_window()
 	window_link_for_test().web = true
@@ -732,21 +788,57 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
 	alias := json_path(view, "root")
 	if !testing.expect(t, alias != "" && strings.contains(view, `"rel":"notes.md"`) && !strings.contains(view, dir), view) do return
+	testing.expect(t, alias != fmt.tprintf("@%x", ui_view_hash(fs_real(root))) && alias == ui_web_root_id(fs_real(root)), "opaque, stable handle")
 	client := ui_supervisor_client_id()
 	ui_sup.subscribers[strings.clone(client)] = true
+	for actor in ([]struct {provider, trust: string, level: uiir.Trust}{
+		{"user", "user", .User}, {"demo", "mod", .Mod}, {"user", "bundled", .Bundled},
+		{"deckhand", "user", .User}, {"deckhand", "bundled", .Bundled},
+	}) {
+		gen, refused := fs_model.gen, ui_sup.effects_refused
+		ui_sup.explorer_page = 0
+		ui_sup.events[1] = {window_link_serial(), strings.clone(actor.provider), actor.level, ""}
+		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"%s","trust":"%s","effects":[{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"files_refresh"}}}},{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"explorer_page","args":{{"page":1}}}}}}]}}`, client, actor.provider, actor.trust))
+		allowed := actor.level == .Bundled && actor.provider == "deckhand"
+		testing.expect_value(t, fs_model.gen, gen + (allowed ? 1 : 0))
+		testing.expect_value(t, ui_sup.explorer_page, allowed ? 1 : 0)
+		testing.expect_value(t, ui_sup.effects_refused, refused + (allowed ? 0 : 2))
+	}
 	create :: proc(client, path: string) {
-		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled}
+		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"create_file","args":{{"path":"%s"}}}}}}]}}`, client, path))
 	}
-	for suffix in ([]string{"", "../other/bad", "/abs", "out/bad", "private.pem", "a//b"}) {
+	testing.expect(t, tk_write(fmt.tprintf("%s/café.pem", root), "fixture"))
+	for suffix in ([]string{"", "../other/bad", "/abs", "out/bad", "private.pem", "a//b", ".GIT/hooks/x", "cafe\u0301.PEM"}) {
 		before := ui_sup.effects_refused
 		create(client, fmt.tprintf("%s/%s", alias, suffix))
 		testing.expectf(t, ui_sup.effects_refused == before + 1, "refused %s", suffix)
 	}
 	create(client, fmt.tprintf("%s/bad", other))
 	testing.expect(t, !os.exists(fmt.tprintf("%s/bad", other)))
+	// Exclusive create must not open an existing file, even though show_file could.
+	create(client, fmt.tprintf("%s/notes.md", alias))
+	testing.expect_value(t, len(state.open_sessions[0].tabs), 1)
 	create(client, fmt.tprintf("%s/good", alias))
 	testing.expect(t, os.is_file(fmt.tprintf("%s/good", root)))
+	testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
+	for left in ([]Left_Tab{.Files, .Sessions}) {
+		state.layout.left_tab = left
+		for {
+			if _, err := cw.mem_recv(end, context.temp_allocator); err != .None do break
+		}
+		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
+		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"open_file","args":{{"path":"notes.md"}}}}}}]}}`, client))
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		testing.expectf(t, err == .None && json_path(string(f.payload), "text") == NO_WINDOW_ERROR, "plain path uses open_file's own checks on %v", left)
+		before := ui_sup.effects_refused
+		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
+		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"open_file","args":{{"path":"%s/notes.md"}}}}}}]}}`, client, alias))
+		testing.expect_value(t, ui_sup.effects_refused, before)
+		testing.expect_value(t, len(state.open_sessions[0].tabs), 3)
+	}
+	state.layout.left_tab = .Files
+	session_show_tab(&state.open_sessions[0], 11)
 	changes := Changes_Repo{root = fs_real(root), files = make([dynamic]Change_File, context.temp_allocator)}
 	append(&changes.files, Change_File{path = "private.pem", credential = true}, Change_File{path = "notes.md", staged = .All, status = 'M'})
 	state.open_sessions[0].tabs[0].kind = Changes_Tab{root = changes.root}
@@ -756,4 +848,44 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	create(client, fmt.tprintf("%s/stale", alias))
 	testing.expect(t, !os.exists(fmt.tprintf("%s/stale", other)) && !os.exists(fmt.tprintf("%s/stale", root)))
 	testing.expect(t, state.files.hide_ignored, "the browser does not alter the Mac's preference")
+}
+
+// Quick Open from Sessions (not Files): a deep hit arrives through web_result.
+// The palette closes before show_file; its previously projected handle must still work.
+@(test)
+ui_supervisor_quick_open :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	saved := ui_sup
+	defer ui_sup = saved
+	defer files_test_cleanup()
+	root := tk_dir(t, "web-quick")
+	testing.expect(t, tk_write(fmt.tprintf("%s/src/deep/needle.ts", root)))
+	tk_shell_session(root)
+	state.focus_widget = "palette:open_file"
+	end, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	window_link_for_test().web = true
+	defer uist_free()
+	if !uist_start(t, #directory + "/../../build/deckhand-ui-host") do return
+	defer ui_supervisor_stop()
+	sub := `{"type":"ui.subscribe","root":"deckhand.palette","profile":"desktop"}`
+	uist_send(t, end, sub)
+	full := uist_read_full(t, end)
+	testing.expect(t, !strings.contains(full, root), "no absolute checkout path")
+	tree, err := uiir.decode_full(full, context.temp_allocator)
+	if !testing.expect(t, err == "", err) do return
+	for n in tree.nodes do if uiir.str_get(&tree, n.key) == "query" {
+		uist_send(t, end, fmt.tprintf(`{{"type":"ui.event","gen":%d,"node":"0x%x","event":"change","args":{{"value":"needle"}}}}`, tree.generation, u64(n.id)))
+	}
+	testing.expect_value(t, ui_sup.events[ui_sup.ticket].feedback, "find_files")
+	uist_send(t, end, sub)
+	uist_read_full(t, end) // the query ran and its result is on the way to the host
+	uist_send(t, end, sub)
+	uist_press(t, end, "path:src/deep/needle.ts")
+	uist_send(t, end, sub)
+	uist_read_full(t, end)
+	if !testing.expect_value(t, len(state.open_sessions[0].tabs), 2) do return
+	tab, ok := state.open_sessions[0].tabs[1].kind.(Editor_Tab)
+	testing.expect(t, ok && tab.path == fmt.tprintf("%s/src/deep/needle.ts", fs_real(root)))
 }

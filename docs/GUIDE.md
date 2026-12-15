@@ -4294,17 +4294,19 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
 
 - **Terminals** are the page's own: agent tabs type straight into the terminal; the session menu
   (⋯) has **Message composer** for the composer and **Terminal keys** to go back.
-- **Project files** lists the current local checkout. Expand folders, open files, create files
-  and folders, rename, copy, move or trash items, and undo a single trash when the system supplies
-  a restore handle. **Show ignored files** affects only this browser. Filter searches the current
-  page of the tree. Links out of the checkout and credential files aren't available. Finder,
-  project-wide content search, batch clipboard operations and batch undo stay at the Mac.
+- **Project files** lists the current local checkout. **New file** creates and opens a file.
+  Expand folders, create folders, rename, copy, move or trash items. You can undo a single trash
+  when the system supplies a restore handle. **There's no Undo for a batch trashed in a browser**,
+  even at the Mac. **Show ignored files** starts with the Mac's setting; changing it affects only
+  this browser. Filter searches the current page. Use **Quick Open** to search by name or path
+  across the checkout. Symlinks and credential files aren't available. Finder, drag and drop,
+  project-wide content search, copying across checkouts and batch clipboard operations stay at the Mac.
 - **Editor tabs** edit the core's one copy of the file, the same document as at the Mac
-  ([One file, one text](#editor-tabs)); **Markdown** shows as its preview and source. The
-  Outline picker needs symbols from the Mac editor. Changes lists file statuses and offers
-  staging and commit; a failed commit keeps your message. Selecting a file or opening a hunk
-  from that list still needs the Mac. A browser, app or image tab says it shows in the
-  Deckhand window, at the Mac.
+  ([One file, one text](#editor-tabs)); **Markdown** shows as its preview and source, and
+  **Changes** as a unified diff with jumps to each file. The Changes list offers staging and
+  commit; a failed commit keeps your message. Selecting a diff from that list or opening a hunk
+  still needs the Mac. The Outline picker needs symbols from the Mac editor. A browser, app or
+  image tab says it shows in the Deckhand window, at the Mac.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
   The Inspector's proposal count opens Atlas; reviewing proposals still needs the Mac.

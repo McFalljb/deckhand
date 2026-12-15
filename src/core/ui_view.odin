@@ -22,6 +22,9 @@ package core
 // Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly and
 // the hosts canonicalize the JSON (uiir.canonical_json).
 
+import "core:crypto"
+import "core:crypto/hmac"
+import "core:encoding/hex"
 import "core:fmt"
 import cos "core:os"
 import "core:path/filepath"
@@ -980,14 +983,23 @@ uv_project_listable :: proc(root: string) -> bool {
 // both the current root and permission again at submission. The handle grants no access.
 @(private)
 ui_web_files_root :: proc() -> string {
-	if state.layout.left_tab != .Files do return ""
 	root := uv_files_root(&state)
 	if !uv_project_listable(root) || fs_credential_place(root) || list_index(fs_roots_for({kind = .UI, web = true}), root) < 0 do return ""
 	return root
 }
 
+// A plain path hash lets a browser test guesses of the Mac's home folder offline.
+// Main thread only. The key lives for this process and never goes on the wire.
+@(private = "file")
+ui_web_root_key: [32]u8
+
 @(private)
-ui_web_root_id :: proc(root: string) -> string {return fmt.tprintf("@%x", ui_view_hash(root))}
+ui_web_root_id :: proc(root: string) -> string {
+	if ui_web_root_key == {} do crypto.rand_bytes(ui_web_root_key[:])
+	sum: [32]u8
+	hmac.sum(.SHA256, sum[:], transmute([]u8)root, ui_web_root_key[:])
+	return fmt.tprintf("@%s", string(hex.encode(sum[:16], context.temp_allocator)))
+}
 
 // Explorer follows the cached expanded tree. The palette's bounded index cannot
 // represent empty directories, ignored files or a branch beyond its first page.

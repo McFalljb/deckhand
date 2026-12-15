@@ -97,7 +97,7 @@ return ui.component{
 			},
 			(#repos > 1 or tab == 0) and #repos > 0 and ui.scroll{key = "repos", axis = "x", gap = 4, h = 28, table.unpack(repos)} or false,
 			tab == 0 and p.session ~= 0 and ui.button{key = "open", label = "Open checkout changes", on_press = deck.act("changes_open", {session = p.session, path = p.root})} or false,
-			p.web and #rows > 0 and ui.text{key = "here", "Select a diff or open a hunk at your Mac", tone = "muted"} or false,
+			p.web and #rows > 0 and ui.text{key = "here", "Use file jumps in the unified diff. Open a hunk at your Mac.", wrap = true, tone = "muted"} or false,
 			(c.error or "") ~= "" and ui.text{key = "error", c.error, wrap = true, tone = "error"} or false,
 			c.loading and ui.text{key = "loading", "Checking changes…", tone = "muted"} or false,
 			#rows > 0 and ui.scroll{key = "files", gap = 5, max_h = compact and 140 or 186, table.unpack(rows)}
@@ -114,7 +114,7 @@ return ui.component{
 			tab ~= 0 and ui.row{key = "commit_bar", gap = 6,
 				ui.field{key = "message", value = message, grow = 1, bg = "bg_field", placeholder = "Commit message", on_change = ui.intent("message", {tab = tab})},
 				ui.button{key = "commit", label = "Commit", bg = "hi", fg = "text_on_accent", disabled = not ready,
-					on_press = ready and ui.intent("commit", {tab = tab, message = message, seq = p.seq}) or nil},
+					on_press = ready and ui.intent("commit", {tab = tab, message = message, seq = p.seq, web_result = p.web and "changes_commit" or nil}) or nil},
 			} or false,
 		}
 	end,

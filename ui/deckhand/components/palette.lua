@@ -110,14 +110,14 @@ local function results(p, st)
 			-- use an absolute path from a local projection or an old search reply.
 			local function file(rel)
 				if not rel or rel == "" or rel:sub(1, 1) == "/" or ("/" .. rel .. "/"):find("/../", 1, true) then return end
-				add("path:" .. rel, rel:match("[^/]+$"), "File", "file", deck.act("open_file", {project_id = p.project, path = rel}), false, rel)
+				add("path:" .. rel, rel:match("[^/]+$"), "File", "file", deck.act("show_file", {path = p.root .. "/" .. rel}), false, rel)
 			end
-			if p.project == 0 then return end
+			if not p.root then return end
 			if #words == 0 then
-				for _, e in ipairs(p.entries) do if not e.dir then file(e.rel) end end
-			elseif st.project == p.project and (p.reply.seq or 0) > (st.after or 0) and p.reply.ok and p.reply.command == "find_files" then
+				for _, e in ipairs(p.entries) do if not e.dir and not e.error and not e.more then file(e.rel) end end
+			elseif st.root == p.root and (p.reply.seq or 0) > (st.after or 0) and p.reply.ok and p.reply.command == "find_files" then
 				local data = p.reply.data or {}
-				if (not data.query or data.query == st.query) and (not data.project_id or data.project_id == p.project) then
+				if data.query == st.query and data.root == p.root then
 					for _, rel in ipairs(data.paths or {}) do file(rel) end
 				end
 			end
@@ -283,7 +283,7 @@ local function view(p, st, compact)
 	local rows, first = {}, nil
 	local found = results(p, st)
 	local searching = p.quick.query == st.query and not p.quick.done
-	if p.web and st.project == p.project and st.after then searching = (p.reply.seq or 0) <= st.after end
+	if p.web and st.root == p.root and st.after then searching = (p.reply.seq or 0) <= st.after end
 	local pages = math.max(1, math.ceil(#found / PAGE))
 	local page = math.min(st.page or 1, pages)
 	for i = (page - 1) * PAGE + 1, math.min(#found, page * PAGE) do
@@ -300,7 +300,7 @@ local function view(p, st, compact)
 	end
 	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 10, role = "region",
 		ui.field{key = "query", icon = "search", value = st.query, placeholder = p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", h = 40, bg = "bg_field", border = "hi",
-			on_change = ui.intent("query", {find = p.find, project = p.web and p.project or nil, seq = p.reply.seq}), on_submit = first and run(first) or nil,
+			on_change = ui.intent("query", {find = p.find, root = p.web and p.root or nil, seq = p.reply.seq, web_result = p.web and p.root and "find_files" or nil}), on_submit = first and run(first) or nil,
 			on_toggle = p.web and ui.intent("close") or nil},
 		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 340 or 420, gap = 1, table.unpack(rows)}
 			or ui.text{key = "empty", searching and "Searching project files…" or "Nothing matches", pad = 12, tone = "muted"},
@@ -326,7 +326,8 @@ return ui.component{
 		local status, tabs = v.status or {}, v.tabs or {}
 		local web = (v.client or {}).platform == "web"
 		local window = v.window or {}
-		local project = (status.session_project or 0) ~= 0 and status.session_project or ws.selected or 0
+		local root = fv.root
+		if web and not (root or ""):match("^@%x+$") then root = nil end
 		local tab, session = status.active_tab or 0, status.current_session or 0
 		local editor
 		for _, x in ipairs(tabs.items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
@@ -340,11 +341,11 @@ return ui.component{
 		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
 			cases = ((v.atlas or {}).cases or {}).items or {}, allowed = av.allowed or {}, files_only = status.focus_target == "open_file" or (window.request or {}).id == "open_file",
-			project = project, reply = web and window.last_result or {},
-			find = not web and av.live and (fv.root or "") ~= "", root = fv.root, quick = window.quick or {},
+			reply = web and window.last_result or {},
+			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},
 			tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,
-			live = not web and av.live == true, actions = av.items or {}, entries = fv.entries or {}}
+			live = not web and av.live == true, actions = av.items or {}, entries = web and fv.visible or fv.entries or {}}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,
@@ -353,10 +354,10 @@ return ui.component{
 			st.query, st.page = a.value or "", nil
 			st.error = nil
 			local text = st.query:find("%S") and not st.query:match("^[@:]") and st.query or ""
-			st.project, st.after = nil, nil
-			if (a.project or 0) > 0 and text ~= "" then
-				st.project, st.after = a.project, a.seq or 0
-				deck.actions.dispatch(deck.act("find_files", {project_id = a.project, query = text}))
+			st.root, st.after = nil, nil
+			if a.root and text ~= "" then
+				st.root, st.after = a.root, a.seq or 0
+				deck.actions.dispatch(deck.act("find_files", {root = a.root, query = text}))
 			elseif a.find then
 				deck.actions.dispatch({kind = "native", action = "palette_files", args = {text = text}})
 			end
@@ -397,7 +398,7 @@ return ui.component{
 		run = function(st, a)
 			-- A browser can submit before its latest live Change has reached the host.
 			if a.value and a.value ~= "" and a.value ~= st.query then return end
-			st.query, st.page, st.project, st.after = "", nil, nil, nil
+			st.query, st.page, st.root, st.after = "", nil, nil, nil
 			if a.recent then
 				for i, k in ipairs(st.recents) do if k == a.recent then table.remove(st.recents, i); break end end
 				table.insert(st.recents, 1, a.recent)

@@ -1394,6 +1394,10 @@ link_message :: proc(text: string) -> (command: bool) {
 		}
 		cmd, err := link_parse_command(raw, caller)
 		if err != "" {
+			if caller.web {
+				data, _ := obj["command"].(json.Object)
+				link_web_result(string(data["type"].(json.String) or_else ""), fail(err), 0)
+			}
 			link_reply_now(id, fail(err), 0)
 			return
 		}
@@ -1597,14 +1601,25 @@ link_web_effect :: proc(raw: string, user_file: bool) -> string {
 // Mirror only outcomes consumed by the bundled web controls. Never send a confirmation,
 // arbitrary Result.data, or the native window selector to the headless host.
 @(private)
-link_web_result :: proc(name: string, r: Result, request: u64) {
+link_web_result :: proc(name: string, r: Result, request: u64, query := "") {
 	if !ui_supervisor_running() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
 	switch name {
-	case "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create":
+	case "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "find_files":
+	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
+		if r.ok {
+			switch name {
+			case "rescan": window_link_toast(r.pending ? "Rescanning sessions…" : "Session scan complete", false)
+			case "refresh_shell_env": window_link_toast(r.pending ? "Refreshing shell environment…" : "Shell environment refreshed", false)
+			case "pi_reload_all": window_link_toast("Reload requested for pi tabs", false)
+			case "claude_restart_changed": window_link_toast("Restart requested for Claude tabs", false)
+			}
+		}
+		return
 	case: return
 	}
 	if r.pending {
-		if request > 0 && link.sock != nil {
+		// link_follow owns the lifetime. An id-less command is not followed.
+		if request in link.following {
 			if link.web_results == nil do link.web_results = make(map[u64]string, runtime.heap_allocator())
 			link.web_results[request] = name
 		}
@@ -1615,11 +1630,37 @@ link_web_result :: proc(name: string, r: Result, request: u64) {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, link.web_result_seq, name, r.ok)
 	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
+	if name == "find_files" && r.ok && query != "" {
+		// find_files returns an absolute root. Recheck the checkout and each hit,
+		// projecting only the opaque handle, the matching query and relative names.
+		hits: struct {root: string, paths: []string, more: bool}
+		root := ui_web_files_root()
+		if decoded, _ := atlas_wire_decode(r.data, &hits); decoded && root != "" && hits.root == root && ui_view_hash(root) == ui_sup.explorer_hash {
+			handle := ui_web_root_id(root)
+			strings.write_string(&b, `,"data":{"root":`)
+			json_quote(&b, handle)
+			strings.write_string(&b, `,"query":`)
+			json_quote(&b, query)
+			strings.write_string(&b, `,"paths":[`)
+			first := true
+			for path in hits.paths {
+				if ui_web_file_path(root, fmt.tprintf("%s/%s", handle, path)) == "" do continue
+				if !first do strings.write_byte(&b, ',')
+				json_quote(&b, path)
+				first = false
+			}
+			strings.write_string(&b, `]}`)
+		}
+	}
 	if name == "delete_path" && r.ok {
 		// Only a single-item undo for this checkout, never a Trash path or raw data.
 		deleted: struct {trashed: int, restore: []struct {path, id: string}}
 		root := ui_web_files_root()
-		if decoded, _ := atlas_wire_decode(r.data, &deleted); decoded && deleted.trashed == 1 && len(deleted.restore) == 1 && root != "" && ui_view_hash(root) == ui_sup.explorer_hash {
+		decoded, _ := atlas_wire_decode(r.data, &deleted)
+		if decoded && deleted.trashed > 0 {
+			window_link_toast(fmt.tprintf("Moved %d %s to the Trash", deleted.trashed, deleted.trashed == 1 ? "item" : "items"), false)
+		}
+		if decoded && deleted.trashed == 1 && len(deleted.restore) == 1 && root != "" && ui_view_hash(root) == ui_sup.explorer_hash {
 			x := deleted.restore[0]
 			if within(x.path, root) && x.path != root {
 				strings.write_string(&b, `,"data":{"restore":[{"path":`)
@@ -1649,16 +1690,27 @@ link_effect_result :: proc(r: Result) {
 link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string, effect := false) {
 	if now {
 		serial := link.serial
-		r, rid := inbox_run_now(cmd, caller, menu)
-		if caller.web && window_link_web() && link.serial == serial do link_web_result(command_type(cmd), r, rid)
-		if effect {
-			if window_link_web() && link.serial == serial {
-				link_follow(r, rid, send_finished = false)
-				link_effect_result(r)
+		cancelled := ""
+		if c, ok := cmd.(Cancel_Confirmation); ok && caller.web {
+			for p in state.pending_confirmations do if p.token == c.token && p.caller.web && p.caller.web_device == caller.web_device {
+				cancelled = command_type(p.command)
 			}
-			return
 		}
-		link_reply_now(id, r, rid)
+		r, rid := inbox_run_now(cmd, caller, menu)
+		if effect {
+			if !window_link_web() || link.serial != serial do return
+			link_follow(r, rid, send_finished = false)
+			link_effect_result(r)
+		} else do link_reply_now(id, r, rid)
+		if !caller.web || !window_link_web() || link.serial != serial do return
+		if cancelled != "" && r.ok do link_web_result(cancelled, fail("Cancelled"), 0)
+		query := ""
+		if c, ok := cmd.(Find_Files); ok && effect do query = c.query
+		link_web_result(command_type(cmd), r, rid, query)
+		// The explorer's exclusive create opens only the file it actually created.
+		if c, ok := cmd.(Create_File); ok && effect && r.ok && !r.pending && window_link_serial() == serial {
+			link_run(Show_File{path = c.path}, caller, "", true, "", effect = true)
+		}
 		return
 	}
 	if id == "" {

@@ -330,7 +330,7 @@ return ui.component{
 					d.job and not p.web and ui.button{key = "reload", label = "Reload", on_press = ui.intent("leave", {action = "reload"})} or false,
 					ui.spacer{key = "space", grow = 1}, ui.button{key = "cancel", label = "Cancel", on_press = close},
 					ui.button{key = "create", label = d.job and "Save" or "Create", save_key = true, bg = "hi", fg = "text_on_accent", disabled = not ready,
-						on_press = ready and ui.intent("save", {web = p.web}) or nil}}}}
+						on_press = ready and ui.intent("save", {web = p.web, web_result = p.web and "job_create" or nil}) or nil}}}}
 	end,
 	intents = {
 		new = function(st)

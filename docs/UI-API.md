@@ -234,7 +234,14 @@ Some things are never Lua's, whatever the trust:
   actions (`kind = "native"`) are refused except the bundled explorer's browser equivalents
   for refreshing and paging the listing. Disable other window actions on web and say where
   they work. The bundled UI's `window.last_result` on web contains only this link's scoped
-  outcomes (including single-item restore handles), never the native window's private view.
+  outcomes (including single-item restore handles and Quick Open's relative matches), never
+  the native window's private view. A bundled intent waiting on an outcome can name the
+  command in its `web_result` preset so even a refused batch releases its draft.
+- Bundled browser **Project files** and **Quick Open** use the current checkout's opaque
+  `@` handle plus a relative path. Only after validating both does the core open the file
+  with `show_file`. A plain path in the New tab form is **not** a checkout handle: it goes
+  unchanged to `open_file` and its own checks, independent of the Mac's left tab. Browsers
+  have no native editor host, so that command returns `no_window`.
 - A user or mod file cannot claim the bundled provider (its files are refused), and a provider
   mixing user and mod files loads none of them.
 - `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can

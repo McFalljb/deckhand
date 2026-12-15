@@ -61,10 +61,10 @@ eventually
 assert_state open_sessions.# 1
 # ---- New chat from the Bridge's New… button
 clicknode open:picker
-clicknode results/chat
+# The New menu starts the only harness directly; the Projects path below still confirms Start.
 eventually
-assert_node chat_launch/actions/start Start pi chat
-clicknode chat_launch/actions/start
+assert_node results/chat New chat
+clicknode results/chat
 eventually
 assert_state open_sessions.# 2
 assert_state open_sessions.1.cwd $homedir/Chats
@@ -103,7 +103,7 @@ assert_state open_sessions.2.cwd $homedir/Chats
 clicknode status/show_bridge
 eventually
 assert_state layout.left_open true
-clicknode deckhand.inspector/header/hide_inspector
+clicknode deckhand.inspector/header/address/hide_inspector
 eventually
 assert_state layout.right_open false
 assert_no_node deckhand.inspector
@@ -127,7 +127,7 @@ shot buttons/row-menu
 clicknode project_menu/pin
 eventually
 assert_state sidebar.pinned_projects.# 1
-assert_node projects/list/row:*/pin:$project ★
+assert_node projects/list/row:*/pin:$project/star ★
 rclicknode resume:a1
 eventually
 assert_node session_menu/pin Pin
@@ -214,9 +214,10 @@ assert_state settings.folders.chats.path $homedir/Chats-elsewhere
 assert_state settings.folders.chats.custom true
 shot buttons/settings-chats
 clicknode setting:subfolders/open_subfolders
-scrollnode deckhand.settings/body/content -36
 eventually
 assert_node path:chats/actions/reset:chats Reset
+# Scroll after disclosure, when the new content has a scroll range.
+scrollnode deckhand.settings/body/content -36
 clicknode path:chats/actions/reset:chats
 eventually
 assert_state settings.folders.chats.custom false
@@ -224,13 +225,13 @@ assert_state settings.folders.chats.path $homedir/Chats
 key escape
 eventually
 assert_state focus.kind terminal
-# ---- Keyboard & Menus: × closes it; Esc backs out to Appearance, then closes.
+# ---- Keyboard & Menus: Done closes it; Esc backs out to Appearance, then closes.
 key slash cmd
 eventually
 assert_state focus.id shortcuts
 assert_drawn Keyboard & Menus
 shot buttons/shortcuts
-clicknode header/esc
+clicknode footer/done
 eventually
 assert_state focus.kind terminal
 key slash cmd
@@ -256,9 +257,9 @@ key b cmd
 eventually
 assert_state layout.left_open true
 # ---- live tooltips on the Inspector, work bar, Bridge and Settings rail
-hovernode deckhand.inspector/header/hide_inspector
+hovernode deckhand.inspector/header/address/hide_inspector
 eventually
-assert_tip Toggle Inspector
+assert_tip Hide Inspector
 shot buttons/tooltip
 hovernode address/pane_actions
 eventually
@@ -278,13 +279,13 @@ assert_tip Hide hidden sessions
 clicknode view_bar/header/show_hidden
 eventually
 assert_state sidebar.show_hidden false
-clicknode deckhand.inspector/header/settings
+clicknode deckhand.inspector/header/address/settings
 eventually
 assert_state focus.id settings
 hovernode rail/section:harnesses
 eventually
 assert_tip Harnesses & Accounts
-clicknode header/esc
+clicknode footer/done
 eventually
 assert_state focus.kind terminal
 hovernode address/pane_actions
@@ -297,18 +298,28 @@ cpu_end tooltip-idle
 clicknode deckhand.navigation/settings
 eventually
 assert_state focus.id settings
+assert_node footer/done Done
 key t cmd
 eventually
 assert_state focus.kind terminal
 assert_state open_sessions.2.tabs.# 2
-# keyboard in quick settings: arrows and Enter run a row, Esc closes
-clicknode deckhand.navigation/settings
-wait 200
+# Quick settings moved to the palette: arrows and Enter run a row; Esc closes.
+key k cmd
+eventually
+assert_focused deckhand.palette/query
+type appear
+eventually
+assert_palette 1 action:appearance_light
 key down
 key down
+eventually
+assert_focused results/action:appearance_light
 key enter
 eventually
 assert_state settings.appearance light
+key k cmd
+eventually
+assert_focused deckhand.palette/query
 key escape
 eventually
 assert_state focus.kind terminal
@@ -319,12 +330,24 @@ click 15 170
 eventually
 assert_state focus.kind terminal
 assert_state open_sessions.2.active_tab $strip1
-# ↑ from the top wraps to All settings…
-clicknode deckhand.navigation/settings
-wait 200
+# ↑ from the query wraps to the last match, ↓ back to the field; open full Settings.
+key k cmd
+eventually
+assert_focused deckhand.palette/query
+type Appearance: Dark
+eventually
+assert_palette 0 action:appearance_dark
+assert_no_node results/project:*
 key up
 eventually
-assert_drawn All settings…
+assert_focused results/action:appearance_dark
+key down
+eventually
+assert_focused deckhand.palette/query
+key a cmd
+type settings…
+eventually
+assert_palette 0 action:settings
 key enter
 eventually
 assert_state focus.id settings
@@ -333,20 +356,20 @@ key escape
 eventually
 assert_state focus.kind terminal
 # ---- action tooltips: label and shortcut after a rest, hidden again on click
-clicknode open:picker
-hovernode footer/new_chat
+hovernode header/search
 wait 100
 assert_tip -
 eventually
-assert_tip New chat ⌘N
-key escape
+assert_tip Quick switch · ⌘K
 hovernode deckhand.navigation/settings
 eventually
-assert_tip Quick settings
+assert_node deckhand.navigation/settings Settings
+assert_drawn ⌘,
 rclicknode open:picker
 hovernode bridge_menu/open:palette
 eventually
-assert_tip Search or run a command ⌘K
+assert_node bridge_menu/open:palette Search
+assert_drawn ⌘K
 key escape
 hovernode deckhand.bridge/header/hide_rail
 eventually
@@ -365,12 +388,12 @@ assert_tip More actions for current session
 clicknode view_bar/header/more
 hovernode row_menu/close
 eventually
-assert_tip Close session
+assert_node row_menu/close Close session
 key escape
-hovernode deckhand.inspector/header/hide_inspector
+hovernode deckhand.inspector/header/address/hide_inspector
 eventually
-assert_tip Toggle Inspector
-clicknode deckhand.inspector/header/hide_inspector
+assert_tip Hide Inspector
+clicknode deckhand.inspector/header/address/hide_inspector
 wait 700
 assert_tip -
 clicknode status/show_inspector

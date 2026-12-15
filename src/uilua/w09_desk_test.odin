@@ -210,6 +210,8 @@ w9_query_commands :: proc() -> map[string]bool {
 		rest := line[i + 9:]
 		j := strings.index_byte(rest, '"')
 		if j <= 0 do continue
+		// show_file answers data but its point is the tab it opens: an effect, not a query
+		if rest[:j] == "show_file" do continue
 		if strings.contains(line, "who = .Query") || strings.contains(line, "; data {") || strings.contains(line, ": data {") || strings.contains(line, "data.comments") do out[rest[:j]] = true
 	}
 	return out

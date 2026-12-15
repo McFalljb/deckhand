@@ -878,13 +878,17 @@ subagent_resolve_registered_project :: proc(project_cwd: string, allocator := co
 // `<proj>/.deckhand/agents/*.md` (symlink-safe, bounded, alphabetically sorted); archived: the
 // ones in `.deckhand/agents/.archived/` instead, with archived_ts.
 @(private = "package")
-subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocator, archived := false) -> [dynamic]Subagent_Profile_View {
+subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocator, archived := false, only_workspace := "") -> [dynamic]Subagent_Profile_View {
 	out := make([dynamic]Subagent_Profile_View, 0, 4, allocator)
 	seen_projs := make(map[string]bool, 8, context.temp_allocator)
 
 	for p in state.projects {
 		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
 		if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+		if only_workspace != "" {
+			key, _ := filepath.clean(p.cwd, context.temp_allocator)
+			if key != only_workspace do continue
+		}
 		if !os.is_dir(p.cwd) do continue
 		real_cwd := strings.trim_right(fs_real(p.cwd), "/")
 		if real_cwd == "" || memory_is_symlink_path(real_cwd) do continue

@@ -1774,6 +1774,42 @@ agent_setup_fake_launches :: proc(t: ^testing.T) {
 	testing.expect_value(t, projection(b), before)
 	testing.expect(t, run_command(reset, ui).ok)
 	testing.expect_value(t, projection(a), before)
+	// Removing the optional registration extension must not leave its
+	// dependent Crew and workflow prompts labelled Loaded. Native prompts
+	// remain the harness's own and shadow a same-named bundled workflow.
+	set := Catalog_Set_Activation{project_id = pa, tool_id = "extension:agents", mode = "off"}
+	testing.expect(t, run_command(set, ui).ok)
+	f, _, _, _ := catalog_load()
+	defs := catalog_defs(&f)
+	for id in ([]string{"subagent:worker", "prompt:pi:review"}) {
+		res := catalog_resolve(&f, defs, {a, "pi", ""}, id)
+		testing.expectf(t, !res.on && res.runtime == .Unavailable, "%s still available without agents", id)
+		testing.expect(t, catalog_resolve(&f, defs, {b, "pi", ""}, id).on)
+	}
+	set.mode = "inherit"
+	testing.expect(t, run_command(set, ui).ok)
+	testing.expect(t, tk_write(fmt.tprintf("%s/.pi/prompts/review.md", a), "My review"))
+	testing.expect(t, catalog_launch("pi", a).off["prompt:pi:review"])
+	testing.expect(t, !catalog_launch("pi", b).off["prompt:pi:review"])
+
+	// agy's shared plugins follow only library choices: no project can
+	// repoint the profile to another project's subset.
+	for library_off in ([]bool{false, true}) {
+		if library_off {
+			testing.expect(t, run_command(Catalog_Set_Activations{changes = {"0/skill:drop-me=off", "0/subagent:worker=off"}}, ui).ok)
+		} else do testing.expect(t, run_command(Catalog_Set_Activations{changes = off[:]}, ui).ok)
+		_, sync_err := skills_sync_harnesses()
+		testing.expect_value(t, sync_err, "")
+		dir := fmt.tprintf("%s/agy-plugin/skills", skills_harness_export_root())
+		testing.expect(t, os.is_file(fmt.tprintf("%s/keep-me/SKILL.md", dir)))
+		testing.expect_value(t, os.is_file(fmt.tprintf("%s/drop-me/SKILL.md", dir)), !library_off)
+		for cwd in ([]string{a, b}) {
+			tools := catalog_launch("agy", cwd)
+			plugin := subagent_stage_agy_plugin(tools = &tools)
+			testing.expect(t, os.is_file(fmt.tprintf("%s/agents/reviewer.md", plugin)))
+			testing.expect_value(t, os.is_file(fmt.tprintf("%s/agents/worker.md", plugin)), !library_off)
+		}
+	}
 	testing.expect(t, run_command(Skill_Write{op = "archive", name = "keep-me", expected_version = 1}, ui).ok)
 	for h in ([]string{"claude", "copilot"}) {
 		dirs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s-assigned-projects", skills_harness_export_root(), h), context.temp_allocator)

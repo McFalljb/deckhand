@@ -325,7 +325,7 @@ cap_kind_parse :: proc(s: string) -> (Cap_Kind, bool) {
 
 // Every definition (temp): the catalog's own first, then the shared skills (skills.odin, their
 // scope as restrictions). A duplicate id keeps the first.
-catalog_defs :: proc(f: ^Catalog_File) -> []Tool_Def {
+catalog_defs :: proc(f: ^Catalog_File, only_workspace := "") -> []Tool_Def {
 	out := make([dynamic]Tool_Def, 0, len(f.defs), context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
 	for d in f.defs {
@@ -355,7 +355,7 @@ catalog_defs :: proc(f: ^Catalog_File) -> []Tool_Def {
 			append(&out, d)
 		}
 	}
-	if catalog_native_sources do for d in catalog_native_defs() {
+	if catalog_native_sources do for d in catalog_native_defs(only_workspace) {
 		key := d.project == "" ? d.id : fmt.tprintf("%s\x00%s", d.project, d.id)
 		if seen[key] do continue
 		seen[key] = true
@@ -489,6 +489,13 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 			step(&r, "target", "harness cannot activate this kind")
 			stop(&r, .Unsupported, fmt.tprintf("%s cannot turn %s on or off", ctx.harness, d.kind))
 			return
+		}
+		if required := catalog_required_extension(d, ctx.harness); required != "" && required != id {
+			if _, present := catalog_def_find(defs, required); present && !catalog_resolve(f, defs, ctx, required).on {
+				step(&r, "target", "registration extension off")
+				stop(&r, .Restricted, fmt.tprintf("requires %s", required))
+				return
+			}
 		}
 		step(&r, "target", "supported")
 	}

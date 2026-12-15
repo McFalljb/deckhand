@@ -19,7 +19,7 @@ import "core:strings"
 // The ids are a contract with the Tool Library (ui/deckhand/components/tools.lua): no catalog
 // default toggle for "mcp:claude:<name>" (Claude Code manages it), and "extension:<name>" is
 // switched with set_pi_extension{name} (its real on/off), never a catalog global.
-catalog_native_defs :: proc() -> []Tool_Def {
+catalog_native_defs :: proc(only_workspace := "") -> []Tool_Def {
 	a := context.temp_allocator
 	out := make([dynamic]Tool_Def, a)
 	def :: proc(id, name, kind, owner, origin: string, default_on: bool, harnesses: ..string) -> Tool_Def {
@@ -31,7 +31,7 @@ catalog_native_defs :: proc() -> []Tool_Def {
 		return d
 	}
 	profiles := subagent_load_custom_managed_profiles()
-	append(&profiles, ..subagent_load_project_managed_profiles()[:])
+	append(&profiles, ..subagent_load_project_managed_profiles(only_workspace = only_workspace)[:])
 	for m in SUBAGENT_ROLES do append(&profiles, subagent_load_role_profile(m))
 	for p in profiles {
 		id := fmt.tprintf("subagent:%s", p.role)
@@ -48,6 +48,7 @@ catalog_native_defs :: proc() -> []Tool_Def {
 		for p in state.projects {
 			if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
 			ws, _ := filepath.clean(p.cwd, a)
+			if only_workspace != "" && ws != only_workspace do continue
 			append(&roots, Prompt_Root{harness, ws, prompt_dir(harness, ws), harness})
 		}
 	}
@@ -86,8 +87,20 @@ catalog_native_defs :: proc() -> []Tool_Def {
 	}
 	append(&out, def("instruction:shared", "Shared AGENTS.md", "instructions", "user", "instructions", true))
 	// mods are listed in a stable order (the map's is not)
-	slice.sort_by(out[:], proc(x, y: Tool_Def) -> bool {return x.id == y.id && x.project == y.project ? x.owner > y.owner : x.id == y.id ? x.project < y.project : x.id < y.id})
+	slice.sort_by(out[:], proc(x, y: Tool_Def) -> bool {
+		if x.id != y.id do return x.id < y.id
+		if x.project != y.project do return x.project < y.project
+		return x.owner > y.owner // native pi prompts precede bundled copies
+	})
 	return out[:]
+}
+
+// The pi extension, not pi itself, registers Crew and bundled workflows.
+catalog_required_extension :: proc(d: ^Tool_Def, harness: string) -> string {
+	if harness == "pi" && (d.kind == "subagents" || (d.kind == "prompts" && d.owner == "deckhand")) {
+		return "extension:agents"
+	}
+	return ""
 }
 
 // A single read for the whole start: staging, argv, pi resources and the
@@ -109,7 +122,7 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 		l.failed = true
 		return
 	}
-	defs := catalog_defs(&f)
+	defs := catalog_defs(&f, l.workspace)
 	active := make([dynamic]string, context.temp_allocator)
 	for d in catalog_rows(defs, l.workspace) {
 		r := catalog_resolve(&f, defs, {l.workspace, harness, ""}, d.id)
@@ -118,6 +131,10 @@ catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, proje
 		// are never moved or masked to implement a Deckhand preference.
 		if harness == "agy" {
 			if global := catalog_resolve(&f, defs, {}, d.id); !global.on do l.off[d.id] = true
+		} else if harness == "pi" && r.native && catalog_id_ok(d.name) && !strings.contains(d.name, "/") && pi_integration_dir() != "" &&
+		          os.is_file(fmt.tprintf("%s/prompts/%s.md", pi_integration_dir(), d.name)) {
+			// Skip the bundled copy only; the local file belongs to pi.
+			l.off[d.id] = true
 		} else if !r.on && r.source >= .Lock {
 			l.off[d.id] = true
 		}

@@ -105,6 +105,7 @@ export interface CoreInspector {
 
 export function PhoneInspector(props: {
   core?: CoreInspector;
+  offline?: string;
   model: InspectorModel;
   actions: InspectorActions;
   canSend?: boolean; // this page has the view (handoff): else replies wait as drafts
@@ -190,11 +191,13 @@ export function PhoneInspector(props: {
 
   const crewCount = [s.working && `${s.working} working`, s.waiting && `${s.waiting} waiting`].filter(Boolean).join(" · ") || String(m.crew.length);
   const crewRows = () => m.crew.map((w) => {
-    const draft = sideDrafts.get(SideDrafts.worker(m.sessionId, w.id));
+    const draft = sideDrafts.get(SideDrafts.worker(m.sessionId, w.id)).trim();
     return <div key={w.id}>{row(() => open("worker:" + w.id), w.name, workerLabel[w.state], "crew", [draft && "Draft", w.task].filter(Boolean).join(" · "))}</div>;
   });
   let body: ComponentChildren = null;
-  if (worker) {
+  if (props.offline) {
+    body = <div role="status" class="uit-insp-worker"><b>Offline · {props.offline}</b><small>Reconnect to see current activity and use session controls.</small></div>;
+  } else if (worker) {
     const k = SideDrafts.worker(m.sessionId, worker.id);
     const paused = worker.state === "paused";
     const waits = worker.model === "pi" && worker.state === "waiting";
@@ -266,6 +269,8 @@ export function PhoneInspector(props: {
         {m.todos.map((t, i) => <div key={i} class={"uit-insp-task" + (t.done ? " done" : "")}>{t.done ? "✓ " : t === active ? "● " : "○ "}{t.text}</div>)}
       </>
     );
+  } else if (view.startsWith("worker:") || view.startsWith("panel:") || view.startsWith("shell:")) {
+    body = <p role="status" class="uit-muted">This item is no longer in the session.</p>;
   } else if (view === "crew") {
     body = crewRows();
   } else if (view === "shells") {
@@ -340,7 +345,7 @@ export function PhoneInspector(props: {
             <b class="uit-cut">{isOpen ? title : "Inspector"}</b>
             {s.fresh ? <i class="uit-insp-dot" aria-label="New update" /> : null}
             <span class="uit-grow" />
-            {!isOpen ? (
+            {!isOpen && !props.offline ? (
               <span class="uit-insp-summary">
                 {s.total ? <span class="uit-insp-chip" aria-label={`Todos ${s.done} of ${s.total}`}><UiIcon name="todo" />{s.done}/{s.total}</span> : null}
                 {m.crew.length ? <span class="uit-insp-chip" aria-label={`Crew ${m.crew.length}, ${crewCount}`}><UiIcon name="crew" />{m.crew.length}</span> : null}
@@ -363,7 +368,7 @@ export function PhoneInspector(props: {
           </div>
         ) : null}
       </section>
-      {questions ? (
+      {questions && !props.offline ? (
         <QuestionsSheet
           questions={m.questions}
           sessionId={m.sessionId}

@@ -81,8 +81,10 @@ export function UiTreeHost(props: {
   const tabs = child(child(strip, "session_strip"), "tabs") ?? child(strip, "tabs");
   const project = session && app.store.project(session.project_id);
   const tab = session ? app.store.tab(session.active_tab)?.tab : undefined;
+  const machine = session && session.machine && app.store.machines.find((m) => m.no === session.machine);
+  const offline = machine && machine.status === "offline" ? machine.name : undefined;
   const mark = tab && app.store.tabMark(tab.id)?.[1];
-  const subtitle = session && [project && (project.name || project.label), agentTabKind(tab) || tab?.title || session.agent, tab?.waiting ? "Waiting for you" : mark && mark[0]?.toUpperCase() + mark.slice(1)].filter(Boolean).join(" · ");
+  const subtitle = session && [project && (project.name || project.label), agentTabKind(tab) || tab?.title || session.agent, offline ? `Offline · ${offline}` : tab?.waiting ? "Waiting for you" : mark && mark[0]?.toUpperCase() + mark.slice(1)].filter(Boolean).join(" · ");
   const toggle = (which: string) => setDrawer(drawer === which ? "" : which);
   return (
     <div class={"uit-host" + (app.phone ? " uit-host-compact" : "")} style={themeVars(tree.theme)}>
@@ -114,7 +116,7 @@ export function UiTreeHost(props: {
           </header>
         ) : null}
         <InspectorSlot.Provider value={(content, notices) => session && hasSlot ? (
-          <PhoneSessionInspector guard={guard} core={{ questions, done, total, content, notices, expand, unfoldQuestions, jumpRef: inspectorJump }} />
+          <PhoneSessionInspector offline={offline} guard={guard} core={{ questions, done, total, content, notices, expand, unfoldQuestions, jumpRef: inspectorJump }} />
         ) : content}>
           <UiTreeView
             tree={tree}
@@ -144,7 +146,7 @@ export function UiTreeHost(props: {
           </ul>
         </details>
       ) : null}
-      {compact && !hasSlot && !globalPage ? <PhoneSessionInspector guard={guard} /> : null}
+      {compact && !hasSlot && !globalPage ? <PhoneSessionInspector offline={offline} guard={guard} /> : null}
       {props.children}
     </div>
   );
@@ -153,14 +155,14 @@ export function UiTreeHost(props: {
 // The shown session's pull-up Inspector (the phone): its model from the replica, its replies and
 // tab actions through each tab's own command (never the terminal's composer), nothing sent while
 // another device has the view.
-function PhoneSessionInspector(props: { guard: HandoffGuard; core?: CoreInspector }) {
+function PhoneSessionInspector(props: { guard: HandoffGuard; core?: CoreInspector; offline?: string }) {
   const app = useApp();
   const session = app.store.currentSession;
   if (!session) return null;
   const model = inspectorModel(app.store as unknown as InspectorSource, session);
   const g = props.guard;
   const epoch = g.epoch;
-  const current = () => g.current(epoch) && session === app.store.currentSession && !app.store.stale && app.link.status.kind !== "reconnecting";
+  const current = () => !props.offline && g.current(epoch) && session === app.store.currentSession && !app.store.stale && app.link.status.kind !== "reconnecting";
   const actions: InspectorActions = {
     reply: (worker, text) => {
       const w = model.crew.find((c) => c.id === worker);
@@ -172,5 +174,5 @@ function PhoneSessionInspector(props: { guard: HandoffGuard; core?: CoreInspecto
     openShell: async (shell) => current() && model.shells.some((x) => x.id === shell) && (await app.run({ type: "focus_tab", tab_id: Number(shell) })).ok,
     answer: () => false, // no question source on the wire yet: the reply stays a draft
   };
-  return <PhoneInspector model={model} core={props.core} actions={actions} canSend={current()} epoch={epoch} />;
+  return <PhoneInspector offline={props.offline} model={model} core={props.core} actions={actions} canSend={current()} epoch={epoch} />;
 }

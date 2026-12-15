@@ -423,7 +423,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-session-head .uit-icon { width: 19px; height: 19px; }
 .uit-session-head button:active, .uit-session-head button[aria-expanded="true"] { background: var(--uit-c-sel); color: var(--uit-c-accent); }
 .uit-session-head .uit-cut { display: block; }
-.uit-session-head b.uit-cut { font-size: 1rem; font-weight: 600; letter-spacing: -.3px; white-space: normal; overflow-wrap: anywhere; }
+.uit-session-head b.uit-cut { font-size: 1rem; font-weight: 600; letter-spacing: -.3px; white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .uit-session-head small, .uit-session-count { font-size: .8125rem; color: var(--uit-c-muted); }
 .uit-session-head .uit-session-count { display: flex; width: auto; min-width: var(--uit-tap); align-items: center; gap: 4px; }
 .uit-session-count b { line-height: 20px; padding-inline: 6px; border-radius: 6px; color: var(--uit-c-accent); background: color-mix(in srgb, var(--uit-c-accent) 9%, transparent); }
@@ -626,10 +626,14 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-insp .uit-btn:enabled:active { background: var(--uit-c-pressed); transition: none; }
 @media (orientation: landscape) {
   .uit-host-compact .uit-insp-expanded .uit-insp-body { padding-top: 4px; }
+  .uit-insp-expanded .uit-insp-inline { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 8px; }
+  .uit-insp-inline > div { min-width: 0; }
   .uit-host-compact:has(.composer-input:focus) .uit-session-head small { display: none; }
   .uit-host-compact:has(.composer-input:focus) .uit-session-head b.uit-cut { white-space: nowrap; }
   .uit-host-compact:has(.composer-input:focus) .uit-session.uit-show-tab :is([data-uit-key="strip"], [data-uit-key="context"]):not(:has([data-protected], .uit-k-dialog, .uit-k-menu)) { display: none; }
   .uit-host-compact:has(.composer-input:focus) .phone-term .term { top: 0; }
-  .uit-host-compact:has(.composer-input:focus) .composer-row { margin-bottom: 4px; }
+  /* The tools and the prompt share a row in a reduced landscape viewport. */
+  .uit-host-compact:has(.composer-input:focus) .composer-tools { width: 50%; }
+  .uit-host-compact:has(.composer-input:focus) .composer-row { margin: calc(-1 * var(--uit-tap)) 8px 4px 50%; }
   .uit-host-compact:has(.composer-input:focus) .uit-insp-collapsed:not(:has([data-protected])) { display: none; }
 }

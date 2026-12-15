@@ -322,8 +322,9 @@ local function overview(p, st, compact)
 			pages > 1 and ui.row{key = "workspace-pages", align = "center", gap = 4, wrap = true,
 				ui.text{key = "page", page .. " / " .. pages, tone = "secondary", w = "grow"},
 				turn("first", "First", 1), turn("previous", "Previous", page - 1), turn("next", "Next", page + 1), turn("last", "Last", pages)},
-			ui.scroll{key = "matrix", grow = 1, gap = 1, kit.section{key = "labels", label = "Workspaces", count = #spaces},
-				#rows == 0 and kit.feedback{key = "empty", label = "No matching workspaces", kind = "no_matches", action = kit.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}} or false, table.unpack(rows)}))
+			ui.scroll{key = "matrix", grow = 1, gap = 8, kit.section{key = "labels", label = "Workspaces", count = #spaces},
+				#rows == 0 and kit.feedback{key = "empty", label = "No matching workspaces", kind = "no_matches", action = kit.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}} or false,
+				ui.column{key = "workspaces", w = "grow", gap = 4, table.unpack(rows)}}))
 	if compact and show then return inspector(selected) end
 	return N(ui.row, {key = "inventory-body", grow = 1}, main, show and ui.separator{key = "divider"}, show and inspector(selected))
 end

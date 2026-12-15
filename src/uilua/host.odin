@@ -336,6 +336,7 @@ unit_free :: proc(u: ^Unit) {
 // revision: the units that read it re-render at the next host_update.
 host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
 	context.allocator = h.allocator
+	if selector == "web_result" && h.cur != nil do lua.ui_vm_invalidate_view(h.cur.vms[VM_BUNDLED], "window")
 	if text == "" || text == "null" {
 		if selector in h.views {
 			k, v := delete_key(&h.views, selector)
@@ -377,7 +378,9 @@ host_view_fn :: proc(ud: rawptr, selector: string) -> (text: string, ok: bool) {
 	h := (^Host)(ud)
 	// The local window holds private command replies and default flags. No user or mod
 	// component may read them, even when replacing or wrapping a bundled component.
-	if selector == "window" && (!h.bundled_view || h.platform == "web") do return "", false
+	if selector == "web_result" || selector == "window" && !h.bundled_view do return "", false
+	// Web never receives the native window. Its own result-only view is bundled-only too.
+	selector := selector == "window" && h.platform == "web" ? "web_result" : selector
 	if u := h.recording; u != nil {
 		if _, has := u.deps[selector]; !has do u.deps[strings.clone(selector, h.allocator)] = view_rev_of(h, selector)
 	}

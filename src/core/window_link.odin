@@ -146,6 +146,8 @@ Window_Link :: struct {
 	tab_facts:  map[u64]Tab_Facts,
 	next_ask:   u64,
 	asking:     [dynamic]Link_Ask, // requests waiting for their reply (nested: one inside another's answer)
+	web_result_seq: u64,
+	web_results: map[u64]string, // pending request -> command name (literal), owned by this link
 	following:  map[u64]bool, // over core.sock: its commands answered pending, true: send finished; false: toast an intent failure
 	hub:        bool, // another machine's core, not a window (window_sock.odin's hub door; §10.4 M6-A)
 	hub_from:   string, // heap: that machine's name
@@ -396,6 +398,7 @@ core_detach_window :: proc(keep_transport := false) {
 	gone_following := make([dynamic]u64, 0, len(link.following), context.temp_allocator)
 	for req_id in link.following do append(&gone_following, req_id)
 	delete(link.following)
+	delete(link.web_results)
 	state_sent_free(&link.sent)
 	if link.sock != nil {
 		cw.sock_flush(link.sock) // what is queued (a last toast) goes if the socket takes it now
@@ -1254,6 +1257,10 @@ window_link_finished :: proc(ev: Event) {
 	if !ok || link == nil || link.sock == nil do return
 	send_finished := link.following[f.request_id]
 	if _, had := delete_key(&link.following, f.request_id); !had do return
+	if name, pending := link.web_results[f.request_id]; pending {
+		delete_key(&link.web_results, f.request_id)
+		link_web_result(name, f.result, 0)
+	}
 	if !send_finished {
 		link_effect_result(f.result)
 		return
@@ -1587,6 +1594,31 @@ link_web_effect :: proc(raw: string, user_file: bool) -> string {
 	return ""
 }
 
+// Mirror only outcomes consumed by the bundled web controls. Never send a confirmation,
+// arbitrary Result.data, or the native window selector to the headless host.
+@(private = "file")
+link_web_result :: proc(name: string, r: Result, request: u64) {
+	if !ui_supervisor_running() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
+	switch name {
+	case "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_update":
+	case: return
+	}
+	if r.pending {
+		if request > 0 && link.sock != nil {
+			if link.web_results == nil do link.web_results = make(map[u64]string, runtime.heap_allocator())
+			link.web_results[request] = name
+		}
+		return
+	}
+	if r.error == "needs_confirmation" do return
+	link.web_result_seq += 1
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, link.web_result_seq, name, r.ok)
+	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
+	strings.write_string(&b, `}}}}`)
+	ui_supervisor_write(strings.to_string(b))
+}
+
 // A browser intent has no page-side promise. Flush confirmations as usual and show failures
 // on this link only, including a command that answered pending and failed later.
 @(private = "file")
@@ -1603,6 +1635,7 @@ link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: stri
 	if now {
 		serial := link.serial
 		r, rid := inbox_run_now(cmd, caller, menu)
+		if caller.web && window_link_web() && link.serial == serial do link_web_result(command_type(cmd), r, rid)
 		if effect {
 			if window_link_web() && link.serial == serial {
 				link_follow(r, rid, send_finished = false)

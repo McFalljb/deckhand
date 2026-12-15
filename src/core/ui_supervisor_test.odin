@@ -666,3 +666,33 @@ ui_supervisor_nested_stop :: proc(t: ^testing.T) {
 	if posix.poll(&pfd, 1, 2000) > 0 do ui_supervisor_read()
 	testing.expect(t, !ui_supervisor_running() && len(ui_sup.rbuf) == 0)
 }
+
+// The caller gets normal command replies. Only a subscribed browser's UI host gets a
+// second, redacted result (never the private command payload).
+@(test)
+ui_supervisor_web_result :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	saved := ui_sup
+	defer ui_sup = saved
+	bin := uist_fake("exec cat >/dev/null")
+	defer os.remove(bin)
+	defer uist_free()
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	fd := ui_sup.stdin_fd
+	ui_sup.stdin_fd = -1 // inspect the queued lines before they flush
+	defer ui_sup.stdin_fd = fd
+	end, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	window_link_for_test().web = true
+	ui_sup.subscribers[strings.clone(ui_supervisor_client_id())] = true
+	msg := `{"type":"command","id":"w","now":true,"command":{"type":"changes_commit","tab_id":999,"message":"not for Lua"}}`
+	uist_send(t, end, msg)
+	out := string(ui_sup.wbuf[:])
+	testing.expect(t, strings.contains(out, `"command":"changes_commit"`) && strings.contains(out, `"ok":false`) && !strings.contains(out, "not for Lua"), out)
+	clear(&ui_sup.wbuf)
+	window_link_for_test().serial += 1
+	uist_send(t, end, msg)
+	testing.expect_value(t, len(ui_sup.wbuf), 0)
+}

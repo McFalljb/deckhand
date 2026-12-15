@@ -117,6 +117,7 @@ Ui_Supervisor :: struct {
 	relayed:      int,
 	tree:         uiir.Tree, // the single live web link's last relayed tree
 	ticket:       json.Integer,
+	owner:        u64, // a new browser link must not inherit drafts or private replies
 	events:       map[json.Integer]Ui_Event_Origin,
 	effects_refused: int,
 }
@@ -138,6 +139,8 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 	client := ui_supervisor_client_id()
 	switch type {
 	case "ui.subscribe":
+		if ui_sup.owner != 0 && ui_sup.owner != window_link_serial() do ui_supervisor_stop()
+		ui_sup.owner = window_link_serial()
 		if !ui_supervisor_running() {
 			if err := ui_supervisor_start(); err != "" {
 				log_ln("Deckhand: the UI host did not start:", err)

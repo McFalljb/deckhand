@@ -113,7 +113,7 @@ return ui.component{
 			tab ~= 0 and ui.row{key = "commit_bar", gap = 6,
 				ui.field{key = "message", value = message, grow = 1, bg = "bg_field", placeholder = "Commit message", on_change = ui.intent("message", {tab = tab})},
 				ui.button{key = "commit", label = "Commit", bg = "hi", fg = "text_on_accent", disabled = not ready,
-					on_press = ready and ui.intent("commit", {tab = tab, message = message, seq = p.seq, web = p.web}) or nil},
+					on_press = ready and ui.intent("commit", {tab = tab, message = message, seq = p.seq}) or nil},
 			} or false,
 		}
 	end,
@@ -132,8 +132,7 @@ return ui.component{
 			-- Render is read-only. Retire the previous successful draft before
 			-- tracking a submission for a different checkout.
 			if st.commit_tab and reply.seq > st.seq and reply.ok then st.messages[tostring(st.commit_tab)] = nil end
-			if a.web then st.messages[tostring(a.tab)] = nil
-			else st.commit_tab, st.seq = a.tab, a.seq end
+			st.commit_tab, st.seq = a.tab, a.seq
 			deck.actions.dispatch(deck.act("changes_commit", {tab_id = a.tab, message = a.message}))
 		end,
 		discard = function(st, a) st.confirming = a.key or "" end,

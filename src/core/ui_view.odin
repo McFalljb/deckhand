@@ -1850,7 +1850,7 @@ uv_n :: proc(b: ^strings.Builder, key: string, v: f64) {
 
 // A text the user reads in a list: its secrets redacted (redact_secrets), and for a browser or
 // a hub its paths by their last part (uv_text).
-@(private = "file")
+@(private)
 uv_red :: proc(text: string, paths: bool) -> string {
 	if text == "" do return ""
 	return uv_text(redact_secrets(text), paths)

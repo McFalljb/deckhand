@@ -469,17 +469,41 @@ fs_check_write :: proc(path: string, caller: Caller) -> (abs, root: string, err:
 
 // ---- git status ----
 
-// Fast in-process git toplevel check (stat .git up the parent chain: handles regular
-// repos, worktrees and submodules without spawning a synchronous `git` subprocess on
-// the frame thread). Temp-allocated.
-@(private = "file")
+// Fast in-process git toplevel check (walks up the parent chain without spawning
+// a synchronous `git` subprocess on the frame thread). Falls back to git_toplevel
+// when GIT_DIR, GIT_WORK_TREE or GIT_CEILING_DIRECTORIES is set. Stops at a
+// filesystem boundary (st_dev change) and accepts only a real .git directory
+// containing HEAD or a gitfile starting with "gitdir:". Temp-allocated.
 git_toplevel_fast :: proc(dir: string) -> string {
+	if os.get_env("GIT_DIR", context.temp_allocator) != "" ||
+		os.get_env("GIT_WORK_TREE", context.temp_allocator) != "" ||
+		os.get_env("GIT_CEILING_DIRECTORIES", context.temp_allocator) != "" {
+		return git_toplevel(dir)
+	}
 	d := fs_real(dir)
 	if d == "" do return ""
+	start_st: posix.stat_t
+	start_cs := strings.clone_to_cstring(d, context.temp_allocator)
+	has_dev := posix.lstat(start_cs, &start_st) == .OK
 	for {
+		if has_dev {
+			st: posix.stat_t
+			cs := strings.clone_to_cstring(d, context.temp_allocator)
+			if posix.lstat(cs, &st) != .OK || st.st_dev != start_st.st_dev do return ""
+		}
 		dotgit := d == "/" ? "/.git" : strings.concatenate({d, "/.git"}, context.temp_allocator)
 		k := path_kind(dotgit)
-		if k == .Dir || k == .File do return d
+		if k == .Dir {
+			head := strings.concatenate({dotgit, "/HEAD"}, context.temp_allocator)
+			if path_kind(head) == .File do return d
+		} else if k == .File {
+			if f, err := os.open(dotgit); err == nil {
+				defer os.close(f)
+				buf: [7]u8
+				n, rerr := os.read(f, buf[:])
+				if rerr == nil && n == len(buf) && string(buf[:]) == "gitdir:" do return d
+			}
+		}
 		parent := filepath.dir(d)
 		if parent == d || parent == "" || parent == "." do return ""
 		d = parent
@@ -575,8 +599,8 @@ fs_git_code_cached :: proc(abs: string, is_dir: bool) -> string {
 	return ""
 }
 
-// Registers the repository holding dir (runs git once) and starts its
-// status. False when dir is not in a repository.
+// Registers the repository holding dir (in-process .git walk, falling back to git when
+// GIT_* env vars are set) and starts its status. False when dir is not in a repository.
 fs_git_repo :: proc(dir: string) -> bool {
 	s := status_for(dir)
 	if s == nil do return false

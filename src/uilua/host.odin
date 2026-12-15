@@ -362,6 +362,11 @@ host_set_view :: proc(h: ^Host, selector, text: string, canonical := false) -> b
 		ok: bool
 		canon, ok = uiir.canonical_json(text, context.temp_allocator)
 		if !ok do return false
+	} else {
+		when #config(DECKHAND_TEST_HOOKS, true) {
+			_, ok := uiir.canonical_json(text, context.temp_allocator)
+			assert(ok, "host_set_view(canonical=true) received invalid or non-canonicalisable JSON")
+		}
 	}
 	// A save is a transition, not a visibility flag. Deliver it before a later
 	// delta can replace last_result, including when several arrive in one frame.

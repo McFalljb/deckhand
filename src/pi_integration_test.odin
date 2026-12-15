@@ -511,17 +511,22 @@ pi_extension_change_offers_a_restart :: proc(t: ^testing.T) {
 	testing.expect(t, !core.reload_outdated(t0) && !core.restart_bar_shows())
 }
 
-// pi_reload_extras must not re-stat extension folders on every frame while settings_gen is unchanged.
+// pi_reload_extras must not re-stat extension folders on every frame while settings_gen,
+// pi_too_old, and manifest_stamp are unchanged, and must invalidate when any of them move.
 @(test)
 pi_reload_extras_caches_across_frames :: proc(t: ^testing.T) {
 	saved_frames := core.app_frames_called
 	saved_gen := core.settings_gen
+	saved_ver := state.reload.pi_version
 	defer {
 		core.app_frames_called = saved_frames
 		core.settings_gen = saved_gen
+		state.reload.pi_version = saved_ver
+		core.pi_integration_forget()
 	}
 	core.app_frames_called = 100
 	core.settings_gen += 1
+	state.reload.pi_version = "1.5.0"
 	before := core.pi_reload_extras_scans
 	v1 := core.pi_reload_extras()
 	testing.expect_value(t, core.pi_reload_extras_scans, before + 1)
@@ -530,7 +535,52 @@ pi_reload_extras_caches_across_frames :: proc(t: ^testing.T) {
 		testing.expect_value(t, core.pi_reload_extras(), v1)
 	}
 	testing.expect_value(t, core.pi_reload_extras_scans, before + 1)
+	// settings_gen bump invalidates cache.
 	core.settings_gen += 1
 	_ = core.pi_reload_extras()
 	testing.expect_value(t, core.pi_reload_extras_scans, before + 2)
+	// pi_too_old() flip invalidates cache even without settings_gen bump.
+	state.reload.pi_version = "1.0.0"
+	_ = core.pi_reload_extras()
+	testing.expect_value(t, core.pi_reload_extras_scans, before + 3)
+	// pi_integration_forget() invalidates cache even without settings_gen bump.
+	core.pi_integration_forget()
+	_ = core.pi_reload_extras()
+	testing.expect_value(t, core.pi_reload_extras_scans, before + 4)
+}
+
+// git_toplevel_fast must reject stray empty .git dirs and non-gitdir .git files (walking
+// up to the enclosing real repo), accept nested real repos and valid gitfiles, and fall back
+// to git_toplevel when GIT_DIR is set.
+@(test)
+git_toplevel_fast_edge_cases :: proc(t: ^testing.T) {
+	base := fmt.tprintf("/tmp/deckhand-gitfast-%d", os.get_pid())
+	os.remove_all(base)
+	defer os.remove_all(base)
+	outer := fmt.tprintf("%s/outer", base)
+	stray_dir := fmt.tprintf("%s/stray_dir", outer)
+	stray_file := fmt.tprintf("%s/stray_file", outer)
+	nested := fmt.tprintf("%s/nested", outer)
+	worktree := fmt.tprintf("%s/wt", outer)
+	for d in ([]string{
+		base, outer, fmt.tprintf("%s/.git", outer),
+		stray_dir, fmt.tprintf("%s/.git", stray_dir),
+		stray_file,
+		nested, fmt.tprintf("%s/.git", nested),
+		worktree,
+	}) {
+		testing.expect(t, os.make_directory(d) == nil)
+	}
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/.git/HEAD", outer), transmute([]u8)string("ref: refs/heads/main\n")) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/.git", stray_file), transmute([]u8)string("not a gitdir pointer\n")) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/.git/HEAD", nested), transmute([]u8)string("ref: refs/heads/main\n")) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/.git", worktree), transmute([]u8)string("gitdir: /tmp/somewhere\n")) == nil)
+
+	real_outer := core.fs_real(outer)
+	real_nested := core.fs_real(nested)
+	real_wt := core.fs_real(worktree)
+	testing.expect_value(t, core.git_toplevel_fast(stray_dir), real_outer)
+	testing.expect_value(t, core.git_toplevel_fast(stray_file), real_outer)
+	testing.expect_value(t, core.git_toplevel_fast(nested), real_nested)
+	testing.expect_value(t, core.git_toplevel_fast(worktree), real_wt)
 }

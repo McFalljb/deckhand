@@ -3665,3 +3665,177 @@ ui_bridge_watch_stat_stamp_and_lazy_views :: proc(t: ^testing.T) {
 	testing.expect(t, ui_bridge_sync_views(&b, &s))
 	testing.expect(t, uilua.host_selector_used(&b.host, "library"))
 }
+
+// Production-path lazy selector tests (no hand-installed on_view_miss):
+// 1) A width-class change mounts a deferred-selector reader and the SAME shown frame has fresh data.
+// 2) A local intent mounts a deferred-selector reader and the next sync/frame has fresh data.
+@(test)
+ui_bridge_lazy_width_and_local_intent :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := fmt.tprintf("/tmp/deckhand-lazy-%d", os.get_pid())
+	os.remove_all(dir)
+	defer os.remove_all(dir)
+	for sub in ([]string{"", "/ui", "/ui/overrides", "/ui/components"}) {
+		testing.expect(t, os.make_directory(fmt.tprintf("%s%s", dir, sub)) == nil)
+	}
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/ui/overrides/deckhand.root.lua", dir), transmute([]u8)string(`
+return ui.component{
+	id = "deckhand.root",
+	select = function(v)
+		local c = v.client or {}
+		return { narrow = c.width_class == "narrow" }
+	end,
+	state = { schema = 1, defaults = { open = false } },
+	intents = {
+		toggle = function(st) st.open = not st.open end,
+	},
+	render = function(p, st)
+		local show = st.open or p.narrow
+		return ui.column{
+			key = "root",
+			ui.button{ key = "open_btn", "Open", on_press = ui.intent("toggle") },
+			show and ui.use("user.lazy_panel", { key = "lazy" }) or false,
+		}
+	end,
+}
+`)) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/ui/components/lazy_panel.lua", dir), transmute([]u8)string(`
+return ui.component{
+	id = "user.lazy_panel",
+	select = function(v)
+		local s = v.settings or {}
+		return { theme = s.theme or "none" }
+	end,
+	render = function(p)
+		return ui.column{ key = "wrap", ui.text{ key = "theme_val", p.theme } }
+	end,
+}
+`)) == nil)
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, data_dir = dir, profile = uilua.PROFILE_DESKTOP})) do return
+	defer ui_bridge_destroy(&b)
+	s: core.State
+	s.version = 1
+	s.settings.theme = .Graphite
+	uilua.host_set_width(&b.host, 1400) // wide: lazy_panel is unmounted
+	ui_bridge_sync_views(&b, &s)
+	testing.expect(t, !uilua.host_selector_used(&b.host, "settings"), "settings starts unmounted")
+
+	// Mutate settings while unmounted, sync (settings stays deferred), then switch width_class -> compact.
+	s.settings.theme = .Warm
+	s.version += 1
+	ui_bridge_sync_views(&b, &s)
+	testing.expect(t, !uilua.host_selector_used(&b.host, "settings"), "settings still deferred")
+
+	// Width-class change mounts lazy_panel; the VERY SAME sync/frame must show fresh "warm".
+	testing.expect(t, uilua.host_set_width(&b.host, 500))
+	testing.expect(t, ui_bridge_sync_views(&b, &s))
+	proof_frame(t, &b, "compact mounts lazy_panel")
+	n := proof_find(ui_bridge_tree(&b), "theme_val")
+	if testing.expect(t, n != 0, "lazy_panel mounted on compact") {
+		testing.expect_value(t, uiir.str_get(ui_bridge_tree(&b), ui_bridge_tree(&b).nodes[n].text), "warm")
+	}
+
+	// Switch back to wide (unmounts lazy_panel), mutate settings again, sync (deferred again).
+	testing.expect(t, uilua.host_set_width(&b.host, 1400))
+	s.settings.theme = .Ghostty
+	s.version += 1
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "wide unmounts lazy_panel")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "theme_val") == 0)
+
+	// Local intent opens lazy_panel without bumping s.version; next sync/frame shows fresh "ghostty".
+	testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "open_btn")))
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "local intent mounts lazy_panel")
+	n2 := proof_find(ui_bridge_tree(&b), "theme_val")
+	if testing.expect(t, n2 != 0, "lazy_panel mounted by local intent") {
+		testing.expect_value(t, uiir.str_get(ui_bridge_tree(&b), ui_bridge_tree(&b).nodes[n2].text), "ghostty")
+	}
+}
+
+// Dispatch skip must only fire when THIS event bumped state.version or ui_bridge_window_gen,
+// not when background state moved before the event. Two local events while background state
+// moves must route the second event against the post-first-event tree.
+@(test)
+ui_bridge_dispatch_skip_only_on_own_mutation :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := fmt.tprintf("/tmp/deckhand-skip-%d", os.get_pid())
+	os.remove_all(dir)
+	defer os.remove_all(dir)
+	for sub in ([]string{"", "/ui", "/ui/overrides"}) {
+		testing.expect(t, os.make_directory(fmt.tprintf("%s%s", dir, sub)) == nil)
+	}
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/ui/overrides/deckhand.root.lua", dir), transmute([]u8)string(`
+return ui.component{
+	id = "deckhand.root",
+	state = { schema = 1, defaults = { step = 1 } },
+	intents = {
+		next = function(st) st.step = st.step + 1 end,
+	},
+	render = function(_, st)
+		return ui.column{
+			key = "root",
+			ui.button{ key = "step_" .. tostring(st.step), tostring(st.step), on_press = ui.intent("next") },
+		}
+	end,
+}
+`)) == nil)
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, data_dir = dir, profile = uilua.PROFILE_DESKTOP})) do return
+	defer ui_bridge_destroy(&b)
+	old_live := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old_live
+	ui_bridge_sync_views(&b, state)
+	proof_frame(t, &b, "initial")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "step_1") != 0)
+	gen0 := b.host.profiles[b.cfg.profile].gen
+
+	// Background state moves BEFORE the local event (this event does NOT bump state.version).
+	state.version += 1
+	testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "step_1")))
+	// Dispatch must NOT have skipped host_update: tree must already be on step_2 (intent_gen advanced).
+	testing.expect(t, b.host.profiles[b.cfg.profile].gen > gen0, "local intent must compose even when background state.version moved")
+	testing.expect(t, b.intent_gen == b.host.profiles[b.cfg.profile].gen, "intent_gen tracks post-first-event tree")
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "step_2") != 0, "second event sees step_2")
+}
+
+// ui_bridge_watch calls mods_of() once per watch tick and does not advance pkg_stamp when a
+// package read reports an error (so transient read errors retry on the next watch tick).
+@(test)
+ui_bridge_watch_mods_once_and_error_retry :: proc(t: ^testing.T) {
+	@(static) mods_calls: int
+	mods_calls = 0
+	mods_cb :: proc() -> []UI_Bridge_Mod {
+		mods_calls += 1
+		return nil
+	}
+	data := fmt.tprintf("/tmp/deckhand-watcherr-%d", os.get_pid())
+	os.remove_all(data)
+	defer os.remove_all(data)
+	for sub in ([]string{"", "/ui", "/ui/components"}) {
+		testing.expect(t, os.make_directory(fmt.tprintf("%s%s", data, sub)) == nil)
+	}
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = #directory + "/../ui", data_dir = data, profile = uilua.PROFILE_DESKTOP, mods_of = mods_cb})) do return
+	defer ui_bridge_destroy(&b)
+
+	// Unchanged watch tick calls mods_of() exactly once.
+	mods_calls = 0
+	later := time.tick_add(b.watch_at, UI_BRIDGE_WATCH + time.Millisecond)
+	testing.expect(t, !ui_bridge_watch(&b, later))
+	testing.expect_value(t, mods_calls, 1)
+
+	// Introduce a symlink under user ui/components (causes package_read_user error).
+	bad := fmt.tprintf("%s/ui/components/evil.lua", data)
+	posix.symlink("/etc/hosts", strings.clone_to_cstring(bad, context.temp_allocator))
+	reads0 := b.counters.pkg_reads
+	later = time.tick_add(later, UI_BRIDGE_WATCH + time.Millisecond)
+	_ = ui_bridge_watch(&b, later)
+	testing.expect_value(t, b.counters.pkg_reads, reads0 + 1)
+	// Because package read errored, pkg_stamp must NOT have advanced: next watch tick must retry!
+	later = time.tick_add(later, UI_BRIDGE_WATCH + time.Millisecond)
+	_ = ui_bridge_watch(&b, later)
+	testing.expect_value(t, b.counters.pkg_reads, reads0 + 2)
+}

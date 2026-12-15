@@ -151,6 +151,7 @@ UI_Host_Bridge :: struct {
 	synced:      u64, // the State.version the views were last projected from (0: never)
 	synced_cp, synced_ledger, synced_editor, synced_syntax: u64,
 	synced_centre: core.Pane_Centre,
+	synced_width: string,
 	files_at: time.Tick,
 	changes_menu_session: u64,
 	changes_menu_count: Maybe(int),
@@ -293,38 +294,50 @@ ui_bridge_winners_save :: proc(b: ^UI_Host_Bridge) -> bool {
 // diagnostic: the rest still loads). A bundled package that does not read is an empty package:
 // host_reload refuses it and the recovery tree shows.
 ui_bridge_package :: proc(b: ^UI_Host_Bridge) -> (pkg: uilua.Package) {
+	pkg, _ = ui_bridge_package_read(b, nil, false)
+	return
+}
+
+@(private = "file")
+ui_bridge_package_read :: proc(b: ^UI_Host_Bridge, mods_in: []UI_Bridge_Mod, has_mods: bool) -> (pkg: uilua.Package, read_err: bool) {
 	if b.cfg.ui_dir == "" {
 		uilua.host_diag(&b.host.diags, uilua.BUNDLED_PROVIDER, "", "", 0, uilua.DIAG_ERROR, "no bundled ui/ folder")
-		return
+		return {}, true
 	}
 	if err := uilua.package_read_bundled(&pkg, b.cfg.ui_dir); err != "" {
 		uilua.host_diag(&b.host.diags, uilua.BUNDLED_PROVIDER, "", "", 0, uilua.DIAG_ERROR, fmt.tprintf("the bundled package does not read: %s", err))
 		uilua.package_destroy(&pkg)
-		return {}
+		return {}, true
 	}
-	extra :: proc(b: ^UI_Host_Bridge, pkg: ^uilua.Package, what: string, read: proc(p: ^uilua.Package, a, b: string) -> string, x, y: string) {
+	extra :: proc(b: ^UI_Host_Bridge, pkg: ^uilua.Package, what: string, read: proc(p: ^uilua.Package, a, b: string) -> string, x, y: string) -> bool {
 		cand := uilua.package_clone(pkg)
 		if err := read(&cand, x, y); err != "" {
 			uilua.host_diag(&b.host.diags, what, "", "", 0, uilua.DIAG_ERROR, fmt.tprintf("%s: left out: %s", what, err))
 			uilua.package_destroy(&cand)
-			return
+			return false
 		}
 		uilua.package_destroy(pkg)
 		pkg^ = cand
+		return true
 	}
 	if b.cfg.data_dir != "" {
-		extra(b, &pkg, uilua.USER_PROVIDER, proc(p: ^uilua.Package, dir, _: string) -> string {return uilua.package_read_user(p, dir)}, b.cfg.data_dir, "")
+		if !extra(b, &pkg, uilua.USER_PROVIDER, proc(p: ^uilua.Package, dir, _: string) -> string {return uilua.package_read_user(p, dir)}, b.cfg.data_dir, "") {
+			read_err = true
+		}
 	}
 	// the running mods now: their approved files, their approved caps for their dispatches
 	for k in b.mod_caps do delete(k)
 	clear(&b.mod_caps)
-	if b.cfg.mods_of != nil do for m in b.cfg.mods_of() {
+	mods := mods_in
+	if !has_mods && b.cfg.mods_of != nil do mods = b.cfg.mods_of()
+	for m in mods {
 		if m.id in b.mod_caps do continue
 		b.mod_caps[strings.clone(m.id)] = m.caps
 		cand := uilua.package_clone(&pkg)
 		if err := uilua.package_add_mod(&cand, m.id, m.files); err != "" {
 			uilua.host_diag(&b.host.diags, m.id, "", "", 0, uilua.DIAG_ERROR, fmt.tprintf("%s: left out: %s", m.id, err))
 			uilua.package_destroy(&cand)
+			read_err = true
 			continue
 		}
 		uilua.package_destroy(&pkg)
@@ -335,21 +348,22 @@ ui_bridge_package :: proc(b: ^UI_Host_Bridge) -> (pkg: uilua.Package) {
 
 // Loads the package again (resilient: uilua.host_load). True: a new generation committed.
 ui_bridge_reload :: proc(b: ^UI_Host_Bridge) -> bool {
-	b.pkg_stamp = ui_bridge_pkg_stamp(b)
+	mods := b.cfg.mods_of != nil ? b.cfg.mods_of() : nil
+	stamp := ui_bridge_pkg_stamp(b, mods)
 	b.counters.pkg_reads += 1
-	pkg := ui_bridge_package(b)
+	pkg, read_err := ui_bridge_package_read(b, mods, true)
 	defer uilua.package_destroy(&pkg)
+	b.pkg_stamp = read_err ? 0 : stamp
 	return ui_bridge_reload_pkg(b, &pkg)
 }
 
 // Stat-only stamp of the package's files and running mods: avoids reading and SHA-256
 // hashing every Lua file on the frame thread when nothing on disk changed.
 @(private = "file")
-ui_bridge_pkg_stamp :: proc(b: ^UI_Host_Bridge) -> u64 {
+ui_bridge_pkg_stamp :: proc(b: ^UI_Host_Bridge, mods: []UI_Bridge_Mod) -> u64 {
 	h := core.ui_package_dir_stamp(b.cfg.ui_dir, b.cfg.data_dir)
 	mix :: proc(h: ^u64, v: u64) {h^ = (h^ ~ v) * 0x100000001b3}
-	if b.cfg.mods_of != nil {
-		mods := b.cfg.mods_of()
+	if len(mods) > 0 {
 		mix(&h, u64(len(mods)))
 		for m in mods {
 			mix(&h, core.ui_view_hash(m.id))
@@ -389,25 +403,34 @@ ui_bridge_watch :: proc(b: ^UI_Host_Bridge, now := time.Tick{}) -> bool {
 	if now == {} do now = time.tick_now()
 	if !b.reload_want && time.tick_diff(b.watch_at, now) < UI_BRIDGE_WATCH do return false
 	b.watch_at = now
-	stamp := ui_bridge_pkg_stamp(b)
+	mods := b.cfg.mods_of != nil ? b.cfg.mods_of() : nil
+	stamp := ui_bridge_pkg_stamp(b, mods)
 	if !b.reload_want && stamp == b.pkg_stamp {
 		// Keep mod_caps in sync with the running approved mods even without re-reading files.
 		if b.cfg.mods_of != nil {
 			for k in b.mod_caps do delete(k)
 			clear(&b.mod_caps)
-			for m in b.cfg.mods_of() {
+			for m in mods {
 				if m.id not_in b.mod_caps do b.mod_caps[strings.clone(m.id)] = m.caps
 			}
 		}
 		return false
 	}
-	b.pkg_stamp = stamp
 	b.counters.pkg_reads += 1
-	pkg := ui_bridge_package(b)
+	pkg, read_err := ui_bridge_package_read(b, mods, true)
 	defer uilua.package_destroy(&pkg)
+	if !read_err do b.pkg_stamp = stamp
 	if !b.reload_want && pkg.hash == b.pkg_hash do return false
 	ui_bridge_reload_pkg(b, &pkg)
 	return true
+}
+
+@(private = "file")
+ui_bridge_any_stale_used :: proc(b: ^UI_Host_Bridge) -> bool {
+	for sel, idx in core.UI_VIEW_SELECTORS {
+		if b.stale_views[idx] && uilua.host_selector_used(&b.host, sel) do return true
+	}
+	return false
 }
 
 job_form_validation_due :: proc(b: ^UI_Host_Bridge) -> bool {
@@ -448,15 +471,9 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	// make the next core change (e.g. opening a folder) look unchanged.
 	if core.ui_library_poll(&b.library) do ui_bridge_window_gen += 1
 	// nothing changed since (a frame with no command): no projection at all, unless a local
-	// intent just mounted a component whose selector was deferred while unmounted.
-	any_stale_used := false
-	for sel, idx in core.UI_VIEW_SELECTORS {
-		if b.stale_views[idx] && uilua.host_selector_used(&b.host, sel) {
-			any_stale_used = true
-			break
-		}
-	}
-	unchanged := !any_stale_used && cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre
+	// intent or width-class change mounted a component whose selector was deferred while unmounted.
+	any_stale_used := ui_bridge_any_stale_used(b)
+	unchanged := !any_stale_used && cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre && b.synced_width == b.host.width_class
 	// Link drops and mirrored tabs change the replica without a local command (State.version).
 	machines := len(s.machines) > 0 ? client.state_gen : u64(0)
 	unchanged = unchanged && b.synced_machines == machines
@@ -487,10 +504,13 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		else do b.view_hashes[strings.clone(sel)] = hash
 		b.counters.view_pushes += 1
 	}
+	quick_updated := false
 	if quick_changed && unchanged {
 		win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial)
 		push_view(b, "window", win, core.ui_view_hash(win))
-		return uilua.host_update(&b.host)[b.cfg.profile]
+		quick_updated = uilua.host_update(&b.host)[b.cfg.profile]
+		if !ui_bridge_any_stale_used(b) do return quick_updated
+		unchanged = false
 	}
 	cp := cp
 	local: core.Ui_Control_Plane
@@ -555,6 +575,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	b.synced = s.version
 	b.synced_machines = machines
 	b.synced_centre = core.pane_centre
+	b.synced_width = b.host.width_class
 	b.synced_window = ui_bridge_window_gen
 	ui_bridge_sync_look(b, s)
 	scope := core.Ui_View_Scope{cache = &b.views, timed = timed, library = &b.library, web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
@@ -563,11 +584,18 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		text, hash := core.ui_view_json(s, "files", scope, cp)
 		b.counters.views_projected += 1
 		push_view(b, "files", text, hash)
+		// No on_view_miss here: files_only built a partial cp (no control-plane tools/settings/atlas).
+		// If this update mounts a deferred-selector reader, re-run as a full sync with a complete cp.
+		updated := uilua.host_update(&b.host)[b.cfg.profile]
+		if ui_bridge_any_stale_used(b) {
+			return ui_bridge_sync_views(b, s, nil, timed) || updated || quick_updated
+		}
+		return updated || quick_updated
 	} else {
 		if !scope.web && len(s.usage) > 0 do scope.usage_as_of = time.to_unix_seconds(time.now())
 		for sel, idx in core.UI_VIEW_SELECTORS {
 			if sel == "client" || sel == "actions" do continue // the window supplies these itself
-			if b.cfg.run == nil && !uilua.host_selector_used(&b.host, sel) {
+			if !uilua.host_selector_used(&b.host, sel) {
 				b.stale_views[idx] = true
 				continue
 			}
@@ -612,7 +640,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		b.host.on_view_miss = nil
 		b.host.view_miss_ud = nil
 	}
-	return uilua.host_update(&b.host)[b.cfg.profile]
+	return uilua.host_update(&b.host)[b.cfg.profile] || quick_updated
 }
 
 @(private = "file")
@@ -1472,14 +1500,16 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 		pr := &b.host.profiles[b.cfg.profile]
 		pkg := b.host.cur
 		local := ev.kind == .Intent && ev.gen == pr.gen && (ev.gen == b.shown_gen || ev.gen == b.intent_gen)
+		ver0 := state.version
+		wgen0 := ui_bridge_window_gen
 		hok, herr := uilua.host_event(&b.host, b.cfg.profile, ev.node, uiir.EVENT_NAMES[ev.event], args, ev.gen, local_drop)
 		ui_bridge_effects(b, ev.provider, ev.trust, ev.node)
-		// When an intent dispatched a core command on the live bridge (bumping state.version
-		// or ui_bridge_window_gen) and no further events are queued, skip the intermediate
-		// compose here: ui_bridge_sync_views in this frame's layout pass will push the
-		// updated views and compose once. Otherwise update now so queued local keyboard
-		// intents see the latest local state (b.intent_gen).
-		if !(b == ui_bridge_live && b.cfg.run == nil && len(b.pending) == 0 && b.synced != 0 && (b.synced != state.version || b.synced_window != ui_bridge_window_gen)) {
+		// When this event itself bumped state.version or ui_bridge_window_gen on the live
+		// bridge and no further events are queued, skip the intermediate compose here:
+		// ui_bridge_sync_views in this frame's layout pass will push the updated views and
+		// compose once. Otherwise update now so queued local keyboard intents see the latest
+		// local state (b.intent_gen).
+		if !(b == ui_bridge_live && len(b.pending) == 0 && (state.version != ver0 || ui_bridge_window_gen != wgen0)) {
 			uilua.host_update(&b.host)
 			if hok && local && pkg == b.host.cur do b.intent_gen = pr.gen
 		}
@@ -2400,7 +2430,10 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_bridge_search_step(&b.search)
 	ui_bridge_copies_step(b)
 	resized := uilua.host_set_width(&b.host, int(w / px(1) / max(1, font_config.ui_pt / 13)))
-	if !ui_bridge_sync_views(b, state) && resized do uilua.host_update(&b.host)
+	if !ui_bridge_sync_views(b, state) && resized {
+		uilua.host_update(&b.host)
+		if ui_bridge_any_stale_used(b) do ui_bridge_sync_views(b, state)
+	}
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all

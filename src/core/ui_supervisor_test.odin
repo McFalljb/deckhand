@@ -1647,4 +1647,71 @@ ui_supervisor_poll_fds_and_package_stamp :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(f, "return 123456"))
 	s3 := ui_package_dir_stamp(dir, "")
 	testing.expect(t, s3 != s1, "stamp moves when a package file changes")
+
+	// Same-size, same-second rewrite (preserving mtime) still moves the stamp via st_ctim.
+	f_cs := strings.clone_to_cstring(f, context.temp_allocator)
+	st_before: posix.stat_t
+	if testing.expect(t, posix.lstat(f_cs, &st_before) == .OK) {
+		testing.expect(t, tk_write(f, "return 654321")) // exact same byte length
+		times := [2]posix.timespec{st_before.st_atim, st_before.st_mtim}
+		// Restore exact mtime (which itself updates st_ctim on POSIX/APFS).
+		testing.expect(t, posix.utimensat(posix.AT_FDCWD, f_cs, &times, {}) == .OK)
+		s4 := ui_package_dir_stamp(dir, "")
+		testing.expect(t, s4 != s3, "same-size, same-mtime rewrite still moves stamp via st_ctim")
+	}
+}
+
+// ui_supervisor_read must flush updated views to ui_sup.wbuf immediately after a ui.effect
+// (no waiting for the next ui_supervisor_tick), and must stop+reap on stdout EOF so poll
+// never spins on POLLHUP.
+@(test)
+ui_supervisor_effect_flushes_delta_and_eof_stops :: proc(t: ^testing.T) {
+	saved_sup := ui_sup
+	saved_state := state
+	defer {
+		ui_sup = saved_sup
+		state = saved_state
+	}
+	defer uist_free()
+
+	// Part 1: fake host emits a ui.effect toggling left_tab -> files, then stays open.
+	out := fmt.tprintf("/tmp/deckhand-uisup-%d-eff.txt", posix.getpid())
+	defer os.remove(out)
+	_, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	viewport_test_device("eff-flush")
+	client := ui_supervisor_client_id()
+	eff_line := fmt.tprintf(`{{"v":1,"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"set_left_tab","args":{{"tab":"files"}}}}}}]}}`, client)
+	bin := uist_fake(fmt.tprintf("printf '*\\t%%s\\n' '%s'; exec cat > '%s'", eff_line, out))
+	defer os.remove(bin)
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	ui_sup.owner = viewport_live
+	ui_sup.subscribers[strings.clone(client)] = true
+	ui_sup.events[1] = {serial = window_link_serial(), provider = strings.clone("deckhand"), trust = .Bundled}
+	state.layout.left_tab = .Sessions
+	// Wait until the effect line is readable on stdout, then run ui_supervisor_read() alone.
+	pfd := [1]posix.pollfd{{fd = ui_sup.stdout_fd, events = {.IN}}}
+	testing.expect(t, posix.poll(&pfd[0], 1, 2000) > 0, "effect line arrived")
+	ui_supervisor_read()
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	// Views delta must already have been written (to stdin or queued in wbuf) without calling ui_supervisor_tick.
+	got := uist_input(out, `"type":"view.`)
+	testing.expect(t, strings.contains(got, `"type":"view.`), "ui_supervisor_read flushes view.full/view.delta immediately after ui.effect")
+
+	// Part 2: fake host exits immediately (stdout EOF). ui_supervisor_read must stop it and drop stdout_fd.
+	ui_supervisor_stop()
+	bin_eof := uist_fake("exit 0")
+	defer os.remove(bin_eof)
+	ui_sup.bin_override = bin_eof
+	if err := ui_supervisor_start(); err != "" {testing.expectf(t, false, "starts: %s", err); return}
+	pfd = {{fd = ui_sup.stdout_fd, events = {.IN}}}
+	testing.expect(t, posix.poll(&pfd[0], 1, 2000) > 0, "EOF arrived")
+	ui_supervisor_read()
+	testing.expect(t, !ui_supervisor_running(), "stdout EOF stops the host")
+	testing.expect_value(t, ui_sup.stdout_fd, posix.FD(-1))
+	testing.expect_value(t, ui_sup.last_reset, "host_restart")
+	pfds: [4]posix.pollfd
+	testing.expect_value(t, ui_supervisor_poll_fds(pfds[:]), 0)
 }

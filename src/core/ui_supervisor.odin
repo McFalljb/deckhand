@@ -312,61 +312,70 @@ ui_supervisor_package_moved :: proc(now := time.Tick{}) -> bool {
 	return key != ui_sup.cfg_hash
 }
 
+// Mixes a string into an FNV-1a stamp with a 0xff separator.
+@(private = "file")
+ui_stamp_mix :: proc(h: ^u64, s: string) {
+	for i in 0 ..< len(s) do h^ = (h^ ~ u64(s[i])) * 0x100000001b3
+	h^ = (h^ ~ 0xff) * 0x100000001b3
+}
+
+// Mixes lstat metadata (mode, size, mtime, ctime, inode) into h; true when path is a directory.
+// Including st_ctim catches same-size, same-second in-place rewrites on coarse-mtime filesystems.
+@(private = "file")
+ui_stamp_stat :: proc(h: ^u64, path: string) -> (dir: bool) {
+	st: posix.stat_t
+	if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
+		ui_stamp_mix(h, "-")
+		return false
+	}
+	ui_stamp_mix(h, fmt.tprintf("%v:%v:%v:%v:%v:%v:%v", st.st_mode, i64(st.st_size), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), i64(st.st_ctim.tv_sec), i64(st.st_ctim.tv_nsec), u64(st.st_ino)))
+	return posix.S_ISDIR(st.st_mode) // lstat: a link is never a folder here
+}
+
+// Walks dir up to MOD_UI_DEPTH_MAX + 1, mixing sorted entry names and lstat metadata into h.
+ui_stamp_walk :: proc(h: ^u64, dir: string, depth: int) {
+	if depth > MOD_UI_DEPTH_MAX + 1 do return
+	fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+	if fd < 0 {
+		ui_stamp_mix(h, "-")
+		return
+	}
+	d := posix.fdopendir(fd)
+	if d == nil {
+		posix.close(fd)
+		return
+	}
+	defer posix.closedir(d)
+	names := make([dynamic]string, context.temp_allocator)
+	for {
+		e := posix.readdir(d)
+		if e == nil do break
+		name := strings.clone(string(cstring(raw_data(e.d_name[:]))), context.temp_allocator)
+		if name != "." && name != ".." do append(&names, name)
+	}
+	slice.sort(names[:])
+	for name in names {
+		child := fmt.tprintf("%s/%s", dir, name)
+		ui_stamp_mix(h, name)
+		if ui_stamp_stat(h, child) do ui_stamp_walk(h, child, depth + 1)
+	}
+}
+
 // Stat-only stamp of the bundled ui/ folder and <data_dir>/ui/{overrides,components,winners.json}:
-// each entry's name, mode, size, mtime and inode (lstat, no file reads or hashing).
+// each entry's name, mode, size, mtime, ctime and inode (lstat, no file reads or hashing).
 // Shared by ui_supervisor_stamp and the window bridge's ui_bridge_watch.
 ui_package_dir_stamp :: proc(root, data: string) -> u64 {
 	h := u64(0xcbf29ce484222325)
-	mix :: proc(h: ^u64, s: string) {
-		for i in 0 ..< len(s) do h^ = (h^ ~ u64(s[i])) * 0x100000001b3
-		h^ = (h^ ~ 0xff) * 0x100000001b3
-	}
-	stat_mix :: proc(h: ^u64, path: string) -> (dir: bool) {
-		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
-			mix(h, "-")
-			return false
-		}
-		mix(h, fmt.tprintf("%v:%v:%v:%v:%v", st.st_mode, i64(st.st_size), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), u64(st.st_ino)))
-		return posix.S_ISDIR(st.st_mode) // lstat: a link is never a folder here
-	}
-	walk :: proc(h: ^u64, dir: string, depth: int) {
-		if depth > MOD_UI_DEPTH_MAX + 1 do return
-		fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-		if fd < 0 {
-			mix(h, "-")
-			return
-		}
-		d := posix.fdopendir(fd)
-		if d == nil {
-			posix.close(fd)
-			return
-		}
-		defer posix.closedir(d)
-		names := make([dynamic]string, context.temp_allocator)
-		for {
-			e := posix.readdir(d)
-			if e == nil do break
-			name := strings.clone(string(cstring(raw_data(e.d_name[:]))), context.temp_allocator)
-			if name != "." && name != ".." do append(&names, name)
-		}
-		slice.sort(names[:])
-		for name in names {
-			child := fmt.tprintf("%s/%s", dir, name)
-			mix(h, name)
-			if stat_mix(h, child) do walk(h, child, depth + 1)
-		}
-	}
-	mix(&h, root)
-	mix(&h, data)
-	if root != "" do walk(&h, root, 0)
+	ui_stamp_mix(&h, root)
+	ui_stamp_mix(&h, data)
+	if root != "" do ui_stamp_walk(&h, root, 0)
 	if data != "" {
 		d := strings.trim_right(data, "/")
 		for sub in ([]string{"overrides", "components"}) {
-			stat_mix(&h, fmt.tprintf("%s/ui/%s", d, sub))
-			walk(&h, fmt.tprintf("%s/ui/%s", d, sub), 1)
+			ui_stamp_stat(&h, fmt.tprintf("%s/ui/%s", d, sub))
+			ui_stamp_walk(&h, fmt.tprintf("%s/ui/%s", d, sub), 1)
 		}
-		stat_mix(&h, fmt.tprintf("%s/ui/winners.json", d))
+		ui_stamp_stat(&h, fmt.tprintf("%s/ui/winners.json", d))
 	}
 	return h
 }
@@ -378,46 +387,6 @@ ui_supervisor_stamp :: proc() -> u64 {
 	root := ui_host_ui_dir_find()
 	data := ui_sup.data_override != "" ? ui_sup.data_override : home_root
 	h := ui_package_dir_stamp(root, data)
-	mix :: proc(h: ^u64, s: string) {
-		for i in 0 ..< len(s) do h^ = (h^ ~ u64(s[i])) * 0x100000001b3
-		h^ = (h^ ~ 0xff) * 0x100000001b3
-	}
-	stat_mix :: proc(h: ^u64, path: string) -> (dir: bool) {
-		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
-			mix(h, "-")
-			return false
-		}
-		mix(h, fmt.tprintf("%v:%v:%v:%v:%v", st.st_mode, i64(st.st_size), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), u64(st.st_ino)))
-		return posix.S_ISDIR(st.st_mode)
-	}
-	walk :: proc(h: ^u64, dir: string, depth: int) {
-		if depth > MOD_UI_DEPTH_MAX + 1 do return
-		fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
-		if fd < 0 {
-			mix(h, "-")
-			return
-		}
-		d := posix.fdopendir(fd)
-		if d == nil {
-			posix.close(fd)
-			return
-		}
-		defer posix.closedir(d)
-		names := make([dynamic]string, context.temp_allocator)
-		for {
-			e := posix.readdir(d)
-			if e == nil do break
-			name := strings.clone(string(cstring(raw_data(e.d_name[:]))), context.temp_allocator)
-			if name != "." && name != ".." do append(&names, name)
-		}
-		slice.sort(names[:])
-		for name in names {
-			child := fmt.tprintf("%s/%s", dir, name)
-			mix(h, name)
-			if stat_mix(h, child) do walk(h, child, depth + 1)
-		}
-	}
 	if mod_host.init {
 		ids := make([dynamic]string, context.temp_allocator)
 		for id in mod_host.mods do append(&ids, id)
@@ -426,9 +395,9 @@ ui_supervisor_stamp :: proc() -> u64 {
 		for id in ids {
 			r := mod_host.mods[id]
 			runs := mod_should_run(r) && !r.drift
-			mix(&h, id)
-			mix(&h, runs ? r.approved.hash : "-")
-			if runs && mods != "" do walk(&h, fmt.tprintf("%s/%s", mods, id), 0)
+			ui_stamp_mix(&h, id)
+			ui_stamp_mix(&h, runs ? r.approved.hash : "-")
+			if runs && mods != "" do ui_stamp_walk(&h, fmt.tprintf("%s/%s", mods, id), 0)
 		}
 	}
 	return h
@@ -1103,7 +1072,12 @@ ui_supervisor_read :: proc() {
 			if e == .EINTR do continue
 			break
 		}
-		if n == 0 do break
+		if n == 0 {
+			// EOF on stdout means the host closed its pipe / is gone: drop the fd and stop
+			// so serve_loop never spins on POLLHUP while waiting for waitpid.
+			ui_supervisor_stop("host_restart")
+			return
+		}
 		append(&ui_sup.rbuf, ..chunk[:n])
 		// the complete lines first: the limit is each line's (and the unterminated tail's), never
 		// the sum of lines read in one drain

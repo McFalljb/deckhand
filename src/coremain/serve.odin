@@ -268,6 +268,20 @@ serve_platform :: proc() -> bool {
 	return true
 }
 
+// Builds the pollfd set for serve_loop: wake pipe, window link, ui-host pipes
+// (before machine links so a full machine set cannot crowd out the ui-host), then machines.
+serve_poll_build :: proc(pfd: []posix.pollfd, wake_r: posix.FD) -> int {
+	pfd[0] = {fd = wake_r, events = {.IN}}
+	n := 1
+	if fd, out := core.window_link_fd(); fd >= 0 {
+		pfd[1] = {fd = fd, events = out ? {.IN, .OUT} : {.IN}}
+		n = 2
+	}
+	n += core.ui_supervisor_poll_fds(pfd[n:])
+	n += core.machines_poll_fds(pfd[n:])
+	return n
+}
+
 @(private = "file")
 serve_loop :: proc() {
 	pfd: [4 + 32]posix.pollfd // wake pipe, window link, ui-host pipes, machines' links (machines_poll_fds)
@@ -276,14 +290,7 @@ serve_loop :: proc() {
 		timeout := -1
 		if loop.every > 0 do timeout = max(0, int(time.duration_milliseconds(time.tick_diff(time.tick_now(), loop.next_fire))) + 1)
 		before := terms_bytes_in()
-		pfd[0] = {fd = loop.wake_r, events = {.IN}}
-		n := 1
-		if fd, out := core.window_link_fd(); fd >= 0 {
-			pfd[1] = {fd = fd, events = out ? {.IN, .OUT} : {.IN}}
-			n = 2
-		}
-		n += core.machines_poll_fds(pfd[n:])
-		n += core.ui_supervisor_poll_fds(pfd[n:])
+		n := serve_poll_build(pfd[:], loop.wake_r)
 		if at, ok := core.term_stream_retry_at(); ok { // a window's snapshot backs off: try it when due
 			ms := max(0, int(time.duration_milliseconds(time.tick_diff(time.tick_now(), at))) + 1)
 			timeout = timeout < 0 ? ms : min(timeout, ms)

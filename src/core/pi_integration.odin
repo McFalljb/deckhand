@@ -228,6 +228,7 @@ pi_integration_forget :: proc() {
 	delete(manifest_dir)
 	manifest_dir = ""
 	manifest_stamp = 0
+	pi_reload_extras_cache = {}
 }
 
 // The integration's folder ("" = not in this build). Temp-allocated.
@@ -482,24 +483,36 @@ integration_load_list :: proc(dir, given: string) -> (args: []string, extras: u6
 PI_RELOAD_EXTRAS_TTL :: 5 * time.Second
 pi_reload_extras_scans: int // counter: how often pi_reload_extras actually stat'd extension dirs
 
+@(private = "file")
+pi_reload_extras_cache: struct {
+	at:      time.Tick,
+	gen:     u64,
+	dir:     u64,
+	too_old: bool,
+	stamp:   u64,
+	value:   u64,
+}
+
 // The current optional extensions for both the restart bar and the palette. Cached by
-// settings_gen and integration dir with a TTL so the frame thread doesn't stat every
-// extension directory on every frame. Unit tests with app_frames_called == 0 bypass the cache.
+// settings_gen, integration dir, pi_too_old and manifest_stamp with a TTL so the frame
+// thread doesn't stat every extension directory on every frame. Unit tests with
+// app_frames_called == 0 bypass the cache.
 pi_reload_extras :: proc() -> u64 {
-	@(static) cache: struct {
-		at:    time.Tick,
-		gen:   u64,
-		dir:   u64,
-		value: u64,
-	}
 	if app_frames_called == 0 do return pi_integration_extras()
 	dir_h := ui_view_hash(pi_integration_dir())
+	too_old := pi_too_old()
 	now := time.tick_now()
-	if cache.at == {} || cache.gen != settings_gen || cache.dir != dir_h || time.tick_diff(cache.at, now) >= PI_RELOAD_EXTRAS_TTL {
+	if pi_reload_extras_cache.at == {} ||
+		pi_reload_extras_cache.gen != settings_gen ||
+		pi_reload_extras_cache.dir != dir_h ||
+		pi_reload_extras_cache.too_old != too_old ||
+		pi_reload_extras_cache.stamp != manifest_stamp ||
+		time.tick_diff(pi_reload_extras_cache.at, now) >= PI_RELOAD_EXTRAS_TTL {
 		pi_reload_extras_scans += 1
-		cache = {at = now, gen = settings_gen, dir = dir_h, value = pi_integration_extras()}
+		val := pi_integration_extras()
+		pi_reload_extras_cache = {at = now, gen = settings_gen, dir = dir_h, too_old = too_old, stamp = manifest_stamp, value = val}
 	}
-	return cache.value
+	return pi_reload_extras_cache.value
 }
 
 // The manifest's optional extensions, in its order, for the Settings tab (none without the

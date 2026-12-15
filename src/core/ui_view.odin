@@ -60,7 +60,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		ranks: map[u64]int
 		if s == &state && s.focus_widget == "picker" {
 			ranks = make(map[u64]int, context.temp_allocator)
-			for row, i in sidebar_projects(all = true) do if row.project != nil do ranks[row.project.id] = i + 1
+			for row, i in sidebar_projects(all = true, filtered = false) do if row.project != nil do ranks[row.project.id] = i + 1
 		}
 		strings.write_string(&b, `,"items":[`)
 		bases := uv_project_bases(s)

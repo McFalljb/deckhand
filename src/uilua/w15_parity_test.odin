@@ -251,6 +251,18 @@ bridge_menu_parity :: proc(t: ^testing.T) {
 	w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "group:project:1", "project_more")
 	e := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "move_down")
 	testing.expect(t, w15_effect(e, `"action":"set_pinned"`, `"index":1`, `"project_id":1`))
+	// Dismissing the menu retires its expensive selector, including if the
+	// project still has open sessions and is then hidden in the library.
+	for _, unit in h.cur.units[D] do if unit.component == "deckhand.picker" {
+		testing.expectf(t, len(unit.deps) == 0, "dismissed picker still depends on %v", unit.deps)
+	}
+	w15_set(&h, "status", `{"current_session":5,"active_tab":11}`)
+	ws := strings.clone(h.views["workspaces"].json, context.temp_allocator)
+	w15_set(&h, "workspaces", `{"items":[{"id":1,"name":"Repo","hidden":true,"rank":0}],"machines":[{"no":2,"name":"Build","status":"online"}]}`)
+	w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "group:project:1", "project_more")
+	e = w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "hide")
+	testing.expect(t, w15_effect(e, `"action":"set_hidden"`, `"hidden":false`, `"project_id":1`), "Show the hidden project")
+	w15_set(&h, "workspaces", ws)
 	w15_set(&h, "status", `{"focus_widget":"picker"}`)
 	for key in ([]string{"new:codex:2", "remote:8", "flags:codex", "job"}) {
 		w15_fire(t, &h, D, "context", "", "library", "deckhand.picker", "project:1")
@@ -290,6 +302,12 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 		e := w15_fire(t, &h, p, "change", `{"value":"parser"}`, bar, "filter")
 		testing.expect(t, w15_effect(e, `"action":"set_filter","args":{"text":"parser"}`))
 	}
+	w15_set(&h, "sessions", `{"filter":"parser","only_pinned":true}`)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
+		e := w15_fire(t, &h, p, "toggle", "", bar, "filter")
+		testing.expectf(t, w15_effect(e, `"action":"set_filter","args":{"text":""}`), "Esc keeps chips: %v", e)
+	}
 	for flags in 0 ..< 8 {
 		r, w, pin := flags & 1 != 0, flags & 2 != 0, flags & 4 != 0
 		w15_set(&h, "sessions", fmt.tprintf(`{{"filter":"","only_running":%v,"only_waiting":%v,"only_pinned":%v,"open":[{{"id":4,"pinned":true}},{{"id":5,"working":true}},{{"id":6,"waiting":true,"hidden":true}},{{"id":7,"working":true,"pinned":true}}]}}`, r, w, pin))
@@ -308,6 +326,26 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 	testing.expect(t, w15_effect(e, `"action":"open_session"`, `"pi_session_id":"old"`), "Enter resumes the matching saved session")
 	w15_set(&h, "sessions", `{"filter":"","history":[{"id":"old","title":"parser","project_id":1}]}`)
 	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.sidebar", "resume:old"), "external Clear filter restores open sessions")
+}
+
+// Switching views and sorting are independent preferences on web and phone too.
+@(test)
+bridge_web_views :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:], "web") do return
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
+		for src, i in ([]string{`{"view":"projects","sort":"attention"}`, `{"view":"attention","sort":"name"}`}) {
+			w15_set(&h, "sessions", src)
+			tr := &h.profiles[p].tree
+			testing.expect_value(t, .Selected in tr.nodes[w15_path(tr, bar, "view:attention")].flags, i == 1)
+			e := w15_fire(t, &h, p, "press", "", bar, i == 0 ? "view:attention" : "view:all")
+			testing.expectf(t, w15_effect(e, `"action":"set_sidebar_view"`, i == 0 ? `"view":"attention"` : `"view":"projects"`) && !w15_effect(e, `"action":"set_sort"`), "view only: %v", e)
+		}
+	}
 }
 
 @(test)

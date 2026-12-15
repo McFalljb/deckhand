@@ -293,7 +293,7 @@ local function view_bar(p, st)
 	end
 	local function pill(key, label, active, tone)
 		return ui.button{key = "view:" .. key, label = label, selected = active, h = 25, pad = {0, 4}, focus_order = -1,
-			bg = active and "pop" or nil, fg = tone or (active and "fg" or "muted"), on_press = ui.intent("view", {id = key, on = not active, web = p.web, sort = p.sort})}
+			bg = active and "pop" or nil, fg = tone or (active and "fg" or "muted"), on_press = ui.intent("view", {id = key, on = not active})}
 	end
 	return ui.column{key = "view_bar",
 		not st.collapsed and ui.row{key = "filters", gap = 3, pad = {0, 10, 8, 10}, align = "center", wrap = true,
@@ -482,7 +482,7 @@ return ui.component{
 			tips = (v.window or {}).status_tips or {},
 			query = ss.filter, running = ss.only_running, waiting = ss.only_waiting, pinned = ss.only_pinned,
 			projects = ws.items or {}, history = ss.history or {}, chats = ss.chat_history or {},
-			view = web and (ss.sort == "attention" and "attention" or "projects") or ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
+			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
 	render = function(p, st, ctx)
 		local kids, n = list(p, st)
@@ -546,7 +546,7 @@ return ui.component{
 		end,
 		clear_filter = function(st)
 			st.query, st.pages = "", nil
-			deck.actions.dispatch(deck.act("set_filter", {text = "", running = false, waiting = false, pinned = false}))
+			deck.actions.dispatch(deck.act("set_filter", {text = ""}))
 		end,
 		-- a session's actions: open (again: closed); one of them runs and closes them
 		view = function(st, a)
@@ -555,14 +555,7 @@ return ui.component{
 				return
 			end
 			deck.actions.dispatch(deck.act("set_filter", {running = false, waiting = false, pinned = false}))
-			if a.web then
-				-- set_sidebar_view is a window preference, not a web command.
-				if a.id == "attention" or a.sort == "attention" then
-					deck.actions.dispatch(deck.act("set_sort", {section = "sessions", by = a.id == "attention" and "attention" or "recent"}))
-				end
-			else
-				deck.actions.dispatch(deck.act("set_sidebar_view", {view = a.id == "attention" and "attention" or "projects"}))
-			end
+			deck.actions.dispatch(deck.act("set_sidebar_view", {view = a.id == "attention" and "attention" or "projects"}))
 		end,
 		sort = function(st, a)
 			st.menu, st.machine, st.sorting = 0, nil, not st.sorting

@@ -290,7 +290,8 @@ sidebar_filtering :: proc() -> bool {
 // the selected project or waiting work.
 // all (a browser's tree, web_view.odin): the rows that pass, nested ones too whatever is folded
 // (the browser folds rows itself).
-sidebar_projects :: proc(all := false) -> []Sidebar_Row {
+// Start work and Projects have their own search; use the same order and visibility without the Bridge filters.
+sidebar_projects :: proc(all := false, filtered := true) -> []Sidebar_Row {
 	Node :: struct {
 		row:   Sidebar_Row,
 		ok:    bool, // passes on its own
@@ -305,7 +306,7 @@ sidebar_projects :: proc(all := false) -> []Sidebar_Row {
 	nodes := make([dynamic]Node, context.temp_allocator)
 	top := make([dynamic]int, context.temp_allocator)
 	id_to_idx := make(map[u64]int, context.temp_allocator)
-	words := filter_words()
+	words := filtered ? filter_words() : nil
 	for &p in state.projects {
 		if p.group != .Projects || p.machine != 0 do continue // another machine's: under its name (machine_projects)
 		reason := project_hide_reason(p)
@@ -319,7 +320,7 @@ sidebar_projects :: proc(all := false) -> []Sidebar_Row {
 			found := (reason == .Temp || reason == .Missing) && len(words) > 0 && ok // found by the filter
 			if r.hidden && !state.sidebar.show_hidden && !found do pass = false
 			// a project whose sessions match stays: its matches show under it (or in Open)
-			if (!ok || !quick_ok(st, r.pin >= 0)) && !project_sessions_match(p) do pass = false
+			if filtered && (!ok || !quick_ok(st, r.pin >= 0)) && !project_sessions_match(p) do pass = false
 		}
 		r.score = score
 		r.active, r.created, r.name = project_active(p), project_created(p), project_name(p)
@@ -397,7 +398,7 @@ sidebar_projects :: proc(all := false) -> []Sidebar_Row {
 	}
 	for i in top do visit(nodes[:], i)
 	rows := make([dynamic]Sidebar_Row, context.temp_allocator)
-	emit :: proc(nodes: []Node, list: []int, depth: int, rows: ^[dynamic]Sidebar_Row, all: bool) {
+	emit :: proc(nodes: []Node, list: []int, depth: int, rows: ^[dynamic]Sidebar_Row, all, filtering: bool) {
 		level := make([dynamic]Sidebar_Row, context.temp_allocator)
 		for i in list {
 			if !nodes[i].shown do continue
@@ -409,13 +410,13 @@ sidebar_projects :: proc(all := false) -> []Sidebar_Row {
 		sort_rows(level[:], .Projects)
 		for &r in level {
 			n := nodes[r.node]
-			r.forced = n.row.kids > 0 && (sidebar_filtering() || n.force)
+			r.forced = n.row.kids > 0 && (filtering || n.force)
 			r.open = r.forced || (n.row.kids > 0 && list_index(state.sidebar.expanded[:], n.path) >= 0)
 			append(rows, r)
-			if r.open || (all && r.kids > 0) do emit(nodes, n.kids[:], depth + 1, rows, all)
+			if r.open || (all && r.kids > 0) do emit(nodes, n.kids[:], depth + 1, rows, all, filtering)
 		}
 	}
-	emit(nodes[:], top[:], 0, &rows, all)
+	emit(nodes[:], top[:], 0, &rows, all, filtered && sidebar_filtering())
 	return rows[:]
 }
 

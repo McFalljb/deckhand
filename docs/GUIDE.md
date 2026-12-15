@@ -1017,7 +1017,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   project names and paths, and saved session and chat titles. **Working** (Filter: running),
   **Waiting** and **Pinned** also work on the phone. Working and Waiting include either status;
   Pinned narrows those results. Sessions waiting for you always remain visible. **All** resets
-  the chips; Esc in the field or **Clear filter** resets the chips and text. From the field,
+  the chips. Esc in the field clears only the text; **Clear filter** resets both. From the field,
   press ↑ or ↓ to move through the rows, Enter to open, or Space to peek at an open session.
 - **New sessions** started outside Deckhand (pi, Claude Code or Codex in a terminal, Codex
   Desktop) show when you come back to the window, or a paired browser connects: Deckhand looks
@@ -1273,7 +1273,8 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   window. ⌃⇥ stays the program's in the tab.)
 - **To go to an open session by its place**, press ⌥⌘1 to ⌥⌘6: the first to sixth row of the
   Bridge's current list, after sorting, filtering and folding. Each open session counts once,
-  even if it also appears in Pinned or Recent. In the Window menu and the palette they are Go to open
+  even if it also appears in Pinned or Recent. With the navigator hidden or Open Sessions
+  collapsed, the shortcuts use the normal open-session order. In the Window menu and the palette they are Go to open
   session 1 (⌥⌘1), Go to open session 2 (⌥⌘2), Go to open session 3 (⌥⌘3), Go to open session 4
   (⌥⌘4), Go to open session 5 (⌥⌘5) and Go to open session 6 (⌥⌘6).
 - **To go to what needs you**, press ⌥⌘A (**Next needing you**, Window menu or the palette): the

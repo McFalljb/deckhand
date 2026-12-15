@@ -235,6 +235,17 @@ web_view_own_filter :: proc(t: ^testing.T) {
 	testing.expect_value(t, tree, fmt.tprintf(`["%d"]`, a.id))
 	testing.expect_value(t, filter, "alpha|false|false|false")
 	testing.expect_value(t, state.sidebar.filter, "beta") // the build put the window's back
+	// The Bridge searches independently on each device. Its filters never
+	// remove rows from the library's own search, on either device.
+	state.focus_widget = "picker"
+	for web in ([]bool{false, true}) {
+		ss, _ := ui_view_json(&state, "sessions", {web = web})
+		testing.expect(t, strings.contains(ss, web ? `"filter":"alpha"` : `"filter":"beta"`))
+		testing.expect_value(t, strings.contains(ss, `"only_running":true`), !web)
+		ws, _ := ui_view_json(&state, "workspaces", {web = web})
+		testing.expectf(t, strings.contains(ws, `"rank":1`) && strings.contains(ws, `"rank":2`), "web=%v: both projects searchable: %s", web, ws)
+	}
+	state.focus_widget = ""
 	// cleared in the browser: both its rows again, the window's filter still "beta"
 	testing.expect(t, run_command(Set_Filter{text = "", running = false, waiting = false, pinned = false}, BROWSER).ok)
 	tree, _ = tree_and_filter()

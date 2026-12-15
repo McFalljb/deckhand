@@ -336,10 +336,8 @@ local function context_menu(p, st, m)
 	return ui.menu{key = m.session and "session_menu" or "project_menu", w = 292, on_toggle = ui.intent("menu"), table.unpack(items)}
 end
 
-local function view(p, st, ctx)
+local function view(p, st, ctx, header, job)
 	local compact = ctx.profile == "compact"
-	-- A Bridge header places just this project's menu, not the whole library.
-	local header = tonumber(ctx.placement:match("^project:(%d+):"))
 	if st.remote then
 		-- A packed id can be reused after a reconnect. Never start work in a
 		-- different project (or the first remaining row) after choosing a match.
@@ -353,10 +351,8 @@ local function view(p, st, ctx)
 			ui.text{key = "message", "Machine or project changed. Choose the project again.", wrap = true},
 			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("create", {cancel = true})}} end
 	end
-	local job = st.job and ui.use("deckhand.job_sheet", {key = "for:" .. st.job .. ":" .. st.seq}) or false
 	if header then
 		p.embedded = true
-		if job then return ui.column{key = "job", job} end
 		if st.renaming then
 			return ui.column{key = "inline", ui.row{key = "rename_form", gap = 4,
 				ui.field{key = "rename_name", value = st.renaming.title, w = "grow", on_change = ui.intent("rename_text"), on_submit = ui.intent("save")},
@@ -369,7 +365,7 @@ local function view(p, st, ctx)
 					launch(p, st, pr, 0, compact)}
 			end end
 		end
-		return ui.column{key = "header", hidden = st.dismissed, not st.dismissed and context_menu(p, st, {project = header}) or false}
+		return ui.column{key = "header", context_menu(p, st, {project = header})}
 	end
 	-- Adding a tab to an existing chat targets the session, never a new project session.
 	local tab = (p.request.serial or 0) > st.consumed and (p.request.id or ""):match("^new_%a+_tab_flags$")
@@ -409,16 +405,25 @@ return ui.component{
 	state = {schema = 1, defaults = defaults,
 		retain = {"scope", "filter", "project", "project_page", "session_filter", "session_page", "creating", "consumed",
 			"harness", "account", "preset", "flags_open", "flags"}},
-	select = function(v)
-		local status = v.status or {}
+	-- Keep the view lazy until the placement and its state are known. A
+	-- dismissed Bridge menu leaves only an inert node, with no subscriptions.
+	select = function(v) return v end,
+	render = function(v, st, ctx)
+		local header = tonumber(ctx.placement:match("^project:(%d+):"))
+		local job = st.job and ui.use("deckhand.job_sheet", {key = "for:" .. st.job .. ":" .. st.seq}) or false
+		if header then
+			if job then return ui.column{key = "job", job} end
+			if st.dismissed and not st.creating and not st.renaming then return ui.row{key = "closed", hidden = true} end
+		end
+		local status = not header and v.status or {}
 		local reply = (v.window or {}).last_result or {}
-		local r = (v.window or {}).request or {}
+		local r = not header and (v.window or {}).request or {}
 		local request = r.id == "new_session_flags" or (r.id or ""):match("^new_%a+_tab_flags$")
 		if status.focus_widget ~= "picker" and request then defaults.consumed = r.serial or 0 end
-		local ws, ss = v.workspaces or {}, v.sessions or {}
+		local ws, ss = v.workspaces or {}, not header and v.sessions or {}
 		local p = {projects = {}, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
 			request = request and r or {}, session = status.current_session or ss.current or 0,
-			templates = ((v.tools or {}).templates or {}).items or {},
+			templates = (not header or st.creating) and ((v.tools or {}).templates or {}).items or {},
 			open = ss.open or {}, history = ss.history or {}, project_sort = ws.sort, sort = ss.sort, show_hidden = ss.show_hidden,
 			agent = ss.agent_name or "Atlas", web = (v.client or {}).platform == "web", reply = reply.command == "session_info" and reply or {}}
 		local machines, branches = {}, {}
@@ -427,8 +432,8 @@ return ui.component{
 		if p.harness[last] and p.harness[last].installed then p.default = last
 		else for _, id in ipairs(ORDER) do if p.harness[id] and p.harness[id].installed then p.default = id; break end end end
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
-		for _, w in ipairs((v.files or {}).worktrees or {}) do if w.path then branches[w.path] = w.branch end end
-		for _, j in ipairs((v.jobs or {}).items or {}) do if j.owner_project then p.jobs[j.owner_project] = (p.jobs[j.owner_project] or 0) + 1 end end
+		for _, w in ipairs(not header and (v.files or {}).worktrees or {}) do if w.path then branches[w.path] = w.branch end end
+		for _, j in ipairs(not header and (v.jobs or {}).items or {}) do if j.owner_project then p.jobs[j.owner_project] = (p.jobs[j.owner_project] or 0) + 1 end end
 		for i, x in ipairs(ws.items or {}) do
 			local name = (x.name or "") ~= "" and x.name or x.label or "Project"
 			local remote = (x.machine or 0) ~= 0
@@ -439,7 +444,9 @@ return ui.component{
 			else
 				p.has_projects = true
 			end
-			if x.group ~= "chats" and ((x.rank and x.rank > 0) or (not x.rank and (not x.hidden or p.show_hidden))) then
+			-- A hidden project with open sessions still has a Bridge menu (Show).
+			local listed = (x.rank and x.rank > 0) or (not x.rank and (not x.hidden or p.show_hidden))
+			if x.group ~= "chats" and (header == x.id or listed) then
 				-- Older selectors have no core order: keep their selected, pinned, then listed order.
 				local rank = x.rank or (#ws.items + i)
 				if not ws.sort and not x.rank then rank = x.id == ws.selected and 0 or x.pinned and i or rank end
@@ -448,9 +455,8 @@ return ui.component{
 			end
 		end
 		table.sort(p.projects, function(a, b) return a.rank < b.rank end)
-		return p
+		return view(p, st, ctx, header, job)
 	end,
-	render = view,
 	intents = {
 		menu = function(st, a)
 			st.menu, st.job, st.dismissed = (a.sort or a.project) and a or nil, nil, true

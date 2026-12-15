@@ -571,7 +571,7 @@ settings_matrix_and_applied :: proc(t: ^testing.T) {
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
 		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
-		assert(host_set_view(&h, "status", `{"focus_widget":"settings","active_tab":7,"current_session":5,"host_name":"Studio"}`))
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings","active_tab":7,"current_session":5,"host_name":"Studio","allowed":{"mod_check":true,"restart_without_mods":true}}`))
 		assert(host_set_view(&h, "settings", `{"items":[{"id":"prompt_recall_enabled","label":"Only-when-relevant notes","kind":"switch","section":"atlas","command":"set_prompt_recall","value":true}],"safety":{"atlas_learns":false},"harnesses":[{"id":"pi","name":"pi","installed":true,"version":"2.1","instruction_mode":"append","flag_count":2,"global_tools":{"skills":3},"project_tools":{"skills":1}}]}`))
 		assert(host_set_view(&h, "window", `{"default_flags":{"pi":"--model PRIVATE --thinking high"},"flag_defaults":{"pi":{"model":"PRIVATE","thinking":"high"}}}`))
 		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"}}`))
@@ -586,14 +586,16 @@ settings_matrix_and_applied :: proc(t: ^testing.T) {
 		waveb_fire(t, &h, p, "sub:mods")
 		for key in ([]string{"mod-check", "restart-mods"}) {
 			n := waveb_find(tr, key)
-			testing.expectf(t, n != 0 && (.Disabled in tr.nodes[n].flags) == (platform == "web"), "%s: %s", platform, key)
+			testing.expectf(t, n != 0 && .Disabled not_in tr.nodes[n].flags, "%s: %s", platform, key)
 		}
-		if platform == "macos" {
-			waveb_fire(t, &h, p, "mod-check", "press", "", `"action":"mod_check"`)
-			waveb_fire(t, &h, p, "restart-mods")
-			testing.expect_value(t, len(h.effects), 0)
-			waveb_fire(t, &h, p, "confirm-restart", "press", "", `"action":"restart_without_mods"`)
-		}
+		waveb_fire(t, &h, p, "mod-check", "press", "", `"action":"mod_check"`)
+		waveb_fire(t, &h, p, "restart-mods")
+		testing.expect_value(t, len(h.effects), 0)
+		waveb_fire(t, &h, p, "confirm-restart", "press", "", `"action":"restart_without_mods"`)
+		h.view_rev += 1
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings","host_name":"Studio","allowed":{"mod_check":true,"restart_without_mods":false}}`))
+		host_update(&h)
+		testing.expect(t, .Disabled not_in tr.nodes[waveb_find(tr, "mod-check")].flags && .Disabled in tr.nodes[waveb_find(tr, "restart-mods")].flags)
 		waveb_fire(t, &h, p, "section:harnesses")
 		for key in ([]string{"matrix", "default_model", "default_thinking", "instruction_mode", "edit:default_flags", "edit:skills"}) do testing.expectf(t, waveb_find(tr, key) != 0, "%s: %s", platform, key)
 		testing.expect(t, has(texts_in(tr, "skills", "value"), "3 global · 1 here"))
@@ -604,10 +606,11 @@ settings_matrix_and_applied :: proc(t: ^testing.T) {
 		else do testing.expect(t, has(texts_in(tr, "matrix", "here"), "Edit at your Mac · Studio"))
 		h.view_rev += 1
 		assert(host_set_view(&h, "status", `{"active_tab":7,"current_session":5,"host_name":"Studio"}`))
-		assert(host_set_view(&h, "tabs", `{"applied":{"tab":7,"harness":"pi","model":"reported","flag_count":2,"evidence":"stale","instructions":[{"name":"AGENTS.md","source":"project"}],"skills":[{"name":"review","source":"global"}]}}`))
+		assert(host_set_view(&h, "tabs", `{"applied":{"tab":7,"harness":"pi","model":"reported","flag_count":2,"evidence":"stale","instructions":[{"name":"AGENTS.md","source":"project"}],"skills":[{"name":"review","source":"global","runtime":"confirmed_loaded"}]}}`))
 		host_update(&h)
 		waveb_fire(t, &h, p, "applied")
 		for key in ([]string{"applied-dialog", "layer:1", "skill:1", "edit-flags"}) do testing.expectf(t, waveb_find(tr, key) != 0, "%s", key)
+		testing.expect(t, has(texts_in(tr, "skill:1", "source"), "Configured · not confirmed for this tab"))
 		if platform == "macos" do waveb_fire(t, &h, p, "edit-flags", "press", "", `"widget":"settings:pi_default_flags"`)
 		else do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "edit-flags")].flags)
 		h.view_rev += 1

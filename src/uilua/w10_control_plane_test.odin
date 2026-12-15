@@ -1035,8 +1035,13 @@ w10_customization_authority :: proc(t: ^testing.T) {
 		press(t, &h, 0, first_key(tr, "skills-adopt"), "preview")
 		testing.expect(t, effect_has(&h, `"action":"skills_adopt_all"`))
 		w10_view(&h, "window", `{"last_result":{"command":"skills_adopt_all","ok":true,"data":{"dry_run":true,"digest":"preview","items":[{"slug":"review"}]}}}`)
-		press(t, &h, 0, first_key(tr, "confirm-adopt"), "adopt preview")
-		testing.expect(t, effect_has(&h, `"action":"skills_adopt_all"`, `"expected_digest":"preview"`))
+		for archive in ([]bool{false, true}) {
+			if archive do press(t, &h, 0, first_key(tr, "archive-originals"), "archive originals", "toggle")
+			host_effects_clear(&h)
+			press(t, &h, 0, first_key(tr, "confirm-adopt"), "adopt preview")
+			testing.expect(t, effect_has(&h, `"action":"skills_adopt_all"`, `"expected_digest":"preview"`,
+				fmt.tprintf(`"archive_source":%v`, archive), fmt.tprintf(`"cleanup_symlinks":%v`, archive)))
+		}
 		press(t, &h, 0, first_key(tr, "crew-adopt"), "review")
 		testing.expect(t, !effect_has(&h, `"action":"subagents_adopt_all"`))
 		press(t, &h, 0, first_key(tr, "confirm-crew"), "adopt crew")
@@ -1047,4 +1052,26 @@ w10_customization_authority :: proc(t: ^testing.T) {
 		testing.expect(t, effect_has(&h, `"action":"adoption_purge"`, `"id":"removed"`))
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}
+}
+
+// A qualified focus may arrive while Settings is already open. Local navigation
+// must clear that device's target, including the library link with no direct arg.
+@(test)
+w10_settings_deep_link_departure :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	press(t, &h, 0, first_key(tr, "section:atlas"), "choose another section")
+	w10_view(&h, "status", `{"focus_widget":"settings","focus_target":"pi_default_flags"}`)
+	row := first_key(tr, "setting:pi_default_flags")
+	testing.expect(t, row != 0 && tr.nodes[row].style.bg != 0, "deep link selected the flags row")
+	host_effects_clear(&h)
+	press(t, &h, 0, find_in(tr, "content", "library"), "Manage skills, extensions and agents")
+	testing.expect(t, effect_has(&h, `"action":"set_focus"`, `"widget":"settings"`), "release the qualified focus")
+	w10_view(&h, "status", `{"focus_widget":"settings"}`)
+	testing.expect(t, has(texts_in(tr, "header", "breadcrumb"), "Settings / Tool library"))
+	testing.expect_value(t, first_key(tr, "setting:pi_default_flags"), 0)
 }

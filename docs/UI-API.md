@@ -208,8 +208,12 @@ An event on a node of an older tree is refused unless that node's action is unch
   - `tabs.applied` is present for the focused local agent with matching control-plane evidence.
     Match `tab` with `status.active_tab`. It includes `harness`, reported `model`, optional
     `thinking` and `account` label, configured `flag_count`, optional retained `overrides` count,
-    `evidence` and lists of `instructions` and `skills` with `name`, `source` and `delivery` or
-    `runtime`. Missing is unknown, not zero. No historical launch defaults are inferred.
+    `evidence` and lists of `instructions` and `skills` with `name`, `source` and instruction `delivery`.
+    Skills describe configuration, not load status: a workspace digest cannot confirm an individual tab.
+    Missing is unknown, not zero. No historical launch defaults are inferred.
+  - `status.allowed` exposes command permissions for `mod_check`, `restart_without_mods`,
+    `set_atlas_learns`, `set_prompt_recall` and `set_memory_cross_project` in every scope.
+    These flags control presentation only; the core still authorizes each command.
   - `navigation` carries `focus_widget`, optional
     `focus_target`, `left_tab`, `left_open` and `home_open` without the active tab or pane geometry.
     The bundled-only `library` selector reads an immutable worker snapshot while the finder, palette

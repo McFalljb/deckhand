@@ -199,7 +199,7 @@ UI_CP_LEDGER_LIMIT :: 50
 UI_CP_MEMORY_LIMIT :: 50
 
 // Called by run_command after a successful command (r: its result).
-ui_control_plane_note :: proc(cmd: Command, r: Result) {
+ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
 	#partial switch c in cmd {
 	case Catalog_Set_Activation, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
 		ui_control_plane_bump({.Stores})
@@ -229,7 +229,11 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 	     Job_Owner_Reassign, Job_Run_Done:
 		ui_control_plane_bump({})
 	// the native catalog sources' and the harnesses' stores: pi extensions, mods (also Atlas's Mods), accounts
-	case Mod_Check, Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose:
+	case Mod_Check:
+		// Only a UI check needs immediate drift feedback. Query polling must
+		// not trigger inventory reads, and checking never changes activation.
+		if caller_kind == .UI do ui_control_plane_bump({.Atlas})
+	case Mod_Approve, Mod_Disable, Mod_Revert, Mod_Reload, Mod_Propose:
 		ui_control_plane_bump({.Stores, .Atlas})
 	case Skill_Write, Skill_Graduate, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge,
 	     Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Profile_Archive,
@@ -355,8 +359,7 @@ ui_cp_harnesses :: proc(project: ^Project) -> []Ui_Cp_Harness {
 	for h in Harness {
 		x := &out[int(h)]
 		x.id = enum_wire_name(h)
-		args, _ := flags_split(state.settings.harness_flags[h])
-		x.flag_count, _, _ = harness_flag_summary(h, args)
+		x.flag_count, _, _ = harness_flag_summary(h, harness_default_args(h))
 		x.name = x.id
 		for a in harness_adapters() do if a.id == x.id do x.name = a.name
 		for it in state.live.checklist {

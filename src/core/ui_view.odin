@@ -345,7 +345,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if os.agent == .Claude && os.machine == 0 && s == &state do title = uv_red(open_session_title(&os, false), paths)
 			uv_s(&b, `,"session_title":`, title)
 			if t := session_focused_tab(&os); t != nil && os.machine == 0 && os.project_id == cp.project && !scope.hub && cp.applied != "" {
-				uv_applied_tab(&b, t, cp)
+				uv_applied_tab(&b, t, cp, paths)
 			}
 			uv_u(&b, `,"pending_comments":`, u64(comments_open_count(&os)))
 			if os.agent == .Files do uv_b(&b, `,"files_only":`, true)
@@ -649,15 +649,20 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"machine":`, cur != nil ? cur.machine : 0)
 		if scope.web {
 			// Presentation only. Each command still runs with the browser's own caller.
-			uv_s(&b, `,"host_name":`, machine_here_name())
-			strings.write_string(&b, `,"allowed":{`)
-			for id, i in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default"}) {
-				if i != 0 do strings.write_byte(&b, ',')
-				fmt.sbprintf(&b, `"%s":%v`, id, web_may_run(id, command_spec(id).who))
-			}
-			strings.write_byte(&b, '}')
+			uv_s(&b, `,"host_name":`, s.live.machine != "" ? s.live.machine : machine_here_name())
 		}
-		strings.write_byte(&b, '}')
+		caller := Caller{kind = .UI, web = scope.web, hub = scope.hub}
+		strings.write_string(&b, `,"allowed":{`)
+		for cmd, i in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Memory_Cross_Project{}}) {
+			if i > 0 do strings.write_byte(&b, ',')
+			fmt.sbprintf(&b, `"%s":%v`, command_type(cmd), caller_may(caller, cmd))
+		}
+		if scope.web {
+			for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default"}) {
+				fmt.sbprintf(&b, `,"%s":%v`, id, web_may_run(id, command_spec(id).who))
+			}
+		}
+		strings.write_string(&b, "}}")
 	case "usage":
 		// never an account's hash or home folder, nor the error text (it may name a path)
 		strings.write_string(&b, `{"items":[`)
@@ -1327,7 +1332,7 @@ uv_applied_evidence :: proc(cp: ^Ui_Control_Plane) -> string {
 			n += 1
 			uv_s(&b, `{"name":`, uv_label(t.name, false))
 			uv_s(&b, `,"source":`, t.local || r.source == .Workspace || r.source == .Template ? "project" : "global")
-			uv_s(&b, `,"runtime":`, enum_wire_name(r.runtime))
+			// The catalog digest belongs to a workspace/harness pair, not this tab.
 			strings.write_byte(&b, '}')
 		}
 		strings.write_byte(&b, ']')
@@ -1338,7 +1343,7 @@ uv_applied_evidence :: proc(cp: ^Ui_Control_Plane) -> string {
 // Only live fields come from the focused tab. Never infer a launched model or
 // account from today's defaults; pi does not retain even the per-tab arguments.
 @(private = "file")
-uv_applied_tab :: proc(b: ^strings.Builder, t: ^Tab, cp: ^Ui_Control_Plane) {
+uv_applied_tab :: proc(b: ^strings.Builder, t: ^Tab, cp: ^Ui_Control_Plane, paths: bool) {
 	if tab_kind_name(t.kind) != "pi" && tab_kind_name(t.kind) != "claude" do return
 	if enum_wire_name(tab_harness(t^)) != cp.harness do return
 	uv_u(b, `,"applied":{"tab":`, t.id)
@@ -1354,7 +1359,7 @@ uv_applied_tab :: proc(b: ^strings.Builder, t: ^Tab, cp: ^Ui_Control_Plane) {
 			uv_u(b, `,"overrides":`, u64(n))
 			label := k.account == "" ? h.shell_account : ""
 			for dir, i in h.account_dirs do if dir == k.account && dir != "" do label = h.accounts[i]
-			if strings.index_any(label, "/\\@") < 0 do uv_s(b, `,"account":`, label)
+			if strings.index_any(label, "/\\") < 0 && (paths || !strings.contains(label, "@")) do uv_s(b, `,"account":`, label)
 		}
 		break
 	}

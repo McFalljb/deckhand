@@ -2391,7 +2391,7 @@ section's controls. The sections below describe each setting where it lives.
 Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free for each remaining
 area (`set_safety_dial`). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
-choose **Resume mods** to allow them again.
+choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
 
 **Harnesses → Skills** offers **Preview adopting all skills…** and **Adopt listed skills**
 (`skills_adopt_all`). **Crew & Subagents → Adopt all native profiles… → Adopt profiles**
@@ -2498,7 +2498,8 @@ The project **Settings** tab uses these same rows, with labels for the source of
 Changing a **Harness** default affects other projects too. On desktop, use **What's applied to
 this tab** in the location bar to compare the model reported by the session, saved account,
 flag counts, instruction layers and skills. Unknown means no evidence is available. Apply evidence
-and tool status describe the current configuration, not a historical launch record. **Edit flags…**
+and skills describe current configuration, not a historical launch record. A skill listed here
+is not confirmed loaded in this tab. **Edit flags…**
 opens the corresponding default on the Mac. A paired browser shows counts, not private flag values.
 **Edit at your Mac** identifies controls that require the named host.
 

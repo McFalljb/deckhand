@@ -235,7 +235,7 @@ local MOD_STATES = {
 }
 local function mods(p, st)
 	local check = p.check
-	local locked = p.settings.can_manage_tools == false or p.web
+	local can_check, can_restart = p.allowed.mod_check, p.allowed.restart_without_mods
 	local list, safety = p.mods()
 	local paused, rows = safety.mods_paused, {}
 	for _, m in ipairs(list.items or {}) do
@@ -262,10 +262,10 @@ local function mods(p, st)
 				on_press = deck.act("set_mods_paused", {paused = not paused})},
 			ui.button{key = "reload_all", label = "Reload all mods", disabled = p.web, on_press = deck.act("mod_reload", {})}},
 		ui.row{key = "maintenance", gap = 6, wrap = true,
-			ui.button{key = "mod-check", label = "Check mods", disabled = locked, on_press = not locked and deck.act("mod_check", {}) or nil},
-			ui.button{key = "restart-mods", label = st.restart and "Cancel" or "Restart without mods…", disabled = locked, on_press = ui.intent("restart")}},
-		locked and local_only(p),
-		not locked and st.restart and ui.row{key = "restart", gap = 6, wrap = true,
+			ui.button{key = "mod-check", label = "Check mods", disabled = not can_check, on_press = can_check and deck.act("mod_check", {}) or nil},
+			ui.button{key = "restart-mods", label = st.restart and "Cancel" or "Restart without mods…", disabled = not can_restart, on_press = can_restart and ui.intent("restart") or nil}},
+		(not can_check or not can_restart) and local_only(p),
+		can_restart and st.restart and ui.row{key = "restart", gap = 6, wrap = true,
 			ui.text{key = "warning", "Stop all mod hosts now? Mods stay paused until you resume them.", w = "grow", wrap = true},
 			ui.button{key = "confirm-restart", label = "Restart without mods", on_press = ui.intent("restart", {confirm = true})}},
 		check and ui.text{key = "check-result", check.ok and ((check.data.checked or 0) .. " checked · " .. #(check.data.out_of_band or {}) .. " changed outside Deckhand") or check.error, tone = "secondary", wrap = true},
@@ -436,7 +436,10 @@ local WEB_ACTIONS = {rescan = "rescan", refresh_shell_env = "refresh_shell_env",
 
 local function control(p, st, r)
 	local id, cmd = r.id, r.command
-	local locked = (p.web and r.this_mac_only) or (id == "prompt_recall_enabled" and not p.memory)
+	local locked = p.web and r.this_mac_only
+	if cmd == "set_atlas_learns" or cmd == "set_prompt_recall" or cmd == "set_memory_cross_project" then
+		locked = not p.allowed[cmd] or (id == "prompt_recall_enabled" and not p.memory)
+	end
 	local key = "control:" .. id
 	local harness = id:match("^(%w+)_")
 	if r.kind == "switch" then
@@ -849,7 +852,7 @@ return ui.component{
 			end
 			menus = {{title = "Keyboard shortcuts", items = keys}}
 		end
-		return {start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host",
+		return {start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
 			memory = (s.safety or {}).atlas_learns and not s.safety.learning_paused, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			check = w.last_result and w.last_result.command == "mod_check" and w.last_result,
@@ -889,7 +892,8 @@ return ui.component{
 		section = function(st, a)
 			st.removing, st.restart = nil, nil
 			st.section, st.query, st.picked, st.highlight, st.model, st.folders = a.id, "", true, a.highlight, nil, false
-			if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
+			-- A local link without an explicit direct flag also leaves a qualified focus.
+			if a.direct ~= false then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
 		end,
 		input = function(st, a) st.draft[a.id] = a.value or "" end,
 		search = function(st, a) st.query, st.highlight = a.value or "", nil end,

@@ -650,7 +650,9 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	pkg := ui_bridge_package(&b)
 	defer uilua.package_destroy(&pkg)
 	hs := proof_state(settings_open = true)
+	hs.live.machine = "Test Mac"
 	lines := proof_headless_lines(&hs)
+	testing.expect(t, strings.contains(lines[0], `"host_name":"Test Mac"`), "the fixture uses a stable test machine name")
 	in1, in2 := proof_in_process(t, &pkg, lines)
 	bin := #directory + "/../build/deckhand-ui-host"
 	if !testing.expectf(t, os.exists(bin), "%s is built (odin build tools/deckhand-ui-host -out:build/deckhand-ui-host)", bin) do return
@@ -2273,6 +2275,23 @@ ui_bridge_private_results :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
 	s := proof_state()
 	s.settings.harness_flags[.Pi] = "--example"
+	{
+		view := s
+		view.settings.harness_flags[.Pi] = "--model ollama/qwen2.5:7b:high"
+		view.settings.harness_flags[.Codex] = "--model obsolete --no-such-flag"
+		for tc in ([]struct {focus: string, tab: core.Left_Tab, visible: bool}{
+			{"", .Sessions, false}, {"settings", .Sessions, true}, {"settings:pi_default_flags", .Sessions, true},
+			{"", .Project_Settings, true}, {"palette", .Files, false},
+		}) {
+			view.focus_widget, view.layout.left_tab = tc.focus, tc.tab
+			win := ui_bridge_window_json(&view)
+			testing.expect_value(t, strings.contains(win, `"flag_defaults":`), tc.visible)
+			if tc.visible {
+				testing.expect(t, strings.contains(win, `"pi":{"model":"ollama/qwen2.5:7b","thinking":"high"}`))
+				testing.expect(t, strings.contains(win, `"codex":{"model":"","thinking":""}`), "invalid saved defaults do not launch")
+			}
+		}
+	}
 	q := core.Action_Item{id = "q", title = "Choose", status = .Answered_Pending, rev = 4, answer_text = "Later"}
 	q.answer_selected = make([dynamic]int, context.temp_allocator)
 	append(&q.answer_selected, 1)

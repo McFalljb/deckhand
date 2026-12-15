@@ -1428,7 +1428,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 		mod_start := caller.kind == .Mod ? time.tick_now() : time.Tick{}
 		opened_before := job_caller_before(caller) // a job run's: what it opens is the job's (jobs_control.odin)
 		r, changed = apply(cmd, caller, request_id)
-		if r.ok do ui_control_plane_note(cmd, r) // the stores deck.view reads besides State (ui_control_plane.odin)
+		if r.ok do ui_control_plane_note(cmd, r, caller.kind) // the stores deck.view reads besides State (ui_control_plane.odin)
 		job_caller_after(caller, opened_before, r)
 		if caller.kind == .Mod && mod_id_ok(caller.mod_id) {
 			is_housekeeping := false

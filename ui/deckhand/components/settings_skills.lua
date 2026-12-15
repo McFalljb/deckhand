@@ -91,7 +91,7 @@ return ui.component{
 				ui.text{key = "names", "To copy: " .. (#names == 0 and "None" or table.concat(names, ", ")) .. " · " .. #(data.skipped or {}) .. " skipped", wrap = true},
 				ui.toggle{key = "archive-originals", label = "Archive originals where possible", on = st.archive == preview, on_toggle = ui.intent("archive", {id = preview})},
 				ui.button{key = "confirm-adopt", label = "Adopt listed skills", disabled = #names == 0,
-					on_press = deck.act("skills_adopt_all", {expected_digest = preview, archive_source = st.archive == preview})}} or false,
+					on_press = deck.act("skills_adopt_all", {expected_digest = preview, archive_source = st.archive == preview, cleanup_symlinks = st.archive == preview})}} or false,
 			p.local_user and ui.column{key = "create", gap = 6,
 				ui.field{key = "name", value = st.name, placeholder = "Skill name", on_change = ui.intent("input", {key = "name"})},
 				ui.field{key = "description", value = st.description, placeholder = "Description", on_change = ui.intent("input", {key = "description"})},

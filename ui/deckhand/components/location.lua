@@ -20,7 +20,7 @@ local function applied(p)
 		local state = not items and "Unknown" or #items == 0 and "None configured" or key == "layer" and ("Apply evidence: " .. (x.evidence or "none")) or "Configured for this harness"
 		row(key, title, state, "Current configuration · not a launch record")
 		for i, item in ipairs(items or {}) do
-			row(key .. ":" .. i, item.name, item.source, (item.delivery or item.runtime or "unknown"):gsub("_", " "))
+			row(key .. ":" .. i, item.name, item.source, key == "skill" and "Configured · not confirmed for this tab" or item.delivery or "Unknown")
 		end
 	end
 	local close = ui.intent("applied")

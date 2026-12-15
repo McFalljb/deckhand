@@ -303,6 +303,9 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, "inbox", "undo")
 	w11_sent(t, &h, "ledger_undo", `"change_id":77`)
 	// Memory
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"allowed":{"set_atlas_learns":true,"set_prompt_recall":true,"set_memory_cross_project":true}}`))
+	host_update(&h)
 	w11_tap(t, &h, D, A, "section:memory")
 	testing.expect(t, .Disabled in tr.nodes[w11_first(tr, "recall")].flags && w11_first(tr, "recall-hint") != 0, "recall requires Agent memory")
 	w11_tap(t, &h, D, "memory", "agent-memory", "toggle")
@@ -372,6 +375,25 @@ w11_atlas_in_a_browser :: proc(t: ^testing.T) {
 	ap := w11_in(tr, "card:p1", "approve")
 	testing.expect(t, ap != 0 && .Disabled in tr.nodes[ap].flags && w11_in(tr, "card:p1", "at_mac") != 0, "Approve is at the Mac")
 	w11_narrow(t, tr, "inbox")
+}
+
+@(test)
+w11_memory_capability :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w11_start(t, &h, &pkg, "linux", "deckhand.atlas") do return
+	w11_tap(t, &h, PROFILE_DESKTOP, "deckhand.atlas", "section:memory")
+	for allowed in ([]bool{false, true}) {
+		h.view_rev += 1
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"host_name":"Studio","allowed":{{"set_atlas_learns":%v,"set_prompt_recall":%v,"set_memory_cross_project":%v}}}}`, allowed, allowed, allowed)))
+		host_update(&h)
+		tr := &h.profiles[PROFILE_DESKTOP].tree
+		switch_ := w11_first(tr, "agent-memory")
+		testing.expect(t, switch_ != 0 && (.Disabled in tr.nodes[switch_].flags) != allowed)
+		testing.expect_value(t, has(texts_in(tr, "switches", "here"), "Edit at your Mac · Studio"), !allowed)
+	}
 }
 
 @(test)

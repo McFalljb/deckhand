@@ -585,6 +585,9 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 	append(&s.sidebar.pinned_sessions, "old", "pi-10")
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		texts, _ := uvt_all(&s, scope)
+		for want in ([]string{`"mod_check":true`, `"restart_without_mods":true`, fmt.tprintf(`"set_atlas_learns":%v`, !scope.web && !scope.hub)}) {
+			testing.expectf(t, strings.contains(texts["status"], want), "settings capability: %s", want)
+		}
 		if scope.web {
 			for want in ([]string{`"host_name":`, `"proposal_approve":false`, `"action_item_answer":false`, `"set_home_dir":false`, `"job_save":false`}) {
 				testing.expectf(t, strings.contains(texts["status"], want), "web caller capability: %s", want)
@@ -729,8 +732,9 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 // Atlas and job command the views read moves the revision.
 @(test)
 ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
-	saved, saved_undo := ui_control_plane_rev, ui_control_plane_undo
+	saved, saved_undo, saved_parts := ui_control_plane_rev, ui_control_plane_undo, ui_control_plane_part_rev
 	defer {
+		ui_control_plane_part_rev = saved_parts
 		ui_control_plane_rev = saved
 		ui_control_plane_undo = saved_undo
 	}
@@ -762,7 +766,11 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		{Proposal_Dismiss{id = "p"}, {.Atlas}}, {Memory_Rebuild{}, {.Atlas}}, {Job_Run_Now{}, {}}, {Job_Owner_Reassign{}, {}},
 		{Catalog_Set_Activation{}, {.Stores}}, {Grant_Pause{}, {.Stores}}, {Ledger_Undo{}, {.Stores, .Atlas}}, {Mod_Approve{id = "m"}, {.Stores, .Atlas}},
 		{Proposal_Approve{id = "p"}, {.Stores, .Atlas}},
+		{Instructions_Set{}, {.Stores}}, {Set_Harness_Flags{}, {.Stores}}, {Mod_Check{}, {.Atlas}},
 	}
+	before_query := ui_control_plane_rev
+	ui_control_plane_note(Mod_Check{}, {ok = true}, .Control)
+	testing.expect(t, ui_control_plane_rev == before_query, "a background drift query never re-reads the control plane")
 	for c in parts {
 		before, pb := ui_control_plane_rev, ui_control_plane_part_rev
 		ui_control_plane_note(c.cmd, {ok = true})
@@ -1531,7 +1539,15 @@ ui_settings_harness_matrix :: proc(t: ^testing.T) {
 	tk_env(t, "HOME", home)
 	tk_env(t, "DECKHAND_DATA_DIR", fmt.tprintf("%s/data", home))
 	tk_env(t, "PATH", "/usr/bin:/bin")
-	state.settings.harness_flags[.Pi] = "--model PRIVATE_DEFAULT --offline --thinking high"
+	saved_flags := state.settings.harness_flags
+	defer state.settings.harness_flags = saved_flags
+	state.settings.harness_flags[.Pi] = strings.clone("--model PRIVATE_DEFAULT --offline --thinking high", context.temp_allocator)
+	state.settings.harness_flags[.Codex] = strings.clone("--model obsolete --no-such-flag", context.temp_allocator)
+	for tc in ([][3]string{{"ollama/qwen2.5:7b", "ollama/qwen2.5:7b", ""}, {"ollama/qwen2.5:7b:high", "ollama/qwen2.5:7b", "high"}}) {
+		_, model, thinking := harness_flag_summary(.Pi, {"--model", tc[0]})
+		testing.expect_value(t, model, tc[1])
+		testing.expect_value(t, thinking, tc[2])
+	}
 	for tc in ([]struct {h: Harness, flags: string}{
 		{.Pi, "--model demo:high --offline"}, {.Claude, "--model=demo --effort high"},
 		{.Codex, `-mdemo -c 'model_reasoning_effort="high"'`}, {.Agy, "--model demo --effort high"}, {.Copilot, "--model demo --reasoning-effort high"},
@@ -1548,6 +1564,7 @@ ui_settings_harness_matrix :: proc(t: ^testing.T) {
 			row, _ := harness_caps_row(h.id, kind)
 			if row.ops & {.Local_Activate, .Session_Select} == {} do testing.expect_value(t, h.global_tools[kind], 0)
 		}
+		if h.id == "codex" do testing.expect(t, h.flag_count == 0, "a rejected saved line does not launch")
 		if h.id == "pi" || h.id == "claude" do testing.expect_value(t, h.global_tools[.Subagents], len(SUBAGENT_ROLES))
 	}
 	for web in ([]bool{false, true}) {
@@ -1561,16 +1578,22 @@ ui_settings_harness_matrix :: proc(t: ^testing.T) {
 		c := uvt_cp()
 		c.applied = uv_applied_evidence(&c)
 		s.open_sessions[0].active_tab = 100
-		for sel in ([]string{"settings", "tabs", "tools"}) {
-			start := time.tick_now()
+		for sel, i in ([]string{"settings", "tabs", "tools"}) {
+			start := thread_cpu_now()
 			for _ in 0..<100 {
 				runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 				ui_view_json(&s, sel, {web = web}, &c)
 			}
-			fmt.printfln("PERF settings %s web=%v %.3f us/view", sel, web, time.duration_microseconds(time.tick_since(start))/100)
+			budgets := [3]time.Duration{120 * time.Millisecond, 4 * time.Millisecond, 30 * time.Millisecond}
+			perf_expect(t, fmt.tprintf("settings %s web=%v (100 views)", sel, web), thread_cpu_since(start), budgets[i])
 		}
 		tabs, _ := ui_view_json(&s, "tabs", {web = web}, &c)
 		for field in ([]string{`"applied":{"tab":100`, `"model":"anthropic/opus"`, `"evidence":"stale"`, `"name":"AGENTS.md","source":"project"`, `"name":"review","source":"project"`}) do testing.expect(t, strings.contains(tabs, field), field)
+		// Another tab reported a digest in this workspace. It changes the catalog,
+		// but is not evidence that the focused tab loaded this skill.
+		c.tools[0].project.runtime = .Confirmed_Loaded
+		testing.expect_value(t, uv_applied_evidence(&c), c.applied)
+		testing.expect(t, !strings.contains(c.applied, `"runtime"`))
 		s.open_sessions[0].active_tab = 101
 		other, _ := ui_view_json(&s, "tabs", {web = web}, &c)
 		testing.expect(t, !strings.contains(other, `"applied"`), "a shell never inherits another tab's evidence")
@@ -1583,5 +1606,8 @@ ui_settings_harness_matrix :: proc(t: ^testing.T) {
 		codex, _ := ui_view_json(&s, "tabs", {web = web}, &c)
 		testing.expect(t, strings.contains(codex, `"overrides":1,"account":"work"`) && !strings.contains(codex, "private-override"))
 		if web do testing.expect(t, !strings.contains(codex, "secret-path"))
+		c.harnesses[1].accounts[1] = "work@example.test"
+		account, _ := ui_view_json(&s, "tabs", {web = web}, &c)
+		testing.expect_value(t, strings.contains(account, `"account":"work@example.test"`), !web)
 	}
 }

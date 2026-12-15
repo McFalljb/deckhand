@@ -720,8 +720,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 		strings.write_string(&b, `,"flag_defaults":{`)
 		for h, i in core.Harness {
 			if i > 0 do strings.write_byte(&b, ',')
-			args, _ := core.flags_split(s.settings.harness_flags[h])
-			_, model, thinking := core.harness_flag_summary(h, args)
+			_, model, thinking := core.harness_flag_summary(h, core.harness_default_args(h, &s.settings))
 			fmt.sbprintf(&b, `"%s":{{"model":`, core.enum_wire_name(h))
 			core.json_quote(&b, model)
 			strings.write_string(&b, `,"thinking":`)

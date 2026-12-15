@@ -203,8 +203,9 @@ pi_args_check :: proc(args: []string) -> string {
 
 // The user's default flags for h (Settings), split; none when they no longer pass its rule (a file
 // from an older Deckhand). Temp.
-harness_default_args :: proc(h: Harness) -> []string {
-	text := strings.trim_space(state.settings.harness_flags[h])
+harness_default_args :: proc(h: Harness, settings: ^Settings = nil) -> []string {
+	st := settings != nil ? settings : &state.settings
+	text := strings.trim_space(st.harness_flags[h])
 	if text == "" do return nil
 	args, err := flags_split(text)
 	if err != "" || harness_args_check(h, args) != "" do return nil
@@ -247,7 +248,10 @@ harness_flag_summary :: proc(h: Harness, args: []string) -> (count: int, model, 
 		case "--model":
 			model = v
 			if h == .Pi {
-				if name, sep, level := strings.partition(v, ":"); sep != "" do model, thinking = name, level
+				// Unlike Atlas, pi's CLI accepts unqualified names too (demo:high).
+				if i := strings.last_index_byte(v, ':'); i > 0 && agent_thinking_valid(v[i+1:]) {
+					model, thinking = v[:i], strings.to_lower(v[i+1:], context.temp_allocator)
+				}
 			}
 		case "--thinking", "--effort", "--reasoning-effort": thinking = v
 		case "--config:model_reasoning_effort", "--config:model":

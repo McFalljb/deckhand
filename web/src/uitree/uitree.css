@@ -146,6 +146,10 @@
 .uit-root .uit-n:is(button, input, textarea):not(.uit-sel):focus-visible { box-shadow: inset 0 0 0 3px var(--uit-c-bg); }
 .uit-k-menu { padding: 4px; background: var(--uit-c-overlay); border: 1px solid var(--uit-c-strong); border-radius: 10px; box-shadow: 0 2px 5px var(--uit-c-shadow), 0 12px 32px var(--uit-c-shadow); overflow: auto; overscroll-behavior: contain; }
 .uit-k-menu_item { width: 100%; flex: none; }
+.uit-k-menu[data-uit-popup] > .uit-k-menu_item { padding-inline: .5rem; gap: .5rem; }
+.uit-k-menu[data-uit-popup] > .uit-k-menu_item:not(:has(> .uit-icon)) { padding-left: calc(1rem + 14px); }
+.uit-k-menu[data-uit-popup] > .uit-k-menu_item .uit-desc { flex-shrink: 0; color: var(--uit-c-muted); }
+.uit-k-menu[data-uit-popup] > .uit-k-separator { margin: 4px 8px; }
 /* Keys alone cannot grant a provider permission to float over the rest of the tree. */
 :is(.uit-k-column, .uit-k-row):has(> .uit-k-menu[data-ui-trusted="1"][data-uit-key$="_menu"]) { position: relative; overflow: visible; }
 .uit-k-stack > .uit-k-menu[data-ui-trusted="1"], [data-uit-key="popover"] > .uit-k-menu[data-ui-trusted="1"], .uit-k-menu[data-ui-trusted="1"][data-uit-key$="_menu"] {

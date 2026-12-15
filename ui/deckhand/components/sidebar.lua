@@ -512,7 +512,7 @@ local function row_menu(p, session)
 	local file = known and (s.agent ~= "claude" or s.transcript)
 	local function item(key, label, act)
 		local blocked = p.allowed[act.action] == false
-		return ui.menu_item{key = key, label = blocked and label .. p.note or label, disabled = blocked, on_press = not blocked and ui.intent("action", {act = act}) or nil}
+		return ui.kit.menu_item{key = key, label = blocked and label .. p.note or label, disabled = blocked, on_press = not blocked and ui.intent("action", {act = act}) or nil}
 	end
 	local tabs = {}
 	if s.pinned and s.pin_index then
@@ -527,10 +527,10 @@ local function row_menu(p, session)
 	local targets = g and g.targets or {}
 	for i, target in ipairs(targets) do if not target.continue_only then
 		if target.project_id > 0 then
-			tabs[#tabs + 1] = ui.menu_item{key = "remote:" .. target.project_id, label = target.label, disabled = p.allowed.new_chat == false,
+			tabs[#tabs + 1] = ui.kit.menu_item{key = "remote:" .. target.project_id, label = target.label, disabled = p.allowed.new_chat == false,
 				on_press = ui.intent("new", {project = target.project_id, revision = p.revisions[target.project_id]})}
 		else
-			tabs[#tabs + 1] = ui.menu_item{key = "more:" .. i, label = target.label, disabled = true}
+			tabs[#tabs + 1] = ui.kit.menu_item{key = "more:" .. i, label = target.label, disabled = true}
 		end
 	end end
 	if s.agent == "pi" and sid ~= "" and (s.saved or p.allowed.pi_handoff == false) then
@@ -539,16 +539,16 @@ local function row_menu(p, session)
 				tabs[#tabs + 1] = item("continue:" .. target.project_id, target.label:gsub("^New session", "Continue this conversation"), deck.act("pi_handoff", {
 					project_id = s.project, pi_session_id = sid, to_project_id = target.project_id, run = target.run, folder = target.folder}))
 			elseif target.continue_only then
-				tabs[#tabs + 1] = ui.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true}
+				tabs[#tabs + 1] = ui.kit.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true}
 			end
 		end
 	end
 	if s.saved then
 		table.insert(tabs, 1, item("resume", "Resume", deck.act("open_session", {project_id = s.project, pi_session_id = sid})))
-		return ui.menu{key = "row_menu", label = title(s), w = 390, on_toggle = ui.intent("row_menu"), table.unpack(tabs)}
+		return ui.kit.menu{key = "row_menu", label = title(s), w = 390, on_toggle = ui.intent("row_menu"), table.unpack(tabs)}
 	end
 	for i, target in ipairs(s.handoff or {}) do
-		tabs[#tabs + 1] = target.to_project_id == 0 and ui.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true} or
+		tabs[#tabs + 1] = target.to_project_id == 0 and ui.kit.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true} or
 			item("continue:" .. target.to_project_id, "Continue this conversation on " .. target.label, deck.act("pi_handoff", {
 			project_id = s.project, pi_session_id = sid, to_project_id = target.to_project_id, run = target.run, folder = target.folder}))
 	end
@@ -569,32 +569,35 @@ local function row_menu(p, session)
 	end
 	local path = {project_id = s.project, pi_session_id = sid}
 	local menu = {key = "row_menu", label = title(s), w = 390, on_toggle = ui.intent("row_menu"),
-		ui.menu_item{key = "peek", label = "Peek", disabled = (s.active_tab or 0) == 0,
+		ui.kit.menu_item{key = "peek", label = "Peek", desc = (s.active_tab or 0) == 0 and "No active tab" or "Space", disabled = (s.active_tab or 0) == 0,
 			on_press = ui.intent("peek", {tab = s.active_tab, title = title(s)})},
-		ui.menu_item{key = "focus", label = "Focus", on_press = ui.intent("row_do", {op = "focus", session = s.id})},
-		ui.menu_item{key = "pin", label = s.pinned and "Unpin" or "Pin", disabled = sid == "",
+		ui.kit.menu_item{key = "focus", label = "Focus", on_press = ui.intent("row_do", {op = "focus", session = s.id})},
+		ui.separator{key = "before_pin"},
+		ui.kit.menu_item{key = "pin", label = s.pinned and "Unpin" or "Pin", disabled = sid == "", desc = sid == "" and "Not saved" or nil,
 			on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
-		(s.machine or 0) == 0 and sid ~= "" and (s.agent == "claude" or s.pi_rename) and ui.menu_item{key = "rename", label = "Rename…",
+		(s.machine or 0) == 0 and sid ~= "" and (s.agent == "claude" or s.pi_rename) and ui.kit.menu_item{key = "rename", label = "Rename…",
 			on_press = ui.intent("rename_session", {sid = sid, pi = s.pi_rename, title = title(s)})} or false,
-		known and ui.menu_item{key = "info", label = "Session info", on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
+		known and ui.kit.menu_item{key = "info", label = "Session info", on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
 		file and item("reveal", "Reveal in Finder", deck.act("reveal", path)) or false,
 		file and item("copy_path", "Copy path", deck.act("copy_path", path)) or false,
 		known and item("copy_info", "Copy session info", session_info(s, "clipboard")) or false,
 		known and item("send", "Send to " .. p.agent, session_info(s, "agent")) or false,
-		ui.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "",
+		ui.kit.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "", desc = sid == "" and "Not saved" or nil,
 			on_press = ui.intent("row_do", {op = "hide", sid = sid, on = not s.hidden})},
-		ui.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", disabled = (s.active_tab or 0) == 0,
+		ui.kit.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", desc = (s.active_tab or 0) == 0 and "No active tab" or nil, disabled = (s.active_tab or 0) == 0,
 			on_press = ui.intent("row_do", {op = "unread", seen = s.unseen, sid = s.unseen and sid ~= "" and sid or nil,
 				tab = (not s.unseen or sid == "") and s.active_tab or nil})},
-		ui.menu_item{key = "restart", label = "Restart session", on_press = ui.intent("row_do", {op = "restart", session = s.id})},
-		g and g.project and ui.menu_item{key = "new", label = "New session in project", disabled = g.missing,
+		g and g.project and ui.separator{key = "before_project"} or false,
+		g and g.project and ui.kit.menu_item{key = "new", label = "New session in project", desc = g.missing and "Missing folder" or nil, disabled = g.missing,
 			on_press = not g.missing and ui.intent("new", {project = g.project, revision = p.revisions[g.project]}) or nil} or false,
-		g and g.project and not g.remote and ui.menu_item{key = "rename_project", label = "Rename project…",
+		g and g.project and not g.remote and ui.kit.menu_item{key = "rename_project", label = "Rename project…",
 			on_press = ui.intent("rename", {project = g.project, name = g.name})} or false,
-		ui.menu_item{key = "close", label = "Close session", on_press = ui.intent("row_do", {op = "close", session = s.id})},
+		ui.separator{key = "before_close"},
+		ui.kit.menu_item{key = "restart", label = "Restart session", on_press = ui.intent("row_do", {op = "restart", session = s.id})},
+		ui.kit.menu_item{key = "close", label = "Close session", intent = "danger", on_press = ui.intent("row_do", {op = "close", session = s.id})},
 	}
-	for i, tab in ipairs(tabs) do table.insert(menu, 3 + i, tab) end
-	return ui.menu(menu)
+	for i, tab in ipairs(tabs) do table.insert(menu, 4 + i, tab) end
+	return ui.kit.menu(menu)
 end
 
 -- A project's name field (st.rename): Save renames it ("" = its folder's name again).

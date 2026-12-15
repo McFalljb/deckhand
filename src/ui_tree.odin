@@ -480,6 +480,7 @@ UI_Tree_State :: struct {
 	top_modal:   uiir.Node_Id,
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
+	anchor_node, menu_focus, menu_return: uiir.Node_Id,
 	anchor:      [4]f32, // the triggering control's box before the intent changes the tree
 	host_modal:  bool, // set by the host: one of its modals or prompts is open (mod_prompt_open is read too)
 	dropped:     int, // nodes left out of this frame's layout past UIT_MAX_CLAY_ELEMENTS
@@ -1394,10 +1395,13 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			w.reg.elements[id] = elem
 			layer_open(ctx.layer, id, false, false)
 			h := px(8)
-			for c := n.first_child; c != 0; c = t.nodes[c].next_sibling do h += px(28 * max(1, font_config.ui_pt / 13))
+			scale := max(1, font_config.ui_pt / 13)
+			for c := n.first_child; c != 0; c = t.nodes[c].next_sibling {
+				if .Hidden not_in t.nodes[c].flags do h += px(t.nodes[c].kind == .Separator ? 1 : 28 * scale)
+			}
 			anchor := s.anchor
 			if !menu do anchor, _ = uit_box(uit_elem(s, n.parent)) // a legacy menu in a trigger row
-			width := px(max(180, n.layout.w.v))
+			width := px(max(180, n.layout.w.v) * scale)
 			if anchor.x > w.win.z / 2 do anchor.x += anchor.z - width
 			// Keep every action reachable when the complete menu fits beside its trigger.
 			p := place_popover(anchor, width, h, w.win.z, w.win.w, max_h = w.win.w)
@@ -1624,17 +1628,22 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			ic := uit_icon(uiir.str_get(t, n.icon))
 			if ic != .None do icon(ic, fg, ICON_SIZE_SM)
 			label := uit_label(w, n)
-			if .Clip in n.flags {
+			if .Clip in n.flags || n.kind == .Menu_Item && ctx.popup_w > 0 {
 				// A fit tab measures its own text, never the last (already clipped) label.
 				room := uit_room(w, elem)
 				if n.layout.w.kind == .Fit && n.layout.w.max > 0 do room = px(n.layout.w.max)
 				room -= f32(d.layout.padding.left + d.layout.padding.right)
 				if ic != .None do room -= px(ICON_SIZE_SM + 6)
+				if n.kind == .Menu_Item && ctx.popup_w > 0 {
+					room = ctx.popup_w - f32(d.layout.padding.left + d.layout.padding.right)
+					if ic != .None do room -= px(ICON_SIZE_SM + 6)
+					if desc := uiir.str_get(t, n.sem.desc); desc != "" do room -= min(text_w(desc, FONT_UI_SMALL), ctx.popup_w * 0.5) + px(12)
+				}
 				label = clip(label, room, weight)
 			}
 			uit_text(label, txt_single(fg, weight))
 			if desc := uiir.str_get(t, n.sem.desc); n.kind != .Tab && desc != "" {
-				if n.layout.w.kind != .Fit do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {}
+				if n.kind == .Menu_Item || n.layout.w.kind != .Fit do if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {}
 				uit_text(clip(desc, n.layout.w.kind == .Fit ? px(180) : min(px(180), uit_room(w, elem) * 0.5), FONT_UI_SMALL), txt_single(pal.muted, FONT_UI_SMALL))
 			}
 			uit_kids(w, n, ctx)
@@ -2420,6 +2429,18 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		entry.clip = uit_meet(entry.rect, it.clip >= 0 ? rects[it.clip] : win)
 		for &layer in reg.layers do if layer.owner == it.owner do layer.surfaces = true
 	}
+	// Move into a newly opened bundled menu once. Preserve the invoker
+	// separately: the menu item's own press also updates the popup anchor.
+	if state.menu_focus != state.popup {
+		if state.menu_focus != 0 && state.popup == 0 {
+			for f in reg.focus_order do if f == state.menu_return {uit_set_focus(state, f); break}
+		}
+		state.menu_focus = 0
+		if pop, ok := state.items[state.popup]; ok && state.tree.nodes[pop.index].kind == .Menu && uit_trusted(state.tree, &state.tree.nodes[pop.index]) {
+			state.menu_focus, state.menu_return = state.popup, state.anchor_node
+			for f in reg.focus_order do if state.items[f].group == state.popup {uit_set_focus(state, f); break}
+		}
+	}
 	if state.focused == 0 do return
 	for f in reg.focus_order do if f == state.focused do return
 	// the tree it was in, as far as focus_restore reads it: the chain of ids, each the parent of the next
@@ -2484,7 +2505,7 @@ uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := ""
 		route            = kind == .Core && p.trust == .Bundled ? .Command : .Event,
 	}
 	if ev == .Context || ev == .Press || ev == .Double_Click {
-		if box, ok := uit_box(ui_tree_elem(s, n.id)); ok do s.anchor = box
+		if box, ok := uit_box(ui_tree_elem(s, n.id)); ok do s.anchor, s.anchor_node = box, n.id
 	}
 	if s.on_event != nil do s.on_event(e, s.user)
 	return true

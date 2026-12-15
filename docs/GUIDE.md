@@ -2191,6 +2191,11 @@ as it does anywhere else.
 
 ## Editor tabs
 
+In a session, tab or file menu, use ↑ and ↓ to move through the available actions and
+Enter to choose. Escape dismisses the menu and returns focus to its trigger when it remains
+on screen. A square stops execution; pause bars affect the schedule. Closing a view and
+moving a file to Trash are separate operations.
+
 Deckhand has a small code editor with syntax highlighting.
 
 - **Highlighted languages**: C, C++, Objective-C, Odin, Go, Rust, Zig, Python, JavaScript,

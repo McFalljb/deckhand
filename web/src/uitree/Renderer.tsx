@@ -178,6 +178,7 @@ function rememberTrigger(e: Event) {
 
 function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, any>; tag?: string; children: ComponentChildren }) {
   const ref = useRef<HTMLDivElement>(null);
+  const env = useEnvBox();
   useLayoutEffect(() => {
     const items = navItems(ref.current!);
     const cur = items.findIndex((el) => el.getAttribute("tabindex") === "0");
@@ -194,13 +195,37 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
     const id = props.popup;
     const el = ref.current!;
     if (!id) return;
-    const trigger = menuTrigger.get(el.closest(".uit-root")!);
-    if (trigger) {
+    const root = el.closest(".uit-root")!;
+    let trigger = menuTrigger.get(root);
+    menuTrigger.delete(root);
+    // A restored tree may already contain a popup, with no local pointer
+    // event. Resolve the target from the menu command's stable tab/session ID.
+    const tree = env.current.tree;
+    const popup = tree.nodes.get(id)!;
+    const target = popup.key === "tab_menu" ? "tab" : popup.key === "row_menu" ? "session" : "";
+    if (target && (!trigger || !root.contains(trigger))) {
+      for (const key of popup.children) {
+        const action = tree.actions[tree.nodes.get(key)!.events[0]];
+        const value = action?.args && JSON.parse(action.args)?.[target];
+        if (!Number.isSafeInteger(value)) continue;
+        trigger = root.querySelector<HTMLElement>(`[data-ui-trusted="1"][data-uit-key="${target}:${value}"]`) ?? undefined;
+        if (trigger) break;
+      }
+    }
+    const place = () => {
+      if (!trigger || !root.contains(trigger)) return;
       const a = trigger.getBoundingClientRect();
       const box = el.getBoundingClientRect();
-      const p = placePopover([a.left, a.top, a.width, a.height], box.width, box.height, window.innerWidth, window.innerHeight);
+      const p = placePopover([a.left, a.top, a.width, a.height], box.width, Math.max(box.height, el.scrollHeight), window.innerWidth, window.innerHeight, window.innerHeight);
       Object.assign(el.style, { position: "fixed", inset: `${p.y}px auto auto ${p.x}px`, maxHeight: `${p.h}px` });
-    }
+    };
+    place();
+    (navItems(el)[0] ?? el).focus({ preventScroll: true });
+    window.addEventListener?.("resize", place);
+    return () => {
+      window.removeEventListener?.("resize", place);
+      if (trigger && root.contains(trigger)) trigger.focus({ preventScroll: true });
+    };
   }, [props.popup]);
   const Tag = (props.tag ?? "div") as any;
   return (

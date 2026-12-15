@@ -75,26 +75,31 @@ local function tab_menu(p, st)
 		end
 	end
 	local items = {
-		ui.menu_item{key = "split_right", label = "Split right", disabled = p.ide and others == 0, on_press = ui.intent("tab_do", {op = "split_right", tab = t.id, pane = p.ide and t.pane or nil, move = others > 0})},
-		ui.menu_item{key = "split_down", label = "Split down", disabled = p.ide and others == 0, on_press = ui.intent("tab_do", {op = "split_down", tab = t.id, pane = p.ide and t.pane or nil, move = others > 0})},
-		ui.menu_item{key = "move", label = "Move to next pane", disabled = next_pane == 0,
+		ui.kit.menu_item{key = "split_right", label = "Split right", disabled = p.ide and others == 0, desc = p.ide and others == 0 and "Open another tab" or nil, on_press = ui.intent("tab_do", {op = "split_right", tab = t.id, pane = p.ide and t.pane or nil, move = others > 0})},
+		ui.kit.menu_item{key = "split_down", label = "Split down", disabled = p.ide and others == 0, desc = p.ide and others == 0 and "Open another tab" or nil, on_press = ui.intent("tab_do", {op = "split_down", tab = t.id, pane = p.ide and t.pane or nil, move = others > 0})},
+		ui.separator{key = "before_move"},
+		ui.kit.menu_item{key = "move", label = "Move to next pane", disabled = next_pane == 0, desc = next_pane == 0 and "Split first" or nil,
 			on_press = next_pane ~= 0 and ui.intent("tab_do", {op = "move", tab = t.id, pane = next_pane}) or nil},
 	}
 	for _, dir in ipairs({"left", "right", "up", "down"}) do
-		if pane[dir] then items[#items + 1] = ui.menu_item{key = "move_" .. dir, label = "Move tab to the pane " .. DIRECTIONS[dir],
+		if pane[dir] then items[#items + 1] = ui.kit.menu_item{key = "move_" .. dir, label = "Move tab to the pane " .. DIRECTIONS[dir],
 			on_press = ui.intent("tab_do", {op = "move", tab = t.id, pane = pane[dir]})} end
 	end
-	if t.preview then items[#items + 1] = ui.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} end
-	if can_close_tab(t, p) then
-		items[#items + 1] = ui.menu_item{key = "close", label = "Close tab", on_press = ui.intent("tab_do", {op = "close", tab = t.id})}
-	elseif t.id == p.main_tab and not t.pinned and not p.session_home then
-		items[#items + 1] = ui.menu_item{key = "close_session", label = "Close session", on_press = ui.intent("tab_do", {op = "close_session", session = p.session})}
+	if t.preview then items[#items + 1] = ui.kit.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} end
+	local restart = t.kind == "pi" or t.kind == "claude"
+	if restart or can_close_tab(t, p) or t.id == p.main_tab and not t.pinned and not p.session_home then
+		items[#items + 1] = ui.separator{key = "before_close"}
 	end
-	if t.kind == "pi" or t.kind == "claude" then
-		items[#items + 1] = ui.menu_item{key = "restart", label = "Restart session", icon = "refresh",
+	if restart then
+		items[#items + 1] = ui.kit.menu_item{key = "restart", label = "Restart session", icon = "refresh",
 			on_press = ui.intent("tab_do", {op = "restart", session = p.session, tab = t.id})}
 	end
-	return ui.menu{key = "tab_menu", on_toggle = ui.intent("dismiss"), w = 224, label = t.title ~= "" and t.title or kind_label(t), table.unpack(items)}
+	if can_close_tab(t, p) then
+		items[#items + 1] = ui.kit.menu_item{key = "close", label = "Close tab", icon = "close", on_press = ui.intent("tab_do", {op = "close", tab = t.id})}
+	elseif t.id == p.main_tab and not t.pinned and not p.session_home then
+		items[#items + 1] = ui.kit.menu_item{key = "close_session", label = "Close session", intent = "danger", on_press = ui.intent("tab_do", {op = "close_session", session = p.session})}
+	end
+	return ui.kit.menu{key = "tab_menu", on_toggle = ui.intent("dismiss"), w = 292, label = t.title ~= "" and t.title or kind_label(t), table.unpack(items)}
 end
 
 local function strip(p, st, ctx)

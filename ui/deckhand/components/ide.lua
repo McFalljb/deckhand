@@ -188,8 +188,8 @@ local function file_ops(p, st)
 			on_press = ui.intent("undo", {id = undo.id, web_result = p.web and "restore_path" or nil})} or false,
 	}
 	local function insert(relative)
-		local reason = not p.insert and (p.session == 0 and "No session" or "Focus a running local terminal or agent in Session") or nil
-		return ui.menu_item{key = relative and "insert_relative" or "insert", desc = reason, disabled = not p.insert,
+		local reason = not p.insert and (p.session == 0 and "No session" or "No local terminal") or nil
+		return ui.kit.menu_item{key = relative and "insert_relative" or "insert", desc = reason, disabled = not p.insert,
 			label = relative and "Insert relative path" or "Insert path in " .. (p.insert or "Session"),
 			on_press = p.insert and ui.intent("insert", {tab_id = p.session_active, relative = relative}) or nil}
 	end
@@ -213,44 +213,45 @@ local function file_ops(p, st)
 				ui.text{key = "count", count .. " selected", grow = 1},
 				ui.button{key = "actions", label = "Actions…", h = 25, on_press = ui.intent("multi_menu")},
 				ui.button{key = "trash", shortcut = "cmd+backspace", label = "Trash", h = 25, on_press = trash}}, selection,
-			multi.menu and ui.menu{key = "multi_menu", w = 210, on_toggle = ui.intent("dismiss_batch"),
-				ui.menu_item{key = "trash", label = "Move " .. count .. " items to Trash", on_press = trash},
-				ui.separator{key = "after_trash"},
-				ui.menu_item{key = "cut", label = "Cut", on_press = ui.intent("batch", {op = "cut"})},
-				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("batch", {op = "copy"})},
-				ui.menu_item{key = "duplicate", label = "Duplicate", on_press = ui.intent("batch", {op = "duplicate"})},
+			multi.menu and ui.kit.menu{key = "multi_menu", label = count .. " selected files", w = 320, on_toggle = ui.intent("dismiss_batch"),
+				ui.kit.menu_item{key = "cut", label = "Cut", desc = "⌘X", on_press = ui.intent("batch", {op = "cut"})},
+				ui.kit.menu_item{key = "copy", label = "Copy", desc = "⌘C", on_press = ui.intent("batch", {op = "copy"})},
+				ui.kit.menu_item{key = "duplicate", label = "Duplicate", desc = "⌘D", on_press = ui.intent("batch", {op = "duplicate"})},
 				ui.separator{key = "after_duplicate"},
-				ui.menu_item{key = "paths", label = "Copy paths", on_press = ui.intent("batch", {op = "paths"})},
-				ui.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})},
-				insert(false), insert(true)} or false}
+				ui.kit.menu_item{key = "paths", label = "Copy paths", on_press = ui.intent("batch", {op = "paths"})},
+				ui.kit.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})},
+				insert(false), insert(true),
+				ui.separator{key = "before_trash"},
+				ui.kit.menu_item{key = "trash", intent = "danger", icon = "trash", label = "Move " .. count .. " items to Trash", on_press = trash}} or false}
 	end
 	if st.op == "" or (not source and st.op ~= "file" and st.op ~= "folder") then return bar end
 	if st.op == "menu" then
 		local function action(key, label, act, disabled)
-			return ui.menu_item{key = key, label = label, disabled = disabled, on_press = not disabled and ui.intent("menu_action", {act = act}) or nil}
+			return ui.kit.menu_item{key = key, label = label, disabled = disabled, on_press = not disabled and ui.intent("menu_action", {act = act}) or nil}
 		end
 		local function native(id, args) return {kind = "native", action = id, args = args} end
 		local file = not st.directory
 		return ui.column{key = "file_ops_box", gap = 4, bar,
-			ui.menu{key = "file_menu", w = 228, on_toggle = ui.intent("op", {op = "selected"}),
+			ui.kit.menu{key = "file_menu", label = st.name, w = 320, on_toggle = ui.intent("op", {op = "selected"}),
 				file and action("open", "Open", deck.act("open_file", {path = source})) or false,
 				file and action("side", "Open to the side", native("explorer_open_side", {path = source})) or false,
 				file and source:lower():match("%.md$") and action("markdown", "Open Markdown preview", deck.act("markdown_open", {path = source})) or false,
-				ui.menu_item{key = "new_file", label = "New file here", on_press = new_file},
-				ui.menu_item{key = "new_folder", label = "New folder here", on_press = new_folder},
+				ui.kit.menu_item{key = "new_file", label = "New file here", on_press = new_file},
+				ui.kit.menu_item{key = "new_folder", label = "New folder here", on_press = new_folder},
 				ui.separator{key = "after_new"},
-				ui.menu_item{key = "cut", label = "Cut", on_press = ui.intent("cut", {root = p.root})},
-				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("copy")},
-				ui.menu_item{key = "paste", label = "Paste", disabled = not paste, on_press = paste},
+				ui.kit.menu_item{key = "cut", label = "Cut", desc = "⌘X", on_press = ui.intent("cut", {root = p.root})},
+				ui.kit.menu_item{key = "copy", label = "Copy", desc = "⌘C", on_press = ui.intent("copy")},
+				ui.kit.menu_item{key = "paste", label = "Paste", desc = paste and "⌘V" or refused or "Nothing copied", disabled = not paste, on_press = paste},
 				action("paths", "Copy path", native("explorer_copy_paths", {paths = {source}, relative = false})),
 				action("relative", "Copy relative path", native("explorer_copy_paths", {paths = {source}, relative = true})),
 				insert(false), insert(true),
 				p.terminal_here and action("terminal", "Open terminal here", native("explorer_open_terminal", {path = source})) or false,
 				ui.separator{key = "after_terminal"},
-				ui.menu_item{key = "rename", label = "Rename", on_press = ui.intent("op", {op = "rename"})},
-				ui.menu_item{key = "duplicate", label = "Duplicate", on_press = copy_action(p, source, source)},
+				ui.kit.menu_item{key = "rename", label = "Rename", desc = "F2", on_press = ui.intent("op", {op = "rename"})},
+				ui.kit.menu_item{key = "duplicate", label = "Duplicate", desc = "⌘D", on_press = copy_action(p, source, source)},
 				action("reveal", p.can_reveal and "Reveal in Finder" or "Reveal in Finder · at your Mac", deck.act("reveal_in_finder", {path = source}), not p.can_reveal),
-				ui.menu_item{key = "trash", label = "Move to Trash", on_press = ui.intent("op", {op = "trash"})}}}
+				ui.separator{key = "before_trash"},
+				ui.kit.menu_item{key = "trash", label = "Move to Trash", intent = "danger", icon = "trash", on_press = ui.intent("op", {op = "trash"})}}}
 	end
 	if st.op == "selected" then
 		return ui.column{key = "file_ops_box", gap = 4, bar,

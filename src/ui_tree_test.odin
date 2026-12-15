@@ -267,7 +267,10 @@ ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
 			testing.expect(t, !inspect_event(&s, &e) && inspect.hover == 0 && inspect.pick == nil)
 			inspect.on = true
 			popup := s.popup
-			if k == 3 do testing.expect(t, popup != 0)
+			if k == 3 {
+				testing.expect(t, popup != 0)
+				testing.expect_value(t, s.focused, item)
+			}
 			for kind in ([]sapp.Event_Type{.MOUSE_MOVE, .MOUSE_DOWN, .MOUSE_UP}) {
 				e.type = kind
 				testing.expect(t, inspect_event(&s, &e))

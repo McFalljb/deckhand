@@ -83,7 +83,8 @@ export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"
   const l = n.layout;
   // Dialogs float in a viewport grid, not their logical parent's flexbox. A
   // grow height needs a definite size or the scrolling body collapses to zero.
-  if (n.kind === "dialog" && l.w.kind === "grow") out.width = l.w.max ? `${l.w.max}px` : "100%";
+  if (n.kind === "menu" && l.w.kind === "fixed") out.width = `${l.w.v / 16}rem`;
+  else if (n.kind === "dialog" && l.w.kind === "grow") out.width = l.w.max ? `${l.w.max}px` : "100%";
   else sizeCss(l.w, "width", parentDir, out);
   if (n.kind === "dialog" && l.h.kind === "grow") out.height = l.h.max ? `${l.h.max}px` : "100%";
   else sizeCss(l.h, "height", parentDir, out);

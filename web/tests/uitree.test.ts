@@ -1221,6 +1221,7 @@ test("context-clicking a tab replaces the + menu and Close tab works on the firs
         if (id === "0x2") add = true;
         if (id === "0x6") add = false;
         if (id === "0x3") tab = true;
+        if (id === "0x5") tab = false;
         return true;
       };
       b.render(b.h(b.UiTreeView, { tree, dispatch, surface: () => null }), root as any);
@@ -1238,7 +1239,10 @@ test("context-clicking a tab replaces the + menu and Close tab works on the firs
     send(root.one("uit-k-tab")!, "contextmenu", 2);
     draw(); await flush();
     assert.deepEqual(root.all("uit-k-menu").map((el) => el.getAttribute("data-uit-key")), ["tab_menu"]);
+    assert.equal(root.ownerDocument.activeElement?.getAttribute("data-uit-key"), "close");
     send(root.one("uit-k-menu_item")!, "click", 0);
+    draw(); await flush();
+    assert.equal(root.ownerDocument.activeElement?.getAttribute("data-uit-key"), "tab:8");
     assert.deepEqual(events, ["0x2:press", "0x6:toggle", "0x3:context", "0x5:press"]);
   });
 });

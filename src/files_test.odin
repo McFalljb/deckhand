@@ -785,6 +785,7 @@ files_open_workspace :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(ws, "recent_folders.#"), "11")
 	state^ = {}
 	testing.expect_value(t, core.workspace_restore(saved), "")
+	core.files_workspace_check()
 	ws, _ = core.ui_view_json(state, "workspaces", {})
 	testing.expect_value(t, core.json_path(ws, "recent_folders.#"), "12")
 	testing.expect_value(t, core.json_path(ws, "recent_folders.0.path"), root)
@@ -816,7 +817,7 @@ files_project_tabs :: proc(t: ^testing.T) {
 }
 
 // The picker, Quick Open and a Finder drop all send open_workspace. The
-// deepest project owns the path, even through an alias or a parent session.
+// deepest project owns an alias when the current session does not hold it.
 @(test)
 files_workspace_in_project :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -835,7 +836,8 @@ files_workspace_in_project :: proc(t: ^testing.T) {
 			project = r.created_id
 		}
 		for suffix in ([]string{"/src/lib", "/src/lib/main.c"}) {
-			testing.expect(t, core.run_command(core.Focus_Session{session = session}, me).ok)
+			if nested do testing.expect(t, core.run_command(core.Show_No_Session{}, me).ok)
+			else do testing.expect(t, core.run_command(core.Focus_Session{session = session}, me).ok)
 			r := core.run_command(core.Open_Workspace{path = fmt.tprintf("%s%s", alias, suffix)}, me)
 			if !testing.expect(t, r.ok, r.error) do return
 			testing.expect_value(t, state.layout.left_tab, core.Left_Tab.Files)
@@ -850,7 +852,7 @@ files_workspace_in_project :: proc(t: ^testing.T) {
 			if nested {
 				testing.expect_value(t, core.cur().agent, core.Session_Agent.Files)
 				files := state.current_session
-				testing.expect(t, core.run_command(core.Focus_Session{session = session}, me).ok)
+				testing.expect(t, core.run_command(core.Show_No_Session{}, me).ok)
 				testing.expect(t, core.run_command(core.Open_Workspace{path = alias}, me).ok)
 				testing.expect_value(t, state.current_session, files)
 			} else {
@@ -881,4 +883,134 @@ files_workspace_promotion :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(state.open_sessions), 1)
 		}
 	}
+}
+
+// The current session wins (including a sibling checkout), then the deepest
+// project, then off-screen Home. Only an unclaimed open can add a recent.
+@(test)
+files_workspace_owners :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	core.tk_env(t, "DECKHAND_CMD", "/usr/bin/false")
+	dir := core.tk_dir(t, "owner")
+	core.tk_env(t, "HOME", dir)
+	core.tk_env(t, "PI_CODING_AGENT_DIR", fmt.tprintf("%s/p/pi", dir))
+	core.tk_home(t, dir)
+	Screen :: enum {None, Worktree, Home, Ad_Hoc, Files}
+	Owner :: enum {Current, Project, Home, Fallback, Refused}
+	hits: [Owner]int
+	paths := []string{"p/src", "work/src", "atlas/log", "notes/today", "a/sub", "elsewhere/example", "p/.env.example",
+	                 ".ssh/x", "p/pi/auth.json", "other/.env.example", "p/sub/nested", "trees/checkout/src", "other/.npmrc"}
+	for screen in Screen do for rel in paths do for file in ([]bool{false, true}) {
+		tk_window_reset()
+		project, inner := core.new_id(), core.new_id()
+		append(&state.projects, core.Project{id = project, label = "P", cwd = fmt.tprintf("%s/p", dir)})
+		append(&state.projects, core.Project{id = inner, cwd = fmt.tprintf("%s/p/sub", dir)})
+		state.selected_project = project
+		append(&state.files.checkouts, core.Files_Checkout{base = state.projects[0].cwd, path = fmt.tprintf("%s/trees/checkout", dir)})
+		state.settings.folders[.Sessions] = fmt.tprintf("%s/notes/sessions", dir)
+		session := core.Open_Session{id = core.new_id(), project_id = project, cwd = fmt.tprintf("%s/work", dir)}
+		append(&session.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, status = .Exited})
+		session.active_tab = session.tabs[0].id
+		append(&state.open_sessions, session)
+
+		home := core.Open_Session{id = core.new_id(), home = true, cwd = fmt.tprintf("%s/home", dir)}
+		append(&home.tabs, core.Tab{id = core.new_id(), kind = core.Pi_Tab{}, status = .Running})
+		home.active_tab = home.tabs[0].id
+		append(&state.open_sessions, home)
+		state.home = home.id
+		a := fmt.tprintf("%s/a", dir)
+		ids := [Screen]u64{.None = 0, .Worktree = session.id, .Home = home.id, .Ad_Hoc = core.new_id(), .Files = core.new_id()}
+		for id in ([]u64{ids[.Ad_Hoc], ids[.Files]}) {
+			s := core.Open_Session{id = id, agent = .Files, cwd = id == ids[.Ad_Hoc] ? a : state.projects[0].cwd, project_id = id == ids[.Ad_Hoc] ? 0 : project}
+			append(&s.tabs, core.Tab{id = core.new_id(), kind = core.Editor_Tab{path = fmt.tprintf("%s/old", s.cwd)}})
+			s.active_tab = s.tabs[0].id
+			append(&state.open_sessions, s)
+		}
+		state.current_session, state.home_open = ids[screen], screen == .Home
+		// A standalone parent must not capture a registered child in Open_File.
+		if screen == .None && rel == "trees/checkout/src" {
+			core.remember_workspace(fmt.tprintf("%s/trees", dir))
+			state.files.standalone = true
+		}
+		recent := len(state.files.recent_folders)
+		for &s in state.open_sessions do core.session_panes_init(&s)
+		path := fmt.tprintf("%s/%s", dir, rel)
+		if file do fwrite(dir, rel, "example")
+		else do os.make_directory_all(path)
+		defer os.remove(path)
+		// Reference twin uses only fixture membership, never filesystem predicates.
+		in_p := strings.has_prefix(rel, "p/") || rel == "trees/checkout/src"
+		in_home := rel == "atlas/log" || rel == "notes/today"
+		held := (screen == .Worktree && (in_p || rel == "work/src")) || (screen == .Files && in_p) || (screen == .Home && in_home) || (screen == .Ad_Hoc && rel == "a/sub")
+		owner: Owner = held ? .Current : in_p ? .Project : in_home ? .Home : .Fallback
+		if rel == ".ssh/x" || rel == "p/pi/auth.json" || (rel == "other/.npmrc" && !file) do owner = .Refused
+		hits[owner] += 1
+		before := owner == .Refused ? core.state_full_json(state) : ""
+		r := core.run_command(core.Open_Workspace{path = path}, {kind = .UI})
+		msg := fmt.tprintf("%v %s file=%v: want %v (%s)", screen, rel, file, owner, r.error)
+		if owner == .Refused {
+			testing.expect(t, !r.ok && core.state_full_json(state) == before, msg)
+			continue
+		}
+		if !testing.expect(t, r.ok && state.layout.left_tab == .Files, msg) do continue
+		testing.expect(t, len(state.files.recent_folders) == recent + (owner == .Fallback ? 1 : 0), msg)
+		s := core.cur()
+		if file do testing.expect(t, s != nil && s.active_tab == r.created_id && r.created_id != 0, msg)
+		switch owner {
+		case .Current: testing.expect(t, state.current_session == ids[screen], msg)
+		case .Home: testing.expect(t, state.current_session == home.id && state.home_open, msg)
+		case .Project:
+			want := rel == "p/sub/nested" ? inner : project
+			if !file && want == inner do testing.expect(t, s == nil && state.selected_project == want, msg)
+			else do testing.expect(t, s != nil && s.project_id == want && s.agent == .Files, msg)
+		case .Fallback: testing.expect(t, core.files_workspace(state) == (file ? filepath.dir(path) : path), msg)
+		case .Refused: unreachable()
+		}
+	}
+	for n, branch in hits do testing.expectf(t, n > 0, "unvisited owner: %v", branch)
+}
+
+@(test)
+files_workspace_promote_tree :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := fsetup()
+	state.projects, state.open_sessions, state.current_session = {}, {}, 0
+	me := core.Caller{kind = .UI}
+	root := fmt.tprintf("%s/x", dir)
+	outside := fmt.tprintf("%s/xyz", dir)
+	os.make_directory_all(outside)
+	for rel in ([]string{"src/a.c", "docs/readme.txt"}) do fwrite(root, rel, "example")
+	os.make_directory_all(fmt.tprintf("%s/a/b", root))
+	core.remember_workspace(fmt.tprintf("%s/disconnected", root), missing = true)
+	for path in ([]string{outside, fmt.tprintf("%s/src/a.c", root), fmt.tprintf("%s/docs/readme.txt", root), fmt.tprintf("%s/a/b", root)}) {
+		r := core.run_command(core.Open_Workspace{path = path}, me)
+		if !testing.expect(t, r.ok, r.error) do return
+	}
+	testing.expect(t, state.files.standalone && len(state.open_sessions) == 2 && len(state.files.recent_folders) == 5)
+	added := core.run_command(core.Add_Project{cwd = root}, {kind = .UI, hub = true})
+	if !testing.expect(t, added.ok, added.error) do return
+	testing.expect(t, !state.files.standalone && len(state.files.missing_folders) == 0)
+	testing.expect(t, len(state.files.recent_folders) == 1 && state.files.recent_folders[0] == outside)
+	for s in state.open_sessions do testing.expect_value(t, s.project_id, added.created_id)
+	testing.expect(t, core.run_command(core.Focus_Session{session = state.open_sessions[0].id}, me).ok)
+	saved := strings.clone(core.workspace_json(), context.temp_allocator)
+	// The per-session restore bound applies to the combined tabs, not each source.
+	for _ in 1 ..< core.FILES_TABS_MAX {
+		core.pane_add_tab(&state.open_sessions[1], core.Tab{id = core.new_id(), kind = core.Editor_Tab{path = fmt.tprintf("%s/docs/readme.txt", root)}})
+	}
+	large := strings.clone(core.workspace_json(), context.temp_allocator)
+	state^ = {}
+	testing.expect_value(t, core.workspace_restore(saved), "")
+	core.files_workspace_check()
+	if !testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 2) do return
+	s := &state.open_sessions[0]
+	for tab, i in s.tabs {
+		et, ok := tab.kind.(core.Editor_Tab)
+		testing.expect(t, ok && et.path == fmt.tprintf("%s/%s", root, i == 0 ? "src/a.c" : "docs/readme.txt"))
+	}
+	testing.expect_value(t, s.active_tab, s.tabs[0].id)
+	state^ = {}
+	testing.expect_value(t, core.workspace_restore(large), "")
+	core.files_workspace_check()
+	testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == core.FILES_TABS_MAX)
 }

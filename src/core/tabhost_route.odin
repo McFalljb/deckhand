@@ -1234,11 +1234,9 @@ file_open_target :: proc(caller: Caller, session: u64, path: string) -> (s: ^Ope
 				return nil, p, workspace, ""
 			}
 		}
-		fp := file_project(p)
-		if fp == nil && s == nil do return nil, "", nil, no_session_for_file(p)
-		// a file the session's folder, project or tree holds (a nested project, a worktree inside
-		// it) stays in it; only one outside goes to its project's Files session
-		if fp != nil && (s == nil || !session_holds_file(s, p)) do return nil, p, fp, ""
+		_, fp := file_owner(s, p)
+		if fp != nil do return nil, p, fp, ""
+		if s == nil do return nil, "", nil, no_session_for_file(p)
 	}
 	return s, p, nil, ""
 }

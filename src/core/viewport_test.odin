@@ -195,6 +195,17 @@ viewport_local_workspace :: proc(t: ^testing.T) {
 	viewport_test_device("")
 	testing.expect_value(t, files_workspace(&state), root)
 	testing.expect_value(t, state.files.back_session, 10)
+	// Registration while the Mac is parked must reconcile the Mac's MRU,
+	// not the browser's Files state, including missing descendants.
+	remember_workspace(fmt.tprintf("%s/offline", root), missing = true)
+	remember_workspace(root)
+	viewport_test_device("phone")
+	r := run_command(Add_Project{cwd = root}, {kind = .Internal})
+	testing.expect(t, r.ok, r.error)
+	testing.expect(t, !state.files.standalone && len(state.files.recent_folders) == 0 && state.files.back_session == 0)
+	viewport_test_device("")
+	testing.expect(t, !state.files.standalone && len(state.files.recent_folders) == 0 && len(state.files.missing_folders) == 0)
+	testing.expect_value(t, state.files.back_session, 10)
 }
 
 @(test)

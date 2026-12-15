@@ -2249,13 +2249,17 @@ project when no session is open. Use **Session** to go back.
   either a folder or a file. You can also enter an absolute file path in **Open file…** (⌘P)
   or drop a folder or file on the window outside a dedicated drop target. The Bridge still
   adds dropped folders as projects, terminals paste paths, and Explorer folders offer Copy.
-- Inside a registered project, `open_workspace` opens its IDE and keeps the current session
-  if it belongs to that project. For nested projects the closest project folder wins.
-  Elsewhere, a folder (or a file's containing folder) opens without adding a project or starting
-  an agent. **Recent folders** remembers the last 12 such folders. A **Missing** entry stays
-  in the list after a restart. Reconnect the volume, then open the folder again.
-  **Add as project** registers one and keeps its open file tabs. Home, credentials and harness
-  account folders are unavailable. On web and phone, use an existing project; open or promote
+- `open_workspace` keeps a file or folder in the current session if it belongs there,
+  including in a worktree. Otherwise the closest registered project wins, then Atlas for
+  its own files and notes. Elsewhere, opening a folder (or a file's containing folder)
+  doesn't add a project or start an agent. **Recent folders** remembers the last 12 such
+  folders. A **Missing** entry stays in the list after a restart. Reconnect the volume,
+  then open the folder again.
+  **Add as project** brings open file tabs from that folder and its subfolders into the
+  project. Your home folder, credential folders and harness account folders can't be
+  standalone workspaces. Files such as `.env.example` open just as they do in the Files
+  tree. Managed sign-in and agent state files remain unavailable.
+  On web and phone, use an existing project; open or promote
   a recent host folder at your Mac.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).

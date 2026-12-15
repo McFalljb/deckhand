@@ -50,6 +50,14 @@ viewport_mac :: proc() -> Viewport {
 	return viewports[0]
 }
 
+// Registration can come from any device. Local folder history always
+// belongs to the Mac, including when its viewport is parked.
+viewport_mac_files :: proc() -> ^Files_State {
+	if viewport_live == 0 do return &state.files
+	mac := &viewports[0]
+	return &mac.files
+}
+
 @(private = "file")
 viewport_first :: proc(mac: Viewport) -> Viewport {
 	copy_list :: proc(xs: [dynamic]string) -> (out: [dynamic]string) {

@@ -1,7 +1,8 @@
 package core
 
 // A project's Files session: the files the user opened in the project with no session of it on
-// screen, as tabs, with no agent (Session_Agent.Files). At most one per project; nothing runs in
+// screen, as tabs, with no agent (Session_Agent.Files). Promotion can give one project several
+// sessions; restore combines their tabs by project (read_files_sessions). Nothing runs in
 // it (terminals, browser, app and agent tabs are refused: the session holder never holds one of
 // its tabs), it has no main tab (any tab closes; the last one closes the session), and it is
 // saved by the project's folder ("files_sessions", persist.odin) so its file tabs come back.
@@ -34,66 +35,100 @@ files_workspace :: proc(s: ^State) -> string {
 	return ""
 }
 
-workspace_path :: proc(path: string) -> (root, file, why: string) {
-	if !filepath.is_abs(path) || one_line(path, context.temp_allocator) != path do return "", "", "Choose an absolute folder or file path"
+workspace_resolve :: proc(path: string) -> (real: string, kind: Path_Kind, why: string) {
+	if !filepath.is_abs(path) || one_line(path, context.temp_allocator) != path do return "", .Missing, "Choose an absolute folder or file path"
 	incomplete := false
-	real := fs_real_resolve(path, context.temp_allocator, &incomplete)
-	if incomplete do return "", "", "Cannot resolve the workspace path"
-	for name in ([2]string{path, real}) {
-		base := strings.to_lower(filepath.base(name), context.temp_allocator)
-		if fs_credential_named(name) || base == ".env" || strings.has_prefix(base, ".env.") do return "", "", CREDENTIAL_REFUSED
-	}
-	kind := path_kind(real)
-	switch kind {
-	case .Dir, .Missing: root = real
-	case .File: root, file = filepath.dir(real), real
-	case .Other: return "", "", "Choose a folder or regular file"
-	}
-	home := os.get_env("HOME", context.temp_allocator)
-	if root == "/" || (home != "" && within(fs_real(home), root)) do return "", "", "Choose a folder below your home folder or another workspace"
-	if err := account_holding_why(root); err != "" do return "", "", err
-	if fs_credential_place(root) do return "", "", CREDENTIAL_PLACE_REFUSED
-	if kind == .Missing do return root, "", WORKSPACE_MISSING
+	real = fs_real_resolve(path, context.temp_allocator, &incomplete)
+	if incomplete do return "", .Missing, "Cannot resolve the workspace path"
+	kind = path_kind(real)
+	if kind == .Other do return "", kind, "Choose a folder or regular file"
 	return
 }
 
+// The current local session has first claim, even within a nested project.
+file_owner :: proc(s: ^Open_Session, path: string) -> (^Open_Session, ^Project) {
+	if s != nil && session_holds_file(s, path) do return s, nil
+	return nil, file_project(path)
+}
+
+workspace_owner :: proc(real: string) -> (^Open_Session, ^Project) {
+	s, p := file_owner(cur(), real) // cur excludes sessions on other machines
+	if s != nil || p != nil do return s, p
+	if hs := home_session(); hs != nil && session_holds_file(hs, real) do return hs, nil
+	return nil, nil
+}
+
+// Only unclaimed paths need a new local root. A filename is not a root.
+workspace_path :: proc(real: string, kind: Path_Kind) -> (root, why: string) {
+	root = kind == .File ? filepath.dir(real) : real
+	home := os.get_env("HOME", context.temp_allocator)
+	if root == "/" || (home != "" && within(fs_real(home), root)) do return "", "Choose a folder below your home folder or another workspace"
+	if fs_credential_named(root) do return "", CREDENTIAL_REFUSED
+	if err := account_holding_why(root); err != "" do return "", err
+	if fs_credential_place(root) do return "", CREDENTIAL_PLACE_REFUSED
+	if kind == .Missing do return root, WORKSPACE_MISSING
+	return
+}
+
+// Command/test invariant, never run during a projection (file_project resolves paths).
+files_workspace_check :: proc() {
+	f := viewport_mac_files()
+	assert(!f.standalone || len(f.recent_folders) > 0)
+	for root in f.recent_folders do assert(file_project(root, f) == nil)
+	for root in f.missing_folders do assert(list_index(f.recent_folders[:], root) >= 0 && file_project(root, f) == nil)
+	for &s in state.open_sessions do if files_ad_hoc(&s) do assert(file_project(s.cwd, f) == nil)
+}
+
 forget_workspace :: proc(root: string) {
-	list_remove(&state.files.missing_folders, root)
-	list_remove(&state.files.recent_folders, root)
+	f := viewport_mac_files()
+	list_remove(&f.missing_folders, root)
+	list_remove(&f.recent_folders, root)
 }
 
 remember_workspace :: proc(root: string, missing := false) {
-	recent := &state.files.recent_folders
+	f := viewport_mac_files()
+	recent := &f.recent_folders
 	forget_workspace(root)
 	inject_at(recent, 0, strings.clone(root))
-	if missing do append(&state.files.missing_folders, strings.clone(root))
+	if missing do append(&f.missing_folders, strings.clone(root))
 	if len(recent) > RECENT_FOLDERS_MAX do forget_workspace(recent[RECENT_FOLDERS_MAX])
 	assert(len(recent) <= RECENT_FOLDERS_MAX && recent[0] == root)
 }
 
 open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (Result, bool) {
-	root, file, why := workspace_path(c.path)
+	real, kind, why := workspace_resolve(c.path)
 	if why != "" do return fail(why), false
-	if file != "" && !tab_host_up() do return no_window(), false
-	id: u64
-	// Resolve a folder exactly as a file: include nested projects, symlinks
-	// and a project's selected checkout, preferring the deepest owner.
-	p := file_project(root)
-	if p != nil {
-		if p.id != state.selected_project do select_project(p^)
-		if s := cur(); s != nil && s.project_id == p.id do id = s.id
-		else if files := files_session_of(p.id); files != nil do id = files.id
-	} else {
+	s: ^Open_Session
+	p: ^Project
+	if kind != .Missing {
+		if settings_credential(c.path) do return fail(CREDENTIAL_REFUSED), false
+		if kind == .File && !tab_host_up() do return no_window(), false
+		s, p = workspace_owner(real)
+	}
+	if s == nil && p == nil {
+		root, err := workspace_path(real, kind)
+		if err != "" do return fail(err), false
 		if files_workspace(&state) == "" do state.files.back_session = state.current_session
 		remember_workspace(root)
-		if s := files_session_of(0, root); s != nil do id = s.id
+		files := files_session_of(0, root)
+		focus_session(files != nil ? files.id : 0, caller)
+		state.files.standalone = files == nil
+	} else if s != nil && s.home && s.id != state.current_session {
+		if r := run_command(Set_Home{open = true}, caller); !r.ok do return r, false
+	} else if s != nil && s.project_id != 0 && s.project_id != state.selected_project {
+		if project := find_project(s.project_id); project != nil do select_project(project^)
+	} else if p != nil {
+		if p.id != state.selected_project do select_project(p^)
+		state.files.standalone = false
+		if kind == .Dir {
+			files := files_session_of(p.id)
+			focus_session(files != nil ? files.id : 0, caller)
+		}
 	}
-	focus_session(id, caller)
-	state.files.standalone = id == 0 && p == nil
 	state.focus_widget = ""
 	files_apply(Set_Left_Tab{tab = .Files, keep_layout = true}, caller)
-	if file != "" {
-		r, _ := tab_host_apply(Open_File{path = file}, caller, request_id)
+	if kind == .File {
+		r, _ := tab_host_apply(Open_File{path = real}, caller, request_id)
 		return r, true
 	}
 	return {ok = true}, true
@@ -176,7 +211,7 @@ files_session_may_create :: proc(caller: Caller) -> bool {
 
 // The local project a file is in: its folder, or the checkout its Files tree shows (the deepest
 // project when they nest); nil = none (or a relative path).
-file_project :: proc(path: string) -> ^Project {
+file_project :: proc(path: string, files: ^Files_State = nil) -> ^Project {
 	if !filepath.is_abs(path) do return nil
 	rp := fs_real(path)
 	best: ^Project
@@ -185,7 +220,7 @@ file_project :: proc(path: string) -> ^Project {
 		if p.group != .Projects || p.machine != 0 || p.missing do continue
 		root := fs_real(p.cwd)
 		at := within(rp, root) ? len(root) : 0
-		if at == 0 do if co := files_root_for(root); co != root && within(rp, co) do at = len(co)
+		if at == 0 do if co := files_root_for(root, files); co != root && within(rp, co) do at = len(co)
 		if at > best_n do best, best_n = &p, at
 	}
 	return best

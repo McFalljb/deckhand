@@ -1445,6 +1445,9 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	if changed do after_change(cmd)
 	when TEST_HOOKS && ODIN_TEST {
 		if after_command_check != nil do after_command_check(cmd) // check the derived state, also after refusals
+		#partial switch _ in cmd {
+		case Open_Workspace, Add_Project, Set_Home, Set_Left_Tab, Focus_Session, Show_No_Session: files_workspace_check()
+		}
 	}
 	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
 	return r
@@ -1735,9 +1738,11 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			p = &state.projects[0]
 		}
 		// Registration changes ownership regardless of how the project was added.
-		if state.files.standalone && files_workspace(&state) == p.cwd do state.files.standalone = false
-		forget_workspace(p.cwd)
-		for &s in state.open_sessions do if files_ad_hoc(&s) && s.cwd == p.cwd do s.project_id = p.id
+		root := fs_real(p.cwd)
+		mac := viewport_mac_files()
+		if mac.standalone && within(fs_real(mac.recent_folders[0]), root) do mac.standalone = false
+		#reverse for path in mac.recent_folders do if within(fs_real(path), root) do forget_workspace(path)
+		for &s in state.open_sessions do if files_ad_hoc(&s) && within(fs_real(s.cwd), root) do s.project_id = p.id
 		p.by_hand = true // a top-level row (project_tidy.odin)
 		list_remove(&state.sidebar.hidden_projects, p.cwd) // adding it again shows it
 		if i := forgotten_index(p.cwd); i >= 0 { 	// and lists it while its folder is missing (project_tidy.odin)
@@ -2129,7 +2134,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if !c.open do return {ok = true}, home_leave(caller)
 		ht, sr := home_start(caller)
 		if ht == nil do return sr, false
-		focus_session(state.home, caller)
+		focus_session(state.home, caller, reveal = true)
 		if hs := home_session(); hs != nil && session_tab_shown(hs, ht.id) do state.agent.unread = 0
 		if state.focus_widget == "agent_input" do state.focus_widget = ""
 		if ht.status != .Running do return {ok = false, error = "could not start the agent's pi", created_id = ht.id}, true
@@ -3793,10 +3798,11 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 		}
 	}
 	// Every user focus pick leaves a global page, even on the same session.
-	// Only explicit session picks and Atlas also replace a project mode like IDE.
+	// Only explicit session picks and entering Atlas replace a project mode.
+	// Refocusing Atlas after opening its document must leave the IDE visible.
 	if caller.kind == .UI {
 		if ui_focus_widget(state.focus_widget) == "atlas" do state.focus_widget = ""
-		if reveal || id == state.home || left_tab_is_global(state.layout.left_tab) do state.layout.left_tab = .Sessions
+		if reveal || (id == state.home && prev != id) || left_tab_is_global(state.layout.left_tab) do state.layout.left_tab = .Sessions
 	}
 	// a session made current is laid out again; until then its panes' rects come from its tree
 	// inside the window's last centre (tab_rect, panes.odin)

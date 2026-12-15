@@ -322,8 +322,9 @@ files_base :: proc() -> string {
 // (files_set_root) while that folder is there, else the project's own.
 files_root :: proc() -> string {return files_root_for(files_base())}
 
-files_root_for :: proc(base: string) -> string {
-	for c in state.files.checkouts do if c.base == base && os.is_dir(c.path) do return c.path
+files_root_for :: proc(base: string, files: ^Files_State = nil) -> string {
+	files := files != nil ? files : &state.files
+	for c in files.checkouts do if c.base == base && os.is_dir(c.path) do return c.path
 	return base
 }
 

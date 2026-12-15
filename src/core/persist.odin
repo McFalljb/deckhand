@@ -1250,8 +1250,10 @@ workspace_restore :: proc(text: string) -> string {
 		recent, _ := fo["recent_folders"].(json.Array)
 		#reverse for v in recent[:min(len(recent), RECENT_FOLDERS_MAX)] {
 			path, _ := v.(json.String)
-			root, file, why := workspace_path(string(path))
-			if (why == "" || why == WORKSPACE_MISSING) && file == "" && file_project(root) == nil do remember_workspace(root, missing = why == WORKSPACE_MISSING)
+			real, kind, err := workspace_resolve(string(path))
+			if err != "" || kind == .File do continue
+			root, why := workspace_path(real, kind)
+			if (why == "" || why == WORKSPACE_MISSING) && file_project(root) == nil do remember_workspace(root, missing = why == WORKSPACE_MISSING)
 		}
 		if b, bok := fo["hide_ignored"].(json.Boolean); bok do run(Set_Files_Hide_Ignored{hide = bool(b)})
 		// first the checkouts the trees show (worktrees: their folders become tree roots); gone ones are dropped
@@ -1570,6 +1572,9 @@ write_files_sessions :: proc(w: ^W) {
 // file left does not come back. Never anything else of the workspace.
 @(private = "file")
 read_files_sessions :: proc(root: json.Object, has_current: bool) {
+	// Multiple folders promoted into one project share a single restored session.
+	Group :: struct {project: ^Project, tabs: [dynamic]Restore_Tab, current: bool}
+	groups := make([dynamic]Group, context.temp_allocator)
 	list, _ := root["files_sessions"].(json.Array)
 	for v, i in list {
 		if i >= FILES_SESSIONS_MAX do break
@@ -1581,21 +1586,30 @@ read_files_sessions :: proc(root: json.Object, has_current: bool) {
 		if p == nil do continue
 		want, _ := o["active_tab"].(json.Integer)
 		saved, _ := o["tabs"].(json.Array)
-		tabs := make([dynamic]Restore_Tab, context.temp_allocator)
+		group: ^Group
+		for &g in groups do if g.project == p do group = &g
+		if group == nil {
+			append(&groups, Group{project = p, tabs = make([dynamic]Restore_Tab, context.temp_allocator)})
+			group = &groups[len(groups)-1]
+		}
+		current, _ := o["current"].(json.Boolean)
+		active := len(group.tabs) == 0 || current
+		if current do group.current = true
 		for tv, j in saved {
-			if j >= FILES_TABS_MAX do break
+			if j >= FILES_TABS_MAX || len(group.tabs) >= FILES_TABS_MAX do break
 			to, tok := tv.(json.Object)
 			if !tok do continue
 			kind, _ := to["kind"].(json.String)
 			path, _ := to["path"].(json.String)
 			if !strings.has_prefix(path, "/") do continue
 			switch kind {
-			case "editor":   append(&tabs, Restore_Tab{kind = .Editor, cwd = string(path), active = i64(j) == i64(want)})
-			case "markdown": append(&tabs, Restore_Tab{kind = .Markdown, cwd = string(path), active = i64(j) == i64(want)})
+			case "editor":   append(&group.tabs, Restore_Tab{kind = .Editor, cwd = string(path), active = active && i64(j) == i64(want)})
+			case "markdown": append(&group.tabs, Restore_Tab{kind = .Markdown, cwd = string(path), active = active && i64(j) == i64(want)})
 			}
 		}
-		s := files_session_restore(p, tabs[:])
-		if s == nil do continue
-		if cur_, _ := o["current"].(json.Boolean); cur_ && !has_current do persist.focus_tab = s.active_tab
+	}
+	for g in groups {
+		s := files_session_restore(g.project, g.tabs[:])
+		if s != nil && g.current && !has_current do persist.focus_tab = s.active_tab
 	}
 }

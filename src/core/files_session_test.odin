@@ -66,11 +66,13 @@ workspace_refusals :: proc(t: ^testing.T) {
 	key, env := fmt.tprintf("%s/project/id_rsa", home), fmt.tprintf("%s/project/.env", home)
 	local_env, alias := fmt.tprintf("%s.local", env), fmt.tprintf("%s/project/alias", home)
 	testing.expect(t, tk_write(key) && tk_write(env) && tk_write(local_env) && os.symlink(local_env, alias) == nil)
+	append(&state.projects, Project{id = new_id(), cwd = fmt.tprintf("%s/project", home)})
 	before := state_full_json(&state)
 	for c in ([][2]string{
 		{"/dev/null", "regular file"}, {"relative", "absolute"}, {fmt.tprintf("%s/one\ntwo", home), "absolute"}, {loop, "Cannot resolve"},
 		{"/", "below your home"}, {home, "below your home"}, {fmt.tprintf("%s/absent", home), "missing"},
-		{key, CREDENTIAL_REFUSED}, {env, CREDENTIAL_REFUSED}, {local_env, CREDENTIAL_REFUSED}, {alias, CREDENTIAL_REFUSED},
+		{fmt.tprintf("%s/project/missing", home), "missing"},
+		{key, NO_WINDOW_ERROR}, {env, NO_WINDOW_ERROR}, {local_env, NO_WINDOW_ERROR}, {alias, NO_WINDOW_ERROR},
 		{fmt.tprintf("%s/.ssh", home), CREDENTIAL_REFUSED}, {pi, CREDENTIAL_PLACE_REFUSED},
 		{account, "Codex account Work"}, {file, NO_WINDOW_ERROR},
 	}) {
@@ -96,6 +98,7 @@ workspace_missing_and_return :: proc(t: ^testing.T) {
 	for _ in 0 ..< 2 {
 		state = {}
 		testing.expect_value(t, workspace_restore(saved), "")
+		files_workspace_check()
 		for web in ([]bool{false, true}) {
 			ws, _ := ui_view_json(&state, "workspaces", {web = web})
 			testing.expect_value(t, json_path(ws, "recent_folders.0.label"), "unmounted")

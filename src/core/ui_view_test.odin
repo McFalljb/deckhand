@@ -1924,3 +1924,105 @@ ui_view_continue_budget :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(ws, `"label":"and 1 more on host4"`) && strings.contains(ws, `"label":"and 4 more on host4"`))
 	}
 }
+
+// New session / Choose project / flags pickers discard library.history and must not kick off
+// the memory.db scan; Projects and Add project still start it.
+@(test)
+ui_library_skips_new_session_picker :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	base := tk_dir(t, "libskip")
+	tk_env(t, "HOME", base)
+	tk_env(t, "DECKHAND_DATA_DIR", base)
+	s := uvt_state()
+	cp := uvt_cp()
+	for focus in ([]string{"picker:new_session", "picker:choose", "picker:new_session_flags", "picker:new_claude_tab_flags"}) {
+		s.focus_widget = focus
+		cache: Ui_Library
+		ui_library_request(&cache, &s, &cp, false)
+		testing.expectf(t, cache.worker == nil, "%s must not start memory.db scan", focus)
+		ui_library_free(&cache)
+	}
+	s.focus_widget = "picker:projects"
+	cache: Ui_Library
+	ui_library_request(&cache, &s, &cp, false)
+	testing.expect(t, cache.worker != nil, "picker:projects still starts the scan")
+	testing.expect(t, ui_library_poll(&cache, wait = true))
+	ui_library_free(&cache)
+}
+
+// Select_Project in async mode (production) must not block the frame thread on scan_sessions or
+// claude_disk_rescan, must keep the previously shown sessions until the worker completes, and must
+// swap in the new project's sessions on select_project_scan_tick.
+@(test)
+select_project_async_keeps_last_sessions_and_populates_on_tick :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	base := tk_dir(t, "selasync")
+	tk_env(t, "HOME", base)
+	tk_env(t, "DECKHAND_DATA_DIR", base)
+	p1_cwd := fmt.tprintf("%s/p1", base)
+	p2_cwd := fmt.tprintf("%s/p2", base)
+	p1_dir := fmt.tprintf("%s/s1", base)
+	p2_dir := fmt.tprintf("%s/s2", base)
+	for d in ([]string{p1_cwd, p2_cwd, p1_dir, p2_dir}) do os.make_directory(d)
+	testing.expect(t, tk_write(fmt.tprintf("%s/2026-12-15T10-00-00-000Z_11111111-1111-1111-1111-111111111111.jsonl", p1_dir),
+		fmt.tprintf("{{\"type\":\"session\",\"cwd\":\"%s\"}}\n", p1_cwd)))
+	testing.expect(t, tk_write(fmt.tprintf("%s/2026-12-15T11-00-00-000Z_22222222-2222-2222-2222-222222222222.jsonl", p2_dir),
+		fmt.tprintf("{{\"type\":\"session\",\"cwd\":\"%s\"}}\n", p2_cwd)))
+
+	state = {}
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = p1_cwd, dir = p1_dir, name = "p1"})
+	append(&state.projects, Project{id = 2, group = .Projects, cwd = p2_cwd, dir = p2_dir, name = "p2"})
+	// Seed project 1 synchronously so state.sessions holds p1's session.
+	select_project(state.projects[0])
+	testing.expect_value(t, len(state.sessions), 1)
+	testing.expect_value(t, state.sessions[0].id, "11111111-1111-1111-1111-111111111111")
+
+	prev_async := select_project_async_in_tests
+	select_project_async_in_tests = true
+	defer {
+		select_project_scan_wait()
+		select_project_async_in_tests = prev_async
+	}
+	rescans_before := claude_disk_rescans
+	r := run_command(Select_Project{project_id = 2})
+	testing.expectf(t, r.ok, "Select_Project ok: %s", r.error)
+	testing.expect_value(t, state.selected_project, u64(2))
+	testing.expect_value(t, claude_disk_rescans, rescans_before)
+	// Before the worker result is applied, the previously shown list is still intact.
+	testing.expect_value(t, len(state.sessions), 1)
+	testing.expect_value(t, state.sessions[0].id, "11111111-1111-1111-1111-111111111111")
+
+	select_project_scan_wait()
+	testing.expect_value(t, len(state.sessions), 1)
+	testing.expect_value(t, state.sessions[0].id, "22222222-2222-2222-2222-222222222222")
+}
+
+// codex_version_run must not block the frame thread in async (production) mode; it returns ""
+// immediately while the worker runs `codex --version` and caches the version once done.
+@(test)
+codex_version_async_does_not_block_frame_thread :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	base := tk_dir(t, "codexver")
+	bin := fmt.tprintf("%s/codex", base)
+	testing.expect(t, tk_write(bin, "#!/bin/sh\nsleep 0.15\necho \"codex-cli 0.199.0\"\n"))
+	os.chmod(bin, {.Read_User, .Write_User, .Execute_User, .Read_Group, .Execute_Group, .Read_Other, .Execute_Other})
+	prev_async := codex_version_async_in_tests
+	codex_version_async_in_tests = true
+	defer {
+		for _ in 0 ..< 200 {
+			if !codex_version_busy() do break
+			time.sleep(10 * time.Millisecond)
+		}
+		codex_version_async_in_tests = prev_async
+	}
+	t0 := time.tick_now()
+	v0 := codex_version_of(bin)
+	dt := time.tick_since(t0)
+	testing.expect_value(t, v0, "")
+	testing.expectf(t, dt < 100 * time.Millisecond, "codex_version_of must not block (took %v)", dt)
+	for _ in 0 ..< 200 {
+		if !codex_version_busy() do break
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect_value(t, codex_version_of(bin), "0.199.0")
+}

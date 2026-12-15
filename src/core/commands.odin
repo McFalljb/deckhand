@@ -3457,9 +3457,13 @@ new_uuid :: proc() -> string {
 select_project :: proc(p: Project) {
 	viewport_mac_files().standalone = false
 	state.selected_project = p.id
-	if p.dir != "" do scan_sessions(p)
-	else do clear(&state.sessions)
-	claude_disk_rescan() // its Claude Code transcripts (claude_disk.odin)
+	if !select_project_async() {
+		if p.dir != "" do scan_sessions(p)
+		else do clear(&state.sessions)
+		claude_disk_rescan() // its Claude Code transcripts (claude_disk.odin)
+		return
+	}
+	select_project_scan_start(p)
 }
 
 project_by_cwd :: proc(cwd: string) -> ^Project {

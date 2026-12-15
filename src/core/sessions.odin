@@ -12,7 +12,9 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
+import "core:thread"
 import "core:time"
 
 // Left column groups. Projects come from pi's session dirs plus the ones
@@ -395,4 +397,173 @@ header_cwd :: proc(path: string) -> string {
 // browser's open rows in the tree: web_view.odin).
 read_project_sessions :: proc(dir: string, arena: ^virtual.Arena, out: ^[dynamic]Session, budget: ^i64 = nil) {
 	read_sessions(dir, arena, out, budget = budget)
+}
+
+// ---- async Select_Project scan ----
+// Clicking a project in the New session / Projects picker must never stall the frame thread on
+// directory listings or transcript reads. In production (and when enabled in tests), select_project
+// keeps the last-shown lists and runs the directory walks on a worker thread, applying the result on
+// the next core tick (select_project_scan_tick).
+
+select_project_async_in_tests: bool
+
+@(private = "package")
+select_project_async :: proc() -> bool {
+	when ODIN_TEST {
+		return select_project_async_in_tests
+	}
+	return true
+}
+
+@(private = "file")
+Select_Scan_Session :: struct {
+	id, path, when_, untitled: string,
+	size:                      i64,
+	modified:                  time.Time,
+}
+
+@(private = "file")
+Select_Scan_Job :: struct {
+	arena:        virtual.Arena,
+	gen:          u64,
+	project_id:   u64,
+	dir:          string,
+	cwd:          string,
+	claude_dirs:  []string,
+	sessions:     [dynamic]Select_Scan_Session,
+	claude_cands: [dynamic]Claude_Disk_Cand,
+	scanned:      [dynamic]string,
+}
+
+@(private = "file")
+select_scan: struct {
+	mu:      sync.Mutex,
+	gen:     u64,
+	running: int,
+	done:    ^Select_Scan_Job,
+}
+
+@(private = "file")
+select_scan_job_free :: proc(job: ^Select_Scan_Job) {
+	if job == nil do return
+	virtual.arena_destroy(&job.arena)
+	free(job, runtime.heap_allocator())
+}
+
+@(private = "package")
+select_project_scan_start :: proc(p: Project) {
+	heap := runtime.heap_allocator()
+	job := new(Select_Scan_Job, heap)
+	if virtual.arena_init_growing(&job.arena) != nil {
+		free(job, heap)
+		return
+	}
+	a := virtual.arena_allocator(&job.arena)
+	accts := claude_accounts(.Claude)
+	dirs := make([]string, len(accts), a)
+	for x, i in accts do dirs[i] = strings.clone(x.dir, a)
+	job.project_id = p.id
+	job.dir = strings.clone(p.dir, a)
+	job.cwd = strings.clone(p.cwd, a)
+	job.claude_dirs = dirs
+
+	sync.lock(&select_scan.mu)
+	select_scan.gen += 1
+	job.gen = select_scan.gen
+	select_scan.running += 1
+	sync.unlock(&select_scan.mu)
+
+	t := thread.create_and_start_with_poly_data(job, proc(j: ^Select_Scan_Job) {
+		defer free_all(context.temp_allocator)
+		a := virtual.arena_allocator(&j.arena)
+		j.sessions = make([dynamic]Select_Scan_Session, a)
+		if j.dir != "" {
+			if files, err := os.read_all_directory_by_path(j.dir, context.temp_allocator); err == nil {
+				names := make([dynamic]os.File_Info, context.temp_allocator)
+				for f in files do if is_session_file(f) do append(&names, f)
+				slice.sort_by(names[:], proc(x, y: os.File_Info) -> bool {return x.name > y.name})
+				for f in names[:min(len(names), MAX_SESSIONS)] {
+					when_ := name_time(f.name)
+					append(&j.sessions, Select_Scan_Session{
+						id = strings.clone(session_id_from_name(f.name), a),
+						path = strings.clone(f.fullpath, a),
+						when_ = strings.clone(when_, a),
+						untitled = untitled_label(false, when_, a),
+						size = f.size,
+						modified = f.modification_time,
+					})
+				}
+			}
+		}
+		j.claude_cands, j.scanned = claude_disk_scan_cands_worker(j.cwd, j.claude_dirs, a)
+
+		sync.lock(&select_scan.mu)
+		select_scan.running -= 1
+		if j.gen == select_scan.gen {
+			old := select_scan.done
+			select_scan.done = j
+			sync.unlock(&select_scan.mu)
+			select_scan_job_free(old)
+		} else {
+			sync.unlock(&select_scan.mu)
+			select_scan_job_free(j)
+		}
+		if platform.wake != nil do platform.wake()
+	}, self_cleanup = true)
+	if t == nil {
+		sync.lock(&select_scan.mu)
+		select_scan.running -= 1
+		sync.unlock(&select_scan.mu)
+		select_scan_job_free(job)
+	}
+}
+
+// Main thread (core_tick_body): applies the completed Select_Project directory scan without
+// synchronous disk I/O (uncached titles/transcripts queue onto the background title workers).
+select_project_scan_tick :: proc() -> bool {
+	sync.lock(&select_scan.mu)
+	job := select_scan.done
+	select_scan.done = nil
+	cur_gen := select_scan.gen
+	sync.unlock(&select_scan.mu)
+	if job == nil do return false
+	defer select_scan_job_free(job)
+	if job.gen != cur_gen || job.project_id != state.selected_project do return false
+
+	virtual.arena_destroy(&sessions_arena)
+	_ = virtual.arena_init_growing(&sessions_arena)
+	sa := virtual.arena_allocator(&sessions_arena)
+	state.sessions = make([dynamic]Session, sa)
+	zero := i64(0)
+	for s in job.sessions {
+		append(&state.sessions, Session{
+			id = strings.clone(s.id, sa),
+			path = strings.clone(s.path, sa),
+			when_ = strings.clone(s.when_, sa),
+			title = strings.clone(title_of(s.path, s.size, s.modified, &zero), sa),
+			untitled = strings.clone(s.untitled, sa),
+			modified = s.modified,
+		})
+	}
+	claude_disk_apply_cands(find_project(state.selected_project), false, job.claude_cands[:], job.scanned[:], 0)
+	state.version += 1
+	window_state_changed()
+	return true
+}
+
+select_project_scan_busy :: proc() -> bool {
+	sync.lock(&select_scan.mu)
+	defer sync.unlock(&select_scan.mu)
+	return select_scan.running > 0 || select_scan.done != nil
+}
+
+select_project_scan_wait :: proc() {
+	for _ in 0 ..< 500 {
+		sync.lock(&select_scan.mu)
+		busy := select_scan.running > 0
+		sync.unlock(&select_scan.mu)
+		if !busy do break
+		time.sleep(5 * time.Millisecond)
+	}
+	select_project_scan_tick()
 }

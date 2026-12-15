@@ -422,11 +422,12 @@ slug_prefix :: proc(cwd: string) -> string {
 }
 
 // The folders under root (an account's projects/) that may hold cwd's transcripts. Temp.
+// Worker-safe when use_real_path=true (avoids main-thread fs_real_memo).
 @(private = "file")
-slug_folders :: proc(root, cwd, account: string) -> []Slug_Folder {
+slug_folders :: proc(root, cwd, account: string, use_real_path := false) -> []Slug_Folder {
 	out := make([dynamic]Slug_Folder, context.temp_allocator)
 	names := make([dynamic]string, context.temp_allocator)
-	real := fs_real(cwd)
+	real := use_real_path ? real_path(cwd) : fs_real(cwd)
 	for c in ([2]string{cwd, real}) {
 		n := claude_project_slug(c)
 		if !slice.contains(names[:], n) do append(&names, n)
@@ -487,23 +488,57 @@ claude_disk_rescan :: proc() {
 	claude_disk_scan(chats_project(), true)
 }
 
+@(private = "package")
+Claude_Disk_Cand :: struct {
+	id, path, account: string,
+	size:              i64,
+	modified, created: time.Time,
+	verify:            bool,
+}
+
+// Worker-safe directory scan for a project's Claude transcripts (touches no main-thread state).
+@(private = "package")
+claude_disk_scan_cands_worker :: proc(cwd: string, account_dirs: []string, alloc: runtime.Allocator) -> (cands: [dynamic]Claude_Disk_Cand, scanned: [dynamic]string) {
+	cands = make([dynamic]Claude_Disk_Cand, alloc)
+	scanned = make([dynamic]string, alloc)
+	if cwd == "" do return
+	for dir in account_dirs {
+		root := strings.concatenate({dir, "/projects"}, context.temp_allocator)
+		if path_kind(root) != .Dir do continue
+		append(&scanned, strings.clone(dir, alloc))
+		for sf in slug_folders(root, cwd, dir, use_real_path = true) {
+			entries, err := os.read_all_directory_by_path(sf.path, context.temp_allocator)
+			if err != nil do continue
+			for e in entries {
+				id := transcript_id(e)
+				if id == "" do continue
+				dup := false
+				for c in cands do if c.id == id do dup = true
+				if dup do continue
+				created := e.creation_time != {} ? e.creation_time : e.modification_time
+				append(&cands, Claude_Disk_Cand{
+					id = strings.clone(id, alloc),
+					path = strings.clone(e.fullpath, alloc),
+					account = strings.clone(dir, alloc),
+					size = e.size,
+					modified = e.modification_time,
+					created = created,
+					verify = sf.verify,
+				})
+			}
+		}
+	}
+	slice.sort_by(cands[:], proc(a, b: Claude_Disk_Cand) -> bool {return time.diff(b.modified, a.modified) < 0})
+	return
+}
+
 // The found transcripts of project p into state.claude_disk (chats: state.claude_disk_chats).
 claude_disk_scan :: proc(p: ^Project, chats: bool) {
-	arena := chats ? &found_chats_arena : &found_arena
-	out := chats ? &state.claude_disk_chats : &state.claude_disk
-	virtual.arena_destroy(arena)
-	_ = virtual.arena_init_growing(arena)
-	context.allocator = virtual.arena_allocator(arena)
-	out^ = make([dynamic]Claude_Disk)
-	if p == nil || p.cwd == "" || p.machine != 0 do return // another machine's transcripts are not on this Mac
-	if chats != (p.group == .Chats) do return
-	Cand :: struct {
-		id, path, account: string,
-		size:              i64,
-		modified, created: time.Time,
-		verify:            bool,
+	if p == nil || p.cwd == "" || p.machine != 0 || chats != (p.group == .Chats) {
+		claude_disk_apply_cands(p, chats, nil, nil, 0)
+		return
 	}
-	cands := make([dynamic]Cand, context.temp_allocator)
+	cands := make([dynamic]Claude_Disk_Cand, context.temp_allocator)
 	scanned := make([dynamic]string, context.temp_allocator) // accounts whose projects/ was looked at
 	for a in claude_accounts(.Claude) {
 		root := strings.concatenate({a.dir, "/projects"}, context.temp_allocator)
@@ -519,12 +554,26 @@ claude_disk_scan :: proc(p: ^Project, chats: bool) {
 				for c in cands do if c.id == id do dup = true
 				if dup do continue
 				created := e.creation_time != {} ? e.creation_time : e.modification_time
-				append(&cands, Cand{id = id, path = e.fullpath, account = a.dir, size = e.size, modified = e.modification_time, created = created, verify = sf.verify})
+				append(&cands, Claude_Disk_Cand{id = id, path = e.fullpath, account = a.dir, size = e.size, modified = e.modification_time, created = created, verify = sf.verify})
 			}
 		}
 	}
-	slice.sort_by(cands[:], proc(a, b: Cand) -> bool {return time.diff(b.modified, a.modified) < 0})
+	slice.sort_by(cands[:], proc(a, b: Claude_Disk_Cand) -> bool {return time.diff(b.modified, a.modified) < 0})
 	budget := claude_disk_launching ? 0 : claude_disk_inline_budget // the launch: all on the worker
+	claude_disk_apply_cands(p, chats, cands[:], scanned[:], budget)
+}
+
+@(private = "package")
+claude_disk_apply_cands :: proc(p: ^Project, chats: bool, cands: []Claude_Disk_Cand, scanned: []string, budget_in: i64) {
+	arena := chats ? &found_chats_arena : &found_arena
+	out := chats ? &state.claude_disk_chats : &state.claude_disk
+	virtual.arena_destroy(arena)
+	_ = virtual.arena_init_growing(arena)
+	context.allocator = virtual.arena_allocator(arena)
+	out^ = make([dynamic]Claude_Disk)
+	if p == nil || p.cwd == "" || p.machine != 0 do return // another machine's transcripts are not on this Mac
+	if chats != (p.group == .Chats) do return
+	budget := budget_in
 	n := 0
 	for c in cands {
 		rec, _ := claude_record(c.id)

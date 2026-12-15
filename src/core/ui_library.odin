@@ -83,13 +83,18 @@ ui_library_free :: proc(cache: ^Ui_Library) {
 	cache^ = {}
 }
 
-// Who reads the snapshot: the finder and palette (not their file, new-session and folder
+// Who reads the snapshot: the finder and palette (not their file, new-session, flags and folder
 // pages), and the Dry Dock yard, which resumes each dock's indexed sessions.
 ui_library_wanted :: proc(s: ^State) -> bool {
 	focus := ui_focus_widget(s.focus_widget)
 	if focus == "picker" || focus == "palette" {
 		switch s.focus_widget {
-		case "palette:open_file", "picker:new", "picker:new_chat", "picker:open_folder": return false
+		case "palette:open_file", "picker:new", "picker:new_chat", "picker:open_folder",
+		     "picker:new_session", "picker:choose", "picker:new_session_flags":
+			return false
+		}
+		if strings.has_prefix(s.focus_widget, "picker:new_") && strings.has_suffix(s.focus_widget, "_tab_flags") {
+			return false
 		}
 		return true
 	}

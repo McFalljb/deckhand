@@ -50,6 +50,7 @@ core_tick_body :: proc() {
 	pty_reap()
 	persist_tick()
 	files_sessions_sweep() // a Files session whose file never opened (files_session.odin)
+	select_project_scan_tick() // async Select_Project directory scans (sessions.odin)
 	titles_tick() // titles the worker read (titles.odin)
 	web_view_tick() // the open sessions: their titles and ages, at most once a second each (web_view.odin)
 	jobs_tick() // Atlas's jobs: notes, the clock, running runs (jobs.odin)

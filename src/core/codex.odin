@@ -682,34 +682,96 @@ codex_standalone_version :: proc(real: string) -> string {
 // ("codex-cli 0.46.0" -> 0.46.0) if it looks like a version. Codex writes its helper links under
 // $CODEX_HOME/tmp/arg0 at every start, even for --version, and Deckhand never writes under
 // ~/.codex: so it runs with CODEX_HOME at a new empty folder of ours (0700, in $TMPDIR), removed
-// after. Once per binary: cached by its real path and stamp (main thread). "" = unknown.
+// after. Once per binary: cached by its real path and stamp. In production, runs asynchronously on
+// a worker thread so the frame thread never blocks up to 3 s waiting on `codex --version`.
+codex_version_async_in_tests: bool
+
 @(private = "file")
 codex_ran: struct {
+	mu:      sync.Mutex,
 	real:    string, // heap
 	stamp:   Disk_Stamp,
 	version: string, // heap
+	asking:  bool,
+}
+
+codex_version_busy :: proc() -> bool {
+	sync.lock(&codex_ran.mu)
+	defer sync.unlock(&codex_ran.mu)
+	return codex_ran.asking
+}
+
+@(private = "file")
+codex_version_probe_exec :: proc(real: string) -> string {
+	home := codex_scratch_home()
+	if home == "" do return "" // never with the real CODEX_HOME; asked again next time
+	defer remove_tree(home)
+	out, rs := run_group({"/usr/bin/env", strings.concatenate({"CODEX_HOME=", home}, context.temp_allocator), real, "--version"}, 3 * time.Second, cap = 4096)
+	if rs != .Ok do return ""
+	line, _, _ := strings.partition(strings.trim_space(out), "\n")
+	f := strings.fields(line, context.temp_allocator)
+	if len(f) > 0 && codex_version_word(f[len(f) - 1]) do return f[len(f) - 1]
+	return ""
+}
+
+@(private = "file")
+codex_version_store :: proc(real: string, st: Disk_Stamp, v: string) {
+	heap := runtime.heap_allocator()
+	sync.lock(&codex_ran.mu)
+	delete(codex_ran.real, heap)
+	delete(codex_ran.version, heap)
+	codex_ran.real = strings.clone(real, heap)
+	codex_ran.stamp = st
+	codex_ran.version = strings.clone(v, heap)
+	codex_ran.asking = false
+	sync.unlock(&codex_ran.mu)
 }
 
 @(private = "file")
 codex_version_run :: proc(real: string) -> string {
 	k, st := path_stat(real)
 	if k != .File || !exe_in(filepath.dir(real), filepath.base(real)) do return ""
-	if codex_ran.real == real && codex_ran.stamp.mtime == st.mtime && codex_ran.stamp.size == st.size && codex_ran.stamp.inode == st.inode do return codex_ran.version
-	home := codex_scratch_home()
-	if home == "" do return "" // never with the real CODEX_HOME; asked again next time
-	defer remove_tree(home)
-	out, rs := run_group({"/usr/bin/env", strings.concatenate({"CODEX_HOME=", home}, context.temp_allocator), real, "--version"}, 3 * time.Second, cap = 4096)
-	v := ""
-	if rs == .Ok {
-		line, _, _ := strings.partition(strings.trim_space(out), "\n")
-		f := strings.fields(line, context.temp_allocator)
-		if len(f) > 0 && codex_version_word(f[len(f) - 1]) do v = f[len(f) - 1]
+	sync.lock(&codex_ran.mu)
+	if codex_ran.real == real && codex_ran.stamp.mtime == st.mtime && codex_ran.stamp.size == st.size && codex_ran.stamp.inode == st.inode {
+		v := strings.clone(codex_ran.version, context.temp_allocator)
+		sync.unlock(&codex_ran.mu)
+		return v
 	}
-	heap := runtime.heap_allocator()
-	delete(codex_ran.real, heap)
-	delete(codex_ran.version, heap)
-	codex_ran = {real = strings.clone(real, heap), stamp = st, version = strings.clone(v, heap)}
-	return codex_ran.version
+	async := true
+	when ODIN_TEST {
+		async = codex_version_async_in_tests
+	}
+	if async {
+		if codex_ran.asking {
+			sync.unlock(&codex_ran.mu)
+			return ""
+		}
+		codex_ran.asking = true
+		sync.unlock(&codex_ran.mu)
+		Job :: struct {
+			real:  string,
+			stamp: Disk_Stamp,
+		}
+		job := Job{real = strings.clone(real, runtime.heap_allocator()), stamp = st}
+		t := thread.create_and_start_with_poly_data(job, proc(j: Job) {
+			defer free_all(context.temp_allocator)
+			defer delete(j.real, runtime.heap_allocator())
+			v := codex_version_probe_exec(j.real)
+			codex_version_store(j.real, j.stamp, v)
+			if platform.wake != nil do platform.wake()
+		}, self_cleanup = true)
+		if t == nil {
+			sync.lock(&codex_ran.mu)
+			codex_ran.asking = false
+			sync.unlock(&codex_ran.mu)
+			delete(job.real, runtime.heap_allocator())
+		}
+		return ""
+	}
+	sync.unlock(&codex_ran.mu)
+	v := codex_version_probe_exec(real)
+	codex_version_store(real, st, v)
+	return strings.clone(v, context.temp_allocator)
 }
 
 // A new empty 0700 folder for codex_version_run's CODEX_HOME ("" = none could be made). Temp.

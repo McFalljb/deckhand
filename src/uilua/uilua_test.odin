@@ -1499,3 +1499,31 @@ host_update_skips_clean_compose_and_lazy_view :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tree, tree.nodes[find_key(tree, "deckhand.lazy")].text), "fresh")
 	testing.expect(t, host_selector_used(&h, "settings"))
 }
+
+// New session / Choose project picker discards library.history and jobs; it must not subscribe to
+// "library" until the user explicitly opens History.
+@(test)
+picker_new_session_does_not_subscribe_to_library :: proc(t: ^testing.T) {
+	pkg := with_files(t)
+	defer package_destroy(&pkg)
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	set_views(&h, FIXTURE_SMALL[:])
+	host_set_view(&h, "navigation", `{"focus_widget":"picker","focus_target":"new_session","left_tab":"sessions","left_open":true,"home_open":false}`)
+	host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new_session","current_session":5,"session_project":1,"host_name":"This Mac"}`)
+	host_set_view(&h, "workspaces", `{"selected":1,"host":"This Mac","items":[{"id":1,"name":"Alpha","cwd":"/tmp/a","repo":true}]}`)
+	host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","name":"pi","installed":true},{"id":"claude","name":"Claude Code","installed":true}]}`)
+	host_set_view(&h, "library", `{"branches":{"1":"main"},"history":[{"id":"h1","project_id":1,"title":"Old"}]}`)
+	testing.expect(t, host_reload(&h, &pkg), "bundled reloads")
+	host_update(&h)
+	testing.expect(t, !host_selector_used(&h, "library"), "picker:new_session must not subscribe to library")
+	// Clicking History switches out of creating mode and subscribes to library.
+	tree := &h.profiles[PROFILE_DESKTOP].tree
+	hist := find_key(tree, "history")
+	testing.expect(t, hist != 0, "History button rendered")
+	ok_ev, err_ev := host_event(&h, PROFILE_DESKTOP, tree.nodes[hist].id, "press", "", h.profiles[PROFILE_DESKTOP].gen)
+	testing.expectf(t, ok_ev, "press history: %s", err_ev)
+	host_update(&h)
+	testing.expect(t, host_selector_used(&h, "library"), "History mode subscribes to library")
+}

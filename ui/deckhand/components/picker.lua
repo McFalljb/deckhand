@@ -480,7 +480,9 @@ return ui.component{
 		if status.focus_widget ~= "picker" and request then defaults.consumed = r.serial or 0 end
 		if ctx.placement == "idle" then return ui.row{key = "closed", hidden = true} end
 		local ws, ss = v.workspaces or {}, not header and v.sessions or {}
-		local library = not header and v.library or {}
+		local requested = request and (r.direct or (r.serial or 0) > st.consumed)
+		local creating = not header and not st.history and (st.creating or ((ctx.placement == "new_session" or ctx.placement == "choose") and st.creating == nil) or requested)
+		local library = not header and not creating and v.library or {}
 		local p = {projects = {}, names = {}, duplicates = {}, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
 			request = request and r or {}, session = status.current_session or ss.current or 0,
 			templates = (st.creating or request or ctx.placement == "new_session" or ctx.placement == "choose") and ((v.tools or {}).templates or {}).items or {},
@@ -504,7 +506,7 @@ return ui.component{
 				remote_harnesses[m.no] = installed
 			end
 		end
-		for _, j in ipairs(not header and not st.history and (v.jobs or {}).items or {}) do if j.owner_project then p.jobs[j.owner_project] = (p.jobs[j.owner_project] or 0) + 1 end end
+		for _, j in ipairs(not header and not creating and not st.history and (v.jobs or {}).items or {}) do if j.owner_project then p.jobs[j.owner_project] = (p.jobs[j.owner_project] or 0) + 1 end end
 		for i, x in ipairs(ws.items or {}) do
 			local name = (x.name or "") ~= "" and x.name or x.label or "Project"
 			local remote = (x.machine or 0) ~= 0
@@ -539,13 +541,15 @@ return ui.component{
 			return k.dialog{key = "unavailable", label = "Machine or project changed", w = 390, on_toggle = cancel,
 				ui.text{key = "message", "Choose the project again.", wrap = true}, k.button{key = "cancel", label = "Cancel", on_press = cancel}}
 		end
-		local seen = {}
-		for _, x in ipairs(p.open) do if x.pi_session_id then seen[x.pi_session_id] = true end end
-		for _, list in ipairs({ss.history or {}, st.history and ss.chat_history or {}, library.history or {}}) do
-			for _, x in ipairs(list) do
-				if not seen[x.id] and (st.history or x.project_id ~= p.chat_id) then
-					seen[x.id] = true
-					p.history[#p.history + 1] = x
+		if not creating then
+			local seen = {}
+			for _, x in ipairs(p.open) do if x.pi_session_id then seen[x.pi_session_id] = true end end
+			for _, list in ipairs({ss.history or {}, st.history and ss.chat_history or {}, library.history or {}}) do
+				for _, x in ipairs(list) do
+					if not seen[x.id] and (st.history or x.project_id ~= p.chat_id) then
+						seen[x.id] = true
+						p.history[#p.history + 1] = x
+					end
 				end
 			end
 		end

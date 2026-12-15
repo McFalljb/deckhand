@@ -193,7 +193,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"subagent_native":[{"name":"native-writer","path":"/repo/harbor/.codex/agents/writer.toml","harness":"codex","scope":"project","project_cwd":"/repo/harbor","pi_native_wins":false},{"name":"native-writer","path":"/native/writer.md","harness":"copilot","scope":"global"}],
 			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md","description":"Reviews changes","harnesses":["pi","codex"],"projects":["/repo/harbor"]},
 				{"role":"custom","id":"custom","scope":"project","name":"Project copy","project_cwd":"/repo/harbor","path":"/repo/harbor/.deckhand/agents/custom.md","pi_native_wins":true}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
-			"harness_overlays":[{"id":"pin","harness":"pi","row_id":"pi","content":{"min_version":"1.0.0"}}]}`))
+			"harness_overlays":[{"id":"pin","harness":"pi","row_id":"pi","status":"pending","content":{"min_version":"1.0.0"}}]}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "reload: %v", h.diags[:]) do return
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 			h.view_rev += 1
@@ -375,6 +375,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm:codex:work", "press", "", `"action":"remove_claude_account"`, `"harness":"codex"`, `"account":"work"`)
 			waveb_fire(t, &h, p, "sub:overlays")
+			testing.expect_value(t, waveb_find(tr, "save:pin"), 0)
+			waveb_fire(t, &h, p, "approve", "press", "", `"action":"harness_overlay_approve"`, `"overlay_id":"pin"`)
+			waveb_fire(t, &h, p, "copy:pin")
+			testing.expect_value(t, waveb_find(tr, "approve"), 0)
 			waveb_fire(t, &h, p, "save:pin", "press", "", `"action":"harness_overlay_set"`, `"row_id":"pi"`, `"min_version":"1.0.0"`)
 			section(t, &h, p, "appearance")
 			waveb_fire(t, &h, p, "look:study06", "press", "", `"action":"set_theme"`, `"name":"study06"`)
@@ -413,6 +417,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			assert(host_set_view(&h, "window", `{"last_result":{"command":"skill_adopt","ok":true,"data":{"dry_run":true,"conflict":true}}}`))
 			host_update(&h)
 			testing.expect(t, .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "protect the adoption preview")
+			waveb_fire(t, &h, p, "options:1")
 			waveb_fire(t, &h, p, "verify:check", "press", "", `"action":"skill_verify"`, `"name":"check"`, `"project_root":"/repo/harbor"`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"last_result":{"command":"skill_verify","ok":true,"data":{"name":"check","checks":[["./test"]],"checks_digest":"verified"}}}`))
@@ -473,12 +478,14 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "managed")
 			waveb_fire(t, &h, p, "select:2")
 			testing.expect(t, waveb_find(tr, "shadow") != 0)
+			waveb_fire(t, &h, p, "main/more")
 			waveb_fire(t, &h, p, "clone")
 			waveb_fire(t, &h, p, "clone-slug", "change", `{"value":"copy"}`)
 			waveb_fire(t, &h, p, "target:global")
 			waveb_fire(t, &h, p, "name/copy", "press", "", `"action":"subagent_profile_clone"`, `"source_role":"custom"`, `"source_scope":"project"`, `"source_project_cwd":"/repo/harbor"`, `"target_slug":"copy"`, `"scope":"global"`)
 			waveb_fire(t, &h, p, "select:1")
 			waveb_fire(t, &h, p, "edit:custom", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
+			waveb_fire(t, &h, p, "main/more")
 			waveb_fire(t, &h, p, "archive:custom")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm-archive", "press", "", `"action":"subagent_profile_archive"`, `"role":"custom"`, `"scope":"global"`, `"archived":true`)

@@ -532,7 +532,7 @@ w10_settings_edits_instructions_inline :: proc(t: ^testing.T) {
 		"an interactive editor surface on doc 77: %v", n.surface)
 	testing.expect(t, has(texts_in(tr, "editor", "dirty"), "Unsaved"), "the dirty state shows")
 	testing.expect(t, effect_has(&h, `"action":"open_file"`, `"path":"/shared/AGENTS.md"`, `"background":true`), "open in the background, not in the workspace")
-	testing.expect(t, first_key(tr, "context") != 0, "desktop shows the editing context")
+	testing.expect(t, has(texts_in(tr, "editor", "context"), "/shared/AGENTS.md"), "desktop shows the editing context")
 	press(t, &h, 0, find_in(tr, "editor", "save"), "save")
 	testing.expectf(t, effect_has(&h, `"action":"instructions_finish"`, `"doc_id":77`, `"close":false`), "save: %v", h.effects[:])
 	press(t, &h, 0, find_in(tr, "editor", "back"), "back")
@@ -1191,6 +1191,8 @@ w10_browser_instructions_and_templates :: proc(t: ^testing.T) {
 	testing.expect(t, .Disabled in tr.nodes[find_in(tr, "locked", "create")].flags)
 	w10_view(&h, "atlas", `{"safety":{"atlas_learns":true,"dial_atlas_skills":"balanced"}}`)
 	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"instruction_plan":true,"instructions_set":false,"skill_write":true}}`)
+	testing.expect_value(t, find_in(tr, "create", "name"), 0)
+	press(t, &h, 0, find_in(tr, "installed", "new-skill"), "new skill")
 	testing.expect(t, has(texts_in(tr, "create", "here"), "Saved as an agent write"))
 	if testing.expect(t, find_in(tr, "create", "name") != 0, "browser skill form") {
 		for key in ([]string{"name", "description", "body"}) do press(t, &h, 0, find_in(tr, "create", key), key, "change", `{"value":"review"}`)

@@ -2519,7 +2519,8 @@ area (`set_safety_dial`). In **Mods**, **Check mods** (`mod_check`) checks for c
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
 choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
 
-In **Instructions**, select a harness and find its native file. **Adopt into shared AGENTS.md…**
+In **Instructions**, use **Edit** on the Mac or **Open file** on available project files in
+a paired browser. Select a harness and find its native file. **Adopt into shared AGENTS.md…**
 previews a copy for all harnesses. **Adopt into pi…**, **Adopt into Claude Code…**,
 **Adopt into Codex…**, **Adopt into Antigravity…** or **Adopt into Copilot…** previews a harness addition
 instead (`instructions_adopt`). **Append** delivers the addition after the shared rules;
@@ -2537,7 +2538,9 @@ For both skills and instructions, read-only and symlinked sources are copy-only.
 A changed source needs a new preview. On the web,
 **Edit at your Mac · <host>** identifies where you can adopt files.
 
-**Harnesses → Skills** offers **Preview adopting all skills…** and **Adopt listed skills**
+**Harnesses → Skills** lists installed skills first. Choose **New skill…** to open the
+creation form, **Edit skill & sharing** to change a managed skill or **More actions** for
+verification, asset trust and removal. The page also offers **Preview adopting all skills…** and **Adopt listed skills**
 (`skills_adopt_all`). **Crew & Subagents → Adopt all native profiles… → Adopt profiles**
 (`subagents_adopt_all`) copies the selected scope. Both leave originals in place unless you
 choose **Archive originals where possible**. Under removed skills, **Restore** (`adoption_restore`)
@@ -2569,8 +2572,10 @@ restriction, choose **All projects** or **All harnesses** explicitly. A project 
 its own project. Standalone Antigravity only gets unrestricted global profiles. For skills, save
 content and sharing separately; Crew saves the prompt, profile and sharing together.
 
-**Settings → Harnesses → Crew & Subagents** also lets you create from a template, clone a profile,
-archive it or **Reset to default…** for a customized built-in. Choose **Global** or **This project**
+**Settings → Harnesses → Crew & Subagents** shows each profile’s model and scope. Expand
+a profile for **Change model…** or **Edit prompt & sharing**. **More actions** includes
+**Clone…**, **Archive…** or **Reset to default…** for a customized built-in. **New profile…**
+starts from a template. Choose **Global** or **This project**
 when creating a profile. **Adopt copy** copies a native definition without changing its source;
 check the shadowing notice to see which definition pi uses. Web clients cannot change these files.
 
@@ -2644,6 +2649,10 @@ Jobs; point at a cell for its rule), **Badge the Dock icon** and **Atlas's notif
 [Notifications](#notifications).
 
 ### Harnesses & Accounts
+
+In **Harnesses → Harness overlays**, review the version and commands before choosing
+**Approve** or **Reject**. **Use as template…** makes a separate proposal, like **New overlay…**.
+**Save as new overlay** does not approve the original. Review commands on the named Mac.
 
 Shared Global instructions, per-harness overrides, unified multi-file skills, and non-destructive native adoption are managed in **Settings → Instructions**, **Settings → Subagents** and **Settings → Skills**.
 

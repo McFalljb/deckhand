@@ -1,6 +1,6 @@
 # The USAGE section, run 2 (tests/scripts/usage-codex.sh): after a restart the rows come back
 # from the saved workspace with their age (the script made them ten minutes old: due), still
-# folded: no read while folded. Unfolded: every account read.
+# folded: no read while folded or unfolded. Opening Details reads every account.
 wait 1500
 window_active on
 assert_state sidebar.folded.usage true
@@ -15,9 +15,20 @@ assert_state usage.1.line wk 97% · 10m ago
 wait 3000
 assert_state usage.0.tried_at 0
 assert_state usage.0.reading false
-# unfolded: every account read again (Key's error stays the same)
-clickid navhead 4
+assert_node usage:1/account/head/status 5h 42% · 10m ago
+assert_node usage:2/account/head/status wk 97% · 10m ago
+# Unfolding keeps the saved snapshot; opening a row reads again.
+clicknode section:usage/heading/title
 waitstate 5000 sidebar.folded.usage false
+eventually
+assert_node usage:1/account/windows/window:1/share 5h 42%
+assert_state usage.0.tried_at 0
+clicknode summary/usage:1
+eventually
+assert_state focus.id usage
 waitstate 60000 usage.3.error failed to fetch codex rate limits: 503
+clicknode deckhand.usage/header/close
+eventually
+assert_no_node deckhand.usage
 shot usage-codex/restored
 quit

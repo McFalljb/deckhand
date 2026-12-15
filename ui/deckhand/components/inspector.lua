@@ -161,18 +161,51 @@ local function gather(p, st)
 	return s, {questions = open_q, todo_done = todo_done, todo_all = todo_all, crew = crew_n, waiting = waiting, running = running, shells = shells}
 end
 
-local function usage_rows(p)
+-- The Inspector shows the last snapshot. Only opening Details (or a row) asks
+-- the window to show Usage; rendering or unfolding must never refresh accounts.
+local USAGE_NOTES = {signed_out = "Signed out", no_limits = "No plan limits", error = "Read failed", unknown = "Not read yet"}
+local function usage_rows(p, folded)
 	local rows = {}
 	for i, u in ipairs(p.usage) do
-		local bar
-		for _, w in ipairs(u.bars or {}) do if w.known and (not bar or w.used > bar.used) then bar = w end end
-		local value = bar and bar.known and bar.used
-		local used = value and ((bar.name or "") .. " " .. value .. "% used") or ((u.status or "") ~= "" and u.status or "not read")
-		rows[#rows + 1] = ui.row{key = "usage:" .. i, gap = 6, align = "center",
-			ui.text{key = "who", u.label ~= "" and u.label or u.source, grow = 1, clip = true},
-			value and progress("meter", math.min(100, value), 100, value >= 80 and "warm" or "hi", 64) or false,
-			ui.text{key = "used", u.limit_hit and "Limit" or used, tone = u.limit_hit and "error" or "secondary"},
-		}
+		local bars, tip, best = {}, {}, nil
+		if (u.plan or "") ~= "" then tip[#tip + 1] = u.plan .. " plan" end
+		for _, w in ipairs(u.bars or {}) do
+			local main = (w.name or "") == ""
+			local pct = w.passed and "reset" or w.known and (w.used .. "%") or "?"
+			local text = (w.label or "limit") .. " " .. pct
+			tip[#tip + 1] = (main and "" or w.name .. " ") .. text
+			if main then
+				if not w.passed and w.known and (not best or w.used > best.used) then best = w end
+				if not folded and #bars < 2 then
+					local value = not w.passed and w.known and w.used
+					local color = (u.stale or not value) and "muted" or value >= 95 and "error" or value >= 80 and "warm" or "hi"
+					bars[#bars + 1] = ui.row{key = "window:" .. (#bars + 1), grow = 1, gap = 4, align = "center",
+						ui.text{key = "share", text .. (value and #u.bars == 1 and " used" or ""), fg = color},
+						value and progress("meter", value, 100, color) or false}
+				end
+			end
+		end
+		local note = USAGE_NOTES[u.status]
+		local local_usage = u.month and (u.month.turns or 0) > 0
+		if local_usage then note = string.format("30d · %d tokens", u.month.tokens) end
+		if (u.credits or "") ~= "" then tip[#tip + 1] = "Credits: " .. u.credits end
+		if u.source == "codex" then tip[#tip + 1] = "Codex app-server" end
+		if u.via == "status_line" then tip[#tip + 1] = "Claude status line" end
+		if u.via == "background" then tip[#tip + 1] = "Background check" end
+		if (u.also_count or 0) > 0 then tip[#tip + 1] = (u.also_count + 1) .. " homes" end
+		if u.failed then tip[#tip + 1] = "Read failed" end
+		local status = u.reading and "Reading…" or u.limit_hit and "Limit reached" or u.failed and "Read failed" or note
+		if folded and best then status = (best.label or "limit") .. " " .. best.used .. "%" end
+		if folded and not status then status = "No new data" end
+		if not local_usage and (u.age or "") ~= "" then status = status and (status .. " · " .. u.age) or u.age end
+		rows[#rows + 1] = ui.button{key = "usage:" .. i, w = "grow", h = #bars > 0 and 40 or 21, pad = 0,
+			on_press = deck.act("set_focus", {widget = "usage"}),
+			ui.column{key = "account", grow = 1, gap = 2,
+				ui.row{key = "head", gap = 6,
+					ui.text{key = "who", (u.label or "") ~= "" and u.label or u.source, grow = 1, clip = true, tone = u.stale and "muted" or nil},
+					status and ui.text{key = "status", status, tone = (u.limit_hit or u.failed) and "error" or "muted"} or false},
+				#bars > 0 and ui.row{key = "windows", gap = 8, table.unpack(bars)} or false},
+			#tip > 0 and ui.tooltip{key = "tip", table.concat(tip, " · ")} or false}
 	end
 	return rows
 end
@@ -352,15 +385,18 @@ local function sections(p, st, s, counts, compact)
 end
 
 local function usage(p, st)
-	local rows = usage_rows(p)
+	local folded = p.usage_folded
+	if p.web then folded = st.folded.usage end
+	local rows = usage_rows(p, folded)
 	return ui.column{key = "section:usage", pad = {10, 14}, gap = 6,
 		ui.row{key = "heading", gap = 4,
-			ui.button{key = "title", label = "Usage", icon = st.folded.usage and "chevron_right" or "chevron_down", pad = {0, 1}, h = 24, weight = "semibold", on_press = ui.intent("fold", {id = "usage"})},
+			ui.button{key = "title", label = "Usage", icon = folded and "chevron_right" or "chevron_down", pad = {0, 1}, h = 24, weight = "semibold",
+				on_press = p.web and ui.intent("fold", {id = "usage"}) or deck.act("set_sidebar_folded", {section = "usage", folded = not folded})},
 			ui.text{key = "where", "· This Mac", tone = "muted"},
 			ui.spacer{key = "gap", grow = 1},
 			ui.button{key = "details", label = "Details ↗", h = 24, tone = "accent", on_press = deck.act("set_focus", {widget = "usage"})},
 		},
-		st.folded.usage and ui.text{key = "summary", #rows .. " accounts", tone = "muted"} or #rows > 0 and ui.scroll{key = "summary", h = math.min(#rows, 3) * 23, gap = 4, table.unpack(rows)}
+		#rows > 0 and ui.scroll{key = "summary", max_h = folded and 96 or 128, gap = 4, table.unpack(rows)}
 			or ui.text{key = "none", "No usage reported", tone = "muted"},
 	}
 end
@@ -416,7 +452,7 @@ local function pick(v)
 	return {mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
-		agents = agents, usage = us.items or {}, project = project, tools_on = on, web = web}
+		agents = agents, usage = us.items or {}, usage_folded = us.folded, project = project, tools_on = on, web = web}
 end
 
 return ui.component{

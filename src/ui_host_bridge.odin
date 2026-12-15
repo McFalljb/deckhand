@@ -417,6 +417,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		text, hash := core.ui_view_json(s, "files", scope, cp)
 		push(b, "files", text, hash)
 	} else {
+		if !scope.web && len(s.usage) > 0 do scope.usage_as_of = time.to_unix_seconds(time.now())
 		for sel in core.UI_VIEW_SELECTORS {
 			if sel == "client" do continue // the host's own, per profile
 			text, hash := core.ui_view_json(s, sel, scope, cp)

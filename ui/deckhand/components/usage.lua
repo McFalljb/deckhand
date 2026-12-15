@@ -31,14 +31,15 @@ end
 local function account(i, u, compact, period)
 	local bars = {}
 	for j, w in ipairs(u.bars or {}) do
-		local tone = not w.known and "muted" or (w.used >= 90 and "error" or (w.used >= 75 and "waiting" or "done"))
+		local known = w.known and not w.passed
+		local tone = (not known or u.stale) and "muted" or (w.used >= 95 and "error" or (w.used >= 80 and "waiting" or "done"))
 		bars[#bars + 1] = ui.column{key = "bar:" .. j, gap = 4, pad = {3, 0},
 			ui.row{key = "label", gap = 8, wrap = compact,
 				ui.text{key = "name", window_name(w), w = "grow", clip = true},
 				(w.resets_at or 0) > 0 and ui.text{key = "reset", reset(w.resets_at), tone = "muted"} or false,
-				ui.badge{key = "used", w.known and (w.used .. "%") or "Unknown", tone = tone}},
-			ui.row{key = "track", h = 4, bg = "line", radius = "radius.sm",
-				w.known and w.used > 0 and ui.spacer{key = "fill", h = 4, w = math.min(100, w.used) .. "%", bg = tone, radius = "radius.sm"} or false},
+				ui.badge{key = "used", w.passed and "No new data" or known and (w.used .. "%") or "Unknown", tone = tone}},
+			not w.passed and ui.row{key = "track", h = 4, bg = "line", radius = "radius.sm",
+				known and w.used > 0 and ui.spacer{key = "fill", h = 4, w = math.min(100, w.used) .. "%", bg = tone, radius = "radius.sm"} or false} or false,
 		}
 	end
 	local models = {}
@@ -47,6 +48,12 @@ local function account(i, u, compact, period)
 			ui.text{key = "name", m.model, w = "grow", tone = "muted", clip = true},
 			ui.text{key = "amount", amount(m[period])}}
 	end
+	local status = u.status == "signed_out" and "Signed out" or u.status == "unknown" and not u.reading and "Not read yet"
+	if u.status == "no_limits" then
+		status = u.no_limits_why == "other" and "No plan limits" or ("No plan limits (" .. (u.no_limits_why or "API key") .. ")")
+	end
+	local source = u.source == "codex" and "Codex app-server" or ({status_line = "Claude status line", background = "Background check"})[u.via]
+	if (u.also_count or 0) > 0 and source then source = source .. " · " .. (u.also_count + 1) .. " homes" end
 	local icon = u.source == "antigravity" and "agy" or u.source
 	local name = (u.provider or "") ~= "" and u.provider or SOURCE[u.source] or u.source or "Provider"
 	if (u.label or "") ~= "" and u.label ~= name then name = name .. " · " .. u.label end
@@ -59,7 +66,11 @@ local function account(i, u, compact, period)
 			u.failed and ui.badge{key = "failed", "Read failed", tone = "error"} or false,
 			u.reading and ui.badge{key = "reading", "Reading…", tone = "running"} or false,
 		},
-		u[period] and ui.text{key = "subtotal", amount(u[period]), fg = "hi"} or false,
+		(status or source or u.age) and ui.row{key = "info", gap = 8, wrap = compact,
+			status and ui.text{key = "status", status} or false,
+			source and ui.text{key = "source", source, tone = "muted"} or false,
+			u.age and ui.text{key = "age", u.age, tone = "muted"} or false} or false,
+		u[period] and (not u.month or u.month.turns ~= 0) and ui.text{key = "subtotal", amount(u[period]), fg = "hi"} or false,
 		#models > 0 and ui.column{key = "models", gap = 4, table.unpack(models)} or false,
 		#bars > 0 and ui.separator{key = "line"} or false,
 		#bars > 0 and ui.column{key = "bars", gap = 2, table.unpack(bars)} or false,

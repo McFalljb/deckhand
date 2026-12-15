@@ -1,5 +1,5 @@
 # The USAGE section, run 1 (tests/scripts/usage-codex.sh; docs/GUIDE.md "Usage"): a fake Codex
-# app-server per home. The accounts are read one at a time while the section is unfolded and the
+# app-server per home. The accounts are read one at a time while the dashboard is open and the
 # window shown; Twin is the default's account (one row, both homes); Key has an API key; Out is
 # signed out. Then the hover, a narrow column, Refresh usage (from the palette), folded.
 wait 1500
@@ -12,6 +12,11 @@ ui_command {"type":"add_claude_account","dir":"$homedir/codex-out","label":"Out"
 ui_command {"type":"add_claude_account","dir":"$homedir/codex-key","label":"Key","harness":"codex"}
 assert_state codex_accounts.# 5
 assert_state sidebar.folded.usage false
+# The Inspector alone never starts a read. Details opens the Usage dashboard.
+assert_state usage.0.tried_at 0
+clicknode section:usage/heading/details
+eventually
+assert_state focus.id usage
 # every account read (Key last); the twin merged into the default's row
 waitstate 60000 usage.# 4
 waitstate 60000 usage.3.status no_limits
@@ -38,27 +43,43 @@ assert_state usage.2.note signed out
 assert_state usage.2.bars.# 0
 assert_state usage.3.label Key
 assert_state usage.3.note no plan limits (API key)
+eventually
+assert_node account:1/info/source Codex app-server · 2 homes
+assert_node account:1/bars/bar:1/label/used 42%
+assert_node account:1/credits Credits: none
+shot usage-codex/details
+clicknode deckhand.usage/header/close
+eventually
+assert_no_node deckhand.usage
 shot usage-codex/section
-# the hover: plan, every window, credits, the source, both homes
-hover usagerow 0
-wait 700
+# Hover shows the number of homes, never their paths.
+hovernode summary/usage:1
+eventually
+assert_tip plus plan · 5h 42% · wk 18% · Credits: none · Codex app-server · 2 homes
 shot usage-codex/hover
 # a narrow right sidebar: every percent still shows
-ui_command {"type":"set_layout","right_width":200}
+divider rail:right 120
 wait 300
+assert_node usage:2/account/windows/window:1/share 5h 85%
+assert_node usage:2/account/windows/window:2/share wk 97%
 shot usage-codex/narrow
-ui_command {"type":"set_layout","right_width":320}
+divider rail:right -80
 wait 200
 # Refresh usage from the palette: every home read again (Key's now fails: its last good read stays)
 replace_in_file $homedir/codex-key/fake-usage.json apikey|error
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type refresh usage
+eventually
 assert_palette 0 action:refresh_usage
 key enter
 waitstate 60000 usage.3.error failed to fetch codex rate limits: 503
 assert_state usage.3.status no_limits
 # folded: one line per account, its fullest window
-clickid navhead 4
+clicknode section:usage/heading/title
 waitstate 5000 sidebar.folded.usage true
+eventually
+assert_node usage:2/account/head/status wk 97% · now
 shot usage-codex/folded
 quit

@@ -8,7 +8,7 @@
 # does (Deckhand never reads auth.json; nothing under a home is written).
 # Run 1 (usage-codex-1.txt): the accounts, their reads (one at a time), the rows, the hover, a
 # narrow column, Refresh usage, folded. Run 2 (usage-codex-2.txt): after a restart the rows come
-# back from the saved workspace with their age, folded (no read while folded), then unfolded.
+# back from the saved workspace with their age. No automatic read until the Usage dashboard opens.
 # Then the fake's log is checked. Writes build/usage-codex/ and build/shots/usage-codex/.
 # Usage: tests/scripts/usage-codex.sh
 set -eu
@@ -114,9 +114,9 @@ spans = sorted((r["start"], r["end"]) for r in rows)
 for a, b in zip(spans, spans[1:]):
     if b[0] < a[1] - 0.05:
         bad(f"two reads at once: {a} and {b}")
-# run 2 read only after it was unfolded: one more round, not two
+# run 2 read only after opening the dashboard: one more round, not two
 if len(rows) - len(first) < len(want):
-    bad(f"run 2: {len(rows) - len(first)} reads (want {len(want)} once unfolded)")
+    bad(f"run 2: {len(rows) - len(first)} reads (want {len(want)} once opened)")
 print("ok: the fake app-server's log" if ok else "the fake app-server's log: FAILED")
 sys.exit(0 if ok else 1)
 PY

@@ -601,7 +601,7 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 			{"agents", `"actions":[{"id":"stop","label":"Stop","asks":true,"prompt":""},`},
 			{"docs", `"name":"main.odin"`}, {"docs", `"open":[{"id":4,"name":"main.odin","dirty":true`},
 			{"files", `"checkout_names":["repo-wt"]`}, {"files", `"left_tab":`},
-			{"usage", `"bars":[{"name":"","known":true,"used":42,"window_mins":300,"resets_at":1800000000},{"name":"opus","known":false,"used":0`},
+			{"usage", `"bars":[{"name":"","known":true,"used":42,"window_mins":300,"resets_at":1800000000,"label":"5h"},{"name":"opus","known":false,"used":0`},
 			{"notifications", `"web":{"listening":false,"devices":0,"viewer":"","push":"per_browser"}`},
 			{"attention", `"questions":1,"errors":0`}, {"status", `"machine":0`},
 		}
@@ -1076,6 +1076,13 @@ ui_view_history_and_usage :: proc(t: ^testing.T) {
 	append(&s.chats, Session{id = "chat", path = "/secret-path/chat"})
 	s.usage[0].today = {input = 4, output = 5, cache_read = 6, cache_write = 7, cost = 1.25}
 	s.usage[0].models = uvt_slice([]Usage_Model_Totals{{model = "tiny", today = s.usage[0].today}})
+	s.sidebar.folded[.Usage] = true
+	s.usage[0].read_at = 1_799_996_400
+	s.usage[0].via = .Status_Line
+	s.usage[0].also = uvt_slice([]string{"/private/other-home"})
+	local, _ := ui_view_json(&s, "usage", {usage_as_of = 1_800_000_000})
+	for fact in ([]string{`"folded":true`, `"via":"status_line"`, `"also_count":1`, `"age":"1h ago"`, `"stale":true`, `"passed":true`}) do testing.expect(t, strings.contains(local, fact), fact)
+	for hidden in ([]string{"other-home", "/Users/someone/secret-path", "ACCT-sekrit"}) do testing.expect(t, !strings.contains(local, hidden), hidden)
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		h, _ := ui_view_json(&s, "sessions", scope)
 		testing.expect(t, strings.contains(h, `"history":[{"id":"saved"`) && strings.contains(h, `"chat_history":[{"id":"chat"`))

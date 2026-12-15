@@ -12,6 +12,8 @@ assert_state usage.1.bars.0.passed true
 assert_state usage.1.bars.0.note reset at @RESET@, no new data
 assert_state usage.1.line wk 30% · 2h ago
 assert_state usage.2.line signed out · 3h ago
+assert_node usage:1/account/head/status 5h 42% · 4m ago
+assert_node usage:2/account/head/status wk 30% · 2h ago
 shot usage-section/folded
 wait 2000
 assert_state usage.0.tried_at 0
@@ -21,18 +23,30 @@ hide
 wait 600
 ui_command {"type":"set_sidebar_folded","section":"usage","folded":false}
 assert_state sidebar.folded.usage false
+# The dashboard itself is not visible while the window is hidden.
+ui_command {"type":"set_focus","widget":"usage"}
+assert_state focus.id usage
 wait 2500
 assert_state usage.0.tried_at 0
 assert_state usage.0.reading false
+assert_state usage.1.tried_at 0
+ui_command {"type":"set_focus","widget":""}
 # shown, but the right sidebar is closed (the section not drawn): still nothing read
 ui_command {"type":"set_layout","right_open":false}
 unhide
 wait 2500
 assert_state usage.1.tried_at 0
 assert_state usage.2.tried_at 0
-# the right sidebar open again: the accounts due are read (Work and Out; Codex's read is 4 minutes old:
-# due at 5); each read fails, so the numbers stay and say why
+# Even the open Inspector shows only the snapshot. Open Details to read due accounts.
 ui_command {"type":"set_layout","right_open":true}
+eventually
+assert_node usage:2/account/windows/window:1/share 5h reset
+wait 1500
+assert_state usage.1.tried_at 0
+assert_state usage.2.tried_at 0
+clicknode section:usage/heading/details
+eventually
+assert_state focus.id usage
 waitstate 60000 usage.1.error failed to fetch codex rate limits: 503
 waitstate 60000 usage.2.line signed out · now
 assert_state usage.0.status ok
@@ -41,16 +55,26 @@ assert_state usage.0.tried_at 0
 assert_state usage.1.status ok
 assert_state usage.1.bars.1.percent 30
 assert_state usage.1.stale true
+eventually
+assert_node account:2/head/failed Read failed
+assert_node account:2/bars/bar:1/label/used No new data
+assert_node account:2/bars/bar:2/label/used 30%
+shot usage-section/details
+clicknode deckhand.usage/header/close
+eventually
+assert_no_node deckhand.usage
 shot usage-section/rows-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
 shot usage-section/rows-light
 ui_command {"type":"set_appearance","mode":"dark"}
 # a narrow right sidebar: names cut, percents kept
-ui_command {"type":"set_layout","right_width":200}
+divider rail:right 120
 wait 300
+assert_node usage:1/account/windows/window:1/share 5h 42%
+assert_node usage:1/account/windows/window:2/share wk 18%
 shot usage-section/narrow
-clickid navhead 4
+clicknode section:usage/heading/title
 waitstate 5000 sidebar.folded.usage true
 shot usage-section/narrow-folded
 quit

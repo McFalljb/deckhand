@@ -9,6 +9,10 @@ ui_command {"type":"add_claude_account","dir":"$homedir/claude-key","label":"Key
 assert_state sidebar.folded.usage false
 assert_state settings.claude_usage_statusline true
 assert_state settings.claude_usage_background true
+assert_state usage.0.tried_at 0
+clicknode section:usage/heading/details
+eventually
+assert_state focus.id usage
 # 1. the background reads: each folder its own row (Key last: no plan limits)
 waitstate 60000 usage.# 3
 waitstate 60000 usage.2.status no_limits
@@ -27,7 +31,13 @@ assert_state usage.1.bars.0.level warn
 assert_state usage.1.bars.1.level full
 assert_state usage.2.label Key
 assert_state usage.2.note no plan limits (API key)
+eventually
+assert_node account:1/info/source Background check
+assert_node account:1/bars/bar:3/label/name Opus · Weekly
 shot usage-claude/background
+clicknode deckhand.usage/header/close
+eventually
+assert_no_node deckhand.usage
 # 2. a Claude tab of the default folder: its status line goes through deckhand statusline
 command {"type":"open_session","project_id":$project,"pi_session_id":"uuuu-1"}
 assert_result ok true
@@ -44,13 +54,17 @@ assert_state usage.0.bars.1.percent 18
 assert_state usage.0.windows.# 3
 assert_state usage.0.windows.2.name Opus
 assert_state usage.0.live_note
-# the hover names the source (its words: usage_claude_test.odin); seen in the shot
-hover usagerow 0
-wait 700
+# The hover names the live source and preserves the weekly model window.
+hovernode summary/usage:1
+eventually
+assert_tip pro plan · 5h 42% · wk 18% · Opus wk 5% · Claude status line
 shot usage-claude/live
 # 3. Refresh usage: the background read again, even for the live row
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type refresh usage
+eventually
 assert_palette 0 action:refresh_usage
 key enter
 waitstate 60000 usage.0.via background

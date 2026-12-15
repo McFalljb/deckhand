@@ -32,6 +32,7 @@ Ui_View_Scope :: struct {
 	hub:      bool, // another machine's core viewing this one: no paths
 	profile:  string, // "desktop" | "compact"
 	platform: string, // "macos" | "linux" | "web"
+	usage_as_of: i64, // window snapshot time for ages and expired windows; not a clock subscription
 }
 
 Ui_Outline_Symbol :: struct {name, kind: string, line, end_line, depth: int}
@@ -526,6 +527,18 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"status":`, enum_wire_name(u.status))
 			uv_b(&b, `,"limit_hit":`, u.limit_hit)
 			uv_b(&b, `,"failed":`, u.error != "")
+			uv_s(&b, `,"via":`, USAGE_VIA_NAMES[u.via])
+			uv_u(&b, `,"also_count":`, u64(len(u.also)))
+			if u.status == .No_Limits && u.no_limits_why != "" {
+				// Other provider names may be arbitrary text; only pass known kinds.
+				why := u.no_limits_why
+				if why != "Bedrock" && why != "Vertex" && why != "Foundry" && why != "a gateway" do why = "other"
+				uv_s(&b, `,"no_limits_why":`, why)
+			}
+			if scope.usage_as_of > 0 && u.read_at > 0 {
+				uv_s(&b, `,"age":`, usage_age_text(u.read_at, scope.usage_as_of))
+				uv_b(&b, `,"stale":`, usage_stale(u.read_at, scope.usage_as_of))
+			}
 			uv_u(&b, `,"windows":`, u64(len(u.windows)))
 			// the Usage dashboard (W09): each limit window's share, length and reset; credits as said
 			uv_s(&b, `,"credits":`, u.credits)
@@ -553,12 +566,16 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				uv_u(&b, `,"used":`, u64(clamp(w.used_percent, 0, 100) + 0.5))
 				uv_u(&b, `,"window_mins":`, u64(max(w.window_mins, 0)))
 				uv_u(&b, `,"resets_at":`, u64(max(w.resets_at, 0)))
+				uv_s(&b, `,"label":`, usage_window_label(w.window_mins))
+				if usage_reset_passed(w, u.read_at, scope.usage_as_of) do uv_b(&b, `,"passed":`, true)
 				strings.write_byte(&b, '}')
 			}
 			strings.write_byte(&b, ']')
 			strings.write_byte(&b, '}')
 		}
-		strings.write_string(&b, `],"totals":{`)
+		strings.write_byte(&b, ']')
+		uv_b(&b, `,"folded":`, s.sidebar.folded[.Usage])
+		strings.write_string(&b, `,"totals":{`)
 		uv_periods(&b, totals[0], totals[1], totals[2], first = true)
 		strings.write_string(&b, "}}")
 	case "tools":

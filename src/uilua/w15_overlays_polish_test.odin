@@ -25,7 +25,7 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			{"actions", `{"live":true,"items":[{"id":"close_tab","title":"Close tab","enabled":false},{"id":"new_chat","title":"New chat","shortcut":"⌘N","enabled":true}]}`},
 			{"window", `{"setup":{"suggested":"~/Notes","harnesses":[{"id":"pi","name":"pi","installed":true}]}}`},
 			{"notifications", `{"unread":1,"items":[{"id":9,"kind":"waiting","title":"Choose a branch","place":"Harbor","tab":12}]}`},
-			{"usage", `{"items":[{"source":"claude","label":"work","plan":"Max","read_at":100,"bars":[{"name":"","known":true,"used":82,"window_mins":300,"resets_at":3700}]}]}`},
+			{"usage", `{"items":[{"source":"claude","label":"work","plan":"Max","via":"status_line","read_at":100,"bars":[{"name":"","known":true,"used":82,"window_mins":300,"resets_at":3700},{"name":"Opus","known":true,"used":98,"passed":true,"resets_at":200}]},{"source":"codex","status":"no_limits"}]}`},
 		}) {
 			testing.expect(t, host_set_view(&h, v[0], v[1]), v[0])
 		}
@@ -123,6 +123,10 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				// Unix 3700 is Thursday 01:01 UTC, not "Resets in 1h" from the stale reading.
 				testing.expect(t, strings.contains(reset, "Thu 01:01 UTC") && !strings.contains(reset, "Resets in"), reset)
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, "used")].text), "82%")
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, "account:1", "source")].text), "Claude status line")
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, "bar:2", "used")].text), "No new data")
+				testing.expect(t, lookup(tr, "bar:2", "fill") == 0, "a passed reset hides the old share")
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, "account:2", "status")].text), "No plan limits (API key)")
 				key, want = "refresh", `"action":"refresh_usage"`
 			}
 			title := uiir.str_get(tr, tr.nodes[lookup(tr, comp, "title")].text)

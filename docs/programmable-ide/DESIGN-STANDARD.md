@@ -113,6 +113,27 @@ Ease out hover in 120 ms; switches/reveal 160 ms; sheet motion at most 200 ms, e
 - **Dialogs and sheets.** One title, accessible × via the dialog dismissal contract, scrollable content, stable footer with Cancel then the specific primary verb. Enter acts only where unambiguous. Restore focus to the invoker. Preserve host confirmation and non-dismissible flows. Launch order: project + machine, harness, account, flags, then Start; persistent changes are separate.
 - **Skipper.** Use the approved [Mark.svg](../../assets/icon/Mark.svg) once at most, next to the empty desk welcome title (or in standalone identity/onboarding). Keep the full icon for OS/app identity. No repeated mascot in chrome, empty panes, job status, approval or error. On the empty desk offer New session, Open folder and New chat, then recent work or a short explanation; preserve saved pane geometry.
 
+### Native accessibility boundary
+
+`dh_mac_init` in `src/native/platform_macos.m` attaches input-method callbacks to a
+single Sokol content `NSView`. The desk is drawn by Clay, not a hierarchy of AppKit
+controls. `NSTextInputClient`, keyboard navigation, named tooltips and web ARIA labels
+**do not expose the native desk to VoiceOver**. There is no per-control AX tree today.
+
+A bridge needs a stable `NSAccessibilityElement` for each actionable or labelled IR node.
+Use the IR's role, full semantic name (not the elided drawing), value and state. Resolve
+frames after layout in screen coordinates, intersecting the same clip chain as hit testing.
+`UI_Tree_State.items` in `src/ui_tree.odin` is rebuilt each layout: retain node IDs, not
+its pointers. Revalidate against the current generation, visibility, modal scope and
+provider before routing an AX action through normal focus and activation. Never synthesize
+an approval or bypass a disabled action. Reconcile additions and removals, synchronize
+keyboard and AX focus, and notify changes to layout, focus, values and live status.
+
+Acceptance requires inspecting the **running** app's AX hierarchy and using VoiceOver to
+navigate, edit and activate controls, including focus return after menus, dialogs and
+reloads. Confirm that clipped, removed and background-modal items cannot be invoked.
+Passing IR, keyboard, screenshot or browser accessibility checks alone does not qualify.
+
 ## Words and icons
 
 | Label | Evidence required |

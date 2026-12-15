@@ -424,6 +424,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
 	h: Host
 	host_init(&h)
+	h.local_window = true
 	defer host_destroy(&h)
 	h.view_rev = 1
 	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))

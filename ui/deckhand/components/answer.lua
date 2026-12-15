@@ -104,7 +104,7 @@ return ui.component{
 			session = status.current_session, project = status.home_open and "Atlas" or project, title = (v.tabs or {}).session_title or "Session",
 			seq = result.seq or reply.seq, reply = reply,
 			agents = (v.agents or {}).items or {}, host = status.host_name or "Deckhand host",
-			local_only = not ((status.allowed or {}).action_item_answer or (v.client or {}).platform == "macos")}
+			local_only = not ((status.allowed or {}).action_item_answer or v.client.caps.local_window)}
 	end,
 	render = function(p, st, ctx)
 		local rows = {}

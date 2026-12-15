@@ -112,6 +112,7 @@ w9_pkg :: proc(t: ^testing.T, extra: ..[2]string) -> Package {
 @(private = "file")
 w9_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package, views: [][2]string) -> bool {
 	host_init(h)
+	h.local_window = true
 	h.view_rev = 1
 	for v in views do testing.expect(t, host_set_view(h, v[0], v[1]), v[0])
 	ok := host_reload(h, pkg)
@@ -987,6 +988,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 	for web in ([]bool{false, true}) do for allowed in ([]bool{false, true}) {
 		h: Host
 		host_init(&h)
+		h.local_window = !web
 		if web {delete(h.platform); h.platform = strings.clone("web")}
 		h.view_rev = 1
 		for v in W9_VIEWS do host_set_view(&h, v[0], v[1])
@@ -998,6 +1000,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 		w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "expand") // expanded
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 			tree := &h.profiles[p].tree
+			local_answer := !web && p == PROFILE_DESKTOP
 			what := fmt.tprintf("%s web=%v allowed=%v", uiir.PROFILE_NAMES[p], web, allowed)
 			testing.expect_value(t, uiir.uiir_check(tree), "")
 			ins := w9_path(tree, "deckhand.inspector")
@@ -1005,7 +1008,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 			for k, j in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}, {"deckhand.inspector", "section:crew", "row:w1", "draft"}}) {
 				i := w9_path(tree, ..k)
 				testing.expectf(t, i != 0, "%s: %v shown", what, k)
-				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == (j == 0 ? web : !allowed), "%s: %v respects its own permission", what, k)
+				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == (j == 0 ? !local_answer : !allowed), "%s: %v respects its own permission", what, k)
 			}
 			testing.expectf(t, w9_under(tree, ins, "at_mac") == 0, "%s: no Mac-only note on panel actions", what)
 			testing.expectf(t, w9_under(tree, ins, "confirm:7") != 0, "%s: the native approval stays", what)
@@ -1015,7 +1018,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 				if id == "action_item_answer" do answers += 1
 				if id == "panel.action" do actions += 1
 			}
-			testing.expectf(t, (answers > 0) == !web, "%s: %d answers", what, answers)
+			testing.expectf(t, (answers > 0) == local_answer, "%s: %d answers", what, answers)
 			testing.expectf(t, (actions > 0) == allowed, "%s: %d panel actions", what, actions)
 			if web && allowed {
 				w9_fire(t, &h, p, "change", `{"value":"Check Safari"}`, "section:crew", "row:w1", "draft")

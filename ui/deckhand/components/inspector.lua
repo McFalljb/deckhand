@@ -52,8 +52,9 @@ end
 
 -- A panel can offer several prompts (Steer, Message) and ordinary actions.
 -- Keep every draft scoped to its tab, panel, row and action.
-local function panel_row(a, panel, r, rkey, st, allowed, expanded)
+local function panel_row(a, panel, r, rkey, st, p, expanded)
 	local acts, replies, seen = {}, {}, {}
+	local allowed = p.panel_actions
 	local sec = PANEL_SECTION[panel.id]
 	local member = sec == "crew" and not r.head and (r.indent or 0) == 0
 	local list = member and #panel.rows > 1 and (not expanded or st.row == "")
@@ -100,7 +101,7 @@ local function panel_row(a, panel, r, rkey, st, allowed, expanded)
 		return ui.column{key = rkey, w = "grow",
 			k.list_row{key = "inspect", label = label, secondary = draft and ("Draft · " .. (task or "Message")) or task,
 				status = badge ~= "" and k.status{key = "badge", state = state, label = badge} or nil,
-				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session})}}
+				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active})}}
 	end
 	local inspect = not expanded and (sec == "shells" or member) and (r.indent or 0) == 0 and label:find("%S")
 	local state
@@ -111,7 +112,7 @@ local function panel_row(a, panel, r, rkey, st, allowed, expanded)
 		ui.row{key = "line", gap = 6, align = "center",
 			not member and ui.icon{key = "icon", name = icon, tone = tone or "secondary"} or false,
 			inspect and k.button{key = "inspect", label = label, intent = "quiet", pad = 0, grow = 1, justify = "start", clip = true,
-				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session})}
+				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active})}
 				or ui.text{key = "text", label, weight = member and "medium" or nil, grow = 1, wrap = expanded, clip = not expanded},
 			member and status ~= "" and k.status{key = "badge", state = state, label = status} or false,
 			(r.badge or "") ~= "" and sec ~= "crew" and ui.badge{key = "badge", status, tone = tone or "secondary"} or false,
@@ -167,7 +168,7 @@ local function gather(p, st)
 						elseif state == "success" then crew_done = crew_done + 1 end
 					elseif sec == "shells" and not (panel.id == "background" and (r.tone == "dim" or r.tone == "muted")) then shells = shells + 1 end
 				end
-				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p.panel_actions, expanded) end
+				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p, expanded) end
 			end
 			s[sec][#s[sec] + 1] = ui.column{key = "panel:" .. a.tab .. ":" .. panel.id, gap = 2,
 				sec == "panels" and ui.text{key = "title", panel.title ~= "" and panel.title or panel.id, weight = "medium"} or false,
@@ -176,7 +177,7 @@ local function gather(p, st)
 	end
 	if crew_n > 3 and (st.section ~= "crew" or st.session ~= p.session or st.active ~= p.active) then
 		s.crew[#s.crew + 1] = k.button{key = "view_all", intent = "quiet", label = "View all " .. crew_n .. (crew_done > 0 and " · " .. crew_done .. " done" or ""),
-			on_press = ui.intent("drill", {section = "crew", session = p.session})}
+			on_press = ui.intent("drill", {section = "crew", session = p.session, active = p.active})}
 	end
 	if todo_all > 0 then table.insert(s.todos, 1, progress("progress", todo_done, todo_all, "done")) end
 	if todo_done > 0 then
@@ -456,10 +457,10 @@ local function usage(p, st)
 	}
 end
 
-local answer_request, active_tab
+local answer_request
 local function pick(v)
 	local a, n, ag, st, us, tl = v.attention or {}, v.notifications or {}, v.agents or {}, v.status or {}, v.usage or {}, v.tools or {}
-	local web = (v.client or {}).platform ~= "macos"
+	local web = not v.client.caps.local_window
 	local cur = st.current_session or 0
 	-- A menu deep link can show Atlas over an unrelated project session.
 	-- Never put that project's running agent or questions under Atlas status.
@@ -518,7 +519,6 @@ local function pick(v)
 	local titles = {jobs = "Job details", atlas = "Atlas status", files = "Document", tools = "Workspace details"}
 	if doc and doc.kind == "changes" then titles.files = "Changes" end
 	local r = (v.window or {}).request or {}
-	active_tab = st.active_tab
 	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
 	return {answer = answer_request, agent = agent, tab = tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
@@ -588,7 +588,7 @@ return ui.component{
 		end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
 		drill = function(st, a)
-			st.seen_answer, st.active = answer_request, active_tab
+			st.seen_answer, st.active = answer_request, a.active
 			st.section, st.row, st.session = a.section or "", a.row or "", a.session or 0
 		end,
 		size = function(st, a) if a.size == "collapsed" or a.size == "peek" or a.size == "expanded" then st.size = a.size end end,

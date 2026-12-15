@@ -34,7 +34,7 @@ return ui.component{
 		local machines = {}
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m end
 		return {connect = (ws.allowed or {}).machine_connect == true, host = st.host_name or "Deckhand host",
-			clearance = st.left_open == false and (v.client or {}).platform == "macos",
+			clearance = st.left_open == false and v.client.caps.local_window,
 			viewer = (n.web or {}).viewer or "", session = st.current_session or 0, machine = st.machine or 0, machines = machines}
 	end,
 	render = function(p) return view(p, false) end,

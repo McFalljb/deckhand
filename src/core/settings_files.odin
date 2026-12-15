@@ -690,6 +690,11 @@ settings_file_rows :: proc() -> []Settings_File_Row {
 	j :: proc(a, b: string) -> string {return strings.concatenate({a, "/", b}, context.temp_allocator)}
 	add :: proc(out: ^[dynamic]Settings_File_Row, r: Settings_File_Row) {
 		if settings_credential(r.path) do return
+		if r.group == "project" || r.group == "claude-project" {
+			// A project must not redirect an offered file (especially Create) through a link.
+			cwd := settings_project_cwd()
+			if cwd == "" || fs_real(r.path) != fmt.tprintf("%s%s", fs_real(cwd), r.path[len(cwd):]) do return
+		}
 		row := r
 		k := path_kind(r.path)
 		row.exists = r.kind == .Folder ? k == .Dir : k == .File
@@ -1401,6 +1406,16 @@ settings_group_label :: proc(group, cwd: string) -> string {
 	return group
 }
 
+// The project's .pi tree, not a link elsewhere or the user's global agent directory.
+settings_project_pi :: proc(cwd: string) -> string {
+	if cwd == "" do return ""
+	path := fmt.tprintf("%s/.pi", cwd)
+	if path_kind(path) != .Dir || settings_credential(path) do return ""
+	real := fs_real(path)
+	if real != fmt.tprintf("%s/.pi", fs_real(cwd)) || within(fs_real(settings_agent_dir()), real) do return ""
+	return path
+}
+
 SETTINGS_FILTER_SCAN :: 5000 // entries looked at by a filter
 
 // Every file of the listed files and folders (open or not, ignored ones and node_modules left
@@ -1422,18 +1437,24 @@ settings_scan_files :: proc(rows: []Settings_File_Row, cwd: string) -> []string 
 			append(&files, r.path)
 		}
 	}
-	if cwd != "" do append(&queue, Dir{strings.concatenate({cwd, "/.pi"}, context.temp_allocator), 0})
+	if dir := settings_project_pi(cwd); dir != "" do append(&queue, Dir{dir, 0})
 	n := 0
 	for qi := 0; qi < len(queue) && n < SETTINGS_FILTER_SCAN; qi += 1 {
 		q := queue[qi]
 		if path_kind(q.path) != .Dir || seen[q.path] do continue
 		seen[q.path] = true
-		for e in files_dir(q.path, false).entries {
-			// a git-ignored file too (a settings folder inside an ignored tree: a dotfiles repo's)
-			if e.name == "node_modules" || e.name == ".git" do continue
+		// An explicit search or refresh must see edits outside watched projects too.
+		// No git check: ignored files in a dotfiles repository are searchable here.
+		entries, _ := fs_read_names(q.path, SETTINGS_FILTER_SCAN - n)
+		n += len(entries)
+		slice.sort_by(entries, proc(a, b: Fs_Entry) -> bool {return fs_name_less(a.name, b.name)})
+		real := fs_real(q.path)
+		entry: for e in entries {
+			name := strings.to_lower(e.name, context.temp_allocator)
+			if name == "node_modules" || name == ".ds_store" || secret_folder(name) || secret_looking_name(name) do continue
+			for f in PI_SIGN_IN_FILES do if name == f do continue entry
 			full := strings.concatenate({q.path, "/", e.name}, context.temp_allocator)
-			if settings_hidden(full) do continue
-			n += 1
+			if fs_real(full) != fmt.tprintf("%s/%s", real, e.name) || settings_hidden(full) do continue
 			if e.kind == .Dir {
 				if q.depth < 6 do append(&queue, Dir{full, q.depth + 1})
 			} else if !seen[full] {

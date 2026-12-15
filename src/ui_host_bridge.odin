@@ -963,6 +963,10 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 			if r := ui_bridge_run(b, core.Set_Focus{""}); !r.ok do why = r.error
 		}
 		ui_bridge_result(b, id, {ok = why == "", error = why, data = fmt.tprintf(`{{"doc_id":%d}}`, doc)})
+	case "settings_files":
+		if b.cfg.platform != "macos" || (state.focus_widget != "settings" && state.focus_widget != "settings_tools" && state.focus_widget != "shortcuts") do return "not the local Settings window"
+		o, _ := args.(json.Object)
+		ui_bridge_result(b, id, ui_bridge_settings_files(b, o))
 	case "folder_change":
 		o, _ := args.(json.Object)
 		folder, _ := o["folder"].(json.String)
@@ -1010,6 +1014,83 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		ui_bridge_action_run(id)
 	}
 	return ""
+}
+
+// A bundled Settings click, never a selector read. Only metadata goes to Lua;
+// resolve a click again against this session's allowlist, never a supplied root.
+@(private = "file")
+ui_bridge_settings_files :: proc(b: ^UI_Host_Bridge, o: json.Object) -> core.Result {
+	cs := core.cur()
+	needs_session := cs == nil || cs.machine != 0 || cs.home
+	session := state.current_session
+	op := string(o["op"].(json.String) or_else "")
+	path := string(o["path"].(json.String) or_else "")
+	query := string(o["query"].(json.String) or_else "")
+	page := int(o["page"].(json.Integer) or_else 0)
+	if op != "" && u64(o["session"].(json.Integer) or_else 0) != session do return core.fail("Session changed. Browse configuration files again.")
+	if len(query) > 512 || page < 0 || page > core.SETTINGS_FILTER_SCAN do return core.fail("Try a shorter search.")
+	cwd := core.settings_project_cwd()
+	rows := make([dynamic]core.Settings_File_Row, context.temp_allocator)
+	for r in core.settings_file_rows() do if !core.settings_setting_row(r.path) do append(&rows, r)
+	if dir := core.settings_project_pi(cwd); dir != "" {
+		append(&rows, core.Settings_File_Row{group = "project", label = ".pi", path = dir, kind = .Folder, exists = true})
+	}
+	files := make([dynamic]core.Settings_File_Row, context.temp_allocator)
+	folder := ""
+	switch op {
+	case "open", "create":
+		if needs_session do return core.fail("Open a session on this Mac to edit configuration files.")
+		allowed := false
+		for r in rows do if r.path == path && r.kind == .File {
+			allowed = op == "create" ? r.create && !r.exists : r.exists
+			break
+		}
+		if !allowed && op == "open" {
+			for r in rows do if r.kind == .Folder && core.within(path, r.path) {
+				if slice.contains(core.settings_scan_files({r}, ""), path) { allowed = true; break }
+			}
+		}
+		if !allowed || core.settings_credential(path) do return core.fail("File no longer available. Refresh the list.")
+		if op == "create" && !core.settings_create(path, open = false) do return core.fail(core.sf_error != "" ? core.sf_error : "Could not create this file.")
+		if res := ui_bridge_run(b, core.Open_File{session = session, path = path}); !res.ok do return res
+		if res := ui_bridge_run(b, core.Set_Focus{""}); !res.ok do return res
+		return {ok = true, data = `{}`}
+	case "folder":
+		for r in rows do if r.kind == .Folder && r.path == path {
+			folder = r.path
+			for f in core.settings_scan_files({r}, "") {
+				append(&files, core.Settings_File_Row{group = r.group, label = f[len(folder) + 1:], path = f, exists = true})
+			}
+			break
+		}
+		if folder == "" do return core.fail("Folder no longer available. Refresh the list.")
+	case "":
+		if query == "" do files = rows
+		else do for h in core.settings_search(query, rows[:], deep = true) do if h.kind == .File do append(&files, h.row)
+	case: return core.fail("Unknown configuration file request.")
+	}
+	Item :: struct {group, label, detail, path, op: string}
+	PAGE :: 40
+	data: struct {
+		session: u64,
+		query, folder: string,
+		page, total: int,
+		more, needs_session: bool,
+		items: [dynamic]Item,
+	}
+	data.session, data.query, data.folder, data.total = session, query, folder, len(files)
+	data.needs_session = needs_session
+	data.page = min(page, max(0, len(files) - 1) / PAGE)
+	data.items = make([dynamic]Item, context.temp_allocator)
+	start := data.page * PAGE
+	data.more = start + PAGE < len(files)
+	for r in files[start:min(start + PAGE, len(files))] {
+		verb := r.kind == .Folder ? "folder" : r.exists ? "open" : "create"
+		append(&data.items, Item{core.settings_group_label(r.group, cwd), r.label, r.detail, r.path, verb})
+	}
+	text, err := json.marshal(data, allocator = context.temp_allocator)
+	if err != nil do return core.fail("Could not list configuration files.")
+	return {ok = true, data = string(text)}
 }
 
 // Runs a window action for the bridge (action_run; a test replaces it to see what ran).

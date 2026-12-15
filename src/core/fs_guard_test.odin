@@ -358,6 +358,34 @@ fs_real_memo_same_answers :: proc(t: ^testing.T) {
 	testing.expect_value(t, fs_real(link), fmt.tprintf("%s/b", root))
 }
 
+// An explicit Settings search reads the project's .pi afresh, never through a link
+// to another tree and never including secret-looking files or folders.
+@(test)
+settings_scan_project_files :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := gsetup(t, "settings-scan")
+	tk_env(t, "HOME", root)
+	tk_env_unset(t, "PI_CODING_AGENT_DIR")
+	project := fmt.tprintf("%s/project", root)
+	pi := fmt.tprintf("%s/.pi", project)
+	outside := fmt.tprintf("%s/outside", root)
+	os.make_directory_all(project)
+	os.make_directory_all(outside)
+	gwrite(fmt.tprintf("%s/other.md", outside))
+	testing.expect(t, os.symlink(outside, pi) == nil)
+	testing.expect_value(t, len(settings_scan_files(nil, project)), 0)
+	os.remove(pi)
+	os.make_directory_all(fmt.tprintf("%s/secrets", pi))
+	for name in ([]string{"notes.md", "secrets/private.txt", "secret.json"}) do gwrite(fmt.tprintf("%s/%s", pi, name))
+	testing.expect(t, os.symlink(outside, fmt.tprintf("%s/link", pi)) == nil)
+	files := settings_scan_files(nil, project)
+	testing.expect(t, len(files) == 1 && files[0] == fmt.tprintf("%s/notes.md", pi))
+	gwrite(fmt.tprintf("%s/new.md", pi))
+	testing.expect_value(t, len(settings_scan_files(nil, project)), 2)
+	entries, err := fs_read_names(pi, 1)
+	testing.expect(t, err == nil && len(entries) == 1, "stop partway through a directory at the scan budget")
+}
+
 // settings_file_rows gives fs_real its memo for the call only: none is left behind, and a caller's
 // own memo is back afterwards with nothing written to it.
 @(test)

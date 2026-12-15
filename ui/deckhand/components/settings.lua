@@ -6,7 +6,7 @@ local PAGES = {
 	{id = "appearance", name = "Appearance", group = "WORKSPACE", icon = "eye", words = "general look themes dark light setup"},
 	{id = "inspector", name = "Inspector", icon = "sidebar_right", words = "panels layout width"},
 	{id = "notifications", name = "Notifications", icon = "bell", words = "sound dock"},
-	{id = "browser", name = "Sessions & files", icon = "folder", words = "browser apps folders"},
+	{id = "browser", name = "Sessions & files", icon = "folder", words = "browser apps folders configuration files project settings.json"},
 	{id = "harnesses", name = "Harnesses", group = "CODING", icon = "file_shell", words = "pi claude codex antigravity copilot accounts", scope = "Global"},
 	{id = "instructions", name = "Instructions", icon = "file_doc", words = "agents.md shared rules preview", scope = "Global"},
 	{id = "tools", name = "Tool library", icon = "deck", words = "skills crew prompts extensions mods mcp", scope = "Global"},
@@ -529,6 +529,65 @@ local function subfolder(p, f)
 				on_press = ui.intent("folders", {folder = f.id})}))
 end
 
+-- A page of metadata from an explicit local request. Typing only filters the
+-- current page; Search files asks the native Settings index for deeper matches.
+local function config_files(p, query)
+	if p.web then return nil, 0 end
+	local reply, searching = p.config, query ~= ""
+	local data = reply.ok and reply.data or {}
+	if data.session ~= p.session or (not searching and data.query ~= "") then data = {} end
+	local exact = data.query == query
+	local folder = exact and data.folder ~= "" and data.folder or nil
+	local page = data.page or 0
+	local function request(n)
+		return native("settings_files", {query = query, page = n, op = folder and "folder" or nil, path = folder, session = data.session})
+	end
+	local kids = {N(ui.row, {key = "header", align = "center", gap = 6, wrap = true},
+		ui.text{key = "title", "Configuration files", weight = "semibold", w = "grow"},
+		folder and ui.button{key = "all", label = "‹ Back", fg = "hi", on_press = native("settings_files", {query = query})},
+		ui.button{key = searching and "config-search" or "config-list", h = 29, bg = "pop", border = "line",
+			label = exact and "Refresh" or searching and "Search files" or "Browse files", on_press = request(0)})}
+	if reply.ok == false then
+		kids[#kids + 1] = ui.text{key = "error", reply.error, tone = "error", wrap = true, live = "polite"}
+	elseif data.needs_session then
+		kids[#kids + 1] = ui.text{key = "hint", "Open a session on this Mac to edit configuration files.", tone = "muted", wrap = true}
+	elseif not searching or folder then
+		kids[#kids + 1] = ui.text{key = "hint", folder or "Open a project or harness file in this session’s editor. Missing files are created only when you choose Create.", tone = "muted", wrap = true}
+	end
+	local groups, count, words = {}, 0, split(query)
+	for i, file in ipairs(data.items or {}) do
+		if exact or matches(words, file.group, file.label, file.path, file.detail or "") then
+			local group = groups[file.group]
+			if not group then
+				group = {key = "group:" .. i, gap = 0, pad = {0, 14}, bg = "bg_panel", border = "line", radius = "radius.md", role = "group", label = file.group}
+				groups[file.group] = group
+				kids[#kids + 1] = ui.text{key = "heading:" .. i, file.group:upper(), tone = "muted", weight = "medium", pad = {12, 0, 2, 0}}
+				kids[#kids + 1] = group
+			else group[#group + 1] = ui.separator{key = "line:" .. i} end
+			local browse, create = file.op == "folder", file.op == "create"
+			group[#group + 1] = ui.row{key = "file:" .. i, gap = 10, pad = {12, 0}, min_h = 64, align = "center",
+				ui.icon{key = "icon", name = browse and "folder" or "file_doc", fg = "hi"},
+				N(ui.column, {key = "head", gap = 4, w = "grow"},
+					ui.text{key = "name", file.label, weight = "semibold", wrap = true},
+					ui.text{key = "path", file.path, tone = "muted", wrap = true},
+					(file.detail or "") ~= "" and ui.text{key = "detail", file.detail, tone = "secondary", wrap = true}),
+				ui.button{key = "config-" .. file.op, label = browse and "Browse ›" or create and "Create" or "Open →", h = 29, bg = create and "sel" or "pop", border = "line",
+					disabled = not browse and data.needs_session, on_press = native("settings_files", {op = file.op, path = file.path, session = data.session, query = query})}}
+			count = count + 1
+		end
+	end
+	for i, kid in ipairs(kids) do if kid.role == "group" then kids[i] = ui.column(kid) end end
+	if exact and count == 0 then
+		kids[#kids + 1] = ui.text{key = "empty", searching and "No matching configuration files." or "No configuration files here.", tone = "muted"}
+	elseif exact and (page > 0 or data.more) then
+		kids[#kids + 1] = N(ui.row, {key = "pages", align = "center", gap = 6},
+			ui.text{key = "total", data.total .. " files and folders", w = "grow", tone = "muted"},
+			page > 0 and ui.button{key = "previous", label = "Previous", on_press = request(page - 1)},
+			data.more and ui.button{key = "next", label = "Next", on_press = request(page + 1)})
+	end
+	return ui.column{key = "config-files", gap = 8, table.unpack(kids)}, count
+end
+
 local function cards(p, st, sid)
 	local order, by = {}, {}
 	for _, r in ipairs(p.items) do if place(r) == sid then
@@ -597,6 +656,7 @@ local function section(p, sid, st)
 	if navigation and sid == "atlas" then out[#out + 1] = navigation end
 	if sid == "keyboard" and not st.hide_keys then for _, c in ipairs(shortcuts(p)) do out[#out + 1] = c end
 	elseif sid == "browser" then
+		out[#out + 1] = config_files(p, "")
 		out[#out + 1] = ui.column{key = "apps", gap = 7, pad = 12, bg = "bg_panel", radius = "radius.md",
 			ui.text{key = "label", "Browser & apps", weight = "semibold"},
 			ui.row{key = "browser", gap = 6, input(st, "url", "", "Web address"),
@@ -618,12 +678,13 @@ local function results(p, st)
 	for _, r in ipairs(p.items) do
 		if matches(words, r.label, r.hint or "", r.keywords or "", r.card or "", PAGE[place(r)].name) then rows[#rows + 1] = row(p, st, r, true) end
 	end
+	local files, count = config_files(p, st.query)
 	return N(ui.column, {key = "results", gap = 6, role = "region", label = "Search results"},
 		ui.text{key = "title", "Search results", role = "heading", weight = "bold"},
 		ui.text{key = "count", #rows .. " of " .. p.count .. " settings", tone = "muted", live = "polite"},
 		#secs > 0 and ui.row{key = "sections", gap = 4, wrap = true, table.unpack(secs)},
 		ui.column{key = "rows", gap = 2, role = "list", table.unpack(rows)},
-		(#rows == 0 and #secs == 0) and ui.text{key = "none", "No matches. Try “worker”, “theme” or “prompt”.", tone = "muted"})
+		(#rows == 0 and #secs == 0 and count == 0) and ui.text{key = "none", "No matching settings. Try “worker”, “theme” or “prompt”.", tone = "muted"}, files)
 end
 
 local function search(st)
@@ -694,6 +755,7 @@ return ui.component{
 		end
 		local start = status.focus_widget == "shortcuts" and "keyboard" or status.focus_widget == "settings_tools" and "tools" or nil
 		return {start = start, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
+			session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},
 			web = remote, menus = w.menus or {}, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,

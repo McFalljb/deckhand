@@ -1270,13 +1270,13 @@ fs_list_json :: proc(path: string, caller: Caller, with_ignored := false) -> (da
 // readdir gives (a folder that is readable but not searchable lists its
 // names). A symlink to a folder is a folder; a dangling one stays a symlink.
 // err: opendir's (or a failed first readdir's) errno.
-fs_read_names :: proc(dir: string) -> (entries: []Fs_Entry, err: posix.Errno) {
+fs_read_names :: proc(dir: string, limit := max(int)) -> (entries: []Fs_Entry, err: posix.Errno) {
 	d := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))
 	if d == nil do return nil, posix.errno()
 	defer posix.closedir(d)
 	fd := posix.dirfd(d)
 	out := make([dynamic]Fs_Entry, context.temp_allocator)
-	for {
+	for len(out) < limit {
 		posix.set_errno(nil)
 		ent := posix.readdir(d)
 		if ent == nil {

@@ -457,6 +457,50 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 
+// Config files are a local request, not an editable path field. Two identical
+// names in different scopes must open/create exactly the row the user picked.
+@(test)
+w10_settings_config_files :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.settings") do return
+	D :: PROFILE_DESKTOP
+	tr := &h.profiles[D].tree
+	w10_view(&h, "status", `{"focus_widget":"settings","current_session":7}`)
+	press(t, &h, D, find_in(tr, "rail", "section:browser"), "Sessions & files")
+	if !press(t, &h, D, first_key(tr, "config-list"), "browse config files") do return
+	testing.expect(t, effect_has(&h, `"kind":"native"`, `"action":"settings_files"`))
+	host_effects_clear(&h)
+	w10_view(&h, "window", `{"last_result":{"command":"settings_files","ok":true,"data":{"session":7,"query":"","folder":"","items":[
+		{"group":"pi (global)","label":"settings.json","path":"/pi/settings.json","op":"open"},
+		{"group":"This project","label":"settings.json","path":"/project/.pi/settings.json","op":"create"},
+		{"group":"This project","label":".pi","path":"/project/.pi","op":"folder"}]}}}`)
+	for pair in ([][2]string{{"open", "/pi/settings.json"}, {"create", "/project/.pi/settings.json"}, {"folder", "/project/.pi"}}) {
+		op, path := pair[0], pair[1]
+		press(t, &h, D, first_key(tr, fmt.tprintf("config-%s", op)), op)
+		testing.expect(t, effect_has(&h, `"action":"settings_files"`, fmt.tprintf(`"path":%q`, path), fmt.tprintf(`"op":%q`, op), `"session":7`))
+		host_effects_clear(&h)
+	}
+	press(t, &h, D, first_key(tr, "search"), "filter loaded rows", "change", `{"value":"global settings"}`)
+	testing.expect(t, first_key(tr, "config-open") != 0 && first_key(tr, "config-create") == 0 && len(h.effects) == 0)
+	press(t, &h, D, first_key(tr, "config-search"), "search all files")
+	testing.expect(t, effect_has(&h, `"action":"settings_files"`, `"query":"global settings"`))
+	w10_view(&h, "status", `{"focus_widget":"settings","current_session":8}`)
+	testing.expect(t, first_key(tr, "config-open") == 0, "never retarget a stale result")
+	w10_view(&h, "window", `{"last_result":{"command":"settings_files","ok":true,"data":{"session":8,"needs_session":true,"query":"global settings","folder":"","items":[
+		{"group":"pi (global)","label":"settings.json","path":"/pi/settings.json","op":"open"}]}}}`)
+	open := first_key(tr, "config-open")
+	testing.expect(t, open != 0 && .Disabled in tr.nodes[open].flags, "without a local session, browse only")
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	testing.expect(t, host_reload(&h, &pkg))
+	press(t, &h, D, first_key(tr, "search"), "web search", "change", `{"value":"global settings"}`)
+	testing.expect(t, first_key(tr, "results") != 0 && first_key(tr, "config-search") == 0, "no native file requests on the web")
+	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+}
+
 // Settings › Instructions: the shared AGENTS.md in the real editor (the Document Service's document).
 @(test)
 w10_settings_edits_instructions_inline :: proc(t: ^testing.T) {

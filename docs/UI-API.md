@@ -227,7 +227,9 @@ The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `act
   list in revision 1. Use `play` for run/resume, `stop` (square) for stopping execution,
   `pause` (bars) for pausing a schedule, `close` for dismissal and `trash` for deletion.
   `atlas` is the Atlas star, `anchor` is Dry Docks, `mark_offline` a disconnected link,
-  `mark_waiting` an hourglass. Supply a label; do not depend on an unknown glyph rendering.
+  `mark_waiting` an hourglass. Reserve the monochrome `skipper` mark for identity only, once
+  beside the welcome title: `ui.icon{key="mark", name="skipper", fg="accent", w=28, h=28}`.
+  Set both dimensions to the same value (16–32). Supply a label; do not depend on an unknown glyph rendering.
 - Kind-specific: `text` (or `[1]`), `label`, `desc`, `axis` (`ui.scroll`), `dir` and `ratio_key`
   (`ui.split`), `on` (`ui.toggle`), `value` and `placeholder` (`ui.field`), `title`, `modal` and `dismiss`
   (`ui.dialog`), `src` (`ui.markdown`), `view` and `mirror` (`ui.surface`), `kind` and `ref`

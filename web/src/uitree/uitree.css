@@ -120,6 +120,7 @@
 :where(.uit-p-desktop) .uit-n.uit-fixed-h { min-height: 0; }
 .uit-k-icon { display: inline-grid; place-items: center; width: 16px; height: 16px; flex: none; }
 .uit-icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.uit-k-icon[data-icon="skipper"] > .uit-icon { width: 100%; height: 100%; }
 .uit-k-badge { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, currentColor 6%, transparent); color: var(--uit-c-accent); font-size: .71875rem; font-weight: 500; white-space: nowrap; }
 .uit-k-markdown { min-width: 0; }
 .uit-k-diff { min-width: 0; }

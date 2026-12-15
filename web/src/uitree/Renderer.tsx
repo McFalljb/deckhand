@@ -8,7 +8,7 @@
 // Protected native nodes (approval, origin_label, attention, recovery) are drawn by the host's
 // own code and classes, never from a node's style or the tree's theme.
 
-import { GLYPHS } from "../app/icons.tsx";
+import { GLYPHS, Skipper } from "../app/icons.tsx";
 import { Component, createContext, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ACTION_KIND, FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
@@ -102,6 +102,7 @@ function stockIcon(key: string): string {
 }
 export function UiIcon({ name }: { name: string }) {
   const key = name.toLowerCase().replace(/[- ]/g, "_");
+  if (key === "skipper") return <svg class="uit-icon" data-icon={name} viewBox="0 0 32 32" aria-hidden="true"><Skipper /></svg>;
   const path = ICONS[ALIASES[key] ?? key];
   return <svg class="uit-icon" data-icon={name} viewBox="0 0 24 24" aria-hidden="true"><path d={typeof path === "string" ? path : ICONS.dot} /></svg>;
 }

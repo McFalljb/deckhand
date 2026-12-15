@@ -76,4 +76,5 @@ Icon :: enum u8 {
 	Stop, // end execution, never pause recurrence
 	Trash,
 	Mark_Offline, // broken link
+	Skipper, // identity: the empty desk only
 }

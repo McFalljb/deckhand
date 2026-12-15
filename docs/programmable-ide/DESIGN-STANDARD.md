@@ -134,6 +134,9 @@ navigate, edit and activate controls, including focus return after menus, dialog
 reloads. Confirm that clipped, removed and background-modal items cannot be invoked.
 Passing IR, keyboard, screenshot or browser accessibility checks alone does not qualify.
 
+**Status:** a known gap in this release. Native VoiceOver support is scheduled as its own
+work after the release (user decision, 2026-12-15); release notes list it as a limitation.
+
 ## Words and icons
 
 | Label | Evidence required |

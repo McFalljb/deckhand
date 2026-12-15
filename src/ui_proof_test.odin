@@ -1313,6 +1313,31 @@ settings_machine_add_ack :: proc(t: ^testing.T) {
 	}
 }
 
+// A machine can drop a link without running a local command or advancing State.version.
+@(test)
+bridge_remote_refresh :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("remote-refresh")
+	defer proof_rm(dir)
+	s := proof_state()
+	s.settings.remote_machines = true
+	s.machines = make([]core.Machine_View, 1, context.temp_allocator)
+	s.machines[0] = {no = 2, name = "Lab", status = .Online}
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	old := client.state_gen
+	defer client.state_gen = old
+	for status in ([]core.Machine_Status{.Offline, .Online}) {
+		s.machines[0].status = status
+		client.state_gen += 1
+		ui_bridge_sync_views(&b, &s)
+		tr := ui_bridge_tree(&b)
+		i := proof_find(tr, "status", proof_find(tr, "machine:2"))
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[i].text), status == .Offline ? "Offline" : "Online")
+	}
+}
+
 @(test)
 palette_qualified_window_views :: proc(t: ^testing.T) {
 	s := proof_state()

@@ -145,6 +145,7 @@ UI_Host_Bridge :: struct {
 	changes_menu_session: u64,
 	changes_menu_count: Maybe(int),
 	synced_window: u64, // ui_bridge_window_gen then
+	synced_machines: u64, // replica generation while mirroring other machines
 	palette_open: bool,
 	inbox_args: [3]string, // the reviewed card's bundled actions when the palette opened
 	setup_serial: u64, // first result number reserved for this opening
@@ -400,6 +401,9 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	if core.ui_library_poll(&b.library) do ui_bridge_window_gen += 1
 	// nothing changed since (a frame with no command): no projection at all
 	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre
+	// Link drops and mirrored tabs change the replica without a local command (State.version).
+	machines := len(s.machines) > 0 ? client.state_gen : u64(0)
+	unchanged = unchanged && b.synced_machines == machines
 	// Refining the palette's file matches invalidates only the private window selector,
 	// not every action's enablement and the entire desk on every slice.
 	quick_changed := false
@@ -492,6 +496,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		cp = &local
 	} else if unchanged do return false
 	b.synced = s.version
+	b.synced_machines = machines
 	b.synced_centre = core.pane_centre
 	b.synced_window = ui_bridge_window_gen
 	ui_bridge_sync_look(b, s)

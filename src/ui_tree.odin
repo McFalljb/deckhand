@@ -589,6 +589,7 @@ Walker :: struct {
 
 @(private = "file")
 Ctx :: struct {
+	popup_w: f32, // upper bound on content width in this popup, before Clay shares a row
 	window: [2]f32, // list viewport in last frame’s coordinates, with overscan
 	dir:    Maybe(uiir.Dir), // the parent's child direction (nil: none)
 	clip:   i32,
@@ -884,6 +885,9 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 		}
 		inset += px(f32(pl.pad[1])) + px(f32(pl.pad[3]))
 	}
+	// Grown widths in a popup (Edit UI) can sum to a fraction of a pixel
+	// over their row. Don't move the last label and shrink the fit dialog.
+	if ctx.popup_w > 0 do room += 0.5
 	gap := f32(row.layout.childGap)
 	col := row
 	col.layout.layoutDirection = .TopToBottom
@@ -1041,6 +1045,17 @@ uit_weight :: proc(n: ^uiir.Node) -> u16 {
 	case 4:    return font | WEIGHT_BOLD
 	}
 	return font
+}
+
+// A popup's content width before Clay distributes space between siblings.
+// Keep a bound for hard breaks in long words; Clay can still wrap at spaces.
+@(private = "file")
+uit_popup_room :: proc(parent: f32, d: clay.ElementDeclaration) -> f32 {
+	width := d.layout.sizing.width
+	room := parent
+	if width.type == .Percent do room *= width.constraints.sizePercent
+	else if limit := width.constraints.sizeMinMax.max; limit > 0 do room = min(room, limit)
+	return max(0, room - f32(d.layout.padding.left + d.layout.padding.right))
 }
 
 // The width a node had last frame (what its text wraps or clips to), else the tree's.
@@ -1220,6 +1235,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		popup := trusted && (menu || n.kind == .Menu && parent.dir == uiir.Dir.Row)
 		if menu && ctx.modal == s.top_modal && (trusted || w.popups && s.popup == 0) do s.popup = id
 		role := UI_Tree_Role.Node
+		if !popup && ctx.popup_w > 0 do ctx.popup_w = uit_popup_room(ctx.popup_w, d)
 		if popup {
 			ctx.owner, ctx.layer, ctx.clip, ctx.window = id, .Popover, -1, {}
 			if ctx.modal != 0 do ctx.layer = .Modal_Popover
@@ -1234,6 +1250,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			// Keep every action reachable when the complete menu fits beside its trigger.
 			p := place_popover(anchor, width, h, w.win.z, w.win.w, max_h = w.win.w)
 			d.layout.sizing = {clay.SizingFixed(p.w), clay.SizingFixed(p.h)}
+			ctx.popup_w = uit_popup_room(p.w, d)
 			d.cornerRadius = clay.CornerRadiusAll(px(9))
 			d.backgroundColor = cc(uit_over(pal.pop, with_alpha(pal.accent, 0.025)))
 			d.border.color = cc(uit_over(pal.line, with_alpha(pal.accent, 0.11)))
@@ -1301,6 +1318,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		d := uit_decl(w, n, .Column)
 		off := s.scroll[id]
 		ctx.window = {}
+		if ctx.popup_w > 0 do ctx.popup_w = uit_popup_room(ctx.popup_w, d)
 		window_size: [2]f32
 		if trusted && n.kind == .Scroll {
 			switch uiir.str_get(t, n.key) {
@@ -1365,15 +1383,23 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if (wrap || clipped) && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 		text := uiir.str_get(t, n.text)
 		width := d.layout.sizing.width
-		// A newly placed fixed-width label already knows its wrapping width.
-		room := width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem)
-		room -= f32(d.layout.padding.left + d.layout.padding.right)
+		// Clay ids contain a tree index. The prior box can be an unrelated
+		// button. Bound long words at the popup edge, then let Clay break at
+		// spaces after it distributes this frame's widths, before sizing heights.
+		flow := wrap && ctx.owner != 0 && width.type != .Fixed
+		room := f32(0)
+		if flow {
+			room = uit_popup_room(ctx.popup_w, d)
+		} else {
+			room = width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem)
+			room -= f32(d.layout.padding.left + d.layout.padding.right)
+		}
 		shown := ui_tree_text_lines(text, room, weight, wrap, clipped)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		ring(&d, focused && focusable, pal)
 		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
-			if shown != "" do clay.TextDynamic(shown, txt_wrap(ctx.fg, weight, .Newlines))
+			if shown != "" do clay.TextDynamic(shown, txt_wrap(ctx.fg, weight, flow ? .Words : .Newlines))
 			uit_kids(w, n, ctx)
 		}
 	case .Icon:
@@ -1406,7 +1432,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		}
 	case .Markdown, .Diff:
 		d := uit_decl(w, n, .Column)
-		room := uit_room(w, elem)
+		room := ctx.popup_w > 0 && n.kind == .Markdown ? uit_popup_room(ctx.popup_w, d) : uit_room(w, elem)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		if clay.UI(elem)(d) do uit_doc(w, n, ctx, room)
 	case .Button, .Menu_Item, .Tab:
@@ -1643,7 +1669,7 @@ uit_doc :: proc(w: ^Walker, n: ^uiir.Node, ctx: Ctx, room: f32) {
 			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFixed(px(SP_2))}}}) {}
 			continue
 		}
-		uit_text(ui_tree_text_lines(l, room, weight, wrap = true), txt_wrap(col, weight, .Newlines))
+		uit_text(ui_tree_text_lines(l, room, weight, wrap = true), txt_wrap(col, weight, ctx.popup_w > 0 ? .Words : .Newlines))
 	}
 }
 
@@ -1983,6 +2009,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	grown := d.layout.sizing.height.type == .Grow
 	d.layout.sizing = {cap(d.layout.sizing.width, px(420), maxw), cap(d.layout.sizing.height, 0, maxh)}
 	if d.layout.padding == {} do d.layout.padding = {pu(16), pu(16), pu(16), pu(16)}
+	ctx.popup_w = uit_popup_room(maxw, d)
 	if d.layout.childGap == 0 do d.layout.childGap = pu(10)
 	if d.backgroundColor == {} do d.backgroundColor = cc(pal.pop)
 	if d.border.width == {} do d.border = {color = cc(pal.line), width = clay.BorderOutside(pu(1))}
@@ -2125,16 +2152,20 @@ uit_native :: proc(w: ^Walker, i: u32, ctx: Ctx) {
 			border = {color = cc(edge), width = clay.BorderOutside(pu(1))},
 			cornerRadius = clay.CornerRadiusAll(px(10)),
 		}) {
+			// The native card sits inside a padded wrapper of its own.
+			room := ctx.popup_w > 0 ? ctx.popup_w - 2 * f32(pu(6)) : uit_room(w, elem)
+			room = max(room - px(2 * SP_3), px(80))
+			mode: clay.TextWrapMode = ctx.popup_w > 0 ? .Words : .Newlines
 			#partial switch n.native {
 			case .Approval:
 				clay.TextDynamic(UIT_NATIVE_APPROVAL, txt_single(h.fg, WEIGHT_HEADER))
-				clay.TextDynamic(ui_tree_text_lines(UIT_NATIVE_APPROVAL_NOTE, max(uit_room(w, elem) - px(2 * SP_3), px(80)), wrap = true), txt_wrap(h.muted, WEIGHT_REGULAR, .Newlines))
+				clay.TextDynamic(ui_tree_text_lines(UIT_NATIVE_APPROVAL_NOTE, room, wrap = true), txt_wrap(h.muted, WEIGHT_REGULAR, mode))
 			case .Attention:
 				clay.TextDynamic(UIT_NATIVE_ATTENTION, txt_single(h.muted))
 			case .Recovery:
 				title := uiir.str_get(t, n.text)
 				if title == "" do title = UIT_NATIVE_RECOVERY
-				clay.TextDynamic(ui_tree_text_lines(title, max(uit_room(w, elem) - px(2 * SP_3), px(80)), WEIGHT_HEADER, wrap = true), txt_wrap(h.fg, WEIGHT_HEADER, .Newlines))
+				clay.TextDynamic(ui_tree_text_lines(title, room, WEIGHT_HEADER, wrap = true), txt_wrap(h.fg, WEIGHT_HEADER, mode))
 				rid := ui_tree_recover_id(n.id)
 				belem := uit_elem(w.s, i, .Reload)
 				uit_item(w, i, ctx, belem, role = .Recover, hit = true, focus = true, id = rid)

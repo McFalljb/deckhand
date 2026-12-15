@@ -99,7 +99,8 @@ column (on the Mac and in a browser) with **Update**, **Later**, **Skip** and, o
 **Restart to update** ([Updates](#updates)).
 
 The palette (⌘K), **New…** (⌘N; ⇧⌘N starts a project session), **Fleet**, **Usage**, the bell's notifications and
-**Edit UI** open as dialogs over the window. To close the top popup, click outside it, click
+**Edit UI** open as dialogs over the window. On the Mac, text wraps to the popup’s width as
+soon as it opens. To close the top popup, click outside it, click
 **×** (**Close**), or press **Esc**. Forms that protect a draft omit the × and ignore outside
 clicks. ⌘T opens a shell tab in the session on screen. On macOS the window's traffic
 lights sit to the left of **The Bridge** in the header.

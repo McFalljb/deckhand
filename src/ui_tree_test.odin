@@ -249,7 +249,7 @@ ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
 		uiir.builder_close(&b)
 		tree := uitt_finish(t, &b)
 		defer uiir.tree_destroy(&tree)
-		uitt_frames(&s, &tree)
+		uitt_popup_frames(t, &s, &tree)
 		bar, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "bar")].id)
 		trigger, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "trigger")].id)
 		canvas, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "canvas")].id)
@@ -286,6 +286,86 @@ ui_tree_stretch_and_popup :: proc(t: ^testing.T) {
 			testing.expect(t, ok && r.y >= canvas.y && uitt_click(&s, item))
 			if testing.expect_value(t, len(evs), 1) do testing.expect_value(t, evs[0].node, item)
 		}
+	}
+}
+
+// Compare the actual wrapping boxes even below a scroll viewport, where Clay
+// culls text commands. For unchanged fonts the line stack's height measures the
+// line count. Include each popup's own width, even for a menu of single lines.
+uitt_popup_layout :: proc(s: ^UI_Tree_State) -> string {
+	out := strings.builder_make(context.temp_allocator)
+	for e in surface_registry.layers {
+		#partial switch e.layer {
+		case .Modal, .Popover, .Modal_Popover, .Tooltip:
+			// A generated Close tip can appear when focus is restored after commit.
+			if e.layer == .Tooltip && s.items[e.owner].role == .Close do continue
+			r, ok := uitt_box(s, e.owner)
+			if ok do fmt.sbprintf(&out, "%v %v\n", e.layer, r.z)
+			if e.layer == .Tooltip do fmt.sbprintf(&out, "height %v\n", r.w)
+		}
+	}
+	for n in s.tree.nodes {
+		if !(n.kind == .Text && .Wrap in n.flags || n.kind == .Markdown || n.kind == .Native) do continue
+		if s.items[n.id].owner == 0 do continue
+		r, _ := uitt_box(s, n.id)
+		fmt.sbprintf(&out, "%s %v %v\n", uiir.str_get(s.tree, n.key), r.z, r.w)
+	}
+	return strings.to_string(out)
+}
+
+// In a standalone tree we can also compare the exact render commands' lines,
+// even when the parent limits a menu item's height.
+@(private = "file")
+uitt_popup_frames :: proc(t: ^testing.T, s: ^UI_Tree_State, tree: ^uiir.Tree, loc := #caller_location) -> string {
+	cmds, ok, err := uitt_frame(s, tree)
+	testing.expect(t, ok, err, loc = loc)
+	first, lines := uitt_popup_layout(s), uitt_texts(cmds)
+	cmds, _, _ = uitt_frame(s, tree)
+	testing.expect_value(t, uitt_popup_layout(s), first, loc = loc)
+	testing.expect_value(t, uitt_texts(cmds), lines, loc = loc)
+	return lines
+}
+
+// A new popup can take a slot that last frame was a narrow button. Neither
+// that button nor the tree's full width should determine the first line breaks.
+@(test)
+ui_tree_popup_first_frame :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	for old in ([]f32{60, 900}) do for kind in ([]uiir.Node_Kind{.Dialog, .Menu, .Tooltip, .Markdown, .Native}) {
+		s: UI_Tree_State
+		ui_tree_state_init(&s)
+		defer ui_tree_state_destroy(&s)
+		b := uitt_builder()
+		uiir.builder_open(&b, {kind = .Row, layout = {w = {kind = .Fixed, v = old}}}, {key = "trigger"})
+		uiir.builder_open(&b, {kind = .Row}, {key = "bar"})
+		uiir.builder_leaf(&b, {kind = .Button, layout = {w = {kind = .Fixed, v = old}}}, {key = "go"})
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		desk := uitt_finish(t, &b)
+		defer uiir.tree_destroy(&desk)
+		uitt_frames(&s, &desk)
+		b = uitt_builder(2)
+		uiir.builder_open(&b, {kind = .Row}, {key = "trigger"})
+		text := "A Dry Dock brings folders from different places into one workspace for your agent."
+		if kind == .Tooltip {
+			uiir.builder_leaf(&b, {kind = .Tooltip}, {key = "tip", text = text})
+		} else {
+			uiir.builder_open(&b, {kind = kind == .Menu ? .Menu : .Dialog, layout = {w = {kind = .Fixed, v = 410}}}, {key = "popup"})
+			n := uiir.Node{kind = .Text, flags = {.Wrap}}
+			if kind == .Markdown do n = {kind = .Markdown}
+			if kind == .Native do n = {kind = .Native, native = .Approval}
+			uiir.builder_leaf(&b, n, {key = "summary", text = text})
+			uiir.builder_close(&b)
+		}
+		uiir.builder_close(&b)
+		tree := uitt_finish(t, &b)
+		defer uiir.tree_destroy(&tree)
+		s.hover = tree.nodes[uiir_find(&tree, "trigger")].id
+		lines := uitt_popup_frames(t, &s, &tree)
+		count := strings.count(lines, "\n")
+		testing.expectf(t, count >= 2 && count <= 4 && !s.reflow, "%v after %v: %q", kind, old, lines)
 	}
 }
 
@@ -1131,7 +1211,7 @@ ui_tree_popup_dismiss :: proc(t: ^testing.T) {
 		ui_tree_state_init(&s)
 		defer ui_tree_state_destroy(&s)
 		s.on_event, s.user = uitt_on_event, &evs
-		uitt_frames(&s, &tree)
+		uitt_popup_frames(t, &s, &tree)
 		uitt_check(t, &s, mode)
 		id, inside := uitt_id(&tree, "front"), uitt_id(&tree, "inside")
 		x, y := UW-10, UH-10

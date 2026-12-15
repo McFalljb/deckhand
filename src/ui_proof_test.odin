@@ -2275,6 +2275,51 @@ w14_r2_window_follows_the_look :: proc(t: ^testing.T) {
 	}
 }
 
+// Freeze the view, not the layout. Check the first two transitions too: a
+// layout that alternates between two widths is not settled on the third frame.
+@(private = "file")
+proof_popup :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #caller_location) {
+	proof_frame(t, b, what)
+	first := uitt_popup_layout(&b.tree_state)
+	testing.expectf(t, first != "", "%s: popup appeared", what, loc = loc)
+	for _ in 0 ..< 2 {
+		proof_frame(t, b, what)
+		last := uitt_popup_layout(&b.tree_state)
+		testing.expectf(t, first == last, "%s: %q -> %q", what, first, last, loc = loc)
+	}
+}
+
+@(test)
+bundled_popup_first_frame :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	for widget in ([]string{
+		"palette", "picker", "fleet", "usage", "notifications", "edit_ui", "setup", "dry_dock", "project_search",
+		"settings", "settings_tools", "settings_crew", "settings_mods", "settings_instructions", "shortcuts",
+		"picker:new", "picker:chats", "picker:new_chat", "picker:open_folder", "picker:add_project", "picker:new_session",
+		"picker:rename_project", "picker:choose", "picker:projects", "picker:new_session_flags",
+	}) {
+		s.focus_widget = widget
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		proof_popup(t, &b, widget)
+		if widget == "picker:new_chat" {
+			tr := ui_bridge_tree(&b)
+			for key in ([]string{"purpose", "instructions"}) {
+				i := proof_find(tr, key, proof_find(tr, "chat_launch"))
+				testing.expectf(t, i != 0 && .Wrap in tr.nodes[i].flags && b.tree_state.items[tr.nodes[i].id].owner != 0, "New Chat %s", key)
+			}
+		}
+		proof_focus(t, &b, &s, "")
+	}
+	b.tree_state.hover = proof_id(ui_bridge_tree(&b), "search", proof_find(ui_bridge_tree(&b), "header"))
+	proof_popup(t, &b, "Quick switch tooltip")
+}
+
 // Popovers must be reachable above the canvas, and yield to Escape and a click elsewhere.
 @(test)
 desk_popup_and_modal_input :: proc(t: ^testing.T) {
@@ -2290,8 +2335,7 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 		tree := ui_bridge_tree(&b)
 		trigger := proof_id(tree, "new", proof_find(tree, "strip"))
 		testing.expect(t, proof_click(&b, trigger))
-		proof_frame(t, &b, "open new")
-		proof_frame(t, &b, "new settled")
+		proof_popup(t, &b, "open new")
 		tree = ui_bridge_tree(&b)
 		button, _ := proof_box(&b, trigger)
 		menu, shown := proof_box(&b, proof_id(tree, "new_menu"))
@@ -2309,10 +2353,10 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 	// Switching providers (work to sidebar) dismisses the previous menu too.
 	before := ui_bridge_tree(&b)
 	testing.expect(t, proof_click(&b, proof_id(before, "new", proof_find(before, "strip"))))
-	proof_frame(t, &b, "new before row")
+	proof_popup(t, &b, "new before row")
 	row, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "session:4"))
 	testing.expect(t, ui_bridge_pointer(&b, .Down, row.x + 6, row.y + 6, 1))
-	proof_frame(t, &b, "context menu")
+	proof_popup(t, &b, "context menu")
 	active := ui_bridge_tree(&b)
 	choices, visible := proof_box(&b, proof_id(active, "row_menu"))
 	testing.expectf(t, visible && choices.y >= row.y + row.w && choices.y < row.y + row.w + 12, "menu %v follows row %v", choices, row)
@@ -2329,7 +2373,7 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 		} else {
 			box, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "open:picker"))
 			testing.expect(t, ui_bridge_pointer(&b, .Down, box.x + 5, box.y + 5, 1))
-			proof_frame(t, &b, "bridge menu")
+			proof_popup(t, &b, "bridge menu")
 		}
 		tree := ui_bridge_tree(&b)
 		trigger := via_list ? proof_id(tree, "new", proof_find(tree, "dry_docks")) : proof_id(tree, "open:dock")
@@ -2339,8 +2383,7 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 			testing.expect_value(t, proof_ran("set_focus"), before_focus + 1)
 			proof_focus(t, &b, &s, "dry_dock")
 		}
-		proof_frame(t, &b, "dock form")
-		proof_frame(t, &b, "dock settled")
+		proof_popup(t, &b, "dock form")
 		tree = ui_bridge_tree(&b)
 		form := proof_find(tree, "deckhand.dry_dock_create")
 		// Step 1: name + manual Folders entry, then Step 2 Review -> Create.
@@ -2437,7 +2480,7 @@ desk_menu_in_editable_copy :: proc(t: ^testing.T) {
 	testing.expectf(t, found && placed && item.y + item.w <= canvas.y, "even the last item %v is above the terminal %v", item, canvas)
 	testing.expect_value(t, b.tree_state.items[end].owner, uiir.Node_Id(0))
 	testing.expect(t, proof_click(&b, end))
-	proof_frame(t, &b, "app field")
+	proof_popup(t, &b, "app field")
 	testing.expect(t, proof_find(ui_bridge_tree(&b), "app_form") != 0)
 }
 
@@ -2565,8 +2608,7 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	ui_bridge_live, state.layout.left_tab = &b, .Jobs
 	tree := ui_bridge_tree(&b)
 	testing.expect(t, proof_activate(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
-	proof_frame(t, &b, "new job")
-	proof_frame(t, &b, "settled job")
+	proof_popup(t, &b, "new job")
 	for key in ([]sapp.Keycode{.K, .J}) {
 		e := sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = sapp.MODIFIER_SUPER}
 		testing.expectf(t, ui_bridge_live_event(&e), "job sheet consumes command %v", key)
@@ -2648,7 +2690,7 @@ attention_answer_keys :: proc(t: ^testing.T) {
 	for pass in 0 ..< 2 {
 		tr := ui_bridge_tree(&b)
 		if !testing.expect(t, proof_activate(&b, proof_id(tr, "answer", proof_find(tr, "q:7:q")))) do return
-		proof_frame(t, &b, "answer")
+		proof_popup(t, &b, "answer")
 		tr = ui_bridge_tree(&b)
 		dlg := proof_find(tr, "answer_dialog")
 		if !testing.expect(t, dlg != 0) do return
@@ -2929,7 +2971,7 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 	p = point(t, &b, "path:a.md")
 	ui_bridge_pointer(&b, .Down, p.x, p.y, 1)
 	ui_bridge_pointer(&b, .Up, p.x, p.y, 1)
-	proof_frame(t, &b, "row menu")
+	proof_popup(t, &b, "row menu")
 	tree := ui_bridge_tree(&b)
 	menu := proof_find(tree, "file_menu")
 	testing.expect(t, menu != 0 && tree.nodes[menu].kind == .Menu && proof_find(tree, "markdown", menu) != 0 && proof_find(tree, "file_form") == 0)

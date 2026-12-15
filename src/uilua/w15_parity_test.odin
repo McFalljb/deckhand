@@ -1277,6 +1277,12 @@ desk_drag_consumers :: proc(t: ^testing.T) {
 		testing.expect(t, w15_effect(drag(t, &h, "tab:11", "terminal", "left"), `"action":"split_pane"`))
 		root := platform == "web" ? "@ab" : "/p"
 		w15_set(&h, "files", fmt.tprintf(`{{"left_tab":"files","root":"%s","visible":[{{"name":"a","path":"%s/a"}},{{"name":"b","path":"%s/b"}},{{"name":"dst","dir":true,"path":"%s/dst"}}]}}`, root, root, root, root))
+		if platform == "web" do w15_set(&h, "status", `{"current_session":5,"active_tab":10,"session_project":1}`)
+		drag(t, &h, "path:a", "dir:dst", "center")
+		label := platform == "web" ? "deckhand" : root
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[w15_path(tr, "drop", "source")].text), fmt.tprintf("%s/a", label))
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[w15_path(tr, "drop", "destination")].text), fmt.tprintf("Into %s/dst/", label))
+		w15_fire(t, &h, D, "press", "", "cancel_drop")
 		w15_fire(t, &h, D, "context", "", "path:a")
 		e := w15_fire(t, &h, D, "press", "", "file_menu", "insert_relative")
 		testing.expect(t, w15_effect(e, `"action":"explorer_insert"`, `"relative":true`, `"tab_id":10`, fmt.tprintf(`"paths":["%s/a"]`, root)))

@@ -162,10 +162,17 @@ end
 local function file_ops(p, st)
 	if p.root == "" then return false end
 	if drop then
+		local function display(path)
+			if not p.web then return path end
+			if path == p.root or path:sub(1, #p.root + 1) == p.root .. "/" then
+				return p.root_label .. path:sub(#p.root + 1)
+			end
+			return path
+		end
 		local move = drop.internal and not drop.alt and not p.paths[drop.to]
 		return k.card{key = "drop", w = "grow",
-			ui.text{key = "source", #drop.paths == 1 and drop.paths[1] or #drop.paths .. " items", wrap = true},
-			ui.text{key = "destination", "Into " .. drop.folder .. "/", wrap = true},
+			ui.text{key = "source", #drop.paths == 1 and display(drop.paths[1]) or #drop.paths .. " items", wrap = true},
+			ui.text{key = "destination", "Into " .. display(drop.folder) .. "/", wrap = true},
 			k.toolbar{key = "actions", label = "Drop files", gap = 4,
 				k.button{key = "cancel_drop", intent = "quiet", label = "Cancel", on_press = ui.intent("cancel_drop")},
 				k.button{key = "confirm_copy", label = "Copy here", on_press = ui.intent("confirm_drop", {seq = p.seq})},
@@ -521,6 +528,12 @@ return ui.component{
 		local web = web_projection(v)
 		-- A browser checkout is an opaque handle, never a native snapshot's path.
 		if web and not (fv.root or ""):match("^@%x+$") then fv = {} end
+		local root_label = st.workspace
+		if web and not root_label then
+			for _, project in ipairs((v.workspaces or {}).items or {}) do
+				if project.id == st.session_project then root_label = project.label or project.name; break end
+			end
+		end
 		local paths = {}
 		for _, e in ipairs(fv.visible or fv.entries or {}) do
 			if not e.more and not e.error and e.path == (fv.root or "") .. "/" .. (e.rel or e.name) then paths[e.path] = e.dir and "dir" or "file" end
@@ -545,7 +558,7 @@ return ui.component{
 			terminal_here = fv.terminal_here == true, insert = insert, session = cur, sources = sources, tab_panes = tab_panes, focused = focused, docs = docs, recent = (v.workspaces or {}).recent_folders or {},
 			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "Deckhand host",
 			can_open = (v.workspaces or {}).open_folder ~= false, can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
-			workspace = st.workspace, path = not web and st.workspace_path or nil,
+			workspace = st.workspace, root_label = root_label or "Project", path = not web and st.workspace_path or nil,
 			legacy_focus = st.files_focus or st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
 			live = fv.visible ~= nil, loading = fv.loading == true, pending = fv.filter_pending, page = fv.page or 0, pages = fv.pages or 0,
 			active = active, session_active = session_active, change = change, shown = shown, split_axes = ide.split_axes, layout = (ide.zoomed or 0) == 0 and ide.layout, paths = paths, entries = fv.visible or fv.entries or {}, filter = fv.filter or "", root = fv.root or ""}

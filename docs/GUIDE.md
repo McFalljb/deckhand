@@ -2421,7 +2421,8 @@ project when no session is open. Use **Session** to go back.
   `-` or `#` and quotes names with spaces or shell punctuation. These choices are disabled
   without a running local shell or agent in the focused pane.
 - Drop selected rows onto a folder, a file (its folder) or below the rows (the checkout root)
-  and choose **Move here** or **Copy here**. Hold ⌥ (Alt) to copy only. **Cancel** leaves
+  and choose **Move here** or **Copy here**. Browser confirmations show paths from the
+  project or workspace name. Hold ⌥ (Alt) to copy only. **Cancel** leaves
   both folders unchanged. An unreadable folder shows **Retry**.
 - **From Finder** on the Mac, drop a file on the IDE editor to open it, or drop one or more
   items on the project tree and choose **Copy here** once for the group. Drop folders on the

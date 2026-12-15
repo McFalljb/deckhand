@@ -2335,7 +2335,7 @@ bundled_welcome_and_views_first_frame :: proc(t: ^testing.T) {
 				card := proof_find(tr, "card", proof_find(tr, "welcome"))
 				sub, shown := proof_box(&b, proof_id(tr, "subtitle", card))
 				testing.expectf(t, card != 0 && shown && sub.w == text_line_height(.UI_Small), "Welcome subtitle: %v", sub)
-				testing.expectf(t, strings.contains(first, "actions: new_chat\n") && strings.contains(first, "shortcuts: ⇧⌘N\n"), "Welcome rows: %s", first)
+				testing.expectf(t, strings.contains(first, "actions: new\n") && strings.contains(first, "other: folder\n"), "Welcome rows: %s", first)
 			}
 			testing.expectf(t, !b.tree_state.reflow, "%s %v settled before present", v.key, width)
 			retries := b.counters.wrap_retries
@@ -2383,9 +2383,13 @@ bundled_popup_first_frame :: proc(t: ^testing.T) {
 		proof_popup(t, &b, widget)
 		if widget == "picker:new_chat" {
 			tr := ui_bridge_tree(&b)
-			for key in ([]string{"purpose", "instructions"}) {
-				i := proof_find(tr, key, proof_find(tr, "chat_launch"))
-				testing.expectf(t, i != 0 && .Wrap in tr.nodes[i].flags && b.tree_state.items[tr.nodes[i].id].owner != 0, "New Chat %s", key)
+			// Purpose and the folder's default instructions share one paragraph.
+			launch := proof_find(tr, "chat_launch")
+			i := proof_find(tr, "instructions", launch)
+			if testing.expect(t, launch != 0 && i != 0 && .Wrap in tr.nodes[i].flags && b.tree_state.items[tr.nodes[i].id].owner != 0, "New Chat wrapped explanation") {
+				text := uiir.str_get(tr, tr.nodes[i].text)
+				testing.expect(t, strings.contains(text, "Outside your projects"), "New Chat purpose")
+				testing.expect(t, strings.contains(text, "Chats folder") && strings.contains(text, "AGENTS.md") && strings.contains(text, "read-only by default"), "New Chat instructions")
 			}
 		}
 		proof_focus(t, &b, &s, "")
@@ -2437,6 +2441,7 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 	testing.expect(t, proof_find(active, "new_menu") == 0, "only the row menu remains")
 	ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE})
 	proof_frame(t, &b, "dismiss row")
+	testing.expect(t, b.tree_state.focused == proof_id(ui_bridge_tree(&b), "session:4"), "Escape returns focus to the row")
 	for via_list in ([]bool{false, true}) {
 		if via_list {
 			testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "open_docks")))
@@ -2448,6 +2453,7 @@ desk_popup_and_modal_input :: proc(t: ^testing.T) {
 			box, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "open:picker"))
 			testing.expect(t, ui_bridge_pointer(&b, .Down, box.x + 5, box.y + 5, 1))
 			proof_popup(t, &b, "bridge menu")
+			for layer in surface_registry.layers do testing.expect(t, layer.layer != .Tooltip, "Bridge menu leaves no stale row or tab tooltip")
 		}
 		tree := ui_bridge_tree(&b)
 		trigger := via_list ? proof_id(tree, "new", proof_find(tree, "dry_docks")) : proof_id(tree, "open:dock")

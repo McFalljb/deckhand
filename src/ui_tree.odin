@@ -2905,8 +2905,12 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		n := &t.nodes[it.index]
 		if button != 0 && it.role == .Close do return true
 		if button == 1 {
-			if n.events[.Context] != 0 do return uit_dispatch(s, it.index, .Context, fmt.tprintf("%v,%v", x, y))
-			return false
+			if !uit_dispatch(s, it.index, .Context, fmt.tprintf("%v,%v", x, y)) do return false
+			// The menu takes focus at commit, after its first layout. Don't
+			// draw the previous target's hover or focus tip over that frame.
+			s.hover = 0
+			uit_set_focus(s, 0)
+			return true
 		}
 		s.active, s.hover = id, id
 		if button == 0 && (n.kind == .Tree_Item || n.kind == .Tab) && uit_trusted(t, n) && s.top_modal == 0 && s.popup == 0 {

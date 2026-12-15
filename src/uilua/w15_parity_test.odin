@@ -853,6 +853,7 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 		row := []string{"deckhand.settings", "machine-list", "machine:2"}
 		eff := w15_fire(t, &h, p, "press", "", ..append_elems(row, "connect"))
 		testing.expectf(t, w15_effect(eff, `"action":"machine_connect","args":{"no":2}`), "Connect: %v", eff)
+		testing.expect(t, w15_has(&h, p, "deckhand.settings", "machine-list", "machine:2", "update", "tip"), "Update explains what happens to running sessions")
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(row, "update"))
 		testing.expectf(t, w15_effect(eff, `"action":"machine_install","args":{"no":2}`), "Update: %v", eff)
 		testing.expect(t, !w15_has(&h, p, "deckhand.settings", "machine:3", "update"), "no one-click update for an external core")

@@ -3154,7 +3154,8 @@ machines you trust as yourself.
 **In the Settings dialog** (**Machines & SSH**) each machine has **Connect** (**Reconnect** once
 it is online), **Log in** when it needs you to log in, **Open page…** (a port on that machine,
 digits only, then **Open**; off while the machine is offline) and **Remove** (it asks first).
-These are this Mac's alone: in a browser they show disabled.
+When **Update** is offered, its tooltip explains that it installs this Mac’s version there while
+the remote sessions keep running. These controls are this Mac's alone: in a browser they show disabled.
 
 #### Web access
 

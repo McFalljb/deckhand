@@ -2618,11 +2618,16 @@ leaves the files alone. If a source changes, preview it again.
 A batch is one change (`catalog_set_activations`); **Undo** reverses it (`ledger_undo`).
 **Existing Off choices now take effect** when you start a new agent, including choices
 from setup templates and Dry Docks. pi, Claude Code, Codex and Copilot use project choices.
-Standalone Antigravity uses the same library defaults in every project. **Filter** by harness
-or by **Library**, **Project only**, **Off by default** or **Set differently in a project**.
+Jobs follow the same project choices: a job that runs in a project's folder gets only the
+tools that are on for that project. Standalone Antigravity uses the same library defaults
+in every project.
+
+**Filter** by harness or by **Library**, **Project only**, **Off by default** or
+**Set differently in a project**.
 In project tools, **Show** also offers **On here** and **Off here**.
-Check **Compare projects** before starting work. It
-opens with **Only differences** selected; you can filter **Projects**, **Dry Docks** or
+
+Check **Compare projects** before starting work. It opens with **Only differences**
+selected; you can filter **Projects**, **Dry Docks** or
 **Overrides**, trace one item, or select a cell to edit a registered project. The command palette’s
 **Compare projects’ tools** opens the same comparison. On a phone, pick an item instead
 of scrolling a wide table. **Why is it on?** shows the steps that determined the result.
@@ -2807,7 +2812,7 @@ Only these: never sessions, logs or sign-ins. Each pi extension's config file an
 has one, are here too.
 
 The card also has **Deckhand's pi extensions**: extra pi extensions that ship with Deckhand, each
-a switch with what it does and its default. They apply to pi tabs (not jobs). Only you can change
+a switch with what it does and its default. They set the defaults for pi tabs. Only you can change
 them (Atlas and other agents can't). A change applies when a pi tab next starts; running tabs get
 the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deckhand updates them.
 

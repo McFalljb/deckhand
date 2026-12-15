@@ -460,7 +460,7 @@ local function view(p, st, compact)
 		ui.separator{key = "mode_line"},
 		cur == "sessions" and strip(p, st, compact) or false,
 		p.can_app and app_form(p, st, compact) or false,
-		(cur == "sessions" or cur == "ide") and p.changes and ui.use("deckhand.changes", {key = "changes"}) or false,
+		cur == "sessions" and p.changes and ui.use("deckhand.changes", {key = "changes"}) or false,
 		p.ask and comments_ask(p.ask, compact) or false,
 	}
 end

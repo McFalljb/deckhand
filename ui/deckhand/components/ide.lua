@@ -1,5 +1,13 @@
 -- Project IDE. Open documents use the native editor; Project Files and the
 -- file-name filter are separate from ⇧⌘F's content search.
+local k = ui.kit
+
+-- The projection selects data decoding and reply routing only: opaque file
+-- handles, server-rendered diffs and web_result. A compact Mac isn't web.
+local function web_projection(v)
+	return (v.client or {}).platform == "web"
+end
+
 local function matches(q, s)
 	q = (q or ""):lower()
 	s = (s or ""):lower()
@@ -189,7 +197,7 @@ local function file_ops(p, st)
 	}
 	local function insert(relative)
 		local reason = not p.insert and (p.session == 0 and "No session" or "No local terminal") or nil
-		return ui.kit.menu_item{key = relative and "insert_relative" or "insert", desc = reason, disabled = not p.insert,
+		return k.menu_item{key = relative and "insert_relative" or "insert", desc = reason, disabled = not p.insert,
 			label = relative and "Insert relative path" or "Insert path in " .. (p.insert or "Session"),
 			on_press = p.insert and ui.intent("insert", {tab_id = p.session_active, relative = relative}) or nil}
 	end
@@ -213,45 +221,45 @@ local function file_ops(p, st)
 				ui.text{key = "count", count .. " selected", grow = 1},
 				ui.button{key = "actions", label = "Actions…", h = 25, on_press = ui.intent("multi_menu")},
 				ui.button{key = "trash", shortcut = "cmd+backspace", label = "Trash", h = 25, on_press = trash}}, selection,
-			multi.menu and ui.kit.menu{key = "multi_menu", label = count .. " selected files", w = 320, on_toggle = ui.intent("dismiss_batch"),
-				ui.kit.menu_item{key = "cut", label = "Cut", desc = "⌘X", on_press = ui.intent("batch", {op = "cut"})},
-				ui.kit.menu_item{key = "copy", label = "Copy", desc = "⌘C", on_press = ui.intent("batch", {op = "copy"})},
-				ui.kit.menu_item{key = "duplicate", label = "Duplicate", desc = "⌘D", on_press = ui.intent("batch", {op = "duplicate"})},
+			multi.menu and k.menu{key = "multi_menu", label = count .. " selected files", w = 320, on_toggle = ui.intent("dismiss_batch"),
+				k.menu_item{key = "cut", label = "Cut", desc = "⌘X", on_press = ui.intent("batch", {op = "cut"})},
+				k.menu_item{key = "copy", label = "Copy", desc = "⌘C", on_press = ui.intent("batch", {op = "copy"})},
+				k.menu_item{key = "duplicate", label = "Duplicate", desc = "⌘D", on_press = ui.intent("batch", {op = "duplicate"})},
 				ui.separator{key = "after_duplicate"},
-				ui.kit.menu_item{key = "paths", label = "Copy paths", on_press = ui.intent("batch", {op = "paths"})},
-				ui.kit.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})},
+				k.menu_item{key = "paths", label = "Copy paths", on_press = ui.intent("batch", {op = "paths"})},
+				k.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})},
 				insert(false), insert(true),
 				ui.separator{key = "before_trash"},
-				ui.kit.menu_item{key = "trash", intent = "danger", icon = "trash", label = "Move " .. count .. " items to Trash", on_press = trash}} or false}
+				k.menu_item{key = "trash", intent = "danger", icon = "trash", label = "Move " .. count .. " items to Trash", on_press = trash}} or false}
 	end
 	if st.op == "" or (not source and st.op ~= "file" and st.op ~= "folder") then return bar end
 	if st.op == "menu" then
 		local function action(key, label, act, disabled)
-			return ui.kit.menu_item{key = key, label = label, disabled = disabled, on_press = not disabled and ui.intent("menu_action", {act = act}) or nil}
+			return k.menu_item{key = key, label = label, disabled = disabled, on_press = not disabled and ui.intent("menu_action", {act = act}) or nil}
 		end
 		local function native(id, args) return {kind = "native", action = id, args = args} end
 		local file = not st.directory
 		return ui.column{key = "file_ops_box", gap = 4, bar,
-			ui.kit.menu{key = "file_menu", label = st.name, w = 320, on_toggle = ui.intent("op", {op = "selected"}),
+			k.menu{key = "file_menu", label = st.name, w = 320, on_toggle = ui.intent("op", {op = "selected"}),
 				file and action("open", "Open", deck.act("open_file", {path = source})) or false,
 				file and action("side", "Open to the side", native("explorer_open_side", {path = source})) or false,
 				file and source:lower():match("%.md$") and action("markdown", "Open Markdown preview", deck.act("markdown_open", {path = source})) or false,
-				ui.kit.menu_item{key = "new_file", label = "New file here", on_press = new_file},
-				ui.kit.menu_item{key = "new_folder", label = "New folder here", on_press = new_folder},
+				k.menu_item{key = "new_file", label = "New file here", on_press = new_file},
+				k.menu_item{key = "new_folder", label = "New folder here", on_press = new_folder},
 				ui.separator{key = "after_new"},
-				ui.kit.menu_item{key = "cut", label = "Cut", desc = "⌘X", on_press = ui.intent("cut", {root = p.root})},
-				ui.kit.menu_item{key = "copy", label = "Copy", desc = "⌘C", on_press = ui.intent("copy")},
-				ui.kit.menu_item{key = "paste", label = "Paste", desc = paste and "⌘V" or refused or "Nothing copied", disabled = not paste, on_press = paste},
+				k.menu_item{key = "cut", label = "Cut", desc = "⌘X", on_press = ui.intent("cut", {root = p.root})},
+				k.menu_item{key = "copy", label = "Copy", desc = "⌘C", on_press = ui.intent("copy")},
+				k.menu_item{key = "paste", label = "Paste", desc = paste and "⌘V" or refused or "Nothing copied", disabled = not paste, on_press = paste},
 				action("paths", "Copy path", native("explorer_copy_paths", {paths = {source}, relative = false})),
 				action("relative", "Copy relative path", native("explorer_copy_paths", {paths = {source}, relative = true})),
 				insert(false), insert(true),
 				p.terminal_here and action("terminal", "Open terminal here", native("explorer_open_terminal", {path = source})) or false,
 				ui.separator{key = "after_terminal"},
-				ui.kit.menu_item{key = "rename", label = "Rename", desc = "F2", on_press = ui.intent("op", {op = "rename"})},
-				ui.kit.menu_item{key = "duplicate", label = "Duplicate", desc = "⌘D", on_press = copy_action(p, source, source)},
-				action("reveal", p.can_reveal and "Reveal in Finder" or "Reveal in Finder · at your Mac", deck.act("reveal_in_finder", {path = source}), not p.can_reveal),
+				k.menu_item{key = "rename", label = "Rename", desc = "F2", on_press = ui.intent("op", {op = "rename"})},
+				k.menu_item{key = "duplicate", label = "Duplicate", desc = "⌘D", on_press = copy_action(p, source, source)},
+				action("reveal", p.can_reveal and "Reveal in Finder" or "Reveal in Finder at your Mac · " .. p.host, deck.act("reveal_in_finder", {path = source}), not p.can_reveal),
 				ui.separator{key = "before_trash"},
-				ui.kit.menu_item{key = "trash", label = "Move to Trash", intent = "danger", icon = "trash", on_press = ui.intent("op", {op = "trash"})}}}
+				k.menu_item{key = "trash", label = "Move to Trash", intent = "danger", icon = "trash", on_press = ui.intent("op", {op = "trash"})}}}
 	end
 	if st.op == "selected" then
 		return ui.column{key = "file_ops_box", gap = 4, bar,
@@ -307,17 +315,17 @@ end
 
 local function explorer(p, st)
 	local tree, first = project_files(p, st)
-	return ui.column{key = "explorer", gap = 7, w = 228, h = "grow", pad = {10, 9}, bg = "rail",
-		ui.text{key = "title", "Files", weight = "semibold"},
-		ui.row{key = "search", pad = {0, 6}, bg = "bg_field", border = "line", radius = "radius.md", align = "center",
-			ui.field{key = "filter", icon = "search", bg = "bg_field", border = "bg_field", w = "grow", value = st.filter or p.filter, placeholder = "Find a file · ↵ open",
+	return ui.column{key = "explorer", gap = 8, w = p.small and 196 or 228, h = "grow", pad = {12, 8}, bg = "bg_sidebar",
+		k.section{key = "title", label = "Explorer"},
+		ui.row{key = "search", align = "center",
+			ui.field{key = "filter", label = "Find a file", icon = "search", bg = "bg_field", border = "line_strong", radius = "radius.md", min_h = 32, w = "grow", value = st.filter or p.filter, placeholder = "Find a file",
 				on_change = ui.intent("filter"), on_toggle = ui.intent("filter"), on_submit = p.live and ui.intent("submit_filter") or first},
 		},
-		p.root ~= "" and ui.button{key = "project_search", label = "Find in project  ⇧⌘F", icon = "search", fg = "hi",
+		p.root ~= "" and k.button{key = "project_search", label = "Find in project", desc = "⇧⌘F", intent = "quiet", w = "grow", justify = "start",
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
 		ui.row{key = "project_header", align = "center",
-			ui.text{key = "project_title", "Project files", grow = 1, weight = "semibold", tone = "secondary"},
-			#visible > 0 and ui.button{key = "select_all", label = "Select all", h = 25, shortcut = "cmd+a", on_press = ui.intent("select_all")} or false},
+			ui.text{key = "project_title", "Project files", grow = 1, tone = "secondary", wrap = true},
+			#visible > 0 and k.button{key = "select_all", label = "Select all", intent = "quiet", dense = true, shortcut = "cmd+a", on_press = ui.intent("select_all")} or false},
 		p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
 			ui.button{key = "prev_page", label = "Previous", disabled = p.page == 0,
 				on_press = {kind = "native", action = "explorer_page", args = {page = p.page - 1}}},
@@ -348,16 +356,17 @@ local function checkout(p, st)
 		end
 	end
 	return ui.column{key = "workspace_bar", bg = "rail",
-		ui.row{key = "checkout", wrap = true, pad = {5, 12}, gap = 6, align = "center",
-			ui.button{key = "workspace_open", label = not p.can_open and "Open folder… · at your Mac · " .. p.host or "Open folder…", icon = "folder_open", h = 28,
+		k.toolbar{key = "checkout", label = "Workspace", pad = {4, 12},
+			p.narrow and #p.docs > 0 and k.button{key = "show_files", intent = "quiet", label = "Explorer", selected = st.files_open, icon = "sidebar_left", on_press = ui.intent("files_open")} or false,
+			k.button{key = "workspace_open", intent = "quiet", label = not p.can_open and "Open folder at your Mac · " .. p.host or "Open folder…", icon = "folder_open", dense = true, wrap = true,
 				disabled = not p.can_open, on_press = p.can_open and {kind = "native", action = "open_folder"} or nil,
 				ui.tooltip{key = "tip", "Open a folder or file without adding a project · ⌘O"}},
 			#p.recent > 0 and ui.button{key = "recent_folders", label = "Recent folders", h = 28, selected = st.recent == true,
 				icon = st.recent and "chevron_up" or "chevron_down", on_press = ui.intent("recent")} or false,
 			ui.spacer{key = "gap", grow = 1},
-			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project · at your Mac · " .. p.host, h = 28, bg = "sel", fg = "hi",
+			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project at your Mac · " .. p.host, h = 28, bg = "sel", fg = "hi",
 				disabled = not p.path, on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or
-			ui.button{key = "changes", h = 27, pad = {0, 8}, label = "Changes", bg = "sel", fg = "hi", disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil}},
+			k.button{key = "changes", dense = true, icon = "branch", label = "Changes", intent = "quiet", selected = p.show_changes, disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil}},
 		#rows > 0 and ui.scroll{key = "recent_list", max_h = 200, pad = {4, 12}, gap = 3, table.unpack(rows)} or false}
 end
 
@@ -367,62 +376,63 @@ local function outline(p, st)
 		rows[#rows + 1] = ui.button{key = "symbol:" .. i, label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true,
 			pad = {0, 4, 0, 4 + 10 * (sym.depth or 0)}, h = 26, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
 	end end
-	return ui.column{key = "outline", w = 200, h = "grow", pad = 10, gap = 6, bg = "rail",
-		ui.text{key = "title", "Outline", weight = "semibold", fg = "muted"},
+	return ui.column{key = "outline", w = p.small and "grow" or 200, h = "grow", pad = 8, gap = 8, bg = "bg_sidebar",
+		not p.small and k.section{key = "title", label = "Outline"} or false,
 		ui.button{key = "goto", h = 27, pad = {0, 8}, label = not p.web and "Go to symbol…  ⇧⌘O" or st.picking and "Cancel" or "Go to symbol…",
 			disabled = p.web_outline and #p.symbols == 0, on_press = p.web and ui.intent("pick_symbol") or {kind = "native", action = "goto_symbol", args = {}}},
 		p.web and st.picking and ui.field{key = "symbol_query", placeholder = "Filter symbols", value = st.symbol_query or "", on_change = ui.intent("symbol_query")} or false,
-		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", p.web and #p.symbols == 0 and "Symbols open in the Mac window for now" or "No symbols", wrap = true, tone = "muted"},
+		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", p.web and #p.symbols == 0 and "View symbols at your Mac · " .. p.host .. " — no outline shared." or "No symbols", wrap = true, tone = "muted"},
 	}
 end
 
-local function editor(d, st, p)
+local function editor(d, st, p, strip)
 	local pane = d and p.tab_panes[d.tab]
-	local open = ui.intent("drop_open", {root = p.root, accept_drag = true, accept_files = not p.web, pane = pane or p.focused, split_axes = p.split_axes and p.split_axes[tostring(pane or p.focused)], focused = not pane or pane == p.focused})
+	local open = ui.intent("drop_open", {root = p.root, accept_drag = true, accept_files = p.local_window, pane = pane or p.focused, split_axes = p.split_axes and p.split_axes[tostring(pane or p.focused)], focused = not pane or pane == p.focused})
 	if d and d.kind == "changes" then
 		if not p.web then return ui.surface{key = "diff", kind = "diff", view = "tab:" .. d.tab, grow = 1, on_drop = open} end
 		local f = d.tab == p.active and p.change or nil
 		local notice = not f and "Select a changed file" or f.diff_loading and "Loading diff…" or f.diff_notice
 		return ui.column{key = "diff", grow = 1, on_drop = open,
-			notice and notice ~= "" and ui.text{key = "notice", notice, wrap = true} or false,
+			notice and notice ~= "" and k.feedback{key = "notice", kind = f and f.diff_loading and "loading" or "unavailable", label = notice} or false,
 			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
 				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
 	end
 	if d == nil then
 		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open,
-			ui.text{key = "drop_open", "Choose a file or drop one here to open it.", tone = "muted", on_drop = open}}
+			ui.text{key = "drop_open", p.local_window and "Choose a file or drop one here to open it." or "Choose a file in Explorer to open it.", tone = "secondary", wrap = true, on_drop = open}}
 	end
 	local md = d.kind == "markdown"
-	local bar = {ui.text{key = "name", (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title), weight = "medium"},
-		ui.spacer{key = "gap", grow = 1}}
-	if not p.web then bar[#bar + 1] = ui.row{key = "drop_open", pad = {6, 10}, bg = "sel", radius = "radius.md", on_drop = open,
-		ui.text{key = "hint", "Drop a file to open", tone = "secondary"}} end
-	if d.preview then bar[#bar + 1] = ui.button{key = "keep", h = 27, pad = {0, 8}, label = "Keep open", bg = "sel", fg = "hi", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
-	local source = p.web and st.source or p.sources[d.tab]
+	-- The tab identifies the document. Find and Save belong to the live buffer
+	-- on both platforms so they always act on the latest local draft.
+	local bar = {strip or false}
+	if p.local_window then bar[#bar + 1] = ui.row{key = "drop_open", pad = {4, 8}, on_drop = open,
+		ui.text{key = "hint", p.small and "Drop file" or "Drop a file to open", tone = "secondary"}} end
+	if d.preview then bar[#bar + 1] = k.button{key = "keep", dense = true, intent = "quiet", label = "Keep open", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
+	local source = p.web and st.source or not p.web and p.sources[d.tab]
 	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = source,
 		on_toggle = p.web and ui.intent("source") or deck.act("markdown_view", {tab_id = d.tab, source = not source})} end
 	if not md and d.tab == p.active then
-		if not p.web then
-			bar[#bar + 1] = ui.button{key = "find_file", icon = "search", h = 27, pad = {0, 5}, on_press = {kind = "native", action = "find_in_file"}, ui.tooltip{key = "tip", "Find in file"}}
-		end
 		bar[#bar + 1] = ui.toggle{key = "outline", label = "Outline", on = st.outline, on_toggle = ui.intent("outline")}
-		bar[#bar + 1] = ui.button{key = "save", label = "Save", h = 27, pad = {0, 8}, bg = "hi", fg = "text_on_accent", disabled = not d.dirty,
-			on_press = deck.act("save_file", {tab_id = d.tab})}
 	end
-	return ui.column{key = "document", grow = 1, bg = "bg",
-		ui.row{key = "doc_bar", wrap = true, bg = "rail", pad = {5, 12}, gap = 6, align = "center", table.unpack(bar)},
+	local name = (d.name or "") ~= "" and d.name or d.title
+	return ui.column{key = "document", grow = 1, bg = "bg_app",
+		k.toolbar{key = "doc_bar", label = "Document actions", bg = "bg_sidebar", pad = {0, 8}, table.unpack(bar)},
 		ui.separator{key = "doc_line"},
 		ui.row{key = "doc_body", grow = 1,
-			ui.surface{key = "editor", on_drop = open, kind = (md and not source) and "markdown" or "editor", view = "tab:" .. d.tab, grow = 1, min_w = 200, min_h = 120},
-			st.outline and d.tab == p.active and outline(p, st) or false,
+			ui.surface{key = "editor", label = name, on_drop = open, kind = (md and not source) and "markdown" or "editor", view = "tab:" .. d.tab, grow = 1, min_h = 120},
+			st.outline and d.tab == p.active and (p.small and ui.dialog{key = "outline_sheet", placement = "end", label = "Outline",
+				on_toggle = ui.intent("outline"), outline(p, st)} or outline(p, st)) or false,
 		},
 	}
 end
 
 local function leaf(p, st, pane, d, weight)
+	local strip = #p.docs > 0 and ui.use("deckhand.tab_strip", {key = "strip:" .. pane, w = "grow", h = 38}) or false
+	local file = d and d.kind ~= "changes"
 	return ui.column{key = "pane:" .. pane, grow = weight,
-		#p.docs > 0 and ui.use("deckhand.tab_strip", {key = "strip:" .. pane, h = 38}) or false,
-		editor(d, st, p)}
+		not file and strip or false,
+		p.show_changes and d and d.tab == p.active and ui.use("deckhand.changes", {key = "changes"}) or false,
+		editor(d, st, p, file and strip)}
 end
 
 -- A split's id is also its ratio key, just as on the Session canvas.
@@ -476,7 +486,9 @@ return ui.component{
 		for _, d in ipairs(dv.items or {}) do
 			if d.session == cur then docs[#docs + 1] = d end
 		end
-		local web = (v.client or {}).platform == "web"
+		local client = v.client or {}
+		local local_window = (client.caps or {}).local_window == true
+		local web = web_projection(v)
 		-- A browser checkout is an opaque handle, never a native snapshot's path.
 		if web and not (fv.root or ""):match("^@%x+$") then fv = {} end
 		local paths = {}
@@ -491,7 +503,11 @@ return ui.component{
 		local result = (v.window or {}).last_result or {}
 		local restore = web and result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
 		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
-		return {undo_trash = web or (v.window or {}).explorer_undo_trash, batch_undo = fv.explorer_undo or (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web_outline = (fv.root or ""):sub(1, 1) == "@", web = web,
+		-- Legacy left_tab="changes" still uses the session mount in deckhand.work.
+		local show_changes = false
+		for _, doc in ipairs(docs) do if doc.tab == active and doc.kind == "changes" and (st.left_tab or fv.left_tab) == "files" then show_changes = true end end
+		return {show_changes = show_changes, local_window = local_window, small = client.width_class ~= "wide", narrow = client.width_class == "narrow" and client.profile == "desktop",
+			undo_trash = web or (v.window or {}).explorer_undo_trash, batch_undo = fv.explorer_undo or (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web_outline = (fv.root or ""):sub(1, 1) == "@", web = web,
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
@@ -507,9 +523,10 @@ return ui.component{
 	render = function(p, st, ctx)
 		local cur
 		for _, d in ipairs(p.docs) do if d.tab == p.active then cur = d end end
+		local files = not p.narrow or st.files_open or not cur
 		return ui.column{key = "ide", grow = 1, role = "region",
 			checkout(p, st), ui.separator{key = "bar_line"},
-			ui.row{key = "panes", grow = 1, explorer(p, st), ui.separator{key = "pane_line"},
+			ui.row{key = "panes", grow = 1, files and explorer(p, st) or false, files and ui.separator{key = "pane_line"} or false,
 				ui.column{key = "workspace", grow = 1,
 					p.layout and p.layout.split and editors(p, st, p.layout, 1) or leaf(p, st, p.tab_panes[p.active] or 0, cur, 1)}},
 		}
@@ -526,10 +543,12 @@ return ui.component{
 		return ui.column{key = "ide", grow = 1, gap = 4,
 			checkout(p, st),
 			#rows > 0 and ui.scroll{key = "files", max_h = 110, gap = 2, table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
+			p.show_changes and ui.use("deckhand.changes", {key = "changes"}) or false,
 			cur and editor(cur, st, p) or false,
 		}
 	end,
 	intents = {
+		files_open = function(st) st.files_open = not st.files_open end,
 		recent = function(st) st.recent = not st.recent end,
 		pick_symbol = function(st) st.picking, st.symbol_query = not st.picking, "" end,
 		symbol_query = function(st, a) st.symbol_query = a.value or "" end,

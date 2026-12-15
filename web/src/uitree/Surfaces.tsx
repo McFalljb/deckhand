@@ -340,7 +340,7 @@ export function SurfaceView(props: { node: UiNode; deps: SurfaceDeps }) {
     case "terminal":
       return <TermSurface node={node} deps={deps} />;
     case "editor":
-      return <WebEditor link={deps.link} target={target(node)} title={node.sem.label || node.key} />;
+      return <WebEditor link={deps.link} target={target(node)} title={node.sem.label || node.key} tabTitle={!!node.sem.label && node.surface.vk === VIEW_KIND.tab} />;
     case "markdown":
       return <MarkdownSurface deps={deps} node={node} />;
     case "diff":

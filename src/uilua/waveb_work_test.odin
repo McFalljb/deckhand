@@ -101,29 +101,29 @@ waveb_work :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, C, "staged"), `"action":"changes_select","args":{"path":"a.txt","scope":"uncommitted","staged":true,"status":"M","tab_id":7}`)
 	work_expect(t, work_event(t, &h, C, "unstage"), `"action":"changes_unstage","args":{"path":"a.txt","status":"M","tab_id":7}`)
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, C, "commit")].flags)
-	work_event(t, &h, C, "message", "change", `{"value":"Ship it"}`)
+	work_event(t, &h, "commit_bar", "message", "change", `{"value":"Ship it"}`)
 	work_expect(t, work_event(t, &h, C, "commit"), `"action":"changes_commit","args":{"message":"Ship it","tab_id":7}`)
 	assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"ok":false,"command":"changes_commit","error":"Hook refused"}}`))
 	host_update(&h)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, C, "commit_error")].text), "Hook refused")
-	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, C, "message")].text), "Ship it")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "commit_bar", "message")].text), "Ship it")
 	work_event(t, &h, C, "commit")
 	assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"ok":true,"command":"changes_commit"}}`))
 	host_update(&h)
 	assert(host_set_view(&h, "window", `{"last_result":{"seq":3,"ok":true,"command":"fs_copy"}}`))
 	host_update(&h)
-	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, C, "message")].text), "")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "commit_bar", "message")].text), "")
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, C, "commit")].flags)
 	assert(host_set_view(&h, "files", `{"changes":{"selected":9,"files":[{"path":"b.txt","status":"M","staged":true}]}}`))
 	host_update(&h)
-	work_event(t, &h, C, "message", "change", `{"value":"Second checkout"}`)
+	work_event(t, &h, "commit_bar", "message", "change", `{"value":"Second checkout"}`)
 	work_expect(t, work_event(t, &h, C, "commit"), `"action":"changes_commit","args":{"message":"Second checkout","tab_id":9}`)
 	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"files":[]}}`))
 	host_update(&h)
-	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, C, "message")].text), "")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "commit_bar", "message")].text), "")
 	assert(host_set_view(&h, "window", `{"last_result":{"seq":4,"ok":true,"command":"changes_commit"}}`))
 	host_update(&h)
-	work_event(t, &h, C, "message", "change", `{"value":"Nothing staged"}`)
+	work_event(t, &h, "commit_bar", "message", "change", `{"value":"Nothing staged"}`)
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, C, "commit")].flags)
 
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"holder_lost":true}`))
@@ -714,7 +714,7 @@ waveb_work_web :: proc(t: ^testing.T) {
 		tree := &h.profiles[p].tree
 		i := work_node(tree, "navigation", "open")
 		testing.expect(t, i != 0 && .Disabled in tree.nodes[i].flags && tree.nodes[i].events[.Press] == 0, "sibling file has no dead Open action")
-		testing.expect(t, has(texts_in(tree, "changes", "open_at_mac"), "Opens in the Mac window for now"))
+		testing.expect(t, has(texts_in(tree, "changes", "open_at_mac"), "Open at your Mac · Deckhand host — this file isn’t shared."))
 	}
 	testing.expect(t, work_node(tr, "files", "unstage") != 0)
 	testing.expect(t, work_node(tr, "deckhand.work", "recover") == 0)
@@ -792,6 +792,8 @@ waveb_work_web :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":7,"kind":"editor","name":"a.txt","doc":8}]}`))
 	host_update(&h)
 	I :: "deckhand.ide"
+	testing.expect(t, work_node(tr, "doc_bar", "save") == 0 && work_node(tr, "doc_bar", "name") == 0, "the browser surface owns Save; only the tab names the file")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "doc_body", "editor")].sem.label), "a.txt")
 	testing.expect(t, .File_Keys in tr.nodes[work_node(tr, I, "project")].flags && .File_Keys not_in tr.nodes[work_node(tr, I, "files")].flags, "only Project files reserves shortcuts")
 	work_expect(t, work_event(t, &h, I, "path:a.txt"), `"action":"open_file"`)
 	work_event(t, &h, I, "path:a.txt", "context")
@@ -831,7 +833,7 @@ waveb_work_web :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "file_form", "error")].text), "Already exists")
 	work_event(t, &h, "doc_bar", "outline", "toggle")
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "outline", "goto")].flags)
-	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "outline", "no_symbols")].text), "Symbols open in the Mac window for now")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "outline", "no_symbols")].text), "View symbols at your Mac · Deckhand host — no outline shared.")
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"@abc","outline_symbols":[{"name":"entry","line":1}]}`))
 	host_update(&h)
 	work_event(t, &h, "outline", "goto")
@@ -902,6 +904,17 @@ project_tab_sets :: proc(t: ^testing.T) {
 					testing.expect(t, work_node(tr, "explorer", "filter") != 0 && work_node(tr, "tabs", "tab:8") != 0)
 				}
 			}
+		}
+	}
+	for mode in ([]string{"sessions", "files", "changes"}) {
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":9,"left_tab":"%s"}}`, mode)))
+		host_update(&h)
+		for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+			tr := &h.profiles[profile].tree
+			count := 0
+			for n in tr.nodes do if uiir.str_get(tr, n.key) == "deckhand.changes" do count += 1
+			testing.expectf(t, count == 1, "%s %d: exactly one Changes panel, got %d", mode, profile, count)
+			if mode == "files" do testing.expect(t, work_node(tr, "deckhand.ide", "deckhand.changes") != 0)
 		}
 	}
 }

@@ -29,7 +29,7 @@ function chord(e: KeyboardEvent): string {
 
 // The text area holds client.view (every line end "\n", as a <textarea> reads and writes it); its
 // edits go back through editView, which keeps the file's own line ends ("\r\n" stays "\r\n").
-export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: string; onClient?: (c: DocClient) => void }) {
+export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: string; tabTitle?: boolean; onClient?: (c: DocClient) => void }) {
   const client = useMemo(() => new DocClient(props.link, props.target, { interactive: true }), [props.target.tabId, props.target.docId, props.target.path]);
   const [, tick] = useReducer((x: number) => x + 1, 0);
   const bump = () => tick(0);
@@ -37,7 +37,19 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   const gutter = useRef<HTMLDivElement>(null);
   const findBox = useRef<HTMLInputElement>(null);
   const [find, setFind] = useState<string | null>(null);
-  const [wrap, setWrap] = useState(false);
+  const editor = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  const [manualWrap, setWrap] = useState<boolean | null>(null);
+  const wrap = manualWrap ?? narrow;
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      // An 80-column line in the configured 13px mono face plus the gutter.
+      const scale = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
+      setNarrow(entry.contentRect.width < 672 * scale);
+    });
+    observer.observe(editor.current!);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
     const key = props.target.tabId ? `tab:${props.target.tabId}` : `doc:${props.target.docId}`;
     editors.set(key, (id, line) => {
@@ -47,7 +59,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
         setFind((old) => old ?? "");
         queueMicrotask(() => findBox.current?.focus());
       } else if (id === "toggle_wrap") {
-        setWrap((old) => !old);
+        setWrap((old) => !(old ?? narrow));
       } else if (id === "goto_line" && line && Number.isSafeInteger(line) && line > 0) {
         let pos = 0;
         for (let i = 1; i < line; i++) {
@@ -62,7 +74,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
       return true;
     });
     return () => { editors.delete(key); };
-  }, [client]);
+  }, [client, narrow]);
   const [compare, setCompare] = useState<DiffLine[] | null>(null);
 
   useEffect(() => {
@@ -152,12 +164,13 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
 
   const name = props.title || props.target.path || (client.docId ? `Document ${client.docId}` : "Document");
   return (
-    <div class="uit-editor" onKeyDown={onKey}>
-      <div class="uit-editor-bar">
-        <span class="uit-editor-name">{name}</span>
+    <div class="uit-editor" ref={editor} onKeyDown={onKey}>
+      <div class="uit-editor-bar" role="toolbar" aria-label={`Edit ${name}`}>
+        {!props.tabTitle && <span class="uit-editor-name" title={name}>{name}</span>}
         {client.dirty ? <span class="uit-dirty" role="status" aria-label="Unsaved changes" title="Unsaved changes">●</span> : null}
         {client.readonly ? <span class="uit-badge-ro">Read only</span> : null}
         <span class="uit-grow" />
+        <button type="button" class="uit-btn" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>Wrap</button>
         <button type="button" class="uit-btn" aria-label="Find" onClick={() => (setFind(find ?? ""), queueMicrotask(() => findBox.current?.focus()))}>Find</button>
         <button type="button" class="uit-btn primary" disabled={!client.dirty || client.readonly} onClick={() => void client.save()}>Save</button>
       </div>
@@ -205,7 +218,7 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
           <DiffView files={[{ path: name, lines: compare }]} />
         </div>
       ) : null}
-      {client.error ? <div class="uit-editor-error" role="status">{client.error}</div> : null}
+      {client.error ? <div class="uit-editor-error" role="alert">{client.error}</div> : null}
       {client.loading ? (
         <p class="uit-empty">Opening…</p>
       ) : (

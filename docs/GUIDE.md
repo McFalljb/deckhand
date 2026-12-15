@@ -2209,6 +2209,11 @@ as it does anywhere else.
 
 ## Editor tabs
 
+The document tab carries the filename. **Keep open** pins a preview as a regular tab.
+Use the editor's **Find** and **Save** controls, or ⌘F and ⌘S. The browser wraps code in
+narrow panes; **Wrap** overrides that choice. At narrow desktop widths, **Explorer**
+shows or hides the file list, and **Outline** opens beside the document as a sheet.
+
 In a session, tab or file menu, use ↑ and ↓ to move through the available actions and
 Enter to choose. Escape dismisses the menu and returns focus to its trigger when it remains
 on screen. A square stops execution; pause bars affect the schedule. Closing a view and
@@ -2437,7 +2442,10 @@ why switching is disabled; the browser doesn’t list the other checkouts.
 
 ## The Changes tab
 
-What a session changed in its git checkout, and what to do about it.
+What a session changed in its git checkout, and what to do about it. In the IDE, the
+Changes controls belong to the active diff, not the Explorer. Select a file to see its
+changes. **Draft commit message…** lets you prepare a message before staging; **Commit**
+becomes available when files are staged and the message isn't blank.
 
 - **To open it**, click **Changes** on the IDE's checkout line ([The Files tab](#the-files-tab)),
   run **Show changes** from the palette or pick View › Show changes. One Changes tab per session

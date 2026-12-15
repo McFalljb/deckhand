@@ -851,12 +851,15 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
     const server = new Server("alpha\nbeta\ngamma");
     const a = connect(server, 1);
     let client: any = null;
-    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, title: "notes.md", onClient: (c: any) => (client = c) }), root as any);
+    b.render(b.h(b.WebEditor, { link: a.link, target: { tabId: 9 }, title: "notes.md", tabTitle: true, onClient: (c: any) => (client = c) }), root as any);
     await flush();
     await settle(a.deliver);
     await flush();
     const area = root.one("uit-code")!;
     assert.equal(area.value, "alpha\nbeta\ngamma");
+    assert.equal(area.getAttribute("aria-label"), "notes.md");
+    assert.equal(root.one("uit-editor-name"), null, "the tab already shows the filename");
+    assert.equal(root.findAll((e) => e.localName === "button" && e.textContent === "Save").length, 1);
     assert.deepEqual(root.all("uit-ln").map((e) => e.textContent), ["1", "2", "3"]);
     assert.equal(b.editorPalette("goto_line", 8, 0, 2), false, "never move a different editor");
     assert.ok(b.editorPalette("goto_line", 9, 0, 2));

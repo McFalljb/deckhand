@@ -107,6 +107,8 @@ key enter
 wait 150
 shot files/duplicate-name
 eventually
+assert_node file_ops_box/file_error Name already exists
+assert_under file_ops_box/file_error file_ops_box/file_form
 assert_drawn already exists
 assert_file $homedir/proj/src/app.c int app;
 assert_focused file_form/file_name
@@ -251,23 +253,23 @@ eventually
 assert_files src/\n  app.c\n
 shot files/reveal
 # ---- fuzzy over the project's paths
-clicknode explorer/find
+clicknode search/filter
 eventually
-assert_focused explorer/find
+assert_focused search/filter
 type utl
 eventually
-assert_node explorer/find utl
+assert_node search/filter utl
 key enter
 eventually
 assert_state files.filter utl
 assert_files src/util.c\n
 shot files/filter
-assert_focused explorer/find
+assert_focused search/filter
 key a cmd
 key backspace
 eventually
-assert_node explorer/find -
-assert_focused explorer/find
+assert_node search/filter -
+assert_focused search/filter
 key enter
 eventually
 assert_state files.filter 

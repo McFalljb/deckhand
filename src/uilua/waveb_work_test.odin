@@ -830,7 +830,7 @@ waveb_work_web :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "file_go"), `"action":"create_file"`)
 	assert(host_set_view(&h, "web_result", `{"last_result":{"seq":12,"command":"create_file","ok":false,"error":"Already exists"}}`))
 	host_update(&h)
-	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "file_form", "error")].text), "Already exists")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "file_ops_box", "file_error")].text), "Already exists")
 	work_event(t, &h, "doc_bar", "outline", "toggle")
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "outline", "goto")].flags)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "outline", "no_symbols")].text), "View symbols at your Mac · Deckhand host — no outline shared.")

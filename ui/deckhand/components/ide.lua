@@ -302,14 +302,14 @@ local function file_ops(p, st)
 			ui.button{key = "reveal", h = 25, label = not p.can_reveal and "Reveal in Finder · at your Mac · " .. p.host or "Reveal in Finder", icon = "reveal", disabled = not p.can_reveal, on_press = p.can_reveal and deck.act("reveal_in_finder", {path = source}) or nil},
 			ui.button{key = "trash", shortcut = "cmd+backspace", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
 		} or false,
-		ui.row{key = "file_form", gap = 5, pad = 6, bg = "pop", radius = "radius.md", border = "line", wrap = true,
-			ui.field{key = "file_name", w = 194, value = st.name, bg = "bg_field", on_change = ui.intent("name"),
+		k.toolbar{key = "file_form", label = "File actions", pad = 4, bg = "bg_elevated", radius = "radius.md", border = "border",
+			ui.field{key = "file_name", label = "File or folder name", w = "grow", min_w = 156, min_h = 32, value = st.name, bg = "bg_field", border = problem and "error" or "line_strong", radius = "radius.md", on_change = ui.intent("name"),
 				on_submit = submit,
 				placeholder = st.op == "rename" and "New path in project" or (st.op == "folder" and "Folder · src/lib" or "File · src/main.odin")},
-			ui.button{key = "file_go", h = 27, pad = {0, 8}, label = st.op == "rename" and "Rename" or "Create", bg = "sel", fg = "hi", disabled = not ok, on_press = submit},
-			problem and ui.text{key = "error", problem, role = "alert", tone = "error", wrap = true} or false,
-			ui.button{key = "file_cancel", h = 27, pad = {0, 8}, label = "Cancel", tone = "secondary", on_press = ui.intent("op", {op = ""})},
+			k.button{key = "file_cancel", intent = "quiet", dense = true, label = "Cancel", on_press = ui.intent("op", {op = ""})},
+			k.button{key = "file_go", intent = "primary", dense = true, label = st.op == "rename" and "Rename" or "Create", disabled = not ok, on_press = submit},
 		},
+		problem and ui.text{key = "file_error", problem, role = "alert", live = "assertive", tone = "error", w = "grow", wrap = true} or false,
 	}
 end
 

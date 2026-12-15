@@ -3304,21 +3304,29 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 @(test)
 explorer_large_outline :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
-	s := proof_state()
-	clear(&s.pending_confirmations)
-	s.layout.left_tab = .Files
-	b: UI_Host_Bridge
-	defer ui_bridge_destroy(&b)
-	if !proof_open(t, &b, &s, "") do return
 	SYMBOLS_MAX :: 2000 // editor_symbols.odin
 	cp := core.Ui_Control_Plane{outline = make([]core.Ui_Outline_Symbol, SYMBOLS_MAX, context.temp_allocator)}
 	for &sym, i in cp.outline do sym = {name = fmt.tprintf("f%d", i), line = i + 1, kind = "function"}
-	s.version += 1
-	ui_bridge_sync_views(&b, &s, &cp)
-	proof_frame(t, &b, "large outline")
-	tree := ui_bridge_tree(&b)
-	testing.expectf(t, proof_find(tree, "tab:8") != 0 && proof_find(tree, fmt.tprintf("symbol:%d", SYMBOLS_MAX)) != 0,
-	                "outline and tab survive: %v", b.host.diags[:])
+	for owner in ([]string{"deckhand.ide", "deckhand.inspector"}) {
+		s := proof_state()
+		clear(&s.pending_confirmations)
+		s.layout.left_tab = .Files
+		if owner == "deckhand.inspector" do s.open_sessions[1].tabs[1].kind = core.Markdown_Tab{}
+		b: UI_Host_Bridge
+		defer ui_bridge_destroy(&b)
+		if !proof_open(t, &b, &s, "") do return
+		if owner == "deckhand.ide" {
+			tree := ui_bridge_tree(&b)
+			testing.expect(t, proof_activate(&b, proof_id(tree, "outline", proof_find(tree, "doc_bar"))))
+		}
+		s.version += 1
+		ui_bridge_sync_views(&b, &s, &cp)
+		proof_frame(t, &b, "large outline")
+		tree := ui_bridge_tree(&b)
+		root := proof_find(tree, owner)
+		testing.expectf(t, root != 0 && proof_find(tree, "tab:8") != 0 && proof_find(tree, fmt.tprintf("symbol:%d", SYMBOLS_MAX), root) != 0,
+		                "%s outline and tab survive: %v", owner, b.host.diags[:])
+	}
 }
 
 // A selection must not steal pointer hits from the editor beyond the divider.

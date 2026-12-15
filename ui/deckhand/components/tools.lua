@@ -14,6 +14,7 @@
 -- Every change is one ledger change: Undo takes the last one back (ledger_undo). Compare shows
 -- every workspace side by side; Trace shows how one tool resolved, step by step.
 
+local kit = ui.kit
 local function N(ctor, props, ...)
 	for i = 1, select("#", ...) do
 		local c = select(i, ...)
@@ -65,30 +66,20 @@ local function native_global(p, t, r)
 		local on = p.exts[t.name]
 		if on == nil then on = r.on == true end
 		-- set_pi_extension is this Mac's user's only (User_Here): off from a browser, saying so
-		return N(ui.row, {key = "controls", gap = 6, wrap = true, justify = "end", align = "center"},
+		return N(ui.row, {key = "controls", gap = 8, wrap = true, justify = "end", align = "center"},
 			ui.toggle{key = "default", label = "On for new pi tabs", on = on, disabled = p.web,
 				on_toggle = deck.act("set_pi_extension", {name = t.name, on = not on})},
-			p.web and ui.text{key = "here", "At your Mac", tone = "muted"})
+			p.web and ui.text{key = "here", "At your Mac · " .. p.host, tone = "secondary", wrap = true})
 	end
 	return nil
 end
 
-local function controls(p, t, project)
-	local r = project and t.here or t.global
-	if not r then return nil end
-	if r.source == "external" or r.source == "missing" or r.source == "unsupported" then return nil end
-	if not project then
-		local n = native_global(p, t, r)
-		if n then return n end
-	end
-	if project then
-		if t.locked then return ui.badge{key = "locked", "Locked", tone = "muted"} end
-		return N(ui.row, {key = "controls", gap = 6, wrap = true, justify = "end"},
-			not r.on and ui.button{key = "add", disabled = not p.manage, h = 27, pad = {0, 8}, label = "Enable", bg = "sel", fg = "hi", on_press = act(project, t.id, "on")},
-			r.on and ui.button{key = "remove", disabled = not p.manage, h = 27, pad = {0, 8}, label = "Disable", bg = "selected", on_press = act(project, t.id, "off")},
-			r.workspace ~= "inherit" and ui.button{key = "inherit", disabled = not p.manage, h = 27, pad = {0, 8}, label = "Inherit", fg = "muted", on_press = act(project, t.id, "inherit")})
-	end
-	return ui.row{key = "controls", gap = 6, wrap = true, justify = "end",
+local function controls(p, t)
+	local r = t.global
+	if not r or r.source == "external" or r.source == "missing" or r.source == "unsupported" then return nil end
+	local native = native_global(p, t, r)
+	if native then return native end
+	return ui.row{key = "controls", gap = 8, wrap = true, justify = "end",
 		ui.toggle{key = "default", label = "On by default", on = r.on, disabled = not p.manage, on_toggle = act(0, t.id, r.on and "off" or "on")},
 		ui.badge{key = "lock", t.locked and "Locked" or "Not locked", tone = t.locked and "secondary" or "muted"},
 	}
@@ -103,7 +94,7 @@ local function trace(p, st)
 		if not r then return nil end
 		local kids = {}
 		for i, s in ipairs(r.steps or {}) do
-			kids[#kids + 1] = ui.row{key = "step:" .. i, gap = 6, wrap = true,
+			kids[#kids + 1] = ui.row{key = "step:" .. i, gap = 8, wrap = true,
 				ui.text{key = "step", s.step, weight = "medium"},
 				ui.text{key = "outcome", s.outcome, tone = "secondary", wrap = true},
 			}
@@ -118,19 +109,19 @@ local function trace(p, st)
 		if row.id == t.id then
 			for j, c in ipairs(row.cells or {}) do
 				local w = (p.compare.workspaces or {})[j] or {}
-				cells[#cells + 1] = ui.row{key = "in:" .. j, gap = 6, wrap = true,
+				cells[#cells + 1] = ui.row{key = "in:" .. j, gap = 8, wrap = true,
 					ui.text{key = "where", w.label or "", lines = 1},
 					ui.badge{key = "on", c.on and "on" or "off", tone = c.on and "accent" or "muted"},
-					ui.text{key = "source", c.source, tone = "muted"},
+					ui.text{key = "source", c.source, tone = "secondary"},
 				}
 			end
 		end
 	end
-	return N(ui.column, {key = "trace", gap = 8, pad = 12, bg = "rail", border = "line", radius = "radius.md", role = "complementary", label = "Trace " .. t.name},
-		ui.row{key = "head", gap = 6, align = "center", wrap = true,
+	return N(ui.column, {key = "trace", gap = 8, pad = 12, bg = "bg_sidebar", border = "border", radius = "radius.md", role = "complementary", label = "Trace " .. t.name},
+		ui.row{key = "head", gap = 8, align = "center", wrap = true,
 			ui.text{key = "title", "Trace: " .. t.name, weight = "semibold"},
 			ui.spacer{key = "gap", grow = 1},
-			ui.button{key = "close", h = 27, pad = {0, 8}, label = "Close", on_press = ui.intent("trace", {id = ""})},
+			kit.button{key = "close", dense = true, pad = {0, 8}, label = "Close", on_press = ui.intent("trace", {id = ""})},
 		},
 		steps("global", "Global", t.global),
 		steps("here", "Here", t.here),
@@ -159,15 +150,14 @@ local function compare(p)
 end
 
 local function chip(key, label, active, action)
-	return ui.tab{key = key, label = label, active = active, h = 26, pad = {0, 8}, radius = "radius.md",
-		bg = active and "sel" or nil, fg = active and "hi" or "muted", on_press = action}
+	return kit.button{key = key, label = label, selected = active, dense = true, intent = "quiet", on_press = action}
 end
 
 local FILTERS = {"Available", "Project only", "Global", "Overrides", "Disabled", "Needs review"}
 local function search(st, overview)
-	return ui.row{key = "search", gap = 6, h = 32, w = "grow", pad = {0, 7}, align = "center", bg = "bg_field", border = "line", radius = "radius.md",
-		ui.icon{key = "icon", name = "search", fg = "muted"},
-		ui.field{key = "tool_search", value = overview and st.workspace_query or st.query, placeholder = overview and "Find a workspace…" or "Filter name, file, agent or scope",
+	return ui.row{key = "search", gap = 8, min_h = 32, w = "grow", pad = {0, 8}, align = "center", bg = "bg_field", border = "border", radius = "radius.md",
+		ui.icon{key = "icon", name = "search", fg = "text_secondary"},
+		ui.field{key = "tool_search", label = overview and "Find a workspace" or "Find a tool", value = overview and st.workspace_query or st.query, placeholder = overview and "Find a workspace…" or "Filter name, file, agent or scope",
 			bg = "bg_field", border = "bg_field", w = "grow", on_change = ui.intent("search", {overview = overview})}}
 end
 
@@ -182,7 +172,7 @@ local function overview(p, st, compact)
 		tabs[#tabs + 1] = chip("filter:" .. k, k, st.filter == k, ui.intent("filter", {name = k}))
 	end
 	local function choice(id, name)
-		choices[#choices + 1] = ui.menu_item{key = "choice:" .. id, label = name, selected = st.tracked == id, on_press = ui.intent("track", {id = id})}
+		choices[#choices + 1] = kit.menu_item{key = "choice:" .. id, label = name, selected = st.tracked == id, on_press = ui.intent("track", {id = id})}
 	end
 	choice("", "All tools · counts")
 	for _, t in ipairs(p.items) do if not t["local"] and t.global and t.kind ~= "instructions" then
@@ -237,30 +227,21 @@ local function overview(p, st, compact)
 	for j, x in ipairs(p.compare.workspaces or {}) do add("workspace:" .. j, x.project or 0, x.label or "", x.key, 0, false, j) end
 	selected = selected or spaces[1]
 	local show = selected and not st.hidden and (not compact or st.inspected)
-	local small = compact
 	local function matrix_row(w)
-		local picked = selected == w and w ~= nil
-		local cells = {}
-		if w then
-			cells[1] = ui.icon{key = "icon", name = w.dock and "branch" or "folder", fg = w.dock and "dock_accent" or "hi"}
-			cells[2] = ui.column{key = "workspace", gap = 3, w = "grow",
-				ui.text{key = "name", w.label, weight = "semibold", clip = true},
-				ui.text{key = "host", (w.dock and w.kind or w.host) .. (not w.column and w.id ~= focus and " · Defaults" or ""), tone = "muted", clip = true}}
-		else cells[1] = ui.text{key = "header", "Workspace · " .. #spaces, w = "grow", tone = "secondary"} end
-		if traced then
-			local on = w and w.trace and w.trace.on
-			cells[#cells + 1] = ui.text{key = "state", not w and "Status" or on and "On" or "Off", tone = on and "done" or "muted", w = 56}
-			cells[#cells + 1] = ui.text{key = "source", not w and "Source" or w.trace and w.trace.source or "Unavailable", w = 94, tone = "secondary"}
-		else
-			for _, k in ipairs(MATRIX) do
-				local name = k == "mcp" and "MCP" or k == "subagents" and "Agents" or KIND_NAMES[k]
-				cells[#cells + 1] = ui.text{key = k, w and tostring(w.counts[k] or "–") or (small and name:sub(1, 1) or name),
-					w = small and 24 or (k == "extensions" and 80 or 53), tone = w and "secondary" or "muted"}
-			end
+		local counts = {}
+		for _, kind in ipairs(MATRIX) do
+			if w.counts[kind] then counts[#counts + 1] = KIND_NAMES[kind] .. " " .. w.counts[kind] end
 		end
-		return ui.row{key = w and w.key or "labels", h = w and 55 or 34, pad = {0, 8}, gap = 5, align = "center", selected = picked,
-			bg = not w and "rail" or picked and "bg_panel" or nil, border = picked and "line" or nil, radius = "radius.md",
-			on_press = w and ui.intent("workspace", {key = w.key}) or nil, table.unpack(cells)}
+		local state = traced and (not w.trace and "Unavailable" or w.trace.on and "On" or "Off") or w.active .. " enabled"
+		local source = traced and (w.trace and w.trace.source or "Not reported") or table.concat(counts, " · ")
+		local host = (w.dock and w.kind or w.host) .. (not w.column and w.id ~= focus and " · Defaults" or "")
+		return ui.button{key = w.key, label = w.label, hide_label = true, w = "grow", min_h = 48, gap = 8, pad = 8,
+			radius = "radius.md", selected = selected == w, on_press = ui.intent("workspace", {key = w.key}),
+			ui.icon{key = "icon", name = w.dock and "anchor" or "folder", fg = w.dock and "dock_accent" or "text_secondary"},
+			ui.column{key = "workspace", gap = 4, w = "grow",
+				ui.row{key = "title", gap = 8, align = "center",
+					ui.text{key = "name", w.label, weight = "medium", clip = true, w = "grow"}, ui.text{key = "state", state}},
+				ui.text{key = "host", host .. (source ~= "" and " · " .. source or ""), tone = "secondary", wrap = true}}}
 	end
 	-- Search and filter the full registry, but resolve counts and construct
 	-- cells only for the current page and the inspected workspace.
@@ -274,7 +255,7 @@ local function overview(p, st, compact)
 		rows[#rows + 1] = matrix_row(w)
 	end
 	local function turn(key, title, target)
-		return ui.button{key = "projects-" .. key, label = title, h = 26, disabled = target < 1 or target > pages or target == page,
+		return kit.button{key = "projects-" .. key, label = title, dense = true, disabled = target < 1 or target > pages or target == page,
 			on_press = ui.intent("workspace_page", {page = target})}
 	end
 	local toggle = ui.intent("inspector", {hide = show or false})
@@ -290,60 +271,59 @@ local function overview(p, st, compact)
 				if can and managing then
 					for _, label in ipairs({"Inherit", "On", "Off"}) do
 						local chosen = (r.source == "workspace" and (r.on and "On" or "Off") or "Inherit") == label
-						controls[#controls + 1] = ui.button{key = label:lower(), label = label, h = 26, w = "grow", bg = chosen and "sel" or "bg_field",
+						controls[#controls + 1] = kit.button{key = label:lower(), label = label, dense = true, w = "grow", bg = chosen and "sel" or "bg_field",
 							on_press = act(w.id, t.id, label:lower())}
 					end
 				end
 				active[#active + 1] = N(ui.column, {key = "active:" .. t.id, gap = 4},
-					ui.row{key = "tool", align = "center", gap = 7, h = 40,
+					ui.row{key = "tool", align = "center", gap = 8, min_h = 40,
 						on_press = ui.intent("manage", {key = w.key, id = t.id}),
-						ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "hi"},
-						ui.text{key = "name", t.name, w = "grow", clip = true}, ui.text{key = "source", r.source or "", tone = "muted"}},
+						ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "accent"},
+						ui.text{key = "name", t.name, w = "grow", clip = true}, ui.text{key = "source", r.source or "", tone = "secondary"}},
 					#controls > 0 and ui.row{key = "modes", gap = 2, table.unpack(controls)})
 			end
 		end end
-		local label = w.active .. " active tools"
+		local label = w.active .. " enabled tools"
 		local summary = w.inherited .. " inherited · " .. w.overrides .. " overrides"
 		if traced then
 			label = traced.name
 			summary = "Default: " .. (traced.global.on and "On" or "Off") .. " · " .. (w.trace and w.trace.source or "Unavailable") .. " · " .. (w.trace and w.trace.on and "On" or "Off")
 		end
-		return ui.column{key = "inspector", bg = "rail", w = compact and "grow" or p.settings and 258 or 318, h = "grow",
+		return ui.column{key = "inspector", bg = "bg_sidebar", w = compact and "grow" or p.settings and 258 or 318, h = "grow",
 			ui.row{key = "head", h = 46, pad = {0, 12}, align = "center", ui.text{key = "title", "Workspace details", weight = "semibold", w = "grow"},
-				ui.button{key = "hide", icon = "sidebar_right", on_press = toggle}},
+				kit.icon_button{key = "hide", label = "Hide workspace details", icon = "sidebar_right", on_press = toggle}},
 			ui.separator{key = "line"},
-			N(ui.scroll, {key = "contents", grow = 1, pad = 15, gap = 13},
-				ui.text{key = "kind", (w.kind .. " · " .. w.host):upper(), tone = "muted"},
-				ui.text{key = "name", w.label, role = "heading", weight = "bold", wrap = true},
-				w.path and ui.text{key = "path", w.path, w = "grow", wrap = true, tone = "muted"},
-				ui.column{key = "card", pad = 13, gap = 10, bg = "bg_panel", radius = "radius.md", border = "line",
+			N(ui.scroll, {key = "contents", grow = 1, pad = 16, gap = 12},
+				ui.text{key = "kind", (w.kind .. " · " .. w.host):upper(), tone = "secondary"},
+				ui.text{key = "name", w.label, role = "heading", weight = "semibold", wrap = true},
+				w.path and ui.text{key = "path", w.path, w = "grow", wrap = true, tone = "secondary"},
+				kit.card{key = "card", w = "grow",
 					ui.text{key = "total", label, weight = "semibold", wrap = true}, ui.text{key = "summary", summary, tone = "secondary", wrap = true}},
-				w.id > 0 and w.machine == 0 and ui.button{key = "manage", w = "100%", disabled = not editable, label = not managing and "Manage tools →" or st.only and "All tools" or "Done", bg = "hi", fg = "text_on_accent", h = 30,
+				w.id > 0 and w.machine == 0 and kit.button{key = "manage", w = "100%", disabled = not editable, label = not managing and "Manage tools →" or st.only and "All tools" or "Done", intent = "primary",
 					on_press = ui.intent("manage", {key = (not managing or st.only) and w.key or nil})},
-				not editable and ui.text{key = "readonly", w.machine ~= 0 and "Manage on the workspace’s Mac" or not p.manage and "Manage at your Mac · " .. p.host or "Open this workspace to manage its tools", tone = "muted", wrap = true},
-				p.undo.area == "tools" and (p.undo.change_id or 0) > 0 and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
-				ui.text{key = "caption", managing and "WORKSPACE TOOLS" or "ACTIVE IN THIS WORKSPACE", tone = "muted"},
-				ui.column{key = "active", gap = 5, table.unpack(active)})}
+				not editable and ui.text{key = "readonly", w.machine ~= 0 and "Manage on the workspace’s Mac" or not p.manage and "Manage at your Mac · " .. p.host or "Open this workspace to manage its tools", tone = "secondary", wrap = true},
+				p.undo.area == "tools" and (p.undo.change_id or 0) > 0 and kit.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
+				ui.text{key = "caption", managing and "Workspace tools" or "Enabled in this workspace", tone = "secondary"},
+				ui.column{key = "active", gap = 4, table.unpack(active)})}
 	end
 	local back = p.project and p.project.label or "Sessions"
 	if p.session ~= "" then back = back .. " · " .. p.session end
-	local main = N(ui.column, {key = "overview", w = "grow", h = "grow", bg = "bg"},
-		ui.row{key = "head", align = "center", gap = 6, pad = {0, 12}, h = 46, bg = "rail",
-			ui.icon{key = "icon", name = "sliders", fg = "hi"}, ui.text{key = "title", "All workspace tools", weight = "semibold", w = "grow"},
-			ui.button{key = "library", label = p.inventory and (compact and "← Back" or "← " .. back) or "‹ Tool library", border = "line", h = 29, pad = {0, 8},
+	local main = N(ui.column, {key = "overview", w = "grow", h = "grow", bg = "bg_app"},
+		kit.toolbar{key = "head", label = "Workspace navigation", pad = {0, 12}, min_h = 48, bg = "bg_sidebar",
+			ui.icon{key = "icon", name = "sliders", fg = "accent"}, kit.title{key = "title", label = "All workspace tools", w = "grow"},
+			kit.button{key = "library", label = p.inventory and "← Back" or "‹ Tool library", desc = back, intent = "quiet",
 				on_press = p.inventory and deck.act("set_left_tab", {tab = "sessions", keep_layout = true}) or ui.intent("overview")},
-			selected and ui.button{key = "inspect", icon = "sidebar_right", selected = show, on_press = toggle} or false},
-		ui.row{key = "tabs", gap = 4, pad = {4, 10}, wrap = true, table.unpack(tabs)}, ui.separator{key = "line"},
-		N(ui.column, {key = "body", grow = 1, pad = {16, compact and 8 or 22}, gap = 13},
-			ui.column{key = "hero", pad = 18, gap = 9, bg = "sel", radius = "radius.lg", border = "line",
-				ui.text{key = "eyebrow", "WORKSPACE INVENTORY", fg = "hi"}, ui.text{key = "question", "What’s active where?", role = "heading", weight = "bold"},
-				ui.text{key = "hint", "Compare the active tool counts, or pick one global tool to trace its defaults and overrides.", w = "grow", tone = "secondary", wrap = true}},
-			ui.row{key = "find", gap = 7, search(st, true), ui.button{key = "choose", icon = "chevron_down", label = traced and traced.name or "All tools · counts", h = 32, bg = "pop", border = "line", on_press = ui.intent("track")}},
-			st.choosing and ui.scroll{key = "choices", h = 145, ui.menu{key = "options", table.unpack(choices)}},
-			pages > 1 and ui.row{key = "workspace-pages", align = "center", gap = 5, wrap = true,
+			selected and kit.icon_button{key = "inspect", label = "Toggle workspace details", icon = "sidebar_right", selected = show, on_press = toggle} or false},
+		ui.row{key = "tabs", gap = 4, pad = {4, 12}, wrap = true, table.unpack(tabs)}, ui.separator{key = "line"},
+		N(ui.column, {key = "body", grow = 1, pad = compact and 8 or 16, gap = 8},
+			ui.text{key = "hint", "Compare enabled tools or choose a tool to trace overrides.", tone = "secondary", wrap = true},
+			kit.toolbar{key = "find", label = "Find and trace", search(st, true), kit.button{key = "choose", icon = "chevron_down", label = traced and traced.name or "All tools · counts", clip = true, max_w = 160, on_press = ui.intent("track")}},
+			st.choosing and ui.scroll{key = "choices", max_h = 160, kit.menu{key = "options", label = "Trace tool", on_toggle = ui.intent("track"), table.unpack(choices)}},
+			pages > 1 and ui.row{key = "workspace-pages", align = "center", gap = 4, wrap = true,
 				ui.text{key = "page", page .. " / " .. pages, tone = "secondary", w = "grow"},
 				turn("first", "First", 1), turn("previous", "Previous", page - 1), turn("next", "Next", page + 1), turn("last", "Last", pages)},
-			ui.scroll{key = "matrix", grow = 1, gap = 1, matrix_row(), #rows == 0 and ui.text{key = "empty", "No matching workspaces", tone = "muted"} or false, table.unpack(rows)}))
+			ui.scroll{key = "matrix", grow = 1, gap = 1, kit.section{key = "labels", label = "Workspaces", count = #spaces},
+				#rows == 0 and kit.feedback{key = "empty", label = "No matching workspaces", kind = "no_matches", action = kit.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}} or false, table.unpack(rows)}))
 	if compact and show then return inspector(selected) end
 	return N(ui.row, {key = "inventory-body", grow = 1}, main, show and ui.separator{key = "divider"}, show and inspector(selected))
 end
@@ -353,13 +333,13 @@ local function filters(p, st)
 	for _, k in ipairs(KINDS) do kinds[#kinds + 1] = chip("kind:" .. k, KIND_NAMES[k], st.kind == k, ui.intent("kind", {kind = k})) end
 	local scopes, hs = {}, {chip("harness:all", "Any harness", st.harness == "", ui.intent("harness", {id = ""}))}
 	for _, a in ipairs(p.adapters) do hs[#hs + 1] = chip("harness:" .. a.id, a.name, st.harness == a.id, ui.intent("harness", {id = a.id})) end
-	for i, k in ipairs(FILTERS) do scopes[#scopes + 1] = ui.menu_item{key = "filter:" .. i, label = k, selected = st.show == k, on_press = ui.intent("show", {name = k})} end
+	for i, k in ipairs(FILTERS) do scopes[#scopes + 1] = kit.menu_item{key = "filter:" .. i, label = k, selected = st.show == k, on_press = ui.intent("show", {name = k})} end
 	return ui.column{key = "filters", gap = 8,
-		ui.row{key = "kinds", gap = 3, wrap = true, role = "tablist", table.unpack(kinds)},
-		ui.row{key = "query", gap = 7, search(st, false),
-			ui.button{key = "show", label = st.show, icon = "chevron_down", bg = "pop", border = "line", h = 32, on_press = ui.intent("show")}},
-		st.open and ui.menu{key = "scopes", table.unpack(scopes)} or false,
-		(not p.settings or st.open) and ui.row{key = "harnesses", gap = 3, wrap = true, table.unpack(hs)} or false}
+		kit.toolbar{key = "query", label = "Search and filter tools", search(st, false),
+			kit.button{key = "show", label = "Filters · " .. st.show .. (st.harness ~= "" and " · " .. st.harness or ""), icon = st.open and "chevron_down" or "chevron_right", on_press = ui.intent("show")}},
+		st.open and kit.toolbar{key = "harnesses", label = "Harness", table.unpack(hs)} or false,
+		st.open and ui.scroll{key = "status_choices", max_h = 160, kit.menu{key = "scopes", label = "Tool status", on_toggle = ui.intent("show"), table.unpack(scopes)}} or false,
+		ui.scroll{key = "categories", axis = "x", min_h = 32, ui.row{key = "kinds", gap = 4, label = "Tool kind", table.unpack(kinds)}}}
 end
 
 local function matches(p, st, t, project)
@@ -380,23 +360,25 @@ end
 local function master(p, st, t, project, active)
 	local r = (project or p.settings) and t.here or t.global or {}
 	local pick = ui.intent("select", {id = t.id})
-	return N(ui.column, {key = "tool:" .. t.id, gap = 4, pad = p.settings and {11, 8} or 8, radius = "radius.md", selected = active, bg = active and "sel" or nil, on_press = pick},
-		ui.row{key = "head", gap = 6, align = "center", on_press = pick,
-			ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "hi"},
-			ui.column{key = "title", gap = 3, w = "grow",
-				ui.text{key = "name", t.name, weight = "semibold", clip = true},
-				ui.text{key = "scope", (KIND_NAMES[t.kind] or t.kind) .. " · " .. (t["local"] and "Project" or "Global"), tone = "secondary"}},
-			p.settings and ui.text{key = "indicator", not r.on and t.global and "Off" or t.locked and "Locked" or "", tone = t.locked and "done" or "muted"}
-			or ui.button{key = "select", label = "›", w = 24, on_press = pick}},
-		not p.settings and N(ui.row, {key = "status", gap = 4, wrap = true},
-			ui.badge{key = "source", r.source or "", tone = "muted"},
-			project and ui.badge{key = "runtime", RUNTIME_NAMES[r.runtime] or r.runtime or "", tone = RUNTIME_TONES[r.runtime] or "muted"},
-			ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})}),
-		not p.settings and controls(p, t, project))
+	return N(ui.column, {key = "tool:" .. t.id, w = "grow", gap = 4, pad = 8, radius = "radius.md", selected = active, bg = active and "sel" or nil, on_press = pick},
+		ui.row{key = "head", gap = 8, align = "center",
+			ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "text_secondary"},
+			ui.column{key = "title", gap = 4, w = "grow",
+				ui.text{key = "name", t.name, weight = "medium", clip = true},
+				ui.text{key = "scope", (KIND_NAMES[t.kind] or t.kind) .. " · " .. (t["local"] and "Project" or "Global"), tone = "secondary", wrap = true}},
+			t.locked and ui.badge{key = "locked", "Locked", tone = "secondary"} or not r.on and t.global and ui.text{key = "indicator", "Off", tone = "secondary"} or false},
+		project and ui.row{key = "status", gap = 8, wrap = true,
+			ui.text{key = "source", r.source or "Not reported", tone = "secondary"},
+			ui.text{key = "runtime", RUNTIME_NAMES[r.runtime] or r.runtime or "Not verified", tone = RUNTIME_TONES[r.runtime] or "secondary", wrap = true}},
+		not project and not p.settings and controls(p, t))
 end
 
 local function detail(p, st, t, compact)
-	if not t then return ui.text{key = "empty", "No tools match", tone = "muted"} end
+	if not t then
+		local filtered = st.query ~= "" or st.kind ~= "all" or st.show ~= "Available" or st.harness ~= ""
+		return kit.feedback{key = "empty", kind = filtered and "no_matches" or "empty", label = filtered and "No matching tools" or "No tools yet",
+			action = filtered and kit.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")} or nil}
+	end
 	local g, r = t.global or {}, t.here or t.global or {}
 	local source = t.origin or ""
 	local shared = t.id == "instruction:shared"
@@ -408,12 +390,12 @@ local function detail(p, st, t, compact)
 	-- or an editor with this exact path can supply an inline buffer.
 	local file = shared and p.shared or nil
 	if edit and st.edit == path and file and (file.doc or 0) > 0 then
-		return ui.column{key = "detail", grow = 1, gap = 8, pad = 10,
-			ui.row{key = "bar", gap = 6, align = "center",
+		return ui.column{key = "detail", grow = 1, gap = 8, pad = 12,
+			ui.row{key = "bar", gap = 8, align = "center",
 				ui.text{key = "name", t.name, w = "grow", weight = "semibold"},
 				ui.badge{key = "dirty", file.dirty and "Unsaved" or "Saved", tone = file.dirty and "waiting" or "done"},
-				ui.button{key = "save", label = "Save ⌘S", disabled = not file.dirty, on_press = deck.act("doc_save", {doc_id = file.doc})},
-				ui.button{key = "done", label = "Done", on_press = ui.intent("edit")}},
+				kit.button{key = "save", label = "Save ⌘S", disabled = not file.dirty, on_press = deck.act("doc_save", {doc_id = file.doc})},
+				kit.button{key = "done", label = "Done", on_press = ui.intent("edit")}},
 			ui.surface{key = "editor", kind = "editor", view = "doc:" .. file.doc, grow = 1, min_h = 140}}
 	end
 	local modes = {}
@@ -421,12 +403,12 @@ local function detail(p, st, t, compact)
 		for _, label in ipairs({"Inherit", "On", "Off"}) do
 			local mode = label:lower()
 			local active = (r.workspace or "inherit") == mode
-			modes[#modes + 1] = ui.button{key = mode, label = label, w = "grow", h = 27, disabled = not p.manage, selected = active, bg = active and "sel" or "bg_field",
+			modes[#modes + 1] = kit.button{key = mode, label = label, w = "grow", dense = true, disabled = not p.manage, selected = active, bg = active and "sel" or "bg_field",
 				on_press = act(p.project.id, t.id, mode)}
 		end
 	end
 	local function pair(key, label, value)
-		return ui.row{key = key, gap = 6, ui.text{key = "label", label, tone = "muted", w = "grow"}, ui.text{key = "value", value, weight = "medium", wrap = true}}
+		return kit.key_value{key = key, label = label, value = value, stacked = compact}
 	end
 	local desc = (r.reason or "") ~= "" and r.reason or (r.next_action or "")
 	if (x.description or "") ~= "" then desc = x.description end
@@ -444,63 +426,62 @@ local function detail(p, st, t, compact)
 		if projects == "" then projects = x.scope == "project" and (x.project_cwd or "This project") or "All projects" end
 		local model = (x.model or "") ~= "" and x.model or "Inherit"
 		local thinking = (x.thinking or "") ~= "" and x.thinking or "Inherit"
-		profile = N(ui.column, {key = "host", w = "100%", gap = 6},
+		profile = N(ui.column, {key = "host", w = "100%", gap = 8},
 			ui.text{key = "role", "Role: " .. role .. ((x.mode or "") ~= "" and "  ·  Mode: " .. x.mode or ""), wrap = true},
 			ui.text{key = "model-info", "Model: " .. model .. (p.local_user and "  ·  Thinking: " .. thinking or ""), wrap = true},
 			p.local_user and ui.text{key = "sharing-harnesses", "Harnesses: " .. (harnesses ~= "" and harnesses or "All harnesses"), wrap = true},
 			p.local_user and ui.text{key = "sharing-projects", "Projects: " .. projects, wrap = true},
-			p.local_user and x.lines and x.estimated_tokens and ui.text{key = "size", x.lines .. " lines  ·  ~" .. x.estimated_tokens .. " tokens", tone = "muted"})
+			p.local_user and x.lines and x.estimated_tokens and ui.text{key = "size", x.lines .. " lines  ·  ~" .. x.estimated_tokens .. " tokens", tone = "secondary"})
 	end
 	local can_global = p.settings and t.global and not t["local"] and g.source ~= "missing" and g.source ~= "unsupported" and g.source ~= "external" and not native_global(p, t, g)
 	local verb = g.on and "Disable globally" or "Enable globally"
 	local confirm = p.manage and can_global and st.confirm == t.id and st.default == g.on
-	local actions = N(ui.row, {key = "actions", gap = 7, wrap = true},
-		edit and ui.button{key = "edit", label = crew and "Edit prompt & sharing" or skill and "Edit skill & sharing" or "Edit here →", h = 30, pad = {0, 9}, bg = "hi", fg = "text_on_accent",
+	local actions = N(ui.row, {key = "actions", gap = 8, wrap = true},
+		edit and kit.button{key = "edit", label = crew and "Edit prompt & sharing" or skill and "Edit skill & sharing" or "Edit here →",  intent = "primary",
 			on_press = shared and ui.intent("edit", {path = path, open = (file.doc or 0) == 0}) or ui.intent("source", {path = path, kind = t.kind})},
-		reset and ui.button{key = "reset", label = resetting and "Confirm reset" or "Reset to default…",
+		reset and kit.button{key = "reset", label = resetting and "Confirm reset" or "Reset to default…",
 			on_press = resetting and ui.intent("reset", {args = {role = role, scope = x.scope, project_cwd = x.project_cwd, reset = true, expected_hash = x.hash, expected_path = path}})
 				or ui.intent("reset", {path = path, hash = x.hash})},
-		resetting and ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("reset")},
-		can_global and ui.button{key = "default", label = verb .. "…", disabled = not p.manage, h = 30, pad = {0, 9}, border = "line", bg = "pop",
+		resetting and kit.button{key = "cancel", label = "Cancel", on_press = ui.intent("reset")},
+		can_global and kit.button{key = "default", label = verb .. "…", disabled = not p.manage,  border = "border", bg = "pop",
 			on_press = ui.intent("confirm", {id = t.id, current = g.on})},
-		t.global and ui.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})})
+		t.global and kit.button{key = "trace", label = "Trace", on_press = ui.intent("trace", {id = t.id})})
 	return N(ui.scroll, {key = "detail", w = compact and "grow" or "60%", h = "grow", gap = 12, pad = 16, bg = "bg_panel"},
-		ui.row{key = "head", gap = 6, align = "center",
-			ui.row{key = "glyph", w = 30, h = 30, align = "center", justify = "center", radius = "radius.md", bg = "atlas_bg",
-				ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "purple"}},
-			ui.text{key = "kind", (KIND_NAMES[t.kind] or t.kind):upper(), tone = "muted", w = "grow"},
+		ui.row{key = "head", gap = 8, align = "center",
+			ui.row{key = "glyph", w = 30,  align = "center", justify = "center", radius = "radius.md", bg = "bg_elevated",
+				ui.icon{key = "icon", name = KIND_ICONS[t.kind] or "deck", fg = "text_secondary"}},
+			ui.text{key = "kind", (KIND_NAMES[t.kind] or t.kind):upper(), tone = "secondary", w = "grow"},
 			ui.text{key = "state", crew and not t.global and "Profile" or (r.on or not t.global) and "Enabled" or "Disabled", tone = (r.on or not t.global) and "done" or "muted"}},
-		ui.text{key = "name", t.name, role = "heading", weight = "bold", wrap = true},
+		ui.text{key = "name", t.name, role = "heading", weight = "semibold", wrap = true},
 		crew and actions,
 		resetting and ui.text{key = "impact", "Replace the custom prompt and settings with the built-in defaults?", tone = "waiting", wrap = true},
-		not p.manage and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "muted", wrap = true},
+		not p.manage and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true},
 		crew and role and p.local_user and not edit and ui.text{key = "missing", "Set a main folder to edit this profile.", tone = "waiting", wrap = true},
 		ui.text{key = "description", desc, w = "100%", tone = "secondary", wrap = true},
-		N(ui.column, {key = "scope-card", w = "100%", gap = 9, pad = 13, bg = "selected", border = "line", radius = "radius.md"},
+		N(kit.card, {key = "scope-card", w = "100%"},
 			pair("defined", "Defined in", t["local"] and "Project" or "Global"), profile or not crew and pair("host", "Host", host),
 			skill and p.local_user and ui.text{key = "sharing-projects", "Projects: " .. (x.scope_invalid and "Scope unreadable" or #(x.projects or {}) > 0 and table.concat(x.projects, ", ") or "All projects"), wrap = true},
-			ui.text{key = "file-label", crew and "Source" or "Source file", tone = "muted"},
-			ui.text{key = "file", (path or "") ~= "" and path:gsub("^/Users/[^/]+/", "~/") or x.builtin and "Built-in" or (source ~= "" and source or t.id), w = "100%", fg = "hi", wrap = true},
+			ui.text{key = "file-label", crew and "Source" or "Source file", tone = "secondary"},
+			ui.text{key = "file", (path or "") ~= "" and path:gsub("^/Users/[^/]+/", "~/") or x.builtin and "Built-in" or (source ~= "" and source or t.id), w = "100%", fg = "accent", wrap = true},
 			t.global and not t["local"] and pair("global-default", "Global default", g.on and "On" or "Off"),
 			p.project and t.here and ui.text{key = "project", "Project · " .. p.project.label .. " · " .. (r.source or ""), tone = "secondary", wrap = true},
 			#modes > 0 and ui.row{key = "activation", pad = 3, bg = "bg_field", radius = "radius.md", table.unpack(modes)}),
-		edit and t.kind == "skills" and x.version and ui.row{key = "protection", gap = 5, align = "center",
+		edit and t.kind == "skills" and x.version and ui.row{key = "protection", gap = 4, align = "center",
 			ui.text{key = "label", "Global · Protect from Atlas edits", w = "grow", wrap = true},
-			ui.button{key = "lock", label = t.locked and "Locked" or "Unlocked", bg = "pop", border = "line",
+			kit.button{key = "lock", label = t.locked and "Locked" or "Unlocked", intent = "secondary",
 				on_press = deck.act("skill_write", {op = "update", name = x.name, expected_version = x.version, locked = not t.locked, unlock = t.locked == true})}},
-		edit and crew and ui.row{key = "profile-model", gap = 6, align = "center",
+		edit and crew and ui.row{key = "profile-model", gap = 8, align = "center",
 			ui.field{key = "model", value = st.model_path == path and st.model or x.model or "", w = "grow", placeholder = "Model · Inherit", bg = "bg_field",
 				on_change = ui.intent("model", {path = path, hash = x.hash})},
-			ui.button{key = "model-save", label = "Save model", disabled = st.model_path ~= path,
+			kit.button{key = "model-save", label = "Save model", disabled = st.model_path ~= path,
 				on_press = deck.act("subagent_profile_set", {role = role, scope = x.scope, project_cwd = x.project_cwd, expected_path = path,
 					expected_hash = st.model_hash, model = st.model or ""})}},
-		not can_global and controls(p, t),
+		not can_global and (p.settings or st.scope == "project" and p.project) and controls(p, t),
 		not crew and actions,
-		confirm and ui.dialog{key = "global-confirm", modal = true, label = verb, w = 450, pad = 16, gap = 12, on_toggle = ui.intent("confirm"),
-			ui.text{key = "title", verb .. "?", weight = "bold"},
+		confirm and kit.dialog{key = "global-confirm", label = verb .. "?", w = 450, on_toggle = ui.intent("confirm"),
 			ui.text{key = "impact", "Change the default for " .. t.name .. " in all workspaces, including new ones. Explicit overrides stay as they are.", wrap = true},
-			ui.row{key = "confirm-actions", gap = 7, justify = "end", ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("confirm")},
-				ui.button{key = "apply", label = verb, bg = "hi", fg = "text_on_accent", on_press = ui.intent("confirm", {apply = t.id, current = g.on})}}},
+			kit.toolbar{key = "confirm-actions", label = "Change default", justify = "end", kit.button{key = "cancel", label = "Cancel", on_press = ui.intent("confirm")},
+				kit.button{key = "apply", label = verb, intent = "primary", on_press = ui.intent("confirm", {apply = t.id, current = g.on})}}},
 		st.trace == t.id and trace(p, st))
 end
 
@@ -516,26 +497,26 @@ local function body(p, st, compact)
 	for _, t in ipairs(items) do rows[#rows + 1] = master(p, st, t, project, t == selected) end
 	local undo = p.undo.area == "tools" and (p.undo.change_id or 0) > 0
 	local grid = compact and ui.column or ui.row
-	return N(ui.column, {key = "tools", gap = 10, pad = p.settings and 0 or 10, grow = 1, role = "region", label = "Tool library"},
-		N(ui.row, {key = "head", gap = 6, align = "center", wrap = compact},
-			ui.column{key = "heading", w = "grow", gap = 3,
-				ui.text{key = "title", "Tool library", role = "heading", weight = "bold"},
-				ui.text{key = "subtitle", "Shared settings · " .. (p.project and "Global + " .. p.project.label or "Global"), tone = "muted"}},
-			undo and ui.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
-			ui.button{key = "inventory", label = "All workspace tools", on_press = ui.intent("overview")},
-			ui.button{key = "new", disabled = not p.local_user, icon = "plus", label = st.new and "Cancel" or "New", bg = "pop", border = "line", h = 30, pad = {0, 10}, on_press = ui.intent("new", {crew = st.kind == "subagents"})}),
-		not p.settings and N(ui.row, {key = "scope", gap = 5, wrap = true},
+	return N(ui.column, {key = "tools", gap = 8, pad = p.settings and 0 or 16, grow = 1, role = "region", label = "Tool library"},
+		N(kit.toolbar, {key = "head", label = "Tool actions", min_h = 48},
+			ui.column{key = "heading", w = "grow", gap = 4,
+				kit.title{key = "title", label = project and "Project tools" or "Tool library"},
+				ui.text{key = "subtitle", project and p.project.label or "Shared settings · Global", tone = "secondary", wrap = true}},
+			undo and kit.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
+			kit.button{key = "inventory", label = "All workspace tools", on_press = ui.intent("overview")},
+			kit.button{key = "new", disabled = not p.local_user, icon = "plus", label = st.new and "Cancel" or "New…",  on_press = ui.intent("new", {crew = st.kind == "subagents"})}),
+		not p.settings and N(kit.toolbar, {key = "scope", label = "Library scope"},
 			p.project and chip("project", "Workspace", project ~= nil, ui.intent("scope", {scope = "project"})),
 			chip("global", "Library", not project, ui.intent("scope", {scope = "global"})),
-			project and ui.button{key = "all", label = st.all and "Enabled only" or "Add from library…", on_press = ui.intent("all")},
-			not compact and ui.button{key = "compare", label = st.compare and "Hide comparison" or "Compare workspaces", on_press = ui.intent("compare")}),
-		(p.error or "") ~= "" and ui.text{key = "error", p.error, tone = "error", wrap = true},
+			project and kit.button{key = "all", label = st.all and "Enabled only" or "Add from library…", on_press = ui.intent("all")},
+			not compact and kit.button{key = "compare", label = st.compare and "Hide comparison" or "Compare workspaces", on_press = ui.intent("compare")}),
+		(p.error or "") ~= "" and kit.feedback{key = "error", label = "Couldn’t load tools", detail = p.error, kind = "error"},
 		filters(p, st), st.compare and not compact and compare(p),
-		grid{key = "asset-grid", grow = 1, border = "line", radius = "radius.md", bg = "rail",
-			ui.scroll{key = "list", w = not compact and "40%" or nil, h = compact and "40%" or "grow", gap = 2, pad = 7, role = "list",
-				ui.text{key = "count", #rows .. " RESULTS", tone = "muted", pad = 6}, table.unpack(rows)},
+		grid{key = "asset-grid", grow = 1, border = "border", radius = "radius.md", bg = "bg_sidebar",
+			ui.scroll{key = "list", w = not compact and "40%" or nil, h = compact and "40%" or "grow", gap = 2, pad = 8, role = "list",
+				ui.text{key = "count", #rows .. " results", tone = "secondary", pad = 8}, table.unpack(rows)},
 			ui.separator{key = "divider"},
-			st.new and ui.scroll{key = "new-form", grow = 1, pad = 10, gap = 8,
+			st.new and ui.scroll{key = "new-form", grow = 1, pad = 12, gap = 8,
 				ui.row{key = "create-kind", gap = 4,
 					chip("create-skill", "New skill", not st.crew, ui.intent("create", {crew = false})),
 					chip("create-agent", "New profile", st.crew, ui.intent("create", {crew = true}))},
@@ -554,7 +535,9 @@ return ui.component{
 		local fw = (v.status or {}).focus_widget
 		local settings = fw == "settings" or fw == "settings_tools"
 		local project = type(t.project) == "table" and t.project or nil
-		local local_user = (v.client or {}).platform == "macos"
+		local client = v.client or {}
+		local local_user = (client.caps or {}).local_window
+		if local_user == nil then local_user = client.platform == "macos" end
 		for _, r in ipairs(s.items or {}) do
 			if (r.ext or "") ~= "" and type(r.value) == "boolean" then exts[r.ext] = r.value end
 		end
@@ -586,6 +569,10 @@ return ui.component{
 		return body(p, st, ctx.profile == "compact")
 	end,
 	intents = {
+		clear = function(st)
+			st.kind, st.harness, st.query, st.show, st.open = "all", "", "", "Available", false
+			st.workspace_query, st.workspace_page, st.filter = "", 1, "All"
+		end,
 		search = function(st, a) if a.overview then st.workspace_query, st.workspace_page = a.value or "", 1 else st.query = a.value or "" end end,
 		scope = function(st, a) st.scope = a.scope end,
 		kind = function(st, a) st.kind, st.query, st.new = a.kind, "", false end,

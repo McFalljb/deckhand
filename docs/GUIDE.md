@@ -2536,7 +2536,7 @@ before choosing **Run checks**: the temporary checkout is not a sandbox.
 
 **Tool library** in the Bridge opens the same library as **Settings → Tool library**.
 On this Mac, select **Skills** or **Crew**, choose a managed skill or agent profile and use
-**Edit here →** for a skill or **Edit prompt & sharing** for Crew. The file opens on the right
+**Edit skill & sharing** for a managed skill or **Edit prompt & sharing** for Crew. The file opens on the right
 inside Settings. **Preview** switches between Markdown and source. **Save** (⌘S) keeps the file
 open. **Back to Tool library** (or **Skills** or **Crew**) returns to the selected item; **Done**
 closes Settings. Either asks before discarding a draft. If a file cannot be read, **Retry**
@@ -2544,6 +2544,10 @@ reads the same file again. Any previous successful read is shown read-only. If t
 resolve that change and reopen the tool rather than overwriting it. Large files open in the full
 editor. Editing a shared definition affects everyone using it; to change just one workspace,
 open **All workspace tools**, select the workspace, and choose **Manage tools** instead.
+
+In **Project tools**, select a tool and choose **Inherit**, **On** or **Off** in its details.
+**Filters** includes harness and status choices. Use **Clear filters** after an empty search.
+**All workspace tools** lists enabled counts by kind; choose a tool to trace its source.
 
 For Crew, **Prompt** edits the instructions without replacing the profile’s configuration.
 **Profile** sets the description, model, thinking, mode, tools, skills and MCP servers.

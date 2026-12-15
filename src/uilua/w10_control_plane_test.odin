@@ -669,12 +669,14 @@ w10_tool_library :: proc(t: ^testing.T) {
 	testing.expect(t, find_in(tr, "tool:mcp:claude:github", "controls") == 0, "an externally managed tool has no toggle")
 	testing.expect(t, find_in(tr, "tool:mod:compact", "locked") != 0, "a locked tool says so")
 	// Add here
-	press(t, &h, 0, find_in(tr, "tool:extension:guardrails", "add"), "add")
+	press(t, &h, 0, first_key(tr, "tool:extension:guardrails"), "select guardrails")
+	press(t, &h, 0, find_in(tr, "activation", "on"), "add")
 	testing.expectf(t, effect_has(&h, `"action":"catalog_set_activation"`, `"mode":"on"`, `"project_id":1`, `"tool_id":"extension:guardrails"`), "add: %v", h.effects[:])
-	press(t, &h, 0, find_in(&h.profiles[0].tree, "tool:skill:review", "inherit"), "inherit")
+	press(t, &h, 0, first_key(tr, "tool:skill:review"), "select review")
+	press(t, &h, 0, find_in(tr, "activation", "inherit"), "inherit")
 	testing.expect(t, effect_has(&h, `"mode":"inherit"`, `"tool_id":"skill:review"`), "inherit")
 	// Trace
-	press(t, &h, 0, find_in(&h.profiles[0].tree, "tool:skill:review", "trace"), "trace")
+	press(t, &h, 0, find_in(&h.profiles[0].tree, "actions", "trace"), "trace")
 	tr = &h.profiles[0].tree
 	testing.expect(t, find_in(tr, "trace", "global") != 0 && find_in(tr, "trace", "here") != 0, "the trace shows both resolutions")
 	testing.expect(t, len(keyed(tr, "step:2")) >= 2, "with their steps")
@@ -699,6 +701,7 @@ w10_tool_library :: proc(t: ^testing.T) {
 	press(t, &h, 0, find_in(tr, "tool:prompt:fix", "default"), "default", "toggle")
 	testing.expect(t, effect_has(&h, `"project_id":0`, `"tool_id":"prompt:fix"`, `"mode":"on"`), "a global default")
 	// a harness filter: what that harness can turn on (claude: skills only of these)
+	press(t, &h, 0, first_key(tr, "show"), "filters")
 	press(t, &h, 0, find_in(&h.profiles[0].tree, "harnesses", "harness:claude"), "harness")
 	tr = &h.profiles[0].tree
 	testing.expect(t, first_key(tr, "tool:skill:review") != 0 && first_key(tr, "tool:extension:guardrails") == 0, "claude: skills, not pi extensions")
@@ -725,7 +728,7 @@ w10_tools_extension_switch_is_this_mac_only :: proc(t: ^testing.T) {
 			testing.expectf(t, sw != 0 && tr.nodes[sw].kind == .Toggle, "%s: the extension's switch", platform)
 			web := platform == "web"
 			if sw != 0 do testing.expectf(t, (.Disabled in tr.nodes[sw].flags) == web, "%s: disabled only from a browser", platform)
-			testing.expectf(t, has(texts_in(tr, "tool:extension:guardrails", "here"), "At your Mac") == web, "%s: the hint only from a browser", platform)
+			testing.expectf(t, has(texts_in(tr, "tool:extension:guardrails", "here"), "At your Mac · Deckhand host") == web, "%s: the hint only from a browser", platform)
 			// a catalog default (not User_Here) stays on in both
 			other := find_in(tr, "tool:prompt:fix", "default")
 			testing.expectf(t, other != 0 && .Disabled not_in tr.nodes[other].flags, "%s: a catalog default is not this Mac only", platform)

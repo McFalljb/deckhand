@@ -70,6 +70,10 @@ test("the binary's bytes: every ui.full and ui.patch decodes and re-encodes exac
     assert.equal(encodeFull(r.value), full, `${profile}: ui.full byte for byte`);
     assert.equal(uiirCheck(r.value), "");
     assert.equal(r.value.profile, profile);
+    assert.equal(byKey(r.value, "modes")[0]?.sem.label, "Project tabs", profile);
+    for (const [key, label] of Object.entries({ sessions: "Session", ide: "IDE", jobs: "Jobs", tools: "Tools", settings: "Settings" })) {
+      assert.equal(byKey(r.value, `mode:${key}`)[0]?.sem.label.split(" ")[0], label, `${profile}: ${key}`);
+    }
     assert.ok(patches.length >= 1, `${profile}: a patch`);
     for (const p of patches) {
       const d = decodePatchText(p);

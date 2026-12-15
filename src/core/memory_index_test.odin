@@ -1248,6 +1248,11 @@ memory_index_async_auto_sync_and_caches :: proc(t: ^testing.T) {
 		}
 		mem_wait(t)
 		testing.expect(t, count_tbl(db_path, "sources") == 3 && count_tbl(db_path, "session_stats") == 3)
+		testing.expect_value(t, count_tbl(db_path, "tool_calls"), 0)
+		testing.expect(t, tk_write(fmt.tprintf("%s/memory/papercuts/tool.md", h.notes), "# Tool\nretainedpapercutcanary\n"))
+		mem_rebuild(t, ui, false)
+		mem_hits(t, {query = "retainedpapercutcanary"}, ui, 1)
+		_ = os.remove(fmt.tprintf("%s/memory/papercuts/tool.md", h.notes))
 		memory_sync_tick()
 		ls := run_command(Proposal_List{}, ui)
 		testing.expect(t, ls.ok && json_path(ls.data, "count") == "0")
@@ -1312,7 +1317,7 @@ memory_index_async_auto_sync_and_caches :: proc(t: ^testing.T) {
 @(test)
 memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 	testing.cleanup(t, proc(_: rawptr) {free_all(context.temp_allocator)}, nil)
-	// A. Prospective tool_fact_start_ms, frozen V1 0x54c1 wire value, no string leaks, expiry prune & downgrade column drops.
+	// Existing tool telemetry survives refresh, rebuild, source removal and downgrade column repair.
 	{
 		context.allocator = runtime.heap_allocator()
 		env := tc_env_setup(t, "facts")
@@ -1325,7 +1330,7 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 		if _, ok := mem_sync(t, 1); !ok do return
 		if raw, err := sq.open_readwrite(memory_db_path()); testing.expect(t, err == "") {
 			testing.expect_value(t, tc_q_int(raw, "SELECT tool_calls_ver FROM sources"), i64(TOOL_CALLS_SCHEMA_VER))
-			testing.expect_value(t, sq.exec(raw, `ALTER TABLE tool_calls DROP COLUMN fact_bits; ALTER TABLE tool_calls DROP COLUMN fact_ver; DELETE FROM meta WHERE key = 'tool_fact_start_ms'; UPDATE tool_calls SET id = 1234;`), "")
+			testing.expect_value(t, sq.exec(raw, `ALTER TABLE tool_calls DROP COLUMN fact_bits; ALTER TABLE tool_calls DROP COLUMN fact_ver; DELETE FROM meta WHERE key = 'tool_fact_start_ms'; INSERT INTO tool_calls(id,source_id,ts_ms) SELECT 1234,source_id,1 FROM sources; INSERT INTO tool_strings(val) VALUES ('legacy');`), "")
 			sq.close(raw)
 		}
 		db := mem_db(t)
@@ -1345,14 +1350,13 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 		for full in ([]bool{false, true}) {
 			if full { if _, ok := mem_sync(t, 2, full = true); !ok do return }
 			testing.expect(t, tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'") == activation &&
-				tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=0 AND fact_bits=0") == 1 &&
-				tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=1 AND typeof(fact_bits)='integer'") == 2 &&
-				tc_q_int(db, "SELECT fact_bits FROM tool_calls JOIN tool_strings ON tool_id=tool_strings.id WHERE val='read' AND fact_ver=1") == 0x54c1 &&
-				tc_q_int(db, "SELECT COUNT(*) FROM tool_strings WHERE val LIKE '%canary%' OR val LIKE '%Guard_Event%' OR val LIKE '%Validation_Refusal%' OR val LIKE '%Policy_Denial%'") == 0 &&
+			tc_q_int(db, "SELECT COUNT(*) FROM tool_calls") == 1 &&
+			tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE id=1234 AND fact_ver=0 AND fact_bits=0") == 1 &&
+			tc_q_int(db, "SELECT COUNT(*) FROM tool_strings WHERE val='legacy'") == 1 &&
+			tc_q_int(db, "SELECT COUNT(*) FROM tool_strings") == 1 &&
+			tc_q_int(db, "SELECT SUM(tool_calls) FROM session_stats") == 3 &&
 				tc_q_int(db, "SELECT COUNT(*) FROM pragma_table_info('tool_calls') WHERE type != 'INTEGER'") == 0)
 		}
-		pruned, perr := memory_prune_expired_tool_calls(db, activation/1000 + 181*86400)
-		testing.expect(t, perr == "" && pruned == 3 && tc_q_int(db, "SELECT COUNT(*) FROM tool_calls") == 0 && memory_index_db_check(db) == "")
 		_ = os.remove(old_path); _ = os.remove(new_path)
 		if _, ok := mem_sync(t, 0); !ok do return
 
@@ -1367,7 +1371,7 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 				`{{"type":"message","message":{{"role":"assistant","timestamp":%d,"content":[{{"type":"toolCall","id":"r","name":"read","arguments":{{"path":"x"}}}}]}}}}`+"\n"+
 				`{{"type":"message","message":{{"role":"toolResult","timestamp":%d,"toolCallId":"r","isError":false}}}}`+"\n", env.proj, activation, activation)))
 			if _, ok := mem_sync(t, 1); !ok do return
-			testing.expect(t, tc_q_int(db, "SELECT value FROM meta WHERE key = 'tool_fact_start_ms'") == activation && tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE fact_ver=1 AND fact_bits>0") == 1)
+			testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM tool_calls WHERE id=1234 AND ts_ms=1"), 1)
 			testing.expect(t, os.remove(file) == nil)
 			if stats, ok := mem_sync(t, 0); !ok || !testing.expect_value(t, stats.docs, 0) do return
 		}
@@ -1407,9 +1411,8 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 			return strings.concatenate({r.data[:s], r.data[s+1+e:]}, context.temp_allocator), true
 		}
 		calls :: proc(t: ^testing.T, db: ^sq.DB) -> (string, bool) {
-			st, err := sq.prepare(db, `SELECT count(*), sum(fact_ver > 0 AND fact_bits != 0),
-				json_group_array(json_array(s.session_id, ts_ms, call_id_hash, is_bridge_id, m.val, t.val, o.val, arg_hash, is_error, is_benign_err, e.val, duration_ms, dur_reliable, retry_pos, turn_idx, is_polling, fact_ver, fact_bits) ORDER BY s.session_id)
-				FROM tool_calls c LEFT JOIN sources s USING(source_id) LEFT JOIN tool_strings m ON m.id=c.model_id LEFT JOIN tool_strings t ON t.id=c.tool_id LEFT JOIN tool_strings o ON o.id=c.op_id LEFT JOIN tool_strings e ON e.id=c.err_sig_id`)
+			st, err := sq.prepare(db, `SELECT count(*), sum(tool_calls),
+				json_group_array(json_array(session_id,tool_calls,max_err_streak) ORDER BY session_id) FROM session_stats`)
 			if !testing.expect(t, err == "" && st != nil) do return "", false
 			defer sq.finalize(st)
 			if !testing.expect(t, sq.step(st) == sq.ROW && sq.column_int64(st, 0) == 2 && sq.column_int64(st, 1) == 2) do return "", false
@@ -1440,7 +1443,7 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 		rows, qok := query(t, 2); tools, cok := calls(t, db)
 		if !qok || !cok do return
 
-		// 4 equivalent histories produce identical rows, tool_calls, and FTS chunk IDs.
+		// Equivalent histories produce identical rows, session statistics and FTS chunk IDs.
 		fts := mem_hits(t, {query = "quartz", role = "user", project_id = 10}, {kind = .UI}, 2)
 		mem_wait(t)
 		histories := [?]string{"unchanged", "rebuild", "reverse", "downgrade"}
@@ -1514,14 +1517,13 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 			tc_q_int(db, "SELECT COUNT(*) FROM session_stats WHERE turn_count=-1") == 1 &&
 			memory_index_db_check(db) == "")
 
+		testing.expect_value(t, sq.exec(db, "INSERT INTO tool_calls(source_id) VALUES(123)"), "")
 		faults := [?]string{
 			"DELETE FROM meta WHERE key='tool_fact_start_ms'",
 			"UPDATE sources SET size=-1",
 			"UPDATE chunks SET source_path='missing'",
 			"UPDATE session_stats SET source_path='missing' WHERE rowid=(SELECT min(rowid) FROM session_stats)",
 			"UPDATE tool_calls SET source_id=0",
-			"UPDATE tool_calls SET fact_ver=0",
-			"UPDATE tool_calls SET fact_bits=7",
 			"DELETE FROM transcript_fts",
 			"UPDATE chunks SET start_pos=0, end_pos=0 WHERE kind='transcript' AND role='user'",
 			"UPDATE chunks SET start_pos=0, end_pos=0 WHERE kind='memory'",

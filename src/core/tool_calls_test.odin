@@ -46,17 +46,17 @@ tc_env_setup :: proc(t: ^testing.T, tag: string) -> Tc_Test_Env {
 	Limits :: struct {
 		cooldown, budget: time.Duration,
 		fts, stream:      i64,
-		days, rows, per_parse, walk: int,
+		days, per_parse, walk: int,
 	}
 	old := Limits{memory_sync_cooldown, memory_sync_pass_budget, memory_max_transcript_bytes,
-		memory_max_stats_stream_bytes, tool_calls_retention_days, tool_calls_max_rows,
+		memory_max_stats_stream_bytes, tool_calls_retention_days,
 		tool_calls_max_per_parse, memory_subagent_walk_max_entries}
 	testing.cleanup(t, proc(p: rawptr) {
 		memory_sync_reset()
 		o := (^Limits)(p)
 		memory_sync_cooldown, memory_sync_pass_budget = o.cooldown, o.budget
 		memory_max_transcript_bytes, memory_max_stats_stream_bytes = o.fts, o.stream
-		tool_calls_retention_days, tool_calls_max_rows = o.days, o.rows
+		tool_calls_retention_days = o.days
 		tool_calls_max_per_parse, memory_subagent_walk_max_entries = o.per_parse, o.walk
 		free(p, runtime.heap_allocator())
 		for &s in state.open_sessions do delete(s.tabs)
@@ -119,9 +119,6 @@ tc_query :: proc(t: ^testing.T, db: ^sq.DB, want: i64, sql: string, path := "") 
 	got := tc_q_int(db, sql, path)
 	testing.expectf(t, got == want, "%s: got %d, want %d", sql, got, want)
 }
-
-@(private = "file")
-TC_FROM :: " FROM tool_calls tc JOIN sources s USING(source_id) WHERE "
 
 @(private = "file")
 tc_head :: proc(cwd, id: string, ts: i64) -> string {
@@ -1114,7 +1111,7 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	tc_query(t, db, 1, "SELECT compaction_count FROM session_stats WHERE source_path = ?1", real_parent)
 	tc_query(t, db, 1, "SELECT user_wait_gaps FROM session_stats WHERE source_path = ?1", real_parent)
 	tc_query(t, db, 45_000, "SELECT user_wait_ms FROM session_stats WHERE source_path = ?1", real_parent)
-	tc_query(t, db, 3, "SELECT COUNT(*) FROM tool_calls WHERE is_benign_err = 1 AND is_error = 0")
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_calls")
 	// Review 3 #2: benign search misses MUST still produce tool chunks & stay searchable identically to main!
 	tc_query(t, db, 1, "SELECT COUNT(*) FROM chunks WHERE source_path = ?1 AND role = 'tool' AND instr(body, 'nonexistent_aaa') > 0", real_parent)
 	r_rg_tool := run_command(Memory_Search{query = "nonexistent_aaa", role = "tool"}, ui)
@@ -1163,14 +1160,7 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	tc_query(t, db, 1, "SELECT ended_in_error FROM session_stats WHERE source_path = ?1", real_sub)
 	tc_query(t, db, 3, "SELECT max_err_streak FROM session_stats WHERE source_path = ?1", real_sub)
 
-	// Subagent tool_calls: 3 single-tool failing calls (dur_reliable=1, retry_pos 1,2,3) + 2 batch calls (dur_reliable=0)
-	tc_query(t, db, 5, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", real_sub)
-	tc_query(t, db, 3, "SELECT MAX(retry_pos)" + TC_FROM + "s.path = ?1", real_sub)
-	tc_query(t, db, 3, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1 AND tc.dur_reliable = 1", real_sub)
-	tc_query(t, db, 2, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1 AND tc.dur_reliable = 0", real_sub)
-	for elapsed, i in ([3]int{420, 500, 600}) {
-		tc_query(t, db, 1, fmt.tprintf("SELECT COUNT(*)" + TC_FROM + "s.path = ?1 AND retry_pos = %d AND dur_reliable = 1 AND duration_ms = %d", i+1, elapsed), real_sub)
-	}
+	tc_query(t, db, 5, "SELECT tool_calls FROM session_stats WHERE source_path = ?1", real_sub)
 	// Legacy isolation: memory_search and memory_sessions are completely unchanged by subagent runs.
 	r_search_sub := run_command(Memory_Search{query = "secret_sub_canary_7711"}, ui)
 	testing.expect(t, r_search_sub.ok && strings.contains(r_search_sub.data, `"total":0`), "memory_search must not return subagent chunks")
@@ -1183,100 +1173,35 @@ tool_calls_pi_nested_subagents_and_legacy_isolation :: proc(t: ^testing.T) {
 	testing.expectf(t, r_read.ok && strings.contains(r_read.data, "secret_sub_canary_7711"), "memory_read_session on subagent: ok=%v err=%s data=%s", r_read.ok, r_read.error, r_read.data)
 }
 
-@(test)
-tool_calls_read_time_bridge_dedup_predicates :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup(t, "bridge")
-	t0 := time.time_to_unix(time.now()) - 300
-	// One trace per overlap. Real and unpaired MCP calls still count. A
-	// half-overlap mirrors the session; one third dedups only the matching row.
-	traces := [?]struct{tag, tool: string, claude, pi: int}{
-		{"real", "Bash", 2, 0}, {"mcp", "mcp__custom-tools__bash", 2, 0},
-		{"rev", "mcp__custom-tools__bash", 2, 0}, {"fwd", "mcp__custom-tools__bash", 2, 2},
-		{"part", "mcp__custom-tools__bash", 3, 1}, {"half", "mcp__custom-tools__bash", 2, 1},
-	}
-	commands := [3]string{"git status", "./build.sh test", "ls"}
-	outputs := [3]string{"clean", "Command exited with code 1", "ok"}
-	cl, pi, bodies: [len(traces)]string
-	for c, i in traces {
-		cl[i] = fmt.tprintf("%s/projects/alpha/%s.jsonl", env.claude_a, c.tag)
-		pi[i] = fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-0%d-00_%s.jsonl", env.pi_agent, i, c.tag)
-		at := t0 + i64(i)*10
-		prompt := fmt.tprintf("%s_shared_tok_04", c.tag)
-		cb, pb := strings.builder_make(context.temp_allocator), strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&cb, `{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":%q}}}}`+"\n", env.proj, tc_iso_at(at), prompt)
-		fmt.sbprintf(&pb, "%s"+`{{"type":"model_change","provider":"claude-bridge","modelId":"claude-sonnet-4-5"}}`+"\n%s", tc_head(env.proj, c.tag, at), tc_user(at, prompt))
-		for j in 0 ..< c.claude {
-			id := fmt.tprintf("toolu_%s_shared_%04d", c.tag, j+1)
-			cmd, out := commands[j], outputs[j]
-			ts := at + i64(j*2+1)
-			fmt.sbprintf(&cb, TC_CLAUDE_STEP, env.proj, tc_iso_at(ts), "claude-sonnet-4-5", id, c.tool, tc_cmd(cmd),
-				env.proj, tc_iso_at(ts+1), id, j == 1, out)
-			if j < c.pi || c.tag == "rev" do strings.write_string(&pb, tc_step(ts, id, "bash", tc_cmd(cmd), out, j == 1))
-		}
-		bodies[i] = strings.to_string(pb)
-		if c.pi > 0 do testing.expect(t, tk_write(pi[i], bodies[i]))
-		testing.expect(t, tk_write(cl[i], strings.to_string(cb)))
-	}
-	mirror_sql :: "SELECT " + TOOL_CALLS_MIRROR_SESSION_PREDICATE_SQL + " FROM sources s WHERE s.path = ?1"
-	mirrors, restored := 0, 0
-	for pass in 0 ..< 3 {
-		if pass == 1 do testing.expect(t, tk_write(pi[2], bodies[2])) // Claude arrived first
-		if pass == 2 do testing.expect_value(t, os.remove(pi[3]), nil)
-		db := tc_rebuild(t, pass == 0)
-		tc_query(t, db, pass == 1 ? 19 : 17, "SELECT COUNT(*) FROM tool_calls")
-		tc_query(t, db, 13, "SELECT COUNT(*)" + TC_FROM + TOOL_CALLS_DEDUP_PREDICATE_SQL)
-		for c, i in traces {
-			overlap := c.pi
-			if c.tag == "rev" && pass >= 1 do overlap = 2
-			if c.tag == "fwd" && pass == 2 do overlap = 0
-			got := tc_q_int(db, mirror_sql, cl[i])
-			testing.expectf(t, got == (overlap*2 >= c.claude ? 1 : 0), "%s pass=%d mirror=%d", c.tag, pass, got)
-			n := tc_q_int(db, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1 AND " + TOOL_CALLS_DEDUP_PREDICATE_SQL, cl[i])
-			testing.expect_value(t, n, i64(c.claude-overlap))
-			if got == 1 do mirrors += 1
-			if c.tag == "fwd" && n == 2 do restored += 1
-		}
-		if pass == 0 {
-			r := run_command(Memory_Search{query = "fwd_shared_tok_04"}, Caller{kind = .UI})
-			testing.expect(t, r.ok && strings.contains(r.data, `"harness":"pi"`) && strings.contains(r.data, `"harness":"claude"`), r.data)
-			memory_sync_wait()
-		}
-	}
-	testing.expect(t, mirrors == 7 && restored == 1)
-}
-
-// Full scan -> overlapping tail windows. The capped case keeps 1..5 and
-// 11..17: using the timestamp of a dropped row would lose 11 and 12.
 @(private = "file")
-tc_grow :: proc(t: ^testing.T, env: Tc_Test_Env, path: string, at: i64, passes: [][2]int) {
+tc_grow :: proc(t: ^testing.T, env: Tc_Test_Env, path: string, at: i64, passes: []int) {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, tc_head(env.proj, "grow", at))
 	strings.write_string(&b, `{"type":"model_change","provider":"anthropic","modelId":"claude-sonnet-4-5"}`+"\n")
 	last := 0
 	for pass, i in passes {
-		for j in last+1 ..= pass[0] {
+		for j in last+1 ..= pass {
 			id := fmt.tprintf("toolu_long_%06d", j)
 			strings.write_string(&b, tc_step(at+i64(j*10), id, "bash", tc_cmd(fmt.tprintf("git status --step-%04d", j)), fmt.tprintf("ok %04d", j)))
 		}
-		last = pass[0]
+		last = pass
 		testing.expect_value(t, i64(strings.builder_len(b)) > memory_max_stats_stream_bytes, i > 0)
 		testing.expect(t, tk_write(path, strings.to_string(b)))
 		if i > 0 do tc_set_mtime(path, at+3560+i64(i)*10)
 		db := tc_rebuild(t, i == 0)
 		tc_query(t, db, memory_source_id_for_path(path), "SELECT source_id FROM sources WHERE path = ?1", path)
-		tc_query(t, db, i64(pass[1]), "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", path)
-		tc_query(t, db, i64(pass[1]), "SELECT COUNT(DISTINCT call_id_hash)" + TC_FROM + "s.path = ?1", path)
+		tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_calls")
+		testing.expect(t, tc_q_int(db, "SELECT tool_calls FROM session_stats") > 0)
 	}
 }
 
 @(test)
-tool_calls_long_lived_growing_session_preserves_history :: proc(t: ^testing.T) {
+tool_calls_growing_session_updates_stats_only :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := tc_env_setup(t, "long-lived")
 	memory_max_transcript_bytes, memory_max_stats_stream_bytes = 4000, 6000
 	path := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T09-00-00_long.jsonl", env.pi_agent)
-	tc_grow(t, env, path, time.time_to_unix(time.now())-3600, {{10, 10}, {17, 17}, {24, 24}, {31, 31}})
+	tc_grow(t, env, path, time.time_to_unix(time.now())-3600, {10, 17, 24, 31})
 }
 
 @(test)
@@ -1288,25 +1213,23 @@ tool_calls_review_a_integrity_edges :: proc(t: ^testing.T) {
 	t0 := now_s - 3600
 	ui := Caller{kind = .UI}
 
-	// A2: per-parse cap = 5 on a partial-scan tail holding 8 calls must NOT delete earlier kept rows!
+	// Exercise a partial scan whose tail exceeds the in-memory tracker cap.
 	memory_max_transcript_bytes = 3500
 	memory_max_stats_stream_bytes = 5000
 	tool_calls_max_per_parse = 5
 
 	pi_cap := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T09-00-00_cap.jsonl", env.pi_agent)
-	tc_grow(t, env, pi_cap, t0, {{5, 5}, {15, 10}, {17, 12}})
-	tc_query(t, tc_db(t), 2, fmt.tprintf("SELECT COUNT(*) FROM tool_calls WHERE call_id_hash IN (%d,%d)",
-		tool_calls_hash64("toolu_long_000011"), tool_calls_hash64("toolu_long_000012")))
+	tc_grow(t, env, pi_cap, t0, {5, 15, 17})
 	// Reset caps for remaining checks
 	memory_max_transcript_bytes = MEMORY_MAX_TRANSCRIPT_BYTES
 	memory_max_stats_stream_bytes = MEMORY_MAX_STATS_STREAM_BYTES
 	tool_calls_max_per_parse = TOOL_CALLS_MAX_PER_PARSE
 
-	// A-notes: transient read failure (chmod 000 on existing file) must NOT delete stored tool_calls!
+	// A transient read failure must not produce any per-call rows either.
 	_ = posix.chmod(strings.clone_to_cstring(pi_cap, context.temp_allocator), {})
 	tc_set_mtime(pi_cap, now_s - 10)
 	ro := tc_rebuild(t)
-	tc_query(t, ro, 12, "SELECT COUNT(*) FROM tool_calls")
+	tc_query(t, ro, 0, "SELECT COUNT(*) FROM tool_calls")
 	_ = posix.chmod(strings.clone_to_cstring(pi_cap, context.temp_allocator), {.IRUSR, .IWUSR})
 
 	// Refresh-path source_id: modifying an indexed transcript and calling Memory_Open exercises the
@@ -1559,7 +1482,7 @@ tool_calls_additive_v9_to_v10_migration_and_backfill :: proc(t: ^testing.T) {
 	ro = tc_rebuild(t)
 	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", pi_recent)
 	tc_query(t, ro, 0, "SELECT tool_calls_ver FROM sources WHERE path = ?1", pi_old)
-	tc_query(t, ro, 1, "SELECT COUNT(*) FROM tool_calls")
+	tc_query(t, ro, 0, "SELECT COUNT(*) FROM tool_calls")
 }
 
 @(test)
@@ -1594,7 +1517,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	testing.expect_value(t, sid_pi_before, memory_source_id_for_path(pi_p))
 	testing.expect_value(t, sid_cl_before, memory_source_id_for_path(cl_r))
 	testing.expect(t, sid_pi_before > 0 && sid_cl_before > 0 && sid_pi_before != sid_cl_before)
-	tc_query(t, ro, 1, "SELECT COUNT(*) FROM tool_calls")
+	tc_query(t, ro, 0, "SELECT COUNT(*) FROM tool_calls")
 
 	// A downgraded v9 rebuild gives the unrelated Claude source rowid 1.
 	raw := tc_v9(t, true)
@@ -1602,7 +1525,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	tc_seed_v9(t, raw, env.proj, cl_r, "claude", old_t, 77, "old_real_claude_canary")
 	tc_query(t, raw, 1, "SELECT rowid FROM sources WHERE path = ?1", cl_r)
 	sq.close(raw)
-	// Re-open with v10 core: stale tool_calls from before downgrade MUST be wiped immediately!
+	// Re-opening the database must not itself populate tool_calls.
 	rw, oerr := memory_open_db(memory_db_path())
 	testing.expectf(t, oerr == "" && rw != nil, "re-upgrade open: %s", oerr)
 	if rw != nil {
@@ -1615,7 +1538,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	tc_query(t, ro, sid_pi_before, "SELECT source_id FROM sources WHERE path = ?1", pi_p)
 	tc_query(t, ro, sid_cl_before, "SELECT source_id FROM sources WHERE path = ?1", cl_r)
 
-	// Backfill: verify tool-calls-only backfill preserves existing search entries EVEN WHEN chunks_complete = 0
+	// Backfill: verify stats-only backfill preserves existing search entries EVEN WHEN chunks_complete = 0
 	// (chunk rowid stays 88!) and skips Codex sources that produce no tool_calls yet.
 	codex_p := fmt.tprintf("%s/sessions/2026/12/02/rollout-2026-12-02T10-00-00-c1.jsonl", env.codex_home)
 	codex_jsonl := fmt.tprintf(`{{"timestamp":%q,"type":"session_meta","payload":{{"id":"c1","cwd":%q}}}}`+"\n"+`{{"timestamp":%q,"type":"event_msg","payload":{{"type":"user_message","message":"codex_backfill_skip_canary"}}}}`+"\n", tc_iso_at(t0), env.proj, tc_iso_at(t0 + 1))
@@ -1626,7 +1549,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	tc_seed_v9(t, raw, env.proj, pi_p, "pi", t0, 88, "preserved_v9_chunk_body", complete = 0)
 	tc_seed_v9(t, raw, env.proj, real_cx, "codex", t0)
 	sq.close(raw)
-	// Review 3 #3: an unchanged v9 source made unreadable (chmod 000) during tool-calls-only backfill
+	// Review 3 #3: an unchanged v9 source made unreadable (chmod 000) during stats-only backfill
 	// MUST keep its chunks/FTS and remain searchable; once readable again, its tool_calls are filled!
 	_ = posix.chmod(strings.clone_to_cstring(pi_p, context.temp_allocator), {})
 	ro = tc_rebuild(t)
@@ -1644,7 +1567,7 @@ tool_calls_review_a_downgrade_and_backfill :: proc(t: ^testing.T) {
 	tc_query(t, ro, 1, "SELECT COUNT(*) FROM transcript_fts WHERE transcript_fts MATCH '\"preserved_v9_chunk_body\"'")
 	tc_query(t, ro, sid_pi_before, "SELECT source_id FROM sources WHERE path = ?1", pi_p)
 	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", pi_p)
-	tc_query(t, ro, 1, "SELECT COUNT(*) FROM tool_calls WHERE source_id = ?1", fmt.tprintf("%d", sid_pi_before))
+	tc_query(t, ro, 0, "SELECT COUNT(*) FROM tool_calls WHERE source_id = ?1", fmt.tprintf("%d", sid_pi_before))
 	// Codex source must NOT be re-parsed during backfill (tool_calls_ver stays 0 until Codex PR lands!)
 	tc_query(t, ro, 0, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_cx)
 }
@@ -1690,10 +1613,10 @@ tool_calls_retry_after_claude_account_read_failure :: proc(t: ^testing.T) {
 		db := tc_db(t)
 		if db == nil do return
 		testing.expect_value(t, tc_q_int(db, "SELECT COUNT(*) FROM session_stats"), blocked ? i64(0) : i64(1))
-		tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls")
-		tc_query(t, db, memory_source_id_for_path(path), "SELECT source_id FROM sources JOIN tool_calls USING(source_id)")
+		tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_calls")
+		tc_query(t, db, memory_source_id_for_path(path), "SELECT source_id FROM sources")
 		if blocked {
-			testing.expect(t, stats.incomplete, "failed reindex retained calls owned by the previous default")
+			testing.expect(t, stats.incomplete, "failed reindex on the previous default")
 			testing.expect_value(t, tc_q_int(db, "SELECT inode FROM sources"), i64(sb.st_ino))
 			// Inspect the failed pass without letting memory_sessions launch a fresh sync.
 			memory_sync_shutdown()
@@ -1753,45 +1676,21 @@ tool_calls_review_b_timing_and_parallel :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(cl_p, cl_jsonl))
 
 	ro := tc_rebuild(t, true)
-	h1 := tool_calls_hash64("toolu_pi_dur_001")
-	h2 := tool_calls_hash64("toolu_pi_dur_002")
-	h3 := tool_calls_hash64("toolu_pi_bg_003")
-	tc_query(t, ro, 200, fmt.tprintf("SELECT duration_ms FROM tool_calls WHERE call_id_hash = %d", h1))
-	tc_query(t, ro, 1, fmt.tprintf("SELECT dur_reliable FROM tool_calls WHERE call_id_hash = %d", h1))
-	tc_query(t, ro, 1500, fmt.tprintf("SELECT duration_ms FROM tool_calls WHERE call_id_hash = %d", h2))
-	tc_query(t, ro, 1, fmt.tprintf("SELECT dur_reliable FROM tool_calls WHERE call_id_hash = %d", h2))
-	tc_query(t, ro, 0, fmt.tprintf("SELECT dur_reliable FROM tool_calls WHERE call_id_hash = %d", h3))
+	pi := tc_parse(t, env.root, "pi", pi_jsonl, 3)
+	if len(pi.tool_call_rows) == 3 {
+		rows := pi.tool_call_rows
+		testing.expect(t, rows[0].dur_reliable && rows[0].duration_ms == 200)
+		testing.expect(t, rows[1].dur_reliable && rows[1].duration_ms == 1500)
+		testing.expect(t, !rows[2].dur_reliable)
+	}
+	cl := tc_parse(t, env.root, "claude", cl_jsonl, 3)
+	for row in cl.tool_call_rows do testing.expect(t, !row.dur_reliable)
 	tc_query(t, ro, 0, "SELECT user_wait_gaps FROM session_stats WHERE source_path = ?1", fs_real(pi_p))
 
-	// Claude parallel batch + background launch -> 0 reliable durations!
-	tc_query(t, ro, 3, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", cl_p)
-	tc_query(t, ro, 0, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1 AND tc.dur_reliable = 1", fs_real(cl_p))
-
-	// Move the activation marker across the second result, not its call.
-	// Force a re-read by changing the stamp; the eligible set can only shrink.
-	testing.expect_value(t, memory_read_schema_version(ro), "12")
-	cut := (t0+71)*1000 + 500
-	for delta in 0 ..= 1 {
-		tc_exec(t, fmt.tprintf("UPDATE meta SET value='%d' WHERE key='tool_fact_start_ms'", cut+i64(delta)))
-		tc_set_mtime(pi_p, t0+200+i64(delta))
-		ro = tc_rebuild(t)
-		tc_query(t, ro, cut+i64(delta), "SELECT value FROM meta WHERE key='tool_fact_start_ms'")
-		tc_query(t, ro, 1+i64(delta), "SELECT COUNT(*)" + TC_FROM + "s.path=?1 AND fact_ver=0 AND fact_bits=0", pi_p)
-		tc_query(t, ro, 2-i64(delta), "SELECT COUNT(*)" + TC_FROM + "s.path=?1 AND fact_ver=1 AND fact_bits>0", pi_p)
-		ver := tc_q_int(ro, fmt.tprintf("SELECT fact_ver FROM tool_calls WHERE call_id_hash=%d", h2))
-		bits := tc_q_int(ro, fmt.tprintf("SELECT fact_bits FROM tool_calls WHERE call_id_hash=%d", h2))
-		testing.expect_value(t, ver, 1-i64(delta))
-		want := Tool_Call_Row{tool_name = "bash", op_class = "bash:git diff", duration_ms = 1500, dur_reliable = true}
-		if delta == 0 {
-			want.facts = {provenance = .Trusted_Tool_Event, outcome = .Success, execution_mode = .Foreground, coverage = .Complete}
-		}
-		schema := tc_q_int(ro, "SELECT tool_calls_ver FROM sources WHERE path=?1", pi_p)
-		testing.expect(t, tool_call_row_check(want, int(schema), TOOL_CALLS_NORMALIZER_VER, ver, bits))
-	}
 }
 
 @(test)
-tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
+tool_calls_privacy_redaction :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := tc_env_setup(t, "privacy")
 
@@ -1821,11 +1720,14 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 	}, context.temp_allocator)
 	testing.expect(t, tk_write(pi_path2, pi_jsonl2))
 	db := tc_rebuild(t, true)
-	// Secret-path calls (`cat ~/.ssh/id_rsa`, `read ~/.ssh/id_rsa`) collapse to `<secret_redacted>` + arg_hash=0 + err_sig=`<secret_redacted>`.
-	tc_query(t, db, 2, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = '<secret_redacted>' AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'")
-	// Denylist-only shell commands keep their op_class template, zero arg_hash, and suppress err_sig to `<secret_redacted>`.
-	for want_op in ([]string{"bash:sops", "bash:grep", "bash:gh auth", "bash:kubectl get"}) {
-		tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = ?1 AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'", want_op)
+	// Check redaction before the in-memory tracker is discarded.
+	tracked := tc_parse(t, env.root, "pi", pi_jsonl, 7)
+	for expected in ([]string{TOOL_SECRET_REDACTED_OP, "bash:sops", "bash:grep", "bash:gh auth", "bash:kubectl get"}) {
+		redacted := 0
+		for row in tracked.tool_call_rows {
+			if row.op_class == expected && row.arg_hash == 0 && row.err_sig == TOOL_SECRET_REDACTED_OP do redacted += 1
+		}
+		testing.expect_value(t, redacted, expected == TOOL_SECRET_REDACTED_OP ? 2 : 1)
 	}
 	// Secret-leaking session endings suppress session_stats.end_error_sig to `<secret_redacted>`.
 	tc_query(t, db, 2, "SELECT COUNT(*) FROM session_stats WHERE ended_in_error = 1 AND end_error_sig = '<secret_redacted>'")
@@ -1840,143 +1742,9 @@ tool_calls_privacy_redaction_and_retention :: proc(t: ^testing.T) {
 		tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(lower(val), lower(?1)) > 0", leak)
 		tc_query(t, db, 0, "SELECT COUNT(*) FROM session_stats WHERE instr(lower(end_error_sig), lower(?1)) > 0", leak)
 	}
-	rw, err := sq.open_readwrite(memory_db_path())
-	if !testing.expectf(t, err == "" && rw != nil, "open: %s", err) do return
-	defer sq.close(rw)
-
-	// Pin the prune clock to meta.tool_calls_last_prune_s recorded by Memory_Rebuild above,
-	// rather than pre-rebuild now_s (a 1 s wall-clock tick during rebuild makes now_s < last_s).
-	last_prune_s := tc_q_int(rw, "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'tool_calls_last_prune_s'")
-	testing.expect(t, last_prune_s > 0, "Memory_Rebuild must record meta.tool_calls_last_prune_s")
-	old_ms := (last_prune_s - i64(TOOL_CALLS_RETENTION_DAYS + 5) * 86400) * 1000
-	testing.expect_value(t, sq.exec(rw, fmt.tprintf(`INSERT INTO tool_strings(val) VALUES ('orphan_prune_canary');
-		UPDATE tool_calls SET ts_ms = %d, err_sig_id = (SELECT id FROM tool_strings WHERE val = 'orphan_prune_canary') WHERE id = (SELECT MIN(id) FROM tool_calls);
-		INSERT INTO tool_calls(source_id, ts_ms, tool_id, op_id) VALUES (1, 0, 1, 1);`, old_ms)), "")
-	for day in 0 ..= 1 {
-		pruned, perr := memory_prune_expired_tool_calls(rw, last_prune_s+i64(day)*86400)
-		testing.expect_value(t, perr, "")
-		testing.expect_value(t, pruned, day*2) // daily gate, then expired + zero timestamp
-		tc_query(t, rw, i64(8-day*2), "SELECT COUNT(*) FROM tool_calls")
-		tc_query(t, rw, i64(1-day), "SELECT COUNT(*) FROM tool_strings WHERE val = 'orphan_prune_canary'")
-	}
 }
 
-// Upgrading from tool_calls_ver 2 or 3 re-normalises all in-retention transcripts (including
-// transcripts started within the old 60-day window — no restamp shortcut across a normaliser bump),
-// refreshes session_stats.end_error_sig, and purges orphaned leaked rows from tool_strings.
-@(test)
-tool_calls_widened_retention_backfills_indexed_transcripts :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup(t, "widen")
-
-	now_s := time.time_to_unix(time.now())
-	write_session :: proc(env: ^Tc_Test_Env, name, id: string, at: i64, secret_err := false) -> string {
-		path := fmt.tprintf("%s/sessions/--repo-alpha--/%s.jsonl", env.pi_agent, name)
-		call := fmt.tprintf("toolu_%s_000001", id)
-		body: string
-		if secret_err {
-			body = fmt.tprintf("%s%s%s",
-				tc_head(env.proj, id, at),
-				tc_step(at+1, call, "bash", tc_cmd("sops -d secrets.yaml"), "sops error MIGRATION_LEAK_CANARY", true),
-				fmt.tprintf(`{{"type":"message","timestamp":%q,"message":{{"role":"assistant","stopReason":"error","errorMessage":"Failed reading ~/.ssh/id_rsa: MIGRATION_END_CANARY","content":[]}}}}`+"\n", tc_iso_at(at+2)),
-			)
-		} else {
-			body = fmt.tprintf("%s%s", tc_head(env.proj, id, at), tc_step(at+1, call, "bash", tc_cmd("git status"), "ok"))
-		}
-		ok := tk_write(path, body)
-		if !ok do return ""
-		tc_set_mtime(path, at + 3)
-		return fs_real(path)
-	}
-	// "old" started 61 days ago (dropped under 60-day retention); "v2_recent" and "v3_recent"
-	// started within 60 days and carry simulated pre-v4 leaked err_sig / end_error_sig values.
-	old_path := write_session(&env, "2026-10-01T10-00-00_old", "old", now_s - 61 * 86400)
-	v2_path := write_session(&env, "2026-10-03T10-00-00_v2", "v2", now_s - 59 * 86400, secret_err = true)
-	v3_path := write_session(&env, "2026-10-04T10-00-00_v3", "v3", now_s - 10 * 86400, secret_err = true)
-	testing.expect(t, old_path != "" && v2_path != "" && v3_path != "")
-
-	tool_calls_retention_days = 60
-	rw := tc_rebuild(t)
-	tc_query(t, rw, 0, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", old_path)
-	tc_query(t, rw, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", v2_path)
-	tc_query(t, rw, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", v3_path)
-
-	// Simulate an upgraded DB stamped v2/v3 with pre-existing leaked tool_strings and end_error_sig.
-	tc_exec(t, fmt.tprintf(`
-		INSERT INTO tool_strings(val) VALUES ('bash:sops error migration_leak_v2_canary'), ('bash:sops error migration_leak_v3_canary');
-		UPDATE tool_calls SET err_sig_id = (SELECT id FROM tool_strings WHERE val = 'bash:sops error migration_leak_v2_canary')
-			WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s');
-		UPDATE tool_calls SET err_sig_id = (SELECT id FROM tool_strings WHERE val = 'bash:sops error migration_leak_v3_canary')
-			WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s');
-		UPDATE session_stats SET end_error_sig = 'session:failed reading <path>: migration_end_v2_canary' WHERE source_path = '%s';
-		UPDATE session_stats SET end_error_sig = 'session:failed reading <path>: migration_end_v3_canary' WHERE source_path = '%s';
-		UPDATE sources SET tool_calls_ver = 2 WHERE path IN ('%s', '%s');
-		UPDATE sources SET tool_calls_ver = 3 WHERE path = '%s';`,
-		v2_path, v3_path, v2_path, v3_path, old_path, v2_path, v3_path))
-
-	tool_calls_retention_days = TOOL_CALLS_RETENTION_DAYS
-	ro := tc_rebuild(t)
-	tc_query(t, ro, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", old_path)
-	tc_query(t, ro, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", v2_path)
-	tc_query(t, ro, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", v3_path)
-	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", old_path)
-	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", v2_path)
-	tc_query(t, ro, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", v3_path)
-	// Re-normalised rows carry `<secret_redacted>` and every pre-existing leaked canary is purged.
-	tc_query(t, ro, 2, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings es ON es.id = tc.err_sig_id WHERE es.val = '<secret_redacted>'")
-	tc_query(t, ro, 2, "SELECT COUNT(*) FROM session_stats WHERE ended_in_error = 1 AND end_error_sig = '<secret_redacted>'")
-	for leak in ([]string{"migration_leak_v2_canary", "migration_leak_v3_canary", "migration_leak_canary", "migration_end_v2_canary", "migration_end_v3_canary", "migration_end_canary"}) {
-		tc_query(t, ro, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(lower(val), lower(?1)) > 0", leak)
-		tc_query(t, ro, 0, "SELECT COUNT(*) FROM session_stats WHERE instr(lower(end_error_sig), lower(?1)) > 0", leak)
-	}
-}
-
-// The v11 upgrade must preserve rows and install the very index used by
-// both expiry and the deterministic (timestamp, id) row ceiling.
-@(test)
-tool_calls_v12_index_and_row_ceiling :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	tc_env_setup(t, "ceiling")
-	tc_rebuild(t, true)
-	tc_exec(t, `DROP INDEX IF EXISTS idx_tool_calls_ts;
-		INSERT INTO tool_calls(source_id, ts_ms) VALUES (1, 1000);
-		INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '11');`)
-	rw, err := memory_open_db(memory_db_path())
-	if !testing.expectf(t, err == "" && rw != nil, "open v11: %s", err) do return
-	defer sq.close(rw)
-	testing.expect_value(t, memory_read_schema_version(rw), MEMORY_SCHEMA_VERSION)
-	tc_query(t, rw, 1, "SELECT COUNT(*) FROM tool_calls")
-	tc_query(t, rw, 1, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_tool_calls_ts'")
-	tc_query(t, rw, 0, "SELECT COUNT(*) FROM meta WHERE key = 'needs_vacuum'")
-	now_s := time.time_to_unix(time.now())
-	tt := (now_s - 86400) * 1000
-	testing.expect_value(t, sq.exec(rw, fmt.tprintf(`DELETE FROM tool_calls;
-		INSERT INTO tool_calls(id, source_id, ts_ms) VALUES (1, 1, %d), (2, 1, %d), (3, 1, %d), (4, 1, %d), (5, 1, %d);
-		DELETE FROM meta WHERE key = 'tool_calls_last_prune_s';`, tt, tt, tt + 1, tt, tt + 2)), "")
-
-	tool_calls_max_rows = 3
-	pruned, perr := memory_prune_expired_tool_calls(rw, now_s)
-	testing.expect_value(t, perr, "")
-	testing.expect_value(t, pruned, 2)
-	tc_query(t, rw, 1, "SELECT group_concat(id, ',') = '3,4,5' FROM (SELECT id FROM tool_calls ORDER BY id)")
-	plan :: proc(db: ^sq.DB, q: string) -> string {
-		b := strings.builder_make(context.temp_allocator)
-		st, _ := sq.prepare_any(db, strings.concatenate({"EXPLAIN QUERY PLAN ", q}, context.temp_allocator))
-		if st == nil do return ""
-		defer sq.finalize(st)
-		for sq.step(st) == sq.ROW {
-			strings.write_string(&b, sq.column_text(st, 3))
-			strings.write_byte(&b, ';')
-		}
-		return strings.to_string(b)
-	}
-	p_del := plan(rw, "DELETE FROM tool_calls WHERE ts_ms < 1")
-	testing.expectf(t, strings.contains(p_del, "idx_tool_calls_ts"), "the expiry delete uses idx_tool_calls_ts: %s", p_del)
-	p_cap := plan(rw, "SELECT id FROM tool_calls ORDER BY ts_ms ASC, id ASC LIMIT 1")
-	testing.expectf(t, strings.contains(p_cap, "idx_tool_calls_ts") && !strings.contains(p_cap, "TEMP B-TREE"), "the ceiling walks idx_tool_calls_ts without a sort: %s", p_cap)
-}
-
-// Scale, performance (perf_expect), pass-budget pause, and measured bytes/row on 500 subagents + 50 shadows (10,000 tool calls).
+// Scale, performance and pass-budget pause on 500 subagents and 50 shadows.
 @(test)
 tool_calls_perf_and_row_size_10000 :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -1986,7 +1754,7 @@ tool_calls_perf_and_row_size_10000 :: proc(t: ^testing.T) {
 	t0 := now_s - 3600
 
 	// Build 500 nested pi subagent runs × 20 tool calls each = 10,000 tool calls,
-	// plus 50 Claude bridge shadow logs mirroring the first 50 subagents (must all deduplicate to 0!).
+	// plus 50 Claude bridge shadow logs mirroring the first 50 subagents.
 	parent_stem := "2026-12-01T08-00-00_perfparent"
 	cmds := [?]string{
 		"git status", "git diff --stat", "./build.sh test", "python3 -m pytest tests/",
@@ -2056,175 +1824,13 @@ tool_calls_perf_and_row_size_10000 :: proc(t: ^testing.T) {
 	testing.expectf(t, serr == "", "perf sync error: %s", serr)
 	perf_expect(t, "tool_calls_index_500_subagents_50_shadows_10k_calls", cpu_took, 4500 * time.Millisecond)
 
-	// Verify exact counts & measure tool_calls bytes/row (table + all 4 indexes via used-page delta).
-	db_path := memory_db_path()
-	rw, oerr := sq.open_readwrite(db_path)
-	testing.expectf(t, oerr == "" && rw != nil, "open db for size check: %s", oerr)
-	if rw != nil {
-		tc_count := tc_q_int(rw, "SELECT COUNT(*) FROM tool_calls")
-		dedup_sql :: "SELECT COUNT(*)" + TC_FROM + TOOL_CALLS_DEDUP_PREDICATE_SQL
-		dedup_count := tc_q_int(rw, dedup_sql)
-		testing.expect_value(t, tc_count, i64(11_000)) // 500 subagents*20 + 50 Claude mirrors*20
-		testing.expect_value(t, dedup_count, i64(10_000)) // read-time dedup removes all 1,000 mirror rows
-
-		page_sz := tc_q_int(rw, "PRAGMA page_size")
-		used_with := tc_q_int(rw, "PRAGMA page_count") - tc_q_int(rw, "PRAGMA freelist_count")
-
-		testing.expect_value(t, sq.exec(rw, "DROP TABLE tool_calls; DROP TABLE tool_strings;"), "")
-		used_without := tc_q_int(rw, "PRAGMA page_count") - tc_q_int(rw, "PRAGMA freelist_count")
-		sq.close(rw)
-
-		tc_bytes := (used_with - used_without) * page_sz
-		bpr := f64(tc_bytes) / f64(tc_count)
-		testing.expect(t, tc_bytes > 0, "tool_calls table+indexes size must be > 0")
-		fmt.printfln(
-			"METRIC tool_calls_10k: rows=%d dedup=%d indexed=%d cpu=%.1fms wall=%.1fms used_pages=%d->%d(sz=%d) tc_bytes=%d bytes_per_row=%.1f",
-			tc_count, dedup_count, stats.indexed,
-			f64(cpu_took) / f64(time.Millisecond),
-			f64(wall_took) / f64(time.Millisecond),
-			used_with, used_without, page_sz,
-			tc_bytes, bpr,
-		)
-	}
-}
-
-@(test)
-tool_calls_orphan_tool_strings_gc_durable_and_zero_steady_state :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup(t, "orphan-gc")
-	now_s := time.time_to_unix(time.now())
-	t0 := now_s - 600
-
-	p1 := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-00-00_live.jsonl", env.pi_agent)
-	body1 := strings.concatenate({
-		tc_head(env.proj, "live1", t0),
-		tc_step(t0+1, "toolu_gc_000001", "bash", tc_cmd("git status"), "ok"),
-	}, context.temp_allocator)
-	testing.expect(t, tk_write(p1, body1))
-	tc_set_mtime(p1, t0 + 5)
-
-	_ = tc_rebuild(t, true)
-
-	// (a) Normal steady-state v4 append must NOT set tool_strings_prune_needed and must NOT scan/delete unreferenced rows.
-	tc_exec(t, "INSERT INTO tool_strings(val) VALUES ('steady_state_orphan_probe');")
-	body2 := strings.concatenate({
-		body1,
-		tc_step(t0+10, "toolu_gc_000002", "bash", tc_cmd("git diff"), "ok"),
-	}, context.temp_allocator)
-	testing.expect(t, tk_write(p1, body2))
-	tc_set_mtime(p1, t0 + 15)
-
-	job_live := memory_sync_job_make(full = false, budgeted = false)
-	defer memory_sync_job_free(job_live)
-	st_live, err_live := memory_sync_run_job(job_live)
-	testing.expect_value(t, err_live, "")
-	testing.expect_value(t, st_live.indexed, 1)
+	// Retain aggregate counts without storing any per-call telemetry.
 	db := tc_db(t)
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
-	tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_strings WHERE val = 'steady_state_orphan_probe'")
-
-	// (b) Single-scan GC preserves strings referenced by each of model_id, tool_id, op_id, err_sig_id
-	// and deletes orphans when triggered via durable meta flag (surviving simulated interruption).
-	tc_exec(t, fmt.tprintf(`
-		INSERT INTO tool_strings(val) VALUES
-			('ref_model_keep'), ('ref_tool_keep'), ('ref_op_keep'), ('ref_err_keep'), ('orphan_gc_victim');
-		INSERT INTO tool_calls(source_id, ts_ms, model_id, tool_id, op_id, err_sig_id)
-		VALUES (
-			(SELECT source_id FROM sources WHERE path = '%s'),
-			%d,
-			(SELECT id FROM tool_strings WHERE val = 'ref_model_keep'),
-			(SELECT id FROM tool_strings WHERE val = 'ref_tool_keep'),
-			(SELECT id FROM tool_strings WHERE val = 'ref_op_keep'),
-			(SELECT id FROM tool_strings WHERE val = 'ref_err_keep')
-		);
-		INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_strings_prune_needed', '1');`,
-		fs_real(p1), (t0 + 20) * 1000))
-
-	job_flag := memory_sync_job_make(full = false, budgeted = false)
-	defer memory_sync_job_free(job_flag)
-	st_flag, err_flag := memory_sync_run_job(job_flag)
-	testing.expect_value(t, err_flag, "")
-	testing.expect_value(t, st_flag.indexed, 0)
-	db = tc_db(t)
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE val IN ('steady_state_orphan_probe', 'orphan_gc_victim')")
-	for kept in ([]string{"ref_model_keep", "ref_tool_keep", "ref_op_keep", "ref_err_keep"}) {
-		tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_strings WHERE val = ?1", kept)
-	}
-
-	// (c) Source removal sets durable flag and purges orphaned tool_strings immediately inside 24h prune gate.
-	p2 := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T10-05-00_rem.jsonl", env.pi_agent)
-	body_rem := strings.concatenate({
-		tc_head(env.proj, "rem1", t0+30),
-		tc_step(t0+31, "toolu_gc_rem_01", "bash", tc_cmd("git status"), "fatal: removed_source_err_marker_xyz", true),
-	}, context.temp_allocator)
-	testing.expect(t, tk_write(p2, body_rem))
-	tc_set_mtime(p2, t0 + 35)
-	_ = tc_rebuild(t, false)
-	tc_query(t, tc_db(t), 1, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'removed_source_err_marker_xyz') > 0")
-
-	testing.expect_value(t, os.remove(p2), nil)
-	_ = tc_rebuild(t, false)
-	db = tc_db(t)
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'removed_source_err_marker_xyz') > 0")
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
-}
-
-@(test)
-tool_calls_partial_scan_pre_v4_upgrade_fail_closed :: proc(t: ^testing.T) {
-	context.allocator = runtime.heap_allocator()
-	env := tc_env_setup(t, "partial-v4")
-	memory_max_transcript_bytes, memory_max_stats_stream_bytes = 3500, 5000
-	now_s := time.time_to_unix(time.now())
-	at := now_s - 3600
-
-	path := fmt.tprintf("%s/sessions/--repo-alpha--/2026-12-01T09-00-00_partial.jsonl", env.pi_agent)
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, tc_head(env.proj, "partial_v4", at))
-	for j in 1 ..= 18 {
-		id := fmt.tprintf("toolu_pv4_%06d", j)
-		strings.write_string(&b, tc_step(at+i64(j*10), id, "bash", tc_cmd(fmt.tprintf("git status --step-%04d", j)), fmt.tprintf("ok %04d", j)))
-	}
-	testing.expect(t, i64(strings.builder_len(b)) > memory_max_stats_stream_bytes, "fixture must trigger partial_scan")
-	testing.expect(t, tk_write(path, strings.to_string(b)))
-	tc_set_mtime(path, at + 200)
-	_ = tc_rebuild(t, true)
-	real_path := fs_real(path)
-
-	// Seed an unredacted pre-tail row (earlier than tail_min_ts_ms) and downgrade source to pre-v4.
-	tc_exec(t, fmt.tprintf(`
-		INSERT INTO tool_strings(val) VALUES ('bash:pre_tail_leaked_secret_canary');
-		INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, tool_id, op_id, is_error, err_sig_id)
-		VALUES (
-			(SELECT source_id FROM sources WHERE path = '%s'),
-			%d,
-			%d,
-			(SELECT id FROM tool_strings WHERE val = 'bash'),
-			(SELECT id FROM tool_strings WHERE val = 'bash:git status'),
-			1,
-			(SELECT id FROM tool_strings WHERE val = 'bash:pre_tail_leaked_secret_canary')
-		);
-		UPDATE sources SET tool_calls_ver = 3 WHERE path = '%s';`,
-		real_path, (at + 1) * 1000, tool_calls_hash64("toolu_pretail_leak_001"), real_path))
-
-	// Incremental sync upgrades pre-v4 partial_scan source fail-closed: wipes pre-tail leak + tool_strings orphan.
-	db := tc_rebuild(t, false)
-	tc_query(t, db, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_path)
-	tc_query(t, db, 0, fmt.tprintf("SELECT COUNT(*) FROM tool_calls WHERE call_id_hash = %d", tool_calls_hash64("toolu_pretail_leak_001")))
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE val = 'bash:pre_tail_leaked_secret_canary'")
-	v4_after_upgrade := tc_q_int(db, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", real_path)
-	testing.expect(t, v4_after_upgrade > 0, "tail rows must be present after v4 upgrade")
-
-	// Subsequent v4 partial_scan still preserves v4 pre-tail rows.
-	for j in 19 ..= 25 {
-		id := fmt.tprintf("toolu_pv4_%06d", j)
-		strings.write_string(&b, tc_step(at+i64(j*10), id, "bash", tc_cmd(fmt.tprintf("git status --step-%04d", j)), fmt.tprintf("ok %04d", j)))
-	}
-	testing.expect(t, tk_write(path, strings.to_string(b)))
-	tc_set_mtime(path, at + 300)
-	db = tc_rebuild(t, false)
-	v4_after_append := tc_q_int(db, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", real_path)
-	testing.expectf(t, v4_after_append == v4_after_upgrade + 7, "v4 partial_scan must preserve prior v4 rows: before=%d after=%d", v4_after_upgrade, v4_after_append)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_calls")
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings")
+	tc_query(t, db, 11_000, "SELECT SUM(tool_calls) FROM session_stats")
+	fmt.printfln("METRIC tool_calls_10k: indexed=%d cpu=%.1fms wall=%.1fms", stats.indexed,
+		f64(cpu_took) / f64(time.Millisecond), f64(wall_took) / f64(time.Millisecond))
 }
 
 @(test)
@@ -2315,9 +1921,9 @@ tool_calls_shell_extra_fields_and_nested_secret_paths :: proc(t: ^testing.T) {
 	}, context.temp_allocator)
 	testing.expect(t, tk_write(p, jsonl))
 	db := tc_rebuild(t, true)
-	tc_query(t, db, 3, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = '<secret_redacted>' AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'")
-	for leak in ([]string{"NESTED_CANARY_ENV_1", "NESTED_CANARY_ENV_2", "NESTED_CANARY_SSH_3", ".env.local", "credentials.json"}) {
-		tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(lower(val), lower(?1)) > 0", leak)
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings")
+	for row in tc_parse(t, env.root, "pi", jsonl, 3).tool_call_rows {
+		testing.expect(t, row.op_class == TOOL_SECRET_REDACTED_OP && row.arg_hash == 0 && row.err_sig == TOOL_SECRET_REDACTED_OP)
 	}
 }
 
@@ -2408,8 +2014,7 @@ tool_calls_claude_secret_error_and_api_error_redaction :: proc(t: ^testing.T) {
 	testing.expect(t, tk_write(cl3, cl3_jsonl))
 
 	db := tc_rebuild(t, true)
-	tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = 'bash:sops' AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'")
-	tc_query(t, db, 1, "SELECT COUNT(*) FROM tool_calls tc JOIN tool_strings op ON op.id = tc.op_id JOIN tool_strings es ON es.id = tc.err_sig_id WHERE op.val = '<secret_redacted>' AND tc.arg_hash = 0 AND es.val = '<secret_redacted>'")
+	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_calls")
 	tc_query(t, db, 2, "SELECT COUNT(*) FROM session_stats WHERE harness = 'claude' AND ended_in_error = 1 AND end_error_sig = '<secret_redacted>'")
 	tc_query(t, db, 1, "SELECT COUNT(*) FROM session_stats WHERE source_path = ?1 AND ended_in_error = 1 AND end_error_sig = 'session:rate_limit'", fs_real(cl3))
 
@@ -2593,14 +2198,13 @@ tool_calls_posix_shell_argv_and_screening_parity :: proc(t: ^testing.T) {
 }
 
 @(test)
-tool_calls_invalid_transition_and_drain_only_gc :: proc(t: ^testing.T) {
+tool_calls_invalid_transition_clears_stats :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	env := tc_env_setup(t, "invalid-drain")
 	now_s := time.time_to_unix(time.now())
 	t0 := now_s - 300
 
-	// 1. Pre-v4 Claude transcript transitioning to read_ok == true && !stats_row.valid (isSidechain rewrite)
-	//    must delete stale tool_calls, mark tool_strings_prune_needed, and purge leaked tool_strings.
+	// A Claude transcript transitioning to a sidechain must lose its stale stats.
 	cl_p := fmt.tprintf("%s/projects/alpha/rewrite-sidechain.jsonl", env.claude_a)
 	cl_v1 := fmt.tprintf(
 		`{{"type":"user","cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"check status"}}}}`+"\n"+
@@ -2614,13 +2218,6 @@ tool_calls_invalid_transition_and_drain_only_gc :: proc(t: ^testing.T) {
 	_ = tc_rebuild(t, true)
 	real_cl := fs_real(cl_p)
 
-	tc_exec(t, fmt.tprintf(`
-		INSERT INTO tool_strings(val) VALUES ('bash:sidechain_stale_leak_canary');
-		UPDATE tool_calls SET err_sig_id = (SELECT id FROM tool_strings WHERE val = 'bash:sidechain_stale_leak_canary')
-			WHERE source_id = (SELECT source_id FROM sources WHERE path = '%s');
-		UPDATE sources SET tool_calls_ver = 3 WHERE path = '%s';`,
-		real_cl, real_cl))
-
 	// Rewrite as a Claude sidechain transcript (read_ok == true, stats_row.valid == false).
 	cl_sidechain := fmt.tprintf(
 		`{{"type":"user","isSidechain":true,"cwd":%q,"timestamp":%q,"message":{{"role":"user","content":"sidechain prompt"}}}}`+"\n",
@@ -2632,67 +2229,4 @@ tool_calls_invalid_transition_and_drain_only_gc :: proc(t: ^testing.T) {
 	db := tc_rebuild(t, false)
 	tc_query(t, db, TOOL_CALLS_SCHEMA_VER, "SELECT tool_calls_ver FROM sources WHERE path = ?1", real_cl)
 	tc_query(t, db, 0, "SELECT COUNT(*) FROM session_stats WHERE source_path = ?1", real_cl)
-	tc_query(t, db, 0, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", real_cl)
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE val = 'bash:sidechain_stale_leak_canary'")
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
-
-	// 2. Post-pass drain-only sync (no changed files, only tool_strings_prune_needed = '1')
-	//    must purge orphan tool_strings AND run incremental_vacuum + wal_checkpoint(TRUNCATE).
-	{
-		memory_query_db_close()
-		rw, oerr := sq.open_readwrite(memory_db_path())
-		if !testing.expectf(t, rw != nil && oerr == "", "open rw: %s", oerr) do return
-		testing.expect_value(t, sq.exec(rw, "PRAGMA auto_vacuum = INCREMENTAL;"), "")
-		testing.expect_value(t, sq.vacuum(rw), "")
-		sb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&sb, "BEGIN IMMEDIATE;\n")
-		pad := strings.repeat("x", 180, context.temp_allocator)
-		for i in 0 ..< 400 {
-			fmt.sbprintf(&sb, "INSERT INTO tool_strings(val) VALUES ('drain_only_orphan_canary_%04d_%s');\n", i, pad)
-		}
-		strings.write_string(&sb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_strings_prune_needed', '1');\nCOMMIT;")
-		testing.expect_value(t, sq.exec(rw, strings.to_string(sb)), "")
-		sq.close(rw)
-	}
-
-	job := memory_sync_job_make(full = false, budgeted = false)
-	defer memory_sync_job_free(job)
-	st, serr := memory_sync_run_job(job)
-	testing.expect_value(t, serr, "")
-	testing.expect_value(t, st.indexed, 0)
-
-	db = tc_db(t)
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'drain_only_orphan_canary_') > 0")
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
-	// Deleting 400 x ~210B rows frees >15 SQLite pages; PRAGMA incremental_vacuum(200) must reclaim them to 0.
-	tc_query(t, db, 0, "PRAGMA freelist_count")
-
-	// 3. Drain-only pass when the 24h daily prune gate is open (tool_calls_last_prune_s unset,
-	//    0 expired tool_calls, orphan tool_strings present) must STILL reclaim freed pages to 0.
-	{
-		memory_query_db_close()
-		rw, oerr := sq.open_readwrite(memory_db_path())
-		if !testing.expectf(t, rw != nil && oerr == "", "open rw open-gate: %s", oerr) do return
-		sb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&sb, "BEGIN IMMEDIATE;\n")
-		pad := strings.repeat("y", 180, context.temp_allocator)
-		for i in 0 ..< 400 {
-			fmt.sbprintf(&sb, "INSERT INTO tool_strings(val) VALUES ('open_gate_orphan_canary_%04d_%s');\n", i, pad)
-		}
-		strings.write_string(&sb, "DELETE FROM meta WHERE key = 'tool_calls_last_prune_s';\n")
-		strings.write_string(&sb, "INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_strings_prune_needed', '1');\nCOMMIT;")
-		testing.expect_value(t, sq.exec(rw, strings.to_string(sb)), "")
-		sq.close(rw)
-	}
-
-	job2 := memory_sync_job_make(full = false, budgeted = false)
-	defer memory_sync_job_free(job2)
-	st2, serr2 := memory_sync_run_job(job2)
-	testing.expect_value(t, serr2, "")
-	testing.expect_value(t, st2.indexed, 0)
-
-	db = tc_db(t)
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(val, 'open_gate_orphan_canary_') > 0")
-	tc_query(t, db, 0, "SELECT COUNT(*) FROM meta WHERE key = 'tool_strings_prune_needed'")
-	tc_query(t, db, 0, "PRAGMA freelist_count")
 }

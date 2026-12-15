@@ -750,8 +750,9 @@ memory_index_db_check :: proc(db: ^sq.DB) -> string {
 			OR min(t.date_ts,t.tool_calls,max_err_streak,max_identical_call_streak,interrupts,
 			failed_then_succeeded,repeated_prompts,papercut_count,compaction_count,user_wait_ms,user_wait_gaps,
 			input_tokens,output_tokens,cache_read_tokens,cost_usd,duration_ms)<0`},
-		{"invalid tool call or source", `SELECT 1 FROM tool_calls t LEFT JOIN sources s USING(source_id)
-			WHERE s.path IS NULL OR t.source_id<=0 OR s.kind!='transcript' OR min(ts_ms,retry_pos,turn_idx)<0
+		// Legacy calls may outlive their source. The tracker now persists only session statistics.
+		{"invalid legacy tool call", `SELECT 1 FROM tool_calls t
+			WHERE t.source_id<=0 OR min(ts_ms,retry_pos,turn_idx)<0
 			OR duration_ms < -1 OR typeof(fact_ver)!='integer' OR typeof(fact_bits)!='integer'
 			OR (fact_ver!=0 AND ts_ms<(SELECT CAST(value AS INTEGER) FROM meta WHERE key='tool_fact_start_ms'))`},
 		// A plain SELECT on external-content curated_fts reads *all* chunks.
@@ -912,17 +913,9 @@ memory_add_column_if_missing :: proc(db: ^sq.DB, table, col, def_sql: string) ->
 	return sq.exec(db, fmt.tprintf("ALTER TABLE %s ADD COLUMN %s %s;", table, col, def_sql))
 }
 
-// Additive in-place migration v9 -> v10: preserves all existing sources, chunks, FTS indexes,
-// and session_stats so memory search remains immediately available while budgeted background
-// backfill populates tool_calls for transcripts within the retention window.
-// Drops any leftover v10 tool tables first so a v10 -> v9 -> v10 downgrade/re-upgrade starts clean.
+// Additive in-place migration v9 -> v10; retain any tool tables left by an older core.
 @(private = "package")
 memory_migrate_v9_to_v10 :: proc(db: ^sq.DB) -> string {
-	if err := sq.exec(db, `
-		DROP TABLE IF EXISTS tool_calls;
-		DROP TABLE IF EXISTS tool_strings;
-	`); err != "" do return err
-
 	src_cols := [?][2]string{
 		{"source_id",         "INTEGER NOT NULL DEFAULT 0"},
 		{"parent_session_id", "TEXT NOT NULL DEFAULT ''"},
@@ -1112,8 +1105,6 @@ memory_drop_tables :: proc(db: ^sq.DB) -> string {
 		DROP TABLE IF EXISTS curated_fts;
 		DROP TABLE IF EXISTS transcript_fts;
 		DROP TABLE IF EXISTS tool_fts;
-		DROP TABLE IF EXISTS tool_calls;
-		DROP TABLE IF EXISTS tool_strings;
 		DROP TABLE IF EXISTS chunks;
 		DROP TABLE IF EXISTS sources;
 		DROP TABLE IF EXISTS session_stats;
@@ -1236,7 +1227,7 @@ Memory_Source :: struct {
 	parent_session_id: string, // for nested pi subagent runs: memory_session_id of parent transcript
 	subagent_run:      string, // for nested pi subagent runs: "<run-id>/run-N"
 	is_subagent:       bool,
-	tc_only_backfill:  bool, // unchanged source with chunks_complete=1: extract tool_calls only without touching FTS
+	stats_only_backfill:  bool, // unchanged source with chunks_complete=1: refresh session_stats only without touching FTS
 	mtime_ns:          i64,
 	size:              i64,
 	inode:             u64,
@@ -1587,7 +1578,6 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_
 		if !lok || posix.S_ISLNK(sb.st_mode) do continue
 		if posix.S_ISDIR(sb.st_mode) {
 			if memory_skip_dir_name(name) do continue
-			if depth == 0 && kind == "memory" && name == "papercuts" do continue // retired reports
 			real := fs_real(full)
 			if real != root_real && !within(real, root_real) do continue
 			memory_walk_notes(real, root_real, base_real, kind, job, total_visited, max_entries, max_total, truncated, out, depth + 1)
@@ -2101,7 +2091,6 @@ Memory_Sync_Stats :: struct {
 
 @(private = "file")
 Memory_Write_Stmts :: struct {
-	fact_start_ms:       i64,
 	del_curated_fts:     ^sq.Stmt,
 	del_transcript_fts:  ^sq.Stmt,
 	del_tool_fts:        ^sq.Stmt,
@@ -2109,27 +2098,19 @@ Memory_Write_Stmts :: struct {
 	del_src:             ^sq.Stmt,
 	invalidate_src:      ^sq.Stmt,
 	del_stats:           ^sq.Stmt,
-	del_tc_by_src:       ^sq.Stmt,
-	del_tc_by_src_since: ^sq.Stmt,
-	sel_src_id:          ^sq.Stmt,
 	sel_src_collision:   ^sq.Stmt,
 	ins_src:             ^sq.Stmt,
-	upd_src_tc_backfill: ^sq.Stmt,
+	upd_src_stats_backfill: ^sq.Stmt,
 	ins_chk:             ^sq.Stmt,
 	ins_curated_fts:     ^sq.Stmt,
 	ins_transcript_fts:  ^sq.Stmt,
 	ins_tool_fts:        ^sq.Stmt,
 	ins_stats:           ^sq.Stmt,
-	ins_tc:              ^sq.Stmt,
-	sel_src_tc_keys:     ^sq.Stmt,
-	sel_tool_str:        ^sq.Stmt,
-	ins_tool_str:        ^sq.Stmt,
-	set_prune_needed:    ^sq.Stmt,
 }
 
 @(private = "file")
 memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: string) {
-	errs: [23]string
+	errs: [15]string
 	// External-content FTS5 delete command MUST run BEFORE deleting from chunks.
 	s.del_curated_fts, errs[0] = sq.prepare_any(db, "INSERT INTO curated_fts(curated_fts, rowid, title, body) SELECT 'delete', rowid, title, body FROM chunks WHERE source_path = ?1 AND kind != 'transcript'")
 	// Contentless-delete FTS5 (content='', contentless_delete=1) supports direct DELETE by rowid.
@@ -2138,11 +2119,8 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.del_chk, errs[3] = sq.prepare_any(db, "DELETE FROM chunks WHERE source_path = ?1")
 	s.del_src, errs[4] = sq.prepare_any(db, "DELETE FROM sources WHERE path = ?1")
 	s.del_stats, errs[5] = sq.prepare_any(db, "DELETE FROM session_stats WHERE source_path = ?1")
-	s.del_tc_by_src, errs[6] = sq.prepare_any(db, "DELETE FROM tool_calls WHERE source_id = ?1")
-	s.del_tc_by_src_since, errs[7] = sq.prepare_any(db, "DELETE FROM tool_calls WHERE source_id = ?1 AND ts_ms >= ?2")
-	s.sel_src_id, errs[8] = sq.prepare_any(db, "SELECT source_id, tool_calls_ver FROM sources WHERE path = ?1")
-	s.sel_src_collision, errs[9] = sq.prepare_any(db, "SELECT path FROM sources WHERE source_id = ?1 AND path != ?2 LIMIT 1")
-	s.ins_src, errs[10] = sq.prepare_any(db, `
+	s.sel_src_collision, errs[6] = sq.prepare_any(db, "SELECT path FROM sources WHERE source_id = ?1 AND path != ?2 LIMIT 1")
+	s.ins_src, errs[7] = sq.prepare_any(db, `
 		INSERT INTO sources(
 			path, source_id, kind, harness, account_id, account_label, project_path, canonical_project, project_root,
 			session_id, parent_session_id, subagent_run, is_subagent, tool_calls_ver,
@@ -2164,25 +2142,19 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 			mtime_ns=excluded.mtime_ns, size=excluded.size, inode=excluded.inode,
 			updated_at=excluded.updated_at
 	`)
-	// Lightweight metadata-only update for tool-calls-only backfill (leaves existing chunks & FTS untouched).
-	s.upd_src_tc_backfill, errs[11] = sq.prepare_any(db, `
+	// Lightweight metadata-only update for stats-only backfill (leaves existing chunks & FTS untouched).
+	s.upd_src_stats_backfill, errs[8] = sq.prepare_any(db, `
 		UPDATE sources SET
 			source_id = ?1, project_root = ?2, tool_calls_ver = ?3, updated_at = ?4
 		WHERE path = ?5
 	`)
-	s.ins_chk, errs[12] = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, session_id, kind, harness, account_id, account_label, project_path, canonical_project, role, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)")
-	s.ins_curated_fts, errs[13] = sq.prepare_any(db, "INSERT INTO curated_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	s.ins_transcript_fts, errs[14] = sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	s.ins_tool_fts, errs[15] = sq.prepare_any(db, "INSERT INTO tool_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	s.ins_stats, errs[16] = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count, ended_in_error, end_error_sig, compaction_count, user_wait_ms, user_wait_gaps, agent_role, input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)")
-	s.fact_start_ms, _ = strconv.parse_i64(memory_read_meta_key(db, "tool_fact_start_ms"))
-	s.ins_tc, errs[17] = sq.prepare_any(db, "INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, model_id, tool_id, op_id, arg_hash, is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, retry_pos, turn_idx, is_polling, fact_ver, fact_bits) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)")
-	s.sel_src_tc_keys, errs[18] = sq.prepare_any(db, "SELECT call_id_hash, ts_ms, tool_id, arg_hash FROM tool_calls WHERE source_id = ?1")
-	s.sel_tool_str, errs[19] = sq.prepare_any(db, "SELECT id FROM tool_strings WHERE val = ?1")
-	s.ins_tool_str, errs[20] = sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
+	s.ins_chk, errs[9] = sq.prepare_any(db, "INSERT INTO chunks(chunk_id, source_path, session_id, kind, harness, account_id, account_label, project_path, canonical_project, role, date, title, start_pos, end_pos, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)")
+	s.ins_curated_fts, errs[10] = sq.prepare_any(db, "INSERT INTO curated_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
+	s.ins_transcript_fts, errs[11] = sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
+	s.ins_tool_fts, errs[12] = sq.prepare_any(db, "INSERT INTO tool_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
+	s.ins_stats, errs[13] = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count, ended_in_error, end_error_sig, compaction_count, user_wait_ms, user_wait_gaps, agent_role, input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)")
 	// Discovery skips empty files, so size alone forces a retry and preserves the session's fallback date.
-	s.invalidate_src, errs[21] = sq.prepare_any(db, "UPDATE sources SET size = 0 WHERE path = ?1")
-	s.set_prune_needed, errs[22] = sq.prepare_any(db, "INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_strings_prune_needed', '1')")
+	s.invalidate_src, errs[14] = sq.prepare_any(db, "UPDATE sources SET size = 0 WHERE path = ?1")
 	for e in errs {
 		if e != "" {
 			memory_finalize_write_stmts(&s)
@@ -2204,66 +2176,17 @@ memory_finalize_write_stmts :: proc(s: ^Memory_Write_Stmts) {
 	fin(&s.del_src)
 	fin(&s.invalidate_src)
 	fin(&s.del_stats)
-	fin(&s.del_tc_by_src)
-	fin(&s.del_tc_by_src_since)
-	fin(&s.sel_src_id)
 	fin(&s.sel_src_collision)
 	fin(&s.ins_src)
-	fin(&s.upd_src_tc_backfill)
+	fin(&s.upd_src_stats_backfill)
 	fin(&s.ins_chk)
 	fin(&s.ins_curated_fts)
 	fin(&s.ins_transcript_fts)
 	fin(&s.ins_tool_fts)
 	fin(&s.ins_stats)
-	fin(&s.ins_tc)
-	fin(&s.sel_src_tc_keys)
-	fin(&s.sel_tool_str)
-	fin(&s.ins_tool_str)
-	fin(&s.set_prune_needed)
-}
-
-// Interns a repeated low-cardinality telemetry string (model, tool_name, op_class, err_sig) into
-// `tool_strings`, returning its integer id (0 for empty string). Cached per sync pass to avoid
-// redundant SQL lookups.
-@(private = "file")
-memory_intern_tool_str :: proc(s: ^Memory_Write_Stmts, cache: ^map[string]i64, val: string) -> i64 {
-	if val == "" do return 0
-	if cache != nil {
-		if id, ok := cache^[val]; ok do return id
-	}
-	sq.reset(s.ins_tool_str); sq.clear_bindings(s.ins_tool_str); sq.bind_text(s.ins_tool_str, 1, val)
-	sq.step(s.ins_tool_str)
-	sq.reset(s.sel_tool_str); sq.clear_bindings(s.sel_tool_str); sq.bind_text(s.sel_tool_str, 1, val)
-	id: i64 = 0
-	if sq.step(s.sel_tool_str) == sq.ROW do id = sq.column_int64(s.sel_tool_str, 0)
-	sq.reset(s.sel_tool_str)
-	if id > 0 && cache != nil {
-		cache^[strings.clone(val, runtime.heap_allocator())] = id
-	}
-	return id
-}
-
-@(private = "file")
-memory_mark_tool_strings_prune_needed :: proc(s: ^Memory_Write_Stmts) {
-	sq.reset(s.set_prune_needed)
-	sq.step(s.set_prune_needed)
-	sq.reset(s.set_prune_needed)
-}
-
-@(private = "file")
-memory_lookup_source_id :: proc(s: ^Memory_Write_Stmts, p: string) -> (sid: i64, tc_ver: i64, found: bool) {
-	sq.reset(s.sel_src_id); sq.clear_bindings(s.sel_src_id); sq.bind_text(s.sel_src_id, 1, p)
-	if sq.step(s.sel_src_id) == sq.ROW {
-		sid = sq.column_int64(s.sel_src_id, 0)
-		tc_ver = sq.column_int64(s.sel_src_id, 1)
-		found = true
-	}
-	sq.reset(s.sel_src_id)
-	return sid, tc_ver, found
 }
 
 // Removes FTS chunks and session_stats for path `p`, preserving the sources row (and its stable source_id)
-// and any previously extracted tool_calls rows until the re-parse decides how to merge or replace them.
 @(private = "file")
 memory_remove_source_derived :: proc(s: ^Memory_Write_Stmts, p: string) {
 	sq.reset(s.del_curated_fts); sq.clear_bindings(s.del_curated_fts); sq.bind_text(s.del_curated_fts, 1, p); sq.step(s.del_curated_fts)
@@ -2273,21 +2196,16 @@ memory_remove_source_derived :: proc(s: ^Memory_Write_Stmts, p: string) {
 	sq.reset(s.del_stats); sq.clear_bindings(s.del_stats); sq.bind_text(s.del_stats, 1, p); sq.step(s.del_stats)
 }
 
-// Removes a source and all derived rows (chunks, FTS, session_stats, tool_calls).
+// Removes a source and its derived rows (chunks, FTS, session_stats).
 @(private = "file")
 memory_remove_source :: proc(s: ^Memory_Write_Stmts, p: string) {
-	if sid, _, found := memory_lookup_source_id(s, p); found && sid > 0 {
-		sq.reset(s.del_tc_by_src); sq.clear_bindings(s.del_tc_by_src); sq.bind_int64(s.del_tc_by_src, 1, sid); sq.step(s.del_tc_by_src)
-		memory_mark_tool_strings_prune_needed(s)
-	}
 	memory_remove_source_derived(s, p)
 	sq.reset(s.del_src); sq.clear_bindings(s.del_src); sq.bind_text(s.del_src, 1, p); sq.step(s.del_src)
 }
 
 // Re-indexes one source inside an active transaction. Reads & parses BEFORE modifying DB rows so
 // transient read failures never destroy a long session's stored history. Uses deterministic path-hash
-// sources.source_id (skipping if another path already holds the same id) and preserves pre-tail
-// tool_calls rows on >64MB partial scans.
+// sources.source_id (skipping if another path already holds the same id) without changing legacy telemetry.
 @(private = "file")
 memory_index_one :: proc(
 	db: ^sq.DB,
@@ -2300,7 +2218,6 @@ memory_index_one :: proc(
 	retention_days := MEMORY_TRANSCRIPT_FTS_RETENTION_DAYS,
 	home := "",
 	real_home := "",
-	str_cache: ^map[string]i64 = nil,
 ) -> bool {
 	scratch_alloc := virtual.arena_allocator(scratch)
 	prev_temp := context.temp_allocator
@@ -2330,10 +2247,10 @@ memory_index_one :: proc(
 		chunks, title, read_stamp, read_ok = memory_chunk_markdown(src, scratch_alloc, has_cred_snapshot, cred_ids)
 	}
 	if !read_ok {
-		// On a tool-calls-only backfill of an unchanged source, never drop existing search
+		// On a stats-only backfill of an unchanged source, never drop existing search
 		// chunks, FTS entries, or stats; leave the source untouched to retry on a later pass.
-		if src.tc_only_backfill do return false
-		// If the file is gone, remove everything including tool_calls. If it still exists on disk
+		if src.stats_only_backfill do return false
+		// If the file is gone, remove the source and derived search data. If it still exists on disk
 		// (transient read/permission failure), clear stale FTS chunks & session_stats so superseded
 		// text is never served, while preserving sources.source_id and historical tool_calls rows.
 		if _, exists := memory_lstat(src.path); !exists {
@@ -2360,18 +2277,16 @@ memory_index_one :: proc(
 		return false
 	}
 
-	_, prev_tc_ver, has_prev_src := memory_lookup_source_id(stmts, src.path)
-
-	// Tool-calls-only backfill on unchanged source: preserve existing chunks & FTS completely.
-	tc_only := src.tc_only_backfill
-	if !tc_only {
+	// Stats-only backfill on unchanged source: preserve existing chunks & FTS completely.
+	stats_only := src.stats_only_backfill
+	if !stats_only {
 		memory_remove_source_derived(stmts, src.path)
 	} else {
 		sq.reset(stmts.del_stats); sq.clear_bindings(stmts.del_stats); sq.bind_text(stmts.del_stats, 1, src.path); sq.step(stmts.del_stats)
 	}
 
 	// Transcript FTS age retention + subagent FTS exclusion.
-	skip_fts_chunks := tc_only || src.is_subagent
+	skip_fts_chunks := stats_only || src.is_subagent
 	if !skip_fts_chunks && src.kind == "transcript" && retention_days > 0 && stats_row.valid && stats_row.date_ts > 0 {
 		retention_secs := i64(retention_days) * 86400
 		if now_s > retention_secs && now_s - stats_row.date_ts > retention_secs {
@@ -2399,14 +2314,14 @@ memory_index_one :: proc(
 	}
 	tc_ver: i64 = (src.kind == "transcript" && (src.harness == "pi" || src.harness == "claude")) ? TOOL_CALLS_SCHEMA_VER : 0
 
-	if tc_only {
-		sq.reset(stmts.upd_src_tc_backfill); sq.clear_bindings(stmts.upd_src_tc_backfill)
-		sq.bind_int64(stmts.upd_src_tc_backfill, 1, source_id)
-		sq.bind_text(stmts.upd_src_tc_backfill, 2, proj_root)
-		sq.bind_int64(stmts.upd_src_tc_backfill, 3, tc_ver)
-		sq.bind_int64(stmts.upd_src_tc_backfill, 4, now_s)
-		sq.bind_text(stmts.upd_src_tc_backfill, 5, src.path)
-		sq.step(stmts.upd_src_tc_backfill)
+	if stats_only {
+		sq.reset(stmts.upd_src_stats_backfill); sq.clear_bindings(stmts.upd_src_stats_backfill)
+		sq.bind_int64(stmts.upd_src_stats_backfill, 1, source_id)
+		sq.bind_text(stmts.upd_src_stats_backfill, 2, proj_root)
+		sq.bind_int64(stmts.upd_src_stats_backfill, 3, tc_ver)
+		sq.bind_int64(stmts.upd_src_stats_backfill, 4, now_s)
+		sq.bind_text(stmts.upd_src_stats_backfill, 5, src.path)
+		sq.step(stmts.upd_src_stats_backfill)
 	} else {
 		sq.reset(stmts.ins_src); sq.clear_bindings(stmts.ins_src)
 		sq.bind_text(stmts.ins_src, 1, src.path)
@@ -2468,123 +2383,6 @@ memory_index_one :: proc(
 		sq.bind_int64(stmts.ins_stats, 29, stats_row.duration_ms)
 		sq.bind_text(stmts.ins_stats, 30, stats_row.outcome)
 		sq.step(stmts.ins_stats)
-	}
-
-	// Write tool_calls (preserving pre-tail history on >64MB partial scans only once already on current schema).
-	if src.kind == "transcript" && (src.harness == "pi" || src.harness == "claude") {
-		if !stats_row.valid {
-			sq.reset(stmts.del_tc_by_src); sq.clear_bindings(stmts.del_tc_by_src)
-			sq.bind_int64(stmts.del_tc_by_src, 1, source_id)
-			sq.step(stmts.del_tc_by_src)
-			if (has_prev_src && prev_tc_ver < TOOL_CALLS_SCHEMA_VER) || sq.changes(db) > 0 {
-				memory_mark_tool_strings_prune_needed(stmts)
-			}
-		} else {
-			if has_prev_src && prev_tc_ver < TOOL_CALLS_SCHEMA_VER {
-				memory_mark_tool_strings_prune_needed(stmts)
-			}
-			tc_cutoff_ms: i64 = 0
-			if tool_calls_retention_days > 0 {
-				ret_secs := i64(tool_calls_retention_days) * 86400
-				if now_s > ret_secs do tc_cutoff_ms = (now_s - ret_secs) * 1000
-			}
-			fallback_mtime_ms := read_stamp.mtime > 0 ? read_stamp.mtime / 1_000_000 : 0
-
-			// Preserve pre-tail tool_calls on partial scans ONLY when already at TOOL_CALLS_SCHEMA_VER.
-			// Upgrading from pre-v4 fails closed by deleting all prior rows for this source so unredacted
-			// pre-tail rows are never carried forward under the new schema version.
-			preserve_pre_tail := stats_row.partial_scan && prev_tc_ver >= TOOL_CALLS_SCHEMA_VER
-
-			// On partial scans, load preserved call keys ONCE into memory (zero per-row SQLite lookups).
-			seen_call_ids: map[i64]bool
-			seen_fallbacks: map[i64]bool
-			fallback_key :: proc(ts_ms, tool_id, arg_hash: i64) -> i64 {
-				return tool_calls_hash64(fmt.tprintf("%d|%d|%d", ts_ms, tool_id, arg_hash))
-			}
-			if preserve_pre_tail {
-				if stats_row.tail_min_ts_ms > 0 {
-					sq.reset(stmts.del_tc_by_src_since); sq.clear_bindings(stmts.del_tc_by_src_since)
-					sq.bind_int64(stmts.del_tc_by_src_since, 1, source_id)
-					sq.bind_int64(stmts.del_tc_by_src_since, 2, stats_row.tail_min_ts_ms)
-					sq.step(stmts.del_tc_by_src_since)
-				}
-				seen_call_ids = make(map[i64]bool, 64, scratch_alloc)
-				seen_fallbacks = make(map[i64]bool, 16, scratch_alloc)
-				sq.reset(stmts.sel_src_tc_keys); sq.clear_bindings(stmts.sel_src_tc_keys)
-				sq.bind_int64(stmts.sel_src_tc_keys, 1, source_id)
-				for sq.step(stmts.sel_src_tc_keys) == sq.ROW {
-					ch := sq.column_int64(stmts.sel_src_tc_keys, 0)
-					if ch != 0 {
-						seen_call_ids[ch] = true
-					} else {
-						seen_fallbacks[fallback_key(
-							sq.column_int64(stmts.sel_src_tc_keys, 1),
-							sq.column_int64(stmts.sel_src_tc_keys, 2),
-							sq.column_int64(stmts.sel_src_tc_keys, 3),
-						)] = true
-					}
-				}
-				sq.reset(stmts.sel_src_tc_keys)
-			} else {
-				sq.reset(stmts.del_tc_by_src); sq.clear_bindings(stmts.del_tc_by_src)
-				sq.bind_int64(stmts.del_tc_by_src, 1, source_id)
-				sq.step(stmts.del_tc_by_src)
-			}
-
-			for tc in stats_row.tool_call_rows {
-				// Never store ts_ms <= 0 (so every row participates in retention expiry).
-				eff_ts := tc.ts_ms > 0 ? tc.ts_ms : fallback_mtime_ms
-				if eff_ts <= 0 do continue
-				if tc_cutoff_ms > 0 && eff_ts < tc_cutoff_ms do continue
-
-				tool_id := memory_intern_tool_str(stmts, str_cache, tc.tool_name)
-
-				// O(1) in-memory dedup against preserved rows on partial scans.
-				if preserve_pre_tail {
-					if tc.call_id_hash != 0 {
-						if seen_call_ids[tc.call_id_hash] do continue
-						seen_call_ids[tc.call_id_hash] = true
-					} else {
-						fk := fallback_key(eff_ts, tool_id, tc.arg_hash)
-						if seen_fallbacks[fk] do continue
-						seen_fallbacks[fk] = true
-					}
-				}
-
-				model_id := memory_intern_tool_str(stmts, str_cache, tc.model)
-				op_id := memory_intern_tool_str(stmts, str_cache, tc.op_class)
-				err_sig_id := memory_intern_tool_str(stmts, str_cache, tc.err_sig)
-
-				sq.reset(stmts.ins_tc); sq.clear_bindings(stmts.ins_tc)
-				sq.bind_int64(stmts.ins_tc, 1, source_id)
-				sq.bind_int64(stmts.ins_tc, 2, eff_ts)
-				sq.bind_int64(stmts.ins_tc, 3, tc.call_id_hash)
-				sq.bind_int64(stmts.ins_tc, 4, tc.is_bridge_id ? 1 : 0)
-				sq.bind_int64(stmts.ins_tc, 5, model_id)
-				sq.bind_int64(stmts.ins_tc, 6, tool_id)
-				sq.bind_int64(stmts.ins_tc, 7, op_id)
-				sq.bind_int64(stmts.ins_tc, 8, tc.arg_hash)
-				sq.bind_int64(stmts.ins_tc, 9, tc.is_error ? 1 : 0)
-				sq.bind_int64(stmts.ins_tc, 10, tc.is_benign_err ? 1 : 0)
-				sq.bind_int64(stmts.ins_tc, 11, err_sig_id)
-				sq.bind_int64(stmts.ins_tc, 12, tc.duration_ms)
-				sq.bind_int64(stmts.ins_tc, 13, tc.dur_reliable ? 1 : 0)
-				sq.bind_int64(stmts.ins_tc, 14, i64(tc.retry_pos))
-				sq.bind_int64(stmts.ins_tc, 15, i64(tc.turn_idx))
-				sq.bind_int64(stmts.ins_tc, 16, tc.is_polling ? 1 : 0)
-				// A re-read (including appends and partial scans) must not grant
-				// facts to old results. Never use fallback file mtime for eligibility.
-				ver, bits := i64(0), i64(0)
-				if stmts.fact_start_ms > 0 && tc.ts_ms >= stmts.fact_start_ms && tc.facts != {} {
-					if packed := tool_call_facts_pack(tc.facts); packed >= 0 {
-						ver, bits = TOOL_CALL_FACT_VER, packed
-					}
-				}
-				sq.bind_int64(stmts.ins_tc, 17, ver)
-				sq.bind_int64(stmts.ins_tc, 18, bits)
-				sq.step(stmts.ins_tc)
-			}
-		}
 	}
 
 	if !skip_fts_chunks {
@@ -3284,156 +3082,6 @@ memory_prune_transcript_chunk_ceiling :: proc(db: ^sq.DB, max_chunks := -1) -> (
 	return pruned, ""
 }
 
-// Deletes any `tool_strings` rows no longer referenced by `tool_calls` (e.g. after retention
-// pruning, source removal, or re-normalisation upgrades so superseded signatures never linger).
-// Performs a single sequential scan over `tool_calls` (zero temp B-trees / 4x UNION) and skips
-// the scan altogether when `tool_strings` is empty.
-@(private = "file")
-memory_prune_orphan_tool_strings :: proc(db: ^sq.DB) -> (deleted: int, err: string) {
-	if db == nil do return 0, ""
-	heap := runtime.heap_allocator()
-	all_ids := make([dynamic]i64, 0, 128, heap)
-	defer delete(all_ids)
-
-	max_id: i64 = 0
-	min_id: i64 = max(i64)
-	{
-		st, perr := sq.prepare(db, "SELECT id FROM tool_strings")
-		if perr != "" do return 0, perr
-		defer sq.finalize(st)
-		rc := sq.step(st)
-		for ; rc == sq.ROW; rc = sq.step(st) {
-			id := sq.column_int64(st, 0)
-			append(&all_ids, id)
-			if id > max_id do max_id = id
-			if id < min_id do min_id = id
-		}
-		if rc != sq.DONE do return 0, strings.clone(string(sq.errmsg(db)), context.temp_allocator)
-	}
-	if len(all_ids) == 0 do return 0, ""
-
-	use_bitset := min_id > 0 && max_id <= 8 * 1024 * 1024
-	bits: []u64
-	ref_map: map[i64]struct{}
-	if use_bitset {
-		bits = make([]u64, int(max_id / 64) + 1, heap)
-	} else {
-		ref_map = make(map[i64]struct{}, len(all_ids), heap)
-	}
-	defer {
-		if use_bitset do delete(bits, heap)
-		else do delete(ref_map)
-	}
-
-	{
-		st, perr := sq.prepare(db, "SELECT model_id, tool_id, op_id, err_sig_id FROM tool_calls")
-		if perr != "" do return 0, perr
-		defer sq.finalize(st)
-		rc := sq.step(st)
-		for ; rc == sq.ROW; rc = sq.step(st) {
-			for col in i32(0) ..< i32(4) {
-				id := sq.column_int64(st, col)
-				if id <= 0 do continue
-				if use_bitset {
-					if id <= max_id {
-						bits[id >> 6] |= u64(1) << u64(id & 63)
-					}
-				} else {
-					ref_map[id] = {}
-				}
-			}
-		}
-		if rc != sq.DONE do return 0, strings.clone(string(sq.errmsg(db)), context.temp_allocator)
-	}
-
-	del_st, derr := sq.prepare_any(db, "DELETE FROM tool_strings WHERE id = ?1")
-	if derr != "" do return 0, derr
-	defer sq.finalize(del_st)
-	for id in all_ids {
-		referenced := false
-		if id > 0 {
-			if use_bitset {
-				referenced = (bits[id >> 6] & (u64(1) << u64(id & 63))) != 0
-			} else {
-				referenced = id in ref_map
-			}
-		}
-		if !referenced {
-			sq.reset(del_st)
-			sq.clear_bindings(del_st)
-			sq.bind_int64(del_st, 1, id)
-			if rc := sq.step(del_st); rc != sq.DONE {
-				return deleted, strings.clone(string(sq.errmsg(db)), context.temp_allocator)
-			}
-			deleted += int(sq.changes(db))
-		}
-	}
-	return deleted, ""
-}
-
-// Prunes expired tool_calls older than tool_calls_retention_days and enforces the global soft
-// ceiling tool_calls_max_rows (oldest rows first). Runs at most
-// once a day, gated by `meta.tool_calls_last_prune_s`, so steady-state sync passes do zero scans.
-// Returns the count of deleted `tool_calls` rows in `pruned` and optionally reports deleted
-// orphan `tool_strings` rows via `orphans_pruned` so drain-only passes still trigger vacuum.
-@(private = "package")
-memory_prune_expired_tool_calls :: proc(db: ^sq.DB, now_unix: i64, orphans_pruned: ^int = nil) -> (pruned: int, err: string) {
-	if db == nil do return 0, ""
-	last_s, last_ok := strconv.parse_i64(memory_read_meta_key(db, "tool_calls_last_prune_s"))
-	if last_ok && last_s > 0 && now_unix >= last_s && now_unix - last_s < 86400 {
-		return 0, ""
-	}
-
-	ret_days := tool_calls_retention_days
-	cutoff_ms: i64 = 0
-	if ret_days > 0 {
-		ret_secs := i64(ret_days) * 86400
-		if now_unix > ret_secs do cutoff_ms = (now_unix - ret_secs) * 1000
-	}
-	max_rows := tool_calls_max_rows
-
-	if berr := sq.begin_immediate(db); berr != "" do return 0, berr
-	ok_tx := false
-	defer if !ok_tx do sq.rollback(db)
-
-	if cutoff_ms > 0 {
-		if d1, e1 := sq.prepare_any(db, "DELETE FROM tool_calls WHERE ts_ms < ?1"); e1 == "" && d1 != nil {
-			sq.bind_int64(d1, 1, cutoff_ms)
-			sq.step(d1)
-			pruned += int(sq.changes(db))
-			sq.finalize(d1)
-		}
-	}
-
-	if max_rows > 0 {
-		cur_rows: i64 = 0
-		if st, perr := sq.prepare(db, "SELECT COUNT(*) FROM tool_calls"); perr == "" && st != nil {
-			if sq.step(st) == sq.ROW do cur_rows = sq.column_int64(st, 0)
-			sq.finalize(st)
-		}
-		if cur_rows > i64(max_rows) {
-			excess := cur_rows - i64(max_rows)
-			if dt, et := sq.prepare_any(db, "DELETE FROM tool_calls WHERE id IN (SELECT id FROM tool_calls ORDER BY ts_ms ASC, id ASC LIMIT ?1)"); et == "" && dt != nil {
-				sq.bind_int64(dt, 1, excess)
-				sq.step(dt)
-				pruned += int(sq.changes(db))
-				sq.finalize(dt)
-			}
-		}
-	}
-
-	orphan_deleted, oerr := memory_prune_orphan_tool_strings(db)
-	if oerr != "" do return pruned, oerr
-	if derr := sq.exec(db, "DELETE FROM meta WHERE key = 'tool_strings_prune_needed';"); derr != "" do return pruned, derr
-
-	_ = sq.exec(db, fmt.tprintf("INSERT OR REPLACE INTO meta(key, value) VALUES ('tool_calls_last_prune_s', '%d');", now_unix))
-
-	if cerr := sq.commit(db); cerr != "" do return 0, cerr
-	ok_tx = true
-	if orphans_pruned != nil do orphans_pruned^ = orphan_deleted
-	return pruned, ""
-}
-
 @(private = "package")
 memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats, err: string) {
 	when ODIN_TEST {
@@ -3545,19 +3193,16 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 			prev.account_id == s.account_id &&
 			prev.account_label == s.account_label &&
 			prev.harness == s.harness {
-			// Additive backfill / re-normalisation: only re-parse harnesses that extract tool_calls
-			// (`pi` and `claude`; skip Codex/Copilot until their extraction PR lands) when either
-			// within the retention window or carrying a non-empty `session_stats.end_error_sig`
-			// (so >180d error-ending sessions get scrubbed on upgrade while old healthy sessions are skipped).
-			// Because the file stamp is unchanged, always run tool-calls-only extraction without touching FTS.
-			supports_tc := s.harness == "pi" || s.harness == "claude"
+			// Refresh session_stats on a normalizer upgrade (including older error signatures).
+			// Because the file stamp is unchanged, always run stats-only extraction without touching FTS.
+			supports_stats := s.harness == "pi" || s.harness == "claude"
 			in_retention := backfill_cutoff_ns == 0 || s.mtime_ns == 0 || s.mtime_ns >= backfill_cutoff_ns
-			needs_tc_backfill := s.kind == "transcript" &&
-				supports_tc &&
+			needs_stats_backfill := s.kind == "transcript" &&
+				supports_stats &&
 				prev.tool_calls_ver < TOOL_CALLS_SCHEMA_VER &&
 				(in_retention || prev.has_end_error)
-			if !needs_tc_backfill do continue
-			s.tc_only_backfill = true
+			if !needs_stats_backfill do continue
+			s.stats_only_backfill = true
 		}
 		append(&to_index, s)
 	}
@@ -3595,7 +3240,6 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		for p in to_remove {
 			memory_remove_source(&stmts, p)
 		}
-		memory_mark_tool_strings_prune_needed(&stmts)
 		if cerr := sq.commit(db); cerr != "" do return stats, cerr
 		ok_tx = true
 	}
@@ -3620,12 +3264,6 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		stmts, perr := memory_prepare_write_stmts(db)
 		if perr != "" do return stats, perr
 		defer memory_finalize_write_stmts(&stmts)
-
-		str_cache := make(map[string]i64, 64, runtime.heap_allocator())
-		defer {
-			for k in str_cache do delete(k, runtime.heap_allocator())
-			delete(str_cache)
-		}
 
 		now_s := time.time_to_unix(time.now())
 		batches_since_prune := 0
@@ -3660,10 +3298,9 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 					retention_days = job.retention_days,
 					home = job.home,
 					real_home = job.real_home,
-					str_cache = &str_cache,
 				) {
 					stats.indexed += 1
-					if s.kind == "transcript" && !s.tc_only_backfill do transcript_indexed_in_window = true
+					if s.kind == "transcript" && !s.stats_only_backfill do transcript_indexed_in_window = true
 				} else {
 					// A failed ownership change can leave the previous account's calls in place.
 					prev := existing[s.path]
@@ -3700,26 +3337,6 @@ memory_sync_run_job :: proc(job: ^Memory_Sync_Job) -> (stats: Memory_Sync_Stats,
 		if !memory_sync_stopping() {
 			pruned_cap, cerr := memory_prune_transcript_chunk_ceiling(db)
 			if cerr == "" do pruned += pruned_cap
-		}
-		if !memory_sync_stopping() {
-			orphans_tc := 0
-			pruned_tc, terr := memory_prune_expired_tool_calls(db, now_prune, &orphans_tc)
-			if terr == "" do pruned += pruned_tc + orphans_tc
-		}
-		// Purge unreferenced tool_strings if a removal or pre-v4 re-normalisation marked the
-		// durable meta flag (and the daily prune above did not already run and clear it).
-		if !job.full && !memory_sync_stopping() && memory_read_meta_key(db, "tool_strings_prune_needed") == "1" {
-			if berr := sq.begin_immediate(db); berr == "" {
-				ok_tx := false
-				defer if !ok_tx do sq.rollback(db)
-				orphan_deleted, oerr := memory_prune_orphan_tool_strings(db)
-				if oerr == "" &&
-				   sq.exec(db, "DELETE FROM meta WHERE key = 'tool_strings_prune_needed';") == "" &&
-				   sq.commit(db) == "" {
-					ok_tx = true
-					pruned += max(orphan_deleted, 1)
-				}
-			}
 		}
 	}
 

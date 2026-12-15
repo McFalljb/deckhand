@@ -45,8 +45,7 @@ fi
 [ -e "$W/claude-ran" ] && { echo "FAILED: the claude binary was run"; fail=1; } || echo "ok: the claude binary was never run"
 # a background command never reaches Deckhand's data (its command log) or output
 if grep -rqsF "npm run dev" "$W/data" "$W/run.log"; then echo "FAILED: a background command in Deckhand's data or output"; fail=1; else echo "ok: no background command in Deckhand's data (commands.log) or output"; fi
-# the status-feed hooks are async and print nothing; the sync PreToolUse Bash policy-guard
-# hook exits 0 silently when no guardrail fires; a subagent's prompt and tool input never reach Deckhand
+# The status-feed hooks are async and print nothing; no subagent prompt or tool input reaches Deckhand.
 python3 -I - "$LOG" "$W/run.log" <<'PY' || fail=1
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
@@ -56,11 +55,9 @@ def check(ok, what):
     global bad
     print(("ok: " if ok else "FAILED: ") + what)
     bad += 0 if ok else 1
-bash_guard = [r for r in hooks if r["hook"] == "PreToolUse" and r.get("tool") == "Bash" and not r.get("async")]
-feeds = [r for r in hooks if (r["hook"] == "PostToolUse" and r.get("tool") == "Bash") or (r["hook"] == "PreToolUse" and r.get("tool") not in ("Agent", "Task") and r not in bash_guard)]
-check(bool(feeds), "the background-Bash and agent-tool hooks ran")
+feeds = [r for r in hooks if (r["hook"] == "PostToolUse" and r.get("tool") == "Bash") or (r["hook"] == "PreToolUse" and r.get("tool") not in ("Agent", "Task"))]
+check(any(r["hook"] == "PostToolUse" for r in feeds) and any(r["hook"] == "PreToolUse" for r in feeds), "the background-Bash and agent-tool hooks ran")
 check(all(r.get("async") and r["out"] == "" for r in feeds), "status-feed hooks are async and print nothing")
-check(all(r["exit"] == 0 and r["out"] == "" for r in bash_guard), "PreToolUse Bash policy-guard exits 0 silently when no guardrail fires")
 stops = [r for r in hooks if r["hook"] == "Stop"]
 check(all(r["exit"] == 0 and r["out"] == "" for r in stops), "Stop hooks exit 0 silently")
 log = open(sys.argv[2]).read()

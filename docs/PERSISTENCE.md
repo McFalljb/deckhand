@@ -299,7 +299,7 @@ Other files of the core and the window:
 
 ## Atlas and Lua mod files in the data directory
 
-Files written by Atlas's self-improvement loop ([ATLAS.md §6a](ATLAS.md#6a-self-improvement-loop-shipped))
+Files used by memory and customizations ([ATLAS.md §6a](ATLAS.md#6a-memory-and-customizations))
 and the supervised Lua mod host ([DEVELOPING.md](DEVELOPING.md#processes)):
 
 - `<data dir>/ledger.json` (`0600` atomic JSON; a corrupt file moves aside to

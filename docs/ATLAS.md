@@ -775,7 +775,7 @@ only if that log shows misses growing.
   `memory/MEMORY.md` 4,000 chars) and Recall (`memory/recall/<kind>.md`, unbounded, searchable via
   `memory_search`, never auto-loaded). Every write runs secret/invisible-Unicode/instruction scans
   and a fail-closed check against `memory/FORGOTTEN.md`; removed or superseded entries are logged to
-  `memory/ARCHIVE.md`. At session start, `memory_loaded` attaches a frozen Loaded snapshot across
+  `memory/ARCHIVE.md`. With **Agent memory** on, `memory_loaded` attaches a frozen Loaded snapshot across
   pi, Claude Code and Codex (`SessionStart` hooks).
 - **Shared skills** (`src/core/skills.odin`): stored at `<notes root>/skills/<slug>/SKILL.md` and
   written via `skill_write` through a static linter with `draft` → `active` graduation. Runtime
@@ -783,15 +783,13 @@ only if that log shows misses growing.
   `<data dir>/metrics/skill-stats.json` so `SKILL.md` stays hash-clean in the ledger. Active skills
   sync symlink-safely to `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`, and
   prompt-time recall (`skill_recall`) injects data-fenced matches with zero LLM calls.
-- **`session_stats`, `tool_calls`, pending queue, and code-enforced rejections**
+- **Session statistics and customization requests**
   (`src/core/memory_index.odin`, `src/core/tool_calls.odin`,
   `src/core/pending_proposals.odin`, `src/core/rejections.odin`): the background indexer (schema v12)
-  records per-session counters (zero prompt/output text) into `session_stats` and per-tool-call
-  telemetry into `tool_calls` (with deterministic positive 63-bit path-hash `source_id` joining
-  `sources.source_id`, and repeated strings interned in `tool_strings`; no error sample lines are
-  stored—evidence is located by `source_id` and `turn_idx`, and excerpts are read from transcripts
-  on disk later) inside rebuildable `<data dir>/memory-index.db`.
-  - **Coverage & read-time deduplication:** indexes top-level `pi` and `Claude Code` transcripts
+  computes session statistics in memory and saves the counters in `session_stats` inside
+  `<data dir>/memory-index.db`. Earlier versions also stored per-call rows in `tool_calls`
+  and `tool_strings`. Indexing no longer writes or prunes those tables.
+  - **Coverage:** indexes top-level `pi` and `Claude Code` transcripts
     plus nested `pi` subagent runs
     (`<pi_agent_dir>/sessions/<encoded-cwd>/<parent-stem>/<run-id>/run-N/session.jsonl`, linked via
     `parent_session_id` and `subagent_run`). Subagent discovery runs after all top-level harnesses

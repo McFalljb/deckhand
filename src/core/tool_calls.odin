@@ -1,14 +1,7 @@
 package core
 
-// Deterministic tool-call telemetry normalization & extraction for Atlas Inbox Redesign (Step 1a).
-//
-// Extracts compact, privacy-safe tool-call records across pi (top-level + nested subagents)
-// and Claude Code (Codex and Copilot extraction follow in a separate PR) into memory-index.db's
-// `tool_calls` and `tool_strings` tables:
-//   - Zero raw arguments or raw tool output stored (only canonical `tool_name`, command template
-//     `op_class`, 64-bit `arg_hash`, normalized `err_sig`, reliable duration, consecutive retry
-//     position `retry_pos`, and prose-anchored `turn_idx`). Evidence is located by `source_id`
-//     and `turn_idx`; excerpts are read from transcripts on disk later.
+// In-memory tool-call tracker for pi and Claude session statistics. Only aggregate
+// statistics are persisted; old tool_calls and tool_strings rows are left untouched.
 //   - Shell chains skip leading setup (`cd`/`export`/etc.) and a closed prep list when a later
 //     non-prep command exists: housekeeping (`echo`/`printf`/`mkdir`/`rm`/`cp`/`mv`/`touch`/
 //     `chmod`/`ln`/`cat`/`date`/`uptime`/`ls`/`pwd`, `sed -i`, `git status|add|rev-parse|
@@ -28,19 +21,6 @@ package core
 //     and falls back to token-stripping (`<uuid>`, `<path>`, `<host>`, `<task>`, `<hex>`, `<n>`).
 //   - Note on `retry_pos`: resets on any non-failing call in between (including a read/inspect step).
 //
-// Stopping rule for op_class / err_sig. These fields only RANK candidates; the investigating
-// model reads the transcripts. Change the normaliser only when:
-//  1. a stored field carries private data (home path, account name, host name, or a
-//     free-form or secret-shaped argument value); or
-//  2. on a real-data sample, the change moves which groups are in a detector's top 10,
-//     because one problem was SPLIT across groups or ATTRIBUTED to the wrong command; or
-//  3. it stops real failures being hidden (an actionable error marked benign).
-// A MERGE that keeps one real problem in one group (python3, a test-runner summary line,
-// a wrapper target) is not a defect. A new command shape, wrapper, wording or family is
-// not added because an example exists. It is added when a 1b detector's top 10 on real
-// data shows the need, with a TOOL_CALLS_NORMALIZER_VER and TOOL_CALLS_SCHEMA_VER bump (the
-// retention window is re-normalised in the background; transcripts stay on disk).
-//
 // The shell tokenizer below stays separate from memory_shell_tokenize/memory_shell_extract_segments
 // so normaliser changes can never perturb secret-detection parsing.
 
@@ -53,24 +33,13 @@ import "core:strconv"
 import "core:strings"
 
 // ---- constants ----
-
-// What a row means (the normaliser above). Cases and problem state key on it, so it moves only
-// when rows change meaning; TOOL_CALLS_SCHEMA_VER (sources.tool_calls_ver) also moves when only
-// what is kept changes, so the indexer re-reads what it skipped.
-// 4: suppress err_sig / end_error_sig to TOOL_SECRET_REDACTED_OP and zero arg_hash for
-// secret-path and secret-denied calls. v3 was a retention-only 60->180d bump (normaliser stayed
-// 2); aligning NORMALIZER_VER with SCHEMA_VER at 4 ensures `sources.tool_calls_ver < TOOL_CALLS_NORMALIZER_VER`
-// reports `reindexing = true` for existing v2 and v3 DBs until leaked signatures are re-normalised,
-// while preserving the contract that future schema-only bumps do not set `reindexing`.
+// The version on sources gates re-normalization of older session error signatures.
 TOOL_CALLS_NORMALIZER_VER :: 4
 TOOL_CALLS_SCHEMA_VER :: 4
 #assert(TOOL_CALLS_SCHEMA_VER >= TOOL_CALLS_NORMALIZER_VER) // a normaliser bump re-reads, so it bumps both
-// Long enough to replay the loop's eval at a past cutoff. After the 60 -> 180 change, until the
-// one-time backfill of the older calls finishes, readers of the whole window (investigate's older
-// window, the loop eval) may see only about 60 days: reindexing keys on the normaliser, not on this.
+// Age limit for subagent session discovery and statistics backfill.
 TOOL_CALLS_RETENTION_DAYS :: 180
 TOOL_CALLS_MAX_PER_PARSE :: 5_000
-TOOL_CALLS_MAX_ROWS :: 3_000_000 // about 180 days at 100k calls a week, about 450 MB (149 B a row with its indexes)
 TOOL_CALL_MAX_RELIABLE_DURATION_MS :: i64(7_200_000) // 2 hours
 TOOL_CALL_BRIDGE_ID_MIN_LEN :: 12
 TOOL_OP_CLASS_MAX_BYTES :: 96
@@ -80,31 +49,11 @@ TOOL_USER_WAIT_MAX_MS :: i64(7_200_000)
 TOOL_COMPACTION_STUB_MAX_TOKENS :: i64(5_000_000)
 TOOL_SECRET_REDACTED_OP :: "<secret_redacted>"
 
-// Read-time bridge deduplication predicate for 1b call-level detectors (expects `tool_calls tc`
-// joined to `sources s ON s.source_id = tc.source_id`). Uses the partial index on
-// `tool_calls(call_id_hash) WHERE is_bridge_id = 1` via the literal `is_bridge_id = 1`.
-TOOL_CALLS_DEDUP_PREDICATE_SQL :: `NOT (s.harness = 'claude' AND tc.is_bridge_id = 1 AND EXISTS (
-	SELECT 1 FROM tool_calls p JOIN sources ps ON ps.source_id = p.source_id
-	WHERE p.is_bridge_id = 1 AND p.call_id_hash = tc.call_id_hash AND ps.harness = 'pi'))`
-
-// Read-time bridge mirror predicate for 1b session-level detectors (expects `sources s`).
-// True when a Claude source has bridge rows and at least half have a matching pi twin.
-TOOL_CALLS_MIRROR_SESSION_PREDICATE_SQL :: `(s.harness = 'claude' AND EXISTS (
-	SELECT 1 FROM tool_calls tc
-	WHERE tc.source_id = s.source_id AND tc.is_bridge_id = 1
-	GROUP BY tc.source_id
-	HAVING SUM(CASE WHEN EXISTS (
-		SELECT 1 FROM tool_calls p JOIN sources ps ON ps.source_id = p.source_id
-		WHERE p.is_bridge_id = 1 AND p.call_id_hash = tc.call_id_hash AND ps.harness = 'pi'
-	) THEN 1 ELSE 0 END) * 2 >= COUNT(*)))`
-
-// Overridable in unit tests so retention & global cap pruning can be tested deterministically.
+// Overridable in tests for session discovery and in-memory tracker limits.
 @(private = "package")
 tool_calls_retention_days := TOOL_CALLS_RETENTION_DAYS
 @(private = "package")
 tool_calls_max_per_parse := TOOL_CALLS_MAX_PER_PARSE
-@(private = "package")
-tool_calls_max_rows := TOOL_CALLS_MAX_ROWS
 
 // ---- types ----
 

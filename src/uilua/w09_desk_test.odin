@@ -544,6 +544,42 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.diags), 0)
 }
 
+// A transient Inspector never overwrites the saved rail choice on either desktop host.
+@(test)
+desk_inspector_sheet :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	for local in ([]bool{true, false}) {
+		h: Host
+		defer host_destroy(&h)
+		if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
+		h.local_window = local
+		tr := &h.profiles[PROFILE_DESKTOP].tree
+		for open in ([]bool{true, false}) {
+			h.view_rev += 1
+			host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":11,"right_open":%v}}`, open))
+			for width in ([]int{1440, 1024, 900, 1440}) {
+				host_set_width(&h, width)
+				host_update(&h)
+				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
+				testing.expect_value(t, w9_path(tr, "deckhand.navigation", "library") == 0, width == 900)
+				if width == 1440 do continue
+				e := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "status", "show_inspector")
+				testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"set_focus"`, `"widget":"inspector"`))
+				saved := strings.clone(h.views["status"].json, context.temp_allocator)
+				w9_focus(&h, "inspector")
+				testing.expect(t, w9_path(tr, "inspector_sheet", "deckhand.inspector") != 0 && w9_count(tr, tr.root, "deckhand.inspector") == 1)
+				e = w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "inspector_sheet")
+				testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"set_focus"`, `"widget":""`))
+				h.view_rev += 1
+				host_set_view(&h, "status", saved)
+				host_update(&h)
+				testing.expect_value(t, w9_path(tr, "inspector_sheet"), 0)
+			}
+		}
+	}
+}
+
 // The Bridge: machine headers, Dry Dock and project groups, Pinned and Recent, the filter.
 @(test)
 w09_bridge_navigates :: proc(t: ^testing.T) {

@@ -1397,7 +1397,8 @@ client_local_window :: proc(t: ^testing.T) {
 
 @(test)
 client_width_class :: proc(t: ^testing.T) {
-	mod :: `return ui.component{slot="workspace.inspector",
+	// The Inspector moves to a sheet below 1200. Observe width from an always-mounted slot.
+	mod :: `return ui.component{slot="workspace.overlay",
 		select=function(v) return {size=v.client.width_class} end,
 		render=function(p) return ui.column{ui.text{key="size_class",p.size or "missing"}} end}`
 	pkg := with_files(t, {"modx/width.lua", mod})

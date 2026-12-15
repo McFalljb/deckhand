@@ -276,8 +276,7 @@ return ui.component{
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p),
-			-- TODO(side sheet): use placement = "end" when supported by the dialog renderer.
-			p.sheet and ui.dialog{key = "inspector_sheet", label = "Inspector", modal = true, w = p.right_width, h = "grow", bg = "bg_overlay", radius = "radius.xl",
+			p.sheet and ui.dialog{key = "inspector_sheet", label = "Inspector", placement = "end", modal = true, bg = "bg_overlay",
 				on_toggle = deck.act("set_focus", {widget = ""}), ui.slot("workspace.inspector", {key = "inspector", grow = 1})} or nil,
 			approvals(p, true))
 	end,

@@ -912,6 +912,16 @@ test("a nested dialog owns its fields, Tab order and keys independently of a sur
       }
     }
     assert.deepEqual(events, ["0x21:submit"]);
+    // A row the group renders while the dialog is open is blocked too.
+    const m2 = JSON.parse(JSON.stringify(m));
+    m2.nodes[1].c.splice(1, 0, "0x30");
+    m2.nodes.push({ ...JSON.parse(JSON.stringify(m.nodes[2])), id: "0x30", key: "added", p: m.nodes[1].id });
+    const tree2 = ok(b.decode(m2) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree: tree2, dispatch: (id: string, ev: string) => (events.push(`${id}:${ev}`), true), surface: () => null }), root as any);
+    await flush();
+    const rows = root.all("uit-k-button").filter((el) => !dialog.contains(el));
+    assert.ok(rows.length >= 2, "the new row rendered behind the dialog");
+    for (const row of rows) assert.equal((row as unknown as HTMLElement).inert, true, "a row added behind the dialog is blocked");
     b.render(null, root as any);
     assert.equal((behind as unknown as HTMLElement).inert, false, "closing the dialog restores its group");
   });

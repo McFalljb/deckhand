@@ -228,23 +228,33 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
 // must not receive Enter/Space. Leave the host's protected controls alone.
 function DialogLayer(props: { modal: boolean; trusted: boolean; children: ComponentChildren }) {
   const ref = useRef<HTMLDivElement>(null);
+  const blocked = useRef<HTMLElement[]>([]);
+  // Every element beside the dialog's branch, up to its focus group, including ones the group
+  // renders while the dialog is open (a row that appears behind it): run after each render.
+  const block = () => {
+    const layer = ref.current!;
+    const group = layer.closest(".uit-k-focus_group");
+    if (!props.modal || !group) return;
+    for (let branch: Element = layer; branch !== group; branch = branch.parentNode as Element) {
+      for (const el of Array.from(branch.parentNode!.childNodes) as HTMLElement[]) {
+        if (el.nodeType !== 1 || el === branch || el.inert || el.getAttribute("data-protected") !== null || el.querySelector(".uit-native")) continue;
+        el.inert = true;
+        blocked.current.push(el);
+      }
+    }
+  };
+  useLayoutEffect(block);
   useLayoutEffect(() => {
     const layer = ref.current!;
     const group = layer.closest(".uit-k-focus_group");
     if (!props.modal || !group) return;
     const previous = layer.ownerDocument.activeElement as HTMLElement | null;
-    const blocked: HTMLElement[] = [];
-    for (let branch: Element = layer; branch !== group; branch = branch.parentNode as Element) {
-      for (const el of Array.from(branch.parentNode!.childNodes) as HTMLElement[]) {
-        if (el.nodeType !== 1 || el === branch || el.inert || el.getAttribute("data-protected") !== null || el.querySelector(".uit-native")) continue;
-        el.inert = true;
-        blocked.push(el);
-      }
-    }
+    block();
     const dialog = layer.querySelector<HTMLElement>(".uit-k-dialog")!;
     (navItems(dialog)[0] ?? dialog).focus({ preventScroll: true });
     return () => {
-      for (const el of blocked) el.inert = false;
+      for (const el of blocked.current) el.inert = false;
+      blocked.current = [];
       if (previous && group.contains(previous)) previous.focus({ preventScroll: true });
     };
   }, [props.modal]);

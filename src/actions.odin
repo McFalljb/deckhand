@@ -654,7 +654,10 @@ ACTIONS := [?]Action {
 		if len(core.running_claude()) == 0 do return nil, false
 		return core.Claude_Restart_Changed{all = true}, true
 	}},
-	{id = "open_folder", label = "Open in IDE…", keys = "⌘O", pick_folder = true, make = proc() -> (core.Command, bool) {
+	{id = "open_folder", label = "Open in IDE…", keys = "⌘O", make = proc() -> (core.Command, bool) {
+		return core.Set_Focus{"picker:open_folder"}, true
+	}},
+	{id = "open_folder_browse", label = "Choose folder…", no_palette = true, pick_folder = true, make = proc() -> (core.Command, bool) {
 		return core.Open_Workspace{path = action_folder}, true
 	}},
 	{id = "add_project", label = "Add project…", pick_folder = true, make = proc() -> (core.Command, bool) {
@@ -1195,7 +1198,7 @@ action_run_deferred :: proc() {
 	action_pick.pick_menu = ""
 	defer delete(menu)
 	if win_os.pick_folder == nil do return
-	action_folder = strings.clone(win_os.pick_folder(a.id == "open_folder")) // heap: frames ran during the modal loop
+	action_folder = strings.clone(win_os.pick_folder(a.id == "open_folder_browse")) // heap: frames ran during the modal loop
 	defer {
 		delete(action_folder)
 		action_folder = ""

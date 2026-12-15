@@ -188,7 +188,7 @@ local function results(p, st, limit)
 			quick("chat", "New chat", "chat", deck.act("set_focus", {widget = "picker:new_chat"}))
 			quick("dock", "Create Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
 			quick("add", "Add project…", "folder_open", deck.act("set_focus", {widget = "picker:add_project"}))
-			add("quick:folder", "Open in IDE…", "Action", "folder_open", p.can_open and {kind = "native", action = "open_folder"}, not p.can_open, not p.can_open and "At your Mac · " .. p.host or "⌘O")
+			add("quick:folder", "Open in IDE…", "Action", "folder_open", deck.act("set_focus", {widget = "picker:open_folder"}), false, "⌘O")
 		end
 		quick("projects", "Projects", "folder", deck.act("set_focus", {widget = "picker:projects"}))
 		quick("chats", "Chats", "chat", deck.act("set_focus", {widget = "picker:chats"}))
@@ -409,7 +409,7 @@ local function view(p, st, compact)
 					tone = session and "default" or "secondary", fg = session and "text_secondary" or nil} or false},
 			detail and not second and ui.text{key = "detail", detail, max_w = 156, clip = true, tone = "secondary"} or false,
 			ui.text{key = "type", session and (r.disabled and "Missing" or r.act.action == "open_session" and "Resume" or "Open") or r.group, tone = "secondary"},
-			(r.key == "quick:folder" or r.key == "action:open_folder") and ui.tooltip{key = "tip", "Browse a folder or file without adding a project"} or false}
+			(r.key == "quick:folder" or r.key == "action:open_folder") and ui.tooltip{key = "tip", "Open a project or folder in the IDE"} or false}
 	end
 	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 8, role = "region",
 		ui.field{key = "query", label = p.files_only and "Search files" or "Quick switch", icon = "search", value = st.query, placeholder = p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", min_h = 32, bg = "bg_field", border = "line_strong",
@@ -461,7 +461,7 @@ return ui.component{
 		return {selected = ws.selected, projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {}, show_hidden = ss.show_hidden,
 			index = not files_only and (v.library or {}).history or {}, recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
-			can_open = not web and ws.open_folder ~= false, allowed = av.allowed or {}, machine_allowed = status.allowed or ws.allowed or av.allowed, files_only = files_only,
+			allowed = av.allowed or {}, machine_allowed = status.allowed or ws.allowed or av.allowed, files_only = files_only,
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {}, preview = (status.allowed or {}).instruction_plan ~= false and ((tl.project or {}).id or 0),

@@ -1,8 +1,8 @@
 -- The first item of the navigator: the Bridge header and primary actions. Its overlays
 -- are dialogs, not part of the scrollable session list. Compact keeps the drawer.
 local k = ui.kit
-local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "picker:chats", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
-local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Notifications"}}
+local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "picker:chats", folder = "picker:open_folder", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
+local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"folder", "Open in IDE", "folder_open"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Notifications"}}
 
 -- One line, including when an update changes the number of active categories.
 -- The full breakdown is available without moving search or the session rows.
@@ -29,9 +29,9 @@ end
 local function actions(p)
 	local row1, row2 = {}, {}
 	for i, o in ipairs(OVERLAYS) do
-		local btn = k.button{key = "open:" .. o[1], label = o[1] == "bell" and ("Notifications · " .. p.unread) or o[2],
+		local btn = k.button{key = "open:" .. o[1], icon = o[3], label = o[1] == "bell" and ("Notifications · " .. p.unread) or o[2],
 			on_press = ui.intent("open", {id = o[1]})}
-		if i <= 2 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
+		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
 	row2[#row2 + 1] = k.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
 	row2[#row2 + 1] = k.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}

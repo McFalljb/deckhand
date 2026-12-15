@@ -1484,6 +1484,11 @@ export class UiTreeClient {
       if (!e.repeat) void this.link.run({ type: "set_focus", widget: "picker:new_session" });
       return true;
     }
+    if (key === "o" && !e.shiftKey && !e.altKey) {
+      if ((e.target as Element | null)?.closest?.('input,textarea,select,[contenteditable="true"],.uit-k-surface')) return false;
+      if (!e.repeat) void this.link.run({ type: "set_focus", widget: "picker:open_folder" });
+      return true;
+    }
     const attention = e.altKey && key === "a";
     if (!attention && (e.shiftKey || !(e.altKey ? /^[1-6]$/ : /^[knp1-9]$/).test(key))) return false;
     const bundled = (n: UiNode) => t.providers[n.provider]?.trust === "bundled";

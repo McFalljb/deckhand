@@ -2358,7 +2358,13 @@ guide).
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
 project when no session is open. Use **Session** to go back.
 
-- **Open in IDE…** (⌘O, File, **New…** or the palette): Browse a folder or file without adding a project.
+- **Open in IDE** in the Bridge sidebar opens the same chooser as ⌘O, **File › Open in IDE…**,
+  **New… › Open in IDE…** (⌘N then ⌘5) or **Open in IDE…** in the palette. On a phone,
+  expand the Bridge drawer. Choose a project to return to its IDE, including saved tabs,
+  splits and expanded folders, or choose a standalone folder from **Folders**. Type part of
+  a name to filter the list. Use ↑ and ↓ to move, Enter to open and Esc to cancel.
+- **Choose folder…** (Mac): Browse a folder or file without adding a project. Press Enter
+  when the chooser first opens to go straight to the Mac picker.
   Choose **Open file…** (⌘P) in the empty desktop editor to search by name or enter an absolute path on the Mac. You can also drop a folder or file
   on the window outside a dedicated drop target. The Bridge still adds dropped folders as
   projects, terminals paste paths, and Explorer folders offer Copy.
@@ -4406,8 +4412,9 @@ What the browser draws itself:
   **Clean up…** checks eligibility, then asks you to **Confirm at your Mac**. You can confirm
   or cancel from another Mac connected as a hub, but not from the browser.
   **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with
-  `folder_id`), without showing the host path. **Open in IDE…** and **Reveal in Finder**
-  stay at the Mac, as do recent folders and adding a folder already open there in the IDE.
+  `folder_id`), without showing the host path. **Open in IDE…** opens local projects in the
+  browser too. Recent folders show names only. **Choose folder…**, opening standalone folders,
+  **Reveal in Finder** and adding a folder already open in the IDE stay at the Mac.
 - **Session info**, **Copy session info**, **Send to Atlas** and **Copy path** work from
   the row menu. Copy in the browser’s dialog to put text on that device’s clipboard.
   **Copy path** and **Copy session info** include the full folder or transcript path.

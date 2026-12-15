@@ -994,13 +994,8 @@ launch_flows :: proc(t: ^testing.T) {
 			row = tr.nodes[row].next_sibling
 		}
 		testing.expect_value(t, row, 0)
-		if platform == "web" {
-			i := w15_path(tr, "new_menu", "results", "folder")
-			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "Studio"), "no dead folder dialog")
-		} else {
-			e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "folder")
-			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
-		}
+		e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "folder")
+		testing.expect(t, len(e) == 1 && w15_effect(e, `"widget":"picker:open_folder"`))
 		e = w15_fire(t, &h, p, "press", "", "new_menu", "results", "current")
 		testing.expect(t, w15_effect(e, `"widget":"picker:new_session"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_session","session_project":2}`)
@@ -1043,14 +1038,28 @@ launch_flows :: proc(t: ^testing.T) {
 		e = w15_fire(t, &h, p, "submit", `{"value":"/tmp/folder"}`, "add_project", "path")
 		testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/tmp/folder"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"open_folder"}`)
+		chooser := w15_path(tr, "open_folder")
+		browse := w15_path(tr, "open_folder", "browse")
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[browse].sem.label), "Choose folder…")
+		project, folder := w15_path(tr, "open_folder", "project:1"), w15_path(tr, "open_folder", "recent:@42")
+		testing.expect(t, project != 0 && folder > project && w15_path(tr, "open_folder", "project:2") == 0)
+		testing.expect(t, strings.contains(w15_texts(tr, project), "Harbor") && strings.contains(w15_texts(tr, folder), "Beacon"))
+		testing.expect(t, w15_path(tr, "open_folder", "project:1", "tile") != 0 && w15_path(tr, "open_folder", "filter") != 0)
+		e = w15_fire(t, &h, p, "submit", `{"value":""}`, "open_folder", "filter")
+		if platform == "web" do testing.expect(t, w15_effect(e, `"action":"select_project"`, `"project_id":1`))
+		else do testing.expect(t, w15_effect(e, `"action":"open_folder_browse"`))
+		remote := w15_path(tr, "open_folder", "project:3")
+		testing.expect(t, .Disabled in tr.nodes[remote].flags && strings.contains(w15_texts(tr, remote), "IDE isn't available for remote projects yet"))
 		if platform == "web" {
-			tr := &h.profiles[p].tree
-			testing.expect(t, w15_path(tr, "recent:@42") == 0 && .Disabled in tr.nodes[w15_path(tr, "open_folder", "browse")].flags)
+			text := w15_texts(tr, chooser)
+			testing.expect(t, !strings.contains(text, "/code/") && !strings.contains(text, "/work/"), text)
+			for row in ([]u32{folder, browse}) do testing.expect(t, .Disabled in tr.nodes[row].flags && tr.nodes[row].events[.Press] == 0)
+			testing.expect(t, strings.contains(w15_texts(tr, folder), "at your Mac · Studio") && strings.contains(w15_texts(tr, w15_path(tr, "open_folder", "here")), "at your Mac · Studio"))
 		} else {
 			e = w15_fire(t, &h, p, "press", "", "open_folder", "recent:@42")
 			testing.expect(t, w15_effect(e, `"action":"open_workspace"`, `"path":"/code/Beacon"`))
 			e = w15_fire(t, &h, p, "press", "", "open_folder", "browse")
-			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
+			testing.expect(t, w15_effect(e, `"action":"open_folder_browse"`, `"kind":"native"`))
 		}
 		w15_set(&h, "status", `{"focus_widget":"palette"}`)
 		e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:new_menu")
@@ -1064,13 +1073,8 @@ launch_flows :: proc(t: ^testing.T) {
 			testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.palette", key)), item[1]), key)
 		}
 		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.palette", "quick:folder")), "Open in IDE…"))
-		if platform == "web" {
-			i := w15_path(tr, "deckhand.palette", "quick:folder")
-			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "Studio"), "no dead folder dialog")
-		} else {
-			e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:folder")
-			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
-		}
+		e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:folder")
+		testing.expect(t, len(e) == 1 && w15_effect(e, `"widget":"picker:open_folder"`))
 		w15_fire(t, &h, p, "change", `{"value":"Beacon"}`, "deckhand.palette", "query")
 		if platform == "web" {
 			tr := &h.profiles[p].tree
@@ -1080,6 +1084,42 @@ launch_flows :: proc(t: ^testing.T) {
 			e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "recent:@42")
 			testing.expect(t, w15_effect(e, `"action":"open_workspace"`, `"path":"/code/Beacon"`))
 		}
+	}
+}
+
+// Switching a project must never leave the prior project's tabs on screen,
+// create a session or restart a stopped one. Files wins over recency.
+@(test)
+open_ide_projects :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) do for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		pkg: Package
+		defer package_destroy(&pkg)
+		h: Host
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
+		w15_set(&h, "sessions", `{"current":10,"open":[{"id":10,"project":1},{"id":11,"project":1,"shown_at":10},{"id":20,"project":2,"agent":"files"},{"id":21,"project":2,"shown_at":12},{"id":31,"project":3,"shown_at":4},{"id":32,"project":3,"shown_at":5},{"id":33,"project":3,"shown_at":6}]}`)
+		w15_set(&h, "tabs", `{"items":[{"id":60,"session":33,"kind":"pi","status":"not_started"}]}`)
+		w15_set(&h, "workspaces", `{"items":[{"id":1,"name":"One"},{"id":2,"name":"Two"},{"id":3,"name":"Three"},{"id":4,"name":"Fresh"}],"recent_folders":[{"id":5,"label":"Offline","missing":true}]}`)
+		if p == PROFILE_DESKTOP {
+			e := w15_fire(t, &h, p, "press", "", "deckhand.projects", "open:folder")
+			testing.expect(t, w15_effect(e, `"widget":"picker:open_folder"`))
+		}
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"open_folder"}`)
+		tr := &h.profiles[p].tree
+		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "open_folder", "recent:5")), "Missing"))
+		for session, i in ([]int{10, 20, 32, 0}) {
+			e := w15_fire(t, &h, p, "press", "", "open_folder", fmt.tprintf("project:%d", i+1))
+			if !testing.expect_value(t, len(e), 4) do continue
+			if session == 0 do testing.expect(t, w15_effect(e[:1], `"action":"show_no_session"`))
+			else do testing.expect(t, w15_effect(e[:1], `"action":"focus_session"`, fmt.tprintf(`"session":%d`, session)) && !w15_effect(e, `"reopen":true`))
+			testing.expect(t, w15_effect(e[1:2], `"action":"select_project"`, fmt.tprintf(`"project_id":%d`, i+1)))
+			testing.expect(t, w15_effect(e[2:3], `"action":"set_left_tab"`, `"tab":"files"`, `"keep_layout":true`))
+			testing.expect(t, w15_effect(e[3:], `"action":"set_focus"`, `"widget":""`))
+		}
+		w15_fire(t, &h, p, "change", `{"value":"TwO"}`, "open_folder", "filter")
+		testing.expect(t, !w15_has(&h, p, "open_folder", "project:1") && !w15_has(&h, p, "open_folder", "recent:5"))
+		e := w15_fire(t, &h, p, "submit", `{"value":"TwO"}`, "open_folder", "filter")
+		testing.expect(t, w15_effect(e, `"action":"focus_session"`, `"session":20`))
 	}
 }
 

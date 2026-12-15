@@ -716,7 +716,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		host_update(&h)
 		if platform == "web" {
 			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "browse")].flags)
-		} else do waveb_fire(t, &h, p, "browse", "press", "", `"action":"open_folder"`)
+		} else do waveb_fire(t, &h, p, "browse", "press", "", `"action":"open_folder_browse"`)
 		assert(host_set_view(&h, "status", `{"focus_widget":"palette","focus_target":"open_file"}`))
 		host_update(&h)
 		waveb_fire(t, &h, p, "query", "change", `{"value":"/host/Sketch/README.md"}`)

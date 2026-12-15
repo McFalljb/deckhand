@@ -564,7 +564,7 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
 				testing.expect_value(t, w9_path(tr, "deckhand.navigation", "library") == 0, width == 900)
 				if width == 1440 do continue
-				e := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "status", "show_inspector")
+				e := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "work", "status", "show_inspector")
 				testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"set_focus"`, `"widget":"inspector"`))
 				saved := strings.clone(h.views["status"].json, context.temp_allocator)
 				w9_focus(&h, "inspector")

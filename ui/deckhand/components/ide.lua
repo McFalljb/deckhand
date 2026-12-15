@@ -68,6 +68,9 @@ local function project_files(p, st)
 	if clip then
 		for _, path in ipairs(clip.paths) do if not shown[path] then clip = nil break end end
 	end
+	local function target(path, dir)
+		return ui.intent("drop_row", {root = p.root, path = path, dir = dir, accept_drag = true, accept_files = not p.web})
+	end
 	local function item(e, kids)
 		local rel = e.rel or e.name
 		if e.error then
@@ -82,8 +85,8 @@ local function project_files(p, st)
 		return ui.tree_item{key = (e.dir and "dir:" or "path:") .. rel, label = e.name, icon = e.dir and "folder" or "file",
 			desc = q ~= "" and rel or nil, weight = e.dir and "medium" or nil, selected = selected,
 			tone = (e.ignored or cut and cut.path == e.path or clip and clip.cut and clip.chosen[e.path]) and "muted" or (e.dir and "secondary" or nil),
-			on_drop = not p.web and p.paths[e.path] and not e.path:find("%c") and
-				ui.intent("drop_row", {root = p.root, path = e.path, dir = e.dir, accept_files = true}) or nil,
+			on_drag = shown[e.path] and ui.intent("source", {kind = "file", handle = e.path, selection = multi and selected or nil}) or nil,
+			on_drop = shown[e.path] and not e.path:find("%c") and target(e.path, e.dir) or nil,
 			on_press = press, on_context = ui.intent("file_menu", args),
 			-- The preview may still be opening when the second click arrives. A
 			-- permanent open by path also keeps an existing preview of that file.
@@ -115,7 +118,7 @@ local function project_files(p, st)
 		end
 		while #stack > 1 do close_folder() end
 	end
-	local root_drop = not p.web and p.root ~= "" and ui.intent("drop_row", {root = p.root, path = p.root, dir = true, accept_files = true}) or nil
+	local root_drop = p.root ~= "" and target(p.root, true) or nil
 	return ui.scroll{key = "project_scroll", grow = 1,
 		#rows > 0 and ui.tree{key = "project", file_keys = true, label = "Project files", table.unpack(rows)} or
 			ui.text{key = "project_empty", q ~= "" and "No file matches" or "No project files", tone = "muted", on_drop = root_drop},
@@ -181,6 +184,12 @@ local function file_ops(p, st)
 		not p.batch_undo and undo and ui.button{key = "undo", shortcut = "cmd+z", label = "Undo Trash", h = 25, desc = undo.path,
 			on_press = ui.intent("undo", {id = undo.id, web_result = p.web and "restore_path" or nil})} or false,
 	}
+	local function insert(relative)
+		local reason = not p.insert and (p.session == 0 and "No session" or "Focus a running local terminal or agent in Session") or nil
+		return ui.menu_item{key = relative and "insert_relative" or "insert", desc = reason, disabled = not p.insert,
+			label = relative and "Insert relative path" or "Insert path in " .. (p.insert or "Session"),
+			on_press = p.insert and ui.intent("insert", {tab_id = p.active, relative = relative}) or nil}
+	end
 	local selection
 	if multi or st.op == "selected" and source then
 		selection = ui.row{key = "file_keys", gap = 3, wrap = true,
@@ -209,7 +218,8 @@ local function file_ops(p, st)
 				ui.menu_item{key = "duplicate", label = "Duplicate", on_press = ui.intent("batch", {op = "duplicate"})},
 				ui.separator{key = "after_duplicate"},
 				ui.menu_item{key = "paths", label = p.web and "Copy paths · at your Mac" or "Copy paths", disabled = p.web, on_press = ui.intent("batch", {op = "paths"})},
-				ui.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})}} or false}
+				ui.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})},
+				insert(false), insert(true)} or false}
 	end
 	if st.op == "" or (not source and st.op ~= "file" and st.op ~= "folder") then return bar end
 	if st.op == "menu" then
@@ -231,6 +241,7 @@ local function file_ops(p, st)
 				ui.menu_item{key = "paste", label = "Paste", disabled = not paste, on_press = paste},
 				action("paths", "Copy path", native("explorer_copy_paths", {paths = {source}, relative = p.web})),
 				action("relative", "Copy relative path", native("explorer_copy_paths", {paths = {source}, relative = true})),
+				insert(false), insert(true),
 				p.terminal_here and action("terminal", "Open terminal here", native("explorer_open_terminal", {path = source})) or false,
 				ui.separator{key = "after_terminal"},
 				ui.menu_item{key = "rename", label = "Rename", on_press = ui.intent("op", {op = "rename"})},
@@ -387,15 +398,15 @@ end
 
 local function editor(d, st, p)
 	local pane = d and p.tab_panes[d.tab]
-	local open = not p.web and ui.intent("drop_open", {root = p.root, accept_files = true, pane = pane ~= p.focused and pane or nil}) or nil
+	local open = ui.intent("drop_open", {root = p.root, accept_drag = true, accept_files = not p.web, pane = pane or p.focused, focused = not pane or pane == p.focused})
 	if d == nil or d.doc == 0 then
 		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open,
-			ui.text{key = "drop_open", open and "Choose a file or drop one here to open it." or "Choose a file to edit.", tone = "muted", on_drop = open}}
+			ui.text{key = "drop_open", "Choose a file or drop one here to open it.", tone = "muted", on_drop = open}}
 	end
 	local md = d.kind == "markdown"
 	local bar = {ui.text{key = "name", (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title), weight = "medium"},
 		ui.spacer{key = "gap", grow = 1}}
-	if open then bar[#bar + 1] = ui.row{key = "drop_open", pad = {6, 10}, bg = "sel", radius = "radius.md", on_drop = open,
+	if not p.web then bar[#bar + 1] = ui.row{key = "drop_open", pad = {6, 10}, bg = "sel", radius = "radius.md", on_drop = open,
 		ui.text{key = "hint", "Drop a file to open", tone = "secondary"}} end
 	if d.preview then bar[#bar + 1] = ui.button{key = "keep", h = 27, pad = {0, 8}, label = "Keep open", bg = "sel", fg = "hi", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
 	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = st.source, on_toggle = ui.intent("source")} end
@@ -427,7 +438,15 @@ return ui.component{
 		local st, dv, fv = v.status or {}, v.docs or {}, v.files or {}
 		local cur = st.current_session or 0
 		local docs, in_session, tab_panes, focused = {}, {}, {}, nil
-		for _, t in ipairs((v.tabs or {}).items or {}) do if t.session == cur then tab_panes[t.id] = t.pane end end
+		local insert
+		for _, t in ipairs((v.tabs or {}).items or {}) do
+			if t.session == cur then
+				tab_panes[t.id] = t.pane
+				if t.id == st.active_tab and (t.kind == "shell" or t.kind == "pi" or t.kind == "claude") and t.status == "running" and (t.machine or 0) == 0 then
+					insert = (t.title or "") ~= "" and t.title or t.kind
+				end
+			end
+		end
 		for _, s in ipairs((v.panes or {}).sessions or {}) do if s.session == cur then focused = s.focused end end
 		for _, d in ipairs(dv.items or {}) do
 			if d.session == cur then
@@ -455,7 +474,7 @@ return ui.component{
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
-			terminal_here = fv.terminal_here == true, session = cur, tab_panes = tab_panes, focused = focused, docs = docs, in_session = in_session, open = dv.open or {}, recent = (v.workspaces or {}).recent_folders or {},
+			terminal_here = fv.terminal_here == true, insert = insert, session = cur, tab_panes = tab_panes, focused = focused, docs = docs, in_session = in_session, open = dv.open or {}, recent = (v.workspaces or {}).recent_folders or {},
 			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "Deckhand host",
 			can_open = (v.workspaces or {}).open_folder ~= false, can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
 			workspace = st.workspace, path = not web and st.workspace_path or nil,
@@ -520,25 +539,44 @@ return ui.component{
 			deck.actions.dispatch(deck.act("changes_open", a))
 			deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true}))
 		end,
+		insert = function(st, a)
+			if multi then multi.menu = false else st.op = "selected" end
+			deck.actions.dispatch{kind = "native", action = "explorer_insert",
+				args = {paths = multi and multi.paths or {st.from}, tab_id = a.tab_id, relative = a.relative}}
+		end,
 		drop_open = function(st, a)
+			if drop then return end
+			local src = a.payload
 			local path = a.row and a.row.root == a.root and not a.row.dir and a.row.path or a.file
-			if drop or not path then return end
-			deck.actions.dispatch{kind = "native", action = "drop_open", args = {path = path, pane = a.pane}}
+			local paths = src and src.kind == "file" and (src.handles or {src.handle}) or {path}
+			local pane = (src or not a.focused) and a.pane or nil
+			-- A folder can be pasted, but never counts against the 20-file open limit.
+			local files = {}
+			if src then for _, row in ipairs(visible) do if not row.dir then files[row.path] = true end end end
+			local opened = 0
+			for _, file in ipairs(paths) do
+				if not src or files[file] then
+					deck.actions.dispatch{kind = "native", action = "drop_open", args = {path = file, pane = pane}}
+					opened = opened + 1
+					if opened == 20 then break end
+				end
+			end
 		end,
 		drop_row = function(st, a)
-			if drop or a.row and a.row.root ~= a.root then return end
+			local src = a.payload
+			if drop or a.row and a.row.root ~= a.root or src and src.kind ~= "file" then return end
 			local folder = a.dir and a.path or a.path:match("^(.*)/")
-			local paths = a.row and (multi and multi.chosen[a.row.path] and multi.paths or {a.row.path}) or a.files or {a.file}
+			local paths = src and (src.handles or {src.handle}) or a.row and (multi and multi.chosen[a.row.path] and multi.paths or {a.row.path}) or a.files or {a.file}
 			if not folder or #paths == 0 then return end
 			local to
 			for _, from in ipairs(paths) do
-				if from:sub(1, 1) ~= "/" or from:find("%c") then return end
+				if from:find("%c") or (src and from:sub(1, #a.root + 1) ~= a.root .. "/") or (not src and from:sub(1, 1) ~= "/") then return end
 				local name = from:match("[^/]+$")
 				if not name or name == "." or name == ".." or folder == from or folder:sub(1, #from + 1) == from .. "/" then return end
 				if #paths == 1 then to = folder .. "/" .. name end
 			end
 			drop = {root = a.root, target = a.path, kind = a.dir and "dir" or "file", folder = folder, paths = paths,
-				internal = a.row ~= nil, alt = a.alt, to = to}
+				internal = src ~= nil or a.row ~= nil, alt = a.alt, to = to}
 		end,
 		cancel_drop = function() drop = nil end,
 		confirm_drop = function(st, a)

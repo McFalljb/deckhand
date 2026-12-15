@@ -834,7 +834,7 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 			text := ui_worktree_copy_text(root, args, web = true)
 			if text == "" do return "Worktree or branch changed"
 			window_clipboard_set(text)
-		case "explorer_open_terminal", "explorer_open_side":
+		case "drop_open", "explorer_open_terminal", "explorer_open_side":
 			args, _ := d["args"].(json.Object)
 			path := ui_web_file_path(root, string(args["path"].(json.String) or_else ""))
 			if state.layout.left_tab != .Files || path == "" || !files_batch_paths(root, {path}, viewer.explorer_page, web = true) do return "Select the visible item again"
@@ -846,13 +846,22 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 				if !reply.result.ok do return "Could not open a terminal here"
 				return ""
 			}
+			pane := u64(args["pane"].(json.Integer) or_else 0)
+			if id == "drop_open" {
+				if path_kind(path) == .Dir do return ""
+				if pane != 0 && (cur() == nil || session_pane(cur(), pane) == nil) do return "The pane closed"
+			}
 			why := link_web_effect(command_wire_json(Show_File{path = path}), false, &reply)
 			if why != "" || !reply.result.ok || reply.result.pending || reply.result.created_id == 0 do return why
 			if s, tab, _ := find_tab(reply.result.created_id); s != nil && pane_tab_count(s, tab.pane) > 1 {
+				if id == "drop_open" {
+					if pane == 0 || tab.pane == pane || session_pane(s, pane) == nil do return ""
+					return link_web_effect(command_wire_json(Move_Tab{tab_id = tab.id, pane = pane, index = -1}), false)
+				}
 				return link_web_effect(command_wire_json(Split_Pane{pane = tab.pane, direction = .Right, tab_id = tab.id}), false)
 			}
 			return ""
-		case "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_undo":
+		case "explorer_insert", "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_undo":
 			args, _ := d["args"].(json.Object)
 			return ui_web_batch(id, root, args)
 		case "search_project":

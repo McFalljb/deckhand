@@ -207,6 +207,25 @@ sends only `source` (node ID), `zone` and `alt` in the drop event's args; the ho
 the payload from the current tree, never from client data. An expired generation, vanished
 source or untrusted endpoint cancels the drag. Commands still go through normal caller checks.
 
+In the bundled **Session** strip, a tab dragged over a tab uses its left and right halves
+(`left` = before, `right` = after). The insertion mark is the gap in the target pane’s
+strip. `move_tab.index` is zero-based **without** the dragged tab. A pane center moves the
+tab to that pane; an edge calls `split_pane` with the target `pane`, the dragged `tab_id` and
+`direction` (`top` → `up`, `bottom` → `down`). Even a zoomed pane uses its ID from `panes`.
+
+A tree row dropped on a row or tab uses `center`. Project files use `{kind = "file",
+handle = entry.path}`. With `selection = true` on a selected file source, the host adds
+`payload.handles` at release, in tree order, from selected, enabled file sources in that
+same bundled tree and component. The Mac uses local paths; web uses checkout handles only.
+The IDE sends `drop_open` for files dropped on its editor or Markdown preview. Folder drops
+keep the move/copy confirmation; `alt` limits it to copy. Dropping on the **Session** project
+tab and the row menu’s **Insert path in …** and **Insert relative path** dispatch the
+bundled-only `explorer_insert {tab_id, paths, relative?}`. The host checks the visible page
+and focused local shell or agent before issuing `send_text` with `generated = true`, without
+a newline or tab switch. The browser runner resolves handles only after checkout checks and
+uses the normal browser caller for each command, including `show_file` and `move_tab` for
+`drop_open`. No host path or assembled paste comes from the browser.
+
 For legacy local row drops (no `on_drag`), the Mac window supplies the source row's
 `on_drop` preset as `row` only to a visible bundled drop intent in the same component.
 Unlike a typed drag, this survives a new tree generation if the source row still has the

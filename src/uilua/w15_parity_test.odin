@@ -548,14 +548,15 @@ desk_document_drops :: proc(t: ^testing.T) {
 		for key, i in ([]string{"editor", "pane:2"}) {
 			n := tr.nodes[w15_path(tr, "panes", key)]
 			testing.expect(t, n.kind == .Surface, key)
-			if platform == "web" {
-				testing.expect(t, n.events[.Drop] == 0, key)
-				continue
-			}
 			if !testing.expect(t, n.events[.Drop] != 0, key) do continue
-			testing.expect(t, strings.contains(uiir.str_get(tr, tr.actions[n.events[.Drop]].args_json), `"accept_files":true`))
+			preset := uiir.str_get(tr, tr.actions[n.events[.Drop]].args_json)
+			testing.expect(t, strings.contains(preset, `"accept_drag":true`))
+			testing.expect(t, strings.contains(preset, `"accept_files":true`) == (platform == "macos"))
 			file :: `{"file":"/p/deckhand/src/a.odin"}`
-			testing.expect_value(t, len(w15_fire(t, &h, PROFILE_DESKTOP, "drop", file, "panes", key)), 0)
+			host_effects_clear(&h)
+			accepted, _ := host_event(&h, PROFILE_DESKTOP, n.id, "drop", file, tr.generation)
+			testing.expect(t, !accepted && len(h.effects) == 0, "no client paths")
+			if platform == "web" do continue
 			ok, err := host_event(&h, PROFILE_DESKTOP, n.id, "drop", "", tr.generation, file)
 			testing.expect(t, ok, err)
 			testing.expect_value(t, len(h.effects), 1)
@@ -1177,5 +1178,54 @@ worktree_picker :: proc(t: ^testing.T) {
 		w15_fire(t, &h, p, "press", "", "checkout_menu", "actions:1")
 		e = w15_fire(t, &h, p, "press", "", "checkout_menu", "reveal")
 		testing.expect(t, w15_effect(e, `"action":"reveal_in_finder","args":{"path":"/repo"}`))
+	}
+}
+
+// Resolve a drop exactly as the browser does: only the source node and coordinates cross the wire.
+@(test)
+desk_drag_consumers :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) {
+		pkg: Package
+		defer package_destroy(&pkg)
+		h: Host
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
+		D :: PROFILE_DESKTOP
+		tr := &h.profiles[D].tree
+		drag :: proc(t: ^testing.T, h: ^Host, from, to, zone: string) -> []Effect {
+			tr := &h.profiles[PROFILE_DESKTOP].tree
+			src := tr.nodes[w15_path(tr, from)].id
+			args := fmt.tprintf(`{{"source":"0x%x","zone":"%s","alt":false}}`, u64(src), zone)
+			return w15_fire(t, h, PROFILE_DESKTOP, "drop", args, to)
+		}
+		dirs := []string{"left", "right", "up", "down"}
+		for zone, direction in ([]string{"left", "right", "top", "bottom"}) {
+			e := drag(t, &h, "tab:11", "pane:2", zone)
+			dir := dirs[direction]
+			testing.expect(t, w15_effect(e, `"action":"split_pane"`, `"pane":2`, `"tab_id":11`, fmt.tprintf(`"direction":"%s"`, dir)), zone)
+		}
+		testing.expect(t, w15_effect(drag(t, &h, "tab:11", "pane:2", "center"), `"action":"move_tab"`, `"pane":2`, `"tab_id":11`))
+		testing.expect_value(t, len(drag(t, &h, "tab:11", "terminal", "center")), 0)
+		testing.expect(t, w15_effect(drag(t, &h, "tab:12", "tab:14", "right"), `"action":"move_tab"`, `"index":2`, `"pane":2`, `"tab_id":12`))
+		testing.expect(t, w15_effect(drag(t, &h, "tab:14", "tab:12", "left"), `"index":0`, `"pane":2`, `"tab_id":14`))
+		root := platform == "web" ? "@ab" : "/p"
+		w15_set(&h, "files", fmt.tprintf(`{{"left_tab":"files","root":"%s","visible":[{{"name":"a","path":"%s/a"}},{{"name":"b","path":"%s/b"}},{{"name":"dst","dir":true,"path":"%s/dst"}}]}}`, root, root, root, root))
+		w15_fire(t, &h, D, "context", "", "path:a")
+		e := w15_fire(t, &h, D, "press", "", "file_menu", "insert_relative")
+		testing.expect(t, w15_effect(e, `"action":"explorer_insert"`, `"relative":true`, `"tab_id":10`, fmt.tprintf(`"paths":["%s/a"]`, root)))
+		w15_fire(t, &h, D, "toggle", "", "path:b")
+		paths := fmt.tprintf(`"paths":["%s/a","%s/b"]`, root, root)
+		e = drag(t, &h, "path:b", "mode:sessions", "center")
+		testing.expectf(t, len(e) == 1 && w15_effect(e, `"action":"explorer_insert"`, `"tab_id":10`, paths), "insert both, no switch: %v", e)
+		e = drag(t, &h, "path:a", "editor_empty", "center")
+		testing.expectf(t, len(e) == 2 && w15_effect(e, `"action":"drop_open"`, `"pane":1`, fmt.tprintf(`"path":"%s/b"`, root)), "open both: %v", e)
+		drag(t, &h, "path:b", "dir:dst", "center")
+		testing.expect(t, w15_effect(w15_fire(t, &h, D, "press", "", "confirm_move"), `"action":"explorer_move"`, paths))
+		w15_set(&h, "status", `{"current_session":5,"active_tab":12}`)
+		w15_fire(t, &h, D, "context", "", "path:a")
+		for key in ([]string{"insert", "insert_relative"}) {
+			n := tr.nodes[w15_path(tr, "file_menu", key)]
+			testing.expect(t, .Disabled in n.flags && n.events[.Press] == 0 && uiir.str_get(tr, n.sem.desc) != "", key)
+		}
 	}
 }

@@ -352,7 +352,7 @@ w09_finder_drops :: proc(t: ^testing.T) {
 		for n in tree.nodes do if (n.kind == .Slot || n.kind == .Surface) && uiir.str_get(tree, n.key) == key do id = n.id
 		host_effects_clear(h)
 		ok, err := host_event(h, PROFILE_DESKTOP, id, "drop", payload, tree.generation)
-		testing.expectf(t, ok && len(h.effects) == 0, "%s refuses client paths: %s", key, err)
+		testing.expectf(t, (ok || err == "not a current drag") && len(h.effects) == 0, "%s refuses client paths: %s", key, err)
 		ok, err = host_event(h, PROFILE_DESKTOP, id, "drop", "", tree.generation, payload)
 		testing.expectf(t, ok, "local drop on %s: %s", key, err)
 		host_update(h)
@@ -380,7 +380,10 @@ w09_finder_drops :: proc(t: ^testing.T) {
 	delete(h.platform)
 	h.platform = strings.clone("web")
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
-	for n in tree.nodes do if n.kind == .Slot || n.kind == .Surface do testing.expect(t, n.events[.Drop] == 0, uiir.str_get(tree, n.key))
+	for n in tree.nodes do if n.kind == .Slot || n.kind == .Surface {
+		if n.kind == .Slot do testing.expect(t, n.events[.Drop] == 0, uiir.str_get(tree, n.key))
+		if ref := n.events[.Drop]; ref != 0 do testing.expect(t, !strings.contains(uiir.str_get(tree, tree.actions[ref].args_json), `"accept_files":true`), "no Finder paths on web")
+	}
 }
 
 // All nine tab kinds in the strip; one surface per pane of the right kind; zoom shows one; Peek

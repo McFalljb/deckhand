@@ -988,7 +988,11 @@ export function UiTreeView(props: RenderEnv & { class?: string }) {
     if (!d) {
       if (el) {
         e.preventDefault();
-        if (drop) props.dispatch(el.getAttribute("data-uit-id")!, "drop", { text: e.dataTransfer?.getData("text/plain") ?? "" });
+        if (drop) {
+          const id = el.getAttribute("data-uit-id")!;
+          const action = t.actions[t.nodes.get(id)!.events[5]];
+          if (JSON.parse(action?.args || "{}")?.accept_drag !== true) props.dispatch(id, "drop", { text: e.dataTransfer?.getData("text/plain") ?? "" });
+        }
       }
       return;
     }
@@ -1011,16 +1015,20 @@ export function UiTreeView(props: RenderEnv & { class?: string }) {
     }
     if (!d.target) return hide();
     e.preventDefault();
-    const r = d.target.getBoundingClientRect();
-    const zone = dropZone(r, e.clientX, e.clientY);
+    const target = t.nodes.get(d.target.getAttribute("data-uit-id")!)!;
+    const row = target.kind === "tree_item";
+    const insert = target.kind === "tab" && t.nodes.get(d.source)?.kind === "tab";
+    const r = ((row && d.target.querySelector(".uit-tree-label")) || d.target).getBoundingClientRect();
+    const zone = insert ? (e.clientX > r.left + r.width / 2 ? "right" : "left") :
+      row || target.kind === "tab" ? "center" : dropZone(r, e.clientX, e.clientY);
     if (drop) props.dispatch(d.target.getAttribute("data-uit-id")!, "drop", { source: d.source, zone, alt: !!e.altKey });
     else if (preview.current && zone !== d.zone) {
       d.zone = zone;
       const style = preview.current.style;
       style.display = "block";
-      style.left = `${r.left + (zone === "right" ? r.width / 2 : 0)}px`;
+      style.left = `${insert ? (zone === "right" ? r.right - 2 : r.left) : r.left + (zone === "right" ? r.width / 2 : 0)}px`;
       style.top = `${r.top + (zone === "bottom" ? r.height / 2 : 0)}px`;
-      style.width = `${zone === "left" || zone === "right" ? r.width / 2 : r.width}px`;
+      style.width = `${insert ? 2 : zone === "left" || zone === "right" ? r.width / 2 : r.width}px`;
       style.height = `${zone === "top" || zone === "bottom" ? r.height / 2 : r.height}px`;
     }
   };

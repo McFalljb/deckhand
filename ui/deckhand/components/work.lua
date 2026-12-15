@@ -50,7 +50,7 @@ end
 
 local ICON = {pi = "harness_pi", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell", claude = "harness_claude", codex = "harness_codex",
 	browser = "eye", changes = "file_doc", editor = "file_code", markdown = "file_doc", app = "deck"}
-local function tab(t, p, compact, shortcut)
+local function tab(t, p, compact, shortcut, index)
 	local d = marks(t)
 	local tip = p.tips["tab:" .. t.id] or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
 	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = t.title ~= "" and t.title or kind_label(t),
@@ -61,6 +61,8 @@ local function tab(t, p, compact, shortcut)
 		(t.waiting or t.question or t.unseen or t.done) and ui.icon{key = "state", name = (t.waiting or t.question) and "mark_question" or t.unseen and "mark_idle" or "check", tone = (t.waiting or t.question) and "waiting" or "done"} or false,
 		on_press = deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
+		on_drag = ui.intent("source", {kind = "tab", id = t.id, pane = t.pane, index = index, pinned = t.pinned or t.id == p.main_tab}),
+		on_drop = ui.intent("insert_tab", {accept_drag = true, pane = t.pane, index = index}),
 		tip and ui.tooltip{key = "tip", tip} or false,
 		not compact and (t.kind == "pi" or t.pinned and t.kind == "claude") and ui.badge{key = "primary", "Primary", tone = "muted"} or false}
 end
@@ -326,14 +328,17 @@ local function app_form(p, st, compact)
 end
 
 local function strip(p, st, compact)
-	local tabs, focused, number = {}, nil, 0
+	local tabs, focused, number, counts = {}, nil, 0, {}
 	for _, t in ipairs(p.tabs) do
 		local shortcut
 		if not compact and number < 9 and (p.focused_pane == 0 or t.pane == p.focused_pane) then
 			number = number + 1
 			shortcut = "cmd+" .. number
 		end
-		tabs[#tabs + 1] = tab(t, p, compact, shortcut)
+		-- The strip lists all panes, but move_tab counts only the destination pane.
+		local pane = t.pane or 0
+		tabs[#tabs + 1] = tab(t, p, compact, shortcut, counts[pane] or 0)
+		counts[pane] = (counts[pane] or 0) + 1
 		if not compact and t.kind == "pi" then
 			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
 		elseif not compact and can_close_tab(t, p) then
@@ -545,7 +550,8 @@ local function view(p, st, compact)
 		modes[#modes + 1] = ui.tab{key = "mode:" .. m.id, label = m.label .. (not compact and n and ("  " .. n) or ""),
 			icon = not compact and icons[m.id] or nil, active = cur == m.id, h = compact and 31 or 29, pad = {0, compact and 5 or 8},
 			fg = cur == m.id and "hi" or "muted", bg = cur == m.id and "sel" or nil,
-			on_press = mode(p, m.id)}
+			on_press = mode(p, m.id),
+			on_drop = m.id == "sessions" and cur == "ide" and p.insert and ui.intent("insert_paths", {accept_drag = true, tab_id = p.active}) or nil}
 	end
 	return ui.column{key = "work", bg = "rail",
 		not compact and address(p, st, cur) or ui.row{key = "context", pad = {4, 9}, gap = 6,
@@ -585,12 +591,15 @@ return ui.component{
 		local apps = reply.command == "app_declared" and reply.ok and reply.data
 		local seq = reply.seq or 0
 		if not app_floor or not apps or apps.session ~= cur then app_floor = seq end
-		local tabs, changes, lost, ask = {}, false, st.holder_lost, nil
+		local tabs, changes, lost, ask, insert = {}, false, st.holder_lost, nil, false
 		for _, t in ipairs(tv.items or {}) do
 			if t.session == cur then
 				tabs[#tabs + 1] = t
 				if t.comments_ask then ask = t end
-				if t.id == st.active_tab then changes, lost = t.kind == "changes", lost or t.holder_lost end
+				if t.id == st.active_tab then
+					changes, lost = t.kind == "changes", lost or t.holder_lost
+					insert = (t.kind == "shell" or t.kind == "pi" or t.kind == "claude") and t.status == "running" and (t.machine or 0) == 0
+				end
 			end
 		end
 		local leaves, zoomed, focused_pane = {}, 0, 0
@@ -633,7 +642,7 @@ return ui.component{
 		local window = v.window or {}
 		local result = window.last_result or {}
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
-			main_tab = tv.main_tab, session_home = tv.home,
+			main_tab = tv.main_tab, session_home = tv.home, insert = insert,
 			request = window.request or {}, tips = window.status_tips or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
@@ -654,6 +663,21 @@ return ui.component{
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
 	intents = {
+		insert_tab = function(_, a)
+			local src = a.payload
+			if not src or src.kind ~= "tab" or not a.pane then return end
+			local index = a.index + (a.zone == "right" and 1 or 0)
+			if a.pane == src.pane then
+				if src.index < index then index = index - 1 end
+				if src.pinned or src.index == index then return end
+			end
+			deck.actions.dispatch(deck.act("move_tab", {tab_id = src.id, pane = a.pane, index = index}))
+		end,
+		insert_paths = function(_, a)
+			local src = a.payload
+			if not src or src.kind ~= "file" then return end
+			deck.actions.dispatch{kind = "native", action = "explorer_insert", args = {paths = src.handles or {src.handle}, tab_id = a.tab_id}}
+		end,
 		details = function(st, a) st.details = st.details ~= a.key and a.key or nil end,
 		warning = function(st, a) deck.actions.dispatch({kind = "native", action = a.action, args = {tab_id = a.tab_id}}) end,
 		mode = function(st, a)

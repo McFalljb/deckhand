@@ -497,6 +497,20 @@ files_batch_paths :: proc(root: string, paths: []string, page: int, web := false
 	return true
 }
 
+// Both runners have checked these paths against the displayed Explorer page.
+// A changed focus never redirects the user's paste to a different program.
+files_insert_paths :: proc(root: string, paths: []string, args: json.Object) -> (Send_Text, string) {
+	tab := session_focused_tab(cur())
+	if tab == nil || tab.machine != 0 || tab.id != u64(args["tab_id"].(json.Integer) or_else 0) do return {}, "Focus a local terminal or agent again"
+	kind := pane_drop_tab_of(tab)
+	if args["relative"].(json.Boolean) or_else false {
+		for &path in paths do path = path[len(root)+1:]
+	}
+	text, why := pane_drop_text(pane_drop_action(kind), kind, paths)
+	if why != "" do return {}, why
+	return {tab_id = tab.id, text = text, generated = true}, ""
+}
+
 files_batch_plan :: proc(root, dir: string, paths: []string, move: bool) -> (items: []Files_Copy_Item, why: string) {
 	if dir != "" && !within(dir, root) do return nil, "Not in this checkout"
 	exists :: proc(path: string) -> bool {_, _, ok := files_lstamp(path); return ok}

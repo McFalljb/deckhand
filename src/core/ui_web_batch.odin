@@ -69,13 +69,18 @@ ui_web_batch :: proc(id, root: string, o: json.Object) -> string {
 		return ""
 	}
 	a, _ := o["paths"].(json.Array)
-	if len(a) < (id == "explorer_copy_paths" ? 1 : 2) || len(a) > UI_VIEW_FILES_MAX do return "Invalid selection"
+	if len(a) < (id == "explorer_copy_paths" || id == "explorer_insert" ? 1 : 2) || len(a) > UI_VIEW_FILES_MAX do return "Invalid selection"
 	paths := make([]string, len(a), context.temp_allocator)
 	for x, i in a {
 		paths[i] = ui_web_file_path(root, string(x.(json.String) or_else ""))
 		if paths[i] == "" do return "Invalid selection"
 	}
 	if !files_batch_paths(root, paths, viewer.explorer_page, web = true) do return "Select the visible items again"
+	if id == "explorer_insert" {
+		cmd, why := files_insert_paths(root, paths, o)
+		if why != "" do return why
+		return link_web_effect(command_wire_json(cmd), false)
+	}
 	if id == "explorer_copy_paths" {
 		if !bool(o["relative"].(json.Boolean) or_else false) do return "Copy absolute paths at your Mac"
 		quote := bool(o["quote"].(json.Boolean) or_else false)

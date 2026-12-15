@@ -1127,6 +1127,30 @@ viewport_batch :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, batch("explorer_move", fmt.tprintf(`{{"paths":["%s/a","%s/../b"],"dir":"%s/to"}}`, h, h, h)) != "" && os.exists(a), "refuse before moving any")
 	paths := fmt.tprintf(`{{"paths":["%s/a","%s/b"],"dir":"%s/to"}}`, h, h, h)
+	// Real browser dispatch into a pipe: never start a shell or send a newline.
+	{
+		tab := session_focused_tab(cur())
+		tab.status, tab.has_term = .Running, true
+		defer tab.status, tab.has_term = .Exited, false
+		term := new(Term)
+		assert(term_init(term, 80, 24))
+		terms[tab.id] = term
+		defer drop_term(tab.id)
+		fds: [2]posix.FD
+		assert(posix.pipe(&fds) == .OK)
+		defer posix.close(fds[0])
+		term.pty.fd, term.running = i32(fds[1]), true
+		for handle in ([]string{a, "@dead/a", fmt.tprintf("%s/../a", h)}) {
+			testing.expect(t, batch("explorer_insert", fmt.tprintf(`{{"tab_id":11,"paths":[%q]}}`, handle)) != "", "no raw or stale path")
+		}
+		testing.expect_value(t, batch("explorer_insert", fmt.tprintf(`{{"tab_id":11,"paths":["%s/a","%s/b"]}}`, h, h)), "")
+		term.pty.fd, term.running = -1, false
+		posix.close(fds[1])
+		buf: [4096]u8
+		n := posix.read(fds[0], &buf[0], len(buf))
+		testing.expect_value(t, string(buf[:n]), fmt.tprintf("'%s' '%s' ", a, b))
+		testing.expect(t, state.layout.left_tab == .Files, "insert without leaving the IDE")
+	}
 	testing.expect(t, batch("explorer_copy_paths", paths) != "", "no absolute paths on web")
 	one := fmt.tprintf(`{{"paths":["%s/a"],"relative":true}}`, h)
 	testing.expect(t, batch("explorer_copy", one) != "", "a single item does not authorize a batch write")
@@ -1196,7 +1220,7 @@ viewport_batch :: proc(t: ^testing.T) {
 		if json_path(string(f.payload), "type") == "toast" && strings.contains(json_path(string(f.payload), "text"), "1 remaining") do reported = true
 	}
 	testing.expect(t, reported, "copy stopped with one item remaining")
-	for id in ([]string{"explorer_open_side", "explorer_open_terminal"}) {
+	for id in ([]string{"explorer_open_side", "explorer_open_terminal", "drop_open"}) {
 		testing.expect(t, batch(id, fmt.tprintf(`{{"path":"%s/../a"}}`, h)) != "", "reject stale or invalid handles")
 	}
 	files_rows(root, true)
@@ -1204,13 +1228,20 @@ viewport_batch :: proc(t: ^testing.T) {
 	testing.expect_value(t, batch("explorer_open_side", fmt.tprintf(`{{"path":"%s/a copy"}}`, h)), "")
 	testing.expect(t, len(cur().panes) == 2 && cur().active_tab != 11, "split the opened tab, not a new shell")
 	state.layout.left_tab = .Files
+	for path in ([]string{x, "@dead/a copy"}) {
+		testing.expect(t, batch("drop_open", fmt.tprintf(`{{"path":%q}}`, path)) != "", "no raw or stale path")
+	}
+	pane := cur().panes[0].id
+	testing.expect_value(t, batch("drop_open", fmt.tprintf(`{{"path":"%s/a copy copy","pane":%d}}`, h, pane)), "")
+	testing.expect(t, cur().focused_pane == pane && len(cur().tabs) == 3, "open in the designated pane")
+	state.layout.left_tab = .Files
 	for files_only in ([]bool{false, true}) {
 		if files_only do cur().agent = .Files
 		view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
 		testing.expect(t, (json_path(view, "terminal_here") == "true") == !files_only && !strings.contains(view, root), "session capability without host paths")
 	}
 	testing.expect(t, batch("explorer_open_terminal", fmt.tprintf(`{{"path":"%s/to"}}`, h)) != "", "report refusal in a Files session")
-	testing.expect(t, len(cur().tabs) == 2, "terminal still subject to core refusal")
+	testing.expect(t, len(cur().tabs) == 3, "terminal still subject to core refusal")
 }
 
 @(test)

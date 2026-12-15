@@ -1090,6 +1090,9 @@ explorer_row_actions :: proc(t: ^testing.T) {
 	defer ui_bridge_live = old
 	ok := ui_bridge_init(&b, {ui_dir = #directory + "/../ui", run = proc(cmd: core.Command) -> core.Result {
 		#partial switch x in cmd {
+		case core.Send_Text:
+			assert(x.generated && x.tab_id == core.cur().active_tab)
+			return core.fail(x.text) // intercept before the terminal
 		case core.New_Shell_Tab:
 			assert(x.cwd == fmt.tprintf("%s/folder", core.cur().cwd) && x.session == state.current_session)
 			return core.fail("shell intercepted")
@@ -1101,6 +1104,27 @@ explorer_row_actions :: proc(t: ^testing.T) {
 	defer ui_bridge_destroy(&b)
 	args := make(json.Object, context.temp_allocator)
 	args["path"] = json.String(file)
+	{
+		args := make(json.Object, context.temp_allocator)
+		tab := core.session_focused_tab(core.cur())
+		before := tab^
+		defer tab^ = before
+		paths := make(json.Array, context.temp_allocator)
+		append(&paths, json.String(file), json.String(filepath.dir(file)))
+		args["paths"] = paths
+		args["tab_id"] = json.Integer(tab.id)
+		testing.expect(t, ui_bridge_native(&b, "explorer_insert", args) != "", "no exited prompt")
+		tab.status, tab.has_term = .Running, true
+		testing.expect_value(t, ui_bridge_native(&b, "explorer_insert", args), fmt.tprintf("'%s' '%s/folder' ", file, dir))
+		args["relative"] = json.Boolean(true)
+		for kind in ([]core.Tab_Kind{core.Pi_Tab{}, core.Claude_Tab{}, core.Claude_Tab{harness = .Codex}, core.Shell_Tab{}}) {
+			tab.kind = kind
+			_, shell := kind.(core.Shell_Tab)
+			testing.expect_value(t, ui_bridge_native(&b, "explorer_insert", args), shell ? "'folder/a.txt' 'folder' " : "folder/a.txt folder ")
+		}
+		args["tab_id"] = json.Integer(0)
+		testing.expect(t, ui_bridge_native(&b, "explorer_insert", args) != "'folder/a.txt' 'folder' ", "no stale target")
+	}
 	testing.expect_value(t, ui_bridge_native(&b, "explorer_open_terminal", args), "shell intercepted")
 	// A checkout override must not open a terminal in the owning session.
 	session := core.cur()

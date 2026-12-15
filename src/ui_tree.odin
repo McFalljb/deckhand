@@ -47,6 +47,7 @@ import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 import jg "jsonguard"
 import "uiir"
+import "uilua"
 
 UIT_ROW_H :: 30 // a control's least height (--uit-row)
 UIT_SPLIT_HANDLE :: 4
@@ -2470,8 +2471,18 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				r, found := uit_box(target.kind == .Tree_Item ? uit_elem(s, dst, .Label) : s.items[target.id].elem)
 				if !found do return true
 				zone, preview := uit_drag_zone(r, x, y)
+				if target.kind == .Tab && n.kind == .Tab {
+					right := x > r.x + r.z/2
+					zone = right ? "right" : "left"
+					preview = {right ? r.x+r.z-px(2) : r.x, r.y, px(2), r.w}
+				} else if target.kind == .Tab || target.kind == .Tree_Item {
+					zone, preview = "center", r
+				}
 				s.row_rect = preview
-				if kind == .Up do uit_dispatch(s, dst, .Drop, fmt.tprintf(`{{"payload":%s,"zone":"%s","alt":%v}}`, s.row_args, zone, mods & sapp.MODIFIER_ALT != 0))
+				if kind == .Up {
+					payload := uilua.drag_payload(t, n)
+					if payload != "" do uit_dispatch(s, dst, .Drop, fmt.tprintf(`{{"payload":%s,"zone":"%s","alt":%v}}`, payload, zone, mods & sapp.MODIFIER_ALT != 0))
+				}
 			} else if kind == .Up && n.kind == .Tree_Item && n.events[.Drop] != 0 && id != s.active {
 				if dst := ui_tree_drop_target(s, x, y); dst != 0 && t.nodes[dst].component == n.component {
 					row := uiir.str_get(t, t.actions[n.events[.Drop]].args_json)

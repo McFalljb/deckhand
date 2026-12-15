@@ -1379,20 +1379,15 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
     left**, **Move tab to the pane right**, **Move tab to the pane above**, **Move tab to the pane
     below**); with no pane that way, the tab splits off into a new pane there. A pane whose last
     tab closes or moves away closes too, and the keyboard goes back to the pane you used last.
-  - **To drag a tab**, press it and move the pointer a few points (a click without moving still
-    just shows the tab). A copy of the tab follows the pointer and shows where it will land:
-    - over a strip of tabs (a pane's, or the title bar's while there is one pane): a line
-      between two tabs; drop to put the tab there, which also reorders tabs in their own strip;
-    - over a pane's edge (its outer quarter on each side): the half the tab would take is
-      tinted; drop to split that pane that way with the tab in the new half. This is also how a
-      session with one pane gets its first split from the title bar;
-    - over the middle of another pane: the pane is tinted; drop to move the tab into it.
-    Elsewhere the pointer shows that the tab can't go there, and letting go there (or outside
-    the window) changes nothing. Press Esc to cancel. A split the session has no room for (8
-    panes, or a pane too small for two halves) shows red with why, and dropping there changes
-    nothing; a pane's only tab dropped beside another pane is never refused for the 8-pane limit,
-    since its own pane closes. The session's pi tab (or Claude main tab) can move to another pane
-    or split one too, but it always stays first in its strip.
+  - **To drag a tab** on the Mac or in a browser, press a tab in **Session** and move the
+    pointer a few points. A click without moving still shows the tab. Watch the highlight:
+    - Drop on the left or right half of another tab to insert before or after it in that
+      tab’s pane. A line marks the position. Pinned tabs stay first.
+    - Drop in the middle of another pane to move the tab there.
+    - Drop near the left, right, top or bottom edge of a pane to split it. The tinted half
+      shows where the tab will go. You can make the first split this way too.
+    Dropping outside a target changes nothing. A pane’s only tab can’t split beside itself.
+    The usual space and eight-pane limits apply; moving a pane’s last tab closes that pane.
   - **To resize panes**, drag the line between them; double-click it to make the two sides
     equal. **Even out panes** (palette, Window menu) gives every pane equal room.
   - **To unsplit**, press ⇧⌘W (**Close pane (its tabs stay)**): the pane goes and its tabs join
@@ -2321,13 +2316,23 @@ project when no session is open. Use **Session** to go back.
   and checkout: create, rename, move, copy, duplicate and Trash. It checks for changes before removing a
   copy or new item. Switching checkouts clears the history. In a browser, **Undo Trash**
   only puts trashed items back.
-- On the Mac, drag a file from Finder or Project files onto the IDE editor to open it.
-  Drag one or more selected rows onto a folder, a file (its folder) or below the rows (the
-  checkout root) and choose **Move here** or **Copy here**. Hold ⌥ to copy only. Drop one or
-  more Finder items in the same places and choose **Copy here** once for the group.
-  **Cancel** leaves both folders unchanged. An unreadable folder shows **Retry**.
-- Drop folders from Finder on the Bridge to add projects. Drop onto a visible local terminal
-  to paste shell-quoted paths without pressing Return. The Inspector ignores Finder drops.
+- **Drag from Project files** on the Mac or in a browser. Drop one or more rows on the IDE
+  editor or Markdown preview to open up to 20 files in that pane. Folders are skipped. A file
+  already open as another pane’s only tab stays there.
+- **Insert paths without leaving the IDE.** Focus a running local shell or agent in **Session**,
+  then go to **IDE**. Drag a row, or any row in a selection, onto the **Session** project tab.
+  A shell gets shell-quoted paths; an agent gets the paths in its prompt. Neither presses
+  Return. You can also right-click and choose **Insert path in** the named tab or **Insert
+  relative path** for names relative to the checkout. These choices are disabled without a
+  running local shell or agent in the focused pane.
+- Drop selected rows onto a folder, a file (its folder) or below the rows (the checkout root)
+  and choose **Move here** or **Copy here**. Hold ⌥ (Alt) to copy only. **Cancel** leaves
+  both folders unchanged. An unreadable folder shows **Retry**.
+- **From Finder** on the Mac, drop a file on the IDE editor to open it, or drop one or more
+  items on the project tree and choose **Copy here** once for the group. Drop folders on the
+  Bridge to add projects. Drop onto a visible local terminal to paste shell-quoted paths
+  without pressing Return. The Inspector ignores Finder drops. You can still drag the window
+  by the empty header areas of the Bridge and Inspector.
 - **A folder macOS protects** (Desktop, Documents, Downloads, iCloud Drive, removable and network
   volumes) lists nothing until you allow Deckhand in **System Settings › Privacy & Security ›
   Files and Folders** (or **Full Disk Access**). Releases keep what you allow across updates
@@ -4271,8 +4276,9 @@ What the browser draws itself:
 - **Project files** lists the current local checkout. **New file** creates and opens a file.
   Expand folders, rename, cut, copy, paste, duplicate or trash items. **Undo Trash** restores
   the items the system can put back, including a batch on this device. **Copy relative paths**
-  copies checkout-relative names. Copying absolute paths or across checkouts, Finder and drag
-  and drop stay at the Mac. **Show ignored files** starts with the Mac's setting; changing it
+  copies checkout-relative names. Drag rows within the tree, to the editor or onto **Session**
+  [as on the Mac](#the-files-tab). Copying absolute paths or across checkouts and Finder drops
+  stay at the Mac. **Show ignored files** starts with the Mac's setting; changing it
   affects only this browser. Submit **Filter project paths** to search across the checkout.
   **Find in project** searches file contents. Use **Quick Open** to search by name or path.
   In **New tab**, enter a checkout-relative path. Symlinks and credential files aren't available.

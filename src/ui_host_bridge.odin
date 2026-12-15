@@ -994,7 +994,7 @@ ui_bridge_pointer :: proc(b: ^UI_Host_Bridge, kind: UI_Tree_Pointer, x, y: f32, 
 	start := len(b.pending)
 	took := ui_tree_pointer(&b.tree_state, kind, x, y, button, dx, dy, mods)
 	if kind == .Up && mods & sapp.MODIFIER_ALT != 0 {
-		for &ev in b.pending[start:] do if ev.event == .Drop && ev.action_id == "drop_row" && strings.has_prefix(ev.value, "{") {
+		for &ev in b.pending[start:] do if ev.event == .Drop && ev.action_id == "drop_row" && strings.has_prefix(ev.value, `{"row":`) {
 			old := ev.value
 			ev.value = strings.concatenate({`{"alt":true,`, old[1:]}, b.pending.allocator)
 			delete(old, b.pending.allocator)
@@ -1510,7 +1510,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		if !res.ok || res.pending do return ""
 		if res.remote == 0 do ui_bridge_explorer_record(b, root, .Create, {path})
 		if opened := ui_bridge_run(b, core.Open_File{path = path}); !opened.ok do return opened.error
-	case "explorer_undo", "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_import", "explorer_open_side", "explorer_open_terminal":
+	case "explorer_insert", "explorer_undo", "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_import", "explorer_open_side", "explorer_open_terminal":
 		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "not the local Explorer"
 		o, ok := args.(json.Object)
 		if !ok do return "missing selection"
@@ -1989,7 +1989,7 @@ ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object)
 		return ""
 	}
 	a, _ := o["paths"].(json.Array)
-	if len(a) < (id == "explorer_copy_paths" ? 1 : 2) || len(a) > core.UI_VIEW_FILES_MAX do return "Invalid selection"
+	if len(a) < (id == "explorer_copy_paths" || id == "explorer_insert" ? 1 : 2) || len(a) > core.UI_VIEW_FILES_MAX do return "Invalid selection"
 	paths := make([]string, len(a), context.temp_allocator)
 	for x, i in a do paths[i] = string(x.(json.String) or_else "")
 	dir := string(o["dir"].(json.String) or_else "")
@@ -2002,6 +2002,11 @@ ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object)
 		return ui_bridge_copies_start(b, root, items)
 	}
 	if !core.files_batch_paths(root, paths, b.explorer_page) do return "Selection changed. Select the items again."
+	if id == "explorer_insert" {
+		cmd, why := core.files_insert_paths(root, paths, o)
+		if why != "" do return why
+		return ui_bridge_run(b, cmd).error
+	}
 	if id == "explorer_copy_paths" {
 		if win_os.set_clipboard == nil do return "Clipboard unavailable"
 		quote := bool(o["quote"].(json.Boolean) or_else false)

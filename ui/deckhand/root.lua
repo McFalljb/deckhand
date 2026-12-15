@@ -19,8 +19,11 @@ local SURFACE = {shell = "terminal", pi = "terminal", claude = "terminal", edito
 
 local function surface(p, tab, kind_name, focused, i, weight)
 	local kind = SURFACE[kind_name ~= "" and kind_name or "shell"]
+	local files = p.mac and (kind == "terminal" or kind == "editor" or kind == "markdown")
+	local drop = ui.intent("pane_drop", {accept_drag = true, pane = i, accept_files = files or nil,
+		tab_id = kind == "terminal" and tab or nil, focused = focused})
 	if kind == nil then
-		return ui.column{key = "pane:" .. i, grow = weight or 1, align = "center", justify = "center",
+		return ui.column{key = "pane:" .. i, on_drop = drop, grow = weight or 1, align = "center", justify = "center",
 			ui.text{key = "other", "This tab is drawn by its own view", tone = "muted"}}
 	end
 	local key = focused and (kind == "terminal" and "terminal" or kind) or ("pane:" .. i)
@@ -29,16 +32,10 @@ local function surface(p, tab, kind_name, focused, i, weight)
 	if kind == "diff" and p.web then
 		local f = focused and p.change or nil
 		local notice = not f and "Select a changed file" or f.diff_loading and "Loading diff…" or f.diff_notice
-		return ui.column{key = key, grow = weight or 1, min_w = 200, min_h = 120,
+		return ui.column{key = key, on_drop = drop, grow = weight or 1, min_w = 200, min_h = 120,
 			notice and notice ~= "" and ui.text{key = "notice", notice, tone = "muted", pad = {12, 16}, wrap = true} or false,
 			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
 				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
-	end
-	local drop
-	if p.mac and kind == "terminal" then
-		drop = ui.intent("paste_paths", {accept_files = true, tab_id = tab})
-	elseif p.mac and (kind == "editor" or kind == "markdown") then
-		drop = ui.intent("drop_open", {accept_files = true, pane = not focused and i or nil})
 	end
 	return ui.surface{key = key, kind = kind, view = "tab:" .. tab, grow = weight or 1, min_w = 200, min_h = 120, on_drop = drop}
 end
@@ -71,7 +68,7 @@ local function panes(p, compact)
 	end
 	local list = p.leaves
 	if compact or #list < 2 or p.zoomed ~= 0 then
-		return surface(p, p.active, p.kind, true, 0) -- one pane on screen: the focused tab's
+		return surface(p, p.active, p.kind, true, p.focused)
 	end
 	local tree = p.layout and layout(p, p.layout, 1, 0, true)
 	if tree ~= nil then return tree end
@@ -181,10 +178,11 @@ return ui.component{
 	select = function(v)
 		local st, pv, av = v.status or {}, v.panes or {}, v.attention or {}
 		local cur = st.current_session or 0
-		local leaves, zoomed, tree, kind = {}, 0, nil, ""
+		local leaves, zoomed, tree, kind, focused = {}, 0, nil, "", 0
 		for _, x in ipairs(pv.sessions or {}) do
 			if x.session == cur then
 				leaves, zoomed, tree, kind = {table.unpack(x.panes or {})}, x.zoomed or 0, x.layout, x.active_kind or ""
+				focused = x.focused or (leaves[1] or {}).id or 0
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
 			end
 		end
@@ -209,7 +207,7 @@ return ui.component{
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
 		end
 		return {
-			web = web, change = change, session = cur, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
+			web = web, change = change, session = cur, focused = focused, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
 			left_tab = tab, workspace = st.workspace ~= nil, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),
@@ -227,11 +225,20 @@ return ui.component{
 				for _, path in ipairs(a.folders or {}) do deck.actions.dispatch(deck.act("add_project", {cwd = path})) end
 			end
 		end,
-		drop_open = function(_, a)
-			if a.file then deck.actions.dispatch{kind = "native", action = "drop_open", args = {path = a.file, pane = a.pane}} end
-		end,
-		paste_paths = function(_, a)
-			if a.text then deck.actions.dispatch(deck.act("send_text", {tab_id = a.tab_id, text = a.text, generated = true})) end
+		pane_drop = function(_, a)
+			local src = a.payload
+			if src and src.kind == "tab" then
+				if a.zone == "center" then
+					if src.pane ~= a.pane then deck.actions.dispatch(deck.act("move_tab", {tab_id = src.id, pane = a.pane})) end
+				else
+					local dir = ({top = "up", bottom = "down"})[a.zone] or a.zone
+					deck.actions.dispatch(deck.act("split_pane", {tab_id = src.id, pane = a.pane, direction = dir}))
+				end
+			elseif a.file then
+				deck.actions.dispatch{kind = "native", action = "drop_open", args = {path = a.file, pane = not a.focused and a.pane or nil}}
+			elseif a.text then
+				deck.actions.dispatch(deck.act("send_text", {tab_id = a.tab_id, text = a.text, generated = true}))
+			end
 		end,
 		resize = function(_, a)
 			if not a.delta then return end

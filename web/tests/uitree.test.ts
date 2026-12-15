@@ -1354,7 +1354,7 @@ test("windowed palette keeps every keyboard target and reveals the same last row
   });
 });
 
-for (const gesture of ["double click", "shortcuts", "file keys", "copy into folder", "typed drag"]) test(`explorer input: ${gesture}`, async () => {
+for (const gesture of ["double click", "shortcuts", "file keys", "copy into folder", "typed drag", "tab insertion"]) test(`explorer input: ${gesture}`, async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
     const { link, sent } = fakeLink();
@@ -1366,11 +1366,12 @@ for (const gesture of ["double click", "shortcuts", "file keys", "copy into fold
     const full = {
       v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
       nodes: [
-        { id: "0x1", k: "column", key: "files", c: ["0x6", "0x3", "0x4", "0x5", ...buttons.map(b => b.id)] },
+        { id: "0x1", k: "column", key: "files", c: ["0x6", "0x3", "0x4", "0x5", "0x8", ...buttons.map(b => b.id)] },
         { id: "0x6", p: "0x1", k: "tree", key: "arbitrary", c: ["0x2", "0x7"] },
         { id: "0x2", p: "0x6", k: "tree_item", key: "file", t: "Sample", fl: ["selected"], e: { press: 1, double_click: 1, drag: 2 } },
-        { id: "0x7", p: "0x6", k: "tree_item", key: "folder", t: "src", e: { press: 1, select: 1, toggle: 1 } },
-        { id: "0x3", p: "0x1", k: "tab", key: "tab", t: "Tab", e: { press: 1, double_click: 1, drag: 4 } },
+        { id: "0x7", p: "0x6", k: "tree_item", key: "folder", t: "src", e: { press: 1, select: 1, toggle: 1, drop: 3 } },
+        { id: "0x3", p: "0x1", k: "tab", key: "tab", t: "Tab", e: { press: 1, double_click: 1, drag: 4, drop: 3 } },
+        { id: "0x8", p: "0x1", k: "tab", key: "dest", t: "Other", e: { press: 1, drop: 3 } },
         { id: "0x4", p: "0x1", k: "field", key: "query" },
         { id: "0x5", p: "0x1", k: "column", key: "pane", e: { drop: 3 } }, ...buttons,
       ],
@@ -1433,6 +1434,24 @@ for (const gesture of ["double click", "shortcuts", "file keys", "copy into fold
       }
     } else {
       const send = (el: FakeElement, type: string, x: number) => el.dispatchEvent(Object.assign(new FakeEvent(type, { bubbles: true, clientX: x }), { clientY: 100, altKey: true }));
+      if (gesture === "tab insertion") {
+        const dest = root.find(e => e.getAttribute("data-uit-key") === "dest")!;
+        dest.dispatchEvent(Object.assign(new FakeEvent("drop", { bubbles: true }), { dataTransfer: { getData: () => "/raw/path" } }));
+        assert.deepEqual(events(), [], "a typed target never sends external text");
+        for (const x of [159, 161]) {
+          send(tab, "dragstart", 100);
+          send(dest, "dragover", x);
+          send(dest, "drop", x);
+        }
+        send(root.one("uit-tree-label")!, "dragstart", 100);
+        send(tab, "drop", 2);
+        assert.deepEqual(events().map(e => [e.node, e.args]), [
+          ["0x8", { source: "0x3", zone: "left", alt: true }], ["0x8", { source: "0x3", zone: "right", alt: true }],
+          ["0x3", { source: "0x2", zone: "center", alt: true }],
+        ]);
+        client.stop();
+        return;
+      }
       for (const el of [root.one("uit-tree-label")!, tab]) {
         send(el, "dragstart", 100);
         send(pane, "dragover", 2);

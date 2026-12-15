@@ -342,7 +342,9 @@ waveb_work_files :: proc(t: ^testing.T) {
 	// External paths never arrive in client args. A local drop is a proposal, not a copy or move.
 	finder := `{"file":"/outside/a"}`
 	row := `{"row":{"root":"/p","path":"/p/src/a"}}`
-	testing.expect_value(t, work_event(t, &h, I, "dir:docs", "drop", finder), "")
+	host_effects_clear(&h)
+	accepted, _ := host_event(&h, PROFILE_DESKTOP, tr.nodes[work_node(tr, I, "dir:docs")].id, "drop", finder, tr.generation)
+	testing.expect(t, !accepted && len(h.effects) == 0, "a client cannot forge a Finder path")
 	testing.expect(t, work_node(tr, I, "confirm_copy") == 0)
 	testing.expect_value(t, work_event(t, &h, I, "dir:docs", "drop", local_drop = finder), "")
 	testing.expect(t, work_node(tr, I, "confirm_move") == 0)
@@ -354,7 +356,8 @@ waveb_work_files :: proc(t: ^testing.T) {
 	testing.expect_value(t, work_event(t, &h, I, "dir:src", "drop", local_drop = row), "")
 	testing.expect(t, work_node(tr, I, "confirm_move") == 0, "already in src")
 	work_event(t, &h, I, "cancel_drop")
-	testing.expect(t, work_event(t, &h, I, "drop_open", "drop", row) == "", "a client cannot forge a row")
+	accepted, _ = host_event(&h, PROFILE_DESKTOP, tr.nodes[work_node(tr, I, "drop_open")].id, "drop", row, tr.generation)
+	testing.expect(t, !accepted && len(h.effects) == 0, "a client cannot forge a row")
 	testing.expect_value(t, work_event(t, &h, I, "dir:docs", "drop", local_drop = `{"row":{"root":"/old","path":"/old/a"}}`), "")
 	testing.expect(t, work_node(tr, I, "confirm_copy") == 0, "no cross-checkout row drops")
 	testing.expect_value(t, work_event(t, &h, I, "dir:docs", "drop", local_drop = row), "")

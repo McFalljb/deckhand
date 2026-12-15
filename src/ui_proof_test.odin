@@ -3025,3 +3025,45 @@ explorer_project_keys :: proc(t: ^testing.T) {
 		testing.expect_value(t, toast.text, n == 1 ? "" : "Copied 2 items")
 	}
 }
+
+// The real desk's receiving slots keep their title-bar press transparent;
+// a drag over the same frame's pane must not turn into a tab click.
+@(test)
+desk_drag_targets :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, run = proof_run})) do return
+	defer ui_bridge_destroy(&b)
+	old := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	for &tab in s.open_sessions[1].tabs do tab.pane = tab.id == 8 ? 2 : 1
+	ui_bridge_sync_views(&b, &s)
+	proof_frame(t, &b, "drag targets")
+	proof_frame(t, &b, "settled")
+	tree := ui_bridge_tree(&b)
+	rails := 0
+	for n in tree.nodes do if n.kind == .Slot && n.events[.Drop] != 0 {
+		rails += 1
+		r, _ := proof_box(&b, n.id)
+		x, y := r.x + 2, r.y + 2
+		testing.expect(t, !ui_bridge_pointer(&b, .Down, x, y), "window owns the rail press")
+		testing.expect(t, ui_bridge_drop_files(x, y, {#directory}), uiir.str_get(tree, n.key))
+	}
+	testing.expect_value(t, rails, 2)
+	testing.expect_value(t, proof_ran("add_project"), 1)
+	for cmd, zone in ([]string{"move_tab", "split_pane"}) {
+		src, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "tab:9"))
+		dst, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "pane:2"))
+		x, y := dst.x + dst.z / 2, dst.y + (zone == 0 ? dst.w / 2 : 2)
+		ui_bridge_pointer(&b, .Down, src.x + 5, src.y + 5)
+		ui_bridge_pointer(&b, .Move, x, y)
+		testing.expect(t, b.tree_state.row_target != 0 && b.tree_state.row_rect.w == dst.w / f32(zone+1), "drop preview")
+		ui_bridge_pointer(&b, .Up, x, y)
+		testing.expect_value(t, proof_ran(cmd), 1)
+		proof_frame(t, &b, cmd)
+	}
+	testing.expect_value(t, proof_ran("focus_tab"), 0)
+}

@@ -5,7 +5,7 @@ command {"type":"select_project","project_id":$project}
 wait 200
 clicknode open:projects
 eventually
-assert_node resume:eeee-1/action Resume
+assert_node resume:eeee-1/copy/secondary pi · Resume
 clicknode resume:eeee-1
 waitfor ARGS: --session 15000
 assert_state open_sessions.# 1

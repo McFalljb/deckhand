@@ -7,7 +7,7 @@ wait 200
 clicknode open:projects
 eventually
 assert_state focus.id picker
-assert_node resume:cccc-1/action Resume
+assert_node resume:cccc-1/copy/secondary pi · Resume
 clicknode resume:cccc-1
 waitfor ARGS: --session 15000
 assert_state focus.tab_id $tab

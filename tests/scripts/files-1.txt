@@ -3,7 +3,7 @@ wait 800
 command {"type":"select_project","project_id":$project}
 clicknode open:projects
 eventually
-assert_node resume:ffff-1/action Resume
+assert_node resume:ffff-1/copy/secondary pi · Resume
 clicknode resume:ffff-1
 waitfor ARGS: --session 15000
 menu show_files

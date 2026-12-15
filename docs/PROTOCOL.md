@@ -697,7 +697,12 @@ recipes. Opening a view does not migrate or rewrite it. **Previously saved Off c
 effect at the next start or restart**, including when resuming a conversation. A file limit, lock,
 review, trust check or harness restriction still takes precedence. The project key is the project’s
 folder, not a session’s worktree. `tools.catalog.items[].assign` has the library default `all` and
-resolved counts `on` and `of` across local projects.
+resolved counts `on` and `of` across local projects. Its `projects` array has one entry per local
+project: `{ws, label, set, on, why}`. `ws` is the numeric `project_id` used by
+`catalog_set_activations`, not the folder. `set` is the stored `on`, `off` or `inherit` choice;
+`on` is the effective boolean without a harness filter. `why` is empty unless a rule prevents
+activation. Browsers get project labels without paths. Only the Mac view includes `doc` (open
+document id, or 0) and `dirty` (boolean) on prompt items.
 
 - **pi** filters `--skill`, optional `-e` extensions, Crew registrations and bundled workflow
   prompts. Required extensions stay in place. `DECKHAND_TOOLS_OFF` is a JSON array of omitted tool

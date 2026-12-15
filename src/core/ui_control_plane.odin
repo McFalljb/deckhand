@@ -72,6 +72,7 @@ Ui_Cp_Tool :: struct {
 	local, locked:                bool,
 	found_by_harness, all:       bool,
 	on, of:                      int,
+	projects:                    []Ui_Cp_Assignment,
 	global:                       Tool_Resolution, // the global view
 	project:                      Tool_Resolution, // the focused project's (has_project)
 }
@@ -80,6 +81,13 @@ Ui_Cp_Workspace :: struct {
 	key:     string, // the workspace key (a project's folder: a path)
 	project: u64, // the project whose folder it is (0 = none known)
 	label:   string,
+}
+
+Ui_Cp_Assignment :: struct {
+	ws:  ^Ui_Cp_Workspace,
+	set: Activation_Mode,
+	on:  bool,
+	why: string,
 }
 
 Ui_Cp_Cell :: struct {
@@ -528,9 +536,13 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	}
 	known = keys[:]
 	cp.workspaces = make([]Ui_Cp_Workspace, len(known), context.temp_allocator)
+	local := make([]bool, len(known), context.temp_allocator)
+	project_count := 0
 	for k, i in known {
 		id, label := ui_cp_project_of(k)
 		cp.workspaces[i] = {key = k, project = id, label = label}
+		local[i] = id != 0 && !find_project(id).temp
+		if local[i] do project_count += 1
 	}
 	cp.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
 	for &d, i in rows {
@@ -538,11 +550,19 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 		c.id = d.id
 		c.global_on = tools[i].global.on
 		c.cells = make([]Ui_Cp_Cell, len(known), context.temp_allocator)
+		t := &tools[i]
+		t.projects = make([]Ui_Cp_Assignment, project_count, context.temp_allocator)
 		for k, j in known {
 			r := catalog_resolve(&f, defs, {workspace = k}, d.id)
-			if cp.workspaces[j].project != 0 {
-				tools[i].of += 1
-				if r.on do tools[i].on += 1
+			if local[j] {
+				p := &t.projects[t.of]
+				p.ws, p.set, p.on = &cp.workspaces[j], r.activation.workspace, r.on
+				if r.source == .Restricted || r.source == .Missing {
+					p.set, _ = catalog_workspace_choice(&f, k, d.id)
+					p.why = r.reason
+				} else if r.source == .Lock && !r.on do p.why = r.reason
+				t.of += 1
+				if p.on do t.on += 1
 			}
 			c.cells[j] = {r.on, r.source}
 			if r.on != c.global_on do c.differs = true

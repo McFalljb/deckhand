@@ -431,6 +431,18 @@ catalog_global_on :: proc(f: ^Catalog_File, d: ^Tool_Def) -> (on: bool, mode: Ac
 	return
 }
 
+// A restriction can stop resolution before preferences are read. The library
+// still needs the stored choice, distinct from whether it takes effect.
+catalog_workspace_choice :: proc(f: ^Catalog_File, workspace, id: string) -> (Activation_Mode, string) {
+	if workspace != "" do if ws := catalog_workspace(f, workspace); ws != nil {
+		if e, _ := catalog_entry(&ws.tools, id); e != nil {
+			m, ok := activation_mode_parse(e.mode)
+			return ok ? m : .Off, e.origin // unreadable choice: off, never on
+		}
+	}
+	return .Inherit, ""
+}
+
 // ---- the resolver ----
 
 catalog_targets_harness :: proc(d: Tool_Def, harness: string) -> bool {
@@ -529,15 +541,7 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 	step(&r, "restriction", "none")
 	global_on, global_mode := catalog_global_on(f, d)
 	r.activation.global = global_mode
-	ws := ctx.workspace != "" ? catalog_workspace(f, ctx.workspace) : nil
-	if ws != nil {
-		if e, _ := catalog_entry(&ws.tools, id); e != nil {
-			m, ok := activation_mode_parse(e.mode)
-			if !ok do m = .Off // unreadable choice: off, never on
-			r.activation.workspace = m
-			r.activation.origin = e.origin
-		}
-	}
+	r.activation.workspace, r.activation.origin = catalog_workspace_choice(f, ctx.workspace, id)
 	if d.locked {
 		step(&r, "lock", "locked to the global default")
 		r.on, r.source, r.reason = global_on, .Lock, "locked"

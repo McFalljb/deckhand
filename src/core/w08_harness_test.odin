@@ -772,6 +772,58 @@ agent_setup_sources :: proc(t: ^testing.T) {
 	testing.expect_value(t, w8_read(catalog_file_path()), w08_encode(Catalog_File{v = CATALOG_VERSION}))
 }
 
+// The checklist reports the stored choice even if a file limit prevents it
+// taking effect. A harness mismatch affects the focused resolution, not the list.
+@(test)
+agent_setup_project_view :: proc(t: ^testing.T) {
+	e := w8_begin(t, "agentview")
+	append(&state.projects, Project{id = 45, name = "~/private/Dock", cwd = fmt.tprintf("%s/dock", e.root)})
+	append(&state.projects, Project{id = 46, machine = 1, cwd = "/remote/project"})
+	d := w8_def("prompt:claude:ship", "prompts")
+	d.origin = fmt.tprintf("%s/commands/ship.md", e.home_dir)
+	d.harnesses = make([dynamic]string, context.temp_allocator)
+	append(&d.harnesses, "claude")
+	d.projects = make([dynamic]string, context.temp_allocator)
+	append(&d.projects, e.proj_dir, e.proj_b, e.proj_c)
+	w8_seed_catalog(t, []Tool_Def{d, w8_def("sk:a", "skills", true)})
+	r := run_command(Catalog_Set_Activations{changes = {"42/prompt:claude:ship=on", "43/prompt:claude:ship=off", "45/prompt:claude:ship=on"}}, {kind = .UI})
+	testing.expect(t, r.ok, r.error)
+	cp := Ui_Control_Plane{has_project = true, workspace = e.proj_dir, harness = "pi", project = 42}
+	ui_cp_catalog(&cp)
+	s := state
+	s.docs = make([dynamic]Doc_Row, context.temp_allocator)
+	append(&s.docs, Doc_Row{id = 17, path = d.origin, dirty = true})
+	for web in ([]bool{false, true}) {
+		text, _ := ui_view_json(&s, "tools", {web = web}, &cp)
+		if web do testing.expect(t, !strings.contains(text, e.root) && !strings.contains(text, "~/private/"))
+		view := w8_obj(t, {ok = true, data = text})
+		items := view["catalog"].(json.Object)["items"]
+		prompt := w8_find(items, "id", d.id)
+		if web {
+			testing.expect(t, "doc" not_in prompt && "dirty" not_in prompt)
+		} else {
+			testing.expect(t, w8_num(prompt, "doc") == 17 && w8_bool(prompt, "dirty"))
+		}
+		testing.expect(t, !w8_bool(prompt["here"].(json.Object), "on"))
+		assign := prompt["assign"].(json.Object)
+		testing.expect(t, !w8_bool(assign, "all") && w8_num(assign, "on") == 1 && w8_num(assign, "of") == 4)
+		projects, _ := assign["projects"].(json.Array)
+		testing.expect_value(t, len(projects), 4)
+		sets := []string{"on", "off", "inherit", "on"}
+		for label, i in ([]string{"demo", "b", "c", web ? "Dock" : "~/private/Dock"}) {
+			p := w8_find(assign["projects"], "label", label)
+			testing.expect_value(t, w8_num(p, "ws"), 42+i)
+			testing.expect_value(t, w8_str(p, "set"), sets[i])
+			testing.expect(t, "on" in p && w8_bool(p, "on") == (i == 0))
+			testing.expect(t, "why" in p && (w8_str(p, "why") != "") == (i == 3))
+		}
+		skill := w8_find(items, "id", "sk:a")
+		testing.expect(t, "doc" not_in skill && "dirty" not_in skill)
+		inherited := w8_find(skill["assign"].(json.Object)["projects"], "label", "c")
+		testing.expect(t, w8_str(inherited, "set") == "inherit" && w8_bool(inherited, "on"))
+	}
+}
+
 @(test)
 agent_setup_exhaustive :: proc(t: ^testing.T) {
 	e := w8_begin(t, "agentsteps")

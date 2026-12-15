@@ -30,7 +30,7 @@ package main
 //                        host acts on the event under the mod's own token and approved caps. An id
 //                        naming a core command (send_text...) runs nothing as the user; a mod not
 //                        running approved (revoked, held, drifted) is refused;
-//             other effects (deck.exec, timers) belong to the mod host and are refused here;
+//             other effects (except local job validation) belong to the mod host and are refused here;
 //   .Host     the host's own: the recovery notice's reload, safe mode on and off.
 //
 // Reload is resilient (uilua.host_load): a user or mod file that does not load, render or validate
@@ -145,6 +145,9 @@ UI_Host_Bridge :: struct {
 	palette_open: bool,
 	inbox_args: [3]string, // the reviewed card's bundled actions when the palette opened
 	setup_serial: u64, // first result number reserved for this opening
+	job_validate: uiir.Node_Id, // last field edited; validation waits for a pause
+	job_validate_at: time.Tick,
+	job_validate_delay: time.Duration,
 	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
 	search: UI_Bridge_Search,
 	quick: core.Quick_Open,
@@ -345,10 +348,20 @@ ui_bridge_watch :: proc(b: ^UI_Host_Bridge, now := time.Tick{}) -> bool {
 	return true
 }
 
+job_form_validation_due :: proc(b: ^UI_Host_Bridge) -> bool {
+	return b != nil && b.job_validate != 0 && time.tick_since(b.job_validate_at) >= b.job_validate_delay
+}
+
 // The selectors whose JSON changed since the host had them, pushed (core.ui_view_json over s,
 // paths included: this is the window's own view), then host_update. True: the window's profile
 // has a new tree.
 ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Control_Plane = nil) -> bool {
+	if job_form_validation_due(b) {
+		node := b.job_validate
+		b.job_validate = 0
+		uilua.host_effects_clear(&b.host)
+		if uilua.host_job_intent(&b.host, node, "validate") do ui_bridge_effects(b, "deckhand", .Bundled, node)
+	}
 	if b.pair_until > 0 && s.live.web.pairing == b.pair_until do b.pair_seen = true
 	if b.pair_until > 0 && (time.to_unix_seconds(time.now()) >= b.pair_until || (b.pair_seen && s.live.web.pairing != b.pair_until)) {
 		delete(b.result_json)
@@ -514,6 +527,7 @@ ui_bridge_sync_look :: proc(b: ^UI_Host_Bridge, s: ^core.State) {
 
 // Moves when a window-side selector ("window") changes with no State change.
 ui_bridge_window_gen: u64
+ui_bridge_boot: i64 // request and result counters restart with this window process
 ui_bridge_requested: struct {id: string, serial, tab, target: u64}
 
 ui_bridge_request :: proc(id: string, tab: u64 = 0, target: u64 = 0) {
@@ -584,7 +598,8 @@ atlas_chat_open :: proc() {
 // the one found (core.setup_detect). Never a browser's (web and phone set up no Mac).
 ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_Open = nil, setup_serial: u64 = 0) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"atlas_section":`)
+	if ui_bridge_boot == 0 do ui_bridge_boot = time.now()._nsec
+	fmt.sbprintf(&b, `{{"boot":"%d","atlas_section":`, ui_bridge_boot)
 	core.json_quote(&b, ui_bridge_atlas_want.section)
 	fmt.sbprintf(&b, `,"atlas_serial":%d`, ui_bridge_atlas_want.serial)
 	if core.ui_focus_widget(s.focus_widget) == "picker" && (s.focus_widget == "picker:rename_project" || ui_bridge_requested.id == "rename_project") {
@@ -1087,15 +1102,16 @@ ui_bridge_finished :: proc(ev: core.Event) {
 }
 
 @(private = "file")
-ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result) {
+ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result, save_serial := u64(0)) {
 	if b.cfg.platform == "web" || res.remote != 0 || res.pending do return
-	if res.ok && res.data == "" && id != "changes_commit" && id != "action_item_answer" do return
+	if res.ok && res.data == "" && id != "changes_commit" && id != "action_item_answer" && save_serial == 0 do return
 	b.query_request = 0
 	out := strings.builder_make(context.temp_allocator)
 	b.result_seq += 1
 	b.pair_until, b.pair_seen = 0, false
 	fmt.sbprintf(&out, `{{"seq":%d,"command":`, b.result_seq)
 	core.json_quote(&out, id)
+	if save_serial != 0 do fmt.sbprintf(&out, `,"save_serial":%d`, save_serial)
 	fmt.sbprintf(&out, `,"ok":%v,"error":`, res.ok)
 	core.json_quote(&out, res.error)
 	strings.write_string(&out, `,"data":`)
@@ -1161,7 +1177,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 		}
 		uilua.host_effects_clear(&b.host)
 		hok, herr := uilua.host_event(&b.host, b.cfg.profile, ev.node, uiir.EVENT_NAMES[ev.event], args, ev.gen, local_drop)
-		ui_bridge_effects(b, ev.provider, ev.trust)
+		ui_bridge_effects(b, ev.provider, ev.trust, ev.node)
 		uilua.host_update(&b.host)
 		ui_bridge_winners_save(b) // a deck.ui.choose the intent made
 		return hok, herr
@@ -1186,7 +1202,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 
 // The effects an event's code made, run by its provider's trust; the rest refused (counted).
 @(private = "file")
-ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trust) {
+ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trust, node: uiir.Node_Id) {
 	effects := slice.clone(b.host.effects[:], context.temp_allocator)
 	for &e in effects {
 		e.kind = strings.clone(e.kind, context.temp_allocator)
@@ -1194,6 +1210,15 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 	}
 	uilua.host_effects_clear(&b.host)
 	for e in effects {
+		if e.kind == "timer" && trust == .Bundled {
+			// Only the mounted sheet's validation intent can run at expiry.
+			timer: struct {ms: int, intent: string}
+			if ok, _ := core.atlas_wire_decode(e.json, &timer); ok && timer.intent == "validate" && timer.ms > 0 && timer.ms <= 1000 {
+				b.job_validate, b.job_validate_at = node, time.tick_now()
+				b.job_validate_delay = time.Duration(timer.ms) * time.Millisecond
+				continue
+			}
+		}
 		if e.kind != "deck.actions.dispatch" {
 			b.counters.effects_refused += 1
 			ui_bridge_refuse(b, provider, fmt.tprintf("%s: the window runs no %s (the mod host does)", provider, e.kind))
@@ -1221,7 +1246,7 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 				ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run the window's %s", provider, id))
 				continue
 			}
-			if why := ui_bridge_native(b, string(id), o["args"]); why != "" {
+			if why := ui_bridge_native(b, string(id), o["args"], node); why != "" {
 				b.counters.effects_refused += 1
 				ui_bridge_refuse(b, provider, fmt.tprintf("%s: %s", id, why))
 				continue
@@ -1259,7 +1284,7 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 }
 
 // The window's native actions (see the top of the file). "" or why not.
-ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> string {
+ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node: uiir.Node_Id = 0) -> string {
 	switch id {
 	case "claude_status_dismiss", "claude_status_copy", "claude_status_settings":
 		if b.cfg.platform == "web" || b != ui_bridge_live do return "only in the local window"
@@ -1356,17 +1381,21 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 	case "job_form_load", "job_form_save", "job_form_preview", "job_form_parse", "job_form_validate", "job_schedule":
 		o, _ := args.(json.Object)
 		if b.cfg.platform != "macos" do return "not the local Jobs page"
-		if state.layout.left_tab != .Jobs && state.layout.left_tab != .All_Jobs {
-			// The bundled project menu places a new sheet under for:<project>:<serial>.
-			// It cannot load or rewrite an existing note, even with a stale action.
-			place := string(o["place"].(json.String) or_else "")
-			parts := strings.split(place, ":", context.temp_allocator)
-			if len(parts) != 3 || parts[0] != "for" || id == "job_form_load" || "job" in o || "based_on" in o do return "not the local Jobs page"
-			project, ok := strconv.parse_u64(parts[1], 10)
-			_, serial := strconv.parse_u64(parts[2], 10)
-			if !ok || project == 0 || !serial || core.ui_focus_widget(state.focus_widget) != "picker" do return "not a new project job"
+		serial := u64(0)
+		if id == "job_form_save" {
+			b.job_validate = 0
+			serial = u64(o["save_serial"].(json.Integer) or_else 0)
 		}
-		ui_bridge_result(b, id, job_sheet_result(b, id, o))
+		if state.layout.left_tab != .Jobs && state.layout.left_tab != .All_Jobs {
+			// Project menus are Lua placements, not necessarily focus overlays.
+			place := string(o["place"].(json.String) or_else "")
+			if id == "job_form_load" || "job" in o || "based_on" in o || !job_project_placement(b, node, place) {
+				why := "Open Jobs or the project's New job menu and try again."
+				ui_bridge_result(b, id, core.fail(why), serial)
+				return why
+			}
+		}
+		ui_bridge_result(b, id, job_sheet_result(b, id, o), serial)
 	case "settings_files":
 		if b.cfg.platform != "macos" || (!core.settings_focus(state.focus_widget) && state.focus_widget != "shortcuts") do return "not the local Settings window"
 		o, _ := args.(json.Object)
@@ -1495,6 +1524,32 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		ui_bridge_action_run(id)
 	}
 	return ""
+}
+
+// Use the dispatching node's committed tree, not the placement string alone.
+// The same picker is placed by the project library and by the sidebar menu.
+@(private = "file")
+job_project_placement :: proc(b: ^UI_Host_Bridge, node: uiir.Node_Id, place: string) -> bool {
+	t := ui_bridge_tree(b)
+	if t == nil || b.host.cur == nil || node == 0 do return false
+	parts := strings.split(place, ":", context.temp_allocator)
+	if len(parts) != 3 || parts[0] != "for" do return false
+	project, ok := strconv.parse_u64(parts[1], 10)
+	_, serial := strconv.parse_u64(parts[2], 10)
+	if !ok || project == 0 || !serial do return false
+	found := false
+	for i := uit_index(t, node); i != 0; i = t.nodes[i].parent {
+		n := &t.nodes[i]
+		if !uit_trusted(t, n) do return false
+		if n.component == 0 || int(n.component) > len(b.host.cur.components) do continue
+		owner := b.host.cur.components[n.component - 1].id
+		if n.id == node && owner != "deckhand.job_sheet" do return false
+		if n.kind != .Slot do continue
+		key := uiir.str_get(t, n.key)
+		if owner == "deckhand.picker" && key == place && uiir.str_get(t, n.text) == "use:deckhand.job_sheet" do found = true
+		if owner == "deckhand.sidebar" && strings.has_prefix(key, "project:") && !strings.has_prefix(key, fmt.tprintf("project:%d:", project)) do return false
+	}
+	return found
 }
 
 // The window replies only with success or failure; note contents never leave
@@ -2439,8 +2494,9 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	case .BACKSPACE: if mods == sapp.MODIFIER_SUPER do key = "cmd+backspace"
 	case .Z: if mods == sapp.MODIFIER_SUPER do key = "cmd+z"
 	case .A, .D, .X:
-		if mods != 0 || e.key_repeat || !ui_bridge_atlas_up() do return false
-		key = e.key_code == .A ? "a" : e.key_code == .D ? "d" : "x"
+		if e.key_repeat || !ui_bridge_atlas_up() do return false
+		if e.key_code == .D && mods == sapp.MODIFIER_SHIFT do key = "x"
+		else if mods == 0 do key = e.key_code == .A ? "a" : e.key_code == .D ? "d" : "x"
 	case .J, .K:
 		if mods != 0 do return false
 		tab := ui_bridge_key_tab()

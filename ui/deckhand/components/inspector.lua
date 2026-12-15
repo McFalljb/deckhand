@@ -462,7 +462,7 @@ local function pick(v)
 	end
 	local titles = {jobs = "Job details", atlas = "Atlas status", files = "Document", tools = "Workspace details"}
 	local r = (v.window or {}).request or {}
-	answer_request = r.id == "answer_action_item" and r.target == cur and r.serial or nil
+	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
 	return {answer = answer_request, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},

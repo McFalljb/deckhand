@@ -161,7 +161,7 @@ ui_supervisor_unsubscribes_a_dropped_link :: proc(t: ^testing.T) {
 	if !uist_start(t, bin) do return
 	defer ui_supervisor_stop()
 	ui_sup.subscribers[strings.clone("w77")] = true
-	ui_sup.events[1] = {77, strings.clone("deckhand"), .Bundled, ""}
+	ui_sup.events[1] = {77, strings.clone("deckhand"), .Bundled, "", 0}
 	ui_supervisor_link_check() // no browser link now: w77 went
 	testing.expect_value(t, len(ui_sup.subscribers), 0)
 	testing.expect_value(t, len(ui_sup.events), 0)
@@ -520,7 +520,7 @@ ui_supervisor_browser_intent :: proc(t: ^testing.T) {
 	phone := `{"type":"ui.subscribe","root":"deckhand.bridge","profile":"compact"}`
 	uist_send(t, end, sub)
 	// A host which missed the last 256 tickets must not wedge every subsequent press.
-	for i in 1 ..= 256 do ui_sup.events[json.Integer(i)] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
+	for i in 1 ..= 256 do ui_sup.events[json.Integer(i)] = {window_link_serial(), strings.clone("deckhand"), .Bundled, "", 0}
 	ui_sup.ticket = 256
 	uist_press(t, end, "open:fleet")
 	uist_send(t, end, phone)
@@ -612,11 +612,11 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 	user := line(client, "user", "user", filter)
 	ui_supervisor_effect(user) // no event
 	testing.expect_value(t, ui_sup.effects_refused, 1)
-	ui_sup.events[1] = {l.serial, strings.clone("user"), .User, ""}
+	ui_sup.events[1] = {l.serial, strings.clone("user"), .User, "", 0}
 	ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"","trust":"","effects":[]}}`, client))
 	_, stale := cw.mem_recv(end, context.temp_allocator)
 	testing.expect(t, stale != .None && 1 not_in ui_sup.events, "a stale press is silent")
-	ui_sup.events[1] = {l.serial + 1, strings.clone("user"), .User, ""}
+	ui_sup.events[1] = {l.serial + 1, strings.clone("user"), .User, "", 0}
 	ui_supervisor_effect(user)
 	testing.expect_value(t, ui_sup.effects_refused, 2)
 	for tc in ([]struct{provider: string, trust: uiir.Trust, msg: string}{
@@ -629,7 +629,7 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 		{"deckhand", .Bundled, line(client, "deckhand", "bundled", `{"kind":"native","action":"set_filter","args":{"text":"mine"}}`)},
 		{"deckhand", .Bundled, line(client, "deckhand", "bundled", `{"action":"set_notify","args":{"on":true}}`)},
 	}) {
-		ui_sup.events[1] = {l.serial, strings.clone(tc.provider), tc.trust, ""}
+		ui_sup.events[1] = {l.serial, strings.clone(tc.provider), tc.trust, "", 0}
 		before := ui_sup.effects_refused
 		ui_supervisor_effect(tc.msg)
 		testing.expect_value(t, ui_sup.effects_refused, before + 1)
@@ -638,11 +638,11 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(state.pending_confirmations), 0)
 	testing.expect_value(t, web_filter_now().text, "")
-	ui_sup.events[1] = {l.serial, strings.clone("user"), .User, ""}
+	ui_sup.events[1] = {l.serial, strings.clone("user"), .User, "", 0}
 	ui_supervisor_effect(user)
 	testing.expect_value(t, web_filters[web_device_key("phone")].text, "mine")
 	testing.expect_value(t, state.sidebar.filter, "")
-	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, ""}
+	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, "", 0}
 	ask := line(client, "deckhand", "bundled", close)
 	ui_supervisor_effect(ask)
 	if testing.expect_value(t, len(state.pending_confirmations), 1) {
@@ -674,7 +674,7 @@ ui_supervisor_nested_stop :: proc(t: ^testing.T) {
 	if !uist_start(t, bin) do return
 	defer ui_supervisor_stop()
 	ui_sup.subscribers[strings.clone(client)] = true
-	ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
+	ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, "", 0}
 	pfd := posix.pollfd{fd = ui_sup.stdout_fd, events = {.IN}}
 	if posix.poll(&pfd, 1, 2000) > 0 do ui_supervisor_read()
 	testing.expect(t, !ui_supervisor_running() && len(ui_sup.rbuf) == 0)
@@ -708,7 +708,7 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(l.web_results), 0)
 	l.following[32] = false
 	link_web_result("fs_copy", {pending = true}, 32)
-	testing.expect_value(t, l.web_results[32], "fs_copy")
+	testing.expect_value(t, l.web_results[32].name, "fs_copy")
 	l.sock = nil
 	msg := `{"type":"command","id":"w","now":true,"command":{"type":"changes_commit","tab_id":999,"message":"not for Lua"}}`
 	uist_send(t, end, msg)
@@ -717,12 +717,12 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	clear(&ui_sup.wbuf)
 	// A parse refusal and a cancelled confirmation must also finish the submitted draft.
 	client := ui_supervisor_client_id()
-	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, ""}
+	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, "", 0}
 	ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"changes_commit","args":{{"tab_id":"bad"}}}}}}]}}`, client))
 	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"changes_commit","ok":false`), "parse refusal")
 	clear(&ui_sup.wbuf)
 	for provider in ([]string{"deckhand", "wrong"}) {
-		ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, "changes_commit"}
+		ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, "changes_commit", 0}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"%s","trust":"bundled","overflow":true,"effects":[]}}`, client, provider))
 		testing.expectf(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"changes_commit","ok":false`), "failed draft on overflow/refusal: %s", provider)
 		clear(&ui_sup.wbuf)
@@ -734,6 +734,20 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	link_web_result("memory_search", {ok = true, data = `{"hits":[{"session_id":"sess_fedcba9876543210","excerpt":"private prose","project":"/private/path"},{"session_id":"/private/other"}]}`}, 0)
 	matches := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(matches, `"session_id":"sess_fedcba9876543210"`) && !strings.contains(matches, "private"), "only opaque transcript handles")
+	clear(&ui_sup.wbuf)
+	// Only an originating preset, not a field in a browser's command or
+	// effect, can acknowledge the waiting Create.
+	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, "job_create", 42}
+	ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"job_create","args":{{"project_id":"bad","save_serial":88}}}}}}]}}`, client))
+	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"save_serial":42`) && !strings.contains(string(ui_sup.wbuf[:]), `"save_serial":88`), "refusal echoes the preset")
+	clear(&ui_sup.wbuf)
+	link_web_result("job_create", {ok = true}, 0, save_serial = 43)
+	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"save_serial":43`))
+	clear(&ui_sup.wbuf)
+	link_web_result("job_runs", {ok = true, data = `{"job":"review","runs":[{"run":"123","summary_path":"/Users/test/private/file","meta":{"status":"ok","turns":4,"cost":1.25,"headline":"Checked /Users/test/private/path.txt","extra":"do-not-send"}}]}`}, 0)
+	history := string(ui_sup.wbuf[:])
+	for want in ([]string{`"command":"job_runs"`, `"job":"review"`, `"run":"123"`, `"turns":4`, `"cost":1.25`, "Checked"}) do testing.expectf(t, strings.contains(history, want), "browser job history: %s", want)
+	for hidden in ([]string{"summary_path", "private/", "/Users/", "do-not-send"}) do testing.expectf(t, !strings.contains(history, hidden), "redacted history: %s", hidden)
 	clear(&ui_sup.wbuf)
 	root := tk_dir(t, "restore-web")
 	tk_shell_session(root)
@@ -801,7 +815,7 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	}) {
 		gen, refused := fs_model.gen, ui_sup.effects_refused
 		ui_sup.explorer_page = 0
-		ui_sup.events[1] = {window_link_serial(), strings.clone(actor.provider), actor.level, ""}
+		ui_sup.events[1] = {window_link_serial(), strings.clone(actor.provider), actor.level, "", 0}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"%s","trust":"%s","effects":[{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"files_refresh"}}}},{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"explorer_page","args":{{"page":1}}}}}}]}}`, client, actor.provider, actor.trust))
 		allowed := actor.level == .Bundled && actor.provider == "deckhand"
 		testing.expect_value(t, fs_model.gen, gen + (allowed ? 1 : 0))
@@ -809,7 +823,7 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 		testing.expect_value(t, ui_sup.effects_refused, refused + (allowed ? 0 : 2))
 	}
 	create :: proc(client, path: string) {
-		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
+		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, "", 0}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"create_file","args":{{"path":"%s"}}}}}}]}}`, client, path))
 	}
 	testing.expect(t, tk_write(fmt.tprintf("%s/café.pem", root), "fixture"))
@@ -831,12 +845,12 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 		for {
 			if _, err := cw.mem_recv(end, context.temp_allocator); err != .None do break
 		}
-		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
+		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, "", 0}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"open_file","args":{{"path":"notes.md"}}}}}}]}}`, client))
 		f, err := cw.mem_recv(end, context.temp_allocator)
 		testing.expectf(t, err == .None && json_path(string(f.payload), "text") == NO_WINDOW_ERROR, "plain path uses open_file's own checks on %v", left)
 		before := ui_sup.effects_refused
-		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, ""}
+		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, "", 0}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"open_file","args":{{"path":"%s/notes.md"}}}}}}]}}`, client, alias))
 		testing.expect_value(t, ui_sup.effects_refused, before)
 		testing.expect_value(t, len(state.open_sessions[0].tabs), 3)

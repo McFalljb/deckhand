@@ -88,6 +88,12 @@ down: see [Broken files](#broken-files-safe-mode-and-diagnostics).
   `retain` lists additional fields to carry in memory across a live reload of the same component,
   provider, trust level and placement. Use it for drafts that must never enter `ui-state.json`.
   Fields in neither list return to their defaults.
+  For bundled window requests, persist **only** a consumption key such as
+  `window.boot .. ":" .. request.serial`, not the serial alone. Compare the complete key for
+  equality: `window.boot` identifies this launch; request and result counters restart on the
+  next launch. Use the same convention for `last_result.seq` and `atlas_serial`. Components
+  that only need to survive a live reload can use `retain` instead of `persist` (as the picker
+  does); it does not survive unmounting.
 - `intents`: `{name = function(st, args) ... end}`, the only place a component may change `st`
   or act (`deck.actions.dispatch`, `deck.exec`, `deck.timer.after`, `deck.ui.restore`,
   `deck.ui.choose`).
@@ -114,6 +120,7 @@ monospaced source with a line-number gutter. `ui.button{save_key = true}` accept
 topmost bundled modal. A visible bundled `ui.button` can set `shortcut` to `f2` or
 `cmd+backspace` for an Explorer action, `cmd+z` for a focused undo button, `j` / `k` for the
 Changes viewer, or `a` / `d` / `x` for Approve / Dismiss / Not now on a reviewed Inbox card.
+`Shift+D` also activates the reviewed card's `x` binding.
 On a focused, enabled bundled `ui.button` that declares both `on_press` and `on_select`,
 Space sends `on_select`; click and Enter still send `on_press`. A negative `focus_order` skips an
 auxiliary control during focus-group arrow navigation without disabling clicks or Tab.
@@ -256,7 +263,9 @@ Some things are never Lua's, whatever the trust:
   they work. The bundled UI's `window.last_result` on web contains only this link's scoped
   outcomes (including single-item restore handles and Quick Open's relative matches), never
   the native window's private view. A bundled intent waiting on an outcome can name the
-  command in its `web_result` preset so even a refused batch releases its draft.
+  command in its `web_result` preset so even a refused batch releases its draft. The bundled
+  Job sheet matches the `save_serial` from its Create preset, not merely the latest reply.
+  `job_runs` returns only redacted history rows, never summary paths.
 - Bundled browser **Project files** and **Quick Open** use the current checkout's opaque
   `@` handle plus a relative path. Only after validating both does the core open the file
   with `show_file`. A plain path in the New tab form is **not** a checkout handle: it goes

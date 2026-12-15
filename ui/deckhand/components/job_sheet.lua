@@ -13,7 +13,7 @@ end
 -- Only serials can reach persisted state. Drafts (including the source note)
 -- survive a live UI reload, never a cold start. Each placement has its own state.
 local incoming, placed, request, loaded, last_seq, web = nil, nil, 0, 0, 0, false
-local focus_new = false -- the palette's New job focus target, consumed once while it stands
+local focus_new -- nil on reload, false after observing a different focus
 local reply, validation, preview, history, parsed = {seq = 0}, {}, {}, {}, {}
 local function start(data)
 	local f = data.form or blank()
@@ -21,18 +21,18 @@ local function start(data)
 	local job = data.job ~= "" and data.job or nil
 	incoming = {form = f, job = job, based_on = job and data.based_on, seq = last_seq, advanced = job ~= nil,
 		owner = data.owner, place = data.place, readonly = data.readonly, dirty = data.dirty, base_note = data.base_note,
-		focused = data.focused, request = data.request, loaded = not data.request and not data.place and loaded or nil}
+		request = data.request, loaded = not data.request and not data.place and loaded or nil}
 	validation, preview = {}, {}
 end
 local function draft(st)
-	if incoming and (incoming.focused or incoming.request and st.request ~= incoming.request or incoming.loaded and st.loaded ~= incoming.loaded
+	if incoming and (incoming.fresh or incoming.request and st.request ~= incoming.request or incoming.loaded and st.loaded ~= incoming.loaded
 		or incoming.place and st.place ~= incoming.place) then return incoming end
 	return st.draft
 end
 local function edit(st)
 	local d = draft(st)
-	if d then d.focused = nil end
 	st.draft, st.request, st.loaded, st.place = d, request, loaded, d and d.place
+	if d then d.fresh = nil end
 	if d and d.edit_note and not d.note and preview.ok and preview.seq > d.seq then d.note = preview.data.note end
 	return d
 end
@@ -45,7 +45,8 @@ local function payload(d)
 end
 local function changed(d)
 	d.dirty, d.preview, d.picker, d.confirm = true, false, nil, nil
-	if not web then native("job_form_validate", payload(d)) end
+	d.error = nil
+	if not web then deck.timer.after(180, "validate") end
 end
 local function leave(st, action)
 	local d = edit(st)
@@ -62,8 +63,11 @@ local function leave(st, action)
 end
 local function save(st, a)
 	local d = edit(st)
-	if d.readonly then return end
-	if focus_new and not a.preview then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
+	if not d or d.readonly or d.saving then return end
+	if not a.preview then
+		d.saving, d.error, st.sent = a.save_serial, nil, a.save_serial
+		if focus_new then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
+	end
 	local f = d.form
 	if a.web then
 		d.seq = last_seq -- open until the browser's own job_create outcome (web_result) is ok
@@ -73,7 +77,7 @@ local function save(st, a)
 	end
 	d.seq, d.preview, d.edit_note = last_seq, a.preview, a.as_note
 	local args = payload(d)
-	args.as_note = a.as_note
+	args.as_note, args.save_serial = a.as_note, a.save_serial
 	native(a.preview and "job_form_preview" or "job_form_save", args)
 end
 
@@ -194,7 +198,7 @@ end
 
 return ui.component{
 	id = "deckhand.job_sheet",
-	state = {schema = 2, defaults = {request = 0, loaded = 0}, persist = {"request", "loaded"}, retain = {"draft", "place"}},
+	state = {schema = 2, defaults = {request = 0, loaded = 0}, persist = {"request", "loaded"}, retain = {"draft", "place", "sent"}},
 	select = function(v)
 		local w, status = v.window or {}, v.status or {}
 		web = (v.client or {}).platform == "web"
@@ -202,36 +206,43 @@ return ui.component{
 		local folders, owners, items = {}, {}, {}
 		for _, x in ipairs((v.workspaces or {}).items or {}) do folders[x.id] = x.cwd end
 		for _, j in ipairs((v.jobs or {}).items or {}) do owners[j.id], items[j.id] = j.owner_project, j end
-		if not web and req.id == "job_new" and req.serial ~= request then
-			request = req.serial
-			start({request = request})
-		end
-		-- the palette's shared focus target (web and Mac): New job
+		local boot = (w.boot or "") .. ":"
+		local native_request = not web and req.id == "job_new" and boot .. req.serial
 		if status.focus_widget == "jobs" and status.focus_target == "new" then
-			if not focus_new then focus_new = true; start({focused = true}) end
-		else focus_new = false end
+			if not focus_new then
+				-- Releasing focus must not replay a standing native request.
+				request = native_request or boot .. "focus:new"
+				start({request = request})
+				-- Re-entry is a new click; on reload respect the consumed request.
+				incoming.fresh, focus_new = focus_new == false, true
+			end
+		else
+			focus_new = false
+			if native_request and native_request ~= request then
+				request = native_request
+				start({request = request})
+			end
+		end
 		if (r.seq or 0) > last_seq then
 			last_seq = r.seq
 			if r.command == "job_runs" then
 				history = r
-			elseif web then
-				if r.command == "job_create" then reply = r end
-			else
+			elseif not web then
 				if r.command == "job_form_new" and r.ok then
 					local f = blank()
 					f.for_project, f.folder = r.data.for_project, r.data.folder
-					loaded = r.seq
+					loaded = boot .. r.seq
 					start({form = f})
 				elseif r.command == "job_form_load" or r.command == "job_form_parse" then
 					if r.ok then
-						loaded = r.seq
+						loaded = boot .. r.seq
 						start(r.data)
 						if r.command == "job_form_parse" then
 							incoming.base_note, incoming.dirty, incoming.place = parsed.note, true, parsed.place
 							parsed = {}
 						end
 					else reply = r end
-				elseif r.command == "job_form_save" or r.command == "job_form_close" then reply = r
+				elseif r.command == "job_form_close" then reply = r
 				elseif r.command == "job_form_preview" then preview = r
 				elseif r.command == "job_form_validate" then validation = r end
 			end
@@ -286,7 +297,7 @@ return ui.component{
 		local raw = d.note or (d.edit_note and note and note.ok and note.data.note)
 		local ready = not d.readonly and (raw or (f.name:find("%S") and #f.steps > 0 and (not p.web or f.steps[1].text:find("%S"))))
 		local title = d.job and "Edit job" or "New job"
-		local err = note and not note.ok and note.error or p.reply.seq > d.seq and p.reply.error or check.error
+		local err = d.error or note and not note.ok and note.error or p.reply.seq > d.seq and p.reply.error or check.error
 		local every = d.every_n or f.schedule:match("^every (%d+)h$")
 		local m, h, days = f.schedule:match("^(%d+) (%d+) %* %* (.+)$")
 		local at = d.at or h and (days == "*" or days == "1-5") and string.format("%02d:%02d", tonumber(h), tonumber(m))
@@ -332,12 +343,22 @@ return ui.component{
 					d.job and ui.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", on_press = ui.intent("leave", {action = "editor"})} or false,
 					d.job and not p.web and ui.button{key = "reload", label = "Reload", on_press = ui.intent("leave", {action = "reload"})} or false,
 					ui.spacer{key = "space", grow = 1}, ui.button{key = "cancel", label = "Cancel", on_press = close},
-					ui.button{key = "create", label = d.job and "Save" or "Create", save_key = true, bg = "hi", fg = "text_on_accent", disabled = not ready,
-						on_press = ready and ui.intent("save", {web = p.web, web_result = p.web and "job_create" or nil}) or nil}}}}
+					ui.button{key = "create", label = d.job and "Save" or "Create", save_key = true, bg = "hi", fg = "text_on_accent", disabled = not ready or d.saving ~= nil,
+						on_press = ready and ui.intent("save", {web = p.web, save_serial = math.max(st.sent or 0, p.seq) + 1, web_result = p.web and "job_create" or nil}) or nil}}}}
 	end,
 	intents = {
 		new = function(st)
 			st.request, st.loaded, st.draft = request, loaded, {form = blank(), seq = last_seq}
+		end,
+		validate = function(st)
+			local d = st.draft
+			if d and d.dirty and not d.saving and not web then native("job_form_validate", payload(d)) end
+		end,
+		save_result = function(st, r)
+			local d = st.draft
+			if not d or d.saving ~= r.save_serial or r.command ~= (web and "job_create" or "job_form_save") then return end
+			if not r.ok then d.saving, d.error = nil, r.error; return end
+			st.draft, incoming, parsed, preview, validation = nil, nil, {}, {}, {}
 		end,
 		leave = function(st, a) leave(st, a.action) end,
 		keep = function(st) edit(st).confirm = nil end,

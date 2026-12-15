@@ -67,6 +67,7 @@ Ui_Event_Origin :: struct {
 	provider: string, // owned: the node may leave the tree before the answer arrives
 	trust:    uiir.Trust,
 	feedback: string, // command name (literal) whose draft is waiting for this press
+	save_serial: u64, // only from the bundled button preset, never ui.event args
 }
 
 Ui_Supervisor :: struct {
@@ -616,15 +617,16 @@ ui_supervisor_origin :: proc(o: json.Object) -> Ui_Event_Origin {
 		if .Disabled in n.flags || .Hidden in n.flags do return {}
 		for name, ek in uiir.EVENT_NAMES do if name == event && n.events[ek] != 0 {
 			p := t.providers[n.provider]
-			origin := Ui_Event_Origin{window_link_serial(), uiir.str_get(t, p.id), p.trust, ""}
+			origin := Ui_Event_Origin{window_link_serial(), uiir.str_get(t, p.id), p.trust, "", 0}
 			// The host can refuse an entire batch before returning any command names.
 			// Read the draft's expected outcome only from the bundled node's preset.
 			if p.trust == .Bundled && origin.provider == "deckhand" {
 				raw := uiir.str_get(t, t.actions[n.events[ek]].args_json)
 				if strings.contains(raw, `"web_result"`) {
-					hint: struct {web_result: string}
+					hint: struct {web_result: string, save_serial: u64}
 					if decoded, _ := atlas_wire_decode(raw, &hint); decoded {
 						if spec := command_spec(hint.web_result); spec != nil do origin.feedback = spec.type
+						if origin.feedback == "job_create" do origin.save_serial = hint.save_serial
 					}
 				}
 			}
@@ -752,7 +754,7 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	args["type"] = json.String(id) // never an argument's type
 	text, err := json.marshal(args, {}, context.temp_allocator)
 	if err != nil do return "Invalid UI action arguments"
-	return link_web_effect(string(text), origin.trust == .User)
+	return link_web_effect(string(text), origin.trust == .User, origin.save_serial)
 }
 
 // A ticket is good for one batch on the same subscribed link. Nothing in Lua's effect data
@@ -782,13 +784,13 @@ ui_supervisor_effect :: proc(msg: string) {
 	if ok && same_client && len(effects) == 0 && provider == "" && trust == "" do return
 	if !ok || !same_client || provider != origin.provider || trust != uiir.TRUST_NAMES[origin.trust] {
 		ui_sup.effects_refused += 1
-		link_web_result(origin.feedback, fail("UI event refused. Try again."), 0)
+		link_web_result(origin.feedback, fail("UI event refused. Try again."), 0, save_serial = origin.save_serial)
 		window_link_toast("UI event refused. Try again.", true)
 		return
 	}
 	if bool(o["overflow"].(json.Boolean) or_else false) {
 		ui_sup.effects_refused += 1
-		link_web_result(origin.feedback, fail("Too many UI actions. Nothing was run."), 0)
+		link_web_result(origin.feedback, fail("Too many UI actions. Nothing was run."), 0, save_serial = origin.save_serial)
 		window_link_toast("Too many UI actions. Nothing was run.", true)
 		return
 	}
@@ -804,7 +806,7 @@ ui_supervisor_effect :: proc(msg: string) {
 				e, _ := effect.(json.Object)
 				d, _ := e["data"].(json.Object)
 				id := string(d["action"].(json.String) or_else "")
-				link_web_result(id != "" ? id : origin.feedback, fail(why), 0)
+				link_web_result(id != "" ? id : origin.feedback, fail(why), 0, save_serial = origin.save_serial)
 			}
 			window_link_toast(why, true)
 		}

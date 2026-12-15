@@ -1196,6 +1196,8 @@ test("reviewed Inbox shortcuts respect text input, IME, repeat and disabled acti
     }
     assert.deepEqual(events, []);
     for (const key of ["a", "d", "x"]) row.dispatchEvent(new FakeEvent("keydown", { key, bubbles: true }));
-    assert.deepEqual(events, ["0x2", "0x3", "0x7"]);
+    row.dispatchEvent(new FakeEvent("keydown", { key: "D", shiftKey: true, bubbles: true }));
+    row.dispatchEvent(new FakeEvent("keydown", { key: "A", shiftKey: true, bubbles: true }));
+    assert.deepEqual(events, ["0x2", "0x3", "0x7", "0x7"]);
   });
 });

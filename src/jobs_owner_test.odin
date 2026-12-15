@@ -337,9 +337,11 @@ jobs_sheet_local_form :: proc(t: ^testing.T) {
 	testing.expect(t, !job_sheet_result(&b, "job_form_load", args).ok)
 	unchanged, _ := os.read_entire_file(path, context.temp_allocator)
 	testing.expect_value(t, string(unchanged), malformed)
-	old_tab, focus := state.layout.left_tab, state.focus_widget
-	defer state.layout.left_tab, state.focus_widget = old_tab, focus
-	state.focus_widget = ""
+	b.pending = make([dynamic]UI_Bridge_Event)
+	defer delete(b.pending)
+	defer delete(b.result_json)
+	old_tab := state.layout.left_tab
+	defer state.layout.left_tab = old_tab
 	for platform in ([]string{"macos", "web"}) {
 		b.cfg.platform = platform
 		state.layout.left_tab = platform == "macos" ? .Sessions : .Jobs
@@ -347,13 +349,10 @@ jobs_sheet_local_form :: proc(t: ^testing.T) {
 			testing.expectf(t, ui_bridge_native(&b, action, args) != "", "%s refused on %s", action, platform)
 		}
 	}
-	b.cfg.platform, state.layout.left_tab, state.focus_widget = "macos", .Sessions, "picker"
-	b.pending = make([dynamic]UI_Bridge_Event)
-	defer delete(b.pending)
-	defer delete(b.result_json)
+	b.cfg.platform, state.layout.left_tab = "macos", .Sessions
 	request["place"] = json.String("for:1:2")
-	testing.expect_value(t, ui_bridge_native(&b, "job_form_preview", request), "")
-	testing.expect(t, strings.contains(b.result_json, "## Prompt"), "project menu can preview a new job")
+	testing.expect(t, ui_bridge_native(&b, "job_form_preview", request) != "", "an argument alone is not a trusted placement")
+	testing.expect(t, strings.contains(b.result_json, `"ok":false`), "show the refusal in the form")
 	args["place"] = json.String("for:1:2")
 	for action in ([]string{"job_form_load", "job_form_save", "job_form_preview"}) do testing.expect(t, ui_bridge_native(&b, action, args) != "", "project menu cannot edit existing jobs")
 }

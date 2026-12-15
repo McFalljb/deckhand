@@ -176,12 +176,16 @@ window_request_round_trips :: proc(t: ^testing.T) {
 	// facts: what the window reported is what the core reads
 	_, known := window_unsaved_files()
 	testing.expect(t, !known, "nothing reported yet: not known")
+	testing.expect(t, run_command(Set_Focus{widget = "jobs:new"}, {kind = .UI}).ok)
 	fw_facts({active = false, dpi = 2, unsaved = []string{"/r/a.txt", "", "/s/b.txt"}, job_sheet_open = true})
 	n, k := window_unsaved_files()
 	testing.expect(t, k && n == 3, "all unsaved buffers")
 	n, _ = window_unsaved_files("/r")
 	testing.expect_value(t, n, 1)
 	testing.expect(t, !window_is_active() && window_dpi() == 2 && window_job_sheet_open())
+	testing.expect(t, !run_command(Set_Focus{widget = "palette"}, {kind = .UI}).ok, "local sheet holds Mac focus")
+	testing.expect(t, run_command(Set_Focus{widget = ""}, {kind = .UI}).ok && state.focus_widget == "", "the sheet releases jobs:new on Save or Cancel")
+	for widget in ([]string{"palette", ""}) do testing.expect(t, run_command(Set_Focus{widget = widget}, {kind = .UI, web = true}).ok, "browser keeps its own focus")
 	tf := Tab_Facts{dirty = true}
 	fw_send(window_msg_tab_facts(9, &tf))
 	window_link_pump()

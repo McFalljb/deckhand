@@ -41,7 +41,7 @@ local function question(a, q, st, p, compact)
 	local args = {tab_id = a.tab, item_id = q.id, rev = q.rev, selected = #selected > 0 and selected or nil, text = text}
 	local submit = ready and (requested or not st.seq or replied) and ui.intent("submit", {args = args, seq = p.seq, id = key, seen = p.request}) or nil
 	local change = not off and ui.intent("draft", {id = id}) or nil
-	local close = ui.intent("open", {seen = p.request, clear = id})
+	local close = ui.intent("open", {seen = p.request})
 	return ui.column{key = "q:" .. key, gap = 5, pad = 10, bg = "pop", border = "line", radius = "radius.md",
 		ui.text{key = "title", q.title, weight = "semibold", wrap = true},
 		ui.row{key = "head", gap = 4, align = "center",
@@ -100,7 +100,7 @@ return ui.component{
 				end
 			end end
 		end
-		return {request = r.serial or 0, first = first, answers = (v.window or {}).queued_answers or {},
+		return {request = ((v.window or {}).boot or "") .. ":" .. (r.serial or 0), first = first, answers = (v.window or {}).queued_answers or {},
 			session = status.current_session, project = status.home_open and "Atlas" or project, title = (v.tabs or {}).session_title or "Session",
 			seq = result.seq or reply.seq, reply = reply,
 			agents = (v.agents or {}).items or {}, host = status.host_name or "Deckhand host",
@@ -122,7 +122,6 @@ return ui.component{
 		end,
 		open = function(st, a)
 			st.open, st.seq, st.seen = a.id or "", nil, a.seen
-			if a.clear then st.drafts[a.clear], st.picked[a.clear] = nil, nil end
 		end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
 		pick = function(st, a)

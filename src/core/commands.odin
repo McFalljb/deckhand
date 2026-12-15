@@ -1851,7 +1851,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.widget == "settings_page" && caller_from_hub(caller) do return fail("only the user at this Mac opens Settings"), false
 		if c.widget == "project_search" && caller_from_hub(caller) do return fail("only the user at this Mac opens project search"), false
 		// the job sheet is modal: it closes by its own Save / Cancel (job_sheet)
-		if window_job_sheet_open() && c.widget != "job_sheet" do return fail("the job sheet is open (save or cancel it first)"), false
+		if caller.kind == .UI && !caller_from_web(caller) && !caller_from_hub(caller) && window_job_sheet_open() && c.widget != "job_sheet" {
+			// Save / Cancel releases the palette target before the next window.facts.
+			if state.focus_widget != "jobs:new" || c.widget != "" do return fail("the job sheet is open (save or cancel it first)"), false
+		}
 		if c.widget == "job_sheet" && !window_job_sheet_open() do return fail("the job sheet opens with job_sheet"), false
 		// an install or update runs on the setup sheet: only the user moves away from it (harness_install.odin)
 		// an install or update runs on the setup sheet: modal until it ends, for every caller (its terminal and ⌃C stay reachable)

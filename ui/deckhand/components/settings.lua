@@ -509,7 +509,7 @@ local function control(p, st, r)
 				h.id == "agy" and item and item.offer and ui.button{key = "install", label = installed and "Update" or "Install",
 					on_press = deck.act("install_agy", {})})
 		end end
-	elseif id == "setup" then return ui.button{key = key, label = "Set up…", h = 29, bg = "sel", on_press = p.web and deck.act("setup_sheet", {open = true}) or native("setup")}
+	elseif id == "setup" then return ui.button{key = key, label = "Set up…", h = 29, bg = "sel", on_press = p.web and ui.intent("setup_preview") or native("setup")}
 	elseif id == "shortcuts" and #p.menus > 0 then return ui.button{key = key, label = st.hide_keys and "Show shortcuts" or "Hide shortcuts", on_press = ui.intent("keys")}
 	elseif id == "main_folder" and not p.web then
 		local main = p.folders[1]
@@ -697,7 +697,7 @@ local function section(p, sid, st)
 	if sid == "harnesses" then
 		out[#out + 1] = N(ui.row, {key = "harness-summary", gap = 8, wrap = true, align = "center"},
 			ui.text{key = "title", "pi, Claude Code, Codex, Antigravity and Copilot", tone = "muted", wrap = true, w = "grow"},
-			(not p.web or not p.compact) and ui.button{key = "checklist", label = "Setup checklist…", h = 29, bg = "pop", border = "line", on_press = deck.act("setup_sheet", {open = true})})
+			(not p.web or not p.compact) and ui.button{key = "checklist", label = "Setup checklist…", h = 29, bg = "pop", border = "line", on_press = p.web and ui.intent("setup_preview") or deck.act("setup_sheet", {open = true})})
 	elseif sid == "updates" then out[#out + 1] = updates(p)
 	elseif sid == "mods" and not st.highlight then out[#out + 1] = mods(p)
 	elseif sid == "atlas" then
@@ -758,6 +758,14 @@ local function search(st)
 end
 
 local function dialog(p, st, compact)
+	-- Shared focus is still the Mac's. A browser can inspect Setup without
+	-- opening or dismissing the Mac user's in-progress choices.
+	if p.web and st.setup_preview then
+		local close = ui.intent("setup_preview")
+		return ui.dialog{key = "setup_preview", title = "Set up Deckhand", modal = true, on_toggle = close,
+			ui.use("deckhand.setup", {key = "preview"}),
+			ui.row{key = "buttons", ui.button{key = "skip", label = "Back to Settings", on_press = close}}}
+	end
 	if p.target and not st.picked then
 		local copy = {}
 		for k, v in pairs(st) do copy[k] = v end
@@ -847,6 +855,7 @@ return ui.component{
 	render = function(p, st) return dialog(p, st, false) end,
 	compact = function(p, st) return dialog(p, st, true) end,
 	intents = {
+		setup_preview = function(st) st.setup_preview = not st.setup_preview end,
 		show_jobs = function()
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			deck.actions.dispatch(deck.act("set_left_tab", {tab = "jobs"}))

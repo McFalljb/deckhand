@@ -285,6 +285,12 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 	term := w11_in(tr, A, "terminal")
 	testing.expect(t, term != 0 && tr.nodes[term].kind == .Surface && tr.nodes[term].surface.kind == .Terminal && tr.nodes[term].surface.view == 42 && tr.nodes[term].surface.view_kind == 1,
 		"Chat is Atlas's terminal surface (tab:42)")
+	for boot in ([]string{"first", "second"}) {
+		assert(host_set_view(&h, "window", fmt.tprintf(`{{"boot":"%s","atlas_section":"inbox","atlas_serial":1}}`, boot)))
+		assert(host_reload(&h, &pkg))
+		testing.expect(t, w11_in(tr, A, "card:p1") != 0, "a new window can reuse a consumed Atlas serial")
+		w11_tap(t, &h, D, A, "section:chat")
+	}
 	// Inbox: active cards act; retired ones only dismiss
 	w11_tap(t, &h, D, A, "section:inbox")
 	tr = &h.profiles[D].tree

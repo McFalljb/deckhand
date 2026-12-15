@@ -97,7 +97,7 @@ end
 
 local function overlay(p, compact)
 	local o = OVERLAYS[p.overlay]
-	if o == nil then return nil end
+	if o == nil or p.overlay == "setup" and not p.mac then return nil end
 	if p.overlay == "picker" then
 		-- With the Bridge visible, its library links already own this slot.
 		if compact or not p.left then return ui.slot("picker.library", {key = "library_links"}) end
@@ -105,7 +105,7 @@ local function overlay(p, compact)
 	end
 	if p.overlay == "fleet" then return ui.column{key = "overlay:fleet", ui.use(o.component, {key = p.overlay})} end
 	-- closing Set up Deckhand is its Skip (setup_sheet: it opens by itself no more)
-	local close = p.overlay == "setup" and p.mac and deck.act("setup_sheet", {open = false}) or deck.act("set_focus", {widget = ""})
+	local close = p.overlay == "setup" and deck.act("setup_sheet", {open = false}) or deck.act("set_focus", {widget = ""})
 	if p.overlay == "dry_dock" then
 		return ui.dialog{key = "overlay:dry_dock", w = compact and "grow" or 968, modal = true, on_toggle = close,
 			ui.use(o.component, {key = p.overlay})}

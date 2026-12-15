@@ -454,7 +454,7 @@ end
 
 local pages = {chat = chat, inbox = inbox, memory = memory, insights = insights, log = ship_log}
 local function body(p, st, compact)
-	local sec = p.target or (p.want ~= "" and p.want_serial > st.seen and p.want or st.section)
+	local sec = p.target or (p.want ~= "" and p.want_serial ~= st.seen and p.want or st.section)
 	if not pages[sec] then sec = "inbox" end -- old Tools, Jobs and Mods menu requests
 	local tabs, title = {}, ""
 	for _, item in ipairs(SECTIONS) do
@@ -507,7 +507,7 @@ return ui.component{
 		end
 		return {
 			back = back, right = desk.right_open ~= false, allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
-			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = w.atlas_serial or 0, result = w.last_result or {},
+			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = (w.boot or "") .. ":" .. (w.atlas_serial or 0), result = w.last_result or {},
 			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,
 			learning = status.learning_on or (status.learning_on == nil and safety.atlas_learns and not safety.learning_paused),
 			receipts = a.receipts_warning or "", notes = a.notes_warning or "", dismissed = a.dismissed_log or {},
@@ -526,7 +526,7 @@ return ui.component{
 		end,
 		section = function(st, a)
 			st.section, st.pending, st.draft, st.undo_since = a.id, nil, nil, nil
-			if a.serial > st.seen then st.seen = a.serial end
+			st.seen = a.serial
 			if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "atlas"})) end
 		end,
 		request = function(st, a)

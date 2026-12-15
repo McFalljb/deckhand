@@ -322,7 +322,7 @@ local function context_menu(p, st, m)
 				item("flags:" .. id, label .. " with flags…", nil, {create = pid, flags = true, tab = id})
 			end
 		end
-		item("job", "New job for this project…", nil, {job = pid, seq = p.seq})
+		item("job", "New job for this project…", nil, {job = pid})
 		item("rename", "Rename…", nil, {rename = {project = pid, title = pr.name}})
 		for _, by in ipairs({"recent", "name", "created", "attention"}) do
 			item("sort:" .. by, "Sessions by " .. (by == "recent" and "recent activity" or by), deck.act("set_sort", {section = "sessions", by = by}))
@@ -424,6 +424,7 @@ local function view(p, st, ctx, header, job)
 	return (compact and ui.column or ui.row){key = "body", h = compact and 540 or 586, list, ui.separator{key = "divide"}, content, context_menu(p, st), job}
 end
 
+local job_serial = 0
 local function reset_pages(st)
 	st.project_page, st.session_page, st.session_filter = nil, nil, nil
 end
@@ -516,7 +517,8 @@ return ui.component{
 		rename_text = function(st, a) st.renaming.title = a.value or "" end,
 		choose = function(st, a)
 			st.menu, st.renaming, st.info, st.dismissed = nil, a.rename, a.info, true
-			st.job, st.seq = a.job, a.seq
+			if a.job then job_serial = job_serial + 1 end
+			st.job, st.seq = a.job, job_serial
 			if a.create then
 				reset_pages(st)
 				st.project, st.creating, st.flags_open = a.create, true, a.flags == true

@@ -147,7 +147,7 @@ Window_Link :: struct {
 	next_ask:   u64,
 	asking:     [dynamic]Link_Ask, // requests waiting for their reply (nested: one inside another's answer)
 	web_result_seq: u64,
-	web_results: map[u64]string, // pending request -> command name (literal), owned by this link
+	web_results: map[u64]Web_Outcome, // pending request -> outcome owned by this link
 	following:  map[u64]bool, // over core.sock: its commands answered pending, true: send finished; false: toast an intent failure
 	hub:        bool, // another machine's core, not a window (window_sock.odin's hub door; §10.4 M6-A)
 	hub_from:   string, // heap: that machine's name
@@ -1257,9 +1257,9 @@ window_link_finished :: proc(ev: Event) {
 	if !ok || link == nil || link.sock == nil do return
 	send_finished := link.following[f.request_id]
 	if _, had := delete_key(&link.following, f.request_id); !had do return
-	if name, pending := link.web_results[f.request_id]; pending {
+	if outcome, pending := link.web_results[f.request_id]; pending {
 		delete_key(&link.web_results, f.request_id)
-		link_web_result(name, f.result, 0)
+		link_web_result(outcome.name, f.result, 0, save_serial = outcome.save_serial)
 	}
 	if !send_finished {
 		link_effect_result(f.result)
@@ -1589,22 +1589,25 @@ link_parse_command :: proc(raw: string, caller: Caller, user_file := false) -> (
 
 // The supervisor supplies only a command, never caller fields, menu, watch or reply id.
 @(private)
-link_web_effect :: proc(raw: string, user_file: bool) -> string {
+link_web_effect :: proc(raw: string, user_file: bool, save_serial := u64(0)) -> string {
 	if !window_link_web() do return "No browser attached"
 	caller := link_command_caller(nil)
 	cmd, err := link_parse_command(raw, caller, user_file)
 	if err != "" do return err
-	link_run(cmd, caller, "", true, "", effect = true)
+	link_run(cmd, caller, "", true, "", effect = true, save_serial = save_serial)
 	return ""
 }
+
+@(private)
+Web_Outcome :: struct {name: string, save_serial: u64}
 
 // Mirror only outcomes consumed by the bundled web controls. Never send a confirmation,
 // arbitrary Result.data, or the native window selector to the headless host.
 @(private)
-link_web_result :: proc(name: string, r: Result, request: u64, query := "") {
+link_web_result :: proc(name: string, r: Result, request: u64, query := "", save_serial := u64(0)) {
 	if !ui_supervisor_running() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
 	switch name {
-	case "memory_search", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "find_files":
+	case "memory_search", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
 		if r.ok {
 			switch name {
@@ -1620,8 +1623,8 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "") {
 	if r.pending {
 		// link_follow owns the lifetime. An id-less command is not followed.
 		if request in link.following {
-			if link.web_results == nil do link.web_results = make(map[u64]string, runtime.heap_allocator())
-			link.web_results[request] = name
+			if link.web_results == nil do link.web_results = make(map[u64]Web_Outcome, runtime.heap_allocator())
+			link.web_results[request] = {name, save_serial}
 		}
 		return
 	}
@@ -1630,6 +1633,28 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "") {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"type":"view.delta","views":{{"web_result":{{"last_result":{{"seq":%d,"command":"%s","ok":%v,"error":`, link.web_result_seq, name, r.ok)
 	json_quote(&b, uv_red(cut_utf8(r.error, 2048), false))
+	if name == "job_create" && save_serial != 0 do fmt.sbprintf(&b, `,"save_serial":%d`, save_serial)
+	if name == "job_runs" && r.ok {
+		// Only the fields shown by the history list. The original result also
+		// names absolute summary paths and sessions opened by the agent.
+		history: struct {
+			job: string,
+			runs: []struct {run: string, meta: struct {status, headline: string, turns: int, cost: f64}},
+		}
+		if decoded, _ := atlas_wire_decode(r.data, &history); decoded {
+			history.job = uv_red(history.job, false)
+			history.runs = history.runs[:min(30, len(history.runs))]
+			for &row in history.runs {
+				row.run = uv_red(row.run, false)
+				row.meta.status = uv_red(row.meta.status, false)
+				row.meta.headline = uv_red(cut_utf8(row.meta.headline, 2048), false)
+			}
+			if data, err := json.marshal(history, allocator = context.temp_allocator); err == nil {
+				strings.write_string(&b, `,"data":`)
+				strings.write_string(&b, string(data))
+			}
+		}
+	}
 	if name == "find_files" && r.ok && query != "" {
 		// find_files returns an absolute root. Recheck the checkout and each hit,
 		// projecting only the opaque handle, the matching query and relative names.
@@ -1704,7 +1729,7 @@ link_effect_result :: proc(r: Result) {
 }
 
 @(private = "file")
-link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string, effect := false) {
+link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string, effect := false, save_serial := u64(0)) {
 	if now {
 		serial := link.serial
 		cancelled := ""
@@ -1723,7 +1748,7 @@ link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: stri
 		if cancelled != "" && r.ok do link_web_result(cancelled, fail("Cancelled"), 0)
 		query := ""
 		if c, ok := cmd.(Find_Files); ok && effect do query = c.query
-		link_web_result(command_type(cmd), r, rid, query)
+		link_web_result(command_type(cmd), r, rid, query, save_serial)
 		// The explorer's exclusive create opens only the file it actually created.
 		if c, ok := cmd.(Create_File); ok && effect && r.ok && !r.pending && window_link_serial() == serial {
 			link_run(Show_File{path = c.path}, caller, "", true, "", effect = true)

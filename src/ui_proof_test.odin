@@ -2017,6 +2017,8 @@ w14_r1_routes :: proc(t: ^testing.T) {
 	for key in ([]sapp.Keycode{.A, .D, .X}) do testing.expectf(t, proof_ev(.KEY_DOWN, key), "triage %v", key)
 	testing.expect_value(t, proof_ran("proposal_approve"), 1)
 	testing.expect_value(t, proof_ran("proposal_dismiss"), 2)
+	shift_d := sapp.Event{type = .KEY_DOWN, key_code = .D, modifiers = sapp.MODIFIER_SHIFT}
+	testing.expect(t, ui_bridge_live_event(&shift_d) && proof_ran("proposal_dismiss") == 3, "Shift+D is Not now")
 	proof_focus(t, &b, &s, "palette")
 	for id, i in ([]string{"atlas_inbox_approve", "atlas_inbox_dismiss", "atlas_inbox_dismiss_once"}) {
 		cmd, ok := action_by_id(id).make()
@@ -2379,10 +2381,54 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 	}
 	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
 	ui_tree_focus(&b.tree_state, field)
-	testing.expect(t, proof_ev(.CHAR, ch = 'X'))
-	proof_frame(t, &b, "edited")
-	ui_bridge_drain(&b)
+	seq := b.result_seq
+	for ch in "Check" {
+		testing.expect(t, proof_ev(.CHAR, ch = ch))
+		proof_frame(t, &b, "edited")
+		ui_bridge_drain(&b)
+	}
+	testing.expect_value(t, b.result_seq, seq)
+	b.job_validate_at._nsec -= i64(200 * time.Millisecond)
+	testing.expect(t, job_form_validation_due(&b), "validation requests a frame even when idle")
+	ui_bridge_sync_views(&b, &s)
+	testing.expect(t, b.result_seq == seq + 1 && strings.contains(b.result_json, "job_form_validate"), "one validation after the burst")
 	proof_frame(t, &b, "dirty")
 	testing.expect(t, window_only_quit(core.Quit{}), "quit warns before dropping a job draft")
 	testing.expect(t, !app_closing())
+}
+
+@(test)
+job_form_sidebar_placement :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("jobproject")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	old := state^
+	defer state^ = old
+	state^ = s
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, state, dir) do return
+	prev := ui_bridge_live
+	defer ui_bridge_live = prev
+	ui_bridge_live = &b
+	for k in ([]string{"sort", "group", "project_more", "job"}) {
+		tree := ui_bridge_tree(&b)
+		if !testing.expectf(t, proof_activate(&b, proof_id(tree, k, proof_find(tree, "deckhand.sidebar"))), "sidebar %s", k) do return
+		proof_frame(t, &b, k)
+		proof_frame(t, &b, k)
+	}
+	tree := ui_bridge_tree(&b)
+	form := proof_find(tree, "form", proof_find(tree, "deckhand.job_sheet"))
+	if !testing.expect(t, form != 0 && state.focus_widget != "picker", "real sidebar placement, no picker focus") do return
+	for key in ([]string{"name", "prompt"}) {
+		ui_tree_focus(&b.tree_state, proof_id(ui_bridge_tree(&b), key, form))
+		testing.expect(t, proof_ev(.CHAR, ch = 'X'))
+		proof_frame(t, &b, key)
+		ui_bridge_drain(&b)
+		proof_frame(t, &b, key)
+	}
+	testing.expect(t, proof_activate(&b, proof_id(ui_bridge_tree(&b), "create", form)))
+	testing.expectf(t, proof_ran("job_save") == 1, "sidebar created a job: %s %v", b.result_json, b.host.diags[:])
 }

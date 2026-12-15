@@ -876,8 +876,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
 // The button must be mounted, trusted and enabled. Reuse its normal press so
 // the browser retains its own authority. Indices follow uiir.SHORTCUT_NAMES.
 function inboxKey(e: KeyboardEvent) {
-  if (e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-  const index = e.key === "a" ? 6 : e.key === "d" ? 7 : e.key === "x" ? 8 : 0;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+  const key = e.shiftKey ? (e.key.toLowerCase() === "d" ? "x" : "") : e.key;
+  const index = key === "a" ? 6 : key === "d" ? 7 : key === "x" ? 8 : 0;
   if (!index || (e.target as Element).closest('input,textarea,select,[contenteditable="true"],.uit-k-surface')) return;
   const root = e.currentTarget as HTMLElement;
   if (root.querySelector(".uit-k-dialog") || root.querySelector(".uit-k-menu")) return;

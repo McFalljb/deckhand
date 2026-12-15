@@ -94,7 +94,7 @@ W9_MOD_PANEL :: `return ui.component{id = "user.w9_panel", slot = "inspector.sec
 @(private = "file")
 W9_FILES := [?]string{"root.lua", "components/bridge.lua", "components/navigation.lua", "components/sidebar.lua", "components/work.lua", "components/ide.lua",
 	"components/inspector.lua", "components/palette.lua", "components/picker.lua", "components/notifications.lua",
-	"components/handoff.lua", "components/welcome.lua", "components/fleet.lua", "components/usage.lua"}
+	"components/handoff.lua", "components/welcome.lua", "components/fleet.lua", "components/usage.lua", "components/jobs.lua", "components/job_sheet.lua"}
 
 @(private = "file")
 W9_COMPONENTS := [?]string{"deckhand.bridge", "deckhand.sidebar", "deckhand.work", "deckhand.inspector", "deckhand.handoff",
@@ -288,6 +288,10 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 	// Queries need an actual consumer. A private window reply may be opened
 	// from a different component (Quick switch → New app tab in Work).
 	queries := w9_query_commands()
+	// Browsers only get outcomes on the private web_result allowlist, not
+	// everything consumed through window.last_result on the Mac.
+	_, _, results := strings.partition(#load("../core/window_link.odin", string), "link_web_result :: proc")
+	web_results, _, _ := strings.partition(results, `case "rescan"`)
 	consumed := make(map[string]bool, context.temp_allocator)
 	for x in pkg.files do if strings.contains(x.source, "last_result") {
 		for id in queries do if strings.contains(x.source, fmt.tprintf(`.command == "%s"`, id)) do consumed[id] = true
@@ -304,7 +308,11 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 			rest = rest[i + 10:]
 			j := strings.index_byte(rest, '"')
 			if j <= 0 do break
-			testing.expectf(t, !queries[rest[:j]] || consumed[rest[:j]], "%s: deck.act(%q) is a query: its reply never reaches Lua", f, rest[:j])
+			id := rest[:j]
+			if !queries[id] do continue
+			testing.expectf(t, consumed[id], "%s: deck.act(%q) is a query: its reply never reaches Lua", f, id)
+			// app_declared is Mac-only: browsers type a command instead.
+			if id != "app_declared" do testing.expectf(t, strings.contains(web_results, fmt.tprintf(`"%s"`, id)), "%s: %s is not mirrored to web_result", f, id)
 		}
 	}
 	// the empty desk (no view at all): every component still composes, the welcome shows

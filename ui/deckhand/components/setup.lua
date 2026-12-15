@@ -94,22 +94,13 @@ local function checklist(p, st, busy)
 end
 
 local function accounts(p, st)
-	local rows = {ui.text{key = "help", "Account changes apply immediately. Adding a folder never signs you in.", tone = "muted", wrap = true}}
+	local rows = {ui.text{key = "help", p.web and "Manage accounts at your Mac · " .. p.host or "Account changes apply immediately. Adding a folder never signs you in.", tone = "muted", wrap = true}}
 	for _, h in ipairs({{"claude", "Claude Code"}, {"codex", "Codex"}, {"agy", "Antigravity"}}) do
 		local harness, agy = h[1], h[1] == "agy"
-		local prefix = agy and "antigravity" or "claude"
-		local add = "add_" .. prefix .. "_account"
-		local choose = "set_" .. prefix .. "_account_default"
-		local dir = st.labels[harness] or ""
-		if p.web and p.allowed[add] then
-			rows[#rows + 1] = ui.field{key = "path:" .. harness, value = dir, placeholder = "Account folder on " .. p.host, on_change = ui.intent("label", {id = harness})}
-		end
 		rows[#rows + 1] = ui.row{key = harness, align = "center",
 			ui.text{key = "name", h[2], weight = "semibold", w = "grow"},
-			ui.button{key = "add:" .. harness, label = "Add folder…", icon = "folder_open", fg = "hi",
-				disabled = p.web and (not p.allowed[add] or dir == ""),
-				on_press = not p.web and {kind = "native", action = harness .. "_account_add"} or
-					p.allowed[add] and deck.act(add, {dir = dir, harness = not agy and harness or nil}) or nil}}
+			not p.web and ui.button{key = "add:" .. harness, label = "Add folder…", icon = "folder_open", fg = "hi",
+				on_press = {kind = "native", action = harness .. "_account_add"}} or false}
 		for _, a in ipairs(p.settings[harness .. "_accounts"] or {}) do
 			local id = harness .. ":" .. a.id
 			local function command(verb, label)
@@ -117,12 +108,12 @@ local function accounts(p, st)
 				local cmd = verb == "default" and "set_" .. kind .. "_account_default" or verb .. "_" .. kind .. "_account"
 				return deck.act(cmd, {account = a.id, harness = not agy and harness or nil, label = label})
 			end
-			rows[#rows + 1] = ui.column{key = "account:" .. id, gap = 4, pad = 8, bg = "rail", radius = "radius.md",
+			rows[#rows + 1] = p.web and ui.text{key = "account:" .. id, a.name .. (a.is_default and " · Default" or ""), wrap = true} or
+				ui.column{key = "account:" .. id, gap = 4, pad = 8, bg = "rail", radius = "radius.md",
 				ui.row{key = "name", gap = 6, ui.field{key = "label", w = "grow", value = st.labels[id] or a.name, bg = "bg_field", on_change = ui.intent("label", {id = id})},
 					ui.button{key = "rename", label = "Rename", disabled = not st.labels[id], on_press = command("rename", st.labels[id] or a.name)}},
 				ui.row{key = "actions", gap = 6, wrap = true,
-					ui.button{key = "default", label = a.is_default and "Default" or "Make default", disabled = a.is_default or p.web and not p.allowed[choose],
-						on_press = (not p.web or p.allowed[choose]) and command("default") or nil},
+					ui.button{key = "default", label = a.is_default and "Default" or "Make default", disabled = a.is_default, on_press = command("default")},
 					a.can_remove and ui.button{key = "remove", label = st.removing == id and "Confirm removal" or "Remove…",
 						on_press = st.removing == id and command("remove") or ui.intent("remove", {id = id})} or false}}
 		end
@@ -133,8 +124,7 @@ end
 local function view(p, st, compact)
 	if compact and p.web then
 		return ui.column{key = "setup", pad = 12, gap = 8,
-			ui.text{key = "host", "Continue Setup on desktop · " .. p.host, wrap = true},
-			ui.button{key = "close", label = "Close", on_press = deck.act("set_focus", {widget = ""})}}
+			ui.text{key = "host", "Continue Setup at your Mac · " .. p.host, wrap = true}}
 	end
 	local busy = p.run.status == "running"
 	-- Finish is one window-only command. Never substitute independent writes.
@@ -197,7 +187,7 @@ local function view(p, st, compact)
 				table.unpack(checklist(p, st, busy))}} or false,
 		p.error and ui.text{key = "error", p.error, tone = "error", wrap = true} or false,
 		ui.row{key = "buttons", gap = 6,
-			ui.button{key = "skip", label = p.web and "Close" or "Skip", tone = "secondary", h = 29, disabled = busy, on_press = p.web and deck.act("set_focus", {widget = ""}) or deck.act("setup_sheet", {open = false})},
+			not p.web and ui.button{key = "skip", label = "Skip", tone = "secondary", h = 29, disabled = busy, on_press = deck.act("setup_sheet", {open = false})} or false,
 			ui.spacer{key = "gap", w = "grow"},
 			page ~= "layout" and ui.button{key = "next", label = "Next", on_press = ui.intent("page", {page = page == "main" and "chats" or page == "chats" and "accounts" or "layout"})} or false,
 			-- A click right after typing uses the field's latest draft, not a stale render.
@@ -223,7 +213,7 @@ return ui.component{
 			picks[r.data.field] = {path = r.data.path, seq = r.seq}
 		end
 		local status = v.status or {}
-		return {setup = s, settings = v.settings or {}, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
+		return {setup = s, settings = v.settings or {}, host = status.host_name or "Deckhand host",
 			picks = picks, error = (r.seq or 0) > opened and r.command == "setup_done" and not r.ok and r.error or nil,
 			folders = folders, agents = s.agents or {}, run = s.run or {}, home = s.home_dir or "", suggested = s.suggested or "", why = s.why or "", web = web}
 	end,

@@ -164,6 +164,8 @@ Host :: struct {
 	platform:     string,
 	state_store:  map[string]Stored_State,
 	effects:      [dynamic]Effect,
+	job_submit:   uiir.Node_Id, // one outstanding Create/Save, tied to its bundled instance
+	job_serial:   json.Integer,
 	recording:    ^Unit,
 	bundled_view: bool, // true only inside the bundled VM’s select/render
 	numbers:      u64, // generations made
@@ -349,6 +351,18 @@ host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
 	}
 	canon, ok := uiir.canonical_json(text, context.temp_allocator)
 	if !ok do return false
+	// A save is a transition, not a visibility flag. Deliver it before a later
+	// delta can replace last_result, including when several arrive in one frame.
+	if h.job_submit != 0 && selector == (h.platform == "web" ? "web_result" : "window") && strings.contains(canon, `"save_serial":`) {
+		v, _ := jg.parse_string(canon, .JSON, true, context.temp_allocator)
+		w, _ := v.(json.Object)
+		res, _ := w["last_result"].(json.Object)
+		cmd := res["command"].(json.String) or_else ""
+		if serial, has := res["save_serial"].(json.Integer); has && serial == h.job_serial && cmd == (h.platform == "web" ? "job_create" : "job_form_save") {
+			if data, err := json.marshal(res, allocator = context.temp_allocator); err == nil do host_job_intent(h, h.job_submit, "save_result", string(data))
+			h.job_submit = 0
+		}
+	}
 	hash := theme_hash({{selector, canon}})
 	if v, has := &h.views[selector]; has {
 		if v.hash == hash do return true
@@ -1067,9 +1081,37 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 		}
 		return false, e
 	}
+	if comp.trust == .Bundled && comp.id == "deckhand.job_sheet" && id == "save" {
+		v, _ := jg.parse_string(args, .JSON, true, context.temp_allocator)
+		preset, _ := v.(json.Object)
+		if serial, ok := preset["save_serial"].(json.Integer); ok && serial > 0 do h.job_submit, h.job_serial = node, serial
+	}
 	state_save(h, comp, key)
 	mark_component_dirty(h.cur, comp.id)
 	return true, ""
+}
+
+// Only a still-mounted bundled job sheet receives the window's delayed
+// validation or save acknowledgement. Neither callback is a client event.
+host_job_intent :: proc(h: ^Host, node: uiir.Node_Id, intent: string, args := "{}") -> bool {
+	if h.cur == nil || (intent != "validate" && intent != "save_result") do return false
+	pr := &h.profiles[PROFILE_DESKTOP]
+	inst, mounted := pr.inst[node]
+	if !mounted do return false
+	i := node_index(&pr.tree, node)
+	if i == 0 do return false
+	idx := pr.tree.nodes[i].component
+	if idx == 0 || int(idx) > len(h.cur.components) do return false
+	comp := &h.cur.components[idx - 1]
+	if comp.trust != .Bundled || comp.id != "deckhand.job_sheet" do return false
+	key := state_key(comp, inst)
+	if key not_in h.cur.state_ready do return false
+	if err := lua.ui_vm_intent(h.cur.vms[comp.vm], comp.module, key, intent, args, context.temp_allocator); err != "" {
+		host_diag(&h.diags, comp.provider, comp.id, comp.file, 0, DIAG_ERROR, err)
+		return false
+	}
+	mark_component_dirty(h.cur, comp.id)
+	return true
 }
 
 @(private)

@@ -263,6 +263,12 @@ bridge_menu_parity :: proc(t: ^testing.T) {
 	e = w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "hide")
 	testing.expect(t, w15_effect(e, `"action":"set_hidden"`, `"hidden":false`, `"project_id":1`), "Show the hidden project")
 	w15_set(&h, "workspaces", ws)
+	for attempt in 1 ..= 2 {
+		w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "group:project:1", "project_more")
+		w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "job")
+		if !testing.expectf(t, w15_path(&h.profiles[D].tree, "deckhand.sidebar", "form", "cancel") != 0, "sidebar job opening %d", attempt) do return
+		w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "form", "cancel")
+	}
 	w15_set(&h, "status", `{"focus_widget":"picker"}`)
 	for key in ([]string{"new:codex:2", "remote:8", "flags:codex", "job"}) {
 		w15_fire(t, &h, D, "context", "", "library", "deckhand.picker", "project:1")

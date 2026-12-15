@@ -94,18 +94,8 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			approval := waveb_find(tr, "approvals/approve:7")
 			testing.expect(t, tr.nodes[approval].native == .Approval && waveb_find(tr, "approval/approvals") != 0, "native approval above the setup modal")
 		} else {
-			if p == PROFILE_DESKTOP {
-				testing.expect(t, waveb_find(tr, "steps/accounts") != 0 && waveb_find(tr, "steps/chats") != 0, "web desktop shows setup steps")
-				testing.expect(t, waveb_find(tr, "agents/status:pi") != 0 && .Disabled in tr.nodes[waveb_find(tr, "buttons/finish")].flags, "browser shows agent availability but cannot finish locally")
-				if waveb_find(tr, "steps/accounts") != 0 {
-					waveb_fire(t, &h, p, "steps/accounts")
-					testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "actions/default")].flags)
-					waveb_fire(t, &h, p, "name/label", "change", `{"value":"Team"}`)
-					waveb_fire(t, &h, p, "name/rename", "press", "", `"action":"rename_claude_account"`, `"label":"Team"`)
-					waveb_fire(t, &h, p, "actions/remove")
-					waveb_fire(t, &h, p, "actions/remove", "press", "", `"action":"remove_antigravity_account"`, `"account":"Shared"`)
-				}
-			}
+			testing.expect_value(t, waveb_find(tr, "overlay:setup"), 0)
+			testing.expect_value(t, waveb_find(tr, "buttons/skip"), 0)
 			for key in ([]string{"expand:pi", "copy:pi", "refresh"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 		}
 		h.view_rev += 1
@@ -126,7 +116,14 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 		} else {
 			testing.expect_value(t, waveb_find(tr, "control:agy_status/install"), 0)
 			if p == PROFILE_COMPACT do testing.expect_value(t, waveb_find(tr, "harness-summary/checklist"), 0)
-			else do waveb_fire(t, &h, p, "harness-summary/checklist", "press", "", `"action":"setup_sheet"`, `"open":true`)
+			else {
+				waveb_fire(t, &h, p, "harness-summary/checklist")
+				testing.expect(t, len(h.effects) == 0 && waveb_find(tr, "agents/status:pi") != 0, "read-only browser checklist never opens Mac Setup")
+				waveb_fire(t, &h, p, "steps/accounts")
+				testing.expect(t, waveb_find(tr, "name/rename") == 0 && waveb_find(tr, "actions/remove") == 0)
+				waveb_fire(t, &h, p, "buttons/skip")
+				testing.expect(t, len(h.effects) == 0 && waveb_find(tr, "steps/accounts") == 0, "close only the browser preview")
+			}
 		}
 		if platform == "macos" {
 			assert(host_set_view(&h, "status", `{"focus_widget":"setup"}`))

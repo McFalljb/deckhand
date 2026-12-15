@@ -201,7 +201,7 @@
 .uit-k-surface { display: flex; flex: 1; min-width: 0; min-height: 0; position: relative; }
 .uit-k-native { display: block; }
 .uit-k-dialog { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 10px; min-width: min(420px, calc(100vw - 16px)); max-width: calc(100vw - 16px); max-height: calc(var(--vvh, 100dvh) - 32px); overflow: auto; padding: 16px; background: var(--uit-c-overlay); border: 1px solid var(--uit-c-strong); border-radius: 14px; box-shadow: 0 3px 18px var(--uit-c-shadow), 0 28px 95px var(--uit-c-shadow); }
-.uit-k-tooltip { position: fixed; z-index: 30; padding: 4px 8px; border-radius: 6px; background: var(--uit-pop); border: 1px solid var(--uit-line); color: var(--uit-fg); font-size: 12px; pointer-events: none; white-space: normal; }
+.uit-k-tooltip { overflow-wrap: anywhere; position: fixed; z-index: 30; padding: 4px 8px; border-radius: 6px; background: var(--uit-pop); border: 1px solid var(--uit-line); color: var(--uit-fg); font-size: 12px; pointer-events: none; white-space: normal; }
 .uit-dialog-layer { position: fixed; inset: 0; z-index: 24; display: grid; place-items: center; padding: 8px; pointer-events: none; }
 .uit-dialog-layer > .uit-k-dialog { pointer-events: auto; }
 .uit-modal { pointer-events: auto; }

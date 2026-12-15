@@ -967,6 +967,10 @@ golden_vectors :: proc(t: ^testing.T) {
 	pruned := sample_tree(without_list = true)
 	pruned.generation, pruned.base_generation, pruned.view_rev = 813, 812, 4472
 	defer tree_destroy(&pruned)
+	elided := sample_tree()
+	defer tree_destroy(&elided)
+	elided.generation, elided.base_generation, elided.view_rev = 813, 812, 4472
+	elided.nodes[4].flags, elided.nodes[9].flags = {.Elide_End}, {.Elide_Middle}
 	bad := cycle_tree()
 	defer tree_destroy(&bad)
 	patch :: proc(old, new: ^Tree) -> string {
@@ -983,9 +987,10 @@ golden_vectors :: proc(t: ^testing.T) {
 		{"full_minimal", encode_full(&base, context.temp_allocator), nil, ""},
 		{"patch_edit", patch(&base, &edited), &edited, ""},
 		{"patch_delete_subtree", patch(&base, &pruned), &pruned, ""},
+		{"patch_elide", patch(&base, &elided), &elided, ""},
 		{"invalid_cycle", encode_full(&bad, context.temp_allocator), nil, "cycle"},
 	}
-	files: [4]string
+	files: [5]string
 	for v, i in vectors {
 		path := fmt.tprintf("%s/%s.json", GOLDEN_DIR, v.name)
 		if regold {
@@ -1004,7 +1009,7 @@ golden_vectors :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, err, "") do return
 	defer tree_destroy(&full)
 	testing.expect_value(t, encode_full(&full, context.temp_allocator), files[0])
-	for v, i in vectors[1:3] {
+	for v, i in vectors[1:4] {
 		p, perr := decode_patch(files[i + 1], context.temp_allocator)
 		if !testing.expectf(t, perr == "", "%s: %s", v.name, perr) do continue
 		testing.expect_value(t, encode_patch(p.base, p.gen, p.view_rev, p.ops, context.temp_allocator), files[i + 1])
@@ -1015,7 +1020,7 @@ golden_vectors :: proc(t: ^testing.T) {
 		testing.expectf(t, eq, "%s: %s", v.name, why)
 		tree_destroy(&c)
 	}
-	_, cerr := decode_full(files[3])
+	_, cerr := decode_full(files[4])
 	testing.expectf(t, strings.contains(cerr, "cycle"), "invalid_cycle: %q", cerr)
 	free_all(context.temp_allocator)
 }

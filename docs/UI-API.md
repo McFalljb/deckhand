@@ -198,8 +198,12 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
+- `ui.text{key="path", path, w="grow", elide="middle"}` shortens a single line to its measured
+  width, retaining both ends. `elide="end"` retains the beginning. Either takes precedence over
+  wrapping, keeps the full text in the tree and exposes it on hover and keyboard focus. Omitting
+  `elide` keeps normal clipping/wrapping. Wire flags: `elide_middle`, `elide_end` (exclusive).
 - Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
 - `tone`: `default`, `muted`, `secondary`, `accent`, `running`, `waiting`, `done`, `error`, `on_accent`.

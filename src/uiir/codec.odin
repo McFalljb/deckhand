@@ -98,6 +98,8 @@ FLAG_NAMES := [Node_Flag]string {
 	.Save_Key = "save_key",
 	.File_Keys = "file_keys",
 	.No_Dismiss = "no_dismiss",
+	.Elide_End = "elide_end",
+	.Elide_Middle = "elide_middle",
 }
 SIZE_KIND_NAMES := [Size_Kind]string {
 	.Fit     = "fit",

@@ -42,7 +42,7 @@ test("golden full_minimal: decodes (text and object), passes uiir_check, re-enco
   assert.deepEqual(t.actions[2], { id: "ui.intent", args: '{"args":[1,2.5,"x"],"name":"pick"}', kind: 2 });
 });
 
-for (const name of ["patch_edit", "patch_delete_subtree"]) {
+for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide"]) {
   test(`golden ${name}: re-encodes to its bytes, applies, and tree_diff of the result gives the vector again`, () => {
     const bytes = golden(name);
     const p = ok(decodePatchText(bytes));
@@ -664,10 +664,29 @@ test("markdown: no HTML passes, links only http(s)/mailto", () => {
 const R = () => loadBundle(`
   export { InspectUI } from "../uitree/InspectUI.tsx";
   export { UiTreeHost } from "../uitree/Host.tsx";
-  export { UiTreeView, fieldDrafts, NodeView } from "../uitree/Renderer.tsx";
+  export { UiTreeView, fieldDrafts, NodeView, elideText } from "../uitree/Renderer.tsx";
   export { SurfaceView, PlatformCard, MarkdownView, DiffView, parseUnified } from "../uitree/Surfaces.tsx";
   export { decodeFull as decode, applyPatch as patch } from "../uitree/store.ts";
 `);
+
+test("elided text fits and keeps complete graphemes at both cuts", async () => {
+  const { elideText } = await R();
+  const clusters = ["a", "👩🏽‍💻", "é", "🇨🇦", "/", "b", ".", "t", "s"];
+  const text = clusters.join("");
+  for (const middle of [false, true]) {
+    const valid = new Set(["", text]);
+    for (let n = 0; n < clusters.length; n++) {
+      const tail = middle ? Math.ceil(n / 2) : 0;
+      valid.add(clusters.slice(0, n - tail).join("") + "…" + clusters.slice(clusters.length - tail).join(""));
+    }
+    for (let w = 0; w <= text.length; w++) {
+      const shown = elideText(text, w, middle, (s: string) => s.length);
+      assert.ok(valid.has(shown) && shown.length <= w, shown);
+      if (w === text.length) assert.equal(shown, text);
+      if (w === 3) assert.equal(shown, middle ? "a…s" : "a…");
+    }
+  }
+});
 
 // one node of every kind under a column (a surface per platform kind)
 function everyKind(): any {

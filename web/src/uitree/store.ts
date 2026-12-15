@@ -616,6 +616,8 @@ function fieldsCheck(w: Work, n: NodeFields): string {
   if ((n.kind === "native") !== (n.native !== "none")) return "a native kind on a node that is not native (or none on one)";
   if (n.kind === "native" && w.providers[n.provider].trust !== "bundled") return "a native node from a provider that is not bundled";
   if (n.flags & FLAG.mirror && n.kind !== "surface") return "a mirror flag on a node that is not a surface";
+  const elide = n.flags & (FLAG.elide_end | FLAG.elide_middle);
+  if (elide && (n.kind !== "text" || elide === (FLAG.elide_end | FLAG.elide_middle))) return "invalid text elision";
   if (n.flags >= 1 << FLAG_NAMES.length) return "an unknown flag";
   return "";
 }

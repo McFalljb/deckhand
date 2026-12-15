@@ -545,15 +545,68 @@ function VirtualList(props: { node: UiNode; attrs: Record<string, any>; env: Ren
   );
 }
 
+// Measure whole candidates: shaping and kerning change at the ellipsis.
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export function elideText(text: string, width: number, middle: boolean, measure: (s: string) => number): string {
+  if (measure(text) <= width) return text;
+  if (measure("…") > width) return "";
+  const cuts = Array.from(graphemes.segment(text), ({ index }) => index);
+  const count = cuts.length;
+  cuts.push(text.length);
+  let lo = 0, hi = count, shown = "";
+  while (lo < hi) {
+    const n = Math.floor((lo + hi) / 2);
+    const tail = middle ? Math.ceil(n / 2) : 0;
+    const trial = text.slice(0, cuts[n - tail]) + "…" + text.slice(cuts[count - tail]);
+    if (measure(trial) <= width) { shown = trial; lo = n + 1; }
+    else hi = n;
+  }
+  return shown;
+}
+
+let measureContext: CanvasRenderingContext2D | null;
+function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<string, any>; children: ComponentChildren }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [shown, setShown] = useState(node.text);
+  const middle = hasFlag(node, "elide_middle");
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const ctx = measureContext ??= document.createElement("canvas").getContext("2d");
+    if (!ctx) return;
+    let previous = "";
+    const measure = () => {
+      const style = getComputedStyle(el);
+      const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      const key = `${style.font}:${width}`;
+      if (previous === key) return;
+      previous = key;
+      ctx.font = style.font;
+      setShown(elideText(node.text, width, middle, (s) => ctx.measureText(s).width));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [node.text, middle, node.style.weight]);
+  const cut = shown !== node.text;
+  return <span {...attrs} ref={ref} aria-label={node.sem.label || node.text}>
+    {shown}{children}
+    {cut && <TooltipView node={node} attrs={{ class: "uit-k-tooltip", role: "tooltip" }} elided />}
+  </span>;
+}
+
 // ---- a tooltip: shown by its parent's hover or focus, placed as the native window places it ----
 
-function TooltipView(props: { node: UiNode; attrs: Record<string, any> }) {
+function TooltipView(props: { node: UiNode; attrs: Record<string, any>; elided?: boolean }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [at, setAt] = useState<{ x: number; y: number; w: number } | null>(null);
   useEffect(() => {
     const el = ref.current!;
-    const host = el.parentNode as HTMLElement | null;
+    const parent = el.parentNode as HTMLElement | null;
+    const host = (props.elided && parent?.closest<HTMLElement>("button, [data-uit-item]")) || parent;
     if (!host?.addEventListener) return;
+    const focusable = props.elided && host === parent && !host.hasAttribute("tabindex") && !host.hasAttribute("aria-disabled");
+    if (focusable) host.tabIndex = 0;
     const show = () => {
       const r = host.getBoundingClientRect();
       const win = globalThis.window as Window | undefined;
@@ -564,6 +617,7 @@ function TooltipView(props: { node: UiNode; attrs: Record<string, any> }) {
     for (const t of ["pointerenter", "focusin"]) host.addEventListener(t, show);
     for (const t of ["pointerleave", "focusout"]) host.addEventListener(t, hide);
     return () => {
+      if (focusable) host.removeAttribute("tabindex");
       for (const t of ["pointerenter", "focusin"]) host.removeEventListener(t, show);
       for (const t of ["pointerleave", "focusout"]) host.removeEventListener(t, hide);
     };
@@ -848,6 +902,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "separator":
       return <div {...attrs} aria-orientation={props.parentDir === "row" ? "vertical" : "horizontal"} />;
     case "text":
+      if (!guard && (hasFlag(n, "elide_middle") || hasFlag(n, "elide_end"))) {
+        return <ElidedText node={n} attrs={attrs}>{desc}{kids()}</ElidedText>;
+      }
       return (
         <span {...attrs}>
           {n.text}

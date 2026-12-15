@@ -1317,6 +1317,8 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 	return ui.component{slot="workspace.inspector",render=function()
 		assert(not pcall(k.icon_button, {icon="more"}))
 		return k.card{key="kit-card",
+			ui.text{key="elided", "src/lib/index.ts", elide="middle"},
+			ui.text{key="short", "Long title", elide="end"},
 			k.icon_button{key="named", label="More actions", icon="more", on_press=ui.intent("more")},
 			k.list_row{key="item", label="Reports", secondary="Daily", selected=true, meta="5m", status=k.status{key="pill", state="working"}},
 			k.field{key="report", label="Report", value="draft", help="Required", error="Try again"},
@@ -1330,6 +1332,9 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		host_activate(&h, profile)
 		tree := &h.profiles[profile].tree
+		path := tree.nodes[find_key(tree, "elided")]
+		testing.expect(t, .Elide_Middle in path.flags && .Elide_End in tree.nodes[find_key(tree, "short")].flags)
+		testing.expect_value(t, uiir.str_get(tree, path.sem.label), "src/lib/index.ts")
 		n := tree.nodes[find_key(tree, "named")]
 		testing.expect_value(t, uiir.str_get(tree, n.sem.label), "More actions")
 		testing.expect_value(t, uiir.str_get(tree, n.text), "")

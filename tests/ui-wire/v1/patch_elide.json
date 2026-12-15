@@ -1,0 +1,1 @@
+{"v":1,"type":"ui.patch","base":812,"gen":813,"view_rev":4472,"ops":[["put","0x5569a6aea7a661f0",{"k":"text","key":"count","p":"0x345c555856486d36","sem":{"live":1},"t":"3 waiting","fl":["elide_end"],"src":{"file":"bar.lua"}}],["put","0xd62b56136598b95f",{"k":"text","key":"item:2","p":"0xaaf604bd0c801382","pv":1,"t":"two","fl":["elide_middle"]}]]}

@@ -243,6 +243,49 @@ ui_tree_token_color :: proc(t: ^uiir.Tree, tok: uiir.Token) -> (core.Rgba, bool)
 
 // ---- text ----
 
+// Text and the measured result belong to the state, never to a retired tree.
+UIT_Elision :: struct {
+	text, shown: string,
+	width, size: f32,
+	face: Face_Id,
+	weight: u16,
+	middle: bool,
+}
+
+uit_elide :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, text: string, room: f32, weight: u16, middle: bool) -> string {
+	kind, _ := font_id_split(weight)
+	size, face := font.sets[kind].px, font.sets[kind].faces[0]
+	if prev, ok := s.elisions[id]; ok {
+		if prev.width == room && prev.size == size && prev.face == face && prev.weight == weight && prev.middle == middle && prev.text == text do return prev.shown
+		delete(prev.text, s.allocator)
+		delete(prev.shown, s.allocator)
+	}
+	shown := text
+	if text_w(text, weight) > room {
+		shown = ""
+		if text_w("…", weight) <= room {
+			ends := make([]i32, len(text)+1, context.temp_allocator)
+			count := 0
+			when ODIN_OS == .Darwin {
+				count = int(dh_grapheme_ends(raw_data(text), i32(len(text)), &ends[1]))
+			} else {
+				for _, i in text {ends[count] = i32(i); count += 1}
+				ends[count] = i32(len(text))
+			}
+			lo, hi := 0, count
+			for lo < hi {
+				n := (lo+hi)/2
+				tail := middle ? (n+1)/2 : 0
+				trial := strings.concatenate({text[:ends[n-tail]], "…", text[ends[count-tail]:]}, context.temp_allocator)
+				if text_w(trial, weight) <= room {shown = trial; lo = n+1}
+				else do hi = n
+			}
+		}
+	}
+	s.elisions[id] = {strings.clone(text, s.allocator), strings.clone(shown, s.allocator), room, size, face, weight, middle}
+	return s.elisions[id].shown
+}
+
 // s laid out for a text node max_w wide (temp allocator), lines joined with "\n" (draw with
 // wrapMode .Newlines). wrap: each paragraph broken as wrap_clip breaks it (at spaces, a word too
 // wide cut between characters, never inside a UTF-8 sequence: #577); clip: each line cut with an
@@ -433,6 +476,7 @@ UI_Tree_State :: struct {
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
 	clips:       [dynamic]UI_Tree_Clip,
 	wrap_widths: [dynamic]UIT_Wrap_Width,
+	elisions:    map[uiir.Node_Id]UIT_Elision,
 	top_modal:   uiir.Node_Id,
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
@@ -487,6 +531,7 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s.items = make(map[uiir.Node_Id]UI_Tree_Item, allocator)
 	s.order = make([dynamic]uiir.Node_Id, allocator)
 	s.clips = make([dynamic]UI_Tree_Clip, allocator)
+	s.elisions = make(map[uiir.Node_Id]UIT_Elision, allocator)
 	s.wrap_widths = make([dynamic]UIT_Wrap_Width, allocator)
 }
 
@@ -507,6 +552,8 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.order)
 	delete(s.clips)
 	delete(s.wrap_widths)
+	for _, e in s.elisions {delete(e.text, s.allocator); delete(e.shown, s.allocator)}
+	delete(s.elisions)
 	// its salt is free again (once: a state destroyed twice, or never made, has no allocator)
 	if s.allocator.procedure != nil && uit_salt_next <= 1 << UIT_SALT_BITS && uit_salt_nfree < len(uit_salt_free) {
 		uit_salt_free[uit_salt_nfree] = u16(s.salt)
@@ -564,6 +611,8 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	prune_map(&s.laid_out_y, live)
 	prune_map(&s.collapsed, live)
 	prune_map(&s.fades, live)
+	for id, e in s.elisions do if id not_in live {delete(e.text, s.allocator); delete(e.shown, s.allocator)}
+	prune_map(&s.elisions, live)
 	dead_keys := make([dynamic]u64, context.temp_allocator)
 	for k in s.splits do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.splits, k)
@@ -1474,7 +1523,8 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if clay.UI(elem)(d) {}
 	case .Text:
 		d := uit_decl(w, n, .Row)
-		wrap, clipped := .Wrap in n.flags, .Clip in n.flags
+		elide := .Elide_End in n.flags || .Elide_Middle in n.flags
+		wrap, clipped := !elide && .Wrap in n.flags, elide || .Clip in n.flags
 		if (wrap || clipped) && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 		text := uiir.str_get(t, n.text)
 		width := d.layout.sizing.width
@@ -1486,12 +1536,23 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if flow {
 			room = uit_popup_room(ctx.popup_w, d)
 		} else {
-			room = width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem, wrap)
+			room = width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem, wrap || elide)
 			room -= f32(d.layout.padding.left + d.layout.padding.right)
 		}
-		shown := ui_tree_text_lines(text, room, weight, wrap, clipped)
-		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
-		ring(&d, focused && focusable, pal)
+		shown := elide ? uit_elide(s, id, text, room, weight, .Elide_Middle in n.flags) : ui_tree_text_lines(text, room, weight, wrap, clipped)
+		text_hit, text_focus := hit, focusable
+		if elide && shown != text && .Disabled not_in n.flags {
+			owner := id
+			for j := n.parent; j != 0; j = t.nodes[j].parent {
+				if t.nodes[j].kind in INTERACTIVE_KINDS {owner = t.nodes[j].id; break}
+			}
+			if owner == id do text_hit, text_focus = true, true
+			if (s.hover == owner || s.focused == owner) && (trusted || w.popups && !overlay_active()) && uit_room_for(w, 2) {
+				uit_show_tip(w, elem, uit_elem(s, i, .Text), uiir.node_id_make("deckhand.uit.elide", id, ""), text, trusted)
+			}
+		}
+		uit_item(w, i, ctx, elem, event = ev, hit = text_hit, focus = text_focus)
+		ring(&d, focused && text_focus, pal)
 		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
 			if shown != "" do clay.TextDynamic(shown, txt_wrap(ctx.fg, weight, flow ? .Words : .Newlines))

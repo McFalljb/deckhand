@@ -39,6 +39,24 @@ typedef struct {
 	int synth_bold; // the family has no bold: stroke the outline
 } face_t;
 
+// Byte offsets after each composed character. Caller provides one slot per input byte.
+int dh_grapheme_ends(const uint8_t *text, int len, int32_t *ends) {
+    CFStringRef str = CFStringCreateWithBytes(NULL, text, len, kCFStringEncodingUTF8, false);
+    if (!str) return 0;
+    CFIndex size = CFStringGetLength(str), bytes = 0;
+    int count = 0;
+    for (CFIndex i = 0; i < size;) {
+        CFRange cluster = CFStringGetRangeOfComposedCharactersAtIndex(str, i);
+        CFIndex used = 0;
+        CFStringGetBytes(str, cluster, kCFStringEncodingUTF8, 0, false, NULL, 0, &used);
+        bytes += used;
+        ends[count++] = (int32_t)bytes;
+        i = cluster.location + cluster.length;
+    }
+    CFRelease(str);
+    return count;
+}
+
 #define MAX_FACES 256
 static face_t faces[MAX_FACES];
 static int nfaces;

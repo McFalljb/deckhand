@@ -2055,6 +2055,15 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	if b, _ := ui_get_bool(L, idx, "disabled"); b do n.flags += {.Disabled}
 	if b, _ := ui_get_bool(L, idx, "wrap"); b do n.flags += {.Wrap}
 	if b, _ := ui_get_bool(L, idx, "clip"); b do n.flags += {.Clip}
+	if n.kind == .Text {
+		if elide := ui_get_name(L, idx, "elide", {"", "end", "middle"}, w, line); elide != 0 {
+			n.flags += {.Clip}
+			n.flags -= {.Wrap}
+			if elide == 1 do n.flags += {.Elide_End}
+			else do n.flags += {.Elide_Middle}
+			if s.label == "" do s.label = s.text
+		}
+	}
 	if n.kind == .Toggle {
 		if b, _ := ui_get_bool(L, idx, "on"); b do n.flags += {.Selected}
 	}

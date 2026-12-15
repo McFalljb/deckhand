@@ -95,7 +95,7 @@ SHORTCUT_NAMES := [?]string{
 	"cmd+c", "cmd+x", "cmd+v", "cmd+d", "cmd+a", "space",
 }
 
-Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key, File_Keys, No_Dismiss}
+Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key, File_Keys, No_Dismiss, Elide_End, Elide_Middle}
 Node_Flags :: bit_set[Node_Flag;u16]
 Surface :: struct {
 	kind:      Surface_Kind,
@@ -567,6 +567,7 @@ node_fields_check :: proc(t: ^Tree, n: ^Node) -> string {
 	if (n.kind == .Native) != (n.native != .None) do return "a native kind on a node that is not native (or none on one)"
 	if n.kind == .Native && t.providers[n.provider].trust != .Bundled do return "a native node from a provider that is not bundled"
 	if .Mirror in n.flags && n.kind != .Surface do return "a mirror flag on a node that is not a surface"
+	if (.Elide_End in n.flags || .Elide_Middle in n.flags) && (n.kind != .Text || .Elide_End in n.flags && .Elide_Middle in n.flags) do return "invalid text elision"
 	if transmute(u16)n.flags >= 1 << (uint(max(Node_Flag)) + 1) do return "an unknown flag"
 	return ""
 }

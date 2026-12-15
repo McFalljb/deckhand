@@ -16,6 +16,7 @@ foreign import pdtext {
 
 @(default_calling_convention = "c")
 foreign pdtext {
+	dh_grapheme_ends :: proc(text: [^]u8, len: c.int, ends: [^]i32) -> c.int ---
 	dh_face_open :: proc(family: [^]u8, len: c.int, px: f64, traits: c.int) -> c.int ---
 	dh_face_metrics :: proc(face: c.int, m: ^Face_Metrics) ---
 	dh_shape :: proc(face: c.int, text: [^]u8, len: c.int, ligatures: c.int, out: [^]Shaped_Glyph, cap: c.int, width: ^f32) -> c.int ---

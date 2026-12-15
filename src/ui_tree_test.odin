@@ -526,6 +526,40 @@ uiir_find :: proc(tree: ^uiir.Tree, key: string) -> u32 {
 // ---- #577: text never split inside a UTF-8 sequence ----
 
 @(test)
+ui_tree_text_elision :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	for text in ([]string{"src/lib/index.ts", "abc👨‍👩‍👧‍👦é👩🏽‍💻🇨🇦xyz"}) {
+		for middle in ([]bool{false, true}) {
+			cuts := 0
+			for w in 0 ..< int(text_w(text))+2 {
+				shown := uit_elide(&s, 1, text, f32(w), WEIGHT_REGULAR, middle)
+				testing.expectf(t, utf8.valid_string(shown) && text_w(shown) <= f32(w), "%d: %s", w, shown)
+				if f32(w) >= text_w(text) do testing.expect_value(t, shown, text)
+				if shown == text || shown == "" do continue
+				at := strings.index(shown, "…")
+				if !testing.expect(t, at >= 0) do continue
+				left, right := shown[:at], shown[at+len("…"):]
+				testing.expect(t, strings.has_prefix(text, left) && strings.has_suffix(text, right) && (middle || right == ""))
+				when ODIN_OS == .Darwin {
+					for cluster in ([]string{"👨‍👩‍👧‍👦", "é", "👩🏽‍💻", "🇨🇦"}) {
+						if start := strings.index(text, cluster); start >= 0 {
+							for cut in ([]int{len(left), len(text)-len(right)}) do testing.expectf(t, cut <= start || cut >= start+len(cluster), "split %s in %s", cluster, shown)
+						}
+					}
+				}
+				if left != "" && (!middle || right != "") do cuts += 1
+			}
+			testing.expect(t, cuts > 0)
+		}
+	}
+}
+
+@(test)
 ui_tree_text_utf8_property :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	defer free_all(context.temp_allocator)

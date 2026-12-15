@@ -1319,6 +1319,9 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   errors, then finished and not seen, then working agents with an open action item.
   Within each group the oldest status comes first, then machine and opening order.
   **Working · Question** means work continues: it doesn't add to the Waiting count.
+  These questions stay visible by default but respect text and quick filters. Blocked sessions
+  stay visible even when filtered. **Next** appears only when there is a destination on this
+  Mac or an online machine; an offline unread tab alone doesn't count.
   An answer queued for delivery no longer counts as an open question. Press again to wrap around. The session you are
   in counts only when nothing else needs you (then its next tab that does). ⌥⇧⌘A (**Previous
   needing you**) goes back. With nothing needing you it says "Nothing needs you".
@@ -4004,6 +4007,8 @@ appear immediately; history from the local index can arrive while you type.
 Use ↑/↓ or Tab to move (J/K also work on list rows, not while typing), Enter to run, ⌘1–⌘9 for a numbered row and Esc to close. Grey rows
 aren't available right now. Actions use the same confirmations as their buttons. Settings files
 are checked when opened, not when searching; a missing or disallowed file shows a message.
+Collapse all folders, Refresh files and Reveal in Finder use the visible Files checkout. If it
+changes while the palette is open, reopen Quick switch to choose the action again.
 
 **⌘P** searches files only. Type a name or relative path to look beyond the initial preview.
 Deckhand lists the project in the background, skips `.git`, `node_modules` and `build`, and shows
@@ -4019,7 +4024,10 @@ See [All palette actions](#all-palette-actions).
 
 On desktop web, use the magnifying glass in The Bridge or ⌘K (Ctrl+K off the Mac).
 Outside the palette, ⌘1–⌘9 switch tabs, ⌥⌘1–⌥⌘6 jump to listed sessions and ⌥⌘A / ⌥⇧⌘A
-visit the next or previous session needing you. Off the Mac, use Ctrl instead of Command outside a terminal. Choose
+visit the next or previous session needing you. With the Bridge hidden or collapsed, the numbered
+session shortcuts still use the normal open-session order, even in Files. Off the Mac, use Ctrl
+instead of Command with the desk focused outside a terminal. AltGr remains available for typing.
+Choose
 **Open file…** or press ⌘P to search the host project's files by relative path. If your browser
 reserves a shortcut, click the row instead. ⌘1–⌘9 use the visible row numbers, including grey
 rows. On a Mac, Ctrl+K and Ctrl+P never run these shortcuts. In a focused terminal those

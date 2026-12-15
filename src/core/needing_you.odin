@@ -64,10 +64,11 @@ needing_machine_ok :: proc(no: u64, hub: bool) -> bool {
 // The open sessions that need the user, in the order above (temp allocator). working: then those
 // where something works and nothing needs the user (NEED_WORKING, last), for the fleet's counts.
 // allow_home: false skips Atlas's session before choosing (for non-user callers like .Mod).
-needing_you :: proc(hub := false, working := false, allow_home := true, questions := false) -> []Needing {
+needing_you :: proc(hub := false, working := false, allow_home := true, questions := false, snapshot: ^State = nil) -> []Needing {
+	snapshot := snapshot != nil ? snapshot : &state
 	out := make([dynamic]Needing, context.temp_allocator)
-	add :: proc(out: ^[dynamic]Needing, no: u64, working, allow_home, questions: bool) {
-		for &s in state.open_sessions {
+	add :: proc(out: ^[dynamic]Needing, sessions: []Open_Session, no: u64, working, allow_home, questions: bool) {
+		for &s in sessions {
 			if s.machine != no do continue
 			if s.home && !allow_home do continue
 			best := session_need(&s)
@@ -78,8 +79,8 @@ needing_you :: proc(hub := false, working := false, allow_home := true, question
 			if best != NEED_NONE do append(out, Needing{session = &s, tier = best, since = session_need_since(&s, best)})
 		}
 	}
-	if needing_machine_ok(0, hub) do add(&out, 0, working, allow_home, questions)
-	for m in state.machines do if needing_machine_ok(m.no, hub) do add(&out, m.no, working, allow_home, questions)
+	add(&out, snapshot.open_sessions[:], 0, working, allow_home, questions)
+	if !hub do for m in snapshot.machines do if m.status == .Online do add(&out, snapshot.open_sessions[:], m.no, working, allow_home, questions)
 	// by tier, then the longest in it first; stable, so ties keep the machines' and the opening order
 	slice.stable_sort_by(out[:], needing_less)
 	return out[:]

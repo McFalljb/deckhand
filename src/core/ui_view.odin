@@ -840,6 +840,16 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"unseen":`, u64(unseen))
 		uv_u(&b, `,"questions":`, u64(questions))
 		uv_u(&b, `,"errors":`, u64(errors))
+		uv_u(&b, `,"needing_you":`, u64(len(needing_you(hub = scope.hub, questions = true, snapshot = s))))
+		if s == &state && !scope.hub && scope.profile != "compact" {
+			strings.write_string(&b, `,"session_keys":[`)
+			for id, i in sidebar_session_keys() {
+				if id == 0 do break
+				if i > 0 do strings.write_byte(&b, ',')
+				strings.write_u64(&b, id)
+			}
+			strings.write_byte(&b, ']')
+		}
 		uv_b(&b, `,"comments_ask":`, s.comments_ask != {})
 		uv_b(&b, `,"holder_ask":`, s.holder_ask.pid != 0)
 		strings.write_byte(&b, '}')
@@ -1008,10 +1018,11 @@ uv_skip_file :: proc(rel: string) -> bool {
 
 // The folder the Project Files list shows: the current session's (this Mac's, not Home), else the
 // selected project's; the checkout picked for it (as files_root_for) when it is there. "" none.
-uv_files_root :: proc(s: ^State) -> string {
+uv_files_root :: proc(s: ^State, resolve := true) -> string {
 	if root := files_workspace(s); root != "" do return root
 	base := uv_files_base(s)
-	if base == "" do return ""
+	// Action availability needs only a candidate. Resolve the checkout at activation.
+	if !resolve || base == "" do return base
 	base = fs_real(base)
 	for c in s.files.checkouts do if c.base == base && cos.is_dir(c.path) do return c.path
 	return base

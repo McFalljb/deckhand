@@ -450,9 +450,9 @@ test("desktop attention keys follow bundled tab and session rows, not fields or 
   Object.assign(m.nodes[3], { k: "button", key: "close:11" });
   Object.assign(m.nodes[4], { k: "tab", key: "tab:13", f: { shortcut: 10 }, e: { press: 1 } });
   Object.assign(m.nodes[5], { k: "focus_group", key: "sidebar" });
-  Object.assign(m.nodes[6], { k: "button", key: "session:21", e: { press: 1 } });
+  Object.assign(m.nodes[6], { k: "button", key: "session:21", f: { shortcut: 18 }, e: { press: 1 } });
   link.emit(m);
-  const key = (code: string, altKey = false, shiftKey = false) => c.paletteKey({ key: "?", code, metaKey: true, altKey, shiftKey } as KeyboardEvent, true);
+  const key = (code: string, altKey = false, shiftKey = false) => c.paletteKey({ key: code === "KeyA" ? "a" : "?", code, metaKey: true, altKey, shiftKey } as KeyboardEvent, true);
   assert.ok(key("Digit2"));
   assert.equal(sent.at(-1)?.node, "0x13");
   const ctrl = { key: "1", ctrlKey: true } as KeyboardEvent;
@@ -475,6 +475,9 @@ test("desktop attention keys follow bundled tab and session rows, not fields or 
     assert.deepEqual(runs.at(-1), { type: "next_needing_you", back });
     assert.equal(c.paletteKey({ key: "a", ctrlKey: true, altKey: true, shiftKey: back } as KeyboardEvent, true), false);
   }
+  assert.equal(c.paletteKey({ key: "q", code: "KeyA", metaKey: true, altKey: true } as KeyboardEvent, true), false, "AZERTY Q is not A");
+  assert.ok(c.paletteKey({ key: "A", code: "KeyQ", metaKey: true, altKey: true } as KeyboardEvent, true));
+  assert.deepEqual(runs.at(-1), { type: "next_needing_you", back: false });
   m.gen++;
   m.nodes[5].k = "dialog";
   m.nodes[5].fl = ["modal"];
@@ -482,6 +485,63 @@ test("desktop attention keys follow bundled tab and session rows, not fields or 
   assert.equal(key("Digit1"), false);
   assert.equal(key("KeyA", true), false);
   c.stop();
+});
+
+test("AltGr types in a desk field without invoking attention or session shortcuts", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const { link, sent, runs } = fakeLink();
+    const c = newClient(link);
+    c.start();
+    const m = groupTree();
+    Object.assign(m.nodes[1], { k: "focus_group", key: "sidebar" });
+    for (const i of [1, 2]) Object.assign(m.nodes[i + 1], { k: "button", key: `session:${i}`, f: { shortcut: 17 + i }, e: { press: 1 } });
+    link.emit(m);
+    b.render(b.h(b.UiTreeView, { tree: c.tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    const field = root.one("uit-k-field")!;
+    field.focus();
+    field.addEventListener("keydown", (e) => { if (c.paletteKey(e, false)) e.preventDefault(); });
+    const count = sent.length;
+    for (const [key, code] of [["ą", "KeyA"], ["@", "Digit2"], ["a", "KeyA"], ["2", "Digit2"]]) {
+      const event = Object.assign(new FakeEvent("keydown", { key, ctrlKey: true, cancelable: true }), {
+        altKey: true, code, getModifierState: (m: string) => m === "AltGraph" && (key === "a" || key === "2"),
+      });
+      assert.ok(field.dispatchEvent(event), `unconsumed ${key}`);
+      field.typeIn(field.value + key);
+    }
+    assert.equal(field.value, "serverą@a2");
+    assert.equal(sent.length, count);
+    assert.equal(runs.length, 0);
+    c.stop();
+  });
+});
+
+test("collapsed Bridge and Files use only declared bundled session shortcuts, outside the DOM", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const { link, sent } = fakeLink();
+    const c = newClient(link);
+    c.start();
+    const m = groupTree();
+    Object.assign(m.nodes[1], { k: "focus_group", key: "sidebar" });
+    Object.assign(m.nodes[2], { k: "button", key: "session:2", e: { press: 1 } }); // waiting, not #1
+    Object.assign(m.nodes[5], { key: "session_keys", fl: ["hidden"] });
+    m.providers.push({ id: "mod.x", trust: "mod" });
+    Object.assign(m.nodes[6], { k: "button", key: "other", pv: 1, f: { shortcut: 18 }, e: { press: 1 } });
+    Object.assign(m.nodes[7], { k: "button", key: "fallback:1", f: { shortcut: 18 }, e: { press: 1 } });
+    for (const mode of ["sidebar", "files"]) {
+      m.gen++;
+      m.nodes[1].key = mode;
+      link.emit(m);
+      b.render(b.h(b.UiTreeView, { tree: c.tree, dispatch: () => true, surface: () => null }), root as any);
+      await flush();
+      assert.equal(root.find((e) => e.getAttribute("data-uit-key") === "fallback:1"), null);
+      assert.ok(c.paletteKey({ key: "1", metaKey: true, altKey: true } as KeyboardEvent, true));
+      assert.equal(sent.at(-1)?.node, "0x22", mode);
+    }
+    c.stop();
+  });
 });
 
 test("device palette actions use the bundled preset, never event arguments or another provider", () => {

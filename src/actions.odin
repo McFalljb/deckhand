@@ -961,7 +961,7 @@ ACTIONS := [?]Action {
 	{id = "edit_ui", label = "Edit UI…", make = proc() -> (core.Command, bool) {return lua_focus("edit_ui")}, ui = proc() {lua_overlay_toggle("edit_ui")}},
 	{id = "new_dry_dock", label = "New Dry Dock…", make = proc() -> (core.Command, bool) {return lua_focus("dry_dock")}, ui = proc() {lua_overlay_toggle("dry_dock")}},
 	{id = "files_collapse_all", label = "Collapse all folders", make = proc() -> (core.Command, bool) {
-		root := core.files_root()
+		root := core.uv_files_root(state)
 		if root == "" do return nil, false
 		return core.Files_Collapse_All{root = root}, true
 	}, done = proc() -> string {return "Folders collapsed"}},
@@ -972,16 +972,16 @@ ACTIONS := [?]Action {
 		return core.Set_Files_Hide_Ignored{hide = !state.files.hide_ignored}, true
 	}},
 	{id = "files_refresh", label = "Refresh files", make = proc() -> (core.Command, bool) {
-		root := core.files_root()
+		root := core.uv_files_root(state)
 		if root == "" do return nil, false
 		return core.Set_Left_Tab{tab = .Files}, true
 	}, prepare = proc() {
 		// listings, git status and the file list are read again
-		core.fs_model_changed(core.files_root())
+		core.fs_model_changed(core.uv_files_root(state))
 		core.files_refresh()
 	}},
 	{id = "files_reveal_finder", label = "Reveal in Finder", make = proc() -> (core.Command, bool) {
-		root := core.files_root()
+		root := core.uv_files_root(state)
 		if root == "" do return nil, false
 		p := core.files_ui.cursor
 		if p == "" || !strings.has_prefix(p, root) || !os.exists(p) do p = root

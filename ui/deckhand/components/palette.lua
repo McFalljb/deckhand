@@ -273,7 +273,8 @@ local function results(p, st)
 	end
 	if p.live then
 		for _, a in ipairs(p.actions) do
-			add("action:" .. a.id, a.title, "Action", "play", {action = a.id, kind = "native"}, a.enabled == false, a.detail, a.shortcut)
+			local tree = a.id == "files_collapse_all" or a.id == "files_refresh" or a.id == "files_reveal_finder"
+			add("action:" .. a.id, a.title, "Action", "play", {action = a.id, kind = "native", args = tree and {root = p.root} or nil}, a.enabled == false, a.detail, a.shortcut)
 		end
 	elseif p.web and #p.actions > 0 then
 		for _, a in ipairs(p.actions) do

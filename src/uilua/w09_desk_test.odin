@@ -62,7 +62,7 @@ W9_VIEWS := [?][2]string {
 		`{"id":"deploy","title":"Deploy","rows":[{"id":"d1","text":"staging","title":"","subtitle":"","badge":"","tone":"normal","head":false,"indent":0,"actions":[]}]}]},` +
 		`{"session":5,"tab":12,"kind":"claude","state":"idle","status":"running","waiting":true,"question":false,"unseen":false,"blockers":0,"harness":"claude","model":"","action_items":[],"panels":[]},` +
 		`{"session":6,"tab":30,"kind":"pi","state":"idle","status":"running","waiting":true,"question":false,"unseen":false,"blockers":0,"harness":"pi","model":"","action_items":[],"panels":[]}]}`},
-	{"attention", `{"confirmations":[{"id":7,"summary":"Close tab","class":"tab_close"}],"waiting":2,"unseen":0,"questions":1,"errors":1}`},
+	{"attention", `{"confirmations":[{"id":7,"summary":"Close tab","class":"tab_close"}],"waiting":2,"unseen":0,"questions":1,"errors":1,"needing_you":2,"session_keys":[5,6,4]}`},
 	{"notifications", `{"unread":1,"items":[{"id":3,"kind":"finished","title":"Fix the build","place":"Deckhand","read":false,"session":4,"tab":0}],` +
 		`"web":{"listening":true,"devices":1,"viewer":"Pixel","push":"per_browser"}}`},
 	{"usage", `{"items":[{"label":"work","source":"claude","plan":"max","status":"ok","limit_hit":false,"failed":false,"windows":1,"credits":"",` +
@@ -609,7 +609,12 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", c[0])
 		testing.expectf(t, w9_effect(eff, c[1]), "%s: %v", c[0], eff)
 	}
-	host_set_view(&h, "attention", `{"unseen":1}`)
+	host_set_view(&h, "attention", `{"unseen":1,"needing_you":0}`)
+	host_update(&h)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		testing.expect(t, w9_path(&h.profiles[p].tree, "deckhand.bridge", "next") == 0, "an offline unseen tab alone is not a destination")
+	}
+	host_set_view(&h, "attention", `{"unseen":1,"needing_you":1}`)
 	host_set_view(&h, "sessions", `{"open":[{"id":4,"done":true},{"id":5,"working":true,"question":true}]}`)
 	host_set_view(&h, "tabs", `{"items":[{"id":11,"session":5,"kind":"shell","done":true,"unseen":true}]}`)
 	host_update(&h)
@@ -1225,5 +1230,54 @@ w09_large_library :: proc(t: ^testing.T) {
 		testing.expect_value(t, uiir.uiir_check(tr), "")
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 		w9_focus(&h, "")
+	}
+}
+
+@(test)
+bridge_session_keys :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
+	p :: PROFILE_DESKTOP
+	tr := &h.profiles[p].tree
+	for mode in ([]string{"expanded", "collapsed", "files"}) {
+		if mode == "collapsed" do w9_fire(t, &h, p, "press", "", "deckhand.sidebar", "collapse")
+		if mode == "files" {
+			host_set_view(&h, "status", `{"left_open":false,"left_tab":"files","current_session":5,"active_tab":11}`)
+			host_update(&h)
+		}
+		want := mode == "expanded" ? []int{4,6,5,8} : []int{5,6,4}
+		count := 0
+		for n in tr.nodes {
+			if n.focus.shortcut < 18 || n.focus.shortcut > 23 do continue
+			i := int(n.focus.shortcut) - 18
+			if !testing.expect(t, i == count && i < len(want), mode) do continue
+			if mode != "expanded" do testing.expect(t, !n.focus.focusable && .Hidden in tr.nodes[n.parent].flags, "not in layout or tab order")
+			a := tr.actions[n.events[.Press]]
+			testing.expect_value(t, uiir.str_get(tr, a.id), "focus_session")
+			testing.expect_value(t, uiir.str_get(tr, a.args_json), fmt.tprintf(`{{"session":%d}}`, want[i]))
+			count += 1
+		}
+		testing.expectf(t, count == len(want), "%s: %d keys", mode, count)
+	}
+}
+
+@(test)
+bridge_optional_filter :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w9_start(t, &h, &pkg, W9_VIEWS[:]) do return
+	for filter in ([]string{"", `"filter":"other",`, `"only_waiting":true,`, `"only_pinned":true,`, ""}) {
+		host_set_view(&h, "sessions", strings.concatenate({`{`, filter, `"open":[{"id":4,"waiting":true},{"id":5,"working":true,"question":true,"quick":"running"}]}`}, context.temp_allocator))
+		host_update(&h)
+		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+			tr := &h.profiles[p].tree
+			testing.expect(t, w9_path(tr, "deckhand.sidebar", "session:4") != 0)
+			testing.expect_value(t, w9_path(tr, "deckhand.sidebar", "session:5") != 0, filter == "")
+		}
 	}
 }

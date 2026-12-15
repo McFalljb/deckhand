@@ -873,7 +873,8 @@ ui_bridge_actions_json :: proc(s: ^core.State) -> string {
 		case a.id == "chat_instructions": ok = cs != nil
 		case a.id == "user_guide": ok = cs != nil && core.agent_guide_path() != ""
 		case a.id == "changes_open": ok = core.ui_palette_repo(cs)
-		case a.id == "files_collapse_all" || a.id == "files_refresh" || a.id == "files_reveal_finder": ok = core.uv_files_root(s) != ""
+		case a.id == "files_collapse_all" || a.id == "files_refresh" || a.id == "files_reveal_finder" || a.id == "search_project":
+			ok = core.uv_files_root(s, resolve = false) != ""
 		case: _, ok = a.make()
 		}
 		strings.write_string(&b, `{"id":`)
@@ -1573,6 +1574,15 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		// a window action (actions.odin: Settings' "Open…" rows, the palette's actions), run as the
 		// user's click on it; the caller is bundled (ui_bridge_effects refuses any other)
 		if action_by_id(id) == nil do return "not a native action of this window"
+		if id == "files_collapse_all" || id == "files_refresh" || id == "files_reveal_finder" {
+			if o, supplied := args.(json.Object); supplied {
+				root := core.uv_files_root(state)
+				if root == "" || root != string(o["root"].(json.String) or_else "") || !os.is_dir(root) {
+					toast_show("The Files checkout changed. Reopen Quick switch and try again.", err = true)
+					return ""
+				}
+			}
+		}
 		ui_bridge_action_run(id)
 	}
 	return ""
@@ -2023,15 +2033,8 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 // Number the open-session rows in the committed navigator, not a second sort
 // of State. Pinned/Recent shortcuts and a machine group can show the same id.
 ui_bridge_sessions :: proc() -> (ids: [6]u64) {
-	fallback :: proc() -> (ids: [6]u64) {
-		for row, i in core.sidebar_open_all() {
-			if i == len(ids) do break
-			ids[i] = row.id
-		}
-		return
-	}
 	b := ui_bridge_live
-	if b == nil || !b.has_shown do return fallback()
+	if b == nil || !b.has_shown do return core.sidebar_session_keys()
 	t := &b.shown
 	// The filter belongs only to the expanded navigator. A collapsed Bridge
 	// still draws waiting rows, but shouldn't assign shortcuts to those alone.
@@ -2053,11 +2056,11 @@ ui_bridge_sessions :: proc() -> (ids: [6]u64) {
 			if uiir.str_get(t, t.nodes[p].key) != "deckhand.sidebar" do continue
 			ids[count] = id
 			count += 1
-			if count == len(ids) do return expanded ? ids : fallback()
+			if count == len(ids) do return expanded ? ids : core.sidebar_session_keys()
 			break
 		}
 	}
-	return expanded ? ids : fallback()
+	return expanded ? ids : core.sidebar_session_keys()
 }
 
 // A field of the tree an action gives the keyboard to (⌥⇧⌘F: the Bridge's session filter), by

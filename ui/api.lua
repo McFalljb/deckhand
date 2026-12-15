@@ -70,7 +70,7 @@
 ---@field code? boolean  -- multiline field with a source gutter
 ---@field replace_parent? boolean  -- a page within a modal, not a second overlay
 ---@field save_key? boolean  -- the modal's Save button
----@field shortcut? 'f2'|'cmd+backspace'|'cmd+z'|'j'|'k'|'a'|'d'|'x'|'cmd+1'|'cmd+2'|'cmd+3'|'cmd+4'|'cmd+5'|'cmd+6'|'cmd+7'|'cmd+8'|'cmd+9'  -- workspace buttons or pane tabs
+---@field shortcut? 'f2'|'cmd+backspace'|'cmd+z'|'j'|'k'|'a'|'d'|'x'|'cmd+1'|'cmd+2'|'cmd+3'|'cmd+4'|'cmd+5'|'cmd+6'|'cmd+7'|'cmd+8'|'cmd+9'|'opt+cmd+1'|'opt+cmd+2'|'opt+cmd+3'|'opt+cmd+4'|'opt+cmd+5'|'opt+cmd+6'  -- workspace buttons or pane tabs
 ---@field clip? boolean
 ---@field on_press? UiAction
 ---@field on_change? UiAction

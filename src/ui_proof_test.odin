@@ -591,6 +591,8 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	dir := proof_data_dir("w06", {"components/my_sidebar.lua", MY_SIDEBAR_LUA})
 	defer proof_rm(dir)
 	s := proof_state(settings_open = true)
+	// Give Next a real destination; a pending confirmation alone is not one.
+	s.open_sessions[0].tabs[0].agent, s.open_sessions[0].tabs[0].unseen = .Idle, true
 	b: UI_Host_Bridge
 	ok := ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, data_dir = dir, profile = uilua.PROFILE_DESKTOP, run = proof_run})
 	defer testing.expect_value(t, lua.ui_vm_live_count(), vms0) // after the bridge goes (deferred below: runs first)
@@ -651,6 +653,7 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	defer uilua.package_destroy(&pkg)
 	hs := proof_state(settings_open = true)
 	hs.live.machine = "Test Mac"
+	hs.open_sessions[0].tabs[0].agent, hs.open_sessions[0].tabs[0].unseen = .Idle, true
 	lines := proof_headless_lines(&hs)
 	testing.expect(t, strings.contains(lines[0], `"host_name":"Test Mac"`), "the fixture uses a stable test machine name")
 	in1, in2 := proof_in_process(t, &pkg, lines)
@@ -1434,6 +1437,9 @@ w14_r1_palette_offers_every_action :: proc(t: ^testing.T) {
 	dir := proof_data_dir("w14r1pal")
 	defer proof_rm(dir)
 	s := proof_state()
+	saved_open, saved_cur := state.open_sessions, state.current_session
+	defer state.open_sessions, state.current_session = saved_open, saved_cur
+	state.open_sessions, state.current_session = s.open_sessions, 5
 	old_run := ui_bridge_action_run
 	ui_bridge_action_run = proof_action_record
 	defer ui_bridge_action_run = old_run
@@ -1441,9 +1447,6 @@ w14_r1_palette_offers_every_action :: proc(t: ^testing.T) {
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
 	{
-		saved_open, saved_cur := state.open_sessions, state.current_session
-		defer state.open_sessions, state.current_session = saved_open, saved_cur
-		state.open_sessions, state.current_session = s.open_sessions, 5
 		s.focus_widget = "palette"
 		samples: [11]f64
 		for &us in samples {
@@ -1468,6 +1471,12 @@ w14_r1_palette_offers_every_action :: proc(t: ^testing.T) {
 		fmt.printfln("Quick switch projection + first frame, 11 opens: first %.0f us, median %.0f us, max %.0f us", first, samples[5], samples[10])
 		s.focus_widget = ""
 	}
+	// Only activation needs an actual checkout. Seed its listing outside a frame.
+	{
+		context.allocator = runtime.heap_allocator()
+		s.open_sessions[1].cwd = dir
+		core.fs_project_files(core.fs_real(dir))
+	}
 	tree := proof_focus(t, &b, &s, "palette")
 	query := proof_id(tree, "query", proof_find(tree, "deckhand.palette"))
 	if !testing.expect(t, query != 0, "the palette's query field") do return
@@ -1483,6 +1492,10 @@ w14_r1_palette_offers_every_action :: proc(t: ^testing.T) {
 		tree = ui_bridge_tree(&b)
 		i := proof_find(tree, fmt.tprintf("action:%s", a.id))
 		if !testing.expectf(t, i != 0, "%s (%q) is offered", a.id, title) do continue
+		if a.id == "files_refresh" {
+			args := uiir.str_get(tree, tree.actions[tree.nodes[i].events[.Press]].args_json)
+			testing.expect(t, strings.contains(args, core.fs_real(dir)), "the palette binds the checkout it showed")
+		}
 		offered += 1
 		if .Disabled in tree.nodes[i].flags do continue
 		enabled += 1
@@ -1799,12 +1812,21 @@ bridge_row_keys :: proc(t: ^testing.T) {
 		testing.expect_value(t, menubar_key_action(code, sapp.MODIFIER_SUPER), fmt.tprintf("tab_%d", i))
 	}
 	testing.expect_value(t, proof_ran("focus_tab"), 0)
+	for i in 1 ..= 6 {
+		code := sapp.Keycode(int(sapp.Keycode._0) + i)
+		mods := u32(sapp.MODIFIER_SUPER | sapp.MODIFIER_ALT)
+		testing.expect(t, !ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = code, modifiers = mods}), "native option digit stays with menu")
+		testing.expect_value(t, menubar_key_action(code, mods), fmt.tprintf("session_%d", i))
+	}
+	testing.expect_value(t, proof_ran("focus_session"), 0)
 	side := proof_find(tr, "deckhand.sidebar")
 	ui_tree_focus(&b.tree_state, proof_id(tr, "filter", side))
 	for id, i in ([]u64{5, 4}) {
 		cmd, ok := session_nth(i)
 		focus, is_focus := cmd.(core.Focus_Session)
 		testing.expect(t, ok && is_focus && focus.session == id, "shortcut follows visible order")
+		row := proof_find(tr, fmt.tprintf("session:%d", id), side)
+		testing.expect_value(t, tr.nodes[row].focus.shortcut, u8(18+i))
 		testing.expect(t, proof_ev(.KEY_DOWN, .DOWN))
 		testing.expect_value(t, b.tree_state.focused, proof_id(tr, fmt.tprintf("session:%d", id), side))
 	}
@@ -2542,4 +2564,52 @@ attention_answer_keys :: proc(t: ^testing.T) {
 			testing.expect_value(t, proof_ran("action_item_answer"), 1)
 		}
 	}
+}
+
+// File actions must target the visible Files tree, never the last selected
+// local project behind a remote session, even if the tree changes after ⌘K.
+@(test)
+palette_files_visible_root :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("paletteroot")
+	defer proof_rm(dir)
+	old, run := core.state, ui_bridge_action_run
+	defer core.state, ui_bridge_action_run = old, run
+	ui_bridge_action_run = proof_action_record
+	defer toast_clear()
+	core.state = proof_state()
+	state.focus_widget = "palette"
+	state.projects[0].cwd = dir
+	cs := &state.open_sessions[1]
+	cs.cwd = fmt.tprintf("%s/ui", dir)
+	for mode in ([]string{"project", "home", "workspace", "selected", "remote"}) {
+		state.current_session = mode == "selected" ? 0 : cs.id
+		cs.home, cs.machine = mode == "home", mode == "remote" ? 7 : 0
+		cs.agent, cs.project_id = mode == "workspace" ? .Files : .Pi, mode == "workspace" ? 0 : 1
+		root := core.uv_files_root(state)
+		testing.expect_value(t, root != "", mode != "remote")
+		rows := ui_bridge_actions_json(state)
+		for id in ([]string{"files_collapse_all", "files_refresh", "files_reveal_finder"}) {
+			at := strings.index(rows, fmt.tprintf(`"id":%q`, id))
+			if !testing.expect(t, at >= 0) do continue
+			enabled := strings.contains(strings.split(rows[at:], "}", context.temp_allocator)[0], `"enabled":true`)
+			cmd, ok := action_by_id(id).make()
+			testing.expectf(t, enabled == ok && ok == (root != ""), "%s: %s", mode, id)
+			#partial switch c in cmd {
+			case core.Files_Collapse_All: testing.expect_value(t, c.root, root)
+			case core.Reveal_In_Finder: testing.expect_value(t, c.path, root)
+			}
+		}
+	}
+	cs.machine = 0
+	args := make(json.Object, context.temp_allocator)
+	args["root"] = json.String(core.uv_files_root(state))
+	state.current_session = 0
+	b: UI_Host_Bridge
+	for id in ([]string{"files_collapse_all", "files_refresh", "files_reveal_finder"}) {
+		toast_clear()
+		ui_bridge_native(&b, id, args)
+		testing.expect(t, strings.contains(toast.text, "changed"), "stale checkout explained")
+	}
+	testing.expect_value(t, len(proof_actions_ran), 0)
 }

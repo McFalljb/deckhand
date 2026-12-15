@@ -53,7 +53,11 @@ local function shown(p, query, collapsed)
 		local match = not collapsed and (not s.hidden or p.show_hidden or s.error)
 			and (not p.pinned or s.pinned) and (not (p.running or p.waiting) or p.running and working(s))
 			and matches(query, title(s), g and g.label or "Chats", s.cwd or "", p.machine_name[s.machine or 0] or "", s.harness or s.agent or "", mark(s) or "Ready")
-		if not s.home and (waiting(s) or match) then
+		-- Optional questions stay in the default list but never override a
+		-- deliberate search or quick filter. Blocked sessions always stay.
+		local optional = s.question and s.working and not s.waiting and s.quick ~= "waiting"
+		local filtered = (query or ""):find("%S") or p.running or p.waiting or p.pinned
+		if not s.home and (match or waiting(s) and not (optional and filtered)) then
 			p.kept[s.id] = not match
 			out[#out + 1] = s
 		end
@@ -90,6 +94,7 @@ local function row(s, p)
 			ui.tooltip{key = "tip", "Session info: copy it, or send it to " .. p.agent}} or false,
 		s.pinned and sid ~= "" and ui.button{key = "pin:" .. s.id, focus_order = -1, label = "★", pad = {0, 5}, fg = "hi",
 			on_press = deck.act("set_pinned", {pi_session_id = sid, pinned = false}), ui.tooltip{key = "tip", "Unpin"}} or false}
+	p.session_rows[result] = true
 	if waiting(s) then p.waiting_rows[result] = true end
 	if not p.kept[s.id] then p.actions[result] = ui.intent("action", {act = action}) end
 	return result
@@ -139,7 +144,19 @@ local function section(p, key, label, rows, group)
 		visible = {}
 		for _, r in ipairs(rows) do if p.waiting_rows[r] then visible[#visible + 1] = r end end
 	end
-	for _, r in ipairs(visible) do p.first = p.first or p.actions[r] end
+	for _, r in ipairs(visible) do
+		p.first = p.first or p.actions[r]
+		-- Pinned and Recent can repeat a machine row. Number only its first
+		-- visible copy after folding and sorting, just like the Window menu.
+		if p.numbered and p.number < 6 and p.session_rows[r] then
+			local button = r[1]
+			if not p.numbered[button.key] then
+				p.numbered[button.key] = true
+				p.number = p.number + 1
+				button.shortcut = "opt+cmd+" .. p.number
+			end
+		end
+	end
 	local menu = group and group.project and not group.remote and ui.intent("project_menu", {project = group.project}) or nil
 	return ui.column{key = key, gap = 1,
 		ui.row{key = "heading", align = "center",
@@ -177,7 +194,8 @@ local function list(p, st)
 	p.actions, p.kept = {}, {}
 	local shown = shown(p, p.query or st.query, st.collapsed)
 	p.dense, p.folded, p.grouped = st.dense, st.folded or {}, st.grouped or #p.machines > 0
-	p.waiting_rows = {}
+	p.waiting_rows, p.session_rows = {}, {}
+	p.numbered, p.number = not st.collapsed and {} or nil, 0
 	local kids = {}
 	-- Needs you: one list of the open sessions on every machine, by what needs the user
 	if p.view == "attention" then
@@ -492,6 +510,7 @@ return ui.component{
 		local info, data = st.info, p.reply.data
 		local received = info and p.reply.command == "session_info" and p.reply.seq > info.seq and data and data.id == info.act.args.pi_session_id
 		return ui.focus_group{key = "sidebar", nav = "vertical", grow = 1, role = "navigation",
+			st.collapsed and ui.use("deckhand.bridge", {key = "session_keys"}) or false,
 			open and ui.row{key = "search", pad = {0, 12, 8, 12},
 				ui.field{key = "filter", icon = "search", w = "grow", h = 33, value = query, placeholder = "Find projects and sessions",
 					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query"), on_submit = p.first, on_toggle = ui.intent("clear_filter")}} or false,

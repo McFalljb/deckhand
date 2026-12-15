@@ -123,7 +123,10 @@ Changes viewer, or `a` / `d` / `x` for Approve / Dismiss / Not now on a reviewed
 `Shift+D` also activates the reviewed card's `x` binding. Bundled `ui.tab` nodes may declare
 `shortcut = "cmd+1"` through `"cmd+9"` (append-only `focus.shortcut` bytes 9–17). Desktop web
 uses the focused pane's declarations to press those tabs, Command on Mac or Ctrl with desk focus
-elsewhere. The native menu handles the same keys once, ignoring tab declarations.
+elsewhere. The Bridge's bundled buttons use `opt+cmd+1` through `opt+cmd+6` (bytes 18–23),
+numbered after filtering, folding and deduplication. When the list isn't shown, a hidden,
+nonfocusable group declares the fallback targets without adding controls to the layout.
+The native menu handles these keys once, ignoring the browser declarations.
 On a focused, enabled bundled `ui.button` that declares both `on_press` and `on_select`,
 Space sends `on_select`; click and Enter still send `on_press`. A negative `focus_order` skips an
 auxiliary control during focus-group arrow navigation without disabling clicks or Tab.
@@ -192,6 +195,9 @@ An event on a node of an older tree is refused unless that node's action is unch
     `done` is an explicit program completion (OSC 7501), not inferred from inactivity. `unseen`
     can also be set manually. An open action item sets `question` even during work; queued
     answers do not. Use `attention.questions` for open item count, not for blocking state.
+    `attention.needing_you` counts the actual Next destinations, skipping offline machines.
+    The desktop's `attention.session_keys` lists up to six local session IDs in the window
+    menu's unfiltered fallback order for a collapsed or hidden Bridge.
     In vertical lists J/K follow Down/Up outside text fields. The bundled Answer dialog routes
     1–9 to choices and ⌘Return to submit. A browser shows `status.host_name` and no answer action.
   - Quick switch combines `sessions.open[].shown_at` with `sessions.history`, `chat_history`

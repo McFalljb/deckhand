@@ -240,6 +240,7 @@ return ui.component{
 			-- first in the desk: no node is before it to push, cover or hide it
 			approvals(p, false),
 			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", rails(p)},
+			not p.left and ui.use("deckhand.bridge", {key = "session_keys"}) or nil,
 			ui.slot("workspace.overlay", {key = "overlay"}),
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,

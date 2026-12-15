@@ -1449,15 +1449,17 @@ export class UiTreeClient {
     this.changed();
   }
 
-  // Only the owner can navigate. Replay the bundled row's intent in display
-  // order, keeping disabled slots and counting a repeated session just once.
+  // Only the owner can navigate. Lua numbers the pane and Bridge; the
+  // palette uses displayed slots, including disabled rows.
   paletteKey(e: KeyboardEvent, mac: boolean): boolean {
     const t = this.tree;
     if (!t || t.profile !== "desktop" || !this.controlled || !this.link.up || e.isComposing) return false;
     if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return false;
     if (e.ctrlKey && (e.target as Element | null)?.closest?.(".term-host")) return false;
-    // Option modifies e.key on a Mac (⌥A is not "a").
-    const key = /^Digit[1-9]$/.test(e.code) ? e.code.slice(-1) : e.code === "KeyA" ? "a" : e.key.toLowerCase();
+    // AltGr can look like Ctrl+Alt. Even without an AltGraph flag, never
+    // reinterpret a composed character (e.g. ą or @) as a physical key.
+    if (!mac && e.altKey && e.getModifierState?.("AltGraph")) return false;
+    const key = (mac || !e.altKey) && /^Digit[1-9]$/.test(e.code) ? e.code.slice(-1) : e.key.toLowerCase();
     if (!mac && /^[1-9]$/.test(key) && !(e.target as Element | null)?.closest?.(".uit-root")) return false;
     const attention = e.altKey && key === "a";
     if (!attention && (e.shiftKey || !(e.altKey ? /^[1-6]$/ : /^[knp1-9]$/).test(key))) return false;
@@ -1479,24 +1481,11 @@ export class UiTreeClient {
         if (!e.repeat) void this.link.run({ type: "next_needing_you", back: !!e.shiftKey });
         return true;
       }
-      if (!e.altKey) {
-        // SHORTCUT_NAMES 9…17: Lua numbers only the focused pane's tabs.
-        const tab = nodes.find((n) => n.kind === "tab" && bundled(n) && !(n.flags & FLAG.hidden) && n.focus.shortcut === 8 + Number(key));
-        return !!tab && (e.repeat || this.dispatch(tab.id, "press"));
-      }
-      const container = nodes.find((n) => bundled(n) && n.kind === "focus_group" && n.key === "sidebar");
-      if (!container) return false;
-      const seen = new Set<string>();
-      for (const n of nodes) {
-        if (!bundled(n) || seen.has(n.key) || (n.flags & FLAG.hidden)) continue;
-        if (n.kind !== "button" || !/^session:\d+$/.test(n.key)) continue;
-        let parent = n.parent;
-        while (parent && parent !== container.id) parent = t.nodes.get(parent)!.parent;
-        if (!parent) continue;
-        seen.add(n.key);
-        if (seen.size === Number(key)) return e.repeat || this.dispatch(n.id, "press");
-      }
-      return false;
+      // SHORTCUT_NAMES 9…17: focused pane. 18…23: visible sessions, or
+      // the core's fallback declarations when the Bridge is not drawn.
+      const shortcut = (e.altKey ? 17 : 8) + Number(key);
+      const row = nodes.find((n) => n.kind === (e.altKey ? "button" : "tab") && bundled(n) && !(n.flags & FLAG.hidden) && n.focus.shortcut === shortcut);
+      return !!row && (e.repeat || this.dispatch(row.id, "press"));
     }
     if (e.altKey) return false;
     const results = group.children.map((id) => t.nodes.get(id)!).find((n) => n.key === "results" && bundled(n));

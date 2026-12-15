@@ -246,3 +246,33 @@ viewport_wait_files :: proc(t: ^testing.T, root: string) {
 	}
 	testing.expect(t, false, "directory and file lists arrived")
 }
+
+// A keystroke left in a disconnected browser must not dismiss this viewer's
+// palette, reveal Sessions behind Files, or change the shared tab selection.
+@(test)
+viewport_attention_keys :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	tk_shell_session(tk_dir(t, "attention"))
+	state.open_sessions[0].tabs[0].prog.state = .Blocked
+	state.layout.left_tab = .Files
+	state.focus_widget = "palette"
+	viewport_test_device("A")
+	a := Caller{kind = .UI, web = true, web_device = web_device_key("A")}
+	testing.expect(t, run_command(Set_Focus{"palette:open_file"}, a).ok)
+	viewport_test_device("")
+	for cmd in ([]Command{Next_Needing_You{}, Focus_Session{session = 10}, Focus_Tab{tab_id = 11}, Set_Focus{""}}) {
+		testing.expect(t, !run_command(cmd, a).ok, command_type(cmd))
+		testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+		testing.expect_value(t, state.focus_widget, "palette")
+	}
+	viewport_test_device("A")
+	testing.expect_value(t, state.focus_widget, "palette:open_file")
+	testing.expect(t, run_command(Set_Focus{""}, a).ok && run_command(Next_Needing_You{}, a).ok)
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
+	viewport_test_device("")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	testing.expect_value(t, state.focus_widget, "palette")
+}

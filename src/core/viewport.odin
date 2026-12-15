@@ -146,7 +146,7 @@ viewport_switch :: proc(key: u64) {
 viewport_stale :: proc(cmd: Command, c: Caller) -> bool {
 	if c.kind != .UI || c.web_device == viewport_live do return false
 	#partial switch _ in cmd {
-	case Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
+	case Next_Needing_You, Focus_Session, Focus_Tab, Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
 	     Set_Files_Hide_Ignored, Files_Set_Root, Files_Expand, Files_Collapse_All, Files_Reveal,
 	     Set_Sidebar_View, Set_Sidebar_Folded, Set_Row_Expanded, Set_Filter: return true
 	}

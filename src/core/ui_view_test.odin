@@ -1634,6 +1634,18 @@ ui_attention_cycle :: proc(t: ^testing.T) {
 		append(&s.tabs, x)
 		append(&state.open_sessions, s)
 	}
+	state.current_session = 6
+	attention, _ := ui_view_json(&state, "attention", {web = true})
+	testing.expect(t, strings.contains(attention, `"needing_you":5`) && strings.contains(attention, `"session_keys":[6,4,1,2,3,5]`), attention)
+	optional := &state.open_sessions[0]
+	testing.expect(t, open_row_shown(optional, nil), "a working question shows by default")
+	for i in 0 ..< 3 {
+		state.sidebar.only_waiting, state.sidebar.only_pinned = i == 1, i == 2
+		state.sidebar.filter = i == 0 ? "no match" : ""
+		testing.expect(t, !open_row_shown(optional, filter_words()), "an optional question respects an explicit filter")
+		testing.expect(t, open_row_shown(&state.open_sessions[3], filter_words()), "a blocked session stays visible")
+	}
+	state.sidebar = {}
 	order := [?]u64{4, 3, 2, 5, 1}
 	for id, i in order {
 		state.current_session = id
@@ -1659,5 +1671,16 @@ ui_attention_cycle :: proc(t: ^testing.T) {
 	for selector in ([]string{"tabs", "sessions"}) {
 		text, _ := ui_view_json(&state, selector, {web = true})
 		testing.expect(t, strings.contains(text, `"done":true`) && strings.count(text, `"waiting":true`) == 2, selector)
+	}
+	state.open_sessions[0] = state.open_sessions[1]
+	resize(&state.open_sessions, 1)
+	state.open_sessions[0].machine = 3
+	state.machines = []Machine_View{{no = 3, status = .Offline}}
+	for online in ([]bool{false, true}) {
+		if online do state.machines[0].status = .Online
+		for web in ([]bool{true, false}) {
+			text, _ := ui_view_json(&state, "attention", {web = web})
+			testing.expect(t, strings.contains(text, `"unseen":1`) && strings.contains(text, online ? `"needing_you":1` : `"needing_you":0`), text)
+		}
 	}
 }

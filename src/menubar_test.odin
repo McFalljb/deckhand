@@ -264,6 +264,12 @@ menubar_user_guide_read_only :: proc(t: ^testing.T) {
 	state.current_session = s.id
 	e, _ := state_of("user_guide")
 	testing.expect(t, !e, "no copy of the guide yet: disabled")
+	defer toast_clear()
+	for pair in ([][2]string{{"user_guide", "Deckhand user guide: file not found"}, {"changes_open", "Show changes: not a Git checkout"}}) {
+		toast_clear()
+		run_action(action_by_id(pair[0]))
+		testing.expect_value(t, toast.text, pair[1])
+	}
 	path := core.agent_guide_path()
 	_ = os.write_entire_file(path, transmute([]u8)string("# guide\n"))
 	e, _ = state_of("user_guide")

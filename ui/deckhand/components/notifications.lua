@@ -16,6 +16,7 @@ local function view(p, st, compact)
 		if action then
 			rows[#rows + 1] = k.list_row{key = "n:" .. n.id, label = title, icon = ICON[n.kind] or "bell", secondary = detail,
 				status = ui.text{key = "action", action, tone = "accent"},
+				[4] = ui.tooltip{key = "tip", action .. ": " .. title},
 				on_press = destination and ui.intent("visit", {id = not n.read and n.id or nil, destination = destination})
 					or deck.act("notifications_mark_read", {id = n.id})}
 		else

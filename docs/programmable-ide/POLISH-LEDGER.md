@@ -34,24 +34,24 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | File or surface | Native | Web | Phone | Inspected | Improved | Verified | Owner | Audit | BEFORE observation / evidence |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|---|---|---|
 | `root.lua` | ● | ● | ● | | | | Foundation | F7 | 900×600 native: terminal extends over the left side of Inspector content. Web clips its far edge instead. |
-| `agent_access.lua` | ● | ● | ○ | | | | P-Pages | — | Agent Access: actions sit far to the right of the grant name; the suspended reason occupies a single red line. |
+| `agent_access.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Agent Access: actions sit far to the right of the grant name; the suspended reason occupies a single red line. **After:** Grant actions stay with their owner; suspension explains what still works. |
 | `answer.lua` | ● | ● | ● | | | | P-Launch | F2 | Answer choices are short, left-sized buttons on Mac versus full-width rows on web. Phone repeats host guidance. |
-| `atlas.lua` | ● | ● | ○ | | | | P-Pages | — | Inbox repeats the same strong Review change fill on every proposal; Memory switches to a dense strip of tiny filters. |
+| `atlas.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Inbox repeats the same strong Review change fill on every proposal; Memory switches to a dense strip of tiny filters. **After:** Neutral review actions; collapsible Memory filters and summary-first history. |
 | `bridge.lua` | ● | ● | ● | ✓ | ✓ | ✓ desktop, phone previews; integration pending | P-Desk | F5 | Four counters form a vertical stack between New and search on phone; on web the counters split over two rows. **After:** A fixed Fleet summary with Next replaces the counter stack. Bridge actions collect utilities at narrow widths. |
 | `changes.lua` | ● | ● | ○ | | | | P-IDE | — | Changes toolbar spans Explorer and editor. Branch, filters, file actions and commit consume most of the upper workspace. |
 | `chats.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | One result leaves an isolated Open and ellipsis far from its name; the bottom path competes with New chat. **After:** Simplified single-harness lists; open or resume beside harness, named menus and separate chat launch. |
 | `deck.lua` | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Open-session overview without a selected canvas not pictured. Compare the card grouping with the filtered Bridge. **After:** Cards group by attention and activity; actions name the session and share the Bridge menu. |
 | `dry_dock_create.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | The project list and empty dock pane dwarf the footer. In the short web window the footer is outside the initial view. **After:** One-session explanation, scrollable folder setup and review, persistent actions; compact host handoff. |
 | `dry_dock_reopen.lua` | ● | ● | ● | ✓ | ✓ | ✓ existing mounts | P-Launch | — | The compact navigator devotes a line to Dry Docks above search while sessions scroll sideways. **After:** Anchor shortcut supports touch and omits zero counts. Compact mount moves in P-Desk. |
-| `dry_dock_workspace.lua` | ○ | ○ | ○ | | | | P-Pages | — | In-workspace resource actions not pictured. The list sidebar has a muted More options entry under Tools. |
-| `edit_ui.lua` | ● | ● | ○ | | | | P-Pages | — | The long provider list repeats small adjacent source and copy actions; similarly prefixed names scan alike. |
-| `fleet.lua` | ● | ● | ○ | | | | P-Pages | F5 | Machine rows and items requiring attention share the same narrow dialog; status, Reconnect and Open crowd the right edge. |
+| `dry_dock_workspace.lua` | ○ | ○ | ○ | ✓ | ✓ | ✓ desktop and compact Lua tests | P-Pages | — | In-workspace resource actions not pictured. The list sidebar has a muted More options entry under Tools. **After:** Labeled fields and method-specific live-write warnings; mounts no longer look selected. |
+| `edit_ui.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | The long provider list repeats small adjacent source and copy actions; similarly prefixed names scan alike. **After:** One expanded component shows source, copy and restore controls. |
+| `fleet.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | F5 | Machine rows and items requiring attention share the same narrow dialog; status, Reconnect and Open crowd the right edge. **After:** Status beside session count; Open and Reconnect no longer compete. |
 | `handoff.lua` | ● | ○ | ○ | | | | P-Inspector | F3 | The native takeover notice runs above the normal title, while the offline example retains active-looking session controls. |
 | `ide.lua` | ● | ● | ○ | | | | P-IDE | — | Filename and Save controls repeat above the web buffer; the 1024px editor needs a horizontal scrollbar. |
 | `inspector.lua` | ● | ● | ● | | | | P-Inspector | F2 F3 F4 | The shell Inspector still leads with pi. Job Stop uses the accent fill and pause bars; separate Pause is quieter. |
 | `instructions.lua` | ● | ● | ○ | | | | P-Settings | — | Files, harness additions and delivery preview use several heading levels above the fold. The web view shows repeated Edit here affordances below host guidance. |
-| `job_sheet.lua` | ● | ● | ○ | | | | P-Pages | F4 | New job shows owner, schedule presets, cron field and model before the actual steps. Instructions start at the scroll boundary. |
-| `jobs.lua` | ● | ● | ○ | | | | P-Pages | F4 | Blue information panel dominates the run list; several small actions line up beside each schedule. |
+| `job_sheet.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native and web previews; scene rerun pending | P-Pages | F4 | New job shows owner, schedule presets, cron field and model before the actual steps. Instructions start at the scroll boundary. **After:** Name and steps first; custom cron disclosed on demand. Existing jobs show current state. |
+| `jobs.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | F4 | Blue information panel dominates the run list; several small actions line up beside each schedule. **After:** Stop run targets execution; Pause job blocks future starts including later steps. Both states can coexist. |
 | `location.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web previews | P-Desk | F3 | Location is repeated at the foot of the desktop beside a right-aligned Connected label; narrow windows lose context first. **After:** The status row keeps the machine, not another project title. Applied settings pairs facts and sources. |
 | `navigation.lua` | ● | ● | ○ | ✓ | ✓ | ✓ web; final native pending | P-Desk | F5 | The busy native session list pushes global destinations below the window; desktop web keeps a dense footer stack. **After:** Destinations sit outside the session scroll. Narrow widths retain Projects, Chats and Settings and move utilities into Bridge actions. |
 | `notifications.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web previews | P-Desk | — | A single unread event takes a full selected row, with Open, Mark all read and Clear in close proximity. **After:** Unread text replaces selection fill. Open and mark-read are per notification; bulk actions live in a separate menu. |
@@ -69,8 +69,8 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `sidebar.lua` | ● | ● | ● | ✓ | ✓ | ✓ desktop, phone previews; integration pending | P-Desk | F5 | At 900px the native filter strip ends mid-control. On the phone, truncated machine-prefixed sessions run sideways. **After:** Two filter rows, measured label elision and a single vertical list with named row actions. Native 900 split clamp awaits integration check. |
 | `tab_strip.lua` | ● | ● | ● | | | | P-IDE | F3 | Desktop tab state competes with the separate mode selector. In phone session-tools New tab collides with the first tab. |
 | `templates.lua` | ● | ● | ○ | ✓ | ✓ | ✓ | P-Launch | F8 | Live, pinned revision, override status and sync actions are a compact block at the right of each template. **After:** Separated project facts, revision, link state, overrides, preview and actions. |
-| `tool_editor.lua` | ● | — | — | | | | P-Pages | — | Failed skill read leaves the page almost empty; its single red line has no nearby reload button. |
-| `tools.lua` | ● | ● | ○ | | | | P-Pages | — | Tool library stacks filters and state labels above a master/detail split. The overview gives its explanatory banner the selection color. |
+| `tool_editor.lua` | ● | — | — | ✓ | ✓ | ✓ native preview | P-Pages | — | Failed skill read leaves the page almost empty; its single red line has no nearby reload button. **After:** Retry targets the same file, with the last successful read shown read-only. |
+| `tools.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Tool library stacks filters and state labels above a master/detail split. The overview gives its explanatory banner the selection color. **After:** Search-first toolbar, labeled workspace totals, activation in tool details. |
 | `update_bar.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web previews | P-Desk | — | Three small update actions sit on an extra line above the project title, outside the active work hierarchy. **After:** The version sits beside the actions; only actions that apply to the current phase appear. |
 | `usage.lua` | ● | ● | ○ | | | | P-Settings | — | Time range totals and the current window bar use different units in the same compact card. |
 | `welcome.lua` | ● | ● | ○ | ✓ | ✓ | ✓ web; final native pending | P-Desk | F7 | No session, empty usage and a welcome card appear together. New chat is the only filled action and New… hides the project route. **After:** Skipper and one New session primary action, secondary folder and chat routes, and recent work replace the competing empty states. |
@@ -124,13 +124,13 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `update-bar` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | — | The available version and update actions are far apart on the extra strip, with a second machine/status row directly underneath. **After:** Version and actions are grouped; skip names the version scope and later remains separate. |
 | `large-text` | ● | ● | — | | | | Foundation | F5 | The native filter strip drops more of its trailing controls; larger browser terminal text clips mid-word at 1024. |
 | `dry-docks` | ● | ● | — | | | | P-Pages | — | Teal summary and selected dock share the same fill. The empty folder count sits well away in the detail rail. |
-| `tools` | ● | ● | — | | | | P-Pages | — | The matrix uses tiny centered dashes over a large blank area, while the summary above it uses strong blue. |
-| `jobs` | ● | ● | — | | | | P-Pages | F4 | Running and Paused appear at opposite ends from their job names. Pause all sits alone at the very bottom. |
-| `job-sheet` | ● | ● | — | | | | P-Pages | F4 | On a short window most fields require scrolling; owner chips, presets and model options have nearly identical visual weight. |
-| `inspector-job` | ● | ● | — | | | | P-Pages | F4 | Pause bars on the filled Stop button directly beside Pause fail to distinguish a run from its recurrence. |
-| `project-jobs` | ● | ● | — | | | | P-Pages | F4 | Run now, Enable, Edit, Open note, Reassign and Delete share a dense inline row on Mac. Web wraps controls under the row. |
+| `tools` | ● | ● | — | ✓ | ✓ | ✓ native, web previews; compact via project tabs | P-Pages | — | The matrix uses tiny centered dashes over a large blank area, while the summary above it uses strong blue. **After:** Enabled totals with wrapped counts by kind, no dash matrix or blue summary. |
+| `jobs` | ● | ● | — | ✓ | ✓ | ✓ native, web previews; compact via project tabs | P-Pages | F4 | Running and Paused appear at opposite ends from their job names. Pause all sits alone at the very bottom. **After:** Neutral metrics, host-scoped Pause all jobs and name-adjacent state badges. |
+| `job-sheet` | ● | ● | — | ✓ | ✓ | ✓ native and web previews; scene rerun pending | P-Pages | F4 | On a short window most fields require scrolling; owner chips, presets and model options have nearly identical visual weight. **After:** Name and steps precede schedule, ownership, run folder and model. |
+| `inspector-job` | ● | ● | — | ✓ | ✓ | ✓ native and web previews; square on rebased web | P-Pages | F4 | Pause bars on the filled Stop button directly beside Pause fail to distinguish a run from its recurrence. **After:** Danger Stop run uses stop, not pause; Pause job explains the next-step guard. |
+| `project-jobs` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | F4 | Run now, Enable, Edit, Open note, Reassign and Delete share a dense inline row on Mac. Web wraps controls under the row. **After:** Run actions stay visible; expand the job name for history and management. |
 | `project-settings` | ● | ● | — | | | | P-Settings | F8 | A prominent blue banner precedes repeated default rows whose Edit controls do not themselves show shared versus local scope. |
-| `project-tools` | ● | ● | — | | | | P-Pages | — | Mode bar, scope, category, harness and status filters occupy several levels before the first tool detail. |
+| `project-tools` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Mode bar, scope, category, harness and status filters occupy several levels before the first tool detail. **After:** Project context above list and detail; harness filters disclosed on demand. |
 | `ide` | ● | ● | — | | | | P-IDE | — | The project title, Preview tab, filename and editor toolbar create four lines of chrome before the code. |
 | `changes` | ● | ● | — | | | | P-IDE | — | The active Changes tab still says No file selected in the Document Inspector despite the highlighted cart.ts row. |
 | `loading` | ● | ● | — | | | | P-IDE | — | Checking changes is a short line above the list. Web also shows Loading diff in the otherwise blank editor. |
@@ -142,22 +142,22 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `palette` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | Duplicate session names from different projects dominate the list; distinguishing metadata is faint and small. **After:** Repeated titles show project and machine at body size, plus Open or Resume. |
 | `project-search` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | The search field dwarfs the single matching line and the smaller cart.ts:4 location. **After:** Strong match count and selected result show what Enter opens. |
 | `dry-dock-create` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | The selected Projects tab and empty Inside this dock column sit above a large empty body. The short web view loses the action rail. **After:** Folder choices scroll separately from Cancel and Review setup, including at 1024×700. |
-| `atlas` | ● | ● | — | | | | P-Pages | — | The violet context ends at the header; below it the terminal looks like the normal session workspace. |
-| `atlas-inbox` | ● | ● | — | | | | P-Pages | — | Every proposal has a filled Review change button; three identical calls to action compete with the selected Inbox tab. |
-| `atlas-memory` | ● | ● | — | | | | P-Pages | — | Memory toggles, a warning, search, tier and kind filters precede a short two-record list. The long retention note is faint. |
-| `ships-log` | ● | ● | — | | | | P-Pages | — | History filters, timestamps, actor and action tags and Undo compete within each short log entry. |
+| `atlas` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | The violet context ends at the header; below it the terminal looks like the normal session workspace. **After:** Violet header and tab strip identify Atlas above its real terminal. |
+| `atlas-inbox` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Every proposal has a filled Review change button; three identical calls to action compete with the selected Inbox tab. **After:** Review is a disclosure; primary only for an expanded approval. |
+| `atlas-memory` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Memory toggles, a warning, search, tier and kind filters precede a short two-record list. The long retention note is faint. **After:** Filters reveal tier and kind. Retention is legible, with unknowns explicit. |
+| `ships-log` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | History filters, timestamps, actor and action tags and Undo compete within each short log entry. **After:** Summary first, then provenance and separate undo actions. |
 | `usage` | ● | ● | — | | | | P-Settings | — | A very small dialog combines daily totals, cost and plan window use; the plan reset caption is hard to read. |
-| `fleet` | ● | ● | — | | | | P-Pages | — | Reconnect appears beside an online machine. The attention section repeats compact status pills and Peek/Open actions. |
+| `fleet` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Reconnect appears beside an online machine. The attention section repeats compact status pills and Peek/Open actions. **After:** Online machines offer Open when possible; Reconnect stays with disconnected machines. |
 | `settings` | ● | ● | — | | | | P-Settings | F6 | The entire account card is highlighted on Mac. Each Rename field repeats the preceding label, and the name Default precedes the actual default Studio. |
 | `notifications` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | — | The unread row gets a full selection fill; the link state text under it is much smaller than the heading. **After:** Rows pair read state with destination. Bulk actions use the overflow menu; Web Push status is secondary. |
 | `setup` | ● | — | — | | | | P-Settings | F7 | The installed-agent list, folder picker, setup tabs and Finish all fit inside one small card surrounded by dimmed work. |
-| `edit-ui` | ● | — | — | | | | P-Pages | — | The standalone inspector uses a narrow list with repeated Copy and Open source controls beside each long component ID. |
-| `tool-editor` | ● | — | — | | | | P-Pages | — | Settings, Back to Skills and Done are separated across three edges; the two-line source sits in a largely blank panel. |
-| `failed-edit` | ● | ● | — | | | | P-Pages | — | Mac: red read error above an empty editor without Reload. Web: red refusal directly below the second Save control, typed code retained. |
+| `edit-ui` | ● | — | — | ✓ | ✓ | ✓ native preview | P-Pages | — | The standalone inspector uses a narrow list with repeated Copy and Open source controls beside each long component ID. **After:** Expandable component names replace repeated command pairs. |
+| `tool-editor` | ● | — | — | ✓ | ✓ | ✓ native preview | P-Pages | — | Settings, Back to Skills and Done are separated across three edges; the two-line source sits in a largely blank panel. **After:** Back and Done share a header; file and scope remain visible. |
+| `failed-edit` | ● | ● | — | ✓ | ✓ | ✓ native preview | P-Pages | — | Mac: red read error above an empty editor without Reload. Web: red refusal directly below the second Save control, typed code retained. **After:** Mac skill read error has Retry and same-path last good source. Web document failure belongs to IDE. |
 | `settings-appearance` | ● | ● | — | | | | P-Settings | — | Appearance is repeated in the breadcrumb, heading and control group; the related pages form a third button strip above the choices. |
 | `settings-keyboard` | ● | ● | — | | | | P-Settings | — | Keyboard & Menus and Keyboard shortcuts take two headings before any actual shortcut. |
 | `settings-updates` | ● | ● | — | | | | P-Settings | — | Version, signed status and update action sit together in a small row above a largely empty pane. |
-| `settings-edit_ui` | ● | ● | — | | | | P-Pages | — | Technical component names line up beside repeated metadata tags; the muted provenance is hard to separate from commands. |
+| `settings-edit_ui` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Technical component names line up beside repeated metadata tags; the muted provenance is hard to separate from commands. **After:** Filter and expand for provenance and actions; one host-only explanation. |
 | `settings-inspector` | ● | ● | — | | | | P-Settings | F3 | The selected width appears in the sentence and again in a small numeric segmented control. |
 | `settings-notifications` | ● | ● | — | | | | P-Settings | — | Event headers and the switches below are widely separated. The shortest labels have very little hierarchy. |
 | `settings-browser` | ● | ● | — | | | | P-Settings | — | Sessions, folder paths and browser configuration sit under the broad Sessions & files heading, requiring scrolling to reach related actions. |
@@ -167,7 +167,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `settings-skills` | ● | ● | — | | | | P-Settings | — | The empty create form appears before the saved review skill, pushing its actions toward the bottom. |
 | `settings-overlays` | ● | ● | — | | | | P-Settings | — | A pending overlay gives Save as new overlay, Approve and Reject comparable emphasis. Browser shows only local guidance. |
 | `settings-instructions` | ● | ● | — | | | | P-Settings | — | Several scope titles and separate Edit here actions must be read before the delivery preview. |
-| `settings-tools` | ● | ● | — | | | | P-Pages | — | Filter rows and the detail pane inside the Settings overlay duplicate the navigation density of the full Tools page. |
+| `settings-tools` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Filter rows and the detail pane inside the Settings overlay duplicate the navigation density of the full Tools page. **After:** Search and Filters use the same toolbar as project tools. |
 | `settings-atlas` | ● | ● | — | | | | P-Settings | — | The local prompt file is a separate card; model, memory and related settings are split among several quieter controls. |
 | `settings-learning` | ● | ● | — | | | | P-Settings | — | Identity and memory controls use a small corner of a large overlay, with long muted explanations below short labels. |
 | `settings-jobs` | ● | ● | — | | | | P-Settings | F4 | Every limit has its own Save button; the global pause control sits in the same hierarchy as numerical defaults. |
@@ -175,7 +175,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `settings-web` | ● | ● | — | | | | P-Settings | — | Connection state, browser opt-in and paired-device actions share one card with a wide gap between label and control. |
 | `settings-safety` | ● | ● | — | | | | P-Settings | — | Related destinations are a compact button strip above a much longer set of quiet explanatory rows. |
 | `settings-confirmations` | ● | ● | — | | | | P-Settings | — | The dialog is mostly empty beneath two policy rows, leaving their muted explanatory text easy to miss. |
-| `settings-agent_access` | ● | ● | — | | | | P-Pages | — | The long suspended-grant warning competes with multiple tiny commands far to the right of each grant. |
+| `settings-agent_access` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | The long suspended-grant warning competes with multiple tiny commands far to the right of each grant. **After:** Left-aligned actions and a scoped suspension explanation. |
 | `settings-mods` | ● | ● | — | | | | P-Settings | — | Pending approval and disabled/error are small labels next to similar repeated actions; error detail is less prominent than its controls. |
 | `session` | — | — | ● | | | | P-Inspector | F2 | The title truncates before “redirects” on portrait, even with the question count and toolbar collapsed. |
 | `peek` | — | — | ● | | | | P-Inspector | F2 | Portrait ends at a partial Background shells row; landscape has room for only the newest update above the composer. |
@@ -282,34 +282,34 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | Browser settings and text size (DeviceSheet) | — | ○ | ○ | | | | P-Settings | F6 | Not pictured separately. |
 | Push activation | — | ○ | ○ | | | | P-Settings | F6 | Not pictured separately. |
 | Unpair confirmation | — | ○ | ○ | | | | P-Settings | F6 | Not pictured separately. |
-| Job model picker (list) | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Edit job | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Run history | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Discard job edits | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Run report | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Reassign owner | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Schedule paused during run | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Global pause | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Stopped run | ○ | ○ | ○ | | | | P-Pages | F4 | Not pictured separately. |
-| Tool options (options) | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Tool scope menu (scopes) | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Global tool confirmation (global-confirm) | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Compare workspaces | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Tool trace | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Tool creation | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Dry Dock resources | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Dry Dock add folder | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Live-write warning | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Empty Atlas inbox | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Failed Atlas read | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Memory preview and edit | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Dismissed log entries | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| New grant | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Revoke grant | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Undo group | ○ | ○ | ○ | | | | P-Pages | — | Not pictured separately. |
-| Tool editor unsaved changes (confirm) | ○ | — | — | | | | P-Pages | — | Not pictured separately. |
-| Tool sharing | ○ | — | — | | | | P-Pages | — | Not pictured separately. |
-| Tool source preview | ○ | — | — | | | | P-Pages | — | Not pictured separately. |
+| Job model picker (list) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | F4 | Not pictured separately. **After:** Named model picker, same custom IDs and thinking presets. |
+| Edit job | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | F4 | Not pictured separately. **After:** Existing schedules and drafts retained; status comes from the current row. |
+| Run history | ○ | ○ | ○ | ✓ | ✓ | ✓ native scene steps | P-Pages | F4 | Not pictured separately. **After:** History distinguishes completed runs from live output. |
+| Discard job edits | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | F4 | Not pictured separately. **After:** Keep editing before destructive Discard; draft guards retained. |
+| Run report | ○ | ○ | ○ | ✓ | ✓ | ✓ native scene steps | P-Pages | F4 | Not pictured separately. **After:** Open last report remains in expanded history. |
+| Reassign owner | ○ | ○ | ○ | ✓ | ✓ | ✓ native scene steps | P-Pages | F4 | Not pictured separately. **After:** Named controls, same owner-only command and stable original group. |
+| Schedule paused during run | ○ | ○ | ○ | ✓ | ✓ | ✓ native scene steps | P-Pages | F4 | Not pictured separately. **After:** Running and Paused shown together; Pause job does not interrupt the current step. |
+| Global pause | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | F4 | Not pictured separately. **After:** Host beside Pause all jobs / Resume all jobs; arguments remain global. |
+| Stopped run | ○ | ○ | ○ | ✓ | ✓ | ✓ native scene steps | P-Pages | F4 | Not pictured separately. **After:** The scheduler’s user-stop result is shown as Stopped without editing recurrence. |
+| Tool options (options) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Named trace menu and selected choice. |
+| Tool scope menu (scopes) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Status and harness choices behind Filters. |
+| Global tool confirmation (global-confirm) | ○ | ○ | ○ | ✓ | ✓ | — | P-Pages | — | Not pictured separately. **After:** Single question, impact text, then Cancel and specific change. |
+| Compare workspaces | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Comparison remains horizontal with distinct override state. |
+| Tool trace | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Selected tool details expose Trace and its resolution steps. |
+| Tool creation | ○ | ○ | ○ | ✓ | ✓ | ✓ web and native entry points | P-Pages | — | Not pictured separately. **After:** New… opens skill or Crew creation within the detail pane. |
+| Dry Dock resources | ○ | ○ | ○ | ✓ | ✓ | ✓ desktop and compact Lua tests | P-Pages | — | Not pictured separately. **After:** Neutral resource cards distinguish isolated and live mounts. |
+| Dry Dock add folder | ○ | ○ | ○ | ✓ | ✓ | ✓ desktop and compact Lua tests | P-Pages | — | Not pictured separately. **After:** Persistent alias, folder and branch labels with duplicate protection. |
+| Live-write warning | ○ | ○ | ○ | ✓ | ✓ | ✓ desktop and compact Lua tests | P-Pages | — | Not pictured separately. **After:** Shared Git data and direct symlink writes have distinct explanations. |
+| Empty Atlas inbox | ○ | ○ | ○ | ✓ | ✓ | — | P-Pages | — | Not pictured separately. **After:** Empty feedback only if the load did not fail. |
+| Failed Atlas read | ○ | ○ | ○ | ✓ | ✓ | — | P-Pages | — | Not pictured separately. **After:** Load error replaces the empty state, preserving supplied rows. |
+| Memory preview and edit | ○ | ○ | ○ | ✓ | ✓ | ✓ desktop and compact Lua tests | P-Pages | — | Not pictured separately. **After:** View, Lock and Save use explicit intent; masked-note guards preserved. |
+| Dismissed log entries | ○ | ○ | ○ | ✓ | ✓ | ✓ desktop and compact Lua tests | P-Pages | — | Not pictured separately. **After:** Dismissed entries have a distinct empty message. |
+| New grant | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Cancel precedes Grant until revoked. |
+| Revoke grant | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Revoke access is a danger action on its own grant. |
+| Undo group | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Undo group stays adjacent to the affected history group. |
+| Tool editor unsaved changes (confirm) | ○ | — | — | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Danger Discard, Keep editing and Save retain existing checks. |
+| Tool sharing | ○ | — | — | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Harness and project choices use kit selection and retain scope safeguards. |
+| Tool source preview | ○ | — | — | ✓ | ✓ | — | P-Pages | — | Not pictured separately. **After:** Single Preview/Source toggle next to Save. |
 | File context menu (file_menu) | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
 | Multi-selection menu (multi_menu) | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
 | Rename and collision | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |

@@ -593,6 +593,15 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		if p == PROFILE_DESKTOP {
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "address/project_name")].sem.label), "Harbor")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "modes/mode:sessions")].sem.label), "Session  3")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "address/monogram")].text), "HA")
+			assert(host_set_view(&h, "status", `{"session_project":0}`))
+			assert(host_set_view(&h, "tabs", `{"project_sessions":0,"project_jobs":0,"project_tools":0}`))
+			host_update(&h)
+			testing.expect_value(t, waveb_find(tr, "address/monogram"), 0)
+			for tc in ([][2]string{{"sessions", "Session"}, {"jobs", "Jobs"}, {"tools", "Tools"}}) {
+				row := waveb_find(tr, fmt.tprintf("modes/mode:%s", tc[0]))
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[row].sem.label), tc[1])
+			}
 		}
 		waveb_fire(t, &h, p, "mode:settings", "press", "", `"action":"set_left_tab"`, `"tab":"project_settings"`, `"keep_layout":true`)
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"project_settings"}`))

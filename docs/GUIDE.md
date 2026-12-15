@@ -58,6 +58,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
 - **The work column**, with project modes at its top: **Session · IDE · Jobs · Tools · Settings**.
+  Project initials appear only for a project, and mode counts appear only when nonzero.
   A quiet fill marks the project mode; an underline marks the active tab. Each project session
   has two independent tab strips. **Session** holds the agent, shells,
   browser pages, apps and Atlas views. **IDE** holds editors, Markdown previews and Changes

@@ -693,7 +693,7 @@ local function row(p, st, r, search)
 	local inline = r.kind == "switch" or r.kind == "stepper" or r.kind == "status" or ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders" or r.id == "atlas_model"
 	if p.compact and r.kind ~= "switch" then inline = false end
 	local highlighted = st.highlight == r.id and not r.id:match("_accounts$")
-	local jump = search and ui.intent("section", {id = sid, highlight = r.id, direct = p.start ~= nil}) or nil
+	local jump = search and ui.intent("section", {id = sid, highlight = r.id, direct = p.start ~= nil, inventory = p.inventory}) or nil
 	local head = N(ui.column, {key = "head", gap = 4, w = (inline or search) and "grow" or nil, on_press = jump},
 		N(ui.row, {key = "title", gap = 8, wrap = true},
 			ui.text{key = "label", setting_label(r), wrap = true},
@@ -847,13 +847,13 @@ local function section(p, sid, st)
 	local out = {}
 	if PURPOSE[sid] and not (sid == "harnesses" and st.highlight and st.highlight:match("_accounts$")) then out[1] = ui.text{key = "purpose", PURPOSE[sid], tone = "secondary", wrap = true} end
 	if COMPONENT[sid] then
-		local key = sid == "tools" and (p.alias or (p.inventory and "inventory")) or sid
+		local key = sid == "tools" and (p.alias or (p.compare and "inventory")) or sid
 		out[#out + 1] = ui.use("deckhand." .. COMPONENT[sid], {key = key, grow = 1})
 		return out
 	end
 	local links = {}
 	for _, page in ipairs(PAGES) do if page.parent == sid then
-		links[#links + 1] = k.button{key = "sub:" .. page.id, label = page.name, intent = "quiet", icon = "chevron_right", on_press = ui.intent("section", {id = page.id, direct = p.start ~= nil})}
+		links[#links + 1] = k.button{key = "sub:" .. page.id, label = page.name, intent = "quiet", icon = "chevron_right", on_press = ui.intent("section", {id = page.id, direct = p.start ~= nil, inventory = p.inventory})}
 	end end
 	if sid == "harnesses" then
 		out[#out + 1] = not st.highlight and N(ui.row, {key = "harness-summary", gap = 8, wrap = true, align = "center"},
@@ -901,7 +901,7 @@ end
 local function results(p, st)
 	local words, secs, rows = split(st.query), {}, {}
 	for _, s in ipairs(PAGES) do if matches(words, s.name, s.id, s.words or "") then
-		secs[#secs + 1] = k.button{key = "goto:" .. s.id, label = s.name, icon = s.icon, on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, preview = s.id == "instructions" and p.preview or nil})}
+		secs[#secs + 1] = k.button{key = "goto:" .. s.id, label = s.name, icon = s.icon, on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, inventory = p.inventory, preview = s.id == "instructions" and p.preview or nil})}
 	end end
 	for _, r in ipairs(p.items) do
 		if matches(words, r.label, setting_label(r), r.hint or "", r.keywords or "", r.card or "", PAGE[place(r)].name) then rows[#rows + 1] = row(p, st, r, true) end
@@ -922,8 +922,7 @@ end
 
 local function dialog(p, st, ctx)
 	local compact = ctx.profile == "compact"
-	p.inventory = ctx.placement == "inventory"
-	if p.inventory and not st.picked then p.start = "tools" end
+	if p.compare then p.start = "tools" end
 	-- Shared focus is still the Mac's. A browser can inspect Setup without
 	-- opening or dismissing the Mac user's in-progress choices.
 	if p.web and st.setup_preview then
@@ -950,15 +949,15 @@ local function dialog(p, st, ctx)
 			local active = not searching and (parent or sec) == s.id
 			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, icon = s.icon, w = "grow", min_h = compact and 44 or 32, pad = {4, 8}, radius = "radius.md",
 				label = s.name, active = active, bg = active and "sel" or nil, fg = "text",
-				on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, preview = s.id == "instructions" and p.preview or nil}),
+				on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, inventory = p.inventory, preview = s.id == "instructions" and p.preview or nil}),
 				s.id == "harnesses" and ui.tooltip{key = "tip", "Harnesses & Accounts"} or false}
 		end end
 	end
 	p.dirty = false
 	local body = list and rail or (searching and {results(p, st)} or section(p, sec, st))
-	local close = ui.intent("close", {inventory = p.inventory})
+	local close = ui.intent("close", {inventory = p.inventory, compare = p.compare})
 	local editing = not searching and sec == "harnesses" and account_form(st, p.reply).id
-	local back = ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil, inventory = p.inventory})
+	local back = ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil, inventory = p.inventory, compare = p.compare})
 	if editing then back = ui.intent("account")
 	elseif not searching and st.edit then back = ui.intent("edit")
 	elseif not searching and st.limits then back = ui.intent("limits")
@@ -984,6 +983,12 @@ local function dialog(p, st, ctx)
 		ui.row{key = "footer", pad = {8, 16}, align = "center", gap = 8,
 			ui.text{key = "origin", "Return to " .. p.origin, tone = "secondary", w = "grow", clip = true},
 			k.button{key = "done", label = "Done", on_press = close}}}
+end
+
+local function close_settings(st, a)
+	st.picked, st.query, st.draft, st.account, st.folders = false, "", {}, nil, false
+	if a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true})) end
+	if not a.compare then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 end
 
 return ui.component{
@@ -1028,7 +1033,9 @@ return ui.component{
 			menus = {{title = "Keyboard shortcuts", items = keys}}
 		end
 		if target == "skills" or target == "crew" or target == "edit_ui" then start = target end
-		return {preview = (status.allowed or {}).instruction_plan ~= false and ((t.project or {}).id or 0), start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
+		local inventory = status.left_tab == "inventory"
+		return {inventory = inventory, compare = inventory and ((status.focus_widget or "") == "" or status.focus_widget == "atlas"),
+			preview = (status.allowed or {}).instruction_plan ~= false and ((t.project or {}).id or 0), start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
 			memory = (s.safety or {}).atlas_learns, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			check = w.last_result and w.last_result.command == "mod_check" and w.last_result,
@@ -1094,6 +1101,7 @@ return ui.component{
 			st.section, st.query, st.picked, st.highlight, st.model, st.folders = a.id, "", true, a.highlight, nil, false
 			-- A local link without an explicit direct flag also leaves a qualified focus.
 			if a.direct ~= false then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
+			if a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true})) end
 			if a.preview then deck.actions.dispatch(deck.act("instruction_plan", {project_id = a.preview})) end
 		end,
 		add_machine = function(st, a)
@@ -1121,14 +1129,10 @@ return ui.component{
 			end
 			if st.model == a.id then st.model = nil else st.model = a.id end
 		end,
-		close = function(st, a)
-			if a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true})); return end
-			st.picked, st.query, st.draft, st.account, st.folders = false, "", {}, nil, false
-			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
-		end,
+		close = close_settings,
 		back = function(st, a)
 			if st.query ~= "" then st.query = ""
-			elseif a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true}))
+			elseif a.inventory then close_settings(st, a)
 			elseif a.parent or (a.compact and (st.picked or a.direct)) then
 				st.picked, st.section, st.highlight, st.model = a.parent ~= nil, a.parent or st.section, nil, nil
 				if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end

@@ -240,7 +240,6 @@ return ui.component{
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			welcome = welcome,
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or nil),
-			inventory = tab == "inventory" and (fw == "" or fw == "atlas"),
 			settings = tab == "inventory" or fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
@@ -289,7 +288,7 @@ return ui.component{
 			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", rails(p)},
 			not p.left and ui.use("deckhand.bridge", {key = "session_keys"}) or nil,
 			ui.slot("workspace.overlay", {key = "overlay"}),
-			p.settings and ui.use("deckhand.settings", {key = p.inventory and "inventory" or "settings"}) or nil,
+			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p),
 			p.sheet and ui.dialog{key = "inspector_sheet", label = "Inspector", placement = "end", modal = true, bg = "bg_overlay",
@@ -308,7 +307,7 @@ return ui.component{
 				not p.global and not p.welcome and ui.slot("workspace.inspector", {key = "inspector"}) or false,
 				ui.slot("workspace.overlay", {key = "overlay"}),
 			},
-			p.settings and ui.use("deckhand.settings", {key = p.inventory and "inventory" or "settings"}) or nil,
+			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p, true),
 			approvals(p, true))

@@ -98,7 +98,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   process state. The Mac shows **Output unavailable** in place of the terminal. Choose
   **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
   In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
-  The Bridge shrinks with the window. Drag its divider to set your preferred maximum width.
+  The Bridge keeps its usual share of a standard window and shrinks in smaller ones.
+  Drag its divider to set your preferred maximum width.
   When space is tight, **New…** and **Atlas** show just their icons. On the Mac, look for
   **Search** (⌘K) in **Bridge actions** (the **…** button) beside the window controls.
   **Applied settings** beside the machine name shows the active tab’s configuration.

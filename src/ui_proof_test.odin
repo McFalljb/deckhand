@@ -86,7 +86,9 @@ proof_state :: proc(settings_open := false) -> core.State {
 	a := context.temp_allocator
 	s: core.State
 	s.version = 41
-	s.layout.left_open, s.layout.right_open = true, true // as State's own default (core/state.odin)
+	// Mirror State's defaults: a zero width requests the tight Bridge without Quick switch.
+	s.layout.left_open, s.layout.right_open = true, true
+	s.layout.left_width, s.layout.right_width = core.LEFT_WIDTH_DEFAULT, core.RIGHT_WIDTH_DEFAULT
 	s.projects = make([dynamic]core.Project, a)
 	append(&s.projects, core.Project{id = 1, label = "deckhand", name = "deckhand", cwd = "/tmp/deckhand"})
 	s.selected_project = 1
@@ -4128,13 +4130,12 @@ bridge_short_rail :: proc(t: ^testing.T) {
 	dir := proof_data_dir("short-rail")
 	defer proof_rm(dir)
 	s := proof_state()
-	s.layout.left_width = core.LEFT_WIDTH_DEFAULT
 	clear(&s.pending_confirmations)
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
 	previous := f32(core.LEFT_WIDTH_DEFAULT)
-	for size in ([][2]f32{{1920, 1080}, {1440, 900}, {1280, 800}, {1024, 700}, {900, 600}, {800, 520}, {800, 480}}) {
+	for size in ([][2]f32{{1920, 1080}, {1440, 900}, {1400, 860}, {1280, 800}, {1024, 700}, {900, 600}, {800, 520}, {800, 480}}) {
 		if uilua.host_set_width(&b.host, int(size.x), int(size.y)) do uilua.host_update(&b.host)
 		for _ in 0 ..< 2 do proof_frame(t, &b, "short rail", width = size.x, height = size.y)
 		tree := ui_bridge_tree(&b)
@@ -4144,6 +4145,11 @@ bridge_short_rail :: proc(t: ^testing.T) {
 		testing.expectf(t, list.w > rail.w/2 && list.y >= rail.y && list.y + list.w <= rail.y + rail.w, "visible sessions %v dominate %v", list, rail)
 		testing.expectf(t, rail.z >= core.LEFT_MIN - 0.5 && rail.z <= previous + 0.5, "Bridge shrinks with the window: %v", rail)
 		previous = rail.z
+		if size.x == 1400 {
+			// A responsive Bridge must preserve the default window's Study 06 proportions.
+			work, _ := proof_box(&b, proof_id(tree, "work"))
+			testing.expectf(t, abs(rail.z - 261) < 0.5 && abs(work.z - 854) < 0.5, "default Bridge %v and workspace %v", rail, work)
+		}
 		header := proof_find(tree, "header", proof_find(tree, "deckhand.bridge"))
 		for key in ([]string{"search", "open:bell", "more", "hide_rail"}) {
 			if key == "search" && size.x < 1200 do continue

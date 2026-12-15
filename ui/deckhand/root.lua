@@ -144,14 +144,17 @@ end
 local function rails(p)
 	-- The outer split always reserves the same share for the navigator. Only
 	-- the inner split divides the remaining space with the Inspector.
-	-- Left weight is also its preferred maximum, in logical points. The
-	-- split shrinks proportionally below the reference desktop width.
-	local left_weight = math.max(200, p.left_width)
+	-- Preserve Study 06's reference split (260 of 1396 at the default).
+	-- Scale both outer weights alike so the first also gives the preferred
+	-- maximum in logical points, without changing the Inspector's share.
+	local preferred = math.max(200, p.left_width)
+	local left_weight = math.max(200, preferred - 40)
 	local right_weight = math.max(240, 281.5 + p.right_width - 320)
-	local rest = p.left and 1440 - left_weight or 1440
+	local rest = p.left and 1396 - left_weight or 1396
+	local outer_rest = rest * preferred / left_weight
 	local inspect = not p.global and not p.welcome
 	local right = inspect and not p.overlay_rails and (p.right or p.inspect)
-	local body = ui.column{key = "work", grow = right and rest - right_weight or rest, h = p.mac and (p.left or right) and "100%" or nil, min_w = 480, bg = "bg_app",
+	local body = ui.column{key = "work", grow = right and rest - right_weight or outer_rest, h = p.mac and (p.left or right) and "100%" or nil, min_w = 480, bg = "bg_app",
 		ui.use("deckhand.update_bar", {key = "update_bar"}),
 		ui.use("deckhand.handoff", {key = "handoff"}),
 		not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
@@ -167,7 +170,7 @@ local function rails(p)
 		},
 	}
 	if right then
-		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, h = p.mac and p.left and "100%" or nil, min_w = 720, body,
+		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = outer_rest, h = p.mac and p.left and "100%" or nil, min_w = 720, body,
 			on_change = p.mac and ui.intent("resize", {side = "right", width = p.right_width}) or nil,
 			on_toggle = p.mac and deck.act("set_layout", {right_width = 320}) or nil,
 			ui.slot("workspace.inspector", {key = "inspector", grow = right_weight, min_w = 240, bg = "bg_sidebar",
@@ -177,7 +180,7 @@ local function rails(p)
 	return ui.split{key = "rail:left", ratio_key = "rail:left", grow = 1,
 		on_change = p.mac and ui.intent("resize", {side = "left", width = p.left_width}) or nil,
 		on_toggle = p.mac and deck.act("set_layout", {left_width = 300}) or nil,
-		ui.slot("workspace.navigator", {key = "navigator", grow = left_weight, min_w = 200, h = p.mac and "100%" or nil, bg = "bg_sidebar",
+		ui.slot("workspace.navigator", {key = "navigator", grow = preferred, min_w = 200, h = p.mac and "100%" or nil, bg = "bg_sidebar",
 			on_drop = p.mac and ui.intent("rail_drop", {accept_files = true, folders_only = true}) or nil,
 			fallback = ui.text{"No navigator", tone = "muted"}}), body}
 end

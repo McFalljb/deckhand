@@ -38,7 +38,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `answer.lua` | ● | ● | ● | | | | P-Launch | F2 | Answer choices are short, left-sized buttons on Mac versus full-width rows on web. Phone repeats host guidance. |
 | `atlas.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Inbox repeats the same strong Review change fill on every proposal; Memory switches to a dense strip of tiny filters. **After:** Neutral review actions; collapsible Memory filters and summary-first history. |
 | `bridge.lua` | ● | ● | ● | ✓ | ✓ | ✓ desktop, phone previews; integration pending | P-Desk | F5 | Four counters form a vertical stack between New and search on phone; on web the counters split over two rows. **After:** A fixed Fleet summary with Next replaces the counter stack. Bridge actions collect utilities at narrow widths. |
-| `changes.lua` | ● | ● | ○ | | | | P-IDE | — | Changes toolbar spans Explorer and editor. Branch, filters, file actions and commit consume most of the upper workspace. |
+| `changes.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web previews and Changes scene | P-IDE | — | Changes toolbar spans Explorer and editor. Branch, filters, file actions and commit consume most of the upper workspace. **After:** The branch, change groups, file actions and draft now stay under the active diff tab. Session and IDE have independent selections. Inspector now names the selected cart.ts. |
 | `chats.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | One result leaves an isolated Open and ellipsis far from its name; the bottom path competes with New chat. **After:** Simplified single-harness lists; open or resume beside harness, named menus and separate chat launch. |
 | `deck.lua` | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Open-session overview without a selected canvas not pictured. Compare the card grouping with the filtered Bridge. **After:** Cards group by attention and activity; actions name the session and share the Bridge menu. |
 | `dry_dock_create.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | The project list and empty dock pane dwarf the footer. In the short web window the footer is outside the initial view. **After:** One-session explanation, scrollable folder setup and review, persistent actions; compact host handoff. |
@@ -47,7 +47,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `edit_ui.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | The long provider list repeats small adjacent source and copy actions; similarly prefixed names scan alike. **After:** One expanded component shows source, copy and restore controls. |
 | `fleet.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | F5 | Machine rows and items requiring attention share the same narrow dialog; status, Reconnect and Open crowd the right edge. **After:** Status beside session count; Open and Reconnect no longer compete. |
 | `handoff.lua` | ● | ○ | ○ | ✓ | ✓ | ✓ native preview | P-Inspector | F3 | The native takeover notice runs above the normal title, while the offline example retains active-looking session controls. **After:** Names the viewing device and explains that drafts stay local. |
-| `ide.lua` | ● | ● | ○ | | | | P-IDE | — | Filename and Save controls repeat above the web buffer; the 1024px editor needs a horizontal scrollbar. |
+| `ide.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web previews | P-IDE | — | Filename and Save controls repeat above the web buffer; the 1024px editor needs a horizontal scrollbar. **After:** The document tab names the file, the live buffer owns Find and Save, and narrow desktop layouts can tuck Explorer away. |
 | `inspector.lua` | ● | ● | ● | ✓ | ✓ | ✓ native proof, web and phone previews | P-Inspector | F2 F3 F4 | The shell Inspector still leads with pi. Job Stop uses the accent fill and pause bars; separate Pause is quieter. **After:** Pinned tab details separate activity from process state. Elided panel text keeps folds inside the rail. Job controls belong to P-Pages. |
 | `instructions.lua` | ● | ● | ○ | ✓ N/W/P | ✓ N/W/P | ✓ N/W/P | P-Settings | — | Files, harness additions and delivery preview use several heading levels above the fold. The web view shows repeated Edit here affordances below host guidance. → File scope and harness choices lead to a delivery preview; web shows one host note. |
 | `job_sheet.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native and web previews; scene rerun pending | P-Pages | F4 | New job shows owner, schedule presets, cron field and model before the actual steps. Instructions start at the scroll boundary. **After:** Name and steps first; custom cron disclosed on demand. Existing jobs show current state. |
@@ -80,25 +80,25 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 
 | File or surface | Native | Web | Phone | Inspected | Improved | Verified | Owner | Audit | BEFORE observation / evidence |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|---|---|---|
-| `app/App.tsx` | — | ● | ● | | | | Foundation | — | Reconnecting overlaps the session title. The floating browser button covers part of Take Back in portrait. |
+| `app/App.tsx` | — | ● | ● | ✓ | ✓ | ✓ web, phone previews | Foundation | — | Reconnecting overlaps the session title. The floating browser button covers part of Take Back in portrait. **After:** Reconnect reserves a status row and makes stale controls inert. Handoff controls belong to the phone lane. |
 | `app/atlas_wire.gen.ts` | — | ○ | ○ | | | | Foundation | — | Generated definitions; no independent visual surface. |
 | `app/ctx.ts` | — | ● | ● | | | | Foundation | — | Shared overlay state; see handoff. No separate visual attribution. |
-| `app/icons.tsx` | — | ● | ● | | | | Foundation | — | The browser glyph floats over the lower-left edge of the reduced landscape composer. |
+| `app/icons.tsx` | — | ● | ● | ✓ | ✓ | ✓ web, phone previews | Foundation | — | The browser glyph floats over the lower-left edge of the reduced landscape composer. **After:** Dedicated execution, recurrence, deletion, offline and navigation marks; Skipper uses one tint. Phone button placement is separate. |
 | `app/nav.ts` | — | ○ | ○ | ✓ | No change needed | ✓ web tests | P-Desk | — | Notification routing is not established by a still image. **After:** No route change needed. Web tests verify notification destinations wait for control and are consumed once. |
 | `app/Term.tsx` | — | ● | ● | ✓ | ✓ capture fixture | ✓ web, phone previews | P-Desk | — | Portrait cuts the right side of long terminal lines; the reduced landscape keyboard leaves almost no output visible. **After:** Capture link now acknowledges measured grid resizes so long lines wrap; no change to Term.tsx. Landscape keyboard height remains constrained. |
-| `uitree/doc.ts` | — | ● | ○ | | | | P-IDE | — | The refused edit leaves the typed line in place; a long inline error competes with the editor toolbar. |
+| `uitree/doc.ts` | — | ● | ○ | ✓ | ✓ | ✓ web tests and failed-edit preview | P-IDE | — | The refused edit leaves the typed line in place; a long inline error competes with the editor toolbar. **After:** The buffer retains refused input; its renderer wraps and announces the bounded inline failure. No document protocol change. |
 | `uitree/Host.tsx` | — | ● | ● | ✓ | ✓ | ✓ web and phone previews | P-Inspector | F1 F3 | In phone handoff the page button overlaps the banner action. Narrow session names are cut even before the question count. **After:** The session name wraps and the device button clears Take Back. |
 | `uitree/inspector.ts` | — | — | ● | ✓ | ✓ | ✓ phone tests | P-Inspector | F2 | The waiting Reviewer contributes to “2 running” beside a working Researcher. **After:** Counts only confirmed activity; waiting overrides working. |
-| `uitree/InspectUI.tsx` | — | ● | ○ | | | | P-IDE | — | The comment destination and review controls cover the normal navigation heading. |
-| `uitree/markdown.ts` | — | ○ | ○ | | | | P-IDE | — | No independent markdown preview in this matrix. |
+| `uitree/InspectUI.tsx` | — | ● | ○ | ✓ | ✓ | ✓ web previews and tests | P-IDE | — | The comment destination and review controls cover the normal navigation heading. **After:** Destination, review, send and exit occupy a separate strip; a long target no longer displaces navigation. |
+| `uitree/markdown.ts` | — | ○ | ○ | ✓ | Renderer only | ✓ web tests | P-IDE | — | No independent markdown preview in this matrix. **After:** The existing Markdown parser and link policy remain intact; source and preview share one tab label. |
 | `uitree/PhoneInspector.tsx` | — | — | ● | ✓ | ✓ | ✓ phone previews and tests | P-Inspector | F1 F2 | Reviewer offers Pause and Stop…; the running shell shows an empty output bar. Worker detail says Working for a waiting reviewer. **After:** Worker controls reflect capabilities; the shell links to terminal output. |
-| `uitree/Renderer.tsx` | — | ● | ● | | | | Foundation | — | At 1024×700 the launch footer and Dry Dock confirmation are below the first visible dialog area. |
-| `uitree/store.ts` | — | ● | ● | | | | Foundation | — | Tree state only. Reconnect keeps the last good tree, but its controls still look available. |
-| `uitree/Surfaces.tsx` | — | ● | ● | | | | Foundation | — | Long terminal lines crop on the phone; compare the separate editor scrollbar on desktop. |
-| `uitree/tokens.ts` | — | ● | ● | | | | Foundation | — | Warm terminal colors change on phone but the Inspector and composer keep the blue Study 06 treatment. |
-| `uitree/types.ts` | — | ● | ● | | | | Foundation | — | Wire types; no independent visual attribution. |
-| `uitree/uitree.css` | — | ● | ● | | | | Foundation | — | In session-tools the New tab label crosses other tab text in both orientations. |
-| `uitree/WebEditor.tsx` | — | ● | ○ | | | | P-IDE | — | Keep open, Outline and Save sit above a second editor title, Find and Save. |
+| `uitree/Renderer.tsx` | — | ● | ● | ✓ | ✓ | ✓ web, phone previews and tests | Foundation | — | At 1024×700 the launch footer and Dry Dock confirmation are below the first visible dialog area. **After:** Constrained scroll bodies leave footers available; focus enters and returns from menus and dialogs, including edge sheets. |
+| `uitree/store.ts` | — | ● | ● | ✓ | ✓ | ✓ web, phone previews and tests | Foundation | — | Tree state only. Reconnect keeps the last good tree, but its controls still look available. **After:** The subscription follows width-class changes; the reconnect shell disables interaction without losing the tree. |
+| `uitree/Surfaces.tsx` | — | ● | ● | ✓ | ✓ | ✓ web, phone previews | Foundation | — | Long terminal lines crop on the phone; compare the separate editor scrollbar on desktop. **After:** Oversized grids can pan to the caret without resizing the host buffer; tabbed editors omit the second title. |
+| `uitree/tokens.ts` | — | ● | ● | ✓ | ✓ | ✓ web, phone previews | Foundation | — | Warm terminal colors change on phone but the Inspector and composer keep the blue Study 06 treatment. **After:** All eight appearances reach the outer shell and composer, not only the inner tree. |
+| `uitree/types.ts` | — | ● | ● | ✓ | ✓ | ✓ web tests and wire vectors | Foundation | — | Wire types; no independent visual attribution. **After:** Elision and trailing sheet flags cross the same named wire contract. |
+| `uitree/uitree.css` | — | ● | ● | ✓ | ✓ | ✓ web, phone previews | Foundation | — | In session-tools the New tab label crosses other tab text in both orientations. **After:** Constrained panes, compact controls, focus rings, menu layering and scrollable dialog bodies use shared theme variables. |
+| `uitree/WebEditor.tsx` | — | ● | ○ | ✓ | ✓ | ✓ web previews and tests | P-IDE | — | Keep open, Outline and Save sit above a second editor title, Find and Save. **After:** One Save, one title, responsive code wrapping with a manual override, and a bounded alert for refused edits. |
 
 ## Captured screens, dialogs and states · manifest keys
 
@@ -118,11 +118,11 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `inspector-shell` | ● | ● | — | ✓ | ✓ | ✓ native and web previews; sheet in web | P-Inspector | F3 | The selected shell is obvious in the strip but the Inspector still identifies pi without saying this is session context. **After:** Names the shell and labels shared content as session panels. |
 | `inspector-crew` | ● | ● | — | ✓ | ✓ | ✓ native and web previews; sheet in web | P-Inspector | F2 | Five workers with very different statuses share the same rows of pause, stop and reply controls. Status is quieter than the name. **After:** Five compact task and status rows; select one to see its controls. |
 | `answer` | ● | ● | — | | | | P-Launch | F2 | Disabled Submit retains a primary fill on native. In the light theme its emphasis rivals the available answers. |
-| `inspect-ui` | ● | ● | — | | | | P-IDE | — | The small review toolbar occupies the existing title-bar space. On Mac the traffic-light area crowds the destination text. |
-| `context-menu` | ● | ● | — | | | | P-IDE | — | Web places the session menu against the window’s upper-left corner rather than alongside the selected row; Mac opens it below the row. |
-| `tab-menu` | ● | ● | — | | | | P-IDE | — | Split and Move actions are adjacent to the muted unavailable choices, with Close immediately below. |
+| `inspect-ui` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-IDE | — | The small review toolbar occupies the existing title-bar space. On Mac the traffic-light area crowds the destination text. **After:** A reserved review strip clears the native window controls and does not cover the desk header. |
+| `context-menu` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-IDE | — | Web places the session menu against the window’s upper-left corner rather than alongside the selected row; Mac opens it below the row. **After:** The selected session anchors the menu. The fixture now checks that it opened session actions, not navigator overflow. |
+| `tab-menu` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-IDE | — | Split and Move actions are adjacent to the muted unavailable choices, with Close immediately below. **After:** Group dividers separate split, move and close. Disabled commands include their reason. |
 | `update-bar` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | — | The available version and update actions are far apart on the extra strip, with a second machine/status row directly underneath. **After:** Version and actions are grouped; skip names the version scope and later remains separate. |
-| `large-text` | ● | ● | — | | | | Foundation | F5 | The native filter strip drops more of its trailing controls; larger browser terminal text clips mid-word at 1024. |
+| `large-text` | ● | ● | — | ✓ | ✓ | ✓ native Large, web 130%/150% stress | Foundation | F5 | The native filter strip drops more of its trailing controls; larger browser terminal text clips mid-word at 1024. **After:** Text-adjusted breakpoints leave room for navigation and code; oversized grids can pan horizontally on web. |
 | `dry-docks` | ● | ● | — | | | | P-Pages | — | Teal summary and selected dock share the same fill. The empty folder count sits well away in the detail rail. |
 | `tools` | ● | ● | — | ✓ | ✓ | ✓ native, web previews; compact via project tabs | P-Pages | — | The matrix uses tiny centered dashes over a large blank area, while the summary above it uses strong blue. **After:** Enabled totals with wrapped counts by kind, no dash matrix or blue summary. |
 | `jobs` | ● | ● | — | ✓ | ✓ | ✓ native, web previews; compact via project tabs | P-Pages | F4 | Running and Paused appear at opposite ends from their job names. Pause all sits alone at the very bottom. **After:** Neutral metrics, host-scoped Pause all jobs and name-adjacent state badges. |
@@ -131,9 +131,9 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `project-jobs` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | F4 | Run now, Enable, Edit, Open note, Reassign and Delete share a dense inline row on Mac. Web wraps controls under the row. **After:** Run actions stay visible; expand the job name for history and management. |
 | `project-settings` | ● | ● | — | ✓ N/W/P | ✓ N/W/P | ✓ N/W/P | P-Settings | F8 | A prominent blue banner precedes repeated default rows whose Edit controls do not themselves show shared versus local scope. → Shared defaults and local exceptions are named; the summary no longer looks selected. |
 | `project-tools` | ● | ● | — | ✓ | ✓ | ✓ native, web, compact previews | P-Pages | — | Mode bar, scope, category, harness and status filters occupy several levels before the first tool detail. **After:** Project context above list and detail; harness filters disclosed on demand. |
-| `ide` | ● | ● | — | | | | P-IDE | — | The project title, Preview tab, filename and editor toolbar create four lines of chrome before the code. |
-| `changes` | ● | ● | — | | | | P-IDE | — | The active Changes tab still says No file selected in the Document Inspector despite the highlighted cart.ts row. |
-| `loading` | ● | ● | — | | | | P-IDE | — | Checking changes is a short line above the list. Web also shows Loading diff in the otherwise blank editor. |
+| `ide` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-IDE | — | The project title, Preview tab, filename and editor toolbar create four lines of chrome before the code. **After:** The document tab names the file, the live buffer owns Find and Save, and narrow desktop layouts can tuck Explorer away. |
+| `changes` | ● | ● | — | ✓ | ✓ | ✓ native, web previews and Changes scene | P-IDE | — | The active Changes tab still says No file selected in the Document Inspector despite the highlighted cart.ts row. **After:** The branch, change groups, file actions and draft now stay under the active diff tab. Session and IDE have independent selections. Inspector now names the selected cart.ts. |
+| `loading` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-IDE | — | Checking changes is a short line above the list. Web also shows Loading diff in the otherwise blank editor. **After:** Refresh keeps existing files; web announces the loading diff once instead of adding a duplicate status above it. |
 | `new` | ● | ● | — | ✓ | ✓ | ✓ | P-Launch | F8 | New session in Harbor and New session in… are consecutive choices, without a machine in the shortcut label. **After:** Shortcut shows its machine; Choose a project… distinguishes the chooser. |
 | `launch-flags` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | F8 | Flags are below the start action and below the persistent project setup choice. At 700px web height the bottom rail is cropped. **After:** Flags precede Cancel and the named start button. Idle flags no longer intercept desk clicks. |
 | `picker` | ● | ● | — | ✓ | ✓ Web, phone; final native pending | ✓ layout | P-Launch | F8 | Two Harbor destinations; the Start label does not identify the machine. Eight account names wrap underneath it. **After:** Machine in same-name rows and Start; separate setup action. Paths request measured middle elision via kit.list_row. |
@@ -185,7 +185,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `questions` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | F2 | The panel says At your Mac twice in portrait. In landscape the initial viewport shows Needs you, but not the question. **After:** One host hint; the first question is visible even in landscape. |
 | `navigator` | — | — | ● | ✓ | ✓ | ✓ phone preview; shell pending | P-Desk | F5 | Attention counters stack above the horizontal session list. In landscape only part of the drawer fits above the composer. **After:** Portrait shows stacked rows with machine and project metadata, a short summary and named actions. Landscape still scrolls above the composer. |
 | `session-tools` | — | — | ● | ✓ | ✓ | ✓ phone preview; shell pending | P-Desk | F3 | The New tab text runs into the first tab labels in both orientations. The navigation and filters appear above the tools. **After:** New tab has its own action row. Residual Bridge controls in this drawer depend on phone shell integration. |
-| `disconnected` | — | ● | ● | | | | Foundation | — | The reconnect pill overlaps the session/project title rather than reserving its own space. |
+| `disconnected` | — | ● | ● | ✓ | ✓ | ✓ web and phone, both orientations | Foundation | — | The reconnect pill overlaps the session/project title rather than reserving its own space. **After:** The reconnect status owns its own strip and the retained tree is inert until reconnection. |
 | `shell-detail` | — | — | ● | ✓ | ✓ | ✓ phone previews and tests | P-Inspector | F1 | Running is followed by a blank shaded strip, with neither output nor an empty-state label. **After:** Explains unavailable output and offers Open shell. |
 | `keyboard` | — | — | ● | ✓ | ✓ | ✓ phone previews | P-Inspector | — | After the landscape resize the terminal almost disappears; the floating browser control overlaps the input’s leading edge. **After:** Landscape places keys beside the composer and frees space for terminal lines. |
 
@@ -310,28 +310,28 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | Tool editor unsaved changes (confirm) | ○ | — | — | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Danger Discard, Keep editing and Save retain existing checks. |
 | Tool sharing | ○ | — | — | ✓ | ✓ | ✓ Lua tests | P-Pages | — | Not pictured separately. **After:** Harness and project choices use kit selection and retain scope safeguards. |
 | Tool source preview | ○ | — | — | ✓ | ✓ | — | P-Pages | — | Not pictured separately. **After:** Single Preview/Source toggle next to Save. |
-| File context menu (file_menu) | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Multi-selection menu (multi_menu) | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Rename and collision | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Move or copy failure | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Confirm Trash | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Diff staged | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Diff committed | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Discard hunk | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Editor find and replace | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Markdown source and preview | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Inspect comment draft | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Inspect review queue | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Dirty preview kept open | ○ | ○ | ○ | | | | P-IDE | — | Not pictured separately. |
-| Editor native context menu | ○ | — | — | | | | P-IDE | — | Not pictured separately. |
-| Terminal link context menu | ○ | — | — | | | | P-IDE | — | Not pictured separately. |
-| macOS application menu bar | ○ | — | — | | | | P-IDE | — | Not pictured separately. |
+| File context menu (file_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ native menus scene; Lua tests | P-IDE | — | Not pictured separately. **After:** Grouped open, create, clipboard, path and destructive actions keep their target. |
+| Multi-selection menu (multi_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ native files scene and Lua tests | P-IDE | — | Not pictured separately. **After:** Clipboard actions show shortcuts, project-only operations explain refusals, and Trash names the item count. |
+| Rename and collision | ○ | ○ | ○ | ✓ | ✓ | ✓ native files scene; Lua tests | P-IDE | — | Not pictured separately. **After:** Validation errors sit below the full form rather than wrapping between Create and Cancel; input and focus survive. |
+| Move or copy failure | ○ | ○ | ○ | ✓ | ✓ | ✓ native unit and files-nested scene | P-IDE | — | Not pictured separately. **After:** Queued operations now reach the core instead of rejecting their own copy. Verified a vanished source, cancelling a Finder batch, then copying both files without moving either. |
+| Confirm Trash | ○ | ○ | ○ | ✓ | ✓ | ✓ native files scene; Lua tests | P-IDE | — | Not pictured separately. **After:** The destructive menu item is last. The file-specific confirmation and guarded undo remain separate. |
+| Diff staged | ○ | ○ | ○ | ✓ | ✓ | ✓ native changes scene; Lua tests | P-IDE | — | Not pictured separately. **After:** Stage and unstage refer to the listed path and scope; staging makes the commit draft available. |
+| Diff committed | ○ | ○ | ○ | ✓ | ✓ | ✓ native changes scene; Lua tests | P-IDE | — | Not pictured separately. **After:** Committed files omit mutation actions; navigation and the selected path stay together. |
+| Discard hunk | ○ | ○ | ○ | ✓ | File controls only | ✓ native changes scene; Lua tests | P-IDE | — | Not pictured separately. **After:** File discard requires the named inline confirmation before the host prompt; native hunk commands are unchanged. |
+| Editor find and replace | ○ | ○ | ○ | ✓ | ✓ | ✓ native editor scene; web tests | P-IDE | — | Not pictured separately. **After:** Find and Save stay with the live editor; native Replace is unchanged. |
+| Markdown source and preview | ○ | ○ | ○ | ✓ | ✓ | ✓ native markdown scene; web tests | P-IDE | — | Not pictured separately. **After:** A single tab names source and preview, with an explicit Source toggle. |
+| Inspect comment draft | ○ | ○ | ○ | ✓ | ✓ | ✓ web tests | P-IDE | — | Not pictured separately. **After:** The reserved destination bar keeps routing visible while inspecting; comment drafting remains local. |
+| Inspect review queue | ○ | ○ | ○ | ✓ | ✓ | ✓ web tests | P-IDE | — | Not pictured separately. **After:** Review and Send now have dedicated space and retain the pinned destination. |
+| Dirty preview kept open | ○ | ○ | ○ | ✓ | ✓ | ✓ native files scene; web tests | P-IDE | — | Not pictured separately. **After:** Keep open lives beside the document tab, separate from saving the current buffer. |
+| Editor native context menu | ○ | — | — | ✓ | ✓ | ✓ native menus scene | P-IDE | — | Not pictured separately. **After:** The native editor retains its own editing commands; shared palette updates apply to the surface. |
+| Terminal link context menu | ○ | — | — | ✓ | ✓ | ✓ native link menu units | P-IDE | — | Not pictured separately. **After:** The native link menu retains URL and file actions and uses the updated palette. |
+| macOS application menu bar | ○ | — | — | ✓ | Reviewed | ✓ native menu scene | P-IDE | — | Not pictured separately. **After:** System menu and shortcuts retained; no AppKit menu replacement. |
 | Protected confirmation (approval) | ○ | ○ | ○ | | | | Foundation | — | Not pictured separately. |
-| Hover | ○ | ○ | ○ | | | | Foundation | — | Not pictured separately. |
-| Pressed | ○ | ○ | ○ | | | | Foundation | — | Not pictured separately. |
-| Keyboard focus | ○ | ○ | ○ | | | | Foundation | — | Not pictured separately. |
-| Disabled | ○ | ○ | ○ | | | | Foundation | — | Not pictured separately. |
-| Reduced motion | ○ | ○ | ○ | | | | Foundation | — | Not pictured separately. |
+| Hover | ○ | ○ | ○ | ✓ | ✓ | ✓ native control-state unit; web renderer checks | Foundation | — | Not pictured separately. **After:** The local wash preserves selection; focus and hover expose the full shortened label. |
+| Pressed | ○ | ○ | ○ | ✓ | ✓ | ✓ native control-state unit; web renderer checks | Foundation | — | Not pictured separately. **After:** Pressed ink is immediate and independent of the selection cue. |
+| Keyboard focus | ○ | ○ | ○ | ✓ | ✓ | ✓ native and web tests | Foundation | — | Not pictured separately. **After:** Menu and dialog focus entry and return are separate from selection. Per-control native VoiceOver is not implemented. |
+| Disabled | ○ | ○ | ○ | ✓ | ✓ | ✓ native and web tests | Foundation | — | Not pictured separately. **After:** Disabled controls ignore activation and use neutral ink; menu reasons remain readable. |
+| Reduced motion | ○ | ○ | ○ | ✓ | ✓ | ✓ native control-state unit; web renderer checks | Foundation | — | Not pictured separately. **After:** Window settings and browser preference suppress transitions, including sheet entry. |
 | Pair host | — | ○ | ○ | | | | Foundation | — | Not pictured separately. |
 | Away and takeover | — | ○ | ○ | | | | Foundation | — | Not pictured separately. |
 | Initial connection | — | ○ | ○ | | | | Foundation | — | Not pictured separately. |
@@ -348,5 +348,5 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | Copy sheet | — | ○ | ○ | | | | Foundation | — | Not pictured separately. |
 | Select terminal text sheet | — | ○ | ○ | | | | Foundation | — | Not pictured separately. |
 | Read-only terminal mirror | — | ○ | ○ | | | | Foundation | — | Not pictured separately. |
-| Document conflict and comparison | — | ○ | ○ | | | | Foundation | — | Not pictured separately. |
+| Document conflict and comparison | — | ○ | ○ | ✓ | ✓ | ✓ web tests | Foundation | — | Not pictured separately. **After:** Conflict controls wrap; comparison and errors scroll separately without displacing the draft. |
 | Platform-only surface card | — | ○ | ○ | | | | Foundation | — | Not pictured separately. |

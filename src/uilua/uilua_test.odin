@@ -1008,6 +1008,9 @@ ui_state_is_per_instance_and_read_only_in_render :: proc(t: ^testing.T) {
 	}
 	tree := &h.profiles[0].tree
 	testing.expect_value(t, len(labels(tree)), 2)
+	// A placement key is not a component id: the wire names the owner of both instances.
+	full := uiir.encode_full(tree, context.temp_allocator)
+	testing.expect_value(t, strings.count(full, `"component":"user.counter"`), 2)
 	first: uiir.Node_Id
 	for n in tree.nodes[1:] do if n.kind == .Button && uiir.str_get(tree, n.key) == "user.counter" {first = n.id; break}
 	ok, err := host_event(&h, 0, first, "press", "", tree.generation)

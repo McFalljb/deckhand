@@ -127,7 +127,15 @@ inspect_remote_destination :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	sid, _ := rt_begin()
 	defer rt_end_test()
-	for cmd, i in ([]Command{Inspect_Comment{session = sid, text = "reorder this", client = "web"}, Comments_Send_Now{session = sid}}) {
+	pick := Inspect_Comment{session = sid, text = "reorder this", client = "web"}
+	old := run_command(pick, {kind = .UI, web = true}, 42)
+	testing.expect(t, !old.ok && !old.pending && strings.contains(old.error, "nuc needs a newer Deckhand for Inspect comments"), old.error)
+	testing.expect_value(t, len(machine_test_links.texts), 0)
+	advertised := false
+	for f in CORE_FEATURES do advertised ||= f == "inspect_comment"
+	testing.expect(t, advertised)
+	state.machines[0].inspect_comment = true
+	for cmd, i in ([]Command{pick, Comments_Send_Now{session = sid}}) {
 		r := run_command(cmd, {kind = .UI, web = true}, u64(i+1))
 		if !testing.expect(t, r.ok && r.pending, r.error) do return
 		sent := rt_last_text()

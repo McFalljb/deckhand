@@ -15,8 +15,9 @@ export function InspectUI({ tree, remembered, close }: { tree: UiTree; remembere
   const { store, link, run, toast, phone } = useApp();
   const sessions = store.openSessions.filter((s) => s.agent !== "files");
   const [destination, setDestination] = useState(() => {
+    if (remembered.current) return sessions.some((s) => s.id === remembered.current) ? remembered.current : 0;
     const recent = [...sessions].sort((a, b) => (b.shown_at ?? 0) - (a.shown_at ?? 0));
-    return sessions.find((s) => s.id === remembered.current)?.id ?? sessions.find((s) => s.id === store.currentSession)?.id ??
+    return sessions.find((s) => s.id === store.currentSession)?.id ??
       recent.find((s) => link.uiProject && s.project_id === link.uiProject)?.id ?? recent[0]?.id ?? 0;
   });
   const selected = sessions.find((s) => s.id === destination);
@@ -28,7 +29,20 @@ export function InspectUI({ tree, remembered, close }: { tree: UiTree; remembere
   const [draft, setDraft] = useState<{ command: object; title: string; box?: DOMRect }>();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const overlay = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  // The protected confirmation bar must stay visible above the desk. Block
+  // input to it and other shell layers before any of their handlers run.
+  useLayoutEffect(() => {
+    const block = (e: Event) => {
+      if (overlay.current?.contains(e.target as Node)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const events = ["pointerdown", "pointerup", "mousedown", "mouseup", "touchstart", "touchend", "click", "auxclick", "dblclick", "contextmenu", "wheel"];
+    for (const type of events) window.addEventListener(type, block, { capture: true, passive: false });
+    return () => { for (const type of events) window.removeEventListener(type, block, true); };
+  }, []);
   useLayoutEffect(() => {
     const escape = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -73,7 +87,7 @@ export function InspectUI({ tree, remembered, close }: { tree: UiTree; remembere
     if (!pick && hover?.node === n) return;
     let owner = n;
     for (let p = tree.nodes.get(n.parent); p && p.component === n.component; p = tree.nodes.get(p.parent)) owner = p;
-    const component = owner.key;
+    const component = owner.src.component || "unknown"; // old hosts only supplied a placement key
     const surface = n.kind === "surface";
     const view = Number(n.surface.view);
     const doc = surface && n.surface.vk === 2 ? store.docs.find((d) => d.id === view) : undefined;
@@ -104,14 +118,14 @@ export function InspectUI({ tree, remembered, close }: { tree: UiTree; remembere
   }
   const box = hover?.box;
   const anchor = draft?.box;
-  return <div class="uit-inspect-ui" data-protected="">
+  return <div ref={overlay} class="uit-inspect-ui" data-protected="">
     <div class="uit-inspect-shield" onPointerMove={(e) => point(e, false)} onClick={(e) => point(e, true)}
       onContextMenu={(e) => e.preventDefault()} onPointerDown={(e) => e.preventDefault()} />
     {box && !review && <div class="uit-inspect-highlight" style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
       {!draft && <span>{hover.name}</span>}
     </div>}
     <div class="uit-inspect-bar">
-      <label>Comments go to: <select value={selected?.id ?? 0} disabled={busy || !!draft && !draft.box} onChange={(e) => void choose(e.currentTarget.value)}>
+      <label>Comments go to: <select autoFocus={!selected} value={selected?.id ?? 0} disabled={busy || !!draft && !draft.box} onChange={(e) => void choose(e.currentTarget.value)}>
         {!selected && <option disabled value={0}>Choose session</option>}
         {sessions.map((s) => <option key={s.id} value={s.id}>{s.home ? "Atlas" : `${s.title || "Session"} · #${s.id}`}</option>)}
         {store.projects.filter((p) => p.group === "projects" && p.id).map((p) => <option key={p.id} value={`new:${p.id}`}>New session in {p.name || p.label}</option>)}

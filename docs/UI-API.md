@@ -273,6 +273,8 @@ tree is refused unless that node's action is unchanged.
   - `sessions.open[].comments`, when present, counts unresolved comments for the session,
     including Inspect UI picks. Inspect UI is a local pointer overlay; it reads rendered keys
     and node source metadata. The `inspect_comment` command is user-only, not a mod action.
+    On `ui.full` nodes and `ui.patch` puts, a component root's optional `src.component` is the
+    id of the rendering component, independent of its placement key. `cp` remains its numeric index.
     Paired clients can check `status.allowed.inspect_comment`. See PROTOCOL.md, Pending comments.
   - `sessions.open[]` and `tabs.items[]` expose `waiting`, `question`, `unseen` and `done`.
     `done` is an explicit program completion (OSC 7501), not inferred from inactivity. `unseen`

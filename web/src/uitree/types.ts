@@ -103,6 +103,7 @@ export interface SurfaceRef {
   vk: number; // u8 view_kind (VIEW_KIND)
 }
 export interface SourceLoc {
+  component: string; // rendered component id on its root, empty elsewhere
   file: string;
   line: number; // u32
 }
@@ -277,7 +278,7 @@ export function emptyFields(kind: NodeKind = "none"): NodeFields {
     surface: { kind: "none", view: "0x0", vk: 0 },
     native: "none",
     flags: 0,
-    src: { file: "", line: 0 },
+    src: { file: "", line: 0, component: "" },
   };
 }
 

@@ -146,8 +146,10 @@ cg_sample :: proc(i, seed: int) -> Command {
 		f := Cg_Fill{seed = seed, n = i * 3, a = context.temp_allocator}
 		cg_fill(&cmd, vt, &f)
 		reflect.set_union_variant_typeid(any{&cmd, typeid_of(Command)}, vt.id)
-		// fields whose text is itself JSON (an app's)
 		#partial switch &c in cmd {
+		case Comment_Add:
+			// Keep the code wire sample as well as the last enum member (UI in c).
+			if seed == 2 do c.source = .Code
 		case App_Call:
 			c.params = seed == 1 ? `{"k":[1,"two"]}` : `[5000000000,-1.5e3]`
 		case Mod_Command:

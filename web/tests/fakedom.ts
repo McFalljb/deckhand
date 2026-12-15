@@ -421,7 +421,7 @@ export function loadBundle(exports: string, term = NO_TERM): Promise<Bundle> {
 
 // Runs a test with a document, a window (its key listeners kept: press sends a key to them) and
 // local storage in place, and puts the real ones back after.
-export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; storage: Map<string, string>; press: (key: string, target?: FakeElement) => FakeEvent }) => Promise<void>) {
+export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; storage: Map<string, string>; press: (key: string, target?: FakeElement) => FakeEvent; click: (target: FakeElement) => FakeEvent }) => Promise<void>) {
   const g = globalThis as any;
   const saved = { document: g.document, window: g.window, localStorage: g.localStorage, Event: g.Event, ResizeObserver: g.ResizeObserver };
   const doc = new FakeDocument();
@@ -430,6 +430,7 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
   const storage = new Map<string, string>();
   const intervals: any[] = [];
   const keys = new Set<(e: any) => void>();
+  const clicks = new Set<(e: any) => void>();
   g.document = doc;
   g.Event = FakeEvent;
   g.localStorage = {
@@ -450,8 +451,8 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
       return id;
     },
     clearInterval: (id: any) => clearInterval(id),
-    addEventListener: (type: string, fn: (e: any) => void) => void (type === "keydown" && keys.add(fn)),
-    removeEventListener: (type: string, fn: (e: any) => void) => void (type === "keydown" && keys.delete(fn)),
+    addEventListener: (type: string, fn: (e: any) => void, capture?: boolean) => void (type === "keydown" ? keys.add(fn) : type === "click" && capture && clicks.add(fn)),
+    removeEventListener: (type: string, fn: (e: any) => void) => void (type === "keydown" ? keys.delete(fn) : type === "click" && clicks.delete(fn)),
     innerWidth: 1280,
     // no media query matches (a desktop's fine pointer, wider than a phone)
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
@@ -463,8 +464,16 @@ export async function withDom(bundle: Bundle, run: (ctx: { root: FakeElement; st
     for (const fn of [...keys]) fn(e);
     return e;
   };
+  // Window capture precedes the button's own click handler.
+  const click = (target: FakeElement) => {
+    const e = new FakeEvent("click", { bubbles: true, button: 0 });
+    e.target = target;
+    for (const fn of [...clicks]) fn(e);
+    if (!e.propagationStopped) target.dispatchEvent(e);
+    return e;
+  };
   try {
-    await run({ root, storage, press });
+    await run({ root, storage, press, click });
   } finally {
     bundle.render(null, root as unknown as Element);
     await flush();

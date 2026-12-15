@@ -731,7 +731,7 @@ conflict_owner :: proc(c: ^Compose, n: ^uiir.Node, s: uiir.Node_Strs) -> (owner:
 copy_node :: proc(c: ^Compose, frag: ^uiir.Tree, i: u32, comp: ^Component, placed, root_key: string) {
 	n := frag.nodes[i]
 	s := uiir.node_strs(frag, &n)
-	if root_key != "" do s.key = root_key
+	if root_key != "" do s.key, s.component_id = root_key, comp.id // placement and actual provider component can differ
 	n.id = 0
 	n.provider = c.prov_idx[comp.provider]
 	n.component = component_index(c.g, comp)

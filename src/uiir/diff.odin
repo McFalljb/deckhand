@@ -172,7 +172,7 @@ tree_apply :: proc(t: ^Tree, ops: []Patch_Op) -> (ok: bool, err: string) {
 		switch o in op {
 		case Put:
 			if o.id == 0 do return false, "put: id 0"
-			for s in ([]string{o.s.key, o.s.label, o.s.desc, o.s.text, o.s.icon, o.s.file}) do if len(s) > MAX_TEXT do return false, "put: a string over MAX_TEXT"
+			for s in ([]string{o.s.key, o.s.label, o.s.desc, o.s.text, o.s.icon, o.s.file, o.s.component_id}) do if len(s) > MAX_TEXT do return false, "put: a string over MAX_TEXT"
 			p: u32
 			if o.parent == 0 {
 				if o.id != w.nodes[w.root].id do return false, fmt.tprintf("put: node %x without a parent", u64(o.id))
@@ -403,7 +403,7 @@ rebuild :: proc(w: ^Tree, dead: []bool) -> (nt: Tree, err: string) {
 
 @(private)
 strs_same :: proc(a, b: Node_Strs, with_text: bool) -> bool {
-	return a.key == b.key && a.label == b.label && a.desc == b.desc && a.icon == b.icon && a.file == b.file && (!with_text || a.text == b.text)
+	return a.key == b.key && a.label == b.label && a.desc == b.desc && a.icon == b.icon && a.file == b.file && a.component_id == b.component_id && (!with_text || a.text == b.text)
 }
 @(private)
 action_same :: proc(ta: ^Tree, a: Action, tb: ^Tree, b: Action) -> bool {

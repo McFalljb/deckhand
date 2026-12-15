@@ -12,7 +12,7 @@ package uiir
 // "gap", "dir", "align", "justify", "split"}, "s" style {"bg","fg","border","radius" (token
 // numbers), "weight","tone","motion"}, "sem" {"role","label","desc","live"}, "f" focus {"on",
 // "order","nav"}, "t" text, "i" icon, "e" {event: action}, "sf" surface {"k","view","vk"},
-// "n" native, "fl" [flags], "src" {"file","line"}}.
+// "n" native, "fl" [flags], "src" {"file","line","component"}}.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -421,12 +421,13 @@ write_node_body :: proc(w: ^strings.Builder, t: ^Tree, n: ^Node, s: Node_Strs, p
 		}
 		strings.write_byte(w, ']')
 	}
-	if s.file != "" || n.src.line != 0 {
+	if s.file != "" || n.src.line != 0 || s.component_id != "" {
 		field(w, &first, "src")
 		strings.write_byte(w, '{')
 		f := true
 		field_s(w, &f, "file", s.file)
 		field_u(w, &f, "line", u64(n.src.line))
+		field_s(w, &f, "component", s.component_id)
 		strings.write_byte(w, '}')
 	}
 	strings.write_byte(w, '}')
@@ -763,6 +764,7 @@ read_node_body :: proc(d: ^Dec, o: json.Object) -> (n: Node, s: Node_Strs, paren
 	if v, ok := o["src"]; ok {
 		src := as_obj(d, v, "src")
 		s.file = opt_str(d, src, "file")
+		s.component_id = opt_str(d, src, "component")
 		n.src.line = u32(opt_uint(d, src, "line", u64(max(u32))))
 	}
 	return
@@ -953,7 +955,7 @@ decode_patch :: proc(s: string, allocator := context.allocator) -> (p: Patch, er
 			argc = 3
 			if len(a) != 3 do break
 			n, ns, parent := read_node_body(&d, as_obj(&d, a[2], "put"))
-			ns = {clone(ns.key, allocator), clone(ns.label, allocator), clone(ns.desc, allocator), clone(ns.text, allocator), clone(ns.icon, allocator), clone(ns.file, allocator)}
+			ns = {clone(ns.key, allocator), clone(ns.label, allocator), clone(ns.desc, allocator), clone(ns.text, allocator), clone(ns.icon, allocator), clone(ns.file, allocator), clone(ns.component_id, allocator)}
 			id := Node_Id(as_id(&d, a[1], "put id"))
 			n.id = id
 			append(&ops, Put{id, parent, n, ns})

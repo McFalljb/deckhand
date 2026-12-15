@@ -110,6 +110,7 @@ Node :: struct {
 	parent, first_child, next_sibling: u32, // indices; 0 = none (index 0 is a sentinel)
 	provider:                          u16, // index into Tree.providers
 	component:                         u16,
+	component_id:                      Str, // on a placement root only: the component that rendered it
 	layout:                            Layout,
 	style:                             Style,
 	sem:                               Semantics,
@@ -123,7 +124,7 @@ Node :: struct {
 }
 // A node's strings as Odin strings (builder input, Put ops, borrowed from a tree by node_strs).
 Node_Strs :: struct {
-	key, label, desc, text, icon, file: string,
+	key, label, desc, text, icon, file, component_id: string,
 }
 
 // args_json: canonical JSON (canonical_json), or "" for none. An empty id is a cleared slot.
@@ -221,6 +222,7 @@ node_strs :: proc(t: ^Tree, n: ^Node) -> Node_Strs {
 		text = str_get(t, n.text),
 		icon = str_get(t, n.icon),
 		file = str_get(t, n.src.file),
+		component_id = str_get(t, n.component_id),
 	}
 }
 
@@ -241,6 +243,7 @@ node_put_strs :: proc(t: ^Tree, n: ^Node, s: Node_Strs) {
 	n.text = str_put(t, s.text)
 	n.icon = str_put(t, s.icon)
 	n.src.file = str_put(t, s.file)
+	n.component_id = str_put(t, s.component_id)
 }
 
 // n without its links and strings: what two trees' versions of a node are compared on.
@@ -248,7 +251,7 @@ node_put_strs :: proc(t: ^Tree, n: ^Node, s: Node_Strs) {
 node_strip :: proc(n: Node) -> Node {
 	n := n
 	n.parent, n.first_child, n.next_sibling = 0, 0, 0
-	n.key, n.text, n.icon, n.sem.label, n.sem.desc, n.src.file = {}, {}, {}, {}, {}, {}
+	n.key, n.text, n.icon, n.sem.label, n.sem.desc, n.src.file, n.component_id = {}, {}, {}, {}, {}, {}, {}
 	return n
 }
 
@@ -530,7 +533,7 @@ builder_check_node :: proc(b: ^Tree_Builder, n: Node, s: Node_Strs, parent: u32)
 	case int(n.provider) >= len(t.providers): builder_fail(b, "a node's provider is unknown")
 	}
 	if b.err != "" do return
-	if !builder_str(b, "a string over MAX_TEXT", s.key, s.label, s.desc, s.text, s.icon, s.file) do return
+	if !builder_str(b, "a string over MAX_TEXT", s.key, s.label, s.desc, s.text, s.icon, s.file, s.component_id) do return
 	n := n
 	if msg := node_fields_check(t, &n); msg != "" {builder_fail(b, msg); return}
 	if n.kind == .Surface && .Mirror not_in n.flags && ([2]u64{u64(n.surface.view_kind), n.surface.view} in b.views) {

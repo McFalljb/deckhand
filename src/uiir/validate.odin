@@ -56,7 +56,7 @@ uiir_check :: proc(t: ^Tree) -> string {
 		if j, dup := ids[nd.id]; dup do return fmt.tprintf("node id %x at %d and %d", u64(nd.id), j, i)
 		ids[nd.id] = i
 		if nd.parent >= n || nd.first_child >= n || nd.next_sibling >= n do return fmt.tprintf("node %x: a link out of range", u64(nd.id))
-		for s in ([]Str{nd.key, nd.text, nd.icon, nd.sem.label, nd.sem.desc, nd.src.file}) {
+		for s in ([]Str{nd.key, nd.text, nd.icon, nd.sem.label, nd.sem.desc, nd.src.file, nd.component_id}) {
 			if !str_ok(t, s) do return fmt.tprintf("node %x: a string out of bounds, over MAX_TEXT or not UTF-8", u64(nd.id))
 		}
 		if msg := node_fields_check(t, nd); msg != "" do return fmt.tprintf("node %x: %s", u64(nd.id), msg)

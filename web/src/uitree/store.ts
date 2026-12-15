@@ -350,10 +350,11 @@ function writeNodeBody(n: NodeFields, parent: string, kids: readonly string[] | 
   }
   if (n.native !== "none") p.push(`"n":${writeStr(n.native)}`);
   if (n.flags) p.push(`"fl":[${FLAG_NAMES.filter((_, i) => n.flags & (1 << i)).map(writeStr).join(",")}]`);
-  if (n.src.file || n.src.line) {
+  if (n.src.file || n.src.line || n.src.component) {
     const f: string[] = [];
     s(f, "file", n.src.file);
     u(f, "line", n.src.line);
+    s(f, "component", n.src.component);
     p.push(`"src":{${f.join(",")}}`);
   }
   return p.join(",") + "}";
@@ -529,7 +530,7 @@ function readNodeBody(o: { [k: string]: JVal }): { n: NodeFields; parent: string
   if (has(o, "fl")) for (const x of asArr(o.fl, "fl")) n.flags |= FLAG[asName(x, FLAG_NAMES, "fl")];
   if (has(o, "src")) {
     const src = asObj(o.src, "src");
-    n.src = { file: optStr(src, "file"), line: optUint(src, "line", MAX_U32) };
+    n.src = { file: optStr(src, "file"), line: optUint(src, "line", MAX_U32), component: optStr(src, "component") };
   }
   return { n, parent };
 }
@@ -589,7 +590,7 @@ interface Work {
   theme: UiTheme;
 }
 
-const nodeStrBytes = (f: NodeFields) => [f.key, f.sem.label, f.sem.desc, f.text, f.icon, f.src.file].reduce((n, s) => n + Math.max(0, utf8Len(s)), 0);
+const nodeStrBytes = (f: NodeFields) => [f.key, f.sem.label, f.sem.desc, f.text, f.icon, f.src.file, f.src.component].reduce((n, s) => n + Math.max(0, utf8Len(s)), 0);
 
 function treeBytes(w: Work, nodes: Iterable<W>): number {
   let n = 0;
@@ -657,7 +658,7 @@ function checkWork(w: Work): string {
     if (x.id === "0x0") return "a node with id 0";
     if (ids.has(x.id)) return `node id ${x.id} twice`;
     ids.add(x.id);
-    if ([n.key, n.text, n.icon, n.sem.label, n.sem.desc, n.src.file].some((s) => !strOk(s))) return `node ${x.id}: a string over MAX_TEXT or not UTF-8`;
+    if ([n.key, n.text, n.icon, n.sem.label, n.sem.desc, n.src.file, n.src.component].some((s) => !strOk(s))) return `node ${x.id}: a string over MAX_TEXT or not UTF-8`;
     const msg = fieldsCheck(w, n);
     if (msg) return `node ${x.id}: ${msg}`;
     if (n.kind === "surface" && !(n.flags & FLAG.mirror)) {
@@ -709,7 +710,7 @@ function sameStripped(a: NodeFields, b: NodeFields): boolean {
   );
 }
 function sameStrs(a: NodeFields, b: NodeFields, withText: boolean): boolean {
-  return a.key === b.key && a.sem.label === b.sem.label && a.sem.desc === b.sem.desc && a.icon === b.icon && a.src.file === b.src.file && (!withText || a.text === b.text);
+  return a.key === b.key && a.sem.label === b.sem.label && a.sem.desc === b.sem.desc && a.icon === b.icon && a.src.file === b.src.file && a.src.component === b.src.component && (!withText || a.text === b.text);
 }
 export const sameNodeFields = (a: NodeFields, b: NodeFields) => sameStripped(a, b) && sameStrs(a, b, true);
 const sameAction = (a: UiAction | null | undefined, b: UiAction | null | undefined) => (a?.id ?? "") === (b?.id ?? "") && (a?.args ?? "") === (b?.args ?? "") && (a?.kind ?? 0) === (b?.kind ?? 0);
@@ -960,7 +961,7 @@ export function applyOps(t: UiTree, ops: readonly PatchOp[]): Applied {
         case "put": {
           if (o.id === "0x0") fail("put: id 0");
           const n = o.node;
-          if ([n.key, n.sem.label, n.sem.desc, n.text, n.icon, n.src.file].some((s) => Math.max(0, utf8Len(s)) > MAX_TEXT)) fail("put: a string over MAX_TEXT");
+          if ([n.key, n.sem.label, n.sem.desc, n.text, n.icon, n.src.file, n.src.component].some((s) => Math.max(0, utf8Len(s)) > MAX_TEXT)) fail("put: a string over MAX_TEXT");
           let p: W | null = null;
           if (o.parent === "0x0") {
             if (o.id !== root!.id) fail(`put: node ${o.id} without a parent`);

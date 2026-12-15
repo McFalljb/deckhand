@@ -44,8 +44,9 @@ inspect_toggle :: proc() {
 		return
 	}
 	inspect.on = true
-	inspect.session = inspect.remembered
-	if find_session(inspect.session) == nil do inspect.session = core.inspect_default(core.ui_host_ui_dir_find())
+	if inspect.remembered == 0 do inspect.session = core.inspect_default(core.ui_host_ui_dir_find())
+	else if find_session(inspect.remembered) != nil do inspect.session = inspect.remembered
+	inspect.choosing = inspect.session == 0
 }
 
 inspect_new_session :: proc(p: ^core.Project) -> (core.Command, bool) {
@@ -135,6 +136,7 @@ inspect_save :: proc() {
 	if inspect.editing != 0 {
 		cmd = core.Comment_Edit{comment_id = inspect.editing, text = text}
 	} else {
+		if find_session(inspect.session) == nil {inspect.choosing = true; return}
 		pick := inspect.pick.(core.Inspect_Comment)
 		pick.session, pick.text = inspect.session, text
 		cmd = pick

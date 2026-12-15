@@ -145,6 +145,7 @@ Machine_View :: struct {
 	codex:     bool, // its hello's features list codex_tabs: Codex tabs may be started there (machine_route.odin)
 	hub_add_project: bool, // its hello's features list hub_add_project: a folder may be added there (machine_route.odin)
 	pi_handoff: bool, // its hello's features list pi_handoff: a pi conversation of this Mac's may be continued there (pi_handoff.odin)
+	inspect_comment: bool, // its hello allows a hub to queue Inspect UI comments
 	agy:       bool, // its hello's features list agy_tabs: Antigravity tabs may be started there (machine_route.odin)
 }
 
@@ -623,6 +624,7 @@ Mach_Link :: struct {
 	hub_add_project: bool, // its last hello's features list hub_add_project
 	pi_handoff: bool, // its last hello's features list pi_handoff
 	agy:       bool, // its last hello's features list agy_tabs
+	inspect_comment: bool, // its last hello's features list inspect_comment
 	linger:   Linger, // its last hello's machine.linger (Linux), or what linger --enable said
 	auto_install: bool, // added by the user: its first attempt's finding of no core starts an install (M6-E); any status but connecting clears it (mlink_set)
 	install_why: string, // heap: why that install could not start (its note while it has no core: machine_status_text); "" = none
@@ -857,7 +859,7 @@ machines_publish :: proc() {
 	views := make([dynamic]Machine_View, 0, len(mach.links), a)
 	for l in mach.links {
 		job, note := machine_install_view(l.no)
-		v := Machine_View{no = l.no, name = strings.clone(l.name, a), target = strings.clone(l.target, a), status = l.status, version = strings.clone(l.version, a), os = strings.clone(l.os, a), arch = strings.clone(l.arch, a), error = strings.clone(l.error, a), job = job, job_note = strings.clone(note, a), linger = l.linger, core_run = strings.clone(l.core_run, a), codex = l.codex, hub_add_project = l.hub_add_project, pi_handoff = l.pi_handoff, agy = l.agy}
+		v := Machine_View{no = l.no, name = strings.clone(l.name, a), target = strings.clone(l.target, a), status = l.status, version = strings.clone(l.version, a), os = strings.clone(l.os, a), arch = strings.clone(l.arch, a), error = strings.clone(l.error, a), job = job, job_note = strings.clone(note, a), linger = l.linger, core_run = strings.clone(l.core_run, a), codex = l.codex, hub_add_project = l.hub_add_project, pi_handoff = l.pi_handoff, agy = l.agy, inspect_comment = l.inspect_comment}
 		v.update = machine_update_offer(core_version(), l.version, l.status, l.skew, l.installed)
 		v.checklist = machine_checks_of(&l.replica, a)
 		append(&views, v)
@@ -1221,10 +1223,11 @@ mlink_hello :: proc(l: ^Mach_Link, line: string, rest: []u8) {
 	add := hello_feature(line, FEATURE_HUB_ADD_PROJECT)
 	handoff := hello_feature(line, FEATURE_PI_HANDOFF)
 	agy := hello_feature(line, FEATURE_AGY_TABS)
+	inspect := hello_feature(line, FEATURE_INSPECT_COMMENT)
 	heap := runtime.heap_allocator()
-	if version != l.version || run != l.core_run || codex != l.codex || add != l.hub_add_project || handoff != l.pi_handoff || agy != l.agy {
+	if version != l.version || run != l.core_run || codex != l.codex || add != l.hub_add_project || handoff != l.pi_handoff || agy != l.agy || inspect != l.inspect_comment {
 		delete(l.version, heap); delete(l.core_run, heap)
-		l.version, l.core_run, l.codex, l.hub_add_project, l.pi_handoff, l.agy = strings.clone(version, heap), strings.clone(run, heap), codex, add, handoff, agy
+		l.version, l.core_run, l.codex, l.hub_add_project, l.pi_handoff, l.agy, l.inspect_comment = strings.clone(version, heap), strings.clone(run, heap), codex, add, handoff, agy, inspect
 		machines_publish()
 	}
 	o.skew = cw.skew_check(cw.GENERATION, gen, core_version(), version)

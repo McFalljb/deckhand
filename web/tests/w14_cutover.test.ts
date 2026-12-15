@@ -302,7 +302,7 @@ test("the confirmation bar: the shell's own, outside the tree, above every layer
   const page = [...app.matchAll(/^\.([a-z-]+)[^{]*\{[^}]*z-index:\s*(\d+)/gm)].filter((m) => m[1] !== "confirm-bar").map((m) => Number(m[2]));
   assert.ok(page.every((z) => z < bar), "and every layer of the page's own");
   for (const phone of [false, true]) {
-    await withDom(b, async ({ root }) => {
+    await withDom(b, async ({ root, click }) => {
       const sections = { confirmations: { pending_confirmations: [{ token: "t1", summary: "Delete the branch?", command: { type: "git_delete", branch: "x" }, class: "", caller: {} }] } };
       const p = paired(b, { phone, sections });
       p.client.start();
@@ -315,7 +315,18 @@ test("the confirmation bar: the shell's own, outside the tree, above every layer
       assert.equal(host.contains(c), false, "never inside the tree");
       assert.equal(c.parentNode, host.parentNode!.parentNode, "a sibling of the shell's main");
       assert.equal(c.getAttribute("role"), "alertdialog");
-      c.button("Confirm")!.click();
+      p.app.overlay.inspect = true;
+      shell(b, root, p.app);
+      await flush();
+      assert.ok(root.one("uit-inspect-shield"));
+      const before = p.runs.length;
+      click(c.button("Confirm")!);
+      await flush();
+      assert.equal(p.runs.length, before, "Inspect must consume the confirmation click");
+      p.app.overlay.inspect = false;
+      shell(b, root, p.app);
+      await flush();
+      click(c.button("Confirm")!);
       await flush();
       assert.deepEqual(p.runs.at(-1), { type: "git_delete", branch: "x", confirm: "t1" });
     });

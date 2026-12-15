@@ -729,6 +729,16 @@ inspect_new_session_is_project_scoped :: proc(t: ^testing.T) {
 	if !testing.expect(t, s != nil) do return
 	testing.expect_value(t, s.project_id, pid)
 	testing.expect(t, pid != 0 && core.find_project(pid).group == .Projects)
+	old := inspect
+	defer inspect = old
+	inspect = {}
+	inspect_toggle()
+	testing.expect_value(t, inspect.session, s.id) // first entry follows the current session
+	inspect_toggle()
+	inspect.remembered = core.new_id() // no longer open
+	inspect_toggle()
+	testing.expect(t, inspect.choosing && inspect.session == 0, "require a choice, never fall back to the current session")
+	inspect_toggle()
 	for &p in ([]core.Project{{id = pid, group = .Chats}, {group = .Projects}}) {
 		_, allowed := inspect_new_session(&p)
 		testing.expect(t, !allowed)

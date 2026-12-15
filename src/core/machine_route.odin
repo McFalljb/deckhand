@@ -273,6 +273,10 @@ machine_route :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 	}
 	if no == 0 do return {}, false
 	#partial switch c in cmd {
+	case Inspect_Comment:
+		for &m in state.machines do if m.no == no && !m.inspect_comment {
+			return fail(fmt.tprintf("%s needs a newer Deckhand for Inspect comments", m.name)), true
+		}
 	case Select_Project, Copy_Selection:
 		return {}, false // this Mac's view; the window's own copy's selection
 	case Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open:

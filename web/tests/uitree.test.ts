@@ -1584,7 +1584,9 @@ test("Inspect UI consumes popup picks, pins the destination, and queues via the 
   for (const phone of [false, true]) await withDom(b, async ({ root, press }) => {
     const m = groupTree();
     m.profile = phone ? "compact" : "desktop";
-    m.nodes[0].key = "deckhand.sidebar";
+    m.nodes[0].key = "inventory";
+    m.nodes[0].src = { file: "deckhand/components/tools.lua", component: "deckhand.tools" };
+    for (const n of m.nodes) n.cp = 7;
     m.nodes[1].e = { toggle: 1 };
     m.nodes[2].e = { press: 1 };
     const tree = ok(b.decode(m) as any) as UiTree;
@@ -1617,8 +1619,8 @@ test("Inspect UI consumes popup picks, pins the destination, and queues via the 
     const cmd = commands[0];
     assert.equal(cmd.type, "inspect_comment");
     assert.equal(cmd.session, 2);
-    assert.equal(cmd.component, "deckhand.sidebar");
-    assert.equal(cmd.path, "deckhand.sidebar/menu/i0");
+    assert.equal(cmd.component, "deckhand.tools");
+    assert.equal(cmd.path, "inventory/menu/i0");
     assert.equal(cmd.visible, "Item 0");
     assert.equal(cmd.text, "Move this");
     assert.equal(cmd.client, phone ? "phone" : "web");
@@ -1644,5 +1646,42 @@ test("Inspect UI on a hub sends without suggesting the mirrored queue is empty",
     root.button("Send now")!.click();
     await flush();
     assert.deepEqual(commands, [{ type: "comments_send_now", session }]);
+  });
+});
+
+
+test("Inspect UI never retargets a closed choice to the current session", async () => {
+  const b = await R();
+  for (const phone of [false, true]) await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    m.profile = phone ? "compact" : "desktop";
+    const tree = ok(b.decode(m) as any) as UiTree;
+    const sessions = { open_sessions: [{ id: 2, title: "Two" }], current_session: 2 };
+    const { app, commands } = makeApp({ phone, sections: { sessions } });
+    const remembered = { current: 1 };
+    b.render(b.h(b.AppCtx.Provider, { value: app },
+      b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }),
+      b.h(b.InspectUI, { tree, remembered, close() {} })), root as any);
+    await flush();
+    const select = root.find((el) => el.localName === "select")!;
+    assert.match(select.textContent, /Choose session/);
+    const item = root.one("uit-k-menu_item")!;
+    const shield = root.one("uit-inspect-shield")!;
+    Object.assign(root.ownerDocument, { elementsFromPoint: () => [shield, item] });
+    shield.click();
+    await flush();
+    root.one("uit-inspect-input")!.typeIn("Keep this draft");
+    await flush();
+    const save = root.button("Save")!;
+    assert.ok(save.disabled);
+    save.click();
+    assert.equal(commands.length, 0);
+    select.value = "2";
+    select.dispatchEvent(new FakeEvent("change", { bubbles: true }));
+    await flush();
+    save.click();
+    await flush();
+    assert.equal(commands[0].session, 2);
+    assert.equal(remembered.current, 2);
   });
 });

@@ -114,7 +114,7 @@ local function view(p, st, compact)
 		else
 			local creating = mode == "new_session" or mode == "choose" or mode:match("_flags$")
 			dialog = k.dialog{key = "library", w = compact and "grow" or 920, h = "grow", max_h = 640, gap = 8, pad = 12, on_toggle = close,
-				label = mode == "projects" and "Projects" or creating and "New session" or "Start work",
+				label = mode == "projects" and "Projects" or mode:match("_tab_flags$") and "New tab" or creating and "New session" or "Start work",
 				k.toolbar{key = "navigation", label = "Library",
 					k.button{key = "folder", icon = "folder_open", label = "Add project…", on_press = deck.act("set_focus", {widget = "picker:add_project"})},
 					not compact and k.button{key = "open_folder", label = "Open folder…" .. p.folder_note, intent = "quiet", disabled = not p.can_open, on_press = p.can_open and deck.act("set_focus", {widget = "picker:open_folder"}) or nil} or false,
@@ -122,7 +122,7 @@ local function view(p, st, compact)
 					k.button{key = "dock", label = compact and "Dry Dock" or "Create Dry Dock", icon = "anchor", intent = "quiet", on_press = deck.act("set_focus", {widget = "dry_dock"})},
 					k.button{key = "new", label = "New…", icon = "plus", intent = "quiet", on_press = deck.act("set_focus", {widget = "picker:new"})},
 					ui.spacer{key = "gap", w = "grow"},
-					not creating and k.toolbar{key = "footer", label = "Chats",
+					(not creating or p.projects == 0) and k.toolbar{key = "footer", label = "Chats",
 						k.button{key = "chats", label = "Chats", icon = "chat", intent = "quiet", on_press = open("chats")},
 						k.button{key = "new_chat", label = "New chat", intent = "quiet", disabled = not p.chat, on_press = p.chat and open("new_chat") or nil}} or false},
 				ui.separator{key = "line"},

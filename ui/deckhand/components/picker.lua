@@ -178,7 +178,7 @@ local function launch(p, st, pr, n, compact)
 			ui.separator{key = "divider"},
 			ui.column{key = "agent", gap = 4, ui.text{key = "label", "Harness"},
 				k.toolbar{key = "harnesses", label = "Harness", table.unpack(tabs)}},
-			missing and k.feedback{key = "missing", kind = "unavailable", label = NAMES[id] .. " is not installed", detail = "Choose an installed harness on " .. pr.host .. "."} or false,
+			missing and k.feedback{key = "missing", kind = "unavailable", label = NAMES[id] .. " is not installed", detail = (#tabs == 0 and "Install a harness on " or "Choose an installed harness on ") .. pr.host:gsub("^on ", "") .. "."} or false,
 			#accounts > 0 and ui.column{key = "account", gap = 4, ui.text{key = "label", "Account"},
 				k.toolbar{key = "accounts", label = "Account", table.unpack(accounts)}} or false,
 			requested == "" and k.button{key = "flags_toggle", label = "Extra flags", intent = "quiet", icon = flags and "chevron_down" or "chevron_right", on_press = ui.intent("flags_toggle")} or false,
@@ -403,7 +403,7 @@ local function view(p, st, ctx, header, job)
 		end
 		if st.creating then
 			for _, pr in ipairs(p.projects) do if pr.id == st.project then
-				return k.dialog{key = "start", label = "New session", w = 530, h = "grow", max_h = 540, on_toggle = ui.intent("create", {cancel = true}),
+				return k.dialog{key = "start", label = st.tab and "New tab" or "New session", w = 530, h = "grow", max_h = 540, on_toggle = ui.intent("create", {cancel = true}),
 					launch(p, st, pr, 0, compact)}
 			end end
 		end
@@ -413,10 +413,9 @@ local function view(p, st, ctx, header, job)
 	local tab = (p.request.direct or (p.request.serial or 0) > st.consumed) and (p.request.id or ""):match("^new_%a+_tab_flags$")
 	if tab and p.chat_tab then return launch(p, st, p.chat_tab, 0, compact) end
 	if not p.has_projects and not st.history then
-		return ui.column{key = "empty", pad = 24, gap = 8,
-			ui.text{key = "title", "Project sessions need a folder", weight = "semibold"},
-			ui.text{key = "hint", "Add a project folder, or start a chat without one.", wrap = true, tone = "secondary"},
-			k.button{key = "history", label = "History", on_press = ui.intent("history")}}
+		return k.feedback{key = "empty", label = "Project sessions need a folder",
+			detail = "Add a project folder, or start a chat without one.",
+			action = k.button{key = "history", label = "History", on_press = ui.intent("history")}}
 	end
 	p.create = ctx.placement == "new_session" or ctx.placement == "choose"
 	local pr, list, filter = project_list(p, st, compact)

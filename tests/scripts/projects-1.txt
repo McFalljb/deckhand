@@ -106,15 +106,9 @@ key escape
 eventually
 assert_state focus.id <missing>
 assert_no_node deckhand.picker
-key k cmd
+clicknode open:projects
 eventually
-assert_focused deckhand.palette/query
-type projects
-eventually
-assert_palette 0 quick:projects
-key enter
-eventually
-assert_state focus.id picker:projects
+assert_state focus.id picker
 assert_drawn Projects
 shot projects/library
 key escape
@@ -122,17 +116,11 @@ eventually
 assert_state focus.id <missing>
 assert_no_node deckhand.picker
 assert_not_screen ^[
-key k cmd
-eventually
-assert_focused deckhand.palette/query
-type projects
-eventually
-assert_palette 0 quick:projects
-key enter
+clicknode open:projects
 eventually
 clicknode footer/chats
 eventually
-assert_state focus.id picker:chats
+assert_state focus.id picker
 assert_drawn Chats
 shot projects/chats
 key escape

@@ -14,6 +14,7 @@ assert_screen rate_limit_error
 assert_state open_sessions.0.tabs.0.status exited
 assert_state open_sessions.0.tabs.0.exit code 1
 # Restart lives with the active tab; the tab and the Bridge explain the exit.
+eventually
 assert_node exit pi exited (code 1)
 hovernode tab_tools/restart
 eventually

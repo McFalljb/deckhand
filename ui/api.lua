@@ -100,6 +100,7 @@
 ---@field placeholder? string
 ---@class UiDialogProps: UiProps
 ---@field title? string
+---@field placement? "center"|"end"
 ---@field modal? boolean
 ---@field dismiss? boolean  -- default true: outside click and Close use on_toggle; false leaves Esc unchanged
 ---@class UiMarkdownProps: UiProps
@@ -330,7 +331,7 @@ return {
 		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "hide_label", "icon", "items", "justify",
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_double_click", "on_drag", "on_drop", "on_press", "on_select", "on_submit",
-		"on_toggle", "pad", "placeholder", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "shortcut", "src",
+		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "shortcut", "src",
 		"text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
 	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections"},

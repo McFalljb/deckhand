@@ -1317,6 +1317,8 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 	return ui.component{slot="workspace.inspector",render=function()
 		assert(not pcall(k.icon_button, {icon="more"}))
 		return k.card{key="kit-card",
+			k.dialog{key="sheet", label="Review", placement="end", ui.text{key="body", "Details"},
+				footer=k.button{key="footer", label="Save", on_press=ui.intent("save")}},
 			ui.text{key="elided", "src/lib/index.ts", elide="middle"},
 			ui.text{key="short", "Long title", elide="end"},
 			k.icon_button{key="named", label="More actions", icon="more", on_press=ui.intent("more")},
@@ -1332,6 +1334,10 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		host_activate(&h, profile)
 		tree := &h.profiles[profile].tree
+		sheet := tree.nodes[find_key(tree, "sheet")]
+		testing.expect(t, .End_Sheet in sheet.flags)
+		body := tree.nodes[sheet.first_child]
+		testing.expect(t, body.kind == .Scroll && body.next_sibling == find_key(tree, "footer"))
 		path := tree.nodes[find_key(tree, "elided")]
 		testing.expect(t, .Elide_Middle in path.flags && .Elide_End in tree.nodes[find_key(tree, "short")].flags)
 		testing.expect_value(t, uiir.str_get(tree, path.sem.label), "src/lib/index.ts")

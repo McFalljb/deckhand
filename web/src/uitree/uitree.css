@@ -218,6 +218,17 @@
 .uit-k-dialog[data-uit-body] > :last-child { position: sticky; bottom: 0; }
 .uit-p-compact .uit-k-dialog { max-height: calc(var(--vvh, 100dvh) - 32px - env(safe-area-inset-bottom) - env(safe-area-inset-top)); }
 .uit-dialog-layer { top: var(--vvtop, 0px); bottom: auto; height: var(--vvh, 100dvh); box-sizing: border-box; }
+.uit-dialog-layer:has(> [data-uit-placement="end"]) { padding: 0; }
+.uit-k-dialog[data-uit-placement="end"] { width: 380px; min-width: 0; max-width: 100%; justify-self: end; border-radius: 0 !important; }
+.uit-p-desktop .uit-k-dialog[data-uit-placement="end"] { height: 100% !important; max-height: 100%; }
+.uit-p-compact .uit-k-dialog[data-uit-placement="end"] { width: 100% !important; align-self: end; border-radius: 16px 16px 0 0 !important; padding-bottom: max(16px, env(safe-area-inset-bottom)) !important; }
+.uit-dialog-layer.uit-dialog-mod > .uit-k-dialog[data-uit-placement="end"] { max-height: calc(var(--vvh, 100dvh) - 128px); }
+@media (prefers-reduced-motion: no-preference) {
+  .uit-k-dialog[data-uit-placement="end"] { animation: uit-sheet-in min(var(--uit-sheet), 200ms) cubic-bezier(.2,.7,.2,1); }
+  @keyframes uit-sheet-in { from { translate: 24px 0; } }
+  .uit-p-compact .uit-k-dialog[data-uit-placement="end"] { animation-name: uit-pull-up; }
+  @keyframes uit-pull-up { from { translate: 0 24px; } }
+}
 .uit-modal { pointer-events: auto; }
 .uit-scrim { position: absolute; inset: 0; background: var(--ui-scrim, var(--uit-scrim)); backdrop-filter: blur(3px); }
 .uit-dialog-head { display: flex; flex: none; align-items: center; gap: 6px; }

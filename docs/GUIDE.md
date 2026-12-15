@@ -2586,6 +2586,8 @@ session header, Inspector and composer follow the chosen look too. A focus ring 
 the keyboard target; a filled row or underlined tab marks the selection. Focus or hover
 a shortened path to see its full value. Inspect UI reserves a separate strip above the desk
 for its destination and review controls. In a short dialog, scroll the form above its actions.
+A side sheet opens at the right of the desktop and from the bottom on a phone. It uses the
+same close and cancellation rules as a centered dialog.
 
 A reconnect notice uses its own row above the last view. Controls in that view are inactive
 until the connection returns. If the host terminal is wider than the phone, swipe sideways

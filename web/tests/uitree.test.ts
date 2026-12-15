@@ -42,7 +42,7 @@ test("golden full_minimal: decodes (text and object), passes uiir_check, re-enco
   assert.deepEqual(t.actions[2], { id: "ui.intent", args: '{"args":[1,2.5,"x"],"name":"pick"}', kind: 2 });
 });
 
-for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide"]) {
+for (const name of ["patch_edit", "patch_delete_subtree", "patch_elide", "patch_sheet"]) {
   test(`golden ${name}: re-encodes to its bytes, applies, and tree_diff of the result gives the vector again`, () => {
     const bytes = golden(name);
     const p = ok(decodePatchText(bytes));
@@ -1151,7 +1151,7 @@ test("filter group: type, skip auxiliary controls and preview with Space only on
 
 test("a primary click dismisses only the front popup, never a drag or a protected draft", async () => {
   const b = await R();
-  for (const profile of ["desktop", "compact"]) for (const mode of ["modal", "stack", "floating", "locked", "no handler", "mod", "menu"]) {
+  for (const profile of ["desktop", "compact"]) for (const mode of ["modal", "sheet", "stack", "floating", "locked", "no handler", "mod", "menu"]) {
     await withDom(b, async ({ root }) => {
       const m = groupTree();
       m.profile = profile;
@@ -1166,6 +1166,7 @@ test("a primary click dismisses only the front popup, never a drag or a protecte
       if (mode === "menu") m.nodes[5].k = "menu";
       if (mode === "floating" || mode === "menu") m.nodes[5].fl = [];
       if (mode === "locked") m.nodes[5].fl.push("no_dismiss");
+      if (mode === "sheet" || mode === "locked") m.nodes[5].fl.push("end_sheet");
       if (mode === "no handler") m.nodes[5].e = {};
       const events: unknown[] = [];
       const tree = ok(b.decode(m) as any) as UiTree;
@@ -1173,6 +1174,9 @@ test("a primary click dismisses only the front popup, never a drag or a protecte
       await flush();
       const inside = root.one("uit-k-field")!;
       const outside = root.all("uit-scrim").at(-1) ?? root.one("uit-k-button")!;
+      if (mode === "sheet" || mode === "locked") {
+        assert.equal(root.one("uit-k-dialog")!.getAttribute("data-uit-placement"), "end");
+      }
       const send = (el: FakeElement, type: string, button = 0) => {
         const e = new FakeEvent(type, { button, bubbles: true });
         // The test DOM only bubbles; run the document's capture listeners first.

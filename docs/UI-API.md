@@ -168,6 +168,12 @@ dragging from inside does not close it. Set `dismiss = false` to omit the button
 click dismissal without changing Esc. A dialog without `on_toggle` has neither. These rules
 also apply to non-modal and mod dialogs; a mod cannot dismiss a host modal.
 
+`ui.dialog{placement = "end"}` requests a full-height trailing sheet on desktop (default
+width 380; override with `w`). A compact client keeps its bottom sheet. Default `"center"`
+uses the standard dialog. Placement changes no permissions or dismissal rules. Mod sheets
+remain below protected controls. Wire flag `end_sheet` is dialog-only. Node flags use 32 bits
+in memory; the wire still carries only the names.
+
 For a native editor page, `ui.dialog{replace_parent = true}` takes the place of its containing
 bundled modal without discarding that page's state. `ui.field{wrap = true, code = true}` uses
 monospaced source with a line-number gutter. `ui.button{save_key = true}` accepts ⌘S in the
@@ -200,7 +206,7 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `elide`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `placement`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - `ui.text{key="path", path, w="grow", elide="middle"}` shortens a single line to its measured
   width, retaining both ends. `elide="end"` retains the beginning. Either takes precedence over

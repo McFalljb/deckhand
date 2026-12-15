@@ -39,11 +39,11 @@ export const EVENT_NAMES = ["press", "change", "submit", "select", "toggle", "dr
 export type EventKind = (typeof EVENT_NAMES)[number];
 
 // Node_Flag: bit i of UiNode.flags is FLAG_NAMES[i].
-export const FLAG_NAMES = ["hidden", "virtual", "clip", "wrap", "selected", "disabled", "modal", "mirror", "replace_parent", "code", "save_key", "file_keys", "no_dismiss", "elide_end", "elide_middle"] as const;
+export const FLAG_NAMES = ["hidden", "virtual", "clip", "wrap", "selected", "disabled", "modal", "mirror", "replace_parent", "code", "save_key", "file_keys", "no_dismiss", "elide_end", "elide_middle", "end_sheet"] as const;
 export type NodeFlag = (typeof FLAG_NAMES)[number];
 export const FLAG: Readonly<Record<NodeFlag, number>> = {
   hidden: 1 << 0, virtual: 1 << 1, clip: 1 << 2, wrap: 1 << 3, selected: 1 << 4, disabled: 1 << 5, modal: 1 << 6, mirror: 1 << 7,
-  replace_parent: 1 << 8, code: 1 << 9, save_key: 1 << 10, file_keys: 1 << 11, no_dismiss: 1 << 12, elide_end: 1 << 13, elide_middle: 1 << 14,
+  replace_parent: 1 << 8, code: 1 << 9, save_key: 1 << 10, file_keys: 1 << 11, no_dismiss: 1 << 12, elide_end: 1 << 13, elide_middle: 1 << 14, end_sheet: 1 << 15,
 };
 
 export const SIZE_KIND_NAMES = ["fit", "grow", "fixed", "percent"] as const;

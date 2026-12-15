@@ -2071,6 +2071,7 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		if b, present := ui_get_bool(L, idx, "modal"); b || !present do n.flags += {.Modal}
 		if b, present := ui_get_bool(L, idx, "dismiss"); present && !b do n.flags += {.No_Dismiss}
 		if b, _ := ui_get_bool(L, idx, "replace_parent"); b do n.flags += {.Replace_Parent}
+		if ui_get_name(L, idx, "placement", {"", "center", "end"}, w, line) == 2 do n.flags += {.End_Sheet}
 	}
 	if n.kind == .Field do if b, _ := ui_get_bool(L, idx, "code"); b do n.flags += {.Code}
 	if n.kind == .Button {

@@ -151,7 +151,7 @@ check_refuses_each_mutant :: proc(t: ^testing.T) {
 		{"a native node without a native kind", "native", proc(t: ^Tree) {t.nodes[6].native = .None}},
 		{"a native kind on a text", "native", proc(t: ^Tree) {t.nodes[4].native = .Recovery}},
 		{"a mirror flag on a text", "mirror", proc(t: ^Tree) {t.nodes[4].flags += {.Mirror}}},
-		{"an unknown flag", "unknown flag", proc(t: ^Tree) {t.nodes[4].flags = transmute(Node_Flags)u16(0x8000)}},
+		{"an unknown flag", "unknown flag", proc(t: ^Tree) {t.nodes[4].flags = transmute(Node_Flags)u32(1 << 16)}},
 		{"a NaN size", "finite", proc(t: ^Tree) {z: f32; t.nodes[2].layout.w.v = 0 / z}},
 		{"an infinite size", "finite", proc(t: ^Tree) {z: f32; t.nodes[2].layout.h.max = 1 / z}},
 		{"a size kind out of range", "enum", proc(t: ^Tree) {t.nodes[2].layout.w.kind = Size_Kind(9)}},
@@ -639,7 +639,7 @@ g_random_fields :: proc(g: ^G, n: ^Node, s: ^Node_Strs) {
 	n.focus = {rand.int_max(2) == 0, i16(rand.int_max(65536) - 32768), u8(rand.int_max(3)), 0}
 	n.events = {}
 	for e in Event_Kind do if rand.int_max(4) == 0 do n.events[e] = Action_Ref(rand.int_max(len(g.actions) + 1))
-	n.flags = transmute(Node_Flags)u16(rand.int_max(128)) // not Mirror
+	n.flags = transmute(Node_Flags)u32(rand.int_max(128)) // not Mirror
 	n.src.line = rand.uint32()
 	n.component = u16(rand.int_max(3))
 	s.label, s.desc, s.text, s.icon, s.file = pick_str(), pick_str(), pick_str(), pick_str(), pick_str()
@@ -971,6 +971,10 @@ golden_vectors :: proc(t: ^testing.T) {
 	defer tree_destroy(&elided)
 	elided.generation, elided.base_generation, elided.view_rev = 813, 812, 4472
 	elided.nodes[4].flags, elided.nodes[9].flags = {.Elide_End}, {.Elide_Middle}
+	sheet := sample_tree()
+	defer tree_destroy(&sheet)
+	sheet.generation, sheet.base_generation, sheet.view_rev = 813, 812, 4472
+	sheet.nodes[7].kind, sheet.nodes[7].flags = .Dialog, {.End_Sheet}
 	bad := cycle_tree()
 	defer tree_destroy(&bad)
 	patch :: proc(old, new: ^Tree) -> string {
@@ -988,9 +992,10 @@ golden_vectors :: proc(t: ^testing.T) {
 		{"patch_edit", patch(&base, &edited), &edited, ""},
 		{"patch_delete_subtree", patch(&base, &pruned), &pruned, ""},
 		{"patch_elide", patch(&base, &elided), &elided, ""},
+		{"patch_sheet", patch(&base, &sheet), &sheet, ""},
 		{"invalid_cycle", encode_full(&bad, context.temp_allocator), nil, "cycle"},
 	}
-	files: [5]string
+	files: [6]string
 	for v, i in vectors {
 		path := fmt.tprintf("%s/%s.json", GOLDEN_DIR, v.name)
 		if regold {
@@ -1009,7 +1014,7 @@ golden_vectors :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, err, "") do return
 	defer tree_destroy(&full)
 	testing.expect_value(t, encode_full(&full, context.temp_allocator), files[0])
-	for v, i in vectors[1:4] {
+	for v, i in vectors[1:5] {
 		p, perr := decode_patch(files[i + 1], context.temp_allocator)
 		if !testing.expectf(t, perr == "", "%s: %s", v.name, perr) do continue
 		testing.expect_value(t, encode_patch(p.base, p.gen, p.view_rev, p.ops, context.temp_allocator), files[i + 1])
@@ -1020,7 +1025,7 @@ golden_vectors :: proc(t: ^testing.T) {
 		testing.expectf(t, eq, "%s: %s", v.name, why)
 		tree_destroy(&c)
 	}
-	_, cerr := decode_full(files[4])
+	_, cerr := decode_full(files[5])
 	testing.expectf(t, strings.contains(cerr, "cycle"), "invalid_cycle: %q", cerr)
 	free_all(context.temp_allocator)
 }

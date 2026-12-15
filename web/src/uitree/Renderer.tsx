@@ -338,7 +338,7 @@ function DialogLayer(props: { modal: boolean; trusted: boolean; children: Compon
   // renders while the dialog is open (a row that appears behind it): run after each render.
   const block = () => {
     const layer = ref.current!;
-    const group = layer.closest(".uit-k-focus_group");
+    const group = layer.closest(".uit-k-focus_group") ?? layer.closest(".uit-root");
     if (!props.modal || !group || !layer.contains(frontPopup(group) ?? null)) return;
     for (let branch: Element = layer; branch !== group; branch = branch.parentNode as Element) {
       for (const el of Array.from(branch.parentNode!.childNodes) as HTMLElement[]) {
@@ -351,7 +351,7 @@ function DialogLayer(props: { modal: boolean; trusted: boolean; children: Compon
   useLayoutEffect(block);
   useLayoutEffect(() => {
     const layer = ref.current!;
-    const group = layer.closest(".uit-k-focus_group");
+    const group = layer.closest(".uit-k-focus_group") ?? layer.closest(".uit-root");
     if (!props.modal || !group) return;
     const previous = layer.ownerDocument.activeElement as HTMLElement | null;
     block();
@@ -1037,6 +1037,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
             {...attrs}
             tabIndex={attrs.tabIndex ?? -1}
             aria-modal={modal ? "true" : undefined}
+            data-uit-placement={hasFlag(n, "end_sheet") ? "end" : undefined}
             data-uit-body={n.children.slice(0, -1).some((id) => {
               const child = env.tree.nodes.get(id)!;
               return child.kind === "scroll" && child.layout.h.kind !== "fixed" && !hasFlag(child, "hidden");

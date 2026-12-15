@@ -101,8 +101,8 @@ SHORTCUT_NAMES := [?]string{
 	"cmd+c", "cmd+x", "cmd+v", "cmd+d", "cmd+a", "space",
 }
 
-Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key, File_Keys, No_Dismiss, Elide_End, Elide_Middle}
-Node_Flags :: bit_set[Node_Flag;u16]
+Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key, File_Keys, No_Dismiss, Elide_End, Elide_Middle, End_Sheet}
+Node_Flags :: bit_set[Node_Flag;u32]
 Surface :: struct {
 	kind:      Surface_Kind,
 	view:      u64, // tab id or doc id
@@ -574,6 +574,7 @@ node_fields_check :: proc(t: ^Tree, n: ^Node) -> string {
 	if n.kind == .Native && t.providers[n.provider].trust != .Bundled do return "a native node from a provider that is not bundled"
 	if .Mirror in n.flags && n.kind != .Surface do return "a mirror flag on a node that is not a surface"
 	if (.Elide_End in n.flags || .Elide_Middle in n.flags) && (n.kind != .Text || .Elide_End in n.flags && .Elide_Middle in n.flags) do return "invalid text elision"
-	if transmute(u16)n.flags >= 1 << (uint(max(Node_Flag)) + 1) do return "an unknown flag"
+	if .End_Sheet in n.flags && n.kind != .Dialog do return "end sheet is not a dialog"
+	if transmute(u32)n.flags >= 1 << (uint(max(Node_Flag)) + 1) do return "an unknown flag"
 	return ""
 }

@@ -100,6 +100,7 @@ FLAG_NAMES := [Node_Flag]string {
 	.No_Dismiss = "no_dismiss",
 	.Elide_End = "elide_end",
 	.Elide_Middle = "elide_middle",
+	.End_Sheet = "end_sheet",
 }
 SIZE_KIND_NAMES := [Size_Kind]string {
 	.Fit     = "fit",

@@ -2838,3 +2838,45 @@ ui_tree_constrained_content :: proc(t: ^testing.T) {
 	testing.expect_value(t, after, foot)
 	testing.expect(t, s.scroll[body].y > 0)
 }
+
+@(test)
+ui_tree_end_sheet :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	for width, gen in ([]int{-1, 0, -1, 500, -1}) {
+		b := uitt_builder(u64(gen+1))
+		uiir.builder_token(&b, "motion.fast", "0") // isolate sheet motion from the preceding click
+		uiir.builder_token(&b, "motion.sheet", "0")
+		act := uiir.builder_action(&b, "toggle")
+		uiir.builder_open(&b, {kind = .Column}, {key = "root"})
+		uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, act)}, {key = "show", text = "Open"})
+		if width >= 0 {
+			sheet := uiir.Node{kind = .Dialog, flags = {.Modal, .End_Sheet}, events = uitt_ev(.Toggle, act)}
+			if width > 0 do sheet.layout.w = {kind = .Fixed, v = f32(width)}
+			uiir.builder_open(&b, sheet, {key = "sheet", text = "Project"})
+			uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, act)}, {key = "save", text = "Save"})
+			uiir.builder_close(&b)
+		}
+		uiir.builder_close(&b)
+		tree := uitt_finish(t, &b)
+		defer uiir.tree_destroy(&tree)
+		uitt_frames(&s, &tree)
+		if width < 0 {
+			show := tree.nodes[uiir_find(&tree, "show")].id
+			if gen > 0 do testing.expect_value(t, s.focused, show)
+			testing.expect(t, uitt_click(&s, show))
+		} else {
+			box, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "sheet")].id)
+			w := f32(width == 0 ? 380 : width)
+			testing.expect_value(t, box, [4]f32{UW-w, 0, w, UH})
+			testing.expect(t, !s.animating)
+		testing.expect_value(t, s.focused, tree.nodes[uiir_find(&tree, "save")].id)
+		testing.expect_value(t, s.items[s.focused].modal, s.top_modal)
+			testing.expect(t, uitt_key(&s, .ESCAPE))
+		}
+	}
+}

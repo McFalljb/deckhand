@@ -141,7 +141,7 @@ function kit.dialog(p)
 		-- header and action rail remain direct children of the capped dialog.
 		if #p ~= 1 or not p[1] or p[1].t ~= "scroll" then
 			local body = {key = "dialog_body", w = "grow", gap = p.gap}
-			if p.h == "grow" or type(p.h) == "number" then body.h = "grow" end
+			if p.h == "grow" or type(p.h) == "number" or p.placement == "end" then body.h = "grow" end
 			for i = 1, #p do body[i], p[i] = p[i], nil end
 			p[1] = ui.scroll(body)
 		end

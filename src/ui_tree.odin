@@ -481,6 +481,8 @@ UI_Tree_State :: struct {
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
 	anchor_node, menu_focus, menu_return: uiir.Node_Id,
+	sheet_focus, sheet_return: uiir.Node_Id,
+	sheet_started: map[uiir.Node_Id]time.Tick,
 	anchor:      [4]f32, // the triggering control's box before the intent changes the tree
 	host_modal:  bool, // set by the host: one of its modals or prompts is open (mod_prompt_open is read too)
 	dropped:     int, // nodes left out of this frame's layout past UIT_MAX_CLAY_ELEMENTS
@@ -532,6 +534,7 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s.items = make(map[uiir.Node_Id]UI_Tree_Item, allocator)
 	s.order = make([dynamic]uiir.Node_Id, allocator)
 	s.clips = make([dynamic]UI_Tree_Clip, allocator)
+	s.sheet_started = make(map[uiir.Node_Id]time.Tick, allocator)
 	s.elisions = make(map[uiir.Node_Id]UIT_Elision, allocator)
 	s.wrap_widths = make([dynamic]UIT_Wrap_Width, allocator)
 }
@@ -555,6 +558,7 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.wrap_widths)
 	for _, e in s.elisions {delete(e.text, s.allocator); delete(e.shown, s.allocator)}
 	delete(s.elisions)
+	delete(s.sheet_started)
 	// its salt is free again (once: a state destroyed twice, or never made, has no allocator)
 	if s.allocator.procedure != nil && uit_salt_next <= 1 << UIT_SALT_BITS && uit_salt_nfree < len(uit_salt_free) {
 		uit_salt_free[uit_salt_nfree] = u16(s.salt)
@@ -614,6 +618,7 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	prune_map(&s.fades, live)
 	for id, e in s.elisions do if id not_in live {delete(e.text, s.allocator); delete(e.shown, s.allocator)}
 	prune_map(&s.elisions, live)
+	prune_map(&s.sheet_started, live)
 	dead_keys := make([dynamic]u64, context.temp_allocator)
 	for k in s.splits do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.splits, k)
@@ -2190,7 +2195,35 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	if !grown do d.clip = {vertical = true, childOffset = {0, -off.y}}
 	d.floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, zIndex = z}
 	if !trusted do d.floating = {attachTo = .Root, attachment = {.CenterTop, .CenterTop}, offset = {0, w.win.y + top}, zIndex = z}
-	if modal {
+	if .End_Sheet in n.flags && t.profile == uilua.PROFILE_DESKTOP {
+		width := f32(380)
+		switch n.layout.w.kind {
+		case .Fit:
+		case .Fixed: width = n.layout.w.v
+		case .Grow: width = w.win.z / px(1)
+		case .Percent: width = w.win.z * n.layout.w.v / (100 * px(1))
+		}
+		if n.layout.w.max > 0 do width = min(width, n.layout.w.max)
+		wid := min(w.win.z, px(max(n.layout.w.min, width)))
+		if trusted do maxh = w.win.w
+		d.layout.sizing = {clay.SizingFixed(wid), clay.SizingFixed(maxh)}
+		ctx.popup_w = uit_popup_room(wid, d)
+		d.cornerRadius = {}
+		x := w.win.x + w.win.z - wid
+		if id not_in s.sheet_started do s.sheet_started[id] = time.tick_now()
+		if dur := min(pal.motion[2], 200*time.Millisecond); !s.reduce_motion && dur > 0 {
+			t := f32(time.duration_seconds(time.tick_since(s.sheet_started[id])) / time.duration_seconds(dur))
+			if t < 1 {
+				x += px(24) * (1-t) * (1-t) * (1-t)
+				s.animating = true
+			}
+		}
+		d.floating = {attachTo = .Root, offset = {x, w.win.y + top}, zIndex = z}
+		if clay.UI()({
+			layout = {sizing = d.layout.sizing}, backgroundColor = cc(pal.shadow),
+			floating = {attachTo = .Root, offset = {x - px(SP_2), w.win.y + top}, zIndex = z},
+		}) {}
+	} else if modal {
 		// A floating decoration, never part of the hit tree or the dialog's sizing.
 		if prev := clay.GetElementData(elem); prev.found {
 			box := prev.boundingBox
@@ -2428,6 +2461,16 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if instructions && state.tree.nodes[it.index].surface.view_kind != 2 do continue
 		entry.clip = uit_meet(entry.rect, it.clip >= 0 ? rects[it.clip] : win)
 		for &layer in reg.layers do if layer.owner == it.owner do layer.surfaces = true
+	}
+	if state.sheet_focus != state.top_modal {
+		if state.sheet_focus != 0 && state.top_modal == 0 {
+			for f in reg.focus_order do if f == state.sheet_return {uit_set_focus(state, f); break}
+			state.sheet_focus = 0
+		} else if sheet, ok := state.items[state.top_modal]; ok && .End_Sheet in state.tree.nodes[sheet.index].flags {
+			state.sheet_focus, state.sheet_return = state.top_modal, state.anchor_node
+			for f in reg.focus_order do if state.items[f].modal == state.top_modal && state.items[f].role != .Close {uit_set_focus(state, f); break}
+			if state.focused == 0 && len(reg.focus_order) > 0 do uit_set_focus(state, reg.focus_order[0])
+		}
 	}
 	// Move into a newly opened bundled menu once. Preserve the invoker
 	// separately: the menu item's own press also updates the popup anchor.

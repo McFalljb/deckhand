@@ -618,6 +618,7 @@ function fieldsCheck(w: Work, n: NodeFields): string {
   if (n.flags & FLAG.mirror && n.kind !== "surface") return "a mirror flag on a node that is not a surface";
   const elide = n.flags & (FLAG.elide_end | FLAG.elide_middle);
   if (elide && (n.kind !== "text" || elide === (FLAG.elide_end | FLAG.elide_middle))) return "invalid text elision";
+  if (n.flags & FLAG.end_sheet && n.kind !== "dialog") return "end sheet is not a dialog";
   if (n.flags >= 1 << FLAG_NAMES.length) return "an unknown flag";
   return "";
 }

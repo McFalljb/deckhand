@@ -106,9 +106,14 @@ export function UiIcon({ name }: { name: string }) {
 
 // ---- focus groups: Arrow / Home / End / Escape over the items of one group ----
 
-// A tab's or tree item's activation: its select action, else the press it has (ui_tree.odin's
-// uit_activation): a tab written with on_press works on both clients.
-function pickSelect(n: UiNode): "select" | "press" {
+// Like native uit_activate, a multi-select tree row distinguishes opening
+// from extending or toggling. Tabs and select-only rows keep their own action.
+function pickSelect(n: UiNode, click?: MouseEvent): "select" | "press" | "toggle" {
+  if (n.kind === "tree_item" && n.events[4]) {
+    if (click?.metaKey || click?.ctrlKey) return "toggle";
+    if (click?.shiftKey && n.events[3]) return "select";
+    if (n.events[0]) return "press";
+  }
   return n.events[0] && !n.events[3] ? "press" : "select";
 }
 
@@ -835,7 +840,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       return <FieldView node={n} attrs={attrs} />;
     case "tree_item":
       return (
-        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => {
+        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: MouseEvent) => (e.stopPropagation(), dispatch(pickSelect(n, e))(e))} onKeyDown={(e: KeyboardEvent) => {
           if (e.target !== e.currentTarget || disabled || e.isComposing) return;
           if (trusted && env.tree.profile === "desktop" && explorerKey(e, n)) return;
           if (e.key === "Enter" || e.key === " ") {

@@ -1354,7 +1354,7 @@ test("windowed palette keeps every keyboard target and reveals the same last row
   });
 });
 
-for (const gesture of ["double click", "shortcuts", "file keys", "typed drag"]) test(`explorer input: ${gesture}`, async () => {
+for (const gesture of ["double click", "shortcuts", "file keys", "copy into folder", "typed drag"]) test(`explorer input: ${gesture}`, async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
     const { link, sent } = fakeLink();
@@ -1367,8 +1367,9 @@ for (const gesture of ["double click", "shortcuts", "file keys", "typed drag"]) 
       v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
       nodes: [
         { id: "0x1", k: "column", key: "files", c: ["0x6", "0x3", "0x4", "0x5", ...buttons.map(b => b.id)] },
-        { id: "0x6", p: "0x1", k: "tree", key: "arbitrary", c: ["0x2"] },
+        { id: "0x6", p: "0x1", k: "tree", key: "arbitrary", c: ["0x2", "0x7"] },
         { id: "0x2", p: "0x6", k: "tree_item", key: "file", t: "Sample", fl: ["selected"], e: { press: 1, double_click: 1, drag: 2 } },
+        { id: "0x7", p: "0x6", k: "tree_item", key: "folder", t: "src", e: { press: 1, select: 1, toggle: 1 } },
         { id: "0x3", p: "0x1", k: "tab", key: "tab", t: "Tab", e: { press: 1, double_click: 1, drag: 4 } },
         { id: "0x4", p: "0x1", k: "field", key: "query" },
         { id: "0x5", p: "0x1", k: "column", key: "pane", e: { drop: 3 } }, ...buttons,
@@ -1388,6 +1389,18 @@ for (const gesture of ["double click", "shortcuts", "file keys", "typed drag"]) 
         el.dispatchEvent(new FakeEvent("dblclick", { bubbles: true }));
       }
       assert.deepEqual(events().map(e => e.event), ["press", "double_click", "press", "double_click"]);
+    } else if (gesture === "copy into folder") {
+      const folder = root.find(e => e.getAttribute("data-uit-key") === "folder")!;
+      row.focus();
+      row.dispatchEvent(new FakeEvent("keydown", { key: "c", metaKey: true, bubbles: true }));
+      folder.focus();
+      folder.click();
+      folder.dispatchEvent(new FakeEvent("keydown", { key: "v", metaKey: true, bubbles: true }));
+      assert.deepEqual(events().map(e => [e.node, e.event]), [[buttons[0].id, "press"], ["0x7", "press"], [buttons[2].id, "press"]],
+        "the folder becomes the paste destination, not the end of a range");
+      folder.dispatchEvent(new FakeEvent("click", { shiftKey: true, bubbles: true }));
+      folder.dispatchEvent(new FakeEvent("click", { metaKey: true, bubbles: true }));
+      assert.deepEqual(events().slice(3).map(e => e.event), ["select", "toggle"]);
     } else if (gesture === "shortcuts") {
       for (const el of [root.querySelector("input")!, pane, row]) {
         el.focus();

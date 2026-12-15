@@ -29,8 +29,9 @@ local function surface(p, tab, kind_name, focused, i, weight)
 	local key = focused and (kind == "terminal" and "terminal" or kind) or ("pane:" .. i)
 	if kind == "terminal" and p.offline then
 		return ui.column{key = key, grow = weight or 1, align = "center", justify = "center",
-			ui.kit.feedback{key = "offline", kind = "unavailable", label = "Output unavailable",
-				detail = p.offline .. " is offline. Reconnect to see session output.", max_w = 380}}
+			ui.column{key = "notice", w = "grow", max_w = 380,
+				ui.kit.feedback{key = "offline", kind = "unavailable", label = "Output unavailable",
+					detail = p.offline .. " is offline. Reconnect to see session output."}}}
 	end
 	-- A Changes tab is not a document comparison. Render this device's selected
 	-- unified diff, not the native window's editor surface or another pane's text.

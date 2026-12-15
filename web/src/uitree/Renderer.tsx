@@ -133,6 +133,7 @@ export function groupKey(group: HTMLElement, nav: number, e: KeyboardEvent): boo
   const items = navItems(group);
   if (!items.length) return false;
   const active = group.ownerDocument.activeElement as HTMLElement | null;
+  if ((e.key === "Home" || e.key === "End") && (active?.tagName === "INPUT" || active?.tagName === "TEXTAREA")) return false;
   const i = items.findIndex((el) => el === active || el.contains(active));
   let to = -1;
   if (NEXT[nav]?.includes(e.key)) to = i < 0 ? 0 : (i + 1) % items.length;
@@ -219,6 +220,40 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
     >
       {props.children}
     </Tag>
+  );
+}
+
+// A dialog resets the surrounding focus group, just as in the native tree.
+// While a bundled modal is open, even a previously focused row behind it
+// must not receive Enter/Space. Leave the host's protected controls alone.
+function DialogLayer(props: { modal: boolean; trusted: boolean; children: ComponentChildren }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const layer = ref.current!;
+    const group = layer.closest(".uit-k-focus_group");
+    if (!props.modal || !group) return;
+    const previous = layer.ownerDocument.activeElement as HTMLElement | null;
+    const blocked: HTMLElement[] = [];
+    for (let branch: Element = layer; branch !== group; branch = branch.parentNode as Element) {
+      for (const el of Array.from(branch.parentNode!.childNodes) as HTMLElement[]) {
+        if (el.nodeType !== 1 || el === branch || el.inert || el.getAttribute("data-protected") !== null || el.querySelector(".uit-native")) continue;
+        el.inert = true;
+        blocked.push(el);
+      }
+    }
+    const dialog = layer.querySelector<HTMLElement>(".uit-k-dialog")!;
+    (navItems(dialog)[0] ?? dialog).focus({ preventScroll: true });
+    return () => {
+      for (const el of blocked) el.inert = false;
+      if (previous && group.contains(previous)) previous.focus({ preventScroll: true });
+    };
+  }, [props.modal]);
+  return (
+    <div ref={ref} data-uit-group="" class={"uit-dialog-layer" + (props.modal ? " uit-modal" : props.trusted ? "" : " uit-dialog-mod")}
+      onFocusIn={(e: FocusEvent) => e.stopPropagation()} onKeyDown={(e: KeyboardEvent) => e.stopPropagation()}>
+      {props.modal ? <div class="uit-scrim" aria-hidden="true" /> : null}
+      {props.children}
+    </div>
   );
 }
 
@@ -791,10 +826,10 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       // the host's protected layer (the confirmation bar), never covering or dimming it
       const modal = trusted && (n.flags & FLAG.modal) !== 0;
       return (
-        <div class={"uit-dialog-layer" + (modal ? " uit-modal" : trusted ? "" : " uit-dialog-mod")}>
-          {modal ? <div class="uit-scrim" aria-hidden="true" /> : null}
+        <DialogLayer modal={modal} trusted={trusted}>
           <div
             {...attrs}
+            tabIndex={attrs.tabIndex ?? -1}
             aria-modal={modal ? "true" : undefined}
             onKeyDown={(e: KeyboardEvent) => {
               if (e.key === "Escape" && env.dispatch(n.id, "toggle", { open: false })) e.preventDefault();
@@ -804,7 +839,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
             {desc}
             {kids()}
           </div>
-        </div>
+        </DialogLayer>
       );
     }
     case "tooltip":

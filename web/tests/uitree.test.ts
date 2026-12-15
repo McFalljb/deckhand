@@ -862,6 +862,12 @@ test("filter group: type, skip auxiliary controls and preview with Space only on
     const input = root.one("uit-k-field")!;
     const row = root.all("uit-k-button")[1];
     input.focus();
+    for (const key of ["Home", "End"]) {
+      const caret = new FakeEvent("keydown", { key, bubbles: true });
+      input.dispatchEvent(caret);
+      assert.ok(!caret.defaultPrevented, `${key} belongs to the field`);
+      assert.equal(root.ownerDocument.activeElement, input);
+    }
     input.value = "ship";
     input.dispatchEvent(new FakeEvent("input", { bubbles: true }));
     row.dispatchEvent(new FakeEvent("keydown", { key: " ", bubbles: true }));
@@ -874,6 +880,40 @@ test("filter group: type, skip auxiliary controls and preview with Space only on
     row.click();
     assert.deepEqual(events.slice(-2), ["select", "press"]);
     b.fieldDrafts.clear();
+  });
+});
+
+test("a nested dialog owns its fields, Tab order and keys independently of a surrounding focus group", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    m.nodes[0].c = ["0x10"];
+    m.nodes[1].k = "focus_group";
+    m.nodes[1].c.push("0x20");
+    Object.assign(m.nodes[2], { k: "button", e: { press: 1, select: 1 } });
+    Object.assign(m.nodes[5], { k: "dialog", p: "0x10", fl: ["modal"], e: { toggle: 1 } });
+    Object.assign(m.nodes[7], { k: "button", e: { press: 1 } });
+    const events: string[] = [];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: (id: string, ev: string) => (events.push(`${id}:${ev}`), true), surface: () => null }), root as any);
+    await flush();
+    const dialog = root.one("uit-k-dialog")!;
+    const field = dialog.one("uit-k-field")!;
+    const button = dialog.one("uit-k-button")!;
+    const behind = root.one("uit-k-button")!;
+    assert.equal((behind as unknown as HTMLElement).inert, true, "background row cannot be focused or activated");
+    assert.equal(root.ownerDocument.activeElement, field);
+    for (const control of [field, button]) {
+      assert.notEqual(control.getAttribute("tabindex"), "-1", "normal Tab order in the dialog");
+      control.focus();
+      for (const key of ["ArrowUp", "ArrowDown", " ", "Enter"]) {
+        (root.ownerDocument.activeElement as FakeElement).dispatchEvent(new FakeEvent("keydown", { key, bubbles: true }));
+        assert.equal(root.ownerDocument.activeElement, control);
+      }
+    }
+    assert.deepEqual(events, ["0x21:submit"]);
+    b.render(null, root as any);
+    assert.equal((behind as unknown as HTMLElement).inert, false, "closing the dialog restores its group");
   });
 });
 

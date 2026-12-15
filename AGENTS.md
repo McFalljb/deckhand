@@ -54,7 +54,7 @@ beside shells, an editor, browser tabs and files. The app is Odin (`src/`, the c
 - One change per pull request; a bug fix comes with a test that failed before the fix.
 - A user-visible change updates `docs/GUIDE.md` in the same branch; a unit test checks that every
   action, menu item and command is documented ([Contributing](docs/DEVELOPING.md#contributing)).
-- Branch on the caller for authority; never rewrite a result's content because a browser is attached.
+- Branch on the caller for authority; never rewrite a result's content because a browser is attached, except to withhold secrets and tokens the caller can't answer.
 - `src/core` must not import window code (`scripts/check-core-boundary.sh`).
 - A change to `src/holder`, `src/holderwire` or `src/trust` needs a `HOLDER_REV` bump.
 - The window/core API is grow-only: `schema/released-*.json` allow additions only.

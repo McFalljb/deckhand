@@ -201,7 +201,8 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 					append(&local.pending_confirmations, p)
 				} else if hub {
 					// A read-only notice, not the token, key or host-only command arguments.
-					summary := fmt.tprintf("Confirm at your Mac · %s · %s: %s", machine_here_name(), command_type(p.command), p.summary)
+					question := hub_confirmation_summary(source, p.command, fmt.tprintf("%s: %s", command_type(p.command), p.summary))
+					summary := fmt.tprintf("Confirm at your Mac · %s · %s", machine_here_name(), question)
 					append(&local.pending_confirmations, Pending_Confirmation{id = p.id, class = p.class, summary = summary})
 				}
 			}

@@ -492,12 +492,12 @@ write_command_hook :: proc(w: ^Jw, cmd: Command, mode: Cmd_Mode) -> bool {
 
 // get_state's pending_confirmations: each one's question, who asked, its class and its command
 // (redacted: no token).
-write_pending_confirmations :: proc(b: ^strings.Builder, list: []Pending_Confirmation) {
+write_pending_confirmations :: proc(b: ^strings.Builder, list: []Pending_Confirmation, hub := false) {
 	strings.write_byte(b, '[')
 	for p, i in list {
 		if i > 0 do strings.write_byte(b, ',')
 		o := obj_begin(b)
-		kv_str(&o, "summary", p.summary)
+		kv_str(&o, "summary", hub ? hub_confirmation_summary(&state, p.command, p.summary) : p.summary)
 		kv_str(&o, "caller", caller_kind_name(p.caller.kind))
 		kv_str(&o, "class", enum_wire_name(p.class))
 		kv_u64(&o, "id", p.id)
@@ -857,9 +857,9 @@ tab_kind_name :: proc(k: Tab_Kind) -> string {
 
 // The state as JSON (temp allocator). Confirmation tokens are left out: only
 // the caller that triggered a confirmation (or the user, via the UI) gets one.
-state_json :: proc() -> string {
+state_json :: proc(hub := false) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	write_state(&b, state)
+	write_state(&b, state, hub)
 	return strings.to_string(b)
 }
 
@@ -891,7 +891,7 @@ session_state_json :: proc(tab_id: u64) -> string {
 @(private = "file")
 writing_tab_view: bool
 
-write_state :: proc(b: ^strings.Builder, s: State) {
+write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 	w := obj_begin(b)
 	kv_u64(&w, "version", s.version)
 	kv_u64(&w, "next_id", s.next_id)
@@ -1292,7 +1292,7 @@ write_state :: proc(b: ^strings.Builder, s: State) {
 		obj_end(&f)
 	}
 	key(&w, "pending_confirmations")
-	write_pending_confirmations(b, s.pending_confirmations[:])
+	write_pending_confirmations(b, s.pending_confirmations[:], hub)
 	// the close prompt (comments.odin): a tab, or a session (tab_id 0), closed with comments not sent
 	if s.comments_ask != {} {
 		key(&w, "comments_ask")

@@ -786,6 +786,24 @@ dry_dock_recipe_find :: proc(f: ^Dry_Docks_File, id: string) -> (^Dry_Dock_Recip
 	return nil, -1
 }
 
+// Dry Dock questions name live sources and mounts. A hub gets only the command
+// type and dock name, even if the dock or recipe disappeared after parking.
+@(private)
+hub_confirmation_summary :: proc(s: ^State, cmd: Command, summary: string) -> string {
+	name, id: string
+	#partial switch c in cmd {
+	case Dry_Dock_Create:
+		name = strings.trim_space(c.name)
+		if name == "" do for &r in s.dock_recipes do if r.id == c.recipe_id do name = r.name
+	case Dry_Dock_Add_Resource:    id = c.dock_id
+	case Dry_Dock_Remove_Resource: id = c.dock_id
+	case: return summary
+	}
+	if id != "" do for &d in s.dry_docks do if d.id == id do name = d.name
+	if name == "" do return command_type(cmd)
+	return fmt.tprintf("%s: %s", command_type(cmd), name)
+}
+
 @(private = "file")
 dry_dock_live_summary :: proc(what: string, list: []Dry_Dock_Recipe_Resource) -> string {
 	b := strings.builder_make(context.temp_allocator)

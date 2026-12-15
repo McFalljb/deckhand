@@ -323,6 +323,8 @@ tests/linux-systemd-check.sh build/deckhand-core-serve   # install under a fake 
 `web/` is the page a core serves for web access ([PROTOCOL.md](PROTOCOL.md) §5b): TypeScript,
 Preact and xterm.js, bundled by esbuild, no CDN. It needs Node 22.18 or later.
 
+Branch on the caller for authority; never rewrite a result's content because a browser is attached, except to withhold secrets and tokens the caller can't answer.
+
 ```sh
 cd web
 npm ci             # the pinned packages (package-lock.json)

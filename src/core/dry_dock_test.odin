@@ -18,6 +18,7 @@ import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import cw "../corewire"
 import jg "../jsonguard"
 
 @(private = "file")
@@ -206,6 +207,46 @@ dry_dock_refusals_write_nothing :: proc(t: ^testing.T) {
 	// the source repository is untouched by all of it
 	testing.expect_value(t, dd_git(t, e.repo, "worktree", "list", "--porcelain") != "", true)
 	testing.expect_value(t, strings.count(dd_git(t, e.repo, "worktree", "list", "--porcelain"), "worktree "), 1)
+}
+
+// A live mount's source belongs in the Mac's question, never a hub's notice.
+@(test)
+dry_dock_hub_confirmations :: proc(t: ^testing.T) {
+	e, a := dd_env(t)
+	context.allocator = a
+	core_detach_window()
+	cmd := Dry_Dock_Create{name = "Harbor", resources = dd_list(dd_res("live", "symlink", e.other), dd_res("wt", "worktree", e.repo, "dock/wt"))}
+	ask := run_command(cmd, DD_UI)
+	if !testing.expect(t, ask.error == "needs_confirmation" && ask.confirm_token != "") do return
+	for source in ([]string{e.other, e.repo}) do testing.expect(t, strings.contains(ask.confirm_summary, source), "the Mac reviews each source")
+	control := Caller{kind = .Control}
+	local := run_command(Get_State{}, control)
+	testing.expect_value(t, json_path(local.data, "pending_confirmations.0.summary"), ask.confirm_summary)
+	end, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	window_link_for_test().hub = true
+	hub := Caller{kind = .UI, hub = true}
+	testing.expect_value(t, json_path(run_command(Get_State{}, control).data, "pending_confirmations.0.summary"), ask.confirm_summary)
+	sent: State_Sent
+	defer state_sent_free(&sent)
+	full := state_full_json(&state, &sent)
+	// Exercise the immediate notification as well as the next state delta.
+	// Call the parking gate directly: the hub cannot initiate a Dry Dock create.
+	cmd.name = "Second"
+	confirm_gate(cmd, .Fs_Write, DD_UI, "", ask.confirm_summary, force_ask = true)
+	f, err := cw.mem_recv(end, context.temp_allocator)
+	testing.expect(t, err == .None && json_path(string(f.payload), "type") == "confirmation.parked")
+	delta, changed := state_delta_json(&state, &sent)
+	testing.expect(t, changed && strings.contains(delta, "Second"))
+	attention, _ := ui_view_json(&state, "attention", {hub = true})
+	for wire, i in ([]string{full, delta, run_command(Get_State{}, hub).data, attention, string(f.payload)}) {
+		testing.expectf(t, strings.contains(wire, "dry_dock_create") && strings.contains(wire, i == 4 ? "Second" : "Harbor"), "hub notice %d identifies the dock", i)
+		for hidden in ([]string{e.other, e.repo, ask.confirm_token, "Live writes"}) do testing.expectf(t, !strings.contains(wire, hidden), "hub notice %d excludes the local question and token", i)
+	}
+	cancel := Cancel_Confirmation{token = ask.confirm_token}
+	testing.expect(t, !run_command(cancel, hub).ok, "the hub cannot cancel a host-only prompt")
+	testing.expect(t, run_command(cancel, control).ok, "a local caller can still cancel by token while the hub is attached")
 }
 
 // The four methods on real folders: what is isolated, what is live, and that removing each takes

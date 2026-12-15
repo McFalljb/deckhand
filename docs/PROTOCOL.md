@@ -548,10 +548,8 @@ rules. Changes selection and diff use the tab's checkout without switching the F
 The browser disables Open when the checkout is outside its editor roots. A browser can
 request cleanup but cannot confirm or cancel it, even by id. Its `state.subscribe` stream
 omits Mac-only prompts. Cleanup's `finished` includes the question and
-`Confirm at your Mac · <host>`, without a token. A hub is the user's other Mac: it can see, confirm and cancel
-cleanup prompts by token. For commands a hub can't answer, its state stream carries a
-read-only notice naming the host, command type and question, without the command arguments,
-key or token.
+`Confirm at your Mac · <host>`, without a token. A hub is the user's other Mac: it can see,
+confirm and cancel cleanup prompts by token (see §5b).
 
 **Reads in another checkout** (`src/core/fs_read.odin`): (one rule, `wt_sibling_err`, also `files_set_root`'s) `list_dir` and `find_files` (only these: reads) also reach inside another checkout of the repository of a project (or open session) folder **that is itself its repository's top** (a project in a subfolder of a repository, such as a monorepo's package or a folder under a HOME that is a dotfiles repository, gets none), that the last `git worktree list` listed and whose folder is there (the check reads that last scan; a scan starts only when none is current): its `.git` verified (a folder that is the common git dir, or a `.git` file whose gitdir points back at it: a crafted `.git` file or a link to one is not a checkout), so a sibling worktree with no session in it reads without `files_set_root`. Never a checkout at or above HOME, nor `/`; for anyone but the user in the window, never a checkout or path in a credential place (`fs_credential_place`); a pi tab's bridge gets none. That checkout's folder counts as the root (`find_files` `root` may be it); everything else holds as in a project: never inside `.git`, the credential rules, the callers (a command's `who`: `list_dir` and `find_files` anyone's but a pi tab's bridge or an app). A worktree made since the last scan is refused until a scan lists it (`list_worktrees` starts one); a worktree of a repository no project is in, or any other folder, is refused (`only inside a project folder`). Writes there (`create_file`, `create_dir`, `rename_path`, `delete_path`, `fs_copy`) are refused as before, unless the checkout is a root already (`files_set_root`, a session in it).
 
@@ -2057,6 +2055,15 @@ against `fs_roots_for` for that caller). Browser file actions use unforgeable `@
 references, valid only in this core process. `ui_web_file_args` checks the current checkout
 and path again so stale or forged actions fail closed. Handles aren't secrets or permission
 to access files. Shortening paths in views is for display only.
+
+**Hub confirmations.** A hub's eligibility for a confirmation token depends on the command
+**type**, not the target. The handler checks the hub's authority over the target again when
+it confirms. For example, a hub may cancel a file operation by token even if the path is
+outside its roots and it cannot confirm the operation. For types the hub cannot answer,
+its state stream carries a read-only notice naming the host, command type and question,
+without the command arguments, key or token. For Dry Docks, hub notices, `get_state` and
+Attention show only the command type and dock name in place of the question: the full
+question can include local resource paths.
 
 **What a browser may do.** Its commands run as `{kind = ui, web = true}` (`caller_from_web`,
 `web_may_run`): the permitted `Anyone` and `User` commands, and of the `User_Here` ones only the view

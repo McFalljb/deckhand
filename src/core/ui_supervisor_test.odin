@@ -1524,7 +1524,8 @@ web_mac_confirmations :: proc(t: ^testing.T) {
 				for prompt, i in replica.pending_confirmations[1:] {
 					original := state.pending_confirmations[i+1]
 					testing.expect(t, prompt.token == "" && prompt.command == nil && prompt.key == "", "read-only on the hub")
-					for part in ([]string{fmt.tprintf("Confirm at your Mac · %s", machine_here_name()), command_type(original.command), original.summary}) do testing.expect(t, strings.contains(prompt.summary, part), "the hub sees what to confirm and where")
+					for part in ([]string{fmt.tprintf("Confirm at your Mac · %s", machine_here_name()), command_type(original.command)}) do testing.expect(t, strings.contains(prompt.summary, part), "the hub sees what to confirm and where")
+					testing.expect_value(t, strings.contains(prompt.summary, original.summary), original.id == 41) // keep the machine question, never the dock's source details
 				}
 			}
 			for wire in ([]string{full, delta}) do testing.expect(t, strings.contains(wire, p.token) && strings.contains(wire, path), "the other Mac sees the same prompt")

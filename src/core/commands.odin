@@ -2053,7 +2053,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		for p, i in state.pending_confirmations {
 			if c.id != 0 && p.id == c.id || c.token != "" && p.token == c.token {
 				if caller_from_web(caller) && confirmation_mac_only(p.command) do break
-				if caller_from_hub(caller) && confirmation_mac_only(p.command, hub = true) do break
+				if caller.hub && confirmation_mac_only(p.command, hub = true) do break
 				pending_confirmation_remove(i)
 				return {ok = true}, true
 			}
@@ -2126,7 +2126,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Get_State:
 		// a pi tab sees only its own session (PROTOCOL.md §2)
 		if caller.kind == .Panel do return {ok = true, data = session_state_json(caller.tab_id)}, false
-		return {ok = true, data = state_json()}, false
+		return {ok = true, data = state_json(hub = caller.hub)}, false
 	case List_Commands:
 		return {ok = true, data = list_commands_json(caller)}, false
 	case Describe:
@@ -3274,7 +3274,7 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 		}
 		append(&state.pending_confirmations, p)
 		r = confirmation_result(p, mode)
-		window_confirmation_parked(p.summary, r.confirm_by_user, mac_only = confirmation_mac_only(cmd)) // the bar shows it (window_link.odin)
+		window_confirmation_parked(p.summary, r.confirm_by_user, cmd) // the bar shows it (window_link.odin)
 		return r, false, true
 	}
 	for p, i in state.pending_confirmations {

@@ -910,12 +910,12 @@ link_facts_free :: proc() {
 
 // A confirmation was parked (confirm_gate): the window hears it at once; its record comes with
 // the next delta (window_state_changed).
-window_confirmation_parked :: proc(summary: string, by_user: bool, mac_only := false) {
+window_confirmation_parked :: proc(summary: string, by_user: bool, cmd: Command = nil) {
 	window_state_changed()
-	if link == nil || mac_only && window_link_web() do return
+	if link == nil || link.web && cmd != nil && confirmation_mac_only(cmd) do return
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"confirmation.parked","summary":`, PROTOCOL_VERSION)
-	json_quote(&b, summary)
+	json_quote(&b, link.hub ? hub_confirmation_summary(&state, cmd, summary) : summary)
 	fmt.sbprintf(&b, `,"by_user":%v}}`, by_user)
 	link_send(strings.to_string(b))
 }

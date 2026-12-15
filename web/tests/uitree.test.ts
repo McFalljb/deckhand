@@ -284,6 +284,19 @@ function fakeLink(features: string[] = ["ui_tree_v1"]) {
 }
 const newClient = (link: UiLink) => new UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }) });
 
+test("only crossing the desktop rail height threshold resubscribes", () => {
+  const { link, sent } = fakeLink();
+  let h = 900;
+  const c = new UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h, scale: 2 }) });
+  c.start();
+  for (h of [850, 849, 800, 600, 480, 850]) c.resize();
+  assert.deepEqual(sent.map((m: any) => m.viewport.h), [900, 849, 850]);
+  c.setProfile("compact");
+  h = 480;
+  c.resize();
+  assert.equal(sent.length, 4);
+});
+
 test("only a desktop width class change resubscribes, and only when controlling", () => {
   const { link, sent } = fakeLink();
   let w = 1440;

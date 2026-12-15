@@ -392,29 +392,35 @@ local ROW_OPS = {
 }
 
 local function view_bar(p, st)
-	local wide = p.wide and not p.phone
-	local function pill(id, label, active)
-		return k.button{key = "view:" .. id, label = label, selected = active, intent = "quiet", dense = true,
-			pad = 4, w = wide and id == "all" and "fit" or "grow", focus_order = -1, on_press = ui.intent("view", {id = id, on = not active})}
+	local filters = {key = "filters", gap = 4, pad = {0, 8, 2, 8}}
+	local menu = {key = "filter_menu", label = "Session filters", w = 180, on_toggle = ui.intent("filters")}
+	local active = {}
+	local function option(id, label, on, extra)
+		if on and id ~= "all" then active[#active + 1] = label end
+		local press = ui.intent("view", {id = id, on = not on})
+		if p.wide and not extra then
+			filters[#filters + 1] = k.button{key = "view:" .. id, label = label, selected = on, intent = "quiet", dense = true,
+				pad = 4, w = id == "all" and "fit" or "grow", focus_order = -1, on_press = press}
+		elseif st.filters then
+			menu[#menu + 1] = k.menu_item{key = "view:" .. id, label = label, selected = on, icon = on and "check" or nil, on_press = press}
+		end
 	end
-	local function option(id, label, active)
-		return k.menu_item{key = "view:" .. id, label = label, selected = active, icon = active and "check" or nil,
-			on_press = ui.intent("view", {id = id, on = not active})}
-	end
-	local extra = p.waiting and (p.pinned and "Filters · 2" or "Waiting") or p.pinned and "Pinned" or "Filters"
+	option("all", "All", not p.running and not p.waiting and not p.pinned and p.view ~= "attention")
+	option("attention", "Needs you", p.view == "attention")
+	option("working", "Working", p.running)
+	option("waiting", "Waiting", p.waiting, true)
+	option("pinned", "Pinned", p.pinned, true)
+	local label = active[1] or "All"
+	if #active > 1 then label = label .. " +" .. (#active - 1) end
+	filters[#filters + 1] = p.wide and k.icon_button{key = "filters_more", label = "Filters", icon = "sliders", dense = true,
+		selected = p.waiting or p.pinned, on_press = ui.intent("filters")} or
+		k.button{key = "filters_more", label = label, icon = "sliders", w = "grow", intent = "quiet", dense = true,
+			selected = #active > 0, on_press = ui.intent("filters"), ui.tooltip{key = "tip", "Filters"}}
+	if st.filters then filters[#filters + 1] = k.menu(menu) end
 	return ui.column{key = "view_bar",
-		not st.collapsed and (wide and ui.row or ui.column){key = "filters", wrap = wide, gap = 4, pad = {0, 8, 8, 8},
-			ui.row{key = "views", w = "grow", min_w = 110, gap = 4,
-				pill("all", "All", not p.running and not p.waiting and not p.pinned and p.view ~= "attention"),
-				pill("attention", "Needs you", p.view == "attention")},
-			ui.row{key = "activity", w = "grow", min_w = 122, gap = 4,
-				pill("working", "Working", p.running),
-				k.button{key = "filters_more", label = extra, selected = p.waiting or p.pinned, intent = "quiet", dense = true,
-					w = wide and "fit" or "grow", pad = 4, focus_order = -1, on_press = ui.intent("filters"), ui.tooltip{key = "tip", "Filters: Waiting, Pinned"}}},
-			st.filters and k.menu{key = "filter_menu", label = "Session filters", on_toggle = ui.intent("filters"),
-				option("waiting", "Waiting", p.waiting), option("pinned", "Pinned", p.pinned)} or false} or false,
+		not st.collapsed and ui.row(filters) or false,
 		ui.separator{key = "list_line"},
-		ui.row{key = "header", min_h = 32, pad = {0, 8},
+		ui.row{key = "header", h = 28, pad = {0, 8},
 			k.button{key = "collapse", focus_order = -1, label = "Sessions", w = "grow", intent = "quiet", dense = true, pad = 4, justify = "start", weight = "semibold",
 				icon = st.collapsed and "chevron_right" or "chevron_down", on_press = ui.intent("toggle")},
 			k.icon_button{key = "sort", focus_order = -1, icon = "sort", dense = true, label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"), on_press = ui.intent("sort")},
@@ -702,7 +708,7 @@ end
 local function navigator(v, st, phone, drawer)
 	local p = props(v)
 	p.phone, p.drawer = phone, drawer
-	p.wide = v.client.width_class == "wide"
+	p.wide = v.client.width_class == "wide" and ((v.desk or {}).left_width or 300) >= 270
 	if phone and not drawer then p.view = "projects" end
 	local kids, n = list(p, st)
 	local query = p.query or st.query
@@ -721,8 +727,8 @@ local function navigator(v, st, phone, drawer)
 	local rows = (open or n > 0) and ui.column{key = "sessions", w = "100%", gap = 4, table.unpack(kids)} or false
 	return (drawer and ui.column or ui.focus_group){key = "sidebar", nav = "vertical", grow = not drawer and 1 or nil, w = "100%", role = "navigation",
 		st.collapsed and ui.use("deckhand.bridge", {key = "session_keys"}) or false,
-		not drawer and open and ui.row{key = "search", pad = {0, 12, 8, 12},
-			ui.field{key = "filter", icon = "search", w = "grow", min_h = 32, value = query, label = "Find projects and sessions", placeholder = "Find sessions",
+		not drawer and open and ui.row{key = "search", pad = {0, 8, 4, 8},
+			ui.field{key = "filter", icon = "search", w = "grow", h = 28, value = query, label = "Find projects and sessions", placeholder = "Find sessions",
 				bg = "bg_field", border = "line_strong", radius = "radius.md", on_change = ui.intent("query"), on_submit = p.first, on_toggle = ui.intent("clear_filter")}} or false,
 		not drawer and view_bar(p, st) or false,
 		sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),
@@ -731,7 +737,7 @@ local function navigator(v, st, phone, drawer)
 		(not phone or drawer) and st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
 		open and st.project_menu and ui.use("deckhand.picker", {key = "project:" .. st.project_menu .. ":" .. st.serial}) or false,
 		drawer and rows or ui.scroll{key = "session_scroll", grow = 1, min_h = 48, w = "100%", clip = true, pad = {0, 8}, rows, empty},
-		not phone and ui.column{key = "footer_boundary", pad = {4, 0, 8, 0}, ui.separator{key = "footer_line"}} or false,
+		not phone and ui.column{key = "footer_boundary", pad = {2, 0}, ui.separator{key = "footer_line"}} or false,
 		drawer and empty or false,
 	}
 end

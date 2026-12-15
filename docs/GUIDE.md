@@ -49,15 +49,16 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **New…** for **Search** (⌘K), **Fleet**, **Notifications**, **Usage** and
   **Deck** (the [Deck view](#what-needs-you-everywhere)). ⌥⌘A visits the next session needing you.
   Use **Find sessions**, **All**, **Needs you**, **Working** and **Filters** to narrow the list, the sort
-  button for order, and the eye to show hidden sessions. The filters form two rows in a narrow
-  Bridge. Session cards scroll above a divider; the current session is highlighted instead of
-  highlighting its project as well. Each card shows the session name, project and status,
+  button for order, and the eye to show hidden sessions. In a narrow Bridge, one button shows
+  the current filter and opens the full filter menu. Session cards scroll above a divider;
+  the current session is highlighted instead of highlighting its project as well. Each card shows the session name, project and status,
   with a disconnected link for an offline session; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
   session**. If you’ve opened folders without adding them as projects, **Folders** appears
-  after the sessions in the scrolling list. Below the divider, a single column holds [Dry Docks](#dry-docks), **Projects**,
-  **Chats**, **All jobs**, **All workspace tools** and **Tool library**, with
-  **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder, with long paths
+  after the sessions in the scrolling list. Below the divider are [Dry Docks](#dry-docks), **Projects**,
+  **Chats**, **All jobs**, **All workspace tools**, **Tool library** and **Settings** (⌘,).
+  In a short window these become one row of icons with counts, leaving more room for sessions.
+  Hover over an icon for its name. **Projects** opens a two-pane finder, with long paths
   shortened in the middle so the session list stays in view. **Chats** lists
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
@@ -95,9 +96,10 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   process state. The Mac shows **Output unavailable** in place of the terminal. Choose
   **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
   In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
-  In narrow windows, use **Bridge actions** (the **…** button) for **All jobs**,
-  **All workspace tools** and **Tool library**. **Applied settings** beside the machine name
-  shows the active tab’s configuration.
+  The Bridge shrinks with the window. Drag its divider to set your preferred maximum width.
+  When space is tight, **New…** and **Atlas** show just their icons. On the Mac, look for
+  **Search** (⌘K) in **Bridge actions** (the **…** button) beside the window controls.
+  **Applied settings** beside the machine name shows the active tab’s configuration.
   On a paired desktop browser or phone, you can use the same panel buttons and **Steer** or
   **Message** fields. If an action needs confirmation, tap **Confirm** in the bar to send it.
   In Claude Code and Antigravity, **Open transcript** opens the available transcript in a tab.

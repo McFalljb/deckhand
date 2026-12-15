@@ -550,6 +550,39 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.diags), 0)
 }
 
+// The desktop link strip must only recompose when the rail crosses the height boundary.
+@(test)
+bridge_height :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	hs: Headless
+	headless_init(&hs)
+	defer headless_destroy(&hs)
+	h := &hs.host
+	h.view_rev = 1
+	for v in W9_VIEWS do testing.expect(t, host_set_view(h, v[0], v[1]), v[0])
+	if !testing.expectf(t, host_reload(h, &pkg), "%v", h.diags[:]) do return
+	host_activate(h, PROFILE_COMPACT)
+	for height, i in ([]int{900, 850, 849, 600, 480, 900}) {
+		prior := host_renders(h, PROFILE_DESKTOP, "deckhand.navigation")
+		phone := host_renders(h, PROFILE_COMPACT, "deckhand.navigation")
+		testing.expect(t, headless_handle(&hs, fmt.tprintf(`{{"type":"ui.subscribe","client":"one","profile":"desktop","viewport":{{"w":1200,"h":%d}}}}`, height)))
+		tr := &h.profiles[PROFILE_DESKTOP].tree
+		strip := w9_path(tr, "deckhand.navigation")
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+		testing.expect_value(t, tr.nodes[strip].kind == .Row, height < 850)
+		if height < 850 {
+			for key in ([]string{"open_docks", "open:projects", "open:chats", "jobs", "tools", "library", "settings"}) {
+				link := w9_under(tr, strip, key)
+				n := tr.nodes[link]
+				testing.expect(t, n.text.len == 0 && n.sem.label.len > 0 && w9_under(tr, link, "tip") != 0 && n.events[.Press] != 0, key)
+			}
+		}
+		testing.expect_value(t, host_renders(h, PROFILE_DESKTOP, "deckhand.navigation") > prior, i == 2 || i == 5)
+		testing.expect_value(t, host_renders(h, PROFILE_COMPACT, "deckhand.navigation"), phone)
+	}
+}
+
 // A transient Inspector never overwrites the saved rail choice on either desktop host.
 @(test)
 desk_inspector_sheet :: proc(t: ^testing.T) {
@@ -568,15 +601,24 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				host_set_width(&h, width)
 				host_update(&h)
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
-				testing.expect_value(t, w9_path(tr, "deckhand.navigation", "library") == 0, width == 900)
-				testing.expect(t, w9_path(tr, "navigator", "open_docks") != 0 && w9_path(tr, "navigator", "open:chats") != 0)
+				for key in ([]string{"open_docks", "open:chats", "open:projects", "library", "jobs", "tools", "settings"}) do testing.expect(t, w9_path(tr, "navigator", key) != 0, key)
 				testing.expect(t, w9_path(tr, "deckhand.navigation", "folder") == 0 && w9_path(tr, "navigator", "open:new_chat") == 0)
 				filters := w9_path(tr, "deckhand.sidebar", "filters")
-				testing.expect_value(t, tr.nodes[filters].layout.dir, width == 1440 ? uiir.Dir.Row : uiir.Dir.Column)
-				for pair in ([][3]string{{"views", "view:all", "view:attention"}, {"activity", "view:working", "filters_more"}}) {
-					group := w9_under(tr, filters, pair[0])
-					testing.expect(t, w9_under(tr, group, pair[1]) != 0 && w9_under(tr, group, pair[2]) != 0)
+				testing.expect_value(t, tr.nodes[filters].layout.dir, uiir.Dir.Row)
+				testing.expect(t, w9_under(tr, filters, "filters_more") != 0)
+				for key in ([]string{"open:picker", "atlas"}) {
+					i := w9_path(tr, "deckhand.bridge", key)
+					testing.expect_value(t, tr.nodes[i].text.len == 0, width != 1440)
+					testing.expect(t, tr.nodes[i].sem.label.len > 0 && (width == 1440 || w9_under(tr, i, "tip") != 0))
 				}
+				if width != 1440 {
+					testing.expect(t, w9_under(tr, filters, "view:working") == 0, "one menu in narrow rails")
+					w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "filters_more")
+					filters = w9_path(tr, "filter_menu")
+					for key in ([]string{"view:waiting", "view:pinned"}) do testing.expect(t, w9_under(tr, filters, key) != 0)
+				}
+				for key in ([]string{"view:all", "view:attention", "view:working"}) do testing.expect(t, w9_under(tr, filters, key) != 0, key)
+				if width != 1440 do w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "filter_menu")
 				reveal := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "tab_row", "context")
 				if width == 1440 {
 					testing.expect(t, w9_effect(reveal, `"action":"set_layout"`, `"right_open":true`))

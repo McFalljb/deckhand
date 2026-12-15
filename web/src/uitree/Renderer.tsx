@@ -526,11 +526,16 @@ function SplitView(props: { node: UiNode; tree: UiTree; attrs: Record<string, an
   const box = useRef<HTMLDivElement>(null);
   const drag = useRef<number | null>(null);
   const row = node.layout.dir === "row";
+  const rail = row && node.key === "rail:left" && props.tree.providers[node.provider]?.trust === "bundled";
+  const [preferred, setPreferred] = useState(() => rail ? Number(globalThis.localStorage?.getItem(`${key}:width`)) : 0);
   const set = (r: number) => {
     const v = Math.min(0.9, Math.max(0.1, r));
+    const width = rail && box.current ? Math.round(v * box.current.clientWidth) : 0;
+    if (width) setPreferred(width);
     setMine({ key, v });
     try {
       globalThis.localStorage?.setItem(key, String(v));
+      if (width) globalThis.localStorage?.setItem(`${key}:width`, String(width));
     } catch {
       /* private mode */
     }
@@ -540,9 +545,9 @@ function SplitView(props: { node: UiNode; tree: UiTree; attrs: Record<string, an
   const min = node.children.map((id) => props.tree.nodes.get(id)?.layout[axis].min || 0);
   // Constrain the displayed panes, not the saved ratio. Restoring a wider
   // window restores the user's split without clipping the trailing pane.
-  const share = `${ratio * 100}%`;
-  const rail = row && node.key === "rail:left" && props.tree.providers[node.provider]?.trust === "bundled";
-  const floor = rail ? `max(${min[0]}px, 13.5rem)` : `${min[0]}px`;
+  const cap = preferred || (own ? 480 : props.tree.nodes.get(node.children[0])?.layout.w.v || 300);
+  const share = rail ? `min(${Math.min(480, cap)}px, ${ratio * 100}%)` : `${ratio * 100}%`;
+  const floor = rail ? `max(${min[0]}px, 12.5rem)` : `${min[0]}px`;
   const basis = rest.length && (min[0] || min[1]) ? `clamp(${floor}, ${share}, 100% - ${min[1] + 1}px)` : share;
   return (
     <div {...props.attrs} ref={box} class={props.attrs.class + (row ? " uit-split-row" : " uit-split-col")}>

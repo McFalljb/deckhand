@@ -78,7 +78,7 @@ function Root() {
         profile: () => (window.matchMedia(PHONE).matches ? "compact" : "desktop"),
         viewport: () => {
           const scale = Math.max(1, parseFloat(getComputedStyle(document.documentElement).fontSize) / 16);
-          return { w: Math.floor(window.innerWidth / scale), h: window.innerHeight, scale: window.devicePixelRatio || 1 };
+          return { w: Math.floor(window.innerWidth / scale), h: Math.floor(window.innerHeight / scale), scale: window.devicePixelRatio || 1 };
         },
         paletteDevice(id, tab, doc) {
           switch (id) {

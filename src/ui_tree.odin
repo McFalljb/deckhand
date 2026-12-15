@@ -1925,7 +1925,7 @@ uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId) {
 	// The layout may be narrower than the window in which this ratio was saved.
 	// Enforce each pane's minimum for this frame only; widening restores the ratio.
 	total := uit_width(w, elem, wrap = true, vertical = !row)
-	ratio := uit_split_clamp(t, n, uit_split_ratio(s, i), total, 0)
+	ratio := uit_split_clamp(t, n, uit_split_ratio(s, i, total), total, 0)
 	uit_item(w, i, ctx, elem)
 	handle := uit_elem(s, i, .Split)
 	if clay.UI(elem)(d) {
@@ -1953,7 +1953,7 @@ uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId) {
 
 // The first side's share its children's grow weights give (along the split's axis, else across;
 // 0.5 when they give none): the core's ratio, which the bundled root writes as the two sides' weights.
-uit_grow_ratio :: proc(t: ^uiir.Tree, i: u32) -> f32 {
+uit_grow_ratio :: proc(t: ^uiir.Tree, i: u32, span: f32 = 0) -> f32 {
 	row := t.nodes[i].layout.dir == .Row
 	first, total := f32(0), f32(0)
 	for c := t.nodes[i].first_child; c != 0; c = t.nodes[c].next_sibling {
@@ -1964,6 +1964,9 @@ uit_grow_ratio :: proc(t: ^uiir.Tree, i: u32) -> f32 {
 		if c == t.nodes[i].first_child do first = g
 		total += g
 	}
+	// The Bridge's first weight is the preferred width. Cap only its
+	// automatic share, not a live drag past the previous preference.
+	if span > 0 && uit_trusted(t, &t.nodes[i]) && uiir.str_get(t, t.nodes[i].key) == "rail:left" do total = max(total, span / px(1))
 	r := total > 0 && first > 0 ? first / total : 0.5
 	return r != r ? 0.5 : clamp(r, 0.05, 0.95)
 }
@@ -1972,10 +1975,10 @@ uit_grow_ratio :: proc(t: ^uiir.Tree, i: u32) -> f32 {
 // they were when it was set; once they move (the drag's set_split came back from the core, an
 // equalize, another window), or a view newer than the one it was committed at comes with the same
 // weights (the core refused it, or it changed nothing), the weights' share again.
-uit_split_ratio :: proc(s: ^UI_Tree_State, i: u32) -> f32 {
+uit_split_ratio :: proc(s: ^UI_Tree_State, i: u32, span: f32 = 0) -> f32 {
 	key := uit_split_key(s.tree.nodes[i])
-	g := uit_grow_ratio(s.tree, i)
 	if r, ok := s.splits[key]; ok {
+		g := uit_grow_ratio(s.tree, i)
 		rev, sent := s.split_sent[key]
 		settled := sent && s.tree.view_rev > rev
 		if b, has := s.split_base[key]; (!has || b == g) && !settled do return r
@@ -1983,7 +1986,7 @@ uit_split_ratio :: proc(s: ^UI_Tree_State, i: u32) -> f32 {
 		delete_key(&s.split_base, key)
 		delete_key(&s.split_sent, key)
 	}
-	return g
+	return uit_grow_ratio(s.tree, i, span)
 }
 
 // The hand let go of split i (a drag's release, a key, a double-click): its Change, the ratio as

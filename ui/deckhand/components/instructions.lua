@@ -41,7 +41,9 @@ local function file_card(p, key, title, file, scope, note)
 			ui.text{key = "name", title, weight = "medium", wrap = true},
 			ui.text{key = "path", desc, tone = "secondary", w = "grow", elide = "middle"},
 			file.reason and ui.text{key = "reason", file.reason, tone = "secondary", wrap = true} or false},
+		-- Mac-only: stays visible, disabled, and says where it works (PLATFORM-EXCEPTIONS).
 		k.button{key = "edit", label = create and "Create" or web_file and "Open file" or "Edit", intent = "quiet", disabled = not available,
+			desc = not available and not p.local_user and ("Edit at your Mac · " .. (p.host or "this Mac")) or nil,
 			on_press = web_file and ui.intent("project_edit", {path = file.handle, create = file.create}) or available and ui.intent("edit", {key = key, path = path, scope = scope, create = create, doc = file.doc or 0, dirty = file.dirty, seq = p.seq}) or nil}}
 end
 

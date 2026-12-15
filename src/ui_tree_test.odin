@@ -2333,23 +2333,42 @@ ui_tree_windowed_split_resize :: proc(t: ^testing.T) {
 	s := &bridge.tree_state
 	ui_tree_state_init(s)
 	defer ui_tree_state_destroy(s)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s.on_event, s.user = uitt_on_event, &evs
 	s.anchor = {100, 400, 40, 20}
 	cmds, ok, _ := uitt_frames(s, &tree)
 	initial, _ := uitt_box(s, uitt_id(&tree, "results"))
 	testing.expectf(t, ok && s.culled > 0 && !strings.contains(uitt_texts(cmds), "Choice 11"), "initial=%v, culled=%d, drawn=%s", initial, s.culled, uitt_texts(cmds))
 	testing.expect(t, strings.contains(uitt_texts(cmds), "Floating action"), "popup outside the list stays drawn")
-	h, _ := uitt_box(s, tree.nodes[tree.root].id, .Split)
-	testing.expect(t, ui_tree_pointer(s, .Down, h.x+10, h.y+1))
-	ui_tree_pointer(s, .Move, h.x+10, 500)
-	ui_tree_pointer(s, .Up, h.x+10, 500)
+	drag :: proc(t: ^testing.T, s: ^UI_Tree_State, h: [4]f32) {
+		testing.expect(t, ui_tree_pointer(s, .Down, h.x+10, h.y+1))
+		ui_tree_pointer(s, .Move, h.x+10, 500)
+		testing.expect(t, ui_tree_pointer(s, .Up, h.x+10, 500))
+	}
+	split := tree.nodes[tree.root].id
+	h, _ := uitt_box(s, split, .Split)
+	drag(t, s, h)
+	popup := uiir_find(&tree, "popup")
+	testing.expect(t, len(evs) == 1 && evs[0].node == tree.nodes[popup].id && evs[0].event == .Toggle && evs[0].value == "false", "the popup consumes the handle press")
+
+	// Apply the dismissal, then resize without another tree change.
+	closed := uiir.tree_clone(&tree)
+	defer uiir.tree_destroy(&closed)
+	closed.nodes[popup].flags += {.Hidden}
+	closed.generation += 1
+	cmds, ok, _ = uitt_frames(s, &closed)
+	after, _ := uitt_box(s, split, .Split)
+	testing.expect_value(t, after, h)
+	testing.expect(t, ok && s.culled > 0 && !strings.contains(uitt_texts(cmds), "Choice 11"), "row still culled before the resize")
+	drag(t, s, after)
 	s.hover = 0
 	clear(&s.fades)
-	cmds, ok, _ = uitt_frame(s, &tree)
-	view, _ := uitt_box(s, uitt_id(&tree, "results"))
-	row, _ := uitt_box(s, uitt_id(&tree, "row:11"))
+	cmds, ok, _ = uitt_frame(s, &closed)
+	view, _ := uitt_box(s, uitt_id(&closed, "results"))
+	row, _ := uitt_box(s, uitt_id(&closed, "row:11"))
 	testing.expectf(t, ok && row.y >= view.y && row.y+row.w <= view.y+view.w, "row %v newly inside %v", row, view)
 	if ui_wants_frame() {
-		cmds, ok, _ = uitt_frame(s, &tree)
+		cmds, ok, _ = uitt_frame(s, &closed)
 	}
 	testing.expect(t, ok && strings.contains(uitt_texts(cmds), "Choice 11"), "no blank row left after resizing")
 	testing.expect(t, !ui_wants_frame(), "settles without a redraw loop")

@@ -21,6 +21,7 @@
 -- machine that takes it) and its pending comments to edit or delete (comment_edit,
 -- comment_delete). New tab also opens Codex, Antigravity and Copilot (new_claude_tab's harness)
 -- and an app tab by declared name or typed command (app_declared, new_app_tab).
+local kit = ui.kit
 local KIND = {pi = "pi", shell = "Shell", editor = "Editor", changes = "Changes", markdown = "Markdown",
 	browser = "Browser", app = "App", claude = "Claude Code", atlas_view = "Atlas"}
 local HARNESS = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
@@ -44,9 +45,9 @@ local function tab_tools(t, p, st, compact)
 	local kids = {}
 	-- Restart for an exited agent tab: pi's, or a Claude-record tab's (Claude Code, Codex, Antigravity, Copilot)
 	if t.status == "exited" and t.kind == "pi" then
-		kids[#kids + 1] = ui.button{key = "restart", label = "Restart", on_press = deck.act("pi_restart", {tab_id = t.id})}
+		kids[#kids + 1] = kit.button{key = "restart", label = "Restart", on_press = deck.act("pi_restart", {tab_id = t.id})}
 	elseif t.status == "exited" and t.kind == "claude" then
-		kids[#kids + 1] = ui.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart", {tab_id = t.id}),
+		kids[#kids + 1] = kit.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart", {tab_id = t.id}),
 			t.harness == "agy" and ui.tooltip{key = "tip", "Start Antigravity again in this tab (a new conversation: Deckhand does not know its conversation yet)"} or false}
 		if t.pick_model then
 			kids[#kids + 1] = ui.button{key = "restart_model", label = "Restart with model…",
@@ -55,17 +56,17 @@ local function tab_tools(t, p, st, compact)
 		end
 	end
 	if t.reload == "changed" and t.kind == "pi" then
-		kids[#kids + 1] = ui.button{key = "reload", label = "Reload", desc = "A file pi reads changed", on_press = deck.act("pi_reload", {tab_id = t.id})}
+		kids[#kids + 1] = kit.button{key = "reload", label = "Reload", desc = "A file pi reads changed", on_press = deck.act("pi_reload", {tab_id = t.id})}
 	elseif t.reload == "update" and t.kind == "pi" then
-		kids[#kids + 1] = ui.button{key = "reload", label = "Restart to update pi", on_press = deck.act("pi_restart_updated", {})}
+		kids[#kids + 1] = kit.button{key = "reload", label = "Restart to update pi", on_press = deck.act("pi_restart_updated", {})}
 	elseif t.reload == "changed" and t.kind == "claude" and (p.web or t.harness ~= "claude") then
-		kids[#kids + 1] = ui.button{key = "reload", label = "Reload", desc = "A file it reads at start changed",
+		kids[#kids + 1] = kit.button{key = "reload", label = "Reload", desc = "A file it reads at start changed",
 			on_press = deck.act("claude_restart_changed", {harness = (t.harness == "codex" or t.harness == "copilot") and t.harness or nil})}
 	elseif t.reload == "update" and t.kind == "claude" and p.web then
-		kids[#kids + 1] = ui.button{key = "reload", label = "Restart to update Claude Code", on_press = deck.act("claude_restart_changed", {update = true})}
+		kids[#kids + 1] = kit.button{key = "reload", label = "Restart to update Claude Code", on_press = deck.act("claude_restart_changed", {update = true})}
 	end
 	if t.kind == "pi" and #(t.handoff or {}) > 0 then
-		kids[#kids + 1] = ui.button{key = "handoff", label = st.handoff_open and "Cancel" or "Continue elsewhere…", on_press = ui.intent("handoff")}
+		kids[#kids + 1] = kit.button{key = "handoff", label = st.handoff_open and "Cancel" or "Continue elsewhere…", on_press = ui.intent("handoff")}
 	end
 	if t.preview then kids[#kids + 1] = ui.button{key = "keep", label = "Keep open", on_press = deck.act("keep_tab", {tab_id = t.id})} end
 	if t.kind == "markdown" then
@@ -80,10 +81,10 @@ local function tab_tools(t, p, st, compact)
 			on_toggle = ui.intent("comments", {open = not p.comments_open, serial = p.edit_serial})}
 	end
 	if compact and not t.pinned and t.id ~= p.main_tab then
-		kids[#kids + 1] = ui.button{key = "close", icon = "close", w = 28, clip = true, label = "Close tab", on_press = deck.act("close_tab", {tab_id = t.id})}
+		kids[#kids + 1] = kit.icon_button{key = "close", icon = "close", label = "Close tab…", on_press = deck.act("close_tab", {tab_id = t.id})}
 	end
 	if #kids == 0 then return false end
-	return ui.row{key = "tab_tools", gap = 4, table.unpack(kids)}
+	return kit.toolbar{key = "tab_tools", label = "Tab actions", table.unpack(kids)}
 end
 
 -- Continue this conversation on another machine: one row per machine and project that takes it.
@@ -91,25 +92,25 @@ local function handoff_menu(t, st)
 	if t == nil or not st.handoff_open or t.kind ~= "pi" or #(t.handoff or {}) == 0 then return false end
 	local rows = {}
 	for i, h in ipairs(t.handoff) do
-		rows[#rows + 1] = h.to_project_id == 0 and ui.menu_item{key = "more:" .. i, label = h.label, disabled = true} or
-			ui.menu_item{key = "to:" .. h.to_project_id, label = "Continue on " .. h.label,
+		rows[#rows + 1] = h.to_project_id == 0 and kit.menu_item{key = "more:" .. i, label = h.label, disabled = true} or
+			kit.menu_item{key = "to:" .. h.to_project_id, label = "Continue on " .. h.label,
 			on_press = ui.intent("continue", {project_id = h.project_id, pi_session_id = h.pi_session_id,
 				to_project_id = h.to_project_id, run = h.run, folder = h.folder})}
 	end
-	return ui.menu{key = "handoff_menu", on_toggle = ui.intent("dismiss"), w = 264, label = "Continue this conversation on", table.unpack(rows)}
+	return kit.menu{key = "handoff_menu", on_toggle = ui.intent("dismiss"), w = 264, label = "Continue this conversation on", table.unpack(rows)}
 end
 
 -- Every close, including ⌘W, asks the core first. Only the requested tab can answer;
 -- the core still checks delivery and any separate close confirmation.
 local function comments_ask(t, compact)
 	local cancel = deck.act("comments_ask_cancel", {})
-	return ui.dialog{key = "comments_ask:" .. t.id, modal = true, title = "Unsent comments", w = compact and 338 or 460, on_toggle = cancel,
+	return kit.dialog{key = "comments_ask:" .. t.id, label = "Unsent comments", w = compact and 338 or 460, on_toggle = cancel,
 		ui.text{key = "tab", "Close “" .. (t.title ~= "" and t.title or kind_label(t)) .. "”?", clip = true},
 		ui.text{key = "message", "Send this tab’s pending comments before closing, or drop them?", wrap = true},
-		ui.row{key = "choices", gap = 8, wrap = true,
-			ui.button{key = "cancel", label = "Cancel", on_press = cancel},
-			ui.button{key = "drop", label = "Drop and close", on_press = deck.act("close_tab", {tab_id = t.id, comments = "drop"})},
-			ui.button{key = "send", label = "Send and close", on_press = deck.act("close_tab", {tab_id = t.id, comments = "send"})}}}
+		kit.toolbar{key = "choices", label = "Close tab", justify = "end",
+			kit.button{key = "cancel", label = "Cancel", on_press = cancel},
+			kit.button{key = "drop", label = "Drop and close", intent = "danger", on_press = deck.act("close_tab", {tab_id = t.id, comments = "drop"})},
+			kit.button{key = "send", label = "Send and close", on_press = deck.act("close_tab", {tab_id = t.id, comments = "send"})}}}
 end
 
 -- The focused tab's pending comments: each its text, Edit (a field, then Save: comment_edit) and Delete.
@@ -124,7 +125,7 @@ local function comment_list(t, p, st)
 			rows[#rows + 1] = ui.row{key = "comment:" .. c.id, gap = 4, align = "center",
 				ui.field{key = "text", value = text, grow = 1, on_change = ui.intent("edit", {id = c.id, serial = p.edit_serial}), on_submit = save, on_toggle = cancel},
 				ui.button{key = "save", label = "Save", on_press = save},
-				ui.button{key = "cancel", label = "Cancel", on_press = cancel},
+				kit.button{key = "cancel", label = "Cancel", on_press = cancel},
 			}
 		else
 			rows[#rows + 1] = ui.row{key = "comment:" .. c.id, gap = 4, align = "center",
@@ -160,7 +161,7 @@ local function alerts(t, p, st)
 					ui.text{key = "message", bar.message, grow = 1, wrap = true},
 					ui.button{key = "details", label = "Details", on_press = ui.intent("details", {key = key})},
 					ui.button{key = "later", label = "Later", on_press = deck.act("claude_reload_later", args)},
-					bar.can and ui.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart_changed", args),
+					bar.can and kit.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart_changed", args),
 						ui.tooltip{key = "tip", "Restart the idle Claude tabs (each resumes its conversation; background work stops); busy ones once idle"}} or false},
 				table.unpack(details)}
 		end
@@ -222,9 +223,9 @@ local function app_form(p, st, compact)
 			if #rows == 60 then break end
 		end
 	end
-	return ui.dialog{key = "app_form", title = "New app tab", modal = true, w = compact and 338 or 530, on_toggle = close,
-		ui.focus_group{key = "body", nav = "vertical", gap = 10, pad = 12,
-			ui.field{key = "app_command", value = text, h = 38, bg = "bg_field", border = "hi", icon = "search",
+	return kit.dialog{key = "app_form", label = "New app tab", w = compact and 338 or 530, on_toggle = close,
+		ui.focus_group{key = "body", nav = "vertical", gap = 8,
+			kit.field{key = "app_command", label = p.command_only and "Command" or "Project app or command", value = text, icon = "search",
 				placeholder = p.command_only and "Command to run" or "Filter project apps or type a command",
 				-- Enter chooses the highlighted declaration. Running the filter as a shell command is explicit.
 				on_change = ui.intent("app_command", {seq = seq}), on_submit = first},
@@ -235,7 +236,7 @@ local function app_form(p, st, compact)
 			ui.separator{key = "line"},
 			ui.row{key = "footer", gap = 8, align = "center",
 				ui.text{key = "project", p.project .. "  /  " .. p.title, tone = "muted", w = "grow", clip = true},
-				ui.button{key = "app_cancel", label = "Cancel", on_press = close}}}}
+				kit.button{key = "app_cancel", label = "Cancel", on_press = close}}}}
 end
 
 local function strip(p, st, compact)
@@ -248,20 +249,20 @@ local function strip(p, st, compact)
 	p.comments_open = p.marker ~= nil or st.comments_open
 	local new = {}
 	for _, k in ipairs({"shell", "claude", "codex", "agy", "copilot", "browser", not p.chat and "changes" or nil}) do
-		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = HARNESS[k] or KIND[k], icon = ICON[k],
+		new[#new + 1] = kit.menu_item{key = "new:" .. k, label = HARNESS[k] or KIND[k], icon = ICON[k],
 			on_press = ui.intent("new_tab", {kind = k, session = p.session}),
 			k == "changes" and p.change_count and ui.tooltip{key = "tip", "Changes in this checkout: " .. p.change_count .. (p.change_count == 1 and " file" or " files")} or false}
 	end
 	if p.can_app then
-		new[#new + 1] = ui.menu_item{key = "new:app", label = "New app tab…", icon = "deck",
+		new[#new + 1] = kit.menu_item{key = "new:app", label = "New app tab…", icon = "deck",
 			on_press = ui.intent("app_form", {session = p.session, command_only = p.command_only})}
 	end
 	if p.project_id ~= 0 then
-		new[#new + 1] = ui.menu_item{key = "new:pi", label = "New pi session", icon = ICON.pi,
+		new[#new + 1] = kit.menu_item{key = "new:pi", label = "New pi session", icon = ICON.pi,
 			on_press = ui.intent("new_tab", {kind = "pi", project = p.project_id})}
 	end
 	for _, k in ipairs({"editor", "markdown"}) do
-		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = KIND[k], icon = ICON[k],
+		new[#new + 1] = kit.menu_item{key = "new:" .. k, label = KIND[k], icon = ICON[k],
 			on_press = ui.intent("new_tab", {kind = k, session = p.session, root = p.web and p.root or nil}), disabled = p.web and not p.root}
 	end
 	local open_file = st.file_kind ~= "" and st.file_session == p.session and ui.row{key = "open_file", gap = 6, pad = 6,
@@ -273,25 +274,24 @@ local function strip(p, st, compact)
 	if compact then
 		return ui.column{key = "strip", gap = 4,
 			ui.use("deckhand.tab_strip", {key = "session_strip"}),
-			ui.row{key = "tab_actions", gap = 4,
-				ui.button{key = "new", label = st.new_open and "Close" or "New tab", on_press = ui.intent("new_menu")},
+			kit.toolbar{key = "tab_actions", label = "Session tabs", min_h = 44,
+				kit.button{key = "new", label = st.new_open and "Close" or "New tab", icon = "plus", on_press = ui.intent("new_menu")},
 				tab_tools(focused, p, st, compact),
 			},
-			st.new_open and ui.menu{key = "new_menu", on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
+			st.new_open and kit.menu{key = "new_menu", label = "New tab", on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
 			alerts(focused, p, st), open_file,
 			handoff_menu(focused, st),
 			comment_list(focused, p, st),
 		}
 	end
 	return ui.column{key = "strip",
-		ui.row{key = "tab_row", h = 38, pad = {0, 10}, gap = 6, bg = "bg",
+		ui.row{key = "tab_row", min_h = 38, pad = {0, 8}, gap = 4, bg = "bg_app",
 			ui.use("deckhand.tab_strip", {key = "session_strip", grow = 1}),
 			tab_tools(focused, p, st, compact),
-			ui.button{key = "new", icon = "plus", h = 28, fg = st.new_open and "hi" or "muted", on_press = ui.intent("new_menu", {count = not p.web and not p.chat})},
-			ui.button{key = "context", label = "Context", icon = "file_package", h = 26, fg = "hi", border = "line",
-				bg = "pop", on_press = deck.act("set_layout", {right_open = not p.right})},
+			kit.icon_button{key = "new", label = "New tab", icon = "plus", dense = true, selected = st.new_open, on_press = ui.intent("new_menu", {count = not p.web and not p.chat})},
+			kit.button{key = "context", label = "Context", dense = true, on_press = deck.act("set_layout", {right_open = not p.right})},
 		},
-		st.new_open and ui.menu{key = "new_menu", w = 192, on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
+		st.new_open and kit.menu{key = "new_menu", label = "New tab", w = 192, on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
 		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
 		alerts(focused, p, st), open_file,
@@ -311,25 +311,24 @@ local function address(p, st, cur)
 	local monogram = p.project:match("^%a%a?")
 	local name = p.dock or p.project
 	local title = ({ide = "Editor", jobs = "Jobs", tools = "Tools", settings = "Settings"})[cur] or p.title
-	return ui.row{key = "address", h = 44, pad = {0, 10, 0, 16}, gap = 8, bg = p.dock and "dock_bg" or "rail", align = "center",
+	return ui.row{key = "address", min_h = 46, pad = {0, 8, 0, 12}, gap = 8, bg = p.dock and "dock_bg" or "bg_sidebar", align = "center",
 		p.clearance and ui.spacer{key = "lights", w = 72} or false,
 		p.chat and ui.icon{key = "chat", name = "chat", fg = "hi"} or
 			p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or
 			monogram and ui.badge{key = "monogram", monogram:upper(), fg = "hi", bg = "sel"} or false,
 		p.chat and ui.text{key = "chat_name", "Chats", tone = "secondary"} or
-		ui.button{key = "project_name", label = name, fg = p.dock and "dock_accent" or "text_secondary", pad = {0, 2}, weight = "medium", max_w = 150, clip = true,
-			on_press = deck.act("set_focus", {widget = "picker"})},
+		kit.button{key = "project_name", label = name, intent = "quiet", fg = p.dock and "dock_accent" or "text_secondary", pad = 4, weight = "medium", max_w = 144, clip = true,
+			on_press = deck.act("set_focus", {widget = "picker"}), ui.tooltip{key = "tip", name}},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
 		ui.text{key = "session_title", title, weight = "semibold", w = "grow", clip = true},
-		ui.text{key = "machine", p.machine, max_w = 110, tone = "muted", clip = true},
-		not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", h = 24, max_w = 130, clip = true, bg = "pop", tone = "muted",
-			on_press = ui.intent("checkouts"), ui.tooltip{key = "tip", "Worktrees"}} or false,
-		sessions and p.session ~= 0 and ui.button{key = "pane_actions", icon = "more", h = 28, pad = {0, 5},
-			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes"), ui.tooltip{key = "tip", "Split or zoom pane"}} or false,
+		not p.chat and p.checkout and kit.button{key = "checkout", label = p.checkout, icon = "branch", dense = true, max_w = 120, clip = true, tone = "secondary",
+			on_press = ui.intent("checkouts"), ui.tooltip{key = "tip", "Worktrees · " .. p.checkout}} or false,
+		sessions and p.session ~= 0 and kit.icon_button{key = "pane_actions", icon = "more", dense = true, label = "Split or zoom pane",
+			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes")} or false,
 		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
 			h = 29, max_w = 175, clip = true, border = "line", on_press = mode(p, "sessions")} or false,
-		ui.button{key = "inspector", icon = "sidebar_right", h = 29, pad = {0, 7}, fg = p.right and "hi" or "muted", bg = p.right and "pop" or nil,
-			on_press = deck.act("set_layout", {right_open = not p.right}), ui.tooltip{key = "tip", "Toggle Inspector"}},
+		not p.right and kit.icon_button{key = "inspector", icon = "sidebar_right", label = "Show Inspector",
+			on_press = deck.act("set_layout", {right_open = true})} or false,
 	}
 end
 
@@ -362,7 +361,7 @@ local function checkout_actions(rows, p, st, w)
 			item("changes", "Show changes", p.allowed.changes_open and deck.act("changes_open", {session = p.session, path = w.path}), "file_doc")
 		end
 		if p.project_id ~= 0 and #p.harnesses > 0 then
-			rows[#rows + 1] = ui.menu_item{key = "session", label = "New session here", icon = "plus", on_press = ui.intent("checkout_session")}
+			rows[#rows + 1] = kit.menu_item{key = "session", label = "New session here", icon = "plus", on_press = ui.intent("checkout_session")}
 			if st.checkout_session then
 				for _, id in ipairs(p.harnesses) do
 					local act = id == "pi" and deck.act("worktree_session", {project_id = p.project_id, path = w.path}) or
@@ -375,8 +374,8 @@ local function checkout_actions(rows, p, st, w)
 		item("reveal", reveal and "Reveal in Finder" or "Reveal in Finder · at your Mac · " .. p.host,
 			reveal and deck.act("reveal_in_finder", {path = w.path}), "reveal")
 	end
-	rows[#rows + 1] = ui.menu_item{key = "copy_path", label = "Copy path", on_press = copy_tree(w.path)}
-	if (w.branch or "") ~= "" then rows[#rows + 1] = ui.menu_item{key = "copy_branch", label = "Copy branch name", on_press = copy_tree(w.path, w.branch)} end
+	rows[#rows + 1] = kit.menu_item{key = "copy_path", label = "Copy path", on_press = copy_tree(w.path)}
+	if (w.branch or "") ~= "" then rows[#rows + 1] = kit.menu_item{key = "copy_branch", label = "Copy branch name", on_press = copy_tree(w.path, w.branch)} end
 end
 
 local function worktrees(p, st, compact)
@@ -388,7 +387,7 @@ local function worktrees(p, st, compact)
 			local switch = p.switchable and not w.missing and not w.bare and p.allowed.files_set_root
 			local more = ui.intent("checkout_actions", {path = w.path})
 			rows[#rows + 1] = ui.row{key = "tree:" .. i, h = 28, gap = 4, align = "center",
-				ui.menu_item{key = "switch:" .. i, label = (w.current and "✓ " or "") .. label .. " · " .. (p.web and kind or w.path),
+				kit.menu_item{key = "switch:" .. i, label = (w.current and "✓ " or "") .. label .. " · " .. (p.web and kind or w.path),
 					w = "grow", clip = true, disabled = not switch, on_press = switch and ui.intent("switch", {path = w.path}) or nil,
 					on_context = more, ui.tooltip{key = "tip", kind .. " · " .. w.path}}, tree_badge(w),
 				ui.button{key = "actions:" .. i, icon = "more", label = "Actions", on_press = more}}
@@ -397,7 +396,7 @@ local function worktrees(p, st, compact)
 			if w.cleanable and p.allowed.worktree_cleanup then
 				local busy = w.cleanup == "checking" or w.cleanup == "removing"
 				local action = w.cleanup == "checking" and "Checking…" or (w.cleanup == "removing" and "Removing…" or "Clean up…")
-				rows[#rows + 1] = ui.menu_item{key = "cleanup:" .. i, label = action .. " · " .. label, tone = busy and "muted" or "error",
+				rows[#rows + 1] = kit.menu_item{key = "cleanup:" .. i, label = action .. " · " .. label, tone = busy and "muted" or "error",
 					w = "grow", clip = true, disabled = busy, on_press = not busy and ui.intent("cleanup", {path = w.path, seq = p.seq, web_result = p.confirm_host and "worktree_cleanup" or nil}) or nil,
 					ui.tooltip{key = "tip", w.cleanup_error or ("Check " .. w.path .. " and review removal")}}
 			end
@@ -418,9 +417,9 @@ local function worktrees(p, st, compact)
 	end
 	if #rows == 0 then
 		rows[1] = filter ~= "" and ui.text{key = "empty", "No matching worktrees or branches", tone = "muted"} or
-			ui.menu_item{key = "files", label = "Open checkout in Files", on_press = ui.intent("switch", {})}
+			kit.menu_item{key = "files", label = "Open checkout in Files", on_press = ui.intent("switch", {})}
 	end
-	return ui.menu{key = "checkout_menu", label = "Worktrees", w = compact and 338 or 490, on_toggle = ui.intent("dismiss"),
+	return kit.menu{key = "checkout_menu", label = "Worktrees", w = compact and 338 or 490, on_toggle = ui.intent("dismiss"),
 		ui.field{key = "filter", h = 28, value = st.tree_filter or "", placeholder = "Filter worktrees & branches…", on_change = ui.intent("tree_filter")},
 		not p.switchable and ui.text{key = "reason", "Only projects at the repo’s top folder can switch", h = 28, tone = "muted", clip = true} or false,
 		table.unpack(rows)}
@@ -436,9 +435,9 @@ local function view(p, st, compact)
 	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck", settings = "sliders"}
 	for _, m in ipairs(MODES) do
 		local n = p.counts[m.id]
-		modes[#modes + 1] = ui.tab{key = "mode:" .. m.id, label = m.label .. (not compact and n and ("  " .. n) or ""),
-			icon = not compact and icons[m.id] or nil, active = cur == m.id, h = compact and 31 or 29, pad = {0, compact and 5 or 8},
-			fg = cur == m.id and "hi" or "muted", bg = cur == m.id and "sel" or nil,
+		modes[#modes + 1] = kit.button{intent = "quiet", dense = true, key = "mode:" .. m.id, label = m.label .. (not compact and n and ("  " .. n) or ""),
+			icon = not compact and icons[m.id] or nil, selected = cur == m.id, pad = {4, compact and 4 or 8},
+			fg = cur == m.id and "accent" or "text_secondary",
 			on_press = mode(p, m.id),
 			on_drop = m.id == "sessions" and cur == "ide" and p.insert and ui.intent("insert_paths", {accept_drag = true, tab_id = p.active}) or nil}
 	end
@@ -447,17 +446,19 @@ local function view(p, st, compact)
 			ui.text{key = "project", p.project, w = "grow", weight = "medium", clip = true},
 			not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", max_w = 144, clip = true, on_press = ui.intent("checkouts")} or
 			ui.text{key = "location", p.machine, tone = "muted", max_w = 144, clip = true}}, holder,
-		st.panes and cur == "sessions" and p.session ~= 0 and ui.menu{key = "pane_menu", w = 196, on_toggle = ui.intent("dismiss"),
-			ui.menu_item{key = "split_right", label = "Split right", desc = "⌘D", on_press = ui.intent("tab_do", {op = "split_right"})},
-			ui.menu_item{key = "split_down", label = "Split down", desc = "⇧⌘D", on_press = ui.intent("tab_do", {op = "split_down"})},
-			ui.menu_item{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", desc = "⇧⌘↩",
+		st.panes and cur == "sessions" and p.session ~= 0 and kit.menu{key = "pane_menu", label = "Pane actions", w = 196, on_toggle = ui.intent("dismiss"),
+			kit.menu_item{key = "split_right", label = "Split right", desc = "⌘D", on_press = ui.intent("tab_do", {op = "split_right"})},
+			kit.menu_item{key = "split_down", label = "Split down", desc = "⇧⌘D", on_press = ui.intent("tab_do", {op = "split_down"})},
+			kit.menu_item{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", desc = "⇧⌘↩",
 				disabled = p.panes < 2 and p.zoomed == 0, on_press = ui.intent("tab_do", {op = "zoom"})}} or false,
 		st.checkouts and not p.chat and worktrees(p, st, compact) or false,
 		p.confirm_host and st.cleanup_seq and p.seq <= st.cleanup_seq and ui.text{key = "confirm_cleanup", "Confirm at your Mac · " .. p.confirm_host, tone = "muted"} or false,
 		p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, pad = {4, 12}, role = "alert",
 			ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
 			ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false,
-		ui.tabs{key = "modes", label = "Project tabs", pad = compact and 3 or {4, 12, 7, 12}, gap = compact and 1 or 4, bg = "rail", table.unpack(modes)},
+		compact and ui.tabs{key = "modes", role = "toolbar", label = "Project modes", min_h = 48, pad = {0, 8}, gap = 4, table.unpack(modes)}
+			or ui.scroll{key = "mode_scroll", axis = "x", h = 40, pad = {4, 8},
+				ui.row{key = "modes", role = "toolbar", label = "Project modes", nav = "horizontal", gap = 4, table.unpack(modes)}},
 		ui.separator{key = "mode_line"},
 		cur == "sessions" and strip(p, st, compact) or false,
 		p.can_app and app_form(p, st, compact) or false,
@@ -519,7 +520,7 @@ return ui.component{
 		for _, w in ipairs(fv.worktrees or {}) do
 			if w.current then checkout = (w.branch or "") ~= "" and w.branch or "Detached HEAD" end
 		end
-		local web = (v.client or {}).platform == "web"
+		local web = (v.client or {}).platform ~= "macos"
 		local allowed, harnesses = {}, {}
 		for _, id in ipairs({"new_shell_tab", "changes_open", "reveal_in_finder", "worktree_session", "new_claude_session", "files_set_root", "worktree_cleanup"}) do
 			local can = (st.allowed or {})[id]

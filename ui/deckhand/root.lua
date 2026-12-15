@@ -150,8 +150,8 @@ local function rails(p)
 		not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
 		canvas(p, false),
 		not p.welcome and ui.separator{key = "status_line"} or false,
-		ui.row{key = "status", hidden = p.welcome and p.left, h = 28, pad = {4, 14}, gap = 8, bg = "rail", tone = "muted",
-			not p.left and ui.button{key = "show_bridge", icon = "sidebar_left", label = "Show Bridge", h = 22, pad = {0, 3}, fg = "hi",
+		ui.row{key = "status", hidden = p.welcome and p.left, min_h = 32, pad = {0, 12}, gap = 8, bg = "rail", tone = "muted",
+			not p.left and ui.kit.icon_button{key = "show_bridge", icon = "sidebar_left", label = "Show Bridge", dense = true,
 				on_press = deck.act("set_layout", {left_open = true})} or false,
 			not p.welcome and ui.use("deckhand.location", {key = "address", w = "grow"}) or false,
 			p.status and ui.text{key = "state", p.status, tone = "muted"} or false,
@@ -191,7 +191,7 @@ return ui.component{
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
 			end
 		end
-		local web = (v.client or {}).platform == "web"
+		local web = (v.client or {}).platform ~= "macos"
 		local change
 		if web and kind == "changes" then
 			local c = (v.files or {}).changes or {}

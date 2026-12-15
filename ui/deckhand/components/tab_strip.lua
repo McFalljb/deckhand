@@ -1,4 +1,5 @@
 -- Session has one strip. Each IDE leaf places the same component with its pane id.
+local k = ui.kit
 local KIND = {pi = "pi", shell = "Shell", editor = "Editor", changes = "Changes", markdown = "Markdown",
 	browser = "Browser", app = "App", claude = "Claude Code", atlas_view = "Atlas"}
 local HARNESS = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
@@ -28,10 +29,10 @@ local function tab(t, p, compact, shortcut, index)
 	local tip = p.tips["tab:" .. t.id] or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
 	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = (t.preview and "Preview · " or "") .. (t.title ~= "" and t.title or kind_label(t)) .. (t.dirty and " •" or ""),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
-		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 190, clip = true, h = compact and 30 or 38,
-		fg = t.id == p.active and "hi" or "muted", weight = t.id == p.active and "medium" or nil,
-		tone = (t.waiting or t.question) and "waiting" or t.agent == "error" and "error" or (t.done or t.unseen) and "done" or nil,
-		(t.waiting or t.question or t.unseen or t.done) and ui.icon{key = "state", name = (t.waiting or t.question) and "mark_question" or t.unseen and "mark_idle" or "check", tone = (t.waiting or t.question) and "waiting" or "done"} or false,
+		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 192, clip = true, min_h = compact and 44 or 38,
+		fg = t.id == p.active and "accent" or "text_secondary", weight = t.id == p.active and "medium" or nil,
+		tone = t.waiting and "waiting" or t.agent == "error" and "error" or (t.done or t.unseen) and "done" or nil,
+		(t.waiting or t.question or t.unseen or t.done) and ui.icon{key = "state", name = t.waiting and "mark_waiting" or t.question and "mark_question" or t.unseen and "mark_idle" or "check", tone = t.waiting and "waiting" or t.question and "secondary" or "done"} or false,
 		on_press = p.reveal and t.kind ~= "changes" and ui.intent("open", {tab = t.id}) or deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
 		on_drag = ui.intent("source", {kind = "tab", id = t.id, pane = t.pane, index = index, pinned = t.pinned or t.id == p.main_tab}),
@@ -142,12 +143,11 @@ local function strip(p, st, ctx)
 		if not compact and t.kind == "pi" then
 			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
 		elseif not compact and can_close_tab(t, p) then
-			tabs[#tabs + 1] = ui.button{key = "close:" .. t.id, icon = "close", tone = "muted",
-				clip = true, w = 22, h = 24, pad = {0, 4}, on_press = deck.act("close_tab", {tab_id = t.id})}
+			tabs[#tabs + 1] = k.icon_button{key = "close:" .. t.id, icon = "close", dense = true, label = "Close tab: " .. ((t.title or "") ~= "" and t.title or kind_label(t)), on_press = deck.act("close_tab", {tab_id = t.id})}
 		end
 	end
 	local row = ui.tabs{key = "tabs", table.unpack(tabs)}
-	return ui.column{key = "bar", grow = 1,
+	return ui.column{key = "bar", grow = not compact and 1 or nil, min_h = compact and 44 or 38,
 		compact and row or ui.scroll{key = "tab_scroll", h = 38, axis = "x", row}, tab_menu(p, st)}
 end
 
@@ -167,7 +167,7 @@ return ui.component{
 		end
 		for _, d in ipairs((v.docs or {}).items or {}) do if d.session == cur then docs[#docs + 1] = d end end
 		return {session = cur, tree = tree, active = status.active_tab, main_tab = tv.main_tab, session_home = tv.home,
-			tips = (v.window or {}).status_tips or {}, web = (v.client or {}).platform == "web", live = (v.files or {}).visible ~= nil,
+			tips = (v.window or {}).status_tips or {}, web = (v.client or {}).platform ~= "macos", live = (v.files or {}).visible ~= nil,
 			items = items, session_tabs = session_tabs, docs = docs}
 	end,
 	render = strip,

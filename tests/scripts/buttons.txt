@@ -106,7 +106,7 @@ assert_state open_sessions.2.cwd $homedir/Chats
 clicknode status/show_bridge
 eventually
 assert_state layout.left_open true
-clicknode address/inspector
+clicknode deckhand.inspector/header/hide_inspector
 eventually
 assert_state layout.right_open false
 assert_no_node deckhand.inspector
@@ -258,7 +258,7 @@ key b cmd
 eventually
 assert_state layout.left_open true
 # ---- live tooltips on the Inspector, work bar, Bridge and Settings rail
-hovernode address/inspector
+hovernode deckhand.inspector/header/hide_inspector
 eventually
 assert_tip Toggle Inspector
 shot buttons/tooltip
@@ -369,10 +369,10 @@ hovernode row_menu/close
 eventually
 assert_tip Close session
 key escape
-hovernode address/inspector
+hovernode deckhand.inspector/header/hide_inspector
 eventually
 assert_tip Toggle Inspector
-clicknode address/inspector
+clicknode deckhand.inspector/header/hide_inspector
 wait 700
 assert_tip -
 clicknode address/inspector

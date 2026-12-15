@@ -326,6 +326,7 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 		for k in ([]string{"strip_empty", "section:usage", "state"}) do testing.expect(t, w9_path(tree, k) == 0, k)
 		for k in ([]string{"new", "open_folder", "new_chat"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", "actions", k) != 0, k)
 		folder := tree.nodes[w9_path(tree, "deckhand.welcome", "open_folder")]
+		testing.expect_value(t, uiir.str_get(tree, folder.sem.label), "Open in IDE…")
 		testing.expect(t, .Disabled not_in folder.flags)
 		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "open_folder")
 		testing.expect(t, w9_effect(e, `"action":"open_folder"`, `"kind":"native"`))

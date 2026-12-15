@@ -635,6 +635,8 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		waveb_fire(t, &h, p, "mode:ide", "press", "", `"tab":"files"`)
 		assert(host_set_view(&h, "status", `{"current_session":0,"session_project":1,"left_tab":"files"}`))
 		host_update(&h)
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "workspace_open")].sem.label), platform == "web" ? "Open in IDE at your Mac · Studio" : "Open in IDE…")
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "workspace_open/tip")].text), "Browse a folder or file without adding a project")
 		waveb_fire(t, &h, p, "recent_folders")
 		testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[waveb_find(tr, "recent:5")].sem.label), "Missing"))
 		testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "promote:5")].flags)

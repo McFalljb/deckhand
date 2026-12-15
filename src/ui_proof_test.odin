@@ -1606,7 +1606,7 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 			enabled[pair[0]] = i != 0 && .Disabled not_in tr.nodes[i].flags
 			testing.expectf(t, enabled[pair[0]] == present, "%s indexed when present", pair[1])
 		}
-		for pair in ([][2]string{{"edit_ui", "Edit UI"}, {"open_folder", "Open folder in IDE"}, {"files_refresh", "Refresh files"}, {"files_reveal_finder", "Reveal in Finder"}, {"reveal_file", "Reveal in Finder"}, {"edit_project_settings", "Edit project pi settings"}, {"edit_claude_project_settings", "Edit project Claude settings"}}) {
+		for pair in ([][2]string{{"edit_ui", "Edit UI"}, {"open_folder", "Open in IDE…"}, {"files_refresh", "Refresh files"}, {"files_reveal_finder", "Reveal in Finder"}, {"reveal_file", "Reveal in Finder"}, {"edit_project_settings", "Edit project pi settings"}, {"edit_claude_project_settings", "Edit project Claude settings"}}) {
 			event(t, &h, "query", "change", fmt.tprintf(`{{"value":%q}}`, pair[1]))
 			key := fmt.tprintf("action:%s", pair[0])
 			testing.expectf(t, control(t, tr, key) == enabled[pair[0]], "%s matches its Lua control", pair[0])

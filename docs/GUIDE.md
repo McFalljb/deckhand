@@ -55,7 +55,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   with a disconnected link for an offline session; right-click it for **Peek**, **Focus**, **Pin/Unpin**, **Hide/Show**, **Mark as
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
   session**. Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**,
-  **Chats**, **Open folder…**, **All jobs**, **All workspace tools** and **Tool library**, with
+  **Chats**, **Open in IDE…**, **All jobs**, **All workspace tools** and **Tool library**, with
   **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder; **Chats** lists
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
@@ -93,7 +93,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   process state. The Mac shows **Output unavailable** in place of the terminal. Choose
   **Reconnect** in the banner before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
   In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
-  In narrow windows, use **Bridge actions** (the **…** button) for **Open folder…**, **All jobs**,
+  In narrow windows, use **Bridge actions** (the **…** button) for **Open in IDE…**, **All jobs**,
   **All workspace tools** and **Tool library**. **Applied settings** beside the machine name
   shows the active tab’s configuration.
   On a paired desktop browser or phone, you can use the same panel buttons and **Steer** or
@@ -881,7 +881,7 @@ machines. The same numbers are on the Dock icon (the sessions that need you) and
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
-**With no session open**, choose **New session** to pick or add a project, **Open folder…**
+**With no session open**, choose **New session** to pick or add a project, **Open in IDE…**
 to work in the IDE without adding a project (at your Mac), or **New chat** to chat outside
 a project. **Recent work** offers recent saved sessions and the last selected project when
 available. **Add project…** and **Dry Docks** are also on the welcome card. Opening a session
@@ -1022,12 +1022,12 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 
 - **New…** on the Bridge or command palette opens the same menu as ⌘N.
   On desktop use ⌘1 through ⌘6 there for **New session in the selected project** (with the machine name), **Choose a project…**,
-  **New chat**, **New Dry Dock**, **Add project…** and **Open folder…**, respectively.
+  **New chat**, **New Dry Dock**, **Add project…** and **Open in IDE…**, respectively.
   For a standalone chat, press **⌘N then ⌘3** or use File › New chat.
   If the browser reserves a shortcut, use the Bridge button instead.
 - **To add a project**, choose **Add project…** and pick a folder or paste its absolute path and press **Add project**.
   You can also choose **Add as project** in the IDE. In a browser the path is on the host, not
-  an upload. **Open folder…** opens the IDE without adding a project. On the Mac, use the
+  an upload. **Open in IDE…** opens the IDE without adding a project. On the Mac, use the
   palette to search recent folders by name. From a terminal, `build/deckhand DIR` adds DIR
   and starts a session there.
 - **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it twice.
@@ -2347,9 +2347,8 @@ guide).
 Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project, or the selected
 project when no session is open. Use **Session** to go back.
 
-- **Open folder…** (⌘O, File or the Bridge; **Open folder in IDE** in the palette) accepts
-  either a folder or a file. Choose **Open file…** (⌘P) in the empty desktop editor to
-  search by name or enter an absolute path on the Mac. You can also drop a folder or file
+- **Open in IDE…** (⌘O, File, the Bridge or the palette): Browse a folder or file without adding a project.
+  Choose **Open file…** (⌘P) in the empty desktop editor to search by name or enter an absolute path on the Mac. You can also drop a folder or file
   on the window outside a dedicated drop target. The Bridge still adds dropped folders as
   projects, terminals paste paths, and Explorer folders offer Copy.
 - `open_workspace` keeps a file or folder in the current session if it belongs there,
@@ -4444,7 +4443,7 @@ What the browser draws itself:
   **Clean up…** checks eligibility, then asks you to **Confirm at your Mac**. You can confirm
   or cancel from another Mac connected as a hub, but not from the browser.
   **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with
-  `folder_id`), without showing the host path. **Open folder…** and **Reveal in Finder**
+  `folder_id`), without showing the host path. **Open in IDE…** and **Reveal in Finder**
   stay at the Mac, as do recent folders and adding a folder already open there in the IDE.
 - **Session info**, **Copy session info**, **Send to Atlas** and **Copy path** work from
   the row menu. Copy in the browser’s dialog to put text on that device’s clipboard.

@@ -199,7 +199,7 @@ local function results(p, st, limit)
 		quick("crew", "Crew · Subagent profiles", "file_agent", deck.act("set_focus", {widget = "settings_crew"}))
 		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_focus", {widget = "atlas:log"}))
 		if query == "" or not p.live then quick("settings", "Settings", "sliders", settings) end
-		add("quick:folder", "Open folder…", "Action", "folder_open", p.can_open and {kind = "native", action = "open_folder"}, not p.can_open, not p.can_open and "At your Mac · " .. p.host or "⌘O")
+		add("quick:folder", "Open in IDE…", "Action", "folder_open", p.can_open and {kind = "native", action = "open_folder"}, not p.can_open, not p.can_open and "At your Mac · " .. p.host or "⌘O")
 		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
@@ -411,7 +411,8 @@ local function view(p, st, compact)
 				second and ui.text{key = "detail", detail, clip = true, elide = path and "middle" or "end",
 					tone = session and "default" or "secondary", fg = session and "text_secondary" or nil} or false},
 			detail and not second and ui.text{key = "detail", detail, max_w = 156, clip = true, tone = "secondary"} or false,
-			ui.text{key = "type", session and (r.disabled and "Missing" or r.act.action == "open_session" and "Resume" or "Open") or r.group, tone = "secondary"}}
+			ui.text{key = "type", session and (r.disabled and "Missing" or r.act.action == "open_session" and "Resume" or "Open") or r.group, tone = "secondary"},
+			(r.key == "quick:folder" or r.key == "action:open_folder") and ui.tooltip{key = "tip", "Browse a folder or file without adding a project"} or false}
 	end
 	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 8, role = "region",
 		ui.field{key = "query", label = p.files_only and "Search files" or "Quick switch", icon = "search", value = st.query, placeholder = p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", min_h = 32, bg = "bg_field", border = "line_strong",

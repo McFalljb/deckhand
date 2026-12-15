@@ -13,7 +13,8 @@ local function new_menu(p, compact, close)
 	local rows = {}
 	local function row(key, label, icon, action)
 		rows[#rows + 1] = k.menu_item{key = key, label = label, icon = icon, min_h = compact and 44 or 32,
-			w = "grow", clip = true, desc = action and not compact and "⌘" .. (#rows + 1) or nil, disabled = not action, on_press = action}
+			w = "grow", clip = true, desc = action and not compact and "⌘" .. (#rows + 1) or nil, disabled = not action, on_press = action,
+			key == "folder" and ui.tooltip{key = "tip", "Browse a folder or file without adding a project"} or false}
 	end
 	local function start(project, chat)
 		if not project then return end
@@ -31,7 +32,7 @@ local function new_menu(p, compact, close)
 	row("chat", "New chat", "chat", start(p.chat and {id = p.chat}, true))
 	row("dock", "New Dry Dock", "anchor", deck.act("set_focus", {widget = "dry_dock"}))
 	row("add", "Add project…", "plus", deck.act("set_focus", {widget = "picker:add_project"}))
-	row("folder", "Open folder…" .. p.folder_note, "folder_open", p.can_open and
+	row("folder", "Open in IDE…" .. p.folder_note, "folder_open", p.can_open and
 		ui.intent("run", {act = {kind = "native", action = "open_folder"}}) or nil)
 	return k.dialog{key = "new", label = "New", w = compact and "grow" or 530, on_toggle = close,
 		ui.focus_group{key = "new_menu", nav = "vertical", ui.scroll{key = "results", gap = 4, max_h = 360, table.unpack(rows)}}}
@@ -64,13 +65,13 @@ local function folders(p, st, compact, close, add)
 		end
 	end
 	local path = st.editing == opening and st.path or ""
-	return k.dialog{key = add and "add_project" or "open_folder", label = add and "Add project" or "Open folder",
+	return k.dialog{key = add and "add_project" or "open_folder", label = add and "Add project" or "Open in IDE",
 		w = compact and "grow" or 530, on_toggle = close,
 		ui.scroll{key = "body", gap = 12, max_h = 420,
 			add and k.field{key = "path", label = "Folder on " .. p.host, value = path, placeholder = "Absolute folder path",
 				error = st.invalid == opening and "Enter an absolute path beginning with /" or nil,
 				on_change = ui.intent("path"), on_submit = ui.intent("add")} or false,
-			not p.web and k.button{key = "browse", label = "Choose folder…", icon = "folder_open", on_press = ui.intent("run", {act = {kind = "native", action = add and "add_project" or "open_folder"}})} or
+			not p.web and k.button{key = "browse", label = add and "Choose folder…" or "Open in IDE…", icon = "folder_open", on_press = ui.intent("run", {act = {kind = "native", action = add and "add_project" or "open_folder"}})} or
 				k.feedback{key = "browse", kind = "mac", label = "Browse folders", host = p.host, detail = "The folder picker uses the Mac’s file system."},
 			p.loading and k.feedback{key = "loading", kind = "loading", label = "Looking for repositories…"} or false,
 			#rows > 0 and ui.column{key = "folders", gap = 4, table.unpack(rows)} or false,
@@ -94,9 +95,9 @@ local function view(p, st, compact)
 		if mode == "new" then
 			dialog = new_menu(p, compact, close)
 		elseif mode == "open_folder" and not p.can_open then
-			dialog = k.dialog{key = "open_folder", label = "Open folder", on_toggle = close,
-				k.feedback{key = "here", kind = "mac", label = "Open a folder", host = p.host, detail = "The folder picker uses the Mac’s file system."},
-				k.button{key = "browse", label = "Choose folder…", disabled = true}, k.button{key = "cancel", label = "Cancel", on_press = close}}
+			dialog = k.dialog{key = "open_folder", label = "Open in IDE", on_toggle = close,
+				k.feedback{key = "here", kind = "mac", label = "Open in IDE", host = p.host, detail = "Browse a folder or file without adding a project"},
+				k.button{key = "browse", label = "Open in IDE…", disabled = true}, k.button{key = "cancel", label = "Cancel", on_press = close}}
 		elseif mode == "add_project" or mode == "open_folder" then
 			dialog = folders(p, st, compact, close, mode == "add_project")
 		elseif mode == "rename_project" then
@@ -117,7 +118,7 @@ local function view(p, st, compact)
 				label = mode == "projects" and "Projects" or mode:match("_tab_flags$") and "New tab" or creating and "New session" or "Start work",
 				k.toolbar{key = "navigation", label = "Library",
 					k.button{key = "folder", icon = "folder_open", label = "Add project…", on_press = deck.act("set_focus", {widget = "picker:add_project"})},
-					not compact and k.button{key = "open_folder", label = "Open folder…" .. p.folder_note, intent = "quiet", disabled = not p.can_open, on_press = p.can_open and deck.act("set_focus", {widget = "picker:open_folder"}) or nil} or false,
+					not compact and k.button{key = "open_folder", label = "Open in IDE…" .. p.folder_note, intent = "quiet", disabled = not p.can_open, on_press = p.can_open and deck.act("set_focus", {widget = "picker:open_folder"}) or nil} or false,
 					p.missing and k.button{key = "forget", label = "Forget missing", intent = "quiet", on_press = deck.act("projects_forget_missing")} or false,
 					k.button{key = "dock", label = compact and "Dry Dock" or "Create Dry Dock", icon = "anchor", intent = "quiet", on_press = deck.act("set_focus", {widget = "dry_dock"})},
 					k.button{key = "new", label = "New…", icon = "plus", intent = "quiet", on_press = deck.act("set_focus", {widget = "picker:new"})},

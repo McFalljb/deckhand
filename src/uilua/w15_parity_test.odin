@@ -984,9 +984,10 @@ launch_flows :: proc(t: ^testing.T) {
 		e := w15_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
 		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new","session_project":2}`)
+		tr := &h.profiles[p].tree
+		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "new_menu", "results", "folder")), "Open in IDE…"))
 		for key in ([]string{"current", "pick", "chat", "dock", "add", "folder"}) do testing.expectf(t, w15_has(&h, p, "new_menu", "results", key), "%s: %s", platform, key)
 		if platform == "web" {
-			tr := &h.profiles[p].tree
 			i := w15_path(tr, "new_menu", "results", "folder")
 			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "Studio"), "no dead folder dialog")
 		} else {
@@ -999,7 +1000,6 @@ launch_flows :: proc(t: ^testing.T) {
 		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:agy") && !w15_has(&h, p, "deckhand.picker", "project:2"))
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "harness:codex")
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "account:2")
-		tr := &h.profiles[p].tree
 		for pair in ([][2]string{{"project:1", "Studio"}, {"project:1", "/code/Harbor"}, {"project:3", "Builder"}, {"project:3", "/work/Harbor"}}) {
 			testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.picker", pair[0])), pair[1]), pair[1])
 		}
@@ -1046,10 +1046,10 @@ launch_flows :: proc(t: ^testing.T) {
 			testing.expect(t, w15_effect(e, `"action":"open_folder"`))
 		}
 		w15_set(&h, "status", `{"focus_widget":"palette"}`)
+		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.palette", "quick:folder")), "Open in IDE…"))
 		e = w15_fire(t, &h, p, "press", "", "deckhand.palette", "quick:new_menu")
 		testing.expect(t, w15_effect(e, `"widget":"picker:new"`))
 		if platform == "web" {
-			tr := &h.profiles[p].tree
 			i := w15_path(tr, "deckhand.palette", "quick:folder")
 			testing.expect(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "Studio"), "no dead folder dialog")
 		} else {

@@ -138,33 +138,23 @@ uvt_cp :: proc() -> Ui_Control_Plane {
 }
 
 // W11: Atlas's lists and the jobs' extras, with a path or a secret wherever one could be: an
-// Inbox card's target, scope and preview, a retired card's body, a Case's title, a Finding's
-// worktree, a ledger entry, an adoption's folders, a memory note's project and text, a job's
+// Inbox card's target, scope and preview, a retired card's body,
+// a ledger entry, an adoption's folders, a memory note's project and text, a job's
 // prompt, run folder and log tail (temp).
 GH_SEKRIT :: "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 @(private = "file")
 uvt_atlas :: proc(cp: ^Ui_Control_Plane) {
 	a := &cp.atlas
-	a.proposals = {count = 4, proposals = uvt_slice([]Atlas_Wire_Proposal{
-		{id = "p1", kind = "policy", summary = "Stop retry loops in /Users/someone/secret-path/repo", target_file = "/Users/someone/secret-path/data/runtime-policies.json",
-		 preview = "token: " + GH_SEKRIT, scope_projects = "/Users/someone/secret-path/repo", policy_kind = "exact_retry_blocker", policy_rule = "block the same call", policy_threshold = 3, check_would_fire = 4, check_total_sessions = 30},
-		{id = "p2", kind = "fix_brief", case_id = "case_a", summary = "Fix bash", payload = {fix_target_kind = "tool", fix_target_name = "bash", fix_core_stamped = true, fix_cause = "cd /Users/someone/secret-path/repo fails"},
-		 linked_case = {case_id = "case_a", status = "observed", title = "Bash fails", severity_tier = 2}},
-		{id = "p3", kind = "skill", summary = "An old skill", skill_body = "SKILL-BODY-sekrit", preview = "SKILL-PREVIEW-sekrit", why = "RETIRED-why", scope_projects = "RETIRED-scope",
-		 delivery = "RETIRED-delivery", target_file = "/x/RETIRED-target.md", conflict_note = "RETIRED-conflict", similar_to = "RETIRED-similar", case_id = "RETIRED-case"},
+	a.proposals = {count = 2, proposals = uvt_slice([]Atlas_Wire_Proposal{
+		{id = "p1", kind = "customization", summary = "Update /Users/someone/secret-path/repo", target_file = "/Users/someone/secret-path/data/pi.md",
+		 preview = "token: " + GH_SEKRIT, scope_projects = "/Users/someone/secret-path/repo", custom_cmd_type = "instructions_set"},
 		{id = "p4", kind = "customization", summary = "Use the Warm look", custom_cmd_type = "set_theme"},
 	})}
-	a.cases = {total = 3, muted_count = 1, cases = uvt_slice([]Atlas_Wire_Case{
-		{case_id = "case_a", status = "observed", severity_tier = 2, title = "Bash fails in /Users/someone/secret-path/repo", core_stamped = true, current_hits = 5, distinct_root_sessions = 3, friction_minutes = 12.4},
-		{case_id = "case_b", status = "observed", severity_tier = 3, title = "Slow tests", muted = true, mute_expires_ts = 900},
-		{case_id = "case_c", status = "resolved", severity_tier = 4, title = "Old"},
-	})}
-	a.findings = {findings = uvt_slice([]Atlas_Wire_Finding{{id = "f1", v = 2, title = "Retry", status = "open", group = "active", actions = uvt_slice([]string{"fix", "later"}), lane_worktree = "/Users/someone/secret-path/wt"}})}
 	a.ledger = {entries = uvt_slice([]Atlas_Wire_Ledger_Entry{{id = "memory:MEMORY.md", path = "/Users/someone/secret-path/notes/memory/MEMORY.md", hash = "HASH-sekrit", prev_snapshot_path = "snap-sekrit"}}),
 		changes = uvt_slice([]Atlas_Wire_Ledger_Change{
 			{change_id = 41, entry_id = "memory:MEMORY.md", kind = "memory", action = "recorded", who = "atlas", why = "remembered /Users/someone/secret-path/x", ts = 100, undoable = true},
-			{change_id = 40, entry_id = "policy:p0", kind = "policy", action = "approved", who = "user", ts = 90},
+			{change_id = 40, entry_id = "skill:p0", kind = "skill", action = "approved", who = "user", ts = 90},
 		})}
 	a.adoptions = {adoptions = uvt_slice([]Atlas_Wire_Adoption{{id = "a1", kind = "skill", harness = "claude", source_path = "/Users/someone/secret-path/.claude/skills/review", dest_path = "/Users/someone/secret-path/notes/skills/review", ts = 5}})}
 	a.mods = {enabled = true, mods = uvt_slice([]Atlas_Wire_Mod{{id = "compact", name = "Compact", status = "pending_approval", hash = "abc123", pending_caps = uvt_slice([]string{"display"}), last_error = "/Users/someone/secret-path/mods/compact/init.lua:3: boom"}})}
@@ -245,21 +235,11 @@ ui_view_redacts :: proc(t: ^testing.T) {
 	}
 	// sometimes: the window's own scope does carry the paths, and attention the confirmation
 	testing.expect(t, hits > 0, "the window's scope carries paths")
-	// a retired Inbox card is body-less in every scope: its id, kind, summary and age, nothing else
-	retired := 0
+	cp.atlas.proposals.proposals = uvt_slice([]Atlas_Wire_Proposal{{id = "RETIRED-id", kind = "policy", why = "RETIRED-why"}})
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		at, _ := ui_view_json(&s, "atlas", scope, &cp)
-		testing.expectf(t, !strings.contains(at, "RETIRED-"), "%v: a retired card's body: %s", scope, at)
-		v, err := json.parse_string(at, allocator = context.temp_allocator)
-		if !testing.expect(t, err == nil, "atlas parses") do continue
-		for c in v.(json.Object)["inbox"].(json.Object)["items"].(json.Array) {
-			o := c.(json.Object)
-			if !bool(o["retired"].(json.Boolean)) do continue
-			retired += 1
-			for k in o do testing.expectf(t, k == "id" || k == "kind" || k == "retired" || k == "summary" || k == "created_ts", "%v: a retired card has %s", scope, k)
-		}
+		testing.expectf(t, !strings.contains(at, "RETIRED-"), "%v: retired card in Inbox", scope)
 	}
-	testing.expect_value(t, retired, 3)
 	// a project's label is its folder: a browser or a hub sees its shown name only (never ~/… or /Volumes/…)
 	for scope in ([]Ui_View_Scope{{web = true}, {hub = true}}) {
 		texts, _ := uvt_all(&s, scope, &cp)
@@ -432,8 +412,8 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
 		items := so["items"].(json.Array)
 		testing.expect_value(t, len(items), len(SETTINGS))
-		testing.expect_value(t, len(SETTINGS), 77)
-		testing.expect_value(t, int(so["count"].(json.Float)), 77)
+		testing.expect_value(t, len(SETTINGS), 74)
+		testing.expect_value(t, int(so["count"].(json.Float)), 74)
 		for &r, i in SETTINGS {
 			it := items[i].(json.Object)
 			testing.expectf(t, it["id"].(json.String) == r.id && it["label"].(json.String) == r.label && it["kind"].(json.String) == enum_wire_name(r.kind) && it["section"].(json.String) == enum_wire_name(r.section),
@@ -679,9 +659,7 @@ ui_view_panes_layout :: proc(t: ^testing.T) {
 }
 
 // W11: Atlas (D10, the Ship's Log) and Jobs (D11). Additive (the fields that were there still
-// are); the Inbox acts on fix_brief, policy and customization only, every other kind is a retired,
-// dismiss-only card without its body; Cases grouped open, muted and closed, with their Fix
-// Session (isolated: this Mac's window only); the ledger's changes with their undo; a job's
+// are); the Inbox acts on customization requests; the ledger's changes with their undo; a job's
 // owner project, limits, run going now; its folders for this Mac's window only.
 @(test)
 ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
@@ -704,29 +682,8 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		testing.expect_value(t, num(av, "tab"), 100)
 		testing.expect_value(t, num(av, "session"), 10)
 		inbox := arr(obj(av, "inbox"), "items")
-		testing.expect_value(t, len(inbox), 4)
-		retired := 0
-		for c in inbox {
-			r := flag(c, "retired")
-			testing.expectf(t, r == !(str(c, "kind") == "fix_brief" || str(c, "kind") == "policy" || str(c, "kind") == "customization"), "%s: retired iff not active", str(c, "kind"))
-			if r {
-				retired += 1
-				testing.expect(t, "preview" not_in c.(json.Object), "a retired card carries no body")
-			}
-		}
-		testing.expect_value(t, retired, 1)
-		testing.expect(t, num(obj(inbox[0], "policy"), "would_fire") == 4, "a policy card's check")
-		testing.expect(t, flag(obj(inbox[1], "fix"), "core_stamped") && str(obj(inbox[1], "case"), "id") == "case_a", "a fix brief and its Case")
-		testing.expect(t, str(inbox[3], "custom") == "set_theme", "a customization's command type")
-		cases := arr(obj(av, "cases"), "items")
-		groups := [3]string{str(cases[0], "group"), str(cases[1], "group"), str(cases[2], "group")}
-		testing.expectf(t, groups == {"open", "muted", "closed"}, "case groups: %v", groups)
-		testing.expect(t, flag(cases[0], "fix_session") && !flag(cases[1], "fix_session") && !flag(cases[2], "fix_session"), "a Fix Session for an open stamped Case only")
-		testing.expect_value(t, flag(cases[0], "fix_isolated"), local)
-		testing.expect_value(t, num(cases[0], "occurrences"), 5)
-		f := arr(obj(av, "findings"), "items")
-		testing.expect(t, len(f) == 1 && len(arr(f[0], "actions")) == 2, "a finding and its actions")
-		testing.expect_value(t, "worktree" in f[0].(json.Object), local)
+		testing.expect_value(t, len(inbox), 2)
+		testing.expect(t, str(inbox[1], "custom") == "set_theme", "a customization's command type")
 		lg := obj(av, "log")
 		items := arr(lg, "items")
 		testing.expect(t, len(items) == 2 && num(items[0], "change_id") == 41 && flag(items[0], "undoable") && !flag(items[1], "undoable"), "the Ship's Log: changes newest first, with their undo")
@@ -773,8 +730,8 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		ui_control_plane_undo = saved_undo
 	}
 	moving := [?]Command{
-		Proposal_Approve{id = "p"}, Proposal_Dismiss{id = "p"}, Policy_Set{}, Atlas_Case_Mute{}, Atlas_Case_Unmute{}, Atlas_Case_Resolve{}, Atlas_Investigate{},
-		Ledger_Undo{}, Remember{}, Memory_Rebuild{}, Set_Learning_Paused{}, Job_Run_Now{}, Job_Stop{}, Jobs_Pause{}, Jobs_Resume{}, Job_Set_Enabled{},
+		Proposal_Approve{id = "p"}, Proposal_Dismiss{id = "p"},
+		Ledger_Undo{}, Remember{}, Memory_Rebuild{}, Job_Run_Now{}, Job_Stop{}, Jobs_Pause{}, Jobs_Resume{}, Job_Set_Enabled{},
 		Job_Delete{}, Job_Owner_Reassign{}, Job_Save{}, Job_Create{},
 	}
 	for c in moving {
@@ -782,14 +739,14 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		ui_control_plane_note(c, {ok = true})
 		testing.expectf(t, ui_control_plane_rev == before + 1, "%v moves the revision", c)
 	}
-	ui_control_plane_note(Proposal_Approve{id = "p"}, {ok = true, data = `{"approved":true,"id":"p","kind":"policy","detail":"{\"change_id\":77}"}`})
+	ui_control_plane_note(Proposal_Approve{id = "p"}, {ok = true, data = `{"approved":true,"id":"p","kind":"customization","detail":"{\"change_id\":77}"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 77 && ui_control_plane_undo.area == "atlas", "the approved change is the Inbox's undo")
 	// a fix brief approved after it changes nothing: no Undo (never 77's, which it did not do)
-	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"fix_brief"}`})
+	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"customization"}`})
 	testing.expect(t, ui_control_plane_undo == {}, "a fix brief clears the Inbox's undo")
 	// another area's Undo (Tools, Templates) is not the Inbox's to clear
 	ui_control_plane_undo = {12, "tools"}
-	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"fix_brief"}`})
+	ui_control_plane_note(Proposal_Approve{id = "q"}, {ok = true, data = `{"approved":true,"id":"q","kind":"customization"}`})
 	testing.expect(t, ui_control_plane_undo.change_id == 12 && ui_control_plane_undo.area == "tools", "the Tools' undo stays")
 	// which part the supervisor reads again: Atlas's commands Atlas's lists, the jobs' none (every
 	// send reads them), the W10 ones the stores; each moves the revision once
@@ -797,7 +754,7 @@ ui_control_plane_atlas_jobs_rev :: proc(t: ^testing.T) {
 		cmd:   Command,
 		parts: bit_set[Ui_Cp_Part],
 	}{
-		{Proposal_Dismiss{id = "p"}, {.Atlas}}, {Atlas_Case_Mute{}, {.Atlas}}, {Memory_Rebuild{}, {.Atlas}}, {Job_Run_Now{}, {}}, {Job_Owner_Reassign{}, {}},
+		{Proposal_Dismiss{id = "p"}, {.Atlas}}, {Memory_Rebuild{}, {.Atlas}}, {Job_Run_Now{}, {}}, {Job_Owner_Reassign{}, {}},
 		{Catalog_Set_Activation{}, {.Stores}}, {Grant_Pause{}, {.Stores}}, {Ledger_Undo{}, {.Stores, .Atlas}}, {Mod_Approve{id = "m"}, {.Stores, .Atlas}},
 		{Proposal_Approve{id = "p"}, {.Stores, .Atlas}},
 	}
@@ -845,10 +802,10 @@ ui_supervisor_cp_reads_atlas_when_it_moved :: proc(t: ^testing.T) {
 	testing.expect(t, !stores && atlas, "the ledger moved: the Ship's Log only")
 	ui_sup.atlas_ledger = ledger_generation()
 	stores, atlas = ui_supervisor_cp_stale(time.tick_add(t0, UI_CP_ATLAS_REFRESH), 1, "pi")
-	testing.expect(t, atlas, "UI_CP_ATLAS_REFRESH passed: Atlas's lists (a Case the loop found)")
+	testing.expect(t, atlas, "UI_CP_ATLAS_REFRESH passed: refresh Atlas's lists")
 }
 
-// Heavy Settings / Tool Library disk inventory (skills, subagent profiles, policies, overlays)
+// Heavy Settings / Tool Library disk inventory (skills, subagent profiles, overlays)
 // stays off during normal desk ticks and 3-second UI_CP_REFRESH polls, gathers on demand when
 // Settings or Tools is opened, and refreshes at most on UI_CP_ATLAS_REFRESH unless stores or the
 // focused project moved.
@@ -1184,7 +1141,6 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	secret := "/Users/example/secret-path/fixture"
 	cp.atlas.memory.items[0].text = secret
 	cp.atlas.dismissed.entries = uvt_slice([]Atlas_Wire_Rejection{{id = "d1", summary = secret}})
-	cp.atlas.cases.cases[0].evidence_refs = uvt_slice([]string{"sess_a", secret})
 	cp.atlas.notes_warning = secret
 	cp.models = uvt_slice([]Pi_Model_Entry{{id = "example:model"}})
 	cp.skills.native_skills = uvt_slice([]Atlas_Wire_Native_Skill{{name = "docs", source_path = secret}})
@@ -1195,7 +1151,6 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	cp.profiles.custom_files = uvt_slice([]Atlas_Wire_Subagent_Custom_File{{name = "native-writer", path = secret, harness = "pi", account = "private-account", shadows = shadow}})
 	cp.profiles.templates = uvt_slice([]Atlas_Wire_Subagent_Template{{id = "docs-writer", title = "Docs Writer"}})
 	cp.profiles.archived = uvt_slice([]Atlas_Wire_Subagent_Profile{{slug = "former"}})
-	cp.policies.policies = uvt_slice([]Atlas_Wire_Policy{{id = "p1", rule = secret}})
 	cp.overlays.overlays = uvt_slice([]Ui_Cp_Overlay{{overlay_id = "o1", install_cmd = secret}})
 	cp.plugins = make([dynamic]Ui_Cp_Plugin, context.temp_allocator)
 	cp.mcp = make([dynamic]Ui_Cp_Mcp, context.temp_allocator)
@@ -1241,7 +1196,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 			_, err := json.parse_string(text, allocator = context.temp_allocator)
 			testing.expectf(t, err == nil && (local || !strings.contains(text, "secret-path")), "%s: valid and scoped", sel)
 		}
-		for want in ([]string{`"update_available":true`, `"model":""`, `"id":"writer"`, `"id":"former"`, `"name":"docs"`, `"id":"review"`, `"id":"p1"`, `"id":"o1"`, `"name":"checker"`, `"transport":"stdio"`, `"name":"demo"`, `"kind":"waiting","bell":false`, `"tab_kind":"shell","rule":"always"`, `"fail_pause":4`, `"max_cost":0.25`, `"id":"example:model"`}) {
+		for want in ([]string{`"update_available":true`, `"model":""`, `"id":"writer"`, `"id":"former"`, `"name":"docs"`, `"id":"review"`, `"id":"o1"`, `"name":"checker"`, `"transport":"stdio"`, `"name":"demo"`, `"kind":"waiting","bell":false`, `"tab_kind":"shell","rule":"always"`, `"fail_pause":4`, `"max_cost":0.25`, `"id":"example:model"`}) {
 			testing.expectf(t, strings.contains(views["settings"], want), "settings: %s", want)
 		}
 		testing.expect_value(t, strings.contains(views["settings"], `"class":"delete","mode":"trusted"`), local)
@@ -1267,7 +1222,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 			}
 			testing.expect(t, !strings.contains(views["settings"], "@example.test"))
 		}
-		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"evidence_refs":["sess_a"`, `"body":`, `"archived":false`, `"notes_warning":`, `"receipts_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
+		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"body":`, `"archived":false`, `"notes_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
 		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))
 		testing.expect(t, strings.contains(views["files"], `"show_ignored":true`))
 		testing.expect_value(t, strings.count(views["files"], `"cleanable":true`), local ? 1 : 0)

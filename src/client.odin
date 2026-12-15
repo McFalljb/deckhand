@@ -411,7 +411,6 @@ client_facts :: proc() {
 	heap := runtime.heap_allocator()
 	sent := false
 	f := core.Window_Facts{active = app.window_active, dpi = app.dpi, unsaved = tab_views_unsaved_paths()}
-	if client_separate() do f.case_reject_ns = core.atlas_case_rejected_through()
 	f.hidden = app_is_hidden() || window_minimised() || window_occluded() // nobody sees it: usage is not read (core usage.odin)
 	client.hidden = f.hidden
 	f.job_sheet_open = job_sheet_modal()
@@ -552,16 +551,10 @@ client_on_frames :: proc() {
 			fmt.eprintln("Deckhand: a message from the core the window cannot read:", perr)
 			continue
 		}
-		if client.log && m.case_watch == 0 && m.kind != .Case_Offer && m.kind != .Case_Snapshot && m.kind != .Case_Reject && !strings.contains(text, `"observed_tick_ns"`) {
+		if client.log && !strings.contains(text, `"observed_tick_ns"`) {
 			fmt.eprintfln("[proto] core -> window %s", text[:min(len(text), 300)])
 		}
 		switch m.kind {
-		case .Case_Offer, .Case_Snapshot: // a Cases watch's frames: no window view watches Cases
-		case .Case_Reject:
-			if client_separate() {
-				core.atlas_case_reject(m.case_reject_ns)
-				app.redraw = true
-			}
 		case .State:
 			if e := core.replica_apply(client.sock != nil ? &core.state : &client.replica, text, deferred_allocator(&client.deferred)); e != "" { // separate: core.state is the replica
 				fmt.eprintln("Deckhand: the window's state did not apply:", e, "(asking for all of it)")
@@ -581,7 +574,6 @@ client_on_frames :: proc() {
 				delete(k, heap)
 				continue
 			}
-			if m.case_watch > 0 do m.result = {error = "Observation changed. Refresh Cases and try again."} // no window view watches Cases
 			r := core.result_clone(m.result, heap)
 			if old, had := client.results[m.id]; had {
 				core.result_free(old)
@@ -592,7 +584,6 @@ client_on_frames :: proc() {
 				client.pending[strings.clone(m.id, heap)] = m.request_id
 			}
 		case .Finished:
-			if m.case_watch > 0 do continue // a Cases watch's: no window view watches Cases
 			core.window_test_event(core.Finished_Event{request_id = m.request_id, result = m.result}) // test mode's script waits for it (autotest_on_event)
 		case .Toast:
 			toast_show(m.text, m.err)

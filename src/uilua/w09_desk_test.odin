@@ -664,23 +664,17 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"main.odin"}`, "deckhand.palette", "query")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.palette", "query")
 	testing.expectf(t, w9_effect(eff, `"action":"focus_tab","args":{"tab_id":16}`), "a file: %v", eff)
-	// A tab in a different session and the local machine / Atlas routes.
+	// A tab in a different session and the local machine routes.
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"zsh dock"}`, "deckhand.palette", "query")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.palette", "query")
 	testing.expect(t, w9_effect(eff, `"action":"focus_tab"`, `"tab_id":30`))
 	testing.expect(t, !strings.contains(host_state_json(&h, context.temp_allocator), "tab:30"), "a tab id cannot identify a recent after restart")
 	w9_focus(&h, "")
 	host_set_view(&h, "workspaces", `{"machines":[{"no":4,"name":"Studio","status":"online","hub_add_project":true},{"no":9,"name":"Farm","target":"otherbox","status":"offline","action":"Cancel"}]}`)
-	host_set_view(&h, "atlas", `{"cases":{"items":[{"id":"c1","title":"Build failed","group":"open"},{"id":"c2","title":"Fixed","group":"closed"}]}}`)
 	w9_focus(&h, "palette")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"otherbox"}`, "deckhand.palette", "query")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.palette", "query")
 	testing.expect(t, w9_effect(eff, `"action":"machine_install"`, `"cancel":true`, `"no":9`), "SSH alias and install job")
-	w9_focus(&h, "")
-	w9_focus(&h, "palette")
-	testing.expect(t, w9_path(tree, "deckhand.palette", "problem:c2") == 0)
-	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.palette", "problem:c1")
-	testing.expect(t, w9_effect(eff, `"action":"atlas_investigate"`, `"case_id":"c1"`))
 	for row in ([][5]string{{"page:4", "65536", "3000/admin", `"action":"machine_open_page"`, `"no":4,"path":"/admin","port":3000`},
 	                        {"folder:4", "relative", "~/src", `"action":"add_project"`, `"cwd":"~/src","machine":4`}}) {
 		w9_focus(&h, "")
@@ -1049,14 +1043,13 @@ w09_palette_web :: proc(t: ^testing.T) {
 		`{"id":"text_bigger","title":"Bigger text","device":true,"enabled":true},{"id":"select_next_occurrence","title":"Select next occurrence","reason":"Not in the web editor","enabled":false},` +
 		`{"id":"browser_find","title":"Browser: find in page","command":{"type":"browser_find","tab_id":57},"enabled":true},` +
 		`{"id":"deck_view","title":"Toggle Deck view","enabled":true,"command":{"type":"focus_session","session":44}},{"id":"machine_add","title":"Add a machine…","command":{"type":"set_focus","widget":"settings:machine_add"},"enabled":true},{"id":"reveal_file","title":"Reveal in Finder","reason":"Finder","enabled":false}]}`)
-	host_set_view(&h, "atlas", `{"cases":{"items":[{"id":"case","title":"Build","group":"open"}]}}`)
 	host_set_view(&h, "files", `{"root":"@abc","visible":[{"name":"readme","rel":"readme","path":"/unexpected/readme"}]}`)
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	p := PROFILE_DESKTOP
 	tr := &h.profiles[p].tree
 	w9_focus(&h, "palette")
 	for k in ([]string{"quick:deck", "quick:inbox", "quick:log", "quick:shortcuts", "quick:all_sessions", "connect:3", "folder:4", "action:machine_add", "path:readme"}) do testing.expectf(t, w9_path(tr, "deckhand.palette", k) != 0, "%s available", k)
-	for k in ([]string{"page:4", "remove:3", "problem:case", "action:reveal_file"}) {
+	for k in ([]string{"page:4", "remove:3", "action:reveal_file"}) {
 		i := w9_path(tr, "deckhand.palette", k)
 		testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w9_texts(tr, i), "At your Mac"), "%s explains Mac-only access", k)
 	}

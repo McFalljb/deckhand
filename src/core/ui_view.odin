@@ -1510,9 +1510,6 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 	case "codex_full_access":       B(b, st.codex_full_access)
 	case "agent_name":              S(b, st.agent_name != "" ? st.agent_name : AGENT_NAME_DEFAULT)
 	case "atlas_model":             S(b, st.agent_model)
-	case "review_model":            S(b, st.atlas_model)
-	case "investigator_model":      S(b, st.investigator_model)
-	case "atlas_learns":            B(b, st.atlas_learns)
 	case "prompt_recall_enabled":   B(b, st.prompt_recall_enabled)
 	case "memory_cross_project":    B(b, st.memory_cross_project)
 	case "dial_mods":               S(b, enum_wire_name(st.dial_mods))
@@ -2023,33 +2020,16 @@ uv_atlas_tab :: proc(s: ^State) -> (session, tab: u64) {
 	return s.home, 0
 }
 
-// The proposal kinds the Inbox acts on; every other kind (a retired one, #619-#621, or one this
-// core does not know) is a dismiss-only card.
-@(private = "file")
-uv_proposal_active :: proc(kind: string) -> bool {
-	return proposal_is_active_kind(kind)
-}
-
-@(private = "file")
-uv_case_group :: proc(c: ^Atlas_Wire_Case) -> string {
-	if c.muted do return "muted"
-	if !atlas_case_is_open_status(c.status) do return "closed"
-	return "open"
-}
-
 @(private = "file")
 uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: bool) {
 	st := &s.settings
 	a := &cp.atlas
 	session, tab := uv_atlas_tab(s)
-	open_cases := 0
-	for &c in a.cases.cases do if atlas_case_is_open_status(c.status) do open_cases += 1
-	uv_b(b, `,"status":{"learning_on":`, st.atlas_learns && !st.learning_paused)
+	uv_b(b, `,"status":{"learning_on":`, false)
 	uv_s(b, `,"model":`, uv_text(st.agent_model, paths))
 	uv_u(b, `,"pending_proposals":`, u64(max(0, a.proposals.count)))
-	uv_u(b, `,"open_cases":`, u64(open_cases))
+	uv_u(b, `,"open_cases":`, 0)
 	uv_s(b, `},"notes_warning":`, uv_red(a.notes_warning, paths))
-	uv_s(b, `,"receipts_warning":`, uv_red(a.cases_error, paths))
 	strings.write_string(b, `,"dismissed_log":[`)
 	for &d, i in a.dismissed.entries {
 		if i > 0 do strings.write_byte(b, ',')
@@ -2078,135 +2058,31 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	uv_s(b, `,"inbox":{"error":`, uv_red(a.proposals_error, paths))
 	uv_u(b, `,"count":`, u64(max(a.proposals.count, 0)))
 	strings.write_string(b, `,"items":[`)
-	for &p, i in a.proposals.proposals {
-		if i > 0 do strings.write_byte(b, ',')
-		active := uv_proposal_active(p.kind)
+	inbox_items := 0
+	for &p in a.proposals.proposals {
+		if !proposal_is_active_kind(p.kind) do continue
+		inbox_items += 1
+		if inbox_items > 1 do strings.write_byte(b, ',')
 		uv_s(b, `{"id":`, p.id)
 		uv_s(b, `,"kind":`, p.kind)
-		uv_b(b, `,"retired":`, !active)
+		uv_b(b, `,"retired":`, false)
 		uv_s(b, `,"summary":`, uv_red(p.summary, paths))
 		uv_u(b, `,"created_ts":`, u64(max(p.created_ts, 0)))
-		// a retired card is body-less: its id, kind and summary to dismiss it by, nothing else
-		if !active {
-			strings.write_byte(b, '}')
-			continue
-		}
 		uv_s(b, `,"why":`, uv_red(p.why, paths))
-		uv_s(b, `,"case_id":`, p.case_id)
 		uv_s(b, `,"scope":`, uv_red(proposal_format_inline_scope(p.scope_projects, p.scope_harnesses, p.scope_models), paths))
 		uv_u(b, `,"seen_sessions":`, u64(max(p.seen_sessions, 0)))
-		uv_s(b, `,"provenance":`, p.is_pattern ? "pattern" : p.case_id != "" ? "case" : "atlas")
+		uv_s(b, `,"provenance":`, "atlas")
 		uv_s(b, `,"delivery":`, uv_red(p.delivery, paths))
 		uv_s(b, `,"target":`, uv_base(p.target_file))
 		uv_s(b, `,"preview":`, uv_red(p.preview, paths))
 		uv_s(b, `,"conflict":`, uv_red(p.conflict_note, paths))
 		uv_s(b, `,"similar":`, uv_red(p.similar_to, paths))
-		switch p.kind {
-		case "policy":
-			uv_s(b, `,"policy":{"kind":`, p.policy_kind)
-			uv_s(b, `,"rule":`, uv_red(p.policy_rule, paths))
-			uv_u(b, `,"threshold":`, u64(max(p.policy_threshold, 0)))
-			uv_b(b, `,"shadow":`, p.policy_shadow_mode)
-			uv_u(b, `,"would_fire":`, u64(max(p.check_would_fire, 0)))
-			uv_u(b, `,"sessions":`, u64(max(p.check_total_sessions, 0)))
-			uv_b(b, `,"enough_data":`, p.check_enough_data)
-			uv_s(b, `,"check":`, uv_red(p.check_summary, paths))
-			strings.write_byte(b, '}')
-		case "customization":
-			uv_s(b, `,"custom":`, p.custom_cmd_type) // the command's type only: never its arguments
-		case "fix_brief":
-			f := &p.payload
-			uv_s(b, `,"fix":{"target_kind":`, f.fix_target_kind)
-			uv_s(b, `,"target_name":`, uv_red(f.fix_target_name, paths))
-			uv_s(b, `,"cause":`, uv_red(f.fix_cause, paths))
-			uv_b(b, `,"core_stamped":`, f.fix_core_stamped)
-			uv_b(b, `,"unverified":`, f.fix_unverified_source)
-			uv_u(b, `,"evidence":`, u64(len(f.fix_evidence_refs)))
-			strings.write_byte(b, '}')
-		}
-		if p.linked_case.case_id != "" {
-			c := &p.linked_case
-			uv_s(b, `,"case":{"id":`, c.case_id)
-			uv_s(b, `,"title":`, uv_red(c.title, paths))
-			uv_s(b, `,"status":`, c.status)
-			uv_u(b, `,"tier":`, u64(max(c.severity_tier, 0)))
-			uv_s(b, `,"watching":`, uv_red(c.watching, paths))
-			strings.write_byte(b, '}')
-		}
+		uv_s(b, `,"custom":`, p.custom_cmd_type) // the command's type only: never its arguments
 		strings.write_byte(b, '}')
 	}
 	uv_u(b, `]},"undo":{"change_id":`, cp.undo_area == "atlas" ? cp.undo_change : 0)
-	// Insights: Cases and Loop v4 Findings
-	uv_s(b, `},"cases":{"error":`, uv_red(a.cases_error, paths))
-	uv_u(b, `,"total":`, u64(max(a.cases.total, 0)))
-	uv_u(b, `,"muted":`, u64(max(a.cases.muted_count, 0)))
-	strings.write_string(b, `,"items":[`)
-	for &c, i in a.cases.cases {
-		if i > 0 do strings.write_byte(b, ',')
-		uv_s(b, `{"id":`, c.case_id)
-		uv_s(b, `,"title":`, uv_red(c.title, paths))
-		uv_s(b, `,"summary":`, uv_red(c.summary, paths))
-		uv_s(b, `,"cause":`, uv_red(c.cause, paths))
-		uv_s(b, `,"status":`, c.status)
-		uv_s(b, `,"group":`, uv_case_group(&c))
-		uv_s(b, `,"source":`, c.source_kind)
-		uv_u(b, `,"tier":`, u64(max(c.severity_tier, 0)))
-		uv_u(b, `,"occurrences":`, u64(max(c.current_hits, c.distinct_root_sessions, 0)))
-		uv_u(b, `,"sessions":`, u64(max(c.distinct_root_sessions, 0)))
-		uv_u(b, `,"projects":`, u64(max(c.distinct_projects, 0)))
-		uv_n(b, `,"friction_minutes":`, c.friction_minutes)
-		uv_u(b, `,"first_seen_ts":`, u64(max(c.first_seen_ts, 0)))
-		uv_u(b, `,"last_seen_ts":`, u64(max(c.last_seen_ts, 0)))
-		uv_u(b, `,"evidence":`, u64(len(c.evidence_refs)))
-		strings.write_string(b, `,"evidence_refs":[`)
-		for ref, j in c.evidence_refs {
-			if j != 0 do strings.write_byte(b, ',')
-			json_quote(b, uv_red(ref, paths))
-		}
-		uv_s(b, `],"what_tried":`, uv_red(c.what_tried, paths))
-		uv_s(b, `,"expected":`, uv_red(c.expected, paths))
-		uv_s(b, `,"actual":`, uv_red(c.actual, paths))
-		uv_s(b, `,"suggested_fix":`, uv_red(c.suggested_fix, paths))
-		uv_s(b, `,"evidence_summary":`, uv_red(c.last_finding_summary != "" ? c.last_finding_summary : c.actual, paths))
-		uv_s(b, `,"verdict":`, c.last_verdict)
-		uv_s(b, `,"confidence":`, c.last_confidence)
-		uv_b(b, `,"investigating":`, c.status == "investigating" || c.investigate_started_ts != 0)
-		uv_b(b, `,"muted":`, c.muted)
-		uv_u(b, `,"mute_expires_ts":`, u64(max(c.mute_expires_ts, 0)))
-		uv_b(b, `,"breakage":`, c.severity_tier == 1) // never muted (atlas_case_mute refuses it)
-		uv_s(b, `,"target_kind":`, c.target_kind)
-		uv_s(b, `,"target_name":`, uv_red(c.target_name, paths))
-		uv_u(b, `,"origin_project":`, c.origin_project_id)
-		fix := c.core_stamped && !c.unverified_source && atlas_case_is_open_status(c.status)
-		uv_b(b, `,"fix_session":`, fix)
-		uv_b(b, `,"fix_isolated":`, fix && paths) // an isolated worktree: this Mac's user only
-		uv_b(b, `,"unverified":`, c.unverified_source)
-		uv_s(b, `,"proposal":`, c.linked_proposal_id)
-		uv_u(b, `,"applied_change_id":`, c.applied_change_id)
-		strings.write_byte(b, '}')
-	}
-	uv_s(b, `]},"findings":{"error":`, uv_red(a.findings_error, paths))
-	strings.write_string(b, `,"items":[`)
-	for &f, i in a.findings.findings {
-		if i > 0 do strings.write_byte(b, ',')
-		uv_s(b, `{"id":`, f.id)
-		uv_u(b, `,"v":`, f.v)
-		uv_s(b, `,"title":`, uv_red(f.title, paths))
-		uv_s(b, `,"cause":`, uv_red(f.cause, paths))
-		uv_s(b, `,"change":`, uv_red(f.change, paths))
-		uv_s(b, `,"status":`, f.status)
-		uv_s(b, `,"group":`, f.group)
-		uv_s(b, `,"case_id":`, f.case_id)
-		uv_arr(b, `,"actions":`, f.actions)
-		uv_s(b, `,"blocker":`, uv_red(f.merge_ready_reason != "" ? f.merge_ready_reason : f.lane_blocker, paths))
-		uv_s(b, `,"lane":`, f.lane_phase)
-		uv_u(b, `,"attempts":`, u64(len(f.attempts)))
-		uv_u(b, `,"updated_at":`, u64(max(f.updated_at, 0)))
-		if paths do uv_s(b, `,"worktree":`, f.lane_worktree)
-		strings.write_byte(b, '}')
-	}
 	// Memory: the switches, the index and the newest notes
-	uv_b(b, `]},"memory":{"indexing":`, s.memory_indexing)
+	uv_b(b, `},"memory":{"indexing":`, s.memory_indexing)
 	uv_b(b, `,"atlas_learns":`, st.atlas_learns)
 	uv_b(b, `,"learning_paused":`, st.learning_paused)
 	uv_b(b, `,"prompt_recall":`, st.prompt_recall_enabled)
@@ -2400,8 +2276,6 @@ uv_subagent_collision :: proc(b: ^strings.Builder, shadows: []Atlas_Wire_Subagen
 @(private = "file")
 uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane, paths: bool) {
 	uv_s(b, `,"agent_name":`, uv_text(st.agent_name != "" ? st.agent_name : AGENT_NAME_DEFAULT, paths))
-	uv_s(b, `,"learning_model":`, uv_text(st.atlas_model, paths))
-	uv_s(b, `,"investigator_model":`, uv_text(st.investigator_model, paths))
 	uv_u(b, `,"memory_fts_retention":`, u64(max(0, st.memory_fts_retention_days)))
 	if paths {
 		uv_s(b, `,"pi_path":`, st.pi_path)
@@ -2582,16 +2456,6 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 			}
 			strings.write_byte(b, '}')
 		}
-	}
-	strings.write_string(b, `],"policies":[`)
-	for &x, i in cp.policies.policies {
-		if i > 0 do strings.write_byte(b, ',')
-		uv_s(b, `{"id":`, uv_label(x.id, paths))
-		uv_s(b, `,"name":`, uv_label(x.kind, paths))
-		uv_b(b, `,"enabled":`, x.enabled)
-		uv_s(b, `,"summary":`, uv_red(x.why, paths))
-		uv_s(b, `,"rule":`, uv_red(x.rule, paths))
-		strings.write_byte(b, '}')
 	}
 	strings.write_string(b, `],"harness_overlays":[`)
 	for &x, i in cp.overlays.overlays {

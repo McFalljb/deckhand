@@ -400,21 +400,6 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() do return nil, false
 		return core.Agent_Model_Picker{}, true
 	}, prepare = proc() {atlas_want_section("chat")}, detail = proc() -> string {m := core.agent_model_short(); return m != "" ? m : "pi's default"}},
-	// Atlas learning model (Settings -> Atlas or Atlas Page -> Activity & Audit)
-	{id = "review_model", title = proc() -> string {return core.setting_title("review_model")}, make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() do return nil, false
-		return nil, true
-	}, ui = proc() {settings_jump("review_model")}, detail = proc() -> string {
-		m := core.atlas_effective_model()
-		return m != "" ? m : "Not set"
-	}},
-	{id = "investigator_model", title = proc() -> string {return core.setting_title("investigator_model")}, make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() do return nil, false
-		return nil, true
-	}, ui = proc() {settings_jump("investigator_model")}, detail = proc() -> string {
-		m := state.settings.investigator_model
-		return m != "" ? m : "Not set"
-	}},
 	{id = "memory_cross_project", checked = memory_cross_project_on, toggle_name = "Cross-project memory search", make = proc() -> (core.Command, bool) {
 		return core.Set_Memory_Cross_Project{on = !memory_cross_project_on()}, true
 	}},
@@ -438,10 +423,6 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
 	}, ui = proc() {atlas_open_section("memory")}},
-	{id = "atlas_tab_insights", label = "Atlas: Insights & Problems", make = proc() -> (core.Command, bool) {
-		if !core.atlas_offered() do return nil, false
-		return nil, true
-	}, ui = proc() {atlas_open_section("insights")}},
 	{id = "atlas_tab_history_safety", label = "Atlas: Activity & Audit", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true

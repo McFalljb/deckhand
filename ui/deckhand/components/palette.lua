@@ -222,11 +222,6 @@ local function results(p, st)
 		end
 		local_row("remove:" .. m.no, "Remove machine " .. m.name .. "…", "Machine", "file_shell", "machine_remove", {no = m.no}, false, m.target)
 	end
-	for _, c in ipairs(p.cases) do
-		if c.group == "open" then
-			local_row("problem:" .. c.id, "Investigate " .. c.title, "Problem", "file_agent", "atlas_investigate", {case_id = c.id}, c.investigating, "Atlas problem")
-		end
-	end
 	if p.app_session then
 		add("quick:app", "New app tab…", "Action", "deck", deck.act("app_declared", {session = p.app_session}))
 	end
@@ -390,7 +385,7 @@ return ui.component{
 		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
 			index = not files_only and (v.library or {}).history or {}, recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
-			cases = ((v.atlas or {}).cases or {}).items or {}, allowed = av.allowed or {}, files_only = files_only,
+			allowed = av.allowed or {}, files_only = files_only,
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},

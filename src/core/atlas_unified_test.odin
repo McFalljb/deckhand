@@ -99,7 +99,7 @@ au_teardown :: proc(e: ^Au_Env) {
 	delete(e.dir)
 }
 
-// 1. Atlas has 5 leading pinned tabs (Chat + the 4 live ATLAS_PINNED_VIEWS); Close_Tab refuses closing
+// 1. Atlas has 4 leading pinned tabs (Chat + the 3 live ATLAS_PINNED_VIEWS); Close_Tab refuses closing
 // tabs[0] and any pinned Atlas_View_Tab, and allows closing dynamic tabs.
 // Atlas_View_Tabs never count as running processes in any_running() / quit_would_stop().
 @(test)
@@ -108,18 +108,19 @@ atlas_unified_pinned_tabs_and_close_rules :: proc(t: ^testing.T) {
 	e := au_setup(t)
 	defer au_teardown(&e)
 
-	// Restore Atlas without starting pi: Chat is .Not_Started, 4 views are .Running
+	// Restore Atlas without starting pi: Chat is .Not_Started, 3 views are .Running
 	// An old saved workspace's legacy Atlas views (.Skills_Rules, .Mods, .Jobs) restore without a stale tab
 	r := run_command(Restore_Session{pi_session_id = "atlas-pinned-1", home = true, tabs = {
 		{kind = .Atlas_View, atlas_view = .Skills_Rules},
 		{kind = .Atlas_View, atlas_view = .Mods, active = true},
 		{kind = .Atlas_View, atlas_view = .Jobs},
+		{kind = .Atlas_View, atlas_view = .Insights},
 	}}, {kind = .Internal})
 	testing.expectf(t, r.ok, "restore home: %s", r.error)
 	hs := home_session()
 	if !testing.expect(t, hs != nil) do return
-	testing.expect_value(t, len(hs.tabs), 5)
-	testing.expect_value(t, session_pinned_count(hs), 5)
+	testing.expect_value(t, len(hs.tabs), 4)
+	testing.expect_value(t, session_pinned_count(hs), 4)
 	testing.expect_value(t, hs.tabs[0].title, "Chat")
 	testing.expect(t, hs.tabs[0].pinned, "Chat tab is pinned")
 	_, is_pi := hs.tabs[0].kind.(Pi_Tab)
@@ -131,8 +132,8 @@ atlas_unified_pinned_tabs_and_close_rules :: proc(t: ^testing.T) {
 	testing.expect(t, !quit_would_stop(false), "quit_would_stop(false) false without running processes")
 	testing.expect(t, !quit_would_stop(true), "quit_would_stop(true) false without running processes")
 
-	// The 4 live views exist in ATLAS_PINNED_VIEWS order, marked pinned + .Running, and home_view_tab finds each
-	want_titles := [4]string{"Inbox", "Memory", "Insights & Problems", "Activity & Audit"}
+	// The 3 live views exist in ATLAS_PINNED_VIEWS order, marked pinned + .Running, and home_view_tab finds each
+	want_titles := [3]string{"Inbox", "Memory", "Activity & Audit"}
 	for v, vi in ATLAS_PINNED_VIEWS {
 		idx := 1 + vi
 		tab := hs.tabs[idx]
@@ -154,20 +155,20 @@ atlas_unified_pinned_tabs_and_close_rules :: proc(t: ^testing.T) {
 		testing.expect_value(t, run_command(Close_Tab{tab_id = vt.id}, AU_UI).error, "a pinned tab cannot be closed")
 	}
 
-	// Dynamic tab (Shell_Tab) opens after all 5 pinned tabs and CAN be closed
+	// Dynamic tab (Shell_Tab) opens after all 4 pinned tabs and CAN be closed
 	sh := run_command(New_Shell_Tab{session = hs.id}, AU_UI)
 	testing.expectf(t, sh.ok && sh.created_id != 0, "new shell in Atlas: %s", sh.error)
-	testing.expect_value(t, len(hs.tabs), 6)
-	testing.expect_value(t, hs.tabs[5].id, sh.created_id)
-	testing.expect(t, !hs.tabs[5].pinned)
-	testing.expect_value(t, hs.tabs[5].title, "shell 1")
-	hs.tabs[5].status = .Exited // no busy-process confirmation needed
+	testing.expect_value(t, len(hs.tabs), 5)
+	testing.expect_value(t, hs.tabs[4].id, sh.created_id)
+	testing.expect(t, !hs.tabs[4].pinned)
+	testing.expect_value(t, hs.tabs[4].title, "shell 1")
+	hs.tabs[4].status = .Exited // no busy-process confirmation needed
 	cl := run_command(Close_Tab{tab_id = sh.created_id}, AU_UI)
 	testing.expectf(t, cl.ok, "close dynamic tab: %s", cl.error)
-	testing.expect_value(t, len(hs.tabs), 5)
+	testing.expect_value(t, len(hs.tabs), 4)
 
 	// Legacy views (.Skills_Rules, .Mods, .Jobs) stay valid wire/workspace names but never get a tab
-	for v in ([3]Atlas_View{.Skills_Rules, .Mods, .Jobs}) {
+	for v in ([4]Atlas_View{.Skills_Rules, .Mods, .Jobs, .Insights}) {
 		testing.expect(t, !atlas_view_is_pinned(v), "legacy view is not pinned")
 		testing.expect(t, home_view_tab(v) == nil, "legacy view has no Atlas tab")
 		testing.expect(t, enum_wire_name(v) != "", "legacy view keeps its wire name")
@@ -380,8 +381,6 @@ atlas_unified_security_and_dynamic_exit_isolation :: proc(t: ^testing.T) {
 	_, main_panel_proj := memory_caller_project_session(atlas_main_panel)
 	testing.expect(t, !main_ctl_proj, "Atlas main .Control is not restricted to project tab")
 	testing.expect(t, !main_panel_proj, "Atlas main .Panel is not restricted to project tab")
-	testing.expect(t, atlas_caller_may_include_resolved(atlas_main_ctl, Memory_Scope{}, Atlas_Problems{}))
-	testing.expect(t, atlas_caller_may_include_resolved(atlas_main_panel, Memory_Scope{}, Atlas_Problems{}))
 
 	// Dynamic Claude_Tab (and secondary Pi_Tab) inside Atlas have full Atlas memory/problems scope
 	// while caller_is_home_main remains false so Home lifecycle ownership stays on tabs[0].
@@ -396,7 +395,6 @@ atlas_unified_security_and_dynamic_exit_isolation :: proc(t: ^testing.T) {
 		sc, serr := memory_resolve_search_scope(dyn_caller, Memory_Search{query = "test"})
 		testing.expect_value(t, serr, "")
 		testing.expect(t, !sc.is_project_tab && sc.project_path == "" && sc.all_accounts && sc.allow_pi, "Atlas dynamic tab defaults to full cross-project all-accounts scope")
-		testing.expect(t, atlas_caller_may_include_resolved(dyn_caller, sc, Atlas_Problems{}), "Atlas dynamic tab may include resolved problems")
 	}
 
 	// Non-Home project tab MUST still be restricted by default (memory_cross_project == false).
@@ -409,7 +407,6 @@ atlas_unified_security_and_dynamic_exit_isolation :: proc(t: ^testing.T) {
 		testing.expect(t, is_proj && ds == os_proj, "non-Home tab is project-scoped")
 		testing.expect(t, !memory_caller_may_scoped_query(proj_caller, 999999, "", false), "project tab cannot query foreign project_id when disabled")
 		testing.expect(t, !memory_caller_may_scoped_query(proj_caller, 0, "Work", false), "project tab cannot query another account")
-		testing.expect(t, !atlas_caller_may_include_resolved(proj_caller, Memory_Scope{is_project_tab = true}, Atlas_Problems{}), "project tab cannot include resolved problems")
 	}
 
 	// Exiting a dynamic tab inside Atlas MUST NOT trigger home_fork_exited
@@ -525,8 +522,8 @@ atlas_unified_persistence_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, hs2.pi_session_id, hid)
 	testing.expect_value(t, state.current_session, hs2.id)
 	testing.expect(t, state.home_open)
-	testing.expect_value(t, len(hs2.tabs), 7) // 5 pinned + 1 shell + 1 editor
-	testing.expect_value(t, session_pinned_count(hs2), 5)
+	testing.expect_value(t, len(hs2.tabs), 6) // 4 pinned + 1 shell + 1 editor
+	testing.expect_value(t, session_pinned_count(hs2), 4)
 	testing.expect_value(t, len(hs2.panes), 2)
 	testing.expect_value(t, session_check(hs2), "")
 
@@ -835,12 +832,12 @@ atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
 	}, {kind = .Internal})
 	testing.expectf(t, r_res.ok, "restore home: %s", r_res.error)
 	hs := home_session()
-	if !testing.expect(t, hs != nil && len(hs.tabs) == 6) do return
+	if !testing.expect(t, hs != nil && len(hs.tabs) == 5) do return
 	ht_id := hs.tabs[0].id
-	restored_sh_id := hs.tabs[5].id
+	restored_sh_id := hs.tabs[4].id
 	hp0 := hs.panes[0].id
 	testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
-	testing.expect_value(t, hs.tabs[5].status, Tab_Status.Not_Started)
+	testing.expect_value(t, hs.tabs[4].status, Tab_Status.Not_Started)
 	testing.expect_value(t, state.current_session, proj_sess)
 
 	mod_all := Caller{kind = .Mod, mod_id = "matrix-mod", mod_caps = {.Focus, .Run_Process, .Network, .File_Write}}
@@ -878,7 +875,7 @@ atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
 			testing.expect_value(t, state.current_session, proj_sess)
 			testing.expect(t, !state.home_open)
 			testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
-			testing.expect_value(t, hs.tabs[5].status, Tab_Status.Not_Started)
+			testing.expect_value(t, hs.tabs[4].status, Tab_Status.Not_Started)
 		}
 	}
 
@@ -900,7 +897,7 @@ atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
 		testing.expectf(t, !r.ok, "home_bound ctl must be refused for %s on Atlas", command_type(cmd))
 		testing.expect_value(t, state.current_session, proj_sess)
 		testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
-		testing.expect_value(t, hs.tabs[5].status, Tab_Status.Not_Started)
+		testing.expect_value(t, hs.tabs[4].status, Tab_Status.Not_Started)
 	}
 
 	// - Content opens (Show_File, Open_File, Markdown_Open, Browser_Open, New_App_Tab) with no session
@@ -920,7 +917,7 @@ atlas_unified_security_matrix_and_quiet_home_opens :: proc(t: ^testing.T) {
 		testing.expect_value(t, state.current_session, proj_sess)
 		testing.expect(t, !state.home_open)
 		testing.expect_value(t, hs.tabs[0].status, Tab_Status.Not_Started)
-		testing.expect_value(t, hs.tabs[5].status, Tab_Status.Not_Started)
+		testing.expect_value(t, hs.tabs[4].status, Tab_Status.Not_Started)
 	}
 
 	// (C) User switches into Atlas (cur() == Atlas): .Mod, outside .Panel, and unbound .Control

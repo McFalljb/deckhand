@@ -32,12 +32,10 @@ wb_token :: proc(t: ^testing.T, tree: ^uiir.Tree, token: uiir.Token, want: strin
 }
 
 @(private = "file")
-WB_ATLAS :: `{"name":"Atlas","tab":42,"status":{"learning_on":true,"pending_proposals":3},"notes_warning":"Notes pending","receipts_warning":"Check receipts",
-"cases":{"items":[{"id":"c1","title":"Build failed","status":"open","group":"open","fix_session":true,"fix_isolated":true,"evidence_refs":["build.log"],"expected":"green","actual":"red","what_tried":"rebuilt","suggested_fix":"check dependencies"}]},
-"findings":{"items":[{"id":"f1","v":4,"title":"A repair","status":"open","actions":["merge_preview"]}]},
+WB_ATLAS :: `{"name":"Atlas","tab":42,"status":{"pending_proposals":3},"notes_warning":"Notes pending","receipts_warning":"Check receipts",
 "memory":{"has_more":true,"next_cursor":"pos:2","recent":[{"id":"a","tier":"loaded","kind":"fact","version":5,"title":"Project","body":"First note","date":"2025","source":"user","project":"Harbor"},{"id":"b","tier":"recall","kind":"lesson","version":2,"title":"Testing","body":"Other note","locked":true},{"id":"masked","tier":"loaded","kind":"fact","version":1,"body":"Private [REDACTED] note"}]},
 "log":{"items":[{"change_id":7,"ts":1709251200,"actor":"user","kind":"memory","action":"edit","entry":"a","summary":"Updated","undoable":true}]},
-"dismissed_log":[{"id":"d1","summary":"Old policy","reason":"Not useful","created_ts":1709251200}]}`
+"dismissed_log":[{"id":"d1","summary":"Old customization","reason":"Not useful","created_ts":1709251200}]}`
 
 // Atlas can keep running behind another canvas. Only the visible destination owns
 // the Bridge selection and address, and a dialog must not replace its canvas.
@@ -116,9 +114,7 @@ waveb_atlas_replies_and_browsing :: proc(t: ^testing.T) {
 		wb_token(t, tr, tr.nodes[header].style.bg, "atlas_bg")
 		wb_token(t, tr, tr.nodes[header].style.border, "atlas_line")
 		wb_token(t, tr, tr.nodes[dd_under(tr, header, "name")].style.fg, "atlas_accent")
-		for key in ([]string{"terminal", "notes_warning", "receipts_warning", "pending"}) do testing.expect(t, dd_under(tr, a, key) != 0, key)
-		// On desktop learning status belongs to the Inspector, not a second address bar.
-		testing.expect(t, dd_under(tr, tr.root, "learning") != 0)
+		for key in ([]string{"terminal", "notes_warning", "pending"}) do testing.expect(t, dd_under(tr, a, key) != 0, key)
 		for key in ([]string{"section:jobs", "section:mods", "section:tools", "section:controls"}) do testing.expect(t, dd_under(tr, a, key) == 0, key)
 		for key in ATLAS_SECTIONS do testing.expect(t, dd_under(tr, strip, fmt.tprintf("section:%s", key)) != 0, key)
 		dd_fire(t, &h, p, "press", "", "deckhand.atlas", "header", "back")
@@ -126,62 +122,6 @@ waveb_atlas_replies_and_browsing :: proc(t: ^testing.T) {
 		wb_update(t, &h, "status", `{"focus_widget":"atlas"}`)
 		dd_fire(t, &h, p, "press", "", "deckhand.atlas", "header", "back")
 		wb_sent(t, &h, "set_focus", `"widget":""`)
-		dd_fire(t, &h, p, "press", "", "section:insights")
-		dd_fire(t, &h, p, "press", "", "case:c1", "details")
-		panel := dd_texts(tr, dd_under(tr, tr.root, "evidence_panel"))
-		for x in ([]string{"build.log", "green", "red", "rebuilt", "check dependencies"}) do testing.expect(t, strings.contains(panel, x), x)
-		wb_update(t, &h, "window", `{"last_result":{"seq":1,"command":"atlas_fix_session_preview","ok":true,"data":{"case_id":"c1","project_id":7,"prompt_hash":"stale","prompt":"Old"}}}`)
-		dd_fire(t, &h, p, "press", "", "case:c1", "fix")
-		wb_sent(t, &h, "atlas_fix_session_preview", `"case_id":"c1"`)
-		testing.expect(t, dd_under(tr, tr.root, "open_fix") == 0, "reject a preexisting reply")
-		wb_update(t, &h, "window", `{"last_result":{"seq":2,"command":"atlas_fix_session_preview","ok":true,"data":{"case_id":"other","project_id":7,"prompt_hash":"wrong","prompt":"Wrong"}}}`)
-		testing.expect(t, dd_under(tr, tr.root, "open_fix") == 0, "reject the wrong case")
-		wb_update(t, &h, "window", `{"last_result":{"seq":3,"command":"atlas_fix_session_preview","ok":true,"data":{"case_id":"c1","project_id":0,"projects":[{"project_id":7,"label":"Harbor"}],"prompt_hash":"initial","prompt":"Read logs"}}}`)
-		testing.expect(t, .Disabled in tr.nodes[dd_under(tr, tr.root, "open_fix")].flags, "pick a project first")
-		dd_fire(t, &h, p, "press", "", "fix_preview", "project:7")
-		wb_sent(t, &h, "atlas_fix_session_preview", `"project_id":7`)
-		wb_update(t, &h, "window", `{"last_result":{"seq":4,"command":"atlas_fix_session_preview","ok":true,"data":{"case_id":"c1","project_id":7,"target_name":"Harbor","prompt_hash":"reviewed","prompt":"Read logs"}}}`)
-		testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, tr.root, "fix_preview")), "Read logs"))
-		dd_fire(t, &h, p, "press", "", "fix_preview", "open_fix")
-		wb_sent(t, &h, "atlas_fix_session_open", `"case_id":"c1"`, `"project_id":7`, `"expected_prompt_hash":"reviewed"`)
-		wb_update(t, &h, "window", `{"last_result":{"seq":4,"command":"atlas_fix_session_open","ok":false,"error":"Stale refusal"}}`)
-		testing.expect(t, !strings.contains(dd_texts(tr, tr.root), "Stale refusal"), "ignore non-newer replies")
-		wb_update(t, &h, "window", `{"last_result":{"seq":5,"command":"atlas_fix_session_open","ok":false,"error":"Prompt hash changed"}}`)
-		testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, tr.root, "insights")), "Prompt hash changed"), "show refused Fix Session")
-		dd_fire(t, &h, p, "press", "", "insights", "dismiss")
-		testing.expect(t, !strings.contains(dd_texts(tr, tr.root), "Prompt hash changed"), "dismiss refusal")
-		dd_fire(t, &h, p, "press", "", "case:c1", "fix_isolated")
-		wb_update(t, &h, "window", `{"last_result":{"seq":6,"command":"atlas_fix_session_preview","ok":true,"data":{"case_id":"c1","project_id":7,"prompt_hash":"blocked","prompt":"Read logs","isolate":{"ready":false,"reason":"Busy"}}}}`)
-		testing.expect(t, .Disabled in tr.nodes[dd_under(tr, tr.root, "open_fix")].flags, "isolation must be ready")
-		dd_fire(t, &h, p, "press", "", "case:c1", "issue")
-		wb_sent(t, &h, "atlas_case_issue_draft", `"case_id":"c1"`)
-		wb_update(t, &h, "window", `{"last_result":{"seq":7,"command":"atlas_case_issue_draft","ok":true,"data":{"case_id":"c1","title":"Example","body":"## Details"}}}`)
-		draft := dd_under(tr, tr.root, "draft")
-		testing.expect(t, strings.contains(dd_texts(tr, draft), "## Details") && tr.nodes[dd_under(tr, draft, "body")].kind == .Markdown, "Markdown draft")
-		dd_fire(t, &h, p, "press", "", "draft", "close")
-		testing.expect(t, dd_under(tr, tr.root, "draft") == 0, "closed reply stays closed")
-		dd_fire(t, &h, p, "press", "", "finding:f1", "act:merge_preview")
-		wb_sent(t, &h, "loop_finding_merge_preview", `"id":"f1"`, `"v":4`)
-		testing.expect(t, dd_under(tr, tr.root, "confirm_merge") == 0, "wait for completion")
-		wb_update(t, &h, "window", `{"last_result":{"seq":8,"command":"loop_finding_merge_preview","ok":true,"data":{"outcome":"preview_ready","merge_token":"test-only","repo":"org/repo","pr_number":51,"files":["readme.md"],"ci_state":"passing"}}}`)
-		testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, tr.root, "merge_preview")), "readme.md"), "review the files")
-		testing.expect(t, !strings.contains(host_state_json(&h, context.temp_allocator), "test-only"), "no persisted token")
-		dd_fire(t, &h, p, "press", "", "confirm_merge")
-		wb_sent(t, &h, "loop_finding_merge_confirm", `"id":"f1"`, `"v":4`, `"merge_token":"test-only"`)
-		testing.expect(t, dd_under(tr, tr.root, "confirm_merge") == 0, "one-shot confirmation")
-		wb_update(t, &h, "window", `{"last_result":{"seq":9,"command":"loop_finding_merge_confirm","ok":true,"data":{"ok":false,"status":"ambiguous","reason":"Check the pull request before retrying"}}}`)
-		outcome := dd_texts(tr, dd_under(tr, tr.root, "insights"))
-		testing.expect(t, strings.contains(outcome, "ambiguous") && strings.contains(outcome, "Check the pull request before retrying"), "show ambiguous merge even on transport success")
-		dd_fire(t, &h, p, "press", "", "insights", "dismiss")
-		testing.expect(t, !strings.contains(dd_texts(tr, tr.root), "ambiguous"), "dismiss merge outcome")
-		dd_fire(t, &h, p, "press", "", "finding:f1", "act:merge_preview")
-		wb_sent(t, &h, "loop_finding_merge_preview")
-		wb_update(t, &h, "window", `{"last_result":{"seq":10,"command":"loop_finding_merge_preview","ok":true,"data":{"outcome":"preview_ready","merge_token":"renewed","repo":"org/repo","pr_number":51}}}`)
-		dd_fire(t, &h, p, "press", "", "confirm_merge")
-		wb_sent(t, &h, "loop_finding_merge_confirm", `"merge_token":"renewed"`)
-		testing.expect(t, strings.contains(dd_texts(tr, tr.root), "Confirming merge"), "wait for merge receipt")
-		wb_update(t, &h, "window", `{"last_result":{"seq":11,"command":"loop_finding_merge_confirm","ok":true,"data":{"ok":true,"status":"merged"}}}`)
-		testing.expect(t, !strings.contains(dd_texts(tr, tr.root), "Confirming merge") && dd_under(tr, tr.root, "outcome") == 0, "success clears the pending UI")
 		dd_fire(t, &h, p, "press", "", "section:memory")
 		dd_fire(t, &h, p, "press", "", "tier:loaded")
 		testing.expect(t, dd_under(tr, tr.root, "note:a") != 0 && dd_under(tr, tr.root, "note:b") == 0, "loaded only")

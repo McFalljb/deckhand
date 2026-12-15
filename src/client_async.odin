@@ -54,12 +54,11 @@ client_async_drop :: proc(a: ^Client_Async, taken := false, abandon := true) {
 // Dispatches cmd. When ready=true, r holds the synchronous result (in-process / tests) and
 // out_req_id (if non-nil) receives the core request id when r.pending is true.
 // When ready=false and err=="", the request is in flight on client.sock and must be polled.
-client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, kind: core.Caller_Kind = .UI, case_watch: i64 = 0, fix_capture: i64 = 0, admit_token: u64 = 0, out_req_id: ^u64 = nil) -> (r: core.Result, ready: bool, err: string) {
+client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, kind: core.Caller_Kind = .UI, out_req_id: ^u64 = nil) -> (r: core.Result, ready: bool, err: string) {
 	assert(kind == .UI || kind == .Internal)
 	if out_req_id != nil do out_req_id^ = 0
 	if !client.attached || client.sock == nil {
 		client_async_drop(a)
-		if fix_capture != 0 || admit_token != 0 do return {}, false, LOST_NOTE // never fall back to ordinary Investigate
 		if kind == .Internal || now do return client_call(cmd, kind), true, ""
 		res, req_id := client_run_with_req_id(cmd)
 		if out_req_id != nil do out_req_id^ = req_id
@@ -80,13 +79,8 @@ client_async_start :: proc(a: ^Client_Async, cmd: core.Command, now := false, ki
 	client_facts()
 	id := client_next_id()
 	text: string
-	if fix_capture != 0 || admit_token != 0 {
-		inv, ok := cmd.(core.Atlas_Investigate)
-		if !ok || kind != .UI || case_watch <= 0 || fix_capture <= 0 do return {}, false, "Refresh Cases to investigate this Fix."
-		if admit_token != 0 do text = core.window_msg_case_admit(id, inv.case_id, case_watch, fix_capture, admit_token)
-		else do text = core.window_msg_case_fix(id, inv.case_id, case_watch, fix_capture)
-	} else if kind == .UI {
-		text = core.window_msg_command(cmd, id, now = now, case_watch = case_watch)
+	if kind == .UI {
+		text = core.window_msg_command(cmd, id, now = now)
 	} else {
 		ok: bool
 		text, ok = core.window_msg_internal(cmd, id, now = now)

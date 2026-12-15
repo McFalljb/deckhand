@@ -15,7 +15,7 @@ w15_modes_polish :: proc(t: ^testing.T) {
 		{"docs", `{"items":[{"session":5,"tab":10,"doc":4,"kind":"editor","name":"main.odin"}]}`},
 		{"files", `{"root":"/project","entries":[{"name":"main.odin","rel":"main.odin","path":"/project/main.odin"}]}`},
 		{"window", `{"atlas_section":"inbox","atlas_serial":1}`},
-		{"atlas", `{"tab":42,"safety":{"mods_paused":true},"inbox":{"items":[{"id":"p1","kind":"policy","summary":"Retry limit","scope":"Harbor"}]},"log":{"items":[{"change_id":9,"ts":1709251200,"actor":"atlas","kind":"policy","action":"approved","entry":"Retry limit","undoable":true}]}}`},
+		{"atlas", `{"tab":42,"safety":{"mods_paused":true},"inbox":{"items":[{"id":"p1","kind":"customization","summary":"Update instructions","scope":"Harbor"}]},"log":{"items":[{"change_id":9,"ts":1709251200,"actor":"atlas","kind":"customization","action":"approved","entry":"Update instructions","undoable":true}]}}`},
 		{"tools", `{"project":{"id":7,"label":"Harbor","harness":"pi"},"adapters":[{"id":"pi","name":"pi"}],"caps":[{"harness":"pi","kind":"skills","ops":["local_activate"]}],` +
 			`"catalog":{"items":[{"id":"skill:review","kind":"skills","name":"Review","here":{"on":true,"source":"workspace","runtime":"confirmed_loaded"}},{"id":"skill:lint","kind":"skills","name":"Lint","here":{"on":true,"source":"workspace","runtime":"pending_reload"}}]},` +
 			`"templates":{"items":[{"id":"base","name":"Base","rev":1,"harness":"pi","selections":[{"id":"skill:lint","mode":"on"}]}]},` +

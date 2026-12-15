@@ -33,8 +33,8 @@ deck_view_action :: proc() -> (Command, bool) {
 
 ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	strings.write_string(out, `{"allowed":{`)
-	// Commands with a per-machine or per-case argument supplied by the row.
-	for id, i in ([]string{"machine_connect", "machine_login", "machine_install", "machine_linger", "machine_open_page", "machine_remove", "add_project", "atlas_investigate", "new_app_tab"}) {
+	// Commands with a dynamic argument supplied by the row.
+	for id, i in ([]string{"machine_connect", "machine_login", "machine_install", "machine_linger", "machine_open_page", "machine_remove", "add_project", "new_app_tab"}) {
 		if i != 0 do strings.write_byte(out, ',')
 		json_quote(out, id)
 		uv_b(out, ":", ui_palette_allowed(id))
@@ -135,8 +135,6 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	row(b, "agy_default_flags", "Default Antigravity flags…", Set_Focus{"settings:agy_default_flags"})
 	row(b, "copilot_default_flags", "Default Copilot flags…", Set_Focus{"settings:copilot_default_flags"})
 	row(b, "pi_default_flags", "Default pi flags…", Set_Focus{"settings:pi_default_flags"})
-	row(b, "review_model", "", Set_Focus{"settings:review_model"}, atlas)
-	row(b, "investigator_model", "", Set_Focus{"settings:investigator_model"}, atlas)
 	row(b, "machine_add", "", Set_Focus{"settings:machine_add"})
 	row(b, "machines_settings", "Machines settings…", Set_Focus{"settings:machines"}, st.remote_machines || st.machines_reachable)
 	row(b, "claude_skip_permissions", "", Set_Claude_Default_Flags{harness = .Claude, skip_permissions = !st.claude_skip_permissions})
@@ -195,7 +193,6 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	row(b, "atlas_tab_chat", "Atlas: Chat", Set_Focus{"atlas:chat"}, atlas)
 	row(b, "atlas_tab_inbox", "Atlas: Inbox", Set_Focus{"atlas:inbox"}, atlas)
 	row(b, "atlas_tab_memory", "Atlas: Memory", Set_Focus{"atlas:memory"}, atlas)
-	row(b, "atlas_tab_insights", "Atlas: Insights & Problems", Set_Focus{"atlas:insights"}, atlas)
 	row(b, "atlas_tab_history_safety", "Atlas: Activity & Audit", Set_Focus{"atlas:log"}, atlas)
 	row(b, "atlas_tab_skills_rules", "Atlas: Instructions & Skills", Set_Focus{"settings_crew"}, atlas)
 	row(b, "atlas_tab_mods", "Atlas: Mods", Set_Focus{"settings_mods"}, atlas)

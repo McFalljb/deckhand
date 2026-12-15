@@ -169,7 +169,6 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			{"id":"notify_grid","section":"notifications","label":"Notify"},{"id":"job_limits","section":"jobs","label":"Limits"},
 			{"id":"machine_add","section":"machines","label":"Add"},{"id":"web_pair","label":"Pair"},
 			{"id":"agent_name","section":"atlas","label":"Atlas name","command":"set_agent_name"},
-			{"id":"review_model","section":"atlas","label":"Learning model"},{"id":"investigator_model","section":"atlas","label":"Investigator model"},
 			{"id":"memory_fts_retention_days","section":"atlas","label":"Retention","command":"set_memory_fts_retention"},
 			{"id":"rescan","section":"sessions","label":"Rescan","action":"rescan","command":"rescan"},
 			{"id":"refresh_shell_env","section":"sessions","label":"Refresh","action":"refresh_shell_env","command":"refresh_shell_env"},
@@ -281,8 +280,6 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				waveb_fire(t, &h, p, "control:jobs", "press", "", `"action":"set_left_tab"`, `"tab":"jobs"`)
 				section(t, &h, p, "atlas")
 				waveb_fire(t, &h, p, "sub:learning")
-				testing.expect_value(t, waveb_find(tr, "input:review_model"), 0)
-				testing.expect_value(t, waveb_find(tr, "input:investigator_model"), 0)
 			}
 			section(t, &h, p, "harnesses")
 			if platform == "web" {
@@ -325,30 +322,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "script:fs_write:trusted", "press", "", `"action":"set_confirm_policy"`, `"class":"fs_write"`, `"caller":"script"`, `"mode":"trusted"`)
 			waveb_fire(t, &h, p, "shell:always", "press", "", `"action":"set_close_confirm"`, `"tab_kind":"shell"`, `"rule":"always"`)
 			waveb_fire(t, &h, p, "back")
-			waveb_fire(t, &h, p, "sub:policies")
-			waveb_fire(t, &h, p, "edit:retry", "press", "", `"action":"policy_list"`)
-			h.view_rev += 1
-			assert(host_set_view(&h, "window", `{"last_result":{"command":"policy_list","ok":true,"data":{"policies":[{"id":"retry","kind":"exact_retry_blocker","enabled":true,"threshold":3,"shadow_mode":true,"scope_harnesses":"pi"}]}}}`))
-			host_update(&h)
-			shadow := uiir.str_get(tr, tr.nodes[waveb_find(tr, "shadow")].text)
-			testing.expect(t, !strings.contains(shadow, "restarts"), "saving preserves an existing shadow period")
-			waveb_fire(t, &h, p, "toggle:retry", "toggle", "", `"action":"policy_set"`, `"kind":"exact_retry_blocker"`, `"enabled":false`, `"scope_harnesses":"pi"`)
 			section(t, &h, p, "atlas")
 			waveb_fire(t, &h, p, "sub:learning")
 			waveb_fire(t, &h, p, "input:agent_name", "change", `{"value":"Pilot"}`)
 			waveb_fire(t, &h, p, "save:agent_name", "press", "", `"action":"set_agent_name"`, `"name":"Pilot"`)
-			for item in ([][2]string{{"review_model", "set_atlas_model"}, {"investigator_model", "set_investigator_model"}}) {
-				field, save := fmt.tprintf("input:%s", item[0]), fmt.tprintf("save:%s", item[0])
-				cmd := fmt.tprintf(`"action":"%s"`, item[1])
-				waveb_fire(t, &h, p, field, "change", `{"value":"custom/other:high"}`)
-				waveb_fire(t, &h, p, save, "press", "", cmd, `"model":"custom/other:high"`)
-				waveb_fire(t, &h, p, field, "change", `{}`)
-				waveb_fire(t, &h, p, save, "press", "", cmd, `"model":""`)
-			}
-			waveb_fire(t, &h, p, "control:review_model")
-			waveb_fire(t, &h, p, "model:1", "press", "", `"action":"set_atlas_model"`, `"model":"local/model"`)
-			waveb_fire(t, &h, p, "control:investigator_model")
-			waveb_fire(t, &h, p, "model:1", "press", "", `"action":"set_investigator_model"`, `"model":"local/model"`)
 			waveb_fire(t, &h, p, "memory_fts_retention_days:90", "press", "", `"action":"set_memory_fts_retention"`, `"days":90`)
 			section(t, &h, p, "jobs")
 			waveb_fire(t, &h, p, "input:timeout", "change", `{"value":"45"}`)

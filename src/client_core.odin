@@ -483,7 +483,6 @@ client_core_handover :: proc(to: string) -> string {
 client_core_lost :: proc() {
 	if client.lost do return
 	client.lost = true
-	core.atlas_case_reject()
 	if client.handing_over do return // client_core_handover dials the new core
 	client_core_lost_why(fmt.tprintf("the background core's connection ended: %s", client_link_end_text()))
 	if core.autotest_active do fmt.println("[autotest] core: connection ended")

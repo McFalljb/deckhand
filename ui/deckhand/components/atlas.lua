@@ -1,4 +1,4 @@
--- Atlas keeps the Home terminal and four review surfaces. Settings and Jobs live at their own destinations.
+-- Atlas keeps the Home terminal and three review surfaces. Settings and Jobs live at their own destinations.
 local function N(ctor, props, ...)
 	for i = 1, select("#", ...) do
 		local c = select(i, ...)
@@ -11,31 +11,12 @@ local SECTIONS = {
 	{id = "chat", name = "Chat"},
 	{id = "inbox", name = "Inbox"},
 	{id = "memory", name = "Memory"},
-	{id = "insights", name = "Insights"},
 	{id = "log", name = "Ship's Log"},
 }
-local ACTIVE_KINDS = {fix_brief = true, policy = true, customization = true}
-local KIND_NAMES = {fix_brief = "Fix brief", policy = "Policy", customization = "Customization"}
-local LOG_KINDS = {"all", "mod", "skill", "memory", "prompt", "policy"}
--- Loop v4 Finding actions (loop_findings.odin's list): the command each sends
-local FINDING_ACTS = {
-	fix = {"Fix", "loop_finding_fix", {action = "fix"}}, stop = {"Stop", "loop_finding_fix", {action = "stop"}},
-	revert = {"Revert", "loop_finding_fix", {action = "revert"}}, merge_preview = {"Merge…", "loop_finding_merge_preview", {}},
-	later = {"Later", "loop_finding_decide", {kind = "later"}}, keep = {"Keep", "loop_finding_decide", {kind = "keep"}},
-	-- not_this needs one of LOOP_REASONS (loop_findings.odin); the core offers it with the first
-	not_this = {"Not this", "loop_finding_decide", {kind = "not_this", reason = "not_a_problem"}},
-	restore = {"Restore", "loop_finding_decide", {kind = "restore"}}, untracked = {"Untracked", "loop_finding_decide", {kind = "untracked"}},
-}
-
+local ACTIVE_KINDS = {customization = true}
+local KIND_NAMES = {customization = "Customization"}
+local LOG_KINDS = {"all", "mod", "skill", "memory", "prompt"}
 local function here_only(web) return web and ui.text{key = "at_mac", "At your Mac", tone = "muted"} or nil end
-
--- an action with extra keys (a finding's id and version)
-local function with(base, extra)
-	local out = {}
-	for k, v in pairs(base) do out[k] = v end
-	for k, v in pairs(extra) do out[k] = v end
-	return out
-end
 
 -- ---- Chat ----
 local function chat(p)
@@ -59,14 +40,6 @@ local function card(p, st, c)
 	if open and not retired then
 		local kids = {}
 		if (c.preview or "") ~= "" then kids[#kids + 1] = ui.text{key = "change", c.preview, wrap = true} end
-		if c.policy then
-			kids[#kids + 1] = ui.text{key = "policy", c.policy.kind:gsub("_", " ") .. ": " .. (c.policy.rule or "") .. " (threshold " .. (c.policy.threshold or 0) .. ")", wrap = true}
-			kids[#kids + 1] = ui.text{key = "check", "Would have fired in " .. (c.policy.would_fire or 0) .. " of " .. (c.policy.sessions or 0) .. " recent sessions", tone = "secondary", wrap = true}
-		end
-		if c.fix then
-			kids[#kids + 1] = ui.text{key = "fix", "Target: " .. c.fix.target_kind .. " " .. c.fix.target_name, wrap = true}
-			if (c.fix.cause or "") ~= "" then kids[#kids + 1] = ui.text{key = "cause", c.fix.cause, tone = "secondary", wrap = true} end
-		end
 		if (c.custom or "") ~= "" then kids[#kids + 1] = ui.text{key = "custom", "Runs " .. c.custom, wrap = true} end
 		if (c.conflict or "") ~= "" then kids[#kids + 1] = ui.text{key = "conflict", c.conflict, tone = "waiting", wrap = true} end
 		details = ui.column{key = "details", gap = 5, pad = 10, bg = "bg_field", radius = "radius.md", table.unpack(kids)}
@@ -92,9 +65,9 @@ local function card(p, st, c)
 end
 
 local function inbox(p, st)
-	local active, retired = {}, {}
+	local active = {}
 	for _, c in ipairs(p.inbox.items or {}) do
-		if c.retired or not ACTIVE_KINDS[c.kind] then retired[#retired + 1] = card(p, st, c) else active[#active + 1] = card(p, st, c) end
+		if not c.retired and ACTIVE_KINDS[c.kind] then active[#active + 1] = card(p, st, c) end
 	end
 	local undo = (p.undo.change_id or 0) > 0
 	return N(ui.column, {key = "inbox", gap = 8, role = "region", label = "Inbox"},
@@ -104,9 +77,7 @@ local function inbox(p, st)
 			undo and ui.button{key = "undo", h = 27, pad = {0, 8}, fg = "hi", bg = "selected", label = "Undo last approval", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})}),
 		(p.inbox.error or "") ~= "" and ui.text{key = "error", p.inbox.error, tone = "error", wrap = true, role = "alert"},
 		#active == 0 and ui.text{key = "empty", "Nothing waiting for you", tone = "muted"},
-		#active > 0 and ui.column{key = "active", gap = 14, role = "list", table.unpack(active)},
-		#retired > 0 and ui.text{key = "retired_title", "Retired (dismiss only)", tone = "secondary"},
-		#retired > 0 and ui.column{key = "retired", gap = 6, role = "list", table.unpack(retired)})
+		#active > 0 and ui.column{key = "active", gap = 14, role = "list", table.unpack(active)})
 end
 
 -- A reply can replace an unrelated preview in this window. Bind each request to the
@@ -122,171 +93,6 @@ local function reply(p, st, command)
 		if not r.ok then return nil, r.error or r.reason or "Command failed" end
 		if type(r.data) == "table" then return r.data end
 	end
-end
-
-local function close()
-	return ui.button{key = "close", label = "Close", on_press = ui.intent("close")}
-end
-
-local function message(text)
-	return ui.row{key = "message", wrap = true, gap = 6,
-		ui.text{key = "reason", text, tone = "secondary", wrap = true, grow = 1}, close()}
-end
-
-local function fix_request(p, id, isolate, project)
-	return request(p, "atlas_fix_session_preview", {case_id = id, project_id = project, isolate = isolate})
-end
-
-local function case_preview(p, st, c)
-	local pending = st.pending
-	if not pending or pending.args.case_id ~= c.id then return end
-	local d, err = reply(p, st, pending.command)
-	if err then return message(err) end
-	if not d or d.case_id ~= c.id then return message("Waiting for a matching preview…") end
-	if pending.command == "atlas_case_issue_draft" then
-		local body = st.draft or ("# " .. d.title .. "\n\n" .. (d.body or ""))
-		return ui.column{key = "draft", gap = 8, pad = 12, bg = (ui.tokens.atlas_bg or "rail"), border = (ui.tokens.atlas_line or "line"), radius = "radius.md",
-			ui.text{key = "title", "Issue draft", weight = "semibold", fg = (ui.tokens.atlas_accent or "purple")},
-			ui.markdown{key = "body", src = body},
-			ui.text{key = "hint", "Edit Markdown or select and copy (⌘A, ⌘C). Nothing is posted.", tone = "secondary", wrap = true},
-			ui.field{key = "markdown", value = body, bg = "bg_field", on_change = ui.intent("draft")}, close()}
-	end
-	local iso, project = d.isolate, d.project_id or 0
-	if (pending.args.isolate == true) ~= (iso ~= nil) or (pending.args.project_id and pending.args.project_id ~= project) then
-		return message("The reviewed project or isolation changed. Preview again.")
-	end
-	local projects = {}
-	for _, x in ipairs(d.projects or {}) do
-		projects[#projects + 1] = ui.button{key = "project:" .. x.project_id, label = x.label .. (x.remembered and " · suggested" or ""),
-			selected = project == x.project_id, on_press = fix_request(p, c.id, pending.args.isolate, x.project_id)}
-	end
-	local ready = not p.web and project > 0 and (d.prompt_hash or "") ~= "" and (d.prompt or "") ~= "" and (not iso or iso.ready)
-	return ui.column{key = "fix_preview", gap = 8, pad = 12, bg = (ui.tokens.atlas_bg or "rail"), border = (ui.tokens.atlas_line or "line"), radius = "radius.md",
-		ui.text{key = "target", "Fix Session · " .. (d.target_name or c.title), weight = "semibold", fg = (ui.tokens.atlas_accent or "purple"), wrap = true},
-		ui.text{key = "isolation", iso and (iso.ready and ("Isolated worktree · " .. (iso.branch or "") .. " · " .. (iso.destination or "")) or iso.reason or "Not ready")
-			or "In place · No isolated worktree", tone = iso and not iso.ready and "waiting" or "secondary", wrap = true},
-		project == 0 and ui.text{key = "choose", "Choose a local project to continue", tone = "secondary"} or false,
-		ui.row{key = "projects", gap = 4, wrap = true, table.unpack(projects)},
-		ui.text{key = "prompt", d.prompt or "", wrap = true, pad = 10, bg = "bg_field"},
-		ui.row{key = "actions", gap = 5, wrap = true, close(),
-			ui.button{key = "open_fix", label = "Open Fix Session", bg = (ui.tokens.atlas_accent or "purple"), fg = "text_on_accent", disabled = not ready,
-				on_press = ready and ui.intent("confirm", {command = "atlas_fix_session_open", seq = p.result.seq, args = {case_id = c.id, project_id = project,
-					expected_prompt_hash = d.prompt_hash, isolate = pending.args.isolate}}) or nil}}}
-end
-
-local function evidence(c)
-	local rows = {}
-	for _, x in ipairs({{"what_tried", "Tried"}, {"expected", "Expected"}, {"actual", "Actual"}, {"suggested_fix", "Suggested fix · unverified"}}) do
-		if (c[x[1]] or "") ~= "" then rows[#rows + 1] = ui.text{key = x[1], x[2] .. ": " .. c[x[1]], wrap = true} end
-	end
-	for i, ref in ipairs(c.evidence_refs or {}) do rows[#rows + 1] = ui.text{key = "ref:" .. i, ref, tone = "secondary", wrap = true} end
-	if #rows == 0 then rows[1] = ui.text{key = "none", "No additional evidence", tone = "muted"} end
-	return ui.column{key = "evidence_panel", gap = 6, pad = 10, bg = "bg_field", table.unpack(rows)}
-end
-
-local function case_row(p, st, c)
-	local web = p.web
-	local open = c.group == "open"
-	return N(ui.column, {key = "case:" .. c.id, gap = 7, pad = {11, 13}, bg = "pop", border = "line", radius = "radius.md", role = "listitem", label = c.title},
-		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
-			ui.badge{key = "tier", "Tier " .. (c.tier or 0), tone = c.tier == 1 and "error" or "muted"},
-			ui.text{key = "title", c.title, weight = "semibold", wrap = true},
-			ui.badge{key = "occurrences", (c.occurrences or 0) .. (c.occurrences == 1 and " occurrence" or " occurrences"), tone = "accent"},
-			ui.badge{key = "status", c.status, tone = c.investigating and "running" or "secondary"},
-			c.muted and ui.badge{key = "muted", "Muted", tone = "muted"}),
-		ui.text{key = "facts", (c.sessions or 0) .. " sessions · " .. (c.friction_minutes or 0) .. " min lost",
-			tone = "secondary", wrap = true},
-		(c.evidence_summary or "") ~= "" and ui.text{key = "evidence", c.evidence_summary, tone = "muted", wrap = true},
-		(c.cause or "") ~= "" and ui.text{key = "cause", "Cause: " .. c.cause, wrap = true},
-		N(ui.row, {key = "actions", gap = 4, justify = "end", wrap = true},
-			ui.button{key = "details", label = st.evidence == c.id and "Hide evidence" or "Evidence", on_press = ui.intent("evidence", {id = c.id})},
-			open and ui.button{key = "investigate", h = 27, pad = {0, 8}, label = c.investigating and "Investigating…" or "Investigate", disabled = web or c.investigating,
-				on_press = deck.act("atlas_investigate", {case_id = c.id})},
-			open and not c.breakage and ui.button{key = "mute", h = 27, pad = {0, 8}, label = "Mute 30 days", disabled = web, on_press = deck.act("atlas_case_mute", {case_id = c.id, days = 30})},
-			c.muted and ui.button{key = "unmute", h = 27, pad = {0, 8}, label = "Unmute", disabled = web, on_press = deck.act("atlas_case_unmute", {case_id = c.id})},
-			c.group ~= "closed" and ui.button{key = "resolve", h = 27, pad = {0, 8}, label = "Resolve", disabled = web, on_press = deck.act("atlas_case_resolve", {case_id = c.id})},
-			c.fix_session and ui.button{key = "fix", label = "Preview Fix Session", bg = (ui.tokens.atlas_sel or "sel"), fg = (ui.tokens.atlas_accent or "purple"), disabled = web, on_press = fix_request(p, c.id)},
-			c.fix_isolated and not web and ui.button{key = "fix_isolated", label = "Preview in worktree…", fg = "hi", on_press = fix_request(p, c.id, true)},
-			ui.button{key = "issue", label = "Draft issue", disabled = web, on_press = request(p, "atlas_case_issue_draft", {case_id = c.id})},
-			here_only(web)),
-		st.evidence == c.id and evidence(c), case_preview(p, st, c))
-end
-
-local function merge_preview(p, st, f)
-	local pending = st.pending
-	if not pending or pending.args.id ~= f.id or pending.args.v ~= f.v then return end
-	local d, err = reply(p, st, "loop_finding_merge_preview")
-	if not d then return message(err or "Checking pull request readiness…") end
-	if d.outcome ~= "preview_ready" or (d.merge_token or "") == "" then return message(d.reason or "Continue on Mac") end
-	return ui.column{key = "merge_preview", gap = 7, pad = 12, bg = (ui.tokens.atlas_bg or "rail"), border = (ui.tokens.atlas_line or "line"), radius = "radius.md",
-		ui.text{key = "pr", d.repo .. " #" .. d.pr_number, weight = "semibold", fg = (ui.tokens.atlas_accent or "purple")},
-		ui.text{key = "ci", "CI · " .. (d.ci_state or "unknown") .. "   +" .. (d.additions or 0) .. " −" .. (d.deletions or 0), wrap = true},
-		ui.text{key = "files", table.concat(d.files or {}, "\n"), wrap = true},
-		ui.row{key = "actions", gap = 4, wrap = true, close(),
-			ui.button{key = "confirm_merge", label = "Confirm merge", bg = (ui.tokens.atlas_accent or "purple"), fg = "text_on_accent",
-				on_press = ui.intent("confirm", {command = "loop_finding_merge_confirm", seq = p.result.seq, args = {id = f.id, v = f.v, merge_token = d.merge_token}})}}}
-end
-
-local function finding_row(p, st, f)
-	local acts = {}
-	for _, a in ipairs(f.actions or {}) do
-		local x = FINDING_ACTS[a]
-		if x then
-			local args = with(x[3], {id = f.id, v = f.v})
-			acts[#acts + 1] = ui.button{key = "act:" .. a, h = 27, pad = {0, 8}, label = x[1], disabled = a == "merge_preview" and p.web,
-				on_press = a == "merge_preview" and request(p, x[2], args) or deck.act(x[2], args)}
-		end
-	end
-	return N(ui.column, {key = "finding:" .. f.id, gap = 7, pad = {11, 13}, bg = "pop", border = "line", radius = "radius.md", role = "listitem", label = f.title},
-		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
-			ui.text{key = "title", f.title, weight = "medium", wrap = true},
-			ui.badge{key = "status", f.status, tone = "secondary"},
-			(f.lane or "") ~= "" and ui.badge{key = "lane", f.lane, tone = "running"}),
-		(f.cause or "") ~= "" and ui.text{key = "cause", f.cause, tone = "secondary", wrap = true},
-		(f.blocker or "") ~= "" and ui.text{key = "blocker", f.blocker, tone = "waiting", wrap = true},
-		#acts > 0 and ui.row{key = "actions", gap = 4, justify = "end", wrap = true, table.unpack(acts)}, merge_preview(p, st, f))
-end
-
--- A confirmation may change or remove the reviewed row. Show failures above the lists.
-local function confirmation_result(p, st)
-	local command = st.pending and st.pending.command
-	if command ~= "loop_finding_merge_confirm" and command ~= "atlas_fix_session_open" then return end
-	if (p.result.seq or 0) <= st.pending.seq then
-		return ui.text{key = "waiting", command == "atlas_fix_session_open" and "Opening Fix Session…" or "Confirming merge…", role = "status"}
-	end
-	local d, err = reply(p, st, command)
-	if not err and (not d or d.ok ~= false) then return end
-	local status = d and d.status or "refused"
-	local reason = err or d.reason or ""
-	return ui.row{key = "outcome", gap = 6, pad = 10, wrap = true, role = "alert", bg = "rail",
-		ui.text{key = "reason", status .. ": " .. reason, tone = "error", grow = 1, wrap = true},
-		ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("close")}}
-end
-
-local function insights(p, st)
-	local rows, counts = {}, {open = 0, muted = 0, closed = 0}
-	for _, c in ipairs(p.cases.items or {}) do
-		counts[c.group] = (counts[c.group] or 0) + 1
-		if c.group == st.cases then rows[#rows + 1] = case_row(p, st, c) end
-	end
-	local finds = {}
-	for _, f in ipairs(p.findings.items or {}) do
-		if (st.cases == "closed") == (f.group == "done" or f.group == "dismissed") then finds[#finds + 1] = finding_row(p, st, f) end
-	end
-	local tabs = {}
-	for _, g in ipairs({{"open", "Open"}, {"muted", "Muted"}, {"closed", "Closed"}}) do
-		tabs[#tabs + 1] = ui.tab{key = "filter:" .. g[1], h = 27, pad = {0, 8}, label = g[2] .. " " .. counts[g[1]], active = st.cases == g[1], bg = st.cases == g[1] and "sel" or nil, on_press = ui.intent("cases", {group = g[1]})}
-	end
-	return N(ui.column, {key = "insights", gap = 8, role = "region", label = "Cases"},
-		confirmation_result(p, st),
-		ui.tabs{key = "filters", label = "Cases", table.unpack(tabs)},
-		(p.cases.error or "") ~= "" and ui.text{key = "error", p.cases.error, tone = "error", wrap = true, role = "alert"},
-		ui.column{key = "cases", gap = 6, role = "list", table.unpack(rows)},
-		#rows == 0 and ui.text{key = "empty", "No cases here", tone = "muted"},
-		ui.text{key = "findings_title", "Findings", weight = "semibold"},
-		(p.findings.error or "") ~= "" and ui.text{key = "findings_error", p.findings.error, tone = "error", wrap = true},
-		ui.column{key = "findings", gap = 6, role = "list", table.unpack(finds)},
-		#finds == 0 and ui.text{key = "findings_empty", "No findings here", tone = "muted"})
 end
 
 -- ---- Memory ----
@@ -390,10 +196,7 @@ local function timestamp(ts)
 end
 
 local function controls(p)
-	local s, web = p.safety, p.web
 	return N(ui.row, {key = "safety", gap = 8, pad = 10, bg = "rail", radius = "radius.md", border = "line", wrap = true, role = "group", label = "Safety"},
-		ui.toggle{key = "learning", label = "Learning paused", on = s.learning_paused, disabled = web and s.learning_paused,
-			on_toggle = deck.act("set_learning_paused", {paused = not s.learning_paused})},
 		ui.button{key = "safety_link", label = "Settings › Safety →", fg = (ui.tokens.atlas_accent or "purple"), on_press = deck.act("set_focus", {widget = "settings"})},
 		ui.button{key = "check", h = 27, pad = {0, 8}, label = "Check integrity", on_press = deck.act("ledger_check", {})})
 end
@@ -452,7 +255,7 @@ local function ship_log(p, st)
 		#adopted > 0 and ui.column{key = "adoptions", gap = 2, role = "list", table.unpack(adopted)})
 end
 
-local pages = {chat = chat, inbox = inbox, memory = memory, insights = insights, log = ship_log}
+local pages = {chat = chat, inbox = inbox, memory = memory, log = ship_log}
 local function body(p, st, compact)
 	local sec = p.target or (p.want ~= "" and p.want_serial ~= st.seen and p.want or st.section)
 	if not pages[sec] then sec = "inbox" end -- old Tools, Jobs and Mods menu requests
@@ -468,22 +271,16 @@ local function body(p, st, compact)
 			tabs[#tabs + 1] = ui.badge{key = "pending", tostring(p.pending), fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_sel or "sel"}
 		end
 	end
-	local learning = p.learning and not p.health.paused
 	return N(ui.column, {key = "atlas", bg = "bg", grow = 1, role = "main", label = "Atlas"},
 		ui.row{key = "header", h = 46, pad = {0, 14}, gap = 9, align = "center", bg = (ui.tokens.atlas_bg or "rail"), border = (ui.tokens.atlas_line or "line"),
 			ui.text{key = "name", "✦  " .. p.name, weight = "semibold", fg = (ui.tokens.atlas_accent or "purple")},
 			ui.text{key = "divider", "/", tone = "muted"},
 			ui.text{key = "section", sec == "chat" and "Across projects" or title, weight = "semibold", w = "grow", clip = true},
-			compact and ui.badge{key = "learning", learning and "Learning on" or "Paused", fg = learning and "green" or "warm", bg = (ui.tokens.atlas_sel or "sel")} or false,
 			ui.button{key = "back", label = compact and "←" or "←  " .. p.back, h = 29, max_w = 240, clip = true, border = (ui.tokens.atlas_line or "line"), on_press = ui.intent("back", {focus = p.focus})},
 			ui.button{key = "settings", icon = "sliders", h = 29, pad = {0, 6}, on_press = deck.act("set_focus", {widget = "settings"})},
 			not compact and ui.button{key = "inspector", icon = p.right and "sidebar_right_on" or "sidebar_right", h = 29, pad = {0, 6}, on_press = deck.act("set_layout", {right_open = not p.right})} or false},
 		ui.scroll{key = "sections", axis = "x", ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}},
 		ui.separator{key = "section_line"},
-		p.health.paused and ui.row{key = "health", gap = 6, pad = 8, wrap = true,
-			ui.text{key = "reason", (p.health.error or "") ~= "" and p.health.error or "Model unavailable", tone = "error", wrap = true},
-			not p.web and ui.button{key = "retry", label = "Retry", on_press = deck.act("atlas_health_retry", {})} or false},
-		p.receipts ~= "" and ui.text{key = "receipts_warning", p.receipts, pad = 8, role = "alert", tone = "waiting", wrap = true},
 		p.notes ~= "" and ui.text{key = "notes_warning", p.notes, pad = 8, role = "alert", tone = "waiting", wrap = true},
 		sec == "chat" and chat(p) or ui.scroll{key = "content", grow = 1,
 			ui.column{key = "page", pad = compact and 10 or {24, 28}, gap = 12,
@@ -496,11 +293,11 @@ end
 
 return ui.component{
 	id = "deckhand.atlas",
-	state = {schema = 1, defaults = {section = "chat", seen = 0, preview = "", cases = "open", query = "", remember = "", log_kind = "all",
+	state = {schema = 1, defaults = {section = "chat", seen = 0, preview = "", query = "", remember = "", log_kind = "all",
 		tier = "all", kind = "all", dismissed = false}, persist = {"section", "seen"}},
 	select = function(v)
 		local a, w = v.atlas or {}, v.window or {}
-		local status, safety, desk = a.status or {}, a.safety or {}, v.status or {}
+		local status, desk = a.status or {}, v.status or {}
 		local back = "Back to desk"
 		for _, s in ipairs((v.sessions or {}).open or {}) do
 			if s.id == (desk.return_session or desk.current_session) and not s.home and (s.title or "") ~= "" then back = s.title; break end
@@ -509,10 +306,9 @@ return ui.component{
 			back = back, right = desk.right_open ~= false, allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
 			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = (w.boot or "") .. ":" .. (w.atlas_serial or 0), result = w.last_result or {},
 			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,
-			learning = status.learning_on or (status.learning_on == nil and safety.atlas_learns and not safety.learning_paused),
-			receipts = a.receipts_warning or "", notes = a.notes_warning or "", dismissed = a.dismissed_log or {},
-			health = a.health or {}, safety = safety, inbox = a.inbox or {}, undo = a.undo or {},
-			cases = a.cases or {}, findings = a.findings or {}, memory = a.memory or {}, log = a.log or {},
+			notes = a.notes_warning or "", dismissed = a.dismissed_log or {},
+			inbox = a.inbox or {}, undo = a.undo or {},
+			memory = a.memory or {}, log = a.log or {},
 			web = (v.client or {}).platform == "web",
 		}
 	end,
@@ -520,29 +316,21 @@ return ui.component{
 	intents = {
 		back = function(st, a)
 			-- Menu deep links can show Atlas without ever opening the Home session.
-			st.pending, st.draft, st.undo_since = nil, nil, nil
+			st.pending, st.undo_since = nil, nil
 			if a.focus then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 			deck.actions.dispatch(deck.act("set_home", {open = false}))
 		end,
 		section = function(st, a)
-			st.section, st.pending, st.draft, st.undo_since = a.id, nil, nil, nil
+			st.section, st.pending, st.undo_since = a.id, nil, nil
 			st.seen = a.serial
 			if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "atlas"})) end
 		end,
 		request = function(st, a)
-			st.pending, st.draft = a, nil
+			st.pending = a
 			deck.actions.dispatch(deck.act(a.command, a.args))
 		end,
-		confirm = function(st, a)
-			-- Retain the reply binding, not the one-shot token or preview arguments.
-			st.pending = {command = a.command, seq = a.seq, args = {}}
-			deck.actions.dispatch(deck.act(a.command, a.args))
-		end,
-		close = function(st) st.pending, st.draft = nil, nil end,
-		draft = function(st, a) st.draft = a.value or "" end,
+		close = function(st) st.pending = nil end,
 		preview = function(st, a) st.preview = st.preview == a.id and "" or a.id end,
-		evidence = function(st, a) st.evidence = st.evidence ~= a.id and a.id or nil end,
-		cases = function(st, a) st.cases, st.pending = a.group, nil end,
 		query = function(st, a) st.query = a.value or "" end,
 		tier = function(st, a) st.tier = a.value end,
 		kind = function(st, a) st.kind = a.value end,

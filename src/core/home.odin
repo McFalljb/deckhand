@@ -136,10 +136,10 @@ is_home_main_tab :: proc(s: ^Open_Session, tab: Tab) -> bool {
 	return s != nil && s.home && len(s.tabs) > 0 && s.tabs[0].id == tab.id
 }
 
-// The 4 live operational Atlas views pinned beside Chat (5 pinned Atlas tabs total).
-// Legacy enum values (.Skills_Rules, .Mods, .Jobs) remain in Atlas_View
+// The 3 live operational Atlas views pinned beside Chat (4 pinned Atlas tabs total).
+// Legacy enum values (.Skills_Rules, .Mods, .Jobs, .Insights) remain in Atlas_View
 // for grow-only wire and saved workspace.json compatibility, but are no longer pinned in Atlas.
-ATLAS_PINNED_VIEWS :: [?]Atlas_View{.Inbox, .Memory, .Insights, .History_Safety}
+ATLAS_PINNED_VIEWS :: [?]Atlas_View{.Inbox, .Memory, .History_Safety}
 
 atlas_view_is_pinned :: proc(v: Atlas_View) -> bool {
 	for pv in ATLAS_PINNED_VIEWS do if pv == v do return true
@@ -151,7 +151,7 @@ atlas_view_title :: proc(v: Atlas_View) -> string {
 	switch v {
 	case .Inbox:          return "Inbox"
 	case .Memory:         return "Memory"
-	case .Insights:       return "Insights & Problems"
+	case .Insights:       return "Retired"
 	case .History_Safety: return "Activity & Audit"
 	case .Skills_Rules:   return "Instructions & Skills"
 	case .Mods:           return "Mods"
@@ -170,11 +170,11 @@ home_view_tab :: proc(v: Atlas_View) -> ^Tab {
 	return nil
 }
 
-// Ensures s (the Atlas/Home session) has its 5 leading pinned tabs in canonical order:
+// Ensures s (the Atlas/Home session) has its 4 leading pinned tabs in canonical order:
 // tabs[0] = Chat (Pi_Tab, pinned = true), followed by ATLAS_PINNED_VIEWS
-// (Inbox, Memory, Insights & Problems, Activity & Audit).
+// (Inbox, Memory, Activity & Audit).
 // Idempotent: existing pinned view tabs are kept in place (with titles updated) and marked pinned/.Running.
-// Legacy Atlas_View_Tabs (.Skills_Rules, .Mods, .Jobs) are never created.
+// Legacy Atlas_View_Tabs (.Skills_Rules, .Mods, .Jobs, .Insights) are never created.
 home_ensure_pinned_tabs :: proc(s: ^Open_Session) {
 	if s == nil || !s.home do return
 	if len(s.tabs) > 0 {

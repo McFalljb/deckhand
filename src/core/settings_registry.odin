@@ -45,7 +45,6 @@ Setting_Section :: enum u8 {
 	Skills,
 	// Atlas, Autonomy & Automation
 	Atlas,
-	Policies,
 	Jobs,
 	Mods,
 	// Connectivity & Project
@@ -62,7 +61,6 @@ SETTING_SECTION_GROUP := [Setting_Section]Setting_Group {
 	.Subagents     = .Harnesses,
 	.Skills        = .Harnesses,
 	.Atlas         = .Atlas_Auto,
-	.Policies      = .Atlas_Auto,
 	.Jobs          = .Atlas_Auto,
 	.Mods          = .Atlas_Auto,
 	.Machines      = .Connectivity,
@@ -77,8 +75,7 @@ SETTING_SECTION_NAMES := [Setting_Section]string {
 	.Instructions  = "Instructions",
 	.Subagents     = "Subagents",
 	.Skills        = "Skills",
-	.Atlas         = "Atlas & Learning",
-	.Policies      = "Policies & Guardrails",
+	.Atlas         = "Atlas",
 	.Jobs          = "Automation & Jobs",
 	.Mods          = "Extensions & Mods",
 	.Machines      = "Machines & Web Access",
@@ -198,14 +195,11 @@ SETTINGS := [?]Setting {
 	{id = "agy_default_flags", section = .Agents, card = "Antigravity", label = "Default flags…", hint = "Before a tab's own flags, in the tabs you start", keywords = "antigravity agy flags default model command line arguments", kind = .Button, action = "agy_default_flags", command = "set_harness_flags"},
 	{id = "copilot_status", section = .Agents, card = "Copilot", label = "Copilot", hint = "Its version and Deckhand's plugin", keywords = "copilot github install update version plugin checklist", kind = .Status, command = "setup_sheet", row = HARNESS_SETTINGS_ROW},
 	{id = "copilot_default_flags", section = .Agents, card = "Copilot", label = "Default flags…", hint = "Before a tab's own flags, in the tabs you start", keywords = "copilot flags default model effort agent sandbox command line arguments", kind = .Button, action = "copilot_default_flags", command = "set_harness_flags"},
-	// ---- Atlas & Learning ----
+	// ---- Atlas ----
 	{id = "agent_name", section = .Atlas, card = "Identity & Models", label = "Atlas name…", hint = "Display name used in tabs, questions and notifications", keywords = "agent name rename atlas identity", kind = .Button, command = "set_agent_name"},
 	{id = "atlas_model", section = .Atlas, card = "Identity & Models", label = "Atlas's model…", hint = "pi's model selector in Atlas's terminal", keywords = "agent model provider chat", kind = .Button, action = "agent_model", also = {"agent_model_pop"}, command = "agent_model_picker", row = ATLAS_MODEL_ROW, atlas = true},
-	{id = "review_model", section = .Atlas, card = "Identity & Models", label = "Atlas learning model…", hint = "Consolidated model for Atlas learning & investigations (pick any pi model; empty = unset)", keywords = "atlas review model learning investigator provider", kind = .Button, action = "review_model", command = "set_review_model", atlas = true},
-	{id = "investigator_model", section = .Atlas, card = "Identity & Models", label = "Investigator model…", hint = "Optional override for problem investigations (empty uses Atlas learning model)", keywords = "investigator investigate model atlas problem provider override", kind = .Button, action = "investigator_model", command = "set_investigator_model", atlas = true},
-	{id = "atlas_learns", section = .Atlas, card = "Learning switches", label = "Atlas learns", hint = "Master switch for Atlas investigations, memory suggestions and skill learning", keywords = "atlas learns learning loop master switch", kind = .Switch, command = "set_atlas_learns", atlas = true},
-	{id = "prompt_recall_enabled", section = .Atlas, card = "Learning switches", label = "Only-when-relevant notes", hint = "Inject matching recall notes into prompts only when relevant", keywords = "prompt recall relevant notes memory", kind = .Switch, command = "set_prompt_recall"},
-	{id = "memory_cross_project", section = .Atlas, card = "Learning switches", label = "Cross-project memory search in project tabs", hint = "Project tabs can opt in with all_projects or project_id (still scoped to their own account)", keywords = "memory cross project search transcripts sessions query all_projects", kind = .Switch, action = "memory_cross_project", command = "set_memory_cross_project"},
+	{id = "prompt_recall_enabled", section = .Atlas, card = "Memory", label = "Only-when-relevant notes", hint = "Inject matching recall notes into prompts only when relevant", keywords = "prompt recall relevant notes memory", kind = .Switch, command = "set_prompt_recall"},
+	{id = "memory_cross_project", section = .Atlas, card = "Memory", label = "Cross-project memory search in project tabs", hint = "Project tabs can opt in with all_projects or project_id (still scoped to their own account)", keywords = "memory cross project search transcripts sessions query all_projects", kind = .Switch, action = "memory_cross_project", command = "set_memory_cross_project"},
 	{id = "dial_mods", section = .Atlas, card = "Safety dials", label = "Mods autonomy dial", hint = "Strict: approve every edit · Balanced: review new mods · Free: auto-apply safe updates", keywords = "safety dial mods strict balanced free autonomy", kind = .Button, command = "set_safety_dial"},
 	{id = "dial_atlas_memory", section = .Atlas, card = "Safety dials", label = "Atlas Memory dial", hint = "Strict: stage all notes · Balanced: stage durable notes, auto-recall · Free: write directly", keywords = "safety dial atlas memory strict balanced free autonomy", kind = .Button, command = "set_safety_dial", atlas = true},
 	{id = "dial_atlas_skills", section = .Atlas, card = "Safety dials", label = "Atlas Skills dial", hint = "Strict: user-only activation · Balanced: draft until graduated · Free: auto-activate", keywords = "safety dial atlas skills strict balanced free autonomy", kind = .Button, command = "set_safety_dial", atlas = true},

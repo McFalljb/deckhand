@@ -5,7 +5,7 @@ package uilua
 // (core/ui_view.odin) shape them. Requirements (Release-Plan D06-D09, D16; W00 §3.5):
 // - each renders a tree uiir_check accepts, in the desktop and the compact profile, with no
 //   diagnostic, and the compact one is never wider than a phone;
-// - Settings places every one of the registry's 77 rows (read from the registry's own source) in
+// - Settings places every one of the registry's 74 rows (read from the registry's own source) in
 //   exactly one of its grouped sections, its search finds each row by its label and each section by its
 //   name, a narrower query never finds more (monotone, a subset), and Esc unwinds one layer at a time;
 // - Settings › Instructions edits the shared AGENTS.md in the real editor: an interactive
@@ -334,7 +334,7 @@ w10_components_render_in_both_profiles :: proc(t: ^testing.T) {
 @(test)
 w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	rows := w10_registry(t)
-	testing.expect_value(t, len(rows), 77)
+	testing.expect_value(t, len(rows), 74)
 	pkg: Package
 	h: Host
 	defer package_destroy(&pkg)
@@ -345,12 +345,12 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	SUBPAGES := [?][2]string{
 		{"appearance", "updates"}, {"appearance", "keyboard"}, {"appearance", "edit_ui"}, {"harnesses", "templates"}, {"harnesses", "crew"},
 		{"harnesses", "skills"}, {"harnesses", "overlays"}, {"atlas", "learning"}, {"machines", "web"}, {"safety", "agent_access"},
-		{"safety", "confirmations"}, {"safety", "policies"}, {"safety", "mods"},
+		{"safety", "confirmations"}, {"safety", "mods"},
 	}
 	// A direct Tool library request overrides the current page, not the next normal opening.
 	initial := &h.profiles[D].tree
 	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Instructions"))
-	for target in ([]string{"pi_default_flags", "claude_default_flags", "codex_default_flags", "agy_default_flags", "copilot_default_flags", "review_model", "investigator_model", "machine_add", "machines"}) {
+	for target in ([]string{"pi_default_flags", "claude_default_flags", "codex_default_flags", "agy_default_flags", "copilot_default_flags", "machine_add", "machines"}) {
 		w10_view(&h, "window", fmt.tprintf(`{{"request":{{"id":"settings:%s"}},"default_flags":{{}}}}`, target))
 		row := first_key(initial, fmt.tprintf("setting:%s", target))
 		testing.expectf(t, row != 0 && initial.nodes[row].style.bg != 0, "deep link highlights %s", target)

@@ -597,7 +597,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 		if id == 8 do testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "chips", "chip:2")].text), "Todos 1/3")
 	}
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"home_open":true,"holder_lost":true}`))
-	assert(host_set_view(&h, "atlas", `{"status":{"model":"Sonnet","learning_on":true,"pending_proposals":4}}`))
+	assert(host_set_view(&h, "atlas", `{"status":{"model":"Sonnet","pending_proposals":4}}`))
 	host_update(&h)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "address", "title")].text), "Atlas status")
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)

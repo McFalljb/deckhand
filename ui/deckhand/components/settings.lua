@@ -10,7 +10,7 @@ local PAGES = {
 	{id = "harnesses", name = "Harnesses", group = "CODING", icon = "file_shell", words = "pi claude codex antigravity copilot accounts", scope = "Global"},
 	{id = "instructions", name = "Instructions", icon = "file_doc", words = "agents.md shared rules preview", scope = "Global"},
 	{id = "tools", name = "Tool library", icon = "deck", words = "skills crew prompts extensions mods mcp", scope = "Global"},
-	{id = "atlas", name = "Atlas", group = "ATLAS & AUTOMATION", icon = "file_agent", words = "learning memory models", scope = "Global"},
+	{id = "atlas", name = "Atlas", group = "ATLAS & AUTOMATION", icon = "file_agent", words = "memory models", scope = "Global"},
 	{id = "jobs", name = "Job defaults", icon = "clock", words = "jobs automation limits"},
 	{id = "machines", name = "Machines", group = "SYSTEM", icon = "file_shell", words = "remote ssh hub"},
 	{id = "safety", name = "Safety", icon = "mark_permission", words = "guardrails dials prompts"},
@@ -22,10 +22,9 @@ local PAGES = {
 	{id = "crew", parent = "harnesses", name = "Crew & Subagents", words = "profiles clone archive"},
 	{id = "skills", parent = "harnesses", name = "Skills", words = "trust verify adopt"},
 	{id = "overlays", parent = "harnesses", name = "Harness overlays", words = "pins versions install commands"},
-	{id = "learning", parent = "atlas", name = "Identity, models & memory", words = "learning investigator retention"},
+	{id = "learning", parent = "atlas", name = "Identity, models & memory", words = "retention"},
 	{id = "web", parent = "machines", name = "Web & Phone", words = "browser pair push devices"},
 	{id = "confirmations", parent = "safety", name = "Confirmations", words = "caller rules close tabs prompts"},
-	{id = "policies", parent = "safety", name = "Policies & guardrails"},
 	{id = "agent_access", parent = "safety", name = "Agent Access", words = "grants delegation revoke"},
 	{id = "mods", parent = "safety", name = "Mods", words = "pause resume reload"},
 }
@@ -35,7 +34,7 @@ local PLACE_BY_ID = {
 	update_checks = "updates", shortcuts = "keyboard", control_token = "safety",
 	dial_mods = "safety", dial_atlas_memory = "safety", dial_atlas_skills = "safety", confirm_policy = "confirmations", confirm_close = "confirmations",
 	web_access = "web", web_listen = "web", web_pair = "web", web_devices = "web",
-	agent_name = "learning", review_model = "learning", investigator_model = "learning", memory_cross_project = "learning", memory_fts_retention_days = "learning",
+	agent_name = "learning", memory_cross_project = "learning", memory_fts_retention_days = "learning",
 }
 local PLACE_BY_SECTION = {
 	appearance = "appearance", sessions = "browser", notifications = "notifications", agents = "harnesses",
@@ -185,7 +184,7 @@ local function updates(p)
 			offer and ui.button{key = "later", label = "Later", on_press = deck.act("update_later", {})},
 			offer and ui.button{key = "skip", label = "Skip this version", on_press = deck.act("update_skip", {})},
 			(phase == "ready" and u.can_install) and ui.button{key = "install", label = "Restart to update", on_press = deck.act("update_install", {})}),
-		(s.mods_paused or s.learning_paused) and ui.badge{key = "paused", "Paused by you", tone = "waiting"})
+		s.mods_paused and ui.badge{key = "paused", "Paused by you", tone = "waiting"})
 end
 
 -- Keyboard & Menus: the menu bar on the Mac; command-backed shortcuts on web.
@@ -380,12 +379,10 @@ local function integrations(p, harness, mcp)
 end
 
 local function model(p, st, r)
-	local chat = r.id == "atlas_model"
-	local command = chat and "set_agent_model" or (r.id == "review_model" and "set_atlas_model" or "set_investigator_model")
-	local current = chat and (r.value or "") or p.settings[r.id == "review_model" and "learning_model" or "investigator_model"] or ""
-	local editable = not chat and not p.web
-	local empty = chat and "Default" or (r.id == "review_model" and "Not set" or "Use learning model")
-	local open = st.model == r.id and (chat or editable)
+	local command = "set_agent_model"
+	local current = r.value or ""
+	local empty = "Default"
+	local open = st.model == r.id
 	local rows = {}
 	if open then
 		local function option(key, id)
@@ -395,13 +392,9 @@ local function model(p, st, r)
 		rows[1] = option("default", "")
 		for i, m in ipairs(p.choices.models or {}) do rows[#rows + 1] = option("model:" .. i, m.id) end
 	end
-	local picker = ui.button{key = "control:" .. r.id, label = editable and "Pick" or (current ~= "" and current or empty), icon = "chevron_down", h = 29,
-		bg = "pop", border = "line", disabled = not chat and p.web, on_press = ui.intent("model", {id = r.id})}
-	return ui.column{key = "model", gap = 4, w = editable and not p.compact and "55%" or nil,
-		editable and ui.row{key = "edit", gap = 5, align = "center",
-			input(st, r.id, current, "provider/id"), picker,
-			ui.button{key = "save:" .. r.id, label = "Save", h = 29, bg = "sel", fg = "hi",
-				on_press = deck.act(command, {model = st.draft[r.id] or current})}} or picker,
+	local picker = ui.button{key = "control:" .. r.id, label = (current ~= "" and current or empty), icon = "chevron_down", h = 29,
+		bg = "pop", border = "line", on_press = ui.intent("model", {id = r.id})}
+	return ui.column{key = "model", gap = 4, picker,
 		open and ui.scroll{key = "choices", max_h = 180, ui.menu{key = "models", table.unpack(rows)}} or false}
 end
 
@@ -464,7 +457,7 @@ local function control(p, st, r)
 		return rules(p, id == "confirm_close")
 	elseif id == "notify_grid" then return notifications(p)
 	elseif id == "agent_name" then return save_field(st, id, "Atlas", p.settings.agent_name, cmd, "name")
-	elseif id == "atlas_model" or id == "review_model" or id == "investigator_model" then return model(p, st, r)
+	elseif id == "atlas_model" then return model(p, st, r)
 	elseif id == "memory_fts_retention_days" then
 		return segments(id, p.choices.memory_fts_retention, p.settings.memory_fts_retention, function(v) return deck.act(cmd, {days = v}) end, p.web)
 	elseif id == "job_limits" then
@@ -540,7 +533,6 @@ end
 local function row(p, st, r, search)
 	local sid = place(r)
 	local inline = r.kind == "switch" or r.kind == "stepper" or r.kind == "status" or ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders" or r.id == "atlas_model"
-	if not p.compact and not p.web and (r.id == "review_model" or r.id == "investigator_model") then inline = true end
 	local highlighted = st.highlight == r.id
 	local jump = search and ui.intent("section", {id = sid, highlight = r.id, direct = p.start ~= nil}) or nil
 	local head = N(ui.column, {key = "head", gap = 4, w = (inline or search) and "grow" or nil, on_press = jump},
@@ -680,7 +672,7 @@ local function cards(p, st, sid)
 	return out
 end
 
-local COMPONENT = {overlays = "settings_overlays", policies = "settings_policies", tools = "tools", instructions = "instructions", templates = "templates", agent_access = "agent_access",
+local COMPONENT = {overlays = "settings_overlays", tools = "tools", instructions = "instructions", templates = "templates", agent_access = "agent_access",
 	edit_ui = "edit_ui", skills = "settings_skills", crew = "settings_crew"}
 local function section(p, sid, st)
 	local out = {}

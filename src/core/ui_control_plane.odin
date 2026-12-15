@@ -13,7 +13,7 @@ package core
 // on its own (a new proposal or memory sync: atlas_live_state_sync; a job's rows or its run going
 // now: Jobs_Sync, Jobs_Tick), so the UI host supervisor sends the views again even though
 // state.version did not move. ui_control_plane_part_rev says which part the supervisor must read
-// again: the W10 stores, or Atlas's (read only when it moved: the ledger, the Inbox and Cases are
+// again: the W10 stores, or Atlas's (read only when it moved: the ledger, the Inbox is
 // files; any ledger write moves ledger_generation, which the supervisor reads too); the jobs are in
 // memory (jobs_view), read at every send.
 //
@@ -30,7 +30,7 @@ ui_control_plane_rev: u64
 
 Ui_Cp_Part :: enum {
 	Stores, // the W10 stores: catalog, templates, instruction plans, grants, pi extensions, accounts
-	Atlas, // Atlas's lists: the Inbox, Cases, Findings, the ledger, adoptions, mods, memory
+	Atlas, // Atlas's lists: the Inbox, the ledger, adoptions, mods, memory
 }
 ui_control_plane_part_rev: [Ui_Cp_Part]u64
 
@@ -123,7 +123,6 @@ Ui_Cp_Settings :: struct {
 	mcp:      [dynamic]Ui_Cp_Mcp,
 	skills:   Atlas_Wire_Skills_Inventory,
 	profiles: Atlas_Wire_Subagent_Profiles,
-	policies: Atlas_Wire_Policy_List,
 	overlays: struct {overlays: []Ui_Cp_Overlay},
 }
 
@@ -133,7 +132,6 @@ Ui_Control_Plane :: struct {
 	mcp:             [dynamic]Ui_Cp_Mcp,
 	skills:          Atlas_Wire_Skills_Inventory,
 	profiles:        Atlas_Wire_Subagent_Profiles,
-	policies:        Atlas_Wire_Policy_List,
 	overlays:        struct {overlays: []Ui_Cp_Overlay},
 	// Window-only, borrowed for one projection; never held in the store arenas.
 	worktrees:       ^Wt_Repo,
@@ -174,17 +172,13 @@ Ui_Control_Plane :: struct {
 }
 
 // Atlas's stores as their own list commands answer the user here (atlas_wire.odin's shapes):
-// the Inbox, Cases, Loop v4 Findings, the ledger, adoptions, mods and memory notes. An error is
+// the Inbox, the ledger, adoptions, mods and memory notes. An error is
 // that list's alone (the rest still show).
 Ui_Cp_Atlas :: struct {
 	dismissed:       Atlas_Wire_Rejection_List,
 	notes_warning:   string,
 	proposals:       Atlas_Wire_Proposal_List,
 	proposals_error: string,
-	cases:           Atlas_Wire_Cases_List,
-	cases_error:     string,
-	findings:        Atlas_Wire_Findings_List,
-	findings_error:  string,
 	ledger:          Atlas_Wire_Ledger_List,
 	ledger_error:    string,
 	adoptions:       Atlas_Wire_Adoption_List,
@@ -197,7 +191,6 @@ Ui_Cp_Atlas :: struct {
 
 UI_CP_LEDGER_LIMIT :: 50
 UI_CP_MEMORY_LIMIT :: 50
-UI_CP_CASES_LIMIT :: 100
 
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result) {
@@ -215,20 +208,15 @@ ui_control_plane_note :: proc(cmd: Command, r: Result) {
 		ui_control_plane_undo = {}
 	case Instruction_Plan:
 		if c.apply do ui_control_plane_bump({.Stores})
-	// W11: Atlas's stores (the Inbox, Cases, Findings, policies, memory, adoptions) and the jobs
+	// W11: Atlas's stores (the Inbox, memory, adoptions) and the jobs
 	case Proposal_Approve:
 		ui_control_plane_bump({.Stores, .Atlas}) // a customization may change any store
-		// the approved change, for the Inbox's Undo; a fix brief changes nothing: no Undo (never an
-		// older approval's, which would take back what the user did not just approve)
 		id := ui_cp_data_u64(r.data, `"change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `change_id\":`)
 		if id != 0 do ui_control_plane_undo = {id, "atlas"}
 		else if ui_control_plane_undo.area == "atlas" do ui_control_plane_undo = {}
-	case Policy_Set:
-		ui_control_plane_bump({.Stores, .Atlas})
-	case Proposal_Dismiss, Policy_Suggest, Rejection_Restore, Atlas_Case_Mute, Atlas_Case_Unmute, Atlas_Case_Resolve,
-	     Atlas_Investigate, Atlas_Fix_Session_Open, Loop_Finding_Decide, Loop_Finding_Fix, Loop_Finding_Merge_Confirm,
-	     Memory_Write, Remember, Memory_Curate, Memory_Rebuild, Adoption_Restore, Adoption_Purge, Set_Learning_Paused, Set_Mods_Paused,
+	case Proposal_Dismiss, Rejection_Restore,
+	     Memory_Write, Remember, Memory_Curate, Memory_Rebuild, Adoption_Restore, Adoption_Purge, Set_Mods_Paused,
 	     Restart_Without_Mods:
 		ui_control_plane_bump({.Atlas})
 	case Job_Run_Now, Job_Stop, Jobs_Pause, Jobs_Resume, Job_Create, Job_Save, Job_Mark_Read, Job_Set_Enabled, Job_Delete,
@@ -293,7 +281,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	return
 }
 
-// Heavy Settings & Tool Library inventory (temp): skills, subagent profiles, policies, harness
+// Heavy Settings & Tool Library inventory (temp): skills, subagent profiles, harness
 // overlays, plugins, MCP servers and pi models. Gathered on demand by the supervisor.
 ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
 	memo := make(map[string]string, 128, context.temp_allocator)
@@ -308,7 +296,6 @@ ui_control_plane_gather_settings :: proc(project: u64) -> (s: Ui_Cp_Settings) {
 		mcp      = tmp.mcp,
 		skills   = tmp.skills,
 		profiles = tmp.profiles,
-		policies = tmp.policies,
 		overlays = tmp.overlays,
 	}
 	return
@@ -320,7 +307,6 @@ ui_cp_apply_settings :: proc(cp: ^Ui_Control_Plane, s: Ui_Cp_Settings) {
 	cp.mcp      = s.mcp
 	cp.skills   = s.skills
 	cp.profiles = s.profiles
-	cp.policies = s.policies
 	cp.overlays = s.overlays
 }
 
@@ -556,7 +542,7 @@ ui_cp_decode :: proc(r: Result, out: ^$T) -> string {
 }
 
 // Atlas's lists as this Mac's user reads them (the commands' own projections: redacted where
-// they redact). Reads only: no papercut ingest (atlas_cases_list's), no store written.
+// they redact). Reads only.
 @(private = "file")
 ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	me := Caller{kind = .UI}
@@ -566,8 +552,6 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 	ui_cp_decode(r, &a.dismissed)
 	r, _ = proposal_list_apply(Proposal_List{brief = true}, me)
 	a.proposals_error = ui_cp_decode(r, &a.proposals)
-	a.cases_error = ui_cp_decode(atlas_cases_project(Atlas_Cases_List{include_muted = true, limit = UI_CP_CASES_LIMIT}, me, "", ""), &a.cases)
-	a.findings_error = ui_cp_decode(loop_findings_read(Loop_Findings_List{include_closed = true}), &a.findings)
 	// the changes only: never every entry's prev_snapshot, which the Ship's Log does not show
 	a.ledger_error = ui_cp_decode(ledger_changes_list(UI_CP_LEDGER_LIMIT), &a.ledger)
 	r, _ = adoption_list_apply(Adoption_List{}, me)
@@ -601,8 +585,6 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 			x.path = strings.concatenate({real, strings.trim_prefix(x.path, root)}, context.temp_allocator)
 		}
 	}
-	r, _ = policy_list_apply(Policy_List{}, me)
-	ui_cp_decode(r, &cp.policies)
 	r, _ = apply_harness_overlay_list({})
 	ui_cp_decode(r, &cp.overlays)
 	cp.plugins.allocator, cp.mcp.allocator = context.temp_allocator, context.temp_allocator

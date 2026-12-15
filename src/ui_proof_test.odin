@@ -1988,13 +1988,13 @@ w14_r1_routes :: proc(t: ^testing.T) {
 	defer ui_bridge_atlas_want, ui_bridge_window_gen = saved_want, saved_gen
 	tree = proof_focus(t, &b, &s, "atlas")
 	testing.expect(t, proof_find(tree, "inbox", proof_find(tree, "deckhand.atlas")) == 0, "Atlas opens on Chat")
-	for id in ([]string{"atlas_tab_inbox", "atlas_tab_memory", "atlas_tab_insights", "atlas_tab_history_safety", "atlas_tab_mods", "atlas_tab_chat"}) {
+	for id in ([]string{"atlas_tab_inbox", "atlas_tab_memory", "atlas_tab_history_safety", "atlas_tab_mods", "atlas_tab_chat"}) {
 		testing.expectf(t, action_by_id(id) != nil && action_by_id(id).ui != nil, "%s", id)
 	}
 	ui_bridge_atlas_want = {"inbox", ui_bridge_atlas_want.serial + 1}
 	ui_bridge_window_gen += 1
 	cp := core.Ui_Control_Plane{}
-	cp.atlas.proposals.proposals = []core.Atlas_Wire_Proposal{{id = "one", kind = "policy", summary = "First"}, {id = "two", kind = "policy", summary = "Second"}}
+	cp.atlas.proposals.proposals = []core.Atlas_Wire_Proposal{{id = "one", kind = "customization", summary = "First"}, {id = "two", kind = "customization", summary = "Second"}}
 	ui_bridge_sync_views(&b, &s, &cp)
 	proof_frame(t, &b, "atlas inbox")
 	tree = ui_bridge_tree(&b)

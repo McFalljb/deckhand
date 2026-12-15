@@ -184,12 +184,6 @@ init :: proc "c" () {
 	if !core.autotest_active || core.hook_env(.Data_Dir) != "" {
 		core.mod_host_on_startup(core.hc.previous == "crash")
 		_ = core.pending_proposals_refresh()
-		_ = core.atlas_cases_refresh()
-		if rec, rerr := core.loop_fix_lanes_recover_on_restart(); rerr != "" {
-			core.log_ln("Deckhand: loop fix lanes recovery:", rerr)
-		} else if rec > 0 {
-			core.log_fln("Deckhand: loop fix lanes recovery marked %d interrupted attempt(s) failed (partial worktrees preserved)", rec)
-		}
 		core.atlas_live_state_sync()
 	}
 	core.harness_no_sudo_sweep(at_quit = false) // no-sudo folders of runs whose Deckhand is gone (harness_install.odin)
@@ -205,7 +199,6 @@ init :: proc "c" () {
 			core.memory_sync_enable_auto()
 		}
 	}
-	core.atlas_runner_install_jobs_launcher()
 	if !core.autotest_active || core.hook_env(.First_Run) == "1" do core.notes_env_migrate() // MIGRATION (folders.odin): the sheet again for an inherited PI_KIT_NOTES_DIR
 	if core.setup_due() && (!core.autotest_active || core.hook_env(.First_Run) == "1") do core.run_command(core.Setup_Sheet{open = true})
 	// `deckhand DIR` adds/selects DIR and starts a new chat there.
@@ -1308,14 +1301,6 @@ confirm_pending :: proc(token: string) {
 				text    = c.text != "" ? strings.clone(c.text, context.temp_allocator) : "",
 			}
 			cmd = pa
-		case core.Atlas_Fix_Session_Open:
-			cmd = core.Atlas_Fix_Session_Open{
-				case_id              = strings.clone(c.case_id, context.temp_allocator),
-				project_id           = c.project_id,
-				expected_prompt_hash = strings.clone(c.expected_prompt_hash, context.temp_allocator),
-				isolate              = c.isolate,
-				confirm              = token,
-			}
 		}
 		if p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, true) // the user's own close: ⇧⌘T (closed_tabs.odin)
 		lbl, done := confirm_action_feedback(cmd)
@@ -1497,7 +1482,6 @@ cleanup :: proc "c" () {
 	core.jobs_shutdown()
 	core.mod_exec_shutdown() // mods' running commands: their process groups (mod_exec.odin)
 	core.skill_verify_shutdown()
-	core.atlas_runner_shutdown()
 	core.memory_sync_shutdown()
 	core.close_all()
 	core.holder_client_stop() // the session holder's connection (holder_client.odin)

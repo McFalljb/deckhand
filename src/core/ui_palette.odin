@@ -343,7 +343,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	row(b, "files_reveal_active", "Reveal active file in Files", Files_Reveal{tab = tid}, file)
 	row(b, "files_collapse_all", "Collapse all folders", nil, reason = "Native project tree")
 	row(b, "files_refresh", "Refresh files", nil, reason = "Native project tree")
-	row(b, "search_project", "Search in project…", nil, keys = "⇧⌘F", reason = "Native content search")
+	row(b, "search_project", "Search in project…", Set_Focus{"project_search"}, keys = "⇧⌘F")
 	row(b, "user_guide", "Deckhand user guide", Markdown_Open{guide = true}, local_session && path_kind(agent_guide_path()) == .File)
 	row(b, "save_file", "Save", save, save.doc_id != 0, keys = "⌘S")
 	row(b, "find_in_file", "Find in file", nil, editor, keys = "⌘F", device = true)

@@ -1362,7 +1362,7 @@ caller_from_web :: proc(c: Caller) -> bool {return c.web || (c.kind == .UI && wi
 
 // The User_Here commands a browser may still send: view state, not authority (the Deck, the
 // Sessions column's view, a machine's Take back).
-WEB_USER_HERE_OK := [?]string{"show_no_session", "set_sidebar_view", "machine_connect"}
+WEB_USER_HERE_OK := [?]string{"show_no_session", "set_sidebar_view", "machine_connect", "set_files_hide_ignored"}
 // The user's commands a browser may not send (they hand out or widen authority; copy_control_token
 // is User_Here, refused already).
 WEB_REFUSED := [?]string{

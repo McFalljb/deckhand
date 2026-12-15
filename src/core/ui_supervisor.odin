@@ -30,6 +30,7 @@ package core
 //   after UI_HOST_KILL_GRACE: no zombie.
 // - It stops UI_HOST_IDLE_STOP after the last subscriber went (no idle work).
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
@@ -232,7 +233,12 @@ ui_supervisor_tick :: proc() {
 	}
 	ui_find_step(time.tick_now())
 	// A parked VM must never be fed the next viewer’s filters.
-	if len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live do ui_supervisor_views()
+	if len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live {
+		if viewer.search.root != "" && state.focus_widget == "project_search" && ui_search_step(&viewer.search, ui_web_projected_root(), web = true) {
+			ui_sup.sent_version = ~state.version
+		}
+		ui_supervisor_views()
+	}
 	ui_supervisor_theme()
 	ui_supervisor_flush()
 	ui_supervisor_read()
@@ -734,7 +740,7 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private)
 ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, approved: bool) -> string {
 	e, _ := effect.(json.Object)
 	if (e["kind"].(json.String) or_else "") != "deck.actions.dispatch" do return "Unsupported browser effect"
@@ -749,6 +755,12 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		root := ui_web_files_root()
 		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
 		switch id {
+		case "search_project":
+			args, _ := d["args"].(json.Object)
+			text, typed := args["text"].(json.String)
+			if !typed do return link_web_effect(command_wire_json(Set_Focus{"project_search"}), false)
+			if state.focus_widget != "project_search" || len(text) > 4096 do return "Search changed"
+			if why := ui_search_start(&viewer.search, root, string(text), runtime.heap_allocator()); why != "" do return why
 		case "files_refresh":
 			files_refresh()
 			fs_model_changed(root)
@@ -789,7 +801,10 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		}
 		if !ui_web_file_args(id, args) do return "File unavailable or checkout changed. Refresh and try again."
 		// Web has no native tab host. show_file creates a core-owned tab instead.
-		if id == "open_file" || id == "markdown_open" && "path" in args do return link_web_effect(command_wire_json(Show_File{path = string(args["path"].(json.String))}), false)
+		if id == "open_file" || id == "markdown_open" && "path" in args {
+			line := args["line"].(json.Integer) or_else 0
+			return link_web_effect(command_wire_json(Show_File{path = string(args["path"].(json.String)), line = int(line)}), false)
+		}
 	}
 	args["type"] = json.String(id) // never an argument's type
 	text, err := json.marshal(args, {}, context.temp_allocator)

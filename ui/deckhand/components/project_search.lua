@@ -4,7 +4,7 @@ return ui.component{
 	slot = "workspace.overlay",
 	state = {schema = 1, defaults = {query = ""}},
 	select = function(v)
-		local open = (v.status or {}).focus_widget == "project_search" and (v.client or {}).platform ~= "web"
+		local open = (v.status or {}).focus_widget == "project_search"
 		return {open = open, results = open and (v.files or {}).search_results or {}}
 	end,
 	render = function(p, st, ctx)

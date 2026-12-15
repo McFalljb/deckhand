@@ -64,7 +64,6 @@ import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 import "core:path/filepath"
-import "core:sys/posix"
 import "core"
 import jg "jsonguard"
 import lua "lua_sandbox"
@@ -153,7 +152,7 @@ UI_Host_Bridge :: struct {
 	job_validate_at: time.Tick,
 	job_validate_delay: time.Duration,
 	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
-	search: UI_Bridge_Search,
+	search: core.Ui_Search,
 	quick: core.Quick_Open,
 	library: core.Ui_Library,
 	quick_query: string, // the latest requested query, owned
@@ -222,7 +221,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	delete(b.cfg.platform)
 	delete(b.last_check)
 	delete(b.winners)
-	ui_bridge_search_free(&b.search)
+	core.ui_search_free(&b.search)
 	core.quick_open_clear(&b.quick)
 	ui_bridge_copies_clear(&b.copies)
 	core.files_undo_clear(&b.explorer_undo, "")
@@ -1510,18 +1509,8 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 			return ""
 		}
 		if b.cfg.platform == "web" do return "only in the local window"
-		ui_bridge_search_free(&b.search)
 		ui_bridge_window_gen += 1
-		if text == "" do return ""
-		root := core.uv_files_root(state)
-		a := b.pending.allocator
-		creds := core.credential_snapshot(a)
-		if root == "" || root == "/" || root == creds.real_home || core.credential_path_snap(root, &creds) {
-			core.credential_snapshot_free(&creds, a)
-			return "select a project folder"
-		}
-		b.search = {root = strings.clone(root, a), query = strings.clone(string(text), a), creds = creds,
-		            hits = make([dynamic]core.Ui_Search_Match, a), marks = core.credential_mark_cache_init(a)}
+		if why := core.ui_search_start(&b.search, core.uv_files_root(state), string(text), b.pending.allocator); why != "" do return why
 		app.redraw = true
 	case "setup_copy", "setup_refresh":
 		// A bundled local click only. The preview is a stale-click guard, never
@@ -1957,101 +1946,10 @@ ui_bridge_copies_step :: proc(b: ^UI_Host_Bridge) {
 // Runs a window action for the bridge (action_run; a test replaces it to see what ran).
 ui_bridge_action_run: proc(id: string) = proc(id: string) {action_run(id)}
 
-// Literal content search is an explicit, bundled local action, not a side effect
-// of reading a selector. Yield between files and bound the amount retained.
-UI_Bridge_Search :: struct {
-	root, query: string,
-	next: int,
-	creds: core.Credential_Snapshot,
-	marks: core.Credential_Mark_Cache,
-	hits: [dynamic]core.Ui_Search_Match,
-}
-
-ui_bridge_search_free :: proc(s: ^UI_Bridge_Search) {
-	if s.root == "" do return
-	a := s.hits.allocator
-	for x in s.hits {
-		delete(x.path, a)
-		delete(x.text, a)
-	}
-	delete(s.hits)
-	delete(s.root, a)
-	delete(s.query, a)
-	core.credential_snapshot_free(&s.creds, a)
-	core.credential_mark_cache_free(&s.marks)
-	s^ = {}
-}
-
-ui_bridge_search_step :: proc(s: ^UI_Bridge_Search) {
+ui_bridge_search_step :: proc(s: ^core.Ui_Search) {
 	if s.root == "" || s.next < 0 do return
-	if s.root != core.uv_files_root(state) {
-		ui_bridge_search_free(s)
-		return
-	}
-	files := core.fs_project_files(s.root)
-	buf := make([dynamic]u8, context.temp_allocator)
-	started := time.tick_now()
-	before := len(s.hits)
-	for s.next < len(files) && len(s.hits) < 200 {
-		if time.tick_since(started) >= 3 * time.Millisecond do break
-		rel := files[s.next]
-		s.next += 1
-		if rel == "" || core.fs_in_git(rel) || core.wt_secret_name(filepath.base(rel)) do continue
-		path := fmt.tprintf("%s/%s", s.root, rel)
-		if core.credential_path_snap(path, &s.creds, &s.marks) || core.show_secret(path, s.creds.real_home) do continue
-		data, ok := ui_search_text(s.root, path, &s.creds, &s.marks, &buf)
-		if !ok || !strings.contains(string(data), s.query) do continue
-		rest, line := string(data), 0
-		for row in strings.split_lines_iterator(&rest) {
-			line += 1
-			if !strings.contains(row, s.query) do continue
-			a := s.hits.allocator
-			append(&s.hits, core.Ui_Search_Match{strings.clone(path, a), strings.clone(core.cut_utf8(row, 320), a), line})
-			if len(s.hits) == 200 do break
-		}
-	}
-	if before != len(s.hits) do ui_bridge_window_gen += 1
-	if s.next == len(files) || len(s.hits) >= 200 do s.next = -1
-	else do app.redraw = true
-}
-
-@(private = "file")
-ui_search_text :: proc(root, abs_path: string, creds: ^core.Credential_Snapshot, marks: ^core.Credential_Mark_Cache, buf: ^[dynamic]u8) -> ([]u8, bool) {
-	cpath := strings.clone_to_cstring(abs_path, context.temp_allocator)
-	// Refuse direct file symlinks (O_NOFOLLOW) and never block on FIFOs (O_NONBLOCK).
-	fd := posix.open(cpath, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if fd < 0 do return nil, false
-	defer posix.close(fd)
-
-	sb: posix.stat_t
-	if posix.fstat(fd, &sb) != .OK || !posix.S_ISREG(sb.st_mode) do return nil, false
-	if sb.st_size <= 0 || i64(sb.st_size) > 1 << 20 do return nil, false
-	if core.credential_inode(u64(sb.st_dev), u64(sb.st_ino), creds.ids) do return nil, false
-
-	// Resolve real path of the open fd to catch symlinked parent directories pointing into
-	// credential or secret folders (fail closed if kernel cannot resolve path).
-	real := core.fd_real_path(fd)
-	if real == "" || !strings.has_prefix(real, root) || len(real) <= len(root) || real[len(root)] != '/' do return nil, false
-	if core.wt_secret_name(filepath.base(real)) || core.fs_in_git(real) do return nil, false
-	if core.show_secret(real, creds.real_home) || core.credential_path_snap(real, creds, marks) do return nil, false
-
-	want := int(sb.st_size)
-	resize(buf, want)
-	got := 0
-	for got < want {
-		n := posix.read(fd, raw_data(buf[got:want]), uint(want - got))
-		if n > 0 {
-			got += int(n)
-			continue
-		}
-		if n == 0 do break
-		if posix.errno() == .EINTR do continue
-		return nil, false
-	}
-	if got <= 0 do return nil, false
-	data := buf[:got]
-	if core.looks_binary(data) do return nil, false
-	return data, true
+	if core.ui_search_step(s, core.uv_files_root(state)) do ui_bridge_window_gen += 1
+	if s.root != "" && s.next >= 0 do app.redraw = true
 }
 
 // ---- the live window ----

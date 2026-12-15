@@ -986,3 +986,37 @@ ui_supervisor_quick_open :: proc(t: ^testing.T) {
 	tab, ok := state.open_sessions[0].tabs[1].kind.(Editor_Tab)
 	testing.expect(t, ok && tab.path == fmt.tprintf("%s/src/deep/needle.ts", fs_real(root)))
 }
+
+// The paired user can change only this viewport's ignored filter. Content search
+// must use the same file checks and never project the absolute root or hidden data.
+@(test)
+viewport_search :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	root := tk_dir(t, "web-search")
+	tk_shell_session(root)
+	assert(tk_write(fmt.tprintf("%s/src/app.txt", root), "one\nneedle here"))
+	assert(tk_write(fmt.tprintf("%s/private.pem", root), "needle private"))
+	viewport_test_device("A")
+	state.layout.left_tab = .Files
+	viewer.explorer_hash = ui_view_hash(root)
+	browser := Caller{kind = .UI, web = true, web_device = viewport_live}
+	testing.expect(t, run_command(Set_Files_Hide_Ignored{hide = true}, browser).ok && state.files.hide_ignored && !viewport_mac().files.hide_ignored)
+	testing.expect(t, run_command(Set_Files_Filter{text = "app"}, browser).ok)
+	fs_project_files_cached(root)
+	viewport_wait_files(t, root)
+	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+	testing.expect(t, strings.contains(view, "src/app.txt") && !strings.contains(view, root))
+	for args in ([]string{`{}`, `{"text":"needle"}`}) {
+		v, _ := json.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"search_project","args":%s}}}}`, args), allocator = context.temp_allocator)
+		testing.expect_value(t, ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false), "")
+	}
+	testing.expect_value(t, state.focus_widget, "project_search")
+	for _ in 0 ..< 4 do ui_search_step(&viewer.search, root, web = true)
+	view, _ = ui_view_json(&state, "files", {web = true})
+	testing.expect(t, strings.contains(view, "needle here") && !strings.contains(view, "private") && !strings.contains(view, root), view)
+	viewport_test_device("B")
+	testing.expect(t, state.focus_widget == "" && state.files.filter == "" && !state.files.hide_ignored)
+}

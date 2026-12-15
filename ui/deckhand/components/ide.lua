@@ -47,27 +47,17 @@ local function extend(st, a)
 	end
 end
 
--- Follow the Mac's preference until this browser makes its own choice.
-local function hide_ignored(p, st)
-	if p.web and st.hide_ignored ~= nil then return st.hide_ignored end
-	return not p.show_ignored
-end
-
 -- Project Files: a nested tree (folders first, as the core lists them), or with a filter (the
 -- Explorer's, Project Find's) the matching files flat. Enter in the filter opens the first hit.
 local function project_files(p, st)
 	if p.web and p.root == "" then return ui.text{key = "project_empty", "Select a local project to browse files.", tone = "muted", wrap = true} end
-	local q = ((st.filter or "") .. " " .. (p.web and st.find or p.find or "")):match("^%s*(.-)%s*$")
+	local q = ((st.filter or "") .. " " .. (p.find or "")):match("^%s*(.-)%s*$")
 	local rows, first = {}, nil
 	local entries = p.entries
-	if p.web and hide_ignored(p, st) then
-		entries = {}
-		for _, e in ipairs(p.entries) do if not e.ignored then entries[#entries + 1] = e end end
-	end
 	visible = {}
 	local shown = {}
 	for _, e in ipairs(entries) do
-		if p.paths[e.path] and (q == "" or not e.dir and matches(not p.web and p.live and st.filter or q, e.rel or e.name)) then
+		if p.paths[e.path] and (q == "" or not e.dir and matches(p.live and st.filter or q, e.rel or e.name)) then
 			visible[#visible + 1], shown[e.path] = e, true
 		end
 	end
@@ -100,7 +90,7 @@ local function project_files(p, st)
 	end
 	if q ~= "" then
 		for _, e in ipairs(entries) do
-			if not e.dir and matches(not p.web and p.live and st.filter or q, e.rel or e.name) then rows[#rows + 1] = item(e) end
+			if not e.dir and matches(p.live and st.filter or q, e.rel or e.name) then rows[#rows + 1] = item(e) end
 		end
 	else
 		-- Entries come depth first, folders first: close each folder when the next path leaves it.
@@ -168,8 +158,8 @@ local function file_ops(p, st)
 		ui.button{key = "new_file", h = 27, pad = {0, 5}, label = "File", icon = "new_file", fg = "hi", selected = st.op == "file", on_press = ui.intent("op", {op = "file"})},
 		ui.button{key = "new_folder", h = 27, pad = {0, 5}, label = "Folder", icon = "new_folder", fg = "hi", selected = st.op == "folder", on_press = ui.intent("op", {op = "folder"})},
 		ui.button{key = "refresh", h = 27, pad = {0, 5}, label = "Refresh", icon = "refresh", fg = "muted", on_press = {kind = "native", action = "files_refresh", args = {}}},
-		ui.toggle{key = "show_ignored", label = "Show ignored files", h = 25, on = not hide_ignored(p, st),
-			on_toggle = p.web and ui.intent("ignored", {hide = not hide_ignored(p, st)}) or deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
+		ui.toggle{key = "show_ignored", label = "Show ignored files", h = 25, on = p.show_ignored,
+			on_toggle = deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
 		cut and ui.text{key = "cut_target", "Move " .. pasted .. " → " .. (dest == p.root and "Project root" or dest:sub(#p.root + 2) .. "/"),
 			w = 194, clip = true, tone = "secondary"} or false,
 		clip and ui.button{key = "paste", label = "Paste " .. #clip.paths .. " items", h = 25, on_press = paste} or false,
@@ -282,10 +272,10 @@ local function explorer(p, st, doc)
 		},
 		#rows > 0 and ui.scroll{key = "open_scroll", max_h = 160, ui.tree{key = "files", label = "Open files", gap = 2, table.unpack(rows)}} or ui.text{key = "empty", "No open files", tone = "muted"},
 		ui.separator{key = "open_line"},
-		p.root ~= "" and ui.button{key = "project_search", label = p.web and "Find in project · at your Mac" or "Find in project  ⇧⌘F", icon = "search", fg = "hi", disabled = p.web,
+		p.root ~= "" and ui.button{key = "project_search", label = "Find in project  ⇧⌘F", icon = "search", fg = "hi",
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
 		ui.field{key = "find", bg = "bg_field", value = st.find, placeholder = "Filter project paths", on_change = ui.intent("find"),
-			on_submit = p.web and first or not p.web and (st.find ~= "" or p.find ~= "") and deck.act("set_files_filter", {text = st.find}) or nil},
+			on_submit = (st.find ~= "" or p.find ~= "") and deck.act("set_files_filter", {text = st.find}) or nil},
 		ui.text{key = "project_title", "Project files", weight = "semibold", tone = "secondary"},
 		file_ops(p, st),
 		p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
@@ -454,7 +444,6 @@ return ui.component{
 		recent = function(st) st.recent = not st.recent end,
 		pick_symbol = function(st) st.picking, st.symbol_query = not st.picking, "" end,
 		symbol_query = function(st, a) st.symbol_query = a.value or "" end,
-		ignored = function(st, a) st.hide_ignored = a.hide end,
 		copy_file = function(st, a)
 			st.copy_root, st.copy_seq = a.root, a.seq
 			deck.actions.dispatch(deck.act("fs_copy", a.args))

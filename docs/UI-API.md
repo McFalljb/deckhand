@@ -263,7 +263,7 @@ Some things are never Lua's, whatever the trust:
   and error toasts. User files can dispatch only `Anyone` commands that neither ask for
   confirmation nor run long. A mod can raise only its own approved `mod.action`. Window
   actions (`kind = "native"`) are refused except the bundled explorer's browser equivalents
-  for refreshing and paging the listing. Disable other window actions on web and say where
+  for refreshing, paging and searching the project. Disable other window actions on web and say where
   they work. The bundled UI's `window.last_result` on web contains only this link's scoped
   outcomes (including single-item restore handles and Quick Open's relative matches), never
   the native window's private view. A bundled intent waiting on an outcome can name the

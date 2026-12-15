@@ -2529,10 +2529,19 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 		fmt.sbprintf(b, `,"line":%d,"end_line":%d,"depth":%d}}`, x.line, x.end_line, x.depth)
 	}
 	strings.write_string(b, `],"search_results":[`)
-	if paths do for x, i in cp.search {
+	search := cp.search
+	if !paths {
+		search = nil
+		if browser && s.focus_widget == "project_search" && viewer.search.root != "" && viewer.search.root == ui_web_projected_root() {
+			search = viewer.search.hits[:]
+		}
+	}
+	for x, i in search {
 		if i > 0 do strings.write_byte(b, ',')
-		uv_s(b, `{"path":`, x.path)
-		uv_s(b, `,"text":`, uv_red(x.text, true))
+		path := x.path
+		if browser do path = fmt.tprintf("%s%s", ui_web_root_id(viewer.search.root), path[len(viewer.search.root):])
+		uv_s(b, `{"path":`, path)
+		uv_s(b, `,"text":`, uv_red(x.text, paths))
 		fmt.sbprintf(b, `,"line":%d}}`, x.line)
 	}
 	strings.write_string(b, `],"worktrees":[`)

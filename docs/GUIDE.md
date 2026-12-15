@@ -4143,9 +4143,9 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
   Expand folders, create folders, rename, copy, move or trash items. You can undo a single trash
   when the system supplies a restore handle. **There's no Undo for a batch trashed in a browser**,
   even at the Mac. **Show ignored files** starts with the Mac's setting; changing it affects only
-  this browser. Filter searches the current page. Use **Quick Open** to search by name or path
+  this browser. Submit **Filter project paths** to search across the checkout. **Find in project** searches file contents. Use **Quick Open** to search by name or path
   across the checkout. In **New tab**, enter a path relative to that checkout. Symlinks and credential files aren't available. Finder, drag and drop,
-  project-wide content search, copying across checkouts and batch clipboard operations stay at the Mac.
+  copying across checkouts and batch clipboard operations stay at the Mac.
 - **Editor tabs** edit the core's one copy of the file, the same document as at the Mac
   ([One file, one text](#editor-tabs)); **Markdown** shows as its preview and source, and
   **Changes** as a unified diff with jumps to each file. The Changes list offers staging and

@@ -183,7 +183,7 @@ files_expand                                 anyone        Y  Y   Y   Y   Y     
 files_collapse_all                           anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 files_reveal                                 anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 set_files_filter                             anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
-set_files_hide_ignored                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+set_files_hide_ignored                       user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 list_worktrees                               query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
 files_set_root                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    display
 worktree_cleanup                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .

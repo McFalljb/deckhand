@@ -370,6 +370,7 @@ local function checkout(p, st)
 	if p.workspace_at_mac then
 		return ui.text{key = "workspace_at_mac", "The IDE is open on a folder at your Mac" .. (p.host ~= "" and " · " .. p.host or ""), wrap = true, tone = "muted", pad = 12}
 	end
+	if p.compact and p.show_changes and not p.workspace and #p.recent == 0 then return false end
 	local rows = {}
 	if st.recent then
 		for _, folder in ipairs(p.recent) do
@@ -386,12 +387,9 @@ local function checkout(p, st)
 	return ui.column{key = "workspace_bar", bg = "rail",
 		k.toolbar{key = "checkout", label = "Workspace", pad = {4, 12}, min_h = 40,
 			p.narrow and #p.docs > 0 and k.button{key = "show_files", intent = "quiet", label = "Explorer", selected = st.files_open, icon = "sidebar_left", on_press = ui.intent("files_open")} or false,
-			k.button{key = "workspace_open", intent = "quiet", label = not p.can_open and "Open folder at your Mac · " .. p.host or "Open folder…", icon = "folder_open", dense = true, wrap = true,
-				disabled = not p.can_open, on_press = p.can_open and {kind = "native", action = "open_folder"} or nil,
-				ui.tooltip{key = "tip", "Open a folder or file without adding a project · ⌘O"}},
 			#p.recent > 0 and ui.button{key = "recent_folders", label = "Recent folders", min_h = 28, selected = st.recent == true,
 				icon = st.recent and "chevron_up" or "chevron_down", on_press = ui.intent("recent")} or false,
-			ui.spacer{key = "gap", grow = 1},
+			(p.narrow and #p.docs > 0 or #p.recent > 0) and ui.spacer{key = "gap", grow = 1} or false,
 			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project at your Mac · " .. p.host, min_h = 28, bg = "sel", fg = "hi",
 				disabled = not p.path, on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or
 			not (p.compact and p.show_changes) and k.button{key = "changes", dense = true, icon = "branch", label = "Changes", intent = "quiet", selected = p.show_changes, disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil} or false},
@@ -557,7 +555,7 @@ return ui.component{
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
 			terminal_here = fv.terminal_here == true, insert = insert, session = cur, sources = sources, tab_panes = tab_panes, focused = focused, docs = docs, recent = (v.workspaces or {}).recent_folders or {},
 			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "Deckhand host",
-			can_open = (v.workspaces or {}).open_folder ~= false, can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
+			can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
 			workspace = st.workspace, root_label = root_label or "Project", path = not web and st.workspace_path or nil,
 			legacy_focus = st.files_focus or st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
 			live = fv.visible ~= nil, loading = fv.loading == true, pending = fv.filter_pending, page = fv.page or 0, pages = fv.pages or 0,

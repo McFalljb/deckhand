@@ -1505,11 +1505,16 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 	uilua.host_update(&h)
 	event(t, &h, "section:appearance", "press")
 	enabled["edit_ui"] = control(t, tr, "sub:edit_ui")
-	enabled["open_folder"] = control(t, tr, "workspace_open")
+	testing.expect_value(t, proof_find(tr, "workspace_open"), 0)
 	enabled["files_refresh"] = control(t, tr, "refresh")
 	event(t, &h, "path:main.odin", "context")
 	enabled["files_reveal_finder"] = control(t, tr, "reveal")
 	enabled["reveal_file"] = enabled["files_reveal_finder"]
+	// The folder picker, not the IDE toolbar, owns the native browse action.
+	h.view_rev += 1
+	assert(uilua.host_set_view(&h, "status", `{"current_session":5,"left_tab":"files","focus_widget":"picker","focus_target":"open_folder"}`))
+	uilua.host_update(&h)
+	enabled["open_folder"] = control(t, tr, "browse")
 	for present in ([]bool{false, true}) {
 		dir := proof_data_dir(present ? "palette-settings" : "palette-empty")
 		defer proof_rm(dir)

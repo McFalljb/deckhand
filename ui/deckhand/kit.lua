@@ -68,12 +68,13 @@ function kit.list_row(p)
 	named(p)
 	p.hide_label, p.w, p.min_h = true, p.w or "grow", p.secondary and 48 or 32
 	p.radius, p.pad, p.gap = "radius.md", {4, 8}, 8
-	p[1] = p.leading or false
-	p[2] = ui.column{key = "copy", w = "grow", gap = 4,
+	p[1] = ui.column{key = "copy", w = "grow", gap = 4,
 		ui.text{key = "title", p.label, weight = "medium", code = p.code, clip = true, elide = p.title_elide},
 		p.secondary and ui.text{key = "secondary", p.secondary, tone = "secondary", clip = true, elide = p.secondary_elide} or false}
-	p[3] = p.meta and ui.text{key = "meta", p.meta, tone = "secondary"} or false
-	p[4], p[5] = p.status or false, p.trailing or false
+	p[2] = p.meta and ui.text{key = "meta", p.meta, tone = "secondary"} or false
+	p[3] = p.status or false
+	if p.leading then table.insert(p, 1, p.leading) end
+	if p.trailing then p[#p + 1] = p.trailing end
 	return ui.button(p)
 end
 

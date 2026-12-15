@@ -2115,7 +2115,7 @@ memory_loaded_has_instructions :: proc(caller: Caller, harness := "") -> bool {
 memory_loaded_has_codex_skills :: proc(caller: Caller, harness := "") -> bool {
 	caller_scope := scope_resolve_caller(caller, 0, harness, "")
 	if caller_scope.harness == "codex" {
-		return skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator) != ""
+		return skills_codex_catalog(caller_scope.project_root, workspace = caller_scope.workspace) != ""
 	}
 	if caller_scope.harness == "agy" {
 		return skills_agy_project_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator) != ""
@@ -2244,7 +2244,7 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	// user customization, populated independent of agent_memory_enabled().
 	skills_cat := ""
 	if caller_scope.harness == "codex" {
-		skills_cat = skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator)
+		skills_cat = skills_codex_catalog(caller_scope.project_root, workspace = caller_scope.workspace)
 	} else if caller_scope.harness == "agy" {
 		skills_cat = skills_agy_project_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator)
 	}

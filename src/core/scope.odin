@@ -74,6 +74,7 @@ Artifact_Scope :: struct {
 
 Caller_Runtime_Scope :: struct {
 	project_root: string,
+	workspace:    string, // exact project key for launch assignments, not the canonical repo root
 	harness:      string,
 	model:        string,
 }
@@ -954,6 +955,7 @@ scope_resolve_caller :: proc(caller: Caller, project_id: u64, req_harness, req_m
 			if s != nil {
 				if !s.home && s.cwd != "" {
 					out.project_root = scope_canonical_project(s.cwd, context.temp_allocator)
+					out.workspace, _ = catalog_workspace_key(s.project_id)
 				}
 				if out.harness == "" {
 					switch s.agent {
@@ -975,6 +977,7 @@ scope_resolve_caller :: proc(caller: Caller, project_id: u64, req_harness, req_m
 	if out.project_root == "" && project_id != 0 {
 		if p := find_project(project_id); p != nil && p.cwd != "" {
 			out.project_root = scope_canonical_project(p.cwd, context.temp_allocator)
+			out.workspace, _ = catalog_workspace_key(project_id)
 		}
 	}
 

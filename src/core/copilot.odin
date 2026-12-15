@@ -278,11 +278,12 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 		sid = new_uuid()
 		minted = true
 	}
+	tools := catalog_launch("copilot", cwd, s)
 	extra_plugins := make([dynamic]string, 0, 3, context.temp_allocator)
-	for d in skills_launch_dirs_for("copilot", cwd) {
+	for d in skills_launch_dirs_for("copilot", cwd, tools = &tools) {
 		append(&extra_plugins, d)
 	}
-	if agents_plugin := copilot_staged_agents_plugin_dir(tab_id, cwd, context.temp_allocator); agents_plugin != "" {
+	if agents_plugin := copilot_staged_agents_plugin_dir(tab_id, cwd, context.temp_allocator, &tools); agents_plugin != "" {
 		append(&extra_plugins, agents_plugin)
 	}
 	args, awhy := copilot_args(cli, plugin, sid, user, extra_plugins[:])
@@ -311,6 +312,7 @@ copilot_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, 
 		s.pi_session_id = strings.clone(sid)
 	}
 	claude_run_started(tab_id, t, ct)
+	catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
 	return true, ""
 }
 

@@ -502,7 +502,8 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 		term_note(t, why)
 		return false, why
 	}
-	staged_plugin := claude_staged_plugin_dir(plugin, tab_id, context.temp_allocator, cwd)
+	tools := catalog_launch("claude", cwd, s)
+	staged_plugin := claude_staged_plugin_dir(plugin, tab_id, context.temp_allocator, cwd, &tools)
 	if staged_plugin == "" do staged_plugin = plugin
 	cli := claude_cli_path()
 	// its account (claude_accounts.odin): only a configured one starts
@@ -517,12 +518,12 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	fallback := ""
 	argv := shell_script_argv(login_shell(), cmd, "claude") // fish and co.: /bin/sh (commands.odin)
 	append(&argv, "--plugin-dir", staged_plugin)
-	for sdir in skills_launch_dirs_for("claude", cwd, context.temp_allocator) {
+	for sdir in skills_launch_dirs_for("claude", cwd, tools = &tools) {
 		append(&argv, "--plugin-dir", sdir)
 	}
 	args := flags ? ct.args : nil // the user's; an agent's restart starts without them (§3)
 	if defaults do args = claude_with_defaults(args)
-	if agents_json := claude_agents_arg_for_launch(args, cwd, context.temp_allocator); agents_json != "" {
+	if agents_json := claude_agents_arg_for_launch(args, cwd, context.temp_allocator, &tools); agents_json != "" {
 		append(&argv, "--agents", agents_json)
 	}
 	// Deckhand's status line (usage_claude.odin): --settings naming `deckhand statusline` here, or
@@ -556,6 +557,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 		return false, ""
 	}
 	claude_run_started(tab_id, t, ct)
+	catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
 	return true, ""
 }
 
@@ -651,13 +653,13 @@ claude_args_check :: proc(args: []string) -> string {
 // Returns Deckhand's optional `--agents` JSON argument for a Claude launch, or "" if the user
 // already passed `--agents` / `--agents=...` or no global agents require `--agents`.
 @(private = "package")
-claude_agents_arg_for_launch :: proc(user_args: []string, cwd: string, allocator := context.temp_allocator) -> string {
+claude_agents_arg_for_launch :: proc(user_args: []string, cwd: string, allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> string {
 	for a in user_args {
 		if a == "--agents" || strings.has_prefix(a, "--agents=") {
 			return ""
 		}
 	}
-	return claude_agents_json_arg(cwd, allocator)
+	return claude_agents_json_arg(cwd, allocator, tools)
 }
 
 // The user's default flags (Settings, the Claude Code group: "Default Claude Code flags for new
@@ -975,6 +977,7 @@ claude_restore_session :: proc(p: ^Project, c: Restore_Session) -> (Result, bool
 
 // Frees a Claude or pi tab's own data (its kind's strings and held texts).
 tab_free_kind :: proc(tab: ^Tab) {
+	catalog_note_applied("", "", "", tab.id)
 	if pt, is_pi := &tab.kind.(Pi_Tab); is_pi {
 		delete(pt.model)
 		delete(pt.thinking)

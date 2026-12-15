@@ -7,6 +7,7 @@ package core
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
@@ -40,27 +41,28 @@ catalog_native_defs :: proc() -> []Tool_Def {
 		append(&d.projects, ..p.projects)
 		append(&out, d)
 	}
+	Prompt_Root :: struct {harness, ws, dir, owner: string}
+	roots := make([dynamic]Prompt_Root, a)
 	for harness in ([2]string{"pi", "claude"}) {
-		for i in 0 ..= len(state.projects) {
-			ws := ""
-			if i != 0 {
-				p := &state.projects[i-1]
-				if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
-				ws, _ = catalog_workspace_key(p.id)
-				if ws == "" do continue
-			}
-			dir := prompt_dir(harness, ws)
-			if dir == "" do continue
-			entries, _ := os.read_all_directory_by_path(dir, a)
-			for entry in entries {
-				if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
-				name := strings.trim_suffix(entry.name, ".md")
-				id := fmt.tprintf("prompt:%s:%s", harness, name)
-				if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
-				d := def(id, name, "prompts", harness, entry.fullpath, true, harness)
-				d.project = ws
-				append(&out, d)
-			}
+		append(&roots, Prompt_Root{harness, "", prompt_dir(harness, ""), harness})
+		for p in state.projects {
+			if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+			ws, _ := filepath.clean(p.cwd, a)
+			append(&roots, Prompt_Root{harness, ws, prompt_dir(harness, ws), harness})
+		}
+	}
+	if pi := pi_integration_dir(); pi != "" do append(&roots, Prompt_Root{"pi", "", fmt.tprintf("%s/prompts", pi), "deckhand"})
+	for root in roots {
+		if root.dir == "" do continue
+		entries, _ := os.read_all_directory_by_path(root.dir, a)
+		for entry in entries {
+			if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
+			name := strings.trim_suffix(entry.name, ".md")
+			id := fmt.tprintf("prompt:%s:%s", root.harness, name)
+			if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
+			d := def(id, name, "prompts", root.owner, entry.fullpath, true, root.harness)
+			d.project = root.ws
+			append(&out, d)
 		}
 	}
 	for e in pi_integration_optional() {
@@ -84,8 +86,59 @@ catalog_native_defs :: proc() -> []Tool_Def {
 	}
 	append(&out, def("instruction:shared", "Shared AGENTS.md", "instructions", "user", "instructions", true))
 	// mods are listed in a stable order (the map's is not)
-	slice.sort_by(out[:], proc(x, y: Tool_Def) -> bool {return x.id == y.id ? x.project < y.project : x.id < y.id})
+	slice.sort_by(out[:], proc(x, y: Tool_Def) -> bool {return x.id == y.id && x.project == y.project ? x.owner > y.owner : x.id == y.id ? x.project < y.project : x.id < y.id})
 	return out[:]
+}
+
+// A single read for the whole start: staging, argv, pi resources and the
+// observed digest all use the same choices. Existing exporter gates still run.
+Catalog_Launch :: struct {
+	workspace, harness, digest: string,
+	off: map[string]bool,
+	failed: bool,
+}
+
+catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, project_id: u64 = 0) -> (l: Catalog_Launch) {
+	pid := session != nil ? session.project_id : project_id
+	l.workspace, _ = catalog_workspace_key(pid)
+	if l.workspace == "" && cwd != "" do l.workspace, _ = filepath.clean(cwd, context.temp_allocator)
+	l.harness = harness
+	l.off = make(map[string]bool, context.temp_allocator)
+	f, _, _, err := catalog_load()
+	if err != "" {
+		l.failed = true
+		return
+	}
+	defs := catalog_defs(&f)
+	active := make([dynamic]string, context.temp_allocator)
+	for d in catalog_rows(defs, l.workspace) {
+		r := catalog_resolve(&f, defs, {l.workspace, harness, ""}, d.id)
+		if r.on do append(&active, d.id)
+		// Only the library default reaches a shared profile. Native files
+		// are never moved or masked to implement a Deckhand preference.
+		if harness == "agy" {
+			if global := catalog_resolve(&f, defs, {}, d.id); !global.on do l.off[d.id] = true
+		} else if !r.on && r.source >= .Lock {
+			l.off[d.id] = true
+		}
+	}
+	l.digest = catalog_digest_ids(active[:])
+	return
+}
+
+// The skill exporters and recall have already enforced status, file scope
+// and trust. Assignment may take a skill away, never add one back.
+catalog_skill_on :: proc(f: ^Catalog_File, meta: Skill_Meta, workspace, harness: string) -> bool {
+	d := Tool_Def{id = fmt.tprintf("skill:%s", meta.name), kind = "skills", default_on = true, locked = meta.locked}
+	if harness == "agy" {
+		on, _ := catalog_global_on(f, &d)
+		return on
+	}
+	return catalog_resolve(f, []Tool_Def{d}, {workspace, harness, ""}, d.id).on
+}
+
+catalog_omits :: proc(l: ^Catalog_Launch, id: string) -> bool {
+	return l != nil && (l.failed || l.off[id])
 }
 
 Prompt_Create :: struct {

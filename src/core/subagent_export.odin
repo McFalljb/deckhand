@@ -639,6 +639,7 @@ subagent_collect_for_harness :: proc(
 	harness: string,
 	project_cwd: string = "",
 	allocator := context.temp_allocator,
+	tools: ^Catalog_Launch = nil,
 ) -> [dynamic]Subagent_Export_Entry {
 	out := make([dynamic]Subagent_Export_Entry, 0, 8, allocator)
 	h, hok := subagent_harness_valid(harness)
@@ -646,6 +647,7 @@ subagent_collect_for_harness :: proc(
 
 	// 1. Built-in roles in canonical order.
 	for m in SUBAGENT_ROLES {
+		if catalog_omits(tools, fmt.tprintf("subagent:%s", m.role)) do continue
 		prof := subagent_load_role_profile(m, context.temp_allocator)
 		fm := Subagent_Frontmatter{}
 		body := strings.clone(prof.default_text, allocator)
@@ -701,11 +703,18 @@ subagent_collect_for_harness :: proc(
 
 	for slug in slugs {
 		entry := custom_by_slug[slug]
+		id := fmt.tprintf("%s:%s", entry.scope_kind == "project" ? "profile:project" : "subagent", slug)
+		if catalog_omits(tools, id) do continue
 		if !subagent_export_matches_harness(entry.fm.harnesses, h) do continue
 		if !subagent_export_matches_projects(entry.fm.projects, project_cwd) do continue
 		append(&out, entry)
 	}
 
+	if tools != nil do for &entry in out {
+		keep := make([dynamic]string, allocator)
+		for name in entry.skills do if !catalog_omits(tools, fmt.tprintf("skill:%s", name)) do append(&keep, name)
+		entry.skills = keep[:]
+	}
 	return out
 }
 
@@ -968,8 +977,8 @@ subagent_render_claude_entry_md :: proc(entry: Subagent_Export_Entry, allocator 
 }
 
 @(private = "package")
-subagent_export_claude_agents :: proc(project_cwd: string = "", allocator := context.temp_allocator) -> [dynamic]Subagent_Staged_File {
-	entries := subagent_collect_for_harness("claude", project_cwd, context.temp_allocator)
+subagent_export_claude_agents :: proc(project_cwd: string = "", allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> [dynamic]Subagent_Staged_File {
+	entries := subagent_collect_for_harness("claude", project_cwd, context.temp_allocator, tools)
 	out := make([dynamic]Subagent_Staged_File, 0, len(entries), allocator)
 	for entry in entries {
 		rendered := subagent_render_claude_entry_md(entry, allocator)
@@ -1015,8 +1024,8 @@ subagent_is_claude_builtin_name :: proc(slug: string) -> bool {
 // explicitly set fields Claude Code strips from `--plugin-dir` (`mcpServers` with non-empty
 // non-wildcard server names, or `permissionMode`), excluding Claude Code built-in agent names
 // and enforcing `CLAUDE_AGENTS_JSON_MAX_BYTES`. Returns "" when no agents require `--agents`.
-claude_agents_json_arg :: proc(project_cwd: string = "", allocator := context.temp_allocator) -> string {
-	entries := subagent_collect_for_harness("claude", project_cwd, context.temp_allocator)
+claude_agents_json_arg :: proc(project_cwd: string = "", allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> string {
+	entries := subagent_collect_for_harness("claude", project_cwd, context.temp_allocator, tools)
 	b := strings.builder_make(context.temp_allocator)
 	count := 0
 
@@ -1244,8 +1253,8 @@ subagent_render_agy_agent_md :: proc(entry: Subagent_Export_Entry, allocator := 
 // for global unscoped Antigravity subagents only (never `.deckhand/agents/` or `projects:`-restricted
 // agents, preventing cross-project leakage across profiles shared by multiple tabs).
 // Zero writes to ~/.gemini/. Returns `<export_root>/agy-subagents/<sha16>` ("" on failure).
-subagent_stage_agy_plugin :: proc(tab_id: u64 = 0, allocator := context.temp_allocator) -> string {
-	entries := subagent_collect_for_harness("agy", "", context.temp_allocator)
+subagent_stage_agy_plugin :: proc(tab_id: u64 = 0, allocator := context.temp_allocator, tools: ^Catalog_Launch = nil) -> string {
+	entries := subagent_collect_for_harness("agy", "", context.temp_allocator, tools)
 	if len(entries) == 0 do return ""
 
 	files := make([dynamic]Subagent_Staged_File, 0, len(entries) + 1, context.temp_allocator)
@@ -1453,8 +1462,9 @@ copilot_staged_agents_plugin_dir :: proc(
 	tab_id: u64 = 0,
 	project_cwd: string = "",
 	allocator := context.temp_allocator,
+	tools: ^Catalog_Launch = nil,
 ) -> string {
-	entries := subagent_collect_for_harness("copilot", project_cwd, context.temp_allocator)
+	entries := subagent_collect_for_harness("copilot", project_cwd, context.temp_allocator, tools)
 	if len(entries) == 0 do return ""
 
 	files := make([dynamic]Subagent_Staged_File, 0, len(entries) + 1, context.temp_allocator)
@@ -1644,8 +1654,9 @@ codex_staged_agent_overrides :: proc(
 	tab_id: u64 = 0,
 	project_cwd: string = "",
 	allocator := context.temp_allocator,
+	tools: ^Catalog_Launch = nil,
 ) -> (overrides: []string, staged_dir: string) {
-	entries := subagent_collect_for_harness("codex", project_cwd, context.temp_allocator)
+	entries := subagent_collect_for_harness("codex", project_cwd, context.temp_allocator, tools)
 	if len(entries) == 0 do return nil, ""
 
 	files := make([dynamic]Subagent_Staged_File, 0, len(entries), context.temp_allocator)

@@ -690,6 +690,32 @@ data folder's `downloads/`) under a safe name, never over an existing file. A pe
 is for that request only: Chromium keeps nothing (after a reload the page's permission is
 `default` again).
 
+### Tool assignments at launch
+
+`catalog_set_activations` uses the same v1 store as individual choices, setup templates and Dry Dock
+recipes. Opening a view does not migrate or rewrite it. **Previously saved Off choices now take
+effect at the next start or restart**, including when resuming a conversation. A file limit, lock,
+review, trust check or harness restriction still takes precedence. The project key is the project’s
+folder, not a session’s worktree. `tools.catalog.items[].assign` has the library default `all` and
+resolved counts `on` and `of` across local projects.
+
+- **pi** filters `--skill`, optional `-e` extensions, Crew registrations and bundled workflow
+  prompts. Required extensions stay in place. `DECKHAND_TOOLS_OFF` is a JSON array of omitted tool
+  ids only, not file paths or contents. The integration takes it out of the environment alongside
+  `DECKHAND_PI_SKILL_DIRS` (the checked skill roots). Absent means no assignment filter.
+- **Claude Code** and **Copilot** select skill plugins and staged Crew profiles for that launch.
+  Claude’s additional `--agents` entries respect the same selection. **Codex** filters its
+  SessionStart skill list and staged `-c` agent overrides where supported.
+- **Antigravity** uses one shared profile. Its Deckhand plugins observe library defaults, not
+  per-project switches; changing one project never repoints the shared profile. File-level project
+  limits on its separate SessionStart list still apply.
+- Harness-discovered files (`found_by_harness` on prompt items), user MCP configuration, plugins
+  owned by a harness and Deckhand mods are not filtered or rewritten.
+
+`tab_observed` records a successful start with a resolution digest. It clears when the last such
+running tab exits. Different digests among running tabs are not confirmation of the current choices.
+A launch alone is not evidence that a harness read a native prompt or instruction file.
+
 ### Claude Code tabs
 
 A Claude tab (`kind: "claude"` in the snapshot) runs `claude --plugin-dir <Deckhand's plugin>` in

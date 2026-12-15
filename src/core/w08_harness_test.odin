@@ -173,7 +173,7 @@ w08_resolver_precedence_truth_table :: proc(t: ^testing.T) {
 	other := fmt.tprintf("%s/other", root)
 	os.make_directory_all(ws)
 	os.make_directory_all(other)
-	HARNESS := [5]struct {harness, kind: string}{{"", "skills"}, {"pi", "skills"}, {"claude", "mcp"}, {"codex", "subagents"}, {"nosuch", "skills"}}
+	HARNESS := [5]struct {harness, kind: string}{{"", "skills"}, {"pi", "skills"}, {"claude", "mcp"}, {"codex", "prompts"}, {"nosuch", "skills"}}
 	hits: [Resolve_Source]int
 	n := 0
 	for default_on in ([]bool{false, true}) do for global in Activation_Mode do for wsm in Activation_Mode do for template in ([]bool{false, true}) do for locked in ([]bool{false, true}) do for restriction in 0 ..< 5 do for hc in 0 ..< 5 {

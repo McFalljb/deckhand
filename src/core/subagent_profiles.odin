@@ -3182,7 +3182,7 @@ claude_staged_track_and_gc :: proc(tab_id: u64, cur_hash, real_stage_root: strin
 // `<export_root>/claude-deckhand/<sha256-16>/` combining the bundled plugin assets and all
 // enabled Deckhand subagent `agents/<slug>.md` files (built-ins + custom + trusted project-scoped).
 // Falls back to `bundled_plugin` only when `export_root == ""` or staging cannot proceed.
-claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, allocator := context.temp_allocator, project_cwd := "") -> string {
+claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, allocator := context.temp_allocator, project_cwd := "", tools: ^Catalog_Launch = nil) -> string {
 	if bundled_plugin == "" do return ""
 	exp_root := skills_harness_export_root(context.temp_allocator)
 	if exp_root == "" {
@@ -3220,7 +3220,7 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 		})
 	}
 
-	for af in subagent_export_claude_agents(project_cwd, context.temp_allocator) {
+	for af in subagent_export_claude_agents(project_cwd, context.temp_allocator, tools) {
 		append(&files, Claude_Staged_File {
 			rel  = af.rel,
 			data = af.data,

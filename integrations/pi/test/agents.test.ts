@@ -1041,3 +1041,26 @@ test("collision guard security hardening: bounded reads/caps, FIFO non-blocking,
 
 	w.assertAllHit("collision guard security");
 });
+
+test("launch assignments omit only selected Crew, skills and bundled prompts", () => {
+	withScopeSync((s) => {
+		const notes = s.tempDir("dh-catalog-");
+		const cwd = s.tempDir("dh-project-");
+		putProfiles(notes, ["custom", "keep"]);
+		putFile(path.join(cwd, ".deckhand/agents/custom.md"), "Project custom.");
+		const specs = () => deckhandAgentSpecs(ROOT, undefined, notes, { cwd, projectTrusted: true }).map((x) => x.name);
+		const before = specs();
+		const resources = discoverDeckhandResources(ROOT);
+		const skill = path.basename(resources.skillPaths[0]);
+		putFile(path.join(notes, "instructions/agents/keep.md"), `---\nskills: [${skill}]\n---\nKeep me.`);
+		const profile = () => deckhandAgentSpecs(ROOT, undefined, notes).find((x) => x.name === "keep")?.definition;
+		assert.deepEqual(profile()?.skills, [skill]);
+		assert.ok(before.includes("deckhand.worker") && before.includes("custom"));
+		assert.ok(resources.promptPaths.some((p) => p.endsWith("/review.md")));
+		s.deckhandEnv({ DECKHAND_TOOLS_OFF: JSON.stringify(["subagent:worker", "profile:project:custom", "prompt:pi:review", `skill:${skill}`]) });
+		assert.deepEqual(specs(), before.filter((n) => n !== "deckhand.worker" && n !== "custom"));
+		assert.equal(profile()?.skills?.length ?? 0, 0);
+		assert.deepEqual(discoverDeckhandResources(ROOT).skillPaths, resources.skillPaths.slice(1));
+		assert.deepEqual(discoverDeckhandResources(ROOT).promptPaths, resources.promptPaths.filter((p) => !p.endsWith("/review.md")));
+	});
+});

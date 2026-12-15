@@ -461,8 +461,8 @@ integration_content_stamp :: proc(dir: string) -> u64 {
 
 // The extensions of the integration in dir a pi start loads: the -e arguments through given (the
 // folder the start passes; "" = none wanted), the optional ones' bits, and the names' digest.
-@(private = "file")
-integration_load_list :: proc(dir, given: string) -> (args: []string, extras: u64, names: u64) {
+@(private = "package")
+integration_load_list :: proc(dir, given: string, tools: ^Catalog_Launch = nil) -> (args: []string, extras: u64, names: u64) {
 	h: u64 = 14695981039346656037
 	if pi_too_old() || dir == "" do return nil, 0, h
 	manifest_load(dir)
@@ -470,7 +470,9 @@ integration_load_list :: proc(dir, given: string) -> (args: []string, extras: u6
 	sep := [1]u8{0}
 	for e, i in manifest {
 		if !plain_name(e.name) do continue
-		if !e.required && !pi_extension_on(e.name) do continue
+		if !e.required {
+			if tools == nil ? !pi_extension_on(e.name) : catalog_omits(tools, fmt.tprintf("extension:%s", e.name)) do continue
+		}
 		if path_kind(fmt.tprintf("%s/extensions/%s", dir, e.name)) != .Dir do continue
 		if given != "" do append(&out, "-e", fmt.tprintf("%s/extensions/%s", given, e.name))
 		if !e.required && i < 64 do extras |= 1 << u64(i)

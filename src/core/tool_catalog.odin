@@ -169,6 +169,7 @@ Tool_Resolution :: struct {
 	kind:        string,
 	on:          bool,
 	source:      Resolve_Source,
+	native:      bool,
 	reason:      string,
 	activation:  Tool_Activation,
 	runtime:     Tool_Runtime_State,
@@ -183,7 +184,7 @@ Tool_Resolution :: struct {
 catalog_store: struct {
 	mu:           sync.Mutex, // one read-modify-write of the catalog and templates at a time
 	dir_override: string, // heap (tests)
-	observed:     map[string]string, // heap: workspace \x00 harness -> applied resolution digest
+	observed:     map[u64]Catalog_Observation, // heap: running tab -> applied selection
 }
 
 // Tests: false leaves out the shared skills source (hermetic definitions).
@@ -209,9 +210,9 @@ w08_reset :: proc(dir_override := "") {
 	sync.guard(&catalog_store.mu)
 	delete(catalog_store.dir_override, h)
 	catalog_store.dir_override = strings.clone(strings.trim_right(dir_override, "/"), h)
-	for k, v in catalog_store.observed {
-		delete(k, h)
-		delete(v, h)
+	for _, v in catalog_store.observed {
+		delete(v.key, h)
+		delete(v.digest, h)
 	}
 	clear(&catalog_store.observed)
 }
@@ -219,26 +220,36 @@ w08_reset :: proc(dir_override := "") {
 w08_lock :: proc() {sync.lock(&catalog_store.mu)}
 w08_unlock :: proc() {sync.unlock(&catalog_store.mu)}
 
-// A running tab of harness in workspace reported the resolution digest it applied ("" forgets the
-// tab: no running tab).
-catalog_note_applied :: proc(workspace, harness, digest: string) {
+Catalog_Observation :: struct {key, digest: string}
+
+// Keep observations per running tab. Two different revisions at once are
+// not proof that every tab is current. A failed launch never gets here.
+catalog_note_applied :: proc(workspace, harness, digest: string, tab_id: u64 = 0) {
 	h := runtime.heap_allocator()
-	key := fmt.tprintf("%s\x00%s", workspace, harness)
 	sync.guard(&catalog_store.mu)
-	if catalog_store.observed == nil do catalog_store.observed = make(map[string]string, h)
-	if key in catalog_store.observed {
-		old_k, old_v := delete_key(&catalog_store.observed, key)
-		delete(old_k, h)
-		delete(old_v, h)
+	if old, found := catalog_store.observed[tab_id]; found {
+		delete_key(&catalog_store.observed, tab_id)
+		delete(old.key, h)
+		delete(old.digest, h)
+	} else if digest == "" do return
+	if digest != "" {
+		if catalog_store.observed == nil do catalog_store.observed = make(map[u64]Catalog_Observation, h)
+		catalog_store.observed[tab_id] = {fmt.aprintf("%s\x00%s", workspace, harness, allocator = h), strings.clone(digest, h)}
 	}
-	if digest != "" do catalog_store.observed[strings.clone(key, h)] = strings.clone(digest, h)
+	ui_control_plane_bump({.Stores})
 }
 
 @(private)
 catalog_observed :: proc(workspace, harness: string) -> (string, bool) {
 	sync.guard(&catalog_store.mu)
-	v, ok := catalog_store.observed[fmt.tprintf("%s\x00%s", workspace, harness)]
-	return strings.clone(v, context.temp_allocator), ok
+	key := fmt.tprintf("%s\x00%s", workspace, harness)
+	digest := ""
+	for _, v in catalog_store.observed {
+		if v.key != key do continue
+		if digest != "" && digest != v.digest do return "", true
+		digest = v.digest
+	}
+	return strings.clone(digest, context.temp_allocator), digest != ""
 }
 
 // A file of ours, read whole (temp). Missing: exists false, no error.
@@ -357,8 +368,14 @@ catalog_defs :: proc(f: ^Catalog_File) -> []Tool_Def {
 // One row per id; a same-named local file wins only in its workspace.
 catalog_rows :: proc(defs: []Tool_Def, ws: string) -> []Tool_Def {
 	rows := make([dynamic]Tool_Def, 0, len(defs), context.temp_allocator)
-	for &d in defs {
-		if chosen, _ := catalog_def_find(defs, d.id, ws); chosen == &d do append(&rows, d)
+	index := make(map[string]int, context.temp_allocator)
+	for d in defs {
+		if i, seen := index[d.id]; seen {
+			if d.project == ws || (d.project == "" && rows[i].project != ws) do rows[i] = d
+			continue
+		}
+		index[d.id] = len(rows)
+		append(&rows, d)
 	}
 	return rows[:]
 }
@@ -436,6 +453,7 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 		return
 	}
 	r.kind = d.kind
+	r.native = d.kind == "prompts" && d.owner == ctx.harness
 	if d.project != "" && d.project != ctx.workspace {
 		step(&r, "definition", "local to another workspace")
 		stop(&r, .Missing, "a local definition of another workspace")
@@ -563,6 +581,10 @@ catalog_runtime :: proc(r: ^Tool_Resolution, ctx: Catalog_Context, digest: strin
 	case .Evidence not_in row.ops:
 		r.runtime = .Unknown
 		r.next_action = "the harness does not report what it loaded"
+	case obs == digest && !r.on:
+		r.runtime = .Configured
+	case obs == digest && (kind == .Instructions || r.native):
+		r.runtime = .Unknown // launching never proves the harness read a native file
 	case obs == digest:
 		r.runtime = .Confirmed_Loaded
 	case .Reload in row.ops:
@@ -619,7 +641,7 @@ catalog_compare_workspaces :: proc(b: ^strings.Builder, f: ^Catalog_File, defs: 
 		json_quote(b, w)
 	}
 	strings.write_string(b, `],"tools":[`)
-	for d, i in defs {
+	for d, i in catalog_rows(defs, "") {
 		if i > 0 do strings.write_byte(b, ',')
 		strings.write_string(b, `{"id":`); json_quote(b, d.id)
 		strings.write_string(b, `,"in":[`)

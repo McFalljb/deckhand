@@ -307,9 +307,8 @@ agy_sync_profile_plugin_link :: proc(profile_dir: string) -> bool {
 		_ = agy_remove_managed_plugin_link(profile_dir, "deckhand-skills")
 		return false
 	}
-	if !os.is_file(fmt.tprintf("%s/plugin.json", plugin_dir)) || !os.is_file(fmt.tprintf("%s/hooks.json", plugin_dir)) {
-		_, _ = skills_sync_harnesses_locked()
-	}
+	// A changed library default affects this shared profile, never one project's choice.
+	_, _ = skills_sync_harnesses_locked()
 	return agy_sync_managed_plugin_link(profile_dir, "deckhand-skills", plugin_dir)
 }
 
@@ -347,8 +346,8 @@ agy_remove_managed_plugin_link :: proc(profile_dir, link_name: string) -> bool {
 // maintains `<profile_dir>/config/plugins/deckhand-subagents` strictly inside Deckhand-managed
 // profiles under `agy_profiles_root()` (NEVER inside `~/.gemini/`).
 @(private = "package")
-agy_sync_subagents_plugin_link :: proc(profile_dir: string, tab_id: u64 = 0) -> bool {
-	plugin_dir := subagent_stage_agy_plugin(tab_id, context.temp_allocator)
+agy_sync_subagents_plugin_link :: proc(profile_dir: string, tab_id: u64 = 0, tools: ^Catalog_Launch = nil) -> bool {
+	plugin_dir := subagent_stage_agy_plugin(tab_id, context.temp_allocator, tools)
 	if plugin_dir == "" {
 		_ = agy_remove_managed_plugin_link(profile_dir, "deckhand-subagents")
 		return false
@@ -385,6 +384,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		term_note(t, why)
 		return false, why
 	}
+	tools := catalog_launch("agy", cwd, s)
 	run_dir, note := "", ""
 	if has_acct {
 		run_dir = acct.dir
@@ -400,7 +400,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 					return false, why
 				}
 			}
-			_ = agy_sync_subagents_plugin_link(acct.dir, tab_id)
+			_ = agy_sync_subagents_plugin_link(acct.dir, tab_id, &tools)
 		}
 		if acct.method == "oauth-personal" && !acct.keyring && !agy_signed_in_file(acct.dir) && agy_keychain_exists() {
 			note = fmt.tprintf("Deckhand: %s has no sign-in file of its own yet; agy may use the system keychain's sign-in until you sign in here (/login) or with /antigravity login %s.", acct.label, acct.name)
@@ -428,6 +428,7 @@ agy_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cwd:
 		return false, ""
 	}
 	claude_run_started(tab_id, t, ct) // its pid in tokens.json
+	catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
 	if agy_started == nil do agy_started = make(map[u64]time.Tick, runtime.heap_allocator())
 	agy_started[tab_id] = time.tick_now()
 	return true, ""

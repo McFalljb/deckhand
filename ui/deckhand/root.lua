@@ -228,9 +228,7 @@ return ui.component{
 			end
 		end,
 		drop_open = function(_, a)
-			if not a.file then return end
-			if a.pane then deck.actions.dispatch(deck.act("focus_pane", {pane = a.pane})) end
-			deck.actions.dispatch(deck.act("open_file", {path = a.file}))
+			if a.file then deck.actions.dispatch{kind = "native", action = "drop_open", args = {path = a.file, pane = a.pane}} end
 		end,
 		paste_paths = function(_, a)
 			if a.text then deck.actions.dispatch(deck.act("send_text", {tab_id = a.tab_id, text = a.text, generated = true})) end

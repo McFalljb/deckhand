@@ -558,9 +558,9 @@ desk_document_drops :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(w15_fire(t, &h, PROFILE_DESKTOP, "drop", file, "panes", key)), 0)
 			ok, err := host_event(&h, PROFILE_DESKTOP, n.id, "drop", "", tr.generation, file)
 			testing.expect(t, ok, err)
-			testing.expect(t, w15_effect(h.effects[:], `"action":"open_file","args":{"path":"/p/deckhand/src/a.odin"}`))
-			testing.expect_value(t, len(h.effects), i+1)
-			if i == 1 && len(h.effects) > 0 do testing.expect(t, strings.contains(h.effects[0].json, `"action":"focus_pane","args":{"pane":2}`))
+			testing.expect_value(t, len(h.effects), 1)
+			args := i == 0 ? `"args":{"path":"/p/deckhand/src/a.odin"}` : `"args":{"pane":2,"path":"/p/deckhand/src/a.odin"}`
+			testing.expect(t, w15_effect(h.effects[:], `"kind":"native"`, `"action":"drop_open"`, args))
 		}
 	}
 }

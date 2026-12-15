@@ -1398,6 +1398,34 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 // The window's native actions (see the top of the file). "" or why not.
 ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node: uiir.Node_Id = 0) -> string {
 	switch id {
+	case "drop_open":
+		if b != ui_bridge_live || b.cfg.platform != "macos" do return "only in the local window"
+		o, _ := args.(json.Object)
+		path := string(o["path"].(json.String) or_else "")
+		pane := u64(o["pane"].(json.Integer) or_else 0)
+		if os.is_dir(path) do return ""
+		s := core.cur()
+		if pane != 0 && (s == nil || core.session_pane(s, pane) == nil) do return "the pane closed"
+		before := s != nil ? s.active_tab : 0
+		// Open in the file's owning session first. Move_Tab follows the open
+		// tab with the keyboard; a failed open never focuses the drop target.
+		r := ui_bridge_bundled(b, core.Open_File{path = path})
+		if !r.ok || r.pending || r.created_id == 0 do return r.error
+		if r.data != "" {
+			// A binary/oversized file opens a refusal tab rather than failing.
+			data: struct {refused: string}
+			if ok, _ := core.atlas_wire_decode(r.data, &data); ok && data.refused != "" {
+				if before != 0 do ui_bridge_bundled(b, core.Focus_Tab{tab_id = before})
+				return ""
+			}
+		}
+		if pane == 0 do return ""
+		// Don't collapse another pane by moving its only tab. A new tab may
+		// not yet be in the replica; the core checks pane ownership too.
+		if owner, tab, _ := find_tab(r.created_id); tab != nil {
+			if core.session_pane(owner, pane) == nil || tab.pane == pane || core.pane_tab_count(owner, tab.pane) <= 1 do return ""
+		}
+		return ui_bridge_bundled(b, core.Move_Tab{tab_id = r.created_id, pane = pane, index = -1}).error
 	case "worktree_copy":
 		if b.cfg.platform == "web" || b != ui_bridge_live do return "only in the local window"
 		if win_os.set_clipboard == nil do return "Clipboard unavailable"

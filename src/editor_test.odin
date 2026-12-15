@@ -6,6 +6,7 @@ package main
 // (delete to the Trash confirms). No processes: the session is made by hand.
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:log"
 import "core:mem"
@@ -112,6 +113,43 @@ editor_open_dedupe_and_refusals :: proc(t: ^testing.T) {
 	rb := core.run_command(core.Open_File{path = bin}, {kind = .Script})
 	testing.expect(t, rb.ok)
 	testing.expect_value(t, core.json_path(rb.data, "refused"), "Binary file: not shown")
+}
+
+// A Finder drop must not move the keyboard to the target pane on a folder,
+// a failed open or a file the editor refused to display.
+@(test)
+document_drop_focus :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir := setup()
+	s := core.cur()
+	core.session_panes_init(s)
+	first := s.active_tab
+	ed := open(t, write(dir, "existing.txt", "one"))
+	r := core.run_command(core.Split_Pane{pane = s.focused_pane, direction = .Right, tab_id = ed.tab_id}, {kind = .UI})
+	if !testing.expect(t, r.ok, r.error) do return
+	testing.expect(t, core.run_command(core.Focus_Tab{tab_id = first}, {kind = .UI}).ok)
+	b: UI_Host_Bridge
+	run :: proc(cmd: core.Command) -> core.Result {return core.run_command(cmd, {kind = .UI})}
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = #directory + "/../ui", run = run})) do return
+	defer ui_bridge_destroy(&b)
+	old := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old
+	args := make(json.Object, context.temp_allocator)
+	args["pane"] = json.Integer(r.created_id)
+	for path, i in ([]string{dir, fmt.tprintf("%s/missing.txt", dir), write(dir, "binary.bin", "a\x00b")}) {
+		args["path"] = json.String(path)
+		why := ui_bridge_native(&b, "drop_open", args)
+		if i == 0 do testing.expect_value(t, b.result_seq, 0) // folder ignored, not sent to open_file
+		if i == 1 do testing.expect_value(t, why, "no such file")
+		if i == 2 do testing.expect_value(t, core.json_path(b.result_json, "data.refused"), "Binary file: not shown")
+		testing.expect_value(t, core.cur().active_tab, first)
+		testing.expect_value(t, core.session_pane(core.cur(), r.created_id).active, ed.tab_id)
+	}
+	args["path"] = json.String(write(dir, "second.txt", "two"))
+	testing.expect_value(t, ui_bridge_native(&b, "drop_open", args), "")
+	testing.expect_value(t, core.cur().focused_pane, r.created_id)
+	testing.expect_value(t, core.active_tab().title, "second.txt")
 }
 
 @(test)

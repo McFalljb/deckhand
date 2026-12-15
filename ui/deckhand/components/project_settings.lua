@@ -1,16 +1,17 @@
 -- Project settings describe the next launch, not the state of a running agent.
 -- Resolve labels and provenance from the same snapshots as Settings and Tools.
+local k = ui.kit
 local KINDS = {{"skills", "Skills"}, {"subagents", "Crew"}, {"mcp", "MCP servers"}, {"extensions", "Extensions"}}
 local SOURCES = {workspace = "Project", template = "Project template", external = "Harness", lock = "Locked", global = "Global"}
 
 local function body(p, st, ctx)
 	local compact, matrix = ctx.profile == "compact", ctx.placement == "matrix"
 	if not matrix and not p.project then
-		return ui.column{key = "empty", grow = 1, pad = 20, gap = 12, align = "center", justify = "center",
+		return ui.column{key = "empty", grow = 1, pad = 16, gap = 12, align = "center", justify = "center",
 			ui.text{key = "title", p.workspace or "Project settings", weight = "semibold"},
 			ui.text{key = "hint", p.workspace and "Add this folder as a project to use Jobs, Tools and Settings." or "Choose a local project to see its settings.", tone = "muted", wrap = true},
-			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project · at your Mac", disabled = not p.path,
-				on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or ui.button{key = "choose", label = "Projects…", on_press = deck.act("set_focus", {widget = "picker"})}}
+			p.workspace and k.button{key = "promote", label = p.path and "Add as project" or "Add as project at your Mac · " .. p.host, disabled = not p.path,
+				on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or k.button{key = "choose", label = "Projects…", on_press = deck.act("set_focus", {widget = "picker"})}}
 	end
 	local function row(id, name, value, source, target, local_only, control)
 		local mac = local_only and p.web
@@ -19,13 +20,16 @@ local function body(p, st, ctx)
 		elseif target == "tools" then action = deck.act("set_left_tab", {tab = "tools", keep_layout = true})
 		elseif target == "launch" then action = ui.intent("launch", {project_id = p.project.id})
 		elseif target then action = deck.act("set_focus", {widget = target}) end
-		return ui.row{key = id, gap = 8, pad = matrix and {8, 0} or compact and 9 or 13, align = "center", bg = "bg_panel", border = not matrix and "line" or nil, radius = "radius.md",
-			ui.column{key = "summary", w = "grow", gap = 5,
-				ui.row{key = "head", gap = 7, wrap = true, align = "center",
-					ui.text{key = "name", name, weight = "medium"}, ui.badge{key = "source", source, tone = "secondary"}},
-				ui.text{key = "value", value, tone = "muted", wrap = true}},
-			control or action and ui.button{key = "edit:" .. id, label = mac and "At your Mac" or p.web and target == "settings_instructions" and "View" or "Edit",
-				h = 28, fg = "hi", disabled = mac, on_press = not mac and action or nil} or false}
+		local action_label = target == "launch" and "New session…" or target == "tools" and "Project tools"
+			or target == "settings_instructions" and "Instructions" or id == "environment" and "Configuration files"
+			or id == "default_account" and "Accounts" or "Default flags"
+		return (compact and ui.column or ui.row){key = id, gap = 8, pad = {8, 0}, align = compact and "start" or "center",
+			ui.column{key = "summary", w = "grow", gap = 4,
+				ui.row{key = "head", gap = 8, wrap = true, align = "center",
+					ui.text{key = "name", name, weight = "medium", wrap = true}, ui.badge{key = "source", source, tone = "secondary"}},
+				ui.text{key = "value", value, tone = "secondary", wrap = true}},
+			control or action and k.button{key = "edit:" .. id, label = action_label, icon = "chevron_right", intent = "quiet",
+				disabled = mac, on_press = not mac and action or nil} or false}
 	end
 	local h = p.harness
 	local tabs = {}
@@ -34,9 +38,9 @@ local function body(p, st, ctx)
 		for _, x in ipairs(p.harnesses) do
 			local state = not x.installed and "Not installed" or (x.version or "") ~= "" and x.version or "Installed"
 			if x.state == "unchecked" then state = "Not checked" end
-			tabs[#tabs + 1] = ui.column{key = "choose:" .. x.id, gap = 3, w = "grow",
+			tabs[#tabs + 1] = ui.column{key = "choose:" .. x.id, gap = 4, w = "grow",
 				ui.tab{key = "select:" .. x.id, active = x == h, label = x.id == "copilot" and "Copilot" or x.name or x.id,
-					h = 30, pad = {0, 5}, bg = x == h and "sel" or "bg_field", on_press = ui.intent("select", {id = x.id})},
+					min_h = 32, pad = 4, bg = x == h and "sel" or "bg_field", on_press = ui.intent("select", {id = x.id})},
 				ui.text{key = "version", state, tone = x.installed and "secondary" or "muted", clip = true}}
 		end
 	end
@@ -49,8 +53,8 @@ local function body(p, st, ctx)
 	if (h.instruction_mode or "") ~= "" then
 		for _, label in ipairs({"Inherit", "Append", "Replace"}) do
 			local mode = label:lower()
-			modes[#modes + 1] = ui.button{key = "mode:" .. mode, label = label, h = 27, pad = {0, 7}, disabled = p.web,
-				selected = mode == h.instruction_mode, bg = mode == h.instruction_mode and "sel" or "bg_field",
+			modes[#modes + 1] = k.button{key = "mode:" .. mode, label = label, intent = "quiet", disabled = p.web,
+				selected = mode == h.instruction_mode,
 				on_press = not p.web and deck.act("instructions_set", {target = h.id, mode = mode}) or nil}
 		end
 	end
@@ -64,32 +68,29 @@ local function body(p, st, ctx)
 	end
 	local destination = "settings:" .. h.id .. "_default_flags"
 	local rows = matrix and {
-		ui.row{key = "harnesses", gap = 5, table.unpack(tabs)},
+		ui.row{key = "harnesses", gap = 4, wrap = true, table.unpack(tabs)},
 		p.web and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "muted"} or false,
 	} or {
-		ui.row{key = "hero", pad = 16, gap = 12, bg = "sel", border = "line", radius = "radius.lg",
-			ui.icon{key = "icon", name = "sliders", fg = "hi"},
-			ui.column{key = "summary", w = "grow", gap = 7,
-				ui.text{key = "scope", "PROJECT SETTINGS", fg = "hi", weight = "medium"},
-				ui.text{key = "project", p.project.label, weight = "bold", role = "heading", wrap = true},
-				ui.text{key = "note", "Defaults for new sessions. Editing a shared setting affects other projects, not running agents.", tone = "secondary", wrap = true}}},
-		ui.text{key = "launch", "SESSION DEFAULTS", pad = {9, 0, 2, 0}, tone = "muted"},
+		ui.column{key = "hero", gap = 4,
+			k.title{key = "project", label = p.project.label},
+			ui.text{key = "note", "Defaults for new sessions. Shared changes affect other projects, not running agents.", tone = "secondary", wrap = true}},
+		k.section{key = "launch", label = "Session defaults"},
 		row("default_harness", "Default harness", title .. " · New session", "Global", "launch"),
 	}
 	local function add(r) rows[#rows + 1] = r end
 	add(row("default_account", "Default account", account, not matrix and h.project_account and "Project" or "Harness", accounts and "settings:" .. h.id .. "_accounts" or nil, true))
-	add(row("default_model", "Default model", value("model"), "Harness", destination, true))
-	add(row("default_thinking", "Thinking level", value("thinking"), "Harness", destination, true))
+	add(row("default_model", "Default model", value("model"), "Harness"))
+	add(row("default_thinking", "Thinking level", value("thinking"), "Harness"))
 	add(row("default_flags", "Default flags", h.flag_count and h.flag_count .. " configured" or "Not reported", "Harness", destination, true))
 	if not matrix then
 		add(row("environment", "Environment", "Inherited from the host · review project configuration files in Settings", "Harness", "settings:project_files", true))
-		add(ui.text{key = "instructions", "INSTRUCTIONS", pad = {9, 0, 2, 0}, tone = "muted"})
+		add(k.section{key = "instructions", label = "Instructions"})
 		add(row("agents_md", "AGENTS.md", "Project instructions", "Project", "settings_instructions"))
-		add(row("claude_md", "CLAUDE.md", "Claude Code instructions", "Project", "settings_instructions"))
+		add(row("claude_md", "CLAUDE.md", "Claude Code instructions", "Project"))
 	end
 	if #modes > 0 then add(row("instruction_mode", "Instructions", title .. " additions", "Harness", nil, false,
 		ui.row{key = "modes", gap = 2, wrap = true, table.unpack(modes)})) end
-	add(ui.text{key = "tools", matrix and "ACTIVE TOOLS" or "ENABLED HERE", pad = {9, 0, 2, 0}, tone = "muted"})
+	add(k.section{key = "tools", label = matrix and "Tools by scope" or "Enabled for this project"})
 	for _, kind in ipairs(KINDS) do
 		local count, sources, seen = 0, {}, {}
 		for _, t in ipairs(p.tools) do
@@ -108,11 +109,11 @@ local function body(p, st, ctx)
 			for _, x in ipairs(k == "mcp" and p.mcp or k == "extensions" and p.plugins or {}) do if x.harness == h.id then n = n + 1 end end
 			if n > 0 then summary = summary .. " · " .. n .. " listed by harness" end
 		end
-		add(row(k == "subagents" and "crew" or k, kind[2], summary, matrix and title or count > 0 and table.concat(sources, " · ") or "Project", "tools"))
+		add(row(k == "subagents" and "crew" or k, kind[2], summary, matrix and title or count > 0 and table.concat(sources, " · ") or "Project", k == "skills" and "tools" or nil))
 	end
-	if matrix then return ui.column{key = "matrix:" .. h.id, gap = 4, pad = 14, bg = "bg_panel", border = "line", radius = "radius.md", table.unpack(rows)} end
-	if p.web then table.insert(rows, 2, ui.text{key = "here", "Edit private settings at your Mac · " .. p.host, tone = "muted"}) end
-	return ui.scroll{key = "settings", grow = 1, gap = 6, pad = compact and 9 or 18, table.unpack(rows)}
+	if matrix then return k.card{key = "matrix:" .. h.id, gap = 4, table.unpack(rows)} end
+	if p.web then table.insert(rows, 2, k.feedback{key = "here", kind = "mac", label = "Edit private settings", host = p.host, detail = "Account defaults, flags and configuration files are managed locally."}) end
+	return ui.scroll{key = "settings", grow = 1, gap = 8, pad = compact and 12 or 16, table.unpack(rows)}
 end
 
 return ui.component{

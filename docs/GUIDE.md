@@ -1153,7 +1153,9 @@ provider used in pi sessions over the last 30 days — **Antigravity** (per acco
 pi provider (Anthropic, OpenAI, Google, OpenRouter, OpenCode, and custom providers), aggregated
 incrementally from `~/.pi/agent/sessions/` with zero network calls and zero credential reads.
 Other machines' accounts come later. The Inspector shows the latest snapshot. Open **Details**
-for the Usage dashboard. **Parent vs Subagents** appears when the local scan has subagent
+for the Usage dashboard. **Today**, **Last 7 days** and **Last 30 days** compare token
+counts and USD costs. **Current plan limits** use the account’s own reset times, independent
+of this selection. Missing totals read **Not reported**. **Parent vs Subagents** appears when the local scan has subagent
 activity. Choose **Today**, **7d** or **30d** to compare totals and runs by role. These tokens
 are already included in the account totals.
 
@@ -2641,10 +2643,10 @@ Jobs; point at a cell for its rule), **Badge the Dock icon** and **Atlas's notif
 
 Shared Global instructions, per-harness overrides, unified multi-file skills, and non-destructive native adoption are managed in **Settings → Instructions**, **Settings → Subagents** and **Settings → Skills**.
 
-In **Settings → Harnesses**, choose **pi**, **Claude Code**, **Codex**, **Antigravity** or
+In **Settings → Harnesses → Compare defaults**, choose **pi**, **Claude Code**, **Codex**, **Antigravity** or
 **Copilot**. Each column shows the install state or version. The selected harness shows its
-accounts and default, model, thinking level, default flag count and instruction mode. **Edit**
-next to the model or thinking level opens **Default flags** (`set_harness_flags`); saving replaces
+accounts and default, model, thinking level, default flag count and instruction mode. **Default flags**
+opens the harness’s launch options (`set_harness_flags`); saving replaces
 that harness’s line for future sessions. **Inherit**, **Append** and **Replace** change the harness
 addition (`instructions_set`), not the project file. Active tools compare global and current
 project counts. A server or plugin listed by a harness is not proof of an active connection.
@@ -2661,7 +2663,9 @@ leave it blank to reset it. A rejected name stays in the field with the reason. 
 Esc discards that edit without closing Settings. Adding folders, revealing them and choosing
 the default are available at the named Mac.
 
-The project **Settings** tab uses these same rows, with labels for the source of each value.
+The project **Settings** tab labels each value with its source. **New session…** opens the
+launch choices. Use **Default flags** to change model and thinking defaults, **Instructions**
+for the project files or **Project tools** for all four tool groups.
 Changing a **Harness** default affects other projects too. On desktop, use **What's applied to
 this tab** in the location bar to compare the model reported by the session, saved account,
 flag counts, instruction layers and skills. Unknown means no evidence is available. Apply evidence

@@ -651,20 +651,25 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		assert(host_set_view(&h, "status", `{"current_session":0,"session_project":1,"left_tab":"files"}`))
 		host_update(&h)
 		testing.expect_value(t, waveb_find(tr, "workspace_open"), 0) // A folder picker belongs in the Bridge and palette, not inside an IDE.
-		waveb_fire(t, &h, p, "recent_folders")
-		testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[waveb_find(tr, "recent:5")].sem.label), "Missing"))
-		testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "promote:5")].flags)
+		// Recent folder, promotion and Missing actions now live in the sidebar
+		// (sidebar_recent_folders). An open IDE has no second list or picker.
+		testing.expect_value(t, waveb_find(tr, "checkout/recent_folders"), 0)
+		testing.expect_value(t, waveb_find(tr, "recent_list"), 0)
 		if platform == "web" {
-			for key in ([]string{"recent:4", "promote:4"}) do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, key)
-			testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[waveb_find(tr, "promote:4")].sem.label), "at your Mac · Studio"))
-			testing.expect(t, has(texts_in(tr, "recent:4", "tip"), "Open at your Mac · Studio"))
+			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "folder_open")].flags)
+			testing.expect(t, has(texts_in(tr, "folder_open", "secondary"), "Open at your Mac · Studio"))
+			testing.expect_value(t, waveb_find(tr, "folder_more"), 0)
 			assert(host_set_view(&h, "workspaces", `{"host":"Studio"}`))
 			assert(host_set_view(&h, "status", `{"current_session":0,"workspace_at_mac":true,"left_tab":"files"}`))
 			host_update(&h)
 			testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[waveb_find(tr, "workspace_at_mac")].text), "at your Mac · Studio"))
 		} else {
-			waveb_fire(t, &h, p, "recent:4", "press", "", `"action":"open_workspace"`, `"path":"/host/Sketch"`)
-			waveb_fire(t, &h, p, "promote:4", "press", "", `"action":"add_project"`, `"cwd":"/host/Sketch"`)
+			waveb_fire(t, &h, p, "folder_open", "press", "", `"action":"open_workspace"`, `"path":"/host/Sketch"`)
+			waveb_fire(t, &h, p, "folder_more")
+			waveb_fire(t, &h, p, "folder_menu/add_project", "press", "", `"action":"add_project"`, `"cwd":"/host/Sketch"`)
+			assert(host_set_view(&h, "status", `{"current_session":0,"workspace":"Sketch","workspace_path":"/host/Sketch","left_tab":"files"}`))
+			host_update(&h)
+			waveb_fire(t, &h, p, "checkout/promote", "press", "", `"action":"add_project"`, `"cwd":"/host/Sketch"`)
 		}
 		// Check the existing picker entry point on both profiles instead.
 		assert(host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"open_folder"}`))

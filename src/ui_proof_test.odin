@@ -4053,3 +4053,37 @@ palette_empty_query_pagination_and_skip :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, has_action, "page 2 renders action rows")
 }
+
+// The real sidebar hit box must return to the chosen folder, not the selected project.
+@(test)
+sidebar_folder_reopens :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	if !proof_setup(t) do return
+	context.allocator = tk_window_reset()
+	root := core.fs_real(proof_data_dir("recent", {"note.txt", "work in progress"}))
+	defer proof_rm(root)
+	me := core.Caller{kind = .UI}
+	assert(core.run_command(core.Open_Workspace{path = root}, me).ok)
+	assert(core.run_command(core.Open_File{path = fmt.tprintf("%s/ui/note.txt", root)}, me).ok)
+	saved := strings.clone(core.workspace_json(), context.temp_allocator)
+	state^ = {}
+	assert(core.workspace_restore(saved) == "")
+	assert(core.run_command(core.Set_Left_Tab{tab = .Sessions}, me).ok)
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, run = proc(cmd: core.Command) -> core.Result {
+		return core.run_command(cmd, {kind = .UI})
+	}})) {return}
+	defer ui_bridge_destroy(&b)
+	old := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old
+	ui_bridge_sync_views(&b, state)
+	proof_frame(t, &b, "Recent folder")
+	proof_frame(t, &b, "Recent folder settled")
+	tree := ui_bridge_tree(&b)
+	if !testing.expect(t, proof_find(tree, "folder_open") != 0, "folder in sidebar") do return
+	testing.expect(t, proof_click(&b, proof_id(tree, "folder_open")))
+	testing.expect(t, state.layout.left_tab == .Files && core.files_workspace(state) == root)
+	s := core.cur()
+	testing.expect(t, core.files_ad_hoc(s) && len(s.tabs) == 1 && s.active_tab == s.tabs[0].id && s.tabs[0].title == "note.txt")
+}

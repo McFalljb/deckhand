@@ -1607,3 +1607,44 @@ review_settings_and_explorer :: proc(t: ^testing.T) {
 		testing.expect(t, w15_path(tr, "deckhand.changes", "head", "loading") != 0, "refresh status stays in the header")
 	}
 }
+
+@(test)
+sidebar_recent_folders :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		w15_set(&h, "workspaces", `{"items":[],"recent_folders":[]}`)
+		testing.expect(t, !w15_has(&h, p, "folders_fold"))
+		for allowed in ([]bool{false, true}) {
+			w15_set(&h, "workspaces", fmt.tprintf(`{{"items":[],"host":"Studio","open_folder":%v,"recent_folders":[{{"id":"@4","label":"Sketch","path":"/host/Sketch"}},{{"id":"@5","label":"Archive","path":"/host/Archive","missing":true}}]}}`, allowed))
+			at := w15_path(tr, "folder:@4", "folder_open")
+			if !testing.expect(t, at != 0, "sidebar shows recent folders") do continue
+			testing.expect_value(t, .Disabled in tr.nodes[at].flags, !allowed)
+			testing.expect_value(t, w15_has(&h, p, "folder:@4", "folder_more"), allowed)
+			for id, i in ([]string{"folder:@4", "folder:@5"}) {
+				secondary := w15_path(tr, id, "secondary")
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[secondary].text), !allowed ? "Open at your Mac · Studio" : i == 0 ? "/host" : "Missing")
+			}
+			if !allowed do continue
+			w15_fire(t, &h, p, "press", "", "folders_fold")
+			testing.expect(t, !w15_has(&h, p, "folder:@4"))
+			w15_fire(t, &h, p, "press", "", "folders_fold")
+			e := w15_fire(t, &h, p, "press", "", "folder:@4", "folder_open")
+			testing.expect(t, w15_effect(e, `"action":"open_workspace"`, `"path":"/host/Sketch"`))
+			w15_fire(t, &h, p, "press", "", "folder:@5", "folder_more")
+			for key in ([]string{"add_project", "reveal_in_finder"}) do testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "folder_menu", key)].flags)
+			e = w15_fire(t, &h, p, "press", "", "folder_menu", "forget_workspace")
+			testing.expect(t, w15_effect(e, `"action":"forget_workspace"`, `"path":"/host/Archive"`))
+			for action in ([]string{"add_project", "forget_workspace", "reveal_in_finder"}) {
+				w15_fire(t, &h, p, "press", "", "folder:@4", "folder_more")
+				e = w15_fire(t, &h, p, "press", "", "folder_menu", action)
+				testing.expect(t, w15_effect(e, fmt.tprintf(`"action":"%s"`, action), action == "add_project" ? `"cwd":"/host/Sketch"` : `"path":"/host/Sketch"`))
+			}
+		}
+	}
+}

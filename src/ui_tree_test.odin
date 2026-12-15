@@ -1440,6 +1440,14 @@ ui_tree_split_drag :: proc(t: ^testing.T) {
 	uitt_frames(&s, &tree)
 	l, _ := uitt_box(&s, split, .Pane)
 	testing.expect(t, abs(l.z - 200) < 1, "the left pane is laid out at its ratio")
+	// Resizing must respect the same minimum without rewriting the saved ratio.
+	tree.nodes[tree.root].layout.w.v = 600
+	uitt_frames(&s, &tree)
+	l, _ = uitt_box(&s, split, .Pane)
+	testing.expectf(t, abs(l.z - 200) < 1, "expected 200 after resize, got %v", l.z)
+	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.25) < 0.01, "preserve the user's ratio")
+	tree.nodes[tree.root].layout.w.v = 800
+	uitt_frames(&s, &tree)
 	uitt_key(&s, .END)
 	testing.expect(t, abs(ui_tree_split_ratio(&s, split) - 0.9) < 0.07, "End: towards 0.9, within the right pane's min")
 	uitt_check(t, &s, "split")

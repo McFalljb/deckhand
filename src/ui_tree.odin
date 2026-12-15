@@ -973,22 +973,23 @@ uit_item :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, role := UI_
 // after Clay sizes the current tree, before committing a visible frame.
 @(private = "file")
 UIT_Wrap_Width :: struct {
-	id:    u32,
-	width: f32,
+	id:       u32,
+	width:    f32,
+	vertical: bool,
 }
 
 @(private = "file")
-uit_width :: proc(w: ^Walker, elem: clay.ElementId, wrap: bool) -> f32 {
+uit_width :: proc(w: ^Walker, elem: clay.ElementId, wrap: bool, vertical := false) -> f32 {
 	d := clay.GetElementData(elem)
-	width := d.found ? d.boundingBox.width : 0
-	if wrap && !w.stable do append(&w.s.wrap_widths, UIT_Wrap_Width{elem.id, width})
+	width := !d.found ? 0 : vertical ? d.boundingBox.height : d.boundingBox.width
+	if wrap && !w.stable do append(&w.s.wrap_widths, UIT_Wrap_Width{elem.id, width, vertical})
 	return width
 }
 
 ui_tree_wrap_changed :: proc(s: ^UI_Tree_State) -> bool {
 	for input in s.wrap_widths {
 		d := clay.GetElementData({id = input.id})
-		if (d.found ? d.boundingBox.width : 0) != input.width do return true
+		if (!d.found ? 0 : input.vertical ? d.boundingBox.height : d.boundingBox.width) != input.width do return true
 	}
 	return false
 }
@@ -1854,7 +1855,10 @@ uit_split :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId) {
 	d := uit_decl(w, n, n.layout.dir)
 	if n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
 	if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingGrow()
-	ratio := uit_split_ratio(s, i)
+	// The layout may be narrower than the window in which this ratio was saved.
+	// Enforce each pane's minimum for this frame only; widening restores the ratio.
+	total := uit_width(w, elem, wrap = true, vertical = !row)
+	ratio := uit_split_clamp(t, n, uit_split_ratio(s, i), total, 0)
 	uit_item(w, i, ctx, elem)
 	handle := uit_elem(s, i, .Split)
 	if clay.UI(elem)(d) {
@@ -1925,37 +1929,32 @@ uit_split_commit :: proc(s: ^UI_Tree_State, i: u32) {
 	}
 }
 
-// A split's ratio set from a drag or a key: within [0.1, 0.9] and leaving each pane its least
-// side (UIT_SPLIT_MIN, or its first child's own min).
+@(private = "file")
+uit_split_clamp :: proc(t: ^uiir.Tree, n: ^uiir.Node, ratio, total, limit: f32) -> f32 {
+	lo, hi := limit, 1 - limit
+	if total > 0 && n.first_child != 0 {
+		first := &t.nodes[n.first_child]
+		if first.next_sibling != 0 {
+			a, b := first.layout, t.nodes[first.next_sibling].layout
+			row := n.layout.dir == .Row
+			lo = max(lo, px(max(UIT_SPLIT_MIN, row ? a.w.min : a.h.min)) / total)
+			hi = min(hi, 1 - (px(max(UIT_SPLIT_MIN, row ? b.w.min : b.h.min)) + px(UIT_SPLIT_HANDLE)) / total)
+		}
+	}
+	if lo > hi do return 0.5
+	return clamp(ratio != ratio ? 0.5 : ratio, lo, hi)
+}
+
+// Drags and keys also constrain the stored share to [0.1, 0.9].
 @(private = "file")
 uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
 	t := s.tree
 	n := &t.nodes[i]
 	s.split_base[uit_split_key(n^)] = uit_grow_ratio(t, i)
 	delete_key(&s.split_sent, uit_split_key(n^)) // the hand's again: kept until it commits
-	lo, hi := f32(0.1), f32(0.9)
-	{
-		if b := clay.GetElementData(uit_elem(s, i)); b.found {
-			total := n.layout.dir == .Row ? b.boundingBox.width : b.boundingBox.height
-			if total > 0 {
-				min_a, min_b := f32(UIT_SPLIT_MIN), f32(UIT_SPLIT_MIN)
-				if f := n.first_child; f != 0 {
-					fl := t.nodes[f].layout
-					min_a = max(min_a, n.layout.dir == .Row ? fl.w.min : fl.h.min)
-					if g := t.nodes[f].next_sibling; g != 0 {
-						gl := t.nodes[g].layout
-						min_b = max(min_b, n.layout.dir == .Row ? gl.w.min : gl.h.min)
-					}
-				}
-				lo = max(lo, px(min_a) / total)
-				hi = min(hi, 1 - (px(min_b) + px(UIT_SPLIT_HANDLE)) / total)
-			}
-		}
-	}
-	v := r != r ? 0.5 : r
-	if lo > hi do v = clamp(f32(0.5), 0.1, 0.9)
-	else do v = clamp(v, lo, hi)
-	s.splits[uit_split_key(n^)] = v
+	b := clay.GetElementData(uit_elem(s, i))
+	total := !b.found ? 0 : n.layout.dir == .Row ? b.boundingBox.width : b.boundingBox.height
+	s.splits[uit_split_key(n^)] = uit_split_clamp(t, n, r, total, 0.1)
 	s.last_bounds = {}
 }
 

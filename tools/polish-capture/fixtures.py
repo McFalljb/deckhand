@@ -446,7 +446,7 @@ def scenario(name, theme, mode, platform):
                 "seq": 10 if name == "tool-editor" else 11,
                 "ok": name == "tool-editor",
                 "error": "Could not open review: file changed on disk. Reload the skill and try again.",
-                "data": {"edit": skill},
+                "data": {"edit": skill} if name == "tool-editor" else {},
             }
     active = {"inspector-shell": 6, "desk-quiet": 6, "ide": 7, "changes": 10, "loading": 10}.get(name, 3)
     kind = {3: "pi", 6: "shell", 7: "editor", 10: "changes"}[active]

@@ -132,7 +132,10 @@ local function editor(p, st, ctx)
 	local placement = ctx.placement or ""
 	local section = placement:match("^crew%-editor") and "Crew" or placement:match("^skill%-editor") and "Skills" or "Tool library"
 	if read and not r.ok then
-		local target = placement:match("^[%a%-]+:(/.+)$") or (data.edit or {}).path
+		-- ctx.placement is the last slash-delimited key segment. Decode only
+		-- that segment, never a literal path from a successful host reply.
+		local path = placement:match("^[%a%-]+:(%%2F.+)$")
+		local target = path and path:gsub("%%2F", "/"):gsub("%%25", "%%") or (data.edit or {}).path
 		local previous = last_read and last_read.path == target and last_read.command == r.command and last_read
 		local leave = ui.intent("leave", {seq = seq})
 		return kit.dialog{key = "settings-editor", label = section, replace_parent = true, w = ctx.profile == "compact" and "grow" or 576,

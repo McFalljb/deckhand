@@ -121,7 +121,7 @@ return ui.component{
 	end,
 	render = function(p, st)
 		local rows = {}
-		if p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) then rows[1] = ui.use("deckhand.tool_editor", {key = "skill-editor"}) end
+		if p.local_user and st.editing and (not p.edit or p.edit.path == st.editing) then rows[1] = ui.use("deckhand.tool_editor", {key = "skill-editor:" .. st.editing:gsub("%%", "%%25"):gsub("/", "%%2F")}) end
 		for i, x in ipairs(p.rows) do rows[#rows + 1] = skill(p, st, x, i) end
 		if #p.rows == 0 then rows[#rows + 1] = k.feedback{key = "empty", kind = "empty", label = "No installed skills"} end
 		local data = p.result.command == "skills_adopt_all" and p.result.ok and p.result.data or {}

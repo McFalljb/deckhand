@@ -183,7 +183,7 @@ return ui.component{
 		end
 		return ui.column{key = "crew", gap = 12,
 			ui.text{key = "purpose", "Choose the roles, models and projects available to subagents.", tone = "secondary", wrap = true},
-			p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) and ui.use("deckhand.tool_editor", {key = "crew-editor"}) or false,
+			p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) and ui.use("deckhand.tool_editor", {key = "crew-editor:" .. st.editing:gsub("%%", "%%25"):gsub("/", "%%2F")}) or false,
 			p.local_user and ui.row{key = "sections", gap = 4, wrap = true,
 				chip("managed", "Profiles", page == "managed", ui.intent("page", {id = "managed"})),
 				chip("native-files", "Native · " .. #p.native, page == "native", ui.intent("page", {id = "native"})),

@@ -194,7 +194,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"choices":{"models":[{"id":"local/model"}],"memory_fts_retention":[30,90,365,0],"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"],"close_confirm":["auto","always","never"],"os":["always","never"],"sound":["none","pop"]},
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"machines":{"items":[{"no":2,"name":"Studio","status":"taken"}]},"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
-			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
+			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check%2F/SKILL.md","enabled":true,"version":2}],
 			"subagent_project":"/repo/harbor",
 			"subagent_templates":[{"id":"blank","title":"Blank"},{"id":"worker","title":"Worker"},{"id":"security-auditor","title":"Security Auditor"},{"id":"test-writer","title":"Test Writer"},{"id":"blender-artist","title":"Blender Artist"},{"id":"docs-writer","title":"Docs Writer"},{"id":"migration-worker","title":"Migration Worker"}],
 			"subagent_native":[{"name":"native-writer","path":"/repo/harbor/.codex/agents/writer.toml","harness":"codex","scope":"project","project_cwd":"/repo/harbor","pi_native_wins":false},{"name":"native-writer","path":"/native/writer.md","harness":"copilot","scope":"global"}],
@@ -424,6 +424,12 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "control:machine_add", "press", "", `"action":"machine_add"`, `"target":"dev@build"`)
 			section(t, &h, p, "harnesses")
 			waveb_fire(t, &h, p, "sub:skills")
+			waveb_fire(t, &h, p, "edit:check", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check%2F/SKILL.md"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"skill_list","ok":false,"error":"read failed"}}`))
+			host_update(&h)
+			waveb_fire(t, &h, p, "retry", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check%2F/SKILL.md"`)
+			waveb_fire(t, &h, p, "tool-cancel")
 			waveb_fire(t, &h, p, "sync-assets")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm-sync", "press", "", `"action":"skills_trust_all"`)
@@ -499,6 +505,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "name/copy", "press", "", `"action":"subagent_profile_clone"`, `"source_role":"custom"`, `"source_scope":"project"`, `"source_project_cwd":"/repo/harbor"`, `"target_slug":"copy"`, `"scope":"global"`)
 			waveb_fire(t, &h, p, "select:1")
 			waveb_fire(t, &h, p, "edit:custom", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"command":"subagent_profiles_get","ok":false,"error":"read failed"}}`))
+			host_update(&h)
+			waveb_fire(t, &h, p, "retry", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
+			waveb_fire(t, &h, p, "tool-cancel")
 			waveb_fire(t, &h, p, "main/more")
 			waveb_fire(t, &h, p, "archive:custom")
 			testing.expect_value(t, len(h.effects), 0)
@@ -506,15 +517,19 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			section(t, &h, p, "tools")
 			for key in ([]string{"list", "detail", "inherit", "on", "off"}) do testing.expectf(t, waveb_find(tr, key) != 0, "tool library: %s", key)
 			waveb_fire(t, &h, p, "off", "press", "", `"action":"catalog_set_activation"`, `"mode":"off"`, `"project_id":1`)
-			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check/SKILL.md"`)
+			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check%2F/SKILL.md"`)
 			h.view_rev += 1
-			assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"command":"skill_list","ok":true,"data":{"edit":{"path":"/skills/check/SKILL.md","name":"check","version":2,"hash":"snapshot","description":"Test skill","text":"First line"}}}}`))
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"command":"skill_list","ok":false,"error":"read failed"}}`))
+			host_update(&h)
+			waveb_fire(t, &h, p, "retry", "press", "", `"action":"skill_list"`, `"edit_path":"/skills/check%2F/SKILL.md"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"command":"skill_list","ok":true,"data":{"edit":{"path":"/skills/check%2F/SKILL.md","name":"check","version":2,"hash":"snapshot","description":"Test skill","text":"First line"}}}}`))
 			host_update(&h)
 			if waveb_find(tr, "tool-source") != 0 {
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "tool-source")].text), "First line")
 				waveb_fire(t, &h, p, "tool-description", "change", `{"value":"Improved"}`)
 				waveb_fire(t, &h, p, "tool-source", "change", `{"value":"First line\nSecond line"}`)
-				waveb_fire(t, &h, p, "tool-save", "press", "", `"action":"skill_write"`, `"name":"check"`, `"expected_path":"/skills/check/SKILL.md"`, `"expected_version":2`, `"expected_hash":"snapshot"`, `"description":"Improved"`, `"body":"First line\nSecond line"`)
+				waveb_fire(t, &h, p, "tool-save", "press", "", `"action":"skill_write"`, `"name":"check"`, `"expected_path":"/skills/check%2F/SKILL.md"`, `"expected_version":2`, `"expected_hash":"snapshot"`, `"description":"Improved"`, `"body":"First line\nSecond line"`)
 				h.view_rev += 1
 				assert(host_set_view(&h, "window", `{"last_result":{"seq":3,"command":"skill_write","ok":false,"error":"changed on disk"}}`))
 				host_update(&h)

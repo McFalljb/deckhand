@@ -2586,7 +2586,7 @@ On this Mac, select **Skills** or **Crew**, choose a managed skill or agent prof
 inside Settings. **Preview** switches between Markdown and source. **Save** (⌘S) keeps the file
 open. **Back to Tool library** (or **Skills** or **Crew**) returns to the selected item; **Done**
 closes Settings. Either asks before discarding a draft. If a file cannot be read, **Retry**
-reads the same file again. Any previous successful read is shown read-only. If the file changed in another editor,
+reads the same file again, even if the first read failed. Any previous successful read is shown read-only. If the file changed in another editor,
 resolve that change and reopen the tool rather than overwriting it. Large files open in the full
 editor. Editing a shared definition affects everyone using it; to change just one workspace,
 open **All workspace tools**, select the workspace, and choose **Manage tools** instead.

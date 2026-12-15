@@ -701,7 +701,11 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		reply := `{{"last_result":{{"seq":%d,"command":"app_declared","ok":true,"data":{{"session":%d,"apps":%s}}}}}}`
 		w15_fire(t, &h, p, "press", "", W, "new")
 		eff = w15_fire(t, &h, p, "press", "", W, "new_menu", "new:app")
-		testing.expect(t, w15_core_effects(eff) == 1 && w15_effect(eff, `"action":"app_declared","args":{"session":5}`), "request declarations only")
+		if p == PROFILE_DESKTOP {
+			testing.expect(t, w15_core_effects(eff) == 1 && w15_effect(eff, `"action":"app_declared","args":{"session":5}`), "request declarations only")
+		} else {
+			testing.expect(t, w15_core_effects(eff) == 0 && w15_has(&h, p, W, "app_form", "app_command"), "phone has no private declaration channel")
+		}
 		w15_set(&h, "window", fmt.tprintf(reply, seq, 4, `[{"name":"Wrong","argv":["other"]}]`))
 		testing.expect(t, !w15_has(&h, p, W, "app_form", "app:1"), "ignore another session's reply")
 		w15_set(&h, "window", fmt.tprintf(reply, seq+1, 5, `[{"name":"Viewer","argv":["preview"]},{"name":"Harbor","argv":["sample","--flag"],"cwd":"client"},{"name":"Harbor","argv":["shadowed"]}]`))
@@ -1234,8 +1238,13 @@ worktree_picker :: proc(t: ^testing.T) {
 		testing.expect(t, w15_effect(e, `"action":"worktree_copy","args":{"branch":"other"}`))
 		w15_fire(t, &h, p, "press", "", "deckhand.work", "checkout")
 		w15_fire(t, &h, p, "press", "", "checkout_menu", "actions:1")
-		e = w15_fire(t, &h, p, "press", "", "checkout_menu", "reveal")
-		testing.expect(t, w15_effect(e, `"action":"reveal_in_finder","args":{"path":"/repo"}`))
+		if p == PROFILE_DESKTOP {
+			e = w15_fire(t, &h, p, "press", "", "checkout_menu", "reveal")
+			testing.expect(t, w15_effect(e, `"action":"reveal_in_finder","args":{"path":"/repo"}`))
+		} else {
+			n := tr.nodes[w15_path(tr, "checkout_menu", "reveal")]
+			testing.expect(t, .Disabled in n.flags && n.events[.Press] == 0 && strings.contains(uiir.str_get(tr, n.sem.label), "at your Mac"))
+		}
 	}
 }
 

@@ -483,11 +483,13 @@ window_and_headless_agree :: proc(t: ^testing.T) {
 	defer package_destroy(&pkg)
 	deltas := parity_deltas(40)
 	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
-		// the window: Host directly
+		// The window: Host directly, with identical client capabilities to the
+		// headless host. Native-only controls are covered by the Desk tests.
 		window := make([dynamic]string, context.temp_allocator)
 		{
 			h: Host
 			host_init(&h)
+			h.local_window = false
 			testing.expect(t, host_reload(&h, &pkg), "window loads")
 			set_views(&h, FIXTURE_SMALL[:], 1)
 			host_update(&h)

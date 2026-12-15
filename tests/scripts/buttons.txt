@@ -110,7 +110,7 @@ clicknode deckhand.inspector/header/hide_inspector
 eventually
 assert_state layout.right_open false
 assert_no_node deckhand.inspector
-clicknode address/inspector
+clicknode status/show_inspector
 eventually
 assert_state layout.right_open true
 # ---- right-click the project and a previous session. Pin each independently.
@@ -375,7 +375,7 @@ assert_tip Toggle Inspector
 clicknode deckhand.inspector/header/hide_inspector
 wait 700
 assert_tip -
-clicknode address/inspector
+clicknode status/show_inspector
 eventually
 assert_state layout.right_open true
 quit

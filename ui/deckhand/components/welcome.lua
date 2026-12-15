@@ -44,7 +44,7 @@ return ui.component{
 	state = {schema = 1, defaults = {folder = false}},
 	select = function(v)
 		local ws, ss = v.workspaces or {}, v.sessions or {}
-		local mac = (v.client or {}).platform == "macos"
+		local mac = v.client.caps.local_window
 		local projects, recent = {}, {}
 		for _, x in ipairs(ws.items or {}) do
 			if not x.hidden and not x.missing and (x.machine or 0) == 0 and x.group ~= "chats" then

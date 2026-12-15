@@ -58,7 +58,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
 - **The work column**, with project tabs at its top: **Session · IDE · Jobs · Tools · Settings**.
-  A quiet fill marks the project mode; an underline marks the active tab. Each project session has two independent tab strips. **Session** holds the agent, shells,
+  A quiet fill marks the project mode; an underline marks the active tab. Each project session
+  has two independent tab strips. **Session** holds the agent, shells,
   browser pages, apps and Atlas views. **IDE** holds editors, Markdown previews and Changes
   ([The Files tab](#the-files-tab); ⇧⌘E). Opening a file switches to IDE, whether you use the
   Explorer, ⌘P or a link in a terminal. **Open to the side** splits the IDE, not Session.
@@ -81,7 +82,12 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
   status and model, with **Reply**, **Pause** and **Stop** where its row offers them),
   **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
-  project tools) and the notifications. **Context** beside the session tabs reveals details. The right-pane button hides the Inspector or shows it again; **Applied settings** beside the machine name shows the active tab’s configuration.
+  project tools) and the notifications. **Context** beside the session tabs reveals details. The
+  right-pane button hides the Inspector or shows it again. In smaller windows, **Show Inspector**
+  opens a sheet on this device; Escape closes it without changing the wide-window layout.
+  In narrow windows, use **Bridge actions** (the **…** button) for **Open folder…**, **All jobs**,
+  **All workspace tools** and **Tool library**. **Applied settings** beside the machine name
+  shows the active tab’s configuration.
   On a paired desktop browser or phone, you can use the same panel buttons and **Steer** or
   **Message** fields. If an action needs confirmation, tap **Confirm** in the bar to send it.
   In Claude Code and Antigravity, **Open transcript** opens the available transcript in a tab.

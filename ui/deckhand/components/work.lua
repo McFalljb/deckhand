@@ -154,7 +154,7 @@ local function alerts(t, p, st)
 			local details = {}
 			if st.details == key then
 				details[1] = ui.text{key = "note", "Each tab resumes its conversation. Background work stops.", wrap = true, tone = "muted"}
-				for i, path in ipairs(bar.files or {}) do details[i + 1] = ui.text{key = "file:" .. i, path, clip = true} end
+				for i, path in ipairs(bar.files or {}) do details[i + 1] = ui.text{key = "file:" .. i, path, w = "grow", elide = "middle"} end
 			end
 			rows[#rows + 1] = ui.column{key = key, gap = 4,
 				ui.row{key = "bar", gap = 6, align = "center", wrap = true,
@@ -219,7 +219,7 @@ local function app_form(p, st, compact)
 				selected = pick == first, bg = pick == first and "sel" or "pop", on_press = pick,
 				ui.icon{key = "icon", name = "deck", fg = "hi"},
 				ui.text{key = "name", app.name, weight = "medium", max_w = compact and 125 or 210, clip = true},
-				ui.text{key = "detail", detail, tone = "muted", w = "grow", clip = true}}
+				ui.text{key = "detail", detail, tone = "muted", w = "grow", elide = "middle"}}
 			if #rows == 60 then break end
 		end
 	end
@@ -320,15 +320,13 @@ local function address(p, st, cur)
 		kit.button{key = "project_name", label = name, intent = "quiet", fg = p.dock and "dock_accent" or "text_secondary", pad = 4, weight = "medium", max_w = 144, clip = true,
 			on_press = deck.act("set_focus", {widget = "picker"}), ui.tooltip{key = "tip", name}},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
-		ui.text{key = "session_title", title, weight = "semibold", w = "grow", clip = true},
-		not p.chat and p.checkout and kit.button{key = "checkout", label = p.checkout, icon = "branch", dense = true, max_w = 120, clip = true, tone = "secondary",
-			on_press = ui.intent("checkouts"), ui.tooltip{key = "tip", "Worktrees · " .. p.checkout}} or false,
+		ui.text{key = "session_title", title, weight = "semibold", w = "grow", elide = "end"},
+		not p.chat and p.checkout and kit.button{key = "checkout", label = "Worktrees · " .. p.checkout, hide_label = true, icon = "branch", dense = true, max_w = 120, tone = "secondary",
+			on_press = ui.intent("checkouts"), ui.text{key = "branch", p.checkout, elide = "middle", max_w = 88}} or false,
 		sessions and p.session ~= 0 and kit.icon_button{key = "pane_actions", icon = "more", dense = true, label = "Split or zoom pane",
 			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes")} or false,
 		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
 			h = 29, max_w = 175, clip = true, border = "line", on_press = mode(p, "sessions")} or false,
-		not p.right and kit.icon_button{key = "inspector", icon = "sidebar_right", label = "Show Inspector",
-			on_press = deck.act("set_layout", {right_open = true})} or false,
 	}
 end
 
@@ -520,7 +518,7 @@ return ui.component{
 		for _, w in ipairs(fv.worktrees or {}) do
 			if w.current then checkout = (w.branch or "") ~= "" and w.branch or "Detached HEAD" end
 		end
-		local web = (v.client or {}).platform ~= "macos"
+		local web = not v.client.caps.local_window
 		local allowed, harnesses = {}, {}
 		for _, id in ipairs({"new_shell_tab", "changes_open", "reveal_in_finder", "worktree_session", "new_claude_session", "files_set_root", "worktree_cleanup"}) do
 			local can = (st.allowed or {})[id]
@@ -547,7 +545,7 @@ return ui.component{
 			branches = fv.worktree_branches or {}, switchable = fv.worktree_switchable ~= false, harnesses = harnesses,
 			comparison = (fv.worktree_default_branch or "") ~= "" and " · vs " .. fv.worktree_default_branch or "",
 			allowed = allowed, host = st.host_name or ws.host or "Deckhand host", confirm_host = st.host_name, project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
-			checkout = checkout or fv.branch or ((#(fv.worktrees or {}) > 0 or fv.worktree_switchable == false) and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
+			checkout = checkout or fv.branch or ((#(fv.worktrees or {}) > 0 or fv.worktree_switchable == false) and "Checkouts"), clearance = st.left_open == false and not web,
 			counts = {sessions = tv.project_sessions, jobs = tv.project_jobs, tools = tv.project_tools},
 			left_tab = st.left_tab or fv.left_tab or "sessions"}
 	end,

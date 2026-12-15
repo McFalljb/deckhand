@@ -245,8 +245,12 @@ waveb_bridge :: proc(t: ^testing.T) {
 		host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true}]}`)
 		status(&h, `{}`)
 		e = fire(t, &h, p, node(tr, "new_chat", node(tr, "deckhand.welcome")))
-		testing.expect(t, strings.contains(e, `"action":"new_chat"`) && !strings.contains(e, `"project_id"`), e)
-		if p == PROFILE_DESKTOP {
+		if p == PROFILE_COMPACT {
+			testing.expect(t, e == "" && node(tr, "chat_launch") != 0, "no native chat action on phone")
+			e = fire(t, &h, p, node(tr, "start", node(tr, "chat_launch")))
+			testing.expect(t, strings.contains(e, `"action":"new_chat"`) && strings.contains(e, `"project_id":2`), e)
+		} else {
+			testing.expect(t, strings.contains(e, `"action":"new_chat"`) && !strings.contains(e, `"project_id"`), e)
 			e = fire(t, &h, p, node(tr, "open:new_chat"))
 			testing.expect(t, strings.contains(e, `"widget":"picker"`), e)
 			status(&h, picker)
@@ -255,7 +259,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		}
 		host_set_view(&h, "window", `{"request":{"id":"new_chat","serial":9}}`)
 		status(&h, picker)
-		testing.expectf(t, node(tr, "deckhand.picker") == 0 && node(tr, "chat_launch", node(tr, "deckhand.chats")) != 0, "chat launcher is independent of projects (%d)", p)
+		testing.expectf(t, node(tr, "deckhand.picker") == 0 && node(tr, "chat_launch", node(tr, "deckhand.chats", node(tr, "deckhand.projects"))) != 0, "chat launcher is independent of projects (%d)", p)
 		e = fire(t, &h, p, node(tr, "start", node(tr, "chat_launch")))
 		testing.expect(t, strings.contains(e, `"action":"new_chat","args":{"project_id":2}`), e)
 		fire(t, &h, p, node(tr, "harness:codex"))

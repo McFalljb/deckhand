@@ -325,6 +325,12 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 		testing.expect(t, w9_path(tree, "no_session", "deckhand.welcome") != 0, "the welcome in place of a session")
 		for k in ([]string{"strip_empty", "section:usage", "state"}) do testing.expect(t, w9_path(tree, k) == 0, k)
 		for k in ([]string{"new", "open_folder", "new_chat"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", "actions", k) != 0, k)
+		folder := tree.nodes[w9_path(tree, "deckhand.welcome", "open_folder")]
+		testing.expect_value(t, .Disabled in folder.flags, p == PROFILE_COMPACT)
+		if p == PROFILE_DESKTOP {
+			e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "open_folder")
+			testing.expect(t, w9_effect(e, `"action":"open_folder"`, `"kind":"native"`))
+		}
 		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "new")
 		testing.expect(t, w9_effect(e, `"widget":"picker:choose"`), "no projects: reveal the project route without launching")
 	}

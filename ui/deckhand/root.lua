@@ -97,7 +97,7 @@ end
 
 -- A modal sheet must not trap the core's protected confirmation behind it.
 local function approvals(p, modal)
-	if modal ~= (p.settings or p.overlay == "setup") then return nil end
+	if modal ~= (p.settings or p.overlay == "setup" or p.sheet) then return nil end
 	local kids = {}
 	for _, c in ipairs(p.confirmations) do
 		kids[#kids + 1] = ui.native{key = "approve:" .. c.id, kind = "approval", ref = "confirmation:" .. c.id, label = c.summary}
@@ -109,7 +109,7 @@ end
 
 local function overlay(p, compact)
 	local o = OVERLAYS[p.overlay]
-	if o == nil or p.overlay == "setup" and not p.mac then return nil end
+	if o == nil or p.overlay == "setup" and not p.setup then return nil end
 	if p.overlay == "picker" then
 		-- With the Bridge visible, its library links already own this slot.
 		if compact or not p.left then return ui.slot("picker.library", {key = "library_links"}) end
@@ -143,8 +143,9 @@ local function rails(p)
 	local left_weight = math.max(200, 260 + p.left_width - 300)
 	local right_weight = math.max(240, 281.5 + p.right_width - 320)
 	local rest = p.left and 1396 - left_weight or 1396
-	local right = p.right and not p.global and not p.welcome
-	local body = ui.column{key = "work", grow = right and rest - right_weight or rest, h = p.mac and (p.left or right) and "100%" or nil, min_w = 320, bg = "bg",
+	local inspect = not p.global and not p.welcome
+	local right = inspect and not p.overlay_rails and (p.right or p.inspect)
+	local body = ui.column{key = "work", grow = right and rest - right_weight or rest, h = p.mac and (p.left or right) and "100%" or nil, min_w = 480, bg = "bg_app",
 		ui.use("deckhand.update_bar", {key = "update_bar"}),
 		ui.use("deckhand.handoff", {key = "handoff"}),
 		not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
@@ -155,20 +156,22 @@ local function rails(p)
 				on_press = deck.act("set_layout", {left_open = true})} or false,
 			not p.welcome and ui.use("deckhand.location", {key = "address", w = "grow"}) or false,
 			p.status and ui.text{key = "state", p.status, tone = "muted"} or false,
+			inspect and not right and not p.sheet and ui.kit.icon_button{key = "show_inspector", icon = "sidebar_right", label = "Show Inspector", dense = true,
+				on_press = p.overlay_rails and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})} or false,
 		},
 	}
 	if right then
-		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, h = p.mac and p.left and "100%" or nil, min_w = 560, body,
+		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, h = p.mac and p.left and "100%" or nil, min_w = 720, body,
 			on_change = p.mac and ui.intent("resize", {side = "right", width = p.right_width}) or nil,
 			on_toggle = p.mac and deck.act("set_layout", {right_width = 320}) or nil,
-			ui.slot("workspace.inspector", {key = "inspector", grow = right_weight, min_w = 240, bg = "rail",
+			ui.slot("workspace.inspector", {key = "inspector", grow = right_weight, min_w = 240, bg = "bg_sidebar",
 				on_drop = p.mac and ui.intent("rail_drop", {ignore_files = true}) or nil})}
 	end
 	if not p.left then return body end
 	return ui.split{key = "rail:left", ratio_key = "rail:left", grow = 1,
 		on_change = p.mac and ui.intent("resize", {side = "left", width = p.left_width}) or nil,
 		on_toggle = p.mac and deck.act("set_layout", {left_width = 300}) or nil,
-		ui.slot("workspace.navigator", {key = "navigator", grow = left_weight, min_w = 200, bg = "rail",
+		ui.slot("workspace.navigator", {key = "navigator", grow = left_weight, min_w = 200, h = p.mac and "100%" or nil, bg = "bg_sidebar",
 			on_drop = p.mac and ui.intent("rail_drop", {accept_files = true, folders_only = true}) or nil,
 			fallback = ui.text{"No navigator", tone = "muted"}}), body}
 end
@@ -191,7 +194,9 @@ return ui.component{
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
 			end
 		end
-		local web = (v.client or {}).platform ~= "macos"
+		local client = v.client or {}
+		local web = not (client.caps or {}).local_window
+		local overlay_rails = client.profile ~= "compact" and (client.width_class or "wide") ~= "wide"
 		local change
 		if web and kind == "changes" then
 			local c = (v.files or {}).changes or {}
@@ -210,16 +215,20 @@ return ui.component{
 		if cur == 0 and not st.session_count then
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
 		end
+		local global = tab == "docks" or tab == "inventory" or tab == "all_jobs"
+		local welcome = tab == "sessions" and cur == 0 and active == 0 and not open and fw ~= "atlas" and not st.home_open
 		return {
+			setup = not web or (v.window or {}).setup ~= nil,
+			overlay_rails = overlay_rails, inspect = fw == "inspector", sheet = overlay_rails and fw == "inspector" and not global and not welcome,
 			web = web, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = active, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
-			left_tab = tab, workspace = st.workspace ~= nil, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
+			left_tab = tab, workspace = st.workspace ~= nil, global = global,
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
-			welcome = tab == "sessions" and cur == 0 and active == 0 and not open and fw ~= "atlas" and not st.home_open,
+			welcome = welcome,
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or nil),
 			settings = fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
-			mac = (v.client or {}).platform == "macos", left_width = st.left_width or 300, right_width = st.right_width or 320,
+			mac = not web, left_width = st.left_width or 300, right_width = st.right_width or 320,
 			overlay = OVERLAYS[fw] and fw or "", idle = target and target ~= fw and OVERLAYS[target].component
 				or library and fw ~= "picker" and "deckhand.projects",
 		}
@@ -267,6 +276,9 @@ return ui.component{
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p),
+			-- TODO(side sheet): use placement = "end" when supported by the dialog renderer.
+			p.sheet and ui.dialog{key = "inspector_sheet", label = "Inspector", modal = true, w = p.right_width, h = "grow", bg = "bg_overlay", radius = "radius.xl",
+				on_toggle = deck.act("set_focus", {widget = ""}), ui.slot("workspace.inspector", {key = "inspector", grow = 1})} or nil,
 			approvals(p, true))
 	end,
 	compact = function(p, st, ctx)

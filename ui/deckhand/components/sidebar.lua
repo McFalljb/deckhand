@@ -82,6 +82,8 @@ local function row(s, p)
 		on_press = p.phone and ui.intent("action", {act = action}) or action,
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, tone = tone} or nil}
+	button[1][1].elide, button[1][1].w = "end", "grow"
+	if not p.dense then button[1][2].elide, button[1][2].w = "end", "grow" end
 	button[4] = ui.tooltip{key = "info", tip}
 	local result = ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center", button,
 		p.phone and k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu} or false,
@@ -147,10 +149,12 @@ local function section(p, key, label, rows, group)
 		end
 	end
 	local menu = group and group.project and not group.remote and ui.intent("project_menu", {project = group.project}) or nil
-	return ui.column{key = key, gap = 1,
+	return ui.column{key = key, w = "100%", gap = 1,
 		ui.row{key = "heading", align = "center",
-			k.button{key = "fold", intent = "quiet", justify = "start", clip = true, focus_order = -1, icon = closed and "chevron_right" or "chevron_down", label = label,
-				desc = group and group.desc or tostring(#rows), dense = true, pad = {0, 8}, tone = "muted", w = "grow",
+			k.button{key = "fold", intent = "quiet", justify = "start", hide_label = true, focus_order = -1, icon = closed and "chevron_right" or "chevron_down", label = label,
+				dense = true, pad = {0, 8}, tone = "muted", w = "grow",
+				ui.text{key = "label", label, elide = "end", w = "grow", tone = "secondary"},
+				ui.text{key = "count", group and group.desc or tostring(#rows), tone = "secondary"},
 				on_press = ui.intent("fold", {key = key}), on_context = menu},
 			menu and k.icon_button{key = "project_more", focus_order = -1, label = "Project actions", icon = "more", dense = true, on_press = menu} or false},
 		table.unpack(visible)}
@@ -209,9 +213,10 @@ local function machine_projects(p, st, m, kids)
 		local id, selected = pr.id, pr.id == p.selected_project
 		local menu = m.no == 0 and ui.intent("project_menu", {project = id}) or nil
 		rows[#rows + 1] = ui.row{key = "project_row:" .. id,
-			ui.button{key = "machine_project:" .. id, icon = "folder", label = p.group_of[id].label, h = 30, clip = true, w = "grow",
+			ui.button{key = "machine_project:" .. id, icon = "folder", label = p.group_of[id].label, hide_label = true, min_h = 30, w = "grow",
+				ui.text{key = "label", p.group_of[id].label, elide = "middle", w = "grow"},
 				selected = selected, disabled = not online or pr.missing, on_context = menu, on_press = deck.act("select_project", {project_id = id})},
-			menu and ui.button{key = "project_more", label = "…", on_press = menu, tone = "muted"} or false}
+			menu and k.icon_button{key = "project_more", label = "Project actions", icon = "more", dense = true, on_press = menu} or false}
 		if selected then
 			local n, history = 0, "history:" .. id
 			for _, x in ipairs(p.history) do if x.project_id == id and not p.open_ids[x.resume_id or x.id] and not x.gone and (not x.hidden or p.show_hidden) then
@@ -268,7 +273,7 @@ local function machine_section(p, st, m, sessions)
 				ui.tooltip{key = "tip", "Machine actions"}}},
 		blocked and ui.text{key = "local_only", "at your Mac · " .. p.host, tone = "muted", wrap = true} or false,
 		why ~= "" and (not online or facts.update == "command_only") and ui.text{key = "problem", why, wrap = true, max_h = 36, clip = true, tone = "muted"} or false,
-		online and ui.text{key = "counts", "Needs you " .. count.needs .. " · Working " .. count.working,
+		online and count.open > 0 and ui.text{key = "counts", "Needs you " .. count.needs .. " · Working " .. count.working,
 			pad = {0, 8}, tone = "secondary", clip = true} or false}
 	if closed then
 		for _, s in ipairs(sessions) do if waiting(s) then
@@ -706,8 +711,8 @@ local function navigator(v, st, phone, drawer)
 	end
 	local empty = open and n == 0 and p.filtered and k.feedback{key = "no_match", kind = "no_matches", label = "No matching sessions",
 		action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("reset")}} or false
-	local rows = (open or n > 0) and ui.column{key = "sessions", w = "grow", gap = 4, table.unpack(kids)} or false
-	return (drawer and ui.column or ui.focus_group){key = "sidebar", nav = "vertical", grow = not drawer and 1 or nil, w = "grow", role = "navigation",
+	local rows = (open or n > 0) and ui.column{key = "sessions", w = "100%", gap = 4, table.unpack(kids)} or false
+	return (drawer and ui.column or ui.focus_group){key = "sidebar", nav = "vertical", grow = not drawer and 1 or nil, w = "100%", role = "navigation",
 		st.collapsed and ui.use("deckhand.bridge", {key = "session_keys"}) or false,
 		not drawer and open and ui.row{key = "search", pad = {0, 12, 8, 12},
 			ui.field{key = "filter", icon = "search", w = "grow", min_h = 32, value = query, label = "Find projects and sessions", placeholder = "Find sessions",
@@ -718,7 +723,7 @@ local function navigator(v, st, phone, drawer)
 		open and rename_form(st) or false,
 		(not phone or drawer) and st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
 		open and st.project_menu and ui.use("deckhand.picker", {key = "project:" .. st.project_menu .. ":" .. st.serial}) or false,
-		drawer and rows or ui.scroll{key = "session_scroll", grow = 1, pad = {0, 8}, rows, empty},
+		drawer and rows or ui.scroll{key = "session_scroll", grow = 1, w = "100%", pad = {0, 8}, rows, empty},
 		drawer and empty or false,
 	}
 end

@@ -50,7 +50,7 @@ return ui.component{
 		local x = (v.tabs or {}).applied
 		return {address = machine,
 			applied = x and x.tab == st.active_tab and st.left_tab ~= "files" and x or nil,
-			local_user = (v.client or {}).platform == "macos", host = st.host_name or "Deckhand host"}
+			local_user = v.client.caps.local_window, host = st.host_name or "Deckhand host"}
 	end,
 	render = function(p, st)
 		if not p.applied then return ui.text{key = "location", p.address, tone = "muted", clip = true} end

@@ -108,7 +108,8 @@ assert_rows open -
 clicknode machine:1/group:*/row:*/session:*
 waitfor $ 20000
 eventually
-assert_node deckhand.location m2 · proj2
+assert_node deckhand.location m2
+assert_node address/project_name proj2
 eventually 20000
 assert_rows machines m2:offline:3
 # The replica can change before the Bridge has drawn the offline header.

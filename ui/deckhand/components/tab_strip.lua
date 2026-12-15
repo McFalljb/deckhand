@@ -167,7 +167,7 @@ return ui.component{
 		end
 		for _, d in ipairs((v.docs or {}).items or {}) do if d.session == cur then docs[#docs + 1] = d end end
 		return {session = cur, tree = tree, active = status.active_tab, main_tab = tv.main_tab, session_home = tv.home,
-			tips = (v.window or {}).status_tips or {}, web = (v.client or {}).platform ~= "macos", live = (v.files or {}).visible ~= nil,
+			tips = (v.window or {}).status_tips or {}, web = not v.client.caps.local_window, live = (v.files or {}).visible ~= nil,
 			items = items, session_tabs = session_tabs, docs = docs}
 	end,
 	render = strip,

@@ -2,19 +2,28 @@
 -- same draft per tab, question and revision, but never submits on selection.
 local function question(a, q, st, p, compact)
 	local key = a.tab .. ":" .. q.id
-	local id = key .. ":" .. (q.rev or 0)
-	local draft, picked = st.drafts[id] or "", st.picked[id] or {}
+	local queued = q.status == "answered_pending"
+	local revision = key .. ":" .. (q.rev or 0)
+	local id = revision .. ":" .. q.status
+	local answer = p.answers[revision] or {}
+	local draft = st.drafts[id] or answer.text or ""
+	local picked = st.picked[id]
+	if not picked then
+		picked = {}
+		for _, index in ipairs(answer.selected or {}) do picked[tostring(index + 1)] = true end
+	end
 	local multi, free = q.mode == "multi", q.free_text or q.mode == "open"
-	local off = p.web or q.status ~= "open"
-	local replied = st.seq and p.reply.seq > st.seq
-	local open = not off and st.open == key and not (replied and p.reply.ok)
+	local off = p.web or (not queued and q.status ~= "open")
+	local requested = p.request > (st.seen or 0) and p.first == key
+	local replied = not requested and st.seq and p.reply.seq > st.seq
+	local open = not off and (requested or (st.open == key and not (replied and p.reply.ok)))
 	local fallback = (q.fallback or ""):find("%S") and q.fallback or q.default_plan
-	local inline = st.quick and st.quick[id]
+	local inline = not queued and st.quick and st.quick[id]
 	local quick, choices, selected = {}, {}, {}
 	for i, o in ipairs(q.options or {}) do
 		local on = picked[tostring(i)] == true
 		if on then selected[#selected + 1] = i - 1 end
-		local pick = ui.intent("pick", {id = id, index = tostring(i), multi = multi})
+		local pick = ui.intent("pick", {id = id, index = tostring(i), multi = multi, previous = picked})
 		if inline and multi then
 			quick[i] = ui.toggle{key = "opt:" .. i, label = o.label, desc = o.description, on = on, disabled = off, on_toggle = not off and pick or nil}
 		elseif inline then
@@ -30,17 +39,17 @@ local function question(a, q, st, p, compact)
 	local text = free and draft:find("%S") and draft or nil
 	local ready = not off and #draft <= 4096 and (#selected > 0 or text ~= nil)
 	local args = {tab_id = a.tab, item_id = q.id, rev = q.rev, selected = #selected > 0 and selected or nil, text = text}
-	local submit = ready and (not st.seq or replied) and ui.intent("submit", {args = args, seq = p.seq}) or nil
+	local submit = ready and (requested or not st.seq or replied) and ui.intent("submit", {args = args, seq = p.seq, id = key, seen = p.request}) or nil
 	local change = not off and ui.intent("draft", {id = id}) or nil
-	local close = ui.intent("open", {})
+	local close = ui.intent("open", {seen = p.request})
 	return ui.column{key = "q:" .. key, gap = 5, pad = 10, bg = "pop", border = "line", radius = "radius.md",
 		ui.text{key = "title", q.title, weight = "semibold", wrap = true},
 		ui.row{key = "head", gap = 4, align = "center",
-			ui.button{key = "quick", label = p.web and "At your Mac" or (a.waiting and "Needs you" or "Non-blocking"),
+			queued and ui.text{key = "queued", "Queued", w = "grow", tone = "muted"} or ui.button{key = "quick", label = p.web and "At your Mac" or (a.waiting and "Needs you" or "Non-blocking"),
 				icon = inline and "chevron_down" or "chevron_right", h = 25, pad = {0, 1}, w = "grow", tone = "muted",
 				on_press = ui.intent("quick", {id = id}), ui.tooltip{key = "tip", "Quick reply"}},
-			ui.button{key = "answer", label = "Answer →", h = 25, fg = "warm", border = "line", disabled = off,
-				on_press = not off and ui.intent("open", {id = key}) or nil}},
+			ui.button{key = "answer", label = queued and "Edit answer" or "Answer →", h = 25, fg = "warm", border = "line", disabled = off,
+				on_press = not off and ui.intent("open", {id = key, seen = p.request}) or nil}},
 		#quick > 0 and ui.row{key = "options", gap = 4, wrap = true, table.unpack(quick)} or false,
 		inline and free and ui.field{key = "draft", value = draft, placeholder = "Quick reply", disabled = off, on_change = change} or false,
 		inline and (multi or free) and ui.button{key = "send", label = multi and "Submit" or "Send reply", h = 24, disabled = not ready,
@@ -63,7 +72,7 @@ local function question(a, q, st, p, compact)
 			ui.separator{key = "footer_line"},
 			ui.row{key = "footer", gap = 8, pad = {8, 12},
 				ui.text{key = "delivery", a.state == "working" and "Queues for the next turn" or "Sends when idle", w = "grow", clip = true, tone = "muted"}, ui.button{key = "cancel", label = "Cancel", on_press = close},
-				ui.button{key = "submit", label = "Submit", bg = "hi", fg = "text_on_accent", disabled = not submit, on_press = submit}},
+				ui.button{key = "submit", label = queued and "Update answer" or "Submit", bg = "hi", fg = "text_on_accent", disabled = not submit, on_press = submit}},
 		} or false,
 	}
 end
@@ -82,7 +91,17 @@ return ui.component{
 		for _, x in ipairs((v.workspaces or {}).items or {}) do
 			if x.id == status.session_project then project = (x.name or "") ~= "" and x.name or x.label or "" end
 		end
-		return {session = status.current_session, project = status.home_open and "Atlas" or project, title = (v.tabs or {}).session_title or "Session",
+		local r, first = (v.window or {}).request or {}, nil
+		if r.id == "answer_action_item" and r.target == status.current_session then
+			for _, a in ipairs((v.agents or {}).items or {}) do if a.tab == r.tab then
+				for _, q in ipairs(a.action_items or {}) do
+					if not first or q.status == "open" then first = a.tab .. ":" .. q.id end
+					if q.status == "open" then break end
+				end
+			end end
+		end
+		return {request = r.serial or 0, first = first, answers = (v.window or {}).queued_answers or {},
+			session = status.current_session, project = status.home_open and "Atlas" or project, title = (v.tabs or {}).session_title or "Session",
 			seq = result.seq or reply.seq, reply = reply,
 			agents = (v.agents or {}).items or {}, web = (v.client or {}).platform == "web"}
 	end,
@@ -100,16 +119,16 @@ return ui.component{
 			st.quick = st.quick or {}
 			st.quick[a.id] = not st.quick[a.id]
 		end,
-		open = function(st, a) st.open, st.seq = a.id or "", nil end,
+		open = function(st, a) st.open, st.seq, st.seen = a.id or "", nil, a.seen end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
 		pick = function(st, a)
-			local previous = st.picked[a.id] or {}
+			local previous = st.picked[a.id] or a.previous or {}
 			local selected = a.multi and previous or {}
 			selected[a.index] = not previous[a.index] or nil
 			st.picked[a.id] = selected
 		end,
 		submit = function(st, a)
-			st.seq = a.seq
+			st.open, st.seq, st.seen = a.id, a.seq, a.seen
 			deck.actions.dispatch(deck.act("action_item_answer", a.args))
 		end,
 	},

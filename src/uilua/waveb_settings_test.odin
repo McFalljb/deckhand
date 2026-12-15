@@ -57,13 +57,24 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			{"id":"pi-subagents","name":"pi-subagents","kind":"third_party","harness":"pi","state":"needs_harness","detail":"Needs pi first"},
 			{"id":"claude","name":"Claude Code","kind":"harness","harness":"claude","state":"missing","detail":"Not installed","action":"install","command":"example installer","runnable":true},
 			{"id":"agy","name":"Antigravity tabs","kind":"harness","harness":"agy","state":"missing","detail":"Failed: invalid signature","offer":"Install agy…"}]}}`))
-		assert(host_set_view(&h, "settings", `{"items":[{"id":"pi_status","section":"agents","label":"pi","kind":"status"},{"id":"agy_status","section":"agents","label":"Antigravity","kind":"status"}],"harnesses":[{"id":"pi","installed":true},{"id":"agy","installed":false}]}`))
+		assert(host_set_view(&h, "settings", `{"claude_accounts":[{"id":"Work","name":"Work"},{"id":"Home","name":"Home","is_default":true}],"items":[{"id":"pi_status","section":"agents","label":"pi","kind":"status"},{"id":"agy_status","section":"agents","label":"Antigravity","kind":"status"}],"harnesses":[{"id":"pi","installed":true},{"id":"agy","installed":false}]}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
 		if platform == "macos" {
 			if !testing.expect(t, waveb_find(tr, "expand:pi") != 0, "Setup has a harness checklist") do return
 			testing.expect_value(t, waveb_find(tr, "copy:pi"), 0)
+			waveb_fire(t, &h, p, "choose_main", "press", "", `"action":"setup_pick_main"`)
+			waveb_fire(t, &h, p, "steps/chats")
+			waveb_fire(t, &h, p, "choose_chats", "press", "", `"action":"setup_pick_chats"`)
+			waveb_fire(t, &h, p, "chats_path", "change", `{"value":"~/Chats"}`)
+			waveb_fire(t, &h, p, "steps/accounts")
+			waveb_fire(t, &h, p, "actions/default", "press", "", `"action":"set_claude_account_default"`, `"account":"Work"`)
+			waveb_fire(t, &h, p, "add:agy", "press", "", `"action":"agy_account_add"`)
+			waveb_fire(t, &h, p, "steps/layout")
+			testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[waveb_find(tr, "tree/chats")].text), "~/Chats"))
+			waveb_fire(t, &h, p, "finish", "press", "", `"action":"setup_done"`, `"chats":"~/Chats"`, `"path":"~/Notes"`)
+			waveb_fire(t, &h, p, "steps/main")
 			waveb_fire(t, &h, p, "refresh", "press", "", `"action":"setup_refresh"`, `"kind":"native"`)
 			waveb_fire(t, &h, p, "expand:pi")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "command:pi")].text), "nix profile upgrade pi")

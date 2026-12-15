@@ -1364,6 +1364,9 @@ w14_r1_first_run_setup :: proc(t: ^testing.T) {
 	field := proof_id(tree, "folder", proof_find(tree, "deckhand.setup"))
 	if !testing.expect(t, field != 0 && proof_find(tree, "overlay:setup") != 0, "Set up Deckhand's dialog and its folder field") do return
 	testing.expect(t, proof_find(tree, "harness:pi") != 0 && proof_find(tree, "harness:claude") != 0, "the agents found are listed")
+	for key in ([]string{"choose_main", "chats", "accounts", "layout"}) {
+		testing.expectf(t, proof_find(tree, key, proof_find(tree, "deckhand.setup")) != 0, "Setup: %s", key)
+	}
 	// each by its own name (pi is pi, never Claude Code)
 	wj := ui_bridge_window_json(state)
 	testing.expectf(t, strings.contains(wj, `{"id":"pi","name":"pi",`) && strings.contains(wj, `{"id":"claude","name":"Claude Code",`), "the agents' names: %s", wj)
@@ -1771,6 +1774,15 @@ w14_r1_routes :: proc(t: ^testing.T) {
 		_, is_deck := cmd.(core.Show_No_Session)
 		testing.expect(t, ok && is_deck, "from a session: the Deck")
 	}
+	for id in ([]string{"atlas_inbox_approve", "atlas_inbox_dismiss", "atlas_inbox_dismiss_once", "answer_action_item"}) {
+		testing.expectf(t, action_by_id(id) != nil, "palette: %s", id)
+	}
+	// The same reviewed card powers all three key and palette bindings. No
+	// proposal is touched: proof_run records the command, never applies it.
+	old_focus, old_live := state.focus_widget, ui_bridge_live
+	defer state.focus_widget, ui_bridge_live = old_focus, old_live
+	state.focus_widget, ui_bridge_live = "atlas", &b
+	clear(&s.pending_confirmations)
 	// Atlas's sections
 	saved_want, saved_gen := ui_bridge_atlas_want, ui_bridge_window_gen
 	defer ui_bridge_atlas_want, ui_bridge_window_gen = saved_want, saved_gen
@@ -1781,10 +1793,31 @@ w14_r1_routes :: proc(t: ^testing.T) {
 	}
 	ui_bridge_atlas_want = {"inbox", ui_bridge_atlas_want.serial + 1}
 	ui_bridge_window_gen += 1
-	ui_bridge_sync_views(&b, &s)
+	cp := core.Ui_Control_Plane{}
+	cp.atlas.proposals.proposals = []core.Atlas_Wire_Proposal{{id = "one", kind = "policy", summary = "First"}, {id = "two", kind = "policy", summary = "Second"}}
+	ui_bridge_sync_views(&b, &s, &cp)
 	proof_frame(t, &b, "atlas inbox")
 	tree = ui_bridge_tree(&b)
 	testing.expect(t, proof_find(tree, "inbox", proof_find(tree, "deckhand.atlas")) != 0, "atlas_tab_inbox: Atlas on its Inbox")
+	testing.expect(t, !proof_ev(.KEY_DOWN, .A), "cannot approve before Review change")
+	testing.expect(t, proof_activate(&b, proof_id(tree, "preview", proof_find(tree, "card:two"))), "Review the second card")
+	proof_frame(t, &b, "review")
+	proof_frame(t, &b, "review settled")
+	for key in ([]sapp.Keycode{.A, .D, .X}) do testing.expectf(t, proof_ev(.KEY_DOWN, key), "triage %v", key)
+	testing.expect_value(t, proof_ran("proposal_approve"), 1)
+	testing.expect_value(t, proof_ran("proposal_dismiss"), 2)
+	proof_focus(t, &b, &s, "palette")
+	for id, i in ([]string{"atlas_inbox_approve", "atlas_inbox_dismiss", "atlas_inbox_dismiss_once"}) {
+		cmd, ok := action_by_id(id).make()
+		if i == 0 {
+			c, yes := cmd.(core.Proposal_Approve)
+			testing.expect(t, ok && yes && c.id == "two", "Approve the reviewed card")
+		} else {
+			c, yes := cmd.(core.Proposal_Dismiss)
+			testing.expect(t, ok && yes && c.id == "two" && c.remember == (i == 1), "Dismiss vs Not now")
+		}
+	}
+	tree = proof_focus(t, &b, &s, "atlas")
 	testing.expect(t, proof_activate(&b, proof_id(tree, "section:memory")), "Memory picked")
 	proof_frame(t, &b, "atlas memory")
 	tree = ui_bridge_tree(&b)
@@ -2025,6 +2058,12 @@ ui_bridge_private_results :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
 	s := proof_state()
 	s.settings.harness_flags[.Pi] = "--example"
+	q := core.Action_Item{id = "q", title = "Choose", status = .Answered_Pending, rev = 4, answer_text = "Later"}
+	q.answer_selected = make([dynamic]int, context.temp_allocator)
+	append(&q.answer_selected, 1)
+	pi := &s.open_sessions[1].tabs[0]
+	pi.action_items = make([dynamic]core.Action_Item, context.temp_allocator)
+	append(&pi.action_items, q)
 	dir := proof_data_dir("privateviews", {"components/badge.lua", `deck.ui.extend("workspace.inspector", "user.badge")
 return ui.component{id = "user.badge", select = function(v) return {leaked = v.window ~= nil} end,
  render = function(p) return ui.row{key = "row", ui.badge{key = p.leaked and "leak" or "safe", "user"}} end}`})
@@ -2039,6 +2078,10 @@ return ui.component{id = "user.badge", select = function(v) return {leaked = v.w
 	defer ui_bridge_destroy(&b)
 	if !testing.expect(t, ok) do return
 	ui_bridge_sync_views(&b, &s)
+	for field in ([]string{`"queued_answers":{"7:q:4":`, `"text":"Later"`, `"selected":[1]`}) {
+		testing.expectf(t, strings.contains(b.host.views["window"].json, field), "queued reply: %s", field)
+	}
+	testing.expect(t, !strings.contains(b.host.views["agents"].json, "Later"), "no private answer in shared selectors")
 	for id, i in ([]string{"atlas_fix_session_preview", "atlas_case_issue_draft", "web_pair"}) {
 		args := i == 2 ? `{}` : `{"case_id":"case_a"}`
 		ran, err := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = id, args = args})

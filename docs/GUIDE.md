@@ -180,16 +180,21 @@ window. It shows:
   Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
   are never offered. A `PI_KIT_NOTES_DIR` set in your environment or login profile that names a
   folder is offered first. With nothing found it offers `~/Deckhand`. Type any other path
-  (`~/…` or `/…`) to use that instead. **Pick…** appears only when there's another eligible
-  local folder to choose. It lists suggestions; it doesn't open Finder.
+  (`~/…` or `/…`) or click **Choose…** for the Mac folder picker. **Pick…** lists other
+  eligible suggestions when available.
+- **Chats**: choose a separate folder or leave it blank for `chats/` inside the main folder.
+- **Accounts**: add a Claude Code, Codex or Antigravity folder, rename an account, choose a
+  default or remove it from Deckhand. These account changes apply immediately, even if you
+  later skip the folder choices. Adding a folder does not sign in.
+- **Layout**: check the proposed folders before finishing. Use the tabs to revisit a step.
+  Setup is local to the Mac, not a paired browser.
 
-**Finish** (or Enter in the field) sets the main folder, makes its missing folders (empty;
-nothing already there is moved or changed) and closes the dialog. If the folder cannot be used,
-a notice says why and nothing changes. **Skip** (or Esc) closes it for good: jobs stay off, and
+**Finish** (or Enter in the main field) applies the Chats choice, then sets the main folder,
+makes its missing folders (empty; nothing already there is moved) and closes the dialog.
+If a folder cannot be used, a notice says why. **Skip** (or Esc) closes it for good: jobs stay off, and
 the Jobs tab and Atlas offer **Set up Deckhand…**. Reopen it any time from Settings › Deckhand
 (**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up Deckhand…). Chats go to
-the main folder's `chats/` unless you pick another folder in Settings › **Folders**, which also
-lists your Claude Code and Antigravity accounts.
+the main folder's `chats/` unless you pick another folder here or in Settings.
 
 ### pi in Deckhand
 
@@ -1039,7 +1044,9 @@ right sidebar (regular sessions, Chats, and Atlas Control Center) in the native 
 top of the session's right panels (and as previews on Deck cards); answering stays in the native
 macOS window:
 
-- **Answering:** click any item in the right sidebar to open its overlay with the asking tab/session, title, framed Markdown
+- **Answering:** press **⌘K**, choose **Answer open action item** and press Return to open the
+  first open question (otherwise a queued answer), or click **Answer →** in the Inspector.
+  The overlay shows the asking tab/session, title, framed Markdown
   context (rendered strictly as data), optional fallback plan ("Agent's plan if you don't answer"),
   choices, and multi-line answer box (capped at 4,096 bytes). Clicking outside the card does
   nothing.
@@ -1063,7 +1070,8 @@ macOS window:
   queued answers are held (including across `/reload` or restart) instead of restarting the agent:
   they go with the agent's next run (normally your next prompt, or any run another extension
   starts), and answering or editing an item while the agent is idle sends all held answers
-  together right away. Click a queued item before delivery to edit your answer.
+  together right away. Click **Edit answer** before delivery to change the queued text or selections,
+  then **Update answer**.
 - **Attention:** while the agent works, its status stays working; once it becomes idle with open
   action items still unanswered, the session shows a **?** mark.
 - **Turning it off:** toggle **Action items** (`action-items`) in Settings › Harnesses & Accounts › pi.
@@ -3612,26 +3620,28 @@ report**, **Open run folder** and **Delete…**.
 
 ### The job sheet
 
-**New job** (and **Edit** on a job) opens a form over the window. The note stays the job's
-definition: the form only writes it.
+On the Mac, **New job** (including from **⌘K**) opens the job form directly. To change a job,
+choose **Edit job…** in its row or details. In a paired browser you can create a simple prompt
+job, but editing the full note and its run folder requires your Mac.
 
-- **Name**; **Project** (searchable, scrollable floating picker across all your projects without a
-  40-project cap, plus Atlas, Chats and None: it sets both `folder:` and `for_project:`);
-  **Schedule**: Manual, Hourly, Every N hours, Daily or Weekdays at
-  a time, or Custom (a cron line, `every 30m`, `at 2026-11-03 09:00`), with the next run (or what
-  is wrong) under it as you type; **Model** (provider-grouped, fuzzy-searchable floating picker of
-  your configured pi models, pi's default, **Use custom: `<query>`** for unlisted model IDs, or
-  Custom model…) and **Thinking** (Default, Off, Low, Medium, High, XHigh — enabled once a model
-  is chosen); **Steps** (below); **Access** (read or full); **Notify**
-  (always, attention, never); **Advanced** (folded; open when one of its settings is set): **Enabled** (when editing a job; a new job is always created enabled), folder, hours, max cost, timeout, max turns, touches (comma-separated paths; put a path that holds a comma in double quotes, as in `"src/a,b", docs/`), worktree, and the scripts' and the handoff's settings:
+- **Name**; **Belongs to** (a project, Atlas, Chats or Standalone); **Runs in** (the run folder,
+  which defaults to the owner's folder). Select an owner before overriding the folder.
+- **Schedule**: use a preset or type a cron line, `every 30m` or `at 2026-11-03 09:00`.
+  Changing the field shows the next run or explains the error.
+- **Model**: pick a configured model or type `provider/model`, then choose **Thinking**.
+  Leave it blank for pi's default.
+- **Steps** (below), **Access** (read or full) and **Notify** (always, attention or never).
+- **Advanced**: Enabled (when editing; a new job is always enabled), active hours, max cost,
+  timeout, max turns, touches (comma-separated paths; quote a path that holds a comma,
+  as in `"src/a,b", docs/`), worktree, and the scripts' and handoff's settings:
   - **Script timeout** (`script_timeout`, default 5m, for each script step) and **Script env**
     (`script_env`: the names of the environment variables the scripts get from Deckhand's
     environment, comma-separated, as in `WIZ_CLIENT_ID, WIZ_CLIENT_SECRET`). Only names: a value
     is never in the note, and the sheet never shows one.
   - **Max sessions** (`max_sessions`, 1 to 20, default 5) and **Handoff model** (`handoff_model`:
-    a dropdown like **Model**'s, pi's default, your models or **Custom model…**).
+    pick a model, type a custom ID or leave it blank for pi's default).
 
-  What the job note's parser refuses shows in the footer as you type, as for any other setting:
+  Preview or save to check the note. The parser reports errors such as:
   a `## Handoff` with neither a script nor a prompt, a handoff and a prompt with `access: read`
   (the agent could not write its items), `max_sessions` past 20, a misspelled model.
 - **Steps** lists the job's [steps](#steps) in the order they run, one card each: its number and
@@ -3639,35 +3649,12 @@ definition: the form only writes it.
   the job; not `prev`, `out`, `script_output`, `key`, `folder`, `title` or `item_file`), **Up**,
   **Down** and **Remove**, and its text: a **Script**'s command (several lines are fine; no
   ```` ``` ```` lines: the sheet writes the fence), a **Prompt**'s, a **Follow-up**'s or the
-  **Handoff**'s text. Under each, a hint lists what it can say: `{out}`, `{prev}`, the names of the
-  steps above it and `{script_output}` in a prompt; `{key}` `{folder}` `{title}` `{item_file}`,
-  `{prev}` and the names above in the Handoff (a job of at most one script, prompt and handoff
-  with no names: only `{script_output}`, and the handoff's own four, as before steps). Below the
-  cards, **+ Script**, **+ Prompt**, **+ Follow-up** and **+ Handoff** add a step (after the
-  others, but above a Handoff that ends the list); a new job starts with one Prompt. The sheet
-  refuses, in the footer and with the parser's own words, what the note could not run: a Handoff
-  that is not last, two Handoffs, a Follow-up with no Prompt above it, more than 12 steps
-  (**+** says so), a `{name}` of a step below (or of the step itself), an empty step (a Script:
-  *a Script step needs a command*, also one whose command you cleared), a name that is not one,
-  two steps of one name, or a Prompt above the Script in a job of at most one script, prompt and
-  handoff with no name, which runs its script first whatever the order (*a job with one Script
-  and one Prompt runs the Script first: keep the Script above the Prompt, or add or name a step to
-  run them in the order shown*). To run a prompt before a script (a prompt that writes a report,
-  then a script that posts it), **name** either step: a job with a named step runs its steps in
-  the order shown. The parser's warnings show under the steps, such as *steps now run in the
-  order written: move ## Script above ## Prompt, or name a step to run them as written*, and so
-  does *Saving runs this job as steps, in the order shown: {out}, {prev} and step names in
-  prompts become paths* when your changes make a job as jobs were before steps (script, prompt,
-  handoff whatever the order; prompts get only `{script_output}`) one of steps: a name, or a
-  step past one script, prompt and handoff.
-- **Run History** (when editing a job) lists its last 30 runs (`job_runs`): when it ran, its status, duration, cost and turns, its headline and anything that needs you, with **Open summary** and **Refresh**. **Open summary** closes the sheet and opens that run's `summary.md` in the editor; with unsaved changes in the form it asks first, as **Open in Editor** does. Tab into an **Advanced** field below the fold scrolls the form to it.
-- **Preview note** in the header toggles the live read-only Markdown preview on the right (hidden
-  by default so the form and prompt have the full width).
-- **Open in Editor** (when editing an existing job) closes the sheet and opens the job's note in an
-  editor tab (asking first if you have unsaved edits in the sheet).
-- **Edit as note** turns the sheet into the note's text (for Edit job: the whole note, its
-  `## Recent runs` too) to edit by hand; **Back to form** reads it into the form again, and stays
-  on the text while it cannot.
+  **Handoff**'s text. Use **+ Script**, **+ Prompt**, **+ Follow-up** and
+  **+ Handoff** to add steps. A new job starts with one Prompt. Keep a Handoff last.
+  A script and prompt without names run script first; name a step to run them in another order.
+- **Preview note** checks the fields and shows the Markdown that the form generates. For an
+  existing job, **Edit note** in the job details opens the full note in an editor tab instead.
+  The **Runs** tab in All jobs shows run history.
 - **Create** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
   form shows, the title and the steps, and of those only what you changed (other settings, such
   as `run_agent`, any text of yours outside the steps, and `## Recent runs` stay as they are, in
@@ -3682,19 +3669,13 @@ definition: the form only writes it.
   were before steps, lists them in the order they run (script, prompt, handoff), may not be put
   in another order while no step is named (it would not run in it), and is saved as it is
   written until you add or name a step (then they are written in the list's order, the order
-  they then run in). A note the list cannot hold opens as a note, saying why: two `## Handoff` sections, or
+  they then run in). Use **Edit note** for a note the form cannot represent: two `## Handoff` sections, or
   both a `## Script` and a `## Check` (the form could not tell which one you mean), a
   `## Recent runs` between two steps, or more than 12 steps. A `summary:` of its own stays too;
   one that was the title follows the name. When a run or another editor changed the note while the sheet was open, Save is refused:
-  the sheet keeps what you typed and says so, and **Reload** reads the note again (after asking
-  "Discard unsaved changes and reload from disk?" when you changed something). Both say what is wrong
-  instead when the note would not be a valid job. **Cancel** (Esc) changes nothing; after a
-  change, Esc or Cancel opens an inline "Discard unsaved changes?" prompt with **Keep editing**
-  (`Esc`, so a repeated Esc never throws away your edits) and **Discard** (`Enter`). ⌘↩ is Create or
-  Save; Tab moves between the fields. While the sheet is open it keeps the keyboard: the app's
-  shortcuts, the menu bar's actions and dropped files wait until it closes, and Quit with
-  changes in it opens the discard prompt first.
-- **Open note** still opens the note in an editor tab, to edit by hand.
+  the sheet keeps your draft and says why. Copy any changes you want to keep before closing
+  and reopening the form to see the latest revision. **Cancel** (Esc) discards the draft.
+  **⌘S** creates or saves the job.
 
 ### A job is a note
 
@@ -5060,6 +5041,10 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Refresh settings files |  | read the settings files again and open the Settings page |
 | Show jobs |  | the Jobs tab |
 | New job |  | the job sheet: a form that writes a job note |
+| Answer open action item | | open the current agent’s question or queued answer |
+| Atlas Inbox: turn on selected | A | approve the card opened with **Review change** |
+| Atlas Inbox: dismiss | D | dismiss the reviewed card and remember the decision |
+| Atlas Inbox: not now | X | dismiss the reviewed card just this once |
 | Set up Deckhand… |  | the first-run sheet (coding agents, main folder, chats, summary) |
 | Main folder… |  | pick the main folder |
 | Edit chat instructions |  | the chats folder's AGENTS.md |

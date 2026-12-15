@@ -201,6 +201,11 @@ w11_effects_known :: proc(t: ^testing.T, h: ^Host, cmds: map[string][]string) ->
 		rest := e.json[j + len(`"action":"`):]
 		action := rest[:strings.index_byte(rest, '"')]
 		if action == "set_focus" do continue // a window action
+		if action == "job_schedule" || action == "job_form_save" {
+			testing.expectf(t, strings.contains(e.json, `"kind":"native"`), "local form operation: %s", e.json)
+			n += 1
+			continue
+		}
 		spec, known := cmds[action]
 		testing.expectf(t, known, "%s is a core command", action)
 		a := strings.index(e.json, `"args":{`)
@@ -288,6 +293,10 @@ w11_atlas_sections :: proc(t: ^testing.T) {
 		testing.expectf(t, w11_in(tr, card, "approve") == 0 && w11_in(tr, card, "preview") != 0, "%s: review before approval", id)
 		w11_tap(t, &h, D, card, "preview")
 		testing.expect(t, w11_in(tr, card, "approve") != 0 && w11_in(tr, card, "defer") != 0, "expanded triage")
+		for pair in ([][2]string{{"approve", "a"}, {"dismiss", "d"}, {"defer", "x"}}) {
+			n := tr.nodes[w11_in(tr, card, pair[0])]
+			testing.expect_value(t, uiir.SHORTCUT_NAMES[n.focus.shortcut], pair[1])
+		}
 	}
 	for id in ([]string{"p3", "p5"}) {
 		card := fmt.tprintf("card:%s", id)
@@ -484,8 +493,8 @@ w11_jobs :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, "form", "prompt", "change", `{"value":"Run the linter"}`)
 	w11_tap(t, &h, D, "form", "for:1")
 	w11_tap(t, &h, D, "form", "create")
-	w11_sent(t, &h, "job_create", `"name":"Lint"`, `"schedule":"daily 08:00"`, `"prompt":"Run the linter"`, `"project_id":1`)
-	testing.expect(t, !strings.contains(w11_effect(&h, "job_create"), "for_project"), "a workspace by its id, never its label (two may share a name)")
+	w11_sent(t, &h, "job_form_save", `"name":"Lint"`, `"schedule":"daily 08:00"`, `"text":"Run the linter"`, `"project_id":1`)
+	testing.expect(t, !strings.contains(w11_effect(&h, "job_form_save"), "for_project"), "a workspace by its id, never its label (two may share a name)")
 	w11_tap(t, &h, D, "job:nightly", "delete")
 	testing.expect(t, .Disabled in h.profiles[D].tree.nodes[w11_in(&h.profiles[D].tree, "job:nightly", "delete")].flags, "a running job is not deleted")
 	w11_tap(t, &h, D, "scope", "all")

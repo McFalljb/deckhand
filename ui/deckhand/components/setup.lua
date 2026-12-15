@@ -1,16 +1,12 @@
--- deckhand.setup: Set up Deckhand (the first run, and Deckhand › Set up Deckhand…; focus "setup",
--- placed by ui/deckhand/root.lua as a dialog). The agents found on this Mac (installed or not:
--- looked for, never run), and the main folder (sessions/, jobs/, memory/, atlas/ and chats/ live
--- there): the one set, else the one found in pi's AGENTS.md or Claude Code's CLAUDE.md, else
--- typed. Finish (or Enter in the field) sets it and closes (setup_done: the window's own,
--- set_home_dir with the sheet's close: it opens by itself no more); Skip and Esc close it too
--- (setup_sheet{open = false}). Reads deck.view.window.setup (the window's, while it is open: a
--- browser never sets up this Mac) and .client.
-
-local function folder(p, st)
-	if st.typed then return st.path end
-	if p.home ~= "" then return p.home end
-	return p.suggested
+-- Local setup. Folder choices are drafts until Finish; account changes use the
+-- same explicit actions as Settings. Nothing in the checklist runs an agent.
+local picks = {main = {seq = 0}, chats = {seq = 0}}
+local function folder(p, st, key)
+	local pick = p.picks[key]
+	if pick.seq > (st[key .. "_seq"] or 0) then return pick.path end
+	if st[key] ~= nil then return st[key] end
+	if key == "chats" then return p.setup.chats or "" end
+	return p.home ~= "" and p.home or p.suggested
 end
 
 -- The OS home path isn't projected. Trust only Setup's detected suggestion for
@@ -90,33 +86,82 @@ local function checklist(p, st, busy)
 	return rows
 end
 
+local function accounts(p, st)
+	local rows = {ui.text{key = "help", "Account changes apply immediately. Adding a folder never signs you in.", tone = "muted", wrap = true}}
+	for _, h in ipairs({{"claude", "Claude Code"}, {"codex", "Codex"}, {"agy", "Antigravity"}}) do
+		local harness, agy = h[1], h[1] == "agy"
+		rows[#rows + 1] = ui.row{key = harness, align = "center",
+			ui.text{key = "name", h[2], weight = "semibold", w = "grow"},
+			ui.button{key = "add:" .. harness, label = "Add folder…", icon = "folder_open", fg = "hi",
+				on_press = {kind = "native", action = harness .. "_account_add"}}}
+		for _, a in ipairs(p.settings[harness .. "_accounts"] or {}) do
+			local id = harness .. ":" .. a.id
+			local function command(verb, label)
+				local kind = agy and "antigravity" or "claude"
+				local cmd = verb == "default" and "set_" .. kind .. "_account_default" or verb .. "_" .. kind .. "_account"
+				return deck.act(cmd, {account = a.id, harness = not agy and harness or nil, label = label})
+			end
+			rows[#rows + 1] = ui.column{key = "account:" .. id, gap = 4, pad = 8, bg = "rail", radius = "radius.md",
+				ui.row{key = "name", gap = 6, ui.field{key = "label", w = "grow", value = st.labels[id] or a.name, bg = "bg_field", on_change = ui.intent("label", {id = id})},
+					ui.button{key = "rename", label = "Rename", disabled = not st.labels[id], on_press = command("rename", st.labels[id] or a.name)}},
+				ui.row{key = "actions", gap = 6, wrap = true,
+					ui.button{key = "default", label = a.is_default and "Default" or "Make default", disabled = a.is_default, on_press = command("default")},
+					a.can_remove and ui.button{key = "remove", label = st.removing == id and "Confirm removal" or "Remove…",
+						on_press = st.removing == id and command("remove") or ui.intent("remove", {id = id})} or false}}
+		end
+	end
+	return ui.scroll{key = "profiles", max_h = 340, gap = 10, table.unpack(rows)}
+end
+
 local function view(p, st, compact)
 	local busy = p.run.status == "running"
-	local path = folder(p, st)
+	local path, chats = folder(p, st, "main"), folder(p, st, "chats")
+	local page, tabs = st.page or "main", {}
+	for _, t in ipairs({{"main", "Main"}, {"chats", "Chats"}, {"accounts", "Accounts"}, {"layout", "Layout"}}) do
+		tabs[#tabs + 1] = ui.tab{key = t[1], label = t[2], active = page == t[1], h = 30, pad = {0, compact and 5 or 12},
+			bg = page == t[1] and "sel" or nil, on_press = ui.intent("page", {page = t[1]})}
+	end
+	local finish = ui.intent("finish", {found = path, chats = chats, main_seq = p.picks.main.seq, chats_seq = p.picks.chats.seq})
+	local layout = {ui.text{key = "root", path, weight = "semibold", wrap = true}}
+	for _, kind in ipairs({"sessions", "jobs", "memory", "atlas", "chats"}) do
+		local override = kind == "chats" and chats or p.setup[kind] or ""
+		layout[#layout + 1] = ui.text{key = kind, "  └  " .. kind .. "/" .. (override ~= "" and "   →   " .. override or ""), wrap = true}
+	end
 	local ready = not p.web and not busy and path ~= ""
 	local options = {}
 	for _, candidate in ipairs(p.folders) do
 		if candidate ~= path then
 			options[#options + 1] = ui.menu_item{key = "path:" .. #options, label = candidate, icon = "folder", h = 28, clip = true,
-				on_press = ui.intent("path", {value = candidate})}
+				on_press = ui.intent("path", {key = "main", seq = p.picks.main.seq, value = candidate})}
 		end
 	end
 	return ui.column{key = "setup", w = compact and "grow" or 504, gap = 11, role = "region", label = "Set up Deckhand",
 		ui.text{key = "intro", "Choose where Deckhand keeps your work and check which agents are ready.", tone = "muted", wrap = true},
-		-- Layout-only containers leave folder and found directly addressable by their original paths.
-		ui.column{key = "", gap = 7, pad = 12, bg = "rail", border = "line", radius = "radius.md",
+		not p.web and ui.tabs{key = "steps", label = "Setup steps", table.unpack(tabs)} or false,
+		page == "accounts" and not p.web and accounts(p, st) or false,
+		page == "layout" and ui.column{key = "tree", pad = 12, gap = 9, bg = "rail", radius = "radius.md", table.unpack(layout)} or false,
+		page == "chats" and not p.web and ui.column{key = "location", gap = 9, pad = 12, bg = "rail", radius = "radius.md",
+			ui.text{key = "title", "Chats folder", weight = "semibold"},
+			ui.text{key = "hint", "Leave blank to use chats/ in the main folder. Existing conversations stay where they are.", wrap = true, tone = "muted"},
+			ui.field{key = "chats_path", value = chats, placeholder = path .. "/chats", bg = "bg_field", h = 32, disabled = busy,
+				on_change = ui.intent("path", {key = "chats", seq = p.picks.chats.seq})},
+			ui.row{key = "actions", gap = 8,
+				ui.button{key = "choose_chats", label = "Choose…", icon = "folder_open", disabled = busy, on_press = {kind = "native", action = "setup_pick_chats"}},
+				ui.button{key = "reset", label = "Use main folder", disabled = busy, on_press = ui.intent("path", {key = "chats", seq = p.picks.chats.seq, value = ""})}}} or false,
+		page == "main" and ui.column{key = "", gap = 7, pad = 12, bg = "rail", border = "line", radius = "radius.md",
 			ui.row{key = "", gap = 6,
 				ui.text{key = "folder_title", "Main folder", weight = "semibold", w = "grow"},
+				not p.web and ui.button{key = "choose_main", label = "Choose…", icon = "folder_open", h = 28, disabled = busy, on_press = {kind = "native", action = "setup_pick_main"}} or false,
 				#options > 0 and ui.button{key = "pick", label = st.picking and "Cancel" or "Pick…", icon = "folder_open", h = 28, fg = "hi",
 					bg = "pop", radius = "radius.md", disabled = p.web, on_press = ui.intent("pick")} or false,
 			},
 			ui.text{key = "folder_hint", "Deckhand creates folders for sessions, jobs, memory, Atlas and chats here.", tone = "muted", wrap = true},
 			ui.field{key = "folder", value = path, placeholder = "~/Notes", bg = "bg_field", w = "grow", h = 32, disabled = p.web or busy,
-				on_change = ui.intent("path"), on_submit = ui.intent("finish", {found = path})},
+				on_change = ui.intent("path", {key = "main", seq = p.picks.main.seq}), on_submit = not p.web and finish or nil},
 			st.picking and #options > 0 and ui.scroll{key = "choices", max_h = 112, ui.menu{key = "paths", table.unpack(options)}} or false,
-			(not st.typed and p.home == "" and p.why ~= "") and ui.text{key = "found", "Found: " .. p.why, tone = "secondary", wrap = true} or false,
-		},
-		p.web and ui.text{key = "web", "Set up Deckhand at the Mac it runs on", tone = "muted"} or ui.column{key = "checklist", gap = 6,
+			(path == p.suggested and p.home == "" and p.why ~= "") and ui.text{key = "found", "Found: " .. p.why, tone = "secondary", wrap = true} or false,
+		} or false,
+		p.web and ui.text{key = "web", "Set up Deckhand at the Mac it runs on", tone = "muted"} or page == "main" and ui.column{key = "checklist", gap = 6,
 			ui.row{key = "heading", align = "center",
 				ui.text{key = "agents_title", "Agents on this Mac", weight = "semibold", w = "grow"},
 				ui.button{key = "refresh", label = "Check again", h = 26, fg = "hi", disabled = busy, on_press = {kind = "native", action = "setup_refresh"}}},
@@ -124,40 +169,48 @@ local function view(p, st, compact)
 			p.run.status and ui.text{key = "run", p.run.item .. " · " .. p.run.status .. (p.run.exit and " · " .. p.run.exit or ""),
 				tone = p.run.status == "failed" and "error" or busy and "waiting" or "done", live = "polite", wrap = true} or false,
 			ui.scroll{key = "agents", max_h = compact and 196 or 244, pad = 6, bg = "rail", border = "line", radius = "radius.md", role = "list",
-				table.unpack(checklist(p, st, busy))}},
+				table.unpack(checklist(p, st, busy))}} or false,
+		p.error and ui.text{key = "error", p.error, tone = "error", wrap = true} or false,
 		ui.row{key = "buttons", gap = 6,
 			ui.button{key = "skip", label = "Skip", tone = "secondary", h = 29, disabled = busy, on_press = deck.act("setup_sheet", {open = false})},
 			ui.spacer{key = "gap", w = "grow"},
+			page ~= "layout" and not p.web and ui.button{key = "next", label = "Next", on_press = ui.intent("page", {page = page == "main" and "chats" or page == "chats" and "accounts" or "layout"})} or false,
 			-- A click right after typing uses the field's latest draft, not a stale render.
 			ui.button{key = "finish", label = "Finish", disabled = not ready, h = 32, weight = "semibold", pad = {0, 15},
 				bg = ready and "hi" or "rail", fg = ready and "text_on_accent" or "muted", radius = "radius.md",
-				on_press = ui.intent("finish", {found = p.home ~= "" and p.home or p.suggested})},
+				on_press = ready and finish or nil},
 		},
 	}
 end
 
 return ui.component{
 	id = "deckhand.setup",
-	state = {schema = 1, defaults = {path = "", typed = false}},
+	state = {schema = 2, defaults = {labels = {}}},
 	select = function(v)
 		local web = (v.client or {}).platform ~= "macos"
 		local s = not web and (v.window or {}).setup or {}
 		local folders = choices(s, (v.workspaces or {}).items or {})
-		return {folders = folders, agents = s.agents or {}, run = s.run or {}, home = s.home_dir or "", suggested = s.suggested or "", why = s.why or "", web = web}
+		local r = (v.window or {}).last_result or {}
+		if not web and r.command == "setup_pick" and r.data and picks[r.data.field] then
+			picks[r.data.field] = {path = r.data.path, seq = r.seq}
+		end
+		return {setup = s, settings = v.settings or {}, picks = picks, error = r.command == "setup_done" and not r.ok and r.error or nil,
+			folders = folders, agents = s.agents or {}, run = s.run or {}, home = s.home_dir or "", suggested = s.suggested or "", why = s.why or "", web = web}
 	end,
 	render = function(p, st) return view(p, st) end,
 	compact = function(p, st) return view(p, st, true) end,
 	intents = {
 		expand = function(st, a) st.expanded = st.expanded ~= a.id and a.id or nil end,
 		pick = function(st) st.picking = not st.picking end,
-		path = function(st, a) st.path, st.typed, st.picking = a.value or "", true, false end,
-		-- Enter in the field (its text) or Finish (the text the field last gave): the main folder set,
-		-- the sheet closed
+		page = function(st, a) st.page, st.removing = a.page, nil end,
+		label = function(st, a) st.labels[a.id] = a.value or "" end,
+		remove = function(st, a) st.removing = a.id end,
+		path = function(st, a) st[a.key], st[a.key .. "_seq"], st.picking = a.value or "", a.seq, false end,
 		finish = function(st, a)
-			if a.value ~= nil then st.path, st.typed = a.value, true end
-			local path = st.typed and st.path or (a.found or "")
+			local path = a.value or ((st.main_seq or 0) >= a.main_seq and st.main) or a.found
+			local chats = ((st.chats_seq or 0) >= a.chats_seq and st.chats) or a.chats
 			if path == "" then return end
-			deck.actions.dispatch({action = "setup_done", args = {path = path}, kind = "native"})
+			deck.actions.dispatch({action = "setup_done", args = {path = path, chats = chats}, kind = "native"})
 		end,
 	},
 }

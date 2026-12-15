@@ -7,6 +7,8 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:encoding/json"
+import jg "jsonguard"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -284,4 +286,46 @@ jobs_owners_sent :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.jobs[1].owner_name, "Other")
 	testing.expect(t, core.run_command(core.Rename_Project{project_id = 41, name = "Veg"}, {kind = .UI}).ok)
 	testing.expect_value(t, state.jobs[0].owner_name, "Veg")
+}
+
+// The Lua form edits the actual note, not the one-line jobs list preview. The
+// guarded Save must carry its original hash and leave unknown lines intact.
+@(test)
+jobs_sheet_local_form :: proc(t: ^testing.T) {
+	dir := fmt.tprintf("%s/sheet-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), time.now()._nsec)
+	os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	path := fmt.tprintf("%s/review.md", dir)
+	text := strings.concatenate({core.job_template("abc123", "Review", "manual", "One.\nTwo.", "~", "2026-11-01", "none"), "\n## Recent runs\n- kept\n"}, context.temp_allocator)
+	_ = os.write_entire_file(path, transmute([]u8)text)
+	old := state.jobs
+	defer state.jobs = old
+	state.jobs = make([dynamic]core.Job_Row, context.temp_allocator)
+	append(&state.jobs, core.Job_Row{id = "abc123", path = path})
+	b: UI_Host_Bridge
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {
+		c, ok := cmd.(core.Job_Save)
+		if !ok || c.path == "" || c.based_on == "" do return core.fail("wrong command")
+		return {ok = true, data = c.text}
+	}
+	obj :: proc(s: string) -> json.Object {
+		v, _ := jg.parse_string(s, .JSON, true, context.temp_allocator)
+		return v.(json.Object)
+	}
+	request := obj(`{"form":{"name":"New","schedule":"manual","folder":"~","access":"read","notify":"always","steps":[{"kind":1,"text":"Test"}]}}`)
+	preview := job_sheet_result(&b, "job_form_preview", request)
+	testing.expectf(t, preview.ok && strings.contains(preview.data, "## Prompt"), "new form: %s %s", preview.error, preview.data)
+	loaded := job_sheet_result(&b, "job_form_load", obj(`{"job":"abc123"}`))
+	if !testing.expectf(t, loaded.ok, "%s", loaded.error) do return
+	args := obj(loaded.data)
+	form := args["form"].(json.Object)
+	steps := form["steps"].(json.Array)
+	testing.expectf(t, (steps[0].(json.Object)["kind"].(json.Integer) or_else -1) == 1, "%s", loaded.data)
+	resize(&steps, 1)
+	form["steps"] = steps
+	form["max_turns"] = json.String("27")
+	r := job_sheet_result(&b, "job_form_save", args)
+	testing.expectf(t, r.ok && strings.contains(r.data, "max_turns: 27") && strings.contains(r.data, "One.\nTwo.") && strings.contains(r.data, "- kept"), "%s %s", r.error, r.data)
+	_ = os.write_entire_file(path, transmute([]u8)strings.concatenate({text, "- newer\n"}, context.temp_allocator))
+	testing.expect_value(t, job_sheet_result(&b, "job_form_save", args).error, core.JOB_NOTE_STALE)
 }

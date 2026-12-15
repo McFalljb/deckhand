@@ -462,8 +462,8 @@ ACTIONS := [?]Action {
 	}, detail = proc() -> string {return state.jobs_unread > 0 ? fmt.tprintf("%d unread", state.jobs_unread) : ""}},
 	{id = "job_new", label = "New job", make = proc() -> (core.Command, bool) {
 		if core.folder_of(.Jobs) == "" do return nil, false
-		return core.Set_Left_Tab{tab = .Jobs}, true // Jobs (ui/deckhand/components/jobs.lua): its New job
-	}},
+		return core.Set_Left_Tab{tab = .Jobs}, true
+	}, prepare = proc() {ui_bridge_request("job_new")}},
 	// the main folder and its subfolders (folders.odin), the first-run sheet (ui_setup.odin)
 	{id = "setup", make = proc() -> (core.Command, bool) {
 		return core.Setup_Sheet{open = true}, true
@@ -1012,6 +1012,21 @@ ACTIONS := [?]Action {
 	{id = "restart_without_mods", label = "Restart without mods", make = proc() -> (core.Command, bool) {
 		return core.Restart_Without_Mods{}, true
 	}, done = proc() -> string {return "Mods paused"}},
+	{id = "atlas_inbox_approve", label = "Atlas Inbox: turn on selected", make = proc() -> (core.Command, bool) {return inbox_command("a")}},
+	{id = "atlas_inbox_dismiss", label = "Atlas Inbox: dismiss", make = proc() -> (core.Command, bool) {return inbox_command("d")}},
+	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {return inbox_command("x")}},
+	{id = "answer_action_item", label = "Answer open action item", make = proc() -> (core.Command, bool) {
+		t := core.right_panels_tab(core.cur())
+		return nil, t != nil && t.machine == 0 && len(t.action_items) > 0
+	}, ui = proc() {
+		t := core.right_panels_tab(core.cur())
+		if t == nil do return
+		ui_bridge_request("answer_action_item", t.id, state.current_session)
+		ui_do(core.Set_Left_Tab{tab = .Sessions, keep_layout = true})
+		if !state.layout.right_open do ui_do(core.Set_Layout{right_open = true})
+	}},
+	{id = "setup_pick_main", no_palette = true, pick_folder = true, make = setup_can_pick, ui = proc() {setup_picked("main")}},
+	{id = "setup_pick_chats", no_palette = true, pick_folder = true, make = setup_can_pick, ui = proc() {setup_picked("chats")}},
 }
 
 // The tab `d` steps from the focused one, within the focused pane's strip (panes.odin).

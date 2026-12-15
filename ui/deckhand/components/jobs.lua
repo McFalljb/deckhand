@@ -129,6 +129,11 @@ local function history(p, j, web)
 			on_press = deck.act("job_open", {job = j.id, what = "report"})})
 end
 
+local function edit_form(j, web)
+	if web then return ui.text{key = "edit_hint", "Edit this job on your Mac", tone = "muted", wrap = true} end
+	return ui.button{key = "edit_form", label = "Edit job…", h = 27, fg = "hi", on_press = {kind = "native", action = "job_form_load", args = {job = j.id}}}
+end
+
 local function job_row(p, st, j, web, group, compact, selected)
 	-- running: the row's own word (State), so Run now, Stop and Delete never disagree with its badge,
 	-- whatever moment the runs list is from
@@ -175,6 +180,7 @@ local function job_row(p, st, j, web, group, compact, selected)
 			detail and j.paused and ui.button{h = 26, pad = {0, 7}, key = "resume", label = "Resume", on_press = deck.act("jobs_resume", {job = j.id})},
 			detail and not j.paused and ui.button{h = 26, pad = {0, 7}, key = "pause_one", label = "Pause", on_press = deck.act("jobs_pause", {job = j.id})},
 			detail and ui.toggle{h = 26, key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
+			detail and edit_form(j, web),
 			detail and not web and ui.button{h = 26, pad = {0, 7}, key = "edit", label = "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})},
 			ui.button{h = 26, pad = {0, 7}, key = "owner", label = detail and "Reassign owner" or "Owner…", tone = "muted", on_press = ui.intent("reassign", {id = j.id, group = group})},
 			ui.button{h = 26, pad = {0, 7}, key = "delete", label = "Delete", tone = detail and "error" or "muted", disabled = running, on_press = deck.act("job_delete", {job = j.id})}),
@@ -210,7 +216,8 @@ local function inspector(p, st, j, group)
 				ui.button{key = "run", label = j.running and "Stop" or "Run now", icon = j.running and "pause" or "play", bg = "hi", fg = "text_on_accent",
 					disabled = not j.running and p.paused, on_press = deck.act(j.running and "job_stop" or "job_run_now", {job = j.id})},
 				ui.button{key = "pause", label = j.paused and "Resume" or "Pause", on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id})}),
-			ui.tabs{key = "detail", label = "Job details", h = 34, w = 274, pad = 3, bg = "bg", table.unpack(tabs)},
+			edit_form(j, p.web),
+			ui.tabs{key = "detail", label = "Job details", h = 34, w = "100%", pad = 3, bg = "bg", table.unpack(tabs)},
 			st.detail == "Runs" and history(p, j, p.web),
 			st.detail ~= "Runs" and ui.text{key = "prompt", (j.prompt or "") ~= "" and j.prompt or "No prompt available", wrap = true, tone = "secondary"},
 			not note and (j.progress or "") ~= "" and ui.text{key = "progress", j.progress, wrap = true, fg = "hi"},
@@ -267,7 +274,7 @@ local function body(p, st, compact)
 		ui.row{key = "head", gap = 10, pad = compact and 10 or {16, 18}, align = "center", wrap = true, bg = "sel", border = "line", radius = "radius.lg",
 			ui.column{key = "hero", gap = 7, w = compact and "100%" or "74%",
 				ui.text{key = "eyebrow", scope == "project" and "THIS WORKSPACE" or "ALL MACHINES", fg = "hi", weight = "medium"},
-				ui.text{key = "title", scope == "all" and "All jobs" or title, weight = "semibold", role = "heading"},
+				ui.text{key = "title", scope == "all" and "All jobs" or title, weight = "bold", role = "heading"},
 				not compact and hint and ui.text{key = "hint", hint, tone = "secondary", wrap = true} or false,
 				ui.row{key = "metrics", gap = 12, wrap = true,
 					ui.text{key = "total", total .. " total", weight = "medium"},

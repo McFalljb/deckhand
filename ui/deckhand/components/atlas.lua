@@ -81,9 +81,9 @@ local function card(p, st, c)
 		N(ui.row, {key = "actions", gap = 5, wrap = true, role = "toolbar"},
 			not retired and ui.button{key = "preview", h = 29, pad = {0, 9}, label = open and "Hide change" or "Review change",
 				bg = open and "sel" or "hi", fg = open and "hi" or "text_on_accent", on_press = ui.intent("preview", {id = c.id})},
-			open and not retired and ui.button{key = "approve", label = "Approve", bg = "hi", fg = "text_on_accent", disabled = web, on_press = deck.act("proposal_approve", {id = c.id})},
-			ui.button{key = "dismiss", label = "Dismiss", disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id, remember = not retired})},
-			open and not retired and ui.button{key = "defer", label = "Defer", disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id})},
+			open and not retired and ui.button{key = "approve", label = web and "Approve" or "Approve · A", shortcut = not web and "a" or nil, bg = "hi", fg = "text_on_accent", disabled = web, on_press = deck.act("proposal_approve", {id = c.id})},
+			ui.button{key = "dismiss", label = open and not web and "Dismiss · D" or "Dismiss", shortcut = open and not retired and not web and "d" or nil, disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id, remember = not retired})},
+			open and not retired and ui.button{key = "defer", label = web and "Defer" or "Not now · X", shortcut = not web and "x" or nil, disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id})},
 			here_only(web)))
 end
 

@@ -142,6 +142,8 @@ UI_Host_Bridge :: struct {
 	changes_menu_session: u64,
 	changes_menu_count: Maybe(int),
 	synced_window: u64, // ui_bridge_window_gen then
+	palette_open: bool,
+	inbox_args: [3]string, // the reviewed card's bundled actions when the palette opened
 	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
 	search: UI_Bridge_Search,
 	quick: core.Quick_Open,
@@ -214,6 +216,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	core.files_undo_clear(&b.explorer_undo, "")
 	delete(b.explorer_undo.ops)
 	delete(b.result_json)
+	for args in b.inbox_args do delete(args)
 	b^ = {}
 }
 
@@ -452,6 +455,25 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 			push(b, sel, text, hash)
 		}
 		// the window's own (never the headless host's: web and phone have no window action table)
+		if opening := s.focus_widget == "palette"; opening != b.palette_open {
+			b.palette_open = opening
+			for &args in b.inbox_args {
+				delete(args)
+				args = ""
+			}
+			// Opening the palette can replace focus "atlas". Bind to the exact
+			// reviewed card from the previous frame, never an index in a new list.
+			if opening && b.has_shown && !scope.web && b.tree_state.top_modal == 0 {
+				t := &b.shown
+				for &n in t.nodes {
+					if n.kind != .Button || n.focus.shortcut == 0 || .Disabled in n.flags || !uit_trusted(t, &n) do continue
+					a := t.actions[n.events[.Press]]
+					for key, i in INBOX_KEYS do if key == uiir.SHORTCUT_NAMES[n.focus.shortcut] && uiir.str_get(t, a.id) == INBOX_COMMANDS[i] {
+						b.inbox_args[i] = strings.clone(uiir.str_get(t, a.args_json), b.pending.allocator)
+					}
+				}
+			}
+		}
 		actions := ui_bridge_actions_json(s)
 		push(b, "actions", actions, core.ui_view_hash(actions))
 		if !scope.web {
@@ -483,6 +505,32 @@ ui_bridge_requested: struct {id: string, serial, tab, target: u64}
 ui_bridge_request :: proc(id: string, tab: u64 = 0, target: u64 = 0) {
 	ui_bridge_window_gen += 1
 	ui_bridge_requested = {id, ui_bridge_window_gen, tab, target}
+}
+
+INBOX_KEYS :: [?]string{"a", "d", "x"}
+INBOX_COMMANDS := [?]string{"proposal_approve", "proposal_dismiss", "proposal_dismiss"}
+
+inbox_command :: proc(key: string) -> (core.Command, bool) {
+	b := ui_bridge_live
+	if b == nil || !b.palette_open do return nil, false
+	for k, i in INBOX_KEYS do if k == key && b.inbox_args[i] != "" {
+		cmd, why := ui_bridge_command(INBOX_COMMANDS[i], b.inbox_args[i], "", .Press)
+		return cmd, why == ""
+	}
+	return nil, false
+}
+
+setup_can_pick :: proc() -> (core.Command, bool) {
+	return nil, ui_bridge_live != nil && state.focus_widget == "setup" && !core.harness_run_holds_sheet()
+}
+
+setup_picked :: proc(kind: string) {
+	if action_folder == "" do return
+	out := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&out, `{{"field":"%s","path":`, kind)
+	core.json_quote(&out, action_folder)
+	strings.write_byte(&out, '}')
+	ui_bridge_result(ui_bridge_live, "setup_pick", {ok = true, data = strings.to_string(out)})
 }
 
 // The Atlas section an Atlas action asked for (atlas_tab_*): deckhand.atlas opens on it once
@@ -529,6 +577,28 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 	if ui_bridge_requested.id != "" {
 		fmt.sbprintf(&b, `,"request":{{"id":"%s","serial":%d,"tab":%d,"target":%d}}`, ui_bridge_requested.id, ui_bridge_requested.serial, ui_bridge_requested.tab, ui_bridge_requested.target)
 	}
+	// A queued reply is the user's own text. Keep it in the bundled window
+	// selector, not the agents list shared with overrides, mods and browsers.
+	strings.write_string(&b, `,"queued_answers":{`)
+	has_reply := false
+	for &session in s.open_sessions do if session.id == s.current_session && session.machine == 0 {
+		for &tab in session.tabs do if tab.machine == 0 {
+			for &q in tab.action_items do if q.status == .Answered_Pending {
+				if has_reply do strings.write_byte(&b, ',')
+				has_reply = true
+				core.json_quote(&b, fmt.tprintf("%d:%s:%d", tab.id, q.id, q.rev))
+				strings.write_string(&b, `:{"text":`)
+				core.json_quote(&b, q.answer_text)
+				strings.write_string(&b, `,"selected":[`)
+				for idx, j in q.answer_selected {
+					if j > 0 do strings.write_byte(&b, ',')
+					fmt.sbprintf(&b, "%d", idx)
+				}
+				strings.write_string(&b, "]}")
+			}
+		}
+	}
+	strings.write_byte(&b, '}')
 	// Explanations can include text supplied by terminal programs. Only the
 	// bundled local desk can read them, never a web client or an edited copy.
 	if s == state {
@@ -644,7 +714,11 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 		if s.focus_widget == "setup" {
 			found, why := core.setup_detect()
 			field(&b, `,"home_dir":`, s.settings.home_dir)
-			field(&b, `,"suggested":`, found)
+			field(&b, `,"chats":`, s.settings.folders[.Chats])
+			for k in core.Folder_Kind do if k != .Chats && s.settings.folders[k] != "" {
+				field(&b, fmt.tprintf(`,"%s":`, core.enum_wire_name(k)), s.settings.folders[k])
+			}
+			field(&b, `,"suggested":`, found != "" ? found : "~/Deckhand")
 			field(&b, `,"why":`, why)
 			if run := core.harness_run_now(); run.status != .None {
 				field(&b, `,"run":{"item":`, run.item)
@@ -1258,6 +1332,10 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		if !valid || page < 0 || page > core.FILES_ROWS_MAX do return "invalid page"
 		b.explorer_page = int(page)
 		ui_bridge_window_gen += 1
+	case "job_form_load", "job_form_save", "job_form_preview", "job_schedule":
+		if b.cfg.platform != "macos" || (state.layout.left_tab != .Jobs && state.layout.left_tab != .All_Jobs) do return "not the local Jobs page"
+		o, _ := args.(json.Object)
+		ui_bridge_result(b, id, job_sheet_result(b, id, o))
 	case "settings_files":
 		if b.cfg.platform != "macos" || (!core.settings_focus(state.focus_widget) && state.focus_widget != "shortcuts") do return "not the local Settings window"
 		o, _ := args.(json.Object)
@@ -1358,13 +1436,23 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		clipboard_set(it.command)
 		toast_show("Command copied")
 	case "setup_done":
+		if b.cfg.platform != "macos" || state.focus_widget != "setup" do return "not the local setup sheet"
 		if core.harness_run_holds_sheet() do return "an install is running"
 		// Set up Deckhand's Finish (deckhand.setup): the main folder, and the sheet closed when it
 		// is set (set_home_dir's UI-only setup: never a field a dispatch's JSON may carry)
 		o, _ := args.(json.Object)
 		path, _ := o["path"].(json.String)
 		if path == "" do return "no folder"
-		if res := ui_bridge_run(b, core.Set_Home_Dir{path = string(path), setup = true}); !res.ok do return res.error
+		if chats, ok := o["chats"].(json.String); ok && string(chats) != state.settings.folders[.Chats] {
+			if res := ui_bridge_run(b, core.Set_Folder{kind = .Chats, path = string(chats)}); !res.ok {
+				ui_bridge_result(b, id, res)
+				return res.error
+			}
+		}
+		if res := ui_bridge_run(b, core.Set_Home_Dir{path = string(path), create = path == "~/Deckhand", setup = true}); !res.ok {
+			ui_bridge_result(b, id, res)
+			return res.error
+		}
 	case:
 		// a window action (actions.odin: Settings' "Open…" rows, the palette's actions), run as the
 		// user's click on it; the caller is bundled (ui_bridge_effects refuses any other)
@@ -1372,6 +1460,82 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		ui_bridge_action_run(id)
 	}
 	return ""
+}
+
+// Only the bundled local sheet gets a full form, on demand. The jobs selector
+// intentionally has a shortened, redacted prompt and is never a save source.
+job_sheet_result :: proc(b: ^UI_Host_Bridge, action: string, args: json.Object) -> core.Result {
+	if action == "job_schedule" {
+		schedule := string(args["schedule"].(json.String) or_else "")
+		line, ok := sched_next_text(schedule)
+		data, _ := json.marshal(struct {schedule, line: string}{schedule, line}, allocator = context.temp_allocator)
+		return {ok = ok, data = string(data)}
+	}
+	job := string(args["job"].(json.String) or_else "")
+	path, base, hash := "", "", ""
+	if job != "" {
+		for &row in state.jobs do if row.id == job && row.machine == 0 do path = row.path
+		if path == "" do return core.fail("No such local job")
+		bytes, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil || len(bytes) > core.JOB_NOTE_MAX do return core.fail("Cannot read this job note")
+		base, hash = string(bytes), core.job_note_hash(string(bytes))
+		if action == "job_form_load" {
+			form, why := job_form_from_note(base)
+			if why != "" do return core.fail(fmt.tprintf("%s: use Edit note", why))
+			form = core.job_form_steps(form, base)
+			for step in form.steps[:form.n_steps] do if len(step.text) > uiir.MAX_TEXT do return core.fail("This step is too long for the form. Use Edit note.")
+			// The list is authoritative, not the legacy duplicate prompt fields.
+			form.prompt, form.check, form.handoff = "", "", ""
+			data, merr := json.marshal(struct {job, based_on: string, form: Job_Form}{job, hash, form}, allocator = context.temp_allocator)
+			if merr != nil do return core.fail("Cannot open this job as a form")
+			return {ok = true, data = string(data)}
+		}
+		if string(args["based_on"].(json.String) or_else "") != hash do return core.fail(core.JOB_NOTE_STALE)
+	}
+	o, valid := args["form"].(json.Object)
+	if !valid do return core.fail("Missing job form")
+	steps, has := o["steps"].(json.Array)
+	if !has || len(steps) == 0 || len(steps) > core.JOB_STEPS_MAX do return core.fail("A job needs 1 to 12 steps")
+	data, merr := json.marshal(o, allocator = context.temp_allocator)
+	f: Job_Form
+	if merr != nil do return core.fail("Cannot read this form")
+	if ok, why := core.atlas_wire_decode(string(data), &f); !ok do return core.fail(why)
+	f.stepped, f.n_steps = true, len(steps)
+	for step in f.steps[:f.n_steps] {
+		if step.kind > .Handoff || step.from < 0 || step.from > core.JOB_STEPS_MAX do return core.fail("Invalid step")
+	}
+	if project := args["project_id"].(json.Integer) or_else 0; project > 0 {
+		owner, ok := core.owner_project_value(u64(project))
+		if !ok do return core.fail("No such project")
+		f.for_project = owner
+	}
+	if f.folder == "" {
+		_, folder, err := core.job_owner_for_create(f.for_project)
+		if err != "" do return core.fail(err)
+		f.folder = folder != "" ? folder : "~"
+	}
+	text, why := "", ""
+	if path != "" {
+		text, why = job_note_apply_form(base, f)
+	} else {
+		id, date := core.job_new_id_date()
+		f.disabled = false
+		text, why = job_form_new_note(f, id, date)
+	}
+	if why != "" do return core.fail(why)
+	if action == "job_form_preview" {
+		if len(text) > uiir.MAX_TEXT do return core.fail("This note is too long for a preview")
+		if d := core.job_parse(text, path != "" ? path : "/new.md", context.temp_allocator); d.err != "" do return core.fail(d.err)
+		out := strings.builder_make(context.temp_allocator)
+		strings.write_string(&out, `{"note":`)
+		core.json_quote(&out, text)
+		strings.write_byte(&out, '}')
+		return {ok = true, data = strings.to_string(out)}
+	}
+	cmd := core.Job_Save{path = path, based_on = hash, text = text}
+	r := ui_bridge_run(b, cmd)
+	if r.ok && core.replica_process && b == ui_bridge_live do core.ui_control_plane_note(cmd, r)
+	return r
 }
 
 // A bundled Settings click, never a selector read. Only metadata goes to Lua;
@@ -2168,6 +2332,9 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	case .F2: if mods == 0 do key = "f2"
 	case .BACKSPACE: if mods == sapp.MODIFIER_SUPER do key = "cmd+backspace"
 	case .Z: if mods == sapp.MODIFIER_SUPER do key = "cmd+z"
+	case .A, .D, .X:
+		if mods != 0 || e.key_repeat || !ui_bridge_atlas_up() do return false
+		key = e.key_code == .A ? "a" : e.key_code == .D ? "d" : "x"
 	case .J, .K:
 		if mods != 0 do return false
 		tab := ui_bridge_key_tab()

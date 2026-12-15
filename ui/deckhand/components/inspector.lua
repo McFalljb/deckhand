@@ -15,12 +15,12 @@ local SECTIONS = {questions = "Action items", todos = "Todos", crew = "Crew", sh
 local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo = "todos", shells = "shells", background = "shells"}
 local TONE = {accent = "accent", muted = "muted", dim = "muted", warning = "waiting", success = "done", error = "error"}
 
-local function fold(st, id, kids, extra)
-	local folded = st.folded[id] == true
+local function fold(st, id, kids, extra, request)
+	local folded = st.folded[id] == true and not request
 	return ui.column{key = "section:" .. id, gap = 3, pad = {4, 0, 0, 0}, role = "region",
 		ui.row{key = "head", align = "center", gap = 6, h = 32,
 			ui.button{key = "fold", icon = folded and "chevron_right" or "chevron_down", label = SECTIONS[id],
-				w = "grow", weight = "semibold", pad = {0, 2}, on_press = ui.intent("fold", {id = id})},
+				w = "grow", weight = "semibold", pad = {0, 2}, on_press = ui.intent("fold", {id = id, request = request})},
 			extra or false,
 		},
 		(not folded) and ui.column{key = "body", gap = 5, pad = {0, 2, 6, 2}, table.unpack(kids)} or false,
@@ -295,6 +295,8 @@ local function job_details(p)
 			j.paused and ui.button{key = "resume", label = "Resume", on_press = deck.act("jobs_resume", args)}
 				or ui.button{key = "pause", label = "Pause", on_press = deck.act("jobs_pause", args)}},
 		ui.row{key = "manage", gap = 5, wrap = true,
+			p.web and ui.text{key = "edit_hint", "Edit this job on your Mac", tone = "muted", wrap = true} or
+				ui.button{key = "edit_form", label = "Edit job…", fg = "hi", on_press = {kind = "native", action = "job_form_load", args = args}},
 			not p.web and ui.button{key = "edit", label = "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
 			ui.button{key = "delete", label = "Delete", tone = "error", disabled = j.running, on_press = deck.act("job_delete", args)}},
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"} or false,
@@ -350,7 +352,8 @@ end
 local function sections(p, st, s, counts, compact)
 	if p.mode == "jobs" then return {job_details(p)} end
 	if p.mode == "files" or p.mode == "tools" then return {workspace_details(p)} end
-	if st.section ~= "" and st.session == p.session and s[st.section] then
+	local request = p.answer and p.answer ~= st.seen_answer and p.answer
+	if not request and st.section ~= "" and st.session == p.session and s[st.section] then
 		return {ui.column{key = "drill", gap = 8, pad = {10, 0},
 			ui.button{key = "back", label = "← Back", fg = "hi", on_press = ui.intent("drill", {})},
 			ui.text{key = "title", SECTIONS[st.section], weight = "semibold"},
@@ -372,7 +375,7 @@ local function sections(p, st, s, counts, compact)
 				on_press = {kind = "native", action = "atlas_tab_inbox", args = {}}} or false}
 	end
 	local function add(id, list, extra)
-		if #list > 0 then kids[#kids + 1] = fold(st, id, list, extra) end
+		if #list > 0 then kids[#kids + 1] = fold(st, id, list, extra, id == "questions" and request or nil) end
 	end
 	local crew = {}
 	if counts.waiting > 0 then crew[#crew + 1] = counts.waiting .. " waiting" end
@@ -406,6 +409,7 @@ local function usage(p, st)
 	}
 end
 
+local answer_request
 local function pick(v)
 	local a, n, ag, st, us, tl = v.attention or {}, v.notifications or {}, v.agents or {}, v.status or {}, v.usage or {}, v.tools or {}
 	local web = (v.client or {}).platform == "web"
@@ -454,7 +458,9 @@ local function pick(v)
 		if job and (job.machine or 0) ~= 0 then host = "Machine " .. job.machine end
 	end
 	local titles = {jobs = "Job details", atlas = "Atlas status", files = "Document", tools = "Workspace details"}
-	return {mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
+	local r = (v.window or {}).request or {}
+	answer_request = r.id == "answer_action_item" and r.target == cur and r.serial or nil
+	return {answer = answer_request, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
 		agents = agents, usage = us.items or {}, usage_folded = us.folded, project = project, tools_on = on, web = web}
@@ -505,9 +511,15 @@ return ui.component{
 	end,
 	intents = {
 		completed = function(st, a) st.completed = st.completed ~= a.session and a.session or nil end,
-		fold = function(st, a) st.folded[a.id] = not st.folded[a.id] end,
+		fold = function(st, a)
+			if a.request then st.seen_answer, st.section = a.request, "" end
+			st.folded[a.id] = a.request ~= nil or not st.folded[a.id]
+		end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
-		drill = function(st, a) st.section, st.row, st.session = a.section or "", a.row or "", a.session or 0 end,
+		drill = function(st, a)
+			st.seen_answer = answer_request
+			st.section, st.row, st.session = a.section or "", a.row or "", a.session or 0
+		end,
 		size = function(st, a) if a.size == "collapsed" or a.size == "peek" or a.size == "expanded" then st.size = a.size end end,
 	},
 }

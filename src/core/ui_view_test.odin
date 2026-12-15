@@ -1684,3 +1684,102 @@ ui_attention_cycle :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A revision alone is not a selector input. Exercise in-place edits (including
+// same-size strings and lists), both directions across the path boundary, and
+// the transition from an eligible snapshot to a volatile one and back.
+@(test)
+ui_view_cache_twin :: proc(t: ^testing.T) {
+	a := context.temp_allocator
+	s := uvt_state()
+	s.machines = nil
+	s.selected_project = 1
+	o := &s.open_sessions[0]
+	o.tabs[0].panels, o.tabs[0].action_items = {}, {}
+	o.active_tab = 100
+	o.panes = make([dynamic]Pane, a)
+	append(&o.panes, Pane{id = 1, active = 100})
+	o.nodes = make([dynamic]Layout_Node, a)
+	append(&o.nodes, Layout_Node{ratio = 0.5, a = 1, b = 2}, Layout_Node{leaf = true, pane = 1}, Layout_Node{leaf = true, pane = 2})
+	s.notices.items = make([dynamic]Notice, a)
+	append(&s.notices.items, Notice{id = 1, title = "a"})
+	s.live.web.devices = uvt_slice([]Web_Device_Live{{name = "phone"}})
+	append(&s.projects, Project{id = 3, group = .Chats, cwd = "/chat"})
+	s.chats = make([dynamic]Session, a)
+	for i in 0 ..< 300 do append(&s.chats, Session{id = fmt.tprintf("chat-%d", i), title = fmt.tprintf("Conversation %d", i)})
+	s.sessions = make([dynamic]Session, a)
+	append(&s.sessions, Session{id = "one", title = "left"})
+	s.claude_disk = make([dynamic]Claude_Disk, a)
+	append(&s.claude_disk, Claude_Disk{listed = true, id = "two"})
+	s.claude_history = make([dynamic]Claude_Record, a)
+	append(&s.claude_history, Claude_Record{id = "three", project = s.projects[0].cwd})
+	s.sidebar.pinned_sessions, s.sidebar.hidden_sessions = make([dynamic]string, a), make([dynamic]string, a)
+	c: Ui_View_Cache
+	defer ui_view_cache_free(&c)
+	cp: Ui_Control_Plane
+	scope := Ui_View_Scope{cache = &c}
+	selectors := []string{"sessions", "workspaces", "agents", "panes", "notifications", "navigation"}
+	prior := make(map[string]u64, a)
+	for sel in selectors {
+		_, prior[sel] = ui_view_json(&s, sel, scope, &cp)
+	}
+	start := thread_cpu_now()
+	for _ in 0 ..< 100 {
+		s.version += 1
+		for sel in selectors do ui_view_json(&s, sel, scope, &cp)
+	}
+	perf_expect(t, "100 unrelated revisions of 300 chats", thread_cpu_since(start), 12*time.Millisecond)
+	for step in 0 ..= 37 {
+		target := "sessions"
+		switch step {
+		case 0: s.chats[299].title = "Conversation 999"
+		case 1: s.chats[0].path = "/chat/first"
+		case 2: s.sessions[0].title = "east"
+		case 3: s.selected_project = 2
+		case 4: s.claude_disk[0].listed = false
+		case 5: s.claude_history[0].title = "renamed"
+		case 6: append(&s.sidebar.pinned_sessions, "chat-0")
+		case 7: append(&s.sidebar.hidden_sessions, "chat-0")
+		case 8: o.pi_session_id = "chat-0"
+		case 9: o.tabs[3].kind = Claude_Tab{session_id = "chat-1"}
+		case 10: s.sidebar.filter = "term"
+		case 11: s.sidebar.only_running = true
+		case 12: s.settings.agent_name = "Guide"
+		case 13: o.shown_at = 1_000_000_000
+		case 14: o.active_tab = 101
+		case 15: o.tabs[0].unseen = true
+		case 16: s.current_session = 0
+		case 17: s.home_open = true
+		case 18: target = "workspaces"; s.projects[0].name = "name"
+		case 19: target = "workspaces"; s.projects[0].missing = true
+		case 20: target = "workspaces"; s.live.machine = "host"
+		case 21: target = "workspaces"; s.sidebar.pinned_projects[0] = s.projects[1].cwd
+		case 22: target = "panes"; o.focused_pane = 1
+		case 23: target = "panes"; o.panes[0].active = 102
+		case 24: target = "panes"; o.nodes[0].ratio = 0.6
+		case 25: target = "agents"; o.tabs[0].kind = Pi_Tab{model = "other"}
+		case 26: target = "agents"; o.tabs[0].waiting = true
+		case 27: target = "agents"; cp.grants_error = "unavailable"
+		case 28: target = "agents"; cp = uvt_cp()
+		case 29: target = "agents"; cp = {}
+		case 30: target = "notifications"; s.notices.items[0].read = true
+		case 31: target = "notifications"; s.live.web.devices[0].linked = true
+		case 32: target = "navigation"; s.focus_widget = "palette:open_file"
+		case 33: target = "navigation"; s.layout.left_open = true
+		case 34: target = "navigation"; s.layout.left_tab = .Docks
+		case 35: scope.web = true
+		case 36: scope.web, scope.hub = false, true
+		case 37: scope.hub = false
+		}
+		s.version += 1
+		for sel in selectors {
+			ref := scope
+			ref.cache = nil
+			want, wh := ui_view_json(&s, sel, ref, &cp)
+			got, gh := ui_view_json(&s, sel, scope, &cp)
+			testing.expectf(t, got == want && gh == wh, "edit %d (%s): %s differs from uncached", step, target, sel)
+			if sel == target do testing.expectf(t, prior[sel] != gh, "edit %d must change %s", step, sel)
+			prior[sel] = gh
+		}
+	}
+}

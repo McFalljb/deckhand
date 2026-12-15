@@ -1614,6 +1614,13 @@ ui_walk_fail :: proc(w: ^UI_Walk, line: u32, format: string, args: ..any) {
 	w.err_line = line
 }
 
+// Unit-level desktop click profile. Never read a clock or retain component names in a release VM.
+when ODIN_TEST {
+	UI_Render_Sample :: struct {calls: int, select, render, walk: time.Duration}
+	@(thread_local)
+	ui_render_samples: map[string]UI_Render_Sample
+}
+
 // Runs select(view) then render(props, st, ctx) (compact on the compact profile, when the
 // component has one) and copies the node it returns into a fragment tree (one provider, the
 // theme's tokens; ids from keys). touched: the host's view_fn records select's reads.
@@ -1627,6 +1634,10 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 	if ui_push_module(L, in_.module) != LUA_TTABLE do return {}, fmt.aprintf("no component module %q", in_.module, allocator = allocator), 0
 	spec := lua_gettop(L)
 
+	when ODIN_TEST {
+		started, selected, rendered: time.Tick
+		if ui_render_samples.allocator.procedure != nil do started = time.tick_now()
+	}
 	// select(view) -> props
 	ui_budget_start(vm, .Select)
 	if ui_field(L, spec, "select") == LUA_TFUNCTION {
@@ -1648,6 +1659,7 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 		lua_createtable(L, 0, 0)
 	}
 	props := lua_gettop(L)
+	when ODIN_TEST do if ui_render_samples.allocator.procedure != nil do selected = time.tick_now()
 
 	// render(props, st, ctx) -> node
 	fn: c.int = LUA_TNIL
@@ -1681,6 +1693,7 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 		return {}, strings.clone(ui_call_error(vm, st), allocator), 0
 	}
 
+	when ODIN_TEST do if ui_render_samples.allocator.procedure != nil do rendered = time.tick_now()
 	// the walk (protected: a Lua error while reading the table leaves the builder to free)
 	w := new(UI_Walk, context.temp_allocator)
 	w.tokens, w.file = in_.tokens, in_.file
@@ -1701,6 +1714,14 @@ ui_vm_render :: proc(vm: ^UI_VM, in_: UI_Render_In, allocator := context.allocat
 	}
 	t, berr := uiir.builder_finish(&w.b)
 	if berr != "" do return {}, fmt.aprintf("%s: %s", in_.file, berr, allocator = allocator), 0
+	when ODIN_TEST do if ui_render_samples.allocator.procedure != nil {
+		sample := ui_render_samples[in_.component]
+		sample.calls += 1
+		sample.select += time.tick_diff(started, selected)
+		sample.render += time.tick_diff(selected, rendered)
+		sample.walk += time.tick_since(rendered)
+		ui_render_samples[in_.component] = sample
+	}
 	return t, "", 0
 }
 

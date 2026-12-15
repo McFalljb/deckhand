@@ -475,11 +475,16 @@ write_diag :: proc(w: ^strings.Builder, provider, component, file: string, line:
 // escaped as the encoder does): what action args are stored and sent as, so equal args are
 // equal bytes. False when s is not JSON (or a number is not finite).
 canonical_json :: proc(s: string, allocator := context.allocator) -> (string, bool) {
-	if !ints_safe(s) do return "", false
 	arena: virtual.Arena
 	if virtual.arena_init_growing(&arena) != nil do return "", false
 	defer virtual.arena_destroy(&arena)
-	v, err := jg.parse_string(s, .JSON, true, virtual.arena_allocator(&arena))
+	return canonical_json_in(s, allocator, &arena)
+}
+
+@(private)
+canonical_json_in :: proc(s: string, allocator: runtime.Allocator, arena: ^virtual.Arena) -> (string, bool) {
+	if !ints_safe(s) do return "", false
+	v, err := jg.parse_string(s, .JSON, true, virtual.arena_allocator(arena))
 	if err != nil do return "", false
 	w := strings.builder_make(allocator)
 	if !write_value(&w, v) {

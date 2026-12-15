@@ -672,6 +672,12 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     guard ? "uit-guard" : "",
   ].filter(Boolean).join(" ");
   const style = nodeStyle(n, props.parentDir);
+  // Keep every row in the DOM and keyboard order. Fixed-height stock rows can
+  // skip offscreen layout and paint without changing scroll geometry. Never
+  // contain a floating tooltip: it must be able to leave the button's bounds.
+  if (trusted && !tips.length && n.layout.h.kind === "fixed" && n.layout.w.kind !== "fit" &&
+      ((n.kind === "menu_item" && env.tree.nodes.get(n.parent)?.key === "results") ||
+       (n.kind === "button" && /^(session|resume|open):/.test(n.key)))) style.contentVisibility = "auto";
   if (guard) for (const k of ["width", "height", "maxWidth", "maxHeight"]) delete style[k];
   const role = props.role ?? (n.sem.role ? ROLES[n.sem.role] : KIND_ROLE[n.kind]) ?? undefined;
   const attrs: Record<string, any> = {
@@ -827,7 +833,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "tree_item":
       return (
         <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), dispatch(pickSelect(n))(e))}>
-          <span class="uit-tree-label">
+          <span class="uit-tree-label" style={trusted && !desc && n.key.startsWith("path:") ? { contentVisibility: "auto" } : undefined}>
             {icon ? <UiIcon name={icon} /> : null}
             <span class="uit-label">{label}</span>
             {desc}

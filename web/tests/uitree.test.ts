@@ -1324,3 +1324,31 @@ test("reviewed Inbox shortcuts respect text input, IME, repeat and disabled acti
     assert.deepEqual(events, ["0x2", "0x3", "0x7", "0x7"]);
   });
 });
+
+test("windowed palette keeps every keyboard target and reveals the same last row", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    const rows = Array.from({ length: 60 }, (_, i) => ({
+      id: `0x${(i + 100).toString(16)}`, k: "menu_item", key: `item:${i}`, p: "0x30", t: `Item ${i}`,
+      l: { w: { k: "grow" }, h: { k: "fixed", v: 34 } },
+    }));
+    Object.assign(m.nodes[1], { k: "focus_group", c: ["0x30"] });
+    m.nodes.splice(2, 3, { id: "0x30", k: "scroll", key: "results", p: "0x10", c: rows.map((r) => r.id) }, ...rows);
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    const items = root.all("uit-k-menu_item");
+    assert.equal(items.length, rows.length);
+    const last = items.at(-1)!;
+    const reveals: unknown[] = [];
+    last.scrollIntoView = (opts?: ScrollIntoViewOptions) => reveals.push(opts);
+    assert.equal(last.style.contentVisibility, "auto");
+    items[0].focus();
+    items[0].dispatchEvent(new FakeEvent("keydown", { key: "End", bubbles: true }));
+    assert.equal(root.ownerDocument.activeElement, last);
+    assert.deepEqual(reveals, [{ block: "nearest", inline: "nearest" }]);
+    assert.deepEqual(items.map((e) => e.textContent), rows.map((r) => r.t));
+    assert.ok(items.every((e) => e.style.height === "34px"));
+  });
+});

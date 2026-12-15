@@ -22,6 +22,7 @@ package core
 // Numbers stay within ±(2^53 - 1) (times are Unix seconds): a JS client reads them exactly and
 // the hosts canonicalize the JSON (uiir.canonical_json).
 
+import "base:runtime"
 import "core:crypto"
 import "core:crypto/hash"
 import "core:crypto/hmac"
@@ -35,6 +36,7 @@ import "core:strings"
 import "core:time"
 
 Ui_View_Scope :: struct {
+	cache: ^Ui_View_Cache, // optional, per host; nil is the uncached reference
 	library: ^Ui_Library, // worker-owned snapshot, immutable once ready
 	web:      bool, // a browser's view: no absolute paths
 	hub:      bool, // another machine's core viewing this one: no paths
@@ -51,6 +53,137 @@ UI_VIEW_SELECTORS := [?]string {
 	"usage", "tools", "mods", "notifications", "attention", "client", "actions", "navigation", "library",
 }
 
+// One per host. Never retain State strings: a replica can replace them between frames.
+// The cached text is borrowed until that selector changes or the host closes.
+Ui_View_Cache :: struct {
+	sessions, history, workspaces, panes, agents, navigation, notifications: Ui_View_Entry,
+}
+
+Ui_View_Entry :: struct {
+	stamp, hash: u64,
+	text: string,
+}
+
+ui_view_cache_free :: proc(c: ^Ui_View_Cache) {
+	for e in ([]^Ui_View_Entry{&c.sessions, &c.history, &c.workspaces, &c.panes, &c.agents, &c.navigation, &c.notifications}) do delete(e.text, runtime.heap_allocator())
+	c^ = {}
+}
+
+@(private = "file")
+uv_store :: proc(e: ^Ui_View_Entry, stamp: u64, text: string) {
+	delete(e.text, runtime.heap_allocator())
+	e^ = {stamp, ui_view_hash(text), strings.clone(text, runtime.heap_allocator())}
+}
+
+// Hash fields separately (and lists with their lengths), not concatenated text or
+// raw structs containing addresses. Use the same FNV convention as the delivery hashes.
+@(private = "file")
+uv_mix :: proc(h: ^u64, values: ..u64) {
+	for v in values do h^ = (h^ ~ v) * 0x100000001b3
+}
+
+@(private = "file")
+uv_mix_list :: proc(h: ^u64, list: []string) {
+	uv_mix(h, u64(len(list)))
+	for v in list do uv_mix(h, ui_view_hash(v))
+}
+
+// Saved history is the costly part of sessions (including title redaction). Changing
+// the active tab must not redo it. Inputs: grouping, ids excluded because they are
+// open, pin/hide order, the two listings, disk supplements and saved harness records.
+@(private = "file")
+uv_history_stamp :: proc(s: ^State, seed: u64) -> u64 {
+	h := seed
+	if len(s.sessions) + len(s.claude_disk) > 0 do uv_mix(&h, s.selected_project)
+	for &p in s.projects do if p.machine == 0 do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd))
+	uv_mix_list(&h, s.sidebar.pinned_sessions[:])
+	uv_mix_list(&h, s.sidebar.hidden_sessions[:])
+	for &o in s.open_sessions {
+		if o.pi_session_id != "" do uv_mix(&h, ui_view_hash(o.pi_session_id))
+		for &t in o.tabs do if ct, ok := t.kind.(Claude_Tab); ok && ct.session_id != "" do uv_mix(&h, ui_view_hash(ct.session_id))
+	}
+	for list in ([][]Session{s.sessions[:], s.chats[:]}) {
+		uv_mix(&h, u64(len(list)))
+		for &x in list do uv_mix(&h, ui_view_hash(x.id), ui_view_hash(x.title), ui_view_hash(x.untitled), ui_view_hash(x.path), ui_view_hash(x.when_), u64(x.harness), u64(session_harness(x)), u64(x.gone), u64(time.to_unix_seconds(x.modified)))
+	}
+	for list in ([][]Claude_Disk{s.claude_disk[:], s.claude_disk_chats[:]}) {
+		uv_mix(&h, u64(len(list)))
+		for &d in list do uv_mix(&h, u64(d.listed), ui_view_hash(d.id), ui_view_hash(d.title), ui_view_hash(d.path), u64(d.harness), u64(d.gone), u64(time.to_unix_seconds(d.modified)))
+	}
+	for &r in s.claude_history do uv_mix(&h, ui_view_hash(r.project), ui_view_hash(r.id), ui_view_hash(r.title), ui_view_hash(r.transcript), u64(r.used), u64(r.harness))
+	return h
+}
+
+// Only opt in when all inputs are known. In particular, tabs, settings, attention,
+// the live explorer and control-plane views also consult independently moving stores.
+@(private = "file")
+uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Control_Plane, current: u64) -> (entry: ^Ui_View_Entry, stamp, history: u64) {
+	c := scope.cache
+	if c == nil do return
+	h := u64(0xcbf29ce484222325)
+	uv_mix(&h, u64(scope.web), u64(scope.hub), u64(s == &state))
+	switch selector {
+	case "navigation":
+		uv_mix(&h, ui_view_hash(s.focus_widget), u64(s.layout.left_tab), u64(s.layout.left_open), u64(s.home_open))
+		return &c.navigation, h, 0
+	case "notifications":
+		for &n in s.notices.items do uv_mix(&h, n.id, u64(n.kind), ui_view_hash(n.title), ui_view_hash(n.place), u64(n.read), n.session, n.tab_id, ui_view_hash(n.job_id), n.machine, u64(time.to_unix_seconds(n.at)))
+		uv_mix(&h, u64(s.live.web.listening), u64(len(s.live.web.devices)))
+		for &d in s.live.web.devices do uv_mix(&h, u64(d.linked), ui_view_hash(d.name))
+		return &c.notifications, h, 0
+	case "workspaces":
+		// The picker also reads sidebar rankings; folder handles, machines and
+		// docks have their own lifetimes. Only memoize the plain project list.
+		if len(s.files.recent_folders) + len(s.machines) + len(s.dry_docks) + len(s.dock_recipes) > 0 || ui_focus_widget(s.focus_widget) == "picker" do return
+		host := s.live.machine
+		if host == "" && s == &state && !scope.hub do host = machine_here_name(cached_only = true)
+		uv_mix(&h, s.selected_project, u64(s.layout.left_tab == .Docks), ui_view_hash(host), u64(s.sidebar.sort[.Projects]))
+		uv_mix_list(&h, s.sidebar.pinned_projects[:])
+		uv_mix_list(&h, s.sidebar.hidden_projects[:])
+		for &p in s.projects do uv_mix(&h, p.id, u64(p.group), ui_view_hash(p.cwd), ui_view_hash(p.label), ui_view_hash(p.name), p.machine, u64(p.missing), u64(p.repo))
+		return &c.workspaces, h, 0
+	case "panes":
+		// Session visibility, focused/zoomed panes, active kinds and split geometry.
+		for &o in s.open_sessions {
+			uv_mix(&h, o.id, u64(files_ad_hoc(&o)), o.focused_pane, o.zoomed_pane, ui_view_hash(uv_tab_kind_of(&o, o.active_tab)), u64(o.root), u64(len(o.panes)), u64(len(o.nodes)))
+			for &p in o.panes do uv_mix(&h, p.id, p.active, ui_view_hash(uv_tab_kind_of(&o, p.active)), u64(p.slot))
+			for &n in o.nodes do uv_mix(&h, u64(n.leaf), n.pane, n.id, u64(n.dir), u64(transmute(u32)n.ratio), u64(n.a), u64(n.b))
+		}
+		return &c.panes, h, 0
+	case "agents":
+		// Side-channel panels, questions and grants can change independently.
+		if len(cp.groups) + len(cp.grants) > 0 do return
+		uv_mix_list(&h, cp.propose_only)
+		uv_mix(&h, ui_view_hash(cp.grants_error))
+		for &o in s.open_sessions do for &t in o.tabs {
+			kind := tab_kind_name(t.kind)
+			if kind != "pi" && kind != "claude" do continue
+			if len(t.action_items) + len(t.panels) > 0 do return
+			uv_mix(&h, o.id, t.id, ui_view_hash(kind), u64(t.agent), u64(t.status), u64(t.waiting), u64(t.question), u64(t.unseen), u64(len(t.blockers)), u64(tab_harness(t)), ui_view_hash(uv_tab_model(t)))
+		}
+		return &c.agents, h, 0
+	case "sessions":
+		history = uv_history_stamp(s, h)
+		// In addition to history: focus, filters, open-row metadata, status and
+		// rename eligibility. Re-evaluate derived status (not a State.version).
+		if s.settings.remote_machines && len(s.machines) > 0 do return // live handoff targets
+		x := &s.sidebar
+		uv_mix(&h, history, current, s.home, u64(s.layout.left_tab), u64(s.home_open), u64(ui_focus_widget(s.focus_widget) == "atlas"), ui_view_hash(s.settings.agent_name))
+		uv_mix(&h, u64(x.view), u64(x.sort[.Sessions]), u64(x.sort[.Chats]), u64(x.show_hidden), ui_view_hash(x.filter), u64(x.only_running), u64(x.only_waiting), u64(x.only_pinned))
+		for &o in s.open_sessions {
+			if files_ad_hoc(&o) do continue
+			uv_mix(&h, o.id, o.project_id, ui_view_hash(o.title), u64(o.home), u64(o.missing), o.machine, u64(o.agent), u64(open_session_harness(&o)), o.active_tab, u64(len(o.tabs)))
+			uv_mix(&h, ui_view_hash(o.pi_session_id), u64(o.shown_at), u64(session_quick_status(&o)), u64(o.origin_job != ""), ui_view_hash(o.cwd), u64(session_pi_tab(&o) != nil))
+			for &t in o.tabs {
+				v := tab_status_view(t)
+				uv_mix(&h, u64(v.dot), u64(v.state), u64(t.waiting), u64(t.unseen), u64(t.question), u64(tab_open_action_items_count(t)), u64(t.agent), u64(t.status))
+			}
+		}
+		return &c.sessions, h, history
+	}
+	return
+}
+
 // The selector's JSON and its hash (fnv1a64 of the text); "" and 0 for an unknown selector.
 // cp: the control plane's stores (ui_control_plane.odin; nil: their lists are empty). Temp allocator.
 ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Control_Plane = nil) -> (text: string, hash: u64) {
@@ -63,10 +196,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	// session were absent. Keep its tab and session IDs out of commands too.
 	current := s.current_session
 	if !paths && current != 0 && (selector == "sessions" || selector == "tabs" || selector == "status" || selector == "actions") && files_workspace(s) != "" do current = 0
+	entry, stamp, history := uv_inputs(s, selector, scope, cp, current)
+	if entry != nil && entry.hash != 0 && entry.stamp == stamp do return entry.text, entry.hash
 	switch selector {
 	case "actions":
 		if scope.web && !scope.hub && (ui_focus_widget(s.focus_widget) == "palette" || settings_focus(s.focus_widget) || s.focus_widget == "shortcuts") {
-			ui_palette_actions(&b, s, current)
+			ui_palette_actions(&b, s, current, cp.pi_extras)
 		} else do strings.write_string(&b, `{"items":[]}`)
 	case "library":
 		if scope.library != nil && !scope.hub && (ui_library_wanted(s) || ui_focus_widget(s.focus_widget) == "picker" || ui_focus_widget(s.focus_widget) == "palette") {
@@ -289,7 +424,17 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			strings.write_byte(&b, '}')
 		}
 		strings.write_byte(&b, ']')
-		uv_history(&b, s, paths)
+		if scope.cache == nil {
+			uv_history(&b, s, paths)
+		} else {
+			e := &scope.cache.history
+			if e.hash == 0 || e.stamp != history {
+				rows := strings.builder_make(context.temp_allocator)
+				uv_history(&rows, s, paths)
+				uv_store(e, history, strings.to_string(rows))
+			}
+			strings.write_string(&b, e.text)
+		}
 		strings.write_byte(&b, '}')
 	case "agents":
 		strings.write_string(&b, `{"items":[`)
@@ -864,6 +1009,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		return "", 0
 	}
 	text = strings.to_string(b)
+	if entry != nil {
+		uv_store(entry, stamp, text)
+		return entry.text, entry.hash
+	}
 	return text, ui_view_hash(text)
 }
 

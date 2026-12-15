@@ -38,7 +38,14 @@ ui_palette_repo :: proc(cs: ^Open_Session) -> bool {
 	return p != nil && p.repo
 }
 
-ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
+// Same restart predicate as reload_outdated, but against the store snapshot: never stat
+// extension folders for each running tab while opening a menu. Activation still rechecks.
+ui_palette_pi_updated :: proc(s: ^State, t: ^Tab, extras: u64) -> bool {
+	v := s.reload.pi_version
+	return (v != "" && t.reload.version != "" && t.reload.version != v) || t.reload.extras != extras || t.reload.integration_stale
+}
+
+ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current, extras: u64) {
 	strings.write_string(out, `{"allowed":{`)
 	// Commands with a dynamic argument supplied by the row.
 	for id, i in ([]string{"machine_connect", "machine_login", "machine_install", "machine_linger", "machine_open_page", "machine_remove", "add_project", "new_app_tab"}) {
@@ -238,7 +245,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
 	pi_running, pi_updated, stale, updated := false, false, false, false
 	for &os in s.open_sessions do if t := session_pi_tab(&os); t != nil && t.status == .Running {
 		pi_running = true
-		if reload_outdated(t) do pi_updated = true
+		if ui_palette_pi_updated(s, t, extras) do pi_updated = true
 	}
 	claude := running_claude()
 	for x in claude {

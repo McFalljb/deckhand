@@ -72,6 +72,7 @@ Ui_Event_Origin :: struct {
 }
 
 Ui_Supervisor :: struct {
+	views:        Ui_View_Cache,
 	library:      Ui_Library,
 	chat_timer:   Chat_Search_Timer,
 	pid:          i32,
@@ -414,7 +415,7 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 ui_supervisor_views :: proc() {
 	if ui_library_poll(&ui_sup.library) do state.version += 1
 	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
-	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
+	scope := Ui_View_Scope{cache = &ui_sup.views, web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
 	view := ui_supervisor_cp()^
 	ui_library_request(&ui_sup.library, &state, &view, true)
 	root := ui_web_files_root()
@@ -1298,6 +1299,7 @@ ui_supervisor_start :: proc() -> string {
 
 @(private = "file")
 ui_supervisor_close :: proc() {
+	ui_view_cache_free(&ui_sup.views)
 	delete(ui_sup.web_results)
 	ui_sup.web_results = nil
 	ui_sup.owner, ui_sup.web_result_seq = 0, 0

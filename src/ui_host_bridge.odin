@@ -127,6 +127,7 @@ UI_Host_Bridge :: struct {
 	has_shown:   bool,
 	shown_gen:   u64,
 	shown_rec:   bool,
+	views:       core.Ui_View_Cache,
 	view_hashes: map[string]u64, // selector -> the hash the host has
 	cfg:         UI_Bridge_Config, // strings owned
 	pkg_hash:    [32]u8,
@@ -207,6 +208,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	ui_tree_state_destroy(&b.tree_state)
 	if b.has_shown do uiir.tree_destroy(&b.shown)
 	uilua.host_destroy(&b.host)
+	core.ui_view_cache_free(&b.views)
 	for k in b.view_hashes do delete(k)
 	delete(b.view_hashes)
 	for &ev in b.pending do ui_bridge_event_free(&ev, b.pending.allocator)
@@ -475,7 +477,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	b.synced = s.version
 	b.synced_window = ui_bridge_window_gen
 	ui_bridge_sync_look(b, s)
-	scope := core.Ui_View_Scope{library = &b.library, web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
+	scope := core.Ui_View_Scope{cache = &b.views, library = &b.library, web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
 	b.host.view_rev = s.version
 	if files_only {
 		text, hash := core.ui_view_json(s, "files", scope, cp)
@@ -507,7 +509,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 				}
 			}
 		}
-		actions := ui_bridge_actions_json(s)
+		actions := ui_bridge_actions_json(s, cp != nil ? cp.pi_extras : 0)
 		push(b, "actions", actions, core.ui_view_hash(actions))
 		if !scope.web {
 			win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial)
@@ -856,19 +858,31 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 
 // deck.view.actions: the window's action table (actions.odin) for the palette (⌘K): every action
 // but a no_palette one. File and repository checks belong to activation, never the opening frame.
-ui_bridge_actions_json :: proc(s: ^core.State) -> string {
+ui_bridge_actions_json :: proc(s: ^core.State, extras: u64 = 0) -> string {
 	if core.ui_focus_widget(s.focus_widget) != "palette" do return `{"live":false,"items":[]}`
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"live":true,"items":[`)
 	n := 0
 	cs := core.cur()
+	// Capture the two orders once. The visible Bridge (including folds) owns the
+	// numbered shortcuts; session_step uses the Open section's filtered order.
+	ids := ui_bridge_sessions()
+	open := core.sidebar_open(refresh = false)
 	for &a in ACTIONS {
 		if a.no_palette do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1
 		title := action_palette_title(&a)
+		numbered := len(a.id) == 9 && strings.has_prefix(a.id, "session_") && a.id[8] >= '1' && a.id[8] <= '6'
 		ok := false
 		switch {
+		case a.id == "restart_updated_pi":
+			for &os in state.open_sessions do if t := core.session_pi_tab(&os); t != nil && t.status == .Running && core.ui_palette_pi_updated(state, t, extras) {
+				ok = true
+				break
+			}
+		case a.id == "prev_session" || a.id == "next_session": ok = len(open) > 1 || len(open) == 1 && open[0].id != state.current_session
+		case numbered: ok = ids[a.id[8]-'1'] != 0
 		case settings_file_edit(a.id): ok = cs != nil || state.home != 0
 		case a.id == "chat_instructions": ok = cs != nil
 		case a.id == "user_guide": ok = cs != nil && core.agent_guide_path() != ""
@@ -882,10 +896,14 @@ ui_bridge_actions_json :: proc(s: ^core.State) -> string {
 		strings.write_string(&b, `,"title":`)
 		core.json_quote(&b, title)
 		strings.write_string(&b, `,"detail":`)
-		core.json_quote(&b, a.detail != nil && a.id != "changes_open" ? a.detail() : "")
+		detail := ""
+		if numbered {
+			if row := core.find_session(ids[a.id[8]-'1']); row != nil do detail = core.open_session_title(row, refresh = false)
+		} else if a.detail != nil && a.id != "changes_open" do detail = a.detail()
+		core.json_quote(&b, detail)
 		strings.write_string(&b, `,"shortcut":`)
 		core.json_quote(&b, a.keys)
-		fmt.sbprintf(&b, `,"enabled":%v}`, ok)
+		strings.write_string(&b, ok ? `,"enabled":true}` : `,"enabled":false}`)
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)

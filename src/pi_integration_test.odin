@@ -460,9 +460,17 @@ pi_extension_change_offers_a_restart :: proc(t: ^testing.T) {
 	append(&s.tabs, tab)
 	append(&state.open_sessions, s)
 	t0 := &state.open_sessions[0].tabs[0]
+	palette_twin :: proc(t: ^testing.T, tab: ^core.Tab) {
+		extras: u64
+		core.pi_integration_optional(&extras)
+		testing.expect_value(t, extras, core.pi_integration_extras())
+		testing.expect_value(t, core.ui_palette_pi_updated(state, tab, extras), core.reload_outdated(tab))
+	}
+	palette_twin(t, t0)
 	testing.expect(t, !core.reload_outdated(t0) && !core.restart_bar_shows())
 	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "guard", on = false}, {kind = .UI}).ok)
 	testing.expect(t, core.reload_outdated(t0), "started with guard, which is off now")
+	palette_twin(t, t0)
 	testing.expect(t, core.restart_bar_shows())
 	msg, can := core.reload_message(true)
 	testing.expect_value(t, msg, "pi extensions changed — Restart 1 idle tab")

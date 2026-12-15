@@ -2618,3 +2618,137 @@ palette_files_visible_root :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(proof_actions_ran), 0)
 }
+
+when ODIN_TEST {
+	// Measure one in-memory state transition, not the latency of a launch or filesystem scan.
+	// Use the window's real State (actions read it) and an already completed 500-file listing.
+	@(test)
+	ui_large_desk_clicks :: proc(t: ^testing.T) {
+		if !proof_setup(t) do return
+		dir := proof_data_dir("large-desk")
+		defer proof_rm(dir)
+		root := core.fs_real(dir)
+		a := context.temp_allocator
+		old, old_lists := state^, core.fs_model.files
+		defer state^, core.fs_model.files = old, old_lists
+		core.fs_model.files = make(map[string]core.File_List, a)
+		files := make([]string, 500, a)
+		for &name, i in files do name = fmt.tprintf("module-%03d.odin", i)
+		core.fs_model.files[root] = {list = files, revision = 1}
+		s := state
+		s^ = proof_state()
+		s.pending_confirmations = {}
+		s.projects[0].cwd, s.open_sessions[1].cwd = root, root
+		for i in 2 ..= 30 do append(&s.projects, core.Project{id = u64(i), label = fmt.tprintf("Project %d", i), cwd = fmt.tprintf("/tmp/project-%d", i)})
+		s.projects[29].group = .Chats
+		s.chats = make([dynamic]core.Session, a)
+		for i in 0 ..< 300 do append(&s.chats, core.Session{id = fmt.tprintf("chat-%d", i), title = fmt.tprintf("Conversation %d", i), modified = time.unix(i64(i + 1), 0)})
+		for i in 2 ..< 61 {
+			id := u64(i + 100)
+			o := core.Open_Session{id = id, title = fmt.tprintf("Session %d", i), active_tab = id, project_id = u64(1 + i/2), shown_at = i64(i) * 1_000_000_000}
+			o.tabs = make([dynamic]core.Tab, a)
+			append(&o.tabs, core.Tab{id = id, kind = core.Pi_Tab{}, title = "pi", status = .Running, agent = .Working})
+			append(&s.open_sessions, o)
+		}
+		launch := pop(&s.open_sessions)
+		b: UI_Host_Bridge
+		defer ui_bridge_destroy(&b)
+		if !proof_open(t, &b, s, dir) do return
+		s.focus_widget = "palette"
+		for sel in core.UI_VIEW_SELECTORS {
+			start := core.thread_cpu_now()
+			size := 0
+			for _ in 0 ..< 5 {
+				text, _ := core.ui_view_json(s, sel, {web = sel == "actions"})
+				size = len(text)
+			}
+			cold := time.duration_microseconds(core.thread_cpu_since(start))/5
+			view := core.Ui_View_Scope{cache = &b.views, web = sel == "actions"}
+			core.ui_view_json(s, sel, view)
+			start = core.thread_cpu_now()
+			for _ in 0 ..< 5 do core.ui_view_json(s, sel, view)
+			fmt.printfln("PERF selector %s %.1f us uncached %.1f us warm %d bytes", sel, cold, time.duration_microseconds(core.thread_cpu_since(start))/5, size)
+		}
+		// The cached projection of availability and title must agree with the
+		// actions' native makers. Probe these outside the measured frame.
+		extras := core.pi_integration_extras()
+		actions, err := json.parse_string(ui_bridge_actions_json(s, extras), allocator = a)
+		if !testing.expect(t, err == nil) do return
+		rows := actions.(json.Object)["items"].(json.Array)
+		fmt.printfln("PERF native palette %d rows", len(rows))
+		for row in rows {
+			r := row.(json.Object)
+			id := string(r["id"].(json.String))
+			if id != "restart_updated_pi" && id != "prev_session" && id != "next_session" && !strings.has_prefix(id, "session_") do continue
+			action := action_by_id(id)
+			_, ok := action.make()
+			testing.expect_value(t, bool(r["enabled"].(json.Boolean)), ok)
+			if action.detail != nil do testing.expect_value(t, string(r["detail"].(json.String)), action.detail())
+		}
+		start := core.thread_cpu_now()
+		for _ in 0 ..< 10 do ui_bridge_actions_json(s)
+		core.perf_expect(t, "native actions x10", core.thread_cpu_since(start), 25*time.Millisecond)
+		for name in ([]string{"cmd-k", "cmd-p", "cmd-n", "project", "tab", "launch", "chats", "files"}) {
+			times: [5]time.Duration
+			for &took, trial in times {
+				s.layout.left_tab, s.focus_widget = .Sessions, ""
+				s.selected_project, s.current_session, s.open_sessions[1].focused_pane, s.open_sessions[1].active_tab = 1, 5, 1, 7
+				if len(s.open_sessions) > 60 do pop(&s.open_sessions)
+				s.version += 1
+				ui_bridge_sync_views(&b, s)
+				proof_frame(t, &b, "before click")
+				switch name {
+				case "cmd-k": s.focus_widget = "palette"
+				case "cmd-p": s.focus_widget = "palette:open_file"
+				case "cmd-n": s.focus_widget = "picker:new"
+				case "project": s.selected_project, s.current_session = 2, 102
+				case "tab": s.open_sessions[1].focused_pane, s.open_sessions[1].active_tab = 2, 8
+				case "launch": append(&s.open_sessions, launch); s.current_session = launch.id
+				case "chats": s.focus_widget = "picker:chats"
+				case "files": s.layout.left_tab = .Files
+				}
+				s.version += 1
+				lua.ui_render_samples = make(map[string]lua.UI_Render_Sample, a)
+				gen := b.host.profiles[0].gen
+				start := core.thread_cpu_now()
+				changed := ui_bridge_sync_views(&b, s)
+				sync := core.thread_cpu_since(start)
+				msg := uilua.profile_patch(&b.host, 0, gen)
+				if msg == "" do msg = uiir.encode_full(ui_bridge_tree(&b), a)
+				took = core.thread_cpu_since(start)
+				proof_frame(t, &b, name)
+				frame := core.thread_cpu_since(start) - took
+				if trial == 0 {
+					if name == "cmd-k" do core.perf_expect(t, "first palette frame", sync+frame, 45*time.Millisecond, core.PERF_GATE_USER)
+					for id, v in lua.ui_render_samples do fmt.printfln("PERF lua %s %s %d %.1f %.1f %.1f us", name, id, v.calls, time.duration_microseconds(v.select), time.duration_microseconds(v.render), time.duration_microseconds(v.walk))
+					fmt.printfln("PERF click %s sync %v wire %v (%d bytes) frame %v", name, sync, took-sync, len(msg), frame)
+				}
+				lua.ui_render_samples = nil
+				testing.expectf(t, changed && b.host.late_failures == 0, "%s: %v", name, b.host.diags[:])
+				if name == "cmd-k" do testing.expect(t, proof_find(ui_bridge_tree(&b), "results") != 0)
+			}
+			slice.sort(times[:])
+			budget := name == "files" ? 90 : name == "cmd-n" ? 20 : 45
+			core.perf_expect(t, name, times[2], time.Duration(budget)*time.Millisecond, core.PERF_GATE_USER)
+		}
+		// Components not mounted by any of those clicks still get a timed pass over
+		// the same large desk. Use a fresh instance so no real component state changes.
+		proof_focus(t, &b, s, "palette")
+		h := &b.host
+		h.bundled_view = true
+		defer h.bundled_view = false
+		lua.ui_render_samples = make(map[string]lua.UI_Render_Sample, a)
+		defer lua.ui_render_samples = nil
+		for &c in h.cur.components {
+			vm := h.cur.vms[c.vm]
+			key := fmt.tprintf("benchmark:%s", c.id)
+			if c.has_state do testing.expect_value(t, lua.ui_vm_state_init(vm, c.module, key, "", 0, a), "")
+			frag, err, _ := lua.ui_vm_render(vm, {module = c.module, component = c.id, provider = c.provider, trust = c.trust, file = c.file, tokens = h.cur.tokens, state_key = key})
+			if !testing.expectf(t, err == "", "%s: %s", c.id, err) {delete(err); continue}
+			uiir.tree_destroy(&frag)
+			v := lua.ui_render_samples[c.id]
+			fmt.printfln("PERF component %s %.1f %.1f %.1f us", c.id, time.duration_microseconds(v.select), time.duration_microseconds(v.render), time.duration_microseconds(v.walk))
+		}
+		testing.expect_value(t, len(lua.ui_render_samples), len(h.cur.components))
+	}
+}

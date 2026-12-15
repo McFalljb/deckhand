@@ -496,15 +496,19 @@ pi_extras_outdated :: proc(t: ^Tab) -> bool {
 
 // The manifest's optional extensions, in its order, for the Settings tab (none without the
 // integration in this build). Temp-allocated.
-pi_integration_optional :: proc() -> []Pi_Optional_Extension {
+pi_integration_optional :: proc(extras: ^u64 = nil) -> []Pi_Optional_Extension {
+	if extras != nil do extras^ = 0
 	dir := pi_integration_dir()
 	if dir == "" do return nil
 	manifest_load(dir)
 	out := make([dynamic]Pi_Optional_Extension, context.temp_allocator)
-	for e in manifest {
+	for e, i in manifest {
 		if e.required || !plain_name(e.name) || path_kind(fmt.tprintf("%s/extensions/%s", dir, e.name)) != .Dir do continue
-		append(&out, Pi_Optional_Extension{name = strings.clone(e.name, context.temp_allocator), does = strings.clone(e.does, context.temp_allocator), default_on = e.default_on, on = pi_extension_on(e.name)})
+		on := pi_extension_on(e.name)
+		if extras != nil && on && i < 64 do extras^ |= 1 << u64(i)
+		append(&out, Pi_Optional_Extension{name = strings.clone(e.name, context.temp_allocator), does = strings.clone(e.does, context.temp_allocator), default_on = e.default_on, on = on})
 	}
+	if extras != nil && extras^ != 0 && pi_too_old() do extras^ = 0
 	return out[:]
 }
 

@@ -356,6 +356,10 @@ UI_Tree_State :: struct {
 	// client-local, by Node_Id (pruned when the node leaves the tree)
 	fields:      map[uiir.Node_Id]UI_Tree_Field,
 	scroll:      map[uiir.Node_Id][2]f32,
+	laid_out_y:  map[uiir.Node_Id]f32, // scroll positions of the last committed row boxes
+	last_bounds: [4]f32,
+	last_scale:  f32,
+	culled:      int, // row shells laid out without their offscreen content
 	splits:      map[u64]f32, // ratio by split key (layout.split_ratio_key, else the node id)
 	split_base:  map[u64]f32, // the children's grow share when the hand set that ratio (uit_split_ratio)
 	split_sent:  map[u64]u64, // the view revision a hand's ratio was committed at (uit_split_commit)
@@ -428,6 +432,7 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	}
 	s.fields = make(map[uiir.Node_Id]UI_Tree_Field, allocator)
 	s.scroll = make(map[uiir.Node_Id][2]f32, allocator)
+	s.laid_out_y = make(map[uiir.Node_Id]f32, allocator)
 	s.splits = make(map[u64]f32, allocator)
 	s.split_base = make(map[u64]f32, allocator)
 	s.split_sent = make(map[u64]u64, allocator)
@@ -444,6 +449,7 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	for _, &f in s.fields do delete(f.field.buf)
 	delete(s.fields)
 	delete(s.scroll)
+	delete(s.laid_out_y)
 	delete(s.splits)
 	delete(s.split_base)
 	delete(s.split_sent)
@@ -479,6 +485,7 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	for n, i in s.tree.nodes do if i > 0 do live[n.id] = true
 	for id in s.fields do if id not_in live do return fmt.tprintf("field %x kept for a node not in the tree", u64(id))
 	for id in s.scroll do if id not_in live do return fmt.tprintf("scroll %x kept for a node not in the tree", u64(id))
+	for id in s.laid_out_y do if id not_in live do return fmt.tprintf("layout kept for a node not in the tree: %x", u64(id))
 	for id in s.collapsed do if id not_in live do return fmt.tprintf("fold %x kept for a node not in the tree", u64(id))
 	for id in s.fades do if id not_in live do return fmt.tprintf("fade %x kept for a node not in the tree", u64(id))
 	return ""
@@ -505,6 +512,7 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 		for id in dead do delete_key(m, id)
 	}
 	prune_map(&s.scroll, live)
+	prune_map(&s.laid_out_y, live)
 	prune_map(&s.collapsed, live)
 	prune_map(&s.fades, live)
 	dead_keys := make([dynamic]u64, context.temp_allocator)
@@ -545,12 +553,14 @@ Walker :: struct {
 	popups:  bool, // a provider that is not bundled may show a dialog or tooltip (no host modal open)
 	elems:   int, // Clay elements this tree may have emitted so far (UIT_NODE_ELEMS a node)
 	budget:  int,
+	stable:  bool, // prior boxes belong to this tree at this scale and size
 	bounds:  [4]f32,
 	win:     [4]f32,
 }
 
 @(private = "file")
 Ctx :: struct {
+	window: [2]f32, // list viewport in last frame’s coordinates, with overscan
 	dir:    Maybe(uiir.Dir), // the parent's child direction (nil: none)
 	clip:   i32,
 	owner:  uiir.Node_Id,
@@ -681,7 +691,9 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	clear(&state.order)
 	clear(&state.clips)
 	state.top_modal, state.popup = 0, 0
-	state.dropped = 0
+	state.dropped, state.culled = 0, 0
+	stable := state.theme_tree == t && state.theme_gen == t.generation && state.last_bounds == bounds && state.last_scale == px(1)
+	state.last_bounds, state.last_scale = bounds, px(1)
 	state.tree = t
 	uit_prune(state, t)
 	light := core.theme_is_light()
@@ -725,7 +737,7 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	if !uit_frame_begun && uit_frame_of != reg.frame do ui_tree_frame_begin()
 	uit_frame_begun, uit_frame_of = false, reg.frame
 	budget := max(0, uit_frame_budget)
-	w := Walker{s = state, t = t, reg = reg, pal = &state.theme.ui, host = &state.theme.host, hoisted = hoisted, bounds = bounds, win = win}
+	w := Walker{s = state, t = t, reg = reg, stable = stable, pal = &state.theme.ui, host = &state.theme.host, hoisted = hoisted, bounds = bounds, win = win}
 	defer uit_frame_budget = max(0, budget - w.elems)
 	w.popups = !state.host_modal && !mod_prompt_open() && !uit_bundled_modal(t)
 	// the host's strip is laid out last: its natives' room is kept from the start
@@ -1120,6 +1132,25 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 	uit_kind(w, i, ctx, parent, elem, focusable, hit, weight)
 }
 
+// Keep every focus/hit target and its size, even when End, a range selection or
+// the wheel jumps many viewports. Only stock fixed-height rows and single-line
+// explorer leaves can omit their copy and icons; measure everything on changes.
+@(private = "file")
+uit_row_offscreen :: proc(w: ^Walker, ctx: Ctx, elem: clay.ElementId, n: ^uiir.Node) -> bool {
+	if ctx.window == {} || w.s.focused == n.id || !uit_trusted(w.t, n) do return false
+	box, found := uit_box(elem)
+	if !found || box.w <= 0 || (box.y + box.w >= ctx.window.x && box.y <= ctx.window.y) do return false
+	key := uiir.str_get(w.t, n.key)
+	if n.kind == .Tree_Item {
+		if n.first_child != 0 || n.sem.desc.len != 0 || box.w != px(UIT_ROW_H) || !strings.has_prefix(key, "path:") do return false
+	} else {
+		if n.layout.h.kind != .Fixed || n.layout.w.kind == .Fit || n.first_child == 0 do return false
+		if n.kind != .Menu_Item && !strings.has_prefix(key, "session:") && !strings.has_prefix(key, "resume:") && !strings.has_prefix(key, "open:") do return false
+	}
+	w.s.culled += 1
+	return true
+}
+
 @(private = "file")
 uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.ElementId, focusable, hit: bool, weight: u16) {
 	t := w.t
@@ -1237,6 +1268,20 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 	case .Scroll, .Virtual_List:
 		d := uit_decl(w, n, .Column)
 		off := s.scroll[id]
+		ctx.window = {}
+		if trusted && n.kind == .Scroll {
+			switch uiir.str_get(t, n.key) {
+			case "session_scroll", "results", "project_scroll", "history_rows", "detail", "list":
+				prev, seen := s.laid_out_y[id]
+				s.laid_out_y[id] = off.y
+				if w.stable && seen {
+					if view, ok := uit_box(elem); ok && view.w > 0 {
+						top := view.y + off.y - prev
+						ctx.window = {top - px(80), top + view.w + px(80)}
+					}
+				}
+			}
+		}
 		d.clip = {horizontal = true, vertical = true, childOffset = {-off.x, -off.y}}
 		uit_item(w, i, ctx, elem, role = .Scroll, event = ev, hit = true, focus = focusable)
 		if clay.UI(elem)(d) {
@@ -1358,6 +1403,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
+			if uit_row_offscreen(w, ctx, elem, n) do return
 			ic := uit_icon(uiir.str_get(t, n.icon))
 			if ic != .None do icon(ic, fg, ICON_SIZE_SM)
 			label := uit_label(w, n)
@@ -1415,6 +1461,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			if .Selected in n.flags && n.style.border == 0 do ld.border = {color = cc(pal.accent), width = {left = pu(2)}}
 			ring(&ld, focused, pal)
 			if clay.UI(uit_elem(s, i, .Label))(ld) {
+				if uit_row_offscreen(w, ctx, elem, n) do return
 				if n.first_child != 0 do icon(s.collapsed[id] ? .Chevron_Right : .Chevron_Down, pal.muted, ICON_SIZE_SM)
 				ic := uit_icon(uiir.str_get(t, n.icon))
 				if ic != .None do icon(ic, pal.accent, ICON_SIZE_SM)
@@ -2568,9 +2615,11 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		case .LEFT:
 			// A selectable tree owns its expansion: never hide selected children from it.
 			if n.events[.Toggle] != 0 && n.events[.Press] != 0 do return uit_dispatch(s, it.index, .Press)
+			s.last_bounds = {} // folding changes the row geometry without a new tree
 			s.collapsed[n.id] = true
 			return true
 		case .RIGHT:
+			s.last_bounds = {}
 			delete_key(&s.collapsed, n.id)
 			return true
 		}

@@ -18,6 +18,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
@@ -2113,5 +2114,72 @@ ui_tree_dock_atlas_contrast :: proc(t: ^testing.T) {
 		for bg in ([2]core.Rgba{th.atlas_bg, th.atlas_sel}) do testing.expectf(t, core.contrast_ratio(th.atlas_accent, bg) >= 4.5, "%v atlas accent", look)
 		cfg := theme_font_config(th)
 		testing.expect(t, cfg.ui_family == DEFAULT_UI_FAMILY && cfg.mono_families[0] == th.font_family)
+	}
+}
+
+// A windowed row retains the same box and place in keyboard order. End jumps to a
+// row whose content was not drawn; compare its first visible frame to a full walk.
+@(test)
+ui_tree_windowed_rows :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	for key in ([]string{"results", "session_scroll", "list", "history_rows", "project_scroll"}) {
+		b := uitt_builder()
+		press := uiir.builder_action(&b, "session.new")
+		uiir.builder_open(&b, {kind = .Focus_Group, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "group"})
+		uiir.builder_open(&b, {kind = .Scroll, layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 180}, gap = 1}}, {key = key})
+		count := key == "project_scroll" ? 500 : 60
+		for i in 0 ..< count {
+			label := fmt.tprintf("Row %d", i)
+			if key == "project_scroll" {
+				uiir.builder_leaf(&b, {kind = .Tree_Item, events = uitt_ev(.Press, press)}, {key = fmt.tprintf("path:%d", i), text = label})
+			} else {
+				prefix := key == "session_scroll" ? "session" : "resume"
+				uiir.builder_open(&b, {kind = key == "results" ? .Menu_Item : .Button, events = uitt_ev(.Press, press), layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 34}}}, {key = fmt.tprintf("%s:%d", prefix, i)})
+				uiir.builder_leaf(&b, {kind = .Text}, {key = "title", text = label})
+				uiir.builder_close(&b)
+			}
+		}
+		uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		tree := uitt_finish(t, &b)
+		defer uiir.tree_destroy(&tree)
+		s: UI_Tree_State
+		ui_tree_state_init(&s)
+		defer ui_tree_state_destroy(&s)
+		uitt_frame(&s, &tree)
+		first, last := s.order[1], s.order[len(s.order)-1]
+		before, _ := uitt_box(&s, last)
+		start := core.thread_cpu_now()
+		for _ in 0 ..< 5 do uitt_frame(&s, &tree)
+		core.perf_expect(t, key, core.thread_cpu_since(start), 10*time.Millisecond)
+		after, _ := uitt_box(&s, last)
+		testing.expectf(t, s.culled >= count-12 && before == after, "%s: %d shells, last %v -> %v", key, s.culled, before, after)
+		ui_tree_focus(&s, first)
+		testing.expect(t, uitt_key(&s, .END))
+		cmds, ok, _ := uitt_frame(&s, &tree)
+		box, _ := uitt_box(&s, last)
+		// Clay also emits text outside its scissor. Compare every visible run and position.
+		visible :: proc(commands: clay.ClayArray(clay.RenderCommand), view: [4]f32) -> string {
+			cmds := commands
+			b := strings.builder_make(context.temp_allocator)
+			for i in 0 ..< cmds.length {
+				r := clay.RenderCommandArray_Get(&cmds, i)
+				x := r.boundingBox
+				if r.commandType != .Text || x.y + x.height <= view.y || x.y >= view.y + view.w do continue
+				txt := r.renderData.text.stringContents
+				fmt.sbprintf(&b, "%v:%s\n", x, string(txt.chars[:txt.length]))
+			}
+			return strings.to_string(b)
+		}
+		view, _ := uitt_box(&s, s.order[0])
+		texts := visible(cmds, view)
+		testing.expectf(t, ok && s.focused == last && strings.contains(texts, fmt.tprintf("Row %d", count-1)), "%s: End reveals last: %v", key, box)
+		s.last_bounds = {} // force a full layout at the same scroll offset
+		full, _, _ := uitt_frame(&s, &tree)
+		want, _ := uitt_box(&s, last)
+		testing.expectf(t, box == want && s.culled == 0 && texts == visible(full, view), "%s: same visible text and layout %v vs %v, %s vs %s", key, box, want, texts, visible(full, view))
+		uitt_check(t, &s, key)
 	}
 }

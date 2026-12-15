@@ -615,12 +615,12 @@ name_less :: proc(a, b: string) -> bool {
 // the pointer), then those waiting for you, then the most recently shown. It follows the
 // filter (title or project name) and the quick filters; hidden does not
 // apply (an open session is in use).
-sidebar_open :: proc() -> []^Open_Session {
+sidebar_open :: proc(refresh := true) -> []^Open_Session {
 	rows := make([dynamic]^Open_Session, context.temp_allocator)
 	words := filter_words()
 	for &s in state.open_sessions {
 		if s.home || s.machine != 0 || files_ad_hoc(&s) do continue // another machine's: under its name (machine_sessions)
-		if open_row_shown(&s, words) do append(&rows, &s)
+		if open_row_shown(&s, words, refresh) do append(&rows, &s)
 	}
 	open_order(rows[:])
 	return rows[:]
@@ -657,7 +657,7 @@ sidebar_session_keys :: proc() -> (ids: [6]u64) {
 
 // Whether an open session's row passes the filter (words: filter_words) and the quick filters:
 // the Open group's, another machine's and the Attention view's rows. Waiting work always shows.
-open_row_shown :: proc(s: ^Open_Session, words: []string) -> bool {
+open_row_shown :: proc(s: ^Open_Session, words: []string, refresh := true) -> bool {
 	st := session_quick_status(s)
 	if st == .Waiting || (len(words) == 0 && !sidebar_filtering() && working_question(s) != nil) do return true
 	if !state.sidebar.show_hidden && len(state.mod_styles) > 0 {
@@ -667,7 +667,7 @@ open_row_shown :: proc(s: ^Open_Session, words: []string) -> bool {
 			return false
 		}
 	}
-	if _, ok := filter_score(words, open_session_title(s), session_project_name(s)); !ok do return false
+	if _, ok := filter_score(words, open_session_title(s, refresh), session_project_name(s)); !ok do return false
 	return quick_ok(st, session_pinned(s.pi_session_id) >= 0)
 }
 

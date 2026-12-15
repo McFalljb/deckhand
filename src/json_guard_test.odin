@@ -722,7 +722,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},
 		{"src/holderwire/wire.odin", "decode", "json.parse", "json_shape_ok", ""},
 		{"src/holderwire/wire.odin", "decode", "json.unmarshal", "json_shape_ok", ""},
-		{"src/uiir/codec.odin", "canonical_json", "jg.parse_string", "", ""}, // action args (one Str, MAX_TEXT)
+		{"src/uiir/codec.odin", "canonical_json_in", "jg.parse_string", "", ""}, // action args (one Str, MAX_TEXT)
 		{"src/uiir/codec.odin", "parse_message", "jg.parse_string", "", ""}, // ui.full / ui.patch (corewire MAX_PAYLOAD; patches 256 KiB)
 		{"src/lua_sandbox/sandbox.odin", "deck_call_cb", "jg.parse_string", "", ""},
 		{"src/lua_sandbox/mod_vm.odin", "deck_ui_prompt_call", "jg.parse_string", "", ""},

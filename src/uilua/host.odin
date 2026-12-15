@@ -740,7 +740,7 @@ copy_node :: proc(c: ^Compose, frag: ^uiir.Tree, i: u32, comp: ^Component, place
 		if r == 0 do continue
 		a := frag.actions[r]
 		if a.kind == lua.UI_ACTION_INTENT do intent = true
-		r = uiir.builder_action(c.b, uiir.str_get(frag, a.id), uiir.str_get(frag, a.args_json), a.kind)
+		r = uiir.builder_copy_action(c.b, frag, r)
 	}
 	at := uiir.builder_open(c.b, n, s)
 	defer uiir.builder_close(c.b)

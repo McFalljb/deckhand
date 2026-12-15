@@ -1223,3 +1223,27 @@ headless_batch_limit :: proc(t: ^testing.T) {
 	headless_effects_emit(&hs, 7, "w1", "user", "user")
 	testing.expect(t, len(hs.out) == 1 && len(hs.out[0]) <= FULL_MAX && strings.contains(hs.out[0], `"overflow":true`) && !strings.contains(hs.out[0], "send_text"), "report overflow; never run a partial batch")
 }
+
+// Rebuild the committed action table from the public JSON input path. Copying
+// a finished fragment must give exactly these canonical bytes and slots.
+@(test)
+composed_actions_match_canonical_builder :: proc(t: ^testing.T) {
+	source, copied, reference: uiir.Tree_Builder
+	for b in ([]^uiir.Tree_Builder{&source, &copied, &reference}) do uiir.builder_init(b)
+	defer uiir.builder_destroy(&copied)
+	defer uiir.builder_destroy(&reference)
+	for i in 0 ..< 500 {
+		raw := fmt.tprintf(`{{"row":%d,"args":[true,"a\\b",-0,1.5e3],"id":"🚢"}}`, i)
+		uiir.builder_action(&source, "open", raw, 2)
+	}
+	frag, err := uiir.builder_finish(&source)
+	if !testing.expect_value(t, err, "") do return
+	defer uiir.tree_destroy(&frag)
+	for a, i in frag.actions[1:] {
+		ref := uiir.builder_action(&reference, uiir.str_get(&frag, a.id), uiir.str_get(&frag, a.args_json), a.kind)
+		got := uiir.builder_copy_action(&copied, &frag, uiir.Action_Ref(i+1))
+		testing.expect_value(t, got, ref)
+		testing.expect_value(t, copied.tree.actions[got], reference.tree.actions[ref])
+	}
+	testing.expect_value(t, string(copied.tree.strings[:]), string(reference.tree.strings[:]))
+}

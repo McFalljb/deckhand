@@ -10,6 +10,7 @@
 package uiir
 
 import "core:unicode/utf8"
+import "core:mem/virtual"
 
 API_REVISION :: 1
 IR_WIRE :: 1
@@ -257,6 +258,7 @@ node_strip :: proc(n: Node) -> Node {
 // node_id_make(provider id, parent id, key).
 Tree_Builder :: struct {
 	tree:          Tree,
+	args_arena:    ^virtual.Arena, // action parser scratch, reset between rows
 	stack:         [dynamic][2]u32, // open nodes: index, last child
 	ids:           map[Node_Id]u32,
 	views:         map[[2]u64]u32, // interactive surface (view_kind, view) -> node
@@ -292,6 +294,10 @@ builder_init :: proc(b: ^Tree_Builder, generation: u64 = 1, view_rev: u64 = 0, p
 // Frees the builder (and its tree unless builder_finish handed it out).
 builder_destroy :: proc(b: ^Tree_Builder) {
 	tree_destroy(&b.tree)
+	if b.args_arena != nil {
+		virtual.arena_destroy(b.args_arena)
+		free(b.args_arena, b.stack.allocator)
+	}
 	delete(b.stack)
 	delete(b.ids)
 	delete(b.views)
@@ -394,10 +400,33 @@ builder_action :: proc(b: ^Tree_Builder, id: string, args_json: string = "", kin
 	if args_json != "" {
 		if len(args_json) > MAX_TEXT {builder_fail(b, "action args over MAX_TEXT"); return 0} // before parsing
 		ok: bool
-		args, ok = canonical_json(args_json, context.temp_allocator)
+		if b.args_arena == nil {
+			arena := new(virtual.Arena, b.stack.allocator)
+			if virtual.arena_init_growing(arena) != nil {
+				free(arena, b.stack.allocator)
+				builder_fail(b, "out of memory")
+				return 0
+			}
+			b.args_arena = arena
+		}
+		args, ok = canonical_json_in(args_json, context.temp_allocator, b.args_arena)
+		virtual.arena_free_all(b.args_arena)
 		if !ok {builder_fail(b, "action args are not JSON"); return 0}
 	}
-	if !builder_str(b, "action args over MAX_TEXT", id, args) do return 0
+	return builder_put_action(b, id, args, kind)
+}
+
+// Compose from a finished fragment, not arbitrary JSON. builder_action already
+// validated and canonicalized these bytes. Keep the destination's size/slot checks.
+builder_copy_action :: proc(b: ^Tree_Builder, src: ^Tree, ref: Action_Ref) -> Action_Ref {
+	a := src.actions[ref]
+	return builder_put_action(b, str_get(src, a.id), str_get(src, a.args_json), a.kind)
+}
+
+@(private)
+builder_put_action :: proc(b: ^Tree_Builder, id, args: string, kind: u8) -> Action_Ref {
+	if b.err != "" || !builder_str(b, "action args over MAX_TEXT", id, args) do return 0
+	if id == "" {builder_fail(b, "an action needs an id"); return 0}
 	a := Action{str_put(&b.tree, id), str_put(&b.tree, args), kind}
 	if b.reuse != nil {
 		if list, ok := &b.reuse[Action_Key{id, args, kind}]; ok && len(list) > 0 {

@@ -22,7 +22,8 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
   if (screen === 'ide-130' || screen === 'ide-150') document.documentElement.style.fontSize = screen.slice(4) + '%';
   const active = ['inspector-shell','desk-quiet'].includes(screen) ? 6 : 3;
   Object.assign(document.documentElement.dataset, {look: theme, light: mode === 'light' ? '1' : '0', appearance: mode});
-  setTermFont(screen === 'large-text' ? 19 : 0);
+  if (screen === 'large-text') document.documentElement.style.fontSize = '115%';
+  setTermFont(0);
   const store = new Store();
   store.applyFull({version: 1, state: {
     projects: {projects: [{id: 1, name: 'Harbor'}]},
@@ -120,5 +121,62 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
   const surface = view.kind === 'pair' ? '.pair' : view.kind === 'away' ? '.away' : '.uit-host';
   if (!document.querySelector(surface)) throw new Error(`No surface for ${screen}`);
   await Promise.all([...document.images].map(img => img.decode()));
+  await frame();
+  await frame();
+  // Check the actual layout, not just the presence of offscreen DOM nodes.
+  const node = key => document.querySelector(`[data-ui-trusted][data-uit-key="${key}"]`);
+  const check = (ok, what) => { if (!ok) throw new Error(`${screen} ${innerWidth}x${innerHeight}: ${what}`); };
+  if (view.kind !== 'pair') {
+    const device = document.querySelector('.device-btn').getBoundingClientRect();
+    check(device.top >= 0 && device.bottom <= innerHeight && device.right <= innerWidth, 'This browser outside the viewport');
+    if (phone) {
+      check(device.width >= 44 && device.height >= 44, 'small browser target');
+      const dialog = document.querySelector('.uit-k-dialog');
+      if (dialog) check(device.bottom <= dialog.getBoundingClientRect().top, 'This browser covers a dialog');
+    }
+  }
+  if (screen === 'usage') {
+    const bar = document.querySelector('[data-uit-key="track"] > [data-uit-key="fill"]');
+    check(bar && Math.abs(bar.offsetWidth / bar.parentElement.clientWidth - .42) < .01, 'expected a 42% bar');
+  }
+  if (screen === 'settings-machines') check(node('control:remote_machines')?.getAttribute('aria-checked') === 'false', 'SSH should be off');
+  if (screen === 'chats') {
+    const button = node('new_chat');
+    check(getComputedStyle(button.querySelector('svg')).stroke === getComputedStyle(button).color, 'primary glyph lost its ink');
+  }
+  if (screen === 'ide-split') {
+    const code = document.querySelector('.uit-code');
+    check(code.getBoundingClientRect().bottom > code.closest('.uit-pane').getBoundingClientRect().bottom - 40, 'editor stopped short');
+  }
+  if (screen === 'ide-150' || screen === 'ide-130') {
+    const title = document.querySelector('[data-uit-key="deckhand.bridge"] [data-uit-key="title"]');
+    check(title.scrollWidth <= title.clientWidth && node('session_scroll').clientHeight >= 96, 'rail collapsed');
+    check(node('project_scroll').clientHeight >= 96, 'Explorer collapsed');
+  }
+  if (screen === 'large-text') check(parseFloat(getComputedStyle(document.documentElement).fontSize) > 16, 'small chrome');
+  if (phone && screen === 'navigator') {
+    const row = node('session:5').getBoundingClientRect();
+    check(row.bottom <= node('navigator').getBoundingClientRect().bottom && row.height >= 44, 'no visible session');
+  }
+  if (phone && screen === 'session-tools') {
+    const filter = document.querySelector('[data-uit-key="deckhand.session_actions"] input');
+    check(document.querySelector('.phone-term').clientHeight >= 80, 'tools collapsed the terminal');
+    check(filter.getBoundingClientRect().left >= node('navigator').getBoundingClientRect().left + 16, 'missing tools gutter');
+  }
+  if (phone && screen === 'ide-changes' && innerWidth > innerHeight) {
+    check(node('selected_diff').getBoundingClientRect().top < document.querySelector('.uit-insp').getBoundingClientRect().top, 'diff hidden below controls');
+  }
+  if (phone && screen === 'questions') {
+    check(node('section:questions').clientHeight && !node('section:todos')?.clientHeight && !node('section:crew')?.clientHeight, 'unrelated Inspector sections');
+  }
+  if (phone && screen === 'settings-instructions') {
+    const title = node('breadcrumb'), scope = node('scope-tag');
+    check(title.offsetHeight < 40 && scope.scrollWidth <= scope.clientWidth, 'broken title or scope');
+  }
+  if (screen === 'settings' || screen === 'settings-agent_access') {
+    const focused = document.activeElement;
+    if (focused?.tagName === 'BUTTON') check(getComputedStyle(focused).outlineStyle === 'none', 'initial focus ring');
+  }
+  if (screen === 'gate') check(getComputedStyle(document.querySelector('.away h1')).textAlign === 'center', 'unbalanced heading');
   return [innerWidth,innerHeight,devicePixelRatio,navigator.maxTouchPoints];
 };

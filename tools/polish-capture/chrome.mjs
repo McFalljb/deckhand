@@ -15,7 +15,9 @@ writeFileSync(`${dir}/page.html`, `<!doctype html><meta charset=utf-8>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' file: data: 'unsafe-inline';connect-src 'none'">
 <link href="page.css" rel=stylesheet><div id=app></div><script src=page.js></script>`);
 const chrome = spawn('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
-  '--headless', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
+  // Keep the backing window at least as large as every desktop override.
+  // A smaller headless surface can tile instead of painting the resized viewport.
+  '--headless', '--window-size=1440,900', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
   '--disable-sync', '--host-resolver-rules=MAP * ~NOTFOUND', '--no-first-run', '--no-default-browser-check',
   '--remote-debugging-pipe', `--user-data-dir=${dir}/profile`, 'about:blank',
 ], {stdio: ['ignore','ignore','ignore','pipe','pipe'], env: {HOME: dir, PATH:'/usr/bin:/bin'}});

@@ -182,7 +182,7 @@ def registry():
             continue
         row = {k: string or enum.lower() for k, string, enum in re.findall(r'(\w+) = (?:"([^"]*)"|\.(\w+))', line)}
         row["choices"] = [{"action": a, "name": n} for a, n in re.findall(r'\{"([^"]+)", "([^"]+)"\}', line)]
-        row.update(value={"switch": True, "stepper": 14}.get(row["kind"], ""), badge="", this_mac_only=row.get("command") in local_only)
+        row.update(value={"switch": row["id"] not in ("remote_machines", "memory_cross_project", "prompt_recall_enabled"), "stepper": 14}.get(row["kind"], ""), badge="", this_mac_only=row.get("command") in local_only)
         rows.append(row)
     return rows
 

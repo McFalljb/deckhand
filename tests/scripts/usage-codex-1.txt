@@ -48,7 +48,8 @@ assert_node account:1/info/source Codex app-server · 2 homes
 assert_node account:1/bars/bar:1/label/used 42%
 assert_node account:1/credits Credits: none
 shot usage-codex/details
-clicknode deckhand.usage/header/close
+# The dialog owns the close action, not the dashboard header.
+key escape
 eventually
 assert_no_node deckhand.usage
 shot usage-codex/section

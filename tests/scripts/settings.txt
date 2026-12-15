@@ -73,7 +73,7 @@ eventually
 assert_drawn Keyboard & Menus
 # ---- the search follows each key: a pi extension's switch, the user's toggle for the pi tabs
 # started from now on
-clicknode header/search
+clicknode nav/header/search
 type reminder
 eventually
 assert_drawn 1 of 75 settings
@@ -92,7 +92,7 @@ clicknode jump:pi_ext_notes
 eventually
 assert_node header/breadcrumb Settings / Harnesses
 assert_drawn Session-note reminder
-clicknode header/search
+clicknode nav/header/search
 type reminder
 eventually
 assert_drawn 1 of 75 settings
@@ -103,7 +103,7 @@ assert_no_node content/results
 assert_state focus.id settings
 wait 250
 # ---- Atlas’s Agent memory switch: found by the search, this Mac's only
-clicknode header/search
+clicknode nav/header/search
 type agent memory
 eventually
 assert_drawn Agent memory
@@ -112,7 +112,7 @@ assert_drawn Only you, at this Mac
 # a search that matches nothing says so; no credentials, whatever is typed
 clicknode header/back
 eventually
-clicknode header/search
+clicknode nav/header/search
 type token
 eventually
 assert_not_drawn token.json

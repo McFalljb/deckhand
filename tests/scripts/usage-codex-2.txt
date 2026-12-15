@@ -27,7 +27,8 @@ clicknode summary/usage:1
 eventually
 assert_state focus.id usage
 waitstate 60000 usage.3.error failed to fetch codex rate limits: 503
-clicknode deckhand.usage/header/close
+# The dialog owns the close action, not the dashboard header.
+key escape
 eventually
 assert_no_node deckhand.usage
 shot usage-codex/restored

@@ -51,7 +51,7 @@ assert_result error not allowed for this caller
 key comma cmd
 eventually
 assert_state focus.id settings
-clicknode header/search
+clicknode nav/header/search
 type set up deckhand
 eventually
 clicknode jump:setup

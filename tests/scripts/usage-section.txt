@@ -60,7 +60,8 @@ assert_node account:2/head/failed Read failed
 assert_node account:2/bars/bar:1/label/used No new data
 assert_node account:2/bars/bar:2/label/used 30%
 shot usage-section/details
-clicknode deckhand.usage/header/close
+# The dialog owns the close action, not the dashboard header.
+key escape
 eventually
 assert_no_node deckhand.usage
 shot usage-section/rows-dark

@@ -35,7 +35,8 @@ eventually
 assert_node account:1/info/source Background check
 assert_node account:1/bars/bar:3/label/name Opus · Weekly
 shot usage-claude/background
-clicknode deckhand.usage/header/close
+# The dialog owns the close action, not the dashboard header.
+key escape
 eventually
 assert_no_node deckhand.usage
 # 2. a Claude tab of the default folder: its status line goes through deckhand statusline

@@ -80,7 +80,7 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
 - **The Inspector** (⌥⌘B), the right column: what the session on screen publishes, in sections
   that each fold on their own: confirmations and what is waiting, **Action items**
   (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
-  status and model, with **Reply**, **Pause** and **Stop** where its row offers them),
+  status and model; select a worker for **Reply**, **Pause** and **Stop** where its row offers them),
   **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
   project tools) and the notifications. **Context** beside the session tabs reveals the Inspector, even when it's
   already open. Its pinned heading follows the selected tab. **Process: Running** means a process
@@ -1109,12 +1109,12 @@ top of the session's right panels (and as previews on Deck cards); answering sta
 macOS window:
 
 - **Answering:** press **⌘K**, choose **Answer open action item** and press Return to open the
-  first open question, or click **Answer →** in the Inspector. The palette action is unavailable
-  if no question is open. To revise a queued response, click **Edit answer** in the Inspector.
+  first open question, or click **Answer…** in the Inspector. The palette action is unavailable
+  if no question is open. To revise a queued response, click **Edit answer…** in the Inspector.
   The overlay shows the asking tab/session, title, framed Markdown
   context (rendered strictly as data), optional fallback plan ("Agent's plan if you don't answer"),
-  choices, and multi-line answer box (capped at 4,096 bytes). Clicking outside the card does
-  nothing.
+  choices, and multi-line answer box (capped at 4,096 bytes). Clicking outside the card closes it
+  without sending.
 - **Drafts and edited questions:** **Esc**, **×**, or **Cancel** keeps your choices and typed
   text in memory for this question. Reopen it to continue. A previously queued answer stays
   queued. If the agent changes a question, review the current choices before answering again.

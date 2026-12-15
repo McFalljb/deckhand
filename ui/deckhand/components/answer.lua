@@ -1,5 +1,6 @@
 -- Action items retain their inline quick replies. The full dialog uses the
 -- same draft per tab, question and revision, but never submits on selection.
+local k = ui.kit
 local function question(a, q, st, p, compact)
 	local key = a.tab .. ":" .. q.id
 	local queued = q.status == "answered_pending"
@@ -27,13 +28,13 @@ local function question(a, q, st, p, compact)
 		if inline and multi then
 			quick[i] = ui.toggle{key = "opt:" .. i, label = o.label, desc = o.description, on = on, disabled = off, on_toggle = not off and pick or nil}
 		elseif inline then
-			quick[i] = ui.button{key = "opt:" .. i, label = o.label, desc = o.description, disabled = off or q.mode == "open", h = 25,
+			quick[i] = k.button{key = "opt:" .. i, label = o.label, desc = o.description, disabled = off or q.mode == "open", w = "grow", justify = "start",
 				on_press = not off and deck.act("action_item_answer", {tab_id = a.tab, item_id = q.id, selected = {i - 1}, rev = q.rev}) or nil}
 		end
 		if open then
 			local mark = multi and (on and "☑" or "☐") or (on and "◉" or "○")
-			choices[i] = ui.button{key = "choice:" .. i, label = (i <= 9 and i .. "   " or "") .. mark .. "   " .. o.label, desc = o.description,
-				selected = on, bg = on and "sel" or "rail", fg = on and "hi" or "fg", h = 42, pad = {0, 12}, border = on and "hi" or "line", radius = "radius.md", on_press = pick}
+			choices[i] = k.button{key = "choice:" .. i, label = (i <= 9 and i .. "   " or "") .. mark .. "   " .. o.label, desc = o.description,
+				selected = on, w = "grow", justify = "start", min_h = 44, border = on and "accent" or "border", on_press = pick}
 		end
 	end
 	local text = free and draft:find("%S") and draft or nil
@@ -42,37 +43,37 @@ local function question(a, q, st, p, compact)
 	local submit = ready and (requested or not st.seq or replied) and ui.intent("submit", {args = args, seq = p.seq, id = key, seen = p.request}) or nil
 	local change = not off and ui.intent("draft", {id = id}) or nil
 	local close = ui.intent("open", {seen = p.request})
-	return ui.column{key = "q:" .. key, gap = 5, pad = 10, bg = "pop", border = "line", radius = "radius.md",
-		ui.text{key = "title", q.title, weight = "semibold", wrap = true},
-		ui.row{key = "head", gap = 4, align = "center",
-			queued and ui.text{key = "queued", "Queued", w = "grow", tone = "muted"} or ui.button{key = "quick", label = p.local_only and "At your Mac" or (ready and "Draft saved" or a.waiting and "Needs you" or "Non-blocking"),
-				icon = inline and "chevron_down" or "chevron_right", h = 25, pad = {0, 1}, w = "grow", tone = "muted",
-				on_press = ui.intent("quick", {id = id}), ui.tooltip{key = "tip", "Quick reply"}},
-			ui.button{key = "answer", label = queued and "Edit answer" or "Answer →", h = 25, fg = "warm", border = "line", disabled = off,
+	return k.card{key = "q:" .. key, w = "grow",
+		ui.text{key = "title", q.title, weight = "medium", wrap = true},
+		k.toolbar{key = "head", label = "Question actions",
+			queued and ui.text{key = "queued", "Queued", tone = "secondary"} or k.button{key = "quick",
+				label = p.local_only and "Details" or (ready and "Draft" or "Quick reply"), intent = "quiet",
+				icon = inline and "chevron_down" or "chevron_right", on_press = ui.intent("quick", {id = id})},
+			k.button{key = "answer", label = queued and "Edit answer…" or "Answer…", disabled = off,
 				on_press = not off and ui.intent("open", {id = key, seen = p.request}) or nil}},
-		p.local_only and ui.text{key = "host", "Answer at your Mac · " .. p.host, wrap = true, tone = "muted"} or false,
-		#quick > 0 and ui.row{key = "options", gap = 4, wrap = true, table.unpack(quick)} or false,
-		inline and free and ui.field{key = "draft", value = draft, placeholder = "Quick reply", disabled = off, on_change = change} or false,
-		inline and (multi or free) and ui.button{key = "send", label = multi and "Submit" or "Send reply", h = 24, disabled = not ready,
+		p.local_only and k.feedback{key = "host", kind = "mac", label = queued and "Edit answer" or "Answer", host = p.host,
+			detail = "Only the host can send answers to the agent."} or false,
+		inline and p.local_only and (q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
+		#quick > 0 and ui.column{key = "options", w = "grow", gap = 4, table.unpack(quick)} or false,
+		inline and free and k.field{key = "draft", label = "Quick reply", value = draft, disabled = off, on_change = change} or false,
+		inline and (multi or free) and k.button{key = "send", label = multi and "Submit" or "Send reply", disabled = not ready,
 			on_press = ready and deck.act("action_item_answer", args) or nil} or false,
-		q.status ~= "open" and ui.text{key = "pending", "Answered: the agent has not taken it yet", tone = "muted"} or false,
-		open and ui.dialog{key = "answer_dialog", modal = true, w = compact and 338 or 530, pad = 1, gap = 1, on_toggle = close,
-			ui.row{key = "header", h = 48, pad = {0, 16},
-				ui.text{key = "heading", "Action item" .. (p.project ~= "" and " · " .. p.project or ""), weight = "semibold", w = "grow", clip = true}},
-			ui.separator{key = "line"},
-			ui.scroll{key = "body", max_h = compact and 380 or 520, pad = 20, gap = 12,
-				ui.text{key = "agent", a.harness .. "  /  " .. p.title, tone = "secondary"},
-				ui.text{key = "title", q.title, weight = "bold", role = "heading", wrap = true},
+		queued and ui.text{key = "pending", "The agent hasn’t received this answer yet.", tone = "secondary", wrap = true} or false,
+		open and k.dialog{key = "answer_dialog", label = "Action item" .. (p.project ~= "" and " · " .. p.project or ""),
+			w = compact and "grow" or 530, on_toggle = close,
+			ui.scroll{key = "body", w = "grow", max_h = compact and 380 or 420, gap = 12,
+				ui.text{key = "agent", a.harness .. " · " .. p.title, tone = "secondary", wrap = true},
+				ui.text{key = "title", q.title, weight = "semibold", wrap = true},
 				(q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
-				#choices > 0 and ui.focus_group{key = "options", nav = "vertical", gap = 6, table.unpack(choices)} or false,
-				free and ui.field{key = "response", value = draft, wrap = true, h = 72, bg = "bg_field", border = "line", placeholder = "Or write a response…", on_change = change, on_submit = submit} or false,
-				(fallback or ""):find("%S") and ui.text{key = "fallback", "Without an answer: " .. fallback, tone = "muted", wrap = true} or false,
-				#draft > 4096 and ui.text{key = "limit", "Response exceeds 4096 bytes", tone = "error"} or false,
-				replied and ui.text{key = "error", p.reply.error, tone = "error", wrap = true} or false},
-			ui.separator{key = "footer_line"},
-			ui.row{key = "footer", gap = 8, pad = {8, 12},
-				ui.text{key = "delivery", a.state == "working" and "Queues for the next turn" or "Sends when idle", w = "grow", clip = true, tone = "muted"}, ui.button{key = "cancel", label = "Cancel", desc = "Esc · Keep draft", on_press = close},
-				ui.button{key = "submit", label = queued and "Update answer" or "Submit", desc = "⌘↩", bg = "hi", fg = "text_on_accent", disabled = not submit, on_press = submit}},
+				#choices > 0 and ui.focus_group{key = "options", nav = "vertical", w = "grow", gap = 8, table.unpack(choices)} or false,
+				free and k.field{key = "response", label = "Response", value = draft, wrap = true, h = 72, on_change = change, on_submit = submit,
+					error = #draft > 4096 and "Response exceeds 4096 bytes" or nil} or false,
+				(fallback or ""):find("%S") and ui.text{key = "fallback", "Without an answer: " .. fallback, tone = "secondary", wrap = true} or false,
+				replied and ui.text{key = "error", p.reply.error, tone = "error", wrap = true, role = "alert"} or false,
+				ui.text{key = "delivery", a.state == "working" and "Queues for the next turn" or "Sends when idle", tone = "secondary", wrap = true}},
+			footer = k.toolbar{key = "footer", label = "Answer actions", justify = "end", w = "grow",
+				k.button{key = "cancel", label = "Cancel", on_press = close},
+				k.button{key = "submit", label = queued and "Update answer" or "Submit", desc = "⌘↩", intent = submit and "primary" or "quiet", disabled = not submit, on_press = submit}},
 		} or false,
 	}
 end
@@ -81,7 +82,7 @@ end
 local reply = {seq = 0}
 return ui.component{
 	id = "deckhand.answer",
-	state = {schema = 1, defaults = {open = "", drafts = {}, picked = {}}, persist = {"seen"}},
+	state = {schema = 1, defaults = {open = "", drafts = {}, picked = {}}, persist = {"seen"}, retain = {"drafts", "picked", "quick"}},
 	select = function(v)
 		local result = (v.window or {}).last_result or {}
 		if result.command == "action_item_answer" and (result.seq or 0) > reply.seq then
@@ -103,7 +104,7 @@ return ui.component{
 			session = status.current_session, project = status.home_open and "Atlas" or project, title = (v.tabs or {}).session_title or "Session",
 			seq = result.seq or reply.seq, reply = reply,
 			agents = (v.agents or {}).items or {}, host = status.host_name or "Deckhand host",
-			local_only = (v.client or {}).platform == "web" and not (status.allowed or {}).action_item_answer}
+			local_only = not ((status.allowed or {}).action_item_answer or (v.client or {}).platform == "macos")}
 	end,
 	render = function(p, st, ctx)
 		local rows = {}

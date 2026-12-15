@@ -597,6 +597,9 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	for k in ([]string{"folder:api", "section:questions", "q:7:q", "answer", "section:todos", "section:crew", "section:shells", "section:panels", "section:context", "section:notices", "section:usage"}) do testing.expectf(t, work_node(tr, I, k) != 0, "Dry Dock: %s", k)
 	work_event(t, &h, "q:7:q", "answer")
 	testing.expect(t, work_node(tr, "answer_dialog", "fallback") == 0)
+	submit := tr.nodes[work_node(tr, "answer_dialog", "submit")]
+	testing.expect(t, .Disabled in submit.flags && submit.style.bg == 0, "No selection: Submit has no primary fill")
+	testing.expect(t, tr.nodes[work_node(tr, "answer_dialog", "choice:2")].layout.w.kind == .Grow, "Choices fill the same width")
 	testing.expect_value(t, work_event(t, &h, "answer_dialog", "choice:2"), "")
 	work_expect(t, work_event(t, &h, "answer_dialog", "submit"), `"action":"action_item_answer","args":{"item_id":"q","rev":3,"selected":[1],"tab_id":7}`)
 	assert(host_set_view(&h, "window", `{"last_result":{"seq":15,"ok":true,"command":"fs_copy"}}`))

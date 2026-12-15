@@ -829,6 +829,8 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	testing.expectf(t, w9_effect(eff, `"action":"reply"`, `"text":"look at auth"`), "reply: %v", eff)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, uiir.str_get(tree, tree.nodes[w9_path(tree, "deckhand.inspector", "section:questions", "draft")].text) == "after lunch", "the question's draft stays its own")
+	crew := w9_texts(tree, w9_path(tree, "section:crew"))
+	testing.expectf(t, strings.contains(crew, "Draft") && strings.contains(crew, "Working"), "%s", crew)
 	// a section folds and unfolds (toggle-off identity)
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", "section:crew", "fold")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
@@ -1020,7 +1022,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 		}
 		if web {
 			dt := &h.profiles[PROFILE_DESKTOP].tree
-			testing.expect(t, strings.contains(w9_texts(dt, w9_path(dt, "deckhand.inspector")), "At your Mac"), "says why")
+			testing.expect(t, strings.contains(w9_texts(dt, w9_path(dt, "deckhand.inspector")), "at your Mac"), "says why")
 		}
 		testing.expect_value(t, len(h.diags), 0)
 		host_destroy(&h)

@@ -2025,17 +2025,24 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 	}
 	l := st.job_limits
 	fmt.sbprintf(b, `],"job_limits":{{"max_cost":%g,"timeout":%d,"max_turns":%d,"day":%g,"week":%g,"month":%g,"concurrency":%d,"loop_calls":%d,"stall":%d,"fail_pause":%d}}`, l.max_cost, l.timeout, l.max_turns, l.day, l.week, l.month, l.concurrency, l.loop_calls, l.stall, l.fail_pause)
-	strings.write_string(b, `,"claude_accounts":[`)
-	for &h in cp.harnesses do if h.id == "claude" {
-		for a, i in h.accounts {
-			if i > 0 do strings.write_byte(b, ',')
-			uv_s(b, `{"id":`, uv_label(a, paths)) // account commands accept the displayed label
-			uv_s(b, `,"name":`, uv_label(a, paths))
-			uv_b(b, `,"is_default":`, a == h.chosen)
-			strings.write_byte(b, '}')
+	for id in ([]string{"claude", "codex"}) {
+		if id == "codex" && !paths do continue
+		fmt.sbprintf(b, `,"%s_accounts":[`, id)
+		for &h in cp.harnesses do if h.id == id {
+			// As in settings_file_rows: one Codex home only needs the Add row.
+			if id == "codex" && (!h.installed || len(h.accounts) < 2) do continue
+			for a, i in h.accounts {
+				if i > 0 do strings.write_byte(b, ',')
+				uv_s(b, `{"id":`, uv_label(a, paths)) // account commands accept the displayed label
+				uv_s(b, `,"name":`, uv_label(a, paths))
+				uv_b(b, `,"is_default":`, a == h.chosen)
+				if paths do uv_b(b, `,"can_remove":`, a != h.shell_account)
+				strings.write_byte(b, '}')
+			}
 		}
+		strings.write_byte(b, ']')
 	}
-	strings.write_string(b, `],"plugins":[`)
+	strings.write_string(b, `,"plugins":[`)
 	for x, i in cp.plugins {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_s(b, `{"harness":`, x.harness)

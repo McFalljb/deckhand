@@ -66,7 +66,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			{"id":"agent_name","section":"atlas","label":"Atlas name","command":"set_agent_name"},
 			{"id":"review_model","section":"atlas","label":"Learning model"},{"id":"investigator_model","section":"atlas","label":"Investigator model"},
 			{"id":"memory_fts_retention_days","section":"atlas","label":"Retention","command":"set_memory_fts_retention"},
-			{"id":"claude_accounts","section":"agents","label":"Accounts"}],
+			{"id":"main_folder","section":"sessions","label":"Main folder","action":"home_dir","value":"/notes"},
+			{"id":"subfolders","section":"sessions","label":"Subfolders"},
+			{"id":"codex_accounts","section":"agents","label":"Codex accounts"},{"id":"claude_accounts","section":"agents","label":"Accounts"}],
+			"codex_accounts":[{"id":"shell","name":"shell","is_default":true,"can_remove":false},{"id":"work","name":"work","can_remove":true}],
 			"choices":{"models":[{"id":"local/model"}],"memory_fts_retention":[30,90,365,0],"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"],"close_confirm":["auto","always","never"],"os":["always","never"],"sound":["none","pop"]},
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
@@ -76,7 +79,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 		if !testing.expectf(t, host_reload(&h, &pkg), "reload: %v", h.diags[:]) do return
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 			h.view_rev += 1
-			assert(host_set_view(&h, "window", `{"default_flags":{"pi":"--offline"},"last_result":{"seq":1,"command":"web_pair","ok":true,"data":{"code":"135-246","address":"localhost","expires_in":25}}}`))
+			assert(host_set_view(&h, "window", `{"default_flags":{"pi":"--offline"},"last_result":{"seq":1,"command":"web_pair","ok":true,"data":{"code":"135-246","address":"localhost","expires_in":25}},
+				"folders":[{"id":"main","path":"/notes","reveal":true},{"id":"jobs","path":"/other/jobs","custom":true,"reveal":true},{"id":"memory","path":"/notes/memory"}]}`))
 			host_update(&h)
 			host_activate(&h, p)
 			tr := &h.profiles[p].tree
@@ -140,14 +144,39 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				testing.expect(t, resume != 0 && (.Disabled in tr.nodes[resume].flags) == (platform == "web"), "resume only at this Mac")
 				if platform == "macos" do waveb_fire(t, &h, p, "pause_mods", "press", "", `"action":"set_mods_paused"`, `"paused":false`)
 			}
+			section(t, &h, p, "browser")
+			if platform == "macos" {
+				waveb_fire(t, &h, p, "reveal:main", "press", "", `"action":"reveal_in_finder"`, `"path":"/notes"`)
+				waveb_fire(t, &h, p, "open_subfolders")
+				testing.expect_value(t, waveb_find(tr, "reset:memory"), 0)
+				testing.expect_value(t, waveb_find(tr, "reveal:memory"), 0)
+				waveb_fire(t, &h, p, "reveal:jobs", "press", "", `"action":"reveal_in_finder"`, `"path":"/other/jobs"`)
+				waveb_fire(t, &h, p, "reset:jobs", "press", "", `"action":"set_folder"`, `"kind":"jobs"`, `"path":""`)
+				waveb_fire(t, &h, p, "folder:jobs", "press", "", `"action":"folder_change"`, `"folder":"jobs"`)
+				testing.expect_value(t, waveb_find(tr, "folder:jobs"), 0)
+			} else {
+				testing.expect_value(t, waveb_find(tr, "reveal:main"), 0)
+				section(t, &h, p, "atlas")
+				waveb_fire(t, &h, p, "sub:learning")
+				testing.expect_value(t, waveb_find(tr, "input:review_model"), 0)
+				testing.expect_value(t, waveb_find(tr, "input:investigator_model"), 0)
+			}
 			section(t, &h, p, "harnesses")
 			if platform == "web" {
+				testing.expect_value(t, waveb_find(tr, "default:codex:work"), 0)
 				testing.expect_value(t, waveb_find(tr, "input:pi_default_flags"), 0)
 				continue
 			}
 			waveb_fire(t, &h, p, "input:pi_default_flags", "change", `{"value":"--verbose"}`)
 			waveb_fire(t, &h, p, "save:pi_default_flags", "press", "", `"action":"set_harness_flags"`, `"harness":"pi"`, `"flags":"--verbose"`)
 			waveb_fire(t, &h, p, "default:work", "press", "", `"action":"set_claude_account_default"`, `"account":"work"`)
+			testing.expect_value(t, waveb_find(tr, "remove:codex:shell"), 0)
+			waveb_fire(t, &h, p, "default:codex:work", "press", "", `"action":"set_claude_account_default"`, `"harness":"codex"`, `"account":"work"`)
+			waveb_fire(t, &h, p, "input:account:codex:work", "change", `{"value":"Team"}`)
+			waveb_fire(t, &h, p, "rename:codex:work", "press", "", `"action":"rename_claude_account"`, `"harness":"codex"`, `"account":"work"`, `"label":"Team"`)
+			waveb_fire(t, &h, p, "remove:codex:work")
+			testing.expect_value(t, len(h.effects), 0)
+			waveb_fire(t, &h, p, "confirm:codex:work", "press", "", `"action":"remove_claude_account"`, `"harness":"codex"`, `"account":"work"`)
 			waveb_fire(t, &h, p, "sub:overlays")
 			waveb_fire(t, &h, p, "save:pin", "press", "", `"action":"harness_overlay_set"`, `"row_id":"pi"`, `"min_version":"1.0.0"`)
 			section(t, &h, p, "appearance")
@@ -170,6 +199,14 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "sub:learning")
 			waveb_fire(t, &h, p, "input:agent_name", "change", `{"value":"Pilot"}`)
 			waveb_fire(t, &h, p, "save:agent_name", "press", "", `"action":"set_agent_name"`, `"name":"Pilot"`)
+			for item in ([][2]string{{"review_model", "set_atlas_model"}, {"investigator_model", "set_investigator_model"}}) {
+				field, save := fmt.tprintf("input:%s", item[0]), fmt.tprintf("save:%s", item[0])
+				cmd := fmt.tprintf(`"action":"%s"`, item[1])
+				waveb_fire(t, &h, p, field, "change", `{"value":"custom/other:high"}`)
+				waveb_fire(t, &h, p, save, "press", "", cmd, `"model":"custom/other:high"`)
+				waveb_fire(t, &h, p, field, "change", `{}`)
+				waveb_fire(t, &h, p, save, "press", "", cmd, `"model":""`)
+			}
 			waveb_fire(t, &h, p, "control:review_model")
 			waveb_fire(t, &h, p, "model:1", "press", "", `"action":"set_atlas_model"`, `"model":"local/model"`)
 			waveb_fire(t, &h, p, "control:investigator_model")

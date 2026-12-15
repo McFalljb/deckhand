@@ -203,17 +203,6 @@ local function shortcuts(p)
 	return out
 end
 
-local function folders(st)
-	if not st.folders then return false end
-	local choices = {}
-	for _, name in ipairs({"Sessions", "Jobs", "Memory", "Atlas", "Chats"}) do
-		local key = name:lower()
-		choices[#choices + 1] = ui.menu_item{key = "folder:" .. key, icon = "folder", label = name .. "…",
-			on_press = ui.intent("folders", {folder = key})}
-	end
-	return ui.menu{key = "folder_menu", label = "Change subfolder", w = 190, on_toggle = ui.intent("folders"), table.unpack(choices)}
-end
-
 local function local_only()
 	return ui.text{key = "here", "Only you, at this Mac", tone = "muted", wrap = true}
 end
@@ -324,19 +313,24 @@ end
 local function accounts(p, st, harness)
 	if p.web then return local_only() end
 	local rows = {}
-	if harness == "claude" then
-		for i, a in ipairs(p.settings.claude_accounts or {}) do
-			local key = "account:" .. a.id
-			rows[#rows + 1] = ui.column{key = "account:" .. i, gap = 5,
-				ui.row{key = "head", gap = 6, align = "center", wrap = true,
-					ui.text{key = "name", a.name, weight = "medium", w = "grow"},
-					ui.button{key = "default:" .. a.id, label = a.is_default and "Default" or "Set default", disabled = a.is_default,
-						on_press = deck.act("set_claude_account_default", {account = a.id})},
-					ui.button{key = "remove", label = "Remove", on_press = deck.act("remove_claude_account", {account = a.id})}},
-				ui.row{key = "rename", gap = 6, input(st, key, a.name, "Account name"),
-					ui.button{key = "rename", label = "Rename", on_press = deck.act("rename_claude_account", {account = a.id, label = st.draft[key] or a.name})}},
-			}
-		end
+	for _, a in ipairs(p.settings[harness .. "_accounts"] or {}) do
+		local id = harness .. ":" .. a.id
+		local key = "account:" .. id
+		rows[#rows + 1] = N(ui.column, {key = key, gap = 6},
+			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
+				ui.text{key = "name", a.name, weight = "medium", w = "grow", wrap = true},
+				ui.button{key = "default:" .. (harness == "claude" and a.id or id), label = a.is_default and "Default" or "Make default", disabled = a.is_default,
+					on_press = deck.act("set_claude_account_default", {harness = harness, account = a.id})},
+				a.can_remove and ui.button{key = "remove:" .. id, label = "Remove…", on_press = ui.intent("remove_account", {id = id})}),
+			st.removing == id and a.can_remove and ui.row{key = "confirm", gap = 6, align = "center", wrap = true,
+				ui.text{key = "prompt", "Remove from Deckhand? The folder stays in place.", w = "grow", wrap = true},
+				ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("remove_account")},
+				ui.button{key = "confirm:" .. id, label = "Remove", on_press = ui.intent("remove_account", {harness = harness, account = a.id})}}
+			or ui.row{key = "rename", gap = 6, align = "center",
+				ui.text{key = "label", "Account name", w = "35%", tone = "muted", wrap = true},
+				input(st, key, a.name, "Account name"),
+				ui.button{key = "rename:" .. id, label = "Rename", h = 29, bg = "pop", border = "line",
+					on_press = deck.act("rename_claude_account", {harness = harness, account = a.id, label = st.draft[key] or a.name})}})
 	end
 	local dir, label = harness .. "_dir", harness .. "_label"
 	local args = {dir = st.draft[dir], label = st.draft[label]}
@@ -366,19 +360,25 @@ local function model(p, st, r)
 	local chat = r.id == "atlas_model"
 	local command = chat and "set_agent_model" or (r.id == "review_model" and "set_atlas_model" or "set_investigator_model")
 	local current = chat and (r.value or "") or p.settings[r.id == "review_model" and "learning_model" or "investigator_model"] or ""
-	local open = st.model == r.id
+	local editable = not chat and not p.web
+	local empty = chat and "Default" or (r.id == "review_model" and "Not set" or "Use learning model")
+	local open = st.model == r.id and (chat or editable)
 	local rows = {}
 	if open then
 		local function option(key, id)
-			return ui.menu_item{key = key, label = id == "" and "Default" or id, h = 28, selected = current == id,
+			return ui.menu_item{key = key, label = id == "" and empty or id, h = 28, selected = current == id,
 				on_press = ui.intent("model", {command = command, model = id})}
 		end
 		rows[1] = option("default", "")
 		for i, m in ipairs(p.choices.models or {}) do rows[#rows + 1] = option("model:" .. i, m.id) end
 	end
-	return ui.column{key = "model", gap = 4,
-		ui.button{key = "control:" .. r.id, label = current ~= "" and current or "Default", icon = "chevron_down", h = 29,
-			bg = "pop", border = "line", disabled = not chat and p.web, on_press = ui.intent("model", {id = r.id})},
+	local picker = ui.button{key = "control:" .. r.id, label = editable and "Pick" or (current ~= "" and current or empty), icon = "chevron_down", h = 29,
+		bg = "pop", border = "line", disabled = not chat and p.web, on_press = ui.intent("model", {id = r.id})}
+	return ui.column{key = "model", gap = 4, w = editable and not p.compact and "55%" or nil,
+		editable and ui.row{key = "edit", gap = 5, align = "center",
+			input(st, r.id, current, "provider/id"), picker,
+			ui.button{key = "save:" .. r.id, label = "Save", h = 29, bg = "sel", fg = "hi",
+				on_press = deck.act(command, {model = st.draft[r.id] or current})}} or picker,
 		open and ui.scroll{key = "choices", max_h = 180, ui.menu{key = "models", table.unpack(rows)}} or false}
 end
 
@@ -473,7 +473,14 @@ local function control(p, st, r)
 		end end
 	elseif id == "setup" then return ui.button{key = key, label = "Set up…", h = 29, bg = "sel", disabled = p.web, on_press = native("setup")}
 	elseif id == "shortcuts" and #p.menus > 0 then return ui.button{key = key, label = st.hide_keys and "Show shortcuts" or "Hide shortcuts", on_press = ui.intent("keys")}
-	elseif id == "subfolders" then return ui.button{key = "open_subfolders", label = "Change…", disabled = p.web, on_press = ui.intent("folders")}
+	elseif id == "main_folder" and not p.web then
+		local main = p.folders[1]
+		return N(ui.row, {key = "actions", gap = 6, wrap = true},
+			main and main.reveal and ui.button{key = "reveal:main", label = "Reveal", on_press = deck.act("reveal_in_finder", {path = main.path})},
+			ui.button{key = key, label = (r.value or "") == "" and "Set up…" or "Change…", h = 29, bg = "pop", border = "line",
+				on_press = native((r.value or "") == "" and "setup" or r.action)})
+	elseif id == "subfolders" then return ui.button{key = "open_subfolders", label = st.folders and "Hide" or "Show folders", h = 29, bg = "pop", border = "line",
+		disabled = p.web or #p.folders == 0, on_press = ui.intent("folders")}
 	elseif ACTION_LABELS[id] and (r.action or "") ~= "" then
 		return ui.button{key = key, label = ACTION_LABELS[id], h = 29, bg = "pop", border = "line", disabled = locked, on_press = native(r.action, {setting = id})}
 	end
@@ -490,6 +497,7 @@ end
 local function row(p, st, r, search)
 	local sid = place(r)
 	local inline = r.kind == "switch" or r.kind == "stepper" or r.kind == "status" or ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders" or r.id == "atlas_model"
+	if not p.compact and not p.web and (r.id == "review_model" or r.id == "investigator_model") then inline = true end
 	local highlighted = st.highlight == r.id
 	local jump = search and ui.intent("section", {id = sid, highlight = r.id, direct = p.start ~= nil}) or nil
 	local head = N(ui.column, {key = "head", gap = 4, w = (inline or search) and "grow" or nil, on_press = jump},
@@ -504,6 +512,21 @@ local function row(p, st, r, search)
 	return N((inline or search) and ui.row or ui.column, {key = "setting:" .. r.id, gap = 12, pad = {14, 0}, min_h = 64,
 		align = (inline or search) and "center" or nil, bg = highlighted and "sel" or nil, radius = "radius.md", role = "listitem", label = r.label},
 		head, c, search and ui.button{key = "jump:" .. r.id, label = "›", on_press = jump})
+end
+
+local function subfolder(p, f)
+	local previous = f.id == "previous"
+	local name = previous and "Old main folder" or title(f.id)
+	local detail = previous and "Nothing moved" or (f.custom and "Custom" or "Default")
+	return N(p.compact and ui.column or ui.row, {key = "path:" .. f.id, gap = 8, pad = {12, 0}, align = not p.compact and "center" or nil},
+		ui.column{key = "head", gap = 4, w = "grow",
+			ui.row{key = "title", gap = 6, ui.text{key = "name", name, weight = "semibold"}, ui.badge{key = "status", detail, tone = "muted"}},
+			ui.text{key = "path", f.path ~= "" and f.path or "No main folder", tone = "muted", wrap = true}},
+		N(ui.row, {key = "actions", gap = 6, wrap = true},
+			f.reveal and ui.button{key = "reveal:" .. f.id, label = "Reveal", on_press = deck.act("reveal_in_finder", {path = f.path})},
+			f.custom and ui.button{key = "reset:" .. f.id, label = "Reset", on_press = deck.act("set_folder", {kind = f.id, path = ""})},
+			not previous and ui.button{key = "folder:" .. f.id, label = "Change…", h = 29, bg = "pop", border = "line",
+				on_press = ui.intent("folders", {folder = f.id})}))
 end
 
 local function cards(p, st, sid)
@@ -524,6 +547,12 @@ local function cards(p, st, sid)
 		for _, r in ipairs(by[c]) do
 			if #kids > 0 then kids[#kids + 1] = ui.separator{key = "line:" .. r.id} end
 			kids[#kids + 1] = row(p, st, r, false)
+			if r.id == "subfolders" and st.folders then
+				for _, f in ipairs(p.folders) do if f.id ~= "main" and (f.id ~= "previous" or f.reveal) then
+					kids[#kids + 1] = ui.separator{key = "line:" .. f.id}
+					kids[#kids + 1] = subfolder(p, f)
+				end end
+			end
 		end
 		if c == "Codex" then
 			kids[#kids + 1] = ui.text{key = "mcp", "MCP servers", weight = "semibold"}
@@ -630,7 +659,7 @@ local function dialog(p, st, compact)
 			ui.text{key = "breadcrumb", list and "Settings" or ((compact and "" or "Settings / ") .. (searching and "Search" or PAGE[sec].name)), weight = "semibold", w = "grow", clip = true},
 			ui.badge{key = "scope-tag", searching and "All scopes" or scope(p, sec), fg = "hi"},
 			ui.button{key = "esc", label = "✕", h = 30, w = 32, pad = {0, 6}, on_press = close}},
-		ui.separator{key = "top"}, folders(st),
+		ui.separator{key = "top"},
 		compact and ui.column{key = "nav", search(st)} or false,
 		ui.row{key = "body", grow = 1, gap = 0, align = "stretch",
 			not compact and ui.column{key = "nav", w = 228, pad = 12, gap = 2, bg = "bg_sidebar",
@@ -664,7 +693,7 @@ return ui.component{
 			if x.id == status.active_tab and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
 		end
 		local start = status.focus_widget == "shortcuts" and "keyboard" or status.focus_widget == "settings_tools" and "tools" or nil
-		return {start = start, project = project, origin = origin,
+		return {start = start, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},
 			web = remote, menus = w.menus or {}, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
@@ -678,7 +707,12 @@ return ui.component{
 			st.folders = not st.folders
 			if a.folder then deck.actions.dispatch(native("folder_change", {folder = a.folder})) end
 		end,
+		remove_account = function(st, a)
+			st.removing = a.id
+			if a.account then deck.actions.dispatch(deck.act("remove_claude_account", {harness = a.harness, account = a.account})) end
+		end,
 		section = function(st, a)
+			st.removing = nil
 			st.section, st.query, st.picked, st.highlight, st.model, st.folders = a.id, "", true, a.highlight, nil, false
 			if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
 		end,
@@ -689,11 +723,14 @@ return ui.component{
 		end,
 		port = function(st, a) st.port = a.value or "" end,
 		model = function(st, a)
-			if a.command then deck.actions.dispatch(deck.act(a.command, {model = a.model})) end
+			if a.command then
+				if st.model then st.draft[st.model] = nil end
+				deck.actions.dispatch(deck.act(a.command, {model = a.model}))
+			end
 			if st.model == a.id then st.model = nil else st.model = a.id end
 		end,
 		close = function(st)
-			st.picked, st.query, st.draft = false, "", {}
+			st.picked, st.query, st.draft, st.removing, st.folders = false, "", {}, nil, false
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 		end,
 		back = function(st, a)

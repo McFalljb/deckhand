@@ -485,6 +485,26 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 		core.json_quote(&b, why)
 		strings.write_byte(&b, '}')
 	}
+	// Settings' folder controls are local. Only existing folders can be revealed;
+	// a missing override can still be reset. Never enumerate the config file tree here.
+	if s.focus_widget == "settings" {
+		folder :: proc(b: ^strings.Builder, id, path: string, custom: bool) {
+			fmt.sbprintf(b, `{{"id":"%s","path":`, id)
+			core.json_quote(b, path)
+			fmt.sbprintf(b, `,"custom":%v,"reveal":%v}}`, custom, path != "" && core.path_kind(path) == .Dir)
+		}
+		strings.write_string(&b, `,"folders":[`)
+		folder(&b, "main", s.settings.home_dir, false)
+		for k in core.Folder_Kind {
+			strings.write_byte(&b, ',')
+			folder(&b, core.enum_wire_name(k), core.folder_path(s.settings, k), s.settings.folders[k] != "")
+		}
+		if s.home_dir_prev != "" {
+			strings.write_byte(&b, ',')
+			folder(&b, "previous", s.home_dir_prev, false)
+		}
+		strings.write_byte(&b, ']')
+	}
 	// Settings' Keyboard & Menus (⌘/): each menu's items that have a shortcut, as the menu bar
 	// shows them (menubar.odin: one source for both)
 	if s.focus_widget == "shortcuts" || s.focus_widget == "settings" || s.focus_widget == "settings_tools" {

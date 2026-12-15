@@ -55,6 +55,7 @@ Ui_Cp_Harness :: struct {
 	signed_out:      bool, // Codex: `codex login status` said signed out
 	accounts:        []string, // labels only: never a folder, never an account hash
 	chosen:          string, // the label of the account new tabs start with ("" = none)
+	shell_account:   string, // the environment's account stays even when another is chosen
 }
 
 Ui_Cp_Tool :: struct {
@@ -382,6 +383,7 @@ ui_cp_harnesses :: proc() -> []Ui_Cp_Harness {
 			for a, i in accts {
 				labels[i] = strings.clone(a.label, context.temp_allocator)
 				if a.chosen do x.chosen = labels[i]
+				if a.default do x.shell_account = labels[i]
 			}
 			x.accounts = labels
 		}

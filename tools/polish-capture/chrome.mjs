@@ -67,7 +67,7 @@ try {
     const ready = new Promise(resolve => loaded = resolve);
     await send('Page.navigate', {url: url+'?'+row.file});
     await ready;
-    const wire = read(row.file.split('/')[1].split('__'+row.size)[0]+'.json');
+    const wire = read(row.file.split('/')[1].replace(/\.png$/, '.json'));
     const expression = `capture(${JSON.stringify(row)},${JSON.stringify(wire)},${read('example.json')})`;
     const {result,exceptionDetails} = await send('Runtime.evaluate', {expression,awaitPromise:true,returnByValue:true});
     if (exceptionDetails || errors.length) throw new Error(`${row.file}: ${result.description} ${errors.join('; ')}`);

@@ -34,6 +34,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "../uiir"
 
 Ui_View_Scope :: struct {
 	cache: ^Ui_View_Cache, // optional, per host; nil is the uncached reference
@@ -42,6 +43,7 @@ Ui_View_Scope :: struct {
 	web:      bool, // a browser's view: no absolute paths
 	hub:      bool, // another machine's core viewing this one: no paths
 	profile:  string, // "desktop" | "compact"
+	width:    int, // logical points after text scaling
 	platform: string, // "macos" | "linux" | "web"
 	usage_as_of: i64, // window snapshot time for ages and expired windows; not a clock subscription
 }
@@ -1111,6 +1113,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_s(&b, `{"profile":`, scope.profile != "" ? scope.profile : "desktop")
 		platform := scope.platform != "" ? scope.platform : scope.web ? "web" : ODIN_OS == .Darwin ? "macos" : "linux"
 		uv_s(&b, `,"platform":`, platform)
+		uv_s(&b, `,"width_class":`, scope.profile == "compact" ? "narrow" : uiir.width_class(scope.width))
 		uv_b(&b, `,"caps":{"surfaces":true,"local_window":`, !scope.web && platform == "macos" && (scope.profile == "" || scope.profile == "desktop"))
 		strings.write_string(&b, `}}`)
 	case:

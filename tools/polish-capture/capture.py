@@ -77,6 +77,7 @@ def wire(dir, row):
         "root": "deckhand.root",
         "client": "c",
         "profile": "compact" if phone else "desktop",
+        "viewport": {"w": int(row["size"].split("x")[0])},
         "have": 0,
         "api": 1,
     }
@@ -136,8 +137,8 @@ def browser(dir, rows):
                     {"package": package, "look": "deckhand." + key[1], "light": key[2] == "light", "platform": "web"}
                 )
             )
-            (dir / (Path(row["file"]).stem.rsplit("__", 1)[0] + ".json")).write_text(wire(dir, row))
             last = key
+        (dir / (Path(row["file"]).stem + ".json")).write_text(wire(dir, row))
     (dir / "rows.json").write_text(json.dumps(rows))
     (dir / "example.json").write_text(json.dumps({"code": CODE, "transcript": TRANSCRIPT}))
     subprocess.run(["node", HERE / "chrome.mjs", dir], check=True, cwd="web")

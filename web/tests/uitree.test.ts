@@ -284,6 +284,24 @@ function fakeLink(features: string[] = ["ui_tree_v1"]) {
 }
 const newClient = (link: UiLink) => new UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }) });
 
+test("only a desktop width class change resubscribes, and only when controlling", () => {
+  const { link, sent } = fakeLink();
+  let w = 1440;
+  const c = new UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w, h: 700, scale: 2 }) });
+  c.start();
+  for (w of [1200, 1199, 960, 959, 900, 1200]) c.resize();
+  assert.deepEqual(sent.map((m: any) => m.viewport.w), [1440, 1199, 959, 1200]);
+  c.setProfile("compact");
+  w = 390;
+  c.resize();
+  assert.equal(sent.length, 5);
+  c.setProfile("desktop");
+  c.setControlled(false);
+  w = 1440;
+  c.resize();
+  assert.equal(sent.length, 6);
+});
+
 test("client: subscribe, full, patch, one ack per generation, a stale base asks again once", () => {
   const { link, sent } = fakeLink();
   const c = newClient(link);

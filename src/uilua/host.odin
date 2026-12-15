@@ -162,6 +162,7 @@ Host :: struct {
 	light:        bool,
 	root:         string,
 	platform:     string,
+	width_class: string, // desktop; compact is always narrow
 	local_window: bool, // native by default; cleared by headless_init
 	state_store:  map[string]Stored_State,
 	effects:      [dynamic]Effect,
@@ -205,6 +206,7 @@ host_init :: proc(h: ^Host, allocator := context.allocator) {
 	h.root = strings.clone(DEFAULT_ROOT)
 	h.platform = strings.clone("macos")
 	h.local_window = true
+	h.width_class = "wide"
 	h.profiles[PROFILE_DESKTOP].active = true
 }
 
@@ -380,7 +382,17 @@ host_set_view :: proc(h: ^Host, selector, text: string) -> bool {
 	return true
 }
 
-// The selector's revision now (0: absent; "client" is per profile and never changes).
+// Only the controlling desktop's client readers depend on its width. Compact
+// has a separate tree and always reports narrow, including in landscape.
+host_set_width :: proc(h: ^Host, width: int) -> bool {
+	class := uiir.width_class(width)
+	if class == h.width_class do return false
+	h.width_class = class
+	if h.cur != nil do for _, u in h.cur.units[PROFILE_DESKTOP] do if "client" in u.deps do u.dirty = true
+	return true
+}
+
+// The selector's revision now (0: absent; client is invalidated by host_set_width).
 @(private)
 view_rev_of :: proc(h: ^Host, selector: string) -> u64 {
 	if selector == "client" do return 1
@@ -415,6 +427,8 @@ client_json :: proc(h: ^Host, profile: u8) -> string {
 	strings.write_string(&b, h.local_window && h.platform == "macos" && profile == PROFILE_DESKTOP ? "true" : "false")
 	strings.write_string(&b, `},"platform":`)
 	json_str(&b, h.platform)
+	strings.write_string(&b, `,"width_class":`)
+	json_str(&b, profile == PROFILE_COMPACT ? "narrow" : h.width_class)
 	strings.write_string(&b, `,"profile":`)
 	json_str(&b, uiir.PROFILE_NAMES[profile])
 	strings.write_byte(&b, '}')

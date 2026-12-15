@@ -314,7 +314,12 @@ tree is refused unless that node's action is unchanged.
 - `deck.actions`: `deck.actions.dispatch`, `deck.actions.list`, `deck.actions.applicable`.
 - `deck.timer`: `deck.timer.after``(ms, intent_name)` runs an intent later.
 - `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `navigation`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`. `deck.view.client` is
-  `{profile, platform, caps}` (`platform` is `"web"` in a browser). `deck.view.client.caps.local_window`
+  `{profile, platform, width_class, caps}` (`platform` is `"web"` in a browser).
+  `deck.view.client.width_class` is `"wide"` at 1200+ logical points, `"medium"` at 960–1199,
+  and `"narrow"` below 960 or for every compact profile. Width is adjusted for enlarged UI
+  text (13 pt native or 16 px browser base). The controlling browser's viewport sets the
+  bucket for desktop browsers sharing its tree. Resizing within a bucket doesn't re-render
+  a component. Older subscriptions without a width default to `"wide"` on desktop. `deck.view.client.caps.local_window`
   is true only in the Mac's native desktop window, never in the windowless web host or on a
   phone. Use it to present window-only controls, not to authorize commands. Projections never carry
   confirmation tokens, secrets or terminal output. `deck.view.workspaces.docks_active` is true

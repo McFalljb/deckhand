@@ -75,7 +75,10 @@ function Root() {
     () =>
       new UiTreeClient(link, {
         profile: () => (window.matchMedia(PHONE).matches ? "compact" : "desktop"),
-        viewport: () => ({ w: window.innerWidth, h: window.innerHeight, scale: window.devicePixelRatio || 1 }),
+        viewport: () => {
+          const scale = Math.max(1, parseFloat(getComputedStyle(document.documentElement).fontSize) / 16);
+          return { w: Math.floor(window.innerWidth / scale), h: window.innerHeight, scale: window.devicePixelRatio || 1 };
+        },
         paletteDevice(id, tab, doc) {
           switch (id) {
             case "inspect_ui": return setOverlayState((o) => ({ ...o, inspect: !o.inspect }));
@@ -201,6 +204,12 @@ function Root() {
     };
     window.visualViewport?.addEventListener("resize", vv);
     window.visualViewport?.addEventListener("scroll", vv);
+    let timer: ReturnType<typeof setTimeout>;
+    const resize = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => ui.resize(), 120);
+    };
+    window.addEventListener("resize", resize);
     window.addEventListener("resize", vv);
     vv();
     // terminal text size: ⌘= ⌘- ⌘0 (Ctrl+Shift off a Mac), never the page's zoom
@@ -227,6 +236,8 @@ function Root() {
       mq.removeEventListener("change", onMq);
       window.visualViewport?.removeEventListener("resize", vv);
       window.visualViewport?.removeEventListener("scroll", vv);
+      clearTimeout(timer);
+      window.removeEventListener("resize", resize);
       window.removeEventListener("resize", vv);
       unlisten();
     };

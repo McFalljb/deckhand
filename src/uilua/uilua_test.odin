@@ -1376,3 +1376,31 @@ client_local_window :: proc(t: ^testing.T) {
 	window.platform = strings.clone("web")
 	testing.expect(t, strings.contains(client_json(&window, PROFILE_DESKTOP), `"local_window":false`))
 }
+
+@(test)
+client_width_class :: proc(t: ^testing.T) {
+	mod :: `return ui.component{slot="workspace.inspector",
+		select=function(v) return {size=v.client.width_class} end,
+		render=function(p) return ui.column{ui.text{key="size_class",p.size or "missing"}} end}`
+	pkg := with_files(t, {"modx/width.lua", mod})
+	defer package_destroy(&pkg)
+	hs: Headless
+	headless_init(&hs)
+	defer headless_destroy(&hs)
+	h := &hs.host
+	set_views(h, FIXTURE_SMALL[:])
+	if !testing.expectf(t, host_reload(h, &pkg), "%v", h.diags[:]) do return
+	host_activate(h, PROFILE_COMPACT)
+	for w, i in ([]int{1440, 1200, 1199, 960, 959, 900, 1200}) {
+		prior := host_renders(h, PROFILE_DESKTOP, "modx.width")
+		phone := host_renders(h, PROFILE_COMPACT, "modx.width")
+		testing.expect(t, headless_handle(&hs, fmt.tprintf(`{{"type":"ui.subscribe","client":"one","profile":"desktop","viewport":{{"w":%d}}}}`, w)))
+		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+			tr := &h.profiles[p].tree
+			want := p == PROFILE_COMPACT || w < 960 ? "narrow" : w < 1200 ? "medium" : "wide"
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_key(tr, "size_class")].text), want)
+		}
+		testing.expect_value(t, host_renders(h, PROFILE_DESKTOP, "modx.width") > prior, i == 2 || i == 4 || i == 6)
+		testing.expect_value(t, host_renders(h, PROFILE_COMPACT, "modx.width"), phone)
+	}
+}

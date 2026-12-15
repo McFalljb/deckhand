@@ -25,6 +25,12 @@ MAX_ACTIONS :: 8_192
 MAX_SAFE_INT :: 1 << 53 - 1
 PROFILE_NAMES := [?]string{"desktop", "compact"}
 
+// Width in logical points after text scaling. An older subscription has no size.
+width_class :: proc(width: int) -> string {
+	if width <= 0 || width >= 1200 do return "wide"
+	return width >= 960 ? "medium" : "narrow"
+}
+
 // fnv1a64(provider ‖ 0 ‖ parent (8 bytes, little-endian) ‖ 0 ‖ key); 0 means none, never an id.
 Node_Id :: distinct u64
 

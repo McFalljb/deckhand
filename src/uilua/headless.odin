@@ -200,6 +200,9 @@ headless_handle :: proc(hs: ^Headless, line: string) -> bool {
 				host_diag(&h.diags, "", string(root), "", 0, DIAG_WARN, fmt.tprintf("ui.subscribe: no root component %s", root))
 			}
 		}
+		if viewport, ok := o["viewport"].(json.Object); ok && profile == PROFILE_DESKTOP {
+			if width, has := viewport["w"].(json.Integer); has && width > 0 && host_set_width(h, int(width)) do host_update(h)
+		}
 		host_activate(h, profile)
 		i := find_client(hs, string(client))
 		if i < 0 {

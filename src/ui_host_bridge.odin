@@ -2236,7 +2236,8 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_bridge_watch(b)
 	ui_bridge_search_step(&b.search)
 	ui_bridge_copies_step(b)
-	ui_bridge_sync_views(b, state)
+	resized := uilua.host_set_width(&b.host, int(w / px(1) / max(1, font_config.ui_pt / 13)))
+	if !ui_bridge_sync_views(b, state) && resized do uilua.host_update(&b.host)
 	cmds, _, err := ui_bridge_frame(b, ui_layout_pass, {0, 0, w, h}, ui_bridge_host_overlays) // (ui.odin)
 	when core.TEST_HOOKS do if err != "" do surface_registry_report(fmt.tprintf("ui bridge: %s", err))
 	ui_bridge_drain(b) // what the commit queued runs now, never after the frame's free_all

@@ -1225,6 +1225,7 @@ export class UiTreeClient {
     paletteDevice?: (id: string, tab: number, doc: number) => void;
   };
   private profileNow: "desktop" | "compact";
+  private widthClass = "";
 
   constructor(link: UiLink, opts: UiTreeClient["opts"]) {
     this.link = link;
@@ -1296,11 +1297,24 @@ export class UiTreeClient {
     this.changed();
   }
 
+  // Mirror uiir.width_class solely to avoid a subscribe for every resize pixel.
+  private bucket(w: number) {
+    return this.profileNow === "compact" || w < 960 ? "narrow" : w < 1200 ? "medium" : "wide";
+  }
+
+  resize(): void {
+    if (this.started && this.controlled && this.bucket(this.opts.viewport().w) !== this.widthClass) {
+      this.sendSubscribe(this.tree?.gen ?? 0, true);
+    }
+  }
+
   private sendSubscribe(have: number, force = false): void {
     if (!force && have === this.askedHave) return; // the same ask once (a burst of stale patches)
     this.askedHave = have;
     this.stats.resubscribes++;
-    this.link.sendJson({ type: "ui.subscribe", root: this.opts.root ?? UI_ROOT, profile: this.profileNow, have, viewport: this.opts.viewport() });
+    const viewport = this.opts.viewport();
+    this.widthClass = this.bucket(viewport.w);
+    this.link.sendJson({ type: "ui.subscribe", root: this.opts.root ?? UI_ROOT, profile: this.profileNow, have, viewport });
   }
 
   private ack(gen: number): void {

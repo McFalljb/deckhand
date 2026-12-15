@@ -517,7 +517,8 @@ ui_view_client_platform :: proc(t: ^testing.T) {
 	given, _ := ui_view_json(&s, "client", {platform = "linux"})
 	testing.expect(t, strings.contains(given, `"platform":"linux"`), "a platform given is kept")
 	for web in ([]bool{false, true}) do for profile in ([]string{"desktop", "compact"}) {
-		text, _ := ui_view_json(&s, "client", {web = web, platform = "macos", profile = profile})
+		text, _ := ui_view_json(&s, "client", {web = web, platform = "macos", profile = profile, width = 1024})
+		testing.expect(t, strings.contains(text, profile == "desktop" ? `"width_class":"medium"` : `"width_class":"narrow"`))
 		testing.expectf(t, strings.contains(text, fmt.tprintf(`"local_window":%t`, !web && profile == "desktop")), "%s", text)
 	}
 }

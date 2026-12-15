@@ -735,7 +735,7 @@ lua_overlay_focused :: proc() -> bool {
 // Opens (or, open, closes) a Lua overlay by its focus, the tree's first field taking the keys.
 lua_overlay_toggle :: proc(widget: string) {
 	ime_cancel()
-	if state.focus_widget == widget {
+	if core.ui_focus_widget(state.focus_widget) == widget {
 		ui_do(core.Set_Focus{""})
 		return
 	}
@@ -1666,5 +1666,5 @@ holder_ask_tick :: proc() {
 cancel_pending :: proc(token: string) {
 	confirm_bar_clear_focus()
 	for p in state.pending_confirmations do if p.token == token && p.caller.kind == .UI && !p.caller.hub do closed_tab_answered(p.command, false) // closed_tabs.odin
-	ui_do(core.Cancel_Confirmation{token})
+	ui_do(core.Cancel_Confirmation{token = token})
 }

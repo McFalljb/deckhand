@@ -456,6 +456,19 @@ confirmation_flow :: proc(t: ^testing.T) {
 	testing.expect_value(t, quits, 0)
 	testing.expect(t, core.run_command(core.Cancel_Confirmation{token = qt}, ui).ok)
 
+	// Only the user can cancel by opaque id; it cannot be used to approve anything.
+	q = core.run_command(core.Quit{}, agent)
+	if !testing.expect(t, q.error == "needs_confirmation" && q.confirm_id != 0) do return
+	id := state.pending_confirmations[0].id
+	cancel, err := core.parse_command(fmt.tprintf(`{{"type":"cancel_confirmation","id":%d}}`, id), context.temp_allocator)
+	web := core.Caller{kind = .UI, web = true}
+	wrong, _ := core.parse_command(fmt.tprintf(`{{"type":"cancel_confirmation","id":%d}}`, id+1), context.temp_allocator)
+	testing.expect(t, !core.run_command(core.Quit{confirm = fmt.tprintf("%d", id)}, web).ok && quits == 0)
+	if !testing.expect(t, err == "", "cancel by id without token") do return
+	testing.expect(t, !core.run_command(wrong, web).ok && !core.run_command(cancel, agent).ok && len(state.pending_confirmations) == 1)
+	testing.expect(t, core.run_command(cancel, web).ok && len(state.pending_confirmations) == 0)
+	testing.expect(t, !core.run_command(cancel, web).ok, "stale id")
+
 	// auto: no confirmation at all
 	core.run_command(core.Set_Confirm_Policy{caller = .Control, class = .App_Quit, mode = .Auto}, ui)
 	testing.expect(t, core.run_command(core.Quit{}, agent).ok)

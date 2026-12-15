@@ -193,6 +193,14 @@ atlas_unified_selection_and_home_open_mirror :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.current_session, s1)
 	testing.expect(t, !state.home_open)
 
+	// A qualified link mirrors Atlas on both clients. Every way back dismisses it.
+	for cmd in ([]Command{Focus_Session{session = s1}, Set_Left_Tab{tab = .All_Jobs}, Set_Left_Tab{tab = .Files}, Show_No_Session{}}) {
+		testing.expect(t, run_command(Set_Focus{"atlas:inbox"}, AU_UI).ok)
+		testing.expect(t, run_command(cmd, AU_UI).ok)
+		testing.expectf(t, state.focus_widget == "", "%s clears atlas:inbox", command_type(cmd))
+		testing.expect(t, run_command(Focus_Session{session = s1}, AU_UI).ok)
+	}
+
 	// Set_Home{open=true} selects Atlas, sets home_open=true, and remembers s1
 	r_open := run_command(Set_Home{open = true}, AU_UI)
 	testing.expectf(t, r_open.ok, "Set_Home open: %s", r_open.error)

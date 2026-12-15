@@ -41,6 +41,9 @@ export function focusedFit(): Fit | null {
 }
 // Each shown terminal by its tab: a new terminal's grid is the one its pane fits (term_fit).
 const byTab = new Map<number, TermHandle>();
+export function termFor(tabId: number): TermView | undefined {
+  return byTab.get(tabId)?.view;
+}
 export function fitFor(tabId: number): Fit | null {
   const h = byTab.get(tabId) ?? focusedHandle;
   return h?.view.fit() ?? null;

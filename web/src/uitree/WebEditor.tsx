@@ -11,6 +11,14 @@ import { DiffView } from "./Surfaces.tsx";
 
 export type EditorLink = DocLink;
 
+// Like terminals, address the mounted view itself, not whichever element
+// happened to hold DOM focus before the palette took the keyboard.
+const editors = new Map<string, (id: string, line?: number) => boolean>();
+export function editorPalette(id: string, tab: number, doc: number, line?: number): boolean {
+  const run = editors.get(`tab:${tab}`) ?? editors.get(`doc:${doc}`);
+  return run?.(id, line) ?? false;
+}
+
 // The ⌘ (Ctrl off a Mac) chord of a key event: "s", "f", "z", "Z" (shifted) or "".
 function chord(e: KeyboardEvent): string {
   const mac = /Mac|iPhone|iPad/.test(typeof navigator === "undefined" ? "" : navigator.platform);
@@ -29,6 +37,32 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
   const gutter = useRef<HTMLDivElement>(null);
   const findBox = useRef<HTMLInputElement>(null);
   const [find, setFind] = useState<string | null>(null);
+  const [wrap, setWrap] = useState(false);
+  useEffect(() => {
+    const key = props.target.tabId ? `tab:${props.target.tabId}` : `doc:${props.target.docId}`;
+    editors.set(key, (id, line) => {
+      const el = area.current;
+      if (!el) return false;
+      if (id === "find_in_file") {
+        setFind((old) => old ?? "");
+        queueMicrotask(() => findBox.current?.focus());
+      } else if (id === "toggle_wrap") {
+        setWrap((old) => !old);
+      } else if (id === "goto_line" && line && Number.isSafeInteger(line) && line > 0) {
+        let pos = 0;
+        for (let i = 1; i < line; i++) {
+          pos = el.value.indexOf("\n", pos) + 1;
+          if (!pos) return false;
+        }
+        el.focus();
+        el.setSelectionRange(pos, pos);
+        client.select([pos, pos]);
+        el.scrollTop = Math.max(0, (line - 1) * 20 - el.clientHeight / 2);
+      } else return false;
+      return true;
+    });
+    return () => { editors.delete(key); };
+  }, [client]);
   const [compare, setCompare] = useState<DiffLine[] | null>(null);
 
   useEffect(() => {
@@ -176,16 +210,17 @@ export function WebEditor(props: { link: EditorLink; target: DocTarget; title?: 
         <p class="uit-empty">Opening…</p>
       ) : (
         <div class="uit-editor-body">
-          <div class="uit-gutter" ref={gutter} aria-hidden="true">
+          {!wrap && <div class="uit-gutter" ref={gutter} aria-hidden="true">
             {Array.from({ length: lines }, (_, i) => <div key={i} class="uit-ln">{i + 1}</div>)}
-          </div>
+          </div>}
           <textarea
             ref={area}
             class="uit-code"
             spellcheck={false}
             aria-label={name}
             readOnly={client.readonly}
-            wrap="off"
+            wrap={wrap ? "soft" : "off"}
+            style={{ whiteSpace: wrap ? "pre-wrap" : "pre" }}
             onInput={(e) => {
               const el = e.currentTarget as HTMLTextAreaElement;
               if (!client.editView(el.value, [el.selectionStart, el.selectionEnd])) el.value = client.view;

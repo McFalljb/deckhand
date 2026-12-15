@@ -359,7 +359,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		b.result_seq += 1
 		b.setup_serial = b.result_seq
 	}
-	checking := b.cfg.platform == "macos" && (s.focus_widget == "setup" || s.focus_widget == "settings")
+	checking := b.cfg.platform == "macos" && (s.focus_widget == "setup" || core.ui_focus_widget(s.focus_widget) == "settings")
 	if checking {
 		before := core.settings_gen
 		if !b.checking_harnesses || len(core.harness_items) == 0 do core.harness_checklist_refresh(passive = true)
@@ -562,7 +562,7 @@ atlas_want_section :: proc(section: string) {
 
 atlas_open_section :: proc(section: string) {
 	atlas_want_section(section)
-	if state.focus_widget != "atlas" do ui_do(core.Set_Focus{"atlas"})
+	ui_do(core.Set_Focus{"atlas"}) // clear any shared section target before following the window request
 }
 
 // Atlas's Chat (Ask Atlas…, Atlas: Chat): its Home session on screen as ⌘J shows it (Set_Home,
@@ -580,7 +580,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 	strings.write_string(&b, `{"atlas_section":`)
 	core.json_quote(&b, ui_bridge_atlas_want.section)
 	fmt.sbprintf(&b, `,"atlas_serial":%d`, ui_bridge_atlas_want.serial)
-	if ui_bridge_requested.id == "rename_project" && s.focus_widget == "picker" {
+	if core.ui_focus_widget(s.focus_widget) == "picker" && (s.focus_widget == "picker:rename_project" || ui_bridge_requested.id == "rename_project") {
 		for &p in s.projects do if p.id == s.selected_project && p.group != .Chats {
 			strings.write_string(&b, `,"rename_name":`)
 			core.json_quote(&b, core.project_name(p))
@@ -689,7 +689,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 		core.json_quote(&b, s.settings.harness_flags[h])
 	}
 	strings.write_byte(&b, '}')
-	if s.focus_widget == "setup" || s.focus_widget == "settings" {
+	if s.focus_widget == "setup" || core.ui_focus_widget(s.focus_widget) == "settings" {
 		field :: proc(b: ^strings.Builder, key, value: string) {
 			strings.write_string(b, key)
 			core.json_quote(b, value)
@@ -745,7 +745,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 	}
 	// Settings' folder controls are local. Only existing folders can be revealed;
 	// a missing override can still be reset. Never enumerate the config file tree here.
-	if s.focus_widget == "settings" {
+	if core.ui_focus_widget(s.focus_widget) == "settings" {
 		folder :: proc(b: ^strings.Builder, id, path: string, custom: bool) {
 			fmt.sbprintf(b, `{{"id":"%s","path":`, id)
 			core.json_quote(b, path)
@@ -1357,7 +1357,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 			if len(parts) != 3 || parts[0] != "for" || id == "job_form_load" || "job" in o || "based_on" in o do return "not the local Jobs page"
 			project, ok := strconv.parse_u64(parts[1], 10)
 			_, serial := strconv.parse_u64(parts[2], 10)
-			if !ok || project == 0 || !serial || state.focus_widget != "picker" do return "not a new project job"
+			if !ok || project == 0 || !serial || core.ui_focus_widget(state.focus_widget) != "picker" do return "not a new project job"
 		}
 		ui_bridge_result(b, id, job_sheet_result(b, id, o))
 	case "settings_files":
@@ -2006,8 +2006,8 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	// (Settings and its keyboard section, ⌘/, are one overlay: a section clicked there keeps the keyboard where it is)
 	settings_pane :: proc(w: string) -> bool {return core.settings_focus(w) || w == "shortcuts"}
 	if state.focus_widget != ui_bridge_overlay_seen {
-		if ui_bridge_overlay_seen == "settings" && (ui_bridge_requested.id == "claude_status_settings" || strings.has_prefix(ui_bridge_requested.id, "settings:")) do ui_bridge_request("")
-		if ui_bridge_overlay_seen == "palette" && ui_bridge_requested.id == "open_file" do ui_bridge_request("")
+		if core.ui_focus_widget(ui_bridge_overlay_seen) == "settings" && (ui_bridge_requested.id == "claude_status_settings" || strings.has_prefix(ui_bridge_requested.id, "settings:")) do ui_bridge_request("")
+		if core.ui_focus_widget(ui_bridge_overlay_seen) == "palette" && ui_bridge_requested.id == "open_file" do ui_bridge_request("")
 		same := settings_pane(state.focus_widget) && settings_pane(ui_bridge_overlay_seen)
 		delete(ui_bridge_overlay_seen)
 		ui_bridge_overlay_seen = strings.clone(state.focus_widget)
@@ -2376,7 +2376,7 @@ native_widget_focused :: proc() -> bool {
 // screen (Atlas on its Inbox, Memory…). No key, text or paste then reaches a terminal the user
 // cannot see.
 ui_bridge_keys_contained :: proc() -> bool {
-	if lua_overlay_focused() && state.focus_widget != "atlas" do return true
+	if lua_overlay_focused() && core.ui_focus_widget(state.focus_widget) != "atlas" do return true
 	// A live desk can replace the panes with IDE, Jobs, Tools or a custom canvas.
 	// Consult what was actually placed, including Atlas's visible Chat exception.
 	if !ui_bridge_atlas_up() && (ui_bridge_live == nil || core.key_tab_view() == nil) do return false
@@ -2390,7 +2390,7 @@ ui_bridge_keys_contained :: proc() -> bool {
 // Atlas view tab).
 @(private = "file")
 ui_bridge_atlas_up :: proc() -> bool {
-	if state.focus_widget == "atlas" || state.home_open do return true
+	if core.ui_focus_widget(state.focus_widget) == "atlas" || state.home_open do return true
 	t := core.active_tab()
 	return t != nil && core.tab_kind_name(t.kind) == "atlas_view"
 }

@@ -37,7 +37,8 @@ Files_Collapse_All :: struct {
 }
 // Expands the folders above path and selects its row.
 Files_Reveal :: struct {
-	path: string,
+	path: string `cmd:"omit"`,
+	tab:  u64 `cmd:"omit"`,
 }
 Set_Files_Filter :: struct {
 	text: string `cmd:"opt"`,
@@ -74,8 +75,8 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 		if caller.kind == .UI {
 			if left_tab_is_global(tab) {
 				left_atlas = home_leave(caller)
-				assert(!state.home_open && state.focus_widget != "atlas")
-			} else if state.focus_widget == "atlas" {
+				assert(!state.home_open && ui_focus_widget(state.focus_widget) != "atlas")
+			} else if ui_focus_widget(state.focus_widget) == "atlas" {
 				state.focus_widget = ""
 				left_atlas = true
 			}
@@ -146,7 +147,16 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 		}
 		return {ok = true}, false
 	case Files_Reveal:
-		p, _, err := fs_check(c.path, caller, allow_root = true, allow_home_read = true)
+		path := c.path
+		if c.tab != 0 {
+			if caller.kind != .UI || caller_from_hub(caller) || path != "" do return fail("only the user reveals by tab"), false
+			s, t, _ := find_tab(c.tab)
+			if t == nil || s.machine != 0 do return fail("no such file tab"), false
+			e, ok := t.kind.(Editor_Tab)
+			if !ok || e.view != .File do return fail("no such file tab"), false
+			path = e.path
+		}
+		p, _, err := fs_check(path, caller, allow_root = true, allow_home_read = true)
 		if err != "" do return fail(err), false
 		// every folder above it opens, up to the outermost known folder
 		// (a nested project's folder opens in its parent's tree too)

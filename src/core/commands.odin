@@ -158,7 +158,8 @@ Set_Panel :: struct {
 	open:  bool,
 }
 Cancel_Confirmation :: struct {
-	token: string `cmd:"red=token"`,
+	token: string `cmd:"omit,red=token"`,
+	id:    u64 `cmd:"omit"`, // cancellation only: no approval token leaves the host
 }
 Rescan :: struct {} // long-running: returns pending, finishes with an event
 Refresh_Shell_Env :: struct {} // long-running: asks the login shell again (login_env.odin); new tabs get it
@@ -1668,10 +1669,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return {ok = true}, true
 	case Show_No_Session:
 		if state.home != 0 && state.current_session == state.home && !caller_is_user(caller) do return fail(HOME_CALLER_REFUSED), false
-		revealed := caller.kind == .UI && (state.focus_widget == "atlas" || state.layout.left_tab != .Sessions)
+		revealed := caller.kind == .UI && (ui_focus_widget(state.focus_widget) == "atlas" || state.layout.left_tab != .Sessions)
 		if revealed {
 			state.files.standalone = false
-			if state.focus_widget == "atlas" do state.focus_widget = ""
+			if ui_focus_widget(state.focus_widget) == "atlas" do state.focus_widget = ""
 			state.layout.left_tab = .Sessions
 		}
 		if state.current_session == 0 do return {ok = true}, revealed
@@ -1899,8 +1900,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.open do l.right_open = true
 		return {ok = true}, true
 	case Cancel_Confirmation:
+		if c.id != 0 && (c.token != "" || caller.kind != .UI || caller_from_hub(caller)) do return fail("only the user cancels by id"), false
 		for p, i in state.pending_confirmations {
-			if p.token == c.token {
+			if c.id != 0 && p.id == c.id || c.token != "" && p.token == c.token {
 				pending_confirmation_remove(i)
 				return {ok = true}, true
 			}
@@ -3577,7 +3579,7 @@ caller_is_home_main :: proc(caller: Caller) -> bool {
 // Back and a switch to another global page both leave Atlas running and
 // restore the session named by Back (or the Deck if it is no longer open).
 home_leave :: proc(caller: Caller) -> bool {
-	link := caller.kind == .UI && state.focus_widget == "atlas"
+	link := caller.kind == .UI && ui_focus_widget(state.focus_widget) == "atlas"
 	if link do state.focus_widget = ""
 	if !state.home_open do return link
 	if state.focus_widget == "agent_input" || strings.has_prefix(state.focus_widget, "atlas_") {
@@ -3776,7 +3778,7 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	// Every user focus pick leaves a global page, even on the same session.
 	// Only explicit session picks and Atlas also replace a project mode like IDE.
 	if caller.kind == .UI {
-		if state.focus_widget == "atlas" do state.focus_widget = ""
+		if ui_focus_widget(state.focus_widget) == "atlas" do state.focus_widget = ""
 		if reveal || id == state.home || left_tab_is_global(state.layout.left_tab) do state.layout.left_tab = .Sessions
 	}
 	// a session made current is laid out again; until then its panes' rects come from its tree

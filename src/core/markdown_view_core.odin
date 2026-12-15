@@ -10,7 +10,9 @@ Markdown_Tab :: struct {
 
 // Commands (rows in command_table.odin).
 Markdown_Open :: struct {
-	path:    string, // absolute, or relative to the session's folder
+	path:    string `cmd:"omit"`, // absolute, or relative to the session's folder
+	tab:     u64 `cmd:"omit"`, // edit this Markdown tab as source
+	guide:   bool `cmd:"omit"`, // the bundled user guide
 	session: u64 `cmd:"omit"`, // 0 = the caller's, else the one on screen
 	anchor:  string `cmd:"omit"`, // a heading id to scroll to ("" = the top)
 }

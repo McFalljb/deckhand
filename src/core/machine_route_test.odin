@@ -320,6 +320,15 @@ route_confirmation :: proc(t: ^testing.T) {
 	run_command(Close_Session{session = sid, confirm = p.token}, {kind = .UI}, 51)
 	testing.expect_value(t, json_path(rt_last_text(), "command.confirm"), "REMOTE-1")
 	testing.expect_value(t, len(state.pending_confirmations), 0)
+	// The browser can cancel the proxy by its stable local id, not its token.
+	run_command(Close_Session{session = sid, ask = true}, {kind = .UI}, 52)
+	machine_route_reply(3, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"needs_confirmation","needs_confirmation":{{"token":"REMOTE-3","summary":"x"}}}}}}`, json_path(rt_last_text(), "id")))
+	if !testing.expect_value(t, len(state.pending_confirmations), 1) do return
+	id := state.pending_confirmations[0].id
+	if !testing.expect(t, id != 0, "proxy has a stable cancel id") do return
+	testing.expect(t, run_command(Cancel_Confirmation{id = id}, {kind = .UI, web = true}, 53).ok)
+	testing.expect_value(t, json_path(rt_last_text(), "command.token"), "REMOTE-3")
+	testing.expect_value(t, len(state.pending_confirmations), 0)
 	// asked again, then cancelled: there too
 	run_command(Close_Session{session = sid, ask = true}, {kind = .UI}, 52)
 	machine_route_reply(3, fmt.tprintf(`{{"type":"result","id":"%s","result":{{"ok":false,"error":"needs_confirmation","needs_confirmation":{{"token":"REMOTE-2","summary":"x"}}}}}}`, json_path(rt_last_text(), "id")))

@@ -180,6 +180,12 @@ waveb_bridge :: proc(t: ^testing.T) {
 			e := fire(t, &h, p, node(tr, "query"), "submit")
 			testing.expectf(t, strings.contains(e, `"action":"goto"`) && strings.contains(e, `"line":11`) && strings.contains(e, `"tab_id":18`), "%s", e)
 		}
+		host_set_view(&h, "actions", `{"live":true,"items":[{"id":"browser_find","title":"Browser: find in page","enabled":true}]}`)
+		status(&h, `{"focus_widget":"palette","active_tab":17}`)
+		find_page := node(tr, "action:browser_find")
+		if testing.expect(t, find_page != 0, "native Browser find still available") {
+			testing.expect(t, strings.contains(fire(t, &h, p, find_page), `"kind":"native"`), "Mac uses its native find bar")
+		}
 		status(&h, `{"focus_widget":"usage"}`)
 		for c in ([][2]string{{"today", "41 tokens · $1.50"}, {"week", "52 tokens · $2.75"}, {"month", "63 tokens · $3.00"}}) {
 			button := node(tr, fmt.tprintf("period:%s", c[0]))
@@ -208,6 +214,11 @@ waveb_bridge :: proc(t: ^testing.T) {
 		e = fire(t, &h, p, node(tr, "load_recent"))
 		testing.expect(t, strings.contains(e, `"action":"select_project"`) && strings.contains(e, `"project_id":3`), e)
 		status(&h, `{"focus_widget":""}`)
+		for i in 0 ..< 2 {
+			status(&h, `{"focus_widget":"picker","focus_target":"new_codex_tab_flags","current_session":4,"session_project":1}`)
+			testing.expectf(t, node(tr, "flags") != 0, "Mac mirrors flags after native request, opening %d", i)
+			status(&h, `{"focus_widget":""}`)
+		}
 		host_set_view(&h, "window", `{"request":{"id":"new_codex_tab_flags","serial":8}}`)
 		status(&h, picker)
 		fire(t, &h, p, node(tr, "project:3"))

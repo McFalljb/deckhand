@@ -54,6 +54,12 @@ local function better(a, b)
 	return a.order < b.order
 end
 
+local function command_action(command)
+	local args = {}
+	for k, v in pairs(command) do if k ~= "type" then args[k] = v end end
+	return deck.act(command.type, next(args) and args or nil)
+end
+
 local function results(p, st)
 	local out, projects, sessions, recent, words = {}, {}, {}, {}, {}
 	local query = st.query:lower()
@@ -139,8 +145,19 @@ local function results(p, st)
 	end
 	if p.files_only then files(); return ranked() end
 	do
+		local aliases = {}
+		if p.web then
+			for _, a in ipairs(p.actions) do
+				if a.id == "new_session" then aliases.new = a
+				elseif a.id == "new_chat" then aliases.chat = a
+				elseif a.id == "atlas_tab_inbox" then aliases.inbox = a
+				elseif a.id == "atlas_tab_history_safety" then aliases.log = a end
+			end
+		end
 		local function quick(key, title, icon, act)
-			add("quick:" .. key, title, "Action", icon, act)
+			local row = aliases[key]
+			if row and row.command then act = command_action(row.command) end
+			add("quick:" .. key, title, "Action", icon, act, row and not row.enabled)
 		end
 		local settings = deck.act("set_focus", {widget = "settings"})
 		local library = deck.act("set_focus", {widget = "settings_tools"})
@@ -162,7 +179,6 @@ local function results(p, st)
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
 		if p.web then
-			quick("all_sessions", "Deck: every session", "deck", deck.act("show_no_session"))
 			quick("shortcuts", "Shortcuts", "file", deck.act("set_focus", {widget = "shortcuts"}))
 			quick("open_file", "Open file…", "file", deck.act("set_focus", {widget = "palette:open_file"}))
 			if p.session > 0 and p.allowed.new_app_tab then quick("app", "New app tab…", "deck", nil) end
@@ -239,12 +255,15 @@ local function results(p, st)
 	elseif p.web and #p.actions > 0 then
 		for _, a in ipairs(p.actions) do
 			local command, act = a.command
-			if command then
-				local args = {}
-				for k, v in pairs(command) do if k ~= "type" then args[k] = v end end
-				act = deck.act(command.type, next(args) and args or nil)
+			if a.device then
+				act = {device = a.id, tab = p.active, doc = p.doc}
+			elseif command then
+				act = command_action(command)
 			end
-			add("action:" .. a.id, a.title, "Action", "play", act, not act or not a.enabled, (a.reason or a.local_edit) and "At your Mac" or a.shortcut)
+			if a.id == "deck_view" then add("quick:all_sessions", "Deck: every session", "Action", "deck", act, not a.enabled) end
+			local detail = (a.reason or a.local_edit) and "At your Mac" or a.shortcut
+			if a.reason == "Not in the web editor" then detail = a.reason end
+			add("action:" .. a.id, a.title, "Action", "play", act, not act or not a.enabled, detail)
 		end
 	else
 		for i, a in ipairs(DESK) do add("desk:" .. i, a.title, "Action", "play", deck.act(a.action, a.args)) end
@@ -264,12 +283,18 @@ end
 
 local function run(r)
 	if not r.act then return ui.intent("form", {key = r.key, label = r.label}) end
+	if r.act.device then return ui.intent("palette_device", {id = r.act.device, tab = r.act.tab, doc = r.act.doc}) end
+	if r.act.action == "browser_find" and r.act.kind ~= "native" then return ui.intent("form", {key = r.key, tab = r.act.args.tab_id}) end
 	local remember = stable(r.identity) and r.identity or nil
 	return ui.intent("run", {act = r.act, recent = remember})
 end
 
 local function view(p, st, compact)
 	if st.form == "quick:chat" then return ui.column{key = "form", ui.use("deckhand.chats", {key = "chat_controls"})} end
+	if st.form == "action:browser_find" then
+		return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or 498,
+			ui.field{key = "query", placeholder = "Find in page", w = "grow", on_submit = ui.intent("browser_find"), on_toggle = ui.intent("close")}}
+	end
 	if st.form == "quick:app" then
 		return ui.field{key = "command", placeholder = "Command to run in this session", w = "grow", on_submit = ui.intent("app", {session = p.session})}
 	end
@@ -329,8 +354,8 @@ return ui.component{
 		local root = fv.root
 		if web and not (root or ""):match("^@%x+$") then root = nil end
 		local tab, session = status.active_tab or 0, status.current_session or 0
-		local editor
-		for _, x in ipairs(tabs.items or {}) do if x.id == tab and x.kind == "editor" then editor = tab; break end end
+		local editor, doc
+		for _, x in ipairs(tabs.items or {}) do if x.id == tab and x.kind == "editor" then editor, doc = tab, x.doc; break end end
 		-- a machine's ssh target (native only) comes from Settings' view, never workspaces
 		local targets, machines = {}, {}
 		for _, m in ipairs((((v.settings or {}).machines or {}).items) or {}) do targets[m.no] = m.target end
@@ -344,7 +369,7 @@ return ui.component{
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},
-			tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,
+			active = tab, doc = doc or 0, tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,
 			live = not web and av.live == true, actions = av.items or {}, entries = web and fv.visible or fv.entries or {}}
 	end,
 	render = function(p, st) return view(p, st, false) end,
@@ -364,7 +389,13 @@ return ui.component{
 		end,
 		close = function() deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end,
 		page = function(st, a) st.page = a.index end,
-		form = function(st, a) st.form, st.label, st.query = a.key, a.label, "" end,
+		form = function(st, a) st.form, st.label, st.query, st.browser = a.key, a.label, "", a.tab end,
+		palette_device = function() deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end,
+		browser_find = function(st, a)
+			if not st.browser or (a.value or "") == "" then return end
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(deck.act("browser_find", {tab_id = st.browser, text = a.value}))
+		end,
 		remote = function(st, a)
 			local no, value = tonumber(st.form:match(":(%d+)$")), a.value or st.query
 			local act
@@ -400,6 +431,7 @@ return ui.component{
 				st.recents[9] = nil
 			end
 			if a.act.action ~= "set_focus" then deck.actions.dispatch(deck.act("set_focus", {widget = a.act.action == "select_project" and "picker" or ""})) end
+			if a.act.action == "files_reveal" then deck.actions.dispatch(deck.act("set_left_tab", {tab = "files"})) end
 			if type(a.act) == "table" then deck.actions.dispatch(a.act) end
 		end,
 	},

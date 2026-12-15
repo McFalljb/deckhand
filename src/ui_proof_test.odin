@@ -1045,6 +1045,7 @@ w06_confirm_bar_blocks_tree_click :: proc(t: ^testing.T) {
 	}
 	frame(t, &b)
 	frame(t, &b)
+	testing.expect(t, !bar_click_ok("3"), "a stable cancellation id cannot stand in for a click on the displayed confirmation")
 	bd := clay.GetElementData(clay.ID("uit_confirm"))
 	if !testing.expect(t, bd.found, "the bar is laid out") do return
 	bar := [4]f32{bd.boundingBox.x, bd.boundingBox.y, bd.boundingBox.width, bd.boundingBox.height}
@@ -1267,17 +1268,40 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's setup"), "the refusal says why")
 }
 
+@(test)
+palette_qualified_window_views :: proc(t: ^testing.T) {
+	s := proof_state()
+	s.focus_widget = "settings:machine_add"
+	w := ui_bridge_window_json(&s)
+	testing.expect(t, strings.contains(w, `"setup":{"agents":[`) && strings.contains(w, `"folders":[`), "settings deep link has agent checks and folders")
+	s.focus_widget = "picker:rename_project"
+	testing.expect(t, strings.contains(ui_bridge_window_json(&s), `"rename_name":"deckhand"`), "shared rename prefilled without a window request")
+}
+
 // A new native palette entry must either have a web command or an explicit
 // platform reason. Never trust a per-row permission written independently.
 @(test)
 palette_web_actions_complete :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator() // make() consults process-lifetime worktree and harness caches
 	s := proof_state()
 	s.focus_widget = "palette"
 	s.open_sessions[1].focused_pane = 2
+	s.open_sessions[1].pi_session_id = "project-history"
 	s.open_sessions[1].tabs[1].kind = core.Editor_Tab{path = "/tmp/deckhand/main.odin"}
 	s.docs = make([dynamic]core.Doc_Row, context.temp_allocator)
 	append(&s.docs, core.Doc_Row{id = 23, rev = 4, dirty = true, path = "/tmp/deckhand/main.odin"})
-	text, _ := core.ui_view_json(&s, "actions", {web = true})
+	prev := core.state
+	defer core.state = prev
+	core.state = s
+	samples: [11]f64
+	for &us in samples {
+		start := time.tick_now()
+		core.ui_view_json(&core.state, "actions", {web = true})
+		us = time.duration_microseconds(time.tick_since(start))
+	}
+	slice.sort(samples[:])
+	fmt.printfln("Web palette projection, 11 samples: median %.0f us, max %.0f us", samples[5], samples[10])
+	text, _ := core.ui_view_json(&core.state, "actions", {web = true})
 	testing.expect(t, !strings.contains(text, "/tmp/deckhand"), "never send a local path")
 	save := false
 	v, err := json.parse_string(text, allocator = context.temp_allocator)
@@ -1290,6 +1314,35 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 		testing.expectf(t, id not_in seen && string(r["title"].(json.String)) != "", "%s unique and named", id)
 		seen[id] = true
 		why := string(r["reason"].(json.String) or_else "")
+		if id == "confirm_pending" do testing.expect(t, why != "" && "command" not_in r, "only the Mac can confirm from the palette")
+		if id == "cancel_pending" do testing.expect(t, "token" not_in r["command"].(json.Object), "cancel does not carry a token")
+		switch id {
+		case "cancel_pending", "browser_find", "text_bigger", "text_smaller", "text_reset", "find_in_file", "goto_line", "toggle_wrap", "diff_head", "markdown_edit", "user_guide", "files_reveal_active", "term_find", "term_prev_prompt", "term_next_prompt":
+			testing.expectf(t, why == "", "%s must have a browser action", id)
+		case "select_next_occurrence", "select_all_occurrences", "add_cursor_above", "add_cursor_below":
+			testing.expect_value(t, why, "Not in the web editor")
+		}
+		device := bool(r["device"].(json.Boolean) or_else false)
+		// Device buffers are not the Mac's live editor/terminal, and local folder
+		// pickers are replaced by Settings links. All other shared rows agree.
+		skip := device
+		switch id {
+		case "save_file", "diff_head", "files_reveal_active", "browser_find", "markdown_edit", "claude_account_add", "codex_account_add", "agy_account_add": skip = true
+		}
+		if why == "" && !skip {
+			a := action_by_id(id)
+			if a != nil && a.make != nil {
+				cmd, enabled := a.make()
+				testing.expectf(t, enabled == bool(r["enabled"].(json.Boolean)), "%s native enabled %v", id, enabled)
+				// A navigation request also conveys the page/tab to open; never send
+				// native settings values or a folder argument to the browser.
+				jump := a.pick_folder || strings.has_suffix(id, "_default_flags") || id == "ask_agent" || id == "atlas_tab_chat" || id == "new_chat" || id == "job_new"
+				if cmd != nil && enabled && !jump {
+					got := string(r["command"].(json.Object)["type"].(json.String))
+					testing.expectf(t, core.command_type(cmd) == got, "%s native %s web %s", id, core.command_type(cmd), got)
+				}
+			}
+		}
 		if c, ok := r["command"].(json.Object); ok {
 			name := string(c["type"].(json.String))
 			spec := core.command_spec(name)
@@ -1301,14 +1354,26 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 				testing.expectf(t, e == "", "%s parses: %s", id, e)
 				if d, ok := cmd.(core.Doc_Save); ok && id == "save_file" do save = d.doc_id == 23 && d.rev == 4
 			}
-		} else {
+		} else if !device {
 			testing.expectf(t, why != "" && !r["enabled"].(json.Boolean), "%s explains its platform requirement", id)
 			append(&mac, id)
 		}
 	}
 	testing.expect(t, save, "Save targets the focused document revision")
-	fmt.printfln("Web palette: %d rows, %d Mac-only: %v", len(seen), len(mac), mac[:])
+	fmt.printfln("Web palette: %d rows, %d unavailable: %v", len(seen), len(mac), mac[:])
 	for a in ACTIONS do if !a.no_palette do testing.expectf(t, seen[a.id], "%s missing from web palette", a.id)
+	// Return from Deck never targets a closed session or Home.
+	core.state.current_session = 0
+	core.state.open_sessions[1].home = true
+	for prior in ([]u64{5, 999}) {
+		core.state.shown_before = prior
+		wire, _ := core.ui_view_json(&core.state, "actions", {web = true})
+		rows, _ := json.parse_string(wire, allocator = context.temp_allocator)
+		for x in rows.(json.Object)["items"].(json.Array) {
+			r := x.(json.Object)
+			if r["id"].(json.String) == "deck_view" do testing.expect_value(t, int(r["command"].(json.Object)["session"].(json.Float)), 4)
+		}
+	}
 }
 
 // Exercise the actual bundled Lua scorer against the native reference over a small

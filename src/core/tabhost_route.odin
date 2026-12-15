@@ -687,7 +687,17 @@ tab_host_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (Result
 		files_open_begin(s) // a Files session's open in flight: neither closed nor swept meanwhile
 		return routed(Open_File{path = p, line = c.line, col = c.col, session = s.id, preview = c.preview, background = c.background}, caller, request_id, new_id())
 	case Markdown_Open:
-		s, p, files, err := file_open_target(caller, c.session, c.path)
+		path := c.path
+		if c.tab != 0 || c.guide {
+			if caller.kind != .UI || caller_from_hub(caller) || path != "" || c.session != 0 || c.tab != 0 && c.guide do return fail("choose one Markdown destination as the user"), false
+			if c.tab != 0 {
+				s, _, mt := markdown_tab_of(c.tab)
+				if mt == nil || s.machine != 0 do return fail("no such Markdown tab"), false
+				return tab_host_apply(Open_File{path = mt.path, session = s.id}, caller, request_id)
+			}
+			path = agent_guide_path()
+		}
+		s, p, files, err := file_open_target(caller, c.session, path)
 		if err != "" do return fail(err), false
 		if files != nil {
 			if !tab_host_up() do return no_window(), false

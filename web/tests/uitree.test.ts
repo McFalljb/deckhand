@@ -400,7 +400,15 @@ test("desktop Quick switch: ⌘P toggles, ⌘1–9 use the displayed slots and r
   const c = newClient(link);
   c.start();
   link.emit(groupTree());
-  const key = (key: string) => c.paletteKey({ key, metaKey: true } as KeyboardEvent);
+  const key = (key: string) => c.paletteKey({ key, metaKey: true } as KeyboardEvent, true);
+  for (const name of ["k", "p"]) {
+    const ctrl = { key: name, ctrlKey: true } as KeyboardEvent;
+    assert.equal(c.paletteKey(ctrl, true), false, "Mac only uses Command");
+    const term = { ...ctrl, target: { closest: (s: string) => s.includes(".term-host") } } as unknown as KeyboardEvent;
+    assert.equal(c.paletteKey(term, false), false, "shell owns Ctrl+K/P");
+    assert.equal(c.paletteKey(term, true), false);
+    assert.equal(c.paletteKey({ ...ctrl, repeat: true } as KeyboardEvent, false), true, "Ctrl off Mac outside a terminal");
+  }
   assert.equal(key("1"), false, "ordinary menus never claim the shortcut");
   assert.ok(key("p"));
   const m = groupTree();
@@ -421,6 +429,26 @@ test("desktop Quick switch: ⌘P toggles, ⌘1–9 use the displayed slots and r
   c.setControlled(false);
   assert.equal(key("k"), false);
   assert.equal(key("1"), false);
+  c.stop();
+});
+
+test("device palette actions use the bundled preset, never event arguments or another provider", () => {
+  const { link, runs } = fakeLink();
+  const seen: unknown[] = [];
+  const c = new UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }),
+    paletteDevice: (id, tab, doc) => seen.push([id, tab, doc]) });
+  c.start();
+  const m = groupTree();
+  m.actions = [{ id: "palette_device", args: { id: "find_in_file", tab: 12, doc: 9 }, kind: 2 }];
+  m.providers.push({ id: "mod.x", trust: "mod" });
+  m.nodes[2].e = { press: 1 };
+  Object.assign(m.nodes[3], { e: { press: 1 }, pv: 1 });
+  link.emit(m);
+  assert.ok(c.dispatch("0x11", "press", { id: "text_reset" }));
+  assert.ok(c.dispatch("0x12", "press"));
+  assert.ok(c.dispatch("0x21", "submit", { value: "find" }));
+  assert.deepEqual(seen, [["find_in_file", 12, 9], ["find_in_file", 12, 9]]);
+  assert.deepEqual(runs, []);
   c.stop();
 });
 

@@ -110,7 +110,7 @@ local function project_list(p, st, compact)
 end
 
 local function launch(p, st, pr, n, compact)
-	local requested = (p.request.serial or 0) > st.consumed and p.request.id or ""
+	local requested = (p.request.direct or (p.request.serial or 0) > st.consumed) and p.request.id or ""
 	local tab = st.tab or requested:match("^new_(%a+)_tab_flags$")
 	local id = tab or st.harness or p.default or "pi"
 	local h, tabs, accounts, presets = p.harness[id], {}, {}, {}
@@ -368,7 +368,7 @@ local function view(p, st, ctx, header, job)
 		return ui.column{key = "header", context_menu(p, st, {project = header})}
 	end
 	-- Adding a tab to an existing chat targets the session, never a new project session.
-	local tab = (p.request.serial or 0) > st.consumed and (p.request.id or ""):match("^new_%a+_tab_flags$")
+	local tab = (p.request.direct or (p.request.serial or 0) > st.consumed) and (p.request.id or ""):match("^new_%a+_tab_flags$")
 	if tab and p.chat_tab then return launch(p, st, p.chat_tab, 0, compact) end
 	if not p.has_projects then
 		return ui.column{key = "empty", pad = 24, gap = 8,
@@ -418,7 +418,7 @@ return ui.component{
 		local status = not header and v.status or {}
 		local reply = (v.window or {}).last_result or {}
 		local r = not header and (v.window or {}).request or {}
-		if status.focus_widget == "picker" and status.focus_target then r = {id = status.focus_target, serial = 1} end
+		if status.focus_widget == "picker" and status.focus_target then r = {id = status.focus_target, direct = true} end
 		local request = r.id == "new_session_flags" or (r.id or ""):match("^new_%a+_tab_flags$")
 		if status.focus_widget ~= "picker" and request then defaults.consumed = r.serial or 0 end
 		local ws, ss = v.workspaces or {}, not header and v.sessions or {}

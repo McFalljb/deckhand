@@ -846,7 +846,7 @@ ACTIONS := [?]Action {
 	}},
 	// editor (editor_*.odin)
 	{id = "open_file", label = "Open file…", keys = "⌘P", make = proc() -> (core.Command, bool) {
-		if state.focus_widget == "palette" && ui_bridge_requested.id == "open_file" do return core.Set_Focus{""}, true
+		if core.ui_focus_widget(state.focus_widget) == "palette" && (state.focus_widget == "palette:open_file" || ui_bridge_requested.id == "open_file") do return core.Set_Focus{""}, true
 		if core.fs_base_dir() == "" || core.cur() == nil do return nil, false
 		return core.Set_Focus{"palette"}, true
 	}, prepare = proc() {ui_bridge_request("open_file")}},
@@ -951,10 +951,7 @@ ACTIONS := [?]Action {
 	// the Deck (no session on screen), and from it back to the session it took off screen (else
 	// the first open one)
 	{id = "deck_view", label = "Toggle Deck view", keys = "⇧⌘\\", make = proc() -> (core.Command, bool) {
-		if core.cur_view() != nil do return core.Show_No_Session{}, true
-		if s := core.find_session(state.shown_before); s != nil && !s.home do return core.Focus_Session{session = s.id}, true
-		for s in core.sidebar_open() do return core.Focus_Session{session = s.id}, true
-		return nil, false
+		return core.deck_view_action()
 	}},
 	{id = "attention_view", label = "Toggle Attention view", keys = "⌥⌘.", make = proc() -> (core.Command, bool) {
 		shown := state.layout.left_open && state.layout.left_tab == .Sessions

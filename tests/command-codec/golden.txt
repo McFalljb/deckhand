@@ -369,18 +369,17 @@ Set_Panel.b	log	{"type":"set_panel","panel":"user:pw@bare114.example/x","open":f
 Set_Panel.b	var	{"set_panel":{"panel":"user:pw@bare114.example/x","open":false}}
 Set_Panel.c	log	{"type":"set_panel","panel":"https://user:pass@host114.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret114#frag","open":false}
 Set_Panel.c	var	{"set_panel":{"panel":"https://user:pass@host114.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret114#frag","open":false}}
-Cancel_Confirmation.zero	log	{"type":"cancel_confirmation","token":""}
-Cancel_Confirmation.zero	red	{"type":"cancel_confirmation","token":"<redacted>"}
-Cancel_Confirmation.zero	var	{"cancel_confirmation":{"token":""}}
-Cancel_Confirmation.a	log	{"type":"cancel_confirmation","token":"s117 \"q\\\" \n\t ✓"}
-Cancel_Confirmation.a	red	{"type":"cancel_confirmation","token":"<redacted>"}
-Cancel_Confirmation.a	var	{"cancel_confirmation":{"token":"s117 \"q\\\" \n\t ✓"}}
-Cancel_Confirmation.b	log	{"type":"cancel_confirmation","token":"subagent"}
-Cancel_Confirmation.b	red	{"type":"cancel_confirmation","token":"<redacted>"}
-Cancel_Confirmation.b	var	{"cancel_confirmation":{"token":"subagent"}}
-Cancel_Confirmation.c	log	{"type":"cancel_confirmation","token":"https://user:pass@host117.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret117#frag"}
-Cancel_Confirmation.c	red	{"type":"cancel_confirmation","token":"<redacted>"}
-Cancel_Confirmation.c	var	{"cancel_confirmation":{"token":"https://user:pass@host117.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret117#frag"}}
+Cancel_Confirmation.zero	log	{"type":"cancel_confirmation"}
+Cancel_Confirmation.zero	var	{"cancel_confirmation":{"token":"","id":0}}
+Cancel_Confirmation.a	log	{"type":"cancel_confirmation","token":"s117 \"q\\\" \n\t ✓","id":19}
+Cancel_Confirmation.a	red	{"type":"cancel_confirmation","token":"<redacted>","id":19}
+Cancel_Confirmation.a	var	{"cancel_confirmation":{"token":"s117 \"q\\\" \n\t ✓","id":19}}
+Cancel_Confirmation.b	log	{"type":"cancel_confirmation","token":"subagent","id":5000000118}
+Cancel_Confirmation.b	red	{"type":"cancel_confirmation","token":"<redacted>","id":5000000118}
+Cancel_Confirmation.b	var	{"cancel_confirmation":{"token":"subagent","id":5000000118}}
+Cancel_Confirmation.c	log	{"type":"cancel_confirmation","token":"https://user:pass@host117.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret117#frag","id":5000000118}
+Cancel_Confirmation.c	red	{"type":"cancel_confirmation","token":"<redacted>","id":5000000118}
+Cancel_Confirmation.c	var	{"cancel_confirmation":{"token":"https://user:pass@host117.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret117#frag","id":5000000118}}
 Rescan.zero	log	{"type":"rescan"}
 Rescan.zero	var	{"rescan":{}}
 Rescan.a	log	{"type":"rescan"}
@@ -1491,14 +1490,14 @@ Files_Collapse_All.b	log	{"type":"files_collapse_all","root":"user:pw@bare489.ex
 Files_Collapse_All.b	var	{"files_collapse_all":{"root":"user:pw@bare489.example/x"}}
 Files_Collapse_All.c	log	{"type":"files_collapse_all","root":"https://user:pass@host489.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret489#frag"}
 Files_Collapse_All.c	var	{"files_collapse_all":{"root":"https://user:pass@host489.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret489#frag"}}
-Files_Reveal.zero	log	{"type":"files_reveal","path":""}
-Files_Reveal.zero	var	{"files_reveal":{"path":""}}
-Files_Reveal.a	log	{"type":"files_reveal","path":"s492 \"q\\\" \n\t ✓"}
-Files_Reveal.a	var	{"files_reveal":{"path":"s492 \"q\\\" \n\t ✓"}}
-Files_Reveal.b	log	{"type":"files_reveal","path":"subagent"}
-Files_Reveal.b	var	{"files_reveal":{"path":"subagent"}}
-Files_Reveal.c	log	{"type":"files_reveal","path":"https://user:pass@host492.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret492#frag"}
-Files_Reveal.c	var	{"files_reveal":{"path":"https://user:pass@host492.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret492#frag"}}
+Files_Reveal.zero	log	{"type":"files_reveal"}
+Files_Reveal.zero	var	{"files_reveal":{"path":"","tab":0}}
+Files_Reveal.a	log	{"type":"files_reveal","path":"s492 \"q\\\" \n\t ✓","tab":44}
+Files_Reveal.a	var	{"files_reveal":{"path":"s492 \"q\\\" \n\t ✓","tab":44}}
+Files_Reveal.b	log	{"type":"files_reveal","path":"subagent","tab":5000000493}
+Files_Reveal.b	var	{"files_reveal":{"path":"subagent","tab":5000000493}}
+Files_Reveal.c	log	{"type":"files_reveal","path":"https://user:pass@host492.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret492#frag","tab":5000000493}
+Files_Reveal.c	var	{"files_reveal":{"path":"https://user:pass@host492.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret492#frag","tab":5000000493}}
 Set_Files_Filter.zero	log	{"type":"set_files_filter","text":""}
 Set_Files_Filter.zero	var	{"set_files_filter":{"text":""}}
 Set_Files_Filter.a	log	{"type":"set_files_filter","text":"s495 \"q\\\" \n\t ✓"}
@@ -2072,14 +2071,14 @@ Changes_Op_Done.c	log	{"type":"changes_op_done","tab_id":5000000657,"what":"http
 Changes_Op_Done.c	var	{"changes_op_done":{"tab_id":5000000657,"root":"https://user:pass@host658.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret658#frag","request_id":5000000659,"what":"https://user:pass@host660.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret660#frag","trash":"https://user:pass@host661.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret661#frag","err":"https://user:pass@host662.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret662#frag"}}
 Changes_Op_Done.c	dump	Changes_Op_Done{tab_id=5000000657, root="https://user:pass@host658.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret658#frag", request_id=5000000659, what="https://user:pass@host660.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret660#frag", trash="https://user:pass@host661.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret661#frag", err="https://user:pass@host662.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret662#frag"}
 Changes_Op_Done.c	p.wire	err unknown command changes_op_done
-Markdown_Open.zero	log	{"type":"markdown_open","path":""}
-Markdown_Open.zero	var	{"markdown_open":{"path":"","session":0,"anchor":""}}
-Markdown_Open.a	log	{"type":"markdown_open","path":"s660 \"q\\\" \n\t ✓","session":12,"anchor":"s662 \"q\\\" \n\t ✓"}
-Markdown_Open.a	var	{"markdown_open":{"path":"s660 \"q\\\" \n\t ✓","session":12,"anchor":"s662 \"q\\\" \n\t ✓"}}
-Markdown_Open.b	log	{"type":"markdown_open","path":"shell sh660: run it","session":5000000661,"anchor":"subagent"}
-Markdown_Open.b	var	{"markdown_open":{"path":"shell sh660: run it","session":5000000661,"anchor":"subagent"}}
-Markdown_Open.c	log	{"type":"markdown_open","path":"https://user:pass@host660.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret660#frag","session":5000000661,"anchor":"https://user:pass@host662.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret662#frag"}
-Markdown_Open.c	var	{"markdown_open":{"path":"https://user:pass@host660.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret660#frag","session":5000000661,"anchor":"https://user:pass@host662.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret662#frag"}}
+Markdown_Open.zero	log	{"type":"markdown_open"}
+Markdown_Open.zero	var	{"markdown_open":{"path":"","tab":0,"guide":false,"session":0,"anchor":""}}
+Markdown_Open.a	log	{"type":"markdown_open","path":"s660 \"q\\\" \n\t ✓","tab":12,"guide":true,"session":14,"anchor":"s664 \"q\\\" \n\t ✓"}
+Markdown_Open.a	var	{"markdown_open":{"path":"s660 \"q\\\" \n\t ✓","tab":12,"guide":true,"session":14,"anchor":"s664 \"q\\\" \n\t ✓"}}
+Markdown_Open.b	log	{"type":"markdown_open","path":"shell sh660: run it","tab":5000000661,"session":5000000663,"anchor":"user:pw@bare664.example/x"}
+Markdown_Open.b	var	{"markdown_open":{"path":"shell sh660: run it","tab":5000000661,"guide":false,"session":5000000663,"anchor":"user:pw@bare664.example/x"}}
+Markdown_Open.c	log	{"type":"markdown_open","path":"https://user:pass@host660.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret660#frag","tab":5000000661,"session":5000000663,"anchor":"https://user:pass@host664.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret664#frag"}
+Markdown_Open.c	var	{"markdown_open":{"path":"https://user:pass@host660.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret660#frag","tab":5000000661,"guide":false,"session":5000000663,"anchor":"https://user:pass@host664.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret664#frag"}}
 Show_File.zero	log	{"type":"show_file","path":""}
 Show_File.zero	var	{"show_file":{"path":"","line":0,"anchor":"","session":0}}
 Show_File.a	log	{"type":"show_file","path":"s663 \"q\\\" \n\t ✓","line":15,"anchor":"s665 \"q\\\" \n\t ✓","session":17}
@@ -4787,7 +4786,7 @@ set_filter	parse.digest	1281bda82f23e1ea 61
 reveal	parse.digest	10b08af080afb35a 31
 session_info	parse.digest	23051ace382eeac6 41
 copy_path	parse.digest	262c462c1fefed3a 31
-cancel_confirmation	parse.digest	8a3c6890c6adedf6 21
+cancel_confirmation	parse.digest	30384abb928affab 31
 rescan	parse.digest	07735227ed949e87 11
 refresh_shell_env	parse.digest	27c4ad67dae8f70f 11
 quit	parse.digest	94b8036b128cab22 31
@@ -4859,7 +4858,7 @@ open_workspace	parse.digest	faadbb62510c7f54 21
 set_left_tab	parse.digest	c3e3fce6852ef61d 31
 files_expand	parse.digest	c5317bad702d8b60 31
 files_collapse_all	parse.digest	ed563e708d06cedc 21
-files_reveal	parse.digest	b389091b5f818021 21
+files_reveal	parse.digest	48a657d4427c33d2 31
 list_worktrees	parse.digest	18b7d086b8ba5c9a 21
 files_set_root	parse.digest	bc3cc5e98ab9817d 31
 worktree_cleanup	parse.digest	87928b8f947cf637 31
@@ -4935,7 +4934,7 @@ reload_watch	parse.digest	276ccf0cc0cc7c4c 31
 reload_kick	parse.digest	c53fe769ac1e8bcf 21
 claude_reload_watch	parse.digest	994efd7548e840cd 31
 claude_reload_kick	parse.digest	4e3af2dc08ff78cb 21
-markdown_open	parse.digest	0b10a26bd657bc54 41
+markdown_open	parse.digest	798a530c7a395a2e 61
 show_file	parse.digest	45354316230ea68b 51
 markdown_view	parse.digest	0b76d46b09358f9a 31
 markdown_scroll	parse.digest	34822be597304b22 41

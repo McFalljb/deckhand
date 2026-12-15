@@ -15,9 +15,10 @@ import { pairScreen } from "../ui/pair.ts";
 import { UiTreeClient } from "../uitree/store.ts";
 import { UiTreeHost } from "../uitree/Host.tsx";
 import { HandoffGuard } from "../uitree/inspector.ts";
-import { AppCtx, NO_OVERLAY, textSizeKey, useApp, type App, type Overlay, type ToastAction } from "./ctx.ts";
+import { AppCtx, IS_MAC, NO_OVERLAY, textSizeKey, useApp, type App, type Overlay, type ToastAction } from "./ctx.ts";
 import { listenRoutes, PendingRoute, takeRoute } from "./nav.ts";
-import { fitFor, focusedFit, setTermFont, termFontSize } from "./Term.tsx";
+import { editorPalette } from "../uitree/WebEditor.tsx";
+import { fitFor, focusedFit, setTermFont, termFontSize, termFor } from "./Term.tsx";
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { Icon } from "./icons.tsx";
 
@@ -74,6 +75,30 @@ function Root() {
       new UiTreeClient(link, {
         profile: () => (window.matchMedia(PHONE).matches ? "compact" : "desktop"),
         viewport: () => ({ w: window.innerWidth, h: window.innerHeight, scale: window.devicePixelRatio || 1 }),
+        paletteDevice(id, tab, doc) {
+          switch (id) {
+            case "text_reset": return setTermFont(0);
+            case "text_bigger": return setTermFont(termFontSize() + 1);
+            case "text_smaller": return setTermFont(termFontSize() - 1);
+            case "term_find": {
+              const text = window.prompt("Find in terminal");
+              if (text && !termFor(tab)?.findText(text)) toast("No matching terminal text");
+              return;
+            }
+            case "term_prev_prompt":
+            case "term_next_prompt":
+              if (!termFor(tab)?.jumpPrompt(id === "term_prev_prompt")) toast("No shell prompt in that direction");
+              return;
+            case "goto_line": {
+              const line = window.prompt("Go to line");
+              if (line && !editorPalette(id, tab, doc, Number(line))) toast("No such line");
+              return;
+            }
+            case "find_in_file":
+            case "toggle_wrap":
+              if (!editorPalette(id, tab, doc)) toast("Editor not available");
+          }
+        },
       }),
     [link],
   );
@@ -178,7 +203,7 @@ function Root() {
     vv();
     // terminal text size: ⌘= ⌘- ⌘0 (Ctrl+Shift off a Mac), never the page's zoom
     const onKey = (e: KeyboardEvent) => {
-      if (guard.owner && ui.paletteKey(e)) {
+      if (guard.owner && ui.paletteKey(e, IS_MAC)) {
         e.preventDefault();
         e.stopPropagation();
         return;

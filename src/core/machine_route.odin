@@ -227,7 +227,12 @@ hub_command_json :: proc(cmd: Command, id: string, kind: Caller_Kind) -> string 
 // refused); else it runs here.
 machine_route :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, routed: bool) {
 	if c, is := cmd.(Cancel_Confirmation); is {
-		for p, i in route.proxies do if p.token == c.token { 	// asked here for another machine
+		token := c.token
+		if c.id != 0 {
+			if c.token != "" || caller.kind != .UI || caller_from_hub(caller) do return {}, false
+			for pc in state.pending_confirmations do if pc.id == c.id do token = pc.token
+		}
+		for p, i in route.proxies do if token != "" && p.token == token { 	// asked here for another machine
 			// there too, as the user's (another caller's cancel drops it here only: it expires there)
 			if caller.kind == .UI && !caller.hub do machine_link_send_text(p.machine, hub_command_json(Cancel_Confirmation{token = p.remote}, "", .UI))
 			proxy_drop(i)
@@ -609,16 +614,17 @@ proxy_park :: proc(f: ^Forward, rr: Result) -> Result {
 	heap := runtime.heap_allocator()
 	remote := text_clean(rr.confirm_token, 64)
 	for p in route.proxies do if p.machine == f.machine && p.remote == remote { 	// asked again: the same entry
-		for pc in state.pending_confirmations do if pc.token == p.token do return {error = "needs_confirmation", confirm_token = p.token, confirm_summary = pc.summary}
+		for pc in state.pending_confirmations do if pc.token == p.token do return {error = "needs_confirmation", confirm_token = p.token, confirm_summary = pc.summary, confirm_id = pc.id}
 	}
 	if len(route.proxies) >= ROUTE_PROXIES_MAX do return fail(fmt.tprintf("%s wants a confirmation, and too many are waiting", machine_name(f.machine)))
 	token := new_uuid()
 	summary := fmt.aprintf("On %s: %s", machine_name(f.machine), text_clean(rr.confirm_summary, ROUTE_TEXT_MAX))
-	append(&state.pending_confirmations, Pending_Confirmation{token = token, summary = summary, command = command_clone(f.cmd, heap), class = .Tab_Close, caller = {kind = .UI}})
+	id := new_id()
+	append(&state.pending_confirmations, Pending_Confirmation{id = id, token = token, summary = summary, command = command_clone(f.cmd, heap), class = .Tab_Close, caller = {kind = .UI}})
 	append(&route.proxies, Confirm_Proxy{token = strings.clone(token, heap), machine = f.machine, remote = strings.clone(remote, heap)})
 	window_confirmation_parked(summary, false)
 	window_state_changed()
-	return {error = "needs_confirmation", confirm_token = token, confirm_summary = summary}
+	return {error = "needs_confirmation", confirm_token = token, confirm_summary = summary, confirm_id = id}
 }
 
 @(private = "file")

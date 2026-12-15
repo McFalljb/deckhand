@@ -1215,10 +1215,15 @@ export class UiTreeClient {
   private listeners = new Set<() => void>();
   private started = false;
   private readonly link: UiLink;
-  private readonly opts: { root?: string; profile: () => "desktop" | "compact"; viewport: () => UiViewport };
+  private readonly opts: {
+    root?: string;
+    profile: () => "desktop" | "compact";
+    viewport: () => UiViewport;
+    paletteDevice?: (id: string, tab: number, doc: number) => void;
+  };
   private profileNow: "desktop" | "compact";
 
-  constructor(link: UiLink, opts: { root?: string; profile: () => "desktop" | "compact"; viewport: () => UiViewport }) {
+  constructor(link: UiLink, opts: UiTreeClient["opts"]) {
     this.link = link;
     this.opts = opts;
     this.profileNow = opts.profile();
@@ -1446,9 +1451,11 @@ export class UiTreeClient {
 
   // Keyboard shortcuts only route the owner's bundled Quick switch. Keep disabled
   // rows in the count, as on the Mac, and dispatch the original node's intent.
-  paletteKey(e: KeyboardEvent): boolean {
+  paletteKey(e: KeyboardEvent, mac: boolean): boolean {
     const t = this.tree;
-    if (!t || t.profile !== "desktop" || !this.controlled || !this.link.up || e.isComposing || e.shiftKey || e.altKey || !!e.metaKey === !!e.ctrlKey) return false;
+    if (!t || t.profile !== "desktop" || !this.controlled || !this.link.up || e.isComposing || e.shiftKey || e.altKey) return false;
+    if (mac ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return false;
+    if (e.ctrlKey && (e.target as Element | null)?.closest?.(".term-host")) return false;
     const key = e.key.toLowerCase();
     if (!/^[kp1-9]$/.test(key)) return false;
     const bundled = (n: UiNode) => t.providers[n.provider]?.trust === "bundled";
@@ -1499,6 +1506,13 @@ export class UiTreeClient {
     if (a.kind === ACTION_KIND.core) {
       return this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, provider: provider.id, component: n.component, action: a.id, args });
     }
-    return this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, args });
+    const sent = this.link.sendJson({ type: "ui.event", gen: t.gen, node: nodeId, event, args });
+    // The intent closes Quick switch. Only the bundled row can also address
+    // this browser's own buffer, and only with its preset (not event data).
+    if (sent && provider.trust === "bundled" && a.kind === ACTION_KIND.intent && a.id === "palette_device") {
+      const { id, tab, doc } = JSON.parse(a.args || "{}") ?? {};
+      if (typeof id === "string" && Number.isSafeInteger(tab) && Number.isSafeInteger(doc)) this.opts.paletteDevice?.(id, tab, doc);
+    }
+    return sent;
   }
 }

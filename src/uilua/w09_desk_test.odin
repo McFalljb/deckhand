@@ -1031,19 +1031,34 @@ w09_palette_web :: proc(t: ^testing.T) {
 	h.platform = strings.clone("web")
 	h.view_rev = 1
 	host_set_view(&h, "workspaces", `{"selected":7,"items":[{"id":7,"label":"Project"}],"machines":[{"no":3,"name":"Farm","status":"offline","action":"Connect"},{"no":4,"name":"Lab","status":"online","hub_add_project":true}]}`)
-	host_set_view(&h, "actions", `{"allowed":{"machine_connect":true,"add_project":true},"items":[{"id":"machine_add","title":"Add a machine…","command":{"type":"set_focus","widget":"settings:machine_add"},"enabled":true},{"id":"reveal_file","title":"Reveal in Finder","reason":"Finder","enabled":false}]}`)
+	host_set_view(&h, "actions", `{"allowed":{"machine_connect":true,"add_project":true},"items":[` +
+		`{"id":"new_session","title":"New session","command":{"type":"new_chat","project_id":7},"enabled":true},{"id":"atlas_tab_inbox","title":"Atlas: Inbox","enabled":false},` +
+		`{"id":"text_bigger","title":"Bigger text","device":true,"enabled":true},{"id":"select_next_occurrence","title":"Select next occurrence","reason":"Not in the web editor","enabled":false},` +
+		`{"id":"browser_find","title":"Browser: find in page","command":{"type":"browser_find","tab_id":57},"enabled":true},` +
+		`{"id":"deck_view","title":"Toggle Deck view","enabled":true,"command":{"type":"focus_session","session":44}},{"id":"machine_add","title":"Add a machine…","command":{"type":"set_focus","widget":"settings:machine_add"},"enabled":true},{"id":"reveal_file","title":"Reveal in Finder","reason":"Finder","enabled":false}]}`)
 	host_set_view(&h, "atlas", `{"cases":{"items":[{"id":"case","title":"Build","group":"open"}]}}`)
 	host_set_view(&h, "files", `{"root":"@abc","visible":[{"name":"readme","rel":"readme","path":"/unexpected/readme"}]}`)
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	p := PROFILE_DESKTOP
 	tr := &h.profiles[p].tree
 	w9_focus(&h, "palette")
-	for k in ([]string{"quick:deck", "quick:inbox", "quick:log", "connect:3", "folder:4", "action:machine_add", "path:readme"}) do testing.expectf(t, w9_path(tr, "deckhand.palette", k) != 0, "%s available", k)
+	for k in ([]string{"quick:deck", "quick:inbox", "quick:log", "quick:shortcuts", "quick:all_sessions", "connect:3", "folder:4", "action:machine_add", "path:readme"}) do testing.expectf(t, w9_path(tr, "deckhand.palette", k) != 0, "%s available", k)
 	for k in ([]string{"page:4", "remove:3", "problem:case", "action:reveal_file"}) {
 		i := w9_path(tr, "deckhand.palette", k)
 		testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags && strings.contains(w9_texts(tr, i), "At your Mac"), "%s explains Mac-only access", k)
 	}
-	e := w9_fire(t, &h, p, "press", "", "deckhand.palette", "action:machine_add")
+	multi := w9_path(tr, "deckhand.palette", "action:select_next_occurrence")
+	testing.expect(t, strings.contains(w9_texts(tr, multi), "Not in the web editor"), "editor limitation is not a host-only action")
+	bigger := w9_path(tr, "deckhand.palette", "action:text_bigger")
+	testing.expect_value(t, uiir.str_get(tr, tr.actions[tr.nodes[bigger].events[.Press]].id), "palette_device")
+	testing.expect(t, .Disabled in tr.nodes[w9_path(tr, "deckhand.palette", "quick:inbox")].flags, "quick alias respects atlas_offered")
+	e := w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:new")
+	testing.expect(t, w9_effect(e, `"action":"new_chat"`, `"project_id":7`), "quick alias follows selected project")
+	e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:shortcuts")
+	testing.expect(t, w9_effect(e, `"widget":"shortcuts"`))
+	e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "quick:all_sessions")
+	testing.expect(t, w9_effect(e, `"action":"focus_session"`, `"session":44`), "Deck: every session toggles back, unlike Deck")
+	e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "action:machine_add")
 	testing.expect(t, w9_effect(e, `"action":"set_focus"`, `"widget":"settings:machine_add"`))
 	e = w9_fire(t, &h, p, "press", "", "deckhand.palette", "path:readme")
 	testing.expect(t, w9_effect(e, `"action":"show_file"`, `"path":"@abc/readme"`) && !w9_effect(e, "/unexpected"))
@@ -1060,6 +1075,10 @@ w09_palette_web :: proc(t: ^testing.T) {
 	testing.expect(t, w9_path(tr, "deckhand.palette", "path:../needle.ts") == 0 && w9_path(tr, "deckhand.palette", "path:/needle.ts") == 0, "only relative paths within the project")
 	e = w9_fire(t, &h, p, "submit", "", "deckhand.palette", "query")
 	testing.expectf(t, w9_effect(e, `"action":"show_file"`, `"path":"@abc/a/b/needle.ts"`), "relative open: %v", e)
+	w9_focus(&h, "palette")
+	w9_fire(t, &h, p, "press", "", "deckhand.palette", "action:browser_find")
+	e = w9_fire(t, &h, p, "submit", `{"value":"phrase"}`, "deckhand.palette", "query")
+	testing.expect(t, w9_effect(e, `"action":"browser_find"`, `"text":"phrase"`, `"tab_id":57`), "search the chosen browser tab")
 	host_set_view(&h, "status", `{"focus_widget":"atlas","focus_target":"inbox"}`)
 	host_update(&h)
 	testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.atlas", "section:inbox")].flags, "the Atlas Inbox, not Chat")

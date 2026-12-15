@@ -845,7 +845,7 @@ test("a lone \\r in an LF file: Enter after it is a new line, never merged into 
 // ---- the component ----
 
 test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banner's four choices, find", async () => {
-  const b = await loadBundle(`export { WebEditor } from "../uitree/WebEditor.tsx";`);
+  const b = await loadBundle(`export { WebEditor, editorPalette } from "../uitree/WebEditor.tsx";`);
   await withDom(b, async ({ root }) => {
     const mod = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? { metaKey: true } : { ctrlKey: true }; // ⌘ on a Mac, Ctrl elsewhere
     const server = new Server("alpha\nbeta\ngamma");
@@ -858,6 +858,16 @@ test("WebEditor: line numbers, dirty mark, ⌘S/Ctrl+S saves, the conflict banne
     const area = root.one("uit-code")!;
     assert.equal(area.value, "alpha\nbeta\ngamma");
     assert.deepEqual(root.all("uit-ln").map((e) => e.textContent), ["1", "2", "3"]);
+    assert.equal(b.editorPalette("goto_line", 8, 0, 2), false, "never move a different editor");
+    assert.ok(b.editorPalette("goto_line", 9, 0, 2));
+    assert.equal(area.selectionStart, 6);
+    assert.ok(b.editorPalette("toggle_wrap", 9, 0));
+    await flush();
+    assert.equal(root.one("uit-gutter"), null, "line numbers cannot match soft wraps");
+    assert.ok(b.editorPalette("toggle_wrap", 9, 0));
+    assert.ok(b.editorPalette("find_in_file", 9, 0));
+    await flush();
+    assert.ok(root.one("uit-find-input"));
     assert.equal(root.one("uit-dirty"), null);
     area.value = "alpha\nbeta\ngamma\ndelta";
     area.selectionStart = area.selectionEnd = area.value.length;

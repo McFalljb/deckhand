@@ -306,6 +306,27 @@ markdown_links_safety_and_pi_confirmations :: proc(t: ^testing.T) {
 // 2. View interactions & file lifecycle: rename tracking, deleted/binary banners, read-only reopen,
 //    highlight caching, keyboard focus gate (⇧⌘V), mouse-up & tall-image link hits, CJK match x.
 @(test)
+palette_markdown_targets :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	dir, tab := md_setup(t, "sub/a.md", "# Document\n")
+	web := core.Caller{kind = .UI, web = true}
+	open, e := core.parse_command(fmt.tprintf(`{{"type":"markdown_open","tab":%d}}`, tab), context.temp_allocator)
+	if testing.expect(t, e == "", "Edit by Markdown tab") {
+		r := core.run_command(open, web)
+		testing.expectf(t, r.ok && r.created_id != tab, "opens source editor: %s", r.error)
+		reveal, err := core.parse_command(fmt.tprintf(`{{"type":"files_reveal","tab":%d}}`, r.created_id), context.temp_allocator)
+		testing.expect(t, err == "" && core.run_command(reveal, web).ok && strings.has_suffix(core.files_ui.cursor, "/sub/a.md"), "Reveal by editor tab")
+	}
+	prev := core.home_root
+	defer core.home_root = prev
+	core.home_root = dir
+	os.make_directory_all(fmt.tprintf("%s/atlas", dir))
+	_ = os.write_entire_file(core.agent_guide_path(), transmute([]u8)string("# Guide\n"))
+	guide, why := core.parse_command(`{"type":"markdown_open","guide":true}`, context.temp_allocator)
+	testing.expect(t, why == "" && core.run_command(guide, web).ok, "open bundled guide without its path")
+}
+
+@(test)
 markdown_view_interaction_and_lifecycle :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 

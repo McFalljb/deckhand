@@ -34,6 +34,8 @@ export interface TermView {
   // the grid the element fits now (the core is asked for it; the copy does not change)
   fit(): Fit | null;
   scrollToBottom(): void;
+  findText(text: string): boolean;
+  jumpPrompt(back: boolean): boolean;
   focus(): void;
   blur(): void;
   // raw keys: the terminal takes the keyboard itself (else the text field under it does); field: a
@@ -175,6 +177,17 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
   // ---- never answer: the core does ----
   const swallow = () => true;
   const P = term.parser;
+  // OSC 133;A marks a shell prompt. xterm moves markers with scrollback
+  // and disposes them when their line falls out of the buffer.
+  const prompts = new Set<ReturnType<typeof term.registerMarker>>();
+  subs.push(P.registerOscHandler(133, (data) => {
+    if ((data === "A" || data.startsWith("A;")) && term.buffer.active.type === "normal") {
+      const marker = term.registerMarker();
+      prompts.add(marker);
+      marker.onDispose(() => prompts.delete(marker));
+    }
+    return false;
+  }));
   subs.push(
     P.registerCsiHandler({ final: "c" }, swallow), // DA1
     P.registerCsiHandler({ prefix: ">", final: "c" }, swallow), // DA2
@@ -381,6 +394,32 @@ export function createTerm(opts: { light: boolean; fontSize: number }): TermView
       const cellW = dims?.width || (el ? el.clientWidth / d.cols : 8);
       const cellH = dims?.height || (el ? el.clientHeight / d.rows : 16);
       return { cols: Math.min(d.cols, 500), rows: Math.min(d.rows, 500), cellW, cellH };
+    },
+    findText(text) {
+      const b = term.buffer.active;
+      if (!text) return false;
+      const from = term.getSelectionPosition()?.start.y ?? b.length;
+      for (let i = 1; i <= b.length; i++) {
+        const y = (from + b.length - i) % b.length;
+        const x = b.getLine(y)?.translateToString(true).indexOf(text) ?? -1;
+        if (x < 0) continue;
+        term.scrollToLine(y);
+        term.select(x, y, text.length);
+        return true;
+      }
+      return false;
+    },
+    jumpPrompt(back) {
+      const b = term.buffer.active;
+      if (b.type !== "normal") return false;
+      const at = b.viewportY === b.baseY ? b.baseY + b.cursorY : b.viewportY;
+      let target = -1;
+      for (const { line } of prompts) {
+        if (back ? line < at && line > target : line > at && (target < 0 || line < target)) target = line;
+      }
+      if (target < 0) return false;
+      term.scrollToLine(target);
+      return true;
     },
     scrollToBottom() {
       term.scrollToBottom();

@@ -21,16 +21,17 @@ local function start(data)
 	local job = data.job ~= "" and data.job or nil
 	incoming = {form = f, job = job, based_on = job and data.based_on, seq = last_seq, advanced = job ~= nil,
 		owner = data.owner, place = data.place, readonly = data.readonly, dirty = data.dirty, base_note = data.base_note,
-		request = data.request, loaded = not data.request and not data.place and loaded or nil}
+		focused = data.focused, request = data.request, loaded = not data.request and not data.place and loaded or nil}
 	validation, preview = {}, {}
 end
 local function draft(st)
-	if incoming and (incoming.request and st.request ~= incoming.request or incoming.loaded and st.loaded ~= incoming.loaded
+	if incoming and (incoming.focused or incoming.request and st.request ~= incoming.request or incoming.loaded and st.loaded ~= incoming.loaded
 		or incoming.place and st.place ~= incoming.place) then return incoming end
 	return st.draft
 end
 local function edit(st)
 	local d = draft(st)
+	if d then d.focused = nil end
 	st.draft, st.request, st.loaded, st.place = d, request, loaded, d and d.place
 	if d and d.edit_note and not d.note and preview.ok and preview.seq > d.seq then d.note = preview.data.note end
 	return d
@@ -56,11 +57,13 @@ local function leave(st, action)
 		native("job_form_load", {job = d.job})
 		return
 	end
+	if focus_new then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 	st.draft, incoming, parsed, preview, validation = nil, nil, {}, {}, {}
 end
 local function save(st, a)
 	local d = edit(st)
 	if d.readonly then return end
+	if focus_new and not a.preview then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 	local f = d.form
 	if a.web then
 		d.seq = last_seq -- open until the browser's own job_create outcome (web_result) is ok
@@ -205,7 +208,7 @@ return ui.component{
 		end
 		-- the palette's shared focus target (web and Mac): New job
 		if status.focus_widget == "jobs" and status.focus_target == "new" then
-			if not focus_new then focus_new = true; start({}) end
+			if not focus_new then focus_new = true; start({focused = true}) end
 		else focus_new = false end
 		if (r.seq or 0) > last_seq then
 			last_seq = r.seq

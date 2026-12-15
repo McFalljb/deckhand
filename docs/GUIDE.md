@@ -4171,7 +4171,14 @@ See [All palette actions](#all-palette-actions).
 On desktop web, use the **Search** button in The Bridge or ⌘K (Ctrl+K off the Mac). Choose
 **Open file…** or press ⌘P to search the host project's files by relative path. If your browser
 reserves a shortcut, click the row instead. ⌘1–⌘9 use the visible row numbers, including grey
-rows. **At your Mac** means the action or the linked Settings edit needs the local window.
+rows. On a Mac, Ctrl+K and Ctrl+P never run these shortcuts. In a focused terminal those
+keys always go to the shell, on every platform. **Deck: every session** toggles back to the
+previous open session; **Deck** always shows the cards.
+
+Text size, editor find, go to line, soft wrap and terminal searches use this browser's view.
+Previous and Next prompt need a shell that marks its prompts. Multi-cursor commands say
+**Not in the web editor**. **At your Mac** means the action or the linked Settings edit needs
+the local window. Quick switch can cancel a pending prompt by number, never approve it.
 Only stable choices are remembered between runs, not tab numbers, typed paths or queries.
 
 ### Quick settings

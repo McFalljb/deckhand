@@ -48,7 +48,7 @@ export function covering(o: Overlay): boolean {
 
 // The terminal text size keys (⌘= ⌘- ⌘0; Ctrl+Shift off a Mac, Ctrl alone is the terminal's):
 // one bigger (1), smaller (-1), back to the default (0), or not one (null).
-const IS_MAC = /Mac|iPhone|iPad/.test(typeof navigator === "undefined" ? "" : navigator.platform);
+export const IS_MAC = /Mac|iPhone|iPad/.test(typeof navigator === "undefined" ? "" : navigator.platform);
 const TEXT_SIZE_KEYS: Record<string, number> = { Equal: 1, Minus: -1, Digit0: 0 };
 export function textSizeKey(e: KeyboardEvent): number | null {
   const mod = IS_MAC ? e.metaKey && !e.ctrlKey && !e.shiftKey : e.ctrlKey && e.shiftKey && !e.metaKey;

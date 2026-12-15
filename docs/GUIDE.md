@@ -1035,7 +1035,9 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 - **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it twice.
 - **To start a session**, choose **New… › New session…** or press ⇧⌘N. The dialog highlights
   the selected or current project. Press Enter to start with the defaults, even with only one harness.
-  Search by project, path, branch or machine. Check the highlighted folder and machine, then pick
+  Search by project, path, branch or machine. **+ Add project…** is the last row of the list in
+  **New session** and **Projects**, even when you have no projects or no matches. Use **Clear filters**
+  to see everything again. Check the highlighted folder and machine, then pick
   a harness, account and optional **Extra flags**. Press Enter or the named start button, such as
   **Start pi in Harbor**. With just one installed harness and no account choice, **New session**
   in Projects starts directly; **Options…** opens the form instead. `build/deckhand --claude DIR` starts a Claude session in DIR.

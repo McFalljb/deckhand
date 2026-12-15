@@ -1075,6 +1075,38 @@ launch_flows :: proc(t: ^testing.T) {
 	}
 }
 
+// Adding a folder is a list action, never a launch target, even with zero matches.
+@(test)
+launch_project_list :: proc(t: ^testing.T) {
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		pkg: Package
+		defer package_destroy(&pkg)
+		h: Host
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], "web") do return
+		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_session"}`)
+		tr := &h.profiles[p].tree
+		for query, i in ([]string{"", "deck", "absent", ""}) {
+			if i == 3 do w15_set(&h, "workspaces", `{"items":[]}`)
+			if i > 0 && w15_has(&h, p, "projects", "filter") do w15_fire(t, &h, p, "change", fmt.tprintf(`{{"value":%q}}`, query), "projects", "filter")
+			testing.expect(t, !w15_has(&h, p, "library", "navigation") && w15_has(&h, p, "projects", "history"))
+			list := w15_path(tr, "projects", "list")
+			add := w15_path(tr, "projects", "list", "folder")
+			testing.expect(t, add != 0 && tr.nodes[add].parent == list && tr.nodes[add].next_sibling == 0, "Add project last")
+			if add != 0 {
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[add].sem.label), "+ Add project…")
+				e := w15_fire(t, &h, p, "press", "", "projects", "list", "folder")
+				testing.expect(t, len(e) == 1 && w15_effect(e, `"widget":"picker:add_project"`))
+			}
+			testing.expect(t, w15_has(&h, p, "projects", "project:1") == (i < 2))
+			if i >= 2 {
+				testing.expect(t, !w15_has(&h, p, "launch") && tr.nodes[w15_path(tr, "projects", "filter")].events[.Submit] == 0)
+				if i == 2 do testing.expect(t, w15_has(&h, p, "projects", "no_projects", "clear"))
+			}
+		}
+	}
+}
+
 @(test)
 launch_history :: proc(t: ^testing.T) {
 	for platform in ([]string{"macos", "web"}) do for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {

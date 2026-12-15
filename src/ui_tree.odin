@@ -1032,13 +1032,10 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 			break
 		}
 	}
-	// Grown widths in a popup (Edit UI) can sum to a fraction of a pixel
-	// over their row. Don't move the last label and shrink the fit dialog.
-	if ctx.popup_w > 0 do room += 0.5
 	gap := f32(row.layout.childGap)
 	col := row
 	col.layout.layoutDirection = .TopToBottom
-	col.layout.childAlignment = {}
+	col.layout.childAlignment = {y = row.layout.childAlignment.y}
 	if clay.UI(elem)(col) {
 		c := n.first_child
 		for c != 0 {
@@ -1047,13 +1044,13 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 				for c != 0 {
 					cw := f32(0)
 					child := &t.nodes[c]
-					if child.layout.w.kind == .Grow && child.layout.w.min > 0 {
+					if child.layout.w.kind == .Grow {
 						// A flexible title can yield space to the trailing actions. Its
 						// previous expanded width would strand them on a second line.
 						scale := child.layout.h.kind == .Fit ? max(1, font_config.ui_pt / 13) : f32(1)
 						cw = px(child.layout.w.min * scale)
 					} else if child.kind != .Spacer do cw = uit_width(w, uit_elem(s, c), wrap = true)
-					if k > 0 && used + gap + cw > room do break
+					if k > 0 && used + gap + cw > room + 0.5 do break
 					uit_node(w, c, ctx)
 					used += (k > 0 ? gap : 0) + cw
 					k += 1
@@ -1116,6 +1113,10 @@ uit_decl :: proc(w: ^Walker, n: ^uiir.Node, dir: Maybe(uiir.Dir) = nil) -> clay.
 				l.w.kind = .Grow
 			}
 		}
+	}
+	if l.h.kind == .Fit && n.parent != 0 {
+		p := &w.t.nodes[n.parent]
+		if dir_, ok := uit_child_dir(p).?; ok && dir_ == .Row && p.layout.align == 4 do l.h.kind = .Grow
 	}
 	d: clay.ElementDeclaration
 	d.layout.sizing = {uit_axis(l.w), uit_axis(l.h)}
@@ -1329,9 +1330,7 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 	ctx.row, ctx.cell = false, false
 	disabled := .Disabled in n.flags
 	focusable := !disabled && (n.focus.focusable || n.kind in INTERACTIVE_KINDS)
-	has_event := false
-	for r in n.events do if r != 0 do has_event = true
-	hit := !disabled && (n.kind in INTERACTIVE_KINDS || has_event || n.focus.focusable)
+	hit := !disabled && (n.kind in INTERACTIVE_KINDS || uit_has_event(n) || n.focus.focusable)
 	pal := w.pal
 	weight := uit_weight(n)
 
@@ -1353,6 +1352,12 @@ uit_node :: proc(w: ^Walker, i: u32, parent: Ctx) {
 		return
 	}
 	uit_kind(w, i, ctx, parent, elem, focusable, hit, weight)
+}
+
+@(private = "file")
+uit_has_event :: proc(n: ^uiir.Node) -> bool {
+	for r in n.events do if r != 0 do return true
+	return false
 }
 
 // Keep every focus/hit target and its size, even when End, a range selection or
@@ -1518,7 +1523,15 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				}
 			}
 		}
-		d.clip = {horizontal = true, vertical = true, childOffset = {-off.x, -off.y}}
+		// A horizontal Clay clip expands grown children to the longest line.
+		// Only an x-axis scroll wants that; the native scissor clips both axes.
+		d.clip = {horizontal = n.layout.dir == .Row, vertical = true, childOffset = {-off.x, -off.y}}
+		if d.border.width == {} {
+			content := clay.GetScrollContainerData(elem)
+			if content.found && content.contentDimensions.height > content.scrollContainerDimensions.height + off.y + 0.5 {
+				d.border = {color = cc(pal.strong), width = {bottom = pu(1)}}
+			}
+		}
 		uit_item(w, i, ctx, elem, role = .Scroll, event = ev, hit = true, focus = focusable)
 		if clay.UI(elem)(d) {
 			ctx.clip = uit_clip_push(s, elem, ctx.clip)
@@ -1565,7 +1578,11 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		d := uit_decl(w, n, .Row)
 		elide := .Elide_End in n.flags || .Elide_Middle in n.flags
 		wrap, clipped := !elide && .Wrap in n.flags, elide || .Clip in n.flags
-		if (wrap || clipped) && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		// A fit label in a row (e.g. a machine after a grown project name)
+		// takes its own width rather than half of the available space.
+		in_row := (parent.dir.? or_else uiir.Dir.Column) == .Row
+		if (clipped || wrap && !in_row) && n.layout.w.kind == .Fit do d.layout.sizing.width = clay.SizingGrow()
+		if in_row do d.layout.childAlignment.y = .Center
 		text := uiir.str_get(t, n.text)
 		width := d.layout.sizing.width
 		// Clay ids contain a tree index. The prior box can be an unrelated
@@ -1584,7 +1601,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if elide && shown != text && .Disabled not_in n.flags {
 			owner := id
 			for j := n.parent; j != 0; j = t.nodes[j].parent {
-				if t.nodes[j].kind in INTERACTIVE_KINDS {owner = t.nodes[j].id; break}
+				if t.nodes[j].kind in INTERACTIVE_KINDS || uit_has_event(&t.nodes[j]) {owner = t.nodes[j].id; break}
 			}
 			if owner == id do text_hit, text_focus = true, true
 			if uit_tipped(s, owner) && (trusted || w.popups && !overlay_active()) && uit_room_for(w, 2) {
@@ -1620,18 +1637,13 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		d.layout.childGap = pu(SP_1)
 		d.layout.childAlignment = {y = .Center}
 		col := n.style.tone != 0 || n.style.fg != 0 ? ctx.fg : pal.accent
+		if d.layout.padding == {} do d.layout.padding = {pu(SP_1 + 2), pu(SP_1 + 2), 0, 0}
+		if n.layout.h.kind == .Fit && n.layout.h.min == 0 do d.layout.sizing.height = clay.SizingFit({min = px(18)})
+		if d.backgroundColor == {} do d.backgroundColor = cc(with_alpha(col, 0.06))
+		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM))
 		if clay.UI(elem)(d) {
 			if ic := uit_icon(uiir.str_get(t, n.icon)); ic != .None do icon(ic, col, ICON_SIZE_SM)
-			if label := uiir.str_get(t, n.text); label != "" {
-				pad_x := f32(SP_1 + 2)
-				if clay.UI()({
-					layout = {sizing = {clay.SizingFit(), clay.SizingFit({min = px(18)})}, padding = {pu(pad_x), pu(pad_x), 0, 0}, childAlignment = {x = .Center, y = .Center}},
-					backgroundColor = cc(with_alpha(col, 0.06)),
-					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
-				}) {
-					clay.TextDynamic(label, txt_single(col, FONT_UI_SMALL))
-				}
-			}
+			if label := uiir.str_get(t, n.text); label != "" do clay.TextDynamic(label, txt_single(col, FONT_UI_SMALL))
 		}
 	case .Markdown, .Diff:
 		d := uit_decl(w, n, .Column)

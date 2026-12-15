@@ -870,3 +870,120 @@ w09_library_web :: proc(t: ^testing.T) {
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}
 }
+
+// The library must search all records, but materialize only a page of controls.
+// Put 1,600 records in each list at once, without raising the stock VM limits.
+@(test)
+w09_large_library :: proc(t: ^testing.T) {
+	pkg := w9_pkg(t)
+	defer package_destroy(&pkg)
+	ws, ss := strings.builder_make(context.temp_allocator), strings.builder_make(context.temp_allocator)
+	strings.write_string(&ws, `{"selected":4,"items":[{"id":9000,"group":"chats","label":"Chats"}`)
+	for i in 1 ..= 1600 {
+		fmt.sbprintf(&ws, `,{{"id":%d,"label":"Project %04d","name":"","machine":0,"cwd":"/code/p%04d","pinned":%v,"repo":true,"missing":false}}`, i, i, i, i == 3)
+	}
+	strings.write_string(&ws, `]}`)
+	strings.write_string(&ss, `{"open":[{"id":5,"project":4,"title":"Working"},{"id":6,"project":9000,"title":"Notes"}]`)
+	for list, j in ([]string{"history", "chat_history"}) {
+		fmt.sbprintf(&ss, `,%q:[`, list)
+		for i in 1 ..= 1600 {
+			if i > 1 do strings.write_byte(&ss, ',')
+			fmt.sbprintf(&ss, `{{"id":"%s-%d","title":"%s %04d","harness":"codex","project_id":%d,"resume_id":"saved-%d","gone":false}}`, list, i, j == 0 ? "Session" : "Chat", i, j == 0 ? 4 : 9000, i)
+		}
+		strings.write_byte(&ss, ']')
+	}
+	strings.write_byte(&ss, '}')
+	h: Host
+	defer host_destroy(&h)
+	if !w9_start(t, &h, &pkg, {{"workspaces", strings.to_string(ws)}, {"sessions", strings.to_string(ss)}}) do return
+	// Walk the actual Next controls. Every expected id appears once, with a
+	// press binding; disabled Next marks the end, not an arbitrary render cap.
+	walk :: proc(t: ^testing.T, h: ^Host, comp, next, prefix: string) {
+		tr := &h.profiles[PROFILE_DESKTOP].tree
+		seen := make(map[string]bool, context.temp_allocator)
+		peak := 0
+		for {
+			peak = max(peak, len(tr.nodes))
+			before := len(seen)
+			for n in tr.nodes {
+				key := uiir.str_get(tr, n.key)
+				if !strings.has_prefix(key, prefix) do continue
+				if !testing.expectf(t, key not_in seen && n.events[.Press] != 0, "duplicate or inert %s", key) do return
+				seen[strings.clone(key, context.temp_allocator)] = true
+			}
+			button := w9_path(tr, comp, next)
+			if !testing.expect(t, len(seen) > before && button != 0, "a page advances") do return
+			if .Disabled in tr.nodes[button].flags do break
+			w9_fire(t, h, PROFILE_DESKTOP, "press", "", comp, next)
+		}
+		testing.expect_value(t, len(seen), 1600)
+		for i in 1 ..= 1600 do testing.expect(t, fmt.tprintf("%s%d", prefix, i) in seen, prefix)
+		testing.expect(t, peak < uiir.MAX_NODES_PER_COMPONENT, "bounded whole tree")
+		fmt.printf("%s %s: %d clickable rows, peak %d nodes in whole tree\n", comp, prefix, len(seen), peak)
+	}
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tr := &h.profiles[p].tree
+		if p == PROFILE_DESKTOP do w9_fire(t, &h, p, "press", "", "deckhand.projects", "open:projects")
+		w9_focus(&h, "picker")
+		if !testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:]) do return
+		testing.expect(t, len(tr.nodes) < uiir.MAX_NODES_PER_COMPONENT, "bounded picker tree")
+		list := w9_path(tr, "deckhand.picker", "projects", "list")
+		first := tr.nodes[list].first_child
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[first].key), "row:4")
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[tr.nodes[first].next_sibling].key), "row:3")
+		if p == PROFILE_DESKTOP do walk(t, &h, "deckhand.picker", "session_next", "resume:history-")
+		else do w9_fire(t, &h, p, "press", "", "deckhand.picker", "session_next")
+		testing.expect(t, w9_path(tr, "deckhand.picker", "resume:history-1") == 0)
+		w9_fire(t, &h, p, "change", `{"value":"Session 1600"}`, "deckhand.picker", "session_filter")
+		e := w9_fire(t, &h, p, "press", "", "deckhand.picker", "resume:history-1600")
+		testing.expect(t, w9_effect(e, `"action":"open_session"`, `"project_id":4`, `"pi_session_id":"saved-1600"`))
+		e = w9_fire(t, &h, p, "submit", "", "deckhand.picker", "session_filter")
+		testing.expect(t, w9_effect(e, `"pi_session_id":"saved-1600"`))
+		if p == PROFILE_DESKTOP {
+			walk(t, &h, "deckhand.picker", "project_next", "project:")
+			w9_fire(t, &h, p, "press", "", "deckhand.picker", "project_prev")
+			w9_fire(t, &h, p, "change", `{"value":"Project"}`, "deckhand.picker", "filter")
+		}
+		w9_fire(t, &h, p, "press", "", "deckhand.picker", "project_next")
+		testing.expect(t, w9_path(tr, "deckhand.picker", "project:4") == 0, "selected project not on second page")
+		w9_fire(t, &h, p, "press", "", "deckhand.picker", "create")
+		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
+		testing.expect(t, w9_effect(e, `"project_id":61`), "Start uses the visible first project")
+		w9_fire(t, &h, p, "change", `{"value":"Project 1600"}`, "deckhand.picker", "filter")
+		testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.picker", "project:1600")].flags)
+		e = w9_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
+		testing.expect(t, w9_effect(e, `"action":"select_project"`, `"project_id":1600`))
+		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
+		testing.expect(t, w9_effect(e, `"action":"new_chat"`, `"project_id":1600`))
+		w9_fire(t, &h, p, "change", `{"value":"No matches"}`, "deckhand.picker", "filter")
+		testing.expect(t, w9_path(tr, "deckhand.picker", "start") == 0, "a filtered-out project cannot launch")
+		w9_fire(t, &h, p, "press", "", "deckhand.projects", "footer", "chats")
+		if !testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:]) do return
+		testing.expect(t, len(tr.nodes) < uiir.MAX_NODES_PER_COMPONENT, "bounded chats tree")
+		w9_fire(t, &h, p, "press", "", "deckhand.chats", "next")
+		e = w9_fire(t, &h, p, "submit", "", "deckhand.chats", "query")
+		testing.expect(t, w9_effect(e, `"pi_session_id":"saved-60"`), "Enter targets the visible page after an open chat")
+		if p == PROFILE_DESKTOP {
+			w9_fire(t, &h, p, "press", "", "deckhand.chats", "prev")
+			walk(t, &h, "deckhand.chats", "next", "resume:chat_history-")
+		}
+		w9_fire(t, &h, p, "change", `{"value":"Chat 1600"}`, "deckhand.chats", "query")
+		e = w9_fire(t, &h, p, "submit", "", "deckhand.chats", "query")
+		testing.expect(t, w9_effect(e, `"action":"open_session"`, `"project_id":9000`, `"pi_session_id":"saved-1600"`))
+		w9_focus(&h, "palette")
+		w9_fire(t, &h, p, "change", `{"value":"Session"}`, "deckhand.palette", "query")
+		w9_fire(t, &h, p, "press", "", "deckhand.palette", "next")
+		testing.expect(t, w9_path(tr, "deckhand.palette", "session:history-61") != 0)
+		if p == PROFILE_DESKTOP {
+			w9_fire(t, &h, p, "press", "", "deckhand.palette", "prev")
+			walk(t, &h, "deckhand.palette", "next", "session:history-")
+		}
+		w9_fire(t, &h, p, "change", `{"value":"Session 1600"}`, "deckhand.palette", "query")
+		e = w9_fire(t, &h, p, "submit", "", "deckhand.palette", "query")
+		testing.expect(t, w9_effect(e, `"project_id":4`, `"pi_session_id":"saved-1600"`))
+		testing.expect(t, len(tr.nodes) < uiir.MAX_NODES_PER_COMPONENT, "bounded palette tree")
+		testing.expect_value(t, uiir.uiir_check(tr), "")
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+		w9_focus(&h, "")
+	}
+}

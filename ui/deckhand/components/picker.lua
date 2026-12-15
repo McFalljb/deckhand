@@ -2,6 +2,7 @@
 -- core's transcript list. Never resume by path or launch into a filtered-out row.
 local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 local ORDER = {"pi", "claude", "codex", "agy", "copilot"}
+local PAGE = 60
 local COLORS = {"hi", "purple", "green", "dock_accent", "warm"}
 -- The host copies the defaults when the dialog mounts. While it is closed,
 -- the last window request is the baseline for the next opening, even after reload.
@@ -50,23 +51,38 @@ local function matches(query, text)
 	return true
 end
 
+-- Filter before paging. Only rows on this page can supply the detail or Enter target.
+local function page(count, index, section)
+	local pages = math.max(1, math.ceil(count / PAGE))
+	local at = math.min(index or 1, pages)
+	local controls = pages > 1 and ui.row{key = section .. "_pages", gap = 6, align = "center",
+		ui.button{key = section .. "_prev", label = "Previous", h = 25, disabled = at == 1,
+			on_press = at > 1 and ui.intent(section .. "_page", {index = at - 1}) or nil},
+		ui.text{key = "page", at .. " / " .. pages, tone = "muted", w = "grow"},
+		ui.button{key = section .. "_next", label = "Next", h = 25, disabled = at == pages,
+			on_press = at < pages and ui.intent(section .. "_page", {index = at + 1}) or nil}} or false
+	return (at - 1) * PAGE + 1, math.min(count, at * PAGE), controls
+end
+
 local function project_list(p, st, compact)
-	local list, first, chosen, pills = {}, nil, nil, {}
+	local rest, list, rows, pills = {}, {}, {}, {}
+	local selected, chosen = st.project or p.selected, nil
 	local query = st.filter:lower()
 	for _, x in ipairs(p.projects) do
 		if (st.scope == "All" or st.scope == "Pinned" and x.pinned or st.scope == "Remote" and x.remote)
 			and matches(query, x.search) then
-			list[#list + 1] = x
-			if not x.missing then
-				first = first or x
-				if x.id == (st.project or p.selected) then chosen = x end
-			end
+			if x.id == selected then table.insert(list, 1, x)
+			elseif x.pinned then list[#list + 1] = x
+			else rest[#rest + 1] = x end
 		end
 	end
-	chosen = chosen or first
-	for i, x in ipairs(list) do
+	for _, x in ipairs(rest) do list[#list + 1] = x end
+	local lo, hi, controls = page(#list, st.project_page, "project")
+	for i = lo, hi do
+		local x = list[i]
+		if not x.missing then chosen = chosen or x end
 		local active = chosen == x
-		list[i] = ui.row{key = "row:" .. x.id, align = "center", bg = active and "sel" or nil, radius = "radius.md",
+		rows[#rows + 1] = ui.row{key = "row:" .. x.id, align = "center", bg = active and "sel" or nil, radius = "radius.md",
 			ui.button{key = "project:" .. x.id, w = "grow", h = 50, pad = {0, 7}, selected = active, bg = active and "sel" or nil,
 				disabled = x.missing, on_press = not x.missing and ui.intent("project", {id = x.id}) or nil,
 				tile(x, 28), ui.column{key = "copy", gap = 3, w = "grow",
@@ -83,8 +99,8 @@ local function project_list(p, st, compact)
 	return chosen, ui.column{key = "projects", w = compact and "grow" or 348, h = compact and 215 or "grow", pad = {14, 12, 0, 12}, gap = 8, bg = "rail",
 		ui.field{key = "filter", icon = "search", value = st.filter, placeholder = "Project, branch or machine", h = 33, bg = "bg_field", border = "line",
 			on_change = ui.intent("filter"), on_submit = chosen and ui.intent("project", {id = chosen.id}) or nil},
-		ui.row{key = "filters", gap = 4, table.unpack(pills)},
-		#list > 0 and ui.scroll{key = "list", grow = 1, gap = 2, table.unpack(list)} or ui.text{key = "no_projects", "No matching projects", tone = "muted"}}
+		ui.row{key = "filters", gap = 4, table.unpack(pills)}, controls,
+		#rows > 0 and ui.scroll{key = "list", grow = 1, gap = 2, table.unpack(rows)} or ui.text{key = "no_projects", "No matching projects", tone = "muted"}}
 end
 
 local function launch(p, st, pr, n, compact)
@@ -147,41 +163,57 @@ end
 
 local function detail(p, st, pr, compact)
 	if not pr then return ui.text{key = "empty", "Try a different search or filter.", pad = 18, tone = "muted"} end
-	local rows, n = {}, 0
+	local rows, n, first = {}, 0, nil
 	local path = pr.path:gsub("^/Users/[^/]+/", "~/")
 	if #path > 56 then path = path:gsub("^.*(/[^/]+/[^/]+/[^/]+)$", "…%1") end
 	local function heading(key, title) rows[#rows + 1] = ui.text{key = key, title, pad = {12, 0, 2, 0}, weight = "semibold", tone = "muted"} end
+	local function copy(x)
+		local harness = x.harness or x.agent or "pi"
+		return (x.title or "") ~= "" and x.title or "Untitled session", NAMES[harness] or harness
+	end
 	local function session(x, open)
-		local title = (x.title or "") ~= "" and x.title or "Untitled session"
+		local title, harness = copy(x)
 		local status = open and ((x.waiting or x.question) and "Needs you" or x.working and "Working" or "Ready") or "Previous conversation"
 		local act = open and deck.act("focus_session", {session = x.id}) or deck.act("open_session", {project_id = x.project_id, pi_session_id = x.resume_id or x.id})
+		if not x.gone then first = first or act end
 		rows[#rows + 1] = ui.button{key = (open and "open:" or "resume:") .. x.id, icon = "clock", fg = open and "green" or "muted", h = 50, w = "grow",
 			disabled = x.gone, on_press = not x.gone and finish(act) or nil,
 			ui.column{key = "copy", w = "grow", gap = 3,
-				ui.text{key = "name", title, clip = true, fg = "fg"}, ui.text{key = "subtitle", (NAMES[x.harness or x.agent] or x.harness or x.agent or "pi") .. " · " .. status, clip = true, tone = "muted"}},
+				ui.text{key = "name", title, clip = true, fg = "fg"}, ui.text{key = "subtitle", harness .. " · " .. status, clip = true, tone = "muted"}},
 			ui.text{key = "action", open and "Open" or x.gone and "Missing" or "Resume", fg = open and "hi" or "muted"}}
 		rows[#rows + 1] = ui.separator{key = "line:" .. #rows}
 	end
-	for _, x in ipairs(p.open) do
-		if not x.home and x.project == pr.id then
-			if n == 0 then heading("open_now", "OPEN NOW") end
-			n = n + 1
-			session(x, true)
+	local items, query = {}, (st.session_filter or ""):lower()
+	local function add(x)
+		if query ~= "" then
+			local title, harness = copy(x)
+			if not matches(query, (title .. " " .. harness):lower()) then return end
 		end
+		items[#items + 1] = x
 	end
-	heading("recent", "RECENT SESSIONS")
-	local before = #rows
-	for _, x in ipairs(p.history) do if x.project_id == pr.id then session(x, false) end end
+	for _, x in ipairs(p.open) do
+		if not x.home and x.project == pr.id then n = n + 1; add(x) end
+	end
+	local opened = #items
+	for _, x in ipairs(p.history) do if x.project_id == pr.id then add(x) end end
+	local lo, hi, controls = page(#items, st.session_page, "session")
+	if lo <= opened then heading("open_now", "OPEN NOW") end
+	for i = lo, math.min(hi, opened) do session(items[i], true) end
+	if hi > opened or hi == #items then heading("recent", "RECENT SESSIONS") end
+	for i = math.max(lo, opened + 1), hi do session(items[i], false) end
 	if pr.id ~= p.selected then
 		rows[#rows + 1] = ui.button{key = "load_recent", label = "Load recent sessions", fg = "hi", on_press = ui.intent("project", {id = pr.id})}
-	elseif #rows == before then
-		rows[#rows + 1] = ui.text{key = "empty_history", "No recent sessions", tone = "muted"}
+	elseif #items == opened and hi == #items then
+		rows[#rows + 1] = ui.text{key = "empty_history", query ~= "" and "No matching recent sessions" or "No recent sessions", tone = "muted"}
 	end
 	return ui.scroll{key = "detail", grow = 1, w = "grow", pad = compact and 8 or 22, gap = 7,
 		ui.row{key = "project", gap = 10, h = 48, tile(pr, 40),
 			ui.column{key = "copy", gap = 4, w = "grow", ui.text{key = "name", pr.name, weight = "semibold", clip = true},
 				ui.text{key = "path", pr.host .. (path ~= "" and " · " .. path or ""), clip = true, tone = "muted"}}},
-		launch(p, st, pr, n, compact), table.unpack(rows)}
+		launch(p, st, pr, n, compact),
+		(#items > PAGE or query ~= "") and ui.field{key = "session_filter", icon = "search", value = st.session_filter or "", placeholder = "Find a session",
+			h = 33, w = "grow", bg = "bg_field", border = "line", on_change = ui.intent("session_filter"), on_submit = first and finish(first) or nil} or false,
+		controls, table.unpack(rows)}
 end
 
 local function view(p, st, ctx)
@@ -199,6 +231,10 @@ local function view(p, st, ctx)
 	p.create = ctx.placement == "new_session"
 	local pr, list = project_list(p, st, compact)
 	return (compact and ui.column or ui.row){key = "body", h = compact and 540 or 586, list, ui.separator{key = "divide"}, detail(p, st, pr, compact)}
+end
+
+local function reset_pages(st)
+	st.project_page, st.session_page, st.session_filter, st.preset = nil, nil, nil, nil
 end
 
 return ui.component{
@@ -223,7 +259,7 @@ return ui.component{
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m.name end
 		for _, w in ipairs((v.files or {}).worktrees or {}) do if w.path then branches[w.path] = w.branch end end
 		for _, j in ipairs((v.jobs or {}).items or {}) do if j.owner_project then p.jobs[j.owner_project] = (p.jobs[j.owner_project] or 0) + 1 end end
-		for i, x in ipairs(ws.items or {}) do
+		for _, x in ipairs(ws.items or {}) do
 			local name = (x.name or "") ~= "" and x.name or x.label or "Project"
 			local remote = (x.machine or 0) ~= 0
 			local host = remote and "on " .. (machines[x.machine] or "Remote") or "This Mac"
@@ -233,22 +269,22 @@ return ui.component{
 				for _, s in ipairs(p.open) do if not s.home and s.project == x.id then p.open_chats = p.open_chats + 1 end end
 			else
 				p.projects[#p.projects + 1] = {id = x.id, name = name, path = x.cwd or "", host = host, branch = branch, remote = remote, missing = x.missing,
-					pinned = x.pinned == true, order = i, search = table.concat({name, x.cwd or "", host, branch}, " "):lower()}
+					pinned = x.pinned == true, search = table.concat({name, x.cwd or "", host, branch}, " "):lower()}
 			end
 		end
-		table.sort(p.projects, function(a, b)
-			if (a.id == p.selected) ~= (b.id == p.selected) then return a.id == p.selected end
-			return a.pinned and not b.pinned or a.pinned == b.pinned and a.order < b.order
-		end)
 		return p
 	end,
 	render = view,
 	intents = {
 		create = function(st, a) st.creating, st.flags_open = not a.cancel, false end,
-		filter = function(st, a) st.filter, st.preset = a.value or "", nil end,
-		scope = function(st, a) st.scope, st.preset = a.id, nil end,
+		filter = function(st, a) st.filter = a.value or ""; reset_pages(st) end,
+		scope = function(st, a) st.scope = a.id; reset_pages(st) end,
+		project_page = function(st, a) reset_pages(st); st.project_page = a.index end,
+		session_filter = function(st, a) st.session_filter, st.session_page = a.value or "", nil end,
+		session_page = function(st, a) st.session_page = a.index end,
 		project = function(st, a)
-			st.project, st.preset = a.id, nil
+			reset_pages(st)
+			st.project = a.id
 			deck.actions.dispatch(deck.act("select_project", {project_id = a.id}))
 		end,
 		harness = function(st, a) st.harness, st.account, st.preset, st.flags = a.id, nil, nil, "" end,

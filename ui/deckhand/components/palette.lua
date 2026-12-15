@@ -6,6 +6,7 @@
 -- which it opens; Enter runs the first. A row run closes the palette first. Every word of the
 -- query must match. Reads deck.view.actions, .workspaces, .sessions, .docs, .files and .tools.
 -- A theme action reloads the VM. Retain its action key, never a query, payload or path.
+local PAGE = 60
 local DESK = {
 	{title = "Next needing you", action = "next_needing_you"},
 	{title = "Deck: every session", action = "show_no_session"},
@@ -23,9 +24,8 @@ local DESK = {
 }
 
 local function matches(q, s)
-	q = (q or ""):lower()
+	if q == "" then return true end
 	s = (s or ""):lower()
-	if q:match("^%s*$") then return true end
 	for w in q:gmatch("%S+") do
 		if not s:find(w, 1, true) then return false end
 	end
@@ -34,17 +34,14 @@ end
 
 local function results(p, st)
 	local out, projects, secondary = {}, {}, {}
-	local query = st.query
+	local query = st.query:lower()
 	local function add(key, label, group, icon, act, disabled, detail)
 		local recent = query == "" and key == st.recent and not disabled
-		if not recent and #out >= 60 then return end
 		local direct = matches(query, label)
-		if not direct and (not detail or #secondary >= 60 or not matches(query, label .. " " .. detail)) then return end
+		if not direct and (not detail or not matches(query, label .. " " .. detail)) then return end
 		local row = {key = key, label = label, group = group, icon = icon, act = act, disabled = disabled, detail = detail}
 		if not direct then secondary[#secondary + 1] = row
-		elseif recent then
-			if #out == 60 then out[60] = nil end
-			table.insert(out, 1, row)
+		elseif recent then table.insert(out, 1, row)
 		else out[#out + 1] = row end
 	end
 	if query:sub(1, 1) == "@" or query:sub(1, 1) == ":" then
@@ -88,14 +85,15 @@ local function results(p, st)
 				deck.act("focus_session", {session = s.id}), false, projects[s.project])
 		end
 	end
-	if query ~= "" then
+	local function saved()
 		for _, list in ipairs({p.history, p.chats}) do
 			for _, s in ipairs(list) do
-				add("session:" .. s.id, s.title or "Untitled session", "Session", "chat",
+				add("session:" .. s.id, (s.title or "") ~= "" and s.title or "Untitled session", "Session", "chat",
 					deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, projects[s.project_id])
 			end
 		end
 	end
+	if query ~= "" then saved() end
 	for _, d in ipairs(p.docs) do
 		add("file:" .. d.tab, (d.name ~= "" and d.name) or d.title, "File", "file", deck.act("focus_tab", {tab_id = d.tab}))
 	end
@@ -117,7 +115,8 @@ local function results(p, st)
 	for _, a in ipairs(p.mod_actions) do
 		add("mod:" .. a.mod .. ":" .. a.id, a.title, "Action", "file_package", deck.act("mod.action", {mod_id = a.mod, action_id = a.id}), false, a.mod)
 	end
-	for i = 1, math.min(#secondary, 60 - #out) do out[#out + 1] = secondary[i] end
+	if query == "" then saved() end
+	for _, row in ipairs(secondary) do out[#out + 1] = row end
 	return out
 end
 
@@ -132,7 +131,11 @@ local function view(p, st, compact)
 		return ui.field{key = "path", placeholder = "Absolute folder path on this Mac · Enter to add project", w = "grow", on_submit = ui.intent("add")}
 	end
 	local rows, first = {}, nil
-	for _, r in ipairs(results(p, st)) do
+	local found = results(p, st)
+	local pages = math.max(1, math.ceil(#found / PAGE))
+	local page = math.min(st.page or 1, pages)
+	for i = (page - 1) * PAGE + 1, math.min(#found, page * PAGE) do
+		local r = found[i]
 		if not first and not r.disabled then first = r end
 		local selected = first == r
 		rows[#rows + 1] = ui.menu_item{key = r.key, w = compact and "grow" or 492, pad = {0, 10}, h = 34, selected = selected, bg = selected and "sel" or "pop", disabled = r.disabled,
@@ -148,6 +151,10 @@ local function view(p, st, compact)
 			on_change = ui.intent("query"), on_submit = first and run(first) or nil},
 		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 340 or 420, gap = 1, table.unpack(rows)}
 			or ui.text{key = "empty", "Nothing matches", pad = 12, tone = "muted"},
+		pages > 1 and ui.row{key = "pages", gap = 6, align = "center",
+			ui.button{key = "prev", label = "Previous", h = 25, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
+			ui.text{key = "page", page .. " / " .. pages, tone = "muted", w = "grow"},
+			ui.button{key = "next", label = "Next", h = 25, disabled = page == pages, on_press = page < pages and ui.intent("page", {index = page + 1}) or nil}} or false,
 		ui.separator{key = "line"},
 		ui.text{key = "hint", "↑ ↓ Navigate   ↵ Open   Esc Close", tone = "muted"},
 	}
@@ -169,7 +176,8 @@ return ui.component{
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,
 	intents = {
-		query = function(st, a) st.query = a.value or "" end,
+		query = function(st, a) st.query, st.page = a.value or "", nil end,
+		page = function(st, a) st.page = a.index end,
 		form = function(st, a) st.form = a.key end,
 		add = function(st, a)
 			if (a.value or "") == "" then return end
@@ -179,7 +187,7 @@ return ui.component{
 		-- a row: the palette closes, then what it names runs (an action that opens a dialog of its
 		-- own keeps the focus it sets)
 		run = function(st, a)
-			st.query = ""
+			st.query, st.page = "", nil
 			if a.recent then st.recent = a.recent end
 			deck.actions.dispatch(deck.act("set_focus", {widget = a.act.action == "select_project" and "picker" or ""}))
 			if type(a.act) == "table" then deck.actions.dispatch(a.act) end

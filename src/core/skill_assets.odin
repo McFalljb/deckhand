@@ -943,7 +943,7 @@ skill_withdraw_exports_locked :: proc(slug: string) -> bool {
 	for rel in ([]string{"pi", "pi-explicit", "codex", "claude-plugin/skills", "copilot-plugin/skills", "agy-plugin/skills"}) {
 		if !skill_withdraw_from(root, fmt.tprintf("%s/%s", root, rel), slug) do return false
 	}
-	for harness in ([]string{"pi", "pi-explicit", "claude", "copilot", "agy"}) {
+	for harness in ([]string{"pi", "pi-explicit", "claude", "copilot", "agy", "claude-assigned", "copilot-assigned"}) {
 		parent := fmt.tprintf("%s/%s-projects", root, harness)
 		fd := posix.open(strings.clone_to_cstring(parent, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
 		if fd < 0 {
@@ -1073,7 +1073,7 @@ skills_copilot_plugin_ready :: proc(plugin_dir: string) -> bool {
 
 // Returns the deterministic harness-skills directories to pass at launch time for a
 // given harness ("pi" | "claude" | "codex" | "copilot") and working directory `cwd`.
-skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator, profile_dirs: ^[dynamic]string = nil, pi_blocked: ^bool = nil) -> (dirs: []string) {
+skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := context.temp_allocator, profile_dirs: ^[dynamic]string = nil, pi_blocked: ^bool = nil, tools: ^Catalog_Launch = nil) -> (dirs: []string) {
 	h := scope_normalize_harness(harness)
 	if h == "" do return nil
 	exp_root := skills_harness_export_root(context.temp_allocator)
@@ -1084,7 +1084,7 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 		if pi_blocked != nil do pi_blocked^ = true
 		return nil
 	}
-	if !ready || exp_root == "" || memory_is_symlink_path(exp_root) do return nil
+	if !ready || exp_root == "" || memory_is_symlink_path(exp_root) || (tools != nil && tools.failed) do return nil
 	if h == "pi" && profile_dirs != nil && !os.is_dir(fmt.tprintf("%s/pi-explicit", exp_root)) && os.is_dir(skills_store_dir()) {
 		// First start after upgrading may precede the background sync.
 		_, _ = skills_sync_harnesses_locked()
@@ -1149,6 +1149,34 @@ skills_launch_dirs_for :: proc(harness: string, cwd: string, allocator := contex
 			if profile_dirs != nil do append(profile_dirs, strings.clone(dir, allocator))
 		}
 	}
+	if tools != nil {
+		filtered := make([dynamic]string, allocator)
+		for dir in out {
+			mount := h == "pi" ? dir : fmt.tprintf("%s/skills", dir)
+			entries, err := os.read_all_directory_by_path(mount, context.temp_allocator)
+			if err != nil do continue
+			keep := make([dynamic]string, context.temp_allocator)
+			omitted := false
+			for e in entries {
+				if !skill_name_ok(e.name) || e.type != .Directory do continue
+				if catalog_omits(tools, fmt.tprintf("skill:%s", e.name)) {
+					omitted = true
+				} else do append(&keep, e.name)
+			}
+			if !omitted {
+				append(&filtered, dir)
+			} else if len(keep) > 0 {
+				slice.sort(keep[:])
+				if h == "pi" {
+					// pi accepts a checked skill folder as well as a whole root.
+					for name in keep do append(&filtered, fmt.aprintf("%s/%s", dir, name, allocator = allocator))
+				} else if staged := skills_assigned_plugin_locked(real_exp, dir, h, tools.workspace, keep[:], held[:]); staged != "" {
+					append(&filtered, strings.clone(staged, allocator))
+				}
+			}
+		}
+		return filtered[:]
+	}
 	return out[:]
 }
 
@@ -1171,7 +1199,7 @@ skills_sanitize_catalog_text :: proc(s: string, allocator := context.temp_alloca
 // Builds a compact, UTF-16-bounded `<deckhand_skills>` catalog for Codex SessionStart,
 // covering active global and `cwd`-matching project-scoped Codex skills.
 // Prioritization: project-scoped first, then pinned, then higher usage_count, then slug order.
-skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CATALOG_DEFAULT_UTF16, allocator := context.temp_allocator) -> string {
+skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CATALOG_DEFAULT_UTF16, allocator := context.temp_allocator, workspace := "") -> string {
 	if max_utf16_chars <= 0 do return ""
 
 	records, serr := skills_list_records(context.temp_allocator)
@@ -1191,12 +1219,16 @@ skills_codex_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_CODEX_CAT
 		usage:      int,
 	}
 
+	f, _, _, err := catalog_load()
+	if err != "" do return ""
+	ws := workspace != "" ? workspace : strings.trim_right(cwd, "/")
 	items := make([dynamic]Codex_Cat_Item, 0, len(records), context.temp_allocator)
 	for rec in records {
 		if rec.effective_status != "active" do continue
 		if rec.meta.scope.invalid do continue
 		if len(rec.meta.scope.models) > 0 do continue
 		if !scope_matches(rec.meta.scope, proj_root, "codex", "") do continue
+		if !catalog_skill_on(&f, rec.meta, ws, "codex") do continue
 
 		is_proj := len(rec.meta.scope.projects) > 0
 		skill_path := rec.abs_path
@@ -1301,13 +1333,15 @@ skills_agy_project_catalog :: proc(cwd: string, max_utf16_chars: int = SKILL_COD
 		usage:  int,
 	}
 
+	f, _, _, err := catalog_load()
+	if err != "" do return ""
 	items := make([dynamic]Agy_Cat_Item, 0, len(records), context.temp_allocator)
 	for rec in records {
 		if rec.effective_status != "active" do continue
 		if rec.meta.scope.invalid do continue
 		if len(rec.meta.scope.models) > 0 do continue
 		if len(rec.meta.scope.projects) == 0 do continue
-		if !scope_matches(rec.meta.scope, proj_root, "agy", "") do continue
+		if !scope_matches(rec.meta.scope, proj_root, "agy", "") || !catalog_skill_on(&f, rec.meta, "", "agy") do continue
 
 		skill_path := rec.abs_path
 		if real_exp != "" && phash != "" {

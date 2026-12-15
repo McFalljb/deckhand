@@ -28,6 +28,8 @@ def matrix(platform):
                 sizes = {"native": ["1440x900"], "web": ["1440x900", "1024x700"], "phone": ["390x844", "844x390"]}[
                     platform
                 ]
+                if platform == "native" and name in ("settings-tools", "settings-instructions", "project-tools", "project-settings"):
+                    sizes.append("1024x700")
                 if name in IDE:
                     # Native Settings stops at Large; proof tests drive exact font scales.
                     if name in ("ide-130", "ide-150", "ide-offline") and platform == "native":

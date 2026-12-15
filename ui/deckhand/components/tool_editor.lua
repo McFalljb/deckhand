@@ -93,7 +93,7 @@ local function sharing(p, st, x, seq, harnesses, projects, roots)
 				chip("all-projects", "All projects", all, choose("projects", {""})),
 				chip("selected-projects", "Selected projects" .. (all and "" or " · " .. #projects), not all, all and choose("projects", {}) or nil),
 				focused and chip("only", "Only " .. by_path[focused].label, false, choose("projects", {focused})) or false},
-			not all and ui.text{key = "worktrees", "Sharing includes the selected repositories and all their linked worktrees.", tone = "secondary", wrap = true} or false,
+			not all and ui.text{key = "worktrees", "This limit includes the selected repositories and all their linked worktrees.", tone = "secondary", wrap = true} or false,
 			not all and ui.field{key = "project-search", value = query, placeholder = "Search projects by name or folder", w = "grow", h = 34,
 				bg = "bg_panel", border = "line", on_change = ui.intent("search", {seq = seq})} or false,
 			pages > 1 and ui.row{key = "pages", align = "center", gap = 5, wrap = true,
@@ -103,11 +103,12 @@ local function sharing(p, st, x, seq, harnesses, projects, roots)
 				ui.text{key = "empty", query == "" and "No registered local projects" or "No matching projects", tone = "secondary"}) or false}
 	end
 	return ui.scroll{key = "sharing-panel", grow = 1, gap = 12, pad = 16,
+		ui.text{key = "limit", "Written in the file; travels with it. Projects outside this limit can’t turn it on.", tone = "secondary", wrap = true},
 		ui.text{key = "title", "Harnesses", weight = "semibold"},
 		ui.row{key = "harnesses", wrap = true, gap = 6,
 			chip("all", "All harnesses", harnesses[1] == "", choose("harnesses", {""})), table.unpack(chips)},
-		ui.text{key = "hint", x.role and "Standalone Antigravity only receives unrestricted global profiles. Workspace activation is separate."
-			or "Both filters apply. Workspace activation is separate.", wrap = true, tone = "secondary"},
+		ui.text{key = "hint", x.role and "Standalone Antigravity only receives unrestricted global profiles. Project switches are separate."
+			or "Both filters apply. Project switches are separate.", wrap = true, tone = "secondary"},
 		ui.separator{key = "divider"},
 		ui.text{key = "projects-title", "Projects", weight = "semibold"}, picker}
 end
@@ -117,6 +118,27 @@ end
 local last_read
 local function editor(p, st, ctx)
 	local r = p.reply
+	local prompt = ctx.placement:match("^prompt:%d+:(%%2F.+)$")
+	if prompt then
+		if st.done then return ui.spacer{key = "idle", h = 0} end
+		local path = prompt:gsub("%%2F", "/"):gsub("%%25", "%%")
+		local doc, dirty = 0, false
+		-- The selected project may change while the file is opening. Only
+		-- bind the document projected for this exact source, never its name.
+		for _, t in ipairs(p.tools) do if t.kind == "prompts" and t.origin == path then
+			doc, dirty = t.doc or 0, t.dirty
+		end end
+		local back = ui.intent("prompt-back")
+		return kit.dialog{key = "prompt", label = "Edit prompt", replace_parent = true, dismiss = false, w = ctx.profile == "compact" and "grow" or 960, grow = 1, max_h = 700, on_toggle = back,
+			kit.toolbar{key = "header", label = "Prompt file",
+				kit.button{key = "tool-cancel", label = "‹ Tool library", on_press = back},
+				ui.text{key = "file", path:gsub("^/Users/[^/]+/", "~/"), w = "grow", elide = "middle"},
+				kit.button{key = "prompt-save", label = "Save", save_key = true, intent = "primary", disabled = not dirty or doc == 0,
+					on_press = {kind = "native", action = "instructions_finish", args = {path = path, doc_id = doc, discard = false, close = false}}}},
+			dirty and ui.text{key = "dirty", "Unsaved changes stay open in the editor.", tone = "waiting", wrap = true} or false,
+			(r.command == "open_file" or r.command == "instructions_finish") and r.ok == false and ui.text{key = "error", r.error, tone = "error", wrap = true} or false,
+			doc ~= 0 and ui.surface{key = "prompt-editor", kind = "editor", view = "doc:" .. doc, grow = 1} or ui.text{key = "opening", "Waiting for this prompt…", tone = "secondary"}}
+	end
 	local seq = r.seq or 0
 	local read = r.command == "skill_list" or r.command == "subagent_profiles_get"
 	local data = r.data or {}
@@ -161,7 +183,7 @@ local function editor(p, st, ctx)
 	local text, description = get("text") or "", get("description") or ""
 	local dirty = (result and not r.ok) or st.seq == seq
 	local confirm = st.confirm == seq
-	local tab = (st.page_seq == seq or result and st.page_seq == st.saving) and st.page or "prompt"
+	local tab = (st.page_seq == seq or result and st.page_seq == st.saving) and st.page or placement:match("^limit:") and "sharing" or "prompt"
 	local function axis(k)
 		-- Intent arguments serialize raw tables, not render's read-only state proxies.
 		local applied = saved and data["scope_" .. k]
@@ -234,7 +256,7 @@ local function editor(p, st, ctx)
 	elseif crew and tab == "profile" then
 		body = ui.scroll{key = "profile-panel", grow = 1, pad = 16, gap = 12,
 			field("description", "Description", "When to use this subagent", true),
-			field("model", "Model", "Inherit"), field("thinking", "Thinking", "Inherit"),
+			field("model", "Model", "Harness default"), field("thinking", "Thinking", "Harness default"),
 			field("mode", "Mode", "writer or read-only"),
 			ui.toggle{key = "cross_provider", label = "Prefer a different provider", on = get("cross_provider") == true, on_toggle = change("cross_provider")},
 			ui.text{key = "hint", "Enter one item per line.", tone = "secondary"},
@@ -276,7 +298,7 @@ local function editor(p, st, ctx)
 					tab == "prompt" and not long and x.path and kit.button{key = "preview", label = preview and "Source" or "Preview", on_press = ui.intent("preview", {seq = seq})} or false,
 					save_button("tool-save")},
 				x.path and ui.row{key = "tabs", gap = 5, pad = {4, 12}, wrap = true, align = "center", page("prompt", crew and "Prompt" or "Skill"),
-					crew and page("profile", "Profile") or false, page("sharing", "Sharing"),
+					crew and page("profile", "Profile") or false, page("sharing", "Limit"),
 					pinned and not incomplete and ui.text{key = "pinned", "Save before switching tabs.", tone = "secondary"} or false} or false,
 				unsupported and ui.text{key = "unsupported", unsupported, tone = "waiting", wrap = true, pad = {4, 12}} or false,
 				incomplete and ui.text{key = "incomplete", "Choose a harness and project or explicitly select All.", tone = "waiting", wrap = true, pad = {4, 12}} or false,
@@ -300,14 +322,14 @@ end
 
 return ui.component{
 	id = "deckhand.tool_editor",
-	state = {schema = 2, defaults = {}, retain = {"closed", "seq", "changes", "page_seq", "page", "submitted", "saving", "operation", "preview", "search_seq", "search"}},
+	state = {schema = 2, defaults = {}, retain = {"done", "closed", "seq", "changes", "page_seq", "page", "submitted", "saving", "operation", "preview", "search_seq", "search"}},
 	select = function(v)
 		local local_user = v.client.caps.local_window == true
 		local reply = local_user and (v.window or {}).last_result or {}
 		local file = (reply.data or {}).edit
 		if not local_user then last_read = nil
 		elseif reply.ok and file and file.path and (reply.command == "skill_list" or reply.command == "subagent_profiles_get") then
-			last_read = {command = reply.command, path = file.path, text = file.text or ""}
+			last_read = {command = reply.command, path = file.path, text = file.text or "", seq = reply.seq, projects = file.projects}
 		end
 		local status, tabs = v.status or {}, v.tabs or {}
 		local origin = ((v.tools or {}).project or {}).label or "workspace"
@@ -321,11 +343,12 @@ return ui.component{
 				projects[#projects + 1] = x
 			end
 		end
-		return {reply = reply, origin = origin,
+		return {reply = reply, origin = origin, tools = local_user and ((v.tools or {}).catalog or {}).items or {},
 			projects = projects, focused = workspaces.selected}
 	end,
 	render = editor,
 	intents = {
+		["prompt-back"] = function(st) st.done = true end,
 		page = function(st, a)
 			st.page_seq, st.page, st.preview = a.seq, a.page, nil
 			if a.projects then st.base_seq, st.base_projects = a.seq, a.projects end

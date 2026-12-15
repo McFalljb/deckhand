@@ -4162,7 +4162,8 @@ bridge_short_rail :: proc(t: ^testing.T) {
 		}
 		if !testing.expect(t, tree.nodes[strip].kind == .Row, "links in one strip") do continue
 		end := rail.x
-		for key in ([]string{"open_docks", "open:projects", "open:chats", "jobs", "tools", "library", "settings"}) {
+		for key in ([]string{"tools", "library"}) do testing.expect_value(t, proof_find(tree, key, strip), 0)
+		for key in ([]string{"open_docks", "open:projects", "open:chats", "jobs", "settings"}) {
 			id := proof_id(tree, key, strip)
 			r, shown := proof_box(&b, id)
 			testing.expectf(t, shown && r.x >= end - 0.5 && r.z > 0 && r.x + r.z <= rail.x + rail.z + 0.5 && r.y >= list.y + list.w && r.y + r.w <= rail.y + rail.w + 0.5, "%s %v in %v", key, r, rail)
@@ -4172,4 +4173,30 @@ bridge_short_rail :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(proof_runs), before + 2)
 		}
 	}
+}
+
+// View › Tool library opens the global checklist, not the project Tools tab.
+@(test)
+view_tool_library :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("tool-library")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	for menu in MENUBAR do if menu.title == "View" do for item in menu.sub do if item.action == "show_tool_library" {
+		a := action_by_id(item.action)
+		if !testing.expect(t, a != nil && a.label == "Tool library") do return
+		cmd, enabled := a.make()
+		focus, ok := cmd.(core.Set_Focus)
+		if !testing.expect(t, enabled && ok && focus.widget == "settings_tools") do return
+		tree := proof_focus(t, &b, &s, focus.widget)
+		section := proof_find(tree, "section:tools", proof_find(tree, "deckhand.settings"))
+		testing.expect(t, section != 0 && .Selected in tree.nodes[section].flags)
+		testing.expect(t, proof_find(tree, "compare") != 0 && proof_find(tree, "add-library") == 0)
+		return
+	}
+	testing.expect(t, false, "missing View › Tool library")
 }

@@ -1434,6 +1434,70 @@ skills_sync_skill_map_locked :: proc(
 	return first_err
 }
 
+// Claude and Copilot accept plugins, not individual skill paths. Never
+// edit their shared mounts to honour one project's choice. Reuse the same
+// verified exporter, including its asset manifests and ledger withdrawals.
+@(private = "package")
+skills_assigned_plugin_locked :: proc(root, source, harness, workspace: string, names, held: []string) -> string {
+	if harness != "claude" && harness != "copilot" do return ""
+	project := strings.contains(source, fmt.tprintf("/%s-projects/", harness))
+	records, err := skills_scan_all_locked()
+	if err != "" do return ""
+	selected := make(map[string]Skill_Record, context.temp_allocator)
+	for rec in records {
+		if !slice.contains(names, rec.meta.name) || slice.contains(held, rec.meta.name) do continue
+		if rec.problem != "" || rec.effective_status != "active" || rec.meta.scope.invalid || len(rec.meta.scope.models) > 0 do continue
+		if project != (len(rec.meta.scope.projects) > 0) || !scope_matches(rec.meta.scope, workspace, harness, "") do continue
+		selected[rec.meta.name] = rec
+	}
+	if len(selected) == 0 do return ""
+	dir := fmt.tprintf("%s/%s-assigned-projects/%s", root, harness, skills_assignment_hash(selected))
+	mount := fmt.tprintf("%s/skills", dir)
+	if !skills_mount_ready_locked(root, mount, held) do return ""
+	manifest := harness == "claude" ? ".claude-plugin/plugin.json" : "plugin.json"
+	body := project ? CLAUDE_PROJECT_PLUGIN_JSON : CLAUDE_GLOBAL_PLUGIN_JSON
+	if harness == "copilot" do body = project ? COPILOT_PROJECT_PLUGIN_JSON : COPILOT_GLOBAL_PLUGIN_JSON
+	if ok, _ := memory_write_atomic(root, fmt.tprintf("%s/%s", dir, manifest), body); !ok do return ""
+	if skills_sync_skill_map_locked(root, mount, selected, skills_asset_manifests_load_locked()) != "" do return ""
+	entries, read_err := os.read_all_directory_by_path(mount, context.temp_allocator)
+	if read_err != nil || len(entries) != len(selected) do return ""
+	for e in entries do if e.type != .Directory || e.name not_in selected do return ""
+	return dir
+}
+
+// A plugin is addressed by its selection and the scope that authorised it.
+// A later sync can refresh trusted bytes, never add a name or widen scope.
+@(private = "file")
+skills_assignment_hash :: proc(selected: map[string]Skill_Record) -> string {
+	keys := make([dynamic]string, context.temp_allocator)
+	for name, rec in selected do append(&keys, fmt.tprintf("%s:%s", name, w08_encode(rec.meta.scope)))
+	slice.sort(keys[:])
+	return skill_project_hash(strings.join(keys[:], "\n", context.temp_allocator))
+}
+
+@(private = "file")
+skills_refresh_assignments_locked :: proc(root: string, records: []Skill_Record, manifests: map[string]Skill_Asset_Manifest) -> string {
+	for h in ([2]string{"claude", "copilot"}) {
+		parent := fmt.tprintf("%s/%s-assigned-projects", root, h)
+		if memory_is_symlink_path(parent) do continue
+		plugins, _ := os.read_all_directory_by_path(parent, context.temp_allocator)
+		for plugin in plugins {
+			if plugin.type != .Directory || !skill_is_proj_hash_dir(plugin.name) do continue
+			mount := fmt.tprintf("%s/skills", plugin.fullpath)
+			if fs_real(mount) != mount do continue
+			selected := make(map[string]Skill_Record, context.temp_allocator)
+			for rec in records {
+				if rec.problem != "" || rec.effective_status != "active" || rec.meta.scope.invalid do continue
+				if os.is_dir(fmt.tprintf("%s/%s", mount, rec.meta.name)) do selected[rec.meta.name] = rec
+			}
+			if skills_assignment_hash(selected) != plugin.name {
+				skill_remove_tree_nofollow(root, plugin.fullpath)
+			} else if err := skills_sync_skill_map_locked(root, mount, selected, manifests); err != "" do return err
+		}
+	}
+	return ""
+}
+
 @(private = "package")
 skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, err: string) {
 	root := export_root != "" ? strings.trim_right(export_root, "/") : skills_harness_export_root()
@@ -1577,9 +1641,10 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	//     <export_root>/agy-plugin/skills/<slug>/SKILL.md (+ trusted assets)
 	//     ALWAYS write plugin.json & hooks.json (even when 0 agy skills exist) so standalone
 	//     agy tabs always receive Deckhand instructions and Loaded Memory via SessionStart.
+	catalog, _, _, catalog_err := catalog_load()
 	agy_global_set := make(map[string]Skill_Record, len(global_exportable), context.temp_allocator)
 	for rec in global_exportable {
-		if scope_matches(rec.meta.scope, "", "agy", "") {
+		if catalog_err == "" && scope_matches(rec.meta.scope, "", "agy", "") && catalog_skill_on(&catalog, rec.meta, "", "agy") {
 			agy_global_set[rec.meta.name] = rec
 		}
 	}
@@ -1768,6 +1833,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 		skill_cleanup_stale_project_dirs(real_export, copilot_projects_root, copilot_proj_keep)
 	}
 
+	if err := skills_refresh_assignments_locked(real_export, records[:], manifests); err != "" && first_err == "" do first_err = err
 	claude_reload_mark_skills_dirty()
 	return active_count, first_err
 }
@@ -3582,9 +3648,11 @@ memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) 
 	sync.lock(&skills_mu)
 	all_skills, _ := skills_scan_all_locked(context.temp_allocator)
 	sync.unlock(&skills_mu)
+	catalog, _, _, catalog_err := catalog_load()
 	recall_via := skill_model_via_harness(caller_scope.harness, caller_scope.model)
 	for rec in all_skills {
 		if !skill_receivable_by_session(rec, caller_scope.project_root, caller_scope.harness, caller_scope.model, recall_via) do continue
+		if catalog_err != "" || !catalog_skill_on(&catalog, rec.meta, caller_scope.workspace, caller_scope.harness) do continue
 		is_scoped_active := rec.effective_status == "active" && (len(rec.meta.scope.projects) > 0 || len(rec.meta.scope.models) > 0)
 		prompt_eligible := is_scoped_active || rec.effective_status == "draft"
 		if !is_error_trigger && !prompt_eligible do continue

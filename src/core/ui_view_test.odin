@@ -436,6 +436,8 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(to["kinds"].(json.Array)), len(Cap_Kind))
 		cat := to["catalog"].(json.Object)["items"].(json.Array)
 		testing.expect_value(t, len(cat), 2)
+		assign := cat[0].(json.Object)["assign"].(json.Object)
+		testing.expect(t, "all" in assign && "on" in assign && "of" in assign)
 		here := cat[0].(json.Object)["here"].(json.Object)
 		testing.expect(t, here["runtime"].(json.String) == "pending_reload" && here["source"].(json.String) == "workspace", "the project's resolution")
 		testing.expect_value(t, len(to["templates"].(json.Object)["links"].(json.Array)), 1)
@@ -1200,7 +1202,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	cp.plugins = make([dynamic]Ui_Cp_Plugin, context.temp_allocator)
 	cp.mcp = make([dynamic]Ui_Cp_Mcp, context.temp_allocator)
 	append(&cp.plugins, Ui_Cp_Plugin{"codex", secret, "checker", true})
-	append(&cp.mcp, Ui_Cp_Mcp{"claude", secret, "tools", "stdio"})
+	append(&cp.mcp, Ui_Cp_Mcp{"claude", secret, "tools", "stdio", secret})
 	ui_cp_codex_mcp(&cp, "work", "[mcp_servers.demo]\ncommand = \"no_values\"\n[mcp_servers.demo.env]\n")
 	s.settings.confirm[.Control][.Delete] = .Trusted
 	s.settings.confirm_close[.Shell] = .Always

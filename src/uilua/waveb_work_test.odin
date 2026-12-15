@@ -607,8 +607,8 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, J, "form") == 0)
 	// The three Bridge destinations used to reopen project modes. Follow the
 	// global page and check that its inspector edits the row the user picked.
-	work_expect(t, work_event(t, &h, "deckhand.navigation", "library"), `"widget":"settings_tools"`)
-	work_expect(t, work_event(t, &h, "deckhand.navigation", "tools"), `"tab":"inventory"`)
+	testing.expect_value(t, work_node(tr, "deckhand.navigation", "library"), 0)
+	testing.expect_value(t, work_node(tr, "deckhand.navigation", "tools"), 0)
 	work_expect(t, work_event(t, &h, "deckhand.navigation", "jobs"), `"tab":"all_jobs"`)
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"left_tab":"all_jobs"}`))
 	host_update(&h)

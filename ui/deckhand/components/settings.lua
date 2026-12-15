@@ -10,7 +10,7 @@ local PAGES = {
 	{id = "browser", name = "Sessions & files", icon = "folder", words = "browser apps folders configuration files project settings.json"},
 	{id = "harnesses", name = "Harnesses", group = "CODING", icon = "file_shell", words = "pi claude codex antigravity copilot accounts", scope = "Global"},
 	{id = "instructions", name = "Instructions", icon = "file_doc", words = "agents.md shared rules preview", scope = "Global"},
-	{id = "tools", name = "Tool library", icon = "deck", words = "skills crew prompts extensions mods mcp", scope = "Global"},
+	{id = "tools", name = "Tool library", icon = "deck", words = "skills crew prompts extensions mods mcp profiles clone archive trust verify adopt", scope = "Global"},
 	{id = "atlas", name = "Atlas", group = "ATLAS & AUTOMATION", icon = "file_agent", words = "memory models", scope = "Global"},
 	{id = "jobs", name = "Job defaults", icon = "clock", words = "jobs automation limits"},
 	{id = "machines", name = "Machines", group = "SYSTEM", icon = "file_shell", words = "remote ssh hub"},
@@ -20,8 +20,6 @@ local PAGES = {
 	{id = "updates", parent = "appearance", name = "Updates", words = "version signature"},
 	{id = "edit_ui", parent = "appearance", name = "Edit UI", words = "components override mods lua reload"},
 	{id = "templates", parent = "harnesses", name = "Templates"},
-	{id = "crew", parent = "harnesses", name = "Crew & Subagents", words = "profiles clone archive"},
-	{id = "skills", parent = "harnesses", name = "Skills", words = "trust verify adopt"},
 	{id = "overlays", parent = "harnesses", name = "Harness overlays", words = "pins versions install commands"},
 	{id = "learning", parent = "atlas", name = "Identity, models & memory", words = "retention"},
 	{id = "web", parent = "machines", name = "Web & Phone", words = "browser pair push devices"},
@@ -685,8 +683,7 @@ end
 
 local function scope(p, sid)
 	if p.project ~= "" then
-		if sid == "instructions" then return "Shared + " .. p.project end
-		if sid == "tools" then return "Global + " .. p.project end
+		if sid == "instructions" then return "Global + " .. p.project end
 	end
 	return PAGE[PAGE[sid].parent or sid].scope or "This Mac"
 end
@@ -844,13 +841,14 @@ local function cards(p, st, sid)
 	return out
 end
 
-local COMPONENT = {overlays = "settings_overlays", tools = "tools", instructions = "instructions", templates = "templates", agent_access = "agent_access",
-	edit_ui = "edit_ui", skills = "settings_skills", crew = "settings_crew"}
+local COMPONENT = {overlays = "settings_overlays", tools = "agent_setup", instructions = "instructions", templates = "templates", agent_access = "agent_access",
+	edit_ui = "edit_ui"}
 local function section(p, sid, st)
 	local out = {}
 	if PURPOSE[sid] and not (sid == "harnesses" and st.highlight and st.highlight:match("_accounts$")) then out[1] = ui.text{key = "purpose", PURPOSE[sid], tone = "secondary", wrap = true} end
 	if COMPONENT[sid] then
-		out[#out + 1] = ui.use("deckhand." .. COMPONENT[sid], {key = sid, grow = 1})
+		local key = sid == "tools" and (p.alias or (p.inventory and "inventory")) or sid
+		out[#out + 1] = ui.use("deckhand." .. COMPONENT[sid], {key = key, grow = 1})
 		return out
 	end
 	local links = {}
@@ -903,7 +901,7 @@ end
 local function results(p, st)
 	local words, secs, rows = split(st.query), {}, {}
 	for _, s in ipairs(PAGES) do if matches(words, s.name, s.id, s.words or "") then
-		secs[#secs + 1] = k.button{key = "goto:" .. s.id, label = s.name, icon = s.icon, on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil})}
+		secs[#secs + 1] = k.button{key = "goto:" .. s.id, label = s.name, icon = s.icon, on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, preview = s.id == "instructions" and p.preview or nil})}
 	end end
 	for _, r in ipairs(p.items) do
 		if matches(words, r.label, setting_label(r), r.hint or "", r.keywords or "", r.card or "", PAGE[place(r)].name) then rows[#rows + 1] = row(p, st, r, true) end
@@ -922,7 +920,10 @@ local function search(st)
 		ui.field{key = "search", bg = "bg_field", border = "bg_field", value = st.query, placeholder = "Search settings", w = "grow", on_change = ui.intent("search")}}
 end
 
-local function dialog(p, st, compact)
+local function dialog(p, st, ctx)
+	local compact = ctx.profile == "compact"
+	p.inventory = ctx.placement == "inventory"
+	if p.inventory and not st.picked then p.start = "tools" end
 	-- Shared focus is still the Mac's. A browser can inspect Setup without
 	-- opening or dismissing the Mac user's in-progress choices.
 	if p.web and st.setup_preview then
@@ -937,7 +938,9 @@ local function dialog(p, st, compact)
 		copy.highlight, st = p.target, copy
 		for _, r in ipairs(p.items) do if r.id == p.target then p.start = place(r); break end end
 	end
-	local sec = p.start or (PAGE[st.section] and st.section or "instructions")
+	local legacy = ({skills = "skills", crew = "subagents"})[p.start or st.section]
+	if legacy then p.alias = "tools:" .. legacy end
+	local sec = legacy and "tools" or p.start or (PAGE[st.section] and st.section or "instructions")
 	local parent = PAGE[sec].parent
 	local searching, rail = st.query:find("%S") ~= nil, {}
 	local list = compact and not st.picked and not p.start and not searching
@@ -947,15 +950,15 @@ local function dialog(p, st, compact)
 			local active = not searching and (parent or sec) == s.id
 			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, icon = s.icon, w = "grow", min_h = compact and 44 or 32, pad = {4, 8}, radius = "radius.md",
 				label = s.name, active = active, bg = active and "sel" or nil, fg = "text",
-				on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil}),
+				on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil, preview = s.id == "instructions" and p.preview or nil}),
 				s.id == "harnesses" and ui.tooltip{key = "tip", "Harnesses & Accounts"} or false}
 		end end
 	end
 	p.dirty = false
 	local body = list and rail or (searching and {results(p, st)} or section(p, sec, st))
-	local close = ui.intent("close")
+	local close = ui.intent("close", {inventory = p.inventory})
 	local editing = not searching and sec == "harnesses" and account_form(st, p.reply).id
-	local back = ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil})
+	local back = ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil, inventory = p.inventory})
 	if editing then back = ui.intent("account")
 	elseif not searching and st.edit then back = ui.intent("edit")
 	elseif not searching and st.limits then back = ui.intent("limits")
@@ -1024,18 +1027,18 @@ return ui.component{
 			end
 			menus = {{title = "Keyboard shortcuts", items = keys}}
 		end
-		return {start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
+		if target == "skills" or target == "crew" or target == "edit_ui" then start = target end
+		return {preview = (status.allowed or {}).instruction_plan ~= false and ((t.project or {}).id or 0), start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
 			memory = (s.safety or {}).atlas_learns, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			check = w.last_result and w.last_result.command == "mod_check" and w.last_result,
-			adopting = w.last_result and (w.last_result.data or {}).dry_run and ({skill_adopt = "skills", skills_adopt_all = "skills", instructions_adopt = "instructions"})[w.last_result.command],
+			adopting = w.last_result and (w.last_result.data or {}).dry_run and ({skill_adopt = "tools", skills_adopt_all = "tools", instructions_adopt = "instructions"})[w.last_result.command],
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},
 			web = remote, reply = window.last_result or {}, menus = menus, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
 			inspector = status.right_open == true, width = status.right_width or 284}
 	end,
-	render = function(p, st) return dialog(p, st, false) end,
-	compact = function(p, st) return dialog(p, st, true) end,
+	render = dialog, compact = dialog,
 	intents = {
 		restart = function(st, a)
 			st.restart = not st.restart
@@ -1091,6 +1094,7 @@ return ui.component{
 			st.section, st.query, st.picked, st.highlight, st.model, st.folders = a.id, "", true, a.highlight, nil, false
 			-- A local link without an explicit direct flag also leaves a qualified focus.
 			if a.direct ~= false then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
+			if a.preview then deck.actions.dispatch(deck.act("instruction_plan", {project_id = a.preview})) end
 		end,
 		add_machine = function(st, a)
 			local target = a.value or st.draft.target or ""
@@ -1117,12 +1121,14 @@ return ui.component{
 			end
 			if st.model == a.id then st.model = nil else st.model = a.id end
 		end,
-		close = function(st)
+		close = function(st, a)
+			if a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true})); return end
 			st.picked, st.query, st.draft, st.account, st.folders = false, "", {}, nil, false
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 		end,
 		back = function(st, a)
 			if st.query ~= "" then st.query = ""
+			elseif a.inventory then deck.actions.dispatch(deck.act("set_left_tab", {tab = "sessions", keep_layout = true}))
 			elseif a.parent or (a.compact and (st.picked or a.direct)) then
 				st.picked, st.section, st.highlight, st.model = a.parent ~= nil, a.parent or st.section, nil, nil
 				if a.direct then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end

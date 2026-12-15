@@ -1662,3 +1662,157 @@ settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 	_, body, _, _ := skill_parse_frontmatter(other)
 	testing.expect_value(t, body, "one")
 }
+
+// The stand-ins report the actual arguments, granted mounts and staged files.
+// Seed the v1 file directly: upgrading must neither rewrite it nor ignore old Offs.
+@(test)
+agent_setup_fake_launches :: proc(t: ^testing.T) {
+	context.allocator = tk_reset()
+	_ = tk_atlas_lock(t)
+	e := sk_env_begin(t, "launch-assignments")
+	w08_reset(e.data_root)
+	defer w08_reset()
+	old_found, old_cli, old_pi := harness_found, claude_cli_override, pi_integration_override
+	defer {
+		harness_found, claude_cli_override, pi_integration_override = old_found, old_cli, old_pi
+		codex_login_set(.Unknown)
+		tk_reset()
+	}
+	codex_login_set(.Signed_In)
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	pi_integration_override = fmt.tprintf("%s/integrations/pi", wd)
+	claude_cli_override = "/usr/bin/true"
+	tk_env(t, "SHELL", "/bin/sh")
+	tk_env(t, "DECKHAND_CLAUDE_PLUGIN", fmt.tprintf("%s/integrations/claude-code", wd))
+	tk_env(t, "DECKHAND_COPILOT_PLUGIN", fmt.tprintf("%s/integrations/copilot", wd))
+	for name in ([]string{"DECKHAND_CMD", "DECKHAND_CLAUDE_CMD", "DECKHAND_CODEX_CMD", "DECKHAND_COPILOT_CMD", "DECKHAND_AGY_CMD"}) {
+		tk_env(t, name, `{
+			printf '%s\n' "$@" "$DECKHAND_TOOLS_OFF"
+			for dir in "$@"; do
+				case "$dir" in /*) ;; *) continue;; esac
+				for f in "$dir"/agents/*.md "$dir"/skills/*/SKILL.md "$dir"/*/SKILL.md "$dir"/SKILL.md; do
+					if test -f "$f"; then printf '%s\n' "$f"; fi
+				done
+			done
+		} > received`)
+	}
+	ui := Caller{kind = .UI}
+	for name in ([]string{"keep-me", "drop-me"}) {
+		r := run_command(Skill_Write{op = "add", name = name, description = "Review workspace changes", body = SK_GOOD_BODY}, ui)
+		testing.expect(t, r.ok, r.error)
+	}
+	a, b := tk_dir(t, "proj-a"), tk_dir(t, "proj-b")
+	pa, pb := run_command(Add_Project{cwd = a}, ui).created_id, run_command(Add_Project{cwd = b}, ui).created_id
+	seed := fmt.tprintf(`{{"v":1,"workspaces":[{{"key":"%s","tools":[{{"id":"skill:drop-me","mode":"off","origin":"user"}},{{"id":"subagent:worker","mode":"off","origin":"user"}},{{"id":"extension:shell","mode":"off","origin":"user"}},{{"id":"prompt:pi:review","mode":"off","origin":"user"}}]}}]}}`, a)
+	testing.expect(t, tk_write(catalog_file_path(), seed))
+	for h in ([]Harness{.Pi, .Claude, .Codex, .Copilot, .Agy}) {
+		harness_found[h] = .Yes
+		for pid in ([]u64{pa, pb}) {
+			cwd := pid == pa ? a : b
+			cmd: Command = New_Claude_Session{project_id = pid, harness = h}
+			if h == .Pi do cmd = New_Chat{project_id = pid}
+			r := run_command(cmd, ui)
+			if !testing.expectf(t, r.ok, "%v: %s", h, r.error) do continue
+			id := find_session(r.created_id).tabs[0].id
+			if h == .Pi {
+				l := run_command(Catalog_List{project_id = pid, harness = "pi"}, ui)
+				testing.expect(t, strings.contains(l.data, `"tab_observed":true`) && strings.contains(l.data, `"runtime":"confirmed_loaded"`))
+			}
+			testing.expect(t, tk_wait_exited(id))
+			if _, observed := catalog_observed(cwd, harness_word(h)); observed do testing.expect(t, false, "observation outlived tab")
+			path := fmt.tprintf("%s/received", cwd)
+			raw, err := os.read_entire_file(path, context.temp_allocator)
+			testing.expect(t, err == nil)
+			os.remove(path)
+			got := string(raw)
+			if h == .Agy {
+				row, _ := harness_caps_row("agy", .Skills)
+				testing.expect(t, .Local_Activate not_in row.ops && strings.contains(row.note, "shared profile"))
+				continue
+			}
+			if h == .Codex do got = strings.concatenate({got, skills_codex_catalog(cwd)}, context.temp_allocator)
+			testing.expectf(t, strings.contains(got, "/keep-me/SKILL.md") && strings.contains(got, "/drop-me/SKILL.md") == (pid == pb), "%v: filtered skills: %s", h, got)
+			if h == .Pi {
+				testing.expect(t, strings.contains(got, "/extensions/bridge") && strings.contains(got, "/extensions/shell") == (pid == pb))
+				testing.expect(t, strings.contains(got, "subagent:worker") == (pid == pa) && strings.contains(got, "prompt:pi:review") == (pid == pa))
+			} else {
+				testing.expectf(t, strings.contains(got, "reviewer.") && strings.contains(got, "worker.") == (pid == pb), "%v: filtered Crew: %s", h, got)
+			}
+		}
+	}
+	testing.expect(t, !strings.contains(skills_codex_catalog(a), "drop-me"))
+	raw, _ := os.read_entire_file(catalog_file_path(), context.temp_allocator)
+	testing.expect_value(t, string(raw), seed)
+
+	// Drop the existing Offs; a second Off then Inherit restores exactly
+	// the same mounts, staged bytes, Codex list and pi extension arguments.
+	changes := make([dynamic]string, context.temp_allocator)
+	for id in ([]string{"skill:drop-me", "subagent:worker", "extension:shell", "prompt:pi:review"}) do append(&changes, fmt.tprintf("%d/%s=inherit", pa, id))
+	reset := Catalog_Set_Activations{changes = changes[:]}
+	testing.expect(t, run_command(reset, ui).ok)
+	projection :: proc(cwd: string) -> string {
+		rows := make([dynamic]string, context.temp_allocator)
+		for h in ([]string{"pi", "claude", "copilot", "codex", "agy"}) {
+			tools := catalog_launch(h, cwd)
+			if h == "pi" {
+				l := pi_launch_now()
+				args, _, _ := integration_load_list(l.dir, l.given, &tools)
+				append(&rows, ..args)
+			} else if h == "codex" {
+				append(&rows, skills_codex_catalog(cwd))
+			}
+			for dir in skills_launch_dirs_for(h, cwd, tools = &tools) do append(&rows, dir)
+			for entry in subagent_collect_for_harness(h, cwd, tools = &tools) do append(&rows, entry.slug, entry.body)
+		}
+		return strings.join(rows[:], "\n", context.temp_allocator)
+	}
+	before := projection(a)
+	off := make([dynamic]string, context.temp_allocator)
+	for c in changes do append(&off, fmt.tprintf("%s=off", strings.trim_suffix(c, "=inherit")))
+	testing.expect(t, run_command(Catalog_Set_Activations{changes = off[:]}, ui).ok)
+	testing.expect(t, projection(a) != before)
+	testing.expect_value(t, projection(b), before)
+	testing.expect(t, run_command(reset, ui).ok)
+	testing.expect_value(t, projection(a), before)
+	// Removing the optional registration extension must not leave its
+	// dependent Crew and workflow prompts labelled Loaded. Native prompts
+	// remain the harness's own and shadow a same-named bundled workflow.
+	set := Catalog_Set_Activation{project_id = pa, tool_id = "extension:agents", mode = "off"}
+	testing.expect(t, run_command(set, ui).ok)
+	f, _, _, _ := catalog_load()
+	defs := catalog_defs(&f)
+	for id in ([]string{"subagent:worker", "prompt:pi:review"}) {
+		res := catalog_resolve(&f, defs, {a, "pi", ""}, id)
+		testing.expectf(t, !res.on && res.runtime == .Unavailable, "%s still available without agents", id)
+		testing.expect(t, catalog_resolve(&f, defs, {b, "pi", ""}, id).on)
+	}
+	set.mode = "inherit"
+	testing.expect(t, run_command(set, ui).ok)
+	testing.expect(t, tk_write(fmt.tprintf("%s/.pi/prompts/review.md", a), "My review"))
+	testing.expect(t, catalog_launch("pi", a).off["prompt:pi:review"])
+	testing.expect(t, !catalog_launch("pi", b).off["prompt:pi:review"])
+
+	// agy's shared plugins follow only library choices: no project can
+	// repoint the profile to another project's subset.
+	for library_off in ([]bool{false, true}) {
+		if library_off {
+			testing.expect(t, run_command(Catalog_Set_Activations{changes = {"0/skill:drop-me=off", "0/subagent:worker=off"}}, ui).ok)
+		} else do testing.expect(t, run_command(Catalog_Set_Activations{changes = off[:]}, ui).ok)
+		_, sync_err := skills_sync_harnesses()
+		testing.expect_value(t, sync_err, "")
+		dir := fmt.tprintf("%s/agy-plugin/skills", skills_harness_export_root())
+		testing.expect(t, os.is_file(fmt.tprintf("%s/keep-me/SKILL.md", dir)))
+		testing.expect_value(t, os.is_file(fmt.tprintf("%s/drop-me/SKILL.md", dir)), !library_off)
+		for cwd in ([]string{a, b}) {
+			tools := catalog_launch("agy", cwd)
+			plugin := subagent_stage_agy_plugin(tools = &tools)
+			testing.expect(t, os.is_file(fmt.tprintf("%s/agents/reviewer.md", plugin)))
+			testing.expect_value(t, os.is_file(fmt.tprintf("%s/agents/worker.md", plugin)), !library_off)
+		}
+	}
+	testing.expect(t, run_command(Skill_Write{op = "archive", name = "keep-me", expected_version = 1}, ui).ok)
+	for h in ([]string{"claude", "copilot"}) {
+		dirs, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s-assigned-projects", skills_harness_export_root(), h), context.temp_allocator)
+		for d in dirs do testing.expect(t, !os.exists(fmt.tprintf("%s/skills/keep-me/SKILL.md", d.fullpath)))
+	}
+}

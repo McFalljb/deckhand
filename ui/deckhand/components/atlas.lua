@@ -303,7 +303,7 @@ local function body(p, st, compact)
 			ui.column{key = "page", pad = compact and 12 or 16, gap = 12,
 				kit.title{key = "heading", label = title}, pages[sec](p, st),
 				sec == "log" and ui.row{key = "links", gap = 8, wrap = true,
-					kit.button{key = "tools_link", label = "All workspace tools →", fg = "atlas_accent", on_press = deck.act("set_left_tab", {tab = "inventory", keep_layout = true})},
+					kit.button{key = "tools_link", label = "Compare projects’ tools →", fg = "atlas_accent", on_press = deck.act("set_left_tab", {tab = "inventory", keep_layout = true})},
 					kit.button{key = "jobs_link", label = "All jobs →", fg = "atlas_accent", on_press = deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true})}} or false}})
 end
 

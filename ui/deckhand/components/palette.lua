@@ -103,7 +103,7 @@ local function results(p, st, limit)
 		-- once `limit` items of priority <= 11 are collected, later priority-11 items cannot
 		-- appear on pages 1..page, so skip allocating and sorting them.
 		if not priority and #words == 0 and limit and #out >= limit then return end
-		local row = {key = key, identity = identity, select = select_project, label = label, group = group, icon = icon, act = act, disabled = disabled,
+		local row = {key = key, preview = key == "quick:instructions" and p.preview or nil, identity = identity, select = select_project, label = label, group = group, icon = icon, act = act, disabled = disabled,
 			detail = hint and hint ~= "" and hint or detail, score = s, order = total - 1,
 			kind = #words > 0 and KIND[group] or 0, recent = priority or 11, stamp = stamp or 0}
 		if ordered and #out > 0 and better(row, out[#out]) then ordered = false end
@@ -176,9 +176,10 @@ local function results(p, st, limit)
 			add("quick:" .. key, title, "Action", icon, act, row and not row.enabled)
 		end
 		local settings = deck.act("set_focus", {widget = "settings"})
-		local library = deck.act("set_focus", {widget = "settings_tools"})
+		local library = true
+		for _, a in ipairs(p.actions) do if a.id == "show_tool_library" then library = false; break end end
 		quick("instructions", "Shared instructions", "file", deck.act("set_focus", {widget = "settings_instructions"}))
-		quick("library", "Tool library", "file_package", library)
+		if library then quick("library", "Tool library", "file_package", deck.act("set_focus", {widget = "settings_tools"})) end
 		-- Pin one launcher. Search uses the host's command index, including its enabled states.
 		local fallback = not p.live and #p.actions == 0
 		if query == "" or fallback then quick("new_menu", "New…", "plus", deck.act("set_focus", {widget = "picker:new"})) end
@@ -198,7 +199,7 @@ local function results(p, st, limit)
 		quick("log", "Ship’s Log · Atlas activity", "clock", p.live and {kind = "native", action = "atlas_tab_history_safety"} or deck.act("set_focus", {widget = "atlas:log"}))
 		if query == "" or not p.live then quick("settings", "Settings", "sliders", settings) end
 		quick("jobs", "All jobs", "clock", deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true}))
-		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
+		quick("tools", "Compare projects’ tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		quick("deck", "Deck", "deck", deck.act("show_no_session"))
 		if p.web then
 			quick("shortcuts", "Shortcuts", "file", deck.act("set_focus", {widget = "shortcuts"}))
@@ -369,7 +370,7 @@ local function run(r)
 	if r.act.device then return ui.intent("palette_device", {id = r.act.device, tab = r.act.tab, doc = r.act.doc}) end
 	if r.act.action == "browser_find" and r.act.kind ~= "native" then return ui.intent("form", {key = r.key, tab = r.act.args.tab_id}) end
 	local remember = stable(r.identity) and r.identity or nil
-	return ui.intent("run", {act = r.act, recent = remember, select = r.select})
+	return ui.intent("run", {act = r.act, recent = remember, select = r.select, preview = r.preview})
 end
 
 local function view(p, st, compact)
@@ -463,7 +464,7 @@ return ui.component{
 			can_open = not web and ws.open_folder ~= false, allowed = av.allowed or {}, machine_allowed = status.allowed or ws.allowed or av.allowed, files_only = files_only,
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
-			docs = dv.items or {}, mod_actions = tl.actions or {},
+			docs = dv.items or {}, mod_actions = tl.actions or {}, preview = (status.allowed or {}).instruction_plan ~= false and ((tl.project or {}).id or 0),
 			active = tab, doc = doc or 0, tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,
 			live = not web and av.live == true, actions = av.items or {}, entries = web and (fv.preview or {}) or fv.entries or {}}
 	end,
@@ -535,6 +536,7 @@ return ui.component{
 			if a.act.action == "files_reveal" then deck.actions.dispatch(deck.act("set_left_tab", {tab = "files"})) end
 			if a.select then deck.actions.dispatch(deck.act("select_project", {project_id = a.select})) end
 			if type(a.act) == "table" then deck.actions.dispatch(a.act) end
+			if a.preview then deck.actions.dispatch(deck.act("instruction_plan", {project_id = a.preview})) end
 		end,
 	},
 }

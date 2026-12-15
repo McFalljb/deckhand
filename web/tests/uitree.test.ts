@@ -1394,6 +1394,40 @@ test("context-clicking a tab replaces the + menu and Close tab works on the firs
   });
 });
 
+test("compact Tool library: closing the assignment sheet and detail restores each opener", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    let depth = 0;
+    const draw = async () => {
+      const m = groupTree();
+      m.profile = "compact";
+      m.nodes = [{ id: "0x1", k: "column", key: "tools", c: depth ? ["0x2", "0x3"] : ["0x2"] },
+        { id: "0x2", k: "button", p: "0x1", key: "tool:skill:review", t: "Review", e: { press: 1 } }];
+      if (depth) m.nodes.push(
+        { id: "0x3", k: "dialog", p: "0x1", key: "pushed", fl: ["modal", "end_sheet"], e: { toggle: 1 }, c: depth === 2 ? ["0x4", "0x5"] : ["0x4"] },
+        { id: "0x4", k: "button", p: "0x3", key: "where", t: "Where it applies", e: { press: 1 } });
+      if (depth === 2) m.nodes.push(
+        { id: "0x5", k: "dialog", p: "0x3", key: "where-sheet", fl: ["modal", "end_sheet"], e: { toggle: 1 }, c: ["0x6"] },
+        { id: "0x6", k: "field", p: "0x5", key: "project_search", e: { change: 1 } });
+      const tree = ok(b.decode(m) as any) as UiTree;
+      const dispatch = (_id: string, event: string) => { depth += event === "press" ? 1 : -1; return true; };
+      b.render(b.h(b.UiTreeView, { tree, dispatch, surface: () => null }), root as any);
+      await flush();
+    };
+    await draw();
+    const item = root.one("uit-k-button")!;
+    item.focus(); item.click(); await draw();
+    const where = root.all("uit-k-button").at(-1)!;
+    where.focus(); where.click(); await draw();
+    assert.equal(root.all("uit-k-dialog").length, 2);
+    for (const opener of [where, item]) {
+      root.all("uit-k-dialog").at(-1)!.find((el) => el.getAttribute("aria-label") === "Close")!.click();
+      await draw();
+      assert.equal(root.ownerDocument.activeElement, opener);
+    }
+  });
+});
+
 test("a nested dialog owns its fields, Tab order and keys independently of a surrounding focus group", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
@@ -1833,7 +1867,7 @@ test("Inspect UI consumes popup picks, pins the destination, and queues via the 
     const m = groupTree();
     m.profile = phone ? "compact" : "desktop";
     m.nodes[0].key = "inventory";
-    m.nodes[0].src = { file: "deckhand/components/tools.lua", component: "deckhand.tools" };
+    m.nodes[0].src = { file: "deckhand/components/agent_setup.lua", component: "deckhand.agent_setup" };
     for (const n of m.nodes) n.cp = 7;
     m.nodes[1].e = { toggle: 1 };
     m.nodes[2].e = { press: 1 };
@@ -1867,7 +1901,7 @@ test("Inspect UI consumes popup picks, pins the destination, and queues via the 
     const cmd = commands[0];
     assert.equal(cmd.type, "inspect_comment");
     assert.equal(cmd.session, 2);
-    assert.equal(cmd.component, "deckhand.tools");
+    assert.equal(cmd.component, "deckhand.agent_setup");
     assert.equal(cmd.path, "inventory/menu/i0");
     assert.equal(cmd.visible, "Item 0");
     assert.equal(cmd.text, "Move this");

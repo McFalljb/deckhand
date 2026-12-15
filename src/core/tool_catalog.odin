@@ -35,6 +35,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:strconv"
 import "core:sync"
 import "core:time"
 import jg "../jsonguard"
@@ -168,6 +169,7 @@ Tool_Resolution :: struct {
 	kind:        string,
 	on:          bool,
 	source:      Resolve_Source,
+	native:      bool,
 	reason:      string,
 	activation:  Tool_Activation,
 	runtime:     Tool_Runtime_State,
@@ -182,7 +184,7 @@ Tool_Resolution :: struct {
 catalog_store: struct {
 	mu:           sync.Mutex, // one read-modify-write of the catalog and templates at a time
 	dir_override: string, // heap (tests)
-	observed:     map[string]string, // heap: workspace \x00 harness -> applied resolution digest
+	observed:     map[u64]Catalog_Observation, // heap: running tab -> applied selection
 }
 
 // Tests: false leaves out the shared skills source (hermetic definitions).
@@ -208,9 +210,9 @@ w08_reset :: proc(dir_override := "") {
 	sync.guard(&catalog_store.mu)
 	delete(catalog_store.dir_override, h)
 	catalog_store.dir_override = strings.clone(strings.trim_right(dir_override, "/"), h)
-	for k, v in catalog_store.observed {
-		delete(k, h)
-		delete(v, h)
+	for _, v in catalog_store.observed {
+		delete(v.key, h)
+		delete(v.digest, h)
 	}
 	clear(&catalog_store.observed)
 }
@@ -218,26 +220,36 @@ w08_reset :: proc(dir_override := "") {
 w08_lock :: proc() {sync.lock(&catalog_store.mu)}
 w08_unlock :: proc() {sync.unlock(&catalog_store.mu)}
 
-// A running tab of harness in workspace reported the resolution digest it applied ("" forgets the
-// tab: no running tab).
-catalog_note_applied :: proc(workspace, harness, digest: string) {
+Catalog_Observation :: struct {key, digest: string}
+
+// Keep observations per running tab. Two different revisions at once are
+// not proof that every tab is current. A failed launch never gets here.
+catalog_note_applied :: proc(workspace, harness, digest: string, tab_id: u64 = 0) {
 	h := runtime.heap_allocator()
-	key := fmt.tprintf("%s\x00%s", workspace, harness)
 	sync.guard(&catalog_store.mu)
-	if catalog_store.observed == nil do catalog_store.observed = make(map[string]string, h)
-	if key in catalog_store.observed {
-		old_k, old_v := delete_key(&catalog_store.observed, key)
-		delete(old_k, h)
-		delete(old_v, h)
+	if old, found := catalog_store.observed[tab_id]; found {
+		delete_key(&catalog_store.observed, tab_id)
+		delete(old.key, h)
+		delete(old.digest, h)
+	} else if digest == "" do return
+	if digest != "" {
+		if catalog_store.observed == nil do catalog_store.observed = make(map[u64]Catalog_Observation, h)
+		catalog_store.observed[tab_id] = {fmt.aprintf("%s\x00%s", workspace, harness, allocator = h), strings.clone(digest, h)}
 	}
-	if digest != "" do catalog_store.observed[strings.clone(key, h)] = strings.clone(digest, h)
+	ui_control_plane_bump({.Stores})
 }
 
 @(private)
 catalog_observed :: proc(workspace, harness: string) -> (string, bool) {
 	sync.guard(&catalog_store.mu)
-	v, ok := catalog_store.observed[fmt.tprintf("%s\x00%s", workspace, harness)]
-	return strings.clone(v, context.temp_allocator), ok
+	key := fmt.tprintf("%s\x00%s", workspace, harness)
+	digest := ""
+	for _, v in catalog_store.observed {
+		if v.key != key do continue
+		if digest != "" && digest != v.digest do return "", true
+		digest = v.digest
+	}
+	return strings.clone(digest, context.temp_allocator), digest != ""
 }
 
 // A file of ours, read whole (temp). Missing: exists false, no error.
@@ -274,6 +286,7 @@ W08_Write :: struct {
 	before: string,
 	exists: bool,
 	after:  string,
+	seed_empty: bool,
 }
 
 // Writes the changed files as one ledger group (one Undo restores them all, and refuses over a
@@ -283,7 +296,7 @@ w08_commit :: proc(writes: []W08_Write, who, why, summary: string) -> (u64, stri
 	for w in writes {
 		if w.exists && w.before == w.after do continue
 		append(&edits, Ledger_File_Edit{
-			root = filepath.dir(w.path), before = w.before, exists = w.exists, after = w.after,
+			root = filepath.dir(w.path), before = w.before, exists = w.exists, after = w.after, seed_empty = w.seed_empty,
 			baseline_why = "initial pre-write snapshot",
 			item = {id = w.id, kind = .Policy, path = w.path, who = who, why = why, diff_summary = summary},
 		})
@@ -312,7 +325,7 @@ cap_kind_parse :: proc(s: string) -> (Cap_Kind, bool) {
 
 // Every definition (temp): the catalog's own first, then the shared skills (skills.odin, their
 // scope as restrictions). A duplicate id keeps the first.
-catalog_defs :: proc(f: ^Catalog_File) -> []Tool_Def {
+catalog_defs :: proc(f: ^Catalog_File, only_workspace := "") -> []Tool_Def {
 	out := make([dynamic]Tool_Def, 0, len(f.defs), context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
 	for d in f.defs {
@@ -342,18 +355,38 @@ catalog_defs :: proc(f: ^Catalog_File) -> []Tool_Def {
 			append(&out, d)
 		}
 	}
-	if catalog_native_sources do for d in catalog_native_defs() {
-		if seen[d.id] do continue
-		seen[d.id] = true
+	if catalog_native_sources do for d in catalog_native_defs(only_workspace) {
+		key := d.project == "" ? d.id : fmt.tprintf("%s\x00%s", d.project, d.id)
+		if seen[key] do continue
+		seen[key] = true
 		append(&out, d)
 	}
 	return out[:]
 }
 
 
-catalog_def_find :: proc(defs: []Tool_Def, id: string) -> (^Tool_Def, bool) {
-	for &d in defs do if d.id == id do return &d, true
-	return nil, false
+// One row per id; a same-named local file wins only in its workspace.
+catalog_rows :: proc(defs: []Tool_Def, ws: string) -> []Tool_Def {
+	rows := make([dynamic]Tool_Def, 0, len(defs), context.temp_allocator)
+	index := make(map[string]int, context.temp_allocator)
+	for d in defs {
+		if i, seen := index[d.id]; seen {
+			if d.project == ws || (d.project == "" && rows[i].project != ws) do rows[i] = d
+			continue
+		}
+		index[d.id] = len(rows)
+		append(&rows, d)
+	}
+	return rows[:]
+}
+
+catalog_def_find :: proc(defs: []Tool_Def, id: string, workspace := "") -> (^Tool_Def, bool) {
+	fallback: ^Tool_Def
+	for &d in defs do if d.id == id {
+		if d.project == workspace do return &d, true
+		if fallback == nil || d.project == "" do fallback = &d
+	}
+	return fallback, fallback != nil
 }
 
 catalog_workspace :: proc(f: ^Catalog_File, key: string, create := false) -> ^Catalog_Workspace {
@@ -398,6 +431,18 @@ catalog_global_on :: proc(f: ^Catalog_File, d: ^Tool_Def) -> (on: bool, mode: Ac
 	return
 }
 
+// A restriction can stop resolution before preferences are read. The library
+// still needs the stored choice, distinct from whether it takes effect.
+catalog_workspace_choice :: proc(f: ^Catalog_File, workspace, id: string) -> (Activation_Mode, string) {
+	if workspace != "" do if ws := catalog_workspace(f, workspace); ws != nil {
+		if e, _ := catalog_entry(&ws.tools, id); e != nil {
+			m, ok := activation_mode_parse(e.mode)
+			return ok ? m : .Off, e.origin // unreadable choice: off, never on
+		}
+	}
+	return .Inherit, ""
+}
+
 // ---- the resolver ----
 
 catalog_targets_harness :: proc(d: Tool_Def, harness: string) -> bool {
@@ -413,13 +458,14 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 		r.on, r.source, r.reason = false, src, reason
 		r.runtime = src == .External ? .Externally_Managed : .Unavailable
 	}
-	d, found := catalog_def_find(defs, id)
+	d, found := catalog_def_find(defs, id, ctx.workspace)
 	if !found {
 		step(&r, "definition", "not in the catalog")
 		stop(&r, .Missing, "not in the catalog")
 		return
 	}
 	r.kind = d.kind
+	r.native = d.kind == "prompts" && d.owner == ctx.harness
 	if d.project != "" && d.project != ctx.workspace {
 		step(&r, "definition", "local to another workspace")
 		stop(&r, .Missing, "a local definition of another workspace")
@@ -456,6 +502,13 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 			stop(&r, .Unsupported, fmt.tprintf("%s cannot turn %s on or off", ctx.harness, d.kind))
 			return
 		}
+		if required := catalog_required_extension(d, ctx.harness); required != "" && required != id {
+			if _, present := catalog_def_find(defs, required); present && !catalog_resolve(f, defs, ctx, required).on {
+				step(&r, "target", "registration extension off")
+				stop(&r, .Restricted, fmt.tprintf("requires %s", required))
+				return
+			}
+		}
 		step(&r, "target", "supported")
 	}
 	if d.invalid || !kind_ok {
@@ -488,15 +541,7 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 	step(&r, "restriction", "none")
 	global_on, global_mode := catalog_global_on(f, d)
 	r.activation.global = global_mode
-	ws := ctx.workspace != "" ? catalog_workspace(f, ctx.workspace) : nil
-	if ws != nil {
-		if e, _ := catalog_entry(&ws.tools, id); e != nil {
-			m, ok := activation_mode_parse(e.mode)
-			if !ok do m = .Off // unreadable choice: off, never on
-			r.activation.workspace = m
-			r.activation.origin = e.origin
-		}
-	}
+	r.activation.workspace, r.activation.origin = catalog_workspace_choice(f, ctx.workspace, id)
 	if d.locked {
 		step(&r, "lock", "locked to the global default")
 		r.on, r.source, r.reason = global_on, .Lock, "locked"
@@ -518,7 +563,7 @@ catalog_resolve :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context
 // The digest a tab applies: the tools on in one workspace for one harness.
 catalog_digest :: proc(f: ^Catalog_File, defs: []Tool_Def, ctx: Catalog_Context) -> string {
 	ids := make([dynamic]string, context.temp_allocator)
-	for d in defs {
+	for d in catalog_rows(defs, ctx.workspace) {
 		r := catalog_resolve(f, defs, ctx, d.id)
 		if r.on do append(&ids, d.id)
 	}
@@ -547,6 +592,10 @@ catalog_runtime :: proc(r: ^Tool_Resolution, ctx: Catalog_Context, digest: strin
 	case .Evidence not_in row.ops:
 		r.runtime = .Unknown
 		r.next_action = "the harness does not report what it loaded"
+	case obs == digest && !r.on:
+		r.runtime = .Configured
+	case obs == digest && (kind == .Instructions || r.native):
+		r.runtime = .Unknown // launching never proves the harness read a native file
 	case obs == digest:
 		r.runtime = .Confirmed_Loaded
 	case .Reload in row.ops:
@@ -603,7 +652,7 @@ catalog_compare_workspaces :: proc(b: ^strings.Builder, f: ^Catalog_File, defs: 
 		json_quote(b, w)
 	}
 	strings.write_string(b, `],"tools":[`)
-	for d, i in defs {
+	for d, i in catalog_rows(defs, "") {
 		if i > 0 do strings.write_byte(b, ',')
 		strings.write_string(b, `{"id":`); json_quote(b, d.id)
 		strings.write_string(b, `,"in":[`)
@@ -706,7 +755,7 @@ catalog_list_apply :: proc(c: Catalog_List, caller: Caller) -> (Result, bool) {
 		}
 		defs = mine[:]
 	}
-	for d in defs {
+	for d in catalog_rows(defs, ws) {
 		if c.kind != "" && d.kind != c.kind do continue
 		r := catalog_resolve(&f, defs, ctx, d.id)
 		catalog_runtime(&r, ctx, digest, obs, has_tab)
@@ -739,35 +788,54 @@ catalog_list_apply :: proc(c: Catalog_List, caller: Caller) -> (Result, bool) {
 	return {ok = true, data = strings.to_string(b)}, false
 }
 
-catalog_set_activation_apply :: proc(c: Catalog_Set_Activation, caller: Caller) -> (Result, bool) {
-	if !customization_caller_may_mutate(caller) do return fail("only the local user or a local agent can change tool activation"), false
+Catalog_Set_Activations :: struct {
+	changes: []string `cmd:"red=len:count"`,
+}
+
+catalog_set_activations_apply :: proc(c: Catalog_Set_Activations, caller: Caller) -> (Result, bool) {
+	if len(c.changes) == 0 do return fail("changes is empty"), false
+	changes := make([]Catalog_Set_Activation, len(c.changes), context.temp_allocator)
+	for text, i in c.changes {
+		project, _, rest := strings.partition(text, "/")
+		id, _, mode := strings.partition(rest, "=")
+		pid, ok := strconv.parse_u64(project, 10)
+		if !ok || fmt.tprintf("%d", pid) != project || !catalog_id_ok(id) do return fail("expected project_id/tool_id=mode"), false
+		changes[i] = {pid, id, mode}
+	}
+	return catalog_change_apply(changes, caller, true)
+}
+
+// Mutate only the uncommitted copy; even the last change may refuse.
+catalog_change :: proc(f: ^Catalog_File, tf: ^Templates_File, defs: []Tool_Def, c: Catalog_Set_Activation) -> string {
 	mode, mok := activation_mode_parse(c.mode)
-	if !mok do return fail("mode must be inherit, on or off"), false
+	if !mok do return "mode must be inherit, on or off"
 	ws, werr := catalog_workspace_key(c.project_id)
-	if werr != "" do return fail(werr), false
-	w08_lock()
-	defer w08_unlock()
-	f, before, exists, err := catalog_load()
-	if err != "" do return fail(err), false
-	tf, tbefore, texists, terr := templates_load()
-	if terr != "" do return fail(terr), false
-	defs := catalog_defs(&f)
-	d, found := catalog_def_find(defs, c.tool_id)
-	if !found do return fail("unknown tool"), false
-	who := customization_ledger_who(caller)
-	summary: string
+	if werr != "" do return werr
+	d, found := catalog_def_find(defs, c.tool_id, ws)
+	if !found do return "unknown tool"
 	if ws == "" {
 		catalog_put(&f.globals, d.id, mode, "user")
-		summary = fmt.tprintf("global %s: %s", d.id, ACTIVATION_MODE_NAMES[mode])
+		// A formerly necessary On becomes Inherit. Template selections and
+		// overrides, however, must survive future syncs.
+		if on, _ := catalog_global_on(f, d); on {
+			for &w in f.workspaces {
+				e, _ := catalog_entry(&w.tools, d.id)
+				if e == nil || e.mode != "on" || e.origin != "user" do continue
+				if link := template_link_find(tf, w.key); link != nil {
+					if over, _ := catalog_selection_find(link.overrides[:], d.id); over != nil do continue
+				}
+				catalog_put(&w.tools, d.id, .Inherit, "user")
+			}
+		}
 	} else {
-		if d.locked do return fail("locked: workspaces cannot change this tool"), false
-		if d.project != "" && d.project != ws do return fail("a local definition of another workspace"), false
-		w := catalog_workspace(&f, ws, create = true)
+		if d.locked do return "locked: workspaces cannot change this tool"
+		if d.project != "" && d.project != ws do return "a local definition of another workspace"
+		w := catalog_workspace(f, ws, create = true)
 		// Re-adding a tool the global default turns on is Inherit, not a pinned On.
 		eff := mode
-		if global_on, _ := catalog_global_on(&f, d); mode == .On && global_on do eff = .Inherit
-		link := template_link_find(&tf, ws)
-		tpl := link != nil ? template_find(&tf, link.template_id) : nil
+		if global_on, _ := catalog_global_on(f, d); mode == .On && global_on do eff = .Inherit
+		link := template_link_find(tf, ws)
+		tpl := link != nil ? template_find(tf, link.template_id) : nil
 		tsel := tpl != nil ? template_selection(tpl, link) : nil
 		if sel, _ := catalog_selection_find(tsel, d.id); sel != nil {
 			// A choice over a template's selection is a local override; Inherit drops the
@@ -786,14 +854,76 @@ catalog_set_activation_apply :: proc(c: Catalog_Set_Activation, caller: Caller) 
 		if len(w.tools) == 0 {
 			for x, i in f.workspaces do if x.key == ws {ordered_remove(&f.workspaces, i); break}
 		}
-		summary = fmt.tprintf("%s in %s: %s", d.id, ws, ACTIVATION_MODE_NAMES[mode])
 	}
-	cid, cerr := w08_commit([]W08_Write{
-		{id = "setup:catalog", path = catalog_file_path(), before = before, exists = exists, after = w08_encode(f)},
+	return ""
+}
+
+// Canonical store invariant for user choices. Template pins (including a
+// user's explicit override of one) intentionally survive default changes.
+catalog_check :: proc(f: ^Catalog_File, tf: ^Templates_File, defs: []Tool_Def) -> bool {
+	seen := make(map[string]bool, context.temp_allocator)
+	for d in defs {
+		key := fmt.tprintf("%s\x00%s", d.project, d.id)
+		if seen[key] do return false
+		seen[key] = true
+	}
+	clear(&seen)
+	for e in f.globals {
+		if seen[e.id] do return false
+		seen[e.id] = true
+	}
+	keys := make(map[string]bool, context.temp_allocator)
+	for w in f.workspaces {
+		if keys[w.key] do return false
+		keys[w.key] = true
+		clear(&seen)
+		for e in w.tools {
+			if seen[e.id] do return false
+			seen[e.id] = true
+			d, ok := catalog_def_find(defs, e.id, w.key)
+			if !ok do continue // retained choice for a missing definition
+			if d.locked do return false
+			if on, _ := catalog_global_on(f, d); on && e.mode == "on" && e.origin == "user" {
+				link := template_link_find(tf, w.key)
+				if link == nil do return false
+				if over, _ := catalog_selection_find(link.overrides[:], d.id); over == nil do return false
+			}
+		}
+	}
+	return true
+}
+
+catalog_change_apply :: proc(changes: []Catalog_Set_Activation, caller: Caller, batch: bool) -> (Result, bool) {
+	if !customization_caller_may_mutate(caller) do return fail("only the local user can change tool activation"), false
+	w08_lock()
+	defer w08_unlock()
+	f, before, exists, err := catalog_load()
+	if err != "" do return fail(err), false
+	tf, tbefore, texists, terr := templates_load()
+	if terr != "" do return fail(terr), false
+	defs := catalog_defs(&f)
+	// Resolve project choices against the final library default regardless of checklist order.
+	for global in ([2]bool{true, false}) do for c in changes {
+		if (c.project_id == 0) != global do continue
+		if why := catalog_change(&f, &tf, defs, c); why != "" do return fail(why), false
+	}
+	if len(f.workspaces) > CATALOG_MAX_WORKSPACES do return fail("too many workspaces"), false
+	who := customization_ledger_who(caller)
+	c := changes[0]
+	ws, _ := catalog_workspace_key(c.project_id)
+	summary := batch ? fmt.tprintf("%d tool assignments", len(changes)) : ws == "" ? fmt.tprintf("global %s: %s", c.tool_id, c.mode) : fmt.tprintf("%s in %s: %s", c.tool_id, ws, c.mode)
+	// A first batch needs an undo target. Seed only its ledger snapshot,
+	// never a file when opening the library. Don't create a template store.
+	if batch && !exists do before = w08_encode(Catalog_File{v = CATALOG_VERSION})
+	writes := []W08_Write{
+		{id = "setup:catalog", path = catalog_file_path(), before = before, exists = exists, after = w08_encode(f), seed_empty = batch && !exists},
 		{id = "setup:templates", path = templates_file_path(), before = tbefore, exists = texists, after = w08_encode(tf)},
-	}, who, "tool activation", summary)
+	}
+	if !texists do writes = writes[:1]
+	cid, cerr := w08_commit(writes, who, "tool activation", summary)
 	if cerr != "" do return fail(cerr), false
-	r := catalog_resolve(&f, defs, {ws, "", ""}, d.id)
+	if batch do return {ok = true, data = fmt.tprintf(`{{"change_id":%d}}`, cid)}, false
+	r := catalog_resolve(&f, defs, {ws, "", ""}, c.tool_id)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"change_id":%d,"workspace":`, cid)
 	json_quote(&b, ws)

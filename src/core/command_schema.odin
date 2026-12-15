@@ -589,6 +589,8 @@ COMMAND_EXAMPLE_OVERRIDES := [?]Command_Example_Override {
 	{type = "harness_capabilities", example = `{"type":"harness_capabilities","harness":"claude"}`},
 	{type = "catalog_list", example = `{"type":"catalog_list","project_id":3,"harness":"pi","model":"anthropic/claude-sonnet-5-5","trace":"skill:review"}`},
 	{type = "catalog_set_activation", example = `{"type":"catalog_set_activation","project_id":3,"tool_id":"skill:review","mode":"off"}`},
+	{type = "catalog_set_activations", example = `{"type":"catalog_set_activations","changes":["0/skill:review=on","3/skill:review=off"]}`},
+	{type = "prompt_create", example = `{"type":"prompt_create","harness":"pi","scope":"global","name":"ship"}`},
 	{type = "instruction_plan", example = `{"type":"instruction_plan","project_id":3,"harness":"claude"}`},
 	{type = "setup_template_save", example = `{"type":"setup_template_save","name":"Review setup","harness":"claude","selections":["skill:review=on","prompt:ship=off"]}`},
 	{type = "setup_template_apply", example = `{"type":"setup_template_apply","template_id":"review-setup","project_id":3,"mode":"live"}`},

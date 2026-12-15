@@ -94,7 +94,7 @@ What the counts show:
   - `files_new_file`, `files_new_folder`
 
   Each row in §1 judges the capability, not the id.
-- **Actions added since v0.25.0:** `look_study06`, `show_fleet`, `edit_ui` and `new_dry_dock`.
+- **Actions added since v0.25.0:** `look_study06`, `show_fleet`, `edit_ui`, `new_dry_dock` and `show_tool_library`.
 
 ## 1. Actions (`ACTIONS`, 250 in v0.25.0)
 
@@ -173,7 +173,7 @@ How to read the columns:
 | `atlas_tab_memory` | palette | palette · `actions.odin:424`; Atlas page section tabs (`atlas.lua:10-16`, `:456-460`) | OK | OK |  |
 | `atlas_tab_insights` | palette | palette · `actions.odin:428`; Atlas page section tabs (`atlas.lua:10-16`, `:456-460`) | OK | OK |  |
 | `atlas_tab_history_safety` | palette | palette · `actions.odin:432`; Atlas page section tabs (`atlas.lua:10-16`, `:456-460`) | OK | OK |  |
-| `atlas_tab_skills_rules` | palette | palette · `actions.odin:436`; Settings › Harnesses › Crew & Subagents (`actions.odin:434-437`) | OK | — |  |
+| `atlas_tab_skills_rules` | palette | palette · `actions.odin:436`; Settings › Tool library › Crew (`settings_crew`) | OK | — |  |
 | `atlas_tab_mods` | palette | palette · `actions.odin:440`; Settings › Safety › Mods (`settings.lua:820`) | OK | — |  |
 | `atlas_tab_jobs` | palette | palette · `actions.odin:444`; navigator All jobs (`navigation.lua:18`), Work mode Jobs (`work.lua:26`) | OK | — |  |
 | `atlas_applied_to_tab` | palette | id removed from `src/actions.odin`; nearest: Inspector Context active tools (`inspector.lua:336-347`), Instructions effective layers (`instructions.lua:194-197`) | MISSING | — | No per-tab "what Atlas applied here" view or command. |
@@ -345,6 +345,7 @@ How to read the columns:
 | `add_cursor_below` | palette | palette · `actions.odin:917` | OK | — |  |
 | `toggle_wrap` | palette | palette · `actions.odin:925`; native editor toolbar (`editor_view.odin:1297-1319`) | OK | — |  |
 | `diff_head` | palette | palette · `actions.odin:933`; native editor toolbar (`editor_view.odin:1297-1319`) | OK | — |  |
+| `show_tool_library` | New | View › Tool library; Settings › Tool library; palette; Library in both project views | OK | — | Global checklist and Compare projects. |
 | `show_files` | Menu View; ⇧⌘E; palette | Menu View (`menubar.odin:116`); ⇧⌘E; palette · `actions.odin:954`; Work mode tabs Sessions/IDE (`work.lua:26`, `:437-444`) | OK | — |  |
 | `deck_view` | Menu View; ⇧⌘\\; palette | Menu View (`menubar.odin:114`); ⇧⌘\\; palette · `actions.odin:940`; Bridge Deck (`bridge.lua:27`, `:94`) | OK | OK |  |
 | `attention_view` | Menu View; ⌥⌘.; palette | Menu View (`menubar.odin:113`); ⌥⌘.; palette · `actions.odin:946`; Bridge pills/Sort/eye (`sidebar.lua:223-236`); phone `session_actions.lua:22-33` | OK | OK |  |
@@ -416,6 +417,7 @@ select_all, find_replace, find_next and find_prev; they now also target Lua fiel
 | View | Deck view | `deck_view` | action | 112 | 114 | OK |  |
 | View | Files | `show_files` | action | 113 | 116 | OK |  |
 | View | Settings | `settings_tab` | alias of `settings` | 114 | 115 | OK |  |
+| View | Tool library | `show_tool_library` | action | — | `menubar.odin` | OK | Opens Settings, distinct from Project tools. |
 | View | Jobs | `show_jobs` | action | 115 | 117 | OK |  |
 | View | Show changes | `changes_open` | action | 116 | 119 | OK |  |
 | View | Toggle right panels | `toggle_right` | action | 117 | 120 | OK |  |
@@ -625,9 +627,9 @@ pages render read-only on web and phone.
 
 | Page | Legacy (v0.25.0) | New location (file:line) | Mac | Gap / fix note |
 |---|---|---|---|---|
-| **Instructions** | `ui_settings_instructions.odin` / `ui_atlas_instructions.odin`. Global AGENTS.md, a project picker ("Search projects…", the repository's AGENTS.md / CLAUDE.md card), per-harness overrides, effective preview, adoption, an "Adoption backups" link. | Settings › Instructions → `deckhand.instructions` (`settings.lua:676`, `instructions.lua`). In place: the shared AGENTS.md inline editor (Document Service surface), the project layer, harness additions with Inherit / Append / Replace (`instructions.lua:199-202`), Preview (`:197`), Adopt (`:180`), Apply to every harness (`:204`), Undo (`:52`). | PARTIAL | Only the **focused** project. There is no project picker, so another project's AGENTS.md can't be edited from Settings. There is no link to the adoption backups. |
-| **Subagents / Crew** | `ui_settings_subagents*.odin`. Filter, harness/project filters, archived list, New, Clone, Reset to default, Archive / Restore / Delete permanently, model / thinking / mode, Open in editor, Adopt, **Adopt all**, "Archive the native file(s)". | Settings › Harnesses › Crew & Subagents → `deckhand.settings_crew` (`settings_crew.lua:39-188`): Profiles / Native / New profile, Clone, Reset to default, Archive / Unarchive / Purge, Save model, "Edit prompt & sharing" through `deckhand.tool_editor` (model, thinking, mode, `tool_editor.lua:218-219`), Adopt copy. | PARTIAL | Missing: a filter or search; **Adopt all**; archiving the native file on adopt (`archive_native = false` is hard-coded, `settings_crew.lua:57`). |
-| **Skills** | `ui_settings_skills*.odin`. Filter, archived list, New skill, Adopt / Adopt all, Verify & lint, Activate, Trust, **Lock / Unlock, Pin, Sync updated files**, backups Restore, Delete permanently, Open SKILL.md. | Settings › Harnesses › Skills → `deckhand.settings_skills` (`settings_skills.lua:3-77`): Create skill, Edit skill & sharing, Adopt…, Enabled (archive / unarchive), Trust assets, Verify, Remove / Purge. | PARTIAL | Missing: filter, Adopt all, Lock / Unlock, Pin, Sync updated files, restore from backup. **N/A-retired:** "Allow Atlas patches" (skill patches, #621). |
+| **Instructions** | `ui_settings_instructions.odin` / `ui_atlas_instructions.odin`. Global AGENTS.md, a project picker ("Search projects…", the repository's AGENTS.md / CLAUDE.md card), per-harness overrides, effective preview, adoption, an "Adoption backups" link. | Settings › Instructions (`instructions.lua`): shared, per-harness Nothing extra / Add to shared / Replace shared and project files, ordered preview, Copy into…, Write plan files and Undo. Project Tools and Project settings share the compact stack. | PARTIAL | Only the focused project. Restore a backup in Activity & Audit. |
+| **Subagents / Crew** | `ui_settings_subagents*.odin`. Filter, harness/project filters, archived list, New, Clone, Reset to default, Archive / Restore / Delete permanently, model / thinking / mode, Open in editor, Adopt, **Adopt all**, "Archive the native file(s)". | Settings › Tool library › Crew (`agent_setup.lua`, `settings_crew.lua`, `tool_editor.lua`): search and filters, assignments, Edit, New, Clone, Reset, Archive, Restore, Delete permanently, model, Copy into Deckhand and Copy all found profiles. | PARTIAL | Single copy leaves the original in place; bulk copy can archive originals. |
+| **Skills** | `ui_settings_skills*.odin`. Filter, archived list, New skill, Adopt / Adopt all, Verify & lint, Activate, Trust, **Lock / Unlock, Pin, Sync updated files**, backups Restore, Delete permanently, Open SKILL.md. | Settings › Tool library › Skills (`agent_setup.lua`, `settings_skills.lua`): search, assignments, Edit › Limit, New, Copy into Deckhand, Copy all found skills, Verify, Activate, Protect from agent edits, Trust changed files and backups. | PARTIAL | Pin is not offered. Allow Atlas patches was retired. |
 | **Policies & Guardrails** | `ui_settings_policies_mods.odin`, policies half. Filter, New policy, edit **threshold, max per session, shadow mode / days, project / harness / model scope**, Enable / Disable, **Undo this policy's last change**, Refresh, **"Check past sessions for loops"**. | Settings › Safety › Policies & guardrails → `deckhand.settings_policies` (`settings_policies.lua:15-77`): New policy (id, kind, rule, why), Edit… (why only), Enabled toggle. Harness overlays moved to Harnesses › Harness overlays (`settings_overlays.lua`). | PARTIAL | Thresholds, max per session, shadow settings and scopes are kept on save but **cannot be edited** (`settings_policies.lua:15-23`). Missing: Undo, the loop check, a filter. |
 | **Mods** (Extensions & Mods list) | `ui_settings_mods.odin`. Filter, Approve, Disable, Revert, Reload, Reload all, Pause / Resume, **Restart without mods**, **Run check**, **View init.lua**, Claim. | Settings › Safety › Mods (`settings.lua:237-265`): Approve / Enable, Disable, Revert, Reload, Pause / Resume mods, Reload all mods. | PARTIAL | Missing: Restart without mods (palette only), Run check, View init.lua, a filter. |
 | **This project** (Project) | `SETTINGS_FILE_GROUPS` "project". The project's pi and Claude files. | Settings › Sessions & files › Configuration files: native `settings_files` (`settings.lua:570-625`, `ui_host_bridge.odin:1218-1221`). It lists `.pi`, `.pi/settings.json` and `.claude/settings.json`, with Browse / Open / Create. | OK | Adapted: no section of its own. On the Mac only. |
@@ -735,12 +737,11 @@ Each item gives the evidence and the smallest fix that would close it.
     - Undo and "Check past sessions for loops" are missing.
 16. **The Mods page lost buttons.** Restart without mods (palette only), Run check, View init.lua
     and a filter are missing (`settings.lua:237-265`).
-17. **The Skills page lost controls.** Filter, Adopt all, Lock / Unlock, Pin, Sync updated files
-    and restore from backup are missing (`settings_skills.lua`).
-18. **Instructions covers only the focused project.** There is no project picker and no
-    adoption-backups link (`instructions.lua:184-205`).
-19. **The Crew page lost controls.** A filter and Adopt all are missing, and adopting never
-    archives the native file (`settings_crew.lua:57`).
+17. **Skills:** the library now has filters, bulk copy, protection, trust and restore. Pin is still absent.
+18. **Instructions covers only the focused project.** The project’s own Tools and Settings
+    show the same files. Backups are restored in Activity & Audit.
+19. **Crew:** the library now has search and bulk copy with optional archiving. Single copy
+    still leaves the original in place.
 20. **There is no keyboard or palette route to an open action item** (`answer_action_item`).
     Answers happen only in the Inspector's Action items (`inspector.lua:380`).
 21. **"New session on another machine…" has no entry of its own** (`new_session_elsewhere`). It

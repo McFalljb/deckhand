@@ -2285,6 +2285,11 @@ uv_doc :: proc(s: ^State, path: string) -> (id: u64, dirty: bool) {
 	return
 }
 
+@(private = "file")
+uv_workspace_label :: proc(w: ^Ui_Cp_Workspace, paths: bool) -> string {
+	return w.label != "" ? uv_label(w.label, paths) : paths ? w.key : uv_base(w.key)
+}
+
 // The tool library: kinds, adapters, the capability matrix, every definition resolved globally
 // and in the focused project, the workspace comparison, setup templates and their links, and the
 // effective instruction plans.
@@ -2350,6 +2355,26 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 		uv_s(b, `,"version":`, t.version)
 		uv_b(b, `,"local":`, t.local)
 		uv_b(b, `,"locked":`, t.locked)
+		uv_b(b, `,"found_by_harness":`, t.found_by_harness)
+		if paths && t.global.kind == "prompts" {
+			doc, dirty := uv_doc(s, t.origin)
+			uv_u(b, `,"doc":`, doc)
+			uv_b(b, `,"dirty":`, dirty)
+		}
+		uv_b(b, `,"assign":{"all":`, t.all)
+		uv_u(b, `,"on":`, u64(t.on))
+		uv_u(b, `,"of":`, u64(t.of))
+		strings.write_string(b, `,"projects":[`)
+		for p, j in t.projects {
+			if j > 0 do strings.write_byte(b, ',')
+			uv_u(b, `{"ws":`, p.ws.project)
+			uv_s(b, `,"label":`, uv_workspace_label(p.ws, paths))
+			uv_s(b, `,"set":`, ACTIVATION_MODE_NAMES[p.set])
+			uv_b(b, `,"on":`, p.on)
+			uv_s(b, `,"why":`, uv_text(p.why, paths))
+			strings.write_byte(b, '}')
+		}
+		strings.write_string(b, "]}")
 		uv_resolution(b, `,"global":`, &t.global, paths)
 		if cp.has_project do uv_resolution(b, `,"here":`, &t.project, paths)
 		strings.write_byte(b, '}')
@@ -2358,7 +2383,7 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 	for &w, i in cp.workspaces {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_u(b, `{"project":`, w.project)
-		uv_s(b, `,"label":`, w.label != "" ? uv_label(w.label, paths) : paths ? w.key : uv_base(w.key))
+		uv_s(b, `,"label":`, uv_workspace_label(&w, paths))
 		if paths do uv_s(b, `,"key":`, w.key)
 		strings.write_byte(b, '}')
 	}
@@ -2914,6 +2939,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 		uv_s(b, `,"account":`, uv_label(x.account, paths))
 		uv_s(b, `,"name":`, uv_red(x.name, paths))
 		uv_s(b, `,"transport":`, uv_label(x.transport, paths))
+		if paths do uv_s(b, `,"origin":`, x.origin)
 		strings.write_byte(b, '}')
 	}
 	strings.write_string(b, `],"skills":[`)

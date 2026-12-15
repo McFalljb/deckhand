@@ -4304,6 +4304,30 @@ Forget_Workspace.c	log	{"type":"forget_workspace","path":119}
 Forget_Workspace.c	wire	{"type":"forget_workspace","path":"https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag"}
 Forget_Workspace.c	var	{"forget_workspace":{"path":"https://user:pass@host1299.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1299#frag"}}
 Forget_Workspace.c	p.log	err path must be a string
+Catalog_Set_Activations.zero	log	{"type":"catalog_set_activations","changes":[]}
+Catalog_Set_Activations.zero	red	{"type":"catalog_set_activations","count":0}
+Catalog_Set_Activations.zero	var	{"catalog_set_activations":{"changes":[]}}
+Catalog_Set_Activations.a	log	{"type":"catalog_set_activations","changes":["s1303 \"q\\\" \n\t ✓","s1304 \"q\\\" \n\t ✓"]}
+Catalog_Set_Activations.a	red	{"type":"catalog_set_activations","count":2}
+Catalog_Set_Activations.a	var	{"catalog_set_activations":{"changes":["s1303 \"q\\\" \n\t ✓","s1304 \"q\\\" \n\t ✓"]}}
+Catalog_Set_Activations.b	log	{"type":"catalog_set_activations","changes":["timer wk1303: wait"]}
+Catalog_Set_Activations.b	red	{"type":"catalog_set_activations","count":1}
+Catalog_Set_Activations.b	var	{"catalog_set_activations":{"changes":["timer wk1303: wait"]}}
+Catalog_Set_Activations.c	log	{"type":"catalog_set_activations","changes":["https://user:pass@host1303.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1303#frag"]}
+Catalog_Set_Activations.c	red	{"type":"catalog_set_activations","count":1}
+Catalog_Set_Activations.c	var	{"catalog_set_activations":{"changes":["https://user:pass@host1303.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1303#frag"]}}
+Prompt_Create.zero	log	{"type":"prompt_create","harness":"","scope":"","name":""}
+Prompt_Create.zero	red	{"type":"prompt_create","harness":"<redacted 0 bytes>","scope":"<redacted 0 bytes>","name":"<redacted 0 bytes>"}
+Prompt_Create.zero	var	{"prompt_create":{"harness":"","scope":"","project_id":0,"name":""}}
+Prompt_Create.a	log	{"type":"prompt_create","harness":"s1305 \"q\\\" \n\t ✓","scope":"s1306 \"q\\\" \n\t ✓","project_id":8,"name":"s1308 \"q\\\" \n\t ✓"}
+Prompt_Create.a	red	{"type":"prompt_create","harness":"<redacted 17 bytes>","scope":"<redacted 17 bytes>","project_id":8,"name":"<redacted 17 bytes>"}
+Prompt_Create.a	var	{"prompt_create":{"harness":"s1305 \"q\\\" \n\t ✓","scope":"s1306 \"q\\\" \n\t ✓","project_id":8,"name":"s1308 \"q\\\" \n\t ✓"}}
+Prompt_Create.b	log	{"type":"prompt_create","harness":"shell sh1305: run it","scope":"https://user:pw@host1306.example/p?q=1#f","project_id":5000001307,"name":"timer wk1308: wait"}
+Prompt_Create.b	red	{"type":"prompt_create","harness":"<redacted 20 bytes>","scope":"<redacted 40 bytes>","project_id":5000001307,"name":"<redacted 18 bytes>"}
+Prompt_Create.b	var	{"prompt_create":{"harness":"shell sh1305: run it","scope":"https://user:pw@host1306.example/p?q=1#f","project_id":5000001307,"name":"timer wk1308: wait"}}
+Prompt_Create.c	log	{"type":"prompt_create","harness":"https://user:pass@host1305.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1305#frag","scope":"https://user:pass@host1306.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1306#frag","project_id":5000001307,"name":"https://user:pass@host1308.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1308#frag"}
+Prompt_Create.c	red	{"type":"prompt_create","harness":"<redacted 119 bytes>","scope":"<redacted 119 bytes>","project_id":5000001307,"name":"<redacted 119 bytes>"}
+Prompt_Create.c	var	{"prompt_create":{"harness":"https://user:pass@host1305.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1305#frag","scope":"https://user:pass@host1306.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1306#frag","project_id":5000001307,"name":"https://user:pass@host1308.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1308#frag"}}
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	0b05d19f01826996 21
@@ -4719,6 +4743,8 @@ pi_tab_close	parse.digest	16799fcf070b02c1 21
 harness_capabilities	parse.digest	b057a333226a2e0c 21
 catalog_list	parse.digest	38c87dacf956acab 71
 catalog_set_activation	parse.digest	c3f2ffb2087254f1 41
+catalog_set_activations	parse.digest	a93138f8d2c23d4f 21
+prompt_create	parse.digest	48dc95e6bd534c8c 51
 instruction_plan	parse.digest	df043ae87d754ae6 41
 setup_template_save	parse.digest	e968eaab3ce43957 81
 setup_template_apply	parse.digest	410cfbd5bf62b53c 51

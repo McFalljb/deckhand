@@ -1202,6 +1202,7 @@ export function hasCustomizedAgentProfile(role: DeckhandAgentRole, notesDir?: st
 }
 
 interface LoadedCustomAgent {
+	project?: boolean;
 	slug: string;
 	body: string;
 	frontmatter: AgentFrontmatter;
@@ -1254,7 +1255,7 @@ function discoverCustomAgents(notesDir?: string, cwd?: string, projectTrusted?: 
 		if (projAgentsDir) {
 			const projDhDir = path.dirname(projAgentsDir);
 			for (const ag of scanCustomAgentsInDir(projDhDir, projAgentsDir)) {
-				bySlug.set(ag.slug, ag);
+				bySlug.set(ag.slug, { ...ag, project: true });
 			}
 		}
 	}
@@ -1762,6 +1763,17 @@ export function agentProfilesSignature(notesDir?: string, cwd?: string, projectT
 	return segs.join("||");
 }
 
+// Read the launch snapshot after protocol.ts has taken the environment into
+// memory. A standalone pi has no Deckhand assignment filter.
+function launchOmissions(): Set<string> {
+	try {
+		const ids: unknown = JSON.parse(deckhandEnv("DECKHAND_TOOLS_OFF") || "[]");
+		return new Set(Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : []);
+	} catch {
+		return new Set();
+	}
+}
+
 // ---- Tool & skill compilation ----
 
 // Only core may grant managed mounts. In particular, never reconstruct a
@@ -1807,10 +1819,11 @@ function resolveSkillPaths(
 		projRoot = projAgents ? path.dirname(path.dirname(projAgents)) : cwd?.trim() ? path.resolve(cwd.trim()) : undefined;
 	}
 	const managed = managedSkillDirs(dataDir);
+	const off = launchOmissions();
 
 	for (const raw of skills) {
 		const slug = raw.trim();
-		if (!isValidAgentSlug(slug)) continue;
+		if (!isValidAgentSlug(slug) || off.has(`skill:${slug}`)) continue;
 
 		const candidates = [
 			projRoot ? path.join(projRoot, ".deckhand", "skills", slug) : undefined,
@@ -2023,9 +2036,11 @@ export function deckhandAgentSpecs(
 
 	const profiles = loadUserAgentProfiles(notesDir);
 	const specs: DeckhandAgentSpec[] = [];
+	const off = launchOmissions();
 
 	// 1. Built-in roles -> registered as `deckhand.<role>`
 	for (const role of DECKHAND_AGENT_ROLES) {
+		if (off.has(`subagent:${role}`)) continue;
 		const prof = profiles[role];
 		if (!matchesPiHarness(prof.frontmatter.harnesses)) continue;
 		if (!matchesProjectScope(prof.frontmatter.projects, options?.cwd)) continue;
@@ -2049,6 +2064,7 @@ export function deckhandAgentSpecs(
 
 	// 2. Custom Deckhand agents (global + trusted project; project overrides global) -> registered as `<slug>`
 	for (const custom of discoverCustomAgents(notesDir, options?.cwd, options?.projectTrusted)) {
+		if (off.has(`${custom.project ? "profile:project" : "subagent"}:${custom.slug}`)) continue;
 		if (!matchesPiHarness(custom.frontmatter.harnesses)) continue;
 		if (!matchesProjectScope(custom.frontmatter.projects, options?.cwd)) continue;
 		if (!isValidSystemPrompt(custom.body)) continue;
@@ -2078,6 +2094,7 @@ export function deckhandAgentSpecs(
 export function discoverDeckhandResources(integrationDir: string): { skillPaths: string[]; promptPaths: string[] } {
 	const skillPaths: string[] = [];
 	const promptPaths: string[] = [];
+	const off = launchOmissions();
 
 	const skillsDir = path.resolve(integrationDir, "skills");
 	if (existsSync(skillsDir)) {
@@ -2088,7 +2105,7 @@ export function discoverDeckhandResources(integrationDir: string): { skillPaths:
 				.sort();
 			for (const name of entries) {
 				const dir = path.join(skillsDir, name);
-				if (existsSync(path.join(dir, "SKILL.md"))) skillPaths.push(dir);
+				if (!off.has(`skill:${name}`) && existsSync(path.join(dir, "SKILL.md"))) skillPaths.push(dir);
 			}
 		} catch {
 			// unreadable directory: leave empty
@@ -2102,7 +2119,9 @@ export function discoverDeckhandResources(integrationDir: string): { skillPaths:
 				.filter((e) => e.isFile() && e.name.endsWith(".md"))
 				.map((e) => e.name)
 				.sort();
-			for (const name of files) promptPaths.push(path.join(promptsDir, name));
+			for (const name of files) {
+				if (!off.has(`prompt:pi:${name.slice(0, -3)}`)) promptPaths.push(path.join(promptsDir, name));
+			}
 		} catch {
 			// unreadable directory: leave empty
 		}

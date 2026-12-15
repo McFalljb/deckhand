@@ -878,13 +878,17 @@ subagent_resolve_registered_project :: proc(project_cwd: string, allocator := co
 // `<proj>/.deckhand/agents/*.md` (symlink-safe, bounded, alphabetically sorted); archived: the
 // ones in `.deckhand/agents/.archived/` instead, with archived_ts.
 @(private = "package")
-subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocator, archived := false) -> [dynamic]Subagent_Profile_View {
+subagent_load_project_managed_profiles :: proc(allocator := context.temp_allocator, archived := false, only_workspace := "") -> [dynamic]Subagent_Profile_View {
 	out := make([dynamic]Subagent_Profile_View, 0, 4, allocator)
 	seen_projs := make(map[string]bool, 8, context.temp_allocator)
 
 	for p in state.projects {
 		if len(out) >= SUBAGENT_CUSTOM_FILES_MAX_TOTAL do break
 		if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+		if only_workspace != "" {
+			key, _ := filepath.clean(p.cwd, context.temp_allocator)
+			if key != only_workspace do continue
+		}
 		if !os.is_dir(p.cwd) do continue
 		real_cwd := strings.trim_right(fs_real(p.cwd), "/")
 		if real_cwd == "" || memory_is_symlink_path(real_cwd) do continue
@@ -3182,7 +3186,7 @@ claude_staged_track_and_gc :: proc(tab_id: u64, cur_hash, real_stage_root: strin
 // `<export_root>/claude-deckhand/<sha256-16>/` combining the bundled plugin assets and all
 // enabled Deckhand subagent `agents/<slug>.md` files (built-ins + custom + trusted project-scoped).
 // Falls back to `bundled_plugin` only when `export_root == ""` or staging cannot proceed.
-claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, allocator := context.temp_allocator, project_cwd := "") -> string {
+claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, allocator := context.temp_allocator, project_cwd := "", tools: ^Catalog_Launch = nil) -> string {
 	if bundled_plugin == "" do return ""
 	exp_root := skills_harness_export_root(context.temp_allocator)
 	if exp_root == "" {
@@ -3220,7 +3224,7 @@ claude_staged_plugin_dir :: proc(bundled_plugin: string, tab_id: u64 = 0, alloca
 		})
 	}
 
-	for af in subagent_export_claude_agents(project_cwd, context.temp_allocator) {
+	for af in subagent_export_claude_agents(project_cwd, context.temp_allocator, tools) {
 		append(&files, Claude_Staged_File {
 			rel  = af.rel,
 			data = af.data,

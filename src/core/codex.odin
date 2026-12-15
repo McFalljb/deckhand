@@ -472,6 +472,7 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 		return false, why
 	}
 	if defaults do user = codex_with_defaults(user)
+	tools := catalog_launch("codex", cwd, s)
 	args: []string
 	awhy: string
 	if plain != "" {
@@ -479,7 +480,7 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 	} else {
 		agent_overrides: []string
 		if codex_agents_allowed(codex_ver, user) {
-			agent_overrides, _ = codex_staged_agent_overrides(tab_id, cwd, context.temp_allocator)
+			agent_overrides, _ = codex_staged_agent_overrides(tab_id, cwd, context.temp_allocator, &tools)
 		}
 		args, awhy = codex_args(cli, cwd, ct.session_id, user, agent_overrides)
 	}
@@ -508,6 +509,7 @@ codex_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, cw
 		return false, ""
 	}
 	claude_run_started(tab_id, t, ct)
+	if plain == "" do catalog_note_applied(tools.workspace, tools.harness, tools.digest, tab_id)
 	codex_login_check(ct.account)
 	if plain != "" do codex_plain_set(tab_id, plain)
 	return true, ""

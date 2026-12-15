@@ -22,6 +22,7 @@ package core
 
 import "core:path/filepath"
 import "core:strings"
+import "core:slice"
 
 
 // Bumped after a command that changed the catalog, templates, instruction plans, grants, pi
@@ -69,6 +70,9 @@ Ui_Cp_Harness :: struct {
 Ui_Cp_Tool :: struct {
 	name, owner, origin, version: string,
 	local, locked:                bool,
+	found_by_harness, all:       bool,
+	on, of:                      int,
+	projects:                    []Ui_Cp_Assignment,
 	global:                       Tool_Resolution, // the global view
 	project:                      Tool_Resolution, // the focused project's (has_project)
 }
@@ -77,6 +81,13 @@ Ui_Cp_Workspace :: struct {
 	key:     string, // the workspace key (a project's folder: a path)
 	project: u64, // the project whose folder it is (0 = none known)
 	label:   string,
+}
+
+Ui_Cp_Assignment :: struct {
+	ws:  ^Ui_Cp_Workspace,
+	set: Activation_Mode,
+	on:  bool,
+	why: string,
 }
 
 Ui_Cp_Cell :: struct {
@@ -115,7 +126,7 @@ Ui_Cp_Overlay :: struct {
 	overlay_id, owner_kind, mod_id, harness, row_id, status, min_version, install_cmd, update_cmd: string,
 }
 
-Ui_Cp_Mcp :: struct {harness, account, name, transport: string}
+Ui_Cp_Mcp :: struct {harness, account, name, transport, origin: string}
 
 Ui_Cp_Plugin :: struct {
 	harness, account, name: string,
@@ -201,9 +212,13 @@ UI_CP_MEMORY_LIMIT :: 50
 // Called by run_command after a successful command (r: its result).
 ui_control_plane_note :: proc(cmd: Command, r: Result, caller_kind: Caller_Kind = .UI) {
 	#partial switch c in cmd {
-	case Catalog_Set_Activation, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
+	case Prompt_Create:
+		ui_control_plane_bump({.Stores})
+	case Catalog_Set_Activation, Catalog_Set_Activations, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink:
 		ui_control_plane_bump({.Stores})
 		_, is_catalog := cmd.(Catalog_Set_Activation)
+		_, batch := cmd.(Catalog_Set_Activations)
+		is_catalog = is_catalog || batch
 		id := ui_cp_data_u64(r.data, `"sync_change_id":`)
 		if id == 0 do id = ui_cp_data_u64(r.data, `"change_id":`)
 		if id != 0 do ui_control_plane_undo = {id, is_catalog ? "tools" : "templates"}
@@ -453,7 +468,7 @@ ui_cp_project_of :: proc(key: string) -> (u64, string) {
 	return 0, ""
 }
 
-@(private = "file")
+@(private = "package")
 ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	// catalog_observed copies the digest under its own guard on the same mutex.
 	obs, has_tab := catalog_observed(cp.workspace, cp.harness)
@@ -473,12 +488,16 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	// resolutions instead of repeating scope checks for every definition.
 	active := make([dynamic]string, context.temp_allocator)
 	caps := harness_caps_rows()
-	tools := make([]Ui_Cp_Tool, len(defs), context.temp_allocator)
-	for d, i in defs {
+	rows := catalog_rows(defs, cp.workspace)
+	tools := make([]Ui_Cp_Tool, len(rows), context.temp_allocator)
+	for &d, i in rows {
 		t := &tools[i]
 		t.name, t.owner, t.origin, t.version = d.name, d.owner, d.origin, d.version
 		t.local, t.locked = d.project != "", d.locked
 		t.global = catalog_resolve(&f, defs, gctx, d.id)
+		t.found_by_harness = d.kind == "prompts" && (d.owner == "pi" || d.owner == "claude")
+		t.all, _ = catalog_global_on(&f, &d)
+		if t.local do t.all = false
 		here := false
 		if cp.has_project {
 			t.project = catalog_resolve(&f, defs, pctx, d.id)
@@ -508,19 +527,43 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 	links: []Template_Link
 	if terr == "" do links = tf.links[:]
 	known := catalog_known_workspaces(&f, links)
+	keys := make([dynamic]string, context.temp_allocator)
+	append(&keys, ..known)
+	for p in state.projects {
+		if p.temp || p.machine != 0 || p.cwd == "" do continue
+		key, _ := catalog_workspace_key(p.id)
+		if !slice.contains(keys[:], key) do append(&keys, key)
+	}
+	known = keys[:]
 	cp.workspaces = make([]Ui_Cp_Workspace, len(known), context.temp_allocator)
+	local := make([]bool, len(known), context.temp_allocator)
+	project_count := 0
 	for k, i in known {
 		id, label := ui_cp_project_of(k)
 		cp.workspaces[i] = {key = k, project = id, label = label}
+		local[i] = id != 0 && !find_project(id).temp
+		if local[i] do project_count += 1
 	}
-	cp.compare = make([]Ui_Cp_Compare, len(defs), context.temp_allocator)
-	for d, i in defs {
+	cp.compare = make([]Ui_Cp_Compare, len(rows), context.temp_allocator)
+	for &d, i in rows {
 		c := &cp.compare[i]
 		c.id = d.id
 		c.global_on = tools[i].global.on
 		c.cells = make([]Ui_Cp_Cell, len(known), context.temp_allocator)
+		t := &tools[i]
+		t.projects = make([]Ui_Cp_Assignment, project_count, context.temp_allocator)
 		for k, j in known {
-			r := catalog_resolve(&f, defs, {k, cp.harness, ""}, d.id)
+			r := catalog_resolve(&f, defs, {workspace = k}, d.id)
+			if local[j] {
+				p := &t.projects[t.of]
+				p.ws, p.set, p.on = &cp.workspaces[j], r.activation.workspace, r.on
+				if r.source == .Restricted || r.source == .Missing {
+					p.set, _ = catalog_workspace_choice(&f, k, d.id)
+					p.why = r.reason
+				} else if r.source == .Lock && !r.on do p.why = r.reason
+				t.of += 1
+				if p.on do t.on += 1
+			}
 			c.cells[j] = {r.on, r.source}
 			if r.on != c.global_on do c.differs = true
 		}
@@ -642,19 +685,19 @@ ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 		name := strings.clone(a.label, context.temp_allocator)
 		plugins, servers, _ := claude_lists_of(a.dir)
 		for plugin in plugins do append(&cp.plugins, Ui_Cp_Plugin{"claude", name, plugin.id, plugin.enabled})
-		for server in servers do append(&cp.mcp, Ui_Cp_Mcp{"claude", name, server.name, server.transport})
+		for server in servers do append(&cp.mcp, Ui_Cp_Mcp{"claude", name, server.name, server.transport, claude_account_file(a.dir)})
 	}
 	for a in claude_accounts(.Codex) {
 		name := strings.clone(a.label, context.temp_allocator)
 		for plugin in codex_plugins_of(a.dir) do append(&cp.plugins, Ui_Cp_Plugin{"codex", name, strings.clone(plugin.name, context.temp_allocator), true})
 		path, _ := filepath.join({a.dir, "config.toml"}, context.temp_allocator)
-		if raw, ok := review_read_text_bounded(path, 1 << 20, true); ok do ui_cp_codex_mcp(cp, name, raw)
+		if raw, ok := review_read_text_bounded(path, 1 << 20, true); ok do ui_cp_codex_mcp(cp, name, raw, path)
 	}
 }
 
 // Codex uses [mcp_servers.name] tables. Only project a valid server name;
 // never the command, URL, environment, or any other configuration values.
-ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string) {
+ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string, path := "") {
 	rest := raw
 	for row in strings.split_lines_iterator(&rest) {
 		line, _, _ := strings.partition(row, "#")
@@ -662,6 +705,6 @@ ui_cp_codex_mcp :: proc(cp: ^Ui_Control_Plane, name, raw: string) {
 		if !strings.has_prefix(line, "[mcp_servers.") || !strings.has_suffix(line, "]") do continue
 		id := strings.trim(line[len("[mcp_servers.") : len(line)-1], " \"'")
 		if !codex_profile_ok(id) || strings.contains(id, ".") do continue
-		append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, ""})
+		append(&cp.mcp, Ui_Cp_Mcp{"codex", name, id, "", path})
 	}
 }

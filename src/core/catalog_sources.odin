@@ -6,6 +6,8 @@ package core
 // names no harness (w08_harness_test.odin's adapter proof).
 
 import "core:fmt"
+import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
@@ -13,11 +15,11 @@ import "core:strings"
 // shared skills do not cover: the bundled Crew subagent roles, Deckhand's optional pi extensions
 // (their on/off is Settings' switch: the definition's default), installed Lua mods, the default
 // Claude Code account's user MCP servers (Claude manages them: informational) and the shared
-// AGENTS.md. Prompts have no native source: the catalog's own definitions carry them.
+// AGENTS.md, plus native pi and Claude prompt files.
 // The ids are a contract with the Tool Library (ui/deckhand/components/tools.lua): no catalog
 // default toggle for "mcp:claude:<name>" (Claude Code manages it), and "extension:<name>" is
 // switched with set_pi_extension{name} (its real on/off), never a catalog global.
-catalog_native_defs :: proc() -> []Tool_Def {
+catalog_native_defs :: proc(only_workspace := "") -> []Tool_Def {
 	a := context.temp_allocator
 	out := make([dynamic]Tool_Def, a)
 	def :: proc(id, name, kind, owner, origin: string, default_on: bool, harnesses: ..string) -> Tool_Def {
@@ -28,7 +30,42 @@ catalog_native_defs :: proc() -> []Tool_Def {
 		append(&d.harnesses, ..harnesses)
 		return d
 	}
-	for m in SUBAGENT_ROLES do append(&out, def(fmt.tprintf("subagent:%s", m.role), m.title, "subagents", "deckhand", "crew", true))
+	profiles := subagent_load_custom_managed_profiles()
+	append(&profiles, ..subagent_load_project_managed_profiles(only_workspace = only_workspace)[:])
+	for m in SUBAGENT_ROLES do append(&profiles, subagent_load_role_profile(m))
+	for p in profiles {
+		id := fmt.tprintf("subagent:%s", p.role)
+		if p.scope_kind == "project" do id = fmt.tprintf("profile:project:%s", p.role)
+		d := def(id, p.title, "subagents", p.is_builtin ? "deckhand" : "user", p.path, true, ..p.harnesses)
+		d.project = p.project_path
+		append(&d.projects, ..p.projects)
+		append(&out, d)
+	}
+	Prompt_Root :: struct {harness, ws, dir, owner: string}
+	roots := make([dynamic]Prompt_Root, a)
+	for harness in ([2]string{"pi", "claude"}) {
+		append(&roots, Prompt_Root{harness, "", prompt_dir(harness, ""), harness})
+		for p in state.projects {
+			if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
+			ws, _ := filepath.clean(p.cwd, a)
+			if only_workspace != "" && ws != only_workspace do continue
+			append(&roots, Prompt_Root{harness, ws, prompt_dir(harness, ws), harness})
+		}
+	}
+	if pi := pi_integration_dir(); pi != "" do append(&roots, Prompt_Root{"pi", "", fmt.tprintf("%s/prompts", pi), "deckhand"})
+	for root in roots {
+		if root.dir == "" do continue
+		entries, _ := os.read_all_directory_by_path(root.dir, a)
+		for entry in entries {
+			if entry.type != .Regular || !strings.has_suffix(entry.name, ".md") || strings.has_prefix(entry.name, ".") do continue
+			name := strings.trim_suffix(entry.name, ".md")
+			id := fmt.tprintf("prompt:%s:%s", root.harness, name)
+			if !catalog_id_ok(id) || settings_credential_name(entry.fullpath) do continue
+			d := def(id, name, "prompts", root.owner, entry.fullpath, true, root.harness)
+			d.project = root.ws
+			append(&out, d)
+		}
+	}
 	for e in pi_integration_optional() {
 		append(&out, def(fmt.tprintf("extension:%s", e.name), e.name, "extensions", "deckhand", "pi integration", e.on, "pi"))
 	}
@@ -45,11 +82,126 @@ catalog_native_defs :: proc() -> []Tool_Def {
 		_, mcp, _ := claude_lists_of(dir)
 		for m in mcp {
 			if !catalog_id_ok(m.name) do continue
-			append(&out, def(fmt.tprintf("mcp:claude:%s", m.name), m.name, "mcp", "claude", "claude user settings", true, "claude"))
+			append(&out, def(fmt.tprintf("mcp:claude:%s", m.name), m.name, "mcp", "claude", claude_account_file(dir), true, "claude"))
 		}
 	}
 	append(&out, def("instruction:shared", "Shared AGENTS.md", "instructions", "user", "instructions", true))
 	// mods are listed in a stable order (the map's is not)
-	slice.sort_by(out[:], proc(x, y: Tool_Def) -> bool {return x.id < y.id})
+	slice.sort_by(out[:], proc(x, y: Tool_Def) -> bool {
+		if x.id != y.id do return x.id < y.id
+		if x.project != y.project do return x.project < y.project
+		return x.owner > y.owner // native pi prompts precede bundled copies
+	})
 	return out[:]
+}
+
+// The pi extension, not pi itself, registers Crew and bundled workflows.
+catalog_required_extension :: proc(d: ^Tool_Def, harness: string) -> string {
+	if harness == "pi" && (d.kind == "subagents" || (d.kind == "prompts" && d.owner == "deckhand")) {
+		return "extension:agents"
+	}
+	return ""
+}
+
+// A single read for the whole start: staging, argv, pi resources and the
+// observed digest all use the same choices. Existing exporter gates still run.
+Catalog_Launch :: struct {
+	workspace, harness, digest: string,
+	off: map[string]bool,
+	failed: bool,
+}
+
+catalog_launch :: proc(harness, cwd: string, session: ^Open_Session = nil, project_id: u64 = 0) -> (l: Catalog_Launch) {
+	pid := session != nil ? session.project_id : project_id
+	l.workspace, _ = catalog_workspace_key(pid)
+	if l.workspace == "" && cwd != "" do l.workspace, _ = filepath.clean(cwd, context.temp_allocator)
+	l.harness = harness
+	l.off = make(map[string]bool, context.temp_allocator)
+	f, _, _, err := catalog_load()
+	if err != "" {
+		l.failed = true
+		return
+	}
+	defs := catalog_defs(&f, l.workspace)
+	active := make([dynamic]string, context.temp_allocator)
+	for d in catalog_rows(defs, l.workspace) {
+		r := catalog_resolve(&f, defs, {l.workspace, harness, ""}, d.id)
+		if r.on do append(&active, d.id)
+		// Only the library default reaches a shared profile. Native files
+		// are never moved or masked to implement a Deckhand preference.
+		if harness == "agy" {
+			if global := catalog_resolve(&f, defs, {}, d.id); !global.on do l.off[d.id] = true
+		} else if harness == "pi" && r.native && catalog_id_ok(d.name) && !strings.contains(d.name, "/") && pi_integration_dir() != "" &&
+		          os.is_file(fmt.tprintf("%s/prompts/%s.md", pi_integration_dir(), d.name)) {
+			// Skip the bundled copy only; the local file belongs to pi.
+			l.off[d.id] = true
+		} else if !r.on && r.source >= .Lock {
+			l.off[d.id] = true
+		}
+	}
+	l.digest = catalog_digest_ids(active[:])
+	return
+}
+
+// The skill exporters and recall have already enforced status, file scope
+// and trust. Assignment may take a skill away, never add one back.
+catalog_skill_on :: proc(f: ^Catalog_File, meta: Skill_Meta, workspace, harness: string) -> bool {
+	d := Tool_Def{id = fmt.tprintf("skill:%s", meta.name), kind = "skills", default_on = true, locked = meta.locked}
+	if harness == "agy" {
+		on, _ := catalog_global_on(f, &d)
+		return on
+	}
+	return catalog_resolve(f, []Tool_Def{d}, {workspace, harness, ""}, d.id).on
+}
+
+catalog_omits :: proc(l: ^Catalog_Launch, id: string) -> bool {
+	return l != nil && (l.failed || l.off[id])
+}
+
+Prompt_Create :: struct {
+	harness:    string `cmd:"red=bytes"`,
+	scope:      string `cmd:"red=bytes"`,
+	project_id: u64    `cmd:"omit"`,
+	name:       string `cmd:"red=bytes"`,
+}
+
+prompt_dir :: proc(harness, ws: string) -> string {
+	base, folder := "", ""
+	if harness == "pi" {
+		base, folder = pi_agent_dir(), "prompts"
+		if customization_home_override != "" do base = fmt.tprintf("%s/.pi/agent", customization_home_dir())
+		if ws != "" do base = fmt.tprintf("%s/.pi", ws)
+	} else if harness == "claude" {
+		base, folder = claude_config_dir(), "commands"
+		if customization_home_override != "" do base = fmt.tprintf("%s/.claude", customization_home_dir())
+		if ws != "" do base = fmt.tprintf("%s/.claude", ws)
+	}
+	if base == "" || customization_path_has_dotdot(base) do return ""
+	dir := fmt.tprintf("%s/%s", base, folder)
+	if path_has_symlink_ancestor(dir) || customization_is_agy_profile_path(dir) do return ""
+	return dir
+}
+
+prompt_create_apply :: proc(c: Prompt_Create, caller: Caller) -> (Result, bool) {
+	if !customization_caller_may_mutate(caller) do return fail("local user only"), false
+	if !subagent_slug_valid(c.name) do return fail("invalid prompt name"), false
+	if c.scope != (c.project_id == 0 ? "global" : "project") do return fail("project scope requires a project id, global scope none"), false
+	ws, err := catalog_workspace_key(c.project_id)
+	if err != "" do return fail(err), false
+	if ws != "" && (find_project(c.project_id).temp || !os.is_dir(ws)) do return fail("not a permanent project folder"), false
+	dir := prompt_dir(c.harness, ws)
+	if dir == "" do return fail("expected pi or claude and a safe prompt folder"), false
+	path := fmt.tprintf("%s/%s.md", dir, c.name)
+	if os.exists(path) || memory_is_symlink_path(path) || settings_credential_name(path) do return fail("prompt already exists or name is reserved"), false
+	cid, why := ledger_commit_files([]Ledger_File_Edit{{
+		root = dir,
+		item = {id = fmt.tprintf("prompt:%s:%s:%s", c.harness, customization_sha256_hex(ws)[:16], c.name), kind = .Prompt, path = path,
+		        who = customization_ledger_who(caller), why = "create prompt", diff_summary = c.name},
+	}})
+	if why != "" do return fail(why), false
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"change_id":%d,"path":`, cid)
+	json_quote(&b, path)
+	strings.write_byte(&b, '}')
+	return {ok = true, data = strings.to_string(b)}, false
 }

@@ -1637,6 +1637,10 @@ bridge_row_keys :: proc(t: ^testing.T) {
 	// No visible list: the Window menu and shortcuts must still have all
 	// their targets, even when the collapsed section keeps a waiting row.
 	s.open_sessions[0].tabs[0].waiting = true
+	// A chip left on behind the collapsed section (or the hidden rail) isn't visible, so it
+	// doesn't narrow the shortcuts: they number every open session.
+	state.sidebar.only_waiting = true
+	defer state.sidebar.only_waiting = false
 	for hidden in ([]bool{false, true}) {
 		if hidden do s.layout.left_open = false
 		else {
@@ -1644,7 +1648,8 @@ bridge_row_keys :: proc(t: ^testing.T) {
 			testing.expect(t, proof_activate(&b, proof_id(tr, "collapse", proof_find(tr, "deckhand.sidebar"))))
 		}
 		proof_focus(t, &b, &s, "")
-		rows := core.sidebar_open()
+		rows := core.sidebar_open_all()
+		testing.expect(t, len(rows) >= 6 && len(core.sidebar_open()) < len(rows), "the fixture's chip narrows the visible list")
 		for i in 0 ..< 6 {
 			target, enabled := session_nth(i)
 			row, valid := target.(core.Focus_Session)

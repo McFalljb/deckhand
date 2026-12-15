@@ -626,6 +626,25 @@ sidebar_open :: proc() -> []^Open_Session {
 	return rows[:]
 }
 
+// Every open session of this Mac in the Open group's order, ignoring the Bridge's filter text and
+// chips: the numbered shortcuts' fallback while the filter isn't on screen (collapsed or hidden rail).
+sidebar_open_all :: proc() -> []^Open_Session {
+	rows := make([dynamic]^Open_Session, context.temp_allocator)
+	for &s in state.open_sessions {
+		if s.home || s.machine != 0 do continue
+		if session_quick_status(&s) != .Waiting && !state.sidebar.show_hidden && len(state.mod_styles) > 0 {
+			sid_str := fmt.tprintf("%d", s.id)
+			if mod_style_effective_hidden("session", sid_str, &s) ||
+				(s.pi_session_id != "" && mod_style_effective_hidden("session", s.pi_session_id, &s)) {
+				continue
+			}
+		}
+		append(&rows, &s)
+	}
+	open_order(rows[:])
+	return rows[:]
+}
+
 // Whether an open session's row passes the filter (words: filter_words) and the quick filters:
 // the Open group's, another machine's and the Attention view's rows. Waiting work always shows.
 open_row_shown :: proc(s: ^Open_Session, words: []string) -> bool {

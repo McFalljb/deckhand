@@ -1930,7 +1930,7 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 // of State. Pinned/Recent shortcuts and a machine group can show the same id.
 ui_bridge_sessions :: proc() -> (ids: [6]u64) {
 	fallback :: proc() -> (ids: [6]u64) {
-		for row, i in core.sidebar_open() {
+		for row, i in core.sidebar_open_all() {
 			if i == len(ids) do break
 			ids[i] = row.id
 		}

@@ -51,6 +51,7 @@ Set_Home_Dir :: struct {
 	path:   string `cmd:"opt"`,
 	create: bool `cmd:"omit"`,
 	setup:  bool `cmd:"ui,omit"`, // the setup sheet's Done (UI only): closes it when this succeeds, else shows why there
+	setup_chats: string `cmd:"ui,omit"`, // Setup only: explicit path, including <new main>/chats to clear an override
 }
 // User-only: a subfolder's override ("" = <main>/<name>).
 Set_Folder :: struct {
@@ -199,12 +200,30 @@ home_dir_apply :: proc(c: Set_Home_Dir, caller: Caller) -> (r: Result, changed: 
 	path, err := folder_arg(c.path)
 	if err != "" do return fail(err), false
 	if why := account_holding_why(path); why != "" && caller.kind != .Internal do return fail(why), false
+	// Finish is a single transaction. No directory creation, settings writes or
+	// scans until both choices pass the same checks as their standalone commands.
+	chats := state.settings.folders[.Chats]
+	if c.setup_chats != "" {
+		if !c.setup || caller.kind != .UI || caller_from_web(caller) || caller_from_hub(caller) || state.focus_widget != "setup" do return fail("not the local setup sheet"), false
+		if path == "" do return fail("Choose a main folder"), false
+		chats, err = folder_arg(c.setup_chats)
+		if err != "" do return fail(err), false
+		if why := account_holding_why(chats); why != "" do return fail(why), false
+		if os.exists(chats) && !os.is_dir(chats) do return fail("Chats needs a folder"), false
+		if chats == fmt.tprintf("%s/chats", path) do chats = ""
+		else do chats = real_path(chats)
+	}
 	if path != "" {
 		if c.create do os.make_directory_all(path)
 		// a saved main folder on a drive that is not there stays set
 		if !os.is_dir(path) && caller.kind != .Internal do return fail("no such folder"), false
 	}
 	before := strings.clone(chats_cwd(), context.temp_allocator)
+	if chats != state.settings.folders[.Chats] {
+		delete(state.settings.folders[.Chats])
+		state.settings.folders[.Chats] = strings.clone(chats)
+		changed = true
+	}
 	if path != state.settings.home_dir {
 		if old := state.settings.home_dir; old != "" {
 			delete(state.home_dir_prev)
@@ -239,6 +258,7 @@ home_dir_apply :: proc(c: Set_Home_Dir, caller: Caller) -> (r: Result, changed: 
 
 folders_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 	if c, ok := cmd.(Set_Home_Dir); ok && c.setup {
+		if c.setup_chats != "" && harness_run_holds_sheet() do return fail("an install is running"), false
 		r, changed = home_dir_apply(c, caller)
 		if !r.ok {
 			window_setup_sheet(.Failed, r.error)

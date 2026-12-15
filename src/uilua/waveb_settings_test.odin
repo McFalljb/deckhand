@@ -57,7 +57,7 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			{"id":"pi-subagents","name":"pi-subagents","kind":"third_party","harness":"pi","state":"needs_harness","detail":"Needs pi first"},
 			{"id":"claude","name":"Claude Code","kind":"harness","harness":"claude","state":"missing","detail":"Not installed","action":"install","command":"example installer","runnable":true},
 			{"id":"agy","name":"Antigravity tabs","kind":"harness","harness":"agy","state":"missing","detail":"Failed: invalid signature","offer":"Install agy…"}]}}`))
-		assert(host_set_view(&h, "settings", `{"claude_accounts":[{"id":"Work","name":"Work"},{"id":"Home","name":"Home","is_default":true}],"items":[{"id":"pi_status","section":"agents","label":"pi","kind":"status"},{"id":"agy_status","section":"agents","label":"Antigravity","kind":"status"}],"harnesses":[{"id":"pi","installed":true},{"id":"agy","installed":false}]}`))
+		assert(host_set_view(&h, "settings", `{"agy_accounts":[{"id":"Shared","name":"Shared","can_remove":true}],"codex_accounts":[{"id":"Studio","name":"Studio"}],"claude_accounts":[{"id":"Work","name":"Work"},{"id":"Home","name":"Home","is_default":true}],"items":[{"id":"pi_status","section":"agents","label":"pi","kind":"status"},{"id":"agy_status","section":"agents","label":"Antigravity","kind":"status"}],"harnesses":[{"id":"pi","installed":true},{"id":"agy","installed":false}]}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
@@ -94,6 +94,18 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			approval := waveb_find(tr, "approvals/approve:7")
 			testing.expect(t, tr.nodes[approval].native == .Approval && waveb_find(tr, "approval/approvals") != 0, "native approval above the setup modal")
 		} else {
+			if p == PROFILE_DESKTOP {
+				testing.expect(t, waveb_find(tr, "steps/accounts") != 0 && waveb_find(tr, "steps/chats") != 0, "web desktop shows setup steps")
+				testing.expect(t, waveb_find(tr, "agents/status:pi") != 0 && .Disabled in tr.nodes[waveb_find(tr, "buttons/finish")].flags, "browser shows agent availability but cannot finish locally")
+				if waveb_find(tr, "steps/accounts") != 0 {
+					waveb_fire(t, &h, p, "steps/accounts")
+					testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "actions/default")].flags)
+					waveb_fire(t, &h, p, "name/label", "change", `{"value":"Team"}`)
+					waveb_fire(t, &h, p, "name/rename", "press", "", `"action":"rename_claude_account"`, `"label":"Team"`)
+					waveb_fire(t, &h, p, "actions/remove")
+					waveb_fire(t, &h, p, "actions/remove", "press", "", `"action":"remove_antigravity_account"`, `"account":"Shared"`)
+				}
+			}
 			for key in ([]string{"expand:pi", "copy:pi", "refresh"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 		}
 		h.view_rev += 1
@@ -113,7 +125,20 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			testing.expect(t, waveb_find(tr, "control:agy_status/install") == 0, "never infer an offer from missing alone")
 		} else {
 			testing.expect_value(t, waveb_find(tr, "control:agy_status/install"), 0)
-			testing.expect_value(t, waveb_find(tr, "harness-summary/checklist"), 0)
+			if p == PROFILE_COMPACT do testing.expect_value(t, waveb_find(tr, "harness-summary/checklist"), 0)
+			else do waveb_fire(t, &h, p, "harness-summary/checklist", "press", "", `"action":"setup_sheet"`, `"open":true`)
+		}
+		if platform == "macos" {
+			assert(host_set_view(&h, "status", `{"focus_widget":"setup"}`))
+			assert(host_set_view(&h, "window", `{"setup":{"serial":1,"home_dir":"~/Old"},"last_result":{"seq":2,"command":"setup_pick","data":{"field":"main","path":"~/Draft"}}}`))
+			host_update(&h)
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "/folder")].text), "~/Draft")
+			assert(host_set_view(&h, "status", `{}`))
+			host_update(&h)
+			assert(host_set_view(&h, "status", `{"focus_widget":"setup"}`))
+			assert(host_set_view(&h, "window", `{"setup":{"serial":3,"home_dir":"~/Old"},"last_result":{"seq":2,"command":"setup_pick","data":{"field":"main","path":"~/Draft"}}}`))
+			host_update(&h)
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "/folder")].text), "~/Old")
 		}
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}

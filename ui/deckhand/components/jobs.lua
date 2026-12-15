@@ -7,10 +7,8 @@
 -- The kill switch pauses every job (jobs_pause) and resumes them (jobs_resume): neither takes an
 -- `on`. Each job: Run now, Stop, Enable or Disable, Delete (the core asks first), Reassign owner
 -- (job_owner_reassign: only its owner moves; its folder, id and every run's run_dir stay), its
--- run history and the running run's log. New job and Edit write the note (job_create, job_save is
--- the native sheet's: Edit opens the note itself).
---
--- Compact: the same controls with a narrower modal and wrapping actions.
+-- run history and the running run's log. The local sheet edits whole notes; a browser
+-- can create a simple prompt or inspect listed metadata. Compact manages existing jobs.
 
 local function N(ctor, props, ...)
 	for i = 1, select("#", ...) do
@@ -111,7 +109,7 @@ local function reassign(p, j)
 end
 
 -- the run history (the note's run lines, newest first) and the running run's log
-local function history(p, j, web)
+local function history(p, j, compact)
 	local lines = {}
 	for i, l in ipairs(j.history or {}) do
 		lines[#lines + 1] = ui.text{key = "run:" .. i, l, tone = i == 1 and "default" or "secondary", wrap = true}
@@ -125,12 +123,13 @@ local function history(p, j, web)
 		r and N(ui.column, {key = "log", gap = 2, role = "log", label = "Log"},
 			ui.text{key = "title", "Running " .. r.id .. " · " .. duration(r.duration) .. " · " .. (r.turns or 0) .. " turns", weight = "medium"},
 			ui.text{key = "tail", (r.log_tail or "") ~= "" and r.log_tail or "No output yet", tone = "secondary", wrap = true}),
-		(j.last_run or "") ~= "" and not web and ui.button{key = "report", label = "Open last report",
+		(j.last_run or "") ~= "" and not compact and ui.button{key = "report", label = "Open last report",
 			on_press = deck.act("job_open", {job = j.id, what = "report"})})
 end
 
 local function edit_form(j, web)
-	if web then return ui.text{key = "edit_hint", "Edit this job on your Mac", tone = "muted", wrap = true} end
+	if web then return ui.button{key = "edit_form", label = "View job…", h = 27, fg = "hi",
+		on_press = ui.intent("view_job", {id = j.id})} end
 	return ui.button{key = "edit_form", label = "Edit job…", h = 27, fg = "hi", on_press = {kind = "native", action = "job_form_load", args = {job = j.id}}}
 end
 
@@ -180,12 +179,12 @@ local function job_row(p, st, j, web, group, compact, selected)
 			detail and j.paused and ui.button{h = 26, pad = {0, 7}, key = "resume", label = "Resume", on_press = deck.act("jobs_resume", {job = j.id})},
 			detail and not j.paused and ui.button{h = 26, pad = {0, 7}, key = "pause_one", label = "Pause", on_press = deck.act("jobs_pause", {job = j.id})},
 			detail and ui.toggle{h = 26, key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
-			detail and edit_form(j, web),
-			detail and not web and ui.button{h = 26, pad = {0, 7}, key = "edit", label = "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})},
+			detail and not compact and edit_form(j, web),
+			detail and not compact and ui.button{h = 26, pad = {0, 7}, key = "edit", label = web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})},
 			ui.button{h = 26, pad = {0, 7}, key = "owner", label = detail and "Reassign owner" or "Owner…", tone = "muted", on_press = ui.intent("reassign", {id = j.id, group = group})},
 			ui.button{h = 26, pad = {0, 7}, key = "delete", label = "Delete", tone = detail and "error" or "muted", disabled = running, on_press = deck.act("job_delete", {job = j.id})}),
 		st.reassign == j.id and reassign(p, j),
-		open and history(p, j, web))
+		open and history(p, j, compact))
 end
 
 -- The cross-workspace page keeps selection next to the list. Its actions use the
@@ -218,7 +217,7 @@ local function inspector(p, st, j, group)
 				ui.button{key = "pause", label = j.paused and "Resume" or "Pause", on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id})}),
 			edit_form(j, p.web),
 			ui.tabs{key = "detail", label = "Job details", h = 34, w = "100%", pad = 3, bg = "bg", table.unpack(tabs)},
-			st.detail == "Runs" and history(p, j, p.web),
+			st.detail == "Runs" and history(p, j, false),
 			st.detail ~= "Runs" and ui.text{key = "prompt", (j.prompt or "") ~= "" and j.prompt or "No prompt available", wrap = true, tone = "secondary"},
 			not note and (j.progress or "") ~= "" and ui.text{key = "progress", j.progress, wrap = true, fg = "hi"},
 			not note and (j.last_headline or "") ~= "" and ui.text{key = "headline", j.last_headline, wrap = true},
@@ -226,7 +225,7 @@ local function inspector(p, st, j, group)
 			(j.paused_why or "") ~= "" and ui.text{key = "why", j.paused_why, tone = "waiting", wrap = true},
 			note and (j.model or "") ~= "" and ui.text{key = "model", j.model, wrap = true},
 			note and (j.timeout or 0) > 0 and ui.text{key = "timeout", "Timeout: " .. duration(j.timeout)},
-			note and not p.web and ui.button{key = "edit", label = "Edit note →", fg = "hi", on_press = deck.act("job_open", {job = j.id, what = "note"})},
+			note and ui.button{key = "edit", label = p.web and "Open note →" or "Edit note →", fg = "hi", on_press = deck.act("job_open", {job = j.id, what = "note"})},
 			note and ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
 			note and ui.button{key = "reassign_owner", label = "Reassign owner…", on_press = ui.intent("reassign", {id = j.id, group = group})},
 			note and st.reassign == j.id and reassign(p, j),
@@ -282,7 +281,8 @@ local function body(p, st, compact)
 					ui.text{key = "waiting", waiting .. " need you", fg = "warm", weight = "medium"},
 					scope == "all" and st.query == "" and p.other_machines > 0 and ui.text{key = "remote", p.other_machines .. " on other machines", tone = "muted"} or false}},
 			ui.spacer{key = "cta_space", grow = 1},
-			ui.use("deckhand.job_sheet", {key = "sheet"})},
+			ui.use("deckhand.job_sheet", {key = "sheet"}),
+			st.view_job and ui.use("deckhand.job_sheet", {key = st.view_job}) or false},
 		ui.field{key = "search", h = 33, bg = "bg_field", border = "line", value = st.query,
 			placeholder = "Filter by job, owner, host or folder", on_change = ui.intent("search")},
 		#rows == 0 and ui.text{key = "empty", st.query ~= "" and "No matching jobs" or (scope == "project" and "No jobs belong to this workspace" or "No jobs yet"), tone = "muted"},
@@ -320,6 +320,11 @@ return ui.component{
 	render = function(p, st, ctx) return body(p, st, false) end,
 	compact = function(p, st, ctx) return body(p, st, true) end,
 	intents = {
+		view_job = function(st, a)
+			st.view_seq = (st.view_seq or 0) + 1
+			st.view_job = "view:" .. a.id .. ":" .. st.view_seq
+			deck.actions.dispatch(deck.act("job_runs", {job = a.id, limit = 30}))
+		end,
 		scope = function(st, a) st.scope, st.open, st.reassign = a.scope, "", "" end,
 		search = function(st, a) st.query = a.value or "" end,
 		filter = function(st, a) st.filter, st.open, st.reassign, st.detail = a.scope, "", "", "Overview" end,

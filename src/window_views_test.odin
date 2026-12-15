@@ -96,3 +96,27 @@ window_views_not_for_another_machine :: proc(t: ^testing.T) {
 	testing.expect(t, browser_of(id) == nil, "no browser for another machine's tab")
 	testing.expect(t, editor_of(id + 1) == nil, "no editor for another machine's tab")
 }
+
+@(test)
+window_views_job_sheet :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	_, dir := wv_reset()
+	defer os.remove_all(dir)
+	old, prev := ui_bridge_live, state.settings.home_dir
+	defer ui_bridge_live, state.settings.home_dir = old, prev
+	state.settings.home_dir = core.fs_real(dir)
+	b: UI_Host_Bridge
+	b.cfg.platform = "macos"
+	b.pending = make([dynamic]UI_Bridge_Event)
+	defer delete(b.pending)
+	defer delete(b.result_json)
+	ui_bridge_live = &b
+	cmd := core.Job_Sheet{open = true, for_project = "atlas"}
+	for from in ([]core.Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}}) {
+		testing.expect(t, !core.run_command(cmd, from).ok && b.result_json == "", "nonlocal caller cannot open the local sheet")
+	}
+	r := core.run_command(cmd, {kind = .UI})
+	testing.expectf(t, r.ok && r.data == "" && state.layout.left_tab == .Jobs, "local job_sheet opens Jobs: %s", r.error)
+	testing.expect(t, strings.contains(b.result_json, `"command":"job_form_new"`) && strings.contains(b.result_json, `"for_project":"atlas"`))
+	testing.expect(t, core.run_command(core.Job_Sheet{}, {kind = .UI}).ok && strings.contains(b.result_json, `"command":"job_form_close"`))
+}

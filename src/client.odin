@@ -414,6 +414,7 @@ client_facts :: proc() {
 	if client_separate() do f.case_reject_ns = core.atlas_case_rejected_through()
 	f.hidden = app_is_hidden() || window_minimised() || window_occluded() // nobody sees it: usage is not read (core usage.odin)
 	client.hidden = f.hidden
+	f.job_sheet_open = job_sheet_modal()
 	f.usage_visible = !f.hidden && state.focus_widget == "usage" // deckhand.usage open (ui/deckhand/root.lua)
 	f.fps, f.scale = platform_display()
 	f.frames_service, f.frames_device = frames_service()

@@ -112,7 +112,8 @@ For a native editor page, `ui.dialog{replace_parent = true}` takes the place of 
 bundled modal without discarding that page's state. `ui.field{wrap = true, code = true}` uses
 monospaced source with a line-number gutter. `ui.button{save_key = true}` accepts ⌘S in the
 topmost bundled modal. A visible bundled `ui.button` can set `shortcut` to `f2` or
-`cmd+backspace` for an Explorer action, `cmd+z` for a focused undo button, or `j` / `k` for the Changes viewer.
+`cmd+backspace` for an Explorer action, `cmd+z` for a focused undo button, `j` / `k` for the
+Changes viewer, or `a` / `d` / `x` for Approve / Dismiss / Not now on a reviewed Inbox card.
 On a focused, enabled bundled `ui.button` that declares both `on_press` and `on_select`,
 Space sends `on_select`; click and Enter still send `on_press`. A negative `focus_order` skips an
 auxiliary control during focus-group arrow navigation without disabling clicks or Tab.

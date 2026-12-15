@@ -659,6 +659,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     hasFlag(n, "wrap") ? "uit-wrap" : "",
     selected ? "uit-sel" : "",
     disabled ? "uit-dis" : "",
+    trusted && !disabled && n.kind === "button" && n.focus.shortcut && n.events[0] ? `uit-shortcut-${n.focus.shortcut}` : "",
     trusted ? "" : "uit-from-mod",
     guard ? "uit-guard" : "",
   ].filter(Boolean).join(" ");
@@ -872,6 +873,21 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
 }
 
 // The whole tree, its theme as custom properties on the root element.
+// The button must be mounted, trusted and enabled. Reuse its normal press so
+// the browser retains its own authority. Indices follow uiir.SHORTCUT_NAMES.
+function inboxKey(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+  const index = e.key === "a" ? 6 : e.key === "d" ? 7 : e.key === "x" ? 8 : 0;
+  if (!index || (e.target as Element).closest('input,textarea,select,[contenteditable="true"],.uit-k-surface')) return;
+  const root = e.currentTarget as HTMLElement;
+  if (root.querySelector(".uit-k-dialog") || root.querySelector(".uit-k-menu")) return;
+  const button = root.querySelector<HTMLButtonElement>(`.uit-shortcut-${index}`);
+  if (!button) return;
+  e.preventDefault();
+  e.stopPropagation();
+  button.click();
+}
+
 export function UiTreeView(props: RenderEnv & { class?: string }) {
   const box = useRef<{ current: RenderEnv }>({ current: props });
   box.current.current = props;
@@ -879,7 +895,7 @@ export function UiTreeView(props: RenderEnv & { class?: string }) {
   const root = t.root ? t.nodes.get(t.root) : undefined;
   return (
     <UiEnv.Provider value={box.current}>
-      <div class={"uit-root uit-p-" + t.profile + (props.class ? " " + props.class : "")} data-gen={t.gen} style={themeVars(t.theme)}>
+      <div onKeyDown={t.profile === "desktop" ? inboxKey : undefined} class={"uit-root uit-p-" + t.profile + (props.class ? " " + props.class : "")} data-gen={t.gen} style={themeVars(t.theme)}>
         {root ? <NodeView node={root} parentDir={null} /> : null}
       </div>
     </UiEnv.Provider>

@@ -458,6 +458,7 @@ ui_do :: proc(cmd: core.Command) {
 window_only_quit :: proc(cmd: core.Command) -> bool {
 	q, is := cmd.(core.Quit)
 	if !is || q.confirm != "" do return false
+	if job_sheet_holds_quit() do return true
 	if quit_route(q.stop_sessions ? .Stop_All : .Menu, client_separate(), app_closing()) != .Close_Window do return false
 	app_request_quit()
 	return true
@@ -1002,6 +1003,11 @@ event :: proc(e: ^sapp.Event) {
 		}
 		if kt != nil do term_focus(kt, false)
 	case .QUIT_REQUESTED:
+		if !app_closing() && job_sheet_holds_quit() {
+			app.close_asked = {}
+			sapp.cancel_quit()
+			return
+		}
 		// a separate core: the window closes, the core and its sessions run on (quit_route)
 		if client_separate() {
 			app.close_asked = {}

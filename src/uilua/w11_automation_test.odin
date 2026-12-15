@@ -201,7 +201,7 @@ w11_effects_known :: proc(t: ^testing.T, h: ^Host, cmds: map[string][]string) ->
 		rest := e.json[j + len(`"action":"`):]
 		action := rest[:strings.index_byte(rest, '"')]
 		if action == "set_focus" do continue // a window action
-		if action == "job_schedule" || action == "job_form_save" {
+		if action == "job_schedule" || action == "job_form_validate" || action == "job_form_save" {
 			testing.expectf(t, strings.contains(e.json, `"kind":"native"`), "local form operation: %s", e.json)
 			n += 1
 			continue

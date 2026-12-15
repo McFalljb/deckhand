@@ -272,7 +272,7 @@ local function header(p)
 	}
 end
 
-local function job_details(p)
+local function job_details(p, compact)
 	local j = p.job
 	if not j then return ui.text{key = "none", "No jobs yet", tone = "muted"} end
 	local args = {job = j.id}
@@ -295,13 +295,14 @@ local function job_details(p)
 			j.paused and ui.button{key = "resume", label = "Resume", on_press = deck.act("jobs_resume", args)}
 				or ui.button{key = "pause", label = "Pause", on_press = deck.act("jobs_pause", args)}},
 		ui.row{key = "manage", gap = 5, wrap = true,
-			p.web and ui.text{key = "edit_hint", "Edit this job on your Mac", tone = "muted", wrap = true} or
+			compact and ui.text{key = "edit_hint", "Edit jobs on desktop", tone = "muted", wrap = true} or
+				p.web and ui.button{key = "edit_form", label = "View job…", fg = "hi", on_press = ui.intent("view_job", {id = j.id})} or
 				ui.button{key = "edit_form", label = "Edit job…", fg = "hi", on_press = {kind = "native", action = "job_form_load", args = args}},
-			not p.web and ui.button{key = "edit", label = "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
+			not compact and ui.button{key = "edit", label = p.web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
 			ui.button{key = "delete", label = "Delete", tone = "error", disabled = j.running, on_press = deck.act("job_delete", args)}},
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"} or false,
 		(j.last_headline or "") ~= "" and ui.text{key = "last", j.last_headline, wrap = true} or false,
-		(j.last_run or "") ~= "" and not p.web and ui.button{key = "report", label = "Last report →", fg = "hi", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
+		(j.last_run or "") ~= "" and not compact and ui.button{key = "report", label = "Last report →", fg = "hi", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,
 	}
 end
 
@@ -350,7 +351,9 @@ local function workspace_details(p)
 end
 
 local function sections(p, st, s, counts, compact)
-	if p.mode == "jobs" then return {job_details(p)} end
+	if p.mode == "jobs" then
+		return {job_details(p, compact), st.view_job and ui.use("deckhand.job_sheet", {key = st.view_job}) or false}
+	end
 	if p.mode == "files" or p.mode == "tools" then return {workspace_details(p)} end
 	local request = p.answer and p.answer ~= st.seen_answer and p.answer
 	if not request and st.section ~= "" and st.session == p.session and s[st.section] then
@@ -469,7 +472,7 @@ end
 return ui.component{
 	id = "deckhand.inspector",
 	slot = "workspace.inspector",
-	state = {schema = 1, defaults = {folded = {}, drafts = {}, section = "", row = "", session = 0, size = "collapsed"}},
+	state = {schema = 1, defaults = {folded = {}, drafts = {}, section = "", row = "", session = 0, size = "collapsed"}, persist = {"seen_answer"}},
 	select = pick,
 	render = function(p, st, ctx)
 		local s, counts = gather(p, st)
@@ -510,6 +513,11 @@ return ui.component{
 		}
 	end,
 	intents = {
+		view_job = function(st, a)
+			st.view_seq = (st.view_seq or 0) + 1
+			st.view_job = "view:" .. a.id .. ":" .. st.view_seq
+			deck.actions.dispatch(deck.act("job_runs", {job = a.id, limit = 30}))
+		end,
 		completed = function(st, a) st.completed = st.completed ~= a.session and a.session or nil end,
 		fold = function(st, a)
 			if a.request then st.seen_answer, st.section = a.request, "" end

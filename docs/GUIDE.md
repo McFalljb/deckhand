@@ -179,7 +179,8 @@ window. It shows:
   that has a `sessions/` folder. Those two files are the only ones it reads. pi's and Claude
   Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
   are never offered. A `PI_KIT_NOTES_DIR` set in your environment or login profile that names a
-  folder is offered first. With nothing found it offers `~/Deckhand`. Type any other path
+  folder is offered first. With nothing found it offers `~/Deckhand`, or `~/pi-desk` if only
+  the older folder exists. Type any other path
   (`~/…` or `/…`) or click **Choose…** for the Mac folder picker (Choose the main folder…).
   **Pick…** lists other eligible suggestions when available.
 - **Chats**: choose a separate folder (**Choose…**: Choose the chats folder…) or leave it blank
@@ -188,10 +189,11 @@ window. It shows:
   default or remove it from Deckhand. These account changes apply immediately, even if you
   later skip the folder choices. Adding a folder does not sign in.
 - **Layout**: check the proposed folders before finishing. Use the tabs to revisit a step.
-  Setup is local to the Mac, not a paired browser.
+  Desktop browsers show the four steps and let you rename or remove listed accounts.
+  Choose folders, add accounts and set defaults on the Mac named in the dialog.
 
-**Finish** (or Enter in the main field) applies the Chats choice, then sets the main folder,
-makes its missing folders (empty; nothing already there is moved) and closes the dialog.
+**Finish** (or Enter in the main field) checks both folders before changing either, makes
+missing standard folders (empty; nothing already there is moved) and closes the dialog.
 If a folder cannot be used, a notice says why. **Skip** (or Esc) closes it for good: jobs stay off, and
 the Jobs tab and Atlas offer **Set up Deckhand…**. Reopen it any time from Settings › Deckhand
 (**Set up Deckhand…**), the palette or the menu bar (Deckhand → Set up Deckhand…). Chats go to
@@ -1046,16 +1048,15 @@ top of the session's right panels (and as previews on Deck cards); answering sta
 macOS window:
 
 - **Answering:** press **⌘K**, choose **Answer open action item** and press Return to open the
-  first open question (otherwise a queued answer), or click **Answer →** in the Inspector.
+  first open question, or click **Answer →** in the Inspector. The palette action is unavailable
+  if no question is open. To revise a queued response, click **Edit answer** in the Inspector.
   The overlay shows the asking tab/session, title, framed Markdown
   context (rendered strictly as data), optional fallback plan ("Agent's plan if you don't answer"),
   choices, and multi-line answer box (capped at 4,096 bytes). Clicking outside the card does
   nothing.
-- **Drafts and edited questions:** closing with **Esc**, **×**, or **Cancel** keeps a draft of your
-  choices and typed text in memory until you submit or the item disappears. If the agent edits an
-  open question while you have it open (or while a draft is saved), Deckhand clears any stale
-  option ticks, keeps your typed text, and shows *"The agent changed this question. Review it and
-  answer again."*
+- **Drafts and edited questions:** **Esc**, **×**, or **Cancel** discards unsent edits; a
+  previously queued answer stays queued. If the agent changes a question, review the current
+  choices before answering again.
 - **Keyboard controls:** press **1**–**9** to pick or toggle the first nine choices while the
   answer box is not focused (options 10–12 have no digit shortcut), **↑** / **↓** to move through
   choices and **Space** or **Return** to pick/toggle the highlighted choice, **Tab** / **⇧Tab** to
@@ -3349,7 +3350,7 @@ One four-step loop governs everything:
 
 1. **Watch (local only):** While you work in pi (including nested subagent runs), Claude Code, and Codex, Deckhand indexes transcripts locally (SQLite schema v12) for search and records per-role subagent telemetry (`agent_role`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cost_usd`, `duration_ms`, `outcome`), directly observable error streaks, subagent `retry_loop` and `high_compaction` problems (clustered separately from parent sessions so subagent patterns stay isolated), and normalized tool-call telemetry with zero extra model calls (benign no-match exits from search tools like `rg` or `grep` are not counted as errors, and `claude-bridge` mirror calls are deduplicated at read time without hiding Claude conversations from search).
 2. **Suggest:** Deckhand tracks recurring friction locally—from detected error/retry streaks, recurring user corrections, skill friction, and agent-reported papercuts—and lets you investigate problems on demand with your chosen Atlas learning model (or optional `investigator_model` override) to stage a `fix_brief` (or conclude `nothing_to_do`). Deckhand also checks your local history for repeated error or retry streaks and proposes typed runtime policies (`policy`) when the same pattern recurs, while agent-requested Settings edits under Strict or Balanced safety dials stage as `customization` proposals in **Atlas → Inbox** (never auto-applied without your approval).
-3. **You decide:** Active suggestions (`fix_brief`, `policy`, and `customization`) wait in **Atlas → Inbox** as calm, plain-English cards showing why the suggestion came up, how many sessions it appeared in, and what happens if you approve or turn it on (with inline warnings for conflicts, duplicates, or locks); any persisted retired legacy proposals appear as dismiss-only `(retired)` cards. Choose **Approve** / **Turn on** (`A`), **Dismiss** (`D`, clears and remembers in **Activity & Audit → Dismissed** so it is not re-suggested), or **Not now** (`X` or `Shift+D`, clears the card once without remembering it). Press `Enter` on a `policy` or `customization` card to expand its exact preview details and (for scoped policies) **Where** controls. Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac.
+3. **You decide:** Active suggestions (`fix_brief`, `policy`, and `customization`) wait in **Atlas → Inbox** as calm, plain-English cards showing why the suggestion came up, how many sessions it appeared in, and what happens if you approve or turn it on (with inline warnings for conflicts, duplicates, or locks); any persisted retired legacy proposals appear as dismiss-only `(retired)` cards. Choose **Approve** / **Turn on** (`A`), **Dismiss** (`D`, clears and remembers in **Activity & Audit → Dismissed** so it is not re-suggested), or **Not now** (`X`, clears the card once without remembering it). Press `Enter` on a `policy` or `customization` card to expand its exact preview details and (for scoped policies) **Where** controls. Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac. The A/D/X shortcuts apply to the card opened with **Review change**, not while typing or composing text. In a paired browser, review the change here and decide on the Mac named on the card.
 4. **Keep checking:** Every approved change has one-click **Undo** in **Activity & Audit**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and a >30% 7-day undo rate automatically pauses learning (and >30% undo rate pauses mods).
 
 **What stays local vs. what leaves your machine:**
@@ -3376,7 +3377,7 @@ One four-step loop governs everything:
 **Day-in-the-life walkthroughs:**
 1. *Recurring friction to Fix brief:* A Deckhand or repository problem keeps coming up across sessions. Deckhand tracks it as a Case in **Atlas → Cases** (or a Finding there); run **Investigate** on demand to stage a **Fix brief** card in **Atlas → Inbox** with verified session citations and a suggested fix. Open a pre-filled **Fix Session** (never auto-submitted) to apply the fix, then press `A` (**Approve**) once it is fixed so Deckhand verifies it over the next 7–14 days. For user-managed repository or harness instructions, edit them directly in **Settings → Instructions** (or approve an agent-requested **Customization** card in **Inbox**).
 2. *Model-specific retry loop (suggested from pi sessions):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy** card, scoped to pi, shows how the rule would have behaved on your past sessions once you have 20+ recent matching pi sessions (below 20, it says `"Not enough recent matching pi sessions to check yet"`), lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice. Atlas looks for these loops, and checks a rule against past sessions, in pi sessions only.
-3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Dismiss**) to clear it and remember the dismissal — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **Activity & Audit → Dismissed Suggestions**. Just want to clear a card for now without remembering it? Press `X` or `Shift+D` (**Not now**). Changed your mind after turning something on? Click **Undo** in **Activity & Audit → Change Log** (or on the policy card itself).
+3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Dismiss**) to clear it and remember the dismissal — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **Activity & Audit → Dismissed Suggestions**. Just want to clear a card for now without remembering it? Press `X` (**Not now**). Changed your mind after turning something on? Click **Undo** in **Activity & Audit → Change Log** (or on the policy card itself).
 
 **Unified Cases, hardened papercuts, and reversible mutes:**
 - Deckhand tracks recurring friction, papercuts, regressions, and hygiene work in one unified Case store (`<data_dir>/metrics/atlas-cases.json`), ranked strictly by `(severity_tier, friction_minutes)` without distorting friction scores (`atlas_cases_list`, read-only fenced `atlas_case_get`, `atlas_case_resolve`).
@@ -3407,13 +3408,13 @@ The single place Deckhand asks for your approval: active staged suggestions (**F
 - its title, then its cause or why, then what it would change: a fix brief's **Suggested fix (from the investigation, not verified):**, a runtime policy's vetted nudge and scope, a customization's target and diff, or a retired notice for persisted legacy cards;
 - **Evidence:** chips (`sess_8879d3a3#14`) for the sessions it cites. Clicking one opens an **Evidence** panel under the card with that turn and two turns either side (**Turn 14 · cited**), read from Deckhand's local search index on this Mac, redacted and never showing a file path. **Show more** reads the next turns; **Close**, `Esc` or clicking the chip again closes it. Only one panel is open at a time. If the session is not in the index, or belongs to a project or account this window cannot read, the panel says so;
 - `Watching: <counter> (baseline …)`: what verification measures after you approve it;
-- a line saying what each button does, then the buttons: **Turn on** or **Approve** (`A`, omitted on retired legacy cards), **Dismiss** (`D`, never suggest it again; restore it in **Activity & Audit → Dismissed**) and **Not now** (`X` or `Shift+D`, hide it; it may come back).
+- a line saying what each button does, then the buttons: **Turn on** or **Approve** (`A`, omitted on retired legacy cards), **Dismiss** (`D`, never suggest it again; restore it in **Activity & Audit → Dismissed**) and **Not now** (`X`, hide it; it may come back).
 
 Approving says what actually happened once the core replies:
 - a **Fix brief**: the card says how to fix it (a pre-filled Fix Session, opened from its Case in **Cases**, when Deckhand stamped the report itself) and "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it". Nothing is changed, so there is no Undo;
-- a persisted legacy card (**Memory note**, **Skill**, **Subagent profile**, **Skill patch**, **Rule**, **Triggered lesson**, **Hygiene cleanup**, **AGENTS.md promotion**) left on disk from an earlier version: legacy learning proposal types were retired in Loop v4, so the card shows a retired notice without an approve button — press `D` (**Dismiss**) or `X` (**Not now**) to clear it.
+- a persisted legacy card (**Memory note**, **Skill**, **Subagent profile**, **Skill patch**, **Rule**, **Triggered lesson**, **Hygiene cleanup**, **AGENTS.md promotion**) left on disk from an earlier version: legacy learning proposal types were retired in Loop v4, so the card shows a retired notice without an approve button. Click **Dismiss** to clear it.
 
-Long queues render the first 40 cards at a time with a **Show more (N remaining)** button so frame rates stay smooth. Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle details (file/diff, **Where** controls), `A` to approve, `D` to **Dismiss** (`remember: true`), and `X` or `Shift+D` for **Not now** (`remember: false`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off; with learning on it says **Nothing needs you**, plus the fixes being verified when there are any (`Nothing needs you · 2 fixes being verified (5d left)`, each listed with its days left or **awaiting next sync**), and nothing else. If the overview or the suggestion list failed to load, it shows that error instead of **Nothing needs you**. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
+Long queues render the first 40 cards at a time with a **Show more (N remaining)** button so frame rates stay smooth. Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle details (file/diff, **Where** controls), `A` to approve, `D` to **Dismiss** (`remember: true`), and `X` for **Not now** (`remember: false`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off; with learning on it says **Nothing needs you**, plus the fixes being verified when there are any (`Nothing needs you · 2 fixes being verified (5d left)`, each listed with its days left or **awaiting next sync**), and nothing else. If the overview or the suggestion list failed to load, it shows that error instead of **Nothing needs you**. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
 
 #### Memory tab
 **What Atlas knows** browses every memory entry with `USER.md` / `MEMORY.md` capacity meters (side by side, stacked when narrow) and a detail dock under the list that grows with the entry and scrolls when it is long. **+ Remember** opens an inline drawer to add a note (`memory_write` `op = "add"`) with **Target** (User, Long-term or Recall), **Kind** (Fact, Preference, Lesson, Project), an optional **Project** and **Why**; **Save** shows **Saving…**, keeps your text if the core refuses, and reports the result only when the core replies. **Edit** in the detail dock edits the selected entry's text (and an optional why) in place and saves with `op = "update"` against the version you opened (if the entry changed meanwhile, the save is refused and your edit stays so you can retry).
@@ -3623,14 +3624,19 @@ report**, **Open run folder** and **Delete…**.
 ### The job sheet
 
 On the Mac, **New job** (including from **⌘K**) opens the job form directly. To change a job,
-choose **Edit job…** in its row or details. In a paired browser you can create a simple prompt
-job, but editing the full note and its run folder requires your Mac.
+choose **Edit job…** in its row or details. In a paired desktop browser, create a single-prompt
+job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
+complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
+and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
 
 - **Name**; **Belongs to** (a project, Atlas, Chats or Standalone); **Runs in** (the run folder,
-  which defaults to the owner's folder). Select an owner before overriding the folder.
+  which defaults to the owner's folder). Select an owner before overriding the folder for a new
+  job. Changing an existing job's owner leaves its run folder alone.
 - **Schedule**: use a preset or type a cron line, `every 30m` or `at 2026-11-03 09:00`.
+  **Every N hours** takes a count. **Daily** and **Weekdays** take a time (`HH:MM`).
   Changing the field shows the next run or explains the error.
-- **Model**: pick a configured model or type `provider/model`, then choose **Thinking**.
+- **Model**: type part of the name to filter configured models, or enter `provider/model`
+  and choose **Use custom**. Then choose **Thinking**.
   Leave it blank for pi's default.
 - **Steps** (below), **Access** (read or full) and **Notify** (always, attention or never).
 - **Advanced**: Enabled (when editing; a new job is always enabled), active hours, max cost,
@@ -3643,7 +3649,8 @@ job, but editing the full note and its run folder requires your Mac.
   - **Max sessions** (`max_sessions`, 1 to 20, default 5) and **Handoff model** (`handoff_model`:
     pick a model, type a custom ID or leave it blank for pi's default).
 
-  Preview or save to check the note. The parser reports errors such as:
+  The form checks your changes as you type and shows each step’s available placeholders.
+  The parser reports errors such as:
   a `## Handoff` with neither a script nor a prompt, a handoff and a prompt with `access: read`
   (the agent could not write its items), `max_sessions` past 20, a misspelled model.
 - **Steps** lists the job's [steps](#steps) in the order they run, one card each: its number and
@@ -3654,9 +3661,10 @@ job, but editing the full note and its run folder requires your Mac.
   **Handoff**'s text. Use **+ Script**, **+ Prompt**, **+ Follow-up** and
   **+ Handoff** to add steps. A new job starts with one Prompt. Keep a Handoff last.
   A script and prompt without names run script first; name a step to run them in another order.
-- **Preview note** checks the fields and shows the Markdown that the form generates. For an
-  existing job, **Edit note** in the job details opens the full note in an editor tab instead.
-  The **Runs** tab in All jobs shows run history.
+- **Preview note** checks the fields and shows the Markdown that the form generates.
+  **Edit as note** lets you edit that Markdown. **Back to form** keeps those changes.
+  For an existing job, **Open in Editor** opens the saved note in an editor tab instead.
+  **Run history** shows the latest runs without leaving the form.
 - **Create** writes the job's note (`enabled: true`); **Save** rewrites only the settings the
   form shows, the title and the steps, and of those only what you changed (other settings, such
   as `run_agent`, any text of yours outside the steps, and `## Recent runs` stay as they are, in
@@ -3675,9 +3683,10 @@ job, but editing the full note and its run folder requires your Mac.
   both a `## Script` and a `## Check` (the form could not tell which one you mean), a
   `## Recent runs` between two steps, or more than 12 steps. A `summary:` of its own stays too;
   one that was the title follows the name. When a run or another editor changed the note while the sheet was open, Save is refused:
-  the sheet keeps your draft and says why. Copy any changes you want to keep before closing
-  and reopening the form to see the latest revision. **Cancel** (Esc) discards the draft.
-  **⌘S** creates or saves the job.
+  the sheet keeps your draft and says why. Copy any changes you want to keep before choosing
+  **Reload** to read the latest revision. **Cancel** (Esc), **Reload** and **Open in Editor**
+  ask before discarding edits. Save or discard changes before quitting. **⌘S** creates or saves
+  the job.
 
 ### A job is a note
 
@@ -5059,11 +5068,12 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Refresh settings files |  | read the settings files again and open the Settings page |
 | Show jobs |  | the Jobs tab |
 | New job |  | the job sheet: a form that writes a job note |
-| Answer open action item | | open the current agent’s question or queued answer |
+| Answer open action item | | open the current agent’s first open question |
 | Atlas Inbox: turn on selected | A | approve the card opened with **Review change** |
 | Atlas Inbox: dismiss | D | dismiss the reviewed card and remember the decision |
 | Atlas Inbox: not now | X | dismiss the reviewed card just this once |
-| Set up Deckhand… |  | the first-run sheet (coding agents, main folder, chats, summary) |
+| Set up Deckhand… |  | the first-run sheet (Main, Chats, Accounts, Layout) |
+| Choose the main folder…, Choose the chats folder… | | **Choose…** on the corresponding Setup step opens the Mac folder picker |
 | Main folder… |  | pick the main folder |
 | Edit chat instructions |  | the chats folder's AGENTS.md |
 | Pause all jobs, Resume all jobs |  | the kill switch for jobs |

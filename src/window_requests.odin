@@ -87,14 +87,12 @@ window_request_run :: proc(q: core.Window_Request) -> (r: core.Window_Reply) {
 	case .Setup_Sheet: // Set up Deckhand (deckhand.setup): its Finish failed, why
 		if q.setup == .Failed && q.text != "" do toast_show(q.text, err = true)
 	case .Job_Sheet:
-		// the job sheet went with the Odin screens: Jobs (deckhand.jobs) edits jobs in place
-		if q.job_sheet.open do r.result = core.fail("the job sheet is gone: edit jobs in Jobs")
-		else do r.result = {ok = true}
+		r.result, r.changed = job_sheet_request(q.job_sheet)
 		r.result = core.result_clone(r.result, context.temp_allocator)
 	case .Job_Sheet_Saved:
 		r.ok = false
 	case .Job_Sheet_Holds_Quit:
-		r.ok = false
+		r.ok = job_sheet_holds_quit()
 	case .Notify:
 		// a separate core's (its own platform); count 1: an "always" one, shown also in front
 		meta := q.notify_meta

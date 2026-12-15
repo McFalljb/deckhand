@@ -288,7 +288,7 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 	queries := w9_query_commands()
 	consumed := make(map[string]bool, context.temp_allocator)
 	for x in pkg.files do if strings.contains(x.source, "last_result") {
-		for id in queries do if strings.contains(x.source, fmt.tprintf(`reply.command == "%s"`, id)) do consumed[id] = true
+		for id in queries do if strings.contains(x.source, fmt.tprintf(`.command == "%s"`, id)) do consumed[id] = true
 	}
 	testing.expect(t, consumed["app_declared"] && !consumed["list_worktrees"])
 	testing.expect(t, queries["list_worktrees"] && queries["find_files"] && queries["browser_comments"], "the query commands read")

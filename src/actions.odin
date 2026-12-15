@@ -1019,7 +1019,7 @@ ACTIONS := [?]Action {
 	{id = "atlas_inbox_dismiss_once", label = "Atlas Inbox: not now", make = proc() -> (core.Command, bool) {return inbox_command("x")}},
 	{id = "answer_action_item", label = "Answer open action item", make = proc() -> (core.Command, bool) {
 		t := core.right_panels_tab(core.cur())
-		return nil, t != nil && t.machine == 0 && len(t.action_items) > 0
+		return nil, t != nil && t.machine == 0 && core.tab_open_action_items_count(t^) > 0
 	}, ui = proc() {
 		t := core.right_panels_tab(core.cur())
 		if t == nil do return
@@ -1134,7 +1134,7 @@ action_run :: proc(id: string, menu := "") {
 	defer client.busy -= 1
 	a := action_by_id(id)
 	if a == nil do return
-	if id != "quit" && mod_prompt_open() do return // modal: nothing behind it takes over (menubar.odin greys these)
+	if id != "quit" && (mod_prompt_open() || job_sheet_modal()) do return // modal: nothing behind it takes over (menubar.odin greys these)
 	if a.pick_folder {
 		for &b, i in ACTIONS do if &b == a do action_pick.pick_for = i + 1
 		delete(action_pick.pick_menu)

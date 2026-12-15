@@ -15,6 +15,12 @@ source.
   - `src/core/ui_view.odin`
   - `ui/deckhand/**`
 
+**After the audit — forms and triage:** The historical counts below describe `09a2fe79`.
+The Mac palette now opens the structured Job sheet, targets the first open question (not a
+queued reply), and exposes Approve, Dismiss and Not now for the reviewed Inbox card. Setup
+has Main, Chats, Accounts and Layout again. See [the guide](../GUIDE.md#the-job-sheet) for
+current controls and paired-browser limits.
+
 ## Status key
 
 | Status | Meaning |
@@ -702,13 +708,9 @@ Each item gives the evidence and the smallest fix that would close it.
      (`setup.lua:108-116`).
    - Fix: add Accounts and Chats folder steps (reusing the Settings controls) and a `pick_folder`
      native button.
-9. **Atlas Inbox triage is mouse-only.**
-   - The A / D / X keys and the palette rows (`atlas_inbox_approve`, `atlas_inbox_dismiss`,
-     `atlas_inbox_dismiss_once`) are gone. Only the card buttons remain (`atlas.lua:84-86`).
-   - The Lua API's `shortcut` allows only `f2`, `cmd+backspace`, `cmd+z`, `j` and `k`
-     (`ui/api.lua`).
-   - Fix: extend the shortcut set, or add Inbox actions back to `ACTIONS` that act on the selected
-     card.
+9. **Atlas Inbox triage was mouse-only at the audited revision.** Reviewed cards now expose
+   `a`, `d`, `x` shortcuts and the three Mac palette actions. The browser uses the same bindings
+   only for enabled, bundled buttons; the core currently reserves decisions for the Mac.
 10. **`sort_chats` is BROKEN.** Its sort is never sent and `chats.lua` doesn't sort.
     - v0.25.0's web CHATS header had a Sort menu (`Sidebar.tsx:210`).
     - Fix: send `sort[.Chats]` and sort the chats list, or retire the action.

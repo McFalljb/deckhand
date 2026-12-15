@@ -11,7 +11,9 @@ package core
 // state_sections for a hub or a browser, state_wire.odin): confirmation tokens, a pending
 // confirmation's command or key, the harness default flags (harness_flags.odin: they may hold a
 // secret), account hashes and homes, run folders, raw buffers, terminal output. For a browser
-// or a hub (scope.web / scope.hub) paths are left out too (cwd, folders). Nothing a terminal
+// or a hub (scope.web / scope.hub) paths are left out too (cwd, folders). Setup's account
+// rows expose only non-path, non-email labels, default and removal flags for the existing
+// rename/remove actions; no account directory, provider name or sign-in details. Nothing a terminal
 // printing changes is in one (output_recent, has_term, bridge_at, status_since, prog, live), so
 // terminal output re-renders no component. One read beyond State: files.entries, the window's own
 // scope only (never a browser's or a hub's), lists the project's files (fs_project_files, cached
@@ -554,6 +556,16 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"reload_gen":`, s.reload.gen)
 		uv_b(&b, `,"holder_lost":`, s == &state ? holder_lost_view().lost : s.live.holder_lost.lost)
 		uv_u(&b, `,"machine":`, cur != nil ? cur.machine : 0)
+		if scope.web {
+			// Presentation only. Each command still runs with the browser's own caller.
+			uv_s(&b, `,"host_name":`, machine_here_name())
+			strings.write_string(&b, `,"allowed":{`)
+			for id, i in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default"}) {
+				if i != 0 do strings.write_byte(&b, ',')
+				fmt.sbprintf(&b, `"%s":%v`, id, web_may_run(id, command_spec(id).who))
+			}
+			strings.write_byte(&b, '}')
+		}
 		strings.write_byte(&b, '}')
 	case "usage":
 		// never an account's hash or home folder, nor the error text (it may name a path)
@@ -1522,11 +1534,14 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_b(b, `,"signed_out":`, h.signed_out)
 		uv_b(b, `,"update_available":`, h.state == "too_old")
 		strings.write_string(b, `,"accounts":[`)
-		for a, j in h.accounts {
-			if j > 0 do strings.write_byte(b, ',')
+		listed := false
+		for a in h.accounts {
+			if !paths && strings.contains(a, "@") do continue
+			if listed do strings.write_byte(b, ',')
 			json_quote(b, uv_label(a, paths))
+			listed = true
 		}
-		uv_s(b, `],"chosen":`, uv_label(h.chosen, paths))
+		uv_s(b, `],"chosen":`, !paths && strings.contains(h.chosen, "@") ? "" : uv_label(h.chosen, paths))
 		src := h.id == "agy" ? "antigravity" : h.id
 		plan, usage := "", ""
 		for &u in s.usage do if enum_wire_name(u.source) == src {
@@ -2324,35 +2339,42 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 	}
 	l := st.job_limits
 	fmt.sbprintf(b, `],"job_limits":{{"max_cost":%g,"timeout":%d,"max_turns":%d,"day":%g,"week":%g,"month":%g,"concurrency":%d,"loop_calls":%d,"stall":%d,"fail_pause":%d}}`, l.max_cost, l.timeout, l.max_turns, l.day, l.week, l.month, l.concurrency, l.loop_calls, l.stall, l.fail_pause)
-	for id in ([]string{"claude", "codex"}) {
-		if id == "codex" && !paths do continue
+	for id in ([]string{"claude", "codex", "agy"}) {
 		fmt.sbprintf(b, `,"%s_accounts":[`, id)
 		for &h in cp.harnesses do if h.id == id {
 			// As in settings_file_rows: one Codex home only needs the Add row.
 			if id == "codex" && (!h.installed || len(h.accounts) < 2) do continue
-			for a, i in h.accounts {
-				if i > 0 do strings.write_byte(b, ',')
-				uv_s(b, `{"id":`, uv_label(a, paths)) // account commands accept the displayed label
-				uv_s(b, `,"name":`, uv_label(a, paths))
+			listed := false
+			if id == "agy" {
+				for a in h.agy_accounts {
+					// An account command accepts a label. Never turn a path into a
+					// basename here: it might address a different account.
+					if !paths && strings.index_any(a.label, "/\\@") >= 0 do continue
+					if listed do strings.write_byte(b, ',')
+					listed = true
+					uv_s(b, `{"id":`, paths ? a.name : a.label)
+					uv_s(b, `,"name":`, a.label)
+					uv_b(b, `,"is_default":`, a.chosen)
+					uv_b(b, `,"can_remove":`, a.source != .Default && !a.keyring)
+					if paths {
+						uv_s(b, `,"method":`, agy_method_label(a.method))
+						if a.models >= 0 do uv_u(b, `,"models":`, u64(a.models))
+						if a.missing do uv_b(b, `,"missing":`, true)
+					}
+					strings.write_byte(b, '}')
+				}
+				continue
+			}
+			for a in h.accounts {
+				if !paths && strings.index_any(a, "/\\@") >= 0 do continue
+				if listed do strings.write_byte(b, ',')
+				listed = true
+				uv_s(b, `{"id":`, a)
+				uv_s(b, `,"name":`, a)
 				uv_b(b, `,"is_default":`, a == h.chosen)
-				if paths do uv_b(b, `,"can_remove":`, a != h.shell_account)
+				uv_b(b, `,"can_remove":`, a != h.shell_account)
 				strings.write_byte(b, '}')
 			}
-		}
-		strings.write_byte(b, ']')
-	}
-	if paths do for &h in cp.harnesses do if h.id == "agy" {
-		strings.write_string(b, `,"agy_accounts":[`)
-		for a, i in h.agy_accounts {
-			if i > 0 do strings.write_byte(b, ',')
-			uv_s(b, `{"id":`, a.name) // stable profile name, not the editable label or folder
-			uv_s(b, `,"name":`, a.label)
-			uv_b(b, `,"is_default":`, a.chosen)
-			uv_b(b, `,"can_remove":`, a.source != .Default && !a.keyring)
-			uv_s(b, `,"method":`, agy_method_label(a.method))
-			if a.models >= 0 do uv_u(b, `,"models":`, u64(a.models))
-			if a.missing do uv_b(b, `,"missing":`, true)
-			strings.write_byte(b, '}')
 		}
 		strings.write_byte(b, ']')
 	}

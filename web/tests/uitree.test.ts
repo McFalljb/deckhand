@@ -1133,3 +1133,33 @@ test("tokens: align and justify read as the Lua VM writes them (0 unset, start, 
   assert.deepEqual([1, 2, 3, 4, 5].map((a) => at(a, 0).alignItems), ["flex-start", "center", "flex-end", "stretch", "stretch"]);
   assert.deepEqual([1, 2, 3, 4, 5].map((j) => at(0, j).justifyContent), ["flex-start", "center", "flex-end", "flex-start", "space-between"]);
 });
+
+test("reviewed Inbox shortcuts respect text input, IME, repeat and disabled actions", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const events: string[] = [];
+    const tree = ok(b.decode({
+      v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+      nodes: [
+        { id: "0x1", k: "column", key: "inbox", c: ["0x6", "0x2", "0x3", "0x4", "0x5", "0x7"] },
+        { id: "0x2", p: "0x1", k: "button", key: "approve", f: { shortcut: 6 }, e: { press: 1 } },
+        { id: "0x3", p: "0x1", k: "button", key: "dismiss", f: { shortcut: 7 }, e: { press: 1 } },
+        { id: "0x4", p: "0x1", k: "button", key: "defer", f: { shortcut: 8 }, fl: ["disabled"], e: { press: 1 } },
+        { id: "0x5", p: "0x1", k: "field", key: "query" },
+        { id: "0x6", p: "0x1", k: "button", key: "untrusted", pv: 1, f: { shortcut: 6 }, e: { press: 1 } },
+        { id: "0x7", p: "0x1", k: "button", key: "once", f: { shortcut: 8 }, e: { press: 1 } },
+      ],
+      actions: [{ id: "ui.intent", args: {}, kind: 2 }], providers: [{ id: "deckhand", trust: "bundled" }, { id: "mod.x", trust: "mod" }],
+    } as any) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: (id: string) => (events.push(id), true), surface: () => null }), root as any);
+    await flush();
+    const row = root.find((el) => el.getAttribute("data-uit-key") === "inbox")!;
+    for (const key of ["a", "d", "x"]) {
+      root.querySelector("input")!.dispatchEvent(new FakeEvent("keydown", { key, bubbles: true }));
+      for (const mod of ["isComposing", "repeat", "metaKey"]) row.dispatchEvent(Object.assign(new FakeEvent("keydown", { key, bubbles: true }), { [mod]: true }));
+    }
+    assert.deepEqual(events, []);
+    for (const key of ["a", "d", "x"]) row.dispatchEvent(new FakeEvent("keydown", { key, bubbles: true }));
+    assert.deepEqual(events, ["0x2", "0x3", "0x7"]);
+  });
+});

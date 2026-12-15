@@ -2403,7 +2403,10 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Harness_Overlay_Remove:
 		return apply_harness_overlay_remove(c, caller)
 	case Job_Sheet:
-		return window_job_sheet(c, caller) // the sheet is the window's (ui_job_sheet.odin)
+		if caller_from_web(caller) || caller_from_hub(caller) do return fail("no local job sheet"), false
+		res, opened := window_job_sheet(c, caller)
+		if res.ok && c.open && state.layout.left_tab != .All_Jobs do files_apply(Set_Left_Tab{tab = .Jobs}, caller)
+		return res, opened
 	case Copy_Path:
 		path, err := sidebar_path(c.project_id, c.pi_session_id)
 		if err != "" do return fail(err), false

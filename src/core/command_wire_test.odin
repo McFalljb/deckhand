@@ -21,7 +21,7 @@ import "core:time"
 // The fields only the window may set. parse_command (every socket, script and test-mode line)
 // never reads them; parse_command_ui does.
 @(private = "file")
-UI_ONLY := [?]string{"Close_Session.ask", "Focus_Session.reopen", "Set_Home_Dir.setup", "Remove_Claude_Account.ask", "Remove_Antigravity_Account.ask", "Atlas_Cases_List.evidence"}
+UI_ONLY := [?]string{"Close_Session.ask", "Focus_Session.reopen", "Set_Home_Dir.setup", "Set_Home_Dir.setup_chats", "Remove_Claude_Account.ask", "Remove_Antigravity_Account.ask", "Atlas_Cases_List.evidence"}
 
 @(private = "file")
 ui_command_fill :: proc(i, round: int) -> Command {

@@ -144,6 +144,7 @@ UI_Host_Bridge :: struct {
 	synced_window: u64, // ui_bridge_window_gen then
 	palette_open: bool,
 	inbox_args: [3]string, // the reviewed card's bundled actions when the palette opened
+	setup_serial: u64, // first result number reserved for this opening
 	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
 	search: UI_Bridge_Search,
 	quick: core.Quick_Open,
@@ -352,6 +353,12 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		b.result_json, b.pair_until = "", 0
 		ui_bridge_window_gen += 1
 	}
+	if s.focus_widget != "setup" {
+		b.setup_serial = 0
+	} else if b.setup_serial == 0 {
+		b.result_seq += 1
+		b.setup_serial = b.result_seq
+	}
 	checking := b.cfg.platform == "macos" && (s.focus_widget == "setup" || s.focus_widget == "settings")
 	if checking {
 		before := core.settings_gen
@@ -383,7 +390,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		b.counters.view_pushes += 1
 	}
 	if quick_changed && unchanged {
-		win := ui_bridge_window_json(s, b.result_json, &b.quick)
+		win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial)
 		push(b, "window", win, core.ui_view_hash(win))
 		return uilua.host_update(&b.host)[b.cfg.profile]
 	}
@@ -477,7 +484,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		actions := ui_bridge_actions_json(s)
 		push(b, "actions", actions, core.ui_view_hash(actions))
 		if !scope.web {
-			win := ui_bridge_window_json(s, b.result_json, &b.quick)
+			win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial)
 			push(b, "window", win, core.ui_view_hash(win))
 		}
 	}
@@ -518,6 +525,12 @@ inbox_command :: proc(key: string) -> (core.Command, bool) {
 		return cmd, why == ""
 	}
 	return nil, false
+}
+
+// Prefer the legacy pi-desk directory only when no Deckhand directory exists.
+setup_create_path :: proc(home: string) -> string {
+	if !os.is_dir(fmt.tprintf("%s/Deckhand", home)) && os.is_dir(fmt.tprintf("%s/pi-desk", home)) do return "~/pi-desk"
+	return "~/Deckhand"
 }
 
 setup_can_pick :: proc() -> (core.Command, bool) {
@@ -562,7 +575,7 @@ atlas_chat_open :: proc() {
 // deck.view.window: the window's own: navigation requests, and while Set up Deckhand is open
 // (focus "setup") what it shows: the agents found (looked for, never run), the main folder set and
 // the one found (core.setup_detect). Never a browser's (web and phone set up no Mac).
-ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_Open = nil) -> string {
+ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_Open = nil, setup_serial: u64 = 0) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"atlas_section":`)
 	core.json_quote(&b, ui_bridge_atlas_want.section)
@@ -713,12 +726,13 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 		strings.write_byte(&b, ']')
 		if s.focus_widget == "setup" {
 			found, why := core.setup_detect()
+			fmt.sbprintf(&b, `,"serial":%d`, setup_serial)
 			field(&b, `,"home_dir":`, s.settings.home_dir)
 			field(&b, `,"chats":`, s.settings.folders[.Chats])
 			for k in core.Folder_Kind do if k != .Chats && s.settings.folders[k] != "" {
 				field(&b, fmt.tprintf(`,"%s":`, core.enum_wire_name(k)), s.settings.folders[k])
 			}
-			field(&b, `,"suggested":`, found != "" ? found : "~/Deckhand")
+			field(&b, `,"suggested":`, found != "" ? found : setup_create_path(os.get_env("HOME", context.temp_allocator)))
 			field(&b, `,"why":`, why)
 			if run := core.harness_run_now(); run.status != .None {
 				field(&b, `,"run":{"item":`, run.item)
@@ -1332,9 +1346,19 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		if !valid || page < 0 || page > core.FILES_ROWS_MAX do return "invalid page"
 		b.explorer_page = int(page)
 		ui_bridge_window_gen += 1
-	case "job_form_load", "job_form_save", "job_form_preview", "job_schedule":
-		if b.cfg.platform != "macos" || (state.layout.left_tab != .Jobs && state.layout.left_tab != .All_Jobs) do return "not the local Jobs page"
+	case "job_form_load", "job_form_save", "job_form_preview", "job_form_parse", "job_form_validate", "job_schedule":
 		o, _ := args.(json.Object)
+		if b.cfg.platform != "macos" do return "not the local Jobs page"
+		if state.layout.left_tab != .Jobs && state.layout.left_tab != .All_Jobs {
+			// The bundled project menu places a new sheet under for:<project>:<serial>.
+			// It cannot load or rewrite an existing note, even with a stale action.
+			place := string(o["place"].(json.String) or_else "")
+			parts := strings.split(place, ":", context.temp_allocator)
+			if len(parts) != 3 || parts[0] != "for" || id == "job_form_load" || "job" in o || "based_on" in o do return "not the local Jobs page"
+			project, ok := strconv.parse_u64(parts[1], 10)
+			_, serial := strconv.parse_u64(parts[2], 10)
+			if !ok || project == 0 || !serial || state.focus_widget != "picker" do return "not a new project job"
+		}
 		ui_bridge_result(b, id, job_sheet_result(b, id, o))
 	case "settings_files":
 		if b.cfg.platform != "macos" || (!core.settings_focus(state.focus_widget) && state.focus_widget != "shortcuts") do return "not the local Settings window"
@@ -1442,14 +1466,18 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		// is set (set_home_dir's UI-only setup: never a field a dispatch's JSON may carry)
 		o, _ := args.(json.Object)
 		path, _ := o["path"].(json.String)
-		if path == "" do return "no folder"
-		if chats, ok := o["chats"].(json.String); ok && string(chats) != state.settings.folders[.Chats] {
-			if res := ui_bridge_run(b, core.Set_Folder{kind = .Chats, path = string(chats)}); !res.ok {
-				ui_bridge_result(b, id, res)
-				return res.error
-			}
+		main, why := core.folder_arg(string(path))
+		if main == "" || why != "" {
+			res := core.fail(why != "" ? why : "Choose a main folder")
+			ui_bridge_result(b, id, res)
+			return res.error
 		}
-		if res := ui_bridge_run(b, core.Set_Home_Dir{path = string(path), create = path == "~/Deckhand", setup = true}); !res.ok {
+		chats, supplied := o["chats"].(json.String)
+		choice := string(chats)
+		if supplied && strings.trim_space(choice) == "" do choice = fmt.tprintf("%s/chats", main)
+		default_path, _ := core.folder_arg(setup_create_path(os.get_env("HOME", context.temp_allocator)))
+		create := main == default_path
+		if res := ui_bridge_run(b, core.Set_Home_Dir{path = string(path), create = create, setup = true, setup_chats = choice}); !res.ok {
 			ui_bridge_result(b, id, res)
 			return res.error
 		}
@@ -1462,6 +1490,34 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 	return ""
 }
 
+// The window replies only with success or failure; note contents never leave
+// the local bundled VM through job_sheet's caller-visible result.
+job_sheet_request :: proc(c: core.Job_Sheet) -> (core.Result, bool) {
+	b := ui_bridge_live
+	if b == nil || b.cfg.platform != "macos" do return core.fail("no local job sheet"), false
+	if !c.open {
+		if job_sheet_modal(dirty_only = true) do return core.fail("Save or discard your job changes first"), false
+		ui_bridge_result(b, "job_form_close", {ok = true, data = `{}`})
+	} else {
+		if job_sheet_modal() do return core.fail("the job sheet is open (save or cancel it first)"), false
+		if core.harness_run_holds_sheet() do return core.fail("an install is running"), false
+		if core.folder_of(.Jobs) == "" do return core.fail("Set up a main folder first"), false
+		if c.job != "" {
+			args := make(json.Object, context.temp_allocator)
+			args["job"] = json.String(c.job)
+			res := job_sheet_result(b, "job_form_load", args)
+			if !res.ok do return core.fail(res.error), false
+			ui_bridge_result(b, "job_form_load", res)
+		} else {
+			owner, folder, why := core.job_owner_for_create(c.for_project != "" ? c.for_project : "none")
+			if why != "" do return core.fail(why), false
+			data, _ := json.marshal(struct {for_project, folder: string}{owner, folder}, allocator = context.temp_allocator)
+			ui_bridge_result(b, "job_form_new", {ok = true, data = string(data)})
+		}
+	}
+	return {ok = true}, true
+}
+
 // Only the bundled local sheet gets a full form, on demand. The jobs selector
 // intentionally has a shortened, redacted prompt and is never a save source.
 job_sheet_result :: proc(b: ^UI_Host_Bridge, action: string, args: json.Object) -> core.Result {
@@ -1472,26 +1528,44 @@ job_sheet_result :: proc(b: ^UI_Host_Bridge, action: string, args: json.Object) 
 		return {ok = ok, data = string(data)}
 	}
 	job := string(args["job"].(json.String) or_else "")
-	path, base, hash := "", "", ""
+	path, base := "", ""
+	hash := string(args["based_on"].(json.String) or_else "")
 	if job != "" {
 		for &row in state.jobs do if row.id == job && row.machine == 0 do path = row.path
 		if path == "" do return core.fail("No such local job")
-		bytes, err := os.read_entire_file(path, context.temp_allocator)
-		if err != nil || len(bytes) > core.JOB_NOTE_MAX do return core.fail("Cannot read this job note")
-		base, hash = string(bytes), core.job_note_hash(string(bytes))
-		if action == "job_form_load" {
-			form, why := job_form_from_note(base)
-			if why != "" do return core.fail(fmt.tprintf("%s: use Edit note", why))
-			form = core.job_form_steps(form, base)
-			for step in form.steps[:form.n_steps] do if len(step.text) > uiir.MAX_TEXT do return core.fail("This step is too long for the form. Use Edit note.")
-			// The list is authoritative, not the legacy duplicate prompt fields.
-			form.prompt, form.check, form.handoff = "", "", ""
-			data, merr := json.marshal(struct {job, based_on: string, form: Job_Form}{job, hash, form}, allocator = context.temp_allocator)
-			if merr != nil do return core.fail("Cannot open this job as a form")
-			return {ok = true, data = string(data)}
+		// Live validation runs on every edit. Read the disk only on Load,
+		// Preview and Save, never per keystroke.
+		if action != "job_form_validate" && action != "job_form_parse" {
+			bytes, err := os.read_entire_file(path, context.temp_allocator)
+			if err != nil || len(bytes) > core.JOB_NOTE_MAX do return core.fail("Cannot read this job note")
+			base = string(bytes)
+			if action == "job_form_load" do hash = core.job_note_hash(base)
+			else if core.job_note_hash(base) != hash do return core.fail(core.JOB_NOTE_STALE)
 		}
-		if string(args["based_on"].(json.String) or_else "") != hash do return core.fail(core.JOB_NOTE_STALE)
 	}
+	note, raw := args["note"].(json.String)
+	if action == "job_form_load" || action == "job_form_parse" {
+		if action == "job_form_parse" do base = string(note)
+		form, why := job_form_from_note(base)
+		if why != "" do return core.fail(fmt.tprintf("%s: use Edit note", why))
+		form = core.job_form_steps(form, base)
+		for step in form.steps[:form.n_steps] do if len(step.text) > uiir.MAX_TEXT do return core.fail("This step is too long for the form. Use Edit note.")
+		form.prompt, form.check, form.handoff = "", "", ""
+		data, merr := json.marshal(struct {job, based_on: string, form: Job_Form}{job, hash, form}, allocator = context.temp_allocator)
+		if merr != nil do return core.fail("Cannot open this job as a form")
+		return {ok = true, data = string(data)}
+	}
+	if raw {
+		if action == "job_form_validate" {
+			d := core.job_parse(string(note), path != "" ? path : "/new.md", context.temp_allocator)
+			return {ok = d.err == "", error = d.err, data = `{}`}
+		}
+		if action != "job_form_save" do return core.fail("Return to the form before previewing")
+		return job_sheet_save(b, path, hash, string(note))
+	}
+	// Back to form adopts the edited text as the formatting base. The disk
+	// revision above (and Job_Save's final check) is still the original one.
+	if edited, ok := args["base_note"].(json.String); ok do base = string(edited)
 	o, valid := args["form"].(json.Object)
 	if !valid do return core.fail("Missing job form")
 	steps, has := o["steps"].(json.Array)
@@ -1509,29 +1583,47 @@ job_sheet_result :: proc(b: ^UI_Host_Bridge, action: string, args: json.Object) 
 		if !ok do return core.fail("No such project")
 		f.for_project = owner
 	}
-	if f.folder == "" {
+	if f.folder == "" && job == "" {
 		_, folder, err := core.job_owner_for_create(f.for_project)
 		if err != "" do return core.fail(err)
 		f.folder = folder != "" ? folder : "~"
 	}
 	text, why := "", ""
-	if path != "" {
-		text, why = job_note_apply_form(base, f)
+	as_note := bool(args["as_note"].(json.Boolean) or_else false)
+	if base != "" {
+		text, why = job_note_apply_form(base, f, check = !as_note)
 	} else {
 		id, date := core.job_new_id_date()
-		f.disabled = false
-		text, why = job_form_new_note(f, id, date)
+		if job == "" do f.disabled = false
+		for &step in f.steps[:f.n_steps] do step.from = 0
+		text, why = job_form_new_note(f, id, date, check = !as_note)
+	}
+	if action == "job_form_validate" {
+		line, ok := sched_next_text(f.schedule)
+		if why == "" do why = core.job_parse(text, path != "" ? path : "/new.md", context.temp_allocator).err
+		hints := make([]string, f.n_steps, context.temp_allocator)
+		for &hint, i in hints do hint = core.job_form_step_hint(f, i)
+		data, _ := json.marshal(struct {schedule, line: string, valid: bool, hints: []string}{f.schedule, line, ok, hints}, allocator = context.temp_allocator)
+		return {ok = why == "", error = why, data = string(data)}
 	}
 	if why != "" do return core.fail(why)
 	if action == "job_form_preview" {
 		if len(text) > uiir.MAX_TEXT do return core.fail("This note is too long for a preview")
-		if d := core.job_parse(text, path != "" ? path : "/new.md", context.temp_allocator); d.err != "" do return core.fail(d.err)
+		if !as_note {
+			if d := core.job_parse(text, path != "" ? path : "/new.md", context.temp_allocator); d.err != "" do return core.fail(d.err)
+		}
 		out := strings.builder_make(context.temp_allocator)
 		strings.write_string(&out, `{"note":`)
 		core.json_quote(&out, text)
 		strings.write_byte(&out, '}')
 		return {ok = true, data = strings.to_string(out)}
 	}
+	if action != "job_form_save" do return core.fail("Unknown job form operation")
+	return job_sheet_save(b, path, hash, text)
+}
+
+@(private = "file")
+job_sheet_save :: proc(b: ^UI_Host_Bridge, path, hash, text: string) -> core.Result {
 	cmd := core.Job_Save{path = path, based_on = hash, text = text}
 	r := ui_bridge_run(b, cmd)
 	if r.ok && core.replica_process && b == ui_bridge_live do core.ui_control_plane_note(cmd, r)
@@ -2369,6 +2461,31 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	return false
 }
 
+// A local job sheet is a Lua modal, not a focus_widget. Check the modal that
+// actually owns input, including an unsent field change before the next frame.
+job_sheet_modal :: proc(dirty_only := false) -> bool {
+	b := ui_bridge_live
+	if b == nil do return false
+	s := &b.tree_state
+	t := s.tree
+	if t == nil || s.top_modal == 0 do return false
+	i := uit_index(t, s.top_modal)
+	if i == 0 do return false
+	n := &t.nodes[i]
+	if n.kind != .Dialog || !uit_trusted(t, n) || uiir.str_get(t, n.key) != "form" do return false
+	label := uiir.str_get(t, n.sem.label)
+	if label != "New job" && label != "Edit job" do return false
+	if !dirty_only || uiir.str_get(t, n.sem.desc) != "" do return true
+	if f, ok := s.fields[s.focused]; ok && f.dirty do return true
+	return false
+}
+
+job_sheet_holds_quit :: proc() -> bool {
+	if !job_sheet_modal(dirty_only = true) do return false
+	toast_show("Unsaved job changes. Save or discard them before quitting.", err = true)
+	return true
+}
+
 // An OS event for the live tree: pointer events, keys without ⌘/Ctrl, typed text, a paste into a
 // focused tree field. Tab is the tree's only while it has the keyboard (ui_tree_key). Nothing
 // while a host overlay has the input; no key, text or paste while a native widget has the
@@ -2405,6 +2522,13 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:
 		if ui_bridge_shortcut(b, e) do return true
+		if e.modifiers & sapp.MODIFIER_SUPER != 0 && job_sheet_modal() {
+			#partial switch e.key_code {
+			case .S, .A, .C, .X, .V, .Z, .LEFT, .RIGHT, .BACKSPACE: // editor and sheet keys below
+			case .Q: return job_sheet_holds_quit()
+			case: return true
+			}
+		}
 		// Lua chooses the modal's Save action. Never save the workspace behind it.
 		if e.modifiers == sapp.MODIFIER_SUPER && e.key_code == .S {
 			s := &b.tree_state

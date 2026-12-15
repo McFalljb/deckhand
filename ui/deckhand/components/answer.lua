@@ -13,8 +13,8 @@ local function question(a, q, st, p, compact)
 		for _, index in ipairs(answer.selected or {}) do picked[tostring(index + 1)] = true end
 	end
 	local multi, free = q.mode == "multi", q.free_text or q.mode == "open"
-	local off = p.web or (not queued and q.status ~= "open")
-	local requested = p.request > (st.seen or 0) and p.first == key
+	local off = p.local_only or (not queued and q.status ~= "open")
+	local requested = p.request ~= st.seen and p.first == key
 	local replied = not requested and st.seq and p.reply.seq > st.seq
 	local open = not off and (requested or (st.open == key and not (replied and p.reply.ok)))
 	local fallback = (q.fallback or ""):find("%S") and q.fallback or q.default_plan
@@ -41,15 +41,16 @@ local function question(a, q, st, p, compact)
 	local args = {tab_id = a.tab, item_id = q.id, rev = q.rev, selected = #selected > 0 and selected or nil, text = text}
 	local submit = ready and (requested or not st.seq or replied) and ui.intent("submit", {args = args, seq = p.seq, id = key, seen = p.request}) or nil
 	local change = not off and ui.intent("draft", {id = id}) or nil
-	local close = ui.intent("open", {seen = p.request})
+	local close = ui.intent("open", {seen = p.request, clear = id})
 	return ui.column{key = "q:" .. key, gap = 5, pad = 10, bg = "pop", border = "line", radius = "radius.md",
 		ui.text{key = "title", q.title, weight = "semibold", wrap = true},
 		ui.row{key = "head", gap = 4, align = "center",
-			queued and ui.text{key = "queued", "Queued", w = "grow", tone = "muted"} or ui.button{key = "quick", label = p.web and "At your Mac" or (a.waiting and "Needs you" or "Non-blocking"),
+			queued and ui.text{key = "queued", "Queued", w = "grow", tone = "muted"} or ui.button{key = "quick", label = p.local_only and "At your Mac" or (a.waiting and "Needs you" or "Non-blocking"),
 				icon = inline and "chevron_down" or "chevron_right", h = 25, pad = {0, 1}, w = "grow", tone = "muted",
 				on_press = ui.intent("quick", {id = id}), ui.tooltip{key = "tip", "Quick reply"}},
 			ui.button{key = "answer", label = queued and "Edit answer" or "Answer →", h = 25, fg = "warm", border = "line", disabled = off,
 				on_press = not off and ui.intent("open", {id = key, seen = p.request}) or nil}},
+		p.local_only and ui.text{key = "host", "Answer at your Mac · " .. p.host, wrap = true, tone = "muted"} or false,
 		#quick > 0 and ui.row{key = "options", gap = 4, wrap = true, table.unpack(quick)} or false,
 		inline and free and ui.field{key = "draft", value = draft, placeholder = "Quick reply", disabled = off, on_change = change} or false,
 		inline and (multi or free) and ui.button{key = "send", label = multi and "Submit" or "Send reply", h = 24, disabled = not ready,
@@ -81,7 +82,7 @@ end
 local reply = {seq = 0}
 return ui.component{
 	id = "deckhand.answer",
-	state = {schema = 1, defaults = {open = "", drafts = {}, picked = {}}},
+	state = {schema = 1, defaults = {open = "", drafts = {}, picked = {}}, persist = {"seen"}},
 	select = function(v)
 		local result = (v.window or {}).last_result or {}
 		if result.command == "action_item_answer" and (result.seq or 0) > reply.seq then
@@ -95,15 +96,15 @@ return ui.component{
 		if r.id == "answer_action_item" and r.target == status.current_session then
 			for _, a in ipairs((v.agents or {}).items or {}) do if a.tab == r.tab then
 				for _, q in ipairs(a.action_items or {}) do
-					if not first or q.status == "open" then first = a.tab .. ":" .. q.id end
-					if q.status == "open" then break end
+					if q.status == "open" then first = a.tab .. ":" .. q.id; break end
 				end
 			end end
 		end
 		return {request = r.serial or 0, first = first, answers = (v.window or {}).queued_answers or {},
 			session = status.current_session, project = status.home_open and "Atlas" or project, title = (v.tabs or {}).session_title or "Session",
 			seq = result.seq or reply.seq, reply = reply,
-			agents = (v.agents or {}).items or {}, web = (v.client or {}).platform == "web"}
+			agents = (v.agents or {}).items or {}, host = status.host_name or "Deckhand host",
+			local_only = (v.client or {}).platform == "web" and not (status.allowed or {}).action_item_answer}
 	end,
 	render = function(p, st, ctx)
 		local rows = {}
@@ -119,7 +120,10 @@ return ui.component{
 			st.quick = st.quick or {}
 			st.quick[a.id] = not st.quick[a.id]
 		end,
-		open = function(st, a) st.open, st.seq, st.seen = a.id or "", nil, a.seen end,
+		open = function(st, a)
+			st.open, st.seq, st.seen = a.id or "", nil, a.seen
+			if a.clear then st.drafts[a.clear], st.picked[a.clear] = nil, nil end
+		end,
 		draft = function(st, a) st.drafts[a.id] = a.value or "" end,
 		pick = function(st, a)
 			local previous = st.picked[a.id] or a.previous or {}

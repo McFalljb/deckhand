@@ -1468,6 +1468,19 @@ w14_r1_first_run_setup :: proc(t: ^testing.T) {
 	proof_frame(t, &b, "the submit's frame")
 	ui_bridge_drain(&b) // (the live window drains after each frame)
 	testing.expectf(t, slice.contains(proof_opened[:], "home:/tmp/notes:true"), "Finish set the main folder and closes the sheet (%v, %v)", proof_opened[:], b.host.diags[:])
+	for path in ([]string{"pi-desk", "Deckhand"}) {
+		os.make_directory(fmt.tprintf("%s/%s", dir, path))
+		testing.expect_value(t, setup_create_path(dir), fmt.tprintf("~/%s", path))
+	}
+	// An invalid main folder must not commit a separate Chats folder.
+	before := proof_ran("set_folder")
+	bad := make(json.Object, context.temp_allocator)
+	bad["path"], bad["chats"] = json.String("relative"), json.String("~/OtherChats")
+	testing.expect(t, ui_bridge_native(&b, "setup_done", bad) != "")
+	testing.expect_value(t, proof_ran("set_folder"), before)
+	bad["path"] = json.String("~/Valid")
+	ui_bridge_native(&b, "setup_done", bad)
+	testing.expect(t, proof_ran("set_folder") == before, "one atomic Finish command even with a Chats override")
 	// Skip: closed, seen
 	proof_frame(t, &b, "after finish")
 	tree = ui_bridge_tree(&b)
@@ -1881,6 +1894,17 @@ w14_r1_routes :: proc(t: ^testing.T) {
 		fs, is = cmd.(core.Focus_Session)
 		testing.expect(t, ok && is && fs.session != 0, "else an open session")
 		state.current_session = 5
+		pt := core.right_panels_tab(core.cur())
+		if testing.expect(t, pt != nil) {
+			pt.action_items = make([dynamic]core.Action_Item, context.temp_allocator)
+			append(&pt.action_items, core.Action_Item{id = "q", status = .Answered_Pending})
+			_, enabled := action_by_id("answer_action_item").make()
+			testing.expect(t, !enabled, "queued is not open")
+			pt.action_items[0].status = .Open
+			_, enabled = action_by_id("answer_action_item").make()
+			testing.expect(t, enabled, "open question enables palette action")
+			pt.action_items = nil
+		}
 		cmd, ok = action_by_id("deck_view").make()
 		_, is_deck := cmd.(core.Show_No_Session)
 		testing.expect(t, ok && is_deck, "from a session: the Deck")
@@ -1914,6 +1938,17 @@ w14_r1_routes :: proc(t: ^testing.T) {
 	testing.expect(t, proof_activate(&b, proof_id(tree, "preview", proof_find(tree, "card:two"))), "Review the second card")
 	proof_frame(t, &b, "review")
 	proof_frame(t, &b, "review settled")
+	// The Bridge filter and the input method own letters even with an expanded card.
+	filter := proof_id(ui_bridge_tree(&b), "filter", proof_find(ui_bridge_tree(&b), "deckhand.sidebar"))
+	ui_tree_focus(&b.tree_state, filter)
+	testing.expect(t, ui_bridge_field_focused(), "filter has focus")
+	for key in ([]sapp.Keycode{.A, .D, .X}) do proof_ev(.KEY_DOWN, key)
+	ui_tree_ime(&b.tree_state, "ご", 3)
+	testing.expect(t, len(b.tree_state.marked) > 0)
+	b.tree_state.focused = 0
+	for key in ([]sapp.Keycode{.A, .D, .X}) do proof_ev(.KEY_DOWN, key)
+	ui_tree_ime(&b.tree_state, "")
+	testing.expect_value(t, proof_ran("proposal_approve") + proof_ran("proposal_dismiss"), 0)
 	for key in ([]sapp.Keycode{.A, .D, .X}) do testing.expectf(t, proof_ev(.KEY_DOWN, key), "triage %v", key)
 	testing.expect_value(t, proof_ran("proposal_approve"), 1)
 	testing.expect_value(t, proof_ran("proposal_dismiss"), 2)
@@ -2253,4 +2288,36 @@ ui_window_store_snapshot :: proc(t: ^testing.T) {
 	ui_bridge_sync_views(&b, state)
 	testing.expect(t, strings.contains(b.host.views["files"].json, `"line":2`) && strings.contains(b.host.views["files"].json, "second: marker"))
 	for id in ([]string{"new_session_flags", "new_claude_tab_flags", "new_codex_tab_flags", "new_agy_tab_flags", "new_copilot_tab_flags", "peek_next_needing_you", "search_project", "goto_symbol", "files_reveal_active"}) do testing.expectf(t, action_by_id(id) != nil, "action: %s", id)
+}
+
+@(test)
+job_form_modal_keys :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("jobkeys")
+	defer proof_rm(dir)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Jobs
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	prev, tab := ui_bridge_live, state.layout.left_tab
+	defer ui_bridge_live, state.layout.left_tab = prev, tab
+	ui_bridge_live, state.layout.left_tab = &b, .Jobs
+	tree := ui_bridge_tree(&b)
+	testing.expect(t, proof_activate(&b, proof_id(tree, "new", proof_find(tree, "deckhand.job_sheet"))))
+	proof_frame(t, &b, "new job")
+	proof_frame(t, &b, "settled job")
+	for key in ([]sapp.Keycode{.K, .J}) {
+		e := sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = sapp.MODIFIER_SUPER}
+		testing.expectf(t, ui_bridge_live_event(&e), "job sheet consumes command %v", key)
+	}
+	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
+	ui_tree_focus(&b.tree_state, field)
+	testing.expect(t, proof_ev(.CHAR, ch = 'X'))
+	proof_frame(t, &b, "edited")
+	ui_bridge_drain(&b)
+	proof_frame(t, &b, "dirty")
+	testing.expect(t, window_only_quit(core.Quit{}), "quit warns before dropping a job draft")
+	testing.expect(t, !app_closing())
 }

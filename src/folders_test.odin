@@ -158,6 +158,26 @@ folders_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.json_path(text, "settings.folders.jobs.custom"), "false")
 	testing.expect_value(t, core.json_path(text, "settings.folders.chats.custom"), "true")
 	testing.expect_value(t, core.json_path(text, "settings.notes_env.value"), nh)
+	// Finish validates both choices before touching either. Setup's override is
+	// not a new permission for a browser or a hub, even from a typed command.
+	focus := state.focus_widget
+	defer state.focus_widget = focus
+	state.focus_widget = strings.clone("setup")
+	finish := core.Set_Home_Dir{setup = true, path = main_, setup_chats = other}
+	for remote in ([]core.Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}}) do testing.expect(t, !core.run_command(finish, remote).ok)
+	for bad in ([]core.Set_Home_Dir{
+		{setup = true, path = fmt.tprintf("%s/nope", dir), setup_chats = other},
+		{setup = true, path = main_, setup_chats = "relative"},
+		{setup = true, path = main_, setup_chats = fmt.tprintf("%s/README.md", main_)},
+	}) {
+		testing.expect(t, !core.run_command(bad, ui).ok)
+		testing.expect(t, state.settings.home_dir == nh && core.folder_of(.Chats) == talks && state.focus_widget == "setup")
+	}
+	testing.expect(t, core.run_command(finish, ui).ok)
+	testing.expect(t, state.settings.home_dir == main_ && core.folder_of(.Chats) == other && state.focus_widget == "")
+	state.focus_widget = strings.clone("setup")
+	finish.setup_chats = fmt.tprintf("%s/chats", main_)
+	testing.expect(t, core.run_command(finish, ui).ok && !core.folder_custom(.Chats), "explicit default clears the override")
 }
 
 // An existing notes_dir becomes the main folder (no setup sheet), an

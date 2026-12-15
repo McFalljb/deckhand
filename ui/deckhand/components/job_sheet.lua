@@ -10,39 +10,68 @@ local function blank()
 		steps = {{kind = 1, name = "", text = ""}}}
 end
 
--- A palette request or a local Edit starts a new draft. Retain the matching
--- reply even when another command replaces window.last_result.
-local initial, generation, last_request, last_seq, placed = nil, 0, 0, 0, nil
-local mac
-local reply, schedule, preview = {seq = 0}, {}, {}
+-- Only serials can reach persisted state. Drafts (including the source note)
+-- survive a live UI reload, never a cold start. Each placement has its own state.
+local incoming, placed, request, loaded, last_seq, web = nil, nil, 0, 0, 0, false
+local focus_new = false -- the palette's New job focus target, consumed once while it stands
+local reply, validation, preview, history, parsed = {seq = 0}, {}, {}, {}, {}
 local function start(data)
-	generation = generation + 1
-	initial = {form = data.form or blank(), job = data.job, based_on = data.based_on, seq = last_seq, advanced = data.job ~= nil,
-		owner = data.owner, place = data.place}
-	schedule, preview = {}, {}
+	local f = data.form or blank()
+	for i = #f.steps, (f.n_steps or #f.steps) + 1, -1 do f.steps[i] = nil end
+	local job = data.job ~= "" and data.job or nil
+	incoming = {form = f, job = job, based_on = job and data.based_on, seq = last_seq, advanced = job ~= nil,
+		owner = data.owner, place = data.place, readonly = data.readonly, dirty = data.dirty, base_note = data.base_note,
+		request = data.request, loaded = not data.request and not data.place and loaded or nil}
+	validation, preview = {}, {}
 end
 local function draft(st)
-	if st.generation ~= generation then return initial end
+	if incoming and (incoming.request and st.request ~= incoming.request or incoming.loaded and st.loaded ~= incoming.loaded
+		or incoming.place and st.place ~= incoming.place) then return incoming end
 	return st.draft
 end
 local function edit(st)
-	st.draft, st.generation = draft(st), generation
-	return st.draft
+	local d = draft(st)
+	st.draft, st.request, st.loaded, st.place = d, request, loaded, d and d.place
+	if d and d.edit_note and not d.note and preview.ok and preview.seq > d.seq then d.note = preview.data.note end
+	return d
 end
 local function native(action, args)
 	deck.actions.dispatch({kind = "native", action = action, args = args})
 end
-local function save(st, a)
+local function payload(d)
+	return {form = not d.note and d.form or nil, note = d.note, job = d.job, based_on = d.based_on, base_note = d.base_note,
+		project_id = d.owner, place = d.place}
+end
+local function changed(d)
+	d.dirty, d.preview, d.picker, d.confirm = true, false, nil, nil
+	if not web then native("job_form_validate", payload(d)) end
+end
+local function leave(st, action)
 	local d = edit(st)
-	local f = d.form
-	if a.web then
-		d.seq = last_seq
-		deck.actions.dispatch(deck.act("job_create", {name = f.name, schedule = f.schedule, prompt = f.steps[1].text,
-			project_id = d.owner, for_project = f.for_project}))
+	if not d then return end
+	if d.dirty and d.confirm ~= action then d.confirm = action; return end
+	if action == "editor" then deck.actions.dispatch(deck.act("job_open", {job = d.job, what = "note"})) end
+	if action == "reload" then
+		d.confirm = nil
+		native("job_form_load", {job = d.job})
 		return
 	end
-	d.seq, d.preview = last_seq, a.preview
-	native(a.preview and "job_form_preview" or "job_form_save", {form = f, job = d.job, based_on = d.based_on, project_id = d.owner})
+	st.draft, incoming, parsed, preview, validation = nil, nil, {}, {}, {}
+end
+local function save(st, a)
+	local d = edit(st)
+	if d.readonly then return end
+	local f = d.form
+	if a.web then
+		d.seq = last_seq -- open until the browser's own job_create outcome (web_result) is ok
+		deck.actions.dispatch(deck.act("job_create", {name = f.name, schedule = f.schedule, prompt = f.steps[1].text,
+			folder = f.folder ~= "" and f.folder or nil, project_id = d.owner, for_project = f.for_project}))
+		return
+	end
+	d.seq, d.preview, d.edit_note = last_seq, a.preview, a.as_note
+	local args = payload(d)
+	args.as_note = a.as_note
+	native(a.preview and "job_form_preview" or "job_form_save", args)
 end
 
 local function field(key, value, hint, index, which)
@@ -60,29 +89,41 @@ local function chips(key, current, values)
 	return ui.row{key = key == "schedule" and "presets" or key, gap = 5, wrap = true, table.unpack(buttons)}
 end
 local function model(p, d, key)
-	local value = d.form[key] or ""
+	local value, query = d.form[key] or "", d.query or ""
 	local rows = {}
 	if d.picker == key then
+		local function option(id, label, v)
+			rows[#rows + 1] = ui.menu_item{key = id, label = label, h = 28, on_press = ui.intent("field", {key = key, value = v})}
+		end
+		option("default", "pi default", "")
+		if query:find("%S") then option("custom", "Use custom: " .. query, query) end
 		for i, m in ipairs(p.models) do
-			rows[#rows + 1] = ui.menu_item{key = "model:" .. i, label = m.id, h = 28, on_press = ui.intent("field", {key = key, value = m.id})}
+			local pos, name = 1, m.id:lower()
+			for c in query:lower():gmatch("%S") do
+				local match = name:find(c, pos, true)
+				if not match then pos = nil; break end
+				pos = match + 1
+			end
+			if pos then option("model:" .. i, m.id, m.id) end
 		end
 	end
 	local base, level = value:match("^(.+/.+):(%a+)$")
 	if not ({off = true, minimal = true, low = true, medium = true, high = true, xhigh = true})[level] then base = nil end
 	local think = {}
-	if key == "model" and value ~= "" then
+	if key == "model" and (value ~= "" or p.web) then
 		for _, name in ipairs({"Default", "Off", "Low", "Medium", "High", "XHigh"}) do
 			think[#think + 1] = {name, (base or value) .. (name == "Default" and "" or ":" .. name:lower())}
 		end
 	end
 	return ui.column{key = "picker:" .. key, gap = 5,
 		ui.row{key = "name", gap = 5, field(key, value, "pi default · provider/model"),
-			#p.models > 0 and ui.button{key = "pick", label = "Pick…", on_press = ui.intent("picker", {key = key})} or false},
+			ui.button{key = "pick", label = "Pick…", on_press = ui.intent("picker", {key = key})}},
+		#rows > 0 and ui.field{key = "query", value = query, placeholder = "Find a model or enter a custom ID", bg = "bg_field", h = 30, on_change = ui.intent("query")} or false,
 		#rows > 0 and ui.scroll{key = "models", max_h = 140, ui.menu{key = "list", table.unpack(rows)}} or false,
 		#think > 0 and ui.text{key = "title", "Thinking", tone = "muted"} or false,
 		#think > 0 and chips(key, value, think) or false}
 end
-local function steps(f)
+local function steps(f, hints)
 	local rows, add = {}, {}
 	for i, step in ipairs(f.steps) do
 		local function button(key, label, move, disabled)
@@ -93,6 +134,8 @@ local function steps(f)
 			ui.row{key = "head", gap = 4, align = "center", wrap = true,
 				ui.text{key = "title", i .. ". " .. kind, w = "grow", weight = "semibold"},
 				button("up", "Up", -1, i == 1), button("down", "Down", 1, i == #f.steps), button("remove", "Remove", 0, false)},
+			ui.text{key = "hint", hints[i] and hints[i] ~= "" and hints[i] or (step.kind == 0 and "Enter the command without code fences." or
+				step.kind == 3 and "One session per item · {key} {folder} {title} {item_file}" or step.kind == 2 and "Continue the last prompt · {prev}" or "Describe the task and what to report."), tone = "muted", wrap = true},
 			field("step_name", step.name, "Optional name", i, "name"),
 			field(i == 1 and step.kind == 1 and "prompt" or "text", step.text, step.kind == 0 and "Command without code fences" or "What should pi do?", i, "text")}
 	end
@@ -117,58 +160,111 @@ local function advanced(p, d)
 	return ui.column{key = "limits", gap = 6, pad = 10, bg = "rail", radius = "radius.md", table.unpack(rows)}
 end
 
+local function run_history(p, d)
+	local rows = {}
+	local data = history.data or {}
+	if data.job == d.job then
+		for i, run in ipairs(data.runs or {}) do
+			local m = run.meta or {}
+			rows[i] = ui.column{key = "run:" .. i, gap = 4, pad = 8, bg = "rail",
+				ui.text{key = "status", (run.run or "") .. " · " .. (m.status or "") .. " · " .. (m.turns or 0) .. " turns · $" .. (m.cost or 0), wrap = true},
+				ui.text{key = "headline", m.headline or "", wrap = true, tone = "secondary"}}
+		end
+	end
+	if #rows == 0 then
+		for i, line in ipairs((p.items[d.job] or {}).history or {}) do rows[i] = ui.text{key = "run:" .. i, line, wrap = true} end
+	end
+	if #rows == 0 then rows[1] = ui.text{key = "none", history.error or "No runs yet", tone = "muted"} end
+	return ui.column{key = "runs", gap = 6,
+		ui.button{key = "refresh", label = "Refresh history", on_press = deck.act("job_runs", {job = d.job, limit = 30})}, table.unpack(rows)}
+end
+
+-- A browser cannot submit a whole note with job_create. Keep all the fields in
+-- sight, but never pretend the redacted list preview is an editable definition.
+local SIMPLE = {folder = true, schedule = true, prompt = true, at = true, every_n = true, filter = true, owners = true, presets = true}
+local function read_only(n, simple)
+	if type(n) ~= "table" then return end
+	if n.key == "advanced" or simple and (SIMPLE[n.key] or n.key == "name" and n.t == "field") then return end
+	if n.on_change or n.on_press or n.on_toggle then n.disabled, n.on_change, n.on_press, n.on_toggle = true, nil, nil, nil end
+	for _, child in ipairs(n) do read_only(child, simple) end
+end
+
 return ui.component{
 	id = "deckhand.job_sheet",
-	state = {schema = 2, defaults = {generation = 0}},
+	state = {schema = 2, defaults = {request = 0, loaded = 0}, persist = {"request", "loaded"}, retain = {"draft", "place"}},
 	select = function(v)
-		local w, web = v.window or {}, (v.client or {}).platform == "web"
-		mac = (v.client or {}).platform == "macos"
+		local w, status = v.window or {}, v.status or {}
+		web = (v.client or {}).platform == "web"
 		local r, req = w.last_result or {}, w.request or {}
+		local folders, owners, items = {}, {}, {}
+		for _, x in ipairs((v.workspaces or {}).items or {}) do folders[x.id] = x.cwd end
+		for _, j in ipairs((v.jobs or {}).items or {}) do owners[j.id], items[j.id] = j.owner_project, j end
+		if not web and req.id == "job_new" and req.serial ~= request then
+			request = req.serial
+			start({request = request})
+		end
+		-- the palette's shared focus target (web and Mac): New job
+		if status.focus_widget == "jobs" and status.focus_target == "new" then
+			if not focus_new then focus_new = true; start({}) end
+		else focus_new = false end
 		if (r.seq or 0) > last_seq then
 			last_seq = r.seq
-			-- a browser's own outcome (web_result): the draft stays open until its create succeeds
-			if web then if r.command == "job_create" then reply = r end
-			elseif r.command == "job_form_load" then
-				if r.ok then
-					local f = r.data.form
-					for i = #f.steps, f.n_steps + 1, -1 do f.steps[i] = nil end
-					start(r.data)
-				else reply = r end
-			elseif r.command == "job_form_save" then reply = r
-			elseif r.command == "job_form_preview" then preview = r
-			elseif r.command == "job_schedule" then schedule = r end
+			if r.command == "job_runs" then
+				history = r
+			elseif web then
+				if r.command == "job_create" then reply = r end
+			else
+				if r.command == "job_form_new" and r.ok then
+					local f = blank()
+					f.for_project, f.folder = r.data.for_project, r.data.folder
+					loaded = r.seq
+					start({form = f})
+				elseif r.command == "job_form_load" or r.command == "job_form_parse" then
+					if r.ok then
+						loaded = r.seq
+						start(r.data)
+						if r.command == "job_form_parse" then
+							incoming.base_note, incoming.dirty, incoming.place = parsed.note, true, parsed.place
+							parsed = {}
+						end
+					else reply = r end
+				elseif r.command == "job_form_save" or r.command == "job_form_close" then reply = r
+				elseif r.command == "job_form_preview" then preview = r
+				elseif r.command == "job_form_validate" then validation = r end
+			end
 		end
-		if (v.status or {}).focus_widget == "jobs" and (v.status or {}).focus_target == "new" then
-			if last_request ~= "new" then last_request = "new"; start({}) end
-		elseif last_request == "new" then last_request = 0 end
-		if not web and req.id == "job_new" and req.serial ~= last_request then
-			last_request = req.serial
-			start({})
-		end
-		local folders, owners = {}, {}
-		for _, x in ipairs((v.workspaces or {}).items or {}) do folders[x.id] = x.cwd end
-		for _, j in ipairs((v.jobs or {}).items or {}) do owners[j.id] = j.owner_project end
-		return {workspaces = (v.jobs or {}).workspaces or {}, folders = folders, owners = owners, web = web, generation = generation,
-			models = ((v.settings or {}).choices or {}).models or {}, reply = reply, preview = preview, schedule = schedule}
+		return {workspaces = (v.jobs or {}).workspaces or {}, folders = folders, owners = owners, web = web, items = items,
+			host = status.host_name or "Deckhand host", request = request, loaded = loaded, history = history, seq = last_seq,
+			models = ((v.settings or {}).choices or {}).models or {}, reply = reply, preview = preview, validation = validation}
 	end,
 	render = function(p, st, ctx)
-		-- A project menu mounts the form for that project (placement for:<project>:<serial>): a
-		-- new draft owned by the row that was clicked, shown by this instance only.
 		local project = (ctx.placement or ""):match("^for:(%d+):%d+$")
-		local place = project and ctx.placement or nil
+		local view = p.web and (ctx.placement or ""):match("^view:(.+):%d+$")
+		local place = (project or view) and ctx.placement or nil
+		if ctx.profile == "compact" then return ui.text{key = "desktop", "Edit jobs on desktop", tone = "muted"} end
 		if place and placed ~= place then
 			placed = place
-			start({owner = tonumber(project), place = place})
+			if project then
+				start({owner = tonumber(project), place = place})
+				incoming.form.for_project = nil
+			elseif p.items[view] then
+				local j, f = p.items[view], blank()
+				f.name, f.schedule, f.model, f.folder, f.disabled = j.name, j.schedule or "manual", j.model, j.folder, not j.enabled
+				f.access, f.notify, f.max_turns = j.access, j.notify, j.max_turns and tostring(j.max_turns)
+				f.timeout, f.for_project = j.timeout and tostring(j.timeout) .. "s" or nil, j.owner_kind == "other" and "none" or j.owner_kind
+				f.steps[1].text = j.prompt or ""
+				start({form = f, job = j.id, readonly = true, place = place})
+			end
 		end
 		local d = draft(st)
-		if d and d == initial and initial.place ~= place then d = nil end
+		if d and d.place ~= place then d = nil end
 		local new = not place and ui.button{key = "new", h = 30, bg = "hi", fg = "text_on_accent", icon = "plus", label = "New job", on_press = ui.intent("new")} or false
 		if not d or (p.reply.seq > d.seq and p.reply.ok) then
 			if place then return ui.row{key = "closed", hidden = true} end
 			return ui.column{key = "launcher", new, p.reply.command == "job_form_load" and ui.text{key = "error", p.reply.error, tone = "error", wrap = true} or false}
 		end
-		local f, compact = d.form, ctx.profile == "compact"
-		local close, owners = ui.intent("close"), {}
+		local f = d.form
+		local close, owners = ui.intent(d.confirm and "keep" or "leave", {action = "cancel"}), {}
 		local function owner(id, special, label, path)
 			local selected = d.owner or (not d.changed_owner and p.owners[d.job])
 			local on = id and selected == id or special and f.for_project == special or path and f.for_project == path
@@ -181,69 +277,110 @@ return ui.component{
 		for _, w in ipairs(p.workspaces) do
 			if w.label:lower():find((d.filter or ""):lower(), 1, true) then owner(w.id, nil, w.label, p.folders[w.id]) end
 		end
-		local line = p.schedule.data and p.schedule.data.schedule == f.schedule and p.schedule.data.line
-		local ready = f.name:find("%S") and #f.steps > 0 and (not p.web or f.steps[1].text:find("%S"))
-		local title = d.job and "Edit job" or "New job"
+		local check = (p.validation.seq or 0) > d.seq and p.validation or {}
+		local info = check.data or {}
 		local note = d.preview and (p.preview.seq or 0) > d.seq and p.preview
-		local err = note and not note.ok and note.error or p.reply.seq > d.seq and p.reply.error
-		local body = ui.scroll{key = "body", w = "grow", max_h = compact and 360 or 490,
+		local raw = d.note or (d.edit_note and note and note.ok and note.data.note)
+		local ready = not d.readonly and (raw or (f.name:find("%S") and #f.steps > 0 and (not p.web or f.steps[1].text:find("%S"))))
+		local title = d.job and "Edit job" or "New job"
+		local err = note and not note.ok and note.error or p.reply.seq > d.seq and p.reply.error or check.error
+		local every = d.every_n or f.schedule:match("^every (%d+)h$")
+		local m, h, days = f.schedule:match("^(%d+) (%d+) %* %* (.+)$")
+		local at = d.at or h and (days == "*" or days == "1-5") and string.format("%02d:%02d", tonumber(h), tonumber(m))
+		local body = ui.scroll{key = "body", w = "grow", max_h = 452,
 			ui.column{key = "fields", w = "100%", gap = 8, pad = {6, 16, 16, 16},
 				note and note.ok and ui.markdown{key = "note", src = note.data.note} or false,
 				ui.text{key = "what", "Name", weight = "medium"}, field("name", f.name, "Job name"),
 				ui.text{key = "owner_title", "Belongs to", weight = "medium"},
 				#p.workspaces > 8 and field("filter", d.filter, "Find a project or Dry Dock") or false,
 				ui.row{key = "owners", gap = 4, wrap = true, table.unpack(owners)},
-				not p.web and ui.text{key = "where", "Runs in", weight = "medium"} or false,
-				not p.web and field("folder", f.folder, "Use the owner's folder") or false,
-				ui.text{key = "when", "Schedule", weight = "medium"},
-				not p.web and chips("schedule", f.schedule, PRESETS) or false,
+				ui.text{key = "where", "Runs in", weight = "medium"},
+				field("folder", f.folder, d.readonly and "On " .. p.host or "Use the owner's folder"),
+				ui.text{key = "when", "Schedule", weight = "medium"}, chips("schedule", f.schedule, PRESETS),
+				every and ui.row{key = "count", gap = 6, align = "center", ui.text{key = "prefix", "Every"}, field("every_n", every, "N"), ui.text{key = "hours", "hours"}} or false,
+				at and ui.row{key = "time", gap = 6, align = "center", ui.text{key = "prefix", "At"}, field("at", at, "HH:MM")} or false,
 				field("schedule", f.schedule, "Custom · every 30m · 15 8 * * *"),
-				line and ui.text{key = "next", line, tone = p.schedule.ok and "secondary" or "error", wrap = true} or false,
-				not p.web and ui.text{key = "agent", "Model", weight = "medium"} or false,
-				not p.web and model(p, d, "model") or false,
-				ui.text{key = "instructions", p.web and "Prompt" or "Steps", weight = "medium"},
-				p.web and field("prompt", f.steps[1].text, "What should pi do?", 1, "text") or steps(f),
-				not p.web and ui.text{key = "access_title", "Access", weight = "medium"} or false,
-				not p.web and chips("access", f.access, {{"Read only", "read"}, {"Full", "full"}}) or false,
-				not p.web and ui.text{key = "notify_title", "Notify", weight = "medium"} or false,
-				not p.web and chips("notify", f.notify, {{"Always", "always"}, {"Needs attention", "attention"}, {"Never", "never"}}) or false,
+				info.schedule == f.schedule and info.line and ui.text{key = "next", info.line, tone = info.valid and "secondary" or "error", wrap = true} or false,
+				ui.text{key = "agent", "Model", weight = "medium"}, model(p, d, "model"),
+				ui.text{key = "instructions", d.readonly and "Steps · prompt preview" or "Steps", weight = "medium"}, steps(f, info.hints or {}),
+				ui.text{key = "access_title", "Access", weight = "medium"}, chips("access", f.access, {{"Read only", "read"}, {"Full", "full"}}),
+				ui.text{key = "notify_title", "Notify", weight = "medium"}, chips("notify", f.notify, {{"Always", "always"}, {"Needs attention", "attention"}, {"Never", "never"}}),
 				ui.text{key = "harness", "Runs pi · Limits: Settings › Job defaults", tone = "muted", wrap = true},
-				not p.web and ui.button{key = "advanced", label = "Advanced", icon = d.advanced and "chevron_down" or "chevron_right", on_press = ui.intent("advanced")} or false,
+				ui.button{key = "advanced", label = "Advanced", icon = d.advanced and "chevron_down" or "chevron_right", on_press = ui.intent("advanced")},
 				d.advanced and advanced(p, d) or false}}
+		if p.web then read_only(body, not d.job) end
+		if raw then body = ui.field{key = "source", value = raw, code = true, wrap = true, h = 420, bg = "bg_field", on_change = ui.intent("note")} end
+		if d.history then body = ui.scroll{key = "history_body", max_h = 452, pad = 14, run_history(p, d)} end
 		return ui.column{key = "launcher", new,
-			ui.dialog{key = "form", label = title, modal = true, w = compact and 330 or 576, on_toggle = close,
-				ui.row{key = "head", pad = 14, align = "center", ui.text{key = "title", title, weight = "bold", role = "heading", w = "grow"},
-					not p.web and ui.button{key = "preview_note", label = note and "Hide preview" or "Preview note", fg = "hi", on_press = ui.intent("save", {preview = true})} or false},
-				body, err and ui.text{key = "error", err, tone = "error", pad = {4, 14}, wrap = true} or false,
-				ui.row{key = "actions", w = "100%", gap = 6, pad = 12, ui.spacer{key = "space", grow = 1},
-					ui.button{key = "cancel", label = "Cancel", on_press = close},
+			ui.dialog{key = "form", label = title, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
+				ui.row{key = "head", pad = 14, align = "center", gap = 6, wrap = true,
+					ui.text{key = "title", title, weight = "bold", role = "heading", w = "grow"},
+					d.job and ui.button{key = "history", label = d.history and "Back" or "Run history", on_press = ui.intent("history")} or false,
+					not p.web and not d.history and ui.button{key = "edit_note", label = raw and "Back to form" or "Edit as note", on_press = raw and ui.intent("parse") or ui.intent("save", {preview = true, as_note = true})} or false,
+					not p.web and not raw and not d.history and ui.button{key = "preview_note", label = note and "Hide preview" or "Preview note", fg = "hi", on_press = ui.intent("save", {preview = true})} or false},
+				body,
+				p.web and ui.text{key = "at_mac", (d.job and "Read-only preview. Save the complete job" or "Create a single-prompt job here. Set model, steps and limits") .. " at your Mac · " .. p.host, tone = "muted", wrap = true, pad = {4, 14}} or false,
+				err and err ~= "" and ui.text{key = "error", err, tone = "error", pad = {4, 14}, wrap = true} or false,
+				d.confirm and ui.row{key = "confirm", gap = 6, pad = 12,
+					ui.text{key = "ask", "Discard unsaved changes?", weight = "semibold", w = "grow"},
+					ui.button{key = "keep", label = "Keep editing", on_press = ui.intent("keep")},
+					ui.button{key = "discard", label = "Discard", tone = "error", on_press = ui.intent("leave", {action = d.confirm})}} or
+				ui.row{key = "actions", w = "100%", gap = 6, pad = 12,
+					d.job and ui.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", on_press = ui.intent("leave", {action = "editor"})} or false,
+					d.job and not p.web and ui.button{key = "reload", label = "Reload", on_press = ui.intent("leave", {action = "reload"})} or false,
+					ui.spacer{key = "space", grow = 1}, ui.button{key = "cancel", label = "Cancel", on_press = close},
 					ui.button{key = "create", label = d.job and "Save" or "Create", save_key = true, bg = "hi", fg = "text_on_accent", disabled = not ready,
 						on_press = ready and ui.intent("save", {web = p.web}) or nil}}}}
 	end,
 	intents = {
-		new = function(st) st.generation, st.draft = generation, {form = blank(), seq = last_seq} end,
-		close = function(st) st.generation, st.draft = generation, nil end,
+		new = function(st)
+			st.request, st.loaded, st.draft = request, loaded, {form = blank(), seq = last_seq}
+		end,
+		leave = function(st, a) leave(st, a.action) end,
+		keep = function(st) edit(st).confirm = nil end,
 		save = function(st, a)
-			if a.preview and edit(st).preview then st.draft.preview = false else save(st, a) end
+			if a.preview and not a.as_note and edit(st).preview then st.draft.preview = false else save(st, a) end
+		end,
+		parse = function(st)
+			local d = edit(st)
+			parsed = payload(d)
+			native("job_form_parse", parsed)
+		end,
+		note = function(st, a) local d = edit(st); d.note = a.value or ""; changed(d) end,
+		history = function(st)
+			local d = edit(st)
+			d.history = not d.history
+			if d.history then deck.actions.dispatch(deck.act("job_runs", {job = d.job, limit = 30})) end
 		end,
 		advanced = function(st) local d = edit(st); d.advanced = not d.advanced end,
-		enabled = function(st, a) local d = edit(st); d.form.disabled, d.preview = not a.value, false end,
-		picker = function(st, a) local d = edit(st); d.picker = d.picker ~= a.key and a.key or nil end,
+		enabled = function(st, a) local d = edit(st); d.form.disabled = not a.value; changed(d) end,
+		picker = function(st, a) local d = edit(st); d.picker, d.query = d.picker ~= a.key and a.key or nil, "" end,
+		query = function(st, a) edit(st).query = a.value or "" end,
 		field = function(st, a)
-			local d = edit(st)
-			d.preview, d.picker = false, nil
-			local target = a.index and d.form.steps[a.index] or a.key == "filter" and d or d.form
-			target[a.key] = a.value or ""
-			if a.key == "schedule" and mac then native("job_schedule", {schedule = target.schedule}) end
+			local d, value = edit(st), a.value or ""
+			if a.key == "filter" then d.filter = value; return end
+			local f = d.form
+			if a.key == "every_n" then
+				d.every_n, f.schedule = value, "every " .. value .. "h"
+			elseif a.key == "at" then
+				d.days = d.days or (f.schedule:match("1%-5$") and "1-5" or "*")
+				local h, m = value:match("^(%d%d?):(%d%d)$")
+				d.at, f.schedule = value, h and (tonumber(m) .. " " .. tonumber(h) .. " * * " .. d.days) or "Invalid time"
+			else
+				if a.key == "schedule" then d.every_n, d.at, d.days = nil, nil, nil end
+				local target = a.index and f.steps[a.index] or f
+				target[a.key] = value
+			end
+			changed(d)
 		end,
 		owner = function(st, a)
 			local d = edit(st)
-			d.owner, d.form.for_project, d.preview, d.changed_owner = a.id, a.special, false, true
-			d.form.folder = a.folder or (a.id and not d.job and d.form.folder or "")
+			d.owner, d.form.for_project, d.changed_owner = a.id, a.special, true
+			if not d.job then d.form.folder = a.folder or (a.id and d.form.folder or "") end
+			changed(d)
 		end,
 		step = function(st, a)
 			local d = edit(st)
-			d.preview = false
 			local list = d.form.steps
 			if a.kind then
 				local at = #list + 1
@@ -253,6 +390,7 @@ return ui.component{
 				local step = table.remove(list, a.index)
 				if a.move ~= 0 then table.insert(list, a.index + a.move, step) end
 			end
+			changed(d)
 		end,
 	},
 }

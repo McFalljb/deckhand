@@ -597,6 +597,11 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 	append(&s.sidebar.pinned_sessions, "old", "pi-10")
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		texts, _ := uvt_all(&s, scope)
+		if scope.web {
+			for want in ([]string{`"host_name":`, `"proposal_approve":false`, `"action_item_answer":false`, `"set_home_dir":false`, `"job_save":false`}) {
+				testing.expectf(t, strings.contains(texts["status"], want), "web caller capability: %s", want)
+			}
+		}
 		testing.expect_value(t, strings.contains(texts["sessions"], `"filter":"local filter"`), !scope.web && !scope.hub)
 		testing.expect_value(t, strings.contains(texts["sessions"], `"only_waiting":true`), !scope.web && !scope.hub)
 		want := [?][2]string{
@@ -1196,10 +1201,14 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	s.settings.job_limits = {max_cost = 0.25, fail_pause = 4}
 	s.settings.bell_off = {.Waiting}
 	s.settings.pi_path = secret
+	cp.harnesses = uvt_slice([]Ui_Cp_Harness{{}, cp.harnesses[1], {
+		id = "codex", installed = true, shell_account = "Shell", accounts = uvt_slice([]string{"Shell", "Studio", "~/secret-path/config", "codex@example.test"}),
+	}})
 	cp.harnesses[0] = {id = "agy", state = "too_old", agy_accounts = uvt_slice([]Agy_Account{
 		{name = "default", label = "Personal", source = .Default, dir = "/private/profile-folder"},
 		{name = "locked", label = "Shared", source = .Added, keyring = true, chosen = true},
 		{name = "team", label = "Work", source = .Profile, models = 3},
+		{name = "hidden", label = "user@example.test", source = .Added, dir = "~/private/home"},
 	})}
 	cp.outline = uvt_slice([]Ui_Outline_Symbol{{"entry", "fn", 3, 9, 0}})
 	cp.search = uvt_slice([]Ui_Search_Match{{secret, "found", 17}})
@@ -1234,8 +1243,23 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 			testing.expect_value(t, strings.contains(views["settings"], want), local)
 		}
 		for hidden in ([]string{"profile-folder", "private-account", "private-prompt", "private-default"}) do testing.expect(t, !strings.contains(views["settings"], hidden))
-		for want in ([]string{`"agy_accounts":[`, `"id":"default","name":"Personal","is_default":false,"can_remove":false`, `"id":"locked","name":"Shared","is_default":true,"can_remove":false`, `"id":"team","name":"Work","is_default":false,"can_remove":true`}) {
+		for want in ([]string{`"id":"default","name":"Personal","is_default":false,"can_remove":false`, `"id":"locked","name":"Shared","is_default":true,"can_remove":false`, `"id":"team","name":"Work","is_default":false,"can_remove":true`}) {
 			testing.expect_value(t, strings.contains(views["settings"], want), local)
+		}
+		if !local {
+			for field in ([]string{`"claude_accounts":[{"id":"default","name":"default","is_default":false,"can_remove":true`,
+				`"codex_accounts":[{"id":"Shell","name":"Shell","is_default":false,"can_remove":false`,
+				`"id":"Studio","name":"Studio","is_default":false,"can_remove":true`,
+				`"agy_accounts":[{"id":"Personal","name":"Personal","is_default":false,"can_remove":false`,
+				`"id":"Work","name":"Work","is_default":false,"can_remove":true`}) {
+				testing.expectf(t, strings.contains(views["settings"], field), "remote account metadata: %s", field)
+			}
+			for key in ([]string{"claude_accounts", "codex_accounts", "agy_accounts"}) {
+				rows := json_path(views["settings"], key)
+				testing.expect(t, rows != "")
+				for hidden in ([]string{"@", "/", "~", "profile-folder", `"method":`, `"models":`}) do testing.expectf(t, !strings.contains(rows, hidden), "%s omits %s", key, hidden)
+			}
+			testing.expect(t, !strings.contains(views["settings"], "@example.test"))
 		}
 		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"evidence_refs":["sess_a"`, `"body":`, `"archived":false`, `"notes_warning":`, `"receipts_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
 		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))

@@ -51,7 +51,8 @@ end
 
 -- ---- Inbox ----
 local function card(p, st, c)
-	local web = p.web
+	local approve = not p.web or p.allowed.proposal_approve == true
+	local dismiss = not p.web or p.allowed.proposal_dismiss == true
 	local retired = c.retired or not ACTIVE_KINDS[c.kind]
 	local open = st.preview == c.id
 	local details
@@ -81,10 +82,13 @@ local function card(p, st, c)
 		N(ui.row, {key = "actions", gap = 5, wrap = true, role = "toolbar"},
 			not retired and ui.button{key = "preview", h = 29, pad = {0, 9}, label = open and "Hide change" or "Review change",
 				bg = open and "sel" or "hi", fg = open and "hi" or "text_on_accent", on_press = ui.intent("preview", {id = c.id})},
-			open and not retired and ui.button{key = "approve", label = web and "Approve" or "Approve · A", shortcut = not web and "a" or nil, bg = "hi", fg = "text_on_accent", disabled = web, on_press = deck.act("proposal_approve", {id = c.id})},
-			ui.button{key = "dismiss", label = open and not web and "Dismiss · D" or "Dismiss", shortcut = open and not retired and not web and "d" or nil, disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id, remember = not retired})},
-			open and not retired and ui.button{key = "defer", label = web and "Defer" or "Not now · X", shortcut = not web and "x" or nil, disabled = web, on_press = deck.act("proposal_dismiss", {id = c.id})},
-			here_only(web)))
+			open and not retired and ui.button{key = "approve", label = "Approve · A", shortcut = "a", bg = "hi", fg = "text_on_accent", disabled = not approve,
+				on_press = approve and deck.act("proposal_approve", {id = c.id}) or nil},
+			ui.button{key = "dismiss", label = open and "Dismiss · D" or "Dismiss", shortcut = open and not retired and "d" or nil, disabled = not dismiss,
+				on_press = dismiss and deck.act("proposal_dismiss", {id = c.id, remember = not retired}) or nil},
+			open and not retired and ui.button{key = "defer", label = "Not now · X", shortcut = "x", disabled = not dismiss,
+				on_press = dismiss and deck.act("proposal_dismiss", {id = c.id}) or nil},
+			(not dismiss or not retired and not approve) and ui.text{key = "at_mac", "Decide at your Mac · " .. p.host, wrap = true, tone = "muted"}))
 end
 
 local function inbox(p, st)
@@ -502,7 +506,7 @@ return ui.component{
 			if s.id == (desk.return_session or desk.current_session) and not s.home and (s.title or "") ~= "" then back = s.title; break end
 		end
 		return {
-			back = back, right = desk.right_open ~= false,
+			back = back, right = desk.right_open ~= false, allowed = desk.allowed or {}, host = desk.host_name or "Deckhand host",
 			focus = desk.focus_widget == "atlas", target = desk.focus_widget == "atlas" and desk.focus_target or nil, want = w.atlas_section or "", want_serial = w.atlas_serial or 0, result = w.last_result or {},
 			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,
 			learning = status.learning_on or (status.learning_on == nil and safety.atlas_learns and not safety.learning_paused),

@@ -315,6 +315,10 @@ jobs_sheet_local_form :: proc(t: ^testing.T) {
 	request := obj(`{"form":{"name":"New","schedule":"manual","folder":"~","access":"read","notify":"always","steps":[{"kind":1,"text":"Test"}]}}`)
 	preview := job_sheet_result(&b, "job_form_preview", request)
 	testing.expectf(t, preview.ok && strings.contains(preview.data, "## Prompt"), "new form: %s %s", preview.error, preview.data)
+	valid := job_sheet_result(&b, "job_form_validate", request)
+	testing.expectf(t, valid.ok && strings.contains(valid.data, `"hints":[`) && strings.contains(valid.data, `"valid":true`), "%s", valid.data)
+	back := job_sheet_result(&b, "job_form_parse", obj(preview.data))
+	testing.expect(t, back.ok && strings.contains(back.data, `"name":"New"`))
 	loaded := job_sheet_result(&b, "job_form_load", obj(`{"job":"abc123"}`))
 	if !testing.expectf(t, loaded.ok, "%s", loaded.error) do return
 	args := obj(loaded.data)
@@ -328,4 +332,28 @@ jobs_sheet_local_form :: proc(t: ^testing.T) {
 	testing.expectf(t, r.ok && strings.contains(r.data, "max_turns: 27") && strings.contains(r.data, "One.\nTwo.") && strings.contains(r.data, "- kept"), "%s %s", r.error, r.data)
 	_ = os.write_entire_file(path, transmute([]u8)strings.concatenate({text, "- newer\n"}, context.temp_allocator))
 	testing.expect_value(t, job_sheet_result(&b, "job_form_save", args).error, core.JOB_NOTE_STALE)
+	malformed := "not a job note"
+	_ = os.write_entire_file(path, malformed)
+	testing.expect(t, !job_sheet_result(&b, "job_form_load", args).ok)
+	unchanged, _ := os.read_entire_file(path, context.temp_allocator)
+	testing.expect_value(t, string(unchanged), malformed)
+	old_tab, focus := state.layout.left_tab, state.focus_widget
+	defer state.layout.left_tab, state.focus_widget = old_tab, focus
+	state.focus_widget = ""
+	for platform in ([]string{"macos", "web"}) {
+		b.cfg.platform = platform
+		state.layout.left_tab = platform == "macos" ? .Sessions : .Jobs
+		for action in ([]string{"job_form_save", "job_form_load", "job_form_preview", "job_schedule", "job_form_parse", "job_form_validate", "setup_done"}) {
+			testing.expectf(t, ui_bridge_native(&b, action, args) != "", "%s refused on %s", action, platform)
+		}
+	}
+	b.cfg.platform, state.layout.left_tab, state.focus_widget = "macos", .Sessions, "picker"
+	b.pending = make([dynamic]UI_Bridge_Event)
+	defer delete(b.pending)
+	defer delete(b.result_json)
+	request["place"] = json.String("for:1:2")
+	testing.expect_value(t, ui_bridge_native(&b, "job_form_preview", request), "")
+	testing.expect(t, strings.contains(b.result_json, "## Prompt"), "project menu can preview a new job")
+	args["place"] = json.String("for:1:2")
+	for action in ([]string{"job_form_load", "job_form_save", "job_form_preview"}) do testing.expect(t, ui_bridge_native(&b, action, args) != "", "project menu cannot edit existing jobs")
 }

@@ -111,6 +111,7 @@ eventually
 assert_palette 0 action:agent_prompt
 key enter
 eventually
-assert_state open_sessions.1.tabs.5.title ATLAS.md
+# Atlas now pins four tabs, so the first dynamic tab is number five.
+assert_state open_sessions.1.tabs.4.title ATLAS.md
 shot agent/prompt
 quit

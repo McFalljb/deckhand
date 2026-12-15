@@ -38,19 +38,20 @@ assert_state focus.id <missing>
 shot home/model-key
 key a cmd
 key backspace
+# Atlas now pins Chat plus Inbox, Memory and Activity & Audit.
 # ⌘W on pinned Atlas Chat tab is a safe no-op (never closes Atlas or the inactive project tab)
 key w cmd
 wait 300
 assert_state home.open true
-assert_state open_sessions.1.tabs.# 5
+assert_state open_sessions.1.tabs.# 4
 assert_state pending_confirmations.# 0
 # dynamic tab in Atlas: opens in the unified top tab bar and closes cleanly via ⌘W
 command {"type":"new_shell_tab","session":$homesess}
-assert_state open_sessions.1.tabs.# 6
+assert_state open_sessions.1.tabs.# 5
 key w cmd
 wait 300
 assert_state home.open true
-assert_state open_sessions.1.tabs.# 5
+assert_state open_sessions.1.tabs.# 4
 assert_state pending_confirmations.# 0
 # Esc is pi's (Atlas stays active); ⌘J returns to the previous project session
 key escape
@@ -91,9 +92,10 @@ key j cmd
 wait 300
 assert_state home.open false
 # close_session from the session row: asks while pi's status is unknown
-clicknode open:picker
+# Projects now groups the action and harness on the second line.
+clicknode open:projects
 eventually
-assert_node resume:dddd-4/action Resume
+assert_node resume:dddd-4/copy/secondary pi · Resume
 clicknode resume:dddd-4
 eventually
 assert_state open_sessions.# 3

@@ -67,7 +67,9 @@ assert_state open_sessions.1.tabs.5.kind editor
 assert_state open_sessions.1.tabs.5.title shot.png
 command {"type":"open_file","path":"$homedir/proj/shot.png"}
 assert_result ok true
-assert_state open_sessions.1.active_tab $last
+# Opening the image focuses the IDE without replacing the Session tab.
+assert_state open_sessions.1.ide.active_tab $last
+assert_state open_sessions.1.active_tab $strip4
 wait 500
 shot agent-show/image-tab
 quit

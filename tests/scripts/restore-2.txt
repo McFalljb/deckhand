@@ -21,8 +21,8 @@ command {"type":"focus_tab","tab_id":$pitab}
 waitfor ARGS: --session 10000
 dump restore-pi
 # the other session starts when focused
-# (its row in the Bridge's session list)
-clicknode deckhand.sidebar/session_scroll/sessions/group:*/row:*/session:$open0
+# A machine header can now wrap the Bridge’s session groups.
+clicknode group:*/row:*/session:$open0
 eventually
 assert_state open_sessions.0.tabs.0.status running
 assert_state open_sessions.0.tabs.1.status running

@@ -23,9 +23,12 @@ eventually
 assert_state focus.id palette
 clickid pg_perm_allow
 wait 300
-# The modal keeps the keyboard until explicitly dismissed.
-assert_state focus.id palette
+# Outside clicks now dismiss Quick switch, but must not answer the permission underneath.
+assert_state focus.id <missing>
 assert_state open_sessions.0.tabs.1.permission.what notifications
+key k cmd
+eventually
+assert_state focus.id palette
 key escape
 eventually
 assert_state focus.id <missing>

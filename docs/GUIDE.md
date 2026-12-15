@@ -573,19 +573,16 @@ settings. The Developer ID will close that gap.
   [Codex](#codex-tabs) conversation in a project: a session of its own, beside your pi sessions,
   whose main tab is Claude or Codex, with no pi tab.
 
-The Sessions tab has three sections, and a fourth at its foot:
+The Bridge lists your open sessions. **Projects** and **Chats** open separate libraries without
+closing the session you're working in.
 
-- **Open**: every open session, the one on screen first. A project's session shows a folder icon
-  and `project ·` before its title; a chat shows a speech bubble. Only shown while something is
-  open.
-- **Projects**: a tree. Git repositories are top-level rows; other folders nest under the
-  folder they sit in, or share a group row (see [A tidy project list](#a-tidy-project-list)).
-  The selected project is expanded with its sessions (the first eight, then **Show more**),
-  and **+ New session**. Its Claude sessions are listed with its pi sessions, marked **Claude**.
-- **Chats**: your chats, with **+ New chat**.
-- **Usage**: after Chats and the other machines, how much of each coding-agent account's plan
-  limits you have used (Codex and Claude Code; see [Usage](#usage)). Click its header to fold it to one
-  line per account.
+- To register a project, choose **Projects → Open folder…**. Adding a folder doesn't start an agent.
+- To start work, find a project by name, folder, branch or machine. Choose **New session**, select
+  the harness and optional flags, then **Start in** the named project.
+- To return to earlier work, choose **Open** on a running session or **Resume** under **Recent
+  sessions**. Large lists have **Previous** and **Next**; searching matches across pages.
+- For a conversation outside a project, choose **New chat**. Find earlier conversations under
+  **Chats**. Choosing a project doesn't change where chats run.
 
 **The view bar** over the list:
 
@@ -1234,8 +1231,9 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
 - **To open a shell tab**, click **+** in the tab strip or press ⌘T. It starts your login shell
   in the session's folder.
 - **To open an app tab** (a program that draws into the tab, such as a game engine), pick
-  **App tab…** in the **+** menu, then type the command to run and click **Open**. It runs in the session's
-  folder; its output goes to a log. Keys, clicks and the wheel go to the app while it is on
+  **New app tab…** in the **+** menu. On this Mac, search the project's `.deckhand/apps.json`
+  entries and press Enter to launch the selected app. To run a command you typed instead, choose
+  **Run command** explicitly. It runs in the session's folder; its output goes to a log. Keys, clicks and the wheel go to the app while it is on
   screen and nothing else has the keyboard. If the app exits, its last picture stays, dimmed,
   under a bar with **Restart** and **Log**; if it stops drawing, the bar says "No frames for Ns",
   or "not responding" with **Restart** and **Wait**. The bar's **Inspect** button (or **Inspect
@@ -2099,8 +2097,8 @@ Deckhand has a small code editor with syntax highlighting.
   name. A double-click on a preview tab keeps it too.
 - **To jump to a symbol** in the active editor tab, use its **Outline** (below): it lists
   functions, methods, structs, types, classes, constants, top-level keys and Markdown headings from
-  the file's syntax tree, and selecting one jumps straight to its line. Go to symbol in ⌘P (`@`) is
-  coming back ([Coming soon](#coming-soon)).
+  the file's syntax tree, and selecting one jumps straight to its line. Or press ⌘P, type `@`
+  followed by part of the symbol's name, and choose a result.
 - **Document breadcrumbs and Outline**: a slim breadcrumbs strip sits below the editor toolbar (hidden in images and refused files) showing the
   file path and enclosing Tree-sitter symbol chain (or nested Markdown headings) at the cursor line.
   Click any breadcrumb segment or the **Outline** button to toggle an inline scrollable Document
@@ -2118,8 +2116,7 @@ Deckhand has a small code editor with syntax highlighting.
   single cursor. Elsewhere, ⌘D still splits panes and ⌥⌘↑ / ⌥⌘↓ still
   switch sessions.
 - **To search across the project**, press ⌘P and type part of a file's name: the palette lists the
-  project's files, opened or not. Searching file contents across the project is not in this
-  build's window yet ([Coming soon](#coming-soon)).
+  project's files, opened or not. For file contents on this Mac, use **Find in project** (⇧⌘F).
 - **To save**, press ⌘S or click **Save** in the editor's toolbar. Saving is atomic (a temp file,
   then a rename).
 - **Find** ⌘F, **Find and replace** ⌥⌘F, next match ⌘G (⇧⌘G back), **Go to line** ⌘L (or ⌃G). Undo ⌘Z,
@@ -2203,12 +2200,11 @@ of the session you looked at last, and works with no session open.
 - **Explorer**: the open files: the session's file tabs, each marked **Preview** or **Pinned** (and
   ● while it has unsaved changes), then files open elsewhere (another session, a browser) as
   **Open elsewhere**. **Filter files** narrows the list (and Project files) as you type.
-- **Find in project**: type and press Enter to narrow **Project files** to the files whose paths
-  match every word. Searching file contents is [coming back](#coming-soon).
-- **Project files**: the project's folders and files as a tree, folders first (`.git`,
-  `node_modules` and `build` are left out; never your home folder or `/`). A click on a file opens
-  it. With the keyboard, ↑ and ↓ move, → and ← open and close a folder, Home and End go to the
-  first and last row, and Enter or Space opens.
+- **Filter project paths**: type and press Enter to narrow **Project files** by path. Use
+  **Find in project** (⇧⌘F) to search file contents instead.
+- **Project files**: click a folder to expand or collapse it, or a file to preview it. **Show
+  ignored files** includes gitignored rows, dimmed. Large trees have **Previous** and **Next**.
+  The Explorer doesn't scan your home folder or `/` as a project.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the
   core's one copy of the file ([One file, one text](#editor-tabs)); a Markdown file shows as its
   preview, with **Source** to edit its text. **Keep open** turns a preview into a tab of its own.
@@ -2226,9 +2222,9 @@ of the session you looked at last, and works with no session open.
   for **Rename**: type its new name inside the project. A name with `..` is refused.
 - **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
   gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
-  Moving, copying and trashing files from the tree (F2, Cut, Copy, Paste, Duplicate, Move to
-  Trash and ⌘⌫, Undo, dragging rows onto panes or other apps, dropping files from Finder) are
-  [coming back](#coming-soon); until then use a shell tab, your agent or Finder.
+  Select a row and press **F2** for its actions. **Cut** then **Paste** moves it, **Copy** then
+  **Paste** copies it, and **Duplicate** makes another copy in place. **Trash…** (⌘⌫) asks for
+  confirmation; use **Undo Trash** to put the item back.
 - **A folder macOS protects** (Desktop, Documents, Downloads, iCloud Drive, removable and network
   volumes) lists nothing until you allow Deckhand in **System Settings › Privacy & Security ›
   Files and Folders** (or **Full Disk Access**). Releases keep what you allow across updates
@@ -2237,9 +2233,8 @@ of the session you looked at last, and works with no session open.
 ### Worktrees
 
 The checkout line names the checkout the IDE shows: the project's main checkout or a session's
-worktree. Deckhand only lists branches and never checks them out. The worktree picker (other
-checkouts with their ahead/behind, changed-file and merged badges, **New session here** and
-**Clean up…**) is [coming back](#coming-soon); a session started in a worktree shows that worktree.
+worktree. Open the checkout menu to see other worktrees, start a session in one, or choose
+**Clean up…** on an eligible checkout. A session started in a worktree shows that worktree.
 
 ## The Changes tab
 
@@ -2332,11 +2327,16 @@ open **All workspace tools**, select the workspace, and choose **Manage tools** 
 
 For Crew, **Prompt** edits the instructions without replacing the profile’s configuration.
 **Profile** sets the description, model, thinking, mode, tools, skills and MCP servers.
-**Sharing** shows which harnesses and project folders can use the definition. Both filters apply;
-**All harnesses** and an empty project list remove those restrictions, but a project file remains
-local to its own project. Standalone Antigravity only gets unrestricted global profiles.
-**Settings → Harnesses → Crew & Subagents** offers the same editor, plus cloning, archiving and
-**Reset to default…** for customized built-ins. Web clients cannot change these local files.
+**Sharing** controls which harnesses and projects can use a skill or Crew profile. Both filters
+apply. Choose **Selected projects**, search for folders and select at least one. To remove a
+restriction, choose **All projects** or **All harnesses** explicitly. A project profile stays in
+its own project. Standalone Antigravity only gets unrestricted global profiles. For skills, save
+content and sharing separately; Crew saves the prompt, profile and sharing together.
+
+**Settings → Harnesses → Crew & Subagents** also lets you create from a template, clone a profile,
+archive it or **Reset to default…** for a customized built-in. Choose **Global** or **This project**
+when creating a profile. **Adopt copy** copies a native definition without changing its source;
+check the shadowing notice to see which definition pi uses. Web clients cannot change these files.
 
 - **Every control runs what it ran before**: the same action as its row in the palette
   or the menu bar, with the same confirmations. The page adds no settings of its own.
@@ -4871,8 +4871,8 @@ keys) have no menu item and always reach the terminal. The tables below follow t
 | → ← | Open, close a folder |
 | Home, End | The first, the last row |
 | Enter, Space | Open the file |
-| F2 | Files: rename ([coming back](#coming-soon); right-click a row for **Rename**) |
-| ⌘⌫ | Files: move the selection to Trash ([coming back](#coming-soon)) |
+| F2 | Files: rename and file actions for the selected tree row |
+| ⌘⌫ | Files: confirm moving the selected tree row to Trash |
 
 **Atlas's Chat tab**: ⌃L opens pi's model selector (the Model button).
 
@@ -5101,10 +5101,7 @@ actions on this Mac's files are off ("At your Mac"). The reference is
 
 Planned; this guide covers each once it ships:
 
-- **Back in the Lua window** (drawn by the native screens W14 retired): `@` in ⌘P,
-  **New app tab…** (picking a project's `.deckhand/apps.json` entry), the Files tab's other file operations (F2, Cut, Copy,
-  Paste, Duplicate, Move to Trash and ⌘⌫, Undo, dragging rows onto panes or other apps, dropping
-  files from Finder) and the worktree picker (**Clean up…**). They are not in this build's window.
+- Dragging Explorer rows to other apps and dropping files from Finder into the tree.
 
 - **Jobs after Stop All Sessions and across a restart of the Mac** (Deckhand Core started at
   login), heartbeat jobs, and Atlas's shared memory (design:

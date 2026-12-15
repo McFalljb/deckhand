@@ -102,8 +102,8 @@ return ui.component{
 			#rows > 0 and ui.scroll{key = "files", gap = 5, max_h = compact and 140 or 186, table.unpack(rows)}
 				or ui.text{key = "empty", tab == 0 and "Select a checkout" or "No files in this group", tone = "muted"},
 			current and ui.row{key = "navigation", gap = 6, align = "center",
-				ui.button{key = "previous", label = "↑", desc = "Previous", h = 26, disabled = not previous, on_press = select_file(tab, previous)},
-				ui.button{key = "next", label = "↓", desc = "Next", h = 26, disabled = not following, on_press = select_file(tab, following)},
+				ui.button{key = "previous", shortcut = "k", label = "↑", desc = "Previous", h = 26, disabled = not previous, on_press = select_file(tab, previous)},
+				ui.button{key = "next", shortcut = "j", label = "↓", desc = "Next", h = 26, disabled = not following, on_press = select_file(tab, following)},
 				ui.text{key = "path", current.path, grow = 1, clip = true},
 				ui.badge{key = "scope", current.scope == "committed" and "Committed" or current.showing_staged and "Staged" or "Unstaged", tone = "muted"},
 				ui.button{key = "open", label = "Open", h = 26, disabled = not can_open,

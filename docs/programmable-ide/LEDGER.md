@@ -194,8 +194,8 @@ its fixes.
   project search, editor symbol outline, git worktrees/changes, saved session history, and
   control-plane projections for Settings, Tool Library, Atlas, Dry Docks, and Jobs while preserving
   web/hub redaction and trust boundaries.
-- **Wave B (4 reviewed lanes, merged):** Full Study 06 visual & UX parity plus `origin/main`
-  feature recovery across Bridge/Projects/Chats/Palette/Deck (Lane 1), Work/IDE/Jobs/Inspector/
+- **Wave B (4 reviewed lanes, integrated locally):** Initial Study 06 visual and interaction pass
+  plus legacy feature recovery across Bridge/Projects/Chats/Palette/Deck (Lane 1), Work/IDE/Jobs/Inspector/
   Changes/Answer (Lane 2), 20-section Settings + Tool Library + Mods/Skills/Crew/Policies/Overlays
   (Lane 3), and Violet Atlas + Sea-Glass Dry Docks (Lane 4). Fixed Clay leaf-node clip overflow,
   modal `Escape` dismissal when unfocused, and address-bar alignment.
@@ -208,3 +208,13 @@ its fixes.
   selector when State & control-plane revisions are unchanged. Steady-state gather dropped from
   ~6,077 ms to ~3.5 ms (~1,700× faster) and click Lua recomposition dropped from ~32–36 ms to
   ~0.3–3 ms (~15× faster).
+
+### Post-Wave B acceptance (in progress, local only)
+
+- Against `e0ba5af8`, `./build.sh scenes --changed b41180d8 --no-build -j 3` passed 26 of 64
+  scenes. The failures include retired screen selectors and missing behavior; neither counts
+  as a pass. The earlier RC results above are not acceptance of the expanded interface.
+- Through `84bf513c`: local Settings file editing and sharing, Crew authoring, independent
+  project/session/chat flows, declared app selection, browser controls, the expanded Files tree
+  and Changes navigation. The host check without test hooks and 102 Lua tests passed. Live
+  interaction checks and native/web/phone comparisons remain necessary before a parity claim.

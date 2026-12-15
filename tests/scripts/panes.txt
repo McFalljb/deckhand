@@ -63,14 +63,14 @@ key up cmd ctrl
 assert_state open_sessions.0.focused_pane $pane1
 clicknode tab_row/new
 eventually
-assert_node new_menu Shell|Claude Code|Codex|Antigravity|Copilot|Browser|Changes|App tab…|New pi session|Editor|Markdown
+assert_node new_menu Shell|Claude Code|Codex|Antigravity|Copilot|Browser|Changes|New app tab…|New pi session|Editor|Markdown
 shot panes/new-menu
 key escape
 eventually
 assert_no_node strip/new_menu
 clicknode tab_row/new
 eventually
-assert_node strip/new_menu Shell|Claude Code|Codex|Antigravity|Copilot|Browser|Changes|App tab…|New pi session|Editor|Markdown
+assert_node strip/new_menu Shell|Claude Code|Codex|Antigravity|Copilot|Browser|Changes|New app tab…|New pi session|Editor|Markdown
 mousecell click 3 3 pane=1
 eventually
 assert_no_node strip/new_menu

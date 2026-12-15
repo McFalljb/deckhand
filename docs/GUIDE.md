@@ -2331,6 +2331,9 @@ project when no session is open. Use **Session** to go back.
 - **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
   visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead.
+  The match count sits above the results. Each match shows the file and line; Enter opens the first.
+  In Quick switch, matching sessions show their project and machine; **Open** returns to an open session
+  and **Resume** reopens a saved one.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
   Use ⌘P or the palette to reach files in other sessions.
 - **Project files**: click a folder to expand or collapse it, or a file to preview it.

@@ -170,7 +170,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		status(&h, `{"focus_widget":"palette","active_tab":10}`)
 		check(t, &h, p)
 		for k in ([]string{"quick:instructions", "quick:library", "quick:new", "quick:dock", "quick:inbox", "quick:bridge", "quick:crew", "quick:log", "quick:settings", "quick:folder", "quick:jobs", "quick:tools", "quick:deck"}) do testing.expect(t, node(tr, k) != 0, k)
-		testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "hint", node(tr, "deckhand.palette"))].text), "↑ ↓ Navigate   ↵ Open   Esc Close")
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "hint", node(tr, "deckhand.palette"))].text), p == PROFILE_COMPACT ? "Tap a result to open it." : "↑ ↓ Navigate   ↵ Open   Esc Close")
 		for n in tr.nodes do testing.expect(t, !strings.contains(uiir.str_get(tr, n.text), "not for palette"))
 		testing.expect(t, node(tr, "project:2", node(tr, "deckhand.palette")) == 0, "no Select Project for Chats")
 		fire(t, &h, p, node(tr, "query"), "change", `{"value":"beacon release"}`)

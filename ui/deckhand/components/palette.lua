@@ -1,6 +1,13 @@
 -- Quick switch: ⌘K across the desk, ⌘P for files. The window sends only the best
 -- matches from the project index. Never persist a query, path or action payload.
+local k = ui.kit
 local PAGE = 60
+local function local_window(v)
+	local client = v.client or {}
+	if (client.caps or {}).local_window ~= nil then return client.caps.local_window end
+	return client.platform ~= "web"
+end
+
 local DESK = {
 	{title = "Next needing you", action = "next_needing_you"},
 	{title = "Previous needing you", action = "next_needing_you", args = {back = true}},
@@ -243,11 +250,15 @@ local function results(p, st)
 		project_hosts[pr.id] = hosts[pr.machine]
 		projects[pr.id] = pr.group == "chats" and "Chats" or (pr.name ~= "" and pr.name) or pr.label
 	end
+	local function place(project, machine)
+		local host = hosts[machine] or project_hosts[project]
+		return (projects[project] or "Session") .. " on " .. (host or p.host)
+	end
 	for _, s in ipairs(p.sessions) do
 		sessions[s.id] = s
 		if not s.home then
-			add("session:" .. s.id, on_machine((s.title ~= "" and s.title) or "Untitled session", hosts[s.machine]), "Session", "chat",
-				deck.act("focus_session", {session = s.id}), false, projects[s.project], nil, nil, nil, s.shown_at)
+			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", "chat",
+				deck.act("focus_session", {session = s.id}), false, place(s.project, s.machine), nil, nil, nil, s.shown_at)
 		end
 	end
 	local function saved()
@@ -259,8 +270,8 @@ local function results(p, st)
 					seen[s.id] = true
 					-- Codex disk rows are resumable only in the selected project's listing.
 					local select = s.indexed and s.harness == "codex" and s.project_id ~= chat_id and s.project_id or nil
-					add("session:" .. s.id, on_machine((s.title or "") ~= "" and s.title or "Untitled session", project_hosts[s.project_id]), "Session", "chat",
-						deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, projects[s.project_id], nil, nil, select, s.updated_ts)
+					add("session:" .. s.id, (s.title or "") ~= "" and s.title or "Untitled session", "Session", "chat",
+						deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, place(s.project_id, s.machine), nil, nil, select, s.updated_ts)
 				end
 			end
 		end
@@ -350,17 +361,16 @@ local function view(p, st, compact)
 	if st.form == "quick:chat" then return ui.column{key = "form", ui.use("deckhand.chats", {key = "chat_controls"})} end
 	if st.form == "action:browser_find" then
 		return ui.focus_group{key = "palette", nav = "vertical", w = compact and "grow" or 498,
-			ui.field{key = "query", placeholder = "Find in page", w = "grow", on_submit = ui.intent("browser_find"), on_toggle = ui.intent("close")}}
+			k.field{key = "query", label = "Find in page", w = "grow", on_submit = ui.intent("browser_find"), on_toggle = ui.intent("close")}}
 	end
 	if st.form == "quick:app" then
-		return ui.field{key = "command", placeholder = "Command to run in this session", w = "grow", on_submit = ui.intent("app", {session = p.session})}
+		return k.field{key = "command", label = "Command to run in this session", w = "grow", on_submit = ui.intent("app", {session = p.session})}
 	end
 	if st.form then
 		local page = st.form:match("^page:")
 		return ui.focus_group{key = "palette", nav = "vertical", gap = 8, w = compact and "grow" or 498,
-			ui.text{key = "label", st.label, weight = "semibold"},
-			ui.field{key = "query", value = st.query, bg = "bg_field", h = 40, border = "hi", on_change = ui.intent("query"), placeholder = page and "Port and optional path · 3000/admin" or "Folder path · /… or ~/…", w = "grow", on_submit = ui.intent("remote")},
-			st.error and ui.text{key = "error", st.error, tone = "error"} or false}
+			k.field{key = "query", label = st.label, value = st.query, on_change = ui.intent("query"), error = st.error,
+				placeholder = page and "Port and optional path · 3000/admin" or "Folder path · /… or ~/…", on_submit = ui.intent("remote")}}
 	end
 	local rows, first = {}, nil
 	local found = results(p, st)
@@ -372,27 +382,32 @@ local function view(p, st, compact)
 		local r = found[i]
 		if not first and not r.disabled then first = r end
 		local selected = first == r
-		rows[#rows + 1] = ui.menu_item{key = r.key, w = compact and "grow" or 492, pad = {0, 10}, h = 34, selected = selected, bg = selected and "sel" or "pop", disabled = r.disabled,
-			on_press = not r.disabled and run(r) or nil,
-			ui.icon{key = "icon", name = r.icon, fg = "hi"},
-			ui.text{key = "title", r.label, w = "grow", clip = true, weight = selected and "semibold" or nil},
-			(r.detail or "") ~= "" and ui.text{key = "detail", r.detail, max_w = 156, clip = true, tone = "muted"} or false,
-			ui.text{key = "type", r.group, tone = "muted"},
-		}
+		local session = r.group == "Session"
+		local detail = (r.detail or "") ~= "" and r.detail or nil
+		local path = r.group == "Project" or r.group == "File" or r.group == "Folder"
+		rows[#rows + 1] = k.menu_item{key = r.key, w = "grow", pad = {4, 8}, gap = 8, selected = selected, disabled = r.disabled,
+			label = r.label, hide_label = true, icon = r.icon, on_press = not r.disabled and run(r) or nil,
+			ui.column{key = "copy", gap = 4, w = "grow",
+				ui.text{key = "title", r.label, clip = true, elide = "end", weight = "medium"},
+				detail and (session or path) and ui.text{key = "detail", detail, clip = true, elide = path and "middle" or "end",
+					tone = session and "default" or "secondary", fg = session and "text_secondary" or nil} or false},
+			detail and not session and not path and ui.text{key = "detail", detail, max_w = 156, clip = true, tone = "secondary"} or false,
+			ui.text{key = "type", session and (r.disabled and "Missing" or r.act.action == "open_session" and "Resume" or "Open") or r.group, tone = "secondary"}}
 	end
-	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 10, role = "region",
-		ui.field{key = "query", icon = "search", value = st.query, placeholder = p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", h = 40, bg = "bg_field", border = "hi",
+	return ui.focus_group{key = p.files_only and "quick_open" or "palette", nav = "vertical", w = compact and "grow" or 498, gap = 8, role = "region",
+		ui.field{key = "query", label = p.files_only and "Search files" or "Quick switch", icon = "search", value = st.query, placeholder = p.files_only and "Search project files by name or path" or "Search sessions, projects, files and actions", w = "grow", min_h = 32, bg = "bg_field", border = "line_strong",
 			on_change = ui.intent("query", {find = p.find, root = p.web and p.root or nil, seq = p.reply.seq, web_result = p.web and p.root and "find_files" or nil}), on_submit = first and run(first) or nil,
 			on_toggle = p.web and ui.intent("close") or nil},
 		#rows > 0 and ui.scroll{key = "results", w = compact and "grow" or 498, role = "menu", max_h = compact and 340 or 420, gap = 1, table.unpack(rows)}
-			or ui.text{key = "empty", searching and "Searching project files…" or "Nothing matches", pad = 12, tone = "muted"},
-		pages > 1 and ui.row{key = "pages", gap = 6, align = "center",
-			ui.button{key = "prev", label = "Previous", h = 25, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
-			ui.text{key = "page", page .. " / " .. pages, tone = "muted", w = "grow"},
-			ui.button{key = "next", label = "Next", h = 25, disabled = page == pages, on_press = page < pages and ui.intent("page", {index = page + 1}) or nil}} or false,
+			or k.feedback{key = "empty", kind = searching and "loading" or "no_matches", label = searching and "Searching project files…" or "No matching results",
+				action = not searching and st.query ~= "" and k.button{key = "clear", label = "Clear search", on_press = ui.intent("query", {value = "", find = p.find, root = p.web and p.root or nil})} or false},
+		pages > 1 and k.toolbar{key = "pages", label = "Result pages",
+			k.button{key = "prev", label = "Previous", dense = true, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
+			ui.text{key = "page", page .. " / " .. pages, tone = "secondary", w = "grow"},
+			k.button{key = "next", label = "Next", dense = true, disabled = page == pages, on_press = page < pages and ui.intent("page", {index = page + 1}) or nil}} or false,
 		st.launch and ui.use("deckhand.picker", {key = st.launch}) or false,
-		ui.separator{key = "line"},
-		ui.text{key = "hint", searching and "↑ ↓ Navigate   ↵ Open   Esc Close   ·   Searching…" or "↑ ↓ Navigate   ↵ Open   Esc Close", tone = "muted"},
+		not compact and ui.separator{key = "line"} or false,
+		ui.text{key = "hint", compact and (searching and "Searching…" or "Tap a result to open it.") or searching and "↑ ↓ Navigate   ↵ Open   Esc Close   ·   Searching…" or "↑ ↓ Navigate   ↵ Open   Esc Close", tone = "secondary"},
 	}
 end
 
@@ -407,7 +422,7 @@ return ui.component{
 	select = function(v)
 		local ws, ss, dv, tl, av, fv = v.workspaces or {}, v.sessions or {}, v.docs or {}, v.tools or {}, v.actions or {}, v.files or {}
 		local status, tabs = v.status or {}, v.tabs or {}
-		local web = (v.client or {}).platform == "web"
+		local web = not local_window(v)
 		local window = v.window or {}
 		local root = fv.root
 		if web and not (root or ""):match("^@%x+$") then root = nil end
@@ -421,11 +436,11 @@ return ui.component{
 		for i, m in ipairs(ws.machines_enabled ~= false and ws.machines or {}) do
 			machines[i] = setmetatable({target = targets[m.no]}, {__index = m})
 		end
-		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and (v.client or {}).platform ~= "web"
+		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and not web
 		return {selected = ws.selected, projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {}, show_hidden = ss.show_hidden,
 			index = not files_only and (v.library or {}).history or {}, recent_folders = ws.recent_folders or {}, host = ws.host or "This Mac",
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = machines,
-			can_open = ws.open_folder ~= false, allowed = av.allowed or {}, machine_allowed = status.allowed or ws.allowed or av.allowed, files_only = files_only,
+			can_open = not web and ws.open_folder ~= false, allowed = av.allowed or {}, machine_allowed = status.allowed or ws.allowed or av.allowed, files_only = files_only,
 			reply = web and window.last_result or {},
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},

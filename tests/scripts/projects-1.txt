@@ -69,7 +69,8 @@ assert_no_node deckhand.work
 shot projects/yard
 clicknode banner/copy/actions/new
 eventually
-assert_node dry_dock_wizard/head/title/heading Create Dry Dock
+# The shared dialog header renders its title directly, without a nested heading.
+assert_node dry_dock_wizard/head/title Create Dry Dock
 shot projects/create-dock
 key escape
 eventually

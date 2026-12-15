@@ -1389,6 +1389,25 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:
+		// Save the file on the Settings page, never the workspace behind it.
+		if e.modifiers == sapp.MODIFIER_SUPER && e.key_code == .S {
+			s := &b.tree_state
+			if t := s.tree; t != nil && s.top_modal != 0 {
+				if top := uit_index(t, s.top_modal); top != 0 && uit_trusted(t, &t.nodes[top]) && uiir.str_get(t, t.nodes[top].sem.label) == "Settings editor" {
+					for &n in t.nodes {
+						if n.kind != .Button || !uit_trusted(t, &n) || uiir.str_get(t, t.nodes[n.parent].key) != "bar" do continue
+						key := uiir.str_get(t, n.key)
+						if key != "tool-save" && key != "save" do continue
+						if it, ok := s.items[n.id]; ok && it.modal == s.top_modal && .Disabled not_in n.flags {
+							uit_activate(s, n.id, &it)
+							ui_bridge_drain(b)
+							break
+						}
+					}
+					return true
+				}
+			}
+		}
 		// In Quick switch, ⌘1…9 select a result, not a tab behind the dialog.
 		if state.focus_widget == "palette" && e.modifiers == sapp.MODIFIER_SUPER && e.key_code >= ._1 && e.key_code <= ._9 {
 			s := &b.tree_state

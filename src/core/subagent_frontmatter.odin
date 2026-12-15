@@ -485,7 +485,8 @@ frontmatter_extra_entry :: proc(fm_lines: []string, i: int, v: string, allocator
 // Parses a canonical Deckhand subagent markdown file into structured YAML frontmatter + body.
 // Leaves plain markdown and markdown starting with a horizontal rule (`---\n\n...`) untouched
 // (`has_fm = false`). Preserves unknown frontmatter keys and user comments in `fm.extra_lines`.
-subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator) -> (fm: Subagent_Frontmatter, body: string, has_fm: bool) {
+subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator, header: ^string = nil) -> (fm: Subagent_Frontmatter, body: string, has_fm: bool) {
+	if header != nil do header^ = ""
 	s, _ := strings.remove_all(raw, "\x00", context.temp_allocator)
 	if strings.has_prefix(s, "\xef\xbb\xbf") {
 		s = s[3:]
@@ -509,6 +510,7 @@ subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator) -> (
 	// Empty frontmatter: `---\n---`
 	if subagent_fm_is_fence(line1) {
 		after := nl1 >= 0 ? rest[nl1 + 1:] : ""
+		if header != nil do header^ = strings.clone(s[:len(s) - len(after)], allocator)
 		return {}, strings.clone(strings.trim_space(after), allocator), true
 	}
 	// Blank second line: horizontal rule `---\n\n...`, NOT frontmatter.
@@ -651,6 +653,8 @@ subagent_parse_md :: proc(raw: string, allocator := context.temp_allocator) -> (
 
 	body_start := pos + len(lines[end_idx])
 	if body_start < len(rest) && rest[body_start] == '\n' do body_start += 1
+	// The prompt editor keeps the original YAML, including comments and unknown keys.
+	if header != nil do header^ = strings.clone(s[:nl0 + 1 + body_start], allocator)
 	b_raw := body_start <= len(rest) ? strings.trim_space(rest[body_start:]) : ""
 	return fm, strings.clone(b_raw, allocator), true
 }

@@ -1383,7 +1383,34 @@ subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) ->
 		strings.write_string(&b, `,"role":`); json_quote(&b, slug)
 		strings.write_string(&b, `,"scope":`); json_quote(&b, scope)
 		strings.write_string(&b, `,"project_cwd":`); json_quote(&b, tp.project_path)
-		strings.write_string(&b, `,"text":`); json_quote(&b, raw)
+		// Private, exact-file snapshot. Selecting all in Prompt must not delete
+		// the profile's sharing rules or any other frontmatter.
+		header: string
+		fm, prompt, _ := subagent_parse_md(raw, header = &header)
+		if header != "" && !strings.has_suffix(header, "\n") do header = fmt.tprintf("%s\n", header)
+		if builtin && scope == "global" {
+			m, _ := subagent_role_meta(slug)
+			if prompt == "" do prompt = subagent_default_body_norm(m, context.temp_allocator)
+			if fm.mode == "" do fm.mode = m.read_only ? "read-only" : "writer"
+			if fm.thinking == "" do fm.thinking = m.default_thinking
+			if fm.description == "" do fm.description = m.description
+			if !fm.has_cross_provider do fm.cross_provider = m.default_cross_provider
+			if !fm.has_skills do fm.skills = m.default_skills
+		}
+		strings.write_string(&b, `,"text":`); json_quote(&b, prompt)
+		strings.write_string(&b, `,"frontmatter":`); json_quote(&b, header)
+		strings.write_string(&b, `,"description":`); json_quote(&b, fm.description)
+		strings.write_string(&b, `,"model":`); json_quote(&b, fm.model)
+		strings.write_string(&b, `,"thinking":`); json_quote(&b, fm.thinking)
+		strings.write_string(&b, `,"mode":`); json_quote(&b, fm.mode)
+		fmt.sbprintf(&b, `,"cross_provider":%v`, fm.cross_provider)
+		strings.write_string(&b, `,"harnesses":`); subagent_write_json_str_array(&b, fm.harnesses)
+		strings.write_string(&b, `,"projects":`); subagent_write_json_str_array(&b, fm.projects)
+		strings.write_string(&b, `,"skills":`); subagent_write_json_str_array(&b, fm.skills)
+		strings.write_string(&b, `,"mcp_servers":`); subagent_write_json_str_array(&b, fm.mcp_servers)
+		strings.write_string(&b, `,"tools":`); subagent_write_json_str_array(&b, fm.tools)
+		strings.write_string(&b, `,"exclude_tools":`); subagent_write_json_str_array(&b, fm.exclude_tools)
+		strings.write_string(&b, `,"fallback_models":`); subagent_write_json_str_array(&b, fm.fallback_models)
 		strings.write_string(&b, `,"hash":`); json_quote(&b, hash)
 		strings.write_string(&b, "}}")
 		return {ok = true, data = strings.to_string(b)}, false

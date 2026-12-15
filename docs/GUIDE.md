@@ -2322,11 +2322,21 @@ section's controls. The sections below describe each setting where it lives.
 
 **Tool library** in the Bridge opens the same library as **Settings → Tool library**.
 On this Mac, select **Skills** or **Crew**, choose a managed skill or agent profile and use
-**Edit here →**. Edit the skill description and instructions, or the profile Markdown, then
-**Save**. **Cancel** asks before discarding a draft. If the file changed in another editor,
+**Edit here →** for a skill or **Edit prompt & sharing** for Crew. The file opens on the right
+inside Settings. **Preview** switches between Markdown and source. **Save** (⌘S) keeps the file
+open. **‹ Settings** goes back to the selected item; **Done** closes Settings. Either asks before
+discarding a draft. If the file changed in another editor,
 resolve that change and reopen the tool rather than overwriting it. Large files open in the full
 editor. Editing a shared definition affects everyone using it; to change just one workspace,
 open **All workspace tools**, select the workspace, and choose **Manage tools** instead.
+
+For Crew, **Prompt** edits the instructions without replacing the profile’s configuration.
+**Profile** sets the description, model, thinking, mode, tools, skills and MCP servers.
+**Sharing** shows which harnesses and project folders can use the definition. Both filters apply;
+**All harnesses** and an empty project list remove those restrictions, but a project file remains
+local to its own project. Standalone Antigravity only gets unrestricted global profiles.
+**Settings → Harnesses → Crew & Subagents** offers the same editor, plus cloning, archiving and
+**Reset to default…** for customized built-ins. Web clients cannot change these local files.
 
 - **Every control runs what it ran before**: the same action as its row in the palette
   or the menu bar, with the same confirmations. The page adds no settings of its own.

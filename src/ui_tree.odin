@@ -1722,6 +1722,23 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	id := n.id
 	pal := w.pal
 	ctx := ctx_in
+	// Keep the library mounted (selection, filter and scroll), but give its
+	// in-place editor the same modal layer. Never draw two Settings windows.
+	if trusted && uiir.str_get(t, n.sem.label) == "Settings" {
+		for j := n.first_child; j != 0; {
+			child := &t.nodes[j]
+			if uit_trusted(t, child) && .Hidden not_in child.flags {
+				if child.kind == .Dialog && .Modal in child.flags && uiir.str_get(t, child.sem.label) == "Settings editor" {
+					uit_node(w, j, ctx_in)
+					return
+				}
+				if child.first_child != 0 {j = child.first_child; continue}
+			}
+			for j != i && t.nodes[j].next_sibling == 0 do j = t.nodes[j].parent
+			if j == i do break
+			j = t.nodes[j].next_sibling
+		}
+	}
 	// only a bundled provider's dialog is modal: another's floats under every host modal layer
 	modal := trusted && .Modal in n.flags
 	layer := modal ? Layer.Modal : Layer.Popover

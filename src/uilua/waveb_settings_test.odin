@@ -71,7 +71,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
 			"claude_accounts":[{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
-			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md"}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
+			"subagent_profiles":[{"role":"custom","id":"custom","scope":"global","name":"Custom","path":"/agents/custom.md","description":"Reviews changes","harnesses":["pi","codex"],"projects":["/repo/harbor"]}],"policies":[{"id":"retry","name":"exact_retry_blocker","enabled":true}],
 			"harness_overlays":[{"id":"pin","harness":"pi","row_id":"pi","content":{"min_version":"1.0.0"}}]}`))
 		if !testing.expectf(t, host_reload(&h, &pkg), "reload: %v", h.diags[:]) do return
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
@@ -209,6 +209,14 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			section(t, &h, p, "harnesses")
 			waveb_fire(t, &h, p, "sub:crew")
+			check_sharing :: proc(t: ^testing.T, tr: ^uiir.Tree) {
+				for detail in ([][2]string{{"sharing-harnesses", "codex"}, {"sharing-projects", "/repo/harbor"}}) {
+					s := uiir.str_get(tr, tr.nodes[waveb_find(tr, detail[0])].text)
+					testing.expectf(t, strings.contains(strings.to_lower(s, context.temp_allocator), detail[1]), "%s: %s", detail[0], s)
+				}
+			}
+			check_sharing(t, tr)
+			waveb_fire(t, &h, p, "edit:custom", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
 			waveb_fire(t, &h, p, "archive:custom", "press", "", `"action":"subagent_profile_archive"`, `"role":"custom"`, `"archived":true`)
 			section(t, &h, p, "tools")
 			for key in ([]string{"list", "detail", "inherit", "on", "off"}) do testing.expectf(t, waveb_find(tr, key) != 0, "tool library: %s", key)
@@ -232,15 +240,21 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				testing.expect_value(t, waveb_find(tr, "tool-source"), 0)
 			} else do testing.expect(t, false, "Edit here must open a real in-Settings editor")
 			waveb_fire(t, &h, p, "tool:subagent:custom")
+			check_sharing(t, tr)
 			waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"subagent_profiles_get"`, `"edit_path":"/agents/custom.md"`)
 			h.view_rev += 1
-			assert(host_set_view(&h, "window", `{"last_result":{"seq":4,"command":"subagent_profiles_get","ok":true,"data":{"edit":{"path":"/agents/custom.md","role":"custom","scope":"global","hash":"agent-hash","text":"Original"}}}}`))
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":4,"command":"subagent_profiles_get","ok":true,"data":{"edit":{"path":"/agents/custom.md","role":"custom","scope":"global","hash":"agent-hash","text":"Original","frontmatter":"---\nharnesses: [pi, codex]\n---\n","harnesses":["pi","codex"],"projects":["/repo/harbor"]}}}}`))
 			host_update(&h)
 			waveb_fire(t, &h, p, "tool-source", "change", `{"value":"Changed"}`)
-			waveb_fire(t, &h, p, "tool-save", "press", "", `"action":"subagent_profile_set"`, `"role":"custom"`, `"scope":"global"`, `"text":"Changed"`, `"expected_hash":"agent-hash"`)
+			waveb_fire(t, &h, p, "sharing")
+			waveb_fire(t, &h, p, "share:codex")
+			waveb_fire(t, &h, p, "prompt")
+			waveb_fire(t, &h, p, "tool-save", "press", "", `"action":"subagent_profile_set"`, `"role":"custom"`, `"scope":"global"`, `"text":"---\nharnesses: [pi, codex]\n---\nChanged"`, `"harnesses":["pi"]`, `"expected_path":"/agents/custom.md"`, `"expected_hash":"agent-hash"`)
 			h.view_rev += 1
-			assert(host_set_view(&h, "window", `{"last_result":{"seq":5,"command":"subagent_profile_set","ok":true,"data":{"role":"custom","path":"/agents/custom.md"}}}`))
+			assert(host_set_view(&h, "window", `{"last_result":{"seq":5,"command":"subagent_profile_set","ok":true,"data":{"role":"custom","path":"/agents/custom.md","hash":"next"}}}`))
 			host_update(&h)
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "tool-source")].text), "Changed")
+			waveb_fire(t, &h, p, "tool-cancel")
 			testing.expect_value(t, waveb_find(tr, "tool-source"), 0)
 			waveb_fire(t, &h, p, "tool:instruction:shared")
 			waveb_fire(t, &h, p, "actions/edit")

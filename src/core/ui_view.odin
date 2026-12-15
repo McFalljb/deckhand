@@ -2097,6 +2097,14 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 			if paths {
 				uv_s(b, `,"project_cwd":`, x.project_path)
 				uv_s(b, `,"path":`, x.path)
+				// The local library describes sharing, never the prompt itself.
+				uv_s(b, `,"mode":`, x.mode)
+				uv_s(b, `,"thinking":`, x.thinking)
+				uv_b(b, `,"customized":`, x.customized)
+				uv_u(b, `,"lines":`, u64(x.lines))
+				uv_u(b, `,"estimated_tokens":`, u64(x.estimated_tokens))
+				uv_arr(b, `,"harnesses":`, x.harnesses)
+				uv_arr(b, `,"projects":`, x.projects)
 				uv_s(b, `,"description":`, x.description)
 				uv_s(b, `,"hash":`, x.exists ? x.hash : SUBAGENT_PROFILE_HASH_ABSENT)
 			}

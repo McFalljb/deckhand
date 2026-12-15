@@ -4689,21 +4689,21 @@ Job_Owner_Reassign.b	var	{"job_owner_reassign":{"job":"shell sh1425: run it","ow
 Job_Owner_Reassign.c	log	{"type":"job_owner_reassign","job":"https://user:pass@host1425.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1425#frag","owner":"https://user:pass@host1426.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1426#frag","project_id":5000001427}
 Job_Owner_Reassign.c	var	{"job_owner_reassign":{"job":"https://user:pass@host1425.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1425#frag","owner":"https://user:pass@host1426.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1426#frag","project_id":5000001427}}
 Open_Workspace.zero	log	{"type":"open_workspace","path":0}
+Open_Workspace.zero	wire	{"type":"open_workspace","path":""}
 Open_Workspace.zero	var	{"open_workspace":{"path":""}}
-Open_Workspace.zero	dump	Open_Workspace{path=""}
-Open_Workspace.zero	p.wire	err path must be a string
+Open_Workspace.zero	p.log	err path must be a string
 Open_Workspace.a	log	{"type":"open_workspace","path":17}
+Open_Workspace.a	wire	{"type":"open_workspace","path":"s1428 \"q\\\" \n\t ✓"}
 Open_Workspace.a	var	{"open_workspace":{"path":"s1428 \"q\\\" \n\t ✓"}}
-Open_Workspace.a	dump	Open_Workspace{path="s1428 \"q\\\" \n\t ✓"}
-Open_Workspace.a	p.wire	err path must be a string
+Open_Workspace.a	p.log	err path must be a string
 Open_Workspace.b	log	{"type":"open_workspace","path":18}
+Open_Workspace.b	wire	{"type":"open_workspace","path":"timer wk1428: wait"}
 Open_Workspace.b	var	{"open_workspace":{"path":"timer wk1428: wait"}}
-Open_Workspace.b	dump	Open_Workspace{path="timer wk1428: wait"}
-Open_Workspace.b	p.wire	err path must be a string
+Open_Workspace.b	p.log	err path must be a string
 Open_Workspace.c	log	{"type":"open_workspace","path":119}
+Open_Workspace.c	wire	{"type":"open_workspace","path":"https://user:pass@host1428.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1428#frag"}
 Open_Workspace.c	var	{"open_workspace":{"path":"https://user:pass@host1428.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1428#frag"}}
-Open_Workspace.c	dump	Open_Workspace{path="https://user:pass@host1428.example.com/a/long/path/past/every/cut/limit/of/the/log/and/more/still?token=secret1428#frag"}
-Open_Workspace.c	p.wire	err path must be a string
+Open_Workspace.c	p.log	err path must be a string
 get_state	parse.digest	5ac32936f8f9767b 11
 list_commands	parse.digest	380f92ad84af844a 11
 describe	parse.digest	aa64cefeed9f75a4 21
@@ -4854,7 +4854,7 @@ doc_undo	parse.digest	39dc50ab651e31f0 21
 doc_redo	parse.digest	0c1b6f512a4b0179 21
 doc_close	parse.digest	ed6286aa1befd4bc 41
 doc_recover	parse.digest	f8544078f6161204 31
-open_workspace	parse.digest	faadbb62510c7f54 21
+open_workspace	parse.digest	8af6a9bf81570838 21
 set_left_tab	parse.digest	c3e3fce6852ef61d 31
 files_expand	parse.digest	c5317bad702d8b60 31
 files_collapse_all	parse.digest	ed563e708d06cedc 21

@@ -351,6 +351,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `],"entries":[`)
 		if paths do uv_files_entries(&b, s)
 		strings.write_byte(&b, ']')
+		if paths && cp != nil && cp.explorer && s.layout.left_tab == .Files && s == &state {
+			root := uv_files_root(s)
+			if uv_project_listable(root) do uv_explorer(&b, root, cp.explorer_page)
+		}
 		uv_ide(&b, s, cp, paths)
 		strings.write_byte(&b, '}')
 	case "docs":
@@ -759,6 +763,41 @@ uv_pi_handoff :: proc(b: ^strings.Builder, s: ^State, os: ^Open_Session) {
 	strings.write_byte(b, ']')
 }
 
+@(private = "file")
+uv_project_listable :: proc(root: string) -> bool {
+	if strings.trim_right(root, "/") == "" || !cos.is_dir(root) do return false
+	home := strings.trim_right(cos.get_env("HOME", context.temp_allocator), "/")
+	return home == "" || (root != home && root != fs_real(home))
+}
+
+// Explorer follows the cached expanded tree. The palette's bounded index cannot
+// represent empty directories, ignored files or a branch beyond its first page.
+@(private = "file")
+uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int) {
+	rows := files_rows(root)
+	page := clamp(requested, 0, max(0, len(rows)-1) / UI_VIEW_FILES_MAX)
+	start := page * UI_VIEW_FILES_MAX
+	uv_u(b, `,"page":`, u64(page))
+	uv_u(b, `,"pages":`, u64((len(rows) + UI_VIEW_FILES_MAX - 1) / UI_VIEW_FILES_MAX))
+	prefix := strings.concatenate({root, "/"}, context.temp_allocator)
+	strings.write_string(b, `,"visible":[`)
+	for r, i in rows[start:min(start + UI_VIEW_FILES_MAX, len(rows))] {
+		if i > 0 do strings.write_byte(b, ',')
+		uv_s(b, `{"path":`, r.path)
+		uv_s(b, `,"rel":`, strings.trim_prefix(r.path, prefix))
+		uv_s(b, `,"name":`, r.name)
+		if r.kind == .Dir {
+			uv_b(b, `,"dir":`, true)
+			uv_b(b, `,"expanded":`, r.expanded)
+		}
+		if r.ignored do uv_b(b, `,"ignored":`, true)
+		if r.error != "" do uv_s(b, `,"error":`, r.error)
+		if r.more > 0 do uv_u(b, `,"more":`, u64(r.more))
+		strings.write_byte(b, '}')
+	}
+	strings.write_byte(b, ']')
+}
+
 // The project's files and folders (fs_project_files: git's view, else a walk; cached) as
 // {path (absolute), rel, name, dir}, without .git, node_modules or build, at most
 // UI_VIEW_FILES_MAX. Which ones: breadth first (the root's folders and files, then theirs, ...;
@@ -770,9 +809,7 @@ uv_pi_handoff :: proc(b: ^strings.Builder, s: ^State, os: ^Open_Session) {
 uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
 	if s.layout.left_tab != .Files && s.focus_widget != "palette" do return
 	root := uv_files_root(s)
-	if root == "" || !cos.is_dir(root) do return // a folder not (or no longer) there lists nothing
-	home := strings.trim_right(cos.get_env("HOME", context.temp_allocator), "/")
-	if strings.trim_right(root, "/") == "" || (home != "" && (root == home || root == fs_real(home))) do return
+	if !uv_project_listable(root) do return
 	Dir :: struct {
 		dirs:  [dynamic]string, // child folder names
 		files: [dynamic]string, // file names

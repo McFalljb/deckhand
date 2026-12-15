@@ -140,6 +140,8 @@ Ui_Control_Plane :: struct {
 	changes_count:   Maybe(int), // session checkout (not necessarily the active Changes tab)
 	outline:         []Ui_Outline_Symbol,
 	search:          []Ui_Search_Match,
+	explorer:        bool, // local window only: use the expanded tree, not the palette index
+	explorer_page:   int,
 	gathered:        bool,
 	harnesses:       []Ui_Cp_Harness,
 	// the focused project (the current session's) and its tab's harness

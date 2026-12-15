@@ -224,6 +224,13 @@ waveb_work_files :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, "deckhand.work", "cleanup_failure") == 0)
 
 	I :: "deckhand.ide"
+	// The live tree, unlike the palette's index, includes collapsed empty folders
+	// and paths outside the first breadth-first page.
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[],"visible":[{"path":"/p/empty","rel":"empty","name":"empty","dir":true,"expanded":false}],"page":0,"pages":2}`))
+	host_update(&h)
+	if !testing.expect(t, work_node(tr, I, "dir:empty") != 0, "Explorer lost a folder outside the palette index") do return
+	work_expect(t, work_event(t, &h, I, "dir:empty"), `"action":"files_expand","args":{"expanded":true,"path":"/p/empty"}`)
+	work_expect(t, work_event(t, &h, I, "next_page"), `"action":"explorer_page","args":{"page":1}`)
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[{"path":"/p/src","rel":"src","name":"src","dir":true},{"path":"/p/src/lib","rel":"src/lib","name":"lib","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"},{"path":"/p/docs","rel":"docs","name":"docs","dir":true},{"path":"/p/docs/b","rel":"docs/b","name":"b"},{"path":"/p/a","rel":"a","name":"a"}]}`))
 	host_update(&h)
 	work_event(t, &h, I, "dir:src", "context")

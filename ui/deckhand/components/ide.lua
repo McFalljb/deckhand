@@ -19,18 +19,21 @@ local function project_files(p, st)
 	local rows, first = {}, nil
 	local function item(e, kids)
 		local rel = e.rel or e.name
+		if e.more or e.error then
+			return ui.text{key = "note:" .. rel, e.error or (e.more .. " more…"), tone = "muted", wrap = true}
+		end
 		local selected = st.op ~= "" and st.from == e.path
-		local args = {path = e.path, rel = rel, dir = e.dir}
+		local args = {path = e.path, rel = rel, dir = e.dir, expanded = e.expanded, preview = p.live and not e.dir or nil}
 		local press = ui.intent("select_file", args)
 		if q ~= "" and not first then first = press end
 		return ui.tree_item{key = (e.dir and "dir:" or "path:") .. rel, label = e.name, icon = e.dir and "folder" or "file",
 			desc = q ~= "" and rel or nil, weight = e.dir and "medium" or nil, selected = selected,
-			tone = cut and cut.path == e.path and "muted" or (e.dir and "secondary" or nil),
+			tone = (e.ignored or cut and cut.path == e.path) and "muted" or (e.dir and "secondary" or nil),
 			on_press = press, on_context = ui.intent("rename", args), table.unpack(kids or {})}
 	end
 	if q ~= "" then
 		for _, e in ipairs(p.entries) do
-			if not e.dir and #rows < 200 and matches(q, e.rel or e.name) then rows[#rows + 1] = item(e) end
+			if not e.dir and matches(p.live and st.filter or q, e.rel or e.name) then rows[#rows + 1] = item(e) end
 		end
 	else
 		-- Entries come depth first, folders first: close each folder when the next path leaves it.
@@ -169,6 +172,12 @@ local function explorer(p, st, doc)
 			on_submit = (st.find ~= "" or p.find ~= "") and deck.act("set_files_filter", {text = st.find}) or nil},
 		ui.text{key = "project_title", "Project files", weight = "semibold", tone = "secondary"},
 		file_ops(p, st),
+		p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
+			ui.button{key = "prev_page", label = "Previous", disabled = p.page == 0,
+				on_press = {kind = "native", action = "explorer_page", args = {page = p.page - 1}}},
+			ui.text{key = "page", (p.page + 1) .. " / " .. p.pages, tone = "muted", w = "grow"},
+			ui.button{key = "next_page", label = "Next", disabled = p.page + 1 >= p.pages,
+				on_press = {kind = "native", action = "explorer_page", args = {page = p.page + 1}}}} or false,
 		tree,
 	}
 end
@@ -240,8 +249,8 @@ return ui.component{
 			end
 		end
 		local paths = {}
-		for _, e in ipairs(fv.entries or {}) do
-			if e.path == (fv.root or "") .. "/" .. (e.rel or e.name) then paths[e.path] = true end
+		for _, e in ipairs(fv.visible or fv.entries or {}) do
+			if not e.more and not e.error and e.path == (fv.root or "") .. "/" .. (e.rel or e.name) then paths[e.path] = true end
 		end
 		if cut and (cut.root ~= fv.root or not paths[cut.path]) then cut = nil end
 		local result = (v.window or {}).last_result or {}
@@ -251,7 +260,8 @@ return ui.component{
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, checkouts = fv.checkout_names or {},
-			active = st.active_tab or 0, paths = paths, entries = fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
+			live = fv.visible ~= nil, page = fv.page or 0, pages = fv.pages or 0,
+			active = st.active_tab or 0, paths = paths, entries = fv.visible or fv.entries or {}, find = fv.filter or "", root = fv.root or ""}
 	end,
 	render = function(p, st, ctx)
 		local cur, tabs = nil, {}
@@ -329,7 +339,11 @@ return ui.component{
 		select_file = function(st, a)
 			st.move_root = nil
 			st.op, st.from, st.name, st.directory = "selected", a.path, a.rel, a.dir == true
-			if not a.dir then deck.actions.dispatch(deck.act("open_file", {path = a.path})) end
+			if a.dir and a.expanded ~= nil then
+				deck.actions.dispatch(deck.act("files_expand", {path = a.path, expanded = not a.expanded}))
+			elseif not a.dir then
+				deck.actions.dispatch(deck.act("open_file", {path = a.path, preview = a.preview}))
+			end
 		end,
 		rename = function(st, a)
 			st.move_root = nil

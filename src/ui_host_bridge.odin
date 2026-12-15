@@ -142,6 +142,8 @@ UI_Host_Bridge :: struct {
 	synced_window: u64, // ui_bridge_window_gen then
 	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
 	search: UI_Bridge_Search,
+	explorer_page: int,
+	explorer_key:  u64,
 	result_json: string, // last bundled query only, owned by this window
 	result_seq: u64,
 	pair_until: i64,
@@ -386,7 +388,13 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 			}
 			local.changes_count = b.changes_menu_count
 		}
-		if b.search.root == core.uv_files_root(s) do local.search = b.search.hits[:]
+		root := core.uv_files_root(s)
+		if b.search.root == root do local.search = b.search.hits[:]
+		if s.layout.left_tab == .Files && b.cfg.platform == "macos" {
+			key := core.ui_view_hash(fmt.tprintf("%s\x00%s\x00%v", root, s.files.filter, s.files.hide_ignored))
+			if b.explorer_key != key do b.explorer_key, b.explorer_page = key, 0
+			local.explorer, local.explorer_page = true, b.explorer_page
+		}
 		syms := editor_symbols(e)
 		local.outline = make([]core.Ui_Outline_Symbol, len(syms), context.temp_allocator)
 		for x, i in syms do local.outline[i] = {x.name, SYMBOL_KIND_LABELS[x.kind], x.line, x.end_line, x.depth}
@@ -1047,6 +1055,14 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 			if r := ui_bridge_run(b, core.Set_Focus{""}); !r.ok do why = r.error
 		}
 		ui_bridge_result(b, id, {ok = why == "", error = why, data = fmt.tprintf(`{{"doc_id":%d}}`, doc)})
+	case "explorer_page":
+		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "not the local Explorer"
+		o, ok := args.(json.Object)
+		if !ok do return "missing page"
+		page, valid := o["page"].(json.Integer)
+		if !valid || page < 0 || page > core.FILES_ROWS_MAX do return "invalid page"
+		b.explorer_page = int(page)
+		ui_bridge_window_gen += 1
 	case "settings_files":
 		if b.cfg.platform != "macos" || (!core.settings_focus(state.focus_widget) && state.focus_widget != "shortcuts") do return "not the local Settings window"
 		o, _ := args.(json.Object)

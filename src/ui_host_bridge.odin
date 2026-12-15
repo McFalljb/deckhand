@@ -133,6 +133,7 @@ UI_Host_Bridge :: struct {
 	watch_at:    time.Tick,
 	reload_want: bool,
 	pending:     [dynamic]UI_Bridge_Event,
+	list_key: bool, // J/K moved focus: consume its following CHAR, even if focus moved into a field
 	save_after_change: uiir.Node_Id, // modal button waiting for the last field Change to render
 	mod_caps:    map[string]core.Mod_Caps, // the running mods' approved caps (keys owned), as of the last package read
 	synced:      u64, // the State.version the views were last projected from (0: never)
@@ -854,28 +855,33 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 }
 
 // deck.view.actions: the window's action table (actions.odin) for the palette (⌘K): every action
-// but a no_palette one, its title, detail, shortcut and whether it applies now (its make). Read
-// only while the palette has the focus (make may look at the disk, as the menus' do when they
-// open); otherwise live is false and the palette shows its own rows.
+// but a no_palette one. File and repository checks belong to activation, never the opening frame.
 ui_bridge_actions_json :: proc(s: ^core.State) -> string {
 	if core.ui_focus_widget(s.focus_widget) != "palette" do return `{"live":false,"items":[]}`
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"live":true,"items":[`)
 	n := 0
-	if core.cur() != nil || state.home != 0 do palette_settings_rows = core.settings_file_rows()
-	defer palette_settings_rows = nil
+	cs := core.cur()
 	for &a in ACTIONS {
 		if a.no_palette do continue
 		if n > 0 do strings.write_byte(&b, ',')
 		n += 1
 		title := action_palette_title(&a)
-		_, ok := a.make()
+		ok := false
+		switch {
+		case settings_file_edit(a.id): ok = cs != nil || state.home != 0
+		case a.id == "chat_instructions": ok = cs != nil
+		case a.id == "user_guide": ok = cs != nil && core.agent_guide_path() != ""
+		case a.id == "changes_open": ok = core.ui_palette_repo(cs)
+		case a.id == "files_collapse_all" || a.id == "files_refresh" || a.id == "files_reveal_finder": ok = core.uv_files_root(s) != ""
+		case: _, ok = a.make()
+		}
 		strings.write_string(&b, `{"id":`)
 		core.json_quote(&b, a.id)
 		strings.write_string(&b, `,"title":`)
 		core.json_quote(&b, title)
 		strings.write_string(&b, `,"detail":`)
-		core.json_quote(&b, a.detail != nil ? a.detail() : "")
+		core.json_quote(&b, a.detail != nil && a.id != "changes_open" ? a.detail() : "")
 		strings.write_string(&b, `,"shortcut":`)
 		core.json_quote(&b, a.keys)
 		fmt.sbprintf(&b, `,"enabled":%v}`, ok)
@@ -2366,12 +2372,25 @@ native_widget_focused :: proc() -> bool {
 	return false
 }
 
+// Answer is an Inspector dialog, not a focus_widget. Only the top bundled
+// dialog can claim its shortcuts or contain the terminal's keys.
+@(private = "file")
+ui_bridge_answer_dialog :: proc(b: ^UI_Host_Bridge) -> ^uiir.Node {
+	if b == nil do return nil
+	s := &b.tree_state
+	if s.top_modal == 0 || s.tree == nil do return nil
+	n := &s.tree.nodes[uit_index(s.tree, s.top_modal)]
+	if n.kind != .Dialog || !uit_trusted(s.tree, n) || uiir.str_get(s.tree, n.key) != "answer_dialog" do return nil
+	return n
+}
+
 // The keys the tree leaves stay out of the panes: a Lua dialog covers them (by its focus: the
 // palette, New Session, Fleet, Usage, the bell, Settings…), or Atlas's page stands in for them
 // (ui/deckhand/root.lua) and the terminal the keys would go to (ui_bridge_key_tab) is not on
 // screen (Atlas on its Inbox, Memory…). No key, text or paste then reaches a terminal the user
 // cannot see.
 ui_bridge_keys_contained :: proc() -> bool {
+	if ui_bridge_answer_dialog(ui_bridge_live) != nil do return true
 	if lua_overlay_focused() && core.ui_focus_widget(state.focus_widget) != "atlas" do return true
 	// A live desk can replace the panes with IDE, Jobs, Tools or a custom canvas.
 	// Consult what was actually placed, including Atlas's visible Chat exception.
@@ -2432,7 +2451,7 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 		if e.key_code == .D && mods == sapp.MODIFIER_SHIFT do key = "x"
 		else if mods == 0 do key = e.key_code == .A ? "a" : e.key_code == .D ? "d" : "x"
 	case .J, .K:
-		if mods != 0 do return false
+		if mods != 0 || s.items[s.focused].nav == 1 do return false
 		tab := ui_bridge_key_tab()
 		if tab == nil do return false
 		if _, ok := tab.kind.(core.Changes_Tab); !ok do return false
@@ -2518,6 +2537,32 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:
+		b.list_key = false
+		// Numbered replies and ⌘Return address only the front bundled answer
+		// dialog. The multiline field owns digits, Return and its pending Change.
+		s := &b.tree_state
+		digit := e.modifiers == 0 && e.key_code >= ._1 && e.key_code <= ._9
+		submit := e.modifiers == sapp.MODIFIER_SUPER && (e.key_code == .ENTER || e.key_code == .KP_ENTER)
+		if (digit || submit) && !ui_bridge_field_focused() {
+			if dialog := ui_bridge_answer_dialog(b); dialog != nil {
+				t := s.tree
+				key := submit ? "submit" : fmt.tprintf("choice:%d", int(e.key_code)-int(sapp.Keycode._1)+1)
+				for &n in t.nodes {
+					if n.kind != .Button || n.component != dialog.component || !uit_trusted(t, &n) || uiir.str_get(t, n.key) != key do continue
+					if it, ok := s.items[n.id]; ok && it.modal == s.top_modal && .Disabled not_in n.flags && !e.key_repeat {
+						if digit do ui_tree_focus(s, n.id)
+						uit_activate(s, n.id, &it)
+						ui_bridge_drain(b)
+						break
+					}
+				}
+				return true
+			}
+		}
+		if e.modifiers == 0 && (e.key_code == .J || e.key_code == .K) {
+			b.list_key = ui_bridge_shortcut(b, e) || ui_bridge_key(b, e)
+			return b.list_key
+		}
 		if ui_bridge_shortcut(b, e) do return true
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 && job_sheet_modal() {
 			#partial switch e.key_code {
@@ -2578,6 +2623,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 		}
 		return ui_bridge_key(b, e)
 	case .CHAR:
+		if b.list_key {b.list_key = false; return true}
 		if e.char_code < 0x20 || e.char_code == 0x7f do return false
 		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0 do return false
 		return ui_bridge_text(b, utf8_string(rune(e.char_code)))

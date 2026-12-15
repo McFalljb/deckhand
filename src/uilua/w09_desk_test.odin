@@ -609,6 +609,20 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 		eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "navigator", c[0])
 		testing.expectf(t, w9_effect(eff, c[1]), "%s: %v", c[0], eff)
 	}
+	host_set_view(&h, "attention", `{"unseen":1}`)
+	host_set_view(&h, "sessions", `{"open":[{"id":4,"done":true},{"id":5,"working":true,"question":true}]}`)
+	host_set_view(&h, "tabs", `{"items":[{"id":11,"session":5,"kind":"shell","done":true,"unseen":true}]}`)
+	host_update(&h)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tr := &h.profiles[p].tree
+		testing.expect(t, w9_path(tr, "deckhand.bridge", "next") != 0, "unseen alone is a Next destination")
+		testing.expect(t, w9_path(tr, "deckhand.bridge", "search") != 0, "visible Quick switch")
+		testing.expect(t, strings.contains(w9_texts(tr, w9_path(tr, "deckhand.work", "tab:11")), "Finished"), "finished tab")
+		testing.expect(t, strings.contains(w9_texts(tr, w9_path(tr, "deckhand.sidebar", "session:4")), "Finished"), "finished row")
+		testing.expect(t, strings.contains(w9_texts(tr, w9_path(tr, "deckhand.sidebar", "session:5")), "Working · Question"), "optional question is not blocked")
+	}
+	for v in W9_VIEWS do host_set_view(&h, v[0], v[1])
+	host_update(&h)
 	// Each entry point requests its focus widget, with one dialog at the root.
 	for o in ([][3]string{{"picker", "picker:new", "new_menu"}, {"palette", "palette", "deckhand.palette"}, {"fleet", "fleet", "deckhand.fleet"}, {"usage", "usage", "deckhand.usage"}, {"bell", "notifications", "deckhand.notifications"}, {"dock", "dry_dock", "deckhand.dry_dock_create"}}) {
 		if o[0] != "picker" do w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
@@ -709,6 +723,8 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	for k in ([]string{"confirm:7", "attention", "section:questions", "section:todos", "section:crew", "section:shells", "section:panels", "section:usage", "section:context", "section:notices", "notice:3", "user.w9_panel", "crew", "todo", "questions"}) {
 		testing.expectf(t, w9_under(tree, ins, k) != 0, "the Inspector's %s", k)
 	}
+	visited := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:notices", "notice:3")
+	testing.expect(t, w9_effect(visited, `"action":"notifications_mark_read"`, `"id":3`) && w9_effect(visited, `"action":"focus_session"`, `"session":4`), "the Inspector also reads and opens a notice")
 	testing.expect(t, tree.nodes[w9_under(tree, ins, "confirm:7")].native == .Approval, "the confirmation is the protected native approval")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "todo")), "1/2"), "todo progress")
 	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "section:usage")), "42% used"), "usage")

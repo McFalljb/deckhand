@@ -1366,6 +1366,13 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 	testing.expect(t, seen["atlas_learns"], "Agent memory is discoverable in the palette")
 	fmt.printfln("Web palette: %d rows, %d unavailable: %v", len(seen), len(mac), mac[:])
 	for a in ACTIONS do if !a.no_palette do testing.expectf(t, seen[a.id], "%s missing from web palette", a.id)
+	core.state.focus_widget = "shortcuts"
+	keyboard, _ := core.ui_view_json(&core.state, "actions", {web = true})
+	for i in 1 ..= 9 {
+		testing.expect(t, strings.contains(keyboard, fmt.tprintf(`"shortcut":"⌘%d"`, i)))
+		if i <= 6 do testing.expect(t, strings.contains(keyboard, fmt.tprintf(`"shortcut":"⌥⌘%d"`, i)))
+	}
+	core.state.focus_widget = "palette"
 	// Return from Deck never targets a closed session or Home.
 	core.state.current_session = 0
 	core.state.open_sessions[1].home = true
@@ -1446,6 +1453,19 @@ w14_r1_palette_offers_every_action :: proc(t: ^testing.T) {
 		}
 		slice.sort(samples[:])
 		fmt.printfln("palette actions, session open, 11 samples: median %.0f us, max %.0f us", samples[5], samples[10])
+		for &us in samples {
+			proof_focus(t, &b, &s, "")
+			start := time.tick_now()
+			s.focus_widget = "palette"
+			s.version += 1
+			ui_bridge_sync_views(&b, &s)
+			proof_frame(t, &b, "first paint")
+			us = time.duration_microseconds(time.tick_since(start))
+			testing.expect(t, proof_find(ui_bridge_tree(&b), "quick:instructions") != 0, "results on the opening frame")
+		}
+		first := samples[0]
+		slice.sort(samples[:])
+		fmt.printfln("Quick switch projection + first frame, 11 opens: first %.0f us, median %.0f us, max %.0f us", first, samples[5], samples[10])
 		s.focus_widget = ""
 	}
 	tree := proof_focus(t, &b, &s, "palette")
@@ -1755,6 +1775,9 @@ bridge_row_keys :: proc(t: ^testing.T) {
 	defer proof_rm(dir)
 	s := proof_state()
 	s.open_sessions[1].pi_session_id = "pinned"
+	s.open_sessions[1].tabs[0].pane = 1
+	s.open_sessions[1].tabs[1].pane = 2
+	s.open_sessions[1].tabs[2].pane = 1
 	s.sidebar.pinned_sessions = make([dynamic]string, context.temp_allocator)
 	append(&s.sidebar.pinned_sessions, "pinned")
 	b: UI_Host_Bridge
@@ -1766,6 +1789,16 @@ bridge_row_keys :: proc(t: ^testing.T) {
 	state.open_sessions = s.open_sessions
 	defer state.open_sessions = old
 	tr := ui_bridge_tree(&b)
+	for slot, i in ([]u8{9, 0, 10}) {
+		tab := proof_find(tr, fmt.tprintf("tab:%d", i+7), proof_find(tr, "strip"))
+		testing.expect_value(t, tr.nodes[tab].focus.shortcut, slot)
+	}
+	for i in 1 ..= 9 {
+		code := sapp.Keycode(int(sapp.Keycode._0) + i)
+		testing.expect(t, !ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = code, modifiers = sapp.MODIFIER_SUPER}), "native digit stays with menu")
+		testing.expect_value(t, menubar_key_action(code, sapp.MODIFIER_SUPER), fmt.tprintf("tab_%d", i))
+	}
+	testing.expect_value(t, proof_ran("focus_tab"), 0)
 	side := proof_find(tr, "deckhand.sidebar")
 	ui_tree_focus(&b.tree_state, proof_id(tr, "filter", side))
 	for id, i in ([]u64{5, 4}) {
@@ -1924,6 +1957,13 @@ w14_r1_routes :: proc(t: ^testing.T) {
 	testing.expect(t, proof_find(tree, "settings") != 0 && proof_find(tree, "setting:shortcuts") == 0, "ordinary Settings does not force Keyboard")
 	tree = proof_focus(t, &b, &s, "shortcuts")
 	testing.expect(t, proof_find(tree, "setting:shortcuts") != 0, "Shortcuts: Settings on its Keyboard section, never a blank screen")
+	for menu in menubar_items() {
+		keys := menubar_keys(menu)
+		if keys == "" do continue
+		found := false
+		for n in tree.nodes do if uiir.str_get(tree, n.text) == keys {found = true; break}
+		testing.expectf(t, found, "%s in Keyboard & Menus", keys)
+	}
 	for x in SHORTCUTS_EXTRA {
 		found := false
 		for n in tree.nodes do if uiir.str_get(tree, n.text) == x.label {
@@ -2452,4 +2492,54 @@ job_form_sidebar_placement :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, proof_activate(&b, proof_id(ui_bridge_tree(&b), "create", form)))
 	testing.expectf(t, proof_ran("job_save") == 1, "sidebar created a job: %s %v", b.result_json, b.host.diags[:])
+}
+
+// Exercise the real dialog and the same-frame edit/Esc boundary, not just
+// the Lua intents after a successful Change round trip.
+@(test)
+attention_answer_keys :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("answerkeys")
+	defer proof_rm(dir)
+	s := proof_state()
+	s.pending_confirmations = nil
+	pi := &s.open_sessions[1].tabs[0]
+	pi.action_items = make([dynamic]core.Action_Item, context.temp_allocator)
+	opts := make([dynamic]core.Action_Item_Option, context.temp_allocator)
+	append(&opts, core.Action_Item_Option{label = "Yes"}, core.Action_Item_Option{label = "No"})
+	append(&pi.action_items, core.Action_Item{id = "q", title = "Ship?", mode = .Single, options = opts, allow_free_text = true})
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	ui_bridge_live = &b
+	defer ui_bridge_live = nil
+	for pass in 0 ..< 2 {
+		tr := ui_bridge_tree(&b)
+		if !testing.expect(t, proof_activate(&b, proof_id(tr, "answer", proof_find(tr, "q:7:q")))) do return
+		proof_frame(t, &b, "answer")
+		tr = ui_bridge_tree(&b)
+		dlg := proof_find(tr, "answer_dialog")
+		if !testing.expect(t, dlg != 0) do return
+		choice, response := proof_id(tr, "choice:1", dlg), proof_id(tr, "response", dlg)
+		ui_tree_focus(&b.tree_state, choice)
+		if pass == 0 {
+			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = ._2}), "2 picks the second option")
+			proof_frame(t, &b, "pick")
+			testing.expect(t, ui_bridge_keys_contained(), "unhandled typing stays out of the session behind Answer")
+			ui_tree_focus(&b.tree_state, response)
+			testing.expect(t, ui_bridge_text(&b, "draft"))
+			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ENTER}))
+			testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .ESCAPE}))
+			proof_frame(t, &b, "defer")
+			testing.expect_value(t, proof_ran("action_item_answer"), 0)
+		} else {
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[proof_find(tr, "response", dlg)].text), "draft\n")
+			testing.expect(t, .Selected in tr.nodes[proof_find(tr, "choice:2", dlg)].flags)
+			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .J}))
+			testing.expect_value(t, b.tree_state.focused, proof_id(tr, "choice:2", dlg))
+			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CHAR, char_code = 'j'}), "J must consume its typed character too")
+			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .ENTER, modifiers = sapp.MODIFIER_SUPER}))
+			testing.expect_value(t, proof_ran("action_item_answer"), 1)
+		}
+	}
 }

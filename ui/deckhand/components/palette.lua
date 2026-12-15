@@ -51,6 +51,7 @@ local function better(a, b)
 	if a.score ~= b.score then return a.score > b.score end
 	if a.recent ~= b.recent then return a.recent < b.recent end
 	if a.kind ~= b.kind then return a.kind < b.kind end
+	if a.stamp ~= b.stamp then return a.stamp > b.stamp end
 	return a.order < b.order
 end
 
@@ -81,13 +82,17 @@ local function results(p, st)
 		end
 		return total
 	end
-	local function add(key, label, group, icon, act, disabled, detail, hint, file_score, select_project)
+	local function add(key, label, group, icon, act, disabled, detail, hint, file_score, select_project, stamp)
 		local total = file_score or rank(label, detail)
 		if not total then return end
 		local identity = act and act.action == "open_session" and ("saved:" .. key:sub(9)) or key
+		-- Explicit choices first, then recently viewed sessions and saved
+		-- conversations. Never compare a local shown_at with a disk mtime.
+		local priority = not disabled and recent[identity] or nil
+		if not priority and not disabled and (stamp or 0) > 0 then priority = act.action == "focus_session" and 9 or 10 end
 		local row = {key = key, identity = identity, select = select_project, label = label, group = group, icon = icon, act = act, disabled = disabled,
 			detail = hint and hint ~= "" and hint or detail, score = total, order = #out,
-			kind = #words > 0 and KIND[group] or 0, recent = not disabled and recent[identity] or 9}
+			kind = #words > 0 and KIND[group] or 0, recent = priority or 11, stamp = stamp or 0}
 		if ordered and #out > 0 and better(row, out[#out]) then ordered = false end
 		out[#out + 1] = row
 	end
@@ -234,7 +239,7 @@ local function results(p, st)
 		sessions[s.id] = s
 		if not s.home then
 			add("session:" .. s.id, (s.title ~= "" and s.title) or "Untitled session", "Session", "chat",
-				deck.act("focus_session", {session = s.id}), false, projects[s.project])
+				deck.act("focus_session", {session = s.id}), false, projects[s.project], nil, nil, nil, s.shown_at)
 		end
 	end
 	local function saved()
@@ -247,7 +252,7 @@ local function results(p, st)
 					-- Codex disk rows are resumable only in the selected project's listing.
 					local select = s.indexed and s.harness == "codex" and s.project_id ~= chat_id and s.project_id or nil
 					add("session:" .. s.id, (s.title or "") ~= "" and s.title or "Untitled session", "Session", "chat",
-						deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, projects[s.project_id], nil, nil, select)
+						deck.act("open_session", {project_id = s.project_id, pi_session_id = s.resume_id or s.id}), s.gone, projects[s.project_id], nil, nil, select, s.updated_ts)
 				end
 			end
 		end

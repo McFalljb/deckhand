@@ -48,13 +48,14 @@ remote_machines_on       :: proc() -> bool {return state.settings.remote_machine
 tidy_projects_on         :: proc() -> bool {return !state.settings.tidy_off}
 memory_cross_project_on  :: proc() -> bool {return state.settings.memory_cross_project}
 
-// The seven Edit actions share one allowlist only while projecting the palette.
-// An actual click always resolves the file again, including credential and link checks.
-palette_settings_rows: Maybe([]core.Settings_File_Row)
-
-@(private = "file")
+// File actions are offered by context alone. Only activation may look up
+// the file, including the settings allowlist and project symlink checks.
 settings_file_entry :: proc(group, label: string) -> (core.Command, bool) {
-	return core.settings_file_action(group, label, core.cur() != nil ? 0 : state.home, palette_settings_rows)
+	return core.settings_file_action(group, label, core.cur() != nil ? 0 : state.home)
+}
+
+settings_file_edit :: proc(id: string) -> bool {
+	return strings.has_prefix(id, "edit_") && id != "edit_ui"
 }
 
 // One-shot window request: the registry row determines its page and card.
@@ -1164,6 +1165,9 @@ action_ok :: proc(id: string) -> bool {
 SHORTCUTS_EXTRA := [?]struct {
 	group, label, keys: string,
 }{
+	{"Navigation", "Lists: next, previous (outside text fields)", "J, K"},
+	{"Navigation", "New…: New chat", "⌘N then ⌘3"},
+	{"Navigation", "Answer: choose, submit, defer", "1–9, ⌘↩, Esc"},
 	{"Terminal", "Terminal: delete to line start, word back", "⌘⌫, ⌥⌫"},
 	{"Terminal", "Terminal: line start, line end", "⌘←, ⌘→"},
 	{"Terminal", "Terminal: word back, word forward", "⌥←, ⌥→"},
@@ -1216,6 +1220,15 @@ action_run_deferred :: proc() {
 run_action :: proc(a: ^Action, menu := "") {
 	cmd, ok := a.make()
 	if !ok {
+		if settings_file_edit(a.id) {
+			file := a.detail != nil ? a.detail() : action_label(a)
+			toast_show(fmt.tprintf("%s: missing or not allowed (check for a symlink)", file), err = true)
+			return
+		}
+		if a.id == "user_guide" || a.id == "changes_open" {
+			toast_show(fmt.tprintf("%s: %s", action_label(a), a.id == "user_guide" ? "file not found" : "not a Git checkout"), err = true)
+			return
+		}
 		// a menu row that cannot run now: say so (the palette and menu bar grey these instead)
 		if menu != "" do toast_show(fmt.tprintf("%s: not available now", strings.trim_suffix(menu, "…")), err = true)
 		return

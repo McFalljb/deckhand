@@ -1611,3 +1611,53 @@ ui_settings_harness_matrix :: proc(t: ^testing.T) {
 		testing.expect_value(t, strings.contains(account, `"account":"work@example.test"`), !web)
 	}
 }
+
+// Next includes optional questions after the urgent tiers, without presenting
+// a working agent as blocked. Visiting a row never changes the cycle.
+@(test)
+ui_attention_cycle :: proc(t: ^testing.T) {
+	old := state
+	defer state = old
+	state = {}
+	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
+	for id in u64(1) ..= 6 {
+		s := Open_Session{id = id, active_tab = id, tabs = make([dynamic]Tab, context.temp_allocator)}
+		x := Tab{id = id, kind = Pi_Tab{}, status = .Running, agent = .Working, status_since = time.unix(i64(10-id), 0)}
+		switch id {
+		case 1, 5:
+			x.action_items = make([dynamic]Action_Item, context.temp_allocator)
+			append(&x.action_items, Action_Item{id = "q"})
+		case 2: x.agent, x.unseen = .Idle, true
+		case 3: x.agent = .Error
+		case 4: x.waiting = true
+		}
+		append(&s.tabs, x)
+		append(&state.open_sessions, s)
+	}
+	order := [?]u64{4, 3, 2, 5, 1}
+	for id, i in order {
+		state.current_session = id
+		for back in ([]bool{false, true}) {
+			_, tab := next_needing_target(back)
+			want := order[(i + len(order) + (back ? -1 : 1)) % len(order)]
+			testing.expectf(t, tab != nil && tab.id == want, "from %d back=%v want %d", id, back, want)
+		}
+	}
+	counts := fleet_tally()
+	testing.expect_value(t, counts, Fleet{waiting = 1, errors = 1, unseen = 1, working = 3})
+	for &s in state.open_sessions do if len(s.tabs[0].action_items) > 0 do s.tabs[0].action_items[0].status = .Answered_Pending
+	testing.expect_value(t, fleet_tally(), counts)
+	state.current_session = 2
+	_, tab := next_needing_target()
+	testing.expect(t, tab != nil && tab.id == 4, "queued answers are no longer destinations")
+	for scope in ([]Ui_View_Scope{{}, {web = true}}) {
+		text, _ := ui_view_json(&state, "sessions", scope)
+		testing.expect(t, !strings.contains(text, `"question":true`), "queued answers clear the row")
+	}
+	state.open_sessions[0].tabs[0] = {kind = Shell_Tab{}, prog = {state = .Done}}
+	state.open_sessions[5].tabs[0] = {kind = Shell_Tab{}, prog = {state = .Blocked}}
+	for selector in ([]string{"tabs", "sessions"}) {
+		text, _ := ui_view_json(&state, selector, {web = true})
+		testing.expect(t, strings.contains(text, `"done":true`) && strings.count(text, `"waiting":true`) == 2, selector)
+	}
+}

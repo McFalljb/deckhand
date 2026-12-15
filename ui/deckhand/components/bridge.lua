@@ -35,13 +35,17 @@ local function actions(p, st)
 	}
 end
 
+local function search()
+	return ui.button{key = "search", icon = "search", pad = {0, 4}, tone = "muted", on_press = ui.intent("open", {id = "palette"}),
+		ui.tooltip{key = "tip", "Quick switch · ⌘K"}}
+end
+
 local function header(p)
 	return ui.row{key = "header", h = 45, pad = {0, 12}, gap = 2,
 		p.mac and ui.spacer{key = "lights", w = 70} or false,
 		ui.text{key = "title", "The Bridge", weight = "semibold", role = "heading"},
 		ui.spacer{key = "gap", grow = 1},
-		p.web and ui.button{key = "search", icon = "search", pad = {0, 4}, tone = "muted", on_press = ui.intent("open", {id = "palette"}),
-			ui.tooltip{key = "tip", "Search sessions, files and actions"}} or false,
+		search(),
 		ui.button{key = "open:fleet", icon = "deck", pad = {0, 4}, tone = "muted", on_press = ui.intent("open", {id = "fleet"})},
 		ui.button{key = "open:bell", icon = "bell", label = p.unread > 0 and tostring(p.unread) or nil, pad = {0, 4},
 			fg = p.unread > 0 and "hi" or "muted", on_press = ui.intent("open", {id = "bell"})},
@@ -59,12 +63,12 @@ return ui.component{
 		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.focus_widget == "atlas")
 		return {home_open = visible, web = (v.client or {}).platform == "web", mac = (v.client or {}).platform == "macos",
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
-			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
+			waiting = a.waiting or 0, unseen = a.unseen or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
 			errors = a.errors or 0, unread = n.unread or 0, proposals = ((v.atlas or {}).status or {}).pending_proposals or 0}
 	end,
 	render = function(p, st, ctx)
 		local c = counts(p)
-		if p.waiting + p.approvals + p.questions + p.errors > 0 then
+		if p.waiting + p.approvals + p.questions + p.errors + p.unseen > 0 then
 			c[#c + 1] = ui.button{key = "next", label = "Next", h = 22, on_press = deck.act("next_needing_you")}
 		end
 		return ui.column{key = "bridge", role = "navigation",
@@ -94,6 +98,7 @@ return ui.component{
 				ui.button{key = "open:picker", label = "New…", icon = "plus", on_press = ui.intent("open", {id = "picker"})},
 				ui.row{key = "counts", gap = 4, wrap = true, grow = 1, table.unpack(c)},
 				ui.spacer{key = "gap", grow = 1},
+				search(),
 				ui.button{key = "next", label = "Next", on_press = deck.act("next_needing_you")},
 			},
 			st.drawer and actions(p, st) or false,

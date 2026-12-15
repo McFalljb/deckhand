@@ -1590,9 +1590,9 @@ sf_look :: proc(record_only: bool) -> bool {
 
 // The palette's direct entries: a listed file by label in a group, opened in SESSION (0: the
 // current one, and none without one).
-settings_file_action :: proc(group, label: string, session: u64 = 0, rows: Maybe([]Settings_File_Row) = nil) -> (Command, bool) {
+settings_file_action :: proc(group, label: string, session: u64 = 0) -> (Command, bool) {
 	if session == 0 && cur() == nil do return nil, false
-	for r in (rows.? or_else settings_file_rows()) {
+	for r in settings_file_rows() {
 		if r.label == label && r.group == group && r.exists && r.kind == .File do return Open_File{path = r.path, session = session}, true
 	}
 	return nil, false

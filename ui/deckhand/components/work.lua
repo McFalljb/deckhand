@@ -37,7 +37,8 @@ end
 local function marks(t)
 	local m = {}
 	if t.dirty then m[#m + 1] = "●" end
-	if t.waiting then m[#m + 1] = "Waiting" elseif t.question then m[#m + 1] = "Question" elseif t.unseen then m[#m + 1] = "Unread" end
+	if t.waiting then m[#m + 1] = "Waiting" elseif t.question then m[#m + 1] = "Question" elseif t.unseen then m[#m + 1] = t.agent == "working" and "Unread" or "Finished · Unread"
+	elseif t.done then m[#m + 1] = "Finished" end
 	if t.agent == "working" then m[#m + 1] = "Working" elseif t.agent == "error" then m[#m + 1] = "Error" end
 	if t.status == "exited" then m[#m + 1] = "Exited" end
 	if t.preview then m[#m + 1] = "Preview" end
@@ -48,14 +49,15 @@ end
 
 local ICON = {pi = "harness_pi", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell", claude = "harness_claude", codex = "harness_codex",
 	browser = "eye", changes = "file_doc", editor = "file_code", markdown = "file_doc", app = "deck"}
-local function tab(t, p, compact)
+local function tab(t, p, compact, shortcut)
 	local d = marks(t)
 	local tip = p.tips["tab:" .. t.id] or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
-	return ui.tab{key = "tab:" .. t.id, label = t.title ~= "" and t.title or kind_label(t),
+	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = t.title ~= "" and t.title or kind_label(t),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
 		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 190, clip = true, h = compact and 30 or 38,
 		fg = t.id == p.active and "hi" or "muted", weight = t.id == p.active and "medium" or nil,
-		tone = t.waiting and "waiting" or (t.agent == "error" and "error" or nil),
+		tone = (t.waiting or t.question) and "waiting" or t.agent == "error" and "error" or (t.done or t.unseen) and "done" or nil,
+		(t.waiting or t.question or t.unseen or t.done) and ui.icon{key = "state", name = (t.waiting or t.question) and "mark_question" or t.unseen and "mark_idle" or "check", tone = (t.waiting or t.question) and "waiting" or "done"} or false,
 		on_press = deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
 		tip and ui.tooltip{key = "tip", tip} or false,
@@ -302,9 +304,14 @@ local function app_form(p, st, compact)
 end
 
 local function strip(p, st, compact)
-	local tabs, focused = {}, nil
+	local tabs, focused, number = {}, nil, 0
 	for _, t in ipairs(p.tabs) do
-		tabs[#tabs + 1] = tab(t, p, compact)
+		local shortcut
+		if not compact and number < 9 and (p.focused_pane == 0 or t.pane == p.focused_pane) then
+			number = number + 1
+			shortcut = "cmd+" .. number
+		end
+		tabs[#tabs + 1] = tab(t, p, compact, shortcut)
 		if not compact and t.kind == "pi" then
 			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
 		elseif not compact and not t.pinned then
@@ -493,10 +500,10 @@ return ui.component{
 				if t.id == st.active_tab then changes, lost = t.kind == "changes", lost or t.holder_lost end
 			end
 		end
-		local leaves, zoomed, pane_ids = {}, 0, {}
+		local leaves, zoomed, pane_ids, focused_pane = {}, 0, {}, 0
 		for _, s in ipairs(pv.sessions or {}) do
 			if s.session == cur then
-				zoomed = s.zoomed or 0
+				zoomed, focused_pane = s.zoomed or 0, s.focused or 0
 				leaves = {table.unpack(s.panes or {})}
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
 				for _, x in ipairs(leaves) do pane_ids[#pane_ids + 1] = x.id end
@@ -537,7 +544,7 @@ return ui.component{
 			project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
 			checkout = checkout or fv.branch or (#(fv.worktrees or {}) > 0 and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
 			counts = {sessions = tv.project_sessions, jobs = tv.project_jobs, tools = tv.project_tools},
-			pane_ids = pane_ids, left_tab = st.left_tab or fv.left_tab or "sessions"}
+			pane_ids = pane_ids, focused_pane = focused_pane, left_tab = st.left_tab or fv.left_tab or "sessions"}
 	end,
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,

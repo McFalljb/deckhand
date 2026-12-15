@@ -120,7 +120,10 @@ monospaced source with a line-number gutter. `ui.button{save_key = true}` accept
 topmost bundled modal. A visible bundled `ui.button` can set `shortcut` to `f2` or
 `cmd+backspace` for an Explorer action, `cmd+z` for a focused undo button, `j` / `k` for the
 Changes viewer, or `a` / `d` / `x` for Approve / Dismiss / Not now on a reviewed Inbox card.
-`Shift+D` also activates the reviewed card's `x` binding.
+`Shift+D` also activates the reviewed card's `x` binding. Bundled `ui.tab` nodes may declare
+`shortcut = "cmd+1"` through `"cmd+9"` (append-only `focus.shortcut` bytes 9–17). Desktop web
+uses the focused pane's declarations to press those tabs, Command on Mac or Ctrl with desk focus
+elsewhere. The native menu handles the same keys once, ignoring tab declarations.
 On a focused, enabled bundled `ui.button` that declares both `on_press` and `on_select`,
 Space sends `on_select`; click and Enter still send `on_press`. A negative `focus_order` skips an
 auxiliary control during focus-group arrow navigation without disabling clicks or Tab.
@@ -185,6 +188,15 @@ An event on a node of an older tree is refused unless that node's action is unch
   in `workspaces.machines[].harnesses` (`pi`, `claude`, `codex`) describe each machine's launch
   options. Web omits dock roots, sources and mount paths. Live resources in both
   `workspaces.docks` and `workspaces.dock_recipes` carry a mode-specific `live_write_warning`.
+  - `sessions.open[]` and `tabs.items[]` expose `waiting`, `question`, `unseen` and `done`.
+    `done` is an explicit program completion (OSC 7501), not inferred from inactivity. `unseen`
+    can also be set manually. An open action item sets `question` even during work; queued
+    answers do not. Use `attention.questions` for open item count, not for blocking state.
+    In vertical lists J/K follow Down/Up outside text fields. The bundled Answer dialog routes
+    1–9 to choices and ⌘Return to submit. A browser shows `status.host_name` and no answer action.
+  - Quick switch combines `sessions.open[].shown_at` with `sessions.history`, `chat_history`
+    and the asynchronous `library.history` snapshot. Saved rows use `updated_ts` (Unix seconds).
+    An empty or loading library never blocks the initial render.
   - `status.session_project` follows the active session, else the selected project. `status.left_tab`
     maps Session, IDE, Jobs, Tools and Settings to `sessions`, `files`, `jobs`, `tools` and
     `project_settings` (`set_left_tab` with `keep_layout=true` preserves the rails). Legacy

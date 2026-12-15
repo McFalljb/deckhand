@@ -440,6 +440,50 @@ test("desktop Quick switch: ⌘P toggles, ⌘1–9 use the displayed slots and r
   c.stop();
 });
 
+test("desktop attention keys follow bundled tab and session rows, not fields or modal backgrounds", () => {
+  const { link, sent, runs } = fakeLink();
+  const c = newClient(link);
+  c.start();
+  const m = groupTree();
+  Object.assign(m.nodes[1], { k: "tabs", key: "tabs" });
+  Object.assign(m.nodes[2], { k: "tab", key: "tab:11", f: { shortcut: 9 }, e: { press: 1 } });
+  Object.assign(m.nodes[3], { k: "button", key: "close:11" });
+  Object.assign(m.nodes[4], { k: "tab", key: "tab:13", f: { shortcut: 10 }, e: { press: 1 } });
+  Object.assign(m.nodes[5], { k: "focus_group", key: "sidebar" });
+  Object.assign(m.nodes[6], { k: "button", key: "session:21", e: { press: 1 } });
+  link.emit(m);
+  const key = (code: string, altKey = false, shiftKey = false) => c.paletteKey({ key: "?", code, metaKey: true, altKey, shiftKey } as KeyboardEvent, true);
+  assert.ok(key("Digit2"));
+  assert.equal(sent.at(-1)?.node, "0x13");
+  const ctrl = { key: "1", ctrlKey: true } as KeyboardEvent;
+  assert.equal(c.paletteKey(ctrl, false), false, "browser owns Ctrl+digit outside the desk");
+  const desk = { ...ctrl, target: { closest: (s: string) => s === ".uit-root" } } as unknown as KeyboardEvent;
+  assert.equal(c.paletteKey(desk, true), false, "Mac never captures Ctrl+digit");
+  assert.ok(c.paletteKey(desk, false));
+  assert.equal(sent.at(-1)?.node, "0x11");
+  m.gen++;
+  m.nodes[2].f.shortcut = 0;
+  m.nodes[4].f.shortcut = 9;
+  link.emit(m);
+  assert.ok(key("Digit1"));
+  assert.equal(sent.at(-1)?.node, "0x13", "other pane's tab doesn't count");
+  assert.equal(key("Digit2"), false);
+  assert.ok(key("Digit1", true));
+  assert.equal(sent.at(-1)?.node, "0x21");
+  for (const back of [false, true]) {
+    assert.ok(key("KeyA", true, back));
+    assert.deepEqual(runs.at(-1), { type: "next_needing_you", back });
+    assert.equal(c.paletteKey({ key: "a", ctrlKey: true, altKey: true, shiftKey: back } as KeyboardEvent, true), false);
+  }
+  m.gen++;
+  m.nodes[5].k = "dialog";
+  m.nodes[5].fl = ["modal"];
+  link.emit(m);
+  assert.equal(key("Digit1"), false);
+  assert.equal(key("KeyA", true), false);
+  c.stop();
+});
+
 test("device palette actions use the bundled preset, never event arguments or another provider", () => {
   const { link, runs } = fakeLink();
   const seen: unknown[] = [];
@@ -894,6 +938,10 @@ test("focus group: Arrow, Home, End move focus among its items (wrapping), Escap
       return e;
     };
     items[0].focus();
+    assert.ok(key("j").defaultPrevented);
+    assert.equal(doc.activeElement, items[1]);
+    assert.ok(key("k").defaultPrevented);
+    assert.equal(doc.activeElement, items[0]);
     assert.ok(key("ArrowDown").defaultPrevented);
     assert.equal(doc.activeElement, items[1]);
     key("End");
@@ -940,7 +988,7 @@ test("filter group: type, skip auxiliary controls and preview with Space only on
     const input = root.one("uit-k-field")!;
     const row = root.all("uit-k-button")[1];
     input.focus();
-    for (const key of ["Home", "End"]) {
+    for (const key of ["Home", "End", "j", "k"]) {
       const caret = new FakeEvent("keydown", { key, bubbles: true });
       input.dispatchEvent(caret);
       assert.ok(!caret.defaultPrevented, `${key} belongs to the field`);

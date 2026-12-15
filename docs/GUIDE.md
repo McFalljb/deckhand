@@ -968,6 +968,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 - **New…** on the Bridge, Welcome card or command palette opens the same menu as ⌘N.
   On desktop use ⌘1 through ⌘6 there for **New session in the selected project**, **New session in…**,
   **New chat**, **New Dry Dock**, **Add project…** and **Open folder…**, respectively.
+  For a standalone chat, press **⌘N then ⌘3** or use File › New chat.
   If the browser reserves a shortcut, use the Bridge button instead.
 - **To add a project**, choose **Add project…** and pick a folder or paste its absolute path.
   You can also choose **Add as project** in the IDE. In a browser the path is on the host, not
@@ -1078,9 +1079,9 @@ macOS window:
 - **Drafts and edited questions:** **Esc**, **×**, or **Cancel** keeps your choices and typed
   text in memory for this question. Reopen it to continue. A previously queued answer stays
   queued. If the agent changes a question, review the current choices before answering again.
-- **Keyboard controls:** press **1**–**9** to pick or toggle the first nine choices while the
+- **Keyboard controls** (1–9, ⌘↩, Esc): press **1**–**9** to pick or toggle the first nine choices while the
   answer box is not focused (options 10–12 have no digit shortcut), **↑** / **↓** to move through
-  choices and **Space** or **Return** to pick/toggle the highlighted choice, **Tab** / **⇧Tab** to
+  choices (or **J, K** outside the answer box) and **Space** or **Return** to pick/toggle the highlighted choice, **Tab** / **⇧Tab** to
   move between choices, the answer box, Cancel, and Submit, **⌘↩** to submit, and **Esc** to close.
 - **Long content:** everything wraps inside the card, long unbroken paths and URLs too (in the
   context, the choices, your answer and the footer's message), and the card's body scrolls while
@@ -1315,9 +1316,10 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
 - **To go to what needs you**, press ⌥⌘A (**Next needing you**, Window menu or the palette): the
   next open session that needs you, on this Mac or another machine that is online, with the tab
   that needs you on screen. Waiting for you (a permission, a question, a login) comes first, then
-  errors, then finished and not seen; within each, the one that has been so longest first (then
-  this Mac's sessions and each machine's, in the order you opened them), the order of the
-  [Attention view](#what-needs-you-everywhere). Press it again for the next one; it goes round. The session you are
+  errors, then finished and not seen, then working agents with an open action item.
+  Within each group the oldest status comes first, then machine and opening order.
+  **Working · Question** means work continues: it doesn't add to the Waiting count.
+  An answer queued for delivery no longer counts as an open question. Press again to wrap around. The session you are
   in counts only when nothing else needs you (then its next tab that does). ⌥⇧⌘A (**Previous
   needing you**) goes back. With nothing needing you it says "Nothing needs you".
 - **To close a tab**, click its **×** or press ⌘W. Closing a tab that is busy asks first: a shell
@@ -3937,8 +3939,9 @@ The bell (right-click **New…** on The Bridge and choose **Notifications**) col
 | Jobs | a job's run finished, needs you or failed ([Jobs](#jobs)), named *project · job* (Atlas, Chats; nothing for Other) |
 | Another machine's | its own bell's entries, and its jobs that need you, named with the machine (a job: *machine · project · job*) ([Machines over SSH](#projects-sessions-and-chats)) |
 
-- The bell shows the unread count. Click it to see the entries, newest first, under Today and
-  Earlier. Click an entry to go to that session (it reopens a closed one) and mark it read.
+- The bell shows the unread count. Open it for the newest entries first. Choose an entry
+  in the bell or Inspector to mark it read and jump to its tab or session. An entry with no
+  destination can be marked read in place. Reading a notification never answers a question.
 - **Mark all read** and **Clear** are in its header (also in the palette).
 - Looking at a session marks its entries read. Entries from the same session within 10 seconds
   replace each other, so a flapping session does not flood the list. At most 200 entries are
@@ -3991,12 +3994,16 @@ The bell (right-click **New…** on The Bridge and choose **Notifications**) col
 
 ### The palette (⌘K)
 
-Press ⌘K (or right-click **New…** on The Bridge and choose **Search**). Type a few letters
+Press ⌘K or select **Quick switch** (the magnifying glass on The Bridge, also on phone).
+Type a few letters
 of an action, tab, session, project or file. They need only appear in order: `nsess` finds **New
 session**. Add a second word to narrow the results, for example a tab name and its session.
-Stronger matches come first; up to eight recent choices break ties and appear first on reopening.
-Use ↑/↓ or Tab to move, Enter to run, ⌘1–⌘9 for a numbered row and Esc to close. Grey rows
-aren't available right now. Actions use the same confirmations as their buttons.
+Stronger matches come first. Up to eight recent choices break ties and appear first on reopening,
+followed by recently viewed sessions and chats, then saved conversations, newest first. Results
+appear immediately; history from the local index can arrive while you type.
+Use ↑/↓ or Tab to move (J/K also work on list rows, not while typing), Enter to run, ⌘1–⌘9 for a numbered row and Esc to close. Grey rows
+aren't available right now. Actions use the same confirmations as their buttons. Settings files
+are checked when opened, not when searching; a missing or disallowed file shows a message.
 
 **⌘P** searches files only. Type a name or relative path to look beyond the initial preview.
 Deckhand lists the project in the background, skips `.git`, `node_modules` and `build`, and shows
@@ -4010,7 +4017,9 @@ on that machine when supported. **Default flags**,
 to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
 
-On desktop web, use the **Search** button in The Bridge or ⌘K (Ctrl+K off the Mac). Choose
+On desktop web, use the magnifying glass in The Bridge or ⌘K (Ctrl+K off the Mac).
+Outside the palette, ⌘1–⌘9 switch tabs, ⌥⌘1–⌥⌘6 jump to listed sessions and ⌥⌘A / ⌥⇧⌘A
+visit the next or previous session needing you. Off the Mac, use Ctrl instead of Command outside a terminal. Choose
 **Open file…** or press ⌘P to search the host project's files by relative path. If your browser
 reserves a shortcut, click the row instead. ⌘1–⌘9 use the visible row numbers, including grey
 rows. On a Mac, Ctrl+K and Ctrl+P never run these shortcuts. In a focused terminal those

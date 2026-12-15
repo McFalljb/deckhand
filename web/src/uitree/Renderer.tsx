@@ -133,11 +133,15 @@ export function groupKey(group: HTMLElement, nav: number, e: KeyboardEvent): boo
   const items = navItems(group);
   if (!items.length) return false;
   const active = group.ownerDocument.activeElement as HTMLElement | null;
-  if ((e.key === "Home" || e.key === "End") && (active?.tagName === "INPUT" || active?.tagName === "TEXTAREA")) return false;
+  const field = active?.tagName === "INPUT" || active?.tagName === "TEXTAREA";
+  if ((e.key === "Home" || e.key === "End") && field) return false;
+  const letter = nav === 1 && !field && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === "j" || e.key === "k");
+  if (letter && active?.closest?.('select,[contenteditable="true"],.uit-k-surface')) return false;
   const i = items.findIndex((el) => el === active || el.contains(active));
   let to = -1;
-  if (NEXT[nav]?.includes(e.key)) to = i < 0 ? 0 : (i + 1) % items.length;
-  else if (PREV[nav]?.includes(e.key)) to = i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length;
+  if (letter && i < 0) return false;
+  if ((letter && e.key === "j") || NEXT[nav]?.includes(e.key)) to = i < 0 ? 0 : (i + 1) % items.length;
+  else if ((letter && e.key === "k") || PREV[nav]?.includes(e.key)) to = i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length;
   else if (e.key === "Home") to = 0;
   else if (e.key === "End") to = items.length - 1;
   else if (e.key === "Escape" && i >= 0) {

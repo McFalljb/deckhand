@@ -241,12 +241,13 @@ local function notices(p)
 	for i, n in ipairs(p.items) do
 		if i > 20 then break end
 		local destination = (n.tab or 0) ~= 0 and deck.act("focus_tab", {tab_id = n.tab})
-			or ((n.session or 0) ~= 0 and deck.act("focus_session", {session = n.session}) or deck.act("notifications_mark_read", {id = n.id}))
+			or (n.session or 0) ~= 0 and deck.act("focus_session", {session = n.session}) or nil
 		local detail = ((n.kind or "Notification"):gsub("^job_", ""):gsub("_", " "):gsub("^%l", string.upper))
 		if (n.place or "") ~= "" then detail = n.place .. " · " .. detail end
 		kids[#kids + 1] = ui.tree_item{key = "notice:" .. n.id, label = (n.title or "") ~= "" and n.title or detail,
 			desc = detail, icon = (n.job or "") ~= "" and "clock" or "bell", pad = {6, 5},
-			weight = not n.read and "medium" or nil, tone = n.read and "muted" or "accent", on_press = destination}
+			weight = not n.read and "medium" or nil, tone = n.read and "muted" or "accent",
+			on_press = n.read and destination or not n.read and ui.intent("visit", {id = n.id, destination = destination}) or nil}
 	end
 	return kids
 end
@@ -512,6 +513,10 @@ return ui.component{
 		}
 	end,
 	intents = {
+		visit = function(_, a)
+			deck.actions.dispatch(deck.act("notifications_mark_read", {id = a.id}))
+			if a.destination then deck.actions.dispatch(a.destination) end
+		end,
 		view_job = function(st, a)
 			st.view_seq = (st.view_seq or 0) + 1
 			st.view_job = "view:" .. a.id .. ":" .. st.view_seq

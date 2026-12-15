@@ -22,7 +22,7 @@ local function view(p, compact)
 		local open = (n.tab or 0) ~= 0 or (n.session or 0) ~= 0
 		local detail = (n.place or "") ~= "" and n.place or kind
 		rows[#rows + 1] = ui.menu_item{key = "n:" .. n.id, pad = {10, 11}, radius = "radius.md", border = "line",
-			bg = n.read and "rail" or "sel", on_press = destination(n),
+			bg = n.read and "rail" or "sel", on_press = open and ui.intent("visit", {id = not n.read and n.id or nil, destination = destination(n)}) or destination(n),
 			ui.icon{key = "icon", name = ICON[n.kind] or "bell", tone = n.read and "muted" or (TONE[n.kind] or "accent")},
 			ui.column{key = "copy", gap = 4, w = "grow",
 				ui.text{key = "title", (n.title or "") ~= "" and n.title or kind, weight = "semibold", clip = true},
@@ -59,4 +59,11 @@ return ui.component{
 	end,
 	render = function(p) return view(p, false) end,
 	compact = function(p) return view(p, true) end,
+	intents = {
+		visit = function(_, a)
+			if a.id then deck.actions.dispatch(deck.act("notifications_mark_read", {id = a.id})) end
+			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
+			deck.actions.dispatch(a.destination)
+		end,
+	},
 }

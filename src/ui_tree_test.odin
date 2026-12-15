@@ -1124,6 +1124,10 @@ ui_tree_focus_navigation :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.focused, a)
 	uitt_key(&s, .UP)
 	testing.expect_value(t, s.focused, c)
+	testing.expect(t, uitt_key(&s, .J))
+	testing.expect_value(t, s.focused, a)
+	testing.expect(t, uitt_key(&s, .K))
+	testing.expect_value(t, s.focused, c)
 	// Enter and Space activate
 	testing.expect(t, uitt_key(&s, .ENTER), "Enter")
 	testing.expect(t, uitt_key(&s, .SPACE), "Space")

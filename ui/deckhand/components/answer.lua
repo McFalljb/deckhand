@@ -32,7 +32,7 @@ local function question(a, q, st, p, compact)
 		end
 		if open then
 			local mark = multi and (on and "☑" or "☐") or (on and "◉" or "○")
-			choices[i] = ui.button{key = "choice:" .. i, label = mark .. "   " .. o.label, desc = o.description,
+			choices[i] = ui.button{key = "choice:" .. i, label = (i <= 9 and i .. "   " or "") .. mark .. "   " .. o.label, desc = o.description,
 				selected = on, bg = on and "sel" or "rail", fg = on and "hi" or "fg", h = 38, border = "line", radius = "radius.md", on_press = pick}
 		end
 	end
@@ -45,7 +45,7 @@ local function question(a, q, st, p, compact)
 	return ui.column{key = "q:" .. key, gap = 5, pad = 10, bg = "pop", border = "line", radius = "radius.md",
 		ui.text{key = "title", q.title, weight = "semibold", wrap = true},
 		ui.row{key = "head", gap = 4, align = "center",
-			queued and ui.text{key = "queued", "Queued", w = "grow", tone = "muted"} or ui.button{key = "quick", label = p.local_only and "At your Mac" or (a.waiting and "Needs you" or "Non-blocking"),
+			queued and ui.text{key = "queued", "Queued", w = "grow", tone = "muted"} or ui.button{key = "quick", label = p.local_only and "At your Mac" or (ready and "Draft saved" or a.waiting and "Needs you" or "Non-blocking"),
 				icon = inline and "chevron_down" or "chevron_right", h = 25, pad = {0, 1}, w = "grow", tone = "muted",
 				on_press = ui.intent("quick", {id = id}), ui.tooltip{key = "tip", "Quick reply"}},
 			ui.button{key = "answer", label = queued and "Edit answer" or "Answer →", h = 25, fg = "warm", border = "line", disabled = off,
@@ -65,15 +65,15 @@ local function question(a, q, st, p, compact)
 				ui.text{key = "agent", a.harness .. "  /  " .. p.title, tone = "secondary"},
 				ui.text{key = "title", q.title, weight = "semibold", role = "heading", wrap = true},
 				(q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
-				#choices > 0 and ui.column{key = "options", gap = 6, table.unpack(choices)} or false,
-				free and ui.field{key = "response", value = draft, h = 56, bg = "bg_field", border = "line", placeholder = "Or write a response…", on_change = change, on_submit = submit} or false,
+				#choices > 0 and ui.focus_group{key = "options", nav = "vertical", gap = 6, table.unpack(choices)} or false,
+				free and ui.field{key = "response", value = draft, wrap = true, h = 72, bg = "bg_field", border = "line", placeholder = "Or write a response…", on_change = change, on_submit = submit} or false,
 				(fallback or ""):find("%S") and ui.text{key = "fallback", "Without an answer: " .. fallback, tone = "muted", wrap = true} or false,
 				#draft > 4096 and ui.text{key = "limit", "Response exceeds 4096 bytes", tone = "error"} or false,
 				replied and ui.text{key = "error", p.reply.error, tone = "error", wrap = true} or false},
 			ui.separator{key = "footer_line"},
 			ui.row{key = "footer", gap = 8, pad = {8, 12},
-				ui.text{key = "delivery", a.state == "working" and "Queues for the next turn" or "Sends when idle", w = "grow", clip = true, tone = "muted"}, ui.button{key = "cancel", label = "Cancel", on_press = close},
-				ui.button{key = "submit", label = queued and "Update answer" or "Submit", bg = "hi", fg = "text_on_accent", disabled = not submit, on_press = submit}},
+				ui.text{key = "delivery", a.state == "working" and "Queues for the next turn" or "Sends when idle", w = "grow", clip = true, tone = "muted"}, ui.button{key = "cancel", label = "Cancel", desc = "Esc · Keep draft", on_press = close},
+				ui.button{key = "submit", label = queued and "Update answer" or "Submit", desc = "⌘↩", bg = "hi", fg = "text_on_accent", disabled = not submit, on_press = submit}},
 		} or false,
 	}
 end

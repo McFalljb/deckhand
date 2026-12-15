@@ -102,8 +102,16 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[first].key), "quick:library")
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[tr.nodes[first].next_sibling].key), "action:new_chat")
 				h.view_rev += 1
-				host_set_view(&h, "sessions", `{"open":[{"id":7,"project":1,"title":"Fix login"}]}`)
+				host_set_view(&h, "sessions", `{"open":[{"id":7,"project":1,"title":"Fix login","shown_at":3},{"id":8,"project":6,"title":"Chat about logs","shown_at":9}],"history":[{"id":"old","title":"Past","project_id":1,"updated_ts":4}]}`)
+				host_set_view(&h, "library", `{"history":[{"id":"new","title":"Recent notes","project_id":6,"updated_ts":8}]}`)
 				host_update(&h)
+				first = tr.nodes[lookup(tr, comp, "results")].first_child
+				for k in ([]string{"quick:library", "action:new_chat", "session:8", "session:7", "session:new", "session:old"}) {
+					testing.expect_value(t, uiir.str_get(tr, tr.nodes[first].key), k)
+					first = tr.nodes[first].next_sibling
+				}
+				fire(t, &h, profile, comp, "query", "change", `{"value":"rcnt nts"}`)
+				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "session:new")].flags, "fuzzy indexed chat")
 				fire(t, &h, profile, comp, "query", "change", `{"value":"harbor"}`)
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "project:1")].flags, "project beats session detail")
 				key, event, want = "query", "submit", `"action":"select_project"`
@@ -146,6 +154,9 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			title := uiir.str_get(tr, tr.nodes[lookup(tr, comp, "title")].text)
 			testing.expect(t, title != "Inbox" && title != "Machines" && title != "Account limits" && title != "Coding agent", title)
 			fire(t, &h, profile, comp, key, event)
+			if id == "notifications" {
+				testing.expect(t, len(h.effects) == 3 && strings.contains(h.effects[0].json, `"action":"notifications_mark_read","args":{"id":9}`) && strings.contains(h.effects[1].json, `"widget":""`), "read just that notice and close before jumping")
+			}
 			if id == "picker" {
 				testing.expectf(t, len(h.effects) == 1 && strings.contains(h.effects[0].json, `"action":"select_project"`), "Enter selects a project named Chats, never starts a chat: %v", h.effects[:])
 			}

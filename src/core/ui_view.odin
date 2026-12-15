@@ -245,13 +245,15 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `,"active_tab":`, os.active_tab)
 			uv_u(&b, `,"tabs":`, u64(len(os.tabs)))
 			// the Bridge's row (W09 D02): pinned, recency and what needs the user, from its tabs
-			waiting, unseen, question, errored, working := false, false, false, false, false
+			waiting, unseen, question, errored, working, done := false, false, false, false, false, false
 			for &t in os.tabs {
-				waiting ||= t.waiting
+				v := tab_status_view(t)
+				waiting ||= t.waiting || v.dot == .Waiting
 				unseen ||= t.unseen
-				question ||= t.question || len(t.action_items) > 0
-				errored ||= t.agent == .Error
-				working ||= t.agent == .Working
+				question ||= t.question || v.dot == .Question || tab_open_action_items_count(t) > 0
+				errored ||= t.agent == .Error || v.dot == .Error
+				working ||= t.agent == .Working || v.dot == .Running
+				done ||= v.state == .Done
 			}
 			uv_pin(&b, s.sidebar.pinned_sessions[:], os.pi_session_id)
 			if os.agent == .Pi && !os.home && os.machine == 0 && os.pi_session_id != "" {
@@ -268,6 +270,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"question":`, question)
 			uv_b(&b, `,"error":`, errored)
 			uv_b(&b, `,"working":`, working)
+			uv_b(&b, `,"done":`, done)
 			uv_s(&b, `,"quick":`, enum_wire_name(session_quick_status(&os)))
 			uv_b(&b, `,"job":`, os.origin_job != "")
 			if paths do uv_s(&b, `,"cwd":`, os.cwd)
@@ -365,13 +368,15 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"pinned":`, t.pinned)
 			uv_u(&b, `,"pane":`, t.pane)
 			uv_b(&b, `,"unseen":`, t.unseen)
-			uv_b(&b, `,"waiting":`, t.waiting)
+			v := tab_status_view(t)
+			uv_b(&b, `,"waiting":`, t.waiting || v.dot == .Waiting)
+			uv_b(&b, `,"done":`, v.state == .Done)
 			uv_u(&b, `,"machine":`, t.machine)
 			// the tab strip (W09 D03): harness, agent state, dirty dot, preview, permission mode
 			kind := tab_kind_name(t.kind)
 			uv_s(&b, `,"harness":`, kind == "pi" || kind == "claude" ? enum_wire_name(tab_harness(t)) : "")
 			uv_s(&b, `,"agent":`, enum_wire_name(t.agent))
-			uv_b(&b, `,"question":`, t.question)
+			uv_b(&b, `,"question":`, t.question || v.dot == .Question || tab_open_action_items_count(t) > 0)
 			uv_s(&b, `,"model":`, uv_tab_model(t))
 			mode, preview, source, loading := "", false, false, false
 			doc_path := ""
@@ -825,9 +830,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		waiting, unseen, questions, errors := 0, 0, 0, 0
 		for &os in s.open_sessions do for &t in os.tabs {
 			if !paths && files_ad_hoc(&os) do continue
-			if t.waiting do waiting += 1
+			dot := tab_status_view(t).dot
+			if t.waiting || dot == .Waiting do waiting += 1
 			if t.unseen do unseen += 1
-			if t.agent == .Error do errors += 1
+			if t.agent == .Error || dot == .Error do errors += 1
 			for &x in t.action_items do if x.status == .Open do questions += 1
 		}
 		uv_u(&b, `],"waiting":`, u64(waiting))

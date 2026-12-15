@@ -1836,7 +1836,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		data := fmt.tprintf(`{{"session":%d,"tab_id":%d}}`, s.id, tab.id)
 		if s.machine == 0 { 	// as focus_tab
 			session_show_tab(s, tab.id)
-			focus_session(s.id, caller)
+			focus_session(s.id, caller, reveal = true)
 			return {ok = true, data = data}, true
 		}
 		// another machine's: as a click on its row, then on its tab (machine_route.odin: the

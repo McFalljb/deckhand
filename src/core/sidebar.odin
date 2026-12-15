@@ -649,7 +649,7 @@ sidebar_open_all :: proc() -> []^Open_Session {
 // the Open group's, another machine's and the Attention view's rows. Waiting work always shows.
 open_row_shown :: proc(s: ^Open_Session, words: []string) -> bool {
 	st := session_quick_status(s)
-	if st == .Waiting do return true
+	if st == .Waiting || working_question(s) != nil do return true
 	if !state.sidebar.show_hidden && len(state.mod_styles) > 0 {
 		sid_str := fmt.tprintf("%d", s.id)
 		if mod_style_effective_hidden("session", sid_str, s) ||

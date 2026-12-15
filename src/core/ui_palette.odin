@@ -31,6 +31,13 @@ deck_view_action :: proc(web := false) -> (Command, bool) {
 	return Show_No_Session{}, false
 }
 
+// Use the project snapshot; Changes_Open still checks the actual checkout.
+ui_palette_repo :: proc(cs: ^Open_Session) -> bool {
+	if cs == nil || cs.cwd == "" do return false
+	p := find_project(cs.project_id)
+	return p != nil && p.repo
+}
+
 ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
 	strings.write_string(out, `{"allowed":{`)
 	// Commands with a dynamic argument supplied by the row.
@@ -92,6 +99,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
 	pi := cs != nil && !cs.home ? cs.pi_session_id : ""
 	browser := tab != nil && tab_kind_name(tab.kind) == "browser"
 	local_session := cs != nil && cs.machine == 0
+	repo := local_session && ui_palette_repo(cs)
 	agent := local_session && !cs.missing
 	atlas := atlas_offered()
 	project := find_project(pid)
@@ -186,7 +194,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
 	row(b, "browser_downloads", "Browser: show downloads folder", Browser_Download{op = .Reveal}, browser)
 	row(b, "browser_find", "Browser: find in page", Browser_Find{tab_id = tid}, browser)
 	row(b, "close_tab", "Close tab", Close_Tab{tab_id = tid}, tab != nil && !tab.pinned && tid != session_main_tab(cs), keys = "⌘W")
-	row(b, "changes_open", "Show changes", Changes_Open{session = sid}, local_session && changes_root_of(cs.cwd) != "")
+	row(b, "changes_open", "Show changes", Changes_Open{session = sid}, repo)
 	row(b, "restart_session", "Restart session", Restart_Session{session = sid}, restart_session_offered(cs))
 	row(b, "close_session", "Close session", Close_Session{session = sid}, cs != nil && !cs.home)
 	row(b, "reopen_closed_tab", "Reopen closed tab", nil, keys = "⇧⌘T", reason = "Window closed-tab history")
@@ -316,6 +324,12 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
 		return len(ids) > 0 ? ids[0] : 0
 	}
 	strip := pane_strip(cs, cs != nil ? session_focused_pane(cs) : nil)
+	// The desktop browser's shortcuts sheet uses the action list, not the Mac menu bar.
+	if settings_focus(s.focus_widget) || s.focus_widget == "shortcuts" {
+		for i in 0 ..< 9 {
+			row(b, fmt.tprintf("tab_%d", i+1), fmt.tprintf("Tab %d", i+1), Focus_Tab{i < len(strip) ? strip[i] : 0}, i < len(strip), fmt.tprintf("⌘%d", i+1))
+		}
+	}
 	row(b, "next_tab", "Next tab", Focus_Tab{step(strip, tid, 1)}, len(strip) > 1, keys = "⇧⌘]")
 	row(b, "next_session", "Next session", Focus_Session{session = step(open[:], sid, 1)}, len(open) > 1 || (sid == 0 && len(open) > 0), keys = "⌥⌘↓")
 	row(b, "prev_tab", "Previous tab", Focus_Tab{step(strip, tid, -1)}, len(strip) > 1, keys = "⇧⌘[")
@@ -344,7 +358,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
 	row(b, "files_collapse_all", "Collapse all folders", nil, reason = "Native project tree")
 	row(b, "files_refresh", "Refresh files", nil, reason = "Native project tree")
 	row(b, "search_project", "Search in project…", Set_Focus{"project_search"}, keys = "⇧⌘F")
-	row(b, "user_guide", "Deckhand user guide", Markdown_Open{guide = true}, local_session && path_kind(agent_guide_path()) == .File)
+	row(b, "user_guide", "Deckhand user guide", Markdown_Open{guide = true}, local_session && agent_guide_path() != "")
 	row(b, "save_file", "Save", save, save.doc_id != 0, keys = "⌘S")
 	row(b, "find_in_file", "Find in file", nil, editor, keys = "⌘F", device = true)
 	row(b, "goto_symbol", "Go to symbol…", nil, keys = "⇧⌘O", reason = "Window editor buffer")
@@ -354,7 +368,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
 	row(b, "add_cursor_above", "Add cursor above", nil, reason = "Not in the web editor")
 	row(b, "add_cursor_below", "Add cursor below", nil, reason = "Not in the web editor")
 	row(b, "toggle_wrap", "Toggle soft wrap", nil, editor, device = true)
-	row(b, "diff_head", "Diff with HEAD", Diff_File{tab_id = tid, against = .Diff_Head}, file && changes_root_of(cs.cwd) != "")
+	row(b, "diff_head", "Diff with HEAD", Diff_File{tab_id = tid, against = .Diff_Head}, file && repo)
 	row(b, "term_find", "Find in terminal", nil, terminal, device = true)
 	row(b, "term_prev_prompt", "Previous prompt", nil, terminal, keys = "⇧⌘↑", device = true)
 	row(b, "term_next_prompt", "Next prompt", nil, terminal, keys = "⇧⌘↓", device = true)

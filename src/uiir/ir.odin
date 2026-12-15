@@ -86,7 +86,11 @@ Source_Loc :: struct {
 }
 // Mirror: a read-only placeholder for a view another surface node holds interactively (one
 // interactive attachment per view, §3.2).
-SHORTCUT_NAMES := [?]string{"", "f2", "cmd+backspace", "j", "k", "cmd+z", "a", "d", "x"}
+// Wire indices: append only. The desktop browser reads 9…17 on tabs.
+SHORTCUT_NAMES := [?]string{
+	"", "f2", "cmd+backspace", "j", "k", "cmd+z", "a", "d", "x",
+	"cmd+1", "cmd+2", "cmd+3", "cmd+4", "cmd+5", "cmd+6", "cmd+7", "cmd+8", "cmd+9",
+}
 
 Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key}
 Node_Flags :: bit_set[Node_Flag;u16]

@@ -22,9 +22,10 @@ end
 local function mark(s)
 	if s.waiting then return "Waiting", "waiting" end
 	if s.error then return "Error", "error" end
-	if s.question then return "Question", "waiting" end
-	if s.unseen then return "Unread", "accent" end
+	if s.question then return s.working and "Working · Question" or "Question", "waiting" end
+	if s.unseen then return not s.working and "Finished · Unread" or "Unread", "done" end
 	if s.working then return "Working", "accent" end
+	if s.done then return "Finished", "done" end
 	return nil, nil
 end
 
@@ -66,10 +67,9 @@ local function row(s, p)
 	local active = s.id == p.selected
 	local sid = s.pi_session_id or ""
 	if s.waiting then desc = "Needs you · Waiting" end
-	if s.unseen and not s.working and not (s.waiting or s.question or s.error) then desc, tone = "Finished · Unread", "done" end
 	local activity = p.page_activity[tostring(s.id)]
 	local tip = p.tips["session:" .. s.id]
-	if p.kept[s.id] then desc, tone = "Waiting · kept in view", "waiting" end
+	if p.kept[s.id] then desc, tone = (s.question and not s.waiting and desc or "Waiting") .. " · kept in view", "waiting" end
 	local meta = (activity or (g and g.label or "Chats")) .. " · " .. (desc or "Ready") .. (s.hidden and " · Hidden" or "")
 	if activity then tone = tone or "accent" end
 	local action = deck.act("focus_session", {session = s.id})

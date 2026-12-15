@@ -1198,3 +1198,30 @@ action_reuse_at_max_actions :: proc(t: ^testing.T) {
 	testing.expect_value(t, oerr, "actions over MAX_ACTIONS")
 	free_all(context.temp_allocator)
 }
+
+// The shortcut byte is append-only. A focused pane's first through ninth tab
+// retain their declaration through the same wire codec as menu buttons.
+@(test)
+tab_shortcuts_round_trip :: proc(t: ^testing.T) {
+	for name, i in ([]string{"", "f2", "cmd+backspace", "j", "k", "cmd+z", "a", "d", "x"}) do testing.expect_value(t, SHORTCUT_NAMES[i], name)
+	b: Tree_Builder
+	builder_init(&b, 1, 1)
+	builder_provider(&b, "deckhand", .Bundled, 1)
+	builder_open(&b, {kind = .Tabs}, {key = "tabs"})
+	for i in 1 ..= 9 {
+		name := fmt.tprintf("cmd+%d", i)
+		index, found := slice.linear_search(SHORTCUT_NAMES[:], name)
+		testing.expect(t, found && index == 8+i, name)
+		builder_leaf(&b, {kind = .Tab, focus = {shortcut = u8(8+i)}}, {key = name})
+	}
+	builder_close(&b)
+	s, err := builder_finish(&b)
+	defer tree_destroy(&s)
+	if !testing.expect_value(t, err, "") do return
+	testing.expect_value(t, uiir_check(&s), "")
+	d, why := decode_full(encode_full(&s, context.temp_allocator))
+	defer tree_destroy(&d)
+	if !testing.expect_value(t, why, "") do return
+	equal, message := tree_equal(&s, &d)
+	testing.expect(t, equal, message)
+}

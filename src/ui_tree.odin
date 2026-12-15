@@ -2517,7 +2517,11 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		case .ESCAPE:
 			// a field outside a dialog: Esc gives the keyboard back (the pane's again), and a filter
 			// or search field (the Bridge's session filter, ⌥⇧⌘F) is cleared too; any other field
-			// (a reply's draft, a job's prompt) keeps its text. In a dialog Esc closes the dialog
+			// (a reply's draft, a job's prompt) keeps its text. The answer dialog
+			// can disappear before the next frame flushes the final keystroke.
+			if it.dialog != 0 && f.live && f.dirty && uit_trusted(t, n) && uiir.str_get(t, t.nodes[uit_index(t, it.dialog)].key) == "answer_dialog" {
+				uit_set_focus(s, 0)
+			}
 			if it.dialog == 0 {
 				// An inline editor can opt into Cancel instead of keeping its draft.
 				if n.events[.Toggle] != 0 && uit_dispatch(s, it.index, .Toggle, "false") {
@@ -2577,8 +2581,10 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 			if di := uit_index(t, it.dialog); di != 0 do return uit_dispatch(s, di, .Toggle, "false")
 		}
 		return false
-	case .UP, .DOWN, .LEFT, .RIGHT, .HOME, .END:
+	case .UP, .DOWN, .LEFT, .RIGHT, .HOME, .END, .J, .K:
 		if it.group == 0 do return false
+		letter := e.key_code == .J || e.key_code == .K
+		if letter && (it.nav != 1 || e.modifiers != 0 || n.kind == .Field || n.kind == .Surface) do return false
 		items := make([dynamic]uiir.Node_Id, context.temp_allocator)
 		// Include rows farther down a scroll view, but not auxiliary buttons
 		// (negative focus order), hidden nodes or controls behind a modal.
@@ -2590,8 +2596,8 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		at := -1
 		for f, k in items do if f == s.focused do at = k
 		nav := it.nav
-		next := (nav == 1 && e.key_code == .DOWN) || (nav == 2 && e.key_code == .RIGHT) || (nav == 3 && (e.key_code == .DOWN || e.key_code == .RIGHT))
-		prev := (nav == 1 && e.key_code == .UP) || (nav == 2 && e.key_code == .LEFT) || (nav == 3 && (e.key_code == .UP || e.key_code == .LEFT))
+		next := e.key_code == .J || (nav == 1 && e.key_code == .DOWN) || (nav == 2 && e.key_code == .RIGHT) || (nav == 3 && (e.key_code == .DOWN || e.key_code == .RIGHT))
+		prev := e.key_code == .K || (nav == 1 && e.key_code == .UP) || (nav == 2 && e.key_code == .LEFT) || (nav == 3 && (e.key_code == .UP || e.key_code == .LEFT))
 		to := -1
 		switch {
 		case next:                  to = at < 0 ? 0 : (at + 1) % len(items)

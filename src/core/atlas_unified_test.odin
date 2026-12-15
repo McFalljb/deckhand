@@ -732,9 +732,11 @@ atlas_unified_needing_you_and_no_dual_unread :: proc(t: ^testing.T) {
 	project := &find_session(proj_sess).tabs[0]
 	project.waiting, project.prog.state, project.prog.kind = true, .Blocked, .Permission
 	testing.expect(t, run_command(Set_Focus{widget = "atlas"}, AU_UI).ok)
+	state.layout.left_tab = .Files
 	testing.expect(t, run_command(Next_Needing_You{}, AU_UI).ok)
 	testing.expect_value(t, state.current_session, proj_sess)
 	testing.expect_value(t, state.focus_widget, "")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
 }
 
 // 10. last_non_home_session clears when entering Atlas from Deck (0), and persists across restart.

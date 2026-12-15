@@ -160,10 +160,10 @@ proof_setup :: proc(t: ^testing.T) -> bool {
 
 // One window frame through the bridge: built, committed, the registry's invariants holding.
 @(private = "file")
-proof_frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #caller_location, width := PROOF_W) -> clay.ClayArray(clay.RenderCommand) {
+proof_frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #caller_location, width := PROOF_W, height := PROOF_H) -> clay.ClayArray(clay.RenderCommand) {
 	errs := ui_error_count
 	proof_frame_no += 1
-	cmds, ok, err := ui_bridge_frame(b, proof_frame_no, {0, 0, width, PROOF_H})
+	cmds, ok, err := ui_bridge_frame(b, proof_frame_no, {0, 0, width, height})
 	testing.expectf(t, ui_error_count == errs, "%s: no Clay errors", what, loc = loc)
 	testing.expectf(t, ok && err == "", "%s: the frame builds and surface_registry_check holds: %s", what, err, loc = loc)
 	testing.expectf(t, ui_tree_state_check(&b.tree_state) == "", "%s: %s", what, ui_tree_state_check(&b.tree_state), loc = loc)
@@ -3267,7 +3267,7 @@ explorer_selection_bounds :: proc(t: ^testing.T) {
 	s.open_sessions[1].ide = {}
 	s.open_sessions[1].active_tab = 0
 	if !proof_open(t, &b, &s, "") do return
-	assert(uilua.host_set_view(&b.host, "files", `{"left_tab":"files","root":"/p","visible":[{"path":"/p/pi-claude-bridge","name":"pi-claude-bridge","dir":true}]}`))
+	assert(uilua.host_set_view(&b.host, "files", `{"left_tab":"files","root":"/p","visible":[{"path":"/p/dir","name":"dir","dir":true},{"path":"/p/pi-claude-bridge","name":"pi-claude-bridge","dir":true},{"path":"/p/a","name":"a"},{"path":"/p/b","name":"b"},{"path":"/p/c","name":"c"},{"path":"/p/d","name":"d"}]}`))
 	uilua.host_update(&b.host)
 	proof_frame(t, &b, "Explorer")
 	if !testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "dir:pi-claude-bridge"))) do return
@@ -3279,14 +3279,15 @@ explorer_selection_bounds :: proc(t: ^testing.T) {
 		if !testing.expect(t, fonts_apply(cfg, 1)) do return
 		for width in ([]f32{1440, 1024, 900}) {
 			if uilua.host_set_width(&b.host, int(width)) do uilua.host_update(&b.host)
-			proof_frame(t, &b, "selected folder", width = width)
+			proof_frame(t, &b, "selected folder", width = width, height = width == 900 ? 600 : PROOF_H)
 			tree := ui_bridge_tree(&b)
 			explorer := proof_find(tree, "explorer")
 			bounds, shown := proof_box(&b, tree.nodes[explorer].id)
 			if !testing.expect(t, shown && bounds.z > 0, "Explorer visible") do return
 			for key in ([]string{"filter", "new_file", "new_folder", "refresh", "show_ignored", "selected", "file_actions", "trash", "deselect", "cut", "copy", "duplicate"}) {
 				r, found := proof_box(&b, proof_id(tree, key, explorer))
-				testing.expectf(t, found && r.z > 0 && r.x >= bounds.x && r.x + r.z <= bounds.x + bounds.z + 0.5,
+				testing.expectf(t, found && r.z > 0 && r.x >= bounds.x && r.x + r.z <= bounds.x + bounds.z + 0.5 &&
+				                (scale > 1 || r.y + r.w <= bounds.y + bounds.w + 0.5),
 				                "%v× at %v: %s %v inside %v", scale, width, key, r, bounds)
 			}
 		}

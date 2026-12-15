@@ -330,7 +330,7 @@ end
 
 local function explorer(p, st)
 	local tree, first = project_files(p, st)
-	return ui.scroll{key = "explorer", gap = 4, w = p.small and 240 or 256, h = "grow", pad = 12, bg = "bg_sidebar",
+	return ui.column{key = "explorer", gap = 4, w = p.small and 240 or 256, h = "grow", pad = 12, bg = "bg_sidebar",
 		ui.row{key = "title", min_h = 28, ui.text{key = "label", "Explorer", weight = "semibold"}},
 		ui.row{key = "search", align = "center",
 			ui.field{key = "filter", label = "Find a file", icon = "search", bg = "bg_field", border = "line_strong", radius = "radius.md", min_h = 32, w = "grow", value = st.filter or p.filter, placeholder = "Find a file",

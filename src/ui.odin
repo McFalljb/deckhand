@@ -722,7 +722,9 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 			draw_border(b.x, b.y, b.width, b.height, cmd.renderData.border)
 		case .ScissorStart:
 			sgl.end()
-			next := [4]f32{b.x, b.y, b.x + b.width, b.y + b.height}
+			// Snap both edges to pixel centres. Truncating origin and extent
+			// separately can scissor off a field's one-pixel trailing border.
+			next := [4]f32{math.round(b.x), math.round(b.y), math.round(b.x + b.width), math.round(b.y + b.height)}
 			if len(scissor_stack) > 0 {
 				cur_s := scissor_stack[len(scissor_stack) - 1]
 				next = {max(cur_s[0], next[0]), max(cur_s[1], next[1]), min(cur_s[2], next[2]), min(cur_s[3], next[3])}

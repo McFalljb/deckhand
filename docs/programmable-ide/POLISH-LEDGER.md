@@ -37,10 +37,10 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `agent_access.lua` | ● | ● | ○ | | | | P-Pages | — | Agent Access: actions sit far to the right of the grant name; the suspended reason occupies a single red line. |
 | `answer.lua` | ● | ● | ● | | | | P-Launch | F2 | Answer choices are short, left-sized buttons on Mac versus full-width rows on web. Phone repeats host guidance. |
 | `atlas.lua` | ● | ● | ○ | | | | P-Pages | — | Inbox repeats the same strong Review change fill on every proposal; Memory switches to a dense strip of tiny filters. |
-| `bridge.lua` | ● | ● | ● | | | | P-Desk | F5 | Four counters form a vertical stack between New and search on phone; on web the counters split over two rows. |
+| `bridge.lua` | ● | ● | ● | ✓ | ✓ | ✓ desktop, phone previews; integration pending | P-Desk | F5 | Four counters form a vertical stack between New and search on phone; on web the counters split over two rows. **After:** A fixed Fleet summary with Next replaces the counter stack. Bridge actions collect utilities at narrow widths. |
 | `changes.lua` | ● | ● | ○ | | | | P-IDE | — | Changes toolbar spans Explorer and editor. Branch, filters, file actions and commit consume most of the upper workspace. |
 | `chats.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | One result leaves an isolated Open and ellipsis far from its name; the bottom path competes with New chat. **After:** Simplified single-harness lists; open or resume beside harness, named menus and separate chat launch. |
-| `deck.lua` | ○ | ○ | ○ | | | | P-Desk | F5 | Open-session overview without a selected canvas not pictured. Compare the card grouping with the filtered Bridge. |
+| `deck.lua` | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Open-session overview without a selected canvas not pictured. Compare the card grouping with the filtered Bridge. **After:** Cards group by attention and activity; actions name the session and share the Bridge menu. |
 | `dry_dock_create.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | The project list and empty dock pane dwarf the footer. In the short web window the footer is outside the initial view. **After:** One-session explanation, scrollable folder setup and review, persistent actions; compact host handoff. |
 | `dry_dock_reopen.lua` | ● | ● | ● | ✓ | ✓ | ✓ existing mounts | P-Launch | — | The compact navigator devotes a line to Dry Docks above search while sessions scroll sideways. **After:** Anchor shortcut supports touch and omits zero counts. Compact mount moves in P-Desk. |
 | `dry_dock_workspace.lua` | ○ | ○ | ○ | | | | P-Pages | — | In-workspace resource actions not pictured. The list sidebar has a muted More options entry under Tools. |
@@ -52,9 +52,9 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `instructions.lua` | ● | ● | ○ | | | | P-Settings | — | Files, harness additions and delivery preview use several heading levels above the fold. The web view shows repeated Edit here affordances below host guidance. |
 | `job_sheet.lua` | ● | ● | ○ | | | | P-Pages | F4 | New job shows owner, schedule presets, cron field and model before the actual steps. Instructions start at the scroll boundary. |
 | `jobs.lua` | ● | ● | ○ | | | | P-Pages | F4 | Blue information panel dominates the run list; several small actions line up beside each schedule. |
-| `location.lua` | ● | ● | ○ | | | | P-Desk | F3 | Location is repeated at the foot of the desktop beside a right-aligned Connected label; narrow windows lose context first. |
-| `navigation.lua` | ● | ● | ○ | | | | P-Desk | F5 | The busy native session list pushes global destinations below the window; desktop web keeps a dense footer stack. |
-| `notifications.lua` | ● | ● | ○ | | | | P-Desk | — | A single unread event takes a full selected row, with Open, Mark all read and Clear in close proximity. |
+| `location.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web previews | P-Desk | F3 | Location is repeated at the foot of the desktop beside a right-aligned Connected label; narrow windows lose context first. **After:** The status row keeps the machine, not another project title. Applied settings pairs facts and sources. |
+| `navigation.lua` | ● | ● | ○ | ✓ | ✓ | ✓ web; final native pending | P-Desk | F5 | The busy native session list pushes global destinations below the window; desktop web keeps a dense footer stack. **After:** Destinations sit outside the session scroll. Narrow widths retain Projects, Chats and Settings and move utilities into Bridge actions. |
+| `notifications.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web previews | P-Desk | — | A single unread event takes a full selected row, with Open, Mark all read and Clear in close proximity. **After:** Unread text replaces selection fill. Open and mark-read are per notification; bulk actions live in a separate menu. |
 | `palette.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | Several rows start with the same session title; project and machine are smaller than the repeated name. **After:** Two-line session results include project and machine; Open and Resume distinguish destinations. |
 | `picker.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ layout | P-Launch | F8 | Start in Harbor precedes the harness, two rows of account choices and Apply setup to project. **After:** Machine and path precede harness, account and extra flags. Setup has an independent action. |
 | `project_search.lua` | ● | ● | ○ | ✓ | ✓ Web, phone; final native pending | ✓ | P-Launch | — | Match count is in the quietest text directly above the similarly styled file-and-line metadata. **After:** Prominent live count, selected first match and file:line under each result. |
@@ -66,15 +66,15 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `settings_overlays.lua` | ● | ● | ○ | | | | P-Settings | — | Save as new overlay, Approve and Reject share a row below two empty command fields. |
 | `settings_skills.lua` | ● | ● | ○ | | | | P-Settings | — | The blank creation form comes before the installed review skill. Sharing, enable and removal are squeezed onto its action row. |
 | `setup.lua` | ● | ○ | ○ | | | | P-Settings | F7 | First run offers four steps and a Finish action together; Skip sits alone at the lower left. |
-| `sidebar.lua` | ● | ● | ● | | | | P-Desk | F5 | At 900px the native filter strip ends mid-control. On the phone, truncated machine-prefixed sessions run sideways. |
+| `sidebar.lua` | ● | ● | ● | ✓ | ✓ | ✓ desktop, phone previews; integration pending | P-Desk | F5 | At 900px the native filter strip ends mid-control. On the phone, truncated machine-prefixed sessions run sideways. **After:** Two filter rows, measured label elision and a single vertical list with named row actions. Native 900 split clamp awaits integration check. |
 | `tab_strip.lua` | ● | ● | ● | | | | P-IDE | F3 | Desktop tab state competes with the separate mode selector. In phone session-tools New tab collides with the first tab. |
 | `templates.lua` | ● | ● | ○ | ✓ | ✓ | ✓ | P-Launch | F8 | Live, pinned revision, override status and sync actions are a compact block at the right of each template. **After:** Separated project facts, revision, link state, overrides, preview and actions. |
 | `tool_editor.lua` | ● | — | — | | | | P-Pages | — | Failed skill read leaves the page almost empty; its single red line has no nearby reload button. |
 | `tools.lua` | ● | ● | ○ | | | | P-Pages | — | Tool library stacks filters and state labels above a master/detail split. The overview gives its explanatory banner the selection color. |
-| `update_bar.lua` | ● | ● | ○ | | | | P-Desk | — | Three small update actions sit on an extra line above the project title, outside the active work hierarchy. |
+| `update_bar.lua` | ● | ● | ○ | ✓ | ✓ | ✓ native, web previews | P-Desk | — | Three small update actions sit on an extra line above the project title, outside the active work hierarchy. **After:** The version sits beside the actions; only actions that apply to the current phase appear. |
 | `usage.lua` | ● | ● | ○ | | | | P-Settings | — | Time range totals and the current window bar use different units in the same compact card. |
-| `welcome.lua` | ● | ● | ○ | | | | P-Desk | F7 | No session, empty usage and a welcome card appear together. New chat is the only filled action and New… hides the project route. |
-| `work.lua` | ● | ● | ● | | | | P-Desk | F3 | Context, a sidebar glyph on the work row and another in the Inspector header compete for the same area. |
+| `welcome.lua` | ● | ● | ○ | ✓ | ✓ | ✓ web; final native pending | P-Desk | F7 | No session, empty usage and a welcome card appear together. New chat is the only filled action and New… hides the project route. **After:** Skipper and one New session primary action, secondary folder and chat routes, and recent work replace the competing empty states. |
+| `work.lua` | ● | ● | ● | ✓ | ✓ | ✓ desktop, phone previews; integration pending | P-Desk | F3 | Context, a sidebar glyph on the work row and another in the Inspector header compete for the same area. **After:** Project modes have a quiet selection, tabs an underline. Inspector opens in a trailing sheet below wide; Context behavior belongs to P-Inspector. |
 
 ## Source inventory · web/src
 
@@ -84,8 +84,8 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `app/atlas_wire.gen.ts` | — | ○ | ○ | | | | Foundation | — | Generated definitions; no independent visual surface. |
 | `app/ctx.ts` | — | ● | ● | | | | Foundation | — | Shared overlay state; see handoff. No separate visual attribution. |
 | `app/icons.tsx` | — | ● | ● | | | | Foundation | — | The browser glyph floats over the lower-left edge of the reduced landscape composer. |
-| `app/nav.ts` | — | ○ | ○ | | | | P-Desk | — | Notification routing is not established by a still image. |
-| `app/Term.tsx` | — | ● | ● | | | | P-Desk | — | Portrait cuts the right side of long terminal lines; the reduced landscape keyboard leaves almost no output visible. |
+| `app/nav.ts` | — | ○ | ○ | ✓ | No change needed | ✓ web tests | P-Desk | — | Notification routing is not established by a still image. **After:** No route change needed. Web tests verify notification destinations wait for control and are consumed once. |
+| `app/Term.tsx` | — | ● | ● | ✓ | ✓ capture fixture | ✓ web, phone previews | P-Desk | — | Portrait cuts the right side of long terminal lines; the reduced landscape keyboard leaves almost no output visible. **After:** Capture link now acknowledges measured grid resizes so long lines wrap; no change to Term.tsx. Landscape keyboard height remains constrained. |
 | `uitree/doc.ts` | — | ● | ○ | | | | P-IDE | — | The refused edit leaves the typed line in place; a long inline error competes with the editor toolbar. |
 | `uitree/Host.tsx` | — | ● | ● | | | | P-Inspector | F1 F3 | In phone handoff the page button overlaps the banner action. Narrow session names are cut even before the question count. |
 | `uitree/inspector.ts` | — | — | ● | | | | P-Inspector | F2 | The waiting Reviewer contributes to “2 running” beside a working Researcher. |
@@ -104,15 +104,15 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 
 | File or surface | Native | Web | Phone | Inspected | Improved | Verified | Owner | Audit | BEFORE observation / evidence |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|---|---|---|
-| `desk-busy` | ● | ● | — | | | | P-Desk | F5 | Native: Pinned entries recur in the Recent and machine sections. On both 900px windows the question card loses width at the right edge. |
-| `desk-quiet` | ● | ● | — | | | | P-Desk | F7 | Most of the right rail is empty between Context and No usage reported, even with one shell. |
-| `welcome` | ● | ● | — | | | | P-Desk | F7 | The center offers the same generic card despite recent projects being available in the Bridge. |
+| `desk-busy` | ● | ● | — | ✓ | ✓ | ✓ web; final native pending | P-Desk | F5 | Native: Pinned entries recur in the Recent and machine sections. On both 900px windows the question card loses width at the right edge. **After:** Each session occupies one group. Medium and narrow keep the Inspector off the canvas until opened. Recheck native 900 after split clamping. |
+| `desk-quiet` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | F7 | Most of the right rail is empty between Context and No usage reported, even with one shell. **After:** Medium keeps the terminal wide; the saved wide rail remains available. Inspector content is tracked by P-Inspector. |
+| `welcome` | ● | ● | — | ✓ | ✓ | ✓ web; final native pending | P-Desk | F7 | The center offers the same generic card despite recent projects being available in the Bridge. **After:** Recent work uses actual saved sessions and the selected local project. New session opens the project chooser. |
 | `first-run` | ● | — | — | | | | P-Settings | F7 | Setup floats over a fully populated set of inactive navigation and layout controls, including another start surface. |
-| `empty` | ● | ● | — | | | | P-Desk | F7 | A zero session count, no-session strip and empty usage footer surround the welcome action buttons. |
-| `bridge-search` | ● | ● | — | | | | P-Desk | F5 | A checkout search retains unrelated waiting rows. The “kept in view” explanation follows a long project name that may be clipped. |
-| `bridge-filter` | ● | ● | — | | | | P-Desk | F5 | Waiting rows stay visible under Working, while active filtering and queued attention both depend on small color changes. |
-| `bridge-empty` | ● | ● | — | | | | P-Desk | F5 | The query has no matching session, yet machine groups and project controls still fill the results area. |
-| `offline` | ● | ● | — | | | | P-Desk | — | Field laptop is marked offline in the thin top strip; Take Back sits against the opposite edge. |
+| `empty` | ● | ● | — | ✓ | ✓ | ✓ web; final native pending | P-Desk | F7 | A zero session count, no-session strip and empty usage footer surround the welcome action buttons. **After:** One welcome card and no Inspector, no empty tab strip or unused status footer. Folder availability names the host. |
+| `bridge-search` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | F5 | A checkout search retains unrelated waiting rows. The “kept in view” explanation follows a long project name that may be clipped. **After:** Waiting no longer escapes a query; matching history excludes already open sessions. |
+| `bridge-filter` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | F5 | Waiting rows stay visible under Working, while active filtering and queued attention both depend on small color changes. **After:** Working excludes unrelated waits. The Fleet summary remains independent of the selected filter. |
+| `bridge-empty` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | F5 | The query has no matching session, yet machine groups and project controls still fill the results area. **After:** No matches replaces empty machine groups and provides Clear filters. |
+| `offline` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | — | Field laptop is marked offline in the thin top strip; Take Back sits against the opposite edge. **After:** Offline session rows show state and machine. The handoff strip and Take back layout are a separate surface. |
 | `handoff` | ● | ● | ● | | | | P-Inspector | F3 | Studio phone is named on native. In the compact web view the device button sits over Take Back. |
 | `inspector-agent` | ● | ● | — | | | | P-Inspector | F3 | Even in the wide Inspector the header reads pi plus activity; there is no prominent model beside the heading. |
 | `inspector-shell` | ● | ● | — | | | | P-Inspector | F3 | The selected shell is obvious in the strip but the Inspector still identifies pi without saying this is session context. |
@@ -121,7 +121,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `inspect-ui` | ● | ● | — | | | | P-IDE | — | The small review toolbar occupies the existing title-bar space. On Mac the traffic-light area crowds the destination text. |
 | `context-menu` | ● | ● | — | | | | P-IDE | — | Web places the session menu against the window’s upper-left corner rather than alongside the selected row; Mac opens it below the row. |
 | `tab-menu` | ● | ● | — | | | | P-IDE | — | Split and Move actions are adjacent to the muted unavailable choices, with Close immediately below. |
-| `update-bar` | ● | ● | — | | | | P-Desk | — | The available version and update actions are far apart on the extra strip, with a second machine/status row directly underneath. |
+| `update-bar` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | — | The available version and update actions are far apart on the extra strip, with a second machine/status row directly underneath. **After:** Version and actions are grouped; skip names the version scope and later remains separate. |
 | `large-text` | ● | ● | — | | | | Foundation | F5 | The native filter strip drops more of its trailing controls; larger browser terminal text clips mid-word at 1024. |
 | `dry-docks` | ● | ● | — | | | | P-Pages | — | Teal summary and selected dock share the same fill. The empty folder count sits well away in the detail rail. |
 | `tools` | ● | ● | — | | | | P-Pages | — | The matrix uses tiny centered dashes over a large blank area, while the summary above it uses strong blue. |
@@ -149,7 +149,7 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `usage` | ● | ● | — | | | | P-Settings | — | A very small dialog combines daily totals, cost and plan window use; the plan reset caption is hard to read. |
 | `fleet` | ● | ● | — | | | | P-Pages | — | Reconnect appears beside an online machine. The attention section repeats compact status pills and Peek/Open actions. |
 | `settings` | ● | ● | — | | | | P-Settings | F6 | The entire account card is highlighted on Mac. Each Rename field repeats the preceding label, and the name Default precedes the actual default Studio. |
-| `notifications` | ● | ● | — | | | | P-Desk | — | The unread row gets a full selection fill; the link state text under it is much smaller than the heading. |
+| `notifications` | ● | ● | — | ✓ | ✓ | ✓ native, web previews | P-Desk | — | The unread row gets a full selection fill; the link state text under it is much smaller than the heading. **After:** Rows pair read state with destination. Bulk actions use the overflow menu; Web Push status is secondary. |
 | `setup` | ● | — | — | | | | P-Settings | F7 | The installed-agent list, folder picker, setup tabs and Finish all fit inside one small card surrounded by dimmed work. |
 | `edit-ui` | ● | — | — | | | | P-Pages | — | The standalone inspector uses a narrow list with repeated Copy and Open source controls beside each long component ID. |
 | `tool-editor` | ● | — | — | | | | P-Pages | — | Settings, Back to Skills and Done are separated across three edges; the two-line source sits in a largely blank panel. |
@@ -183,8 +183,8 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 | `crew` | — | — | ● | | | | P-Inspector | F2 | Reviewer and Researcher both read Working although the reviewer is waiting for input. |
 | `worker` | — | — | ● | | | | P-Inspector | F1 F2 | The waiting Reviewer still reads Claude · Working above Pause Reviewer and Stop…. |
 | `questions` | — | — | ● | | | | P-Inspector | F2 | The panel says At your Mac twice in portrait. In landscape the initial viewport shows Needs you, but not the question. |
-| `navigator` | — | — | ● | | | | P-Desk | F5 | Attention counters stack above the horizontal session list. In landscape only part of the drawer fits above the composer. |
-| `session-tools` | — | — | ● | | | | P-Desk | F3 | The New tab text runs into the first tab labels in both orientations. The navigation and filters appear above the tools. |
+| `navigator` | — | — | ● | ✓ | ✓ | ✓ phone preview; shell pending | P-Desk | F5 | Attention counters stack above the horizontal session list. In landscape only part of the drawer fits above the composer. **After:** Portrait shows stacked rows with machine and project metadata, a short summary and named actions. Landscape still scrolls above the composer. |
+| `session-tools` | — | — | ● | ✓ | ✓ | ✓ phone preview; shell pending | P-Desk | F3 | The New tab text runs into the first tab labels in both orientations. The navigation and filters appear above the tools. **After:** New tab has its own action row. Residual Bridge controls in this drawer depend on phone shell integration. |
 | `disconnected` | — | ● | ● | | | | Foundation | — | The reconnect pill overlaps the session/project title rather than reserving its own space. |
 | `shell-detail` | — | — | ● | | | | P-Inspector | F1 | Running is followed by a blank shaded strip, with neither output nor an empty-state label. |
 | `keyboard` | — | — | ● | | | | P-Inspector | — | After the landscape resize the terminal almost disappears; the floating browser control overlaps the input’s leading edge. |
@@ -193,40 +193,40 @@ Platform columns: **●** captured, **○** inventory only, **—** not applicab
 
 | File or surface | Native | Web | Phone | Inspected | Improved | Verified | Owner | Audit | BEFORE observation / evidence |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|---|---|---|
-| Bridge overflow (bridge_menu) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Session sort (sort_menu) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Machine actions (machine_menu) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Add remote folder (folder) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Open remote web page (page) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Rename machine (rename) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Session peek (peek_dialog) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Rename session (rename_session) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Session information (session_info) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Rename project from session (rename_project) | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Deck overview and card menu | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Hidden sessions and Show hidden | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Pinned-only and Waiting-only filters | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Needs you sort | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Machine needs login | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Machine taken by another window | ○ | ○ | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Machines tree (machine_tree) | — | — | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Session sort on phone | — | — | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Session row actions on phone | — | — | ○ | | | | P-Desk | F5 | Not pictured separately. |
-| Applied settings (applied-dialog) | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Continue elsewhere (handoff_menu) | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Browser comments confirmation (comments_ask) | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| New app tab (app_form) | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| New tab list (new_menu) | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Checkout actions (checkout_menu) | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Pane operations (pane_menu) | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Split and zoomed work areas | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Pinned tab | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Exited agent restart | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Agent reload required | ○ | ○ | ○ | | | | P-Desk | F3 | Not pictured separately. |
-| Notifications action menu | ○ | ○ | ○ | | | | P-Desk | — | Not pictured separately. |
-| Update downloading | ○ | ○ | ○ | | | | P-Desk | — | Not pictured separately. |
-| Update ready to install | ○ | ○ | ○ | | | | P-Desk | — | Not pictured separately. |
-| Update failure | ○ | ○ | ○ | | | | P-Desk | — | Not pictured separately. |
+| Bridge overflow (bridge_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Named Bridge actions menu includes narrow-only utilities. |
+| Session sort (sort_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Checked sort, grouping and density options share a kit menu. |
+| Machine actions (machine_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Machine actions expose connection recovery and host restrictions independently of fold. |
+| Add remote folder (folder) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** The dialog names the machine and accepts an explicit folder path. |
+| Open remote web page (page) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** The port field reports invalid input inline before dispatch. |
+| Rename machine (rename) | ○ | ○ | ○ | ✓ | ✓ | Reviewed; no dedicated capture | P-Desk | F5 | Not pictured separately. **After:** The target machine and Rename machine action are explicit. |
+| Session peek (peek_dialog) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Session title identifies the read-only terminal mirror. |
+| Rename session (rename_session) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** A labeled name field separates Save and Cancel. |
+| Session information (session_info) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Session details precede Copy and Send; delivery remains explicit. |
+| Rename project from session (rename_project) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Labeled project field explains how to restore the folder name. |
+| Deck overview and card menu | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Grouped cards reuse the same session actions without duplicating session rows. |
+| Hidden sessions and Show hidden | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Named eye control toggles visibility; waiting survives hiding, not explicit filtering. |
+| Pinned-only and Waiting-only filters | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Filters exposes both options with checks and a compact combined count. |
+| Needs you sort | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Needs you first remains available independently of the attention grouping. |
+| Machine needs login | ○ | ○ | ○ | ✓ | ✓ | Reviewed; no dedicated capture | P-Desk | F5 | Not pictured separately. **After:** The machine row keeps the login action and a reason; authority is unchanged. |
+| Machine taken by another window | ○ | ○ | ○ | ✓ | ✓ | Reviewed; no dedicated capture | P-Desk | F5 | Not pictured separately. **After:** Taken machines offer Take back through the machine menu. |
+| Machines tree (machine_tree) | — | — | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** The Machines dialog reuses the grouped list and dismisses on navigation. |
+| Session sort on phone | — | — | ○ | ✓ | Shared with P-Inspector | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** Phone sort remains in session actions; the vertical list follows the same order. |
+| Session row actions on phone | — | — | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F5 | Not pictured separately. **After:** The trailing action targets the named session, not necessarily the current one. |
+| Applied settings (applied-dialog) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** Key-value facts and their provenance are scrollable; unavailable flag editing names the host. |
+| Continue elsewhere (handoff_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** The continuation menu names each destination and preserves disabled entries. |
+| Browser comments confirmation (comments_ask) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** Drop and close is distinguished from sending or cancelling. |
+| New app tab (app_form) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** New app tab uses a named dialog and separates declared apps from command entry. |
+| New tab list (new_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** The desktop plus and the phone New tab toolbar open the same named menu. |
+| Checkout actions (checkout_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** Long checkout labels use middle elision. Worktree actions stay capability-aware. |
+| Pane operations (pane_menu) | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** A named pane menu lists split and zoom commands with shortcuts. |
+| Split and zoomed work areas | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** The status row preserves pane count and zoom state independently of Inspector visibility. |
+| Pinned tab | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** Pinned tabs stay nonclosable; the strip distinguishes focused tabs from project modes. |
+| Exited agent restart | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** Restart stays beside the focused tab; chat and project launch controls stay distinct. |
+| Agent reload required | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | F3 | Not pictured separately. **After:** Reload actions share the tab toolbar; changed paths use middle elision. |
+| Notifications action menu | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | — | Not pictured separately. **After:** Mark all read is disabled at zero unread; Clear notifications is a separate destructive item. |
+| Update downloading | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | — | Not pictured separately. **After:** A live downloading message replaces all offer actions. |
+| Update ready to install | ○ | ○ | ○ | ✓ | ✓ | ✓ Lua trees | P-Desk | — | Not pictured separately. **After:** Restart to update carries the effects or refusal reason and respects install availability. |
+| Update failure | ○ | ○ | ○ | ✓ | ✓ | Reviewed; no dedicated capture | P-Desk | — | Not pictured separately. **After:** The error detail accompanies Retry update. |
 | Inline quick answer | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
 | Queued answer revision | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |
 | Worker message draft | ○ | ○ | ○ | | | | P-Inspector | F2 | Not pictured separately. |

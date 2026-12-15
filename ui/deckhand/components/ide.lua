@@ -299,6 +299,9 @@ local function explorer(p, st, doc)
 end
 
 local function checkout(p, st)
+	if p.workspace_at_mac then
+		return ui.text{key = "workspace_at_mac", "The IDE is open on a folder at your Mac" .. (p.host ~= "" and " · " .. p.host or ""), wrap = true, tone = "muted", pad = 12}
+	end
 	local rows = {}
 	if st.recent then
 		for _, folder in ipairs(p.recent) do
@@ -406,6 +409,7 @@ return ui.component{
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
 			session = cur, docs = docs, in_session = in_session, open = dv.open or {}, recent = (v.workspaces or {}).recent_folders or {},
+			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "",
 			workspace = st.workspace, path = not web and st.workspace_path or nil,
 			legacy_focus = st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
 			live = fv.visible ~= nil, page = fv.page or 0, pages = fv.pages or 0,

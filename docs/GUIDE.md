@@ -4123,6 +4123,13 @@ views this one.
 
 ### On a desktop
 
+Each paired device remembers its own layout, open panels, project tree, checkout, filters
+and focus while the core is running. It starts with your Mac's layout but without its focus
+or search text. Only the Mac's layout is saved on disk. Taking the view back restores that
+layout. Each device remembers its Project Settings tab and which tabs to return to in Session
+and IDE. The selected project, session, open tabs, pane splits and documents stay shared.
+A folder opened without adding a project stays at the Mac.
+
 A browser draws the same Lua interface as the window ([The window](#the-window)), composed by the
 core: The Bridge and the session list, the work column (Sessions · IDE · Jobs · Tools), the
 Inspector with Crew, Atlas's Control Center with its Ship's Log, Settings, Dry Docks and the

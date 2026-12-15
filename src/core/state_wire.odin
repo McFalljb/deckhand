@@ -143,6 +143,26 @@ state_sent_free :: proc(s: ^State_Sent) {
 	s^ = {}
 }
 
+// The local workspace may be parked while a browser is attached. A file also
+// inside a registered project remains that project's, including recovery rows.
+@(private)
+workspace_local_roots :: proc(s: ^State) -> []string {
+	roots := make([dynamic]string, context.temp_allocator)
+	if s == &state do append(&roots, ..viewport_mac().files.recent_folders[:])
+	else do append(&roots, ..s.files.recent_folders[:])
+	for &os in s.open_sessions do if files_ad_hoc(&os) do append(&roots, os.cwd)
+	return roots[:]
+}
+
+@(private)
+workspace_local_path :: proc(s: ^State, roots: []string, path: string) -> bool {
+	for root in roots do if within(path, root) {
+		for &p in s.projects do if p.machine == 0 && p.group == .Projects && p.cwd != "" && within(path, p.cwd) do return false
+		return true
+	}
+	return false
+}
+
 // Every section of s as (name, JSON), in order: the fixed ones, then each open session's tabs
 // and panes, then each tab's panels (temp allocator).
 state_sections :: proc(source: ^State) -> [dynamic][2]string {
@@ -152,9 +172,7 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 	// Omit their file tabs and paths without mutating the owner's session.
 	local: State
 	if linked {
-		roots := make([dynamic]string, context.temp_allocator)
-		append(&roots, ..s.files.recent_folders[:])
-		for &os in s.open_sessions do if files_ad_hoc(&os) do append(&roots, os.cwd)
+		roots := workspace_local_roots(s)
 		if len(roots) > 0 {
 			local = s^
 			local.files.recent_folders, local.files.missing_folders, local.files.standalone, local.files.back_session = {}, {}, false, 0
@@ -165,21 +183,12 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 					if os.id == s.shown_before do local.shown_before = 0
 				} else do append(&local.open_sessions, os)
 			}
-			// A recent can contain a registered project or be stale below one.
-			// The core already holds real roots; no filesystem lookups on flush.
-			private :: proc(path: string, roots: []string, projects: []Project) -> bool {
-				for root in roots do if within(path, root) {
-					for &p in projects do if p.machine == 0 && p.group == .Projects && p.cwd != "" && within(path, p.cwd) do return false
-					return true
-				}
-				return false
-			}
 			local.files.expanded = make([dynamic]Files_Root, context.temp_allocator)
-			for &r in s.files.expanded do if !private(r.root, roots[:], s.projects[:]) do append(&local.files.expanded, r)
+			for &r in s.files.expanded do if !workspace_local_path(s, roots, r.root) do append(&local.files.expanded, r)
 			local.docs = make([dynamic]Doc_Row, context.temp_allocator)
-			for &d in s.docs do if !private(d.path, roots[:], s.projects[:]) do append(&local.docs, d)
+			for &d in s.docs do if !workspace_local_path(s, roots, d.path) do append(&local.docs, d)
 			local.docs_recoverable = make([dynamic]Doc_Recoverable, context.temp_allocator)
-			for &d in s.docs_recoverable do if !private(d.path, roots[:], s.projects[:]) do append(&local.docs_recoverable, d)
+			for &d in s.docs_recoverable do if !workspace_local_path(s, roots, d.path) do append(&local.docs_recoverable, d)
 			s = &local
 		}
 	}

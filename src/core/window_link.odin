@@ -267,6 +267,7 @@ core_detach_window :: proc(keep_transport := false) {
 	delete(link.web_name, heap)
 	free(link, heap)
 	link = nil
+	viewport_switch(0)
 	for req_id in gone_following {
 		async_job_pool_cancel(&chat_search_pool, req_id, "the requester's connection closed")
 		memory_query_cancel(req_id, "the requester's connection closed")
@@ -1612,6 +1613,7 @@ core_attach_window_sock :: proc(fd: Sock_Fd, leftover: []u8, peer: trust.Peer, h
 	link.sent.sections = make(map[string]string, heap)
 	link.tab_facts = make(map[u64]Tab_Facts, heap)
 	link.asking = make([dynamic]Link_Ask, heap)
+	viewport_switch(web_device_key(window_link_web_device()))
 	return true
 }
 
@@ -1694,6 +1696,8 @@ window_link_web_device :: proc() -> string {return link != nil && link.web ? lin
 
 // A browser was revoked (web_revoke, an unpair): its link, if attached, is told and let go.
 window_link_web_revoked :: proc(device: string) {
+	key := web_device_key(device)
+	defer viewport_drop(key)
 	if link == nil || !link.web || link.web_device != device do return
 	link_send(fmt.tprintf(`{{"v":%d,"type":"web.revoked"}}`, PROTOCOL_VERSION))
 	log_ln("Deckhand: a revoked browser's link is let go:", link_who())

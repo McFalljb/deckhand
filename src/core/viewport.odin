@@ -1,0 +1,146 @@
+package core
+
+// One attached viewer: State owns its live viewport. The other viewports are parked
+// here, not replicated or persisted. Only on first use do we copy the Mac's lists.
+import "base:runtime"
+import "core:strings"
+
+Viewport :: struct {
+	layout: Layout,
+	files: Files_State,
+	focus: string,
+	view: Sidebar_View,
+	folded: [Sidebar_Fold]bool,
+	expanded: [dynamic]string,
+	filter: string,
+	running, waiting, pinned: bool,
+	used: u64,
+	tabs: map[u64][2]u64, // parked only: session id -> Session/IDE return tabs
+}
+
+VIEWPORT_MAX :: 32
+viewports: map[u64]Viewport
+viewport_live, viewport_clock: u64
+
+viewport_current :: proc() -> Viewport {
+	s := &state.sidebar
+	return {layout = state.layout, files = state.files, focus = state.focus_widget,
+	        view = s.view, folded = s.folded, expanded = s.expanded, filter = s.filter,
+	        running = s.only_running, waiting = s.only_waiting, pinned = s.only_pinned, used = viewport_clock}
+}
+
+viewport_mac :: proc() -> Viewport {
+	if viewport_live == 0 do return viewport_current()
+	return viewports[0]
+}
+
+@(private = "file")
+viewport_first :: proc(mac: Viewport) -> Viewport {
+	copy_list :: proc(xs: [dynamic]string) -> (out: [dynamic]string) {
+		for x in xs do append(&out, strings.clone(x))
+		return
+	}
+	v := Viewport{layout = mac.layout, view = mac.view, folded = mac.folded, expanded = copy_list(mac.expanded)}
+	v.layout.panels, v.layout.collapsed = copy_list(mac.layout.panels), copy_list(mac.layout.collapsed)
+	for id, tabs in mac.tabs do v.tabs[id] = tabs
+	// Recent and missing folders, standalone and back_session are never cloned to a browser.
+	v.files.hide_ignored = mac.files.hide_ignored
+	for f in mac.files.expanded do append(&v.files.expanded, Files_Root{strings.clone(f.root), copy_list(f.dirs)})
+	for c in mac.files.checkouts do append(&v.files.checkouts, Files_Checkout{strings.clone(c.base), strings.clone(c.path)})
+	return v
+}
+
+viewport_drop :: proc(key: u64) {
+	if key == 0 || key not_in viewports do return
+	context.allocator = runtime.heap_allocator()
+	_, v := delete_key(&viewports, key)
+	free_list :: proc(xs: [dynamic]string) {
+		for x in xs do delete(x)
+		delete(xs)
+	}
+	free_list(v.layout.panels)
+	free_list(v.layout.collapsed)
+	free_list(v.expanded)
+	delete(v.filter)
+	delete(v.files.filter)
+	for f in v.files.expanded {
+		delete(f.root)
+		free_list(f.dirs)
+	}
+	for c in v.files.checkouts {
+		delete(c.base)
+		delete(c.path)
+	}
+	delete(v.files.expanded)
+	delete(v.files.checkouts)
+	delete(v.tabs)
+}
+
+viewport_switch :: proc(key: u64) {
+	if viewport_live == key do return
+	context.allocator = runtime.heap_allocator()
+	viewport_clock += 1
+	parked := viewport_current()
+	for &s in state.open_sessions do if s.session_tab != 0 || s.editor_tab != 0 {
+		parked.tabs[s.id] = {s.session_tab, s.editor_tab}
+	}
+	viewports[viewport_live] = parked
+	if key not_in viewports {
+		if len(viewports) > VIEWPORT_MAX {
+			oldest := u64(0)
+			for k, v in viewports do if k != 0 && (oldest == 0 || v.used < viewports[oldest].used) do oldest = k
+			viewport_drop(oldest)
+		}
+		viewports[key] = viewport_first(viewports[0])
+	}
+	_, v := delete_key(&viewports, key)
+	viewport_live = key
+	state.layout, state.files, state.focus_widget = v.layout, v.files, v.focus
+	for &session in state.open_sessions {
+		tabs := v.tabs[session.id]
+		session.session_tab, session.editor_tab = tabs[0], tabs[1]
+	}
+	delete(v.tabs)
+	s := &state.sidebar
+	s.view, s.folded, s.expanded, s.filter = v.view, v.folded, v.expanded, v.filter
+	s.only_running, s.only_waiting, s.only_pinned = v.running, v.waiting, v.pinned
+	// Recheck saved modal focus without reopening it or firing its entry actions.
+	if v.focus != "" && !run_command(Set_Focus{v.focus}).ok do state.focus_widget = ""
+	state.version += 1
+	files_state_gen += 1
+	assert(viewport_live not_in viewports && len(viewports) <= VIEWPORT_MAX)
+}
+
+viewport_stale :: proc(cmd: Command, c: Caller) -> bool {
+	if c.kind != .UI || c.web_device == viewport_live do return false
+	#partial switch _ in cmd {
+	case Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
+	     Set_Files_Hide_Ignored, Files_Expand, Files_Collapse_All, Files_Reveal,
+	     Set_Sidebar_View, Set_Sidebar_Folded, Set_Row_Expanded: return true
+	}
+	return false
+}
+
+viewport_check :: proc() {
+	assert(viewport_live == web_device_key(window_link_web_device()))
+	assert(viewport_live not_in viewports && len(viewports) <= VIEWPORT_MAX)
+	if len(viewports) == 0 do return
+	check :: proc(seen: ^map[rawptr]bool, v: Viewport) {
+		one :: proc(seen: ^map[rawptr]bool, p: rawptr) {
+			if p == nil do return
+			assert(p not_in seen^)
+			seen^[p] = true
+		}
+		one(seen, raw_data(v.layout.panels))
+		one(seen, raw_data(v.layout.collapsed))
+		one(seen, raw_data(v.expanded))
+		one(seen, raw_data(v.files.recent_folders))
+		one(seen, raw_data(v.files.missing_folders))
+		one(seen, raw_data(v.files.expanded))
+		one(seen, raw_data(v.files.checkouts))
+		for f in v.files.expanded do one(seen, raw_data(f.dirs))
+	}
+	seen := make(map[rawptr]bool, context.temp_allocator)
+	check(&seen, viewport_current())
+	for _, v in viewports do check(&seen, v)
+}

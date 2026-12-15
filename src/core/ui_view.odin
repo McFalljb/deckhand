@@ -477,7 +477,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
 		// Browser headers can use a known branch without exporting worktree paths
 		// or starting a scan. Never guess from another project's checkout.
-		if scope.web && !scope.hub && s == &state && files_workspace(s) == "" {
+		if scope.web && !scope.hub && s == &state && !ui_workspace_at_mac(s) {
 			base := uv_files_base(s)
 			for c in s.files.checkouts do if c.base == base {base = c.path; break}
 			branch := ""
@@ -532,8 +532,13 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		// the core's open documents (doc_service.odin): by file name, never their folder
 		strings.write_string(&b, `],"open":[`)
-		for &d, i in s.docs {
-			if i > 0 do strings.write_byte(&b, ',')
+		roots: []string
+		if !paths do roots = workspace_local_roots(s)
+		n = 0
+		for &d in s.docs {
+			if workspace_local_path(s, roots, d.path) do continue
+			if n > 0 do strings.write_byte(&b, ',')
+			n += 1
 			uv_u(&b, `{"id":`, u64(d.id))
 			uv_s(&b, `,"name":`, uv_base(d.path))
 			uv_b(&b, `,"dirty":`, d.dirty)
@@ -543,7 +548,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `,"tabs":`, u64(len(d.tabs)))
 			strings.write_byte(&b, '}')
 		}
-		uv_u(&b, `],"recoverable":`, u64(len(s.docs_recoverable)))
+		recoverable := len(s.docs_recoverable)
+		for &d in s.docs_recoverable do if workspace_local_path(s, roots, d.path) do recoverable -= 1
+		uv_u(&b, `],"recoverable":`, u64(recoverable))
 		strings.write_byte(&b, '}')
 	case "jobs":
 		uv_u(&b, `{"unread":`, u64(max(s.jobs_unread, 0)))
@@ -605,7 +612,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"active_tab":`, active)
 		// The address and mode counts need no subscription to every session or job update.
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
-		if root := files_workspace(s); root != "" {
+		if scope.web && ui_workspace_at_mac(s) {
+			uv_u(&b, `,"session_project":`, 0)
+			uv_b(&b, `,"workspace_at_mac":`, true)
+		} else if root := files_workspace(s); root != "" {
 			uv_u(&b, `,"session_project":`, 0)
 			uv_s(&b, `,"workspace":`, uv_base(root))
 			if paths do uv_s(&b, `,"workspace_path":`, root)
@@ -1057,12 +1067,17 @@ uv_project_listable :: proc(root: string) -> bool {
 	return home == "" || (root != home && root != fs_real(home))
 }
 
+@(private = "file")
+ui_workspace_at_mac :: proc(s: ^State) -> bool {
+	return files_workspace(s) != "" || (s == &state && s.current_session == 0 && viewport_mac().files.standalone)
+}
+
 // The web explorer names a checkout by an opaque handle, not its path. The core checks
 // both the current root and permission again at submission. The handle grants no access.
 @(private)
 ui_web_files_root :: proc() -> string {
 	// an ad-hoc IDE workspace is the Mac's own: no handle for a browser
-	if files_workspace(&state) != "" do return ""
+	if ui_workspace_at_mac(&state) do return ""
 	root := uv_files_root(&state)
 	if !uv_project_listable(root) || fs_credential_place(root) || list_index(fs_roots_for({kind = .UI, web = true}), root) < 0 do return ""
 	return root
@@ -1083,7 +1098,7 @@ ui_web_root_id :: proc(root: string) -> string {
 
 // Explorer follows the cached expanded tree. The palette's bounded index cannot
 // represent empty directories, ignored files or a branch beyond its first page.
-@(private = "file")
+@(private)
 uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := false) {
 	rows := files_rows(root, web)
 	handle := ""

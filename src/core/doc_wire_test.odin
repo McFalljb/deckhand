@@ -133,7 +133,11 @@ doc_wire_patch_goes_to_attached_non_originators :: proc(t: ^testing.T) {
 		// (while a browser's link is the attached one, the ui caller is that browser: caller_from_web)
 		fake := Window_Link{web = true, web_device = "dev-a", sock = &core_side}
 		prev := window_link_swap_for_test(&fake)
-		defer _ = window_link_swap_for_test(prev)
+		viewport_switch(web_device_key(fake.web_device))
+		defer {
+			_ = window_link_swap_for_test(prev)
+			viewport_switch(web_device_key(window_link_web_device()))
+		}
 		rev := doc_find(Doc_Id(id)).rev
 		testing.expect(t, dw_edit(id, rev, {at = 0, ins = "u"}, agent).ok)
 		bp := dw_sock_patches(&peer)
@@ -143,9 +147,11 @@ doc_wire_patch_goes_to_attached_non_originators :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(dw_sock_patches(&peer)), 0)
 		// another browser (dev-b) on that link has no view: nothing, though dev-a has one
 		fake.web_device = "dev-b"
+		viewport_switch(web_device_key(fake.web_device))
 		testing.expect(t, dw_edit(id, rev + 2, {at = 0, ins = "c"}, agent).ok)
 		testing.expect_value(t, len(dw_sock_patches(&peer)), 0)
 		fake.web_device = "dev-a"
+		viewport_switch(web_device_key(fake.web_device))
 		// out of the browser's reach now (no longer a project's file): never sent to it
 		clear(&state.projects)
 		testing.expect(t, dw_edit(id, rev + 3, {at = 0, ins = "d"}, Caller{kind = .Internal}).ok)
@@ -155,6 +161,7 @@ doc_wire_patch_goes_to_attached_non_originators :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(dw_sock_patches(&peer)), 1)
 		// a hub's link: never
 		fake.web, fake.hub = false, true
+		viewport_switch(0)
 		testing.expect(t, dw_edit(id, rev + 5, {at = 0, ins = "f"}, web).ok)
 		testing.expect_value(t, len(dw_sock_patches(&peer)), 0)
 	}

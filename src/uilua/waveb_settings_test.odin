@@ -521,6 +521,10 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "promote:5")].flags)
 		if platform == "web" {
 			for key in ([]string{"workspace_open", "recent:4", "promote:4"}) do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, key)
+			assert(host_set_view(&h, "workspaces", `{"host":"Studio"}`))
+			assert(host_set_view(&h, "status", `{"current_session":0,"workspace_at_mac":true,"left_tab":"files"}`))
+			host_update(&h)
+			testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[waveb_find(tr, "workspace_at_mac")].text), "at your Mac · Studio"))
 		} else {
 			waveb_fire(t, &h, p, "workspace_open", "press", "", `"action":"open_folder"`)
 			waveb_fire(t, &h, p, "recent:4", "press", "", `"action":"open_workspace"`, `"path":"/host/Sketch"`)

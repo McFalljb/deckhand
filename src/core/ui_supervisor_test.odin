@@ -599,7 +599,7 @@ ui_supervisor_effect_authority :: proc(t: ^testing.T) {
 	if !testing.expect(t, attached) do return
 	defer core_detach_window()
 	l := window_link_for_test()
-	l.web, l.web_device = true, strings.clone("phone")
+	viewport_test_device("phone")
 	client := ui_supervisor_client_id()
 	ui_sup.subscribers[strings.clone(client)] = true
 	tk_shell_session("/tmp")

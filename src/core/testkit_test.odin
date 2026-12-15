@@ -142,6 +142,7 @@ tk_reset :: proc() -> runtime.Allocator {
 	doc_service_reset() // the core's documents and working sets (doc_service.odin, workspace_id.odin)
 	working_sets_reset()
 	workspace_ids_reset()
+	for k in viewports do viewport_drop(k)
 	state = State {
 		layout = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT},
 	}

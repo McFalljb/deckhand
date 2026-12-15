@@ -1399,6 +1399,7 @@ after_command_check: proc(cmd: Command)
 
 // Runs one command on the main thread. request_id ties it to its events.
 run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id: u64 = 0) -> Result {
+	defer when TEST_HOOKS && ODIN_TEST {viewport_check()}
 	if window.test_facts != nil do window.test_facts() // unit tests only (window_hooks.odin)
 	r: Result
 	changed := false
@@ -1415,6 +1416,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	// the gate: a job run's connection, not for jobs nor after its run (jobs_control.odin); then who may
 	why := job_caller_refusal(caller, cmd)
 	if why == "" && !caller_may(caller, cmd) do why = "not allowed for this caller"
+	if why == "" && viewport_stale(cmd, caller) do why = "the view changed"
 	when TEST_HOOKS {
 		if authority_probing && why == "" do return {ok = true, data = AUTHORITY_PROBED}
 	}

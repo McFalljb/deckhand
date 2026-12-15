@@ -472,7 +472,8 @@ workspace_json :: proc() -> string {
 
 	strings.write_string(&w.b, ",\n")
 	w.first = true
-	l := state.layout
+	mac := viewport_mac()
+	l := mac.layout
 	k(&w, "layout")
 	open_obj(&w)
 	k(&w, "left_width")
@@ -496,7 +497,7 @@ workspace_json :: proc() -> string {
 
 	// the Files tab: expanded folders per tree root, most recent first (the
 	// filter is not saved); the checkout each project's tree shows; ignored files hidden
-	if len(state.files.recent_folders) > 0 || len(state.files.expanded) > 0 || len(state.files.checkouts) > 0 || state.files.hide_ignored {
+	if len(mac.files.recent_folders) > 0 || len(mac.files.expanded) > 0 || len(mac.files.checkouts) > 0 || mac.files.hide_ignored {
 		strings.write_string(&w.b, ",\n")
 		w.first = true
 		k(&w, "files")
@@ -504,7 +505,7 @@ workspace_json :: proc() -> string {
 		k(&w, "expanded")
 		strings.write_byte(&w.b, '[')
 		n := 0
-		for fr in state.files.expanded {
+		for fr in mac.files.expanded {
 			if len(fr.dirs) == 0 do continue
 			if n > 0 do strings.write_byte(&w.b, ',')
 			n += 1
@@ -515,10 +516,10 @@ workspace_json :: proc() -> string {
 			close_obj(&w)
 		}
 		strings.write_byte(&w.b, ']')
-		if len(state.files.checkouts) > 0 {
+		if len(mac.files.checkouts) > 0 {
 			k(&w, "checkouts")
 			strings.write_byte(&w.b, '[')
-			for c, i in state.files.checkouts {
+			for c, i in mac.files.checkouts {
 				if i > 0 do strings.write_byte(&w.b, ',')
 				open_obj(&w)
 				ks(&w, "base", c.base)
@@ -527,11 +528,11 @@ workspace_json :: proc() -> string {
 			}
 			strings.write_byte(&w.b, ']')
 		}
-		if len(state.files.recent_folders) > 0 {
+		if len(mac.files.recent_folders) > 0 {
 			k(&w, "recent_folders")
-			write_strings(&w.b, state.files.recent_folders[:])
+			write_strings(&w.b, mac.files.recent_folders[:])
 		}
-		if state.files.hide_ignored do kb(&w, "hide_ignored", true)
+		if mac.files.hide_ignored do kb(&w, "hide_ignored", true)
 		close_obj(&w)
 	}
 
@@ -620,6 +621,7 @@ workspace_json :: proc() -> string {
 
 	// the left column: only what differs from the defaults (the filter is not saved)
 	sb := state.sidebar
+	sb.folded, sb.view, sb.expanded = mac.folded, mac.view, mac.expanded
 	strings.write_string(&w.b, ",\n")
 	w.first = true
 	k(&w, "sidebar")

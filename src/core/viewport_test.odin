@@ -1,0 +1,196 @@
+package core
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sys/posix"
+import "core:testing"
+import "core:time"
+
+// The workspace is the Mac's even if a browser was the last writer when we quit.
+@(test)
+viewport_persist :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	persist_init(tk_dir(t, "viewport"))
+	state.layout.left_tab = .Jobs
+	state.focus_widget = "fleet"
+	state.sidebar.filter = strings.clone("mac")
+	state.files.filter = strings.clone("mac")
+	append(&state.layout.panels, strings.clone("one"))
+	fr := Files_Root{root = strings.clone("/p")}
+	append(&fr.dirs, strings.clone("src"))
+	append(&state.files.expanded, fr)
+	fds: [2]posix.FD
+	assert(posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	defer posix.close(fds[1])
+	assert(core_attach_window_sock(fds[0], nil, {}, web = true, web_device = "device"))
+	defer core_detach_window()
+	browser := Caller{kind = .UI, web = true, web_device = web_device_key("device")}
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Jobs)
+	testing.expect(t, state.focus_widget == "" && state.files.filter == "" && state.sidebar.filter == "")
+	testing.expect(t, run_command(Set_Left_Tab{tab = .Files}, browser).ok)
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	state.files.expanded[0].dirs[0] = strings.clone("other")
+	persist_save()
+	data, err := os.read_entire_file(persist.path, context.temp_allocator)
+	testing.expect(t, err == nil && json_path(string(data), "layout.left_tab") == "jobs" && strings.contains(string(data), `"src"`), "only the Mac's viewport on disk")
+	assert(run_command(Set_Files_Filter{text = "app"}, browser).ok)
+	assert(run_command(Set_Left_Tab{tab = .Project_Settings}, browser).ok)
+	testing.expect_value(t, state.files.filter, "app")
+	core_detach_window()
+	testing.expect_value(t, state.files.filter, "mac")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Jobs)
+	testing.expect_value(t, state.focus_widget, "fleet")
+	testing.expect_value(t, state.files.expanded[0].dirs[0], "src")
+}
+
+// Warm projection costs, same 500-entry checkout for the selector and its explorer alone.
+@(test)
+viewport_projection :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	defer files_test_cleanup()
+	root := tk_dir(t, "project-view")
+	for i in 0 ..< UI_VIEW_FILES_MAX do assert(tk_write(fmt.tprintf("%s/row-%d.txt", root, i)))
+	tk_shell_session(root)
+	state.layout.left_tab = .Files
+	cp := Ui_Control_Plane{explorer = true}
+	warm, _ := ui_view_json(&state, "files", {web = true}, &cp)
+	testing.expect(t, strings.contains(warm, "row-499.txt"))
+	for selector in ([]bool{true, false}) {
+		start := time.tick_now()
+		for i in 0 ..< 10 {
+			if selector {
+				ui_view_json(&state, "files", {web = true}, &cp)
+			} else {
+				b := strings.builder_make(context.temp_allocator)
+				uv_explorer(&b, root, 0, web = true)
+			}
+		}
+		fmt.printf("%s: %.1f us/projection\n", selector ? "files" : "explorer", time.duration_milliseconds(time.tick_since(start))*100)
+	}
+}
+
+// Swap a memory link the way the socket attach/detach paths do. No network or process.
+@(private)
+viewport_test_device :: proc(device: string) {
+	l := window_link_for_test()
+	delete(l.web_device)
+	l.web, l.web_device = device != "", strings.clone(device)
+	viewport_switch(web_device_key(device))
+}
+
+// All 15^4 traces, comparing the observable fields with a tiny per-device twin.
+@(test)
+viewport_histories :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	names := [3]string{"", "A", "B"}
+	stale, restored := 0, 0
+	for trace in 0 ..< 15*15*15*15 {
+		viewport_test_device("")
+		for name in names[1:] do viewport_drop(web_device_key(name))
+		state.layout = {}
+		twin: [3]struct {seen: bool, files, right: bool}
+		twin[0].seen = true
+		live, seq := 0, trace
+		for step in 0 ..< 4 {
+			who, op := seq%3, seq/3%5
+			seq /= 15
+			caller := Caller{kind = .UI, web = who != 0, web_device = web_device_key(names[who])}
+			switch op {
+			case 0:
+				if !twin[who].seen do twin[who] = twin[0]
+				else if who != live do restored += 1
+				live = who
+				viewport_test_device(names[live])
+			case 1:
+				if who == live {
+					live = 0
+					viewport_test_device("")
+				}
+			case 2:
+				if who == live do twin[who].files = true
+				run_command(Set_Left_Tab{tab = .Files}, caller)
+			case 3:
+				if who == live do twin[who].right = true
+				run_command(Set_Layout{right_open = true}, caller)
+			case 4:
+				if who != live {
+					stale += 1
+					run_command(Set_Layout{right_open = !twin[live].right}, caller)
+				}
+			}
+			viewport_check()
+			if !testing.expectf(t, (state.layout.left_tab == .Files) == twin[live].files && state.layout.right_open == twin[live].right, "trace %d step %d viewer %d", trace, step, live) do return
+		}
+	}
+	testing.expect(t, stale > 0 && restored > 0)
+}
+
+// Session/IDE remember separate return tabs per viewer, not per position in
+// open_sessions. A switch must not change the shared session or project.
+@(test)
+viewport_session_tabs :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	tk_shell_session(tk_dir(t, "tabs"))
+	state.layout.left_tab = .Project_Settings
+	state.open_sessions[0].session_tab, state.open_sessions[0].editor_tab = 11, 12
+	viewport_test_device("A")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Project_Settings)
+	testing.expect_value(t, state.open_sessions[0].session_tab, 11)
+	testing.expect_value(t, state.open_sessions[0].editor_tab, 12)
+	state.open_sessions[0].session_tab, state.open_sessions[0].editor_tab = 13, 14
+	state.layout.left_tab = .Files
+	viewport_test_device("B")
+	testing.expect_value(t, state.open_sessions[0].session_tab, 11)
+	testing.expect_value(t, state.open_sessions[0].editor_tab, 12)
+	viewport_test_device("A")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	testing.expect_value(t, state.open_sessions[0].session_tab, 13)
+	testing.expect_value(t, state.open_sessions[0].editor_tab, 14)
+	viewport_test_device("")
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Project_Settings)
+	testing.expect_value(t, state.open_sessions[0].session_tab, 11)
+	testing.expect_value(t, state.open_sessions[0].editor_tab, 12)
+	testing.expect_value(t, state.current_session, 10)
+	testing.expect_value(t, state.selected_project, 1)
+}
+
+// A parked standalone folder must not turn into a handle for the last selected
+// project. The wire still carries documents in a registered project below it.
+@(test)
+viewport_local_workspace :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	root := tk_dir(t, "local-workspace")
+	project := fmt.tprintf("%s/registered", root)
+	assert(os.make_directory(project) == nil)
+	tk_shell_session(project)
+	state.current_session = 0
+	state.files.standalone, state.files.back_session = true, 10
+	append(&state.files.recent_folders, strings.clone(root))
+	for path, i in ([]string{fmt.tprintf("%s/private.txt", root), fmt.tprintf("%s/project.txt", project)}) {
+		append(&state.docs, Doc_Row{id = Doc_Id(i+1), path = path})
+		append(&state.docs_recoverable, Doc_Recoverable{path = path})
+	}
+	viewport_test_device("phone")
+	testing.expect(t, !state.files.standalone && state.files.back_session == 0 && len(state.files.recent_folders) == 0)
+	testing.expect_value(t, ui_web_files_root(), "")
+	status, _ := ui_view_json(&state, "status", {web = true})
+	testing.expect_value(t, json_path(status, "workspace_at_mac"), "true")
+	for section in state_sections(&state) do if section[0] == "docs" {
+		testing.expect(t, !strings.contains(section[1], "private.txt") && strings.count(section[1], "project.txt") == 2)
+	}
+	docs, _ := ui_view_json(&state, "docs", {web = true})
+	testing.expect(t, !strings.contains(docs, "private.txt") && strings.contains(docs, "project.txt") && json_path(docs, "recoverable") == "1")
+	viewport_test_device("")
+	testing.expect_value(t, files_workspace(&state), root)
+	testing.expect_value(t, state.files.back_session, 10)
+}

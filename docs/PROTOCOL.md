@@ -2037,6 +2037,15 @@ Markdown and editor views: `no_window`; agents' browser commands `browser_not_he
 sent (the rest answer as if no window were attached); it answers them with `window.reply`. A
 notification also shows as the core's own banner. `open_url` should open only on the user's tap.
 
+**Per-device viewport.** The attached browser owns its layout, panels, focus, sidebar view,
+folds and filters, Files tree, chosen checkout, Project Settings tab, per-session Session/IDE
+return tabs and ignored-file preference. Ad-hoc folders and their history remain local. First use copies
+the Mac's viewport except focus and filters. The core retains up to 32 paired device slots in
+memory, least recently used first for eviction. Unpairing drops that slot. Only the Mac's
+viewport goes to disk; a hub shares it. Commands queued by a departed viewer cannot change
+the next viewer's viewport. Projects, session and tab selection, panes and their ratios,
+pins, sort, Show hidden, documents and jobs remain shared.
+
 **One link per core.** The newest connection wins, as for a hub, with one exception: a browser
 takes the view from this Mac's attached window only when its hello says `"take":true`, which a
 browser sends only on its user's action (**View here**, **Take back**, **Try again here**, the

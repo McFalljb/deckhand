@@ -2223,7 +2223,7 @@ ui_tree_drop_target :: proc(s: ^UI_Tree_State, x, y: f32) -> u32 {
 	if ref == 0 || !uit_trusted(s.tree, n) || s.tree.actions[ref].kind != u8(UI_Tree_Action_Kind.Intent) do return 0
 	if n.kind == .Tree_Item {
 		r, ok := uit_box(uit_elem(s, it.index, .Label))
-		if !ok || !rect_has(r, x, y) do return 0
+		if !ok || x < r.x || y < r.y || x >= r.x + r.z || y >= r.y + r.w do return 0
 	}
 	return it.index
 }

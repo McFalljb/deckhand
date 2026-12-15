@@ -104,7 +104,7 @@
 .uit-split-row { flex-direction: row; }
 .uit-split-col { flex-direction: column; }
 .uit-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.uit-split-row > .uit-pane > .uit-n { min-width: 0 !important; max-width: 100%; }
+.uit-split-row > .uit-pane > .uit-n { flex-grow: 1 !important; min-width: 0 !important; max-width: 100%; }
 .uit-pane-rest { flex: 1; }
 .uit-split-handle { flex: none; background: var(--uit-c-line); touch-action: none; }
 .uit-split-row > .uit-split-handle { width: 1px; cursor: col-resize; box-shadow: 0 0 0 3px transparent; }
@@ -388,11 +388,11 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-diff-file { border: 1px solid var(--uit-c-line); border-radius: 8px; overflow: hidden; }
 .uit-diff-path { margin: 0; padding: 6px 10px; font: 600 12px var(--uit-mono); background: var(--uit-c-rail); border-bottom: 1px solid var(--uit-c-line); }
 .uit-diff-body { overflow-x: auto; }
-.uit-diff-line { display: grid; grid-template-columns: 4ch 4ch 1fr auto; align-items: start; min-height: 20px; }
+.uit-diff-line { display: grid; grid-template-columns: 5ch 5ch minmax(0, 1fr) auto; align-items: start; min-height: 20px; }
 .uit-diff-line.add { background: color-mix(in srgb, var(--uit-c-green) 14%, transparent); }
 .uit-diff-line.del { background: color-mix(in srgb, var(--uit-c-red) 14%, transparent); }
 .uit-diff-line.noted { outline: 1px solid var(--uit-c-accent); }
-.uit-diff-no { color: var(--uit-c-muted); text-align: right; padding-right: 6px; user-select: none; }
+.uit-diff-no { font: inherit; font-variant-numeric: tabular-nums; color: var(--uit-c-muted); text-align: right; padding-right: 6px; user-select: none; }
 .uit-diff-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .uit-diff-note-btn { opacity: 0; min-width: 24px; border: none; background: transparent; color: var(--uit-c-accent); cursor: pointer; font: inherit; }
 .uit-diff-line:hover .uit-diff-note-btn, .uit-diff-note-btn:focus-visible { opacity: 1; }
@@ -417,9 +417,13 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-editor .uit-code:focus-visible { outline: 2px solid var(--uit-c-focus); outline-offset: -2px; }
 .uit-editor .uit-code[wrap="soft"] { overflow-wrap: anywhere; }
 .uit-editor .uit-btn:disabled { opacity: 1; background: var(--uit-c-rail); border-color: var(--uit-c-line); color: var(--ui-text_disabled, var(--uit-c-muted)); }
-.uit-editor-body { flex: 1; display: flex; min-height: 0; font: .8125rem/1.25rem var(--uit-mono); }
+.uit-editor-body { position: relative; flex: 1; display: flex; min-height: 0; font: 13px/20px var(--uit-mono); }
+.uit-editor-status { padding: 4px 10px; border-top: 1px solid var(--uit-c-line); color: var(--uit-c-muted); text-align: right; font-size: .71875rem; }
+.uit-wrap-lines, .uit-code[wrap="soft"] { padding: 6px 8px 6px calc(22px + var(--digits)); overflow-y: scroll; }
+.uit-wrap-lines { position: absolute; inset: 0; pointer-events: none; user-select: none; visibility: hidden; tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.uit-wrap-number { position: absolute; visibility: visible; left: 6px; width: var(--digits); color: var(--uit-c-muted); text-align: right; }
 .uit-gutter { flex: none; overflow: hidden; padding: 6px 8px 6px 6px; color: var(--uit-c-muted); text-align: right; user-select: none; background: var(--uit-c-rail); border-right: 1px solid var(--uit-c-line); }
-.uit-ln { height: 1.25rem; }
+.uit-ln { height: 20px; }
 .uit-code { flex: 1; min-width: 0; resize: none; border: none; outline: none; padding: 6px 8px; margin: 0; background: transparent; color: inherit; font: inherit; tab-size: 4; white-space: pre; overflow: auto; }
 
 /* The two header buttons unfold the existing Bridge and work actions; keep protected content

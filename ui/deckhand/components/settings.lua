@@ -660,6 +660,7 @@ local function control(p, st, r)
 			act = id == "jobs" and ui.intent("show_jobs") or deck.act(WEB_ACTIONS[id], id == "restart_all_claude" and {all = true} or nil)
 		end
 		return k.button{key = key, label = ACTION_LABELS[id], disabled = p.web and not WEB_ACTIONS[id], on_press = act,
+			id == "reload_all_pi" and ui.tooltip{key = "tip", "Reload every idle pi tab now (/reload); busy ones once idle"} or
 			id == "restart_all_claude" and ui.tooltip{key = "tip", "Restart every idle Claude tab now (each resumes its conversation; background work stops); busy ones once idle"} or false}
 	end
 end

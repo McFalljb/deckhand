@@ -3371,15 +3371,16 @@ pi reads its settings, extensions, skills, prompts, themes and instructions file
 `CLAUDE.md`) when it starts or on `/reload`. Deckhand watches those files while a pi tab runs and
 tells you when a running pi has an old copy.
 
-**The bar.** About a second after a change, a bar over the centre says, for example, "pi settings
-changed — Reload 2 idle tabs · 1 busy when idle". Its buttons:
+**The bar.** About a second after a change, a bar below the session tabs on this Mac says, for
+example, "pi settings changed — Reload 2 idle tabs · 1 busy when idle". It covers affected tabs
+across sessions, even when a shell is in front. Its buttons:
 
 - **Reload**: idle pi tabs reload now (`/reload`; the session stays). A tab that is working,
   waiting for you, or running background shells or subagents reloads by itself once it is idle.
   Only when background work is involved does Deckhand ask first, and it names that work ("shell
   sh1: npm test"): a reload would stop it, so those tabs wait until it ends.
 - **Details**: which files changed and what each pi tab is doing (idle, working, waits for a
-  shell, reloaded, failed).
+  shell, reloaded, failed). Choose **Hide details** to collapse the list.
 - **Later**: hides the bar until the next change, and cancels reloads still waiting for idle.
 
 After a Deckhand update the same bar says "Deckhand updated — Reload N idle tabs" when the new
@@ -3393,7 +3394,7 @@ folders above it. A change reaches only the tabs that read it: a project's `.pi/
 sessions, `ATLAS.md` only Atlas. Tabs whose pi integration did not connect (a pi older than
 1.4.0) cannot be reloaded from Deckhand; the bar says so: type `/reload` in them.
 
-**Reload all pi tabs** (Settings › Sessions & chats, or ⌘K) reloads every running pi tab the same way, changed or
+**Reload all pi tabs** (Settings › Sessions & files, or ⌘K) reloads every running pi tab the same way, changed or
 not.
 
 **After a pi update.** Deckhand notes which pi version each tab started with. When pi on disk is

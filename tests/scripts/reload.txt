@@ -28,25 +28,26 @@ assert_state reload.changed.0 $homedir/.pi/agent/settings.json
 assert_state open_sessions.0.tabs.0.reload.stale true
 assert_state open_sessions.1.tabs.0.reload.stale true
 shot reload/bar-dark
-hover reload_go
+hovernode pi_reload/bar/reload
 eventually
 assert_tip Reload the idle pi tabs now (/reload; sessions stay); busy ones once idle
-hover reload_later
+hovernode pi_reload/bar/later
 eventually
 assert_tip Hide this until the next change (stops waiting reloads)
-hover reload_details
+hovernode pi_reload/bar/details
 eventually
 assert_tip Which files changed, and what each pi tab does
-clickid reload_details
-wait 300
+clicknode pi_reload/bar/details
+eventually
+assert_node pi_reload/list/line:1 ~/.pi/agent/settings.json
 shot reload/details-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 300
 shot reload/details-light
 ui_command {"type":"set_appearance","mode":"dark"}
-clickid reload_details
+clicknode pi_reload/bar/details
 # Reload: the idle tab now, the working one waits
-clickid reload_go
+clicknode pi_reload/bar/reload
 eventually
 assert_state open_sessions.0.tabs.0.reload.note reloaded
 assert_state open_sessions.0.tabs.0.reload.stale false
@@ -67,7 +68,7 @@ eventually
 assert_state reload.changed.0 $homedir/.pi/agent/extensions/demo/index.ts
 assert_state open_sessions.1.tabs.0.reload.stale true
 shot reload/bar-blocked
-clickid reload_go
+clicknode pi_reload/bar/reload
 eventually
 assert_state pending_confirmations.0.summary Reload 2 pi tabs? Background work that a reload would stop: ~/code/recipe-box (shell sh1: npm test). Those tabs wait until it ends.
 shot reload/confirm-blockers
@@ -97,20 +98,21 @@ ui_command {"type":"set_appearance","mode":"light"}
 wait 300
 shot reload/restart-offer-light
 ui_command {"type":"set_appearance","mode":"dark"}
-hover restart_go
+hovernode pi_update/bar/restart
 eventually
 assert_tip Restart the idle pi tabs on the new pi (same session); busy ones once idle
-clickid restart_details
-wait 300
+clicknode pi_update/bar/details
+eventually
+assert_drawn idle, on pi 1.4.0
 shot reload/restart-details
-clickid restart_details
+clicknode pi_update/bar/details
 # idle with the bar up (the pointer off its buttons): no frames, no polling cost
 hover terminal
 wait 1000
 cpu_begin
 wait 3000
 cpu_end restart-bar-idle
-clickid restart_go
+clicknode pi_update/bar/restart
 eventually
 assert_state open_sessions.0.tabs.0.reload.version 1.5.0
 assert_state open_sessions.1.tabs.0.reload.version 1.5.0
@@ -118,16 +120,26 @@ assert_state open_sessions.0.tabs.0.reload.note restarted on pi 1.5.0
 assert_state open_sessions.0.tabs.0.agent idle
 assert_state open_sessions.1.tabs.0.agent idle
 assert_not_drawn pi updated
-# ---- the gear's Reload all pi tabs, then Later
-clickid settings
-hover pop 25
+# Reload all pi tabs moved from the gear menu to searchable Settings.
+key comma cmd
+eventually
+assert_focused nav/header/search
+type reload all pi tabs
+eventually
+assert_node setting:reload_all_pi/head/title/label Reload all pi tabs
+clicknode jump:reload_all_pi
+eventually
+hovernode setting:reload_all_pi/control:reload_all_pi
 eventually
 assert_tip Reload every idle pi tab now (/reload); busy ones once idle
 shot reload/gear
-clickid pop 25
+clicknode setting:reload_all_pi/control:reload_all_pi
 eventually
 assert_state open_sessions.0.tabs.0.reload.note reloaded
 assert_state open_sessions.1.tabs.0.reload.note reloaded
+clicknode footer/done
+eventually
+assert_state focus.kind terminal
 # pi writes keys of its own (the model it last used, the changelog): no bar
 command {"type":"send_text","tab_id":$last,"text":"sh ~/pi-writes.sh\n"}
 wait 4000
@@ -135,7 +147,7 @@ assert_not_drawn pi settings changed
 command {"type":"send_text","tab_id":$last,"text":"sh ~/edit-ext.sh\n"}
 eventually
 assert_drawn pi settings changed
-clickid reload_later
+clicknode pi_reload/bar/later
 eventually
 assert_state reload.dismissed true
 assert_not_drawn pi settings changed

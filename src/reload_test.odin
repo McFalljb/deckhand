@@ -358,6 +358,14 @@ pi_reload_dispatch_idempotence_and_callers :: proc(t: ^testing.T) {
 	msg, can := core.reload_message(false)
 	testing.expect(t, msg == "pi settings changed — Reload 1 idle tab · 2 busy when idle" && can && core.reload_bar_shows(), msg)
 
+	// The work bar must reach the window even with a shell selected; its details stay local.
+	tabs, _ := core.ui_view_json(state, "tabs", {})
+	for part in ([]string{msg, "/home/.pi/agent/settings.json", "background work: shell sh1: npm test", "no status from its bridge"}) do testing.expect(t, strings.contains(tabs, part), part)
+	for scope in ([]core.Ui_View_Scope{{web = true}, {hub = true}}) {
+		other, _ := core.ui_view_json(state, "tabs", scope)
+		testing.expect(t, !strings.contains(other, "/home/.pi/agent/settings.json") && !strings.contains(other, "shell sh1: npm test"))
+	}
+
 	// Blocker confirmation -> idle sent, busy & shells queued
 	r := core.run_command(core.Pi_Reload_All{only_changed = true}, R_UI)
 	testing.expect(t, r.error == "needs_confirmation" && strings.has_prefix(r.confirm_summary, "Reload 3 pi tabs? Background work that a reload would stop: /tmp/shells (shell sh1: npm test; +1)."), r.confirm_summary)
@@ -439,6 +447,8 @@ pi_reload_version_drift_and_reprobe :: proc(t: ^testing.T) {
 	r_status(ids[1], .Working)
 	msg, can := core.reload_message(true)
 	testing.expect(t, msg == "pi updated to 1.10.0 — Restart 1 idle tab · 1 busy when idle" && can, msg)
+	tabs, _ := core.ui_view_json(state, "tabs", {})
+	testing.expect(t, strings.contains(tabs, msg) && strings.contains(tabs, "idle, on pi 1.0.0"), "the work bar names the update and the affected tab's current version")
 
 	// New tab picks up new version
 	s := core.Open_Session{id = core.new_id(), cwd = "/tmp/gamma"}

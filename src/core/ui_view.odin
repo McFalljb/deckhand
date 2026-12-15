@@ -521,6 +521,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			}
 		}
 		if paths && s == &state {
+			if restart_bar_shows() do uv_pi_bar(&b, true)
+			if reload_bar_shows() do uv_pi_bar(&b, false)
 			for update in ([]bool{false, true}) do if claude_bar_shows(update) {
 				msg, can := claude_reload_message(update)
 				uv_s(&b, update ? `,"claude_update":{"message":` : `,"claude_reload":{"message":`, msg)
@@ -1305,6 +1307,50 @@ uv_files_base :: proc(s: ^State) -> string {
 	}
 	if base == "" do for &p in s.projects do if p.id == s.selected_project && p.machine == 0 do base = p.cwd
 	return base
+}
+
+// The window's work bar covers all affected pi tabs, including those behind a shell.
+// Changed paths and background work descriptions stay in the local view.
+@(private = "file")
+uv_pi_bar :: proc(b: ^strings.Builder, restart: bool) {
+	msg, can := reload_message(restart)
+	uv_s(b, restart ? `,"pi_update":{"message":` : `,"pi_reload":{"message":`, msg)
+	uv_b(b, `,"can":`, can)
+	lines := make([dynamic]string, context.temp_allocator)
+	if !restart {
+		for path in state.reload.changed do append(&lines, path_tilde(path))
+		if state.reload.changed_more > 0 do append(&lines, fmt.tprintf("+%d more files", state.reload.changed_more))
+	}
+	want := restart ? Reload_Op.Restart : Reload_Op.Reload
+	for &s in state.open_sessions {
+		t := session_pi_tab(&s)
+		if t == nil || t.machine != 0 do continue
+		what: string
+		switch {
+		case reload_step_is(t, restart): what = restart ? "restarting" : "reloading"
+		case t.status != .Running: continue
+		case t.reload.queued == want:
+			what = len(t.blockers) > 0 ? fmt.tprintf("waits for %s", t.blockers[0]) : t.waiting ? "waiting for you: when idle" : t.agent == .Working ? "working: when idle" : "when idle"
+		case restart ? reload_outdated(t) : t.reload.stale:
+			switch reload_class(t) {
+			case .Idle:
+				what = "idle"
+				if restart do what = reload_version_outdated(t) ? fmt.tprintf("idle, on pi %s", t.reload.version) : t.reload.integration_stale ? "idle, on an older Deckhand version" : "idle, started with other pi extensions"
+			case .Busy: what = t.waiting ? "waiting for you" : "working"
+			case .Blocked: what = fmt.tprintf("background work: %s", t.blockers[0])
+			case .No_Bridge: what = "no status from its bridge"
+			}
+		case t.reload.note != "" && restart == strings.has_prefix(t.reload.note, "restart"): what = t.reload.note
+		case: continue
+		}
+		append(&lines, fmt.tprintf("%s — %s", session_where(&s), what))
+	}
+	strings.write_string(b, `,"details":[`)
+	for line, i in lines {
+		if i > 0 do strings.write_byte(b, ',')
+		json_quote(b, line)
+	}
+	strings.write_string(b, "]}")
 }
 
 // A running agent tab's reload bar (W15): "update" when it started on another pi (or claude) than

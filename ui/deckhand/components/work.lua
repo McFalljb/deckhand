@@ -57,7 +57,7 @@ local function tab_tools(t, p, st, compact)
 	end
 	if t.reload == "changed" and t.kind == "pi" then
 		kids[#kids + 1] = kit.button{key = "reload", label = "Reload", desc = "A file pi reads changed", on_press = deck.act("pi_reload", {tab_id = t.id})}
-	elseif t.reload == "update" and t.kind == "pi" then
+	elseif t.reload == "update" and t.kind == "pi" and not p.pi_update then
 		kids[#kids + 1] = kit.button{key = "reload", label = "Restart to update pi", on_press = deck.act("pi_restart_updated", {})}
 	elseif t.reload == "changed" and t.kind == "claude" and (p.web or t.harness ~= "claude") then
 		kids[#kids + 1] = kit.button{key = "reload", label = "Reload", desc = "A file it reads at start changed",
@@ -146,6 +146,29 @@ local function alerts(t, p, st)
 		rows[#rows + 1] = ui.row{key = "closed_page", gap = 6, align = "center",
 			ui.text{key = "message", closed, grow = 1},
 			ui.button{key = "page_reload", label = "Reload", icon = "refresh", on_press = deck.act("browser_reload", {tab_id = t.id})}}
+	end
+	for _, key in ipairs({"pi_update", "pi_reload"}) do
+		local bar, restart = p[key], key == "pi_update"
+		if bar then
+			local open, lines = st.details == key, {}
+			if open then
+				for i, line in ipairs(bar.details or {}) do
+					lines[i] = ui.text{key = "line:" .. i, line, w = "grow", elide = "middle"}
+				end
+				if #lines == 0 then lines[1] = ui.text{key = "empty", "No pi tab is running"} end
+			end
+			rows[#rows + 1] = ui.column{key = key, gap = 4,
+				kit.toolbar{key = "bar", label = restart and "Restart pi tabs" or "Reload pi tabs",
+					ui.text{key = "message", bar.message, grow = 1, wrap = true},
+					kit.button{key = "details", label = open and "Hide details" or "Details", intent = "quiet", on_press = ui.intent("details", {key = key}),
+						ui.tooltip{key = "tip", open and "Hide the list" or restart and "Which pi tabs run an older pi" or "Which files changed, and what each pi tab does"}},
+					kit.button{key = "later", label = "Later", intent = "quiet", on_press = deck.act("pi_reload_later", {restart = restart}),
+						ui.tooltip{key = "tip", restart and "Hide this until the next pi update (stops waiting restarts)" or "Hide this until the next change (stops waiting reloads)"}},
+					bar.can and kit.button{key = restart and "restart" or "reload", label = restart and "Restart" or "Reload",
+						on_press = restart and deck.act("pi_restart_updated", {}) or deck.act("pi_reload_all", {only_changed = true}),
+						ui.tooltip{key = "tip", restart and "Restart the idle pi tabs on the new pi (same session); busy ones once idle" or "Reload the idle pi tabs now (/reload; sessions stay); busy ones once idle"}} or false},
+				open and ui.scroll{key = "list", max_h = 150, gap = 4, table.unpack(lines)} or false}
+		end
 	end
 	for _, key in ipairs({"claude_reload", "claude_update"}) do
 		local bar, update = p[key], key == "claude_update"
@@ -534,6 +557,7 @@ return ui.component{
 			main_tab = tv.main_tab, insert = insert,
 			request = window.request or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
+			pi_reload = tv.pi_reload, pi_update = tv.pi_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = st.workspace or project, workspace = st.workspace, back = st.back_session, machine = host, chat = chat,
 			-- Same breakpoint as root.lua: reveal the sheet without changing the saved rail.

@@ -166,7 +166,6 @@ peer_pi_open_status_send_wakeup_close :: proc(t: ^testing.T) {
 
 	peer_s, peer_t := pi_tab(peer_tab)
 	testing.expect(t, peer_s != nil && peer_t != nil, "peer session exists")
-	testing.expect(t, peer_s.agent_text_delivered, "peer session must be tainted for Human_Lessons isolation")
 	testing.expect_value(t, open_session_title(peer_s, refresh = false), "arm-a")
 
 	// Title survives Pi_Session_Update clearing s.title!
@@ -634,7 +633,6 @@ peer_pi_any_project_and_atlas :: proc(t: ^testing.T) {
 	peer_s, _ := pi_tab(peer_tab)
 	if testing.expect(t, peer_s != nil, "Atlas's peer session exists") {
 		testing.expect_value(t, peer_s.project_id, target.id)
-		testing.expect(t, peer_s.agent_text_delivered, "Atlas's peer is tainted")
 		testing.expect(t, !peer_s.home, "a peer is never Home")
 	}
 	r_st := run_command(Pi_Tab_Status{tab_id = peer_tab}, atlas)
@@ -855,7 +853,7 @@ peer_pi_review_round1_fixes :: proc(t: ^testing.T) {
 	testing.expect(t, run_command(Pi_Tab_Close{tab_id = peer_n}, Caller{kind = .UI}).ok, "UI close notify peer")
 
 	// 3. P2: Peer tab switching sessions via /resume or /new (Pi_Session_Update with new pi_session_id)
-	//    detaches from coordinator, clears socket_is_peer_tab and agent_text_delivered, notifies owner,
+	//    detaches from coordinator, clears socket_is_peer_tab, notifies owner,
 	//    and refuses subsequent pi_tab_status / pi_tab_send / pi_tab_close.
 	r_sw := run_command(Pi_Tab_Open{cwd = root, title = "switch-peer"}, owner)
 	testing.expectf(t, r_sw.ok, "open switch peer: %s", r_sw.error)
@@ -863,7 +861,6 @@ peer_pi_review_round1_fixes :: proc(t: ^testing.T) {
 	peer_sw_s, _ := pi_tab(peer_sw)
 	peer_mock_connected[peer_sw] = true
 	_ = run_command(Pi_Status_Update{tab_id = peer_sw, agent = .Idle}, Caller{kind = .Panel, tab_id = peer_sw})
-	testing.expect(t, peer_sw_s.agent_text_delivered, "peer starts tainted")
 
 	// Same pi_session_id update (normal boot/reload) does NOT detach.
 	r_same := run_command(Pi_Session_Update{tab_id = peer_sw, pi_session_id = peer_sw_s.pi_session_id, session_file = ""}, Caller{kind = .Panel, tab_id = peer_sw})
@@ -877,7 +874,6 @@ peer_pi_review_round1_fixes :: proc(t: ^testing.T) {
 	testing.expectf(t, r_diff.ok, "peer Pi_Session_Update failed: %s", r_diff.error)
 	testing.expect(t, !socket_is_peer_tab(peer_sw), "switched peer must clear socket_is_peer_tab")
 	testing.expect(t, !peer_pi_is_owned(peer_sw) && !peer_pi_is_tracked(peer_sw), "switched peer must detach from peer_tabs")
-	testing.expect(t, !peer_sw_s.agent_text_delivered, "switched peer must clear agent_text_delivered")
 
 	adopted_sent := false
 	for i := calls_before_sw; i < len(peer_mock_calls); i += 1 {

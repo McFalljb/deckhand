@@ -523,7 +523,7 @@ memory_eval_long_horizon_oversized_zst_and_refs :: proc(t: ^testing.T) {
 	home_root = ddir
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 	state.projects = make([dynamic]Project, context.temp_allocator)
 	append(&state.projects, Project{id = 1, cwd = proj, label = "horizon-repo"})
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)

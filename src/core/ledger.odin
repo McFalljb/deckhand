@@ -41,7 +41,6 @@ LEDGER_MAX_DEPTH :: 8
 
 LEDGER_FILE_DOMAIN :: "deckhand-ledger-file-v1\x00"
 LEDGER_DIR_DOMAIN :: "deckhand-ledger-dir-v1\x00"
-LEDGER_POLICY_DOMAIN :: "deckhand-ledger-policy-v1\x00"
 // Sentinel 64-hex hash recorded for intentionally removed/reset files whose pre-removal
 // backup snapshot is preserved in prev_snapshot_path so ledger_undo can restore them while
 // ledger_check treats the absent file as clean (not out-of-band).
@@ -1066,7 +1065,7 @@ ledger_undo_refusal :: proc(d: ^Ledger_Data, g: Ledger_Group, destinations: ^map
 
 @(private = "file")
 ledger_is_policy :: proc(e: Ledger_Entry) -> bool {
-	return e.kind == .Policy && strings.has_prefix(e.id, "policy:") && policy_id_valid(e.id[len("policy:"):]) && ledger_destination(e.path) == ledger_destination(runtime_policies_path())
+	return e.kind == .Policy && strings.has_prefix(e.id, "policy:")
 }
 
 // Read-side check under the domain lock. A mutating producer must also
@@ -1789,7 +1788,7 @@ ledger_plan_records :: proc(d: ^Ledger_Data, items: []Ledger_Record_Item, conten
 		item.path, _ = filepath.clean(item.path, a)
 		canon := fs_real_resolve(item.path)
 		if canon == "" || len(canon) > LEDGER_PATH_MAX do return {}, "cannot verify canonical path"
-		if item.kind == .Policy && strings.has_prefix(item.id, "policy:") && ledger_destination(canon) == ledger_destination(runtime_policies_path()) do return {}, "use the logical policy writer"
+		if ledger_retired({kind = item.kind, id = item.id}) do return {}, "Atlas learning was retired"
 		if why := ledger_write_refusal(d, item.id, canon); why != "" do return {}, why
 		digest := ""
 		is_dir := false
@@ -2188,11 +2187,6 @@ ledger_record_internal :: proc(
 }
 
 @(private = "package")
-ledger_policy_hash :: proc(payload: string, allocator := context.temp_allocator) -> string {
-	return ledger_payload_hash(LEDGER_POLICY_DOMAIN, payload, allocator)
-}
-
-@(private = "package")
 ledger_payload_hash :: proc(domain, payload: string, allocator: runtime.Allocator) -> string {
 	ctx: hash.Context
 	hash.init(&ctx, .SHA256)
@@ -2211,44 +2205,7 @@ ledger_snapshot_name :: proc(now: i64) -> string {
 	return fmt.tprintf("%d-%s.bak", now, string(hex.encode(rnd[:], context.temp_allocator)))
 }
 
-@(private = "file")
-ledger_read_policy_backup :: proc(bdfd: posix.FD, backup_name, expected_hash: string, cred: ^Ledger_Cred_Snap, allocator := context.temp_allocator) -> (payload: string, digest: string, ok: bool, err: string) {
-	if !ledger_backup_name_ok(backup_name) do return "", "", false, "invalid backup snapshot name"
-	cname := strings.clone_to_cstring(backup_name, context.temp_allocator)
-	bak_fd := posix.openat(bdfd, cname, {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
-	if bak_fd < 0 {
-		return "", "", false, fmt.tprintf("cannot open backup snapshot: %s", posix.strerror(posix.errno()))
-	}
-	defer posix.close(bak_fd)
-
-	bst: posix.stat_t
-	if posix.fstat(bak_fd, &bst) != .OK || !posix.S_ISREG(bst.st_mode) || ledger_is_cred_inode(u64(bst.st_dev), u64(bst.st_ino), cred.ids) {
-		return "", "", false, "backup snapshot is not a regular file"
-	}
-	if bst.st_size < 0 || i64(bst.st_size) > LEDGER_BACKUP_MAX {
-		return "", "", false, "backup snapshot exceeds size cap"
-	}
-
-	buf := make([]u8, int(bst.st_size), context.temp_allocator)
-	got := 0
-	for got < len(buf) {
-		n := posix.read(bak_fd, &buf[got], uint(len(buf)) - uint(got))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return "", "", false, "cannot read backup snapshot"
-		}
-		if n == 0 do break
-		got += int(n)
-	}
-	text := string(buf[:got])
-	actual := ledger_policy_hash(text, context.temp_allocator)
-	if expected_hash != "" && actual != expected_hash {
-		return "", "", false, "policy backup snapshot hash mismatch"
-	}
-	return strings.clone(text, allocator), strings.clone(actual, allocator), true, ""
-}
-
-// Policy and removal snapshots capture an independently checked pre-image,
+// Removal snapshots capture an independently checked pre-image,
 // not the ledger's previous entry. Freeze both names before touching disk.
 @(private = "file")
 ledger_plan_snapshot :: proc(d: ^Ledger_Data, item: Ledger_Record_Item, op: Ledger_Operation, before, after: string) -> (Ledger_Record_Plan, string) {
@@ -2262,7 +2219,6 @@ ledger_plan_snapshot :: proc(d: ^Ledger_Data, item: Ledger_Record_Item, op: Ledg
 		hash = after, prev_hash = before, prev_snapshot_path = ledger_snapshot_name(now),
 		change_id = d.next_change_id + 1, ts = now,
 	}
-	if op == .Policy do e.snapshot_path = ledger_snapshot_name(now)
 	plan := Ledger_Record_Plan{
 		admission = d.admission,
 		op        = op,
@@ -2278,45 +2234,6 @@ ledger_plan_snapshot :: proc(d: ^Ledger_Data, item: Ledger_Record_Item, op: Ledg
 	ledger_apply_batch(d, plan, context.temp_allocator)
 	if err := ledger_admit(d); err != "" do return {}, err
 	return plan, ""
-}
-
-@(private = "package")
-ledger_commit_policy :: proc(d: ^Ledger_Data, target: Ledger_Target, original, body, policy_id, before, after, who, why, summary: string) -> string {
-	item := Ledger_Record_Item{id = fmt.tprintf("policy:%s", policy_id), kind = .Policy, path = runtime_policies_path(), who = who, why = why, diff_summary = summary}
-	plan, err := ledger_plan_snapshot(d, item, .Policy, ledger_policy_hash(before), ledger_policy_hash(after))
-	if err != "" do return err
-	e := plan.entries[0]
-	bdfd, ok, reason := ledger_open_backups_dir()
-	if !ok do return reason
-	defer posix.close(bdfd)
-	keep := false
-	created := make([dynamic]cstring, context.temp_allocator)
-	defer if !keep do for name in created do posix.unlinkat(bdfd, name, {})
-	for snapshot, i in ([2]string{before, after}) {
-		name := strings.clone_to_cstring(i == 0 ? e.prev_snapshot_path : e.snapshot_path, context.temp_allocator)
-		fd := posix.openat(bdfd, name, {.WRONLY, .CREAT, .EXCL, .NOFOLLOW, .CLOEXEC}, {.IRUSR, .IWUSR})
-		if fd < 0 do return "cannot create policy snapshot"
-		append(&created, name)
-		saved := ledger_write_all_fd(fd, transmute([]u8)snapshot) && posix.fsync(fd) == .OK
-		posix.close(fd)
-		if !saved do return "cannot save policy snapshot"
-	}
-	if posix.fsync(bdfd) != .OK do return "cannot sync policy backups"
-	installed, install_err := ledger_install(target, body)
-	if install_err == "" {
-		outcome, save_err := ledger_commit_prepared(plan)
-		keep = outcome != .Rejected
-		if keep {
-			ledger_drop_unused(plan.dropped[:])
-			return save_err
-		}
-		install_err = fmt.tprintf("failed to record policy in ledger: %s", save_err)
-	}
-	if installed.path != "" && ledger_rollback(installed, target, original) != "" {
-		keep = true
-		return fmt.tprintf("%s; policy rollback unsafe, backups retained", install_err)
-	}
-	return install_err
 }
 
 // Returns true if the ledger already tracks an entry with this id.
@@ -2501,25 +2418,6 @@ ledger_count_recent_changes :: proc(kind: Ledger_Kind, window_secs: i64, exclude
 	return n
 }
 
-// Counts agent-authored papercut reports recorded within `window_secs` (default 24h)
-// to enforce the daily agent papercut cap.
-@(private = "package")
-papercut_count_recent_agent :: proc(window_secs: i64 = 86400) -> int {
-	now := time.now()._nsec / 1_000_000_000
-	cutoff := now - window_secs
-	sync.lock(&ledger_store.mu)
-	defer sync.unlock(&ledger_store.mu)
-	ledger_ensure_loaded_locked()
-	n := 0
-	for ch in ledger_store.data.changes {
-		if ch.kind != .Memory || ch.action != .Recorded || ch.ts < cutoff do continue
-		if ch.who == "user" || ch.who == "user_direct" || ch.who == "baseline" do continue
-		if !strings.has_prefix(ch.entry_id, "memory:papercuts/") do continue
-		n += 1
-	}
-	return n
-}
-
 // Returns the latest recorded change timestamp in the ledger (0 if empty).
 @(private = "package")
 ledger_latest_change_ts :: proc() -> i64 {
@@ -2531,66 +2429,6 @@ ledger_latest_change_ts :: proc() -> i64 {
 		if ch.ts > latest do latest = ch.ts
 	}
 	return latest
-}
-
-// Counts agent-authored .Memory, .Skill, and .Policy changes and reverts since `since_ts`
-// for the Atlas review circuit breaker (>30% weekly undo rate auto-pauses learning).
-// Excludes memory:papercuts/, aux:, ARCHIVE.md, FORGOTTEN.md, user edits, and baselines.
-// Counts a .Reverted change ONLY when it reverts an in-window agent-authored .Recorded change
-// (at most once per agent change; never counting undos of user edits, baselines, OOB, or older changes).
-@(private = "package")
-ledger_recent_agent_undo_stats :: proc(since_ts: i64) -> (total_agent_changes, reverted_changes: int) {
-	sync.lock(&ledger_store.mu)
-	defer sync.unlock(&ledger_store.mu)
-	ledger_ensure_loaded_locked()
-
-	is_excluded :: proc(ch: Ledger_Change, since_ts: i64) -> bool {
-		if ch.kind != .Memory && ch.kind != .Skill && ch.kind != .Policy do return true
-		if ch.ts < since_ts do return true
-		if ch.kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" ||
-			ch.entry_id == "memory:FORGOTTEN.md" ||
-			strings.has_prefix(ch.entry_id, "memory:papercuts/") ||
-			strings.has_prefix(ch.diff_summary, "aux:")) {
-			return true
-		}
-		return false
-	}
-
-	agent_change_ids := make(map[u64]bool, 32, context.temp_allocator)
-	agent_entry_remaining := make(map[string]int, 16, context.temp_allocator)
-	counted_reverted_ids := make(map[u64]bool, 16, context.temp_allocator)
-
-	for ch in ledger_store.data.changes {
-		if is_excluded(ch, since_ts) do continue
-		if ch.action != .Recorded do continue
-		if ch.who == "user" || ch.who == "user_direct" || ch.who == "baseline" do continue
-		if strings.has_prefix(ch.who, "grant:") do continue // its grant's own breaker (delegation.odin), never a global pause
-		total_agent_changes += 1
-		agent_change_ids[ch.change_id] = true
-		agent_entry_remaining[ch.entry_id] += 1
-	}
-
-	for ch in ledger_store.data.changes {
-		if is_excluded(ch, since_ts) do continue
-		if ch.action != .Reverted do continue
-		if strings.has_prefix(ch.why, "reverted change #") {
-			if target_cid, ok := strconv.parse_u64(ch.why[len("reverted change #"):]); ok {
-				if agent_change_ids[target_cid] && !counted_reverted_ids[target_cid] {
-					counted_reverted_ids[target_cid] = true
-					reverted_changes += 1
-					if agent_entry_remaining[ch.entry_id] > 0 {
-						agent_entry_remaining[ch.entry_id] -= 1
-					}
-				}
-				continue
-			}
-		}
-		if agent_entry_remaining[ch.entry_id] > 0 {
-			agent_entry_remaining[ch.entry_id] -= 1
-			reverted_changes += 1
-		}
-	}
-	return
 }
 
 // Counts agent-authored .Mod changes and matched reverts since `since_ts`
@@ -2636,74 +2474,6 @@ ledger_recent_agent_mod_undo_stats :: proc(since_ts: i64) -> (total_agent_change
 		}
 	}
 	return
-}
-
-Ledger_Kind_Weekly_Stat :: struct {
-	total:     int,
-	reverted:  int,
-	undo_rate: f64,
-}
-
-// Aggregates recorded changes and matched reverts over [since_ts, +inf) broken down by Ledger_Kind,
-// excluding baselines, aux:, ARCHIVE.md, FORGOTTEN.md, and papercuts.
-@(private = "package")
-ledger_weekly_kind_stats :: proc(since_ts: i64) -> (stats: [Ledger_Kind]Ledger_Kind_Weekly_Stat) {
-	sync.lock(&ledger_store.mu)
-	defer sync.unlock(&ledger_store.mu)
-	ledger_ensure_loaded_locked()
-
-	is_excluded :: proc(ch: Ledger_Change, since_ts: i64) -> bool {
-		if ch.ts < since_ts do return true
-		if ch.who == "baseline" do return true
-		if strings.has_prefix(ch.diff_summary, "aux:") do return true
-		if ch.kind == .Memory && (ch.entry_id == "memory:ARCHIVE.md" ||
-			ch.entry_id == "memory:FORGOTTEN.md" ||
-			strings.has_prefix(ch.entry_id, "memory:papercuts/")) {
-			return true
-		}
-		return false
-	}
-
-	recorded_ids := make(map[u64]Ledger_Kind, 32, context.temp_allocator)
-	entry_remaining := make(map[string]int, 16, context.temp_allocator)
-	counted_reverted := make(map[u64]bool, 16, context.temp_allocator)
-
-	for ch in ledger_store.data.changes {
-		if is_excluded(ch, since_ts) do continue
-		if ch.action != .Recorded do continue
-		if ch.who == "user_direct" do continue
-		stats[ch.kind].total += 1
-		recorded_ids[ch.change_id] = ch.kind
-		entry_remaining[ch.entry_id] += 1
-	}
-
-	for ch in ledger_store.data.changes {
-		if is_excluded(ch, since_ts) do continue
-		if ch.action != .Reverted do continue
-		if strings.has_prefix(ch.why, "reverted change #") {
-			if target_cid, ok := strconv.parse_u64(ch.why[len("reverted change #"):]); ok {
-				if kind, found := recorded_ids[target_cid]; found && !counted_reverted[target_cid] {
-					counted_reverted[target_cid] = true
-					stats[kind].reverted += 1
-					if entry_remaining[ch.entry_id] > 0 {
-						entry_remaining[ch.entry_id] -= 1
-					}
-				}
-				continue
-			}
-		}
-		if entry_remaining[ch.entry_id] > 0 {
-			entry_remaining[ch.entry_id] -= 1
-			stats[ch.kind].reverted += 1
-		}
-	}
-
-	for k in Ledger_Kind {
-		if stats[k].total > 0 {
-			stats[k].undo_rate = f64(stats[k].reverted) / f64(stats[k].total)
-		}
-	}
-	return stats
 }
 
 // Returns the latest recorded ledger timestamp (unix seconds) for each ^mem_... entry ID
@@ -2796,6 +2566,7 @@ ledger_list_json :: proc(filter_kind: Maybe(Ledger_Kind), limit: int, entries, p
 	strings.write_string(&b, `,"entries":[`)
 	n_entries := 0
 	if entries do for e in ledger_store.data.entries {
+		if ledger_retired(e) do continue
 		if fk, has := filter_kind.?; has && e.kind != fk do continue
 		if n_entries > 0 do strings.write_byte(&b, ',')
 		n_entries += 1
@@ -2804,6 +2575,7 @@ ledger_list_json :: proc(filter_kind: Maybe(Ledger_Kind), limit: int, entries, p
 	strings.write_string(&b, `],"changes":[`)
 	n_changes := 0
 	#reverse for ch in ledger_store.data.changes {
+		if ledger_retired({kind = ch.kind, id = ch.entry_id}) do continue
 		if fk, has := filter_kind.?; has && ch.kind != fk do continue
 		if n_changes >= limit do break
 		if n_changes > 0 do strings.write_byte(&b, ',')
@@ -2846,8 +2618,6 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 		why_msg:     string,
 	}
 
-	sync.lock(&runtime_policies_mu)
-	defer sync.unlock(&runtime_policies_mu)
 	// A check spanning a failed publication and rollback would observe a
 	// transient write with an unchanged change_id and record a false OOB.
 	sync.lock(&ledger_store.write_mu)
@@ -2862,6 +2632,7 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 		return fail(LEDGER_RECOVERY_ERROR), false
 	}
 	for e in ledger_store.data.entries {
+		if ledger_retired(e) do continue
 		if c.id != "" && e.id != c.id do continue
 		if fk, has := filter_kind.?; has && e.kind != fk do continue
 		append(&snaps, Check_Snap {
@@ -2883,21 +2654,7 @@ apply_ledger_check :: proc(c: Ledger_Check) -> (Result, bool) {
 	clean_count := 0
 	oob_count := 0
 	for s in snaps {
-		actual := ""
-		hok := false
-		hwhy := ""
-		if ledger_is_policy({kind = s.kind, id = s.id, path = s.path}) {
-			pid := s.id[len("policy:"):]
-			snap_json, perr := runtime_policy_current_snapshot_json_locked(pid, context.temp_allocator)
-			if perr == "" {
-				actual = ledger_policy_hash(snap_json, context.temp_allocator)
-				hok = true
-			} else {
-				hwhy = perr
-			}
-		} else {
-			actual, _, hok, hwhy = ledger_hash_path(s.path, context.temp_allocator, expect_canon = s.path)
-		}
+		actual, _, hok, hwhy := ledger_hash_path(s.path, context.temp_allocator, expect_canon = s.path)
 		if s.hash == LEDGER_REMOVED_HASH && !hok && hwhy == "missing" {
 			clean_count += 1
 			append(&results, Check_Res{snap = s, clean = true, actual_hash = ""})
@@ -3321,13 +3078,12 @@ ledger_rollback :: proc(installed, original: Ledger_Target, previous: string) ->
 	return ledger_confirm_target(original)
 }
 
-// File and policy destinations share checked installation and confirmation.
+// File destinations share checked installation and confirmation.
 // No per-file progress bit grants permission after a restart.
 @(private = "file")
 Ledger_Restore :: struct {
 	group:   Ledger_Group,
 	targets: []Ledger_Target,
-	policy:  string, // whole intended store when this is a per-policy change
 }
 
 @(private = "file")
@@ -3432,7 +3188,7 @@ ledger_publish_transition :: proc(g: Ledger_Group, phase: Ledger_Phase) -> (Ledg
 // The held receipt is terminal. Even a visible but unsynced receipt may
 // only be confirmed and finalized, never used to install files again.
 @(private = "file")
-ledger_execute_group :: proc(plan: Ledger_Restore, bdfd: posix.FD, store: ^Ledger_Target) -> (released: bool, err: string) {
+ledger_execute_group :: proc(plan: Ledger_Restore, bdfd: posix.FD) -> (released: bool, err: string) {
 	g := plan.group
 	if g.phase != .Held {
 		if posix.fsync(bdfd) != .OK do return false, "cannot sync backups"
@@ -3443,16 +3199,9 @@ ledger_execute_group :: proc(plan: Ledger_Restore, bdfd: posix.FD, store: ^Ledge
 			}
 		}
 		for m, i in g.members {
-			if ledger_is_policy(m.entry) {
-				if plan.policy != "" {
-					installed, why := ledger_install(store^, plan.policy)
-					if why != "" do return false, why
-					store^ = installed
-				}
-			} else if why := ledger_file_restore(m, g.phase, bdfd, &plan.targets[i], false); why != "" do return false, why
+			if why := ledger_file_restore(m, g.phase, bdfd, &plan.targets[i], false); why != "" do return false, why
 		}
 	}
-	if ledger_is_policy(g.members[0].entry) do plan.targets[0] = store^
 	for target in plan.targets {
 		if why := ledger_confirm_target(target); why != "" do return false, why
 	}
@@ -3488,18 +3237,11 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	done := make([dynamic]Ledger_Member, context.temp_allocator)
 	skipped := make([dynamic]string, context.temp_allocator)
 	defer {
-		check_review_cb := false
 		for m in done {
 			if m.entry.kind == .Memory {
 				memory_snapshot_invalidate()
 				_ = memory_sync_bump_gen()
 			}
-			if m.op != .Repair && (m.entry.kind == .Memory || m.entry.kind == .Skill || m.entry.kind == .Policy) {
-				check_review_cb = true
-			}
-		}
-		if check_review_cb {
-			_ = review_check_circuit_breaker(apply_pause = true)
 		}
 	}
 	// Domain exclusion precedes the ledger writer. Keep skill publication
@@ -3511,8 +3253,6 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 		skills_snapshot_invalidate_locked()
 		_, _ = skills_sync_harnesses_locked()
 	}
-	sync.lock(&runtime_policies_mu)
-	defer sync.unlock(&runtime_policies_mu)
 	// Independent copy: every commit destroys the store's arena.
 	d, begin_err := ledger_begin_admission()
 	defer ledger_end_admission()
@@ -3523,7 +3263,6 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 
 	selected := make([dynamic]Ledger_Restore, context.temp_allocator)
 	seen := make(map[string]bool, context.temp_allocator)
-	policies: Runtime_Policy_Preview
 	destinations := make(map[string]string, context.temp_allocator)
 	candidates := slice.clone(d.entries[:], context.temp_allocator)
 	slice.sort_by(candidates, proc(a, b: Ledger_Entry) -> bool {return a.change_id > b.change_id})
@@ -3546,18 +3285,8 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 		for m in g.members do seen[m.entry.id] = true
 		plan := Ledger_Restore{group = g, targets = make([]Ledger_Target, len(g.members), context.temp_allocator)}
 		for m, i in g.members {
-			if ledger_is_policy(m.entry) {
-				if len(g.members) != 1 do return fail("invalid policy group"), false
-				before, after, snap := m.entry.hash, m.entry.prev_hash, m.entry.prev_snapshot_path
-				if m.op == .Repair do before, after, snap = m.entry.last_oob, m.entry.hash, m.entry.snapshot_path
-				cred: Ledger_Cred_Snap
-				ledger_cred_snap_init(&cred)
-				defer ledger_cred_snap_destroy(&cred)
-				payload, _, ok, why := ledger_read_policy_backup(bdfd, snap, after, &cred)
-				if !ok {err = why; break}
-				capacity: bool
-				plan.policy, capacity, err = runtime_policy_preview_locked(&policies, m.entry.id[len("policy:"):], before, after, payload, g.phase)
-				if capacity do return fail(err), false
+			if ledger_retired(m.entry) {
+				err = "Atlas learning was retired"
 			} else {
 				err = ledger_file_restore(m, g.phase, bdfd, &plan.targets[i], true)
 			}
@@ -3592,7 +3321,7 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 			skills_changed = true
 			skills_snapshot_invalidate_locked()
 		}
-		released, err := ledger_execute_group(plan, bdfd, &policies.store)
+		released, err := ledger_execute_group(plan, bdfd)
 		prior_files := len(done)
 		if released do append(&done, ..g.members)
 		if err != "" {
@@ -3612,4 +3341,11 @@ apply_ledger_undo :: proc(c: Ledger_Undo, caller: Caller) -> (Result, bool) {
 	}
 	strings.write_string(&b, "]}")
 	return {ok = true, data = strings.to_string(b)}, false
+}
+
+// Preserve old history without probing or restoring retired files.
+@(private = "file")
+ledger_retired :: proc(e: Ledger_Entry) -> bool {
+	// Catalog and setup template files also use .Policy; only policy: entries were runtime rules.
+	return ledger_is_policy(e) || strings.has_prefix(e.id, "memory:papercuts/")
 }

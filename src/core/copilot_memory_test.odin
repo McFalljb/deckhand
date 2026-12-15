@@ -414,8 +414,8 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	home_root = ddir
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = false
+
+
 	state.settings.dial_atlas_skills = .Balanced
 
 	skill_body := "1. Run `./build.sh test` and verify exit 0.\n2. Run `git status` and check clean tree.\n\n## Error Recovery\n- Build failure: inspect compiler output and fix errors.\n"
@@ -480,14 +480,6 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	seen, serr := os.read_entire_file(fmt.tprintf("%s/codex-skill-seen.txt", skills_metrics_dir(context.temp_allocator)), context.temp_allocator)
 	testing.expect(t, serr == nil, "seen table written")
 	testing.expect(t, strings.contains(string(seen), "copilot:aaaaaaaa-0000-4000-8000-000000000001\tcp-deploy-check"), string(seen))
-
-	// Atlas learning off: nothing is recorded.
-	state.settings.atlas_learns = false
-	src3 := write_session(ss, "aaaaaaaa-0000-4000-8000-000000000003", cpm_event("skill.invoked", "2026-12-02T12:00:00.000Z", strings.concatenate({`{"name":"cp-deploy-check","path":`, cpm_q(managed_md), `}`}, context.temp_allocator)))
-	_, _, _, _, _, ok3 := memory_chunk_copilot_transcript(src3, context.temp_allocator)
-	testing.expect(t, ok3)
-	state.settings.atlas_learns = true
-	testing.expect_value(t, lookup("cp-deploy-check"), 2)
 
 	// skill.invoked path validation fails closed. cp-never-used is managed but must stay at 0:
 	//   - path missing, empty, null or not a string;
@@ -608,7 +600,7 @@ copilot_memory_loaded_recent_session_handle :: proc(t: ^testing.T) {
 	sid :: "55555555-5555-4555-8555-555555555555"
 	state = State{}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 	append(&state.projects, Project{id = 10, cwd = proj, name = "Proj", label = "Proj"})
 	sess := Open_Session{id = 100, project_id = 10, cwd = proj}
 	append(&sess.tabs, Tab{id = 401, title = "Copilot", kind = Claude_Tab{harness = .Copilot}})

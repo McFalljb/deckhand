@@ -130,7 +130,7 @@ memory_curate_lock_unlock_preserves_provenance_and_cas :: proc(t: ^testing.T) {
 
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 	state.settings.dial_atlas_memory = .Balanced
 
 	ui := Caller{kind = .UI}
@@ -221,7 +221,7 @@ memory_curate_archive_vs_forget :: proc(t: ^testing.T) {
 
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 
 	ui := Caller{kind = .UI}
 
@@ -288,7 +288,7 @@ memory_curate_move_and_honest_capacity_refusal :: proc(t: ^testing.T) {
 
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 	state.settings.dial_atlas_memory = .Balanced
 
 	ui := Caller{kind = .UI}
@@ -385,7 +385,7 @@ memory_curate_lock_capacity_refusal :: proc(t: ^testing.T) {
 
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 
 	// Build a single USER.md entry whose total file length is exactly 1,495 chars (5 under 1,500 cap).
 	// Locking adds " locked" (+7 chars) -> 1,502 > 1,500, so lock MUST refuse with code:"capacity".
@@ -446,7 +446,7 @@ memory_curate_move_undo_restores_both_files :: proc(t: ^testing.T) {
 
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 
 	ui := Caller{kind = .UI}
 	ctl := Caller{kind = .Control}

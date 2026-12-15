@@ -517,7 +517,6 @@ job_handoff_open :: proc(r: ^Job_Run, def: Job_Def, go: bool, why := "") {
 			handoff_fail(&it, "could not start pi")
 			continue
 		}
-		s.agent_text_delivered = true // a job's text, not the user's (memory's human lessons skip it)
 		job_run_opened(r, session = s.id)
 		it.status = .Sending
 		it.session = s.id

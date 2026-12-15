@@ -145,7 +145,6 @@ tw_frames :: proc() {
 		}
 		switch m.kind {
 		case .State: // the replica reads the stream (tr_changes)
-		case .Case_Reject, .Case_Offer, .Case_Snapshot: tr_fail(tr_cur, "native-only Case frame on in-process link")
 		case .Unknown:
 			tr_write(tr, fmt.tprintf("! window unknown %s", text))
 		case .Result, .Finished:

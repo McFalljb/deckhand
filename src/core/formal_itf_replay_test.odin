@@ -3,9 +3,7 @@ package core
 // CI-bound Odin ITF trace-replay tests for:
 //   1. `tests/formal/traces/window_core_reconnect.itf.json` -> REAL `src/core/window_link.odin`
 //      (`core_attach_window_sock`, `core_detach_window`, `window_msg_subscribe`, `window_msg_facts`,
-//      `window_msg_case_admit`, `window_msg_parse`, `Window_Link.serial`, `atlas_fix_mount`,
-//      `link.following`, `window_link_finished`, `link_fix_offer`, `link_take_fix_offer`,
-//      `investigate_fix_forget`, `atlas_fix_native_current`).
+//      `window_msg_parse`, `Window_Link.serial`, `link.following`, `window_link_finished`).
 //   2. `tests/formal/traces/recoverable_undo.itf.json` -> REAL `src/core/ledger.odin` +
 //      `src/core/pending_proposals.odin` + `src/core/skills.odin` (3 real `customization`
 //      proposal -> ledger Undo groups driven through `apply_ledger_undo` across `Available ->
@@ -127,7 +125,6 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 		old_state:    State,
 		win:          cw.Sock_Transport,
 		has_win:      bool,
-		insights_tab: u64,
 	}
 	env := new(Win_Replay_Env, runtime.heap_allocator())
 	env.old_separate = core_separate
@@ -137,16 +134,6 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 		version = 1,
 		layout  = {left_width = LEFT_WIDTH_DEFAULT, right_width = RIGHT_WIDTH_DEFAULT},
 	}
-	// Home session with a visible native Insights tab so atlas_fix_native_current runs live on macOS.
-	env.insights_tab = 701
-	home_tabs := make([dynamic]Tab, 0, 1, runtime.heap_allocator())
-	append(&home_tabs, Tab{id = env.insights_tab, kind = Atlas_View_Tab{view = .Insights}})
-	open_sessions := make([dynamic]Open_Session, 0, 1, runtime.heap_allocator())
-	append(&open_sessions, Open_Session{id = 1, home = true, machine = 0, tabs = home_tabs, active_tab = env.insights_tab})
-	state.open_sessions = open_sessions
-	state.current_session = 1
-	state.home = 1
-	state.home_open = true
 
 	testing.cleanup(t, proc(p: rawptr) {
 		context.allocator = runtime.heap_allocator()
@@ -169,20 +156,12 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 	core_detach_window()
 	inbox_drain()
 
-	Recorded_Offer :: struct {
-		token:   u64,
-		case_id: string,
-		req:     Atlas_Fix_Request,
-	}
-	known_offers := make(map[u64]Recorded_Offer, 16)
-	defer delete(known_offers)
 	wire_finished := make(map[u64]Window_Msg, 16)
 	defer delete(wire_finished)
 
 	has_base_serial := false
 	base_serial: u64 = 0
 	prev_serial: u64 = 0
-	base_mount := sync.atomic_load(&atlas_fix_mount)
 	ui_armed := false
 	ui_armed_serial: u64 = 0
 	ui_armed_version: u64 = 0
@@ -193,10 +172,6 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 	hits_emit_fin := 0
 	hits_deliver_ok := 0
 	hits_drop_stale := 0
-	hits_reg_offer := 0
-	hits_admit_ok := 0
-	hits_refuse_spent := 0
-	hits_refuse_cross_epoch := 0
 	hits_arm_ui := 0
 	hits_state_bump := 0
 
@@ -210,14 +185,9 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 		ev := core_itf_str(cur, "lastEvent")
 		connected := core_itf_bool(cur, "connected")
 		trace_serial := u64(core_itf_bigint(cur, "serial"))
-		trace_mount := u64(core_itf_bigint(cur, "mount"))
-		trace_watch := core_itf_bigint(cur, "watch")
-		trace_capture := core_itf_bigint(cur, "capture")
 		trace_ver := u64(core_itf_bigint(cur, "stateVersion"))
-		last_tok := u64(core_itf_bigint(cur, "lastTokenId"))
 		cur_following := core_itf_set_objs(cur, "coreFollowing")
 		cur_inflight := core_itf_set_objs(cur, "inFlightFinished")
-		cur_offers := core_itf_set_objs(cur, "fixOffers")
 		cur_ui_obj, _ := cur["uiArmedPreview"].(json.Object)
 		cur_ui_active := core_itf_bool(cur_ui_obj, "active")
 
@@ -242,22 +212,16 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 			}
 			cw.sock_open(&env.win, fds[1])
 			env.has_win = true
-			// Drive real link_message subscribe + visible window.facts so production code sets
-			// l.subscribed, l.has_facts, l.facts.hidden, and l.case_watch.visible_serial.
 			win_send_text(&env.win, window_msg_subscribe())
 			facts := Window_Facts{hidden = false}
 			win_send_text(&env.win, window_msg_facts(&facts))
-			// Drain initial state.full / case.reject frames from window end.
+			// Drain initial state.full frames from window end.
 			for _ in 0 ..< 8 {
 				_, got, _ := win_recv_msg(&env.win)
 				if !got do break
 			}
 			l := window_link_for_test()
-			if !testing.expect(t, l != nil && l.subscribed && l.has_facts && !l.facts.hidden && l.case_watch.visible_serial == l.serial, "attach handshake failed") do return
-			l.case_watch.id = trace_watch
-			l.case_watch.capture = trace_capture
-			l.case_watch.insights_tab = env.insights_tab
-			l.case_watch.fix_revision = 1
+			if !testing.expect(t, l != nil && l.subscribed && l.has_facts && !l.facts.hidden, "attach handshake failed") do return
 			if !has_base_serial {
 				base_serial = l.serial - 1
 				has_base_serial = true
@@ -270,14 +234,11 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 			hits_attach += 1
 
 		case "disconnect":
-			mount_before := sync.atomic_load(&atlas_fix_mount)
 			core_detach_window()
 			if env.has_win {
 				cw.sock_destroy(&env.win)
 				env.has_win = false
 			}
-			mount_after := sync.atomic_load(&atlas_fix_mount)
-			testing.expectf(t, mount_after == mount_before + 1, "step %d: core_detach_window did not bump atlas_fix_mount (%d -> %d)", idx, mount_before, mount_after)
 			testing.expect(t, !window_attached() && window_link_for_test() == nil, "link still attached after core_detach_window")
 			clear(&wire_finished)
 			ui_armed = false
@@ -334,102 +295,6 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 			testing.expect_value(t, rerr, cw.Recv_Error.Empty)
 			hits_drop_stale += 1
 
-		case "register_fix_offer":
-			l := window_link_for_test()
-			if !testing.expect(t, l != nil, "register_fix_offer while detached") do return
-			cid := ""
-			for o in cur_offers {
-				if u64(core_itf_bigint(o, "tokenId")) == last_tok {
-					cid = core_itf_str(o, "caseId")
-					break
-				}
-			}
-			testing.expectf(t, last_tok > 0 && cid != "", "step %d: register_fix_offer missing token/caseId", idx)
-			req := Atlas_Fix_Request{
-				mount   = sync.atomic_load(&atlas_fix_mount),
-				serial  = l.serial,
-				watch   = l.case_watch.id,
-				capture = l.case_watch.capture,
-			}
-			p := new(Investigate_Fix_Offer, runtime.heap_allocator())
-			_ = virtual.arena_init_growing(&p.check.arena)
-			pa := virtual.arena_allocator(&p.check.arena)
-			p.token = last_tok
-			p.candidate.case_id = strings.clone(cid, pa)
-			p.check.fix = req
-			when ODIN_OS == .Darwin {
-				synth_rid := u64(50_000 + idx)
-				l.following[synth_rid] = true
-				got_tok := link_fix_offer(p, synth_rid)
-				delete_key(&l.following, synth_rid)
-				testing.expect_value(t, got_tok, last_tok)
-			} else {
-				if l.fix_offers == nil do l.fix_offers = make([dynamic]^Investigate_Fix_Offer, runtime.heap_allocator())
-				append(&l.fix_offers, p)
-			}
-			known_offers[last_tok] = Recorded_Offer{token = last_tok, case_id = cid, req = req}
-			hits_reg_offer += 1
-
-		case "admit_fix_ok":
-			l := window_link_for_test()
-			if !testing.expect(t, l != nil, "admit_fix_ok while detached") do return
-			rec, known := known_offers[last_tok]
-			if !testing.expectf(t, known, "step %d: admit_fix_ok unknown token %d", idx, last_tok) do return
-			cur_req := Atlas_Fix_Request{sync.atomic_load(&atlas_fix_mount), l.serial, l.case_watch.id, l.case_watch.capture}
-			when ODIN_OS == .Darwin {
-				p := link_take_fix_offer(rec.case_id, cur_req, last_tok)
-				if !testing.expectf(t, p != nil, "step %d: link_take_fix_offer failed for live token=%d", idx, last_tok) do return
-				investigate_fix_offer_free(p)
-			} else {
-				found_idx := -1
-				for p, fi in l.fix_offers {
-					if p.token == last_tok && p.candidate.case_id == rec.case_id && p.check.fix == cur_req {
-						found_idx = fi
-						break
-					}
-				}
-				if !testing.expectf(t, found_idx >= 0, "step %d: live offer token=%d not found in link.fix_offers", idx, last_tok) do return
-				p := l.fix_offers[found_idx]
-				unordered_remove(&l.fix_offers, found_idx)
-				investigate_fix_offer_free(p)
-			}
-			hits_admit_ok += 1
-
-		case "refuse_stale_admit":
-			l := window_link_for_test()
-			if !testing.expect(t, l != nil, "refuse_stale_admit while detached") do return
-			rec, known := known_offers[last_tok]
-			if !testing.expectf(t, known, "step %d: refuse_stale_admit unknown token %d", idx, last_tok) do return
-			cur_req := Atlas_Fix_Request{sync.atomic_load(&atlas_fix_mount), l.serial, l.case_watch.id, l.case_watch.capture}
-
-			expect_stale_admit :: proc(t: ^testing.T, win: ^cw.Sock_Transport, req_id, cid: string, watch, capture: i64, tok: u64, step_idx: int) {
-				win_send_text(win, window_msg_case_admit(req_id, cid, watch, capture, tok))
-				saw := false
-				for _ in 0 ..< 8 {
-					m, got, perr := win_recv_msg(win)
-					if !got do break
-					testing.expect_value(t, perr, "")
-					if m.kind == .Result && m.id == req_id {
-						testing.expectf(t, !m.result.ok && m.result.error == ATLAS_FIX_STALE,
-							"step %d (%s): expected ATLAS_FIX_STALE, got ok=%v err=%q", step_idx, req_id, m.result.ok, m.result.error)
-						saw = true
-					}
-				}
-				testing.expectf(t, saw, "step %d (%s): no case.admit reply received", step_idx, req_id)
-			}
-
-			expect_stale_admit(t, &env.win, "admit", rec.case_id, rec.req.watch, rec.req.capture, rec.token, idx)
-			if rec.req.mount != cur_req.mount || rec.req.serial != cur_req.serial {
-				// Cross-epoch post-disconnect offer: ALSO verify forged current (watch, capture) is rejected!
-				expect_stale_admit(t, &env.win, "admit-forged", rec.case_id, l.case_watch.id, l.case_watch.capture, rec.token, idx)
-				when ODIN_OS == .Darwin {
-					testing.expectf(t, !atlas_fix_native_current(rec.req), "step %d: cross-epoch req still passed atlas_fix_native_current", idx)
-				}
-				hits_refuse_cross_epoch += 1
-			} else {
-				hits_refuse_spent += 1
-			}
-
 		case "arm_ui_preview":
 			l := window_link_for_test()
 			if !testing.expect(t, l != nil, "arm_ui_preview while detached") do return
@@ -451,7 +316,6 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 		// Step-by-step real Window_Link agreement with Quint ITF trace
 		testing.expectf(t, window_attached() == connected, "step %d (%s): connected mismatch", idx, ev)
 		testing.expectf(t, state.version == trace_ver, "step %d (%s): state.version real=%d trace=%d", idx, ev, state.version, trace_ver)
-		testing.expectf(t, sync.atomic_load(&atlas_fix_mount) - base_mount == trace_mount - 1, "step %d (%s): atlas_fix_mount delta mismatch", idx, ev)
 		testing.expectf(t, ui_armed == cur_ui_active, "step %d (%s): ui_armed mismatch", idx, ev)
 		if ui_armed {
 			l := window_link_for_test()
@@ -461,16 +325,15 @@ formal_itf_replay_window_core_reconnect :: proc(t: ^testing.T) {
 			l := window_link_for_test()
 			testing.expectf(t, l.serial - base_serial == trace_serial, "step %d (%s): serial delta real=%d trace=%d", idx, ev, l.serial - base_serial, trace_serial)
 			testing.expectf(t, len(l.following) == len(cur_following), "step %d (%s): following len real=%d trace=%d", idx, ev, len(l.following), len(cur_following))
-			testing.expectf(t, len(l.fix_offers) == len(cur_offers), "step %d (%s): fix_offers len real=%d trace=%d", idx, ev, len(l.fix_offers), len(cur_offers))
 		} else {
-			testing.expect(t, len(cur_offers) == 0 && len(cur_following) == 0, "disconnected trace must have empty offers/following")
+			testing.expect(t, len(cur_following) == 0, "disconnected trace must have empty offers/following")
 		}
 		prev_st = cur
 	}
 
-	testing.expectf(t, hits_attach > 0 && hits_disconnect > 0 && hits_send_req > 0 && hits_emit_fin > 0 && hits_deliver_ok > 0 && hits_drop_stale > 0 && hits_reg_offer > 0 && hits_admit_ok > 0 && hits_refuse_spent > 0 && hits_refuse_cross_epoch > 0 && hits_arm_ui > 0 && hits_state_bump > 0,
-		"missing coverage in window_core_reconnect ITF replay: attach=%d disc=%d req=%d emit=%d ok=%d stale=%d reg=%d admit=%d spent=%d cross=%d arm=%d bump=%d",
-		hits_attach, hits_disconnect, hits_send_req, hits_emit_fin, hits_deliver_ok, hits_drop_stale, hits_reg_offer, hits_admit_ok, hits_refuse_spent, hits_refuse_cross_epoch, hits_arm_ui, hits_state_bump)
+	testing.expectf(t, hits_attach > 0 && hits_disconnect > 0 && hits_send_req > 0 && hits_emit_fin > 0 && hits_deliver_ok > 0 && hits_drop_stale > 0 && hits_arm_ui > 0 && hits_state_bump > 0,
+		"missing coverage in window_core_reconnect ITF replay: attach=%d disc=%d req=%d emit=%d ok=%d stale=%d arm=%d bump=%d",
+		hits_attach, hits_disconnect, hits_send_req, hits_emit_fin, hits_deliver_ok, hits_drop_stale, hits_arm_ui, hits_state_bump)
 }
 
 // ============================================================================
@@ -563,8 +426,6 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	Undo_Replay_Env :: struct {
 		prev_home:     string,
 		prev_home_dir: string,
-		prev_learns:   bool,
-		prev_paused:   bool,
 		prev_dial:     Safety_Dial,
 		prev_pending:  int,
 		notes:         string,
@@ -574,8 +435,6 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	env := new(Undo_Replay_Env, heap)
 	env.prev_home = home_root
 	env.prev_home_dir = state.settings.home_dir
-	env.prev_learns = state.settings.atlas_learns
-	env.prev_paused = state.settings.learning_paused
 	env.prev_dial = state.settings.dial_atlas_skills
 	env.prev_pending = state.atlas_pending
 	env.notes = fmt.aprintf("%s/notes", dir, allocator = heap)
@@ -597,8 +456,8 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	tk_env(t, "COPILOT_HOME", copilot_d)
 	home_root = dir
 	state.settings.home_dir = env.notes
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = false
+
+
 	state.settings.dial_atlas_skills = .Balanced
 	state.atlas_pending = 0
 
@@ -609,15 +468,14 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		ledger_sync_fail_hook = nil
 		formal_undo_fail_countdown = 0
 		pending_proposals_reset_cache_for_test()
-		atlas_cases_reset_for_test()
 		skills_snapshot_reset_for_test()
 		memory_sync_reset()
 		ledger_reset()
 		state.atlas_pending = e.prev_pending
 		home_root = e.prev_home
 		state.settings.home_dir = e.prev_home_dir
-		state.settings.atlas_learns = e.prev_learns
-		state.settings.learning_paused = e.prev_paused
+
+
 		state.settings.dial_atlas_skills = e.prev_dial
 		delete(e.notes)
 		delete(e.ddir)
@@ -627,7 +485,6 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 	memory_sync_reset()
 	ledger_reset(dir)
 	pending_proposals_reset_cache_for_test()
-	atlas_cases_reset_for_test()
 	skills_snapshot_reset_for_test()
 
 	// Unify onto 3 real customization proposal -> ledger Undo groups (`formal-undo-1..3`).
@@ -804,7 +661,6 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		case "crash":
 			ledger_reset(dir)
 			pending_proposals_reset_cache_for_test()
-			atlas_cases_reset_for_test()
 			skills_snapshot_reset_for_test()
 			for k in 1 ..= 3 {
 				ph, db, _, gok := undo_itf_group_state(cur, k)
@@ -817,7 +673,6 @@ formal_itf_replay_recoverable_undo :: proc(t: ^testing.T) {
 		case "restart_resume":
 			ledger_reset(dir)
 			pending_proposals_reset_cache_for_test()
-			atlas_cases_reset_for_test()
 			skills_snapshot_reset_for_test()
 			testing.expect_value(t, ledger_store_check(), "")
 			for k in 1 ..= 3 {

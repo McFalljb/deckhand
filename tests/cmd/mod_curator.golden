@@ -78,6 +78,6 @@ show mod_breaker
 
 # -- curator_report is retired: refuses cleanly without writing disk
 > {"type":"curator_report"}
-  [ui] {"ok":false,"error":"curator report was retired; use Loop v4 Fixes"}
+  [ui] {"ok":false,"error":"curator report was retired"}
 > {"type":"curator_report","apply_archival":true}
-  [ui] {"ok":false,"error":"curator report was retired; use Loop v4 Fixes"}
+  [ui] {"ok":false,"error":"curator report was retired"}

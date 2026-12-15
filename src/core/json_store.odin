@@ -14,7 +14,6 @@ package core
 
 import "base:runtime"
 import "core:crypto"
-import "core:crypto/hash"
 import "core:encoding/hex"
 import "core:encoding/json"
 import "core:fmt"
@@ -251,11 +250,11 @@ json_store_set_aside :: proc(path: string) -> string {
 	return ""
 }
 
-// The cached learning stores use the memory file guards, not the typed stores' recovery
+// The cached proposal stores use the memory file guards, not the typed stores' recovery
 // policy above. Missing or blank means empty; a bad file returns an error, never a move
 // or copy on the next write. Each store holds its own lock and clones its own payload.
 @(private = "package")
-Learning_Store_File :: struct {
+Proposal_Store_File :: struct {
 	path:       string,
 	exists:     bool,
 	mtime_sec:  i64,
@@ -264,22 +263,22 @@ Learning_Store_File :: struct {
 }
 
 @(private = "package")
-Learning_Store_Cache :: struct {
+Proposal_Store_Cache :: struct {
 	valid:      bool,
 	arena_init: bool,
 	arena:      virtual.Arena,
-	file:       Learning_Store_File,
+	file:       Proposal_Store_File,
 }
 
 @(private = "package")
-learning_store_stat :: proc(path: string) -> (file: Learning_Store_File, is_symlink: bool) {
+proposal_store_stat :: proc(path: string) -> (file: Proposal_Store_File, is_symlink: bool) {
 	file.path = path
 	file.exists, is_symlink, file.mtime_sec, file.mtime_nsec, file.size = file_stat_sig(path)
 	return
 }
 
 @(private = "package")
-learning_store_cache_reset :: proc(cache: ^Learning_Store_Cache, file: Learning_Store_File) -> runtime.Allocator {
+proposal_store_cache_reset :: proc(cache: ^Proposal_Store_Cache, file: Proposal_Store_File) -> runtime.Allocator {
 	if !cache.arena_init {
 		_ = virtual.arena_init_growing(&cache.arena)
 		cache.arena_init = true
@@ -293,25 +292,9 @@ learning_store_cache_reset :: proc(cache: ^Learning_Store_Cache, file: Learning_
 }
 
 @(private = "package")
-learning_store_digest :: proc(body: string) -> (digest: [32]u8) {
-	hash.hash_string_to_buffer(.SHA256, body, digest[:])
-	return
-}
-
-// Compare actual bytes, not only the cache stat: an external replacement
-// can have identical size and mtime. Zero denotes a missing file only.
-@(private = "package")
-learning_store_matches :: proc(path: string, digest: [32]u8) -> bool {
-	body, exists, err := memory_read_text_nofollow(path, context.temp_allocator)
-	if err != "" do return false
-	return exists ? body != "" && learning_store_digest(body) == digest : digest == {}
-}
-
-@(private = "package")
-learning_store_read :: proc(path: string, $name: string, max_bytes: int, digest: ^[32]u8 = nil) -> (root: json.Object, empty: bool, err: string) {
+proposal_store_read :: proc(path: string, $name: string, max_bytes: int) -> (root: json.Object, empty: bool, err: string) {
 	raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
 	if rerr != "" do return nil, false, rerr
-	if digest != nil do digest^ = exists ? learning_store_digest(raw) : [32]u8{}
 	if !exists || strings.trim_space(raw) == "" do return nil, true, ""
 	if len(raw) > max_bytes do return nil, false, name + " exceeds max size"
 	v, perr := jg.parse_string(raw, .JSON, false, context.temp_allocator)
@@ -323,7 +306,7 @@ learning_store_read :: proc(path: string, $name: string, max_bytes: int, digest:
 }
 
 @(private = "package")
-learning_store_write :: proc(cache: ^Learning_Store_Cache, real_dir, path, body: string) -> (ok: bool, err: string) {
+proposal_store_write :: proc(cache: ^Proposal_Store_Cache, real_dir, path, body: string) -> (ok: bool, err: string) {
 	dest := fmt.tprintf("%s/%s", real_dir, filepath.base(path))
 	ok, err = memory_write_atomic(real_dir, dest, body)
 	if !ok do cache.valid = false

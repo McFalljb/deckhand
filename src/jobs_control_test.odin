@@ -513,7 +513,6 @@ jobs_control_as_atlas :: proc(t: ^testing.T) {
 	os.set_env("DECKHAND_DATA_DIR", ddir)
 	core.memory_sync_reset()
 	core.ledger_reset(ddir)
-	state.settings.atlas_learns = true
 	state.settings.dial_atlas_memory = .Balanced
 	r = core.run_command(core.Memory_Write{op = "add", text = "Nightly sweep checks the release notes"}, JC)
 	testing.expectf(t, r.ok, "memory_write as Atlas: %q", r.error)

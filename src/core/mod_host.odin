@@ -2041,7 +2041,7 @@ Mod_Circuit_Status :: struct {
 	undo_rate:           f64,
 }
 
-// Mirrors review_check_circuit_breaker for mods: inspects agent-authored .Mod ledger changes
+// Inspects agent-authored .Mod ledger changes
 // since max(now - 7d, mods_resumed_ts). If total >= 5 and undo_rate > 0.30, auto-pauses mods,
 // stops running mod hosts, revokes mod tokens, and emits a bell warning notice.
 mod_check_circuit_breaker :: proc(apply_pause := true, now_ts: i64 = 0) -> (st: Mod_Circuit_Status) {

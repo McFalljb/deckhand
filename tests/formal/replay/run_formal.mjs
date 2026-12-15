@@ -111,13 +111,6 @@ const QUINT_MUTANTS = [
   },
   {
     spec: 'window_core_reconnect',
-    name: 'window_keep_fix_offers_across_disconnect',
-    find: '      fixOffers: Set(),\n      uiArmedPreview: disarmedUi,\n      lastEvent: "disconnect",',
-    replace: '      fixOffers: st.fixOffers,\n      uiArmedPreview: disarmedUi,\n      lastEvent: "disconnect",',
-    seed: '0x21',
-  },
-  {
-    spec: 'window_core_reconnect',
     name: 'window_accept_stale_epoch_finished',
     find: '    val matchesCurrent = fin.epoch == st.serial and fin.in(st.winPending)',
     replace: '    val matchesCurrent = true',

@@ -1133,160 +1133,6 @@ memory_locate_entry :: proc(mem_dir, id: string, projected: map[string]string = 
 	return {}, ""
 }
 
-// Looks up an existing memory entry's current CAS version, target ("user", "memory", "recall"), and locked state.
-@(private = "package")
-memory_lookup_entry_version :: proc(id: string) -> (version: int, target: string, locked: bool, found: bool, err: string) {
-	if !memory_id_ok(id) do return 0, "", false, false, "invalid memory id"
-	raw_dir := memory_store_dir()
-	if raw_dir == "" do return 0, "", false, false, "notes root is not configured"
-	mem_dir, derr := memory_ensure_dir_nofollow(raw_dir)
-	if derr != "" do return 0, "", false, false, derr
-
-	sync.lock(&memory_write_mu)
-	defer sync.unlock(&memory_write_mu)
-
-	loc, lerr := memory_locate_entry(mem_dir, id)
-	if lerr != "" do return 0, "", false, false, lerr
-	if !loc.found do return 0, "", false, false, ""
-	return loc.entry.version, loc.target, loc.entry.locked, true, ""
-}
-
-@(private = "package")
-Memory_Snap_Entry :: struct {
-	target:  string, // "user" | "memory"
-	line_ix: int,
-	text:    string,
-	locked:  bool,
-}
-
-@(private = "package")
-Memory_Loaded_Snapshot :: struct {
-	valid:        bool,
-	user_chars:   int,
-	user_lines:   [dynamic]string,
-	user_entries: map[string]Memory_Snap_Entry,
-	mem_chars:    int,
-	mem_lines:    [dynamic]string,
-	mem_entries:  map[string]Memory_Snap_Entry,
-}
-
-// Acquires memory_write_mu ONCE per proposal_list call, validates memory/ with nofollow
-// (without creating missing directories), and snapshots USER.md and MEMORY.md into memory.
-@(private = "package")
-memory_loaded_snapshot_read :: proc(allocator := context.temp_allocator) -> (snap: Memory_Loaded_Snapshot) {
-	raw_dir := memory_store_dir()
-	if raw_dir == "" do return
-	if memory_is_symlink_path(raw_dir) do return
-
-	sync.lock(&memory_write_mu)
-	defer sync.unlock(&memory_write_mu)
-
-	snap.user_lines = make([dynamic]string, allocator)
-	snap.user_entries = make(map[string]Memory_Snap_Entry, 16, allocator)
-	snap.mem_lines = make([dynamic]string, allocator)
-	snap.mem_entries = make(map[string]Memory_Snap_Entry, 32, allocator)
-
-	if !os.exists(raw_dir) {
-		snap.valid = true
-		return
-	}
-
-	real_dir, derr := memory_ensure_dir_nofollow(raw_dir)
-	if derr != "" do return
-
-	load_one :: proc(
-		path, target: string,
-		chars: ^int,
-		lines: ^[dynamic]string,
-		entries: ^map[string]Memory_Snap_Entry,
-		allocator: runtime.Allocator,
-	) -> bool {
-		raw, exists, rerr := memory_read_text_nofollow(path, context.temp_allocator)
-		if rerr != "" do return false
-		if !exists || raw == "" do return true
-		chars^ = memory_budget_runes(raw, memory_ref_overhead_for_target(target))
-		split := memory_split_lines_keep(raw)
-		for l, idx in split {
-			cl := strings.clone(l, allocator)
-			append(lines, cl)
-			if e, ok := memory_parse_entry_line(cl, MEMORY_REFS_MAX_LOADED); ok && e.id != "" {
-				entries[strings.clone(e.id, allocator)] = Memory_Snap_Entry{
-					target  = target,
-					line_ix = idx,
-					text    = strings.clone(e.text, allocator),
-					locked  = e.locked,
-				}
-			}
-		}
-		return true
-	}
-
-	if !load_one(fmt.tprintf("%s/USER.md", real_dir), "user", &snap.user_chars, &snap.user_lines, &snap.user_entries, allocator) do return
-	if !load_one(fmt.tprintf("%s/MEMORY.md", real_dir), "memory", &snap.mem_chars, &snap.mem_lines, &snap.mem_entries, allocator) do return
-	snap.valid = true
-	return
-}
-
-// Pure in-memory projection against a Memory_Loaded_Snapshot (zero locks, zero disk I/O).
-@(private = "package")
-memory_preview_loaded_from_snapshot :: proc(
-	snap: ^Memory_Loaded_Snapshot,
-	target, mem_kind, text, proj_tag, supersedes_id: string,
-	allocator := context.temp_allocator,
-) -> (
-	cur_chars, next_chars, cap_chars: int,
-	old_text, old_target: string,
-	old_found, old_locked: bool,
-) {
-	cap_chars = memory_cap_for_target(target)
-	if snap == nil || !snap.valid || cap_chars <= 0 do return
-
-	k := "fact"
-	if vk, vok := memory_valid_kind(mem_kind); vok {
-		k = vk
-	}
-	clean_text := strings.trim_space(text)
-
-	old_line_ix := -1
-	if supersedes_id != "" && memory_id_ok(supersedes_id) {
-		if se, ok := snap.user_entries[supersedes_id]; ok {
-			old_found = true
-			old_locked = se.locked
-			old_text = strings.clone(se.text, allocator)
-			old_target = "user"
-			if target == "user" do old_line_ix = se.line_ix
-		} else if se2, ok2 := snap.mem_entries[supersedes_id]; ok2 {
-			old_found = true
-			old_locked = se2.locked
-			old_text = strings.clone(se2.text, allocator)
-			old_target = "memory"
-			if target == "memory" do old_line_ix = se2.line_ix
-		}
-	}
-
-	lines: []string
-	if target == "user" {
-		cur_chars = snap.user_chars
-		lines = snap.user_lines[:]
-	} else {
-		cur_chars = snap.mem_chars
-		lines = snap.mem_lines[:]
-	}
-
-	preview_entry := Memory_Entry{
-		id      = "mem_00000000",
-		kind    = k,
-		version = 1,
-		source  = "job",
-		project = proj_tag,
-		text    = clean_text,
-	}
-	line := memory_format_entry(preview_entry)
-	next := memory_join_with_edit(lines, old_line_ix, line)
-	next_chars = memory_budget_runes(next, memory_ref_overhead_for_target(target))
-	return
-}
-
 @(private = "package")
 memory_who_label :: proc(caller: Caller) -> string {
 	if memory_is_local_user(caller) do return "user"
@@ -1461,11 +1307,7 @@ memory_writes_committed :: proc() {
 
 // ---- command handlers ----
 
-// trigger_kind / trigger_key: package-internal only (never on the public Memory_Write command,
-// so agents cannot self-grant error-time delivery). Used by the approved triggered_lesson path to
-// write the canonical `trigger:<kind>=<key>` header token on a new Recall entry; validated with
-// memory_trigger_valid and refused (fail closed) when invalid or not a Recall add.
-memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no_overflow_reroute := false, allow_atlas_auto := false, trigger_kind := "", trigger_key := "") -> (Result, bool) {
+memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
@@ -1473,19 +1315,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	case:
 		return fail("op must be add, update, supersede, or archive"), false
 	}
-	trig_kind, trig_key := "", strings.trim_space(trigger_key)
-	if strings.trim_space(trigger_kind) != "" || trig_key != "" {
-		canon, kok := memory_normalize_trigger_kind(trigger_kind)
-		if !kok || !memory_trigger_valid(canon, trig_key) do return fail("invalid trigger metadata"), false
-		if op != "add" do return fail("trigger metadata is only allowed when adding a Recall entry"), false
-		trig_kind = canon
-	}
-
-	// Master switch & emergency pause: refuse non-user writes when off or paused.
-	if !is_local && !atlas_learning_active() {
-		return fail("Atlas learning is off or paused"), false
-	}
-
 	// Resolve memory store directory under notes root.
 	raw_dir := memory_store_dir()
 	if raw_dir == "" do return fail("notes root is not configured"), false
@@ -1496,7 +1325,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	default_src := is_local ? "user" : "agent"
 	src, src_ok := memory_normalize_source(c.source, default_src)
 	if !src_ok {
-		return fail("source must be user, user_approved, agent, atlas_auto, tool_output, web, job, or pasted"), false
+		return fail("source must be user, user_approved, agent, tool_output, web, job, or pasted"), false
 	}
 	if !is_local && (src == "user" || src == "user_approved") {
 		return fail(fmt.tprintf("non-local callers cannot set source=%s", src)), false
@@ -1515,12 +1344,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	}
 
 	if src == "atlas_auto" {
-		if !allow_atlas_auto {
-			return fail("source=atlas_auto is restricted to internal Atlas review"), false
-		}
-		if tier_req != "recall" || (target_req != "" && target_req != "recall") {
-			return fail("source=atlas_auto is strictly restricted to tier=recall"), false
-		}
+		return fail("source=atlas_auto was retired"), false
 	}
 
 	kind_req := ""
@@ -1562,7 +1386,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		}
 	}
 
-	who := ledger_who != "" ? ledger_who : memory_who_label(caller)
+	who := memory_who_label(caller)
 	why := strings.trim_space(c.why)
 	if why == "" do why = fmt.tprintf("memory_write %s", op)
 	dial := safety_dial_of(.Atlas_Memory)
@@ -1587,7 +1411,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		}
 	}
 
-	batch := Memory_File_Batch{mem_dir = mem_dir, caller = caller, seed_empty_baseline = (src == "atlas_auto")}
+	batch := Memory_File_Batch{mem_dir = mem_dir, caller = caller}
 
 	switch op {
 	case "add":
@@ -1627,11 +1451,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 			refs    = parsed_refs,
 			text    = clean_text,
 		}
-		if trig_kind != "" {
-			if target != "recall" do return fail("triggered entries are Recall-only"), false
-			new_entry.trigger_kind = trig_kind
-			new_entry.trigger_key = trig_key
-		}
 		line := memory_format_entry(new_entry)
 
 		abs_path, rel, tier := memory_target_path(mem_dir, target, kind)
@@ -1642,7 +1461,7 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		next := memory_join_with_edit(batch.files[ix].lines[:], -1, line)
 
 		// Hard cap enforcement on Loaded tier (refs:... excluded up to ref_ovh):
-		// refuse when no_overflow_reroute is set, else auto-route overflow to Recall.
+		// auto-route overflow to Recall.
 		if cap_chars > 0 {
 			check_next := next
 			if len(parsed_refs) > MEMORY_REFS_MAX_LOADED {
@@ -1652,9 +1471,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 				check_next = memory_join_with_edit(batch.files[ix].lines[:], -1, memory_format_entry(chk))
 			}
 			if memory_budget_runes(check_next, ref_ovh) > cap_chars {
-				if no_overflow_reroute {
-					return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); archive or supersede an existing entry, or approve with target=recall", rel, cap_chars)), false
-				}
 				orig_rel := rel
 				target = "recall"
 				abs_path, rel, tier = memory_target_path(mem_dir, "recall", kind)
@@ -1678,9 +1494,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	case "update":
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
-		if src == "atlas_auto" && loc.tier != "recall" {
-			return fail("source=atlas_auto is strictly restricted to tier=recall"), false
-		}
 		if !is_local && loc.tier == "loaded" && dial == .Strict {
 			return fail("strict mode requires user approval for loaded memory"), false
 		}
@@ -1739,9 +1552,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 	case "supersede":
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
-		if src == "atlas_auto" && loc.tier != "recall" {
-			return fail("source=atlas_auto is strictly restricted to tier=recall"), false
-		}
 
 		target := target_req != "" ? target_req : loc.target
 		kind := kind_req != "" ? kind_req : loc.entry.kind
@@ -1808,9 +1618,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 				cand_next = memory_join_with_edit(batch.files[cand_ix].lines[:], -1, check_line)
 			}
 			if memory_budget_runes(cand_next, ref_ovh) > cap_chars {
-				if no_overflow_reroute {
-					return fail(fmt.tprintf("refused: loaded file capacity exceeded (%s cap %d chars); shorten the entry or approve with target=recall", dest_rel, cap_chars)), false
-				}
 				orig_rel := dest_rel
 				target = "recall"
 				dest_abs, dest_rel, dest_tier = memory_target_path(mem_dir, "recall", kind)
@@ -1867,9 +1674,6 @@ memory_write_apply :: proc(c: Memory_Write, caller: Caller, ledger_who := "", no
 		}
 		loc, lerr := memory_locate_for_cas(mem_dir, id_req, c.version, is_local)
 		if lerr != "" do return fail(lerr), false
-		if src == "atlas_auto" && loc.tier != "recall" {
-			return fail("source=atlas_auto is strictly restricted to tier=recall"), false
-		}
 		if !is_local && loc.tier == "loaded" && dial == .Strict {
 			return fail("strict mode requires user approval for loaded memory"), false
 		}
@@ -2320,11 +2124,8 @@ memory_loaded_has_codex_skills :: proc(caller: Caller, harness := "") -> bool {
 
 @(private = "package")
 memory_loaded_has_context :: proc(caller: Caller, harness := "") -> bool {
-	// Managed global/per-harness instructions and Codex skill catalog are user customization and
-	// are delivered independently of atlas_learning_active() (atlas_learns / learning_paused / circuit breaker).
 	if memory_loaded_has_instructions(caller, harness) do return true
 	if memory_loaded_has_codex_skills(caller, harness) do return true
-	if !atlas_learning_active() do return false
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {
 		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok && strings.trim_space(u) != "" do return true
@@ -2429,16 +2230,13 @@ memory_cut_loaded_by_budget :: proc(s: string, cap_runes: int, max_ref_overhead 
 }
 
 memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) {
-	enabled := atlas_learning_active()
 	caller_scope := scope_resolve_caller(caller, c.project_id, c.harness, c.model)
 
 	// User-managed instructions are always populated (and redacted via memory_redact) whenever
-	// effective managed instructions exist for the harness, even when Atlas learning is off or paused.
+	// effective managed instructions exist for the harness.
 	inst_raw, inst_ctx, inst_trunc := rule_load_managed_instructions(caller_scope.harness)
 	inst_avail := inst_ctx != ""
 
-	// Active matching Codex skills catalog (or Antigravity project-scoped skills catalog) is also
-	// user customization, populated independent of atlas_learning_active().
 	skills_cat := ""
 	if caller_scope.harness == "codex" {
 		skills_cat = skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator)
@@ -2452,22 +2250,20 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	sessions: [dynamic]Memory_Recent_Session
 	ctx := ""
 	total_chars := 0
-	if enabled {
-		mem_dir := memory_store_dir()
-		if mem_dir != "" {
-			if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
-				filtered_u := memory_filter_loaded_md(u, caller_scope)
-				user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP, MEMORY_USER_REF_OVERHEAD_MAX)
-			}
-			if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
-				filtered_m := memory_filter_loaded_md(m, caller_scope)
-				memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP, MEMORY_MEMORY_REF_OVERHEAD_MAX)
-			}
+	mem_dir := memory_store_dir()
+	if mem_dir != "" {
+		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
+			filtered_u := memory_filter_loaded_md(u, caller_scope)
+			user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP, MEMORY_USER_REF_OVERHEAD_MAX)
 		}
-		sessions = memory_collect_recent_sessions(caller, c.project_id)
-		ctx = memory_build_loaded_context(user_md, memory_md, sessions[:])
-		total_chars = memory_budget_runes(user_md, MEMORY_USER_REF_OVERHEAD_MAX) + memory_budget_runes(memory_md, MEMORY_MEMORY_REF_OVERHEAD_MAX)
+		if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
+			filtered_m := memory_filter_loaded_md(m, caller_scope)
+			memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP, MEMORY_MEMORY_REF_OVERHEAD_MAX)
+		}
 	}
+	sessions = memory_collect_recent_sessions(caller, c.project_id)
+	ctx = memory_build_loaded_context(user_md, memory_md, sessions[:])
+	total_chars = memory_budget_runes(user_md, MEMORY_USER_REF_OVERHEAD_MAX) + memory_budget_runes(memory_md, MEMORY_MEMORY_REF_OVERHEAD_MAX)
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
@@ -2487,7 +2283,7 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 		strings.write_string(&b, `,"date":`); json_quote(&b, s.date)
 		strings.write_byte(&b, '}')
 	}
-	fmt.sbprintf(&b, `],"total_chars":%d,"enabled":%s,"context":`, total_chars, enabled ? "true" : "false")
+	fmt.sbprintf(&b, `],"total_chars":%d,"enabled":true,"context":`, total_chars)
 	json_quote(&b, ctx)
 	strings.write_string(&b, `,"instructions":`); json_quote(&b, inst_raw)
 	strings.write_string(&b, `,"instructions_context":`); json_quote(&b, inst_ctx)

@@ -3,8 +3,7 @@
  *
  * Reads the real production Odin files under `src/core/` and extracts/verifies:
  *   - Constants (`MACHINE_NO_MAX`, `MACHINE_ID_SHIFT`, `MACHINE_ID_MASK`,
- *     `TOOL_CALL_FACT_VER`, `LOOP_MERGE_LINES_MAX`, `LOOP_MERGE_PROBE_TTL`,
- *     `POLICY_CHECK_MIN_SESSIONS`)
+ *     `TOOL_CALL_FACT_VER`)
  *   - Enum definitions & exact discriminants (`Caller_Kind`, `Command_Who`,
  *     `Safety_Dial`, and all 7 `Tool_Fact_*` enums)
  *   - Exact bit-packing shifts, masks, and total bit width (`tool_call_facts_pack`
@@ -12,8 +11,8 @@
  *   - Exact `WEB_USER_HERE_OK` and `WEB_REFUSED` command lists (cross-checked
  *     against `COMMAND_SPECS` in `src/core/command_table.odin`)
  *   - Exact production guard expressions in `machine_mirror.odin`, `tool_calls.odin`,
- *     `loop_challenger.odin`, `loop_phone_merge.odin`, `commands.odin`,
- *     `memory_index.odin`, `safety_dial.odin`, `scope.odin`, and `policy_check.odin`
+ *     `commands.odin`, `command_schema.odin`, `memory_index.odin`,
+ *     `safety_dial.odin`, and `scope.odin`
  *
  * Every Z3 formula consumes the extracted values directly so any production
  * constant, bit-shift, allowlist, or guard drift fails CI immediately.
@@ -172,12 +171,10 @@ export function extractBitPackingBindings(overrides = {}) {
   const machinesPath = 'src/core/machines.odin';
   const mirrorPath = 'src/core/machine_mirror.odin';
   const toolCallsPath = 'src/core/tool_calls.odin';
-  const challengerPath = 'src/core/loop_challenger.odin';
 
   const machinesSrc = readSource(machinesPath, overrides);
   const mirrorSrc = readSource(mirrorPath, overrides);
   const toolCallsSrc = readSource(toolCallsPath, overrides);
-  const challengerSrc = readSource(challengerPath, overrides);
 
   const machineNoMax = parseSimpleIntExpr(
     machinesPath,
@@ -303,19 +300,6 @@ export function extractBitPackingBindings(overrides = {}) {
     'case .Missing_Runtime_Prerequisite, .Python_Import_Error: return f.outcome == .Runtime_Failure',
   ]);
 
-  // Verify challenger_class core guards
-  requireSnippets(challengerPath, challengerSrc, [
-    'if f.provenance != .Trusted_Tool_Event && f.provenance != .Guard_Event && f.provenance != .Validator_Event do return ""',
-    'if f.coverage == .Missing_Result do return ""',
-    'case .User_Cancel, .Dev_Failure: return ""',
-    'case .Policy_Denial: return "policy_denial"',
-    'case .Validation_Refusal: return "validation_refusal"',
-    'case .Runtime_Failure: return "runtime_failure"',
-    'case .Batch_Write_Read: return "batch_write_read"',
-    'case .Repeated_Foreground_Poll: return "repeated_foreground_poll"',
-    'return f.outcome == .Success ? "clean" : ""',
-  ]);
-
   return {
     machineNoMax,
     machineIdShift,
@@ -335,18 +319,12 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
   const commandsPath = 'src/core/commands.odin';
   const cmdTablePath = 'src/core/command_table.odin';
   const memIndexPath = 'src/core/memory_index.odin';
-  const mergePath = 'src/core/loop_phone_merge.odin';
-  const findingsPath = 'src/core/loop_findings.odin';
-  const policyPath = 'src/core/policy_check.odin';
   const dialPath = 'src/core/safety_dial.odin';
   const scopePath = 'src/core/scope.odin';
 
   const commandsSrc = readSource(commandsPath, overrides);
   const cmdTableSrc = readSource(cmdTablePath, overrides);
   const memIndexSrc = readSource(memIndexPath, overrides);
-  const mergeSrc = readSource(mergePath, overrides);
-  const findingsSrc = readSource(findingsPath, overrides);
-  const policySrc = readSource(policyPath, overrides);
   const dialSrc = readSource(dialPath, overrides);
   const scopeSrc = readSource(scopePath, overrides);
 
@@ -389,29 +367,6 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
     }
   }
 
-  // Extract numeric constants from production files
-  const loopMergeLinesMax = Number(
-    parseSimpleIntExpr(
-      findingsPath,
-      'LOOP_MERGE_LINES_MAX',
-      extractConstExpr(findingsPath, findingsSrc, 'LOOP_MERGE_LINES_MAX'),
-    ),
-  );
-  const loopMergeProbeTtl = Number(
-    parseSimpleIntExpr(
-      mergePath,
-      'LOOP_MERGE_PROBE_TTL',
-      extractConstExpr(mergePath, mergeSrc, 'LOOP_MERGE_PROBE_TTL'),
-    ),
-  );
-  const policyCheckMinSessions = Number(
-    parseSimpleIntExpr(
-      policyPath,
-      'POLICY_CHECK_MIN_SESSIONS',
-      extractConstExpr(policyPath, policySrc, 'POLICY_CHECK_MIN_SESSIONS'),
-    ),
-  );
-
   // Verify exact guard expressions in production files
   requireSnippets(commandsPath, commandsSrc, [
     'caller_from_hub :: proc(c: Caller) -> bool {return c.hub || window_link_hub()}',
@@ -422,7 +377,7 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
     'if caller.kind == .None do return false',
     'if spec.who == .User_Here && caller_from_hub(caller) do return false',
     'if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false',
-    'if afp, is_afp := cmd.(Atlas_Fix_Session_Preview); is_afp && afp.isolate {',
+    'if c, ok := cmd.(Atlas_Fix_Session_Preview); ok && c.isolate do return memory_is_local_user(caller)',
     'return memory_is_local_user(caller)',
   ]);
 
@@ -437,22 +392,12 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
     'if caller.kind == .UI && !caller_from_hub(caller) && !caller_from_web(caller) do return true',
   ]);
 
-  requireSnippets(mergePath, mergeSrc, [
+  const schemaPath = 'src/core/command_schema.odin';
+  requireSnippets(schemaPath, readSource(schemaPath, overrides), [
     'return caller.kind == .UI && caller.tab_id == 0 && caller.job_run == 0 && caller.mod_id == "" && !caller.claude',
-    'if now <= 0 || live.fetched_at <= 0 || live.fetched_at > now || now - live.fetched_at > LOOP_MERGE_PROBE_TTL {',
-    'if live.additions > LOOP_MERGE_LINES_MAX || live.deletions > LOOP_MERGE_LINES_MAX || live.additions > LOOP_MERGE_LINES_MAX - live.deletions {',
-    'if !live.files_complete || live.rename_incomplete || live.diff_incomplete {',
-    'if live.checks_incomplete || live.ci_state != "success" || live.ci_sha != live.head_sha {',
-    'if live.review_decision != "approve" || live.review_sha != live.head_sha || !live.reviewer_distinct {',
-    'if !loop_merge_token_ok(pv.merge_token) || pv.token_spent {',
-    'if pv.issued_at <= 0 || pv.expires_at <= pv.issued_at || now < pv.issued_at || now > pv.expires_at {',
-    'if pv.base_ref != live.base_ref || pv.base_sha != live.base_sha {',
-    'if pv.head_sha != live.head_sha {',
-    'if !loop_hex_lower_ok(pv.files_hash, 64) || pv.files_hash != cur_manifest {',
   ]);
 
   requireSnippets(dialPath, dialSrc, [
-    'return state.settings.atlas_learns && !state.settings.learning_paused',
     'return state.settings.mods_enabled && !state.settings.mods_paused',
     'if !c.paused && caller.kind != .Internal && (caller_from_hub(caller) || caller_from_web(caller)) {',
   ]);
@@ -468,9 +413,6 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
     webUserHereOk,
     webRefused,
     webRefusedWho: Object.fromEntries(webRefused.map((c) => [c, cmdWhoMap.get(c)])),
-    loopMergeLinesMax,
-    loopMergeProbeTtl,
-    policyCheckMinSessions,
   };
 }
 
@@ -539,25 +481,7 @@ export async function runOdinBindingRedFirstTests({
     checks += 1;
   }
 
-  // 4. Drop `pv.base_sha != live.base_sha` in loop_phone_merge.odin:
-  //    source binding MUST fail RED immediately!
-  {
-    const orig = readSource('src/core/loop_phone_merge.odin');
-    const mutated = orig.replace('pv.base_ref != live.base_ref || pv.base_sha != live.base_sha', 'pv.base_ref != live.base_ref');
-    if (mutated === orig) throw new Error('Red-first test setup error: pv.base_sha guard not mutated');
-    let threw = false;
-    try {
-      extractAuthorityAndMergeBindings({ 'src/core/loop_phone_merge.odin': mutated });
-    } catch (err) {
-      if (String(err.message).includes('pv.base_sha != live.base_sha')) threw = true;
-    }
-    if (!threw) {
-      throw new Error('RED-FIRST FAILURE: dropping pv.base_sha guard did NOT fail binding!');
-    }
-    checks += 1;
-  }
-
-  // 5. Mutate WEB_USER_HERE_OK in commands.odin to include a non-User_Here command:
+  // 4. Mutate WEB_USER_HERE_OK in commands.odin to include a non-User_Here command:
   //    source binding MUST fail RED immediately!
   {
     const orig = readSource('src/core/commands.odin');

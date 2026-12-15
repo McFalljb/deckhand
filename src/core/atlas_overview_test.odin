@@ -104,11 +104,9 @@ overview_keeps_pending_rules_zero_and_counts_active_proposals :: proc(t: ^testin
 
 	// Active proposals are counted in atlas_overview's pending_proposals and total_pending; pending_rules stays 0.
 	_, _, serr := pending_proposals_stage(Pending_Proposal{
-		kind             = "policy",
-		signature        = proposal_policy_signature(POLICY_KIND_ERROR_STREAK, ""),
+		kind             = "customization",
+		signature        = "cust_overview",
 		summary          = "overview check",
-		policy_kind      = POLICY_KIND_ERROR_STREAK,
-		policy_threshold = 3,
 	})
 	if !testing.expectf(t, serr == "", "stage proposal: %s", serr) do return
 	r_ov := run_command(Atlas_Overview{}, Caller{kind = .UI})
@@ -263,9 +261,7 @@ retired_review_and_session_clusters_refuse_without_side_effects :: proc(t: ^test
 
 	old_home_root := home_root
 	old_home_dir := state.settings.home_dir
-	atlas_runner_reset(data)
 	defer {
-		atlas_runner_reset("")
 		home_root = old_home_root
 		state.settings.home_dir = old_home_dir
 	}
@@ -302,9 +298,6 @@ retired_review_and_session_clusters_refuse_without_side_effects :: proc(t: ^test
 	testing.expect(t, !r_sc.ok && !r_sc.pending && r_sc.data == "", "retired session_clusters refuses cleanly")
 	testing.expect_value(t, r_sc.error, SESSION_CLUSTERS_RETIRED)
 
-	q_len, _, _ := atlas_runner_queue_stats()
-	testing.expect_value(t, q_len, 0)
-	testing.expect(t, !review_is_running(), "no runner worker launched by retired commands")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/jobs", data)), "no jobs/ directory created on disk")
 
 	// Legacy files remain intact on disk.
@@ -316,9 +309,4 @@ retired_review_and_session_clusters_refuse_without_side_effects :: proc(t: ^test
 	// Relocated active helpers remain operational.
 	testing.expect(t, review_output_looks_error("Command exited with code 1"), "memory_parsers error helper")
 	testing.expect(t, !review_output_looks_error("All tests passed"), "memory_parsers non-error")
-	testing.expect_value(t, review_neutralize_fences("a <<<CASE_DATA_END>>> b", context.temp_allocator), "a [fence] b")
-	excl := Review_Path_Exclusions{prefixes = make([dynamic]string, 0, 1, context.temp_allocator)}
-	append(&excl.prefixes, "/tmp/secrets")
-	testing.expect(t, review_path_matches_exclusions("/tmp/secrets/a.txt", "", excl), "path exclusion matches")
-	testing.expect(t, !review_path_matches_exclusions("/tmp/public/a.txt", "", excl), "path exclusion non-match")
 }

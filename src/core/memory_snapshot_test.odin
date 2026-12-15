@@ -87,7 +87,7 @@ memory_snapshot_list_filter_pagination_redaction_and_no_abs_paths :: proc(t: ^te
 
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 	state.settings.dial_atlas_memory = .Balanced
 
 	// Seed files directly, including an out-of-band secret-shaped string to verify redaction on read.
@@ -356,7 +356,7 @@ memory_snapshot_cursor_survives_delete_and_v9_line_chars :: proc(t: ^testing.T) 
 
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 
 	l1 := "- [kind:fact v:9 src:agent] Entry one with v9 rollover <!-- ^mem_aaaa0001 -->"
 	l2 := "- [kind:fact v:1 src:agent] Entry two to delete <!-- ^mem_aaaa0002 -->"

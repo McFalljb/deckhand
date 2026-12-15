@@ -355,3 +355,15 @@ git_toplevel :: proc(path: string) -> string {
 	if !ok do return ""
 	return strings.trim_space(out)
 }
+
+@(private = "package")
+review_kill_tree :: proc(pid: posix.pid_t, sig: posix.Signal) {
+	if pid <= 0 do return
+	tree := make([dynamic]posix.pid_t, 0, 16, context.temp_allocator)
+	proc_tree(pid, &tree)
+	posix.kill(-pid, sig)
+	for k in tree {
+		posix.kill(k, sig)
+		posix.kill(-k, sig)
+	}
+}

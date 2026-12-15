@@ -239,12 +239,6 @@ lt_expect_baks :: proc(t: ^testing.T, dir: string, entries: []Ledger_Entry, loc 
 }
 
 @(private = "file")
-lt_policy_set :: proc(t: ^testing.T, id: string, threshold := 3, why := "", loc := #caller_location) {
-	_, err := policy_set_internal(id, POLICY_KIND_ERROR_STREAK, true, threshold, 3, "", "pi", "", why, "user")
-	testing.expect(t, err == "", err, loc = loc)
-}
-
-@(private = "file")
 lt_skill_md :: proc(name, status: string, ver := 1, extra := "") -> string {
 	return fmt.tprintf("---\nname: %s\ndescription: test\nversion: %d\nstatus: %s\ncreated_by: user\n%s---\n\n# Test\n", name, ver, status, extra)
 }
@@ -631,7 +625,7 @@ ledger_record_batch_atomicity_and_compat :: proc(t: ^testing.T) {
 
 	// Non-store .Policy and .Mod overlay .Reverted file operation compatibility.
 	sub := lt_sub(dir, "compat")
-	for kind in ([2]Ledger_Kind{.Policy, .Mod}) {
+	for kind in ([1]Ledger_Kind{.Mod}) {
 		id := kind == .Mod ? "mod:overlay:test" : "custom-policy"
 		p := fmt.tprintf("%s/%s", sub, id)
 		_ = lt_rec(t, id, kind, p, "before")
@@ -655,25 +649,22 @@ safety_dials_caller_security_and_persistence :: proc(t: ^testing.T) {
 	saved_default := workspace_json()
 	testing.expect(t, !strings.contains(saved_default, "dial_mods") && !strings.contains(saved_default, "atlas_learns"))
 
-	testing.expect(t, run_command(Set_Learning_Paused{paused = true}, {kind = .UI, web = true}).ok && state.settings.learning_paused)
 	testing.expect(t, run_command(Set_Mods_Paused{paused = true}, {kind = .UI, web = true}).ok && state.settings.mods_paused)
 	for remote in ([2]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}}) {
-		testing.expect(t, !run_command(Set_Learning_Paused{paused = false}, remote).ok && !run_command(Set_Mods_Paused{paused = false}, remote).ok)
+		testing.expect(t, !run_command(Set_Mods_Paused{paused = false}, remote).ok)
 	}
-	testing.expect(t, state.settings.learning_paused && state.settings.mods_paused)
-	testing.expect(t, run_command(Set_Learning_Paused{paused = false}, {kind = .UI}).ok && !state.settings.learning_paused)
+	testing.expect(t, state.settings.mods_paused)
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Mods, level = .Strict}, {kind = .UI}).ok)
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Atlas_Memory, level = .Free}, {kind = .UI}).ok)
 	testing.expect(t, run_command(Set_Safety_Dial{area = .Atlas_Skills, level = .Strict}, {kind = .UI}).ok)
-	testing.expect(t, run_command(Set_Atlas_Learns{on = true}, {kind = .UI}).ok && run_command(Set_Mods_Enabled{on = true}, {kind = .UI}).ok)
-	testing.expect(t, safety_dial_of(.Mods) == .Strict && safety_dial_of(.Atlas_Memory) == .Free && safety_dial_of(.Atlas_Skills) == .Strict && atlas_learning_active() && !mods_active())
+	testing.expect(t, run_command(Set_Mods_Enabled{on = true}, {kind = .UI}).ok)
+	testing.expect(t, safety_dial_of(.Mods) == .Strict && safety_dial_of(.Atlas_Memory) == .Free && safety_dial_of(.Atlas_Skills) == .Strict && !mods_active())
 	testing.expect(t, run_command(Ledger_List{}, {kind = .Control}).ok && run_command(Ledger_Check{}, {kind = .Control}).ok)
 
-	testing.expect(t, run_command(Set_Learning_Paused{paused = true}, {kind = .UI}).ok)
 	saved := strings.clone(workspace_json(), context.temp_allocator)
 	state = State{}
 	testing.expect_value(t, workspace_restore(saved), "")
-	testing.expect(t, state.settings.dial_mods == .Strict && state.settings.dial_atlas_memory == .Free && state.settings.dial_atlas_skills == .Strict && state.settings.atlas_learns && state.settings.mods_enabled && state.settings.learning_paused && state.settings.mods_paused)
+	testing.expect(t, state.settings.dial_mods == .Strict && state.settings.dial_atlas_memory == .Free && state.settings.dial_atlas_skills == .Strict && state.settings.mods_enabled && state.settings.mods_paused)
 
 	state.home_open = true
 	state.focus_widget = "atlas_memory_search"
@@ -1832,87 +1823,8 @@ ledger_producer_intervening_edits_and_unsafe_rollback :: proc(t: ^testing.T) {
 	lt_check(t)
 }
 
-// ---- 24. Policy store: intervening edits, capacity cap & malformed store guards ----
-
 @(test)
-ledger_policy_store_safety_capacity_and_malformed_guards :: proc(t: ^testing.T) {
-	root := lt_home(t, "policy-sec", set_home = true)
-
-	// 1. Intervening policy store edit preserved during both Undo and ordinary policy_set_internal.
-	for mode in ([2]string{"undo", "write"}) {
-		_ = lt_sub(root, mode, set_home = true)
-		if mode == "undo" do lt_policy_set(t, "a", 3, "a")
-		lt_policy_set(t, "b", 3, "b")
-		prior_ledger := lt_read(ledger_file_path())
-		memory_write_set_fail_hook(proc(path: string) -> bool {
-			if path == runtime_policies_path() {
-				raw, _ := strings.replace_all(lt_read(path), `"why":"b"`, `"why":"intervening"`, context.temp_allocator)
-				_ = tk_write(path, raw)
-			}
-			return false
-		})
-		if mode == "undo" {
-			r, _ := apply_ledger_undo({id = "policy:a"}, {kind = .UI})
-			testing.expect(t, !r.ok)
-		} else {
-			_, err := policy_set_internal("a", POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "a", "user")
-			testing.expect(t, err != "" && lt_read(ledger_file_path()) == prior_ledger)
-		}
-		memory_write_set_fail_hook(nil)
-		testing.expect(t, strings.contains(lt_read(runtime_policies_path()), "intervening"))
-	}
-
-	// 2. Full RUNTIME_POLICIES_MAX store blocks bulk Undo prefix before touching independent file.
-	d2 := lt_sub(root, "cap", set_home = true)
-	lt_policy_set(t, "original")
-	pp := runtime_policies_path()
-	body := lt_read(pp)
-	row := body[strings.index(body, "[") + 1:strings.last_index(body, "]")]
-	rows := make([]string, RUNTIME_POLICIES_MAX, context.temp_allocator)
-	for &s, i in rows do s, _ = strings.replace_all(row, `"original"`, fmt.tprintf(`"other%d"`, i), context.temp_allocator)
-	full := fmt.tprintf(`{{"version":1,"policies":[%s]}}`, strings.join(rows, ",", context.temp_allocator))
-	testing.expect(t, tk_write(pp, full))
-	_, _ = apply_ledger_check({id = "policy:original"})
-	ind := lt_group(t, d2, "independent", 1)[0]
-	prior := lt_read(ledger_file_path())
-	r_full, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
-	testing.expect(t, !r_full.ok && strings.contains(r_full.error, "capacity") && lt_read(pp) == full && lt_read(ind.path) == "after" && lt_read(ledger_file_path()) == prior, r_full.error)
-
-	// 3. Malformed policy store table refuses rewrite & policy undo while allowing independent file undo; legacy store accepted.
-	d3 := lt_sub(root, "malformed", set_home = true)
-	lt_policy_set(t, "target")
-	lt_policy_set(t, "unrelated")
-	pp3 := runtime_policies_path()
-	good := lt_read(pp3)
-	offset := strings.index(good, `"id":"unrelated"`)
-	for pair in ([7][2]string{
-		{`"threshold":3`, `"threshold":"3"`}, {`"threshold":3`, `"threshold":3.1`},
-		{`"threshold":3`, `"threshold":0`}, {`"scope_harnesses":"pi"`, `"scope_harnesses":42`},
-		{`"shadow_mode":false`, `"shadow_mode":0`}, {`"version":1`, `"version":2`},
-		{`"id":"unrelated"`, `"id":"target"`},
-	}) {
-		start := pair[0] == `"version":1` ? 0 : offset
-		tail, _ := strings.replace_all(good[start:], pair[0], pair[1], context.temp_allocator)
-		bad := fmt.tprintf("%s%s", good[:start], tail)
-		testing.expect(t, bad != good && tk_write(pp3, bad))
-		active, _ := policy_active_apply({}, {kind = .UI})
-		_, err := policy_set_internal("new", POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "", "user")
-		u, _ := apply_ledger_undo({id = "policy:target"}, {kind = .UI})
-		testing.expect(t, (!active.ok || !strings.contains(active.data, "unrelated")) && err != "" && !u.ok && lt_read(pp3) == bad)
-	}
-	valid_f := lt_group(t, d3, "valid", 1)[0]
-	bulk, _ := apply_ledger_undo({since_ts = 1}, {kind = .UI})
-	legacy_p, _ := strings.replace_all(good, `,"shadow_mode":false,"shadow_until_ts":0`, "", context.temp_allocator)
-	testing.expect(t, bulk.ok && lt_read(valid_f.path) == "before" && tk_write(pp3, legacy_p))
-	_, err := policy_set_internal("new", POLICY_KIND_ERROR_STREAK, true, 3, 3, "", "pi", "", "", "user")
-	testing.expect(t, err == "" && strings.contains(lt_read(pp3), `"id":"unrelated"`), err)
-	lt_check(t)
-}
-
-// ---- 25. Held policy delivery, whole-file store alias, root alias restart & APFS destination alias ----
-
-@(test)
-ledger_policy_hold_delivery_and_alias_isolation :: proc(t: ^testing.T) {
+ledger_alias_isolation :: proc(t: ^testing.T) {
 	root := lt_home(t, "policy-alias", set_home = true)
 
 	// 1. Destination alias reservations: parent dir conflicts, sibling does not; Darwin case-insensitive APFS alias.
@@ -1927,66 +1839,6 @@ ledger_policy_hold_delivery_and_alias_isolation :: proc(t: ^testing.T) {
 		testing.expect(t, ledger_write_refusal(&dd, "existing", lower) != "")
 	}
 
-	// 2. Held policy excludes delivery & blocks whole-file alias while allowing independent policy updates.
-	d1 := lt_sub(root, "hold", set_home = true)
-	for threshold in ([2]int{3, 5}) do lt_policy_set(t, "held", threshold)
-	lt_fail_at = 3
-	ledger_write_fail_hook = lt_fail_write
-	r, _ := apply_ledger_undo({id = "policy:held"}, {kind = .UI})
-	ledger_write_fail_hook = nil
-	testing.expect(t, !r.ok && lt_fail_at == 0)
-	ledger_reset(d1)
-	lt_check(t)
-	_, denied := policy_set_internal("held", POLICY_KIND_ERROR_STREAK, true, 4, 3, "", "pi", "", "", "user")
-	_, alias_ok, _ := ledger_record_internal("whole", .Prompt, runtime_policies_path(), "user", "", "")
-	testing.expect(t, denied != "" && !alias_ok)
-	lt_policy_set(t, "other", 4)
-	active, _ := policy_active_apply({}, {kind = .UI})
-	testing.expect(t, active.ok && !strings.contains(active.data, `"id":"held"`) && strings.contains(active.data, `"id":"other"`), active.data)
-	ledger_reset(d1)
-	u, _ := apply_ledger_undo({id = "policy:held"}, {kind = .UI})
-	both, _ := policy_active_apply({}, {kind = .UI})
-	testing.expect(t, u.ok && both.ok && strings.contains(both.data, `"id":"held"`) && strings.contains(both.data, `"id":"other"`), both.data)
-	lt_check(t)
-
-	// 3. Parent symlink alias: held whole-file owner blocks logical policy undo; owner completes cleanly.
-	d2 := lt_sub(root, "store-alias")
-	alias2 := fmt.tprintf("%s/alias", d2)
-	lt_symlink(t, d2, alias2)
-	home_root = fmt.tprintf("%s/data", alias2)
-	_ = os.make_directory_all(home_root)
-	pp2 := fmt.tprintf("%s/data/runtime-policies.json", d2)
-	lt_policy_set(t, "one")
-	orig2 := lt_read(pp2)
-	for bytes in ([2]string{orig2, fmt.tprintf("%s\n", orig2)}) do _ = lt_rec(t, "whole", .Prompt, pp2, bytes)
-	d_al, ok_al := lt_parse_disk(t)
-	if !ok_al do return
-	for &g in d_al.groups do if g.members[0].entry.id == "whole" {
-		g.phase, g.actor, g.completed = .Held, "user", 1
-		for &e in d_al.entries do if e.id == "whole" do e.snapshot_path, e.prev_snapshot_path = "", ""
-	}
-	testing.expect(t, tk_write(pp2, orig2))
-	lt_save_reload(t, d2, ledger_serialize(&d_al))
-	lt_check(t)
-	u_pol, _ := apply_ledger_undo({id = "policy:one"}, {kind = .UI})
-	u_own, _ := apply_ledger_undo({id = "whole"}, {kind = .UI})
-	testing.expect(t, !u_pol.ok && lt_read(pp2) == orig2 && u_own.ok, u_own.error)
-
-	// 4. home_root changes from symlink alias to canonical fs_real across restart -> clean policy check & Undo.
-	d3 := lt_sub(root, "root-restart")
-	alias3 := fmt.tprintf("%s/alias", d3)
-	lt_symlink(t, d3, alias3)
-	home_root = fmt.tprintf("%s/data", alias3)
-	_ = os.make_directory_all(home_root)
-	for threshold in ([2]int{3, 4}) do lt_policy_set(t, "one", threshold)
-	home_root = fs_real(home_root)
-	ledger_reset(d3)
-	before3 := lt_read(ledger_file_path())
-	chk3, _ := apply_ledger_check({id = "policy:one"})
-	testing.expect(t, chk3.ok && lt_read(ledger_file_path()) == before3, "policy-domain check after root alias changed")
-	u3, _ := apply_ledger_undo({id = "policy:one"}, {kind = .UI})
-	testing.expect(t, u3.ok && strings.contains(lt_read(runtime_policies_path()), `"threshold":3`), u3.error)
-	lt_check(t)
 }
 
 // ---- 26. Skill authority: unconfirmed hold, stats reconciliation & Skill_Verify gating ----
@@ -2158,108 +2010,6 @@ ledger_explicit_skill_projection_and_identity :: proc(t: ^testing.T) {
 	ru, _ := apply_ledger_undo({id = "skill:named"}, {kind = .UI})
 	testing.expect(t, ru.ok && lt_read(unrelated) == "before" && lt_read(skills_stats_path()) == stats, ru.error)
 	lt_check(t)
-}
-
-// ---- 29. Exhaustive small-scope recovery model (64 traces x 3 steps + structural invariant) ----
-
-@(test)
-ledger_small_scope_recovery :: proc(t: ^testing.T) {
-	dir := lt_home(t, "small-scope", set_home = true)
-	ids := [2]string{"policy:a", "policy:b"}
-	for id in ids do lt_policy_set(t, id[7:])
-	alias := fmt.tprintf("%s/alias", dir)
-	lt_symlink(t, dir, alias)
-	whole, path := fmt.tprintf("%s/runtime-policies.json", alias), ledger_file_path()
-	store := lt_read(whole)
-	d, ok := lt_parse_disk(t, strip_v1 = true)
-	if !ok do return
-	lt_pad_changes(&d)
-	seed := ledger_serialize(&d)
-	backups := make(map[string]string, context.temp_allocator)
-	for e in d.entries do for name in ([2]string{e.snapshot_path, e.prev_snapshot_path}) {
-		file := lt_bak(dir, name)
-		backups[file] = lt_read(file)
-	}
-	Witness :: enum {Restoring, Held, Released, Both, Eviction, Alias, Offline, Recovered}
-	sometimes: bit_set[Witness]
-	for trace in 0 ..< 64 {
-		arena: virtual.Arena
-		_ = virtual.arena_init_growing(&arena)
-		defer virtual.arena_destroy(&arena)
-		saved_temp := context.temp_allocator
-		context.temp_allocator = virtual.arena_allocator(&arena)
-		defer context.temp_allocator = saved_temp
-
-		testing.expect(t, tk_write(path, seed) && tk_write(whole, store))
-		for file, body in backups do testing.expect(t, tk_write(file, body))
-		ledger_reset(dir)
-		step: [2]int
-		head := u64(1)
-		saved := ""
-		for depth in 0 ..< 3 {
-			action := (trace >> uint(2 * depth)) & 3
-			switch action {
-			case 0, 1:
-				lt_fail_at = step[action] == 0 ? 2 : 3
-				ledger_write_fail_hook = lt_fail_write
-				r, _ := apply_ledger_undo({id = ids[action]}, {kind = .UI})
-				ledger_write_fail_hook = nil
-				testing.expectf(t, r.ok == (saved == "" && step[action] == 2), "trace %d depth %d: %s", trace, depth, r.error)
-				if saved == "" {
-					step[action] += 1
-					if step[action] == 3 do head += 1
-				}
-			case 2:
-				_, err := policy_set_internal("a", POLICY_KIND_ERROR_STREAK, true, 4 + depth, 3, "", "pi", "", "", "user")
-				allowed := saved == "" && step[0] == 0
-				testing.expectf(t, (err == "") == allowed, "trace %d depth %d: %s", trace, depth, err)
-				if allowed do head += 1
-			case 3:
-				if saved == "" {
-					saved = lt_read(path)
-					lt_save_reload(t, dir, "broken")
-				} else {
-					testing.expect(t, tk_write(path, saved))
-					saved = ""
-					if step[0] + step[1] > 0 do sometimes += {.Recovered}
-				}
-			}
-			testing.expect_value(t, ledger_store_check(), "")
-			if saved != "" {
-				testing.expect(t, ledger_reserved("whole", whole) && lt_read(path) == "broken")
-				sometimes += {.Offline}
-				continue
-			}
-			_, ready := ledger_authority()
-			testing.expect(t, ready)
-			ledger_reset(dir)
-			current, valid, _ := ledger_parse(lt_read(path), context.temp_allocator)
-			if !testing.expect(t, valid && !current.groups_invalid && current.changes[0].change_id == head) do return
-			testing.expect_value(t, ledger_data_check(&current), "")
-			pending := 0
-			for id, i in ids {
-				busy := step[i] == 1 || step[i] == 2
-				testing.expect(t, ledger_reserved(id, whole, true) == busy)
-				if busy do pending += 1
-				g, why := ledger_undo_group(&current, current.entries[i])
-				if step[i] == 3 {
-					testing.expect(t, why != "")
-					sometimes += {.Released}
-				} else {
-					want := [3]Ledger_Phase{.Available, .Restoring, .Held}
-					testing.expectf(t, why == "" && g.phase == want[step[i]], "trace %d depth %d: %s", trace, depth, why)
-					if g.phase == .Restoring do sometimes += {.Restoring}
-					if g.phase == .Held do sometimes += {.Held}
-				}
-			}
-			blocked := ledger_reserved("whole", whole)
-			testing.expect(t, blocked == (pending > 0))
-			if blocked do sometimes += {.Alias}
-			if pending == 2 do sometimes += {.Both}
-			if head > 1 && pending > 0 do sometimes += {.Eviction}
-		}
-	}
-	testing.expect_value(t, sometimes, bit_set[Witness]{.Restoring, .Held, .Released, .Both, .Eviction, .Alias, .Offline, .Recovered})
 }
 
 // ledger_changes_list (deck.view's Ship's Log, ui_control_plane.odin) is Ledger_List's answer for

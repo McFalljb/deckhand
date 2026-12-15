@@ -15,8 +15,7 @@ package core
 //   with pi_tab_send/pi_tab_close (never bypassing Close_Session confirmation on user sessions).
 // - .Panel CWD must be inside a registered local Deckhand project or a git worktree of one's
 //   repository (never .git, credential/account folders, or folders outside every project).
-// - Peer sessions cannot spawn nested peer tabs (depth cap = 1) and are always tainted with
-//   agent_text_delivered = true so Atlas Human_Lessons ignores agent-driven peer turns.
+// - Peer sessions cannot spawn nested peer tabs (depth cap = 1).
 // - Focusing or viewing a peer tab never changes ownership. Local .UI typing or prompting marks
 //   the peer as user_interacted, which refuses non-UI pi_tab_close while keeping coordinator
 //   ownership, pi_tab_status, pi_tab_send, native wakeups, and depth cap = 1 intact.
@@ -565,12 +564,6 @@ peer_pi_open_apply :: proc(c: Pi_Tab_Open, caller: Caller) -> (Result, bool) {
 	// Mark peer tab in socket server BEFORE its pi bridge connects so welcome_json sets peer_tab=true.
 	socket_set_peer_tab(tab.id, true)
 
-	// Always taint peer sessions created by non-local-UI callers so Atlas Human_Lessons never
-	// learns agent-written peer prompts as human lessons.
-	if !memory_is_local_user(caller) {
-		s.agent_text_delivered = true
-	}
-
 	if title != "" {
 		tab.title = strings.clone(title)
 		s.title = strings.clone(title)
@@ -713,17 +706,12 @@ peer_pi_send_apply :: proc(c: Pi_Tab_Send, caller: Caller, request_id: u64) -> (
 		return fail("slash commands can only be sent when the peer tab is idle"), false
 	}
 
-	if !memory_is_local_user(caller) {
-		s.agent_text_delivered = true
-	}
-	cleared := tab_clear_nudge_notice(tab)
-
 	// Serialize delivery if peer is still booting or an earlier prompt is awaiting start.
 	if booting || starting_or_queued {
 		entry.pending_send_req = request_id
 		entry.pending_send_text = strings.clone(c.message)
 		entry.pending_send_dead = time.tick_add(time.tick_now(), PEER_BOOT_WAIT)
-		return {ok = true, pending = true}, cleared
+		return {ok = true, pending = true}, false
 	}
 
 	if !peer_bridge_send(tab.id, request_id, peer_prompt_wire_body(c.message)) {
@@ -731,7 +719,7 @@ peer_pi_send_apply :: proc(c: Pi_Tab_Send, caller: Caller, request_id: u64) -> (
 		entry.pending_send_req = request_id
 		entry.pending_send_text = strings.clone(c.message)
 		entry.pending_send_dead = time.tick_add(time.tick_now(), PEER_BOOT_WAIT)
-		return {ok = true, pending = true}, cleared
+		return {ok = true, pending = true}, false
 	}
 
 	entry.inflight_send_req = request_id
@@ -743,7 +731,7 @@ peer_pi_send_apply :: proc(c: Pi_Tab_Send, caller: Caller, request_id: u64) -> (
 		entry.awaiting_start = true
 		entry.awaiting_deadline = time.tick_add(time.tick_now(), PEER_START_WAIT)
 	}
-	return {ok = true, pending = true}, cleared
+	return {ok = true, pending = true}, false
 }
 
 peer_pi_close_apply :: proc(c: Pi_Tab_Close, caller: Caller) -> (Result, bool) {
@@ -989,7 +977,7 @@ peer_detach_entry :: proc(tab_id: u64, reason: string) {
 peer_pi_on_owner_session_update :: proc(s: ^Open_Session, tab: ^Tab) {
 	if s == nil || tab == nil do return
 	// If this tab itself is a peer and switched to a different conversation (/resume or /new),
-	// detach it from the coordinator, clear agent_text_delivered taint, and notify its owner.
+	// detach it from the coordinator and notify its owner.
 	if pe, is_peer := &peer_tabs[tab.id]; is_peer {
 		if pe.peer_pi_session_id == "" && s.pi_session_id != "" {
 			pe.peer_pi_session_id = strings.clone(s.pi_session_id)
@@ -998,7 +986,6 @@ peer_pi_on_owner_session_update :: proc(s: ^Open_Session, tab: ^Tab) {
 			prev_owner_pi := strings.clone(pe.owner_pi_session_id, context.temp_allocator)
 			title := strings.clone(pe.title, context.temp_allocator)
 			peer_detach_entry(tab.id, "peer tab switched to a different conversation")
-			s.agent_text_delivered = false
 			if prev_owner != 0 {
 				peer_emit_event(prev_owner, prev_owner_pi, tab.id, s.id, title, "adopted")
 			}

@@ -8,7 +8,6 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
-import "core:time"
 import "core:unicode/utf8"
 import jg "../jsonguard"
 
@@ -170,7 +169,7 @@ customization_override_modes_and_codex_support :: proc(t: ^testing.T) {
 }
 
 @(test)
-customization_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
+customization_instructions_and_memory_at_session_start :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-decoupled")
@@ -186,42 +185,14 @@ customization_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
 
 	ctl := Caller{kind = .Control}
 
-	// Case A: atlas_learns = false
-	state.settings.atlas_learns = false
-	state.settings.learning_paused = false
-	testing.expect(t, memory_loaded_has_instructions(ctl), "instructions_available must be true when atlas_learns=false")
-	testing.expect(t, memory_loaded_has_context(ctl), "memory_loaded_has_context must be true when managed instructions exist even if atlas_learns=false")
-
-	r_off := run_command(Memory_Loaded{harness = "claude"}, ctl)
-	d_off := cust_parse_data(t, r_off)
-	testing.expect_value(t, cust_bool(d_off, "enabled"), false)
-	testing.expect_value(t, cust_bool(d_off, "instructions_available"), true)
-	testing.expect_value(t, cust_str(d_off, "context"), "")
-	testing.expect(t, strings.contains(cust_str(d_off, "instructions_context"), "Always use git worktrees."), "instructions delivered when atlas_learns=false")
-
-	// Case B: atlas_learns = true, learning_paused = true
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = true
-	r_paused := run_command(Memory_Loaded{harness = "codex"}, ctl)
-	d_paused := cust_parse_data(t, r_paused)
-	testing.expect_value(t, cust_bool(d_paused, "enabled"), false)
-	testing.expect_value(t, cust_bool(d_paused, "instructions_available"), true)
-	testing.expect_value(t, cust_str(d_paused, "context"), "")
-	testing.expect(t, strings.contains(cust_str(d_paused, "instructions_context"), "Always use git worktrees."), "instructions delivered when learning_paused=true")
-
-	// Case C: atlas_learns = true, learning_paused = false delivers BOTH USER.md and instructions
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = false
 	r_on := run_command(Memory_Loaded{harness = "claude"}, ctl)
 	d_on := cust_parse_data(t, r_on)
 	testing.expect_value(t, cust_bool(d_on, "enabled"), true)
 	testing.expect(t, strings.contains(cust_str(d_on, "context"), "Prefers concise diffs"), "USER.md delivered when enabled=true")
 	testing.expect(t, strings.contains(cust_str(d_on, "instructions_context"), "Always use git worktrees."), "instructions delivered alongside USER.md when enabled=true")
 
-	// Case D: claude_rows_session exposes both memory_available and instructions_available even when atlas_learns=false,
+	// claude_rows_session exposes both memory_available and instructions_available,
 	// and detects harness-specific replace-mode CLAUDE.md when AGENTS.md is absent and caller.tab_id == 0.
-	state.settings.atlas_learns = false
-	state.settings.learning_paused = false
 	ct := Claude_Tab{harness = .Claude}
 	sess_json := claude_rows_session(&ct, Claude_Session_Report{session_id = "sess-decoupled", source = "startup"}, ctl)
 	testing.expect(t, strings.contains(sess_json, `"memory_available":true`), sess_json)
@@ -235,7 +206,7 @@ customization_decoupled_from_atlas_learning :: proc(t: ^testing.T) {
 }
 
 @(test)
-customization_ledger_weekly_stats_excludes_user :: proc(t: ^testing.T) {
+customization_ledger_undo_user_instructions :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
 
 	env := ir_env_begin(t, "cust-ledger-user")
@@ -257,10 +228,8 @@ customization_ledger_weekly_stats_excludes_user :: proc(t: ^testing.T) {
 	r_undo := run_command(Ledger_Undo{change_id = cid2}, ui)
 	testing.expect(t, r_undo.ok, r_undo.error)
 
-	now := time.now()._nsec / 1_000_000_000
-	stats := ledger_weekly_kind_stats(now - 3600)
-	testing.expect_value(t, stats[.Prompt].total, 0)
-	testing.expect_value(t, stats[.Prompt].reverted, 0)
+	restored, err := os.read_entire_file(fmt.tprintf("%s/instructions/AGENTS.md", env.notes), context.temp_allocator)
+	testing.expect(t, err == nil && strings.trim_space(string(restored)) == "- User rule 1")
 }
 
 @(test)

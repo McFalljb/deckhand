@@ -98,7 +98,7 @@ Tab :: struct {
 	action_items: [dynamic]Action_Item, // published by the bridge (action_items.set), open & answered_pending
 	reload:   Tab_Reload, // pi tabs: hot reload's bookkeeping (reload.odin)
 	bridge_at: time.Time, // pi tabs: when the bridge last reported (the status tooltip)
-	nudge_notice: string, // transient runtime policy nudge notice (cleared on next prompt or tab close; not saved)
+	nudge_notice: string, // retired; always zero on the wire
 	// any terminal tab: what its program reports over OSC 7501 (agent_status.odin)
 	prog:     Prog_Summary,
 	unseen:   bool, // its agent finished while the user was not looking, or "Mark as unread"; not saved
@@ -268,8 +268,6 @@ Open_Session :: struct {
 	focused_pane:  u64, // the pane that gets the keyboard
 	pane_mru:             [dynamic]u64, // panes most recently focused last: where focus goes when one closes
 	zoomed_pane:          u64, // the pane filling the panes' area (zoom_pane; 0 = none): follows the session, never saved; cleared by a split, a close or focus moving to another pane (panes.odin)
-	agent_text_delivered:       bool, // core-only taint: true once any non-local caller delivers text/prompts to this session
-	opened_existing_transcript: bool, // core-only: true when opened from an existing, resumed, or forked/handed-off transcript
 	origin_job:                 string, // a job run opened it: the job's id ("" = none; jobs_control.odin)
 	origin_run:                 string, // ...and that run (its folder's name)
 }
@@ -393,9 +391,9 @@ Settings :: struct {
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)
 	agent_model:   string, // the agent's model, "provider/id[:thinking]" ("" = pi's default); user-only
-	atlas_model:        string, // consolidated model for Atlas background runs & investigations, any pi "provider/id[:thinking]" ("" = unset, zero silent fallback); local user only
-	review_model:       string, // legacy alias kept for grow-only wire & downgrade safety (mirrored with atlas_model); local user only
-	investigator_model: string, // optional explicit override for Atlas problem investigations, any pi "provider/id[:thinking]" ("" = uses atlas_model, zero fallback to agent_model); local user only
+	atlas_model:        string, // retired; always zero on the wire
+	review_model:       string, // retired; always zero on the wire
+	investigator_model: string, // retired; always zero on the wire
 	notify_off:    bool, // no OS notifications from the agent while the window is in the background
 	bell_off:      bit_set[Bell_Group], // kinds the bell does not collect (notify.odin); default: all on
 	// the one switch older builds know: true while every group's macOS is never (Set_Bell keeps
@@ -441,10 +439,10 @@ Settings :: struct {
 	dial_mods:         Safety_Dial, // default .Balanced
 	dial_atlas_memory: Safety_Dial, // default .Balanced
 	dial_atlas_skills: Safety_Dial, // default .Balanced
-	atlas_learns:          bool, // master switch for Atlas learning loop (default false)
+	atlas_learns:          bool, // retired; always zero on the wire
 	mods_enabled:          bool, // master switch for Lua mods (default false)
-	learning_paused:       bool, // emergency pause for learning writers (default false)
-	learning_resumed_ts:   i64,  // Unix ts when user last resumed learning (watermark for circuit breaker)
+	learning_paused:       bool, // retired; always zero on the wire
+	learning_resumed_ts:   i64,  // retired; always zero on the wire
 	mods_paused:           bool, // emergency pause for Lua mods (default false)
 	mods_resumed_ts:       i64,  // Unix ts when user last resumed mods (watermark for mod undo circuit breaker)
 	// Legacy persisted review/auto-investigate compatibility settings (retired in Loop v4)
@@ -548,8 +546,8 @@ State :: struct {
 	atlas_pending:         int, // live count of pending mod approvals/drift + pending instruction rule proposals (zero disk I/O in core_tick)
 	memory_indexing:       bool, // true while background FTS5 memory_sync worker is running
 	memory_sync_gen:       u64, // monotonic counter incremented each time background memory_sync completes
-	review_provider_error: string, // live pause reason when Atlas model provider cannot be resolved or Harness Health paused (not saved)
-	auth_paused_model:     string, // live model currently paused by Harness Health auth/failure circuit breaker ("" = healthy; not saved)
+	review_provider_error: string, // retired; always zero on the wire
+	auth_paused_model:     string, // retired; always zero on the wire
 	agent:                 Agent_Info, // the agent's unread count (agent.odin), from its bridge status
 	home_model:            string, // agent_model when Atlas last started (agent.odin: --model again only when it changed)
 	home_fork_from:        string, // Atlas's old session file while its fork into home_cwd() is not on disk yet (home.odin; "" = none)

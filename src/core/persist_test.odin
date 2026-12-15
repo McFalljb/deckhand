@@ -230,7 +230,7 @@ persist_legacy_disk :: proc(t: ^testing.T) {
 	st := state.settings
 	testing.expect(t, st.bell_dock_off && !st.reduce_motion && st.keep_sessions == keep_sessions_default())
 	for g in Bell_Group do testing.expect_value(t, bell_os_when(st, g), Os_When.Never)
-	testing.expect(t, st.review_model == "provider/model" && st.atlas_model == st.review_model)
+	testing.expect(t, st.review_model == "" && st.atlas_model == st.review_model)
 	testing.expect(t, len(st.forgotten_projects) == 1 && st.forgotten_projects[0].cwd == fmt.tprintf("%s/gone", root))
 	if !testing.expect(t, len(state.projects) == 1 && len(state.open_sessions) == 1) do return
 	s := state.open_sessions[0]

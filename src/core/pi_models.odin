@@ -7,7 +7,7 @@ package core
 //   1. <pi_agent_dir>/settings.json (mtime-cached): ONLY defaultProvider, defaultModel, and
 //      enabledModels (skipping glob patterns with *, ?, [; NEVER reads models.json, auth.json,
 //      or any credential file).
-//   2. Deckhand state: state.settings.agent_model, agent_model(), state.settings.review_model,
+//   2. Deckhand state: state.settings.agent_model, agent_model(),
 //      and any open pi tab's active model.
 //
 // Async background enrichment (never in unit tests or test mode):
@@ -251,18 +251,6 @@ pi_models_local :: proc() -> []Pi_Model_Entry {
 		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
 	}
 	if m := agent_model(); m != "" {
-		base, th := agent_model_split(m)
-		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
-	}
-	if m := state.settings.atlas_model; m != "" {
-		base, th := agent_model_split(m)
-		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
-	}
-	if m := state.settings.review_model; m != "" {
-		base, th := agent_model_split(m)
-		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
-	}
-	if m := state.settings.investigator_model; m != "" {
 		base, th := agent_model_split(m)
 		if agent_model_valid(base) do append(&out, Pi_Model_Entry{id = base, thinking = th != "" && th != "off"})
 	}

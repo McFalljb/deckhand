@@ -366,7 +366,6 @@ copilot_home_too_high :: proc(d: string) -> bool {
 
 // Copilot's home folder: $COPILOT_HOME (when absolute and below HOME), else ~/.copilot. "" = none.
 copilot_home :: proc() -> (dir: string) {
-	defer atlas_case_default_observed(.Copilot, dir)
 	if h, ok := child_home_setting(.Copilot); ok && filepath.is_abs(h) {
 		c, _ := filepath.clean(h, context.temp_allocator)
 		if !copilot_home_too_high(c) do return c

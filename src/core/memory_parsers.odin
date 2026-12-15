@@ -4217,22 +4217,17 @@ memory_chunk_codex_transcript :: proc(
 		last_text_len:       int,
 		last_from_event:     bool,
 		last_paired:         bool,
-		track_skills:        bool,
 		managed_roots:       []string,
 		pending_skill_reads: map[string][dynamic]string,
 		used_skills:         [dynamic]string,
 	}
 
-	track_skills := atlas_learning_active()
 	ctx := Ctx{
 		output       = transcript_output(src, alloc, home, real_home, nil),
-		track_skills = track_skills,
 	}
-	if track_skills {
-		ctx.managed_roots = skills_codex_managed_roots(alloc)
-		ctx.pending_skill_reads = make(map[string][dynamic]string, 8, alloc)
-		ctx.used_skills = make([dynamic]string, 0, 4, alloc)
-	}
+	ctx.managed_roots = skills_codex_managed_roots(alloc)
+	ctx.pending_skill_reads = make(map[string][dynamic]string, 8, alloc)
+	ctx.used_skills = make([dynamic]string, 0, 4, alloc)
 
 	add_turn :: proc(c: ^Ctx, role, txt, ts_date: string, from_event: bool, collect_turns: bool) {
 		if txt == "" do return
@@ -4242,7 +4237,7 @@ memory_chunk_codex_transcript :: proc(
 			c.last_paired = true
 			return
 		}
-		if role == "user" && c.track_skills {
+		if role == "user" {
 			codex_extract_dollar_skill_invocations(txt, &c.used_skills, c.alloc)
 		}
 		if role == "assistant" do transcript_record_answer(&c.output, txt)
@@ -4356,7 +4351,7 @@ memory_chunk_codex_transcript :: proc(
 				inp := pl["arguments"]
 				if inp == nil do inp = pl["input"]
 				transcript_record_tool_call(&c.output, string(cid), string(fname), inp, collect_turns)
-				if c.track_skills && len(c.managed_roots) > 0 && cid != "" {
+				if len(c.managed_roots) > 0 && cid != "" {
 					found := make([dynamic]string, 0, 2, c.alloc)
 					codex_extract_tool_skill_reads(string(fname), inp, c.managed_roots, &found, c.alloc)
 					if len(found) > 0 {
@@ -4371,7 +4366,7 @@ memory_chunk_codex_transcript :: proc(
 				cid, _ := pl["call_id"].(json.String)
 				out_s, _ := pl["output"].(json.String)
 				transcript_record_tool_result(&c.output, string(cid), "", false, string(out_s), ts_date, collect_turns)
-				if c.track_skills && cid != "" {
+				if cid != "" {
 					if slugs, has := c.pending_skill_reads[string(cid)]; has {
 						if !stats_codex_output_looks_error(string(out_s)) {
 							for sl in slugs {
@@ -4422,7 +4417,7 @@ memory_chunk_codex_transcript :: proc(
 		return nil, "", "", st, {}, true
 	}
 
-	if ctx.track_skills && len(ctx.used_skills) > 0 {
+	if len(ctx.used_skills) > 0 {
 		sid := ctx.session_id
 		if sid == "" {
 			sid = memory_session_id(src.path, alloc)
@@ -4536,21 +4531,16 @@ memory_chunk_copilot_transcript :: proc(
 		using output: Transcript_Output,
 		header_date:  string,
 		session_id:   string,
-		track_skills: bool,
 		notes_roots:  []string,
 		export_roots: []string,
 		used_skills:  [dynamic]string,
 	}
 
-	track_skills := atlas_learning_active()
 	ctx := Ctx{
 		output       = transcript_output(src, alloc, home, real_home, nil),
-		track_skills = track_skills,
 	}
-	if track_skills {
-		ctx.notes_roots, ctx.export_roots = skills_copilot_managed_roots(alloc)
-		ctx.used_skills = make([dynamic]string, 0, 4, alloc)
-	}
+	ctx.notes_roots, ctx.export_roots = skills_copilot_managed_roots(alloc)
+	ctx.used_skills = make([dynamic]string, 0, 4, alloc)
 
 	// A context's cwd: data.context.cwd, else data.cwd (absolute only).
 	event_cwd :: proc(data: json.Object) -> string {
@@ -4655,7 +4645,6 @@ memory_chunk_copilot_transcript :: proc(
 			transcript_record_tool_result(&c.output, string(cid), "", is_err, out, ts_date, collect_turns)
 
 		case "skill.invoked":
-			if !c.track_skills do return true
 			name, ok := data["name"].(json.String)
 			if !ok do return true
 			// Fail closed on where the skill came from: a missing, empty, null or non-string path,
@@ -4674,7 +4663,7 @@ memory_chunk_copilot_transcript :: proc(
 		ctx.cwd = copilot_workspace_cwd(src.path, src.root_real, has_cred_snapshot, cred_ids, alloc)
 	}
 
-	if ctx.track_skills && len(ctx.used_skills) > 0 {
+	if len(ctx.used_skills) > 0 {
 		sid := ctx.session_id
 		if sid == "" do sid = memory_session_id(src.path, alloc)
 		// "copilot:" keeps Copilot's seen keys apart from Codex session ids.

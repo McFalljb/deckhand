@@ -176,12 +176,6 @@ serve_main :: proc(args: []string) -> int {
 	if files {
 		core.mod_host_on_startup(core.hc.previous == "crash")
 		_ = core.pending_proposals_refresh()
-		_ = core.atlas_cases_refresh()
-		if rec, rerr := core.loop_fix_lanes_recover_on_restart(); rerr != "" {
-			core.log_ln("Deckhand: loop fix lanes recovery:", rerr)
-		} else if rec > 0 {
-			core.log_fln("Deckhand: loop fix lanes recovery marked %d interrupted attempt(s) failed (partial worktrees preserved)", rec)
-		}
 		core.atlas_live_state_sync()
 	}
 	// the restored current tab is focused (its session starts), as the in-process window does after
@@ -197,7 +191,6 @@ serve_main :: proc(args: []string) -> int {
 	}
 	// MIGRATION (folders.odin): the sheet again for an inherited PI_KIT_NOTES_DIR (the window opens it)
 	if files && (!core.autotest_active || core.hook_env(.First_Run) == "1") do core.notes_env_migrate()
-	core.atlas_runner_install_jobs_launcher()
 	core.update_from_window = true // the bundle it replaces is its window's (update.odin)
 	core.update_init()
 	core.core_loop_start()
@@ -372,7 +365,6 @@ serve_stop :: proc(run: string) {
 	core.jobs_shutdown()
 	core.mod_exec_shutdown() // mods' running commands: their process groups (mod_exec.odin)
 	core.skill_verify_shutdown()
-	core.atlas_runner_shutdown()
 	core.mod_host_flush_metrics()
 	core.memory_sync_shutdown()
 	core.close_all()

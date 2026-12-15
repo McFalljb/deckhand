@@ -881,9 +881,6 @@ claude_open :: proc(s: ^Open_Session, cwd, resume: string, args: []string, calle
 		session_show_tab(s, tab.id)
 		focus_session(s.id, caller)
 	}
-	if resume != "" || resume_path != "" {
-		s.opened_existing_transcript = true
-	}
 	acct := account
 	if resume != "" {
 		p := find_project(s.project_id)
@@ -912,7 +909,6 @@ claude_open_session :: proc(p: ^Project, cwd, resume: string, args: []string, ca
 		project_id                 = p.id,
 		cwd                        = strings.clone(p.cwd),
 		pi_session_id              = strings.clone(resume),
-		opened_existing_transcript = resume != "" || resume_path != "",
 	})
 	s := &state.open_sessions[len(state.open_sessions) - 1]
 	id := s.id
@@ -989,8 +985,6 @@ claude_restore_session :: proc(p: ^Project, c: Restore_Session) -> (Result, bool
 
 // Frees a Claude or pi tab's own data (its kind's strings and held texts).
 tab_free_kind :: proc(tab: ^Tab) {
-	tab_clear_nudge_notice(tab)
-	runtime_policy_clear_tab(tab.id)
 	if pt, is_pi := &tab.kind.(Pi_Tab); is_pi {
 		delete(pt.model)
 		delete(pt.thinking)
@@ -1283,7 +1277,6 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		switch c.state {
 		case "submitted":
 			ct.turn = .Working
-			if tab_clear_nudge_notice(tab) do ended = true
 			rt := claude_rt[tab.id]
 			rt.typed = false // the prompt the user typed went: the input is empty again
 			rt.enter_due = {} // a submission since a paste: its Enter is not due any more
@@ -1296,7 +1289,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				title      = prompt_preview(c.title),
 				ts         = time.now(),
 			})
-			recall_data := (atlas_learning_active() && state.settings.prompt_recall_enabled) ? `{"recall_available":true}` : ""
+			recall_data := state.settings.prompt_recall_enabled ? `{"recall_available":true}` : ""
 			if r, _ := claude_record(ct.session_id); r != nil {
 				r.used = time.now()._nsec / 1e9 // its row's "last active"
 				if r.title == "" && c.title != "" do r.title = strings.clone(cut_utf8(strings.trim_space(one_line(c.title, context.temp_allocator)), CLAUDE_TITLE_MAX))
@@ -1353,10 +1346,6 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		if len(ct.held) >= CLAUDE_HELD_MAX do return fail(fmt.tprintf("%d texts already wait for this Claude tab", CLAUDE_HELD_MAX)), false
 		hid := claude_held_id()
 		append(&ct.held, Claude_Held{id = hid, text = strings.clone(text), who = strings.clone(caller_label(caller))})
-		if s != nil && !memory_is_local_user(caller) {
-			s.agent_text_delivered = true
-		}
-		_ = tab_clear_nudge_notice(tab)
 		claude_timer_kick() // delivered even while frames are paused (claude_wait.odin)
 		_, why := claude_ready(tab, ct)
 		return {ok = true, data = fmt.tprintf(`{{"held":%d,"waits":%q,"id":%d}}`, len(ct.held), why, hid)}, true
@@ -1423,9 +1412,6 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 			return fail(why), true
 		}
 		ordered_remove(&ct.held, 0)
-		if s != nil && (!memory_is_local_user(caller) || h.who != "you") {
-			s.agent_text_delivered = true
-		}
 		term_paste(t, h.text)
 		delete(h.text)
 		delete(h.who)

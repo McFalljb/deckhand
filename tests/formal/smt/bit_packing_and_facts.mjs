@@ -6,7 +6,6 @@
  *   - src/core/machine_mirror.odin (MACHINE_ID_SHIFT=40, MACHINE_ID_MASK, id_pack, id_machine, id_local)
  *   - src/core/machines.odin       (MACHINE_NO_MAX = 8191)
  *   - src/core/tool_calls.odin     (TOOL_CALL_FACT_VER=1, 19-bit fact_bits layout, tool_call_facts_check/pack/unpack)
- *   - src/core/loop_challenger.odin(challenger_class: Support vs Counterexample vs Unknown)
  *
  * Proved over the ENTIRE 64-bit / 19-bit bitvector space (zero sampling).
  * Includes explicit negative-control mutants proving bit-overlap / shift / guard bugs produce `sat` counterexamples.
@@ -204,7 +203,7 @@ export async function runBitPackingAndFactsProofs(overrides = {}) {
   }
 
   // =========================================================================
-  // 2. 19-bit Tool-Call Fact Bits & Challenger Classification
+  // 2. 19-bit Tool-Call Fact Bits
   //    (src/core/tool_calls.odin:111-181, src/core/loop_challenger.odin:32-46)
   // =========================================================================
 
@@ -336,36 +335,6 @@ export async function runBitPackingAndFactsProofs(overrides = {}) {
     );
   }
 
-  // Exact encoding of challenger_class (src/core/loop_challenger.odin:32-46)
-  // Returns class enum Int:
-  //   0 = "" (Unknown)
-  //   1 = "clean" (Counterexample)
-  //   2 = "policy_denial" (Support)
-  //   3 = "validation_refusal" (Support)
-  //   4 = "runtime_failure" (Support)
-  //   5 = "batch_write_read" (Support)
-  //   6 = "repeated_foreground_poll" (Support)
-  function challengerClassId(f, opts = {}) {
-    const trustedProv = Or(
-      f.prov.eq(bv64(PROV.Trusted_Tool_Event)),
-      f.prov.eq(bv64(PROV.Guard_Event)),
-      f.prov.eq(bv64(PROV.Validator_Event)),
-    );
-    const provGate = opts.dropProvGate ? Bool.val(true) : trustedProv;
-    const missingGate = opts.dropMissingResultGate ? Bool.val(true) : Not(f.cov.eq(bv64(COV.Missing_Result)));
-
-    const body =
-      If(Or(f.outc.eq(bv64(OUTC.User_Cancel)), f.outc.eq(bv64(OUTC.Dev_Failure))), Int.val(0),
-      If(f.outc.eq(bv64(OUTC.Policy_Denial)), Int.val(2),
-      If(f.outc.eq(bv64(OUTC.Validation_Refusal)), Int.val(3),
-      If(f.outc.eq(bv64(OUTC.Runtime_Failure)), Int.val(4),
-      If(f.mech.eq(bv64(MECH.Batch_Write_Read)), Int.val(5),
-      If(f.mech.eq(bv64(MECH.Repeated_Foreground_Poll)), Int.val(6),
-      If(f.outc.eq(bv64(OUTC.Success)), Int.val(1), Int.val(0))))))));
-
-    return If(And(provGate, missingGate), body, Int.val(0));
-  }
-
   // 2b. Pack/Unpack bijectivity & envelope safety across all 19-bit and 64-bit values
   {
     const f = makeFactVars('f');
@@ -404,56 +373,6 @@ export async function runBitPackingAndFactsProofs(overrides = {}) {
       ),
     ]);
 
-    // 2c. Challenger Support / Counterexample / Unknown mutual exclusivity & completeness
-    const cls = challengerClassId(f);
-    const isUnknown = cls.eq(Int.val(0));
-    const isCounterexample = cls.eq(Int.val(1));
-    const isSupport = And(cls.ge(Int.val(2)), cls.le(Int.val(6)));
-
-    // Jointly exhaustive and pairwise mutually exclusive for all checked facts
-    await expectUnsat('challenger.three_way_partition_exact', [
-      factsCheck(f),
-      Or(
-        Not(Or(isUnknown, isCounterexample, isSupport)),
-        And(isUnknown, isCounterexample),
-        And(isUnknown, isSupport),
-        And(isCounterexample, isSupport),
-      ),
-    ]);
-
-    // Untrusted provenance, Missing_Result, Unsupported_Producer, User_Cancel, Dev_Failure
-    // MUST ALWAYS classify as Unknown (never Support or Counterexample)
-    await expectUnsat('challenger.untrusted_and_excluded_always_unknown', [
-      factsCheck(f),
-      Or(
-        f.prov.eq(bv64(PROV.Unknown)),
-        f.prov.eq(bv64(PROV.Transcript_Inferred)),
-        f.cov.eq(bv64(COV.Missing_Result)),
-        f.cov.eq(bv64(COV.Unsupported_Producer)),
-        f.outc.eq(bv64(OUTC.User_Cancel)),
-        f.outc.eq(bv64(OUTC.Dev_Failure)),
-      ),
-      Not(isUnknown),
-    ]);
-
-    // Counterexample ("clean") requires trusted provenance, non-missing coverage, Success outcome,
-    // and neither Batch_Write_Read nor Repeated_Foreground_Poll friction mechanism.
-    await expectUnsat('challenger.clean_requires_non_friction_trusted_success', [
-      factsCheck(f),
-      isCounterexample,
-      Or(
-        Not(f.outc.eq(bv64(OUTC.Success))),
-        f.mech.eq(bv64(MECH.Batch_Write_Read)),
-        f.mech.eq(bv64(MECH.Repeated_Foreground_Poll)),
-        f.cov.eq(bv64(COV.Missing_Result)),
-      ),
-    ]);
-
-    // Positive witnesses: Support, Counterexample, and Unknown are all reachable on valid facts!
-    await expectSat('challenger.support_reachable', [factsCheck(f), isSupport]);
-    await expectSat('challenger.counterexample_reachable', [factsCheck(f), isCounterexample]);
-    await expectSat('challenger.unknown_reachable', [factsCheck(f), isUnknown]);
-
     // Negative-control mutants:
     // Mutant 1: packing phase at shift 7 instead of 8 corrupts round-trip on valid facts!
     const badPacked = factsPack(f, { phaseShift: 7n });
@@ -469,13 +388,6 @@ export async function runBitPackingAndFactsProofs(overrides = {}) {
       factsUnpackEnvelopeOk(rawVer, rawBits, { dropZeroVerBitsCheck: true }),
     ], 'mutant');
 
-    // Mutant 3: dropping Missing_Result gate in challenger_class lets Missing_Result classify as Support!
-    const clsNoMissing = challengerClassId(f, { dropMissingResultGate: true });
-    await expectSat('mutant.challenger_drop_missing_result_gate', [
-      factsCheck(f),
-      f.cov.eq(bv64(COV.Missing_Result)),
-      Not(clsNoMissing.eq(Int.val(0))),
-    ], 'mutant');
   }
 
   // 3. Red-first Odin source-binding mutation tests (proving production constant/shift/guard drift fails RED)

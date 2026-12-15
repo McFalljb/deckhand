@@ -621,7 +621,7 @@ memory_pr2_search_role_rrf_open_and_v7_compat :: proc(t: ^testing.T) {
 	memory_sync_cooldown = 0
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 
 	ui := Caller{kind = .UI}
 
@@ -976,7 +976,7 @@ memory_pr2_tool_fts_privilege_gate_and_open_isolation :: proc(t: ^testing.T) {
 	memory_sync_cooldown = 0
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 
 	// Register two projects and three sessions: proj1 tab (11), proj2 tab (22), home panel tab (33).
 	append(&state.projects, Project{id = 1, cwd = proj1, label = "proj1"})

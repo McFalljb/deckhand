@@ -1914,14 +1914,6 @@ tool_calls_widened_retention_backfills_indexed_transcripts :: proc(t: ^testing.T
 		UPDATE sources SET tool_calls_ver = 3 WHERE path = '%s';`,
 		v2_path, v3_path, v2_path, v3_path, old_path, v2_path, v3_path))
 
-	// Before incremental sync, atlas_problems must report reindexing=true for v2/v3 DBs.
-	ro_pre, pre_err := sq.open_readonly(memory_db_path())
-	if !testing.expectf(t, pre_err == "" && ro_pre != nil, "reopen pre-upgrade db: %s", pre_err) do return
-	_, reindexing_before, perr := atlas_problems_detect(ro_pre, Memory_Scope{allow_pi = true}, 14, "", now_s)
-	sq.close(ro_pre)
-	testing.expect_value(t, perr, "")
-	testing.expect(t, reindexing_before, "v2/v3 DB must report reindexing=true until v4 backfill completes")
-
 	tool_calls_retention_days = TOOL_CALLS_RETENTION_DAYS
 	ro := tc_rebuild(t)
 	tc_query(t, ro, 1, "SELECT COUNT(*)" + TC_FROM + "s.path = ?1", old_path)
@@ -1937,9 +1929,6 @@ tool_calls_widened_retention_backfills_indexed_transcripts :: proc(t: ^testing.T
 		tc_query(t, ro, 0, "SELECT COUNT(*) FROM tool_strings WHERE instr(lower(val), lower(?1)) > 0", leak)
 		tc_query(t, ro, 0, "SELECT COUNT(*) FROM session_stats WHERE instr(lower(end_error_sig), lower(?1)) > 0", leak)
 	}
-	_, reindexing_after, perr2 := atlas_problems_detect(ro, Memory_Scope{allow_pi = true}, 14, "", now_s)
-	testing.expect_value(t, perr2, "")
-	testing.expect(t, !reindexing_after, "v4 backfill must clear reindexing")
 }
 
 // The v11 upgrade must preserve rows and install the very index used by

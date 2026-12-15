@@ -667,8 +667,6 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/term_view_stream.odin", "view_resize", "jg.unmarshal", "", ""}, // a terminal stream's RESIZE
 		{"src/core/persist.odin", "workspace_restore", "jg.parse_string", "", ""},
 		{"src/core/pi_integration.odin", "manifest_load", "jg.unmarshal", "", ""},
-		{"src/core/pi_provider_ext.odin", "pi_provider_static_ext", "jg.unmarshal", "", ""}, // bundled extensions.json providers
-		{"src/core/pi_provider_ext.odin", "pi_prov_read_pkg_filters", "jg.parse_string", "", ""}, // user pi settings.json package filter keys
 		{"src/core/reload.odin", "settings_digest", "jg.parse", "", ""},
 		{"src/core/reload.odin", "pkg_version", "jg.parse", "", ""},
 		{"src/core/agy_detect.odin", "agy_json", "jg.parse", "", ""}, // accounts.json's agyPath, agy-seen.json (size-checked first)
@@ -713,30 +711,12 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/core/setup_templates.odin", "templates_load", "jg.unmarshal_string", "", ""}, // <data_dir>/setup-templates.json (json_store_load size-capped)
 		{"src/core/mod_exec.odin", "mod_exec_env", "jg.parse_string", "", ""}, // mod_exec's env: an object the command parser already read (a socket line, socket_line_max)
 		{"src/core/harness_overlay.odin", "overlay_store_load_locked", "jg.parse_string", "", ""}, // <data_dir>/harness-overlays.json (0600, HARNESS_OVERLAYS_MAX_BYTES)
-		{"src/core/atlas_runner.odin", "review_budget_load", "jg.parse_string", "", ""}, // <data_dir>/metrics/review-budget.json (0600, REVIEW_BUDGET_FILE_MAX)
-		{"src/core/atlas_case_sources.odin", "atlas_skill_uses_in_note", "jg.parse_string", "", ""}, // a Skill-tool call's argument object from an indexed transcript window (MEMORY_CHUNK_MAX_BYTES-bounded note)
-		{"src/core/atlas_runner.odin", "atlas_classify_ndjson_error", "jg.parse_string", "", ""}, // structured NDJSON error events from runner stdout (REVIEW_RUN_STDOUT_CAP / INVESTIGATE_STDOUT_CAP)
 		{"src/core/skills.odin", "skills_stats_load_locked", "jg.parse_string", "", ""}, // local metrics/skill-stats.json (0600, size-capped)
 		{"src/core/skill_assets.odin", "skills_asset_manifests_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/skill-asset-manifests.json (0600, size-capped)
 		{"src/core/customization.odin", "adoption_parse_manifest", "jg.parse_string", "", ""}, // local adoption-backups/<id>/manifest.json (0600, size-capped)
 		{"src/core/customization.odin", "instruction_read_overrides_map", "jg.parse_string", "", ""}, // local instructions/overrides.json (0600, size-capped)
-		{"src/core/json_store.odin", "learning_store_read", "jg.parse_string", "", ""}, // local metrics (0600, O_NOFOLLOW, REJECTION_STORE_MAX_BYTES, PENDING_PROPOSALS_MAX_BYTES, ATLAS_CASES_MAX_BYTES)
-		{"src/core/atlas_problems.odin", "atlas_problem_state_load_path", "jg.parse_string", "", ""}, // local metrics/problem-state.json (0600, O_NOFOLLOW, ATLAS_PROBLEM_STATE_MAX_BYTES)
-		{"src/core/loop_candidates.odin", "loop_state_top5", "jg.parse_string", "", ""}, // local metrics/loop-candidates.json (0600, O_NOFOLLOW, LOOP_STATE_MAX_BYTES)
-		{"src/core/loop_phone_merge.odin", "loop_gh_parse_pr_json", "jg.parse_string", "", ""}, // GitHub PR JSON (run_group LOOP_GH_OUTPUT_MAX cap)
-		{"src/core/loop_phone_merge.odin", "loop_gh_parse_pr_json", "jg.parse_string", "", ""}, // GitHub PR files JSON (run_group LOOP_GH_OUTPUT_MAX cap)
-		{"src/core/loop_phone_merge.odin", "loop_gh_parse_pr_json", "jg.parse_string", "", ""}, // GitHub PR reviews JSON (run_group LOOP_GH_OUTPUT_MAX cap)
-		{"src/core/loop_phone_merge.odin", "loop_gh_parse_pr_json", "jg.parse_string", "", ""}, // GitHub check-runs JSON (run_group LOOP_GH_OUTPUT_MAX cap)
-		{"src/core/loop_phone_merge.odin", "loop_gh_parse_pr_json", "jg.parse_string", "", ""}, // GitHub commit-status JSON (run_group LOOP_GH_OUTPUT_MAX cap)
-		{"src/core/loop_phone_merge.odin", "loop_gh_probe_pr", "jg.parse_string", "", ""}, // GitHub PR metadata pre-check (run_group LOOP_GH_OUTPUT_MAX cap)
-		{"src/core/loop_phone_merge.odin", "loop_gh_merge_pr", "jg.parse_string", "", ""}, // GitHub PR post-merge readback (run_group LOOP_GH_OUTPUT_MAX cap)
-		{"src/core/loop_rpc.odin", "loop_gh_parse_open_pr_list", "jg.parse_string", "", ""}, // GitHub PR discovery on worker exit 0 (run_group LOOP_GH_OUTPUT_MAX cap)
-		{"src/core/atlas_investigate.odin", "investigate_keep_ndjson_line", "jg.parse_string", "", ""}, // streaming investigator NDJSON filter (REVIEW_RUN_STDOUT_CAP)
-		{"src/core/atlas_investigate.odin", "investigate_parse_pi_events", "jg.parse_string", "", ""}, // investigator pi --mode json NDJSON lines (REVIEW_RUN_STDOUT_CAP)
-		{"src/core/atlas_investigate.odin", "investigate_parse_and_validate", "jg.unmarshal_string", "", ""}, // investigator finding JSON (INVESTIGATE_FINDING_MAX_BYTES)
+		{"src/core/json_store.odin", "proposal_store_read", "jg.parse_string", "", ""}, // local metrics (0600, O_NOFOLLOW, REJECTION_STORE_MAX_BYTES, PENDING_PROPOSALS_MAX_BYTES)
 		{"src/core/atlas_wire.odin", "atlas_wire_decode", "jg.unmarshal_string", "", ""}, // Atlas result payloads, written by the core itself
-		{"src/core/runtime_policies.odin", "runtime_policies_load_locked", "jg.parse_string", "", ""}, // local <data_dir>/runtime-policies.json (0600, RUNTIME_POLICIES_MAX_BYTES)
-		{"src/core/runtime_policies.odin", "runtime_policy_parse_snapshot_json", "jg.parse_string", "", ""}, // per-policy ledger backup snapshot (0600, LEDGER_BACKUP_MAX)
 		{"src/core/socket.odin", "tokens_load", "jg.parse_string", "custom", ""}, // MAC'd, then json_shape_ok's item count
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},
 		{"src/holderwire/schema.odin", "schema_problems", "jg.parse_string", "", ""},

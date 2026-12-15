@@ -104,7 +104,7 @@ mw_fx_init :: proc(t: ^testing.T, tag: string, dial := Safety_Dial.Balanced) -> 
 	ledger_reset(data)
 	state = {}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 	state.settings.dial_atlas_memory = dial
 
 	return {
@@ -389,7 +389,7 @@ memory_write_crud_caps_rollback_and_search :: proc(t: ^testing.T) {
 	for w in Witness do testing.expectf(t, w in hit, "witness %v never executed", w)
 }
 
-// ---- 2. Write scans, locks, Safety Dial, provenance, atlas_auto guards, pause switches, and daily cap ----
+// ---- 2. Write scans, locks, Safety Dial, provenance, atlas_auto guards, and daily cap ----
 
 @(test)
 memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
@@ -398,7 +398,7 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 
 	Witness :: enum {
 		Scan_Refused, Lock_Lifecycle, Dial_Balanced, Dial_Strict, Dial_Free,
-		Master_And_Pause_Block, Provenance_Anti_Spoof, Atlas_Auto_Guards,
+		Provenance_Anti_Spoof, Atlas_Auto_Guards,
 		Daily_Cap_And_Multi_File_Unit,
 	}
 	hit: bit_set[Witness]
@@ -480,19 +480,7 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	testing.expect(t, !run_command(Memory_Write{op = "add", target = "memory", source = "web", text = "Free secret ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"}, ctl).ok)
 	hit += {.Dial_Free}
 
-	// 4. Master switch & learning_paused refuse non-user writes while UI Remember still works.
 	state.settings.dial_atlas_memory = .Balanced
-	state.settings.atlas_learns = false
-	r_off := run_command(Memory_Write{op = "add", target = "memory", text = "Off blocked"}, ctl)
-	testing.expect(t, !r_off.ok && strings.contains(r_off.error, "Atlas learning is off or paused"))
-	testing.expect(t, run_command(Remember{text = "UI remember while off", target = "user"}, ui).ok)
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = true
-	r_p := run_command(Memory_Write{op = "add", target = "memory", text = "Paused blocked"}, ctl)
-	testing.expect(t, !r_p.ok && strings.contains(r_p.error, "Atlas learning is off or paused"))
-	testing.expect(t, run_command(Remember{text = "UI remember while paused", target = "user"}, ui).ok)
-	state.settings.learning_paused = false
-	hit += {.Master_And_Pause_Block}
 
 	// 5. Provenance trust & anti-spoofing (user, user_approved, non-local Remember).
 	testing.expect(t, !memory_source_is_untrusted("user_approved") && memory_source_is_untrusted("job"))
@@ -507,33 +495,11 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(string(user_raw), "src:user_approved"))
 	hit += {.Provenance_Anti_Spoof}
 
-	// 6. atlas_auto untrusted & Recall-only guards + REVIEW_INVENTORY exclusion.
+	// 6. Legacy source remains untrusted and cannot be written.
 	testing.expect(t, memory_source_is_untrusted("atlas_auto"))
-	review_caller := Caller{kind = .Control}
-	for c in ([]Caller{ui, panel, ctl, review_caller}) {
+	for c in ([]Caller{ui, panel, ctl}) {
 		testing.expect(t, !run_command(Memory_Write{op = "add", text = "Nope", tier = "recall", target = "recall", kind = "lesson", source = "atlas_auto"}, c).ok)
 	}
-	for bad_aa in ([]Memory_Write{
-		{op = "add", text = "No loaded", tier = "loaded", target = "memory", kind = "lesson", source = "atlas_auto"},
-		{op = "add", text = "No user", tier = "recall", target = "user", kind = "preference", source = "atlas_auto"},
-		{op = "add", text = "No omit tier", kind = "lesson", source = "atlas_auto"},
-	}) {
-		r_aa, _ := memory_write_apply(bad_aa, review_caller, allow_atlas_auto = true)
-		testing.expect(t, !r_aa.ok)
-	}
-	r_seed := run_command(Memory_Write{op = "add", text = "Loaded guard target", tier = "loaded", target = "memory", kind = "fact", source = "user"}, ui)
-	d_seed, ok_seed := mw_parse_obj(t, r_seed.data)
-	testing.expect(t, r_seed.ok && ok_seed)
-	seed_id := mw_str(d_seed, "id")
-	for cas_op in ([]string{"update", "supersede", "archive"}) {
-		r_aa, _ := memory_write_apply(Memory_Write{op = cas_op, id = seed_id, version = 1, text = "Mutate loaded", tier = "recall", target = "recall", kind = "fact", source = "atlas_auto"}, review_caller, allow_atlas_auto = true)
-		testing.expectf(t, !r_aa.ok, "atlas_auto %s on Loaded must be refused", cas_op)
-	}
-	r_aa_ok, _ := memory_write_apply(Memory_Write{op = "add", text = "Internal recall auto-write verification lesson", tier = "recall", target = "recall", kind = "lesson", source = "atlas_auto"}, review_caller, ledger_who = "atlas", allow_atlas_auto = true)
-	testing.expectf(t, r_aa_ok.ok, "internal atlas_auto recall add failed: %s", r_aa_ok.error)
-	rec_raw, rerr := os.read_entire_file(fmt.tprintf("%s/recall/lesson.md", fx.mem_dir), context.temp_allocator)
-	testing.expect(t, rerr == nil && strings.contains(string(rec_raw), "src:atlas_auto"))
-	testing.expect(t, !strings.contains(review_build_inventory(context.temp_allocator), "Internal recall auto-write verification lesson"))
 	hit += {.Atlas_Auto_Guards}
 
 	// 7. Daily agent write cap (20/day, UI exempt) + multi-file archive counts as 1 write.
@@ -574,7 +540,7 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	context.allocator = alloc
 
 	Witness :: enum {
-		Project_Scoping, Disabled_Empty, Mod_Denied_All,
+		Project_Scoping, Mod_Denied_All,
 		Cross_Account_Isolation, Legacy_Account_Normalization,
 		Worktree_And_Inline_Scope, Monorepo_Sibling_Isolation,
 		Superseded_Suffix_Filter, CJK_Rune_Cap,
@@ -607,13 +573,6 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	_, ok_pan := mw_check_loaded(t, r_pan)
 	testing.expect(t, ok_pan && strings.contains(r_pan.data, "Alpha work") && !strings.contains(r_pan.data, "Beta secret work"))
 	hit += {.Project_Scoping}
-
-	state.settings.atlas_learns = false
-	r_off := run_command(Memory_Loaded{}, ctl)
-	d_off, ok_off := mw_check_loaded(t, r_off)
-	testing.expect(t, ok_off && !mw_bool(d_off, "enabled") && mw_str(d_off, "user_md") == "" && mw_str(d_off, "context") == "")
-	state.settings.atlas_learns = true
-	hit += {.Disabled_Empty}
 
 	mod_all := Caller{kind = .Mod, mod_id = "evilmod", mod_caps = MOD_CAPS_ALL}
 	testing.expect(t, !caller_may(mod_all, Memory_Write{op = "add", text = "nope"}) && !caller_may(mod_all, Remember{text = "nope"}) && !caller_may(mod_all, Memory_Loaded{}))

@@ -1116,25 +1116,13 @@ skills_delivery_watchers_and_review_budget :: proc(t: ^testing.T) {
 	fx, alloc := cs_fixture_begin(t, "cs-delivery")
 	context.allocator = alloc
 
-	// 1. Codex catalog decoupled from atlas_learns=false.
-	state.settings.atlas_learns = false
 	_ = cs_write_skill(fmt.tprintf("%s/skills/codex-helper", fx.ir.notes), "codex-helper", "Helps Codex run tests", "version: 1\ncreated_by: user\nstatus: active\nscope_harnesses: codex\n")
 	_, _ = skills_sync_harnesses()
 	testing.expect(t, memory_loaded_has_codex_skills(fx.ui, "codex") && memory_loaded_has_context(fx.ui, "codex") && !memory_loaded_has_codex_skills(fx.ui, "claude"), "codex catalog decoupled")
 	ml_r, _ := memory_loaded_apply(Memory_Loaded{harness = "codex"}, fx.ui)
 	ml_o, ok := cs_json_obj(t, ml_r)
 	if !ok do return
-	testing.expect(t, !cs_bool(ml_o, "enabled") && cs_bool(ml_o, "skills_catalog_available") && strings.contains(cs_str(ml_o, "skills_catalog"), "<deckhand_skills>") && strings.contains(cs_str(ml_o, "skills_catalog"), "codex-helper"), "codex catalog content")
-
-	// 2. 25 user skills (allow_atlas_patches=false) must NEVER crowd out zzz-agent-skill in REVIEW_INVENTORY.
-	for i in 0 ..< 25 {
-		slug := fmt.tprintf("aaa-user-skill-%02d", i)
-		_ = cs_write_skill(fmt.tprintf("%s/skills/%s", fx.ir.notes, slug), slug, fmt.tprintf("User adopted skill number %02d with a reasonably long description for budget testing", i), "version: 1\ncreated_by: user\nstatus: active\nallow_atlas_patches: false\n", "\n1. Do step.\n\n## Error Recovery\n- Fix it.\n")
-	}
-	_ = cs_write_skill(fmt.tprintf("%s/skills/zzz-agent-skill", fx.ir.notes), "zzz-agent-skill", "Atlas learned skill that must never be crowded out", "version: 1\ncreated_by: agent\nstatus: active\n", "\n1. Step.\n\n## Error Recovery\n- Recover.\n")
-	skills_snapshot_reset_for_test()
-	inv := review_build_inventory(context.temp_allocator, surfaced_skills = []string{"aaa-user-skill-00"})
-	testing.expect(t, strings.contains(inv, "zzz-agent-skill") && strings.contains(inv, "## User Skills") && !strings.contains(inv, "## Surfaced Skills"), "user skills bounded, agent skill preserved & allow_atlas_patches=false excluded from surfaced skills")
+	testing.expect(t, cs_bool(ml_o, "enabled") && cs_bool(ml_o, "skills_catalog_available") && strings.contains(cs_str(ml_o, "skills_catalog"), "<deckhand_skills>") && strings.contains(cs_str(ml_o, "skills_catalog"), "codex-helper"), "codex catalog content")
 
 	// 3. Watchers: pi, Claude, and Codex watch only their own instruction files & harness-skills dirs.
 	idir := fmt.tprintf("%s/instructions", fx.ir.notes)
@@ -1177,7 +1165,7 @@ skills_delivery_watchers_and_review_budget :: proc(t: ^testing.T) {
 skill_write_unarchive_and_dial_bypass_model :: proc(t: ^testing.T) {
 	fx, alloc := cs_fixture_begin(t, "cs-unarch-dial")
 	context.allocator = alloc
-	state.settings.atlas_learns = true
+
 	state.settings.dial_atlas_skills = .Balanced
 
 	agent := Caller{kind = .Panel, tab_id = 42}

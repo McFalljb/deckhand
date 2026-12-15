@@ -454,3 +454,49 @@ api_schema_rules :: proc(t: ^testing.T) {
 		for p in api_schema_problems(base, changed) do testing.expectf(t, false, "an addition refused: %s (%s)", p, x[1])
 	}
 }
+
+// A legacy client must get a terminal refusal, even for a formerly async command.
+@(test)
+retired_atlas_commands_refuse :: proc(t: ^testing.T) {
+	context.allocator = tk_reset()
+	for cmd in ([]Command{
+		Atlas_Cases_List{},
+		Atlas_Case_Get{},
+		Atlas_Case_Mute{},
+		Atlas_Case_Unmute{},
+		Atlas_Case_Resolve{},
+		Atlas_Case_Issue_Draft{},
+		Atlas_Fix_Session_Preview{},
+		Atlas_Fix_Session_Open{},
+		Atlas_Investigate{},
+		Atlas_Problems{},
+		Atlas_Problem_Occurrences{},
+		Atlas_Health_Retry{},
+		Loop_Findings_List{},
+		Loop_Finding_Get{},
+		Loop_Finding_Decide{},
+		Loop_Finding_Fix{},
+		Loop_Finding_Merge_Preview{},
+		Loop_Finding_Merge_Confirm{},
+		Papercut_Report{},
+		Papercut_List{},
+		Synthesis_Run{},
+		Policy_Check{},
+		Policy_Suggest{},
+		Policy_List{},
+		Policy_Active{},
+		Policy_Set{},
+		Policy_Trigger_Record{},
+		Set_Atlas_Learns{},
+		Set_Learning_Paused{},
+		Set_Review_Enabled{},
+		Set_Review_Budget{},
+		Set_Atlas_Auto_Investigate{},
+		Set_Atlas_Model{},
+		Set_Review_Model{},
+		Set_Investigator_Model{},
+	}) {
+		r := run_command(cmd, {kind = .UI})
+		testing.expectf(t, !r.ok && !r.pending && strings.contains(r.error, "retired"), "%s: %v", command_type(cmd), r.error)
+	}
+}

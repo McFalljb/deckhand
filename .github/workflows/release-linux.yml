@@ -20,7 +20,6 @@ on:
       - "src/ghostty/**"
       - "src/trust/**"
       - "src/jsonguard/**"
-      - "src/shellguard/**"
       - "src/zstd/**"
       - "src/sqlite/**"
       - "src/lua_sandbox/**"

@@ -1479,7 +1479,7 @@ mq_execute_locked :: proc(
 	return strings.clone(strings.to_string(out), allocator), "", true
 }
 
-// ---- shared bounded async job pool (used by memory_query and atlas_problems) ----
+// ---- bounded async job pool for memory queries ----
 
 @(private = "package")
 Async_Job_Runner :: #type proc(ctx: rawptr, cancelled: ^bool, allocator: runtime.Allocator) -> (data: string, err: string)

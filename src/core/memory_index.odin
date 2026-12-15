@@ -540,7 +540,7 @@ memory_open_db :: proc(path: string, from_worker := false) -> (db: ^sq.DB, err: 
 }
 
 // Persistent core-thread read-only SQLite handle reused across memory_search, memory_open,
-// memory_recall, session_clusters and policy_check.
+// memory_recall.
 @(private = "file")
 Memory_Query_DB :: struct {
 	db:          ^sq.DB,
@@ -1367,7 +1367,7 @@ memory_real_dir_nofollow :: proc(dir: string, incomplete: ^bool = nil) -> string
 }
 
 // Returns the expected canonical root directory for a transcript row (main thread).
-// Used by memory_open_apply and policy_suggest_prose_escalations to verify fd_real_path(fd)
+// Used by memory_open_apply to verify fd_real_path(fd)
 // cannot escape via parent-dir or root symlink swaps.
 @(private = "package")
 memory_transcript_root_real :: proc(harness, account_id: string) -> string {
@@ -1587,6 +1587,7 @@ memory_walk_notes :: proc(dir, root_real, base_real, kind: string, job: ^Memory_
 		if !lok || posix.S_ISLNK(sb.st_mode) do continue
 		if posix.S_ISDIR(sb.st_mode) {
 			if memory_skip_dir_name(name) do continue
+			if depth == 0 && kind == "memory" && name == "papercuts" do continue // retired reports
 			real := fs_real(full)
 			if real != root_real && !within(real, root_real) do continue
 			memory_walk_notes(real, root_real, base_real, kind, job, total_visited, max_entries, max_total, truncated, out, depth + 1)
@@ -2634,7 +2635,6 @@ memory_pi_sessions_dir :: proc() -> string {
 // by the background sync worker (which never reads any core globals).
 @(private = "package")
 Memory_Sync_Job :: struct {
-	observed_tick:          time.Tick, // immutable even if the global refresh inputs are replaced
 	db_path:                string,
 	metrics_path:           string,
 	home:                   string,
@@ -2665,7 +2665,6 @@ Memory_Sync_Job :: struct {
 memory_sync_job_make :: proc(full: bool, budgeted := false) -> ^Memory_Sync_Job {
 	heap := runtime.heap_allocator()
 	job := new(Memory_Sync_Job, heap)
-	if core_separate do job.observed_tick = time.tick_now()
 	job.db_path = memory_db_path(heap)
 	job.metrics_path = memory_metrics_path(heap)
 	home := os.get_env("HOME", context.temp_allocator)
@@ -2863,7 +2862,6 @@ Memory_Sync_State :: struct {
 	mu:                     sync.Mutex,
 	cond:                   sync.Cond,
 	running:                bool,
-	refreshing:             bool,
 	worker_alive:           bool,
 	dirty:                  bool,
 	full_pending:           bool,
@@ -2871,19 +2869,15 @@ Memory_Sync_State :: struct {
 	has_retention_override: bool,
 	retention_override:     int,
 	shutdown:               bool,
-	shutdown_atomic:        bool,
 	last_done:              time.Tick,
 	last_done_ok:           bool,
 	auto_started_at:        time.Tick,
 	last_auto_kick:         time.Tick,
-	policy_suggest_pending: bool,
 	last_db_path:           string, // heap
 	last_stats:             Memory_Sync_Stats,
 	last_err:               string, // heap
 	active_job:             ^Memory_Sync_Job,
 	pending_job:            ^Memory_Sync_Job,
-	problem_snap_valid:     bool,
-	problem_snap:           Atlas_Problems_Refresh_Snap, // heap strings, updated on core thread under mu
 	next_gen:               u64,
 	active_gen:             u64,
 	pending_gen:            u64,
@@ -2903,42 +2897,14 @@ memory_sync_stopping :: proc() -> bool {
 	return memory_sync.shutdown
 }
 
-@(private = "file")
-memory_sync_replace_problem_snap_locked :: proc(snap: Atlas_Problems_Refresh_Snap, job: ^Memory_Sync_Job = nil) {
-	when ODIN_TEST {
-		if memory_sync_test_before_install != nil do memory_sync_test_before_install()
-	}
-	heap := runtime.heap_allocator()
-	// A live scope change revokes through now. An already rejected predecessor
-	// must not also revoke an independently captured successor at installation.
-	if core_separate && memory_sync.problem_snap_valid && memory_sync.problem_snap.observed_tick._nsec > atlas_case_rejected_through() &&
-	   (snap.scope != memory_sync.problem_snap.scope || snap.accounts_gen != memory_sync.problem_snap.accounts_gen) {
-		atlas_case_reject()
-	}
-	atlas_problems_refresh_snap_free(&memory_sync.problem_snap, heap)
-	memory_sync.problem_snap = snap
-	memory_sync.problem_snap_valid = true
-	if core_separate {
-		if job != nil do memory_sync.problem_snap.observed_tick = job.observed_tick
-		// No evidence stamp while a chosen account is unresolved, even when
-		// both processes happen to see the same fallback. Detection still runs.
-		if atlas_case_fallback_active() do memory_sync.problem_snap.observed_tick = {}
-		atlas_case_inputs = &memory_sync.problem_snap
-	}
-}
-
 @(private = "package")
 memory_sync_mark_dirty :: proc() {
-	started := time.tick_now()
-	snap := atlas_problems_refresh_snap_capture(runtime.heap_allocator())
-	if core_separate do snap.observed_tick = started
 	sync.lock(&memory_sync.mu)
 	memory_sync.dirty = true
-	memory_sync_replace_problem_snap_locked(snap)
 	sync.unlock(&memory_sync.mu)
 }
 
-// Waits until any active background sync pass finishes (does NOT wait on post-pass problem refresh).
+// Waits until any active background sync pass finishes.
 memory_sync_wait :: proc() {
 	sync.lock(&memory_sync.mu)
 	for memory_sync.running {
@@ -2948,8 +2914,6 @@ memory_sync_wait :: proc() {
 }
 
 when ODIN_TEST {
-	@(private = "package")
-	memory_sync_test_before_install: proc()
 	@(private = "file")
 	memory_sync_test_pass_mu: sync.Mutex
 	@(private = "file")
@@ -2960,14 +2924,14 @@ when ODIN_TEST {
 	memory_sync_test_in_pass: bool
 }
 
-// Waits until any active background sync pass AND post-pass problem-state refresh finish (used by tests).
+// Waits until any active background sync pass finish (used by tests).
 @(private = "package", require_results)
 memory_sync_wait_refresh :: proc(timeout := 60 * time.Second) -> bool {
 	when ODIN_TEST {
 		deadline := time.tick_add(time.tick_now(), timeout)
 		sync.lock(&memory_sync.mu)
 		defer sync.unlock(&memory_sync.mu)
-		for memory_sync.running || memory_sync.refreshing || memory_sync.worker_alive {
+		for memory_sync.running || memory_sync.worker_alive {
 			left := time.tick_diff(time.tick_now(), deadline)
 			if left <= 0 do return false
 			sync.cond_wait_with_timeout(&memory_sync.cond, &memory_sync.mu, left)
@@ -2975,13 +2939,6 @@ memory_sync_wait_refresh :: proc(timeout := 60 * time.Second) -> bool {
 		return true
 	} else {
 		return true
-	}
-}
-
-@(private = "package")
-memory_sync_test_set_shutdown_atomic :: proc(v: bool) {
-	when ODIN_TEST {
-		sync.atomic_store(&memory_sync.shutdown_atomic, v)
 	}
 }
 
@@ -3032,11 +2989,9 @@ memory_sync_test_in_pass_gate :: proc() {
 // Requests the background sync worker to stop cleanly and waits for it to exit.
 // Fails any remaining pending waiters and frees waiter/completed queues.
 memory_sync_shutdown :: proc() {
-	defer atlas_fix_watch_db(nil, 0, 0)
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync.shutdown = true
-	sync.atomic_store(&memory_sync.shutdown_atomic, true)
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
 	memory_sync.reset_incomplete = false
@@ -3047,7 +3002,7 @@ memory_sync_shutdown :: proc() {
 		memory_sync_job_free(memory_sync.pending_job)
 		memory_sync.pending_job = nil
 	}
-	for memory_sync.running || memory_sync.refreshing || memory_sync.worker_alive {
+	for memory_sync.running || memory_sync.worker_alive {
 		sync.cond_wait(&memory_sync.cond, &memory_sync.mu)
 	}
 	waiters := memory_sync.waiters
@@ -3079,8 +3034,6 @@ memory_sync_shutdown :: proc() {
 	delete(waiters)
 	memory_read_session_shutdown()
 	memory_query_shutdown()
-	atlas_problems_shutdown()
-	loop_rpc_shutdown()
 	memory_query_db_close()
 	memory_project_label_cache_reset()
 	scope_canonical_project_cache_reset()
@@ -3089,14 +3042,11 @@ memory_sync_shutdown :: proc() {
 // Resets sync state between tests (shuts down and waits for any active worker first).
 memory_sync_reset :: proc() {
 	memory_sync_shutdown()
-	atlas_case_reject()
-	atlas_runner_shutdown()
 	heap := runtime.heap_allocator()
 	sync.lock(&memory_sync.mu)
 	memory_sync_auto_enabled = false
 	memory_auto_sync_interval = MEMORY_AUTO_SYNC_INTERVAL
 	memory_sync.shutdown = false
-	sync.atomic_store(&memory_sync.shutdown_atomic, false)
 	memory_sync.dirty = false
 	memory_sync.full_pending = false
 	memory_sync.reset_incomplete = false
@@ -3106,7 +3056,6 @@ memory_sync_reset :: proc() {
 	memory_sync.last_done_ok = false
 	memory_sync.auto_started_at = {}
 	memory_sync.last_auto_kick = {}
-	memory_sync.policy_suggest_pending = false
 	memory_sync.next_gen = 0
 	memory_sync.active_gen = 0
 	memory_sync.pending_gen = 0
@@ -3125,11 +3074,7 @@ memory_sync_reset :: proc() {
 		memory_sync_job_free(memory_sync.pending_job)
 		memory_sync.pending_job = nil
 	}
-	atlas_problems_refresh_snap_free(&memory_sync.problem_snap, heap)
-	memory_sync.problem_snap_valid = false
-	atlas_case_inputs = nil
 	sync.unlock(&memory_sync.mu)
-	atlas_problems_reset_for_test()
 }
 
 // Enables automatic startup, migration, and periodic background incremental sync.
@@ -3814,7 +3759,6 @@ memory_sync_worker :: proc() {
 			}
 			memory_sync.pending_gen = 0
 			memory_sync.running = false
-			memory_sync.refreshing = false
 			memory_sync.worker_alive = false
 			sync.cond_broadcast(&memory_sync.cond)
 			sync.unlock(&memory_sync.mu)
@@ -3826,7 +3770,6 @@ memory_sync_worker :: proc() {
 		sync.unlock(&memory_sync.mu)
 
 		stats, err := memory_sync_run_job(job)
-		if err != "" || stats.budget_paused || stats.incomplete do atlas_case_reject(job.observed_tick._nsec)
 
 		if err == "" && job.metrics_path != "" {
 			memory_metrics_append_to(job.metrics_path, fmt.tprintf(
@@ -3850,9 +3793,6 @@ memory_sync_worker :: proc() {
 		if err_copy == "" {
 			memory_sync.last_done = time.tick_now()
 			memory_sync.last_done_ok = true
-			if !memory_sync.shutdown && stats.indexed > 0 {
-				memory_sync.policy_suggest_pending = true
-			}
 		}
 
 		if !memory_sync.shutdown && len(memory_sync.waiters) > 0 {
@@ -3919,53 +3859,6 @@ memory_sync_worker :: proc() {
 		memory_sync.pending_gen = 0
 		memory_sync.running = false
 
-		// Run the post-pass problem-state refresh AFTER the sync pass is reported finished
-		// (completed_gen updated, rebuild waiters queued, running cleared), still on this single
-		// indexer thread and interruptible via memory_sync.shutdown_atomic.
-		do_refresh := err_copy == "" &&
-			!memory_sync.shutdown &&
-			atlas_problems_worker_refresh_allowed() &&
-			memory_sync.problem_snap_valid &&
-			!memory_sync.problem_snap.skip
-		if do_refresh {
-			refresh_snap := atlas_problems_refresh_snap_clone(memory_sync.problem_snap, job.db_path, heap)
-			memory_sync.refreshing = true
-			sync.cond_broadcast(&memory_sync.cond)
-			sync.unlock(&memory_sync.mu)
-			if platform.wake != nil do platform.wake()
-
-			// Coverage gates only the temporary evidence, never detection, ranking or verification.
-			if refresh_snap.observed_tick != {} do refresh_snap.observed_tick = job.observed_tick
-			if job.chosen_claude != refresh_snap.scope.claude_account do atlas_case_reject(job.observed_tick._nsec)
-			memory_sync_job_free(job)
-			_, _ = atlas_problems_refresh_state_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic)
-			loop_candidates_refresh_from_worker(refresh_snap, job_gen, &memory_sync.shutdown_atomic) // the ranked list (loop_candidates.odin)
-			atlas_problems_refresh_snap_free(&refresh_snap, heap)
-			free_all(context.temp_allocator)
-
-			sync.lock(&memory_sync.mu)
-			memory_sync.refreshing = false
-			if !memory_sync.shutdown && memory_sync.active_job != nil {
-				sync.cond_broadcast(&memory_sync.cond)
-				sync.unlock(&memory_sync.mu)
-				continue
-			}
-			if memory_sync.active_job != nil {
-				memory_sync_job_free(memory_sync.active_job)
-				memory_sync.active_job = nil
-			}
-			if memory_sync.pending_job != nil {
-				memory_sync_job_free(memory_sync.pending_job)
-				memory_sync.pending_job = nil
-			}
-			memory_sync.pending_gen = 0
-			memory_sync.running = false
-			memory_sync.worker_alive = false
-			sync.cond_broadcast(&memory_sync.cond)
-			sync.unlock(&memory_sync.mu)
-			return
-		}
-
 		memory_sync_job_free(job)
 		memory_sync.worker_alive = false
 		sync.cond_broadcast(&memory_sync.cond)
@@ -3997,21 +3890,17 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 	if !need do return false
 
 	job := memory_sync_job_make(full = false, budgeted = true)
-	snap := atlas_problems_refresh_snap_capture(runtime.heap_allocator())
 	sync.lock(&memory_sync.mu)
 	if memory_sync.shutdown {
 		sync.unlock(&memory_sync.mu)
 		memory_sync_job_free(job)
-		atlas_problems_refresh_snap_free(&snap, runtime.heap_allocator())
 		return false
 	}
 	if memory_sync.running {
 		sync.unlock(&memory_sync.mu)
 		memory_sync_job_free(job)
-		atlas_problems_refresh_snap_free(&snap, runtime.heap_allocator())
 		return true
 	}
-	memory_sync_replace_problem_snap_locked(snap, job)
 	memory_sync.next_gen += 1
 	memory_sync.active_gen = memory_sync.next_gen
 	memory_sync.running = true
@@ -4051,15 +3940,12 @@ memory_sync_kick_if_needed :: proc(db_path: string) -> bool {
 memory_sync_enqueue_async :: proc(full: bool, caller_kind: Caller_Kind, request_id: u64, notify_toast: bool) -> string {
 	job := memory_sync_job_make(full = full)
 	heap := runtime.heap_allocator()
-	snap := atlas_problems_refresh_snap_capture(heap)
 	sync.lock(&memory_sync.mu)
 	if memory_sync.shutdown {
 		sync.unlock(&memory_sync.mu)
 		memory_sync_job_free(job)
-		atlas_problems_refresh_snap_free(&snap, heap)
 		return "memory index is shutting down"
 	}
-	memory_sync_replace_problem_snap_locked(snap, job)
 	if memory_sync.waiters.allocator.procedure == nil {
 		memory_sync.waiters = make([dynamic]Memory_Rebuild_Waiter, heap)
 	}
@@ -4221,22 +4107,17 @@ memory_index_stats_read :: proc() -> (indexing: bool, docs, chunks: int, db_byte
 }
 
 // Drains completed async/pending memory_rebuild requests on the main thread (called from core_tick_body),
-// runs zero-LLM policy suggestions after background indexing adds/updates sources, and triggers
+// and triggers
 // periodic incremental background sync when auto-sync is enabled.
 memory_sync_tick :: proc() {
 	heap := runtime.heap_allocator()
 	done_list: [dynamic]Memory_Rebuild_Done
-	run_policy_suggest := false
 	kick_periodic := false
 
 	sync.lock(&memory_sync.mu)
 	if len(memory_sync.completed) > 0 {
 		done_list = memory_sync.completed
 		memory_sync.completed = {}
-	}
-	if memory_sync.policy_suggest_pending {
-		memory_sync.policy_suggest_pending = false
-		run_policy_suggest = true
 	}
 	if memory_sync_auto_enabled && !autotest_active && !memory_sync.shutdown && !memory_sync.running {
 		last_ref := memory_sync.auto_started_at
@@ -4285,16 +4166,8 @@ memory_sync_tick :: proc() {
 		}
 	}
 
-	if run_policy_suggest && memory_sync_auto_enabled && state.settings.atlas_learns && !state.settings.learning_paused {
-		_, _ = policy_suggest_from_clusters()
-		_, _, _ = atlas_cases_ingest_papercuts()
-		// v3: automatic background synthesis LLM sweeps are disabled (keep explicit synthesis_run stub).
-	}
-
 	memory_read_session_tick()
 	memory_query_tick()
-	atlas_problems_tick()
-	loop_rpc_tick()
 
 	if kick_periodic {
 		if db_path := memory_db_path(context.temp_allocator); db_path != "" {
@@ -4326,15 +4199,12 @@ memory_rebuild_cancel :: proc(request_id: u64, why: string) -> bool {
 memory_sync_run_blocking :: proc(full: bool) -> (stats: Memory_Sync_Stats, err: string) {
 	job := memory_sync_job_make(full = full)
 	heap := runtime.heap_allocator()
-	snap := atlas_problems_refresh_snap_capture(heap)
 	sync.lock(&memory_sync.mu)
 	if memory_sync.shutdown {
 		sync.unlock(&memory_sync.mu)
 		memory_sync_job_free(job)
-		atlas_problems_refresh_snap_free(&snap, heap)
 		return {}, "memory index is shutting down"
 	}
-	memory_sync_replace_problem_snap_locked(snap, job)
 	if memory_sync.running {
 		if memory_sync.pending_job != nil do memory_sync_job_free(memory_sync.pending_job)
 		memory_sync.pending_job = job
@@ -4441,7 +4311,7 @@ memory_fts_expr :: proc(tokens: []string, use_or: bool) -> string {
 }
 
 // Scoped FTS5 query parser strictly for memory_search_apply (does NOT alter memory_fts_tokens /
-// memory_fts_expr used by internal callers like memory_recall, review_loop).
+// memory_fts_expr used by internal callers like memory_recall).
 // Supports double-quoted exact phrases ("prc_v2") and trailing prefix wildcards always emitted
 // quoted ("sqlite"*), enforcing >=3 alphanumeric chars on the final underscore-delimited segment
 // so unicode61 never errors or runs 1-char wildcard scans. Strips all other FTS5 metacharacters
@@ -4785,7 +4655,6 @@ memory_default_account_for :: proc(h: Harness) -> (dir, label: string) {
 		when TEST_HOOKS {
 			if ODIN_TEST || test_mode() {
 				if os.get_env("COPILOT_HOME", context.temp_allocator) == "" {
-					atlas_case_default_observed(.Copilot, "")
 					return "", ""
 				}
 			}

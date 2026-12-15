@@ -1144,7 +1144,7 @@ memory_index_search_ranking_retention_and_migration :: proc(t: ^testing.T) {
 	}
 }
 
-// ---- 5. Async rebuilds, self-healing v4 migration, auto-sync, policy suggestions & persistent caches ----
+// ---- 5. Async rebuilds, self-healing v4 migration, auto-sync & persistent caches ----
 
 @(private = "file")
 mem_test_fin_events: [dynamic]Finished_Event
@@ -1208,7 +1208,7 @@ memory_index_async_auto_sync_and_caches :: proc(t: ^testing.T) {
 		mem_hits(t, {query = "async_second_gen_canary_8888"}, ui, 1)
 	}
 
-	// B. Self-healing v4 migration, policy suggestion via memory_sync_tick, and periodic auto-sync interval gating.
+	// B. Self-healing v4 migration, no proposals from memory_sync_tick, and periodic auto-sync interval gating.
 	{
 		testing.cleanup(t, proc(_: rawptr) {
 			context.allocator = runtime.heap_allocator()
@@ -1220,7 +1220,7 @@ memory_index_async_auto_sync_and_caches :: proc(t: ^testing.T) {
 		pi_sess, repo := fmt.tprintf("%s/sessions/demo", h.pi), h.alpha
 		old_auto := autotest_active; defer { autotest_active = old_auto }; autotest_active = false
 		ledger_reset(h.data_root)
-		state.settings.atlas_learns, state.settings.learning_paused = true, false
+
 		state.settings.dial_atlas_memory, state.settings.dial_atlas_skills = .Balanced, .Balanced
 
 		write_pi_err :: proc(path, cwd: string) -> bool {
@@ -1250,7 +1250,7 @@ memory_index_async_auto_sync_and_caches :: proc(t: ^testing.T) {
 		testing.expect(t, count_tbl(db_path, "sources") == 3 && count_tbl(db_path, "session_stats") == 3)
 		memory_sync_tick()
 		ls := run_command(Proposal_List{}, ui)
-		testing.expect(t, ls.ok && strings.contains(ls.data, `"kind":"policy"`))
+		testing.expect(t, ls.ok && json_path(ls.data, "count") == "0")
 
 		memory_sync_reset()
 		testing.expect(t, !memory_sync_auto_enabled)
@@ -1376,7 +1376,7 @@ memory_index_facts_histories_and_db_check :: proc(t: ^testing.T) {
 	// B. Equivalent histories (unchanged, rebuild, reverse, downgrade v8), change detectors, scope invariance & 21-fault db_check matrix.
 	{
 		home := mem_home(t, "histories")
-		state.settings.atlas_learns = true
+
 		account, project, other := home.claude, home.alpha, home.beta
 		alternate := fmt.tprintf("%s/alternate", home.root)
 		os.make_directory_all(alternate)

@@ -6,7 +6,7 @@ package core
 // Canonical storage layout:
 //   - <notes_root>/instructions/agents/{worker,reviewer,researcher,simplifier}.md
 //     (lives under <notes_root>/instructions/, protected from agent/panel/web/hub direct writes
-//     by review_is_protected_prompt_path in atlas_runner.odin)
+//     by review_is_protected_prompt_path in fs_model.odin)
 //   - <export_root>/claude-deckhand/<sha256-16>/
 //     (immutable content-addressed Claude Code plugin directory staged at claude_start)
 

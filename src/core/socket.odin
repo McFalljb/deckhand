@@ -540,7 +540,6 @@ socket_forget_tab :: proc(tab_id: u64) {
 	if tab_id == 0 do return
 	defer tokens_flush() // after the unlock below (defers run last first)
 	defer {
-		atlas_problems_cancel_tab(tab_id, "the calling tab closed")
 		memory_query_cancel_tab(tab_id, "the calling tab closed")
 	}
 	sync.lock(&srv.mu)

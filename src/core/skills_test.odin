@@ -362,17 +362,11 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	}, agent))
 	testing.expect_value(t, sk_int(d_upd, "version"), 2)
 
-	// Safety dials & master switches refuse non-local writes.
+	// Strict safety dial refuses non-local writes.
 	state.settings.dial_atlas_skills = .Strict
 	testing.expect(t, !run_command(Skill_Write{op = "update", name = "deploy-check", expected_version = 2, body = SK_GOOD_BODY}, agent).ok)
 	state.settings.dial_atlas_skills = .Balanced
-	state.settings.atlas_learns = false
-	testing.expect(t, !run_command(Skill_Write{op = "update", name = "deploy-check", expected_version = 2, body = SK_GOOD_BODY}, agent).ok)
-	state.settings.atlas_learns = true
-	state.settings.learning_paused = true
-	testing.expect(t, !run_command(Skill_Write{op = "update", name = "deploy-check", expected_version = 2, body = SK_GOOD_BODY}, agent).ok)
-	state.settings.learning_paused = false
-	refusal_hits += 3
+	refusal_hits += 1
 
 	// User-created locked skill protected in both Balanced and Free.
 	d_user := sk_parse_data(t, run_command(Skill_Write{
@@ -442,13 +436,6 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 		testing.expect(t, !run_command(bu, agent).ok, "bad usage rejected")
 		refusal_hits += 1
 	}
-	state.settings.learning_paused = true
-	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "agent", harness = "pi"}, agent).ok)
-	state.settings.learning_paused = false
-	state.settings.atlas_learns = false
-	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "agent", harness = "pi"}, agent).ok)
-	state.settings.atlas_learns = true
-	refusal_hits += 2
 
 	grad_hits, withdraw_hits := 0, 0
 	for i in 1 ..= 3 {
@@ -519,7 +506,7 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	sk_check_snapshot(t)
 
 	// Sometimes witnesses
-	testing.expect(t, refusal_hits == 20 && grad_hits == 2 && withdraw_hits == 1, "lifecycle refusal, graduation, and withdrawal branches reached")
+	testing.expect(t, refusal_hits == 16 && grad_hits == 2 && withdraw_hits == 1, "lifecycle refusal, graduation, and withdrawal branches reached")
 }
 
 @(test)
@@ -658,7 +645,6 @@ skill_snapshot_cache_freshness_and_arena_safety :: proc(t: ^testing.T) {
 	// Subsequent reads across consumers serve warm with 0 extra disk scans.
 	testing.expect(t, run_command(Skill_List{}, ui).ok)
 	testing.expect_value(t, skill_draft_count(), 1)
-	_ = review_build_inventory(context.temp_allocator)
 	testing.expect(t, run_command(Memory_Recall{prompt = "verify warm snapshot caching", limit = 3}, agent).ok)
 	testing.expect_value(t, skills_snapshot_disk_scans_for_test(), 1)
 
@@ -1039,11 +1025,6 @@ memory_recall_allowlist_curated_only_and_switches :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ctx_on_err, "alpha-prod"), "post_tool_error active when prompt_recall_enabled=false")
 
 	state.settings.prompt_recall_enabled = true
-	state.settings.atlas_learns = false
-	for trig in ([]string{"prompt", "post_tool_error"}) {
-		ctx_al, _ := sk_recall_ctx(t, Memory_Recall{prompt = "kubernetes rollout namespace", trigger = trig}, panel_a)
-		testing.expect_value(t, ctx_al, "")
-	}
 }
 
 @(test)
@@ -1348,13 +1329,10 @@ memory_recall_precision_packing_and_v3_triggers :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, err_match == 9 && err_block == 3, "post_tool_error trigger matrix reached")
 
-	// Non-matching triggered lesson NEVER leaks via FTS fallback after Memory_Rebuild; atlas_learns=false disables post_tool_error.
+	// Non-matching triggered lesson NEVER leaks via FTS fallback after Memory_Rebuild.
 	sk_rebuild(t)
 	ctx_noleak, _ := sk_recall_ctx(t, Memory_Recall{prompt = "verify live blender metadata render", trigger = "post_tool_error"}, panel_dh)
 	testing.expect(t, !strings.contains(ctx_noleak, "mem_aa001102"), "non-matching triggered lesson must not leak via FTS")
-	state.settings.atlas_learns = false
-	ctx_al_off, _ := sk_recall_ctx(t, Memory_Recall{prompt = "bash odin test exit code 1", trigger = "post_tool_error"}, panel_dh)
-	testing.expect_value(t, ctx_al_off, "")
 }
 
 @(test)

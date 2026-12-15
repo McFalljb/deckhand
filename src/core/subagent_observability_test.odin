@@ -341,146 +341,8 @@ subagent_obs_usage_pi_parent_vs_subagents_and_roles :: proc(t: ^testing.T) {
 } // when TEST_HOOKS
 
 when TEST_HOOKS {
-// 6. Problem detectors retry_loop & high_compaction on subagent runs with root-session collapse and role attribution.
 @(test)
-subagent_obs_problem_detectors_retry_loop_and_high_compaction :: proc(t: ^testing.T) {
-	dir := tk_dir(t, "dh-so-prob")
-	db_path := fmt.tprintf("%s/memory-index.db", dir)
-
-	db, oerr := memory_open_db(db_path)
-	if !testing.expectf(t, oerr == "" && db != nil, "open db: %s", oerr) do return
-	defer sq.close(db)
-
-	now_s := i64(1796600000)
-	parent_p := fmt.tprintf("%s/parent.jsonl", dir)
-	parent_sid := memory_session_id(parent_p, context.temp_allocator)
-
-	// Parent session with high compaction (compaction_count=4) -> MUST NOT trigger subagent-only high_compaction!
-	{
-		st, _ := sq.prepare_any(db, `INSERT INTO sources(path, source_id, kind, harness, account_id, account_label, project_path, canonical_project, project_root, session_id, parent_session_id, subagent_run, is_subagent, tool_calls_ver, title, turn_count, chunks_complete, skipped_oversized_lines, episode_summary, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, 'transcript', 'pi', '', '', '/p/a', '/p/a', '/p/a', ?3, '', '', 0, 1, 'Parent', 10, 1, 0, '', ?4, 100, 1, ?5)`)
-		sq.bind_text(st, 1, parent_p)
-		sq.bind_int64(st, 2, memory_source_id_for_path(parent_p))
-		sq.bind_text(st, 3, parent_sid)
-		sq.bind_int64(st, 4, (now_s - 86400) * 1_000_000_000)
-		sq.bind_int64(st, 5, now_s)
-		sq.step(st)
-		sq.finalize(st)
-
-		st2, _ := sq.prepare_any(db, `INSERT INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, compaction_count, agent_role) VALUES (?1, ?2, '', 0, 'pi', '', '/p/a', 'gpt-5', 'Parent', ?3, 4, '')`)
-		sq.bind_text(st2, 1, parent_p)
-		sq.bind_text(st2, 2, parent_sid)
-		sq.bind_int64(st2, 3, now_s - 86400)
-		sq.step(st2)
-		sq.finalize(st2)
-	}
-
-	// Intern tool + op + err strings
-	intern :: proc(db: ^sq.DB, v: string) -> i64 {
-		s1, _ := sq.prepare_any(db, "INSERT OR IGNORE INTO tool_strings(val) VALUES (?1)")
-		sq.bind_text(s1, 1, v); sq.step(s1); sq.finalize(s1)
-		s2, _ := sq.prepare(db, "SELECT id FROM tool_strings WHERE val = ?1")
-		sq.bind_text(s2, 1, v)
-		id: i64 = 0
-		if sq.step(s2) == sq.ROW do id = sq.column_int64(s2, 0)
-		sq.finalize(s2)
-		return id
-	}
-	tool_id := intern(db, "bash")
-	op_id := intern(db, "bash:odin test")
-	err_id := intern(db, "err:compile_fail")
-
-	// Seed 4 subagent runs under the SAME root parent session across 2 local calendar days:
-	// - Each has compaction_count = 2 -> triggers high_compaction for deckhand.worker (count=4, sessions=1, days=2)
-	// - Each has a failing call with retry_pos = 3 -> triggers retry_loop for (deckhand.worker, bash:odin test) (count=4, sessions=1, days=2)
-	for i in 0 ..< 4 {
-		sp := fmt.tprintf("%s/parent/run-%d/session.jsonl", dir, i + 1)
-		sid := memory_session_id(sp, context.temp_allocator)
-		src_id := memory_source_id_for_path(sp)
-		ts_s := (i < 2 ? now_s - 1 * 86400 : now_s - 3 * 86400) - i64(i) * 60
-
-		s1, _ := sq.prepare_any(db, `INSERT INTO sources(path, source_id, kind, harness, account_id, account_label, project_path, canonical_project, project_root, session_id, parent_session_id, subagent_run, is_subagent, tool_calls_ver, title, turn_count, chunks_complete, skipped_oversized_lines, episode_summary, mtime_ns, size, inode, updated_at) VALUES (?1, ?2, 'transcript', 'pi', '', '', '/p/a', '/p/a', '/p/a', ?3, ?4, ?5, 1, 1, 'Worker', 6, 0, 0, '', ?6, 100, 2, ?7)`)
-		sq.bind_text(s1, 1, sp)
-		sq.bind_int64(s1, 2, src_id)
-		sq.bind_text(s1, 3, sid)
-		sq.bind_text(s1, 4, parent_sid)
-		sq.bind_text(s1, 5, fmt.tprintf("run-%d", i + 1))
-		sq.bind_int64(s1, 6, ts_s * 1_000_000_000)
-		sq.bind_int64(s1, 7, now_s)
-		sq.step(s1)
-		sq.finalize(s1)
-
-		s2, _ := sq.prepare_any(db, `INSERT INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, compaction_count, agent_role) VALUES (?1, ?2, ?3, 1, 'pi', '', '/p/a', 'gpt-5', 'Worker', ?4, 2, 'deckhand.worker')`)
-		sq.bind_text(s2, 1, sp)
-		sq.bind_text(s2, 2, sid)
-		sq.bind_text(s2, 3, parent_sid)
-		sq.bind_int64(s2, 4, ts_s)
-		sq.step(s2)
-		sq.finalize(s2)
-
-		s3, _ := sq.prepare_any(db, `INSERT INTO tool_calls(source_id, ts_ms, call_id_hash, is_bridge_id, model_id, tool_id, op_id, arg_hash, is_error, is_benign_err, err_sig_id, duration_ms, dur_reliable, retry_pos, turn_idx, is_polling) VALUES (?1, ?2, 0, 0, 0, ?3, ?4, 12345, 1, 0, ?5, 1200, 1, 3, 2, 0)`)
-		sq.bind_int64(s3, 1, src_id)
-		sq.bind_int64(s3, 2, ts_s * 1000)
-		sq.bind_int64(s3, 3, tool_id)
-		sq.bind_int64(s3, 4, op_id)
-		sq.bind_int64(s3, 5, err_id)
-		sq.step(s3)
-		sq.finalize(s3)
-	}
-
-	atlas_problems_test_set_tz_offset_s(i64(0))
-	defer atlas_problems_test_set_tz_offset_s(nil)
-	sc := Memory_Scope{allow_pi = true}
-
-	// Verify retry_loop fires with root-session collapse (sessions == 1) and role attribution.
-	rprobs, _, rerr := atlas_problems_detect(db, sc, 14, "retry_loop", now_s, context.temp_allocator)
-	testing.expectf(t, rerr == "", "retry_loop err: %s", rerr)
-	if testing.expect_value(t, len(rprobs), 1) {
-		p := rprobs[0]
-		testing.expect(t, strings.has_prefix(p.id, "prob_retry_"), p.id)
-		testing.expect_value(t, p.count, 4)
-		testing.expect_value(t, p.sessions, 1) // collapsed to 1 root parent session
-		testing.expect_value(t, p.days, 2)
-		testing.expect(t, strings.contains(p.title, "deckhand.worker"), p.title)
-
-		// Verify occurrences include agent_role, parent_session_id, and subagent_run.
-		job := Atlas_Problem_Occurrences_Job{scope = sc, days = 14, limit = 10, offset = 0, now_s = now_s}
-		occs, total, _, qerr := atlas_prob_occ_query(db, &job, p)
-		testing.expectf(t, qerr == "", "retry_loop occ err: %s", qerr)
-		testing.expect_value(t, total, 4)
-		if testing.expect_value(t, len(occs), 4) {
-			testing.expect_value(t, occs[0].agent_role, "deckhand.worker")
-			testing.expect_value(t, occs[0].parent_session_id, parent_sid)
-			testing.expect(t, strings.has_prefix(occs[0].subagent_run, "run-"), occs[0].subagent_run)
-		}
-	}
-
-	// Verify high_compaction fires for subagent runs (sessions == 1) and ignores parent compaction.
-	cprobs, _, cerr := atlas_problems_detect(db, sc, 14, "high_compaction", now_s, context.temp_allocator)
-	testing.expectf(t, cerr == "", "high_compaction err: %s", cerr)
-	if testing.expect_value(t, len(cprobs), 1) {
-		p := cprobs[0]
-		testing.expect(t, strings.has_prefix(p.id, "prob_compact_"), p.id)
-		testing.expect_value(t, p.count, 4)
-		testing.expect_value(t, p.sessions, 1)
-		testing.expect_value(t, p.days, 2)
-		testing.expect(t, strings.contains(p.title, "deckhand.worker"), p.title)
-
-		job := Atlas_Problem_Occurrences_Job{scope = sc, days = 14, limit = 10, offset = 0, now_s = now_s}
-		occs, total, _, qerr := atlas_prob_occ_query(db, &job, p)
-		testing.expectf(t, qerr == "", "high_compaction occ err: %s", qerr)
-		testing.expect_value(t, total, 4)
-		if testing.expect_value(t, len(occs), 4) {
-			testing.expect_value(t, occs[0].agent_role, "deckhand.worker")
-			testing.expect_value(t, occs[0].parent_session_id, parent_sid)
-		}
-	}
-}
-
-// 7. Retired subagent_profile proposals left on disk: protected path remains guarded,
-//    approve is always refused (including frontmatter-injected payloads) without writing
-//    instructions/agents/, and dismiss cleanly clears the card.
-@(test)
-subagent_obs_profile_proposal_retired_dismiss_only :: proc(t: ^testing.T) {
+subagent_obs_profile_proposal_retired :: proc(t: ^testing.T) {
 	context.allocator = tk_atlas_lock(t)
 	root := tk_dir(t, "dh-so-prop")
 	ddir := fmt.tprintf("%s/data", root)
@@ -498,7 +360,7 @@ subagent_obs_profile_proposal_retired_dismiss_only :: proc(t: ^testing.T) {
 	}
 	state = State{}
 	state.settings.home_dir = notes
-	state.settings.atlas_learns = true
+
 	state.settings.dial_atlas_memory = .Free
 
 	// Verify review_is_protected_prompt_path protects instructions/agents/worker.md.
@@ -506,8 +368,8 @@ subagent_obs_profile_proposal_retired_dismiss_only :: proc(t: ^testing.T) {
 	rev_md := fmt.tprintf("%s/instructions/agents/reviewer.md", notes)
 	testing.expect(t, review_is_protected_prompt_path(worker_md), "instructions/agents/worker.md must remain protected")
 
-	// Persisted legacy subagent_profile proposals (normal & tampered frontmatter) are listed,
-	// refused on Proposal_Approve without creating files, and dismissible.
+	// Persisted legacy subagent_profile proposals (normal & tampered frontmatter) are hidden,
+	// refused on Proposal_Approve without creating files, and preserved.
 	now := time.time_to_unix(time.now())
 	seeded := fmt.tprintf(
 		`{{"version":1,"proposals":[` +
@@ -525,7 +387,7 @@ subagent_obs_profile_proposal_retired_dismiss_only :: proc(t: ^testing.T) {
 	v, perr := jg.parse_string(lst.data, .JSON, true, context.temp_allocator)
 	if !testing.expect(t, perr == nil, "parse proposal_list") do return
 	props := v.(json.Object)["proposals"].(json.Array)
-	testing.expect_value(t, len(props), 2)
+	testing.expect_value(t, len(props), 0)
 
 	for pid in ([]string{"prop_subprof_legacy_1", "prop_tampered_fm_1"}) {
 		bad_caller := run_command(Proposal_Approve{id = pid}, Caller{kind = .Control})
@@ -538,8 +400,8 @@ subagent_obs_profile_proposal_retired_dismiss_only :: proc(t: ^testing.T) {
 
 	dis1 := run_command(Proposal_Dismiss{id = "prop_subprof_legacy_1", remember = true, reason = "retired"}, ui)
 	dis2 := run_command(Proposal_Dismiss{id = "prop_tampered_fm_1", remember = false}, ui)
-	testing.expectf(t, dis1.ok && strings.contains(dis1.data, `"remembered":true`), "dismiss 1: %s %s", dis1.error, dis1.data)
-	testing.expectf(t, dis2.ok, "dismiss 2: %s", dis2.error)
+	testing.expectf(t, !dis1.ok, "dismiss 1: %s %s", dis1.error, dis1.data)
+	testing.expectf(t, !dis2.ok, "dismiss 2: %s", dis2.error)
 	lst2 := run_command(Proposal_List{}, ui)
 	testing.expect(t, lst2.ok && strings.contains(lst2.data, `"count":0`), lst2.data)
 }

@@ -709,9 +709,6 @@ workspace_json :: proc() -> string {
 	}
 	if st.agent_name != "" do ks(&w, "agent_name", st.agent_name)
 	if st.agent_model != "" do ks(&w, "agent_model", st.agent_model)
-	if st.atlas_model != "" do ks(&w, "atlas_model", st.atlas_model)
-	if st.review_model != "" do ks(&w, "review_model", st.review_model)
-	if st.investigator_model != "" do ks(&w, "investigator_model", st.investigator_model)
 	if st.notify_off do kb(&w, "notify", false)
 	if st.tidy_off do kb(&w, "tidy_projects", false)
 	if len(st.forgotten_projects) > 0 { 	// Remove missing projects (project_tidy.odin): each as a project's entry
@@ -796,15 +793,9 @@ workspace_json :: proc() -> string {
 	if st.dial_mods != .Balanced do ks(&w, "dial_mods", SAFETY_DIAL_NAMES[st.dial_mods])
 	if st.dial_atlas_memory != .Balanced do ks(&w, "dial_atlas_memory", SAFETY_DIAL_NAMES[st.dial_atlas_memory])
 	if st.dial_atlas_skills != .Balanced do ks(&w, "dial_atlas_skills", SAFETY_DIAL_NAMES[st.dial_atlas_skills])
-	if st.atlas_learns do kb(&w, "atlas_learns", true)
 	if st.mods_enabled do kb(&w, "mods_enabled", true)
-	if st.learning_paused do kb(&w, "learning_paused", true)
-	if st.learning_resumed_ts > 0 do ki(&w, "learning_resumed_ts", int(st.learning_resumed_ts))
 	if st.mods_paused do kb(&w, "mods_paused", true)
 	if st.mods_resumed_ts > 0 do ki(&w, "mods_resumed_ts", int(st.mods_resumed_ts))
-	if st.review_disabled do kb(&w, "review_disabled", true)
-	if st.review_daily_token_budget > 0 do ki(&w, "review_daily_token_budget", st.review_daily_token_budget)
-	if st.atlas_auto_investigate do kb(&w, "atlas_auto_investigate", true)
 	if st.prompt_recall_enabled do kb(&w, "prompt_recall_enabled", true)
 	if st.memory_cross_project do kb(&w, "memory_cross_project", true)
 	if st.memory_fts_retention_chosen do ki(&w, "memory_fts_retention_days", st.memory_fts_retention_days)
@@ -926,9 +917,6 @@ workspace_restore :: proc(text: string) -> string {
 		}
 		if an, aok := st["agent_name"].(json.String); aok do run(Set_Agent_Name{name = an})
 		if am, aok := st["agent_model"].(json.String); aok do run(Set_Agent_Model{model = am})
-		if rm, rok := st["review_model"].(json.String); rok do run(Set_Review_Model{model = rm})
-		if atm, atok := st["atlas_model"].(json.String); atok && atm != "" do run(Set_Atlas_Model{model = atm})
-		if im, iok := st["investigator_model"].(json.String); iok do run(Set_Investigator_Model{model = im})
 		if no, nok := st["notify"].(json.Boolean); nok do run(Set_Notify{on = bool(no)})
 		if tp, tok := st["tidy_projects"].(json.Boolean); tok do run(Set_Tidy_Projects{on = bool(tp)})
 		{ 	// Remove missing projects (project_tidy.odin): applied to the list after the projects below
@@ -1019,24 +1007,13 @@ workspace_restore :: proc(text: string) -> string {
 		if dm, dok := enum_of(st, "dial_mods", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Mods, level = dm})
 		if dam, dok := enum_of(st, "dial_atlas_memory", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Memory, level = dam})
 		if das, dok := enum_of(st, "dial_atlas_skills", SAFETY_DIAL_NAMES); dok do run(Set_Safety_Dial{area = .Atlas_Skills, level = das})
-		if al, aok := st["atlas_learns"].(json.Boolean); aok do run(Set_Atlas_Learns{on = bool(al)})
 		if me, mok := st["mods_enabled"].(json.Boolean); mok do run(Set_Mods_Enabled{on = bool(me)})
-		if lrt, lrok := st["learning_resumed_ts"].(json.Integer); lrok && lrt > 0 {
-			state.settings.learning_resumed_ts = i64(lrt)
-		} else if lrtf, lrfok := st["learning_resumed_ts"].(json.Float); lrfok && lrtf > 0 {
-			state.settings.learning_resumed_ts = i64(lrtf)
-		}
-		if lp, lok := st["learning_paused"].(json.Boolean); lok && bool(lp) do run(Set_Learning_Paused{paused = true})
 		if mrt, mrok := st["mods_resumed_ts"].(json.Integer); mrok && mrt > 0 {
 			state.settings.mods_resumed_ts = i64(mrt)
 		} else if mrtf, mrfok := st["mods_resumed_ts"].(json.Float); mrfok && mrtf > 0 {
 			state.settings.mods_resumed_ts = i64(mrtf)
 		}
 		if mp, mok := st["mods_paused"].(json.Boolean); mok && bool(mp) do run(Set_Mods_Paused{paused = true})
-		if rd, rok := st["review_disabled"].(json.Boolean); rok do run(Set_Review_Enabled{on = !bool(rd)})
-		if rb, rok := st["review_daily_token_budget"].(json.Integer); rok && rb >= 0 do run(Set_Review_Budget{tokens = int(rb)})
-		else if rbf, rfok := st["review_daily_token_budget"].(json.Float); rfok && rbf >= 0 do run(Set_Review_Budget{tokens = int(rbf)})
-		if ai, aiok := st["atlas_auto_investigate"].(json.Boolean); aiok do run(Set_Atlas_Auto_Investigate{on = bool(ai)})
 		if pr, pok := st["prompt_recall_enabled"].(json.Boolean); pok do run(Set_Prompt_Recall{on = bool(pr)})
 		if mc, mcok := st["memory_cross_project"].(json.Boolean); mcok do run(Set_Memory_Cross_Project{on = bool(mc)})
 		if mrd, mrok := st["memory_fts_retention_days"].(json.Integer); mrok && mrd >= 0 do run(Set_Memory_Fts_Retention{days = int(mrd)})

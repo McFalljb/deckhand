@@ -230,9 +230,6 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
     reconnectedEpoch2Plus: 0,
     staleFinishedDropped: 0,
     validFinishedDelivered: 0,
-    fixOffersRevokedOnDetach: 0,
-    admitFixOk: 0,
-    staleOrSpentAdmitRefused: 0,
     uiPreviewDisarmedOnDisconnectOrBump: 0,
   };
   let totalSteps = 0;
@@ -240,40 +237,28 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
   for (const tp of tracePaths) {
     const states = loadItfTrace(tp);
     const s0 = states[0];
-    assert(s0.lastEvent === 'init' && !s0.connected && s0.serial === 0 && s0.mount === 1 && !s0.uiArmedPreview.active,
+    assert(s0.lastEvent === 'init' && !s0.connected && s0.serial === 0 && !s0.uiArmedPreview.active,
       `${tp}: bad init`);
 
     for (let i = 0; i < states.length; i += 1) {
       const cur = states[i];
 
       // Independent invariants at every step
-      assert(cur.serial >= 0 && cur.mount >= 1 && (!cur.connected || cur.serial >= 1), `${tp}[${i}]: bad serial/mount`);
+      assert(cur.serial >= 0 && (!cur.connected || cur.serial >= 1), `${tp}[${i}]: bad serial`);
       for (const s of cur.satisfiedReqs) {
         assert(s.reqEpoch === s.finEpoch, `${tp}[${i}]: stale Finished_Event satisfied request!`);
       }
       if (!cur.connected) {
         assert(cur.winPending.length === 0 && cur.coreFollowing.length === 0,
           `${tp}[${i}]: disconnected with non-empty pending/following`);
-        assert(cur.fixOffers.length === 0, `${tp}[${i}]: connection-bound link.fix_offers survived core_detach_window`);
         assert(!cur.uiArmedPreview.active, `${tp}[${i}]: UI armed preview survived disconnect`);
       } else {
         for (const r of cur.winPending) assert(r.epoch === cur.serial, `${tp}[${i}]: stale winPending epoch`);
         for (const r of cur.coreFollowing) assert(r.epoch === cur.serial, `${tp}[${i}]: stale coreFollowing epoch`);
-        for (const o of cur.fixOffers) {
-          assert(o.mount === cur.mount && o.serial === cur.serial && o.watch === cur.watch && o.capture === cur.capture,
-            `${tp}[${i}]: stale fix_offer ${o.tokenId} in link.fix_offers`);
-          assert(!cur.spentAdmitTokens.includes(o.tokenId), `${tp}[${i}]: spent admit_token still in link.fix_offers`);
-        }
         if (cur.uiArmedPreview.active) {
           assert(cur.uiArmedPreview.epoch === cur.serial, `${tp}[${i}]: UI preview epoch mismatch`);
           assert(cur.uiArmedPreview.version === cur.stateVersion, `${tp}[${i}]: UI preview version mismatch`);
         }
-      }
-      for (const a of cur.admittedOffers) {
-        assert(a.offerMount === a.curMount && a.offerSerial === a.curSerial &&
-          a.offerWatch === a.curWatch && a.offerCapture === a.curCapture &&
-          cur.spentAdmitTokens.includes(a.tokenId),
-          `${tp}[${i}]: invalid admitted offer ${a.tokenId}`);
       }
 
       if (i === 0) continue;
@@ -282,11 +267,7 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
 
       // Monotonicity across every step
       assert(cur.serial >= prev.serial, `${tp}[${i}]: serial moved backwards`);
-      assert(cur.mount >= prev.mount, `${tp}[${i}]: atlas_fix_mount moved backwards`);
       assert(cur.stateVersion >= prev.stateVersion, `${tp}[${i}]: stateVersion moved backwards`);
-      for (const tid of prev.spentAdmitTokens) {
-        assert(cur.spentAdmitTokens.includes(tid), `${tp}[${i}]: spent admit_token ${tid} un-spent!`);
-      }
 
       switch (cur.lastEvent) {
         case 'attach':
@@ -295,10 +276,9 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
           if (cur.serial >= 2) hits.reconnectedEpoch2Plus += 1;
           break;
         case 'disconnect':
-          assert(prev.connected && !cur.connected && cur.serial === prev.serial && cur.mount === prev.mount + 1 &&
-            cur.fixOffers.length === 0 && !cur.uiArmedPreview.active,
+          assert(prev.connected && !cur.connected && cur.serial === prev.serial &&
+            !cur.uiArmedPreview.active,
             `${tp}[${i}]: bad disconnect`);
-          if (prev.fixOffers.length > 0) hits.fixOffersRevokedOnDetach += 1;
           if (prev.uiArmedPreview.active) hits.uiPreviewDisarmedOnDisconnectOrBump += 1;
           break;
         case 'send_request':
@@ -317,23 +297,6 @@ export function replayWindowCoreReconnectTraces(tracePaths) {
             sameSet(cur.satisfiedReqs, prev.satisfiedReqs),
             `${tp}[${i}]: drop_stale_finished mutated pending/satisfied`);
           hits.staleFinishedDropped += 1;
-          break;
-        case 'register_fix_offer':
-          assert(prev.connected && cur.fixOffers.length === prev.fixOffers.length + 1,
-            `${tp}[${i}]: bad register_fix_offer`);
-          break;
-        case 'admit_fix_ok':
-          assert(prev.connected && cur.fixOffers.length === prev.fixOffers.length - 1 &&
-            cur.admittedOffers.length === prev.admittedOffers.length + 1 &&
-            cur.spentAdmitTokens.includes(cur.lastTokenId),
-            `${tp}[${i}]: bad admit_fix_ok`);
-          hits.admitFixOk += 1;
-          break;
-        case 'refuse_stale_admit':
-          assert(prev.connected && sameSet(cur.fixOffers, prev.fixOffers) &&
-            sameSet(cur.admittedOffers, prev.admittedOffers),
-            `${tp}[${i}]: refuse_stale_admit mutated offers/admitted`);
-          hits.staleOrSpentAdmitRefused += 1;
           break;
         case 'arm_ui_preview':
           assert(prev.connected && !prev.uiArmedPreview.active && cur.uiArmedPreview.active,

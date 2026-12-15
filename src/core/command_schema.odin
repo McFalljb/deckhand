@@ -22,7 +22,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.type == "notify_post" do return false
 	if caller.job_run != 0 && job_command_type(s.type) do return false // a job run's connection (jobs_control.odin)
 	if s.who == .User_Here && caller_from_hub(caller) do return false
-	if loop_owner_only_cmd_type(s.type) && !loop_owner_caller_ok(caller) do return false
+	if retired_owner_only_cmd_type(s.type) && !retired_owner_caller_ok(caller) do return false
 	if caller_from_web(caller) && !web_may_run(s.type, s.who) do return false
 	if s.who == .Report && pi_report_refused(caller) do return false
 	// a pi tab's bridge and a Claude tab (both panel) report different things (caller_may)
@@ -37,7 +37,7 @@ caller_may_list :: proc(caller: Caller, s: Command_Spec) -> bool {
 hello_method :: proc(caller: Caller, s: Command_Spec) -> bool {
 	if s.who == .Internal || !who_allows(caller.kind, s.who) do return false
 	if caller.web && !web_may_run(s.type, s.who) do return false
-	if loop_owner_only_cmd_type(s.type) && !loop_owner_caller_ok(caller, caller_resolved = true) do return false
+	if retired_owner_only_cmd_type(s.type) && !retired_owner_caller_ok(caller, caller_resolved = true) do return false
 	if s.who == .Report && (caller.hub || caller.web) do return false // a pi tab's reports (pi_report_refused)
 	return true
 }
@@ -490,7 +490,6 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "policy_suggest", data_schema = `{"type":"object","properties":{"checked_clusters":{"type":"integer","minimum":0},"staged":{"type":"integer","minimum":0},"already_pending":{"type":"integer","minimum":0},"skipped_rejected":{"type":"integer","minimum":0},"skipped_covered":{"type":"integer","minimum":0}},"required":["checked_clusters","staged","already_pending","skipped_rejected","skipped_covered"]}`},
 	{type = "synthesis_run", data_schema = `{"type":"object"}`},
 	{type = "atlas_investigate", data_schema = `{"type":"object"}`},
-	// Self-Improving Harness v3 PR 7 (atlas_fix_session.odin, fix_worktree.odin, atlas_cases.odin, atlas_runner.odin)
 	{type = "atlas_fix_session_preview", data_schema = `{"type":"object","properties":{"case_id":{"type":"string"},"prompt":{"type":"string"},"prompt_hash":{"type":"string"},"submits":{"type":"boolean","const":false},"core_stamped":{"type":"boolean"},"target_kind":{"type":"string"},"target_name":{"type":"string"},"project_id":{"type":"integer","minimum":0},"suggested_project_id":{"type":"integer","minimum":0},"projects":{"type":"array","items":{"type":"object","properties":{"project_id":{"type":"integer","minimum":1},"label":{"type":"string"},"remembered":{"type":"boolean"}},"required":["project_id","label","remembered"]}},"isolate":{"type":"object","properties":{"ready":{"type":"boolean"},"repo_common_dir":{"type":"string"},"base_branch":{"type":"string"},"base_sha":{"type":"string"},"branch":{"type":"string"},"destination":{"type":"string"},"reason":{"type":"string"},"prior_state":{"type":"string"},"prior_error":{"type":"string"}},"required":["ready"]}},"required":["case_id","prompt","prompt_hash","submits","target_kind","target_name","suggested_project_id","projects"]}`},
 	{type = "atlas_fix_session_open", created_id = true, data_schema = `{"type":"object","properties":{"case_id":{"type":"string"},"project_id":{"type":"integer","minimum":1},"session":{"type":"integer","minimum":1},"tab_id":{"type":"integer","minimum":1},"pi_session_id":{"type":"string"},"prompt_hash":{"type":"string"},"submits":{"type":"boolean","const":false},"isolated":{"type":"boolean"},"worktree_path":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"}},"required":["case_id","project_id","prompt_hash","submits"]}`},
 	{type = "atlas_case_issue_draft", data_schema = `{"type":"object","properties":{"case_id":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"},"posted":{"type":"boolean","const":false}},"required":["case_id","title","body","posted"]}`},
@@ -845,4 +844,13 @@ describe_command_json :: proc(s: Command_Spec) -> string {
 	if ex, ok := command_example_json(s.type); ok do write_kv_raw(&w, "example", ex)
 	strings.write_byte(&b, '}')
 	return strings.to_string(b)
+}
+
+retired_owner_only_cmd_type :: proc(type: string) -> bool {
+	return type == "loop_finding_fix" || type == "loop_finding_merge_preview" || type == "loop_finding_merge_confirm"
+}
+
+retired_owner_caller_ok :: proc(caller: Caller, caller_resolved := false) -> bool {
+	is_hub := caller_resolved ? caller.hub : caller_from_hub(caller)
+	return caller.kind == .UI && caller.tab_id == 0 && caller.job_run == 0 && caller.mod_id == "" && !caller.claude && !is_hub
 }

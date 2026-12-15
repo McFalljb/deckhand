@@ -1585,6 +1585,11 @@ settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 	testing.expect_value(t, instructions.shared_path, fmt.tprintf("%s/notes/instructions/AGENTS.md", store))
 	view, _ := ui_view_json(&state, "settings", {}, &cp)
 	settings := sk_parse_data(t, Result{ok = true, data = view})
+	// Opening a tool can use known aliases, but must not walk cold repositories.
+	state.projects = make([dynamic]Project, context.temp_allocator)
+	append(&state.projects, Project{id = 1, group = .Projects, cwd = string(link), repo = true}, Project{id = 2, group = .Projects, cwd = other_store, repo = true})
+	scope_canonical_project_cache_reset()
+	testing.expect_value(t, scope_canonical_project(string(link)), store)
 	for skill in ([]bool{true, false}) {
 		rows := settings[skill ? "skills" : "subagent_profiles"].(json.Array)
 		path, hash := "", ""
@@ -1600,10 +1605,14 @@ settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 		r := sk_parse_data(t, run_command(cmd, ui))
 		e, ok := r["edit"].(json.Object)
 		if !testing.expect(t, ok, "selected source") do continue
+		if skill {
+			testing.expect(t, scope_canon_cache_len() == 1, "the cold project is not resolved on open")
+			testing.expect_value(t, sk_str(e["project_roots"].(json.Object), string(link)), store)
+		}
 		testing.expect_value(t, sk_str(e, "path"), path)
 		if skill do testing.expect_value(t, sk_str(e, "text"), "two")
 		else do testing.expect(t, hash == "absent" && sk_str(e, "hash") == hash, "the missing built-in has the same Save model and editor guard")
-		args := skill ? `"type":"skill_write","name":"two","op":"update","expected_version":1,"body":"changed"` : `"type":"subagent_profile_set","role":"reviewer","text":"changed"`
+		args := skill ? `"type":"skill_write","name":"two","op":"update","expected_version":1,"body":"changed"` : `"type":"subagent_profile_set","role":"reviewer","text":"changed","projects":["/repo"],"harnesses":["pi"]`
 		save, why := parse_command(fmt.tprintf(`{{%s,"expected_path":"%s","expected_hash":"%s"}}`, args, path, sk_str(e, "hash")), context.temp_allocator)
 		if !testing.expect_value(t, why, "") do continue
 		// Both targets have the same content/hash (both absent for a built-in).
@@ -1638,7 +1647,11 @@ settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 			testing.expect_value(t, actual, outside)
 			testing.expect_value(t, os.write_entire_file(path, transmute([]u8)old), nil)
 		}
-		sk_parse_data(t, run_command(save, ui))
+		receipt := sk_parse_data(t, run_command(save, ui))
+		if !skill {
+			testing.expect_value(t, receipt["scope_projects"].(json.Array)[0].(string), "/repo")
+			testing.expect_value(t, receipt["scope_harnesses"].(json.Array)[0].(string), "pi")
+		}
 		testing.expect(t, !run_command(save, ui).ok, "stale write must fail")
 		reopen := sk_parse_data(t, run_command(cmd, ui))
 		testing.expect_value(t, strings.trim_space(sk_str(reopen["edit"].(json.Object), "text")), "changed")

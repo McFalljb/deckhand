@@ -171,6 +171,7 @@ local function search(st, overview)
 			bg = "bg_field", border = "bg_field", w = "grow", on_change = ui.intent("search", {overview = overview})}}
 end
 
+local WORKSPACE_PAGE = 40
 local MATRIX = {"skills", "mcp", "subagents", "prompts", "extensions", "mods"}
 local function overview(p, st, compact)
 	local tabs, choices, rows, spaces, hosts, seen, columns = {}, {}, {}, {}, {}, {}, {}
@@ -199,6 +200,18 @@ local function overview(p, st, compact)
 		if cell then return cell end
 		if not t["local"] then return t.global end
 	end
+	local function count(w)
+		for _, t in ipairs(p.items) do if t.kind ~= "instructions" and t.global then
+			local r = resolution(w, t)
+			if r and r.on then
+				w.counts[t.kind] = (w.counts[t.kind] or 0) + 1
+				w.active = w.active + 1
+				if r.source == "global" then w.inherited = w.inherited + 1 end
+			end
+			if r and r.source == "workspace" then w.overrides = w.overrides + 1 end
+		end end
+		w.trace = traced and resolution(w, traced)
+	end
 	local function add(key, id, label, path, machine, dock, column)
 		if id > 0 then
 			if seen[id] then return end
@@ -210,17 +223,11 @@ local function overview(p, st, compact)
 		if not (label .. " " .. host .. " " .. kind):lower():find(st.workspace_query:lower(), 1, true) then return end
 		local w = {key = key, id = id, label = label, path = path, host = host, dock = dock, kind = kind, machine = machine,
 			column = column or columns[id], counts = {}, active = 0, inherited = 0, overrides = 0}
-		for _, t in ipairs(p.items) do if t.kind ~= "instructions" and t.global then
-			local r = resolution(w, t)
-			if r and r.on then
-				w.counts[t.kind] = (w.counts[t.kind] or 0) + 1
-				w.active = w.active + 1
-				if r.source == "global" then w.inherited = w.inherited + 1 end
-			end
-			if r and r.source == "workspace" then w.overrides = w.overrides + 1 end
-		end end
-		w.trace = traced and resolution(w, traced)
-		if st.filter == "Overrides" and (traced and (not w.trace or w.trace.source ~= "workspace") or w.overrides == 0) then return end
+		if st.filter == "Overrides" then
+			if id ~= focus and not w.column then return end
+			count(w)
+			if traced and (not w.trace or w.trace.source ~= "workspace") or w.overrides == 0 then return end
+		end
 		spaces[#spaces + 1] = w
 		if key == st.workspace or (not st.workspace and id == focus) then selected = w end
 	end
@@ -255,7 +262,21 @@ local function overview(p, st, compact)
 			bg = not w and "rail" or picked and "bg_panel" or nil, border = picked and "line" or nil, radius = "radius.md",
 			on_press = w and ui.intent("workspace", {key = w.key}) or nil, table.unpack(cells)}
 	end
-	for _, w in ipairs(spaces) do rows[#rows + 1] = matrix_row(w) end
+	-- Search and filter the full registry, but resolve counts and construct
+	-- cells only for the current page and the inspected workspace.
+	local pages = math.ceil(#spaces / WORKSPACE_PAGE)
+	local page = math.min(st.workspace_page or 1, pages)
+	local first = math.max(0, page - 1) * WORKSPACE_PAGE + 1
+	if selected and st.filter ~= "Overrides" then count(selected) end
+	for i = first, math.min(first + WORKSPACE_PAGE - 1, #spaces) do
+		local w = spaces[i]
+		if st.filter ~= "Overrides" and w ~= selected then count(w) end
+		rows[#rows + 1] = matrix_row(w)
+	end
+	local function turn(key, title, target)
+		return ui.button{key = "projects-" .. key, label = title, h = 26, disabled = target < 1 or target > pages or target == page,
+			on_press = ui.intent("workspace_page", {page = target})}
+	end
 	local toggle = ui.intent("inspector", {hide = show or false})
 	local function inspector(w)
 		local managing = st.manage == w.key
@@ -319,6 +340,9 @@ local function overview(p, st, compact)
 				ui.text{key = "hint", "Compare the active tool counts, or pick one global tool to trace its defaults and overrides.", w = "grow", tone = "secondary", wrap = true}},
 			ui.row{key = "find", gap = 7, search(st, true), ui.button{key = "choose", icon = "chevron_down", label = traced and traced.name or "All tools · counts", h = 32, bg = "pop", border = "line", on_press = ui.intent("track")}},
 			st.choosing and ui.scroll{key = "choices", h = 145, ui.menu{key = "options", table.unpack(choices)}},
+			pages > 1 and ui.row{key = "workspace-pages", align = "center", gap = 5, wrap = true,
+				ui.text{key = "page", page .. " / " .. pages, tone = "secondary", w = "grow"},
+				turn("first", "First", 1), turn("previous", "Previous", page - 1), turn("next", "Next", page + 1), turn("last", "Last", pages)},
 			ui.scroll{key = "matrix", grow = 1, gap = 1, matrix_row(), #rows == 0 and ui.text{key = "empty", "No matching workspaces", tone = "muted"} or false, table.unpack(rows)}))
 	if compact and show then return inspector(selected) end
 	return N(ui.row, {key = "inventory-body", grow = 1}, main, show and ui.separator{key = "divider"}, show and inspector(selected))
@@ -562,7 +586,7 @@ return ui.component{
 		return body(p, st, ctx.profile == "compact")
 	end,
 	intents = {
-		search = function(st, a) if a.overview then st.workspace_query = a.value or "" else st.query = a.value or "" end end,
+		search = function(st, a) if a.overview then st.workspace_query, st.workspace_page = a.value or "", 1 else st.query = a.value or "" end end,
 		scope = function(st, a) st.scope = a.scope end,
 		kind = function(st, a) st.kind, st.query, st.new = a.kind, "", false end,
 		harness = function(st, a) st.harness = a.id end,
@@ -572,11 +596,12 @@ return ui.component{
 		all = function(st) st.all = not st.all end,
 		show = function(st, a) st.show, st.open = a.name or st.show, not st.open end,
 		overview = function(st) st.overview = not st.overview end,
-		filter = function(st, a) st.filter = a.name end,
+		filter = function(st, a) st.filter, st.workspace_page = a.name, 1 end,
+		workspace_page = function(st, a) st.workspace_page = a.page end,
 		workspace = function(st, a) st.workspace, st.hidden, st.inspected, st.manage, st.only = a.key, false, true, nil, nil end,
 		inspector = function(st, a) st.hidden, st.inspected = a.hide, not a.hide end,
 		manage = function(st, a) st.manage, st.only = a.key, a.id end,
-		track = function(st, a) st.choosing, st.tracked = not st.choosing, a.id or st.tracked end,
+		track = function(st, a) st.choosing, st.tracked, st.workspace_page = not st.choosing, a.id or st.tracked, 1 end,
 		new = function(st, a) st.new, st.crew = not st.new, a.crew end,
 		create = function(st, a) st.crew = a.crew end,
 		source = function(st, a)

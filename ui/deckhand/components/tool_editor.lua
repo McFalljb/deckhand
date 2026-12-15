@@ -1,5 +1,6 @@
 -- A Settings page, not a project tab. Prompt bodies come from the local
 -- one-file reply only. Drafts and save receipts never go into persisted state.
+local PROJECT_PAGE = 40
 local HARNESSES = {{"pi", "pi"}, {"claude", "Claude"}, {"codex", "Codex"}, {"agy", "Antigravity"}, {"copilot", "Copilot"}}
 local LISTS = {skills = true, tools = true, exclude_tools = true, mcp_servers = true, fallback_models = true}
 
@@ -15,7 +16,7 @@ end
 
 -- Only an explicit All preset produces {""} (the profile writer drops blank
 -- entries, and the skill command takes CSV). An empty selection cannot save.
-local function sharing(p, st, x, seq, harnesses, projects)
+local function sharing(p, st, x, seq, harnesses, projects, roots)
 	local function chip(key, label, selected, action)
 		return ui.button{key = key, label = label, selected = selected, h = 30, pad = {0, 10},
 			bg = selected and "sel" or "pop", fg = selected and "hi" or nil, border = "line", on_press = action}
@@ -38,45 +39,66 @@ local function sharing(p, st, x, seq, harnesses, projects)
 	else
 		local query = st.search_seq == seq and st.search or ""
 		local all = projects[1] == ""
-		local roots = x.project_roots or {}
 		local by_path, rows, seen, focused = {}, {}, {}, nil
+		local hits, checked = {}, {}
+		local needle = query:lower()
 		for _, item in ipairs(p.projects) do
 			local root = roots[item.cwd] or item.cwd
 			if not by_path[root] or root == item.cwd then by_path[root] = item end
 			if item.id == p.focused then focused = root end
 		end
-		local function row(path, index)
+		local function match(path, index)
 			if path == "" or seen[path] then return end
 			seen[path] = true
-			local item = by_path[path]
-			local label = item and item.label or "Missing or no longer registered"
-			local haystack, pos = (label .. " " .. path):lower(), 1
-			for c in query:lower():gmatch("%S") do
-				local hit = haystack:find(c, pos, true)
-				if not hit then return end
-				pos = hit + 1
+			if needle ~= "" then
+				local item = by_path[path]
+				local label = item and item.label or "Missing or no longer registered"
+				local haystack, pos = (label .. " " .. path):lower(), 1
+				for c in needle:gmatch("%S") do
+					local hit = haystack:find(c, pos, true)
+					if not hit then return end
+					pos = hit + 1
+				end
 			end
+			hits[#hits + 1], checked[path] = path, index
+		end
+		-- Filter all paths, keeping even moved selections pinned. Only allocate
+		-- nodes for one page, and send one path (not the list) on each press.
+		if not all then
+			for i, path in ipairs(projects) do match(roots[path] or path, i) end
+			for _, item in ipairs(p.projects) do match(roots[item.cwd] or item.cwd) end
+		end
+		local pages = math.ceil(#hits / PROJECT_PAGE)
+		local page = math.min(st.search_seq == seq and st.project_page or 1, pages)
+		local first = math.max(0, page - 1) * PROJECT_PAGE + 1
+		local function turn(key, title, target)
+			return ui.button{key = "projects-" .. key, label = title, h = 26, disabled = target < 1 or target > pages or target == page,
+				on_press = ui.intent("project_page", {seq = seq, page = target})}
+		end
+		for i = first, math.min(first + PROJECT_PAGE - 1, #hits) do
+			local path = hits[i]
+			local item, index = by_path[path], checked[path]
+			local label = item and item.label or "Missing or no longer registered"
 			local selected = index ~= nil
 			rows[#rows + 1] = ui.row{key = item and "project:" .. item.id or "unavailable:" .. index,
 				align = "center", gap = 10, pad = {8, 10}, radius = "radius.md", bg = selected and "sel" or "bg_panel",
-				selected = selected, on_press = choose("projects", projects, path),
+				selected = selected, on_press = choose("projects", nil, projects[index] or path),
 				ui.text{key = "check", selected and "✓" or "", w = 20, h = 20, pad = {0, 4}, border = "line", bg = selected and "hi" or "bg_field", fg = "text_on_accent"},
 				ui.column{key = "location", w = "grow", gap = 3,
 					ui.text{key = "label", label, weight = "medium", tone = not item and "waiting" or nil, clip = true},
 					ui.text{key = "path", (path:gsub("^/Users/[^/]+/", "~/")), tone = "secondary", wrap = true}}}
 		end
-		-- Pin selected paths, including moved or no-longer-registered folders.
-		if not all then
-			for i, path in ipairs(projects) do row(path, i) end
-			for _, item in ipairs(p.projects) do row(roots[item.cwd] or item.cwd) end
-		end
 		picker = ui.column{key = "picker", gap = 10,
 			ui.row{key = "presets", gap = 6, wrap = true,
 				chip("all-projects", "All projects", all, choose("projects", {""})),
-				chip("selected-projects", "Selected projects" .. (all and "" or " · " .. #projects), not all, choose("projects", all and {} or projects)),
+				chip("selected-projects", "Selected projects" .. (all and "" or " · " .. #projects), not all, all and choose("projects", {}) or nil),
 				focused and chip("only", "Only " .. by_path[focused].label, false, choose("projects", {focused})) or false},
+			not all and ui.text{key = "worktrees", "Sharing includes the selected repositories and all their linked worktrees.", tone = "secondary", wrap = true} or false,
 			not all and ui.field{key = "project-search", value = query, placeholder = "Search projects by name or folder", w = "grow", h = 34,
 				bg = "bg_panel", border = "line", on_change = ui.intent("search", {seq = seq})} or false,
+			pages > 1 and ui.row{key = "pages", align = "center", gap = 5, wrap = true,
+				ui.text{key = "page", page .. " / " .. pages .. "  ·  " .. #hits .. " projects", tone = "secondary", w = "grow"},
+				turn("first", "First", 1), turn("previous", "Previous", page - 1), turn("next", "Next", page + 1), turn("last", "Last", pages)} or false,
 			not all and (#rows > 0 and ui.column{key = "projects", gap = 3, table.unpack(rows)} or
 				ui.text{key = "empty", query == "" and "No registered local projects" or "No matching projects", tone = "muted"}) or false}
 	end
@@ -119,22 +141,23 @@ local function editor(p, st, ctx)
 	local tab = (st.page_seq == seq or result and st.page_seq == st.saving) and st.page or "prompt"
 	local function axis(k)
 		-- Intent arguments serialize raw tables, not render's read-only state proxies.
+		local applied = saved and data["scope_" .. k]
+		if applied and not changes[k] then return #applied > 0 and applied or {""} end
 		if changes[k] or (x.patch and x.patch[k]) then return {table.unpack(get(k))} end
 		if x.scope_invalid or (not crew and not x[k]) then return {} end
 		return x[k] and #x[k] > 0 and {table.unpack(x[k])} or {""}
 	end
+	local roots = x.project_roots or data.project_roots or {}
 	local harnesses, projects = axis("harnesses"), axis("projects")
 	local incomplete = (crew or tab == "sharing") and (#harnesses == 0 or #projects == 0)
-	local unsupported = false
-	if tab == "sharing" and x.scope ~= "project" then
-		local seen, normalized = {}, {}
+	local unsupported
+	if (crew or tab == "sharing") and x.scope ~= "project" then
+		-- Writers trim project entries; skill scope is CSV. Never silently
+		-- turn a selected folder into a different grant.
 		for _, path in ipairs(projects) do
-			local root = (x.project_roots or {})[path] or path
-			if not seen[root] then normalized[#normalized + 1], seen[root] = root, true end
-			-- A comma in one path must never become two skill grants on the CSV wire.
-			if not crew and root:find(",", 1, true) then unsupported = true end
+			if path:find("%s$") then unsupported = "Project paths cannot end in whitespace. Remove that project to save."
+			elseif not crew and path:find(",", 1, true) then unsupported = "Skill scope cannot contain a comma in a folder name. Remove that project to save." end
 		end
-		projects = normalized
 	end
 	-- Skill content and scope have distinct CAS commands. Keep the current
 	-- draft in place until saved, including after a refused write.
@@ -147,11 +170,28 @@ local function editor(p, st, ctx)
 	local path = (x.path or ""):gsub("^/Users/[^/]+/", "~/")
 	local long = #text + #(x.frontmatter or "") > 16384 or (x.name and (#text + #description > 15000 or
 		#((text .. description):gsub('[%c"\\]', 'xx')) + #path > 15500))
+	-- The 16 KiB per-action limit applies to the initial file snapshot, not
+	-- to the registry. Roots are display data, refreshed in local receipts.
+	local file
+	if read and x.path then
+		file = {}
+		local bytes = 0
+		for k, v in pairs(x) do
+			if k ~= "project_roots" then
+				file[k] = v
+				if type(v) == "table" then
+					for _, value in ipairs(v) do bytes = bytes + #(value:gsub('[%c"\\]', 'xx')) + 3 end
+				elseif type(v) == "string" then bytes = bytes + #(v:gsub('[%c"\\]', 'xx')) end
+			end
+		end
+		long = long or bytes > 15500
+	end
 	local function leave(close) return ui.intent("leave", {seq = seq, dirty = dirty, close = close}) end
 	local function change(k) return ui.intent("change", {seq = seq, field = k}) end
 	local function page(id, title)
 		return ui.button{key = id, label = title, disabled = pinned and tab ~= id, h = 30, pad = {0, 9}, selected = tab == id, bg = tab == id and "sel" or nil,
-			on_press = (not pinned or tab == id) and ui.intent("page", {seq = seq, page = id}) or nil}
+			on_press = (not pinned or tab == id) and ui.intent("page", {seq = seq, page = id,
+				projects = read and id == "sharing" and tab ~= id and not long and not changes.projects and projects or nil}) or nil}
 	end
 	local function field(k, label, hint, multi)
 		local value = get(k) or ""
@@ -171,7 +211,7 @@ local function editor(p, st, ctx)
 			ui.text{key = "note", "This file is too large for Settings.", tone = "waiting"},
 			ui.button{key = "open", label = "Open in editor →", on_press = ui.intent("open", {seq = seq, path = x.path})}}
 	elseif tab == "sharing" then
-		body = sharing(p, st, x, seq, harnesses, projects)
+		body = sharing(p, st, x, seq, harnesses, projects, roots)
 	elseif crew and tab == "profile" then
 		body = ui.scroll{key = "profile-panel", grow = 1, pad = 20, gap = 14,
 			field("description", "Description", "When to use this subagent", true),
@@ -191,7 +231,7 @@ local function editor(p, st, ctx)
 	end
 	local scope_save = not crew and tab == "sharing"
 	local ready = dirty and not pending and not incomplete and not unsupported and not long and (scope_save or text:find("%S") and (crew or description:find("%S")))
-	local save = ready and ui.intent("save", {seq = seq, file = read and x or nil, page = tab, scope_save = scope_save,
+	local save = ready and ui.intent("save", {seq = seq, file = file, page = tab, scope_save = scope_save,
 		repaired = saved and r.command == "skill_set_scope", hash = saved and data.hash or x.hash, version = saved and data.version or x.version}) or nil
 	local function save_button(key)
 		return ui.button{key = key, save_key = true, label = compact and "Save" or "Save  ⌘S", h = 30, pad = {0, 10}, bg = ready and "hi" or "sel",
@@ -222,7 +262,7 @@ local function editor(p, st, ctx)
 				x.path and ui.row{key = "tabs", gap = 5, pad = {4, 12}, wrap = true, align = "center", page("prompt", crew and "Prompt" or "Skill"),
 					crew and page("profile", "Profile") or false, page("sharing", "Sharing"),
 					pinned and not incomplete and ui.text{key = "pinned", "Save before switching tabs.", tone = "secondary"} or false} or false,
-				unsupported and ui.text{key = "unsupported", "Skill scope cannot contain a comma in a folder name. Remove that project to save.", tone = "waiting", wrap = true, pad = {4, 12}} or false,
+				unsupported and ui.text{key = "unsupported", unsupported, tone = "waiting", wrap = true, pad = {4, 12}} or false,
 				incomplete and ui.text{key = "incomplete", "Choose a harness and project or explicitly select All.", tone = "waiting", wrap = true, pad = {4, 12}} or false,
 				scope_save and x.scope_invalid and not saved and ui.text{key = "invalid", "Scope unreadable. Choose both filters again. Saving replaces all scope rules, including model filters.", wrap = true, tone = "waiting", pad = {4, 12}} or false,
 				compact and ui.text{key = "path", path, clip = true, fg = "hi"} or false,
@@ -267,15 +307,28 @@ return ui.component{
 	end,
 	render = editor,
 	intents = {
-		page = function(st, a) st.page_seq, st.page, st.preview = a.seq, a.page, nil end,
+		page = function(st, a)
+			st.page_seq, st.page, st.preview = a.seq, a.page, nil
+			if a.projects then st.base_seq, st.base_projects = a.seq, a.projects end
+		end,
 		change = function(st, a) update(st, a.seq, a.field, a.value == nil and "" or a.value) end,
-		search = function(st, a) st.search_seq, st.search = a.seq, a.value or "" end,
+		search = function(st, a) st.search_seq, st.search, st.project_page = a.seq, a.value or "", 1 end,
+		project_page = function(st, a)
+			if st.search_seq ~= a.seq then st.search = "" end
+			st.search_seq, st.project_page = a.seq, a.page
+		end,
 		share = function(st, a)
 			local list = a.items
 			if a.id then
+				local current = a.items
+				if a.field == "projects" then
+					current = st.seq == a.seq and st.changes.projects or st.base_seq == a.seq and st.base_projects
+					if not current and st.submitted and a.seq == st.saving + 1 then current = st.submitted.patch.projects or st.submitted.projects end
+					if not current then return end
+				end
 				local found = false
 				list = {}
-				for _, value in ipairs(a.items) do
+				for _, value in ipairs(current) do
 					if value == a.id then found = true
 					elseif value ~= "" then list[#list + 1] = value end
 				end
@@ -317,6 +370,7 @@ return ui.component{
 		leave = function(st, a)
 			if a.dirty then st.confirm, st.close = a.seq, a.close; return end
 			st.closed, st.submitted, st.confirm, st.saving, st.changes = a.seq, nil, nil, nil, nil
+			st.base_seq, st.base_projects = nil, nil
 			if a.close then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 		end,
 		keep = function(st) st.confirm = nil end,

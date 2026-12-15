@@ -1484,6 +1484,7 @@ skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bo
 	strings.write_string(&b, `{"name":`); json_quote(&b, name)
 	if editing {
 		strings.write_string(&b, `,"hash":`); json_quote(&b, customization_sha256_hex(next_raw))
+		tool_edit_project_roots(&b)
 	}
 	fmt.sbprintf(&b, `,"version":%d,"allow_atlas_patches":%s,"scope_harnesses":[`, meta.version, meta.allow_atlas_patches ? "true" : "false")
 	for sh, si in meta.scope.harnesses {

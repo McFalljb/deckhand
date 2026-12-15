@@ -2344,6 +2344,7 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 	fmt.sbprintf(&b, `,"version":%d`, next_meta.version)
 	if is_local && c.expected_path != "" {
 		strings.write_string(&b, `,"hash":`); json_quote(&b, customization_sha256_hex(next_raw))
+		tool_edit_project_roots(&b)
 	}
 	strings.write_string(&b, `,"status":`); json_quote(&b, next_meta.status)
 	strings.write_string(&b, `,"created_by":`); json_quote(&b, next_meta.created_by)

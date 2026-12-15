@@ -939,3 +939,56 @@ w10_tool_sharing :: proc(t: ^testing.T) {
 	testing.expect(t, first_key(tr, "tool-save") == 0, "no remote editing")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
+
+// A search covers the entire registered set without materializing every row
+// or embedding the repository map and the whole selection in each action.
+@(test)
+w10_tools_many_projects :: proc(t: ^testing.T) {
+	workspaces, roots := strings.builder_make(context.temp_allocator), strings.builder_make(context.temp_allocator)
+	strings.write_string(&workspaces, `{"selected":1,"items":[`)
+	for i in 1 ..= 1600 {
+		if i > 1 {
+			strings.write_byte(&workspaces, ',')
+			strings.write_byte(&roots, ',')
+		}
+		fmt.sbprintf(&workspaces, `{{"id":%d,"label":"Harbor %d","cwd":"/checkout-%d","machine":0}}`, i, i, i)
+		fmt.sbprintf(&roots, `"/checkout-%d":"/repo-%d"`, i, i)
+	}
+	strings.write_string(&workspaces, `]}`)
+	for component in ([]string{"deckhand.tool_editor", "deckhand.tools"}) {
+		pkg: Package
+		h: Host
+		defer package_destroy(&pkg)
+		defer host_destroy(&h)
+		if !w10_start(t, &h, &pkg, component) do continue
+		w10_view(&h, "workspaces", strings.to_string(workspaces))
+		tr := &h.profiles[0].tree
+		sharing := component == "deckhand.tool_editor"
+		if sharing {
+			w10_view(&h, "window", strings.concatenate({`{"last_result":{"seq":1,"command":"skill_list","ok":true,"data":{"edit":{"name":"check","path":"/skills/check/SKILL.md","version":3,"hash":"original","description":"Test","text":"Steps","harnesses":[],"projects":["/repo-1","/repo-2"],"project_roots":{`, strings.to_string(roots), `}}}}}`}, context.temp_allocator))
+			press(t, &h, 0, first_key(tr, "sharing"), "sharing")
+		} else do w10_view(&h, "status", `{"left_tab":"inventory"}`)
+		if !testing.expectf(t, first_key(tr, "project:1") != 0 && first_key(tr, "project:1600") == 0 && len(h.diags) == 0, "%s must page 1600 projects: %v", component, h.diags[:]) do continue
+		press(t, &h, 0, first_key(tr, "projects-last"), "last page")
+		press(t, &h, 0, first_key(tr, "project:1600"), "last project")
+		search := sharing ? "project-search" : "tool_search"
+		press(t, &h, 0, first_key(tr, search), "search all", "change", `{"value":"Harbor 812"}`)
+		testing.expect(t, first_key(tr, "project:812") != 0 && first_key(tr, "project:1600") == 0, "narrowing resets pagination")
+		press(t, &h, 0, first_key(tr, search), "clear", "change", `{"value":""}`)
+		if sharing {
+			testing.expect(t, .Selected in tr.nodes[first_key(tr, "project:1600")].flags, "last selection remains pinned after search")
+			for a in tr.actions {
+				args := uiir.str_get(tr, a.args_json)
+				testing.expect(t, !strings.contains(args, `"project_roots"`) && !(uiir.str_get(tr, a.id) == "share" && strings.contains(args, `"/repo-1","/repo-2"`)), "no bulk data on row actions or worktree map on save")
+			}
+			press(t, &h, 0, first_key(tr, "tool-save"), "save")
+			testing.expect(t, effect_has(&h, `"action":"skill_set_scope"`, `"projects":"/repo-1,/repo-2,/repo-1600"`), "save the complete selection")
+			w10_view(&h, "window", strings.concatenate({`{"last_result":{"seq":2,"command":"skill_set_scope","ok":true,"data":{"name":"check","version":4,"hash":"updated","scope_projects":["/repo-1","/repo-2","/repo-1600"],"scope_harnesses":[],"project_roots":{`, strings.to_string(roots), `}}}}`}, context.temp_allocator))
+			testing.expect(t, first_key(tr, "worktrees") != 0 && .Selected in tr.nodes[first_key(tr, "project:1600")].flags, "the reply shows the saved worktree scope")
+			press(t, &h, 0, first_key(tr, "project:1"), "uncheck from saved set")
+			press(t, &h, 0, first_key(tr, "tool-save"), "save again")
+			testing.expect(t, effect_has(&h, `"expected_version":4`, `"projects":"/repo-2,/repo-1600"`), "a second edit uses the saved selection")
+		} else do testing.expect(t, has(texts_in(tr, "inspector", "name"), "Harbor 1600"), "inventory selection survives search")
+		testing.expectf(t, len(h.diags) == 0 && uiir.uiir_check(tr) == "", "%s: %v", component, h.diags[:])
+	}
+}

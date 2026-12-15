@@ -2001,6 +2001,7 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 	final_hash := ""
 	final_eff := def_norm
 	final_path := tp.abs_path
+	final_projects, final_harnesses: []string
 
 	if c.reset {
 		if prev_exists {
@@ -2042,6 +2043,7 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 		}
 
 		fm_out, body_out, has_fm_out := subagent_parse_md(to_write, context.temp_allocator)
+		final_projects, final_harnesses = fm_out.projects, fm_out.harnesses
 		body_out_norm := strings.trim_space(body_out)
 		is_empty_file := body_out_norm == "" && !has_fm_out
 
@@ -2091,6 +2093,11 @@ subagent_profile_set_apply_ex :: proc(c: Subagent_Profile_Set, caller: Caller, l
 	strings.write_string(&b, `,"path":`); json_quote(&b, final_path)
 	fmt.sbprintf(&b, `,"exists":%s,"customized":%s,"hash":`, final_exists ? "true" : "false", final_customized ? "true" : "false")
 	json_quote(&b, final_hash)
+	if c.expected_path != "" && has_text {
+		if sc == "global" do tool_edit_project_roots(&b)
+		strings.write_string(&b, `,"scope_projects":`); subagent_write_json_str_array(&b, final_projects)
+		strings.write_string(&b, `,"scope_harnesses":`); subagent_write_json_str_array(&b, final_harnesses)
+	}
 	fmt.sbprintf(&b, `,"bytes":%d,"lines":%d,"estimated_tokens":%d,"change_id":%d}`,
 		len(final_eff), subagent_line_count(final_eff), (len(final_eff) + 3) / 4, change_id)
 	return {ok = true, data = strings.to_string(b)}, false

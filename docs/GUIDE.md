@@ -699,9 +699,9 @@ machine with no projects yet): type the folder's path on that machine in the fie
 Deckhand checks it is a folder there and keeps the project as if you had added it at its own
 window; it is offered only while both Deckhands are new enough. The palette names the machine of
 items on another one (*… · on nuc*). Click an open session to show it, or a project's session to
-open it there. **+ New session** under a project starts one there, with that machine's own coding
+open it there. The **+** (**New session**) on one of its project rows starts one there, with that machine's own coding
 agents and accounts (Codex only once that machine's Deckhand starts Codex tabs; an older one says
-to update it). On a machine with no coding agent yet, **+ New session** still opens a session:
+to update it). On a machine with no coding agent yet, that **+** still opens a session:
 its pi tab says pi is missing and how to install it, and a shell tab beside it (⌘T) is a terminal
 there to install pi, Claude Code or Codex from. Such a session (pi never started, so pi has no
 file for it) is kept across core restarts and updates while a shell, Claude or Codex tab in it
@@ -713,7 +713,7 @@ with a project of the same folder name (`api`: the last part of its folder, exac
 included). When one machine has several, each shows its folder (*New session on nuc in api
 (~/work/api)*; `~` only for the home of the user you log in there as, when you added it as
 `user@host`). At most three rows per machine and eight in all; the rest is counted (*and 4 more
-on nuc*). It selects that project and starts a fresh session there, as **+ New session** does.
+on nuc*). It selects that project and starts a fresh session there, as its row's **+** does.
 If the machine went offline or restarted, or the project moved, after the menu was drawn,
 nothing starts and a toast says so. Nothing of this Mac's goes with it: not the conversation, not
 your uncommitted changes, not a path, account or git state. Push or sync your work first.
@@ -1055,8 +1055,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   and on every online machine, and says how many ("Marked 2 as read", or "Nothing unread"),
   naming a machine it skipped because it is offline, or that could not do it; a tab waiting for
   you, with an error or a question stays exactly as it is until you look at it.
-- **To start a job for a project**, click **New job…** under the selected project (below
-  **+ New session**), or use its menu's **New job for this project…**: the [job
+- **To start a job for a project**, click **New job…** under the selected project, or use its menu's **New job for this project…**: the [job
   sheet](#the-job-sheet) opens with that project chosen.
 - **To give Atlas a session's details**, hover the session and click **ⓘ**: a menu shows the
   session's info (its id, session file, project, folder, title, when it was created and last
@@ -1659,8 +1658,7 @@ held messages and the panels don't work; a bar over the tab says so after about 
 if a startup dialog such as folder trust is still open, answer it first), with **Show settings**
 and **Dismiss**.
 
-**Claude sessions.** **New session** (**+ New session** under the selected project, the project's
-**…** menu, the **⌄** menu, ⇧⌘N or the palette) offers **Claude Code** beside pi when both are
+**Claude sessions.** **New session** (the project's **…** menu, the **⌄** menu, ⇧⌘N or the palette) offers **Claude Code** beside pi when both are
 installed (see [Everyday tasks](#everyday-tasks)); with only Claude Code installed it starts Claude
 Code at once. It runs on its own in the project's folder: a session whose main tab is Claude,
 with no pi tab. You can open shell, browser and other tabs beside it as in any session. Its main
@@ -1952,7 +1950,7 @@ older one from 0.157.0 runs as a plain terminal tab (below).
   **Restart** resumes each conversation in its tab (busy ones once idle), after you confirm. What
   Codex writes there itself (trusting a folder, `/model`, "always allow") does not count; skills
   need no restart: Codex picks them up itself.
-- **On another machine**: **+ New session** under one of its projects (or **New Codex tab** in its
+- **On another machine**: the **+** on one of its project rows (or **New Codex tab** in its
   menu) starts Codex there, with that machine's own Codex, settings and sign-in (its own **Full
   access in new Codex tabs**, never this Mac's); its Codex rows open there too. It needs Deckhand
   on that machine to be new enough (Deckhand says to update it there otherwise) and Codex installed
@@ -3178,8 +3176,8 @@ core restarts or updates, as on a Mac: they run in a session holder of their own
 (`deckhand-holder-…` in `systemctl --user list-units`). Under each online machine, its coding
 agents (pi, Claude Code, Codex and their extras, as that machine's own checklist has them) are listed
 read-only, each with **Copy** for the command that installs or updates it there: open a shell tab
-on that machine and paste it (a fresh machine: **Add folder on nuc…**, then **+ New session**
-under that project and ⌘T, as above).
+on that machine and paste it (a fresh machine: **Add folder on nuc…**, then the **+** on
+that project's row and ⌘T, as above).
 
 #### Installing and updating other machines
 

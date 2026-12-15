@@ -214,7 +214,11 @@ local function machine_projects(p, st, m, kids)
 			ui.button{key = "machine_project:" .. id, icon = "folder", label = p.group_of[id].label, hide_label = true, min_h = 30, w = "grow",
 				ui.text{key = "label", p.group_of[id].label, elide = "middle", w = "grow"},
 				selected = selected, disabled = not online or pr.missing, on_context = menu, on_press = deck.act("select_project", {project_id = id})},
-			menu and k.icon_button{key = "project_more", label = "Project actions", icon = "more", dense = true, on_press = menu} or false}
+			menu and k.icon_button{key = "project_more", label = "Project actions", icon = "more", dense = true, on_press = menu} or false,
+			-- Another machine's project has no menu here: a stable + on its own row starts a session there.
+			-- This Mac's projects start one from their … menu, the New… button or the palette.
+			m.no ~= 0 and k.icon_button{key = "new:" .. id, label = "New session", icon = "plus", dense = true,
+				disabled = not online or pr.missing or p.allowed.new_chat == false, on_press = ui.intent("new", {project = id, revision = pr.launch_revision})} or false}
 		if selected then
 			local n, history = 0, "history:" .. id
 			for _, x in ipairs(p.history) do if x.project_id == id and not p.open_ids[x.resume_id or x.id] and not x.gone and (not x.hidden or p.show_hidden) then
@@ -227,10 +231,6 @@ local function machine_projects(p, st, m, kids)
 					disabled = not online, on_press = ui.intent("action", {act = deck.act("open_session", {project_id = id, pi_session_id = x.resume_id or x.id})}),
 					on_context = menu and ui.intent("row_menu", {session = x.id}) or nil}
 			end end
-		end
-		if selected or m.no ~= 0 then
-			rows[#rows + 1] = ui.button{key = "new:" .. id, label = "New session", icon = "plus", h = 28, tone = "muted",
-				disabled = not online or pr.missing or p.allowed.new_chat == false, on_press = ui.intent("new", {project = id, revision = pr.launch_revision})}
 		end
 	end
 	if #rows > 0 then kids[#kids + 1] = section(p, key, "Projects", rows, {desc = tostring(#visible)}) end

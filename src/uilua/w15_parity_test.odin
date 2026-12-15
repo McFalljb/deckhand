@@ -1320,6 +1320,11 @@ bridge_machines :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.sidebar", path[0])), path[1]), "%v", path)
 	}
 	for key in ([]string{"dot", "new:8", "machine_session:old"}) do testing.expect(t, w15_has(&h, D, "machine:2", key), key)
+	// The remote project's + sits on its own row; no New session row follows a selected local project.
+	testing.expect(t, w15_has(&h, D, "machine:2", "project_row:8", "new:8"), "remote + on its row")
+	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":1,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online"}]}`)
+	testing.expect(t, w15_has(&h, D, "machine:0", "machine_project:1") && !w15_has(&h, D, "machine:0", "new:1"), "no row under the selected local project")
+	w15_set(&h, "workspaces", `{"host":"Studio","machines_enabled":true,"selected":8,"items":[{"id":1,"label":"local"},{"id":8,"machine":2,"label":"API"}],"machines":[{"no":2,"name":"nuc","status":"online","hub_add_project":true},{"no":3,"name":"box","status":"online","hub_add_project":true},{"no":4,"name":"lab","status":"not_installed","label":"Install failed","action":"Retry"}]}`)
 	testing.expect(t, w15_has(&h, D, "machine:3", "add_folder"))
 	if testing.expect(t, w15_has(&h, D, "machine:4", "action")) {
 		e := w15_fire(t, &h, D, "press", "", "machine:4", "action")
@@ -1505,7 +1510,7 @@ phone_machine_navigation :: proc(t: ^testing.T) {
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
 	C :: PROFILE_COMPACT
 	w15_set(&h, "workspaces", `{"selected":1,"machines_enabled":true,"items":[{"id":1,"label":"api"},{"id":8,"label":"api","machine":2,"launch_revision":"r1"}],"machines":[{"no":2,"name":"nuc","status":"online"}]}`)
-	for key in ([]string{"session:5", "new:1", "add_machine", "settings", "new:8"}) {
+	for key in ([]string{"session:5", "add_machine", "settings", "new:8"}) {
 		if !w15_has(&h, C, "machine_tree") do w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "machines")
 		if key == "settings" do w15_fire(t, &h, C, "press", "", "machine_tree", "machine:2", "machine_more")
 		w15_fire(t, &h, C, "press", "", "machine_tree", key)

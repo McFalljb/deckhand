@@ -70,6 +70,7 @@
 ---@field code? boolean  -- multiline field with a source gutter
 ---@field replace_parent? boolean  -- a page within a modal, not a second overlay
 ---@field save_key? boolean  -- the modal's Save button
+---@field file_keys? boolean  -- ui.tree: reserve file commands while a bundled row has focus
 ---@field shortcut? 'f2'|'cmd+backspace'|'cmd+z'|'j'|'k'|'a'|'d'|'x'|'cmd+1'|'cmd+2'|'cmd+3'|'cmd+4'|'cmd+5'|'cmd+6'|'cmd+7'|'cmd+8'|'cmd+9'|'opt+cmd+1'|'opt+cmd+2'|'opt+cmd+3'|'opt+cmd+4'|'opt+cmd+5'|'opt+cmd+6'|'cmd+c'|'cmd+x'|'cmd+v'|'cmd+d'|'cmd+a'|'space'  -- workspace buttons or pane tabs
 ---@field clip? boolean
 ---@field on_press? UiAction
@@ -305,7 +306,7 @@ return {
 	-- the props the walker reads (sorted)
 	props = {
 		"active", "align", "axis", "bg", "border", "clip", "code", "desc", "dir", "disabled", "fallback",
-		"fg", "focus_order", "focusable", "gap", "grow", "h", "hidden", "icon", "items", "justify",
+		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "icon", "items", "justify",
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_double_click", "on_drag", "on_drop", "on_press", "on_select", "on_submit",
 		"on_toggle", "pad", "placeholder", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "shortcut", "src",

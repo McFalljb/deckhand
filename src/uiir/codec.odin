@@ -96,6 +96,7 @@ FLAG_NAMES := [Node_Flag]string {
 	.Replace_Parent = "replace_parent",
 	.Code = "code",
 	.Save_Key = "save_key",
+	.File_Keys = "file_keys",
 }
 SIZE_KIND_NAMES := [Size_Kind]string {
 	.Fit     = "fit",

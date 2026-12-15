@@ -2618,23 +2618,30 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	}
 	if key == "" do return false
 	selection := u32(0)
-	if key == "f2" || key == "space" || mods == sapp.MODIFIER_SUPER && key != "cmd+z" {
-		selection = s.items[s.focused].index
-		if selection == 0 || s.popup != 0 || t.nodes[selection].kind != .Tree_Item || !uit_trusted(t, &t.nodes[selection]) do return false
-		if key != "cmd+a" && key != "cmd+v" && .Selected not_in t.nodes[selection].flags do return false
+	reserved := false
+	if key == "f2" || key == "space" || mods == sapp.MODIFIER_SUPER {
+		i := s.items[s.focused].index
+		if i != 0 && t.nodes[i].kind == .Tree_Item && uit_trusted(t, &t.nodes[i]) {
+			selection = i
+			reserved = mods == sapp.MODIFIER_SUPER && key != "cmd+backspace" && uit_file_keys(t, &t.nodes[i])
+			if s.popup != 0 do return reserved
+			if key != "cmd+a" && key != "cmd+v" && key != "cmd+z" && .Selected not_in t.nodes[i].flags do return reserved
+		} else if key != "cmd+z" do return false // a focused Undo button can still take ⌘Z
 	}
 	for &n in t.nodes {
 		if n.kind != .Button || n.focus.shortcut == 0 || int(n.focus.shortcut) >= len(uiir.SHORTCUT_NAMES) do continue
 		if uiir.SHORTCUT_NAMES[n.focus.shortcut] != key || .Disabled in n.flags || !uit_trusted(t, &n) do continue
 		if selection != 0 && n.component != t.nodes[selection].component do continue
-		if e.key_code == .Z && s.focused != n.id do continue
+		if e.key_code == .Z && selection == 0 && s.focused != n.id do continue
 		if it, ok := s.items[n.id]; ok && it.hit && it.modal == 0 {
-			if !uit_activate(s, n.id, &it) do return false
+			// Consume the repeat (including the following paste) without acting again.
+			if e.key_repeat && selection != 0 && key != "f2" && key != "cmd+backspace" do return true
+			if !uit_activate(s, n.id, &it) do return reserved
 			ui_bridge_drain(b)
 			return true
 		}
 	}
-	return false
+	return reserved
 }
 
 // A local job sheet is a Lua modal, not a focus_widget. Check the modal that

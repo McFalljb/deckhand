@@ -1354,20 +1354,21 @@ test("windowed palette keeps every keyboard target and reveals the same last row
   });
 });
 
-for (const gesture of ["double click", "shortcuts", "typed drag"]) test(`explorer input: ${gesture}`, async () => {
+for (const gesture of ["double click", "shortcuts", "file keys", "typed drag"]) test(`explorer input: ${gesture}`, async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
     const { link, sent } = fakeLink();
     const client = newClient(link);
     client.start();
     const events = () => sent.filter(m => m.type === "ui.event");
-    const commands = ["c", "x", "v", "d", "a", " "];
-    const buttons = commands.map((key, i) => ({ id: `0x${10+i}`, p: "0x1", key, k: "button", f: { shortcut: 24+i }, e: { press: 1 } }));
+    const commands = ["c", "x", "v", "d", "a", " ", "z"];
+    const buttons = commands.map((key, i) => ({ id: `0x${10+i}`, p: "0x1", key, k: "button", f: { shortcut: key === "z" ? 5 : 24+i }, e: { press: 1 } }));
     const full = {
       v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
       nodes: [
-        { id: "0x1", k: "column", key: "files", c: ["0x2", "0x3", "0x4", "0x5", ...buttons.map(b => b.id)] },
-        { id: "0x2", p: "0x1", k: "tree_item", key: "file", t: "Sample", fl: ["selected"], e: { press: 1, double_click: 1, drag: 2 } },
+        { id: "0x1", k: "column", key: "files", c: ["0x6", "0x3", "0x4", "0x5", ...buttons.map(b => b.id)] },
+        { id: "0x6", p: "0x1", k: "tree", key: "arbitrary", c: ["0x2"] },
+        { id: "0x2", p: "0x6", k: "tree_item", key: "file", t: "Sample", fl: ["selected"], e: { press: 1, double_click: 1, drag: 2 } },
         { id: "0x3", p: "0x1", k: "tab", key: "tab", t: "Tab", e: { press: 1, double_click: 1, drag: 4 } },
         { id: "0x4", p: "0x1", k: "field", key: "query" },
         { id: "0x5", p: "0x1", k: "column", key: "pane", e: { drop: 3 } }, ...buttons,
@@ -1390,9 +1391,33 @@ for (const gesture of ["double click", "shortcuts", "typed drag"]) test(`explore
     } else if (gesture === "shortcuts") {
       for (const el of [root.querySelector("input")!, pane, row]) {
         el.focus();
-        for (const key of commands) el.dispatchEvent(new FakeEvent("keydown", { key, metaKey: key !== " ", bubbles: true }));
+        for (const key of commands) for (const repeat of [false, true]) {
+          const e = Object.assign(new FakeEvent("keydown", { key, metaKey: key !== " ", bubbles: true }), { repeat });
+          el.dispatchEvent(e);
+          assert.equal(e.defaultPrevented, el === row, `${key} repeat=${repeat}`);
+        }
       }
       assert.deepEqual(events().map(e => e.node), buttons.map(b => b.id));
+    } else if (gesture === "file keys") {
+      for (const optIn of [false, true]) {
+        const nodes = full.nodes.map(n => {
+          if (n.k === "tree") return { ...n, fl: optIn ? ["file_keys"] : [] };
+          if (n.k === "tree_item") return { ...n, fl: [] };
+          if (n.k === "button") return n.key === "v" ? { ...n, fl: ["disabled"] } : { ...n, f: {} };
+          return n;
+        });
+        link.emit({ ...full, nodes, gen: optIn ? 3 : 2 });
+        assert.equal(client.error, "");
+        show();
+        const item = root.one("uit-k-tree_item")!;
+        item.focus();
+        for (const key of commands.filter(k => k !== " ")) {
+          const e = new FakeEvent("keydown", { key, metaKey: true, bubbles: true });
+          item.dispatchEvent(e);
+          assert.equal(e.defaultPrevented, optIn, `${key} file_keys=${optIn}`);
+        }
+        assert.deepEqual(events(), []);
+      }
     } else {
       const send = (el: FakeElement, type: string, x: number) => el.dispatchEvent(Object.assign(new FakeEvent(type, { bubbles: true, clientX: x }), { clientY: 100, altKey: true }));
       for (const el of [root.one("uit-tree-label")!, tab]) {

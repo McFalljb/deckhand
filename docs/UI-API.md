@@ -128,12 +128,17 @@ numbered after filtering, folding and deduplication. When the list isn't shown, 
 nonfocusable group declares the fallback targets without adding controls to the layout.
 The native menu handles these keys once, ignoring the browser declarations.
 
-For Explorer, `cmd+c`, `cmd+x`, `cmd+v`, `cmd+d`, `cmd+a` and `space` (bytes 24–29)
-activate an enabled, visible bundled button's `on_press` while a bundled `ui.tree_item` in
-that component has keyboard focus. Except for Paste and Select All, the row must be
-`selected`. Use Command on Mac (desktop web also accepts Ctrl). The row keeps the keyboard
-on a native click when it declares `on_context` or `on_drag`; text fields and terminals keep their own
-copy and paste. A handled ⌘V does not also paste into the active terminal.
+With a bundled `ui.tree_item` focused, `cmd+c`, `cmd+x`, `cmd+v`, `cmd+d`, `cmd+a`,
+`space` (bytes 24–29) and `cmd+z` (byte 5) activate an enabled, visible bundled button's
+`on_press` in that component. Except for Paste, Select All and Undo, the row must be
+`selected`. Holding a key does not repeat the action. Use Command on Mac (desktop web
+also accepts Ctrl).
+
+A bundled `ui.tree{file_keys = true}` reserves ⌘C/X/V/D/A/Z whenever one of its bundled
+rows has focus, even without an enabled action. For example, ⌘V with nothing to paste
+in Explorer never sends clipboard text to a terminal. Other trees take only their declared
+shortcuts. A native click keeps focus on the row in a `file_keys` tree or when the row
+declares `on_context` or `on_drag`. Fields, terminals and editors keep their own keys.
 
 On a focused, enabled bundled `ui.button` that declares both `on_press` and `on_select`,
 Space sends `on_select`; click and Enter still send `on_press`. A negative `focus_order` skips an
@@ -141,7 +146,7 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `fallback`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
@@ -202,8 +207,10 @@ sends only `source` (node ID), `zone` and `alt` in the drop event's args; the ho
 the payload from the current tree, never from client data. An expired generation, vanished
 source or untrusted endpoint cancels the drag. Commands still go through normal caller checks.
 
-For legacy local row drops, the Mac window supplies the source row's `on_drop` preset as
-`row` only to a visible bundled drop intent in the same component. A bundled target with
+For legacy local row drops (no `on_drag`), the Mac window supplies the source row's
+`on_drop` preset as `row` only to a visible bundled drop intent in the same component.
+Unlike a typed drag, this survives a new tree generation if the source row still has the
+same preset. A bundled target with
 `accept_files = true` can also receive one Finder path as `file`. A receiving slot with
 `folders_only = true` gets `folders` instead; `ignore_files = true` consumes the drop. A
 visible local terminal with its own `tab_id` receives shell-quoted paths as `text`.

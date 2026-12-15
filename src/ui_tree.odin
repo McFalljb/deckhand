@@ -379,6 +379,7 @@ UI_Tree_State :: struct {
 	row_start:   [2]f32,
 	row_point:   [2]f32,
 	row_drag:    bool, // passed the click threshold
+	row_typed:   bool, // on_drag at press: bound to row_gen; legacy on_drop follows the preset
 	row_target:  u32, // accepted target in row_gen, 0 outside
 	row_rect:    [4]f32,
 	focused:     uiir.Node_Id,
@@ -492,7 +493,7 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	}
 	for _, r in s.splits do if r < 0.1 || r > 0.9 do return fmt.tprintf("split ratio %v out of [0.1, 0.9]", r)
 	if s.tree == nil do return ""
-	if s.row_drag && (s.row_args == "" || s.active == 0 || s.row_gen != s.tree.generation) do return "drag without a current source"
+	if s.row_drag && (s.row_args == "" || s.active == 0 || s.row_typed && s.row_gen != s.tree.generation) do return "drag without a current source"
 	if s.row_target != 0 && (!s.row_drag || int(s.row_target) >= len(s.tree.nodes)) do return "stale drag target"
 	live := make(map[uiir.Node_Id]bool, len(s.tree.nodes), context.temp_allocator)
 	for n, i in s.tree.nodes do if i > 0 do live[n.id] = true
@@ -538,7 +539,7 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	for k in s.split_sent do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.split_sent, k)
 	if s.hover not_in live do s.hover = 0
-	if s.row_drag && s.row_gen != t.generation do ui_tree_cancel_row(s)
+	if s.row_drag && s.row_typed && s.row_gen != t.generation do ui_tree_cancel_row(s)
 	if s.active not_in live {
 		s.active = 0
 		ui_tree_cancel_row(s)
@@ -2425,6 +2426,16 @@ uit_click :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item, mods: 
 	return uit_activate(s, id, it, mods)
 }
 
+// Only the nearest tree can reserve file commands for its bundled rows.
+uit_file_keys :: proc(t: ^uiir.Tree, row: ^uiir.Node) -> bool {
+	if row.kind != .Tree_Item || !uit_trusted(t, row) do return false
+	for i := row.parent; i != 0; i = t.nodes[i].parent {
+		n := &t.nodes[i]
+		if n.kind == .Tree do return .File_Keys in n.flags && uit_trusted(t, n)
+	}
+	return false
+}
+
 // A pointer at (x, y) (framebuffer px): Move hovers (and drags a split's handle), Down presses
 // (a field or split handle: and focuses; anything else: clears the focus) (button 1: the context event), Up activates what Down pressed, Wheel scrolls the
 // nearest scroll container under it by (dx, dy). true when the tree took it.
@@ -2442,14 +2453,15 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			n := &t.nodes[src.index]
 			ref := n.events[.Drag]
 			typed := ref != 0
+			if typed != s.row_typed || !typed && n.kind != .Tree_Item do return true
 			if !typed do ref = n.events[.Drop]
-			if !uit_trusted(t, n) || ref == 0 || uiir.str_get(t, t.actions[ref].args_json) != s.row_args do return true
+			if !uit_trusted(t, n) || ref == 0 || t.actions[ref].kind != u8(UI_Tree_Action_Kind.Intent) || uiir.str_get(t, t.actions[ref].args_json) != s.row_args do return true
 			if kind == .Move && abs(x - s.row_start.x) + abs(y - s.row_start.y) > px(n.kind == .Tab ? 4 : 5) do s.row_drag = true
 			if !s.row_drag {
 				if kind == .Up && id == s.active do uit_click(s, id, it, mods)
 				return true
 			}
-			if s.row_gen != t.generation {ui_tree_cancel_row(s); return true}
+			if typed && s.row_gen != t.generation {ui_tree_cancel_row(s); return true}
 			s.row_point = {x, y}
 			if typed && (id != s.hover || kind == .Up) do s.row_target = id == s.active ? 0 : uit_drag_target(s, it, x, y)
 			s.hover = id
@@ -2535,6 +2547,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				box, shown := uit_box(n.kind == .Tree_Item ? uit_elem(s, it.index, .Label) : it.elem)
 				if shown && uit_contains(box, x, y) {
 					s.row_args = strings.clone(uiir.str_get(t, t.actions[ref].args_json), s.allocator)
+					s.row_typed = n.events[.Drag] != 0
 					s.row_start, s.row_gen, s.hover = {x, y}, t.generation, id
 				}
 			}
@@ -2556,7 +2569,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		}
 		// A field or a selectable tree row keeps the keyboard. Other controls
 		// give it back to the pane they show (a terminal's Enter, Tab, arrows).
-		keep := n.kind == .Field || (n.kind == .Tree_Item && (n.events[.Context] != 0 || n.events[.Drag] != 0))
+		keep := n.kind == .Field || (n.kind == .Tree_Item && (n.events[.Context] != 0 || n.events[.Drag] != 0 || uit_file_keys(t, n)))
 		uit_set_focus(s, it.focus && it.role == .Node && keep ? id : 0)
 		if it.role == .Node && n.kind == .Field {
 			if f, ok := &s.fields[id]; ok {

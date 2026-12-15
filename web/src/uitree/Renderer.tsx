@@ -688,6 +688,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     "aria-level": role === "heading" ? 2 : undefined,
     "data-uit-id": n.id,
     "data-uit-drop": n.events[5] ? "1" : undefined,
+    "data-uit-file-keys": trusted && n.kind === "tree" && hasFlag(n, "file_keys") ? "1" : undefined,
     "data-ui-trusted": trusted ? "1" : undefined,
     "data-uit-key": n.key || undefined,
     "data-uit-guard": guard ? "" : undefined,
@@ -899,20 +900,25 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
 }
 
 // The focused tree row owns these shortcuts, never a field or native surface.
+const FILE_KEYS: Record<string, number> = { c: 24, x: 25, v: 26, d: 27, a: 28, z: 5 };
 function explorerKey(e: KeyboardEvent, row: UiNode): boolean {
   if (e.defaultPrevented || e.shiftKey || e.altKey || e.metaKey && e.ctrlKey) return false;
   const el = e.currentTarget as HTMLElement;
   if (el !== el.ownerDocument.activeElement) return false;
   const key = e.key.toLowerCase();
-  const index = e.metaKey || e.ctrlKey ? (key.length === 1 ? "cxvda".indexOf(key) : -1) : key === " " ? 5 : -1;
-  if (index < 0 || (!hasFlag(row, "selected") && key !== "a" && key !== "v")) return false;
+  if (key.length !== 1) return false;
+  const command = e.metaKey || e.ctrlKey;
+  const index = command ? FILE_KEYS[key] : key === " " ? 29 : 0;
+  if (!index) return false;
   const root = el.closest(".uit-root");
-  if (!root || root.querySelector(".uit-k-dialog") || root.querySelector(".uit-k-menu")) return false;
-  const button = root.querySelector<HTMLButtonElement>(`.uit-shortcut-${24 + index}.uit-component-${row.component}`);
-  if (!button) return false;
+  if (!root || root.querySelector(".uit-k-dialog")) return false;
+  const eligible = hasFlag(row, "selected") || key === "a" || key === "v" || key === "z";
+  const button = eligible && !root.querySelector(".uit-k-menu")
+    ? root.querySelector<HTMLButtonElement>(`.uit-shortcut-${index}.uit-component-${row.component}`) : null;
+  if (!button && !(command && el.closest(".uit-k-tree")?.getAttribute("data-uit-file-keys"))) return false;
   e.preventDefault();
   e.stopPropagation();
-  if (!e.repeat) button.click();
+  if (!e.repeat) button?.click();
   return true;
 }
 

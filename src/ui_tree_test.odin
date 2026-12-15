@@ -2278,13 +2278,15 @@ ui_tree_explorer_keys :: proc(t: ^testing.T) {
 	ui_bridge_live, win_os.get_clipboard = &bridge, proc() -> string {return "text paste"}
 	b := uitt_builder()
 	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}}}, {key = "root"})
-	uiir.builder_leaf(&b, {kind = .Tree_Item, component = 1, flags = {.Selected}}, {key = "file", text = "README"})
+	tree_i := uiir.builder_open(&b, {kind = .Tree, component = 1}, {key = "arbitrary"})
+	file_i := uiir.builder_leaf(&b, {kind = .Tree_Item, component = 1, flags = {.Selected}}, {key = "file", text = "README"})
+	uiir.builder_close(&b)
 	uiir.builder_leaf(&b, {kind = .Field}, {key = "field"})
-	keys := [?]sapp.Keycode{.C, .X, .V, .D, .A, .SPACE}
+	keys := [?]sapp.Keycode{.C, .X, .V, .D, .A, .SPACE, .Z}
 	for key, i in keys {
 		name := fmt.tprintf("key:%v", key)
 		press := uiir.builder_action(&b, name)
-		uiir.builder_leaf(&b, {kind = .Button, component = 1, events = uitt_ev(.Press, press), focus = {shortcut = u8(24+i)}}, {key = name, text = name})
+		uiir.builder_leaf(&b, {kind = .Button, component = 1, events = uitt_ev(.Press, press), focus = {shortcut = key == .Z ? 5 : u8(24+i)}}, {key = name, text = name})
 	}
 	uiir.builder_close(&b)
 	tree := uitt_finish(t, &b)
@@ -2298,10 +2300,12 @@ ui_tree_explorer_keys :: proc(t: ^testing.T) {
 	ui_tree_focus(s, uitt_id(&tree, "file"))
 	for key in keys {
 		clear(&evs)
-		testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = key == .SPACE ? 0 : sapp.MODIFIER_SUPER}))
-		testing.expectf(t, len(evs) == 1 && evs[0].action_id == fmt.tprintf("key:%v", key), "explorer takes %v", key)
-		if key == .V do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CLIPBOARD_PASTED}), "no second paste into a terminal")
-		if key == .SPACE do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CHAR, char_code = ' '}))
+		for repeat in ([2]bool{false, true}) {
+			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = key == .SPACE ? 0 : sapp.MODIFIER_SUPER, key_repeat = repeat}))
+			if key == .V do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CLIPBOARD_PASTED}), "no second paste into a terminal")
+			if key == .SPACE do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CHAR, char_code = ' '}))
+			testing.expectf(t, len(evs) == 1 && evs[0].action_id == fmt.tprintf("key:%v", key), "explorer takes %v exactly once (repeat=%v)", key, repeat)
+		}
 	}
 	clear(&evs)
 	ui_tree_focus(s, 0)
@@ -2314,6 +2318,27 @@ ui_tree_explorer_keys :: proc(t: ^testing.T) {
 	text, _, _ := ui_tree_field(s, field)
 	testing.expect_value(t, text, "text paste")
 	testing.expect_value(t, len(evs), 0)
+	ui_tree_focus(s, tree.nodes[file_i].id)
+	// With no action available, only a tree opting into file keys owns
+	// these chords. Even an unselected row must keep paste out of the pane.
+	tree.nodes[file_i].flags -= {.Selected}
+	for &n in tree.nodes do if n.kind == .Button {
+		if n.focus.shortcut == 26 do n.flags += {.Disabled}
+		else do n.focus.shortcut = 0
+	}
+	for opt_in in ([2]bool{false, true}) {
+		if opt_in do tree.nodes[tree_i].flags += {.File_Keys}
+		tree.generation += 1
+		uitt_frames(s, &tree)
+		if opt_in do uitt_click(s, tree.nodes[file_i].id)
+		for key in keys {
+			if key == .SPACE do continue
+			taken := ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = sapp.MODIFIER_SUPER})
+			testing.expectf(t, taken == opt_in, "command %v, file_keys=%v", key, opt_in)
+			if key == .V do testing.expect_value(t, ui_bridge_live_event(&sapp.Event{type = .CLIPBOARD_PASTED}), opt_in)
+		}
+		testing.expect_value(t, len(evs), 0)
+	}
 }
 
 @(test)
@@ -2334,7 +2359,8 @@ ui_tree_drag_and_double_click :: proc(t: ^testing.T) {
 		events[.Drag] = uiir.builder_action(&b, "source", i == 0 ? `{"kind":"file","path":"/p/doc"}` : `{"kind":"tab","id":7}`, 2)
 		uiir.builder_leaf(&b, {kind = kind, component = 1, events = events, layout = {w = {kind = .Grow}}}, {key = i == 0 ? "file" : "tab", text = "Document"})
 	}
-	uiir.builder_leaf(&b, {kind = .Tree_Item, component = 1, events = uitt_ev(.Drop, row), layout = {w = {kind = .Grow}}}, {key = "folder", text = "Folder"})
+	folder_drop := uiir.builder_action(&b, "move", `{"path":"/p/folder","root":"/p"}`, 2)
+	folder_i := uiir.builder_leaf(&b, {kind = .Tree_Item, component = 1, events = uitt_ev(.Drop, folder_drop), layout = {w = {kind = .Grow}}}, {key = "folder", text = "Folder"})
 	drop := uiir.builder_action(&b, "land", `{"accept_drag":true}`, 2)
 	uiir.builder_leaf(&b, {kind = .Surface, component = 2, events = uitt_ev(.Drop, drop), surface = {kind = .Terminal, view = 901, view_kind = 1}}, {key = "term"})
 	uiir.builder_close(&b)
@@ -2384,6 +2410,25 @@ ui_tree_drag_and_double_click :: proc(t: ^testing.T) {
 		tree.generation += 1
 		uitt_frame(&s, &tree)
 		ui_tree_pointer(&s, .Up, r.x+2, r.y+2)
-		testing.expect(t, len(evs) == 0, "stale drag")
+		testing.expect(t, len(evs) == 0, "typed drag expires on a new generation")
+	}
+	// A legacy row has only on_drop. An unrelated Inspector update during a
+	// slow drag is harmless, but the same key must not carry a changed preset.
+	from, _ := uitt_box(&s, uitt_id(&tree, "folder"))
+	to, _ := uitt_box(&s, uitt_id(&tree, "file"))
+	for changed in ([2]bool{false, true}) {
+		clear(&evs)
+		ui_tree_pointer(&s, .Down, from.x+2, from.y+2)
+		ui_tree_pointer(&s, .Move, to.x+2, to.y+2)
+		if changed do tree.nodes[folder_i].events[.Drop] = row
+		tree.generation += 1
+		uitt_frame(&s, &tree)
+		uitt_check(t, &s, "legacy drag across a new generation")
+		ui_tree_pointer(&s, .Up, to.x+2, to.y+2)
+		if changed {
+			testing.expect(t, len(evs) == 0, "changed row refused")
+		} else {
+			testing.expect(t, len(evs) == 1 && evs[0].node == uitt_id(&tree, "file") && strings.contains(evs[0].value, `"row":`), "unchanged legacy row still drops")
+		}
 	}
 }

@@ -2048,6 +2048,9 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	if n.kind == .Button || n.kind == .Tab {
 		n.focus.shortcut = ui_get_name(L, idx, "shortcut", uiir.SHORTCUT_NAMES[:], w, line)
 	}
+	if n.kind == .Tree {
+		if b, _ := ui_get_bool(L, idx, "file_keys"); b do n.flags += {.File_Keys}
+	}
 	if n.kind == .Virtual_List do n.flags += {.Virtual}
 
 	// surface / native

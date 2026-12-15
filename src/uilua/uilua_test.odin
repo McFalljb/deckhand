@@ -1290,6 +1290,17 @@ input_drag_contract :: proc(t: ^testing.T) {
 
 @(test)
 input_shortcut_bytes :: proc(t: ^testing.T) {
+	pkg := with_files(t, {"deckhand/root.lua", `return ui.component{id="deckhand.root", render=function()
+		return ui.column{key="root", ui.tree{key="files",file_keys=true}, ui.tree{key="plain"},
+			ui.surface{key="terminal", kind="terminal", view="tab:7"}}
+	end}`})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	tr := &h.profiles[0].tree
+	testing.expect_value(t, strings.count(uiir.encode_full(tr, context.temp_allocator), `"file_keys"`), 1)
+	testing.expect_value(t, uiir.SHORTCUT_NAMES[5], "cmd+z")
 	for name, i in ([]string{"cmd+c", "cmd+x", "cmd+v", "cmd+d", "cmd+a", "space"}) {
 		testing.expectf(t, len(uiir.SHORTCUT_NAMES) > 24+i && uiir.SHORTCUT_NAMES[24+i] == name, "%s at %d", name, 24+i)
 	}

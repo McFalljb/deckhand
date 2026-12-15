@@ -95,7 +95,7 @@ SHORTCUT_NAMES := [?]string{
 	"cmd+c", "cmd+x", "cmd+v", "cmd+d", "cmd+a", "space",
 }
 
-Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key}
+Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key, File_Keys}
 Node_Flags :: bit_set[Node_Flag;u16]
 Surface :: struct {
 	kind:      Surface_Kind,

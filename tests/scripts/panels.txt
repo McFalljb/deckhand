@@ -61,11 +61,14 @@ shot panels/panels-folded
 clicknode section:shells/head/fold
 eventually
 assert_node section:shells/body/panel:*/row:#1 Shells
-# the toggle: ⌥⌘B and the button in the tab strip
+# The shortcut toggles. Context reveals, including a second press.
 key b cmd alt
 eventually
 assert_state layout.right_open false
 shot panels/panels-hidden
+clicknode tab_row/context
+eventually
+assert_state layout.right_open true
 clicknode tab_row/context
 eventually
 assert_state layout.right_open true

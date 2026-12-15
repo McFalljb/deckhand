@@ -82,8 +82,11 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   (open [action items](#action-items)), **Todos**, **Crew** (the session's subagents: each one's
   status and model, with **Reply**, **Pause** and **Stop** where its row offers them),
   **Background shells**, other agent and mod panels, **Usage**, **Context** (harness, model and
-  project tools) and the notifications. **Context** beside the session tabs reveals details. The
-  right-pane button hides the Inspector or shows it again. In smaller windows, **Show Inspector**
+  project tools) and the notifications. **Context** beside the session tabs reveals the Inspector, even when it's
+  already open. Its pinned heading follows the selected tab. **Process: Running** means a process
+  is alive, not necessarily working. On a shell, the panels below it cover the whole session.
+  Use **Hide Inspector** or ⌥⌘B to close the pane.
+  In smaller windows, **Show Inspector**
   opens a sheet on this device; Escape closes it without changing the wide-window layout.
   In narrow windows, use **Bridge actions** (the **…** button) for **Open folder…**, **All jobs**,
   **All workspace tools** and **Tool library**. **Applied settings** beside the machine name

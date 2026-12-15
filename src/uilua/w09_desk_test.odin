@@ -781,6 +781,21 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	for k in ([]string{"confirm:7", "attention", "section:questions", "section:todos", "section:crew", "section:shells", "section:panels", "section:usage", "section:context", "section:notices", "notice:3", "user.w9_panel", "crew", "todo", "questions"}) {
 		testing.expectf(t, w9_under(tree, ins, k) != 0, "the Inspector's %s", k)
 	}
+	// Context always reveals the active tab above the scroll, never toggles the pane.
+	for id in ([]int{10, 12, 11}) {
+		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"right_open":true}}`, id))
+		host_update(&h)
+		head := w9_texts(tree, w9_path(tree, "deckhand.inspector", "header"))
+		if id == 10 do testing.expectf(t, strings.contains(head, "pi · opus") && strings.contains(head, "Working") && strings.contains(head, "Process: Running"), "%s", head)
+		if id == 12 do testing.expectf(t, strings.contains(head, "claude") && strings.contains(head, "Waiting for you") && !strings.contains(head, "Working"), "%s", head)
+		if id == 11 do testing.expectf(t, strings.contains(head, "zsh") && !strings.contains(head, "opus"), "%s", head)
+		for _ in 0 ..< 2 {
+			show := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "tab_row", "context")
+			testing.expectf(t, w9_effect(show, `"action":"set_layout"`, `"right_open":true`), "Context: %v", show)
+		}
+	}
+	host_set_view(&h, "status", W9_VIEWS[2][1])
+	host_update(&h)
 	visited := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:notices", "notice:3")
 	testing.expect(t, w9_effect(visited, `"action":"notifications_mark_read"`, `"id":3`) && w9_effect(visited, `"action":"focus_session"`, `"session":4`), "the Inspector also reads and opens a notice")
 	testing.expect(t, tree.nodes[w9_under(tree, ins, "confirm:7")].native == .Approval, "the confirmation is the protected native approval")
@@ -794,7 +809,7 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(line, "wk 30% · 2h ago") && !strings.contains(line, "91%"), "folded: fullest unexpired main window, not the model's: %s", line)
 	open_usage := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:usage", "usage:1")
 	testing.expect(t, w9_effect(open_usage, `"action":"set_focus"`, `"widget":"usage"`), "open the dashboard without dispatching Refresh")
-	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "section:context")), "1 tools on here"), "context")
+	testing.expect(t, strings.contains(w9_texts(tree, w9_under(tree, ins, "section:context")), "1 tool enabled for this project"), "context")
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "section:crew", "row:w1") != 0 && w9_path(tree, "deckhand.inspector", "section:panels", "row:d1") != 0, "Crew and other panels")
 	testing.expect(t, w9_path(tree, "section:todos", "row:t1") == 0, "completed rows are tucked away")
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "section:todos", "completed")
@@ -858,6 +873,12 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	host_update(&h)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, .Hidden in tree.nodes[w9_path(tree, "deckhand.handoff")].flags, "nothing to hand off: hidden")
+	host_set_view(&h, "status", `{"current_session":5,"active_tab":20,"left_tab":"files"}`)
+	host_set_view(&h, "docs", `{"items":[{"session":5,"tab":20,"kind":"changes","title":"Changes"}]}`)
+	host_set_view(&h, "files", `{"changes":{"selected":20,"files":[{"path":"other.ts"},{"path":"cart.ts","selected":true}]}}`)
+	host_update(&h)
+	document := w9_texts(tree, w9_path(tree, "deckhand.inspector", "document"))
+	testing.expectf(t, strings.contains(document, "cart.ts") && !strings.contains(document, "No file selected"), "%s", document)
 	testing.expect_value(t, len(h.diags), 0)
 }
 

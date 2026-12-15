@@ -289,7 +289,8 @@ local function strip(p, st, compact)
 			ui.use("deckhand.tab_strip", {key = "session_strip", grow = 1}),
 			tab_tools(focused, p, st, compact),
 			kit.icon_button{key = "new", label = "New tab", icon = "plus", dense = true, selected = st.new_open, on_press = ui.intent("new_menu", {count = not p.web and not p.chat})},
-			kit.button{key = "context", label = "Context", dense = true, on_press = deck.act("set_layout", {right_open = not p.right})},
+			kit.button{key = "context", label = "Context", dense = true,
+				on_press = p.overlay_rails and deck.act("set_focus", {widget = "inspector"}) or deck.act("set_layout", {right_open = true})},
 		},
 		st.new_open and kit.menu{key = "new_menu", label = "New tab", w = 192, on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
 		handoff_menu(focused, st),
@@ -534,7 +535,9 @@ return ui.component{
 			request = window.request or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
-			project = st.workspace or project, workspace = st.workspace, back = st.back_session, machine = host, chat = chat, right = st.right_open ~= false,
+			project = st.workspace or project, workspace = st.workspace, back = st.back_session, machine = host, chat = chat,
+			-- Same breakpoint as root.lua: reveal the sheet without changing the saved rail.
+			overlay_rails = v.client.profile ~= "compact" and (v.client.width_class or "wide") ~= "wide",
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
 			-- Web and edited copies can't read private declaration replies. Offer the command form there.
 			command_only = v.window == nil or web,

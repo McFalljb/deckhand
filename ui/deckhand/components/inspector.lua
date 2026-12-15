@@ -9,7 +9,8 @@
 -- other agent panels, Usage (per harness and account), Context (harness, model, project tools),
 -- the notifications, and the inspector.sections slot (mod panels). An update re-renders it,
 -- never takes focus. Reads deck.view.attention, .notifications, .agents, .status, .usage,
--- .tools and .client; never .sessions.
+-- .tools, .tabs and .client.
+local k = ui.kit
 local SECTIONS = {questions = "Action items", todos = "Todos", crew = "Crew", shells = "Background shells",
 	panels = "Panels", usage = "Usage", context = "Context", notices = "Notifications"}
 local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo = "todos", shells = "shells", background = "shells"}
@@ -108,16 +109,13 @@ local function gather(p, st)
 	local completed, crew_done = st.completed == p.session, 0
 	local open_q, todo_done, todo_all, crew_n, waiting, running, shells = 0, 0, 0, 0, 0, 0, 0
 	-- The active agent owns its panels, not the other tabs' outstanding questions.
-	local active
-	if p.mode == "sessions" then
-		for _, a in ipairs(p.agents) do if a.tab == p.active then active = a end end
-	end
+	local active = p.agent
 	for _, a in ipairs(p.agents) do
 		for _, q in ipairs(a.action_items or {}) do
 			if #s.questions == 0 then s.questions[1] = ui.use("deckhand.answer", {key = "answers"}) end
 			if q.status == "open" then open_q = open_q + 1 end
 		end
-		for _, panel in ipairs((not active or a == active) and a.panels or {}) do
+		for _, panel in ipairs((not active or a.tab == active.tab) and a.panels or {}) do
 			local sec = PANEL_SECTION[panel.id] or "panels"
 			local rows, seen = {}, {}
 			local expanded = st.section == sec and st.session == p.session
@@ -208,15 +206,26 @@ local function usage_rows(p, folded)
 	return rows
 end
 
+local function enabled(p)
+	return p.tools_on .. (p.tools_on == 1 and " tool" or " tools") .. " enabled for this project"
+end
+
+local function activity(a)
+	if a.status == "exited" then return "stopped" end
+	if a.waiting then return "waiting" end
+	return a.state == "done" and "success" or a.state
+end
+
 local function context_rows(p)
 	local rows = {}
 	for _, a in ipairs(p.agents) do
-		rows[#rows + 1] = ui.text{key = "agent:" .. a.tab, a.harness .. ((a.model or "") ~= "" and (" · " .. a.model) or "") .. " · " .. (a.state == "unknown" and a.status or a.state), clip = true}
+		local name = a.harness .. ((a.model or "") ~= "" and (" · " .. a.model) or "")
+		rows[#rows + 1] = k.toolbar{key = "agent:" .. a.tab, label = name,
+			ui.text{key = "name", name, wrap = true}, k.status{key = "state", state = activity(a)}}
 	end
 	if p.project ~= "" then
-		rows[#rows + 1] = ui.text{key = "tools", p.project .. " · " .. p.tools_on .. " tools on here", tone = "muted"}
+		rows[#rows + 1] = k.key_value{key = "tools", label = p.project, value = enabled(p), stacked = true}
 	end
-	if #rows == 0 then rows[1] = ui.text{key = "none", "No agent in this session", tone = "muted"} end
 	return rows
 end
 
@@ -247,24 +256,34 @@ local function notices(p)
 	return kids
 end
 
-local function header(p)
-	local a = p.agents[1]
-	local sub = p.project ~= "" and p.project or "This Mac"
-	if a then
-		local status = a.waiting and "Needs you" or ({working = "Working", error = "Error", idle = "Ready", done = "Finished"})[a.state] or a.status
-		sub = sub .. " · " .. a.harness .. (status and (" · " .. status) or "")
+-- Keep the destination outside the scrolling sections: Context also works while
+-- drilled into a worker, without moving the keyboard or scrolling another draft.
+local function header(p, compact)
+	local a, tab, title = p.agent, p.tab, p.title
+	local session = p.mode == "sessions" and p.session ~= 0
+	local name = tab and (tab.title or "") or ""
+	if session then
+		if a then
+			title = a.harness .. ((a.model or "") ~= "" and (" · " .. a.model) or "")
+			if name ~= "" and name:lower() ~= a.harness:lower() then title = name .. " · " .. title end
+		elseif tab and tab.kind == "shell" then
+			title = name ~= "" and ("Shell · " .. name) or "Shell"
+		else
+			title = name ~= "" and name or "Session details"
+		end
 	end
-	local n = p.unread + #p.confirmations + p.waiting
+	local status = a and a.status or tab and tab.status
+	local process = ({running = "Running", exited = "Stopped", not_started = "Not started"})[status] or "Unknown"
 	local fill = p.mode == "atlas" and "atlas_bg" or (p.dock and "dock_bg" or nil)
 	local fg = p.mode == "atlas" and "atlas_accent" or (p.dock and "dock_accent" or nil)
-	return ui.row{key = "header", h = 46, pad = {6, 14}, gap = 6, bg = fill, align = "center",
-		ui.column{key = "address", w = "grow", gap = 1,
-			ui.text{key = "title", p.title, fg = fg, weight = "semibold"},
-			(p.mode == "atlas" or p.mode == "sessions") and ui.text{key = "subtitle", sub, tone = "muted", clip = true} or false,
-		},
-		n > 0 and ui.badge{key = "unread", tostring(n), tone = "waiting", live = "polite"} or false,
-		ui.button{key = "settings", icon = "sliders", tone = "muted", pad = {0, 4}, on_press = deck.act("set_focus", {widget = "settings"})},
-		ui.button{key = "hide_inspector", icon = "sidebar_right", tone = "muted", pad = {0, 4}, on_press = deck.act("set_layout", {right_open = false})},
+	return ui.column{key = "header", min_h = 48, pad = {8, 12}, gap = 4, bg = fill,
+		ui.row{key = "address", w = "grow", gap = 4, align = "center",
+			ui.text{key = "title", title, fg = fg, weight = "semibold", grow = 1, clip = true, ui.tooltip{key = "tip", title}},
+			not compact and k.icon_button{key = "settings", label = "Open Settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})} or false,
+			not compact and k.icon_button{key = "hide_inspector", label = "Hide Inspector", icon = "sidebar_right", on_press = deck.act("set_layout", {right_open = false})} or false},
+		session and ui.row{key = "subtitle", gap = 8, align = "center", wrap = true,
+			a and k.status{key = "activity", state = activity(a)} or ui.text{key = "scope", "Session panels", tone = "secondary"},
+			(a or tab and tab.kind == "shell") and ui.text{key = "process", "Process: " .. process, tone = "secondary"} or false} or false,
 	}
 end
 
@@ -319,11 +338,15 @@ local function workspace_details(p)
 		rows[#rows + 1] = ui.button{key = "tools", label = "Tools · " .. p.tools_on, fg = "dock_accent", on_press = deck.act("set_left_tab", {tab = "tools", keep_layout = true})}
 	elseif p.mode == "files" then
 		local d = p.doc
-		rows[1] = ui.text{key = "project", "PROJECT · " .. p.project, tone = "muted", clip = true}
-		rows[2] = ui.column{key = "document", pad = 12, gap = 6, bg = "pop", radius = "radius.md", border = "line",
-			ui.text{key = "name", d and ((d.name or d.title) .. (d.dirty and " · Modified" or "")) or "No file selected", weight = "semibold", wrap = true},
-			ui.text{key = "counts", #p.docs .. " open · " .. p.dirty .. " unsaved", tone = "muted"}}
-		rows[3] = ui.text{key = "outline", "OUTLINE", tone = "muted"}
+		local changes = d and d.kind == "changes"
+		local name = changes and (p.change and p.change.path or "Select a changed file") or
+			d and ((d.name or d.title) .. (d.dirty and " · Modified" or "")) or "No file selected"
+		rows[1] = ui.text{key = "project", p.project, tone = "secondary", wrap = true}
+		rows[2] = k.card{key = "document", w = "grow",
+			ui.text{key = "name", name, weight = "medium", wrap = true},
+			ui.text{key = "counts", #p.docs .. " open · " .. p.dirty .. " unsaved", tone = "secondary"}}
+		if changes then return ui.column{key = "details", pad = {12, 0}, gap = 8, table.unpack(rows)} end
+		rows[3] = k.section{key = "outline", label = "Outline"}
 		for i, sym in ipairs(p.symbols) do
 			rows[#rows + 1] = ui.button{key = "symbol:" .. i, icon = "file_code", label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true, h = 26,
 				pad = {0, 4, 0, 4 + (sym.depth or 0) * 10}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
@@ -331,7 +354,7 @@ local function workspace_details(p)
 		if #p.symbols == 0 then rows[#rows + 1] = ui.text{key = "none", "No outline", tone = "muted"} end
 	else
 		rows[1] = ui.text{key = "project", p.project, weight = "semibold"}
-		rows[2] = ui.text{key = "count", p.tools_on .. " active tools", bg = "sel", pad = 12, radius = "radius.md"}
+		rows[2] = ui.text{key = "count", enabled(p), tone = "secondary", wrap = true}
 		for i, tool in ipairs(p.tools) do
 			if tool.here and tool.here.on then
 				rows[#rows + 1] = ui.row{key = "tool:" .. i, gap = 6, pad = {6, 0},
@@ -340,7 +363,7 @@ local function workspace_details(p)
 			end
 		end
 	end
-	return ui.column{key = "details", pad = {14, 0}, gap = 9, table.unpack(rows)}
+	return ui.column{key = "details", pad = {12, 0}, gap = 8, table.unpack(rows)}
 end
 
 local function sections(p, st, s, counts, compact)
@@ -407,7 +430,7 @@ end
 local answer_request
 local function pick(v)
 	local a, n, ag, st, us, tl = v.attention or {}, v.notifications or {}, v.agents or {}, v.status or {}, v.usage or {}, v.tools or {}
-	local web = (v.client or {}).platform == "web"
+	local web = (v.client or {}).platform ~= "macos"
 	local cur = st.current_session or 0
 	-- A menu deep link can show Atlas over an unrelated project session.
 	-- Never put that project's running agent or questions under Atlas status.
@@ -426,7 +449,15 @@ local function pick(v)
 	if mode == "sessions" and (st.home_open or st.focus_widget == "atlas") then mode, project = "atlas", "Atlas" end
 	local files = mode == "files" and v.files or {}
 	local jobs = mode == "jobs" and v.jobs or {}
-	local dock, doc, job, host
+	local dock, doc, job, host, tab, agent, change
+	if mode == "sessions" or mode == "files" then
+		for _, t in ipairs((v.tabs or {}).items or {}) do
+			if t.id == st.active_tab and t.session == cur then tab = t; break end
+		end
+		if mode == "sessions" then
+			for _, x in ipairs(agents) do if x.tab == st.active_tab then agent = x; break end end
+		end
+	end
 	local docs, dirty = {}, 0
 	host = "This Mac"
 	if mode == "tools" or (mode == "sessions" and cur ~= 0 and cur_project ~= 0) then
@@ -439,7 +470,10 @@ local function pick(v)
 		end
 	elseif mode == "files" then
 		for _, d in ipairs((v.docs or {}).items or {}) do
-			if d.session == cur and d.kind ~= "changes" then
+			if d.session == cur and d.tab == st.active_tab and d.kind == "changes" then
+				doc = d
+				for _, f in ipairs((files.changes or {}).files or {}) do if f.selected then change = f; break end end
+			elseif d.session == cur and d.kind ~= "changes" then
 				docs[#docs + 1] = d
 				if d.dirty then dirty = dirty + 1 end
 				if d.tab == st.active_tab then doc = d end
@@ -453,9 +487,10 @@ local function pick(v)
 		if job and (job.machine or 0) ~= 0 then host = "Machine " .. job.machine end
 	end
 	local titles = {jobs = "Job details", atlas = "Atlas status", files = "Document", tools = "Workspace details"}
+	if doc and doc.kind == "changes" then titles.files = "Changes" end
 	local r = (v.window or {}).request or {}
 	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
-	return {answer = answer_request, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
+	return {answer = answer_request, agent = agent, tab = tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
 		panel_actions = (st.allowed or {})["panel.action"] == true,
@@ -474,8 +509,8 @@ return ui.component{
 		kids[#kids + 1] = ui.slot("inspector.sections", {key = "mods"})
 		return ui.column{key = "inspector", grow = 1, role = "complementary",
 			header(p), ui.separator{key = "header_line"},
-			ui.scroll{key = "sections", grow = 1, pad = {0, 14}, table.unpack(kids)},
-			ui.separator{key = "usage_line"}, (p.mode == "sessions" or p.mode == "atlas") and usage(p, st) or false,
+			ui.scroll{key = "sections", grow = 1, pad = {0, 12}, table.unpack(kids)},
+			ui.separator{key = "usage_line"}, (p.mode == "sessions" and p.session ~= 0 or p.mode == "atlas") and usage(p, st) or false,
 		}
 	end,
 	-- Study 03's pull-up Inspector: collapsed, peek, expanded (only the user opens it)
@@ -498,6 +533,7 @@ return ui.component{
 			kids[#kids + 1] = ui.text{key = "peek", (#s.questions > 0 and (#s.questions .. " questions · ") or "") ..
 				(#s.crew > 0 and (counts.crew .. " crew · ") or "") .. (#s.shells > 0 and "background shells running" or "no background shells"), tone = "muted"}
 		else
+			if p.mode == "sessions" then kids[#kids + 1] = header(p, true) end
 			for _, k in ipairs(sections(p, st, s, counts, true)) do kids[#kids + 1] = k end
 			kids[#kids + 1] = ui.slot("inspector.sections", {key = "mods"})
 		end

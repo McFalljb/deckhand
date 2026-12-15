@@ -236,8 +236,13 @@ editor_tick :: proc() {
 		delete(paths)
 		app.redraw = true
 	}
-	if len(editors) > 0 && time.tick_since(watch.last_poll) > core.EDITOR_POLL {
+	explorer := state.layout.left_tab == .Files
+	if (explorer || len(editors) > 0) && time.tick_since(watch.last_poll) > core.EDITOR_POLL {
 		watch.last_poll = time.tick_now()
+		if explorer && core.files_poll_dirs(core.uv_files_root(state)) {
+			ui_bridge_window_gen += 1
+			app.redraw = true
+		}
 		// by tab: a core document's reload waits for the core, and that wait may close tabs (doc_client.odin)
 		for id in editor_tabs_now() {
 			if e := editor_of(id); e != nil do editor_check_disk(e)

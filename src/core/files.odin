@@ -329,6 +329,7 @@ files_checkout_drop :: proc(i: int) {
 // ---- listings (cached per folder) ----
 
 Files_Dir :: struct {
+	stamp:   Disk_Stamp, // before listing, so a concurrent change is picked up on the next poll
 	entries: [dynamic]Fs_Entry, // names owned
 	err:     string, // owned; "" = listed
 	stale:   bool, // something changed in it: listed again when next needed
@@ -363,6 +364,7 @@ files_dir :: proc(dir: string, ignored: bool) -> ^Files_Dir {
 	d.stale, d.ignored = false, ignored
 	fs_stats.relists += 1
 	t0 := time.tick_now()
+	_, d.stamp = path_stat(dir)
 	entries, err := fs_read_dir(dir, with_ignored = true, parent_ignored = ignored, for_user = true)
 	if autotest_active && time.tick_since(t0) > 20 * time.Millisecond do log_f("FILES listed %s: %d entries in %.1f ms\n", dir, len(entries), time.duration_milliseconds(time.tick_since(t0)))
 	if err != "" do d.err = strings.clone(err)
@@ -402,6 +404,22 @@ files_path_changed :: proc(path: string) {
 			files_cache_gen += 1
 		}
 	}
+}
+
+// A watcher may miss a change while the tree is offscreen. Check only the
+// directories of the last expanded tree, never individual files or a new root.
+files_poll_dirs :: proc(root: string) -> bool {
+	if !files_ui.built || root == "" || root != files_ui.root || state.files.filter != "" do return false
+	changed := false
+	for path, d in files_cache {
+		if d.stale do continue
+		if _, stamp := path_stat(path); stamp != d.stamp {
+			d.stale = true
+			files_cache_gen += 1
+			changed = true
+		}
+	}
+	return changed
 }
 
 // Drops every cached listing (Refresh).

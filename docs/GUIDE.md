@@ -2650,10 +2650,14 @@ Use **Tool library** to edit a definition, or **All workspace tools → Manage t
 override. Choose a tool in the inventory to trace its defaults and overrides across projects.
 
 For Claude Code, Codex or Antigravity, **Add folder…** opens the Mac folder picker. You can
-also type the **Account folder** path and an **Optional name**, then choose **Add account**.
-Choose **Reveal** to find an account’s folder in Finder. Settings lists account names, not
-folder paths. In a browser, **Edit at your Mac · <host>** marks where to add an account,
-use **Reveal** or choose **Make default**.
+also choose **Add account…** to type the **Account folder** path and an **Optional name**, then choose **Add account**.
+The **✓ Default** badge identifies the default, even when a different account is named
+“Default”. Open **…** on an account (or right-click) for **Rename**, **Make default**,
+**Reveal in Finder** and, where allowed, **Remove…**. Removal asks first and leaves the
+folder in place. **Rename** opens only that row. **Save** or Enter commits the name;
+leave it blank to reset it. A rejected name stays in the field with the reason. **Cancel** or
+Esc discards that edit without closing Settings. Adding folders, revealing them and choosing
+the default are available at the named Mac.
 
 The project **Settings** tab uses these same rows, with labels for the source of each value.
 Changing a **Harness** default affects other projects too. On desktop, use **What's applied to

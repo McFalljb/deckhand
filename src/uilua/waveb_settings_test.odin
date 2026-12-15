@@ -179,7 +179,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			{"id":"subfolders","section":"sessions","label":"Subfolders"},
 			{"id":"agy_accounts","section":"agents","label":"Antigravity accounts"},
 			{"id":"codex_accounts","section":"agents","label":"Codex accounts"},{"id":"claude_accounts","section":"agents","label":"Accounts"}],
-			"agy_accounts":[{"id":"default","name":"Personal","can_remove":false},{"id":"locked","name":"Shared","is_default":true,"can_remove":false},{"id":"team","name":"Work","can_remove":true,"method":"Google account","models":3}],
+			"agy_accounts":[{"id":"default","name":"Default","can_remove":false},{"id":"locked","name":"Shared","is_default":true,"can_remove":false},{"id":"team","name":"Work","can_remove":true,"method":"Google account","models":3}],
 			"codex_accounts":[{"id":"shell","name":"shell","is_default":true,"can_remove":false},{"id":"work","name":"work","can_remove":true}],
 			"choices":{"models":[{"id":"local/model"}],"memory_fts_retention":[30,90,365,0],"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"],"close_confirm":["auto","always","never"],"os":["always","never"],"sound":["none","pop"]},
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
@@ -284,26 +284,49 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				waveb_fire(t, &h, p, "sub:learning")
 			}
 			section(t, &h, p, "harnesses")
+			// An account called Default isn't necessarily the selected account. Only the
+			// invoked row opens, and cancelling a refused edit doesn't close Settings.
+			testing.expect_value(t, waveb_find(tr, "input:account:agy:team"), 0)
+			testing.expect_value(t, waveb_find(tr, "badge:agy:default"), 0)
+			testing.expect(t, waveb_find(tr, "badge:agy:locked") != 0)
+			waveb_fire(t, &h, p, "more:agy:team")
+			waveb_fire(t, &h, p, "rename:agy:team")
+			testing.expect_value(t, waveb_find(tr, "input:account:agy:locked"), 0)
+			waveb_fire(t, &h, p, "input:account:agy:team", "change", `{"value":"Research"}`)
+			waveb_fire(t, &h, p, "save:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"label":"Research"`)
+			replies := platform == "web" ? "web_result" : "window"
+			h.view_rev += 1
+			assert(host_set_view(&h, replies, fmt.tprintf(`{{"default_flags":{{"pi":"--offline"}},"last_result":{{"seq":%d,"command":"rename_antigravity_account","ok":false,"error":"another account has that name"}}}}`, h.view_rev)))
+			host_update(&h)
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "input:account:agy:team")].text), "Research")
+			testing.expect(t, has(texts_in(tr, "field:input:account:agy:team", "error"), "another account has that name"))
+			waveb_fire(t, &h, p, "deckhand.settings", "toggle")
+			testing.expect(t, len(h.effects) == 0 && waveb_find(tr, "input:account:agy:team") == 0 && waveb_find(tr, "more:agy:team") != 0)
 			for tc in ([][2]string{{"claude", "work"}, {"codex", "work"}, {"agy", "team"}}) {
 				id := fmt.tprintf("%s:%s", tc[0], tc[1])
 				pick, reveal := fmt.tprintf("pick:%s", tc[0]), fmt.tprintf("reveal:%s", id)
 				if platform == "web" {
-					for key in ([]string{pick, reveal}) do testing.expectf(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, "%s is Mac-only", key)
+					waveb_fire(t, &h, p, fmt.tprintf("more:%s", id))
+					for key in ([]string{pick, reveal, fmt.tprintf("default:%s", tc[0] == "claude" ? tc[1] : id)}) do testing.expectf(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, "%s is Mac-only", key)
 				} else {
 					waveb_fire(t, &h, p, pick, "press", "", `"kind":"native"`, fmt.tprintf(`"action":"%s_account_add"`, tc[0]))
+					waveb_fire(t, &h, p, fmt.tprintf("more:%s", id))
 					waveb_fire(t, &h, p, reveal, "press", "", `"kind":"native"`, `"action":"account_reveal"`, fmt.tprintf(`"harness":%q`, tc[0]), fmt.tprintf(`"account":%q`, tc[1]))
 					for e in h.effects do testing.expect(t, !strings.contains(e.json, `"path":`))
 				}
 			}
 			if platform == "web" {
-				for key in ([]string{"default:codex:work", "default:agy:team", "add:agy/add", "new:agy/create"}) {
+				for key in ([]string{"manual:agy", "profile"}) {
 					i := waveb_find(tr, key)
 					testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s is Mac-only", key)
 				}
-				testing.expect(t, has(texts_in(tr, "new", "here"), "Edit at your Mac · Studio"))
+				testing.expect(t, has(texts_in(tr, "here", "message"), "Add folders, reveal accounts or set defaults at your Mac · Studio"))
 				testing.expect_value(t, waveb_find(tr, "input:agy_dir"), 0)
 				waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
-				waveb_fire(t, &h, p, "rename:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"account":"team"`)
+				waveb_fire(t, &h, p, "more:agy:team")
+				waveb_fire(t, &h, p, "rename:agy:team")
+				waveb_fire(t, &h, p, "save:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"account":"team"`)
+				waveb_fire(t, &h, p, "more:codex:work")
 				waveb_fire(t, &h, p, "remove:codex:work")
 				waveb_fire(t, &h, p, "confirm:codex:work", "press", "", `"action":"remove_claude_account"`, `"harness":"codex"`)
 				testing.expect_value(t, waveb_find(tr, "input:pi_default_flags"), 0)
@@ -315,22 +338,36 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "save:pi_default_flags", "press", "", `"action":"set_harness_flags"`, `"harness":"pi"`, `"flags":"--verbose"`)
 			waveb_fire(t, &h, p, "scan:claude", "press", "", `"action":"rescan"`)
 			waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
-			for key in ([]string{"scan:codex", "remove:agy:default", "remove:agy:locked"}) do testing.expect_value(t, waveb_find(tr, key), 0)
+			waveb_fire(t, &h, p, "more:agy:default")
+			testing.expect_value(t, waveb_find(tr, "remove:agy:default"), 0)
+			waveb_fire(t, &h, p, "more:agy:locked")
+			for key in ([]string{"scan:codex", "remove:agy:locked"}) do testing.expect_value(t, waveb_find(tr, key), 0)
 			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "default:agy:locked")].flags)
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "title/detail")].text), "Google account · 3 models")
+			waveb_fire(t, &h, p, "manual:agy")
 			waveb_fire(t, &h, p, "input:agy_dir", "change", `{"value":"/profiles/lab"}`)
 			waveb_fire(t, &h, p, "add:agy/add", "press", "", `"action":"add_antigravity_account"`, `"dir":"/profiles/lab"`)
+			waveb_fire(t, &h, p, "more:agy:team")
 			waveb_fire(t, &h, p, "default:agy:team", "press", "", `"action":"set_antigravity_account_default"`, `"account":"team"`)
+			waveb_fire(t, &h, p, "more:agy:team")
+			waveb_fire(t, &h, p, "rename:agy:team")
 			waveb_fire(t, &h, p, "input:account:agy:team", "change", `{"value":"Research"}`)
-			waveb_fire(t, &h, p, "rename:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"account":"team"`, `"label":"Research"`)
+			waveb_fire(t, &h, p, "save:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"account":"team"`, `"label":"Research"`)
+			waveb_fire(t, &h, p, "more:agy:team")
 			waveb_fire(t, &h, p, "remove:agy:team")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm:agy:team", "press", "", `"action":"remove_antigravity_account"`, `"account":"team"`)
+			waveb_fire(t, &h, p, "more:claude:work")
 			waveb_fire(t, &h, p, "default:work", "press", "", `"action":"set_claude_account_default"`, `"account":"work"`)
+			waveb_fire(t, &h, p, "more:codex:shell")
 			testing.expect_value(t, waveb_find(tr, "remove:codex:shell"), 0)
+			waveb_fire(t, &h, p, "more:codex:work")
 			waveb_fire(t, &h, p, "default:codex:work", "press", "", `"action":"set_claude_account_default"`, `"harness":"codex"`, `"account":"work"`)
+			waveb_fire(t, &h, p, "more:codex:work")
+			waveb_fire(t, &h, p, "rename:codex:work")
 			waveb_fire(t, &h, p, "input:account:codex:work", "change", `{"value":"Team"}`)
-			waveb_fire(t, &h, p, "rename:codex:work", "press", "", `"action":"rename_claude_account"`, `"harness":"codex"`, `"account":"work"`, `"label":"Team"`)
+			waveb_fire(t, &h, p, "save:codex:work", "press", "", `"action":"rename_claude_account"`, `"harness":"codex"`, `"account":"work"`, `"label":"Team"`)
+			waveb_fire(t, &h, p, "more:codex:work")
 			waveb_fire(t, &h, p, "remove:codex:work")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm:codex:work", "press", "", `"action":"remove_claude_account"`, `"harness":"codex"`, `"account":"work"`)

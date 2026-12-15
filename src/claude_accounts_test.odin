@@ -268,6 +268,27 @@ claude_slug_and_harness_properties :: proc(t: ^testing.T) {
 
 // ---- 2. Small-scope stateful account model + reference twin + containment/guard matrix ----
 
+// A successful edit, even a reset to the existing label, completes the field.
+@(test)
+settings_account_result :: proc(t: ^testing.T) {
+	b: UI_Host_Bridge
+	b.pending = make([dynamic]UI_Bridge_Event)
+	defer delete(b.pending)
+	defer delete(b.result_json)
+	for tc in ([][2]string{{"rename_claude_account", `{"account":"Work","label":"Team"}`}, {"rename_antigravity_account", `{"account":"work","label":"Team"}`},
+	                       {"add_claude_account", `{"dir":"/test"}`}, {"add_antigravity_account", `{"name":"work"}`}}) {
+		id := tc[0]
+		event := UI_Bridge_Event{route = .Command, trust = .Bundled, kind = .Core, action_id = id, args = tc[1]}
+		b.cfg.run = proc(cmd: core.Command) -> core.Result {return core.fail("another account has that name")}
+		ui_bridge_dispatch(&b, event)
+		testing.expect_value(t, core.json_path(b.result_json, "error"), "another account has that name")
+		b.cfg.run = proc(cmd: core.Command) -> core.Result {return {ok = true}}
+		ui_bridge_dispatch(&b, event)
+		testing.expect_value(t, core.json_path(b.result_json, "command"), id)
+		testing.expect_value(t, core.json_path(b.result_json, "ok"), "true")
+	}
+}
+
 // Reveal takes the same harness and account as the Settings row, never a caller's path.
 @(test)
 settings_account_reveal :: proc(t: ^testing.T) {

@@ -1274,7 +1274,13 @@ ui_bridge_finished :: proc(ev: core.Event) {
 @(private = "file")
 ui_bridge_result :: proc(b: ^UI_Host_Bridge, id: string, res: core.Result, save_serial := u64(0)) {
 	if b.cfg.platform == "web" || res.remote != 0 || res.pending do return
-	if res.ok && res.data == "" && id != "changes_commit" && id != "action_item_answer" && save_serial == 0 do return
+	if res.ok && res.data == "" && save_serial == 0 {
+		// These forms need an acknowledgement even when the saved value was unchanged.
+		switch id {
+		case "changes_commit", "action_item_answer", "rename_claude_account", "rename_antigravity_account", "add_claude_account", "add_antigravity_account":
+		case: return
+		}
+	}
 	if id != "search_chats" do b.query_request = 0
 	out := strings.builder_make(context.temp_allocator)
 	b.result_seq += 1

@@ -22,19 +22,28 @@ eventually
 clicknode scan:agy
 eventually
 assert_node account:agy:default/head/title/name Default
-assert_node default:agy:default Default
+assert_node badge:agy:default Default
 assert_node account:agy:gemini/head/title/name Gemini
 assert_node account:agy:work/head/title/name Work
 assert_node account:agy:lab/head/title/name Lab
+clicknode more:agy:default
+eventually
+assert_node rename:agy:default Rename
 assert_no_node remove:agy:default
+key escape
+eventually
+assert_no_node rename:agy:default
 assert_state antigravity_accounts.# 4
 # The folder form refuses HOME without changing the list.
+clicknode manual:agy
+eventually
 clicknode input:agy_dir
 type ~/
 wait 200
 clicknode add:agy/add
 eventually
 assert_toast an agy profile is not your home folder or above it
+assert_node field:input:agy_dir/error an agy profile is not your home folder or above it
 assert_state antigravity_accounts.# 4
 # A profile outside HOME, used in place.
 clicknode input:agy_dir
@@ -48,15 +57,39 @@ assert_state antigravity_accounts.4.label Team agy
 assert_state antigravity_accounts.4.source added
 assert_node account:agy:team-agy/head/title/name Team agy
 # Rename Work, remove Lab (confirmation required), and make Work the default.
-scrollnode body/content -32
-wait 200
+assert_no_node input:account:agy:work
+clicknode more:agy:work
+eventually
+clicknode rename:agy:work
+eventually
+assert_no_node input:account:agy:lab
+clicknode input:account:agy:work
+key a cmd
+type Gemini
+key enter
+eventually
+assert_node field:input:account:agy:work/error another account has that name
+assert_node input:account:agy:work Gemini
+assert_focused input:account:agy:work
+shot agy-accounts/rename-error
+key escape
+eventually
+assert_state focus.id settings
+assert_no_node input:account:agy:work
+assert_state antigravity_accounts.2.label Work
+clicknode more:agy:work
+eventually
+clicknode rename:agy:work
+eventually
 clicknode input:account:agy:work
 key a cmd
 type Job
 wait 200
-clicknode rename:agy:work
+clicknode save:agy:work
 eventually
 assert_state antigravity_accounts.2.label Job
+clicknode more:agy:lab
+eventually
 clicknode remove:agy:lab
 eventually
 assert_node confirm:agy:lab Remove
@@ -65,9 +98,12 @@ clicknode confirm:agy:lab
 eventually
 assert_state antigravity_accounts.# 4
 assert_no_node account:agy:lab
+clicknode more:agy:work
+eventually
 clicknode default:agy:work
 eventually
-assert_node default:agy:work Default
+assert_node badge:agy:work Default
+assert_no_node badge:agy:default
 assert_state antigravity_accounts.0.name default
 assert_state antigravity_accounts.0.signed_in keychain
 assert_state antigravity_accounts.1.signed_in no
@@ -84,15 +120,17 @@ shot agy-accounts/settings-light
 ui_command {"type":"set_appearance","mode":"dark"}
 # A theme reload must keep the searched account card and scroll position.
 wait 200
+clicknode more:agy:work
+eventually
+clicknode rename:agy:work
+eventually
 clicknode input:account:agy:work
 key a cmd
 type Research
 wait 200
-clicknode rename:agy:work
+clicknode save:agy:work
 eventually
 assert_state antigravity_accounts.2.label Research
-scrollnode body/content 32
-wait 200
 clicknode scan:agy
 wait 500
 assert_state antigravity_accounts.# 4

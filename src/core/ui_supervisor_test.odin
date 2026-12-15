@@ -728,6 +728,14 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	out := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(out, `"command":"changes_commit"`) && strings.contains(out, `"ok":false`) && !strings.contains(out, "not for Lua"), out)
 	clear(&ui_sup.wbuf)
+	for id in ([]string{"rename_claude_account", "rename_antigravity_account"}) {
+		link_web_result(id, fail("another account has that name"), 0)
+		testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), fmt.tprintf(`"command":"%s","ok":false,"error":"another account has that name"`, id)), id)
+		clear(&ui_sup.wbuf)
+		link_web_result(id, {ok = true}, 0)
+		testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), fmt.tprintf(`"command":"%s","ok":true`, id)), id)
+		clear(&ui_sup.wbuf)
+	}
 	// A parse refusal and a cancelled confirmation must also finish the submitted draft.
 	client := ui_supervisor_client_id()
 	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled, "", 0}

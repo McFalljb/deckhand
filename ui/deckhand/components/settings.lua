@@ -2,6 +2,7 @@
 -- Sections organize those rows alongside the library and document editors.
 -- Only top-level pages appear on the rail. Subpages share their parent's scope
 -- and selection, and are searchable even when the parent isn't open.
+local k = ui.kit
 local PAGES = {
 	{id = "appearance", name = "Appearance", group = "WORKSPACE", icon = "eye", words = "general look themes dark light setup"},
 	{id = "inspector", name = "Inspector", icon = "sidebar_right", words = "panels layout width"},
@@ -337,57 +338,98 @@ local function account_args(harness, account, label)
 	return {harness = harness ~= "agy" and harness or nil, account = account, label = label}
 end
 
+-- The command may return before the label changes (or reset to the same name).
+-- A result belongs to this form only if it follows this submission.
+local function account_form(st, reply)
+	local form = st.account
+	if not form then return {} end
+	if not form.command then return form end
+	if (reply.seq or 0) <= form.seq then return form, nil, true end
+	if reply.command == form.command and not reply.ok then return form, reply.error end
+	return {}
+end
+
 local function accounts(p, st, harness)
 	local rows, agy = {}, harness == "agy"
-	local add = not p.web and p.allowed[agy and "add_antigravity_account" or "add_claude_account"] ~= false
-	local default = not p.web and p.allowed[agy and "set_antigravity_account_default" or "set_claude_account_default"] ~= false
+	local add_cmd = agy and "add_antigravity_account" or "add_claude_account"
+	local default_cmd = agy and "set_antigravity_account_default" or "set_claude_account_default"
+	local add = not p.web and p.allowed[add_cmd] ~= false
+	local default = not p.web and p.allowed[default_cmd] ~= false
 	local list = p.settings[harness .. "_accounts"] or {}
+	local form, err, busy = account_form(st, p.reply)
+	local cancel = ui.intent("account")
+	local function submit(cmd, args)
+		return ui.intent("save_account", {command = cmd, args = args, seq = p.reply.seq or 0})
+	end
+	local function actions(key, label, save)
+		return k.toolbar{key = key, label = label, justify = "end",
+			k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = cancel}, save}
+	end
+	local adding = form.id == harness
+	rows[1] = k.toolbar{key = "new", label = "Accounts", w = "grow",
+		ui.text{key = "title", "Accounts", weight = "semibold", w = "grow"},
+		(agy or harness == "claude" and #list > 1) and k.button{key = "scan:" .. harness, label = "Scan again", intent = "quiet", on_press = deck.act("rescan")} or false,
+		k.button{key = "pick:" .. harness, label = "Add folder…", icon = "folder_open", disabled = not add, on_press = add and native(harness .. "_account_add") or nil},
+		k.button{key = "manual:" .. harness, label = "Add account…", disabled = not add, on_press = ui.intent("account", {id = harness, mode = "add"})},
+		agy and k.button{key = "profile", label = "Create profile…", disabled = not add, on_press = ui.intent("account", {id = harness, mode = "profile"})} or false}
+	if not add or not default or p.allowed.reveal_in_finder == false then
+		rows[#rows + 1] = k.feedback{key = "here", kind = "mac", host = p.host, label = "Add folders, reveal accounts or set defaults", detail = "These actions use local folders and sign-in settings."}
+	end
+	if adding and add then
+		local profile = form.mode == "profile"
+		local value = profile and (form.profile or "") or form.dir or ""
+		local args = account_args(harness, nil, form.label)
+		if profile then args.name = value else args.dir = value end
+		local save = submit(add_cmd, args)
+		rows[#rows + 1] = ui.column{key = "add-form", gap = 8,
+			k.field{key = "input:" .. (profile and "agy_profile" or harness .. "_dir"), label = profile and "New profile ID" or "Account folder", value = value,
+				help = profile and "Use lowercase letters, digits and hyphens." or "Enter an absolute path. Adding a folder does not sign you in.", error = err,
+				on_change = ui.intent("account_input", {field = profile and "profile" or "dir"})},
+			not profile and k.field{key = "input:" .. harness .. "_label", label = "Optional name", value = form.label or "", on_change = ui.intent("account_input", {field = "label"})} or false,
+			actions(profile and "new:agy" or "add:" .. harness, "New account", k.button{key = profile and "create" or "add", label = busy and "Adding…" or profile and "Create profile" or "Add account",
+				intent = "primary", loading = busy, disabled = not value:find("%S"), on_press = save})}
+	end
+	if #list == 0 then rows[#rows + 1] = k.feedback{key = "empty", kind = "empty", label = p.web and "No accounts visible here" or "No accounts found"} end
 	for _, a in ipairs(list) do
 		local reveal = not p.web and not a.missing and p.allowed.reveal_in_finder ~= false
 		local id = harness .. ":" .. a.id
-		local key = "account:" .. id
-		local detail = a.method or ""
-		if a.models then detail = detail .. " · " .. a.models .. (a.models == 1 and " model" or " models") end
-		if a.missing then detail = detail .. " · Folder missing" end
-		rows[#rows + 1] = N(ui.column, {key = key, gap = 5},
-			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
-				N(ui.column, {key = "title", gap = 2, w = "grow"},
+		local mode = form.id == id and form.mode
+		local details = {}
+		if (a.method or "") ~= "" then details[1] = a.method end
+		if a.models then details[#details + 1] = a.models .. (a.models == 1 and " model" or " models") end
+		if a.missing then details[#details + 1] = "Folder missing" end
+		local menu = ui.intent("account", {id = id, mode = "menu"})
+		local extra
+		if mode == "menu" then
+			extra = k.menu{key = "menu", label = "Actions for " .. a.name, on_toggle = cancel,
+				k.menu_item{key = "rename:" .. id, label = "Rename", on_press = ui.intent("account", {id = id, mode = "rename", label = a.name})},
+				k.menu_item{key = "default:" .. (harness == "claude" and a.id or id), label = "Make default", disabled = a.is_default or not default,
+					on_press = ui.intent("account", {action = deck.act(default_cmd, account_args(harness, a.id))})},
+				k.menu_item{key = "reveal:" .. id, label = "Reveal in Finder", disabled = not reveal,
+					on_press = reveal and ui.intent("account", {action = native("account_reveal", {harness = harness, account = a.id})}) or nil},
+				a.can_remove and k.menu_item{key = "remove:" .. id, label = "Remove…", intent = "danger", on_press = ui.intent("account", {id = id, mode = "remove"})} or false}
+		elseif mode == "rename" then
+			local save = submit(agy and "rename_antigravity_account" or "rename_claude_account", account_args(harness, a.id, form.label))
+			extra = ui.column{key = "rename", gap = 8,
+				k.field{key = "input:account:" .. id, label = "Account name", value = form.label, error = err, help = "Leave blank to use the folder name.",
+					on_change = ui.intent("account_input", {field = "label"}), on_submit = not busy and save or nil},
+				actions("actions", "Rename " .. a.name, k.button{key = "save:" .. id, label = busy and "Saving…" or "Save", loading = busy, intent = "primary", on_press = save})}
+		elseif mode == "remove" and a.can_remove then
+			extra = ui.column{key = "confirm", gap = 8,
+				ui.text{key = "prompt", "Remove “" .. a.name .. "” from Deckhand? The folder stays in place.", wrap = true},
+				actions("actions", "Remove account", k.button{key = "confirm:" .. id, label = "Remove", intent = "danger",
+					on_press = ui.intent("account", {action = deck.act(agy and "remove_antigravity_account" or "remove_claude_account", account_args(harness, a.id))})})}
+		end
+		rows[#rows + 1] = ui.separator{key = "line:" .. id}
+		rows[#rows + 1] = ui.column{key = "account:" .. id, gap = 8,
+			ui.row{key = "head", gap = 8, align = "center", on_context = menu,
+				ui.column{key = "title", gap = 4, w = "grow",
 					ui.text{key = "name", a.name, weight = "medium", wrap = true},
-					detail ~= "" and ui.text{key = "detail", detail, tone = "muted", wrap = true}),
-				ui.button{key = "reveal:" .. id, label = "Reveal", h = 29, disabled = not reveal,
-					on_press = reveal and native("account_reveal", {harness = harness, account = a.id}) or nil},
-				ui.button{key = "default:" .. (harness == "claude" and a.id or id), label = a.is_default and "Default" or "Make default", h = 29, disabled = a.is_default or not default,
-					on_press = deck.act(agy and "set_antigravity_account_default" or "set_claude_account_default", account_args(harness, a.id))},
-				a.can_remove and ui.button{key = "remove:" .. id, label = "Remove…", h = 29, on_press = ui.intent("remove_account", {id = id})}),
-			st.removing == id and a.can_remove and ui.row{key = "confirm", gap = 6, align = "center", wrap = true,
-				ui.text{key = "prompt", "Remove from Deckhand? The folder stays in place.", w = "grow", wrap = true},
-				ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("remove_account")},
-				ui.button{key = "confirm:" .. id, label = "Remove", on_press = ui.intent("remove_account", {harness = harness, account = a.id})}}
-			or ui.row{key = "rename", gap = 6, align = "center",
-				input(st, key, a.name, "Account name"),
-				ui.button{key = "rename:" .. id, label = "Rename", h = 29, bg = "pop", border = "line",
-					on_press = deck.act(agy and "rename_antigravity_account" or "rename_claude_account", account_args(harness, a.id, st.draft[key] or a.name))}})
+					#details > 0 and ui.text{key = "detail", table.concat(details, " · "), tone = "secondary", wrap = true} or false},
+				a.is_default and k.status{key = "badge:" .. id, state = "success", label = "Default"} or false,
+				k.icon_button{key = "more:" .. id, label = "More actions for " .. a.name, icon = "more", on_press = menu}}, extra or false}
 	end
-	local dir, label = harness .. "_dir", harness .. "_label"
-	local args = account_args(harness, nil, st.draft[label])
-	args.dir = st.draft[dir]
-	-- On a fresh Mac the first scan may be needed even to show a second profile.
-	local profile = st.draft.agy_profile or ""
-	table.insert(rows, agy and 1 or #rows + 1, N(ui.column, {key = "new", gap = 5},
-		(not add or not default) and local_only(p),
-		N(ui.row, {key = "folder", gap = 6, align = "center", wrap = true}, add and input(st, dir, "", "Account folder"),
-			ui.button{key = "pick:" .. harness, label = "Add folder…", icon = "folder_open", h = 29, disabled = not add,
-				on_press = add and native(harness .. "_account_add") or nil},
-			(agy or harness == "claude" and #list > 1) and ui.button{key = "scan:" .. harness, label = "Scan again", h = 29, bg = "pop", border = "line",
-				on_press = deck.act("rescan", {})}),
-		N(ui.row, {key = "add:" .. harness, gap = 6}, add and input(st, label, "", "Optional name"),
-			ui.button{key = "add", label = "Add account", h = 29, bg = "sel", disabled = not add or (args.dir or "") == "",
-				on_press = deck.act(agy and "add_antigravity_account" or "add_claude_account", args)}),
-		agy and ui.row{key = "new:agy", gap = 6,
-			add and input(st, "agy_profile", "", "New profile ID (lowercase letters, digits and -)") or false,
-			ui.button{key = "create", label = "Create profile", h = 29, bg = "sel", disabled = not add or profile == "",
-				on_press = deck.act("add_antigravity_account", {name = profile})}}))
-	return ui.column{key = "accounts", gap = 12, table.unpack(rows)}
+	return ui.column{key = "accounts", gap = 8, table.unpack(rows)}
 end
 
 local function integrations(p, harness, mcp)
@@ -565,7 +607,7 @@ end
 local function row(p, st, r, search)
 	local sid = place(r)
 	local inline = r.kind == "switch" or r.kind == "stepper" or r.kind == "status" or ACTION_LABELS[r.id] or r.id == "setup" or r.id == "subfolders" or r.id == "atlas_model"
-	local highlighted = st.highlight == r.id
+	local highlighted = st.highlight == r.id and not r.id:match("_accounts$")
 	local jump = search and ui.intent("section", {id = sid, highlight = r.id, direct = p.start ~= nil}) or nil
 	local head = N(ui.column, {key = "head", gap = 4, w = (inline or search) and "grow" or nil, on_press = jump},
 		N(ui.row, {key = "title", gap = 6, wrap = true},
@@ -577,6 +619,7 @@ local function row(p, st, r, search)
 		(r.hint or "") ~= "" and ui.text{key = "hint", r.hint, tone = "muted", wrap = true},
 		not search and ACTION_LABELS[r.id] and type(r.value) == "string" and r.value ~= "" and ui.text{key = "value", r.value, tone = "secondary", wrap = true})
 	local c = (not search or r.kind == "switch") and control(p, st, r)
+	if not search and r.id:match("_accounts$") then head = nil end
 	return N((inline or search) and ui.row or ui.column, {key = "setting:" .. r.id, gap = 12, pad = {14, 0}, min_h = 64,
 		align = (inline or search) and "center" or nil, bg = highlighted and "sel" or nil, radius = "radius.md", role = "listitem", label = r.label},
 		head, c, search and ui.button{key = "jump:" .. r.id, label = "›", on_press = jump})
@@ -814,7 +857,8 @@ local function dialog(p, st, compact)
 	end
 	local body = list and rail or (searching and {results(p, st)} or section(p, sec, st))
 	local close = ui.intent("close")
-	local back = ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil})
+	local editing = not searching and sec == "harnesses" and account_form(st, p.reply).id
+	local back = editing and ui.intent("account") or ui.intent("back", {compact = compact, parent = parent, direct = p.start ~= nil})
 	local library = sec == "tools" and not searching and not list
 	local content = library and ui.column or ui.scroll
 	return ui.dialog{key = "settings", label = "Settings", modal = true, gap = 1, pad = 1, w = compact and "grow" or (library and 1120 or 960),
@@ -840,7 +884,7 @@ end
 
 return ui.component{
 	id = "deckhand.settings",
-	state = {schema = 1, defaults = {section = "instructions", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}, retain = {"query", "picked", "highlight", "draft"}},
+	state = {schema = 1, defaults = {section = "instructions", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}, retain = {"query", "picked", "highlight", "draft", "account"}},
 	select = function(v)
 		local s, t, status = v.settings or {}, v.tools or {}, v.status or {}
 		-- Only Mods and Updates need to subscribe to the Atlas view.
@@ -849,7 +893,8 @@ return ui.component{
 			return atlas.mods or {}, atlas.safety or s.safety or {}
 		end
 		local remote = (v.client or {}).platform ~= "macos"
-		local w = not remote and v.window or {}
+		local window = v.window or {}
+		local w = not remote and window or {}
 		local project = (t.project or {}).label or ""
 		local origin = project ~= "" and project or "workspace"
 		for _, x in ipairs((v.sessions or {}).open or {}) do
@@ -882,7 +927,7 @@ return ui.component{
 			adopting = w.last_result and (w.last_result.data or {}).dry_run and ({skill_adopt = "skills", skills_adopt_all = "skills", instructions_adopt = "instructions"})[w.last_result.command],
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},
-			web = remote, menus = menus, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
+			web = remote, reply = window.last_result or {}, menus = menus, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
 			inspector = status.right_open == true, width = status.right_width or 284}
 	end,
 	render = function(p, st) return dialog(p, st, false) end,
@@ -907,14 +952,26 @@ return ui.component{
 			st.folders = not st.folders
 			if a.folder then deck.actions.dispatch(native("folder_change", {folder = a.folder})) end
 		end,
-		remove_account = function(st, a)
-			st.removing = a.id
-			if a.account then
-				deck.actions.dispatch(deck.act(a.harness == "agy" and "remove_antigravity_account" or "remove_claude_account", account_args(a.harness, a.account)))
+		account = function(st, a)
+			st.account = a.id and a or nil
+			if a.action then deck.actions.dispatch(a.action) end
+		end,
+		account_input = function(st, a)
+			if not st.account then return end
+			st.account[a.field], st.account.command = a.value or "", nil
+		end,
+		save_account = function(st, a)
+			if not st.account then return end
+			local form = st.account
+			if form.mode == "rename" then
+				form.label = a.value or form.label
+				a.args.label = form.label
 			end
+			form.command, form.seq = a.command, a.seq
+			deck.actions.dispatch(deck.act(a.command, a.args))
 		end,
 		section = function(st, a)
-			st.removing, st.restart = nil, nil
+			st.account, st.restart = nil, nil
 			st.section, st.query, st.picked, st.highlight, st.model, st.folders = a.id, "", true, a.highlight, nil, false
 			-- A local link without an explicit direct flag also leaves a qualified focus.
 			if a.direct ~= false then deck.actions.dispatch(deck.act("set_focus", {widget = "settings"})) end
@@ -945,7 +1002,7 @@ return ui.component{
 			if st.model == a.id then st.model = nil else st.model = a.id end
 		end,
 		close = function(st)
-			st.picked, st.query, st.draft, st.removing, st.folders = false, "", {}, nil, false
+			st.picked, st.query, st.draft, st.account, st.folders = false, "", {}, nil, false
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 		end,
 		back = function(st, a)

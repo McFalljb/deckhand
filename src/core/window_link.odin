@@ -1326,7 +1326,8 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	// Unlike a saved draft, Chats results require the owner’s live picker.
 	if name == "search_chats" && (!attached || state.focus_widget != "picker:chats") do return
 	switch name {
-	case "memory_list", "session_info", "instruction_plan", "worktree_cleanup", "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
+	case "rename_claude_account", "rename_antigravity_account",
+	     "memory_list", "session_info", "instruction_plan", "worktree_cleanup", "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":
 		if r.ok {
 			switch name {

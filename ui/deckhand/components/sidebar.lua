@@ -45,6 +45,7 @@ local function row(s, p)
 	if s.waiting then desc = "Needs you · Waiting" end
 	if s.unseen and not s.working and not (s.waiting or s.question or s.error) then desc, tone = "Finished · Unread", "done" end
 	local activity = p.page_activity[tostring(s.id)]
+	local tip = p.tips["session:" .. s.id]
 	local meta = (activity or (g and g.label or "Chats")) .. " · " .. (desc or "Ready") .. (s.hidden and " · Hidden" or "")
 	if activity then tone = tone or "accent" end
 	return ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center",
@@ -57,7 +58,7 @@ local function row(s, p)
 				ui.text{key = "title", title(s), weight = active and "semibold" or nil, clip = true},
 				not p.dense and ui.text{key = "meta", meta, h = 15, tone = tone or "muted", clip = true} or false},
 			p.dense and tone and ui.icon{key = "status", name = "mark_idle", tone = tone} or false,
-			p.dense and ui.tooltip{key = "info", meta} or false},
+			(tip or p.dense) and ui.tooltip{key = "info", tip or meta} or false},
 		local_record(s, p) and ui.button{key = "info:" .. s.id, label = "ⓘ", tone = "muted", pad = {0, 5},
 			on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0}),
 			ui.tooltip{key = "tip", "Session info: copy it, or send it to " .. p.agent}} or false,
@@ -340,6 +341,7 @@ return ui.component{
 		return {web = (v.client or {}).platform == "web", reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
 			harnesses = (v.settings or {}).harnesses or {}, open = ss.open or {}, current = ss.current or 0, selected = not ss.global_view and ss.current, group_of = group_of,
 			machines = ws.machines or {}, machine_name = machine_name, page_activity = (v.window or {}).page_activity or {},
+			tips = (v.window or {}).status_tips or {},
 			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
 	render = function(p, st, ctx)

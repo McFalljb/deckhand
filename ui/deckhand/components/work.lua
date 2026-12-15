@@ -50,6 +50,7 @@ local ICON = {pi = "harness_pi", agy = "harness_agy", copilot = "harness_copilot
 	browser = "eye", changes = "file_doc", editor = "file_code", markdown = "file_doc", app = "deck"}
 local function tab(t, p, compact)
 	local d = marks(t)
+	local tip = p.tips["tab:" .. t.id] or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
 	return ui.tab{key = "tab:" .. t.id, label = t.title ~= "" and t.title or kind_label(t),
 		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
 		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 190, clip = true, h = compact and 30 or 38,
@@ -57,7 +58,7 @@ local function tab(t, p, compact)
 		tone = t.waiting and "waiting" or (t.agent == "error" and "error" or nil),
 		on_press = deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
-		(t.model or "") ~= "" and ui.tooltip{key = "tip", kind_label(t) .. " · model " .. t.model} or false,
+		tip and ui.tooltip{key = "tip", tip} or false,
 		not compact and (t.kind == "pi" or t.pinned and t.kind == "claude") and ui.badge{key = "primary", "Primary", tone = "muted"} or false}
 end
 
@@ -484,7 +485,7 @@ return ui.component{
 		local window = v.window or {}
 		local result = window.last_result or {}
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
-			request = window.request or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
+			request = window.request or {}, tips = window.status_tips or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = project, right = st.right_open ~= false,

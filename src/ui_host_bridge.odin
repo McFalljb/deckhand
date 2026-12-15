@@ -498,6 +498,31 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 	if ui_bridge_requested.id != "" {
 		fmt.sbprintf(&b, `,"request":{{"id":"%s","serial":%d,"tab":%d,"target":%d}}`, ui_bridge_requested.id, ui_bridge_requested.serial, ui_bridge_requested.tab, ui_bridge_requested.target)
 	}
+	// Explanations can include text supplied by terminal programs. Only the
+	// bundled local desk can read them, never a web client or an edited copy.
+	if s == state {
+		strings.write_string(&b, `,"status_tips":{`)
+		comma := false
+		for &session in s.open_sessions {
+			if tip := core.session_explain(&session); tip != "" {
+				if comma do strings.write_byte(&b, ',')
+				fmt.sbprintf(&b, `"session:%d":`, session.id)
+				core.json_quote(&b, tip)
+				comma = true
+			}
+			if session.id != s.current_session do continue
+			for &tab in session.tabs {
+				if core.tab_status_view(tab^).source != .Osc7501 do continue
+				tip := core.status_explain(tab^)
+				if tip == "" do continue
+				if comma do strings.write_byte(&b, ',')
+				fmt.sbprintf(&b, `"tab:%d":`, tab.id)
+				core.json_quote(&b, tip)
+				comma = true
+			}
+		}
+		strings.write_byte(&b, '}')
+	}
 	// Page runtimes and activity belong to this window, not to a remote desk.
 	if s == state && (len(act_ops) > 0 || len(act_linger) > 0) {
 		strings.write_string(&b, `,"page_activity":{`)

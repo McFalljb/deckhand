@@ -65,6 +65,9 @@ local function panel_row(a, panel, r, rkey, st, web, expanded)
 	end
 	local label = ((r.title or "") ~= "" and r.title) or r.text
 	if r.head then return ui.text{key = rkey, label, weight = "semibold", fg = "muted"} end
+	if panel.id == "background" and (r.tone == "dim" or r.tone == "muted") and #acts == 0 and #replies == 0 then
+		return ui.text{key = rkey, label, tone = "muted", wrap = true, pad = {2, 4}}
+	end
 	local sec = PANEL_SECTION[panel.id]
 	local done = r.badge == "done" or r.tone == "success"
 	local icon = sec == "shells" and "file_shell" or done and "check" or
@@ -140,7 +143,7 @@ local function gather(p, st)
 						if r.tone == "warning" or r.badge == "waiting" then waiting = waiting + 1
 						elseif r.badge == "running" or r.badge == "working" then running = running + 1
 						elseif r.tone == "success" or r.badge == "done" then crew_done = crew_done + 1 end
-					elseif sec == "shells" then shells = shells + 1 end
+					elseif sec == "shells" and not (panel.id == "background" and (r.tone == "dim" or r.tone == "muted")) then shells = shells + 1 end
 				end
 				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p.web, expanded) end
 			end

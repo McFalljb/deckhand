@@ -79,6 +79,9 @@ local function open_action(p, d, tab, session)
 	end
 	if d.project == 0 and (p.web or (d.root or "") == "") then return nil end
 	local s = session or (p.sessions[d.project] or {})[1]
+	-- An open session is definitive. Do not guess at the most recent session
+	-- or offer New session while the cross-project index is still loading.
+	if p.loading and not tab and not session and d.project > 0 and (not s or s.project_id) then return nil end
 	return ui.intent("open", {project = d.project, root = d.root, tab = tab,
 		session = s and not s.project_id and s.id or nil, recent = s and s.project_id and (s.resume_id or s.id) or nil})
 end
@@ -134,10 +137,11 @@ local function inspector(p, st, d, compact)
 		if not template then
 			local more = st.more == d.id
 			local tools = active_tools(p.view.tools or {}, d.project)
+			local open_tools = open_action(p, d, "tools")
 			items[#items + 1] = ui.column{key = "options", gap = 4,
 				ui.button{key = "resources", icon = "folder", label = "Resources", desc = tostring(#d.resources), w = "grow", selected = expanded, on_press = ui.intent("resources", {id = d.id})},
 				ui.button{key = "tools", icon = "file_package", label = "Tools", w = "grow", desc = tools .. " active",
-					disabled = not action, on_press = open_action(p, d, "tools")},
+					disabled = not open_tools, on_press = open_tools},
 				p.web and ui.text{key = "local_only", p.local_note, tone = "muted", wrap = true} or false,
 				ui.button{key = "more", label = "More options", icon = more and "chevron_down" or "chevron_right", tone = "muted", on_press = ui.intent("more", {id = d.id})},
 				more and ui.column{key = "extras", gap = 4,
@@ -254,6 +258,7 @@ local function yard(p, st, compact)
 						p.web and ui.text{key = "host", p.local_note, tone = "muted", wrap = true} or false},
 					not compact and ui.icon{key = "art", name = "anchor", fg = ui.tokens.dock_accent or "green"} or false},
 				ui.field{key = "query", icon = "search", value = st.query, h = 33, bg = "bg_field", placeholder = "Find a dock, folder or agent", on_change = ui.intent("query")},
+				p.loading and ui.text{key = "loading", "Loading recent sessions…", tone = "secondary"} or false,
 				controls, #cards > 0 and ui.column{key = "cards", gap = 7, table.unpack(cards)} or ui.text{key = "empty", st.query ~= "" and "No matching docks or templates." or (template and "No templates yet" or "No Dry Docks yet"), tone = "muted"},
 				compact and not picked and details or false}}},
 		not compact and details or false}
@@ -461,6 +466,7 @@ return ui.component{
 			projects = {}, open = {}, sessions = {}, notes = {}, example = {}}
 		if p.direct and (st.review or compact and web) then return wizard(p, st, compact) end
 		local ss, names, closed, current = v.sessions or {}, {}, {}, nil
+		local seen = {}
 		local function add(id, s)
 			local list = p.sessions[id]
 			if list then list[#list + 1] = s end
@@ -472,7 +478,10 @@ return ui.component{
 			if not s.home and (s.project or 0) > 0 then
 				if s.id == (ss.current or status.current_session) then current = s end
 				p.open[s.project] = true
-				if not p.direct and s.agent ~= "files" then add(s.project, s) end
+				if not p.direct and s.agent ~= "files" then
+					add(s.project, s)
+					if s.pi_session_id then seen[s.pi_session_id] = true end
+				end
 			end
 		end
 		for _, pr in ipairs(ws.items or {}) do
@@ -484,8 +493,19 @@ return ui.component{
 		end
 		for _, pr in ipairs(closed) do p.projects[#p.projects + 1] = pr end
 		if p.direct then return wizard(p, st, compact) end
-		for _, s in ipairs(ss.history or {}) do
-			if s.project_id and not s.gone and (not s.hidden or ss.show_hidden) then add(s.project_id, s) end
+		if next(p.sessions) then
+			local library = v.library or {}
+			p.loading = library.loading
+			-- Prefer the core listing, including its hidden/gone decisions, to an
+			-- older index entry. Resume by harness ID, never by memory handle.
+			for _, history in ipairs({ss.history or {}, library.history or {}}) do
+				for _, s in ipairs(history) do
+					if p.sessions[s.project_id] and not seen[s.id] then
+						seen[s.id] = true
+						if not s.gone and (not s.hidden or ss.show_hidden) then add(s.project_id, s) end
+					end
+				end
+			end
 		end
 		for _, d in ipairs(p.docks) do
 			local list = p.sessions[d.project]

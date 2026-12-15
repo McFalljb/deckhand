@@ -1215,10 +1215,12 @@ example, work on an app and its API together without moving either source folder
 Select **Dry Docks** in the Bridge or on the empty desk to browse the yard. Search **Docks** or
 **Templates** by name, folder alias, method, agent or session title. Select a dock to see its
 folders, which writes are live, and the **Resources** and **Tools** counts. **Open →** and
-**Open session** return to the current or most recently shown open session, then the latest
-available recent session. With none, they open **New session** in the dock so you can choose an
-agent. To pick a particular conversation, choose **Resume** in its row. **Load recent sessions**
-selects the dock's project to load its full local history without leaving the yard.
+**Open session** return to the current or most recently shown open session. Otherwise they
+resume the newest recent session, including indexed pi sessions even when another project is
+selected. Wait for **Loading recent sessions…** to finish. If no sessions are found, **Open →**
+opens **New session** in the dock so you can choose an agent. To pick a particular conversation,
+choose **Resume** in its row. **Load recent sessions** selects the dock's project to load its
+full local history without leaving the yard.
 
 Choose **Create Dry Dock** in the yard, **New…**, **Projects** or the command palette (⌘K).
 **Try an example** prefills a two-folder setup without creating anything. You can also start

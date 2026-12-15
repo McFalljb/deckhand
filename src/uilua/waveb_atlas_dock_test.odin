@@ -414,6 +414,54 @@ dry_dock_yard_sessions :: proc(t: ^testing.T) {
 	}
 }
 
+// The selected listing belongs to a different project. The library worker
+// supplies this dock's pi history on both hosts; never launch while it loads.
+@(test)
+dry_dock_unselected_pi :: proc(t: ^testing.T) {
+	pkg := dd_pkg(t)
+	defer package_destroy(&pkg)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) do for web in ([]bool{false, true}) {
+		h: Host
+		defer host_destroy(&h)
+		if !dd_start(t, &h, &pkg) do continue
+		if web {delete(h.platform); h.platform = strings.clone("web")}
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		wb_update(t, &h, "workspaces", `{"selected":8,"items":[{"id":7,"name":"Harbor"},{"id":8,"name":"Other"}],"docks":[{"id":"harbor","name":"Harbor","project":7,"resources":[]}]}`)
+		wb_update(t, &h, "sessions", `{"current":6,"open":[{"id":6,"project":8,"title":"Other"}],"history":[{"project_id":8,"id":"other","updated_ts":99}]}`)
+		wb_update(t, &h, "library", `{"loading":true}`)
+		wb_update(t, &h, "status", `{"left_tab":"docks","right_open":true}`)
+		for k in ([]string{"dock:harbor", "resume"}) {
+			button := dd_under(tr, dd_key(tr, "dry_docks"), k)
+			testing.expect(t, button != 0 && .Disabled in tr.nodes[button].flags && tr.nodes[button].events[.Press] == 0, "no premature New session picker")
+		}
+		testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "dry_docks")), "Loading recent sessions…"))
+		library :: `{"branches":{},"repositories":[],"history":[` +
+			`{"indexed":true,"id":"pi-id","project_id":7,"harness":"pi","title":"Indexed work","memory_id":"sess_handle","updated_ts":4},` +
+			`{"indexed":true,"id":"gone","project_id":7,"harness":"pi","title":"Stale","updated_ts":10},` +
+			`{"indexed":true,"id":"other","project_id":8,"harness":"pi","title":"Other","updated_ts":99}]}`
+		wb_update(t, &h, "sessions", `{"open":[],"history":[{"project_id":7,"id":"gone","gone":true},{"project_id":7,"id":"older","harness":"claude","updated_ts":1}]}`)
+		wb_update(t, &h, "library", library)
+		testing.expect(t, dd_key(tr, "recent:pi-id") != 0 && dd_key(tr, "recent:gone") == 0 && dd_key(tr, "recent:other") == 0, "only available sessions in that dock")
+		for k in ([]string{"dock:harbor", "resume"}) {
+			if k == "resume" do dd_fire(t, &h, p, "press", "", "dock_inspector", k)
+			else do dd_fire(t, &h, p, "press", "", k)
+			dock_resume_sent(t, &h, `{"action":"open_session","args":{"pi_session_id":"pi-id","project_id":7},"kind":"core"}`)
+		}
+		wb_update(t, &h, "sessions", `{"open":[{"id":5,"project":7,"agent":"pi","pi_session_id":"pi-id","title":"Live"}],"history":[{"project_id":7,"id":"gone","hidden":true}]}`)
+		testing.expect(t, dd_key(tr, "recent:pi-id") == 0 && dd_key(tr, "recent:gone") == 0, "index never duplicates a live or hidden listing")
+		dd_fire(t, &h, p, "press", "", "dock:harbor")
+		dock_resume_sent(t, &h, `{"action":"focus_session","args":{"session":5},"kind":"core"}`)
+		dd_fire(t, &h, p, "press", "", "dry_docks", "recipes")
+		yard :: "deckhand.dry_dock_create@deckhand.root/yard"
+		before := host_renders(&h, p, yard)
+		wb_update(t, &h, "library", `{"history":[]}`)
+		testing.expect(t, before > 0 && host_renders(&h, p, yard) == before, "templates do not subscribe to indexed sessions")
+		testing.expect_value(t, uiir.uiir_check(tr), "")
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
 // Template descriptions are authored notes, not a session title or folder count.
 @(test)
 dry_dock_save_note :: proc(t: ^testing.T) {

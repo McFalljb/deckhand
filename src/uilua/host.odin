@@ -424,7 +424,7 @@ host_recording_profile: u8 // the profile of the render in progress (one render 
 client_json :: proc(h: ^Host, profile: u8) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"caps":{"surfaces":true,"local_window":`)
-	strings.write_string(&b, h.local_window && h.platform == "macos" && profile == PROFILE_DESKTOP ? "true" : "false")
+	strings.write_string(&b, h.local_window && h.platform == "macos" ? "true" : "false")
 	strings.write_string(&b, `},"platform":`)
 	json_str(&b, h.platform)
 	strings.write_string(&b, `,"width_class":`)

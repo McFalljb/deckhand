@@ -330,8 +330,8 @@ tree is refused unless that node's action is unchanged.
   text (13 pt native or 16 px browser base). The controlling browser's viewport sets the
   bucket for desktop browsers sharing its tree. Resizing within a bucket doesn't re-render
   a component. Older subscriptions without a width default to `"wide"` on desktop. `deck.view.client.caps.local_window`
-  is true only in the Mac's native desktop window, never in the windowless web host or on a
-  phone. Use it to present window-only controls, not to authorize commands. Projections never carry
+  is true only in the Mac's own native window (in either profile), never in the windowless web
+  host or on a phone. Use it to present window-only controls, not to authorize commands. Projections never carry
   confirmation tokens, secrets or terminal output. `deck.view.workspaces.docks_active` is true
   while the yard is open. `workspaces.host` names the core machine on native and web. The booleans
   in `workspaces.machines[].harnesses` (`pi`, `claude`, `codex`) describe each machine's launch

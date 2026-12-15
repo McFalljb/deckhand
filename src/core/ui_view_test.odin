@@ -519,7 +519,7 @@ ui_view_client_platform :: proc(t: ^testing.T) {
 	for web in ([]bool{false, true}) do for profile in ([]string{"desktop", "compact"}) {
 		text, _ := ui_view_json(&s, "client", {web = web, platform = "macos", profile = profile, width = 1024})
 		testing.expect(t, strings.contains(text, profile == "desktop" ? `"width_class":"medium"` : `"width_class":"narrow"`))
-		testing.expectf(t, strings.contains(text, fmt.tprintf(`"local_window":%t`, !web && profile == "desktop")), "%s", text)
+		testing.expectf(t, strings.contains(text, fmt.tprintf(`"local_window":%t`, !web)), "%s", text)
 	}
 }
 

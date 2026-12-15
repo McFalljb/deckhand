@@ -1386,7 +1386,8 @@ client_local_window :: proc(t: ^testing.T) {
 	host_init(&window)
 	defer host_destroy(&window)
 	testing.expect(t, strings.contains(client_json(&window, PROFILE_DESKTOP), `"local_window":true`))
-	testing.expect(t, strings.contains(client_json(&window, PROFILE_COMPACT), `"local_window":false`))
+	// Profile is presentation: a compact layout in this Mac's own window is still local.
+	testing.expect(t, strings.contains(client_json(&window, PROFILE_COMPACT), `"local_window":true`))
 	delete(window.platform)
 	window.platform = strings.clone("web")
 	testing.expect(t, strings.contains(client_json(&window, PROFILE_DESKTOP), `"local_window":false`))

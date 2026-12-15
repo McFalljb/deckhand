@@ -1114,7 +1114,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		platform := scope.platform != "" ? scope.platform : scope.web ? "web" : ODIN_OS == .Darwin ? "macos" : "linux"
 		uv_s(&b, `,"platform":`, platform)
 		uv_s(&b, `,"width_class":`, scope.profile == "compact" ? "narrow" : uiir.width_class(scope.width))
-		uv_b(&b, `,"caps":{"surfaces":true,"local_window":`, !scope.web && platform == "macos" && (scope.profile == "" || scope.profile == "desktop"))
+		uv_b(&b, `,"caps":{"surfaces":true,"local_window":`, !scope.web && platform == "macos")
 		strings.write_string(&b, `}}`)
 	case:
 		return "", 0

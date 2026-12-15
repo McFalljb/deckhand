@@ -2644,7 +2644,8 @@ in an editor tab.
 
 Study 06, Ghostty, Graphite and Warm each have light and dark palettes. The phone's
 session header, Inspector and composer follow the chosen look too. A focus ring marks
-the keyboard target; a filled row or underlined tab marks the selection. Focus or hover
+the keyboard target; a filled row or underlined tab marks the selection. Opening a dialog
+does not show a ring or tooltip. Use Tab or arrow keys to move focus and see tips. Focus or hover
 a shortened path to see its full value. Inspect UI reserves a separate strip above the desk
 for its destination and review controls. In a short dialog, scroll the form above its actions.
 A side sheet opens at the right of the desktop and from the bottom on a phone. It uses the

@@ -2807,6 +2807,8 @@ ui_tree_control_states :: proc(t: ^testing.T) {
 	ui_tree_pointer(&s, .Up, box.x + 1, box.y + 1)
 	ui_tree_pointer(&s, .Move, 800, 600)
 	ui_tree_focus(&s, mode)
+	paint(t, &s, &tree, {17, 34, 51, 255})
+	testing.expect(t, uitt_key(&s, .TAB))
 	paint(t, &s, &tree, {17, 34, 51, 255}, true)
 	after, _ := uitt_box(&s, mode)
 	testing.expect(t, after == box && len(s.order) == 1 && !uitt_click(&s, uitt_id(&tree, "off")))

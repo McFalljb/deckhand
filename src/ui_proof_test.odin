@@ -2506,6 +2506,9 @@ desk_one_tooltip :: proc(t: ^testing.T) {
 		{trigger, search, "New tab", "Quick switch · ⌘K"}, {search, trigger, "Quick switch · ⌘K", "New tab"},
 	}) {
 		ui_tree_focus(&b.tree_state, pair.focus)
+		check(t, &b, "")
+		ui_tree_focus(&b.tree_state, focus_next(pair.focus, true))
+		testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = .TAB}))
 		check(t, &b, pair.first)
 		r, _ := proof_box(&b, pair.hover)
 		ui_bridge_pointer(&b, .Move, r.x + r.z/2, r.y + r.w/2)
@@ -2830,6 +2833,7 @@ job_form_modal_keys :: proc(t: ^testing.T) {
 		testing.expectf(t, ui_bridge_live_event(&e), "job sheet consumes command %v", key)
 	}
 	field := proof_id(ui_bridge_tree(&b), "name", proof_find(ui_bridge_tree(&b), "form"))
+	testing.expect(t, field != 0 && b.tree_state.focused == field, "job name receives initial focus")
 	ui_tree_focus(&b.tree_state, field)
 	seq := b.result_seq
 	for ch in "Check" {

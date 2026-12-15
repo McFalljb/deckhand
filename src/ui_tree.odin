@@ -483,7 +483,7 @@ UI_Tree_State :: struct {
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
 	anchor_node, popup_trigger, menu_focus, menu_return: uiir.Node_Id,
-	menu_autofocus: bool, // opening by pointer moves focus for Enter, not for a keyboard tip
+	keyboard_focus: bool, // only explicit keyboard navigation shows a ring and an immediate tip
 	sheet_focus, sheet_return: uiir.Node_Id,
 	sheet_started: map[uiir.Node_Id]time.Tick,
 	anchor:      [4]f32, // the triggering control's box before the intent changes the tree
@@ -1405,7 +1405,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 	ctx := ctx_in
 	trusted := uit_trusted(t, n)
 	ev := n.events[uit_activation(n)]
-	focused := s.focused == id && .Disabled not_in n.flags
+	focused := s.keyboard_focus && s.focused == id && .Disabled not_in n.flags
 	ring :: proc(d: ^clay.ElementDeclaration, on: bool, pal: ^UI_Tree_Palette) {
 		if on {
 			ink := to_rgba(d.backgroundColor) == pal.accent ? pal.on_accent : pal.focus
@@ -2060,9 +2060,10 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 	if source {
 		d.layout.padding.left, d.layout.padding.right = 0, pu(16)
 		d.layout.childGap = pu(8)
-		if focused do d.border = {color = cc(with_alpha(pal.accent, 0.33)), width = clay.BorderOutside(pu(1))}
+		if focused && s.keyboard_focus do d.border = {color = cc(with_alpha(pal.accent, 0.33)), width = clay.BorderOutside(pu(1))}
 	} else {
-		if focused || d.border.width == {} do d.border = {color = cc(focused ? pal.focus : pal.strong), width = clay.BorderOutside(pu(focused ? 2 : 1))}
+		ring := focused && s.keyboard_focus
+		if ring || d.border.width == {} do d.border = {color = cc(ring ? pal.focus : pal.strong), width = clay.BorderOutside(pu(ring ? 2 : 1))}
 		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
 	}
 	text := uiir.str_get(t, n.text)
@@ -2312,7 +2313,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 					cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
 				}
 				if s.hover == close do bd.backgroundColor = cc(s.active == close ? pal.pressed : pal.hover)
-				if s.focused == close do bd.border = {color = cc(pal.focus), width = clay.BorderOutside(pu(2))}
+				if s.keyboard_focus && s.focused == close do bd.border = {color = cc(pal.focus), width = clay.BorderOutside(pu(2))}
 				if clay.UI(button)(bd) do icon(.Close, ctx.fg, ICON_SIZE_SM)
 			}
 			ctx.igroup, ctx.inav = 0, 0
@@ -2327,7 +2328,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 
 @(private = "file")
 uit_tipped :: proc(s: ^UI_Tree_State, id: uiir.Node_Id) -> bool {
-	return s.focused == id && !s.menu_autofocus || s.hover == id && s.tip_since == {}
+	return s.focused == id && s.keyboard_focus || s.hover == id && s.tip_since == {}
 }
 
 @(private = "file")
@@ -2528,14 +2529,23 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		entry.clip = uit_meet(entry.rect, it.clip >= 0 ? rects[it.clip] : win)
 		for &layer in reg.layers do if layer.owner == it.owner do layer.surfaces = true
 	}
+	// Prefer a visible input over title-bar controls, without changing Tab order.
+	modal_target :: proc(s: ^UI_Tree_State) -> (target: uiir.Node_Id) {
+		for f in surface_registry.focus_order {
+			it := s.items[f]
+			if it.modal != s.top_modal do continue
+			if s.tree.nodes[it.index].kind == .Field do return f
+			if target == 0 || s.items[target].role == .Close do target = f
+		}
+		return
+	}
 	if state.sheet_focus != state.top_modal {
 		if state.sheet_focus != 0 && state.top_modal == 0 {
 			for f in reg.focus_order do if f == state.sheet_return {uit_set_focus(state, f); break}
 			state.sheet_focus = 0
 		} else if sheet, ok := state.items[state.top_modal]; ok && .End_Sheet in state.tree.nodes[sheet.index].flags {
 			state.sheet_focus, state.sheet_return = state.top_modal, state.anchor_node
-			for f in reg.focus_order do if state.items[f].modal == state.top_modal && state.items[f].role != .Close {uit_set_focus(state, f); break}
-			if state.focused == 0 && len(reg.focus_order) > 0 do uit_set_focus(state, reg.focus_order[0])
+			uit_set_focus(state, modal_target(state))
 		}
 	}
 	// Move into a newly opened bundled menu once. Preserve the invoker
@@ -2548,9 +2558,7 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		if pop, ok := state.items[state.popup]; ok && state.tree.nodes[pop.index].kind == .Menu && uit_trusted(state.tree, &state.tree.nodes[pop.index]) {
 			state.menu_focus, state.menu_return = state.popup, state.anchor_node
 			for f in reg.focus_order do if state.items[f].group == state.popup {
-				pointer := state.focused == 0
 				uit_set_focus(state, f)
-				state.menu_autofocus = pointer
 				break
 			}
 		}
@@ -2569,11 +2577,7 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		// under a blocking modal focus stays in it: its first focusable item, never a surface behind its scrim
 		view = 0
 		if it, ok := state.items[node]; node == 0 || !ok || it.modal != state.top_modal {
-			node = 0
-			for f in reg.focus_order do if it_, has := state.items[f]; has && it_.modal == state.top_modal {
-				node = f
-				break
-			}
+			node = modal_target(state)
 		}
 	}
 	uit_set_focus(state, node)
@@ -2654,7 +2658,7 @@ uit_recover :: proc(s: ^UI_Tree_State, i: u32) {
 uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 	if s.focused == to do return
 	from := s.focused
-	s.focused, s.menu_autofocus = to, false
+	s.focused, s.keyboard_focus = to, false
 	if to != 0 do s.focus_view = 0
 	clear(&s.marked)
 	s.ime_caret = 0
@@ -2682,9 +2686,10 @@ uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 }
 
 // Keyboard navigation takes priority until the pointer moves again.
-ui_tree_focus :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) {
-	if node != 0 && node != s.focused do s.hover, s.tip_since = 0, {}
+ui_tree_focus :: proc(s: ^UI_Tree_State, node: uiir.Node_Id, keyboard := false) {
+	if node != 0 && (keyboard || node != s.focused) do s.hover, s.tip_since = 0, {}
 	uit_set_focus(s, node)
+	s.keyboard_focus = keyboard && node != 0
 }
 
 // The activation of item it (a click, Enter or Space).
@@ -3144,12 +3149,8 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		// completion) is theirs, never a jump into the tree; but under a blocking dialog (nothing
 		// focused in it: a toggle clicked, a dialog with no field) Tab goes into the dialog, its
 		// first (last) focusable control (the focus order holds only its items then)
-		if s.focused == 0 {
-			if s.top_modal == 0 do return false
-			ui_tree_focus(s, focus_next(0, shift))
-			return s.focused != 0
-		}
-		ui_tree_focus(s, focus_next(s.focused, shift))
+		if s.focused == 0 && s.top_modal == 0 do return false
+		ui_tree_focus(s, focus_next(s.focused, shift), keyboard = true)
 		return s.focused != 0
 	}
 	it, ok := s.items[s.focused]
@@ -3309,7 +3310,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 				break
 			}
 		}
-		ui_tree_focus(s, items[to])
+		ui_tree_focus(s, items[to], keyboard = true)
 		return true
 	}
 	return false

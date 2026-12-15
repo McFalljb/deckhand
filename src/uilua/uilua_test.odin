@@ -1322,6 +1322,7 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 			ui.text{key="elided", "src/lib/index.ts", elide="middle"},
 			ui.text{key="short", "Long title", elide="end"},
 			k.icon_button{key="named", label="More actions", icon="more", on_press=ui.intent("more")},
+			k.list_row{key="path-row", label="Project", title_elide="end", secondary="/code/Harbor", secondary_elide="middle"},
 			k.list_row{key="item", label="Reports", secondary="Daily", selected=true, meta="5m", status=k.status{key="pill", state="working"}},
 			k.field{key="report", label="Report", value="draft", help="Required", error="Try again"},
 			k.feedback{key="message", kind="loading", label="Loading reports…"}}
@@ -1345,6 +1346,14 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 		testing.expect_value(t, uiir.str_get(tree, n.sem.label), "More actions")
 		testing.expect_value(t, uiir.str_get(tree, n.text), "")
 		testing.expect(t, .Selected in tree.nodes[find_key(tree, "item")].flags)
+		for row in ([]string{"item", "path-row"}) {
+			copy := tree.nodes[tree.nodes[find_key(tree, row)].first_child]
+			title := tree.nodes[copy.first_child]
+			secondary := tree.nodes[title.next_sibling]
+			testing.expect_value(t, .Elide_End in title.flags, row == "path-row")
+			testing.expect_value(t, .Elide_Middle in secondary.flags, row == "path-row")
+			if row == "path-row" do testing.expect_value(t, uiir.str_get(tree, secondary.sem.label), "/code/Harbor")
+		}
 		testing.expect_value(t, uiir.str_get(tree, tree.nodes[find_key(tree, "report")].text), "draft")
 	}
 	for source in ([]string{"return {}", "return {"}) {

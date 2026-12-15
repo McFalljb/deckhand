@@ -132,7 +132,9 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
 - `ui.kit.icon_button`: same, quiet by default, requires `icon`; keeps the name as a tooltip and
   accessible label. `k.icon_button{key="more", label="More actions for Nightly", icon="more", on_press=ui.intent("menu")}`.
 - `ui.kit.list_row`: a selectable button with optional `icon`, `secondary`, trailing `meta` and a
-  `status` node. `k.list_row{key="report", label="Report", secondary="Daily", meta="5m", selected=true, on_press=ui.intent("open")}`.
+  `status` node. Optional `title_elide` and `secondary_elide` take `"end"` or `"middle"` independently,
+  as for `ui.text`. Omit either to keep normal clipping on that line.
+  `k.list_row{key="report", label="Report", secondary="Daily", meta="5m", selected=true, on_press=ui.intent("open")}`.
 - `ui.kit.status`: glyph + text. `k.status{key="state", state="working"}`. States: `working`,
   `waiting`, `question`, `approval`, `error`, `blocked`, `ready`, `idle`, `stopped`, `offline`,
   `success`, `unknown` (fallback). Optional `label` and `icon` override the defaults. This is

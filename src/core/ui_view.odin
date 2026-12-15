@@ -1374,6 +1374,13 @@ ui_web_root_id :: proc(root: string) -> string {
 	return fmt.tprintf("@%s", string(hex.encode(sum[:16], context.temp_allocator)))
 }
 
+// The Explorer can show a different checkout without changing the active session.
+// A shell belongs only in the real local session whose folder is on screen.
+files_terminal_here :: proc(root: string) -> bool {
+	s := cur()
+	return s != nil && !s.home && s.machine == 0 && s.agent != .Files && s.cwd != "" && root != "" && fs_real(s.cwd) == root
+}
+
 // Explorer follows the cached expanded tree. The palette's bounded index cannot
 // represent empty directories, ignored files or a branch beyond its first page.
 @(private)
@@ -1382,6 +1389,11 @@ uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := fa
 	handle := ""
 	if web {
 		handle = ui_web_root_id(root)
+	}
+	uv_b(b, `,"terminal_here":`, files_terminal_here(root) && caller_may({kind = .UI, web = web}, New_Shell_Tab{}))
+	previews := make(map[string]u64, context.temp_allocator)
+	if s := cur(); s != nil && s.machine == 0 && (!web || !files_ad_hoc(s)) {
+		for tab in s.tabs do if et, ok := tab.kind.(Editor_Tab); ok && et.view == .File && et.preview do previews[et.path] = tab.id
 	}
 	page := clamp(requested, 0, max(0, len(rows)-1) / UI_VIEW_FILES_MAX)
 	start := page * UI_VIEW_FILES_MAX
@@ -1406,6 +1418,7 @@ uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := fa
 			uv_b(b, `,"dir":`, true)
 			uv_b(b, `,"expanded":`, r.expanded)
 		}
+		if tab, ok := previews[r.path]; ok do uv_u(b, `,"preview_tab":`, tab)
 		if r.ignored do uv_b(b, `,"ignored":`, true)
 		if r.error != "" do uv_s(b, `,"error":`, web ? uv_red(r.error, false) : r.error)
 		if r.more > 0 do uv_u(b, `,"more":`, u64(r.more))

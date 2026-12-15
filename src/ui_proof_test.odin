@@ -2912,3 +2912,87 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 	menu := proof_find(tree, "file_menu")
 	testing.expect(t, menu != 0 && tree.nodes[menu].kind == .Menu && proof_find(tree, "markdown", menu) != 0 && proof_find(tree, "file_form") == 0)
 }
+
+// Exercise the bundled Explorer through native input, with a terminal active.
+@(test)
+explorer_project_keys :: proc(t: ^testing.T) {
+	context.allocator = core.tk_state(t)
+	if !proof_setup(t) do return
+	dir := core.tk_dir(t, "explorer-keys")
+	core.tk_shell_session(dir)
+	state.layout.left_tab = .Files
+	file := fmt.tprintf("%s/a.txt", dir)
+	assert(core.tk_write(file, "text") && core.tk_write(fmt.tprintf("%s/sub/b", dir)))
+	b: UI_Host_Bridge
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = PROOF_UI_DIR, run = proof_run})) do return
+	defer ui_bridge_destroy(&b)
+	old, old_os, clicks := ui_bridge_live, win_os, app.clicks
+	ui_bridge_live = &b
+	defer ui_bridge_live, win_os, app.clicks = old, old_os, clicks
+	defer toast_clear()
+	win_os.set_clipboard = proc(text: string) {append(&proof_opened, strings.clone(text, context.temp_allocator))}
+	ui_bridge_sync_views(&b, state, &core.Ui_Control_Plane{explorer = true})
+	proof_frame(t, &b, "Explorer")
+	proof_frame(t, &b, "settled")
+	row := proof_id(ui_bridge_tree(&b), "path:a.txt")
+	folder := proof_id(ui_bridge_tree(&b), "dir:sub")
+	box, found := proof_box(&b, row)
+	if !testing.expect(t, found && folder != 0, "project rows") do return
+	app.clicks = 1
+	testing.expect(t, proof_click(&b, row))
+	proof_frame(t, &b, "selected")
+	app.clicks = 2
+	ui_bridge_pointer(&b, .Down, box.x+10, box.y+box.w/2)
+	ui_bridge_pointer(&b, .Up, box.x+10, box.y+box.w/2)
+	testing.expect(t, proof_ran("open_file") == 2, "second click on the same spot opens permanently before the preview id arrives")
+	app.clicks = 1
+	// A new preview can arrive between clicks. Its entry in Open files
+	// must not push another row underneath the stationary pointer.
+	assert(uilua.host_set_view(&b.host, "docs", `{"items":[{"session":10,"tab":19,"doc":1,"name":"other.txt"}]}`))
+	uilua.host_update(&b.host)
+	proof_frame(t, &b, "one document")
+	box, _ = proof_box(&b, row)
+	testing.expect(t, proof_click(&b, row))
+	assert(uilua.host_set_view(&b.host, "docs", `{"items":[{"session":10,"tab":19,"doc":1,"name":"other.txt"},{"session":10,"tab":20,"doc":2,"name":"a.txt","preview":true}]}`))
+	assert(uilua.host_set_view(&b.host, "files", fmt.tprintf(`{{"left_tab":"files","root":"%s","visible":[{{"path":"%s/sub","name":"sub","dir":true}},{{"path":"%s","name":"a.txt","preview_tab":20}}]}}`, dir, dir, file)))
+	uilua.host_update(&b.host)
+	proof_frame(t, &b, "preview arrived")
+	app.clicks = 2
+	ui_bridge_pointer(&b, .Down, box.x+10, box.y+box.w/2)
+	ui_bridge_pointer(&b, .Up, box.x+10, box.y+box.w/2)
+	testing.expect(t, proof_ran("keep_tab") == 1, "keep the new preview under the second click")
+	app.clicks = 1
+	key :: proc(t: ^testing.T, b: ^UI_Host_Bridge, key: sapp.Keycode) {
+		testing.expectf(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = key == .SPACE ? 0 : sapp.MODIFIER_SUPER}), "Explorer takes %v", key)
+		if key == .V do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CLIPBOARD_PASTED}), "no second paste in the active terminal")
+		proof_frame(t, b, "key")
+	}
+	for op in ([]sapp.Keycode{.C, .X}) {
+		testing.expect(t, proof_click(&b, row))
+		proof_frame(t, &b, "file")
+		key(t, &b, op)
+		if op == .C do testing.expect_value(t, proof_opened[len(proof_opened)-1], core.drop_shell_quote(file))
+		testing.expect(t, proof_click(&b, folder))
+		proof_frame(t, &b, "folder")
+		key(t, &b, .V)
+		testing.expect_value(t, proof_ran(op == .C ? "fs_copy" : "rename_path"), 1)
+	}
+	testing.expect(t, proof_click(&b, row))
+	proof_frame(t, &b, "selected")
+	key(t, &b, .D)
+	testing.expect_value(t, proof_ran("fs_copy"), 2)
+	key(t, &b, .SPACE)
+	testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CHAR, char_code = ' '}), "no space in terminal")
+	key(t, &b, .A)
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "multi") != 0, "select all visible rows")
+	key(t, &b, .X)
+	testing.expect(t, proof_find(ui_bridge_tree(&b), "cancel_cut") != 0, "cut the selection")
+	ui_tree_focus(&b.tree_state, 0)
+	for code in ([]sapp.Keycode{.C, .V, .X, .A, .D, .Z}) do testing.expect(t, !ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = code, modifiers = sapp.MODIFIER_SUPER}), "terminal/editor owns its own shortcuts")
+	for n in 1 ..= 2 {
+		toast_clear()
+		b.copies = {root = strings.clone(dir), session = state.current_session, sock = rawptr(client.sock), done = n, items = make([]core.Files_Copy_Item, n)}
+		ui_bridge_live_layout(PROOF_W, PROOF_H)
+		testing.expect_value(t, toast.text, n == 1 ? "" : "Copied 2 items")
+	}
+}

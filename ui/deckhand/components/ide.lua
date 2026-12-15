@@ -85,6 +85,9 @@ local function project_files(p, st)
 			on_drop = not p.web and p.paths[e.path] and not e.path:find("%c") and
 				ui.intent("drop_row", {root = p.root, path = e.path, dir = e.dir, accept_files = true}) or nil,
 			on_press = press, on_context = ui.intent("file_menu", args),
+			-- The preview may still be opening when the second click arrives. A
+			-- permanent open by path also keeps an existing preview of that file.
+			on_double_click = not e.dir and (e.preview_tab and deck.act("keep_tab", {tab_id = e.preview_tab}) or deck.act("open_file", {path = e.path})) or nil,
 			on_select = shown[e.path] and ui.intent("extend", {path = e.path}) or nil,
 			on_toggle = shown[e.path] and ui.intent("extend", {path = e.path, toggle = true}) or nil, table.unpack(kids or {})}
 	end
@@ -165,8 +168,8 @@ local function file_ops(p, st)
 			on_toggle = deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
 		cut and ui.text{key = "cut_target", "Move " .. pasted .. " → " .. (dest == p.root and "Project root" or dest:sub(#p.root + 2) .. "/"),
 			w = 194, clip = true, tone = "secondary"} or false,
-		clip and ui.button{key = "paste", label = "Paste " .. #clip.paths .. " items", h = 25, on_press = paste} or false,
-		pasted and ui.button{key = "paste", label = "Paste", h = 25, desc = refused, disabled = not paste, on_press = paste,
+		clip and ui.button{key = "paste", shortcut = "cmd+v", label = "Paste " .. #clip.paths .. " items", h = 25, on_press = paste} or false,
+		pasted and ui.button{key = "paste", shortcut = "cmd+v", label = "Paste", h = 25, desc = refused, disabled = not paste, on_press = paste,
 			ui.tooltip{key = "tip", refused or (pasted .. " → " .. dest)}} or false,
 		(cut or clip and clip.cut) and ui.button{key = "cancel_cut", label = "Cancel cut", h = 25, on_press = ui.intent("cancel_cut")} or false,
 		p.move_error and st.move_root == p.root and p.seq > st.move_seq and ui.text{key = "move_error", "Not moved: " .. p.move_error,
@@ -175,9 +178,21 @@ local function file_ops(p, st)
 			role = "alert", w = 194, wrap = true, tone = "error"} or false,
 		p.batch_undo and ui.button{key = "undo_batch", label = p.undo_trash and "Undo Trash" or "Undo", h = 25, shortcut = "cmd+z",
 			on_press = {kind = "native", action = "explorer_undo", args = {serial = p.batch_undo}}} or false,
-		not p.batch_undo and undo and ui.button{key = "undo", label = "Undo Trash", h = 25, desc = undo.path,
+		not p.batch_undo and undo and ui.button{key = "undo", shortcut = "cmd+z", label = "Undo Trash", h = 25, desc = undo.path,
 			on_press = ui.intent("undo", {id = undo.id, web_result = p.web and "restore_path" or nil})} or false,
 	}
+	local selection
+	if multi or st.op == "selected" and source then
+		selection = ui.row{key = "file_keys", gap = 3, wrap = true,
+			ui.button{key = "cut", label = "Cut", h = 25, pad = {0, 4}, shortcut = "cmd+x",
+				on_press = multi and ui.intent("batch", {op = "cut"}) or ui.intent("cut", {root = p.root, keep = true})},
+			ui.button{key = "copy", label = "Copy", h = 25, pad = {0, 4}, shortcut = "cmd+c",
+				on_press = multi and ui.intent("batch", {op = "copy", relative = p.web}) or ui.intent("copy", {relative = p.web, keep = true})},
+			ui.button{key = "duplicate", label = "Duplicate", h = 25, pad = {0, 4}, shortcut = "cmd+d",
+				on_press = multi and ui.intent("batch", {op = "duplicate"}) or copy_action(p, source, source)},
+			not multi and not st.directory and ui.button{key = "preview", icon = "eye", h = 25, pad = {0, 4}, shortcut = "space",
+				on_press = deck.act("open_file", {path = source, preview = true}), ui.tooltip{key = "tip", "Preview · Space"}} or false}
+	end
 	if multi then
 		local count = #multi.paths
 		local trash = ui.intent("batch", {op = "trash", paths = multi.paths, web_result = p.web and "delete_path" or nil})
@@ -185,7 +200,7 @@ local function file_ops(p, st)
 			ui.row{key = "multi", gap = 4, align = "center",
 				ui.text{key = "count", count .. " selected", grow = 1},
 				ui.button{key = "actions", label = "Actions…", h = 25, on_press = ui.intent("multi_menu")},
-				ui.button{key = "trash", shortcut = "cmd+backspace", label = "Trash", h = 25, on_press = trash}},
+				ui.button{key = "trash", shortcut = "cmd+backspace", label = "Trash", h = 25, on_press = trash}}, selection,
 			multi.menu and ui.menu{key = "multi_menu", w = 210, on_toggle = ui.intent("dismiss_batch"),
 				ui.menu_item{key = "trash", label = "Move " .. count .. " items to Trash", on_press = trash},
 				ui.separator{key = "after_trash"},
@@ -212,11 +227,11 @@ local function file_ops(p, st)
 				ui.menu_item{key = "new_folder", label = "New folder here", on_press = new_folder},
 				ui.separator{key = "after_new"},
 				ui.menu_item{key = "cut", label = "Cut", on_press = ui.intent("cut", {root = p.root})},
-				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("copy")},
+				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("copy", {relative = p.web})},
 				ui.menu_item{key = "paste", label = "Paste", disabled = not paste, on_press = paste},
 				action("paths", "Copy path", native("explorer_copy_paths", {paths = {source}, relative = p.web})),
 				action("relative", "Copy relative path", native("explorer_copy_paths", {paths = {source}, relative = true})),
-				action("terminal", "Open terminal here", native("explorer_open_terminal", {path = source}), p.session == 0),
+				p.terminal_here and action("terminal", "Open terminal here", native("explorer_open_terminal", {path = source})) or false,
 				ui.separator{key = "after_terminal"},
 				ui.menu_item{key = "rename", label = "Rename", on_press = ui.intent("op", {op = "rename"})},
 				ui.menu_item{key = "duplicate", label = "Duplicate", on_press = copy_action(p, source, source)},
@@ -231,7 +246,7 @@ local function file_ops(p, st)
 					ui.tooltip{key = "tip", "Rename and file actions · F2"}},
 				ui.button{key = "trash", label = "Trash…", shortcut = "cmd+backspace", h = 25, pad = {0, 4}, on_press = ui.intent("op", {op = "trash"}),
 					ui.tooltip{key = "tip", "Move to Trash… · ⌘⌫"}},
-				ui.button{key = "deselect", icon = "close", h = 25, pad = {0, 4}, on_press = ui.intent("op", {op = ""}), ui.tooltip{key = "tip", "Clear selection"}}}}
+				ui.button{key = "deselect", icon = "close", h = 25, pad = {0, 4}, on_press = ui.intent("op", {op = ""}), ui.tooltip{key = "tip", "Clear selection"}}}, selection}
 	end
 	if st.op == "trash" then
 		return ui.column{key = "file_ops_box", gap = 4, bar,
@@ -259,7 +274,7 @@ local function file_ops(p, st)
 		bar,
 		source and ui.row{key = "selection", gap = 3, wrap = true,
 			ui.button{key = "cut", h = 25, label = "Cut", on_press = ui.intent("cut", {root = p.root})},
-			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy")},
+			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy", {relative = p.web})},
 			ui.button{key = "duplicate", h = 25, label = "Duplicate", on_press = copy_action(p, source, source)},
 			ui.button{key = "reveal", h = 25, label = not p.can_reveal and "Reveal in Finder · at your Mac · " .. p.host or "Reveal in Finder", icon = "reveal", disabled = not p.can_reveal, on_press = p.can_reveal and deck.act("reveal_in_finder", {path = source}) or nil},
 			ui.button{key = "trash", shortcut = "cmd+backspace", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
@@ -276,10 +291,11 @@ local function file_ops(p, st)
 end
 
 local function explorer(p, st, doc)
-	local rows = {}
+	local rows, has_preview = {}, false
 	for _, d in ipairs(p.docs) do
 		if matches(st.filter, d.name ~= "" and d.name or d.title) then
 			local marks = {}
+			if d.preview then has_preview = true end
 			if d.dirty then marks[#marks + 1] = "●" end
 			marks[#marks + 1] = d.preview and "Preview" or "Pinned"
 			rows[#rows + 1] = ui.tree_item{key = "file:" .. d.tab, label = d.name ~= "" and d.name or d.title,
@@ -293,6 +309,8 @@ local function explorer(p, st, doc)
 				icon = "file", selected = o.id == doc, on_press = ui.intent("open", {active = p.active, doc = o.id, tab = 0})}
 		end
 	end
+	-- Leave room for the preview so opening it cannot move the clicked row.
+	local open_height = math.min(160, 32 * (#rows + (has_preview and 0 or 1)))
 	local tree, first = project_files(p, st)
 	return ui.column{key = "explorer", gap = 7, w = 228, h = "grow", pad = {10, 9}, bg = "rail",
 		ui.text{key = "title", "Files", weight = "semibold"},
@@ -300,14 +318,15 @@ local function explorer(p, st, doc)
 			ui.icon{key = "icon", name = "search", fg = "muted"},
 			ui.field{key = "filter", bg = "bg_field", border = "bg_field", w = "grow", value = st.filter, placeholder = "Find a file · ↵ open", on_change = ui.intent("filter"), on_submit = first},
 		},
-		#rows > 0 and ui.scroll{key = "open_scroll", max_h = 160, ui.tree{key = "files", label = "Open files", gap = 2, table.unpack(rows)}} or ui.text{key = "empty", "No open files", tone = "muted"},
+		#rows > 0 and ui.scroll{key = "open_scroll", h = open_height, ui.tree{key = "files", label = "Open files", gap = 2, table.unpack(rows)}} or ui.text{key = "empty", "No open files", h = open_height, tone = "muted"},
 		ui.separator{key = "open_line"},
 		p.root ~= "" and ui.button{key = "project_search", label = "Find in project  ⇧⌘F", icon = "search", fg = "hi",
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
 		ui.field{key = "find", bg = "bg_field", value = st.find, placeholder = "Filter project paths", on_change = ui.intent("find"),
 			on_submit = (st.find ~= "" or p.find ~= "") and deck.act("set_files_filter", {text = st.find}) or nil},
-		ui.text{key = "project_title", "Project files", weight = "semibold", tone = "secondary"},
-		file_ops(p, st),
+		ui.row{key = "project_header", align = "center",
+			ui.text{key = "project_title", "Project files", grow = 1, weight = "semibold", tone = "secondary"},
+			#visible > 0 and ui.button{key = "select_all", label = "Select all", h = 25, shortcut = "cmd+a", on_press = ui.intent("select_all")} or false},
 		p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
 			ui.button{key = "prev_page", label = "Previous", disabled = p.page == 0,
 				on_press = {kind = "native", action = "explorer_page", args = {page = p.page - 1}}},
@@ -315,6 +334,8 @@ local function explorer(p, st, doc)
 			ui.button{key = "next_page", label = "Next", disabled = p.page + 1 >= p.pages,
 				on_press = {kind = "native", action = "explorer_page", args = {page = p.page + 1}}}} or false,
 		tree,
+		-- Selection actions grow below the rows, not between the two clicks.
+		file_ops(p, st),
 	}
 end
 
@@ -434,7 +455,7 @@ return ui.component{
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
 			copy_error = not result.ok and result.command == "fs_copy" and result.error,
-			session = cur, tab_panes = tab_panes, focused = focused, docs = docs, in_session = in_session, open = dv.open or {}, recent = (v.workspaces or {}).recent_folders or {},
+			terminal_here = fv.terminal_here == true, session = cur, tab_panes = tab_panes, focused = focused, docs = docs, in_session = in_session, open = dv.open or {}, recent = (v.workspaces or {}).recent_folders or {},
 			workspace_at_mac = web and st.workspace_at_mac, host = (v.workspaces or {}).host or "Deckhand host",
 			can_open = (v.workspaces or {}).open_folder ~= false, can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
 			workspace = st.workspace, path = not web and st.workspace_path or nil,
@@ -474,7 +495,7 @@ return ui.component{
 		end
 		return ui.column{key = "ide", gap = 4,
 			checkout(p, st),
-			#rows > 0 and ui.column{key = "files", gap = 2, table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
+			#rows > 0 and ui.column{key = "files", gap = 2, table.unpack(rows)} or ui.text{key = "empty", "No open files", h = open_height, tone = "muted"},
 		}
 	end,
 	intents = {
@@ -535,6 +556,11 @@ return ui.component{
 			drop, st.op = nil, ""
 		end,
 		extend = extend,
+		select_all = function(st)
+			if #visible == 0 then return end
+			multi, st.op, st.from = nil, "selected", visible[1].path
+			extend(st, {path = visible[#visible].path})
+		end,
 		multi_menu = function() if multi then multi.menu = true end end,
 		dismiss_batch = function() if multi then multi.menu = false end end,
 		batch = function(st, a)
@@ -561,10 +587,13 @@ return ui.component{
 			clip = nil
 			if st.op == "menu" then st.op = "selected" end
 		end,
-		copy = function(st) clip, cut, st.copied, st.op = nil, nil, st.from, "" end,
+		copy = function(st, a)
+			deck.actions.dispatch{kind = "native", action = "explorer_copy_paths", args = {paths = {st.from}, relative = a.relative, quote = true}}
+			clip, cut, st.copied, st.op = nil, nil, st.from, a.keep and "selected" or ""
+		end,
 		cut = function(st, a)
 			clip, cut = nil, {path = st.from, root = a.root}
-			st.copied, st.op = "", ""
+			st.copied, st.op = "", a.keep and "selected" or ""
 		end,
 		cancel_cut = function(st) cut, clip = nil, nil end,
 		move = function(st, a)

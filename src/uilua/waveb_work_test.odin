@@ -168,7 +168,7 @@ waveb_work :: proc(t: ^testing.T) {
 	host_update(&h)
 	work_expect(t, work_event(t, &h, "tab_tools", "restart_model"), `"action":"claude_restart","args":{"pick_model":true,"tab_id":7}`)
 
-	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[{"path":"/p/a.txt","rel":"a.txt","name":"a.txt"}],"show_ignored":false,"outline_symbols":[{"name":"Ship","line":12,"depth":1,"kind":"proc"}],"search_results":[{"path":"/p/a.txt","line":9,"text":"the search hit"}]}`))
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","terminal_here":true,"entries":[{"path":"/p/a.txt","rel":"a.txt","name":"a.txt"}],"show_ignored":false,"outline_symbols":[{"name":"Ship","line":12,"depth":1,"kind":"proc"}],"search_results":[{"path":"/p/a.txt","line":9,"text":"the search hit"}]}`))
 	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":7,"kind":"editor","name":"a.txt","doc":8}]}`))
 	host_update(&h)
 	I :: "deckhand.ide"
@@ -258,7 +258,13 @@ waveb_work_files :: proc(t: ^testing.T) {
 	if !testing.expect(t, work_node(tr, I, "dir:empty") != 0, "Explorer lost a folder outside the palette index") do return
 	work_expect(t, work_event(t, &h, I, "dir:empty"), `"action":"files_expand","args":{"expanded":true,"path":"/p/empty"}`)
 	work_expect(t, work_event(t, &h, I, "next_page"), `"action":"explorer_page","args":{"page":1}`)
-	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[{"path":"/p/src","rel":"src","name":"src","dir":true},{"path":"/p/src/lib","rel":"src/lib","name":"lib","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"},{"path":"/p/docs","rel":"docs","name":"docs","dir":true},{"path":"/p/docs/b","rel":"docs/b","name":"b"},{"path":"/p/a","rel":"a","name":"a"}]}`))
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","visible":[{"path":"/p/a","name":"a","preview_tab":42},{"path":"/p/src/a","rel":"src/a","name":"a"}]}`))
+	host_update(&h)
+	work_expect(t, work_event(t, &h, I, "path:a", "double_click", `{"tab_id":99}`), `"action":"keep_tab","args":{"tab_id":42}`)
+	work_expect(t, work_event(t, &h, I, "path:src/a", "double_click"), `"action":"open_file","args":{"path":"/p/src/a"}`)
+	work_event(t, &h, I, "path:a", "context")
+	testing.expect(t, work_node(tr, "file_menu", "terminal") == 0, "no terminal outside the session checkout")
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","terminal_here":true,"entries":[{"path":"/p/src","rel":"src","name":"src","dir":true},{"path":"/p/src/lib","rel":"src/lib","name":"lib","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"},{"path":"/p/docs","rel":"docs","name":"docs","dir":true},{"path":"/p/docs/b","rel":"docs/b","name":"b"},{"path":"/p/a","rel":"a","name":"a"}]}`))
 	host_update(&h)
 	work_event(t, &h, I, "dir:src")
 	work_event(t, &h, "file_ops", "new_file")

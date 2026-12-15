@@ -290,6 +290,11 @@ tree is refused unless that node's action is unchanged.
     set to `strict`, disable editing `tier="loaded"` notes even if `memory_write` is true.
     These flags control presentation only; the core still authorizes each command. Browser
     `attention.confirmations` omits Mac-only prompts; a hub's list still includes them.
+  - The Explorer projects `files.terminal_here` when rendering the current checkout. Only offer
+    **Open terminal here** when true: a local, terminal-capable session owns that checkout.
+    The core rechecks on dispatch. `files.visible[].preview_tab`, when present, identifies the
+    current session's preview of that exact file for `keep_tab`; a permanent `open_file` by path
+    also works before the preview arrives. Neither field exposes a host path to browsers.
   - `files.worktrees[]` has `branch`, `path`, `current`, `main`, `bare`, `locked`, `missing`,
     `prunable`, `merged`, `ahead`, `behind`, `cleanable`, `dirty` and optional `cleanup`/`cleanup_error`.
     Negative counts mean unknown. `files.worktree_branches[]` lists local branches without a

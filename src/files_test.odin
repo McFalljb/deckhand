@@ -1102,9 +1102,20 @@ explorer_row_actions :: proc(t: ^testing.T) {
 	args := make(json.Object, context.temp_allocator)
 	args["path"] = json.String(file)
 	testing.expect_value(t, ui_bridge_native(&b, "explorer_open_terminal", args), "shell intercepted")
+	// A checkout override must not open a terminal in the owning session.
+	session := core.cur()
+	old_cwd := session.cwd
+	session.cwd = filepath.dir(dir)
+	core.files_checkout_set(session.cwd, dir)
+	testing.expect(t, ui_bridge_native(&b, "explorer_open_terminal", args) != "shell intercepted", "sibling checkout cannot launch a terminal")
+	core.files_checkout_drop(0)
+	session.cwd = old_cwd
 	testing.expect_value(t, ui_bridge_native(&b, "explorer_open_side", args), "")
 	testing.expect(t, len(core.cur().panes) == 2 && len(core.cur().tabs) == 2, "show the file on the right")
 	state.layout.left_tab = .Files
+	for &tab in core.cur().tabs do if et, is := &tab.kind.(core.Editor_Tab); is do et.preview = true
+	view, _ := core.ui_view_json(state, "files", {}, &core.Ui_Control_Plane{explorer = true})
+	testing.expect(t, core.json_path(view, "visible.1.preview_tab") == fmt.tprintf("%d", core.cur().active_tab) && core.json_path(view, "visible.0.preview_tab") == "<missing>", "only the matching preview has a handle")
 	name := fmt.tprintf("%s/new", dir)
 	to := fmt.tprintf("%s/renamed", dir)
 	for cmd in ([]core.Command{core.Create_Dir{path = name}, core.Rename_Path{from = name, to = to}}) {

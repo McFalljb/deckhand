@@ -838,11 +838,14 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 			args, _ := d["args"].(json.Object)
 			path := ui_web_file_path(root, string(args["path"].(json.String) or_else ""))
 			if state.layout.left_tab != .Files || path == "" || !files_batch_paths(root, {path}, viewer.explorer_page, web = true) do return "Select the visible item again"
-			if id == "explorer_open_terminal" {
-				dir := files_paste_target(root, path, path_kind(path) == .Dir)
-				return link_web_effect(command_wire_json(New_Shell_Tab{session = state.current_session, cwd = dir}), false)
-			}
 			reply: Web_Batch_Result
+			if id == "explorer_open_terminal" {
+				if !files_terminal_here(root) do return "Open the session's own checkout to start a terminal"
+				dir := files_paste_target(root, path, path_kind(path) == .Dir)
+				if why := link_web_effect(command_wire_json(New_Shell_Tab{session = state.current_session, cwd = dir}), false, &reply); why != "" do return why
+				if !reply.result.ok do return "Could not open a terminal here"
+				return ""
+			}
 			why := link_web_effect(command_wire_json(Show_File{path = path}), false, &reply)
 			if why != "" || !reply.result.ok || reply.result.pending || reply.result.created_id == 0 do return why
 			if s, tab, _ := find_tab(reply.result.created_id); s != nil && pane_tab_count(s, tab.pane) > 1 {

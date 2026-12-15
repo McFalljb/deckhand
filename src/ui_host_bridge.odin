@@ -1951,6 +1951,7 @@ ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object)
 		path := string(o["path"].(json.String) or_else "")
 		if !core.files_batch_paths(root, {path}, b.explorer_page) do return "Select the visible item again"
 		if id == "explorer_open_terminal" {
+			if !core.files_terminal_here(root) do return "Open the session's own checkout to start a terminal"
 			dir := core.files_paste_target(root, path, core.path_kind(path) == .Dir)
 			return ui_bridge_run(b, core.New_Shell_Tab{session = session, cwd = dir}).error
 		}
@@ -2080,9 +2081,11 @@ ui_bridge_copies_step :: proc(b: ^UI_Host_Bridge) {
 	} else if c.request != 0 {
 		return
 	} else if c.done == len(c.items) {
-		msg := fmt.tprintf("Copied %d items", c.done)
-		if c.skipped > 0 do msg = fmt.tprintf("%s; %d skipped", msg, c.skipped)
-		toast_show(msg)
+		if c.done > 1 || c.skipped > 0 {
+			msg := c.done == 1 ? "Copied 1 item" : fmt.tprintf("Copied %d items", c.done)
+			if c.skipped > 0 do msg = fmt.tprintf("%s; %d skipped", msg, c.skipped)
+			toast_show(msg)
+		}
 	} else {
 		it := c.items[c.done]
 		previous := b.query_request

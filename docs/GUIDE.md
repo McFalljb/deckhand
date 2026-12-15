@@ -2284,9 +2284,9 @@ project when no session is open. Use **Session** to go back.
   **Open elsewhere**. **Filter files** narrows the list (and Project files) as you type.
 - **Filter project paths**: type and press Enter to narrow **Project files** by path. Use
   **Find in project** (⇧⌘F) to search file contents instead.
-- **Project files**: click a folder to expand or collapse it, or a file to preview it. **Show
-  ignored files** includes gitignored rows, dimmed. Large trees have **Previous** and **Next**.
-  The Explorer doesn't scan your home folder or `/` as a project.
+- **Project files**: click a folder to expand or collapse it, or a file to preview it.
+  Double-click a file to keep it open. **Show ignored files** includes gitignored rows, dimmed.
+  Large trees have **Previous** and **Next**. The Explorer doesn't scan your home folder or `/` as a project.
 - **The document**: the file opens beside the Explorer in the same editor as an editor tab, on the
   core's one copy of the file ([One file, one text](#editor-tabs)); a Markdown file shows as its
   preview, with **Source** to edit its text. **Keep open** turns a preview into a tab of its own.
@@ -2303,18 +2303,22 @@ project when no session is open. Use **Session** to go back.
   **Refresh** reloads the project files.
 - **Right-click** a file for **Open**, **Open to the side** (split right when another tab can
   stay behind) or, for `.md` files, **Open Markdown preview**. Right-click a file or folder
-  for **New file here**, **New folder here**, **Paste** or **Open terminal here** (in a session
-  that runs terminals). **Rename** takes a new project-relative path; `..` is refused.
+  for **New file here**, **New folder here**, **Paste** or **Open terminal here** (only in a
+  session that runs terminals, while browsing its own checkout). **Rename** takes a new
+  project-relative path; `..` is refused.
   **Copy path** copies the full path on the Mac. **Copy relative path** omits the checkout
   folder. In a browser both copy the project-relative path to the browser clipboard.
 - **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
   gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
-  Select a row and press **F2** for its actions. **Cut** then **Paste** moves it, **Copy** then
-  **Paste** copies it, and **Duplicate** makes another copy in place. Use ⌘-click to toggle a
-  row or ⇧-click to select a range. Right-click the selection for actions including **Copy paths**.
+  Select a row and press **F2** for its actions or **Space** to preview a file. Use ⌘-click to
+  toggle a row, ⇧-click for a range or **Select all** (⌘A) for the visible page. Right-click the
+  selection for actions including **Copy paths**.
+- With Project files focused, **Cut** (⌘X) or **Copy** (⌘C), then select a destination and
+  **Paste** (⌘V) to move or copy items. **Duplicate** (⌘D) copies them in place. ⌘V in the
+  tree never pastes text into a terminal. Use ⌘Z to undo the latest Explorer operation.
   **Move to Trash** or **Trash** (⌘⌫) can skip confirmation when every item can be restored.
-  On the Mac, **Undo** keeps the last 20 Explorer operations in this window and checkout:
-  create, rename, move, copy, duplicate and Trash. It checks for changes before removing a
+  On the Mac, **Undo** or **Undo Trash** steps back through up to 20 operations in this window
+  and checkout: create, rename, move, copy, duplicate and Trash. It checks for changes before removing a
   copy or new item. Switching checkouts clears the history. In a browser, **Undo Trash**
   only puts trashed items back.
 - On the Mac, drag a file from Finder or Project files onto the IDE editor to open it.

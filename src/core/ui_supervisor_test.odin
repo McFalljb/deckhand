@@ -1204,8 +1204,12 @@ viewport_batch :: proc(t: ^testing.T) {
 	testing.expect_value(t, batch("explorer_open_side", fmt.tprintf(`{{"path":"%s/a copy"}}`, h)), "")
 	testing.expect(t, len(cur().panes) == 2 && cur().active_tab != 11, "split the opened tab, not a new shell")
 	state.layout.left_tab = .Files
-	cur().agent = .Files // the core refuses terminals in file-only sessions
-	testing.expect_value(t, batch("explorer_open_terminal", fmt.tprintf(`{{"path":"%s/to"}}`, h)), "")
+	for files_only in ([]bool{false, true}) {
+		if files_only do cur().agent = .Files
+		view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+		testing.expect(t, (json_path(view, "terminal_here") == "true") == !files_only && !strings.contains(view, root), "session capability without host paths")
+	}
+	testing.expect(t, batch("explorer_open_terminal", fmt.tprintf(`{{"path":"%s/to"}}`, h)) != "", "report refusal in a Files session")
 	testing.expect(t, len(cur().tabs) == 2, "terminal still subject to core refusal")
 }
 

@@ -476,3 +476,42 @@ files_undo_keep_rest :: proc(st: ^Files_Undo_Stack, done: int) {
 	delete(u.items)
 	u.items = kept
 }
+
+// A batch can use each selectable row of the displayed page at most once. The
+// two runners check authority separately, after planning and before each write.
+files_batch_paths :: proc(root: string, paths: []string, page: int, web := false) -> bool {
+	if root == "" || len(paths) < 2 || len(paths) > UI_VIEW_FILES_MAX do return false
+	rows := files_rows(root, web)
+	start := clamp(page, 0, max(0, len(rows)-1) / UI_VIEW_FILES_MAX) * UI_VIEW_FILES_MAX
+	shown := make(map[string]bool, context.temp_allocator)
+	for r in rows[start:min(len(rows), start + UI_VIEW_FILES_MAX)] {
+		if (!web || r.web_safe) && files_sel_row_ok(r) && r.path != root && within(r.path, root) do shown[r.path] = true
+	}
+	for p in paths {
+		if !shown[p] do return false
+		shown[p] = false
+	}
+	return true
+}
+
+files_batch_plan :: proc(root, dir: string, paths: []string, move: bool) -> (items: []Files_Copy_Item, why: string) {
+	if dir != "" && !within(dir, root) do return nil, "Not in this checkout"
+	exists :: proc(path: string) -> bool {_, _, ok := files_lstamp(path); return ok}
+	if !move do return dir == "" ? files_duplicate_items(paths) : files_copy_items(paths, dir, exists), ""
+	if dir == "" do return nil, "Choose a folder"
+	if err := files_cut_refused(paths, dir, files_drop_dir_label(root, dir), exists); err != "" do return nil, err
+	moves := files_drop_moves(paths, dir)
+	if len(moves) == 0 do return nil, "Already here"
+	items = make([]Files_Copy_Item, len(moves), context.temp_allocator)
+	for m, i in moves do items[i] = {from = m.from, to = m.to}
+	return
+}
+
+files_batch_trash :: proc(stack: ^Files_Undo_Stack, root: string, restore: []Files_Restore) -> u64 {
+	paths, ids := make([]string, len(restore), context.temp_allocator), make([]string, len(restore), context.temp_allocator)
+	for item, i in restore {
+		if root == "" || !within(item.path, root) || item.path == root do return 0
+		paths[i], ids[i] = item.path, item.id
+	}
+	return files_undo_push(stack, root, files_undo_make(.Trash, root, paths, ids = ids))
+}

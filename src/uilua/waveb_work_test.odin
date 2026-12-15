@@ -738,7 +738,12 @@ waveb_work_web :: proc(t: ^testing.T) {
 	work_event(t, &h, I, "find", "change", `{"value":""}`)
 	work_event(t, &h, I, "path:a.txt", "context")
 	work_event(t, &h, I, "path:b.txt", "select")
-	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[work_node(tr, "multi", "undo_here")].text), "No Undo"), "no native undo for a browser batch")
+	work_event(t, &h, "multi", "actions")
+	for k in ([]string{"cut", "copy", "duplicate", "relative", "paths"}) {
+		i := work_node(tr, "multi_menu", k)
+		testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (k == "paths"), "only absolute paths stay local: %s", k)
+	}
+	work_expect(t, work_event(t, &h, "multi_menu", "relative"), `"relative":true`)
 	work_event(t, &h, I, "new_file")
 	work_event(t, &h, I, "file_name", "change", `{"value":"test"}`)
 	work_expect(t, work_event(t, &h, I, "file_go"), `"action":"create_file"`)

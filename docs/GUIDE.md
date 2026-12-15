@@ -4140,12 +4140,13 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
 - **Terminals** are the page's own: agent tabs type straight into the terminal; the session menu
   (⋯) has **Message composer** for the composer and **Terminal keys** to go back.
 - **Project files** lists the current local checkout. **New file** creates and opens a file.
-  Expand folders, create folders, rename, copy, move or trash items. You can undo a single trash
-  when the system supplies a restore handle. **There's no Undo for a batch trashed in a browser**,
-  even at the Mac. **Show ignored files** starts with the Mac's setting; changing it affects only
-  this browser. Submit **Filter project paths** to search across the checkout. **Find in project** searches file contents. Use **Quick Open** to search by name or path
-  across the checkout. In **New tab**, enter a path relative to that checkout. Symlinks and credential files aren't available. Finder, drag and drop,
-  copying across checkouts and batch clipboard operations stay at the Mac.
+  Expand folders, rename, cut, copy, paste, duplicate or trash items. **Undo Trash** restores
+  the items the system can put back, including a batch on this device. **Copy relative paths**
+  copies checkout-relative names. Copying absolute paths or across checkouts, Finder and drag
+  and drop stay at the Mac. **Show ignored files** starts with the Mac's setting; changing it
+  affects only this browser. Submit **Filter project paths** to search across the checkout.
+  **Find in project** searches file contents. Use **Quick Open** to search by name or path.
+  In **New tab**, enter a checkout-relative path. Symlinks and credential files aren't available.
 - **Editor tabs** edit the core's one copy of the file, the same document as at the Mac
   ([One file, one text](#editor-tabs)); **Markdown** shows as its preview and source, and
   **Changes** as a unified diff with jumps to each file. The Changes list offers staging and

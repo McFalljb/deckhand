@@ -1020,3 +1020,81 @@ viewport_search :: proc(t: ^testing.T) {
 	viewport_test_device("B")
 	testing.expect(t, state.focus_widget == "" && state.files.filter == "" && !state.files.hide_ignored)
 }
+
+// A web selection is made of visible, checked handles. A batch delete still
+// confirms, then only the originating device can offer its restore operation.
+@(test)
+viewport_batch :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	saved, trash := ui_sup, fs_trash_fn
+	defer ui_sup, fs_trash_fn = saved, trash
+	fs_trash_fn = proc(path: string) -> bool {
+		fs_trash_where = fmt.tprintf("%s.in-trash", path)
+		return os.rename(path, fs_trash_where) == nil
+	}
+	bin := uist_fake("exec cat >/dev/null")
+	defer os.remove(bin)
+	defer uist_free()
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	end, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	defer files_test_cleanup()
+	root := tk_dir(t, "batch-view")
+	tk_shell_session(root)
+	a, b := fmt.tprintf("%s/a", root), fmt.tprintf("%s/b", root)
+	assert(tk_write(a) && tk_write(b) && tk_write(fmt.tprintf("%s/to/keep", root)))
+	viewport_test_device("A")
+	ui_sup.owner = viewport_live
+	ui_sup.subscribers[strings.clone(ui_supervisor_client_id())] = true
+	state.layout.left_tab = .Files
+	viewer.explorer_hash = ui_view_hash(root)
+	files_rows(root, true)
+	viewport_wait_files(t, root)
+	h := ui_web_root_id(root)
+	batch :: proc(id, args: string) -> string {
+		v, _ := jg.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"%s","args":%s}}}}`, id, args), .JSON, true, context.temp_allocator)
+		return ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false)
+	}
+	testing.expect(t, batch("explorer_move", fmt.tprintf(`{{"paths":["%s/a","%s/../b"],"dir":"%s/to"}}`, h, h, h)) != "" && os.exists(a), "refuse before moving any")
+	paths := fmt.tprintf(`{{"paths":["%s/a","%s/b"],"dir":"%s/to"}}`, h, h, h)
+	testing.expect(t, batch("explorer_copy_paths", paths) != "", "no absolute paths on web")
+	testing.expect_value(t, batch("explorer_copy_paths", fmt.tprintf(`{{"paths":["%s/a","%s/b"],"relative":true}}`, h, h)), "")
+	got := false
+	for {
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		if err != .None do break
+		if strings.contains(string(f.payload), "clipboard_set") do got = strings.contains(string(f.payload), `a\nb`) && !strings.contains(string(f.payload), root)
+	}
+	testing.expect(t, got, "relative clipboard only")
+	testing.expect_value(t, batch("explorer_copy", fmt.tprintf(`{{"paths":["%s/a","%s/b"]}}`, h, h)), "")
+	for _ in 0 ..< 1000 {
+		inbox_drain()
+		ui_web_copy_step()
+		if viewer.copies.root == "" && !fs_copy_in_flight() do break
+		time.sleep(5*time.Millisecond)
+	}
+	testing.expect(t, os.exists(fmt.tprintf("%s/a copy", root)) && os.exists(fmt.tprintf("%s/b copy", root)), "duplicate both, in order")
+	files_rows(root, true)
+	viewport_wait_files(t, root)
+	testing.expect_value(t, batch("explorer_move", paths), "")
+	if !testing.expect(t, !os.exists(a) && !os.exists(b), "moved both") do return
+	a, b = fmt.tprintf("%s/to/a", root), fmt.tprintf("%s/to/b", root)
+	cmd := Delete_Path{paths = {a, b}, undoable = true}
+	uist_send(t, end, window_msg_command(cmd, "del", now = true))
+	if !testing.expect_value(t, len(state.pending_confirmations), 1) do return
+	cmd.confirm = state.pending_confirmations[0].token
+	uist_send(t, end, window_msg_command(cmd, "confirm", now = true))
+	testing.expect(t, !os.exists(a) && !os.exists(b))
+	view, _ := ui_view_json(&state, "files", {web = true})
+	serial := json_path(view, "explorer_undo")
+	testing.expect_value(t, serial, "1")
+	viewport_test_device("B")
+	other, _ := ui_view_json(&state, "files", {web = true})
+	testing.expect(t, !strings.contains(other, "explorer_undo"))
+	viewport_test_device("A")
+	testing.expect_value(t, batch("explorer_undo", `{"serial":1}`), "")
+	testing.expect(t, os.exists(a) && os.exists(b), "both items restored")
+	testing.expect(t, batch("explorer_undo", `{"serial":1}`) != "", "no replay")
+}

@@ -494,6 +494,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		if scope.web && !scope.hub && s == &state {
 			if root := ui_web_projected_root(); root != "" {
 				uv_s(&b, `,"root":`, ui_web_root_id(root))
+				if viewer.undo.root == root && len(viewer.undo.ops) > 0 do uv_u(&b, `,"explorer_undo":`, viewer.undo.ops[len(viewer.undo.ops)-1].serial)
 				if cp.explorer && s.layout.left_tab == .Files do uv_explorer(&b, root, cp.explorer_page, web = true)
 				if ui_focus_widget(s.focus_widget) == "palette" do uv_web_preview(&b, root)
 			}

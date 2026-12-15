@@ -2044,7 +2044,10 @@ the Mac's viewport except focus and filters. The core retains up to 32 paired de
 memory, least recently used first for eviction. Unpairing drops that slot. Only the Mac's
 viewport goes to disk; a hub shares it. Commands queued by a departed viewer cannot change
 the next viewer's viewport. Projects, session and tab selection, panes and their ratios,
-pins, sort, Show hidden, documents and jobs remain shared.
+pins, sort, Show hidden, documents and jobs remain shared. Browser batch operations use
+visible checkout handles and existing file commands under the same browser identity. A batch
+Trash still asks for confirmation; its device's Undo offers only items with restore IDs. A
+copy queue stops if the link or checkout changes. Clipboard paths are relative, never absolute.
 
 **One link per core.** The newest connection wins, as for a hub, with one exception: a browser
 takes the view from this Mac's attached window only when its hello says `"take":true`, which a

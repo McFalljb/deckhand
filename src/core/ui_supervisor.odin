@@ -234,6 +234,7 @@ ui_supervisor_tick :: proc() {
 	ui_find_step(time.tick_now())
 	// A parked VM must never be fed the next viewer’s filters.
 	if len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live {
+		ui_web_copy_step()
 		if viewer.search.root != "" && state.focus_widget == "project_search" && ui_search_step(&viewer.search, ui_web_projected_root(), web = true) {
 			ui_sup.sent_version = ~state.version
 		}
@@ -700,7 +701,7 @@ ui_web_file_path :: proc(root, path: string) -> string {
 	return full
 }
 
-@(private = "file")
+@(private)
 ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 	args := args
 	keys: []string
@@ -755,6 +756,9 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		root := ui_web_files_root()
 		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
 		switch id {
+		case "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_undo":
+			args, _ := d["args"].(json.Object)
+			return ui_web_batch(id, root, args)
 		case "search_project":
 			args, _ := d["args"].(json.Object)
 			text, typed := args["text"].(json.String)
@@ -816,7 +820,7 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		chat_search_delay(&ui_sup.chat_timer, cmd.(Search_Chats))
 		return ""
 	}
-	return link_web_effect(string(text), origin.trust == .User, origin.save_serial)
+	return link_web_effect(string(text), origin.trust == .User, save_serial = origin.save_serial)
 }
 
 // A ticket is good for one batch on the same subscribed link. Nothing in Lua's effect data

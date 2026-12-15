@@ -182,17 +182,16 @@ local function file_ops(p, st)
 			ui.row{key = "multi", gap = 4, align = "center",
 				ui.text{key = "count", count .. " selected", grow = 1},
 				ui.button{key = "actions", label = "Actions…", h = 25, on_press = ui.intent("multi_menu")},
-				p.web and ui.text{key = "undo_here", "No Undo for a batch trashed here", tone = "muted", wrap = true} or false,
 				ui.button{key = "trash", shortcut = "cmd+backspace", label = "Trash", h = 25, on_press = trash}},
 			multi.menu and ui.menu{key = "multi_menu", w = 210, on_toggle = ui.intent("dismiss_batch"),
 				ui.menu_item{key = "trash", label = "Move " .. count .. " items to Trash", on_press = trash},
 				ui.separator{key = "after_trash"},
-				ui.menu_item{key = "cut", label = p.web and "Cut · at your Mac" or "Cut", disabled = p.web, on_press = ui.intent("batch", {op = "cut"})},
-				ui.menu_item{key = "copy", label = p.web and "Copy · at your Mac" or "Copy", disabled = p.web, on_press = ui.intent("batch", {op = "copy"})},
-				ui.menu_item{key = "duplicate", label = p.web and "Duplicate · at your Mac" or "Duplicate", disabled = p.web, on_press = ui.intent("batch", {op = "duplicate"})},
+				ui.menu_item{key = "cut", label = "Cut", on_press = ui.intent("batch", {op = "cut"})},
+				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("batch", {op = "copy", relative = p.web})},
+				ui.menu_item{key = "duplicate", label = "Duplicate", on_press = ui.intent("batch", {op = "duplicate"})},
 				ui.separator{key = "after_duplicate"},
 				ui.menu_item{key = "paths", label = p.web and "Copy paths · at your Mac" or "Copy paths", disabled = p.web, on_press = ui.intent("batch", {op = "paths"})},
-				ui.menu_item{key = "relative", label = p.web and "Copy relative paths · at your Mac" or "Copy relative paths", disabled = p.web, on_press = ui.intent("batch", {op = "relative"})}} or false}
+				ui.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})}} or false}
 	end
 	if st.op == "" or (not source and st.op ~= "file" and st.op ~= "folder") then return bar end
 	if st.op == "selected" then
@@ -393,7 +392,7 @@ return ui.component{
 		local result = (v.window or {}).last_result or {}
 		local restore = result.ok and result.command == "delete_path" and ((result.data or {}).restore or {})[1]
 		if restore and result.seq then undo = {id = restore.id, path = restore.path, seq = result.seq} end
-		return {batch_undo = (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web = web,
+		return {batch_undo = fv.explorer_undo or (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web = web,
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			operation = result.command, file_error = not result.ok and result.error,
 			move_error = not result.ok and result.command == "rename_path" and result.error,
@@ -498,7 +497,7 @@ return ui.component{
 				deck.actions.dispatch{kind = "native", action = "explorer_copy", args = {paths = multi.paths}}
 			else
 				if a.op ~= "cut" then
-					deck.actions.dispatch{kind = "native", action = "explorer_copy_paths", args = {paths = multi.paths, relative = a.op == "relative", quote = a.op == "copy"}}
+					deck.actions.dispatch{kind = "native", action = "explorer_copy_paths", args = {paths = multi.paths, relative = a.relative or a.op == "relative", quote = a.op == "copy"}}
 				end
 				if a.op == "copy" or a.op == "cut" then
 					clip, cut, st.copied, st.op = multi, nil, "", ""

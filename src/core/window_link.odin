@@ -229,6 +229,7 @@ window_link_orphans_for_test :: proc() -> int {return len(link_orphans)}
 // end (link_close_overflowed): the transport is closed, not freed, so its sends fail instead.
 core_detach_window :: proc(keep_transport := false) {
 	if link == nil do return
+	if link.web do ui_web_copies_clear(&viewer.copies)
 	heap := runtime.heap_allocator()
 	term_streams_window_gone() // its terminal streams end (term_stream.odin)
 	link_free_replies() // the delivered ones; the inbox may still hold the others
@@ -1003,6 +1004,14 @@ window_link_finished :: proc(ev: Event) {
 		delete_key(&ui_sup.web_results, f.request_id)
 		link_web_result(outcome.name, f.result, 0, save_serial = outcome.save_serial, followed = true)
 	}
+	if c := &viewer.copies; c.request != 0 && c.request == f.request_id && c.serial == window_link_serial() {
+		if f.result.ok {
+			_, skipped := files_copy_result(f.result.data)
+			c.skipped += len(skipped)
+			c.done += 1
+			c.request = 0
+		} else do ui_web_copies_clear(c)
+	}
 	if link == nil || link.sock == nil do return
 	send_finished := link.following[f.request_id]
 	if _, had := delete_key(&link.following, f.request_id); !had do return
@@ -1263,12 +1272,13 @@ link_parse_command :: proc(raw: string, caller: Caller, user_file := false) -> (
 
 // The supervisor supplies only a command, never caller fields, menu, watch or reply id.
 @(private)
-link_web_effect :: proc(raw: string, user_file: bool, save_serial := u64(0)) -> string {
+link_web_effect :: proc(raw: string, user_file: bool, batch: ^Web_Batch_Result = nil, save_serial := u64(0)) -> string {
 	if !window_link_web() do return "No browser attached"
 	caller := link_command_caller(nil)
 	cmd, err := link_parse_command(raw, caller, user_file)
 	if err != "" do return err
-	link_run(cmd, caller, "", true, "", effect = true, save_serial = save_serial)
+	r, rid := link_run(cmd, caller, "", true, "", effect = true, save_serial = save_serial)
+	if batch != nil do batch^ = {r, rid}
 	return ""
 }
 
@@ -1392,16 +1402,19 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 			strings.write_string(&b, `]}`)
 		}
 	}
-	if attached && name == "delete_path" && r.ok {
-		// Only a single-item undo for this checkout, never a Trash path or raw data.
-		deleted: struct {trashed: int, restore: []struct {path, id: string}}
+	if attached && name == "delete_path" && r.data != "" {
 		root := ui_web_files_root()
-		decoded, _ := atlas_wire_decode(r.data, &deleted)
-		if decoded && deleted.trashed > 0 {
-			window_link_toast(fmt.tprintf("Moved %d %s to the Trash", deleted.trashed, deleted.trashed == 1 ? "item" : "items"), false)
+		n, restore := files_trash_result(r.data)
+		if n > 0 {
+			files_undo_clear(&viewer.undo, "")
+			if n > 1 && len(restore) > 0 && ui_view_hash(root) == viewer.explorer_hash do files_batch_trash(&viewer.undo, root, restore)
+			ui_sup.sent_version = ~state.version
+			msg := fmt.tprintf("Moved %d %s to the Trash", n, n == 1 ? "item" : "items")
+			if len(restore) < n do msg = fmt.tprintf("%s; %d cannot be undone", msg, n-len(restore))
+			window_link_toast(msg, false)
 		}
-		if decoded && deleted.trashed == 1 && len(deleted.restore) == 1 && root != "" && ui_view_hash(root) == viewer.explorer_hash {
-			x := deleted.restore[0]
+		if n == 1 && len(restore) == 1 && root != "" && ui_view_hash(root) == viewer.explorer_hash {
+			x := restore[0]
 			if within(x.path, root) && x.path != root {
 				strings.write_string(&b, `,"data":{"restore":[{"path":`)
 				json_quote(&b, fmt.tprintf("%s%s", ui_web_root_id(root), x.path[len(root):]))
@@ -1427,7 +1440,7 @@ link_effect_result :: proc(r: Result) {
 }
 
 @(private = "file")
-link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string, effect := false, save_serial := u64(0)) {
+link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string, effect := false, save_serial := u64(0)) -> (r: Result, rid: u64) {
 	if now {
 		serial := link.serial
 		cancelled := ""
@@ -1436,7 +1449,7 @@ link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: stri
 				cancelled = command_type(p.command)
 			}
 		}
-		r, rid := inbox_run_now(cmd, caller, menu)
+		r, rid = inbox_run_now(cmd, caller, menu)
 		if effect {
 			if !window_link_web() || link.serial != serial do return
 			link_follow(r, rid, send_finished = false)
@@ -1463,6 +1476,7 @@ link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: stri
 	lr.deliver = link_deliver
 	append(&link.replies, lr)
 	inbox_submit(cmd, caller, &lr.reply, menu)
+	return
 }
 
 // window.command's {"<type, lowercased>": {fields}} into the command, only for WINDOW_COMMANDS.

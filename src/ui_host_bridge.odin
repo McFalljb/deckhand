@@ -1033,7 +1033,7 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result 
 	root := ""
 	if batch {
 		root = strings.clone(core.uv_files_root(state), context.temp_allocator)
-		if trash.path != "" || trash.confirm != "" || b.cfg.platform != "macos" || state.layout.left_tab != .Files || !ui_bridge_explorer_paths(b, root, trash.paths) {
+		if trash.path != "" || trash.confirm != "" || b.cfg.platform != "macos" || state.layout.left_tab != .Files || !core.files_batch_paths(root, trash.paths, b.explorer_page) {
 			toast_show("Selection changed. Select the items again.", err = true)
 			return core.fail("selection changed")
 		}
@@ -1060,16 +1060,13 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result 
 		n, restore := core.files_trash_result(res.data)
 		if n > 0 do core.files_undo_clear(&b.explorer_undo, "")
 		if batch && n > 0 {
-			paths, ids := make([]string, len(restore), context.temp_allocator), make([]string, len(restore), context.temp_allocator)
-			for r, i in restore do paths[i], ids[i] = r.path, r.id
-			if len(paths) > 0 && root == core.uv_files_root(state) {
-				core.files_undo_push(&b.explorer_undo, root, core.files_undo_make(.Trash, root, paths, ids = ids))
+			if len(restore) > 0 && root == core.uv_files_root(state) && core.files_batch_trash(&b.explorer_undo, root, restore) != 0 {
 				ui_bridge_focus_want("file_ops", "undo_batch")
 			}
 			msg := fmt.tprintf("Moved %d items to the Trash", n)
 			if !res.ok do msg = fmt.tprintf("%s; stopped: %s", msg, res.error)
-			if len(paths) < n do msg = fmt.tprintf("%s; %d cannot be undone", msg, n - len(paths))
-			toast_show(msg, err = !res.ok || len(paths) < n)
+			if len(restore) < n do msg = fmt.tprintf("%s; %d cannot be undone", msg, n - len(restore))
+			toast_show(msg, err = !res.ok || len(restore) < n)
 			return res
 		}
 	}
@@ -1808,22 +1805,6 @@ ui_bridge_settings_files :: proc(b: ^UI_Host_Bridge, o: json.Object) -> core.Res
 // Resolve a bundled selection against the current checkout and page. Client text
 // is never clipboard input, a destination outside the tree, or an undo handle.
 @(private = "file")
-ui_bridge_explorer_paths :: proc(b: ^UI_Host_Bridge, root: string, paths: []string) -> bool {
-	if root == "" || len(paths) < 2 || len(paths) > core.UI_VIEW_FILES_MAX do return false
-	rows := core.files_rows(root)
-	start := min(b.explorer_page, max(0, len(rows)-1) / core.UI_VIEW_FILES_MAX) * core.UI_VIEW_FILES_MAX
-	shown := make(map[string]bool, context.temp_allocator)
-	for r in rows[start:min(len(rows), start + core.UI_VIEW_FILES_MAX)] {
-		if core.files_sel_row_ok(r) && r.path != root && core.within(r.path, root) do shown[r.path] = true
-	}
-	for p in paths {
-		if !shown[p] do return false
-		shown[p] = false
-	}
-	return true
-}
-
-@(private = "file")
 ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object) -> string {
 	context.allocator = b.pending.allocator
 	root := strings.clone(core.uv_files_root(state), context.temp_allocator)
@@ -1851,7 +1832,7 @@ ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object)
 	a, _ := o["paths"].(json.Array)
 	paths := make([]string, len(a), context.temp_allocator)
 	for x, i in a do paths[i] = string(x.(json.String) or_else "")
-	if !ui_bridge_explorer_paths(b, root, paths) do return "Selection changed. Select the items again."
+	if !core.files_batch_paths(root, paths, b.explorer_page) do return "Selection changed. Select the items again."
 	if id == "explorer_copy_paths" {
 		if win_os.set_clipboard == nil do return "Clipboard unavailable"
 		quote := bool(o["quote"].(json.Boolean) or_else false)
@@ -1864,24 +1845,19 @@ ui_bridge_explorer_batch :: proc(b: ^UI_Host_Bridge, id: string, o: json.Object)
 		return ""
 	}
 	dir := string(o["dir"].(json.String) or_else "")
-	if dir != "" && !core.within(dir, root) do return "Not in this checkout"
-	exists :: proc(path: string) -> bool {_, _, ok := core.files_lstamp(path); return ok}
+	items, err := core.files_batch_plan(root, dir, paths, id == "explorer_move")
+	if err != "" do return err
 	if id == "explorer_move" {
-		if dir == "" do return "Choose a folder"
-		if why := core.files_cut_refused(paths, dir, core.files_drop_dir_label(root, dir), exists); why != "" do return why
-		moves := core.files_drop_moves(paths, dir)
-		if len(moves) == 0 do return "Already here"
-		for m, i in moves {
+		for m, i in items {
 			if state.current_session != session || root != core.uv_files_root(state) || state.layout.left_tab != .Files do return fmt.tprintf("Moved %d; checkout changed", i)
 			r := ui_bridge_run(b, core.Rename_Path{from = m.from, to = m.to})
-			if !r.ok || r.pending do return fmt.tprintf("Moved %d of %d: %s", i, len(moves), r.error)
+			if !r.ok || r.pending do return fmt.tprintf("Moved %d of %d: %s", i, len(items), r.error)
 		}
-		toast_show(fmt.tprintf("Moved %d items", len(moves)))
+		toast_show(fmt.tprintf("Moved %d items", len(items)))
 		return ""
 	}
 	c := &b.copies
 	if c.root != "" do return core.FS_COPY_RUNNING
-	items := dir == "" ? core.files_duplicate_items(paths) : core.files_copy_items(paths, dir, exists)
 	alloc := runtime.heap_allocator()
 	c.root, c.sock, c.session = strings.clone(root, alloc), rawptr(client.sock), state.current_session
 	c.items = make([]core.Files_Copy_Item, len(items), alloc)

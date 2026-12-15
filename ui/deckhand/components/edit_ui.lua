@@ -138,9 +138,9 @@ local function body(p, st, compact)
 	for _, c in ipairs(p.components) do
 		if shown(c, st) then rows[#rows + 1] = component_row(p, c, st.open == c.id) end
 	end
-	return N(ui.column, {key = "edit_ui", gap = 8, grow = 1, pad = compact and 6 or 8, role = "region", label = "Edit UI"},
+	return N(ui.column, {key = "edit_ui", gap = 8, grow = 1, pad = 8, role = "region", label = "Edit UI"},
 		N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
-			kit.section{key = "title", label = "Components", count = #rows},
+			ui.text{key = "title", #rows .. " components", weight = "medium"},
 			ui.badge{key = "theme", p.active_theme, tone = "secondary"},
 			ui.spacer{key = "gap", grow = 1},
 			disk_button(p, "reload", "Reload UI", p.web and "" or "here", native("ui_reload", {}))),

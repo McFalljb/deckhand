@@ -283,7 +283,7 @@ local function body(p, st, compact)
 				on_press = ui.intent("fold", {key = key})}
 		end
 		for _, group in ipairs(m.owners) do
-			if not closed then rows[#rows + 1] = k.section{key = "group:" .. m.no .. ":" .. group.label, label = group.label, count = #group.jobs} end
+			if not closed and scope ~= "project" then rows[#rows + 1] = k.section{key = "group:" .. m.no .. ":" .. group.label, label = group.label, count = #group.jobs} end
 			for _, j in ipairs(group.jobs) do
 				total = total + 1
 				if j.running then running = running + 1 end
@@ -296,7 +296,7 @@ local function body(p, st, compact)
 		end
 	end
 	local filtered = st.query ~= "" or scope ~= "project" and scope ~= "all"
-	local list = N(ui.column, {key = "jobs", gap = 8, pad = compact and 8 or {8, 16}, grow = 1, role = "region", label = "Jobs"},
+	local list = N(compact and ui.scroll or ui.column, {key = "jobs", gap = 8, pad = compact and 8 or {8, 16}, grow = 1, role = "region", label = "Jobs"},
 		p.global and ui.row{key = "address", min_h = 46, gap = 8, align = "center",
 			ui.icon{key = "clock", name = "clock", fg = "accent"}, ui.text{key = "title", "Jobs", weight = "medium", w = "grow"},
 			k.button{key = "back", label = "← Back", intent = "quiet", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
@@ -318,8 +318,9 @@ local function body(p, st, compact)
 		total == 0 and k.feedback{key = "empty", kind = filtered and "no_matches" or "empty",
 			label = filtered and "No matching jobs" or (scope == "project" and "No jobs belong to this workspace" or "No jobs yet"),
 			action = filtered and k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")} or nil},
-		ui.scroll{key = "list", grow = 1, gap = 4, pad = {0, 0, 24, 0}, role = "list", table.unpack(rows)})
-	if not p.global or compact or not p.right then return list end
+		(compact and ui.column or ui.scroll){key = "list", grow = not compact and 1 or nil, gap = 4, pad = {0, 0, 24, 0}, role = "list", table.unpack(rows)})
+	if compact then return ui.column{key = "page", grow = 1, list} end
+	if not p.global or not p.right then return list end
 	return ui.row{key = "all_jobs", grow = 1, align = "stretch", list, inspector(p, st, selected, owner)}
 end
 

@@ -329,7 +329,7 @@ local function overview(p, st, compact)
 	return N(ui.row, {key = "inventory-body", grow = 1}, main, show and ui.separator{key = "divider"}, show and inspector(selected))
 end
 
-local function filters(p, st)
+local function filters(p, st, compact)
 	local kinds = {chip("kind:all", "All", st.kind == "all", ui.intent("kind", {kind = "all"}))}
 	for _, k in ipairs(KINDS) do kinds[#kinds + 1] = chip("kind:" .. k, KIND_NAMES[k], st.kind == k, ui.intent("kind", {kind = k})) end
 	local scopes, hs = {}, {chip("harness:all", "Any harness", st.harness == "", ui.intent("harness", {id = ""}))}
@@ -340,7 +340,8 @@ local function filters(p, st)
 			kit.button{key = "show", label = "Filters · " .. st.show .. (st.harness ~= "" and " · " .. st.harness or ""), icon = st.open and "chevron_down" or "chevron_right", on_press = ui.intent("show")}},
 		st.open and kit.toolbar{key = "harnesses", label = "Harness", table.unpack(hs)} or false,
 		st.open and ui.scroll{key = "status_choices", max_h = 160, kit.menu{key = "scopes", label = "Tool status", on_toggle = ui.intent("show"), table.unpack(scopes)}} or false,
-		ui.scroll{key = "categories", axis = "x", min_h = 32, ui.row{key = "kinds", gap = 4, label = "Tool kind", table.unpack(kinds)}}}
+		compact and ui.row{key = "kinds", gap = 4, label = "Tool kind", wrap = true, table.unpack(kinds)} or
+			ui.scroll{key = "categories", axis = "x", min_h = 32, ui.row{key = "kinds", gap = 4, label = "Tool kind", table.unpack(kinds)}}}
 end
 
 local function matches(p, st, t, project)
@@ -498,22 +499,23 @@ local function body(p, st, compact)
 	for _, t in ipairs(items) do rows[#rows + 1] = master(p, st, t, project, t == selected) end
 	local undo = p.undo.area == "tools" and (p.undo.change_id or 0) > 0
 	local grid = compact and ui.column or ui.row
-	return N(ui.column, {key = "tools", gap = 8, pad = p.settings and 0 or 16, grow = 1, role = "region", label = "Tool library"},
+	local page = N(compact and ui.scroll or ui.column, {key = "tools", gap = 8, pad = p.settings and 0 or compact and 8 or 16, grow = 1, role = "region", label = "Tool library"},
 		N(kit.toolbar, {key = "head", label = "Tool actions", min_h = 48},
 			ui.column{key = "heading", w = "grow", min_w = 120, gap = 4,
 				kit.title{key = "title", label = project and "Project tools" or "Tool library"},
 				ui.text{key = "subtitle", project and p.project.label or "Shared settings · Global", tone = "secondary", wrap = true}},
 			undo and kit.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
 			kit.button{key = "inventory", label = "All workspace tools", on_press = ui.intent("overview")},
-			kit.button{key = "new", disabled = not p.local_user, icon = "plus", label = st.new and "Cancel" or "New…",  on_press = ui.intent("new", {crew = st.kind == "subagents"})}),
+			kit.button{key = "new", disabled = not p.local_user, icon = "plus", label = st.new and "Cancel" or "New…", on_press = ui.intent("new", {crew = st.kind == "subagents"})}),
 		not p.settings and N(kit.toolbar, {key = "scope", label = "Library scope"},
 			p.project and chip("project", "Workspace", project ~= nil, ui.intent("scope", {scope = "project"})),
 			chip("global", "Library", not project, ui.intent("scope", {scope = "global"})),
 			project and kit.button{key = "all", label = st.all and "Enabled only" or "Add from library…", on_press = ui.intent("all")},
 			not compact and kit.button{key = "compare", label = st.compare and "Hide comparison" or "Compare workspaces", on_press = ui.intent("compare")}),
 		(p.error or "") ~= "" and kit.feedback{key = "error", label = "Couldn’t load tools", detail = p.error, kind = "error"},
-		filters(p, st), st.compare and not compact and compare(p),
-		grid{key = "asset-grid", grow = 1, border = "border", radius = "radius.md", bg = "bg_sidebar",
+		filters(p, st, compact), st.compare and not compact and compare(p),
+		-- Keep four touch rows for the list and six for the detail, even in landscape.
+		grid{key = "asset-grid", grow = 1, min_h = compact and 10 * 44 or nil, border = "border", radius = "radius.md", bg = "bg_sidebar",
 			ui.scroll{key = "list", w = not compact and "40%" or nil, h = compact and "40%" or "grow", gap = 2, pad = 8, role = "list",
 				ui.text{key = "count", #rows .. " results", tone = "secondary", pad = 8}, table.unpack(rows)},
 			ui.separator{key = "divider"},
@@ -524,6 +526,8 @@ local function body(p, st, compact)
 				ui.use(st.crew and "deckhand.settings_crew" or "deckhand.settings_skills", {key = "create"})}
 				or detail(p, st, selected, compact)},
 		not st.new and p.local_user and st.editing and (not p.edit_path or p.edit_path == st.editing) and ui.use("deckhand.tool_editor", {key = "editor:" .. st.editing}))
+	if compact then return ui.column{key = "page", grow = 1, page} end
+	return page
 end
 
 return ui.component{

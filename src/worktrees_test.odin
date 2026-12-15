@@ -619,3 +619,40 @@ wt_claude_session_in_a_worktree :: proc(t: ^testing.T) {
 	if testing.expect(t, rec != nil) do testing.expect_value(t, rec.cwd, f.dirty)
 	for _, tm in core.terms do core.reader_stop_and_close(tm)
 }
+
+// Selecting a checkout gives its project ownership of previously local files.
+@(test)
+wt_workspace_reconcile :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := wt_setup(t)
+	defer wt_teardown()
+	if !ok do return
+	project := state.projects[0].id
+	me := core.Caller{kind = .UI}
+	os.make_directory_all(fmt.tprintf("%s/src", f.merged))
+	path := fmt.tprintf("%s/src/draft.txt", f.merged)
+	wt_write(t, path, "draft")
+	r := core.run_command(core.Open_Workspace{path = path}, me)
+	if !testing.expect(t, r.ok && core.files_ad_hoc(core.cur()), r.error) do return
+	id := state.current_session
+	core.remember_workspace(fmt.tprintf("%s/offline", f.merged), missing = true)
+	testing.expect(t, core.run_command(core.Open_Workspace{path = f.merged}, me).ok && state.files.standalone)
+	// The shared checkout can change while a phone is attached. The
+	// promotion must update the parked Mac, not the phone's private slot.
+	when core.TEST_HOOKS {
+		phone := core.Window_Link{web = true, web_device = "phone"}
+		previous := core.window_link_swap_for_test(&phone)
+		key := core.web_device_key(phone.web_device)
+		core.viewport_switch(key)
+		r = core.run_command(core.Files_Set_Root{base = f.main, path = f.merged})
+		testing.expect(t, !state.files.standalone && len(state.files.recent_folders) == 0)
+		core.window_link_swap_for_test(previous)
+		core.viewport_switch(0)
+		core.viewport_drop(key)
+	} else {
+		r = core.run_command(core.Files_Set_Root{base = f.main, path = f.merged})
+	}
+	if !testing.expect(t, r.ok, r.error) do return
+	testing.expect_value(t, core.find_session(id).project_id, project)
+	testing.expect(t, !state.files.standalone && len(state.files.recent_folders) == 0 && len(state.files.missing_folders) == 0)
+}

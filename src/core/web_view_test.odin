@@ -541,20 +541,20 @@ workspace_projection_identity :: proc(t: ^testing.T) {
 	_, attached := core_attach_window(proc() {})
 	assert(attached)
 	defer core_detach_window()
-	append(&state.projects, Project{id = 1, cwd = "/registered"})
-	append(&state.open_sessions, Open_Session{id = 43, project_id = 1, cwd = "/registered"})
+	root := tk_dir(t, "registered")
+	append(&state.projects, Project{id = 1, cwd = root})
+	append(&state.open_sessions, Open_Session{id = 43, project_id = 1, cwd = root})
+	repo := Wt_Repo{ok = true}
+	append(&repo.checkouts, Wt_Checkout{path = root, branch = "main"})
+	append(&wt_repos, &repo)
+	defer pop(&wt_repos)
 	state.selected_project = 1
-	snapshot :: proc(t: ^testing.T, active: bool) -> map[string]string {
+	snapshot :: proc() -> map[string]string {
 		out := make(map[string]string, context.temp_allocator)
+		cp := Ui_Control_Plane{has_project = true, project = 1}
 		for scope, i in ([]Ui_View_Scope{{web = true}, {web = true, profile = "compact"}, {hub = true}}) {
 			for selector in UI_VIEW_SELECTORS {
-				text, _ := ui_view_json(&state, selector, scope)
-				if active && scope.web && selector == "status" {
-					// Only this marker is public, not the workspace path, title or session.
-					testing.expect_value(t, json_path(text, "workspace_at_mac"), "true")
-					testing.expect_value(t, json_path(text, "session_project"), "0")
-					text, _ = strings.replace_all(text, `,"workspace_at_mac":true`, "", context.temp_allocator)
-				}
+				text, _ := ui_view_json(&state, selector, scope, &cp)
 				out[fmt.tprintf("%d:%s", i, selector)] = text
 			}
 			when TEST_HOOKS {
@@ -574,21 +574,43 @@ workspace_projection_identity :: proc(t: ^testing.T) {
 	s := Open_Session{id = 42, agent = .Files, cwd = "/sketch", active_tab = 44}
 	append(&s.tabs, Tab{id = 44, title = "draft", unseen = true, kind = Editor_Tab{path = "/sketch/draft"}})
 	for active in ([]bool{false, true}) {
-		// Inactive: an unrelated local tab. Active: the same parked Mac
-		// workspace before and after opening its first file.
-		if active {
-			remember_workspace(s.cwd)
-			state.files.standalone = true
-		}
 		viewport_test_device("phone")
-		state.focus_widget = "palette"
-		before := snapshot(t, active)
+		state.focus_widget = "shortcuts" // includes the palette's commands, not file previews
+		testing.expect(t, len(viewport_mac().files.recent_folders) == 0 && !viewport_mac().files.standalone)
+		before := snapshot()
 		testing.expect(t, "webo:43" in before && "webst:43" in before && strings.contains(before["0:actions"], `"session":43`))
 		for key in ([]string{"bridge:0:0", "bridge:1:0", "attention:false:0", "attention:true:0"}) do testing.expect_value(t, before[key], "43")
+		if active {
+			// Transform only the clean baseline, and require each allowed
+			// difference. Hub has neither the Mac marker nor explorer fields.
+			allow :: proc(t: ^testing.T, expected: ^map[string]string, key, old, replacement: string) {
+				testing.expectf(t, strings.count(expected^[key], old) == 1, "%s baseline missing %s", key, old)
+				adjusted, _ := strings.replace_all(expected^[key], old, replacement, context.temp_allocator)
+				expected^[key] = adjusted
+			}
+			for i in 0 ..< 3 {
+				web := i != 2
+				allow(t, &before, fmt.tprintf("%d:status", i), `,"session_project":1`, web ? `,"session_project":0,"workspace_at_mac":true` : `,"session_project":0`)
+				allow(t, &before, fmt.tprintf("%d:tabs", i), `,"project_sessions":1,"project_jobs":0,"project_tools":0`, "")
+				if web {
+					allow(t, &before, fmt.tprintf("%d:files", i), `,"branch":"main"`, "")
+					allow(t, &before, fmt.tprintf("%d:files", i), fmt.tprintf(`,"root":%q`, ui_web_root_id(root)), "")
+				}
+			}
+			remember_workspace(s.cwd)
+			// Before the first document, the phone would otherwise fall back
+			// to the selected project's counts, branch and explorer handle.
+			viewport_mac_files().standalone = true
+			parked := snapshot()
+			testing.expect_value(t, len(parked), len(before))
+			for key, text in parked do testing.expectf(t, key in before && before[key] == text, "parked workspace changed %s", key)
+			viewport_mac_files().standalone = false
+		}
 		append(&state.open_sessions, s)
-		if active do state.current_session = s.id
-		else do state.shown_before = s.id
-		after := snapshot(t, active)
+		if active {
+			state.current_session = s.id
+		} else do state.shown_before = s.id
+		after := snapshot()
 		testing.expect_value(t, len(after), len(before))
 		for key, text in after do testing.expectf(t, key in before && before[key] == text, "local Files (active=%v) changed %s", active, key)
 		pop(&state.open_sessions)

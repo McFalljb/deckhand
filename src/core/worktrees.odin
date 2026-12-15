@@ -728,7 +728,9 @@ worktrees_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Re
 		}
 		if !os.is_dir(p) do return fail("no such folder"), false
 		if err := wt_sibling_err(base, p, listed = caller.kind != .Internal); err != "" do return fail(err), false // the read rule's (fs_read.odin), for every caller
-		return {ok = true}, files_checkout_set(base, p)
+		changed = files_checkout_set(base, p)
+		if changed do if project := project_by_cwd(base); project != nil do workspace_reconcile(project)
+		return {ok = true}, changed
 	case Worktree_Session:
 		// commands.odin starts it (open_new_session); the checks are here
 		return fail("unknown command"), false

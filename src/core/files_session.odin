@@ -51,10 +51,16 @@ file_owner :: proc(s: ^Open_Session, path: string) -> (^Open_Session, ^Project) 
 	return nil, file_project(path)
 }
 
-workspace_owner :: proc(real: string) -> (^Open_Session, ^Project) {
-	s, p := file_owner(cur(), real) // cur excludes sessions on other machines
+workspace_owner :: proc(real: string, kind: Path_Kind) -> (^Open_Session, ^Project) {
+	cs := cur() // excludes sessions on other machines
+	s, p := file_owner(cs, real)
 	if s != nil || p != nil do return s, p
-	if hs := home_session(); hs != nil && session_holds_file(hs, real) do return hs, nil
+	if hs := home_session(); hs != nil {
+		if session_holds_file(hs, real) do return hs, nil
+	} else if kind == .File && cs != nil && home_holds_file(real) {
+		// No Atlas session to show. Keep the legacy Open_File target.
+		return cs, nil
+	}
 	return nil, nil
 }
 
@@ -73,10 +79,26 @@ workspace_path :: proc(real: string, kind: Path_Kind) -> (root, why: string) {
 // Command/test invariant, never run during a projection (file_project resolves paths).
 files_workspace_check :: proc() {
 	f := viewport_mac_files()
+	assert(!quiet_home_focus)
 	assert(!f.standalone || len(f.recent_folders) > 0)
 	for root in f.recent_folders do assert(file_project(root) == nil)
 	for root in f.missing_folders do assert(list_index(f.recent_folders[:], root) >= 0 && file_project(root) == nil)
 	for &s in state.open_sessions do if files_ad_hoc(&s) do assert(file_project(s.cwd) == nil)
+}
+
+// A project may take ownership by registration, checkout selection or
+// reappearing on disk. The checkout is shared; local history belongs to the Mac.
+workspace_reconcile :: proc(p: ^Project) {
+	mac := viewport_mac_files()
+	root := fs_real(p.cwd)
+	checkout := files_root_for(root)
+	owns :: proc(path, root, checkout: string) -> bool {
+		real := fs_real(path)
+		return within(real, root) || within(real, checkout)
+	}
+	if mac.standalone && owns(mac.recent_folders[0], root, checkout) do mac.standalone = false
+	#reverse for path in mac.recent_folders do if owns(path, root, checkout) do forget_workspace(path)
+	for &s in state.open_sessions do if files_ad_hoc(&s) && owns(s.cwd, root, checkout) do s.project_id = p.id
 }
 
 forget_workspace :: proc(root: string) {
@@ -95,6 +117,19 @@ remember_workspace :: proc(root: string, missing := false) {
 	assert(len(recent) <= RECENT_FOLDERS_MAX && recent[0] == root)
 }
 
+// Only the focus call is quiet. A late file reply carries its own bit;
+// an explicit Open Atlas while it is pending can still start pi.
+@(private)
+quiet_home_focus: bool
+
+@(private)
+focus_file_session :: proc(id: u64, caller: Caller, quiet_home: bool) -> bool {
+	old := quiet_home_focus
+	quiet_home_focus = quiet_home
+	defer quiet_home_focus = old
+	return focus_session(id, caller)
+}
+
 open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (Result, bool) {
 	real, kind, why := workspace_resolve(c.path)
 	if why != "" do return fail(why), false
@@ -103,8 +138,9 @@ open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (R
 	if kind != .Missing {
 		if settings_credential(c.path) do return fail(CREDENTIAL_REFUSED), false
 		if kind == .File && !tab_host_up() do return no_window(), false
-		s, p = workspace_owner(real)
+		s, p = workspace_owner(real, kind)
 	}
+	quiet_home := s != nil && s.home
 	if s == nil && p == nil {
 		root, err := workspace_path(real, kind)
 		if err != "" do return fail(err), false
@@ -114,8 +150,9 @@ open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (R
 		files := files_session_of(0, root)
 		focus_session(files != nil ? files.id : 0, caller)
 		mac.standalone = files == nil
-	} else if s != nil && s.home && s.id != state.current_session {
-		if r := run_command(Set_Home{open = true}, caller); !r.ok do return r, false
+	} else if quiet_home && s.id != state.current_session {
+		// If focus is refused, Open_File below still uses the current session.
+		quiet_home = focus_file_session(s.id, caller, true)
 	} else if s != nil && s.project_id != 0 && s.project_id != state.selected_project {
 		if project := find_project(s.project_id); project != nil do select_project(project^)
 	} else if p != nil {
@@ -129,7 +166,7 @@ open_workspace :: proc(c: Open_Workspace, caller: Caller, request_id: u64) -> (R
 	state.focus_widget = ""
 	files_apply(Set_Left_Tab{tab = .Files, keep_layout = true}, caller)
 	if kind == .File {
-		r, _ := tab_host_apply(Open_File{path = real}, caller, request_id)
+		r, _ := tab_host_apply(Open_File{path = real}, caller, request_id, quiet_home = quiet_home)
 		return r, true
 	}
 	return {ok = true}, true
@@ -192,16 +229,20 @@ FILES_TABS_MAX :: 64
 session_holds_file :: proc(s: ^Open_Session, p: string) -> bool {
 	rp := fs_real(p)
 	if s.cwd != "" && within(rp, fs_real(s.cwd)) do return true // no folder: none of it
-	if s.home {
-		if ad := home_atlas_dir(); ad != "" && within(rp, fs_real(ad)) do return true
-		if hf := home_files_dir(); hf != "" && within(rp, fs_real(hf)) do return true
-		if fa := folder_of(.Atlas); fa != "" && within(rp, fs_real(fa)) do return true
-		if nr := notes_root(); nr != "" && within(rp, fs_real(nr)) do return true
-	}
+	if s.home && home_holds_file(rp) do return true
 	if proj := find_project(s.project_id); proj != nil && proj.machine == 0 {
 		root := fs_real(proj.cwd)
 		if within(rp, root) || within(rp, files_root_for(root)) do return true
 	}
+	return false
+}
+
+@(private = "file")
+home_holds_file :: proc(rp: string) -> bool {
+	if ad := home_atlas_dir(); ad != "" && within(rp, fs_real(ad)) do return true
+	if hf := home_files_dir(); hf != "" && within(rp, fs_real(hf)) do return true
+	if fa := folder_of(.Atlas); fa != "" && within(rp, fs_real(fa)) do return true
+	if nr := notes_root(); nr != "" && within(rp, fs_real(nr)) do return true
 	return false
 }
 

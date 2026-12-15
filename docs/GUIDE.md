@@ -2256,7 +2256,9 @@ project when no session is open. Use **Session** to go back.
   adds dropped folders as projects, terminals paste paths, and Explorer folders offer Copy.
 - `open_workspace` keeps a file or folder in the current session if it belongs there,
   including in a worktree. Otherwise the closest registered project wins, then Atlas for
-  its own files and notes. Elsewhere, opening a folder (or a file's containing folder)
+  its own files and notes. Opening an Atlas file or note shows Home without starting
+  Atlas’s pi. If Home isn’t available, the file opens in the current local session.
+  Elsewhere, opening a folder (or a file's containing folder)
   doesn't add a project or start an agent. **Recent folders** remembers the last 12 such
   folders. A **Missing** entry stays in the list after a restart. Reconnect the volume,
   then open the folder again.

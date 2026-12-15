@@ -233,3 +233,53 @@ tab_host_open_file_background_home_fallback :: proc(t: ^testing.T) {
 	r2 := run_command(Open_File{path = path, background = true}, {kind = .UI})
 	testing.expectf(t, r2.ok && r2.created_id == r.created_id && state.home == home, "%v", r2)
 }
+
+// Notes open in an existing Home even if pi is unavailable. Both the initial
+// focus and a late tab-host answer must leave its lazy pi alone.
+@(test)
+workspace_home_without_start :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	tk_env(t, "SHELL", "/bin/sh")
+	tk_env(t, "DECKHAND_CMD", "true") // explicit Set_Home uses a stand-in, never real pi
+	tk_home_keep(t)
+	probe := harness_installed_probe[.Pi]
+	defer harness_installed_probe[.Pi] = probe
+	me := Caller{kind = .UI}
+	for late in ([]bool{false, true}) {
+		a, b, _, _, _, _, _, pi, _ := fh_begin()
+		defer fh_done()
+		defer drop_term(pi)
+		home_root = fmt.tprintf("%s/data", fh_dir)
+		assert(os.make_directory_all(home_root) == nil)
+		state.settings.folders[.Sessions] = fmt.tprintf("%s/sessions", fh_dir)
+		find_session(a).cwd = strings.clone("/other-project")
+		state.home = b
+		hs := home_session()
+		hs.cwd, hs.home, hs.restored = home_dir(), true, true
+		hs.tabs[0].status = .Not_Started
+		hs.tabs[1].status = .Not_Started
+		harness_installed_probe[.Pi] = proc() -> bool {return false}
+		testing.expect_value(t, run_command(Set_Home{open = true}, me).error, ATLAS_NEEDS_PI)
+		// The synchronous command has pi available. For a late answer,
+		// it becomes available only after the open is pending.
+		if !late do harness_installed_probe[.Pi] = nil
+		path := fmt.tprintf("%s/new.md", fh_dir)
+		fh.silent = late
+		r := run_command(Open_Workspace{path = path}, me, 42)
+		if !testing.expect(t, r.ok && r.pending == late, r.error) do continue
+		testing.expect(t, state.current_session == b && state.home_open && state.layout.left_tab == .Files)
+		testing.expect(t, hs.tabs[0].status == .Not_Started && hs.tabs[1].status == .Running)
+		harness_installed_probe[.Pi] = nil
+		if late {
+			fh.silent = false
+			fh_send(tab_host_msg_finished(fh.last_id, {ok = true, created_id = fh.last_tab}, true))
+			window_link_pump()
+		}
+		testing.expect(t, !quiet_home_focus && hs.active_tab == fh.last_tab && hs.tabs[0].status == .Not_Started && term_of(pi) == nil)
+		// An already-open file and a fresh focus while pi is available are quiet too.
+		testing.expect(t, run_command(Focus_Session{session = a}, me).ok)
+		testing.expect(t, run_command(Open_Workspace{path = path}, me).ok)
+		testing.expect(t, state.current_session == b && hs.tabs[0].status == .Not_Started && term_of(pi) == nil)
+		testing.expect(t, run_command(Set_Home{open = true}, me).ok && hs.tabs[0].status == .Running && term_of(pi) != nil)
+	}
+}

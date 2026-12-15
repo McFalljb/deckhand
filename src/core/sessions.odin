@@ -128,6 +128,7 @@ apply_scan :: proc(scan: ^Scan_Result) {
 	heap := context.allocator
 	context.allocator = virtual.arena_allocator(&scan.arena)
 	kept := make([dynamic]Project)
+	returned := make([dynamic]u64, context.temp_allocator)
 	// the Chats folder's store entry is Chats, not a project
 	chats: Project
 	if home_root != "" {
@@ -144,6 +145,7 @@ apply_scan :: proc(scan: ^Scan_Result) {
 		for o in state.projects {
 			if o.group != .Projects || o.machine != 0 || o.cwd != p.cwd do continue
 			p.id = o.id
+			if o.missing && !p.missing do append(&returned, p.id)
 			p.added = o.added
 			p.by_hand = o.by_hand
 			if o.name != "" do p.name = strings.clone(o.name)
@@ -167,7 +169,9 @@ apply_scan :: proc(scan: ^Scan_Result) {
 				for s in state.open_sessions do if s.project_id == o.id do open = true
 				if !open do continue
 			}
-			append(&kept, Project{id = o.id, cwd = strings.clone(o.cwd), label = strings.clone(o.label), name = strings.clone(o.name), added = o.added, by_hand = o.by_hand, claude = o.claude, missing = !os.exists(o.cwd), repo = is_repo_root(o.cwd)})
+			missing := !os.exists(o.cwd)
+			if o.missing && !missing do append(&returned, o.id)
+			append(&kept, Project{id = o.id, cwd = strings.clone(o.cwd), label = strings.clone(o.label), name = strings.clone(o.name), added = o.added, by_hand = o.by_hand, claude = o.claude, missing = missing, repo = is_repo_root(o.cwd)})
 		}
 	}
 	inject_at(&scan.projects, 0, ..kept[:])
@@ -186,6 +190,7 @@ apply_scan :: proc(scan: ^Scan_Result) {
 	}
 	current_scan = scan
 	context.allocator = heap
+	for id in returned do if p := find_project(id); p != nil do workspace_reconcile(p)
 	if p := find_project(state.selected_project); p == nil || p.group != .Projects {
 		state.selected_project = 0
 		for q in state.projects do if q.group == .Projects {

@@ -1446,7 +1446,7 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 	when TEST_HOOKS && ODIN_TEST {
 		if after_command_check != nil do after_command_check(cmd) // check the derived state, also after refusals
 		#partial switch _ in cmd {
-		case Open_Workspace, Add_Project, Set_Home, Set_Left_Tab, Focus_Session, Show_No_Session: files_workspace_check()
+		case Open_Workspace, Add_Project, Files_Set_Root, Rescan_Done, Set_Home, Set_Left_Tab, Focus_Session, Show_No_Session: files_workspace_check()
 		}
 	}
 	if !command_sends_no_event(cmd, changed) do emit_event(Command_Event{request_id = request_id, caller = caller, version = state.version, changed = changed, command = cmd, result = r, confirmation = confirmation_consumed})
@@ -1737,12 +1737,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			inject_at(&state.projects, 0, Project{id = new_id(), cwd = cwd, label = short_label(cwd), added = time.now(), missing = !os.exists(cwd), repo = is_repo_root(cwd)}) // label may be cwd itself
 			p = &state.projects[0]
 		}
-		// Registration changes ownership regardless of how the project was added.
-		root := fs_real(p.cwd)
-		mac := viewport_mac_files()
-		if mac.standalone && within(fs_real(mac.recent_folders[0]), root) do mac.standalone = false
-		#reverse for path in mac.recent_folders do if within(fs_real(path), root) do forget_workspace(path)
-		for &s in state.open_sessions do if files_ad_hoc(&s) && within(fs_real(s.cwd), root) do s.project_id = p.id
+		workspace_reconcile(p)
 		p.by_hand = true // a top-level row (project_tidy.odin)
 		list_remove(&state.sidebar.hidden_projects, p.cwd) // adding it again shows it
 		if i := forgotten_index(p.cwd); i >= 0 { 	// and lists it while its folder is missing (project_tidy.odin)
@@ -3843,7 +3838,7 @@ start_restored_tabs :: proc(s: ^Open_Session, claude := false, allow_home_pi := 
 		if tab.status != .Not_Started do continue
 		if tab_held_away(&tab) != 0 do continue // it runs on in the session holder (holder_client.odin)
 		if _, is_pi := tab.kind.(Pi_Tab); is_pi && s.home {
-			if !allow_home_pi || reload_step_is(&tab, true) || restart_waiting(tab.id) || !(agent_running() || pi_installed()) do continue
+			if quiet_home_focus || !allow_home_pi || reload_step_is(&tab, true) || restart_waiting(tab.id) || !(agent_running() || pi_installed()) do continue
 		}
 		window_state_changed() // statuses change here, also from ticks (hot reload) that say nothing
 		if _, is_cl := tab.kind.(Claude_Tab); is_cl && !claude do continue // an agent's: never (§3)

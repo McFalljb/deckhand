@@ -1616,3 +1616,35 @@ viewport_explorer_submit :: proc(t: ^testing.T) {
 	view, _ = ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
 	testing.expect(t, json_path(view, "filter_pending") != "true")
 }
+
+// serve_loop must wake immediately on deckhand-ui-host stdout (and writable stdin when wbuf is queued)
+// instead of waiting for the 50–500 ms core timer; ui_package_dir_stamp must move on file edits.
+@(test)
+ui_supervisor_poll_fds_and_package_stamp :: proc(t: ^testing.T) {
+	saved := ui_sup
+	defer ui_sup = saved
+	ui_sup = {stdin_fd = -1, stdout_fd = -1, keepalive_fd = -1}
+	defer delete(ui_sup.wbuf)
+	pfds: [4]posix.pollfd
+	testing.expect_value(t, ui_supervisor_poll_fds(pfds[:]), 0)
+	ui_sup.pid = 4242
+	ui_sup.stdout_fd = 17
+	ui_sup.stdin_fd = 18
+	testing.expect_value(t, ui_supervisor_poll_fds(pfds[:]), 1)
+	testing.expect_value(t, pfds[0].fd, posix.FD(17))
+	testing.expect_value(t, pfds[0].events, posix.Poll_Event{.IN})
+	append(&ui_sup.wbuf, u8('x'))
+	testing.expect_value(t, ui_supervisor_poll_fds(pfds[:]), 2)
+	testing.expect_value(t, pfds[1].fd, posix.FD(18))
+	testing.expect_value(t, pfds[1].events, posix.Poll_Event{.OUT})
+
+	dir := tk_dir(t, "pkg-stamp")
+	f := fmt.tprintf("%s/root.lua", dir)
+	testing.expect(t, tk_write(f, "return 1"))
+	s1 := ui_package_dir_stamp(dir, "")
+	s2 := ui_package_dir_stamp(dir, "")
+	testing.expect_value(t, s1, s2)
+	testing.expect(t, tk_write(f, "return 123456"))
+	s3 := ui_package_dir_stamp(dir, "")
+	testing.expect(t, s3 != s1, "stamp moves when a package file changes")
+}

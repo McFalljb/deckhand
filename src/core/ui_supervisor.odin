@@ -142,6 +142,31 @@ ui_sup := Ui_Supervisor {
 
 ui_supervisor_running :: proc() -> bool {return ui_sup.pid > 0}
 
+// File descriptors for serve_loop's poll(2): wake immediately when deckhand-ui-host
+// has output to relay (or when queued writes can drain), instead of waiting for the
+// 50–500 ms core timer.
+ui_supervisor_poll_fds :: proc(out: []posix.pollfd) -> (n: int) {
+	if !ui_supervisor_running() do return 0
+	if ui_sup.stdout_fd >= 0 && n < len(out) {
+		out[n] = {fd = ui_sup.stdout_fd, events = {.IN}}
+		n += 1
+	}
+	if ui_sup.stdin_fd >= 0 && len(ui_sup.wbuf) > 0 && n < len(out) {
+		out[n] = {fd = ui_sup.stdin_fd, events = {.OUT}}
+		n += 1
+	}
+	return
+}
+
+// Fast-path flush after window_link_io() handled a browser command: push any new
+// view.delta to deckhand-ui-host immediately before serve_loop sleeps in poll(2).
+ui_supervisor_after_link_io :: proc() {
+	if !ui_supervisor_running() do return
+	if len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live do ui_supervisor_views()
+	ui_supervisor_flush()
+	ui_supervisor_read()
+}
+
 // The link's client id ("w<serial>": a new link is a new client).
 ui_supervisor_client_id :: proc() -> string {return fmt.tprintf("w%d", window_link_serial())}
 
@@ -287,10 +312,10 @@ ui_supervisor_package_moved :: proc(now := time.Tick{}) -> bool {
 	return key != ui_sup.cfg_hash
 }
 
-// What the package is built from, by stat only: each bundled and user .lua file's name, size and
-// change time (no link followed), winners.json's, and each mod's approval state (approved hash,
-// runs, drift) with its folder's files' stats. Moves whenever ui_supervisor_config could.
-ui_supervisor_stamp :: proc() -> u64 {
+// Stat-only stamp of the bundled ui/ folder and <data_dir>/ui/{overrides,components,winners.json}:
+// each entry's name, mode, size, mtime and inode (lstat, no file reads or hashing).
+// Shared by ui_supervisor_stamp and the window bridge's ui_bridge_watch.
+ui_package_dir_stamp :: proc(root, data: string) -> u64 {
 	h := u64(0xcbf29ce484222325)
 	mix :: proc(h: ^u64, s: string) {
 		for i in 0 ..< len(s) do h^ = (h^ ~ u64(s[i])) * 0x100000001b3
@@ -305,8 +330,6 @@ ui_supervisor_stamp :: proc() -> u64 {
 		mix(h, fmt.tprintf("%v:%v:%v:%v:%v", st.st_mode, i64(st.st_size), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), u64(st.st_ino)))
 		return posix.S_ISDIR(st.st_mode) // lstat: a link is never a folder here
 	}
-	// a mod's folder is walked from depth 0: its ui/ is 1, so the deepest folder mod_ui_walk reads
-	// (MOD_UI_DEPTH_MAX below ui/) is listed at MOD_UI_DEPTH_MAX + 1
 	walk :: proc(h: ^u64, dir: string, depth: int) {
 		if depth > MOD_UI_DEPTH_MAX + 1 do return
 		fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
@@ -334,8 +357,6 @@ ui_supervisor_stamp :: proc() -> u64 {
 			if stat_mix(h, child) do walk(h, child, depth + 1)
 		}
 	}
-	root := ui_host_ui_dir_find()
-	data := ui_sup.data_override != "" ? ui_sup.data_override : home_root
 	mix(&h, root)
 	mix(&h, data)
 	if root != "" do walk(&h, root, 0)
@@ -346,6 +367,56 @@ ui_supervisor_stamp :: proc() -> u64 {
 			walk(&h, fmt.tprintf("%s/ui/%s", d, sub), 1)
 		}
 		stat_mix(&h, fmt.tprintf("%s/ui/winners.json", d))
+	}
+	return h
+}
+
+// What the package is built from, by stat only: each bundled and user .lua file's name, size and
+// change time (no link followed), winners.json's, and each mod's approval state (approved hash,
+// runs, drift) with its folder's files' stats. Moves whenever ui_supervisor_config could.
+ui_supervisor_stamp :: proc() -> u64 {
+	root := ui_host_ui_dir_find()
+	data := ui_sup.data_override != "" ? ui_sup.data_override : home_root
+	h := ui_package_dir_stamp(root, data)
+	mix :: proc(h: ^u64, s: string) {
+		for i in 0 ..< len(s) do h^ = (h^ ~ u64(s[i])) * 0x100000001b3
+		h^ = (h^ ~ 0xff) * 0x100000001b3
+	}
+	stat_mix :: proc(h: ^u64, path: string) -> (dir: bool) {
+		st: posix.stat_t
+		if posix.lstat(strings.clone_to_cstring(path, context.temp_allocator), &st) != .OK {
+			mix(h, "-")
+			return false
+		}
+		mix(h, fmt.tprintf("%v:%v:%v:%v:%v", st.st_mode, i64(st.st_size), i64(st.st_mtim.tv_sec), i64(st.st_mtim.tv_nsec), u64(st.st_ino)))
+		return posix.S_ISDIR(st.st_mode)
+	}
+	walk :: proc(h: ^u64, dir: string, depth: int) {
+		if depth > MOD_UI_DEPTH_MAX + 1 do return
+		fd := posix.open(strings.clone_to_cstring(dir, context.temp_allocator), {.DIRECTORY, .NOFOLLOW, .CLOEXEC})
+		if fd < 0 {
+			mix(h, "-")
+			return
+		}
+		d := posix.fdopendir(fd)
+		if d == nil {
+			posix.close(fd)
+			return
+		}
+		defer posix.closedir(d)
+		names := make([dynamic]string, context.temp_allocator)
+		for {
+			e := posix.readdir(d)
+			if e == nil do break
+			name := strings.clone(string(cstring(raw_data(e.d_name[:]))), context.temp_allocator)
+			if name != "." && name != ".." do append(&names, name)
+		}
+		slice.sort(names[:])
+		for name in names {
+			child := fmt.tprintf("%s/%s", dir, name)
+			mix(h, name)
+			if stat_mix(h, child) do walk(h, child, depth + 1)
+		}
 	}
 	if mod_host.init {
 		ids := make([dynamic]string, context.temp_allocator)
@@ -1023,6 +1094,7 @@ ui_supervisor_effect :: proc(msg: string) {
 // The host's lines: a client's message to its link (the subscribed browser's only).
 @(private)
 ui_supervisor_read :: proc() {
+	ran_effect := false
 	for ui_sup.stdout_fd >= 0 {
 		chunk: [65536]u8
 		n := posix.read(ui_sup.stdout_fd, raw_data(chunk[:]), len(chunk))
@@ -1049,6 +1121,7 @@ ui_supervisor_read :: proc() {
 				// starting another host on the same fd before the command returns.
 				starts := ui_sup.starts
 				ui_supervisor_effect(msg)
+				ran_effect = true
 				if starts != ui_sup.starts || start > len(ui_sup.rbuf) do return
 				continue
 			}
@@ -1079,6 +1152,10 @@ ui_supervisor_read :: proc() {
 			ui_supervisor_stop("too_large")
 			return
 		}
+	}
+	if ran_effect && ui_supervisor_running() && len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live {
+		ui_supervisor_views()
+		ui_supervisor_flush()
 	}
 }
 

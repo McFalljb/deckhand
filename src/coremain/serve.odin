@@ -270,7 +270,7 @@ serve_platform :: proc() -> bool {
 
 @(private = "file")
 serve_loop :: proc() {
-	pfd: [2 + 32]posix.pollfd // the wake pipe, the window's socket, the machines' links (machines_poll_fds)
+	pfd: [4 + 32]posix.pollfd // wake pipe, window link, ui-host pipes, machines' links (machines_poll_fds)
 	for !loop.quit {
 		// how long to sleep: until the timer, or not at all while the last tick left output to parse
 		timeout := -1
@@ -283,6 +283,7 @@ serve_loop :: proc() {
 			n = 2
 		}
 		n += core.machines_poll_fds(pfd[n:])
+		n += core.ui_supervisor_poll_fds(pfd[n:])
 		if at, ok := core.term_stream_retry_at(); ok { // a window's snapshot backs off: try it when due
 			ms := max(0, int(time.duration_milliseconds(time.tick_diff(time.tick_now(), at))) + 1)
 			timeout = timeout < 0 ? ms : min(timeout, ms)
@@ -307,6 +308,8 @@ serve_loop :: proc() {
 		core.reload_tick() // hot reload: pi's (its RELOAD_POLL stamps: the window's watcher is not ours)
 		core.claude_reload_tick() // and Claude Code's
 		core.fs_model_tick() // its file models' scans: git status, worktrees, the Changes tabs (fs_model.odin)
+		core.window_link_io()
+		core.ui_supervisor_after_link_io()
 		core.window_link_io()
 		loop_again = core.output_backlog() && terms_bytes_in() != before
 		if core.core_idle_due(&loop.idle_since, core.core_idle_facts(), time.tick_now()) {

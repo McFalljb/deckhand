@@ -828,15 +828,6 @@ ui_bridge_command :: proc(action_id, args, value: string, ev: uiir.Event_Kind, r
 	return core.parse_command(string(text), context.temp_allocator)
 }
 
-// May a user provider (the user's own files) have this command run as the user (its dispatch
-// effect)? Only what anyone may send, that asks no confirmation and is not long running.
-ui_bridge_untrusted_may :: proc(action_id: string) -> bool {
-	spec := core.command_spec(action_id)
-	if spec == nil || spec.who != .Anyone || spec.long_running do return false
-	_, asks := spec.confirm.?
-	return !asks
-}
-
 // May mod mod_id raise mod.action{mod_id, action_id} from the window? Only while it runs approved
 // (its caps as of the last package read), with a well-formed action id (core.mod_id_ok). The
 // window never runs the command an id may name: the mod host acts on the event under the mod's
@@ -1103,7 +1094,7 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 			ui_bridge_run(b, core.Mod_Action{mod_id = provider, action_id = string(id)})
 			continue
 		}
-		if trust != .Bundled && (trust != .User || !ui_bridge_untrusted_may(string(id))) {
+		if trust != .Bundled && (trust != .User || !core.ui_bridge_untrusted_may(string(id))) {
 			b.counters.effects_refused += 1
 			ui_bridge_refuse(b, provider, fmt.tprintf("%s may not run %s from the window (it needs the user or a confirmation)", provider, id))
 			continue

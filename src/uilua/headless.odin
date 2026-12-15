@@ -9,7 +9,7 @@ package uilua
 //   {"type":"view.delta","rev":N,"views":{"<selector>":<json>|null,…}}
 //   {"type":"config.theme","look":"deckhand.warm","light":true}       the user's look changed
 //   {"type":"ui.subscribe","client":"c","root":"deckhand.root","profile":"desktop"|"compact","have":G,"api":1}
-//   {"type":"ui.event","client":"c","gen":G,"node":"0x…","event":"press","args":{…}}
+//   {"type":"ui.event","client":"c","ticket":N,"gen":G,"node":"0x…","event":"press","args":{…}}
 //   {"type":"ui.ack","client":"c","gen":G}
 //   {"type":"ui.unsubscribe","client":"c"}
 // Out, per client: ui.full (on subscribe, or when a patch cannot say it), ui.patch (base = the
@@ -17,7 +17,9 @@ package uilua
 // (past that the client waits, then gets a ui.full of where things are). A ui.full over
 // FULL_MAX (the core's line limit) is a ui.reset{why:"too_large"} instead, and the client is
 // dropped until it subscribes again. A ui.event names the generation it was made on (gen):
-// host_event refuses a stale one.
+// host_event refuses a stale one. A core-issued ticket gets one private ui.effect batch (even
+// when empty), before any resulting tree update. Its identity is the committed node's, never
+// a field in an event or in Lua's effect data.
 //
 // The window's local VM drives the same Host directly (host_set_view, host_update) and makes
 // its patches with profile_patch: equal inputs, equal bytes (the parity test).
@@ -106,13 +108,28 @@ headless_publish :: proc(hs: ^Headless) {
 		emit(hs, c.id, msg)
 		c.sent, c.waiting = pr.gen, false
 	}
-	for e in hs.host.effects {
-		b := strings.builder_make(context.temp_allocator)
-		strings.write_string(&b, `{"v":1,"type":"ui.effect","kind":`)
+	headless_effects_emit(hs) // not from an event: no ticket, never runnable
+}
+
+@(private)
+headless_effects_emit :: proc(hs: ^Headless, ticket: json.Integer = 0, client := "", provider := "", trust := "") {
+	if len(hs.host.effects) == 0 && ticket == 0 do return
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"v":1,"type":"ui.effect","ticket":%d,"client":`, ticket)
+	json_str(&b, client)
+	strings.write_string(&b, `,"provider":`)
+	json_str(&b, provider)
+	strings.write_string(&b, `,"trust":`)
+	json_str(&b, trust)
+	strings.write_string(&b, `,"effects":[`)
+	for e, i in hs.host.effects {
+		if i > 0 do strings.write_byte(&b, ',')
+		strings.write_string(&b, `{"kind":`)
 		json_str(&b, e.kind)
-		fmt.sbprintf(&b, `,"data":%s}`, e.json)
-		emit(hs, "*", strings.to_string(b))
+		fmt.sbprintf(&b, `,"data":%s}}`, e.json)
 	}
+	strings.write_string(&b, "]}")
+	emit(hs, "*", strings.to_string(b))
 	host_effects_clear(&hs.host)
 }
 
@@ -205,7 +222,17 @@ headless_handle :: proc(hs: ^Headless, line: string) -> bool {
 		if a, has := o["args"]; has {
 			if text, merr := json.marshal(a, {}, context.temp_allocator); merr == nil do args = string(text)
 		}
-		host_event(h, hs.clients[i].profile, uiir.Node_Id(id), string(event), args, u64(gen))
+		headless_effects_emit(hs) // nothing pending may inherit this press
+		profile := hs.clients[i].profile
+		ticket := o["ticket"].(json.Integer) or_else 0
+		if accepted, _ := host_event(h, profile, uiir.Node_Id(id), string(event), args, u64(gen)); accepted {
+			tree := &h.profiles[profile].tree
+			provider := tree.providers[tree.nodes[node_index(tree, uiir.Node_Id(id))].provider]
+			headless_effects_emit(hs, ticket, string(client), uiir.str_get(tree, provider.id), uiir.TRUST_NAMES[provider.trust])
+		} else {
+			// A failed handler may already have dispatched. Never run its partial effects.
+			headless_effects_emit(hs, ticket, string(client))
+		}
 		host_update(h)
 	case:
 		return false

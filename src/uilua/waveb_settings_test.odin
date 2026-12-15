@@ -82,7 +82,9 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			host_update(&h)
 			approval := waveb_find(tr, "approvals/approve:7")
 			testing.expect(t, tr.nodes[approval].native == .Approval && waveb_find(tr, "approval/approvals") != 0, "native approval above the setup modal")
-		} else do testing.expect_value(t, waveb_find(tr, "expand:pi"), 0)
+		} else {
+			for key in ([]string{"expand:pi", "copy:pi", "refresh"}) do testing.expect_value(t, waveb_find(tr, key), 0)
+		}
 		h.view_rev += 1
 		assert(host_set_view(&h, "attention", `{}`))
 		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))

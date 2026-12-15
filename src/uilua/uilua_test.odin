@@ -965,9 +965,10 @@ events_check_gen_and_keep_preset_args :: proc(t: ^testing.T) {
 	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","node":"0x%x","event":"press"}}`, toggle))
 	testing.expect_value(t, len(headless_effects(&hs)), 0)
 	g2 := h.profiles[0].gen
-	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"press","args":{{"job":99}}}}`, g2, toggle))
+	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","ticket":17,"provider":"deckhand","trust":"bundled","gen":%d,"node":"0x%x","event":"press","args":{{"job":99}}}}`, g2, toggle))
 	eff := headless_effects(&hs)
 	testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], `"action":"resume","args":{"job":1}`), "the current action, its own args: %v", eff)
+	for want in ([]string{`"client":"c1"`, `"ticket":17`, `"provider":"user"`, `"trust":"user"`}) do testing.expectf(t, len(eff) == 1 && strings.contains(eff[0], want), "trusted event attribution %s: %v", want, eff)
 	// an unchanged node pressed on the previous generation still works (credit lag)
 	headless_handle(&hs, fmt.tprintf(`{{"type":"ui.event","client":"c1","gen":%d,"node":"0x%x","event":"press","args":{{"session":99}}}}`, g1, sess))
 	eff = headless_effects(&hs)

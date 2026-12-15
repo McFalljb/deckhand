@@ -1018,6 +1018,8 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 		if !pr.has_prev || pr.prev.generation != gen do return false, "a stale generation"
 		pi := node_index(&pr.prev, node)
 		if pi == 0 || pr.prev.nodes[pi].events[ek] == 0 do return false, "a stale generation"
+		old, cur := pr.prev.providers[pr.prev.nodes[pi].provider], t.providers[n.provider]
+		if old.trust != cur.trust || uiir.str_get(&pr.prev, old.id) != uiir.str_get(t, cur.id) do return false, "a stale generation: the provider changed"
 		pa := pr.prev.actions[pr.prev.nodes[pi].events[ek]]
 		if pa.kind != a.kind || uiir.str_get(&pr.prev, pa.id) != id || uiir.str_get(&pr.prev, pa.args_json) != args {
 			return false, "a stale generation: the node's action changed"

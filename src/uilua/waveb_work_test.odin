@@ -507,10 +507,19 @@ waveb_work_web :: proc(t: ^testing.T) {
 	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"session_project":1,"holder_lost":true}`))
 	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"changes","title":"Changes"}]}`))
-	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"files":[{"path":"a","status":"M","staged":true}]}}`))
+	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"files":[{"path":"a","status":"M","staged":true,"unstaged":true,"selected":true}]}}`))
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	host_activate(&h, PROFILE_COMPACT)
 	tr := &h.profiles[PROFILE_DESKTOP].tree
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tr := &h.profiles[p].tree
+		path := work_node(tr, "files", "path")
+		testing.expect(t, path != 0 && tr.nodes[path].events[.Press] == 0, "file names are read-only on web")
+		testing.expect_value(t, work_node(tr, "navigation", "open"), 0)
+		testing.expect(t, work_node(tr, "files", "stage") != 0)
+	}
+	testing.expect_value(t, work_event(t, &h, "changes", "staged"), "")
+	testing.expect(t, work_node(tr, "files", "unstage") != 0)
 	testing.expect(t, work_node(tr, "deckhand.work", "recover") == 0)
 	testing.expect_value(t, work_event(t, &h, "tab_row", "new"), "")
 	work_expect(t, work_event(t, &h, "new_menu", "new:pi"), `"action":"new_chat","args":{"project_id":1}`)
@@ -529,4 +538,13 @@ waveb_work_web :: proc(t: ^testing.T) {
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "form", "create")].flags)
 	work_event(t, &h, "form", "cancel")
 	testing.expect(t, work_node(tr, "deckhand.jobs", "form") == 0)
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"home_open":true}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, "atlas_health", "picker") != 0 && work_node(tr, "atlas_health", "inbox") == 0)
+	// Even a stale window snapshot must not expose the Mac's Files actions.
+	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7}`))
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","pages":2,"visible":[]}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, "explorer", "filter") != 0)
+	for key in ([]string{"refresh", "project_search", "pages"}) do testing.expect_value(t, work_node(tr, "explorer", key), 0)
 }

@@ -517,7 +517,7 @@ local function control(p, st, r)
 	elseif id == "subfolders" then return ui.button{key = "open_subfolders", label = st.folders and "Hide" or "Show folders", h = 29, bg = "pop", border = "line",
 		disabled = p.web or #p.folders == 0, on_press = ui.intent("folders")}
 	elseif ACTION_LABELS[id] and (r.action or "") ~= "" then
-		return ui.button{key = key, label = ACTION_LABELS[id], h = 29, bg = "pop", border = "line", disabled = locked, on_press = native(r.action, {setting = id}),
+		return ui.button{key = key, label = ACTION_LABELS[id], h = 29, bg = "pop", border = "line", disabled = p.web, on_press = native(r.action, {setting = id}),
 			id == "restart_all_claude" and ui.tooltip{key = "tip", "Restart every idle Claude tab now (each resumes its conversation; background work stops); busy ones once idle"} or false}
 	end
 end

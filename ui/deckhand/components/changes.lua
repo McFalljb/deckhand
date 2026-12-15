@@ -10,7 +10,7 @@ local function select_file(tab, f, staged)
 	return ui.intent("select", args)
 end
 
-local function file_row(tab, f, staged, confirming)
+local function file_row(tab, f, staged, confirming, web)
 	local args = {tab_id = tab, path = f.path, status = f.status}
 	local committed = f.scope == "committed"
 	local key = tab .. ":" .. f.status .. ":" .. f.path
@@ -19,7 +19,7 @@ local function file_row(tab, f, staged, confirming)
 		ui.row{key = "file", align = "center", gap = 6, wrap = true,
 			ui.badge{key = "status", f.status == "untracked" and "?" or f.status, tone = f.status == "D" and "error" or "accent"},
 			ui.button{key = "path", label = f.path, grow = 1, h = 26, clip = true, selected = f.selected, bg = f.selected and "sel" or nil,
-				on_press = select_file(tab, f, staged)},
+				disabled = web, on_press = not web and select_file(tab, f, staged) or nil},
 			ui.text{key = "delta", delta, tone = "secondary"},
 			not committed and (staged and ui.button{key = "unstage", label = "Unstage", h = 26, on_press = deck.act("changes_unstage", args)}
 				or ui.button{key = "stage", label = "Stage", h = 26, fg = "hi", on_press = deck.act("changes_stage", args),
@@ -73,11 +73,11 @@ return ui.component{
 				if f.unstaged then unstaged = unstaged + 1 end
 			end
 			if tab ~= 0 and (saved and st.group == "committed" or not saved and f[st.group]) then
-				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming)
+				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming, p.web)
 			end
 		end
 		local can_open = current and not current.diff_loading and not current.credential and not current.binary and current.status ~= "D"
-		local partial = current and current.staged and current.unstaged
+		local partial = not p.web and current and current.staged and current.unstaged
 		local pending = st.commit_tab and p.reply.seq <= st.seq
 		local replied = st.commit_tab == tab and not pending
 		local message = st.messages[tostring(tab)] or ""
@@ -101,7 +101,7 @@ return ui.component{
 			c.loading and ui.text{key = "loading", "Checking changes…", tone = "muted"} or false,
 			#rows > 0 and ui.scroll{key = "files", gap = 5, max_h = compact and 140 or 186, table.unpack(rows)}
 				or ui.text{key = "empty", tab == 0 and "Select a checkout" or "No files in this group", tone = "muted"},
-			current and ui.row{key = "navigation", gap = 6, align = "center",
+			not p.web and current and ui.row{key = "navigation", gap = 6, align = "center",
 				ui.button{key = "previous", shortcut = "k", label = "↑", desc = "Previous", h = 26, disabled = not previous, on_press = select_file(tab, previous)},
 				ui.button{key = "next", shortcut = "j", label = "↓", desc = "Next", h = 26, disabled = not following, on_press = select_file(tab, following)},
 				ui.text{key = "path", current.path, grow = 1, clip = true},

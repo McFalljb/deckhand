@@ -224,7 +224,11 @@ Some things are never Lua's, whatever the trust:
   component can draw a fake approval, spoof a tab's origin label, fake attention or hide recovery,
   and Lua never sees a confirmation's token.
 - An event carries its node's provenance; a core command runs as the user only through the core's
-  own authority checks, and a `mod` action runs as the mod.
+  own authority checks, and a `mod` action runs as the mod. On web and phone an intent's
+  `deck.actions.dispatch` runs through that browser's command link, including confirmations
+  and error toasts. User files can dispatch only `Anyone` commands that neither ask for
+  confirmation nor run long. A mod can raise only its own approved `mod.action`. Window
+  actions (`kind = "native"`) are refused: hide or disable them when `v.client.platform == "web"`.
 - A user or mod file cannot claim the bundled provider (its files are refused), and a provider
   mixing user and mod files loads none of them.
 - `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can

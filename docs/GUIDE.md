@@ -4161,10 +4161,11 @@ A Deckhand core can serve Deckhand to a browser, on a desktop or a phone: the sa
 tabs and terminals as the window, on this machine and the machines it is linked to. It is off
 by default.
 
-**What a paired browser can do.** Everything you can do at the window except the settings marked
-*Only you, at this Mac* (and web access itself). That includes typing into shells and agents on
-this machine and on every machine it is linked to. Pair only browsers on devices you trust as
-yourself.
+**What a paired browser can do.** You can use the Bridge, command palette and project picker
+and type into shells and agents on this machine and every machine it is linked to. Commands
+that need confirmation still ask. Setup, settings marked *Only you, at this Mac*, web access
+itself, and window controls such as selecting a Changes diff or opening it in the Mac editor
+stay at the Mac. Pair only browsers on devices you trust as yourself.
 
 ### To turn it on and pair a browser
 

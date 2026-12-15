@@ -50,6 +50,7 @@ end
 -- Project Files: a nested tree (folders first, as the core lists them), or with a filter (the
 -- Explorer's, Project Find's) the matching files flat. Enter in the filter opens the first hit.
 local function project_files(p, st)
+	if p.web then return false end
 	local q = ((st.filter or "") .. " " .. (p.find or "")):match("^%s*(.-)%s*$")
 	local rows, first = {}, nil
 	visible = {}
@@ -119,7 +120,7 @@ end
 -- A paste goes into the selected folder, a selected file's parent, or the checkout root.
 -- Refuse known clashes here; rename_path checks the actual filesystem, including unlisted files.
 local function file_ops(p, st)
-	if p.root == "" then return false end
+	if p.web or p.root == "" then return false end
 	if drop then
 		local move = drop.internal and not p.paths[drop.to]
 		return ui.column{key = "drop", gap = 4, pad = 6, bg = "pop", border = "line", radius = "radius.md",
@@ -263,13 +264,13 @@ local function explorer(p, st, doc)
 		},
 		#rows > 0 and ui.scroll{key = "open_scroll", max_h = 160, ui.tree{key = "files", label = "Open files", gap = 2, table.unpack(rows)}} or ui.text{key = "empty", "No open files", tone = "muted"},
 		ui.separator{key = "open_line"},
-		p.root ~= "" and ui.button{key = "project_search", label = "Find in project  ⇧⌘F", icon = "search", fg = "hi",
+		not p.web and p.root ~= "" and ui.button{key = "project_search", label = "Find in project  ⇧⌘F", icon = "search", fg = "hi",
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
 		ui.field{key = "find", bg = "bg_field", value = st.find, placeholder = "Filter project paths", on_change = ui.intent("find"),
 			on_submit = (st.find ~= "" or p.find ~= "") and deck.act("set_files_filter", {text = st.find}) or nil},
 		ui.text{key = "project_title", "Project files", weight = "semibold", tone = "secondary"},
 		file_ops(p, st),
-		p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
+		not p.web and p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
 			ui.button{key = "prev_page", label = "Previous", disabled = p.page == 0,
 				on_press = {kind = "native", action = "explorer_page", args = {page = p.page - 1}}},
 			ui.text{key = "page", (p.page + 1) .. " / " .. p.pages, tone = "muted", w = "grow"},
@@ -296,7 +297,7 @@ local function outline(p)
 	end
 	return ui.column{key = "outline", w = 200, h = "grow", pad = 10, gap = 6, bg = "rail",
 		ui.text{key = "title", "Outline", weight = "semibold", fg = "muted"},
-		ui.button{key = "goto", h = 27, pad = {0, 8}, label = "Go to symbol…  ⇧⌘O", on_press = {kind = "native", action = "goto_symbol", args = {}}},
+		not p.web and ui.button{key = "goto", h = 27, pad = {0, 8}, label = "Go to symbol…  ⇧⌘O", on_press = {kind = "native", action = "goto_symbol", args = {}}} or false,
 		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", "No symbols", tone = "muted"},
 	}
 end

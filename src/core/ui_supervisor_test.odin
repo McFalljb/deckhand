@@ -7,13 +7,16 @@ package core
 // link's client is unsubscribed at the host; the user's look reaches a running host; the
 // bundled ui/ folder is never looked for outside the install or a repository build.
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
+import cw "../corewire"
 import jg "../jsonguard"
+import "../uiir"
 
 @(private = "file")
 uist_n: int
@@ -49,6 +52,7 @@ uist_free :: proc() {
 	for len(ui_sup.stopping) > 0 do ui_supervisor_reap()
 	for k in ui_sup.subscribers do delete(k)
 	for k in ui_sup.sent do delete(k)
+	delete(ui_sup.events)
 	delete(ui_sup.subscribers)
 	delete(ui_sup.sent)
 	delete(ui_sup.rbuf)
@@ -459,4 +463,124 @@ ui_supervisor_stamp_sees_the_deepest_mod_folder :: proc(t: ^testing.T) {
 	posix.write(fd, raw_data(string("return 2")), 8)
 	posix.close(fd)
 	testing.expect(t, ui_supervisor_stamp() != before, "a file rewritten in place in the deepest folder moves the stamp")
+}
+
+// The actual bundled Bridge, over both pipes: ui.intent("open") dispatches set_focus. A
+// second full is a barrier: all of the host's effects for the press have arrived by then.
+@(test)
+ui_supervisor_browser_intent :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	saved, old := ui_sup, state
+	defer ui_sup, state = saved, old
+	state = {}
+	end, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	window_link_for_test().web = true
+	defer uist_free()
+	if !uist_start(t, #directory + "/../../build/deckhand-ui-host") do return
+	defer ui_supervisor_stop()
+	sub := `{"type":"ui.subscribe","root":"deckhand.bridge","profile":"desktop"}`
+	phone := `{"type":"ui.subscribe","root":"deckhand.bridge","profile":"compact"}`
+	send :: proc(t: ^testing.T, end: cw.Mem_End, msg: string) {
+		testing.expect(t, cw.mem_send(end, cw.JSON_CHANNEL, .Data, transmute([]u8)msg) == .None)
+		window_link_pump()
+	}
+	read_full :: proc(t: ^testing.T, end: cw.Mem_End) -> string {
+		for i in 0 ..< 100 {
+			ui_supervisor_flush()
+			pfd := posix.pollfd{fd = ui_sup.stdout_fd, events = {.IN}}
+			if posix.poll(&pfd, 1, 30) > 0 do ui_supervisor_read()
+			for {
+				f, err := cw.mem_recv(end, context.temp_allocator)
+				if err != .None do break
+				if json_path(string(f.payload), "type") == "ui.full" do return string(f.payload)
+			}
+		}
+		testing.expect(t, false, "the host sent a full")
+		return ""
+	}
+	press :: proc(t: ^testing.T, end: cw.Mem_End, key: string) {
+		tree, err := uiir.decode_full(read_full(t, end), context.temp_allocator)
+		if !testing.expect(t, err == "", err) do return
+		for n in tree.nodes do if uiir.str_get(&tree, n.key) == key {
+			send(t, end, fmt.tprintf(`{{"type":"ui.event","client":"w999","provider":"other","trust":"mod","gen":%d,"node":"0x%x","event":"press"}}`, tree.generation, u64(n.id)))
+			return
+		}
+		testing.expectf(t, false, "missing %s", key)
+	}
+	send(t, end, sub)
+	press(t, end, "open:fleet")
+	send(t, end, phone)
+	press(t, end, "menu")
+	testing.expect_value(t, state.focus_widget, "fleet")
+	send(t, end, phone)
+	press(t, end, "open:bell")
+	send(t, end, phone)
+	read_full(t, end)
+	testing.expect_value(t, state.focus_widget, "notifications")
+	testing.expect_value(t, len(ui_sup.events), 0)
+	testing.expect_value(t, ui_sup.effects_refused, 0)
+}
+
+// Even a syntactically valid effect must match a live, unused event. The user's file may
+// filter its own browser but not request a confirmation, a native action or a user command.
+@(test)
+ui_supervisor_effect_authority :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	saved := ui_sup
+	defer ui_sup = saved
+	ui_sup = {}
+	defer uist_free()
+	defer web_filters_reset()
+	end, attached := core_attach_window(proc() {})
+	if !testing.expect(t, attached) do return
+	defer core_detach_window()
+	l := window_link_for_test()
+	l.web, l.web_device = true, strings.clone("phone")
+	client := ui_supervisor_client_id()
+	ui_sup.subscribers[strings.clone(client)] = true
+	tk_shell_session("/tmp")
+	defer {for len(state.pending_confirmations) > 0 do pending_confirmation_remove(0)}
+	line :: proc(client, provider, trust, data: string) -> string {
+		return fmt.tprintf(`{{"v":1,"type":"ui.effect","ticket":1,"client":"%s","provider":"%s","trust":"%s","effects":[{{"kind":"deck.actions.dispatch","data":%s}}]}}`, client, provider, trust, data)
+	}
+	filter :: `{"action":"set_filter","args":{"text":"mine","type":"setup_sheet"}}`
+	close :: `{"action":"close_session","args":{"session":10,"ask":true}}`
+	user := line(client, "user", "user", filter)
+	ui_supervisor_effect(user) // no event
+	testing.expect_value(t, ui_sup.effects_refused, 1)
+	for tc in ([]struct{provider: string, trust: uiir.Trust, msg: string}{
+		{"user", .User, line(client, "user", "user", close)},
+		{"user", .User, line(client, "user", "user", `{"action":"setup_sheet","args":{"open":true}}`)},
+		{"user", .User, line(client, "deckhand", "bundled", filter)},
+		{"user", .User, line(client, "user", "bundled", filter)},
+		{"user", .User, line("w999", "user", "user", filter)},
+		{"missing", .Mod, line(client, "missing", "mod", filter)},
+		{"deckhand", .Bundled, line(client, "deckhand", "bundled", `{"kind":"native","action":"set_filter","args":{"text":"mine"}}`)},
+		{"deckhand", .Bundled, line(client, "deckhand", "bundled", `{"action":"set_notify","args":{"on":true}}`)},
+	}) {
+		ui_sup.events[1] = {l.serial, strings.clone(tc.provider), tc.trust}
+		before := ui_sup.effects_refused
+		ui_supervisor_effect(tc.msg)
+		testing.expect_value(t, ui_sup.effects_refused, before + 1)
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		testing.expectf(t, err == .None && json_path(string(f.payload), "type") == "toast" && json_path(string(f.payload), "err") == "true", "error toast for %s", tc.msg)
+	}
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	testing.expect_value(t, web_filter_now().text, "")
+	ui_sup.events[1] = {l.serial, strings.clone("user"), .User}
+	ui_supervisor_effect(user)
+	testing.expect_value(t, web_filters[web_device_key("phone")].text, "mine")
+	testing.expect_value(t, state.sidebar.filter, "")
+	ui_sup.events[1] = {l.serial, strings.clone("deckhand"), .Bundled}
+	ask := line(client, "deckhand", "bundled", close)
+	ui_supervisor_effect(ask)
+	if testing.expect_value(t, len(state.pending_confirmations), 1) {
+		c := state.pending_confirmations[0].caller
+		testing.expect(t, c.kind == .UI && c.web && c.web_device == web_device_key("phone"), "parked for this browser")
+	}
+	before := ui_sup.effects_refused
+	ui_supervisor_effect(ask) // replay
+	testing.expect_value(t, ui_sup.effects_refused, before + 1)
 }

@@ -37,11 +37,13 @@ import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
 import "core:time"
 import jg "../jsonguard"
+import "../uiir"
 
 FEATURE_UI_TREE :: "ui_tree_v1"
 UI_HOST_IDLE_STOP :: 60 * time.Second
@@ -58,6 +60,12 @@ Ui_Stopping :: struct {
 	pid:    i32,
 	since:  time.Tick,
 	killed: bool,
+}
+
+Ui_Event_Origin :: struct {
+	serial:   u64,
+	provider: string, // owned: the node may leave the tree before the answer arrives
+	trust:    uiir.Trust,
 }
 
 Ui_Supervisor :: struct {
@@ -107,6 +115,10 @@ Ui_Supervisor :: struct {
 	resets:       int,
 	last_reset:   string, // the last ui.reset's why (a literal)
 	relayed:      int,
+	tree:         uiir.Tree, // the single live web link's last relayed tree
+	ticket:       json.Integer,
+	events:       map[json.Integer]Ui_Event_Origin,
+	effects_refused: int,
 }
 
 ui_sup := Ui_Supervisor {
@@ -133,14 +145,19 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 				return
 			}
 		}
-		if client not_in ui_sup.subscribers do ui_sup.subscribers[strings.clone(client)] = true
+		if client not_in ui_sup.subscribers {
+			ui_supervisor_clear_events()
+			ui_sup.subscribers[strings.clone(client)] = true
+		}
 	case "ui.unsubscribe":
 		if client in ui_sup.subscribers {
+			ui_supervisor_clear_events()
 			k, _ := delete_key(&ui_sup.subscribers, client)
 			delete(k)
 			if len(ui_sup.subscribers) == 0 do ui_sup.last_sub = time.tick_now()
 		}
 	case "ui.event", "ui.ack":
+		if client not_in ui_sup.subscribers do return
 	case:
 		return
 	}
@@ -149,8 +166,23 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 	m := make(json.Object, len(obj) + 1, context.temp_allocator)
 	for k, v in obj do m[k] = v
 	m["client"] = json.String(client)
+	origin: Ui_Event_Origin
+	if type == "ui.event" {
+		origin = ui_supervisor_origin(obj)
+		if origin.provider == "" || len(ui_sup.events) >= 256 {
+			ui_sup.effects_refused += 1
+			window_link_toast("This control is no longer available. Try again.", true)
+			return
+		}
+		ui_sup.ticket += 1
+		m["ticket"] = ui_sup.ticket
+	}
 	text, err := json.marshal(m, {}, context.temp_allocator)
 	if err != nil do return
+	if type == "ui.event" && ui_supervisor_running() {
+		origin.provider = strings.clone(origin.provider)
+		ui_sup.events[ui_sup.ticket] = origin
+	}
 	ui_supervisor_write(string(text)) // nothing, if that stopped it
 }
 
@@ -298,7 +330,10 @@ ui_supervisor_link_check :: proc() {
 	for k in ui_sup.subscribers do if k != current do append(&gone, k)
 	if len(gone) == 0 do return
 	for k in gone do delete_key(&ui_sup.subscribers, k)
-	if len(ui_sup.subscribers) == 0 do ui_sup.last_sub = time.tick_now()
+	if len(ui_sup.subscribers) == 0 {
+		ui_supervisor_clear_events()
+		ui_sup.last_sub = time.tick_now()
+	}
 	for k in gone {
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, `{"type":"ui.unsubscribe","client":`)
@@ -522,6 +557,109 @@ ui_supervisor_flush :: proc() {
 	}
 }
 
+// May a user provider (the user's own files) have this command run as the user (its dispatch
+// effect)? Only what anyone may send, that asks no confirmation and is not long running.
+ui_bridge_untrusted_may :: proc(action_id: string) -> bool {
+	spec := command_spec(action_id)
+	if spec == nil || spec.who != .Anyone || spec.long_running do return false
+	_, asks := spec.confirm.?
+	return !asks
+}
+
+@(private = "file")
+ui_supervisor_clear_events :: proc() {
+	uiir.tree_destroy(&ui_sup.tree)
+	for _, ev in ui_sup.events do delete(ev.provider)
+	delete(ui_sup.events)
+	ui_sup.events = nil
+}
+
+// The core binds a press to the provider in the tree it actually sent. The host checks the
+// generation and action (including a still-valid press on the preceding generation).
+@(private = "file")
+ui_supervisor_origin :: proc(o: json.Object) -> Ui_Event_Origin {
+	t := &ui_sup.tree
+	node := string(o["node"].(json.String) or_else "")
+	id, ok := strconv.parse_u64_of_base(strings.trim_prefix(node, "0x"), 16)
+	gen := o["gen"].(json.Integer) or_else 0
+	if !ok || id == 0 || gen <= 0 || u64(gen) > t.generation do return {}
+	event := o["event"].(json.String) or_else ""
+	for n in t.nodes do if u64(n.id) == id {
+		if .Disabled in n.flags || .Hidden in n.flags do return {}
+		for name, ek in uiir.EVENT_NAMES do if name == event && n.events[ek] != 0 {
+			p := t.providers[n.provider]
+			return {window_link_serial(), uiir.str_get(t, p.id), p.trust}
+		}
+	}
+	return {}
+}
+
+@(private = "file")
+ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value) -> string {
+	e, _ := effect.(json.Object)
+	if (e["kind"].(json.String) or_else "") != "deck.actions.dispatch" do return "Unsupported browser effect"
+	d, _ := e["data"].(json.Object)
+	id := string(d["action"].(json.String) or_else "")
+	kind, named := d["kind"].(json.String)
+	if id == "" || (!named && "kind" in d) do return "Invalid UI action"
+	if kind == "native" do return "This action is only available at the Mac"
+	if named && kind != "core" && !(kind == "mod" && origin.trust == .Mod) do return "Unsupported UI action"
+	switch origin.trust {
+	case .Bundled:
+		if origin.provider != "deckhand" do return "Unknown bundled provider"
+	case .User:
+		if origin.provider != "user" || !ui_bridge_untrusted_may(id) do return "User UI may not run this action"
+	case .Mod:
+		if mod_id_ok(id) do for m in mods_running_ui() do if m.id == origin.provider && len(m.files) > 0 {
+			return link_web_effect(command_wire_json(Mod_Action{mod_id = m.id, action_id = id}), false)
+		}
+		return "Not an approved mod action"
+	}
+	args, ok := d["args"].(json.Object)
+	if !ok && "args" in d do return "Invalid UI action arguments"
+	if !ok do args = make(json.Object, context.temp_allocator)
+	args["type"] = json.String(id) // never an argument's type
+	text, err := json.marshal(args, {}, context.temp_allocator)
+	if err != nil do return "Invalid UI action arguments"
+	return link_web_effect(string(text), origin.trust == .User)
+}
+
+// A ticket is good for one batch on the same subscribed link. Nothing in Lua's effect data
+// (including provenance) can select the recipient or the authority of any command.
+@(private)
+ui_supervisor_effect :: proc(msg: string) {
+	v, err := jg.parse_string(msg, .JSON, true, context.temp_allocator)
+	o, _ := v.(json.Object)
+	ticket := o["ticket"].(json.Integer) or_else 0
+	origin, pending := ui_sup.events[ticket]
+	if err != nil || !pending || (o["type"].(json.String) or_else "") != "ui.effect" {
+		ui_sup.effects_refused += 1
+		return
+	}
+	delete_key(&ui_sup.events, ticket)
+	defer delete(origin.provider)
+	client := ui_supervisor_client_id()
+	if !window_link_web() || origin.serial != window_link_serial() || client not_in ui_sup.subscribers {
+		ui_sup.effects_refused += 1
+		return
+	}
+	effects, ok := o["effects"].(json.Array)
+	if !ok || string(o["client"].(json.String) or_else "") != client ||
+	   string(o["provider"].(json.String) or_else "") != origin.provider ||
+	   string(o["trust"].(json.String) or_else "") != uiir.TRUST_NAMES[origin.trust] {
+		ui_sup.effects_refused += 1
+		window_link_toast("UI event refused. Try again.", true)
+		return
+	}
+	for effect in effects {
+		if origin.serial != window_link_serial() || client not_in ui_sup.subscribers do return
+		if why := ui_supervisor_dispatch(origin, effect); why != "" {
+			ui_sup.effects_refused += 1
+			window_link_toast(why, true)
+		}
+	}
+}
+
 // The host's lines: a client's message to its link (the subscribed browser's only).
 @(private)
 ui_supervisor_read :: proc() {
@@ -546,10 +684,30 @@ ui_supervisor_read :: proc() {
 			start += nl + 1
 			client, msg, ok := ui_supervisor_split(line)
 			if !ok do continue
-			if client in ui_sup.subscribers && client == ui_supervisor_client_id() && window_link_web() {
-				ui_sup.relayed += 1
-				window_link_send(msg)
+			if client == "*" {
+				ui_supervisor_effect(msg)
+				continue
 			}
+			if client not_in ui_sup.subscribers || client != ui_supervisor_client_id() || !window_link_web() do continue
+			// Only canonical host tree frames are browser messages. Mirror them for event attribution.
+			switch {
+			case strings.has_prefix(msg, `{"v":1,"type":"ui.full",`):
+				tree, err := uiir.decode_full(msg)
+				if err != "" {ui_supervisor_stop(); return}
+				uiir.tree_destroy(&ui_sup.tree)
+				ui_sup.tree = tree
+			case strings.has_prefix(msg, `{"v":1,"type":"ui.patch",`):
+				patch, err := uiir.decode_patch(msg, context.temp_allocator)
+				if err != "" || ui_sup.tree.generation == 0 {ui_supervisor_stop(); return}
+				if applied, _ := uiir.tree_apply_patch(&ui_sup.tree, patch); !applied {ui_supervisor_stop(); return}
+			case strings.has_prefix(msg, `{"v":1,"type":"ui.reset",`):
+				ui_supervisor_clear_events()
+			case:
+				ui_sup.effects_refused += 1
+				continue
+			}
+			ui_sup.relayed += 1
+			window_link_send(msg)
 		}
 		remove_range(&ui_sup.rbuf, 0, start)
 		if (slice.linear_search(ui_sup.rbuf[:], '\n') or_else len(ui_sup.rbuf)) > UI_HOST_LINE_MAX {
@@ -907,6 +1065,7 @@ ui_supervisor_start :: proc() -> string {
 
 @(private = "file")
 ui_supervisor_close :: proc() {
+	ui_supervisor_clear_events()
 	for fd in ([]^posix.FD{&ui_sup.stdin_fd, &ui_sup.stdout_fd, &ui_sup.keepalive_fd}) {
 		if fd^ >= 0 do posix.close(fd^)
 		fd^ = -1

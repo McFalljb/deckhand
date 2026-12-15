@@ -754,6 +754,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/uilua/host.odin", "host_state_load", "jg.parse_string", "", ""}, // saved ui.state (Deckhand's own file)
 		{"src/uilua/host.odin", "host_query_fn", "jg.parse_string", "", ""}, // deck.ui.choose's {component, provider} (the UI VM's own JSON)
 		{"src/uilua/inspect.odin", "host_winners_load", "jg.parse_string", "", ""}, // the pins (<data_dir>/ui/winners.json, UI_HOST_FILE_MAX)
+		{"src/core/ui_supervisor.odin", "ui_supervisor_effect", "jg.parse_string", "", ""}, // the host's event batch (UI_HOST_LINE_MAX)
 		{"src/core/ui_supervisor.odin", "ui_host_winners_json", "jg.parse_string", "", ""}, // the pins file (UI_HOST_FILE_MAX) for the host's config
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // a ui.event's args (in a headless line, UI_HOST_LINE_MAX)
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // the action's preset args (one Str, MAX_TEXT)

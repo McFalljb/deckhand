@@ -146,7 +146,7 @@ Window_Link :: struct {
 	tab_facts:  map[u64]Tab_Facts,
 	next_ask:   u64,
 	asking:     [dynamic]Link_Ask, // requests waiting for their reply (nested: one inside another's answer)
-	following:  map[u64]bool, // over core.sock: its commands answered pending, whose finished it is sent (window_link_finished)
+	following:  map[u64]bool, // over core.sock: its commands answered pending, true: send finished; false: toast an intent failure
 	hub:        bool, // another machine's core, not a window (window_sock.odin's hub door; §10.4 M6-A)
 	hub_from:   string, // heap: that machine's name
 	web:        bool, // a paired browser over web access (web.odin): the user's window with a hub's caps
@@ -1212,10 +1212,10 @@ link_reply_now :: proc(id: string, r: Result, request_id: u64) {
 // to the window too (window_link_finished), as a socket's own pending request's does. In process
 // the window's script sees every event already (window_test_event).
 @(private = "file")
-link_follow :: proc(r: Result, request_id: u64) {
+link_follow :: proc(r: Result, request_id: u64, send_finished := true) {
 	if link.sock == nil || !r.pending || request_id == 0 do return
 	if link.following == nil do link.following = make(map[u64]bool, runtime.heap_allocator())
-	link.following[request_id] = true
+	link.following[request_id] = send_finished
 }
 
 @(private = "file")
@@ -1252,7 +1252,12 @@ window_link_fix_finished :: proc(ctx: ^Investigate_Async_Context, id: u64, res: 
 window_link_finished :: proc(ev: Event) {
 	f, ok := ev.(Finished_Event)
 	if !ok || link == nil || link.sock == nil do return
+	send_finished := link.following[f.request_id]
 	if _, had := delete_key(&link.following, f.request_id); !had do return
+	if !send_finished {
+		link_effect_result(f.result)
+		return
+	}
 	window_link_flush(sweep = true) // what it changed first (Q9)
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"finished","request_id":%d,"result":`, PROTOCOL_VERSION, f.request_id)
@@ -1380,16 +1385,11 @@ link_message :: proc(text: string) -> (command: bool) {
 				return
 			}
 		}
-		// the UI-only fields (Close_Session.ask...) are the user's only
-		cmd, err := parse_command_ui(raw, context.temp_allocator)
-		if caller.kind != .UI do cmd, err = parse_command(raw, context.temp_allocator)
+		cmd, err := link_parse_command(raw, caller)
 		if err != "" {
 			link_reply_now(id, fail(err), 0)
 			return
 		}
-		// a browser's New session (its picker, web/src/app/harness.ts): that harness goes first next
-		// time, as the native picker's harness_used (a browser sends no window.command)
-		web_note_harness(cmd, caller)
 		if c, ok := cmd.(Atlas_Cases_List); ok && c.evidence && atlas_case_window() {
 			// Only an explicit native list may opt in. A refused watch cannot
 			// acquire evidence in its initial reply either. Older windows omit it.
@@ -1567,10 +1567,49 @@ link_command_caller :: proc(obj: json.Object) -> Caller {
 	return c
 }
 
+// Direct commands and bundled intent dispatches get the same UI fields and picker history.
 @(private = "file")
-link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string) {
+link_parse_command :: proc(raw: string, caller: Caller, user_file := false) -> (cmd: Command, err: string) {
+	if caller.kind == .UI && !user_file do cmd, err = parse_command_ui(raw, context.temp_allocator)
+	else do cmd, err = parse_command(raw, context.temp_allocator)
+	if err == "" do web_note_harness(cmd, caller)
+	return
+}
+
+// The supervisor supplies only a command, never caller fields, menu, watch or reply id.
+@(private)
+link_web_effect :: proc(raw: string, user_file: bool) -> string {
+	if !window_link_web() do return "No browser attached"
+	caller := link_command_caller(nil)
+	cmd, err := link_parse_command(raw, caller, user_file)
+	if err != "" do return err
+	link_run(cmd, caller, "", true, "", effect = true)
+	return ""
+}
+
+// A browser intent has no page-side promise. Flush confirmations as usual and show failures
+// on this link only, including a command that answered pending and failed later.
+@(private = "file")
+link_effect_result :: proc(r: Result) {
+	window_link_flush(sweep = true)
+	if !r.ok && !r.pending && r.error != "needs_confirmation" {
+		ui_sup.effects_refused += 1
+		window_link_toast(r.error != "" ? r.error : "That did not work", true)
+	}
+}
+
+@(private = "file")
+link_run :: proc(cmd: Command, caller: Caller, id: string, now: bool, menu: string, effect := false) {
 	if now {
+		serial := link.serial
 		r, rid := inbox_run_now(cmd, caller, menu)
+		if effect {
+			if window_link_web() && link.serial == serial {
+				link_follow(r, rid, send_finished = false)
+				link_effect_result(r)
+			}
+			return
+		}
 		link_reply_now(id, r, rid)
 		return
 	}

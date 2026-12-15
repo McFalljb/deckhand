@@ -292,7 +292,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	cp.gathered = true
 	project, harness := ui_control_plane_focus(&state)
 	cp.harnesses = ui_cp_harnesses(find_project(project))
-	cp.pi_extensions = pi_integration_optional()
+	cp.pi_extensions = pi_integration_optional(cp.harnesses[int(Harness.Pi)].version)
 	cp.undo_change, cp.undo_area = ui_control_plane_undo.change_id, ui_control_plane_undo.area
 	// the focused project and harness
 	if project != 0 {

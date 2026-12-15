@@ -217,6 +217,10 @@ manifest_dir: string // the folder the cached manifest came from ("" = none read
 manifest: [dynamic]Pi_Extension
 @(private = "file")
 manifest_stamp: u64 // non-zero content digest of manifest_dir (0 when not loaded)
+@(private = "file")
+pi_optional_present: u64 // manifest bits observed by the launch list or the UI inventory
+@(private = "file")
+pi_inventory_too_old: bool // until the running pi version probe answers
 
 // Tests: read the manifest again.
 pi_integration_forget :: proc() {
@@ -228,7 +232,7 @@ pi_integration_forget :: proc() {
 	delete(manifest_dir)
 	manifest_dir = ""
 	manifest_stamp = 0
-	pi_reload_extras_cache = {}
+	pi_optional_present, pi_inventory_too_old = 0, false
 }
 
 // The integration's folder ("" = not in this build). Temp-allocated.
@@ -265,7 +269,7 @@ pi_too_old :: proc() -> bool {return pi_version_below(pi_version_known())}
 // one (reload.odin: once a pi tab runs), else, before that, pi as new tabs find it (harness_path:
 // the tabs' PATH, pi's managed install, nvm's and fnm's folders, then what the login shell named),
 // its package read by stat, never run; looked at again after PI_VERSION_GUESS_EVERY while frames
-// are drawn (the restart bar asks every frame). "" = unknown, and while DECKHAND_CMD replaces pi.
+// are drawn. "" = unknown, and while DECKHAND_CMD replaces pi.
 pi_version_known :: proc() -> string {
 	if pi_start_bin != "" {
 		if v := harness_version_of(.Pi, pi_start_bin); v != "" do return v
@@ -326,9 +330,10 @@ plain_name :: proc(name: string) -> bool {
 }
 
 // Whether an optional extension is turned on: the user's choice, else the manifest's default.
-pi_extension_on :: proc(name: string) -> bool {
+pi_extension_on :: proc(name: string, default_on: Maybe(bool) = nil) -> bool {
 	if pi_integration_optional_on != nil do return pi_integration_optional_on(name)
 	for c in state.settings.pi_extensions do if c.name == name do return c.on
+	if on, known := default_on.?; known do return on
 	if dir := pi_integration_dir(); dir != "" {
 		manifest_load(dir)
 		for e in manifest do if e.name == name && !e.required do return e.default_on
@@ -471,14 +476,17 @@ pi_launch_extension_on :: proc(name: string, tools: ^Catalog_Launch) -> bool {
 @(private = "package")
 integration_load_list :: proc(dir, given: string, tools: ^Catalog_Launch = nil) -> (args: []string, extras: u64, names: u64) {
 	h: u64 = 14695981039346656037
-	if pi_too_old() || dir == "" do return nil, 0, h
+	pi_optional_present = 0
+	if dir == "" do return nil, 0, h
 	manifest_load(dir)
+	pi_inventory_too_old = pi_too_old()
 	out := make([dynamic]string, context.temp_allocator)
 	sep := [1]u8{0}
 	for e, i in manifest {
 		if !plain_name(e.name) do continue
-		if !e.required && !pi_launch_extension_on(e.name, tools) do continue
 		if path_kind(fmt.tprintf("%s/extensions/%s", dir, e.name)) != .Dir do continue
+		if !e.required && i < 64 do pi_optional_present |= 1 << u64(i)
+		if pi_inventory_too_old || !e.required && !pi_launch_extension_on(e.name, tools) do continue
 		if given != "" do append(&out, "-e", fmt.tprintf("%s/extensions/%s", given, e.name))
 		if !e.required && i < 64 do extras |= 1 << u64(i)
 		fnv1a_bytes(&h, transmute([]u8)e.name)
@@ -487,51 +495,34 @@ integration_load_list :: proc(dir, given: string, tools: ^Catalog_Launch = nil) 
 	return out[:], extras, h == 0 ? 1 : h
 }
 
-PI_RELOAD_EXTRAS_TTL :: 5 * time.Second
-pi_reload_extras_scans: int // counter: how often pi_reload_extras actually stat'd extension dirs
-
-@(private = "file")
-pi_reload_extras_cache: struct {
-	at:      time.Tick,
-	gen:     u64,
-	dir:     u64,
-	too_old: bool,
-	stamp:   u64,
-	value:   u64,
-}
-
-// The current optional extensions for both the restart bar and the palette. Cached by
-// settings_gen, integration dir, pi_too_old and manifest_stamp with a TTL so the frame
-// thread doesn't stat every extension directory on every frame. Unit tests with
-// app_frames_called == 0 bypass the cache.
-pi_reload_extras :: proc() -> u64 {
-	if app_frames_called == 0 do return pi_integration_extras()
-	dir_h := ui_view_hash(pi_integration_dir())
-	too_old := pi_too_old()
-	now := time.tick_now()
-	if pi_reload_extras_cache.at == {} ||
-		pi_reload_extras_cache.gen != settings_gen ||
-		pi_reload_extras_cache.dir != dir_h ||
-		pi_reload_extras_cache.too_old != too_old ||
-		pi_reload_extras_cache.stamp != manifest_stamp ||
-		time.tick_diff(pi_reload_extras_cache.at, now) >= PI_RELOAD_EXTRAS_TTL {
-		pi_reload_extras_scans += 1
-		val := pi_integration_extras()
-		pi_reload_extras_cache = {at = now, gen = settings_gen, dir = dir_h, too_old = too_old, stamp = manifest_stamp, value = val}
+// The launch list and the window's existing inventory (UI_CP_REFRESH, also
+// on store changes) already check the folders. Combine those bits with live
+// choices and the version probe; even a cold restart bar never touches disk.
+pi_reload_extras :: proc() -> (extras: u64) {
+	v := state.reload.pi_version
+	if v == "" ? pi_inventory_too_old : pi_version_below(v) do return 0
+	for e, i in manifest {
+		if i >= 64 do break
+		bit := u64(1) << u64(i)
+		if pi_optional_present & bit == 0 do continue
+		if pi_extension_on(e.name, e.default_on) do extras |= bit
 	}
-	return pi_reload_extras_cache.value
+	return
 }
 
 // The manifest's optional extensions, in its order, for the Settings tab (none without the
 // integration in this build). Temp-allocated.
-pi_integration_optional :: proc() -> []Pi_Optional_Extension {
+pi_integration_optional :: proc(inventory_version: Maybe(string) = nil) -> []Pi_Optional_Extension {
+	pi_optional_present = 0
 	dir := pi_integration_dir()
 	if dir == "" do return nil
 	manifest_load(dir)
+	if v, known := inventory_version.?; known do pi_inventory_too_old = pi_version_below(v)
 	out := make([dynamic]Pi_Optional_Extension, context.temp_allocator)
-	for e in manifest {
+	for e, i in manifest {
 		if e.required || !plain_name(e.name) || path_kind(fmt.tprintf("%s/extensions/%s", dir, e.name)) != .Dir do continue
-		append(&out, Pi_Optional_Extension{name = strings.clone(e.name, context.temp_allocator), does = strings.clone(e.does, context.temp_allocator), default_on = e.default_on, on = pi_extension_on(e.name)})
+		if i < 64 do pi_optional_present |= 1 << u64(i)
+		append(&out, Pi_Optional_Extension{name = strings.clone(e.name, context.temp_allocator), does = strings.clone(e.does, context.temp_allocator), default_on = e.default_on, on = pi_extension_on(e.name, e.default_on)})
 	}
 	return out[:]
 }

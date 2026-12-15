@@ -511,42 +511,46 @@ pi_extension_change_offers_a_restart :: proc(t: ^testing.T) {
 	testing.expect(t, !core.reload_outdated(t0) && !core.restart_bar_shows())
 }
 
-// pi_reload_extras must not re-stat extension folders on every frame while settings_gen,
-// pi_too_old, and manifest_stamp are unchanged, and must invalidate when any of them move.
+// The restart bar and palette must never probe the disk, even on their first
+// frame after a change. Compare against the list used for an actual launch.
 @(test)
 pi_reload_extras_caches_across_frames :: proc(t: ^testing.T) {
-	saved_frames := core.app_frames_called
-	saved_gen := core.settings_gen
-	saved_ver := state.reload.pi_version
-	defer {
-		core.app_frames_called = saved_frames
-		core.settings_gen = saved_gen
-		state.reload.pi_version = saved_ver
-		core.pi_integration_forget()
-	}
+	context.allocator = runtime.heap_allocator()
+	dir := pi_integration_for_test(t)
+	defer pi_integration_test_done(dir)
+	saved_frames, saved_gen, old := core.app_frames_called, core.settings_gen, state^
+	defer {core.app_frames_called, core.settings_gen, state^ = saved_frames, saved_gen, old}
+	state^ = {}
 	core.app_frames_called = 100
-	core.settings_gen += 1
 	state.reload.pi_version = "1.5.0"
-	before := core.pi_reload_extras_scans
-	v1 := core.pi_reload_extras()
-	testing.expect_value(t, core.pi_reload_extras_scans, before + 1)
-	for _ in 0 ..< 10 {
-		core.app_frames_called += 1
-		testing.expect_value(t, core.pi_reload_extras(), v1)
+	frame :: proc(t: ^testing.T, want: u64) {
+		before := core.path_stat_calls
+		for _ in 0 ..< 10 {
+			core.app_frames_called += 1
+			testing.expect_value(t, core.pi_reload_extras(), want)
+		}
+		testing.expect_value(t, core.path_stat_calls, before)
 	}
-	testing.expect_value(t, core.pi_reload_extras_scans, before + 1)
-	// settings_gen bump invalidates cache.
+	want := core.pi_integration_extras()
+	testing.expect_value(t, want, u64(1 << 5))
+	frame(t, want)
 	core.settings_gen += 1
-	_ = core.pi_reload_extras()
-	testing.expect_value(t, core.pi_reload_extras_scans, before + 2)
-	// pi_too_old() flip invalidates cache even without settings_gen bump.
+	frame(t, want)
 	state.reload.pi_version = "1.0.0"
-	_ = core.pi_reload_extras()
-	testing.expect_value(t, core.pi_reload_extras_scans, before + 3)
-	// pi_integration_forget() invalidates cache even without settings_gen bump.
+	frame(t, 0)
+	state.reload.pi_version = "1.5.0"
+	frame(t, want)
 	core.pi_integration_forget()
-	_ = core.pi_reload_extras()
-	testing.expect_value(t, core.pi_reload_extras_scans, before + 4)
+	frame(t, 0)
+	state.reload.pi_version = "" // a window replica before the probe answers
+	_ = core.pi_integration_optional("1.0.0")
+	frame(t, 0)
+	_ = core.pi_integration_optional("1.5.0")
+	frame(t, want)
+	os.remove_all(fmt.tprintf("%s/extensions/guard", dir))
+	_ = core.pi_integration_optional()
+	frame(t, 0)
+	testing.expect_value(t, core.pi_integration_extras(), u64(0))
 }
 
 // git_toplevel_fast must reject stray empty .git dirs and non-gitdir .git files (walking

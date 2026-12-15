@@ -1,21 +1,18 @@
 # Study 06 buttons (tests/scripts/buttons.sh). Fake pi prints "ARGS: ...".
 wait 800
-# ---- the empty desk's New session opens Start work, not a terminal
-assert_node deckhand.welcome/card/actions/new New session
+# ---- the empty desk's New session opens the project chooser, not a terminal
+assert_node deckhand.welcome/content/card/actions/new New session
 shot buttons/empty
-clicknode deckhand.welcome/card/actions/new
+clicknode deckhand.welcome/content/card/actions/new
 eventually
-assert_state focus.id picker
-assert_drawn Start work
+assert_state focus.id picker:choose
+assert_drawn New session
 clicknode projects/filter
 type alpha
 eventually
 assert_node projects/filters/count 1
 assert_node projects/list/row:*/project:*/copy/title alpha
 clicknode projects/list/row:*/project:*
-eventually
-assert_node resume:a1/copy/title Write the release notes
-clicknode launch/modes/options
 eventually
 assert_node launch/actions/start Start pi in alpha
 assert_state open_sessions.# 0
@@ -122,6 +119,7 @@ assert_node projects/filters/count 1
 clicknode projects/list/row:*/project:*
 eventually
 assert_node detail/project/copy/name alpha
+assert_node resume:a1/copy/title Write the release notes
 rclicknode projects/list/row:*/project:*
 eventually
 assert_node project_menu/pin Pin
@@ -352,7 +350,7 @@ assert_tip Search or run a command ⌘K
 key escape
 hovernode deckhand.bridge/header/hide_rail
 eventually
-assert_tip Toggle left column ⌘B
+assert_tip Hide Bridge
 clicknode tab_row/new
 hovernode new_menu/new:shell
 eventually
@@ -363,7 +361,7 @@ eventually
 assert_tip Toggle Atlas ⌘J
 hovernode view_bar/header/more
 eventually
-assert_tip More actions
+assert_tip More actions for current session
 clicknode view_bar/header/more
 hovernode row_menu/close
 eventually

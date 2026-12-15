@@ -51,7 +51,7 @@ assert_rows open C: fast vs steady
 # the Bridge: the resumed session's row under its project, and its view bar (All, Needs you,
 # Sort, Hidden, the current session's …)
 eventually
-assert_node sessions/group:*/row:*/session:$open0/copy/title C: fast vs steady
+assert_node group:*/row:$open0/session:$open0/copy/title C: fast vs steady
 assert_node deckhand.sidebar/view_bar All|Needs you|Working|Filters|Sessions|Sort: Recent|Show hidden|More actions for current session
 clicknode view_bar/header/sort
 eventually

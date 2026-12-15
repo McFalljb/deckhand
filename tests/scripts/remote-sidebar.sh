@@ -54,24 +54,24 @@ eventually 20000
 assert_rows machines m2:online:3
 assert_drawn m2
 assert_not_drawn M2
-assert_node sessions/machine:0 This Mac
+assert_node machine:0/heading/machine_fold/copy/status this Mac
 # Right-click and click on the header open the same menu. This core accepts folders (#136).
-rclicknode sessions/machine:1
+rclicknode machine:1/heading/machine_fold
 eventually
-assert_node machine_menu Add folder on m2…|Open web page…|Rename…|Remove…|Settings › Machines…
+assert_node machine_menu Add folder on m2…|Open web page…|Rename…|Remove…|Machines settings…
 key escape
 eventually
 assert_no_node machine_menu
-clicknode sessions/machine:1
+clicknode machine:1/heading/machine_more
 eventually
-assert_node machine_menu Add folder on m2…|Open web page…|Rename…|Remove…|Settings › Machines…
+assert_node machine_menu Add folder on m2…|Open web page…|Rename…|Remove…|Machines settings…
 key escape
 eventually
 assert_no_node machine_menu
 # This Mac's actions: add a machine or go to Settings, never a forwarded page.
-clicknode sessions/machine:0
+clicknode machine:0/heading/machine_more
 eventually
-assert_node machine_menu Add a machine…|Settings › Machines…
+assert_node machine_menu Add a machine…|Machines settings…
 assert_drawn Add a machine…
 assert_not_drawn Open web page…
 clicknode machine_menu/settings
@@ -114,7 +114,7 @@ eventually 20000
 assert_rows machines m2:offline:3
 # The replica can change before the Bridge has drawn the offline header.
 assert_drawn Offline
-clicknode sessions/machine:1
+clicknode machine:1/heading/machine_more
 eventually
 assert_node machine_menu/connect Connect
 assert_drawn Connect

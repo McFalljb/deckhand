@@ -21,7 +21,7 @@ eventually
 # ==== the session row's menu (right-click; the … button is the current one's) ====
 rclicknode group:*/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Hide|Mark as unread|Restart session|New session in project|Rename project…|Close session
+assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
 shot menus/row-menu
 # Escape: closed, nothing changed
 key escape
@@ -33,9 +33,10 @@ eventually
 clicknode row_menu/pin
 eventually
 assert_node pinned/row:*/session:$open0/copy/title Alpha work
-rclicknode group:*/row:*/session:$open0
+assert_no_node group:*/row:*/session:$open0
+rclicknode pinned/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Unpin|Hide|Mark as unread|Restart session|New session in project|Rename project…|Close session
+assert_node deckhand.sidebar/row_menu Peek|Focus|Unpin|Hide|Mark as unread|New session in project|Rename project…|Restart session|Close session
 clicknode row_menu/pin
 eventually
 assert_no_node pinned
@@ -50,7 +51,7 @@ eventually
 assert_state sidebar.show_hidden true
 rclicknode group:*/row:*/session:$open0
 eventually
-assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Show|Mark as unread|Restart session|New session in project|Rename project…|Close session
+assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Show|Mark as unread|New session in project|Rename project…|Restart session|Close session
 clicknode row_menu/hide
 eventually
 clicknode view_bar/header/show_hidden
@@ -70,22 +71,26 @@ rclicknode group:*/row:*/session:$open0
 eventually
 clicknode row_menu/rename_project
 eventually
-clicknode rename_form/rename_name
+clicknode rename_form/field:rename_name/rename_name
 eventually
-assert_focused deckhand.sidebar/rename_form/rename_name
+assert_focused deckhand.sidebar/rename_form/field:rename_name/rename_name
 type Alpha One
 eventually
 key enter
 eventually
-assert_node sessions/group:project:*/fold Alpha One
+assert_node sessions/group:project:*/heading/fold Alpha One
 assert_node sessions/group:project:*/row:*/session:$open0/copy/title Alpha work
 # ==== the project header's menu: its Rename (right-click), Cancel keeps the name ====
-rclicknode sessions/group:project:*/fold
+rclicknode sessions/group:project:*/heading/fold
 eventually
-assert_node deckhand.sidebar/rename_form Alpha One|Save|Cancel
-clicknode rename_form/rename_cancel
+assert_node project_menu/rename Rename…
+clicknode project_menu/rename
 eventually
-assert_no_node deckhand.sidebar/rename_form
+assert_node field:rename_name/rename_name Alpha One
+assert_node rename_form/actions Cancel|Save
+clicknode rename_form/actions/cancel
+eventually
+assert_no_node rename_form
 # ==== the tab strip's tab menu (right-click; never closes a tab by itself) ====
 command {"type":"focus_session","session":$open0}
 eventually

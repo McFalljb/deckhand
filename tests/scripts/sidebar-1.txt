@@ -227,15 +227,15 @@ clicknode view_bar/header/sort
 clicknode sort_menu/group
 eventually
 assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
-assert_node group:project:$projrow2/fold bravo
+assert_node group:project:$projrow2/heading/fold bravo
 assert_node group:project:$projrow2/row:*/session:$open1/copy/title Fix the flaky test
 shot sidebar/tree
-clicknode group:project:$projrow2/fold
+clicknode group:project:$projrow2/heading/fold
 eventually
 assert_no_node group:project:$projrow2/row:*
-assert_node group:project:$projrow2/fold bravo
+assert_node group:project:$projrow2/heading/fold bravo
 assert_node group:project:$projrow1/row:*/session:$open0/copy/title Untitled session
-clicknode group:project:$projrow2/fold
+clicknode group:project:$projrow2/heading/fold
 eventually
 assert_node group:project:$projrow2/row:*/session:$open1/copy/title Fix the flaky test
 # ---- New chat from Projects and from Chats both offer Start in Chats.

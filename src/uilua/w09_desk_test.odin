@@ -112,7 +112,6 @@ w9_pkg :: proc(t: ^testing.T, extra: ..[2]string) -> Package {
 @(private = "file")
 w9_start :: proc(t: ^testing.T, h: ^Host, pkg: ^Package, views: [][2]string) -> bool {
 	host_init(h)
-	h.local_window = true
 	h.view_rev = 1
 	for v in views do testing.expect(t, host_set_view(h, v[0], v[1]), v[0])
 	ok := host_reload(h, pkg)
@@ -562,12 +561,18 @@ desk_inspector_sheet :: proc(t: ^testing.T) {
 				host_update(&h)
 				testing.expect_value(t, w9_path(tr, "rail:right") != 0, width == 1440 && open)
 				testing.expect_value(t, w9_path(tr, "deckhand.navigation", "library") == 0, width == 900)
-				if width == 1440 do continue
+				reveal := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "tab_row", "context")
+				if width == 1440 {
+					testing.expect(t, w9_effect(reveal, `"action":"set_layout"`, `"right_open":true`))
+					continue
+				}
+				testing.expect(t, w9_effect(reveal, `"action":"set_focus"`, `"widget":"inspector"`))
 				e := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "work", "status", "show_inspector")
 				testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"set_focus"`, `"widget":"inspector"`))
 				saved := strings.clone(h.views["status"].json, context.temp_allocator)
 				w9_focus(&h, "inspector")
 				testing.expect(t, w9_path(tr, "inspector_sheet", "deckhand.inspector") != 0 && w9_count(tr, tr.root, "deckhand.inspector") == 1)
+				testing.expect_value(t, w9_path(tr, "inspector_sheet", "hide_inspector"), 0)
 				e = w9_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "inspector_sheet")
 				testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"set_focus"`, `"widget":""`))
 				h.view_rev += 1
@@ -1014,7 +1019,6 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 		w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "expand") // expanded
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 			tree := &h.profiles[p].tree
-			local_answer := !web && p == PROFILE_DESKTOP
 			what := fmt.tprintf("%s web=%v allowed=%v", uiir.PROFILE_NAMES[p], web, allowed)
 			testing.expect_value(t, uiir.uiir_check(tree), "")
 			ins := w9_path(tree, "deckhand.inspector")
@@ -1022,7 +1026,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 			for k, j in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}, {"deckhand.inspector", "section:crew", "row:w1", "draft"}}) {
 				i := w9_path(tree, ..k)
 				testing.expectf(t, i != 0, "%s: %v shown", what, k)
-				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == (j == 0 ? !local_answer : !allowed), "%s: %v respects its own permission", what, k)
+				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == (j == 0 ? web : !allowed), "%s: %v respects its own permission", what, k)
 			}
 			testing.expectf(t, w9_under(tree, ins, "at_mac") == 0, "%s: no Mac-only note on panel actions", what)
 			testing.expectf(t, w9_under(tree, ins, "confirm:7") != 0, "%s: the native approval stays", what)
@@ -1032,7 +1036,7 @@ w09_inspector_panel_capability :: proc(t: ^testing.T) {
 				if id == "action_item_answer" do answers += 1
 				if id == "panel.action" do actions += 1
 			}
-			testing.expectf(t, (answers > 0) == local_answer, "%s: %d answers", what, answers)
+			testing.expectf(t, (answers > 0) == !web, "%s: %d answers", what, answers)
 			testing.expectf(t, (actions > 0) == allowed, "%s: %d panel actions", what, actions)
 			if web && allowed {
 				w9_fire(t, &h, p, "change", `{"value":"Check Safari"}`, "section:crew", "row:w1", "draft")

@@ -2747,6 +2747,54 @@ job_form_sidebar_placement :: proc(t: ^testing.T) {
 	testing.expectf(t, proof_ran("job_save") == 1, "sidebar created a job: %s %v", b.result_json, b.host.diags[:])
 }
 
+// The Background shells heading must remain a live click target after returning
+// from a shell to its agent, even with tasks and Crew above it (panels scene).
+@(test)
+inspector_background_shells_fold :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("inspector-fold")
+	defer proof_rm(dir)
+	s := proof_state()
+	s.pending_confirmations = nil
+	pi := &s.open_sessions[1].tabs[0]
+	pi.panels = make([dynamic]core.Panel, context.temp_allocator)
+	counts := [3]int{5, 3, 4}
+	for id, i in ([]string{"todos", "subagents", "shells"}) {
+		rows := make([dynamic]core.Panel_Row, context.temp_allocator)
+		append(&rows, core.Panel_Row{text = id, head = true})
+		for j in 0 ..< counts[i] do append(&rows, core.Panel_Row{text = fmt.tprintf("%s %d", id, j)})
+		if id == "todos" do rows[5].text = "○ A very long todo that has to be cut by pixel width so it never wraps or overflows the column"
+		if id == "subagents" do for &r in rows[1:] {
+			r.title, r.subtitle, r.badge = "deckhand.worker", "Add panel.set to the socket and State", "Waiting on supervisor"
+		}
+		append(&pi.panels, core.Panel{id = id, title = id, rows = rows})
+	}
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	for tab in ([]u64{9, 7}) {
+		s.open_sessions[1].active_tab = tab
+		s.open_sessions[1].focused_pane = tab == 7 ? 1 : 2
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		proof_frame(t, &b, "tab", width = 1400)
+		proof_frame(t, &b, "settled", width = 1400)
+	}
+	for folded in ([]bool{true, false}) {
+		tr := ui_bridge_tree(&b)
+		section := proof_find(tr, "section:shells")
+		if !testing.expect(t, section != 0, "the shells section") do return
+		fold := proof_id(tr, "fold", section)
+		box, ok := proof_box(&b, fold)
+		hit := surface_hit(box.x + box.z / 2, box.y + box.w / 2)
+		if !testing.expectf(t, ok && box.x + box.z <= 1400 && hit != nil && hit.node == fold, "fold %v at %v, hit %v", fold, box, hit) do return
+		testing.expect(t, proof_click(&b, fold), "click the heading")
+		proof_frame(t, &b, "fold", width = 1400)
+		tr = ui_bridge_tree(&b)
+		testing.expect_value(t, proof_find(tr, "body", proof_find(tr, "section:shells")) == 0, folded)
+	}
+}
+
 // Exercise the real dialog and the same-frame edit/Esc boundary, not just
 // the Lua intents after a successful Change round trip.
 @(test)

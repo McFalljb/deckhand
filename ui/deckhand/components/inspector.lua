@@ -18,13 +18,13 @@ local TONE = {accent = "accent", muted = "muted", dim = "muted", warning = "wait
 
 local function fold(st, id, kids, extra, request)
 	local folded = st.folded[id] == true and not request
-	return ui.column{key = "section:" .. id, gap = 4, pad = {4, 0, 0, 0}, role = "region",
+	return ui.column{key = "section:" .. id, w = "100%", gap = 4, pad = {4, 0, 0, 0}, role = "region",
 		ui.row{key = "head", align = "center", gap = 4, min_h = 32,
 			k.button{key = "fold", intent = "quiet", justify = "start", icon = folded and "chevron_right" or "chevron_down", label = SECTIONS[id],
 				w = "grow", weight = "semibold", pad = 0, on_press = ui.intent("fold", {id = id, request = request})},
 			extra or false,
 		},
-		(not folded) and ui.column{key = "body", gap = 8, pad = {0, 0, 8, 0}, table.unpack(kids)} or false,
+		(not folded) and ui.column{key = "body", w = "grow", gap = 8, pad = {0, 0, 8, 0}, table.unpack(kids)} or false,
 		ui.separator{key = "line"},
 	}
 end
@@ -99,7 +99,7 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 		local state, badge = crew_state(r)
 		local task = (r.subtitle or "") ~= "" and r.subtitle or nil
 		return ui.column{key = rkey, w = "grow",
-			k.list_row{key = "inspect", label = label, secondary = draft and ("Draft · " .. (task or "Message")) or task,
+			k.list_row{key = "inspect", label = label, title_elide = "end", secondary_elide = "end", secondary = draft and ("Draft · " .. (task or "Message")) or task,
 				status = badge ~= "" and k.status{key = "badge", state = state, label = badge} or nil,
 				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active})}}
 	end
@@ -113,7 +113,7 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 			not member and ui.icon{key = "icon", name = icon, tone = tone or "secondary"} or false,
 			inspect and k.button{key = "inspect", label = label, intent = "quiet", pad = 0, grow = 1, justify = "start", clip = true,
 				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session, active = p.active})}
-				or ui.text{key = "text", label, weight = member and "medium" or nil, grow = 1, wrap = expanded, clip = not expanded},
+				or ui.text{key = "text", label, weight = member and "medium" or nil, grow = 1, wrap = expanded, elide = not expanded and "end" or nil},
 			member and status ~= "" and k.status{key = "badge", state = state, label = status} or false,
 			(r.badge or "") ~= "" and sec ~= "crew" and ui.badge{key = "badge", status, tone = tone or "secondary"} or false,
 			elapsed and ui.text{key = "elapsed", elapsed, tone = "muted"} or false,
@@ -312,7 +312,7 @@ local function header(p, compact)
 		ui.row{key = "address", w = "grow", gap = 4, align = "center",
 			ui.text{key = "title", title, fg = fg, weight = "semibold", grow = 1, elide = "end"},
 			not compact and k.icon_button{key = "settings", label = "Open Settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})} or false,
-			not compact and k.icon_button{key = "hide_inspector", label = "Hide Inspector", icon = "sidebar_right", on_press = deck.act("set_layout", {right_open = false})} or false},
+			not compact and not p.sheet and k.icon_button{key = "hide_inspector", label = "Hide Inspector", icon = "sidebar_right", on_press = deck.act("set_layout", {right_open = false})} or false},
 		p.offline and k.status{key = "offline", state = "offline", label = "Offline · " .. p.offline} or session and ui.row{key = "subtitle", gap = 8, align = "center", wrap = true,
 			a and k.status{key = "activity", state = activity(a)} or ui.text{key = "scope", "Session panels", tone = "secondary"},
 			(a or tab and tab.kind == "shell") and ui.text{key = "process", "Process: " .. process, tone = "secondary"} or false} or false,
@@ -535,7 +535,7 @@ local function pick(v)
 	if doc and doc.kind == "changes" then titles.files = "Changes" end
 	local r = (v.window or {}).request or {}
 	answer_request = r.id == "answer_action_item" and r.target == cur and (((v.window or {}).boot or "") .. ":" .. r.serial) or nil
-	return {answer = answer_request, offline = offline, agent = agent, tab = tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
+	return {answer = answer_request, sheet = (v.client.width_class or "wide") ~= "wide", offline = offline, agent = agent, tab = tab, change = change, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
 		panel_actions = (st.allowed or {})["panel.action"] == true,
@@ -554,7 +554,7 @@ return ui.component{
 		kids[#kids + 1] = ui.slot("inspector.sections", {key = "mods"})
 		return ui.column{key = "inspector", grow = 1, role = "complementary",
 			header(p), ui.separator{key = "header_line"},
-			ui.scroll{key = "sections", grow = 1, pad = {0, 12}, table.unpack(kids)},
+			ui.scroll{key = "sections", w = "grow", grow = 1, pad = {0, 12}, table.unpack(kids)},
 			ui.separator{key = "usage_line"}, (p.mode == "sessions" and p.session ~= 0 or p.mode == "atlas") and usage(p) or false,
 		}
 	end,

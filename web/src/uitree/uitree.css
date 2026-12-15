@@ -215,7 +215,7 @@
 .uit-p-desktop .uit-tree-label [data-icon$="claude"] { color: var(--uit-c-warm); }
 .uit-p-desktop .uit-tree-label :is([data-icon="terminal"], [data-icon="file_shell"]) { color: var(--uit-c-green); }
 .uit-p-desktop [data-uit-key="navigator"] [data-uit-key="footer"] { border-top: 1px solid var(--uit-c-line); margin-bottom: 24px; }
-.uit-p-desktop [data-uit-key="navigator"] [data-uit-key="actions"] [data-uit-key="settings"] { margin-left: 26px; }
+.uit-p-desktop [data-uit-key="navigator"] :is([data-uit-key="deckhand.navigation"], [data-uit-key="actions"]) [data-uit-key="settings"] { margin-left: 26px; }
 .uit-p-desktop [data-uit-key="navigator"] :is([data-uit-key="actions"], [data-uit-key="footer"]) .uit-icon { color: var(--uit-c-muted); }
 /* Bundled radius tokens are unitless numbers; CSS needs a length. */
 [data-ui-trusted="1"]:is([data-uit-key="open:picker"], [data-uit-key="atlas"].uit-k-button, [data-uit-key="filter"], [data-uit-key^="q:"]) { border-radius: calc(var(--ui-radius-md, 8) * 1px) !important; }

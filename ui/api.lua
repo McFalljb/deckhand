@@ -218,7 +218,7 @@
 ---@field mods? table
 ---@field notifications? table
 ---@field attention? table
----@field client? {profile: UiProfile, platform: string, caps: table}
+---@field client? {profile: UiProfile, platform: string, caps: {surfaces: boolean, local_window: boolean}}
 
 ---The deck.ui.inspect() snapshot (bundled components; select or an intent).
 ---@class DeckUiSnapshot

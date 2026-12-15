@@ -516,6 +516,10 @@ ui_view_client_platform :: proc(t: ^testing.T) {
 	testing.expectf(t, !strings.contains(mac, `"platform":"web"`), "this Mac's window: %s", mac)
 	given, _ := ui_view_json(&s, "client", {platform = "linux"})
 	testing.expect(t, strings.contains(given, `"platform":"linux"`), "a platform given is kept")
+	for web in ([]bool{false, true}) do for profile in ([]string{"desktop", "compact"}) {
+		text, _ := ui_view_json(&s, "client", {web = web, platform = "macos", profile = profile})
+		testing.expectf(t, strings.contains(text, fmt.tprintf(`"local_window":%t`, !web && profile == "desktop")), "%s", text)
+	}
 }
 
 // The views are sent again after every command that changes a store the control plane snapshot

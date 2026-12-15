@@ -305,7 +305,9 @@ tree is refused unless that node's action is unchanged.
 - `deck.actions`: `deck.actions.dispatch`, `deck.actions.list`, `deck.actions.applicable`.
 - `deck.timer`: `deck.timer.after``(ms, intent_name)` runs an intent later.
 - `deck.view`: `select()`'s argument. Selectors: `workspaces`, `sessions`, `agents`, `tabs`, `panes`, `files`, `docs`, `jobs`, `atlas`, `settings`, `status`, `navigation`, `usage`, `tools`, `mods`, `notifications`, `attention`, `client`. `deck.view.client` is
-  `{profile, platform, caps}` (`platform` is `"web"` in a browser). Projections never carry
+  `{profile, platform, caps}` (`platform` is `"web"` in a browser). `deck.view.client.caps.local_window`
+  is true only in the Mac's native desktop window, never in the windowless web host or on a
+  phone. Use it to present window-only controls, not to authorize commands. Projections never carry
   confirmation tokens, secrets or terminal output. `deck.view.workspaces.docks_active` is true
   while the yard is open. `workspaces.host` names the core machine on native and web. The booleans
   in `workspaces.machines[].harnesses` (`pi`, `claude`, `codex`) describe each machine's launch

@@ -188,6 +188,7 @@ ui_bridge_init :: proc(b: ^UI_Host_Bridge, cfg: UI_Bridge_Config) -> bool {
 	b.cfg.platform = strings.clone(cfg.platform != "" ? cfg.platform : "macos")
 	delete(b.host.platform)
 	b.host.platform = strings.clone(b.cfg.platform)
+	b.host.local_window = b.cfg.platform == "macos"
 	b.host.light = core.theme_is_light()
 	// the profile the window shows, only it composed
 	for &p in b.host.profiles do p.active = false

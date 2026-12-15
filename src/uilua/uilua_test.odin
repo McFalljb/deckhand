@@ -1352,3 +1352,19 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 		testing.expect_value(t, uiir.str_get(tree, tree.nodes[find_key(tree, "pill")].text), "Working now")
 	}
 }
+
+@(test)
+client_local_window :: proc(t: ^testing.T) {
+	// A windowless host on a Mac is still serving a browser, not a local window.
+	hs: Headless
+	headless_init(&hs)
+	defer headless_destroy(&hs)
+	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		testing.expect(t, strings.contains(client_json(&hs.host, profile), `"local_window":false`))
+	}
+	window := Host{platform = "macos", local_window = true}
+	testing.expect(t, strings.contains(client_json(&window, PROFILE_DESKTOP), `"local_window":true`))
+	testing.expect(t, strings.contains(client_json(&window, PROFILE_COMPACT), `"local_window":false`))
+	window.platform = "web"
+	testing.expect(t, strings.contains(client_json(&window, PROFILE_DESKTOP), `"local_window":false`))
+}

@@ -162,6 +162,7 @@ Host :: struct {
 	light:        bool,
 	root:         string,
 	platform:     string,
+	local_window: bool, // set only by the native bridge, never by a headless host
 	state_store:  map[string]Stored_State,
 	effects:      [dynamic]Effect,
 	job_submit:   uiir.Node_Id, // one outstanding Create/Save, tied to its bundled instance
@@ -409,7 +410,9 @@ host_recording_profile: u8 // the profile of the render in progress (one render 
 @(private)
 client_json :: proc(h: ^Host, profile: u8) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, `{"caps":{"surfaces":true},"platform":`)
+	strings.write_string(&b, `{"caps":{"surfaces":true,"local_window":`)
+	strings.write_string(&b, h.local_window && h.platform == "macos" && profile == PROFILE_DESKTOP ? "true" : "false")
+	strings.write_string(&b, `},"platform":`)
 	json_str(&b, h.platform)
 	strings.write_string(&b, `,"profile":`)
 	json_str(&b, uiir.PROFILE_NAMES[profile])

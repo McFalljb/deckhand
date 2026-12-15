@@ -142,6 +142,10 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			assert(host_set_view(&h, "window", `{"setup":{"serial":3,"home_dir":"~/Old"},"last_result":{"seq":2,"command":"setup_pick","data":{"field":"main","path":"~/Draft"}}}`))
 			host_update(&h)
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "/folder")].text), "~/Old")
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"setup":{"run":{"item":"claude","status":"running","term_id":42}}}`))
+			host_update(&h)
+			testing.expectf(t, waveb_find(tr, "deckhand.setup/install-terminal") != 0 && waveb_find(tr, "finish") == 0, "terminal owns the sheet: %v", h.diags[:])
 		}
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	}

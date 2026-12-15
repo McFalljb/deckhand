@@ -234,7 +234,7 @@ end
 
 return ui.component{
 	id = "deckhand.setup",
-	state = {schema = 2, retain = {"main", "chats", "main_seq", "chats_seq", "page", "options", "editing", "label"}},
+	state = {schema = 2, retain = {"main", "chats", "main_seq", "chats_seq", "page", "options", "expanded", "terminal", "editing", "label"}},
 	select = function(v)
 		local client = v.client or {}
 		local local_window = (client.caps or {}).local_window

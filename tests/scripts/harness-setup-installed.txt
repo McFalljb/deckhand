@@ -23,6 +23,7 @@ assert_node item:antigravity/detail Not installed: install agy 1.5.25+ from http
 shot harness-setup/installed-dark
 ui_command {"type":"set_appearance","mode":"light"}
 wait 200
+assert_node item:pi/detail 1.5.0 · official installer
 shot harness-setup/installed-light
 ui_command {"type":"set_appearance","mode":"dark"}
 wait 200

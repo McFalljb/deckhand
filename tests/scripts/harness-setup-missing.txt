@@ -30,9 +30,9 @@ eventually
 assert_tip Run `curl --proto '=https' --proto-redir '=https' -fsSL https://claude.ai/install.sh | bash` in a terminal here
 clicknode run:claude
 eventually
-assert_node checklist/run claude · running
-assert_node checklist/install-terminal Install terminal
-assert_node checklist/close Close
+assert_node deckhand.setup/run claude · running
+assert_node deckhand.setup/install-terminal Install terminal
+assert_node deckhand.setup/close Close
 assert_no_node deckhand.setup/buttons/skip
 assert_no_node run:*
 assert_drawn Wait for the install to finish or press ⌃C to stop it before closing Setup.
@@ -44,14 +44,14 @@ assert_state focus.id setup
 key escape
 wait 100
 assert_state focus.id setup
-assert_node checklist/run claude · running
+assert_node deckhand.setup/run claude · running
 eventually 15000
 assert_node checklist/run claude · done · code 0
 assert_node harness:claude/header/state 2.1.300
 clicknode checklist/show
 eventually
-assert_node checklist/install-terminal Install terminal
-clicknode checklist/close
+assert_node deckhand.setup/install-terminal Install terminal
+clicknode deckhand.setup/close
 eventually
 assert_no_node item:claude/preview
 assert_no_node run:claude
@@ -73,7 +73,7 @@ assert_no_node run:pi
 assert_node item:pi-integration/detail Built in
 assert_node item:pi-subagents/detail Not installed
 assert_node command:pi-subagents $homedir/.pi/agent/bin/pi install npm:pi-subagents@0.84.0
-scrollnode checklist/agents -36
+scrollnode checklist/agents -18
 clicknode run:pi-subagents
 eventually 15000
 assert_node checklist/run pi-subagents · done · code 0

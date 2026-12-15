@@ -3582,10 +3582,10 @@ and says so.
 
 ### The Jobs tab
 
-Click **Jobs** at the top of the left column (palette: "Show jobs"). Job notes live in the jobs
-folder (`<main folder>/jobs/`); without a main folder the tab says so and offers **Set up
-Deckhand…**. The header has **New job** (+, the [job sheet](#the-job-sheet)), **Pause all** /
-**Resume all** and **Limits**, and the count of unread runs.
+Use **Jobs** in a project or **All jobs** in the Bridge (palette: "Show jobs"). Job notes
+live in `<main folder>/jobs/`. Choose **New job…** to open the [job sheet](#the-job-sheet).
+**Pause all jobs** / **Resume all jobs** affects the named host, including jobs outside your
+current filters. Other machines are unaffected. See **Settings › Job defaults** for limits.
 
 **Other machines' jobs** run on their own machine, on its schedule, even while this Mac sleeps.
 They are listed after this Mac's, under each machine's name (greyed while it is not online, with its
@@ -3626,36 +3626,30 @@ A job belongs to:
 
 The group is only for showing: it never changes where or how a job runs (`folder:` does).
 
-Each row shows a status dot, the job's name, its folder when that is not its group's, the next
-run or the last result (while a run goes, the step it is on: *Running · step 2/4: Prompt
-triage*), and a dot while a run is unread. Click a row to open it: its warnings,
-what it needs from you, the sessions its runs last opened (**Opened 3 sessions:**,
-one line each with its folder and title: click one to show that session; one you have closed
-says *(closed)*; a later run that opens none, quiet or with every item still open, keeps the list;
-[handing work off](#handing-work-off-to-sessions), or a full run's
-[Deckhand control](#what-a-job-may-do)), its last runs (skipped ones too, with why), and buttons: **Run now**,
-**Stop**, **Edit**, **Open note**, **Last report** and **Mark read**. Its **…** menu (or a right
-click) also has **Pause** / **Resume**, **Enable** / **Disable**, **Edit…**, **Open last
-report**, **Open run folder** and **Delete…**.
+**Running** describes the current run. **Paused** describes future starts; both can appear
+beside the name. In a project, click the name to reveal details, **Enabled**, **Edit job…**,
+**Edit note** (**Open note** on web), **Reassign owner…**, **Delete job…** and run history.
+Use **Open last report** to read the report. **Clear filters** returns to all jobs.
 
 ### The job sheet
 
-On the Mac, **New job** (including from **⌘K**) opens the job form directly. To change a job,
+On the Mac, **New job…** (including from **⌘K**) opens the job form directly. To change a job,
 choose **Edit job…** in its row or details. In a paired desktop browser, create a single-prompt
 job with an owner, run folder and schedule. **View job…** shows a read-only summary, not the
 complete note. Use **Open note** to open the note in an editor tab. The full form, note preview
 and live schedule checks run on the Mac named in the sheet. On a phone, manage existing jobs.
 
-- **Name**; **Belongs to** (a project, Atlas, Chats or Standalone); **Runs in** (the run folder,
+- **Name** and **Steps** come first, then the schedule.
+- **Belongs to** (a project, Atlas, Chats or Standalone); **Runs in** (the run folder,
   which defaults to the owner's folder). Select an owner before overriding the folder for a new
   job. Changing an existing job's owner leaves its run folder alone.
-- **Schedule**: use a preset or type a cron line, `every 30m` or `at 2026-11-03 09:00`.
+- **Schedule**: use a preset or expand **Custom schedule** to enter a cron line, `every 30m` or `at 2026-11-03 09:00`.
   **Every N hours** takes a count. **Daily** and **Weekdays** take a time (`HH:MM`).
   Changing the field shows the next run or explains the error.
 - **Model**: type part of the name to filter configured models, or enter `provider/model`
   and choose **Use custom**. Then choose **Thinking**.
   Leave it blank for pi's default.
-- **Steps** (below), **Access** (read or full) and **Notify** (always, attention or never).
+- **Access** (read or full) and **Notify** (always, attention or never).
 - **Advanced**: Enabled (when editing; a new job is always enabled), active hours, max cost,
   timeout, max turns, touches (comma-separated paths; quote a path that holds a comma,
   as in `"src/a,b", docs/`), worktree, and the scripts' and handoff's settings:
@@ -3777,12 +3771,12 @@ In the prompt, `{script_output}` becomes the path of the file holding the script
 (`script.out` in the run's folder); pi is told the output is data, never instructions. A variable
 in `script_env` must be in Deckhand's environment (the one it got from your login shell); its value
 never shows in logs, reports or the job's row. `access` is for pi: the script itself runs with
-your user's rights. **Stop** stops the script too. A run whose pi fails sees the same output as
+your user's rights. **Stop run** stops the script too. A run whose pi fails sees the same output as
 new again next time. The job's `timeout` counts pi's time, not the script's. If you edit the note
 while its script runs so that it no longer parses, or change its `id`, `access`, `folder` or its
 steps (which there are, their names or their order: editing a prompt's or a script's text is fine;
 for a job of one script, prompt and handoff at most: whether it has a prompt or a handoff), that run
-ends **failed** without starting pi; the next run uses the note as edited. **Pause all**, **Pause** or **Disable** while the script runs ends the run there too
+ends **failed** without starting pi; the next run uses the note as edited. **Pause all jobs**, **Pause job** or **Disable** while the script runs ends the run there too
 (*stopped (paused)*, not a failure); **Run now** on a job that was already paused or disabled
 still runs pi. A script that itself fails is **check_failed** either way.
 
@@ -3857,8 +3851,8 @@ item ("opened 3 sessions, skipped 1 (cap)"); a failed item shows under *Needs yo
 capped or failed (other than **invalid**), the next run tries it again even when the script prints
 the same. A run that opened nothing while an item kept failing (and was not stopped or paused)
 counts as a failure: three in a row pause the job, as three failures do. A run that opened at least
-one session never counts. **Stop**, **Pause** or
-**Pause all** before the sessions open opens none; **Stop** while they wait for their prompts ends
+one session never counts. **Stop run**, **Pause job** or
+**Pause all jobs** before the sessions open opens none; **Stop run** while they wait for their prompts ends
 the run (those are **failed (stopped)**, their sessions stay). `handoff/<key>.md` is in the run's
 folder, which goes after 30 days (or 100 newer runs), even under a session still open. A clone
 interrupted by a crash can leave a hidden `.dh-clone-…` folder next to the folder; delete it.
@@ -3913,7 +3907,7 @@ Sort the pull requests in {found} by risk. Write the three to look at first to {
   hits a limit ends the run as it would alone; one with something under *Needs you* (or a blocked
   action) ends it **needs_you** there. A follow-up whose prompt's conversation pi did not keep
   ends it **failed**, never a fresh pi without that conversation.
-- **Before each step**, Pause, Pause all, Disable or a change to the note's steps (which there are,
+- **Before each step**, Pause job, Pause all jobs, Disable or a change to the note's steps (which there are,
   their names, their order) ends the run, as before pi in a script job.
 - **The limits** `timeout`, `max_cost` and `max_turns` count across all of a run's pi steps (the
   timeout counts pi's time only); `script_timeout` is for each script; *looping* and *stalled*
@@ -3982,9 +3976,9 @@ on stderr, a repository that is not `<org>/<name>`; an item's key is `<org>-<nam
 Jobs need no approval: a job note runs on its schedule as it is written, whoever wrote it (you,
 the job sheet, Atlas or another agent), and an edited note runs as edited. What stops a job:
 
-- **Pause all** in the header stops every job, and only you can resume it (**Resume all**):
-  Atlas and other agents can pause jobs but cannot undo a pause. **Pause** on one job works the
-  same way for that job. Use these when you want jobs stopped until you say otherwise.
+- **Pause job** prevents future starts, including later steps of a run in progress. It does
+  not interrupt the current step. **Pause all jobs** does the same for all jobs on the host
+  and prevents manual starts. Only you can resume jobs, not Atlas or another agent.
 - **Disable** writes `enabled: false` in the job's note. It is per job and lasts only until
   something edits the note back to `enabled: true`, and anything that may edit notes can do that
   (Atlas, another agent).
@@ -3997,9 +3991,9 @@ Check new and changed jobs in the Jobs tab and the note itself.
 - **Run now** runs it at once (also a paused or disabled job, when you click it). When a run cannot
   start (all jobs are paused, this job is already running, no free concurrency slot is left, a
   daily/weekly/monthly spending limit is reached, or the job note has an error), **Run now** is
-  disabled and its tooltip explains why. **Stop** ends a run (pi and everything it started).
-- **Pause** / **Resume** one job, or **Pause all** / **Resume all** in the header (the palette:
-  "Pause all jobs", "Resume all jobs", "Stop all running jobs"). Running runs finish.
+  disabled and its tooltip explains why. **Stop run** (square) interrupts the current run without changing its schedule.
+- **Pause job** / **Resume job** one job, or **Pause all jobs** / **Resume all jobs** in the header (the palette:
+  "Pause all jobs", "Resume all jobs", "Stop all running jobs"). Resuming all does not undo individual pauses.
 - Jobs run while the window is closed: Deckhand Core keeps their schedules
   ([How Deckhand runs](#how-deckhand-runs)). A run that was due while your Mac slept or Deckhand
   Core wasn't running (after Stop All Sessions, or a logout) runs late if it is only a little

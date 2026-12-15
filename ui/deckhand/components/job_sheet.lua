@@ -1,5 +1,6 @@
 -- The window reads the complete note only on Edit, and applies the form to that
 -- revision with the core's note writer. Never save from a redacted list preview.
+local k = ui.kit
 local KINDS = {"Script", "Prompt", "Follow-up", "Handoff"}
 local ADVANCED = {{"hours", "Active hours · 07-22"}, {"max_cost", "Max cost · USD"}, {"timeout", "Timeout · 20m"},
 	{"max_turns", "Max turns"}, {"touches", "Touches · comma-separated paths"}, {"script_timeout", "Script timeout · 5m"},
@@ -82,25 +83,24 @@ local function save(st, a)
 end
 
 local function field(key, value, hint, index, which)
-	return ui.field{key = key, value = value or "", placeholder = hint, bg = "bg_field", border = "line", w = "grow",
+	return ui.field{key = key, label = hint, value = value or "", placeholder = hint, bg = "bg_field", border = "line_strong", w = "grow",
 		h = which == "text" and 88 or 32, code = which == "text", on_change = ui.intent("field", {key = which or key, index = index})}
 end
 local function chips(key, current, values)
 	local buttons = {}
 	for _, v in ipairs(values) do
 		local selected = current == v[2]
-		buttons[#buttons + 1] = ui.button{key = key .. ":" .. v[1], label = v[1], selected = selected, h = 28,
-			bg = selected and "sel" or "rail", fg = selected and "hi" or "muted", radius = "radius.md",
+		buttons[#buttons + 1] = k.button{key = key .. ":" .. v[1], label = v[1], selected = selected, intent = "quiet", dense = true,
 			on_press = ui.intent("field", {key = key, value = v[2]})}
 	end
-	return ui.row{key = key == "schedule" and "presets" or key, gap = 5, wrap = true, table.unpack(buttons)}
+	return ui.row{key = key == "schedule" and "presets" or key, gap = 4, wrap = true, table.unpack(buttons)}
 end
 local function model(p, d, key)
 	local value, query = d.form[key] or "", d.query or ""
 	local rows = {}
 	if d.picker == key then
 		local function option(id, label, v)
-			rows[#rows + 1] = ui.menu_item{key = id, label = label, h = 28, on_press = ui.intent("field", {key = key, value = v})}
+			rows[#rows + 1] = k.menu_item{key = id, label = label, on_press = ui.intent("field", {key = key, value = v})}
 		end
 		option("default", "pi default", "")
 		if query:find("%S") then option("custom", "Use custom: " .. query, query) end
@@ -122,36 +122,36 @@ local function model(p, d, key)
 			think[#think + 1] = {name, (base or value) .. (name == "Default" and "" or ":" .. name:lower())}
 		end
 	end
-	return ui.column{key = "picker:" .. key, gap = 5,
-		ui.row{key = "name", gap = 5, field(key, value, "pi default · provider/model"),
-			ui.button{key = "pick", label = "Pick…", on_press = ui.intent("picker", {key = key})}},
+	return ui.column{key = "picker:" .. key, gap = 4,
+		ui.row{key = "name", gap = 4, field(key, value, "pi default · provider/model"),
+			k.button{key = "pick", label = "Pick model…", on_press = ui.intent("picker", {key = key})}},
 		#rows > 0 and ui.field{key = "query", value = query, placeholder = "Find a model or enter a custom ID", bg = "bg_field", h = 30, on_change = ui.intent("query")} or false,
-		#rows > 0 and ui.scroll{key = "models", max_h = 140, ui.menu{key = "list", table.unpack(rows)}} or false,
-		#think > 0 and ui.text{key = "title", "Thinking", tone = "muted"} or false,
+		#rows > 0 and ui.scroll{key = "models", max_h = 140, k.menu{key = "list", label = "Models", table.unpack(rows)}} or false,
+		#think > 0 and ui.text{key = "title", "Thinking", tone = "secondary"} or false,
 		#think > 0 and chips(key, value, think) or false}
 end
 local function steps(f, hints)
 	local rows, add = {}, {}
 	for i, step in ipairs(f.steps) do
 		local function button(key, label, move, disabled)
-			return ui.button{key = key, label = label, h = 26, disabled = disabled, on_press = ui.intent("step", {index = i, move = move})}
+			return k.button{key = key, label = label, intent = move == 0 and "danger" or "quiet", dense = true, disabled = disabled, on_press = ui.intent("step", {index = i, move = move})}
 		end
 		local kind = KINDS[step.kind + 1]
-		rows[#rows + 1] = ui.column{key = "step:" .. i, gap = 6, pad = 10, bg = "rail", radius = "radius.md",
-			ui.row{key = "head", gap = 4, align = "center", wrap = true,
+		rows[#rows + 1] = k.card{key = "step:" .. i, w = "grow",
+			k.toolbar{key = "head", label = "Step " .. i,
 				ui.text{key = "title", i .. ". " .. kind, w = "grow", weight = "semibold"},
 				button("up", "Up", -1, i == 1), button("down", "Down", 1, i == #f.steps), button("remove", "Remove", 0, false)},
 			ui.text{key = "hint", hints[i] and hints[i] ~= "" and hints[i] or (step.kind == 0 and "Enter the command without code fences." or
-				step.kind == 3 and "One session per item · {key} {folder} {title} {item_file}" or step.kind == 2 and "Continue the last prompt · {prev}" or "Describe the task and what to report."), tone = "muted", wrap = true},
+				step.kind == 3 and "One session per item · {key} {folder} {title} {item_file}" or step.kind == 2 and "Continue the last prompt · {prev}" or "Describe the task and what to report."), tone = "secondary", wrap = true},
 			field("step_name", step.name, "Optional name", i, "name"),
 			field(i == 1 and step.kind == 1 and "prompt" or "text", step.text, step.kind == 0 and "Command without code fences" or "What should pi do?", i, "text")}
 	end
 	for i, name in ipairs(KINDS) do
-		add[i] = ui.button{key = "add:" .. name:lower(), label = "+ " .. name, h = 28, disabled = #f.steps >= 12, fg = "hi",
+		add[i] = k.button{key = "add:" .. name:lower(), label = "+ " .. name, intent = "quiet", disabled = #f.steps >= 12,
 			on_press = ui.intent("step", {kind = i - 1})}
 	end
 	rows[#rows + 1] = ui.row{key = "add", gap = 4, wrap = true, table.unpack(add)}
-	return ui.column{key = "steps", gap = 7, table.unpack(rows)}
+	return ui.column{key = "steps", gap = 8, table.unpack(rows)}
 end
 local function advanced(p, d)
 	local f, rows = d.form, {}
@@ -164,7 +164,7 @@ local function advanced(p, d)
 	rows[#rows + 1] = chips("worktree", f.worktree or "", {{"Default", ""}, {"On", "true"}, {"Off", "false"}})
 	rows[#rows + 1] = ui.text{key = "handoff", "Handoff model", tone = "secondary"}
 	rows[#rows + 1] = model(p, d, "handoff_model")
-	return ui.column{key = "limits", gap = 6, pad = 10, bg = "rail", radius = "radius.md", table.unpack(rows)}
+	return ui.column{key = "limits", gap = 8, pad = 12, bg = "bg_panel", radius = "radius.md", table.unpack(rows)}
 end
 
 local function run_history(p, d)
@@ -173,7 +173,7 @@ local function run_history(p, d)
 	if data.job == d.job then
 		for i, run in ipairs(data.runs or {}) do
 			local m = run.meta or {}
-			rows[i] = ui.column{key = "run:" .. i, gap = 4, pad = 8, bg = "rail",
+			rows[i] = ui.column{key = "run:" .. i, gap = 4, pad = 8, bg = "bg_panel",
 				ui.text{key = "status", (run.run or "") .. " · " .. (m.status or "") .. " · " .. (m.turns or 0) .. " turns · $" .. (m.cost or 0), wrap = true},
 				ui.text{key = "headline", m.headline or "", wrap = true, tone = "secondary"}}
 		end
@@ -181,9 +181,9 @@ local function run_history(p, d)
 	if #rows == 0 then
 		for i, line in ipairs((p.items[d.job] or {}).history or {}) do rows[i] = ui.text{key = "run:" .. i, line, wrap = true} end
 	end
-	if #rows == 0 then rows[1] = ui.text{key = "none", history.error or "No runs yet", tone = "muted"} end
-	return ui.column{key = "runs", gap = 6,
-		ui.button{key = "refresh", label = "Refresh history", on_press = deck.act("job_runs", {job = d.job, limit = 30})}, table.unpack(rows)}
+	if #rows == 0 then rows[1] = ui.text{key = "none", history.error or "No runs yet", tone = "secondary"} end
+	return ui.column{key = "runs", gap = 8,
+		k.button{key = "refresh", label = "Refresh history", on_press = deck.act("job_runs", {job = d.job, limit = 30})}, table.unpack(rows)}
 end
 
 -- A browser cannot submit a whole note with job_create. Keep all the fields in
@@ -191,7 +191,7 @@ end
 local SIMPLE = {folder = true, schedule = true, prompt = true, at = true, every_n = true, filter = true, owners = true, presets = true}
 local function read_only(n, simple)
 	if type(n) ~= "table" then return end
-	if n.key == "advanced" or simple and (SIMPLE[n.key] or n.key == "name" and n.t == "field") then return end
+	if n.key == "advanced" or n.key == "custom" or simple and (SIMPLE[n.key] or n.key == "name" and n.t == "field") then return end
 	if n.on_change or n.on_press or n.on_toggle then n.disabled, n.on_change, n.on_press, n.on_toggle = true, nil, nil, nil end
 	for _, child in ipairs(n) do read_only(child, simple) end
 end
@@ -201,7 +201,10 @@ return ui.component{
 	state = {schema = 2, defaults = {request = 0, loaded = 0}, persist = {"request", "loaded"}, retain = {"draft", "place", "sent"}},
 	select = function(v)
 		local w, status = v.window or {}, v.status or {}
-		web = (v.client or {}).platform == "web"
+		local client = v.client or {}
+		local local_window = (client.caps or {}).local_window
+		if local_window == nil then local_window = client.platform ~= "web" end
+		web = not local_window
 		local r, req = w.last_result or {}, w.request or {}
 		local folders, owners, items = {}, {}, {}
 		for _, x in ipairs((v.workspaces or {}).items or {}) do folders[x.id] = x.cwd end
@@ -255,7 +258,7 @@ return ui.component{
 		local project = (ctx.placement or ""):match("^for:(%d+):%d+$")
 		local view = p.web and (ctx.placement or ""):match("^view:(.+):%d+$")
 		local place = (project or view) and ctx.placement or nil
-		if ctx.profile == "compact" then return ui.text{key = "desktop", "Edit jobs on desktop", tone = "muted"} end
+		if ctx.profile == "compact" then return ui.text{key = "desktop", "Edit jobs at your Mac · " .. p.host, tone = "secondary"} end
 		if place and placed ~= place then
 			placed = place
 			if project then
@@ -272,7 +275,7 @@ return ui.component{
 		end
 		local d = draft(st)
 		if d and d.place ~= place then d = nil end
-		local new = not place and ui.button{key = "new", h = 30, bg = "hi", fg = "text_on_accent", icon = "plus", label = "New job", on_press = ui.intent("new")} or false
+		local new = not place and k.button{key = "new", icon = "plus", label = "New job…", on_press = ui.intent("new")} or false
 		if not d or (p.reply.seq > d.seq and p.reply.ok) then
 			if place then return ui.row{key = "closed", hidden = true} end
 			return ui.column{key = "launcher", new, p.reply.command == "job_form_load" and ui.text{key = "error", p.reply.error, tone = "error", wrap = true} or false}
@@ -282,8 +285,7 @@ return ui.component{
 		local function owner(id, special, label, path)
 			local selected = d.owner or (not d.changed_owner and p.owners[d.job])
 			local on = id and selected == id or special and f.for_project == special or path and f.for_project == path
-			owners[#owners + 1] = ui.button{key = "for:" .. (id or special), label = label, selected = on or false, h = 27,
-				bg = on and "sel" or "rail", on_press = ui.intent("owner", {id = id, special = special, folder = path})}
+			owners[#owners + 1] = k.button{key = "for:" .. (id or special), label = label, selected = on or false, intent = "quiet", dense = true, on_press = ui.intent("owner", {id = id, special = special, folder = path})}
 		end
 		owner(nil, "none", "Standalone")
 		owner(nil, "atlas", "Atlas")
@@ -296,54 +298,62 @@ return ui.component{
 		local note = d.preview and (p.preview.seq or 0) > d.seq and p.preview
 		local raw = d.note or (d.edit_note and note and note.ok and note.data.note)
 		local ready = not d.readonly and (raw or (f.name:find("%S") and #f.steps > 0 and (not p.web or f.steps[1].text:find("%S"))))
-		local title = d.job and "Edit job" or "New job"
+		local title = d.readonly and "View job" or d.job and "Edit job" or "New job"
 		local err = d.error or note and not note.ok and note.error or p.reply.seq > d.seq and p.reply.error or check.error
 		local every = d.every_n or f.schedule:match("^every (%d+)h$")
 		local m, h, days = f.schedule:match("^(%d+) (%d+) %* %* (.+)$")
 		local at = d.at or h and (days == "*" or days == "1-5") and string.format("%02d:%02d", tonumber(h), tonumber(m))
+		local custom = d.custom
+		if custom == nil then custom = not every and not at and f.schedule ~= "manual" and f.schedule ~= "0 * * * *" end
+		local current = p.items[d.job] or {}
 		local body = ui.scroll{key = "body", w = "grow", max_h = 452,
-			ui.column{key = "fields", w = "100%", gap = 8, pad = {6, 16, 16, 16},
+			ui.column{key = "fields", w = "100%", gap = 8, pad = {4, 16, 16, 16},
 				note and note.ok and ui.markdown{key = "note", src = note.data.note} or false,
-				ui.text{key = "what", "Name", weight = "medium"}, field("name", f.name, "Job name"),
+				k.field{key = "name", label = "Name", value = f.name, placeholder = "Job name", on_change = ui.intent("field", {key = "name"})},
+				ui.row{key = "state", gap = 8, wrap = true,
+					current.running and k.status{key = "running", state = "working", label = "Running"} or false,
+					current.paused and k.status{key = "paused", state = "idle", icon = "pause", label = "Paused"} or false},
+				ui.text{key = "instructions", d.readonly and "Steps · prompt preview" or "Steps", weight = "medium"}, steps(f, info.hints or {}),
+				ui.text{key = "when", "Schedule", weight = "medium"}, chips("schedule", f.schedule, PRESETS),
+				every and ui.row{key = "count", gap = 8, align = "center", ui.text{key = "prefix", "Every"}, field("every_n", every, "N"), ui.text{key = "hours", "hours"}} or false,
+				at and ui.row{key = "time", gap = 8, align = "center", ui.text{key = "prefix", "At"}, field("at", at, "HH:MM")} or false,
+				k.button{key = "custom", label = "Custom schedule", icon = custom and "chevron_down" or "chevron_right", intent = "quiet", on_press = ui.intent("custom", {open = not custom})},
+				not custom and not every and not at and f.schedule ~= "manual" and f.schedule ~= "0 * * * *" and ui.text{key = "expression", f.schedule, tone = "secondary", wrap = true} or false,
+				custom and k.field{key = "schedule", label = "Interval, date or cron", value = f.schedule, help = "For example, every 30m or 15 8 * * *", on_change = ui.intent("field", {key = "schedule"})} or false,
+				info.schedule == f.schedule and info.line and ui.text{key = "next", info.line, tone = info.valid and "secondary" or "error", wrap = true} or false,
 				ui.text{key = "owner_title", "Belongs to", weight = "medium"},
 				#p.workspaces > 8 and field("filter", d.filter, "Find a project or Dry Dock") or false,
 				ui.row{key = "owners", gap = 4, wrap = true, table.unpack(owners)},
 				ui.text{key = "where", "Runs in", weight = "medium"},
 				field("folder", f.folder, d.readonly and "On " .. p.host or "Use the owner's folder"),
-				ui.text{key = "when", "Schedule", weight = "medium"}, chips("schedule", f.schedule, PRESETS),
-				every and ui.row{key = "count", gap = 6, align = "center", ui.text{key = "prefix", "Every"}, field("every_n", every, "N"), ui.text{key = "hours", "hours"}} or false,
-				at and ui.row{key = "time", gap = 6, align = "center", ui.text{key = "prefix", "At"}, field("at", at, "HH:MM")} or false,
-				field("schedule", f.schedule, "Custom · every 30m · 15 8 * * *"),
-				info.schedule == f.schedule and info.line and ui.text{key = "next", info.line, tone = info.valid and "secondary" or "error", wrap = true} or false,
 				ui.text{key = "agent", "Model", weight = "medium"}, model(p, d, "model"),
-				ui.text{key = "instructions", d.readonly and "Steps · prompt preview" or "Steps", weight = "medium"}, steps(f, info.hints or {}),
 				ui.text{key = "access_title", "Access", weight = "medium"}, chips("access", f.access, {{"Read only", "read"}, {"Full", "full"}}),
 				ui.text{key = "notify_title", "Notify", weight = "medium"}, chips("notify", f.notify, {{"Always", "always"}, {"Needs attention", "attention"}, {"Never", "never"}}),
-				ui.text{key = "harness", "Runs pi · Limits: Settings › Job defaults", tone = "muted", wrap = true},
-				ui.button{key = "advanced", label = "Advanced", icon = d.advanced and "chevron_down" or "chevron_right", on_press = ui.intent("advanced")},
+				ui.text{key = "harness", "Runs pi · Limits: Settings › Job defaults", tone = "secondary", wrap = true},
+				k.button{key = "advanced", label = "Advanced", icon = d.advanced and "chevron_down" or "chevron_right", on_press = ui.intent("advanced")},
 				d.advanced and advanced(p, d) or false}}
 		if p.web then read_only(body, not d.job) end
 		if raw then body = ui.field{key = "source", value = raw, code = true, wrap = true, h = 420, bg = "bg_field", on_change = ui.intent("note")} end
-		if d.history then body = ui.scroll{key = "history_body", max_h = 452, pad = 14, run_history(p, d)} end
+		if d.history then body = ui.scroll{key = "history_body", max_h = 452, pad = 12, run_history(p, d)} end
 		return ui.column{key = "launcher", new,
-			ui.dialog{key = "form", dismiss = false, label = title, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
-				ui.row{key = "head", pad = 14, align = "center", gap = 6, wrap = true,
-					ui.text{key = "title", title, weight = "bold", role = "heading", w = "grow"},
-					d.job and ui.button{key = "history", label = d.history and "Back" or "Run history", on_press = ui.intent("history")} or false,
-					not p.web and not d.history and ui.button{key = "edit_note", label = raw and "Back to form" or "Edit as note", on_press = raw and ui.intent("parse") or ui.intent("save", {preview = true, as_note = true})} or false,
-					not p.web and not raw and not d.history and ui.button{key = "preview_note", label = note and "Hide preview" or "Preview note", fg = "hi", on_press = ui.intent("save", {preview = true})} or false},
+			k.dialog{key = "form", pad = 0, gap = 0, dismiss = false, label = title, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
+				k.toolbar{key = "head", label = "Job definition", pad = 12,
+					k.title{key = "title", label = title, w = "grow"},
+					d.job and k.button{key = "history", label = d.history and "Back" or "Run history", on_press = ui.intent("history")} or false,
+					not p.web and not d.history and k.button{key = "edit_note", label = raw and "Back to form" or "Edit as note", on_press = raw and ui.intent("parse") or ui.intent("save", {preview = true, as_note = true})} or false,
+					not p.web and not raw and not d.history and k.button{key = "preview_note", label = note and "Hide preview" or "Preview note", intent = "quiet", on_press = ui.intent("save", {preview = true})} or false},
 				body,
-				p.web and ui.text{key = "at_mac", (d.job and "Read-only preview. Save the complete job" or "Create a single-prompt job here. Set model, steps and limits") .. " at your Mac · " .. p.host, tone = "muted", wrap = true, pad = {4, 14}} or false,
-				err and err ~= "" and ui.text{key = "error", err, tone = "error", pad = {4, 14}, wrap = true} or false,
-				d.confirm and ui.row{key = "confirm", gap = 6, pad = 12,
+				p.web and ui.text{key = "at_mac", (d.job and "Read-only preview. Save the complete job" or "Create a single-prompt job here. Set model, steps and limits") .. " at your Mac · " .. p.host, tone = "secondary", wrap = true, pad = {4, 12}} or false,
+				err and err ~= "" and ui.text{key = "error", err, tone = "error", pad = {4, 12}, wrap = true} or false,
+				d.confirm and k.toolbar{key = "confirm", label = "Discard changes", pad = 12,
 					ui.text{key = "ask", "Discard unsaved changes?", weight = "semibold", w = "grow"},
-					ui.button{key = "keep", label = "Keep editing", on_press = ui.intent("keep")},
-					ui.button{key = "discard", label = "Discard", tone = "error", on_press = ui.intent("leave", {action = d.confirm})}} or
-				ui.row{key = "actions", w = "100%", gap = 6, pad = 12,
-					d.job and ui.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", on_press = ui.intent("leave", {action = "editor"})} or false,
-					d.job and not p.web and ui.button{key = "reload", label = "Reload", on_press = ui.intent("leave", {action = "reload"})} or false,
-					ui.spacer{key = "space", grow = 1}, ui.button{key = "cancel", label = "Cancel", on_press = close},
-					ui.button{key = "create", label = d.job and "Save" or "Create", save_key = true, bg = "hi", fg = "text_on_accent", disabled = not ready or d.saving ~= nil,
+					k.button{key = "keep", label = "Keep editing", on_press = ui.intent("keep")},
+					k.button{key = "discard", label = "Discard", intent = "danger", on_press = ui.intent("leave", {action = d.confirm})}} or
+				k.toolbar{key = "actions", label = "Job form actions", w = "100%", pad = 12,
+					d.job and k.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", on_press = ui.intent("leave", {action = "editor"})} or false,
+					d.job and not p.web and k.button{key = "reload", label = "Reload", on_press = ui.intent("leave", {action = "reload"})} or false,
+					ui.spacer{key = "space", grow = 1}, k.button{key = "cancel", label = "Cancel", on_press = close},
+					k.button{key = "create", label = d.job and "Save" or "Create", save_key = true, intent = "primary", disabled = not ready or d.saving ~= nil,
 						on_press = ready and ui.intent("save", {web = p.web, save_serial = math.max(st.sent or 0, p.seq) + 1, web_result = p.web and "job_create" or nil}) or nil}}}}
 	end,
 	intents = {
@@ -376,6 +386,7 @@ return ui.component{
 			d.history = not d.history
 			if d.history then deck.actions.dispatch(deck.act("job_runs", {job = d.job, limit = 30})) end
 		end,
+		custom = function(st, a) edit(st).custom = a.open end,
 		advanced = function(st) local d = edit(st); d.advanced = not d.advanced end,
 		enabled = function(st, a) local d = edit(st); d.form.disabled = not a.value; changed(d) end,
 		picker = function(st, a) local d = edit(st); d.picker, d.query = d.picker ~= a.key and a.key or nil, "" end,

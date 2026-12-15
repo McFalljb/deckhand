@@ -13,7 +13,7 @@ ui_command {"type":"set_job_limits","stall":3}
 clicknode modes/mode:jobs
 eventually
 assert_state layout.left_tab jobs
-assert_node deckhand.jobs/empty No jobs belong to this workspace
+assert_node deckhand.jobs/empty/message No jobs belong to this workspace
 shot jobs/no-notes-dark
 command {"type":"set_notes_dir","path":"$homedir/notes"}
 assert_result ok false
@@ -37,7 +37,7 @@ clicknode deckhand.navigation/jobs
 eventually
 assert_state layout.left_tab all_jobs
 assert_node details/header/title Job details
-clicknode job:blk1/description/name
+clicknode job:blk1/head/name
 eventually
 shot jobs/all-overview-dark
 clicknode detail/Runs
@@ -45,7 +45,7 @@ eventually
 assert_node history/title Run history
 clicknode detail/Note
 eventually
-assert_node job_details:blk1/edit Edit note →
+assert_node job_details:blk1/edit Edit note
 shot jobs/all-note-dark
 clicknode detail/Overview
 eventually
@@ -68,6 +68,20 @@ ui_command {"type":"job_run_now","job":"ok1"}
 assert_result ok true
 ui_command {"type":"job_run_now","job":"ok1"}
 assert_result error this job is running
+# The fake is still executing. Pause the job without interrupting this step.
+clicknode scope/project
+eventually
+assert_node job:ok1/actions/stop Stop run
+clicknode job:ok1/actions/pause_one
+waitstate 3000 jobs.8.paused true
+assert_state jobs.8.running true
+assert_node job:ok1/head/running Running
+assert_node job:ok1/head/paused Paused
+clicknode job:ok1/actions/resume
+waitstate 3000 jobs.8.paused false
+assert_state jobs.8.running true
+clicknode scope/all
+eventually
 # jobs.sh's hold kept that run going (fake-pi-json.py): let it finish
 replace_in_file $homedir/hold-ok1 hold|go
 ui_command {"type":"job_run_now","job":"blk1"}
@@ -122,22 +136,22 @@ result_file jobs/bell
 shot jobs/list-dark
 # a row's More: its run history, newest first (blk1 near the top of All jobs; ok1 in Project ·
 # proj, which lists only proj's jobs)
-clicknode job:blk1/head/more
+clicknode job:blk1/head/name
 eventually
 assert_node job:blk1/history/title Run history
 shot jobs/needs-you-dark
-clicknode job:blk1/head/more
+clicknode job:blk1/head/name
 eventually
 clicknode scope/project
 eventually
-clicknode job:ok1/head/more
+clicknode job:ok1/head/name
 eventually
 assert_no_node job:ok1/history/none
 shot jobs/row-dark
 # Open last report opens the summary and marks it read
 clicknode job:ok1/history/report
 waitstate 3000 jobs.8.unread 0
-clicknode job:ok1/head/more
+clicknode job:ok1/head/name
 eventually
 # ---- schedules: late tick → one skipped line (asleep)
 ui_command {"type":"job_set_enabled","job":"late1","on":true}
@@ -189,10 +203,12 @@ jobs_clock 0
 jobs_clock 3600
 waitstate 15000 jobs.14.last_status ok
 assert_state jobs.14.recent.# 1
-assert_node job:$job14/actions/enabled Enabled
+clicknode job:$job14/head/name
+eventually
+assert_node job:$job14/manage/enabled Enabled
 assert_not_drawn Approve
 shot jobs/menu-dark
-clicknode job:$job14/actions/delete
+clicknode job:$job14/manage/delete
 eventually
 assert_state pending_confirmations.# 1
 clickid confirm_yes
@@ -209,7 +225,9 @@ assert_no_node job:blk1/head/owner
 assert_node job:ok1/head/owner proj
 shot jobs/grouped-dark
 # Reassign owner: Atlas, then back to proj (its folder and runs stay)
-clicknode job:blk1/actions/owner
+clicknode job:blk1/head/name
+eventually
+clicknode job:blk1/manage/owner
 eventually
 clicknode job:blk1/reassign/owners/to:atlas
 eventually
@@ -217,7 +235,7 @@ assert_state jobs.1.owner atlas
 clicknode job:blk1/reassign/owners/to:none
 eventually
 assert_state jobs.1.owner other
-clicknode job:blk1/actions/owner
+clicknode job:blk1/manage/owner
 eventually
 # the Project scope: only proj's jobs
 clicknode scope/project
@@ -232,6 +250,8 @@ eventually
 assert_node deckhand.job_sheet/form/title New job
 clicknode fields/name
 type zz sheet job
+clicknode fields/custom
+eventually
 clicknode fields/schedule
 type 15 8 * * *
 clicknode fields/prompt
@@ -251,7 +271,9 @@ assert_file $notesdir/jobs/zz-sheet-job.md schedule: "15 8 * * *"
 # Edit opens the note itself (an editor tab); the Project scope lists it (proj's)
 clicknode scope/project
 eventually
-clicknode job:$job14/actions/edit
+clicknode job:$job14/head/name
+eventually
+clicknode job:$job14/manage/edit
 eventually
 # (tab 1: the last report Open last report opened above)
 assert_state open_sessions.0.tabs.2.title zz-sheet-job.md

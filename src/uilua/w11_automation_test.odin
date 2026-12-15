@@ -470,9 +470,25 @@ w11_jobs :: proc(t: ^testing.T) {
 	resume := w11_effect(&h, "jobs_resume")
 	testing.expectf(t, resume != "" && strings.contains(resume, `"args":{}`), "Resume all: jobs_resume with no args: %s", resume)
 	for e in h.effects do testing.expectf(t, !(strings.contains(e.json, "jobs_pause") || strings.contains(e.json, "jobs_resume")) || !strings.contains(e.json, `"on"`), "never an on: %s", e.json)
+	// Pause and running coexist. Stop must neither resemble nor dispatch a pause.
+	h.view_rev += 1
+	both, _ := strings.replace(W11_JOBS, `"paused":false,"broken"`, `"paused":true,"broken"`, 1, context.temp_allocator)
+	assert(host_set_view(&h, "jobs", both))
+	host_update(&h)
+	for item in ([][3]string{{"stop", "Stop run", "stop"}, {"resume", "Resume job", "play"}, {"running", "Running", "mark_working"}, {"paused", "Paused", "pause"}}) {
+		n := tr.nodes[w11_in(tr, "job:nightly", item[0])]
+		testing.expect_value(t, uiir.str_get(tr, n.sem.label), item[1])
+		testing.expect_value(t, uiir.str_get(tr, n.icon), item[2])
+	}
+	w11_tap(t, &h, D, "job:nightly", "resume")
+	w11_sent(t, &h, "jobs_resume", `"job":"nightly"`)
+	h.view_rev += 1
+	assert(host_set_view(&h, "jobs", W11_JOBS))
+	host_update(&h)
 	// a job's own actions
 	w11_tap(t, &h, D, "job:nightly", "stop")
 	w11_sent(t, &h, "job_stop", `"job":"nightly"`)
+	w11_tap(t, &h, D, "job:nightly", "name")
 	w11_tap(t, &h, D, "job:nightly", "enabled", "toggle")
 	w11_sent(t, &h, "job_set_enabled", `"job":"nightly"`, `"on":false`)
 	w11_tap(t, &h, D, "job:nightly", "pause_one")
@@ -489,7 +505,6 @@ w11_jobs :: proc(t: ^testing.T) {
 		testing.expectf(t, !strings.contains(e.json, "run_dir") && !strings.contains(e.json, "folder"), "a reassign names no folder: %s", e.json)
 	}
 	// the run history and the running run's log
-	w11_tap(t, &h, D, "job:nightly", "more")
 	tr = &h.profiles[D].tree
 	testing.expect(t, w11_in(tr, "history", "run:2") != 0, "the run history")
 	tail := w11_in(tr, "log", "tail")
@@ -498,6 +513,7 @@ w11_jobs :: proc(t: ^testing.T) {
 	// New job: name, schedule, prompt, owner
 	w11_tap(t, &h, D, "head", "new")
 	w11_tap(t, &h, D, "form", "name", "change", `{"value":"Lint"}`)
+	w11_tap(t, &h, D, "form", "custom")
 	w11_tap(t, &h, D, "form", "schedule", "change", `{"value":"daily 08:00"}`)
 	w11_tap(t, &h, D, "form", "prompt", "change", `{"value":"Run the linter"}`)
 	w11_tap(t, &h, D, "form", "for:1")
@@ -507,6 +523,7 @@ w11_jobs :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, "job:nightly", "delete")
 	testing.expect(t, .Disabled in h.profiles[D].tree.nodes[w11_in(&h.profiles[D].tree, "job:nightly", "delete")].flags, "a running job is not deleted")
 	w11_tap(t, &h, D, "scope", "all")
+	w11_tap(t, &h, D, "job:weekly", "name")
 	w11_tap(t, &h, D, "job:weekly", "delete")
 	w11_sent(t, &h, "job_delete", `"job":"weekly"`)
 	nk := w11_effects_known(t, &h, cmds)
@@ -589,9 +606,10 @@ w11_jobs_scope_and_running :: proc(t: ^testing.T) {
 		testing.expectf(t, (w11_in(tr, row, "stop") != 0) == running && (w11_in(tr, row, "run") != 0) == !running, "%s: Stop iff its row runs, Run now iff not", id)
 		badge := w11_in(tr, row, "running") != 0
 		testing.expectf(t, badge == running, "%s: the running badge", id)
+		w11_tap(t, &h, D, row, "name")
 		del := w11_in(tr, row, "delete")
 		testing.expectf(t, del != 0 && (.Disabled in tr.nodes[del].flags) == running, "%s: Delete disabled iff it runs", id)
 	}
-	w11_tap(t, &h, D, "job:weekly", "more")
+	w11_tap(t, &h, D, "job:weekly", "name")
 	testing.expect(t, w11_in(&h.profiles[D].tree, "job:weekly", "log") == 0, "no running log for a row that does not run")
 }

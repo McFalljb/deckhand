@@ -272,28 +272,31 @@ local function job_details(p, compact)
 	local k, j = ui.kit, p.job
 	if not j then return k.feedback{key = "none", kind = "empty", label = "No jobs yet"} end
 	local args = {job = j.id}
-	local status = j.running and "Running" or (j.paused and "Paused") or ({needs_you = "Needs you", ok = "Passed"})[j.last_status]
-		or ((j.last_status or "") ~= "" and j.last_status) or (j.enabled and "Ready" or "Disabled")
+	local status = j.running and "Running" or ((j.last_status or ""):match("^stopped") and "Stopped") or ({needs_you = "Needs you", ok = "Passed"})[j.last_status]
+		or ((j.last_status or "") ~= "" and j.last_status) or (not j.paused and (j.enabled and "Ready" or "Disabled"))
 	return ui.column{key = "job_details", w = "100%", pad = {16, 0}, gap = 12,
-		ui.row{key = "head", gap = 6,
-			ui.text{key = "host", p.host:upper(), w = "grow", clip = true, tone = "muted"},
-			k.status{key = "state", label = status, state = ({Running = "working", ["Needs you"] = "waiting", Passed = "success", Ready = "ready", error = "error"})[status]}},
-		k.title{key = "name", label = j.name},
-		k.card{key = "summary", w = "grow",
-			k.key_value{key = "owner", label = "Belongs to", stacked = true, value = j.owner_kind == "other" and "Standalone" or j.owner or "Standalone"},
-			k.key_value{key = "folder", label = "Runs in", stacked = true, value = (j.folder or "") ~= "" and j.folder or "Default folder"},
-			ui.text{key = "schedule", j.schedule or "Manual", tone = "secondary"}},
-		k.toolbar{key = "actions", label = "Job actions",
-			j.running and k.button{key = "stop", label = "Stop", intent = "danger", on_press = deck.act("job_stop", args)}
+		ui.text{key = "host", p.host, tone = "secondary", wrap = true},
+		ui.row{key = "head", gap = 8, align = "center", wrap = true,
+			k.title{key = "name", label = j.name},
+			status and k.status{key = "state", label = status, state = ({Running = "working", ["Needs you"] = "waiting", Passed = "success", Stopped = "stopped", Ready = "ready", Disabled = "idle", quiet = "idle", unchanged = "idle"})[status] or "error"} or false,
+			j.paused and k.status{key = "paused", label = "Paused", state = "idle", icon = "pause"} or false},
+		k.toolbar{key = "actions", label = "Run actions",
+			j.running and k.button{key = "stop", label = "Stop run", icon = "stop", intent = "danger", on_press = deck.act("job_stop", args)}
 				or k.button{key = "run", label = "Run now", icon = "play", intent = "primary", disabled = p.paused, on_press = deck.act("job_run_now", args)},
-			j.paused and k.button{key = "resume", label = "Resume", on_press = deck.act("jobs_resume", args)}
-				or k.button{key = "pause", label = "Pause", on_press = deck.act("jobs_pause", args)}},
+			p.paused and ui.text{key = "global", "All jobs are paused", tone = "secondary", wrap = true} or false},
+		k.card{key = "summary", w = "grow",
+			k.key_value{key = "schedule", label = "Schedule", value = j.schedule or "Manual", stacked = true},
+			j.paused and k.button{key = "resume", label = "Resume job", icon = "play", on_press = deck.act("jobs_resume", args)}
+				or k.button{key = "pause", label = "Pause job", icon = "pause", on_press = deck.act("jobs_pause", args)},
+			j.running and ui.text{key = "help", "Pausing prevents future starts, including later steps of this run; it does not interrupt a step in progress.", tone = "secondary", wrap = true} or false,
+			k.key_value{key = "owner", label = "Belongs to", stacked = true, value = j.owner_kind == "other" and "Standalone" or j.owner or "Standalone"},
+			k.key_value{key = "folder", label = "Runs in", stacked = true, value = (j.folder or "") ~= "" and j.folder or "Default folder"}},
 		k.toolbar{key = "manage", label = "Manage job",
-			compact and ui.text{key = "edit_hint", "Edit jobs on desktop", tone = "muted", wrap = true} or
+			compact and ui.text{key = "edit_hint", "Edit jobs at your Mac · " .. p.host, tone = "secondary", wrap = true} or
 				p.web and k.button{key = "edit_form", label = "View job…", intent = "quiet", on_press = ui.intent("view_job", {id = j.id})} or
 				k.button{key = "edit_form", label = "Edit job…", intent = "quiet", on_press = {kind = "native", action = "job_form_load", args = args}},
 			not compact and k.button{key = "edit", label = p.web and "Open note" or "Edit note", on_press = deck.act("job_open", {job = j.id, what = "note"})} or false,
-			k.button{key = "delete", label = "Delete", intent = "danger", disabled = j.running, on_press = deck.act("job_delete", args)}},
+			k.button{key = "delete", label = "Delete job…", intent = "danger", disabled = j.running, on_press = deck.act("job_delete", args)}},
 		(j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, wrap = true, tone = "secondary"} or false,
 		(j.last_headline or "") ~= "" and ui.text{key = "last", j.last_headline, wrap = true} or false,
 		(j.last_run or "") ~= "" and not compact and k.button{key = "report", label = "Last report →", intent = "quiet", on_press = deck.act("job_open", {job = j.id, what = "report"})} or false,

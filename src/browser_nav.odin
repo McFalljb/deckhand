@@ -209,7 +209,7 @@ browser_bar_layout :: proc(p: ^core.Pane) {
 	}
 	if own_row do browser_agent_strip_layout(b, true) // under the toolbar, its own bar
 	browser_polish_bars_layout(b) // crash, dialog, permission, popup, download and find bars (browser_polish.odin)
-	annot_draft_layout(b) // a pick's comment being typed (browser_annotate.odin)
+	annot_draft_layout(b.tab_id) // a pick's comment being typed (browser_annotate.odin)
 }
 
 // The toolbar beside its address field and the agent strip may give way to: the least address

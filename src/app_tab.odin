@@ -20,8 +20,8 @@ package main
 // .deckhand/apps.json: the palette's list, and what a session's own agents (pi
 // and Claude tabs) may open, by name, in their own session (new_app_tab).
 // Left out (later steps): saving app tabs in the workspace, the activity strip
-// for agent input. Clicking an inspected box opens
-// a comment on it for the session's pi (comments.odin, ui_comments.odin).
+// for agent input. Clicking an inspected box opens the same comment draft as a browser pick
+// (browser_annotate.odin).
 
 import "base:runtime"
 import "core:c"
@@ -1055,6 +1055,7 @@ app_draw :: proc(tab_id: u64, x, y, w, h: f32) {
 app_drop :: proc(tab_id: u64) {
 	a := app_of(tab_id)
 	if a == nil do return
+	if annot_draft.tab_id == tab_id do annot_draft_shutdown()
 	delete_key(&apps, tab_id)
 	app_mint_drop(a)
 	app_release_input(a)
@@ -1306,6 +1307,29 @@ app_hover_at :: proc(a: ^App_Proc, x, y: f32, inside: bool) -> bool {
 	return true
 }
 
+// Hit-test the click, not the last hover. Snapshot the box under the lock, then crop
+// the displayed frame outside it. Nothing is added until the user submits the draft.
+@(private = "file")
+app_box_draft :: proc(a: ^App_Proc, x, y: f32) {
+	if a != tab_app() || annot_draft.tab_id == a.tab_id do return
+	box: core.App_Box
+	{
+		sync.lock(&core.boxes_mu)
+		defer sync.unlock(&core.boxes_mu)
+		list := core.boxes[a.tab_id] or_else nil
+		i := core.app_box_at(list, x, y)
+		if i < 0 do return
+		box = {id = strings.clone(list[i].id), label = strings.clone(list[i].label), rect = list[i].rect}
+	}
+	crop: string
+	if g := ring_gen(&a.ring, a.ring.shown_gen); g != nil {
+		r, m := box.rect, f32(core.COMMENT_CROP_MARGIN)
+		cx, cy, w, h, ok := app_shot_rect({r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m}, true, g.scale, g.w, g.h)
+		if ok do crop = comment_frame_crop(a.tab_id, g.gen, a.ring.shown_slot, cx, cy, w, h)
+	}
+	annot_draft_start({tab_id = a.tab_id, crop = crop, box = box})
+}
+
 // The boxes over the tab's frame (app_draw, inside its sgl quads): outlines,
 // the hovered one filled, its label in a chip above it.
 @(private = "file")
@@ -1437,9 +1461,12 @@ app_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 	a := pane_app(p)
 	if a == nil do return false
 	r := pane_rect(p)
-	if e.type == .MOUSE_DOWN && app_bar_click(a, e.mouse_x, e.mouse_y) do return true
-	if a.pid == 0 do return false
 	covered := over_overlay() // a Lua dialog, a menu, a mod's prompt (pane_chrome.odin)
+	if e.type == .MOUSE_DOWN && !covered {
+		if e.mouse_button == .LEFT && annot_draft_click(a.tab_id, e.mouse_x, e.mouse_y) do return true
+		if app_bar_click(a, e.mouse_x, e.mouse_y) do return true
+	}
+	if a.pid == 0 do return false
 	o := app_snap(r) // the frame's origin (app_draw)
 	x, y := (e.mouse_x - o.x) / app.dpi, (e.mouse_y - o.y) / app.dpi
 	// inspecting: the mouse over the tab is Deckhand's (hover shows a box's
@@ -1452,7 +1479,8 @@ app_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 			return a.hin
 		case .MOUSE_DOWN, .MOUSE_UP, .MOUSE_SCROLL:
 			if covered || !in_tab(r, e.mouse_x, e.mouse_y) do return false
-			return true // inspecting: the labels show on hover; the app gets no click
+			if e.type == .MOUSE_DOWN && e.mouse_button == .LEFT do app_box_draft(a, x, y)
+			return true // inspecting: the app gets no click
 		case .MOUSE_LEAVE:
 			a.hin = false
 			if app_hover_at(a, x, y, false) do app.redraw = true
@@ -1563,6 +1591,7 @@ app_bar_layout :: proc(p: ^core.Pane) {
 		if text != "" do ui_button(cid("app_log"), "Log", .Secondary, hovered = clay.PointerOver(cid("app_log")))
 		if restart do ui_button(cid("app_restart"), "Restart", .Primary, hovered = clay.PointerOver(cid("app_restart")))
 	}
+	annot_draft_layout(a.tab_id)
 }
 
 // A click on the bar's buttons. True if it took it.

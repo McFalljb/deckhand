@@ -419,6 +419,31 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		testing.expectf(t, w15_effect(eff, `"action":"comment_delete","args":{"comment_id":77}`), "%s: comment_delete: %v", what, eff)
 		w15_fire(t, &h, p, "toggle", "", "deckhand.work", "tab_tools", "comment_list")
 	}
+	// The core asks about the tab being closed, even from its menu while another is active.
+	// Neither the first close nor dismissal chooses what to do with pending comments.
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		W :: "deckhand.work"
+		w15_set(&h, "status", `{"current_session":5,"active_tab":14}`)
+		row, key := p == PROFILE_DESKTOP ? "tabs" : "tab_tools", p == PROFILE_DESKTOP ? "close:14" : "close"
+		close := w15_fire(t, &h, p, "press", "", W, row, key)
+		testing.expect(t, w15_core_effects(close) == 1 && w15_effect(close, `"action":"close_tab","args":{"tab_id":14}`))
+		w15_set(&h, "status", `{"current_session":5,"active_tab":11}`)
+		w15_fire(t, &h, p, "context", "", W, "tab:14")
+		close = w15_fire(t, &h, p, "press", "", W, "tab_menu", "close")
+		testing.expect(t, w15_core_effects(close) == 1 && w15_effect(close, `"action":"close_tab","args":{"tab_id":14}`))
+		for kind in ([]string{"browser", "app"}) {
+			w15_set(&h, "tabs", fmt.tprintf(`{{"items":[{{"id":11,"session":5,"kind":"shell"}},{{"id":14,"session":5,"kind":"%s","title":"target","comments":1,"comments_ask":true}}]}}`, kind))
+			for choice in ([]string{"cancel", "send", "drop"}) {
+				eff := w15_fire(t, &h, p, "press", "", W, "comments_ask:14", choice)
+				want := choice == "cancel" ? `"action":"comments_ask_cancel"` : fmt.tprintf(`"action":"close_tab","args":{{"comments":"%s","tab_id":14}}`, choice)
+				testing.expectf(t, w15_core_effects(eff) == 1 && w15_effect(eff, want), "%s %s: %v", kind, choice, eff)
+			}
+			dismiss := w15_fire(t, &h, p, "toggle", `{"value":false}`, W, "comments_ask:14")
+			testing.expect(t, w15_core_effects(dismiss) == 1 && w15_effect(dismiss, `"action":"comments_ask_cancel"`))
+			w15_set(&h, "tabs", W15_VIEWS[3][1])
+			testing.expect(t, !w15_has(&h, p, W, "comments_ask:14"), "no dialog after core clears its request")
+		}
+	}
 	// A background page names the agent on its own session. A closed page and a marker
 	// request belong to the affected tab, not the shell next to it.
 	desk := &h.profiles[PROFILE_DESKTOP].tree

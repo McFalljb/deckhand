@@ -298,6 +298,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			comments := 0
 			for &c in os.comments do if c.tab_id == t.id do comments += 1
 			uv_u(&b, `,"comments":`, u64(comments))
+			if s.comments_ask.session == os.id && s.comments_ask.tab_id == t.id do uv_b(&b, `,"comments_ask":`, true)
 			// W15: the pending comments to edit (comment_edit), their text redacted for a browser
 			// ("redacted":true when that changed it)
 			strings.write_string(&b, `,"comment_list":[`)

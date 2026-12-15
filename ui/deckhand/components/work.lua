@@ -162,6 +162,19 @@ local function handoff_menu(t, st)
 	return ui.menu{key = "handoff_menu", on_toggle = ui.intent("dismiss"), w = 264, label = "Continue this conversation on", table.unpack(rows)}
 end
 
+-- Every close, including ⌘W, asks the core first. Only the requested tab can answer;
+-- the core still checks delivery and any separate close confirmation.
+local function comments_ask(t, compact)
+	local cancel = deck.act("comments_ask_cancel", {})
+	return ui.dialog{key = "comments_ask:" .. t.id, modal = true, title = "Unsent comments", w = compact and 338 or 460, on_toggle = cancel,
+		ui.text{key = "tab", "Close “" .. (t.title ~= "" and t.title or kind_label(t)) .. "”?", clip = true},
+		ui.text{key = "message", "Send this tab’s pending comments before closing, or drop them?", wrap = true},
+		ui.row{key = "choices", gap = 8, wrap = true,
+			ui.button{key = "cancel", label = "Cancel", on_press = cancel},
+			ui.button{key = "drop", label = "Drop and close", on_press = deck.act("close_tab", {tab_id = t.id, comments = "drop"})},
+			ui.button{key = "send", label = "Send and close", on_press = deck.act("close_tab", {tab_id = t.id, comments = "send"})}}}
+end
+
 -- The focused tab's pending comments: each its text, Edit (a field, then Save: comment_edit) and Delete.
 local function comment_list(t, p, st)
 	if t == nil or not p.comments_open or #(t.comment_list or {}) == 0 then return false end
@@ -440,6 +453,7 @@ local function view(p, st, compact)
 		cur == "sessions" and strip(p, st, compact) or false,
 		p.can_app and app_form(p, st, compact) or false,
 		cur == "sessions" and p.changes and ui.use("deckhand.changes", {key = "changes"}) or false,
+		p.ask and comments_ask(p.ask, compact) or false,
 	}
 end
 
@@ -457,10 +471,11 @@ return ui.component{
 		local apps = reply.command == "app_declared" and reply.ok and reply.data
 		local seq = reply.seq or 0
 		if not app_floor or not apps or apps.session ~= cur then app_floor = seq end
-		local tabs, changes, lost = {}, false, st.holder_lost
+		local tabs, changes, lost, ask = {}, false, st.holder_lost, nil
 		for _, t in ipairs(tv.items or {}) do
 			if t.session == cur then
 				tabs[#tabs + 1] = t
+				if t.comments_ask then ask = t end
 				if t.id == st.active_tab then changes, lost = t.kind == "changes", lost or t.holder_lost end
 			end
 		end
@@ -487,7 +502,7 @@ return ui.component{
 		local result = window.last_result or {}
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
 			request = window.request or {}, tips = window.status_tips or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
-			comments = tv.pending_comments or 0, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
+			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = project, right = st.right_open ~= false,
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,

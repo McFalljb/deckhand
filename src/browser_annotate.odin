@@ -274,6 +274,7 @@ annot_pick_free :: proc(p: ^Annot_Pick) {
 Annot_Add_Op :: struct {
 	async:    Client_Async,
 	tab_id:   u64,
+	app_box:  bool, // no browser marker
 	kind:     Annot_Kind,
 	seq:      int,
 	selector: string, // heap
@@ -295,14 +296,20 @@ annot_add_op_free :: proc(op: ^Annot_Add_Op, abandon := true) {
 	op.selector, op.url, op.crop = "", "", ""
 }
 
-// The new-comment bar's Add for a pick (ui_comments.odin): the comment for the tab's session's pi
-// with the crop taken at the pick (the comment owns its file now, or it is removed on a refusal),
-// and its marker. On a separate core, dispatches asynchronously via Client_Async and registers the
-// marker (or cleans up the crop & toasts) when the reply arrives in annot_async_tick.
-annot_pick_add :: proc(tab_id: u64, p: ^Annot_Pick, text, crop: string) -> (id: u64, err: string) {
-	doc := [4]f32{p.box.x + p.scroll.x, p.box.y + p.scroll.y, p.box[2], p.box[3]}
+// Add the comment with its crop (the comment owns the file now, or it's removed on refusal).
+// A browser pick also gets a marker. With a separate core, annot_async_tick handles the reply.
+annot_pick_add :: proc(d: Annot_Draft, text: string) -> (id: u64, err: string) {
+	tab_id, p, crop := d.tab_id, d.pick, d.crop
+	cmd := core.Comment_Add{tab_id = tab_id, text = text, crop = crop}
+	doc: [4]f32
+	if p != nil {
+		cmd.source, cmd.what = .Browser, annot_pick_what(p)
+		doc = {p.box.x + p.scroll.x, p.box.y + p.scroll.y, p.box[2], p.box[3]}
+	} else {
+		cmd.source, cmd.what = .App, core.app_comment_what(d.box.id, d.box.label, d.box.rect)
+	}
 	a: Client_Async
-	r, ready, aerr := client_async_start(&a, core.Comment_Add{source = .Browser, tab_id = tab_id, what = annot_pick_what(p), text = text, crop = crop}, now = true, kind = .Internal)
+	r, ready, aerr := client_async_start(&a, cmd, now = true, kind = .Internal)
 	if aerr != "" {
 		if crop != "" do os.remove(crop)
 		toast_show(aerr, true)
@@ -311,16 +318,14 @@ annot_pick_add :: proc(tab_id: u64, p: ^Annot_Pick, text, crop: string) -> (id: 
 	if !ready {
 		heap := runtime.heap_allocator()
 		if annot_add_ops == nil do annot_add_ops = make([dynamic]Annot_Add_Op, 0, 2, heap)
-		append(&annot_add_ops, Annot_Add_Op{
-			async    = a,
-			tab_id   = tab_id,
-			kind     = p.kind,
-			seq      = p.seq,
-			selector = p.selector != "" ? strings.clone(p.selector, heap) : "",
-			url      = strings.clone(annot_url_key(p.url), heap),
-			doc      = doc,
-			crop     = crop != "" ? strings.clone(crop, heap) : "",
-		})
+		op := Annot_Add_Op{async = a, tab_id = tab_id, app_box = p == nil, doc = doc}
+		if crop != "" do op.crop = strings.clone(crop, heap)
+		if p != nil {
+			op.kind, op.seq = p.kind, p.seq
+			if p.selector != "" do op.selector = strings.clone(p.selector, heap)
+			op.url = strings.clone(annot_url_key(p.url), heap)
+		}
+		append(&annot_add_ops, op)
 		return 0, ""
 	}
 	if !r.ok {
@@ -328,6 +333,7 @@ annot_pick_add :: proc(tab_id: u64, p: ^Annot_Pick, text, crop: string) -> (id: 
 		return 0, r.error
 	}
 	if r.pending do return 0, ""
+	if p == nil do return r.created_id, ""
 	annot_markers[r.created_id] = {
 		tab_id   = tab_id,
 		kind     = p.kind,
@@ -364,7 +370,7 @@ annot_async_tick :: proc(timeout := CLIENT_ASYNC_DEFAULT_TIMEOUT) -> bool {
 			if !r.ok {
 				if crop_t != "" do os.remove(crop_t)
 				toast_show(r.error != "" ? r.error : "Could not add comment", true)
-			} else if r.created_id != 0 {
+			} else if !op.app_box && r.created_id != 0 {
 				if old, had := annot_markers[r.created_id]; had do marker_free(old)
 				annot_markers[r.created_id] = {
 					tab_id   = op.tab_id,
@@ -646,7 +652,7 @@ annot_message :: proc(a: ^Annot, b: ^Browser, ctx: i64, m: json.Object) {
 		}
 		// the crop now (§3.3: all context when the marker is made), from the frame on screen
 		box := [4]int{int(math.floor(r.x * a.zoom)), int(math.floor(r.y * a.zoom)), int(math.ceil(r[2] * a.zoom)), int(math.ceil(r[3] * a.zoom))}
-		annot_draft_start(a.tab_id, p, browser_box_crop(a.tab_id, box))
+		annot_draft_start({tab_id = a.tab_id, pick = p, crop = browser_box_crop(a.tab_id, box)})
 	case "layout":
 		a.layouts += 1
 		list, _ := m["m"].(json.Array)
@@ -820,20 +826,7 @@ annot_event :: proc(p: ^core.Pane, e: ^sapp.Event) -> bool {
 			return true
 		}
 		// Keep a pending draft when the page takes the keyboard, and allow a click back into it.
-		if annot_draft.tab_id == b.tab_id {
-			if cinside("annot_draft_box", e.mouse_x, e.mouse_y) {
-				ui_do(core.Set_Focus{"comment_new"})
-				return true
-			}
-			if cinside("annot_draft_add", e.mouse_x, e.mouse_y) {
-				annot_draft_add()
-				return true
-			}
-			if cinside("annot_draft_cancel", e.mouse_x, e.mouse_y) {
-				annot_draft_end()
-				return true
-			}
-		}
+		if annot_draft_click(b.tab_id, e.mouse_x, e.mouse_y) do return true
 	}
 	if !a.on || b.cef == 0 do return false
 	if b.buttons != 0 do return false // a press made in the page before: its moves and release go there
@@ -1005,27 +998,24 @@ annot_draw :: proc(tab_id: u64, x, y, w, h: f32) {
 // A pick being commented on: what the comment will be about until Add (its crop owned).
 Annot_Draft :: struct {
 	tab_id: u64,
-	pick:   ^Annot_Pick, // owned
+	pick:   ^Annot_Pick, // owned browser pick, or nil for an inspected app box
+	box:    core.App_Box, // owned snapshot: the app can replace its boxes while the user types
 	crop:   string, // owned: the crop file taken at the pick ("" none); removed on Cancel
 }
 annot_draft: Annot_Draft
 annot_draft_field: Text_Field
 
-// A pick in comment mode: the comment bar for it, with the keyboard. The draft owns pick and crop.
-annot_draft_start :: proc(tab_id: u64, pick: ^Annot_Pick, crop: string) {
+// The draft owns the browser pick or app box and its crop.
+annot_draft_start :: proc(d: Annot_Draft) {
 	annot_draft_end()
-	annot_draft = {tab_id = tab_id, pick = pick, crop = crop}
+	annot_draft = d
 	tf_set(&annot_draft_field, "")
 	ui_do(core.Set_Focus{"comment_new"})
 	app.redraw = true
 }
 
 annot_draft_end :: proc() {
-	d := &annot_draft
-	annot_pick_free(d.pick)
-	if d.crop != "" do os.remove(d.crop) // not added: nothing else has it
-	delete(d.crop)
-	d^ = {}
+	annot_draft_shutdown()
 	if state.focus_widget == "comment_new" do ui_do(core.Set_Focus{""})
 	app.redraw = true
 }
@@ -1034,26 +1024,44 @@ annot_draft_end :: proc() {
 annot_draft_add :: proc() {
 	d := annot_draft
 	text := strings.trim_space(tf_text(&annot_draft_field))
-	if d.tab_id == 0 || d.pick == nil || text == "" do return
-	annot_pick_add(d.tab_id, d.pick, text, d.crop)
+	if d.tab_id == 0 || text == "" do return
+	if d.pick == nil {
+		a := tab_app()
+		if a == nil || a.tab_id != d.tab_id || d.box.id == "" do return
+	}
+	annot_pick_add(d, text)
 	delete(annot_draft.crop)
 	annot_draft.crop = ""
 	annot_draft_end()
 }
 
-// Deckhand quits: the draft's crop goes too (core.comments_shutdown removes the comments').
+// Release the snapshot without dispatching UI commands during tab or window teardown.
 annot_draft_shutdown :: proc() {
-	if annot_draft.crop != "" do os.remove(annot_draft.crop)
-	delete(annot_draft.crop)
-	annot_draft.crop = ""
+	d := &annot_draft
+	annot_pick_free(d.pick)
+	delete(d.box.id)
+	delete(d.box.label)
+	if d.crop != "" do os.remove(d.crop) // not added: nothing else has it
+	delete(d.crop)
+	d^ = {}
 }
 
-// The comment bar of pane p's browser tab, while a pick of it is being commented on.
-annot_draft_layout :: proc(b: ^Browser) {
+annot_draft_click :: proc(tab_id: u64, x, y: f32) -> bool {
+	if annot_draft.tab_id != tab_id do return false
+	if cinside("annot_draft_box", x, y) do ui_do(core.Set_Focus{"comment_new"})
+	else if cinside("annot_draft_add", x, y) do annot_draft_add()
+	else if cinside("annot_draft_cancel", x, y) do annot_draft_end()
+	else do return false
+	return true
+}
+
+// The comment bar belongs only to the tab the user picked from.
+annot_draft_layout :: proc(tab_id: u64) {
 	d := annot_draft
-	if d.tab_id != b.tab_id || d.pick == nil do return
+	if d.tab_id != tab_id do return
 	th := theme()
-	head := clip(fmt.tprintf("Comment on %s:", annot_pick_head(d.pick)), min(pane_width() * 0.4, px(220)))
+	label := d.pick != nil ? annot_pick_head(d.pick) : fmt.tprintf("box %s", annot_quote(d.box.label, 60))
+	head := clip(fmt.tprintf("Comment on %s:", label), min(pane_width() * 0.4, px(220)))
 	focused := state.focus_widget == "comment_new"
 	if clay.UI(cid("annot_draft_bar"))({
 		layout = {sizing = {bar_w(), clay.SizingFixed(px(ROW_H + SP_2))}, padding = {pu(TERM_PAD), pu(TERM_PAD), 0, 0}, childGap = pu(SP_2), childAlignment = {y = .Center}},
@@ -1269,10 +1277,14 @@ browser_box_crop :: proc(tab_id: u64, box: [4]int) -> string {
 	m := core.COMMENT_CROP_MARGIN
 	x0, y0 := max(int(f32(box[0] - m) * scale), 0), max(int(f32(box[1] - m) * scale), 0)
 	x1, y1 := min(int(f32(box[0] + box[2] + m) * scale), content_w), min(int(f32(box[1] + box[3] + m) * scale), content_h)
-	w, h := x1 - x0, y1 - y0
+	return comment_frame_crop(tab_id, ring.shown_gen, ring.shown_slot, x0, y0, x1 - x0, y1 - y0)
+}
+
+// A browser or app pick uses the pixels of the frame shown at the time of the click.
+comment_frame_crop :: proc(tab_id: u64, gen: u32, slot, x0, y0, w, h: int) -> string {
 	if w <= 0 || h <= 0 do return ""
 	px_buf := make([]u8, w * h * 4, context.temp_allocator)
-	if !frames_read(tab_id, ring.shown_gen, ring.shown_slot, x0, y0, w, h, px_buf) do return ""
+	if !frames_read(tab_id, gen, slot, x0, y0, w, h, px_buf) do return ""
 	k := min(1, f32(core.COMMENT_CROP_SIDE) / f32(max(w, h)))
 	dw, dh := max(int(f32(w) * k), 1), max(int(f32(h) * k), 1)
 	out := make([]u8, dw * dh * 4, context.temp_allocator)

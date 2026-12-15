@@ -37,7 +37,7 @@ agent_setup_scopes :: proc(t: ^testing.T) {
 		if !testing.expect(t, waveb_find(tr, "project:7") != 0, "library checklist") do continue
 		for key in ([]string{"project:7", "project:8", "all-projects", "chosen-projects"}) {
 			i := waveb_find(tr, key)
-			testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (web || key == "all-projects"), "%s: %s", platform, key)
+			testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == web, "%s: %s", platform, key)
 		}
 		testing.expect(t, .Selected not_in tr.nodes[waveb_find(tr, "project:7")].flags && .Selected in tr.nodes[waveb_find(tr, "project:8")].flags)
 		if web {
@@ -79,10 +79,10 @@ agent_setup_files :: proc(t: ^testing.T) {
 	host_init(&h)
 	h.view_rev = 1
 	assert(host_set_view(&h, "status", `{"focus_widget":"settings_tools","session_project":7}`))
-	assert(host_set_view(&h, "settings", `{"can_manage_tools":true,"skills":[{"name":"lint","source":"deckhand","version":3,"path":"/skills/lint/SKILL.md"}]}`))
-	assert(host_set_view(&h, "tools", `{"project":{"id":7,"label":"Harbor","workspace":"/harbor"},"catalog":{"items":[
+	assert(host_set_view(&h, "settings", `{"can_manage_tools":true,"mcp_servers":[{"harness":"claude","account":"Work","name":"git","origin":"/claude/settings.json"},{"harness":"claude","account":"Home","name":"git","origin":"/home/settings.json"},{"harness":"codex","account":"Studio","name":"git","origin":""}],"skills":[{"name":"lint","source":"deckhand","version":3,"path":"/skills/lint/SKILL.md"}]}`))
+	assert(host_set_view(&h, "tools", `{"project":{"id":7,"label":"Harbor","workspace":"/harbor"},"caps":[{"harness":"agy","kind":"skills","note":"Shared profile from core"}],"catalog":{"items":[
 		{"id":"prompt:pi:ship","kind":"prompts","name":"ship","origin":"/pi/ship.md","doc":10,"global":{"on":true}},
-		{"id":"prompt:claude:ship","kind":"prompts","name":"ship","origin":"/commands/ship.md","doc":12,"dirty":true,"global":{"on":true}},
+		{"id":"prompt:claude:ship","kind":"prompts","name":"ship","origin":"/commands/ship.md","doc":12,"dirty":true,"found_by_harness":true,"global":{"on":true}},
 		{"id":"skill:lint","kind":"skills","name":"lint","global":{"on":true}},
 		{"id":"mcp:claude:git","kind":"mcp","name":"git","origin":"/claude/settings.json","global":{"on":true}},
 		{"id":"mod:layout","kind":"mods","name":"Layout","global":{"on":true}}]}}`))
@@ -91,15 +91,20 @@ agent_setup_files :: proc(t: ^testing.T) {
 	p :: PROFILE_DESKTOP
 	tr := &h.profiles[p].tree
 	waveb_fire(t, &h, p, "tool:skill:lint")
+	testing.expect(t, has(texts_in(tr, "assignment", "capability"), "Shared profile from core"))
 	waveb_fire(t, &h, p, "target-harness:pi", "press", "", `"action":"skill_set_scope"`, `"harnesses":"pi"`, `"expected_version":3`)
 	waveb_fire(t, &h, p, "lock", "toggle", "", `"action":"skill_write"`, `"locked":true`)
 	waveb_fire(t, &h, p, "tool:mod:layout")
 	testing.expect_value(t, waveb_find(tr, "all-projects"), 0)
 	waveb_fire(t, &h, p, "mod-toggle", "press", "", `"action":"mod_approve"`, `"hash":"verified"`)
 	waveb_fire(t, &h, p, "edit-files", "press", "", `"widget":"edit_ui"`)
-	waveb_fire(t, &h, p, "tool:mcp:claude:git")
+	waveb_fire(t, &h, p, "tool:account:mcp:1")
 	testing.expect_value(t, waveb_find(tr, "all-projects"), 0)
 	waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"open_file"`, `"path":"/claude/settings.json"`)
+	waveb_fire(t, &h, p, "tool:account:mcp:2")
+	waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"open_file"`, `"path":"/home/settings.json"`)
+	waveb_fire(t, &h, p, "tool:account:mcp:3")
+	testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "actions/edit")].flags && has(texts_in(tr, "detail", "unknown-file"), "Settings file not known for this account"))
 	waveb_fire(t, &h, p, "head/new")
 	waveb_fire(t, &h, p, "new:prompts")
 	waveb_fire(t, &h, p, "target:project")
@@ -109,6 +114,8 @@ agent_setup_files :: proc(t: ^testing.T) {
 	waveb_fire(t, &h, p, "create", "press", "", `"action":"prompt_create"`, `"scope":"project"`, `"project_id":7`, `"harness":"claude"`, `"name":"test"`)
 	waveb_fire(t, &h, p, "new-form", "toggle")
 	waveb_fire(t, &h, p, "tool:prompt:claude:ship")
+	testing.expect_value(t, waveb_find(tr, "all-projects"), 0)
+	testing.expect(t, has(texts_in(tr, "detail", "found"), "Found by Claude Code itself · can’t be turned off per project here"))
 	waveb_fire(t, &h, p, "actions/edit", "press", "", `"action":"open_file"`, `"path":"/commands/ship.md"`, `"background":true`)
 	testing.expect_value(t, tr.nodes[waveb_find(tr, "prompt-editor")].surface.view, 12)
 	waveb_fire(t, &h, p, "prompt-save", "press", "", `"action":"instructions_finish"`, `"path":"/commands/ship.md"`, `"doc_id":12`)

@@ -248,6 +248,7 @@ local function body(p, st, ctx)
 		not embedded and #native > 0 and k.button{key = "found", label = "Found in harness files (" .. #native .. ")", intent = "quiet", icon = st.found and "chevron_down" or "chevron_right", on_press = ui.intent("found")},
 		not embedded and st.found and ui.column{key = "adoptions", gap = 8, table.unpack(native)},
 		not embedded and k.button{key = "more", label = "More", icon = "chevron_down", disabled = not p.local_user, on_press = ui.intent("more")},
+		not embedded and st.more and p.local_user and ui.text{key = "explain", "Save a copy of each harness’s plan. This doesn’t change the rules agents receive.", tone = "secondary", wrap = true},
 		not embedded and st.more and p.local_user and k.button{key = "apply", label = "Write plan files", disabled = not plan, on_press = deck.act("instruction_plan", {project_id = project, apply = true})},
 		#unsupported > 0 and not embedded and ui.text{key = "unsupported", "No instruction support: " .. table.concat(unsupported, ", "), tone = "secondary", wrap = true})
 end

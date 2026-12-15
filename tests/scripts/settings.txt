@@ -42,8 +42,8 @@ shot settings/tools-dark
 clicknode query/compare
 eventually
 assert_drawn Compare projects
-assert_node summary/count 2 projects and Dry Docks
-assert_node labels/project:$project proj
+assert_node overview/summary/count 0 2 projects and Dry Docks
+assert_node labels/project:$project/summary/name proj
 assert_node matrix/labels/label Tool
 assert_not_drawn No matching projects
 shot settings/overview-dark

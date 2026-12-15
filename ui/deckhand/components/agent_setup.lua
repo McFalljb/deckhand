@@ -62,6 +62,7 @@ local function summary(p, t)
 	local x, a = p.defs[t.id] or {}, t.assign
 	if t.kind == "mods" then return "Deckhand itself" end
 	local harness = targets(t, x)
+	if t.found_by_harness then return (t["local"] and ((p.project or {}).label or "This project") or "Library") .. " · Found by " .. harness .. " itself" end
 	if t.kind == "mcp" or t.plugin or t.native then
 		return "Managed by " .. harness .. ((x.account or "") ~= "" and " · " .. x.account or "")
 	end
@@ -83,7 +84,7 @@ local function summary(p, t)
 end
 
 local function switchable(t)
-	return t.global and t.kind ~= "mcp" and t.kind ~= "mods" and not t.plugin and not t.native and not t.archived
+	return t.global and t.kind ~= "mcp" and t.kind ~= "mods" and not t.found_by_harness and not t.plugin and not t.native and not t.archived
 end
 
 -- Index the core's assignment once, retaining the project registry (including
@@ -164,15 +165,16 @@ local function checklist(p, st, t)
 			min_h = p.compact and 44 or 32, pad = 4, gap = 8, w = "grow", align = "center",
 			on_press = edit and not blocked and ui.intent("check", {id = t.id, ws = row.ws, on = not on}) or nil,
 			ui.text{key = "check", blocked and "—" or on and "✓" or "", w = 18, h = 18, justify = "center", radius = "radius.sm", border = "line", bg = on and "hi" or "bg_field", fg = "text_on_accent"},
-			ui.text{key = "name", (not blocked and not on) and label or row.label, w = "grow", wrap = true},
-			(blocked or on) and text("state", label) or false}
+			ui.column{key = "name", w = "grow", gap = 2,
+				ui.text{key = "label", (not blocked and not on) and label or row.label, wrap = true}, blocked and text("why", blocked) or false},
+			not blocked and on and text("state", label) or false}
 	end
 	local on = default(t)
 	local extension = t.id:match("^extension:")
 	if extension and p.exts[t.name] ~= nil then on = p.exts[t.name] end
 	local restricted = t.global.source == "restricted"
 	local function preset(key, label, value)
-		return chip(key, label, on == value, ui.intent("confirm", {id = t.id, current = on}), not edit or on == value or restricted)
+		return chip(key, label, on == value, on ~= value and ui.intent("confirm", {id = t.id, current = on}) or nil, not edit or restricted)
 	end
 	local confirm = edit and st.confirm == t.id and st.current == on
 	return N(ui.column, {key = "projects", gap = 6},
@@ -204,7 +206,7 @@ local function harnesses(p, t, x)
 			if not chosen[id] then list[#list + 1] = id end
 		end
 		local active = (id == "" and #labels == 0) or chosen[id] == true
-		local disabled = not p.manage or x.scope_invalid or not x.path or active and #list == 0
+		local disabled = not p.manage or x.scope_invalid or (x.path or "") == "" or active and #list == 0
 		local action
 		if not disabled then
 			action = skill and deck.act("skill_set_scope", {name = x.name, expected_version = x.version, harnesses = table.concat(list, ",")}) or
@@ -259,6 +261,8 @@ local function detail(p, st, t)
 		local projects = table.concat(x.projects or {}, ", ")
 		return N(ui.column, {key = "assignment", gap = 10},
 			checklist(p, st, t), harnesses(p, t, x),
+			text("works", "Works with: " .. targets(t, x)),
+			p.note[t.kind] and text("capability", p.note[t.kind]),
 			(skill or crew) and edit and text("sharing-projects", "Limit: " .. (x.scope_invalid and "Unreadable" or projects ~= "" and projects or "None") .. " · Edit › Limit"),
 			(skill or crew) and edit and (projects ~= "" or x.scope_invalid) and file and k.button{key = "limit", label = "Edit limit", on_press = ui.intent("source", {path = path, kind = t.kind, limit = true})})
 	end
@@ -275,6 +279,8 @@ local function detail(p, st, t)
 		(x.description or "") ~= "" and edit and text("description", x.description),
 		x.pi_native_wins and edit and text("shadow", "pi uses its own copy with this name"),
 		external and text("external", summary(p, t) .. " · Read-only"),
+		external and (t.origin or "") == "" and text("unknown-file", "Settings file not known for this account"),
+		t.found_by_harness and text("found", "Found by " .. targets(t, x) .. " itself · can’t be turned off per project here"),
 		is_mod and text("external", "Applies to Deckhand itself"),
 		is_mod and mod and #(mod.pending_caps or {}) > 0 and text("permissions", "Requests: " .. table.concat(mod.pending_caps, ", ")),
 		is_mod and k.toolbar{key = "mod", label = "Manage mod",
@@ -449,7 +455,10 @@ local function compare(p, st)
 		local cells, on, differs = {}, 0, false
 		for j, w in ipairs(visible) do
 			local r = assignment(p, t, w)
-			if r.on then on, w.active = on + 1, (w.active or 0) + 1 end
+			if r.on then
+				on, w.active = on + 1, (w.active or 0) + 1
+				w[t.kind] = (w[t.kind] or 0) + 1
+			end
 			local diff = r.on ~= default(t)
 			if diff then differs = true end
 			if not p.compact then
@@ -463,10 +472,18 @@ local function compare(p, st)
 				ui.text{key = "tool", t.name, w = 150, elide = "end"}, ui.text{key = "global", default(t) and "On" or "Off", w = 68, justify = "center"}, table.unpack(cells)}
 		end
 	end end
+	local totals = {}
 	for j, w in ipairs(visible) do
+		if w.id == st.ws then
+			for _, kind in ipairs(KINDS) do
+				totals[#totals + 1] = text(kind, LABEL[kind] .. " " .. (w[kind] or 0))
+			end
+		end
 		local label = w.label .. " · " .. (w.active or 0) .. " on"
-		cols[j] = k.button{key = "project:" .. (w.id > 0 and w.id or "other:" .. j), label = label, clip = true, w = p.compact and "grow" or 112,
-			selected = st.ws == w.id, intent = "quiet", on_press = ui.intent("workspace", {id = w.id, label = w.label}), ui.tooltip{key = "tip", label}}
+		cols[j] = k.button{key = "project:" .. (w.id > 0 and w.id or "other:" .. j), label = label, hide_label = true, w = p.compact and "grow" or 112,
+			selected = st.ws == w.id, intent = "quiet", on_press = ui.intent("workspace", {id = w.id, label = w.label}),
+			ui.column{key = "summary", gap = 2, w = "grow", ui.text{key = "name", w.label, w = "grow", elide = "end", justify = "center"},
+				ui.text{key = "count", (w.active or 0) .. " on", tone = "secondary", justify = "center"}}, ui.tooltip{key = "tip", label}}
 	end
 	local grid = ui.column{key = "matrix", gap = 4,
 		p.compact and ui.column{key = "labels", gap = 4, table.unpack(cols)} or ui.row{key = "labels", gap = 4, align = "center",
@@ -484,6 +501,7 @@ local function compare(p, st)
 		paging,
 		ui.row{key = "summary", gap = 8, align = "center", text("count", #hits .. " projects and Dry Docks"),
 			st.ws and k.button{key = "selected", label = st.workspace, on_press = ui.intent("unpin")} or false},
+		#totals > 0 and k.toolbar{key = "counts", label = "Enabled by kind", table.unpack(totals)},
 		ui.scroll{key = "compare", grow = 1, #hits == 0 and k.feedback{key = "empty", label = "No matching projects", kind = "no_matches", action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}}
 			or p.compact and grid or ui.scroll{key = "columns", axis = "x", grid}})
 end
@@ -493,8 +511,9 @@ local function project_row(p, st, t)
 	local can = switchable(t)
 	local blocked = reason(t, r)
 	local actual = t.here or {}
-	local status = STATUS[actual.runtime] or "Not checked"
+	local status = not r.on and actual.runtime == "confirmed_loaded" and "Off here" or STATUS[actual.runtime] or "Not checked"
 	local description = summary(p, t)
+	if t.found_by_harness then description = description .. " · Can’t be turned off here" end
 	if can then
 		local origin = t["local"] and p.project.label .. " only" or x.builtin and "Built-in" or "Library"
 		local choice = r.on and "On here" or "Off in " .. p.project.label
@@ -573,7 +592,7 @@ local function body(p, st, ctx)
 	local head = N(k.toolbar, {key = "head", label = "Tool actions", gap = 6},
 		project and not embedded and k.title{key = "title", label = "Agent setup · " .. project.label, w = "grow", min_w = 130},
 		not project and not p.compact and ui.text{key = "intro", "Everything agents can use, and where it applies.", w = "grow", tone = "secondary", wrap = true},
-		p.undo.area == "tools" and (p.undo.change_id or 0) > 0 and k.button{key = "undo", label = "Undo", disabled = not p.manage, on_press = p.manage and deck.act("ledger_undo", {change_id = p.undo.change_id}) or nil},
+		p.undo.area == "tools" and p.reply.command ~= "prompt_create" and (p.undo.change_id or 0) > 0 and k.button{key = "undo", label = "Undo", disabled = not p.manage, on_press = p.manage and deck.act("ledger_undo", {change_id = p.undo.change_id}) or nil},
 		project and k.button{key = "add-library", label = "Add from library…", disabled = not p.manage, on_press = ui.intent("adding")},
 		k.button{key = "new", icon = "plus", label = project and "New in " .. project.label or "New", clip = true, max_w = 182, disabled = not p.manage, on_press = ui.intent("menu", {id = "new"})},
 		project and k.button{key = "library", label = "Library", icon = "sliders", intent = "quiet", on_press = deck.act("set_focus", {widget = "settings_tools"})},
@@ -586,13 +605,15 @@ local function body(p, st, ctx)
 			create[#create + 1] = k.menu_item{key = "new:" .. entry[1], label = entry[2], on_press = ui.intent("new", {kind = entry[1], id = project and project.id or 0, path = project and project.workspace})}
 		end
 	end
-	local created = st.submitted and (p.reply.seq or 0) > st.submitted.seq and p.reply.command == st.submitted.command and p.reply.ok
+	local answered = st.submitted and (p.reply.seq or 0) > st.submitted.seq
+	local created = answered and (p.reply.command ~= st.submitted.command or p.reply.ok)
+	local prompt = created and st.new == "prompts" and p.reply.command == "prompt_create" and p.reply.ok and (p.reply.data or {}).path
 	local list = project and ui.column{key = "list", gap = 10, table.unpack(rows)} or N(ui.row, {key = "grid", grow = 1, bg = "bg_sidebar", border = "border", radius = "radius.md"},
 		ui.scroll{key = "list", w = push and "grow" or "38%", h = "grow", pad = 6, gap = 2, role = "list", table.unpack(rows)},
 		not push and selected and ui.separator{key = "divider"}, not push and selected and detail(p, st, selected))
 	local page = N(project and not embedded and ui.scroll or ui.column, {key = "tools", gap = 8, pad = project and not embedded and (p.compact and 10 or 16) or 0, grow = not embedded and 1 or nil, role = "region", label = project and "Agent setup" or "Tool library"},
 		head, not p.manage and text("here", "At your Mac · " .. p.host),
-		not project and not p.manage and p.agent_write ~= nil and ui.use("deckhand.settings_skills", {key = "web-skill"}),
+		not project and not p.manage and p.agent_write and ui.use("deckhand.settings_skills", {key = "web-skill"}),
 		#create > 0 and k.menu{key = "new-menu", label = "New", on_toggle = ui.intent("menu"), table.unpack(create)},
 		st.menu == "bulk" and p.manage and ui.scroll{key = "maintenance", gap = 8, max_h = 184,
 			ui.use("deckhand.settings_skills", {key = "bulk-skills"}), ui.use("deckhand.settings_crew", {key = "bulk-crew"})},
@@ -600,6 +621,10 @@ local function body(p, st, ctx)
 		p.reply.ok == false and p.reply.command == "catalog_set_activations" and k.feedback{key = "refused", label = "Projects unchanged", detail = p.reply.error, kind = "error"},
 		filters(p, st, kind), project and ui.use("deckhand.instructions", {key = "project:" .. st.harness}), list,
 		st.new and not created and p.manage and new_form(p, st),
+		prompt and p.manage and k.dialog{key = "created", label = "Prompt created", on_toggle = ui.intent("new"),
+			text("path", prompt), k.toolbar{key = "actions", label = "New prompt",
+				k.button{key = "done", label = "Done", on_press = ui.intent("new")},
+				k.button{key = "edit", label = "Edit", intent = "primary", on_press = ui.intent("source", {path = prompt, kind = "prompts"})}}},
 		project and st.add and p.manage and add_library(p, st),
 		push and selected and st.detail and k.dialog{key = "pushed", label = selected.name, placement = "end", w = p.compact and "grow" or 510, h = "grow", on_toggle = ui.intent("back"),
 			k.button{key = "back-list", label = project and "‹ Project tools" or "‹ Tool library", intent = "quiet", on_press = ui.intent("back")},
@@ -614,7 +639,7 @@ local function select_view(v)
 	local manage = v.client.caps.local_window == true and s.can_manage_tools == true
 	local reply = manage and (v.window or {}).last_result or {}
 	local project = type(tools.project) == "table" and tools.project or nil
-	local p = {items = {}, defs = {}, slot = {}, assignment = {}, matrix = {}, different = {}, override = {}, labels = {}, templates = {}, exts = {}, mods = {}, allowed = {},
+	local p = {items = {}, defs = {}, slot = {}, assignment = {}, matrix = {}, different = {}, override = {}, labels = {}, templates = {}, exts = {}, mods = {}, allowed = {}, note = {},
 		project = project, registry = ws.items or {}, docks = ws.docks or {}, compare = tools.compare or {}, adapters = tools.adapters or {}, undo = tools.undo or {},
 		manage = manage, host = status.host_name or "Deckhand host", inventory = status.left_tab == "inventory", error = catalog.error, small = v.client.width_class == "narrow",
 		reply = reply, edit_path = ((reply.data or {}).edit or {}).path, starters = s.subagent_templates or {}, agent_write = (status.allowed or {}).skill_write}
@@ -630,6 +655,7 @@ local function select_view(v)
 	for _, x in ipairs(((v.atlas or {}).mods or {}).items or {}) do p.mods["mod:" .. x.id] = x end
 	for _, c in ipairs(tools.caps or {}) do
 		local ops = p.allowed[c.harness] or {}
+		if c.harness == "agy" and (c.note or "") ~= "" then p.note[c.kind] = c.note end
 		for _, op in ipairs(c.ops or {}) do if op == "local_activate" or op == "session_select" then ops[c.kind] = true end end
 		p.allowed[c.harness] = ops
 	end
@@ -641,7 +667,7 @@ local function select_view(v)
 			p.different[row.id] = true
 		end end
 	end
-	for _, t in ipairs(catalog.items or {}) do if t.id and LABEL[t.kind] then
+	for _, t in ipairs(catalog.items or {}) do if t.id and LABEL[t.kind] and not (t.kind == "mcp" and #(s.mcp_servers or {}) > 0) then
 		add(t)
 		if t.here and t.here.source == "workspace" then
 			p.different[t.id] = true
@@ -671,12 +697,14 @@ local function select_view(v)
 	for i, x in ipairs(manage and s.subagent_native or {}) do
 		add({id = "native:crew:" .. i, name = x.name, kind = "subagents", native = true}, x, "native:" .. i .. ":" .. x.name)
 	end
+	-- Account listings, not a name lookup: two profiles can both have a
+	-- server named git but store its settings in different files.
 	for i, x in ipairs(s.mcp_servers or {}) do
-		local id = "mcp:" .. x.harness .. ":" .. x.name
-		if p.defs[id] then id = id .. ":" .. i end
-		add({id = id, name = x.name, kind = "mcp", owner = x.harness}, x)
+		add({id = "account:mcp:" .. i, name = x.name, kind = "mcp", owner = x.harness, origin = x.origin}, x)
 	end
-	for i, x in ipairs(s.plugins or {}) do add({id = "plugin:" .. i, name = x.name, kind = "extensions", plugin = true, owner = x.harness}, x) end
+	for i, x in ipairs(s.plugins or {}) do
+		add({id = "plugin:" .. i, name = x.name, kind = "extensions", plugin = true, owner = x.harness, origin = x.origin}, x)
+	end
 	for _, plan in ipairs((tools.instructions or {}).plans or {}) do
 		for _, l in ipairs(plan.layers or {}) do if l.kind == "project" and not l.present then p.missing = l.path end end
 	end
@@ -744,7 +772,7 @@ return ui.component{
 			deck.actions.dispatch(deck.act("open_file", {path = a.path}))
 		end,
 		source = function(st, a)
-			st.editing, st.limit = a.path, a.limit
+			st.editing, st.limit, st.new = a.path, a.limit, nil
 			st.prompt = a.kind == "prompts" and (st.serial or 0) + 1 or nil
 			st.serial = st.prompt or st.serial
 			if a.kind == "prompts" then

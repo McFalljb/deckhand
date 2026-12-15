@@ -2615,7 +2615,8 @@ leaves the files alone. If a source changes, preview it again.
 
 A batch is one change (`catalog_set_activations`); **Undo** reverses it (`ledger_undo`).
 **Existing Off choices now take effect** when you start a new agent, including choices
-from setup templates and Dry Docks. Check **Compare projects** before starting work. It
+from setup templates and Dry Docks. pi, Claude Code, Codex and Copilot use project choices.
+Standalone Antigravity uses the same library defaults in every project. Check **Compare projects** before starting work. It
 opens with **Only differences** selected; you can filter **Projects**, **Dry Docks** or
 **Overrides**, trace one item, or select a cell to edit its project. The command palette’s
 **Compare projects’ tools** opens the same comparison. On a phone, pick an item instead
@@ -2631,7 +2632,9 @@ Deckhand itself: use **Turn on**, **Turn off** or **Edit files**, not project sw
 **New** or **New in _project_** offers a skill, a Crew profile or a prompt (`prompt_create`,
 for pi or Claude Code). Choose **Save to**. A skill made for a project is saved in your
 library and limited to that project. A project Crew profile lives in `.deckhand/agents/`.
-A project prompt lives in its harness’s folder. The project menu also offers `AGENTS.md`
+A project prompt lives in its harness’s folder. pi and Claude Code discover their own
+prompt files directly; those files can’t be turned off per project in Deckhand. Choose
+**Edit** after creating one. Creation does not offer Undo. The project menu also offers `AGENTS.md`
 when it’s missing.
 
 **Edit** opens the file in place. **Save** (⌘S) keeps it open. **Preview** switches between

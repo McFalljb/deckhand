@@ -91,6 +91,7 @@ return ui.component{
 			ui.row{key = "primary", pad = {8, 8, 4, 8}, gap = 8,
 				k.button{key = "open:picker", label = "New…", icon = "plus", w = "grow", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more")},
 				k.button{key = "atlas", label = "Atlas", icon = "file_agent", w = "grow", fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_bg, border = ui.tokens.atlas_line, selected = p.home_open, on_press = p.atlas_action,
+					ui.tooltip{key = "tip", "Toggle Atlas ⌘J"},
 					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = ui.tokens.atlas_accent or "purple"} or false},
 			},
 			counts(p),

@@ -280,6 +280,7 @@ local function strip(p, st, compact)
 	for _, k in ipairs({"shell", "claude", "codex", "agy", "copilot", "browser", not p.chat and "changes" or nil}) do
 		new[#new + 1] = kit.menu_item{key = "new:" .. k, label = HARNESS[k] or KIND[k], icon = ICON[k],
 			on_press = ui.intent("new_tab", {kind = k, session = p.session}),
+			k == "shell" and ui.tooltip{key = "tip", "New shell tab ⌘T"} or
 			k == "changes" and p.change_count and ui.tooltip{key = "tip", "Changes in this checkout: " .. p.change_count .. (p.change_count == 1 and " file" or " files")} or false}
 	end
 	if p.can_app then
@@ -351,7 +352,8 @@ local function address(p, st, cur)
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
 		ui.text{key = "session_title", title, weight = "semibold", w = "grow", elide = "end"},
 		not p.chat and p.checkout and kit.button{key = "checkout", label = "Worktrees · " .. p.checkout, hide_label = true, icon = "branch", dense = true, max_w = 120, tone = "secondary",
-			on_press = ui.intent("checkouts"), ui.text{key = "branch", p.checkout, elide = "middle", max_w = 88}} or false,
+			on_press = ui.intent("checkouts"), ui.text{key = "branch", p.checkout, elide = "middle", max_w = 88},
+			ui.tooltip{key = "tip", "Worktrees and branches of this repository"}} or false,
 		sessions and p.session ~= 0 and kit.icon_button{key = "pane_actions", icon = "more", dense = true, label = "Split or zoom pane",
 			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes")} or false,
 		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),

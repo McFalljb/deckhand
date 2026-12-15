@@ -134,6 +134,9 @@ waveb_work :: proc(t: ^testing.T) {
 	W :: "deckhand.work"
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "tab:7", "tip")].text), "Claude Code · model opus")
 	work_event(t, &h, "tab_row", "new")
+	for pair in ([][2]string{{"new:shell", "New shell tab ⌘T"}, {"atlas", "Toggle Atlas ⌘J"}, {"checkout", "Worktrees and branches of this repository"}}) {
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, pair[0], "tip")].text), pair[1])
+	}
 	work_expect(t, work_event(t, &h, "new_menu", "new:claude"), `"action":"new_claude_tab","args":{"session":5}`)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, W, "warning:1")].text), "No hooks reported")
 	work_expect(t, work_event(t, &h, "status_actions", "settings"), `"action":"claude_status_settings","args":{"tab_id":7},"kind":"native"`)

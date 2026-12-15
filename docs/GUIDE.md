@@ -2420,7 +2420,8 @@ project when no session is open. Use **Session** to go back.
 ### Worktrees
 
 Click the branch name (or **Checkouts**) in the work bar to open **Worktrees**. A tick marks
-what the IDE shows. Select a checkout to show it in Files without changing the session’s folder.
+what the IDE shows. Hover the branch name for **Worktrees and branches of this repository**.
+Select a checkout to show it in Files without changing the session’s folder.
 Only projects at the repo’s top folder can switch. For a project in a subfolder, the menu explains
 why switching is disabled; the browser doesn’t list the other checkouts.
 

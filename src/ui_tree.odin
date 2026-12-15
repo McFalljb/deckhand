@@ -131,7 +131,7 @@ uit_slot :: proc(p: ^UI_Tree_Palette, name: string) -> ^core.Rgba {
 	case "text-on-accent":                    return &p.on_accent
 	case "running":                           return &p.running
 	case "hover", "bg-hover":                 return &p.hover
-	case "sel", "bg-active", "selected":      return &p.sel
+	case "sel", "bg-active":                  return &p.sel
 	case "warn", "warning", "warm", "waiting":           return &p.warn
 	case "danger", "error", "red":            return &p.danger
 	case "ok", "success", "green", "done":            return &p.ok
@@ -1578,8 +1578,8 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			if label := uiir.str_get(t, n.text); label != "" {
 				pad_x := f32(SP_1 + 2)
 				if clay.UI()({
-					layout = {sizing = {clay.SizingFit(), clay.SizingFixed(px(18))}, padding = {pu(pad_x), pu(pad_x), 0, 0}, childAlignment = {x = .Center, y = .Center}},
-					backgroundColor = cc(with_alpha(col, 0.12)),
+					layout = {sizing = {clay.SizingFit(), clay.SizingFit({min = px(18)})}, padding = {pu(pad_x), pu(pad_x), 0, 0}, childAlignment = {x = .Center, y = .Center}},
+					backgroundColor = cc(with_alpha(col, 0.06)),
 					cornerRadius = clay.CornerRadiusAll(px(RADIUS_SM)),
 				}) {
 					clay.TextDynamic(label, txt_single(col, FONT_UI_SMALL))

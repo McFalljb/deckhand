@@ -2576,6 +2576,11 @@ in an editor tab.
 
 ### Appearance
 
+Study 06, Ghostty, Graphite and Warm each have light and dark palettes. The phone's
+session header, Inspector and composer follow the chosen look too. A focus ring marks
+the keyboard target; a filled row or underlined tab marks the selection. Focus or hover
+a shortened path to see its full value.
+
 New installations start with the **Study 06** look and **Dark** appearance.
 
 - **Appearance**: System (follows macOS), Light or Dark.

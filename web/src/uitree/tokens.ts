@@ -28,7 +28,10 @@ export function tokenValueOk(v: string): boolean {
 // The theme as custom properties: by token number (--uin-<N>: what node styles use, so a theme
 // change restyles without re-rendering a node) and --ui-<name> (what uitree.css falls back from).
 // A bad name or value is left out (the Study 06 default shows).
+const themeStyles = new WeakMap<UiTheme, Record<string, string>>();
 export function themeVars(theme: UiTheme): Record<string, string> {
+  const cached = themeStyles.get(theme);
+  if (cached) return cached;
   const out: Record<string, string> = {};
   theme.tokens.forEach(([name, value], i) => {
     if (!tokenValueOk(value)) return;
@@ -41,6 +44,7 @@ export function themeVars(theme: UiTheme): Record<string, string> {
     }
     if (TOKEN_NAME.test(name)) out[`--ui-${name.replace(/\./g, "-")}`] = value;
   });
+  themeStyles.set(theme, out);
   return out;
 }
 

@@ -11,6 +11,7 @@
 
 import { useEffect, useReducer, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
+import { themeVars } from "./tokens.ts";
 import { useApp } from "../app/ctx.ts";
 import type { UiTreeClient } from "./store.ts";
 import { ACTION_KIND, type NativeKind, type UiNode, type UiTree } from "./types.ts";
@@ -81,7 +82,7 @@ export function UiTreeHost(props: {
   const subtitle = session && [project && (project.name || project.label), agentTabKind(tab) || session.agent, mark && mark[0]?.toUpperCase() + mark.slice(1)].filter(Boolean).join(" · ");
   const toggle = (which: string) => setDrawer(drawer === which ? "" : which);
   return (
-    <div class={"uit-host" + (app.phone ? " uit-host-compact" : "")}>
+    <div class={"uit-host" + (app.phone ? " uit-host-compact" : "")} style={themeVars(tree.theme)}>
       {!client.controlled || !guard.owner ? (
         <HandoffBanner
           by={status.kind === "displaced" ? status.by : ""}

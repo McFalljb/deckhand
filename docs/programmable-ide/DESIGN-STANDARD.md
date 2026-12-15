@@ -50,12 +50,35 @@ Palette anchors (canvas · rail · action · selected), dark then light; **do no
 
 | Theme | Dark | Light |
 |---|---|---|
-| Study 06 | `111419 181c22 98c3ff 24364f` | `ffffff f6f7f9 2563eb d5e2f7` |
-| Ghostty | `282c34 1c2027 7aa6da 344561` | `ffffff f2f5f9 355f9c dbe7f7` |
-| Graphite | `17171a 1e2025 7aa2f7 2d3e5b` | `fafafa f1f3f6 255ec6 d6e2fb` |
-| Warm | `1b1815 241f1b e0895f 503428` | `fbf8f3 f5eee4 9d4524 f0d8c8` |
+| Study 06 | `111419 181c22 9dcaff 24364f` | `ffffff f6f7f9 1747ad d5e2f7` |
+| Ghostty | `282c34 1c2027 a9d2ff 2d4058` | `ffffff f2f5f9 264f88 dbe7f7` |
+| Graphite | `17171a 1e2025 a5c3ff 293b55` | `fafafa f1f3f6 20489f d6e2fb` |
+| Warm | `1b1815 241f1b ffb88b 503428` | `fbf8f3 f5eee4 843617 f0d8c8` |
 
 WCAG AA: target **≥4.5:1** for all readable text, including supporting, status, placeholder, selected title/subtitle and on-accent. **≥3:1** for necessary outlines, focus and meaningful glyphs against adjacent colors. Check actual composited pairs, not just swatches. Disabled controls are exempt, not their explanation. When a state color cannot carry readable text on a tint, use primary ink and a colored glyph. Never rely on color alone.
+
+### Composited contrast minima (ratios to 1)
+
+Minimum across the six surfaces and selection, Atlas and Dock planes, including the resting,
+hovered and pressed states. Status and action inks include the 6% badge wash. Focus and
+required outlines exclude decorative dividers. Terminal tests include normal and selected text;
+ANSI covers the twelve chromatic foregrounds on the canvas, not arbitrary terminal color pairs.
+Editor includes comments, line numbers, syntax and diff marks over the canvas, current line,
+find and selection washes. Values are rounded for display; tests compare unrounded ratios.
+
+| Appearance | Text incl. muted | Status/action | On primary | Focus/line | Terminal | Editor | ANSI |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| study06 dark | 4.61 | 4.63 | 11.11 | 3.82 | 11.06 | 5.05 | 6.21 |
+| study06 light | 5.06 | 4.77 | 8.26 | 3.52 | 10.88 | 5.38 | 4.93 |
+| ghostty dark | 4.75 | 4.58 | 10.51 | 3.99 | 9.68 | 4.73 | 5.23 |
+| ghostty light | 5.15 | 4.93 | 8.21 | 3.31 | 6.76 | 5.25 | 4.59 |
+| graphite dark | 4.63 | 4.54 | 10.68 | 3.74 | 7.28 | 4.64 | 6.02 |
+| graphite light | 5.13 | 4.69 | 8.44 | 3.29 | 11.44 | 5.64 | 4.81 |
+| warm dark | 4.79 | 4.53 | 10.99 | 3.14 | 7.85 | 4.56 | 5.41 |
+| warm light | 5.52 | 4.81 | 8.33 | 3.59 | 9.40 | 5.55 | 4.70 |
+
+See `w15_alternate_look_small_text_contrast` for the interaction/selection sweep. The checks
+are for the shipped palette pairs, not arbitrary user overrides or mod-defined combinations.
 
 ## Interaction and navigation
 

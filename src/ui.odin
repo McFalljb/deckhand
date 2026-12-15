@@ -706,12 +706,31 @@ draw_border :: proc(x, y, w, h: f32, bd: clay.BorderRenderData, rect: Rect_Sink 
 	}
 }
 
+ui_scissor_intersection :: proc(scissor_stack: [][4]f32, b: clay.BoundingBox) -> (clip: [4]f32, visible: bool) {
+	// Snap both edges to pixel centres. Truncating origin and extent
+	// separately can scissor off a field's one-pixel trailing border.
+	next := [4]f32{math.round(b.x), math.round(b.y), math.round(b.x + b.width), math.round(b.y + b.height)}
+	if len(scissor_stack) > 0 {
+		cur_s := scissor_stack[len(scissor_stack) - 1]
+		next = {max(cur_s[0], next[0]), max(cur_s[1], next[1]), min(cur_s[2], next[2]), min(cur_s[3], next[3])}
+	}
+	return next, next.x < next.z && next.y < next.w
+}
+
 // Draws Clay's commands [from, to) (inside draw_begin/draw_end).
 ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 	scissor_stack: [dynamic][4]f32
 	scissor_stack.allocator = context.temp_allocator
+	skipping := 0
 	for i in from ..< to {
 		cmd := &cmds.internalArray[i]
+		// Metal's Sokol backend clamps an empty scissor to one pixel. Skip
+		// the entire clipped subtree instead, including nested scissors.
+		if skipping > 0 {
+			if cmd.commandType == .ScissorStart do skipping += 1
+			if cmd.commandType == .ScissorEnd do skipping -= 1
+			continue
+		}
 		b := cmd.boundingBox
 		switch cmd.commandType {
 		case .Rectangle:
@@ -727,14 +746,9 @@ ui_draw :: proc(cmds: clay.ClayArray(clay.RenderCommand), from, to: i32) {
 		case .Border:
 			draw_border(b.x, b.y, b.width, b.height, cmd.renderData.border)
 		case .ScissorStart:
+			next, visible := ui_scissor_intersection(scissor_stack[:], b)
+			if !visible {skipping = 1; continue}
 			sgl.end()
-			// Snap both edges to pixel centres. Truncating origin and extent
-			// separately can scissor off a field's one-pixel trailing border.
-			next := [4]f32{math.round(b.x), math.round(b.y), math.round(b.x + b.width), math.round(b.y + b.height)}
-			if len(scissor_stack) > 0 {
-				cur_s := scissor_stack[len(scissor_stack) - 1]
-				next = {max(cur_s[0], next[0]), max(cur_s[1], next[1]), min(cur_s[2], next[2]), min(cur_s[3], next[3])}
-			}
 			append(&scissor_stack, next)
 			sgl.scissor_rect(i32(next[0]), i32(next[1]), i32(max(f32(0), next[2] - next[0])), i32(max(f32(0), next[3] - next[1])), true)
 			sgl.begin_quads()

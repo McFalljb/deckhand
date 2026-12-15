@@ -284,3 +284,16 @@ border_transparent_draws_nothing :: proc(t: ^testing.T) {
 	defer rec_free(bd)
 	testing.expect(t, len(bd.quads) == 0, "no quads")
 }
+
+// A field outside the scrolled dialog body must emit no pixels, even where
+// the graphics backend rounds a zero-size scissor up to a one-pixel stripe.
+@(test)
+ui_scrolled_border_clip :: proc(t: ^testing.T) {
+	parent := [][4]f32{{10, 10, 20, 20}}
+	for x in 0 ..= 21 do for y in 0 ..= 21 {
+		clip, visible := ui_scissor_intersection(parent, {f32(x), f32(y), 4, 5})
+		want := x < 20 && x + 4 > 10 && y < 20 && y + 5 > 10
+		if !testing.expectf(t, visible == want, "(%d,%d) visibility: %v", x, y, visible) do return
+		if visible do testing.expect_value(t, clip, [4]f32{f32(max(x, 10)), f32(max(y, 10)), f32(min(x+4, 20)), f32(min(y+5, 20))})
+	}
+}

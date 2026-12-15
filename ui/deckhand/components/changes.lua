@@ -67,6 +67,7 @@ return ui.component{
 		end
 		local rows, staged, unstaged, committed = {}, 0, 0, 0
 		local files, current, previous, following = c.files or {}
+		local selected_visible = false
 		for i, f in ipairs(files) do
 			if f.selected then current, previous, following = f, files[i - 1], files[i + 1] end
 			local saved = f.scope == "committed"
@@ -76,6 +77,7 @@ return ui.component{
 				if f.unstaged then unstaged = unstaged + 1 end
 			end
 			if tab ~= 0 and (saved and st.group == "committed" or not saved and f[st.group]) then
+				if f.selected then selected_visible = true end
 				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming)
 			end
 		end
@@ -89,7 +91,9 @@ return ui.component{
 		local compact = ctx.profile == "compact"
 		return ui.column{key = "changes", pad = {4, 12}, gap = 4, bg = "bg_sidebar",
 			k.toolbar{key = "head", label = "Changed files",
-				ui.text{key = "branch", c.branch or c.root or "", tone = "secondary", w = "100%", elide = "middle"},
+				ui.row{key = "checkout", w = "100%", gap = 8, align = "center",
+					ui.text{key = "branch", c.branch or c.root or "", tone = "secondary", w = "grow", elide = "middle"},
+					c.loading and not (current and current.diff_loading and p.web) and ui.text{key = "loading", #files > 0 and "Refreshing changes…" or "Checking changes…", role = "status", live = "polite", tone = "secondary"} or false},
 				ui.tabs{key = "filters", label = "Change group",
 					ui.tab{key = "unstaged", label = "Unstaged · " .. unstaged, active = st.group == "unstaged",
 						on_press = partial and select_file(tab, current, false) or ui.intent("filter", {group = "unstaged"})},
@@ -100,13 +104,12 @@ return ui.component{
 			(#repos > 1 or tab == 0) and #repos > 0 and ui.scroll{key = "repos", axis = "x", gap = 4, min_h = compact and 44 or 28, table.unpack(repos)} or false,
 			tab == 0 and p.session ~= 0 and ui.button{key = "open", label = "Open checkout changes", on_press = deck.act("changes_open", {session = p.session, path = p.root})} or false,
 			(c.error or "") ~= "" and k.feedback{key = "error", kind = "error", label = "Couldn’t check changes", detail = c.error} or false,
-			c.loading and not (current and current.diff_loading and p.web) and ui.text{key = "loading", #files > 0 and "Refreshing changes…" or "Checking changes…", role = "status", live = "polite", tone = "secondary"} or false,
 			#rows > 0 and ui.scroll{key = "files", gap = 4, max_h = compact and 144 or 184, table.unpack(rows)}
 				or not c.loading and (c.error or "") == "" and k.feedback{key = "empty", kind = "empty", label = tab == 0 and "Select a checkout" or "No files in this group"} or false,
 			current and k.toolbar{key = "navigation", label = "Selected change",
 				k.button{key = "previous", shortcut = "k", label = "Previous", desc = not p.small and "K" or nil, dense = true, intent = "quiet", disabled = not previous, on_press = select_file(tab, previous)},
 				k.button{key = "next", shortcut = "j", label = "Next", desc = not p.small and "J" or nil, dense = true, intent = "quiet", disabled = not following, on_press = select_file(tab, following)},
-				ui.text{key = "path", current.path, w = "grow", min_w = 80, elide = "middle"},
+				selected_visible and ui.spacer{key = "space", grow = 1} or ui.text{key = "path", current.path, w = "grow", min_w = 80, elide = "middle"},
 				ui.badge{key = "scope", current.scope == "committed" and "Committed" or current.showing_staged and "Staged" or "Unstaged", tone = "muted"},
 				k.button{key = "open", label = "Open", dense = true, intent = "quiet", disabled = not can_open,
 					on_press = can_open and {kind = "native", action = "changes_open_hunk", args = entry(tab, current)} or nil},

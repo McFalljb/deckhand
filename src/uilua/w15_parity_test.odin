@@ -152,6 +152,9 @@ w15_update_bar_and_settings :: proc(t: ^testing.T) {
 			}
 		}
 		bar := []string{"deckhand.update_bar"}
+		tr := &h.profiles[p].tree
+		notice := tr.nodes[w15_path(tr, "deckhand.update_bar", "update")]
+		testing.expect(t, notice.layout.h.min >= 46 && .Wrap not_in notice.flags, "one centered banner row")
 		for c in ([][2]string{{"download", "update_download"}, {"later", "update_later"}, {"skip", "update_skip"}}) {
 			eff := w15_fire(t, &h, p, "press", "", ..append_elems(bar, c[0]))
 			testing.expectf(t, w15_effect(eff, fmt.tprintf(`"action":"%s"`, c[1])), "%s: offered: %s sends %s: %v", uiir.PROFILE_NAMES[p], c[0], c[1], eff)
@@ -1551,4 +1554,49 @@ ide_diff_palette_and_pending_filter :: proc(t: ^testing.T) {
 	w15_fire(t, &h, D, "change", `{"value":"new"}`, "explorer", "filter")
 	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "project_empty")), "Searching…"))
 	testing.expect(t, w15_effect(w15_fire(t, &h, D, "submit", `{"value":"new"}`, "explorer", "filter"), `"action":"explorer_filter_submit"`, `"text":"new"`))
+}
+
+// Incomplete selector snapshots must not invent values or permissions.
+@(test)
+review_settings_and_explorer :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) {
+		pkg: Package
+		h: Host
+		defer package_destroy(&pkg)
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
+		D :: PROFILE_DESKTOP
+		tr := &h.profiles[D].tree
+		w15_set(&h, "attention", `{"waiting":2,"confirmations":[{"id":7,"summary":"Close tab"}]}`)
+		for mode in ([]string{"files", "jobs", "tools", "changes"}) {
+			w15_set(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":10,"left_tab":%q}}`, mode))
+			testing.expect(t, w15_path(tr, "deckhand.inspector", "attention") == 0 && w15_path(tr, "deckhand.inspector", "confirm:7") != 0, mode)
+		}
+		w15_set(&h, "attention", `{}`)
+		w15_set(&h, "settings", `{"items":[{"id":"dial_mods","label":"Mods","command":"set_safety_dial","this_mac_only":true}],"safety":{"dial_mods":"balanced"}}`)
+		w15_set(&h, "status", `{"focus_widget":"settings","host_name":"Studio"}`)
+		w15_section(t, &h, D, "safety")
+		for level in ([]string{"strict", "balanced", "free"}) {
+			i := w15_path(tr, "setting:dial_mods", fmt.tprintf("dial_mods:%s", level))
+			testing.expectf(t, i != 0 && (.Selected in tr.nodes[i].flags) == (level == "balanced") && (.Disabled in tr.nodes[i].flags) == (platform == "web"), "%s dial %s", platform, level)
+		}
+		w15_set(&h, "files", `{"left_tab":"files","root":"@abc","entries":[]}`)
+		w15_set(&h, "status", `{"current_session":5,"left_tab":"files"}`)
+		testing.expect(t, !strings.contains(w15_texts(tr, w15_path(tr, "editor_empty")), "Choose a file"), "empty project does not suggest an Explorer entry")
+		w15_fire(t, &h, D, "change", `{"value":"absent"}`, "explorer", "filter")
+		e := w15_fire(t, &h, D, "press", "", "project_scroll", "clear")
+		testing.expect(t, w15_effect(e, `"action":"set_files_filter","args":{"text":""}`) && !w15_has(&h, D, "project_scroll", "clear"), "clear the file-name filter")
+		w15_set(&h, "docs", `{"items":[{"session":5,"tab":10,"kind":"editor","name":"cart.ts"}]}`)
+		w15_set(&h, "files", `{"left_tab":"files","root":"@abc","outline_symbols":[{"name":"cart","line":3}]}`)
+		w15_set(&h, "status", `{"current_session":5,"active_tab":10,"left_tab":"files"}`)
+		w15_fire(t, &h, D, "toggle", "", "doc_bar", "outline")
+		testing.expect(t, w15_has(&h, D, "deckhand.ide", "symbol:1") && !w15_has(&h, D, "deckhand.inspector", "symbol:1"), "one outline list")
+		w15_set(&h, "docs", `{"items":[{"session":5,"tab":10,"kind":"changes","title":"Changes"}]}`)
+		w15_set(&h, "status", `{"current_session":5,"active_tab":10,"left_tab":"files"}`)
+		w15_set(&h, "files", `{"left_tab":"files","changes":{"selected":10,"loading":true,"files":[{"path":"cart.ts","status":"M","unstaged":true,"selected":true}]}}`)
+		compact := &h.profiles[PROFILE_COMPACT].tree
+		testing.expect(t, w15_path(compact, "file:10") != 0 && w15_path(compact, "checkout", "changes") == 0, "one Changes tab")
+		testing.expect(t, w15_path(tr, "deckhand.changes", "navigation", "path") == 0, "no repeated selected file")
+		testing.expect(t, w15_path(tr, "deckhand.changes", "head", "loading") != 0, "refresh status stays in the header")
+	}
 }

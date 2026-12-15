@@ -192,6 +192,7 @@ waveb_work :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, W, "recover"), `"action":"holder_recover"`)
 	work_event(t, &h, "doc_bar", "outline", "toggle")
 	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, I, "symbol:1")].sem.label), "Ship")
+	testing.expect(t, work_node(tr, "deckhand.inspector", "outline") == 0, "exactly one Outline")
 	work_expect(t, work_event(t, &h, "outline", "goto"), `"action":"goto_symbol"`)
 	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[work_node(tr, "outline", "goto")].sem.label), "⇧⌘O"))
 	work_expect(t, work_event(t, &h, I, "symbol:1"), `"action":"goto","args":{"line":12,"tab_id":7}`)
@@ -290,6 +291,7 @@ waveb_work_files :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "dir:src"), `"action":"files_expand","args":{"expanded":false,"path":"/p/src"}`)
 	work_event(t, &h, "file_ops", "new_file")
 	work_event(t, &h, "file_form", "file_name", "change", `{"value":"x"}`)
+	testing.expect(t, work_node(tr, "file_form", "file_label") != 0, "visible name label")
 	work_expect(t, work_event(t, &h, "file_form", "file_go"), `"action":"create_file","args":{"path":"/p/src/x"}`)
 	work_event(t, &h, I, "path:docs/b", "context")
 	work_event(t, &h, "file_menu", "new_folder")
@@ -455,6 +457,9 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	host_activate(&h, PROFILE_COMPACT)
 	tr := &h.profiles[PROFILE_DESKTOP].tree
 	J :: "deckhand.jobs"
+	testing.expect(t, work_node(tr, "hero", "new") != 0 && .Wrap not_in tr.nodes[work_node(tr, J, "hero")].flags, "New job stays in the heading")
+	testing.expect(t, work_node(tr, "job:a", "copy") != 0 && work_node(tr, "copy", "schedule") != 0, "job metadata shares the title column")
+	testing.expect(t, work_node(tr, "deckhand.inspector", "delete_help") != 0, "running job explains disabled deletion")
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)
 	work_event(t, &h, "scope", "all")
 	testing.expect(t, work_node(tr, "job:c", "owner") == 0 || tr.nodes[work_node(tr, "job:c", "owner")].kind != .Badge)
@@ -472,6 +477,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, "actions", "cancel") != 0 && work_node(tr, "actions", "create") != 0)
 	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "harness")].text), "Limits: Settings › Job defaults")
 	testing.expect(t, .No_Dismiss in tr.nodes[work_node(tr, J, "form")].flags, "protect job drafts")
+	testing.expect(t, work_node(tr, "form", "dialog_close") != 0, "explicit Cancel via × despite guarded outside click")
 	work_expect(t, work_event(t, &h, "form", "name", "change", `{"value":"Check"}`), `"intent":"validate"`)
 	testing.expect(t, work_node(tr, "form", "schedule") == 0 && work_node(tr, "form", "prompt") < work_node(tr, "form", "presets"), "steps before schedule; cron starts collapsed")
 	work_event(t, &h, "form", "custom")
@@ -604,6 +610,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	host_update(&h)
 	testing.expect(t, work_node(tr, J, "job:a") != 0 && work_node(tr, J, "job:b") != 0 && work_node(tr, "deckhand.work", "modes") == 0)
 	work_event(t, &h, "job:b", "name")
+	testing.expect(t, work_node(tr, "address", "inspector") == 0 && work_node(tr, "details", "hide") != 0, "one job details toggle")
 	work_event(t, &h, "detail", "Note")
 	work_expect(t, work_event(t, &h, "details", "edit"), `"action":"job_open","args":{"job":"b","what":"note"}`)
 	work_event(t, &h, J, "search", "change", `{"value":"harbor"}`)
@@ -619,6 +626,8 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	for k in ([]string{"folder:api", "section:questions", "q:7:q", "answer", "section:todos", "section:crew", "section:shells", "section:panels", "section:context", "section:notices", "section:usage"}) do testing.expectf(t, work_node(tr, I, k) != 0, "Dry Dock: %s", k)
 	work_event(t, &h, "q:7:q", "answer")
 	testing.expect(t, work_node(tr, "answer_dialog", "fallback") == 0)
+	edge := tr.nodes[work_node(tr, I, "q:7:q")].style.border
+	testing.expect(t, edge > 0 && uiir.str_get(tr, tr.theme.tokens[int(edge)-1].name) == "question", "questions are not waits")
 	submit := tr.nodes[work_node(tr, "answer_dialog", "submit")]
 	testing.expect(t, .Disabled in submit.flags && submit.style.bg == 0, "No selection: Submit has no primary fill")
 	testing.expect(t, tr.nodes[work_node(tr, "answer_dialog", "choice:2")].layout.w.kind == .Grow, "Choices fill the same width")
@@ -804,6 +813,9 @@ waveb_work_web :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"home_open":true}`))
 	host_update(&h)
 	testing.expect(t, work_node(tr, "atlas_health", "picker") != 0)
+	assert(host_set_view(&h, "atlas", `{"pending":3}`))
+	host_update(&h)
+	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, "atlas_health", "inbox")].sem.label), "3 proposals")
 	work_expect(t, work_event(t, &h, "atlas_health", "inbox"), `"action":"set_home"`)
 	// Even a stale window snapshot must not expose the Mac's Files actions.
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7}`))

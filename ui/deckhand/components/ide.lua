@@ -147,6 +147,7 @@ local function project_files(p, st)
 		searching and #rows > 0 and ui.text{key = "searching", "Searching…", tone = "muted"} or false,
 		#rows > 0 and ui.tree{key = "project", file_keys = true, label = "Project files", table.unpack(rows)} or
 			ui.text{key = "project_empty", searching and "Searching…" or q ~= "" and "No file matches" or "No project files", w = "grow", justify = "center", pad = {12, 0}, wrap = true, tone = "muted", on_drop = root_drop},
+		#rows == 0 and not searching and q ~= "" and k.button{key = "clear", label = "Clear filters", on_press = ui.intent("filter", {value = ""})} or false,
 		root_drop and ui.column{key = "project_root", grow = 1, min_h = 24, on_drop = root_drop} or false}, first
 end
 
@@ -318,13 +319,14 @@ local function file_ops(p, st)
 			k.button{key = "trash", dense = true, intent = "danger", shortcut = "cmd+backspace", label = "Trash…", on_press = ui.intent("op", {op = "trash"})},
 		} or false,
 		k.toolbar{key = "file_form", label = "File actions", gap = 4, pad = 8, bg = "bg_elevated", radius = "radius.md", border = "border",
+			ui.text{key = "file_label", "File or folder name", w = "100%", weight = "medium"},
 			ui.field{key = "file_name", label = "File or folder name", w = "100%", min_h = 32, value = st.name, bg = "bg_field", border = problem and "error" or "line_strong", radius = "radius.md", on_change = ui.intent("name"),
 				on_submit = submit,
 				placeholder = st.op == "rename" and "New path in project" or (st.op == "folder" and "Folder · src/lib" or "File · src/main.odin")},
+			problem and ui.text{key = "file_error", problem, role = "alert", live = "assertive", tone = "error", w = "100%", wrap = true} or false,
 			k.button{key = "file_cancel", intent = "quiet", dense = true, label = "Cancel", on_press = ui.intent("op", {op = ""})},
 			k.button{key = "file_go", intent = "primary", dense = true, label = st.op == "rename" and "Rename" or "Create", disabled = not ok, on_press = submit},
 		},
-		problem and ui.text{key = "file_error", problem, role = "alert", live = "assertive", tone = "error", w = "grow", wrap = true} or false,
 	}
 end
 
@@ -385,7 +387,7 @@ local function checkout(p, st)
 			ui.spacer{key = "gap", grow = 1},
 			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project at your Mac · " .. p.host, min_h = 28, bg = "sel", fg = "hi",
 				disabled = not p.path, on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or
-			k.button{key = "changes", dense = true, icon = "branch", label = "Changes", intent = "quiet", selected = p.show_changes, disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil}},
+			not (p.compact and p.show_changes) and k.button{key = "changes", dense = true, icon = "branch", label = "Changes", intent = "quiet", selected = p.show_changes, disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil} or false},
 		#rows > 0 and ui.scroll{key = "recent_list", max_h = 200, pad = {4, 12}, gap = 3, table.unpack(rows)} or false}
 end
 
@@ -421,7 +423,7 @@ local function editor(d, st, p, strip)
 	if d == nil then
 		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open, gap = 12, pad = 12,
 			ui.icon{key = "file", name = "file_code", fg = "text_secondary"},
-			ui.text{key = "drop_open", p.local_window and "Choose a file or drop one here to open it." or "Choose a file in Explorer to open it.", w = "grow", justify = "center", wrap = true, on_drop = open},
+			ui.text{key = "drop_open", #p.entries == 0 and p.filter == "" and (p.root == "" and "Open a project to browse files." or "Create a file in Explorer to get started.") or p.local_window and "Choose a file or drop one here to open it." or "Choose a file in Explorer to open it.", w = "grow", justify = "center", wrap = true, on_drop = open},
 			k.button{key = "open_file", label = "Open file…", intent = "primary", icon = "search",
 				on_press = deck.act("set_focus", {widget = "palette:open_file"})}}
 	end

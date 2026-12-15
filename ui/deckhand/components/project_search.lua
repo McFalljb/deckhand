@@ -15,7 +15,7 @@ return ui.component{
 			local action = ui.intent("open", {path = m.path, line = m.line})
 			first = first or action
 			rows[i] = k.list_row{key = "match:" .. i, label = m.text:find("%S") and m.text or "Blank line", secondary = m.path:gsub("^@%x+/", "") .. ":" .. m.line,
-				secondary_elide = "middle", icon = "file_code", selected = i == 1, on_press = action}
+				secondary_elide = "middle", code = true, icon = "file_code", selected = i == 1, on_press = action}
 		end
 		local close = deck.act("set_focus", {widget = ""})
 		local count = #rows .. (#rows == 200 and "+ matches" or (#rows == 1 and " match" or " matches"))

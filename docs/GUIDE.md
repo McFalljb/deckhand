@@ -115,7 +115,8 @@ clicks. ⌘T opens a shell tab in the session on screen. New-tab shortcuts close
 except when a form has unsaved input or a decision is pending. Finish or cancel it first.
 On macOS the window's traffic
 lights sit to the left of **The Bridge** in the header.
-Rest the pointer on a control for half a second to see its tooltip. Keyboard focus shows it immediately.
+Keyboard focus shows a tooltip immediately. Rest the pointer on another control for half a second
+and its tooltip replaces the first. Opening a menu or popover hides its button’s tooltip.
 
 In **Tools**, choose **Workspace** to manage the selected project's tools or **Library** for
 shared defaults. Search by name, owner or tool ID and filter by kind or harness. In a workspace,

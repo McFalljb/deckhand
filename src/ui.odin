@@ -181,12 +181,18 @@ fade :: proc(id: clay.ElementId, salt: u32, target: f32, dur: time.Duration) -> 
 	return f.value
 }
 
-// A fade or shine is moving, or layout revealed a culled row: draw the next frame.
+// Advance once in the window tick, never during layout or one of its retries.
+ui_tree_tip_tick :: proc(s: ^UI_Tree_State, now: time.Tick) -> bool {
+	if s.tip_since == {} || time.tick_diff(s.tip_since, now) < TIP_DELAY do return false
+	s.tip_since = {}
+	return true
+}
+
+// A fade or shine is moving, a tip is due, or layout revealed a culled row.
 ui_wants_frame :: proc() -> bool {
-	if animating || shine_drawn do return true
-	if ui_bridge_live == nil do return false
+	if ui_bridge_live == nil do return animating || shine_drawn
 	s := &ui_bridge_live.tree_state
-	return s.reflow || s.animating || (s.tip_since != {} && time.tick_since(s.tip_since) >= TIP_DELAY)
+	return ui_tree_tip_tick(s, time.tick_now()) || animating || shine_drawn || s.reflow || s.animating
 }
 
 Flash :: struct {

@@ -2478,6 +2478,50 @@ bundled_popup_first_frame :: proc(t: ^testing.T) {
 	proof_popup(t, &b, "Quick switch tooltip")
 }
 
+// The pointer and the keyboard share one tip. Opening a menu retires its trigger's tip.
+@(test)
+desk_one_tooltip :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	check :: proc(t: ^testing.T, b: ^UI_Host_Bridge, want: string, loc := #caller_location) {
+		proof_frame(t, b, "one tooltip")
+		tr := ui_bridge_tree(b)
+		tips := make([dynamic]string, context.temp_allocator)
+		for e in surface_registry.layers do if e.layer == .Tooltip {
+			text := ""
+			for &n in tr.nodes do if n.id == e.owner {text = uiir.str_get(tr, n.text); break}
+			append(&tips, text)
+		}
+		testing.expectf(t, want == "" ? len(tips) == 0 : len(tips) == 1 && tips[0] == want, "tips %v, want %q", tips[:], want, loc = loc)
+	}
+	tr := ui_bridge_tree(&b)
+	search := proof_id(tr, "search", proof_find(tr, "header"))
+	trigger := proof_id(tr, "new", proof_find(tr, "strip"))
+	// Hover wins in either tree order, but only after the full delay.
+	for pair in ([]struct {focus, hover: uiir.Node_Id, first, last: string}{
+		{trigger, search, "New tab", "Quick switch · ⌘K"}, {search, trigger, "Quick switch · ⌘K", "New tab"},
+	}) {
+		ui_tree_focus(&b.tree_state, pair.focus)
+		check(t, &b, pair.first)
+		r, _ := proof_box(&b, pair.hover)
+		ui_bridge_pointer(&b, .Move, r.x + r.z/2, r.y + r.w/2)
+		since := b.tree_state.tip_since
+		testing.expect(t, !ui_tree_tip_tick(&b.tree_state, time.tick_add(since, TIP_DELAY - time.Millisecond)))
+		check(t, &b, pair.first)
+		testing.expect(t, ui_tree_tip_tick(&b.tree_state, time.tick_add(since, TIP_DELAY)))
+		check(t, &b, pair.last)
+	}
+	testing.expect(t, proof_click(&b, trigger))
+	check(t, &b, "")
+	check(t, &b, "")
+	for key in ([]sapp.Keycode{.DOWN, .UP}) do testing.expect(t, ui_bridge_key(&b, &sapp.Event{type = .KEY_DOWN, key_code = key}))
+	check(t, &b, "New shell tab ⌘T")
+}
+
 // Popovers must be reachable above the canvas, and yield to Escape and a click elsewhere.
 @(test)
 desk_popup_and_modal_input :: proc(t: ^testing.T) {

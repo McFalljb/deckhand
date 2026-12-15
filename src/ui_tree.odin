@@ -482,7 +482,8 @@ UI_Tree_State :: struct {
 	top_modal:   uiir.Node_Id,
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
-	anchor_node, menu_focus, menu_return: uiir.Node_Id,
+	anchor_node, popup_trigger, menu_focus, menu_return: uiir.Node_Id,
+	menu_autofocus: bool, // opening by pointer moves focus for Enter, not for a keyboard tip
 	sheet_focus, sheet_return: uiir.Node_Id,
 	sheet_started: map[uiir.Node_Id]time.Tick,
 	anchor:      [4]f32, // the triggering control's box before the intent changes the tree
@@ -661,7 +662,16 @@ uit_split_key :: proc(n: uiir.Node) -> u64 {
 INTERACTIVE_KINDS :: bit_set[uiir.Node_Kind]{.Button, .Toggle, .Field, .Menu_Item, .Tree_Item, .Tab}
 
 @(private = "file")
+UIT_Tip :: struct {
+	anchor, elem: clay.ElementId,
+	id: uiir.Node_Id,
+	text: string,
+	trusted: bool,
+}
+
+@(private = "file")
 Walker :: struct {
+	hover_tip, focus_tip: UIT_Tip,
 	s:       ^UI_Tree_State,
 	t:       ^uiir.Tree,
 	reg:     ^Surface_Registry,
@@ -858,7 +868,7 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	clear(&state.clips)
 	clear(&state.wrap_widths)
 	state.animating = false
-	if state.tip_since != {} && time.tick_since(state.tip_since) >= TIP_DELAY do state.tip_since = {}
+	old_popup := state.popup
 	state.top_modal, state.popup = 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
 	if inspect.on && ui_bridge_live != nil && state == &ui_bridge_live.tree_state {
@@ -890,6 +900,10 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 		root.clip = uit_clip_push(state, root_elem, -1)
 		uit_node(&w, t.root, root)
 	}
+	// The trigger can precede its popup. Pick one tip only after both have been walked.
+	if state.popup != old_popup do state.popup_trigger = state.popup != 0 ? state.anchor_node : 0
+	if w.hover_tip.id != 0 && state.hover != state.popup_trigger do uit_show_tip(&w, w.hover_tip)
+	else if w.focus_tip.id != 0 && state.focused != state.popup_trigger do uit_show_tip(&w, w.focus_tip)
 	w.budget = budget
 	if len(hoist) > 0 do uit_strip(&w, hoist[:])
 	if state.row_drag && w.popups && state.popup == 0 && uit_room_for(&w, 3) do uit_drag_feedback(&w)
@@ -1574,7 +1588,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			}
 			if owner == id do text_hit, text_focus = true, true
 			if uit_tipped(s, owner) && (trusted || w.popups && !overlay_active()) && uit_room_for(w, 2) {
-				uit_show_tip(w, elem, uit_elem(s, i, .Text), uiir.node_id_make("deckhand.uit.elide", id, ""), text, trusted)
+				uit_offer_tip(w, owner, {elem, uit_elem(s, i, .Text), uiir.node_id_make("deckhand.uit.elide", id, ""), text, trusted})
 			}
 		}
 		uit_item(w, i, ctx, elem, event = ev, hit = text_hit, focus = text_focus)
@@ -2281,7 +2295,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 			ctx.igroup, ctx.inav = 0, 0
 			uit_item(w, i, ctx, button, role = .Close, event = n.events[.Toggle], hit = true, focus = true, id = close)
 			if uit_tipped(s, close) && uit_room_for(w, 2) {
-				uit_show_tip(w, button, uit_elem(s, i, .Text), close, "Close (Esc)", trusted)
+				uit_offer_tip(w, close, {button, uit_elem(s, i, .Text), close, "Close (Esc)", trusted})
 			}
 		} else do uit_text(title, txt_single(ctx.fg, WEIGHT_HEADER))
 		for c := first; c != 0; c = t.nodes[c].next_sibling do uit_node(w, c, ctx)
@@ -2290,7 +2304,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 
 @(private = "file")
 uit_tipped :: proc(s: ^UI_Tree_State, id: uiir.Node_Id) -> bool {
-	return s.focused == id || (s.hover == id && s.tip_since == {})
+	return s.focused == id && !s.menu_autofocus || s.hover == id && s.tip_since == {}
 }
 
 @(private = "file")
@@ -2304,12 +2318,19 @@ uit_tooltip :: proc(w: ^Walker, i: u32, ctx: Ctx, parent: Ctx) {
 	if !uit_tipped(s, host) do return
 	hit, ok := s.items[host]
 	if !ok do return
-	uit_show_tip(w, hit.elem, uit_elem(s, i), n.id, uiir.str_get(t, n.text), uit_trusted(t, n))
+	uit_offer_tip(w, host, {hit.elem, uit_elem(s, i), n.id, uiir.str_get(t, n.text), uit_trusted(t, n)})
 }
 
 @(private = "file")
-uit_show_tip :: proc(w: ^Walker, anchor, elem: clay.ElementId, id: uiir.Node_Id, text: string, trusted: bool) {
-	b := clay.GetElementData(anchor)
+uit_offer_tip :: proc(w: ^Walker, host: uiir.Node_Id, tip: UIT_Tip) {
+	if host == w.s.hover && w.s.tip_since == {} do w.hover_tip = tip
+	else do w.focus_tip = tip
+}
+
+@(private = "file")
+uit_show_tip :: proc(w: ^Walker, tip: UIT_Tip) {
+	id, elem, text, trusted := tip.id, tip.elem, tip.text, tip.trusted
+	b := clay.GetElementData(tip.anchor)
 	if !b.found || text == "" do return
 	pref_w := min(text_w(text, FONT_UI_SMALL) + px(2 * SP_2) + 1, px(280))
 	p := place_popover({b.boundingBox.x, b.boundingBox.y, b.boundingBox.width, b.boundingBox.height}, pref_w, px(26), w.win.z, w.win.w)
@@ -2503,7 +2524,12 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		state.menu_focus = 0
 		if pop, ok := state.items[state.popup]; ok && state.tree.nodes[pop.index].kind == .Menu && uit_trusted(state.tree, &state.tree.nodes[pop.index]) {
 			state.menu_focus, state.menu_return = state.popup, state.anchor_node
-			for f in reg.focus_order do if state.items[f].group == state.popup {uit_set_focus(state, f); break}
+			for f in reg.focus_order do if state.items[f].group == state.popup {
+				pointer := state.focused == 0
+				uit_set_focus(state, f)
+				state.menu_autofocus = pointer
+				break
+			}
 		}
 	}
 	if state.focused == 0 do return
@@ -2605,7 +2631,7 @@ uit_recover :: proc(s: ^UI_Tree_State, i: u32) {
 uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 	if s.focused == to do return
 	from := s.focused
-	s.focused = to
+	s.focused, s.menu_autofocus = to, false
 	if to != 0 do s.focus_view = 0
 	clear(&s.marked)
 	s.ime_caret = 0
@@ -2632,8 +2658,11 @@ uit_set_focus :: proc(s: ^UI_Tree_State, to: uiir.Node_Id) {
 	}
 }
 
-// Focus to node (0: none), as a click or a restore would.
-ui_tree_focus :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) {uit_set_focus(s, node)}
+// Keyboard navigation takes priority until the pointer moves again.
+ui_tree_focus :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) {
+	if node != 0 && node != s.focused do s.hover, s.tip_since = 0, {}
+	uit_set_focus(s, node)
+}
 
 // The activation of item it (a click, Enter or Space).
 @(private = "package")
@@ -2950,6 +2979,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			uit_set_focus(s, 0)
 			return true
 		}
+		if id != s.hover do s.tip_since = time.tick_now()
 		s.active, s.hover = id, id
 		if button == 0 && (n.kind == .Tree_Item || n.kind == .Tab) && uit_trusted(t, n) && s.top_modal == 0 && s.popup == 0 {
 			ref := n.events[.Drag]
@@ -3093,10 +3123,10 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 		// first (last) focusable control (the focus order holds only its items then)
 		if s.focused == 0 {
 			if s.top_modal == 0 do return false
-			uit_set_focus(s, focus_next(0, shift))
+			ui_tree_focus(s, focus_next(0, shift))
 			return s.focused != 0
 		}
-		uit_set_focus(s, focus_next(s.focused, shift))
+		ui_tree_focus(s, focus_next(s.focused, shift))
 		return s.focused != 0
 	}
 	it, ok := s.items[s.focused]
@@ -3256,7 +3286,7 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 				break
 			}
 		}
-		uit_set_focus(s, items[to])
+		ui_tree_focus(s, items[to])
 		return true
 	}
 	return false

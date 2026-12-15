@@ -1294,7 +1294,7 @@ ui_tree_popup_dismiss :: proc(t: ^testing.T) {
 			ui_tree_pointer(&s, .Move, r.x+2, r.y+2)
 			cmds, _, _ := uitt_frames(&s, &tree)
 			testing.expectf(t, !strings.contains(uitt_texts(cmds), "Close (Esc)"), "%s: no tooltip before the pointer rests", mode)
-			s.tip_since = time.tick_add(time.tick_now(), -TIP_DELAY)
+			testing.expect(t, ui_tree_tip_tick(&s, time.tick_add(s.tip_since, TIP_DELAY)))
 			cmds, _, _ = uitt_frames(&s, &tree)
 			testing.expectf(t, strings.contains(uitt_texts(cmds), "Close (Esc)"), "%s: hover tooltip", mode)
 			uitt_check(t, &s, mode)

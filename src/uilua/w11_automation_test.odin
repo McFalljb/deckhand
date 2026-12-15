@@ -25,8 +25,7 @@ COMMAND_TABLE_SRC :: #directory + "/../core/command_table.odin"
 COMPONENTS_DIR :: #directory + "/../../ui/deckhand/components"
 
 @(private = "file")
-W11_ATLAS :: `{"pending":3,"memory_indexing":false,"paused":false,"unread":0,"open":false,"name":"Atlas","session":9,"tab":42,"gathered":true,
-"health":{"paused":false,"model":"","error":""},
+W11_ATLAS :: `{"pending":3,"memory_indexing":false,"unread":0,"open":false,"name":"Atlas","session":9,"tab":42,"gathered":true,
 "safety":{"dial_mods":"balanced","dial_atlas_memory":"balanced","dial_atlas_skills":"strict","mods_enabled":true,"mods_paused":false},
 "inbox":{"error":"","count":3,"items":[
  {"id":"p1","kind":"customization","retired":false,"summary":"Use the Warm look","custom":"set_theme","preview":""},

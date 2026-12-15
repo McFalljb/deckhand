@@ -21,7 +21,7 @@ import "core:time"
 // The fields only the window may set. parse_command (every socket, script and test-mode line)
 // never reads them; parse_command_ui does.
 @(private = "file")
-UI_ONLY := [?]string{"Close_Session.ask", "Focus_Session.reopen", "Set_Home_Dir.setup", "Set_Home_Dir.setup_chats", "Remove_Claude_Account.ask", "Remove_Antigravity_Account.ask", "Atlas_Cases_List.evidence"}
+UI_ONLY := [?]string{"Close_Session.ask", "Focus_Session.reopen", "Set_Home_Dir.setup", "Set_Home_Dir.setup_chats", "Remove_Claude_Account.ask", "Remove_Antigravity_Account.ask"}
 
 @(private = "file")
 ui_command_fill :: proc(i, round: int) -> Command {
@@ -148,7 +148,6 @@ command_wire_ui_only_fields_stay_ui :: proc(t: ^testing.T) {
 		`{"type":"close_session","session":3,"ask":true}`,
 		`{"type":"focus_session","session":3,"reopen":true}`,
 		`{"type":"set_home_dir","path":"/tmp/x","setup":true}`,
-		`{"type":"atlas_cases_list","evidence":true}`,
 	}) {
 		a, aerr := parse_command(text, context.temp_allocator)
 		w, werr := parse_command_ui(text, context.temp_allocator)
@@ -157,7 +156,6 @@ command_wire_ui_only_fields_stay_ui :: proc(t: ^testing.T) {
 		case Close_Session: testing.expect(t, !c.ask && w.(Close_Session).ask)
 		case Focus_Session: testing.expect(t, !c.reopen && w.(Focus_Session).reopen)
 		case Set_Home_Dir:  testing.expect(t, !c.setup && w.(Set_Home_Dir).setup)
-		case Atlas_Cases_List: testing.expect(t, !c.evidence && w.(Atlas_Cases_List).evidence)
 		case: testing.expectf(t, false, "%s: parsed as %v", text, a)
 		}
 	}

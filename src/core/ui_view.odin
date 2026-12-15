@@ -841,7 +841,6 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "atlas":
 		uv_u(&b, `{"pending":`, u64(max(s.atlas_pending, 0)))
 		uv_b(&b, `,"memory_indexing":`, s.memory_indexing)
-		uv_b(&b, `,"paused":`, s.review_provider_error != "" || s.auth_paused_model != "")
 		uv_u(&b, `,"unread":`, u64(max(s.agent.unread, 0)))
 		uv_b(&b, `,"open":`, s.home_open)
 		uv_atlas(&b, s, cp, paths)
@@ -912,7 +911,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				"memory_list", "memory_curate", "memory_write", "skill_write", "instruction_plan", "instructions_set",
 				"inspect_comment", "new_shell_tab", "new_claude_session", "changes_open"}) {
 				allowed := web_may_run(id, command_spec(id).who)
-				if id == "memory_write" || id == "skill_write" do allowed = allowed && s.settings.atlas_learns && !s.settings.learning_paused
+				if id == "memory_write" || id == "skill_write" do allowed = allowed && s.settings.atlas_learns
 				if id == "skill_write" && s.settings.dial_atlas_skills == .Strict do allowed = false
 				fmt.sbprintf(&b, `,"%s":%v`, id, allowed)
 			}
@@ -1983,7 +1982,7 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 	case "codex_full_access":       B(b, st.codex_full_access)
 	case "agent_name":              S(b, st.agent_name != "" ? st.agent_name : AGENT_NAME_DEFAULT)
 	case "atlas_model":             S(b, st.agent_model)
-	case "atlas_learns":            B(b, st.atlas_learns && !st.learning_paused)
+	case "atlas_learns":            B(b, st.atlas_learns)
 	case "prompt_recall_enabled":   B(b, st.prompt_recall_enabled)
 	case "memory_cross_project":    B(b, st.memory_cross_project)
 	case "dial_mods":               S(b, enum_wire_name(st.dial_mods))
@@ -2172,7 +2171,6 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 	uv_s(b, `,"dial_atlas_skills":`, enum_wire_name(st.dial_atlas_skills))
 	uv_b(b, `,"atlas_learns":`, st.atlas_learns)
 	uv_b(b, `,"mods_enabled":`, st.mods_enabled)
-	uv_b(b, `,"learning_paused":`, st.learning_paused)
 	uv_b(b, `,"mods_paused":`, st.mods_paused)
 	uv_arr(b, `,"propose_only":`, cp.propose_only)
 	u := &s.live.update
@@ -2528,10 +2526,8 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	st := &s.settings
 	a := &cp.atlas
 	session, tab := uv_atlas_tab(s)
-	uv_b(b, `,"status":{"learning_on":`, false)
-	uv_s(b, `,"model":`, uv_text(st.agent_model, paths))
+	uv_s(b, `,"status":{"model":`, uv_text(st.agent_model, paths))
 	uv_u(b, `,"pending_proposals":`, u64(max(0, a.proposals.count)))
-	uv_u(b, `,"open_cases":`, 0)
 	uv_s(b, `},"notes_warning":`, uv_red(a.notes_warning, paths))
 	strings.write_string(b, `,"dismissed_log":[`)
 	for &d, i in a.dismissed.entries {
@@ -2546,14 +2542,10 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	uv_u(b, `,"session":`, session)
 	uv_u(b, `,"tab":`, tab)
 	uv_b(b, `,"gathered":`, cp.gathered)
-	uv_b(b, `,"health":{"paused":`, s.review_provider_error != "" || s.auth_paused_model != "")
-	uv_s(b, `,"model":`, s.auth_paused_model)
-	uv_s(b, `,"error":`, uv_red(s.review_provider_error, paths))
-	uv_s(b, `},"safety":{"dial_mods":`, enum_wire_name(st.dial_mods))
+	uv_s(b, `,"safety":{"dial_mods":`, enum_wire_name(st.dial_mods))
 	uv_s(b, `,"dial_atlas_memory":`, enum_wire_name(st.dial_atlas_memory))
 	uv_s(b, `,"dial_atlas_skills":`, enum_wire_name(st.dial_atlas_skills))
 	uv_b(b, `,"atlas_learns":`, st.atlas_learns)
-	uv_b(b, `,"learning_paused":`, st.learning_paused)
 	uv_b(b, `,"mods_enabled":`, st.mods_enabled)
 	uv_b(b, `,"mods_paused":`, st.mods_paused)
 	strings.write_byte(b, '}')
@@ -2587,7 +2579,6 @@ uv_atlas :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: b
 	// Memory: the switches, the index and the newest notes
 	uv_b(b, `},"memory":{"indexing":`, s.memory_indexing)
 	uv_b(b, `,"atlas_learns":`, st.atlas_learns)
-	uv_b(b, `,"learning_paused":`, st.learning_paused)
 	uv_b(b, `,"prompt_recall":`, st.prompt_recall_enabled)
 	uv_b(b, `,"cross_project":`, st.memory_cross_project)
 	uv_u(b, `,"fts_retention_days":`, u64(max(st.memory_fts_retention_days, 0)))

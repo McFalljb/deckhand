@@ -336,13 +336,17 @@ ch_saved_readonly_ignored :: proc(t: ^testing.T) {
 	if si < 0 do return
 	bi := si + strings.index_byte(text[si:], '{') + 1
 	text = strings.concatenate({text[:bi], strings.has_prefix(strings.trim_left_space(text[bi:]), "}") ? `"chats_readonly":true` : `"chats_readonly":true,`, text[bi:]})
-	text = insert(text, `"claude_session_id"`, `"readonly":true,`)
+	text = insert(text, `"kind":"claude"`, `"readonly":true,"guard_stopped":true,`)
+	text = insert(text, fmt.tprintf(`"id":"%s"`, sid), `"readonly":true,`)
+	testing.expect(t, strings.count(text, `"readonly":true`) == 2, "legacy tab and history record")
 	text = strings.concatenate({"{\"claude_readonly_ids\":[\"", sid, "\"],", text[1:]})
 	text = strings.clone(text)
 	context.allocator = ch_reset(&env, keep_dirs = true)
 	testing.expect_value(t, core.workspace_restore(text), "")
-	testing.expect(t, !state.settings.chats_readonly, "the setting is ignored")
-	testing.expect_value(t, core.run_command(core.Set_Chats_Readonly{on = true}, CH_UI).error, core.CHATS_READONLY_REMOVED)
+	saved := core.workspace_json()
+	for key in ([]string{"chats_readonly", "readonly", "guard_stopped", "claude_readonly_ids"}) {
+		testing.expectf(t, !strings.contains(saved, fmt.tprintf(`"%s":`, key)), "saved %s", key)
+	}
 	target: ^core.Open_Session
 	for &o in state.open_sessions do if o.pi_session_id == sid do target = &o
 	if target == nil {testing.fail(t);return}

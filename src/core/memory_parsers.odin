@@ -52,7 +52,6 @@ Session_Stats_Row :: struct {
 	interrupts:                int,
 	failed_then_succeeded:     int,
 	repeated_prompts:          int,
-	papercut_count:            int,
 	episode_summary:           string, // deterministic $0 1-line summary (<= 200B, redacted, non-secret basenames only)
 	ended_in_error:            bool,
 	end_error_sig:             string,
@@ -2308,7 +2307,6 @@ stats_finalize :: proc(acc: ^Session_Stats_Acc, harness, proj_path, title: strin
 		interrupts                = acc.interrupts,
 		failed_then_succeeded     = acc.failed_then_succeeded,
 		repeated_prompts          = acc.repeated_prompts,
-		papercut_count            = 0,
 		agent_role                = acc.agent_role,
 		input_tokens              = acc.input_tokens,
 		output_tokens             = acc.output_tokens,

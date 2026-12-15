@@ -11,7 +11,7 @@
  *   - Exact `WEB_USER_HERE_OK` and `WEB_REFUSED` command lists (cross-checked
  *     against `COMMAND_SPECS` in `src/core/command_table.odin`)
  *   - Exact production guard expressions in `machine_mirror.odin`, `tool_calls.odin`,
- *     `commands.odin`, `command_schema.odin`, `memory_index.odin`,
+ *     `commands.odin`,
  *     `safety_dial.odin`, and `scope.odin`
  *
  * Every Z3 formula consumes the extracted values directly so any production
@@ -318,13 +318,11 @@ export function extractBitPackingBindings(overrides = {}) {
 export function extractAuthorityAndMergeBindings(overrides = {}) {
   const commandsPath = 'src/core/commands.odin';
   const cmdTablePath = 'src/core/command_table.odin';
-  const memIndexPath = 'src/core/memory_index.odin';
   const dialPath = 'src/core/safety_dial.odin';
   const scopePath = 'src/core/scope.odin';
 
   const commandsSrc = readSource(commandsPath, overrides);
   const cmdTableSrc = readSource(cmdTablePath, overrides);
-  const memIndexSrc = readSource(memIndexPath, overrides);
   const dialSrc = readSource(dialPath, overrides);
   const scopeSrc = readSource(scopePath, overrides);
 
@@ -377,24 +375,12 @@ export function extractAuthorityAndMergeBindings(overrides = {}) {
     'if caller.kind == .None do return false',
     'if spec.who == .User_Here && caller_from_hub(caller) do return false',
     'if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false',
-    'if c, ok := cmd.(Atlas_Fix_Session_Preview); ok && c.isolate do return memory_is_local_user(caller)',
-    'return memory_is_local_user(caller)',
   ]);
 
   requireSnippets(cmdTablePath, cmdTableSrc, [
     'if kind == .Tab_Host || kind == .None do return false',
     'case .User, .User_Here: return kind == .UI || kind == .Internal',
     'case .Own_Session: return kind != .App',
-  ]);
-
-  requireSnippets(memIndexPath, memIndexSrc, [
-    'if caller.kind == .Internal do return true',
-    'if caller.kind == .UI && !caller_from_hub(caller) && !caller_from_web(caller) do return true',
-  ]);
-
-  const schemaPath = 'src/core/command_schema.odin';
-  requireSnippets(schemaPath, readSource(schemaPath, overrides), [
-    'return caller.kind == .UI && caller.tab_id == 0 && caller.job_run == 0 && caller.mod_id == "" && !caller.claude',
   ]);
 
   requireSnippets(dialPath, dialSrc, [

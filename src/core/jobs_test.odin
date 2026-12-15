@@ -255,7 +255,7 @@ jobs_redaction :: proc(t: ^testing.T) {
 
 // The job commands' caller rules (§9 step 1). No approvals: a job created
 // by an agent (control) is enabled and runs on its schedule; a prompt edited
-// in the file runs as edited; job_approve is gone (a clear error).
+// in the file runs as edited.
 @(test)
 jobs_commands_callers :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
@@ -278,12 +278,6 @@ jobs_commands_callers :: proc(t: ^testing.T) {
 	// the job list has no approval fields
 	jl := run_command(Job_List{}, ctl)
 	for k in ([]string{`"approved"`, `"draft"`, `"changed"`, `"diff"`, `"hash"`}) do testing.expectf(t, !strings.contains(jl.data, k), "job_list: no %s", k)
-	// job_approve: gone, with a clear error (never a crash or a bare unknown command)
-	_, perr := parse_command(`{"type":"job_approve","job":"x"}`, context.temp_allocator)
-	testing.expect_value(t, perr, JOB_APPROVE_REMOVED)
-	pm, rerr := parse_request(`{"id":"1","v":1,"type":"command","command":{"type":"job_approve","job":"x","hash":"00"}}`, context.temp_allocator)
-	testing.expect_value(t, rerr, JOB_APPROVE_REMOVED)
-	testing.expect(t, pm.command == nil)
 	// a file edit to the prompt: still enabled, runs as edited
 	path := strings.clone(state.jobs[0].path, context.temp_allocator)
 	data, _ := os.read_entire_file(path, context.temp_allocator)

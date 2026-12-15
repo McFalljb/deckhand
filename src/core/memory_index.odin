@@ -748,7 +748,7 @@ memory_index_db_check :: proc(db: ^sq.DB) -> string {
 			OR t.session_id!=s.session_id OR t.is_subagent!=s.is_subagent OR t.parent_session_id!=s.parent_session_id
 			OR t.turn_count < CASE WHEN s.chunks_complete=0 AND s.turn_count=-1 THEN -1 ELSE 0 END
 			OR min(t.date_ts,t.tool_calls,max_err_streak,max_identical_call_streak,interrupts,
-			failed_then_succeeded,repeated_prompts,papercut_count,compaction_count,user_wait_ms,user_wait_gaps,
+			failed_then_succeeded,repeated_prompts,compaction_count,user_wait_ms,user_wait_gaps,
 			input_tokens,output_tokens,cache_read_tokens,cost_usd,duration_ms)<0`},
 		// Legacy calls may outlive their source. The tracker now persists only session statistics.
 		{"invalid legacy tool call", `SELECT 1 FROM tool_calls t
@@ -1074,7 +1074,6 @@ memory_create_schema :: proc(db: ^sq.DB, prev_ver: string) -> string {
 			interrupts INTEGER NOT NULL DEFAULT 0,
 			failed_then_succeeded INTEGER NOT NULL DEFAULT 0,
 			repeated_prompts INTEGER NOT NULL DEFAULT 0,
-			papercut_count INTEGER NOT NULL DEFAULT 0,
 			ended_in_error INTEGER NOT NULL DEFAULT 0,
 			end_error_sig TEXT NOT NULL DEFAULT '',
 			compaction_count INTEGER NOT NULL DEFAULT 0,
@@ -2152,7 +2151,7 @@ memory_prepare_write_stmts :: proc(db: ^sq.DB) -> (s: Memory_Write_Stmts, err: s
 	s.ins_curated_fts, errs[10] = sq.prepare_any(db, "INSERT INTO curated_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_transcript_fts, errs[11] = sq.prepare_any(db, "INSERT INTO transcript_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
 	s.ins_tool_fts, errs[12] = sq.prepare_any(db, "INSERT INTO tool_fts(rowid, title, body) VALUES (?1, ?2, ?3)")
-	s.ins_stats, errs[13] = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, papercut_count, ended_in_error, end_error_sig, compaction_count, user_wait_ms, user_wait_gaps, agent_role, input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)")
+	s.ins_stats, errs[13] = sq.prepare_any(db, "INSERT OR REPLACE INTO session_stats(source_path, session_id, parent_session_id, is_subagent, harness, account_id, project_root, model, title, date_ts, turn_count, tool_calls, max_err_streak, max_identical_call_streak, interrupts, failed_then_succeeded, repeated_prompts, ended_in_error, end_error_sig, compaction_count, user_wait_ms, user_wait_gaps, agent_role, input_tokens, output_tokens, cache_read_tokens, cost_usd, duration_ms, outcome) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)")
 	// Discovery skips empty files, so size alone forces a retry and preserves the session's fallback date.
 	s.invalidate_src, errs[14] = sq.prepare_any(db, "UPDATE sources SET size = 0 WHERE path = ?1")
 	for e in errs {
@@ -2369,19 +2368,18 @@ memory_index_one :: proc(
 		sq.bind_int64(stmts.ins_stats, 15, i64(stats_row.interrupts))
 		sq.bind_int64(stmts.ins_stats, 16, i64(stats_row.failed_then_succeeded))
 		sq.bind_int64(stmts.ins_stats, 17, i64(stats_row.repeated_prompts))
-		sq.bind_int64(stmts.ins_stats, 18, i64(stats_row.papercut_count))
-		sq.bind_int64(stmts.ins_stats, 19, stats_row.ended_in_error ? 1 : 0)
-		sq.bind_text(stmts.ins_stats, 20, stats_row.end_error_sig)
-		sq.bind_int64(stmts.ins_stats, 21, i64(stats_row.compaction_count))
-		sq.bind_int64(stmts.ins_stats, 22, stats_row.user_wait_ms)
-		sq.bind_int64(stmts.ins_stats, 23, i64(stats_row.user_wait_gaps))
-		sq.bind_text(stmts.ins_stats, 24, src.is_subagent ? stats_row.agent_role : "")
-		sq.bind_int64(stmts.ins_stats, 25, stats_row.input_tokens)
-		sq.bind_int64(stmts.ins_stats, 26, stats_row.output_tokens)
-		sq.bind_int64(stmts.ins_stats, 27, stats_row.cache_read_tokens)
-		sq.bind_double(stmts.ins_stats, 28, stats_row.cost_usd)
-		sq.bind_int64(stmts.ins_stats, 29, stats_row.duration_ms)
-		sq.bind_text(stmts.ins_stats, 30, stats_row.outcome)
+		sq.bind_int64(stmts.ins_stats, 18, stats_row.ended_in_error ? 1 : 0)
+		sq.bind_text(stmts.ins_stats, 19, stats_row.end_error_sig)
+		sq.bind_int64(stmts.ins_stats, 20, i64(stats_row.compaction_count))
+		sq.bind_int64(stmts.ins_stats, 21, stats_row.user_wait_ms)
+		sq.bind_int64(stmts.ins_stats, 22, i64(stats_row.user_wait_gaps))
+		sq.bind_text(stmts.ins_stats, 23, src.is_subagent ? stats_row.agent_role : "")
+		sq.bind_int64(stmts.ins_stats, 24, stats_row.input_tokens)
+		sq.bind_int64(stmts.ins_stats, 25, stats_row.output_tokens)
+		sq.bind_int64(stmts.ins_stats, 26, stats_row.cache_read_tokens)
+		sq.bind_double(stmts.ins_stats, 27, stats_row.cost_usd)
+		sq.bind_int64(stmts.ins_stats, 28, stats_row.duration_ms)
+		sq.bind_text(stmts.ins_stats, 29, stats_row.outcome)
 		sq.step(stmts.ins_stats)
 	}
 

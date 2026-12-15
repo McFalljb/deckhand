@@ -56,7 +56,7 @@ AM_COLS := [?]Am_Col {
 	{name = "lhub", caller = {kind = .UI}, link_hub = true}, // the user at another machine, by the link alone
 }
 
-// The callers a memory or atlas query's scope reads (memory_caller_may_scoped_query).
+// The callers a memory query's scope reads (memory_caller_may_scoped_query).
 @(private = "file")
 AM_SCOPE_COLS := [?]Am_Col {
 	{name = "panel", caller = {kind = .Panel, tab_id = 101}},
@@ -107,12 +107,6 @@ AM_VARIANTS := [?]Am_Variant {
 	{"memory_describe", "all_accounts", "true"},
 	{"memory_describe", "account", "other"},
 	{"memory_describe", "project_id", "2"},
-	{"atlas_problems", "all_accounts", "true"},
-	{"atlas_problems", "account", "other"},
-	{"atlas_problems", "project_id", "2"},
-	{"atlas_problem_occurrences", "all_accounts", "true"},
-	{"atlas_problem_occurrences", "account", "other"},
-	{"atlas_problem_occurrences", "project_id", "2"},
 }
 
 // Sets the top-level field of cmd's variant by its name, from text; false if it has none.
@@ -199,13 +193,8 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	for name in WEB_REFUSED do if name == command_type(cmd) do refused(t, row, cells, "denied to browsers", "web")
 	// Keep these owner gates even if a spec and its golden change together.
 	switch row {
-	case "policy_set", "policy_suggest", "atlas_fix_session_open", "atlas_health_retry", "skill_purge", "adoption_purge", "subagent_profile_purge":
+	case "skill_purge", "adoption_purge", "subagent_profile_purge":
 		testing.expectf(t, who == .User_Here, "%s requires the local user", row)
-	case "policy_list", "policy_check", "loop_findings_list", "loop_finding_get", "loop_finding_decide", "loop_finding_fix", "loop_finding_merge_preview", "loop_finding_merge_confirm":
-		testing.expectf(t, who == .User, "%s requires the user", row)
-		if row == "loop_finding_fix" || row == "loop_finding_merge_preview" || row == "loop_finding_merge_confirm" {
-			refused(t, row, cells, "owner on Mac or paired phone only (never remote hub or internal)", "hub", "lhub", "int")
-		}
 	}
 	// D16 agent access: the user's here, never another machine's, never an agent's (delegation.odin)
 	if strings.has_prefix(row, "grant_") {
@@ -314,35 +303,6 @@ pi_reports_listed_as_allowed :: proc(t: ^testing.T) {
 		testing.expectf(t, !by_link, "%s: listed for a hub by the link", type)
 		testing.expectf(t, !hello_method({kind = .UI, hub = true}, spec), "%s: in a hub's hello", type)
 		testing.expectf(t, !strings.contains(web, fmt.tprintf(`"%s"`, type)), "%s: in a browser's hello: %s", type, web)
-	}
-}
-
-@(test)
-findings_owner_gate :: proc(t: ^testing.T) {
-	authority_probing = true
-	defer authority_probing = false
-	for cmd in ([]Command{Loop_Findings_List{}, Loop_Finding_Get{}, Loop_Finding_Decide{}, Loop_Finding_Fix{}, Loop_Finding_Merge_Preview{}, Loop_Finding_Merge_Confirm{}}) {
-		for c in ([]Caller{{kind = .UI}, {kind = .UI, web = true}}) {
-			testing.expect_value(t, run_command(cmd, c).data, AUTHORITY_PROBED)
-		}
-		job := Caller{kind = .Control, job_run = 45}
-		testing.expect(t, !caller_may(job, cmd), "a job is refused independently of run lifetime")
-		testing.expect(t, !run_command(cmd, job).ok)
-	}
-	for cmd in ([]Command{Loop_Finding_Fix{}, Loop_Finding_Merge_Preview{}, Loop_Finding_Merge_Confirm{}}) {
-		for c in ([]Caller{
-			{kind = .UI, hub = true},
-			{kind = .Mod, mod_id = "sample", mod_caps = MOD_CAPS_ALL},
-			{kind = .Panel, tab_id = 101},
-			{kind = .Control},
-			{kind = .Control, job_run = 45},
-			{kind = .Script},
-			{kind = .Internal},
-			{kind = .None},
-		}) {
-			testing.expectf(t, !caller_may(c, cmd), "%s allowed %v", command_type(cmd), c)
-			testing.expectf(t, !run_command(cmd, c).ok, "%s ran for %v", command_type(cmd), c)
-		}
 	}
 }
 

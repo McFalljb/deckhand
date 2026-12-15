@@ -415,7 +415,6 @@ copilot_memory_skill_invoked_attribution_dedup :: proc(t: ^testing.T) {
 	state = {}
 	state.settings.home_dir = notes
 	state.settings.atlas_learns = true
-	state.settings.learning_paused = false
 	state.settings.dial_atlas_skills = .Balanced
 
 	skill_body := "1. Run `./build.sh test` and verify exit 0.\n2. Run `git status` and check clean tree.\n\n## Error Recovery\n- Build failure: inspect compiler output and fix errors.\n"

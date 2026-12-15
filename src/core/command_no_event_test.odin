@@ -35,22 +35,3 @@ command_never_broadcast_rows_send_no_event :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, promised >= 48, "the table's never-broadcast rows were found")
 }
-
-// The two read-only Atlas commands that carry Case text, run for real: no Command_Event.
-@(test)
-atlas_case_text_commands_send_no_event :: proc(t: ^testing.T) {
-	@(static) got_cmd_ev: int
-	got_cmd_ev = 0
-	old := window.test_event
-	defer window.test_event = old
-	window.test_event = proc(ev: Event) {
-		if _, is_cmd := ev.(Command_Event); is_cmd do got_cmd_ev += 1
-	}
-	// Refused before any read (no case_id) or not, the result is the caller's.
-	_ = run_command(Atlas_Fix_Session_Preview{}, Caller{kind = .UI})
-	_ = run_command(Atlas_Case_Issue_Draft{}, Caller{kind = .UI})
-	testing.expect_value(t, got_cmd_ev, 0)
-	// The hook does see an ordinary command's event, refused the same way (the check is not vacuous).
-	_ = run_command(Atlas_Case_Resolve{}, Caller{kind = .UI})
-	testing.expect_value(t, got_cmd_ev, 1)
-}

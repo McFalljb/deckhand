@@ -94,13 +94,13 @@ State_Section :: struct {
 STATE_SECTIONS := [?]State_Section {
 	{"projects", {"projects", "selected_project"}},
 	{"sessions", {"sessions", "chats", "open_sessions", "current_session", "shown_before", "home"}},
-	{"view", {"sidebar", "files", "focus_widget", "layout", "home_open", "atlas_pending", "memory_indexing", "memory_sync_gen", "review_provider_error", "auth_paused_model", "system_light", "home_dir_prev"}},
+	{"view", {"sidebar", "files", "focus_widget", "layout", "home_open", "atlas_pending", "memory_indexing", "memory_sync_gen", "system_light", "home_dir_prev"}},
 	{"settings", {"settings"}},
 	{"jobs", {"jobs", "jobs_unread", "jobs_notified", "jobs_limit_reached", "machine_jobs"}},
 	{"confirmations", {"pending_confirmations", "comments_ask", "holder_ask"}},
 	{"notifications", {"notices", "agent"}},
 	{"reload", {"reload"}},
-	{"claude", {"claude_history", "claude_readonly_ids", "claude_disk", "claude_disk_chats"}},
+	{"claude", {"claude_history", "claude_disk", "claude_disk_chats"}},
 	{"live", {"live"}}, // a separate core's runtime the window shows (core_live.odin)
 	{"machines", {"machines"}}, // other machines over SSH and their links (machines.odin)
 	{"usage", {"usage", "usage_subagents"}}, // quota and usage per account + subagent breakdown (usage.odin)

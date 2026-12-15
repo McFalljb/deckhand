@@ -1252,8 +1252,6 @@ confirm_action_feedback :: proc(cmd: core.Command) -> (label, done: string) {
 		return "Delete job", ""
 	case core.Changes_Discard:
 		return "Discard changes", ""
-	case core.Atlas_Fix_Session_Open:
-		return "Open in a new isolated worktree", ""
 	case core.Quit:
 		return "Quit", ""
 	}

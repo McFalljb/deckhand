@@ -77,7 +77,6 @@ session_info                                 anyone        Y  Y   Y   Y   Y     
 set_home_dir                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_folder                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 setup_sheet                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-set_chats_readonly                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_claude_default_flags                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_harness_flags                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_pi_extension                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -314,7 +313,6 @@ claude_wait_tick                             internal      .  .   .   .   .     
 claude_held                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 claude_deliver                               internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 claude_restore_history                       internal      .  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-claude.readonly_ack                          claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
 claude_restart                               anyone        Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       .     .   .    Y      Y    run_process
 claude.todos                                 claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
 claude.task                                  claude        .  .   .   .   .      Y      Y   .    .     .      Y      .       .     .   .    .      .    .
@@ -377,24 +375,8 @@ ledger_undo                                  user          Y  Y   Y   .   .     
 set_safety_dial                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_atlas_learns                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 set_mods_enabled                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_learning_paused                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 set_mods_paused                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-papercut_report                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-papercut_list                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-review_digest                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-review_run                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-set_review_enabled                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_review_budget                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_review_model                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_investigator_model                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_atlas_auto_investigate                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 atlas_overview                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-curator_report                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-rule_list                                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-rule_propose                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-rule_approve                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-rule_prune                                   user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-rule_drift_lint                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 instructions_get                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 instructions_set                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 instructions_adopt                           own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
@@ -407,19 +389,11 @@ skill_adopt                                  own_session   Y  Y   .   Y   Y     
 skills_adopt_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skills_trust_all                             own_session   Y  Y   .   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 skill_remove                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-session_clusters                             query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 rejection_list                               user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 rejection_restore                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 proposal_list                                user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
 proposal_approve                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 proposal_dismiss                             user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-policy_list                                  user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-policy_active                                query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-policy_set                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-policy_trigger_record                        own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-policy_check                                 user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-policy_suggest                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-synthesis_run                                user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 mod_list                                     query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 mod_check                                    query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 mod_reload                                   user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -445,7 +419,6 @@ mod_style_set                                own_session   Y  Y   Y   Y   Y     
 mod_style_clear                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    display
 set_mod_allow_hide_rows                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 restart_session                              user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-agents_md_propose                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 skill_verify                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 pi_tab_open                                  own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
 pi_tab_status                                own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
@@ -453,16 +426,7 @@ pi_tab_send                                  own_session   Y  Y   Y   Y   Y     
 pi_tab_close                                 own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      .      .       Y     .   .    .      Y    .
 action_items.set                             bridge        .  .   .   .   .      .      .   .    Y     .      .      .       .     .   .    .      .    .
 action_item_answer                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-atlas_problems{project_id=1}                 query         Y  Y   Y   Y   Y      Y      Y   .    Y     .      Y      .       Y     .   .    .      Y    .
-atlas_problems{all_accounts=true}            query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
-atlas_problems{account=other}                query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      Y    .
-atlas_problems{project_id=2}                 query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      Y    .
 panel.action                                 user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-atlas_problem_occurrences{project_id=1}      query         Y  .   .   Y   .      Y      Y   .    Y     .      Y      .       Y     .   .    .      .    .
-atlas_problem_occurrences{all_accounts=true} query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
-atlas_problem_occurrences{account=other}     query         Y  .   .   Y   .      Y      Y   .    .     .      .      .       Y     .   .    .      .    .
-atlas_problem_occurrences{project_id=2}      query         Y  .   .   Y   .      Y      Y   .    .     Y      .      Y       Y     .   .    .      .    .
-atlas_investigate                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 subagent_profiles_get                        query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 subagent_profile_set                         user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 subagent_profile_create                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -470,16 +434,6 @@ subagent_profile_clone                       user_here     Y  .   .   .   .     
 subagent_profile_delete                      user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 subagent_adopt                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 subagents_adopt_all                          user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-set_atlas_model                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-atlas_cases_list                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-atlas_case_get                               own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
-atlas_case_mute                              user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-atlas_case_unmute                            user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-atlas_case_resolve                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-atlas_fix_session_preview                    user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-atlas_fix_session_open                       user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
-atlas_case_issue_draft                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-atlas_health_retry                           user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 skill_purge                                  user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 adoption_purge                               user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 subagent_profile_archive                     user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
@@ -488,12 +442,6 @@ projects_forget_missing                      user          Y  Y   Y   .   .     
 mod_exec                                     own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 mod_exec_status                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
 mod_exec_cancel                              own_session   Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    exec
-loop_findings_list                           user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-loop_finding_get                             user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-loop_finding_decide                          user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
-loop_finding_fix                             user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
-loop_finding_merge_preview                   user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
-loop_finding_merge_confirm                   user          Y  .   Y   .   .      .      .   .    .     .      .      .       .     .   .    .      .    .
 harness_capabilities                         query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    Y      Y    read_state
 catalog_list                                 query         Y  Y   Y   Y   Y      Y      Y   .    Y     Y      Y      Y       Y     .   .    .      Y    .
 catalog_set_activation                       user          Y  Y   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      Y    .
@@ -541,14 +489,6 @@ memory_describe{project_id=0}                query         Y     Y      .      .
 memory_describe{project_id=1}                query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
 memory_describe{project_id=2}                query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
 memory_describe{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
-atlas_problems{project_id=0}                 query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problems{project_id=1}                 query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problems{project_id=2}                 query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
-atlas_problems{account=other}                query         .     .      .      .      Y     Y      Y   .      Y       .      Y
-atlas_problem_occurrences{project_id=0}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problem_occurrences{project_id=1}      query         Y     .      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problem_occurrences{project_id=2}      query         .     Y      .      .      Y     Y      Y   .      Y       .      Y
-atlas_problem_occurrences{account=other}     query         .     .      .      .      Y     Y      Y   .      Y       .      Y
 
 # scope: memory_cross_project true
 # command                                    who           panel panel2 panel0 panelx atlas clhome ctl ctl101 ctlhome mod101 script
@@ -571,11 +511,3 @@ memory_describe{project_id=0}                query         Y     Y      .      .
 memory_describe{project_id=1}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
 memory_describe{project_id=2}                query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
 memory_describe{account=other}               query         .     .      .      .      Y     Y      Y   .      Y       .      Y
-atlas_problems{project_id=0}                 query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problems{project_id=1}                 query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problems{project_id=2}                 query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problems{account=other}                query         .     .      .      .      Y     Y      Y   .      Y       .      Y
-atlas_problem_occurrences{project_id=0}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problem_occurrences{project_id=1}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problem_occurrences{project_id=2}      query         Y     Y      .      .      Y     Y      Y   Y      Y       .      Y
-atlas_problem_occurrences{account=other}     query         .     .      .      .      Y     Y      Y   .      Y       .      Y

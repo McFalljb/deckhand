@@ -185,13 +185,11 @@ customization_instructions_and_memory_at_session_start :: proc(t: ^testing.T) {
 
 	ctl := Caller{kind = .Control}
 
-	for paused in ([]bool{false, true}) {
-		state.settings.atlas_learns, state.settings.learning_paused = paused, paused
-		off := cust_parse_data(t, run_command(Memory_Loaded{harness = "claude"}, ctl))
-		testing.expect(t, !cust_bool(off, "enabled") && cust_str(off, "context") == "" && cust_str(off, "user_md") == "")
-		testing.expect(t, strings.contains(cust_str(off, "instructions_context"), "Always use git worktrees."))
-	}
-	state.settings.atlas_learns, state.settings.learning_paused = true, false
+	state.settings.atlas_learns = false
+	off := cust_parse_data(t, run_command(Memory_Loaded{harness = "claude"}, ctl))
+	testing.expect(t, !cust_bool(off, "enabled") && cust_str(off, "context") == "" && cust_str(off, "user_md") == "")
+	testing.expect(t, strings.contains(cust_str(off, "instructions_context"), "Always use git worktrees."))
+	state.settings.atlas_learns = true
 	r_on := run_command(Memory_Loaded{harness = "claude"}, ctl)
 	d_on := cust_parse_data(t, r_on)
 	testing.expect_value(t, cust_bool(d_on, "enabled"), true)
@@ -481,7 +479,6 @@ customization_prune_allowed_on_over_cap_user_file :: proc(t: ^testing.T) {
 	defer ir_env_end(&env)
 
 	ui := Caller{kind = .UI}
-	agent := Caller{kind = .Control}
 
 	// Write a 170-line user AGENTS.md (> RULE_GLOBAL_LINE_CAP = 150).
 	sb := strings.builder_make(context.temp_allocator)
@@ -491,20 +488,7 @@ customization_prune_allowed_on_over_cap_user_file :: proc(t: ^testing.T) {
 	r_set := run_command(Instructions_Set{target = "global", text = strings.to_string(sb)}, ui)
 	testing.expect(t, r_set.ok, r_set.error)
 
-	// Retired Rule_Propose / Rule_Approve refuse cleanly without mutating the 170-line user file;
-	// editing via Instructions_Set removes the line directly (no 150-line cap on user files).
-	r_prop := run_command(Rule_Propose{
-		target_kind     = "global",
-		target_file     = "AGENTS.md",
-		add_lines       = {},
-		remove_lines    = {"- User line 050."},
-		evidence        = "stale rule",
-		target_friction = "unused",
-	}, agent)
-	testing.expect(t, !r_prop.ok && r_prop.error == RULES_RETIRED, r_prop.error)
-	r_app := run_command(Rule_Approve{proposal_id = "rule_retired"}, ui)
-	testing.expect(t, !r_app.ok && r_app.error == RULES_RETIRED, r_app.error)
-
+	// Editing via Instructions_Set removes the line directly (no 150-line cap on user files).
 	raw_before, _ := os.read_entire_file(fmt.tprintf("%s/instructions/AGENTS.md", env.notes), context.temp_allocator)
 	testing.expect_value(t, len(rule_split_lines(string(raw_before), context.temp_allocator)), 170)
 

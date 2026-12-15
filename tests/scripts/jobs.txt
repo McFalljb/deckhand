@@ -54,7 +54,7 @@ eventually
 assert_state layout.left_tab sessions
 clicknode modes/mode:jobs
 eventually
-# ---- no approvals: every note runs as written (job_approve is gone: jobs_test.odin)
+# ---- no approvals: every note runs as written
 clicknode scope/all
 eventually
 assert_node job:ok1/head/name Job ok1

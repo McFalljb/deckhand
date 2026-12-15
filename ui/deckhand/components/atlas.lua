@@ -151,7 +151,7 @@ end
 
 local function memory(p, st)
 	local m, web = p.memory, p.allowed.memory_curate == false
-	local enabled = m.atlas_learns == true and not m.learning_paused
+	local enabled = m.atlas_learns == true
 	local allowed = p.allowed
 	local page, err = reply(p, st, "memory_list")
 	local notes, seen = {}, {}

@@ -33,9 +33,6 @@ Proposal_Approve :: struct {
 	scope_projects:  string `cmd:"omit,red=bytes"`,
 	scope_harnesses: string `cmd:"omit"`,
 	scope_models:    string `cmd:"omit"`,
-	target:          string `cmd:"omit"`, // "", "recall", "loaded", "user", "memory"
-	base_hash:       string `cmd:"omit"`, // SHA-256 hash pin for additive skill patch approval
-	patch_review:    string `cmd:"omit,log=bytes,full"`, // retired; kept on the wire
 }
 
 Proposal_Dismiss :: struct {
@@ -868,14 +865,6 @@ proposal_approve_apply :: proc(c: Proposal_Approve, caller: Caller) -> (Result, 
 	if e2 != "" do return fail(e2), false
 	eff_models, e3 := proposal_resolve_override_axis("scope_models", c.scope_models, p.scope_models)
 	if e3 != "" do return fail(e3), false
-
-	// Validate optional target override (grow-only wire tolerance).
-	req_target := strings.to_lower(strings.trim_space(c.target), context.temp_allocator)
-	switch req_target {
-	case "", "recall", "loaded", "user", "memory":
-	case:
-		return fail("target must be recall, loaded, user, or memory"), false
-	}
 
 	// Validate final combined scope (fail closed).
 	if _, serr := scope_parse_csv_fields(eff_projects, eff_harnesses, eff_models, context.temp_allocator); serr != "" {

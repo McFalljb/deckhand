@@ -369,10 +369,7 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	state.settings.atlas_learns = false
 	testing.expect(t, !run_command(Skill_Write{op = "update", name = "deploy-check", expected_version = 2, body = SK_GOOD_BODY}, agent).ok)
 	state.settings.atlas_learns = true
-	state.settings.learning_paused = true
-	testing.expect(t, !run_command(Skill_Write{op = "update", name = "deploy-check", expected_version = 2, body = SK_GOOD_BODY}, agent).ok)
-	state.settings.learning_paused = false
-	refusal_hits += 3
+	refusal_hits += 2
 
 	// User-created locked skill protected in both Balanced and Free.
 	d_user := sk_parse_data(t, run_command(Skill_Write{
@@ -442,13 +439,10 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 		testing.expect(t, !run_command(bu, agent).ok, "bad usage rejected")
 		refusal_hits += 1
 	}
-	state.settings.learning_paused = true
-	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "agent", harness = "pi"}, agent).ok)
-	state.settings.learning_paused = false
 	state.settings.atlas_learns = false
 	testing.expect(t, !run_command(Skill_Record_Use{name = "db-migrate-check", trigger = "agent", harness = "pi"}, agent).ok)
 	state.settings.atlas_learns = true
-	refusal_hits += 2
+	refusal_hits += 1
 
 	grad_hits, withdraw_hits := 0, 0
 	for i in 1 ..= 3 {
@@ -519,7 +513,7 @@ skill_write_lifecycle_authority_and_graduation_trace :: proc(t: ^testing.T) {
 	sk_check_snapshot(t)
 
 	// Sometimes witnesses
-	testing.expect(t, refusal_hits == 20 && grad_hits == 2 && withdraw_hits == 1, "lifecycle refusal, graduation, and withdrawal branches reached")
+	testing.expect(t, refusal_hits == 18 && grad_hits == 2 && withdraw_hits == 1, "lifecycle refusal, graduation, and withdrawal branches reached")
 }
 
 @(test)

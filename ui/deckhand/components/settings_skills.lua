@@ -107,7 +107,7 @@ return ui.component{
 			end
 		end
 		return {rows = (v.settings or {}).skills or {}, local_user = manage, can_adopt = can_adopt, projects = projects, focused = workspaces.selected,
-			strict = safety.atlas_learns and not safety.learning_paused and safety.dial_atlas_skills == "strict",
+			strict = safety.atlas_learns and safety.dial_atlas_skills == "strict",
 			agent_write = ((v.status or {}).allowed or {}).skill_write, host = (v.status or {}).host_name or "Deckhand host", result = result, edit = edit, project = local_user and (v.settings or {}).subagent_project or nil,
 			backups = ((v.atlas or {}).log or {}).adoptions or {}}
 	end,

@@ -614,7 +614,8 @@ holder_replay_and_workspace_persistence :: proc(t: ^testing.T) {
 	testing.expect_value(t, core.workspace_restore(text), "")
 	if !testing.expect(t, len(state.open_sessions) == 1 && len(state.open_sessions[0].tabs) == 4) do return
 	s := &state.open_sessions[0]
-	testing.expect(t, s.tabs[0].held == 7 && !s.tabs[0].kind.(core.Pi_Tab).readonly && s.tabs[1].held == 8 && s.tabs[2].held == 0 && s.tabs[3].held == 0)
+	testing.expect(t, s.tabs[0].held == 7 && s.tabs[1].held == 8 && s.tabs[2].held == 0 && s.tabs[3].held == 0)
+	testing.expect(t, !strings.contains(core.workspace_json(), `"readonly"`))
 	hits += {.Restored_Held_Ids}
 
 	x := core.new_term(s.tabs[1].id)

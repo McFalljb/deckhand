@@ -656,7 +656,7 @@ test("protocol: wire, status/blockers, tokens, challenge hello, Attacher state m
 	for (const type of [
 		"send_text", "close_tab", "browser_agent_stop", "browser_back", "pi.prompt", "comments_clear", "", "BROWSER_READ",
 		"browser_upload_answer", "browser_agent_take_over", "browser_eval", "browser_drag", "app_inspect", "claude_prompt", "pi_prompt",
-		"adoption_list", "adoption_restore", "skill_verify", "agents_md_propose", "pi_tab_open", "pi_tab_status", "pi_tab_send", "pi_tab_close", "review_digest", "papercut_list",
+		"adoption_list", "adoption_restore", "skill_verify", "pi_tab_open", "pi_tab_status", "pi_tab_send", "pi_tab_close",
 	]) assert.match(proto.browserRefusal({ type, tab_id: 3 }) ?? "", /forwards only allowlisted Deckhand pi-extension commands/, type);
 	assert.match(proto.browserRefusal(undefined) ?? "", /forwards only allowlisted Deckhand pi-extension commands/);
 

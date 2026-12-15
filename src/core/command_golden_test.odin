@@ -330,7 +330,7 @@ CG_VALUES := [?]string{`"x"`, `-1`, `1.5`, `true`, `null`, `5000000000`, `219902
 
 // Names the parser knows that are not in COMMAND_SPECS (old names, removed commands).
 @(private = "file")
-CG_EXTRA_NAMES := [?]string{"set_chats_dir", "set_notes_dir", "job_approve", "no_such_command", ""}
+CG_EXTRA_NAMES := [?]string{"set_chats_dir", "set_notes_dir", "no_such_command", ""}
 
 @(test)
 command_golden :: proc(t: ^testing.T) {

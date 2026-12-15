@@ -2,7 +2,7 @@ package core
 
 // A Claude tab's harness (claude.odin: Harness, .Claude or .Codex) where it meets a wire: the
 // state stream carries it as the codex bool it replaced (state_wire.odin: STATE_WIRE_CODEX_BOOLS),
-// byte for byte what the bool wrote, for mirrors on other versions; the command wire's harness
+// including for mirrors on other versions; the command wire's harness
 // (json_read.odin) and every place a left-out harness used to mean Claude Code read as .Claude,
 // never .Pi (Harness's zero value).
 
@@ -10,18 +10,18 @@ import "core:encoding/json"
 import "core:strings"
 import "core:testing"
 
-// What the state stream wrote for these values while the field was `codex: bool` (a6efb36).
+// The state stream keeps the old codex bool, without the removed read-only chat fields.
 @(private = "file")
-OLD_CLAUDE_TAB :: `{"session_id":"s1","args":[],"readonly":false,"guard_stopped":false,"turn":"unknown","held":[],"model":"","ended":"none","account":"/a","resume_path":"","codex":false}`
+OLD_CLAUDE_TAB :: `{"session_id":"s1","args":[],"turn":"unknown","held":[],"model":"","ended":"none","account":"/a","resume_path":"","codex":false}`
 @(private = "file")
-OLD_CODEX_TAB :: `{"session_id":"s1","args":[],"readonly":false,"guard_stopped":false,"turn":"unknown","held":[],"model":"","ended":"none","account":"/a","resume_path":"","codex":true}`
+OLD_CODEX_TAB :: `{"session_id":"s1","args":[],"turn":"unknown","held":[],"model":"","ended":"none","account":"/a","resume_path":"","codex":true}`
 // Claude_Tab's fields added after the bool, as the stream writes their zero values.
 @(private = "file")
 CLAUDE_TAB_GROWN :: `,"permission_mode":""` // claude_mode.odin
 @(private = "file")
-OLD_CLAUDE_RECORD :: `{"id":"r1","cwd":"","project":"/p","title":"","used":3,"args":[],"named":false,"transcript":"","model":"","readonly":false,"account":"","codex":false}`
+OLD_CLAUDE_RECORD :: `{"id":"r1","cwd":"","project":"/p","title":"","used":3,"args":[],"named":false,"transcript":"","model":"","account":"","codex":false}`
 @(private = "file")
-OLD_CODEX_RECORD :: `{"id":"r1","cwd":"","project":"/p","title":"","used":3,"args":[],"named":false,"transcript":"","model":"","readonly":false,"account":"","codex":true}`
+OLD_CODEX_RECORD :: `{"id":"r1","cwd":"","project":"/p","title":"","used":3,"args":[],"named":false,"transcript":"","model":"","account":"","codex":true}`
 
 
 @(test)
@@ -34,7 +34,7 @@ harness_state_wire_codex_bool :: proc(t: ^testing.T) {
 		ct := Claude_Tab{session_id = "s1", account = "/a", harness = h}
 		strings.builder_reset(&b)
 		wire_write(&b, &ct, type_info_of(Claude_Tab))
-		// the bool's bytes, then the fields grown since (grow-only: appended, never in between)
+		// the bool's bytes, then the fields added since
 		grown := strings.concatenate({want_tab[:len(want_tab) - 1], CLAUDE_TAB_GROWN, "}"}, context.temp_allocator)
 		testing.expect_value(t, strings.to_string(b), grown)
 		// inside a tab's kind too (the tabs:<id> section's form)

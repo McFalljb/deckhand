@@ -212,7 +212,7 @@ sample_state :: proc() -> State {
 	argv := make([]string, 2)
 	argv[0], argv[1] = "/usr/bin/engine", "--tab"
 	app := Tab{id = 15, kind = App_Tab{argv = argv, cwd = "/Users/x/proj", app_status = .Stalled, exit_code = -1}, title = "engine", pane = 20}
-	cl := Claude_Tab{session_id = "cl-1", readonly = true, turn = .Waiting, model = "opus", ended = .Question, account = "/a", harness = .Claude}
+	cl := Claude_Tab{session_id = "cl-1", turn = .Waiting, model = "opus", ended = .Question, account = "/a", harness = .Claude}
 	append(&cl.held, Claude_Held{id = 3, text = "later", who = "Atlas"})
 	claude := Tab{id = 16, kind = cl, title = "Claude", pane = 20}
 	append(&os.tabs, pi, sh, ed, br, app, claude)
@@ -225,7 +225,7 @@ sample_state :: proc() -> State {
 	os.attach.sending = 5
 	append(&s.open_sessions, os)
 	home := Open_Session{id = 40, pi_session_id = "home", home = true, root = 0, focused_pane = 41}
-	append(&home.tabs, Tab{id = 42, kind = Pi_Tab{readonly = true}, title = "Atlas", pane = 41})
+	append(&home.tabs, Tab{id = 42, kind = Pi_Tab{}, title = "Atlas", pane = 41})
 	append(&home.panes, Pane{id = 41, active = 42})
 	append(&home.nodes, Layout_Node{id = 41, leaf = true, pane = 41, parent = -1})
 	append(&s.open_sessions, home)
@@ -654,7 +654,7 @@ state_wire_golden_full :: proc(t: ^testing.T) {
 	s := sample_state()
 	now := state_full_json(&s)
 	_ = os.make_directory_all(fmt.tprintf("%s/build", root))
-	_ = os.write_entire_file(fmt.tprintf("%s/build/state-full-v1.json", root), transmute([]u8)now) // a new fixture, at a protocol bump only
+	_ = os.write_entire_file(fmt.tprintf("%s/build/state-full-v1.json", root), transmute([]u8)now) // refresh only with a deliberate state baseline change
 	golden, err := os.read_entire_file(fmt.tprintf("%s/%s", root, STATE_GOLDEN), context.temp_allocator)
 	if !testing.expectf(t, err == nil, "%s: %v", STATE_GOLDEN, err) do return
 	text := strings.trim_space(string(golden))

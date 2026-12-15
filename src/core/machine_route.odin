@@ -279,8 +279,6 @@ machine_route :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resu
 		}
 	case Select_Project, Copy_Selection:
 		return {}, false // this Mac's view; the window's own copy's selection
-	case Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open:
-		return {}, false // local-only Fix Session commands never forward over SSH
 	case Terminal_Link:
 		// the user's click at this window opens here (tabhost_route.odin: the default browser, never
 		// a browser tab): never sent there, and nobody else's (a hub's, Atlas's) opens anything here

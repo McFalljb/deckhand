@@ -83,17 +83,14 @@ lt_home :: proc(t: ^testing.T, tag: string, set_home := false, reset_state := fa
 		state = State{}
 		core_detach_window()
 	} else {
-		prev_paused := new_clone(state.settings.learning_paused, runtime.heap_allocator())
-		testing.cleanup(t, proc(p: rawptr) {
+		testing.cleanup(t, proc(_: rawptr) {
 			if a := state.notices.items.allocator; a.procedure != nil {
 				context.allocator = a
 				for &n in state.notices.items do notice_free(&n)
 				delete(state.notices.items)
 				state.notices.items = nil
 			}
-			state.settings.learning_paused = (^bool)(p)^
-			free(p, runtime.heap_allocator())
-		}, prev_paused)
+		}, nil)
 	}
 	testing.cleanup(t, proc(_: rawptr) {
 		context.allocator = runtime.heap_allocator()
@@ -645,7 +642,7 @@ safety_dials_caller_security_and_persistence :: proc(t: ^testing.T) {
 	old_ws := `{"v":1,"projects":[],"open_sessions":[],"layout":{"left_width":300,"right_width":320,"left_open":true,"right_open":true,"panels":[],"collapsed":[]},"sidebar":{},"settings":{"confirm":{},"confirm_close":{}}}`
 	testing.expect_value(t, workspace_restore(old_ws), "")
 	testing.expect(t, state.settings.dial_mods == .Balanced && state.settings.dial_atlas_memory == .Balanced && state.settings.dial_atlas_skills == .Balanced)
-	testing.expect(t, !state.settings.atlas_learns && !state.settings.mods_enabled && !state.settings.learning_paused && !state.settings.mods_paused)
+	testing.expect(t, !state.settings.atlas_learns && !state.settings.mods_enabled && !state.settings.mods_paused)
 	saved_default := workspace_json()
 	testing.expect(t, !strings.contains(saved_default, "dial_mods") && !strings.contains(saved_default, "atlas_learns"))
 

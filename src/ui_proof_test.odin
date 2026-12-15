@@ -2604,9 +2604,8 @@ return ui.component{id = "user.badge", select = function(v) return {leaked = v.w
 		testing.expectf(t, strings.contains(b.host.views["window"].json, field), "queued reply: %s", field)
 	}
 	testing.expect(t, !strings.contains(b.host.views["agents"].json, "Later"), "no private answer in shared selectors")
-	for id, i in ([]string{"atlas_fix_session_preview", "atlas_case_issue_draft", "web_pair"}) {
-		args := i == 2 ? `{}` : `{"case_id":"case_a"}`
-		ran, err := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = id, args = args})
+	for id, i in ([]string{"atlas_overview", "proposal_list", "web_pair"}) {
+		ran, err := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = id, args = `{}`})
 		testing.expectf(t, ran, "%s: %s", id, err)
 		ui_bridge_sync_views(&b, &s)
 		tree := ui_bridge_tree(&b)
@@ -2623,7 +2622,7 @@ return ui.component{id = "user.badge", select = function(v) return {leaked = v.w
 	prev := ui_bridge_live
 	ui_bridge_live = &b
 	defer ui_bridge_live = prev
-	b.query_request, b.query_type, b.query_sock = 13, "loop_finding_merge_preview", rawptr(client.sock)
+	b.query_request, b.query_type, b.query_sock = 13, "skill_verify", rawptr(client.sock)
 	for request in ([]u64{11, 13}) {
 		ui_bridge_finished(core.Finished_Event{request_id = request, private = true, result = {ok = true, data = `{"ready":true}`}})
 		ui_bridge_sync_views(&b, &s)

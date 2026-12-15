@@ -876,7 +876,7 @@ return ui.component{
 			menus = {{title = "Keyboard shortcuts", items = keys}}
 		end
 		return {start = start, target = target, direct = status.focus_target ~= nil, host = status.host_name or "Deckhand host", allowed = status.allowed or {},
-			memory = (s.safety or {}).atlas_learns and not s.safety.learning_paused, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
+			memory = (s.safety or {}).atlas_learns, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			check = w.last_result and w.last_result.command == "mod_check" and w.last_result,
 			adopting = w.last_result and (w.last_result.data or {}).dry_run and ({skill_adopt = "skills", skills_adopt_all = "skills", instructions_adopt = "instructions"})[w.last_result.command],

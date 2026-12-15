@@ -340,6 +340,8 @@ tree is refused unless that node's action is unchanged.
     `evidence` and lists of `instructions` and `skills` with `name`, `source` and instruction `delivery`.
     Skills describe configuration, not load status: a workspace digest cannot confirm an individual tab.
     Missing is unknown, not zero. No historical launch defaults are inferred.
+  - `atlas.status` gives the current `model` and `pending_proposals` count.
+    `atlas.memory.atlas_learns` is the Agent memory switch; only the Mac can change it.
   - `status.allowed` exposes command permissions for `mod_check`, `restart_without_mods`,
     `set_atlas_learns`, `set_prompt_recall`, `set_memory_cross_project` and `panel.action` in every scope.
     `status.allowed["panel.action"]` enables Inspector row buttons and prompt fields for the

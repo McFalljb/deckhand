@@ -3181,8 +3181,8 @@ and recent sessions), recall and skill usage tracking. **Only-when-relevant note
 needs to be on for prompt-time recall. Both that control and **Prompt recall** in Atlas are disabled until **Agent memory** is on. Turning Agent memory off leaves manual memory
 editing, search, managed instructions and the active skill catalog available.
 
-Upgrading keeps your previous choice, including a pause. An older paired phone can still
-turn Agent memory off, but only the Mac can turn it back on.
+If Agent memory was paused in an older version, it stays off after upgrading. Only the Mac
+can turn Agent memory on or off.
 
 **Atlas's model…** (see [Its model](#its-model)), Atlas's prompt file `ATLAS.md` and
 `HEARTBEAT.md` when there is one, **Show jobs** (the Jobs tab), and every job note in the jobs

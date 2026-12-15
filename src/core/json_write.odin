@@ -1153,7 +1153,6 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 	strings.write_byte(b, ']')
 	kv_u64(&w, "current_session", s.current_session)
 	kv_u64(&w, "shown_before", s.shown_before)
-	if s.auth_paused_model != "" do kv_str(&w, "auth_paused_model", s.auth_paused_model)
 	fmt.sbprintf(b, `,"pi_installed":%v`, pi_installed()) // pi found (harness.odin): stat, else the login shell's answer
 	fmt.sbprintf(b, `,"claude_installed":%v`, claude_installed()) // Claude Code found (claude.odin): new_claude_session would start
 	fmt.sbprintf(b, `,"codex_installed":%v`, codex_installed()) // Codex found (codex.odin): new_claude_session harness codex would start
@@ -1341,9 +1340,6 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		for e in pi_integration_optional() do kv_bool(&pe, e.name, e.on)
 		obj_end(&pe)
 		kv_str(&st, "agent_model", s.settings.agent_model)
-		kv_str(&st, "atlas_model", s.settings.atlas_model)
-		kv_str(&st, "review_model", s.settings.review_model)
-		kv_str(&st, "investigator_model", s.settings.investigator_model)
 		kv_str(&st, "agent_name", s.settings.agent_name)
 		kv_bool(&st, "notify", !s.settings.notify_off)
 		kv_bool(&st, "tidy_projects", !s.settings.tidy_off)
@@ -1399,10 +1395,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_str(&st, "dial_atlas_skills", SAFETY_DIAL_NAMES[s.settings.dial_atlas_skills])
 		kv_bool(&st, "atlas_learns", s.settings.atlas_learns)
 		kv_bool(&st, "mods_enabled", s.settings.mods_enabled)
-		kv_bool(&st, "learning_paused", s.settings.learning_paused)
 		kv_bool(&st, "mods_paused", s.settings.mods_paused)
-		kv_bool(&st, "review_enabled", false)
-		kv_u64(&st, "review_daily_token_budget", 0)
 		kv_bool(&st, "prompt_recall_enabled", s.settings.prompt_recall_enabled)
 		kv_bool(&st, "memory_cross_project", s.settings.memory_cross_project)
 		kv_u64(&st, "memory_fts_retention_days", u64(memory_fts_retention_days()))

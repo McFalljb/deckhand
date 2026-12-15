@@ -110,25 +110,8 @@ atlas_wire_struct_check :: proc(id: typeid) -> bool {
 // Pure read-only structural invariant over a decoded Atlas_Wire_Overview payload.
 @(private = "package")
 atlas_wire_overview_check :: proc(ov: Atlas_Wire_Overview) -> bool {
-	if ov.pending_mods < 0 || ov.pending_rules < 0 || ov.pending_proposals < 0 || ov.draft_skills < 0 do return false
-	if ov.total_pending != ov.pending_mods + ov.pending_rules + ov.pending_proposals do return false
-	if ov.review_budget.used_24h < 0 || ov.review_budget.daily_limit < 0 || ov.review_budget.sessions_24h < 0 do return false
-	if ov.review_budget.remaining != max(0, ov.review_budget.daily_limit - ov.review_budget.used_24h) do return false
-	if ov.synthesis_last_ts != 0 || ov.synthesis_eligible_clusters != 0 || ov.synthesis_active do return false
-	switch ov.harness_health.kind {
-	case "ok", "auth", "failures", "provider":
-	case:
-		return false
-	}
-	if ov.receipts.verified_count != len(ov.receipts.items) do return false
-	for r in ov.receipts.items {
-		if r.case_id == "" || r.post_uses < 5 || r.verified_ts <= 0 || r.post_hits < 0 || r.baseline_hits < 0 || r.baseline_uses < 0 {
-			return false
-		}
-	}
-	for v in ov.verifying {
-		if v.case_id == "" || v.applied_ts <= 0 || v.days_left < 0 do return false
-	}
+	if ov.pending_mods < 0 || ov.pending_proposals < 0 || ov.draft_skills < 0 do return false
+	if ov.total_pending != ov.pending_mods + ov.pending_proposals do return false
 	return true
 }
 
@@ -146,81 +129,12 @@ atlas_wire_proposal_list_check :: proc(pl: Atlas_Wire_Proposal_List) -> bool {
 
 Atlas_Wire_Overview :: struct {
 	pending_mods:                int                       `json:"pending_mods"`,
-	pending_rules:               int                       `json:"pending_rules"`,
 	pending_proposals:           int                       `json:"pending_proposals"`,
 	draft_skills:                int                       `json:"draft_skills"`,
 	total_pending:               int                       `json:"total_pending"`,
-	review_budget:               Atlas_Wire_Review_Budget  `json:"review_budget"`,
-	review_circuit:              Atlas_Wire_Review_Circuit `json:"review_circuit"`,
 	mod_circuit:                 Atlas_Wire_Mod_Circuit    `json:"mod_circuit"`,
 	memory:                      Atlas_Wire_Memory_Index   `json:"memory"`,
-	synthesis_last_ts:           i64                       `json:"synthesis_last_ts"`,           // retired: always 0
-	synthesis_eligible_clusters: int                       `json:"synthesis_eligible_clusters"`, // retired: always 0
-	synthesis_active:            bool                      `json:"synthesis_active"`,            // retired: always false
-	review_provider_error:       string                    `json:"review_provider_error,omitempty"`,
-	auth_paused_model:           string                    `json:"auth_paused_model,omitempty"`, // only while an auth pause is on
-	harness_health:              Atlas_Wire_Harness_Health `json:"harness_health"`,
-	receipts:                    Atlas_Wire_Receipts       `json:"receipts"`,
-	verifying:                   []Atlas_Wire_Verifying    `json:"verifying"`,                   // soonest deadline first
 	paths:                       Atlas_Wire_Overview_Paths `json:"paths"`,
-}
-
-// Harness Health: the background model's pause, for the pinned banner.
-Atlas_Wire_Harness_Health :: struct {
-	paused:               bool   `json:"paused"`,
-	model:                string `json:"model"`,
-	auth_paused_model:    string `json:"auth_paused_model"`,
-	kind:                 string `json:"kind"`,                 // "ok" | "auth" | "failures" | "provider"
-	reason:               string `json:"reason"`,
-	consecutive_failures: int    `json:"consecutive_failures"`,
-	since_ts:             i64    `json:"since_ts"`,             // 0 when not paused
-}
-
-// Verified fixes in the last window_days: only measured wins (post_uses >= 5).
-Atlas_Wire_Receipts :: struct {
-	window_days:    int                  `json:"window_days"`,
-	verified_count: int                  `json:"verified_count"`,
-	items:          []Atlas_Wire_Receipt `json:"items"`,          // newest first
-}
-
-Atlas_Wire_Receipt :: struct {
-	case_id:       string `json:"case_id"`,
-	title:         string `json:"title"`,
-	counter_query: string `json:"counter_query"`,
-	baseline_hits: int    `json:"baseline_hits"`,
-	baseline_uses: int    `json:"baseline_uses"`,
-	post_hits:     int    `json:"post_hits"`,
-	post_uses:     int    `json:"post_uses"`,
-	verified_ts:   i64    `json:"verified_ts"`,
-	summary:       string `json:"summary"`,
-}
-
-// A fix being verified, for the honest empty state.
-Atlas_Wire_Verifying :: struct {
-	case_id:        string `json:"case_id"`,
-	title:          string `json:"title"`,
-	applied_ts:     i64    `json:"applied_ts"`,
-	days_left:      int    `json:"days_left"`,      // to the verdict deadline (hygiene: day 7; others: day 14)
-	awaiting_sweep: bool   `json:"awaiting_sweep"`, // past the deadline, waiting for the next weekly pass
-}
-
-Atlas_Wire_Review_Budget :: struct {
-	used_24h:     int `json:"used_24h"`,
-	daily_limit:  int `json:"daily_limit"`,
-	remaining:    int `json:"remaining"`,
-	sessions_24h: int `json:"sessions_24h"`,
-}
-
-Atlas_Wire_Review_Circuit :: struct {
-	tripped:              bool   `json:"tripped"`,
-	undo_rate:            f64    `json:"undo_rate"`,
-	total_agent_changes:  int    `json:"total_agent_changes"`,
-	reverted_changes:     int    `json:"reverted_changes"`,
-	dismiss_tripped:      bool   `json:"dismiss_tripped"`,
-	dismiss_decided_7d:   int    `json:"dismiss_decided_7d"`,
-	dismiss_dismissed_7d: int    `json:"dismiss_dismissed_7d"`,
-	dismiss_rate_pct:     f64    `json:"dismiss_rate_pct"`,     // 0..100
-	reason:               string `json:"reason,omitempty"`,
 }
 
 Atlas_Wire_Mod_Circuit :: struct {
@@ -242,7 +156,6 @@ Atlas_Wire_Overview_Paths :: struct {
 	user_md:          string `json:"user_md"`,
 	memory_md:        string `json:"memory_md"`,
 	forgotten_md:     string `json:"forgotten_md"`,
-	review_prompt_md: string `json:"review_prompt_md"`,
 	mods_dir:         string `json:"mods_dir"`,
 }
 
@@ -828,5 +741,3 @@ Atlas_Wire_Adoption_Symlink :: struct {
 	link_path: string `json:"link_path"`,
 	target:    string `json:"target"`,
 }
-
-// ---- synthesis_run (Synthesis_Run, not dry_run) ----

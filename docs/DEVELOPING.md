@@ -582,8 +582,13 @@ previous one to `ATLAS_PROMPT_OLD_STARTERS` so unedited copies are replaced at s
 Any change to `src/holder`, `src/holderwire` or `src/trust` (tests aside) needs a bump of
 `HOLDER_REV` in `src/holder/holder.odin` and `src/core/holder_install.odin`;
 `scripts/check-holder-rev.sh` fails CI otherwise ([The session holder](#the-session-holder)).
-The window/core API is grow-only: `schema/released-v1.json` and `schema/released-holder.json`
-fail a unit test on any change that is not an addition.
+Before 1.0 the window/core command and state lists may shrink. `api_schema_baseline` still
+flags removals and incompatible changes. For a deliberate re-cut, run
+`python3 tests/unit.py --only api_schema_baseline -j 2` and review the reported differences
+against `schema/released-v1.json`. If every difference is intended, run
+`cp build/api-schema-v1.json schema/released-v1.json`, review the diff and rerun the test.
+The session-holder handshake is separate and frozen: never re-cut `schema/released-holder.json`
+for a window/core change.
 
 ## Architecture
 
@@ -741,7 +746,7 @@ state_view.odin     the window's `state: ^core.State` (the replica, or the core'
 core/commands.odin  the Command union and run_command: the only code that changes State
 core/command_table.odin  every command: args, who may send it, confirm class, long-running
 core/command_schema.odin  command JSON schemas and examples (`list_commands`, `describe`)
-core/state_wire.odin, state_read.odin  the state stream and its decoder; the API is grow-only (schema/)
+core/state_wire.odin, state_read.odin  the state stream and its decoder; the window/core baseline is in schema/
 core/window_link.odin  the window's door: commands as `ui`, state.subscribe, window.command
 core/window_hooks.odin, window_requests.odin  what the core asks of the window (window.request) and the window's facts
 core/tabhost_route.odin, tabhost_link.odin  browser, app, Markdown and editor tabs: records in the core, views in the window

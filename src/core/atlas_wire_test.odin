@@ -26,10 +26,9 @@ import sq "../sqlite"
 // Every struct in atlas_wire.odin (atlas_wire_schema_registry_and_typescript_parity checks the list).
 @(private = "file")
 WIRE_TYPES := [?]typeid {
-	Atlas_Wire_Overview, Atlas_Wire_Review_Budget, Atlas_Wire_Review_Circuit, Atlas_Wire_Mod_Circuit,
+	Atlas_Wire_Overview, Atlas_Wire_Mod_Circuit,
 	Atlas_Wire_Memory_Index,
-	Atlas_Wire_Overview_Paths, Atlas_Wire_Harness_Health, Atlas_Wire_Receipts,
-	Atlas_Wire_Receipt, Atlas_Wire_Verifying,
+	Atlas_Wire_Overview_Paths,
 	Atlas_Wire_Proposal_List, Atlas_Wire_Proposal,
 	Atlas_Wire_Proposal_Approve,
 	Atlas_Wire_Rejection_List, Atlas_Wire_Rejection,
@@ -323,9 +322,9 @@ atlas_wire_decode_edge_cases :: proc(t: ^testing.T) {
 	hit += {.Malformed_Zeroed}
 
 	// 2. Empty object resets populated struct to zero.
-	ov := Atlas_Wire_Overview{pending_mods = 4, synthesis_active = true}
+	ov := Atlas_Wire_Overview{pending_mods = 4, memory = {indexing = true}}
 	ok_e, err_e := atlas_wire_decode("{}", &ov)
-	testing.expectf(t, ok_e && ov.pending_mods == 0 && !ov.synthesis_active && ov.paths.user_md == "", "{{}}: %s", err_e)
+	testing.expectf(t, ok_e && ov.pending_mods == 0 && !ov.memory.indexing && ov.paths.user_md == "", "{{}}: %s", err_e)
 	hit += {.Empty_Reset}
 
 	// 3. Surrounding whitespace, empty arrays, and nulls in every field kind.
@@ -361,16 +360,16 @@ atlas_wire_decode_edge_cases :: proc(t: ^testing.T) {
 		ok, err := atlas_wire_decode(bad, &rl)
 		testing.expectf(t, !ok && strings.contains(err, "unexpected JSON") && rl.count == 0 && rl.entries == nil, "%s: ok=%v err=%q", bad, ok, err)
 	}
-	for bad in ([]string{`{"review_circuit":{"undo_rate":"high"}}`, `{"paths":[]}`, `{"synthesis_active":1}`}) {
+	for bad in ([]string{`{"mod_circuit":{"undo_rate":"high"}}`, `{"paths":[]}`, `{"memory":{"indexing":1}}`}) {
 		ok, _ := atlas_wire_decode(bad, &ov)
 		testing.expectf(t, !ok, "%s must fail", bad)
 	}
 	hit += {.Type_Error}
 
 	// 6. Numeric coercions, large i64, negative i64, max u64.
-	ok_n, err_n := atlas_wire_decode(`{"pending_mods":3.0,"review_circuit":{"undo_rate":1,"dismiss_rate_pct":12.50},"mod_circuit":{"undo_rate":0.3333},"memory":{"db_bytes":5368709120},"harness_health":{"since_ts":-1}}`, &ov)
+	ok_n, err_n := atlas_wire_decode(`{"pending_mods":3.0,"mod_circuit":{"undo_rate":0.3333},"memory":{"db_bytes":5368709120}}`, &ov)
 	testing.expectf(t, ok_n, "numbers: %s", err_n)
-	testing.expect(t, ov.pending_mods == 3 && ov.review_circuit.undo_rate == 1.0 && ov.review_circuit.dismiss_rate_pct == 12.5 && ov.mod_circuit.undo_rate == 0.3333 && ov.memory.db_bytes == i64(5368709120) && ov.harness_health.since_ts == -1, "number values")
+	testing.expect(t, ov.pending_mods == 3 && ov.mod_circuit.undo_rate == 0.3333 && ov.memory.db_bytes == i64(5368709120), "number values")
 	ll_u64: Atlas_Wire_Ledger_List
 	ok_u64, err_u64 := atlas_wire_decode(`{"changes":[{"change_id":18446744073709551615,"ts":-1}]}`, &ll_u64)
 	testing.expectf(t, ok_u64 && len(ll_u64.changes) == 1 && ll_u64.changes[0].change_id == max(u64) && ll_u64.changes[0].ts == -1, "signed/u64 bounds: %s", err_u64)
@@ -439,7 +438,7 @@ atlas_wire_writers_overview_inbox_ledger_mods :: proc(t: ^testing.T) {
 	// 1. Overview (empty) + memory files + customizations (full, brief, limited).
 	ov: Atlas_Wire_Overview
 	if wire_run(t, Atlas_Overview{}, &ov) {
-		testing.expect(t, atlas_wire_overview_check(ov) && ov.total_pending == 0 && ov.paths.user_md == "" && ov.review_budget.daily_limit == 0, "empty overview")
+		testing.expect(t, atlas_wire_overview_check(ov) && ov.total_pending == 0 && ov.paths.user_md == "", "empty overview")
 	}
 	user_md := fmt.tprintf("%s/memory/USER.md", env.notes)
 	wire_write(t, user_md, "# User\n- [kind:preference v:1 src:user] Prefers \"concise\" diffs <!-- ^mem_11111111 -->\n")
@@ -470,7 +469,7 @@ atlas_wire_writers_overview_inbox_ledger_mods :: proc(t: ^testing.T) {
 	hit += {.Proposals_V1}
 
 	if wire_run(t, Atlas_Overview{}, &ov) {
-		testing.expect(t, atlas_wire_overview_check(ov) && ov.pending_rules == 0 && ov.pending_proposals == 2 && ov.total_pending == 2 && ov.paths.user_md == user_md, "populated overview")
+		testing.expect(t, atlas_wire_overview_check(ov) && ov.pending_proposals == 2 && ov.total_pending == 2 && ov.paths.user_md == user_md, "populated overview")
 		hit += {.Overview}
 	}
 
@@ -538,10 +537,10 @@ atlas_wire_writers_overview_inbox_ledger_mods :: proc(t: ^testing.T) {
 }
 
 @(test)
-atlas_wire_writers_memory_and_retirements :: proc(t: ^testing.T) {
+atlas_wire_writers_memory :: proc(t: ^testing.T) {
 	env, alloc := wire_env_setup(t, "mem-rev"); context.allocator = alloc
 	ui := Caller{kind = .UI}
-	Witness :: enum {Memory_List_Paged, Memory_Search_Open, Capacity_Error, Retired_Commands}
+	Witness :: enum {Memory_List_Paged, Memory_Search_Open, Capacity_Error}
 	hit: bit_set[Witness]
 
 	// 1. Memory_List: empty -> 4 entries across loaded/recall -> paged + stale cursor.
@@ -610,27 +609,16 @@ atlas_wire_writers_memory_and_retirements :: proc(t: ^testing.T) {
 		hit += {.Capacity_Error}
 	}
 
-	// 4. Retired commands (Review_Digest, Review_Run, Session_Clusters, Synthesis_Run) refuse cleanly, Atlas_Problems (empty).
-	rd := run_command(Review_Digest{}, ui)
-	testing.expect(t, !rd.ok && rd.error == REVIEW_RETIRED, rd.error)
-	rr := run_command(Review_Run{dry_run = true}, ui)
-	testing.expect(t, !rr.ok && rr.error == REVIEW_RETIRED, rr.error)
-	sc := run_command(Session_Clusters{}, ui)
-	testing.expect(t, !sc.ok && sc.error == SESSION_CLUSTERS_RETIRED, sc.error)
-	syn := run_command(Synthesis_Run{}, ui)
-	testing.expect(t, !syn.ok && strings.contains(syn.error, "retired"), syn.error)
-	hit += {.Retired_Commands}
-
 	memory_sync_wait()
 
 	for w in Witness do testing.expectf(t, w in hit, "witness %v did not execute", w)
 }
 
 @(test)
-atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
+atlas_wire_writers_customization :: proc(t: ^testing.T) {
 	env, alloc := wire_env_setup(t, "custom"); context.allocator = alloc
 	ui := Caller{kind = .UI}
-	Witness :: enum {Instructions, Adopt_Instruction, Skills_Adopt_Trust, Subagents, Rules_Retired, Curator_Retired}
+	Witness :: enum {Instructions, Adopt_Instruction, Skills_Adopt_Trust, Subagents}
 	hit: bit_set[Witness]
 
 	// 1. Instructions_Get + Instructions_Adopt (preview & exec) + Adoption_List.
@@ -770,19 +758,6 @@ atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
 	}
 	hit += {.Subagents}
 
-	// 4. Retired Rule_*, Agents_Md_Propose, and Curator_Report commands refuse cleanly.
-	r_rl := run_command(Rule_List{}, ui)
-	r_rp := run_command(Rule_Propose{target_kind = "global", target_file = "AGENTS.md", add_lines = []string{"- Keep commits focused."}}, ui)
-	r_dl := run_command(Rule_Drift_Lint{}, ui)
-	r_am := run_command(Agents_Md_Propose{project_root = env.proj_dir}, ui)
-	if testing.expect(t, !r_rl.ok && r_rl.error == RULES_RETIRED && !r_rp.ok && r_rp.error == RULES_RETIRED && !r_dl.ok && r_dl.error == RULES_RETIRED && !r_am.ok && r_am.error == AGENTS_MD_PROPOSE_RETIRED, "retired rules and agents_md_propose refusals") {
-		hit += {.Rules_Retired}
-	}
-
-	cur_res := run_command(Curator_Report{apply_archival = true}, Caller{kind = .UI})
-	if testing.expect(t, !cur_res.ok && cur_res.error == CURATOR_REPORT_RETIRED, "curator_report retired refusal") {
-		hit += {.Curator_Retired}
-	}
 	memory_sync_wait()
 
 	for w in Witness do testing.expectf(t, w in hit, "witness %v did not execute", w)
@@ -791,7 +766,7 @@ atlas_wire_writers_customization_and_curator :: proc(t: ^testing.T) {
 // ---- fixtures: one fully populated payload per shape, as the writers write them ----
 
 @(private = "file")
-WIRE_FIX_OVERVIEW :: `{"pending_mods":1,"pending_rules":2,"pending_proposals":3,"draft_skills":4,"total_pending":6,"review_budget":{"used_24h":1200,"daily_limit":50000,"remaining":48800,"sessions_24h":3},"review_circuit":{"tripped":true,"undo_rate":0.5000,"total_agent_changes":4,"reverted_changes":2,"dismiss_tripped":true,"dismiss_decided_7d":10,"dismiss_dismissed_7d":7,"dismiss_rate_pct":70.00,"reason":"undo rate 50% over 4 changes"},"mod_circuit":{"tripped":true,"undo_rate":0.2500,"total_changes":8,"reverted_changes":2},"memory":{"indexing":true,"docs":120,"chunks":3400,"db_bytes":5368709120},"synthesis_last_ts":0,"synthesis_eligible_clusters":0,"synthesis_active":false,"review_provider_error":"model \"x\" not found","auth_paused_model":"test/auth-model","harness_health":{"paused":true,"model":"test/review-model","auth_paused_model":"test/auth-model","kind":"auth","reason":"401 from provider","consecutive_failures":3,"since_ts":1700000300},"receipts":{"window_days":30,"verified_count":1,"items":[{"case_id":"case_1","title":"git push retried","counter_query":"bash:git push","baseline_hits":9,"baseline_uses":20,"post_hits":1,"post_uses":8,"verified_ts":1700000500,"summary":"9/20 -> 1/8"}]},"verifying":[{"case_id":"case_2","title":"lint loop","applied_ts":1700000600,"days_left":4,"awaiting_sweep":true}],"paths":{"user_md":"/n/memory/USER.md","memory_md":"/n/memory/MEMORY.md","forgotten_md":"/n/memory/FORGOTTEN.md","review_prompt_md":"/n/prompts/review.md","mods_dir":"/n/mods"}}`
+WIRE_FIX_OVERVIEW :: `{"pending_mods":1,"pending_proposals":3,"draft_skills":4,"total_pending":4,"mod_circuit":{"tripped":true,"undo_rate":0.25,"total_changes":8,"reverted_changes":2},"memory":{"indexing":true,"docs":120,"chunks":3400,"db_bytes":5368709120},"paths":{"user_md":"/n/memory/USER.md","memory_md":"/n/memory/MEMORY.md","forgotten_md":"/n/memory/FORGOTTEN.md","mods_dir":"/n/mods"}}`
 
 @(private = "file")
 WIRE_FIX_PROPOSALS :: `{"count":1,"proposals":[{"id":"p","kind":"customization","signature":"s","scope_key":"k","scope_projects":"p","scope_harnesses":"pi","scope_models":"m","session_id":"s","summary":"a","why":"w","suggested_scope":"p","seen_sessions":1,"similar_to":"s","conflict_note":"c","delivery":"d","target_file":"f","preview":"p","capacity_note":"c","target_locked":true,"custom_cmd_type":"instructions_set","created_ts":1}]}`
@@ -849,9 +824,6 @@ WIRE_CONSTANT_ZERO := [?]string {
 	"Atlas_Wire_Instructions_Agy.read_only",
 	"Atlas_Wire_Instructions_Agy.note",
 	"Atlas_Wire_Skills_Adopt_All_Result.dry_run",
-	"Atlas_Wire_Overview.synthesis_last_ts",
-	"Atlas_Wire_Overview.synthesis_eligible_clusters",
-	"Atlas_Wire_Overview.synthesis_active",
 }
 
 @(test)
@@ -860,7 +832,7 @@ atlas_wire_fixtures_populate_every_field :: proc(t: ^testing.T) {
 
 	ov: Atlas_Wire_Overview
 	if wire_check(t, "atlas_overview", WIRE_FIX_OVERVIEW, &ov, &marks) {
-		testing.expect(t, atlas_wire_overview_check(ov) && len(ov.receipts.items) == 1 && len(ov.verifying) == 1, "overview fixture")
+		testing.expect(t, atlas_wire_overview_check(ov) && ov.total_pending == 4, "overview fixture")
 	}
 	pl: Atlas_Wire_Proposal_List
 	if wire_check(t, "proposal_list", WIRE_FIX_PROPOSALS, &pl, &marks) && testing.expect_value(t, len(pl.proposals), 1) {
@@ -963,8 +935,7 @@ atlas_wire_schema_registry_and_typescript_parity :: proc(t: ^testing.T) {
 	for bad_id in ([]typeid{int, Bad_Untagged, Bad_Name, Bad_Dup, Bad_Maybe, Bad_Map}) {
 		testing.expectf(t, !atlas_wire_struct_check(bad_id), "atlas_wire_struct_check must reject %v", bad_id)
 	}
-	testing.expect(t, !atlas_wire_overview_check(Atlas_Wire_Overview{pending_mods = 1, total_pending = 99, harness_health = {kind = "ok"}}), "bad total_pending rejected")
-	testing.expect(t, !atlas_wire_overview_check(Atlas_Wire_Overview{synthesis_active = true, harness_health = {kind = "ok"}}), "retired synthesis_active rejected")
+	testing.expect(t, !atlas_wire_overview_check(Atlas_Wire_Overview{pending_mods = 1, total_pending = 99}), "bad total_pending rejected")
 	testing.expect(t, !atlas_wire_proposal_list_check(Atlas_Wire_Proposal_List{count = 0, proposals = {{id = "p1", kind = "memory", seen_sessions = 1}}}), "count < len rejected")
 
 	// 3. web/src/app/atlas_wire.gen.ts matches every compiled struct & field.

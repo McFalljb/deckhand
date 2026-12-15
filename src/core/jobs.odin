@@ -334,10 +334,6 @@ Job_Event :: struct {
 	unread:                                                   bool,
 }
 
-// job_approve (a removed command; json_read.odin): a clear refusal, never
-// "unknown command".
-JOB_APPROVE_REMOVED :: "job_approve was removed: jobs need no approval (a job note runs on its schedule while it says enabled: true; enabled: false, jobs_pause and the limits stop it)"
-
 jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 	#partial switch c in cmd {
 	case Job_List:

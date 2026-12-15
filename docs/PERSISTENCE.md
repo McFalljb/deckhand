@@ -204,6 +204,9 @@ Test mode saves and restores only with an explicit `DECKHAND_DATA_DIR`.
   An older file's `settings.chats_readonly`, tabs' and `claude_sessions` entries' `readonly` and
   top-level `claude_readonly_ids` (the removed Start chats read-only) are ignored: such a tab
   starts as a full agent.
+- Agent memory (`settings.atlas_learns`) defaults to off. An older `learning_paused: true`
+  turns it off even if it was enabled. The next save omits the pause and obsolete review,
+  investigation and learning-model preferences.
 - Claude Code accounts (`src/core/claude_accounts.odin`, docs/CLAUDE-TABS.md §1b): `settings.claude_accounts`
   (`[{dir, label?, added?, removed?}]`: only what the user changed: a name of their own, a folder
   they added, one they removed; absolute folders, at most 64), `settings.claude_account_default`

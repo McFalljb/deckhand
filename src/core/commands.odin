@@ -236,226 +236,6 @@ Copy_Path :: struct {
 	pi_session_id: string `cmd:"omit"`,
 }
 
-// Removed (Start chats read-only): kept on the grow-only wire (schema/released-v1.json), always refused.
-Set_Chats_Readonly :: struct {
-	on: bool,
-}
-// Retired Atlas commands retain their exact argument shapes for older clients.
-Atlas_Cases_List :: struct {
-	status:        string `cmd:"omit"`,
-	source_kind:   string `cmd:"omit"`,
-	include_muted: bool   `cmd:"omit"`,
-	evidence:      bool   `cmd:"ui,omit"`,
-	limit:         int    `cmd:"omit,nonneg,max=500"`,
-}
-Atlas_Case_Get :: struct {
-	case_id: string,
-}
-Atlas_Case_Mute :: struct {
-	case_id: string,
-	days:    int    `cmd:"omit,nonneg,max=90"`,
-	reason:  string `cmd:"omit,red=bytes"`,
-}
-Atlas_Case_Unmute :: struct {
-	case_id: string,
-}
-Atlas_Case_Resolve :: struct {
-	case_id: string,
-}
-Atlas_Case_Issue_Draft :: struct {
-	case_id: string,
-}
-Atlas_Fix_Session_Preview :: struct {
-	case_id:    string,
-	project_id: u64 `cmd:"omit"`,
-	isolate:    bool `cmd:"omit"`,
-}
-Atlas_Fix_Session_Open :: struct {
-	case_id:              string,
-	project_id:           u64,
-	expected_prompt_hash: string,
-	isolate:              bool `cmd:"omit"`,
-	confirm:              string `cmd:"omit,red=token"`,
-}
-Atlas_Investigate :: struct {
-	problem_id: string `cmd:"omit"`, // legacy prob_<tag>_<12hex>; resolved to its Case when one exists
-	case_id:    string `cmd:"omit"`, // case_<tag>_<12hex>
-}
-Atlas_Problems :: struct {
-	days:             int    `cmd:"omit,nonneg,max=30"`,
-	detector:         string `cmd:"omit"`, // "", "recurring_failure", "polling_loop", "slow_step", "session_error_end", "retry_loop", "high_compaction", "subagent_failure_spike", "rate_limit_hotspot", "cross_harness_failure"
-	project_id:       u64    `cmd:"omit"`,
-	account:          string `cmd:"omit"`,
-	all_accounts:     bool   `cmd:"omit"`,
-	include_resolved: bool   `cmd:"omit"`,
-	limit:            int    `cmd:"omit,nonneg,max=50"`,
-}
-Atlas_Problem_Occurrences :: struct {
-	problem_id:   string,
-	days:         int    `cmd:"omit,nonneg,max=30"`,
-	project_id:   u64    `cmd:"omit"`,
-	account:      string `cmd:"omit"`,
-	all_accounts: bool   `cmd:"omit"`,
-	limit:        int    `cmd:"omit,nonneg,max=100"`,
-	offset:       int    `cmd:"omit,nonneg"`,
-}
-Atlas_Health_Retry :: struct {}
-Loop_Findings_List :: struct {
-	include_closed: bool   `cmd:"omit"`,
-	case_id:        string `cmd:"omit"`,
-	limit:          int    `cmd:"omit,nonneg,max=300"`,
-}
-Loop_Finding_Get :: struct {
-	id: string,
-}
-Loop_Finding_Decide :: struct {
-	id:     string,
-	v:      u64,
-	kind:   string,
-	reason: string `cmd:"omit"`,
-	note:   string `cmd:"omit,red=bytes"`,
-	until:  i64    `cmd:"omit,nonneg"`,
-}
-Loop_Finding_Fix :: struct {
-	id:     string,
-	v:      u64,
-	action: string, // "fix" | "revert" | "stop"
-}
-Loop_Finding_Merge_Preview :: struct {
-	id: string,
-	v:  u64,
-}
-Loop_Finding_Merge_Confirm :: struct {
-	id:          string,
-	v:           u64,
-	merge_token: string `cmd:"red=token"`,
-}
-Papercut_Report :: struct {
-	target_kind:   string, // "skill" | "tool" | "deckhand"
-	target_name:   string, // sanitized slug/identifier
-	what_tried:    string `cmd:"red=bytes"`,
-	expected:      string `cmd:"red=bytes"`,
-	actual:        string `cmd:"red=bytes"`,
-	suggested_fix: string `cmd:"omit,red=bytes"`,
-	project:       string `cmd:"omit"`,
-	harness:       string `cmd:"omit"`,
-	session_id:    string `cmd:"omit"`,
-}
-Papercut_List :: struct {
-	target_kind: string `cmd:"omit"`,
-	project:     string `cmd:"omit"`,
-	limit:       int    `cmd:"omit,nonneg,max=500"`,
-}
-Synthesis_Run :: struct {
-	dry_run: bool `cmd:"omit"`,
-}
-Policy_Check :: struct {
-	kind:            string,
-	threshold:       int    `cmd:"omit,nonneg,max=100"`,
-	scope_projects:  string `cmd:"omit,red=bytes"`,
-	scope_models:    string `cmd:"omit"`,
-	days:            int    `cmd:"omit,nonneg,max=365"`,
-	scope_harnesses: string `cmd:"omit"`,
-}
-Policy_Suggest :: struct {
-	days:        int `cmd:"omit,nonneg,max=365"`,
-	min_support: int `cmd:"omit,nonneg,max=100"`,
-}
-Policy_List :: struct {}
-Policy_Active :: struct {
-	model:   string `cmd:"omit"`,
-	harness: string `cmd:"omit"`,
-}
-Policy_Set :: struct {
-	id:                       string,
-	kind:                     string,
-	enabled:                  bool   `cmd:"omit"`,
-	threshold:                int    `cmd:"omit,nonneg,max=100"`,
-	max_triggers_per_session: int    `cmd:"omit,nonneg,max=100"`,
-	scope_projects:           string `cmd:"omit,red=bytes"`,
-	scope_harnesses:          string `cmd:"omit"`,
-	scope_models:             string `cmd:"omit"`,
-	why:                      string `cmd:"omit,red=bytes"`,
-	rule:                     string `cmd:"omit"`,
-	shadow_mode:              bool   `cmd:"omit"`,
-	shadow_days:              int    `cmd:"omit,nonneg,max=30"`,
-}
-Policy_Trigger_Record :: struct {
-	policy_id:           string,
-	triggers_in_session: int  `cmd:"omit,nonneg,max=100"`,
-	auto_paused:         bool `cmd:"omit"`,
-	shadow:              bool `cmd:"omit"`,
-}
-// Removed (weekly curator report, Loop v4 retirement): kept on the grow-only wire, always refused.
-Curator_Report :: struct {
-	apply_archival: bool `cmd:"omit"`,
-}
-CURATOR_REPORT_RETIRED :: "curator report was retired"
-// Removed (end-of-session review /learn, Loop v4 retirement): kept on the grow-only wire, always refused.
-Review_Digest :: struct {
-	session_id:      string `cmd:"omit"`,
-	harness:         string `cmd:"omit"`,
-	project:         string `cmd:"omit"`,
-	transcript_path: string `cmd:"omit,red=path"`,
-}
-Review_Run :: struct {
-	session_id:      string `cmd:"omit"`,
-	harness:         string `cmd:"omit"`,
-	project:         string `cmd:"omit"`,
-	transcript_path: string `cmd:"omit,red=path"`,
-	dry_run:         bool   `cmd:"omit"`,
-}
-REVIEW_RETIRED :: "session review (/learn) was retired"
-// Removed (SQL session_clusters, Loop v4 retirement): kept on the grow-only wire, always refused.
-Session_Clusters :: struct {
-	days:        int `cmd:"omit,nonneg,max=365"`,
-	min_support: int `cmd:"omit,nonneg,max=100"`,
-}
-SESSION_CLUSTERS_RETIRED :: "session_clusters was retired"
-// Legacy settings commands kept on the grow-only wire so persisted workspace.json files replay cleanly.
-Set_Review_Enabled :: struct {
-	on: bool,
-}
-Set_Review_Budget :: struct {
-	tokens: int `cmd:"nonneg,max=10000000"`,
-}
-Set_Atlas_Auto_Investigate :: struct {
-	on: bool,
-}
-// Removed (legacy learned instruction rules & drift lint, Loop v4 retirement): kept on the grow-only wire, always refused.
-Rule_List :: struct {
-	status: string `cmd:"omit"`,
-}
-Rule_Propose :: struct {
-	target_kind:     string,
-	target_file:     string   `cmd:"red=path"`,
-	project_id:      u64      `cmd:"omit"`,
-	add_lines:       []string `cmd:"red=len"`,
-	remove_lines:    []string `cmd:"omit,red=len"`,
-	evidence:        string   `cmd:"red=bytes"`,
-	target_friction: string   `cmd:"red=bytes"`,
-	baseline_rate:   f64      `cmd:"omit"`,
-	why:             string   `cmd:"omit,red=bytes"`,
-}
-Rule_Approve :: struct {
-	proposal_id: string,
-	reject:      bool `cmd:"omit"`,
-}
-Rule_Prune :: struct {
-	min_age_days: int `cmd:"omit,nonneg,max=3650"`,
-}
-Rule_Drift_Lint :: struct {
-	project_id: u64 `cmd:"omit"`,
-}
-RULES_RETIRED :: "instruction rules were retired; use Settings › Instructions"
-// Removed (legacy repo AGENTS.md promotion proposals, Loop v4 retirement): kept on the grow-only wire, always refused.
-Agents_Md_Propose :: struct {
-	project_root:    string `cmd:"red=bytes"`,
-	apply:           bool   `cmd:"omit"`,
-	max_items:       int    `cmd:"omit,nonneg,max=50"`,
-	expected_digest: string `cmd:"omit"`,
-}
-AGENTS_MD_PROPOSE_RETIRED :: "AGENTS.md promotion proposals were retired; use Settings › Instructions"
 // The default Claude Code flags for the tabs the user starts (user-only; claude_with_defaults), or
 // with harness .Codex (wire: harness "codex") Codex's (codex_with_defaults).
 Set_Claude_Default_Flags :: struct {
@@ -469,18 +249,6 @@ Set_Agent_Name :: struct {
 // The agent's model (agent.odin): "provider/id", optionally ":thinking";
 // "" = pi's default. Passed as --model when Atlas starts.
 Set_Agent_Model :: struct {
-	model: string `cmd:"opt"`,
-}
-// Consolidated model for Atlas background runs & investigations: "provider/id", optionally ":thinking";
-// "" = not set (never silently falls back to agent_model).
-Set_Atlas_Model :: struct {
-	model: string `cmd:"opt"`,
-}
-// Legacy alias for set_atlas_model (kept for grow-only wire & downgrade safety).
-Set_Review_Model :: struct {
-	model: string `cmd:"opt"`,
-}
-Set_Investigator_Model :: struct {
 	model: string `cmd:"opt"`,
 }
 // Shows the drawer and opens pi's model selector in Atlas's terminal.
@@ -831,7 +599,6 @@ Command :: union {
 	Set_Home_Dir,
 	Set_Folder,
 	Setup_Sheet,
-	Set_Chats_Readonly,
 	Set_Claude_Default_Flags,
 	Set_Harness_Flags, // harness_flags.odin
 	Set_Pi_Extension, // pi_integration.odin
@@ -1086,7 +853,6 @@ Command :: union {
 	Claude_Held_Op,
 	Claude_Deliver,
 	Claude_Restore_History,
-	Claude_Readonly_Ack,
 	// Claude tabs, part two (claude_panels.odin, dead_tab.odin)
 	Claude_Restart,
 	Claude_Todos,
@@ -1141,25 +907,8 @@ Command :: union {
 	Set_Safety_Dial,
 	Set_Atlas_Learns,
 	Set_Mods_Enabled,
-	Set_Learning_Paused,
 	Set_Mods_Paused,
-	Papercut_Report,
-	Papercut_List,
-	Review_Digest,
-	Review_Run,
-	Set_Review_Enabled,
-	Set_Review_Budget,
-	Set_Review_Model,
-	Set_Investigator_Model,
-	Set_Atlas_Auto_Investigate,
-	// Retired Loop v4 stubs: instruction rules & curator_report (grow-only wire compatibility)
 	Atlas_Overview,
-	Curator_Report,
-	Rule_List,
-	Rule_Propose,
-	Rule_Approve,
-	Rule_Prune,
-	Rule_Drift_Lint,
 	// Unified Instructions Core & Reversible Adoption (customization.odin)
 	Instructions_Get,
 	Instructions_Set,
@@ -1174,19 +923,11 @@ Command :: union {
 	Skills_Adopt_All,
 	Skills_Trust_All,
 	Skill_Remove,
-	Session_Clusters,
 	Rejection_List,
 	Rejection_Restore,
 	Proposal_List,
 	Proposal_Approve,
 	Proposal_Dismiss,
-	Policy_List,
-	Policy_Active,
-	Policy_Set,
-	Policy_Trigger_Record,
-	Policy_Check,
-	Policy_Suggest,
-	Synthesis_Run,
 	// Supervised Lua mod host, manifest, proposals, actions, and UI prompt bridge (mod_host.odin; #191 items 5, 7, 8)
 	Mod_List,
 	Mod_Check,
@@ -1215,8 +956,6 @@ Command :: union {
 	Mod_Style_Clear,
 	Set_Mod_Allow_Hide_Rows,
 	Restart_Session,
-	// Retired Loop v4 stub: repo AGENTS.md diff proposals (grow-only wire compatibility)
-	Agents_Md_Propose,
 	// Atlas Phase 3.1b: Skill verification (skill_verify.odin)
 	Skill_Verify,
 	// Peer Pi tab controls (peer_pi.odin)
@@ -1227,10 +966,7 @@ Command :: union {
 	// Action items (action_items.odin)
 	Action_Items_Set,
 	Action_Item_Answer,
-	Atlas_Problems,
 	Panel_Action,
-	Atlas_Problem_Occurrences,
-	Atlas_Investigate,
 	// 1-File Subagent Profiles Core (subagent_profiles.odin)
 	Subagent_Profiles_Get,
 	Subagent_Profile_Set,
@@ -1239,16 +975,6 @@ Command :: union {
 	Subagent_Profile_Delete,
 	Subagent_Adopt,
 	Subagents_Adopt_All,
-	Set_Atlas_Model,
-	Atlas_Cases_List,
-	Atlas_Case_Get,
-	Atlas_Case_Mute,
-	Atlas_Case_Unmute,
-	Atlas_Case_Resolve,
-	Atlas_Fix_Session_Preview,
-	Atlas_Fix_Session_Open,
-	Atlas_Case_Issue_Draft,
-	Atlas_Health_Retry,
 	// Settings polish v0.23.1: Archived › Delete permanently, Remove missing projects
 	Skill_Purge,
 	Adoption_Purge,
@@ -1259,12 +985,6 @@ Command :: union {
 	Mod_Exec,
 	Mod_Exec_Status,
 	Mod_Exec_Cancel,
-	Loop_Findings_List,
-	Loop_Finding_Get,
-	Loop_Finding_Decide,
-	Loop_Finding_Fix,
-	Loop_Finding_Merge_Preview,
-	Loop_Finding_Merge_Confirm,
 	// W08 harness services: capability matrix, tool catalog, instruction plans, setup templates (harness_caps.odin, tool_catalog.odin, setup_templates.odin)
 	Harness_Capabilities,
 	Catalog_List,
@@ -1495,8 +1215,7 @@ command_sends_no_event :: proc(cmd: Command, changed: bool) -> bool {
 	case Job_Run_Done:         q3 = true // job.finished says it (the run is freed by now)
 	case Pi_Handoff_Part:      q3 = true // a conversation's bytes: never in an event (pi_handoff.odin)
 	case Web_Watch:            q3 = true // a browser's own view (web_view.odin): which projects it lists
-	case Search_Chats, Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Papercut_List, Review_Digest, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Investigate, Atlas_Cases_List, Atlas_Case_Get, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open, Atlas_Case_Issue_Draft, Curator_Report, Rule_List, Rule_Drift_Lint, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Agents_Md_Propose, Harness_Overlay_List, Session_Clusters, Rejection_List, Proposal_List, Policy_List, Policy_Active, Policy_Check, Synthesis_Run: q3 = true // retrieved excerpts, session lists, session reads, sandboxed SQL queries, schema descriptions, Loaded snapshot, memory list, papercut list, review digest, skills, skill verification, recall, atlas overview, atlas problems, atlas investigate, atlas cases, retired curator/rules/AGENTS.md stubs, unified instructions, subagent profiles, skills & adoption commands, harness overlays, session clusters, rejections, pending proposals, runtime policy queries & pattern synthesis: caller's only, never broadcast in an event (memory_index.odin, memory_read_session.odin, memory_query.odin, memory_write.odin, memory_snapshot.odin, review_loop.odin, skills.odin, skill_verify.odin, atlas_overview.odin, atlas_problems.odin, atlas_investigate.odin, atlas_cases.odin, customization.odin, subagent_profiles.odin, customization_skills.odin, harness_overlay.odin, session_clusters.odin, rejections.odin, pending_proposals.odin, runtime_policies.odin, policy_check.odin, pattern_synthesis.odin)
-	case Loop_Findings_List, Loop_Finding_Get, Loop_Finding_Decide, Loop_Finding_Fix, Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm: q3 = true // private evidence, owner notes, fix lanes, and merge tokens
+	case Search_Chats, Memory_Search, Memory_Open, Memory_Sessions, Memory_Read_Session, Memory_Query, Memory_Describe, Memory_Loaded, Memory_List, Skill_List, Skill_Lint, Skill_Verify, Memory_Recall, Atlas_Overview, Instructions_Get, Instructions_Set, Instructions_Adopt, Adoption_List, Adoption_Restore, Subagent_Profiles_Get, Subagent_Profile_Set, Subagent_Profile_Create, Subagent_Profile_Clone, Subagent_Profile_Delete, Subagent_Adopt, Subagents_Adopt_All, Skills_Inventory, Skill_Set_Scope, Skill_Trust_Assets, Skill_Adopt, Skills_Adopt_All, Skills_Trust_All, Skill_Remove, Skill_Purge, Adoption_Purge, Subagent_Profile_Archive, Subagent_Profile_Purge, Harness_Overlay_List, Rejection_List, Proposal_List: q3 = true // caller-only data: never broadcast in an event
 	case Harness_Capabilities, Catalog_List, Catalog_Set_Activation, Instruction_Plan, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink: q3 = true // the capability matrix, catalog resolutions, instruction plans (their text) and setup templates: caller's only, never broadcast in an event (harness_caps.odin, tool_catalog.odin, setup_templates.odin)
 	case Dry_Dock_Create, Dry_Dock_List, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource, Dry_Dock_Recipe_Save, Dry_Dock_Recipe_Delete: q3 = true // folders and their paths: the caller's only, never broadcast in an event; State.dry_docks says what changed (dry_dock.odin)
 	case Grant_List:           q3 = true // who may change what: the user's view only (delegation.odin)
@@ -1572,8 +1291,6 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 		return fs_user_here(caller)
 	case Pi_Session_Update, Pi_Status_Update:
 		if pi_report_refused(caller) do return false
-	case Loop_Finding_Fix, Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm:
-		return retired_owner_caller_ok(caller)
 	case Grant_Create, Grant_List, Grant_Pause, Grant_Resume, Grant_Revoke, Grant_Narrow, Grant_Undo_Group:
 		if caller_from_hub(caller) do return false // agent access is this machine's user's (delegation.odin)
 	}
@@ -1604,15 +1321,6 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	if md, is_md := cmd.(Memory_Describe); is_md {
 		return memory_caller_may_describe(caller, md)
 	}
-	// Preserve legacy authority checks even though these commands now refuse.
-	if c, ok := cmd.(Atlas_Problems); ok {
-		return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts)
-	}
-	if c, ok := cmd.(Atlas_Problem_Occurrences); ok {
-		if caller.hub || caller_from_web(caller) || (caller.kind == .UI && window_link_hub()) do return false
-		return memory_caller_may_scoped_query(caller, c.project_id, c.account, c.all_accounts)
-	}
-	if c, ok := cmd.(Atlas_Fix_Session_Preview); ok && c.isolate do return memory_is_local_user(caller)
 	if _, is_np := cmd.(Notify_Post); is_np {
 		return caller.kind == .Internal || caller.kind == .Mod
 	}
@@ -2281,15 +1989,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Memory_Recall:
 		return memory_recall_apply(c, caller)
 	case Set_Atlas_Learns:
-		if state.settings.atlas_learns == c.on && agent_memory_enabled() == c.on do return {ok = true}, false
+		if state.settings.atlas_learns == c.on do return {ok = true}, false
 		state.settings.atlas_learns = c.on
-		if c.on do state.settings.learning_paused = false
-		return {ok = true}, true
-	case Set_Learning_Paused:
-		// Older paired phones can still stop agent memory, never enable it.
-		if !c.paused do return fail("Resume was retired; turn Agent memory on at your Mac"), false
-		if state.settings.learning_paused do return {ok = true}, false
-		state.settings.learning_paused = true
 		return {ok = true}, true
 	case Set_Prompt_Recall:
 		return apply_set_prompt_recall(c)
@@ -2305,28 +2006,12 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_ledger_undo(c, caller)
 	case Set_Safety_Dial:
 		return apply_set_safety_dial(c)
-	case Atlas_Cases_List, Atlas_Case_Get, Atlas_Case_Mute, Atlas_Case_Unmute,
-	     Atlas_Case_Resolve, Atlas_Case_Issue_Draft, Atlas_Fix_Session_Preview, Atlas_Fix_Session_Open,
-	     Atlas_Investigate, Atlas_Problems, Atlas_Problem_Occurrences, Atlas_Health_Retry,
-	     Loop_Findings_List, Loop_Finding_Get, Loop_Finding_Decide, Loop_Finding_Fix,
-	     Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm, Papercut_Report, Papercut_List,
-	     Synthesis_Run, Policy_Check, Policy_Suggest, Policy_List,
-	     Policy_Active, Policy_Set, Policy_Trigger_Record,
-	     Set_Review_Enabled, Set_Review_Budget, Set_Atlas_Auto_Investigate,
-	     Set_Atlas_Model, Set_Review_Model, Set_Investigator_Model:
-		return fail("Atlas learning was retired"), false
 	case Set_Mods_Enabled:
 		return apply_set_mods_enabled(c)
 	case Set_Mods_Paused:
 		return apply_set_mods_paused(c, caller)
-	case Review_Digest, Review_Run:
-		return fail(REVIEW_RETIRED), false
 	case Atlas_Overview:
 		return atlas_overview_apply(c, caller)
-	case Curator_Report:
-		return fail(CURATOR_REPORT_RETIRED), false
-	case Rule_List, Rule_Propose, Rule_Approve, Rule_Prune, Rule_Drift_Lint:
-		return fail(RULES_RETIRED), false
 	case Instructions_Get:
 		return instructions_get_apply(c, caller)
 	case Instructions_Set:
@@ -2373,8 +2058,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return subagent_profile_archive_apply(c, caller)
 	case Subagent_Profile_Purge:
 		return subagent_profile_purge_apply(c, caller)
-	case Agents_Md_Propose:
-		return fail(AGENTS_MD_PROPOSE_RETIRED), false
 	case Harness_Capabilities:
 		return harness_capabilities_apply(c)
 	case Catalog_List:
@@ -2407,8 +2090,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return apply_grant_narrow(c, caller)
 	case Grant_Undo_Group:
 		return apply_grant_undo_group(c, caller)
-	case Session_Clusters:
-		return fail(SESSION_CLUSTERS_RETIRED), false
 	case Rejection_List:
 		return rejection_list_apply(c, caller)
 	case Rejection_Restore:
@@ -2481,8 +2162,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			}
 		}
 		return {ok = true}, true
-	case Set_Chats_Readonly:
-		return fail(CHATS_READONLY_REMOVED), false
 	case Set_Claude_Default_Flags:
 		claude_harness_check(c.harness)
 		on := &state.settings.claude_skip_permissions
@@ -2976,7 +2655,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return tab_host_apply(cmd, caller, request_id) // a browser tab or the default browser (term_links.odin)
 	case New_App_Tab, App_Restart, App_Close, App_Declared, App_Input, App_Events, App_Call, App_Call_Done, App_Update, App_Screenshot, App_Inspect:
 		return tab_host_apply(cmd, caller, request_id) // app tabs
-	case New_Claude_Tab, New_Claude_Session, Claude_Rename, Claude_Resume, Claude_Session_Report, Claude_Turn_Report, Claude_Comments, Claude_Attached, Claude_Prompt, Claude_Held_Op, Claude_Deliver, Claude_Restore_History, Claude_Readonly_Ack:
+	case New_Claude_Tab, New_Claude_Session, Claude_Rename, Claude_Resume, Claude_Session_Report, Claude_Turn_Report, Claude_Comments, Claude_Attached, Claude_Prompt, Claude_Held_Op, Claude_Deliver, Claude_Restore_History:
 		return claude_apply(cmd, caller, request_id) // claude.odin
 	case Add_Claude_Account, Rename_Claude_Account, Remove_Claude_Account, Set_Claude_Account_Default:
 		r, ch := claude_account_apply(cmd, caller) // claude_accounts.odin
@@ -3508,9 +3187,6 @@ same_target :: proc(a, b: Command) -> bool {
 		if !ok || x.path != y.path || len(x.paths) != len(y.paths) do return false
 		for p, i in x.paths do if p != y.paths[i] do return false
 		return true
-	case Atlas_Fix_Session_Open:
-		y, ok := b.(Atlas_Fix_Session_Open)
-		return ok && x.case_id == y.case_id && x.project_id == y.project_id && x.expected_prompt_hash == y.expected_prompt_hash && x.isolate == y.isolate
 	case Create_File:
 		y, ok := b.(Create_File)
 		return ok && x.path == y.path
@@ -4040,10 +3716,6 @@ open_new_session :: proc(p: Project, pi_session_id: string, path: string, cwd :=
 	if focus do focus_session(s.id, caller, reveal = true) // a new session: nothing restored in it to start
 	return {ok = true, created_id = s.id}, true
 }
-
-// What a chat's agent may do is the chats folder's AGENTS.md / CLAUDE.md's to say (the user's):
-// chats start as full agents. The setting that started them read-only is gone.
-CHATS_READONLY_REMOVED :: "Start chats read-only was removed: what a chat's agent may do is set by the chats folder's AGENTS.md / CLAUDE.md"
 
 // pi's flags for a read-only job (a job's `access: read`). What they
 // limit is the model's tools: `--tools` with plain names allowlists built-in,

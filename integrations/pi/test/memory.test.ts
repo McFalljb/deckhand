@@ -309,7 +309,6 @@ test("memory extension: BROWSER_COMMANDS allow/deny table, MEMORY_TOOLS membersh
 		{ type: "memory_describe" },
 	];
 	for (const cmd of allowedCmds) assert.equal(browserRefusal(cmd), undefined, `browserRefusal allows ${cmd.type}`);
-	for (const denied of ["papercut_list", "review_digest", "papercut_report", "atlas_problems", "atlas_problem_occurrences", "atlas_case_get", "policy_active", "policy_trigger_record"]) assert.ok(browserRefusal({ type: denied }), `${denied} refused`);
 	for (const t of ["memory_sessions", "memory_read_session", "memory_query", "memory_describe"]) {
 		assert.ok((MEMORY_TOOLS as readonly string[]).includes(t), `MEMORY_TOOLS includes ${t}`);
 	}

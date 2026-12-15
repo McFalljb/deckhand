@@ -232,10 +232,9 @@ persist_legacy_disk :: proc(t: ^testing.T) {
 	for g in Bell_Group do testing.expect_value(t, bell_os_when(st, g), Os_When.Never)
 	saved := workspace_json()
 	for key in ([]string{"atlas_model", "review_model", "investigator_model", "atlas_learns", "learning_paused", "learning_resumed_ts", "review_disabled", "review_daily_token_budget", "atlas_auto_investigate"}) {
-		path := fmt.tprintf("settings.%s", key)
-		testing.expect_value(t, json_path(saved, path), json_path(text, path))
+		testing.expectf(t, !strings.contains(saved, fmt.tprintf(`"%s":`, key)), "saved legacy key %s", key)
 	}
-	testing.expect(t, st.atlas_learns && st.learning_paused)
+	testing.expect(t, !st.atlas_learns, "a legacy pause must not turn Agent memory on")
 	testing.expect(t, len(st.forgotten_projects) == 1 && st.forgotten_projects[0].cwd == fmt.tprintf("%s/gone", root))
 	if !testing.expect(t, len(state.projects) == 1 && len(state.open_sessions) == 1) do return
 	s := state.open_sessions[0]

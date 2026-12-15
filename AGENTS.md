@@ -57,4 +57,5 @@ beside shells, an editor, browser tabs and files. The app is Odin (`src/`, the c
 - Branch on the caller for authority; never rewrite a result's content because a browser is attached, except to withhold secrets and tokens the caller can't answer.
 - `src/core` must not import window code (`scripts/check-core-boundary.sh`).
 - A change to `src/holder`, `src/holderwire` or `src/trust` needs a `HOLDER_REV` bump.
-- The window/core API is grow-only: `schema/released-*.json` allow additions only.
+- Before 1.0, the window/core command and state lists may shrink by deliberately re-cutting
+  `schema/released-v1.json` (docs/DEVELOPING.md). The holder handshake (`schema/released-holder.json`) stays frozen.

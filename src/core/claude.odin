@@ -48,10 +48,6 @@ Claude_Held :: struct {
 Claude_Tab :: struct {
 	session_id: string, // Claude Code's session id (claude.session); "" until its SessionStart hook ran
 	args:       []string, // the user's extra flags; kept, and passed again on resume and restore
-	// readonly, guard_stopped: from the removed read-only chats, kept on the grow-only wire
-	// (schema/released-v1.json); always false
-	readonly:   bool,
-	guard_stopped: bool,
 	turn:       Claude_Turn,
 	held:       [dynamic]Claude_Held, // claude_prompt texts waiting for an idle, empty prompt; at most CLAUDE_HELD_MAX
 	model:      string, // Claude's model (SessionStart's model, PostModelSwitch; claude_rows.odin); "" = not reported
@@ -73,7 +69,6 @@ Claude_Record :: struct {
 	named:   bool, // title is the user's rename (Claude_Rename): pushed to Claude Code as its session title
 	transcript: string, // Claude Code's transcript file (SessionStart's transcript_path), only under its config dir's projects/ (claude_rows.odin)
 	model:   string, // the model it last reported
-	readonly: bool, // the removed read-only chats': kept on the grow-only wire, always false
 	account: string, // its account's config folder (claude_accounts.odin); "" = the default (older entries)
 	harness: Harness, // .Claude, or .Codex: a Codex conversation (codex.odin), resumed with `codex resume <id>` (never .Pi)
 }
@@ -180,12 +175,6 @@ Claude_Deliver :: struct {
 }
 Claude_Restore_History :: struct {
 	records: []Claude_Record `cmd:"log=len"`,
-}
-// The removed read-only chats' profile ack: kept on the grow-only wire (schema/released-v1.json),
-// always refused.
-Claude_Readonly_Ack :: struct {
-	tab_id: u64 `cmd:"opt"`,
-	nonce:  string `cmd:"log=-"`,
 }
 
 // ---- runtime (not State) ----
@@ -1423,8 +1412,6 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 		rt.typed = false
 		claude_rt[tab.id] = rt
 		return {ok = true}, true
-	case Claude_Readonly_Ack:
-		return fail("this tab waits for no read-only ack"), false // read-only chats were removed
 	case Claude_Restore_History:
 		for r in c.records {
 			// as a report would be: an id that can go into argv, no flags Deckhand sets, an absolute
@@ -1451,7 +1438,6 @@ claude_command_tab :: proc(cmd: Command) -> u64 {
 	#partial switch c in cmd {
 	case Claude_Session_Report: return c.tab_id
 	case Claude_Turn_Report:    return c.tab_id
-	case Claude_Readonly_Ack:   return c.tab_id
 	case Claude_Comments:       return c.tab_id
 	case Claude_Attached:       return c.tab_id
 	case Claude_Prompt:         return c.tab_id

@@ -1,5 +1,5 @@
-# The mods' undo rate non-dilution and retired curator_report refusal (mod_host.odin, commands.odin):
-# a revert's backup does not dilute the undo rate; retired curator_report refuses cleanly with zero writes.
+# The mods' undo rate non-dilution (mod_host.odin):
+# a revert's backup does not dilute the undo rate.
 fixture home
 fixture notes
 fixture mods
@@ -19,7 +19,3 @@ as ui
 > {"type":"mod_revert","id":"dil_mod_1"}
 show mod_breaker
 > {"type":"set_mods_paused","paused":false}
-
-# -- curator_report is retired: refuses cleanly without writing disk
-> {"type":"curator_report"}
-> {"type":"curator_report","apply_archival":true}

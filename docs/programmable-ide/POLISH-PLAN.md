@@ -87,8 +87,9 @@ Keep:
 
 Contracts:
 
-- `schema/released-*.json` is grow-only. Removed command and field names stay in the wire schema,
-  and their commands answer `retired`. The `retired` path gets a test.
+- Before 1.0 remove obsolete window/core commands and fields, then deliberately re-cut
+  `schema/released-v1.json`. A former name gets the usual `unknown command` error.
+  The session-holder handshake (`schema/released-holder.json`) stays frozen.
 - Persisted files from the removed features stay on disk. They are ignored, never deleted.
 - `HOLDER_REV` is bumped only if `src/holder*` or `src/trust` changes.
 - The lane reports lines removed and the effect on build and test time.

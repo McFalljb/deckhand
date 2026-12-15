@@ -6,81 +6,12 @@
 
 export interface AtlasWireOverview {
   pending_mods: number;
-  pending_rules: number;
   pending_proposals: number;
   draft_skills: number;
   total_pending: number;
-  review_budget: AtlasWireReviewBudget;
-  review_circuit: AtlasWireReviewCircuit;
   mod_circuit: AtlasWireModCircuit;
   memory: AtlasWireMemoryIndex;
-  synthesis_last_ts: number; // retired: always 0
-  synthesis_eligible_clusters: number; // retired: always 0
-  synthesis_active: boolean; // retired: always false
-  review_provider_error?: string;
-  auth_paused_model?: string; // only while an auth pause is on
-  harness_health: AtlasWireHarnessHealth;
-  receipts: AtlasWireReceipts;
-  verifying: AtlasWireVerifying[]; // soonest deadline first
   paths: AtlasWireOverviewPaths;
-}
-
-// Harness Health: the background model's pause, for the pinned banner.
-export interface AtlasWireHarnessHealth {
-  paused: boolean;
-  model: string;
-  auth_paused_model: string;
-  kind: string; // "ok" | "auth" | "failures" | "provider"
-  reason: string;
-  consecutive_failures: number;
-  since_ts: number; // 0 when not paused
-}
-
-// Verified fixes in the last window_days: only measured wins (post_uses >= 5).
-export interface AtlasWireReceipts {
-  window_days: number;
-  verified_count: number;
-  items: AtlasWireReceipt[]; // newest first
-}
-
-export interface AtlasWireReceipt {
-  case_id: string;
-  title: string;
-  counter_query: string;
-  baseline_hits: number;
-  baseline_uses: number;
-  post_hits: number;
-  post_uses: number;
-  verified_ts: number;
-  summary: string;
-}
-
-// A fix being verified, for the honest empty state.
-export interface AtlasWireVerifying {
-  case_id: string;
-  title: string;
-  applied_ts: number;
-  days_left: number; // to the verdict deadline (hygiene: day 7; others: day 14)
-  awaiting_sweep: boolean; // past the deadline, waiting for the next weekly pass
-}
-
-export interface AtlasWireReviewBudget {
-  used_24h: number;
-  daily_limit: number;
-  remaining: number;
-  sessions_24h: number;
-}
-
-export interface AtlasWireReviewCircuit {
-  tripped: boolean;
-  undo_rate: number;
-  total_agent_changes: number;
-  reverted_changes: number;
-  dismiss_tripped: boolean;
-  dismiss_decided_7d: number;
-  dismiss_dismissed_7d: number;
-  dismiss_rate_pct: number; // 0..100
-  reason?: string;
 }
 
 export interface AtlasWireModCircuit {
@@ -102,7 +33,6 @@ export interface AtlasWireOverviewPaths {
   user_md: string;
   memory_md: string;
   forgotten_md: string;
-  review_prompt_md: string;
   mods_dir: string;
 }
 

@@ -1054,7 +1054,6 @@ command_from_value_as :: proc(v: json.Value, ui: bool, allocator: runtime.Alloca
 	case "":              return nil, "missing field type"
 	case "set_chats_dir": cmd = Set_Folder{kind = .Chats, path = get_str(&r, "path", optional = true)} // the old name
 	case "set_notes_dir": cmd = Set_Home_Dir{path = get_str(&r, "path", optional = true)} // the old name
-	case "job_approve":   return nil, JOB_APPROVE_REMOVED
 	case:
 		if i, known := command_by_name[t]; known {
 			info := &command_infos[i]

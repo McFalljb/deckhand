@@ -686,7 +686,7 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		av, err := json.parse_string(at, allocator = context.temp_allocator)
 		testing.expectf(t, err == nil, "atlas parses: %s", at)
 		if err != nil do continue
-		for k in ([]string{"pending", "memory_indexing", "paused", "unread", "open"}) do testing.expectf(t, k in av.(json.Object), "atlas keeps %s", k)
+		for k in ([]string{"pending", "memory_indexing", "unread", "open"}) do testing.expectf(t, k in av.(json.Object), "atlas keeps %s", k)
 		testing.expect_value(t, num(av, "tab"), 100)
 		testing.expect_value(t, num(av, "session"), 10)
 		inbox := arr(obj(av, "inbox"), "items")
@@ -702,7 +702,7 @@ ui_view_atlas_and_jobs :: proc(t: ^testing.T) {
 		testing.expect(t, len(mods) == 1 && str(mods[0], "status") == "pending_approval" && str(mods[0], "hash") == "abc123", "a pending mod with the hash its approve names")
 		mem := obj(av, "memory")
 		testing.expect(t, len(arr(mem, "recent")) == 1 && str(arr(mem, "recent")[0], "file") == (local ? "memory/MEMORY.md" : "MEMORY.md"), "a memory note")
-		for k in ([]string{"prompt_recall", "cross_project", "fts_retention_days", "learning_paused"}) do testing.expectf(t, k in mem, "memory has %s", k)
+		for k in ([]string{"prompt_recall", "cross_project", "fts_retention_days", "atlas_learns"}) do testing.expectf(t, k in mem, "memory has %s", k)
 
 		jt, _ := ui_view_json(&s, "jobs", scope, &cp)
 		jv, jerr := json.parse_string(jt, allocator = context.temp_allocator)
@@ -856,10 +856,10 @@ ui_supervisor_settings_gathers_on_demand :: proc(t: ^testing.T) {
 @(test)
 atlas_live_state_sync_moves_the_inbox :: proc(t: ^testing.T) {
 	saved_rev, saved_parts := ui_control_plane_rev, ui_control_plane_part_rev
-	saved_pending, saved_gen, saved_err, saved_model, saved_idx := state.atlas_pending, state.memory_sync_gen, state.review_provider_error, state.auth_paused_model, state.memory_indexing
+	saved_pending, saved_gen, saved_idx := state.atlas_pending, state.memory_sync_gen, state.memory_indexing
 	defer {
 		ui_control_plane_rev, ui_control_plane_part_rev = saved_rev, saved_parts
-		state.atlas_pending, state.memory_sync_gen, state.review_provider_error, state.auth_paused_model, state.memory_indexing = saved_pending, saved_gen, saved_err, saved_model, saved_idx
+		state.atlas_pending, state.memory_sync_gen, state.memory_indexing = saved_pending, saved_gen, saved_idx
 	}
 	atlas_live_state_sync() // as things are
 	rev, a := ui_control_plane_rev, ui_control_plane_part_rev[.Atlas]
@@ -1280,7 +1280,7 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 				for field in ([]string{"id", "name"}) do testing.expect(t, strings.index_any(account[field].(json.String), "@/~") < 0)
 			}
 		}
-		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"body":`, `"archived":false`, `"notes_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
+		for want in ([]string{`"status":{"model":`, `"dismissed_log":[{"id":"d1"`, `"body":`, `"archived":false`, `"notes_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
 		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))
 		testing.expect(t, strings.contains(views["files"], `"show_ignored":true`))
 		if scope.web do for id in ([]string{"new_shell_tab", "new_claude_session", "changes_open", "worktree_session"}) {

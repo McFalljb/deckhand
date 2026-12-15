@@ -18,8 +18,8 @@ Locked decisions this spec implements (L1–L6):
   selectable Lua theme.
 - **L5** Bundle ID flip `dev.pi-desk.app → dev.deckhand.app` (v3 signing, trust `WINDOW_IDS`,
   `HOLDER_REV` bump, data-dir move with link).
-- **L6** Zero maintained legacy UI at W14; `schema/released-v1.json` and
-  `schema/released-holder.json` stay grow-only; `src/core` never imports window code.
+- **L6** Zero maintained legacy UI at W14; deliberate pre-1.0 changes may re-cut
+  `schema/released-v1.json`; `schema/released-holder.json` stays frozen; `src/core` never imports window code.
 
 ---
 
@@ -262,7 +262,7 @@ step 4 (new external effect, wider scope, changed execution powers, irreversible
 |---|---|---|---|
 | `Safety_Dial` Strict/Balanced/Free × {Mods, Atlas_Memory, Atlas_Skills}, `set_safety_dial` User_Here | `safety_dial.odin:13-75` | **S** | Retire as authority. Migration: an explicitly chosen **Strict** becomes a standing "agents may only propose in this area" user preference (an explicit user decision is kept). Default Balanced becomes no grants. **Free** is never reinterpreted as a grant for new operations; it only keeps its current effect on already-loaded display mods until a grant replaces it. |
 | `set_atlas_learns` / `set_mods_enabled` master switches (User_Here, default off) | `:77-100` | **R** (as guardrail) | Become ordinary preferences. Bundled UI is **not** subject to `mods_enabled` (it is the product). User mods/overrides on/off maps to recovery "bypass overrides". |
-| `learning_paused` / `mods_paused` emergency pause | `:101-140` | keep as user control | It is the D16 "Pause" control. |
+| `mods_paused` emergency pause | `:101-140` | keep as user control | It is the D16 "Pause" control. |
 | Resume refused from hub/web ("only the local user can resume …") | `:102-104, 120-122` | **H** for hub · **R** for web | Hub: another machine resuming agent writes here is not this user's consent. Web is the paired user, so allow. |
 | Learning undo circuit breaker (≥5 changes, >30 % undone / 7 d → global pause) | `:160-259` | **S** | Suspend only the offending grant (agent × scope) and post a receipt. A global pause punishes unrelated work. |
 | Mod undo circuit breaker (same thresholds) | `mod_host.odin:1886-1918` | **S** | Same as above. |
@@ -314,12 +314,11 @@ reachability or policies is not this user's consent. Classification for **agents
 |---|---|---|
 | Authority/reachability: `copy_control_token set_machines_reachable set_web_access set_web_listen web_pair web_devices web_revoke set_remote_machines machine_add machine_remove machine_rename machine_install machine_linger machine_login pi_handoff holder_replace holder_recover` | **H**. These hand out or widen authority. "Never let a customization authorize itself." | **H** except `machine_connect`, `show_no_session`, `set_sidebar_view` (already allowed, `WEB_USER_HERE_OK`). `web_revoke` from web should be **allowed** for revoking *another* device (lost phone). Decision Q2. |
 | Execution powers / who approves: `set_confirm_policy set_claude_default_flags set_harness_flags set_pi_extension set_pi_path install_agy add_claude_account set_claude_account_default add_antigravity_account set_antigravity_account_default set_claude_usage set_update_check` | **H**. Changes execution powers or approval routes. | **S**. Allowed with undo, except `set_*_default_flags` (may hold secrets; already blanked on the web stream, `state_wire.odin:152-160`). Keep **H** there. |
-| Agent-access governance: `set_safety_dial set_atlas_learns set_mods_enabled set_review_* set_atlas_model set_review_model set_investigator_model set_atlas_auto_investigate set_memory_fts_retention set_prompt_recall set_memory_cross_project set_mod_allow_hide_rows` | **H** (grant management goes through D16's trusted route only) | **S** (the user, on their device). Grant *creation* from web is decision Q2. |
-| Approval answers: `proposal_approve proposal_dismiss rule_approve mod_approve harness_overlay_approve mod_ui_prompt_reply action_item_answer panel.action atlas_case_* rejection_restore adoption_restore` | **H**. An agent approving its own proposal is self-authorization. | **R** (allow): the user answering from a phone is the point of web access. |
-| Ordinary reversible authoring: `subagent_profile_set/create/clone subagent_adopt subagents_adopt_all skill_graduate skill_verify skill_remove policy_set policy_suggest synthesis_run ledger_record job_save set_home_dir set_folder set_files_hide_ignored set_notify set_notifications set_sidebar_view` | **S**. Inside a grant, apply with ledger undo. | **S/R**: allow. `WEB_REFUSED` (`instructions_set instructions_adopt skill_set_scope skill_trust_assets skill_adopt skills_adopt_all skills_trust_all`) is removed except `skill_trust_assets`/`skills_trust_all` (**H**: they mark executable assets trusted, which changes execution powers). |
+| Agent-access governance: `set_safety_dial set_atlas_learns set_mods_enabled set_memory_fts_retention set_prompt_recall set_memory_cross_project set_mod_allow_hide_rows` | **H** (grant management goes through D16's trusted route only) | **S** (the user, on their device). Grant *creation* from web is decision Q2. |
+| Approval answers: `proposal_approve proposal_dismiss mod_approve harness_overlay_approve mod_ui_prompt_reply action_item_answer panel.action rejection_restore adoption_restore` | **H**. An agent approving its own proposal is self-authorization. | **R** (allow): the user answering from a phone is the point of web access. |
+| Ordinary reversible authoring: `subagent_profile_set/create/clone subagent_adopt subagents_adopt_all skill_graduate skill_verify skill_remove ledger_record job_save set_home_dir set_folder set_files_hide_ignored set_notify set_notifications set_sidebar_view` | **S**. Inside a grant, apply with ledger undo. | **S/R**: allow. `WEB_REFUSED` (`instructions_set instructions_adopt skill_set_scope skill_trust_assets skill_adopt skills_adopt_all skills_trust_all`) is removed except `skill_trust_assets`/`skills_trust_all` (**H**: they mark executable assets trusted, which changes execution powers). |
 | Irreversible: `subagent_profile_delete subagent_profile_purge skill_purge adoption_purge memory_curate` | **U** where an archive exists (`subagent_profile_archive`); purge stays user-only **H** (irreversible data loss). | allow with confirm |
 | Browser consent bars: `browser_dialog browser_permission browser_popup browser_external browser_download browser_upload_answer browser_agent_take_over` | **H**. Web/OS consent stays authoritative. | **R**: allow (user's answer). |
-| Retired: `set_chats_readonly` (always false), `agents_md_propose` (flow retired in #621) | **R**. Keep the wire names answering a fixed "retired" error (grow-only `released-v1.json`). | same |
 
 ### 2.6 Atlas, skills, memory, jobs, reports
 | Guardrail | Where | Class | Decision / adverse outcome |

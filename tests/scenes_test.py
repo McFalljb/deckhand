@@ -113,7 +113,7 @@ second_proc :: proc() {
             ("worktree_remove", "worktrees", True), ("new_claude_session", "claude", True),
             ("subworktree", "worktrees", False), ("browser_open(x)", "browser", True),
             ("open_browser", "browser", True), ("case .claude:", "claude", True),
-            ("panel_action_on_event", "panes", False), ("agents_md_propose", "agent", False),
+            ("panel_action_on_event", "panes", False), ("agents_md_path", "agent", False),
             ("subworktree_remove", "worktrees", False), ("rebrowser", "browser", False),
             ("changes_discard", "changes", True), ("ui_changes", "changes", True),
             ("files_open", "files", True), ("files_drops", "files", True),

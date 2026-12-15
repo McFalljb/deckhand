@@ -91,7 +91,6 @@ COMMAND_NAMES := [?]struct {
 	{Claude_Comments, "claude.comments"},
 	{Claude_Attached, "claude.attached"},
 	{Claude_Held_Op, "claude_held"},
-	{Claude_Readonly_Ack, "claude.readonly_ack"},
 	{Claude_Todos, "claude.todos"},
 	{Claude_Task, "claude.task"},
 	{Claude_Subagent, "claude.subagent"},

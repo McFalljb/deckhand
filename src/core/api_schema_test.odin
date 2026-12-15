@@ -1,16 +1,9 @@
 package core
 
-// The grow-only API (design §7.5): schema/released-v1.json is what a released Deckhand speaks
-// on core.sock and the framed wire: the commands and their args (required or optional), the
-// result's and the events' fields, the window's state stream (sections and types), the frame
-// header and kinds, and the hello's features. This test builds the same document from the
-// code (command_table.odin, the encoders, State's types) and fails on any change that is not
-// additive. The frame part is src/corewire's (its test checks it against the code); here it
-// is carried over from the released file as it is.
-//
-// Refreshing at a release: the test writes the code's schema to build/api-schema-v1.json;
-// copy it over schema/released-v1.json at the tag (as build/holder-schema.json for the
-// holder's). Compatible changes may be refreshed any time; a failing one is a protocol break.
+// schema/released-v1.json pins the window/core API: each test run compares the code's
+// commands, results, events and state with the baseline. Additions pass; an accidental
+// removal or incompatible change fails. The frame is carried over and checked by corewire.
+// Before 1.0, deliberate removals require a reviewed re-cut (docs/DEVELOPING.md).
 
 import "base:runtime"
 import "core:encoding/json"
@@ -280,7 +273,7 @@ collect_types :: proc(ti: ^runtime.Type_Info, out: ^map[string]string) {
 	}
 }
 
-// ---- grow-only ----
+// ---- compatibility with the checked-in baseline ----
 
 // What makes current incompatible with released ("" each; none = compatible). Added
 // commands, optional args, fields, sections, types, enum values, variants and features are
@@ -409,16 +402,16 @@ released_frame :: proc(released: string) -> string {
 
 // ---- tests ----
 
-// The code's API against the last released one: only additions.
+// Compare before refreshing: the test never overwrites the checked-in baseline.
 @(test)
-api_schema_grow_only :: proc(t: ^testing.T) {
+api_schema_baseline :: proc(t: ^testing.T) {
 	root := repo_root()
 	released, err := os.read_entire_file(fmt.tprintf("%s/%s", root, RELEASED_V1), context.temp_allocator)
 	if !testing.expectf(t, err == nil, "%s: %v", RELEASED_V1, err) do return
 	current := api_schema_json(released_frame(string(released)))
 	_ = os.make_directory_all(fmt.tprintf("%s/build", root))
-	_ = os.write_entire_file(fmt.tprintf("%s/%s", root, CURRENT_V1), transmute([]u8)current) // to refresh the released file
-	for p in api_schema_problems(string(released), current) do testing.expectf(t, false, "API not grow-only: %s (%s)", p, RELEASED_V1)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", root, CURRENT_V1), transmute([]u8)current) == nil, CURRENT_V1)
+	for p in api_schema_problems(string(released), current) do testing.expectf(t, false, "API baseline mismatch: %s (%s; see docs/DEVELOPING.md)", p, RELEASED_V1)
 	testing.expect(t, jg.shape_ok(current), "the schema is strict JSON")
 }
 
@@ -456,48 +449,11 @@ api_schema_rules :: proc(t: ^testing.T) {
 	}
 }
 
-// A legacy client must get a terminal refusal, even for a formerly async command.
 @(test)
-retired_atlas_commands_refuse :: proc(t: ^testing.T) {
-	context.allocator = tk_reset()
-	for cmd in ([]Command{
-		Atlas_Cases_List{},
-		Atlas_Case_Get{},
-		Atlas_Case_Mute{},
-		Atlas_Case_Unmute{},
-		Atlas_Case_Resolve{},
-		Atlas_Case_Issue_Draft{},
-		Atlas_Fix_Session_Preview{},
-		Atlas_Fix_Session_Open{},
-		Atlas_Investigate{},
-		Atlas_Problems{},
-		Atlas_Problem_Occurrences{},
-		Atlas_Health_Retry{},
-		Loop_Findings_List{},
-		Loop_Finding_Get{},
-		Loop_Finding_Decide{},
-		Loop_Finding_Fix{},
-		Loop_Finding_Merge_Preview{},
-		Loop_Finding_Merge_Confirm{},
-		Papercut_Report{},
-		Papercut_List{},
-		Synthesis_Run{},
-		Policy_Check{},
-		Policy_Suggest{},
-		Policy_List{},
-		Policy_Active{},
-		Policy_Set{},
-		Policy_Trigger_Record{},
-		Set_Review_Enabled{},
-		Set_Review_Budget{},
-		Set_Atlas_Auto_Investigate{},
-		Set_Atlas_Model{},
-		Set_Review_Model{},
-		Set_Investigator_Model{},
-	}) {
-		r := run_command(cmd, {kind = .UI})
-		testing.expectf(t, !r.ok && !r.pending && strings.contains(r.error, "retired"), "%s: %v", command_type(cmd), r.error)
-	}
+removed_command_is_unknown :: proc(t: ^testing.T) {
+	cmd, err := parse_command(`{"type":"review_run"}`, context.temp_allocator)
+	testing.expect(t, cmd == nil)
+	testing.expect_value(t, err, "unknown command review_run")
 }
 
 @(test)
@@ -507,13 +463,6 @@ agent_memory_requires_local_opt_in :: proc(t: ^testing.T) {
 	testing.expect(t, !state.settings.atlas_learns)
 	testing.expect(t, !run_command(Set_Atlas_Learns{on = true}, phone).ok)
 	testing.expect(t, run_command(Set_Atlas_Learns{on = true}, ui).ok && state.settings.atlas_learns)
-	testing.expect(t, run_command(Set_Learning_Paused{paused = true}, phone).ok)
-	for caller in ([]Caller{phone, ui}) {
-		r := run_command(Set_Learning_Paused{paused = false}, caller)
-		testing.expect(t, !r.ok && strings.contains(r.error, "turn Agent memory on at your Mac"))
-		testing.expect(t, json_path(run_command(Memory_Loaded{}, ui).data, "enabled") == "false")
-	}
-	testing.expect(t, run_command(Set_Atlas_Learns{on = true}, ui).ok && !state.settings.learning_paused)
 	testing.expect(t, json_path(run_command(Memory_Loaded{}, ui).data, "enabled") == "true")
 	testing.expect(t, run_command(Set_Atlas_Learns{on = false}, ui).ok && !state.settings.atlas_learns)
 }

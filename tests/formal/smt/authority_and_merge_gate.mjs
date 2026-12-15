@@ -3,10 +3,8 @@
  * Z3 SMT Proofs for Deckhand Caller Authority, and Safety-Dial / Scope Monotonicity.
  *
  * Mirrors exact rules from:
- *   - src/core/commands.odin        (Caller_Kind, Caller, caller_from_hub, caller_from_web, caller_may, Atlas_Fix_Session_Preview)
+ *   - src/core/commands.odin        (Caller_Kind, Caller, caller_from_hub, caller_from_web, caller_may)
  *   - src/core/command_table.odin   (Command_Who, who_allows)
- *   - src/core/memory_index.odin    (memory_is_local_user)
- *   - src/core/command_schema.odin (retired_owner_caller_ok)
  *   - src/core/safety_dial.odin     (Safety_Dial, mods_active, resume local-only)
  *   - src/core/scope.odin           (Artifact_Scope, scope_matches fail-closed AND filter)
  *
@@ -76,28 +74,22 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
   }
 
   // =========================================================================
-  // 1. Caller Authority Proofs (commands.odin, command_table.odin, memory_index.odin, command_schema.odin)
+  // 1. Caller Authority Proofs (commands.odin, command_table.odin)
   // =========================================================================
 
   function makeCaller(prefix) {
     const kind = Int.const(`${prefix}_kind`);
-    const tabId = Int.const(`${prefix}_tab_id`);
-    const claude = Bool.const(`${prefix}_claude`);
     const hub = Bool.const(`${prefix}_hub`);
     const web = Bool.const(`${prefix}_web`);
-    const modIdNonEmpty = Bool.const(`${prefix}_mod_id_nonempty`);
-    const jobRun = Int.const(`${prefix}_job_run`);
     const winLinkHub = Bool.const(`${prefix}_win_link_hub`);
     const winLinkWeb = Bool.const(`${prefix}_win_link_web`);
     const domain = And(
       kind.ge(0), kind.le(bind.callerKindMax),
-      tabId.ge(0),
-      jobRun.ge(0),
     );
     const fromHub = Or(hub, winLinkHub);
     const fromWeb = Or(web, And(kind.eq(CALLER_KIND.UI), winLinkWeb));
     return {
-      kind, tabId, claude, hub, web, modIdNonEmpty, jobRun,
+      kind, hub, web,
       winLinkHub, winLinkWeb, domain, fromHub, fromWeb,
     };
   }
@@ -114,39 +106,6 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
       );
     }
     throw new Error(`Unsupported who=${who}`);
-  }
-
-  function memoryIsLocalUser(c, opts = {}) {
-    const allowInternal = opts.dropInternal ? Bool.val(false) : c.kind.eq(CALLER_KIND.Internal);
-    const hubGuard = opts.dropHubGuard ? Bool.val(true) : Not(c.fromHub);
-    const webGuard = opts.dropWebGuard ? Bool.val(true) : Not(c.fromWeb);
-    return Or(allowInternal, And(c.kind.eq(CALLER_KIND.UI), hubGuard, webGuard));
-  }
-
-  // Exact: src/core/command_schema.odin:179-181
-  // Note: retired_owner_caller_ok enforces owner UI with no tab/job/mod/claude binding;
-  // combined with caller_from_hub check for remote-hub exclusion on local-only operations.
-  function retiredOwnerCallerOk(c, opts = {}) {
-    return And(
-      opts.dropKindGuard ? Bool.val(true) : c.kind.eq(CALLER_KIND.UI),
-      opts.dropTabGuard ? Bool.val(true) : c.tabId.eq(0),
-      opts.dropJobGuard ? Bool.val(true) : c.jobRun.eq(0),
-      opts.dropModGuard ? Bool.val(true) : Not(c.modIdNonEmpty),
-      opts.dropClaudeGuard ? Bool.val(true) : Not(c.claude),
-    );
-  }
-
-  // Exact: src/core/commands.odin:1264-1318 for Atlas_Fix_Session_Preview{isolate = true}
-  // spec.who == .User, plus `if afp.isolate { return memory_is_local_user(caller) }`
-  function callerMayFixPreviewIsolate(c, opts = {}) {
-    const baseWho = opts.dropWhoGuard ? Bool.val(true) : whoAllows(c.kind, COMMAND_WHO.User);
-    const isolateGuard = opts.dropIsolateLocalGuard ? Bool.val(true) : memoryIsLocalUser(c, opts);
-    return And(
-      Not(c.kind.eq(CALLER_KIND.None)),
-      Not(c.kind.eq(CALLER_KIND.Tab_Host)),
-      baseWho,
-      isolateGuard,
-    );
   }
 
   // Exact: src/core/commands.odin:1096-1115 & 1264-1278 (web_may_run + caller_may)
@@ -195,75 +154,11 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
     return callerMayCommand(c, cmdId, COMMAND_WHO.User_Here, opts);
   }
 
-  // 1a. Non-owner / agent / mod / job / control / script / internal / bound-tab / claude can NEVER pass retired_owner_caller_ok
+  // .User_Here + WEB_USER_HERE_OK, and WEB_REFUSED
   {
-    const c = makeCaller('owner');
-    const nonOwnerOrBound = Or(
-      Not(c.kind.eq(CALLER_KIND.UI)), // covers None, Internal, Script, Control, Panel, App, Tab_Host, Mod
-      c.tabId.gt(0),
-      c.jobRun.gt(0),
-      c.modIdNonEmpty,
-      c.claude,
-    );
-    await expectUnsat('auth.retired_owner_caller_ok_blocks_non_owner', [
-      c.domain,
-      nonOwnerOrBound,
-      retiredOwnerCallerOk(c),
-    ]);
-
-    // Positive witness: clean UI caller (local or paired web) passes retired_owner_caller_ok
-    await expectSat('auth.retired_owner_caller_ok_reachable', [
-      c.domain,
-      retiredOwnerCallerOk(c),
-    ]);
-
-    // Negative controls: dropping each guard yields concrete sat counterexample
-    await expectSat('mutant.retired_owner_drop_kind_allows_control_or_mod', [
-      c.domain,
-      c.kind.eq(CALLER_KIND.Control),
-      retiredOwnerCallerOk(c, { dropKindGuard: true }),
-    ], 'mutant');
-
-    await expectSat('mutant.retired_owner_drop_job_guard_allows_job_run', [
-      c.domain,
-      c.jobRun.gt(0),
-      retiredOwnerCallerOk(c, { dropJobGuard: true }),
-    ], 'mutant');
-
-    await expectSat('mutant.retired_owner_drop_tab_guard_allows_tab_bound', [
-      c.domain,
-      c.tabId.gt(0),
-      retiredOwnerCallerOk(c, { dropTabGuard: true }),
-    ], 'mutant');
-
-    await expectSat('mutant.retired_owner_drop_mod_guard_allows_mod_id', [
-      c.domain,
-      c.modIdNonEmpty,
-      retiredOwnerCallerOk(c, { dropModGuard: true }),
-    ], 'mutant');
-
-    await expectSat('mutant.retired_owner_drop_claude_guard_allows_claude', [
-      c.domain,
-      c.claude,
-      retiredOwnerCallerOk(c, { dropClaudeGuard: true }),
-    ], 'mutant');
-  }
-
-  // 1b. Atlas_Fix_Session_Preview{isolate = true}, .User_Here + WEB_USER_HERE_OK, and WEB_REFUSED
-  {
-    const c = makeCaller('fix_iso');
+    const c = makeCaller('web');
     const cmdId = Int.const('cmd_id');
     const cmdDomain = cmdId.ge(0);
-
-    const nonLocalOrNonOwner = Or(
-      And(Not(c.kind.eq(CALLER_KIND.UI)), Not(c.kind.eq(CALLER_KIND.Internal))),
-      And(c.kind.eq(CALLER_KIND.UI), Or(c.fromHub, c.fromWeb)),
-    );
-    await expectUnsat('auth.fix_session_preview_isolate_local_only', [
-      c.domain,
-      nonLocalOrNonOwner,
-      callerMayFixPreviewIsolate(c),
-    ]);
 
     // Paired web CAN invoke every WEB_USER_HERE_OK .User_Here command (show_no_session, set_sidebar_view, machine_connect)
     for (let i = 0; i < WEB_USER_HERE_OK.length; i += 1) {
@@ -311,28 +206,7 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
       callerMayUserHere(c, cmdId),
     ]);
 
-    // Positive witness: local Mac UI passes Atlas_Fix_Session_Preview{isolate=true}
-    await expectSat('auth.fix_session_preview_isolate_reachable', [
-      c.domain,
-      c.kind.eq(CALLER_KIND.UI),
-      callerMayFixPreviewIsolate(c),
-    ]);
-
     // Negative controls:
-    await expectSat('mutant.fix_isolate_drop_hub_guard_allows_remote_hub', [
-      c.domain,
-      c.kind.eq(CALLER_KIND.UI),
-      c.fromHub,
-      callerMayFixPreviewIsolate(c, { dropHubGuard: true }),
-    ], 'mutant');
-
-    await expectSat('mutant.fix_isolate_drop_web_guard_allows_paired_web', [
-      c.domain,
-      c.kind.eq(CALLER_KIND.UI),
-      c.fromWeb,
-      callerMayFixPreviewIsolate(c, { dropWebGuard: true }),
-    ], 'mutant');
-
     await expectSat('mutant.user_here_drop_web_allowlist_allows_any_user_here', [
       c.domain,
       cmdDomain,
@@ -360,12 +234,6 @@ export async function runAuthorityAndMergeProofs(overrides = {}) {
       c.fromHub,
       Not(c.fromWeb),
       callerMayUserHere(c, cmdId, { dropHubGuard: true }),
-    ], 'mutant');
-
-    await expectSat('mutant.fix_isolate_drop_who_guard_allows_agent', [
-      c.domain,
-      c.kind.eq(CALLER_KIND.Panel),
-      callerMayFixPreviewIsolate(c, { dropWhoGuard: true, dropIsolateLocalGuard: true }),
     ], 'mutant');
   }
 

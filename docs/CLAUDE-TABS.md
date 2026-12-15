@@ -130,8 +130,7 @@ A Claude tab in a chat (a Claude chat, or a Claude tab in a pi chat) starts like
 full agent with the user's flags and defaults. What it may do is the chats folder's own
 `CLAUDE.md`'s to say (the user's file; pi and Codex read its `AGENTS.md`). The former **Start chats
 read-only** setting and its read-only profile are gone: an older saved tab, history entry or
-`claude_readonly_ids` marked read-only loads as a normal one, and `set_chats_readonly` and
-`claude.readonly_ack` stay on the wire (grow-only API) but are always refused.
+`claude_readonly_ids` marked read-only loads as a normal one.
 
 ## 1b. Accounts
 
@@ -260,7 +259,7 @@ log or the workspace file.
   `pi.attached` (`who` `Report`/`Bridge` are refused for a claude caller, and a claude connection
   never counts as the session's bridge: no `pi.attach`/`pi.prompt` is routed to it);
 - **plus** `claude.session`, `claude.turn`, `claude.comments`, `claude.attached`,
-  `claude.todos`, `claude.task`, `claude.subagent`, `claude.background`, `claude.model` (`who` `Claude`; `claude.readonly_ack` is always refused, §1a) for **its own tab only** (the tab id is filled from the token; another id is
+  `claude.todos`, `claude.task`, `claude.subagent`, `claude.background`, `claude.model` (`who` `Claude`) for **its own tab only** (the tab id is filled from the token; another id is
   refused). A pi tab's token cannot send these.
 - Not valid for anything of the control set: no `send_text`, `pi_prompt`, `claude_prompt`, `claude_wait_idle`,
   `new_claude_tab`, `claude_restart`, `close_tab`, settings, Home, jobs, confirmations, Take over/Stop or Allow

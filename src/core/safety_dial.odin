@@ -54,10 +54,6 @@ Set_Mods_Enabled :: struct {
 	on: bool,
 }
 
-Set_Learning_Paused :: struct {
-	paused: bool,
-}
-
 Set_Mods_Paused :: struct {
 	paused: bool,
 }
@@ -80,7 +76,7 @@ safety_dial_of :: proc(area: Safety_Area) -> Safety_Dial {
 }
 
 agent_memory_enabled :: proc() -> bool {
-	return state.settings.atlas_learns && !state.settings.learning_paused
+	return state.settings.atlas_learns
 }
 
 mods_active :: proc() -> bool {

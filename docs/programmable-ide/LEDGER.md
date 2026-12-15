@@ -12,7 +12,7 @@
 3. **L3 · Live-Synced Reusable Setup Templates:** Setup templates live-sync across linked projects with provenance, compatibility preview, local-override respect, and grouped ledger undo.
 4. **L4 · Themes:** Study 06 Dark/Light as default Lua themes + all existing Looks (`Graphite`, `Warm`, `Ghostty` dark/light) ported as selectable Lua themes.
 5. **L5 · macOS Bundle ID Flip:** Flip `dev.pi-desk.app` → `dev.deckhand.app` with v3 signing, `WINDOW_IDS` update in `src/trust/trust.odin`, `HOLDER_REV` 9→10 bump, and data-dir move (`pi-desk` → `Deckhand` + symlink).
-6. **L6 · Zero Legacy UI at W14 Cutover:** All superseded Odin screen builders and hardcoded Preact views deleted by W14. Every existing supported feature at `643a9c1d` preserved in the new Study 06 + Phone Study 03 IA; retired items from `#619–#621` stay retired. Grow-only wire schemas (`schema/released-v1.json`, `schema/released-holder.json`) and `src/core` boundary preserved.
+6. **L6 · Zero Legacy UI at W14 Cutover:** All superseded Odin screen builders and hardcoded Preact views deleted by W14. Every existing supported feature at `643a9c1d` preserved in the new Study 06 + Phone Study 03 IA; retired items from `#619–#621` stay retired. The `src/core` boundary and holder handshake remain frozen. Before 1.0 the window/core list may shrink by deliberately re-cutting `schema/released-v1.json`.
 
 ## Package Status Matrix
 
@@ -69,7 +69,7 @@ Two cross-lane audits of `origin/main..b355fc68` (read-only; the reports are
 `review_w15_rc_features.md` and `review_w15_rc_security.md` in the run's scratch folder):
 
 - **Features (verdict: block).** The cutover and the architecture contracts held (core boundary,
-  grow-only schemas, `HOLDER_REV`, bundle id, no retired item revived). L6 feature preservation
+  schema checks, `HOLDER_REV`, bundle id, no retired item revived). L6 feature preservation
   did not: P0 no screen could download an update; P1 the navigator's row menus, pin/hide, sort,
   rename project and Attention view were gone, a tab's right click closed it, and pi's "continue
   on another machine", Settings › Machines actions, file create/rename and comment edit/delete

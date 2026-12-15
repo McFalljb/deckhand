@@ -2366,7 +2366,7 @@ project when no session is open. Use **Session** to go back.
   **Create a file in Explorer to get started.** With no project, **Open a project to browse files.**
   When creating or renaming a file, check **File or folder name** for errors before submitting.
   Press Enter to open the best match across the whole checkout. While **Searching…** shows,
-  visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead.
+  visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead. Matching lines use a monospaced font.
   The match count sits above the results. Each match shows the file and line; Enter opens the first.
   In Quick switch, matching sessions show their project and machine; **Open** returns to an open session
   and **Resume** reopens a saved one.
@@ -2593,7 +2593,7 @@ open **All workspace tools**, select the workspace, and choose **Manage tools** 
 
 In **Project tools**, select a tool and choose **Inherit**, **On** or **Off** in its details.
 **Filters** includes harness and status choices. Use **Clear filters** after an empty search.
-**All workspace tools** compares enabled counts by kind (Skills, MCP, Crew, Prompts, Extensions and Mods); choose a tool to trace its source.
+**All workspace tools** compares enabled counts by kind (Skills, MCP, Crew, Prompts, Extensions and Mods); choose a tool to trace its source. The wide table uses equal-width digits for comparison.
 
 For Crew, **Prompt** edits the instructions without replacing the profile’s configuration.
 **Profile** sets the description, model, thinking, mode, tools, skills and MCP servers.

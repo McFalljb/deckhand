@@ -530,6 +530,38 @@ uiir_find :: proc(tree: ^uiir.Tree, key: string) -> u32 {
 // ---- #577: text never split inside a UTF-8 sequence ----
 
 @(test)
+ui_tree_text_roles :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Code}}, {key = "code", text = "let x"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Tabular}}, {key = "count", text = "0123456789"})
+	uiir.builder_leaf(&b, {kind = .Text, flags = {.Tabular}, style = {tone = 2}}, {key = "small", text = "0123456789"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	cmds, _, _ := uitt_frames(&s, &tree)
+	want := []Font_Kind{.Mono, .Tabular, .Tabular_Small}
+	seen := 0
+	for i in 0 ..< cmds.length {
+		cmd := clay.RenderCommandArray_Get(&cmds, i)
+		if cmd.commandType != .Text do continue
+		kind, _ := font_id_split(cmd.renderData.text.fontId)
+		testing.expect_value(t, kind, want[seen])
+		seen += 1
+		zero := text_width("0", kind)
+		testing.expect(t, zero > 0)
+		for digit in 1 ..= 9 do testing.expect_value(t, text_width(fmt.tprintf("%d", digit), kind), zero)
+	}
+	testing.expect_value(t, seen, len(want))
+}
+
+@(test)
 ui_tree_text_elision :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator()
 	defer free_all(context.temp_allocator)

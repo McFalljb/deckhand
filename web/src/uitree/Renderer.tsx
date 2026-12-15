@@ -876,6 +876,8 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     n.style.motion ? `uit-m-${Math.min(n.style.motion, 3)}` : "",
     hasFlag(n, "clip") && !guard ? "uit-clip" : "",
     hasFlag(n, "wrap") ? "uit-wrap" : "",
+    n.kind === "text" && hasFlag(n, "code") ? "uit-mono" : "",
+    n.kind === "text" && hasFlag(n, "tabular") ? "uit-tabular" : "",
     n.layout.justify === 2 ? "uit-center" : "",
     selected ? "uit-sel" : "",
     disabled ? "uit-dis" : "",

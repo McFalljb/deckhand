@@ -1221,6 +1221,10 @@ uit_weight :: proc(n: ^uiir.Node) -> u16 {
 	   n.layout.h.kind == .Fixed && n.layout.h.v <= 25 {
 		font = FONT_UI_SMALL
 	}
+	if n.kind == .Text {
+		if .Code in n.flags do font = FONT_MONO
+		else if .Tabular in n.flags do font |= FONT_TABULAR
+	}
 	switch n.style.weight {
 	case 2, 3: return font | WEIGHT_HEADER
 	case 4:    return font | WEIGHT_BOLD

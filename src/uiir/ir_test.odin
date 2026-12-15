@@ -151,7 +151,7 @@ check_refuses_each_mutant :: proc(t: ^testing.T) {
 		{"a native node without a native kind", "native", proc(t: ^Tree) {t.nodes[6].native = .None}},
 		{"a native kind on a text", "native", proc(t: ^Tree) {t.nodes[4].native = .Recovery}},
 		{"a mirror flag on a text", "mirror", proc(t: ^Tree) {t.nodes[4].flags += {.Mirror}}},
-		{"an unknown flag", "unknown flag", proc(t: ^Tree) {t.nodes[4].flags = transmute(Node_Flags)u32(1 << 16)}},
+		{"an unknown flag", "unknown flag", proc(t: ^Tree) {t.nodes[4].flags = transmute(Node_Flags)u32(1 << (uint(max(Node_Flag)) + 1))}},
 		{"a NaN size", "finite", proc(t: ^Tree) {z: f32; t.nodes[2].layout.w.v = 0 / z}},
 		{"an infinite size", "finite", proc(t: ^Tree) {z: f32; t.nodes[2].layout.h.max = 1 / z}},
 		{"a size kind out of range", "enum", proc(t: ^Tree) {t.nodes[2].layout.w.kind = Size_Kind(9)}},
@@ -346,8 +346,11 @@ builder_counts_a_write_s_strings_together :: proc(t: ^testing.T) {
 @(test)
 codec_round_trips :: proc(t: ^testing.T) {
 	s := sample_tree()
+	s.nodes[4].flags += {.Tabular}
+	s.nodes[9].flags += {.Code}
 	defer tree_destroy(&s)
 	enc := encode_full(&s, context.temp_allocator)
+	testing.expect(t, strings.contains(enc, `"tabular"`) && strings.contains(enc, `"code"`))
 	d, err := decode_full(enc)
 	testing.expect_value(t, err, "")
 	eq, why := tree_equal(&s, &d)

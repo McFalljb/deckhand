@@ -115,6 +115,8 @@
 .uit-k-spacer { flex: 1; }
 .uit-k-separator { flex: none; background: var(--uit-c-line); min-height: 1px; min-width: 1px; align-self: stretch; }
 .uit-k-text { white-space: pre; }
+.uit-mono { font-family: var(--uit-mono); }
+.uit-tabular { font-variant-numeric: tabular-nums; }
 .uit-p-desktop .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-size: .71875rem; }
 .uit-p-compact .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-size: .8125rem; }
 :where(.uit-p-desktop) .uit-n.uit-fixed-h { min-height: 0; }

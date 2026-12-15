@@ -2073,7 +2073,8 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 		if b, _ := ui_get_bool(L, idx, "replace_parent"); b do n.flags += {.Replace_Parent}
 		if ui_get_name(L, idx, "placement", {"", "center", "end"}, w, line) == 2 do n.flags += {.End_Sheet}
 	}
-	if n.kind == .Field do if b, _ := ui_get_bool(L, idx, "code"); b do n.flags += {.Code}
+	if n.kind == .Field || n.kind == .Text do if b, _ := ui_get_bool(L, idx, "code"); b do n.flags += {.Code}
+	if n.kind == .Text do if b, _ := ui_get_bool(L, idx, "tabular"); b do n.flags += {.Tabular}
 	if n.kind == .Button {
 		if b, _ := ui_get_bool(L, idx, "save_key"); b do n.flags += {.Save_Key}
 	}

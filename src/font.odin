@@ -14,7 +14,7 @@ package main
 //   tb_glyph_render(face, glyph, scale, subx, box..., dst RGBA, stride, thicken) -> colour
 //   DEFAULT_MONO_FAMILIES, DEFAULT_UI_FAMILY, TEXT_BACKEND
 //
-// Here: three font sets (UI, UI small, terminal mono; Clay's fontId picks
+// Here: font sets (UI, UI small, headings, mono and tabular; Clay's fontId picks
 // one), a cache of shaped runs (UI strings and terminal cells), a cache of
 // rasterised glyphs in the atlas, box-drawing/block sprites
 // (text_sprites.odin), and the quads. Glyphs are rasterised on first use, at
@@ -57,6 +57,8 @@ Font_Kind :: enum u8 {
 	UI_Small,
 	Mono, // terminal
 	UI_Heading,
+	Tabular,
+	Tabular_Small,
 }
 // Clay fontId = kind | FONT_BOLD (theme.odin's WEIGHT_* are these).
 FONT_UI :: u16(Font_Kind.UI)
@@ -66,10 +68,12 @@ FONT_MONO :: u16(Font_Kind.Mono)
 FONT_BOLD :: u16(4)
 FONT_ITALIC :: u16(8) // UI text in the set's italic face (preview tabs)
 FONT_SEMIBOLD :: u16(16) // section headers; bold where the family has no semibold
+FONT_TABULAR :: u16(32) // preserve the size and weight bits of UI text
 
 font_id_split :: proc(id: u16) -> (kind: Font_Kind, bold: bool) {
-	k := id & 3
-	return k <= u16(max(Font_Kind)) ? Font_Kind(k) : .UI, id & FONT_BOLD != 0
+	kind = Font_Kind(id & 3)
+	if id & FONT_TABULAR != 0 do kind = kind == .UI_Small ? .Tabular_Small : .Tabular
+	return kind, id & FONT_BOLD != 0
 }
 
 font_id_italic :: proc(id: u16) -> bool {return id & FONT_ITALIC != 0}
@@ -230,7 +234,7 @@ fonts_apply :: proc(cfg: Font_Config, dpi: f32) -> bool {
 	if !sok do small = ui
 	heading, hok := open_set(ui_fams, cfg.ui_pt + 5, dpi)
 	if !hok do heading = ui
-	font.sets = {.UI = ui, .UI_Small = small, .Mono = mono, .UI_Heading = heading}
+	font.sets = {.UI = ui, .UI_Small = small, .Mono = mono, .UI_Heading = heading, .Tabular = ui, .Tabular_Small = small}
 
 	m := mono.metrics
 	font.cell_w = max(1, math.round(m.advance))
@@ -458,7 +462,24 @@ text_run :: proc(s: string, kind: Font_Kind, bold := false, italic := false, sem
 	style := semibold ? 4 : (bold ? 1 : 0) | (italic ? 2 : 0)
 	key := hash.fnv64a(transmute([]u8)s, 0xcbf29ce484222325 ~ u64(int(kind) | 8 | style << 4) * 0x100000001b3)
 	if i, ok := font.runs_by_key[key]; ok do return i
-	return add_run(key, font.sets[kind].faces[style], s, true, 1 << 30)
+	if kind != .Tabular && kind != .Tabular_Small do return add_run(key, font.sets[kind].faces[style], s, true, 1 << 30)
+
+	// Keep the UI face and advances of non-digits. Centre each digit in
+	// a cell as wide as “0” in the cached run so measuring and painting agree.
+	cell := text_width("0", kind == .Tabular ? .UI : .UI_Small, bold, italic, semibold)
+	idx := add_run(key, font.sets[kind].faces[style], s, true, 1 << 30)
+	r := &font.runs[idx]
+	shift: f32
+	for &g in font.run_glyphs[r.first:][:r.count] {
+		g.x += shift
+		if g.cluster < 0 || int(g.cluster) >= len(s) || s[g.cluster] < '0' || s[g.cluster] > '9' do continue
+		delta := cell - g.advance
+		g.x += delta / 2
+		g.advance = cell
+		shift += delta
+	}
+	r.width += shift
+	return idx
 }
 
 // The shaped run for a string at `scale` times its set's size (Markdown

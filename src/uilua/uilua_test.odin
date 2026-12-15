@@ -1324,7 +1324,8 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 			k.dialog{key="protected", label="Edit", dismiss=false, header=k.dialog_header{key="pin", label="Edit", close=ui.intent("cancel")},
 				ui.scroll{key="scroll_body", ui.text{key="note", "Note"}}, footer=k.toolbar{key="rail", label="Actions"}},
 			k.key_value{key="facts", label="Owner", value="Studio", stacked=true, trailing=ui.badge{key="live", "Live"}},
-			ui.text{key="elided", "src/lib/index.ts", elide="middle"},
+			ui.text{key="elided", "src/lib/index.ts", elide="middle", code=true},
+			ui.text{key="digits", "123", tabular=true},
 			ui.text{key="short", "Long title", elide="end"},
 			k.icon_button{key="named", label="More actions", icon="more", on_press=ui.intent("more")},
 			k.list_row{key="path-row", label="Project", title_elide="end", secondary="/code/Harbor", secondary_elide="middle"},
@@ -1348,6 +1349,7 @@ uilua_kit_reload :: proc(t: ^testing.T) {
 		facts := find_key(tree, "facts")
 		testing.expect(t, tree.nodes[facts].kind == .Row && tree.nodes[find_key(tree, "live")].parent == facts, "even stacked values keep trailing badges beside the copy")
 		path := tree.nodes[find_key(tree, "elided")]
+		testing.expect(t, .Code in path.flags && .Tabular in tree.nodes[find_key(tree, "digits")].flags)
 		testing.expect(t, .Elide_Middle in path.flags && .Elide_End in tree.nodes[find_key(tree, "short")].flags)
 		testing.expect_value(t, uiir.str_get(tree, path.sem.label), "src/lib/index.ts")
 		n := tree.nodes[find_key(tree, "named")]

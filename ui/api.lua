@@ -68,7 +68,8 @@
 ---@field active? boolean        -- the same flag as selected (tabs)
 ---@field disabled? boolean
 ---@field wrap? boolean
----@field code? boolean  -- multiline field with a source gutter
+---@field code? boolean  -- monospaced text, or a multiline field with a source gutter
+---@field tabular? boolean  -- equal-width digits in text
 ---@field replace_parent? boolean  -- a page within a modal, not a second overlay
 ---@field save_key? boolean  -- the modal's Save button
 ---@field file_keys? boolean  -- ui.tree: reserve file commands while a bundled row has focus
@@ -335,7 +336,7 @@ return {
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_double_click", "on_drag", "on_drop", "on_press", "on_select", "on_submit",
 		"on_toggle", "pad", "placeholder", "placement", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "shortcut", "src",
-		"text", "title", "tone", "value", "view", "w", "weight", "wrap",
+		"tabular", "text", "title", "tone", "value", "view", "w", "weight", "wrap",
 	},
 	slots = {"workspace.navigator", "workspace.work", "workspace.inspector", "workspace.overlay", "workspace.jobs", "inspector.sections"},
 	selectors = {

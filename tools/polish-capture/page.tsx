@@ -144,6 +144,14 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     const button = node('new_chat');
     check(getComputedStyle(button.querySelector('svg')).stroke === getComputedStyle(button).color, 'primary glyph lost its ink');
   }
+  if (screen === 'project-search') {
+    const code = document.querySelector('[data-uit-key="match:1"] [data-uit-key="title"]');
+    check(code && getComputedStyle(code).fontFamily.includes('monospace'), 'search result lost its code face');
+  }
+  if (screen === 'tools' && innerWidth >= 1440) {
+    const count = document.querySelector('button [data-uit-key="columns"] .uit-k-text');
+    check(count && getComputedStyle(count).fontVariantNumeric === 'tabular-nums', 'workspace digits not tabular');
+  }
   if (screen === 'ide-split') {
     const code = document.querySelector('.uit-code');
     check(code.getBoundingClientRect().bottom > code.closest('.uit-pane').getBoundingClientRect().bottom - 40, 'editor stopped short');

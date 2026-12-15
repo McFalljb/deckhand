@@ -701,6 +701,21 @@ test("renderer: the welcome tile and small mark use the actual SVGs, not tinted 
   });
 });
 
+test("renderer: code and tabular text keep distinct roles on the wire", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    m.nodes = [{ id: "0x1", k: "column", key: "root", c: ["0x2", "0x3"] },
+      { id: "0x2", p: "0x1", k: "text", key: "code", t: "let x", fl: ["code"] },
+      { id: "0x3", p: "0x1", k: "text", key: "count", t: "123", fl: ["tabular"] }];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    assert.equal(root.one("uit-mono")?.textContent, "let x");
+    assert.equal(root.one("uit-tabular")?.textContent, "123");
+  });
+});
+
 test("elided text fits and keeps complete graphemes at both cuts", async () => {
   const { elideText } = await R();
   const clusters = ["a", "👩🏽‍💻", "é", "🇨🇦", "/", "b", ".", "t", "s"];

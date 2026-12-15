@@ -80,8 +80,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   project tools) and the notifications. **Context** beside the session tabs toggles the Inspector.
   **Usage** stays at the bottom; **Details ↗** opens the dashboard, as does **Usage** in the
   palette. An update never takes the keyboard.
-- **Atlas** (⌘J): Atlas's violet Control Center takes the panes' place with **← Back** and five
-  tabs: **Chat**, **Inbox**, **Memory**, **Insights** (tracked Findings and Cases), and **Ship's
+- **Atlas** (⌘J): Atlas's violet Control Center takes the panes' place with **← Back** and four
+  tabs: **Chat**, **Inbox**, **Memory**, and **Ship's
   Log** (recorded changes with **Undo**, confirmed bulk **Undo since**, and **Restore**). Settings,
   Tools, Mods and Jobs live in their primary destinations instead of duplicating them here.
   See [Atlas](#atlas).
@@ -2372,7 +2372,7 @@ The rail has eleven sections: **Workspace** (**Appearance**, **Inspector**, **No
 **Atlas & Automation** (**Atlas**, **Job defaults**), and **System** (**Machines**, **Safety**).
 Open **Appearance** for setup, keyboard shortcuts, Edit UI and updates; **Harnesses** for
 templates, skills and crew management; **Machines** for Web & Phone; or **Safety** for agent
-access, policies and mods. The search box on top searches every setting by its label and section
+access and mods. The search box on top searches every setting by its label and section
 names and jumps straight to matching sections. **Instructions** edits the file in the same editor
 as an editor tab (one document, never a second copy); **Edit UI** is the [component
 explorer](#lua-ui-components-and-edit-ui). On a phone, Settings is a section list, then one
@@ -2597,7 +2597,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   delivered batches collapse to one line in the transcript (expand to read the full answers).
 - **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
   `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
-  `memory_write`, `remember`, `memory_read`, `memory_note`, `papercut_report`,
+  `memory_write`, `remember`, `memory_read`, `memory_note`,
   `skill_list`, `skill_write`, `instructions_get`, `instructions_set`, `instructions_adopt`,
   `skills_inventory`, `skill_set_scope`, `skill_adopt`, `skills_adopt_all`, `skill_trust_assets`,
   and `skills_trust_all`, each through Deckhand (without a Deckhand connection they refuse and
@@ -2642,7 +2642,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   and all configured accounts by default while project tabs default to their own canonical project
   and may opt in to cross-project search via `all_projects` or `project_id` — still within their
   own account — when **Cross-project memory search in project tabs** (`memory_cross_project`, toggled
-  in **Settings → Atlas & Learning**, or via local-user `set_memory_cross_project`)
+  in **Settings → Atlas**, or via local-user `set_memory_cross_project`)
   is enabled; `.Mod`, remote hubs, paired browsers, and scripts remain strictly restricted to active
   default accounts with no `all_accounts`, `all_projects`, or tool chunks;
   configurable `memory_fts_retention_days` via `set_memory_fts_retention` defaulting to 365
@@ -2662,17 +2662,14 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   optional inline `[scope: models=...; projects=...; harnesses=...]` bullets), and no-model
   guaranteed-delivery & narrowed recall (`memory_recall`, strictly `<= 600` chars with verified
   absolute `path: <abs>` `SKILL.md` pointers and stable `^mem_...` tags): on
-  `trigger: "prompt"` (default, controlled by `set_prompt_recall` when `atlas_learns` is on and
-  not paused), recall is narrowed strictly to project-scoped active, model-scoped active, and
+  `trigger: "prompt"` (default, controlled by `set_prompt_recall`), recall is narrowed strictly to project-scoped active, model-scoped active, and
   draft skills (excluding globally exported active skills already advertised in
   `<available_skills>`, stale skills, and untriggered Recall prose — Recall prose remains
   searchable on demand via `memory_search`), gated by `curated_fts` corpus IDF (`DF < 10%`), a
   BM25 floor (`<= -2.5`), and a `len >= 6` prefix guard; on `trigger: "post_tool_error"` (wired
-  from Pi's `tool_result` error hook and Claude Code's `PostToolUseFailure` Bash hook, active
-  whenever `atlas_learns` is on and not paused), recall runs exact-keyed `triggered_lesson`
+  from Pi's `tool_result` error hook and Claude Code's `PostToolUseFailure` Bash hook), recall runs exact-keyed `triggered_lesson`
   (`trigger:<kind>=<key>`) lookup across `memory/recall/*.md`, matches in-scope non-archived
-  skills' `## Error Recovery` bullets, and falls back to high-precision `curated_fts` hits)
-  for pi, Claude Code, and Codex when `atlas_learns` is on and not paused. In the Atlas **Memory**
+  skills' `## Error Recovery` bullets, and falls back to high-precision `curated_fts` hits. In the Atlas **Memory**
   tab, **What Atlas knows** (default, alongside **Search**) shows a calm, virtualized browser over
   `memory/USER.md` ("Every session", 1,500-char cap), `memory/MEMORY.md` ("Every session",
   4,000-char cap), and `memory/recall/*.md` ("Only when relevant") with capacity meters and a
@@ -2702,21 +2699,10 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `workspace.json` for provenance and out-of-band edit detection across restarts — not a defense
   against a malicious same-user process — with `0600` single-file undo backups under
   `<data_dir>/ledger-backups/`) and governed by your local-only Safety Dial
-  (`strict`, `balanced`, `free`), master switches (`atlas_learns`, `mods_enabled`), and
-  emergency pauses (`learning_paused`, `mods_paused`, which can be paused from a paired
-  browser and resumed locally). Legacy end-of-session reviews (`review_digest`, `review_run`,
-  `set_review_enabled`, `set_review_budget`) are retired in favor of Loop v4 Fixes: `review_digest`
-  and `review_run` stay registered on the grow-only wire and always refuse without reading,
-  writing, or spawning anything, while `set_review_enabled` and `set_review_budget` are tolerated
-  only for legacy workspace persistence. Recall-only friction reports (`papercut_report` /
-  `papercut_list`) write under `<notes root>/memory/papercuts/`, and the >30% 7-day agent undo
-  circuit breaker continues to auto-pause learning with a notification if agent changes are
-  frequently reverted.
-  Atlas proposals wait in
-  the pending inbox (`<data_dir>/metrics/pending-proposals.json`, inspected via `proposal_list`
-  with optional `brief: true` to omit raw `skill_body` and `limit` up to 200,
-  approved with optional scope and `target` overrides via `proposal_approve`, or dismissed via
-  `proposal_dismiss`).
+  (`strict`, `balanced`, `free`). You can pause mods from a paired browser and resume them at the Mac.
+  Customization proposals wait in
+  the Inbox (`<data_dir>/metrics/pending-proposals.json`, inspected via `proposal_list`,
+  approved via `proposal_approve`, or dismissed via `proposal_dismiss`).
   Dismissing with `remember: true` records the pattern in `<data_dir>/metrics/rejected-proposals.json`
   (`rejection_list`, `rejection_restore`) so Deckhand enforces suppression in code before staging
   or applying future proposals. Meanwhile the background transcript indexer runs automatically on
@@ -2732,82 +2718,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `git diff --quiet`) so they do not inflate error streaks (streaming >16 MB transcripts up to
   64 MB, scanning the 64 KiB header plus recent 16 MiB tail while preserving prior tool-call
   history for >64 MB transcripts, and re-normalising the last 180 days in the background whenever
-  the normaliser version bumps). `session_clusters` is retired in favor of Loop v4 Findings
-  (kept registered on the wire and always refusing without reading or writing anything), while
-  `atlas_problems` runs read-only cross-session detectors (`recurring_failure`, `polling_loop`,
-  regression-based `slow_step`, `session_error_end`, subagent `retry_loop`, `high_compaction`,
-  `subagent_failure_spike`, `rate_limit_hotspot`, and `cross_harness_failure`) over
-  `tool_calls` and `session_stats` asynchronously on a
-  bounded worker thread—answering `pending` and then a private `finished` event (two lines when
-  called via `deckhand --ctl`, cancellable via `cancel`, disconnect, or tab close; default scope:
-  active default accounts plus `pi` across projects; collapsing subagents to their root session,
-  requiring at least 1 hour of inactivity for `session_error_end` and excluding user aborts, using
-  local calendar days and scope-aware bridge deduplication, fencing sanitized normalized titles as
-  untrusted data, and reading single-writer lifecycle state from
-  `<data_dir>/metrics/problem-state.json` for default-scope callers). `atlas_problem_occurrences`
-  returns newest-first paginated occurrences (`limit`, `offset`, using the same `days` window;
-  `include_resolved` is not applicable) for one `prob_<tag>_<12hex>` ID in a single read transaction
-  on the same worker pool—returning opaque `sess_<16hex>` handles, `turn_idx`, timestamp, harness,
-  project label, operation, duration, retry position, and `agent_role` for subagent runs with zero
-  transcript text; occurrences can
-  point into subagent runs and `memory_read_session` reads them under the same project and account
-  scope (while `memory_sessions` still lists top-level sessions only, and `parent_session_id` is
-  emitted only when the parent is in the caller's scope). Legacy `"subagent_profile"` proposals
-  were retired (manage subagent profiles in **Settings → Subagents**; agent-requested
-  customization edits under Strict/Balanced stage as `"customization"` proposals in **Atlas →
-  Inbox**). Allowed for the local user, Home/Atlas,
-  and local project tabs (own project only, even on a hub-attached machine) and refused fail-closed
-  for hub callers, web, and `.Mod`. Plain pi tabs expose both commands as an ordinary
-  `atlas_problems` tool in the memory extension (optional `problem_id` switches to occurrences and
-  reuses the last list's `days` if omitted; output is fenced untrusted data), while on Antigravity
-  it is reached through the `deckhand_tool` gateway when the eager schema budget is full.
-  The memory extension also has a read-only `atlas_case_get` tool (one Case by `case_id`, as named
-  in an Open Fix Session's text): it returns Deckhand's re-scanned, fenced copy of the Case as is,
-  and a project tab may read only its own project's Cases or the Case its Fix Session was opened for.
-  On-demand problem investigation (calling `atlas_investigate`; configured via **Investigator model…** under Settings › Atlas & jobs /
-  `set_investigator_model`, with no silent fallback; local user only, requiring `Atlas learns` on
-  and learning not paused) sends redacted transcript excerpts including tool output from up to five
-  recent root sessions to your investigator model in one tool-less call, marks citations verified
-  only when fully inside a sent window, writes inert `finding.md` and `finding.json` artifacts under
-  `<data_dir>/atlas-investigate/runs/` (keeping the newest 20, with no apply path), opens
-  `finding.md` in a Markdown tab with a verdict and token-count toast, and records exact tokens in
-  `review-budget.json` under `kind = "investigate"` excluded from review totals.
-  An investigation works on one Atlas Case (`case_id`; a problem ID is matched to its Case) and
-  waits its turn on the shared Atlas runner queue instead of failing when another Atlas run is
-  busy: on-demand investigations wait their turn in order, and
-  asking again for the same Case joins the run already waiting. Pausing
-  learning or turning it off (yourself, or the circuit breaker) stops the running Atlas run and
-  cancels every waiting one. The Case
-  shows `investigating` while it waits or runs, and afterwards records the verdict, summary,
-  cause and confidence. If you approve, dismiss or resolve the Case's change while it is being
-  investigated, your decision wins: the finding stages nothing and leaves the Case's verdict as it is. Raw web pages fetched by a tool are cut to their status line, and memory
-  entries from untrusted sources (`src:job`, `atlas_auto`, `web`, `tool_output`, `pasted`) are never
-  sent. A `benign`, `cannot_tell` or `detector_noise` verdict only records on the Case
-  (`detector_noise` flags it as a detector candidate and never hides anything); a `real_problem`
-  with medium or high confidence and at least one citation Deckhand could verify stages at most
-  one `fix_brief` for your approval in the Atlas Inbox (or concludes `nothing_to_do` when no fix
-  brief is warranted), unless the Case is muted or you rejected the same fix brief before.
-  Background auto-investigation (`set_atlas_auto_investigate`, persisted as
-  `atlas_auto_investigate` for legacy workspace compatibility) is retired: investigations run only
-  when you start them on demand.
-  For pi tabs only, Deckhand also supports two deterministic typed runtime policies stored in
-  `<data_dir>/runtime-policies.json` (`error_streak_redirect` and `exact_retry_blocker`, managed
-  via `policy_list`, `policy_set` — which writes the full policy definition for that `id` —
-  `policy_active`, and `policy_trigger_record`), using fixed
-  Deckhand-vetted nudge text, per-session auto-pause caps, privacy-safe trigger logs
-  (`<data_dir>/metrics/policy-triggers.jsonl`), transient per-tab nudge notices, and per-policy
-  ledger undo (`policy:<id>`). Instant SQL checks (`policy_check`) count how often a threshold
-  would have fired in recent matching pi sessions (requiring at least 20 matching sessions), and
-  deterministic cluster suggestions (`policy_suggest`, run on demand and when background indexing
-  updates `session_stats`) stage
-  policy proposals into the pending inbox where they always require local approval (never
-  auto-applied, even in `free` mode).
-  Pattern synthesis is retired (Harness v3 PR 7): `synthesis_run` (local user only) stays for older
-  clients and always refuses with "pattern synthesis was retired; use Investigate on a Case",
-  reading, spawning and changing nothing; nothing starts it in the background. Recurring
-  same-polarity corrections across sessions now become Atlas Cases with zero LLM tokens, and you
-  diagnose a Case with **Investigate**. An old `<data_dir>/metrics/synth-state.json` is left on disk
-  unread.
+  the normaliser version bumps).
   Unified instructions commands
   (`instructions_get`, `instructions_set`, `instructions_adopt`, `adoption_list`,
   `adoption_restore`), 1-file subagent profile commands (`subagent_profiles_get`,
@@ -2816,20 +2727,9 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   `skill_trust_assets`, `skill_adopt`, `skills_adopt_all`, `skills_trust_all`) manage global (`<notes root>/instructions/`, with `AGENTS.md`,
   per-harness overrides `pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`, and `overrides.json` modes
   `inherit`/`append`/`replace`, delivered at `SessionStart` via `memory_loaded`'s
-  `instructions_context` independently of Atlas learning and separate from data-only
+  `instructions_context` separate from data-only
   Loaded memory — symlink-refused and budgeted up to 16 KiB in pi and 6,000 UTF-16 chars
   inside Claude/Codex/Antigravity/Copilot's `SessionStart` budget without touching user dotfiles).
-  Legacy learned instruction rules (`rule_list`, `rule_propose`, `rule_approve`, `rule_prune`,
-  `rule_drift_lint`) and `AGENTS.md` promotion (`agents_md_propose`) were retired in Loop v4:
-  those commands remain registered on the grow-only wire for older clients and always refuse
-  cleanly with zero disk writes (use Loop v4 Fixes or **Settings → Instructions** instead),
-  leaving any legacy `<data dir>/metrics/instruction-rules.json` file on disk untouched.
-  Legacy weekly curation (`curator_report`, exposure telemetry, routing telemetry, recall decay /
-  holdout quarantine, and native Claude Code & Codex memory import) was retired in Loop v4:
-  `curator_report` remains registered on the wire for older clients and always refuses, leaving
-  any legacy files on disk untouched. If you had turned on the old job note Deckhand seeded
-  (`<jobs folder>/atlas-weekly-curator.md`), Deckhand turns it off once (`enabled: false`) and shows
-  one Atlas notice; a job note you wrote yourself, or one you turn back on afterwards, is left alone.
 - **Session-note reminder** (`notes`, off by default): reminds the session to update its session
   note before pi compacts its context, naming your notes folder (`PI_KIT_NOTES_DIR`, see
   [Your folders](#your-folders)). Useful only if you keep session notes.
@@ -2868,7 +2768,7 @@ opened).
 
 ### Skills
 
-**Settings › Skills** lists the skills Deckhand manages (yours and the ones Atlas learned) and
+**Settings › Skills** lists the skills Deckhand manages (yours and those created by Atlas) and
 the native skills each agent loads by itself, beside the selected skill's detail. Above the list,
 **+ New skill** opens a form in the detail (name, description, harnesses and projects; **Create
 skill** or **Cancel**): the skill is made with a starter body and its `SKILL.md` opens in an editor
@@ -3132,39 +3032,6 @@ shows whether the repository has `AGENTS.md` or `CLAUDE.md`, and offers **Open A
 one is present. **Adoption backups →** opens **Activity & Audit**, where an adoption can be undone
 from its backup.
 
-### Policies & guardrails
-
-Runtime policies watch pi, Claude Code and Codex tabs for loops (the same failing call again and
-again) and risky commands, and step in with a short reminder to the agent. The section is a list
-and a detail (see the layout above). Each row shows the policy, its kind and whether it is
-**On**, **Off** or in **Shadow** (watching only). The detail's header holds **Edit**,
-**Enable** or **Disable**, and **Undo** (its last change) while one can be undone; the detail
-says what the policy does, why, its harnesses, projects and models, shadow mode (until when),
-its shadow hits over 7 days, who created it and when it was created and updated, and what the
-agent is told, below; the detail scrolls. **+ New policy** and **Edit** turn the detail
-into the editor, with **Save** and **Cancel** in its header (Esc cancels too): the kind, the
-rule for a command guardrail, **Enabled** and **Shadow mode** switches, the threshold, how often
-it may step in per session, the harnesses (none picked: all three), **Projects ▾** (the project
-picker; none picked: **All projects**), models and why. **Check past sessions for loops** looks
-through recent sessions for loops a policy would have caught.
-
-**No long foreground sleep.** A **Command guardrail** with the rule **No long foreground sleep**
-(`no_foreground_sleep`) catches a foreground shell call that waits with a `sleep` of 15 seconds or
-more: also in `;`, `&&` and `|` chains, `if`, `case` and `for`/`while`/`until` loops, `timeout N
-sleep …` (at most N seconds), and a `wait` for a `sleep` started with `&`; not `bash_bg` or Claude
-Code's background shells, and not a `sleep` whose whole command, group or loop a lone `&`
-backgrounds. Nothing is on until you add the policy and save it: enabled, it sends the agent a
-short reminder (pi: start long waits with `bash_bg` or `monitor`; Claude Code: Bash with
-`run_in_background`, or `Monitor`); in shadow mode it only counts. It never blocks the command.
-Like every command guardrail it applies in pi tabs as well as Claude Code; pi subagent children
-don't get policies yet. To see how often it would fire, run
-`node scripts/policy-backtest.mjs --rule no_foreground_sleep --days 14` in a Deckhand checkout: it
-reads your pi, Deckhand subagent and Claude Code transcripts, writes nothing, and prints the
-matches by harness, parent or subagent child and project, the seconds slept, and up to 15 sample
-commands, each cut around the `sleep` that matched. Redacting secrets from the samples is best
-effort (token shapes, `key=value`, `Bearer`, `--password`/`--token` values, mysql's `-p`,
-`-u user:pass`, URL passwords), so read them before you paste them anywhere.
-
 ### Extensions & mods
 
 The **Lua mods enabled** and **Mods may hide rows** switches, then **Run check** (each mod's files
@@ -3347,20 +3214,19 @@ when the build session finishes").
 
 - **To switch to or from Atlas**, click **Atlas** on The Bridge or press ⌘J (pressing ⌘J again
   returns to your previous session). From ⌘K you can also go straight to a section: **Atlas:
-  Chat**, **Atlas: Inbox**, **Atlas: Memory**, **Atlas: Insights & Problems** (opens **Cases**)
+  Chat**, **Atlas: Inbox**, **Atlas: Memory**,
   and **Atlas: Activity & Audit** (the Ship's Log); **Atlas: Instructions & Skills**, **Atlas: Mods** and
   **Atlas: Jobs** open those sections too. Selecting any project or session in the navigator
   switches straight back to it.
-- **The Control Center**: Atlas is one violet-accented page with **← Back** and five tabs:
-  **Chat** (Atlas's own pi terminal, or **Start Atlas**), **Inbox**, **Memory**, **Insights**
-  (tracked Findings and Cases), and **Ship's Log** (the change ledger: who made each change,
+- **The Control Center**: Atlas is one violet-accented page with **← Back** and four tabs:
+  **Chat** (Atlas's own pi terminal, or **Start Atlas**), **Inbox**, **Memory**, and **Ship's Log** (the change ledger: who made each change,
   **Undo**, confirmed Mac-only **Undo since**, and **Restore** for dismissed items). Mods, Tools,
   Settings and Jobs are managed in **Settings** and the main workspace rather than duplicated
   inside Atlas. On a phone the sections are a strip of short names over one section. Files you
   open from Atlas open as ordinary tabs of its Home session, which keeps its own tab strip and
   split panes (⌘T, ⌘D, ⇧⌘D, ⌘1–⌘9; ⌘W closes the active tab, never Atlas itself).
 - **Files opened from Atlas**: clicking `USER.md`, `MEMORY.md`, `FORGOTTEN.md`, `AGENTS.md`, a skill's `SKILL.md`, a mod's `init.lua`, or a job definition opens the file as a regular editor tab right in Atlas's top tab bar—using the full built-in editor (toolbar, Find ⌘F, Replace ⌥⌘F, Go to line ⌘L / ⌃G, toggle comment ⌘/, Undo/Redo, soft wrap, right-click menu, changed-on-disk Reload / Keep mine banner, and **Preview**/**Source** ⇧⌘V for Markdown files) without leaving Atlas.
-- **The Inspector beside Atlas** (⌥⌘B): shows a calm status card (Atlas's running/working status, **Model** picker button, and `Learning on · N waiting` or `Learning off`, clickable to open **Inbox**) that expands only for real exceptions (undo breaker tripped, daily budget >90%, or learning/mods paused), followed by Atlas's own live **Subagents**, **Background Shells**, **Todos**, and mod panels, with **Usage** pinned at the bottom.
+- **The Inspector beside Atlas** (⌥⌘B) shows its status and a **Model** picker.
 - While Deckhand is in the background, Atlas finishing or
   asking raises a macOS notification (Settings › Notifications: **Atlas's notifications**).
 - **Where it works**: Atlas starts in your [main folder](#your-folders), or in the data dir's
@@ -3381,53 +3247,6 @@ when the build session finishes").
   (an unplugged drive: no copy each time it comes and goes). If pi fails to make the copy,
   Atlas's terminal says so and its next start resumes the old conversation where it was.
 
-### How Atlas learns
-
-Atlas learning is **optional and off by default** (`Atlas learns: OFF`). Turn it on in **Atlas → Inbox** or **Settings → Atlas & Learning** when you want Deckhand to spot recurring habits and retry loops across your coding sessions. Turning it off stops Atlas learning passes, investigations, and new suggestions (local search indexing and any runtime policies you already turned on keep working).
-
-One four-step loop governs everything:
-
-1. **Watch (local only):** While you work in pi (including nested subagent runs), Claude Code, and Codex, Deckhand indexes transcripts locally (SQLite schema v12) for search and records per-role subagent telemetry (`agent_role`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cost_usd`, `duration_ms`, `outcome`), directly observable error streaks, subagent `retry_loop` and `high_compaction` problems (clustered separately from parent sessions so subagent patterns stay isolated), and normalized tool-call telemetry with zero extra model calls (benign no-match exits from search tools like `rg` or `grep` are not counted as errors, and `claude-bridge` mirror calls are deduplicated at read time without hiding Claude conversations from search).
-2. **Suggest:** Deckhand tracks recurring friction locally—from detected error/retry streaks, recurring user corrections, skill friction, and agent-reported papercuts—and lets you investigate problems on demand with your chosen Atlas learning model (or optional `investigator_model` override) to stage a `fix_brief` (or conclude `nothing_to_do`). Deckhand also checks your local history for repeated error or retry streaks and proposes typed runtime policies (`policy`) when the same pattern recurs, while agent-requested Settings edits under Strict or Balanced safety dials stage as `customization` proposals in **Atlas → Inbox** (never auto-applied without your approval).
-3. **You decide:** Active suggestions (`fix_brief`, `policy`, and `customization`) wait in **Atlas → Inbox** as calm, plain-English cards showing why the suggestion came up, how many sessions it appeared in, and what happens if you approve or turn it on (with inline warnings for conflicts, duplicates, or locks); any persisted retired legacy proposals appear as dismiss-only `(retired)` cards. Choose **Approve** / **Turn on** (`A`), **Dismiss** (`D`, clears and remembers in **Activity & Audit → Dismissed** so it is not re-suggested), or **Not now** (`X` or `Shift+D`, clears the card once without remembering it). Press `Enter` on a `policy` or `customization` card to expand its exact preview details and (for scoped policies) **Where** controls. Nothing changes how your agents behave without your say-so in the Inbox (unless you set a Safety Dial to Free), and runtime policies always require local approval at this Mac. The A/D/X shortcuts apply to the card opened with **Review change**, not while typing or composing text. In a paired browser, review the change here and decide on the Mac named on the card.
-4. **Keep checking:** Every approved change has one-click **Undo** in **Activity & Audit**, every pi runtime policy auto-pauses for the current tab after its per-session cap (default 3×), and a >30% 7-day undo rate automatically pauses learning (and >30% undo rate pauses mods).
-
-**What stays local vs. what leaves your machine:**
-- **Stays local:** local transcript search indexing, per-session streak counts, recurring correction and skill-friction detection, past-session policy checks, your dismissed-suggestions list, active runtime policies, and live pi runtime nudges (zero model calls).
-- **Sent when you run an investigation (`atlas_investigate`):** sends, to the `investigator_model` you chose (falling back to your Atlas learning model), verbatim excerpts from up to five recent sessions (your messages, the agent's replies, tool calls, and their output such as file contents and command output, each cut to a size), possibly from more than one project, after secret redaction; the problem's title and counts, which come from every session in scope; the Case's title, summary and reported details; up to five of your recently rejected proposal summaries; and your trusted Atlas memory entries (`USER.md`, `MEMORY.md`, Recall, never entries from untrusted sources) and the names and descriptions of skills that apply. Raw web page content fetched by a tool is replaced by its status line.
-
-**How Atlas isolates its `pi` model calls:** Problem investigations and other background Atlas model runs invoke `pi` with no tools—including agy's own tools on Antigravity models (Atlas's tool-less runs set `DECKHAND_NO_TOOLS=1`, which makes Deckhand's Antigravity gate refuse every agy action)—no MCP servers, skills, context files, prompt templates, themes, or extensions (`--no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes`, with `PI_OFFLINE=1` and a stripped environment), loading at most the single extension or package that provides the chosen model's provider (`-e <path>`, which loads that provider package's extensions—pi may also register resources bundled in that single package, though `--no-tools` still keeps tools off and skills out of the prompt). Atlas resolves the provider fresh on the run's worker thread using a packages-only rule: it uses a provider from Deckhand's bundled extensions (`antigravity` / `antigravity-*`), pi's built-ins and `models.json` (`pi --no-extensions --list-models`, called directly with no `-e`), or exactly one user pi package from `pi list` whose source calls `registerProvider`, and ignores overrides elsewhere (loose files in `<agentDir>/extensions/`, project-level `.pi/` extensions, non-matching packages, and pi's built-in extensions such as `llama.cpp` are never loaded or probed). If no pi package provides the model (install local providers with `pi install <path>`), two packages provide it, any candidate package cannot be scanned within its limit, a candidate package with `registerProvider` has an `extensions` or `autoload` filter in `settings.json`, or any candidate probe fails or times out, Atlas refuses the call and surfaces the pause reason in Atlas and Settings (investigations: as the failure toast) rather than guessing or loading all of your extensions; there is no cached latch or startup warm-up, so a lookup problem appears at the next run and clears automatically on the next run once the package is installed or fixed.
-
-**How `Applies to` scoping works:**
-- Every scoped memory note, skill, and pi runtime policy uses an AND filter across **project** (canonical git repo root, so worktrees under `repo-worktrees/<slug>` match `repo`), **harness** (`pi`, `claude`, `codex`), and **model** (provider-stripped, so `qwen` matches `openrouter/qwen-2.5-coder`).
-- New suggestions use meaning-based default scope: personal preferences and globally scoped lessons apply across all projects, harnesses, and models; project lessons, facts, and skills default to the canonical git repo root (carrying across harnesses and models). You can broaden a project suggestion to **All projects** right on its Inbox card.
-- **Settings → Instructions** can show only what applies to the focused tab's project, harness, and model: an **Applied to** chip with **Clear** tops the **Instructions**, **Subagents** and **Skills** pages, which then list only what applies to that tab (Instructions shows that project's files). The chip names what each page filters by: the project on **Instructions**, the project and harness on **Subagents**, and all three on **Skills**. **Clear**, closing Settings, or opening Settings any other way removes the filter. With no tab open (from Settings itself, say), Settings opens unfiltered and says so; if Settings cannot open, you see its error and no filter is set.
-
-**Cross-harness policies, command guardrails & shadow mode:**
-- **Cross-harness (pi, Claude Code, Codex):** local transcript search, Loaded memory at session start, shared skills, recurring-friction Cases and investigations, and cross-harness policy scoping (`scope_harnesses` accepts `pi`, `claude`, `codex`, or empty for all harnesses; `policy_active` is queryable across all three harnesses).
-- **Live runtime enforcement by harness:**
-  - **pi:** live runtime loop-breakers (`error_streak_redirect` after N consecutive failing tool calls; `exact_retry_blocker` after N identical tool calls in a row), and the same deterministic command guardrails as Claude Code, checked as a foreground `bash` call starts (never `bash_bg`); not yet in pi subagent children. `no_foreground_sleep` names each harness's own background tools; see [Policies & guardrails](#policies--guardrails) for it and its backtest.
-  - **Claude Code (`PreToolUse` Bash hook):** deterministic command guardrails (`command_guard`) for fixed, Deckhand-vetted shell command rules (`prefer_rg_over_grep`, `prefer_fd_over_find`, `require_tests_before_push`, `no_foreground_sleep`) evaluated before Bash tool calls with zero LLM calls and fixed vetted guidance (never arbitrary regexes or LLM-authored text).
-  - **Codex:** policies scoped to `codex` are schema-supported, persisted, and queryable via `policy_active` (live runtime hooks for Codex are not yet wired).
-- **7-day shadow mode:** policies can start in shadow mode (`shadow_mode`, default 7 days), logging matching calls (`shadow: true`) to `policy-triggers.jsonl` without nudging or interfering, and surfacing a 7-day summary (`"would have caught N calls this week"`) in **Settings → Policies** (`policy_list`).
-- **Prose→guardrail escalation:** when a user-approved Loaded memory rule (e.g., preferring `rg` over `grep`) is still violated by actual Bash/shell tool calls in 3+ recent matching sessions over 14 days, Atlas stages a 7-day shadow `command_guard` proposal in **Atlas → Inbox** (local approval required; never auto-applied).
-- **Transient nudge notices:** when an enforced policy nudges a pi or Claude Code tab, a brief notice (`Deckhand nudged pi (…) · Why?` or `Deckhand nudged Claude (…) · Why?`) appears above the terminal and clears on your next prompt—no permanent pill is shown when nothing fired.
-
-**Day-in-the-life walkthroughs:**
-1. *Recurring friction to Fix brief:* A Deckhand or repository problem keeps coming up across sessions. Deckhand tracks it as a Case in **Atlas → Cases** (or a Finding there); run **Investigate** on demand to stage a **Fix brief** card in **Atlas → Inbox** with verified session citations and a suggested fix. Open a pre-filled **Fix Session** (never auto-submitted) to apply the fix, then press `A` (**Approve**) once it is fixed so Deckhand verifies it over the next 7–14 days. For user-managed repository or harness instructions, edit them directly in **Settings → Instructions** (or approve an agent-requested **Customization** card in **Inbox**).
-2. *Model-specific retry loop (suggested from pi sessions):* A fast local model repeats the same failing command 5 times in a row across several pi sessions. Click **Check past sessions for loops** (or let it stage in **Inbox**): a **Runtime policy** card, scoped to pi, shows how the rule would have behaved on your past sessions once you have 20+ recent matching pi sessions (below 20, it says `"Not enough recent matching pi sessions to check yet"`), lets you keep it scoped to that model or broaden to all projects, and activates on `A`. Next time that model loops in pi, Deckhand sends a vetted reminder and shows the transient `Deckhand nudged pi · Why?` notice. Atlas looks for these loops, and checks a rule against past sessions, in pi sessions only.
-3. *Dismissing or undoing a suggestion:* Don't want a suggestion? Press `D` (**Dismiss**) to clear it and remember the dismissal — Deckhand blocks that pattern from being suggested again, and you can always click **Restore** in **Activity & Audit → Dismissed Suggestions**. Just want to clear a card for now without remembering it? Press `X` or `Shift+D` (**Not now**). Changed your mind after turning something on? Click **Undo** in **Activity & Audit → Change Log** (or on the policy card itself).
-
-**Unified Cases, hardened papercuts, and reversible mutes:**
-- Deckhand tracks recurring friction, papercuts, regressions, and hygiene work in one unified Case store (`<data_dir>/metrics/atlas-cases.json`), ranked strictly by `(severity_tier, friction_minutes)` without distorting friction scores (`atlas_cases_list`, read-only fenced `atlas_case_get`, `atlas_case_resolve`).
-- Cases synced from detected problems are retired to `resolved` automatically after 7 days unseen (or when the normaliser version bumps) and reopen as `observed` if the problem comes back; Cases you resolve yourself with `atlas_case_resolve` stay resolved.
-- While `Atlas learns` is on and learning is not paused, the background index pass (at most once an hour, with no model calls) also opens two kinds of Case from your recent sessions: a **recurring correction** when you gave the agent the same correction (for example "don't use npm, use pnpm") in at least three separate sessions within 30 days, and **skill friction** when a tool failure or one of your corrections followed within four turns of an agent using one of your Deckhand skills, in at least two separate sessions. A session and its mirrored copy or compacted continuation count once. Only skills the agent actually read or invoked count, never a skill merely suggested in its context, and muted Cases are left alone.
-- Papercuts reported via `papercut_report` are tamper-evidently stamped by core (recording the caller's registered numeric project ID and content SHA-256) and re-scanned on every read from disk so direct edits containing secrets, bidi characters, or prompt injection are quarantined, while forged stamps are flagged as unverified. Eligible papercut clusters promote to the v2 Inbox (`pending-proposals.json` v2 typed payloads) with a rolling 3-per-7-day cap on single-session agent promotions.
-- **Applied-Case verification** (no LLM): while Atlas learning is on and not paused, each background memory index refresh checks applied Cases 7–14 days after you turned a fix on (fast-pathing with zero extra queries when no Cases are applied; weekly curator inventory and hygiene cleanup staging were retired). Approving a fix brief counts as turning a fix on: it never runs anything and offers no Undo, but it means "I fixed it", so the Case is checked the same way, reopens if the problem is not gone, and its card comes back only after a new report or session; it never replaces a change you already turned on for the same Case, which keeps its own check and Undo. Verification re-runs each Case's own counter over the days since apply and over the 14 days before apply. The counter only counts runs of the operation that failed (for a recurring error: every run of the tool and command that produced it; for a polling loop: every run of that command; for a tool papercut: the sessions that used that tool), never all tool calls or sessions. The before-the-fix count is saved on the first refresh after you turn the fix on and is not recomputed later. The verdict is `verified` (a baseline of at least 5 hits and a drop of at least 60%), `no_effect` or `regressed` (the Case reopens, keeping its Undo and linked card), `inconclusive` (the normaliser changed, the operation ran fewer than 5 times by day 14, or the Case has no per-operation counter), or `unverifiable` (legacy hygiene Cases at day 7). A Case with no such counter (repeated corrections, friction after a skill, a Deckhand or skill papercut) is decided by new evidence instead: a new session or report dated more than a day after the fix reopens it as `regressed` (for repeated corrections, two new sessions, since only the session's last activity is known); with none by day 14 it is `inconclusive`, is not offered again until something new happens, and closes by itself once it has been quiet for 7 days. Cases verified in the last 14 days with at least 5 measured runs, with their before → after counts, are listed under `receipts` in `atlas_cases_list` and `atlas_overview`; a Case's verdict and counts are kept when new reports arrive for it.
-- Local users can mute non-critical Cases (`atlas_case_mute`, default 30 days, max 90 days; Harness/MCP Breakage tier 1 cannot be muted) and unmute them at any time (`atlas_case_unmute`); mutes are stored in `rejected-proposals.json` and auto-lift automatically upon expiry or a `>= 2×` rate spike.
-- **What the Atlas page shows about Cases** (the core's side; the redesigned page arrives separately): when Harness Health pauses your Atlas model, `atlas_overview` says which model, why and since when (`harness_health.since_ts`); **Retry** (`atlas_health_retry`) clears the pause so the next background run tries that model again (a new auth error pauses it again at once), and **Switch Model** is `set_atlas_model`; both are for you at this Mac only (not another machine or a paired browser). A pause keeps its start while the same model stays paused, and a provider error says since when too. Each Inbox card that came from a Case carries that Case's measured cost (`friction_minutes`, separate sessions), its `sess_#turn` evidence and what verification will watch (the Case's counter and its baseline). When nothing is waiting, `verifying` lists the fixes being verified and the days until verification must decide (7 days after you turned the fix on for a legacy hygiene cleanup, 14 for any other fix, which may be decided from day 7), so the page can say "Nothing needs you · 2 fixes currently being verified (5d left)"; a fix past that day sets `awaiting_sweep` until the next index sync verifies it. For a Case about Deckhand itself, `atlas_case_issue_draft` drafts an issue title and body for you to copy (fields re-scanned, secrets redacted, paths in your home folder shown as `~/<path>` and your login name as `<user>`, best effort: a path with a space keeps its rest, and other paths and names stay; no session handles, ids or project names are added); Deckhand never posts it.
-- **Open Fix Session** (a core-stamped Case only: a papercut Deckhand stamped from one of your project tabs; a papercut without that stamp is refused as **Unverified source**, and any other Case, such as a detector's, has no Fix Session: investigate it or fix it by hand). `atlas_fix_session_preview` shows the exact text first: a fixed template that names the Case and tells the agent to verify the report independently, reading the fenced evidence with the read-only `atlas_case_get` tool and the sessions and files it references. The Case's own words appear only as quoted data (its title, target and `sess_#turn` evidence), never its suggested fix as instructions, and every field of the Case is scanned again for secrets, hidden direction characters and prompt injection when the text is built; one that fails refuses the preview. You pick where to fix it from your registered projects on this Mac (by project, never guessed from a folder name; where a papercut was seen is often not the repository that owns the bug); the project you chose last time for the same target is offered first, except for `tool` targets (such as `rg`), which you always pick yourself. `atlas_fix_session_open` (this Mac's user only) refuses if the text changed since its preview, then opens a new pi session in that project and puts the text into its input once pi is ready, with control characters removed. It is never sent: you read it and press Enter. Optionally, you can opt in to **Open in a new isolated worktree** (`isolate: true`), which previews offline (never fetching from remotes) a sibling worktree at `<parent>/<repo>-worktrees/fix-<case>`, branch `fix/fix-<case>`, and exact local base commit SHA; refuses if the destination or branch collides, or if the repository defines Git checkout filters (`filter=`, `filter.*`, `core.attributesfile`) or submodules; binds the full isolate tuple into `prompt_hash`; requires explicit local confirmation; records a durable `0600` intent entry in `<data_dir>/fix-worktrees.json` before creating the worktree offline without hooks, filters, or submodules (leaving any partial/failed files intact for manual inspection or Worktree Cleanup rather than auto-deleting them); and launches pi in the verified sibling worktree without ever auto-submitting the prompt. If pi does not take it in time, or exits, the text goes to the clipboard and a notice says why; if you close its session first, it is simply dropped (your clipboard is left alone) and you can open the Fix Session again at once; if an agent or another machine closes it, the text goes to the clipboard and a notice says so. The new session is linked to the Case (`linked_session_ids`, the 4 newest) with the project you opened it in, so each linked session may read the Case with `atlas_case_get` from that project only; a Fix Session closed or exited before its pi ever started is unlinked again.
-
 ### The Atlas tabs
 The Control Center's sections, in detail. **Ship's Log** is
 Activity & Audit; **Tools & Instructions** and **Mods** are the same views as in Settings.
@@ -3437,81 +3256,45 @@ Every Atlas section loads its sections from a separate core without blocking the
 #### Chat tab
 Full-width Atlas pi terminal (or **Start Atlas** card when stopped).
 
-**Above every Atlas tab** (the Atlas session only, under the title bar), two bars appear only when they have something to say:
-- **Harness Health**, only while Deckhand has paused your Atlas model: `⚠ Atlas paused · Auth expired on <model>` (or **Repeated failures** or **Provider error**), then the reason and how long ago it paused. **Switch Model** opens the Atlas model picker (`set_atlas_model`); **Retry** (`atlas_health_retry`) clears the pause so the next background run tries the same model again, shows **Retrying…** while it runs, and then says what the reply says: **Pause cleared: the next background run tries <model> again**, **Nothing to retry: <model> was not paused**, or the core's error. Both are for you at this Mac. The bar (and Receipts) follows the pause as it starts or clears, on any Atlas tab, and goes away by itself once the model is no longer paused.
-- **Receipts**, only when a fix has been measured as working: `✓ Receipts (last 14d): 2 fixes verified · MCP launch errors 12 → 0 (18 runs)`, up to 3 fixes and then **+N more**. A fix counts only after its counter ran at least 5 times since you approved it.
-
 #### Inbox tab
-The single place Deckhand asks for your approval: active staged suggestions (**Fix brief**, **Runtime policy**, **Customization**), persisted legacy cards left on disk from earlier versions (dismiss-only), and pending Lua mods (draft skills live in **Settings → Skills**). Every suggestion uses one card shape:
-- the header: its kind (**Fix brief**, **Runtime policy**, **Customization**, or a retired legacy card kind such as **Memory note**, **Skill**, **Subagent profile**, **Skill patch**, **Rule**, **Triggered lesson**, **Hygiene cleanup**, **AGENTS.md promotion**), what it changes, what it cost (`38 min across 2 sessions (2 repos)`, measured from the Case it came from, or how many sessions it came up in) and its age;
-- its title, then its cause or why, then what it would change: a fix brief's **Suggested fix (from the investigation, not verified):**, a runtime policy's vetted nudge and scope, a customization's target and diff, or a retired notice for persisted legacy cards;
-- **Evidence:** chips (`sess_8879d3a3#14`) for the sessions it cites. Clicking one opens an **Evidence** panel under the card with that turn and two turns either side (**Turn 14 · cited**), read from Deckhand's local search index on this Mac, redacted and never showing a file path. **Show more** reads the next turns; **Close**, `Esc` or clicking the chip again closes it. Only one panel is open at a time. If the session is not in the index, or belongs to a project or account this window cannot read, the panel says so;
-- `Watching: <counter> (baseline …)`: what verification measures after you approve it;
-- a line saying what each button does, then the buttons: **Turn on** or **Approve** (`A`, omitted on retired legacy cards), **Dismiss** (`D`, never suggest it again; restore it in **Activity & Audit → Dismissed**) and **Not now** (`X` or `Shift+D`, hide it; it may come back).
-
-Approving says what actually happened once the core replies:
-- a **Fix brief**: the card says how to fix it (a pre-filled Fix Session, opened from its Case in **Cases**, when Deckhand stamped the report itself) and "Approve once it is fixed: Deckhand verifies it over 7-14 days and may reopen it". Nothing is changed, so there is no Undo;
-- a persisted legacy card (**Memory note**, **Skill**, **Subagent profile**, **Skill patch**, **Rule**, **Triggered lesson**, **Hygiene cleanup**, **AGENTS.md promotion**) left on disk from an earlier version: legacy learning proposal types were retired in Loop v4, so the card shows a retired notice without an approve button. Click **Dismiss** to clear it.
-
-Long queues render the first 40 cards at a time with a **Show more (N remaining)** button so frame rates stay smooth. Navigate with `↑`/`↓` (or `j`/`k`), press `Enter` to toggle details (file/diff, **Where** controls), `A` to approve, `D` to **Dismiss** (`remember: true`), and `X` or `Shift+D` for **Not now** (`remember: false`) (all also available in ⌘K). When empty, Inbox shows an honest explainer if learning is off; with learning on it says **Nothing needs you**, plus the fixes being verified when there are any (`Nothing needs you · 2 fixes being verified (5d left)`, each listed with its days left or **awaiting next sync**), and nothing else. If the overview or the suggestion list failed to load, it shows that error instead of **Nothing needs you**. The browser client shows the same plain-English cards, matching waiting count, and expandable diff details in read-only mode ("Review and approve on your Mac").
+When a Safety Dial requires approval for an agent's customization, the change waits here.
+Choose **Review change** to see what would run and why. At your Mac, **Approve** (`A`)
+applies it, **Dismiss** (`D`) remembers your decision, and **Not now** (`X`) clears just
+this request. **Undo last approval** reverses the most recent approval. You can review
+requests in a paired browser, but decisions must be made on the Mac.
 
 #### Memory tab
 **What Atlas knows** browses every memory entry with `USER.md` / `MEMORY.md` capacity meters (side by side, stacked when narrow) and a detail dock under the list that grows with the entry and scrolls when it is long. **+ Remember** opens an inline drawer to add a note (`memory_write` `op = "add"`) with **Target** (User, Long-term or Recall), **Kind** (Fact, Preference, Lesson, Project), an optional **Project** and **Why**; **Save** shows **Saving…**, keeps your text if the core refuses, and reports the result only when the core replies. **Edit** in the detail dock edits the selected entry's text (and an optional why) in place and saves with `op = "update"` against the version you opened (if the entry changed meanwhile, the save is refused and your edit stays so you can retry).
 
 **Search** runs full-width local search across Claude Code, pi, Codex and Copilot transcripts, memory notes, and skills, with filters for **Kind** (All, Transcript, Memory, Skill), **Harness** (All, pi, Claude, Codex, Copilot), **Role** (All, User, Assistant, Tool), **Project** (All projects or one picked project) and **All accounts**; plus quick-open chips for `USER.md`, `MEMORY.md` and `FORGOTTEN.md` (opened as editor tabs in Atlas), index stats, inline context expansion, and non-blocking **Rebuild Index** (incremental) and **Full rebuild** (`memory_rebuild` with `full: true`), both showing **Indexing…** and disabled while a rebuild runs.
 
-#### Cases tab
-- **Findings** in Cases show the problems being tracked, including the original Case or seed commit, active fix lane progress/blocker/worktree path, and allowed actions. Open **Details** for the evidence, target, scope, proposed change, repository, attempts, PR diff, checks, review, reproduction check (`repro`), deployment exposure stages (`merged → installed → loaded → exposed`), and treated-vs-control measured outcome with separate **Agent wait** and **Owner wait** deltas. Looking never starts a fix or approves a merge. The paired browser and phone show the same records; the Deck shows at most one open finding, preferring one you can act on. No push notifications are sent.
-  - **Fix it** starts a bounded, isolated PR-only fix lane (`loop_finding_fix`, `action: "fix"`) in a fresh worktree with zero merge authority; **Stop** (`action: "stop"`) stops an active lane and terminates its worker process group while keeping partial worktree files on disk; **Revert** (`action: "revert"`) starts an explicit reviewed revert PR against the recorded merged commit.
-  - **Review & Merge** (`loop_finding_merge_preview`) evaluates live PR readiness off the main thread and opens an inline two-step confirmation showing the repository, PR number, canonical diff link, exact base and head SHAs, line count, CI and review status, and explicit **Confirm Merge** (`loop_finding_merge_confirm`) and **Cancel** buttons — or **Continue on Mac** with the exact blocker and no confirm button whenever any service gate fails. Any held single-use `merge_token` is cleared immediately on cancel, disconnect/reconnect, finding version change, or completion.
-  - **Later** puts it off; **Not this** lets you add an optional note, then choose a reason to dismiss it. Expand **Put off**, **Dismissed** or **Done** for past decisions. **Restore** brings back a deferred or dismissed finding or resumes ended tracking, unless another open finding has that target. **Keep** accepts a change that didn’t help. **End tracking** stops waiting for proof or measurement without marking the fix a success or rolling it back.
-  - `loop_findings_list` and `loop_finding_get` are private reads. `loop_finding_decide` is user-only (`.User`: agents, mods, jobs, control, and scripts are refused). `loop_finding_fix`, `loop_finding_merge_preview`, and `loop_finding_merge_confirm` are owner-only (local Mac UI and paired owner phone/web only; agents, mods, jobs, control, scripts, and remote hubs are refused). All four require the displayed version `v` and are never broadcast in events. If another device got there first, the list refreshes; review the new status before acting again. Use **Refresh** to reread both lists after reconnecting.
-- **Cases:** the primary list (`atlas_cases_list` with `include_muted`), one card per Case in the core's order (most serious tier first, then the most friction minutes), with **Refresh**. Each card shows its tier (**Harness / MCP breakage**, **Recurring friction**, **Performance regression**, **Hygiene**), its source (**Detector**, **Papercut**, **Correction**, **Skill friction**, **Hygiene**, **Subagents**), a status chip when it is not simply open (for example **Investigating…**, **Fix waiting in Inbox**, **Verifying (6d left)** or **Verifying (awaiting check)**), the target, the title, "N min across M sessions (K repos)", **Cause:**, **Evidence:** chips (`sess_…#turn`), **Watching:** with the counter and its baseline, and **Last finding (high confidence), 1d ago:** once it was investigated. Its buttons:
-  - **Problem details** (a detector Case only): its `atlas_problems` row for the last 30 days (matched by problem id), with hits, sessions, trend and top ops, and **Occurrences** (`atlas_problem_occurrences`, 10 at a time with **Load more**); "No detector rows for this Case in the last 30 days." when there is none, or "Not in the top 25 detector rows for the last 30 days." when 25 rows came back and its row is not among them.
-  - **View in Inbox** on a Case with a linked fix waiting opens that proposal for review, even beyond the first page. Use `Tab` then `Enter` or `Space` to open it from the keyboard. Approval and dismissal stay disabled until Inbox verifies the link and shows the card. If the link cannot be verified, nothing is selected. Refresh Cases to check again or to restore links after reconnecting. Opening a card never approves or dismisses it.
-  - **Case evidence** on an open, unmuted recurring error is a dated snapshot, not a live account view. It appears only in the local Mac window with the separate background core (the default). It counts indexed hits across all projects for the default accounts at the displayed cutoff plus pi, over the 14 days ending then. The detector counts distinct days using the cutoff's UTC offset for the entire period, even across a daylight-saving change. **Estimated step cost** is hits × mean seconds per tool call (total session time divided by calls in timed pi and Claude sessions in that window, or 30 seconds per hit without timings). It is not measured time lost or a ranking score. **Investigate** checks its own scope and can look across accounts as before.
-  - **Investigate for Fix** is a separate, optional investigation on a current single-tool recurring error. It uses the displayed cutoff and detector scope only, not all accounts. Eligible calls include successes, errors and probes across all operations of that tool. The Investigator checks matching hit turns; the temporary result and any suggested change appear here only, **unverified**, not tracked, staged or applied. For a current, cited real problem with a fix brief, **Save as Finding** explicitly saves the diagnosis and suggested change to Findings without choosing a repository, changing the Case, or starting any work. Citations identify turns, not proof of a fix or savings. Changing the view, account or index can invalidate the run. Refresh Cases after the next detector pass to try again. Ordinary Investigate is unchanged.
-  - With learning on, open Cases or choose **Refresh** to see the latest eligible snapshot. While Cases stays visible, even in a split pane, a new eligible detector pass updates the Cases list and replaces the figures automatically. A pass with no matching errors clears them. This is a read-only update: it does not start detection or an investigation, or change mutes. Other list updates may clear the figures. After hiding the view or reconnecting, reopen Cases or choose **Refresh** to see updates again. The counts describe the index, not every file on disk. A paused or known incomplete pass (including partial transcripts or skipped oversized lines in scope) cannot supply evidence, so even after indexing finishes you may have to wait for the next scheduled detector pass. Evidence expires 15 minutes after the cutoff; refreshing the list cannot extend it. The core rechecks defaults when serving the request. An observed account change, an account refresh or a disconnect hides the snapshot. Deckhand does not poll account folders: a silent filesystem change can go unnoticed until another read or expiry. If scope, coverage or timing cannot be verified, the Case remains available without these figures.
-  - **If counts stay hidden after account recovery:** When the window or core cannot confirm a chosen Claude or Codex default, even a matching fallback is not enough. Cases **Refresh** does not recheck the window's account list. After restoring the chosen folder or clearing the choice, press ⌘K, run **Refresh settings files** and let Settings open. This rechecks Claude accounts and, if Deckhand detects Codex, Codex accounts. The figures stay hidden while either choice is unresolved. Once confirmed, wait for a fresh eligible detector pass, then reopen Cases or choose **Refresh**. A silently ignored invalid environment override looks like an ordinary environment default.
-  - **Investigate** (`atlas_investigate`, at your Mac; not for a Hygiene Case or one being verified) is queued, never busy: the card says "Queued for investigation (position N)" or "Investigating now", then shows the finding when it is done: the verdict, confidence, summary, **Cause:**, **Verified evidence:**, how many citations were checked, the suggested fix, where it went ("Sent to Inbox for your approval", "Recorded on the Case. Nothing to approve.") and **Open finding**. If the connection to Deckhand's background core ends while it is queued, the card says it lost track of it (its finding still lands on the Case if the run finishes) and **Investigate** is offered again.
-  - **Resolve** (`atlas_case_resolve`, at your Mac) moves the Case to **Closed** immediately.
-  - **Mute 30 days** (`atlas_case_mute`, at your Mac) hides the Case for 30 days. A **Harness / MCP breakage** Case is never muted, so it has no Mute button.
-  - **Draft Issue** (`atlas_case_issue_draft`, for a Case about Deckhand itself) shows a title and body to paste into an issue, with **Copy** (it reads **Copied** once the clipboard has it) and **Close**. Deckhand posts nothing.
-  - **Preview Fix Session** (`atlas_fix_session_preview`, for a core-stamped Case only: a papercut Deckhand stamped itself; an unstamped papercut, possibly hand-written, shows "Unverified source" instead, and detector, correction, skill-friction and hygiene Cases have no Fix Session at all) opens a preview under the card: **Fix in:** a registered project (the one remembered for this target first, "(remembered)"; picking another previews again), an optional **Open in a new isolated worktree** toggle (off by default; when turned on, previews offline the sibling destination, branch and exact base commit SHA, or the refusal reason if prechecks fail), then "The text a new pi session's input is pre-filled with:" and the full text. **Open Fix Session** (`atlas_fix_session_open`, at your Mac) opens a new pi tab in that project, focuses it and puts the text in its input without sending it; when **Open in a new isolated worktree** is enabled, it asks for explicit confirmation in the bar above, shows "Preparing worktree…" while creating the isolated sibling worktree offline, and reports a partial-recovery note (without auto-deleting files) if creation fails or is interrupted. If the core refuses (for example the Case or repository base changed since the preview, or one is still opening), the preview says why and shows the current text to read before you open again. **Cancel** or `Esc` closes the preview (not while it opens or prepares).
-  - **Muted** lists muted Cases with "Muted for N more days", **Reason:**, "Lifts by itself if its rate doubles" and **Unmute** (`atlas_case_unmute`). **Closed** lists resolved, auto-retired, verified and unverifiable Cases.
-  - Reloading the list (**Refresh**, or after a mute) closes an open preview or draft only when its Case changed or left the list. **Mute 30 days** and **Unmute** stay pressed until the list has reloaded.
-  - `Tab` / `Shift+Tab` move between these buttons and a card's evidence chips (with an open Evidence panel, its **Close** and **Show more** right after them; inside an open preview or draft, between its own), and `Enter` or `Space` presses the focused one. The focus stays on its Case when the list reloads or reorders, and drops if that Case is gone.
-- The legacy weekly curator report (`curator_report`), routing telemetry, curator inventory, and learned instruction rules (`rule_*` / Rules Hygiene) are retired in favor of Loop v4 Fixes and **Settings → Instructions**.
-
 #### Instructions, subagents & skills (in Settings)
-Atlas's former **Instructions & Skills** tab moved to **Settings → Instructions**, **Settings → Subagents**, **Settings → Skills** and **Settings → Policies** (a saved workspace or script that still asks for it lands there). What they manage:
+Manage these in **Settings → Instructions**, **Settings → Subagents** and **Settings → Skills**.
 - **Instructions:** manage your canonical **Global Instructions (`AGENTS.md`)** card (line/byte/token summary and **Edit AGENTS.md** in Atlas's built-in Markdown tab) and **Per-Harness Overrides** for **pi**, **Claude Code**, **Codex**, **Antigravity** (`agy`), and **Copilot** (`copilot`) with 3-way **Inherit** | **Append** | **Replace** pills and **Edit** buttons (`pi.md`, `CLAUDE.md`, `codex.md`, `agy.md`, `copilot.md`). Standalone Antigravity tabs using Deckhand-managed profiles receive Deckhand instructions, Loaded Memory, and active `agy` skills via `<data_dir>/harness-skills/agy-plugin/` (`plugin.json`, `hooks.json` with `SessionStart` and `PostToolUse` hooks, and `skills/`), while `pi` tabs using `antigravity/*` models set `DECKHAND_AGY_ACP=1` and deduplicate native plugin skills to prevent double-injection. Copilot tabs receive Deckhand instructions and Loaded Memory via `sessionStart` and active Copilot skills via `<data_dir>/harness-skills/copilot-plugin/` (and project-scoped `copilot-projects/<hash>/`) mounted with repeated `--plugin-dir`, while native `$COPILOT_HOME` and `.github/` instruction files remain read-only discovery (copy-only adoption; never writing to `~/.copilot/`). Toggle **Effective Preview** (`pi` | `Claude` | `Codex` | `Antigravity` | `Copilot`) to inspect composed effective text, estimated tokens, hook-cap warnings, and apply timing (*Next turn in pi · Next start/resume in Claude, Codex, Antigravity & Copilot*). **Discovered Native Instruction Files** list per-account native files (including `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, and read-only `$COPILOT_HOME` / `.github/` Copilot instruction files, never `<data_dir>/antigravity/profiles/`) with **Open** and non-destructive **Adopt…** (dry-run preview with optional **Archive native copy**, disabled automatically for symlinked or read-only paths). **Settings → Subagents** ([Subagents](#subagents); `subagent_profiles_get`, `subagent_profile_set`, `subagent_profile_create`, `subagent_profile_clone`, `subagent_profile_archive`, `subagent_profile_purge`, `subagent_adopt`, `subagents_adopt_all`) manages for Deckhand's four built-in subagent roles (`worker`, `reviewer`, `researcher`, `simplifier`) and custom global (`<main folder>/instructions/agents/<slug>.md`) or registered-project (`<project>/.deckhand/agents/<slug>.md`) Deckhand-managed profiles (stored as canonical `.md` files with optional YAML frontmatter — `description`, `mode` (`writer` | `read-only` on any role), `model`, `thinking`, `fallbackModels`, `crossProvider`, `tools`, `excludeTools`, `skills`, `mcpServers`, `harnesses`, `projects`, `async`, `timeoutMs` — up to 64 KiB edited / 128 KiB read):
   - **Authoring & templates:** create custom global or project-scoped profiles from **7 starter templates** (`blank`, `worker`, `security-auditor`, `test-writer`, `blender-artist`, `docs-writer`, `migration-worker`), **Clone** any built-in or custom profile into a new slug, pick **Model** (provider-grouped, fuzzy-searchable floating picker with scrollable list and **Use custom: `<query>`** entry for unlisted model IDs) and **Thinking** in the profile's header, **Open in editor** to seed (if absent) and open `<slug>.md` in an editor tab behind Settings (every other key, the skills list included, is edited there), **Harness preview** of the effective text and apply timing (*Next turn in pi · Next start/restart in Claude Code, Codex, Copilot & Antigravity*), **Reset to default…** on a customized built-in (the current bytes are snapshotted into the change ledger, recoverable via **Activity & Audit → Change Log**, `ledger_undo`), or **Delete…** on a custom profile, which moves it to **Archived**, where **Restore** brings it back and **Delete permanently…** removes it for good. Each asks first, in the profile's header.
   - **Non-mutating 5-harness export:** on launch, Deckhand exports active subagents to all five harnesses without writing to `~/.pi`, `~/.claude`, `~/.gemini`, `~/.copilot`, or `~/.codex`: `pi` loads global and trusted-project profiles live, **Claude Code** receives a staged `--plugin-dir` (plus optional global `--agents` JSON up to 128 KiB for `mcpServers`/`permissionMode` unless you pass your own `--agents`), **Copilot** receives a staged `--plugin-dir` with `.agent.md` files (30,000-char body cap and `<server>/*` MCP tool entries), **Codex** receives per-agent `-c agents.deckhand_<slug>.config_file=…` TOML overlays (with `[features] shell_tool = false` when shell is excluded, never `sandbox_mode`), and **standalone Antigravity** (managed profiles only) receives global non-project-restricted agents via an atomic `deckhand-subagents` plugin symlink (unlinked when zero agents apply; project-scoped agents are omitted because an Antigravity profile is shared across tabs).
   - **5-harness native discovery, shadowing & reversible adoption:** the **Native** filter lists the native subagent files found (each row **Native · <harness>**): it scans pi (`~/.pi/agent/agents/*.md`), Claude Code (`~/.claude/agents/*.md`, project `.claude/agents/*.md`), Antigravity (`~/.gemini/antigravity/agents/*.md`), Copilot (read-only `$COPILOT_HOME/agents/`, `.github/agents/`, `.copilot/agents/`), and Codex (`~/.codex/agents/*.toml`, `.codex/agents/*.toml`, parsed via built-in TOML parser), flags shadowing (`shadows_deckhand` / `cross_harness_collision`), and offers **Open in editor**, **Adopt…** (`subagent_adopt`, confirmed inline), and **Adopt all…** (`subagents_adopt_all`, confirmed in the detail pane, with optional reversible native archival into `<data dir>/adoption-backups/<id>/` with `kind = "subagent"`, restorable in **Activity & Audit**; read-only Copilot sources stay copy-only automatically).
   - **Lint:** a profile's detail shows its YAML frontmatter problems (syntax and keys).
-- **Skills:** one list ([Skills](#skills)) with filter pills (**All** | **Deckhand** | **Native** | **Atlas learned** | **Shadowed** | **Stale** | **Archived**), plus **Adopt all native (N)…** (`skills_adopt_all`, confirmed in the detail pane, **Adopt N native skills**, with an optional **Archive the native copies** toggle that also cleans up their verified symlinks; symlinked items stay copy-only automatically) and **Sync updated files (N)** (`skills_trust_all`) when multi-file skills have untrusted or changed sibling assets. A Deckhand skill's detail shows **Created by** (**You** or **Atlas**), **Status** (`active` / `draft` / `stale` / `archived`), **Uses**, multi-file asset badges with **Sync updated files** (`skill_trust_assets`, supporting both user-owned and explicitly trusted Atlas-authored multi-file skills; untrusted sibling files are never exported), **Harnesses** toggles (**All**, **pi**, **Claude**, **Codex**, **Agy**, **Copilot**), a **Projects** button (`Projects: All projects ▾`, `Projects: <project> ▾`, `Projects: <a>, <b> ▾` or `Projects: N projects ▾`; a scope that can't be read shows **Scope unreadable** and asks you to pick it again) opening a searchable, scrollable floating multi-project checklist picker (quick **All projects** and **Only `<focused>`** preset chips; one entry per repository, its worktrees folded in and folders that no longer exist left out unless already selected; fuzzy search with no 12-row cap, currently selected projects pinned first so moved/missing paths stay removable, and **Cancel** / **Apply** via `skill_set_scope`), shadowed-skill warnings (flagging when a native skill shadows a Deckhand skill), **Activate**, **Open in editor** (its `SKILL.md`, behind Settings), and **Delete…** (local Mac user only; asks in the skill's header, then moves an unlocked skill to **Archived**). Archived Deckhand skills are hidden from the other filters and shown under **Archived** (showing `Archived (N)` when non-empty) with **Restore** (`skill_write` `op = "unarchive"`) and **Delete permanently…** (`skill_purge`, which can't be undone). **Archived** also lists skills removed into Deckhand's backups (`skill_remove`, Deckhand or native), with **Restore** (`adoption_restore`, never overwriting) and **Delete permanently…** (`adoption_purge`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (the **Native** filter, each **Native · <harness>**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Open SKILL.md**, non-destructive **Adopt…** (`skill_adopt`, with target **Scope** selection — **All projects**, **Only `<focused>`**, or projects picked in the floating multi-select project picker (**Done** commits, **Cancel** / `Esc` leaves the current scope unchanged) — offering **Adopt as `<slug>-imported`** if a skill with that name already exists in Deckhand, plus optional native archival), and on writable native skills (`can_remove: true`) inline-confirmed **Delete…** (`skill_remove`, kept as a backup that **Archived** lists; for a direct symlink only the link goes, never its target; read-only Copilot, `antigravity/profiles/`, and symlinked parent directories are never removable). - **Runtime Policies & Guardrails:** cross-harness loop-breakers and vetted `command_guard` rules with **Enable** / **Disable** and **Undo** in the policy's header, 7-day shadow summaries, and **Check past sessions for loops** (see [Policies & guardrails](#policies--guardrails)). 
+- **Skills:** one list ([Skills](#skills)) with filter pills (**All** | **Deckhand** | **Native** | **Atlas learned** | **Shadowed** | **Stale** | **Archived**), plus **Adopt all native (N)…** (`skills_adopt_all`, confirmed in the detail pane, **Adopt N native skills**, with an optional **Archive the native copies** toggle that also cleans up their verified symlinks; symlinked items stay copy-only automatically) and **Sync updated files (N)** (`skills_trust_all`) when multi-file skills have untrusted or changed sibling assets. A Deckhand skill's detail shows **Created by** (**You** or **Atlas**), **Status** (`active` / `draft` / `stale` / `archived`), **Uses**, multi-file asset badges with **Sync updated files** (`skill_trust_assets`, supporting both user-owned and explicitly trusted Atlas-authored multi-file skills; untrusted sibling files are never exported), **Harnesses** toggles (**All**, **pi**, **Claude**, **Codex**, **Agy**, **Copilot**), a **Projects** button (`Projects: All projects ▾`, `Projects: <project> ▾`, `Projects: <a>, <b> ▾` or `Projects: N projects ▾`; a scope that can't be read shows **Scope unreadable** and asks you to pick it again) opening a searchable, scrollable floating multi-project checklist picker (quick **All projects** and **Only `<focused>`** preset chips; one entry per repository, its worktrees folded in and folders that no longer exist left out unless already selected; fuzzy search with no 12-row cap, currently selected projects pinned first so moved/missing paths stay removable, and **Cancel** / **Apply** via `skill_set_scope`), shadowed-skill warnings (flagging when a native skill shadows a Deckhand skill), **Activate**, **Open in editor** (its `SKILL.md`, behind Settings), and **Delete…** (local Mac user only; asks in the skill's header, then moves an unlocked skill to **Archived**). Archived Deckhand skills are hidden from the other filters and shown under **Archived** (showing `Archived (N)` when non-empty) with **Restore** (`skill_write` `op = "unarchive"`) and **Delete permanently…** (`skill_purge`, which can't be undone). **Archived** also lists skills removed into Deckhand's backups (`skill_remove`, Deckhand or native), with **Restore** (`adoption_restore`, never overwriting) and **Delete permanently…** (`adoption_purge`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (the **Native** filter, each **Native · <harness>**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Open SKILL.md**, non-destructive **Adopt…** (`skill_adopt`, with target **Scope** selection — **All projects**, **Only `<focused>`**, or projects picked in the floating multi-select project picker (**Done** commits, **Cancel** / `Esc` leaves the current scope unchanged) — offering **Adopt as `<slug>-imported`** if a skill with that name already exists in Deckhand, plus optional native archival), and on writable native skills (`can_remove: true`) inline-confirmed **Delete…** (`skill_remove`, kept as a backup that **Archived** lists; for a direct symlink only the link goes, never its target; read-only Copilot, `antigravity/profiles/`, and symlinked parent directories are never removable).
+
 #### Mods (in Settings)
 Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses & Accounts → Harness overlays** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
 
-#### Controls
-Use **Learning paused** or **Mods paused** to pause either one. You can pause from a paired
-browser or phone, but resume only at the Mac. The badges show the current safety dials for Mods,
-Memory and Skills. **Check integrity** checks the change ledger. The same controls appear at the
-top of **Ship's Log**.
-
 #### Ship's Log (Activity & Audit)
-Live meters and audit history; the switches, Safety Dials, and Atlas learning model (**Atlas learning model…** in the palette; `set_atlas_model` / `set_review_model`, with an optional `set_investigator_model` override) live in **Settings → Atlas & Learning** (**Configure in Settings →**). It shows the 7-day Undo Rate vs. 30% auto-pause breaker, emergency pauses (**Pause Learning** / **Pause Mods** — paired web/phone clients can pause and undo, while resuming and changing dials remain local-Mac-only), **Adopted & Removed Files & Skills** (`adoption_list` / `adoption_restore`, showing archived adoptions and removed Deckhand or native skills with **Restore** for removed items, **Restore original** and inline-confirmed **Restore & remove Deckhand copy** for adoptions, and an inline **Overwrite & Restore** prompt if a file was recreated at the original path), **Dismissed Suggestions** (with **Restore**), and the unified **Change Log** with **Filter** chips by kind (All, memory, rules & prompts, skill, policy, mod; `ledger_list` `kind`; switching chips clears the list until the new one loads, and a failed load shows its error; "No recorded changes yet." means a list that loaded and is empty), one-click **Undo** (`ledger_undo`), **Undo since:** **Last 1h**, **Last 24h** or **Last 7d** (asks inline first, "Undo every tracked change since <time>? This includes your own edits to instructions, policies, skills and subagent profiles, and can't be redone.", then **Confirm Undo** runs `ledger_undo` with `since_ts`; the toast says how many changes were undone and how many were skipped, or "Nothing to undo in <window>"), and **Check Integrity** (`ledger_check`).
+The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**
+(`ledger_undo`) to reverse a change or **Undo since** to undo a series of changes after
+confirmation. **Dismissed** shows remembered decisions; restore one to allow similar
+requests again. Archived adoptions and removed skills can also be restored.
 
 If Deckhand cannot safely read the change ledger or its Undo recovery record, it leaves the file in place and refuses ledger changes, Undo, and managed skill and policy activation. Preserve the ledger and backups. Skill verification also waits for readable history and for any interrupted Undo of that skill to finish. If Deckhand cannot safely disconnect an affected Antigravity plugin, it stops the pi launch. Once the original history is readable again, retry the operation; restart affected agents to refresh their skills.
 
 **Undo** treats linked files as a group. If the ledger cannot safely save the whole selection, no files are restored. A later failure stops **Undo since**: completed groups stay done, and the interrupted group may have restored only some files. Retry the original change, even after restarting. Deckhand checks every file again and refuses to overwrite intervening edits. An older app may discard the retry record; keep the backups for manual recovery.
 
-If Undo reports that finalization is pending, retry the original change. Deckhand checks the restored files without reinstalling them. Skills and policies awaiting confirmation stay inactive until recovery finishes.
+If Undo reports that finalization is pending, retry the original change. Deckhand checks the restored files without reinstalling them. Skills awaiting confirmation stay inactive until recovery finishes.
 
 Old changes without enough history to establish group membership cannot be undone automatically. An old skill change without a recorded patch type cannot carry graduation back to a previous draft.
 
-An **Undo** can restore files before reporting an error. Atlas refreshes the Change Log, Cases and verification receipts even then. If a refresh fails, check the error and refresh again before retrying Undo.
+An **Undo** can restore files before reporting an error. Atlas refreshes the Change Log even then. If a refresh fails, check the error and refresh again before retrying Undo.
 
 ### Its model
 
@@ -4179,8 +3962,8 @@ the best 100 project matches as it searches. Open documents also appear. In an e
 
 On the Mac, type a machine name to connect, log in or remove it. For an online machine, **Open
 web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
-on that machine when supported. Type **Investigate** to find open Atlas problems. **Default flags**,
-**Atlas learning model**, **Investigator model**, **Add a machine** and **Machines settings** jump
+on that machine when supported. **Default flags**,
+**Add a machine** and **Machines settings** jump
 to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
 See [All palette actions](#all-palette-actions).
 
@@ -4356,10 +4139,10 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
   The Inspector's proposal count opens Atlas; reviewing proposals still needs the Mac.
-- **What only this Mac's user may do** (approving or dismissing Inbox cards, Investigate, Mute,
+- **What only this Mac's user may do** (approving or dismissing Inbox cards,
   Undo since, approving a mod, the settings marked *Only you, at this Mac*) shows disabled with
-  *at your Mac*. The rest (answering questions and permission prompts, **Pause Learning** and
-  **Pause Mods**, a change's **Undo**, **Draft Issue**, **Preview Fix Session**) works from the
+  *at your Mac*. The rest (answering questions and permission prompts,
+  **Pause Mods**, a change's **Undo**) works from the
   browser.
 - **The view**: the browser shows **View here** / **Take Back** as in [One view at a
   time](#one-view-at-a-time); after a reset it shows a recovery view with what went wrong.
@@ -4423,7 +4206,7 @@ pi's), as at the Mac. When the session's agents publish panels (pi's, or a Claud
 Subagents and Background) or open action items, the panels button in the session's bar shows how
 many and opens them in a sheet, kept up to date; folding one there doesn't fold it at the Mac.
 **Atlas** opens full screen with its sections as a strip of short names (**Chat**, **Inbox**,
-**Cases**, **Memory**, **Log** for the Ship's Log, **Controls**, **Tools**, **Mods**, **Jobs**);
+**Memory**, **Log** for the Ship's Log);
 its **Chat** tab uses the same agent composer and **Keys** / **Show keyboard** controls as a session. It is the
 phone's own: opening or closing it never switches to or leaves Atlas at the Mac. When Atlas isn't
 running (or has never run, with pi installed), **Start Atlas** starts it, without opening it at the
@@ -4994,7 +4777,6 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Machines settings… |  | the Settings page, at Machines |
 | Connect to, Take back, Log in to, Remove machine |  | manage a machine by name; removal asks first |
 | Open web page on, Add folder on |  | open a port or add a folder on the named online machine |
-| Investigate |  | ask Atlas to investigate the named open problem |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |
 | Close tab | ⌘W | close the current (non-pi) tab |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
@@ -5004,7 +4786,7 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Ask Atlas… |  | switch to Atlas's Chat tab with the keyboard in it |
 | Atlas's model… |  | pi's model selector in Atlas |
 | Atlas: edit prompt |  | open ATLAS.md |
-| Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Insights & Problems, Atlas: Activity & Audit |  | switch to Atlas and open that pinned tab |
+| Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Activity & Audit |  | switch to Atlas and open that pinned tab |
 | Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs |  | open Settings → Subagents, Settings → Mods, or the left sidebar's Jobs tab (where these moved) |
 | Toggle Atlas | ⌘J | switch to Atlas or back to your previous session |
 | Atlas's notifications |  | Atlas's macOS notifications on/off |

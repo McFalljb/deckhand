@@ -637,7 +637,6 @@ hook_outside_or_refused :: proc(t: ^testing.T) {
 		{"session-start", `{"session_id":"s"}`}, {"subagent-start", `{"agent_id":"a1"}`},
 		{"codex-prompt-submit", `{"prompt":"x"}`},
 		{"skill-use", `{"session_id":"s-out","tool_name":"Skill","tool_input":{"skill":"deploy-check"}}`},
-		{"policy-guard", `{"session_id":"s-out","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep foo bar"}}`},
 	}) {
 		hook_trace(t, tc[0], tc[1], env = outside_vars())
 	}
@@ -1364,10 +1363,6 @@ subcommand_wire :: proc(t: ^testing.T) {
 			`{"type":"memory_write","op":"add","text":"SQLite uses WAL mode","target":"memory","kind":"fact","refs":"sess_0123456789abcdef#42@9f3a1c"}`},
 		{{"memory", "remember", "--target", "user", "--refs", "sess_0123456789abcdef#5-7", "Prefer concise diffs"},
 			`{"type":"remember","text":"Prefer concise diffs","target":"user","refs":"sess_0123456789abcdef#5-7"}`},
-		{{"papercut", "--target", "tool", "--name", "rg", "--tried", "rg --foo", "--expected", "matches", "--actual", "unknown flag", "--fix", "use -e"},
-			`{"type":"papercut_report","target_kind":"tool","target_name":"rg","what_tried":"rg --foo","expected":"matches","actual":"unknown flag","suggested_fix":"use -e"}`},
-		{{"papercut", "list", "--target", "tool", "--limit", "10"},
-			`{"type":"papercut_list","target_kind":"tool","limit":10}`},
 		{{"skill", "list", "--status", "draft"},
 			`{"type":"skill_list","status":"draft"}`},
 		{{"skill", "write", "--op", "add", "--name", "deploy-check", "--description", "Check deploy", "--body", "1. Run `test`.\n2. Verify exit 0.\n\n## Error Recovery\n- Err: fix"},
@@ -1439,7 +1434,6 @@ subcommand_refusals :: proc(t: ^testing.T) {
 		{"memory", "write", "--op", "update", "missing id"},
 		{"memory", "remember"},
 		{"memory", "write", "--op", "bogus", "x"},
-		{"papercut", "--target", "bogus", "--name", "x", "--tried", "a", "--expected", "b", "--actual", "c"},
 		{"skill", "use", "deploy-check", "--trigger", "bogus", "--harness", "pi"},
 		{"skill", "recall"},
 		{"memory", "sessions", "--limit", "101"},
@@ -2049,7 +2043,7 @@ hook_plugin_registration :: proc(t: ^testing.T) {
 	for tc in ([]Case{
 		{"StopFailure", "", "stop-failure", false, 10}, {"PostModelSwitch", "", "model", true, 10},
 		{"PostToolUse", "Skill|Read", "skill-use", true, 10}, {"PostToolUse", "Bash", "bash-bg", true, 10},
-		{"PreToolUse", "*", "agent-tool", true, 10}, {"PreToolUse", "Bash", "policy-guard", false, 3},
+		{"PreToolUse", "*", "agent-tool", true, 10},
 		{"PostToolUseFailure", "Bash", "tool-error-recall", false, 5},
 	}) {
 		found := 0
@@ -2071,118 +2065,14 @@ hook_plugin_registration :: proc(t: ^testing.T) {
 	}
 }
 
-bash_input :: proc(session, cmd: string, background := false) -> string {
-	return fmt.aprintf(`{{"session_id":%s,"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{{"command":%s%s}}}}`,
-		quoted(session), quoted(cmd), background ? `,"run_in_background":true` : "")
-}
-
 @(test)
-hook_policy_guard_shadow_enforced_benign_and_fail_open :: proc(t: ^testing.T) {
-	tmp_dir, made := test_dir(t)
-	if !made do return
-	env := tab_vars()
-	env["TMPDIR"] = tmp_dir
-
-	// Shadow mode: logs policy_trigger_record with shadow:true and emits empty stdout.
-	f_sh: Fake
-	f_sh.replies["policy_active"] = `{"ok":true,"data":{"policies":[{"id":"pol_rg_sh","kind":"command_guard","rule":"prefer_rg_over_grep","threshold":1,"max_triggers_per_session":2,"shadow_mode":true,"shadow_until_ts":9999999999,"nudge_text":"Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches."}]}}`
-	c_sh := test_ctx(t, &f_sh, stdin = `{"session_id":"sess-pg-sh","hook_event_name":"PreToolUse","tool_name":"Bash","model":"claude-sonnet-4","tool_input":{"command":"cd src && /usr/bin/grep -rn foo ."}}`, env = env)
-	testing.expect_value(t, run(&c_sh, {"hook", "policy-guard"}), 0)
-	if !testing.expect_value(t, len(f_sh.sent), 2) do return
-	req_act, _ := parse_obj(f_sh.sent[0])
-	testing.expect_value(t, get_text(req_act, "type"), "policy_active")
-	testing.expect_value(t, get_text(req_act, "harness"), "claude")
-	testing.expect_value(t, get_text(req_act, "model"), "claude-sonnet-4")
-	req_rec, _ := parse_obj(f_sh.sent[1])
-	testing.expect_value(t, get_text(req_rec, "type"), "policy_trigger_record")
-	testing.expect_value(t, get_text(req_rec, "policy_id"), "pol_rg_sh")
-	testing.expect(t, is_true(req_rec, "shadow"), "shadow mode must log shadow:true")
-	silent(t, &c_sh)
-
-	// Enforced mode: emits valid PreToolUse hookSpecificOutput JSON with vetted nudge_text,
-	//    records shadow:false, and enforces max_triggers_per_session (2) via 0600 O_NOFOLLOW state file.
-	enforced_reply := `{"ok":true,"data":{"policies":[{"id":"pol_rg_en","kind":"command_guard","rule":"prefer_rg_over_grep","threshold":1,"max_triggers_per_session":2,"shadow_mode":false,"shadow_until_ts":0,"nudge_text":"Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches."}]}}`
-	for attempt in 1 ..= 3 {
-		f_en: Fake
-		f_en.replies["policy_active"] = enforced_reply
-		c_en := test_ctx(t, &f_en, stdin = `{"session_id":"sess-pg-en","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"FOO=1 BAR=\"a b\" grep -rn needle src/"}}`, env = env)
-		testing.expect_value(t, run(&c_en, {"hook", "policy-guard"}), 0)
-		if attempt <= 2 {
-			if !testing.expect_value(t, len(f_en.sent), 2) do return
-			rec_o, _ := parse_obj(f_en.sent[1])
-			testing.expect_value(t, get_text(rec_o, "type"), "policy_trigger_record")
-			testing.expect(t, is_false(rec_o, "shadow"), "enforced mode must log shadow:false")
-			o := out_obj(&c_en)
-			hso := get_obj(o, "hookSpecificOutput")
-			testing.expect_value(t, get_text(hso, "hookEventName"), "PreToolUse")
-			testing.expect_value(t, get_text(hso, "additionalContext"), "Deckhand guardrail (prefer_rg_over_grep): Use rg (ripgrep) instead of grep for repo searches.")
-		} else {
-			// 3rd call hits max_triggers_per_session == 2 -> no trigger record, empty stdout!
-			testing.expect_value(t, len(f_en.sent), 1)
-			silent(t, &c_en)
-		}
-	}
-
-	// Unusable/full session state file fails closed for enforced hint injection (exits 0, empty stdout).
-	f_full: Fake
-	f_full.replies["policy_active"] = enforced_reply
-	c_full := test_ctx(t, &f_full, stdin = `{"session_id":"sess-pg-full","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep foo bar"}}`, env = env)
-	full_path := hook_session_state_path(&c_full, "sess-pg-full")
-	_ = os.write_entire_file(full_path, transmute([]u8)strings.repeat("x", HOOK_SESSION_STATE_MAX))
-	testing.expect_value(t, run(&c_full, {"hook", "policy-guard"}), 0)
-	testing.expect_value(t, len(f_full.sent), 1)
-	silent(t, &c_full)
-
-	// Benign commands & non-Bash tools do NOT fire (ZERO socket calls, empty stdout).
-	for cmd in ([]string{
-		"rg foo src/", "git log --grep=foo", "echo grep", `echo "grep -rn foo"`, `fd '\.odin$'`,
-		"git push --dry-run origin main", "git push -n origin main", "pgrep -f deckhand", "",
-		"cat <<EOF\ngrep -rn foo src/\nEOF", "cat <<'EOF'\nfind . -name '*.odin'\nEOF",
-		"cat <<-EOF\n\tgit push origin main\n\tEOF", `cat <<< "grep foo"`,
-	}) {
-		hook_trace(t, "policy-guard", bash_input("s-ben", cmd), env = env)
-	}
-	hook_trace(t, "policy-guard", `{"session_id":"s-ben","hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"/tmp/grep"}}`, env = env)
-
-	// Finding 6 regressions: ${#a} parameter expansion & apostrophe inside heredoc before real command DO fire!
-	push_enforced := `{"ok":true,"data":{"policies":[{"id":"pol_push_en","kind":"command_guard","rule":"require_tests_before_push","threshold":1,"max_triggers_per_session":3,"shadow_mode":false,"shadow_until_ts":0,"nudge_text":"Deckhand guardrail (require_tests_before_push): Ensure tests pass."}]}}`
-	// A fresh session after the cap, a heredoc, here-string or arithmetic shift must not
-	// swallow the next real command. Use different sessions so a cap can't mask a match.
-	for tc in ([][3]string{
-		{"sess-pg-en-2", "cat x | grep y", enforced_reply},
-		{"sess-pg-param", "echo ${#a} && git push origin main", push_enforced},
-		{"sess-pg-hd", "cat <<EOF\nIt's a test\nEOF\ngrep foo bar", enforced_reply},
-		{"sess-pg-hs", "cat <<< \"x\"\ngrep -rn foo .", enforced_reply},
-		{"sess-pg-ar", "echo $((1<<2))\ngrep foo bar", enforced_reply},
-	}) {
-		f: Fake
-		f.replies["policy_active"] = tc[2]
-		c := test_ctx(t, &f, bash_input(tc[0], tc[1]), env)
-		testing.expect_value(t, run(&c, {"hook", "policy-guard"}), 0)
-		hso := get_obj(out_obj(&c), "hookSpecificOutput")
-		testing.expectf(t, len(f.sent) == 2 && get_text(hso, "hookEventName") == "PreToolUse", "%s: %v", tc[1], f.sent)
-	}
-	// Without a session id, wait for core's cap or auto-pause decision before printing.
-	for reply in ([]string{
-		`{"ok":true,"data":{"recorded":false,"policy_id":"pol_rg_en","kind":"command_guard","triggers_in_session":2,"auto_paused":true,"capped":true,"shadow":false,"notice":""}}`,
-		`{"ok":true,"data":{"auto_paused":true}}`,
-	}) {
-		f: Fake
-		f.replies["policy_active"] = enforced_reply
-		f.replies["policy_trigger_record"] = reply
-		c := test_ctx(t, &f, bash_input("", "grep foo bar"), env)
-		testing.expect_value(t, run(&c, {"hook", "policy-guard"}), 0)
-		testing.expect_value(t, len(f.sent), 2)
-		silent(t, &c)
-	}
-
-	// Disconnected / unreachable core fails open with exit 0 and silent stdout & stderr.
-	f_down: Fake
-	f_down.fail = "cannot connect to Deckhand"
-	c_down := test_ctx(t, &f_down, stdin = `{"session_id":"sess-pg-down","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep foo bar"}}`, env = env)
-	testing.expect_value(t, run(&c_down, {"hook", "policy-guard"}), 0)
-	silent(t, &c_down)
-	testing.expect_value(t, strings.to_string(c_down.err), "")
+retired_policy_hook_is_silent :: proc(t: ^testing.T) {
+	f: Fake
+	c := test_ctx(t, &f, stdin = `{"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"grep search file"}}`, env = tab_vars())
+	testing.expect_value(t, run(&c, {"hook", "policy-guard"}), 0)
+	silent(t, &c)
+	testing.expect_value(t, strings.to_string(c.err), "")
+	testing.expect_value(t, len(f.sent), 0)
 }
 
 @(test)
@@ -2272,60 +2162,7 @@ hook_agy_session_and_skill_use :: proc(t: ^testing.T) {
 	}
 }
 
-// The cases shared with core's and pi's copies of the no_foreground_sleep matcher.
-CLI_NO_FOREGROUND_SLEEP_CASES :: #load("../../integrations/pi/test/fixtures/no-foreground-sleep.json", string)
-
-@(test)
-hook_policy_guard_no_foreground_sleep :: proc(t: ^testing.T) {
-	tmp_dir, made := test_dir(t)
-	if !made do return
-	env := tab_vars()
-	env["TMPDIR"] = tmp_dir
-
-	nudge := "Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check."
-	shadow_reply := `{"ok":true,"data":{"policies":[{"id":"pol-sleep-sh","kind":"command_guard","rule":"no_foreground_sleep","threshold":1,"max_triggers_per_session":3,"shadow_mode":true,"shadow_until_ts":9999999999,"nudge_text":"Deckhand guardrail (no_foreground_sleep): Long waits cost a model step per check."}]}}`
-	// A shadow policy: a match records shadow:true and says nothing; a miss never calls core.
-	cases, perr := parse_obj(CLI_NO_FOREGROUND_SLEEP_CASES)
-	testing.expect(t, perr, "fixture parses")
-	for want in ([]bool{true, false}) {
-		for c in get_arr(cases, want ? "match" : "no_match") {
-			cmd := string(c.(json.String))
-			f: Fake
-			f.replies["policy_active"] = shadow_reply
-			ctx := test_ctx(t, &f, stdin = bash_input("sess-sleep-sh", cmd), env = env)
-			testing.expect_value(t, run(&ctx, {"hook", "policy-guard"}), 0)
-			if want {
-				testing.expectf(t, len(f.sent) == 2, "match %q: want policy_active + record, sent %d", cmd, len(f.sent))
-				if len(f.sent) == 2 {
-					rec, _ := parse_obj(f.sent[1])
-					testing.expect_value(t, get_text(rec, "policy_id"), "pol-sleep-sh")
-					testing.expect(t, is_true(rec, "shadow"), "shadow hit")
-				}
-			} else {
-				testing.expectf(t, len(f.sent) == 0, "no match %q: want no call, sent %d", cmd, len(f.sent))
-			}
-			silent(t, &ctx)
-		}
-	}
-
-	// Claude's background shell (run_in_background, its bash_bg) is never a foreground wait.
-	f_bg: Fake
-	f_bg.replies["policy_active"] = shadow_reply
-	c_bg := test_ctx(t, &f_bg, stdin = bash_input("sess-sleep-bg", "sleep 60; tail x.log", background = true), env = env)
-	testing.expect_value(t, run(&c_bg, {"hook", "policy-guard"}), 0)
-	testing.expect_value(t, len(f_bg.sent), 1) // policy_active only, no record
-	silent(t, &c_bg)
-
-	// An approved (enforced) policy for the rule nudges with its vetted text.
-	f_en: Fake
-	f_en.replies["policy_active"], _ = strings.replace_all(shadow_reply, `"shadow_mode":true`, `"shadow_mode":false`, context.temp_allocator)
-	c_en := test_ctx(t, &f_en, stdin = bash_input("sess-sleep-en", "sleep 20; tail x"), env = env)
-	testing.expect_value(t, run(&c_en, {"hook", "policy-guard"}), 0)
-	testing.expect_value(t, len(f_en.sent), 2)
-	testing.expect_value(t, get_text(get_obj(out_obj(&c_en), "hookSpecificOutput"), "additionalContext"), nudge)
-}
-
-// memory, papercut, review and skill send one command and print its reply the
+// memory and skill send one command and print its reply the
 // same way (run_core_subcommand): usage 2, a transport or core error 1, ok 0 with the data
 @(test)
 cli_core_subcommands_reply :: proc(t: ^testing.T) {
@@ -2342,7 +2179,6 @@ cli_core_subcommands_reply :: proc(t: ^testing.T) {
 		{{"memory", "rebuild"}, "memory rebuild", "memory_rebuild", MEMORY_USAGE, {"memory", "nope"}, 300_000, "memory", fmt.tprintf("unknown memory subcommand %q\n%s", "nope", MEMORY_USAGE)},
 		{{"memory", "query", "SELECT 1"}, "memory query", "memory_query", MEMORY_USAGE, {"memory", "query"}, 60_000, "memory query", "SQL is required: `deckhand memory query <sql> [--session ID] [--limit N] [--account NAME] [--all-accounts]`"},
 		{{"memory", "read-session", "s1"}, "memory read-session", "memory_read_session", MEMORY_USAGE, {"memory", "read-session"}, 60_000, "memory read-session", "SESSION_ID is required: `deckhand memory read-session <sess_id> [--from N] [--to M] [--include-tools]`"},
-		{{"papercut", "list"}, "papercut list", "papercut_list", PAPERCUT_USAGE, {"papercut", "list", "--target", "bogus"}, DEFAULT_TIMEOUT_MS, "papercut list", "--target must be skill, tool, or deckhand"},
 		{{"skill", "list"}, "skill list", "skill_list", SKILL_USAGE, {"skill", "nope"}, DEFAULT_TIMEOUT_MS, "skill", fmt.tprintf("unknown skill subcommand %q\n%s", "nope", SKILL_USAGE)},
 	}
 	for tc in cases {

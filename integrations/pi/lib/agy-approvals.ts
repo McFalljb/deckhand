@@ -405,7 +405,7 @@ export async function decide(method: string, params: any, c: ApprovalContext): P
 		if (method !== "session/request_permission") return { answer: answerAgentRequest(method, params), note: `✗ stopped: ${clip(method, 60)}`, allowed: false };
 		return { answer: CANCELLED, note: `✗ stopped: ${clip(params?.toolCall?.title || params?.toolCall?.kind || "an action")}`, allowed: false };
 	}
-	// Atlas tool-less runs (DECKHAND_NO_TOOLS=1: reviews, synthesis, investigations) refuse every agy action.
+	// Tool-less runs (DECKHAND_NO_TOOLS=1) refuse every agy action.
 	if (noToolsSession(c.env)) {
 		if (ELICITATION.has(method)) return { answer: { result: { action: "cancel" } }, note: "✗ refused (Atlas runs allow no tools): a question", allowed: false, refusedBy: "deckhand" };
 		if (method !== "session/request_permission") return { answer: answerAgentRequest(method, params), note: `✗ refused (Atlas runs allow no tools): ${clip(method, 60)}`, allowed: false, refusedBy: "deckhand" };

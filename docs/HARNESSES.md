@@ -939,16 +939,13 @@ Three unconditional guards apply regardless of the Safety Dial:
 
 ## 6b. Cross-harness Atlas integration
 
-For the user-facing overview see [GUIDE.md — How Atlas learns](GUIDE.md#how-atlas-learns); for
-storage layout, Safety Dial matrix, and guards see [ATLAS.md §6a](ATLAS.md#6a-self-improvement-loop-shipped).
+For the user-facing overview see [GUIDE.md — Atlas](GUIDE.md#atlas); for
+storage layout, Safety Dial matrix, and guards see [ATLAS.md §6a](ATLAS.md#6a-memory-and-customizations).
 
 - **Cross-harness (`pi`, Claude Code, Codex):** `SessionStart` scoped Loaded memory snapshots
   (`memory_loaded`), symlink-safe active skill mirroring to
   `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`, and background FTS5 transcript
   indexing + `session_stats` streak counting in `<data dir>/memory-index.db`.
-- **pi only:** live runtime loop-breaker policies (`error_streak_redirect`, `exact_retry_blocker`),
-  enforced in-process by `integrations/pi` with zero extra model calls and a transient tab notice
-  when a nudge fires.
 
 ## 7. Install and update
 

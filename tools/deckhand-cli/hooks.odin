@@ -16,7 +16,6 @@ import "core:fmt"
 import "core:strings"
 import "core:sys/posix"
 import "core:unicode/utf8"
-import sg "../../src/shellguard"
 
 HOOK_HELLO_MS :: 3000
 // Codex's UserPromptSubmit: its hello and three calls (turn, comments, attached) at their limits,
@@ -50,12 +49,6 @@ TOOL_ERROR_QUERY_MAX :: 240 // max error query bytes sent to memory_recall
 TOOL_ERROR_CONTEXT_MAX :: 400 // max additionalContext chars returned by tool-error-recall
 TOOL_ERROR_SCAN_MAX :: 4096 // max bytes of error text scanned for first error line
 TOOL_ERROR_MAX_HINTS_PER_SESSION :: 3 // max Bash error-recall hints emitted per Claude session
-POLICY_GUARD_HELLO_MS :: 500 // PreToolUse Bash deterministic guardrail: fast fail-open (< 3s hook timeout)
-POLICY_GUARD_CALL_MS :: 500
-POLICY_GUARD_RECORD_MS :: 300
-POLICY_GUARD_CMD_MAX :: 16384 // max command bytes scanned by policy-guard
-POLICY_GUARD_NUDGE_MAX :: 600 // max vetted nudge_text chars emitted per matched policy
-POLICY_GUARD_DEFAULT_MAX_TRIGGERS :: 3
 SKILL_USE_MAX_PER_SESSION :: 64 // max unique skill_record_use calls per Claude session
 HOOK_SESSION_STATE_MAX :: 8192 // max bytes for per-session 0600 dedupe state file in TMPDIR
 MEMORY_FENCE_START :: "<<<MEMORY_DATA_START>>>"
@@ -481,8 +474,8 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		if model != "" do jw_str(&w, "model", model)
 		if pm := permission_mode(input); pm != "" do jw_str(&w, "permission_mode", pm)
 		r, ok := hook_call(c, event, jw_end(&w))
-		// the user renamed it in Deckhand: Claude Code shows that title too; and when Atlas
-		// learning is active, attach the frozen Loaded memory snapshot once at SessionStart.
+		// the user renamed it in Deckhand: Claude Code shows that title too.
+		// Attach the frozen Loaded memory snapshot once at SessionStart.
 		if ok {
 			d := get_obj(r, "data")
 			title := title_of(get_text(d, "title"), HOOK_TITLE_MAX)
@@ -626,10 +619,8 @@ run_hook :: proc(c: ^Ctx, event: string) {
 		// PostToolUseFailure on Bash (sync, fast fail-open): skip interrupts/empty errors with zero socket I/O;
 		// dedupe per session (max 3 hints), query core memory_recall with a concise scrubbed signature, and attach <= 400-char fix hint.
 		hook_tool_error_recall(c, input)
-	case "policy-guard":
-		// PreToolUse on Bash (sync, 3s timeout, fail-open): evaluate active command_guard policies for Claude;
-		// shadow policies log shadow:true silently, enforced policies emit vetted additionalContext under per-session cap.
-		hook_policy_guard(c, input)
+	case "policy-guard": // installed plugins from before retirement may still call this hook
+		return
 	// Codex's hooks (Deckhand passes them per run with -c: src/core/codex.odin). The same reports as
 	// Claude's, with Codex's own field names (the same as Claude Code's); nothing on stdout but
 	// UserPromptSubmit's comments (its additionalContext, as Claude's): Codex would add a
@@ -779,7 +770,6 @@ Hook_Session_State :: struct {
 	skills:         map[string]bool,
 	error_keys:     map[string]bool,
 	error_snippets: map[string]bool,
-	policy_counts:  map[string]int,
 	unusable:       bool,
 }
 
@@ -808,7 +798,6 @@ hook_session_load :: proc(c: ^Ctx, session_id: string) -> (st: Hook_Session_Stat
 	st.skills = make(map[string]bool, 16, context.temp_allocator)
 	st.error_keys = make(map[string]bool, 16, context.temp_allocator)
 	st.error_snippets = make(map[string]bool, 8, context.temp_allocator)
-	st.policy_counts = make(map[string]int, 8, context.temp_allocator)
 	p := hook_session_state_path(c, session_id)
 	if p == "" do return
 	fd := posix.open(strings.clone_to_cstring(p, context.temp_allocator), {.NOFOLLOW})
@@ -844,13 +833,6 @@ hook_session_load :: proc(c: ^Ctx, session_id: string) -> (st: Hook_Session_Stat
 			st.error_keys[strings.clone(t[len("errk:"):], context.temp_allocator)] = true
 		} else if strings.has_prefix(t, "errs:") {
 			st.error_snippets[strings.clone(t[len("errs:"):], context.temp_allocator)] = true
-		} else if strings.has_prefix(t, "pol:") {
-			k := t[len("pol:"):]
-			if prev, ok := st.policy_counts[k]; ok {
-				st.policy_counts[k] = prev + 1
-			} else {
-				st.policy_counts[strings.clone(k, context.temp_allocator)] = 1
-			}
 		}
 	}
 	return
@@ -1555,129 +1537,4 @@ hook_tool_error_recall :: proc(c: ^Ctx, input: json.Object) {
 	if !hook_session_append(c, session_id, "errs", snip_hash) do return
 	_ = hook_session_append(c, session_id, "errk", err_key_hash)
 	c.write_out(c, post_tool_use_failure_output(formatted))
-}
-
-// ---- PreToolUse Bash deterministic guardrail (the matcher is src/shellguard, shared with the core) ----
-
-policy_match_command_guard :: sg.match_command_guard
-
-@(private = "file")
-policy_match_any_command_guard :: proc(command_text: string) -> bool {
-	for rule in ([]string{"prefer_rg_over_grep", "prefer_fd_over_find", "require_tests_before_push", "no_foreground_sleep"}) {
-		if policy_match_command_guard(rule, command_text) do return true
-	}
-	return false
-}
-
-@(private = "file")
-hook_policy_guard :: proc(c: ^Ctx, input: json.Object) {
-	if get_text(input, "tool_name") != "Bash" do return
-	cmd := strings.trim_space(get_text(get_obj(input, "tool_input"), "command"))
-	if cmd == "" do return
-	// Claude's background shell (its bash_bg): no foreground wait to flag.
-	backgrounded := is_true(get_obj(input, "tool_input"), "run_in_background")
-	cmd = cut_utf8_bytes(cmd, POLICY_GUARD_CMD_MAX)
-
-	// Fast no-op before any socket I/O for benign commands that cannot match any vetted rule.
-	if !policy_match_any_command_guard(cmd) do return
-
-	t, terr := transport(c, POLICY_GUARD_HELLO_MS)
-	if terr != "" do return // disconnected/unreachable core: fail open silently (exit 0)
-
-	w := jw_begin()
-	jw_str(&w, "type", "policy_active")
-	jw_str(&w, "harness", "claude")
-	model := get_text(input, "model")
-	if model != "" && len(model) <= HOOK_MODEL_MAX do jw_str(&w, "model", model)
-	r, err := t.call(t, jw_end(&w), POLICY_GUARD_CALL_MS)
-	if err != "" || !is_true(r, "ok") do return // fail open silently
-
-	policies := get_arr(get_obj(r, "data"), "policies")
-	if len(policies) == 0 do return
-
-	session_id := strings.trim_space(get_text(input, "session_id"))
-	st: Hook_Session_State
-	st_loaded := false
-	nudges := make([dynamic]string, 0, 4, context.temp_allocator)
-
-	for item in policies {
-		po, pok := item.(json.Object)
-		if !pok do continue
-		if get_text(po, "kind") != "command_guard" do continue
-		pol_id := get_text(po, "id")
-		rule := get_text(po, "rule")
-		if pol_id == "" || !policy_match_command_guard(rule, cmd) do continue
-		if backgrounded && rule == "no_foreground_sleep" do continue
-
-		if is_true(po, "shadow_mode") {
-			// Shadow mode: log hit silently with shadow:true and emit NOTHING on stdout.
-			rw := jw_begin()
-			jw_str(&rw, "type", "policy_trigger_record")
-			jw_str(&rw, "policy_id", pol_id)
-			jw_int(&rw, "triggers_in_session", 1)
-			jw_raw(&rw, "auto_paused", "false")
-			jw_raw(&rw, "shadow", "true")
-			_, _ = t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
-			continue
-		}
-
-		// Enforced mode: verify vetted nudge_text, enforce local per-session cap via 0600 O_NOFOLLOW
-		// state file (fail closed for hint injection if state file is unusable), call core
-		// policy_trigger_record BEFORE writing stdout, and respect core's capped/auto_paused/shadow reply.
-		nudge := strings.trim_space(get_text(po, "nudge_text"))
-		if nudge == "" do continue
-		nudge = cut_js_units(nudge, POLICY_GUARD_NUDGE_MAX)
-		if nudge == "" do continue
-
-		max_i, has_max := get_int(po, "max_triggers_per_session")
-		max_t := has_max && max_i > 0 ? int(min(max_i, 10)) : POLICY_GUARD_DEFAULT_MAX_TRIGGERS
-
-		if !st_loaded {
-			st = hook_session_load(c, session_id)
-			st_loaded = true
-		}
-		if st.unusable do continue
-
-		ph := hook_sha256_prefix(pol_id, 16)
-		cur := st.policy_counts[ph]
-		if cur >= max_t do continue
-		next_count := cur + 1
-
-		rw := jw_begin()
-		jw_str(&rw, "type", "policy_trigger_record")
-		jw_str(&rw, "policy_id", pol_id)
-		jw_int(&rw, "triggers_in_session", i64(next_count))
-		jw_raw(&rw, "auto_paused", next_count >= max_t ? "true" : "false")
-		jw_raw(&rw, "shadow", "false")
-		rec_r, rec_err := t.call(t, jw_end(&rw), POLICY_GUARD_RECORD_MS)
-		if rec_err != "" || !is_true(rec_r, "ok") do continue
-
-		rec_d := get_obj(rec_r, "data")
-		if rec_d != nil {
-			// Never emit additionalContext if core says this trigger is capped, not recorded, or shadow.
-			if is_true(rec_d, "capped") || is_false(rec_d, "recorded") || is_true(rec_d, "shadow") {
-				continue
-			}
-			// If core reports auto_paused without explicitly setting capped:false, only allow if
-			// core confirmed triggers_in_session is within max_t (the final allowed trigger).
-			if is_true(rec_d, "auto_paused") && !is_false(rec_d, "capped") {
-				core_trig, has_ct := get_int(rec_d, "triggers_in_session")
-				if !has_ct || int(core_trig) > max_t {
-					continue
-				}
-			}
-		}
-
-		if session_id != "" {
-			if !hook_session_append(c, session_id, "pol", ph) do continue
-			st.policy_counts[ph] = next_count
-		}
-
-		append(&nudges, nudge)
-	}
-
-	if len(nudges) == 0 do return
-	combined := cut_js_units(strings.join(nudges[:], "\n", context.temp_allocator), CONTEXT_MAX - 1)
-	if combined == "" do return
-	c.write_out(c, pre_tool_use_output(combined))
 }

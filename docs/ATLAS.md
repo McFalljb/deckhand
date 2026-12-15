@@ -1,12 +1,12 @@
-# Atlas: jobs, memory, and learning
+# Atlas: jobs, memory, and customizations
 
 Single technical reference for Atlas storage layout (`memory-index.db` `session_stats`,
 `tool_calls`, `tool_strings`, `pending-proposals.json`,
-`rejected-proposals.json`, `runtime-policies.json`), Safety Dial matrix,
-and guards. Status: built are jobs (§9, §5, §7.1) and the Self-Improving Harness v2 learning loop
+`rejected-proposals.json`), Safety Dial matrix,
+and guards. Status: built are jobs (§9, §5, §7.1), memory and customizations
 (§6a), with the job's `## Script` stage (§3.3) and its `## Handoff` stage (§3.8). Still design: job `workspace` access, protected
 paths, worktrees and action approval (§4.1–4.2), delivery polish and the sandbox (§4.7). The user-facing guide is
-in [GUIDE.md](GUIDE.md#how-atlas-learns) and [GUIDE.md — Jobs](GUIDE.md#jobs); how Atlas runs is in
+in [GUIDE.md](GUIDE.md#atlas) and [GUIDE.md — Jobs](GUIDE.md#jobs); how Atlas runs is in
 [PROTOCOL.md §8](PROTOCOL.md#8-the-built-in-agent) and `src/core/agent.odin`.
 
 **Where it runs.** Atlas's pi tab, the scheduler and job runs all live in the core. Atlas is a pi
@@ -87,7 +87,6 @@ are the user's own shell and keep their profile's value.
     USER.md                      Loaded tier: who the user is, preferences (cap 1,500 chars)
     MEMORY.md                    Loaded tier: durable facts, lessons, pointers (cap 4,000 chars)
     recall/<kind>.md             Recall tier: unbounded typed notes (searchable, never auto-loaded)
-    papercuts/<target_kind>.md   Recall-only friction reports (skill | tool | deckhand)
     ARCHIVE.md                   archive-never-delete log of archived and superseded entries
     FORGOTTEN.md                 things the user asked to forget; fail-closed on future writes
     daily/YYYY-MM-DD.md          append-only daily log
@@ -95,9 +94,6 @@ are the user's own shell and keep their profile's value.
     .history/YYYY-MM-DD.md       (pi-kit memory design, §6)
   skills/
     <slug>/SKILL.md              shared skills (frontmatter + body, synced when active)
-  prompts/
-    review.md                    legacy user-editable review prompt (retired; never seeded or read)
-    curator.md                   legacy Curator prompt (no longer seeded or read)
   instructions/
     CLAUDE.md, AGENTS.md, pi.md  user-managed global and per-harness instructions (Settings → Instructions)
   jobs/
@@ -763,18 +759,13 @@ channel.
 **Misses.** Zero-hit searches are logged locally (outside the vault). Embeddings are considered
 only if that log shows misses growing.
 
-## 6a. Self-improvement loop (shipped)
+## 6a. Memory and customizations
 
-Deckhand's core implements a cross-harness self-improvement loop across pi, Claude Code and Codex,
-controlled by the local user from the Atlas Page and CLI.
-
-- **Atlas Page, ledger and Safety Dial** (`src/ui_atlas_page.odin`, `web/src/app/AtlasPage.tsx`,
-  `src/core/ledger.odin`, `src/core/safety_dial.odin`): the Atlas Page exposes the Change Log with
-  one-click undo (`ledger_undo`, backed by `<data dir>/ledger.json` and
-  `<data dir>/ledger-backups/`), the unified Safety Dial (`strict`, `balanced`, `free`) per area
-  (`mods`, `atlas_memory`, `atlas_skills`), and Skills & Mods management. Master switches
-  (`atlas_learns`, `mods_enabled`) are strictly local-user only (`User_Here`); emergency pauses
-  (`learning_paused`, `mods_paused`) can also be toggled from paired web/phone clients (`User`).
+- **Change Log and Safety Dial** (`src/core/ledger.odin`, `src/core/safety_dial.odin`):
+  the Ship's Log shows tracked changes with Undo. The Safety Dial controls agent changes
+  to memory, skills and mods. When a customization requires approval it waits in the
+  Inbox until the local user approves or dismisses it. A remembered dismissal blocks
+  matching requests until the user restores it.
 - **Cross-harness FTS5 memory index and typed tiers** (`src/core/memory_index.odin`,
   `src/core/memory_parsers.odin`, `src/core/memory_write.odin`): a rebuildable SQLite FTS5 cache at
   `<data dir>/memory-index.db` indexes pi, Claude Code and Codex JSONL transcripts (with strict
@@ -786,29 +777,12 @@ controlled by the local user from the Atlas Page and CLI.
   and a fail-closed check against `memory/FORGOTTEN.md`; removed or superseded entries are logged to
   `memory/ARCHIVE.md`. At session start, `memory_loaded` attaches a frozen Loaded snapshot across
   pi, Claude Code and Codex (`SessionStart` hooks).
-- **Papercut reports & shared Atlas runner** (`src/core/papercuts.odin`, `src/core/atlas_runner.odin`):
-  friction reports (`papercut_report`, `deckhand papercut`) write Recall-only notes under
-  `<notes root>/memory/papercuts/<target_kind>.md`. The legacy end-of-session `/learn` review loop
-  (`review_digest`, `review_run`) and background auto-investigate (`atlas_auto_investigate`) are
-  retired in favor of Loop v4 Fixes; the shared Atlas runner queue (`src/core/atlas_runner.odin`)
-  serializes on-demand Case investigations (`atlas_investigate`), while the >30% 7-day undo circuit
-  breaker lives in `src/core/safety_dial.odin`.
 - **Shared skills** (`src/core/skills.odin`): stored at `<notes root>/skills/<slug>/SKILL.md` and
   written via `skill_write` through a static linter with `draft` → `active` graduation. Runtime
   usage is tracked separately in `<data dir>/metrics/skill-usage.jsonl` (no prompt text) and
   `<data dir>/metrics/skill-stats.json` so `SKILL.md` stays hash-clean in the ledger. Active skills
   sync symlink-safely to `<data dir>/harness-skills/{pi,claude,codex}/<slug>/SKILL.md`, and
   prompt-time recall (`skill_recall`) injects data-fenced matches with zero LLM calls.
-- **Learned instruction rules & AGENTS.md promotion (retired in Loop v4):** `rule_list`,
-  `rule_propose`, `rule_approve`, `rule_prune`, `rule_drift_lint`, and `agents_md_propose` remain
-  registered on the grow-only wire and always refuse cleanly with zero disk writes (use Loop v4
-  Fixes or **Settings → Instructions** instead). Any legacy `<data dir>/metrics/instruction-rules.json`
-  on disk is ignored and never deleted.
-- **Scoped runtime injection (`src/core/scope.odin`)**: plain AND-filter scope across `projects`
-  (matched by canonical repo root / git common dir so worktrees resolve to their repo), `harnesses`
-  (`pi`, `claude`, `codex`), and `models` (provider-stripped matching). Unparseable scope
-  frontmatter fails closed (matches nowhere). Enforced at `memory_loaded` (`SessionStart`),
-  `memory_recall`, and pi runtime policies.
 - **`session_stats`, `tool_calls`, pending queue, and code-enforced rejections**
   (`src/core/memory_index.odin`, `src/core/tool_calls.odin`,
   `src/core/pending_proposals.odin`, `src/core/rejections.odin`): the background indexer (schema v12)
@@ -825,234 +799,8 @@ controlled by the local user from the Atlas Page and CLI.
     by mtime before descending) so an oversized subagent tree can never disable top-level deletions
     or starve other harnesses; subagent rows are removed only when `lstat` fails or the run has aged
     out, never because a walk was truncated. Subagent runs skip FTS chunking and are excluded from
-    legacy top-level views (`memory_sessions`, `memory_search`,
-    `policy_check`, and status `docs` counts)
-    while remaining readable on demand via `memory_read_session`. Claude Code sessions are never
-    hidden from search; `claude-bridge` mirrors are de-duplicated at **read time** by detectors via
-    `TOOL_CALLS_DEDUP_PREDICATE_SQL` (skipping a Claude bridge row when a `pi` row with the same
-    `call_id_hash` exists, using the `is_bridge_id = 1` partial index) and
-    `TOOL_CALLS_MIRROR_SESSION_PREDICATE_SQL` (a Claude source counts as a mirror for session-level
-    detectors when at least half of its bridge rows have a `pi` twin). Extraction for Codex/Copilot
-    and native Claude Code subagent directories (`subagents/agent-*.jsonl`) is deferred to follow-up
-    changes.
-  - **Normalization & privacy:** stores no raw arguments, tool outputs, or sample lines in
-    `tool_calls`—only canonical tool names (`mcp__<server>__` stripped generically), shell command
-    templates (`op_class`, skipping a closed list of trivial prep commands—housekeeping plus
-    read-only viewers/searchers `sed` without `-i`/`-I`/`--in-place`, `grep`/`egrep`/`fgrep`,
-    `rg`, `head`, non-follow `tail`, `wc`, `awk` without `-i`/`--include`, and
-    `git diff`/`log`/`show`—when a later non-prep command exists, unwrapping subshell parens,
-    generic public runners, `timeout` and `perl -e 'alarm N; exec @ARGV' <cmd>` (plus
-    `alarm shift ... N <cmd>`) timeout wrappers, and `.sh` script wrappers, requiring `[a-z]{2,12}`
-    for `.sh` sub-commands, ignoring heredoc bodies and substitution subshells, never promoting option
-    values to subcommands), 64-bit `arg_hash`, home-scrubbed / ANSI-stripped / host-scrubbed /
-    redacted error signatures (`err_sig`, matching families on the chosen diagnostic line and
-    returning `<op>:exit_nonzero` when only a wrapper exit trailer follows), reliable durations
-    (using `pi`'s `toolResult.durationMs` or outer entry timestamps, never model-generation start
-    times; counting Claude Code parallel batches per `message.id`; excluding background launches),
-    consecutive retry position (`retry_pos`, which resets on any non-error call in between),
-    independent polling flags (`is_polling`), and prose-anchored `turn_idx`. Credential-file
-    accesses collapse to `<secret_redacted>` (`arg_hash = 0`). Benign exit-1 search/check misses
-    (`rg`, `grep`, `egrep`, `fgrep`, `pgrep`, `git grep`, `git diff --quiet` / `--exit-code`,
-    `diff`, `cmp`, `which`, `command -v`, `test`, `[` exiting with numeric code 1 and no real
-    error, only when every non-setup segment is itself a search/check or a read-only prep command)
-    are marked `is_benign_err = 1, is_error = 0` and excluded from `session_stats.max_err_streak`.
-    The benign-miss rule applies to error-streak statistics for sessions indexed from now on (and
-    re-derived for the retention window), while older `session_stats` rows keep their previous counts;
-    memory search results are unaffected. Normaliser changes are rolled out by bumping
-    `TOOL_CALLS_NORMALIZER_VER` and `TOOL_CALLS_SCHEMA_VER`, which re-normalises the retention window (180 days) in the background without
-    re-chunking FTS (transcripts stay on disk).
-  - **Migration, downgrade safety, retention & bounds:** v11 → v12 adds a plain `tool_calls(ts_ms)`
-    index in place, so the daily expiry and the row ceiling walk it rather than scanning and sorting
-    the table inside the write lock. `TOOL_CALLS_SCHEMA_VER = 4` / `TOOL_CALLS_NORMALIZER_VER = 4`
-    suppresses `err_sig` and `session_stats.end_error_sig` to `<secret_redacted>` (and zeros
-    `arg_hash`) for credential-path tool calls, secret-denied shell commands, and prose errors
-    referencing secret paths or secret-access tools; detectors (`atlas_problems`, `loop_rank`, and
-    `scripts/loop-eval/replay.py`) exclude `<secret_redacted>` from problem rankings. Upgrading any
-    pre-v4 (`tool_calls_ver < 4`) pi or Claude Code transcript re-normalises all in-retention
-    sessions (180 days) tool-calls-only without touching FTS, also re-parses pre-v4 transcripts
-    older than 180 days that carry a non-empty `session_stats.end_error_sig` (leaving older healthy
-    sessions untouched), and fails closed on >64 MB partial scans by deleting prior pre-v4 rows
-    rather than carrying unredacted pre-tail rows forward under v4. Removing sources or upgrading
-    pre-v4 transcripts sets a durable `meta.tool_strings_prune_needed = '1'` flag inside the same
-    transaction (ordinary steady-state v4 live appends do not set it); unreferenced `tool_strings`
-    rows are purged via a single sequential scan of `tool_calls` (zero temp B-trees) on the daily
-    prune or immediately after the pass when `tool_strings_prune_needed` is set, clearing the flag
-    atomically so interrupted passes finish on the next sync without waiting 24 h. v9 → v10 migrates
-    in place without dropping `chunks`/FTS, adding a plain index on deterministic path-hash
-    `sources.source_id` (no migration `UPDATE`; on the negligible chance of a 63-bit collision
-    between two distinct paths, the second path is skipped with one log line so rows are never
-    shared). Switching back to an older core ("Use previous core") rebuilds `memory-index.db` from
-    scratch; re-upgrading to v10 drops any leftover tool tables before recreating them, and
-    deterministic path hashes ensure rows can never misattribute across rebuilds. Backfill runs
-    tool-calls-only whenever the file stamp is unchanged (preserving existing FTS chunks regardless
-    of `chunks_complete`, skipping Codex/Copilot) newest-first in byte- and count-capped transactions
-    within 5 s automatic background passes (re-kicked after 60 s while paused on budget). Long-lived
-    sessions crossing the 64 MB partial header+tail scan preserve v4 pre-tail `tool_calls` rows
-    across sync passes and transient read errors (capped at 5,000 calls per parse and 3,000,000 rows
-    globally, about 450 MB with the table's indexes, oldest dropped first; expired rows older than
-    180 days are pruned at most once a day via `meta.tool_calls_last_prune_s`).
-  - **Cross-session problem detectors (`src/core/atlas_problems.odin`, `atlas_problems`):** read-only
-    deterministic SQL + Odin detectors over `tool_calls`. Default scope is the **active default
-    accounts plus `pi` across all projects** (not every account; `all_accounts` is local-user
-    only). Read-time bridge dedup is scope-aware (a Claude bridge twin is suppressed only when its
-    `pi` twin is visible in the same scope). Subagent runs are included and collapsed to their root
-    session (`COALESCE(NULLIF(s.parent_session_id, ''), s.session_id)`); day counts use local
-    calendar days (`localtime_r` / `tm_gmtoff`). Default window is 14 days (clamp 1..30), with
-    **rate-based** `trend` comparing `count / total_calls` against the prior window (`new` | `up`
-    >= 1.25x | `down` <= 0.75x | `flat`). Scores are in comparable friction-minutes
-    `base_min * (1 + 0.25*ln(sessions) + 0.25*ln(days))`, exposing `count`, `sessions`, `days`,
-    `total_ms`, and `p50_ms` plus sanitized, data-fenced titles (`fenced: true`) derived solely
-    from stored normalized strings (untrusted data, never instructions).
-
-    | Detector | Tag & identity key | Thresholds (named constants) | Base friction-minutes |
-    |---|---|---|---|
-    | `recurring_failure` | `prob_err_<12hex>` on `err_sig` only (`top_ops` is evidence) | `is_error=1`, `is_benign_err=0`, `calls >= 3`, `sessions >= 2`, local `days >= 2` | `calls * 0.5` |
-    | `polling_loop` | `prob_poll_<12hex>` on `op_class` (`top_ops: []`) | `is_polling=1`, `calls >= 3`, local `days >= 2` (no session min), and (`reliable_ms >= 120s` or `calls >= 6`) | `reliable_ms/60000 + unreliable_calls*0.25` |
-    | `slow_step` (generic) | `prob_slow_<12hex>` on `(op_class, arg_hash)` (`arg_hash != 0`) for `bash`, `bash:sh`, `bash:zsh`, `bash:python`, `bash:python3`, `bash:node` (`top_ops: []`) | shell tools only (`bash`/`shell`/`run_command`/`bash_bg`), `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 3`, local `days >= 2` (no session min), `p50 >= 15s`, `total >= 5m` | `total_ms / 60000` |
-    | `slow_step` (specific) | `prob_slow_<12hex>` on `op_class` (all other shell ops; `top_ops: []`) | shell tools only, `dur_reliable=1`, `is_polling=0`, ALL reliable calls counted for `calls`/`p50`/`total`: `calls >= 4`, local `days >= 2` (no session min), `p50 >= 20s`, `total >= 10m` | `total_ms / 60000` |
-    | `session_error_end` | `prob_enderr_<12hex>` on `end_error_sig` (`top_ops: []`) | `session_stats.ended_in_error=1` (top-level sessions and subagent runs; user aborts/interrupts excluded at parse time; quota/rate-limit endings unified into `session:rate_limit`), inactive `>= 1h` vs job snapshot clock, scope-aware session mirror dedup, `runs >= 3`, local `days >= 2` (no session min; `sessions` collapses subagents to root sessions), trend vs total runs (stays `flat` when both windows have `< 5` runs) | `runs * 2.0` |
-    | `retry_loop` | `prob_retry_<12hex>` on `(agent_role, op_class)` (`top_ops: []`) | subagent runs only (`is_subagent=1`), `is_error=1`, `is_benign_err=0`, `retry_pos >= 3`, `calls >= 3`, local `days >= 2` (no session min; `sessions` collapses to root sessions) | `calls * 0.75` |
-    | `high_compaction` | `prob_compact_<12hex>` on `agent_role` (`top_ops: []`) | subagent runs only (`is_subagent=1`), `compaction_count >= 2`, scope-aware session mirror dedup, `runs >= 3`, local `days >= 2` (no session min; `sessions` collapses to root sessions), trend vs total runs (stays `flat` when both windows have `< 5` runs) | `runs * 1.5` |
-
-    - **Notes on `session_error_end`:** User interrupts (`stopReason == "aborted"` in pi,
-      `[Request interrupted...]` / interrupted assistant errors in Claude Code) do not set
-      `ended_in_error`. Claude transcripts whose conversation lines are all `entrypoint: "sdk-ts"`
-      are already skipped from `session_stats` (`claude_session_is_non_human`), so SDK-only bridge
-      mirrors with zero tool calls are not counted; however, a bridged Claude session with a
-      non-SDK or missing entrypoint that died before its first tool call cannot be recognised as a
-      mirror and can be counted on both sides (adding 2 to a shared `session:rate_limit` group).
-    - **Occurrences (`atlas_problem_occurrences`) & pi tool (`atlas_problems`):** given one
-      `prob_<tag>_<12hex>` ID, `atlas_problem_occurrences` runs asynchronously on the shared
-      `atlas_problems` worker pool (`pending` then private `finished`, cancellable), re-running
-      that detector and fetching the page inside one SQLite read transaction strictly within the
-      caller's scope (never trusting `problem-state.json`; takes the same `days` window, while
-      `include_resolved` is not applicable because resolved problems have no current-window
-      occurrences). Returns newest-first paginated occurrences (`limit` default 20 / max 100,
-      `offset` max 10,000) with opaque `sess_<16hex>` handles, `turn_idx`, `ts`, `harness`,
-      sanitized `project` label, sanitized `op`, `duration_ms`, `retry_pos`, and zero transcript
-      text or raw paths. Occurrences can point into subagent runs; `memory_read_session` reads them
-      under the same project and account scope (while `memory_sessions` still lists top-level
-      sessions only), and `parent_session_id` is emitted only when the parent session is also in the
-      caller's scope (omitted otherwise). Unknown, out-of-window, or out-of-scope IDs return the
-      same error (`problem not found in the last N days, or out of scope`), not an empty list.
-      Allowed for the local user, Home/Atlas, and local project tabs (own project only, even on a
-      hub-attached machine); callers arriving from a hub (or a `.UI` caller whose link is a hub),
-      web, and `.Mod` are refused fail-closed. In plain pi tabs the memory extension registers
-      `atlas_problems` as an ordinary tool (optional `problem_id` switches to occurrences and reuses
-      the last list call's `days` if omitted; all returned telemetry is fenced); on the Antigravity
-      bridge it is omitted from `BRIDGE_PRIORITY_TOOLS` so it is reached through the `deckhand_tool`
-      gateway when the eager schema budget is full.
-
-    - **Deferred detectors:** `user_wait` remains deferred (its `session_stats` columns remain populated untouched) because 30s–2h gaps mostly reflect the user reading or stepping away rather than an agent stall without an explicit approval/question signal. `retry_loop` and `high_compaction` are enabled specifically for bounded subagent runs (`is_subagent = 1`) with root-session collapse and `agent_role` attribution on occurrences.
-    - **Single-writer state (no result cache):** `<data dir>/metrics/problem-state.json` (`0600`,
-      `O_NOFOLLOW`, atomic rename, `version: 1`, cap 500 entries and 512 KiB; statuses `new` < 7d,
-      `ongoing`, `resolved` after 7d absence, resolved entries older than `tool_calls` retention
-      pruned at refresh; header records `scope_accounts_hash`) is written **only** by
-      `atlas_problems_refresh_state_from_worker` on `memory_sync_worker` after a background sync pass
-      finishes and reports completion (when sync generation changed, throttled to at most once per
-      15 min, in default-accounts + `pi` scope across projects, interruptible on shutdown). New entries record observed first/last
-      seen times (never clamped to refresh time), and a state file with a newer `version` is never
-      overwritten. `atlas_problems` is strictly read-only, scoped callers (project tabs,
-      `project_id`, `account`, `all_accounts`) never read the state file (`state_derived: true`),
-      and `include_resolved` is honoured only for the local user and Home/Atlas in default scope
-      with matching default accounts (otherwise ignored with `resolved_ignored: true`). A
-      `TOOL_CALLS_NORMALIZER_VER` bump preserves unchanged IDs and lets renamed IDs age out to
-      `resolved` after 7 days while setting `reindexing: true` during backfill.
-    - **Async execution:** `atlas_problems` resolves caller authority and scope on the core thread,
-      then executes on the shared bounded `Async_Job_Pool` (dedicated read-only WAL SQLite handle,
-      1 in flight per caller, 2 global, `pending` then private `finished`, cancellable on cancel,
-      disconnect, or tab close; a missing index file returns an empty `problems: []` reply with
-      `state_derived: true` without creating the DB). The 15-minute state refresh runs on
-      `memory_sync_worker` when a run of dirty sync passes ends (not after every pass in a dirty
-      chain), after the pass finishes and reports completion; a rebuild requested while a refresh
-      is in flight starts when the refresh ends (still interruptible on shutdown).
-  - **On-demand problem investigation (`src/core/atlas_investigate.odin`, `atlas_investigate`, `set_investigator_model`):**
-    local-user-only (`User_Here`, `long_running = true`, never broadcast) single-call tool-less
-    investigation of one `prob_<tag>_<12hex>` problem on the shared `review_run_active` slot
-    (300 s timeout; queued on the shared Atlas runner, `atlas_runner_submit`, so overlapping
-    requests wait their turn rather than being dropped).
-    Requires `atlas_learns` on, `!learning_paused`, explicit `investigator_model` (zero silent
-    fallback), and `pi` preflight (`ODIN_TEST && pi_path == ""` fails closed). Assembles a bounded,
-    secret-redacted, bidi-stripped, fence-neutralised evidence pack (problem stats, 3-day vs.
-    11-day counts, newest occurrence from up to 5 recent distinct root sessions with 4-turn
-    `include_tools` windows via `memory_read_transcript_turn_window`, skipping Chats/Home via
-    core-snapshotted `Review_Path_Exclusions`, plus single-project-isolated inventory filtered on
-    the worker from one core-snapshotted `Review_Inventory_Snapshot`), spawns
-    `pi --no-session --mode json --no-tools --no-mcp --exclude-tools mcp__* --no-extensions --no-skills --no-context-files --no-prompt-templates --no-themes [-e <provider_ext>] --model <investigator_model>`
-    with the stripped review env (`PI_OFFLINE=1`, `DECKHAND_NO_TOOLS=1` which also disables agy's own tools on Antigravity models, no `DECKHAND_SOCKET`; resolves providers fresh on the worker from Deckhand's bundled extensions, pi's built-ins/`models.json` with no `-e`, or exactly one user pi package from `pi list`, ignoring overrides elsewhere, refusing on missing/ambiguous/filtered/unscannable packages or probe failures/timeouts, and retrying fresh on the next run so any pause ends automatically once fixed), streams and filters NDJSON lines before
-    the stdout cap (keeping assistant `message_end` and top-level `error` events so large prompt
-    echoes and `message_update` chunks cannot crowd out the answer), parses exact `usage.totalTokens` /
-    input/output/cost, validates strict JSON (`verdict` in `real_problem` | `benign` |
-    `detector_noise` | `cannot_tell`), marks citations `verified` only when fully inside a sent
-    window (without dropping unverified ones), writes `0600` `O_NOFOLLOW` artifacts under
-    `<data_dir>/atlas-investigate/runs/` (outside `jobs/`, keeping the newest 20 run dirs:
-    `prompt.md`, filtered `events.jsonl`, `finding.json`, inert `finding.md` where all model
-    fields sit inside dynamically fenced plain-text blocks so no image, link, autolink, HTML, or
-    heading can become live, and `meta.json`), and records exact tokens in `review-budget.json`
-    under `kind = "investigate"` (excluded from review totals). Pausing learning or
-    turning `atlas_learns` off stops an active investigation before or after spawn. Nothing can be
-    staged or applied from an investigation finding.
-  - Staged Atlas proposals—including recurring-friction / Case suggestions and deterministic
-    loop-breaker policy proposals—stage into `<data dir>/metrics/pending-proposals.json` (`0600`,
-    `O_NOFOLLOW`, max 200). Dismissing a proposal with "Don't suggest this again" writes
-    `<data dir>/metrics/rejected-proposals.json`, which Odin code enforces at stage/apply time
-    (restorable from Activity & Audit → Dismissed).
-- **Pi-only typed runtime policies & SQL past-session check** (`src/core/runtime_policies.odin`,
-  `src/core/policy_check.odin`, `integrations/pi`): two deterministic loop-breakers for **pi only**—
-  `error_streak_redirect` (`threshold` 2..10) and `exact_retry_blocker` (`threshold` 2..5)—stored in
-  `<data dir>/metrics/runtime-policies.json`. Nudge text is fixed and Deckhand-vetted (never
-  LLM-written), activation always requires `User_Here`, each policy gets its own ledger ID
-  (`policy:<id>`, `Ledger_Kind.Policy`) counted in the >30% undo circuit breaker, and a per-session
-  cap (`max_triggers_per_session`, default 3) auto-pauses the policy for that tab. `policy_check`
-  runs instant SQL over `session_stats` (requiring ≥20 recent in-scope sessions before comparing).
-- **Safety Dial matrix (single source of truth)**:
-
-  | Area | `Strict` | `Balanced` (default) | `Free` |
-  |---|---|---|---|
-  | **Mods** (`dial_mods`) | Every mod and update requires `User_Here` approval | Display-only agent mods without new capabilities can load; all other mods require `User_Here` approval | Agent mods allowed within 20-mod cap (still hash-pinned, 3-error auto-blame, and 30% undo breaker) |
-  | **Atlas Memory** (`dial_atlas_memory`) | Refuses direct non-user Loaded (`USER.md`/`MEMORY.md`) writes; suggestions stage in Inbox | Suggestions stage in Inbox; direct untrusted writes to Loaded tier route to Recall | Allows direct Loaded writes alongside Recall writes (still guarded by char caps, secret scans, and `FORGOTTEN.md`) |
-  | **Atlas Skills** (`dial_atlas_skills`) | Refuses direct non-user `skill_write` and auto-graduation; suggestions stage in Inbox | Suggestions stage in Inbox; allows direct agent Draft `skill_write` and usage-based graduation | Allows direct agent skill writes and activation |
-  | **Runtime Policies (pi only)** | Always `User_Here` approval | Always `User_Here` approval | Always `User_Here` approval |
-
-- **Weekly Curator & Sweep (retired in Loop v4):** `curator_report` remains on the grow-only wire
-  and always refuses (`curator report was retired; use Loop v4 Fixes`). Legacy state files on disk
-  (`curator-state.json`, `memory-exposures.jsonl`, `native-memory-evidence.json`, etc.) are left
-  untouched and ignored.
-- **Atlas page data and Open Fix Session** (Harness v3 PR 7; `src/core/atlas_fix_session.odin`,
-  `atlas_runner.odin`, `atlas_overview.odin`, `atlas_cases.odin`, `pending_proposals.odin`):
-  additive data for the redesigned page. `harness_health.since_ts` dates a pause (kept while the
-  same model stays paused, whatever its kind; a provider error's from when it was first seen) and
-  `atlas_health_retry` (`User_Here`) clears it (no run starts; Switch Model is `set_atlas_model`). Each
-  `proposal_list` item from a Case carries a `case` card (`friction_minutes`, distinct sessions and
-  projects, `sess_#turn` refs, target, `core_stamped`, counter query, baseline and a `watching`
-  line). `atlas_overview` and `atlas_cases_list` return `verifying` (`applied` Cases with
-  `days_left` to the verification deadline: day 7 for legacy hygiene, day 14 otherwise; `awaiting_sweep`
-  past it until the next index sync verifies it) for the Inbox empty state; muted Cases stay on
-  `atlas_cases_list include_muted` / `atlas_case_unmute` (a tier-1 Case cannot be muted; a `>= 2x`
-  rate spike lifts a mute). `atlas_case_issue_draft` returns re-scanned, secret-redacted issue text for a
-  `deckhand`-targeted Case and posts nothing; best effort, ASCII case-insensitively, home-folder
-  paths (`/Users/<name>/…`, `/home/<name>/…`, `$HOME`, `~/…`, also after `file://`) become
-  `~/<path>` up to a space or quote, and the login name outside a longer letters-and-digits run
-  (also `<name>_tools`) becomes `<user>`; other paths and names stay. Open Fix Session is for `core_stamped` Cases only
-  (an `unverified_source` papercut: "Unverified source"; any other unstamped Case, such as a
-  detector's: "No Fix Session for this Case", with no warning): `atlas_fix_session_preview` (`User`, read-only) re-scans
-  every Case field, builds a fixed template that quotes only the title, target and evidence refs
-  inside a data fence (never `suggested_fix`) and returns its hash plus the registered local
-  projects (numeric `project_id` only; the remembered target→project mapping is offered while it
-  still names the same folder; a `tool` target is never auto-mapped). `atlas_fix_session_open`
-  (`User_Here`) rebuilds the template and refuses a changed hash before it opens a fresh pi session
-  in that project, then bracketed-pastes the text with every control character but `\n` stripped
-  and never submits it (at most 4 pending opens; an exit, stop, 30 s timeout or a close by anyone but this Mac's user
-  puts the text on the clipboard with a toast, the user's close drops it silently), and adds the
-  session to `linked_session_ids` (4 newest; `linked_session_id` = newest) with its project folder
-  (`linked_session_cwds`) only once the tab exists. `atlas_case_get` honours a link only from that
-  folder (a pi tab sets its own `pi_session_id`); a lone `linked_session_id` grants nothing beyond
-  the origin project. A pi that exited, or whose session closed, before it reported is unlinked,
-  and the link its open evicted comes back. Preview, open and issue draft are never broadcast in an
-  event (`command_sends_no_event`). The pi `memory` extension's read-only `atlas_case_get` tool lets that session read the
-  Case. Pattern synthesis is retired: `synthesis_run` always refuses ("pattern synthesis was
-  retired; use Investigate on a Case"), its runner, `synth-state.json` handling and budget share
-  are gone, and the zero-LLM recurring-correction grouping lives in `recurring_corrections.odin`.
+    top-level views (`memory_sessions`, `memory_search`, and status `docs` counts)
+    while remaining readable on demand via `memory_read_session`.
 
 ## 7. Delivery
 

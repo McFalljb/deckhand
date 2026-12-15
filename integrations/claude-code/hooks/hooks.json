@@ -35,7 +35,6 @@
       {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook task-completed", "async": true, "timeout": 10}]}
     ],
     "PreToolUse": [
-      {"matcher": "Bash", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook policy-guard", "timeout": 3}]},
       {"matcher": "Agent|Task", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook agent-launch", "async": true, "timeout": 10}]},
       {"matcher": "*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/deckhand hook agent-tool", "async": true, "timeout": 10}]}
     ],

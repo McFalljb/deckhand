@@ -770,9 +770,9 @@ core/pi_integration.odin  the bundled pi integration (HARNESSES.md)
 core/subagent_frontmatter.odin, core/subagent_profiles.odin, core/subagent_export.odin  unified YAML frontmatter parser/serializer/linter, Codex .toml parser, built-in & custom global/project subagent CRUD, 7 templates, 5-harness discovery/shadowing/reversible adoption, and non-mutating content-addressed 5-harness export
 core/panel_action.odin  structured right-sidebar panel rows (context progress bars, cost, indent rails, collapsible workflow/nested trees, inline prompt bar) and local-user panel.action dispatch (pi bridge + Claude/Antigravity transcript open)
 core/agent.odin, ../ui/deckhand/components/atlas.lua  Atlas and its page (ATLAS.md)
-core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dial, master switches and emergency pauses
+core/ledger.odin, core/safety_dial.odin  provenance ledger with undo; Safety Dial and mod controls
 core/memory_index.odin, core/memory_parsers.odin, core/memory_write.odin  SQLite FTS5 (schema v12) memory/transcript index with per-role subagent telemetry and typed Loaded/Recall memory store
-core/papercuts.odin, core/atlas_runner.odin, core/atlas_investigate.odin, core/skills.odin, core/atlas_problems.odin, core/pending_proposals.odin  papercut reports, shared Atlas runner & on-demand Case investigation, shared skills, subagent retry_loop/high_compaction detectors, and Inbox-staged proposals (`policy`, `customization`, `fix_brief`; ATLAS.md §6a)
+core/skills.odin, core/pending_proposals.odin, core/rejections.odin  shared skills, Inbox customization approvals and remembered dismissals (ATLAS.md §6a)
 core/mod_caller.odin, core/mod_host.odin, core/mod_surfaces.odin, core/mod_exec.odin  mod caller/capabilities, supervised mod host lifecycle, mod panels/bars/styles, mods' commands (exec)
 ui_mod_prompt.odin  interactive mod prompts (a protected host overlay over the Lua tree)
 lua_sandbox/        vendored sandboxed Lua 5.4.7 engine (vendor/lua/; used by `deckhand do` and mod host)
@@ -784,7 +784,6 @@ ui_host_bridge.odin  the window's UI: its own uilua.Host over the window's deck.
 ../ui/              the bundled Lua UI package (api.lua, deckhand/root.lua, components, themes)
 ../examples/mods/   dogfood Lua mods (blocked-permission-bell, finished-sessions-panel, worktree-session, git-fetch-all)
 core/jobs*.odin, ../ui/deckhand/components/jobs.lua  jobs
-core/loop_findings.odin  loop v4's findings: the store (<data dir>/loop/findings.json) of each Case's fix facts (PR attempts, the change seen live, the measurement; status derived), its typed operations, seeding the retro fixes
 core/update*.odin  Deckhand's own updates
 core/agent_status.odin  each terminal tab's status (OSC 7501, the bridge), unread, roll-ups
 core/notify.odin, ../ui/deckhand/components/notifications.lua  the bell

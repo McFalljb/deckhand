@@ -92,7 +92,7 @@ Pending page/app comments arrive automatically with the user's next message (wit
 
 ## Memory & skills
 
-`deckhand memory search|sessions|open|read-session|describe|query|write [--refs REFS]|remember [--refs REFS]|loaded`; `deckhand skill list|write|lint|graduate|use|recall`; `deckhand papercut`.
+`deckhand memory search|sessions|open|read-session|describe|query|write [--refs REFS]|remember [--refs REFS]|loaded`; `deckhand skill list|write|lint|graduate|use|recall`.
 
 ## API & Mods
 

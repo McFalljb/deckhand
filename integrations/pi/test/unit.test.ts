@@ -693,7 +693,7 @@ test("protocol: wire, status/blockers, tokens, challenge hello, Attacher state m
 		for (const m of src.matchAll(/\btype\s*:\s*((?:"[a-z][a-z0-9_]*"\s*\|\s*)+"[a-z][a-z0-9_]*")/g)) for (const lit of m[1].matchAll(/"([a-z][a-z0-9_]*)"/g)) record(lit[1], rel);
 		for (const m of src.matchAll(/\[\s*"([a-z][a-z0-9_]*)"\s*,\s*"([a-z][a-z0-9_]*)"/g)) if (m[1] === m[2]) record(m[2], rel);
 	}
-	for (const expected of ["browser_tabs", "browser_console", "app_call", "app_restart", "show_file", "memory_search", "skills_inventory", "instructions_get", "policy_active"]) {
+	for (const expected of ["browser_tabs", "browser_console", "app_call", "app_restart", "show_file", "memory_search", "skills_inventory", "instructions_get"]) {
 		assert.ok(sentCmds.has(expected), `extractor missed ${expected}`);
 	}
 	const missing = [...sentCmds.entries()].filter(([t]) => proto.browserRefusal({ type: t }) !== undefined).map(([t, fsSet]) => `${t} (${[...fsSet].join(", ")})`);

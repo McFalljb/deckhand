@@ -126,9 +126,6 @@ run :: proc(c: ^Ctx, args: []string) -> int {
 	if args[0] == "memory" {
 		return run_memory(c, args[1:])
 	}
-	if args[0] == "papercut" {
-		return run_papercut(c, args[1:])
-	}
 	if args[0] == "skill" {
 		return run_skill(c, args[1:])
 	}
@@ -166,7 +163,7 @@ command :: proc(c: ^Ctx, args: []string) -> (string, int) {
 	return format_ok(c, &req, result)
 }
 
-// memory, papercut and skill: one command sent and its reply printed as
+// memory and skill: one command sent and its reply printed as
 // {ok, command, data}; a usage error (uerr) exits 2 and sends nothing, a failure exits 1
 run_core_subcommand :: proc(c: ^Ctx, name, cmd, uerr, usage: string, timeout_ms := DEFAULT_TIMEOUT_MS) -> int {
 	if uerr != "" {

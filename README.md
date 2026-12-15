@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A native macOS desk for coding agents.</strong><br />
-  Run <a href="https://pi.dev">pi</a>, <a href="https://code.claude.com">Claude Code</a>, and <a href="https://github.com/openai/codex">Codex</a> side by side in their full terminal UIs — with persistent background sessions, split panes, a built-in browser and code editor, multi-machine SSH, and an optional local learning layer.
+  Run <a href="https://pi.dev">pi</a>, <a href="https://code.claude.com">Claude Code</a>, and <a href="https://github.com/openai/codex">Codex</a> side by side in their full terminal UIs — with persistent background sessions, split panes, a built-in browser and code editor, multi-machine SSH, and shared memory and skills.
 </p>
 
 <p align="center">
@@ -90,24 +90,13 @@ Plus per-kind macOS notifications, sounds, and the top-bar bell.
 - **Atlas (`⌘J`):** a dedicated full-width `pi` agent that can drive Deckhand itself — opening sessions, sending prompts, waiting for runs to finish, and opening its own notes and files as tabs inside Atlas.
 - **Scheduled jobs:** recurring or one-shot `pi` prompts stored as plain Markdown notes in your main folder, with a visual editor, live `pi` model & thinking-level picker, and project selector.
 
-### Optional local learning (off by default)
-Turn on **Atlas learns** in Settings if you want Deckhand to index your local history and help your agents improve over time across **pi**, **Claude Code**, and **Codex** — without sending anything to a third-party cloud.
-
-- **Local-first & budgeted:** full-text search (`memory-index.db`, SQLite FTS5) and loop detection run locally. Post-session reviews send only a secret-redacted digest to the `review_model` you pick on your own account, capped by a daily token budget.
-- **Calm, decision-ready Atlas Inbox:** nothing changes how your agents behave without your say-so (unless you set a per-area Safety Dial to Free). Every card explains **what changes**, **why**, and **what happens if turned on**, with explicit **Turn on (`A`)**, **Dismiss (`D`, remembered and restorable)**, **Not now (`X` / `Shift+D`)**, live `USER.md`/`MEMORY.md` capacity gauges, and one-click atomic **Undo**.
+### Shared memory and customization
+- **Local search:** search past sessions, notes and skills in Atlas with SQLite full-text search.
+- **Atlas Inbox:** review requested customizations, approve or dismiss them at your Mac, and undo tracked changes in the Ship's Log.
 - **What Atlas knows (Memory browser):** inspect every Loaded (`USER.md`, `MEMORY.md`) and Recall entry, lock/unlock items, move between tiers with live capacity checks, archive, or forget — with paired undo across files.
-- **Additive, hash-pinned skill evolution:** Atlas proposes strictly additive `append_step` and `append_recovery` diffs (never silent full rewrites), verified against the skill's SHA-256 `body_hash` at approval time.
-- **Multi-session pattern synthesis:** detects recurring corrections across sessions locally (zero LLM calls) and grounds cross-session proposals in real transcript citations.
 - **Managed global instructions:** injects `<notes_root>/instructions/{AGENTS.md,CLAUDE.md,pi.md}` at session start across pi, Claude Code, and Codex without modifying your personal dotfiles.
 
-| When | What happens | Do you approve it? |
-|---|---|---|
-| **While you work** | Local FTS5 indexing, prompt-time Recall, and streak counting across pi, Claude Code, and Codex; enabled runtime policies can nudge pi out of retry loops (no model calls). | Only policies you already turned on |
-| **After a session ends** | Sends a secret-redacted digest to your chosen `review_model` (within your daily cap) to suggest memory notes, additive skill edits, or rules; checks past sessions for recurring retry loops. | Yes — waits in **Atlas → Inbox** (configurable via Safety Dials) |
-| **Across sessions** | Detects recurring user corrections off-thread and synthesizes grounded multi-session patterns (lowest priority, ≤ 30% of daily budget). | Yes — staged to **Atlas → Inbox** with **Pattern** badge |
-| **Sunday 09:00 (opt-in)** | Weekly Curator flags skills unused for a month and rules that aren't helping. | Yes — archival and edits require your approval |
-
-See [How Atlas learns](docs/GUIDE.md#how-atlas-learns) and [ATLAS.md](docs/ATLAS.md) for the full design.
+See [Atlas](docs/GUIDE.md#atlas) and [ATLAS.md](docs/ATLAS.md) for details.
 
 ---
 

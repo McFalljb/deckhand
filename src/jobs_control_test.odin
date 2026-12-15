@@ -515,6 +515,9 @@ jobs_control_as_atlas :: proc(t: ^testing.T) {
 	core.ledger_reset(ddir)
 	state.settings.dial_atlas_memory = .Balanced
 	r = core.run_command(core.Memory_Write{op = "add", text = "Nightly sweep checks the release notes"}, JC)
+	testing.expect(t, !r.ok && strings.contains(r.error, "Agent memory is off"))
+	testing.expect(t, core.run_command(core.Set_Atlas_Learns{on = true}, UI).ok)
+	r = core.run_command(core.Memory_Write{op = "add", text = "Nightly sweep checks the release notes"}, JC)
 	testing.expectf(t, r.ok, "memory_write as Atlas: %q", r.error)
 	l := core.run_command(core.Ledger_List{kind = "memory"}, UI)
 	testing.expectf(t, strings.contains(l.data, `"who":"job:m1"`), "the ledger names the job: %s", l.data)

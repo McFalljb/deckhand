@@ -1309,6 +1309,7 @@ memory_writes_committed :: proc() {
 
 memory_write_apply :: proc(c: Memory_Write, caller: Caller) -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
+	if !is_local && !agent_memory_enabled() do return fail("Agent memory is off"), false
 	op := strings.to_lower(strings.trim_space(c.op), context.temp_allocator)
 	switch op {
 	case "add", "update", "supersede", "archive":
@@ -2126,6 +2127,7 @@ memory_loaded_has_codex_skills :: proc(caller: Caller, harness := "") -> bool {
 memory_loaded_has_context :: proc(caller: Caller, harness := "") -> bool {
 	if memory_loaded_has_instructions(caller, harness) do return true
 	if memory_loaded_has_codex_skills(caller, harness) do return true
+	if !agent_memory_enabled() do return false
 	mem_dir := memory_store_dir()
 	if mem_dir != "" {
 		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok && strings.trim_space(u) != "" do return true
@@ -2230,13 +2232,16 @@ memory_cut_loaded_by_budget :: proc(s: string, cap_runes: int, max_ref_overhead 
 }
 
 memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) {
+	enabled := agent_memory_enabled()
 	caller_scope := scope_resolve_caller(caller, c.project_id, c.harness, c.model)
 
 	// User-managed instructions are always populated (and redacted via memory_redact) whenever
-	// effective managed instructions exist for the harness.
+	// effective managed instructions exist for the harness, even when Agent memory is off.
 	inst_raw, inst_ctx, inst_trunc := rule_load_managed_instructions(caller_scope.harness)
 	inst_avail := inst_ctx != ""
 
+	// Active matching Codex skills catalog (or Antigravity project-scoped skills catalog) is also
+	// user customization, populated independent of agent_memory_enabled().
 	skills_cat := ""
 	if caller_scope.harness == "codex" {
 		skills_cat = skills_codex_catalog(caller_scope.project_root, SKILL_CODEX_CATALOG_DEFAULT_UTF16, context.temp_allocator)
@@ -2250,20 +2255,22 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 	sessions: [dynamic]Memory_Recent_Session
 	ctx := ""
 	total_chars := 0
-	mem_dir := memory_store_dir()
-	if mem_dir != "" {
-		if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
-			filtered_u := memory_filter_loaded_md(u, caller_scope)
-			user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP, MEMORY_USER_REF_OVERHEAD_MAX)
+	if enabled {
+		mem_dir := memory_store_dir()
+		if mem_dir != "" {
+			if u, uok, uerr := memory_read_text_nofollow(fmt.tprintf("%s/USER.md", mem_dir)); uerr == "" && uok {
+				filtered_u := memory_filter_loaded_md(u, caller_scope)
+				user_md = memory_cut_loaded_by_budget(memory_redact(filtered_u), MEMORY_USER_CAP, MEMORY_USER_REF_OVERHEAD_MAX)
+			}
+			if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
+				filtered_m := memory_filter_loaded_md(m, caller_scope)
+				memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP, MEMORY_MEMORY_REF_OVERHEAD_MAX)
+			}
 		}
-		if m, mok, merr := memory_read_text_nofollow(fmt.tprintf("%s/MEMORY.md", mem_dir)); merr == "" && mok {
-			filtered_m := memory_filter_loaded_md(m, caller_scope)
-			memory_md = memory_cut_loaded_by_budget(memory_redact(filtered_m), MEMORY_MEMORY_CAP, MEMORY_MEMORY_REF_OVERHEAD_MAX)
-		}
+		sessions = memory_collect_recent_sessions(caller, c.project_id)
+		ctx = memory_build_loaded_context(user_md, memory_md, sessions[:])
+		total_chars = memory_budget_runes(user_md, MEMORY_USER_REF_OVERHEAD_MAX) + memory_budget_runes(memory_md, MEMORY_MEMORY_REF_OVERHEAD_MAX)
 	}
-	sessions = memory_collect_recent_sessions(caller, c.project_id)
-	ctx = memory_build_loaded_context(user_md, memory_md, sessions[:])
-	total_chars = memory_budget_runes(user_md, MEMORY_USER_REF_OVERHEAD_MAX) + memory_budget_runes(memory_md, MEMORY_MEMORY_REF_OVERHEAD_MAX)
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&b, '{')
@@ -2283,7 +2290,7 @@ memory_loaded_apply :: proc(c: Memory_Loaded, caller: Caller) -> (Result, bool) 
 		strings.write_string(&b, `,"date":`); json_quote(&b, s.date)
 		strings.write_byte(&b, '}')
 	}
-	fmt.sbprintf(&b, `],"total_chars":%d,"enabled":true,"context":`, total_chars)
+	fmt.sbprintf(&b, `],"total_chars":%d,"enabled":%s,"context":`, total_chars, enabled ? "true" : "false")
 	json_quote(&b, ctx)
 	strings.write_string(&b, `,"instructions":`); json_quote(&b, inst_raw)
 	strings.write_string(&b, `,"instructions_context":`); json_quote(&b, inst_ctx)

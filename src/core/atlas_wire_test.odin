@@ -259,7 +259,7 @@ wire_env_setup :: proc(t: ^testing.T, label: string) -> (Wire_Env, runtime.Alloc
 	ledger_reset(e.data)
 	state = {}
 	state.settings.home_dir = e.notes
-
+	state.settings.atlas_learns = true
 	state.settings.dial_atlas_memory = .Balanced
 	state.settings.dial_atlas_skills = .Balanced
 	state.projects = make([dynamic]Project, 0, 2, heap)

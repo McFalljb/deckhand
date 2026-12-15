@@ -7,13 +7,15 @@
  *   the core) directly, connected or not; the rest (memory_search, memory_write, remember,
  *   skill_*, …) ask the core, and without a core connection fail ("requires a live Deckhand
  *   connection") without touching files.
+ * - Agent memory (Settings → Atlas) defaults off. The core gates agent writes, skill usage,
+ *   Loaded notes and recall on this setting. Managed instructions remain independent.
  * - Prompt snapshot (before_agent_start): frozen at session start and injected ONLY for Atlas
  *   (DECKHAND_CONTROL_TOKEN) and scheduled jobs (DECKHAND_JOB), from the core's memory_loaded, or
  *   without a connection from the notes root's USER.md and MEMORY.md (read only). Project and
  *   chat sessions get the tools without prompt bloat.
  * - Steps back cleanly for another extension claiming `memory` or registering any memory_* tool.
- * - For pi-subagents children (isSubagentChild(), lib/subagent-child.ts): skips tools and policy nudges, and only when
- *   connected to Deckhand core with Atlas learning enabled injects a compact, frozen, read-only
+ * - For pi-subagents children (isSubagentChild(), lib/subagent-child.ts): skips tools, and only when
+ *   connected to Deckhand core with Agent memory on injects a compact, frozen, read-only
  *   worker brief (<= 1,500 chars; managed instructions outside the data fence, loaded memory inside
  *   <<<MEMORY_DATA_START>>>...<<<MEMORY_DATA_END>>>). Never falls back to unguarded local files.
  */
@@ -1436,7 +1438,7 @@ export default function memory(pi: ExtensionAPI) {
 						// brief file so detached async children receive USER.md/MEMORY.md without
 						// inheriting any Deckhand socket path or token.
 						syncWorkerBriefFile(r.data);
-						// Managed instructions are delivered independently of Atlas learning enabled state;
+						// Managed instructions are delivered independently of Agent memory;
 						// Loaded memory (`context`) remains gated on `enabled === true`.
 						const inst = typeof r.data.instructions_context === "string" ? r.data.instructions_context.trim() : "";
 						const mem = r.data.enabled === true && typeof r.data.context === "string" ? r.data.context.trim() : "";

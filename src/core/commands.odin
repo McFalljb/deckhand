@@ -2265,6 +2265,17 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		return skill_record_use_apply(c, caller)
 	case Memory_Recall:
 		return memory_recall_apply(c, caller)
+	case Set_Atlas_Learns:
+		if state.settings.atlas_learns == c.on && agent_memory_enabled() == c.on do return {ok = true}, false
+		state.settings.atlas_learns = c.on
+		if c.on do state.settings.learning_paused = false
+		return {ok = true}, true
+	case Set_Learning_Paused:
+		// Older paired phones can still stop agent memory, never enable it.
+		if !c.paused do return fail("Resume was retired; turn Agent memory on at your Mac"), false
+		if state.settings.learning_paused do return {ok = true}, false
+		state.settings.learning_paused = true
+		return {ok = true}, true
 	case Set_Prompt_Recall:
 		return apply_set_prompt_recall(c)
 	case Set_Memory_Cross_Project:
@@ -2285,8 +2296,8 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	     Loop_Findings_List, Loop_Finding_Get, Loop_Finding_Decide, Loop_Finding_Fix,
 	     Loop_Finding_Merge_Preview, Loop_Finding_Merge_Confirm, Papercut_Report, Papercut_List,
 	     Synthesis_Run, Policy_Check, Policy_Suggest, Policy_List,
-	     Policy_Active, Policy_Set, Policy_Trigger_Record, Set_Atlas_Learns,
-	     Set_Learning_Paused, Set_Review_Enabled, Set_Review_Budget, Set_Atlas_Auto_Investigate,
+	     Policy_Active, Policy_Set, Policy_Trigger_Record,
+	     Set_Review_Enabled, Set_Review_Budget, Set_Atlas_Auto_Investigate,
 	     Set_Atlas_Model, Set_Review_Model, Set_Investigator_Model:
 		return fail("Atlas learning was retired"), false
 	case Set_Mods_Enabled:

@@ -1116,13 +1116,14 @@ skills_delivery_watchers_and_review_budget :: proc(t: ^testing.T) {
 	fx, alloc := cs_fixture_begin(t, "cs-delivery")
 	context.allocator = alloc
 
+	state.settings.atlas_learns = false
 	_ = cs_write_skill(fmt.tprintf("%s/skills/codex-helper", fx.ir.notes), "codex-helper", "Helps Codex run tests", "version: 1\ncreated_by: user\nstatus: active\nscope_harnesses: codex\n")
 	_, _ = skills_sync_harnesses()
 	testing.expect(t, memory_loaded_has_codex_skills(fx.ui, "codex") && memory_loaded_has_context(fx.ui, "codex") && !memory_loaded_has_codex_skills(fx.ui, "claude"), "codex catalog decoupled")
 	ml_r, _ := memory_loaded_apply(Memory_Loaded{harness = "codex"}, fx.ui)
 	ml_o, ok := cs_json_obj(t, ml_r)
 	if !ok do return
-	testing.expect(t, cs_bool(ml_o, "enabled") && cs_bool(ml_o, "skills_catalog_available") && strings.contains(cs_str(ml_o, "skills_catalog"), "<deckhand_skills>") && strings.contains(cs_str(ml_o, "skills_catalog"), "codex-helper"), "codex catalog content")
+	testing.expect(t, !cs_bool(ml_o, "enabled") && cs_bool(ml_o, "skills_catalog_available") && strings.contains(cs_str(ml_o, "skills_catalog"), "<deckhand_skills>") && strings.contains(cs_str(ml_o, "skills_catalog"), "codex-helper"), "codex catalog content")
 
 	// 3. Watchers: pi, Claude, and Codex watch only their own instruction files & harness-skills dirs.
 	idir := fmt.tprintf("%s/instructions", fx.ir.notes)
@@ -1165,7 +1166,7 @@ skills_delivery_watchers_and_review_budget :: proc(t: ^testing.T) {
 skill_write_unarchive_and_dial_bypass_model :: proc(t: ^testing.T) {
 	fx, alloc := cs_fixture_begin(t, "cs-unarch-dial")
 	context.allocator = alloc
-
+	state.settings.atlas_learns = true
 	state.settings.dial_atlas_skills = .Balanced
 
 	agent := Caller{kind = .Panel, tab_id = 42}

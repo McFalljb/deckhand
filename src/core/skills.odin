@@ -2066,6 +2066,10 @@ skill_write_apply :: proc(c: Skill_Write, caller: Caller, agent_proposed := fals
 		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
 	}
 
+	if !is_local && !agent_memory_enabled() {
+		return fail("Agent memory is off"), false
+	}
+
 	if (c.locked || c.unlock) && !is_local {
 		return fail("only the local user can lock or unlock skills"), false
 	}
@@ -2421,6 +2425,10 @@ skill_graduate_apply :: proc(c: Skill_Graduate, caller: Caller) -> (Result, bool
 
 skill_record_use_apply :: proc(c: Skill_Record_Use, caller: Caller) -> (Result, bool) {
 	is_local := memory_is_local_user(caller)
+	if !is_local && !agent_memory_enabled() {
+		return fail("Agent memory is off"), false
+	}
+
 	name := strings.trim_space(c.name)
 	if !skill_name_ok(name) {
 		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
@@ -2610,7 +2618,7 @@ skills_copilot_managed_roots :: proc(allocator := context.temp_allocator) -> (no
 // under <notes_root>/skills/ are recorded.
 @(private = "package")
 skills_record_codex_session_uses :: proc(session_id: string, slugs: []string, harness := "codex") -> (recorded: int) {
-	if len(slugs) == 0 do return 0
+	if len(slugs) == 0 || !agent_memory_enabled() do return 0
 	clean_sid := skills_sanitize_codex_session_id(session_id, context.temp_allocator)
 	if clean_sid == "" do return 0
 
@@ -3508,6 +3516,9 @@ memory_recall_clean_snippet :: proc(s: string, max_chars: int) -> string {
 
 memory_recall_apply :: proc(c: Memory_Recall, caller: Caller) -> (Result, bool) {
 	trigger := memory_recall_normalize_trigger(c.trigger)
+	if !agent_memory_enabled() {
+		return memory_recall_empty_result(), false
+	}
 	if trigger != "post_tool_error" && !state.settings.prompt_recall_enabled {
 		return memory_recall_empty_result(), false
 	}

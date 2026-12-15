@@ -185,6 +185,13 @@ customization_instructions_and_memory_at_session_start :: proc(t: ^testing.T) {
 
 	ctl := Caller{kind = .Control}
 
+	for paused in ([]bool{false, true}) {
+		state.settings.atlas_learns, state.settings.learning_paused = paused, paused
+		off := cust_parse_data(t, run_command(Memory_Loaded{harness = "claude"}, ctl))
+		testing.expect(t, !cust_bool(off, "enabled") && cust_str(off, "context") == "" && cust_str(off, "user_md") == "")
+		testing.expect(t, strings.contains(cust_str(off, "instructions_context"), "Always use git worktrees."))
+	}
+	state.settings.atlas_learns, state.settings.learning_paused = true, false
 	r_on := run_command(Memory_Loaded{harness = "claude"}, ctl)
 	d_on := cust_parse_data(t, r_on)
 	testing.expect_value(t, cust_bool(d_on, "enabled"), true)

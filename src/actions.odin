@@ -400,6 +400,9 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() do return nil, false
 		return core.Agent_Model_Picker{}, true
 	}, prepare = proc() {atlas_want_section("chat")}, detail = proc() -> string {m := core.agent_model_short(); return m != "" ? m : "pi's default"}},
+	{id = "atlas_learns", checked = core.agent_memory_enabled, toggle_name = "Agent memory", make = proc() -> (core.Command, bool) {
+		return core.Set_Atlas_Learns{on = !core.agent_memory_enabled()}, true
+	}},
 	{id = "memory_cross_project", checked = memory_cross_project_on, toggle_name = "Cross-project memory search", make = proc() -> (core.Command, bool) {
 		return core.Set_Memory_Cross_Project{on = !memory_cross_project_on()}, true
 	}},

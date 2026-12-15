@@ -1314,6 +1314,7 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 		testing.expectf(t, id not_in seen && string(r["title"].(json.String)) != "", "%s unique and named", id)
 		seen[id] = true
 		why := string(r["reason"].(json.String) or_else "")
+		if id == "atlas_learns" do testing.expect(t, why == "set_atlas_learns" && "command" not_in r, "Agent memory is a Mac-only toggle")
 		if id == "confirm_pending" do testing.expect(t, why != "" && "command" not_in r, "only the Mac can confirm from the palette")
 		if id == "cancel_pending" do testing.expect(t, "token" not_in r["command"].(json.Object), "cancel does not carry a token")
 		switch id {
@@ -1360,6 +1361,7 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, save, "Save targets the focused document revision")
+	testing.expect(t, seen["atlas_learns"], "Agent memory is discoverable in the palette")
 	fmt.printfln("Web palette: %d rows, %d unavailable: %v", len(seen), len(mac), mac[:])
 	for a in ACTIONS do if !a.no_palette do testing.expectf(t, seen[a.id], "%s missing from web palette", a.id)
 	// Return from Deck never targets a closed session or Home.

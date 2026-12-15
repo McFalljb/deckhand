@@ -1510,6 +1510,7 @@ uv_setting_value :: proc(b: ^strings.Builder, s: ^State, row: ^Setting, cp: ^Ui_
 	case "codex_full_access":       B(b, st.codex_full_access)
 	case "agent_name":              S(b, st.agent_name != "" ? st.agent_name : AGENT_NAME_DEFAULT)
 	case "atlas_model":             S(b, st.agent_model)
+	case "atlas_learns":            B(b, st.atlas_learns && !st.learning_paused)
 	case "prompt_recall_enabled":   B(b, st.prompt_recall_enabled)
 	case "memory_cross_project":    B(b, st.memory_cross_project)
 	case "dial_mods":               S(b, enum_wire_name(st.dial_mods))

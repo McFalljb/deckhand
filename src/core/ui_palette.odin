@@ -142,6 +142,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	row(b, "claude_usage_statusline", "", Set_Claude_Usage{statusline = st.claude_usage_statusline_off})
 	row(b, "claude_usage_background", "", Set_Claude_Usage{background = st.claude_usage_background_off})
 	row(b, "chats_dir_default", "Chats folder: back to the default", Set_Folder{kind = .Chats, path = ""})
+	row(b, "atlas_learns", "", Set_Atlas_Learns{on = !st.atlas_learns || st.learning_paused})
 	row(b, "memory_cross_project", "", Set_Memory_Cross_Project{on = !st.memory_cross_project})
 	row(b, "agent_notify", "", Set_Notify{on = st.notify_off})
 	row(b, "bell_dock", "", Set_Bell{dock = st.bell_dock_off})

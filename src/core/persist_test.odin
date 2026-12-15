@@ -218,7 +218,7 @@ persist_legacy_disk :: proc(t: ^testing.T) {
 	tk_env(t, "HOME", root)
 	legacy :: `{"v":1,"future":{},"projects":[{"cwd":"$ROOT","name":"古"}],
 "open_sessions":[{"pi_session_id":"old","cwd":"$ROOT","tabs":[{"kind":"pi"},{"kind":"app"},{"kind":"changes"},{"kind":"future"},{"kind":"shell","title":"stay"}],"active_tab":4}],
-"settings":{"forgotten_projects":["$ROOT/gone"],"review_model":"provider/model","reduce_motion":"yes","bell":{"os":false}}}`
+"settings":{"forgotten_projects":["$ROOT/gone"],"review_model":"provider/model","atlas_model":"provider/atlas","investigator_model":"provider/inv","atlas_learns":true,"learning_paused":true,"learning_resumed_ts":12345,"review_disabled":true,"review_daily_token_budget":789,"atlas_auto_investigate":true,"reduce_motion":"yes","bell":{"os":false}}}`
 	text, _ := strings.replace_all(legacy, "$ROOT", root, context.temp_allocator)
 	persist_init(root)
 	if !testing.expect(t, tk_write(persist.path, text)) do return
@@ -230,7 +230,12 @@ persist_legacy_disk :: proc(t: ^testing.T) {
 	st := state.settings
 	testing.expect(t, st.bell_dock_off && !st.reduce_motion && st.keep_sessions == keep_sessions_default())
 	for g in Bell_Group do testing.expect_value(t, bell_os_when(st, g), Os_When.Never)
-	testing.expect(t, st.review_model == "" && st.atlas_model == st.review_model)
+	saved := workspace_json()
+	for key in ([]string{"atlas_model", "review_model", "investigator_model", "atlas_learns", "learning_paused", "learning_resumed_ts", "review_disabled", "review_daily_token_budget", "atlas_auto_investigate"}) {
+		path := fmt.tprintf("settings.%s", key)
+		testing.expect_value(t, json_path(saved, path), json_path(text, path))
+	}
+	testing.expect(t, st.atlas_learns && st.learning_paused)
 	testing.expect(t, len(st.forgotten_projects) == 1 && st.forgotten_projects[0].cwd == fmt.tprintf("%s/gone", root))
 	if !testing.expect(t, len(state.projects) == 1 && len(state.open_sessions) == 1) do return
 	s := state.open_sessions[0]

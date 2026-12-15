@@ -487,8 +487,6 @@ retired_atlas_commands_refuse :: proc(t: ^testing.T) {
 		Policy_Active{},
 		Policy_Set{},
 		Policy_Trigger_Record{},
-		Set_Atlas_Learns{},
-		Set_Learning_Paused{},
 		Set_Review_Enabled{},
 		Set_Review_Budget{},
 		Set_Atlas_Auto_Investigate{},
@@ -499,4 +497,22 @@ retired_atlas_commands_refuse :: proc(t: ^testing.T) {
 		r := run_command(cmd, {kind = .UI})
 		testing.expectf(t, !r.ok && !r.pending && strings.contains(r.error, "retired"), "%s: %v", command_type(cmd), r.error)
 	}
+}
+
+@(test)
+agent_memory_requires_local_opt_in :: proc(t: ^testing.T) {
+	context.allocator = tk_reset()
+	ui, phone := Caller{kind = .UI}, Caller{kind = .UI, web = true}
+	testing.expect(t, !state.settings.atlas_learns)
+	testing.expect(t, !run_command(Set_Atlas_Learns{on = true}, phone).ok)
+	testing.expect(t, run_command(Set_Atlas_Learns{on = true}, ui).ok && state.settings.atlas_learns)
+	testing.expect(t, run_command(Set_Learning_Paused{paused = true}, phone).ok)
+	for caller in ([]Caller{phone, ui}) {
+		r := run_command(Set_Learning_Paused{paused = false}, caller)
+		testing.expect(t, !r.ok && strings.contains(r.error, "turn Agent memory on at your Mac"))
+		testing.expect(t, json_path(run_command(Memory_Loaded{}, ui).data, "enabled") == "false")
+	}
+	testing.expect(t, run_command(Set_Atlas_Learns{on = true}, ui).ok && !state.settings.learning_paused)
+	testing.expect(t, json_path(run_command(Memory_Loaded{}, ui).data, "enabled") == "true")
+	testing.expect(t, run_command(Set_Atlas_Learns{on = false}, ui).ok && !state.settings.atlas_learns)
 }

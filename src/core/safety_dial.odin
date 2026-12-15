@@ -79,6 +79,10 @@ safety_dial_of :: proc(area: Safety_Area) -> Safety_Dial {
 	return .Balanced
 }
 
+agent_memory_enabled :: proc() -> bool {
+	return state.settings.atlas_learns && !state.settings.learning_paused
+}
+
 mods_active :: proc() -> bool {
 	return state.settings.mods_enabled && !state.settings.mods_paused
 }

@@ -34,7 +34,7 @@ local PLACE_BY_ID = {
 	update_checks = "updates", shortcuts = "keyboard", control_token = "safety",
 	dial_mods = "safety", dial_atlas_memory = "safety", dial_atlas_skills = "safety", confirm_policy = "confirmations", confirm_close = "confirmations",
 	web_access = "web", web_listen = "web", web_pair = "web", web_devices = "web",
-	agent_name = "learning", memory_cross_project = "learning", memory_fts_retention_days = "learning",
+	agent_name = "learning", atlas_learns = "learning", memory_cross_project = "learning", memory_fts_retention_days = "learning",
 }
 local PLACE_BY_SECTION = {
 	appearance = "appearance", sessions = "browser", notifications = "notifications", agents = "harnesses",

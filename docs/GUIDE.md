@@ -2595,7 +2595,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   choices or clarifications (`action_item` tool; `action_items.set` / `action_item_answer`) without
   pausing their current turn. Answers queue until the agent's turn ends (or start a turn when idle);
   delivered batches collapse to one line in the transcript (expand to read the full answers).
-- **Shared Atlas memory** (`memory`, on by default): exposes `memory_search`, `memory_open`,
+- **Shared Atlas memory** (`memory` extension on by default; [Agent memory](#atlas--jobs) off by default): exposes `memory_search`, `memory_open`,
   `memory_sessions`, `memory_read_session`, `memory_query`, `memory_describe`,
   `memory_write`, `remember`, `memory_read`, `memory_note`,
   `skill_list`, `skill_write`, `instructions_get`, `instructions_set`, `instructions_adopt`,
@@ -2623,7 +2623,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   process-group kill on timeout or core shutdown (including during clone/checkout), non-fatal
   draining past 64 KiB with up to 4 KiB redacted diagnostic `output` per check and
   `output_truncated`, and bounded 32-entry in-memory results kept for the core's lifetime),
-  draft-by-default agent writes that graduate
+  with Agent memory on, draft-by-default agent writes that graduate
   to `active` after 3+ real uses or local-user `skill_graduate`, privacy-safe per-skill usage
   events via `skill_record_use` in `<data_dir>/metrics/skill-usage.jsonl` — automatically fired
   once per session by the pi memory extension when pi reads a Deckhand-managed `SKILL.md` under
@@ -2709,16 +2709,7 @@ the restart bar ("pi extensions changed — Restart N idle tabs"). Updating Deck
   startup (or after first-run setup), on schema upgrades, and every 15 minutes, recording
   lightweight per-session counters (zero prompt/output text) into `memory-index.db`'s
   `session_stats` table (schema v12: including per-role `agent_role`, `input_tokens`,
-  `output_tokens`, `cache_read_tokens`, `cost_usd`, `duration_ms`, and structured `outcome`) plus
-  normalized per-tool-call telemetry (zero raw arguments, tool outputs,
-  or error sample lines; kept for 180 days and pruned daily) into `tool_calls` for pi (including
-  nested subagent runs) and Claude Code transcripts—using deterministic path-hash source IDs,
-  deduplicating `claude-bridge` mirror rows at read time without hiding Claude conversations from
-  search, and excluding benign no-match exits from search tools (`rg`, `grep`, `pgrep`, `git grep`,
-  `git diff --quiet`) so they do not inflate error streaks (streaming >16 MB transcripts up to
-  64 MB, scanning the 64 KiB header plus recent 16 MiB tail while preserving prior tool-call
-  history for >64 MB transcripts, and re-normalising the last 180 days in the background whenever
-  the normaliser version bumps).
+  `output_tokens`, `cache_read_tokens`, `cost_usd`, `duration_ms`, and structured `outcome`).
   Unified instructions commands
   (`instructions_get`, `instructions_set`, `instructions_adopt`, `adoption_list`,
   `adoption_restore`), 1-file subagent profile commands (`subagent_profiles_get`,
@@ -3017,6 +3008,16 @@ holder ends every session Deckhand runs on that machine.
 
 ### Atlas & jobs
 
+**Agent memory** is off by default. Turn it on at your Mac in **Settings → Atlas** or
+from the palette to let agents read and write
+shared memory and skills across sessions. This enables Loaded notes (`USER.md`, `MEMORY.md`
+and recent sessions), recall and skill usage tracking. **Only-when-relevant notes** also
+needs to be on for prompt-time recall. Turning Agent memory off leaves manual memory
+editing, search, managed instructions and the active skill catalog available.
+
+Upgrading keeps your previous choice, including a pause. An older paired phone can still
+turn Agent memory off, but only the Mac can turn it back on.
+
 **Atlas's model…** (see [Its model](#its-model)), Atlas's prompt file `ATLAS.md` and
 `HEARTBEAT.md` when there is one, **Show jobs** (the Jobs tab), and every job note in the jobs
 folder (see [Jobs](#jobs)).
@@ -3278,7 +3279,7 @@ Manage these in **Settings → Instructions**, **Settings → Subagents** and **
 - **Skills:** one list ([Skills](#skills)) with filter pills (**All** | **Deckhand** | **Native** | **Atlas learned** | **Shadowed** | **Stale** | **Archived**), plus **Adopt all native (N)…** (`skills_adopt_all`, confirmed in the detail pane, **Adopt N native skills**, with an optional **Archive the native copies** toggle that also cleans up their verified symlinks; symlinked items stay copy-only automatically) and **Sync updated files (N)** (`skills_trust_all`) when multi-file skills have untrusted or changed sibling assets. A Deckhand skill's detail shows **Created by** (**You** or **Atlas**), **Status** (`active` / `draft` / `stale` / `archived`), **Uses**, multi-file asset badges with **Sync updated files** (`skill_trust_assets`, supporting both user-owned and explicitly trusted Atlas-authored multi-file skills; untrusted sibling files are never exported), **Harnesses** toggles (**All**, **pi**, **Claude**, **Codex**, **Agy**, **Copilot**), a **Projects** button (`Projects: All projects ▾`, `Projects: <project> ▾`, `Projects: <a>, <b> ▾` or `Projects: N projects ▾`; a scope that can't be read shows **Scope unreadable** and asks you to pick it again) opening a searchable, scrollable floating multi-project checklist picker (quick **All projects** and **Only `<focused>`** preset chips; one entry per repository, its worktrees folded in and folders that no longer exist left out unless already selected; fuzzy search with no 12-row cap, currently selected projects pinned first so moved/missing paths stay removable, and **Cancel** / **Apply** via `skill_set_scope`), shadowed-skill warnings (flagging when a native skill shadows a Deckhand skill), **Activate**, **Open in editor** (its `SKILL.md`, behind Settings), and **Delete…** (local Mac user only; asks in the skill's header, then moves an unlocked skill to **Archived**). Archived Deckhand skills are hidden from the other filters and shown under **Archived** (showing `Archived (N)` when non-empty) with **Restore** (`skill_write` `op = "unarchive"`) and **Delete permanently…** (`skill_purge`, which can't be undone). **Archived** also lists skills removed into Deckhand's backups (`skill_remove`, Deckhand or native), with **Restore** (`adoption_restore`, never overwriting) and **Delete permanently…** (`adoption_purge`). Native skill and instruction discovery deduplicates symlinks pointing to the same canonical realpath (preferring the canonical non-symlink path and noting `also symlinked at …` via `linked_paths`), and archiving with `cleanup_symlinks` unlinks verified alias symlinks while recording them in `manifest.json` so `adoption_restore` recreates them cleanly (never modifying `<data_dir>/antigravity/profiles/` or `~/.copilot/`). Local agents (Atlas and local `pi` tabs via MCP tools) can run customization mutations directly when the **Atlas Skills** Safety Dial is **Free**, or automatically queue a `CUSTOMIZATION` proposal in **Atlas › Inbox** for local Mac approval when **Balanced** or **Strict** (`.Mod`, remote hubs, and paired web browsers are always refused; `skill_remove` is always local Mac user only). In a project tab, `skills_inventory` returns every session-receivable non-archived Deckhand skill in scope for that session's canonical project, harness, and model (with its real `active`/`draft`/`stale` status — whereas prompt-time recall excludes globally exported active skills already advertised in `<available_skills>` and stale skills — withholding other projects from `scope_projects` into `scope_projects_other`) plus native skills from that harness's roots (marking the reply with `scope: "session"`, `project`, and `harness`, and refusing another `project_id`), and `skill_list` filters to the same session scope while keeping all statuses visible; Atlas / Home and the native window keep the full machine-wide catalogue (omitting `scope`). A model-scoped skill is listed when it matches the session's model, and reaches the session through prompt-time recall only (it is not exported to the harness's skills folder). A `pi` tab on an `antigravity/*` (or `antigravity-<name>/*`) model also sees `agy`-scoped Deckhand skills and `~/.gemini/antigravity/skills` native skills (with `via: "agy"`), whereas a bridged model's (such as `claude-bridge*`) own native skills are not listed. Native skills (the **Native** filter, each **Native · <harness>**) discovered across `~/.pi/agent/skills`, `~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, and read-only `$COPILOT_HOME/skills` / `.github/skills` / `.copilot/skills` offer **Open SKILL.md**, non-destructive **Adopt…** (`skill_adopt`, with target **Scope** selection — **All projects**, **Only `<focused>`**, or projects picked in the floating multi-select project picker (**Done** commits, **Cancel** / `Esc` leaves the current scope unchanged) — offering **Adopt as `<slug>-imported`** if a skill with that name already exists in Deckhand, plus optional native archival), and on writable native skills (`can_remove: true`) inline-confirmed **Delete…** (`skill_remove`, kept as a backup that **Archived** lists; for a direct symlink only the link goes, never its target; read-only Copilot, `antigravity/profiles/`, and symlinked parent directories are never removable).
 
 #### Mods (in Settings)
-Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses & Accounts → Harness overlays** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-self-improvement-loop-shipped) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
+Atlas's former **Mods** tab moved to **Settings → Mods** (a saved Mods or Jobs view shows a card whose button goes to **Settings → Mods**, or to the left sidebar's **Jobs** tab): strictly **Lua mods**, with **Reload all**, **Restart without mods** (it asks first; **Resume mods** takes its place while mods are paused), per-mod status, capabilities, error counts, **View init.lua** (editor tab), **Approve** / **Enable** (local Mac only, hash-pinned), **Disable**, **Revert**, and **Reload**. Harness overlays live in **Settings → Harnesses & Accounts → Harness overlays** (**Reject…** and **Remove…** ask first). Mod UI surfaces: the **Mods may hide rows** switch (off by default; see [ATLAS.md](ATLAS.md#6a-memory-and-customizations) and [HARNESSES.md](HARNESSES.md#6a-harness-rule-overlays) for technical guards and caps).
 
 #### Ship's Log (Activity & Audit)
 The **Change Log** (`ledger_list`) shows who changed a tracked file. Choose **Undo**

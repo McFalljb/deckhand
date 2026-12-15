@@ -391,9 +391,9 @@ Settings :: struct {
 	claude_usage_background_off: bool, // no background get_usage reads of Claude Code accounts (usage_claude.odin; default: on); user-only
 	agent_name:    string, // the built-in agent's name ("" = AGENT_NAME_DEFAULT)
 	agent_model:   string, // the agent's model, "provider/id[:thinking]" ("" = pi's default); user-only
-	atlas_model:        string, // retired; always zero on the wire
-	review_model:       string, // retired; always zero on the wire
-	investigator_model: string, // retired; always zero on the wire
+	atlas_model:        string, // legacy preference retained for downgrades
+	review_model:       string, // legacy preference retained for downgrades
+	investigator_model: string, // legacy preference retained for downgrades
 	notify_off:    bool, // no OS notifications from the agent while the window is in the background
 	bell_off:      bit_set[Bell_Group], // kinds the bell does not collect (notify.odin); default: all on
 	// the one switch older builds know: true while every group's macOS is never (Set_Bell keeps
@@ -439,10 +439,10 @@ Settings :: struct {
 	dial_mods:         Safety_Dial, // default .Balanced
 	dial_atlas_memory: Safety_Dial, // default .Balanced
 	dial_atlas_skills: Safety_Dial, // default .Balanced
-	atlas_learns:          bool, // retired; always zero on the wire
+	atlas_learns:          bool, // Agent memory (opt-in)
 	mods_enabled:          bool, // master switch for Lua mods (default false)
-	learning_paused:       bool, // retired; always zero on the wire
-	learning_resumed_ts:   i64,  // retired; always zero on the wire
+	learning_paused:       bool, // legacy pause: only a local opt-in clears it
+	learning_resumed_ts:   i64,  // legacy preference retained for downgrades
 	mods_paused:           bool, // emergency pause for Lua mods (default false)
 	mods_resumed_ts:       i64,  // Unix ts when user last resumed mods (watermark for mod undo circuit breaker)
 	// Legacy persisted review/auto-investigate compatibility settings (retired in Loop v4)

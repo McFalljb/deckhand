@@ -1289,7 +1289,7 @@ claude_apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Resul
 				title      = prompt_preview(c.title),
 				ts         = time.now(),
 			})
-			recall_data := state.settings.prompt_recall_enabled ? `{"recall_available":true}` : ""
+			recall_data := agent_memory_enabled() && state.settings.prompt_recall_enabled ? `{"recall_available":true}` : ""
 			if r, _ := claude_record(ct.session_id); r != nil {
 				r.used = time.now()._nsec / 1e9 // its row's "last active"
 				if r.title == "" && c.title != "" do r.title = strings.clone(cut_utf8(strings.trim_space(one_line(c.title, context.temp_allocator)), CLAUDE_TITLE_MAX))

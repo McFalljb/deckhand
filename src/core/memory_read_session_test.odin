@@ -842,7 +842,7 @@ memory_pr1_loaded_recent_sessions_and_no_migration :: proc(t: ^testing.T) {
 
 	state = {}
 	state.settings.home_dir = notes
-
+	state.settings.atlas_learns = true
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	s1 := Open_Session{id = 1, project_id = 1, cwd = proj}
 	s1.tabs = make([dynamic]Tab, context.temp_allocator)
@@ -1286,7 +1286,7 @@ memory_pr4_deterministic_episode_summary_across_harnesses :: proc(t: ^testing.T)
 
 	state = {}
 	state.settings.home_dir = notes
-
+	state.settings.atlas_learns = true
 	state.open_sessions = make([dynamic]Open_Session, context.temp_allocator)
 	s1 := Open_Session{id = 1, project_id = 1, cwd = proj}
 	s1.tabs = make([dynamic]Tab, context.temp_allocator)

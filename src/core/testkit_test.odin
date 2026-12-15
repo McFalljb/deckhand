@@ -232,7 +232,7 @@ tk_atlas_use :: proc(t: ^testing.T, home: Tk_Atlas_Home) {
 tk_atlas_state :: proc(notes: string) {
 	state = State{}
 	state.settings.home_dir = notes
-
+	state.settings.atlas_learns = true
 }
 
 @(private = "package")

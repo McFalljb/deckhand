@@ -104,7 +104,7 @@ mw_fx_init :: proc(t: ^testing.T, tag: string, dial := Safety_Dial.Balanced) -> 
 	ledger_reset(data)
 	state = {}
 	state.settings.home_dir = notes
-
+	state.settings.atlas_learns = true
 	state.settings.dial_atlas_memory = dial
 
 	return {
@@ -398,7 +398,7 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 
 	Witness :: enum {
 		Scan_Refused, Lock_Lifecycle, Dial_Balanced, Dial_Strict, Dial_Free,
-		Provenance_Anti_Spoof, Atlas_Auto_Guards,
+		Master_And_Pause_Block, Provenance_Anti_Spoof, Atlas_Auto_Guards,
 		Daily_Cap_And_Multi_File_Unit,
 	}
 	hit: bit_set[Witness]
@@ -479,7 +479,19 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	testing.expect(t, r_fr.ok && ok_fr && !mw_bool(d_fr, "routed_to_recall") && mw_str(d_fr, "tier") == "loaded")
 	testing.expect(t, !run_command(Memory_Write{op = "add", target = "memory", source = "web", text = "Free secret ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"}, ctl).ok)
 	hit += {.Dial_Free}
+	// 4. Master switch & learning_paused refuse non-user writes while UI Remember still works.
 
+	state.settings.atlas_learns = false
+	r_off := run_command(Memory_Write{op = "add", target = "memory", text = "Off blocked"}, ctl)
+	testing.expect(t, !r_off.ok && strings.contains(r_off.error, "Agent memory is off"))
+	testing.expect(t, run_command(Remember{text = "UI remember while off", target = "user"}, ui).ok)
+	state.settings.atlas_learns = true
+	state.settings.learning_paused = true
+	r_p := run_command(Memory_Write{op = "add", target = "memory", text = "Paused blocked"}, ctl)
+	testing.expect(t, !r_p.ok && strings.contains(r_p.error, "Agent memory is off"))
+	testing.expect(t, run_command(Remember{text = "UI remember while paused", target = "user"}, ui).ok)
+	state.settings.learning_paused = false
+	hit += {.Master_And_Pause_Block}
 	state.settings.dial_atlas_memory = .Balanced
 
 	// 5. Provenance trust & anti-spoofing (user, user_approved, non-local Remember).
@@ -540,7 +552,7 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	context.allocator = alloc
 
 	Witness :: enum {
-		Project_Scoping, Mod_Denied_All,
+		Project_Scoping, Disabled_Empty, Mod_Denied_All,
 		Cross_Account_Isolation, Legacy_Account_Normalization,
 		Worktree_And_Inline_Scope, Monorepo_Sibling_Isolation,
 		Superseded_Suffix_Filter, CJK_Rune_Cap,
@@ -573,6 +585,13 @@ memory_loaded_scoping_accounts_worktrees_and_filters :: proc(t: ^testing.T) {
 	_, ok_pan := mw_check_loaded(t, r_pan)
 	testing.expect(t, ok_pan && strings.contains(r_pan.data, "Alpha work") && !strings.contains(r_pan.data, "Beta secret work"))
 	hit += {.Project_Scoping}
+
+	state.settings.atlas_learns = false
+	r_off := run_command(Memory_Loaded{}, ctl)
+	d_off, ok_off := mw_check_loaded(t, r_off)
+	testing.expect(t, ok_off && !mw_bool(d_off, "enabled") && mw_str(d_off, "user_md") == "" && mw_str(d_off, "context") == "")
+	state.settings.atlas_learns = true
+	hit += {.Disabled_Empty}
 
 	mod_all := Caller{kind = .Mod, mod_id = "evilmod", mod_caps = MOD_CAPS_ALL}
 	testing.expect(t, !caller_may(mod_all, Memory_Write{op = "add", text = "nope"}) && !caller_may(mod_all, Remember{text = "nope"}) && !caller_may(mod_all, Memory_Loaded{}))

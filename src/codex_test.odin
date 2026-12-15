@@ -538,7 +538,7 @@ codex_session_hub_and_full_access :: proc(t: ^testing.T) {
 	testing.expect(t, !core.run_command(core.Claude_Session_Report{tab_id = tab, session_id = "abc-1"}, CX_SCRIPT).ok)
 	sid := "01a1d0d6-5353-7ff3-9308-ff91070ad530"
 	r = core.run_command(core.Claude_Session_Report{tab_id = tab, session_id = sid, source = "startup", transcript_path = "/Users/u/.codex/sessions/2026/11/12/x.jsonl", model = "gpt-5.5"}, CX_SCRIPT)
-	testing.expect(t, r.ok && core.json_path(r.data, "memory_available") == "true", r.data)
+	testing.expect(t, r.ok && r.data == "")
 	core.run_command(core.Claude_Turn_Report{tab_id = tab, state = "submitted", title = "Fix the login bug"}, CX_SCRIPT)
 	rec := state.claude_history[0]
 	testing.expect(t, rec.harness == .Codex && rec.id == sid && rec.account == core.codex_home() && rec.transcript == "" && rec.title == "Fix the login bug")

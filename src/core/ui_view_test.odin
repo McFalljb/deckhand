@@ -412,10 +412,13 @@ ui_view_control_plane :: proc(t: ^testing.T) {
 		for k in ([]string{"theme", "appearance", "text_size", "term_text_pt", "reduce_motion", "dim_panes_off"}) do testing.expectf(t, k in so, "settings keeps %s", k)
 		items := so["items"].(json.Array)
 		testing.expect_value(t, len(items), len(SETTINGS))
-		testing.expect_value(t, len(SETTINGS), 74)
-		testing.expect_value(t, int(so["count"].(json.Float)), 74)
+		testing.expect_value(t, len(SETTINGS), 75)
+		testing.expect_value(t, int(so["count"].(json.Float)), 75)
 		for &r, i in SETTINGS {
 			it := items[i].(json.Object)
+			if r.id == "atlas_learns" {
+				testing.expect(t, r.label == "Agent memory" && r.command == "set_atlas_learns" && setting_this_mac_only(&r))
+			}
 			testing.expectf(t, it["id"].(json.String) == r.id && it["label"].(json.String) == r.label && it["kind"].(json.String) == enum_wire_name(r.kind) && it["section"].(json.String) == enum_wire_name(r.section),
 				"row %d is %s as the registry has it", i, r.id)
 			testing.expectf(t, it["this_mac_only"].(json.Boolean) == setting_this_mac_only(&r), "%s: this Mac only", r.id)

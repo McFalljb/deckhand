@@ -1011,6 +1011,8 @@ window_link_finished :: proc(ev: Event) {
 		if outcome.name == "worktree_cleanup" && f.result.error == "needs_confirmation" && f.result.confirm_id != 0 {
 			if ui_sup.web_cleanup == nil do ui_sup.web_cleanup = make(map[u64]bool, runtime.heap_allocator())
 			ui_sup.web_cleanup[f.result.confirm_id] = true
+			// The browser has no confirmation bar for this Mac-only question.
+			if window_link_web() && ui_sup.owner == viewport_live do window_link_toast(f.result.confirm_summary, false)
 		} else do link_web_result(outcome.name, f.result, 0, save_serial = outcome.save_serial, followed = true)
 	}
 	if c := &viewer.copies; c.request != 0 && c.request == f.request_id && c.serial == window_link_serial() {
@@ -1364,8 +1366,8 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 	if name == "session_info" && r.ok {
 		info: struct {id, text: string}
 		if decoded, _ := atlas_wire_decode(r.data, &info); decoded {
-			uv_s(&b, `,"data":{"id":`, uv_red(info.id, false))
-			uv_s(&b, `,"text":`, uv_red(info.text, false))
+			uv_s(&b, `,"data":{"id":`, redact_secrets(info.id))
+			uv_s(&b, `,"text":`, redact_secrets(info.text))
 			strings.write_byte(&b, '}')
 		}
 	}

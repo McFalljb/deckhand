@@ -322,7 +322,7 @@ tree is refused unless that node's action is unchanged.
     **Open terminal here** when true: a local, terminal-capable session owns that checkout.
     The core rechecks on dispatch. `files.visible[].preview_tab`, when present, identifies the
     current session's preview of that exact file for `keep_tab`; a permanent `open_file` by path
-    also works before the preview arrives. Neither field exposes a host path to browsers.
+    also works before the preview arrives.
   - `files.worktrees[]` has `branch`, `path`, `current`, `main`, `bare`, `locked`, `missing`,
     `prunable`, `merged`, `ahead`, `behind`, `cleanable`, `dirty` and optional `cleanup`/`cleanup_error`.
     Negative counts mean unknown. `files.worktree_branches[]` lists local branches without a
@@ -332,8 +332,8 @@ tree is refused unless that node's action is unchanged.
     In the bundled browser UI, pass the opaque `path` handle as `path` to `files_set_root`,
     `worktree_session` (pi), `changes_open` or `worktree_cleanup`, or as `cwd` to `new_shell_tab`
     or `new_claude_session` (other harnesses). The core rechecks the checkout. The bundled-only
-    `worktree_copy` action checks the row before copying `branch` or `path`; browser copies use
-    the browser clipboard and keep paths opaque. `reveal_in_finder` is refused on web. Opening
+    `worktree_copy` action checks the row before copying its branch name or full host path
+    to the browser clipboard. `reveal_in_finder` is refused on web. Opening
     Changes does not change Files. Confirm cleanup on the Mac or a connected Mac, not in a browser.
   - For the tab menu, `panes.sessions[].panes[]` includes optional `left`, `right`, `up` and `down`
     neighbour IDs. Pass the chosen neighbour as `move_tab.pane` with the clicked tab’s `tab_id`.
@@ -407,7 +407,7 @@ Some things are never Lua's, whatever the trust:
   and error toasts. User files can dispatch only `Anyone` commands that neither ask for
   confirmation nor run long. A mod can raise only its own approved `mod.action`. Window
   actions (`kind = "native"`) are refused except the bundled explorer's browser equivalents
-  for refreshing, paging, project search, batch operations, relative-path copy, Trash undo,
+  for refreshing, paging, project search, batch operations, full or relative path copy, Trash undo,
   Changes selection and opening a hunk. Disable other window actions on web and say where
   they work. The bundled UI's `window.last_result` on web contains only this device's scoped
   outcomes (including single-item restore handles and Quick Open's relative matches), never
@@ -419,13 +419,12 @@ Some things are never Lua's, whatever the trust:
   `{seq, command, ok, error, data?}`. Successful `memory_list` data is
   `{has_more, next_cursor, items}` with the same redacted notes as `atlas.memory.recent`;
   `instruction_plan` gives `{project_id, plans:[{harness, managed_text}]}` and `session_info`
-  gives `{id, text}` except when sent to Atlas. `worktree_cleanup` reports the outcome
-  without `data`, a confirmation token or a Mac path.
-- Browser path privacy applies to the Lua UI's file and session fields, session clipboard
-  copies and scoped `web_result` replies, not the entire connection. `get_state`, ordinary
-  confirmation prompts (including `attention` summaries) and terminal streams can carry
-  host paths. **Send to Atlas** pastes real paths into Atlas's terminal, visible there even
-  though the reply has no `data`.
+  gives `{id, text}`. `worktree_cleanup` reports the outcome without `data` or a confirmation
+  token. A browser can see the question but cannot confirm or cancel cleanup.
+- A paired browser can see host paths, project names and terminal output. Views may shorten
+  paths for display. **Copy path**, **Copy session info** and **Send to Atlas** use the real
+  paths. Browser file actions use `@` handles as unforgeable checkout references for this
+  core process, not as secrets or grants of access. The core rejects stale or forged handles.
 - Bundled browser **Project files** and **Quick Open** use the current checkout's opaque
   `@` handle plus a relative path. Only after validating both does the core open the file
   with `show_file`. New tab accepts checkout-relative names only. `files.preview` contains

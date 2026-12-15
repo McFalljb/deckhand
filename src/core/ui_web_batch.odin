@@ -82,10 +82,10 @@ ui_web_batch :: proc(id, root: string, o: json.Object) -> string {
 		return link_web_effect(command_wire_json(cmd), false)
 	}
 	if id == "explorer_copy_paths" {
-		if !bool(o["relative"].(json.Boolean) or_else false) do return "Copy absolute paths at your Mac"
+		relative := bool(o["relative"].(json.Boolean) or_else false)
 		quote := bool(o["quote"].(json.Boolean) or_else false)
 		for &path in paths {
-			path = path[len(root)+1:]
+			if relative do path = path[len(root)+1:]
 			if quote do path = drop_shell_quote(path)
 		}
 		window_clipboard_set(strings.join(paths, quote ? " " : "\n", context.temp_allocator))

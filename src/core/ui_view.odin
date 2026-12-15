@@ -1336,8 +1336,8 @@ ui_workspace_at_mac :: proc(s: ^State) -> bool {
 	return files_workspace(s) != "" || (s == &state && s.current_session == 0 && viewport_mac().files.standalone)
 }
 
-// The web explorer names a checkout by an opaque handle, not its path. The core checks
-// both the current root and permission again at submission. The handle grants no access.
+// Browser file actions use unforgeable checkout references. Handles aren't secrets
+// and grant no access: the core rechecks the current root and permissions on submit.
 @(private)
 ui_web_files_root :: proc() -> string {
 	// an ad-hoc IDE workspace is the Mac's own: no handle for a browser
@@ -1382,8 +1382,8 @@ uv_web_preview :: proc(b: ^strings.Builder, root: string) {
 	}
 }
 
-// A plain path hash lets a browser test guesses of the Mac's home folder offline.
-// Main thread only. The key lives for this process and never goes on the wire.
+// Main thread only. The HMAC key stays in this process. A handle is valid only
+// here: forged references and stale ones from a previous process fail closed.
 @(private = "file")
 ui_web_root_key: [32]u8
 

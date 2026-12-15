@@ -68,5 +68,12 @@ sessions, as you can, and through Atlas or a shell here reach the machines this 
 Allow only machines you trust as yourself ([docs/ATLAS.md](docs/ATLAS.md) §7.1). The same holds for
 a browser you pair with web access, which Deckhand serves over plain HTTP.
 
+A paired browser can see host paths, project names and terminal output. Short labels and
+checkout handles don't hide that information. Deckhand checks what the caller may do and
+which files it may access. It keeps credentials, default harness flags, the control token,
+pairing codes and tokens, and tokens for confirmations the browser can't answer out of the
+browser's state and command results. This doesn't filter what you or a program print in a
+terminal. See [What a browser sees](docs/PROTOCOL.md#5b-web-access-a-browsers-link).
+
 The design notes in [docs/BROWSER.md](docs/BROWSER.md), [docs/CLAUDE-TABS.md](docs/CLAUDE-TABS.md),
 [docs/CODEX.md](docs/CODEX.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md) (§5a, the hub) describe the intended boundaries.

@@ -196,7 +196,7 @@ local function file_ops(p, st)
 			ui.button{key = "cut", label = "Cut", h = 25, pad = {0, 4}, shortcut = "cmd+x",
 				on_press = multi and ui.intent("batch", {op = "cut"}) or ui.intent("cut", {root = p.root, keep = true})},
 			ui.button{key = "copy", label = "Copy", h = 25, pad = {0, 4}, shortcut = "cmd+c",
-				on_press = multi and ui.intent("batch", {op = "copy", relative = p.web}) or ui.intent("copy", {relative = p.web, keep = true})},
+				on_press = multi and ui.intent("batch", {op = "copy"}) or ui.intent("copy", {keep = true})},
 			ui.button{key = "duplicate", label = "Duplicate", h = 25, pad = {0, 4}, shortcut = "cmd+d",
 				on_press = multi and ui.intent("batch", {op = "duplicate"}) or copy_action(p, source, source)},
 			not multi and not st.directory and ui.button{key = "preview", icon = "eye", h = 25, pad = {0, 4}, shortcut = "space",
@@ -214,10 +214,10 @@ local function file_ops(p, st)
 				ui.menu_item{key = "trash", label = "Move " .. count .. " items to Trash", on_press = trash},
 				ui.separator{key = "after_trash"},
 				ui.menu_item{key = "cut", label = "Cut", on_press = ui.intent("batch", {op = "cut"})},
-				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("batch", {op = "copy", relative = p.web})},
+				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("batch", {op = "copy"})},
 				ui.menu_item{key = "duplicate", label = "Duplicate", on_press = ui.intent("batch", {op = "duplicate"})},
 				ui.separator{key = "after_duplicate"},
-				ui.menu_item{key = "paths", label = p.web and "Copy paths · at your Mac" or "Copy paths", disabled = p.web, on_press = ui.intent("batch", {op = "paths"})},
+				ui.menu_item{key = "paths", label = "Copy paths", on_press = ui.intent("batch", {op = "paths"})},
 				ui.menu_item{key = "relative", label = "Copy relative paths", on_press = ui.intent("batch", {op = "relative"})},
 				insert(false), insert(true)} or false}
 	end
@@ -237,9 +237,9 @@ local function file_ops(p, st)
 				ui.menu_item{key = "new_folder", label = "New folder here", on_press = new_folder},
 				ui.separator{key = "after_new"},
 				ui.menu_item{key = "cut", label = "Cut", on_press = ui.intent("cut", {root = p.root})},
-				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("copy", {relative = p.web})},
+				ui.menu_item{key = "copy", label = "Copy", on_press = ui.intent("copy")},
 				ui.menu_item{key = "paste", label = "Paste", disabled = not paste, on_press = paste},
-				action("paths", "Copy path", native("explorer_copy_paths", {paths = {source}, relative = p.web})),
+				action("paths", "Copy path", native("explorer_copy_paths", {paths = {source}, relative = false})),
 				action("relative", "Copy relative path", native("explorer_copy_paths", {paths = {source}, relative = true})),
 				insert(false), insert(true),
 				p.terminal_here and action("terminal", "Open terminal here", native("explorer_open_terminal", {path = source})) or false,
@@ -285,7 +285,7 @@ local function file_ops(p, st)
 		bar,
 		source and ui.row{key = "selection", gap = 3, wrap = true,
 			ui.button{key = "cut", h = 25, label = "Cut", on_press = ui.intent("cut", {root = p.root})},
-			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy", {relative = p.web})},
+			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy")},
 			ui.button{key = "duplicate", h = 25, label = "Duplicate", on_press = copy_action(p, source, source)},
 			ui.button{key = "reveal", h = 25, label = not p.can_reveal and "Reveal in Finder · at your Mac · " .. p.host or "Reveal in Finder", icon = "reveal", disabled = not p.can_reveal, on_press = p.can_reveal and deck.act("reveal_in_finder", {path = source}) or nil},
 			ui.button{key = "trash", shortcut = "cmd+backspace", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
@@ -610,7 +610,7 @@ return ui.component{
 				deck.actions.dispatch{kind = "native", action = "explorer_copy", args = {paths = multi.paths}}
 			else
 				if a.op ~= "cut" then
-					deck.actions.dispatch{kind = "native", action = "explorer_copy_paths", args = {paths = multi.paths, relative = a.relative or a.op == "relative", quote = a.op == "copy"}}
+					deck.actions.dispatch{kind = "native", action = "explorer_copy_paths", args = {paths = multi.paths, relative = a.op == "relative", quote = a.op == "copy"}}
 				end
 				if a.op == "copy" or a.op == "cut" then
 					clip, cut, st.copied, st.op = multi, nil, "", ""
@@ -625,8 +625,8 @@ return ui.component{
 			if st.op == "menu" then st.op = "selected" end
 		end,
 		copy = function(st, a)
-			deck.actions.dispatch{kind = "native", action = "explorer_copy_paths", args = {paths = {st.from}, relative = a.relative, quote = true}}
-			clip, cut, st.copied, st.op = nil, nil, st.from, a.keep and "selected" or ""
+			deck.actions.dispatch{kind = "native", action = "explorer_copy_paths", args = {paths = {st.from}, quote = true}}
+			clip, cut, st.copied, st.op = nil, nil, st.from, a and a.keep and "selected" or ""
 		end,
 		cut = function(st, a)
 			clip, cut = nil, {path = st.from, root = a.root}

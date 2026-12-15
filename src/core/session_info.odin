@@ -185,19 +185,6 @@ session_info_apply :: proc(c: Session_Info, caller: Caller) -> (Result, bool) {
 	if c.to == "agent" && caller.kind != .UI && caller.kind != .Internal do return fail("only the user sends to the agent"), false
 	f, text, err := session_info_build(c.project_id, c.pi_session_id)
 	if err != "" do return fail(err), false
-	// Atlas runs here. Give it usable paths, never echo its input to the browser.
-	if c.to == "agent" && caller_from_web(caller) do return agent_send(fmt.tprintf("%s\n", text), caller), true
-	// The clipboard destination is independent of the caller receiving Result.data.
-	clipboard := text
-	if caller_from_web(caller) || c.to == "clipboard" && window_link_web() {
-		copy := f
-		if f.file != "" do copy.file = ui_web_root_id(f.file)
-		if f.cwd != "" do copy.cwd = ui_web_root_id(f.cwd)
-		copy.id, copy.created = uv_red(f.id, false), uv_red(f.created, false)
-		copy.project, copy.title, copy.model = uv_red(f.project, false), uv_red(f.title, false), uv_red(f.model, false)
-		clipboard = session_info_text(copy)
-		if caller_from_web(caller) do f, text = copy, clipboard
-	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"text":`)
 	json_quote(&b, text)
@@ -210,7 +197,7 @@ session_info_apply :: proc(c: Session_Info, caller: Caller) -> (Result, bool) {
 	r := Result{ok = true, data = strings.to_string(b)}
 	switch c.to {
 	case "clipboard":
-		window_clipboard_set(clipboard)
+		window_clipboard_set(text)
 	case "agent":
 		if sr := agent_send(fmt.tprintf("%s\n", text), caller); !sr.ok {
 			sr.data = r.data
@@ -277,8 +264,7 @@ agent_send :: proc(text: string, caller: Caller) -> Result {
 // in the bell (the user may not be looking at the drawer: it waited for pi).
 @(private = "file")
 agent_send_failed :: proc(text, why: string) -> Result {
-	// A pending paste may outlive the originating link.
-	window_clipboard_set(window_link_web() ? uv_red(text, false) : text)
+	window_clipboard_set(text)
 	notify_failed(fmt.tprintf("Send to %s", agent_name()), fmt.tprintf("%s: copied to the clipboard", why))
 	// also on screen now: it may have waited for pi, after the menu's own outcome
 	window_toast(fmt.tprintf("Send to %s: %s: copied to the clipboard", agent_name(), why), err = true)

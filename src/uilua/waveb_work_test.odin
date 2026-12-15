@@ -788,7 +788,7 @@ waveb_work_web :: proc(t: ^testing.T) {
 	testing.expect(t, .File_Keys in tr.nodes[work_node(tr, I, "project")].flags && .File_Keys not_in tr.nodes[work_node(tr, I, "files")].flags, "only Project files reserves shortcuts")
 	work_expect(t, work_event(t, &h, I, "path:a.txt"), `"action":"open_file"`)
 	work_event(t, &h, I, "path:a.txt", "context")
-	work_expect(t, work_event(t, &h, "file_menu", "paths"), `"action":"explorer_copy_paths","args":{"paths":["@abc/a.txt"],"relative":true}`)
+	work_expect(t, work_event(t, &h, "file_menu", "paths"), `"action":"explorer_copy_paths","args":{"paths":["@abc/a.txt"],"relative":false}`)
 	work_event(t, &h, I, "path:a.txt", "context")
 	work_event(t, &h, "file_menu", "trash")
 	work_event(t, &h, I, "confirm_trash")
@@ -810,8 +810,10 @@ waveb_work_web :: proc(t: ^testing.T) {
 	work_event(t, &h, "multi", "actions")
 	for k in ([]string{"cut", "copy", "duplicate", "relative", "paths"}) {
 		i := work_node(tr, "multi_menu", k)
-		testing.expectf(t, i != 0 && (.Disabled in tr.nodes[i].flags) == (k == "paths"), "only absolute paths stay local: %s", k)
+		testing.expectf(t, i != 0 && .Disabled not_in tr.nodes[i].flags, "browser selection action: %s", k)
 	}
+	work_expect(t, work_event(t, &h, "multi_menu", "paths"), `"relative":false`)
+	work_event(t, &h, "multi", "actions")
 	work_expect(t, work_event(t, &h, "multi_menu", "relative"), `"relative":true`)
 	work_event(t, &h, I, "new_file")
 	work_event(t, &h, I, "file_name", "change", `{"value":"test"}`)

@@ -2306,8 +2306,8 @@ project when no session is open. Use **Session** to go back.
   for **New file here**, **New folder here**, **Paste** or **Open terminal here** (only in a
   session that runs terminals, while browsing its own checkout). **Rename** takes a new
   project-relative path; `..` is refused.
-  **Copy path** copies the full path on the Mac. **Copy relative path** omits the checkout
-  folder. In a browser both copy the project-relative path to the browser clipboard.
+  **Copy path** copies the full host path. **Copy relative path** omits the checkout
+  folder. In a browser both use that device's clipboard.
 - **Collapse all folders**, **Refresh files**, **Hide ignored files** (or **Show ignored files**:
   gitignored files, kept across restarts) and **Reveal in Finder** are in the palette.
   Select a row and press **F2** for its actions or **Space** to preview a file. Use ⌘-click to
@@ -2363,9 +2363,8 @@ why switching is disabled; the browser doesn’t list the other checkouts.
   open tabs for that checkout. **New session here** lets you pick an installed harness:
   **pi**, **Claude Code**, **Codex**, **Antigravity** or **Copilot**.
 - **Reveal in Finder** is available only on the Mac. In a browser the disabled row says
-  **at your Mac ·** followed by the host name. **Copy path** copies the folder path on the Mac
-  and an opaque checkout handle in the browser. Both it and **Copy branch name** use the
-  browser’s own clipboard when you’re on the web.
+  **at your Mac ·** followed by the host name. **Copy path** copies the full folder path.
+  Both it and **Copy branch name** use the browser’s clipboard when you’re on the web.
 - **Clean up…** checks an eligible checkout and asks before removing it. **Checking…** and
   **Removing…** show progress. Confirm cleanup on a Mac, not in the browser.
 
@@ -4269,11 +4268,11 @@ core: The Bridge and the session list, the work column (Sessions · IDE · Jobs 
 Inspector with Crew, Atlas's Control Center with its Ship's Log, Settings, Dry Docks and the
 dialogs. Your own Lua components and approved mods' show there too.
 
-**Where host paths can appear.** The browser’s Lua file and session views, session clipboard
-copies and `web_result` replies use relative names, handles or redacted text. This does not
-hide paths everywhere. `get_state`, ordinary confirmation prompts and terminal streams can
-show full host paths. For example, after **Send to Atlas**, you can see the paths in Atlas’s
-terminal even though they aren’t in the command reply.
+**What a paired browser sees.** A browser you pair acts as you. It can see host paths,
+project names and terminal output, even if a list shows only the last part of a path.
+Deckhand keeps credentials, default harness flags, control and pairing tokens, pairing codes
+and Mac-only confirmation tokens out of the browser's state. Treat anything printed in a
+terminal as visible to that browser.
 
 What the browser draws itself:
 
@@ -4281,11 +4280,11 @@ What the browser draws itself:
   (⋯) has **Message composer** for the composer and **Terminal keys** to go back.
 - **Project files** lists the current local checkout. **New file** creates and opens a file.
   Expand folders, rename, cut, copy, paste, duplicate or trash items. **Undo Trash** restores
-  the items the system can put back, including a batch on this device. **Copy relative paths**
-  copies checkout-relative names. Drag rows within the tree, to the editor or onto **Session**
-  [as on the Mac](#the-files-tab). Copying absolute paths or across checkouts and Finder drops
-  stay at the Mac. **Show ignored files** starts with the Mac's setting; changing it
-  affects only this browser. Submit **Filter project paths** to search across the checkout.
+  the items the system can put back, including a batch on this device. **Copy paths** copies
+  full host paths; **Copy relative paths** copies checkout-relative names. Drag rows within
+  the tree, to the editor or onto **Session** [as on the Mac](#the-files-tab). Copying across
+  checkouts and Finder drops stay at the Mac. **Show ignored files** starts with the Mac's
+  setting; changing it affects only this browser. Submit **Filter project paths** to search across the checkout.
   **Find in project** searches file contents. Use **Quick Open** to search by name or path.
   In **New tab**, enter a checkout-relative path. Symlinks and credential files aren't available.
 - **Editor tabs** edit the core's one copy of the file, the same document as at the Mac
@@ -4307,8 +4306,9 @@ What the browser draws itself:
   stay at the Mac, as do recent folders and adding a folder already open there in the IDE.
 - **Session info**, **Copy session info**, **Send to Atlas** and **Copy path** work from
   the row menu. Copy in the browser’s dialog to put text on that device’s clipboard.
-  Folder and transcript paths appear as opaque `@` handles, not absolute Mac paths.
-  **Send to Atlas** pastes the real paths into Atlas on the host, without sending the message.
+  **Copy path** and **Copy session info** include the full folder or transcript path.
+  **Send to Atlas** pastes the same text into Atlas without sending the message. If the
+  paste fails, the browser gets that text to copy instead.
 - In the sidebar, **Connect** an offline machine or **Take back** one in use elsewhere.
   **Fleet** offers **Reconnect**.
   Under **Harnesses**, **Rename**, **Remove…** and **Scan again** work here; **Add account**,

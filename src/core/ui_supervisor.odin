@@ -793,7 +793,7 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 }
 
 // Only copy values from the selected repository's latest rows, never free-form text
-// from a UI effect. Like Copy_Path, browser copies keep the Mac path opaque.
+// from a UI effect. A handle selects a row; the clipboard gets its actual value.
 ui_worktree_copy_text :: proc(root: string, args: json.Object, web: bool) -> string {
 	if root == "" || web && !wt_switchable_base(root) do return ""
 	repo := wt_repo_for(root, counts = false)
@@ -808,7 +808,7 @@ ui_worktree_copy_text :: proc(root: string, args: json.Object, web: bool) -> str
 		if path != (web ? ui_web_root_id(x.path) : x.path) do continue
 		if web && (x.bare || x.missing || wt_sibling_err(root, x.path, true) != "" || fs_credential_place(x.path, fresh = true)) do return ""
 		if "branch" in args do return x.branch == branch ? x.branch : ""
-		return web ? ui_web_root_id(x.path) : x.path
+		return x.path
 	}
 	return ""
 }

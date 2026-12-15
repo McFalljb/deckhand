@@ -919,7 +919,6 @@ wt_cleanup_done :: proc(c: Worktree_Cleanup_Done) -> (r: Result, changed: bool) 
 		if c.ignored != "" do what = fmt.tprintf("%s It also deletes %s.", what, c.ignored)
 		gr, _, gch := confirm_gate(Worktree_Cleanup{path = c.path}, .Delete, {kind = .UI}, "", what)
 		r = gr
-		if window_link_web() do r.confirm_token, r.confirm_summary = "", "Confirm at your Mac"
 		changed ||= gch
 	} else {
 		r = {ok = true}

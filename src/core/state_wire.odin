@@ -33,6 +33,7 @@ package core
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:fmt"
 import "core:math"
 import "core:reflect"
 import "core:strconv"
@@ -191,10 +192,19 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 			for &d in s.docs_recoverable do if !workspace_local_path(s, roots, d.path) do append(&local.docs_recoverable, d)
 			s = &local
 		}
-		if window_link_web() && len(s.pending_confirmations) > 0 {
+		if len(s.pending_confirmations) > 0 {
 			if s != &local do local = s^
 			local.pending_confirmations = make([dynamic]Pending_Confirmation, context.temp_allocator)
-			for p in source.pending_confirmations do if !confirmation_mac_only(p.command) do append(&local.pending_confirmations, p)
+			hub := window_link_hub()
+			for p in source.pending_confirmations {
+				if !confirmation_mac_only(p.command, hub) {
+					append(&local.pending_confirmations, p)
+				} else if hub {
+					// A read-only notice, not the token, key or host-only command arguments.
+					summary := fmt.tprintf("Confirm at your Mac · %s · %s: %s", machine_here_name(), command_type(p.command), p.summary)
+					append(&local.pending_confirmations, Pending_Confirmation{id = p.id, class = p.class, summary = summary})
+				}
+			}
 			s = &local
 		}
 	}
@@ -445,7 +455,9 @@ wire_write :: proc(b: ^strings.Builder, data: rawptr, ti: ^runtime.Type_Info) {
 		return
 	}
 	if ti.id == typeid_of(Command) {
-		write_command(b, (^Command)(data)^)
+		cmd := (^Command)(data)^
+		if cmd == nil do strings.write_string(b, "null")
+		else do write_command(b, cmd)
 		return
 	}
 	#partial switch v in ti.variant {

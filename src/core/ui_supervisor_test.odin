@@ -805,10 +805,10 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	clear(&ui_sup.wbuf)
 	link_web_result("memory_list", {ok = true, data = `{"items":[{"id":"note","text":"Read /Users/test/private/notes","file":"memory/recall/facts.md","refs":["do-not-send"],"project":"/Users/test/private/Harbor"}],"has_more":true,"next_cursor":"pos:2"}`}, 0)
 	link_web_result("instruction_plan", {ok = true, data = `{"workspace":"","plans":[{"harness":"pi","managed_text":"Preview /Users/test/private/notes","layers":[{"path":"do-not-send"}]}]}`}, 0)
-	link_web_result("session_info", {ok = true, data = `{"id":"s1","text":"Session facts","file":"do-not-send"}`}, 0)
+	link_web_result("session_info", {ok = true, data = `{"id":"s1","text":"Session facts /tmp/session.jsonl api_key=fixture-credential","file":"do-not-send"}`}, 0)
 	page := string(ui_sup.wbuf[:])
-	for want in ([]string{`"id":"note"`, `"next_cursor":"pos:2"`, `"project":"Harbor"`, `"file":"facts.md"`, "Read", "Preview", "Session facts"}) do testing.expectf(t, strings.contains(page, want), "browser result: %s", want)
-	for hidden in ([]string{"do-not-send", "private/", "/Users/", "memory/recall/"}) do testing.expectf(t, !strings.contains(page, hidden), "private result: %s", hidden)
+	for want in ([]string{`"id":"note"`, `"next_cursor":"pos:2"`, `"project":"Harbor"`, `"file":"facts.md"`, "Read", "Preview", "Session facts /tmp/session.jsonl"}) do testing.expectf(t, strings.contains(page, want), "browser result: %s", want)
+	for hidden in ([]string{"do-not-send", "fixture-credential", "private/", "/Users/", "memory/recall/"}) do testing.expectf(t, !strings.contains(page, hidden), "private result: %s", hidden)
 	clear(&ui_sup.wbuf)
 	root := tk_dir(t, "restore-web")
 	tk_shell_session(root)
@@ -841,7 +841,14 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	// The check's confirmation is the Mac's; its outcome follows the originating browser.
 	for approved in ([]bool{false, true}) {
 		ui_sup.web_results[45] = {"worktree_cleanup", 0}
-		window_link_finished(Finished_Event{request_id = 45, result = {error = "needs_confirmation", confirm_id = 77}})
+		window_link_finished(Finished_Event{request_id = 45, result = {error = "needs_confirmation", confirm_id = 77, confirm_summary = "Confirm at your Mac · Studio: Remove worktree demo?"}})
+		notice := ""
+		for {
+			frame, err := cw.mem_recv(end, context.temp_allocator)
+			if err != .None do break
+			if json_path(string(frame.payload), "type") == "toast" do notice = json_path(string(frame.payload), "text")
+		}
+		testing.expect_value(t, notice, "Confirm at your Mac · Studio: Remove worktree demo?")
 		if approved {
 			window_link_finished(Command_Event{request_id = 46, command = Worktree_Cleanup{}, confirmation = 77, result = {pending = true}})
 			window_link_finished(Finished_Event{request_id = 46, result = {ok = true}})
@@ -1151,25 +1158,17 @@ viewport_batch :: proc(t: ^testing.T) {
 		testing.expect_value(t, string(buf[:n]), fmt.tprintf("'%s' '%s' ", a, b))
 		testing.expect(t, state.layout.left_tab == .Files, "insert without leaving the IDE")
 	}
-	testing.expect(t, batch("explorer_copy_paths", paths) != "", "no absolute paths on web")
 	one := fmt.tprintf(`{{"paths":["%s/a"],"relative":true}}`, h)
 	testing.expect(t, batch("explorer_copy", one) != "", "a single item does not authorize a batch write")
-	testing.expect_value(t, batch("explorer_copy_paths", one), "")
-	single := false
-	for {
-		f, err := cw.mem_recv(end, context.temp_allocator)
-		if err != .None do break
-		if strings.contains(string(f.payload), "clipboard_set") do single = strings.contains(string(f.payload), `"a"`) && !strings.contains(string(f.payload), root)
+	for args in ([]string{fmt.tprintf(`{{"paths":[%q]}}`, a), `{"paths":["@dead/a"]}`}) {
+		testing.expect(t, batch("explorer_copy_paths", args) != "", "no raw or stale path")
+		testing.expect_value(t, uist_clipboard(end), "")
 	}
-	testing.expect(t, single, "a single project-relative path on the browser clipboard")
-	testing.expect_value(t, batch("explorer_copy_paths", fmt.tprintf(`{{"paths":["%s/a","%s/b"],"relative":true}}`, h, h)), "")
-	got := false
-	for {
-		f, err := cw.mem_recv(end, context.temp_allocator)
-		if err != .None do break
-		if strings.contains(string(f.payload), "clipboard_set") do got = strings.contains(string(f.payload), `a\nb`) && !strings.contains(string(f.payload), root)
+	for pair in ([][2]string{{paths, fmt.tprintf("%s\n%s", a, b)}, {fmt.tprintf(`{{"paths":["%s/a"]}}`, h), a},
+	                        {one, "a"}, {fmt.tprintf(`{{"paths":["%s/a","%s/b"],"relative":true}}`, h, h), "a\nb"}}) {
+		testing.expect_value(t, batch("explorer_copy_paths", pair[0]), "")
+		testing.expect_value(t, uist_clipboard(end), pair[1])
 	}
-	testing.expect(t, got, "relative clipboard only")
 	testing.expect_value(t, batch("explorer_copy", fmt.tprintf(`{{"paths":["%s/a","%s/b"]}}`, h, h)), "")
 	for _ in 0 ..< 1000 {
 		inbox_drain()
@@ -1345,7 +1344,17 @@ web_parity_authority :: proc(t: ^testing.T) {
 	}
 }
 
-// Neither an arbitrary clipboard payload nor a host path may come from a web worktree row.
+@(private = "file")
+uist_clipboard :: proc(end: cw.Mem_End) -> (text: string) {
+	for {
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		if err != .None do return
+		if json_path(string(f.payload), "request.op") == "clipboard_set" do text = json_path(string(f.payload), "request.text")
+	}
+}
+
+// Only a checked row may supply clipboard text. worktree_copy is a native
+// effect, not a command: compare its returned text across attachments.
 @(test)
 web_worktree_clipboard :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)
@@ -1356,24 +1365,23 @@ web_worktree_clipboard :: proc(t: ^testing.T) {
 	tk_shell_session(root)
 	if !rd_git(root, "init", "-q") do return
 	assert(rd_git(root, "commit", "--allow-empty", "-qm", "init") && rd_git(root, "branch", "parked"))
-	viewport_test_device("A")
-	viewer.explorer_hash = ui_view_hash(root)
 	if !testing.expect(t, rd_scan(root)) do return
+	args := make(json.Object, context.temp_allocator)
+	args["path"] = json.String(root)
+	before := ui_worktree_copy_text(root, args, web = false)
+	testing.expect_value(t, before, root)
+	viewport_test_device("A")
+	testing.expect_value(t, ui_worktree_copy_text(root, args, web = false), before)
+	viewer.explorer_hash = ui_view_hash(root)
 	handle := ui_web_root_id(root)
-	for pair in ([][2]string{{fmt.tprintf(`"path":"%s"`, handle), handle}, {`"branch":"parked"`, "parked"},
+	for pair in ([][2]string{{fmt.tprintf(`"path":"%s"`, handle), before}, {`"branch":"parked"`, "parked"},
 	                        {fmt.tprintf(`"path":"%s","branch":"main"`, handle), "main"}, {fmt.tprintf(`"path":"%s"`, root), ""},
 	                        {`"branch":"unknown"`, ""}, {fmt.tprintf(`"path":"%s","branch":"parked"`, handle), ""}}) {
 		v, _ := jg.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"worktree_copy","args":{{%s}}}}}}`, pair[0]), .JSON, true, context.temp_allocator)
 		testing.expect(t, ui_supervisor_dispatch({window_link_serial(), "user", .User, "", 0}, v, false) != "")
 		why := ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false)
 		testing.expectf(t, (why == "") == (pair[1] != ""), "%s: %s", pair[0], why)
-		copied := ""
-		for {
-			f, err := cw.mem_recv(end, context.temp_allocator)
-			if err != .None do break
-			if json_path(string(f.payload), "request.op") == "clipboard_set" do copied = json_path(string(f.payload), "request.text")
-		}
-		testing.expect_value(t, copied, pair[1])
+		testing.expect_value(t, uist_clipboard(end), pair[1])
 	}
 }
 
@@ -1387,33 +1395,33 @@ web_session_clipboard :: proc(t: ^testing.T) {
 	tk_shell_session(root)
 	path := fmt.tprintf("%s/session.jsonl", root)
 	assert(tk_write(path, fmt.tprintf(`{{"type":"session","id":"s10","cwd":"%s","timestamp":"/Users/test/private/stamp"}}`, root)))
-	append(&state.sessions, Session{id = "s10", path = path})
-	viewport_test_device("A")
-	browser := Caller{kind = .UI, web = true, web_device = viewport_live}
-	for cmd in ([]Command{Copy_Path{project_id = 1}, Copy_Path{project_id = 1, pi_session_id = "s10"}, Session_Info{project_id = 1, pi_session_id = "s10", to = "clipboard"}}) {
-		r := run_command(cmd, browser)
-		testing.expectf(t, r.ok && !strings.contains(r.data, root) && !strings.contains(r.data, "/Users/"), "scoped %s: %s", command_type(cmd), r.error)
-		copied := ""
-		for {
-			f, err := cw.mem_recv(end, context.temp_allocator)
-			if err != .None do break
-			if json_path(string(f.payload), "request.op") == "clipboard_set" do copied = json_path(string(f.payload), "request.text")
-		}
-		testing.expect(t, strings.contains(copied, "@") && !strings.contains(copied, root) && !strings.contains(copied, "/Users/"), "only the browser receives redacted text")
-		if r.data != "" do testing.expect_value(t, copied, json_path(r.data, "text"))
-	}
+	append(&state.sessions, Session{id = "s10", path = path, title = "Review api_key=fixture-credential"})
+	info := Session_Info{project_id = 1, pi_session_id = "s10"}
+	plain := run_command(info, {kind = .Control})
+	text := json_path(plain.data, "text")
+	testing.expect(t, plain.ok && json_path(plain.data, "file") == path && json_path(plain.data, "cwd") == root)
+	testing.expect(t, strings.contains(text, path) && strings.contains(text, "/Users/test/private/stamp"))
+	testing.expect(t, strings.contains(text, "Review") && !strings.contains(plain.data, "fixture-credential"), "credentials stay out of the session facts")
+	info.to = "clipboard"
+	cmds := []Command{Copy_Path{project_id = 1}, Copy_Path{project_id = 1, pi_session_id = "s10"}, info}
+	want := []string{root, path, text}
 	for by in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .UI, hub = true}}) {
-		for cmd in ([]Command{Copy_Path{project_id = 1}, Session_Info{project_id = 1, pi_session_id = "s10", to = "clipboard"}}) {
-			r := run_command(cmd, by)
-			testing.expectf(t, r.ok, "caller %v: %s", by.kind, r.error)
-			if _, info := cmd.(Session_Info); info && by.kind != .UI {
-				plain := run_command(Session_Info{project_id = 1, pi_session_id = "s10"}, by)
-				testing.expectf(t, plain.ok && r.data == plain.data && json_path(r.data, "file") == path && json_path(r.data, "cwd") == root, "%v gets unchanged host data", by.kind)
-			}
-			f, err := cw.mem_recv(end, context.temp_allocator)
-			text := json_path(string(f.payload), "request.text")
-			testing.expect(t, err == .None && text != "" && !strings.contains(text, root) && !strings.contains(text, "/Users/"), "clipboard redaction follows the destination")
+		for cmd, i in cmds {
+			viewport_test_device("")
+			before := run_command(cmd, by)
+			testing.expect(t, before.ok && before.data == (i == 2 ? plain.data : ""))
+			testing.expect_value(t, uist_clipboard(end), want[i])
+			viewport_test_device("A")
+			after := run_command(cmd, by)
+			testing.expectf(t, after.ok && after.data == before.data, "%v: unchanged %s", by.kind, command_type(cmd))
+			testing.expect_value(t, uist_clipboard(end), want[i])
 		}
+	}
+	browser := Caller{kind = .UI, web = true, web_device = viewport_live}
+	for cmd, i in cmds {
+		r := run_command(cmd, browser)
+		testing.expectf(t, r.ok && r.data == (i == 2 ? plain.data : ""), "browser %s: %s", command_type(cmd), r.error)
+		testing.expect_value(t, uist_clipboard(end), want[i])
 	}
 	// A running Atlas fixture with a pipe for input; never start a process.
 	home := Open_Session{id = 20, home = true, active_tab = 21, missing = true}
@@ -1436,17 +1444,21 @@ web_session_clipboard :: proc(t: ^testing.T) {
 	posix.close(fds[1])
 	buf: [4096]u8
 	n := posix.read(fds[0], &buf[0], len(buf))
-	testing.expect(t, r.ok && r.data == "" && n > 0 && strings.contains(string(buf[:n]), path), "only Atlas receives the host path")
+	testing.expect(t, r.ok && r.data == plain.data && n > 0 && strings.contains(string(buf[:n]), path), "Atlas and the caller get the same paths")
 	home_tab().waiting = true
 	r = run_command(to_agent, browser)
-	testing.expect(t, !r.ok && r.data == "", "even a failed paste has no browser result data")
-	fallback := ""
-	for {
-		f, err := cw.mem_recv(end, context.temp_allocator)
-		if err != .None do break
-		if json_path(string(f.payload), "request.op") == "clipboard_set" do fallback = json_path(string(f.payload), "request.text")
-	}
-	testing.expect(t, strings.contains(fallback, "pi-session") && !strings.contains(fallback, root) && !strings.contains(fallback, "/Users/"), "Atlas fallback follows the destination too")
+	testing.expect(t, !r.ok && r.data == plain.data, "a failed paste still returns the session facts")
+	testing.expect_value(t, uist_clipboard(end), fmt.tprintf("%s\n", text))
+	// A pending paste can outlive the Mac link that started it.
+	viewport_test_device("")
+	home_tab().waiting, home_tab().agent = false, .Unknown
+	started := agent_started
+	defer agent_started = started
+	agent_started = time.tick_now()
+	testing.expect(t, run_command(to_agent, {kind = .UI}).ok)
+	viewport_test_device("A")
+	agent_pending_drop(21)
+	testing.expect_value(t, uist_clipboard(end), fmt.tprintf("%s\n", text))
 	for device in ([]string{"B", ""}) {
 		viewport_test_device(device)
 		for cmd in ([]Command{Copy_Path{project_id = 1}, Session_Info{project_id = 1, pi_session_id = "s10", to = "clipboard"}}) {
@@ -1473,29 +1485,51 @@ web_mac_confirmations :: proc(t: ^testing.T) {
 		if f, ok := ev.(Finished_Event); ok && f.request_id == 77 do finished = f.result
 	}
 	path := "/Users/test/only-mac/review"
-	worktrees_apply(Worktree_Cleanup_Done{path = path, branch = "only-mac", request_id = 77}, {kind = .Internal}, 0)
+	checked := Worktree_Cleanup_Done{path = path, branch = "only-mac", request_id = 77}
+	worktrees_apply(checked, {kind = .Internal}, 0)
 	if !testing.expect(t, len(state.pending_confirmations) == 1) do return
 	p := state.pending_confirmations[0]
-	testing.expect(t, finished.error == "needs_confirmation" && finished.confirm_token == "" && !strings.contains(finished.confirm_summary, "only-mac"))
+	testing.expect(t, finished.error == "needs_confirmation" && finished.confirm_token == "")
+	testing.expect(t, strings.contains(finished.confirm_summary, fmt.tprintf("Confirm at your Mac · %s", machine_here_name())) && strings.contains(finished.confirm_summary, p.summary), "cleanup still explains the question")
 	r, _ := worktrees_apply(Worktree_Cleanup{path = path, confirm = p.token}, web, 0)
 	testing.expect_value(t, r.error, "confirm worktree cleanup at your Mac")
+	state.settings.harness_flags[.Pi] = "--model FLAG-private --api-key CREDENTIAL-private"
 	append(&state.pending_confirmations,
-	       Pending_Confirmation{command = Machine_Remove{no = 4}, id = 41, token = "only-mac-machine", summary = "only-mac-machine"},
-	       Pending_Confirmation{command = Dry_Dock_Remove_Resource{}, id = 42, token = "only-mac-dock", summary = "only-mac-dock"})
+	       Pending_Confirmation{command = Machine_Remove{no = 4}, id = 41, token = "machine-fixture", summary = "only-mac-machine"},
+	       Pending_Confirmation{command = Dry_Dock_Remove_Resource{dock_id = "host-only-dock"}, key = strings.clone("host-only-key"), id = 42, token = "dock-fixture", summary = "only-mac-dock"})
 	state.focus_widget = "palette"
 	for hub in ([]bool{false, true}) {
 		l := window_link_for_test()
-		l.hub, l.web = hub, !hub
+		if hub do viewport_test_device("")
+		l.hub = hub
+		// A repeated check must reuse the parked prompt without reusing its last viewer’s answer.
+		worktrees_apply(checked, {kind = .Internal}, 0)
+		testing.expect_value(t, finished.confirm_token, hub ? p.token : "")
 		sent: State_Sent
 		defer state_sent_free(&sent)
 		full := state_full_json(&state, &sent)
-		append(&state.pending_confirmations, Pending_Confirmation{command = Close_Tab{tab_id = 7}, id = 43, token = "visible-token", summary = "visible-close"})
+		append(&state.pending_confirmations, Pending_Confirmation{command = Close_Tab{tab_id = 7}, id = 43, token = "ordinary-fixture", summary = "visible-close"})
+		state.settings.harness_flags[.Pi] = fmt.tprintf("--model FLAG-private-%v --api-key CREDENTIAL-private", hub)
+		state.settings.jobs_paused = !state.settings.jobs_paused
 		delta, changed := state_delta_json(&state, &sent)
-		testing.expect(t, changed && strings.contains(delta, "visible-close"), "ordinary prompts still arrive")
+		testing.expect(t, changed && strings.contains(delta, "visible-close") && strings.contains(delta, "ordinary-fixture"), "ordinary prompts still arrive")
+		for wire in ([]string{full, delta}) do for secret in ([]string{"machine-fixture", "dock-fixture", "host-only-dock", "host-only-key", "CREDENTIAL-private", "FLAG-private"}) {
+			testing.expectf(t, !strings.contains(wire, secret), "linked frame withheld %s (hub=%v)", secret, hub)
+		}
 		attention, _ := ui_view_json(&state, "attention", {web = !hub, hub = hub})
 		if hub {
+			replica: State
+			testing.expect_value(t, replica_apply(&replica, full, context.temp_allocator), "")
+			if testing.expect_value(t, len(replica.pending_confirmations), 3) {
+				for prompt, i in replica.pending_confirmations[1:] {
+					original := state.pending_confirmations[i+1]
+					testing.expect(t, prompt.token == "" && prompt.command == nil && prompt.key == "", "read-only on the hub")
+					for part in ([]string{fmt.tprintf("Confirm at your Mac · %s", machine_here_name()), command_type(original.command), original.summary}) do testing.expect(t, strings.contains(prompt.summary, part), "the hub sees what to confirm and where")
+				}
+			}
 			for wire in ([]string{full, delta}) do testing.expect(t, strings.contains(wire, p.token) && strings.contains(wire, path), "the other Mac sees the same prompt")
 			testing.expect(t, strings.contains(attention, "only-mac") && !strings.contains(attention, p.token), "hub Attention sees summaries, never tokens")
+			for token in ([]string{"machine-fixture", "dock-fixture"}) do testing.expect(t, !run_command(Cancel_Confirmation{token = token}, {kind = .UI, hub = true}).ok, "hub cannot cancel a local-only prompt")
 		} else {
 			testing.expect(t, strings.contains(attention, `"confirmations":[{"id":43,`) && strings.contains(attention, "visible-close"), "Attention starts at the first visible prompt")
 			for wire in ([]string{full, delta, attention}) do testing.expect(t, !strings.contains(wire, "only-mac") && !strings.contains(wire, p.token) && !strings.contains(wire, "worktree_cleanup"), "no Mac confirmation on web")
@@ -1504,9 +1538,12 @@ web_mac_confirmations :: proc(t: ^testing.T) {
 			for c in ([]Cancel_Confirmation{{id = p.id}, {token = p.token}, {id = 41}, {id = 42}}) do testing.expect(t, !run_command(c, web).ok, "Mac prompt cannot be cancelled from web")
 		}
 		pop(&state.pending_confirmations)
-		l.hub, l.web = false, true
+		l.hub = false
 	}
 	viewport_test_device("")
 	local := state_full_json(&state)
-	testing.expect(t, strings.contains(local, p.token) && strings.contains(local, path), "the Mac still has its confirmation")
+	for value in ([]string{p.token, path, "machine-fixture", "dock-fixture", "host-only-dock", "host-only-key", "CREDENTIAL-private", "FLAG-private"}) {
+		testing.expect(t, strings.contains(local, value), "the local window still has its confirmations and settings")
+	}
+	testing.expect(t, run_command(Cancel_Confirmation{token = p.token}, {kind = .UI, hub = true}).ok, "a hub can cancel cleanup by token")
 }

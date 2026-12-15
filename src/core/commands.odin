@@ -2053,6 +2053,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		for p, i in state.pending_confirmations {
 			if c.id != 0 && p.id == c.id || c.token != "" && p.token == c.token {
 				if caller_from_web(caller) && confirmation_mac_only(p.command) do break
+				if caller_from_hub(caller) && confirmation_mac_only(p.command, hub = true) do break
 				pending_confirmation_remove(i)
 				return {ok = true}, true
 			}
@@ -2458,7 +2459,6 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Copy_Path:
 		path, err := sidebar_path(c.project_id, c.pi_session_id)
 		if err != "" do return fail(err), false
-		if caller_from_web(caller) || window_link_web() do path = ui_web_root_id(path)
 		window_clipboard_set(path)
 		return {ok = true}, false
 	case Restore_Sidebar:
@@ -3189,13 +3189,15 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 confirmation_consumed: u64
 
 // Keep the protected bar, Attention, cancellation and the parked notification in sync.
-// This restriction is for browsers only. Another Mac (a hub) can also
-// confirm or cancel cleanup. Dry Dock handlers enforce locality separately.
+// A hub can confirm cleanup, but not commands its caller cannot run. Dry Dock
+// mutations enforce locality in their handler, after the command gate.
 @(private)
-confirmation_mac_only :: proc(cmd: Command) -> bool {
+confirmation_mac_only :: proc(cmd: Command, hub := false) -> bool {
 	#partial switch _ in cmd {
-	case Worktree_Cleanup, Dry_Dock_Create, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource: return true
+	case Worktree_Cleanup: if !hub do return true
+	case Dry_Dock_Create, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource: return true
 	}
+	if hub do return !caller_may({kind = .UI, hub = true}, cmd)
 	name := command_type(cmd)
 	spec := command_spec(name)
 	return spec == nil || !web_may_run(name, spec.who)
@@ -3207,6 +3209,19 @@ confirmation_mac_only :: proc(cmd: Command) -> bool {
 same_confirm_caller :: proc(a, b: Caller) -> bool {
 	if a.kind == .Mod || b.kind == .Mod do return a.kind == b.kind && a.mod_id == b.mod_id
 	return a == b
+}
+
+// A new question and an already parked one give the same caller the same answer.
+@(private = "file")
+confirmation_result :: proc(p: Pending_Confirmation, mode: Confirm_Mode) -> (r: Result) {
+	r = {error = "needs_confirmation", confirm_summary = p.summary, confirm_id = p.id}
+	if caller_from_web(p.caller) && confirmation_mac_only(p.command) {
+		// A browser can request a cleanup check but cannot answer the question.
+		r.confirm_summary = fmt.tprintf("Confirm at your Mac · %s: %s", machine_here_name(), p.summary)
+		r.confirm_by_user = true
+	} else if p.caller.kind == .UI || mode == .Trusted do r.confirm_token = p.token
+	else do r.confirm_by_user = true
+	return
 }
 
 // Policy check for a destructive command of `class`. Auto: go ahead.
@@ -3243,10 +3258,7 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 			mine += 1
 			if !same_target(p.command, cmd) do continue
 			if pruned do window_state_changed()
-			r = {error = "needs_confirmation", confirm_summary = p.summary, confirm_id = p.id}
-			if caller.kind == .UI || mode == .Trusted do r.confirm_token = p.token
-			else do r.confirm_by_user = true
-			return r, false, pruned
+			return confirmation_result(p, mode), false, pruned
 		}
 		if pruned do window_state_changed()
 		if caller.kind != .UI && mine >= PENDING_PER_CALLER do return fail(fmt.tprintf("too many confirmations waiting for this caller (max %d)", PENDING_PER_CALLER)), false, pruned
@@ -3261,9 +3273,7 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 			id      = new_id(),
 		}
 		append(&state.pending_confirmations, p)
-		r = {error = "needs_confirmation", confirm_summary = p.summary, confirm_id = p.id}
-		if caller.kind == .UI || mode == .Trusted do r.confirm_token = p.token
-		else do r.confirm_by_user = true
+		r = confirmation_result(p, mode)
 		window_confirmation_parked(p.summary, r.confirm_by_user, mac_only = confirmation_mac_only(cmd)) // the bar shows it (window_link.odin)
 		return r, false, true
 	}

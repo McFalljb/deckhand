@@ -460,10 +460,19 @@ def scenario(name, theme, mode, platform):
     if name == "handoff" and platform == "native":
         v["notifications"]["web"]["viewer"] = "Studio phone"
     if name == "offline":
-        st["machine"] = 3
-        v["sessions"]["open"] = [x for x in v["sessions"]["open"] if x["machine"] == 3][:1]
-        v["sessions"]["open"][0]["title"] = "Verify archive integrity"
-        v["workspaces"]["items"] = [v["workspaces"]["items"][4]]
+        # mirror_merge keeps last-seen tabs in one pane, not the remote agent's panels or action items.
+        project, session, tab = [(3 << 40) | i for i in (5, 24, 3)]
+        title = "Verify archive integrity"
+        st.update(machine=3, current_session=session, session_project=project, active_tab=tab)
+        v["workspaces"].update(selected=project, items=[dict(v["workspaces"]["items"][4], id=project)],
+                               allowed={"machine_connect": platform == "native"})
+        v["sessions"].update(current=session, open=[dict(id=session, title=title, project=project, machine=3, working=True, active_tab=tab)])
+        v["tabs"] = dict(main_tab=tab, session_title=title, items=[dict(id=tab, title="pi", session=session, pane=session,
+                            machine=3, kind="pi", harness="pi", status="running", agent="working")])
+        v["panes"]["sessions"] = [dict(session=session, focused=session, active=tab, active_kind="pi",
+                                       panes=[dict(id=session, slot=0, active=tab, kind="pi")])]
+        v["agents"]["items"] = [dict(tab=tab, session=session, kind="pi", harness="pi", status="running", state="working")]
+        v.update(attention={}, tools={}, notifications={}, docs={})
     if name == "inspector-crew":
         events.append("view_all")
     if name == "inspector-job":

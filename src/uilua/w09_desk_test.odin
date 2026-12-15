@@ -879,6 +879,12 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	host_update(&h)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, .Hidden in tree.nodes[w9_path(tree, "deckhand.handoff")].flags, "nothing to hand off: hidden")
+	// The mirror retains the last observed process and activity, not live controls.
+	host_set_view(&h, "status", `{"current_session":8,"active_tab":90,"machine":2,"allowed":{"panel.action":true}}`)
+	host_set_view(&h, "agents", `{"items":[{"session":8,"tab":90,"harness":"pi","state":"working","status":"running"}]}`)
+	host_update(&h)
+	offline := w9_texts(tree, w9_path(tree, "deckhand.inspector"))
+	testing.expectf(t, strings.contains(offline, "Offline · buildbox") && strings.contains(offline, "Last reported") && !strings.contains(offline, "Process: Running"), "%s", offline)
 	host_set_view(&h, "status", `{"current_session":5,"active_tab":20,"left_tab":"files"}`)
 	host_set_view(&h, "docs", `{"items":[{"session":5,"tab":20,"kind":"changes","title":"Changes"}]}`)
 	host_set_view(&h, "files", `{"changes":{"selected":20,"files":[{"path":"other.ts"},{"path":"cart.ts","selected":true}]}}`)

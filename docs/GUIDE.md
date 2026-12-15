@@ -85,9 +85,9 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   project tools) and the notifications. **Context** beside the session tabs reveals the Inspector, even when it's
   already open. Its pinned heading follows the selected tab. **Process: Running** means a process
   is alive, not necessarily working. On a shell, the panels below it cover the whole session.
-  Use **Hide Inspector** or ⌥⌘B to close the pane.
-  In smaller windows, **Show Inspector**
-  opens a sheet on this device; Escape closes it without changing the wide-window layout.
+  If a remote machine goes offline, **Last reported** shows its last known activity and
+  process state. Reconnect before using session controls. Use **Hide Inspector** or ⌥⌘B to close the pane.
+  In smaller windows, **Show Inspector** or **Context** opens a sheet on this device; Escape closes it without changing the wide-window layout.
   In narrow windows, use **Bridge actions** (the **…** button) for **Open folder…**, **All jobs**,
   **All workspace tools** and **Tool library**. **Applied settings** beside the machine name
   shows the active tab’s configuration.

@@ -828,6 +828,7 @@ return ui.component{
 		local request = (w.request or {}).id or ""
 		local target = request == "claude_status_settings" and "claude_status" or request:match("^settings:([%w_]+)$")
 		if status.focus_widget == "settings" and status.focus_target then target = status.focus_target end
+		if target == "project_files" then start = "browser" end
 		local menus = w.menus or {}
 		if remote then
 			local keys = {{title = "Quick switch", keys = "⌘K"}, {title = "Open numbered result", keys = "⌘1–⌘9"}}

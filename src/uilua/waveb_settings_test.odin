@@ -490,3 +490,69 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 		testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 	}
 }
+
+// The project tabs navigate independently from global Settings. A browser may
+// see recent labels, but never gets a local open or promote action.
+@(test)
+project_tabs_and_folders :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	for platform in ([]string{"macos", "web"}) do for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone(platform)
+		h.view_rev = 1
+		assert(host_set_view(&h, "workspaces", `{"items":[{"id":1,"label":"Other"},{"id":2,"label":"Harbor"}],"selected":1,"recent_folders":[{"id":4,"label":"Sketch","path":"/host/Sketch"}]}`))
+		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"sessions"}`))
+		assert(host_set_view(&h, "tabs", `{"project_sessions":3,"project_jobs":2,"project_tools":1}`))
+		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","project_account":"Work"}]}`))
+		assert(host_set_view(&h, "tools", `{"project":{"id":2,"label":"Harbor"},"catalog":{"items":[{"kind":"skills","here":{"on":true,"source":"workspace"}}]}}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		if p == PROFILE_DESKTOP {
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "address/project_name")].sem.label), "Harbor")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "modes/mode:sessions")].sem.label), "Session  3")
+		}
+		waveb_fire(t, &h, p, "mode:settings", "press", "", `"action":"set_left_tab"`, `"tab":"project_settings"`, `"keep_layout":true`)
+		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"project_settings"}`))
+		host_update(&h)
+		for key in ([]string{"default_harness", "default_account", "default_flags", "agents_md", "claude_md", "skills", "crew", "mcp", "extensions", "environment"}) {
+			testing.expectf(t, waveb_find(tr, key) != 0, "project setting: %s", key)
+		}
+		waveb_fire(t, &h, p, "edit:agents_md", "press", "", `"widget":"settings_instructions"`)
+		if platform == "web" {
+			for key in ([]string{"edit:default_flags", "edit:default_account", "edit:environment"}) do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, key)
+		} else {
+			waveb_fire(t, &h, p, "edit:default_flags", "press", "", `"widget":"settings:claude_default_flags"`)
+		}
+		waveb_fire(t, &h, p, "edit:skills", "press", "", `"tab":"tools"`)
+		waveb_fire(t, &h, p, "mode:ide", "press", "", `"tab":"files"`)
+		assert(host_set_view(&h, "status", `{"current_session":0,"session_project":1,"left_tab":"files"}`))
+		host_update(&h)
+		waveb_fire(t, &h, p, "recent_folders")
+		if platform == "web" {
+			for key in ([]string{"workspace_open", "recent:4", "promote:4"}) do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, key)
+		} else {
+			waveb_fire(t, &h, p, "workspace_open", "press", "", `"action":"open_folder"`)
+			waveb_fire(t, &h, p, "recent:4", "press", "", `"action":"open_workspace"`, `"path":"/host/Sketch"`)
+			waveb_fire(t, &h, p, "promote:4", "press", "", `"action":"add_project"`, `"cwd":"/host/Sketch"`)
+		}
+		assert(host_set_view(&h, "status", `{"focus_widget":"palette","focus_target":"open_file"}`))
+		host_update(&h)
+		waveb_fire(t, &h, p, "query", "change", `{"value":"/host/Sketch/README.md"}`)
+		if platform == "web" {
+			testing.expect_value(t, waveb_find(tr, "results/workspace"), 0)
+		} else {
+			waveb_fire(t, &h, p, "query", "submit", "", `"action":"open_workspace"`, `"path":"/host/Sketch/README.md"`)
+			assert(host_set_view(&h, "status", `{"focus_widget":"settings_instructions","current_session":5,"session_project":2}`))
+			assert(host_set_view(&h, "tools", `{"project":{"id":2,"label":"Harbor"},"instructions":{"project_files":[{"name":"CLAUDE.md","path":"/host/Harbor/CLAUDE.md","doc":44}]}}`))
+			host_update(&h)
+			waveb_fire(t, &h, p, "CLAUDE.md/edit", "press", "", `"action":"open_file"`, `"path":"/host/Harbor/CLAUDE.md"`, `"background":true`)
+		}
+		testing.expectf(t, !h.profiles[p].recovery && len(tr.diags) == 0, "%v", h.diags[:])
+	}
+}

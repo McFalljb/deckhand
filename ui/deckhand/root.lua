@@ -72,6 +72,9 @@ local function canvas(p, compact)
 	if p.left_tab == "inventory" then return ui.use("deckhand.tools", {key = "inventory", grow = 1}) end
 	if p.left_tab == "all_jobs" then return ui.use("deckhand.jobs", {key = "all_jobs", grow = 1}) end
 	if p.left_tab == "files" or p.left_tab == "changes" then return ui.use("deckhand.ide", {key = "ide", grow = 1}) end
+	if p.left_tab == "project_settings" or (p.workspace and (p.left_tab == "jobs" or p.left_tab == "tools")) then
+		return ui.use("deckhand.project_settings", {key = "project_settings", grow = 1})
+	end
 	if p.left_tab == "tools" then return ui.use("deckhand.tools", {key = "tools", grow = 1}) end
 	if p.left_tab == "jobs" then
 		return ui.slot("workspace.jobs", {key = "jobs", grow = 1,
@@ -184,7 +187,7 @@ return ui.component{
 		end
 		return {
 			session = cur, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
-			left_tab = tab, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
+			left_tab = tab, workspace = st.workspace ~= nil, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),
 			settings = fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},

@@ -295,15 +295,18 @@ end
 return ui.component{
 	id = "deckhand.jobs",
 	slot = "workspace.jobs", -- deckhand.work's Jobs mode (Atlas › Jobs places it too)
-	state = {schema = 1, defaults = {scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}},
+	state = {schema = 1, defaults = {scope = "project", open = "", reassign = "", query = "", detail = "Overview"}, persist = {"scope"}, retain = {"query", "open", "detail", "filter"}},
 	select = function(v)
 		local j = v.jobs or {}
 		local st = v.status or {}
-		local project, label, back = 0, "", "Back to desk"
-		for _, s in ipairs((v.sessions or {}).open or {}) do
-			if s.id == st.current_session then
-				if not s.home then project = s.project or 0 end
-				if (s.title or "") ~= "" then back = s.title end
+		local project, label, back = st.session_project or 0, "", "Back to desk"
+		if st.session_project == nil or st.left_tab == "all_jobs" then
+			for _, s in ipairs((v.sessions or {}).open or {}) do
+				if s.id == st.current_session then
+					project = not s.home and s.project or 0
+					if (s.title or "") ~= "" then back = s.title end
+					break
+				end
 			end
 		end
 		for _, w in ipairs(j.workspaces or {}) do if w.id == project then label = w.label end end

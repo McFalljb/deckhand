@@ -1,5 +1,5 @@
 -- deckhand.work: the work area's chrome (W09 D03/D05; workspace.work, over its active
--- canvas). The mode switcher Sessions · IDE · Jobs · Tools (each works without a session: IDE is
+-- canvas). The project tabs Session · IDE · Jobs · Tools · Settings (each works without a session: IDE is
 -- deckhand.ide, Tools deckhand.tools, Jobs whatever extends the workspace.jobs slot, W11's), and in
 -- Sessions the current session's tab strip: every tab kind (pi, Claude Code, Codex, Antigravity,
 -- Copilot, shell, editor, Markdown, Changes, browser, app, Atlas views) with its harness, a dirty
@@ -23,10 +23,10 @@
 local KIND = {pi = "pi", shell = "Shell", editor = "Editor", changes = "Changes", markdown = "Markdown",
 	browser = "Browser", app = "App", claude = "Claude Code", atlas_view = "Atlas"}
 local HARNESS = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
-local MODES = {{id = "sessions", label = "Sessions"}, {id = "ide", label = "IDE"}, {id = "jobs", label = "Jobs"}, {id = "tools", label = "Tools"}}
+local MODES = {{id = "sessions", label = "Session"}, {id = "ide", label = "IDE"}, {id = "jobs", label = "Jobs"}, {id = "tools", label = "Tools"}, {id = "settings", label = "Settings"}}
 -- the layout's left tab each mode is, and back (settings, the old tab, shows Sessions)
-local TAB_OF = {sessions = "sessions", ide = "files", jobs = "jobs", tools = "tools"}
-local MODE_OF = {sessions = "sessions", files = "ide", jobs = "jobs", tools = "tools", settings = "sessions"}
+local TAB_OF = {sessions = "sessions", ide = "files", jobs = "jobs", tools = "tools", settings = "project_settings"}
+local MODE_OF = {sessions = "sessions", files = "ide", jobs = "jobs", tools = "tools", project_settings = "settings", settings = "sessions"}
 
 -- What a tab is called in the strip: its harness for an agent tab, else its kind.
 local function kind_label(t)
@@ -376,11 +376,18 @@ local function strip(p, st, compact)
 	}
 end
 
+local function mode(p, m)
+	if m == "sessions" and p.workspace then
+		return p.back and deck.act("focus_session", {session = p.back}) or deck.act("show_no_session", {})
+	end
+	return ui.intent("mode", {mode = m, left_tab = p.left_tab})
+end
+
 local function address(p, st, cur)
 	local sessions = cur == "sessions"
 	local monogram = p.project:match("^%a%a?")
 	local name = p.dock or p.project
-	local title = ({ide = "Editor", jobs = "Automation", tools = "Tools"})[cur] or p.title
+	local title = ({ide = "Editor", jobs = "Jobs", tools = "Tools", settings = "Settings"})[cur] or p.title
 	return ui.row{key = "address", h = 44, pad = {0, 10, 0, 16}, gap = 8, bg = p.dock and "dock_bg" or "rail", align = "center",
 		p.clearance and ui.spacer{key = "lights", w = 72} or false,
 		p.chat and ui.icon{key = "chat", name = "chat", fg = "hi"} or
@@ -391,12 +398,13 @@ local function address(p, st, cur)
 			on_press = deck.act("set_focus", {widget = "picker"})},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
 		ui.text{key = "session_title", title, weight = "semibold", w = "grow", clip = true},
-		(sessions or cur == "ide") and not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", h = 24, max_w = 150, clip = true, bg = "pop", tone = "muted",
-			on_press = ui.intent("checkouts"), ui.tooltip{key = "tip", "Worktrees"}} or false,
+		ui.text{key = "machine", p.machine, max_w = 110, tone = "muted", clip = true},
+		not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", h = 24, max_w = 130, clip = true, bg = "pop", tone = "muted",
+			on_press = not p.web and ui.intent("checkouts") or nil, disabled = p.web, ui.tooltip{key = "tip", p.web and "Worktrees · at your Mac" or "Worktrees"}} or false,
 		sessions and p.session ~= 0 and ui.button{key = "pane_actions", icon = "more", h = 28, pad = {0, 5},
 			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes"), ui.tooltip{key = "tip", "Split or zoom pane"}} or false,
-		not sessions and ui.button{key = "back", label = "←  " .. (p.session == 0 and "Sessions" or name .. " · " .. p.title),
-			h = 29, max_w = 240, clip = true, border = "line", on_press = ui.intent("mode", {mode = "sessions"})} or false,
+		not sessions and ui.button{key = "back", label = "←  " .. (p.back and "Back to session" or p.workspace and "Bridge" or p.session == 0 and "Sessions" or p.title),
+			h = 29, max_w = 175, clip = true, border = "line", on_press = mode(p, "sessions")} or false,
 		ui.button{key = "inspector", icon = "sidebar_right", h = 29, pad = {0, 7}, fg = p.right and "hi" or "muted", bg = p.right and "pop" or nil,
 			on_press = deck.act("set_layout", {right_open = not p.right}), ui.tooltip{key = "tip", "Toggle Inspector"}},
 	}
@@ -433,16 +441,18 @@ local function view(p, st, compact)
 		ui.text{key = "lost", "Session holder disconnected", tone = "waiting", grow = 1},
 		ui.button{key = "recover", label = "Restart session holder", icon = "refresh", on_press = deck.act("holder_recover", {})}} or false
 	if p.home and cur == "sessions" then return ui.column{key = "work", holder} end
-	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck"}
+	local icons = {sessions = "file_shell", ide = "file_code", jobs = "clock", tools = "deck", settings = "sliders"}
 	for _, m in ipairs(MODES) do
 		local n = p.counts[m.id]
 		modes[#modes + 1] = ui.tab{key = "mode:" .. m.id, label = m.label .. (not compact and n and ("  " .. n) or ""),
-			icon = not compact and icons[m.id] or nil, active = cur == m.id, h = compact and 26 or 29, pad = {0, 9},
+			icon = not compact and icons[m.id] or nil, active = cur == m.id, h = compact and 31 or 29, pad = {0, compact and 5 or 8},
 			fg = cur == m.id and "hi" or "muted", bg = cur == m.id and "sel" or nil,
-			on_press = ui.intent("mode", {mode = m.id, left_tab = p.left_tab})}
+			on_press = mode(p, m.id)}
 	end
 	return ui.column{key = "work", bg = "rail",
-		not compact and address(p, st, cur) or false, holder,
+		not compact and address(p, st, cur) or ui.row{key = "context", pad = {4, 9}, gap = 6,
+			ui.text{key = "project", p.project, w = "grow", weight = "medium", clip = true},
+			ui.text{key = "location", p.checkout or p.machine, tone = "muted", max_w = 144, clip = true}}, holder,
 		st.panes and cur == "sessions" and p.session ~= 0 and ui.menu{key = "pane_menu", w = 196, on_toggle = ui.intent("dismiss"),
 			ui.menu_item{key = "split_right", label = "Split right", desc = "⌘D", on_press = ui.intent("tab_do", {op = "split_right"})},
 			ui.menu_item{key = "split_down", label = "Split down", desc = "⇧⌘D", on_press = ui.intent("tab_do", {op = "split_down"})},
@@ -452,7 +462,7 @@ local function view(p, st, compact)
 		p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, pad = {4, 12}, role = "alert",
 			ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
 			ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false,
-		ui.tabs{key = "modes", label = "Work modes", pad = compact and 4 or {4, 12, 7, 12}, gap = 4, bg = "rail", table.unpack(modes)},
+		ui.tabs{key = "modes", label = "Project tabs", pad = compact and 3 or {4, 12, 7, 12}, gap = compact and 1 or 4, bg = "rail", table.unpack(modes)},
 		ui.separator{key = "mode_line"},
 		cur == "sessions" and strip(p, st, compact) or false,
 		p.can_app and app_form(p, st, compact) or false,
@@ -494,15 +504,19 @@ return ui.component{
 		end
 		local ws, project = v.workspaces or {}, "Deckhand"
 		local target = st.session_project or ws.selected
+		local machine, host = st.machine or 0, "This Mac"
 		local dock, checkout, chat, project_id = nil, nil, false, 0
 		for _, x in ipairs(ws.items or {}) do
 			if x.id == target then
+				machine = x.machine or machine
+				checkout = (x.branch or "") ~= "" and x.branch or nil
 				chat = x.group == "chats"
 				project = chat and "Chats" or (x.name or "") ~= "" and x.name or x.label or project
 				if not chat and not x.missing then project_id = x.id end
 				break
 			end
 		end
+		for _, m in ipairs(ws.machines or {}) do if m.no == machine then host = m.name end end
 		for _, d in ipairs(ws.docks or {}) do if d.project == project_id and (d.project or 0) ~= 0 then dock = d.name end end
 		for _, w in ipairs(fv.worktrees or {}) do
 			if w.current then checkout = (w.branch or "") ~= "" and w.branch or "Detached HEAD" end
@@ -513,7 +527,7 @@ return ui.component{
 			request = window.request or {}, tips = window.status_tips or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
-			project = project, chat = chat, right = st.right_open ~= false,
+			project = st.workspace or project, workspace = st.workspace, back = st.back_session, machine = host, chat = chat, right = st.right_open ~= false,
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
 			-- Web and edited copies can't read private declaration replies. Offer the command form there.
 			command_only = v.window == nil or (v.client or {}).platform == "web",
@@ -521,8 +535,8 @@ return ui.component{
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
 			changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
 			project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
-			checkout = checkout or (fv.checkout_names or {})[1] or (#(fv.worktrees or {}) > 0 and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
-			counts = {sessions = st.session_count, jobs = tv.job_count, tools = #(((v.tools or {}).catalog or {}).items or {})},
+			checkout = checkout or fv.branch or (#(fv.worktrees or {}) > 0 and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
+			counts = {sessions = tv.project_sessions, jobs = tv.project_jobs, tools = tv.project_tools},
 			pane_ids = pane_ids, left_tab = st.left_tab or fv.left_tab or "sessions"}
 	end,
 	render = function(p, st, ctx) return view(p, st, false) end,

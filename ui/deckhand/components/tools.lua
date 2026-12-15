@@ -547,7 +547,7 @@ end
 return ui.component{
 	id = "deckhand.tools",
 	state = {schema = 1, defaults = {scope = "project", query = "", kind = "all", harness = "", trace = "", compare = false, all = false,
-		show = "Available", filter = "All", workspace_query = "", tracked = ""}, persist = {"scope", "kind"}, retain = {"query", "selected", "editing", "show", "new", "crew", "overview", "workspace"}},
+		show = "Available", filter = "All", workspace_query = "", tracked = ""}, persist = {"scope", "kind"}, retain = {"query", "harness", "filter", "all", "trace", "selected", "editing", "show", "new", "crew", "overview", "workspace"}},
 	select = function(v)
 		local t, s = v.tools or {}, v.settings or {}
 		local c, exts, defs, review, items, seen = t.catalog or {}, {}, {}, {}, {}, {}

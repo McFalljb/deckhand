@@ -149,11 +149,13 @@ local function body(p, st, ctx)
 	local harness = plan and plan.harness or "pi"
 	local name = HARNESS_NAMES[harness] or harness
 	local layers = {shared = p.shared}
+	for _, file in ipairs(p.project_files) do layers[file.name] = file end
 	local native = {}
 	for _, l in ipairs(plan and plan.layers or {}) do
 		if l.kind == "native_unmanaged" then native[#native + 1] = l
 		elseif l.kind ~= "shared" then layers[l.kind] = l end
 	end
+	layers.project = layers["AGENTS.md"] or layers.project
 	if st.editing and not (st.pending and p.finished and p.finished.seq == st.pending.seq and p.finished.doc == st.pending.doc) then
 		return editor(p, st, layers[st.editing.key], ctx.profile == "compact")
 	end
@@ -186,7 +188,8 @@ local function body(p, st, ctx)
 		ui.text{key = "shared-label", "SHARED BY PI, CLAUDE CODE, CODEX, ANTIGRAVITY AND COPILOT", tone = "muted", pad = {14, 0, 0, 0}, weight = "medium"},
 		file_card("shared", "Shared AGENTS.md", p.shared, p.local_user, "Global", p.seq),
 		p.project and ui.text{key = "project-label", (p.project.label or "Project"):upper(), tone = "muted", pad = {14, 0, 0, 0}, weight = "medium"},
-		p.project and file_card("project", "Project instructions", layers.project or {}, p.local_user, p.project.label or "Project", p.seq),
+		p.project and file_card("project", "Project instructions · AGENTS.md", layers.project or {}, p.local_user, p.project.label or "Project", p.seq),
+		p.project and layers["CLAUDE.md"] and file_card("CLAUDE.md", "Claude Code · CLAUDE.md", layers["CLAUDE.md"], p.local_user, p.project.label or "Project", p.seq),
 		ui.row{key = "additions", align = "center", gap = 6, wrap = true,
 			ui.text{key = "title", "HARNESS ADDITIONS", tone = "muted", w = "grow", wrap = true},
 			ui.row{key = "pills", gap = 2, pad = 2, wrap = true, bg = "bg_field", radius = "radius.md", table.unpack(pills)}},
@@ -227,7 +230,7 @@ return ui.component{
 		local seq = reply.seq or 0
 		if reply.command == "instructions_finish" and reply.ok then finished = {seq = seq, doc = (reply.data or {}).doc_id} end
 		if reply.command ~= "instruction_plan" and reply.command ~= "doc_open" and reply.command ~= "instructions_adopt" and reply.command ~= "open_file" and reply.command ~= "instructions_finish" and reply.command ~= "create_file" then reply = {} end
-		return {shared = ins.shared or {}, plans = ins.plans or {}, unsupported = ins.unsupported or {},
+		return {shared = ins.shared or {}, project_files = local_user and ins.project_files or {}, plans = ins.plans or {}, unsupported = ins.unsupported or {},
 			origin = origin, seq = seq, finished = finished, docs = (v.docs or {}).open or {},
 			project = type(t.project) == "table" and t.project or nil, local_user = local_user, reply = reply}
 	end,

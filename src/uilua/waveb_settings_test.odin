@@ -65,10 +65,13 @@ setup_harness_checklist :: proc(t: ^testing.T) {
 			if !testing.expect(t, waveb_find(tr, "expand:pi") != 0, "Setup has a harness checklist") do return
 			testing.expect_value(t, waveb_find(tr, "copy:pi"), 0)
 			waveb_fire(t, &h, p, "choose_main", "press", "", `"action":"setup_pick_main"`)
+			testing.expect_value(t, waveb_find(tr, "steps/chats"), 0)
+			waveb_fire(t, &h, p, "options")
 			waveb_fire(t, &h, p, "steps/chats")
 			waveb_fire(t, &h, p, "choose_chats", "press", "", `"action":"setup_pick_chats"`)
 			waveb_fire(t, &h, p, "chats_path", "change", `{"value":"~/Chats"}`)
 			waveb_fire(t, &h, p, "steps/accounts")
+			waveb_fire(t, &h, p, "more:claude:Work")
 			waveb_fire(t, &h, p, "actions/default", "press", "", `"action":"set_claude_account_default"`, `"account":"Work"`)
 			waveb_fire(t, &h, p, "add:agy", "press", "", `"action":"agy_account_add"`)
 			waveb_fire(t, &h, p, "steps/layout")

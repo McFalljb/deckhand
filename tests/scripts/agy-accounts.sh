@@ -5,7 +5,7 @@
 # sign-in: a file account, since the default account holds the keychain; ~/.gemini-work with a fake file sign-in, mode 000: stat only;
 # ~/.config/gemini-lab), and one outside HOME added in Settings › Harnesses › Antigravity:
 # one renamed, one removed, the default chosen and Scan again. Separately, a draft on the setup
-# sheet must leave the saved accounts unchanged before Finish and after Skip.
+# sheet must leave the saved accounts unchanged before Save and after Cancel.
 # Writes build/agy-accounts/ and build/shots/agy-accounts/. Needs ./build.sh.
 # Usage: tests/scripts/agy-accounts.sh
 set -eu

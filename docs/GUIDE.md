@@ -191,7 +191,8 @@ Coming from pi-desk: see [From pi-desk to Deckhand](#from-pi-desk-to-deckhand).
 ### The first run
 
 The first time Deckhand starts without a main folder, a **Set up Deckhand** dialog opens over the
-window. It shows:
+window. Start with the **Main folder**, then **Finish**. **More options** reveals Chats,
+Accounts and Layout. These steps and the agent checks are optional.
 
 - **Agents on this Mac**: pi, Claude Code, Codex, Antigravity and Copilot, each **Installed** or
   **Not installed**. Deckhand finds them by looking where the binary links to; it never runs one
@@ -211,7 +212,8 @@ window. It shows:
 - **Chats**: choose a separate folder (**Choose…**: Choose the chats folder…) or leave it blank
   for `chats/` inside the main folder.
 - **Accounts**: add a Claude Code, Codex or Antigravity folder, rename an account, choose a
-  default or remove it from Deckhand. These account changes apply immediately, even if you
+  default or remove it from Deckhand using the account’s **…** menu. **Cancel** discards
+  an unsaved name. Saved account changes apply immediately, even if you
   later skip the folder choices. Adding a folder does not sign in.
 - **Layout**: check the proposed folders before finishing. Use the tabs to revisit a step.
   Desktop browsers show a read-only Setup preview in Settings. Choose folders and manage

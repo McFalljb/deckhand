@@ -139,23 +139,31 @@ assert_no_node account:agy:lab
 clicknode footer/done
 eventually
 assert_state focus.kind terminal
-# Separate gap: Setup must let us stage account edits without writing them before
-# Finish. The Settings writes above are immediate and cannot prove this invariant.
+# Unlike folder choices, account changes are immediate. An unsaved rename
+# must stay local to its field and Cancel must leave the saved name alone.
 menu setup
 eventually
 assert_state focus.id setup
-clicknode expand:agy
+clicknode buttons/options
+eventually
+clicknode steps/accounts
 eventually
 assert_node account:agy:work/head/title/name Research
+clicknode more:agy:work
+eventually
+clicknode rename:agy:work
+eventually
 clicknode input:account:agy:work
 key a cmd
 type Staged
-clicknode rename:agy:work
 eventually
-assert_node account:agy:work/head/title/name Staged
+assert_node input:account:agy:work Staged
 assert_state antigravity_accounts.# 4
 assert_state antigravity_accounts.2.label Research
 shot agy-accounts/setup-filled-dark
+clicknode actions/cancel
+eventually
+assert_node account:agy:work/head/title/name Research
 clicknode deckhand.setup/buttons/skip
 eventually
 assert_state focus.kind terminal

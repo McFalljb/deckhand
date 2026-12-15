@@ -1,5 +1,6 @@
 -- Local setup. Folder choices are drafts until Finish; account changes use the
 -- same explicit actions as Settings. Nothing in the checklist runs an agent.
+local k = ui.kit
 local picks, opened
 local function folder(p, st, key)
 	local pick = p.picks[key]
@@ -44,13 +45,13 @@ local function item(a, busy)
 	return ui.column{key = "item:" .. a.id, gap = 4, pad = {4, 8, 8, 8},
 		not head and ui.text{key = "name", a.name, weight = "medium", wrap = true} or false,
 		ui.text{key = "detail", detail, tone = (a.state == "ok" or a.state == "built_in") and "done" or "secondary", wrap = true},
-		(a.note or a.why) and ui.text{key = "why", a.note or a.why, tone = "muted", wrap = true} or false,
-		a.offer and ui.button{key = "install", label = a.offer, fg = "hi", bg = "pop", border = "line", disabled = busy,
+		(a.note or a.why) and ui.text{key = "why", a.note or a.why, tone = "secondary", wrap = true} or false,
+		a.offer and k.button{key = "install", label = a.offer, fg = "accent", border = "border", disabled = busy,
 			on_press = deck.act("install_agy", {})} or false,
-		command and ui.column{key = "preview", gap = 5, pad = 8, bg = "bg_field", radius = "radius.md",
-			ui.row{key = "actions", gap = 6, align = "center",
+		command and ui.column{key = "preview", gap = 4, pad = 8, bg = "bg_field", radius = "radius.md",
+			ui.row{key = "actions", gap = 8, align = "center",
 				ui.text{key = "label", a.action == "install" and "Install command" or "Update command", weight = "medium", w = "grow"},
-				ui.button{key = "copy:" .. a.id, label = "Copy", h = 26, bg = "pop", border = "line", disabled = busy,
+				k.button{key = "copy:" .. a.id, label = "Copy", border = "border", disabled = busy,
 					on_press = {kind = "native", action = "setup_copy", args = {item = a.id, preview = a.command}}}},
 			ui.text{key = "command:" .. a.id, a.command, wrap = true}} or false,
 	}
@@ -73,7 +74,7 @@ local function checklist(p, st, busy)
 			local recommended = false
 			for _, a in ipairs(p.agents) do if a.harness == h.id and a.kind ~= "harness" then
 				if a.kind == "third_party" and not recommended then
-					children[#children + 1] = ui.text{key = "recommended", "Recommended", pad = {5, 8}, tone = "muted", weight = "semibold"}
+					children[#children + 1] = ui.text{key = "recommended", "Recommended", pad = {4, 8}, tone = "secondary", weight = "semibold"}
 					recommended = true
 				end
 				children[#children + 1] = ui.separator{key = "line:" .. a.id}
@@ -82,43 +83,53 @@ local function checklist(p, st, busy)
 		end
 		local status = STATUS[h.state] or h.version or "Installed"
 		rows[#rows + 1] = ui.column{key = "harness:" .. h.id, bg = open and "bg_panel" or nil, radius = "radius.md",
-			ui.row{key = "header", gap = 6, h = 34, align = "center", pad = {0, 6},
-				ui.icon{key = "icon", name = "harness_" .. h.id, fg = h.state == "ok" and "hi" or "muted"},
-				ui.button{key = "expand:" .. h.id, label = h.name, icon = open and "chevron_down" or "chevron_right", weight = "medium", w = "grow",
+			ui.row{key = "header", gap = 8, min_h = 32, align = "center", pad = {0, 8},
+				ui.icon{key = "icon", name = "harness_" .. h.id, fg = h.state == "ok" and "accent" or "text_secondary"},
+				k.button{key = "expand:" .. h.id, label = h.name, icon = open and "chevron_down" or "chevron_right", weight = "medium", w = "grow",
 					on_press = ui.intent("expand", {id = h.id})},
 				ui.badge{key = "state", status, tone = h.state == "ok" and "done" or h.state == "missing" and "muted" or "waiting"}},
 			table.unpack(children)}
 	end end
-	if #rows == 0 then rows[1] = ui.text{key = "none", "Looking for your agents…", tone = "muted"} end
+	if #rows == 0 then rows[1] = k.feedback{key = "none", kind = "loading", label = "Looking for installed agents…"} end
 	return rows
 end
 
+local function account_command(harness, account, verb, label)
+	local kind = harness == "agy" and "antigravity" or "claude"
+	local cmd = verb == "default" and "set_" .. kind .. "_account_default" or verb .. "_" .. kind .. "_account"
+	return deck.act(cmd, {account = account, harness = harness ~= "agy" and harness or nil, label = label})
+end
+
 local function accounts(p, st)
-	local rows = {ui.text{key = "help", p.web and "Manage accounts at your Mac · " .. p.host or "Account changes apply immediately. Adding a folder never signs you in.", tone = "muted", wrap = true}}
+	local rows = {ui.text{key = "help", p.web and "Manage accounts at your Mac · " .. p.host or "Account changes apply immediately. Adding a folder never signs you in.", tone = "secondary", wrap = true}}
 	for _, h in ipairs({{"claude", "Claude Code"}, {"codex", "Codex"}, {"agy", "Antigravity"}}) do
-		local harness, agy = h[1], h[1] == "agy"
-		rows[#rows + 1] = ui.row{key = harness, align = "center",
-			ui.text{key = "name", h[2], weight = "semibold", w = "grow"},
-			not p.web and ui.button{key = "add:" .. harness, label = "Add folder…", icon = "folder_open", fg = "hi",
-				on_press = {kind = "native", action = harness .. "_account_add"}} or false}
-		for _, a in ipairs(p.settings[harness .. "_accounts"] or {}) do
+		local harness = h[1]
+		local list = p.settings[harness .. "_accounts"] or {}
+		rows[#rows + 1] = k.section{key = harness, label = h[2], count = #list,
+			action = not p.web and k.button{key = "add:" .. harness, label = "Add folder…", icon = "folder_open",
+				on_press = {kind = "native", action = harness .. "_account_add"}} or nil}
+		for _, a in ipairs(list) do
 			local id = harness .. ":" .. a.id
-			local function command(verb, label)
-				local kind = agy and "antigravity" or "claude"
-				local cmd = verb == "default" and "set_" .. kind .. "_account_default" or verb .. "_" .. kind .. "_account"
-				return deck.act(cmd, {account = a.id, harness = not agy and harness or nil, label = label})
-			end
-			rows[#rows + 1] = p.web and ui.text{key = "account:" .. id, a.name .. (a.is_default and " · Default" or ""), wrap = true} or
-				ui.column{key = "account:" .. id, gap = 4, pad = 8, bg = "rail", radius = "radius.md",
-				ui.row{key = "name", gap = 6, ui.field{key = "label", w = "grow", value = st.labels[id] or a.name, bg = "bg_field", on_change = ui.intent("label", {id = id})},
-					ui.button{key = "rename", label = "Rename", disabled = not st.labels[id], on_press = command("rename", st.labels[id] or a.name)}},
-				ui.row{key = "actions", gap = 6, wrap = true,
-					ui.button{key = "default", label = a.is_default and "Default" or "Make default", disabled = a.is_default, on_press = command("default")},
-					a.can_remove and ui.button{key = "remove", label = st.removing == id and "Confirm removal" or "Remove…",
-						on_press = st.removing == id and command("remove") or ui.intent("remove", {id = id})} or false}}
+			local menu = not p.web and ui.intent("menu", {id = id}) or nil
+			local cancel = ui.intent("menu")
+			rows[#rows + 1] = ui.column{key = "account:" .. id, gap = 8,
+				ui.row{key = "head", gap = 8, align = "center", on_context = menu,
+					ui.column{key = "title", w = "grow", gap = 4, ui.text{key = "name", a.name, weight = "medium", wrap = true},
+						a.method and ui.text{key = "method", a.method, tone = "secondary", wrap = true} or false},
+					a.is_default and k.status{key = "badge", state = "success", label = "Default"} or false,
+					menu and k.icon_button{key = "more:" .. id, label = "More actions for " .. a.name, icon = "more", on_press = menu} or false},
+				menu and st.menu == id and k.menu{key = "actions", label = "Actions for " .. a.name, on_toggle = cancel,
+					k.menu_item{key = "rename:" .. id, label = "Rename", on_press = ui.intent("edit", {harness = harness, account = a.id, name = a.name})},
+					k.menu_item{key = "default", label = "Make default", disabled = a.is_default, on_press = ui.intent("menu", {action = account_command(harness, a.id, "default")})},
+					a.can_remove and k.menu_item{key = "remove", label = "Remove…", intent = "danger", on_press = ui.intent("menu", {remove = id})} or false} or false,
+				menu and st.removing == id and a.can_remove and ui.column{key = "remove", gap = 8,
+					ui.text{key = "prompt", "Remove “" .. a.name .. "” from Deckhand? The folder stays in place.", wrap = true},
+					k.toolbar{key = "actions", label = "Remove account", justify = "end",
+						k.button{key = "cancel", label = "Cancel", on_press = cancel},
+						k.button{key = "remove", label = "Remove", intent = "danger", on_press = ui.intent("menu", {action = account_command(harness, a.id, "remove")})}}} or false}
 		end
 	end
-	return ui.scroll{key = "profiles", max_h = 340, gap = 10, table.unpack(rows)}
+	return ui.scroll{key = "profiles", max_min_h = 320, gap = 12, table.unpack(rows)}
 end
 
 local function view(p, st, compact)
@@ -126,13 +137,26 @@ local function view(p, st, compact)
 		return ui.column{key = "setup", pad = 12, gap = 8,
 			ui.text{key = "host", "Continue Setup at your Mac · " .. p.host, wrap = true}}
 	end
+	local edit = st.editing
+	if not p.web and edit and (not edit.seq or edit.seq >= p.seq or p.rename_error) then
+		local cancel = ui.intent("edit")
+		local save = ui.intent("save", {seq = p.seq})
+		local saving = edit.seq and edit.seq >= p.seq
+		return k.dialog{key = "rename", label = "Rename “" .. edit.name .. "”", replace_parent = true, on_toggle = cancel,
+			k.field{key = "input:account:" .. edit.harness .. ":" .. edit.account, label = "Account name", value = st.label,
+				error = edit.seq and p.rename_error or nil, on_change = ui.intent("label"), on_submit = not saving and save or nil},
+			footer = k.toolbar{key = "actions", label = "Rename account", justify = "end",
+				k.button{key = "cancel", label = "Cancel", on_press = cancel},
+				k.button{key = "save", label = saving and "Saving…" or "Save", loading = saving, intent = "primary", on_press = save}}}
+	end
 	local busy = p.run.status == "running"
 	-- Finish is one window-only command. Never substitute independent writes.
 	local blocked = p.web
 	local path, chats = folder(p, st, "main"), folder(p, st, "chats")
-	local page, tabs = st.page or "main", {}
+	local options_open = p.web or st.options
+	local page, tabs = options_open and st.page or "main", {}
 	for _, t in ipairs({{"main", "Main"}, {"chats", "Chats"}, {"accounts", "Accounts"}, {"layout", "Layout"}}) do
-		tabs[#tabs + 1] = ui.tab{key = t[1], label = t[2], active = page == t[1], h = 30, pad = {0, compact and 5 or 12},
+		tabs[#tabs + 1] = ui.tab{key = t[1], label = t[2], active = page == t[1], min_h = 32, pad = {4, compact and 4 or 12},
 			bg = page == t[1] and "sel" or nil, on_press = ui.intent("page", {page = t[1]})}
 	end
 	local finish = ui.intent("finish", {web = p.web, found = path, chats = chats, main_seq = p.picks.main.seq, chats_seq = p.picks.chats.seq})
@@ -145,62 +169,58 @@ local function view(p, st, compact)
 	local options = {}
 	for _, candidate in ipairs(p.folders) do
 		if candidate ~= path then
-			options[#options + 1] = ui.menu_item{key = "path:" .. #options, label = candidate, icon = "folder", h = 28, clip = true,
+			options[#options + 1] = k.menu_item{key = "path:" .. #options, label = candidate, icon = "folder", clip = true,
 				on_press = ui.intent("path", {key = "main", seq = p.picks.main.seq, value = candidate})}
 		end
 	end
-	return ui.column{key = "setup", w = compact and "grow" or 504, gap = 11, role = "region", label = "Set up Deckhand",
-		ui.text{key = "intro", "Choose where Deckhand keeps your work and check which agents are ready.", tone = "muted", wrap = true},
-		ui.tabs{key = "steps", label = "Setup steps", table.unpack(tabs)},
-		p.web and ui.text{key = "web", "Choose folders, add accounts and set defaults at your Mac · " .. p.host, wrap = true, tone = "muted"} or false,
+	return ui.column{key = "setup", w = compact and "grow" or 504, gap = 12, role = "region", label = "Set up Deckhand",
+		ui.text{key = "intro", p.web and "Review the agents available on the host." or "Choose a main folder for your work. You can change it later in Settings.", tone = "secondary", wrap = true},
+		options_open and ui.tabs{key = "steps", label = "Setup options", wrap = true, table.unpack(tabs)} or false,
+		p.web and ui.text{key = "web", "Choose folders, add accounts and set defaults at your Mac · " .. p.host, wrap = true, tone = "secondary"} or false,
 		page == "accounts" and accounts(p, st) or false,
-		page == "layout" and ui.column{key = "tree", pad = 12, gap = 9, bg = "rail", radius = "radius.md", table.unpack(layout)} or false,
-		page == "chats" and ui.column{key = "location", gap = 9, pad = 12, bg = "rail", radius = "radius.md",
+		page == "layout" and ui.column{key = "tree", pad = 12, gap = 8, bg = "bg_sidebar", radius = "radius.md", table.unpack(layout)} or false,
+		page == "chats" and ui.column{key = "location", gap = 8, pad = 12, bg = "bg_sidebar", radius = "radius.md",
 			ui.text{key = "title", "Chats folder", weight = "semibold"},
-			ui.text{key = "hint", "Leave blank to use chats/ in the main folder. Existing conversations stay where they are.", wrap = true, tone = "muted"},
+			ui.text{key = "hint", "Leave blank to use chats/ in the main folder. Existing conversations stay where they are.", wrap = true, tone = "secondary"},
 			ui.field{key = "chats_path", value = chats, placeholder = blocked and ("Chats folder on " .. p.host) or path .. "/chats", bg = "bg_field", h = 32, disabled = busy or blocked,
 				on_change = ui.intent("path", {key = "chats", seq = p.picks.chats.seq})},
 			ui.row{key = "actions", gap = 8,
-				ui.button{key = "choose_chats", label = "Choose…", icon = "folder_open", disabled = busy or p.web, on_press = not p.web and {kind = "native", action = "setup_pick_chats"} or nil},
-				ui.button{key = "reset", label = "Use main folder", disabled = busy or blocked, on_press = ui.intent("path", {key = "chats", seq = p.picks.chats.seq, value = ""})}}} or false,
-		page == "main" and ui.column{key = "", gap = 7, pad = 12, bg = "rail", border = "line", radius = "radius.md",
-			ui.row{key = "", gap = 6,
+				k.button{key = "choose_chats", label = "Choose…", icon = "folder_open", disabled = busy or p.web, on_press = not p.web and {kind = "native", action = "setup_pick_chats"} or nil},
+				k.button{key = "reset", label = "Use main folder", disabled = busy or blocked, on_press = ui.intent("path", {key = "chats", seq = p.picks.chats.seq, value = ""})}}} or false,
+		page == "main" and not p.web and k.card{key = "",
+			ui.row{key = "", gap = 8,
 				ui.text{key = "folder_title", "Main folder", weight = "semibold", w = "grow"},
-				ui.button{key = "choose_main", label = "Choose…", icon = "folder_open", h = 28, disabled = busy or p.web, on_press = not p.web and {kind = "native", action = "setup_pick_main"} or nil},
-				#options > 0 and ui.button{key = "pick", label = st.picking and "Cancel" or "Pick…", icon = "folder_open", h = 28, fg = "hi",
-					bg = "pop", radius = "radius.md", disabled = p.web, on_press = ui.intent("pick")} or false,
+				k.button{key = "choose_main", label = "Choose…", icon = "folder_open", disabled = busy or p.web, on_press = not p.web and {kind = "native", action = "setup_pick_main"} or nil},
+				#options > 0 and k.button{key = "pick", label = st.picking and "Cancel" or "Pick…", icon = "folder_open", fg = "accent",
+					radius = "radius.md", disabled = p.web, on_press = ui.intent("pick")} or false,
 			},
-			ui.text{key = "folder_hint", "Deckhand creates folders for sessions, jobs, memory, Atlas and chats here.", tone = "muted", wrap = true},
-			ui.field{key = "folder", value = path, placeholder = blocked and ("Main folder on " .. p.host) or "~/Notes", bg = "bg_field", w = "grow", h = 32, disabled = blocked or busy,
+			ui.text{key = "folder_hint", "Deckhand creates folders for sessions, jobs, memory, Atlas and chats here.", tone = "secondary", wrap = true},
+			ui.field{key = "folder", label = "Main folder", value = path, placeholder = "~/Notes", bg = "bg_field", border = p.error and "error" or "line_strong", w = "grow", min_h = 32, disabled = busy,
 				on_change = ui.intent("path", {key = "main", seq = p.picks.main.seq}), on_submit = not p.web and finish or nil},
-			st.picking and #options > 0 and ui.scroll{key = "choices", max_h = 112, ui.menu{key = "paths", table.unpack(options)}} or false,
+			st.picking and #options > 0 and ui.scroll{key = "choices", max_h = 112, k.menu{key = "paths", label = "Suggested folders", table.unpack(options)}} or false,
 			(path == p.suggested and p.home == "" and p.why ~= "") and ui.text{key = "found", "Found: " .. p.why, tone = "secondary", wrap = true} or false,
 		} or false,
-		page == "main" and ui.column{key = "checklist", gap = 6,
+		page == "main" and ui.column{key = "checklist", gap = 8,
 			ui.row{key = "heading", align = "center",
 				ui.text{key = "agents_title", p.web and "Agents on " .. p.host or "Agents on this Mac", weight = "semibold", w = "grow"},
-				not p.web and ui.button{key = "refresh", label = "Check again", h = 26, fg = "hi", disabled = busy, on_press = {kind = "native", action = "setup_refresh"}} or false},
-			not p.web and ui.text{key = "hint", "Expand an agent to review its checks. Copy commands to run in your terminal.", tone = "muted", wrap = true} or false,
+				not p.web and k.button{key = "refresh", label = "Check again", intent = "quiet", disabled = busy, on_press = {kind = "native", action = "setup_refresh"}} or false},
+			not p.web and ui.text{key = "hint", "Optional · Expand an agent to review its checks and setup commands.", tone = "secondary", wrap = true} or false,
 			p.run.status and ui.text{key = "run", p.run.item .. " · " .. p.run.status .. (p.run.exit and " · " .. p.run.exit or ""),
 				tone = p.run.status == "failed" and "error" or busy and "waiting" or "done", live = "polite", wrap = true} or false,
-			ui.scroll{key = "agents", max_h = compact and 196 or 244, pad = 6, bg = "rail", border = "line", radius = "radius.md", role = "list",
+			ui.scroll{key = "agents", max_h = compact and 196 or 244, pad = 8, bg = "bg_sidebar", border = "border", radius = "radius.md", role = "list",
 				table.unpack(checklist(p, st, busy))}} or false,
-		p.error and ui.text{key = "error", p.error, tone = "error", wrap = true} or false,
-		ui.row{key = "buttons", gap = 6,
-			not p.web and ui.button{key = "skip", label = "Skip", tone = "secondary", h = 29, disabled = busy, on_press = deck.act("setup_sheet", {open = false})} or false,
+		p.error and k.feedback{key = "error", kind = "error", label = "Couldn’t save your folders", detail = p.error} or false,
+		not p.web and k.toolbar{key = "buttons", label = "Setup actions", w = "grow",
+			k.button{key = "options", label = options_open and "Hide options" or "More options", icon = options_open and "chevron_down" or "chevron_right", intent = "quiet", on_press = ui.intent("options")},
 			ui.spacer{key = "gap", w = "grow"},
-			page ~= "layout" and ui.button{key = "next", label = "Next", on_press = ui.intent("page", {page = page == "main" and "chats" or page == "chats" and "accounts" or "layout"})} or false,
-			-- A click right after typing uses the field's latest draft, not a stale render.
-			ui.button{key = "finish", label = "Finish", disabled = not ready, h = 32, weight = "semibold", pad = {0, 15},
-				bg = ready and "hi" or "rail", fg = ready and "text_on_accent" or "muted", radius = "radius.md",
-				on_press = ready and finish or nil},
-		},
+			k.button{key = "skip", label = "Skip", intent = "quiet", disabled = busy, on_press = deck.act("setup_sheet", {open = false})},
+			k.button{key = "finish", label = "Finish", disabled = not ready, intent = "primary", on_press = ready and finish or nil}} or false,
 	}
 end
 
 return ui.component{
 	id = "deckhand.setup",
-	state = {schema = 2, defaults = {labels = {}}},
+	state = {schema = 2, retain = {"main", "chats", "main_seq", "chats_seq", "page", "options", "editing", "label"}},
 	select = function(v)
 		local web = (v.client or {}).platform ~= "macos"
 		local s = not web and (v.window or {}).setup or {}
@@ -213,7 +233,8 @@ return ui.component{
 			picks[r.data.field] = {path = r.data.path, seq = r.seq}
 		end
 		local status = v.status or {}
-		return {setup = s, settings = v.settings or {}, host = status.host_name or "Deckhand host",
+		return {setup = s, settings = v.settings or {}, host = status.host_name or "Deckhand host", seq = r.seq or 0,
+			rename_error = (r.command == "rename_claude_account" or r.command == "rename_antigravity_account") and not r.ok and r.error or nil,
 			picks = picks, error = (r.seq or 0) > opened and r.command == "setup_done" and not r.ok and r.error or nil,
 			folders = folders, agents = s.agents or {}, run = s.run or {}, home = s.home_dir or "", suggested = s.suggested or "", why = s.why or "", web = web}
 	end,
@@ -222,9 +243,18 @@ return ui.component{
 	intents = {
 		expand = function(st, a) st.expanded = st.expanded ~= a.id and a.id or nil end,
 		pick = function(st) st.picking = not st.picking end,
-		page = function(st, a) st.page, st.removing = a.page, nil end,
-		label = function(st, a) st.labels[a.id] = a.value or "" end,
-		remove = function(st, a) st.removing = a.id end,
+		options = function(st) st.options, st.page = not st.options, "main" end,
+		page = function(st, a) st.page, st.menu, st.removing, st.editing = a.page, nil, nil, nil end,
+		menu = function(st, a)
+			st.menu, st.removing, st.editing = a.id, a.remove, nil
+			if a.action then deck.actions.dispatch(a.action) end
+		end,
+		edit = function(st, a) st.editing, st.label, st.menu = a.name and a or nil, a.name, nil end,
+		label = function(st, a) st.label, st.editing.seq = a.value or "", nil end,
+		save = function(st, a)
+			st.editing.seq, st.label = a.seq, a.value or st.label
+			deck.actions.dispatch(account_command(st.editing.harness, st.editing.account, "rename", st.label))
+		end,
 		path = function(st, a) st[a.key], st[a.key .. "_seq"], st.picking = a.value or "", a.seq, false end,
 		finish = function(st, a)
 			local path = a.value or ((st.main_seq or 0) >= a.main_seq and st.main) or a.found

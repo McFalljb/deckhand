@@ -35,7 +35,7 @@ export const NATIVE_KIND_NAMES = ["none", "approval", "origin_label", "attention
 export type NativeKind = (typeof NATIVE_KIND_NAMES)[number];
 
 // Event_Kind: an index into UiNode.events.
-export const EVENT_NAMES = ["press", "change", "submit", "select", "toggle", "drop", "context"] as const;
+export const EVENT_NAMES = ["press", "change", "submit", "select", "toggle", "drop", "context", "double_click", "drag"] as const;
 export type EventKind = (typeof EVENT_NAMES)[number];
 
 // Node_Flag: bit i of UiNode.flags is FLAG_NAMES[i].
@@ -273,7 +273,7 @@ export function emptyFields(kind: NodeKind = "none"): NodeFields {
     focus: { on: false, order: 0, nav: 0 },
     text: "",
     icon: "",
-    events: [0, 0, 0, 0, 0, 0, 0],
+    events: EVENT_NAMES.map(() => 0),
     surface: { kind: "none", view: "0x0", vk: 0 },
     native: "none",
     flags: 0,

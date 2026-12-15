@@ -186,6 +186,11 @@ export class FakeElement extends FakeNode {
   onpointercancel: unknown = null;
   onpointerleave: unknown = null;
   ondblclick: unknown = null;
+  ondragstart: unknown = null;
+  ondragend: unknown = null;
+  ondragover: unknown = null;
+  ondragleave: unknown = null;
+  ondrop: unknown = null;
   onmousedown: unknown = null;
   onkeydown: unknown = null;
   oninput: unknown = null;

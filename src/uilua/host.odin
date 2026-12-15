@@ -1028,7 +1028,7 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 	ek: uiir.Event_Kind
 	found := false
 	for name, k in uiir.EVENT_NAMES do if name == event {ek, found = k, true}
-	if !found || n.events[ek] == 0 do return false, "the node has no such event"
+	if !found || ek == .Drag || n.events[ek] == 0 do return false, "the node has no such event"
 	a := t.actions[n.events[ek]]
 	id, args := uiir.str_get(t, a.id), uiir.str_get(t, a.args_json)
 	if gen != 0 && gen != t.generation {
@@ -1043,10 +1043,43 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 		}
 	}
 	if (ek == .Change || ek == .Submit) && args_json != "" && args_json != "{}" do args = merge_args(args, args_json)
-	// The native window alone supplies a drag payload, never a client's ui.event args.
-	if ek == .Drop && local_drop != "" {
+	// Only the native window can supply a payload. A browser may name a source
+	// in this exact generation; both presets come from the committed tree.
+	drop := local_drop
+	if ek == .Drop && drop == "" {
+		preset, _ := jg.parse_string(args, .JSON, true, context.temp_allocator)
+		target, _ := preset.(json.Object)
+		v, _ := jg.parse_string(args_json, .JSON, true, context.temp_allocator)
+		o, _ := v.(json.Object)
+		accept := target["accept_drag"].(json.Boolean) or_else false
+		if accept || "source" in o {
+			if !accept || gen != t.generation || len(o) != 3 do return false, "not a current drag"
+			source := string(o["source"].(json.String) or_else "")
+			zone := string(o["zone"].(json.String) or_else "")
+			alt, flag := o["alt"].(json.Boolean)
+			if !flag || !slice.contains([]string{"center", "left", "right", "top", "bottom"}, zone) do return false, "invalid drop coordinates"
+			from, parsed := strconv.parse_u64_of_base(strings.trim_prefix(source, "0x"), 16)
+			si := node_index(t, uiir.Node_Id(from))
+			if !parsed || si == 0 || si == idx do return false, "no drag source"
+			src := &t.nodes[si]
+			ref := src.events[.Drag]
+			if (src.kind != .Tree_Item && src.kind != .Tab) || ref == 0 || t.actions[ref].kind != lua.UI_ACTION_INTENT ||
+			   t.providers[src.provider].trust != .Bundled {
+				return false, "not a bundled drag source"
+			}
+			for i in ([2]u32{si, idx}) {
+				for j := i; j != 0; j = t.nodes[j].parent {
+					if t.nodes[j].flags & {.Hidden, .Disabled, .Mirror} != {} do return false, "inactive drag node"
+				}
+			}
+			payload := uiir.str_get(t, t.actions[ref].args_json)
+			if payload == "" do return false, "empty drag preset"
+			drop = fmt.tprintf(`{{"payload":%s,"zone":"%s","alt":%v}}`, payload, zone, bool(alt))
+		}
+	}
+	if ek == .Drop && drop != "" {
 		if gen != t.generation || a.kind != lua.UI_ACTION_INTENT || t.providers[n.provider].trust != .Bundled do return false, "not a current bundled drop target"
-		args = merge_args(args, local_drop)
+		args = merge_args(args, drop)
 	}
 	if a.kind != lua.UI_ACTION_INTENT {
 		b := strings.builder_make(context.temp_allocator)

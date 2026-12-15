@@ -35,6 +35,7 @@ package main
 // Nothing in the live app calls this yet (W05/W06 connect it).
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:reflect"
 import "core:strconv"
@@ -44,6 +45,7 @@ import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
+import jg "jsonguard"
 import "uiir"
 
 UIT_ROW_H :: 30 // a control's least height (--uit-row)
@@ -370,9 +372,15 @@ UI_Tree_State :: struct {
 	fades:       map[uiir.Node_Id]Fade, // hover transitions
 	hover:       uiir.Node_Id,
 	active:      uiir.Node_Id, // pressed, until released
-	row_args:    string, // owned: a bundled tree row's drop preset, captured at the press
+	last_click:  uiir.Node_Id, // double-click must land on the same control
+	paste_taken: bool, // the tree handled ⌘V; consume Sokol's following paste
+	row_args:    string, // owned source preset; never borrow across tree swaps
+	row_gen:     u64,
 	row_start:   [2]f32,
+	row_point:   [2]f32,
 	row_drag:    bool, // passed the click threshold
+	row_target:  u32, // accepted target in row_gen, 0 outside
+	row_rect:    [4]f32,
 	focused:     uiir.Node_Id,
 	focus_view:  u64, // focus went to this view's surface (focus_restore's last fallback)
 	pane:        u64, // the focused pane (focus_restore)
@@ -484,6 +492,8 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 	}
 	for _, r in s.splits do if r < 0.1 || r > 0.9 do return fmt.tprintf("split ratio %v out of [0.1, 0.9]", r)
 	if s.tree == nil do return ""
+	if s.row_drag && (s.row_args == "" || s.active == 0 || s.row_gen != s.tree.generation) do return "drag without a current source"
+	if s.row_target != 0 && (!s.row_drag || int(s.row_target) >= len(s.tree.nodes)) do return "stale drag target"
 	live := make(map[uiir.Node_Id]bool, len(s.tree.nodes), context.temp_allocator)
 	for n, i in s.tree.nodes do if i > 0 do live[n.id] = true
 	for id in s.fields do if id not_in live do return fmt.tprintf("field %x kept for a node not in the tree", u64(id))
@@ -528,6 +538,7 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	for k in s.split_sent do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.split_sent, k)
 	if s.hover not_in live do s.hover = 0
+	if s.row_drag && s.row_gen != t.generation do ui_tree_cancel_row(s)
 	if s.active not_in live {
 		s.active = 0
 		ui_tree_cancel_row(s)
@@ -759,6 +770,7 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	}
 	w.budget = budget
 	if len(hoist) > 0 do uit_strip(&w, hoist[:])
+	if state.row_drag && w.popups && state.popup == 0 && uit_room_for(&w, 3) do uit_drag_feedback(&w)
 	if state.dropped > 0 do append(&reg.diags, fmt.aprintf("ui tree: %d node(s) past %d Clay elements left out", state.dropped, budget, allocator = reg.diags.allocator))
 	// where the focused node is now (its chain, for focus_restore when it goes)
 	if state.focused != 0 {
@@ -2214,7 +2226,7 @@ uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := ""
 		// provider's .Core included) goes as a ui.event, run as that provider
 		route            = kind == .Core && p.trust == .Bundled ? .Command : .Event,
 	}
-	if ev == .Context || ev == .Press {
+	if ev == .Context || ev == .Press || ev == .Double_Click {
 		if box, ok := uit_box(ui_tree_elem(s, n.id)); ok do s.trigger, s.anchor = n.id, box
 	}
 	if s.on_event != nil do s.on_event(e, s.user)
@@ -2289,6 +2301,9 @@ uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item, mod
 	return uit_dispatch(s, it.index, ev)
 }
 
+@(private = "file")
+uit_contains :: proc(r: [4]f32, x, y: f32) -> bool {return x >= r.x && y >= r.y && x < r.x + r.z && y < r.y + r.w}
+
 // Local drags only connect visible, bundled intents. A tree item's box includes
 // its whole subtree; only its own label row can receive or start a drop.
 ui_tree_drop_target :: proc(s: ^UI_Tree_State, x, y: f32, finder := false) -> u32 {
@@ -2305,7 +2320,7 @@ ui_tree_drop_target :: proc(s: ^UI_Tree_State, x, y: f32, finder := false) -> u3
 			slot, ok := &s.items[p.id]
 			if !ok || !slot.hit || slot.owner != it.owner do return 0
 			r, shown := uit_box(slot.elem)
-			if !shown || x < r.x || y < r.y || x >= r.x + r.z || y >= r.y + r.w do return 0
+			if !shown || !uit_contains(r, x, y) do return 0
 			it, n = slot, p
 			break
 		}
@@ -2315,15 +2330,97 @@ ui_tree_drop_target :: proc(s: ^UI_Tree_State, x, y: f32, finder := false) -> u3
 	if ref == 0 || !uit_trusted(s.tree, n) || s.tree.actions[ref].kind != u8(UI_Tree_Action_Kind.Intent) do return 0
 	if n.kind == .Tree_Item {
 		r, ok := uit_box(uit_elem(s, it.index, .Label))
-		if !ok || x < r.x || y < r.y || x >= r.x + r.z || y >= r.y + r.w do return 0
+		if !ok || !uit_contains(r, x, y) do return 0
 	}
 	return it.index
+}
+
+// A pane can wrap a surface that has a separate Finder handler. Walk only
+// bundled ancestors of the hit, never through another layer or a tree row.
+@(private = "file")
+uit_drag_target :: proc(s: ^UI_Tree_State, it: ^UI_Tree_Item, x, y: f32) -> u32 {
+	if it == nil || it.owner != 0 || s.top_modal != 0 || s.popup != 0 do return 0
+	t := s.tree
+	for i := it.index; i != 0; i = t.nodes[i].parent {
+		n := &t.nodes[i]
+		if !uit_trusted(t, n) || n.flags & {.Disabled, .Mirror} != {} do return 0
+		if n.kind == .Tree_Item && i != it.index do return 0
+		ref := n.events[.Drop]
+		if ref == 0 || t.actions[ref].kind != u8(UI_Tree_Action_Kind.Intent) do continue
+		item := s.items[n.id]
+		if !item.hit || item.owner != it.owner || item.role != .Node do continue
+		elem := n.kind == .Tree_Item ? uit_elem(s, i, .Label) : item.elem
+		r, shown := uit_box(elem)
+		if !shown || !uit_contains(r, x, y) do continue
+		v, _ := jg.parse_string(uiir.str_get(t, t.actions[ref].args_json), .JSON, true, context.temp_allocator)
+		o, _ := v.(json.Object)
+		if o["accept_drag"].(json.Boolean) or_else false do return i
+	}
+	return 0
+}
+
+// v0.25 pane geometry: nearest relative edge of the outer quarter, capped
+// at 40…120 pt and a third of the extent. Preview the half a split would take.
+@(private = "file")
+uit_drag_zone :: proc(r: [4]f32, x, y: f32) -> (zone: string, preview: [4]f32) {
+	bw := min(clamp(r.z / 4, px(40), px(120)), r.z / 3)
+	bh := min(clamp(r.w / 4, px(40), px(120)), r.w / 3)
+	d := [4]f32{(x-r.x)/bw, (r.x+r.z-x)/bw, (y-r.y)/bh, (r.y+r.w-y)/bh}
+	best, edge := f32(1), -1
+	for v, i in d do if v < best do best, edge = v, i
+	switch edge {
+	case 0: return "left", {r.x, r.y, r.z/2, r.w}
+	case 1: return "right", {r.x+r.z/2, r.y, r.z/2, r.w}
+	case 2: return "top", {r.x, r.y, r.z, r.w/2}
+	case 3: return "bottom", {r.x, r.y+r.w/2, r.z, r.w/2}
+	}
+	return "center", r
+}
+
+@(private = "file")
+uit_drag_feedback :: proc(w: ^Walker) {
+	s := w.s
+	src, ok := s.items[s.active]
+	if !ok || !src.hit do return
+	pal := w.host
+	if s.row_target != 0 {
+		r := s.row_rect
+		if clay.UI()({
+			layout = {sizing = {clay.SizingFixed(r.z), clay.SizingFixed(r.w)}},
+			backgroundColor = cc(with_alpha(pal.accent, 0.18)),
+			border = {color = cc(pal.accent), width = clay.BorderOutside(pu(2))},
+			cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+			floating = {attachTo = .Root, offset = {r.x, r.y}, zIndex = i16(Layer.Chrome_Over), pointerCaptureMode = .Passthrough},
+		}) {}
+	}
+	label := uit_label(w, &s.tree.nodes[src.index])
+	width := min(px(240), text_w(label, FONT_UI_SMALL) + px(2*SP_2) + 1)
+	x := max(w.win.x, min(s.row_point.x + px(12), w.win.x + w.win.z - width))
+	y := max(w.win.y, min(s.row_point.y + px(12), w.win.y + w.win.w - px(32)))
+	if clay.UI()({
+		layout = {sizing = {clay.SizingFixed(width), clay.SizingFit()}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
+		backgroundColor = cc(pal.pop),
+		border = {color = cc(pal.accent), width = clay.BorderOutside(pu(1))},
+		cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+		clip = {horizontal = true, vertical = true},
+		floating = {attachTo = .Root, offset = {x, y}, zIndex = i16(Layer.Chrome_Over)+1, pointerCaptureMode = .Passthrough},
+	}) {
+		uit_text(label, txt_single(pal.fg, FONT_UI_SMALL))
+	}
 }
 
 ui_tree_cancel_row :: proc(s: ^UI_Tree_State) {
 	if s.row_args == "" do return
 	delete(s.row_args, s.allocator)
-	s.row_args, s.row_drag, s.active = "", false, 0
+	s.row_args, s.row_drag, s.active, s.row_target = "", false, 0, 0
+}
+
+@(private = "file")
+uit_click :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item, mods: u32) -> bool {
+	double := app.clicks == 2 && s.last_click == id
+	s.last_click = id
+	if double && it.role == .Node && s.tree.nodes[it.index].events[.Double_Click] != 0 do return uit_dispatch(s, it.index, .Double_Click)
+	return uit_activate(s, id, it, mods)
 }
 
 // A pointer at (x, y) (framebuffer px): Move hovers (and drags a split's handle), Down presses
@@ -2335,24 +2432,37 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 	id, it := uit_hit_node(s, x, y)
 	if s.row_args != "" {
 		if kind == .Down do ui_tree_cancel_row(s)
-		if kind == .Move {
-			if abs(x - s.row_start.x) + abs(y - s.row_start.y) > px(5) do s.row_drag = true
-			s.hover = id
-			return true
-		}
-		if kind == .Up {
-			defer ui_tree_cancel_row(s)
+		if kind == .Move || kind == .Up {
+			defer if kind == .Up do ui_tree_cancel_row(s)
 			if button != 0 || s.top_modal != 0 || s.popup != 0 do return true
-			// The same key may now name a different object (e.g. another checkout).
 			src, ok := s.items[s.active]
 			if !ok || !src.hit do return true
 			n := &t.nodes[src.index]
-			ref := n.events[.Drop]
-			if n.kind != .Tree_Item || !uit_trusted(t, n) || ref == 0 || uiir.str_get(t, t.actions[ref].args_json) != s.row_args do return true
+			ref := n.events[.Drag]
+			typed := ref != 0
+			if !typed do ref = n.events[.Drop]
+			if !uit_trusted(t, n) || ref == 0 || uiir.str_get(t, t.actions[ref].args_json) != s.row_args do return true
+			if kind == .Move && abs(x - s.row_start.x) + abs(y - s.row_start.y) > px(n.kind == .Tab ? 4 : 5) do s.row_drag = true
 			if !s.row_drag {
-				if id == s.active do uit_activate(s, id, it, mods)
-			} else if dst := ui_tree_drop_target(s, x, y); dst != 0 && id != s.active && t.nodes[dst].component == n.component {
-				uit_dispatch(s, dst, .Drop, fmt.tprintf(`{{"row":%s}}`, s.row_args))
+				if kind == .Up && id == s.active do uit_click(s, id, it, mods)
+				return true
+			}
+			if s.row_gen != t.generation {ui_tree_cancel_row(s); return true}
+			s.row_point = {x, y}
+			if typed && (id != s.hover || kind == .Up) do s.row_target = id == s.active ? 0 : uit_drag_target(s, it, x, y)
+			s.hover = id
+			if dst := s.row_target; dst != 0 {
+				target := &t.nodes[dst]
+				r, found := uit_box(target.kind == .Tree_Item ? uit_elem(s, dst, .Label) : s.items[target.id].elem)
+				if !found do return true
+				zone, preview := uit_drag_zone(r, x, y)
+				s.row_rect = preview
+				if kind == .Up do uit_dispatch(s, dst, .Drop, fmt.tprintf(`{{"payload":%s,"zone":"%s","alt":%v}}`, s.row_args, zone, mods & sapp.MODIFIER_ALT != 0))
+			} else if kind == .Up && n.kind == .Tree_Item && n.events[.Drop] != 0 && id != s.active {
+				if dst := ui_tree_drop_target(s, x, y); dst != 0 && t.nodes[dst].component == n.component {
+					row := uiir.str_get(t, t.actions[n.events[.Drop]].args_json)
+					if row != "" do uit_dispatch(s, dst, .Drop, fmt.tprintf(`{{"row":%s}}`, row))
+				}
 			}
 			return true
 		}
@@ -2368,8 +2478,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 	// a surface's own pixels (its terminal, editor, page or app) are the window's: a press there
 	// takes the tree's focus off what it had and goes on to the surface's handlers (and
 	// pane_press, which focuses its pane), as do a move, a release and the wheel.
-	// A Finder drop intent alone must not take these events from the terminal.
-	if it != nil && s.drag == 0 && it.role == .Node && t.nodes[it.index].kind == .Surface {
+	// A drop-only rail still receives Finder drops, but the window owns
+	// its title-bar press, just as the terminal owns its own pixels.
+	if it != nil && s.drag == 0 && it.role == .Node && (t.nodes[it.index].kind == .Surface || t.nodes[it.index].kind == .Slot) {
 		n := &t.nodes[it.index]
 		events := n.events
 		if uit_trusted(t, n) do events[.Drop] = 0
@@ -2415,9 +2526,16 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			return false
 		}
 		s.active = id
-		if button == 0 && n.kind == .Tree_Item && n.events[.Drop] != 0 && ui_tree_drop_target(s, x, y) != 0 {
-			s.row_args = strings.clone(uiir.str_get(t, t.actions[n.events[.Drop]].args_json), s.allocator)
-			s.row_start = {x, y}
+		if button == 0 && (n.kind == .Tree_Item || n.kind == .Tab) && uit_trusted(t, n) && s.top_modal == 0 && s.popup == 0 {
+			ref := n.events[.Drag]
+			if ref == 0 && n.kind == .Tree_Item do ref = n.events[.Drop]
+			if ref != 0 && t.actions[ref].kind == u8(UI_Tree_Action_Kind.Intent) {
+				box, shown := uit_box(n.kind == .Tree_Item ? uit_elem(s, it.index, .Label) : it.elem)
+				if shown && uit_contains(box, x, y) {
+					s.row_args = strings.clone(uiir.str_get(t, t.actions[ref].args_json), s.allocator)
+					s.row_start, s.row_gen, s.hover = {x, y}, t.generation, id
+				}
+			}
 		}
 		if it.role == .Split_Handle {
 			uit_set_focus(s, n.id)
@@ -2436,7 +2554,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		}
 		// A field or a selectable tree row keeps the keyboard. Other controls
 		// give it back to the pane they show (a terminal's Enter, Tab, arrows).
-		keep := n.kind == .Field || (n.kind == .Tree_Item && n.events[.Context] != 0)
+		keep := n.kind == .Field || (n.kind == .Tree_Item && (n.events[.Context] != 0 || n.events[.Drag] != 0))
 		uit_set_focus(s, it.focus && it.role == .Node && keep ? id : 0)
 		if it.role == .Node && n.kind == .Field {
 			if f, ok := &s.fields[id]; ok {
@@ -2481,7 +2599,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			return true
 		}
 		if it == nil || was != id do return false
-		return uit_activate(s, id, it, mods)
+		return uit_click(s, id, it, mods)
 	case .Wheel:
 		// the nearest scroll container under the point: the hit node's or an ancestor's
 		at := u32(0)

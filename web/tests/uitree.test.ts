@@ -16,7 +16,7 @@ import {
 import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, emptyFields, type UiTree, type PatchOp } from "../src/uitree/types.ts";
 import { childDir, nodeStyle, placePopover, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
-import { FakeEvent, flush, loadBundle, withDom, type FakeElement } from "./fakedom.ts";
+import { FakeEvent, flush, loadBundle, makeApp, withDom, type FakeElement } from "./fakedom.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = (name: string) => readFileSync(join(here, "..", "..", "tests", "ui-wire", "v1", name + ".json"), "utf8");
@@ -652,6 +652,7 @@ test("markdown: no HTML passes, links only http(s)/mailto", () => {
 // ---- the renderer ----
 
 const R = () => loadBundle(`
+  export { UiTreeHost } from "../uitree/Host.tsx";
   export { UiTreeView, fieldDrafts, NodeView } from "../uitree/Renderer.tsx";
   export { SurfaceView, PlatformCard, MarkdownView, DiffView, parseUnified } from "../uitree/Surfaces.tsx";
   export { decodeFull as decode, applyPatch as patch } from "../uitree/store.ts";
@@ -1350,5 +1351,66 @@ test("windowed palette keeps every keyboard target and reveals the same last row
     assert.deepEqual(reveals, [{ block: "nearest", inline: "nearest" }]);
     assert.deepEqual(items.map((e) => e.textContent), rows.map((r) => r.t));
     assert.ok(items.every((e) => e.style.height === "34px"));
+  });
+});
+
+for (const gesture of ["double click", "shortcuts", "typed drag"]) test(`explorer input: ${gesture}`, async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const { link, sent } = fakeLink();
+    const client = newClient(link);
+    client.start();
+    const events = () => sent.filter(m => m.type === "ui.event");
+    const commands = ["c", "x", "v", "d", "a", " "];
+    const buttons = commands.map((key, i) => ({ id: `0x${10+i}`, p: "0x1", key, k: "button", f: { shortcut: 24+i }, e: { press: 1 } }));
+    const full = {
+      v: 1, type: "ui.full", gen: 1, view_rev: 1, api: 1, profile: "desktop", theme: { hash: "0x0", tokens: {} }, root: "0x1",
+      nodes: [
+        { id: "0x1", k: "column", key: "files", c: ["0x2", "0x3", "0x4", "0x5", ...buttons.map(b => b.id)] },
+        { id: "0x2", p: "0x1", k: "tree_item", key: "file", t: "Sample", fl: ["selected"], e: { press: 1, double_click: 1, drag: 2 } },
+        { id: "0x3", p: "0x1", k: "tab", key: "tab", t: "Tab", e: { press: 1, double_click: 1, drag: 4 } },
+        { id: "0x4", p: "0x1", k: "field", key: "query" },
+        { id: "0x5", p: "0x1", k: "column", key: "pane", e: { drop: 3 } }, ...buttons,
+      ],
+      actions: [{ id: "press", args: {}, kind: 2 }, { id: "file", args: { kind: "file", handle: "opaque" }, kind: 2 },
+        { id: "land", args: { accept_drag: true }, kind: 2 }, { id: "tab", args: { kind: "tab", id: 7 }, kind: 2 }],
+      providers: [{ id: "deckhand", trust: "bundled" }],
+    };
+    link.emit(full);
+    const { app } = makeApp();
+    const show = () => b.render(b.h(b.AppCtx.Provider, { value: app }, b.h(b.UiTreeHost, { client, surface: () => null })), root as any);
+    show();
+    const row = root.one("uit-k-tree_item")!, tab = root.one("uit-k-tab")!, pane = root.find(e => e.getAttribute("data-uit-key") === "pane")!;
+    if (gesture === "double click") {
+      for (const el of [row, tab]) {
+        for (const detail of [1, 2]) el.dispatchEvent(Object.assign(new FakeEvent("click", { bubbles: true }), { detail }));
+        el.dispatchEvent(new FakeEvent("dblclick", { bubbles: true }));
+      }
+      assert.deepEqual(events().map(e => e.event), ["press", "double_click", "press", "double_click"]);
+    } else if (gesture === "shortcuts") {
+      for (const el of [root.querySelector("input")!, pane, row]) {
+        el.focus();
+        for (const key of commands) el.dispatchEvent(new FakeEvent("keydown", { key, metaKey: key !== " ", bubbles: true }));
+      }
+      assert.deepEqual(events().map(e => e.node), buttons.map(b => b.id));
+    } else {
+      const send = (el: FakeElement, type: string, x: number) => el.dispatchEvent(Object.assign(new FakeEvent(type, { bubbles: true, clientX: x }), { clientY: 100, altKey: true }));
+      for (const el of [root.one("uit-tree-label")!, tab]) {
+        send(el, "dragstart", 100);
+        send(pane, "dragover", 2);
+        send(pane, "drop", 2);
+        send(el, "dragend", 2);
+      }
+      assert.deepEqual(events(), ["0x2", "0x3"].map(source => ({ type: "ui.event", gen: 1, node: "0x5", event: "drop", args: { source, zone: "left", alt: true } })));
+      for (const gen of [2, 3]) {
+        send(tab, "dragstart", 100);
+        link.emit({ ...full, gen });
+        if (gen === 3) show();
+        send(pane, "drop", 2);
+        assert.equal(events().length, 2, "stale drag canceled before or after repaint");
+        show();
+      }
+    }
+    client.stop();
   });
 });

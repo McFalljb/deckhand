@@ -81,6 +81,8 @@ EVENT_NAMES := [Event_Kind]string {
 	.Toggle  = "toggle",
 	.Drop    = "drop",
 	.Context = "context",
+	.Double_Click = "double_click",
+	.Drag = "drag",
 }
 FLAG_NAMES := [Node_Flag]string {
 	.Hidden   = "hidden",

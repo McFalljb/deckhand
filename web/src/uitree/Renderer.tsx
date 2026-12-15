@@ -10,7 +10,7 @@
 
 import { Component, createContext, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
+import { ACTION_KIND, FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
 import { childDir, nodeStyle, placePopover, themeVars } from "./tokens.ts";
 import { DiffView, MarkdownView } from "./Surfaces.tsx";
 
@@ -646,7 +646,8 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   }
   const dispatch = (event: EventKind, args?: Record<string, unknown>) => (e?: Event) => {
     if (hasFlag(n, "disabled")) return;
-    if (e && event === "press") rememberTrigger(e);
+    if (e?.type === "click" && n.events[7] && (e as MouseEvent).detail === 2) return; // dblclick follows
+    if (e && (event === "press" || event === "double_click")) rememberTrigger(e);
     if (env.dispatch(n.id, event, args) && e && event !== "change") e.preventDefault?.();
   };
   const dir = childDir(n);
@@ -667,7 +668,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     selected ? "uit-sel" : "",
     disabled ? "uit-dis" : "",
     n.layout.h.kind === "fixed" ? "uit-fixed-h" : "",
-    trusted && !disabled && n.kind === "button" && n.focus.shortcut && n.events[0] ? `uit-shortcut-${n.focus.shortcut}` : "",
+    trusted && !disabled && n.kind === "button" && n.focus.shortcut && n.events[0] ? `uit-shortcut-${n.focus.shortcut} uit-component-${n.component}` : "",
     trusted ? "" : "uit-from-mod",
     guard ? "uit-guard" : "",
   ].filter(Boolean).join(" ");
@@ -686,6 +687,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     role: role || undefined,
     "aria-level": role === "heading" ? 2 : undefined,
     "data-uit-id": n.id,
+    "data-uit-drop": n.events[5] ? "1" : undefined,
     "data-ui-trusted": trusted ? "1" : undefined,
     "data-uit-key": n.key || undefined,
     "data-uit-guard": guard ? "" : undefined,
@@ -713,13 +715,13 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       }
     };
   }
-  if (n.events[5]) {
-    attrs.onDragOver = (e: DragEvent) => e.preventDefault();
-    attrs.onDrop = (e: DragEvent) => {
-      e.preventDefault();
-      env.dispatch(n.id, "drop", { text: e.dataTransfer?.getData("text/plain") ?? "" });
+  if (n.events[7]) {
+    attrs.onDblClick = (e: MouseEvent) => {
+      e.stopPropagation();
+      dispatch("double_click")(e);
     };
   }
+  const draggable = trusted && !disabled && !!n.events[8];
   const rich = n.kind === "button" || n.kind === "menu_item" || n.kind === "tree_item";
   const desc = n.sem.desc && n.kind !== "field" ? <span id={descId(n.id)} class={rich ? "uit-desc uit-cut" : "uit-sr"}>{n.sem.desc}</span> : null;
   // Rich Lua rows can supply their own icon or project monogram.
@@ -832,8 +834,15 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       return <FieldView node={n} attrs={attrs} />;
     case "tree_item":
       return (
-        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), dispatch(pickSelect(n))(e))}>
-          <span class="uit-tree-label" style={trusted && !desc && n.key.startsWith("path:") ? { contentVisibility: "auto" } : undefined}>
+        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => {
+          if (e.target !== e.currentTarget || disabled || e.isComposing) return;
+          if (trusted && env.tree.profile === "desktop" && explorerKey(e, n)) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            dispatch(pickSelect(n))(e);
+          }
+        }}>
+          <span class="uit-tree-label" draggable={draggable || undefined} style={trusted && !desc && n.key.startsWith("path:") ? { contentVisibility: "auto" } : undefined}>
             {icon ? <UiIcon name={icon} /> : null}
             <span class="uit-label">{label}</span>
             {desc}
@@ -843,7 +852,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       );
     case "tab":
       return (
-        <button {...attrs} type="button" role="tab" aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch(pickSelect(n))}>
+        <button {...attrs} type="button" role="tab" draggable={draggable || undefined} aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch(pickSelect(n))}>
           {icon ? <UiIcon name={icon} /> : null}
           <span class="uit-label">{label}</span>
           {desc}
@@ -889,7 +898,33 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   return null;
 }
 
-// The whole tree, its theme as custom properties on the root element.
+// The focused tree row owns these shortcuts, never a field or native surface.
+function explorerKey(e: KeyboardEvent, row: UiNode): boolean {
+  if (e.defaultPrevented || e.shiftKey || e.altKey || e.metaKey && e.ctrlKey) return false;
+  const el = e.currentTarget as HTMLElement;
+  if (el !== el.ownerDocument.activeElement) return false;
+  const key = e.key.toLowerCase();
+  const index = e.metaKey || e.ctrlKey ? (key.length === 1 ? "cxvda".indexOf(key) : -1) : key === " " ? 5 : -1;
+  if (index < 0 || (!hasFlag(row, "selected") && key !== "a" && key !== "v")) return false;
+  const root = el.closest(".uit-root");
+  if (!root || root.querySelector(".uit-k-dialog") || root.querySelector(".uit-k-menu")) return false;
+  const button = root.querySelector<HTMLButtonElement>(`.uit-shortcut-${24 + index}.uit-component-${row.component}`);
+  if (!button) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat) button.click();
+  return true;
+}
+
+// Same outer-quarter geometry and corner tie break as uit_drag_zone.
+const dropEdge = (size: number) => Math.min(size / 3, Math.max(40, Math.min(size / 4, 120)));
+function dropZone(r: DOMRect, x: number, y: number) {
+  const dx = dropEdge(r.width), dy = dropEdge(r.height);
+  const left = (x - r.left) / dx, right = (r.right - x) / dx, top = (y - r.top) / dy, bottom = (r.bottom - y) / dy;
+  const best = Math.min(1, left, right, top, bottom);
+  return best === 1 ? "center" : best === left ? "left" : best === right ? "right" : best === top ? "top" : "bottom";
+}
+
 // The button must be mounted, trusted and enabled. Reuse its normal press so
 // the browser retains its own authority. Indices follow uiir.SHORTCUT_NAMES.
 function inboxKey(e: KeyboardEvent) {
@@ -911,10 +946,80 @@ export function UiTreeView(props: RenderEnv & { class?: string }) {
   box.current.current = props;
   const t = props.tree;
   const root = t.root ? t.nodes.get(t.root) : undefined;
+  // Keep the source in this view, not in DataTransfer. Its browser drag image
+  // is just the themed label (not the entire subtree). No re-render per move.
+  const drag = useRef<{ source: string; gen: number; hit?: HTMLElement | null; target?: HTMLElement | null; zone?: string } | null>(null);
+  const preview = useRef<HTMLDivElement>(null);
+  const hide = () => {
+    if (drag.current) drag.current.zone = "";
+    if (preview.current) preview.current.style.display = "none";
+  };
+  const end = () => { drag.current = null; hide(); };
+  useLayoutEffect(hide, [t.gen]);
+  const start = (e: DragEvent) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>(".uit-k-tree_item,.uit-k-tab");
+    if (!el || el.closest(".uit-from-mod,.uit-k-dialog,.uit-dis")) return;
+    const source = el.getAttribute("data-uit-id") ?? "";
+    const n = t.nodes.get(source);
+    if (!n || !n.events[8] || t.providers[n.provider]?.trust !== "bundled" || t.actions[n.events[8]]?.kind !== ACTION_KIND.intent) return;
+    drag.current = { source, gen: t.gen };
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "copyMove";
+      e.dataTransfer.setData("application/x-deckhand-drag", "1");
+      e.dataTransfer.setDragImage(el.querySelector(".uit-tree-label") ?? el, 8, 8);
+    }
+  };
+  const over = (e: DragEvent) => {
+    const d = drag.current;
+    const drop = e.type === "drop";
+    if (drop) end();
+    let el = (e.target as Element).closest<HTMLElement>('[data-uit-drop="1"]');
+    if (!d) {
+      if (el) {
+        e.preventDefault();
+        if (drop) props.dispatch(el.getAttribute("data-uit-id")!, "drop", { text: e.dataTransfer?.getData("text/plain") ?? "" });
+      }
+      return;
+    }
+    if (d.gen !== t.gen || !t.nodes.has(d.source) || (e.target as Element).closest(".uit-from-mod,.uit-k-dialog,.uit-dis")) return hide();
+    // Resolve the nearest accepting ancestor once per hit, not every dragover.
+    if (el !== d.hit || drop) {
+      d.hit = el;
+      d.target = null;
+      d.zone = "";
+      while (el) {
+        const n = t.nodes.get(el.getAttribute("data-uit-id")!);
+        if (!n || n.flags & (FLAG.disabled | FLAG.mirror) || t.providers[n.provider]?.trust !== "bundled") break;
+        const action = t.actions[n.events[5]];
+        if (action?.kind === ACTION_KIND.intent && JSON.parse(action.args || "{}")?.accept_drag === true) {
+          if (n.id !== d.source) d.target = el;
+          break;
+        }
+        el = el.parentElement?.closest('[data-uit-drop="1"]') ?? null;
+      }
+    }
+    if (!d.target) return hide();
+    e.preventDefault();
+    const r = d.target.getBoundingClientRect();
+    const zone = dropZone(r, e.clientX, e.clientY);
+    if (drop) props.dispatch(d.target.getAttribute("data-uit-id")!, "drop", { source: d.source, zone, alt: !!e.altKey });
+    else if (preview.current && zone !== d.zone) {
+      d.zone = zone;
+      const style = preview.current.style;
+      style.display = "block";
+      style.left = `${r.left + (zone === "right" ? r.width / 2 : 0)}px`;
+      style.top = `${r.top + (zone === "bottom" ? r.height / 2 : 0)}px`;
+      style.width = `${zone === "left" || zone === "right" ? r.width / 2 : r.width}px`;
+      style.height = `${zone === "top" || zone === "bottom" ? r.height / 2 : r.height}px`;
+    }
+  };
   return (
     <UiEnv.Provider value={box.current}>
-      <div onKeyDown={t.profile === "desktop" ? inboxKey : undefined} class={"uit-root uit-p-" + t.profile + (props.class ? " " + props.class : "")} data-gen={t.gen} style={themeVars(t.theme)}>
+      <div onDragStart={start} onDragOver={over} onDragLeave={hide} onDrop={over} onDragEnd={end}
+        onKeyDown={t.profile === "desktop" ? inboxKey : undefined} class={"uit-root uit-p-" + t.profile + (props.class ? " " + props.class : "")} data-gen={t.gen} style={themeVars(t.theme)}>
         {root ? <NodeView node={root} parentDir={null} /> : null}
+        <div ref={preview} aria-hidden="true" style={{ display: "none", position: "fixed", pointerEvents: "none", zIndex: 7,
+          boxSizing: "border-box", border: "2px solid var(--uit-hi)", borderRadius: "var(--uit-radius)", background: "color-mix(in srgb, var(--uit-hi) 18%, transparent)" }} />
       </div>
     </UiEnv.Provider>
   );

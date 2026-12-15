@@ -80,7 +80,7 @@ Str :: struct {
 	off, len: u32,
 } // into Tree.strings
 Action_Ref :: distinct u32 // index into Tree.actions; 0 = none
-Event_Kind :: enum u8 {Press, Change, Submit, Select, Toggle, Drop, Context}
+Event_Kind :: enum u8 {Press, Change, Submit, Select, Toggle, Drop, Context, Double_Click, Drag}
 Source_Loc :: struct {
 	file: Str,
 	line: u32,
@@ -92,6 +92,7 @@ SHORTCUT_NAMES := [?]string{
 	"", "f2", "cmd+backspace", "j", "k", "cmd+z", "a", "d", "x",
 	"cmd+1", "cmd+2", "cmd+3", "cmd+4", "cmd+5", "cmd+6", "cmd+7", "cmd+8", "cmd+9",
 	"opt+cmd+1", "opt+cmd+2", "opt+cmd+3", "opt+cmd+4", "opt+cmd+5", "opt+cmd+6",
+	"cmd+c", "cmd+x", "cmd+v", "cmd+d", "cmd+a", "space",
 }
 
 Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key}

@@ -118,7 +118,7 @@ export function UiTreeHost(props: {
             <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("crew")}>Crew</button>
             <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("details")}>Context</button>
           </> } : undefined}
-          dispatch={(node, event, args) => client.dispatch(node, event, args)}
+          dispatch={(node, event, args) => (event !== "drop" || client.tree === tree) && client.dispatch(node, event, args)}
           surface={props.surface ?? ((n) => <SurfaceView node={n} deps={deps} />)}
           natives={props.natives}
           recover={() => client.start()}

@@ -339,7 +339,7 @@ function writeNodeBody(n: NodeFields, parent: string, kids: readonly string[] | 
   s(p, "i", n.icon);
   if (n.events.some((r) => r !== 0)) {
     const e: string[] = [];
-    EVENT_NAMES.forEach((name, i) => u(e, name, n.events[i]));
+    EVENT_NAMES.forEach((name, i) => u(e, name, n.events[i] ?? 0));
     p.push(`"e":{${e.join(",")}}`);
   }
   if (n.surface.kind !== "none" || n.surface.view !== "0x0" || n.surface.vk !== 0) {
@@ -703,7 +703,7 @@ function sameStripped(a: NodeFields, b: NodeFields): boolean {
     sa.bg === sb.bg && sa.fg === sb.fg && sa.border === sb.border && sa.radius === sb.radius && sa.weight === sb.weight && sa.tone === sb.tone && sa.motion === sb.motion &&
     a.sem.role === b.sem.role && a.sem.live === b.sem.live &&
     a.focus.on === b.focus.on && a.focus.order === b.focus.order && a.focus.nav === b.focus.nav && (a.focus.shortcut ?? 0) === (b.focus.shortcut ?? 0) &&
-    a.events.every((x, i) => x === b.events[i]) &&
+    EVENT_NAMES.every((_, i) => (a.events[i] ?? 0) === (b.events[i] ?? 0)) &&
     a.surface.kind === b.surface.kind && a.surface.view === b.surface.view && a.surface.vk === b.surface.vk &&
     a.native === b.native && a.flags === b.flags && a.src.line === b.src.line
   );
@@ -1506,7 +1506,7 @@ export class UiTreeClient {
   // as the user's own command.
   dispatch(nodeId: string, event: EventKind, args: Record<string, unknown> = {}): boolean {
     const t = this.tree;
-    if (!t || !this.controlled || !this.link.up) return false;
+    if (!t || !this.controlled || !this.link.up || event === "drag") return false;
     const n = t.nodes.get(nodeId);
     if (!n || n.flags & FLAG.disabled) return false;
     const ref = eventAction(n, event);

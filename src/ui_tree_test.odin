@@ -2239,3 +2239,151 @@ ui_tree_windowed_split_resize :: proc(t: ^testing.T) {
 	testing.expect(t, ok && strings.contains(uitt_texts(cmds), "Choice 11"), "no blank row left after resizing")
 	testing.expect(t, !ui_wants_frame(), "settles without a redraw loop")
 }
+
+// A receiving rail must still let the title bar move, without losing Finder drops or controls.
+@(test)
+ui_tree_rail_drop_press :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	b := uitt_builder()
+	drop := uiir.builder_action(&b, "receive", `{"folders_only":true}`, 2)
+	press := uiir.builder_action(&b, "go")
+	uiir.builder_open(&b, {kind = .Slot, events = uitt_ev(.Drop, drop), layout = {w = {kind = .Grow}}}, {key = "rail"})
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "title", text = "Bridge"})
+	uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, press)}, {key = "go", text = "Go"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	uitt_frames(&s, &tree)
+	r, _ := uitt_box(&s, uitt_id(&tree, "title"))
+	x, y := r.x + 2, r.y + 2
+	testing.expect_value(t, ui_tree_drop_target(&s, x, y, finder = true), tree.root)
+	testing.expect(t, !ui_tree_pointer(&s, .Down, x, y), "window gets title press")
+	testing.expect_value(t, s.active, 0)
+	testing.expect(t, uitt_click(&s, uitt_id(&tree, "go")), "a control still takes its press")
+}
+
+@(test)
+ui_tree_explorer_keys :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	bridge: UI_Host_Bridge
+	old, old_clip := ui_bridge_live, win_os.get_clipboard
+	defer ui_bridge_live, win_os.get_clipboard = old, old_clip
+	ui_bridge_live, win_os.get_clipboard = &bridge, proc() -> string {return "text paste"}
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Tree_Item, component = 1, flags = {.Selected}}, {key = "file", text = "README"})
+	uiir.builder_leaf(&b, {kind = .Field}, {key = "field"})
+	keys := [?]sapp.Keycode{.C, .X, .V, .D, .A, .SPACE}
+	for key, i in keys {
+		name := fmt.tprintf("key:%v", key)
+		press := uiir.builder_action(&b, name)
+		uiir.builder_leaf(&b, {kind = .Button, component = 1, events = uitt_ev(.Press, press), focus = {shortcut = u8(24+i)}}, {key = name, text = name})
+	}
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s := &bridge.tree_state
+	ui_tree_state_init(s)
+	defer ui_tree_state_destroy(s)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(s, &tree)
+	ui_tree_focus(s, uitt_id(&tree, "file"))
+	for key in keys {
+		clear(&evs)
+		testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = key == .SPACE ? 0 : sapp.MODIFIER_SUPER}))
+		testing.expectf(t, len(evs) == 1 && evs[0].action_id == fmt.tprintf("key:%v", key), "explorer takes %v", key)
+		if key == .V do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CLIPBOARD_PASTED}), "no second paste into a terminal")
+		if key == .SPACE do testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CHAR, char_code = ' '}))
+	}
+	clear(&evs)
+	ui_tree_focus(s, 0)
+	for key in keys do testing.expect(t, !ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = key, modifiers = key == .SPACE ? 0 : sapp.MODIFIER_SUPER}), "terminal keeps its keys")
+	testing.expect(t, !ui_bridge_live_event(&sapp.Event{type = .CLIPBOARD_PASTED}), "terminal gets the paste")
+	field := uitt_id(&tree, "field")
+	ui_tree_focus(s, field)
+	testing.expect(t, !ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .V, modifiers = sapp.MODIFIER_SUPER}))
+	testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .CLIPBOARD_PASTED}))
+	text, _, _ := ui_tree_field(s, field)
+	testing.expect_value(t, text, "text paste")
+	testing.expect_value(t, len(evs), 0)
+}
+
+@(test)
+ui_tree_drag_and_double_click :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	old := app.clicks
+	defer app.clicks = old
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+	press := uiir.builder_action(&b, "open")
+	keep := uiir.builder_action(&b, "keep")
+	row := uiir.builder_action(&b, "move", `{"path":"/p/doc","root":"/p"}`, 2)
+	for kind, i in ([]uiir.Node_Kind{.Tree_Item, .Tab}) {
+		events := uitt_ev(.Press, press, .Double_Click, keep)
+		if i == 0 do events[.Drop] = row
+		events[.Drag] = uiir.builder_action(&b, "source", i == 0 ? `{"kind":"file","path":"/p/doc"}` : `{"kind":"tab","id":7}`, 2)
+		uiir.builder_leaf(&b, {kind = kind, component = 1, events = events, layout = {w = {kind = .Grow}}}, {key = i == 0 ? "file" : "tab", text = "Document"})
+	}
+	uiir.builder_leaf(&b, {kind = .Tree_Item, component = 1, events = uitt_ev(.Drop, row), layout = {w = {kind = .Grow}}}, {key = "folder", text = "Folder"})
+	drop := uiir.builder_action(&b, "land", `{"accept_drag":true}`, 2)
+	uiir.builder_leaf(&b, {kind = .Surface, component = 2, events = uitt_ev(.Drop, drop), surface = {kind = .Terminal, view = 901, view_kind = 1}}, {key = "term"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+	s.on_event, s.user = uitt_on_event, &evs
+	uitt_frames(&s, &tree)
+	r, _ := uitt_box(&s, uitt_id(&tree, "term"))
+	for key in ([]string{"file", "tab"}) {
+		id := uitt_id(&tree, key)
+		clear(&evs)
+		for clicks in 1 ..= 2 {
+			app.clicks = clicks
+			uitt_click(&s, id)
+		}
+		testing.expect(t, len(evs) == 2 && evs[0].action_id == "open" && evs[1].action_id == "keep", "second click keeps instead of reopening")
+		from, _ := uitt_box(&s, id)
+		for p in ([]struct{x, y: f32, zone: string}{{0.5, 0.5, "center"}, {0.01, 0.5, "left"}, {0.99, 0.5, "right"}, {0.5, 0.01, "top"}, {0.5, 0.99, "bottom"}}) {
+			clear(&evs)
+			x, y := r.x + r.z*p.x, r.y + r.w*p.y
+			ui_tree_pointer(&s, .Down, from.x+2, from.y+2)
+			ui_tree_pointer(&s, .Move, x, y)
+			cmds, _, _ := uitt_frame(&s, &tree)
+			testing.expect(t, strings.count(uitt_texts(cmds), "Document") == 3, "source ghost is visible")
+			uitt_check(t, &s, "dragging")
+			ui_tree_pointer(&s, .Up, x, y, mods = key == "file" ? sapp.MODIFIER_ALT : 0)
+			testing.expectf(t, len(evs) == 1 && evs[0].action_id == "land" &&
+				strings.contains(evs[0].value, fmt.tprintf(`"zone":"%s"`, p.zone)) &&
+				strings.contains(evs[0].value, fmt.tprintf(`"alt":%v`, key == "file")) &&
+				strings.contains(evs[0].value, fmt.tprintf(`"kind":"%s"`, key)), "%s → %s: %v", key, p.zone, evs[:])
+		}
+		clear(&evs)
+		folder, _ := uitt_box(&s, uitt_id(&tree, "folder"))
+		ui_tree_pointer(&s, .Down, from.x+2, from.y+2)
+		ui_tree_pointer(&s, .Move, folder.x+2, folder.y+2)
+		ui_tree_pointer(&s, .Up, folder.x+2, folder.y+2)
+		if key == "file" {
+			testing.expect(t, len(evs) == 1 && strings.contains(evs[0].value, `"row":`) && strings.contains(evs[0].value, `"root":"/p"`), "legacy row still carries its drop preset")
+		} else do testing.expect(t, len(evs) == 0, "a legacy folder never accepts a tab")
+		clear(&evs)
+		ui_tree_pointer(&s, .Down, from.x+2, from.y+2)
+		ui_tree_pointer(&s, .Move, r.x+2, r.y+2)
+		tree.generation += 1
+		uitt_frame(&s, &tree)
+		ui_tree_pointer(&s, .Up, r.x+2, r.y+2)
+		testing.expect(t, len(evs) == 0, "stale drag")
+	}
+}

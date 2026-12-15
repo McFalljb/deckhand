@@ -90,7 +90,7 @@ walker_props :: proc(t: ^testing.T) -> []string {
 	props := source_names(src[a:b], pre[:], INTERNAL_FIELDS[:])
 	out := make([dynamic]string, context.temp_allocator)
 	append(&out, ..props)
-	for f in ([]string{"on_press", "on_change", "on_submit", "on_select", "on_toggle", "on_drop", "on_context"}) {
+	for f in ([]string{"on_press", "on_change", "on_submit", "on_select", "on_toggle", "on_drop", "on_context", "on_double_click", "on_drag"}) {
 		testing.expectf(t, strings.contains(src, fmt.tprintf("= %q", f)), "ui_vm.odin reads %s", f)
 		if !slice.contains(out[:], f) do append(&out, f)
 	}

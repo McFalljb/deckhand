@@ -1833,6 +1833,8 @@ EVENT_FIELDS := [uiir.Event_Kind]cstring {
 	.Toggle  = "on_toggle",
 	.Drop    = "on_drop",
 	.Context = "on_context",
+	.Double_Click = "on_double_click",
+	.Drag = "on_drag",
 }
 
 // fnv1a32 of a split's ratio key (Layout.split_ratio_key; 0 = none).

@@ -2458,7 +2458,7 @@ ui_bridge_field_focused :: proc() -> bool {
 }
 
 // Only a visible bundled action may take a workspace key. Text input and
-// modal layers always win; a file shortcut requires an actual tree selection.
+// modal layers always win; file shortcuts are scoped to the focused tree row.
 @(private = "file")
 ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	s := &b.tree_state
@@ -2470,7 +2470,14 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	case .F2: if mods == 0 do key = "f2"
 	case .BACKSPACE: if mods == sapp.MODIFIER_SUPER do key = "cmd+backspace"
 	case .Z: if mods == sapp.MODIFIER_SUPER do key = "cmd+z"
+	case .C: if mods == sapp.MODIFIER_SUPER do key = "cmd+c"
+	case .V: if mods == sapp.MODIFIER_SUPER do key = "cmd+v"
+	case .SPACE: if mods == 0 do key = "space"
 	case .A, .D, .X:
+		if mods == sapp.MODIFIER_SUPER {
+			key = e.key_code == .A ? "cmd+a" : e.key_code == .D ? "cmd+d" : "cmd+x"
+			break
+		}
 		if e.key_repeat || !ui_bridge_atlas_up() do return false
 		if e.key_code == .D && mods == sapp.MODIFIER_SHIFT do key = "x"
 		else if mods == 0 do key = e.key_code == .A ? "a" : e.key_code == .D ? "d" : "x"
@@ -2483,9 +2490,10 @@ ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
 	}
 	if key == "" do return false
 	selection := u32(0)
-	if e.key_code == .F2 || e.key_code == .BACKSPACE {
-		selection = uit_index(t, s.focused)
-		if selection == 0 || t.nodes[selection].kind != .Tree_Item || .Selected not_in t.nodes[selection].flags do return false
+	if key == "f2" || key == "space" || mods == sapp.MODIFIER_SUPER && key != "cmd+z" {
+		selection = s.items[s.focused].index
+		if selection == 0 || s.popup != 0 || t.nodes[selection].kind != .Tree_Item || !uit_trusted(t, &t.nodes[selection]) do return false
+		if key != "cmd+a" && key != "cmd+v" && .Selected not_in t.nodes[selection].flags do return false
 	}
 	for &n in t.nodes {
 		if n.kind != .Button || n.focus.shortcut == 0 || int(n.focus.shortcut) >= len(uiir.SHORTCUT_NAMES) do continue
@@ -2561,7 +2569,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:
-		b.list_key = false
+		b.list_key, b.tree_state.paste_taken = false, false
 		// Numbered replies and ⌘Return address only the front bundled answer
 		// dialog. The multiline field owns digits, Return and its pending Change.
 		s := &b.tree_state
@@ -2587,7 +2595,11 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 			b.list_key = ui_bridge_shortcut(b, e) || ui_bridge_key(b, e)
 			return b.list_key
 		}
-		if ui_bridge_shortcut(b, e) do return true
+		if ui_bridge_shortcut(b, e) {
+			b.list_key = e.key_code == .SPACE
+			s.paste_taken = e.key_code == .V
+			return true
+		}
 		if e.modifiers & sapp.MODIFIER_SUPER != 0 && job_sheet_modal() {
 			#partial switch e.key_code {
 			case .S, .A, .C, .X, .V, .Z, .LEFT, .RIGHT, .BACKSPACE: // editor and sheet keys below
@@ -2652,6 +2664,10 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 		if e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL) != 0 do return false
 		return ui_bridge_text(b, utf8_string(rune(e.char_code)))
 	case .CLIPBOARD_PASTED: // ⌘V
+		if b.tree_state.paste_taken {
+			b.tree_state.paste_taken = false
+			return true
+		}
 		if !ui_bridge_field_focused() do return false
 		ui_bridge_text(b, clipboard_text())
 		return true

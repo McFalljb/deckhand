@@ -1247,3 +1247,49 @@ composed_actions_match_canonical_builder :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, string(copied.tree.strings[:]), string(reference.tree.strings[:]))
 }
+
+// The browser names a live source, never the file, payload, or command to run.
+@(test)
+input_drag_contract :: proc(t: ^testing.T) {
+	pkg := with_files(t, {"deckhand/root.lua", `return ui.component{id="deckhand.root", render=function()
+		return ui.column{key="root", ui.use("deckhand.work", {key="work"}),
+			ui.surface{key="terminal", kind="terminal", view="tab:7", on_drop=ui.intent("land", {accept_drag=true})}}
+	end, intents={land=function(st,a)
+		assert(a.payload.kind=="file" and a.payload.handle=="opaque" and not a.payload.path)
+		assert(a.zone=="left" and a.alt==true and not a.row and not a.file)
+		deck.actions.dispatch(deck.act("open_file", {path=a.payload.handle}))
+	end}}`}, {"deckhand/components/work.lua", `return ui.component{id="deckhand.work", render=function()
+		return ui.column{key="files",ui.tree_item{key="source", label="file", on_double_click=deck.act("keep_tab", {tab_id=7}), on_drag=ui.intent("file", {kind="file", handle="opaque"})}}
+	end}`})
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &pkg) do return
+	tr := &h.profiles[0].tree
+	src, dst := find_key(tr, "source"), find_key(tr, "terminal")
+	if !testing.expect(t, src != 0 && dst != 0, "both components mounted") do return
+	id, target, gen := tr.nodes[src].id, tr.nodes[dst].id, tr.generation
+	ok, _ := host_event(&h, 0, id, "double_click", "", gen)
+	testing.expect(t, ok && len(h.effects) == 1, "double-click runs the declared action")
+	host_effects_clear(&h)
+	args := fmt.tprintf(`{{"source":"0x%x","zone":"left","alt":true}}`, u64(id))
+	for bad in ([]string{`{"payload":{"kind":"file","path":"/fake"}}`, `{"source":"0xff","zone":"left","alt":true}`, fill(args, {"left", "unknown"}), fill(args, {"true", `"true"`})}) {
+		accepted, _ := host_event(&h, 0, target, "drop", bad, gen)
+		testing.expectf(t, !accepted && len(h.effects) == 0, "reject %s", bad)
+	}
+	ok, _ = host_event(&h, 0, target, "drop", args, gen+1)
+	testing.expect(t, !ok && len(h.effects) == 0, "stale source")
+	tr.nodes[src].flags += {.Disabled}
+	ok, _ = host_event(&h, 0, target, "drop", args, gen)
+	testing.expect(t, !ok && len(h.effects) == 0, "disabled source")
+	tr.nodes[src].flags -= {.Disabled}
+	landed, err := host_event(&h, 0, target, "drop", args, gen)
+	testing.expectf(t, landed && len(h.effects) == 1, "the target receives the source preset: %s", err)
+}
+
+@(test)
+input_shortcut_bytes :: proc(t: ^testing.T) {
+	for name, i in ([]string{"cmd+c", "cmd+x", "cmd+v", "cmd+d", "cmd+a", "space"}) {
+		testing.expectf(t, len(uiir.SHORTCUT_NAMES) > 24+i && uiir.SHORTCUT_NAMES[24+i] == name, "%s at %d", name, 24+i)
+	}
+}

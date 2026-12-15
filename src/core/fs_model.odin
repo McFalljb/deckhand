@@ -607,13 +607,13 @@ fs_list_dir :: proc(dir: string, with_ignored := false) -> (entries: []Fs_Entry,
 // says what the user can do (fs_list_error_text). In an ignored folder (parent_ignored) every
 // entry is ignored and git is not asked. Folders first, then natural order.
 // Temp allocator.
-fs_read_dir :: proc(dir: string, with_ignored := false, parent_ignored := false, for_user := false) -> (entries: []Fs_Entry, err: string) {
+fs_read_dir :: proc(dir: string, with_ignored := false, parent_ignored := false, for_user := false, worker := false) -> (entries: []Fs_Entry, err: string) {
 	names_read, lerr := fs_read_names(dir)
 	if lerr != nil {
 		if for_user do return nil, fs_list_error_text(lerr) // the Files tab's row: what to do about it
 		return nil, fmt.tprintf("cannot list %s: %s", dir, strings.to_lower(string(posix.strerror(lerr)), context.temp_allocator))
 	}
-	window_watch_folder(fs_root_of(dir))
+	if !worker do window_watch_folder(fs_root_of(dir))
 	out := make([dynamic]Fs_Entry, 0, len(names_read), context.temp_allocator)
 	names := make([dynamic]string, 0, len(names_read), context.temp_allocator)
 	for e in names_read {
@@ -627,7 +627,7 @@ fs_read_dir :: proc(dir: string, with_ignored := false, parent_ignored := false,
 		kept = make([dynamic]Fs_Entry, 0, len(out), context.temp_allocator)
 		for &e in out {
 			if ignored[e.name] {
-				fs_remember_ignored(dir, e.name)
+				if !worker do fs_remember_ignored(dir, e.name)
 				if !with_ignored do continue
 				e.ignored = true
 			}
@@ -719,6 +719,7 @@ Fs_Changed :: struct {
 }
 
 fs_model_tick :: proc() {
+	files_listing_done()
 	for &s in fs_model.status do if s.want && !s.ok && !s.loading && time.tick_since(s.started) >= FS_STATUS_GAP do status_load(&s)
 	for root, &fl in fs_model.files do if fl.stale do list_refresh(root, &fl)
 	wt_tick()
@@ -731,7 +732,7 @@ fs_list_loading :: proc(root: string) -> bool {
 	return ok && fl.loading
 }
 
-@(private = "file")
+@(private)
 fs_remember_ignored :: proc(dir, name: string) {
 	if len(fs_model.ignored) >= FS_IGNORED_MAX {
 		for k in fs_model.ignored do delete(k)
@@ -1501,7 +1502,15 @@ fs_find_files :: proc(root, query: string, limit: int, caller: Caller) -> (data:
 	shown, more := 0, false
 	// a project that is itself in a credential place: nothing for anyone else
 	if user || !fs_credential_place(p) {
-		files := fs_project_files(p)
+		files: []string
+		if caller.kind == .UI {
+			ready: bool
+			files, ready = fs_project_files_cached(p)
+			if !ready {
+				strings.write_string(&b, `],"loading":true}`)
+				return strings.to_string(b), ""
+			}
+		} else do files = fs_project_files(p)
 		ids := credential_ids() // once for every result
 		none: [1]Cred_Id
 		if len(ids) == 0 do ids = none[:0]

@@ -390,7 +390,7 @@ return ui.component{
 			find = not web and av.live and (fv.root or "") ~= "", root = root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},
 			active = tab, doc = doc or 0, tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,
-			live = not web and av.live == true, actions = av.items or {}, entries = web and fv.visible or fv.entries or {}}
+			live = not web and av.live == true, actions = av.items or {}, entries = web and (fv.preview or {}) or fv.entries or {}}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,
@@ -400,8 +400,8 @@ return ui.component{
 			st.error = nil
 			local text = st.query:find("%S") and not st.query:match("^[@:]") and st.query or ""
 			st.root, st.after = nil, nil
-			if a.root and text ~= "" then
-				st.root, st.after = a.root, a.seq or 0
+			if a.root then
+				if text ~= "" then st.root, st.after = a.root, a.seq or 0 end
 				deck.actions.dispatch(deck.act("find_files", {root = a.root, query = text}))
 			elseif a.find then
 				deck.actions.dispatch({kind = "native", action = "palette_files", args = {text = text}})

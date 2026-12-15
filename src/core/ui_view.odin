@@ -491,8 +491,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `],"entries":[`)
 		if paths do uv_files_entries(&b, s)
 		strings.write_byte(&b, ']')
-		if scope.web && !scope.hub && cp.explorer && s == &state {
-			if root := ui_web_files_root(); root != "" do uv_explorer(&b, root, cp.explorer_page, web = true)
+		if scope.web && !scope.hub && s == &state {
+			if root := ui_web_projected_root(); root != "" {
+				uv_s(&b, `,"root":`, ui_web_root_id(root))
+				if cp.explorer && s.layout.left_tab == .Files do uv_explorer(&b, root, cp.explorer_page, web = true)
+				if ui_focus_widget(s.focus_widget) == "palette" do uv_web_preview(&b, root)
+			}
 		} else if paths && cp != nil && cp.explorer && s.layout.left_tab == .Files && s == &state {
 			root := uv_files_root(s)
 			if uv_project_listable(root) do uv_explorer(&b, root, cp.explorer_page)
@@ -1078,6 +1082,33 @@ ui_web_files_root :: proc() -> string {
 	return root
 }
 
+// Only projections can reuse this decision. Dispatch always rechecks the current root.
+ui_web_projected_root :: proc() -> string {
+	if viewer.root_version != state.version || state.version == 0 {
+		delete(viewer.root)
+		viewer.root, viewer.root_version = strings.clone(ui_web_files_root()), state.version
+	}
+	return viewer.root
+}
+
+@(private = "file")
+uv_web_preview :: proc(b: ^strings.Builder, root: string) {
+	files, _ := fs_project_files_cached(root)
+	strings.write_string(b, `,"preview":[`)
+	creds := credential_snapshot(context.temp_allocator)
+	marks := credential_mark_cache_init(context.temp_allocator)
+	places := make(map[string]bool, context.temp_allocator)
+	n := 0
+	for rel in files[:min(len(files), UI_VIEW_FILES_MAX)] {
+		if uv_skip_file(rel) || !files_web_safe(root, fmt.tprintf("%s/%s", root, rel), &creds, &marks, &places) do continue
+		if n > 0 do strings.write_byte(b, ',')
+		n += 1
+		uv_s(b, `{"rel":`, rel)
+		strings.write_byte(b, '}')
+	}
+	strings.write_byte(b, ']')
+}
+
 // A plain path hash lets a browser test guesses of the Mac's home folder offline.
 // Main thread only. The key lives for this process and never goes on the wire.
 @(private = "file")
@@ -1099,7 +1130,6 @@ uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := fa
 	handle := ""
 	if web {
 		handle = ui_web_root_id(root)
-		uv_s(b, `,"root":`, handle)
 	}
 	page := clamp(requested, 0, max(0, len(rows)-1) / UI_VIEW_FILES_MAX)
 	start := page * UI_VIEW_FILES_MAX
@@ -1112,7 +1142,7 @@ uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := fa
 		rel := r.path == root ? "" : strings.trim_prefix(r.path, prefix)
 		path := r.path
 		if web {
-			if !within(path, root) || changes_credential(path) || fs_credential_named(path) || fs_real(path) != path do continue
+			if !r.web_safe do continue
 			path = fmt.tprintf("%s/%s", handle, rel)
 		}
 		if n > 0 do strings.write_byte(b, ',')

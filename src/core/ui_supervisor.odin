@@ -121,10 +121,9 @@ Ui_Supervisor :: struct {
 	relayed:      int,
 	tree:         uiir.Tree, // the single live web link's last relayed tree
 	ticket:       json.Integer,
-	explorer_hash: u64,
-	explorer_page: int,
 	owner:        u64, // paired device; ticket authority is still the individual link
 	web_result_seq: u64,
+	find: struct {root, query: string, serial: u64, started: time.Tick, waiting: u64},
 	web_results: map[u64]Web_Outcome, // followed request -> command and originating save serial
 	events:       map[json.Integer]Ui_Event_Origin,
 	effects_refused: int,
@@ -149,7 +148,6 @@ ui_supervisor_client_message :: proc(obj: json.Object, type: string) {
 	case "ui.subscribe":
 		if ui_sup.owner != 0 && ui_sup.owner != viewport_live {
 			ui_supervisor_stop()
-			ui_sup.explorer_page = 0
 		}
 		ui_sup.owner = viewport_live
 		if !ui_supervisor_running() {
@@ -232,6 +230,7 @@ ui_supervisor_tick :: proc() {
 		ui_supervisor_stop("ui_changed")
 		return
 	}
+	ui_find_step(time.tick_now())
 	// A parked VM must never be fed the next viewer’s filters.
 	if len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live do ui_supervisor_views()
 	ui_supervisor_theme()
@@ -412,10 +411,9 @@ ui_supervisor_views :: proc() {
 	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
 	view := ui_supervisor_cp()^
 	ui_library_request(&ui_sup.library, &state, &view, true)
-	root := ""
-	if state.layout.left_tab == .Files || ui_focus_widget(state.focus_widget) == "palette" do root = ui_web_files_root()
-	if key := ui_view_hash(root); key != ui_sup.explorer_hash do ui_sup.explorer_hash, ui_sup.explorer_page = key, 0
-	view.explorer, view.explorer_page = root != "", ui_sup.explorer_page
+	root := ui_web_projected_root()
+	if key := ui_view_hash(root); key != viewer.explorer_hash do viewer.explorer_hash, viewer.explorer_page = key, 0
+	view.explorer, view.explorer_page = root != "", viewer.explorer_page
 	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {
 		if list_index(fs_roots_for({kind = .UI, web = true}), c.root) >= 0 && !fs_credential_place(c.root) {
 			view.changes = changes_repo(c.root)
@@ -603,6 +601,7 @@ ui_bridge_untrusted_may :: proc(action_id: string) -> bool {
 @(private = "file")
 ui_supervisor_clear_events :: proc() {
 	chat_search_delay(&ui_sup.chat_timer)
+	ui_find_clear()
 	uiir.tree_destroy(&ui_sup.tree)
 	for _, ev in ui_sup.events do delete(ev.provider)
 	delete(ui_sup.events)
@@ -642,6 +641,38 @@ ui_supervisor_origin :: proc(o: json.Object) -> Ui_Event_Origin {
 	return {}
 }
 
+@(private = "file")
+ui_find_clear :: proc() {
+	delete(ui_sup.find.query)
+	delete(ui_sup.find.root)
+	ui_sup.find = {}
+}
+
+// Only the last query in the burst gets a command. On a cold cache File_List_Done
+// moves the revision, waking this query without another keypress or repeated searches.
+ui_find_step :: proc(now: time.Tick) {
+	f := &ui_sup.find
+	if f.serial == 0 || time.tick_diff(f.started, now) < 90*time.Millisecond do return
+	if f.serial != window_link_serial() || ui_supervisor_client_id() not_in ui_sup.subscribers || ui_focus_widget(state.focus_widget) != "palette" {
+		ui_find_clear()
+		return
+	}
+	if f.waiting != 0 && f.waiting == fs_model.list_revision+1 do return
+	root := ui_web_files_root()
+	if root == "" || ui_web_root_id(root) != f.root {
+		link_web_result("find_files", fail("Checkout changed"), 0)
+		ui_find_clear()
+		return
+	}
+	if _, ready := fs_project_files_cached(root); !ready {
+		f.waiting = fs_model.list_revision+1
+		return
+	}
+	raw := command_wire_json(Find_Files{root = root, query = f.query})
+	ui_find_clear()
+	if why := link_web_effect(raw, false); why != "" do link_web_result("find_files", fail(why), 0)
+}
+
 // Resolve handles only for the current projected checkout. Refuse even a dangling
 // symlink along a not-yet-created path. The command still runs its own fs_check.
 @(private)
@@ -668,22 +699,17 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 	args := args
 	keys: []string
 	switch id {
-	case "open_file":
-		// A plain New tab path goes unchanged to open_file, independent of the left tab.
-		if !strings.has_prefix(string(args["path"].(json.String) or_else ""), "@") do return true
+	case "markdown_open":
+		// The palette names an existing tab or the built-in guide, never a path.
+		if "tab" in args || "guide" in args do return "path" not_in args
 		keys = {"path"}
-	case "show_file", "files_expand", "create_file", "create_dir", "delete_path": keys = {"path"}
+	case "open_file", "show_file", "files_expand", "create_file", "create_dir", "delete_path": keys = {"path"}
 	case "rename_path", "fs_copy": keys = {"from", "to"}
-	case "restore_path", "find_files": keys = {}
+	case "restore_path": keys = {}
 	case: return true
 	}
 	root := ui_web_files_root()
-	if root == "" || ui_view_hash(root) != ui_sup.explorer_hash do return false
-	if id == "find_files" {
-		if string(args["root"].(json.String) or_else "") != ui_web_root_id(root) do return false
-		args["root"] = json.String(root)
-		return true
-	}
+	if root == "" || ui_view_hash(root) != viewer.explorer_hash do return false
 	if id == "restore_path" {
 		for f in fs_trashed do if f.id == string(args["id"].(json.String) or_else "") {
 			return within(f.path, root) && ui_web_file_path(root, fmt.tprintf("%s%s", ui_web_root_id(root), f.path[len(root):])) == f.path
@@ -721,7 +747,7 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		// browser's page. Neither invokes a window action or changes Mac preferences.
 		if origin.trust != .Bundled || origin.provider != "deckhand" do return "This action is only available at the Mac"
 		root := ui_web_files_root()
-		if root == "" || ui_view_hash(root) != ui_sup.explorer_hash do return "The checkout changed"
+		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
 		switch id {
 		case "files_refresh":
 			files_refresh()
@@ -730,7 +756,7 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 			args, _ := d["args"].(json.Object)
 			page := args["page"].(json.Integer) or_else -1
 			if page < 0 || page > FILES_ROWS_MAX / UI_VIEW_FILES_MAX do return "Invalid page"
-			ui_sup.explorer_page = int(page)
+			viewer.explorer_page = int(page)
 		case: return "This action is only available at the Mac"
 		}
 		ui_sup.sent_version = ~state.version
@@ -752,10 +778,18 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	if !ok && "args" in d do return "Invalid UI action arguments"
 	if !ok do args = make(json.Object, context.temp_allocator)
 	if origin.trust == .Bundled {
-		handle := id == "open_file" && strings.has_prefix(string(args["path"].(json.String) or_else ""), "@")
+		if id == "find_files" {
+			query := string(args["query"].(json.String) or_else "")
+			root := string(args["root"].(json.String) or_else "")
+			ui_find_clear()
+			if query == "" do return ""
+			if len(query) > 4096 || len(root) > 64 do return "Invalid file query"
+			ui_sup.find = {strings.clone(root), strings.clone(query), origin.serial, time.tick_now(), 0}
+			return ""
+		}
 		if !ui_web_file_args(id, args) do return "File unavailable or checkout changed. Refresh and try again."
 		// Web has no native tab host. show_file creates a core-owned tab instead.
-		if handle do return link_web_effect(command_wire_json(Show_File{path = string(args["path"].(json.String))}), false)
+		if id == "open_file" || id == "markdown_open" && "path" in args do return link_web_effect(command_wire_json(Show_File{path = string(args["path"].(json.String))}), false)
 	}
 	args["type"] = json.String(id) // never an argument's type
 	text, err := json.marshal(args, {}, context.temp_allocator)

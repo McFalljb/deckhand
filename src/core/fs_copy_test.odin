@@ -717,6 +717,8 @@ find_files_filters_like_the_tree :: proc(t: ^testing.T) {
 		for y in list do if y == x do return true
 		return false
 	}
+	fs_project_files_cached(proj)
+	viewport_wait_files(t, proj)
 	paths, more, r := ask(Find_Files{query = "main"}, UI_HERE)
 	testing.expect(t, r.ok, r.error)
 	testing.expect(t, has(paths, "src/main.odin") && has(paths, "docs/main.md") && has(paths, "src/main_test.odin") && !more, r.data)

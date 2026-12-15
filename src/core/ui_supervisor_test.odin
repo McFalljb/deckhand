@@ -803,7 +803,7 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	root := tk_dir(t, "restore-web")
 	tk_shell_session(root)
 	state.layout.left_tab = .Files
-	ui_sup.explorer_hash = ui_view_hash(fs_real(root))
+	viewer.explorer_hash = ui_view_hash(fs_real(root))
 	hits := fmt.tprintf(`{{"root":"%s","paths":["notes.md","../outside","secret.pem",".GIT/config","/absolute"]}}`, fs_real(root))
 	link_web_result("find_files", {ok = true, data = hits}, 0, "notes")
 	search := string(ui_sup.wbuf[:])
@@ -867,8 +867,11 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	append(&state.projects, Project{id = 2, cwd = strings.clone(other)})
 	state.layout.left_tab = .Files
 	state.files.hide_ignored = true
-	ui_sup.explorer_hash = ui_view_hash(fs_real(root))
+	viewer.explorer_hash = ui_view_hash(fs_real(root))
 	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+	testing.expect(t, !strings.contains(view, "notes.md"), "cold directory is asynchronous")
+	viewport_wait_files(t, root)
+	view, _ = ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
 	alias := json_path(view, "root")
 	if !testing.expect(t, alias != "" && strings.contains(view, `"rel":"notes.md"`) && !strings.contains(view, dir), view) do return
 	testing.expect(t, alias != fmt.tprintf("@%x", ui_view_hash(fs_real(root))) && alias == ui_web_root_id(fs_real(root)), "opaque, stable handle")
@@ -879,12 +882,12 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 		{"deckhand", "user", .User}, {"deckhand", "bundled", .Bundled},
 	}) {
 		gen, refused := fs_model.gen, ui_sup.effects_refused
-		ui_sup.explorer_page = 0
+		viewer.explorer_page = 0
 		ui_sup.events[1] = {window_link_serial(), strings.clone(actor.provider), actor.level, "", 0}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"%s","trust":"%s","effects":[{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"files_refresh"}}}},{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"explorer_page","args":{{"page":1}}}}}}]}}`, client, actor.provider, actor.trust))
 		allowed := actor.level == .Bundled && actor.provider == "deckhand"
 		testing.expect_value(t, fs_model.gen, gen + (allowed ? 1 : 0))
-		testing.expect_value(t, ui_sup.explorer_page, allowed ? 1 : 0)
+		testing.expect_value(t, viewer.explorer_page, allowed ? 1 : 0)
 		testing.expect_value(t, ui_sup.effects_refused, refused + (allowed ? 0 : 2))
 	}
 	create :: proc(client, path: string) {
@@ -913,7 +916,7 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, "", 0}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"open_file","args":{{"path":"notes.md"}}}}}}]}}`, client))
 		f, err := cw.mem_recv(end, context.temp_allocator)
-		testing.expectf(t, err == .None && json_path(string(f.payload), "text") == NO_WINDOW_ERROR, "plain path uses open_file's own checks on %v", left)
+		testing.expectf(t, err == .None && strings.contains(json_path(string(f.payload), "text"), "checkout"), "plain path must not reach open_file on %v", left)
 		before := ui_sup.effects_refused
 		ui_sup.events[1] = {window_link_serial(), strings.clone("deckhand"), .Bundled, "", 0}
 		ui_supervisor_effect(fmt.tprintf(`{{"type":"ui.effect","ticket":1,"client":"%s","provider":"deckhand","trust":"bundled","effects":[{{"kind":"deck.actions.dispatch","data":{{"action":"open_file","args":{{"path":"%s/notes.md"}}}}}}]}}`, client, alias))
@@ -944,11 +947,11 @@ ui_supervisor_quick_open :: proc(t: ^testing.T) {
 	root := tk_dir(t, "web-quick")
 	testing.expect(t, tk_write(fmt.tprintf("%s/src/deep/needle.ts", root)))
 	tk_shell_session(root)
-	state.focus_widget = "palette:open_file"
 	end, attached := core_attach_window(proc() {})
 	if !testing.expect(t, attached) do return
 	defer core_detach_window()
-	window_link_for_test().web = true
+	viewport_test_device("quick")
+	state.focus_widget = "palette:open_file"
 	defer uist_free()
 	if !uist_start(t, #directory + "/../../build/deckhand-ui-host") do return
 	defer ui_supervisor_stop()
@@ -959,11 +962,22 @@ ui_supervisor_quick_open :: proc(t: ^testing.T) {
 	tree, err := uiir.decode_full(full, context.temp_allocator)
 	if !testing.expect(t, err == "", err) do return
 	for n in tree.nodes do if uiir.str_get(&tree, n.key) == "query" {
-		uist_send(t, end, fmt.tprintf(`{{"type":"ui.event","gen":%d,"node":"0x%x","event":"change","args":{{"value":"needle"}}}}`, tree.generation, u64(n.id)))
+		for query in ([]string{"obsoleted", "needle"}) {
+			uist_send(t, end, fmt.tprintf(`{{"type":"ui.event","gen":%d,"node":"0x%x","event":"change","args":{{"value":"%s"}}}}`, tree.generation, u64(n.id), query))
+		}
 	}
 	testing.expect_value(t, ui_sup.events[ui_sup.ticket].feedback, "find_files")
+	sync := fs_stats.list_runs_sync
 	uist_send(t, end, sub)
-	uist_read_full(t, end) // the query ran and its result is on the way to the host
+	uist_read_full(t, end) // the query ran
+	testing.expect_value(t, fs_stats.list_runs_sync, sync)
+	testing.expect_value(t, ui_sup.web_result_seq, 0)
+	ui_find_step(time.tick_add(time.tick_now(), time.Second))
+	viewport_wait_files(t, root)
+	ui_find_step(time.tick_add(time.tick_now(), time.Second))
+	testing.expect_value(t, ui_sup.web_result_seq, 1)
+	uist_send(t, end, `{"type":"ui.unsubscribe"}`)
+	window_link_for_test().serial += 1 // typed query and matches survive reconnect
 	uist_send(t, end, sub)
 	uist_press(t, end, "path:src/deep/needle.ts")
 	uist_send(t, end, sub)

@@ -5,7 +5,19 @@ package core
 import "base:runtime"
 import "core:strings"
 
+Viewer_Runtime :: struct {
+	files: Files_View,
+	explorer_hash, root_version: u64,
+	explorer_page: int,
+	root: string,
+}
+
+// The arena allocator in Files_View points back at its arena; keep the address stable.
+mac_runtime: Viewer_Runtime
+viewer := &mac_runtime
+
 Viewport :: struct {
+	rt: ^Viewer_Runtime,
 	layout: Layout,
 	files: Files_State,
 	focus: string,
@@ -24,7 +36,7 @@ viewport_live, viewport_clock: u64
 
 viewport_current :: proc() -> Viewport {
 	s := &state.sidebar
-	return {layout = state.layout, files = state.files, focus = state.focus_widget,
+	return {rt = viewer, layout = state.layout, files = state.files, focus = state.focus_widget,
 	        view = s.view, folded = s.folded, expanded = s.expanded, filter = s.filter,
 	        running = s.only_running, waiting = s.only_waiting, pinned = s.only_pinned, used = viewport_clock}
 }
@@ -40,7 +52,7 @@ viewport_first :: proc(mac: Viewport) -> Viewport {
 		for x in xs do append(&out, strings.clone(x))
 		return
 	}
-	v := Viewport{layout = mac.layout, view = mac.view, folded = mac.folded, expanded = copy_list(mac.expanded)}
+	v := Viewport{rt = new(Viewer_Runtime), layout = mac.layout, view = mac.view, folded = mac.folded, expanded = copy_list(mac.expanded)}
 	v.layout.panels, v.layout.collapsed = copy_list(mac.layout.panels), copy_list(mac.layout.collapsed)
 	for id, tabs in mac.tabs do v.tabs[id] = tabs
 	// Recent and missing folders, standalone and back_session are never cloned to a browser.
@@ -74,6 +86,9 @@ viewport_drop :: proc(key: u64) {
 	delete(v.files.expanded)
 	delete(v.files.checkouts)
 	delete(v.tabs)
+	files_view_free(&v.rt.files)
+	delete(v.rt.root)
+	free(v.rt)
 }
 
 viewport_switch :: proc(key: u64) {
@@ -94,7 +109,7 @@ viewport_switch :: proc(key: u64) {
 		viewports[key] = viewport_first(viewports[0])
 	}
 	_, v := delete_key(&viewports, key)
-	viewport_live = key
+	viewport_live, viewer = key, v.rt
 	state.layout, state.files, state.focus_widget = v.layout, v.files, v.focus
 	for &session in state.open_sessions {
 		tabs := v.tabs[session.id]
@@ -115,7 +130,7 @@ viewport_stale :: proc(cmd: Command, c: Caller) -> bool {
 	if c.kind != .UI || c.web_device == viewport_live do return false
 	#partial switch _ in cmd {
 	case Set_Focus, Set_Layout, Set_Panel, Set_Panel_Collapsed, Set_Left_Tab, Set_Files_Filter,
-	     Set_Files_Hide_Ignored, Files_Expand, Files_Collapse_All, Files_Reveal,
+	     Set_Files_Hide_Ignored, Files_Set_Root, Files_Expand, Files_Collapse_All, Files_Reveal,
 	     Set_Sidebar_View, Set_Sidebar_Folded, Set_Row_Expanded, Set_Filter: return true
 	}
 	return false
@@ -131,6 +146,7 @@ viewport_check :: proc() {
 			assert(p not_in seen^)
 			seen^[p] = true
 		}
+		one(seen, v.rt)
 		one(seen, raw_data(v.layout.panels))
 		one(seen, raw_data(v.layout.collapsed))
 		one(seen, raw_data(v.expanded))

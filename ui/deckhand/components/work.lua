@@ -337,10 +337,10 @@ local function strip(p, st, compact)
 	end
 	for _, k in ipairs({"editor", "markdown"}) do
 		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = KIND[k], icon = ICON[k],
-			on_press = ui.intent("new_tab", {kind = k, session = p.session})}
+			on_press = ui.intent("new_tab", {kind = k, session = p.session, root = p.web and p.root or nil}), disabled = p.web and not p.root}
 	end
 	local open_file = st.file_kind ~= "" and st.file_session == p.session and ui.row{key = "open_file", gap = 6, pad = 6,
-		ui.field{key = "path", grow = 1, value = st.path, placeholder = KIND[st.file_kind] .. " · path relative to this session",
+		ui.field{key = "path", grow = 1, value = st.path, placeholder = KIND[st.file_kind] .. (p.web and " · path relative to this checkout" or " · path relative to this session"),
 			on_change = ui.intent("path"), on_submit = st.path ~= "" and ui.intent("open_file") or nil},
 		ui.button{key = "open", label = "Open", disabled = st.path == "", on_press = ui.intent("open_file")},
 		ui.button{key = "close", label = "Cancel", on_press = ui.intent("dismiss")},
@@ -533,7 +533,7 @@ return ui.component{
 			command_only = v.window == nil or (v.client or {}).platform == "web",
 			app_seq = seq > app_floor and seq or nil, apps = seq > app_floor and apps.apps or nil,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
-			changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
+			root = (fv.root or ""):match("^@%x+$"), changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
 			project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
 			checkout = checkout or fv.branch or (#(fv.worktrees or {}) > 0 and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
 			counts = {sessions = tv.project_sessions, jobs = tv.project_jobs, tools = tv.project_tools},
@@ -561,7 +561,7 @@ return ui.component{
 			st.new_open = false
 			local k, session = a.kind, a.session
 			if k == "pi" then deck.actions.dispatch(deck.act("new_chat", {project_id = a.project}))
-			elseif k == "editor" or k == "markdown" then st.file_kind, st.path, st.file_session = k, "", session
+			elseif k == "editor" or k == "markdown" then st.file_kind, st.path, st.file_session, st.file_root = k, "", session, a.root
 			elseif k == "shell" then deck.actions.dispatch(deck.act("new_shell_tab", {session = session}))
 			elseif k == "browser" then deck.actions.dispatch(deck.act("browser_open", {session = session, url = "about:blank"}))
 			elseif k == "changes" then deck.actions.dispatch(deck.act("changes_open", {session = session}))
@@ -577,7 +577,7 @@ return ui.component{
 		dismiss = function(st) st.panes = false; st.new_open, st.menu_tab, st.handoff_open, st.checkouts, st.file_kind = false, 0, false, false, "" end,
 		path = function(st, a) st.path = a.value or "" end,
 		open_file = function(st)
-			local args = {session = st.file_session, path = st.path}
+			local args = {session = st.file_session, path = st.file_root and st.file_root .. "/" .. st.path or st.path}
 			deck.actions.dispatch(st.file_kind == "markdown" and deck.act("markdown_open", args) or deck.act("open_file", args))
 			st.file_kind = ""
 		end,

@@ -54,6 +54,8 @@ viewport_projection :: proc(t: ^testing.T) {
 	tk_shell_session(root)
 	state.layout.left_tab = .Files
 	cp := Ui_Control_Plane{explorer = true}
+	ui_view_json(&state, "files", {web = true}, &cp)
+	viewport_wait_files(t, root)
 	warm, _ := ui_view_json(&state, "files", {web = true}, &cp)
 	testing.expect(t, strings.contains(warm, "row-499.txt"))
 	for selector in ([]bool{true, false}) {
@@ -193,4 +195,43 @@ viewport_local_workspace :: proc(t: ^testing.T) {
 	viewport_test_device("")
 	testing.expect_value(t, files_workspace(&state), root)
 	testing.expect_value(t, state.files.back_session, 10)
+}
+
+@(test)
+viewport_find_files :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "find-view")
+	tk_shell_session(root)
+	assert(tk_write(fmt.tprintf("%s/deep/needle.txt", root)))
+	assert(tk_write(fmt.tprintf("%s/cfg/.credentials.json", root), "{}"))
+	assert(tk_write(fmt.tprintf("%s/cfg/settings.json", root), "{}"))
+	before := fs_stats.list_runs_sync
+	find := Find_Files{root = root, query = "needle"}
+	for web in ([]bool{true, false}) {
+		r := run_command(find, {kind = .UI, web = web})
+		testing.expect(t, r.ok && json_path(r.data, "loading") == "true", "UI cold cache is nonblocking")
+		testing.expect_value(t, fs_stats.list_runs_sync, before)
+	}
+	r := run_command(find, {kind = .Script})
+	testing.expect(t, r.ok && strings.contains(r.data, "deep/needle.txt"), "scripts get a complete answer")
+	for _ in 0 ..< 500 {
+		inbox_drain()
+		if !fs_list_loading(root) do break
+		time.sleep(time.Millisecond)
+	}
+	state.focus_widget = "palette"
+	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+	testing.expect(t, !strings.contains(view, "cfg/settings.json"), "preview also excludes files inside a protected folder")
+	testing.expect(t, strings.contains(view, `"rel":"deep/needle.txt"`) && !strings.contains(view, root), "blank preview includes deep paths without absolute names")
+}
+
+@(private)
+viewport_wait_files :: proc(t: ^testing.T, root: string) {
+	for _ in 0 ..< 1000 {
+		inbox_drain()
+		files_listing_done()
+		if files_listing == nil && !fs_list_loading(root) do return
+		time.sleep(5*time.Millisecond)
+	}
+	testing.expect(t, false, "directory and file lists arrived")
 }

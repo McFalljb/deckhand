@@ -1043,7 +1043,7 @@ w09_palette_web :: proc(t: ^testing.T) {
 		`{"id":"text_bigger","title":"Bigger text","device":true,"enabled":true},{"id":"select_next_occurrence","title":"Select next occurrence","reason":"Not in the web editor","enabled":false},` +
 		`{"id":"browser_find","title":"Browser: find in page","command":{"type":"browser_find","tab_id":57},"enabled":true},` +
 		`{"id":"deck_view","title":"Toggle Deck view","enabled":true,"command":{"type":"focus_session","session":44}},{"id":"machine_add","title":"Add a machine…","command":{"type":"set_focus","widget":"settings:machine_add"},"enabled":true},{"id":"reveal_file","title":"Reveal in Finder","reason":"Finder","enabled":false}]}`)
-	host_set_view(&h, "files", `{"root":"@abc","visible":[{"name":"readme","rel":"readme","path":"/unexpected/readme"}]}`)
+	host_set_view(&h, "files", `{"root":"@abc","preview":[{"name":"readme","rel":"readme","path":"/unexpected/readme"}]}`)
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	p := PROFILE_DESKTOP
 	tr := &h.profiles[p].tree

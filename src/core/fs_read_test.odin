@@ -110,6 +110,8 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	}
 
 	// a listed worktree of a known project: listed, read, searched, by the user and a paired browser
+	fs_project_files_cached(wt)
+	viewport_wait_files(t, wt)
 	for by in ([]Caller{user, web}) {
 		r := ls(wt, by)
 		testing.expect(t, r.ok && strings.contains(r.data, `"a.txt"`), r.error)

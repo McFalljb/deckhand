@@ -272,9 +272,11 @@ Some things are never Lua's, whatever the trust:
   `job_runs` returns only redacted history rows, never summary paths.
 - Bundled browser **Project files** and **Quick Open** use the current checkout's opaque
   `@` handle plus a relative path. Only after validating both does the core open the file
-  with `show_file`. A plain path in the New tab form is **not** a checkout handle: it goes
-  unchanged to `open_file` and its own checks, independent of the Mac's left tab. Browsers
-  have no native editor host, so that command returns `no_window`.
+  with `show_file`. New tab accepts checkout-relative names only. `files.preview` contains
+  the palette's bounded, relative preview from the cached index. Cold `find_files` replies
+  can say `loading:true` to UI callers. Web Quick Open coalesces typing and waits for that
+  index before answering the latest query. A reconnect of the same device retains the VM
+  and its outcome sequence for the idle period, not old link tickets.
 - A user or mod file cannot claim the bundled provider (its files are refused), and a provider
   mixing user and mod files loads none of them.
 - `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can

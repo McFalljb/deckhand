@@ -19,6 +19,8 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
+import "core:sync"
+import "core:thread"
 import "core:time"
 
 Set_Left_Tab :: struct {
@@ -270,7 +272,7 @@ files_renamed :: proc(from, to: string) {
 			for d in dirs do files_set_expanded(root, d, true)
 		}
 	} else if r := settings_tree_root(from); r != "" && r == settings_tree_root(to) do files_renamed_in(r, from, to)
-	for v in ([]^Files_View{&files_ui}) {
+	for v in ([]^Files_View{tree_view()}) {
 		if v.cursor == from || strings.has_prefix(v.cursor, strings.concatenate({from, "/"}, context.temp_allocator)) {
 			files_select_in(v, strings.concatenate({to, v.cursor[len(from):]}, context.temp_allocator))
 			v.reveal = false
@@ -373,27 +375,76 @@ walk_hidden: map[string]bool // temp allocator
 // Bumped whenever a listing is (re)loaded or marked stale.
 files_cache_gen: u64
 
-// The listing of dir, loaded (or reloaded when stale) now.
-files_dir :: proc(dir: string, ignored: bool) -> ^Files_Dir {
+// A single directory worker, with no references to a live view or listing. A refresh
+// or watcher invalidation while it runs invalidates the answer, not the worker's input.
+Files_Listing :: struct {
+	dir: string,
+	gen: u64,
+	listing: Files_Dir,
+	done: bool,
+}
+files_listing: ^Files_Listing
+
+files_listing_done :: proc() {
+	j := files_listing
+	if j == nil || !sync.atomic_load(&j.done) do return
+	context.allocator = runtime.heap_allocator()
+	if d := files_cache[j.dir]; d != nil && j.gen == files_cache_gen && d.stale {
+		files_dir_clear(d)
+		delete(d.entries)
+		d^ = j.listing
+		for e in d.entries do if e.ignored do fs_remember_ignored(j.dir, e.name)
+	} else {
+		files_dir_clear(&j.listing)
+		delete(j.listing.entries)
+	}
+	delete(j.dir)
+	free(j)
+	files_listing = nil
+	files_cache_gen += 1
+	ui_sup.sent_version = ~state.version
+}
+
+files_dir :: proc(dir: string, ignored: bool, web := false) -> ^Files_Dir {
 	d := files_cache[dir]
 	if d != nil && !d.stale && d.ignored == ignored do return d
 	if d == nil {
 		d = new(Files_Dir)
 		files_cache[strings.clone(dir)] = d
 	}
+	if web {
+		d.stale = true
+		if files_listing == nil {
+			window_watch_folder(fs_root_of(dir))
+			fs_stats.relists += 1
+			files_listing = new_clone(Files_Listing{dir = strings.clone(dir), gen = files_cache_gen, listing = {ignored = ignored}})
+			thread.run_with_poly_data(files_listing, proc(j: ^Files_Listing) {
+				context.allocator = runtime.heap_allocator()
+				files_dir_load(&j.listing, j.dir, j.listing.ignored, true)
+				free_all(context.temp_allocator)
+				sync.atomic_store(&j.done, true)
+			})
+		}
+		return d
+	}
 	files_dir_clear(d)
-	d.stale, d.ignored = false, ignored
 	fs_stats.relists += 1
+	files_dir_load(d, dir, ignored, false)
+	files_cache_gen += 1
+	return d
+}
+
+@(private = "file")
+files_dir_load :: proc(d: ^Files_Dir, dir: string, ignored, worker: bool) {
+	d.stale, d.ignored = false, ignored
 	t0 := time.tick_now()
 	_, d.stamp = path_stat(dir)
-	entries, err := fs_read_dir(dir, with_ignored = true, parent_ignored = ignored, for_user = true)
-	if autotest_active && time.tick_since(t0) > 20 * time.Millisecond do log_f("FILES listed %s: %d entries in %.1f ms\n", dir, len(entries), time.duration_milliseconds(time.tick_since(t0)))
+	entries, err := fs_read_dir(dir, with_ignored = true, parent_ignored = ignored, for_user = true, worker = worker)
+	if !worker && autotest_active && time.tick_since(t0) > 20 * time.Millisecond do log_f("FILES listed %s: %d entries in %.1f ms\n", dir, len(entries), time.duration_milliseconds(time.tick_since(t0)))
 	if err != "" do d.err = strings.clone(err)
 	if r := fs_real(dir); r != dir do d.real = strings.clone(r)
 	reserve(&d.entries, len(entries))
 	for e in entries do append(&d.entries, Fs_Entry{name = strings.clone(e.name), kind = e.kind, ignored = e.ignored})
-	files_cache_gen += 1
-	return d
 }
 
 @(private = "file")
@@ -418,7 +469,7 @@ files_path_changed :: proc(path: string) {
 		return k == path || k == dir || (gitignore && strings.has_prefix(k, below))
 	}
 	for k, d in files_cache {
-		if d.stale do continue
+		if d.stale && (files_listing == nil || k != files_listing.dir) do continue
 		// by the path the tree shows, or by its real path (a folder open below a symlink)
 		if hit(k, path, dir, below, gitignore) || (d.real != "" && hit(d.real, path, dir, below, gitignore)) {
 			d.stale = true
@@ -458,8 +509,22 @@ files_refresh :: proc() {
 	wt_refresh() // worktrees and branches are read again too
 }
 
+files_view_free :: proc(v: ^Files_View) {
+	files_sel_set(v, nil)
+	files_sel_cursor(v, "")
+	files_sel_anchor(v, "")
+	delete(v.selected)
+	delete(v.active_file)
+	delete(v.repo_checked)
+	virtual.arena_destroy(&v.arena)
+	v^ = {}
+}
+
 @(private = "package")
 files_test_cleanup :: proc() {
+	files_view_free(&viewer.files)
+	delete(viewer.root)
+	viewer.root, viewer.root_version = "", 0
 	files_sel_set(&files_ui, nil)
 	files_sel_cursor(&files_ui, "")
 	files_sel_anchor(&files_ui, "")
@@ -485,6 +550,7 @@ Files_Row :: struct {
 	expanded: bool, // a folder shown open
 	more:     int, // > 0: an "N more…" row standing for that many entries
 	rel:      string, // filter results: the path relative to the root
+	web_safe: bool, // verdict at rebuild; paths are checked again on dispatch
 	error:    string, // a folder that could not be listed (path): why, with a Retry button
 }
 
@@ -496,7 +562,7 @@ Files_View :: struct {
 	cache_gen:    u64,
 	files_list:   rawptr, // filter mode: the project file list the results are from
 	built:        bool,
-	web:          bool, // a browser filters its own rows; never use the window's cached selection
+	walked:       map[string]bool, // keys and map in the view arena
 	builds:       int, // how many rebuilds (tests)
 	repo_checked: string, // the root whose repository was registered (owned)
 	// UI state (ui_files.odin)
@@ -510,13 +576,13 @@ Files_View :: struct {
 files_ui: Files_View
 
 // The Files tab's tree.
-tree_view :: proc() -> ^Files_View {return &files_ui}
+tree_view :: proc() -> ^Files_View {return viewport_live == 0 ? &files_ui : &viewer.files}
 
 // The rows of the Files tab's tree.
-tree_rows :: proc() -> []Files_Row {return files_rows(files_root())}
+tree_rows :: proc() -> []Files_Row {return files_rows(files_root(), web = viewport_live != 0)}
 
 // Moves the Files tab's selection to path (and scrolls it into view at the next layout).
-files_select :: proc(path: string) {files_select_in(&files_ui, path)}
+files_select :: proc(path: string) {files_select_in(tree_view(), path)}
 
 files_select_in :: proc(v: ^Files_View, path: string) {
 	files_sel_cursor(v, path)
@@ -718,37 +784,47 @@ files_type_match :: proc(rows: []Files_Row, from: int, prefix: string) -> int {
 // The rows of the tree at root, rebuilt if anything they show changed.
 files_rows :: proc(root: string, web := false) -> []Files_Row {
 	if root == "" do return nil
-	files_list: rawptr
-	if !web && state.files.filter != "" do files_list = raw_data(fs_project_files(root))
-	if files_ui.built && files_ui.web == web && files_ui.root == root && files_ui.state_gen == files_state_gen && files_ui.cache_gen == files_cache_gen && files_ui.files_list == files_list do return files_ui.rows[:]
-	if files_ui.repo_checked != root {
+	v := web ? &viewer.files : &files_ui
+	files: []string
+	if state.files.filter != "" {
+		if web do files, _ = fs_project_files_cached(root)
+		else do files = fs_project_files(root)
+	}
+	files_list := rawptr(raw_data(files))
+	if v.built && v.root == root && v.state_gen == files_state_gen && v.cache_gen == files_cache_gen && v.files_list == files_list do return v.rows[:]
+	if !web && v.repo_checked != root {
 		// the repository's status, once per root (git runs once here; codes come from a worker)
 		fs_git_repo(root)
-		delete(files_ui.repo_checked)
-		files_ui.repo_checked = strings.clone(root)
+		delete(v.repo_checked)
+		v.repo_checked = strings.clone(root)
 	}
-	virtual.arena_destroy(&files_ui.arena)
-	_ = virtual.arena_init_growing(&files_ui.arena)
-	a := virtual.arena_allocator(&files_ui.arena)
-	files_ui.rows = make([dynamic]Files_Row, a)
-	files_ui.root = strings.clone(root, a)
-	files_ui.web = web
-	if !web && state.files.filter != "" {
-		files_filter_rows(root, a)
+	virtual.arena_destroy(&v.arena)
+	_ = virtual.arena_init_growing(&v.arena)
+	a := virtual.arena_allocator(&v.arena)
+	v.rows = make([dynamic]Files_Row, a)
+	v.root = strings.clone(root, a)
+	v.walked = make(map[string]bool, a)
+	if state.files.filter != "" {
+		files_filter_rows(v, files, root, a)
 	} else {
 		open := make(map[string]bool, context.temp_allocator)
 		for d in files_expanded_dirs(root) do open[d] = true
 		walk_roots = fs_roots_for(Caller{kind = .UI}) // once per rebuild (realpath per project)
-		walk_hide = !web && state.files.hide_ignored
+		walk_hide = state.files.hide_ignored
 		walk_hidden = make(map[string]bool, context.temp_allocator)
-		files_walk(&files_ui, root, "", 0, false, open, a)
+		files_walk(v, root, "", 0, false, open, a, web)
 		walk_roots = nil
 		// rows the user cannot see are never selected (nothing hidden is trashed or moved)
-		if !web && (walk_hide || len(walk_hidden) > 0) do files_sel_drop_hidden(&files_ui, root, walk_hidden)
+		if !web && (walk_hide || len(walk_hidden) > 0) do files_sel_drop_hidden(v, root, walk_hidden)
 		walk_hide, walk_hidden = false, nil
 		// listings of folders no longer shown are dropped: memory follows what is open
 		drop := make([dynamic]string, context.temp_allocator)
-		for k, _ in files_cache do if !(k in walked) do append(&drop, k)
+		for k, _ in files_cache {
+			if k in walked || k in files_ui.walked || k in viewer.files.walked do continue
+			keep := false
+			for _, slot in viewports do if k in slot.rt.files.walked {keep = true; break}
+			if !keep do append(&drop, k)
+		}
 		for k in drop {
 			key, d := delete_key(&files_cache, k)
 			files_dir_clear(d)
@@ -758,10 +834,16 @@ files_rows :: proc(root: string, web := false) -> []Files_Row {
 		}
 		clear(&walked)
 	}
+	if web {
+		creds := credential_snapshot(context.temp_allocator)
+		marks := credential_mark_cache_init(context.temp_allocator)
+		places := make(map[string]bool, context.temp_allocator)
+		for &r in v.rows do r.web_safe = files_web_safe(root, r.path, &creds, &marks, &places)
+	}
 	// listing may have bumped the cache gen: these rows are current for it
-	files_ui.state_gen, files_ui.cache_gen, files_ui.files_list, files_ui.built = files_state_gen, files_cache_gen, files_list, true
-	files_ui.builds += 1
-	return files_ui.rows[:]
+	v.state_gen, v.cache_gen, v.files_list, v.built = files_state_gen, files_cache_gen, files_list, true
+	v.builds += 1
+	return v.rows[:]
 }
 
 @(private = "file")
@@ -790,11 +872,12 @@ file_mod_hidden :: proc(root, full, rel_local: string) -> bool {
 }
 
 // Appends dir's entries (and open folders' below them) to v's rows.
-files_walk :: proc(v: ^Files_View, dir, rel: string, depth: int, ignored: bool, open: map[string]bool, a: runtime.Allocator) {
+files_walk :: proc(v: ^Files_View, dir, rel: string, depth: int, ignored: bool, open: map[string]bool, a: runtime.Allocator, web := false) {
 	// The local window can follow a folder link out of the checkout. A browser cannot.
-	if v.web && (fs_real(dir) != dir || !within(dir, v.root) || fs_credential_place(dir)) do return
-	d := files_dir(dir, ignored)
+	if web && (fs_real(dir) != dir || !within(dir, v.root) || fs_credential_place(dir)) do return
+	d := files_dir(dir, ignored, web)
 	walked[dir] = true
+	if v.walked != nil do v.walked[strings.clone(dir, a)] = true
 	if d.err != "" {
 		// never an empty-looking folder: why, and a Retry (ui_files.odin)
 		append(&v.rows, Files_Row{path = strings.clone(dir, a), depth = depth, error = strings.clone(d.err, a)})
@@ -832,9 +915,9 @@ files_walk :: proc(v: ^Files_View, dir, rel: string, depth: int, ignored: bool, 
 			// the folders below it is kept under it (files_expand_key)
 			sub := make(map[string]bool, context.temp_allocator)
 			for x in files_expanded_dirs(full) do sub[x] = true
-			files_walk(v, full, "", depth + 1, e.ignored, sub, a)
+			files_walk(v, full, "", depth + 1, e.ignored, sub, a, web)
 		} else {
-			files_walk(v, full, r, depth + 1, e.ignored, open, a)
+			files_walk(v, full, r, depth + 1, e.ignored, open, a, web)
 		}
 	}
 }
@@ -854,8 +937,7 @@ files_cached_dirs :: proc(dir: string) -> []string {
 // Filter mode: the project's files (git's list, ignored ones left out)
 // whose path matches every word, best first, flat.
 @(private = "file")
-files_filter_rows :: proc(root: string, a: runtime.Allocator) {
-	files := fs_project_files(root)
+files_filter_rows :: proc(v: ^Files_View, files: []string, root: string, a: runtime.Allocator) {
 	hits := files_filter_match(files, state.files.filter)
 	shown := 0
 	hidden := make(map[string]bool, context.temp_allocator)
@@ -874,14 +956,14 @@ files_filter_rows :: proc(root: string, a: runtime.Allocator) {
 				if file_mod_hidden(root, rfull, rrel) do hidden[rfull] = true
 				else do more += 1
 			}
-			if more > 0 do append(&files_ui.rows, Files_Row{path = strings.clone(root, a), more = more})
+			if more > 0 do append(&v.rows, Files_Row{path = strings.clone(root, a), more = more})
 			break
 		}
 		shown += 1
 		full := strings.clone(full_tmp, a)
-		append(&files_ui.rows, Files_Row{path = full, name = full[len(full) - len(filepath.base(rel)):], rel = full[len(root) + 1:], kind = .File})
+		append(&v.rows, Files_Row{path = full, name = full[len(full) - len(filepath.base(rel)):], rel = full[len(root) + 1:], kind = .File})
 	}
-	if len(hidden) > 0 do files_sel_drop_hidden(&files_ui, root, hidden)
+	if len(hidden) > 0 do files_sel_drop_hidden(v, root, hidden)
 }
 
 // The indexes of the files (relative paths) that match every word of query, best first (a word
@@ -1107,4 +1189,19 @@ files_retry :: proc(dir: string) {
 		files_cache_gen += 1
 	}
 	window_state_changed()
+}
+
+// Same name, realpath and hard-link exclusions as an open. Snapshot credentials once
+// per rebuild rather than rediscovering every identity on every frame.
+files_web_safe :: proc(root, path: string, creds: ^Credential_Snapshot, marks: ^Credential_Mark_Cache, places: ^map[string]bool) -> bool {
+	if !within(path, root) || fs_in_git(path) || fs_real(path) != path || wt_secret_name(filepath.base(path)) ||
+	   show_secret(path, creds.real_home) || credential_path_snap(path, creds, marks) {return false}
+	k, st := path_stat(path)
+	if k == .File && len(creds.ids) > 0 && credential_inode(st.dev, st.inode, creds.ids) do return false
+	// Flat index hits do not pass through files_walk's directory checks. As in
+	// find_files, even ordinary names inside a credential place are private.
+	dir := k == .Dir ? path : tdir(path)
+	if dir == root do return true // the checkout has already been checked
+	if dir not_in places^ do places^[dir] = fs_credential_place(dir)
+	return !places^[dir]
 }

@@ -1358,7 +1358,7 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 		// projecting only the opaque handle, the matching query and relative names.
 		hits: struct {root: string, paths: []string, more: bool}
 		root := ui_web_files_root()
-		if decoded, _ := atlas_wire_decode(r.data, &hits); decoded && root != "" && hits.root == root && ui_view_hash(root) == ui_sup.explorer_hash {
+		if decoded, _ := atlas_wire_decode(r.data, &hits); decoded && root != "" && hits.root == root && ui_view_hash(root) == viewer.explorer_hash {
 			handle := ui_web_root_id(root)
 			strings.write_string(&b, `,"data":{"root":`)
 			json_quote(&b, handle)
@@ -1400,7 +1400,7 @@ link_web_result :: proc(name: string, r: Result, request: u64, query := "", save
 		if decoded && deleted.trashed > 0 {
 			window_link_toast(fmt.tprintf("Moved %d %s to the Trash", deleted.trashed, deleted.trashed == 1 ? "item" : "items"), false)
 		}
-		if decoded && deleted.trashed == 1 && len(deleted.restore) == 1 && root != "" && ui_view_hash(root) == ui_sup.explorer_hash {
+		if decoded && deleted.trashed == 1 && len(deleted.restore) == 1 && root != "" && ui_view_hash(root) == viewer.explorer_hash {
 			x := deleted.restore[0]
 			if within(x.path, root) && x.path != root {
 				strings.write_string(&b, `,"data":{"restore":[{"path":`)

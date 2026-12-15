@@ -113,6 +113,9 @@ test("desktop web, Mac window closed: the user's sidebar, tabs, split terminal +
     assert.ok(tabs.length >= 3, "the tab strip (and Settings' rail)");
     const dialogs = root.all("uit-k-dialog");
     assert.ok(dialogs.length >= 2, "Settings and the approval layer");
+    const settings = dialogs.find((e) => e.getAttribute("data-uit-key") === "deckhand.settings")!;
+    assert.equal(settings.style.height, "740px", "a definite height for the scrolling body, as on native");
+    assert.equal(settings.style.maxHeight, undefined, "leave the viewport cap to the dialog layer");
     const natives = root.all("uit-native").filter((e) => e.getAttribute("data-protected") === "");
     assert.ok(natives.length >= 1, "the protected approval");
     assert.match(root.textContent, /Approval needed/);

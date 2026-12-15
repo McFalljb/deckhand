@@ -65,7 +65,7 @@ UIT_FIT_WINDOW :: 256 // bytes of a line's rest text_fit shapes at least (else 4
 // ---- theme ----
 
 UI_Tree_Palette :: struct {
-	bg, rail, pop, line, fg, muted, accent, hover, sel, warn, danger, ok, scrim: core.Rgba,
+	bg, rail, pop, line, fg, muted, accent, on_accent, running, hover, sel, warn, danger, ok, scrim: core.Rgba,
 }
 
 // ui: the tree's palette (its theme over Study 06); host: Study 06 alone, what protected natives use.
@@ -76,18 +76,18 @@ UI_Tree_Theme :: struct {
 
 // uitree.css's --uit-* (Study 06), dark and light.
 UIT_STUDY06_DARK :: UI_Tree_Palette {
-	bg = {0x12, 0x15, 0x1b, 0xff}, rail = {0x19, 0x1d, 0x25, 0xff}, pop = {0x20, 0x25, 0x2e, 0xff},
-	line = {0x2d, 0x32, 0x3d, 0xff}, fg = {0xe3, 0xe9, 0xf2, 0xff}, muted = {0x9d, 0xa9, 0xbc, 0xff},
-	accent = {0x9b, 0xc4, 0xff, 0xff}, hover = {0xff, 0xff, 0xff, 0x0c}, sel = {0x29, 0x39, 0x50, 0xff},
-	warn = {0xef, 0xbf, 0x7c, 0xff}, danger = {0xef, 0x8a, 0x8a, 0xff}, ok = {0x78, 0xda, 0xbb, 0xff},
-	scrim = {0x05, 0x07, 0x0b, 0xb0},
+	bg = {0x11, 0x14, 0x19, 0xff}, rail = {0x18, 0x1c, 0x22, 0xff}, pop = {0x1c, 0x21, 0x2a, 0xff},
+	line = {0x2b, 0x30, 0x3a, 0xff}, fg = {0xe6, 0xeb, 0xf3, 0xff}, muted = {0xa0, 0xac, 0xbd, 0xff},
+	accent = {0x98, 0xc3, 0xff, 0xff}, on_accent = {0x0b, 0x10, 0x20, 0xff}, running = {0x6f, 0xc8, 0xd8, 0xff},
+	hover = {0xff, 0xff, 0xff, 0x0c}, sel = {0x24, 0x36, 0x4f, 0xff}, scrim = {0x02, 0x04, 0x0a, 0x9c},
+	warn = {0xef, 0xbf, 0x7c, 0xff}, danger = {0xf2, 0x87, 0x7f, 0xff}, ok = {0x7b, 0xdc, 0xc0, 0xff},
 }
 UIT_STUDY06_LIGHT :: UI_Tree_Palette {
-	bg = {0xf7, 0xf8, 0xfa, 0xff}, rail = {0xee, 0xf1, 0xf5, 0xff}, pop = {0xff, 0xff, 0xff, 0xff},
-	line = {0xd8, 0xdd, 0xe6, 0xff}, fg = {0x1b, 0x22, 0x30, 0xff}, muted = {0x5b, 0x64, 0x72, 0xff},
-	accent = {0x25, 0x63, 0xeb, 0xff}, hover = {0x00, 0x00, 0x00, 0x0a}, sel = {0xdb, 0xe6, 0xfb, 0xff},
-	warn = {0xa7, 0x6a, 0x00, 0xff}, danger = {0xc6, 0x2f, 0x2f, 0xff}, ok = {0x0f, 0x8a, 0x6a, 0xff},
-	scrim = {0x10, 0x14, 0x1a, 0x66},
+	bg = {0xff, 0xff, 0xff, 0xff}, rail = {0xf6, 0xf7, 0xf9, 0xff}, pop = {0xff, 0xff, 0xff, 0xff},
+	line = {0xe2, 0xe6, 0xee, 0xff}, fg = {0x11, 0x18, 0x27, 0xff}, muted = {0x4a, 0x53, 0x63, 0xff},
+	accent = {0x25, 0x63, 0xeb, 0xff}, on_accent = {0xff, 0xff, 0xff, 0xff}, running = {0x0b, 0x6a, 0x80, 0xff},
+	hover = {0x00, 0x00, 0x00, 0x0a}, sel = {0xd5, 0xe2, 0xf7, 0xff}, scrim = {0x00, 0x00, 0x00, 0x3c},
+	warn = {0x8a, 0x56, 0x00, 0xff}, danger = {0xb8, 0x35, 0x2a, 0xff}, ok = {0x0d, 0x73, 0x56, 0xff},
 }
 
 // The palette slot a theme token names (uitree.css's --ui-<name>, and the long names), or nil.
@@ -106,6 +106,8 @@ uit_slot :: proc(p: ^UI_Tree_Palette, name: string) -> ^core.Rgba {
 	case "fg", "text":                        return &p.fg
 	case "muted", "text-muted":               return &p.muted
 	case "accent", "hi":                      return &p.accent
+	case "text-on-accent":                    return &p.on_accent
+	case "running":                           return &p.running
 	case "hover", "bg-hover":                 return &p.hover
 	case "sel", "bg-active", "selected":      return &p.sel
 	case "warn", "warning", "warm":           return &p.warn
@@ -971,11 +973,12 @@ uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 	// UI_TONE_NAMES in lua_sandbox/ui_vm.odin: default inherits, secondary is muted.
 	switch n.style.tone {
 	case 2, 3: c = w.pal.muted
-	case 4, 5: c = w.pal.accent
+	case 4:    c = w.pal.accent
+	case 5:    c = w.pal.running
 	case 6:    c = w.pal.warn
 	case 7:    c = w.pal.ok
 	case 8:    c = w.pal.danger
-	case 9:    c = w.pal.bg
+	case 9:    c = w.pal.on_accent
 	}
 	if fc, ok := ui_tree_token_color(w.t, n.style.fg); ok do c = fc
 	if .Disabled in n.flags do c = with_alpha(c, 0.5)
@@ -1129,7 +1132,10 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 	ev := n.events[uit_activation(n)]
 	focused := s.focused == id
 	ring :: proc(d: ^clay.ElementDeclaration, on: bool, pal: ^UI_Tree_Palette) {
-		if on do d.border = {color = cc(pal.accent), width = clay.BorderOutside(pu(2))}
+		if on {
+			ink := to_rgba(d.backgroundColor) == pal.accent ? pal.on_accent : pal.accent
+			d.border = {color = cc(ink), width = clay.BorderOutside(pu(2))}
+		}
 	}
 	switch n.kind {
 	case .None, .Row, .Column, .Slot, .Focus_Group, .Menu, .Tree, .Tabs, .Table:
@@ -1325,7 +1331,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if clay.UI(elem)(d) do uit_doc(w, n, ctx, room)
 	case .Button, .Menu_Item, .Tab:
 		d := uit_decl(w, n, .Row)
-		d.layout.childGap = pu(6)
+		if d.layout.childGap == 0 do d.layout.childGap = pu(6)
 		d.layout.childAlignment = {y = .Center}
 		if d.layout.padding == {} do d.layout.padding = {pu(10), pu(10), 0, 0}
 		if n.layout.h.kind == .Fit do d.layout.sizing.height = clay.SizingFit({min = px(UIT_ROW_H)})
@@ -1345,10 +1351,10 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				d.border = {color = cc(with_alpha(pal.accent, 0.35)), width = clay.BorderOutside(pu(1))}
 			}
 		}
+		ring(&d, focused, pal)
 		if n.kind == .Menu_Item && (parent.layer == .Popover || parent.layer == .Modal_Popover) {
 			d.backgroundColor = cc(with_alpha(pal.accent, h * 0.1))
 		} else do d.backgroundColor = cc(uit_over(to_rgba(d.backgroundColor), with_alpha(pal.hover, h)))
-		ring(&d, focused, pal)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		uit_clip_kids(w, &d, elem, &ctx)
 		if clay.UI(elem)(d) {
@@ -1385,7 +1391,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				backgroundColor = cc(.Disabled in n.flags ? with_alpha(track, 0.5) : track),
 				cornerRadius = clay.CornerRadiusAll(px(8)),
 			}) {
-				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(10)), clay.SizingFixed(px(10))}}, backgroundColor = cc(on ? pal.bg : pal.fg), cornerRadius = clay.CornerRadiusAll(px(6))}) {}
+				if clay.UI()({layout = {sizing = {clay.SizingFixed(px(10)), clay.SizingFixed(px(10))}}, backgroundColor = cc(on ? pal.on_accent : pal.fg), cornerRadius = clay.CornerRadiusAll(px(6))}) {}
 			}
 			if label := uit_label(w, n); label != "" && .Clip not_in n.flags do clay.TextDynamic(label, txt_single(ctx.fg, weight))
 		}

@@ -32,7 +32,9 @@ export function themeVars(theme: UiTheme): Record<string, string> {
   const out: Record<string, string> = {};
   theme.tokens.forEach(([name, value], i) => {
     if (!tokenValueOk(value)) return;
-    out[`--uin-${i + 1}`] = value;
+    // Like native uit_parse_len, accept both unitless and px corner radii.
+    const radius = name.startsWith("radius.") && /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value);
+    out[`--uin-${i + 1}`] = radius ? `${Math.min(64, Number(radius[1]))}px` : value;
     if (TOKEN_NAME.test(name)) out[`--ui-${name.replace(/\./g, "-")}`] = value;
   });
   return out;
@@ -45,6 +47,7 @@ function sizeCss(s: Size, axis: "width" | "height", parentDir: "row" | "column" 
   switch (s.kind) {
     case "grow":
       if (main) out.flex = `${s.v || 1} 1 0`;
+      else if (s.max) out[axis] = "100%"; // a capped child still follows the parent's alignment
       else out.alignSelf = "stretch";
       break;
     case "fixed":
@@ -70,8 +73,12 @@ const JUSTIFY = ["", "flex-start", "center", "flex-end", "flex-start", "space-be
 export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"] }, parentDir: "row" | "column" | null): Record<string, string> {
   const out: Record<string, string> = {};
   const l = n.layout;
-  sizeCss(l.w, "width", parentDir, out);
-  sizeCss(l.h, "height", parentDir, out);
+  // Dialogs float in a viewport grid, not their logical parent's flexbox. A
+  // grow height needs a definite size or the scrolling body collapses to zero.
+  if (n.kind === "dialog" && l.w.kind === "grow") out.width = l.w.max ? `${l.w.max}px` : "100%";
+  else sizeCss(l.w, "width", parentDir, out);
+  if (n.kind === "dialog" && l.h.kind === "grow") out.height = l.h.max ? `${l.h.max}px` : "100%";
+  else sizeCss(l.h, "height", parentDir, out);
   if (l.pad.some((x) => x)) out.padding = l.pad.map((x) => `${x}px`).join(" ");
   if (l.gap) out.gap = `${l.gap}px`;
   if (n.kind === "row" || n.kind === "column" || n.kind === "focus_group" || n.kind === "slot") {
@@ -79,7 +86,11 @@ export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"
     if (l.justify) out.justifyContent = JUSTIFY[l.justify] ?? "flex-start";
   }
   const s = n.style;
-  if (s.bg) out.background = tok(s.bg);
+  if (s.bg) {
+    // A shorthand background would erase the search glyph and hover overlay.
+    const layered = n.kind === "field" || n.kind === "button" || n.kind === "tab" || n.kind === "menu_item" || n.kind === "toggle";
+    out[layered ? "backgroundColor" : "background"] = tok(s.bg);
+  }
   if (s.fg) out.color = tok(s.fg);
   if (s.border) out.border = `1px solid ${tok(s.border)}`;
   if (s.radius) out.borderRadius = tok(s.radius);
@@ -90,6 +101,8 @@ export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"
 export function childDir(n: { kind: UiNode["kind"]; layout: Layout }): "row" | "column" | null {
   switch (n.kind) {
     case "row":
+    case "button":
+    case "menu_item":
     case "tabs":
       return "row";
     case "column":

@@ -44,9 +44,9 @@ local function card(p, st, c)
 		if (c.conflict or "") ~= "" then kids[#kids + 1] = ui.text{key = "conflict", c.conflict, tone = "waiting", wrap = true} end
 		details = ui.column{key = "details", gap = 5, pad = 10, bg = "bg_field", radius = "radius.md", table.unpack(kids)}
 	end
-	return N(ui.column, {key = "card:" .. c.id, gap = 13, pad = {15, 16}, bg = retired and "rail" or "bg_panel", border = "line", radius = "radius.lg", role = "listitem", label = c.summary},
+	return N(ui.column, {key = "card:" .. c.id, gap = 13, pad = {15, 16}, bg = retired and "rail" or "bg_field", border = "line", radius = "radius.lg", role = "listitem", label = c.summary},
 		ui.text{key = "origin", ((c.scope or "") ~= "" and c.scope or "Across projects") .. " · " .. (c.provenance or "Atlas")
-			.. " · " .. ((c.target or "") ~= "" and c.target or KIND_NAMES[c.kind] or c.kind), fg = "muted", wrap = true},
+			.. " · " .. ((c.target or "") ~= "" and c.target or KIND_NAMES[c.kind] or c.kind), tone = "muted", wrap = true},
 		ui.text{key = "summary", c.summary ~= "" and c.summary or c.id, weight = "semibold", fg = retired and "muted" or "fg", wrap = true},
 		open and (c.why or "") ~= "" and ui.text{key = "why", c.why, tone = "secondary", wrap = true},
 		open and (c.seen_sessions or 0) > 1 and ui.text{key = "seen", "Seen in " .. c.seen_sessions .. " sessions", tone = "muted"},
@@ -75,7 +75,7 @@ local function inbox(p, st)
 			ui.text{key = "title", #active .. " to decide", weight = "semibold"},
 			ui.spacer{key = "gap", grow = 1},
 			undo and ui.button{key = "undo", h = 27, pad = {0, 8}, fg = "hi", bg = "selected", label = "Undo last approval", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})}),
-		(p.inbox.error or "") ~= "" and ui.text{key = "error", p.inbox.error, tone = "error", wrap = true, role = "alert"},
+		(p.inbox.error or "") ~= "" and ui.text{key = "error", p.inbox.error, tone = "error", wrap = true, role = "alert", pad = 12, bg = "rail", radius = "radius.md"},
 		#active == 0 and ui.text{key = "empty", "Nothing waiting for you", tone = "muted"},
 		#active > 0 and ui.column{key = "active", gap = 14, role = "list", table.unpack(active)})
 end

@@ -13,8 +13,8 @@ import {
   applyOps, applyPatch, decodeFull, decodeFullText, decodePatchText, encodeFull, encodePatch, formatFloat,
   treeDiff, treeEqual, uiirCheck, UiTreeClient, MAX_UNACKED, type UiLink,
 } from "../src/uitree/store.ts";
-import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, type UiTree, type PatchOp } from "../src/uitree/types.ts";
-import { nodeStyle, placePopover, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
+import { NODE_KIND_NAMES, NATIVE_KIND_NAMES, emptyFields, type UiTree, type PatchOp } from "../src/uitree/types.ts";
+import { childDir, nodeStyle, placePopover, themeVars, tokenValueOk, POPOVER_MAX_H, SP_2 } from "../src/uitree/tokens.ts";
 import { parseMarkdown, safeHref } from "../src/uitree/markdown.ts";
 import { FakeEvent, flush, loadBundle, withDom, type FakeElement } from "./fakedom.ts";
 
@@ -608,6 +608,21 @@ test("theme tokens become custom properties; a value that reaches outside is lef
   const v = themeVars({ hash: "0x1", tokens: [["accent", "#3b82f6"], ["bad", "url(https://x/y)"], ["eek", "var(--x)"], ["mix", "color-mix(in srgb, #fff 20%, #000)"], ["rail", "rgb(1, 2, 3)"]] });
   assert.deepEqual(v, { "--uin-1": "#3b82f6", "--ui-accent": "#3b82f6", "--uin-4": "color-mix(in srgb, #fff 20%, #000)", "--ui-mix": "color-mix(in srgb, #fff 20%, #000)", "--uin-5": "rgb(1, 2, 3)", "--ui-rail": "rgb(1, 2, 3)" });
   for (const x of ["expression(alert(1))", "red;background:red", "image(x)", "attr(x)", "\"x\""]) assert.ok(!tokenValueOk(x), x);
+});
+
+test("Study 06 radius tokens resolve to lengths, including bare numbers from Lua", () => {
+  const vars = themeVars({ hash: "0x1", tokens: [["radius.md", "8"], ["radius.lg", "12px"], ["pane_dim", "0.10"]] });
+  assert.equal(vars["--uin-1"], "8px");
+  assert.equal(vars["--uin-2"], "12px");
+  assert.equal(vars["--uin-3"], "0.10");
+});
+
+test("rich button and menu rows give the title the remaining width", () => {
+  const title = emptyFields("text");
+  title.layout.w = { kind: "grow", v: 1, min: 0, max: 0 };
+  for (const kind of ["button", "menu_item"] as const) {
+    assert.equal(nodeStyle(title, childDir(emptyFields(kind))).flex, "1 1 0", kind);
+  }
 });
 
 test("placePopover: the native window's place_popover (below, flip, cap, clamp, point anchors)", () => {

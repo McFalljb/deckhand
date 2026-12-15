@@ -12,7 +12,7 @@ local function view(p, st, compact)
 			bg = "rail", border = "line", radius = "radius.lg",
 			ui.row{key = "brand", gap = 8,
 				ui.icon{key = "icon", name = "deck", fg = "hi"},
-				ui.text{key = "title", "Deckhand", weight = "semibold", role = "heading"},
+				ui.text{key = "title", "Deckhand", weight = "bold", role = "heading"},
 			},
 			ui.text{key = "subtitle", "Chat outside a project, or start a session in a project folder.", tone = "muted", wrap = true},
 			ui.row{key = "actions", gap = 8, justify = "center", wrap = true,

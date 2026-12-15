@@ -74,6 +74,8 @@ const ICONS: Record<string, string> = {
   info: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 7v.2",
   mark_idle: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0", mark_exited: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M9 12h6",
   harness_agy: "M2 18Q7 4 12 4t10 14M8 18h8", harness_copilot: "M3 7q9-6 18 0v7l-5 5H8l-5-5zM3 8l3 5h4l2-5 2 5h4l3-5M1 10v4M23 10v4",
+  mark_working: "M12 4a8 8 0 1 0 8 8M16 5l1 1M19 8l.5 1M12 8v4l3 2",
+  mark_permission: "M12 3l8 3v6q0 5-8 9-8-4-8-9V6zM9 12l2 2 4-4",
   alert: "M12 3l10 17H2zM12 9v4m0 3v.1", dot: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
 };
 const ALIASES: Record<string, string> = {
@@ -331,6 +333,7 @@ function FieldView(props: { node: UiNode; attrs: Record<string, any> }) {
       {...props.attrs}
       ref={ref}
       data-uit-item=""
+      data-icon={node.icon || undefined}
       placeholder={node.sem.desc || undefined}
       disabled={hasFlag(node, "disabled")}
       aria-describedby={undefined}
@@ -663,6 +666,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     hasFlag(n, "wrap") ? "uit-wrap" : "",
     selected ? "uit-sel" : "",
     disabled ? "uit-dis" : "",
+    n.layout.h.kind === "fixed" ? "uit-fixed-h" : "",
     trusted && !disabled && n.kind === "button" && n.focus.shortcut && n.events[0] ? `uit-shortcut-${n.focus.shortcut}` : "",
     trusted ? "" : "uit-from-mod",
     guard ? "uit-guard" : "",
@@ -712,8 +716,11 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
   }
   const rich = n.kind === "button" || n.kind === "menu_item" || n.kind === "tree_item";
   const desc = n.sem.desc && n.kind !== "field" ? <span id={descId(n.id)} class={rich ? "uit-desc uit-cut" : "uit-sr"}>{n.sem.desc}</span> : null;
-  // A rich Lua row can already supply its own icon as a child.
-  const icon = n.icon || (trusted && !n.children.some((id) => env.tree.nodes.get(id)?.kind === "icon") ? stockIcon(n.key) : "");
+  // Rich Lua rows can supply their own icon or project monogram.
+  const icon = n.icon || (trusted && !n.children.some((id) => {
+    const child = env.tree.nodes.get(id);
+    return child?.kind === "icon" || child?.key === "tile";
+  }) ? stockIcon(n.key) : "");
   const label = n.text || n.sem.label;
   const nav = n.focus.nav || KIND_NAV[n.kind] || 0;
 

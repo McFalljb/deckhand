@@ -30,7 +30,7 @@ local function surface(p, tab, kind_name, focused, i, weight)
 		local f = focused and p.change or nil
 		local notice = not f and "Select a changed file" or f.diff_loading and "Loading diff…" or f.diff_notice
 		return ui.column{key = key, grow = weight or 1, min_w = 200, min_h = 120,
-			notice and notice ~= "" and ui.text{key = "notice", notice, tone = "muted", pad = 8} or false,
+			notice and notice ~= "" and ui.text{key = "notice", notice, tone = "muted", pad = {12, 16}, wrap = true} or false,
 			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
 				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
 	end
@@ -62,7 +62,7 @@ end
 local function panes(p, compact)
 	if p.active == 0 then
 		local component = p.open and "deck" or "welcome"
-		return ui.column{key = "no_session", grow = 1, ui.use("deckhand." .. component, {key = component})}
+		return ui.column{key = "no_session", grow = 1, ui.use("deckhand." .. component, {key = component, grow = 1})}
 	end
 	local list = p.leaves
 	if compact or #list < 2 or p.zoomed ~= 0 then
@@ -117,7 +117,7 @@ local function overlay(p, compact)
 	-- closing Set up Deckhand is its Skip (setup_sheet: it opens by itself no more)
 	local close = p.overlay == "setup" and deck.act("setup_sheet", {open = false}) or deck.act("set_focus", {widget = ""})
 	if p.overlay == "dry_dock" then
-		return ui.dialog{key = "overlay:dry_dock", w = compact and "grow" or 968, modal = true, on_toggle = close,
+		return ui.dialog{key = "overlay:dry_dock", w = compact and "grow" or 968, pad = 1, gap = 1, modal = true, on_toggle = close,
 			ui.use(o.component, {key = p.overlay})}
 	end
 	return ui.dialog{key = "overlay:" .. p.overlay, title = o.title, modal = true, on_toggle = close,

@@ -626,6 +626,10 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	approval: u32 = 0
 	for n, idx in tree.nodes do if idx > 0 && n.kind == .Dialog && uiir.str_get(tree, n.key) == "approval" { approval = u32(idx); break }
 	testing.expect(t, settings != 0 && tree.nodes[settings].kind == .Dialog && .Modal in tree.nodes[settings].flags, "Settings is a modal over the desk")
+	box, has_box := proof_box(&b, proof_id(tree, "deckhand.settings"))
+	body, has_body := proof_box(&b, proof_id(tree, "body", settings))
+	testing.expectf(t, has_box && has_body && abs(box.w - min(px(740), PROOF_H - px(32))) < 1 && body.w > box.w / 2,
+	                "Settings grows up to its design cap and reserves its body between the bars (%v, %v)", box, body)
 	testing.expect(t, approval != 0 && tree.nodes[approval].kind == .Dialog && proof_find(tree, "approve:3", approval) != 0, "the approval is over it")
 	native := proof_find(tree, "approve:3", approval)
 	testing.expect(t, native != 0 && tree.nodes[native].native == .Approval, "a protected native")

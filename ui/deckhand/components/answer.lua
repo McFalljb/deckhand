@@ -33,7 +33,7 @@ local function question(a, q, st, p, compact)
 		if open then
 			local mark = multi and (on and "☑" or "☐") or (on and "◉" or "○")
 			choices[i] = ui.button{key = "choice:" .. i, label = (i <= 9 and i .. "   " or "") .. mark .. "   " .. o.label, desc = o.description,
-				selected = on, bg = on and "sel" or "rail", fg = on and "hi" or "fg", h = 38, border = "line", radius = "radius.md", on_press = pick}
+				selected = on, bg = on and "sel" or "rail", fg = on and "hi" or "fg", h = 42, pad = {0, 12}, border = on and "hi" or "line", radius = "radius.md", on_press = pick}
 		end
 	end
 	local text = free and draft:find("%S") and draft or nil
@@ -63,7 +63,7 @@ local function question(a, q, st, p, compact)
 			ui.separator{key = "line"},
 			ui.scroll{key = "body", max_h = compact and 380 or 520, pad = 20, gap = 12,
 				ui.text{key = "agent", a.harness .. "  /  " .. p.title, tone = "secondary"},
-				ui.text{key = "title", q.title, weight = "semibold", role = "heading", wrap = true},
+				ui.text{key = "title", q.title, weight = "bold", role = "heading", wrap = true},
 				(q.context or "") ~= "" and ui.markdown{key = "context", src = q.context} or false,
 				#choices > 0 and ui.focus_group{key = "options", nav = "vertical", gap = 6, table.unpack(choices)} or false,
 				free and ui.field{key = "response", value = draft, wrap = true, h = 72, bg = "bg_field", border = "line", placeholder = "Or write a response…", on_change = change, on_submit = submit} or false,

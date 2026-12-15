@@ -5,44 +5,51 @@ eventually
 assert_state layout.right_open true
 assert_state open_sessions.0.tabs.0.agent working
 # Fold and unfold the Action items header (proves the sidebar section rendered)
-clickid acthead
+clicknode section:questions/head/fold
 eventually
-assert_state layout.collapsed.0 _deckhand_action_items
-clickid acthead
+assert_no_node section:questions/body
+clicknode section:questions/head/fold
 eventually
-assert_state layout.collapsed.# 0
+assert_node q:$pitab:ai-1/title Choose cache strategy
 # Click first open item (ai-1), pick option 2 via key '2', tab to note field, type note, submit with Cmd+Return
-clickid actitem 0
+clicknode q:$pitab:ai-1/head/answer
 eventually
-assert_state focus.id action_item
+assert_node answer_dialog/body/title Choose cache strategy
 key 2
 key tab
 type use ttl 5m
 key enter cmd
 eventually
+assert_no_node answer_dialog
 assert_state focus.kind terminal
 waitfor use ttl 5m 5000
-# Reopen queued ai-1 (now row 1 since open ai-2 sorts first), change option to 1, resubmit
-clickid actitem 1
+# Reopen the queued answer by ID, change option to 1 and resubmit.
 eventually
-assert_state focus.id action_item
+assert_node q:$pitab:ai-1/head/queued Queued
+clicknode q:$pitab:ai-1/head/answer
+eventually
+assert_node answer_dialog/body/title Choose cache strategy
 key 1
 key enter cmd
 eventually
+assert_no_node answer_dialog
 assert_state focus.kind terminal
 waitfor selected=[0] 5000
 # Open remaining open item (ai-2) via command palette action
 key k cmd
 eventually
-assert_state focus.id palette
+assert_focused deckhand.palette/query
 type Answer open action item
-wait 150
+eventually
+assert_node results/action:answer_action_item/title Answer open action item
 key enter
 eventually
-assert_state focus.id action_item
+assert_node answer_dialog/body/title Target release branch?
+clicknode field:response/response
 type release/v0.16
 key enter cmd
 eventually
+assert_no_node answer_dialog
 assert_state focus.kind terminal
 waitfor release/v0.16 5000
 # Simulate turn-end delivery in the fake bridge: both items clear from sidebar and agent becomes idle

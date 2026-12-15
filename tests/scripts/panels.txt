@@ -50,7 +50,7 @@ wait 500
 shot panels/panels-shell-tab
 command {"type":"focus_tab","tab_id":$pitab}
 # The Inspector folds locally: only the section body disappears.
-scrollnode deckhand.inspector/sections -120
+scrollnode section:todos/head/fold -120
 eventually
 assert_node section:shells/body/panel:*/row:#1 Shells
 clicknode section:shells/head/fold

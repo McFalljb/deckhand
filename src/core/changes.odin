@@ -754,19 +754,20 @@ changes_selected :: proc(v: ^Changes_View) -> (^Changes_Repo, ^Change_File) {
 
 // Selects an entry of the list (path, scope and status; status 0 = the
 // first of that path and scope) and reads its diff.
-changes_select :: proc(v: ^Changes_View, path: string, scope: Change_Scope, status: u8 = 0) {
+changes_select :: proc(v: ^Changes_View, path: string, scope: Change_Scope, status: u8 = 0, staged: Maybe(bool) = nil) {
 	status := status
 	if status == 0 {
 		if f := changes_find(changes_repo(v.root), path, scope); f != nil do status = f.status
 	}
 	same := v.sel_path == path && v.sel_scope == scope && v.sel_status == status
-	if !same {
+	show_staged := staged.? or_else (same && v.diff_staged)
+	if !same || show_staged != v.diff_staged {
 		delete(v.sel_path)
 		v.sel_path = strings.clone(path)
 		v.sel_scope = scope
 		v.sel_status = status
 		v.shown = CHANGES_LINES_STEP
-		v.diff_staged = false
+		v.diff_staged = show_staged
 		// the old file's diff goes: never shown under the new path while its own is read
 		delete(v.diff)
 		v.diff, v.diff_lines = "", 0

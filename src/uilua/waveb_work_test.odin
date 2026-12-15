@@ -35,6 +35,45 @@ work_expect :: proc(t: ^testing.T, effect, want: string) {
 	testing.expectf(t, strings.contains(effect, want), "%s in %s", want, effect)
 }
 
+// Selecting a diff identifies the listed entry, not just its path. Moving to a
+// credential or a committed entry must not offer Open or mutations respectively.
+@(test)
+changes_navigation :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"changes","title":"Changes"}]}`))
+	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"count":2,"files":[` +
+		`{"path":"a.txt","status":"M","scope":"uncommitted","unstaged":true,"selected":true},` +
+		`{"path":".env","status":"untracked","scope":"uncommitted","unstaged":true,"credential":true},` +
+		`{"path":"a.txt","status":"M","scope":"committed"}]}}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	host_activate(&h, PROFILE_COMPACT)
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	work_expect(t, work_event(t, &h, "tab_row", "new"), `"action":"changes_count"`)
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "new:changes", "tip")].text), "Changes in this checkout: 2 files")
+	work_event(t, &h, "tab_row", "new")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "stage", "tip")].text), "Stage this file (git add)")
+	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "navigation", "previous")].flags)
+	work_expect(t, work_event(t, &h, "navigation", "open"), `"action":"changes_open_hunk","args":{"path":"a.txt","scope":"uncommitted","status":"M","tab_id":7}`)
+	next := work_event(t, &h, "navigation", "next")
+	work_expect(t, next, `"action":"changes_select","args":{"path":".env","scope":"uncommitted","status":"untracked","tab_id":7}`)
+	testing.expect_value(t, work_event(t, &h, "7:untracked:.env", "path"), next)
+	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"files":[` +
+		`{"path":".env","status":"untracked","scope":"uncommitted","unstaged":true,"credential":true,"selected":true},` +
+		`{"path":"a.txt","status":"M","scope":"committed"}]}}`))
+	host_update(&h)
+	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "navigation", "open")].flags)
+	work_expect(t, work_event(t, &h, "navigation", "next"), `"action":"changes_select","args":{"path":"a.txt","scope":"committed","status":"M","tab_id":7}`)
+	for key in ([]string{"stage", "unstage", "discard"}) do testing.expect_value(t, work_node(tr, "files", key), u32(0))
+	work_expect(t, work_event(t, &h, "files", "path"), `"scope":"committed"`)
+}
+
 @(test)
 waveb_work :: proc(t: ^testing.T) {
 	pkg: Package
@@ -46,7 +85,7 @@ waveb_work :: proc(t: ^testing.T) {
 	h.view_rev = 1
 	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
 	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"changes","title":"Changes"}]}`))
-	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"repos":[{"tab_id":7,"root":"/p"},{"tab_id":9,"root":"/q"}],"files":[{"path":"a.txt","status":"M","scope":"uncommitted","staged":true,"unstaged":true,"additions":3,"deletions":1}]}}`))
+	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"repos":[{"tab_id":7,"root":"/p"},{"tab_id":9,"root":"/q"}],"files":[{"path":"a.txt","status":"M","scope":"uncommitted","staged":true,"unstaged":true,"selected":true,"additions":3,"deletions":1}]}}`))
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	host_activate(&h, PROFILE_COMPACT)
 	tr := &h.profiles[PROFILE_DESKTOP].tree
@@ -58,7 +97,7 @@ waveb_work :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, C, "stage"), `"action":"changes_stage","args":{"path":"a.txt","status":"M","tab_id":7}`)
 	testing.expect_value(t, work_event(t, &h, C, "discard"), "")
 	work_expect(t, work_event(t, &h, C, "confirm_discard"), `"action":"changes_discard","args":{"path":"a.txt","status":"M","tab_id":7}`)
-	work_event(t, &h, C, "staged")
+	work_expect(t, work_event(t, &h, C, "staged"), `"action":"changes_select","args":{"path":"a.txt","scope":"uncommitted","staged":true,"status":"M","tab_id":7}`)
 	work_expect(t, work_event(t, &h, C, "unstage"), `"action":"changes_unstage","args":{"path":"a.txt","status":"M","tab_id":7}`)
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, C, "commit")].flags)
 	work_event(t, &h, C, "message", "change", `{"value":"Ship it"}`)
@@ -359,7 +398,7 @@ waveb_work_web :: proc(t: ^testing.T) {
 	host_activate(&h, PROFILE_COMPACT)
 	tr := &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, work_node(tr, "deckhand.work", "recover") == 0)
-	work_event(t, &h, "tab_row", "new")
+	testing.expect_value(t, work_event(t, &h, "tab_row", "new"), "")
 	work_expect(t, work_event(t, &h, "new_menu", "new:pi"), `"action":"new_chat","args":{"project_id":1}`)
 	testing.expect_value(t, len(h.effects), 1)
 	work_event(t, &h, "commit_bar", "message", "change", `{"value":"Web commit"}`)

@@ -268,7 +268,8 @@ local function strip(p, st, compact)
 	local new = {}
 	for _, k in ipairs({"shell", "claude", "codex", "agy", "copilot", "browser", "changes"}) do
 		new[#new + 1] = ui.menu_item{key = "new:" .. k, label = HARNESS[k] or KIND[k], icon = ICON[k],
-			on_press = ui.intent("new_tab", {kind = k, session = p.session})}
+			on_press = ui.intent("new_tab", {kind = k, session = p.session}),
+			k == "changes" and p.change_count and ui.tooltip{key = "tip", "Changes in this checkout: " .. p.change_count .. (p.change_count == 1 and " file" or " files")} or false}
 	end
 	if p.can_app then
 		new[#new + 1] = ui.menu_item{key = "new:app", label = "New app tab…", icon = "deck",
@@ -304,7 +305,7 @@ local function strip(p, st, compact)
 		ui.row{key = "tab_row", h = 38, pad = {0, 10}, gap = 6, bg = "bg",
 			ui.scroll{key = "tab_scroll", grow = 1, axis = "x", ui.tabs{key = "tabs", table.unpack(tabs)}},
 			tab_tools(focused, p, st, compact),
-			ui.button{key = "new", icon = "plus", h = 28, fg = st.new_open and "hi" or "muted", on_press = ui.intent("new_menu")},
+			ui.button{key = "new", icon = "plus", h = 28, fg = st.new_open and "hi" or "muted", on_press = ui.intent("new_menu", {count = not p.web})},
 			ui.button{key = "context", label = "Context", icon = "file_package", h = 26, fg = "hi", border = "line",
 				bg = "pop", on_press = deck.act("set_layout", {right_open = not p.right})},
 		},
@@ -449,7 +450,7 @@ return ui.component{
 			app_seq = seq > app_floor and seq or nil, apps = seq > app_floor and apps.apps or nil,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
 			changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
-			project_id = project_id, trees = fv.worktrees or {},
+			project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
 			checkout = checkout or (fv.checkout_names or {})[1] or (#(fv.worktrees or {}) > 0 and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
 			counts = {sessions = st.session_count, jobs = tv.job_count, tools = #(((v.tools or {}).catalog or {}).items or {})},
 			pane_ids = pane_ids, left_tab = st.left_tab or fv.left_tab or "sessions"}
@@ -466,7 +467,10 @@ return ui.component{
 				if TAB_OF[a.mode] ~= a.left_tab then deck.actions.dispatch(deck.act("set_left_tab", {tab = TAB_OF[a.mode], keep_layout = true})) end
 			end
 		end,
-		new_menu = function(st) st.new_open, st.menu_tab, st.handoff_open = not st.new_open, 0, false end,
+		new_menu = function(st, a)
+			st.new_open, st.menu_tab, st.handoff_open = not st.new_open, 0, false
+			if st.new_open and a.count then deck.actions.dispatch({kind = "native", action = "changes_count", args = {}}) end
+		end,
 		new_tab = function(st, a)
 			st.new_open = false
 			local k, session = a.kind, a.session

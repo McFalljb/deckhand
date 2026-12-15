@@ -2254,7 +2254,8 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: boo
 		}
 	}
 	uv_u(b, `],"selected":`, selected)
-	r := cp.changes
+	if count, ok := cp.changes_count.?; paths && ok do uv_u(b, `,"count":`, u64(count))
+	r, view := cp.changes, cp.changes_view
 	if paths && r != nil {
 		uv_s(b, `,"root":`, r.root)
 		uv_s(b, `,"branch":`, r.branch)
@@ -2271,6 +2272,12 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: boo
 		uv_b(b, `,"unstaged":`, f.unstaged)
 		uv_b(b, `,"binary":`, f.binary)
 		uv_b(b, `,"untracked":`, f.status == '?')
+		if f.credential do uv_b(b, `,"credential":`, true)
+		if view != nil && view.tab_id == selected && changes_is_selected(view, f) {
+			uv_b(b, `,"selected":`, true)
+			uv_b(b, `,"diff_loading":`, view.diff_loading)
+			uv_b(b, `,"showing_staged":`, changes_view_showing_staged(view, &f))
+		}
 		fmt.sbprintf(b, `,"additions":%d,"deletions":%d}}`, f.added, f.removed)
 	}
 	strings.write_string(b, "]}")

@@ -137,6 +137,8 @@ UI_Host_Bridge :: struct {
 	synced:      u64, // the State.version the views were last projected from (0: never)
 	synced_cp, synced_ledger, synced_editor, synced_syntax: u64,
 	files_at: time.Tick,
+	changes_menu_session: u64,
+	changes_menu_count: Maybe(int),
 	synced_window: u64, // ui_bridge_window_gen then
 	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
 	search: UI_Bridge_Search,
@@ -367,6 +369,22 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 			}
 		} else {
 			local = core.ui_window_view()
+		}
+		if local.changes != nil {
+			if t := core.active_tab(); t != nil do local.changes_view = core.changes_view(t.id)
+		}
+		// The menu targets the session checkout even when a different worktree's tab is active.
+		if b.changes_menu_session != 0 && b.changes_menu_session == s.current_session {
+			if b.changes_menu_count == nil {
+				if cs := core.cur(); cs != nil {
+					root := core.wt_where(cs.cwd).top
+					for r in core.changes_repos do if r.root == root && r.loaded && !r.loading && !r.stale {
+						if r.err == "" do b.changes_menu_count = core.changes_count(r)
+						else do b.changes_menu_session = 0
+					}
+				}
+			}
+			local.changes_count = b.changes_menu_count
 		}
 		if b.search.root == core.uv_files_root(s) do local.search = b.search.hits[:]
 		syms := editor_symbols(e)
@@ -1045,6 +1063,42 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 			return ""
 		}
 		return "unknown subfolder"
+	case "changes_count":
+		// Ask the existing cache once per opening. changes_tick schedules any git work.
+		if b.cfg.platform == "web" do return "only in the local window"
+		b.changes_menu_session, b.changes_menu_count = 0, nil
+		if cs := core.cur(); cs != nil {
+			if root, err := core.changes_root_check(cs.cwd); err == "" {
+				core.changes_ask(core.changes_repo(root))
+				b.changes_menu_session = cs.id
+			}
+		}
+		ui_bridge_window_gen += 1
+	case "changes_select", "changes_open_hunk":
+		o, _ := args.(json.Object)
+		tab := core.active_tab()
+		if b.cfg.platform == "web" || tab == nil || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) do return "not the active local tab"
+		if _, ok := tab.kind.(core.Changes_Tab); !ok do return "not a Changes tab"
+		v := core.changes_view(tab.id)
+		if v == nil do return "no Changes view"
+		path := string(o["path"].(json.String) or_else "")
+		status := core.change_status_of_wire(string(o["status"].(json.String) or_else ""))
+		scope := string(o["scope"].(json.String) or_else "")
+		if status == 0 || (scope != "committed" && scope != "uncommitted") do return "invalid change"
+		f := core.changes_find(core.changes_repo(v.root), path, scope == "committed" ? .Committed : .Uncommitted, status)
+		if f == nil do return "change no longer listed"
+		if id == "changes_select" {
+			staged := bool(o["staged"].(json.Boolean) or_else false)
+			core.changes_select(v, f.path, f.scope, f.status, staged && f.staged == .Partly)
+			ui_bridge_window_gen += 1
+		} else {
+			e := editor_of(tab.id)
+			if !core.changes_is_selected(v, f^) || v.diff_loading || e == nil || f.credential || f.binary || f.status == 'D' do return "cannot open this change"
+			abs := core.fs_real(strings.concatenate({v.root, "/", f.path}, context.temp_allocator))
+			if !core.within(abs, v.root) || core.changes_credential(abs) do return "cannot open this path"
+			line := core.diff_new_line(v.diff, tb_line_of(&e.buf, e.cursor))
+			if r := ui_bridge_run(b, core.Open_File{session = state.current_session, path = abs, line = line}); !r.ok do return r.error
+		}
 	case "search_project":
 		o, _ := args.(json.Object)
 		text, ok := o["text"].(json.String)

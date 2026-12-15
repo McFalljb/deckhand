@@ -1,18 +1,32 @@
 -- Drafts and confirmations belong to the selected checkout; a path can have two statuses.
+local function entry(tab, f)
+	return {tab_id = tab, path = f.path, status = f.status, scope = f.scope or "uncommitted"}
+end
+
+local function select_file(tab, f, staged)
+	if not f then return nil end
+	local args = entry(tab, f)
+	if f.staged and (staged or not f.unstaged) then args.staged = true end
+	return ui.intent("select", args)
+end
+
 local function file_row(tab, f, staged, confirming)
 	local args = {tab_id = tab, path = f.path, status = f.status}
+	local committed = f.scope == "committed"
 	local key = tab .. ":" .. f.status .. ":" .. f.path
 	local delta = f.binary and "Binary" or ((f.additions or -1) >= 0 and (f.deletions or -1) >= 0 and ("+" .. f.additions .. " / −" .. f.deletions) or "")
 	return ui.column{key = key, gap = 4,
 		ui.row{key = "file", align = "center", gap = 6, wrap = true,
 			ui.badge{key = "status", f.status == "untracked" and "?" or f.status, tone = f.status == "D" and "error" or "accent"},
-			ui.text{key = "path", f.path, grow = 1, wrap = true},
+			ui.button{key = "path", label = f.path, grow = 1, h = 26, clip = true, selected = f.selected, bg = f.selected and "sel" or nil,
+				on_press = select_file(tab, f, staged)},
 			ui.text{key = "delta", delta, tone = "secondary"},
-			staged and ui.button{key = "unstage", label = "Unstage", h = 26, on_press = deck.act("changes_unstage", args)}
-				or ui.button{key = "stage", label = "Stage", h = 26, fg = "hi", on_press = deck.act("changes_stage", args)},
-			ui.button{key = "discard", label = "Discard…", h = 26, tone = "error", on_press = ui.intent("discard", {key = key})},
+			not committed and (staged and ui.button{key = "unstage", label = "Unstage", h = 26, on_press = deck.act("changes_unstage", args)}
+				or ui.button{key = "stage", label = "Stage", h = 26, fg = "hi", on_press = deck.act("changes_stage", args),
+					ui.tooltip{key = "tip", "Stage this file (git add)"}}) or false,
+			not committed and ui.button{key = "discard", label = "Discard…", h = 26, tone = "error", on_press = ui.intent("discard", {key = key})} or false,
 		},
-		confirming == key and ui.row{key = "confirm", wrap = true, gap = 6, bg = "pop", pad = 6, align = "center",
+		not committed and confirming == key and ui.row{key = "confirm", wrap = true, gap = 6, bg = "pop", pad = 6, align = "center",
 			ui.text{key = "warning", "Discard all changes to " .. f.path .. "?", wrap = true, grow = 1},
 			ui.button{key = "cancel", label = "Keep", on_press = ui.intent("discard", {})},
 			ui.button{key = "confirm_discard", label = "Discard", tone = "error", on_press = ui.intent("confirm", args)},
@@ -24,7 +38,7 @@ end
 local reply = {seq = 0}
 return ui.component{
 	id = "deckhand.changes",
-	state = {schema = 1, defaults = {staged = false, confirming = "", messages = {}}},
+	state = {schema = 1, defaults = {group = "unstaged", confirming = "", messages = {}}},
 	select = function(v)
 		local f, s = v.files or {}, v.status or {}
 		local result = (v.window or {}).last_result or {}
@@ -48,16 +62,22 @@ return ui.component{
 					desc = w.path, on_press = deck.act("changes_open", {session = p.session, path = w.path})}
 			end
 		end
-		local rows, staged, unstaged = {}, 0, 0
-		for _, f in ipairs(c.files or {}) do
-			if tab ~= 0 and f.scope ~= "committed" then
+		local rows, staged, unstaged, committed = {}, 0, 0, 0
+		local files, current, previous, following = c.files or {}
+		for i, f in ipairs(files) do
+			if f.selected then current, previous, following = f, files[i - 1], files[i + 1] end
+			local saved = f.scope == "committed"
+			if saved then committed = committed + 1
+			else
 				if f.staged then staged = staged + 1 end
 				if f.unstaged then unstaged = unstaged + 1 end
-				if (st.staged and f.staged) or (not st.staged and f.unstaged) then
-					rows[#rows + 1] = file_row(tab, f, st.staged, st.confirming)
-				end
+			end
+			if tab ~= 0 and (saved and st.group == "committed" or not saved and f[st.group]) then
+				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming)
 			end
 		end
+		local can_open = current and not current.diff_loading and not current.credential and not current.binary and current.status ~= "D"
+		local partial = current and current.staged and current.unstaged
 		local pending = st.commit_tab and p.reply.seq <= st.seq
 		local replied = st.commit_tab == tab and not pending
 		local message = st.messages[tostring(tab)] or ""
@@ -69,8 +89,11 @@ return ui.component{
 				ui.text{key = "title", "Changes", weight = "semibold"},
 				ui.text{key = "branch", c.branch or c.root or "", fg = "hi", grow = 1, clip = true},
 				ui.tabs{key = "filters",
-					ui.tab{key = "unstaged", label = "Unstaged · " .. unstaged, active = not st.staged, on_press = ui.intent("filter", {staged = false})},
-					ui.tab{key = "staged", label = "Staged · " .. staged, active = st.staged, on_press = ui.intent("filter", {staged = true})}},
+					ui.tab{key = "unstaged", label = "Unstaged · " .. unstaged, active = st.group == "unstaged",
+						on_press = partial and select_file(tab, current, false) or ui.intent("filter", {group = "unstaged"})},
+					ui.tab{key = "staged", label = "Staged · " .. staged, active = st.group == "staged",
+						on_press = partial and select_file(tab, current, true) or ui.intent("filter", {group = "staged"})},
+					ui.tab{key = "committed", label = "Committed · " .. committed, active = st.group == "committed", on_press = ui.intent("filter", {group = "committed"})}},
 			},
 			(#repos > 1 or tab == 0) and #repos > 0 and ui.scroll{key = "repos", axis = "x", gap = 4, h = 28, table.unpack(repos)} or false,
 			tab == 0 and p.session ~= 0 and ui.button{key = "open", label = "Open checkout changes", on_press = deck.act("changes_open", {session = p.session, path = p.root})} or false,
@@ -78,6 +101,14 @@ return ui.component{
 			c.loading and ui.text{key = "loading", "Checking changes…", tone = "muted"} or false,
 			#rows > 0 and ui.scroll{key = "files", gap = 5, max_h = compact and 140 or 186, table.unpack(rows)}
 				or ui.text{key = "empty", tab == 0 and "Select a checkout" or "No files in this group", tone = "muted"},
+			current and ui.row{key = "navigation", gap = 6, align = "center",
+				ui.button{key = "previous", label = "↑", desc = "Previous", h = 26, disabled = not previous, on_press = select_file(tab, previous)},
+				ui.button{key = "next", label = "↓", desc = "Next", h = 26, disabled = not following, on_press = select_file(tab, following)},
+				ui.text{key = "path", current.path, grow = 1, clip = true},
+				ui.badge{key = "scope", current.scope == "committed" and "Committed" or current.showing_staged and "Staged" or "Unstaged", tone = "muted"},
+				ui.button{key = "open", label = "Open", h = 26, disabled = not can_open,
+					on_press = can_open and {kind = "native", action = "changes_open_hunk", args = entry(tab, current)} or nil},
+			} or false,
 			replied and not p.reply.ok and ui.text{key = "commit_error", p.reply.error, wrap = true, tone = "error"} or false,
 			tab ~= 0 and ui.row{key = "commit_bar", gap = 6,
 				ui.field{key = "message", value = message, grow = 1, bg = "bg_field", placeholder = "Commit message", on_change = ui.intent("message", {tab = tab})},
@@ -87,7 +118,12 @@ return ui.component{
 		}
 	end,
 	intents = {
-		filter = function(st, a) st.staged, st.confirming = a.staged, "" end,
+		filter = function(st, a) st.group, st.confirming = a.group, "" end,
+		select = function(st, a)
+			st.group = a.scope == "committed" and "committed" or a.staged and "staged" or "unstaged"
+			st.confirming = ""
+			deck.actions.dispatch({kind = "native", action = "changes_select", args = a})
+		end,
 		message = function(st, a)
 			if st.commit_tab == a.tab then st.commit_tab = nil end
 			st.messages[tostring(a.tab)] = a.value or ""

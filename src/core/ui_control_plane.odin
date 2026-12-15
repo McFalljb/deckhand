@@ -136,6 +136,8 @@ Ui_Control_Plane :: struct {
 	// Window-only, borrowed for one projection; never held in the store arenas.
 	worktrees:       ^Wt_Repo,
 	changes:         ^Changes_Repo,
+	changes_view:    ^Changes_View, // local window's selection, never projected as diff text
+	changes_count:   Maybe(int), // session checkout (not necessarily the active Changes tab)
 	outline:         []Ui_Outline_Symbol,
 	search:          []Ui_Search_Match,
 	gathered:        bool,

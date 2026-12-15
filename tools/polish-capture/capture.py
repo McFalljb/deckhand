@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from fixtures import CODE, DESKTOP, KEY, PHONE, THEMES, TRANSCRIPT, scenario
+from fixtures import CODE, DESKTOP, IDE, KEY, MARKDOWN, PHONE, THEMES, TRANSCRIPT, scenario
 
 HERE = Path(__file__).resolve().parent
 REPORT = Path.home() / "Documents/Deckhand-UX-Review/polish-report"
@@ -28,6 +28,18 @@ def matrix(platform):
                 sizes = {"native": ["1440x900"], "web": ["1440x900", "1024x700"], "phone": ["390x844", "844x390"]}[
                     platform
                 ]
+                if name in IDE:
+                    # Native Settings stops at Large; proof tests drive exact font scales.
+                    if name in ("ide-130", "ide-150", "ide-offline") and platform == "native":
+                        continue
+                    if platform != "phone":
+                        sizes = ["1440x900"]
+                        if name in ("ide-multi", "ide-filter", "ide-new-folder", "ide-drop", "ide-130"):
+                            sizes = ["1024x700"]
+                        if name in ("ide-trash", "ide-no-results", "ide-batch", "ide-150"):
+                            sizes = ["900x600"]
+                        if name in ("ide-folder", "ide-editor", "ide-changes") and theme == "study06":
+                            sizes += ["1024x700", "900x600"]
                 if name == "desk-busy" and theme == "study06":
                     sizes.append("900x600")
                 for size in sizes:
@@ -93,6 +105,14 @@ def wire(dir, row):
             # "more" now belongs to the navigator, not to this session.
             session_menu = name == "context-menu" and row["platform"] == "web" and event == "more"
             target = "session:5" if session_menu else event
+            kind, args = "context" if session_menu or event.startswith("tab:") else "press", {}
+            if event in ("query", "file_name"):
+                kind, args = "change", {"value": "resumeCart" if event == "query" else "README.md"}
+            if event in ("outline", "source", "toggle:README.md"):
+                target, kind = event.replace("toggle:", "path:"), "toggle"
+            if event == "drop":
+                source = next(n for n in tree["nodes"] if n.get("key") == "path:cart.ts")
+                target, kind, args = "dir:assets", "drop", {"source": source["id"], "zone": "center", "alt": False}
             found = [n for n in tree["nodes"] if n.get("key") == target]
             if not found:
                 raise ValueError((name, event, "missing node"))
@@ -104,8 +124,8 @@ def wire(dir, row):
                         "client": "c",
                         "gen": tree["gen"],
                         "node": node["id"],
-                        "event": "context" if session_menu or event.startswith("tab:") else "change" if event == "query" else "press",
-                        "args": {"value": "resumeCart"} if event == "query" else {},
+                        "event": kind,
+                        "args": args,
                     },
                     sub,
                 ]
@@ -126,6 +146,8 @@ def wire(dir, row):
             raise ValueError((name, tree.get("diags")))
     if name == "context-menu" and row["platform"] == "web" and not any(n.get("key") == "row_menu" for n in tree["nodes"]):
         raise ValueError((name, "session menu did not open"))
+    if name in ("ide-drop", "ide-batch") and not any(n.get("key") == "confirm_move" for n in tree["nodes"]):
+        raise ValueError((name, "missing move confirmation"))
     return raw
 
 
@@ -148,7 +170,7 @@ def browser(dir, rows):
             last = key
         (dir / (Path(row["file"]).stem + ".json")).write_text(wire(dir, row))
     (dir / "rows.json").write_text(json.dumps(rows))
-    (dir / "example.json").write_text(json.dumps({"code": CODE, "transcript": TRANSCRIPT}))
+    (dir / "example.json").write_text(json.dumps({"code": CODE, "markdown": MARKDOWN, "transcript": TRANSCRIPT}))
     subprocess.run(["node", HERE / "chrome.mjs", dir], check=True, cwd="web")
     rows[:] = json.loads((dir / "rows.json").read_text())
 
@@ -184,7 +206,8 @@ def native(dir, rows):
 
     git("init", "-q", "-b", "main")
     (project / "cart.ts").write_text(CODE.replace("return guest;", "return saved;"))
-    git("add", "cart.ts")
+    (project / "README.md").write_text(MARKDOWN)
+    git("add", "cart.ts", "README.md")
     git("-c", "user.name=Harbor", "-c", "user.email=harbor@example.invalid", "commit", "-qm", "Cart")
     (project / "cart.ts").write_text(CODE)
     lines = Path("tests/scripts/polish-capture.txt").read_text().splitlines()
@@ -212,12 +235,27 @@ def native(dir, rows):
         if name == "large-text":
             lines.append('ui_command {"type":"set_text_size","size":"large"}')
         lines.append(f"scene_views {fixture}")
-        if name in ("ide", "changes", "loading", "inspector-shell", "desk-quiet"):
+        if name in ("ide", "changes", "loading", "inspector-shell", "desk-quiet") or name in IDE and v["docs"]["items"]:
             lines += [
                 "command " + json.dumps({"type": "focus_tab", "tab_id": v["status"]["active_tab"]}),
                 "assert_result ok true",
             ]
+        if name == "ide-source":
+            lines += ['command {"type":"markdown_view","tab_id":11,"source":true}', 'assert_result ok true']
         for event in events:
+            if name in IDE:
+                if event == "drop":
+                    lines += ["dragnode project/path:cart.ts project/dir:assets", "eventually", "assert_node actions/confirm_move Move here"]
+                elif event == "file_name":
+                    lines += ["clicknode file_form/file_name", "key a cmd", "type README.md", "eventually", "assert_node file_ops_box/file_error Name already exists"]
+                elif event in ("file_actions", "trash"):
+                    lines += ["eventually", "clicknode selected/" + event]
+                elif event == "toggle:README.md":
+                    lines.append("clicknode project/path:README.md cmd")
+                else:
+                    prefix = {"outline": "doc_bar/", "select_all": "project_header/"}
+                    lines.append("clicknode " + prefix.get(event, "") + event)
+                continue
             if event.startswith("sub:"):
                 page = event[4:]
                 lines += ["clicknode nav/header/search", "type " + page, "clicknode goto:" + page]
@@ -234,8 +272,21 @@ def native(dir, rows):
         if name == "answer":
             lines += ["eventually", "assert_drawn Guest checkout"]
         lines += ["toast_clear", "wait 90", f"shot {dir.name}/{i}", "wait 1"]
-        if name in ("ide", "changes", "loading", "inspector-shell", "desk-quiet"):
+        if name in ("ide", "changes", "loading", "inspector-shell", "desk-quiet") or name in IDE and v["docs"]["items"]:
             lines.append('command {"type":"focus_tab","tab_id":3}')
+        if name == "ide-source":
+            lines.append('command {"type":"markdown_view","tab_id":11,"source":false}')
+        if name in IDE:
+            if "drop" in events:
+                lines.append("clicknode actions/cancel_drop")
+            if name == "ide-trash":
+                lines.append("clicknode confirm/cancel_trash")
+            if name == "ide-trash" or "file_name" in events:
+                lines.append("clicknode file_form/file_cancel")
+            elif name in ("ide-batch", "ide-multi", "ide-file", "ide-folder"):
+                lines += ["clicknode file_ops/new_file", "clicknode file_form/file_cancel"]
+            elif name == "ide-outline":
+                lines.append("clicknode doc_bar/outline")
         if name == "inspector-crew":
             lines.append("clicknode drill/back")
         if name == "job-sheet":
@@ -274,22 +325,24 @@ def main():
         parser.error("filters require --preview")
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if args.phase == "before":
+        base = "3d8cbac3" if args.preview and args.screen and all(n in IDE for n in args.screen) else BASE
         subprocess.run(
             [
                 "git",
                 "diff",
                 "--exit-code",
-                BASE,
+                base,
                 "--",
                 "ui",
                 "web",
                 "src",
+                *([":!src/*_test.odin"] if base != BASE else []),
                 ":!src/autotest.odin",
                 ":!src/ui_host_bridge.odin",
             ],
             check=True,
         )
-        sha = BASE
+        sha = base
     dest = Path("build/polish-preview") if args.preview else REPORT / args.phase
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="matrix-", dir=Path("build").resolve()) as tmp:

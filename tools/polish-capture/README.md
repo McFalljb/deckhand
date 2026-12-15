@@ -19,3 +19,24 @@ Full output: `~/Documents/Deckhand-UX-Review/polish-report/{before,after}/manife
 - Phone captures use Chrome's local DevTools pipe, 3× pixels, touch and orientation overrides, safe-area overrides when supported (see `insets`), and a resized viewport for the keyboard. This tests layout, not an actual iOS keyboard, hardware gestures, command delivery, authority or reconnection. Check those separately on real devices.
 
 The run fails on missing shots or nodes, host diagnostics, browser errors or wrong pixel sizes. For scene failures look at the reported script line and `build/shots/matrix-*`; a missing PNG can mean screen recording permission was denied. Never use a release binary or real agent profile.
+
+## IDE comparisons
+
+For the focused IDE pass the baseline is `3d8cbac3` plus this harness. Use the
+same command with `before` there and `after` on the candidate, one platform at
+a time (`native`, `web`, `phone`):
+
+```sh
+tests/scripts/polish-capture.sh after --preview --platform native --screen \
+  ide-empty ide-folder ide-nested ide-file ide-multi ide-rename ide-new-file \
+  ide-new-folder ide-trash ide-drop ide-batch ide-filter ide-no-results ide-pending \
+  ide-editor ide-tabs ide-markdown ide-source ide-outline ide-split ide-changes \
+  ide-offline ide-130 ide-150
+```
+
+Compact has an open-document list, not the desktop Explorer or splits. Offline
+simulates a browser reconnect. The 130/150 fixtures scale the browser root font;
+native exact scales are covered by `explorer_selection_bounds` (Settings stops at
+Large). The focused preview checks production sources against its baseline, not
+the new failing-first unit tests. Copy `build/polish-preview/manifest.json` with
+each platform's PNGs before running the next command.

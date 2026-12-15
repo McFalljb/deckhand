@@ -14,11 +14,12 @@ import { Store } from './src/state.ts';
 import { Kind } from './src/wire.ts';
 
 const frame = () => new Promise(requestAnimationFrame);
-window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}) => {
+window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, transcript}) => {
   const tree = decodeFullText(raw).value;
   const phone = platform === 'phone';
   const controlled = screen !== 'handoff' && screen !== 'gate';
-  const reconnecting = screen === 'disconnected';
+  const reconnecting = screen === 'disconnected' || screen === 'ide-offline';
+  if (screen === 'ide-130' || screen === 'ide-150') document.documentElement.style.fontSize = screen.slice(4) + '%';
   const active = ['inspector-shell','desk-quiet'].includes(screen) ? 6 : 3;
   Object.assign(document.documentElement.dataset, {look: theme, light: mode === 'light' ? '1' : '0', appearance: mode});
   setTermFont(screen === 'large-text' ? 19 : 0);
@@ -54,7 +55,7 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
     },
     sendFrame() {},
     async run(cmd) {
-      if (cmd.type === 'doc_open') return {ok: true, data: {doc_id: 4, rev: 2, dirty: true, text: code}};
+      if (cmd.type === 'doc_open') return {ok: true, data: {doc_id: cmd.tab_id + 1, rev: 2, dirty: !screen.startsWith('ide-'), text: cmd.tab_id === 11 ? markdown : code}};
       return {ok: false, error: 'cart.ts changed on disk. Reopen the file to see the latest revision.'};
     },
   };

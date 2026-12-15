@@ -10,5 +10,7 @@ command {"type":"open_file","path":"$homedir/Harbor/cart.ts"}
 assert_result created_id 7
 command {"type":"changes_open","session":$session}
 assert_result created_id 10
+command {"type":"markdown_open","path":"$homedir/Harbor/README.md"}
+assert_result created_id 11
 command {"type":"focus_tab","tab_id":3}
 waitfor guest 5000

@@ -5,6 +5,21 @@ import re
 from pathlib import Path
 
 THEMES = ("study06", "ghostty", "graphite", "warm")
+# One focused matrix, also available as --screen ide-* selections. Compact
+# lists open documents, not the desktop Explorer or split panes.
+IDE = {
+    "ide-empty": [], "ide-folder": ["dir:pi-claude-bridge"], "ide-nested": [],
+    "ide-file": ["path:cart.ts"], "ide-multi": ["select_all"],
+    "ide-rename": ["path:cart.ts", "file_actions", "file_name"],
+    "ide-new-file": ["new_file", "file_name"], "ide-new-folder": ["new_folder", "file_name"],
+    "ide-trash": ["path:cart.ts", "trash"], "ide-drop": ["drop"],
+    "ide-batch": ["path:cart.ts", "toggle:README.md", "drop"],
+    "ide-filter": [], "ide-no-results": [], "ide-pending": [],
+    "ide-editor": [], "ide-tabs": [], "ide-markdown": [], "ide-source": [],
+    "ide-outline": ["outline"], "ide-split": [], "ide-changes": [], "ide-offline": [],
+    "ide-130": ["dir:pi-claude-bridge"], "ide-150": ["dir:pi-claude-bridge"],
+}
+MARKDOWN = "# Checkout redirects\n\nKeep guest carts across redirects.\n\n## Recovery\n\nRestore the saved session first.\n"
 PAGES = {
     "appearance": "keyboard updates edit_ui",
     "inspector": "",
@@ -57,6 +72,7 @@ FOCUS = {
     "failed-edit": "settings",
 }
 DESKTOP = [
+    *IDE,
     "desk-busy",
     "desk-quiet",
     "welcome",
@@ -84,6 +100,7 @@ PHONE = [
     "welcome",
     "pairing",
     "gate",
+    "ide-empty", "ide-editor", "ide-tabs", "ide-markdown", "ide-source", "ide-changes", "ide-offline",
     "session",
     "peek",
     "expanded",
@@ -110,7 +127,7 @@ PHONE = [
     "settings-skills",
     "settings-crew",
 ]
-KEY = {"desk-busy", "settings", "picker", "inspector-agent", "session", "welcome", "first-run", "pairing", "gate", "navigator"}
+KEY = {"ide-folder", "ide-tabs", "desk-busy", "settings", "picker", "inspector-agent", "session", "welcome", "first-run", "pairing", "gate", "navigator"}
 TITLE = "Keep guest carts across checkout redirects"
 CODE = """import type { Cart, Session } from './types';
 
@@ -541,7 +558,7 @@ def scenario(name, theme, mode, platform):
         v["window"]["request"] = {"id": "answer_action_item", "target": 5, "tab": 3, "serial": 1}
     if name == "questions":
         events += ["expand", "expand"]
-    if name in ("changes", "loading"):
+    if name in ("changes", "loading", "ide-changes"):
         v["docs"]["items"].append({"tab": 10, "session": 5, "title": "Changes", "name": "Changes", "kind": "changes"})
         files["changes"] = {
             "selected": 10,
@@ -570,4 +587,58 @@ def scenario(name, theme, mode, platform):
     )
     if platform != "native":
         v["workspaces"].update(open_folder=False, allowed={"machine_add": False})
+    if name in IDE:
+        events = list(IDE[name])
+        st["left_tab"] = files["left_tab"] = "files"
+        files.update(entries=[], visible=[], page=0, show_ignored=True, terminal_here=True)
+        rels = ["assets/", "pi-claude-bridge/", "src/", "cart.ts", "README.md", "types.ts"]
+        if name == "ide-batch":
+            rels = ["assets/", "cart.ts", "README.md"]
+        if name == "ide-nested":
+            prefix = "src/checkout/restore/"
+            rels[3:3] = ["src/checkout/", prefix, prefix + "cross-device-session-reconciliation/",
+                          prefix + "resume-guest-cart-after-identity-provider-redirect.test.ts"]
+        if name in ("ide-empty", "ide-no-results"):
+            rels = []
+        if name in ("ide-filter", "ide-pending", "ide-no-results"):
+            files.update(filter="missing" if not rels else "cart", filter_pending=name == "ide-pending")
+            if name == "ide-filter":
+                rels = ["cart.ts", "src/checkout/restore/resume-guest-cart-after-identity-provider-redirect.test.ts"]
+        for item in rels:
+            rel = item.rstrip("/")
+            row = dict(name=rel.split("/")[-1], rel=rel, path=root + "/" + rel)
+            if item.endswith("/"):
+                row.update(dir=True, expanded=any(other != item and other.startswith(item) for other in rels))
+            files["visible"].append(row)
+        files["pages"] = int(bool(rels))
+        if platform == "native":
+            files["entries"] = files["visible"]
+        kinds = {7: "editor", 10: "changes", 11: "markdown", 14: "editor"}
+        titles = {7: "cart.ts", 10: "Changes", 11: "README.md", 14: "resume-guest-cart-after-identity-provider-redirect.test.ts"}
+        ids = {"ide-file": [7], "ide-editor": [7], "ide-outline": [7], "ide-tabs": [7, 14, 11],
+               "ide-split": [7, 11], "ide-markdown": [11], "ide-source": [11], "ide-changes": [10, 7],
+               "ide-offline": [7]}.get(name, [])
+        tabs = v["tabs"]["items"] = [t for t in v["tabs"]["items"] if t["kind"] not in kinds.values()]
+        docs = v["docs"]["items"] = []
+        ide = dict(active=ids[0] if ids else 0, focused=2, panes=[], layout=dict(pane=2))
+        v["panes"]["sessions"][0]["ide"] = ide
+        for i, tab_id in enumerate(ids):
+            pane = 2 + i if name == "ide-split" else 2
+            common = dict(session=5, title=titles[tab_id], kind=kinds[tab_id], preview=tab_id == 7 and len(ids) == 1)
+            tabs.append(dict(common, id=tab_id, pane=pane, set="ide", source=name == "ide-source"))
+            docs.append(dict(common, tab=tab_id, name=titles[tab_id], doc=tab_id + 1))
+            if not i or pane == 3:
+                ide["panes"].append(dict(id=pane, slot=i, active=tab_id, kind=kinds[tab_id]))
+        if name == "ide-split":
+            ide["layout"] = dict(split=4, dir="right", per_100k=50000, a=dict(pane=2), b=dict(pane=3))
+        if ids:
+            st["active_tab"] = ids[0]
+        if name in ("ide-outline", "ide-editor", "ide-tabs", "ide-file"):
+            files["outline_symbols"] = [dict(name="resumeCart", line=4, end_line=9, kind="function", depth=0)]
+        if name == "ide-source" and platform != "native":
+            events.append("source")
+        if name in ("ide-empty", "ide-folder", "ide-130", "ide-150"):
+            v.update(sessions={"open": []}, panes={}, agents={}, attention={}, notifications={})
+            st.update(current_session=0, session_count=0, active_tab=0, session_project=0)
+            v["tabs"] = {"items": [], "project_sessions": 0}
     return v, events

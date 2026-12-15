@@ -10,7 +10,8 @@ clicknode open:projects
 eventually
 assert_node projects/filters/count 4
 assert_node projects/list/row:*/project:*/copy/title 0 charlie
-assert_node projects/list/row:*/pin:$projrow0 ★
+# Check the star independently of the optional Unpin tooltip.
+assert_node projects/list/row:*/pin:$projrow0/star ★
 assert_node projects/list/row:*/project:*/copy/title 1 brand-new
 assert_node projects/list/row:*/project:*/copy/title 2 bravo
 assert_node projects/list/row:*/project:*/copy/title 3 dropped

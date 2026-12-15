@@ -3,13 +3,15 @@
 wait 800
 command {"type":"select_project","project_id":$project}
 wait 200
-clickid sess 0
+# Open saved sessions in Projects and switch checkouts from the IDE work bar.
+clicknode open:projects
+clicknode resume:wwww-1
 waitfor ARGS: --session 15000
-clickid lefttab 1
+clicknode modes/mode:ide
 eventually
 assert_state layout.left_tab files
 # ---- the switcher under the project's name; list_worktrees has the same state
-hover wt_switch
+hovernode address/checkout
 eventually
 assert_tip Worktrees and branches of this repository
 shot worktrees/closed
@@ -33,42 +35,43 @@ assert_result data.branches.1.name topic
 assert_result data.branches.1.ahead 1
 assert_result data.branches.0.merged true
 # ---- the menu: checkouts with their state, branches
-clickid wt_switch
+clicknode address/checkout
 wait 400
-hover wtrow 2
+hovernode tree:3/switch:3
 eventually
-assert_tip ~/proj-b-dirty · ahead/behind main
-sweep wtrow 2 60
-hover wtrow 2
+assert_node tree:3/switch:3/tip worktree · $homedir/proj-b-dirty
+assert_node checkout_menu/branches Branches without a worktree · vs main
+sweep tree:3/switch:3 60
+hovernode tree:3/switch:3
 wait 600
 shot worktrees/menu-dark
 # ---- pick the dirty worktree: the tree shows its folder
-clickid wtrow 2
+clicknode tree:3/switch:3
 eventually
 assert_state files.checkouts.0.path $homedir/proj-b-dirty
 assert_files f.txt\n
 assert_files new.txt\n
 shot worktrees/switched
 # ---- its actions: a terminal there
-clickid wt_switch
+clicknode address/checkout
 wait 300
-hover wtrow 2
+hovernode tree:3/switch:3
 wait 200
-clickid wtmore 2
+clicknode tree:3/actions:3
 wait 300
 shot worktrees/row-menu
-clickid menurow 0
+clicknode checkout_menu/terminal
 eventually
 assert_state open_sessions.0.tabs.# 2
 assert_state open_sessions.0.tabs.1.cwd $homedir/proj-b-dirty
 # ---- Clean up the merged worktree: the confirmation bar first
-clickid wt_switch
+clicknode address/checkout
 wait 300
-hover wtrow 1
+hovernode tree:2/switch:2
 wait 200
-clickid wtmore 1
+clicknode tree:2/actions:2
 wait 300
-clickmenu Clean up…
+clicknode checkout_menu/cleanup:2
 eventually
 assert_state pending_confirmations.# 1
 assert_state pending_confirmations.0.summary Remove worktree ~/proj-a-merged and delete merged branch merged-wt? It also deletes 2 ignored paths (dist/, node_modules/).
@@ -79,34 +82,36 @@ waitresult 10000 data.worktrees.# 4
 assert_result data.worktrees.1.path $homedir/proj-b-dirty
 # ---- light and dark
 command {"type":"set_appearance","mode":"light"}
-clickid wt_switch
+clicknode address/checkout
 wait 500
 shot worktrees/menu-light
 key escape
 wait 200
 command {"type":"set_appearance","mode":"dark"}
 # ---- a pi session in the dirty worktree, listed under the project
-clickid wt_switch
+clicknode address/checkout
 wait 300
-hover wtrow 1
+hovernode tree:2/switch:2
 wait 200
-clickid wtmore 1
+clicknode tree:2/actions:2
 wait 300
-# New session here: pi is the only harness here, so it starts at once (no picker)
-clickmenu New session here
+# New session here now asks for a harness even with only pi installed.
+clicknode checkout_menu/session
+clicknode checkout_menu/harness:pi
 waitfor ARGS: --session-dir 15000
 assert_state open_sessions.# 2
 assert_state open_sessions.1.cwd $homedir/proj-b-dirty
-# the Files tab follows the session: its base is the worktree now
+# The new session opens in Session; its IDE follows the worktree.
+clicknode modes/mode:ide
 wait 1500
 command {"type":"list_worktrees"}
 assert_result data.base $homedir/proj-b-dirty
 assert_result data.worktrees.0.path $homedir/proj
 shot worktrees/session-in-worktree
 # ---- the tree of this session shows the main checkout (kept for the relaunch)
-clickid wt_switch
+clicknode address/checkout
 wait 300
-clickid wtrow 0
+clicknode tree:1/switch:1
 eventually
 assert_state files.checkouts.0.base $homedir/proj-b-dirty
 assert_state files.checkouts.0.path $homedir/proj

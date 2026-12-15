@@ -145,7 +145,8 @@ clicknode pin:$projrow3
 eventually
 assert_rows projects ~/code/charlie,~/code/dropped,~/code/brand-new,~/code/bravo,~/code/alpha
 assert_state sidebar.pinned_projects.# 1
-assert_node projects/list/row:*/pin:$projrow0 ★
+# Check the star independently of the optional Unpin tooltip.
+assert_node projects/list/row:*/pin:$projrow0/star ★
 clicknode projects/filters/sort
 eventually
 assert_node project_sort Recent activity|Name|Created|Needs you first|Show hidden
@@ -203,7 +204,7 @@ type zzzz
 eventually
 assert_node projects/filter zzzz
 assert_node projects/filters/count 0
-assert_node projects/no_projects No matching projects
+assert_node projects/no_projects No matching projects|Clear filters
 assert_no_node projects/list
 assert_no_node launch
 shot sidebar/filter-empty
@@ -227,13 +228,13 @@ clicknode view_bar/header/sort
 clicknode sort_menu/group
 eventually
 assert_rows projects ~/code/charlie,~/code/brand-new,~/code/bravo,~/code/dropped
-assert_node group:project:$projrow2/heading/fold bravo
+assert_node group:project:$projrow2/heading/fold bravo|1
 assert_node group:project:$projrow2/row:*/session:$open1/copy/title Fix the flaky test
 shot sidebar/tree
 clicknode group:project:$projrow2/heading/fold
 eventually
 assert_no_node group:project:$projrow2/row:*
-assert_node group:project:$projrow2/heading/fold bravo
+assert_node group:project:$projrow2/heading/fold bravo|1
 assert_node group:project:$projrow1/row:*/session:$open0/copy/title Untitled session
 clicknode group:project:$projrow2/heading/fold
 eventually
@@ -250,8 +251,11 @@ waitfor ARGS: --session-id 15000
 assert_rows open Untitled chat,Untitled session,Fix the flaky test
 assert_state open_sessions.2.session_dir
 assert_state open_sessions.2.cwd $homedir/Chats
-# Only fake pi installed: the keyboard shortcuts launch directly.
+# ⌘N now opens New…; ⌘3 starts the standalone chat with the only harness.
 key n cmd
+eventually
+assert_node results/chat New chat
+key 3 cmd
 eventually
 assert_state open_sessions.# 4
 assert_state open_sessions.3.cwd $homedir/Chats

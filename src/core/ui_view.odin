@@ -3156,7 +3156,6 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 	show := r != nil && (paths || browser && selected != 0)
 	if show {
 		if paths do uv_s(b, `,"root":`, r.root)
-		if browser && !web_changes_editor_root(r.root) do uv_b(b, `,"open_at_mac":`, true)
 		uv_s(b, `,"branch":`, r.branch)
 		uv_b(b, `,"loading":`, r.loading)
 		uv_s(b, `,"error":`, uv_red(r.err, paths))

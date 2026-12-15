@@ -17,8 +17,9 @@ package core
 // - a pi tab's bridge (Panel) gets none (it keeps what fs_check gives it);
 // - inside it, never .git.
 // The check reads the last scan only (wt_repo_for without counts: a scan starts only when none is
-// current). Writes (create, rename, delete, copy, save) keep fs_check: refused there unless the
-// checkout is a root already (files_set_root, a session in it).
+// current). The paired browser's editor uses this same check on each document command
+// (doc_path_for). Files writes keep fs_check: refused there unless the checkout is a root
+// already (files_set_root, a session in it).
 
 import "core:os"
 import "core:path/filepath"

@@ -11,6 +11,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
@@ -1306,16 +1307,22 @@ check_viewport_changes :: proc(t: ^testing.T, sibling: bool) {
 	s := view(r)
 	testing.expect(t, strings.contains(s, "+new line") && strings.contains(s, `"selected":true`) && !strings.contains(s, root) && !strings.contains(s, "private.pem"), s)
 	testing.expect(t, len(viewer.changes.diff) < uiir.MAX_TEXT && strings.contains(s, "truncated"), "bounded preview")
-	testing.expect_value(t, strings.contains(s, `"open_at_mac":true`), sibling)
-	why := press("changes_open_hunk", "new.txt")
-	if sibling {
-		testing.expect(t, why != "" && len(state.open_sessions[0].tabs) == 1, "no editor outside the browser's document roots")
-	} else do testing.expect_value(t, why, "")
-	if why == "" {
-		testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
-		loaded := run_command(Doc_Open{tab_id = active_tab().id, attach = true, interactive = true}, {kind = .UI, web = true, web_device = viewport_live})
-		testing.expectf(t, loaded.ok && strings.has_prefix(json_path(loaded.data, "text"), "new line\n"), "opened editor loads its file: %s", loaded.error)
-	}
+	testing.expect(t, !strings.contains(s, `"open_at_mac"`))
+	if !testing.expect_value(t, press("changes_open_hunk", "new.txt"), "") do return
+	testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
+	web := Caller{kind = .UI, web = true, web_device = viewport_live}
+	loaded := run_command(Doc_Open{tab_id = active_tab().id, attach = true, interactive = true}, web)
+	if !testing.expectf(t, loaded.ok && strings.has_prefix(json_path(loaded.data, "text"), "new line\n"), "opened editor loads its file: %s", loaded.error) do return
+	id, ok := strconv.parse_u64(json_path(loaded.data, "doc_id"))
+	assert(ok && id != 0)
+	rev, _ := strconv.parse_u64(json_path(loaded.data, "rev"))
+	edited := run_command(Doc_Edit{doc_id = id, base_rev = rev, ops = []string{`{"at":0,"del":3,"ins":"edited"}`}}, web)
+	testing.expect(t, edited.ok, edited.error)
+	saved := run_command(Doc_Save{doc_id = id}, web)
+	testing.expect(t, saved.ok, saved.error)
+	text, _ := os.read_entire_file(fmt.tprintf("%s/new.txt", root), context.temp_allocator)
+	testing.expect(t, strings.has_prefix(string(text), "edited line\n"))
+	if sibling do testing.expect(t, !run_command(Create_File{path = fmt.tprintf("%s/another.txt", root)}, web).ok)
 	testing.expect_value(t, ui_web_files_root(), project)
 }
 

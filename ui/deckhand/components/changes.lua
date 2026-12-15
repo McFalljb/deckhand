@@ -48,7 +48,7 @@ return ui.component{
 		end
 		return {changes = f.changes or {}, worktrees = f.worktrees or {}, session = s.current_session or 0,
 			-- Only the web projection supplies a diff and receives web_result replies.
-			web = client.platform == "web", host = (v.workspaces or {}).host or "Deckhand host", small = client.width_class ~= "wide",
+			web = client.platform == "web", small = client.width_class ~= "wide",
 			seq = result.seq or reply.seq, reply = reply, root = f.root}
 	end,
 	render = function(p, st, ctx)
@@ -81,7 +81,7 @@ return ui.component{
 				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming)
 			end
 		end
-		local can_open = current and not c.open_at_mac and not current.diff_loading and not current.credential and not current.binary and current.status ~= "D"
+		local can_open = current and not current.diff_loading and not current.credential and not current.binary and current.status ~= "D"
 		local partial = current and current.staged and current.unstaged
 		local pending = st.commit_tab and p.reply.seq <= st.seq
 		local replied = st.commit_tab == tab and not pending
@@ -114,7 +114,6 @@ return ui.component{
 				k.button{key = "open", label = "Open", dense = true, intent = "quiet", disabled = not can_open,
 					on_press = can_open and {kind = "native", action = "changes_open_hunk", args = entry(tab, current)} or nil},
 			} or false,
-			current and c.open_at_mac and ui.text{key = "open_at_mac", "Open at your Mac · " .. p.host .. " — this file isn’t shared.", tone = "muted", wrap = true} or false,
 			replied and not p.reply.ok and ui.text{key = "commit_error", p.reply.error, wrap = true, tone = "error"} or false,
 			tab ~= 0 and (staged > 0 or message ~= "" or st.drafting or #files == 0 or replied) and k.toolbar{key = "commit_bar", label = "Commit staged files",
 				ui.field{key = "message", label = "Commit message", value = message, grow = 1, min_h = 32, min_w = 120, border = "line_strong", radius = "radius.md", bg = "bg_field", placeholder = "Commit message", on_change = ui.intent("message", {tab = tab})},

@@ -21,6 +21,10 @@ queued reply), and exposes Approve, Dismiss and Not now for the reviewed Inbox c
 has Main, Chats, Accounts and Layout again. See [the guide](../GUIDE.md#the-job-sheet) for
 current controls and paired-browser limits.
 
+**Changes › Open** now opens the selected hunk in the editor on Mac, web and phone,
+including in verified sibling worktrees listed by Git for the project. Editing and saving
+the document does not switch the Files tree.
+
 ## Status key
 
 | Status | Meaning |

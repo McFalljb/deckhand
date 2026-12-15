@@ -1064,15 +1064,22 @@ DOC_SECRET_REFUSED :: "a secret or a coding agent's sign-in (by its name or wher
 
 // A path a caller may reach through a document: the user at this Mac's (fs_user_here) anywhere
 // (credentials never: doc_disk_read); anyone else's (a paired browser, a hub, a script, a control
-// caller, a pi tab) only inside a project (fs_check; a browser also in Atlas's folder to read), and
+// caller, a pi tab) only inside a project (fs_check; a browser also in Atlas's folder to read
+// and in verified, listed sibling checkouts via fs_check_read), and
 // never a secret by name (show_secret, doc_journal_sensitive: keys, .env, .netrc, *.pem) or a
 // coding agent's sign-in place (fs_credential_place), by the path as given or its real path.
 doc_path_for :: proc(path: string, caller: Caller) -> (string, string) {
 	if caller.kind == .Internal || fs_user_here(caller) do return fs_abs(path, caller), ""
-	abs, _, err := fs_check(path, caller, allow_home_read = true)
+	web := caller.kind == .UI && caller_from_web(caller)
+	abs, root, err: string
+	if web do abs, root, err = fs_check_read(path, caller)
+	else do abs, root, err = fs_check(path, caller, allow_home_read = true)
 	if err != "" do return "", err
-	for p in ([2]string{abs, fs_real(abs)}) do if p != "" && (doc_journal_sensitive(p) || fs_credential_place(p)) do return "", DOC_SECRET_REFUSED
-	return abs, ""
+	real := fs_real(abs)
+	for p in ([2]string{abs, real}) do if p != "" && (doc_journal_sensitive(p) || fs_credential_place(p)) do return "", DOC_SECRET_REFUSED
+	// Files checks the parent. The editor follows the final component too.
+	if web && (!within(real, root) || fs_in_git(real[len(root):])) do return "", FS_NOT_IN_PROJECT
+	return web ? real : abs, ""
 }
 
 doc_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {

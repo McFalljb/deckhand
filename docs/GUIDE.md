@@ -3300,8 +3300,7 @@ when the build session finishes").
   Chat**, **Atlas: Inbox**, **Atlas: Memory**, **Atlas: Insights & Problems** (opens **Cases**)
   and **Atlas: Activity & Audit** (the Ship's Log); **Atlas: Instructions & Skills**, **Atlas: Mods** and
   **Atlas: Jobs** open those sections too. Selecting any project or session in the navigator
-  switches straight back to it. (Older scripts and saved workspaces that reference "Dock the
-  agent's drawer" remain supported.)
+  switches straight back to it.
 - **The Control Center**: Atlas is one violet-accented page with **← Back** and five tabs:
   **Chat** (Atlas's own pi terminal, or **Start Atlas**), **Inbox**, **Memory**, **Insights**
   (tracked Findings and Cases), and **Ship's Log** (the change ledger: who made each change,
@@ -4135,13 +4134,24 @@ The bell (right-click **New…** on The Bridge and choose **Notifications**) col
 
 ### The palette (⌘K)
 
-Press ⌘K (or right-click **New…** on The Bridge and choose **Search**) and type: it searches actions, open tabs, sessions (the
-selected project's and every open one) and projects, and remembers what you ran recently. ↑/↓ or
-Tab move, Enter runs, ⌘1–⌘9 runs a numbered row, Esc closes. ⌘P opens it in file mode: the
-current project's files, opened or not (folders like `.git`, `node_modules` and `build` are
-skipped; the first 500). Every action in it runs exactly as its button does, confirmations
-included; one that does not apply right now is listed greyed. The full list is
-[below](#all-palette-actions).
+Press ⌘K (or right-click **New…** on The Bridge and choose **Search**). Type a few letters
+of an action, tab, session, project or file. They need only appear in order: `nsess` finds **New
+session**. Add a second word to narrow the results, for example a tab name and its session.
+Stronger matches come first; up to eight recent choices break ties and appear first on reopening.
+Use ↑/↓ or Tab to move, Enter to run, ⌘1–⌘9 for a numbered row and Esc to close. Grey rows
+aren't available right now. Actions use the same confirmations as their buttons.
+
+**⌘P** searches files only. Type a name or relative path to look beyond the initial preview.
+Deckhand lists the project in the background, skips `.git`, `node_modules` and `build`, and shows
+the best 100 project matches as it searches. Open documents also appear. In an editor, use
+`@` for a symbol or `:` followed by a line number.
+
+On the Mac, type a machine name to connect, log in or remove it. For an online machine, **Open
+web page** takes a port and optional path (for example `3000/admin`); **Add folder** takes a path
+on that machine when supported. Type **Investigate** to find open Atlas problems. **Default flags**,
+**Atlas learning model**, **Investigator model**, **Add a machine** and **Machines settings** jump
+to their rows in Settings. ⌘/ lists menu shortcuts plus Terminal, Editor, Deck and Files keys.
+See [All palette actions](#all-palette-actions).
 
 ### Quick settings
 
@@ -4924,6 +4934,9 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Browser: take over from the agent, Browser: hand back to the agent, Browser: stop the agent |  | the agent's strip on the browser tab on screen ([Browser tabs](#browser-tabs)) |
 | Add a machine… |  | the add field in Settings › Machines (Machines over SSH off: its row there, to turn it on) |
 | Machines settings… |  | the Settings page, at Machines |
+| Connect to, Take back, Log in to, Remove machine |  | manage a machine by name; removal asks first |
+| Open web page on, Add folder on |  | open a port or add a folder on the named online machine |
+| Investigate |  | ask Atlas to investigate the named open problem |
 | Inspect app boxes |  | the app tab's **Inspect**: its boxes and their labels over it |
 | Close tab | ⌘W | close the current (non-pi) tab |
 | Restart session |  | stop and respawn the session's agent process fresh on the same conversation (asks if busy or unsaved) |
@@ -4936,7 +4949,6 @@ Everything ⌘K can run. Some only appear when they apply (for example Save need
 | Atlas: Chat, Atlas: Inbox, Atlas: Memory, Atlas: Insights & Problems, Atlas: Activity & Audit |  | switch to Atlas and open that pinned tab |
 | Atlas: Instructions & Skills, Atlas: Mods, Atlas: Jobs |  | open Settings → Subagents, Settings → Mods, or the left sidebar's Jobs tab (where these moved) |
 | Toggle Atlas | ⌘J | switch to Atlas or back to your previous session |
-| Dock the agent's drawer |  | legacy alias kept for older scripts and saved workspaces |
 | Atlas's notifications |  | Atlas's macOS notifications on/off |
 | Notifications |  | open the bell |
 | Notifications: mark all read |  | |

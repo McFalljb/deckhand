@@ -1282,6 +1282,21 @@ w14_r1_palette_offers_every_action :: proc(t: ^testing.T) {
 	b: UI_Host_Bridge
 	defer ui_bridge_destroy(&b)
 	if !proof_open(t, &b, &s, dir) do return
+	{
+		saved_open, saved_cur := state.open_sessions, state.current_session
+		defer state.open_sessions, state.current_session = saved_open, saved_cur
+		state.open_sessions, state.current_session = s.open_sessions, 5
+		s.focus_widget = "palette"
+		samples: [11]f64
+		for &us in samples {
+			start := time.tick_now()
+			ui_bridge_actions_json(&s)
+			us = time.duration_microseconds(time.tick_since(start))
+		}
+		slice.sort(samples[:])
+		fmt.printfln("palette actions, session open, 11 samples: median %.0f us, max %.0f us", samples[5], samples[10])
+		s.focus_widget = ""
+	}
 	tree := proof_focus(t, &b, &s, "palette")
 	query := proof_id(tree, "query", proof_find(tree, "deckhand.palette"))
 	if !testing.expect(t, query != 0, "the palette's query field") do return
@@ -1402,6 +1417,10 @@ w14_r1_project_files_open_unopened :: proc(t: ^testing.T) {
 	// before the root's README.md)
 	os.make_directory(fmt.tprintf("%s/z", proj))
 	for i in 0 ..< core.UI_VIEW_FILES_MAX + 20 do _ = os.write_entire_file(fmt.tprintf("%s/z/f%03d.txt", proj, i), transmute([]u8)string("x"))
+	// Seed the fixture outside a frame. ui_view_files_entries_local_only exercises the cold worker.
+	root := core.fs_real(proj)
+	core.fs_project_files(root)
+	sync := core.fs_stats.list_runs_sync
 	s := proof_state()
 	s.projects[0].cwd = proj
 	for &os_ in s.open_sessions do os_.cwd = proj
@@ -1419,18 +1438,30 @@ w14_r1_project_files_open_unopened :: proc(t: ^testing.T) {
 	if !testing.expect(t, row != 0, "README.md is listed") do return
 	testing.expect(t, proof_activate(&b, row), "README.md activates")
 	testing.expectf(t, slice.contains(proof_opened[:], readme), "open_file %s (%v)", readme, proof_opened[:])
-	// the palette: its query finds the unopened file; Enter opens it
-	clear(&proof_opened)
-	tree = proof_focus(t, &b, &s, "palette")
-	query := proof_id(tree, "query", proof_find(tree, "deckhand.palette"))
-	ok, err := uilua.host_event(&b.host, b.cfg.profile, query, "change", `{"value":"readme"}`, 0)
-	testing.expectf(t, ok, "the query: %s", err)
-	uilua.host_update(&b.host)
-	proof_frame(t, &b, "palette readme")
-	tree = ui_bridge_tree(&b)
-	testing.expect(t, proof_find(tree, "path:README.md") != 0, "the palette lists README.md")
-	testing.expect(t, proof_activate(&b, proof_id(tree, "query", proof_find(tree, "deckhand.palette"))), "Enter in the query runs the first row")
-	testing.expectf(t, slice.contains(proof_opened[:], readme), "⌘P/⌘K opened %s (%v)", readme, proof_opened[:])
+	// The palette's real Change dispatch starts a bounded pass, not a synchronous list.
+	old_focus, old_request := state.focus_widget, ui_bridge_requested
+	defer state.focus_widget, ui_bridge_requested = old_focus, old_request
+	state.focus_widget = "palette"
+	for file, i in ([]string{"README.md", "z/f519.txt"}) {
+		if i == 1 do action_by_id("open_file").prepare()
+		clear(&proof_opened)
+		tree = proof_focus(t, &b, &s, "palette")
+		palette := proof_find(tree, "deckhand.palette")
+		if i == 1 do testing.expect(t, proof_find(tree, "quick:instructions", palette) == 0, "⌘P shows files only")
+		query := proof_id(tree, "query", palette)
+		ok, err := ui_bridge_dispatch(&b, {gen = tree.generation, node = query, event = .Change, value = file, provider = "deckhand", trust = .Bundled, route = .Event})
+		testing.expect(t, ok, err)
+		for _ in 0 ..< 100 {
+			ui_bridge_sync_views(&b, &s)
+			if b.quick.done do break
+		}
+		proof_frame(t, &b, file)
+		tree = ui_bridge_tree(&b)
+		testing.expectf(t, b.quick.done && proof_find(tree, fmt.tprintf("path:%s", file), proof_find(tree, "deckhand.palette")) != 0, "palette lists %s (%v)", file, b.host.diags[:])
+		testing.expect(t, proof_activate(&b, query), "Enter in the query runs the first row")
+		testing.expectf(t, slice.contains(proof_opened[:], fmt.tprintf("%s/%s", root, file)), "opened %s (%v)", file, proof_opened[:])
+	}
+	testing.expect_value(t, core.fs_stats.list_runs_sync, sync)
 }
 
 // R1 (UX P1): what the layout says is what shows: ⌘B (left_open) hides the navigator, ⌥⌘B
@@ -1697,6 +1728,15 @@ w14_r1_routes :: proc(t: ^testing.T) {
 	testing.expect(t, proof_find(tree, "settings") != 0 && proof_find(tree, "setting:shortcuts") == 0, "ordinary Settings does not force Keyboard")
 	tree = proof_focus(t, &b, &s, "shortcuts")
 	testing.expect(t, proof_find(tree, "setting:shortcuts") != 0, "Shortcuts: Settings on its Keyboard section, never a blank screen")
+	for x in SHORTCUTS_EXTRA {
+		found := false
+		for n in tree.nodes do if uiir.str_get(tree, n.text) == x.label {
+			key := proof_find(tree, "keys", n.parent)
+			found = key != 0 && uiir.str_get(tree, tree.nodes[key].text) == x.keys
+			break
+		}
+		testing.expectf(t, found, "shortcut %s: %s", x.label, x.keys)
+	}
 	// a section picked: Settings as usual again (its focus back to settings)
 	testing.expect(t, proof_activate(&b, proof_id(tree, "section:appearance")), "Appearance picked")
 	testing.expect_value(t, proof_ran("set_focus"), 1)

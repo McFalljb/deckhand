@@ -815,6 +815,70 @@ uv_periods :: proc(b: ^strings.Builder, today, week, month: Usage_Period, first 
 UI_VIEW_FILES_MAX :: 500 // the Project Files entries projected at most
 UI_VIEW_FILES_SKIP :: [?]string{".git", "node_modules", "build"}
 
+// Quick Open keeps only its best page. No borrowed file-list strings survive a
+// frame: File_List_Done can replace the cache between any two slices.
+Quick_Open_Hit :: struct {rel: string, score: int}
+Quick_Open :: struct {
+	root, query: string,
+	next: int,
+	done: bool,
+	revision: u64,
+	hits: [dynamic]Quick_Open_Hit,
+}
+
+quick_open_clear :: proc(q: ^Quick_Open) {
+	for h in q.hits do delete(h.rel, q.hits.allocator)
+	if q.query != "" {
+		delete(q.root, q.hits.allocator)
+		delete(q.query, q.hits.allocator)
+		delete(q.hits)
+	}
+	q^ = {}
+}
+
+// True when the view needs a new snapshot. While waiting on the initial worker,
+// its File_List_Done wakes the window, not a redraw loop. Ties stay in list order.
+quick_open_step :: proc(q: ^Quick_Open, root, query: string, budget := time.Millisecond) -> bool {
+	if query == "" || root == "" || (root != q.root && !uv_project_listable(root)) {
+		changed := q.query != ""
+		if changed do quick_open_clear(q)
+		return changed
+	}
+	files, ready := fs_project_files_cached(root)
+	rev := fs_model.files[root].revision
+	changed := root != q.root || query != q.query || rev != q.revision
+	if changed {
+		quick_open_clear(q)
+		q.root, q.query, q.revision = strings.clone(root), strings.clone(query), rev
+		q.hits = make([dynamic]Quick_Open_Hit, 0, FIND_FILES_DEFAULT)
+	}
+	if !ready || q.done do return changed
+	start := time.tick_now()
+	words := strings.fields(query, context.temp_allocator)
+	for q.next < len(files) {
+		rel := files[q.next]
+		q.next += 1
+		if score, ok := files_filter_score(rel, words); ok && !uv_skip_file(rel) && !wt_secret_name(filepath.base(rel)) {
+			i := len(q.hits)
+			for i > 0 && q.hits[i-1].score < score do i -= 1
+			if i < FIND_FILES_DEFAULT {
+				if len(q.hits) == FIND_FILES_DEFAULT do delete(pop(&q.hits).rel, q.hits.allocator)
+				inject_at(&q.hits, i, Quick_Open_Hit{strings.clone(rel, q.hits.allocator), score})
+				changed = true
+			}
+		}
+		if time.tick_since(start) >= budget do break
+	}
+	q.done = q.next == len(files)
+	return changed || q.done
+}
+
+@(private = "file")
+uv_skip_file :: proc(rel: string) -> bool {
+	for part in strings.split(rel, "/", context.temp_allocator) do for x in UI_VIEW_FILES_SKIP do if part == x do return true
+	return false
+}
+
 // The folder the Project Files list shows: the current session's (this Mac's, not Home), else the
 // selected project's; the checkout picked for it (as files_root_for) when it is there. "" none.
 uv_files_root :: proc(s: ^State) -> string {
@@ -944,15 +1008,13 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
 		tree[rel] = d
 		return d
 	}
-	skip :: proc(rel: string) -> bool {
-		for part in strings.split(rel, "/", context.temp_allocator) do for x in UI_VIEW_FILES_SKIP do if part == x do return true
-		return false
-	}
 	join :: proc(rel, name: string) -> string {return rel == "" ? name : strings.concatenate({rel, "/", name}, context.temp_allocator)}
 	dir_of(&tree, "")
 	files, _ := fs_project_files_cached(root) // never git on the frame: listed on a worker the first time
+	// The blank palette needs only a preview; typed queries search the full cache in slices.
+	if s.layout.left_tab != .Files do files = files[:min(len(files), UI_VIEW_FILES_MAX)]
 	for rel in files {
-		if rel == "" || skip(rel) do continue
+		if rel == "" || uv_skip_file(rel) do continue
 		parent := ""
 		rest := rel
 		for {

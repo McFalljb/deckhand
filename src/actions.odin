@@ -48,11 +48,22 @@ remote_machines_on       :: proc() -> bool {return state.settings.remote_machine
 tidy_projects_on         :: proc() -> bool {return !state.settings.tidy_off}
 memory_cross_project_on  :: proc() -> bool {return state.settings.memory_cross_project}
 
-// The Edit … settings entries (settings_files.odin): in the current session, else Atlas's.
+// The seven Edit actions share one allowlist only while projecting the palette.
+// An actual click always resolves the file again, including credential and link checks.
+palette_settings_rows: Maybe([]core.Settings_File_Row)
+
 @(private = "file")
 settings_file_entry :: proc(group, label: string) -> (core.Command, bool) {
-	if core.cur() != nil do return core.settings_file_action(group, label)
-	return core.settings_file_action(group, label, state.home)
+	return core.settings_file_action(group, label, core.cur() != nil ? 0 : state.home, palette_settings_rows)
+}
+
+// One-shot window request: the registry row determines its page and card.
+@(private = "file")
+settings_jump :: proc($row: string) {
+	ui_bridge_request("settings:" + row)
+	when row == "machine_add" do ui_bridge_focus_want("deckhand.settings", "input:machine_name")
+	else when row != "machines" do ui_bridge_focus_want("deckhand.settings", "input:" + row)
+	ui_do(core.Set_Focus{"settings"})
 }
 
 // The overlay focuses the Lua root shows (ui/deckhand/root.lua): an action's UI step.
@@ -169,19 +180,19 @@ ACTIONS := [?]Action {
 	// Default flags… per harness (Settings › Harnesses & Accounts; ui_flags.odin): the page's field
 	{id = "claude_default_flags", title = proc() -> string {return "Default Claude Code flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Claude, flags = state.settings.harness_flags[.Claude]}, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Claude)}},
+	}, ui = proc() {settings_jump("claude_default_flags")}, detail = proc() -> string {return flags_default_hint(.Claude)}},
 	{id = "codex_default_flags", title = proc() -> string {return "Default Codex flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Codex, flags = state.settings.harness_flags[.Codex]}, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Codex)}},
+	}, ui = proc() {settings_jump("codex_default_flags")}, detail = proc() -> string {return flags_default_hint(.Codex)}},
 	{id = "agy_default_flags", title = proc() -> string {return "Default Antigravity flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Agy, flags = state.settings.harness_flags[.Agy]}, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Agy)}},
+	}, ui = proc() {settings_jump("agy_default_flags")}, detail = proc() -> string {return flags_default_hint(.Agy)}},
 	{id = "copilot_default_flags", title = proc() -> string {return "Default Copilot flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Copilot, flags = state.settings.harness_flags[.Copilot]}, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Copilot)}},
+	}, ui = proc() {settings_jump("copilot_default_flags")}, detail = proc() -> string {return flags_default_hint(.Copilot)}},
 	{id = "pi_default_flags", title = proc() -> string {return "Default pi flags…"}, make = proc() -> (core.Command, bool) {
 		return core.Set_Harness_Flags{harness = .Pi, flags = state.settings.harness_flags[.Pi]}, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {return flags_default_hint(.Pi)}},
+	}, ui = proc() {settings_jump("pi_default_flags")}, detail = proc() -> string {return flags_default_hint(.Pi)}},
 	{id = "codex_full_access", make = proc() -> (core.Command, bool) {
 		return core.Set_Claude_Default_Flags{skip_permissions = !state.settings.codex_full_access, harness = .Codex}, true
 	}, detail = proc() -> string {return state.settings.codex_full_access ? "Codex · on: --dangerously-bypass-approvals-and-sandbox in the tabs you start" : "Codex · off"}, done = proc() -> string {return turns("Codex full access", state.settings.codex_full_access)}},
@@ -391,14 +402,14 @@ ACTIONS := [?]Action {
 	{id = "review_model", title = proc() -> string {return core.setting_title("review_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {
+	}, ui = proc() {settings_jump("review_model")}, detail = proc() -> string {
 		m := core.atlas_effective_model()
 		return m != "" ? m : "Not set"
 	}},
 	{id = "investigator_model", title = proc() -> string {return core.setting_title("investigator_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {ui_do(core.Set_Focus{"settings"})}, detail = proc() -> string {
+	}, ui = proc() {settings_jump("investigator_model")}, detail = proc() -> string {
 		m := state.settings.investigator_model
 		return m != "" ? m : "Not set"
 	}},
@@ -497,9 +508,6 @@ ACTIONS := [?]Action {
 		if !core.atlas_offered() do return nil, false // Atlas runs on pi (harness.odin)
 		return core.Set_Home{open = !state.home_open}, true
 	}, detail = proc() -> string {return state.home_open ? "shown" : ""}},
-	{id = "pin_agent", label = "Dock the agent's drawer", make = proc() -> (core.Command, bool) {
-		return core.Set_Layout{drawer_pinned = !state.layout.drawer_pinned}, true
-	}, detail = proc() -> string {return state.layout.drawer_pinned ? "pinned" : ""}},
 	{id = "agent_notify", title = proc() -> string {return core.setting_title("agent_notify")}, make = proc() -> (core.Command, bool) {
 		return core.Set_Notify{on = state.settings.notify_off}, true
 	}, detail = proc() -> string {return state.settings.notify_off ? "off" : "on"}, done = proc() -> string {return turns(core.setting_title("agent_notify"), !state.settings.notify_off)}},
@@ -604,12 +612,12 @@ ACTIONS := [?]Action {
 	{id = "machine_add", make = proc() -> (core.Command, bool) {
 		return core.Set_Focus{"settings"}, true // Settings › Machines: its add field and its switch
 	}, ui = proc() {
-		ui_do(core.Set_Focus{"settings"})
+		settings_jump("machine_add")
 		if !state.settings.remote_machines do toast_show("Turn on Machines over SSH to add a machine")
 	}, detail = proc() -> string {return "over ssh"}},
 	{id = "machines_settings", label = "Machines settings…", make = proc() -> (core.Command, bool) {
 		return core.Set_Focus{"settings"}, state.settings.remote_machines || state.settings.machines_reachable
-	}},
+	}, ui = proc() {settings_jump("machines")}},
 	// a separate core only (core_handover.odin): the sessions go back to the core before the last update
 	{id = "use_previous_core", label = "Use previous core", make = proc() -> (core.Command, bool) {
 		return core.Core_Handover{to = core.CORE_PREVIOUS}, client_separate()
@@ -835,8 +843,8 @@ ACTIONS := [?]Action {
 	// editor (editor_*.odin)
 	{id = "open_file", label = "Open file…", keys = "⌘P", make = proc() -> (core.Command, bool) {
 		if core.fs_base_dir() == "" || core.cur() == nil do return nil, false
-		return core.Set_Focus{"palette"}, true // deckhand.palette: its open files
-	}},
+		return core.Set_Focus{"palette"}, true
+	}, prepare = proc() {ui_bridge_request("open_file")}},
 	{id = "save_file", label = "Save", keys = "⌘S", make = proc() -> (core.Command, bool) {
 		e := active_editor()
 		if e == nil || e.view != .File || e.refused != "" do return nil, false

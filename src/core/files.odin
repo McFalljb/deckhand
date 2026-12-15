@@ -868,21 +868,7 @@ files_filter_match :: proc(files: []string, query: string) -> []int {
 	}
 	hits := make([dynamic]Hit, context.temp_allocator)
 	for f, i in files {
-		total := 0
-		ok := true
-		name := filepath.base(f)
-		for w in words {
-			if s, _, hit := fuzzy_score(w, name); hit {
-				total += 2 * s
-				continue
-			}
-			s, _, hit := fuzzy_score(w, f)
-			if !hit {
-				ok = false
-				break
-			}
-			total += s
-		}
+		total, ok := files_filter_score(f, words)
 		if ok do append(&hits, Hit{i, total})
 	}
 	slice.sort_by(hits[:], proc(x, y: Hit) -> bool {
@@ -892,6 +878,21 @@ files_filter_match :: proc(files: []string, query: string) -> []int {
 	out := make([]int, len(hits), context.temp_allocator)
 	for h, n in hits do out[n] = h.i
 	return out
+}
+
+files_filter_score :: proc(rel: string, words: []string) -> (int, bool) {
+	total := 0
+	name := filepath.base(rel)
+	for w in words {
+		if s, _, hit := fuzzy_score(w, name); hit {
+			total += 2 * s
+			continue
+		}
+		s, _, hit := fuzzy_score(w, rel)
+		if !hit do return 0, false
+		total += s
+	}
+	return total, true
 }
 
 // The row index of path (-1 = not shown).

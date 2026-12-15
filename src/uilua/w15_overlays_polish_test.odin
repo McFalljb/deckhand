@@ -22,7 +22,7 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 			{"workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor","cwd":"~/code/harbor","repo":true},{"id":2,"label":"Chats"},{"id":6,"label":"Conversations","group":"chats"},` +
 				`{"id":3,"label":"Home","cwd":"~"},{"id":4,"label":"Home alias","cwd":"/Users/test"},{"id":5,"label":"Parent","cwd":"~/notes/.."}],` +
 				`"machines":[{"no":3,"name":"Builder","status":"offline"}]}`},
-			{"actions", `{"live":true,"items":[{"id":"close_tab","title":"Close tab","enabled":false},{"id":"new_chat","title":"New chat","shortcut":"⌘N","enabled":true}]}`},
+			{"actions", `{"live":true,"items":[{"id":"chat_instructions","title":"Chat instructions for new sessions","enabled":false},{"id":"new_chat","title":"New chat","shortcut":"⌘N","enabled":true}]}`},
 			{"window", `{"setup":{"suggested":"~/Notes","harnesses":[{"id":"pi","name":"pi","installed":true}]}}`},
 			{"notifications", `{"unread":1,"items":[{"id":9,"kind":"waiting","title":"Choose a branch","place":"Harbor","tab":12}]}`},
 			{"usage", `{"items":[{"source":"claude","label":"work","plan":"Max","via":"status_line","read_at":100,"bars":[{"name":"","known":true,"used":82,"window_mins":300,"resets_at":3700},{"name":"Opus","known":true,"used":98,"passed":true,"resets_at":200}]},{"source":"codex","status":"no_limits"}]}`},
@@ -74,7 +74,10 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				key, want = "new", `"widget":"picker"`
 			case "palette":
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "quick:instructions")].flags, "first curated destination")
-				fire(t, &h, profile, comp, "query", "change", `{"value":"t e c"}`)
+				fire(t, &h, profile, comp, "query", "change", `{"value":"ncht"}`)
+				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "action:new_chat")].flags, "scattered letters find New chat")
+				fire(t, &h, profile, comp, "query", "change", `{"value":"chat n"}`)
+				testing.expect(t, tr.nodes[lookup(tr, comp, "results")].first_child == lookup(tr, comp, "action:chat_instructions"), "disabled prefix match ranks ahead of New chat")
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "action:new_chat")].flags, "first enabled action")
 				fire(t, &h, profile, comp, "query", "submit")
 				testing.expectf(t, len(h.effects) > 0 && strings.contains(h.effects[len(h.effects)-1].json, `"action":"new_chat"`), "%v", h.effects[:])
@@ -87,6 +90,15 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[first].key), "action:new_chat")
 				testing.expect(t, .Selected in tr.nodes[first].flags)
 				testing.expect_value(t, uiir.uiir_check(tr), "")
+				fire(t, &h, profile, comp, "connect:3", "press")
+				testing.expect(t, len(h.effects) > 0 && strings.contains(h.effects[len(h.effects)-1].json, `"action":"machine_connect","args":{"no":3}`))
+				host_set_view(&h, "status", `{}`)
+				host_update(&h)
+				host_set_view(&h, "status", `{"focus_widget":"palette"}`)
+				host_update(&h)
+				first = tr.nodes[lookup(tr, comp, "results")].first_child
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[first].key), "connect:3")
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[tr.nodes[first].next_sibling].key), "action:new_chat")
 				h.view_rev += 1
 				host_set_view(&h, "sessions", `{"open":[{"id":7,"project":1,"title":"Fix login"}]}`)
 				host_update(&h)

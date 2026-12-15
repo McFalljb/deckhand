@@ -751,11 +751,11 @@ local function search(st)
 end
 
 local function dialog(p, st, compact)
-	if p.hooks and not st.picked then
+	if p.target and not st.picked then
 		local copy = {}
 		for k, v in pairs(st) do copy[k] = v end
-		copy.highlight, st = "claude_status", copy
-		p.start = "harnesses"
+		copy.highlight, st = p.target, copy
+		for _, r in ipairs(p.items) do if r.id == p.target then p.start = place(r); break end end
 	end
 	local sec = p.start or (PAGE[st.section] and st.section or "instructions")
 	local parent = PAGE[sec].parent
@@ -818,7 +818,9 @@ return ui.component{
 			if x.id == status.active_tab and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
 		end
 		local start = ({shortcuts = "keyboard", settings_tools = "tools", settings_crew = "crew", settings_mods = "mods", settings_instructions = "instructions"})[status.focus_widget]
-		return {start = start, hooks = (w.request or {}).id == "claude_status_settings", project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
+		local request = (w.request or {}).id or ""
+		local target = request == "claude_status_settings" and "claude_status" or request:match("^settings:([%w_]+)$")
+		return {start = start, target = target, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},

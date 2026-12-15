@@ -649,6 +649,27 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"main.odin"}`, "deckhand.palette", "query")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.palette", "query")
 	testing.expectf(t, w9_effect(eff, `"action":"focus_tab","args":{"tab_id":16}`), "a file: %v", eff)
+	// A tab in a different session and the local machine / Atlas routes.
+	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"zsh dock"}`, "deckhand.palette", "query")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.palette", "query")
+	testing.expect(t, w9_effect(eff, `"action":"focus_tab"`, `"tab_id":30`))
+	w9_focus(&h, "")
+	host_set_view(&h, "workspaces", `{"machines":[{"no":4,"name":"Studio","status":"online","hub_add_project":true}]}`)
+	host_set_view(&h, "atlas", `{"cases":{"items":[{"id":"c1","title":"Build failed","group":"open"},{"id":"c2","title":"Fixed","group":"closed"}]}}`)
+	w9_focus(&h, "palette")
+	testing.expect(t, w9_path(tree, "deckhand.palette", "problem:c2") == 0)
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.palette", "problem:c1")
+	testing.expect(t, w9_effect(eff, `"action":"atlas_investigate"`, `"case_id":"c1"`))
+	for row in ([][5]string{{"page:4", "65536", "3000/admin", `"action":"machine_open_page"`, `"no":4,"path":"/admin","port":3000`},
+	                        {"folder:4", "relative", "~/src", `"action":"add_project"`, `"cwd":"~/src","machine":4`}}) {
+		w9_focus(&h, "")
+		w9_focus(&h, "palette")
+		w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.palette", row[0])
+		bad := w9_fire(t, &h, PROFILE_DESKTOP, "submit", fmt.tprintf(`{{"value":%q}}`, row[1]), "deckhand.palette", "query")
+		testing.expect(t, len(bad) == 0, "bad input leaves the form open")
+		eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", fmt.tprintf(`{{"value":%q}}`, row[2]), "deckhand.palette", "query")
+		testing.expectf(t, w9_effect(eff, row[3], row[4]), "%s: %v", row[0], eff)
+	}
 	// compact: a drawer
 	ct := &h.profiles[PROFILE_COMPACT].tree
 	testing.expect(t, w9_path(ct, "deckhand.bridge", "actions") == 0, "compact: the drawer is closed")

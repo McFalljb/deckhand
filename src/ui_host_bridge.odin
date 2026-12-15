@@ -144,6 +144,8 @@ UI_Host_Bridge :: struct {
 	synced_window: u64, // ui_bridge_window_gen then
 	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
 	search: UI_Bridge_Search,
+	quick: core.Quick_Open,
+	quick_query: string, // the latest requested query, owned
 	explorer_page: int,
 	explorer_key:  u64,
 	explorer_undo: core.Files_Undo_Stack,
@@ -197,6 +199,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	for k in b.view_hashes do delete(k)
 	delete(b.view_hashes)
 	for &ev in b.pending do ui_bridge_event_free(&ev, b.pending.allocator)
+	delete(b.quick_query, b.pending.allocator)
 	delete(b.pending)
 	for k in b.mod_caps do delete(k)
 	delete(b.mod_caps)
@@ -206,6 +209,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	delete(b.last_check)
 	delete(b.winners)
 	ui_bridge_search_free(&b.search)
+	core.quick_open_clear(&b.quick)
 	ui_bridge_copies_clear(&b.copies)
 	core.files_undo_clear(&b.explorer_undo, "")
 	delete(b.explorer_undo.ops)
@@ -355,6 +359,31 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	b.checking_harnesses = checking
 	// nothing changed since (a frame with no command): no projection at all
 	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen
+	// Refining the palette's file matches invalidates only the private window selector,
+	// not every action's enablement and the entire desk on every slice.
+	quick_changed := false
+	if (b.quick_query != "" || b.quick.query != "") && (!unchanged || !b.quick.done || b.quick_query != b.quick.query) {
+		context.allocator = b.pending.allocator
+		if s.focus_widget != "palette" {
+			delete(b.quick_query)
+			b.quick_query = ""
+		}
+		root := core.uv_files_root(s)
+		quick_changed = core.quick_open_step(&b.quick, root, b.quick_query)
+		if b.quick.query != "" && !b.quick.done && !core.fs_list_loading(root) do app.redraw = true
+	}
+	push :: proc(b: ^UI_Host_Bridge, sel, text: string, hash: u64) {
+		if old, has := b.view_hashes[sel]; has && old == hash do return
+		if !uilua.host_set_view(&b.host, sel, text) do return
+		if sel in b.view_hashes do b.view_hashes[sel] = hash
+		else do b.view_hashes[strings.clone(sel)] = hash
+		b.counters.view_pushes += 1
+	}
+	if quick_changed && unchanged {
+		win := ui_bridge_window_json(s, b.result_json, &b.quick)
+		push(b, "window", win, core.ui_view_hash(win))
+		return uilua.host_update(&b.host)[b.cfg.profile]
+	}
 	cp := cp
 	local: core.Ui_Control_Plane
 	files_only := false
@@ -412,13 +441,6 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	ui_bridge_sync_look(b, s)
 	scope := core.Ui_View_Scope{web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
 	b.host.view_rev = s.version
-	push :: proc(b: ^UI_Host_Bridge, sel, text: string, hash: u64) {
-		if old, has := b.view_hashes[sel]; has && old == hash do return
-		if !uilua.host_set_view(&b.host, sel, text) do return
-		if sel in b.view_hashes do b.view_hashes[sel] = hash
-		else do b.view_hashes[strings.clone(sel)] = hash
-		b.counters.view_pushes += 1
-	}
 	if files_only {
 		text, hash := core.ui_view_json(s, "files", scope, cp)
 		push(b, "files", text, hash)
@@ -433,7 +455,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		actions := ui_bridge_actions_json(s)
 		push(b, "actions", actions, core.ui_view_hash(actions))
 		if !scope.web {
-			win := ui_bridge_window_json(s, b.result_json)
+			win := ui_bridge_window_json(s, b.result_json, &b.quick)
 			push(b, "window", win, core.ui_view_hash(win))
 		}
 	}
@@ -492,7 +514,7 @@ atlas_chat_open :: proc() {
 // deck.view.window: the window's own: navigation requests, and while Set up Deckhand is open
 // (focus "setup") what it shows: the agents found (looked for, never run), the main folder set and
 // the one found (core.setup_detect). Never a browser's (web and phone set up no Mac).
-ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
+ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_Open = nil) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"atlas_section":`)
 	core.json_quote(&b, ui_bridge_atlas_want.section)
@@ -557,6 +579,20 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 			core.json_quote(&b, page.message)
 			strings.write_byte(&b, '}')
 		}
+	}
+	if s.focus_widget == "palette" && quick != nil && quick.query != "" {
+		strings.write_string(&b, `,"quick":{"query":`)
+		core.json_quote(&b, quick.query)
+		strings.write_string(&b, `,"root":`)
+		core.json_quote(&b, quick.root)
+		fmt.sbprintf(&b, `,"done":%v,"hits":[`, quick.done)
+		for h, i in quick.hits {
+			if i > 0 do strings.write_byte(&b, ',')
+			fmt.sbprintf(&b, `{{"score":%d,"rel":`, h.score)
+			core.json_quote(&b, h.rel)
+			strings.write_byte(&b, '}')
+		}
+		strings.write_string(&b, "]}")
 	}
 	if result != "" {
 		strings.write_string(&b, `,"last_result":`)
@@ -669,6 +705,20 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 			keyed(&b, top.sub, &n)
 			strings.write_string(&b, "]}")
 		}
+		for x, i in SHORTCUTS_EXTRA {
+			if i == 0 || SHORTCUTS_EXTRA[i-1].group != x.group {
+				if i > 0 do strings.write_string(&b, "]}")
+				strings.write_string(&b, `,{"title":`)
+				core.json_quote(&b, x.group)
+				strings.write_string(&b, `,"items":[`)
+			} else do strings.write_byte(&b, ',')
+			strings.write_string(&b, `{"title":`)
+			core.json_quote(&b, x.label)
+			strings.write_string(&b, `,"keys":`)
+			core.json_quote(&b, x.keys)
+			strings.write_byte(&b, '}')
+		}
+		if len(SHORTCUTS_EXTRA) > 0 do strings.write_string(&b, "]}")
 		strings.write_byte(&b, ']')
 	}
 	strings.write_byte(&b, '}')
@@ -684,6 +734,8 @@ ui_bridge_actions_json :: proc(s: ^core.State) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"live":true,"items":[`)
 	n := 0
+	if core.cur() != nil || state.home != 0 do palette_settings_rows = core.settings_file_rows()
+	defer palette_settings_rows = nil
 	for &a in ACTIONS {
 		if a.no_palette do continue
 		if n > 0 do strings.write_byte(&b, ',')
@@ -1258,6 +1310,13 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 			line := core.diff_new_line(v.diff, tb_line_of(&e.buf, e.cursor))
 			if r := ui_bridge_run(b, core.Open_File{session = state.current_session, path = abs, line = line}); !r.ok do return r.error
 		}
+	case "palette_files":
+		if b.cfg.platform != "macos" || state.focus_widget != "palette" do return "not the local palette"
+		o, _ := args.(json.Object)
+		text, _ := o["text"].(json.String)
+		delete(b.quick_query, b.pending.allocator)
+		b.quick_query = strings.clone(string(text), b.pending.allocator)
+		app.redraw = true
 	case "search_project":
 		o, _ := args.(json.Object)
 		text, ok := o["text"].(json.String)
@@ -1691,7 +1750,8 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	// (Settings and its keyboard section, ⌘/, are one overlay: a section clicked there keeps the keyboard where it is)
 	settings_pane :: proc(w: string) -> bool {return core.settings_focus(w) || w == "shortcuts"}
 	if state.focus_widget != ui_bridge_overlay_seen {
-		if ui_bridge_overlay_seen == "settings" && ui_bridge_requested.id == "claude_status_settings" do ui_bridge_request("")
+		if ui_bridge_overlay_seen == "settings" && (ui_bridge_requested.id == "claude_status_settings" || strings.has_prefix(ui_bridge_requested.id, "settings:")) do ui_bridge_request("")
+		if ui_bridge_overlay_seen == "palette" && ui_bridge_requested.id == "open_file" do ui_bridge_request("")
 		same := settings_pane(state.focus_widget) && settings_pane(ui_bridge_overlay_seen)
 		delete(ui_bridge_overlay_seen)
 		ui_bridge_overlay_seen = strings.clone(state.focus_widget)

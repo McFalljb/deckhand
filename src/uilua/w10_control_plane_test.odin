@@ -350,6 +350,16 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	// A direct Tool library request overrides the current page, not the next normal opening.
 	initial := &h.profiles[D].tree
 	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Instructions"))
+	for target in ([]string{"pi_default_flags", "claude_default_flags", "codex_default_flags", "agy_default_flags", "copilot_default_flags", "review_model", "investigator_model", "machine_add", "machines"}) {
+		w10_view(&h, "window", fmt.tprintf(`{{"request":{{"id":"settings:%s"}},"default_flags":{{}}}}`, target))
+		row := first_key(initial, fmt.tprintf("setting:%s", target))
+		testing.expectf(t, row != 0 && initial.nodes[row].style.bg != 0, "deep link highlights %s", target)
+		if target != "machines" {
+			field := target == "machine_add" ? "machine_name" : target
+			testing.expectf(t, first_key(initial, fmt.tprintf("input:%s", field)) != 0, "%s is editable", target)
+		}
+	}
+	w10_view(&h, "window", `{}`)
 	w10_view(&h, "status", `{"focus_widget":"settings_tools"}`)
 	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Tool library"))
 	w10_view(&h, "status", `{"focus_widget":"settings"}`)

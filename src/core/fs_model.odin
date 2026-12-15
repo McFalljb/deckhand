@@ -60,6 +60,7 @@ FSE_STRUCTURE :: u32(0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x200 | 0x800)
 // (stale) and refreshed on a worker, at most once per FS_LIST_GAP.
 File_List :: struct {
 	list:    []string, // relative paths, sorted (owned)
+	revision: u64, // restart an incremental Quick Open pass when the worker replaces this list
 	stale:   bool,
 	loading: bool,
 	last:    time.Tick, // made or refresh started
@@ -812,6 +813,7 @@ file_list_done :: proc(c: File_List_Done) {
 	out := make([dynamic]string)
 	for p in strings.split(c.out, "\x00", context.temp_allocator) do if p != "" do append(&out, strings.clone(p))
 	fl.list = out[:]
+	fl.revision += 1
 	state.version += 1 // the views that list them (the palette, Project Files) project them again
 	window_state_changed()
 }

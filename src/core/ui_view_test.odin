@@ -968,12 +968,28 @@ ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 	append(&many, "README.md", "AGENTS.md", "z/y.txt")
 	big := mk("big", many[:])
 	defer os.remove_all(big)
+	q: Quick_Open
+	defer quick_open_clear(&q)
+	root := fs_real(big)
+	quick_open_step(&q, root, "g00")
+	testing.expect(t, !q.done && len(q.hits) == 0 && fs_list_loading(root), "a cold Quick Open waits for the worker")
 	view(big, {})
 	listed(big)
 	text, brels := view(big, {})
 	testing.expect_value(t, len(brels), UI_VIEW_FILES_MAX)
 	testing.expectf(t, slice.contains(brels, "README.md") && slice.contains(brels, "AGENTS.md") && slice.contains(brels, "z") && slice.contains(brels, "a/b"), "the root's entries and a's folder: %v", brels[max(0, len(brels) - 5):])
 	testing.expectf(t, !slice.contains(brels, "z/y.txt") && !slice.contains(brels, "a/b/g00.txt"), "depth 2 waits for depth 1")
+	// Quick Open searches beyond the breadth-first preview without a synchronous list.
+	// A one-file slice leaves an unfinished search; replacing it drops every old hit.
+	quick_open_step(&q, root, "AGENTS", 0)
+	testing.expect(t, q.next == 1 && len(q.hits) == 1 && !q.done)
+	quick_open_step(&q, root, "g00", time.Second)
+	testing.expect(t, q.done && len(q.hits) == 1 && q.hits[0].rel == "a/b/g00.txt")
+	quick_open_step(&q, root, "txt", time.Second)
+	testing.expect_value(t, len(q.hits), FIND_FILES_DEFAULT)
+	quick_open_step(&q, fs_real(small), "txt", time.Second)
+	testing.expect(t, q.done && len(q.hits) == 1 && q.hits[0].rel == "a.txt")
+	testing.expect_value(t, fs_stats.list_runs_sync, sync)
 	// still a tree: every entry's folder listed before it (depth first, folders first)
 	seen := make(map[string]bool, allocator = context.temp_allocator)
 	seen[""] = true

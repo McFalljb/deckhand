@@ -59,6 +59,7 @@ proof_runs: [dynamic]string // the command types the bridge ran (cfg.run)
 proof_run :: proc(cmd: core.Command) -> core.Result {
 	append(&proof_runs, strings.clone(core.command_type(cmd), context.temp_allocator))
 	#partial switch c in cmd {
+	case core.Action_Item_Answer: append(&proof_opened, fmt.tprintf("answer:%d:%s:%d:%v", c.tab_id, c.item_id, c.rev, c.selected))
 	case core.Open_File:    append(&proof_opened, strings.clone(c.path, context.temp_allocator))
 	case core.Set_Home_Dir: append(&proof_opened, fmt.tprintf("home:%s:%v", c.path, c.setup))
 	case core.Set_Left_Tab: append(&proof_opened, fmt.tprintf("left_tab:%v%s", c.tab, c.keep_layout ? ":keep" : ""))
@@ -2842,6 +2843,45 @@ attention_answer_keys :: proc(t: ^testing.T) {
 			testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .ENTER, modifiers = sapp.MODIFIER_SUPER}))
 			testing.expect_value(t, proof_ran("action_item_answer"), 1)
 		}
+	}
+	// No frame between picking and submitting: replace a queued choice, then
+	// answer a fresh revision whose Submit button starts disabled. A new
+	// question from the agent between keys must not inherit either answer.
+	for i in 0 ..< 3 {
+		queued := i != 1
+		q := &pi.action_items[0]
+		q.rev += 1
+		q.status = queued ? .Answered_Pending : .Open
+		q.answer_selected = make([dynamic]int, context.temp_allocator)
+		if queued do append(&q.answer_selected, 1)
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		proof_frame(t, &b, "updated question")
+		tr := ui_bridge_tree(&b)
+		if !testing.expect(t, proof_activate(&b, proof_id(tr, "answer", proof_find(tr, "q:7:q")))) do return
+		proof_popup(t, &b, "reopen answer")
+		tr = ui_bridge_tree(&b)
+		dlg := proof_find(tr, "answer_dialog")
+		if !testing.expect(t, dlg != 0) do return
+		testing.expect_value(t, .Selected in tr.nodes[proof_find(tr, "choice:2", dlg)].flags, queued)
+		testing.expect_value(t, .Disabled in tr.nodes[proof_find(tr, "submit", dlg)].flags, !queued)
+		ui_tree_focus(&b.tree_state, proof_id(tr, "choice:1", dlg))
+		if !queued do testing.expect(t, proof_ev(.KEY_DOWN, ._2))
+		testing.expect(t, proof_ev(.KEY_DOWN, ._1))
+		if i == 2 {
+			q.rev += 1
+			s.version += 1
+			ui_bridge_sync_views(&b, &s)
+		}
+		testing.expect(t, ui_bridge_live_event(&sapp.Event{type = .KEY_DOWN, key_code = .ENTER, modifiers = sapp.MODIFIER_SUPER}))
+		proof_frame(t, &b, "submitted answer")
+		ui_bridge_drain(&b)
+		if i == 2 {
+			testing.expect_value(t, proof_ran("action_item_answer"), 3)
+			break
+		}
+		testing.expect_value(t, proof_ran("action_item_answer"), i + 2)
+		testing.expectf(t, slice.contains(proof_opened[:], fmt.tprintf("answer:7:q:%d:[0]", q.rev)), "revision %d: %v", q.rev, proof_opened[:])
 	}
 }
 

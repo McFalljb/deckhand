@@ -472,6 +472,7 @@ UI_Tree_State :: struct {
 	theme_ok:    bool,
 	// this frame's
 	tree:        ^uiir.Tree,
+	key_tree:    ^uiir.Tree, // newer local intent bindings, only during keyboard input
 	items:       map[uiir.Node_Id]UI_Tree_Item,
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
 	clips:       [dynamic]UI_Tree_Clip,
@@ -2524,9 +2525,25 @@ uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := ""
 	t := s.tree
 	if t == nil || i == 0 || int(i) >= len(t.nodes) do return false
 	n := &t.nodes[i]
-	if .Disabled in n.flags do return false
 	ref := n.events[ev]
-	if ref == 0 || int(ref) >= len(t.actions) do return false
+	if int(ref) >= len(t.actions) do return false
+	// A keyboard follow-up can use the same intent's new preset, or a Submit
+	// that just became enabled. Never follow a replacement action or provider.
+	if keys := s.key_tree; keys != nil && (ref == 0 || t.actions[ref].kind == u8(UI_Tree_Action_Kind.Intent)) {
+		if ref == 0 && .Disabled not_in n.flags && ev != .Submit do return false
+		j := uit_index(keys, n.id)
+		if j == 0 do return false
+		next := &keys.nodes[j]
+		if next.kind != n.kind || next.component != n.component do return false
+		old, cur := t.providers[n.provider], keys.providers[next.provider]
+		if old.trust != cur.trust || uiir.str_get(t, old.id) != uiir.str_get(keys, cur.id) do return false
+		for p := j; p != 0; p = keys.nodes[p].parent do if keys.nodes[p].flags & {.Hidden, .Disabled} != {} do return false
+		binding := next.events[ev]
+		if binding == 0 || keys.actions[binding].kind != u8(UI_Tree_Action_Kind.Intent) do return false
+		if ref != 0 && uiir.str_get(t, t.actions[ref].id) != uiir.str_get(keys, keys.actions[binding].id) do return false
+		t, n, ref = keys, next, binding
+	}
+	if .Disabled in n.flags || ref == 0 do return false
 	a := t.actions[ref]
 	if a.id.len == 0 || int(n.provider) >= len(t.providers) do return false
 	p := t.providers[n.provider]
@@ -2613,7 +2630,6 @@ uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item, mod
 	case .Node:
 	}
 	n := &t.nodes[it.index]
-	if .Disabled in n.flags do return false
 	ev := uit_activation(n)
 	#partial switch n.kind {
 	case .Field: return false

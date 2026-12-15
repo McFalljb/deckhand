@@ -126,6 +126,7 @@ UI_Host_Bridge :: struct {
 	shown:       uiir.Tree, // the tree the last frame laid out (input is routed against it)
 	has_shown:   bool,
 	shown_gen:   u64,
+	intent_gen:  u64, // latest generation reached from shown by local intents alone
 	shown_rec:   bool,
 	views:       core.Ui_View_Cache,
 	view_hashes: map[string]u64, // selector -> the hash the host has
@@ -1033,7 +1034,17 @@ ui_bridge_pointer :: proc(b: ^UI_Host_Bridge, kind: UI_Tree_Pointer, x, y: f32, 
 	return took
 }
 
+// Layout and pointer targets stay on shown. A second key may use the intent
+// presets the first just composed, never an unrelated view update or reload.
+@(private = "file")
+ui_bridge_key_tree :: proc(b: ^UI_Host_Bridge) -> ^uiir.Tree {
+	t := ui_bridge_tree(b)
+	return t != nil && t.generation != b.shown_gen && t.generation == b.intent_gen ? t : nil
+}
+
 ui_bridge_key :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
+	b.tree_state.key_tree = ui_bridge_key_tree(b)
+	defer b.tree_state.key_tree = nil
 	took := ui_tree_key(&b.tree_state, e)
 	ui_bridge_drain(b)
 	return took
@@ -1335,9 +1346,13 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 			args = strings.to_string(sb)
 		}
 		uilua.host_effects_clear(&b.host)
+		pr := &b.host.profiles[b.cfg.profile]
+		pkg := b.host.cur
+		local := ev.kind == .Intent && ev.gen == pr.gen && (ev.gen == b.shown_gen || ev.gen == b.intent_gen)
 		hok, herr := uilua.host_event(&b.host, b.cfg.profile, ev.node, uiir.EVENT_NAMES[ev.event], args, ev.gen, local_drop)
 		ui_bridge_effects(b, ev.provider, ev.trust, ev.node)
 		uilua.host_update(&b.host)
+		if hok && local && pkg == b.host.cur do b.intent_gen = pr.gen
 		ui_bridge_winners_save(b) // a deck.ui.choose the intent made
 		return hok, herr
 	case .Host:
@@ -2812,6 +2827,8 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 		// Numbered replies and ⌘Return address only the front bundled answer
 		// dialog. The multiline field owns digits, Return and its pending Change.
 		s := &b.tree_state
+		s.key_tree = ui_bridge_key_tree(b)
+		defer s.key_tree = nil
 		digit := e.modifiers == 0 && e.key_code >= ._1 && e.key_code <= ._9
 		submit := e.modifiers == sapp.MODIFIER_SUPER && (e.key_code == .ENTER || e.key_code == .KP_ENTER)
 		if (digit || submit) && !ui_bridge_field_focused() {
@@ -2820,8 +2837,8 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 				key := submit ? "submit" : fmt.tprintf("choice:%d", int(e.key_code)-int(sapp.Keycode._1)+1)
 				for &n in t.nodes {
 					if n.kind != .Button || n.component != dialog.component || !uit_trusted(t, &n) || uiir.str_get(t, n.key) != key do continue
-					if it, ok := s.items[n.id]; ok && it.modal == s.top_modal && .Disabled not_in n.flags && !e.key_repeat {
-						if digit do ui_tree_focus(s, n.id)
+					if it, ok := s.items[n.id]; ok && it.modal == s.top_modal && !e.key_repeat {
+						if digit && .Disabled not_in n.flags do ui_tree_focus(s, n.id)
 						uit_activate(s, n.id, &it)
 						ui_bridge_drain(b)
 						break

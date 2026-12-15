@@ -1122,6 +1122,7 @@ macOS window:
   answer box is not focused (options 10–12 have no digit shortcut), **↑** / **↓** to move through
   choices (or **J, K** outside the answer box) and **Space** or **Return** to pick/toggle the highlighted choice, **Tab** / **⇧Tab** to
   move between choices, the answer box, Cancel, and Submit, **⌘↩** to submit, and **Esc** to close.
+  You can press **⌘↩** immediately after a number; it submits the new choice without waiting for the highlight.
 - **Long content:** everything wraps inside the card, long unbroken paths and URLs too (in the
   context, the choices, your answer and the footer's message), and the card's body scrolls while
   **Cancel** and **Submit** stay in view. Tabbing into the answer box, typing, **Return**, pasting,

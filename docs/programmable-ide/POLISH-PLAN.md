@@ -158,13 +158,22 @@ finder.
 
 ### L4 Dry Docks made obvious
 
-- Follow Study 07/08 and `Dry-Dock-and-Tools.md`.
-- An empty state that says what a Dry Dock is: an isolated worktree workspace for a task, with its
-  own sessions and tools, kept until you ship or scrap it.
-- Create in at most 3 clear steps: name, base, tools.
-- Reopen and list with status.
-- Shortcuts from New…, Projects and the palette.
-- Ship and scrap flows with confirmation.
+A Dry Dock starts one session with folders from several places: Clone, Worktree, Copy or Symlink.
+It is a way to start work, not a lifecycle. There are no ship or scrap flows (see
+`Dry-Dock-and-Tools.md`).
+
+- **The yard (Study 07):**
+  - a hero card ("One session, multiple folders"), with Create Dry Dock and Try an example;
+  - search across docks, folders and agents;
+  - dock rows with harness and folders, plus Open.
+- **The inspector:**
+  - the dock's folders, each with its mode badge, and an "Edits affect the original" warning on
+    live modes;
+  - Open session, Resources and Tools.
+- **Create (Study 08):** at most 2 clear steps, with live-write acknowledgement and a preview.
+- **Templates:** saved setups, plus "Discover existing…" for docks already on disk.
+- **Entry points:** New…, Projects and the palette.
+- Closing a dock's session is an ordinary session action, with Reveal in Finder.
 
 ## Wave 2 — control plane and attention (4 lanes)
 

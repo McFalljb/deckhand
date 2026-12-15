@@ -4190,7 +4190,15 @@ takes over. Unpairing removes the device’s view and drafts.
 A browser draws the same Lua interface as the window ([The window](#the-window)), composed by the
 core: The Bridge and the session list, the work column (Sessions · IDE · Jobs · Tools), the
 Inspector with Crew, Atlas's Control Center with its Ship's Log, Settings, Dry Docks and the
-dialogs. Your own Lua components and approved mods' show there too. What the browser draws itself:
+dialogs. Your own Lua components and approved mods' show there too.
+
+**Where host paths can appear.** The browser’s Lua file and session views, session clipboard
+copies and `web_result` replies use relative names, handles or redacted text. This does not
+hide paths everywhere. `get_state`, ordinary confirmation prompts and terminal streams can
+show full host paths. For example, after **Send to Atlas**, you can see the paths in Atlas’s
+terminal even though they aren’t in the command reply.
+
+What the browser draws itself:
 
 - **Terminals** are the page's own: agent tabs type straight into the terminal; the session menu
   (⋯) has **Message composer** for the composer and **Terminal keys** to go back.
@@ -4213,7 +4221,9 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
   Browser, app and image tabs show at the Mac.
 - **Worktrees** lets you open a checkout in Files or start a **New session** there.
   In **Changes**, select another checkout to review it without switching the Files tree.
-  **Clean up…** checks eligibility, then asks you to **Confirm at your Mac**, followed by the name of the Mac.
+  If the editor can’t access that checkout, **Open** is disabled with “Opens in the Mac window for now”.
+  **Clean up…** checks eligibility, then asks you to **Confirm at your Mac**. You can confirm
+  or cancel from another Mac connected as a hub, but not from the browser.
   **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with
   `folder_id`), without showing the host path. **Open folder…** and **Reveal in Finder**
   stay at the Mac, as do recent folders and adding a folder already open there in the IDE.
@@ -4234,7 +4244,9 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
 - In **Atlas → Memory**, **Load more** reads another page of redacted notes.
   With **Agent memory** on, **Edit** on an eligible note and **Create skill** in Settings
   are available in the browser. **Saved as an agent write** means the agent safety rules
-  apply. If **Agent memory is off**, turn it on at the Mac first.
+  apply. If **Agent memory is off**, turn it on at the Mac first. A **Strict** Skills dial
+  blocks browser skill creation. A **Strict** Memory dial blocks edits to loaded notes,
+  but not notes in recall.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
   The Inspector's proposal count opens Atlas; reviewing proposals still needs the Mac.

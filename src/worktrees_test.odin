@@ -376,8 +376,8 @@ wt_files_set_root :: proc(t: ^testing.T) {
 // Clean up as the user: sync refusals come back at once; git's checks run
 // on a worker (pending), then the confirmation is parked or an error kept.
 @(private = "file")
-cleanup :: proc(path: string, token := "") -> (err, summary, tok: string) {
-	r := core.run_command(core.Worktree_Cleanup{path = path, confirm = token}, {kind = .UI})
+cleanup :: proc(path: string, token := "", hub := false) -> (err, summary, tok: string) {
+	r := core.run_command(core.Worktree_Cleanup{path = path, confirm = token}, {kind = .UI, hub = hub})
 	if !r.ok do return r.error, r.confirm_summary, r.confirm_token
 	if !r.pending do return "", "", ""
 	p := core.fs_real(path)
@@ -389,6 +389,30 @@ cleanup :: proc(path: string, token := "") -> (err, summary, tok: string) {
 	if e := core.wt_cleanup_error(p); e != "" do return e, "", ""
 	for c in state.pending_confirmations do if wc, is := c.command.(core.Worktree_Cleanup); is && wc.path == p do return "needs_confirmation", c.summary, c.token
 	return "", "", ""
+}
+
+// Another Mac returns the parked token through its hub proxy. A browser cannot use it.
+@(test)
+wt_cleanup_hub :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	f, ok := wt_setup(t, full = true)
+	defer wt_teardown()
+	if !ok do return
+	wt_scan_now(f.main)
+	for cancel in ([]bool{true, false}) {
+		err, _, token := cleanup(f.merged, hub = true)
+		if !testing.expect(t, err == "needs_confirmation" && token != "", "parked for the hub") do return
+		web := core.Caller{kind = .UI, web = true}
+		testing.expect(t, !core.run_command(core.Worktree_Cleanup{path = f.merged, confirm = token}, web).ok)
+		testing.expect(t, !core.run_command(core.Cancel_Confirmation{token = token}, web).ok)
+		if cancel {
+			testing.expect(t, core.run_command(core.Cancel_Confirmation{token = token}, {kind = .UI, hub = true}).ok)
+		} else {
+			e, _, _ := cleanup(f.merged, token, hub = true)
+			testing.expect_value(t, e, "")
+		}
+		testing.expect(t, len(state.pending_confirmations) == 0 && os.is_dir(f.merged) == cancel)
+	}
 }
 
 @(test)

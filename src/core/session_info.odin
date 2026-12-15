@@ -187,13 +187,16 @@ session_info_apply :: proc(c: Session_Info, caller: Caller) -> (Result, bool) {
 	if err != "" do return fail(err), false
 	// Atlas runs here. Give it usable paths, never echo its input to the browser.
 	if c.to == "agent" && caller_from_web(caller) do return agent_send(fmt.tprintf("%s\n", text), caller), true
+	// The clipboard destination is independent of the caller receiving Result.data.
+	clipboard := text
 	if caller_from_web(caller) || c.to == "clipboard" && window_link_web() {
-		// A Control or Script command can also target a paired browser's clipboard.
-		if f.file != "" do f.file = ui_web_root_id(f.file)
-		if f.cwd != "" do f.cwd = ui_web_root_id(f.cwd)
-		f.id, f.created = uv_red(f.id, false), uv_red(f.created, false)
-		f.project, f.title, f.model = uv_red(f.project, false), uv_red(f.title, false), uv_red(f.model, false)
-		text = session_info_text(f)
+		copy := f
+		if f.file != "" do copy.file = ui_web_root_id(f.file)
+		if f.cwd != "" do copy.cwd = ui_web_root_id(f.cwd)
+		copy.id, copy.created = uv_red(f.id, false), uv_red(f.created, false)
+		copy.project, copy.title, copy.model = uv_red(f.project, false), uv_red(f.title, false), uv_red(f.model, false)
+		clipboard = session_info_text(copy)
+		if caller_from_web(caller) do f, text = copy, clipboard
 	}
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"text":`)
@@ -207,7 +210,7 @@ session_info_apply :: proc(c: Session_Info, caller: Caller) -> (Result, bool) {
 	r := Result{ok = true, data = strings.to_string(b)}
 	switch c.to {
 	case "clipboard":
-		window_clipboard_set(text)
+		window_clipboard_set(clipboard)
 	case "agent":
 		if sr := agent_send(fmt.tprintf("%s\n", text), caller); !sr.ok {
 			sr.data = r.data

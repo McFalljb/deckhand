@@ -465,6 +465,11 @@ memory_write_scans_locks_dial_and_provenance :: proc(t: ^testing.T) {
 	hit += {.Dial_Balanced}
 
 	state.settings.dial_atlas_memory = .Strict
+	web := Caller{kind = .UI, web = true}
+	atlas, _ := ui_view_json(&state, "atlas", {web = true})
+	testing.expect(t, strings.contains(atlas, `"dial_atlas_memory":"strict"`))
+	loaded := run_command(Memory_Write{op = "update", id = mw_str(d_tr, "id"), version = 1, text = "Browser edit"}, web)
+	testing.expect_value(t, loaded.error, "strict mode requires user approval for loaded memory")
 	r_sl := run_command(Memory_Write{op = "add", target = "memory", source = "agent", text = "Strict blocked"}, ctl)
 	testing.expect(t, !r_sl.ok && strings.contains(r_sl.error, "strict mode"))
 	testing.expect(t, run_command(Memory_Write{op = "add", target = "recall", source = "agent", text = "Strict recall ok"}, ctl).ok)

@@ -390,6 +390,15 @@ w11_atlas_in_a_browser :: proc(t: ^testing.T) {
 	testing.expect(t, .Disabled in tr.nodes[w11_in(tr, "note:extra", "edit")].flags)
 	h.view_rev += 1
 	assert(host_set_view(&h, "status", `{"allowed":{"memory_curate":false,"memory_write":true,"memory_list":true}}`))
+	assert(host_set_view(&h, "atlas", `{"safety":{"dial_atlas_memory":"strict"},"memory":{"atlas_learns":true,"recent":[{"id":"recall","version":1,"tier":"recall","kind":"fact","body":"remember"}]}}`))
+	host_update(&h)
+	testing.expect(t, .Disabled in tr.nodes[w11_in(tr, "note:extra", "edit")].flags, "Strict blocks loaded notes even on Load more pages")
+	testing.expect(t, has(texts_in(tr, "note:extra", "write_reason"), "Strict Safety Dial: approve loaded memory edits at your Mac"))
+	w11_tap(t, &h, C, "note:recall", "expand")
+	testing.expect(t, .Disabled not_in tr.nodes[w11_in(tr, "note:recall", "edit")].flags, "Strict still permits recall edits")
+	w11_tap(t, &h, C, "note:extra", "expand")
+	h.view_rev += 1
+	assert(host_set_view(&h, "atlas", `{"safety":{"dial_atlas_memory":"balanced"},"memory":{"atlas_learns":true}}`))
 	host_update(&h)
 	testing.expect(t, has(texts_in(tr, "note:extra", "write_reason"), "Saved as an agent write"))
 	for key in ([]string{"lock", "archive", "move"}) do testing.expect(t, .Disabled in tr.nodes[w11_in(tr, "note:extra", key)].flags, key)

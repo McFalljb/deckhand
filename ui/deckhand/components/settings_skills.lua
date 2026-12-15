@@ -54,9 +54,11 @@ return ui.component{
 	state = {schema = 1, defaults = {name = "", description = "", body = ""}, retain = {"name", "description", "body", "editing"}},
 	select = function(v)
 		local local_user = (v.client or {}).platform == "macos"
+		local safety = (v.atlas or {}).safety or {}
 		local result = local_user and (v.window or {}).last_result or {}
 		local edit = (result.data or {}).edit
 		return {rows = (v.settings or {}).skills or {}, local_user = local_user and (v.settings or {}).can_manage_tools ~= false,
+			strict = safety.atlas_learns and not safety.learning_paused and safety.dial_atlas_skills == "strict",
 			agent_write = ((v.status or {}).allowed or {}).skill_write, host = (v.status or {}).host_name or "Deckhand host", result = result, edit = edit, project = local_user and (v.settings or {}).subagent_project or nil,
 			backups = ((v.atlas or {}).log or {}).adoptions or {}}
 	end,
@@ -101,7 +103,7 @@ return ui.component{
 					on_press = deck.act("skill_write", {op = "add", name = st.name, description = st.description, body = st.body})}}
 				or ui.row{key = "locked", gap = 6, wrap = true,
 					ui.button{key = "create", label = "Create skill", disabled = true},
-					ui.text{key = "here", p.agent_write == false and "Agent memory is off" or "Edit at your Mac · " .. p.host, tone = "muted", wrap = true}}, table.unpack(rows)}
+					ui.text{key = "here", p.agent_write == false and (p.strict and "Strict Safety Dial: approve skill writes at your Mac" or "Agent memory is off") or "Edit at your Mac · " .. p.host, tone = "muted", wrap = true}}, table.unpack(rows)}
 	end,
 	intents = {
 		trust = function(st, a)

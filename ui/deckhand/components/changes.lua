@@ -76,7 +76,7 @@ return ui.component{
 				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming)
 			end
 		end
-		local can_open = current and not current.diff_loading and not current.credential and not current.binary and current.status ~= "D"
+		local can_open = current and not c.open_at_mac and not current.diff_loading and not current.credential and not current.binary and current.status ~= "D"
 		local partial = current and current.staged and current.unstaged
 		local pending = st.commit_tab and p.reply.seq <= st.seq
 		local replied = st.commit_tab == tab and not pending
@@ -109,6 +109,7 @@ return ui.component{
 				ui.button{key = "open", label = "Open", h = 26, disabled = not can_open,
 					on_press = can_open and {kind = "native", action = "changes_open_hunk", args = entry(tab, current)} or nil},
 			} or false,
+			current and c.open_at_mac and ui.text{key = "open_at_mac", "Opens in the Mac window for now", tone = "muted", wrap = true} or false,
 			replied and not p.reply.ok and ui.text{key = "commit_error", p.reply.error, wrap = true, tone = "error"} or false,
 			tab ~= 0 and ui.row{key = "commit_bar", gap = 6,
 				ui.field{key = "message", value = message, grow = 1, bg = "bg_field", placeholder = "Commit message", on_change = ui.intent("message", {tab = tab})},

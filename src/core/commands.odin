@@ -2052,7 +2052,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.id != 0 && (c.token != "" || caller.kind != .UI || caller_from_hub(caller)) do return fail("only the user cancels by id"), false
 		for p, i in state.pending_confirmations {
 			if c.id != 0 && p.id == c.id || c.token != "" && p.token == c.token {
-				if (caller_from_web(caller) || caller_from_hub(caller)) && confirmation_mac_only(p.command) do break
+				if caller_from_web(caller) && confirmation_mac_only(p.command) do break
 				pending_confirmation_remove(i)
 				return {ok = true}, true
 			}
@@ -3188,8 +3188,8 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 confirmation_consumed: u64
 
 // Keep the protected bar, Attention, cancellation and the parked notification in sync.
-// Cleanup may be requested remotely, but only confirmed here. Dry Docks also
-// enforce locality in the handler rather than the command table.
+// This restriction is for browsers only. Another Mac (a hub) can also
+// confirm or cancel cleanup. Dry Dock handlers enforce locality separately.
 @(private)
 confirmation_mac_only :: proc(cmd: Command) -> bool {
 	#partial switch _ in cmd {

@@ -856,6 +856,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				"memory_list", "memory_curate", "memory_write", "skill_write", "instruction_plan", "instructions_set"}) {
 				allowed := web_may_run(id, command_spec(id).who)
 				if id == "memory_write" || id == "skill_write" do allowed = allowed && s.settings.atlas_learns && !s.settings.learning_paused
+				if id == "skill_write" && s.settings.dial_atlas_skills == .Strict do allowed = false
 				fmt.sbprintf(&b, `,"%s":%v`, id, allowed)
 			}
 		}
@@ -1014,7 +1015,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `{"confirmations":[`)
 		first := true
 		for &p in s.pending_confirmations {
-			if !paths && confirmation_mac_only(p.command) do continue
+			if scope.web && confirmation_mac_only(p.command) do continue
 			if !first do strings.write_byte(&b, ',')
 			first = false
 			uv_u(&b, `{"id":`, p.id)
@@ -2908,6 +2909,7 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 	show := r != nil && (paths || browser && selected != 0)
 	if show {
 		if paths do uv_s(b, `,"root":`, r.root)
+		if browser && !web_changes_editor_root(r.root) do uv_b(b, `,"open_at_mac":`, true)
 		uv_s(b, `,"branch":`, r.branch)
 		uv_b(b, `,"loading":`, r.loading)
 		uv_s(b, `,"error":`, uv_red(r.err, paths))

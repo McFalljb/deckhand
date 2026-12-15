@@ -1242,8 +1242,16 @@ check_viewport_changes :: proc(t: ^testing.T, sibling: bool) {
 	s := view(r)
 	testing.expect(t, strings.contains(s, "+new line") && strings.contains(s, `"selected":true`) && !strings.contains(s, root) && !strings.contains(s, "private.pem"), s)
 	testing.expect(t, len(viewer.changes.diff) < uiir.MAX_TEXT && strings.contains(s, "truncated"), "bounded preview")
-	testing.expect_value(t, press("changes_open_hunk", "new.txt"), "")
-	testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
+	testing.expect_value(t, strings.contains(s, `"open_at_mac":true`), sibling)
+	why := press("changes_open_hunk", "new.txt")
+	if sibling {
+		testing.expect(t, why != "" && len(state.open_sessions[0].tabs) == 1, "no editor outside the browser's document roots")
+	} else do testing.expect_value(t, why, "")
+	if why == "" {
+		testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
+		loaded := run_command(Doc_Open{tab_id = active_tab().id, attach = true, interactive = true}, {kind = .UI, web = true, web_device = viewport_live})
+		testing.expectf(t, loaded.ok && strings.has_prefix(json_path(loaded.data, "text"), "new line\n"), "opened editor loads its file: %s", loaded.error)
+	}
 	testing.expect_value(t, ui_web_files_root(), project)
 }
 
@@ -1260,6 +1268,11 @@ web_parity_authority :: proc(t: ^testing.T) {
 		status, _ := ui_view_json(&state, "status", {web = true})
 		for cmd in ([]string{"memory_write", "skill_write"}) do testing.expect(t, strings.contains(status, fmt.tprintf(`"%s":%v`, cmd, enabled)), cmd)
 	}
+	state.settings.dial_atlas_skills = .Strict
+	status, _ := ui_view_json(&state, "status", {web = true})
+	skill := run_command(Skill_Write{op = "add", name = "review"}, web)
+	testing.expect_value(t, skill.error, "strict mode requires user approval for skill writes")
+	testing.expect(t, strings.contains(status, `"skill_write":false`) && strings.contains(status, `"memory_write":true`), "Strict Skills affects only skill writes")
 	for id in ([]string{"reveal_in_finder", "reveal"}) {
 		testing.expectf(t, !web_may_run(id, command_spec(id).who), "%s cannot open Finder from a browser", id)
 	}
@@ -1305,6 +1318,10 @@ web_session_clipboard :: proc(t: ^testing.T) {
 		for cmd in ([]Command{Copy_Path{project_id = 1}, Session_Info{project_id = 1, pi_session_id = "s10", to = "clipboard"}}) {
 			r := run_command(cmd, by)
 			testing.expectf(t, r.ok, "caller %v: %s", by.kind, r.error)
+			if _, info := cmd.(Session_Info); info && by.kind != .UI {
+				plain := run_command(Session_Info{project_id = 1, pi_session_id = "s10"}, by)
+				testing.expectf(t, plain.ok && r.data == plain.data && json_path(r.data, "file") == path && json_path(r.data, "cwd") == root, "%v gets unchanged host data", by.kind)
+			}
 			f, err := cw.mem_recv(end, context.temp_allocator)
 			text := json_path(string(f.payload), "request.text")
 			testing.expect(t, err == .None && text != "" && !strings.contains(text, root) && !strings.contains(text, "/Users/"), "clipboard redaction follows the destination")
@@ -1388,11 +1405,12 @@ web_mac_confirmations :: proc(t: ^testing.T) {
 		delta, changed := state_delta_json(&state, &sent)
 		testing.expect(t, changed && strings.contains(delta, "visible-close"), "ordinary prompts still arrive")
 		attention, _ := ui_view_json(&state, "attention", {web = !hub, hub = hub})
-		testing.expect(t, strings.contains(attention, `"confirmations":[{"id":43,`) && strings.contains(attention, "visible-close"), "Attention starts at the first visible prompt")
-		for wire in ([]string{full, delta, attention}) {
-			testing.expectf(t, !strings.contains(wire, "only-mac") && !strings.contains(wire, p.token) && !strings.contains(wire, "worktree_cleanup"), "no Mac confirmation on %s", hub ? "hub" : "web")
-		}
-		if !hub {
+		if hub {
+			for wire in ([]string{full, delta}) do testing.expect(t, strings.contains(wire, p.token) && strings.contains(wire, path), "the other Mac sees the same prompt")
+			testing.expect(t, strings.contains(attention, "only-mac") && !strings.contains(attention, p.token), "hub Attention sees summaries, never tokens")
+		} else {
+			testing.expect(t, strings.contains(attention, `"confirmations":[{"id":43,`) && strings.contains(attention, "visible-close"), "Attention starts at the first visible prompt")
+			for wire in ([]string{full, delta, attention}) do testing.expect(t, !strings.contains(wire, "only-mac") && !strings.contains(wire, p.token) && !strings.contains(wire, "worktree_cleanup"), "no Mac confirmation on web")
 			palette, _ := ui_view_json(&state, "actions", {web = true})
 			testing.expect(t, strings.contains(palette, `"type":"cancel_confirmation","id":43`), "cancel targets first visible prompt")
 			for c in ([]Cancel_Confirmation{{id = p.id}, {token = p.token}, {id = 41}, {id = 42}}) do testing.expect(t, !run_command(c, web).ok, "Mac prompt cannot be cancelled from web")

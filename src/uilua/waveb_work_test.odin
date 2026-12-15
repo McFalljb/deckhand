@@ -655,6 +655,14 @@ waveb_work_web :: proc(t: ^testing.T) {
 	}
 	work_expect(t, work_event(t, &h, "changes", "staged"), `"action":"changes_select"`)
 	work_expect(t, work_event(t, &h, "navigation", "open"), `"action":"changes_open_hunk"`)
+	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"open_at_mac":true,"files":[{"path":"a","status":"M","staged":true,"unstaged":true,"selected":true}]}}`))
+	host_update(&h)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tree := &h.profiles[p].tree
+		i := work_node(tree, "navigation", "open")
+		testing.expect(t, i != 0 && .Disabled in tree.nodes[i].flags && tree.nodes[i].events[.Press] == 0, "sibling file has no dead Open action")
+		testing.expect(t, has(texts_in(tree, "changes", "open_at_mac"), "Opens in the Mac window for now"))
+	}
 	testing.expect(t, work_node(tr, "files", "unstage") != 0)
 	testing.expect(t, work_node(tr, "deckhand.work", "recover") == 0)
 	testing.expect_value(t, work_event(t, &h, "tab_row", "new"), "")

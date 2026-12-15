@@ -912,7 +912,7 @@ link_facts_free :: proc() {
 // the next delta (window_state_changed).
 window_confirmation_parked :: proc(summary: string, by_user: bool, mac_only := false) {
 	window_state_changed()
-	if link == nil || mac_only && (window_link_web() || window_link_hub()) do return
+	if link == nil || mac_only && window_link_web() do return
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"v":%d,"type":"confirmation.parked","summary":`, PROTOCOL_VERSION)
 	json_quote(&b, summary)

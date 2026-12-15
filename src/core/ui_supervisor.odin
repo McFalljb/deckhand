@@ -1401,6 +1401,12 @@ web_change_allowed :: proc(root: string, f: ^Change_File) -> bool {
 	return f.path != ""
 }
 
+// A checkout that can show a diff need not be a root that doc_open can read.
+@(private)
+web_changes_editor_root :: proc(root: string) -> bool {
+	return list_index(fs_roots_for({kind = .UI, web = true}, allow_home_read = true), root) >= 0
+}
+
 // Changes belongs to its tab, not the explorer. A listed sibling grants
 // checkout reads only; opening the tab never changes the Files write root.
 @(private = "file")
@@ -1437,6 +1443,7 @@ web_change_action :: proc(id: string, o: json.Object) -> string {
 		return ""
 	}
 	if v.tab_id != tab.id || v.root != root || !changes_is_selected(v, f^) || v.diff_gen == 0 || v.diff_loading || f.status == 'D' do return "Cannot open this change"
+	if !web_changes_editor_root(root) do return "Opens in the Mac window for now"
 	// web_change_allowed just checked both paths on this exact listed entry.
 	return link_web_effect(command_wire_json(Show_File{path = fmt.tprintf("%s/%s", root, f.path), line = diff_new_line(v.diff, 0)}), false)
 }

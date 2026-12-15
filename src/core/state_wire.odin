@@ -191,7 +191,7 @@ state_sections :: proc(source: ^State) -> [dynamic][2]string {
 			for &d in s.docs_recoverable do if !workspace_local_path(s, roots, d.path) do append(&local.docs_recoverable, d)
 			s = &local
 		}
-		if len(s.pending_confirmations) > 0 {
+		if window_link_web() && len(s.pending_confirmations) > 0 {
 			if s != &local do local = s^
 			local.pending_confirmations = make([dynamic]Pending_Confirmation, context.temp_allocator)
 			for p in source.pending_confirmations do if !confirmation_mac_only(p.command) do append(&local.pending_confirmations, p)

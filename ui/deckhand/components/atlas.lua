@@ -117,13 +117,14 @@ end
 -- Match memory_write's marker check, including [REDACTED JWT] and [REDACTED PRIVATE KEY].
 local function redacted(text) return text:find("[REDACTED", 1, true) ~= nil end
 
-local function note(st, x, web, can_write)
+local function note(st, x, web, can_write, strict)
+	local approval = web and strict and x.tier == "loaded"
 	local show = st.note == x.id
 	local body = x.body or x.text or ""
 	local masked = redacted(body)
 	local edit = st.edit == x.id and not masked
 	local function curate(op, to) return deck.act("memory_curate", {op = op, id = x.id, version = x.version, to = to}) end
-	local blocked = not can_write or x.locked or x.archived
+	local blocked = not can_write or approval or x.locked or x.archived
 	local no_curate = web or x.locked or x.archived
 	local can_save = edit and not blocked and st.text ~= "" and st.version == x.version and not redacted(st.text)
 	return N(ui.column, {key = "note:" .. x.id, gap = 6, pad = 12, bg = "pop", border = "line", radius = "radius.md", role = "listitem"},
@@ -136,7 +137,7 @@ local function note(st, x, web, can_write)
 			ui.button{key = "lock", label = x.locked and "Unlock" or "Lock", disabled = web or x.archived, on_press = curate(x.locked and "unlock" or "lock")}),
 		show and ui.text{key = "metadata", table.concat({x.date or "", x.project or "", x.source or ""}, " · "), tone = "secondary", wrap = true},
 		show and ui.text{key = "body", body, wrap = true},
-		show and web and ui.text{key = "write_reason", can_write and "Saved as an agent write" or "Agent memory is off", tone = "muted", wrap = true},
+		show and web and ui.text{key = "write_reason", not can_write and "Agent memory is off" or approval and "Strict Safety Dial: approve loaded memory edits at your Mac" or "Saved as an agent write", tone = "muted", wrap = true},
 		show and masked and ui.text{key = "redacted", "Contains redacted text — edit in file on disk", tone = "waiting", wrap = true},
 		show and edit and ui.field{key = "edit_body", value = st.text, bg = "bg_field", on_change = ui.intent("text")},
 		show and N(ui.row, {key = "actions", gap = 5, wrap = true},
@@ -156,7 +157,7 @@ local function memory(p, st)
 	local notes, seen = {}, {}
 	for _, list in ipairs({m.recent or {}, page and page.items or {}}) do
 		for _, x in ipairs(list) do
-			if not seen[x.id] and matches(st, x) then notes[#notes + 1] = note(st, x, web, not web or allowed.memory_write == true) end
+			if not seen[x.id] and matches(st, x) then notes[#notes + 1] = note(st, x, web, not web or allowed.memory_write == true, p.strict_memory) end
 			seen[x.id] = true
 		end
 	end
@@ -314,7 +315,7 @@ return ui.component{
 			name = a.name or "Atlas", tab = a.tab or 0, pending = status.pending_proposals or a.pending or 0,
 			notes = a.notes_warning or "", dismissed = a.dismissed_log or {},
 			inbox = a.inbox or {}, undo = a.undo or {},
-			memory = a.memory or {}, log = a.log or {},
+			memory = a.memory or {}, strict_memory = (a.safety or {}).dial_atlas_memory == "strict", log = a.log or {},
 			web = (v.client or {}).platform == "web",
 		}
 	end,

@@ -1097,6 +1097,10 @@ w10_browser_instructions_and_templates :: proc(t: ^testing.T) {
 	}
 	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"instruction_plan":true,"instructions_set":false,"skill_write":false}}`)
 	testing.expect(t, has(texts_in(tr, "locked", "here"), "Agent memory is off"))
+	w10_view(&h, "atlas", `{"safety":{"atlas_learns":true,"dial_atlas_skills":"strict"}}`)
+	testing.expect(t, has(texts_in(tr, "locked", "here"), "Strict Safety Dial: approve skill writes at your Mac"))
+	testing.expect(t, .Disabled in tr.nodes[find_in(tr, "locked", "create")].flags)
+	w10_view(&h, "atlas", `{"safety":{"atlas_learns":true,"dial_atlas_skills":"balanced"}}`)
 	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"instruction_plan":true,"instructions_set":false,"skill_write":true}}`)
 	testing.expect(t, has(texts_in(tr, "create", "here"), "Saved as an agent write"))
 	if testing.expect(t, find_in(tr, "create", "name") != 0, "browser skill form") {

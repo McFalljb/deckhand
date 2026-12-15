@@ -242,12 +242,15 @@ An event on a node of an older tree is refused unless that node's action is unch
     `reveal_in_finder`, `add_project`, `worktree_cleanup`, `worktree_session`, `files_set_root`,
     `memory_list`, `memory_curate`, `memory_write`, `skill_write`, `instruction_plan` and
     `instructions_set`. Browser writes to memory and skills require Agent memory and count
-    as agent writes. These flags control presentation only; the core still authorizes each
-    command. Browser and hub `attention.confirmations` omit Mac-only prompts.
+    as agent writes. A Strict Skills dial disables `skill_write`. With `atlas.safety.dial_atlas_memory`
+    set to `strict`, disable editing `tier="loaded"` notes even if `memory_write` is true.
+    These flags control presentation only; the core still authorizes each command. Browser
+    `attention.confirmations` omits Mac-only prompts; a hub's list still includes them.
   - In the bundled browser UI, `files.worktrees[]` has `branch`, opaque `path`, `current`,
     `cleanable`, `dirty` and optional `cleanup`/`cleanup_error`. Pass the handle as `path`
     to `files_set_root`, `worktree_session`, `changes_open` or `worktree_cleanup`. The core
-    rechecks the checkout. Opening Changes does not change Files. Cleanup needs Mac approval.
+    rechecks the checkout. Opening Changes does not change Files. Cleanup can be confirmed
+    or cancelled from the Mac or another Mac connected as a hub, not from a browser.
   - On web `tools.instructions.project_files[]` names `AGENTS.md` and `CLAUDE.md` with a
     checked `handle` for `show_file` or a disabled `reason`. With `create=true`, pass that
     handle to `create_file` instead; only a successful exclusive create opens the editor.
@@ -329,6 +332,11 @@ Some things are never Lua's, whatever the trust:
   `instruction_plan` gives `{project_id, plans:[{harness, managed_text}]}` and `session_info`
   gives `{id, text}` except when sent to Atlas. `worktree_cleanup` reports the outcome
   without `data`, a confirmation token or a Mac path.
+- Browser path privacy applies to the Lua UI's file and session fields, session clipboard
+  copies and scoped `web_result` replies, not the entire connection. `get_state`, ordinary
+  confirmation prompts (including `attention` summaries) and terminal streams can carry
+  host paths. **Send to Atlas** pastes real paths into Atlas's terminal, visible there even
+  though the reply has no `data`.
 - Bundled browser **Project files** and **Quick Open** use the current checkout's opaque
   `@` handle plus a relative path. Only after validating both does the core open the file
   with `show_file`. New tab accepts checkout-relative names only. `files.preview` contains
@@ -339,8 +347,9 @@ Some things are never Lua's, whatever the trust:
 - The browser's `files.changes.files` marks the selected row with `selected`, `diff_loading`
   and `showing_staged`. `diff` is the redacted unified preview for that row, bounded below
   the 16 KiB IR string limit; `diff_notice` explains truncation or a failed read. A binary
-  or credential file never supplies a diff. Browser file actions resolve only against the
-  current checkout, shared by all devices for that project or session folder.
+  or credential file never supplies a diff. A listed sibling checkout can supply a diff
+  without being an editor root. When `files.changes.open_at_mac` is true, disable Open
+  and show “Opens in the Mac window for now”.
 - A user or mod file cannot claim the bundled provider (its files are refused), and a provider
   mixing user and mod files loads none of them.
 - `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can

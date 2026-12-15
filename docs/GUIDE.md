@@ -1279,7 +1279,8 @@ as for Codex.
 A Dry Dock brings folders from several places into one workspace for an agent session. For
 example, work on an app and its API together without moving either source folder.
 
-Select **Dry Docks** in the Bridge to browse the yard. Search **Docks** or
+Select **Dry Docks** in the Bridge to browse the yard. On a phone, scroll past the session
+list to reach the yard, then scroll within the yard to browse docks. Search **Docks** or
 **Templates** by name, folder alias, method, agent or session title. Select a dock to see its
 folders, which writes are live, and the **Resources** and **Tools** counts. **Open →** and
 **Open session** return to the current or most recently shown open session. Otherwise they

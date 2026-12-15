@@ -168,6 +168,20 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
     check(name.firstChild.textContent.endsWith('archive') && range.getBoundingClientRect().width <= name.getBoundingClientRect().width, 'elided name lost its suffix');
   }
   if (screen === 'large-text') check(parseFloat(getComputedStyle(document.documentElement).fontSize) > 16, 'small chrome');
+  if (phone && ['dry-docks', 'jobs', 'tools'].includes(screen)) {
+    // A busy Bridge fills the shell. Scrolling past it must reveal the page's list, not just its header.
+    const shell = node('shell');
+    check(node('navigator').clientHeight > shell.clientHeight, 'expected a busy Bridge');
+    shell.scrollTop = shell.scrollHeight;
+    await frame();
+    const key = {'dry-docks': 'items', jobs: 'jobs', tools: 'matrix'}[screen];
+    const list = shell.querySelector(`.uit-k-scroll[data-uit-key="${key}"]`);
+    const box = list.getBoundingClientRect();
+    check(list.closest('[data-slot]').getBoundingClientRect().top >= document.querySelector('.device-btn').getBoundingClientRect().bottom,
+      'This browser covers the page header');
+    check(box.height >= 44 && list.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+      `${key} unreachable (${box.height}px)`);
+  }
   if (phone && screen === 'navigator') {
     const row = node('session:5').getBoundingClientRect();
     check(row.bottom <= node('navigator').getBoundingClientRect().bottom && row.height >= 44, 'no visible session');

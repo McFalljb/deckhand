@@ -884,6 +884,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     selected ? "uit-sel" : "",
     disabled ? "uit-dis" : "",
     n.layout.h.kind === "fixed" ? "uit-fixed-h" : "",
+    n.kind === "slot" && n.layout.h.kind === "grow" ? "uit-grow-h" : "",
     trusted && !disabled && n.kind === "button" && n.focus.shortcut && n.events[0] ? `uit-shortcut-${n.focus.shortcut} uit-component-${n.component}` : "",
     trusted ? "" : "uit-from-mod",
     guard ? "uit-guard" : "",

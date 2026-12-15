@@ -471,6 +471,9 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
    compact shell scroll as a unit; a live session keeps its own scrollers. */
 .uit-p-compact:not(.uit-session) [data-ui-trusted][data-uit-key="shell"] { overflow-y: auto; }
 .uit-p-compact:not(.uit-session) [data-ui-trusted][data-uit-key="shell"] > .uit-k-column { min-height: min(100%, 16rem) !important; }
+/* Reserve a scrollable body for grow slots only, not bars or overlays. In
+   landscape leave room above the page for This browser and the last Bridge row. */
+.uit-p-compact:not(.uit-session) [data-ui-trusted][data-uit-key="shell"] > .uit-k-slot.uit-grow-h { min-height: clamp(16rem, 100% - 2 * var(--uit-tap), 28rem) !important; }
 .uit-p-compact:not(.uit-session) .uit-k-scroll.uit-clip { overflow-y: auto; overscroll-behavior-y: auto; }
 /* Phone Study 03: identity belongs to the expanded navigator, not session headers. */
 .uit-show-sessions [data-slot="navigator"] [data-uit-key="drawer"]::before {

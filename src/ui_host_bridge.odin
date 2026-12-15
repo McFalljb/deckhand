@@ -1780,7 +1780,9 @@ ui_bridge_drop_files :: proc(x, y: f32, paths: []string) -> bool {
 		entry := &surface_registry.surfaces[idx]
 		tab := core.pane_tab(core.cur(), pane_at(x, y))
 		if !entry.visible || !entry.interactive || entry.node != n.id || tab == nil || tab.machine != 0 ||
-		   tab.id != n.surface.view || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) || !tab.has_term || tab.status != .Running do return true
+		   tab.id != n.surface.view || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) || !tab.has_term || tab.status != .Running {
+			return true
+		}
 		text, why := core.pane_drop_text(.Paste_Path, .Terminal, cleaned)
 		if why != "" {
 			toast_show(fmt.tprintf("Not dropped: %s", why), err = true)

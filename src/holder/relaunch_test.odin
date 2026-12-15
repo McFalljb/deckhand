@@ -65,19 +65,11 @@ start_serve :: proc(t: ^testing.T, dir, exe: string, ttl: time.Duration) -> (^Se
 	return s, th, path
 }
 
-@(private = "file")
-temp_run_dir :: proc(t: ^testing.T) -> string {
-	tmpl := strings.clone_to_cstring(fmt.tprintf("%s/dkrl.XXXXXX", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")), context.temp_allocator)
-	d := posix.mkdtemp(transmute([^]u8)tmpl)
-	testing.expect(t, d != nil)
-	return strings.clone(string(d), context.temp_allocator)
-}
-
 // The new app (this process, running the expected executable) gets the secret once; a peer that
 // claims another pid, or runs another executable, gets nothing and the helper keeps waiting.
 @(test)
 relaunch_hands_the_secret_to_the_new_app_only :: proc(t: ^testing.T) {
-	dir := temp_run_dir(t)
+	dir, _ := test_run_dir(t, "rl")
 	defer os.remove(dir)
 	self := pid_path_for_test(getpid())
 	s, th, path := start_serve(t, dir, self, 3 * time.Second)

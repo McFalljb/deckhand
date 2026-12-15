@@ -84,7 +84,9 @@ supervisor_launch_path :: proc(t: ^testing.T) {
 	}
 	for k in ([]string{"1-aaa", "2-bbb"}) {
 		serve := fmt.tprintf("%s/core/%s/%s", d, k, SUP_CURRENT[len("core/current/"):]) // the OS's layout
-		posix.system(cs(fmt.tprintf("mkdir -p '%s'", serve[:strings.last_index_byte(serve, '/')])))
+		// The shell can inherit another test's 0177 socket-bind mask. Reset it in the child only.
+		cmd := fmt.tprintf("umask 077 && mkdir -p '%s'", serve[:strings.last_index_byte(serve, '/')])
+		testing.expect_value(t, posix.system(cs(cmd)), 0)
 		put(serve, "x")
 	}
 	posix.symlink("2-bbb", cs(fmt.tprintf("%s/core/current", d)))

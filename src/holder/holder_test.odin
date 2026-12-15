@@ -219,7 +219,11 @@ test_run_dir :: proc(t: ^testing.T, name: string) -> (run: string, crun: cstring
 	if tmp == "" do tmp = "/tmp"
 	run = fmt.tprintf("%s/dh-%s-%s", tmp, name, string(hex.encode(r[:], context.temp_allocator)))
 	crun = strings.clone_to_cstring(run, context.temp_allocator)
-	testing.expect_value(t, posix.mkdir(crun, posix.S_IRWXU), posix.result.OK)
+	// A parallel holder or relaunch bind can briefly set the process umask to 0177,
+	// leaving a 0600 directory we cannot enter. chmod is independent of the mask.
+	if testing.expect_value(t, posix.mkdir(crun, posix.S_IRWXU), posix.result.OK) {
+		testing.expect_value(t, posix.chmod(crun, posix.S_IRWXU), posix.result.OK)
+	}
 	return
 }
 

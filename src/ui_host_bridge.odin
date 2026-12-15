@@ -464,12 +464,15 @@ ui_bridge_atlas_want: struct {
 	serial:  i64,
 }
 
-// Opens Atlas's page on one of its sections (deckhand.atlas: chat, inbox, insights, memory, log,
-// tools, mods, jobs).
-atlas_open_section :: proc(section: string) {
+// Select the Lua page without taking focus from a terminal command (e.g. Model).
+atlas_want_section :: proc(section: string) {
 	ui_bridge_atlas_want.section = section
 	ui_bridge_atlas_want.serial = max(time.to_unix_nanoseconds(time.now()) / 1_000_000, ui_bridge_atlas_want.serial + 1)
 	ui_bridge_window_gen += 1
+}
+
+atlas_open_section :: proc(section: string) {
+	atlas_want_section(section)
 	if state.focus_widget != "atlas" do ui_do(core.Set_Focus{"atlas"})
 }
 

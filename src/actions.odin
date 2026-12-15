@@ -382,11 +382,11 @@ ACTIONS := [?]Action {
 	{id = "agent_model", title = proc() -> string {return core.setting_title("atlas_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return core.Agent_Model_Picker{}, true
-	}, detail = proc() -> string {m := core.agent_model_short(); return m != "" ? m : "pi's default"}},
+	}, prepare = proc() {atlas_want_section("chat")}, detail = proc() -> string {m := core.agent_model_short(); return m != "" ? m : "pi's default"}},
 	{id = "agent_model_pop", label = "Atlas's model…", title = proc() -> string {return core.setting_title("atlas_model")}, no_palette = true, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return core.Agent_Model_Picker{}, true
-	}, detail = proc() -> string {m := core.agent_model_short(); return m != "" ? m : "pi's default"}},
+	}, prepare = proc() {atlas_want_section("chat")}, detail = proc() -> string {m := core.agent_model_short(); return m != "" ? m : "pi's default"}},
 	// Atlas learning model (Settings -> Atlas or Atlas Page -> Activity & Audit)
 	{id = "review_model", title = proc() -> string {return core.setting_title("review_model")}, make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false

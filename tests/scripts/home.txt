@@ -26,10 +26,10 @@ assert_screen hello home
 shot home/open
 # the Model button: pi's model selector key (Ctrl+L) into Atlas's terminal
 # once pi reports its status (the fake echoes it as ^L)
-hover atlas_model
-wait 1000
+hovernode atlas_health/model/picker
+eventually
 assert_tip Change the model: pi's model selector ⌃L
-clickid atlas_model
+clicknode atlas_health/model/picker
 wait 200
 command {"type":"pi.status","tab_id":$hometab,"agent":"idle","waiting":false}
 wait 300
@@ -64,7 +64,7 @@ type in the session
 wait 300
 assert_screen in the session
 # the sidebar's Atlas button and the palette switch to Atlas again
-clickid homebutton
+clicknode deckhand.bridge/primary/atlas
 wait 300
 assert_state home.open true
 key j cmd

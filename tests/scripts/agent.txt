@@ -42,13 +42,18 @@ assert_screen title: Fix the demo build
 assert_screen project: demo
 shot agent/send-to-atlas
 # the Model button: pi's selector in Atlas's terminal
-clickid atlas_model
+eventually
+assert_node atlas_health/model/name opencode-go/deepseek-v4.1-flash
+clicknode atlas_health/model/picker
 waitfor [model selector] 5000
 assert_state focus.id <missing>
 shot agent/model-selector
 # the palette does the same (its title is the setting's, "Atlas's model…", since #124)
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type atlas model
+eventually
 assert_palette 0 action:agent_model
 key escape
 wait 200
@@ -90,7 +95,7 @@ wait 200
 # the Settings page's Atlas & jobs: the prompt file, the model
 key comma cmd
 wait 300
-clickid spi @Atlas
+clicknode rail/section:atlas
 eventually
 assert_drawn ATLAS.md
 assert_drawn Atlas's model

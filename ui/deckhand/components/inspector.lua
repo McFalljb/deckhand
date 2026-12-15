@@ -363,9 +363,11 @@ local function sections(p, st, s, counts, compact)
 			ui.row{key = "status", gap = 6,
 				ui.text{key = "title", "Atlas", fg = "atlas_accent", weight = "semibold", grow = 1},
 				ui.text{key = "learning", h.learning_on and "Learning on" or "Learning paused", tone = h.learning_on and "done" or "waiting"}},
-			ui.row{key = "model", gap = 6,
-				ui.text{key = "label", "Model", grow = 1},
-				ui.badge{key = "name", (h.model or "") ~= "" and h.model or "Default", fg = "atlas_accent", bg = "atlas_sel"}},
+			ui.row{key = "model", gap = 6, align = "center",
+				ui.button{key = "picker", label = "Model", icon = "chevron_down", h = 28, pad = {0, 6}, fg = "atlas_accent", bg = "atlas_sel",
+					on_press = p.web and deck.act("agent_model_picker", {}) or {kind = "native", action = "agent_model", args = {}},
+					ui.tooltip{key = "tip", "Change the model: pi's model selector ⌃L"}},
+				ui.text{key = "name", (h.model or "") ~= "" and h.model or "Default", w = "grow", clip = true, tone = "muted"}},
 			ui.button{key = "inbox", label = (h.pending_proposals or 0) .. " proposals in Inbox →", fg = "atlas_accent",
 				on_press = {kind = "native", action = "atlas_tab_inbox", args = {}}}}
 	end

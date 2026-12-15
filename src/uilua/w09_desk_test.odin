@@ -869,6 +869,9 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	host_set_view(&h, "status", `{"current_session":8,"active_tab":0,"machine":2}`)
 	host_update(&h)
 	tree = &h.profiles[PROFILE_DESKTOP].tree
+	testing.expect(t, w9_path(tree, "deckhand.handoff", "take_back") == 0, "no enabled machine action without authority")
+	host_set_view(&h, "workspaces", `{"machines":[{"no":2,"name":"buildbox","status":"offline"}],"allowed":{"machine_connect":true}}`)
+	host_update(&h)
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.handoff", "take_back")
 	testing.expect(t, w9_effect(eff, `"action":"machine_connect","args":{"no":2}`), "Take Back from buildbox")
 	host_set_view(&h, "status", `{"current_session":5,"active_tab":11,"machine":0}`)

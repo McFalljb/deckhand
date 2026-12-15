@@ -104,30 +104,32 @@ export function UiTreeHost(props: {
           </button>
         </div>
       ) : null}
-      {nav && session ? (
-        <header class="uit-session-head">
-          <button type="button" aria-label="Sessions" aria-expanded={drawer === "sessions"} onClick={() => toggle("sessions")}><UiIcon name={drawer === "sessions" ? "x" : "chevron_left"} /></button>
-          <span class="uit-grow"><b class="uit-cut">{session.title || "Untitled"}</b><small class="uit-cut">{subtitle}</small></span>
-          {questions ? <button type="button" class="uit-session-count" aria-label={`${questions} question${questions === 1 ? "" : "s"}`} onClick={() => inspectorJump.current?.("questions")}><UiIcon name="question" /><b>{questions}</b></button> : null}
-          <button type="button" aria-label="Session tools" aria-expanded={drawer === "tools"} onClick={() => toggle("tools")}><UiIcon name={drawer === "tools" ? "x" : "more"} /></button>
-        </header>
-      ) : null}
-      <InspectorSlot.Provider value={(content, notices) => session && hasSlot ? (
-        <PhoneSessionInspector guard={guard} core={{ questions, done, total, content, notices, expand, unfoldQuestions, jumpRef: inspectorJump }} />
-      ) : content}>
-        <UiTreeView
-          tree={tree}
-          class={nav ? "uit-session uit-show-" + (drawer || "tab") : undefined}
-          sessionTabs={nav && hasSlot && tabs ? { id: tabs.id, links: <>
-            <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("crew")}>Crew</button>
-            <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("details")}>Context</button>
-          </> } : undefined}
-          dispatch={(node, event, args) => current() && (event !== "drop" || client.tree === tree) && client.dispatch(node, event, args)}
-          surface={props.surface ?? ((n) => <SurfaceView node={n} deps={deps} />)}
-          natives={props.natives}
-          recover={() => client.start()}
-        />
-      </InspectorSlot.Provider>
+      <div class="uit-handoff-view" inert={!current()}>
+        {nav && session ? (
+          <header class="uit-session-head">
+            <button type="button" aria-label="Sessions" aria-expanded={drawer === "sessions"} onClick={() => toggle("sessions")}><UiIcon name={drawer === "sessions" ? "x" : "chevron_left"} /></button>
+            <span class="uit-grow"><b class="uit-cut" title={session.title}>{session.title || "Untitled"}</b><small class="uit-cut">{subtitle}</small></span>
+            {questions ? <button type="button" class="uit-session-count" aria-label={`${questions} question${questions === 1 ? "" : "s"}`} onClick={() => inspectorJump.current?.("questions")}><UiIcon name="question" /><b>{questions}</b></button> : null}
+            <button type="button" aria-label="Session tools" aria-expanded={drawer === "tools"} onClick={() => toggle("tools")}><UiIcon name={drawer === "tools" ? "x" : "more"} /></button>
+          </header>
+        ) : null}
+        <InspectorSlot.Provider value={(content, notices) => session && hasSlot ? (
+          <PhoneSessionInspector guard={guard} core={{ questions, done, total, content, notices, expand, unfoldQuestions, jumpRef: inspectorJump }} />
+        ) : content}>
+          <UiTreeView
+            tree={tree}
+            class={nav ? "uit-session uit-show-" + (drawer || "tab") : undefined}
+            sessionTabs={nav && hasSlot && tabs ? { id: tabs.id, links: <>
+              <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("crew")}>Crew</button>
+              <button type="button" class="uit-insp-jump" onClick={() => inspectorJump.current?.("details")}>Context</button>
+            </> } : undefined}
+            dispatch={(node, event, args) => current() && (event !== "drop" || client.tree === tree) && client.dispatch(node, event, args)}
+            surface={props.surface ?? ((n) => <SurfaceView node={n} deps={deps} />)}
+            natives={props.natives}
+            recover={() => client.start()}
+          />
+        </InspectorSlot.Provider>
+      </div>
       {tree.diags.length ? (
         <details class="uit-diags">
           <summary>

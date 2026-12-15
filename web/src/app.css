@@ -286,12 +286,6 @@ a { color: inherit; }
     bottom: auto;
     transform: translate(-50%, -100%);
   }
-  /* top-right, clear of the phone terminal's bottom bars (key bar, Show keyboard, the composer),
-     with reserved clearance on the compact navigator so it never overlaps Bridge's Next button */
-  .device-btn { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 6px); right: calc(env(safe-area-inset-right) + 6px); bottom: auto; left: auto; width: 32px; height: 32px; }
-  @media (min-height: 571px) {
-    :root:not([data-kbd="1"]) .main-shell:has(.uit-session-head) ~ .device-btn { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 14px); }
-  }
   .uit-host-compact [data-uit-key="navigator"] { padding-right: calc(env(safe-area-inset-right) + 42px); }
 
   /* Prevent iOS Safari auto-zoom on focused inputs/textareas/selects (< 16 px zooms the page). */
@@ -299,3 +293,17 @@ a { color: inherit; }
     font-size: 16px;
   }
 }
+
+/* phone inspector: the session header and handoff banner reserve this corner in either orientation. */
+.device-btn.phone {
+  top: calc(var(--vvtop, 0px) + env(safe-area-inset-top));
+  right: calc(env(safe-area-inset-right) + 4px);
+  bottom: auto;
+  left: auto;
+  width: var(--tap);
+  height: var(--tap);
+  border: none;
+  background: transparent;
+  opacity: 1;
+}
+.device-btn.phone:active { background: var(--pressed); }

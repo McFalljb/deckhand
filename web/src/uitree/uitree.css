@@ -418,14 +418,14 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 
 /* The two header buttons unfold the existing Bridge and work actions; keep protected content
    and dialogs visible in every state, including while a drawer is closed. */
-.uit-session-head { display: flex; align-items: center; flex: none; min-height: 63px; padding: 6px 42px 8px 5px; gap: 4px; border-bottom: 1px solid var(--uit-c-line); }
+.uit-session-head { display: flex; align-items: center; flex: none; min-height: 48px; padding: 4px calc(var(--uit-tap) + 8px) 4px 4px; gap: 4px; border-bottom: 1px solid var(--uit-c-line); }
 .uit-session-head button { flex: none; width: var(--uit-tap); height: var(--uit-tap); background: none; border: none; border-radius: 10px; display: grid; place-items: center; cursor: pointer; }
 .uit-session-head .uit-icon { width: 19px; height: 19px; }
 .uit-session-head button:active, .uit-session-head button[aria-expanded="true"] { background: var(--uit-c-sel); color: var(--uit-c-accent); }
 .uit-session-head .uit-cut { display: block; }
-.uit-session-head b.uit-cut { font-size: 16px; font-weight: 550; letter-spacing: -.3px; }
-.uit-session-head small, .uit-session-count { font-size: 12px; color: var(--uit-c-muted); }
-.uit-session-head .uit-session-count { display: flex; width: auto; align-items: center; gap: 6px; margin-left: 6px; }
+.uit-session-head b.uit-cut { font-size: 1rem; font-weight: 600; letter-spacing: -.3px; white-space: normal; overflow-wrap: anywhere; }
+.uit-session-head small, .uit-session-count { font-size: .8125rem; color: var(--uit-c-muted); }
+.uit-session-head .uit-session-count { display: flex; width: auto; min-width: var(--uit-tap); align-items: center; gap: 4px; }
 .uit-session-count b { line-height: 20px; padding-inline: 6px; border-radius: 6px; color: var(--uit-c-accent); background: color-mix(in srgb, var(--uit-c-accent) 9%, transparent); }
 .uit-show-sessions [data-slot="navigator"] { border-bottom: 1px solid var(--uit-c-line); }
 .uit-show-tools [data-slot="navigator"] > :is([data-uit-key="deckhand.sidebar"], [data-uit-key="deckhand.dry_dock_reopen"]):not(:has([data-protected], .uit-k-dialog)),
@@ -458,14 +458,14 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 /* ---- the phone Inspector (Phone Study 03) ---- */
 .uit-insp { --uit-handle: 48px; display: flex; flex-direction: column; flex: none; position: relative; min-height: 0; background: var(--uit-c-rail); border-top: 1px solid var(--uit-c-line); color: var(--uit-c-fg); font: var(--uit-font); font-variant-numeric: tabular-nums; }
 .uit-insp-collapsed { height: var(--uit-handle); }
-.uit-insp-peek { height: min(calc(var(--vvh, 100dvh) * .4), 337px); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 18px var(--shadow); }
-.uit-insp-expanded { --uit-handle: 58px; position: absolute; inset: 0; z-index: 3; background: color-mix(in srgb, var(--uit-c-bg) 60%, var(--uit-c-rail)); border: none; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.uit-insp-peek { height: min(calc(var(--vvh, 100dvh) * .45), 24rem); border-radius: 16px 16px 0 0; box-shadow: 0 -8px 18px var(--shadow); }
+.uit-insp-expanded { --uit-handle: 56px; position: absolute; inset: 0; z-index: 3; background: color-mix(in srgb, var(--uit-c-bg) 60%, var(--uit-c-rail)); border: none; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .uit-insp-handle { display: flex; align-items: center; gap: 4px; padding: 0 10px; flex: none; height: var(--uit-handle); touch-action: none; user-select: none; -webkit-user-select: none; position: relative; }
 .uit-insp-handle::before { content: ""; position: absolute; top: 5px; left: calc(50% - 18px); width: 36px; height: 3px; border-radius: 8px; background: var(--uit-c-strong); pointer-events: none; }
 .uit-insp-peek .uit-insp-handle, .uit-insp-expanded .uit-insp-handle { border-bottom: 1px solid var(--uit-c-line); }
 .uit-insp-title { flex: 1; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 4px 6px 0; border: none; background: transparent; color: var(--uit-c-muted); font: inherit; cursor: pointer; text-align: left; }
 .uit-insp-handle .uit-btn { background: transparent; color: var(--uit-c-muted); border: none; padding: 0; }
-.uit-insp-expanded .uit-insp-handle { padding: 7px 44px 0 10px; }
+.uit-insp-expanded .uit-insp-handle { padding: 8px calc(var(--uit-tap) + 8px) 0 12px; }
 .uit-insp-expanded .uit-insp-handle::before { top: 9px; }
 .uit-insp-expanded .uit-insp-body { padding-top: 16px; }
 .uit-insp-expanded :is(.uit-insp-body, .uit-insp-progress) > .uit-insp-row { min-height: 56px; }
@@ -481,28 +481,28 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-insp-core [data-ui-trusted="1"][data-uit-key="inspector_bar"]:not(:has([data-protected])) { display: none; }
 .uit-insp-core [data-slot="inspector"] [data-ui-trusted="1"][data-uit-key="sections"] { height: auto !important; max-height: none; overflow: visible; }
 .uit-insp-row .uit-icon[data-icon="todo"] { color: var(--uit-c-green); }
-.uit-insp-row .uit-icon[data-icon="crew"] { color: var(--uit-c-purple); }
+.uit-insp-row .uit-icon[data-icon="crew"] { color: var(--uit-c-muted); }
 .uit-insp-row .uit-icon:last-child { width: 14px; color: var(--uit-c-muted); }
 .uit-insp-row .uit-cut, .uit-q-group small { display: block; }
-.uit-insp-row strong { font-size: 14px; font-weight: 560; letter-spacing: -.12px; }
-.uit-insp-inline .uit-insp-row strong { font-size: 13px; font-weight: 510; margin-bottom: 2px; }
-.uit-insp small, .uit-q-group small { color: var(--uit-c-muted); font-size: 12px; font-weight: 400; }
+.uit-insp-row strong { font-size: .9375rem; font-weight: 500; letter-spacing: -.12px; }
+.uit-insp-inline .uit-insp-row strong { margin-bottom: 4px; }
+.uit-insp small, .uit-q-group small { color: var(--uit-c-muted); font-size: .8125rem; font-weight: 400; }
 .uit-insp-inline .uit-insp-row, .uit-q-group .uit-insp-row { border: 0; padding: 8px; border-radius: 10px; }
 .uit-insp-row, .uit-insp-latest, .uit-insp-handle button, .uit-chip { transition: background-color var(--uit-fast) ease-out, color var(--uit-fast) ease-out; }
-.uit-insp-row:active, .uit-insp-handle button:active { background: var(--uit-c-hover); }
+.uit-insp-row:active, .uit-insp-handle button:active { background: var(--uit-c-pressed); transition: none; }
 @media (hover: hover) {
   .uit-insp-row:hover, .uit-insp-handle button:hover { background: var(--uit-c-hover); }
 }
 .uit-q-group .uit-insp-row { background: var(--uit-c-rail); margin-top: 4px; }
 .uit-insp-inline .uit-insp-row:is(:hover, :focus-visible, :active) { background: var(--uit-c-pop); }
 .uit-q-sheet :is(.uit-chip, .uit-btn), .uit-insp-latest { min-height: var(--uit-tap); }
-.uit-insp-body { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 9px 15px 15px; overscroll-behavior: contain; }
-.uit-insp-body > .uit-insp-row { min-height: 49px; }
+.uit-insp-body { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 8px 16px 16px; overscroll-behavior: contain; }
+.uit-insp-body > .uit-insp-row { min-height: var(--uit-tap); }
 .uit-insp-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 2px; border: none; border-bottom: 1px solid var(--uit-c-line); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .uit-insp-latest { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px 30px 10px 12px; margin-bottom: 2px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--uit-c-accent) 15%, transparent); background: color-mix(in srgb, var(--uit-c-accent) 5%, transparent); color: var(--uit-c-accent); font: inherit; line-height: 1.45; text-align: left; cursor: pointer; position: relative; }
 .uit-insp-latest::after { content: ""; position: absolute; right: 16px; top: calc(50% - 3px); width: 5px; height: 5px; border: solid var(--uit-c-muted); border-width: 1px 1px 0 0; transform: rotate(45deg); }
 .uit-insp-latest:is(:hover, :active) { background: color-mix(in srgb, var(--uit-c-accent) 10%, transparent); }
-.uit-insp-note-text { color: var(--uit-c-fg); font-size: 13px; }
+.uit-insp-note-text { color: var(--uit-c-fg); font-size: .8125rem; }
 .uit-insp-progress { padding-bottom: 10px; border-bottom: 1px solid var(--uit-c-line); }
 .uit-insp-progress .uit-insp-row { border: none; }
 .uit-progress { height: 4px; border-radius: 10px; background: var(--uit-c-line); margin-top: 3px; overflow: hidden; }
@@ -510,7 +510,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-insp-task { padding: 10px 2px; border-bottom: 1px solid var(--uit-c-line); }
 .uit-insp-task.done { color: var(--uit-c-muted); }
 .uit-insp-inline { margin: 4px 0 4px 8px; padding-left: 10px; border-left: 1px solid var(--uit-c-line); }
-.uit-insp-worker { display: flex; flex-direction: column; gap: 2px; padding: 8px 0 13px; }
+.uit-insp-worker { display: flex; flex-direction: column; gap: 4px; padding: 8px 0 12px; }
 .uit-insp-sent { display: flex; flex-direction: column; gap: 2px; margin: 0 0 10px; padding: 9px 12px; border-radius: 8px; background: #9dc1ff0e; white-space: pre-wrap; overflow-wrap: anywhere; }
 .uit-insp-private { display: block; margin: 8px 0 15px; color: var(--uit-c-muted); }
 .uit-insp-origin { display: block; color: var(--uit-c-muted); margin-bottom: 6px; }
@@ -609,3 +609,27 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-inspect-review > div { padding: 8px; border-bottom: 1px solid var(--border); }
 .uit-inspect-ui .btn { min-height: 36px; }
 @media (pointer: coarse) { .uit-inspect-ui :is(.btn, select, input) { min-height: 44px; } }
+
+/* phone inspector */
+.uit-handoff-view { display: contents; }
+.uit-handoff-view[inert] :is(button, input, textarea, [role="button"], [role="tab"]) { opacity: .5; }
+.uit-host-compact .uit-handoff { padding-right: calc(var(--uit-tap) + 12px); }
+.uit-handoff { flex: none; overflow-wrap: anywhere; }
+.uit-handoff .uit-tap { flex: none; }
+.uit-insp-body { overflow-wrap: anywhere; }
+.uit-insp-row:has(.uit-grow small) { min-height: 56px; }
+.uit-insp-row > small { flex: none; max-width: 60%; }
+.uit-insp-core[data-view="questions"] [data-ui-trusted="1"][data-uit-key="sections"] > [data-uit-key="header"]:not(:has([data-protected])) { display: none; }
+.uit-insp .uit-confirm { justify-content: flex-end; gap: 8px; }
+.uit-insp .uit-confirm span { flex-basis: 100%; }
+.uit-insp .uit-reply-box { border-color: var(--uit-c-strong); }
+.uit-insp .uit-btn:enabled:active { background: var(--uit-c-pressed); transition: none; }
+@media (orientation: landscape) {
+  .uit-host-compact .uit-insp-expanded .uit-insp-body { padding-top: 4px; }
+  .uit-host-compact:has(.composer-input:focus) .uit-session-head small { display: none; }
+  .uit-host-compact:has(.composer-input:focus) .uit-session-head b.uit-cut { white-space: nowrap; }
+  .uit-host-compact:has(.composer-input:focus) .uit-session.uit-show-tab :is([data-uit-key="strip"], [data-uit-key="context"]):not(:has([data-protected], .uit-k-dialog, .uit-k-menu)) { display: none; }
+  .uit-host-compact:has(.composer-input:focus) .phone-term .term { top: 0; }
+  .uit-host-compact:has(.composer-input:focus) .composer-row { margin-bottom: 4px; }
+  .uit-host-compact:has(.composer-input:focus) .uit-insp-collapsed:not(:has([data-protected])) { display: none; }
+}

@@ -5,23 +5,25 @@
 -- (machine_connect: "Take back from its own window, or retry"). Nothing to say: an empty hidden
 -- row (no layout, no focus stop). A notification never moves control by itself.
 -- Reads deck.view.notifications (.web), deck.view.status and deck.view.workspaces (.machines).
+local k = ui.kit
 local function view(p, compact)
 	local kids = {}
 	if p.viewer ~= "" then
-		kids[#kids + 1] = ui.text{key = "viewer", "Viewed in " .. p.viewer, weight = "medium", live = "polite"}
-		kids[#kids + 1] = ui.spacer{key = "gap", grow = 1}
-		if p.session ~= 0 then kids[#kids + 1] = ui.button{key = "view_here", label = "View here", on_press = deck.act("focus_session", {session = p.session})} end
+		kids[#kids + 1] = ui.text{key = "viewer", "Viewed in " .. p.viewer, weight = "medium", live = "polite", grow = 1, wrap = true}
+		if p.session ~= 0 then kids[#kids + 1] = k.button{key = "view_here", label = "View here", on_press = deck.act("focus_session", {session = p.session})} end
 	elseif p.machine ~= 0 then
 		local m = p.machines[p.machine]
 		kids[#kids + 1] = ui.text{key = "machine", "On " .. (m and m.name or "another machine") ..
-			((m and m.status ~= "online") and (" · " .. m.status) or ""), weight = "medium", live = "polite"}
-		kids[#kids + 1] = ui.spacer{key = "gap", grow = 1}
-		if m and m.status ~= "online" then
-			kids[#kids + 1] = ui.button{key = "take_back", label = "Take Back", on_press = deck.act("machine_connect", {no = p.machine})}
+			((m and m.status ~= "online") and (" · " .. m.status) or ""), weight = "medium", live = "polite", grow = 1, wrap = true}
+		if m and m.status ~= "online" and not p.connect then
+			kids[#kids + 1] = k.feedback{key = "host", kind = "mac", label = "Reconnect " .. m.name, host = p.host,
+				detail = "Only the host can reconnect a machine."}
+		elseif m and m.status ~= "online" then
+			kids[#kids + 1] = k.button{key = "take_back", label = "Take Back", on_press = deck.act("machine_connect", {no = p.machine})}
 		end
 	end
 	if #kids == 0 then return ui.row{key = "handoff", hidden = true} end
-	return ui.row{key = "handoff", gap = 6, align = "center", pad = compact and 4 or {4, 8, 4, p.clearance and 82 or 8}, bg = "bg_elevated", border = "line", role = "status",
+	return ui.row{key = "handoff", gap = 8, align = "center", pad = compact and 4 or {4, 8, 4, p.clearance and 82 or 8}, bg = "bg_elevated", border = "border", role = "status",
 		table.unpack(kids)}
 end
 
@@ -31,7 +33,8 @@ return ui.component{
 		local n, st, ws = v.notifications or {}, v.status or {}, v.workspaces or {}
 		local machines = {}
 		for _, m in ipairs(ws.machines or {}) do machines[m.no] = m end
-		return {clearance = st.left_open == false and (v.client or {}).platform == "macos",
+		return {connect = (ws.allowed or {}).machine_connect == true, host = st.host_name or "Deckhand host",
+			clearance = st.left_open == false and (v.client or {}).platform == "macos",
 			viewer = (n.web or {}).viewer or "", session = st.current_session or 0, machine = st.machine or 0, machines = machines}
 	end,
 	render = function(p) return view(p, false) end,

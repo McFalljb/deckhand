@@ -642,7 +642,7 @@ closing the session you're working in.
 **Right-click a session row** for its menu: **Pin** (or **Unpin**), **Hide** (or **Show**),
 **Mark as unread**, **Rename project…**, **Close session** (it asks first) and **Cancel**. A right
 click alone changes nothing. **Right-click a project's header** to rename it: type the name and
-**Save** (empty: the folder's name). On a phone, open **Sessions** for search and the vertical session list. Tap a row’s **…** to act on that session.
+**Save** (empty: the folder's name). On a phone, open **Sessions** for search and the vertical session list. **Filters** reveals **Waiting** and **Pinned**. Tap a row’s **…** to act on that session.
 
 **Other machines** (with **Machines over SSH** on, as it is by default). **+ Add a machine…** at
 the end of the sidebar (or **Add a machine…** in the palette) opens the add field in Settings ›
@@ -4422,7 +4422,7 @@ default size, instead of zooming the page. Every other key goes to the terminal 
 
 ### On a phone
 
-Below 760 pixels wide the page is the phone's: the same interface in its compact form (Phone
+At 760 pixels wide or less, or in short touch-screen landscape, the page is the phone's: the same interface in its compact form (Phone
 Study 03): The Bridge as one row, the session list full width (or the Deck), then a session one
 tab at a time. Opening Deckhand on a phone without an explicit link (`#s/…`, `#deck`)
 lands directly on the **Deck** once initial state arrives whenever any session needs your

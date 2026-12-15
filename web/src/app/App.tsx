@@ -23,7 +23,7 @@ import { fitFor, focusedFit, setTermFont, termFontSize, termFor } from "./Term.t
 import { TERM_FONT_MAX, TERM_FONT_MIN } from "../termtouch.ts";
 import { Icon } from "./icons.tsx";
 
-const PHONE = "(max-width: 760px)";
+const PHONE = "(max-width: 760px), (orientation: landscape) and (pointer: coarse) and (max-height: 570px)";
 
 // away's n: each time it is shown (its key: a new one starts with its button not busy)
 export type Screen = { kind: "pair" } | { kind: "away"; n: number; title: string; text: string; button: string; act: () => void } | { kind: "main" };
@@ -649,7 +649,7 @@ function SelectSheet() {
 function DeviceButton() {
   const app = useApp();
   return (
-    <button type="button" class="device-btn" aria-label="This browser" title="This browser" onClick={() => app.setOverlay({ device: true })}>
+    <button type="button" class={app.phone ? "device-btn phone" : "device-btn"} aria-label="This browser" title="This browser" onClick={() => app.setOverlay({ device: true })}>
       <Icon name="browser" size={16} />
     </button>
   );

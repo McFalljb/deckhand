@@ -6,6 +6,7 @@
 -- (rename_project) and Close session (close_session: the core asks while something runs).
 -- Desktop: nothing (deckhand.sidebar has them, with a right-click on any row).
 -- Reads deck.view.sessions and deck.view.workspaces (as the sidebar does).
+local k = ui.kit
 local SORTS = {"recent", "name", "created", "attention"}
 local SORT_LABEL = {recent = "Recent", name = "Name", created = "Created", attention = "Needs you first"}
 
@@ -19,54 +20,60 @@ local ROW_OPS = {
 local function view(p, st)
 	local s = p.cur
 	local function chip(id, label, active)
-		return ui.button{key = "view:" .. id, label = label, selected = active, h = 28, pad = {0, 6}, bg = active and "sel" or nil,
+		return k.button{key = "view:" .. id, label = label, selected = active, intent = "quiet",
 			on_press = ui.intent("view", {id = id, on = not active})}
 	end
+	local selected = p.waiting and (p.pinned and "Waiting + Pinned" or "Waiting") or p.pinned and "Pinned"
 	local kids = {
-		ui.field{key = "filter", value = p.filter, icon = "search", placeholder = "Find sessions", h = 33, w = "grow",
-			bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query"), on_toggle = ui.intent("clear")},
-		ui.row{key = "view_bar", gap = 4, align = "center", wrap = true,
-			chip("all", "All", p.view ~= "attention" and not p.running and not p.waiting and not p.pinned),
-			chip("attention", "Needs you", p.view == "attention"), chip("working", "Working", p.running),
-			chip("waiting", "Waiting", p.waiting), chip("pinned", "Pinned", p.pinned),
-			ui.use("deckhand.sidebar", {key = "phone_machines"}),
-			ui.button{key = "sort", label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"),
-				on_press = ui.intent("sort")},
-			ui.toggle{key = "show_hidden", label = "Hidden", on = p.show_hidden,
-				on_toggle = deck.act("set_filter", {show_hidden = not p.show_hidden})},
-			ui.button{key = "more", label = st.open and "Close" or "…", desc = "This session's actions", disabled = s == nil,
-				on_press = ui.intent("menu")},
+		ui.field{key = "filter", label = "Find sessions", value = p.filter, icon = "search", placeholder = "Find sessions", min_h = 44, w = "grow",
+			bg = "bg_field", border = "line_strong", radius = "radius.md", on_change = ui.intent("query"), on_toggle = ui.intent("clear")},
+		ui.column{key = "view_bar", gap = 4,
+			k.toolbar{key = "views", label = "Session filters",
+				chip("all", "All", p.view ~= "attention" and not p.running and not selected),
+				chip("attention", "Needs you", p.view == "attention"), chip("working", "Working", p.running),
+				k.button{key = "filters", label = selected or "Filters", selected = not not selected, intent = "quiet",
+					icon = st.filters and "chevron_down" or "chevron_right", on_press = ui.intent("filters")}},
+			st.filters and k.toolbar{key = "extra", label = "More filters",
+				chip("waiting", "Waiting", p.waiting), chip("pinned", "Pinned", p.pinned)} or false,
+			k.toolbar{key = "manage", label = "Session list actions",
+				ui.use("deckhand.sidebar", {key = "phone_machines"}),
+				k.button{key = "sort", label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"), intent = "quiet", on_press = ui.intent("sort")},
+				ui.toggle{key = "show_hidden", label = "Hidden", on = p.show_hidden,
+					on_toggle = deck.act("set_filter", {show_hidden = not p.show_hidden})},
+				k.icon_button{key = "more", label = "Actions for " .. (s and s.title or "this session"), icon = "more", disabled = s == nil,
+					on_press = ui.intent("menu")}},
 		},
 	}
 	if st.sorting then
 		local items = {}
 		for i, by in ipairs(SORTS) do
-			items[i] = ui.menu_item{key = by, label = SORT_LABEL[by], selected = p.sort == by, icon = p.sort == by and "check" or nil,
+			items[i] = k.menu_item{key = by, label = SORT_LABEL[by], selected = p.sort == by, icon = p.sort == by and "check" or nil,
 				on_press = ui.intent("sort", {by = by})}
 		end
-		kids[#kids + 1] = ui.menu{key = "sort_menu", w = 190, on_toggle = ui.intent("sort"), table.unpack(items)}
+		kids[#kids + 1] = k.menu{key = "sort_menu", label = "Sort sessions", w = 190, on_toggle = ui.intent("sort"), table.unpack(items)}
 	end
 	if st.open and s ~= nil then
 		local sid = s.pi_session_id or ""
-		kids[#kids + 1] = ui.menu{key = "row_menu", on_toggle = ui.intent("menu"), label = (s.title or "") ~= "" and s.title or "Untitled session",
-			ui.menu_item{key = "pin", label = s.pinned and "Unpin" or "Pin", disabled = sid == "",
+		kids[#kids + 1] = k.menu{key = "row_menu", on_toggle = ui.intent("menu"), label = (s.title or "") ~= "" and s.title or "Untitled session",
+			k.menu_item{key = "pin", label = s.pinned and "Unpin" or "Pin", disabled = sid == "",
 				on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
-			ui.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "",
+			k.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "",
 				on_press = ui.intent("row_do", {op = "hide", sid = sid, on = not s.hidden})},
-			ui.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", disabled = (s.active_tab or 0) == 0,
+			k.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", disabled = (s.active_tab or 0) == 0,
 				on_press = ui.intent("row_do", {op = "unread", seen = s.unseen, sid = s.unseen and sid ~= "" and sid or nil,
 					tab = (not s.unseen or sid == "") and s.active_tab or nil})},
-			p.project and ui.menu_item{key = "rename_project", label = "Rename project…", disabled = p.project == nil,
+			p.project and k.menu_item{key = "rename_project", label = "Rename project…", disabled = p.project == nil,
 				on_press = p.project and ui.intent("rename", {project = p.project.id, name = p.project.name}) or nil} or false,
-			ui.menu_item{key = "close", label = "Close session", on_press = ui.intent("row_do", {op = "close", session = s.id})},
+			k.menu_item{key = "close", label = "Close session", intent = "danger", on_press = ui.intent("row_do", {op = "close", session = s.id})},
 		}
 	end
 	if st.rename ~= 0 then
-		kids[#kids + 1] = ui.row{key = "rename_form", gap = 4, align = "center",
-			ui.field{key = "rename_name", value = st.rename_text, placeholder = "Project name (empty: the folder's)", grow = 1,
+		kids[#kids + 1] = ui.column{key = "rename_form", gap = 8,
+			k.field{key = "rename_name", label = "Project name", value = st.rename_text, help = "Leave blank to use the folder name.",
 				on_change = ui.intent("rename_text"), on_submit = ui.intent("rename_save")},
-			ui.button{key = "rename_save", label = "Save", on_press = ui.intent("rename_save")},
-			ui.button{key = "rename_cancel", label = "Cancel", on_press = ui.intent("rename", {project = st.rename})},
+			k.toolbar{key = "actions", label = "Rename project", justify = "end",
+				k.button{key = "rename_cancel", label = "Cancel", on_press = ui.intent("rename", {project = st.rename})},
+				k.button{key = "rename_save", label = "Save", intent = "primary", on_press = ui.intent("rename_save")}},
 		}
 	end
 	return ui.column{key = "session_actions", gap = 4, table.unpack(kids)}
@@ -90,6 +97,7 @@ return ui.component{
 	render = function() return ui.column{key = "session_actions", hidden = true} end,
 	compact = function(p, st) return view(p, st) end,
 	intents = {
+		filters = function(st) st.filters = not st.filters end,
 		query = function(st, a) deck.actions.dispatch(deck.act("set_filter", {text = a.value or ""})) end,
 		clear = function() deck.actions.dispatch(deck.act("set_filter", {text = ""})) end,
 		view = function(st, a)

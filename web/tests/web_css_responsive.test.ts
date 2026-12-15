@@ -120,8 +120,9 @@ test("compact: visual viewport resize triggers the keyboard layout even with a t
 // Review W14 r1: on a phone the This browser button sits in the top-right corner, clear of the
 // terminal's bottom bars (Show keyboard, the composer's Send row, the key bar).
 test("compact: the This browser button is top-right, never over the phone terminal's bottom bars", () => {
-  const phone = css.slice(css.indexOf("@media (max-width: 760px)"));
-  const rule = /\.device-btn\s*\{([^}]*)\}/.exec(phone)?.[1] ?? "";
+  const rule = /\.device-btn\.phone\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(rule, /width:\s*var\(--tap\)/, rule);
+  assert.match(rule, /height:\s*var\(--tap\)/, rule);
   assert.match(rule, /(^|;|\s)top:\s*calc\(/, rule);
   assert.match(rule, /(^|;|\s)right:\s*calc\(/, rule);
   assert.match(rule, /bottom:\s*auto/, rule);

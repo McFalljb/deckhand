@@ -85,7 +85,7 @@ function Draft(props: { k: string; label: string; placeholder: string; disabled?
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !(e as any).isComposing) (e.preventDefault(), go());
         }}
       />
-      <button type="button" class="uit-btn primary uit-tap" aria-label={props.send} disabled={!text.trim() || props.disabled} onClick={go}>
+      <button type="button" class={"uit-btn uit-tap" + (text.trim() && !props.disabled ? " primary" : "")} aria-label={props.send} disabled={!text.trim() || props.disabled} onClick={go}>
         Send
       </button>
     </div>
@@ -247,7 +247,7 @@ export function PhoneInspector(props: {
       </>
     );
   } else if (details && core) {
-    body = core.expand ? <p class="uit-muted" role="status">Loading session details…</p> : <div class="uit-insp-core">{core.content}</div>;
+    body = core.expand ? <p class="uit-muted" role="status">Loading session details…</p> : <div class="uit-insp-core" data-view={view}>{core.content}</div>;
   } else if (view === "notes") {
     body = m.notes.map((n) => (
       <article key={n.id} class="uit-insp-note">
@@ -514,7 +514,7 @@ export function QuestionsSheet(props: {
 export function HandoffBanner(props: { by: string; mac: boolean; onTake: () => void }) {
   return (
     <div class="uit-handoff" role="status">
-      <span class="uit-grow">{props.by || "Your Mac is showing these sessions"}. Your drafts stay on this device.</span>
+      <span class="uit-grow">{props.by ? `Viewed in ${props.by}` : "Your Mac is showing these sessions"}. Your drafts stay on this device.</span>
       <button type="button" class="uit-btn primary uit-tap" onClick={props.onTake}>{props.mac ? "View here" : "Take Back"}</button>
     </div>
   );

@@ -300,6 +300,7 @@ bridge_filter_parity :: proc(t: ^testing.T) {
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
+		if p == PROFILE_COMPACT do w15_fire(t, &h, p, "press", "", bar, "filters")
 		for key in ([]string{"working", "waiting", "pinned"}) {
 			if key != "working" && p == PROFILE_DESKTOP do w15_fire(t, &h, p, "press", "", bar, "filters_more")
 			e := w15_fire(t, &h, p, "press", "", bar, fmt.tprintf("view:%s", key))

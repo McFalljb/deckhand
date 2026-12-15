@@ -138,6 +138,7 @@ UI_Host_Bridge :: struct {
 	synced_cp, synced_ledger, synced_editor, synced_syntax: u64,
 	files_at: time.Tick,
 	synced_window: u64, // ui_bridge_window_gen then
+	checking_harnesses: bool, // refresh on opening Setup or Settings, not every frame
 	search: UI_Bridge_Search,
 	result_json: string, // last bundled query only, owned by this window
 	result_seq: u64,
@@ -333,6 +334,14 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		b.result_json, b.pair_until = "", 0
 		ui_bridge_window_gen += 1
 	}
+	checking := b.cfg.platform == "macos" && (s.focus_widget == "setup" || s.focus_widget == "settings")
+	if checking {
+		before := core.settings_gen
+		if !b.checking_harnesses || len(core.harness_items) == 0 do core.harness_checklist_refresh(passive = true)
+		else do core.harness_checklist_tick(passive = true)
+		if before != core.settings_gen do ui_bridge_window_gen += 1 // the login shell answered without a command
+	}
+	b.checking_harnesses = checking
 	// nothing changed since (a frame with no command): no projection at all
 	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen
 	cp := cp
@@ -494,24 +503,53 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 		core.json_quote(&b, s.settings.harness_flags[h])
 	}
 	strings.write_byte(&b, '}')
-	if s.focus_widget == "setup" {
-		strings.write_string(&b, `,"setup":{"harnesses":[`)
-		for h, i in core.Harness {
-			if i > 0 do strings.write_byte(&b, ',')
-			_, found := core.harness_installed(h)
-			strings.write_string(&b, `{"id":`)
-			core.json_quote(&b, core.enum_wire_name(h))
-			strings.write_string(&b, `,"name":`)
-			core.json_quote(&b, h == .Pi ? "pi" : core.harness_title(h)) // (harness_title names a Claude-record tab's: never pi)
-			fmt.sbprintf(&b, `,"installed":%v}`, found)
+	if s.focus_widget == "setup" || s.focus_widget == "settings" {
+		field :: proc(b: ^strings.Builder, key, value: string) {
+			strings.write_string(b, key)
+			core.json_quote(b, value)
 		}
-		found, why := core.setup_detect()
-		strings.write_string(&b, `],"home_dir":`)
-		core.json_quote(&b, s.settings.home_dir)
-		strings.write_string(&b, `,"suggested":`)
-		core.json_quote(&b, found)
-		strings.write_string(&b, `,"why":`)
-		core.json_quote(&b, why)
+		strings.write_string(&b, `,"setup":{"agents":[`)
+		for it, i in core.harness_items {
+			if i > 0 do strings.write_byte(&b, ',')
+			r := core.HARNESS_MANIFEST[it.row]
+			field(&b, `{"id":`, r.id)
+			field(&b, `,"name":`, r.name)
+			field(&b, `,"harness":`, core.enum_wire_name(r.harness))
+			field(&b, `,"kind":`, core.enum_wire_name(r.kind))
+			field(&b, `,"state":`, core.enum_wire_name(it.state))
+			if it.version != "" do field(&b, `,"version":`, it.version)
+			detail := core.harness_item_text(it)
+			if r.detect == .Agy {
+				offer, text := core.agy_settings_row(it)
+				if offer != "" do field(&b, `,"offer":`, offer)
+				detail = text
+			}
+			field(&b, `,"detail":`, detail)
+			if s.focus_widget == "setup" {
+				field(&b, `,"why":`, r.why)
+				if it.note != "" && it.note != detail do field(&b, `,"note":`, it.note)
+				if r.kind == .Harness && it.where_ != "" && r.detect != .Agy do field(&b, `,"layout":`, core.INSTALL_LAYOUT_NAMES[it.layout])
+				if it.action != .None {
+					field(&b, `,"action":`, core.enum_wire_name(it.action))
+					if it.command != "" do field(&b, `,"command":`, it.command)
+					fmt.sbprintf(&b, `,"runnable":%v`, it.runnable)
+				}
+			}
+			strings.write_byte(&b, '}')
+		}
+		strings.write_byte(&b, ']')
+		if s.focus_widget == "setup" {
+			found, why := core.setup_detect()
+			field(&b, `,"home_dir":`, s.settings.home_dir)
+			field(&b, `,"suggested":`, found)
+			field(&b, `,"why":`, why)
+			if run := core.harness_run_now(); run.status != .None {
+				field(&b, `,"run":{"item":`, run.item)
+				field(&b, `,"status":`, core.enum_wire_name(run.status))
+				if run.exit.known do field(&b, `,"exit":`, core.exit_text(run.exit))
+				strings.write_byte(&b, '}')
+			}
+		}
 		strings.write_byte(&b, '}')
 	}
 	// Settings' folder controls are local. Only existing folders can be revealed;
@@ -1028,7 +1066,27 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		b.search = {root = strings.clone(root, a), query = strings.clone(string(text), a), creds = creds,
 		            hits = make([dynamic]core.Ui_Search_Match, a), marks = core.credential_mark_cache_init(a)}
 		app.redraw = true
+	case "setup_copy", "setup_refresh":
+		// A bundled local click only. The preview is a stale-click guard, never
+		// clipboard input or a command to execute. Harness_Install stays internal.
+		if b.cfg.platform != "macos" || state.focus_widget != "setup" do return "not the local setup sheet"
+		if core.harness_run_holds_sheet() do return "an install is running"
+		core.harness_checklist_refresh(passive = true)
+		ui_bridge_window_gen += 1
+		if id == "setup_refresh" do return ""
+		o, _ := args.(json.Object)
+		item, _ := o["item"].(json.String)
+		preview, _ := o["preview"].(json.String)
+		it := core.harness_item(string(item))
+		if it == nil || it.action == .None || it.command == "" || it.command != string(preview) {
+			toast_show("The checklist changed. Review the command again.", err = true)
+			return "the checklist changed"
+		}
+		if win_os.set_clipboard == nil do return "clipboard unavailable"
+		clipboard_set(it.command)
+		toast_show("Command copied")
 	case "setup_done":
+		if core.harness_run_holds_sheet() do return "an install is running"
 		// Set up Deckhand's Finish (deckhand.setup): the main folder, and the sheet closed when it
 		// is set (set_home_dir's UI-only setup: never a field a dispatch's JSON may carry)
 		o, _ := args.(json.Object)

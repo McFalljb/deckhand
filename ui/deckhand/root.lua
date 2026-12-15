@@ -79,13 +79,16 @@ local function canvas(p, compact)
 	return p.atlas and ui.use("deckhand.atlas", {key = "atlas", grow = 1}) or panes(p, compact)
 end
 
-local function approvals(p, key)
+-- A modal sheet must not trap the core's protected confirmation behind it.
+local function approvals(p, modal)
+	if modal ~= (p.settings or p.overlay == "setup") then return nil end
 	local kids = {}
 	for _, c in ipairs(p.confirmations) do
 		kids[#kids + 1] = ui.native{key = "approve:" .. c.id, kind = "approval", ref = "confirmation:" .. c.id, label = c.summary}
 	end
 	if #kids == 0 then return nil end
-	return ui.column{key = key, gap = 4, role = "alert", table.unpack(kids)}
+	local bar = ui.column{key = "approvals", gap = 4, role = "alert", table.unpack(kids)}
+	return modal and ui.dialog{key = "approval", title = "Approval needed", modal = true, bar} or bar
 end
 
 local function overlay(p, compact)
@@ -183,18 +186,17 @@ return ui.component{
 	render = function(p, st, ctx)
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
 			-- first in the desk: no node is before it to push, cover or hide it
-			(not p.settings) and approvals(p, "approvals") or nil,
+			approvals(p, false),
 			ui.row{key = "shell", grow = 1, bg = "bg", role = "main", rails(p)},
 			ui.slot("workspace.overlay", {key = "overlay"}),
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
 			overlay(p),
-			(p.settings and #p.confirmations > 0) and ui.dialog{key = "approval", title = "Approval needed", modal = true,
-				approvals(p, "approvals")} or nil)
+			approvals(p, true))
 	end,
 	compact = function(p, st, ctx)
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
-			approvals(p, "approvals"),
+			approvals(p, false),
 			ui.column{key = "shell", grow = 1, bg = "bg", role = "main",
 				ui.slot("workspace.navigator", {key = "navigator"}),
 				ui.use("deckhand.update_bar", {key = "update_bar"}),
@@ -206,6 +208,7 @@ return ui.component{
 			},
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,
 			p.idle and ui.use(p.idle, {key = "idle"}) or nil,
-			overlay(p, true))
+			overlay(p, true),
+			approvals(p, true))
 	end,
 }

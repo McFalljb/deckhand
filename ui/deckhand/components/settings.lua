@@ -476,14 +476,26 @@ local function control(p, st, r)
 	elseif id == "claude_mcp" then return integrations(p, harness, true)
 	elseif r.kind == "status" then
 		for _, h in ipairs(p.settings.harnesses or {}) do if h.id == harness then
-			local state = h.installed and ((h.version or "") ~= "" and h.version or "Installed") or "Not installed"
+			local item, extras
+			for _, a in ipairs(p.agents) do
+				if a.id == harness then item = a elseif a.harness == harness then extras = true end
+			end
+			local installed, version, update = h.installed, h.version, h.update_available
+			if item then
+				installed, version = item.state ~= "missing", item.version
+				update = item.state == "too_old" or (installed and item.offer ~= nil)
+			end
+			local state = installed and ((version or "") ~= "" and version or "Installed") or "Not installed"
+			if item and item.state == "unchecked" then state = "Not checked" end
 			return N(ui.row, {key = key, gap = 6, wrap = true, align = "center"},
-				ui.badge{key = "state", state, tone = h.installed and "done" or "waiting"},
+				ui.badge{key = "state", state, tone = installed and not update and (not item or item.state == "ok") and "done" or "waiting"},
 				h.signed_out and ui.badge{key = "auth", "Signed out", tone = "error"},
 				(h.plan or "") ~= "" and ui.badge{key = "plan", h.plan, tone = "secondary"},
-				h.update_available and ui.badge{key = "available", "Update available", tone = "waiting"},
-				h.id == "agy" and (not h.installed or h.update_available) and ui.button{key = "install", label = h.installed and "Update" or "Install",
-					disabled = p.web, on_press = deck.act("install_agy", {})})
+				update and ui.badge{key = "available", "Update available", tone = "waiting"},
+				extras and ui.button{key = "checks:" .. harness, label = "Checks", icon = st.checks == harness and "chevron_down" or "chevron_right",
+					on_press = ui.intent("checks", {id = harness})},
+				h.id == "agy" and item and item.offer and ui.button{key = "install", label = installed and "Update" or "Install",
+					on_press = deck.act("install_agy", {})})
 		end end
 	elseif id == "setup" then return ui.button{key = key, label = "Set up…", h = 29, bg = "sel", disabled = p.web, on_press = native("setup")}
 	elseif id == "shortcuts" and #p.menus > 0 then return ui.button{key = key, label = st.hide_keys and "Show shortcuts" or "Hide shortcuts", on_press = ui.intent("keys")}
@@ -620,6 +632,20 @@ local function cards(p, st, sid)
 		for _, r in ipairs(by[c]) do
 			if #kids > 0 then kids[#kids + 1] = ui.separator{key = "line:" .. r.id} end
 			kids[#kids + 1] = row(p, st, r, false)
+			if r.kind == "status" then
+				local harness = r.id:match("^(%w+)_status$")
+				for _, a in ipairs(p.agents) do if a.harness == harness then
+					if a.kind == "harness" then
+						if a.detail ~= "Not installed" and a.detail ~= a.version then
+							kids[#kids + 1] = ui.text{key = "detail:" .. a.id, a.detail, tone = a.detail:match("^Failed:") and "error" or "muted", wrap = true, pad = {0, 0, 10, 0}}
+						end
+					elseif st.checks == harness then
+						kids[#kids + 1] = ui.row{key = "check:" .. a.id, gap = 8, pad = {5, 8}, wrap = true,
+							ui.text{key = "name", a.name, weight = "medium", w = "grow", wrap = true},
+							ui.text{key = "detail", a.detail, tone = (a.state == "ok" or a.state == "built_in") and "done" or "muted", wrap = true}}
+					end
+				end end
+			end
 			if r.id == "subfolders" and st.folders then
 				for _, f in ipairs(p.folders) do if f.id ~= "main" and (f.id ~= "previous" or f.reveal) then
 					kids[#kids + 1] = ui.separator{key = "line:" .. f.id}
@@ -652,7 +678,9 @@ local function section(p, sid, st)
 			border = "line", radius = "radius.md", on_press = ui.intent("section", {id = page.id, direct = p.start ~= nil})}
 	end end
 	if sid == "harnesses" then
-		out[#out + 1] = ui.row{key = "harness-summary", ui.text{key = "title", "pi, Claude Code, Codex, Antigravity and Copilot", tone = "muted", wrap = true}}
+		out[#out + 1] = N(ui.row, {key = "harness-summary", gap = 8, wrap = true, align = "center"},
+			ui.text{key = "title", "pi, Claude Code, Codex, Antigravity and Copilot", tone = "muted", wrap = true, w = "grow"},
+			not p.web and ui.button{key = "checklist", label = "Setup checklist…", h = 29, bg = "pop", border = "line", on_press = deck.act("setup_sheet", {open = true})})
 	elseif sid == "updates" then out[#out + 1] = updates(p)
 	elseif sid == "mods" and not st.highlight then out[#out + 1] = mods(p)
 	elseif sid == "atlas" then
@@ -769,7 +797,7 @@ return ui.component{
 		end
 		local start = ({shortcuts = "keyboard", settings_tools = "tools", settings_crew = "crew", settings_instructions = "instructions"})[status.focus_widget]
 		return {start = start, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
-			session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
+			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},
 			web = remote, menus = w.menus or {}, flags = w.default_flags, result = w.last_result and w.last_result.command == "web_pair" and w.last_result or {}, now = w.now,
@@ -778,6 +806,7 @@ return ui.component{
 	render = function(p, st) return dialog(p, st, false) end,
 	compact = function(p, st) return dialog(p, st, true) end,
 	intents = {
+		checks = function(st, a) st.checks = st.checks ~= a.id and a.id or nil end,
 		keys = function(st) st.hide_keys = not st.hide_keys end,
 		folders = function(st, a)
 			st.folders = not st.folders

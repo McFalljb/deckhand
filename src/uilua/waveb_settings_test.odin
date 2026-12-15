@@ -36,6 +36,76 @@ waveb_fire :: proc(t: ^testing.T, h: ^Host, p: u8, key: string, event := "press"
 	testing.expectf(t, false, "%s: expected %v, got %v", key, want, h.effects[:])
 }
 
+// Both native layouts must reveal the actual checks without granting Lua a
+// harness runner. A stale local snapshot must give the web neither commands nor actions.
+@(test)
+setup_harness_checklist :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	for platform in ([]string{"macos", "web"}) do for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		h: Host
+		host_init(&h)
+		defer host_destroy(&h)
+		delete(h.platform)
+		h.platform = strings.clone(platform)
+		h.view_rev = 1
+		assert(host_set_view(&h, "status", `{"focus_widget":"setup"}`))
+		assert(host_set_view(&h, "window", `{"setup":{"suggested":"~/Notes","agents":[
+			{"id":"pi","name":"pi","kind":"harness","harness":"pi","state":"too_old","version":"1.3.0","layout":"nix","detail":"1.3.0, older than 1.5.0","action":"update","command":"nix profile upgrade pi","runnable":false},
+			{"id":"pi-integration","name":"Integration","kind":"built_in","harness":"pi","state":"not_loaded","detail":"Not loaded"},
+			{"id":"pi-subagents","name":"pi-subagents","kind":"third_party","harness":"pi","state":"needs_harness","detail":"Needs pi first"},
+			{"id":"claude","name":"Claude Code","kind":"harness","harness":"claude","state":"missing","detail":"Not installed","action":"install","command":"example installer","runnable":true},
+			{"id":"agy","name":"Antigravity tabs","kind":"harness","harness":"agy","state":"missing","detail":"Failed: invalid signature","offer":"Install agy…"}]}}`))
+		assert(host_set_view(&h, "settings", `{"items":[{"id":"pi_status","section":"agents","label":"pi","kind":"status"},{"id":"agy_status","section":"agents","label":"Antigravity","kind":"status"}],"harnesses":[{"id":"pi","installed":true},{"id":"agy","installed":false}]}`))
+		if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+		host_activate(&h, p)
+		tr := &h.profiles[p].tree
+		if platform == "macos" {
+			if !testing.expect(t, waveb_find(tr, "expand:pi") != 0, "Setup has a harness checklist") do return
+			testing.expect_value(t, waveb_find(tr, "copy:pi"), 0)
+			waveb_fire(t, &h, p, "refresh", "press", "", `"action":"setup_refresh"`, `"kind":"native"`)
+			waveb_fire(t, &h, p, "expand:pi")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "command:pi")].text), "nix profile upgrade pi")
+			testing.expect(t, waveb_find(tr, "item:pi-integration") != 0 && waveb_find(tr, "item:pi-subagents") != 0)
+			testing.expect_value(t, waveb_find(tr, "copy:pi-subagents"), 0)
+			waveb_fire(t, &h, p, "copy:pi", "press", "", `"kind":"native"`, `"action":"setup_copy"`, `"item":"pi"`, `"preview":"nix profile upgrade pi"`)
+			waveb_fire(t, &h, p, "expand:claude")
+			waveb_fire(t, &h, p, "copy:claude", "press", "", `"action":"setup_copy"`, `"item":"claude"`)
+			testing.expect_value(t, len(h.effects), 1)
+			waveb_fire(t, &h, p, "expand:claude")
+			testing.expect_value(t, waveb_find(tr, "copy:claude"), 0)
+			waveb_fire(t, &h, p, "expand:agy")
+			waveb_fire(t, &h, p, "item:agy/install", "press", "", `"action":"install_agy"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "attention", `{"confirmations":[{"id":7,"summary":"Install agy?"}]}`))
+			host_update(&h)
+			approval := waveb_find(tr, "approvals/approve:7")
+			testing.expect(t, tr.nodes[approval].native == .Approval && waveb_find(tr, "approval/approvals") != 0, "native approval above the setup modal")
+		} else do testing.expect_value(t, waveb_find(tr, "expand:pi"), 0)
+		h.view_rev += 1
+		assert(host_set_view(&h, "attention", `{}`))
+		assert(host_set_view(&h, "status", `{"focus_widget":"settings"}`))
+		host_update(&h)
+		waveb_fire(t, &h, p, "section:harnesses")
+		if platform == "macos" {
+			waveb_fire(t, &h, p, "checks:pi")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "check:pi-subagents/detail")].text), "Needs pi first")
+			testing.expect_value(t, uiir.str_get(tr, tr.nodes[waveb_find(tr, "detail:agy")].text), "Failed: invalid signature")
+			waveb_fire(t, &h, p, "control:agy_status/install", "press", "", `"action":"install_agy"`)
+			waveb_fire(t, &h, p, "harness-summary/checklist", "press", "", `"action":"setup_sheet"`, `"open":true`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"setup":{"agents":[{"id":"agy","harness":"agy","kind":"harness","state":"missing","detail":"Installing agy: checking"}]}}`))
+			host_update(&h)
+			testing.expect(t, waveb_find(tr, "control:agy_status/install") == 0, "never infer an offer from missing alone")
+		} else {
+			testing.expect_value(t, waveb_find(tr, "control:agy_status/install"), 0)
+			testing.expect_value(t, waveb_find(tr, "harness-summary/checklist"), 0)
+		}
+		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
 @(test)
 waveb_settings_controls :: proc(t: ^testing.T) {
 	pkg: Package

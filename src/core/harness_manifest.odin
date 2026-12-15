@@ -580,7 +580,7 @@ Harness_Facts :: struct {
 	agy_version: string, // the version it last reported to the extension ("" = unknown)
 }
 
-harness_facts_now :: proc() -> Harness_Facts {
+harness_facts_now :: proc(passive := false) -> Harness_Facts {
 	f: Harness_Facts
 	f.agent_dir = pi_agent_dir()
 	if r := fs_real(f.agent_dir); r != "" do f.agent_dir = r // binaries are compared by their real path
@@ -607,7 +607,8 @@ harness_facts_now :: proc() -> Harness_Facts {
 	f.integration[.Codex] = claude_cli_path() != "" // its hooks are the bundled CLI (codex.odin)
 	f.integration[.Copilot] = copilot_plugin_dir() != "" && claude_cli_path() != ""
 	if f.installed[.Codex] && f.version[.Codex] != "" && !claude_version_below(f.version[.Codex], CODEX_MIN_VERSION) {
-		codex_login_check() // once per recheck, on a worker: the next refresh shows its answer
+		// The window's passive checklist may read a cached answer, never launch Codex.
+		if !passive do codex_login_check()
 		f.codex_signed_out = codex_login_state() == .Signed_Out
 	}
 	project := settings_project_cwd() // the project on screen's .pi/settings.json too
@@ -769,14 +770,14 @@ harness_facts_probe: proc() -> Harness_Facts
 // an install or update ran: PATH may have changed); else they are kept and the binaries are looked
 // for again by stat (harness_facts_now), which finds a harness installed since. bump: the
 // Settings tab's rows are built again (not while they are being built).
-harness_checklist_refresh :: proc(full := false, bump := true) {
+harness_checklist_refresh :: proc(full := false, bump := true, passive := false) {
 	if full {
 		pi_recheck()
 		claude_recheck()
 		codex_recheck()
 		agy_recheck()
 	}
-	f := harness_facts_probe != nil ? harness_facts_probe() : harness_facts_now()
+	f := harness_facts_probe != nil ? harness_facts_probe() : harness_facts_now(passive)
 	items_asking = harness_facts_probe == nil && harness_lookup_asking()
 	// the cache is the core's, on the heap: never the caller's allocator (a request's, a test's),
 	// which a later refresh would free with another
@@ -814,8 +815,8 @@ harness_checklist_forget :: proc() {
 @(private = "file")
 items_asking: bool
 
-harness_checklist_tick :: proc() {
-	if items_asking && !harness_lookup_asking() do harness_checklist_refresh()
+harness_checklist_tick :: proc(passive := false) {
+	if items_asking && !harness_lookup_asking() do harness_checklist_refresh(passive = passive)
 }
 
 // The cached item for a manifest id (nil = none).

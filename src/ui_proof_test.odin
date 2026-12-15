@@ -1686,8 +1686,17 @@ w14_r1_first_run_setup :: proc(t: ^testing.T) {
 	field := proof_id(tree, "folder", proof_find(tree, "deckhand.setup"))
 	if !testing.expect(t, field != 0 && proof_find(tree, "overlay:setup") != 0, "Set up Deckhand's dialog and its folder field") do return
 	testing.expect(t, proof_find(tree, "harness:pi") != 0 && proof_find(tree, "harness:claude") != 0, "the agents found are listed")
-	for key in ([]string{"choose_main", "chats", "accounts", "layout"}) {
-		testing.expectf(t, proof_find(tree, key, proof_find(tree, "deckhand.setup")) != 0, "Setup: %s", key)
+	// The main folder comes first; Chats, Accounts and Layout are optional, behind More options.
+	testing.expect(t, proof_find(tree, "choose_main", proof_find(tree, "deckhand.setup")) != 0, "Setup: choose_main")
+	testing.expect(t, proof_find(tree, "steps", proof_find(tree, "deckhand.setup")) == 0, "Setup: optional steps start folded")
+	if testing.expect(t, proof_click(&b, proof_id(tree, "options", proof_find(tree, "deckhand.setup"))), "Setup: More options") {
+		tree = proof_focus(t, &b, &s, "setup")
+		for key in ([]string{"chats", "accounts", "layout"}) {
+			testing.expectf(t, proof_find(tree, key, proof_find(tree, "steps")) != 0, "Setup: %s", key)
+		}
+		testing.expect(t, proof_click(&b, proof_id(tree, "options", proof_find(tree, "deckhand.setup"))), "Setup: Hide options")
+		tree = proof_focus(t, &b, &s, "setup")
+		field = proof_id(tree, "folder", proof_find(tree, "deckhand.setup"))
 	}
 	// each by its own name (pi is pi, never Claude Code)
 	wj := ui_bridge_window_json(state)

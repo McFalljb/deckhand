@@ -180,9 +180,10 @@ window. It shows:
   Code's own folders (`~/.pi/agent`, `~/.claude` and above), your home folder and git checkouts
   are never offered. A `PI_KIT_NOTES_DIR` set in your environment or login profile that names a
   folder is offered first. With nothing found it offers `~/Deckhand`. Type any other path
-  (`~/…` or `/…`) or click **Choose…** for the Mac folder picker. **Pick…** lists other
-  eligible suggestions when available.
-- **Chats**: choose a separate folder or leave it blank for `chats/` inside the main folder.
+  (`~/…` or `/…`) or click **Choose…** for the Mac folder picker (Choose the main folder…).
+  **Pick…** lists other eligible suggestions when available.
+- **Chats**: choose a separate folder (**Choose…**: Choose the chats folder…) or leave it blank
+  for `chats/` inside the main folder.
 - **Accounts**: add a Claude Code, Codex or Antigravity folder, rename an account, choose a
   default or remove it from Deckhand. These account changes apply immediately, even if you
   later skip the folder choices. Adding a folder does not sign in.

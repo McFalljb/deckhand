@@ -1655,20 +1655,59 @@ uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
 }
 
 @(private = "file")
+uit_field_metrics :: proc(t: ^uiir.Tree, n: ^uiir.Node) -> (Font_Kind, f32) {
+	if .Wrap in n.flags && uit_trusted(t, n) && uiir.str_get(t, n.key) == "tool-source" do return .Mono, f32(pu(23))
+	return .UI, text_line_height(.UI)
+}
+
+// Byte spans for both drawing and hit testing. Unlike a label, an editable line must keep its
+// indentation, spaces at soft breaks and the empty row after a final newline.
+@(private = "file")
+uit_field_rows :: proc(text: string, room: f32, kind: Font_Kind) -> [][2]int {
+	if room <= 0 do return make([][2]int, 1, context.temp_allocator)
+	rows := make([dynamic][2]int, context.temp_allocator)
+	lo := 0
+	for len(rows) < UIT_MAX_LINES {
+		win := uit_fit_window(text[lo:], room)
+		if nl := strings.index_byte(win, '\n'); nl >= 0 do win = win[:nl]
+		uit_fit_bytes += len(win)
+		cut := text_fit(win, room, kind)
+		if cut < len(win) {
+			if space := strings.last_index_byte(win[:cut], ' '); space >= 0 do cut = space + 1
+			if cut == 0 do _, cut = utf8.decode_rune_in_string(win)
+		}
+		hi := lo + cut
+		append(&rows, [2]int{lo, hi})
+		if hi == len(text) do break
+		lo = hi
+		if text[lo] == '\n' do lo += 1
+	}
+	return rows[:]
+}
+
+@(private = "file")
 uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable, hit: bool) {
 	t, s := w.t, w.s
 	n := &t.nodes[i]
 	id := n.id
 	pal := w.pal
 	multi := .Wrap in n.flags
+	kind, lh := uit_field_metrics(t, n)
+	source := kind == .Mono
 	focused := s.focused == id
 	d := uit_decl(w, n, .Row)
-	if n.layout.h.kind == .Fit do d.layout.sizing.height = multi ? clay.SizingFit({min = px(UIT_ROW_H)}) : clay.SizingFixed(px(UIT_ROW_H))
+	if n.layout.h.kind == .Fit do d.layout.sizing.height = multi ? clay.SizingFit({min = px(max(UIT_ROW_H, n.layout.h.min))}) : clay.SizingFixed(px(UIT_ROW_H))
 	if d.layout.padding == {} do d.layout.padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}
 	d.layout.childAlignment = {y = multi ? .Top : .Center}
 	if d.backgroundColor == {} do d.backgroundColor = cc(pal.rail)
-	if focused || d.border.width == {} do d.border = {color = cc(focused ? pal.accent : pal.line), width = clay.BorderOutside(pu(focused ? 2 : 1))}
-	if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
+	if source {
+		d.layout.padding.left, d.layout.padding.right = 0, pu(16)
+		d.layout.childGap = pu(8)
+		if focused do d.border = {color = cc(with_alpha(pal.accent, 0.33)), width = clay.BorderOutside(pu(1))}
+	} else {
+		if focused || d.border.width == {} do d.border = {color = cc(focused ? pal.accent : pal.line), width = clay.BorderOutside(pu(focused ? 2 : 1))}
+		if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD))
+	}
 	text := uiir.str_get(t, n.text)
 	cursor := len(text)
 	marked := ""
@@ -1687,10 +1726,37 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 		d.layout.childGap = pu(7)
 		room -= px(ICON_SIZE_SM + 7)
 	}
-	// single line: scrolled so the caret shows
-	scroll_x := f32(0)
-	if !multi && focused {
-		cx := text_w(text[:uit_snap(text, cursor)])
+	if source do room -= px(44) + f32(d.layout.childGap)
+	cx, cy, scroll_x := f32(0), f32(0), f32(0)
+	cursor = uit_snap(text, cursor)
+	shown, gutter := text, ""
+	body_h := clay.SizingFit()
+	if multi {
+		rows := uit_field_rows(text, room, kind)
+		body_h = clay.SizingFixed(f32(len(rows)) * lh)
+		body := strings.builder_make(context.temp_allocator)
+		numbers := strings.builder_make(context.temp_allocator)
+		line := 0
+		for span, j in rows {
+			if j > 0 {
+				strings.write_byte(&body, '\n')
+				if source do strings.write_byte(&numbers, '\n')
+			}
+			if source && (span.x == 0 || text[span.x - 1] == '\n') {
+				line += 1
+				strings.write_int(&numbers, line)
+			}
+			row := text[span.x:span.y]
+			if j == UIT_MAX_LINES - 1 && span.y < len(text) do row = clip(strings.concatenate({row, "…"}, context.temp_allocator), room, u16(kind))
+			strings.write_string(&body, row)
+			if focused && span.x <= cursor && cursor <= span.y {
+				cx = text_w(text[span.x:cursor], u16(kind))
+				cy = (f32(j) + 0.5) * lh
+			}
+		}
+		shown, gutter = strings.to_string(body), strings.to_string(numbers)
+	} else if focused {
+		cx = text_w(text[:cursor])
 		scroll_x = max(0, cx - (room - px(CARET_W + 4)))
 	}
 	d.clip = {horizontal = true, vertical = true, childOffset = {-scroll_x, 0}}
@@ -1699,17 +1765,29 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 	it.text = text_elem
 	if clay.UI(elem)(d) {
 		if ic != .None do icon(ic, pal.muted, ICON_SIZE_SM)
-		if clay.UI(text_elem)({layout = {sizing = {multi ? clay.SizingGrow() : clay.SizingFit(), clay.SizingFit()}}}) {
-			if text == "" {
+		if source {
+			if clay.UI(uit_elem(s, i, .Label))({layout = {sizing = {clay.SizingFixed(px(44)), body_h}, padding = {right = pu(8)}, childAlignment = {x = .Right}}}) {
+				cfg := txt_wrap(pal.muted, FONT_MONO, align = .Right)
+				cfg.lineHeight = u16(lh)
+				uit_text(gutter, cfg)
+			}
+		}
+		if clay.UI(text_elem)({layout = {sizing = {multi ? clay.SizingGrow() : clay.SizingFit(), body_h}}}) {
+			if multi {
+				cfg := txt_wrap(ctx.fg, u16(kind))
+				cfg.lineHeight = u16(lh)
+				if text == "" {
+					cfg.textColor = cc(pal.muted)
+					shown = clip(uiir.str_get(t, n.sem.desc), room, u16(kind))
+				}
+				uit_text(shown, cfg)
+			} else if text == "" {
 				if ph := uiir.str_get(t, n.sem.desc); ph != "" do uit_text(clip(ph, room), txt_single(pal.muted))
-			} else if multi {
-				uit_text(ui_tree_text_lines(text, room, wrap = true), txt_wrap(ctx.fg, WEIGHT_REGULAR, .Newlines))
 			} else {
 				clay.TextDynamic(text, txt_single(ctx.fg))
 			}
-			if focused && !multi {
-				cx := text_w(text[:uit_snap(text, cursor)])
-				if clay.UI(uit_elem(s, i, .Caret))({layout = {sizing = {clay.SizingFixed(px(CARET_W)), clay.SizingFixed(px(16))}}, backgroundColor = cc(pal.accent), floating = {attachTo = .Parent, attachment = {.LeftCenter, .LeftCenter}, offset = {cx, 0}, zIndex = i16(ctx.layer), clipTo = .AttachedParent}}) {}
+			if focused {
+				if clay.UI(uit_elem(s, i, .Caret))({layout = {sizing = {clay.SizingFixed(px(CARET_W)), clay.SizingFixed(px(16))}}, backgroundColor = cc(pal.accent), floating = {attachTo = .Parent, attachment = {.LeftCenter, multi ? .LeftTop : .LeftCenter}, offset = {cx, cy}, zIndex = i16(ctx.layer), clipTo = .AttachedParent}}) {}
 			}
 		}
 	}
@@ -2196,11 +2274,24 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		uit_set_focus(s, it.focus && it.role == .Node && n.kind == .Field ? id : 0)
 		if it.role == .Node && n.kind == .Field {
 			if f, ok := &s.fields[id]; ok {
-				if b, found := uit_box(it.text); found && !f.field.multiline {
+				if b, found := uit_box(it.text); found {
 					txt := tf_text(&f.field)
-					kind_, bold := font_id_split(WEIGHT_REGULAR)
-					off := text_fit(txt, x - b.x, kind_, bold)
-					f.field.cursor = uit_snap(txt, off)
+					kind_, lh := uit_field_metrics(t, n)
+					span := [2]int{0, len(txt)}
+					if f.field.multiline {
+						rows := uit_field_rows(txt, b.z, kind_)
+						row := max(0, int((y - b.y) / lh))
+						if row < len(rows) do span = rows[row]
+						else do span.x = span.y
+					}
+					line := txt[span.x:span.y]
+					off := text_fit(line, x - b.x, kind_)
+					if f.field.multiline && off < len(line) {
+						_, size := utf8.decode_rune_in_string(line[off:])
+						mid := (text_width(line[:off], kind_) + text_width(line[:off + size], kind_)) / 2
+						if x - b.x >= mid do off += size
+					}
+					f.field.cursor = uit_snap(txt, span.x + off)
 					f.field.anchor = f.field.cursor
 				} else do tf_end(&f.field, false)
 			}

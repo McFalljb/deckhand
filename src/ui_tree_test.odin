@@ -467,6 +467,40 @@ strip_ws :: proc(s: string) -> string {
 
 // ---- drafts, carets, pruning ----
 
+// A click after an indented UTF-8 prefix puts both the visible caret and the next edit there,
+// counting the blank line above it. The gutter includes the final empty line.
+@(test)
+ui_tree_source_field_click :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}}}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Field, flags = {.Wrap}, layout = {w = {kind = .Grow}, h = {min = 230}, pad = {17, 8, 17, 8}}}, {key = "tool-source", text = "α\n\n  語x\n"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	cmds, _, _ := uitt_frames(&s, &tree)
+	id := uitt_id(&tree, "tool-source")
+	field, _ := uitt_box(&s, id)
+	body, _ := uitt_box(&s, id, .Text)
+	testing.expect(t, field.w >= px(230), "the source keeps its minimum height")
+	testing.expect(t, strings.contains(uitt_texts(cmds), "1\n2\n3\n4\n"), "one number per source line")
+	x, y := body.x + text_w("  語", FONT_MONO), body.y + 2.5 * f32(pu(23))
+	ui_tree_pointer(&s, .Down, x + 1, y)
+	ui_tree_pointer(&s, .Up, x + 1, y)
+	uitt_frame(&s, &tree)
+	caret, found := uitt_box(&s, id, .Caret)
+	testing.expect(t, found && abs(caret.x - x) < 1 && abs(caret.y + caret.w / 2 - y) < 1, "caret at the clicked position")
+	ui_tree_text_input(&s, "!")
+	text, _, _ := ui_tree_field(&s, id)
+	testing.expect_value(t, text, "α\n\n  語!x\n")
+	uitt_check(t, &s, "source field click")
+}
+
 @(private = "file")
 uitt_field_tree :: proc(t: ^testing.T, gen: u64, field_text: string, with_field := true, label := "a") -> uiir.Tree {
 	b := uitt_builder(gen)

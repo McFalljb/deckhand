@@ -795,7 +795,7 @@ return ui.component{
 		for _, x in ipairs((v.tabs or {}).items or {}) do
 			if x.id == status.active_tab and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
 		end
-		local start = ({shortcuts = "keyboard", settings_tools = "tools", settings_crew = "crew", settings_instructions = "instructions"})[status.focus_widget]
+		local start = ({shortcuts = "keyboard", settings_tools = "tools", settings_crew = "crew", settings_mods = "mods", settings_instructions = "instructions"})[status.focus_widget]
 		return {start = start, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},

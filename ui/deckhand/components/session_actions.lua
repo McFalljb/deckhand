@@ -12,7 +12,7 @@ local SORT_LABEL = {recent = "Recent", name = "Name", created = "Created", atten
 local ROW_OPS = {
 	pin = function(a) return deck.act("set_pinned", {pi_session_id = a.sid, pinned = a.on}) end,
 	hide = function(a) return deck.act("set_hidden", {pi_session_id = a.sid, hidden = a.on}) end,
-	unread = function(a) return deck.act("set_unread", {tab_id = a.tab, unread = true}) end,
+	unread = function(a) return deck.act("set_unread", {tab_id = a.tab, pi_session_id = a.sid, unread = not a.seen}) end,
 	close = function(a) return deck.act("close_session", {session = a.session}) end,
 }
 
@@ -47,8 +47,9 @@ local function view(p, st)
 				on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
 			ui.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "",
 				on_press = ui.intent("row_do", {op = "hide", sid = sid, on = not s.hidden})},
-			ui.menu_item{key = "unread", label = "Mark as unread", disabled = (s.active_tab or 0) == 0,
-				on_press = ui.intent("row_do", {op = "unread", tab = s.active_tab or 0})},
+			ui.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", disabled = (s.active_tab or 0) == 0,
+				on_press = ui.intent("row_do", {op = "unread", seen = s.unseen, sid = s.unseen and sid ~= "" and sid or nil,
+					tab = (not s.unseen or sid == "") and s.active_tab or nil})},
 			ui.menu_item{key = "rename_project", label = "Rename project…", disabled = p.project == nil,
 				on_press = p.project and ui.intent("rename", {project = p.project.id, name = p.project.name}) or nil},
 			ui.menu_item{key = "close", label = "Close session", on_press = ui.intent("row_do", {op = "close", session = s.id})},

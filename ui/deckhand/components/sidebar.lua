@@ -188,7 +188,7 @@ local ROW_OPS = {
 	restart = function(a) return deck.act("restart_session", {session = a.session}) end,
 	pin = function(a) return deck.act("set_pinned", {pi_session_id = a.sid, pinned = a.on}) end,
 	hide = function(a) return deck.act("set_hidden", {pi_session_id = a.sid, hidden = a.on}) end,
-	unread = function(a) return deck.act("set_unread", {tab_id = a.tab, unread = true}) end,
+	unread = function(a) return deck.act("set_unread", {tab_id = a.tab, pi_session_id = a.sid, unread = not a.seen}) end,
 	close = function(a) return deck.act("close_session", {session = a.session}) end,
 }
 
@@ -262,8 +262,9 @@ local function row_menu(p, st)
 			on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
 		ui.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "",
 			on_press = ui.intent("row_do", {op = "hide", sid = sid, on = not s.hidden})},
-		ui.menu_item{key = "unread", label = "Mark as unread", disabled = (s.active_tab or 0) == 0,
-			on_press = ui.intent("row_do", {op = "unread", tab = s.active_tab or 0})},
+		ui.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", disabled = (s.active_tab or 0) == 0,
+			on_press = ui.intent("row_do", {op = "unread", seen = s.unseen, sid = s.unseen and sid ~= "" and sid or nil,
+				tab = (not s.unseen or sid == "") and s.active_tab or nil})},
 		ui.menu_item{key = "restart", label = "Restart session", on_press = ui.intent("row_do", {op = "restart", session = s.id})},
 		ui.menu_item{key = "new", label = "New session in project", disabled = not (g and g.project),
 			on_press = g and g.project and ui.intent("new", {project = g.project}) or nil},

@@ -309,6 +309,14 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	w15_set(&h, "sessions", fmt.tprintf(hidden, true))
 	for p in ([]u8{D, C}) do testing.expectf(t, w15_has(&h, p, "deckhand.sidebar", "session:4"), "%s: Hidden on shows it", uiir.PROFILE_NAMES[p])
 	testing.expect(t, h.profiles[C].tree.nodes[w15_path(&h.profiles[C].tree, "deckhand.sidebar")].kind == .Tabs, "compact: still a tab strip")
+	// A background tab can be the unread one. Clear the whole session, not only its active tab.
+	w15_set(&h, "sessions", `{"current":5,"open":[{"id":5,"project":1,"title":"B","pi_session_id":"pi-5","active_tab":10,"unseen":true}]}`)
+	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:5")
+	w15_fire(t, &h, C, "press", "", "deckhand.session_actions", "view_bar", "more")
+	for p, i in ([]u8{D, C}) {
+		read := w15_fire(t, &h, p, "press", "", bars[i][0], "row_menu", "unread")
+		testing.expectf(t, w15_effect(read, `"action":"set_unread","args":{"pi_session_id":"pi-5","unread":false}`), "Mark as read: %v", read)
+	}
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
 

@@ -436,15 +436,15 @@ ACTIONS := [?]Action {
 	{id = "atlas_tab_skills_rules", label = "Atlas: Instructions & Skills", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {atlas_open_section("tools")}},
+	}, ui = proc() {ui_do(core.Set_Focus{"settings_crew"})}},
 	{id = "atlas_tab_mods", label = "Atlas: Mods", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {atlas_open_section("mods")}},
+	}, ui = proc() {ui_do(core.Set_Focus{"settings_mods"})}},
 	{id = "atlas_tab_jobs", label = "Atlas: Jobs", make = proc() -> (core.Command, bool) {
 		if !core.atlas_offered() do return nil, false
 		return nil, true
-	}, ui = proc() {atlas_open_section("jobs")}},
+	}, ui = proc() {ui_do(core.Set_Left_Tab{tab = .All_Jobs, keep_layout = true})}},
 	// Atlas's jobs (jobs.odin, ui_jobs.odin)
 	{id = "show_jobs", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Jobs}, true

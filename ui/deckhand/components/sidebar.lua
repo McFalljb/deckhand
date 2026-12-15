@@ -387,7 +387,7 @@ return ui.component{
 		return ui.column{key = "sidebar", grow = 1, role = "navigation",
 			open and ui.row{key = "search", pad = {0, 12, 8, 12},
 				ui.field{key = "filter", icon = "search", w = "grow", h = 33, value = st.query, placeholder = "Find open sessions",
-					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query")}} or false,
+					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query"), on_toggle = ui.intent("clear_filter")}} or false,
 			view_bar(p, st),
 			sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),
 			st.peek and ui.dialog{key = "peek_dialog", title = st.peek.title, modal = true, w = 680, on_toggle = ui.intent("peek"),
@@ -431,6 +431,7 @@ return ui.component{
 		group = function(st) st.grouped, st.sorting = not st.grouped, false end,
 		density = function(st) st.dense, st.sorting = not st.dense, false end,
 		query = function(st, a) st.query = a.value or "" end,
+		clear_filter = function(st) st.query = "" end,
 		-- a session's actions: open (again: closed); one of them runs and closes them
 		view = function(st, a)
 			st.working, st.needs = a.id == "working", a.id == "attention"

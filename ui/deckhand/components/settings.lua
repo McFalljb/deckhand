@@ -605,7 +605,7 @@ local function config_files(p, query)
 				ui.icon{key = "icon", name = browse and "folder" or "file_doc", fg = "hi"},
 				N(ui.column, {key = "head", gap = 4, w = "grow"},
 					ui.text{key = "name", file.label, weight = "semibold", wrap = true},
-					ui.text{key = "path", file.path, tone = "muted", wrap = true},
+					ui.text{key = "path", file.display_path or file.path, tone = "muted", wrap = true},
 					(file.detail or "") ~= "" and ui.text{key = "detail", file.detail, tone = "secondary", wrap = true}),
 				ui.button{key = "config-" .. file.op, label = browse and "Browse ›" or create and "Create" or "Open →", h = 29, bg = create and "sel" or "pop", border = "line",
 					disabled = not browse and data.needs_session, on_press = native("settings_files", {op = file.op, path = file.path, session = data.session, query = query})}}

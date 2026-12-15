@@ -133,15 +133,17 @@ local function file_ops(p, st)
 	end
 	local name = st.name:gsub("^/+", "")
 	local target = (p.root:gsub("/+$", "")) .. "/" .. name
-	local ok = name ~= "" and not name:find("%.%.") and target ~= source
+	local taken = target ~= source and p.paths[target]
+	local ok = not taken and name ~= "" and not name:find("%.%.") and target ~= source
 	local act
 	if ok and st.op == "file" then
 		act = p.live and {kind = "native", action = "create_and_open", args = {path = target}} or deck.act("create_file", {path = target})
 	elseif ok and st.op == "folder" then act = deck.act("create_dir", {path = target})
 	elseif ok and st.op == "rename" then act = deck.act("rename_path", {from = st.from, to = target}) end
 	local submit = act and ui.intent("submit_name", {act = act, seq = p.seq}) or nil
-	local reply = act and st.submitted == target and st.submit_seq < p.seq and p.operation == act.action
+	local reply = st.submitted == target and st.submit_seq < p.seq and p.operation == st.operation
 	if reply and not p.file_error then return bar end
+	local problem = taken and "Name already exists" or (reply and p.file_error)
 	return ui.column{key = "file_ops_box", gap = 4,
 		bar,
 		source and ui.row{key = "selection", gap = 3, wrap = true,
@@ -156,7 +158,7 @@ local function file_ops(p, st)
 				on_submit = submit,
 				placeholder = st.op == "rename" and "New path in project" or (st.op == "folder" and "Folder · src/lib" or "File · src/main.odin")},
 			ui.button{key = "file_go", h = 27, pad = {0, 8}, label = st.op == "rename" and "Rename" or "Create", bg = "sel", fg = "hi", disabled = not ok, on_press = submit},
-			reply and p.file_error and ui.text{key = "error", p.file_error, role = "alert", tone = "error", wrap = true} or false,
+			problem and ui.text{key = "error", problem, role = "alert", tone = "error", wrap = true} or false,
 			ui.button{key = "file_cancel", h = 27, pad = {0, 8}, label = "Cancel", tone = "secondary", on_press = ui.intent("op", {op = ""})},
 		},
 	}
@@ -404,7 +406,7 @@ return ui.component{
 			st.op, st.from, st.name, st.directory = "rename", a.path, a.rel, a.dir == true
 		end,
 		submit_name = function(st, a)
-			st.submitted, st.submit_seq = a.act.args.path or a.act.args.to, a.seq
+			st.submitted, st.submit_seq, st.operation = a.act.args.path or a.act.args.to, a.seq, a.act.action
 			deck.actions.dispatch(a.act)
 		end,
 		name = function(st, a) st.name, st.submitted = a.value or "", nil end,

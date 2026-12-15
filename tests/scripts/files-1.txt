@@ -104,6 +104,8 @@ assert_focused file_form/file_name
 type src/app.c
 wait 300
 key enter
+wait 150
+shot files/duplicate-name
 eventually
 assert_drawn already exists
 assert_file $homedir/proj/src/app.c int app;

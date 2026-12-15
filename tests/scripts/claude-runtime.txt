@@ -116,8 +116,8 @@ assert_drawn settings.json
 assert_drawn CLAUDE.md
 assert_not_drawn .credentials.json
 assert_not_drawn .claude.json
-assert_not_drawn projects/
 shot claude-runtime/settings
+assert_not_drawn projects/
 key escape
 wait 200
 clicknode nav/header/search

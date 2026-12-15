@@ -89,6 +89,8 @@ assert_not_screen SHELL MODE
 assert_not_screen MENTION POPUP
 # 7. Disallowed Copilot flags are refused
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type new copilot tab with flags
 eventually
 assert_palette 0 action:new_copilot_tab_flags

@@ -1159,7 +1159,8 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			if !menu do anchor, _ = uit_box(uit_elem(s, n.parent)) // a legacy menu in a trigger row
 			width := px(max(180, n.layout.w.v))
 			if anchor.x > w.win.z / 2 do anchor.x += anchor.z - width
-			p := place_popover(anchor, width, h, w.win.z, w.win.w)
+			// Keep every action reachable when the complete menu fits beside its trigger.
+			p := place_popover(anchor, width, h, w.win.z, w.win.w, max_h = w.win.w)
 			d.layout.sizing = {clay.SizingFixed(p.w), clay.SizingFixed(p.h)}
 			d.cornerRadius = clay.CornerRadiusAll(px(9))
 			d.backgroundColor = cc(uit_over(pal.pop, with_alpha(pal.accent, 0.025)))

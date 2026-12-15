@@ -332,7 +332,9 @@ end
 
 return ui.component{
 	id = "deckhand.picker",
-	state = {schema = 1, defaults = defaults},
+	state = {schema = 1, defaults = defaults,
+		retain = {"scope", "filter", "project", "project_page", "session_filter", "session_page", "creating", "consumed",
+			"harness", "account", "preset", "flags_open", "flags"}},
 	select = function(v)
 		local status = v.status or {}
 		local reply = (v.window or {}).last_result or {}

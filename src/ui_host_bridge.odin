@@ -869,6 +869,9 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result 
 		if h, ok := core.harness_of(cmd); ok do client_internal(core.Set_Last_Harness{harness = h})
 	}
 	ui_bridge_result(b, id, res)
+	if b == ui_bridge_live && b.cfg.run == nil && !res.ok && !res.pending && res.error != "" && res.error != "needs_confirmation" {
+		toast_show(res.error, err = true)
+	}
 	return res
 }
 
@@ -1291,7 +1294,7 @@ ui_bridge_settings_files :: proc(b: ^UI_Host_Bridge, o: json.Object) -> core.Res
 		else do for h in core.settings_search(query, rows[:], deep = true) do if h.kind == .File do append(&files, h.row)
 	case: return core.fail("Unknown configuration file request.")
 	}
-	Item :: struct {group, label, detail, path, op: string}
+	Item :: struct {group, label, detail, path, display_path, op: string}
 	PAGE :: 40
 	data: struct {
 		session: u64,
@@ -1308,7 +1311,7 @@ ui_bridge_settings_files :: proc(b: ^UI_Host_Bridge, o: json.Object) -> core.Res
 	data.more = start + PAGE < len(files)
 	for r in files[start:min(start + PAGE, len(files))] {
 		verb := r.kind == .Folder ? "folder" : r.exists ? "open" : "create"
-		append(&data.items, Item{core.settings_group_label(r.group, cwd), r.label, r.detail, r.path, verb})
+		append(&data.items, Item{core.settings_group_label(r.group, cwd), r.label, r.detail, r.path, core.path_tilde(r.path), verb})
 	}
 	text, err := json.marshal(data, allocator = context.temp_allocator)
 	if err != nil do return core.fail("Could not list configuration files.")

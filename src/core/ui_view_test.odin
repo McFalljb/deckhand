@@ -1331,6 +1331,39 @@ ui_navigation_focus :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(ws, `"harnesses":{"pi":false,"claude":false,"codex":true}`))
 }
 
+// The Dry Dock yard resumes a dock's indexed sessions from the shared library snapshot,
+// so the yard (not only the finder or palette) starts and reads it; other pages do not.
+@(test)
+ui_library_dock_yard :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	base := tk_dir(t, "yard")
+	tk_env(t, "HOME", base)
+	tk_env(t, "DECKHAND_DATA_DIR", base)
+	s := uvt_state()
+	s.focus_widget = ""
+	cp := uvt_cp()
+	for web in ([]bool{false, true}) {
+		cache: Ui_Library
+		scope := Ui_View_Scope{web = web, library = &cache}
+		s.layout.left_tab = .Jobs
+		ui_library_request(&cache, &s, &cp, web)
+		testing.expect(t, cache.worker == nil, "no scan away from the yard")
+		idle, _ := ui_view_json(&s, "library", scope)
+		testing.expect_value(t, idle, "{}")
+		s.layout.left_tab = .Docks
+		ui_library_request(&cache, &s, &cp, web)
+		testing.expect(t, cache.worker != nil, "the yard starts a scan")
+		loading, _ := ui_view_json(&s, "library", scope)
+		testing.expect_value(t, loading, `{"loading":true}`)
+		testing.expect(t, ui_library_poll(&cache, wait = true))
+		ready, _ := ui_view_json(&s, "library", scope)
+		testing.expect(t, strings.contains(ready, `"history"`), ready)
+		hub, _ := ui_view_json(&s, "library", {web = web, library = &cache, hub = true})
+		testing.expect_value(t, hub, "{}")
+		ui_library_free(&cache)
+	}
+}
+
 // A launch catalog is immutable between scans. Private paths never enter a
 // browser or hub selector, and an old scan cannot cross account scopes.
 @(test)

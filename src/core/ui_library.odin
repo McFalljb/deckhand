@@ -62,9 +62,21 @@ ui_library_free :: proc(cache: ^Ui_Library) {
 	cache^ = {}
 }
 
-ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane, web: bool) {
+// Who reads the snapshot: the finder and palette (not their file, new-session and folder
+// pages), and the Dry Dock yard, which resumes each dock's indexed sessions.
+ui_library_wanted :: proc(s: ^State) -> bool {
 	focus := ui_focus_widget(s.focus_widget)
-	if focus != "picker" && focus != "palette" || s.focus_widget == "palette:open_file" || s.focus_widget == "picker:new" || s.focus_widget == "picker:new_chat" || s.focus_widget == "picker:open_folder" do return
+	if focus == "picker" || focus == "palette" {
+		switch s.focus_widget {
+		case "palette:open_file", "picker:new", "picker:new_chat", "picker:open_folder": return false
+		}
+		return true
+	}
+	return s.layout.left_tab == .Docks
+}
+
+ui_library_request :: proc(cache: ^Ui_Library, s: ^State, cp: ^Ui_Control_Plane, web: bool) {
+	if !ui_library_wanted(s) do return
 	main := !web && s.focus_widget == "picker:add_project" ? s.settings.home_dir : ""
 	sc := Memory_Scope{allow_pi = true, all_accounts = !web}
 	for h in cp.harnesses {

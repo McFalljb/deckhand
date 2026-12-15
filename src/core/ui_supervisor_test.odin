@@ -1098,3 +1098,47 @@ viewport_batch :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(a) && os.exists(b), "both items restored")
 	testing.expect(t, batch("explorer_undo", `{"serial":1}`) != "", "no replay")
 }
+
+@(test)
+viewport_changes :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	root := tk_dir(t, "changes-view")
+	tk_shell_session(root)
+	assert(tk_write(fmt.tprintf("%s/new.txt", root), strings.concatenate({"new line\n", strings.repeat("a", 20000, context.temp_allocator)}, context.temp_allocator)))
+	state.open_sessions[0].tabs[0].kind = Changes_Tab{root = root}
+	_, git_ok := git_run(root, "init", "-q")
+	assert(git_ok)
+	r := changes_repo(root)
+	if !testing.expect(t, r != nil) do return
+	append(&r.files, Change_File{path = strings.clone("new.txt"), status = '?', unstaged = true},
+	       Change_File{path = strings.clone("private.pem"), status = '?', credential = true},
+	       Change_File{path = strings.clone("image"), status = '?', binary = true})
+	viewport_test_device("A")
+	viewer.explorer_hash = ui_view_hash(root)
+	press :: proc(action, path: string) -> string {
+		v, _ := jg.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"%s","args":{{"tab_id":11,"scope":"uncommitted","status":"untracked","path":"%s"}}}}}}`, action, path), .JSON, true, context.temp_allocator)
+		return ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false)
+	}
+	testing.expect(t, press("changes_select", "private.pem") != "" && press("changes_select", "image") != "")
+	if !testing.expect_value(t, press("changes_select", "new.txt"), "") do return
+	view :: proc(r: ^Changes_Repo) -> string {
+		s, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{changes = r})
+		return s
+	}
+	viewport_test_device("B")
+	for _ in 0 ..< 1000 {
+		inbox_drain()
+		if !viewports[web_device_key("A")].rt.changes.diff_loading do break
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, !strings.contains(view(r), "new line") && !strings.contains(view(r), `"selected":true`))
+	viewport_test_device("A")
+	s := view(r)
+	testing.expect(t, strings.contains(s, "+new line") && strings.contains(s, `"selected":true`) && !strings.contains(s, root) && !strings.contains(s, "private.pem"), s)
+	testing.expect(t, len(viewer.changes.diff) < uiir.MAX_TEXT && strings.contains(s, "truncated"), "bounded preview")
+	testing.expect_value(t, press("changes_open_hunk", "new.txt"), "")
+	testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
+}

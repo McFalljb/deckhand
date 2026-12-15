@@ -639,19 +639,22 @@ waveb_work_web :: proc(t: ^testing.T) {
 	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"session_project":1,"holder_lost":true}`))
 	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"changes","title":"Changes"}]}`))
-	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"files":[{"path":"a","status":"M","staged":true,"unstaged":true,"selected":true}]}}`))
+	assert(host_set_view(&h, "panes", `{"sessions":[{"session":5,"active_kind":"changes","panes":[{"id":1,"active":7,"kind":"changes"}]}]}`))
+	assert(host_set_view(&h, "files", `{"changes":{"selected":7,"files":[{"path":"a","status":"M","staged":true,"unstaged":true,"selected":true,"diff":"@@ -1 +1 @@\n+hello"}]}}`))
 	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
 	host_activate(&h, PROFILE_COMPACT)
 	tr := &h.profiles[PROFILE_DESKTOP].tree
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		tr := &h.profiles[p].tree
 		path := work_node(tr, "files", "path")
-		testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[work_node(tr, "changes", "here")].text), "jump"), "web Changes offers file jumps")
-		testing.expect(t, path != 0 && tr.nodes[path].events[.Press] == 0, "file names are read-only on web")
-		testing.expect_value(t, work_node(tr, "navigation", "open"), 0)
+		testing.expect(t, path != 0 && tr.nodes[path].events[.Press] != 0, "web Changes selection")
+		testing.expect(t, work_node(tr, "navigation", "open") != 0, "web hunk navigation")
+		diff := work_node(tr, "deckhand.root", "selected_diff")
+		testing.expect(t, tr.nodes[diff].kind == .Diff && strings.contains(uiir.str_get(tr, tr.nodes[diff].text), "+hello"), "render the selected unified diff")
 		testing.expect(t, work_node(tr, "files", "stage") != 0)
 	}
-	testing.expect_value(t, work_event(t, &h, "changes", "staged"), "")
+	work_expect(t, work_event(t, &h, "changes", "staged"), `"action":"changes_select"`)
+	work_expect(t, work_event(t, &h, "navigation", "open"), `"action":"changes_open_hunk"`)
 	testing.expect(t, work_node(tr, "files", "unstage") != 0)
 	testing.expect(t, work_node(tr, "deckhand.work", "recover") == 0)
 	testing.expect_value(t, work_event(t, &h, "tab_row", "new"), "")

@@ -2048,6 +2048,9 @@ pins, sort, Show hidden, documents and jobs remain shared. Browser batch operati
 visible checkout handles and existing file commands under the same browser identity. A batch
 Trash still asks for confirmation; its device's Undo offers only items with restore IDs. A
 copy queue stops if the link or checkout changes. Clipboard paths are relative, never absolute.
+The Changes selection (tab, path, scope, status and staged side) is per device. The worker's
+redacted diff preview is bound to its device and selection generation, never supplied for a
+binary or credential file, and capped below the 16 KiB UI string limit.
 
 **One link per core.** The newest connection wins, as for a hub, with one exception: a browser
 takes the view from this Mac's attached window only when its hello says `"take":true`, which a

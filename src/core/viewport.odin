@@ -8,6 +8,7 @@ import "core:strings"
 Viewer_Runtime :: struct {
 	files: Files_View,
 	search: Ui_Search,
+	changes: Changes_View,
 	undo: Files_Undo_Stack,
 	copies: Web_Copies,
 	explorer_hash, root_version: u64,
@@ -91,6 +92,7 @@ viewport_drop :: proc(key: u64) {
 	delete(v.tabs)
 	files_view_free(&v.rt.files)
 	ui_search_free(&v.rt.search)
+	web_changes_clear(&v.rt.changes)
 	files_undo_clear(&v.rt.undo, "")
 	delete(v.rt.undo.ops)
 	ui_web_copies_clear(&v.rt.copies)

@@ -2581,6 +2581,10 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 	uv_u(b, `],"selected":`, selected)
 	if count, ok := cp.changes_count.?; paths && ok do uv_u(b, `,"count":`, u64(count))
 	r, view := cp.changes, cp.changes_view
+	if browser {
+		view = nil
+		if r != nil && viewer.changes.root == r.root && r.root == ui_web_projected_root() do view = &viewer.changes
+	}
 	show := r != nil && (paths || browser && selected != 0)
 	if show {
 		if paths do uv_s(b, `,"root":`, r.root)
@@ -2602,10 +2606,14 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 		uv_b(b, `,"binary":`, f.binary)
 		uv_b(b, `,"untracked":`, f.status == '?')
 		if f.credential do uv_b(b, `,"credential":`, true)
-		if paths && view != nil && view.tab_id == selected && changes_is_selected(view, f) {
+		if (paths || browser) && view != nil && view.tab_id == selected && changes_is_selected(view, f) {
 			uv_b(b, `,"selected":`, true)
 			uv_b(b, `,"diff_loading":`, view.diff_loading)
 			uv_b(b, `,"showing_staged":`, changes_view_showing_staged(view, &f))
+			if browser && !view.diff_loading && view.diff_gen != 0 && !f.binary {
+				uv_s(b, `,"diff":`, view.diff)
+				uv_s(b, `,"diff_notice":`, view.notice)
+			}
 		}
 		fmt.sbprintf(b, `,"additions":%d,"deletions":%d}}`, f.added, f.removed)
 	}

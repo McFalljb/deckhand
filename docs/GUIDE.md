@@ -4149,10 +4149,11 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
   In **New tab**, enter a checkout-relative path. Symlinks and credential files aren't available.
 - **Editor tabs** edit the core's one copy of the file, the same document as at the Mac
   ([One file, one text](#editor-tabs)); **Markdown** shows as its preview and source, and
-  **Changes** as a unified diff with jumps to each file. The Changes list offers staging and
-  commit; a failed commit keeps your message. Selecting a diff from that list or opening a hunk
-  still needs the Mac. The Outline picker needs symbols from the Mac editor. A browser, app or
-  image tab says it shows in the Deckhand window, at the Mac.
+  **Changes** as a unified diff. Select a file or use **j/k** to move between files. For a
+  partly staged file switch **Staged**/**Unstaged** to compare its hunks. **Open** opens
+  the file at the first hunk. Each device keeps its own selection. Large diffs show a bounded
+  preview. You can stage and commit here; a failed commit keeps your message. The Outline picker
+  needs symbols from the Mac editor. Browser, app and image tabs show at the Mac.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
   The Inspector's proposal count opens Atlas; reviewing proposals still needs the Mac.

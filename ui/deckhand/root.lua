@@ -24,6 +24,16 @@ local function surface(p, tab, kind_name, focused, i, weight)
 			ui.text{key = "other", "This tab is drawn by its own view", tone = "muted"}}
 	end
 	local key = focused and (kind == "terminal" and "terminal" or kind) or ("pane:" .. i)
+	-- A Changes tab is not a document comparison. Render this device's selected
+	-- unified diff, not the native window's editor surface or another pane's text.
+	if kind == "diff" and p.web then
+		local f = focused and p.change or nil
+		local notice = not f and "Select a changed file" or f.diff_loading and "Loading diff…" or f.diff_notice
+		return ui.column{key = key, grow = weight or 1, min_w = 200, min_h = 120,
+			notice and notice ~= "" and ui.text{key = "notice", notice, tone = "muted", pad = 8} or false,
+			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
+				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
+	end
 	return ui.surface{key = key, kind = kind, view = "tab:" .. tab, grow = weight or 1, min_w = 200, min_h = 120,
 		on_drop = p.mac and kind == "terminal" and ui.intent("paste_paths", {accept_files = true, tab_id = tab}) or nil}
 end
@@ -173,6 +183,14 @@ return ui.component{
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
 			end
 		end
+		local web = (v.client or {}).platform == "web"
+		local change
+		if web and kind == "changes" then
+			local c = (v.files or {}).changes or {}
+			if c.selected == st.active_tab then
+				for _, f in ipairs(c.files or {}) do if f.selected then change = f; break end end
+			end
+		end
 		local fw = st.focus_widget or ""
 		local tab = st.left_tab or (v.files or {}).left_tab or "sessions"
 		-- window.request outlives its overlay, including native Escape and Cmd-K.
@@ -186,7 +204,7 @@ return ui.component{
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
 		end
 		return {
-			session = cur, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
+			web = web, change = change, session = cur, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
 			left_tab = tab, workspace = st.workspace ~= nil, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),

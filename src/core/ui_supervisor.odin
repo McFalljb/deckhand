@@ -424,7 +424,15 @@ ui_supervisor_views :: proc() {
 	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {
 		if list_index(fs_roots_for({kind = .UI, web = true}), c.root) >= 0 && !fs_credential_place(c.root) {
 			view.changes = changes_repo(c.root)
-			changes_ask(view.changes)
+			if view.changes != nil {
+				changes_ask(view.changes)
+				v := &viewer.changes
+				if v.tab_id == t.id && v.root == root && v.diff_gen == 0 {
+					_, f := changes_selected(v)
+					if !web_change_allowed(root, f) do web_changes_clear(v)
+					else do changes_diff_start(v)
+				}
+			}
 		}
 	}
 	view.jobs = jobs_view() // in memory: every send (a run going now moves every second)
@@ -756,6 +764,9 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		root := ui_web_files_root()
 		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
 		switch id {
+		case "changes_select", "changes_open_hunk":
+			args, _ := d["args"].(json.Object)
+			return web_change_action(id, root, args)
 		case "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_undo":
 			args, _ := d["args"].(json.Object)
 			return ui_web_batch(id, root, args)
@@ -1333,4 +1344,80 @@ ui_supervisor_reap :: proc() {
 			s.killed = true
 		}
 	}
+}
+
+web_changes_clear :: proc(v: ^Changes_View) {
+	delete(v.root)
+	delete(v.sel_path)
+	delete(v.diff)
+	delete(v.notice)
+	v^ = {}
+}
+
+web_change_allowed :: proc(root: string, f: ^Change_File) -> bool {
+	if f == nil || f.credential || f.binary do return false
+	h := ui_web_root_id(root)
+	for path in ([2]string{f.path, f.old_path}) do if path != "" {
+		if ui_web_file_path(root, fmt.tprintf("%s/%s", h, path)) == "" do return false
+	}
+	return f.path != ""
+}
+
+@(private = "file")
+web_change_action :: proc(id, root: string, o: json.Object) -> string {
+	tab := active_tab()
+	if viewport_live == 0 || tab == nil || tab.machine != 0 || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) do return "Not the active local tab"
+	c, ok := tab.kind.(Changes_Tab)
+	if !ok || c.root != root do return "Checkout changed"
+	path := string(o["path"].(json.String) or_else "")
+	status := change_status_of_wire(string(o["status"].(json.String) or_else ""))
+	scope := string(o["scope"].(json.String) or_else "")
+	r := changes_repo(root)
+	if r == nil || status == 0 || (scope != "committed" && scope != "uncommitted") do return "Invalid change"
+	f := changes_find(r, path, scope == "committed" ? .Committed : .Uncommitted, status)
+	if !web_change_allowed(root, f) do return "Change unavailable"
+	v := &viewer.changes
+	if id == "changes_select" {
+		if v.tab_id != tab.id || v.root != root {
+			web_changes_clear(v)
+			v.tab_id, v.root = tab.id, strings.clone(root)
+		}
+		staged := bool(o["staged"].(json.Boolean) or_else false)
+		changes_select(v, f.path, f.scope, f.status, staged && f.staged == .Partly)
+		ui_sup.sent_version = ~state.version
+		return ""
+	}
+	if v.tab_id != tab.id || !changes_is_selected(v, f^) || v.diff_gen == 0 || v.diff_loading || f.status == 'D' do return "Cannot open this change"
+	args := make(json.Object, context.temp_allocator)
+	args["path"] = json.String(fmt.tprintf("%s/%s", ui_web_root_id(root), path))
+	if !ui_web_file_args("open_file", args) do return "Checkout changed"
+	line := diff_new_line(v.diff, 0)
+	return link_web_effect(command_wire_json(Show_File{path = string(args["path"].(json.String)), line = line}), false)
+}
+
+web_diff_done :: proc(c: Changes_Diff_Done) {
+	if c.gen == 0 do return
+	rt := viewer
+	if rt.changes.diff_gen != c.gen {
+		for _, slot in viewports do if slot.rt.changes.diff_gen == c.gen {
+			rt = slot.rt
+			break
+		}
+	}
+	v := &rt.changes
+	if v.tab_id != c.tab_id || v.diff_gen != c.gen || !v.diff_loading do return
+	v.diff_loading = false
+	delete(v.diff)
+	delete(v.notice)
+	v.diff, v.notice = "", ""
+	if rt == viewer do ui_sup.sent_version = ~state.version
+	_, f := changes_selected(v)
+	if !web_change_allowed(v.root, f) || looks_binary(transmute([]u8)c.text) do return
+	if c.err != "" {
+		v.notice = strings.clone(uv_red(cut_utf8(c.err, 1024), false))
+		return
+	}
+	limit :: uiir.MAX_TEXT - 512
+	v.diff = strings.clone(cut_utf8(uv_red(cut_utf8(c.text, limit), false), limit))
+	if len(c.text) > limit do v.notice = strings.clone("Diff truncated. Open the file to see more.")
 }

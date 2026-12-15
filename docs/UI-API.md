@@ -263,8 +263,9 @@ Some things are never Lua's, whatever the trust:
   and error toasts. User files can dispatch only `Anyone` commands that neither ask for
   confirmation nor run long. A mod can raise only its own approved `mod.action`. Window
   actions (`kind = "native"`) are refused except the bundled explorer's browser equivalents
-  for refreshing, paging, searching, relative-path copy, batch operations and Trash undo. Disable other window actions on web and say where
-  they work. The bundled UI's `window.last_result` on web contains only this link's scoped
+  for refreshing, paging, project search, batch operations, relative-path copy, Trash undo,
+  Changes selection and opening a hunk. Disable other window actions on web and say where
+  they work. The bundled UI's `window.last_result` on web contains only this device's scoped
   outcomes (including single-item restore handles and Quick Open's relative matches), never
   the native window's private view. A bundled intent waiting on an outcome can name the
   command in its `web_result` preset so even a refused batch releases its draft. The bundled
@@ -277,6 +278,11 @@ Some things are never Lua's, whatever the trust:
   can say `loading:true` to UI callers. Web Quick Open coalesces typing and waits for that
   index before answering the latest query. A reconnect of the same device retains the VM
   and its outcome sequence for the idle period, not old link tickets.
+- The browser's `files.changes.files` marks the selected row with `selected`, `diff_loading`
+  and `showing_staged`. `diff` is the redacted unified preview for that row, bounded below
+  the 16 KiB IR string limit; `diff_notice` explains truncation or a failed read. A binary
+  or credential file never supplies a diff. Browser file actions resolve only against the
+  active device's checkout, not the window's viewport.
 - A user or mod file cannot claim the bundled provider (its files are refused), and a provider
   mixing user and mod files loads none of them.
 - `deck.ui.inspect()` (the snapshot) and `deck.ui.choose` belong to bundled components: a mod can

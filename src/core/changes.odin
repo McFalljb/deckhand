@@ -214,6 +214,9 @@ Changes_View :: struct {
 }
 
 changes_views: map[u64]^Changes_View
+// One generation space across native and parked browser views of the same tab.
+// Dropping a viewport cannot cause a later read to claim its predecessor's reply.
+changes_diff_serial: u64
 
 changes_view :: proc(tab_id: u64) -> ^Changes_View {
 	v := changes_views[tab_id] or_else nil
@@ -600,6 +603,10 @@ changes_scan_done :: proc(c: Changes_Scan_Done) {
 		return x.path < y.path
 	})
 	for _, v in changes_views do if v.root == r.root do changes_view_follow(v, r)
+	// Invalidate parked selections, but start a fresh read only for the visible one.
+	for _, slot in viewports do if slot.rt.changes.root == r.root do slot.rt.changes.diff_gen = 0
+	if viewer.changes.root == r.root do viewer.changes.diff_gen = 0
+	ui_sup.sent_version = ~state.version
 }
 
 // Never shown: what the editor refuses (agents' sign-ins and state) and
@@ -771,7 +778,7 @@ changes_select :: proc(v: ^Changes_View, path: string, scope: Change_Scope, stat
 		// the old file's diff goes: never shown under the new path while its own is read
 		delete(v.diff)
 		v.diff, v.diff_lines = "", 0
-		window_changes_rewind(v.tab_id)
+		if v != &viewer.changes do window_changes_rewind(v.tab_id)
 	}
 	changes_diff_start(v)
 	window_state_changed()
@@ -856,7 +863,8 @@ changes_diff_start :: proc(v: ^Changes_View) {
 		return
 	}
 	abs := strings.concatenate({v.root, "/", f.path}, context.temp_allocator)
-	v.diff_gen += 1
+	changes_diff_serial += 1
+	v.diff_gen = changes_diff_serial
 	if f.credential || f.binary {
 		delete(v.diff)
 		v.diff, v.diff_lines = "", 0
@@ -944,7 +952,10 @@ changes_diff_read :: proc(root, path, old, base: string, scope: Change_Scope, st
 // A diff arrived for a tab (main thread): shown up to v.shown lines.
 changes_diff_done :: proc(c: Changes_Diff_Done) {
 	v := changes_view(c.tab_id)
-	if v == nil || c.gen != v.diff_gen do return
+	if v == nil || c.gen != v.diff_gen {
+		web_diff_done(c)
+		return
+	}
 	v.diff_loading = false
 	delete(v.diff)
 	v.diff = ""

@@ -2579,7 +2579,12 @@ in an editor tab.
 Study 06, Ghostty, Graphite and Warm each have light and dark palettes. The phone's
 session header, Inspector and composer follow the chosen look too. A focus ring marks
 the keyboard target; a filled row or underlined tab marks the selection. Focus or hover
-a shortened path to see its full value.
+a shortened path to see its full value. Inspect UI reserves a separate strip above the desk
+for its destination and review controls. In a short dialog, scroll the form above its actions.
+
+A reconnect notice uses its own row above the last view. Controls in that view are inactive
+until the connection returns. If the host terminal is wider than the phone, swipe sideways
+to read the rest of a line. Vertical swipes still scroll the terminal history.
 
 New installations start with the **Study 06** look and **Dark** appearance.
 

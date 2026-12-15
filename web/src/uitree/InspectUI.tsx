@@ -124,7 +124,7 @@ export function InspectUI({ tree, remembered, close }: { tree: UiTree; remembere
     {box && !review && <div class="uit-inspect-highlight" style={{ left: box.left, top: box.top, width: box.width, height: box.height }}>
       {!draft && <span>{hover.name}</span>}
     </div>}
-    <div class="uit-inspect-bar">
+    <div class="uit-inspect-bar" role="toolbar" aria-label="Inspect UI">
       <label>Comments go to: <select autoFocus={!selected} value={selected?.id ?? 0} disabled={busy || !!draft && !draft.box} onChange={(e) => void choose(e.currentTarget.value)}>
         {!selected && <option disabled value={0}>Choose session</option>}
         {sessions.map((s) => <option key={s.id} value={s.id}>{s.home ? "Atlas" : `${s.title || "Session"} · #${s.id}`}</option>)}
@@ -143,10 +143,10 @@ export function InspectUI({ tree, remembered, close }: { tree: UiTree; remembere
     </div>}
     {draft && <div class="uit-inspect-compose" style={{ left: `min(${anchor?.left ?? 8}px, 100% - min(400px, 100%))`, top: `clamp(90px, ${(anchor?.bottom ?? 90) + 6}px, 100% - 148px)` }}>
       <strong>{draft.title}</strong>
-      <input ref={input} class="uit-inspect-input" maxLength={2000} placeholder="Comment for the agent…" value={text}
+      <input ref={input} aria-label="Comment for the agent" class="uit-inspect-input" maxLength={2000} placeholder="Comment for the agent…" value={text}
         onInput={(e) => setText(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) void save(); }} />
-      <button class="btn primary" disabled={!selected || !text.trim() || busy} onClick={() => void save()}>Save</button>
       <button class="btn" disabled={busy} onClick={() => setDraft(undefined)}>Cancel</button>
+      <button class="btn primary" disabled={!selected || !text.trim() || busy} onClick={() => void save()}>Save</button>
     </div>}
   </div>;
 }

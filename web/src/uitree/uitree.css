@@ -104,6 +104,7 @@
 .uit-split-row { flex-direction: row; }
 .uit-split-col { flex-direction: column; }
 .uit-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.uit-split-row > .uit-pane > .uit-n { min-width: 0 !important; max-width: 100%; }
 .uit-pane-rest { flex: 1; }
 .uit-split-handle { flex: none; background: var(--uit-c-line); touch-action: none; }
 .uit-split-row > .uit-split-handle { width: 1px; cursor: col-resize; box-shadow: 0 0 0 3px transparent; }
@@ -207,6 +208,12 @@
 .uit-k-tooltip { overflow-wrap: anywhere; position: fixed; z-index: 30; padding: 4px 8px; border-radius: 6px; background: var(--uit-pop); border: 1px solid var(--uit-line); color: var(--uit-fg); font-size: 12px; pointer-events: none; white-space: normal; }
 .uit-dialog-layer { position: fixed; inset: 0; z-index: 24; display: grid; place-items: center; padding: 8px; pointer-events: none; }
 .uit-dialog-layer > .uit-k-dialog { pointer-events: auto; }
+.uit-k-dialog[data-uit-body] > :not(.uit-k-scroll) { flex-shrink: 0; }
+.uit-k-dialog[data-uit-body] > .uit-k-scroll { min-height: 0; overflow: auto; }
+.uit-k-dialog[data-uit-body] > .uit-k-scroll > * { flex-shrink: 0; }
+.uit-k-dialog[data-uit-body] > :last-child { position: sticky; bottom: 0; }
+.uit-p-compact .uit-k-dialog { max-height: calc(var(--vvh, 100dvh) - 32px - env(safe-area-inset-bottom) - env(safe-area-inset-top)); }
+.uit-dialog-layer { top: var(--vvtop, 0px); bottom: auto; height: var(--vvh, 100dvh); box-sizing: border-box; }
 .uit-modal { pointer-events: auto; }
 .uit-scrim { position: absolute; inset: 0; background: var(--ui-scrim, var(--uit-scrim)); backdrop-filter: blur(3px); }
 .uit-dialog-head { display: flex; flex: none; align-items: center; gap: 6px; }
@@ -346,6 +353,8 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 
 /* ---- surfaces ---- */
 .uit-term { flex: 1; min-width: 0; min-height: 0; display: flex; }
+.uit-term .term.uit-term-wide { overflow-x: auto; overscroll-behavior-x: contain; }
+.uit-term .phone-term .term.uit-term-wide :is(.xterm, .xterm-viewport) { touch-action: pan-x; }
 .uit-term-mirror { min-height: 120px; } /* a read-only preview (Term.tsx TermMirror): never resized by its pane */
 .uit-mirror, .uit-platform { flex: 1; display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; text-align: center; padding: 20px; color: var(--uit-c-muted); border: 1px dashed var(--uit-c-line); border-radius: 10px; margin: 8px; }
 .uit-platform strong { color: var(--uit-c-fg); }
@@ -571,16 +580,16 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 }
 
 /* Inspect sits outside the desk's popups: its shield owns every click and tap. */
-.uit-inspect-ui, .uit-inspect-shield { position: absolute; inset: 0; }
-.uit-inspect-ui { z-index: 38; }
-.uit-inspect-shield { cursor: crosshair; touch-action: none; }
+.uit-inspect-ui { order: -1; flex: none; z-index: 38; }
+.uit-inspect-shield { position: fixed; inset: 0; cursor: crosshair; touch-action: none; }
 .uit-inspect-highlight { position: fixed; pointer-events: none; outline: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .uit-inspect-highlight span { display: block; background: var(--accent); color: var(--text-on-accent); width: max-content; max-width: 80vw; overflow: hidden; white-space: nowrap; padding: 4px; }
 .uit-inspect-bar, .uit-inspect-compose, .uit-inspect-review { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: fit-content; max-width: 100%; padding: 8px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); }
-.uit-inspect-bar { margin-top: env(safe-area-inset-top); }
+.uit-inspect-bar { width: 100%; border-radius: 0; justify-content: center; gap: 8px; }
 .uit-inspect-bar select, .uit-inspect-input { color: var(--text); background: var(--bg-app); font: inherit; font-size: 16px; min-height: 36px; border-radius: var(--radius-sm); border: 1px solid var(--border); padding: 4px; max-width: min(48vw, 320px); }
 .uit-inspect-compose { position: absolute; width: min(400px, 100%); }
 .uit-inspect-input, .uit-inspect-compose strong { width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.uit-inspect-review { display: block; width: min(540px, 100%); max-height: 65%; overflow: auto; overflow-wrap: anywhere; }
+.uit-inspect-review { position: absolute; display: block; width: min(540px, 100%); max-height: 65%; overflow: auto; overflow-wrap: anywhere; }
 .uit-inspect-review > div { padding: 8px; border-bottom: 1px solid var(--border); }
 .uit-inspect-ui .btn { min-height: 36px; }
+@media (pointer: coarse) { .uit-inspect-ui :is(.btn, select, input) { min-height: 44px; } }

@@ -665,7 +665,7 @@ const R = () => loadBundle(`
   export { InspectUI } from "../uitree/InspectUI.tsx";
   export { UiTreeHost } from "../uitree/Host.tsx";
   export { UiTreeView, fieldDrafts, NodeView, elideText } from "../uitree/Renderer.tsx";
-  export { SurfaceView, PlatformCard, MarkdownView, DiffView, parseUnified } from "../uitree/Surfaces.tsx";
+  export { SurfaceView, PlatformCard, MarkdownView, DiffView, parseUnified, revealTermCursor } from "../uitree/Surfaces.tsx";
   export { decodeFull as decode, applyPatch as patch } from "../uitree/store.ts";
 `);
 
@@ -685,6 +685,22 @@ test("elided text fits and keeps complete graphemes at both cuts", async () => {
       if (w === text.length) assert.equal(shown, text);
       if (w === 3) assert.equal(shown, middle ? "a…s" : "a…");
     }
+  }
+});
+
+test("a wider terminal reveals only an offscreen cursor and never moves vertical scrollback", async () => {
+  const { revealTermCursor } = await R();
+  for (const x of [-1, 0, 80, 90, 110]) {
+    const viewport = {
+      scrollTop: 42, scrollLeft: 60,
+      getBoundingClientRect: () => ({ left: 20, right: 120 }),
+      querySelector: () => ({ getBoundingClientRect: () => ({ left: 20 + x, right: 30 + x }) }),
+    };
+    revealTermCursor(viewport);
+    const visibleX = x - (viewport.scrollLeft - 60);
+    assert.ok(visibleX >= 0 && visibleX + 10 <= 100);
+    if (x >= 0 && x <= 90) assert.equal(viewport.scrollLeft, 60);
+    assert.equal(viewport.scrollTop, 42);
   }
 });
 

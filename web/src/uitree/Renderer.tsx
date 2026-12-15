@@ -481,9 +481,15 @@ function SplitView(props: { node: UiNode; tree: UiTree; attrs: Record<string, an
     }
   };
   const [first, ...rest] = props.kids;
+  const axis = row ? "w" : "h";
+  const min = node.children.map((id) => props.tree.nodes.get(id)?.layout[axis].min || 0);
+  // Constrain the displayed panes, not the saved ratio. Restoring a wider
+  // window restores the user's split without clipping the trailing pane.
+  const share = `${ratio * 100}%`;
+  const basis = rest.length && (min[0] || min[1]) ? `clamp(${min[0]}px, ${share}, 100% - ${min[1] + 1}px)` : share;
   return (
     <div {...props.attrs} ref={box} class={props.attrs.class + (row ? " uit-split-row" : " uit-split-col")}>
-      <div class="uit-pane" style={{ flexBasis: `${ratio * 100}%` }}>{first}</div>
+      <div class="uit-pane" style={{ flexBasis: basis }}>{first}</div>
       {rest.length ? (
         <>
           <div
@@ -1006,6 +1012,10 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
             {...attrs}
             tabIndex={attrs.tabIndex ?? -1}
             aria-modal={modal ? "true" : undefined}
+            data-uit-body={n.children.slice(0, -1).some((id) => {
+              const child = env.tree.nodes.get(id)!;
+              return child.kind === "scroll" && child.layout.h.kind !== "fixed" && !hasFlag(child, "hidden");
+            }) ? "1" : undefined}
             onKeyDown={(e: KeyboardEvent) => {
               if (e.key === "Escape" && n.events[4] && env.dispatch(n.id, "toggle", { open: false })) e.preventDefault();
             }}

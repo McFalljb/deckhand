@@ -322,12 +322,12 @@ export function Shell(props: { app: App; screen: Screen; reconnecting: boolean; 
       ) : screen.kind === "away" ? (
         <Away key={screen.n} s={screen} />
       ) : (
-        <Main guard={props.guard} />
+        <Main guard={props.guard} reconnecting={props.reconnecting} />
       )}
       {props.reconnecting && screen.kind === "main" ? (
         <div class="status-line" role="status" aria-live="polite">
-          <span class="status-dot" aria-hidden="true" />
-          Reconnecting…
+          <Icon name="mark_offline" />
+          Reconnecting… Controls are unavailable.
         </div>
       ) : null}
       {screen.kind !== "pair" ? <DeviceButton /> : null}
@@ -402,7 +402,7 @@ export function recoveryWhy(ui: UiTreeClient | undefined): RecoveryWhy {
 
 // Paired and up: the core's tree, desktop or compact, and nothing else of the page's own; until it
 // comes, a line saying so; when no tree can come, the emergency recovery.
-export function Main(props: { guard?: HandoffGuard }) {
+export function Main(props: { guard?: HandoffGuard; reconnecting?: boolean }) {
   const app = useApp();
   const ui = app.ui;
   const remembered = useRef(0);
@@ -410,9 +410,9 @@ export function Main(props: { guard?: HandoffGuard }) {
   const why = recoveryWhy(ui);
   if (why) return <Recovery why={why} />;
   if (!ui!.tree) return <div class="loading">Loading the interface…</div>;
-  const stale = app.store.stale || app.link.status.kind === "reconnecting";
+  const stale = props.reconnecting || app.store.stale || app.link.status.kind === "reconnecting";
   return (
-    <div class={"main-shell" + (stale ? " stale" : "")}>
+    <div class={"main-shell" + (stale ? " stale" : "")} inert={stale} aria-busy={stale}>
       <UiTreeHost client={ui!} guard={props.guard} />
       {app.overlay.inspect && ui!.controlled && props.guard?.owner && !stale &&
         <InspectUI tree={ui!.tree} remembered={remembered} close={() => app.setOverlay({ inspect: false })} />}

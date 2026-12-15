@@ -2799,3 +2799,39 @@ ui_tree_control_states :: proc(t: ^testing.T) {
 		testing.expectf(t, r.w + 0.01 >= 30 * scale && r.w >= text_line_height(.UI) && strings.contains(uitt_texts(cmds), "Jobs"), "scale %v: %v", scale, r)
 	}
 }
+
+@(test)
+ui_tree_constrained_content :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "desk"})
+	uiir.builder_open(&b, {kind = .Split, layout = {dir = .Row}}, {key = "split"})
+	uiir.builder_leaf(&b, {kind = .Surface, layout = {w = {kind = .Fixed, v = UW}, h = {kind = .Grow}}, surface = {kind = .Terminal, view = 7, view_kind = 1}}, {key = "term"})
+	uiir.builder_leaf(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "inspector"})
+	uiir.builder_close(&b)
+	uiir.builder_open(&b, {kind = .Dialog, flags = {.Modal}, layout = {w = {kind = .Fixed, v = 420}}}, {key = "dialog", text = "Review"})
+	uiir.builder_open(&b, {kind = .Scroll}, {key = "body"})
+	uiir.builder_leaf(&b, {kind = .Column, layout = {h = {kind = .Fixed, v = 2*UH}}}, {key = "tall"})
+	uiir.builder_close(&b)
+	uiir.builder_leaf(&b, {kind = .Button}, {key = "footer", text = "Save"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	uitt_frames(&s, &tree)
+	r, visible := surface_rect(7)
+	testing.expectf(t, visible && r.x+r.z <= UW/2, "terminal never overlaps adjacent pane: %v", r)
+	foot, ok := uitt_box(&s, tree.nodes[uiir_find(&tree, "footer")].id)
+	testing.expectf(t, ok && foot.y+foot.w <= UH && foot.w > 0, "footer visible: %v", foot)
+	body := tree.nodes[uiir_find(&tree, "body")].id
+	s.scroll[body] = {0, 100}
+	uitt_frames(&s, &tree)
+	after, _ := uitt_box(&s, tree.nodes[uiir_find(&tree, "footer")].id)
+	testing.expect_value(t, after, foot)
+	testing.expect(t, s.scroll[body].y > 0)
+}

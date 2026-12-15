@@ -48,7 +48,7 @@ a { color: inherit; }
 .small { font-size: 12px; }
 .loading { flex: 1; display: grid; place-items: center; color: var(--text-muted); }
 .main-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; transition: opacity 150ms var(--ease); }
-.main-shell.stale { opacity: 0.78; }
+.main-shell.stale { filter: saturate(.5); cursor: wait; }
 .waiting-ink { color: var(--waiting); }
 .error-ink { color: var(--error) !important; }
 
@@ -243,29 +243,17 @@ a { color: inherit; }
 .confirm-text { flex: 1 1 220px; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 
 .status-line {
-  position: fixed;
-  top: calc(env(safe-area-inset-top) + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 35;
-  display: inline-flex;
+  order: -1;
+  flex: none;
+  display: flex;
+  justify-content: center;
   align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: var(--waiting);
-  color: var(--text-on-accent);
-  font-size: 12px;
-  font-weight: 500;
-  box-shadow: 0 2px 8px var(--shadow);
-  pointer-events: none;
-}
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.85;
+  gap: 8px;
+  padding: 4px 12px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+  font-size: .8125rem;
 }
 
 /* pairing (ui/pair.ts), another device has the view, and the emergency recovery: one card */
@@ -298,7 +286,6 @@ a { color: inherit; }
     bottom: auto;
     transform: translate(-50%, -100%);
   }
-  .status-line { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 6px); }
   /* top-right, clear of the phone terminal's bottom bars (key bar, Show keyboard, the composer),
      with reserved clearance on the compact navigator so it never overlaps Bridge's Next button */
   .device-btn { top: calc(var(--vvtop, 0px) + env(safe-area-inset-top) + 6px); right: calc(env(safe-area-inset-right) + 6px); bottom: auto; left: auto; width: 32px; height: 32px; }

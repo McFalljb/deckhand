@@ -155,8 +155,10 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
 - `ui.kit.menu`: `k.menu{key="row_menu", label="Report actions", on_toggle=ui.intent("dismiss"), remove}`.
   Use a named button and/or `on_context` to open it; existing provider layering rules apply.
 - `ui.kit.dialog`: `k.dialog{key="edit", label="Edit report", on_toggle=ui.intent("cancel"), name, footer=actions}`.
-  Defaults to modal where permitted. Put scrolling content before the optional `footer` node;
-  use the same order on compact sheets. Dismissal is the normal `ui.dialog` contract.
+  Defaults to modal where permitted. Passing `footer` places content in a scrolling body and
+  keeps the title and footer visible, including on compact sheets. A sole `ui.scroll` child is
+  reused; use a fit or grow height so it can shrink. A raw `ui.dialog` can likewise put a
+  direct `ui.scroll` body before its action row. Dismissal is the normal `ui.dialog` contract.
 
 ### Props
 

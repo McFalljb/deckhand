@@ -136,7 +136,17 @@ function kit.dialog(p)
 	named(p)
 	p.title, p.bg, p.radius = p.label, "bg_overlay", "radius.xl"
 	p.modal, p.pad, p.gap = p.modal ~= false, p.pad or 16, p.gap or 12
-	if p.footer then p[#p + 1] = p.footer end
+	if p.footer then
+		-- Keep one scroll container, not a scroll inside another scroll. The
+		-- header and action rail remain direct children of the capped dialog.
+		if #p ~= 1 or not p[1] or p[1].t ~= "scroll" then
+			local body = {key = "dialog_body", w = "grow", gap = p.gap}
+			if p.h == "grow" or type(p.h) == "number" then body.h = "grow" end
+			for i = 1, #p do body[i], p[i] = p[i], nil end
+			p[1] = ui.scroll(body)
+		end
+		p[2] = p.footer
+	end
 	return ui.dialog(p)
 end
 

@@ -852,6 +852,11 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	state.animating = false
 	state.top_modal, state.popup = 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
+	if inspect.on && ui_bridge_live != nil && state == &ui_bridge_live.tree_state {
+		bar := min(bounds.w, inspect_bar_height())
+		bounds.y += bar
+		bounds.w -= bar
+	}
 	win := reg.win
 	if win.z <= 0 || win.w <= 0 do win = bounds
 	hoist, hoisted := uit_hoisted(t)
@@ -2167,6 +2172,12 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	if d.border.width == {} do d.border = {color = cc(pal.strong), width = clay.BorderOutside(pu(1))}
 	if d.cornerRadius == {} do d.cornerRadius = clay.CornerRadiusAll(px(14))
 	off := s.scroll[id]
+	// A body with its own scroll must shrink before the dialog. Clipping the
+	// whole dialog here tells Clay to leave overflowing children at full height.
+	for c := n.first_child; c != 0; c = t.nodes[c].next_sibling {
+		child := &t.nodes[c]
+		if child.kind == .Scroll && child.next_sibling != 0 && child.layout.h.kind != .Fixed && .Hidden not_in child.flags do grown = true
+	}
 	if !grown do d.clip = {vertical = true, childOffset = {0, -off.y}}
 	d.floating = {attachTo = .Root, attachment = {.CenterCenter, .CenterCenter}, zIndex = z}
 	if !trusted do d.floating = {attachTo = .Root, attachment = {.CenterTop, .CenterTop}, offset = {0, w.win.y + top}, zIndex = z}
@@ -2391,6 +2402,16 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 	// A read-only terminal and the in-place Instructions editor paint after their owning
 	// dialog, clipped by all scroll parents. Only the editor receives input.
 	for &entry in reg.surfaces do if entry.visible {
+		// Interactive panes draw after Clay (and outside its scissor stack).
+		// Fit and hit-test only the visible intersection, including during drags.
+		if entry.interactive && entry.layer == .Surfaces {
+			if it, ok := state.items[entry.node]; ok && it.clip >= 0 {
+				entry.clip = uit_meet(entry.rect, rects[it.clip])
+				entry.visible = entry.clip.z > 0 && entry.clip.w > 0
+				if entry.visible do entry.rect, entry.last_rect = entry.clip, entry.clip
+			}
+			continue
+		}
 		instructions := entry.interactive && entry.kind == .Editor && entry.layer == .Modal
 		if !instructions && (entry.interactive || entry.kind != .Terminal) do continue
 		it, ok := state.items[entry.node]

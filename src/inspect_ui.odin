@@ -263,6 +263,8 @@ inspect_title :: proc(s: ^core.Open_Session) -> string {
 	return fmt.tprintf("%s · #%d", s.title != "" ? s.title : "Session", s.id)
 }
 
+inspect_bar_height :: proc() -> f32 {return max(px(48), font.sets[.UI].line_h + px(24))}
+
 inspect_layout :: proc(w, h: f32) {
 	// Claim the layer for painting above native surfaces, without adding hit
 	// regions that would obscure the tree we are inspecting.
@@ -300,12 +302,15 @@ inspect_layout :: proc(w, h: f32) {
 			clay.TextDynamic(clip(inspect.editing != 0 ? "Edit comment" : string(inspect.label[:inspect.label_len]), place.w - px(20)), txt_single(th.text))
 			ui_text_input({box_id = clay.ID("inspect_input"), text_id = clay.ID("inspect_text"), field = &inspect.field, placeholder = "Comment for the agent…", width = place.w - px(20), focused = true})
 			if clay.UI()({layout = {childGap = pu(SP_2)}}) {
-				ui_button(clay.ID("inspect_save"), "Save", .Primary)
 				ui_button(clay.ID("inspect_cancel"), "Cancel")
+				ui_button(clay.ID("inspect_save"), "Save", .Primary)
 			}
 		}
 	}
-	if clay.UI(clay.ID("inspect_bar"))({layout = row, backgroundColor = cc(th.bg_elevated), floating = {attachTo = .Root, zIndex = Z_TOOLTIP}}) {
+	bar := row
+	bar.sizing = {clay.SizingFixed(w), clay.SizingFixed(inspect_bar_height())}
+	bar.childAlignment.x = .Right // keep the traffic lights clear
+	if clay.UI(clay.ID("inspect_bar"))({layout = bar, backgroundColor = cc(th.bg_elevated), floating = {attachTo = .Root, zIndex = Z_TOOLTIP}}) {
 		dest := "Choose session"
 		if sess != nil {
 			title := sess.title != "" ? core.cut_utf8(sess.title, 160) : "Session"
@@ -322,7 +327,7 @@ inspect_layout :: proc(w, h: f32) {
 	if !inspect.choosing && (!inspect.review || inspect.composing) do return
 	list := row
 	list.layoutDirection = .TopToBottom
-	if clay.UI(clay.ID("inspect_list"))({layout = list, backgroundColor = cc(th.bg_elevated), floating = {attachTo = .Root, offset = {0, px(50)}, zIndex = Z_TOOLTIP}}) {
+	if clay.UI(clay.ID("inspect_list"))({layout = list, backgroundColor = cc(th.bg_elevated), floating = {attachTo = .Root, offset = {0, inspect_bar_height()}, zIndex = Z_TOOLTIP}}) {
 		i, last := 0, inspect.offset + inspect_rows()
 		if inspect.choosing {
 			for &s in state.open_sessions do if s.agent != .Files {

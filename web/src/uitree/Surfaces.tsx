@@ -6,7 +6,7 @@
 // holds) is never a second interactive copy: a terminal's is a read-only live preview (Term.tsx
 // TermMirror: no keys, no focus, never term.resize), any other kind's a placeholder.
 
-import { useEffect, useMemo, useReducer, useState } from "preact/hooks";
+import { useEffect, useMemo, useReducer, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { hasFlag, viewNumber, VIEW_KIND, type UiNode } from "./types.ts";
 import { parseMarkdown, type Block, type Inline } from "./markdown.ts";
@@ -258,6 +258,16 @@ function DiffSurface(props: { deps: SurfaceDeps; node: UiNode }) {
   return <DiffView files={[{ path, lines }]} onNote={props.node.events[2] ? (note) => props.deps.dispatch(props.node.id, "submit", { ...note }) : undefined} />;
 }
 
+// A Mac-sized grid can outlive an orientation change or belong to another
+// device. Pan only the horizontal viewport; xterm still owns rows and scrollback.
+export function revealTermCursor(viewport: HTMLElement) {
+  const cursor = viewport.querySelector(".xterm-cursor");
+  if (!cursor) return;
+  const box = viewport.getBoundingClientRect(), cell = cursor.getBoundingClientRect();
+  if (cell.left < box.left) viewport.scrollLeft -= box.left - cell.left;
+  else if (cell.right > box.right) viewport.scrollLeft += cell.right - box.right;
+}
+
 // The terminal that has the keyboard: the one last pointed at or focused (else a selected one).
 let activeTerm = 0;
 const termListeners = new Set<() => void>();
@@ -278,9 +288,29 @@ function TermSurface(props: { node: UiNode; deps: SurfaceDeps }) {
     activeTerm = tabId;
     for (const fn of termListeners) fn();
   };
+  const pane = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (typeof MutationObserver === "undefined") return;
+    const viewport = pane.current?.querySelector<HTMLElement>(".term");
+    const screen = viewport?.querySelector<HTMLElement>(".xterm-screen");
+    if (!viewport || !screen) return;
+    const cursor = new MutationObserver(() => revealTermCursor(viewport));
+    const size = new ResizeObserver(() => {
+      cursor.disconnect();
+      const wide = screen.offsetWidth > viewport.clientWidth;
+      viewport.classList.toggle("uit-term-wide", wide);
+      if (wide) {
+        revealTermCursor(viewport);
+        cursor.observe(screen, { childList: true, subtree: true });
+      } else viewport.scrollLeft = 0;
+    });
+    size.observe(screen);
+    size.observe(viewport);
+    return () => { size.disconnect(); cursor.disconnect(); };
+  }, [tabId, props.deps.phone]);
   // a phone's: the key bar under it (raw keys always in reach)
   return (
-    <div class="uit-term" onPointerDown={take} onFocusIn={take}>
+    <div class="uit-term" ref={pane} onPointerDown={take} onFocusIn={take}>
       {props.deps.phone ? (
         <PhoneTerm tabId={tabId} attachable={tabId > 0} focused={activeTerm === tabId} />
       ) : (

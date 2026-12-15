@@ -370,7 +370,7 @@ COMMAND_RESULT_META := [?]Command_Result_Meta {
 	{type = "create_dir", data_schema = `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`},
 	{type = "delete_path", data_schema = `{"type":"object","properties":{"restore_ids":{"type":"array","items":{"type":"integer","minimum":0}}}}`},
 	{type = "fs_copy", data_schema = `{"type":"object","properties":{"path":{"type":"string"},"copied":{"type":"integer","minimum":0},"skipped":{"type":"integer","minimum":0}},"required":["path","copied"]}`},
-	{type = "find_files", data_schema = `{"type":"object","properties":{"root":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"more":{"type":"integer","minimum":0}},"required":["root","paths"]}`},
+	{type = "find_files", data_schema = `{"type":"object","properties":{"root":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"more":{"type":"integer","minimum":0},"loading":{"type":"boolean"}},"required":["root","paths"]}`},
 	{type = "list_worktrees", data_schema = `{"type":"object","properties":{"root":{"type":"string"},"loading":{"type":"boolean"},"worktrees":{"type":"array","items":{"type":"object"}},"branches":{"type":"array","items":{"type":"object"}}}}`},
 	{type = "worktree_session", created_id = true},
 	{type = "job_list", data_schema = `{"type":"object","properties":{"notes_dir":{"type":"string"},"paused":{"type":"boolean"},"unread":{"type":"integer","minimum":0},"jobs":{"type":"array","items":{"type":"object"}}}}`},

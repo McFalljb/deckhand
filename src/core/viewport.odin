@@ -11,9 +11,13 @@ Viewer_Runtime :: struct {
 	changes: Changes_View,
 	undo: Files_Undo_Stack,
 	copies: Web_Copies,
-	explorer_hash, root_version: u64,
+	explorer_hash: u64,
 	explorer_page: int,
-	root: string,
+	preview: struct {
+		revision, watch, cache: u64,
+		credentials: [32]u8, // fingerprint, not a copy of credential locations
+		safe: [UI_VIEW_FILES_MAX]bool,
+	},
 }
 
 // The arena allocator in Files_View points back at its arena; keep the address stable.
@@ -102,7 +106,6 @@ viewport_drop :: proc(key: u64) {
 	files_undo_clear(&v.rt.undo, "")
 	delete(v.rt.undo.ops)
 	ui_web_copies_clear(&v.rt.copies)
-	delete(v.rt.root)
 	free(v.rt)
 }
 

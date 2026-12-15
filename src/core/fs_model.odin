@@ -719,7 +719,6 @@ Fs_Changed :: struct {
 }
 
 fs_model_tick :: proc() {
-	files_listing_done()
 	for &s in fs_model.status do if s.want && !s.ok && !s.loading && time.tick_since(s.started) >= FS_STATUS_GAP do status_load(&s)
 	for root, &fl in fs_model.files do if fl.stale do list_refresh(root, &fl)
 	wt_tick()
@@ -1211,7 +1210,7 @@ fs_in_git :: proc(rel: string) -> bool {
 // by their names: pi's agent folder, Claude's config folders (also any folder holding
 // .credentials.json or .claude.json), Codex's homes and its sign-in's folder, a .codex folder
 // holding auth.json. HOME and above are never one (~/.claude.json lives in HOME). Real paths too.
-fs_credential_place :: proc(path: string) -> bool {
+fs_credential_place :: proc(path: string, fresh := false) -> bool {
 	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
 	homes := [2]string{home, fs_real(home)}
 	home_or_above :: proc(d: string, homes: [2]string) -> bool {
@@ -1223,7 +1222,7 @@ fs_credential_place :: proc(path: string) -> bool {
 	for p in ([2]string{path, fs_real(path)}) {
 		for x in places do if within(x, p) || within(p, x) do return true // at, above or inside
 		// inside (or at) a folder that is a place by what it holds
-		for d := p; !home_or_above(d, homes); d = filepath.dir(d) do if fs_credential_holder(d) do return true
+		for d := p; !home_or_above(d, homes); d = filepath.dir(d) do if fs_credential_holder(d, fresh) do return true
 	}
 	return false
 }
@@ -1252,8 +1251,9 @@ fs_credential_place_paths :: proc() -> []string {
 
 // Whether folder d is a place by what it holds: a .codex folder with auth.json, a Claude config
 // folder (.credentials.json or .claude.json in it). Not by where it is (fs_credential_place).
-fs_credential_holder :: proc(d: string) -> bool {
+fs_credential_holder :: proc(d: string, fresh := false) -> bool {
 	if strings.equal_fold(filepath.base(d), ".codex") && os.exists(strings.concatenate({d, "/auth.json"}, context.temp_allocator)) do return true
+	if fresh do return !user_home_dir(d) && (claude_dir_marked(d) || agy_profile_guarded(d))
 	return claude_marked_folder(d) || (!user_home_dir(d) && agy_marked_cached(d)) // an agy profile (agy_accounts.odin)
 }
 

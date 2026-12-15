@@ -58,18 +58,25 @@ viewport_projection :: proc(t: ^testing.T) {
 	viewport_wait_files(t, root)
 	warm, _ := ui_view_json(&state, "files", {web = true}, &cp)
 	testing.expect(t, strings.contains(warm, "row-499.txt"))
-	for selector in ([]bool{true, false}) {
-		start := time.tick_now()
+	builds := viewer.files.builds
+	for label in ([]string{"files", "explorer", "preview"}) {
+		if label == "preview" {
+			state.focus_widget = "palette"
+			fs_project_files(root)
+			ui_view_json(&state, "files", {web = true}, &cp)
+		}
+		start := thread_cpu_now()
 		for i in 0 ..< 10 {
-			if selector {
+			if label != "explorer" {
 				ui_view_json(&state, "files", {web = true}, &cp)
 			} else {
 				b := strings.builder_make(context.temp_allocator)
 				uv_explorer(&b, root, 0, web = true)
 			}
 		}
-		fmt.printf("%s: %.1f us/projection\n", selector ? "files" : "explorer", time.duration_milliseconds(time.tick_since(start))*100)
+		perf_expect(t, fmt.tprintf("viewport %s x10", label), thread_cpu_since(start), 50 * time.Millisecond, PERF_GATE_USER)
 	}
+	testing.expect_value(t, viewer.files.builds, builds)
 }
 
 // Swap a memory link the way the socket attach/detach paths do. No network or process.
@@ -254,6 +261,7 @@ viewport_local_workspace :: proc(t: ^testing.T) {
 		state.layout.left_tab = .Files
 		r := run_command(cmd, {kind = .UI, web = true, web_device = viewport_live})
 		testing.expectf(t, r.ok && !viewport_mac_files().standalone, "%s leaves the Mac workspace: %s", command_type(cmd), r.error)
+		testing.expect_value(t, ui_web_files_root(), project)
 		viewport_test_device("")
 	}
 	state.files.standalone = true
@@ -273,11 +281,20 @@ viewport_local_workspace :: proc(t: ^testing.T) {
 @(test)
 viewport_find_files :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)
+	defer files_test_cleanup()
+	agent := tk_dir(t, "agent")
+	tk_env(t, "PI_CODING_AGENT_DIR", agent)
 	root := tk_dir(t, "find-view")
 	tk_shell_session(root)
-	assert(tk_write(fmt.tprintf("%s/deep/needle.txt", root)))
+	needle := fmt.tprintf("%s/deep/needle.txt", root)
+	assert(tk_write(needle))
+	assert(tk_write(fmt.tprintf("%s/deep/settings.json", root)))
 	assert(tk_write(fmt.tprintf("%s/cfg/.credentials.json", root), "{}"))
 	assert(tk_write(fmt.tprintf("%s/cfg/settings.json", root), "{}"))
+	desc := describe_command_json(command_spec("find_files")^)
+	testing.expect_value(t, json_path(desc, "result_schema.properties.data.properties.loading.type"), "boolean")
+	testing.expect(t, strings.contains(json_path(desc, "does"), "loading"))
+	testing.expect(t, strings.contains(command_spec("set_files_hide_ignored").does, "device"))
 	before := fs_stats.list_runs_sync
 	find := Find_Files{root = root, query = "needle"}
 	for web in ([]bool{true, false}) {
@@ -293,16 +310,63 @@ viewport_find_files :: proc(t: ^testing.T) {
 		time.sleep(time.Millisecond)
 	}
 	state.focus_widget = "palette"
+	state.version += 1
 	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
 	testing.expect(t, !strings.contains(view, "cfg/settings.json"), "preview also excludes files inside a protected folder")
 	testing.expect(t, strings.contains(view, `"rel":"deep/needle.txt"`) && !strings.contains(view, root), "blank preview includes deep paths without absolute names")
+	// A fixture inode can become private without changing the project index.
+	alias := fmt.tprintf("%s/auth.json", agent)
+	assert(posix.link(strings.clone_to_cstring(needle, context.temp_allocator), strings.clone_to_cstring(alias, context.temp_allocator)) == .OK)
+	view, _ = ui_view_json(&state, "files", {web = true})
+	testing.expect(t, !strings.contains(view, "needle.txt") && strings.contains(view, "deep/settings.json"), "credential snapshot invalidates only unsafe names")
+	assert(os.remove(alias) == nil)
+	nested := fmt.tprintf("%s/deep/.credentials.json", root)
+	assert(tk_write(nested, "{}"))
+	fs_model_changed(nested, u32(0))
+	view, _ = ui_view_json(&state, "files", {web = true})
+	testing.expect(t, !strings.contains(view, "deep/settings.json"), "watch invalidates a nested folder's cached verdict before the index refresh")
+	// A watcher can invalidate the safety of a checkout without a State change.
+	marker := fmt.tprintf("%s/.credentials.json", root)
+	assert(tk_write(marker, "{}"))
+	fs_model_changed(marker, u32(0))
+	view, _ = ui_view_json(&state, "files", {web = true})
+	testing.expect(t, !strings.contains(view, `"root":`) && !strings.contains(view, "needle.txt"), "new credential place hides handles and names immediately")
+}
+
+// Only a worker completion via the inbox may populate the cache. A different
+// directory's invalidation must not discard this answer, even during churn.
+@(test)
+viewport_listing :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	defer files_test_cleanup()
+	root := tk_dir(t, "listing")
+	tk_shell_session(root)
+	assert(tk_write(fmt.tprintf("%s/child/one", root)))
+	child := fmt.tprintf("%s/child", root)
+	files_dir(child, false)
+	d := files_dir(root, false, true)
+	files_path_changed(fmt.tprintf("%s/one", child))
+	viewport_wait_files(t, root)
+	if !testing.expect(t, !d.stale && len(d.entries) == 1, "unrelated watcher event keeps the in-flight root listing") do return
+	files_path_changed(root)
+	files_dir(root, false, true)
+	files_path_changed(fmt.tprintf("%s/two", root))
+	viewport_wait_files(t, root)
+	testing.expect(t, d.stale, "change in this folder discards in-flight result")
+	files_dir(root, false, true)
+	files_refresh()
+	replacement := files_dir(root, false, true)
+	viewport_wait_files(t, root)
+	testing.expect(t, replacement.stale, "refresh cannot resurrect a replaced listing")
+	files_dir(root, false, true)
+	viewport_wait_files(t, root)
+	testing.expect(t, !replacement.stale, "retry after refresh")
 }
 
 @(private)
 viewport_wait_files :: proc(t: ^testing.T, root: string) {
 	for _ in 0 ..< 1000 {
 		inbox_drain()
-		files_listing_done()
 		if files_listing == nil && !fs_list_loading(root) do return
 		time.sleep(5*time.Millisecond)
 	}

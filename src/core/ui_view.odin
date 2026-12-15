@@ -23,8 +23,10 @@ package core
 // the hosts canonicalize the JSON (uiir.canonical_json).
 
 import "core:crypto"
+import "core:crypto/hash"
 import "core:crypto/hmac"
 import "core:encoding/hex"
+import "core:encoding/json"
 import "core:fmt"
 import cos "core:os"
 import "core:path/filepath"
@@ -508,7 +510,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		if paths do uv_files_entries(&b, s)
 		strings.write_byte(&b, ']')
 		if scope.web && !scope.hub && s == &state {
-			if root := ui_web_projected_root(); root != "" {
+			if root := ui_web_files_root(); root != "" {
 				uv_s(&b, `,"root":`, ui_web_root_id(root))
 				if viewer.undo.root == root && len(viewer.undo.ops) > 0 do uv_u(&b, `,"explorer_undo":`, viewer.undo.ops[len(viewer.undo.ops)-1].serial)
 				if cp.explorer && s.layout.left_tab == .Files do uv_explorer(&b, root, cp.explorer_page, web = true)
@@ -1114,35 +1116,43 @@ ui_web_files_root :: proc() -> string {
 	// an ad-hoc IDE workspace is the Mac's own: no handle for a browser
 	if ui_workspace_at_mac(&state) do return ""
 	root := uv_files_root(&state)
-	if !uv_project_listable(root) || fs_credential_place(root) || list_index(fs_roots_for({kind = .UI, web = true}), root) < 0 do return ""
+	if !uv_project_listable(root) || fs_credential_place(root, fresh = true) || list_index(fs_roots_for({kind = .UI, web = true}), root) < 0 do return ""
 	return root
 }
 
-// Only projections can reuse this decision. Dispatch always rechecks the current root.
-ui_web_projected_root :: proc() -> string {
-	if viewer.root_version != state.version || state.version == 0 {
-		delete(viewer.root)
-		viewer.root, viewer.root_version = strings.clone(ui_web_files_root()), state.version
-	}
-	return viewer.root
-}
-
+// The list revision uniquely identifies a checkout and its ordered names.
+// Watcher changes and credential changes can both alter a verdict without
+// replacing that list. Cache only verdicts, never borrowed file-list strings.
 @(private = "file")
 uv_web_preview :: proc(b: ^strings.Builder, root: string) {
 	files, _ := fs_project_files_cached(root)
+	files = files[:min(len(files), UI_VIEW_FILES_MAX)]
 	strings.write_string(b, `,"preview":[`)
+	defer strings.write_byte(b, ']')
+	if len(files) == 0 do return
+	p := &viewer.preview
+	rev := fs_model.files[root].revision
 	creds := credential_snapshot(context.temp_allocator)
-	marks := credential_mark_cache_init(context.temp_allocator)
-	places := make(map[string]bool, context.temp_allocator)
-	n := 0
-	for rel in files[:min(len(files), UI_VIEW_FILES_MAX)] {
-		if uv_skip_file(rel) || !files_web_safe(root, fmt.tprintf("%s/%s", root, rel), &creds, &marks, &places) do continue
-		if n > 0 do strings.write_byte(b, ',')
-		n += 1
+	encoded, err := json.marshal(creds, {}, context.temp_allocator)
+	if err != nil do return
+	key: [32]u8
+	hash.hash_string_to_buffer(.SHA256, string(encoded), key[:])
+	if p.revision != rev || p.watch != fs_model.gen || p.cache != files_cache_gen || p.credentials != key {
+		marks := credential_mark_cache_init(context.temp_allocator)
+		places := make(map[string]bool, context.temp_allocator)
+		for rel, i in files {
+			p.safe[i] = !uv_skip_file(rel) && files_web_safe(root, fmt.tprintf("%s/%s", root, rel), &creds, &marks, &places)
+		}
+		p.credentials = key
+		p.revision, p.watch, p.cache = rev, fs_model.gen, files_cache_gen
+	}
+	first := true
+	for rel, i in files do if p.safe[i] {
+		if !first do strings.write_byte(b, ',')
+		first = false
 		uv_s(b, `{"rel":`, rel)
 		strings.write_byte(b, '}')
 	}
-	strings.write_byte(b, ']')
 }
 
 // A plain path hash lets a browser test guesses of the Mac's home folder offline.
@@ -2648,7 +2658,7 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 	search := cp.search
 	if !paths {
 		search = nil
-		if browser && s.focus_widget == "project_search" && viewer.search.root != "" && viewer.search.root == ui_web_projected_root() {
+		if browser && s.focus_widget == "project_search" && viewer.search.root != "" && viewer.search.root == ui_web_files_root() {
 			search = viewer.search.hits[:]
 		}
 	}
@@ -2698,7 +2708,7 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 	r, view := cp.changes, cp.changes_view
 	if browser {
 		view = nil
-		if r != nil && viewer.changes.root == r.root && r.root == ui_web_projected_root() do view = &viewer.changes
+		if r != nil && viewer.changes.root == r.root && r.root == ui_web_files_root() do view = &viewer.changes
 	}
 	show := r != nil && (paths || browser && selected != 0)
 	if show {

@@ -234,7 +234,7 @@ ui_supervisor_tick :: proc() {
 	// A parked VM must never be fed the next viewer’s filters.
 	if len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live {
 		ui_web_copy_step()
-		if viewer.search.root != "" && state.focus_widget == "project_search" && ui_search_step(&viewer.search, ui_web_projected_root(), web = true) {
+		if viewer.search.root != "" && viewer.search.next >= 0 && state.focus_widget == "project_search" && ui_search_step(&viewer.search, ui_web_files_root(), web = true) {
 			ui_sup.sent_version = ~state.version
 		}
 		ui_supervisor_views()
@@ -417,7 +417,7 @@ ui_supervisor_views :: proc() {
 	scope := Ui_View_Scope{web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
 	view := ui_supervisor_cp()^
 	ui_library_request(&ui_sup.library, &state, &view, true)
-	root := ui_web_projected_root()
+	root := ui_web_files_root()
 	if key := ui_view_hash(root); key != viewer.explorer_hash do viewer.explorer_hash, viewer.explorer_page = key, 0
 	view.explorer, view.explorer_page = root != "", viewer.explorer_page
 	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {

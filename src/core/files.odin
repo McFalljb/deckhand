@@ -19,7 +19,6 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
-import "core:sync"
 import "core:thread"
 import "core:time"
 
@@ -355,6 +354,7 @@ Files_Dir :: struct {
 	stamp:   Disk_Stamp, // before listing, so a concurrent change is picked up on the next poll
 	entries: [dynamic]Fs_Entry, // names owned
 	err:     string, // owned; "" = listed
+	loading: bool, // only this entry can accept the outstanding worker result
 	stale:   bool, // something changed in it: listed again when next needed
 	ignored: bool, // listed as ignored (inside an ignored folder)
 	real:    string, // owned; the folder's real path where it differs (below a symlinked folder): changes come by it
@@ -379,17 +379,15 @@ files_cache_gen: u64
 // or watcher invalidation while it runs invalidates the answer, not the worker's input.
 Files_Listing :: struct {
 	dir: string,
-	gen: u64,
 	listing: Files_Dir,
-	done: bool,
 }
 files_listing: ^Files_Listing
 
 files_listing_done :: proc() {
 	j := files_listing
-	if j == nil || !sync.atomic_load(&j.done) do return
+	if j == nil do return
 	context.allocator = runtime.heap_allocator()
-	if d := files_cache[j.dir]; d != nil && j.gen == files_cache_gen && d.stale {
+	if d := files_cache[j.dir]; d != nil && d.loading {
 		files_dir_clear(d)
 		delete(d.entries)
 		d^ = j.listing
@@ -417,12 +415,14 @@ files_dir :: proc(dir: string, ignored: bool, web := false) -> ^Files_Dir {
 		if files_listing == nil {
 			window_watch_folder(fs_root_of(dir))
 			fs_stats.relists += 1
-			files_listing = new_clone(Files_Listing{dir = strings.clone(dir), gen = files_cache_gen, listing = {ignored = ignored}})
+			d.loading = true
+			files_listing = new_clone(Files_Listing{dir = strings.clone(dir), listing = {ignored = ignored}})
 			thread.run_with_poly_data(files_listing, proc(j: ^Files_Listing) {
 				context.allocator = runtime.heap_allocator()
 				files_dir_load(&j.listing, j.dir, j.listing.ignored, true)
+				// The single outstanding listing belongs to the main thread once queued.
+				inbox_submit(File_List_Done{}, {kind = .Internal})
 				free_all(context.temp_allocator)
-				sync.atomic_store(&j.done, true)
 			})
 		}
 		return d
@@ -436,7 +436,7 @@ files_dir :: proc(dir: string, ignored: bool, web := false) -> ^Files_Dir {
 
 @(private = "file")
 files_dir_load :: proc(d: ^Files_Dir, dir: string, ignored, worker: bool) {
-	d.stale, d.ignored = false, ignored
+	d.stale, d.loading, d.ignored = false, false, ignored
 	t0 := time.tick_now()
 	_, d.stamp = path_stat(dir)
 	entries, err := fs_read_dir(dir, with_ignored = true, parent_ignored = ignored, for_user = true, worker = worker)
@@ -469,10 +469,10 @@ files_path_changed :: proc(path: string) {
 		return k == path || k == dir || (gitignore && strings.has_prefix(k, below))
 	}
 	for k, d in files_cache {
-		if d.stale && (files_listing == nil || k != files_listing.dir) do continue
+		if d.stale && !d.loading do continue
 		// by the path the tree shows, or by its real path (a folder open below a symlink)
 		if hit(k, path, dir, below, gitignore) || (d.real != "" && hit(d.real, path, dir, below, gitignore)) {
-			d.stale = true
+			d.stale, d.loading = true, false
 			files_cache_gen += 1
 		}
 	}
@@ -486,7 +486,7 @@ files_poll_dirs :: proc(root: string) -> bool {
 	for path, d in files_cache {
 		if d.stale do continue
 		if _, stamp := path_stat(path); stamp != d.stamp {
-			d.stale = true
+			d.stale, d.loading = true, false
 			files_cache_gen += 1
 			changed = true
 		}
@@ -523,8 +523,7 @@ files_view_free :: proc(v: ^Files_View) {
 @(private = "package")
 files_test_cleanup :: proc() {
 	files_view_free(&viewer.files)
-	delete(viewer.root)
-	viewer.root, viewer.root_version = "", 0
+	viewer.preview = {}
 	files_sel_set(&files_ui, nil)
 	files_sel_cursor(&files_ui, "")
 	files_sel_anchor(&files_ui, "")
@@ -1185,7 +1184,7 @@ files_edited_previews :: proc() -> []u64 {
 // Lists a folder again when next needed (an error row's Retry).
 files_retry :: proc(dir: string) {
 	if d := files_cache[dir]; d != nil {
-		d.stale = true
+		d.stale, d.loading = true, false
 		files_cache_gen += 1
 	}
 	window_state_changed()
@@ -1202,6 +1201,6 @@ files_web_safe :: proc(root, path: string, creds: ^Credential_Snapshot, marks: ^
 	// find_files, even ordinary names inside a credential place are private.
 	dir := k == .Dir ? path : tdir(path)
 	if dir == root do return true // the checkout has already been checked
-	if dir not_in places^ do places^[dir] = fs_credential_place(dir)
+	if dir not_in places^ do places^[dir] = fs_credential_place(dir, fresh = true)
 	return !places^[dir]
 }

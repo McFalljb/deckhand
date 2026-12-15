@@ -125,6 +125,7 @@ Restore_Path :: struct {
 }
 
 // Internal: a worker refreshed a project's file list (NUL-separated paths).
+// Empty root: the single directory listing in files.odin is ready instead.
 File_List_Done :: struct {
 	root: string,
 	out: string `cmd:"-"`,
@@ -250,7 +251,8 @@ files_cmd_apply :: proc(cmd: Command, caller: Caller, request_id: u64 = 0) -> (r
 		git_status_done(c)
 		return {ok = true}, false
 	case File_List_Done:
-		file_list_done(c)
+		if c.root == "" do files_listing_done()
+		else do file_list_done(c)
 		return {ok = true}, false
 	case Reveal_In_Finder:
 		if err := fs_reveal_path(c.path, caller); err != "" do return fail(err), false

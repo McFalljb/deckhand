@@ -338,7 +338,7 @@ waveb_work_files :: proc(t: ^testing.T) {
 		work_expect(t, e, key == "project_root" ? `"dir":"/p"` : `"dir":"/p/docs"`)
 		work_expect(t, e, `"paths":["/outside/a","/outside/b"]`)
 	}
-	work_expect(t, work_event(t, &h, I, "drop_open", "drop", local_drop = `{"file":"/p/a"}`), `"action":"open_file","args":{"path":"/p/a"}`)
+	work_expect(t, work_event(t, &h, I, "drop_open", "drop", local_drop = `{"file":"/p/a"}`), `"action":"drop_open","args":{"path":"/p/a"}`)
 	// External paths never arrive in client args. A local drop is a proposal, not a copy or move.
 	finder := `{"file":"/outside/a"}`
 	row := `{"row":{"root":"/p","path":"/p/src/a"}}`
@@ -350,7 +350,7 @@ waveb_work_files :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, I, "confirm_copy") == 0)
 	work_event(t, &h, I, "dir:docs", "drop", local_drop = finder)
 	work_expect(t, work_event(t, &h, I, "confirm_copy"), `"action":"fs_copy","args":{"from":"/outside/a","to":"/p/docs/a","unique":true}`)
-	work_expect(t, work_event(t, &h, I, "drop_open", "drop", local_drop = row), `"action":"open_file","args":{"path":"/p/src/a"}`)
+	work_expect(t, work_event(t, &h, I, "drop_open", "drop", local_drop = row), `"action":"drop_open","args":{"path":"/p/src/a"}`)
 	testing.expect_value(t, work_event(t, &h, I, "dir:src", "drop", local_drop = row), "")
 	testing.expect(t, work_node(tr, I, "confirm_move") == 0, "already in src")
 	work_event(t, &h, I, "cancel_drop")

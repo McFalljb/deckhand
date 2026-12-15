@@ -523,8 +523,7 @@ return ui.component{
 		drop_open = function(st, a)
 			local path = a.row and a.row.root == a.root and not a.row.dir and a.row.path or a.file
 			if drop or not path then return end
-			if a.pane then deck.actions.dispatch(deck.act("focus_pane", {pane = a.pane})) end
-			deck.actions.dispatch(deck.act("open_file", {path = path}))
+			deck.actions.dispatch{kind = "native", action = "drop_open", args = {path = path, pane = a.pane}}
 		end,
 		drop_row = function(st, a)
 			if drop or a.row and a.row.root ~= a.root then return end

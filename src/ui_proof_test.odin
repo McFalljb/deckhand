@@ -2902,8 +2902,19 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 	uilua.host_update(&b.host)
 	proof_frame(t, &b, "editor")
 	p = point(t, &b, "editor")
-	testing.expect(t, ui_bridge_drop_files(p.x, p.y, {"/p/b.md"}))
-	testing.expectf(t, len(proof_runs) == 3 && proof_runs[1] == "focus_pane" && proof_runs[2] == "open_file", "focus the editor pane first: %v", proof_runs[:])
+	{
+		prev := state^
+		state^ = s
+		defer state^ = prev
+		b.cfg.run = proc(cmd: core.Command) -> core.Result {
+			proof_run(cmd)
+			return core.fail("not openable")
+		}
+		testing.expect(t, ui_bridge_drop_files(p.x, p.y, {#directory}))
+		testing.expect_value(t, len(proof_runs), 1) // a folder does nothing
+		testing.expect(t, ui_bridge_drop_files(p.x, p.y, {"/p/b.md"}))
+		testing.expectf(t, len(proof_runs) == 2 && proof_runs[1] == "open_file", "refused open never moves focus: %v", proof_runs[:])
+	}
 	p = point(t, &b, "path:a.md")
 	ui_bridge_pointer(&b, .Down, p.x, p.y, 1)
 	ui_bridge_pointer(&b, .Up, p.x, p.y, 1)

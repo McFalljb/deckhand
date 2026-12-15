@@ -27,44 +27,47 @@ key enter
 waitfor took 5000
 waitstate 5000 open_sessions.0.comments.# 0
 # 3. Send now, from the browser tab's strip: pi.prompt with the image
-clickid tab 1
+clicknode tabs/tab:$strip1
 wait 250
 web_comment 10 10 100 60 Send this one now
 eventually
 assert_state open_sessions.0.comments.# 1
-clickid cm_send 0
+clicknode tab_tools/comments
 wait 250
 waitstate 5000 open_sessions.0.comments.# 0
 # 4. View, Edit (Enter saves) and Delete
 web_comment 10 10 100 60 First text
 wait 250
-clickid cm_view 0
-wait 250
-wait 200
-clickid cm_edit 0
+clicknode tab_tools/comment_list
 eventually
-assert_state focus.id comment_edit
-key backspace
+assert_node comment:*/text First text
+clicknode comment:*/edit
+clicknode comment:*/text
+eventually
+assert_focused comment:*/text
+key a cmd
 type Second text
 key enter
+eventually
 assert_state open_sessions.0.comments.0.text Second text
 shot comments/list
-clickid cm_delete 0
+clicknode comment:*/delete
 eventually
 assert_state open_sessions.0.comments.# 0
 # 5. closing the tab asks first; Cancel keeps it, Drop and close closes it
 web_comment 10 10 100 60 Keep or drop
 wait 250
-clickid tabclose 1
+clicknode tabs/close:$strip1
 wait 250
 assert_state open_sessions.0.tabs.# 2
 assert_state comments_ask.tab_id $tab
+assert_drawn Drop and close
 shot comments/close-prompt
 clickid cm_ask_cancel 0
 wait 250
 assert_state open_sessions.0.tabs.# 2
 assert_state open_sessions.0.comments.# 1
-clickid tabclose 1
+clicknode tabs/close:$strip1
 wait 250
 clickid cm_ask_drop 0
 eventually
@@ -95,9 +98,9 @@ type ok
 key enter
 waitfor message ok took 5000
 waitstate 5000 open_sessions.0.comments.# 0
-clickid tab 1
+clicknode tabs/tab:$strip1
 wait 250
-clickid tabclose 1
+clicknode tabs/close:$strip1
 eventually
 assert_state open_sessions.0.tabs.# 1
 # 5c. the browser's picker (browser_annotate.odin): comment mode, a click on an element whose text
@@ -121,9 +124,9 @@ type picked
 key enter
 waitfor message picked took 5000
 waitstate 5000 open_sessions.0.comments.# 0
-clickid tab 1
+clicknode tabs/tab:$strip1
 wait 250
-clickid tabclose 1
+clicknode tabs/close:$strip1
 eventually
 assert_state open_sessions.0.tabs.# 1
 # 6. no bridge: comments wait, Send now does nothing
@@ -133,13 +136,13 @@ command {"type":"focus_tab","tab_id":$pitab}
 type quit-bridge
 key enter
 waitstate 5000 open_sessions.0.tabs.0.agent unknown
-clickid tab 1
+clicknode tabs/tab:$strip1
 wait 250
 web_comment 10 10 100 60 Waits for pi
 eventually
 assert_state open_sessions.0.comments.# 1
 assert_state open_sessions.0.comments_wait Deckhand's bridge is not connected to pi in this session
-clickid cm_send 0
+clicknode tab_tools/comments
 wait 250
 wait 300
 assert_state open_sessions.0.comments.# 1

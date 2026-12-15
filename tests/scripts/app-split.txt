@@ -8,10 +8,14 @@ window front
 app_open build/fake-app
 app_waitstatus running 20000
 app_waitframe 5 20000
-# the app splits off right (⌃⇧⌘→); a page opens in the pi tab's pane, which gets the keyboard
-key right cmd ctrl shift
+# Split the app right from its tab menu, then select pi's pane for the page.
+rclicknode tabs/tab:$strip1
+eventually
+assert_node tab_menu/split_right Split right
+clicknode tab_menu/split_right
 waitstate 5000 open_sessions.0.panes.# 2
-key left cmd ctrl
+clicknode tabs/tab:$strip0
+eventually
 assert_state open_sessions.0.focused_pane $pane0
 web_open tests/web/browser.html
 web_waitpaint 10000
@@ -27,10 +31,13 @@ command {"type":"app_screenshot","tab_id":$ptab1}
 assert_finished ok true
 assert_finished data.visible true
 shot app-split/beside
-assert_state open_sessions.0.tabs.1.ring_w 389
+# At half width, the page truncates its fractional view; the app snaps both
+# edges to pixels and the split handle takes four points from its side.
+eventually 5000
+assert_state open_sessions.0.tabs.1.ring_w 423
 assert_state open_sessions.0.tabs.1.on_screen true
 assert_state open_sessions.0.tabs.2.on_screen true
-web_assert view 390x744
+web_assert view 426x671
 # a click in the app: its pane gets the keyboard, the app the click (its own coordinates)
 app_click 100 80
 app_waitlog "event":"mouse","action":"down","button":"left","x":100.0,"y":80.0 3000
@@ -43,9 +50,9 @@ web_title chk z=false
 # the divider moves: the app's ring follows its pane once it settles; the page's view its own
 wait 700
 divider pane 0 -120
-waitstate 5000 open_sessions.0.tabs.1.ring_w 509
-assert_state open_sessions.0.tabs.1.ring_h 744
-web_assert view 270x744
+waitstate 5000 open_sessions.0.tabs.1.ring_w 543
+assert_state open_sessions.0.tabs.1.ring_h 671
+web_assert view 306x671
 app_waitframe 5 5000
 assert_app_pixel 5 5 202830
 quit

@@ -5,15 +5,22 @@ wait 800
 window front
 command {"type":"select_project","project_id":$project}
 wait 300
-# aaaa-1 (older: row 1), then bbbb-2 (row 0); then back to aaaa-1 (the Open group's row 1)
-clickid sess 1
+# Resume aaaa-1, then bbbb-2; return to the first via the Bridge.
+clicknode open:projects
+eventually
+assert_node resume:aaaa-1/action Resume
+clicknode resume:aaaa-1
 waitfor ARGS 10000
-clickid sess 0
-wait 500
-clickid open 1
-wait 300
+clicknode open:projects
+eventually
+assert_node resume:bbbb-2/action Resume
+clicknode resume:bbbb-2
+eventually
+assert_state open_sessions.1.pi_session_id bbbb-2
+clicknode group:*/row:*/session:$open0
+eventually
 assert_state open_sessions.0.pi_session_id aaaa-1
-assert_state current_session $session
+assert_state current_session $open0
 # a shell tab in aaaa-1 ($last from here on) runs the fake agent
 command {"type":"new_shell_tab","session":$session}
 wait 800
@@ -34,7 +41,7 @@ assert_state open_sessions.1.agent_status none
 wait 300
 shot agent-status/working
 # the tab's tooltip: where the status came from and when
-hover tab 1
+hovernode tabs/tab:$strip1
 eventually
 assert_tip fake-agent: working · OSC 7501, now — Thinking
 # ---- blocked: waiting for you
@@ -42,7 +49,7 @@ command {"type":"send_text","tab_id":$last,"text":"block\n"}
 waitstate 5000 open_sessions.0.tabs.1.agent_status.dot waiting
 assert_state open_sessions.0.tabs.1.agent_status.osc7501.kind permission
 assert_state open_sessions.0.agent_status waiting
-hover open 0
+hovernode group:*/row:*/session:$open0
 eventually
 assert_tip shell 1: fake-agent: waiting for permission · OSC 7501, now — Edit main.odin?
 shot agent-status/blocked
@@ -62,27 +69,30 @@ command {"type":"focus_tab","tab_id":$last}
 eventually
 assert_state open_sessions.0.tabs.1.agent_status.unseen false
 assert_state open_sessions.0.agent_status none
-# ---- Mark as unread / Mark as read from the row's menu (the Open group's current row)
-rclickid open 0
+# ---- Mark as unread / Mark as read from the current session's row menu
+rclicknode group:*/row:*/session:$open0
 eventually
-assert_menurows Pin|New Claude tab here|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Restart session|Close session
-clickmenu Mark as unread
+assert_node deckhand.sidebar/row_menu Peek|Focus|Pin|Hide|Mark as unread|Restart session|New session in project|Rename project…|Close session
+clicknode row_menu/unread
 eventually
 assert_state open_sessions.0.tabs.1.agent_status.unseen true
 assert_state open_sessions.0.agent_status unseen
 shot agent-status/marked-unread
-rclickid open 0
-clickmenu Mark as read
+rclicknode group:*/row:*/session:$open0
+eventually
+assert_node row_menu/unread Mark as read
+clicknode row_menu/unread
 eventually
 assert_state open_sessions.0.agent_status none
 # marked unread, then looked at again: read
-rclickid open 0
-clickmenu Mark as unread
+rclicknode group:*/row:*/session:$open0
+clicknode row_menu/unread
 eventually
 assert_state open_sessions.0.tabs.1.agent_status.unseen true
-clickid open 1
-wait 300
-clickid open 1
+clicknode group:*/row:*/session:$open1
+eventually
+assert_state current_session $open1
+clicknode group:*/row:*/session:$open0
 eventually
 assert_state open_sessions.0.tabs.1.agent_status.unseen false
 # ---- the window behind: a finish is unseen even on the active tab; coming back reads it
@@ -160,26 +170,44 @@ waitfor HANDSHAKE-OK-2 10000
 command {"type":"send_text","tab_id":$last,"text":"block\n"}
 waitstate 5000 open_sessions.0.agent_status waiting
 assert_rows sessions Which unit should the search index use,Import recipes from a CSV export
-# the project row's menu sorts its sessions: "Sessions by attention"
-rclickid proj 0
+# The Bridge's sort menu orders sessions by attention.
+clicknode view_bar/header/sort
 eventually
-assert_menurows Pin|New session|New session with flags…|New Claude tab|New Claude tab with flags…|Rename…|-|Sessions by recent activity|Sessions by name|Sessions by created|Sessions by attention|-|Reveal in Finder|Copy path|-|Hide
+assert_node sort_menu Recent|Name|Created|Needs you first|Group by project|Compact rows
 shot agent-status/sessions-sort-menu
-clickmenu Sessions by attention
+clicknode sort_menu/attention
 eventually
 assert_state sidebar.sort.sessions attention
 assert_rows sessions Import recipes from a CSV export,Which unit should the search index use
 shot agent-status/attention-sort
-# projects too, from the sort button on the PROJECTS heading (the project row rolls its sessions up)
-clickid sort 0
+# The project sort cycles Recent → Name → Created → Attention in Quick switch.
+key k cmd
 eventually
-assert_menurows Recent activity|Name|Created|Needs attention|-|Show hidden
+assert_focused deckhand.palette/query
+type Sort projects
+eventually
+assert_node results/action:sort_projects/title Sort projects (next order)
 shot agent-status/sort-menu
-clickmenu Needs attention
+clicknode results/action:sort_projects
+eventually
+assert_state sidebar.sort.projects name
+key k cmd
+eventually
+assert_palette 0 action:sort_projects
+key enter
+eventually
+assert_state sidebar.sort.projects created
+key k cmd
+eventually
+assert_palette 0 action:sort_projects
+key enter
 eventually
 assert_state sidebar.sort.projects attention
 # back to recent
-command {"type":"set_sort","section":"sessions","by":"recent"}
+clicknode view_bar/header/sort
+clicknode sort_menu/recent
+eventually
+assert_state sidebar.sort.sessions recent
 assert_rows sessions Which unit should the search index use,Import recipes from a CSV export
 # light look, one shot
 ui_command {"type":"set_appearance","mode":"light"}

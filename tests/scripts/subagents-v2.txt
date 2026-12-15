@@ -71,12 +71,13 @@ ui_command {"type":"subagent_profiles_get"}
 assert_result ok true
 assert_result data.profiles.# 7
 
-# 4. The legacy palette entry "Atlas: Instructions & Skills" lands on Settings → Subagents (PR 6)
+# 4. Quick switch's Crew shortcut opens Settings → Crew & Subagents.
 key k cmd
-type Atlas: Instructions & Skills
-assert_palette 0 action:atlas_tab_skills_rules
-key enter
 eventually
+assert_node results/quick:crew/title Crew · Subagent profiles
+clicknode results/quick:crew
+eventually
+assert_node header/breadcrumb Settings / Crew & Subagents
 assert_drawn Subagents
 assert_drawn perf-auditor-clone
 shot subagents-v2/settings-subagents
@@ -85,13 +86,31 @@ wait 200
 
 # 5. Navigate full Usage page cleanly (including offline seeded Subagents Breakdown)
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type Usage
-assert_palette 0 action:usage_page
-key enter
+eventually
+assert_node results/action:usage_page/title Usage
+clicknode results/action:usage_page
 eventually
 assert_drawn Usage
 assert_drawn Parent vs Subagents
 shot subagents-v2/usage-page
+key escape
+eventually
+assert_state focus.kind terminal
+
+# 6. The legacy palette entry must still lead to the Subagents profiles.
+key k cmd
+eventually
+assert_focused deckhand.palette/query
+type Atlas: Instructions & Skills
+eventually
+assert_palette 0 action:atlas_tab_skills_rules
+key enter
+eventually
+assert_drawn Subagents
+assert_drawn perf-auditor-clone
 key escape
 wait 200
 quit

@@ -3,11 +3,20 @@ wait 1000
 command {"type":"select_project","project_id":$project}
 wait 300
 # three listed sessions (newest first): an error, a question, waiting for you
-clickid sess 0
+clicknode open:projects
+eventually
+assert_node resume:cccc-3/action Resume
+clicknode resume:cccc-3
 waitfor cccc-3 10000
-clickid sess 1
+clicknode open:projects
+eventually
+assert_node resume:bbbb-2/action Resume
+clicknode resume:bbbb-2
 waitfor bbbb-2 10000
-clickid sess 2
+clicknode open:projects
+eventually
+assert_node resume:aaaa-1/action Resume
+clicknode resume:aaaa-1
 waitfor aaaa-1 10000
 wait 1500
 assert_state open_sessions.0.tabs.0.agent error
@@ -32,7 +41,7 @@ assert_state open_sessions.3.tabs.0.panels.2.panel todos
 # only the tab's own bridge publishes panels: not a script
 command {"type":"panel.set","tab_id":$pitab,"panel":"x","rows":[]}
 assert_result error not allowed for this caller
-hover sess 1
+hovernode group:*/row:*/session:$open1
 wait 500
 shot panels/panels-graphite
 # a shell tab of the same session still shows the pi tab's panels
@@ -40,20 +49,23 @@ command {"type":"new_shell_tab","session":$session}
 wait 500
 shot panels/panels-shell-tab
 command {"type":"focus_tab","tab_id":$pitab}
-# fold a section by clicking its header (a command), unfold again
-clickid panelhead 1
+# The Inspector folds locally: only the section body disappears.
 eventually
-assert_state layout.collapsed.0 shells
+assert_node section:shells/body/panel:*/row:#1 Shells
+clicknode section:shells/head/fold
+eventually
+assert_no_node section:shells/body
+assert_node section:shells/head/fold Background shells
 shot panels/panels-folded
-clickid panelhead 1
+clicknode section:shells/head/fold
 eventually
-assert_state layout.collapsed.# 0
+assert_node section:shells/body/panel:*/row:#1 Shells
 # the toggle: ⌥⌘B and the button in the tab strip
 key b cmd alt
 eventually
 assert_state layout.right_open false
 shot panels/panels-hidden
-clickid togglepanels
+clicknode tab_row/context
 eventually
 assert_state layout.right_open true
 ui_command {"type":"set_theme","name":"warm"}

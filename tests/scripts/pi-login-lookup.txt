@@ -6,9 +6,11 @@ waitstate 20000 pi_installed true
 wait 6000
 assert_state pi_installed true
 shot pi-login-lookup/found
-rclickid proj 0
-wait 300
-clickmenu New session
+menu new_session
+eventually
+assert_node launch/actions/start Start in demo
+clicknode harnesses/harness:pi
+clicknode launch/actions/start
 waitfor FAKE PI login ARGS: 20000
 shot pi-login-lookup/pi-tab
 quit

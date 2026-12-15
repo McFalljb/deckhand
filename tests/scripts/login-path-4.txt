@@ -15,13 +15,16 @@ key enter
 waitfor MARK=probe-1 10000
 assert_screen LE TOOL OK
 shot login-path/merged
-# the gear's Refresh shell environment: the shell is asked again (probe-2)
-clickid settings
-wait 300
-hover pop 28
-wait 200
+# Refresh shell environment from Quick switch: the shell is asked again (probe-2)
+key k cmd
+eventually
+assert_focused deckhand.palette/query
+type Refresh shell environment
+eventually
+assert_palette 0 action:refresh_shell_env
+hovernode results/action:refresh_shell_env
 shot login-path/refresh-row
-clickid pop 28
+clicknode results/action:refresh_shell_env
 wait 1500
 shot login-path/refreshed
 # a new shell tab gets the new answer

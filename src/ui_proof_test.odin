@@ -3205,6 +3205,25 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 		testing.expect(t, proof_click(&b, proof_id(tree, "cancel_drop")))
 		proof_frame(t, &b, "cancel")
 	}
+	// The empty editor owns the call to action and centres it in the remaining pane.
+	{
+		tree := ui_bridge_tree(&b)
+		cmds := proof_frame(t, &b, "empty editor")
+		editor, _ := proof_box(&b, proof_id(tree, "editor_empty"))
+		centred := false
+		for i in 0 ..< cmds.length {
+			rc := clay.RenderCommandArray_Get(&cmds, i)
+			if rc.commandType != .Text do continue
+			text := rc.renderData.text.stringContents
+			if !strings.has_prefix(string(text.chars[:text.length]), "Choose a file") do continue
+			r := rc.boundingBox
+			centred = abs(r.x + r.width/2 - editor.x - editor.z/2) <= 1
+		}
+		testing.expect(t, centred, "centre the drawn hint, not just the full-width text box")
+		open, found := proof_box(&b, proof_id(tree, "open_file", proof_find(tree, "editor_empty")))
+		testing.expectf(t, found && open.z > 0 && abs(open.x + open.z/2 - editor.x - editor.z/2) <= 1 &&
+		                abs(open.y + open.w/2 - editor.y - editor.w/2) < 48, "open %v centred in %v", open, editor)
+	}
 	p := point(t, &b, "editor_empty")
 	testing.expect(t, ui_bridge_drop_files(p.x, p.y, {"/p/a.md"}))
 	testing.expect(t, proof_ran("open_file") == 1 && proof_ran("open_workspace") == 0)
@@ -3234,6 +3253,44 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 	tree := ui_bridge_tree(&b)
 	menu := proof_find(tree, "file_menu")
 	testing.expect(t, menu != 0 && tree.nodes[menu].kind == .Menu && proof_find(tree, "markdown", menu) != 0 && proof_find(tree, "file_form") == 0)
+}
+
+// A selection must not steal pointer hits from the editor beyond the divider.
+@(test)
+explorer_selection_bounds :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.layout.left_tab = .Files
+	s.open_sessions[1].ide = {}
+	s.open_sessions[1].active_tab = 0
+	if !proof_open(t, &b, &s, "") do return
+	assert(uilua.host_set_view(&b.host, "files", `{"left_tab":"files","root":"/p","visible":[{"path":"/p/pi-claude-bridge","name":"pi-claude-bridge","dir":true}]}`))
+	uilua.host_update(&b.host)
+	proof_frame(t, &b, "Explorer")
+	if !testing.expect(t, proof_click(&b, proof_id(ui_bridge_tree(&b), "dir:pi-claude-bridge"))) do return
+	original := font_config
+	defer fonts_apply(original, 1)
+	for scale in ([]f32{1, 1.3, 1.5}) {
+		cfg := original
+		cfg.ui_pt, cfg.ui_small_pt = 13 * scale, 11 * scale
+		if !testing.expect(t, fonts_apply(cfg, 1)) do return
+		for width in ([]f32{1440, 1024, 900}) {
+			if uilua.host_set_width(&b.host, int(width)) do uilua.host_update(&b.host)
+			proof_frame(t, &b, "selected folder", width = width)
+			tree := ui_bridge_tree(&b)
+			explorer := proof_find(tree, "explorer")
+			bounds, shown := proof_box(&b, tree.nodes[explorer].id)
+			if !testing.expect(t, shown && bounds.z > 0, "Explorer visible") do return
+			for key in ([]string{"filter", "new_file", "new_folder", "refresh", "show_ignored", "selected", "file_actions", "trash", "deselect", "cut", "copy", "duplicate"}) {
+				r, found := proof_box(&b, proof_id(tree, key, explorer))
+				testing.expectf(t, found && r.z > 0 && r.x >= bounds.x && r.x + r.z <= bounds.x + bounds.z + 0.5,
+				                "%v× at %v: %s %v inside %v", scale, width, key, r, bounds)
+			}
+		}
+	}
 }
 
 // The in-process window renders its own replica, not the core's State. Drive the real

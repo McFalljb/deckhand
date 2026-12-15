@@ -152,7 +152,7 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   `action` node when available. Keep the previous list while refreshing.
 - `ui.kit.card`: `k.card{key="facts", w="grow", owner, schedule}`. Neutral raised column.
 - `ui.kit.toolbar`: `k.toolbar{key="actions", label="Report actions", justify="end", cancel, save}`.
-  Wraps unless `wrap=false`. Put the primary last.
+  Wraps unless `wrap=false`. `gap` defaults to 8. Put the primary last.
 - `ui.kit.menu_item`: `k.menu_item{key="remove", label="Remove…", intent="danger", on_press=ui.intent("remove")}`.
 - `ui.kit.menu`: `k.menu{key="row_menu", label="Report actions", on_toggle=ui.intent("dismiss"), remove}`.
   Use a named button and/or `on_context` to open it; existing provider layering rules apply.
@@ -218,7 +218,7 @@ The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `act
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
 - `tone`: `default`, `muted`, `secondary`, `accent`, `running`, `waiting`, `done`, `error`, `on_accent`.
 - `weight`: `regular`, `medium`, `semibold`, `bold`.
-- `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`.
+- `align`, `justify`: `start`, `center`, `end`, `stretch`, `between`. `justify="center"` centres `ui.text` lines horizontally.
 - `motion`: `hover`, `switch`, `slide`.
 - `nav` (`ui.focus_group`): `vertical`, `horizontal`, `grid`.
 - `live`: `polite`, `assertive`.

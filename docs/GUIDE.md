@@ -2332,9 +2332,10 @@ Choose **IDE** (⇧⌘E, View › Files) to browse the active session's project,
 project when no session is open. Use **Session** to go back.
 
 - **Open folder…** (⌘O, File or the Bridge; **Open folder in IDE** in the palette) accepts
-  either a folder or a file. You can also enter an absolute file path in **Open file…** (⌘P)
-  or drop a folder or file on the window outside a dedicated drop target. The Bridge still
-  adds dropped folders as projects, terminals paste paths, and Explorer folders offer Copy.
+  either a folder or a file. Choose **Open file…** (⌘P) in the empty desktop editor to
+  search by name or enter an absolute path on the Mac. You can also drop a folder or file
+  on the window outside a dedicated drop target. The Bridge still adds dropped folders as
+  projects, terminals paste paths, and Explorer folders offer Copy.
 - `open_workspace` keeps a file or folder in the current session if it belongs there,
   including in a worktree. Otherwise the closest registered project wins, then Atlas for
   its own files and notes. Opening an Atlas file or note shows Home without starting

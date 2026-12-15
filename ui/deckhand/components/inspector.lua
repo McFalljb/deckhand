@@ -373,17 +373,19 @@ local function workspace_details(p)
 		local changes = d and d.kind == "changes"
 		local name = changes and (p.change and p.change.path or "Select a changed file") or
 			d and ((d.name or d.title) .. (d.dirty and " · Modified" or "")) or "No file selected"
-		rows[1] = ui.text{key = "project", p.project, tone = "secondary", wrap = true}
+		rows[1] = ui.text{key = "project", p.project, tone = "secondary", elide = "middle"}
 		rows[2] = k.card{key = "document", w = "grow",
-			ui.text{key = "name", name, weight = "medium", wrap = true},
-			ui.text{key = "counts", #p.docs .. " open · " .. p.dirty .. " unsaved", tone = "secondary"}}
+			ui.text{key = "name", name, weight = "medium", elide = "middle"},
+			ui.text{key = "counts", #p.docs .. " open · " .. p.dirty .. " unsaved", tone = "secondary", wrap = true}}
 		if changes then return ui.column{key = "details", pad = {12, 0}, gap = 8, table.unpack(rows)} end
 		rows[3] = k.section{key = "outline", label = "Outline"}
 		for i, sym in ipairs(p.symbols) do
-			rows[#rows + 1] = k.button{key = "symbol:" .. i, intent = "quiet", justify = "start", icon = "file_code", label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true,
-				pad = {0, 4, 0, 4 + (sym.depth or 0) * 8}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
+			rows[#rows + 1] = k.button{key = "symbol:" .. i, intent = "quiet", justify = "start", icon = "file_code", label = sym.name .. "  ·  " .. sym.line, w = "grow", hide_label = true,
+				pad = {4, 4, 4, 4 + math.min(4, sym.depth or 0) * 8}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line}),
+				ui.text{key = "name", sym.name, w = "grow", elide = "end"}, ui.text{key = "line", tostring(sym.line), tone = "secondary"},
+				ui.text{key = "kind", sym.kind or "", tone = "secondary", max_w = 72, clip = true}}
 		end
-		if #p.symbols == 0 then rows[#rows + 1] = ui.text{key = "none", "No outline", tone = "muted"} end
+		if #p.symbols == 0 then rows[#rows + 1] = ui.text{key = "none", "No outline", w = "grow", justify = "center", pad = 12, tone = "secondary"} end
 	else
 		rows[1] = ui.text{key = "project", p.project, weight = "semibold"}
 		rows[2] = ui.text{key = "count", enabled(p), tone = "secondary", wrap = true}

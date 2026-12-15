@@ -98,6 +98,7 @@ export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"
   if (l.w.min) out["--uit-min-w"] = out.minWidth;
   if (l.pad.some((x) => x)) out.padding = l.pad.map(space).join(" ");
   if (l.gap) out.gap = space(l.gap);
+  if (n.kind === "text" && l.justify === 2) out.textAlign = "center";
   if (n.kind === "row" || n.kind === "column" || n.kind === "focus_group" || n.kind === "slot") {
     if (l.align) out.alignItems = ALIGN[l.align] ?? "stretch";
     if (l.justify) out.justifyContent = JUSTIFY[l.justify] ?? "flex-start";

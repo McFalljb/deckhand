@@ -284,7 +284,7 @@
 .uit-p-desktop .uit-sel .uit-k-text:is(.uit-tone-2, .uit-tone-3) { font-weight: 400; }
 .uit-p-desktop .uit-k-button > [data-uit-key="copy"] + [data-uit-key="action"] { font-size: .71875rem; }
 .uit-p-desktop [data-uit-key="deckhand.work"] > [data-uit-key="address"] .uit-k-button { padding-inline: 6px; gap: 0; }
-.uit-p-desktop [data-uit-key="checkout"] { margin-left: auto; font: 11px var(--uit-mono); }
+.uit-p-desktop .uit-k-button[data-uit-key="checkout"] { margin-left: auto; font: 11px var(--uit-mono); }
 .uit-p-desktop [data-uit-key="status"] { font-size: .71875rem; justify-content: space-between; }
 .uit-p-desktop [data-uit-key="deckhand.work"] :is([data-uit-key="tabs"], [data-uit-key="modes"]) { border-bottom: none; }
 .uit-p-desktop [data-uit-key="tab_row"] { background: color-mix(in srgb, var(--uit-c-bg) 72%, var(--uit-c-rail)); }
@@ -374,8 +374,10 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-term-mirror { min-height: 120px; } /* a read-only preview (Term.tsx TermMirror): never resized by its pane */
 .uit-mirror, .uit-platform { flex: 1; display: flex; flex-direction: column; gap: 6px; align-items: center; justify-content: center; text-align: center; padding: 20px; color: var(--uit-c-muted); border: 1px dashed var(--uit-c-line); border-radius: 10px; margin: 8px; }
 .uit-platform strong { color: var(--uit-c-fg); }
-.uit-md { display: flex; flex-direction: column; min-width: 0; }
-.uit-md-bar { display: flex; gap: 6px; padding: 6px 0; }
+.uit-md { display: flex; flex-direction: column; min-width: 0; padding-inline: 12px; }
+.uit-md-bar { display: flex; gap: 8px; padding: 4px 0; }
+.uit-md-bar .uit-chip { min-height: 28px; }
+.uit-p-compact :is(.uit-md-bar .uit-chip, .uit-editor .uit-btn, .uit-find-input) { min-width: var(--uit-tap); min-height: var(--uit-tap); }
 .uit-md-body { line-height: 1.55; overflow-wrap: anywhere; }
 .uit-md-body a { color: var(--uit-c-accent); }
 .uit-md-body code { font-family: var(--uit-mono); font-size: 12px; background: var(--uit-c-rail); padding: 1px 4px; border-radius: 4px; }
@@ -401,7 +403,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 
 /* ---- the web editor ---- */
 .uit-editor { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--uit-c-bg); }
-.uit-editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--uit-c-line); background: var(--uit-c-rail); }
+.uit-editor-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--uit-c-line); background: var(--uit-c-rail); }
 .uit-editor-name { font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .uit-dirty { color: var(--uit-c-warm); font-size: 10px; }
 .uit-badge-ro { font-size: 11px; color: var(--uit-c-muted); border: 1px solid var(--uit-c-line); border-radius: 999px; padding: 0 6px; }

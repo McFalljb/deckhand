@@ -143,10 +143,10 @@ local function project_files(p, st)
 	end
 	local root_drop = p.root ~= "" and target(p.root, true) or nil
 	local searching = q ~= "" and p.live and not ranked
-	return ui.scroll{key = "project_scroll", grow = 1,
+	return ui.scroll{key = "project_scroll", grow = 1, min_h = 48,
 		searching and #rows > 0 and ui.text{key = "searching", "Searching…", tone = "muted"} or false,
 		#rows > 0 and ui.tree{key = "project", file_keys = true, label = "Project files", table.unpack(rows)} or
-			ui.text{key = "project_empty", searching and "Searching…" or q ~= "" and "No file matches" or "No project files", tone = "muted", on_drop = root_drop},
+			ui.text{key = "project_empty", searching and "Searching…" or q ~= "" and "No file matches" or "No project files", w = "grow", justify = "center", pad = {12, 0}, wrap = true, tone = "muted", on_drop = root_drop},
 		root_drop and ui.column{key = "project_root", grow = 1, min_h = 24, on_drop = root_drop} or false}, first
 end
 
@@ -162,13 +162,13 @@ local function file_ops(p, st)
 	if p.root == "" then return false end
 	if drop then
 		local move = drop.internal and not drop.alt and not p.paths[drop.to]
-		return ui.column{key = "drop", gap = 4, pad = 6, bg = "pop", border = "line", radius = "radius.md",
+		return k.card{key = "drop", w = "grow",
 			ui.text{key = "source", #drop.paths == 1 and drop.paths[1] or #drop.paths .. " items", wrap = true},
 			ui.text{key = "destination", "Into " .. drop.folder .. "/", wrap = true},
-			ui.row{key = "actions", gap = 4, wrap = true,
-				ui.button{key = "cancel_drop", label = "Cancel", on_press = ui.intent("cancel_drop")},
-				ui.button{key = "confirm_copy", label = "Copy here", on_press = ui.intent("confirm_drop", {seq = p.seq})},
-				move and ui.button{key = "confirm_move", label = "Move here", on_press = ui.intent("confirm_drop", {move = true, seq = p.seq})} or false}}
+			k.toolbar{key = "actions", label = "Drop files", gap = 4,
+				k.button{key = "cancel_drop", intent = "quiet", label = "Cancel", on_press = ui.intent("cancel_drop")},
+				k.button{key = "confirm_copy", label = "Copy here", on_press = ui.intent("confirm_drop", {seq = p.seq})},
+				move and k.button{key = "confirm_move", label = "Move here", on_press = ui.intent("confirm_drop", {move = true, seq = p.seq})} or false}}
 	end
 	local undo = p.undo and p.undo.seq > st.trash_seq and p.undo.path == st.trash_path and p.undo
 	local source = st.op ~= "" and p.paths[st.from] and st.from
@@ -188,25 +188,25 @@ local function file_ops(p, st)
 	end
 	local new_file = ui.intent("op", {op = "file", base = dest, root = p.root})
 	local new_folder = ui.intent("op", {op = "folder", base = dest, root = p.root})
-	local bar = ui.row{key = "file_ops", gap = 3, wrap = true, role = "toolbar", label = "Project files",
-		ui.button{key = "new_file", h = 27, pad = {0, 5}, label = "File", icon = "new_file", fg = "hi", selected = st.op == "file", on_press = new_file},
-		ui.button{key = "new_folder", h = 27, pad = {0, 5}, label = "Folder", icon = "new_folder", fg = "hi", selected = st.op == "folder", on_press = new_folder},
-		ui.button{key = "refresh", h = 27, pad = {0, 5}, label = "Refresh", icon = "refresh", fg = "muted", on_press = {kind = "native", action = "files_refresh", args = {}}},
-		ui.toggle{key = "show_ignored", label = "Show ignored files", h = 25, on = p.show_ignored,
+	local bar = k.toolbar{key = "file_ops", gap = 4, label = "Project files",
+		k.button{key = "new_file", dense = true, intent = "quiet", pad = 4, gap = 4, label = "File", icon = "new_file", fg = "accent", selected = st.op == "file", on_press = new_file},
+		k.button{key = "new_folder", dense = true, intent = "quiet", pad = 4, gap = 4, label = "Folder", icon = "new_folder", fg = "accent", selected = st.op == "folder", on_press = new_folder},
+		k.button{key = "refresh", dense = true, intent = "quiet", pad = 4, gap = 4, label = "Refresh", icon = "refresh", fg = "text_secondary", on_press = {kind = "native", action = "files_refresh", args = {}}},
+		ui.toggle{key = "show_ignored", min_h = 28, w = "100%", pad = 4, label = "Show ignored files", on = p.show_ignored,
 			on_toggle = deck.act("set_files_hide_ignored", {hide = p.show_ignored})},
 		cut and ui.text{key = "cut_target", "Move " .. pasted .. " → " .. (dest == p.root and "Project root" or dest:sub(#p.root + 2) .. "/"),
-			w = 194, clip = true, tone = "secondary"} or false,
-		clip and ui.button{key = "paste", shortcut = "cmd+v", label = "Paste " .. #clip.paths .. " items", h = 25, on_press = paste} or false,
-		pasted and ui.button{key = "paste", shortcut = "cmd+v", label = "Paste", h = 25, desc = refused, disabled = not paste, on_press = paste,
+			w = "100%", elide = "middle", tone = "secondary"} or false,
+		clip and k.button{key = "paste", dense = true, intent = "quiet", shortcut = "cmd+v", label = "Paste " .. #clip.paths .. " items", on_press = paste} or false,
+		pasted and k.button{key = "paste", dense = true, intent = "quiet", shortcut = "cmd+v", label = "Paste", desc = refused, disabled = not paste, on_press = paste,
 			ui.tooltip{key = "tip", refused or (pasted .. " → " .. dest)}} or false,
-		(cut or clip and clip.cut) and ui.button{key = "cancel_cut", label = "Cancel cut", h = 25, on_press = ui.intent("cancel_cut")} or false,
+		(cut or clip and clip.cut) and k.button{key = "cancel_cut", dense = true, intent = "quiet", label = "Cancel cut", on_press = ui.intent("cancel_cut")} or false,
 		p.move_error and st.move_root == p.root and p.seq > st.move_seq and ui.text{key = "move_error", "Not moved: " .. p.move_error,
-			role = "alert", w = 194, wrap = true, tone = "error"} or false,
+			role = "alert", w = "100%", wrap = true, tone = "error"} or false,
 		p.copy_error and st.copy_root == p.root and p.seq > st.copy_seq and ui.text{key = "copy_error", "Not copied: " .. p.copy_error,
-			role = "alert", w = 194, wrap = true, tone = "error"} or false,
-		p.batch_undo and ui.button{key = "undo_batch", label = p.undo_trash and "Undo Trash" or "Undo", h = 25, shortcut = "cmd+z",
+			role = "alert", w = "100%", wrap = true, tone = "error"} or false,
+		p.batch_undo and k.button{key = "undo_batch", dense = true, intent = "quiet", label = p.undo_trash and "Undo Trash" or "Undo", shortcut = "cmd+z",
 			on_press = {kind = "native", action = "explorer_undo", args = {serial = p.batch_undo}}} or false,
-		not p.batch_undo and undo and ui.button{key = "undo", shortcut = "cmd+z", label = "Undo Trash", h = 25, desc = undo.path,
+		not p.batch_undo and undo and k.button{key = "undo", dense = true, intent = "quiet", shortcut = "cmd+z", label = "Undo Trash", ui.tooltip{key = "tip", undo.path},
 			on_press = ui.intent("undo", {id = undo.id, web_result = p.web and "restore_path" or nil})} or false,
 	}
 	local function insert(relative)
@@ -217,24 +217,24 @@ local function file_ops(p, st)
 	end
 	local selection
 	if multi or st.op == "selected" and source then
-		selection = ui.row{key = "file_keys", gap = 3, wrap = true,
-			ui.button{key = "cut", label = "Cut", h = 25, pad = {0, 4}, shortcut = "cmd+x",
+		selection = k.toolbar{key = "file_keys", label = "Selection actions", gap = 4,
+			k.button{key = "cut", dense = true, intent = "quiet", label = "Cut", pad = 4, shortcut = "cmd+x",
 				on_press = multi and ui.intent("batch", {op = "cut"}) or ui.intent("cut", {root = p.root, keep = true})},
-			ui.button{key = "copy", label = "Copy", h = 25, pad = {0, 4}, shortcut = "cmd+c",
+			k.button{key = "copy", dense = true, intent = "quiet", label = "Copy", pad = 4, shortcut = "cmd+c",
 				on_press = multi and ui.intent("batch", {op = "copy"}) or ui.intent("copy", {keep = true})},
-			ui.button{key = "duplicate", label = "Duplicate", h = 25, pad = {0, 4}, shortcut = "cmd+d",
+			k.button{key = "duplicate", dense = true, intent = "quiet", label = "Duplicate", pad = 4, shortcut = "cmd+d",
 				on_press = multi and ui.intent("batch", {op = "duplicate"}) or copy_action(p, source, source)},
-			not multi and not st.directory and ui.button{key = "preview", icon = "eye", h = 25, pad = {0, 4}, shortcut = "space",
-				on_press = deck.act("open_file", {path = source, preview = true}), ui.tooltip{key = "tip", "Preview · Space"}} or false}
+			not multi and not st.directory and k.icon_button{key = "preview", label = "Preview · Space", icon = "eye", dense = true, shortcut = "space",
+				on_press = deck.act("open_file", {path = source, preview = true})} or false}
 	end
 	if multi then
 		local count = #multi.paths
 		local trash = ui.intent("batch", {op = "trash", paths = multi.paths, web_result = p.web and "delete_path" or nil})
 		return ui.column{key = "file_ops_box", gap = 4, bar,
-			ui.row{key = "multi", gap = 4, align = "center",
-				ui.text{key = "count", count .. " selected", grow = 1},
-				ui.button{key = "actions", label = "Actions…", h = 25, on_press = ui.intent("multi_menu")},
-				ui.button{key = "trash", shortcut = "cmd+backspace", label = "Trash", h = 25, on_press = trash}}, selection,
+			k.toolbar{key = "multi", label = "Selected files", gap = 4, bg = "sel", pad = 4, radius = "radius.md",
+				ui.text{key = "count", count .. " selected", w = "100%", pad = {4, 4, 0, 4}, weight = "medium"},
+				k.button{key = "actions", dense = true, intent = "quiet", label = "Actions…", on_press = ui.intent("multi_menu")},
+				k.button{key = "trash", dense = true, intent = "danger", shortcut = "cmd+backspace", label = "Trash", on_press = trash}}, selection,
 			multi.menu and k.menu{key = "multi_menu", label = count .. " selected files", w = 320, on_toggle = ui.intent("dismiss_batch"),
 				k.menu_item{key = "cut", label = "Cut", desc = "⌘X", on_press = ui.intent("batch", {op = "cut"})},
 				k.menu_item{key = "copy", label = "Copy", desc = "⌘C", on_press = ui.intent("batch", {op = "copy"})},
@@ -277,20 +277,20 @@ local function file_ops(p, st)
 	end
 	if st.op == "selected" then
 		return ui.column{key = "file_ops_box", gap = 4, bar,
-			ui.row{key = "selected", align = "center", gap = 4, pad = {2, 5}, bg = "sel", radius = "radius.md",
-				ui.text{key = "name", st.name, grow = 1, clip = true},
-				ui.button{key = "file_actions", label = "Actions…", shortcut = "f2", fg = "hi", h = 25, on_press = ui.intent("op", {op = "rename"}),
+			k.toolbar{key = "selected", label = "Selected item", gap = 4, pad = 4, bg = "sel", radius = "radius.md",
+				ui.text{key = "name", st.name, w = "100%", pad = {4, 4, 0, 4}, weight = "medium", elide = "middle"},
+				k.button{key = "file_actions", dense = true, intent = "quiet", label = "Actions…", shortcut = "f2", fg = "accent", on_press = ui.intent("op", {op = "rename"}),
 					ui.tooltip{key = "tip", "Rename and file actions · F2"}},
-				ui.button{key = "trash", label = "Trash…", shortcut = "cmd+backspace", h = 25, pad = {0, 4}, on_press = ui.intent("op", {op = "trash"}),
+				k.button{key = "trash", dense = true, intent = "danger", label = "Trash…", shortcut = "cmd+backspace", pad = 4, on_press = ui.intent("op", {op = "trash"}),
 					ui.tooltip{key = "tip", "Move to Trash… · ⌘⌫"}},
-				ui.button{key = "deselect", icon = "close", h = 25, pad = {0, 4}, on_press = ui.intent("op", {op = ""}), ui.tooltip{key = "tip", "Clear selection"}}}, selection}
+				k.icon_button{key = "deselect", label = "Clear selection", dense = true, icon = "close", on_press = ui.intent("op", {op = ""})}}, selection}
 	end
 	if st.op == "trash" then
 		return ui.column{key = "file_ops_box", gap = 4, bar,
 			ui.text{key = "warning", "Move " .. source:sub(#p.root + 2) .. " to the Trash?", wrap = true},
-			ui.row{key = "confirm", gap = 4, wrap = true,
-				ui.button{key = "cancel_trash", label = "Cancel", on_press = ui.intent("op", {op = "rename"})},
-				ui.button{key = "confirm_trash", label = "Confirm Trash", tone = "error", on_press = ui.intent("trash", {path = source, seq = p.seq, web_result = p.web and "delete_path" or nil})}}}
+			k.toolbar{key = "confirm", label = "Move to Trash", gap = 4,
+				k.button{key = "cancel_trash", dense = true, intent = "quiet", label = "Cancel", on_press = ui.intent("op", {op = "rename"})},
+				k.button{key = "confirm_trash", label = "Confirm Trash", intent = "danger", dense = true, on_press = ui.intent("trash", {path = source, seq = p.seq, web_result = p.web and "delete_path" or nil})}}}
 	end
 	local name = p.web and st.name or st.name:gsub("^/+", "")
 	local base = st.op == "rename" and p.root or st.base or p.root
@@ -309,15 +309,16 @@ local function file_ops(p, st)
 	local problem = taken and "Name already exists" or (reply and p.file_error)
 	return ui.column{key = "file_ops_box", gap = 4,
 		bar,
-		source and ui.row{key = "selection", gap = 3, wrap = true,
-			ui.button{key = "cut", h = 25, label = "Cut", on_press = ui.intent("cut", {root = p.root})},
-			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy")},
-			ui.button{key = "duplicate", h = 25, label = "Duplicate", on_press = copy_action(p, source, source)},
-			ui.button{key = "reveal", h = 25, label = not p.can_reveal and "Reveal in Finder · at your Mac · " .. p.host or "Reveal in Finder", icon = "reveal", disabled = not p.can_reveal, on_press = p.can_reveal and deck.act("reveal_in_finder", {path = source}) or nil},
-			ui.button{key = "trash", shortcut = "cmd+backspace", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
+		source and k.toolbar{key = "selection", label = "Selection actions", gap = 4,
+			k.button{key = "cut", dense = true, intent = "quiet", label = "Cut", on_press = ui.intent("cut", {root = p.root})},
+			k.button{key = "copy", dense = true, intent = "quiet", label = "Copy", on_press = ui.intent("copy")},
+			k.button{key = "duplicate", dense = true, intent = "quiet", label = "Duplicate", on_press = copy_action(p, source, source)},
+			k.button{key = "reveal", dense = true, intent = "quiet", label = "Reveal in Finder", icon = "reveal", disabled = not p.can_reveal, on_press = p.can_reveal and deck.act("reveal_in_finder", {path = source}) or nil},
+			not p.can_reveal and ui.text{key = "reveal_host", "At your Mac · " .. p.host, w = "100%", tone = "secondary", wrap = true} or false,
+			k.button{key = "trash", dense = true, intent = "danger", shortcut = "cmd+backspace", label = "Trash…", on_press = ui.intent("op", {op = "trash"})},
 		} or false,
-		k.toolbar{key = "file_form", label = "File actions", pad = 4, bg = "bg_elevated", radius = "radius.md", border = "border",
-			ui.field{key = "file_name", label = "File or folder name", w = "grow", min_w = 156, min_h = 32, value = st.name, bg = "bg_field", border = problem and "error" or "line_strong", radius = "radius.md", on_change = ui.intent("name"),
+		k.toolbar{key = "file_form", label = "File actions", gap = 4, pad = 8, bg = "bg_elevated", radius = "radius.md", border = "border",
+			ui.field{key = "file_name", label = "File or folder name", w = "100%", min_h = 32, value = st.name, bg = "bg_field", border = problem and "error" or "line_strong", radius = "radius.md", on_change = ui.intent("name"),
 				on_submit = submit,
 				placeholder = st.op == "rename" and "New path in project" or (st.op == "folder" and "Folder · src/lib" or "File · src/main.odin")},
 			k.button{key = "file_cancel", intent = "quiet", dense = true, label = "Cancel", on_press = ui.intent("op", {op = ""})},
@@ -329,25 +330,26 @@ end
 
 local function explorer(p, st)
 	local tree, first = project_files(p, st)
-	return ui.column{key = "explorer", gap = 8, w = p.small and 196 or 228, h = "grow", pad = {12, 8}, bg = "bg_sidebar",
-		k.section{key = "title", label = "Explorer"},
+	return ui.scroll{key = "explorer", gap = 4, w = p.small and 240 or 256, h = "grow", pad = 12, bg = "bg_sidebar",
+		ui.row{key = "title", min_h = 28, ui.text{key = "label", "Explorer", weight = "semibold"}},
 		ui.row{key = "search", align = "center",
 			ui.field{key = "filter", label = "Find a file", icon = "search", bg = "bg_field", border = "line_strong", radius = "radius.md", min_h = 32, w = "grow", value = st.filter or p.filter, placeholder = "Find a file",
 				on_change = ui.intent("filter"), on_toggle = ui.intent("filter"), on_submit = p.live and ui.intent("submit_filter") or first},
 		},
-		p.root ~= "" and k.button{key = "project_search", label = "Find in project", desc = "⇧⌘F", intent = "quiet", w = "grow", justify = "start",
+		p.root ~= "" and k.button{key = "project_search", label = "Find in project", desc = "⇧⌘F", intent = "quiet", w = "grow", justify = "start", pad = 4, gap = 4,
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
-		ui.row{key = "project_header", align = "center",
-			ui.text{key = "project_title", "Project files", grow = 1, tone = "secondary", wrap = true},
-			#visible > 0 and k.button{key = "select_all", label = "Select all", intent = "quiet", dense = true, shortcut = "cmd+a", on_press = ui.intent("select_all")} or false},
-		p.pages > 1 and ui.row{key = "pages", align = "center", gap = 5,
+		ui.row{key = "project_header", min_h = 28, align = "center", gap = 4,
+			ui.text{key = "project_title", "Project files", w = "grow", weight = "medium", elide = "end"},
+			#visible > 0 and k.button{key = "select_all", label = "Select all", pad = 4, intent = "quiet", dense = true, shortcut = "cmd+a", on_press = ui.intent("select_all")} or false},
+		p.pages > 1 and k.toolbar{key = "pages", label = "Project pages", gap = 4,
 			ui.button{key = "prev_page", label = "Previous", disabled = p.page == 0,
 				on_press = {kind = "native", action = "explorer_page", args = {page = p.page - 1}}},
-			ui.text{key = "page", (p.page + 1) .. " / " .. p.pages, tone = "muted", w = "grow"},
+			ui.text{key = "page", (p.page + 1) .. " / " .. p.pages, tone = "muted"},
 			ui.button{key = "next_page", label = "Next", disabled = p.page + 1 >= p.pages,
 				on_press = {kind = "native", action = "explorer_page", args = {page = p.page + 1}}}} or false,
 		tree,
 		-- Selection actions grow below the rows, not between the two clicks.
+		p.root ~= "" and ui.separator{key = "footer_line"} or false,
 		file_ops(p, st),
 	}
 end
@@ -370,15 +372,15 @@ local function checkout(p, st)
 		end
 	end
 	return ui.column{key = "workspace_bar", bg = "rail",
-		k.toolbar{key = "checkout", label = "Workspace", pad = {4, 12},
+		k.toolbar{key = "checkout", label = "Workspace", pad = {4, 12}, min_h = 40,
 			p.narrow and #p.docs > 0 and k.button{key = "show_files", intent = "quiet", label = "Explorer", selected = st.files_open, icon = "sidebar_left", on_press = ui.intent("files_open")} or false,
 			k.button{key = "workspace_open", intent = "quiet", label = not p.can_open and "Open folder at your Mac · " .. p.host or "Open folder…", icon = "folder_open", dense = true, wrap = true,
 				disabled = not p.can_open, on_press = p.can_open and {kind = "native", action = "open_folder"} or nil,
 				ui.tooltip{key = "tip", "Open a folder or file without adding a project · ⌘O"}},
-			#p.recent > 0 and ui.button{key = "recent_folders", label = "Recent folders", h = 28, selected = st.recent == true,
+			#p.recent > 0 and ui.button{key = "recent_folders", label = "Recent folders", min_h = 28, selected = st.recent == true,
 				icon = st.recent and "chevron_up" or "chevron_down", on_press = ui.intent("recent")} or false,
 			ui.spacer{key = "gap", grow = 1},
-			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project at your Mac · " .. p.host, h = 28, bg = "sel", fg = "hi",
+			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project at your Mac · " .. p.host, min_h = 28, bg = "sel", fg = "hi",
 				disabled = not p.path, on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or
 			k.button{key = "changes", dense = true, icon = "branch", label = "Changes", intent = "quiet", selected = p.show_changes, disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil}},
 		#rows > 0 and ui.scroll{key = "recent_list", max_h = 200, pad = {4, 12}, gap = 3, table.unpack(rows)} or false}
@@ -387,14 +389,16 @@ end
 local function outline(p, st)
 	local rows = {}
 	for i, sym in ipairs(p.symbols) do if not p.web or not st.picking or matches(st.symbol_query or "", sym.name) then
-		rows[#rows + 1] = ui.button{key = "symbol:" .. i, label = sym.name .. "  ·  " .. sym.line, desc = sym.kind, clip = true,
-			pad = {0, 4, 0, 4 + 10 * (sym.depth or 0)}, h = 26, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
+		rows[#rows + 1] = k.button{key = "symbol:" .. i, label = sym.name .. "  ·  " .. sym.line, intent = "quiet", w = "grow", hide_label = true,
+			pad = {0, 4, 0, 4 + 8 * math.min(4, sym.depth or 0)}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line}),
+			ui.text{key = "name", sym.name, w = "grow", elide = "end"}, ui.text{key = "line", tostring(sym.line), tone = "secondary"},
+			ui.tooltip{key = "tip", sym.name .. " · " .. (sym.kind or "") .. " · " .. sym.line}}
 	end end
-	return ui.column{key = "outline", w = p.small and "grow" or 200, h = "grow", pad = 8, gap = 8, bg = "bg_sidebar",
+	return ui.column{key = "outline", w = p.small and "grow" or 216, h = "grow", pad = 12, gap = 8, bg = "bg_sidebar",
 		not p.small and k.section{key = "title", label = "Outline"} or false,
-		ui.button{key = "goto", h = 27, pad = {0, 8}, label = not p.web and "Go to symbol…  ⇧⌘O" or st.picking and "Cancel" or "Go to symbol…",
+		k.button{key = "goto", intent = "quiet", w = "grow", clip = true, label = not p.web and "Go to symbol…  ⇧⌘O" or st.picking and "Cancel" or "Go to symbol…",
 			disabled = p.web_outline and #p.symbols == 0, on_press = p.web and ui.intent("pick_symbol") or {kind = "native", action = "goto_symbol", args = {}}},
-		p.web and st.picking and ui.field{key = "symbol_query", placeholder = "Filter symbols", value = st.symbol_query or "", on_change = ui.intent("symbol_query")} or false,
+		p.web and st.picking and ui.field{key = "symbol_query", label = "Filter symbols", placeholder = "Filter symbols", value = st.symbol_query or "", on_change = ui.intent("symbol_query")} or false,
 		#rows > 0 and ui.scroll{key = "symbols", grow = 1, table.unpack(rows)} or ui.text{key = "no_symbols", p.web and #p.symbols == 0 and "View symbols at your Mac · " .. p.host .. " — no outline shared." or "No symbols", wrap = true, tone = "muted"},
 	}
 end
@@ -406,31 +410,34 @@ local function editor(d, st, p, strip)
 		if not p.web then return ui.surface{key = "diff", kind = "diff", view = "tab:" .. d.tab, grow = 1, on_drop = open} end
 		local f = d.tab == p.active and p.change or nil
 		local notice = not f and "Select a changed file" or f.diff_loading and "Loading diff…" or f.diff_notice
-		return ui.column{key = "diff", grow = 1, on_drop = open,
+		return ui.column{key = "diff", grow = 1, min_h = p.compact and 160 or nil, on_drop = open,
 			notice and notice ~= "" and k.feedback{key = "notice", kind = f and f.diff_loading and "loading" or "unavailable", label = notice} or false,
 			f and (f.diff or "") ~= "" and ui.scroll{key = "diff_scroll", grow = 1,
 				ui.diff{key = "selected_diff", view = f.diff, w = "grow"}} or false}
 	end
 	if d == nil then
-		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open,
-			ui.text{key = "drop_open", p.local_window and "Choose a file or drop one here to open it." or "Choose a file in Explorer to open it.", tone = "secondary", wrap = true, on_drop = open}}
+		return ui.column{key = "editor_empty", grow = 1, align = "center", justify = "center", on_drop = open, gap = 12, pad = 12,
+			ui.icon{key = "file", name = "file_code", fg = "text_secondary"},
+			ui.text{key = "drop_open", p.local_window and "Choose a file or drop one here to open it." or "Choose a file in Explorer to open it.", w = "grow", justify = "center", wrap = true, on_drop = open},
+			k.button{key = "open_file", label = "Open file…", intent = "primary", icon = "search",
+				on_press = deck.act("set_focus", {widget = "palette:open_file"})}}
 	end
 	local md = d.kind == "markdown"
 	-- The tab identifies the document. Find and Save belong to the live buffer
 	-- on both platforms so they always act on the latest local draft.
 	local bar = {strip or false}
-	if p.local_window then bar[#bar + 1] = ui.row{key = "drop_open", pad = {4, 8}, on_drop = open,
-		ui.text{key = "hint", p.small and "Drop file" or "Drop a file to open", tone = "secondary"}} end
+	if p.local_window then bar[#bar + 1] = ui.row{key = "drop_open", pad = {4, 0}, on_drop = open,
+		ui.text{key = "hint", (p.small or p.layout and p.layout.split) and "Drop file" or "Drop a file to open", tone = "secondary"}} end
 	if d.preview then bar[#bar + 1] = k.button{key = "keep", dense = true, intent = "quiet", label = "Keep open", on_press = deck.act("keep_tab", {tab_id = d.tab})} end
 	local source = p.web and st.source or not p.web and p.sources[d.tab]
-	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", on = source,
+	if md then bar[#bar + 1] = ui.toggle{key = "source", label = "Source", min_h = 28, on = source,
 		on_toggle = p.web and ui.intent("source") or deck.act("markdown_view", {tab_id = d.tab, source = not source})} end
 	if not md and d.tab == p.active then
-		bar[#bar + 1] = ui.toggle{key = "outline", label = "Outline", on = st.outline, on_toggle = ui.intent("outline")}
+		bar[#bar + 1] = ui.toggle{key = "outline", label = "Outline", min_h = 28, on = st.outline, on_toggle = ui.intent("outline")}
 	end
 	local name = (d.name or "") ~= "" and d.name or d.title
-	return ui.column{key = "document", grow = 1, bg = "bg_app",
-		k.toolbar{key = "doc_bar", label = "Document actions", bg = "bg_sidebar", pad = {0, 8}, table.unpack(bar)},
+	return ui.column{key = "document", grow = 1, min_h = p.compact and 240 or nil, bg = "bg_app",
+		k.toolbar{key = "doc_bar", label = "Document actions", bg = "bg_sidebar", pad = {0, 12}, min_h = 40, table.unpack(bar)},
 		ui.separator{key = "doc_line"},
 		ui.row{key = "doc_body", grow = 1,
 			ui.surface{key = "editor", label = name, on_drop = open, kind = (md and not source) and "markdown" or "editor", view = "tab:" .. d.tab, grow = 1, min_h = 120},
@@ -441,7 +448,7 @@ local function editor(d, st, p, strip)
 end
 
 local function leaf(p, st, pane, d, weight)
-	local strip = #p.docs > 0 and ui.use("deckhand.tab_strip", {key = "strip:" .. pane, w = "grow", h = 38}) or false
+	local strip = #p.docs > 0 and ui.use("deckhand.tab_strip", {key = "strip:" .. pane, w = "grow", min_w = 120, h = 38}) or false
 	local file = d and d.kind ~= "changes"
 	return ui.column{key = "pane:" .. pane, grow = weight,
 		not file and strip or false,
@@ -520,7 +527,7 @@ return ui.component{
 		-- Legacy left_tab="changes" still uses the session mount in deckhand.work.
 		local show_changes = false
 		for _, doc in ipairs(docs) do if doc.tab == active and doc.kind == "changes" and (st.left_tab or fv.left_tab) == "files" then show_changes = true end end
-		return {show_changes = show_changes, local_window = local_window, small = client.width_class ~= "wide", narrow = client.width_class == "narrow" and client.profile == "desktop",
+		return {show_changes = show_changes, compact = client.profile == "compact", local_window = local_window, small = client.width_class ~= "wide", narrow = client.width_class == "narrow" and client.profile == "desktop",
 			undo_trash = web or (v.window or {}).explorer_undo_trash, batch_undo = fv.explorer_undo or (v.window or {}).explorer_undo, symbols = fv.outline_symbols or {}, web_outline = (fv.root or ""):sub(1, 1) == "@", web = web,
 			show_ignored = fv.show_ignored == true, seq = result.seq or (undo and undo.seq) or 0, undo = undo,
 			operation = result.command, file_error = not result.ok and result.error,
@@ -550,13 +557,16 @@ return ui.component{
 		for _, d in ipairs(p.docs) do
 			if d.tab == p.active then cur = d end
 			rows[#rows + 1] = ui.row{key = "row:" .. d.tab, align = "center",
-				ui.button{key = "file:" .. d.tab, h = 30, pad = {0, 8}, icon = "file", grow = 1, clip = true, selected = p.active == d.tab,
+				k.button{key = "file:" .. d.tab, min_h = 44, intent = "quiet", justify = "start", icon = "file", grow = 1, clip = true, selected = p.active == d.tab,
 					label = (d.preview and "Preview · " or "") .. (d.dirty and "● " or "") .. (d.title or d.name), on_press = deck.act("focus_tab", {tab_id = d.tab})},
-				not d.pinned and ui.button{key = "close:" .. d.tab, h = 30, label = "Close", on_press = deck.act("close_tab", {tab_id = d.tab})} or false}
+				not d.pinned and k.button{key = "close:" .. d.tab, min_h = 44, intent = "quiet", label = "Close", on_press = deck.act("close_tab", {tab_id = d.tab})} or false}
 		end
-		return ui.column{key = "ide", grow = 1, gap = 4,
+		return ui.scroll{key = "ide", grow = 1, gap = 4,
 			checkout(p, st),
-			#rows > 0 and ui.scroll{key = "files", max_h = 110, gap = 2, table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
+			#rows > 0 and ui.scroll{key = "files", min_h = 44, max_h = 92, pad = {0, 12}, gap = 4, table.unpack(rows)} or
+			ui.column{key = "empty", grow = 1, align = "center", justify = "center", gap = 12,
+				ui.icon{key = "file", name = "file_code", fg = "text_secondary"},
+				ui.text{key = "label", "No open files", tone = "secondary"}},
 			p.show_changes and ui.use("deckhand.changes", {key = "changes"}) or false,
 			cur and editor(cur, st, p) or false,
 		}

@@ -11,16 +11,16 @@ local function select_file(tab, f, staged)
 	return ui.intent("select", args)
 end
 
-local function file_row(tab, f, staged, confirming, small)
+local function file_row(tab, f, staged, confirming)
 	local args = {tab_id = tab, path = f.path, status = f.status}
 	local committed = f.scope == "committed"
 	local key = tab .. ":" .. f.status .. ":" .. f.path
 	local delta = f.binary and "Binary" or ((f.additions or -1) >= 0 and (f.deletions or -1) >= 0 and ("+" .. f.additions .. " / −" .. f.deletions) or "")
 	return ui.column{key = key, gap = 4,
-		k.toolbar{key = "file", label = f.path, wrap = small,
+		k.toolbar{key = "file", label = f.path,
 			ui.badge{key = "status", f.status == "untracked" and "?" or f.status, tone = f.status == "D" and "error" or "accent"},
-			k.button{key = "path", label = f.path, intent = "quiet", justify = "start", dense = true, grow = 1, min_w = 96, clip = true,
-				selected = f.selected, on_press = select_file(tab, f, staged), ui.tooltip{key = "tip", f.path}},
+			k.button{key = "path", label = f.path, intent = "quiet", justify = "start", dense = true, grow = 1, min_w = 96, hide_label = true,
+				selected = f.selected, on_press = select_file(tab, f, staged), ui.text{key = "filename", f.path, w = "grow", elide = "middle"}},
 			delta ~= "" and ui.text{key = "delta", delta, tone = "secondary"} or false,
 			not committed and (staged and k.button{key = "unstage", label = "Unstage", dense = true, intent = "quiet", on_press = deck.act("changes_unstage", args)}
 				or k.button{key = "stage", label = "Stage", dense = true, intent = "quiet", fg = "accent", on_press = deck.act("changes_stage", args),
@@ -56,12 +56,12 @@ return ui.component{
 		local tab, repos, opened = c.selected or 0, {}, {}
 		for _, r in ipairs(c.repos or {}) do
 			opened[r.root] = true
-			repos[#repos + 1] = ui.button{key = "repo:" .. r.tab_id, h = 26, label = r.root:match("[^/]+$") or r.root,
+			repos[#repos + 1] = ui.button{key = "repo:" .. r.tab_id, min_h = 28, label = r.root:match("[^/]+$") or r.root,
 				desc = r.root, selected = r.tab_id == tab, on_press = deck.act("focus_tab", {tab_id = r.tab_id})}
 		end
 		for i, w in ipairs(p.worktrees) do
 			if not opened[w.path] and p.session ~= 0 then
-				repos[#repos + 1] = ui.button{key = "tree:" .. i, label = w.branch ~= "" and w.branch or w.path, h = 26,
+				repos[#repos + 1] = ui.button{key = "tree:" .. i, label = w.branch ~= "" and w.branch or w.path, min_h = 28,
 					desc = not p.web and w.path or nil, on_press = deck.act("changes_open", {session = p.session, path = w.path})}
 			end
 		end
@@ -76,7 +76,7 @@ return ui.component{
 				if f.unstaged then unstaged = unstaged + 1 end
 			end
 			if tab ~= 0 and (saved and st.group == "committed" or not saved and f[st.group]) then
-				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming, p.small)
+				rows[#rows + 1] = file_row(tab, f, st.group == "staged", st.confirming)
 			end
 		end
 		local can_open = current and not c.open_at_mac and not current.diff_loading and not current.credential and not current.binary and current.status ~= "D"
@@ -87,8 +87,8 @@ return ui.component{
 		if replied and p.reply.ok then message = "" end
 		local ready = not pending and staged > 0 and message:find("%S") ~= nil and not c.loading and (c.error or "") == ""
 		local compact = ctx.profile == "compact"
-		return ui.column{key = "changes", pad = {4, 8}, gap = 4, bg = "bg_sidebar",
-			k.toolbar{key = "head", label = "Changed files", wrap = p.small,
+		return ui.column{key = "changes", pad = {4, 12}, gap = 4, bg = "bg_sidebar",
+			k.toolbar{key = "head", label = "Changed files",
 				ui.text{key = "branch", c.branch or c.root or "", tone = "secondary", grow = 1, min_w = 96, elide = "middle"},
 				ui.tabs{key = "filters", label = "Change group",
 					ui.tab{key = "unstaged", label = "Unstaged · " .. unstaged, active = st.group == "unstaged",
@@ -97,7 +97,7 @@ return ui.component{
 						on_press = partial and select_file(tab, current, true) or ui.intent("filter", {group = "staged"})},
 					ui.tab{key = "committed", label = "Committed · " .. committed, active = st.group == "committed", on_press = ui.intent("filter", {group = "committed"})}},
 			},
-			(#repos > 1 or tab == 0) and #repos > 0 and ui.scroll{key = "repos", axis = "x", gap = 4, h = 28, table.unpack(repos)} or false,
+			(#repos > 1 or tab == 0) and #repos > 0 and ui.scroll{key = "repos", axis = "x", gap = 4, min_h = compact and 44 or 28, table.unpack(repos)} or false,
 			tab == 0 and p.session ~= 0 and ui.button{key = "open", label = "Open checkout changes", on_press = deck.act("changes_open", {session = p.session, path = p.root})} or false,
 			(c.error or "") ~= "" and k.feedback{key = "error", kind = "error", label = "Couldn’t check changes", detail = c.error} or false,
 			c.loading and not (current and current.diff_loading and p.web) and ui.text{key = "loading", #files > 0 and "Refreshing changes…" or "Checking changes…", role = "status", live = "polite", tone = "secondary"} or false,

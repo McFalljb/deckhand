@@ -1010,11 +1010,13 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 	room := w.bounds.z - inset
 	for p, d := n.parent, 0; p != 0 && d <= uiir.MAX_DEPTH; p, d = t.nodes[p].parent, d + 1 {
 		pl := t.nodes[p].layout
+		// Match uit_decl's scaled, pixel-rounded insets, including nested cards.
+		scale := pl.h.kind == .Fit ? max(1, font_config.ui_pt / 13) : f32(1)
+		inset += f32(pu(f32(pl.pad[1]) * scale) + pu(f32(pl.pad[3]) * scale))
 		if pl.w.kind != .Fit {
-			if width := uit_width(w, uit_elem(s, p), wrap = true); width > 0 do room = width - inset - px(f32(pl.pad[1])) - px(f32(pl.pad[3]))
+			if width := uit_width(w, uit_elem(s, p), wrap = true); width > 0 do room = width - inset
 			break
 		}
-		inset += px(f32(pl.pad[1])) + px(f32(pl.pad[3]))
 	}
 	// Grown widths in a popup (Edit UI) can sum to a fraction of a pixel
 	// over their row. Don't move the last label and shrink the fit dialog.
@@ -1030,7 +1032,13 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 				used, k := f32(0), 0
 				for c != 0 {
 					cw := f32(0)
-					if t.nodes[c].kind != .Spacer do cw = uit_width(w, uit_elem(s, c), wrap = true)
+					child := &t.nodes[c]
+					if child.layout.w.kind == .Grow && child.layout.w.min > 0 {
+						// A flexible title can yield space to the trailing actions. Its
+						// previous expanded width would strand them on a second line.
+						scale := child.layout.h.kind == .Fit ? max(1, font_config.ui_pt / 13) : f32(1)
+						cw = px(child.layout.w.min * scale)
+					} else if child.kind != .Spacer do cw = uit_width(w, uit_elem(s, c), wrap = true)
 					if k > 0 && used + gap + cw > room do break
 					uit_node(w, c, ctx)
 					used += (k > 0 ? gap : 0) + cw
@@ -1572,8 +1580,9 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		uit_item(w, i, ctx, elem, event = ev, hit = text_hit, focus = text_focus)
 		ring(&d, focused && text_focus, pal)
 		uit_clip_kids(w, &d, elem, &ctx)
+		if n.layout.justify == 2 do d.layout.childAlignment.x = .Center
 		if clay.UI(elem)(d) {
-			if shown != "" do clay.TextDynamic(shown, txt_wrap(ctx.fg, weight, flow ? .Words : .Newlines))
+			if shown != "" do clay.TextDynamic(shown, txt_wrap(ctx.fg, weight, flow ? .Words : .Newlines, n.layout.justify == 2 ? .Center : .Left))
 			uit_kids(w, n, ctx)
 		}
 	case .Icon:

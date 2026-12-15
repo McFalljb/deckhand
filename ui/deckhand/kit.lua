@@ -114,7 +114,7 @@ end
 
 function kit.toolbar(p)
 	named(p)
-	p.role, p.gap, p.align = "toolbar", 8, "center"
+	p.role, p.gap, p.align = "toolbar", p.gap or 8, "center"
 	p.wrap = p.wrap ~= false
 	return ui.row(p)
 end

@@ -396,6 +396,8 @@ waveb_work_files :: proc(t: ^testing.T) {
 	testing.expect(t, work_node(tr, I, "paste") == 0)
 	work_expect(t, work_event(t, &h, I, "path:src/a"), `"action":"open_file","args":{"path":"/p/src/a"}`)
 	testing.expect(t, .Selected in tr.nodes[work_node(tr, I, "path:src/a")].flags)
+	name := tr.nodes[work_node(tr, "selected", "name")]
+	testing.expect(t, .Elide_Middle in name.flags && uiir.str_get(tr, name.text) == "src/a", "selection keeps both path ends and the full accessible name")
 	work_event(t, &h, I, "file_actions")
 	work_event(t, &h, I, "cut")
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, I, "paste")].flags, "a already exists at the root")

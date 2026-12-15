@@ -8,12 +8,13 @@ wait 300
 # Resume aaaa-1, then bbbb-2; return to the first via the Bridge.
 clicknode open:projects
 eventually
-assert_node resume:aaaa-1/action Resume
+# Projects now shows the resume action beside the harness.
+assert_node resume:aaaa-1/copy/secondary pi · Resume
 clicknode resume:aaaa-1
 waitfor ARGS 10000
 clicknode open:projects
 eventually
-assert_node resume:bbbb-2/action Resume
+assert_node resume:bbbb-2/copy/secondary pi · Resume
 clicknode resume:bbbb-2
 eventually
 assert_state open_sessions.1.pi_session_id bbbb-2
@@ -186,7 +187,8 @@ eventually
 assert_focused deckhand.palette/query
 type Sort projects
 eventually
-assert_node results/action:sort_projects/title Sort projects (next order)
+# Quick switch now groups each title with its optional second line.
+assert_node results/action:sort_projects/copy/title Sort projects (next order)
 shot agent-status/sort-menu
 clicknode results/action:sort_projects
 eventually

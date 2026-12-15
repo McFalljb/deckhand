@@ -79,7 +79,8 @@ type Crew
 eventually
 assert_node deckhand.palette/query Crew
 eventually
-assert_node results/quick:crew/title Crew · Subagent profiles
+# Quick switch now groups each title with its optional second line.
+assert_node results/quick:crew/copy/title Crew · Subagent profiles
 clicknode results/quick:crew
 eventually
 assert_node header/breadcrumb Settings / Crew & Subagents
@@ -97,7 +98,7 @@ eventually
 assert_focused deckhand.palette/query
 type Usage
 eventually
-assert_node results/action:usage_page/title Usage
+assert_node results/action:usage_page/copy/title Usage
 clicknode results/action:usage_page
 eventually
 assert_drawn Usage
@@ -113,7 +114,7 @@ eventually
 assert_focused deckhand.palette/query
 type Atlas: Instructions & Skills
 eventually
-assert_node results/action:atlas_tab_skills_rules/title Atlas: Instructions & Skills
+assert_node results/action:atlas_tab_skills_rules/copy/title Atlas: Instructions & Skills
 key enter
 eventually
 assert_node header/breadcrumb Settings / Crew & Subagents

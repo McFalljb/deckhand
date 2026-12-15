@@ -3,19 +3,20 @@ wait 1000
 command {"type":"select_project","project_id":$project}
 wait 300
 # three listed sessions (newest first): an error, a question, waiting for you
+# Projects now groups the resume action and harness on the second line.
 clicknode open:projects
 eventually
-assert_node resume:cccc-3/action Resume
+assert_node resume:cccc-3/copy/secondary pi · Resume
 clicknode resume:cccc-3
 waitfor cccc-3 10000
 clicknode open:projects
 eventually
-assert_node resume:bbbb-2/action Resume
+assert_node resume:bbbb-2/copy/secondary pi · Resume
 clicknode resume:bbbb-2
 waitfor bbbb-2 10000
 clicknode open:projects
 eventually
-assert_node resume:aaaa-1/action Resume
+assert_node resume:aaaa-1/copy/secondary pi · Resume
 clicknode resume:aaaa-1
 waitfor aaaa-1 10000
 wait 1500

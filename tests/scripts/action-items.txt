@@ -43,7 +43,8 @@ eventually
 assert_focused deckhand.palette/query
 type Answer open action item
 eventually
-assert_node results/action:answer_action_item/title Answer open action item
+# Quick switch now groups each title with its optional second line.
+assert_node results/action:answer_action_item/copy/title Answer open action item
 key enter
 eventually
 assert_node answer_dialog/body/title Target release branch?

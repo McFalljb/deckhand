@@ -256,19 +256,20 @@ ACTIONS := [?]Action {
 	// The picker consumes the request once (window.request.serial), then runs the
 	// chosen harness command with the user's flags. Opening it never starts an agent.
 	{id = "new_session_flags", label = "New session with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.find_project(state.selected_project) != nil
+		p := core.find_project(state.selected_project) // a chat has its own New chat, without flags
+		return core.Set_Focus{"picker"}, p != nil && p.group != .Chats
 	}, prepare = proc() {ui_bridge_request("new_session_flags")}},
 	{id = "new_claude_tab_flags", label = "New Claude tab with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing
+		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing && core.claude_offered(core.cur().id)
 	}, prepare = proc() {ui_bridge_request("new_claude_tab_flags")}},
 	{id = "new_codex_tab_flags", label = "New Codex tab with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing
+		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing && core.codex_offered(core.cur().id)
 	}, prepare = proc() {ui_bridge_request("new_codex_tab_flags")}},
 	{id = "new_agy_tab_flags", label = "New Antigravity tab with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing
+		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing && core.agy_offered(core.cur().id)
 	}, prepare = proc() {ui_bridge_request("new_agy_tab_flags")}},
 	{id = "new_copilot_tab_flags", label = "New Copilot tab with flags…", make = proc() -> (core.Command, bool) {
-		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing
+		return core.Set_Focus{"picker"}, core.cur() != nil && !core.cur().missing && core.copilot_offered(core.cur().id)
 	}, prepare = proc() {ui_bridge_request("new_copilot_tab_flags")}},
 	{id = "claude_held_send", label = "Claude: send the waiting message now", make = proc() -> (core.Command, bool) {
 		t := core.active_tab()

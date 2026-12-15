@@ -566,6 +566,8 @@ w10_instructions_preview :: proc(t: ^testing.T) {
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.instructions") do return
 	tr := &h.profiles[0].tree
+	for key in ([]string{"name", "delivery"}) do testing.expect(t, .Wrap not_in tr.nodes[find_in(tr, "layer:1", key)].flags, "inline labels must not stretch")
+	testing.expect(t, tr.nodes[tr.nodes[first_key(tr, "unsupported")].parent].layout.gap <= 8, "leave clearance above the footer")
 	for layer, i in ([]string{"Read by pi itself", "Sent by Deckhand", "Not sent: Nothing extra is chosen"}) {
 		testing.expectf(t, has(texts_in(tr, fmt.tprintf("layer:%d", i+1), "delivery"), layer), "pi layer %d: %s", i+1, layer)
 	}
@@ -589,7 +591,22 @@ w10_instructions_preview :: proc(t: ^testing.T) {
 	press(t, &h, 0, first_key(tr, "more"), "more")
 	press(t, &h, 0, first_key(tr, "apply"), "apply")
 	testing.expect(t, effect_has(&h, `"action":"instruction_plan"`, `"apply":true`, `"project_id":1`))
+	w10_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"project_files":[{"name":"CLAUDE.md","path":"/harbor/CLAUDE.md","present":false}],
+		"plans":[{"harness":"claude","mode":"replace","reason":"the last apply failed: disk full","conflicts":["replace mode with no addition: the harness gets no shared rules"]}]}}`)
+	testing.expect(t, has(texts_in(tr, "CLAUDE.md", "edit"), "Create"))
+	testing.expect(t, has(texts_in(tr, "plan:claude", "why"), "Couldn’t write the plan: disk full"))
+	testing.expect(t, has(texts_in(tr, "plan:claude", "conflict:1"), "Claude Code gets no shared rules because its file is empty."))
+	press(t, &h, 0, find_in(tr, "CLAUDE.md", "edit"), "create")
+	testing.expect(t, effect_has(&h, `"action":"create_file"`, `"path":"/harbor/CLAUDE.md"`))
+	press(t, &h, 0, find_in(tr, "editor", "back"), "back")
+	w10_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"project_files":[{"name":"CLAUDE.md","path":"/harbor/CLAUDE.md","present":true}],
+		"plans":[{"harness":"claude","reason":"the plan changed since it was applied"}]}}`)
+	testing.expect(t, has(texts_in(tr, "CLAUDE.md", "edit"), "Edit"))
+	testing.expect(t, has(texts_in(tr, "plan:claude", "why"), "The plan has changed since it was written."))
 	host_activate(&h, PROFILE_COMPACT)
+	compact := &h.profiles[PROFILE_COMPACT].tree
+	modes := first_key(compact, "mode:claude")
+	testing.expect(t, modes != 0 && .Wrap not_in compact.nodes[modes].flags, "keep the mode strip on one line")
 	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
 }
 
@@ -613,7 +630,7 @@ w10_native_adoption :: proc(t: ^testing.T) {
 	testing.expect_value(t, find_in(tr, "native:1", "replace"), 0)
 	testing.expect(t, find_in(tr, "native:1", "overwrite") != 0)
 	archive := find_in(tr, "native:1", "archive")
-	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[archive].sem.label), "recommended"))
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[archive].sem.label), "Archive original (recommended)")
 	for enabled in ([]bool{true, false}) {
 		if !enabled do press(t, &h, 0, archive, "keep source", "toggle")
 		host_effects_clear(&h)
@@ -648,6 +665,7 @@ w10_native_adoption :: proc(t: ^testing.T) {
 	testing.expect_value(t, find_in(tr, "skill:1", "project:3"), 0)
 	press(t, &h, 0, find_in(tr, "skill:1", "only"), "current project")
 	press(t, &h, 0, find_in(tr, "skill:1", "project:2"), "second project")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[find_in(tr, "skill:1", "archive")].sem.label), "Archive original and clean up symlinks")
 	press(t, &h, 0, find_in(tr, "skill:1", "archive"), "archive skill", "toggle")
 	press(t, &h, 0, find_in(tr, "skill:1", "confirm"), "adopt skill")
 	testing.expect(t, effect_has(&h, `"action":"skill_adopt"`, `"expected_digest":"after"`, `"name":"review-team"`, `"projects":"/repo/one,/repo/two"`, `"archive_source":true`, `"cleanup_symlinks":true`))
@@ -1210,6 +1228,7 @@ w10_customization_authority :: proc(t: ^testing.T) {
 				fmt.tprintf(`"archive_source":%v`, archive), fmt.tprintf(`"cleanup_symlinks":%v`, archive)))
 		}
 		press(t, &h, 0, first_key(tr, "crew-adopt"), "review")
+		testing.expect(t, has(texts_in(tr, "bulk", "hint"), "Copy profiles found in harness files. Existing Deckhand profiles are skipped."))
 		testing.expect(t, !effect_has(&h, `"action":"subagents_adopt_all"`))
 		press(t, &h, 0, first_key(tr, "confirm-crew"), "adopt crew")
 		testing.expect(t, effect_has(&h, `"action":"subagents_adopt_all"`, `"archive_native":false`, `"scope":"global"`))

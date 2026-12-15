@@ -47,7 +47,7 @@ local function native(p, st, x, i)
 	end
 	return k.card{key = key,
 		ui.row{key = "head", gap = 8, wrap = true, align = "center",
-			ui.text{key = "name", x.name, weight = "semibold"}, ui.badge{key = "harness", x.harness, tone = "secondary"},
+			ui.text{key = "name", x.name, weight = "semibold"}, ui.badge{key = "harness", p.harness[x.harness] or "Harness", tone = "secondary"},
 			ui.badge{key = "scope", scope(x), tone = "secondary"}, shadow(x, true),
 			k.button{key = "adopt:" .. i, label = open and "Cancel" or "Copy into Deckhand…", fg = "accent", on_press = ui.intent("panel", {key = key, target = x.scope == "project" and x.project_cwd or "global"})}},
 		ui.text{key = "file", x.path, tone = "secondary", wrap = true}, copy or false}
@@ -105,7 +105,9 @@ return ui.component{
 	select = function(v)
 		local s = v.settings or {}
 		local local_user = v.client.caps.local_window and s.can_manage_tools ~= false
-		return {rows = s.subagent_profiles or {}, local_user = local_user, project = local_user and s.subagent_project or nil,
+		local harness = {}
+		for _, h in ipairs((v.tools or {}).adapters or {}) do harness[h.id] = h.name end
+		return {rows = s.subagent_profiles or {}, harness = harness, local_user = local_user, project = local_user and s.subagent_project or nil,
 			native = local_user and s.subagent_native or {}}
 	end,
 	render = function(p, st, ctx)
@@ -118,7 +120,7 @@ return ui.component{
 			local args = {archive_native = st.archive == true}
 			local target, valid = destination(p, st, args)
 			bulk = ui.column{key = "bulk", gap = 8, pad = 12, bg = "bg_panel",
-				ui.text{key = "hint", "Copy native profiles from the selected scope. Existing Deckhand profiles are skipped.", wrap = true},
+				ui.text{key = "hint", "Copy profiles found in harness files. Existing Deckhand profiles are skipped.", wrap = true},
 				target,
 				ui.toggle{key = "archive-originals", label = "Archive originals where possible", on = st.archive, on_toggle = ui.intent("archive-native")},
 				k.button{key = "confirm-crew", label = "Copy profiles", disabled = not valid, on_press = ui.intent("adopt-all", {args = args})}}

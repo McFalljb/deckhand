@@ -30,7 +30,7 @@ local function adoption(p, st, r)
 			k.button{key = "all-projects", label = "All projects", selected = not projects, on_press = ui.intent("scope", {seq = seq})},
 			current and k.button{key = "only", label = "Only current project", on_press = ui.intent("scope", {seq = seq, only = current})} or false},
 		#rows > 0 and ui.row{key = "projects", gap = 8, wrap = true, table.unpack(rows)} or false,
-		ui.toggle{key = "archive", label = "Archive native copy and clean up symlinks", disabled = not r.can_archive, on = archive,
+		ui.toggle{key = "archive", label = "Archive original and clean up symlinks", disabled = not r.can_archive, on = archive,
 			on_toggle = ui.intent("archive_source", {seq = seq})},
 		not ready and ui.text{key = "scope-warning", "Choose available projects or reset to All projects.", tone = "waiting", wrap = true} or false,
 		k.button{key = "confirm", label = "Confirm copy", disabled = not ready,

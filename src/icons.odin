@@ -302,6 +302,19 @@ draw_icon :: proc(ic: core.Icon, x, y, w, h: f32, col: core.Rgba, param: u8 = 0)
 		stroke_line(x0, y0, x0, y1, sw, col, true)
 		stroke_line(x0, y0, x1, ym, sw, col, true)
 		stroke_line(x0, y1, x1, ym, sw, col, true)
+	case .Stop:
+		stroke_rect(X(ox, s, sw, 3.5), X(oy, s, sw, 3.5), X(ox, s, sw, 12.5), X(oy, s, sw, 12.5), sw, col)
+	case .Trash:
+		stroke_rect(X(ox, s, sw, 4), X(oy, s, sw, 4), X(ox, s, sw, 12), X(oy, s, sw, 14), sw, col)
+		stroke_line(P(ox, s, 2), X(oy, s, sw, 4), P(ox, s, 14), X(oy, s, sw, 4), sw, col)
+		stroke_line(P(ox, s, 6), X(oy, s, sw, 2), P(ox, s, 10), X(oy, s, sw, 2), sw, col)
+		for x in ([]f32{6.5, 9.5}) do stroke_line(X(ox, s, sw, x), P(oy, s, 6), X(ox, s, sw, x), P(oy, s, 12), sw, col)
+	case .Mark_Offline:
+		for k in ([]f32{-1, 1}) {
+			arc(P(ox, s, 8 + 3*k), P(oy, s, 8), 3*s, k > 0 ? -math.PI/2 : math.PI/2, k > 0 ? math.PI/2 : 3*math.PI/2, sw, col)
+			for y in ([]f32{5, 11}) do stroke_line(P(ox, s, 8 + 3*k), P(oy, s, y), P(ox, s, 8 + k), P(oy, s, y), sw, col)
+		}
+		stroke_line(P(ox, s, 3), P(oy, s, 2), P(ox, s, 13), P(oy, s, 14), sw, col, true)
 	case .Pause:
 		stroke_line(X(ox, s, sw, 6), P(oy, s, 4), X(ox, s, sw, 6), P(oy, s, 12), sw, col, false)
 		stroke_line(X(ox, s, sw, 10), P(oy, s, 4), X(ox, s, sw, 10), P(oy, s, 12), sw, col, false)
@@ -318,7 +331,7 @@ draw_icon :: proc(ic: core.Icon, x, y, w, h: f32, col: core.Rgba, param: u8 = 0)
 		fill_disc(cx, cy, 2 * s, col)
 		// struck through, top left to bottom right
 		if ic == .Eye_Off do stroke_line(P(ox, s, 2.5), P(oy, s, 2.5), P(ox, s, 13.5), P(oy, s, 13.5), sw, col, true)
-	case .Folder_Open, .File, .File_Code, .File_Doc, .File_Config, .File_Image, .File_Shell, .File_Package, .File_Env, .File_Binary, .File_Agent:
+	case .Atlas, .Folder_Open, .File, .File_Code, .File_Doc, .File_Config, .File_Image, .File_Shell, .File_Package, .File_Env, .File_Binary, .File_Agent:
 		draw_file_icon(ic, ox, oy, s, sw, col)
 	}
 }
@@ -426,6 +439,9 @@ draw_file_icon :: proc(ic: core.Icon, ox, oy, s, sw: f32, col: core.Rgba) {
 		h := X(oy, s, sw, 8.5)
 		stroke_line(X(ox, s, sw, 6.5), h, X(ox, s, sw, 9.5), h, sw, col)
 	case .File_Agent:
+		draw_file_icon(.File, ox, oy, s, sw, col)
+		poly(ox, oy, s, sw, col, {{6, 10}, {8, 8}, {10, 10}})
+	case .Atlas:
 		// a four-pointed sparkle
 		poly(ox, oy, s, sw, col, {{8, 1.5}, {9.6, 6.4}, {14.5, 8}, {9.6, 9.6}, {8, 14.5}, {6.4, 9.6}, {1.5, 8}, {6.4, 6.4}, {8, 1.5}})
 	}
@@ -451,7 +467,11 @@ draw_mark :: proc(ic: core.Icon, ox, oy, s, sw: f32, col: core.Rgba, param: u8) 
 	case .Mark_Exited:
 		fill_disc(mx, my, 3.5 * s, col)
 	case .Mark_Waiting:
-		fill_disc(mx, my, 4.5 * s, col)
+		for k in ([]f32{-1, 1}) {
+			y := my + k*5*s
+			stroke_line(mx-4*s, y, mx+4*s, y, sw, col)
+			for x in ([]f32{-4, 4}) do stroke_line(mx+x*s, y, mx, my, sw, col, true)
+		}
 	case .Mark_Working:
 		// a faint track, a bright arc turning clockwise one step a frame
 		track := col

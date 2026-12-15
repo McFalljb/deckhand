@@ -48,7 +48,7 @@ Icon :: enum u8 {
 	Mark_Exited, // a faint dot
 	Mark_Working, // a quarter-and-a-bit arc on a faint track, turned by the element's step
 	Mark_Progress, // a ring with a pie inside, filled to the element's percent
-	Mark_Waiting, // a solid disc
+	Mark_Waiting, // hourglass
 	Mark_Permission, // a shield
 	Mark_Question, // "?"
 	Mark_Auth, // a lock
@@ -72,4 +72,8 @@ Icon :: enum u8 {
 	Harness_Agy, // Antigravity: an arch (an "A" without its bar) over a short base line
 	Harness_Copilot, // Copilot: a twin-lens visor / flight glyph
 	Anchor, // Dry Docks
+	Atlas, // four-point star
+	Stop, // end execution, never pause recurrence
+	Trash,
+	Mark_Offline, // broken link
 }

@@ -8,6 +8,7 @@
 // Protected native nodes (approval, origin_label, attention, recovery) are drawn by the host's
 // own code and classes, never from a node's style or the tree's theme.
 
+import { GLYPHS } from "../app/icons.tsx";
 import { Component, createContext, type ComponentChildren, type VNode } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ACTION_KIND, FLAG, hasFlag, type EventKind, type NativeKind, type UiNode, type UiTree } from "./types.ts";
@@ -45,15 +46,15 @@ const INTERACTIVE = new Set<UiNode["kind"]>(["button", "toggle", "field", "menu_
 
 // Study 06 and Phone 03 share a 24-unit grid. Only paths from this table reach the SVG.
 const ICONS: Record<string, string> = {
+  ...GLYPHS,
   plus: "M5 12h14M12 5v14", search: "M16 10a6 6 0 1 1-12 0 6 6 0 1 1 12 0M15 15l6 6",
   sliders: "M3 7h6M13 7h8M3 17h10M17 17h4M9 4v6h4V4zM13 14v6h4v-6z",
-  sparkles: "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z", terminal: "M4 6l6 6-6 6M12 18h8",
+  terminal: "M4 6l6 6-6 6M12 18h8",
   code: "M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16", clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
   grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z", folder: "M3 6h6l2 2h10v11H3zM3 10h18",
   pin: "M9 3h6v2l-1 1v5l4 3v1H6v-1l4-3V6L9 5zM12 15v6", bell: "M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20h4",
   split: "M3 4h18v16H3zM12 4v16", sidebar_left: "M3 4h18v16H3zM9 4v16", sidebar_right: "M3 4h18v16H3zM15 4v16",
   users: "M8 13a4 4 0 1 0 0-8 4 4 0 1 0 0 8M1 20Q8 10 15 20M16 5q6 4 0 8M17 16q4 0 5 4",
-  anchor: "M15 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M12 8v13M7 11h10M3 14q1 6 9 7 8-1 9-7M2 17l1-3 3 1M18 15l3-1 1 3",
   chevron_down: "M6 9l6 6 6-6", chevron_right: "M9 5l7 7-7 7", chevron_left: "M15 5l-7 7 7 7", chevron_up: "M6 15l6-6 6 6",
   arrow_left: "M10 5l-7 7 7 7M3 12h18", more: "M5 11v2M12 11v2M19 11v2", check: "M5 12l5 5L20 7", x: "M6 6l12 12M18 6L6 18",
   help: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9a3 3 0 1 1 5 2l-2 2v1M12 17h.1", external: "M14 3h7v7M21 3L10 14M10 5H4v15h15v-6",
@@ -62,7 +63,7 @@ const ICONS: Record<string, string> = {
   todo: "M3 6l2 2 4-4M12 6h9M3 13l2 2 4-4M12 13h9M4 20h4M12 20h9", usage: "M4 20v-6M10 20V9M16 20V4M22 20v-8",
   expand: "M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6", shrink: "M4 10h6V4M14 4v6h6M20 14h-6v6M10 20v-6H4",
   pi: "M3 7h18M9 7l-2 11M15 7v8q0 4 5 2", claude: "M12 3v18M3 12h18M5 5l14 14M5 19L19 5M8 4l8 16M4 16l16-8",
-  file: "M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h6", play: "M6 4l13 8-13 8z", pause: "M7 4v16M17 4v16",
+  file: "M5 3h9l5 5v13H5zM14 3v6h5M8 13h8M8 17h6",
   branch: "M6 8v8M6 16c0-6 12-2 12-8M9 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
   refresh: "M20 4v6h-6M20 10a8.5 8.5 0 1 0-.6 6", compose: "M10 4H4v16h16v-6M9 15l1-4 9-9 3 3-9 9zM17 4l3 3",
   new_file: "M5 3h9l5 5v13H5zM14 3v5h5M9 14h6M12 11v6", new_folder: "M3 5h6l2 2h10v13H3zM9 13h6M12 10v6",
@@ -80,17 +81,17 @@ const ICONS: Record<string, string> = {
   alert: "M12 3l10 17H2zM12 9v4m0 3v.1", dot: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
 };
 const ALIASES: Record<string, string> = {
-  settings: "sliders", atlas: "sparkles", shell: "terminal", term: "terminal", ide: "code", jobs: "clock", deck: "grid", tools: "grid",
+  settings: "sliders", sparkles: "atlas", shell: "terminal", term: "terminal", ide: "code", jobs: "clock", deck: "grid", tools: "grid",
   dry_dock: "anchor", crew: "users", sidebar: "sidebar_left", sidebar_left_on: "sidebar_left", sidebar_right_on: "sidebar_right",
   close: "x", chevron: "chevron_right", context: "layers", questions: "question", todos: "todo", split_right: "split",
   harness_pi: "pi", logo_pi: "pi", harness_claude: "claude", logo_claude: "claude", harness_codex: "terminal",
-  file_doc: "file", file_code: "code", file_agent: "sparkles", file_shell: "terminal", mark_done: "check", mark_error: "alert", mark_question: "question",
+  file_doc: "file", file_code: "code", file_agent: "file", file_shell: "terminal", mark_done: "check", mark_error: "alert", mark_question: "question",
 };
 // Older bundled trees name these actions by key but don't send an icon.
 const ACTION_ICONS: Record<string, string> = {
   "mode:sessions": "terminal", "mode:ide": "code", "mode:jobs": "clock", "mode:tools": "grid", "open:picker": "plus",
   "open:dock": "anchor", "open:palette": "search", "open:bell": "bell", "open:usage": "usage", "open:fleet": "users",
-  folder: "folder", atlas: "sparkles", settings: "sliders", pin: "pin", split_right: "split", context: "layers",
+  folder: "folder", atlas: "atlas", settings: "sliders", pin: "pin", split_right: "split", context: "layers",
 };
 function stockIcon(key: string): string {
   if (Object.hasOwn(ACTION_ICONS, key)) return ACTION_ICONS[key];

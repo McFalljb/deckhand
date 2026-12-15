@@ -5,7 +5,16 @@
 
 import type { ComponentChildren } from "preact";
 
-export type IconName = "alert" | "keyboard" | "browser" | "compose" | "send";
+// Shared with the tree renderer on its 24-unit grid.
+export const GLYPHS = {
+  anchor: "M15 5a3 3 0 1 1-6 0 3 3 0 1 1 6 0M12 8v13M7 11h10M3 14q1 6 9 7 8-1 9-7M2 17l1-3 3 1M18 15l3-1 1 3",
+  atlas: "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3z",
+  play: "M6 4l13 8-13 8z", pause: "M7 4v16M17 4v16", stop: "M5 5h14v14H5z",
+  trash: "M3 6h18M9 3h6M6 6v15h12V6M10 10v7M14 10v7",
+  mark_offline: "M10 7H7a5 5 0 0 0 0 10h3M14 7h3a5 5 0 0 1 0 10h-3M4 3l16 18",
+};
+
+export type IconName = keyof typeof GLYPHS | "alert" | "keyboard" | "browser" | "compose" | "send";
 
 function paths(name: IconName): ComponentChildren {
   switch (name) {
@@ -25,7 +34,7 @@ function paths(name: IconName): ComponentChildren {
 export function Icon({ name, size = 16, class: cls }: { name: IconName; size?: number; class?: string }) {
   return (
     <svg class={"icon " + (cls ?? "")} width={size} height={size} viewBox="0 0 16 16" aria-hidden="true">
-      {paths(name)}
+      {Object.hasOwn(GLYPHS, name) ? <path transform="scale(.666667)" d={GLYPHS[name as keyof typeof GLYPHS]} /> : paths(name)}
     </svg>
   );
 }

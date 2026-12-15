@@ -42,7 +42,7 @@ local states = {
 	ready = {"Ready", "mark_idle", "text_secondary"},
 	idle = {"Idle", "mark_idle", "text_secondary"},
 	stopped = {"Stopped", "mark_exited", "text_secondary"},
-	offline = {"Offline", "mark_exited", "offline"},
+	offline = {"Offline", "mark_offline", "offline"},
 	success = {"Succeeded", "mark_done", "done"},
 	unknown = {"Unknown", "info", "text_secondary"},
 }

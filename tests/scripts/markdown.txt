@@ -31,8 +31,8 @@ assert_state open_sessions.0.tabs.# 2
 assert_md diagram (coming soon)
 assert_md graph TD
 shot markdown/preview
-# ---- toggle: the toolbar's first button, then ⇧⌘V back
-clickid ed_tool 0
+# ---- Source lives in the IDE document bar, not the renderer toolbar; ⇧⌘V goes back
+clicknode doc_bar/source
 eventually
 assert_state open_sessions.0.tabs.1.source true
 shot markdown/source
@@ -51,7 +51,7 @@ shot markdown/find
 key escape
 wait 100
 # ---- the toolbar's Find button opens the same bar
-clickid ed_tool 1
+clickid ed_tool 0
 eventually
 assert_state focus.id editor_find
 key escape
@@ -92,10 +92,10 @@ assert_state open_sessions.0.tabs.3.kind markdown
 assert_state open_sessions.0.tabs.3.title GUIDE.md
 assert_md Markdown tab
 shot markdown/guide
-# ---- Open in editor (the toolbar's third button): an editor tab of the same file
+# ---- Open in editor (the preview toolbar's second button): an editor tab of the same file
 command {"type":"markdown_open","path":"README.md"}
 wait 200
-clickid ed_tool 2
+clickid ed_tool 1
 eventually
 assert_state open_sessions.0.tabs.# 5
 assert_state open_sessions.0.tabs.4.kind editor

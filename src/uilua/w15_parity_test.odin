@@ -874,6 +874,11 @@ launch_history :: proc(t: ^testing.T) {
 		w15_fire(t, &h, p, "press", "", "deckhand.chats", "more:plan")
 		e = w15_fire(t, &h, p, "press", "", "chat_menu", "hide")
 		testing.expect(t, w15_effect(e, `"action":"set_hidden"`, `"hidden":true`, `"pi_session_id":"plan"`))
+		// Reload replaces the Lua VM, not the host's last search reply.
+		if !testing.expect(t, host_reload(&h, &pkg)) do return
+		w15_fire(t, &h, p, "change", `{"value":"x"}`, "deckhand.chats", "query")
+		w15_fire(t, &h, p, "change", `{"value":"xy"}`, "deckhand.chats", "query")
+		testing.expect(t, !w15_has(&h, p, "deckhand.chats", "resume:plan"), "a fresh query must not reuse the pre-reload reply")
 	}
 }
 

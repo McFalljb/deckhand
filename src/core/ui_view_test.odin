@@ -14,6 +14,7 @@ import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -1323,6 +1324,28 @@ ui_library_dock_yard :: proc(t: ^testing.T) {
 	}
 }
 
+when TEST_HOOKS && ODIN_TEST {
+	@(private = "file")
+	library_temp_frees: int
+
+	// Only arena destruction frees the first temp block. Observe its real
+	// deallocation, not a rewind or the worker returning. The scan outlives join.
+	@(private)
+	library_watch_temp_free :: proc(x: ^Library_Scan) {
+		block := runtime.global_default_temp_allocator_data.arena.curr_block
+		if block == nil do return
+		for block.prev != nil do block = block.prev
+		original := new(runtime.Allocator, virtual.arena_allocator(&x.arena))
+		original^ = block.allocator
+		block.allocator = {proc(raw: rawptr, mode: runtime.Allocator_Mode, size, align: int, old: rawptr, n: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+			a := (^runtime.Allocator)(raw)
+			data, err := a.procedure(a.data, mode, size, align, old, n, loc)
+			if mode == .Free && err == nil do sync.atomic_add(&library_temp_frees, 1)
+			return data, err
+		}, original}
+	}
+}
+
 // A launch catalog is immutable between scans. Private paths never enter a
 // browser or hub selector, and an old scan cannot cross account scopes.
 @(test)
@@ -1384,6 +1407,7 @@ ui_library_worker :: proc(t: ^testing.T) {
 		testing.expect(t, cache.worker == nil && cache.repos.worker == nil && unmarked == text, "both caches stay warm after switching pages")
 		// Exercise repeated cold refreshes, including both independent native
 		// workers. Each must retire its pending snapshot and leave identical JSON.
+		when TEST_HOOKS && ODIN_TEST do sync.atomic_store(&library_temp_frees, 0)
 		for _ in 0..<32 {
 			runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 			cache.at, cache.repos.at = {}, {}
@@ -1393,6 +1417,7 @@ ui_library_worker :: proc(t: ^testing.T) {
 			cold, _ := ui_view_json(&s, "library", scope)
 			testing.expect_value(t, cold, text)
 		}
+		when TEST_HOOKS && ODIN_TEST do testing.expect_value(t, sync.atomic_load(&library_temp_frees), web ? 32 : 64)
 		for sel in ([]string{"library", "navigation", "workspaces", "sessions", "actions"}) {
 			if sel == "actions" && !web do continue // the native action table has its own window benchmark
 			if sel == "actions" do s.focus_widget = "palette"

@@ -163,7 +163,9 @@ chat_search_burst :: proc(t: ^testing.T) {
 	env, alloc := cc_setup(t)
 	context.allocator = alloc
 	b := UI_Host_Bridge{}
-	b.pending = make([dynamic]UI_Bridge_Event, context.temp_allocator)
+	b.pending = make([dynamic]UI_Bridge_Event, alloc)
+	defer delete(b.pending)
+	defer delete(b.result_json)
 	old, focus, event := ui_bridge_live, state.focus_widget, core.window.test_event
 	ui_bridge_live, state.focus_widget, core.window.test_event = &b, "picker:chats", ui_bridge_finished
 	defer {
@@ -192,4 +194,12 @@ chat_search_burst :: proc(t: ^testing.T) {
 	cc_send(t, &env.fc.core, `{"type":"finished","request_id":81,"result":{"ok":true,"data":{"serial":10,"hits":[]}}}`)
 	client_io(20)
 	testing.expect(t, !b.chat_async.active && b.chat_request == 0 && strings.contains(b.result_json, `"serial":10`), b.result_json)
+	// The next query finishes after leaving Chats for Settings. Pairing must survive.
+	b.chat_request, b.pair_until = 82, 1234
+	state.focus_widget = "settings"
+	delete(b.result_json)
+	b.result_json = strings.clone(`{"command":"web_pair"}`, alloc)
+	cc_send(t, &env.fc.core, `{"type":"finished","request_id":82,"result":{"ok":true,"data":{"serial":11,"hits":[]}}}`)
+	client_io(20)
+	testing.expect(t, b.chat_request == 0 && b.pair_until == 1234 && b.result_json == `{"command":"web_pair"}`, b.result_json)
 }

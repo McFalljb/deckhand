@@ -731,6 +731,7 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	uist_send(t, end, window_msg_command(Cancel_Confirmation{token = "fixture"}, "cancel", now = true))
 	testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), `"command":"delete_path","ok":false`) && !strings.contains(string(ui_sup.wbuf[:]), "fixture"), "dismissed")
 	clear(&ui_sup.wbuf)
+	state.focus_widget = "picker:chats"
 	link_web_result("search_chats", {ok = true, data = `{"serial":17,"hits":[{"session_id":"sess_fedcba9876543210","excerpt":"private prose","project":"/private/path"},{"session_id":"/private/other"}]}`}, 0)
 	matches := string(ui_sup.wbuf[:])
 	testing.expect(t, strings.contains(matches, `"serial":17`) && strings.contains(matches, `"session_id":"sess_fedcba9876543210"`) && !strings.contains(matches, "private"), "only opaque transcript handles")
@@ -748,6 +749,18 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 	ui_supervisor_chat_tick()
 	ui_supervisor_chat_tick()
 	testing.expect_value(t, strings.count(string(ui_sup.wbuf[:]), `"command":"search_chats"`), 1)
+	// Closing Chats cancels the timer and keeps late replies from replacing
+	// the next screen's last_result, even when the query has already started.
+	chat_search_delay(&ui_sup.chat_timer, {project_id = 999, serial = 11, query = term})
+	ui_sup.chat_timer.at._nsec -= i64(250 * time.Millisecond)
+	state.focus_widget = "palette:open_file"
+	refused := ui_sup.effects_refused
+	ui_supervisor_chat_tick()
+	testing.expect(t, ui_sup.chat_timer.cmd.query == "" && ui_sup.effects_refused == refused, "no search after leaving Chats")
+	link_web_result("find_files", {ok = true}, 0)
+	seq := l.web_result_seq
+	link_web_result("search_chats", {ok = true, data = `{"serial":11,"hits":[]}`}, 0)
+	testing.expect_value(t, l.web_result_seq, seq)
 	clear(&ui_sup.wbuf)
 	// Only an originating preset, not a field in a browser's command or
 	// effect, can acknowledge the waiting Create.

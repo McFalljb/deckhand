@@ -174,6 +174,7 @@ library_worker :: proc(x: ^Library_Scan) {
 	}
 	x.json = strings.to_string(b)
 	x.hash = ui_view_hash(x.json)
+	when TEST_HOOKS && ODIN_TEST do library_watch_temp_free(x)
 }
 
 @(private = "file")

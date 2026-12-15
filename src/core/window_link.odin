@@ -1283,6 +1283,10 @@ link_web_command :: proc(raw: string) -> (Command, string) {
 @(private)
 ui_supervisor_chat_tick :: proc() {
 	if !chat_search_due(&ui_sup.chat_timer) || !window_link_web() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
+	if state.focus_widget != "picker:chats" {
+		chat_search_delay(&ui_sup.chat_timer)
+		return
+	}
 	for _, outcome in link.web_results do if outcome.name == "search_chats" do return
 	cmd := chat_search_take(&ui_sup.chat_timer)
 	link_run(cmd, link_command_caller(nil), "", true, "", effect = true)
@@ -1296,6 +1300,7 @@ Web_Outcome :: struct {name: string, save_serial: u64}
 @(private)
 link_web_result :: proc(name: string, r: Result, request: u64, query := "", save_serial := u64(0)) {
 	if !ui_supervisor_running() || ui_supervisor_client_id() not_in ui_sup.subscribers do return
+	if name == "search_chats" && state.focus_widget != "picker:chats" do return
 	switch name {
 	case "search_chats", "changes_commit", "create_file", "create_dir", "rename_path", "fs_copy", "delete_path", "restore_path", "job_create", "job_runs", "find_files":
 	case "rescan", "refresh_shell_env", "pi_reload_all", "claude_restart_changed":

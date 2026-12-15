@@ -1089,7 +1089,7 @@ ui_bridge_chat_poll :: proc(b: ^UI_Host_Bridge) {
 	if status != .Done do return
 	if res.pending && id != 0 {
 		b.chat_request, b.chat_sock = id, rawptr(client.sock)
-	} else do ui_bridge_result(b, "search_chats", res)
+	} else if state.focus_widget == "picker:chats" do ui_bridge_result(b, "search_chats", res)
 }
 
 ui_bridge_chat_tick :: proc(b: ^UI_Host_Bridge) {
@@ -1120,7 +1120,7 @@ ui_bridge_finished :: proc(ev: core.Event) {
 	if b.chat_async.active do ui_bridge_chat_poll(b)
 	if b.chat_request != 0 && b.chat_request == f.request_id && b.chat_sock == rawptr(client.sock) {
 		b.chat_request = 0
-		if b.chat_timer.cmd.query == "" do ui_bridge_result(b, "search_chats", f.result)
+		if state.focus_widget == "picker:chats" && b.chat_timer.cmd.query == "" do ui_bridge_result(b, "search_chats", f.result)
 		app.redraw = true
 		return
 	}

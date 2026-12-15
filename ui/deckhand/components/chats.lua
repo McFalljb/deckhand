@@ -184,7 +184,7 @@ end
 
 return ui.component{
 	id = "deckhand.chats",
-	state = {schema = 1, defaults = {query = ""}, persist = {"last"}},
+	state = {schema = 1, defaults = {query = ""}, persist = {"last", "serial"}},
 	select = function(v) return v end,
 	render = function(v, st, ctx)
 		if ctx.placement == "chat_button" and not st.create then return view({}, st, ctx) end
@@ -234,7 +234,8 @@ return ui.component{
 				deck.act("claude_rename", {claude_session_id = r.sid, title = a.value or ""}))
 		end,
 		query = function(st, a)
-			search_serial = search_serial + 1
+			-- The VM counter resets on reload, but outstanding replies survive it.
+			search_serial = math.max(search_serial, st.serial or 0) + 1
 			st.query, st.page, st.serial, st.menu = a.value or "", nil, search_serial, nil
 			-- Both hosts debounce this effect. Clearing also cancels a pending read.
 			if a.project then deck.actions.dispatch(deck.act("search_chats", {query = st.query, project_id = a.project, serial = st.serial})) end

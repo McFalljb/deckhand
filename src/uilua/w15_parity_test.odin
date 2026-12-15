@@ -38,7 +38,7 @@ W15_VIEWS := [?][2]string {
 		`{"id":13,"session":5,"kind":"pi","title":"old pi","harness":"pi","status":"exited","pinned":true,"pane":2},` +
 		`{"id":14,"session":5,"kind":"browser","title":"docs","status":"running","pane":2,"comments":1,"comment_list":[{"id":77,"text":"Make it blue","resolved":false}]}]}`},
 	{"panes", `{"sessions":[{"session":5,"focused":1,"zoomed":0,"active_kind":"pi","panes":[{"id":1,"active":10,"kind":"pi","slot":0},{"id":2,"active":12,"kind":"claude","slot":1}]}]}`},
-	{"settings", `{"items":[],"machines":{"enabled":true,"reachable":true,"items":[{"no":2,"name":"buildbox","status":"online","version":"1.2"},{"no":3,"name":"nuc","status":"offline"}]},` +
+	{"settings", `{"items":[],"machines":{"enabled":true,"reachable":true,"items":[{"no":2,"name":"buildbox","status":"online","version":"1.2","update":"button"},{"no":3,"name":"nuc","status":"offline","update":"command_only"}]},` +
 		`"updates":{"current":"1.0","phase":"none","latest":"1.1","offered":true,"dismissed":false,"checks_off":false,"can_install":true,"cannot":"","message":"","effects":"","signed":true}}`},
 	{"files", `{"filter":"","left_tab":"sessions","root":"/p/deckhand","entries":[{"path":"/p/deckhand/src","rel":"src","name":"src","dir":true},{"path":"/p/deckhand/src/a.odin","rel":"src/a.odin","name":"a.odin","dir":false}]}`},
 	{"client", `{"profile":"desktop","platform":"macos"}`},
@@ -495,6 +495,9 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 		row := []string{"deckhand.settings", "machine-list", "machine:2"}
 		eff := w15_fire(t, &h, p, "press", "", ..append_elems(row, "connect"))
 		testing.expectf(t, w15_effect(eff, `"action":"machine_connect","args":{"no":2}`), "Connect: %v", eff)
+		eff = w15_fire(t, &h, p, "press", "", ..append_elems(row, "update"))
+		testing.expectf(t, w15_effect(eff, `"action":"machine_install","args":{"no":2}`), "Update: %v", eff)
+		testing.expect(t, !w15_has(&h, p, "deckhand.settings", "machine:3", "update"), "no one-click update for an external core")
 		eff = w15_fire(t, &h, p, "press", "", ..append_elems(row, "remove"))
 		testing.expectf(t, w15_effect(eff, `"action":"machine_remove","args":{"no":2}`), "Remove: %v", eff)
 		if !w15_has(&h, p, ..append_elems(row, "page_form")) do w15_fire(t, &h, p, "press", "", ..append_elems(row, "page"))
@@ -520,7 +523,7 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 			w15_set(&w, "status", `{"current_session":5,"active_tab":10,"machine":0,"focus_widget":"settings"}`)
 			w15_section(t, &w, PROFILE_DESKTOP, "machines")
 			wt := &w.profiles[PROFILE_DESKTOP].tree
-			for k in ([]string{"connect", "remove", "page"}) do testing.expectf(t, .Disabled in wt.nodes[w15_path(wt, "deckhand.settings", "machine:2", k)].flags, "web: %s disabled", k)
+			for k in ([]string{"connect", "remove", "page", "update"}) do testing.expectf(t, .Disabled in wt.nodes[w15_path(wt, "deckhand.settings", "machine:2", k)].flags, "web: %s disabled", k)
 		}
 	}
 	w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0}`)

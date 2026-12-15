@@ -54,52 +54,68 @@ eventually 20000
 assert_rows machines m2:online:3
 assert_drawn m2
 assert_not_drawn M2
+assert_node sessions/machine:0 This Mac
+# Right-click and click on the header open the same menu. This core accepts folders (#136).
+rclicknode sessions/machine:1
+eventually
+assert_node machine_menu Add folder on m2…|Open web page…|Rename…|Remove…|Settings › Machines…
+key escape
+eventually
+assert_no_node machine_menu
+clicknode sessions/machine:1
+eventually
+assert_node machine_menu Add folder on m2…|Open web page…|Rename…|Remove…|Settings › Machines…
+key escape
+eventually
+assert_no_node machine_menu
+# This Mac's actions: add a machine or go to Settings, never a forwarded page.
+clicknode sessions/machine:0
+eventually
+assert_node machine_menu Add a machine…|Settings › Machines…
 assert_drawn Add a machine…
-# this Mac's own header (its name from the core's live section)
-assert_drawn this Mac
-# an online machine's menu (its core takes a hub's add_project: Add folder on m2…, #136)
-rclickid machhead 1
-assert_menurows Add folder on m2…|Open web page…|-|Rename…|Remove…|-|Machines settings…
-key escape
-# its "…" opens the same menu; an online machine's header has no other button
-clickid machmore 1
-assert_menurows Add folder on m2…|Open web page…|-|Rename…|Remove…|-|Machines settings…
-key escape
-# this Mac's "…" (and right click): add a machine, or its settings
-clickid machmore 0
-assert_menurows Add a machine…|Machines settings…
-key escape
 assert_not_drawn Open web page…
-# the Settings page's Machines: Allow other machines asks first
-key comma cmd
-wait 300
-clickid spi @Machines
-wait 500
+clicknode machine_menu/settings
+clicknode rail/section:machines
+eventually
+assert_node header/breadcrumb Settings / Machines
+assert_node address/control:machine_add Add machine
+assert_node machine:1/head/name m2
 assert_drawn Machines
 assert_not_drawn experimental
 assert_not_drawn via ·
-# (m2's row puts the switch below this window's fold: the page's search finds it)
+# Search for the switch: the host's protected confirmation must ask first.
+clicknode nav/header/search
 type allow other
 eventually
 assert_drawn Allow other
-clickid spi @deckhand:machine-reachable
-wait 500
+clicknode setting:machines_reachable/control:machines_reachable
+eventually
+assert_state pending_confirmations.# 1
 assert_drawn Allow other machines to connect to this Mac?
+wait 500
 clickid confirm_no
-wait 300
+waitstate 3000 pending_confirmations.# 0
 waitstate 3000 settings.machines_reachable false
 # Esc clears the search, then leaves the page
 key escape
-wait 300
+eventually
+assert_no_node content/results
+assert_state focus.id settings
 key escape
-wait 300
+eventually
+assert_no_node nav/rail
 assert_rows open -
-clickid open 0
+clicknode machine:1/group:*/row:*/session:*
 waitfor $ 20000
-assert_drawn on m2
+eventually
+assert_node deckhand.location m2 · proj2
 eventually 20000
 assert_rows machines m2:offline:3
+clicknode sessions/machine:1
+eventually
+assert_node machine_menu/connect Connect
 assert_drawn Connect
+key escape
 eventually 20000
 assert_rows machines m2:online:3
 assert_clipboard -

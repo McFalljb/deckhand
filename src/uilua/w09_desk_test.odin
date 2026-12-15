@@ -516,6 +516,29 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	for k in ([]string{"connect", "login", "page", "remove"}) do testing.expect(t, w9_path(tree, "machine_menu", k) != 0, k)
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine_menu", "connect")
 	testing.expect(t, w9_effect(eff, `"action":"machine_connect","args":{"no":2}`), "machine_connect")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine:0")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "machine_menu", "add")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "toggle", `{"value":false}`, "deckhand.sidebar", "add")
+	testing.expect(t, len(eff) == 0 && w9_path(tree, "deckhand.sidebar", "add") == 0, "cancel does not add a machine")
+	// A machine's own number (not its position) targets its folder and page.
+	// Being online alone does not imply an older core supports adding folders.
+	online, _ := strings.replace_all(W9_VIEWS[0][1], `"offline"`, `"online"`, context.temp_allocator)
+	h.view_rev += 1
+	host_set_view(&h, "workspaces", online)
+	host_update(&h)
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "machine:2")
+	testing.expect(t, w9_path(tree, "machine_menu", "folder") == 0, "no Add folder on older cores")
+	capable, _ := strings.replace_all(online, `"online"`, `"online","hub_add_project":true`, context.temp_allocator)
+	h.view_rev += 1
+	host_set_view(&h, "workspaces", capable)
+	host_update(&h)
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "machine_menu", "folder")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", `{"value":"~/app"}`, "deckhand.sidebar", "folder", "path")
+	testing.expectf(t, w9_effect(eff, `"action":"add_project","args":{"cwd":"~/app","machine":2}`), "add folder: %v", eff)
+	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.sidebar", "machine:2")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "machine_menu", "page")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", `{"value":"3000/docs"}`, "deckhand.sidebar", "page", "port")
+	testing.expectf(t, w9_effect(eff, `"action":"machine_open_page","args":{"no":2,"path":"/docs","port":3000}`), "open page: %v", eff)
 	// the header: counts, Next and the quick actions
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")
@@ -559,6 +582,14 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "harness:pi")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "start")
 	testing.expectf(t, w9_effect(eff, `"action":"new_chat","args":{"project_id":2}`), "pi: new_chat: %v", eff)
+	// Local pi availability does not determine whether a remote pi session can start.
+	h.view_rev += 1
+	host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":false}]}`)
+	host_update(&h)
+	testing.expect(t, .Disabled in tree.nodes[w9_path(tree, "deckhand.picker", "start")].flags, "local pi still unavailable")
+	w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "project:3")
+	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.picker", "start")
+	testing.expectf(t, w9_effect(eff, `"action":"new_chat","args":{"project_id":3}`), "remote pi: %v", eff)
 	// the palette: a session, a project, a file and a mod's action by every word
 	w9_focus(&h, "")
 	w9_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.bridge", "open:picker")

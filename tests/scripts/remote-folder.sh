@@ -3,7 +3,7 @@
 # HOME, data and runtime dirs; DECKHAND_HUB_WITHOUT_SSHD=1, its saved settings let other machines
 # in) is reached through `--via`, no ssh. That machine is fresh: no project, no pi, no Claude Code
 # (test mode finds neither under its HOME, and it has no stand-in). The window adds a folder of it
-# by the empty machine's "Add folder on m2…" row (the palette asks for a path, ~/… there): a missing
+# by the empty machine's "Add folder on m2…" menu item (a path, ~/… there): a missing
 # one is refused with that core's words; an existing one becomes that core's project (on its disk,
 # never this Mac's) and shows here. Its New session opens a session there all the same (its pi tab
 # says pi is missing), and ⌘T beside it is a terminal on that machine: typed into, it runs there.
@@ -52,22 +52,34 @@ waitstate 5000 settings.remote_machines true
 ui_command {"type":"machine_add","name":"m2","target":"","via":"$W/via.sh"}
 waitstate 30000 machines.0.status online
 # a folder that is not there: that core says so, nothing is added
-clickid machfolder 1
-wait 300
+clicknode sessions/machine:1
+clicknode machine_menu/folder
+clicknode folder/path
 type ~/nope
 key enter
 eventually 20000
 assert_toast no such folder
-assert_rows tree -
+assert_state projects.# 1
+assert_state projects.0.group chats
 # the folder: that core's project, shown and selected here
-clickid machfolder 1
-wait 300
+clicknode sessions/machine:1
+clicknode machine_menu/folder
+clicknode folder/path
 type ~/app
 key enter
 eventually 20000
-assert_rows tree ~/app
+assert_state projects.# 2
+assert_state projects.1.machine m2
+assert_state projects.1.label ~/app
+assert_state projects.1.id \$project
+clicknode open:projects
+eventually
+assert_node project:\$project/copy/subtitle on m2 · Folder
+assert_node detail/project/copy/name app
 # no agent there: New session opens one all the same, and ⌘T is a terminal there
-clickid new
+clicknode launch/modes/create
+clicknode harnesses/harness:pi
+clicknode launch/actions/start
 eventually 20000
 assert_rows machines m2:online:1
 key t cmd

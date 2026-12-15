@@ -4,7 +4,7 @@
 # A via machine is this Mac, so its "forward" is the port itself, with no ssh: this checks the
 # command (user only, its checks, its pending answer finished by the core loop's tick), the tab it
 # opens (a plain local browser tab at http://127.0.0.1:<port>/<path>, from the command and from the
-# sidebar's Open web page… through the palette) and the page table (each tab's entry goes when it
+# sidebar's Open web page… dialog) and the page table (each tab's entry goes when it
 # closes). Not covered without real ssh: the page's own `ssh -N -L` (its argv, its ending and the
 # tick's handling of a child are unit-tested with /bin/sh: machine_page_test.odin). Test mode's
 # Chromium is offline (a dead proxy, loopback too), so the page itself is not loaded.
@@ -66,11 +66,10 @@ assert_state open_sessions.0.tabs.1.url http://127.0.0.1:$P/hello?x=1
 ui_command {"type":"close_tab","tab_id":\$last}
 eventually 10000
 assert_state open_sessions.0.tabs.# 1
-# the sidebar header's "…" › Open web page…: the palette asks for the port
-clickid machmore 1
-wait 300
-clickmenu Open web page…
-wait 300
+# The machine header's menu opens a field accepting both the port and path.
+clicknode sessions/machine:1
+clicknode machine_menu/page
+clicknode page/port
 type $P/docs
 key enter
 eventually 10000

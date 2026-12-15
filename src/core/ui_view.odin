@@ -87,6 +87,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"name":`, m.name)
 			uv_s(&b, `,"status":`, enum_wire_name(m.status))
 			uv_s(&b, `,"os":`, m.os)
+			uv_b(&b, `,"hub_add_project":`, m.hub_add_project)
 			strings.write_byte(&b, '}')
 		}
 		// Dry Docks (dry_dock.odin): project is the dock's folder's project here (0: none yet), so
@@ -1385,6 +1386,7 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		uv_s(b, `,"name":`, m.name)
 		uv_s(b, `,"status":`, enum_wire_name(m.status))
 		uv_s(b, `,"version":`, m.version)
+		uv_s(b, `,"update":`, enum_wire_name(m.update))
 		uv_s(b, `,"os":`, m.os)
 		uv_s(b, `,"arch":`, m.arch)
 		uv_b(b, `,"codex":`, m.codex)

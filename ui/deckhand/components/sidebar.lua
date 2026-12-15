@@ -181,13 +181,16 @@ local function list(p, st)
 	else
 		local mine = {}
 		groups(p, here, mine)
-		kids[#kids + 1] = ui.tree_item{key = "machine:0", label = "This Mac", table.unpack(mine)}
+		local here_menu = not p.web and ui.intent("machine", {no = 0}) or nil
+		kids[#kids + 1] = ui.tree_item{key = "machine:0", label = "This Mac", desc = here_menu and "…" or nil,
+			on_press = here_menu, on_context = here_menu, table.unpack(mine)}
 		for _, m in ipairs(p.machines) do
 			local theirs = {}
 			groups(p, away[m.no] or {}, theirs)
+			local menu = not p.web and ui.intent("machine", {no = m.no}) or nil
 			kids[#kids + 1] = ui.tree_item{key = "machine:" .. m.no, label = m.name,
-				desc = MACHINE_STATUS[m.status] or m.status, tone = m.status == "online" and "done" or "muted",
-				on_context = ui.intent("machine", {no = m.no}),
+				desc = (MACHINE_STATUS[m.status] or m.status) .. (menu and "  …" or ""), tone = m.status == "online" and "done" or "muted",
+				on_press = menu, on_context = menu,
 				table.unpack(theirs)}
 		end
 	end
@@ -248,14 +251,45 @@ local function sort_menu(p, st)
 	return ui.menu{key = "sort_menu", w = 190, on_toggle = ui.intent("sort"), table.unpack(items)}
 end
 
-local function machine_menu(st)
-	if not st.machine then return false end
-	local function item(key, label, cmd)
-		return ui.menu_item{key = key, label = label, on_press = ui.intent("machine_do", {cmd = cmd})}
+local function machine_menu(p, st)
+	if not st.machine or p.web then return false end
+	local items = {}
+	local function item(key, label, act, disabled)
+		items[#items + 1] = ui.menu_item{key = key, label = label, disabled = disabled,
+			on_press = ui.intent("machine_do", {key = key, act = act})}
 	end
-	return ui.menu{key = "machine_menu", w = 190, on_toggle = ui.intent("machine"),
-		item("connect", "Connect", "machine_connect"), item("login", "Log in…", "machine_login"),
-		item("page", "Open web page…"), item("remove", "Remove", "machine_remove")}
+	if st.machine == 0 then
+		item("add", "Add a machine…")
+	else
+		local m
+		for _, x in ipairs(p.machines) do if x.no == st.machine then m = x end end
+		if not m then return false end
+		local online = m.status == "online"
+		if not online then
+			item("connect", m.status == "taken" and "Take back" or "Connect", deck.act("machine_connect", {no = m.no}))
+			item("login", "Log in…", deck.act("machine_login", {no = m.no}), m.status ~= "needs_login")
+		end
+		if online and m.hub_add_project then item("folder", "Add folder on " .. m.name .. "…") end
+		item("page", "Open web page…", nil, not online)
+		item("rename", "Rename…")
+		item("remove", "Remove…", deck.act("machine_remove", {no = m.no}))
+	end
+	item("settings", "Settings › Machines…", deck.act("set_focus", {widget = "settings"}))
+	return ui.menu{key = "machine_menu", w = 220, on_toggle = ui.intent("machine"), table.unpack(items)}
+end
+
+local function machine_prompt(p, st)
+	local ask = st.machine_prompt
+	if not ask or p.web then return false end
+	local name = p.machine_name[ask.no]
+	if ask.no ~= 0 and not name then return false end
+	local title, key, hint
+	if ask.key == "folder" then title, key, hint = "Add folder on " .. name, "path", "Full path or ~/folder"
+	elseif ask.key == "page" then title, key, hint = "Open web page on " .. name, "port", "Port or port/path, e.g. 3000/docs"
+	elseif ask.key == "rename" then title, key, hint = "Rename " .. name, "name", "Machine name"
+	else title, key, hint = "Add a machine", "target", "user@host or SSH alias" end
+	return ui.dialog{key = ask.key, title = title, modal = true, w = 420, on_toggle = ui.intent("machine_cancel"),
+		ui.field{key = key, placeholder = hint .. " · Enter to submit", w = "grow", on_submit = ui.intent("machine_submit")}}
 end
 
 -- The open actions of one session (st.menu), as a menu under the bar.
@@ -355,9 +389,7 @@ return ui.component{
 				ui.field{key = "filter", icon = "search", w = "grow", h = 33, value = st.query, placeholder = "Find open sessions",
 					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query")}} or false,
 			view_bar(p, st),
-			sort_menu(p, st), machine_menu(st),
-			st.page and ui.dialog{key = "page", title = "Open web page", modal = true, on_toggle = ui.intent("page"),
-				ui.field{key = "port", placeholder = "Port on the machine · Enter to open", on_submit = ui.intent("page")}} or false,
+			sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),
 			st.peek and ui.dialog{key = "peek_dialog", title = st.peek.title, modal = true, w = 680, on_toggle = ui.intent("peek"),
 				ui.surface{key = "mirror", kind = "terminal", view = "tab:" .. st.peek.tab, mirror = true, h = 340},
 				ui.button{key = "done", label = "Done", on_press = ui.intent("peek")}} or false,
@@ -412,16 +444,22 @@ return ui.component{
 		machine_do = function(st, a)
 			local no = st.machine
 			st.machine = nil
-			if not a.cmd then st.page = no
-			else deck.actions.dispatch(deck.act(a.cmd, {no = no})) end
+			if a.act then deck.actions.dispatch(a.act)
+			else st.machine_prompt = {no = no, key = a.key} end
 		end,
-		page = function(st, a)
-			if a.value then
-				local port = tonumber(a.value)
-				if not port or port % 1 ~= 0 or port < 1 or port > 65535 then return end
-				deck.actions.dispatch(deck.act("machine_open_page", {no = st.page, port = port}))
-			end
-			st.page = nil
+		machine_cancel = function(st) st.machine_prompt = nil end,
+		machine_submit = function(st, a)
+			local ask, value = st.machine_prompt, a.value or ""
+			if value == "" then return end
+			if ask.key == "page" then
+				local digits, path = value:match("^:?(%d+)(.*)$")
+				local port = tonumber(digits)
+				if not port or port < 1 or port > 65535 or (path ~= "" and not path:match("^[/?#]")) then return end
+				deck.actions.dispatch(deck.act("machine_open_page", {no = ask.no, port = port, path = path}))
+			elseif ask.key == "folder" then deck.actions.dispatch(deck.act("add_project", {machine = ask.no, cwd = value}))
+			elseif ask.key == "rename" then deck.actions.dispatch(deck.act("machine_rename", {no = ask.no, name = value}))
+			elseif ask.key == "add" then deck.actions.dispatch(deck.act("machine_add", {target = value})) end
+			st.machine_prompt = nil
 		end,
 		peek = function(st, a) st.menu, st.peek = 0, a.tab and a or nil end,
 		new = function(st, a)

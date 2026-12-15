@@ -589,10 +589,12 @@ ui_control_plane_focus_is_the_project :: proc(t: ^testing.T) {
 @(test)
 ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 	s := uvt_state()
+	s.machines[0].hub_add_project, s.machines[0].update = true, .Button
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		texts, _ := uvt_all(&s, scope)
 		want := [?][2]string{
-			{"workspaces", `"pinned":true`}, {"workspaces", `"machines":[{"no":2,"name":"buildbox","status":"online","os":"linux"}]`},
+			{"workspaces", `"pinned":true`}, {"workspaces", `"machines":[{"no":2,"name":"buildbox","status":"online","os":"linux","hub_add_project":true}]`},
+			{"settings", `"update":"button"`},
 			{"sessions", `"waiting":true`}, {"sessions", `"question":true`}, {"sessions", `"working":true`}, {"sessions", `"shown_at":0`},
 			{"tabs", `"harness":"codex"`}, {"tabs", `"permission_mode":"plan"`}, {"tabs", `"model":"gpt-5"`},
 			{"tabs", `"preview":true,"source":false,"loading":false,"doc":4,"dirty":true`},

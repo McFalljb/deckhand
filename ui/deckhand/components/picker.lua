@@ -130,7 +130,9 @@ local function launch(p, st, pr, n, compact)
 	local creating = pr.chat or st.creating or (p.create and st.creating == nil) or requested ~= ""
 	local flags = st.flags_open or requested ~= ""
 	local argv = words(flags and st.flags or "")
-	local enabled = argv and not pr.missing and (not h or h.installed) and (not tab or p.session > 0)
+	-- The remote core can create a pi session (and shell tabs) even without pi here.
+	local missing = h and not h.installed and not (pr.remote and id == "pi" and not tab)
+	local enabled = argv and not pr.missing and not missing and (not tab or p.session > 0)
 	local args = {project_id = pr.id}
 	if tab and pr.id == p.session_project then args.project_id, args.session = nil, p.session end
 	if id ~= "pi" then args.harness, args.account = id, st.account end
@@ -157,7 +159,7 @@ local function launch(p, st, pr, n, compact)
 			requested == "" and ui.button{key = "flags_toggle", label = "Flags…", h = 27, fg = "hi", pad = {0, 4}, on_press = ui.intent("flags_toggle")} or false,
 			requested == "" and not pr.chat and ui.button{key = "cancel", label = "Cancel", h = 27, on_press = ui.intent("create", {cancel = true})} or false} or false,
 		creating and (compact and ui.row or ui.tabs){key = "harnesses", label = "Primary terminal", gap = 4, wrap = compact, table.unpack(tabs)} or false,
-		creating and h and not h.installed and ui.text{key = "missing", NAMES[id] .. " is not installed", tone = "waiting"} or false,
+		creating and missing and ui.text{key = "missing", NAMES[id] .. " is not installed", tone = "waiting"} or false,
 		creating and #accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,
 		creating and #presets > 0 and ui.row{key = "presets", gap = 4, wrap = true, ui.text{key = "hint", "Apply setup to project", tone = "muted"}, table.unpack(presets)} or false,
 		flags and ui.field{key = "flags", value = st.flags, placeholder = "Extra flags · saved defaults apply automatically", h = 30, bg = "bg_field",

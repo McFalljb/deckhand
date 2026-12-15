@@ -19,7 +19,7 @@ import "core:strings"
 // The ids are a contract with the Tool Library (ui/deckhand/components/tools.lua): no catalog
 // default toggle for "mcp:claude:<name>" (Claude Code manages it), and "extension:<name>" is
 // switched with set_pi_extension{name} (its real on/off), never a catalog global.
-catalog_native_defs :: proc(only_workspace := "") -> []Tool_Def {
+catalog_native_defs :: proc(only_workspace := "", global_only := false) -> []Tool_Def {
 	a := context.temp_allocator
 	out := make([dynamic]Tool_Def, a)
 	def :: proc(id, name, kind, owner, origin: string, default_on: bool, harnesses: ..string) -> Tool_Def {
@@ -31,7 +31,7 @@ catalog_native_defs :: proc(only_workspace := "") -> []Tool_Def {
 		return d
 	}
 	profiles := subagent_load_custom_managed_profiles()
-	append(&profiles, ..subagent_load_project_managed_profiles(only_workspace = only_workspace)[:])
+	if !global_only do append(&profiles, ..subagent_load_project_managed_profiles(only_workspace = only_workspace)[:])
 	for m in SUBAGENT_ROLES do append(&profiles, subagent_load_role_profile(m))
 	for p in profiles {
 		id := fmt.tprintf("subagent:%s", p.role)
@@ -45,7 +45,7 @@ catalog_native_defs :: proc(only_workspace := "") -> []Tool_Def {
 	roots := make([dynamic]Prompt_Root, a)
 	for harness in ([2]string{"pi", "claude"}) {
 		append(&roots, Prompt_Root{harness, "", prompt_dir(harness, ""), harness})
-		for p in state.projects {
+		if !global_only do for p in state.projects {
 			if p.machine != 0 || p.temp || p.cwd == "" || show_slow_path(p.cwd) do continue
 			ws, _ := filepath.clean(p.cwd, a)
 			if only_workspace != "" && ws != only_workspace do continue

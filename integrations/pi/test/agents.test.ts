@@ -1062,5 +1062,13 @@ test("launch assignments omit only selected Crew, skills and bundled prompts", (
 		assert.equal(profile()?.skills?.length ?? 0, 0);
 		assert.deepEqual(discoverDeckhandResources(ROOT).skillPaths, resources.skillPaths.slice(1));
 		assert.deepEqual(discoverDeckhandResources(ROOT).promptPaths, resources.promptPaths.filter((p) => !p.endsWith("/review.md")));
+		s.deckhandEnv({ DECKHAND_TOOLS_OFF: '["*"]' });
+		assert.deepEqual(specs(), []);
+		assert.deepEqual(discoverDeckhandResources(ROOT), { skillPaths: [], promptPaths: [] });
+		putFile(path.join(cwd, ".deckhand/agents/later.md"), "Created after launch.");
+		assert.deepEqual(specs(), []);
+		s.deckhandEnv({ DECKHAND_TOOLS_OFF: undefined });
+		assert.ok(specs().includes("later"));
+		assert.deepEqual(discoverDeckhandResources(ROOT), resources);
 	});
 });

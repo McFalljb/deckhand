@@ -122,6 +122,8 @@ Tab_Reload :: struct {
 	all:       bool, // Claude tabs: a queued restart from restart-all (due though nothing changed)
 	extras:            u64, // pi tabs: the optional extensions of the pi integration it started with (pi_integration_extras)
 	integration:       u64, // pi tabs: stamp of pi_integration_dir() it started with (core-only; preserved across handovers)
+	tools_digest:      u64, // launch assignment digest, or the adoption baseline (core only)
+	tools_stale:       bool, // pi's skill paths, Crew and prompts cannot change on /reload
 	integration_stale: bool, // pi tabs: adopted from an older Deckhand core whose bundled integrations/pi differs, or loading it from an older version's folder (pi_adopt_needs)
 	origin:            Pi_Origin, // pi tabs: where it loads the integration from (pi_integration.odin; core-only; preserved across handovers)
 	build:             u64, // pi tabs: the installed version of that folder (core_key_build; 0 = none; core-only)
@@ -206,7 +208,7 @@ reload_in_scope :: proc(s: ^Open_Session, scope: string) -> bool {
 }
 
 // The running pi tab of a session, or nil.
-@(private = "file")
+@(private = "package")
 running_pi :: proc(s: ^Open_Session) -> ^Tab {
 	t := session_pi_tab(s)
 	if t == nil || t.status != .Running || t.machine != 0 do return nil // another machine's pi is its core's (machine_mirror.odin)
@@ -217,7 +219,27 @@ running_pi :: proc(s: ^Open_Session) -> ^Tab {
 // other optional extensions of the pi integration than the user's choices now (pi_integration.odin),
 // or was adopted across a Deckhand Core upgrade running an older bundled integrations/pi.
 reload_outdated :: proc(t: ^Tab, extras: Maybe(u64) = nil) -> bool {
-	return reload_version_outdated(t) || t.reload.extras != (extras.? or_else pi_reload_extras()) || t.reload.integration_stale
+	return reload_version_outdated(t) || t.reload.extras != (extras.? or_else pi_reload_extras()) || t.reload.integration_stale || t.reload.tools_stale
+}
+
+// Recompute once per affected workspace at write time, never in the
+// per-frame restart bar. Reverting the choice clears the offer again.
+reload_tools_changed :: proc() -> (changed: bool) {
+	current := make(map[string]u64, context.temp_allocator)
+	for &s in state.open_sessions {
+		t := running_pi(&s)
+		if t == nil || t.reload.tools_digest == 0 do continue
+		ws, _ := catalog_workspace_key(s.project_id)
+		if ws == "" do ws = s.cwd
+		if ws not_in current do current[ws] = ui_view_hash(catalog_launch("pi", ws).digest)
+		stale := current[ws] != t.reload.tools_digest
+		if stale != t.reload.tools_stale {
+			t.reload.tools_stale = stale
+			if stale do state.reload.restart_dismissed = false
+			changed = true
+		}
+	}
+	return
 }
 
 // Whether the restart is about a pi update: some running pi tab started on another version (else
@@ -524,7 +546,13 @@ reload_took_integration :: proc(t: ^Tab) {
 	_, origin, build := pi_integration_launch_of(pi_integration_dir())
 	stamp := pi_integration_stamp()
 	if origin != .Link || (t.reload.integration == stamp && t.reload.build == build) do return
-	if t.reload.names != 0 && t.reload.names != pi_integration_names() {
+	s, _, _ := find_tab(t.id)
+	tools: ^Catalog_Launch
+	if s != nil {
+		current := catalog_launch("pi", s.cwd, s)
+		tools = &current
+	}
+	if t.reload.names != 0 && t.reload.names != pi_integration_names(tools) {
 		t.reload.integration_stale = true
 		return
 	}

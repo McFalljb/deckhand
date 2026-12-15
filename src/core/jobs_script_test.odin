@@ -692,3 +692,26 @@ jobs_script_order_only_change :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.outcome_headline, "the script's output changed (order or repeated lines only)")
 	testing.expect(t, !strings.contains(r.outcome_summary, "0 lines added"), r.outcome_summary)
 }
+
+@(test)
+agent_setup_job_folder :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	fx := sx_setup()
+	defer sx_done(fx)
+	old := pi_integration_override
+	defer {
+		pi_integration_override = old
+		pi_integration_forget()
+	}
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	pi_integration_override = fmt.tprintf("%s/integrations/pi", wd)
+	pi_integration_forget()
+	testing.expect(t, tk_write(catalog_file_path(), fmt.tprintf(`{{"v":1,"workspaces":[{{"key":"%s","tools":[{{"id":"extension:memory","mode":"off","origin":"user"}}]}}]}}`, fx.notes)))
+	for dir, i in ([]string{fx.notes, fx.home}) {
+		id := fmt.tprintf("memory-%d", i)
+		sx_note(fx, id, "echo ready", "Review.", fmt.tprintf("folder: %s", dir))
+		r := sx_run(t, id)
+		testing.expect_value(t, r.last_status, "ok")
+		testing.expect_value(t, strings.contains(sx_read(fmt.tprintf("%s/pi.args", fx.dir)), "/extensions/memory"), i == 1)
+	}
+}

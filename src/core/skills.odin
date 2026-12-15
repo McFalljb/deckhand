@@ -871,6 +871,7 @@ Skill_File_Stat_Sig :: struct {
 @(private = "file")
 Skills_Snapshot_Cache :: struct {
 	ledger_epoch:     u64,
+	agy_export:       u64, // root and library choices at the last successful sync of these records
 	valid:            bool,
 	arena_init:       bool,
 	arena:            virtual.Arena,
@@ -1226,6 +1227,7 @@ skills_scan_all_locked :: proc(allocator := context.temp_allocator) -> (records:
 	if memory_is_symlink_path(sdir) do return records, "skills directory is a symlink"
 
 	skills_snapshot.ledger_epoch = generation
+	skills_snapshot.agy_export = 0
 	skills_snapshot_disk_scans += 1
 
 	if !skills_snapshot.arena_init {
@@ -1475,6 +1477,37 @@ skills_assignment_hash :: proc(selected: map[string]Skill_Record) -> string {
 	return skill_project_hash(strings.join(keys[:], "\n", context.temp_allocator))
 }
 
+// Protected by skills_mu. A start can mount at most two subsets: the
+// global plugin and its project plugin. A held tab has no recorded argv.
+@(private = "package")
+Skill_Assignment :: struct {
+	harness: string,
+	mounts:  [2]u64,
+	adopted: bool,
+}
+
+@(private = "file")
+skill_assignments: map[u64]Skill_Assignment
+
+@(private = "package")
+skills_assignment_pin_locked :: proc(tab_id: u64, assignment: Skill_Assignment) {
+	if skill_assignments == nil do skill_assignments = make(map[u64]Skill_Assignment, runtime.heap_allocator())
+	skill_assignments[tab_id] = assignment
+}
+
+@(private = "package")
+skills_assignment_adopt :: proc(tab_id: u64, h: Harness) {
+	if h != .Claude && h != .Copilot do return
+	sync.guard(&skills_mu)
+	skills_assignment_pin_locked(tab_id, {harness = harness_word(h), adopted = true})
+}
+
+@(private = "package")
+skills_assignment_forget :: proc(tab_id: u64) {
+	sync.guard(&skills_mu)
+	delete_key(&skill_assignments, tab_id)
+}
+
 @(private = "file")
 skills_refresh_assignments_locked :: proc(root: string, records: []Skill_Record, manifests: map[string]Skill_Asset_Manifest) -> string {
 	for h in ([2]string{"claude", "copilot"}) {
@@ -1483,6 +1516,19 @@ skills_refresh_assignments_locked :: proc(root: string, records: []Skill_Record,
 		plugins, _ := os.read_all_directory_by_path(parent, context.temp_allocator)
 		for plugin in plugins {
 			if plugin.type != .Directory || !skill_is_proj_hash_dir(plugin.name) do continue
+			pinned := false
+			key := ui_view_hash(plugin.fullpath)
+			for _, tab in skill_assignments {
+				if tab.harness == h && (tab.adopted || tab.mounts[0] == key || tab.mounts[1] == key) {
+					pinned = true
+					break
+				}
+			}
+			if !pinned {
+				assert(plugin.fullpath == fmt.tprintf("%s/%s", parent, plugin.name))
+				skill_remove_tree_nofollow(parent, plugin.fullpath)
+				continue
+			}
 			mount := fmt.tprintf("%s/skills", plugin.fullpath)
 			if fs_real(mount) != mount do continue
 			selected := make(map[string]Skill_Record, context.temp_allocator)
@@ -1490,12 +1536,29 @@ skills_refresh_assignments_locked :: proc(root: string, records: []Skill_Record,
 				if rec.problem != "" || rec.effective_status != "active" || rec.meta.scope.invalid do continue
 				if os.is_dir(fmt.tprintf("%s/%s", mount, rec.meta.name)) do selected[rec.meta.name] = rec
 			}
-			if skills_assignment_hash(selected) != plugin.name {
-				skill_remove_tree_nofollow(root, plugin.fullpath)
-			} else if err := skills_sync_skill_map_locked(root, mount, selected, manifests); err != "" do return err
+			// Never repurpose a live plugin for a different selection.
+			if skills_assignment_hash(selected) != plugin.name do clear(&selected)
+			if err := skills_sync_skill_map_locked(root, mount, selected, manifests); err != "" do return err
 		}
 	}
 	return ""
+}
+
+// All accesses under skills_mu. A re-scan invalidates the export stamp;
+// project choices never affect the shared Antigravity profile.
+@(private = "file")
+skills_agy_stamp :: proc(root: string, f: ^Catalog_File) -> u64 {
+	return ui_view_hash(fmt.tprintf("%s\x00%s", root, w08_encode(f.globals)))
+}
+
+@(private = "package")
+skills_agy_current_locked :: proc(root: string) -> bool {
+	epoch, ready := ledger_authority()
+	if !ready || skills_snapshot.agy_export == 0 || skills_snapshot.ledger_epoch != epoch do return false
+	if !skills_snapshot_is_fresh_locked(skills_store_dir(), skills_stats_path()) do return false
+	catalog, _, _, err := catalog_load()
+	return err == "" && skills_snapshot.agy_export == skills_agy_stamp(root, &catalog) &&
+		os.is_file(fmt.tprintf("%s/agy-plugin/hooks.json", root)) && os.is_file(fmt.tprintf("%s/agy-plugin/plugin.json", root))
 }
 
 @(private = "package")
@@ -1834,6 +1897,7 @@ skills_sync_harnesses_locked :: proc(export_root := "") -> (active_count: int, e
 	}
 
 	if err := skills_refresh_assignments_locked(real_export, records[:], manifests); err != "" && first_err == "" do first_err = err
+	skills_snapshot.agy_export = first_err == "" && catalog_err == "" ? skills_agy_stamp(real_export, &catalog) : 0
 	claude_reload_mark_skills_dirty()
 	return active_count, first_err
 }

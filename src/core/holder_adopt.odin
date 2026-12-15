@@ -405,6 +405,7 @@ holder_adopt_all :: proc(released: map[u32]bool = nil) {
 		}
 		if !socket_tokens_adopt(id, tab.id, start) && kind != .Shell && start.plain == {} do untrusted += 1
 		if _, is_cl := tab.kind.(Claude_Tab); is_cl {
+			skills_assignment_adopt(tab.id, tab_harness(tab))
 			if t := term_of(tab.id); t != nil do socket_claude_pid(tab.id, t.pty.pid) // its hellos come from below it
 		}
 	}
@@ -508,28 +509,37 @@ adopt_tab :: proc(s: ^Open_Session, tab: ^Tab, id: u32, snaps: map[u32]Handover_
 			delete(agent_model_starting)
 			agent_model_starting = strings.clone(state.home_model)
 		}
-		// the optional extensions, bundled integration and its folder it runs with (unknown: as now,
-		// so nothing is offered for it). One through core/current whose integration changed takes
-		// the new one with /reload (the reload bar); one an older Deckhand's is offered a restart
-		cur_int := pi_integration_stamp()
-		_, now_origin, now_build := pi_integration_launch_of(pi_integration_dir())
-		now_names := pi_integration_names()
-		tab.reload.extras = known ? saved.extras : pi_integration_extras()
-		tab.reload.integration = known ? saved.integration : cur_int
-		tab.reload.origin = known ? saved.origin : now_origin
-		tab.reload.build = known ? saved.build : now_build
-		tab.reload.names = known ? saved.names : now_names
-		reload, stale: bool
-		if known do reload, stale = pi_adopt_needs(saved, now_origin, now_build, cur_int, now_names)
-		tab.reload.integration_stale = stale
-		if reload {
-			tab.reload.stale = true
-			tab.reload.stale_gen = state.reload.gen
-			state.reload.deckhand = true
-			state.reload.dismissed = false
-		}
+		pi_adopt_reload(s, tab, saved, known)
 	}
 	return true
+}
+
+@(private = "package")
+pi_adopt_reload :: proc(s: ^Open_Session, tab: ^Tab, saved: Held_Start, known: bool) {
+	// the optional extensions, bundled integration and its folder it runs with (unknown: as now,
+	// so nothing is offered for it). One through core/current whose integration changed takes
+	// the new one with /reload (the reload bar); one an older Deckhand's is offered a restart
+	cur_int := pi_integration_stamp()
+	_, now_origin, now_build := pi_integration_launch_of(pi_integration_dir())
+	tools := catalog_launch("pi", s.cwd, s)
+	now_names := pi_integration_names(&tools)
+	// Older held starts have no tool digest. Detect subsequent edits
+	// from this point without claiming the tab loaded today's choices.
+	tab.reload.tools_digest, tab.reload.tools_stale = ui_view_hash(tools.digest), false
+	tab.reload.extras = known ? saved.extras : pi_integration_extras()
+	tab.reload.integration = known ? saved.integration : cur_int
+	tab.reload.origin = known ? saved.origin : now_origin
+	tab.reload.build = known ? saved.build : now_build
+	tab.reload.names = known ? saved.names : now_names
+	reload, stale: bool
+	if known do reload, stale = pi_adopt_needs(saved, now_origin, now_build, cur_int, now_names)
+	tab.reload.integration_stale = stale
+	if reload {
+		tab.reload.stale = true
+		tab.reload.stale_gen = state.reload.gen
+		state.reload.deckhand = true
+		state.reload.dismissed = false
+	}
 }
 
 // Test mode: the adopted terminal against a reference fed every byte the program printed

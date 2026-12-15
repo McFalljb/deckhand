@@ -1764,7 +1764,8 @@ export function agentProfilesSignature(notesDir?: string, cwd?: string, projectT
 }
 
 // Read the launch snapshot after protocol.ts has taken the environment into
-// memory. A standalone pi has no Deckhand assignment filter.
+// memory. A standalone pi has no Deckhand assignment filter. ["*"] means
+// core could not read the catalog; even resources discovered on reload stay off.
 function launchOmissions(): Set<string> {
 	try {
 		const ids: unknown = JSON.parse(deckhandEnv("DECKHAND_TOOLS_OFF") || "[]");
@@ -2034,9 +2035,10 @@ export function deckhandAgentSpecs(
 		? RESEARCHER_WEB_TOOLS.filter((name) => availableTools.has(name))
 		: [...RESEARCHER_WEB_TOOLS];
 
+	const off = launchOmissions();
+	if (off.has("*")) return [];
 	const profiles = loadUserAgentProfiles(notesDir);
 	const specs: DeckhandAgentSpec[] = [];
-	const off = launchOmissions();
 
 	// 1. Built-in roles -> registered as `deckhand.<role>`
 	for (const role of DECKHAND_AGENT_ROLES) {
@@ -2095,6 +2097,7 @@ export function discoverDeckhandResources(integrationDir: string): { skillPaths:
 	const skillPaths: string[] = [];
 	const promptPaths: string[] = [];
 	const off = launchOmissions();
+	if (off.has("*")) return { skillPaths, promptPaths };
 
 	const skillsDir = path.resolve(integrationDir, "skills");
 	if (existsSync(skillsDir)) {

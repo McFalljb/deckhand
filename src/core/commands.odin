@@ -1158,7 +1158,13 @@ run_command :: proc(cmd: Command, caller := Caller{kind = .Internal}, request_id
 		mod_start := caller.kind == .Mod ? time.tick_now() : time.Tick{}
 		opened_before := job_caller_before(caller) // a job run's: what it opens is the job's (jobs_control.odin)
 		r, changed = apply(cmd, caller, request_id)
-		if r.ok do ui_control_plane_note(cmd, r, caller.kind) // the stores deck.view reads besides State (ui_control_plane.odin)
+		if r.ok {
+			ui_control_plane_note(cmd, r, caller.kind)
+			#partial switch _ in cmd {
+			case Catalog_Set_Activation, Catalog_Set_Activations, Setup_Template_Save, Setup_Template_Apply, Setup_Template_Sync, Setup_Template_Unlink, Ledger_Undo:
+				changed = reload_tools_changed() || changed
+			}
+		}
 		job_caller_after(caller, opened_before, r)
 		if caller.kind == .Mod && mod_id_ok(caller.mod_id) {
 			is_housekeeping := false
@@ -3904,6 +3910,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	// record agree (through core/current when that is this core's: pi_integration.odin)
 	launch := pi_launch_now()
 	tools := catalog_launch("pi", cwd, project_id = project_id)
+	if tools.failed do term_note(t, "Project tool choices could not be read. Using Settings extensions without managed skills, Crew or prompts.")
 	integration, _, names := integration_load_list(launch.dir, launch.given, &tools)
 	append(&argv, ..integration) // first: Deckhand's pi integration, `-e` per extension (pi_integration.odin)
 	profile_dirs := make([dynamic]string, context.temp_allocator)
@@ -3918,6 +3925,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 	pi_reload_record_start(tab, launch) // its extensions, stamp and folder: a later change offers a reload or restart
 	// extras is the Settings baseline reload_outdated compares; names records the actual argv.
 	tab.reload.names = names
+	tab.reload.tools_digest, tab.reload.tools_stale = ui_view_hash(tools.digest), false
 	env := env
 	if len(integration) > 0 || verify_cwd {
 		// what the integration hands its subagents and reads later (lib/integration-dir.ts)
@@ -3934,6 +3942,7 @@ start_pi :: proc(t: ^Term, tab: ^Tab, pi_session_id, path, session_dir, cwd: str
 			strings.write_byte(&checked, ']')
 			append(&more, strings.to_string(checked))
 			off := make([dynamic]string, context.temp_allocator)
+			if tools.failed do append(&off, "*")
 			for id in tools.off {
 				// Only runtime ids, never arbitrary catalog keys, origins or paths.
 				if !catalog_id_ok(id) || strings.contains(id, "/") do continue

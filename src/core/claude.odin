@@ -518,7 +518,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	fallback := ""
 	argv := shell_script_argv(login_shell(), cmd, "claude") // fish and co.: /bin/sh (commands.odin)
 	append(&argv, "--plugin-dir", staged_plugin)
-	for sdir in skills_launch_dirs_for("claude", cwd, tools = &tools) {
+	for sdir in skills_launch_dirs_for("claude", cwd, tools = &tools, tab_id = tab_id) {
 		append(&argv, "--plugin-dir", sdir)
 	}
 	args := flags ? ct.args : nil // the user's; an agent's restart starts without them (§3)
@@ -552,6 +552,7 @@ claude_start :: proc(s: ^Open_Session, t: ^Term, tab_id: u64, ct: ^Claude_Tab, c
 	claude_shots_tidy()
 	// every DECKHAND_ name with its PI_DESK_ twin (env_names.odin)
 	if !term_start(t, argv[:], cwd, env_with_legacy(env[:]), {kind = .Claude}) {
+		skills_assignment_forget(tab_id)
 		claude_staged_forget(tab_id)
 		socket_forget_tab(tab_id)
 		return false, ""
@@ -1007,6 +1008,7 @@ tab_free_kind :: proc(tab: ^Tab) {
 	}
 	subagent_excerpt_cleanup_tab(tab.id)
 	claude_work_reset(tab.id) // its todos and subagents (claude_panels.odin)
+	skills_assignment_forget(tab.id)
 	claude_staged_forget(tab.id)
 	agy_staged_forget(tab.id)
 	copilot_staged_forget(tab.id)
@@ -1037,6 +1039,7 @@ claude_tab_gone :: proc(tab: ^Tab) {
 	}
 	codex_plain_forget(tab.id) // an old Codex's plain mark (codex.odin)
 	agy_started_forget(tab.id) // agy.odin
+	if tab_held_away(tab) == 0 do skills_assignment_forget(tab.id)
 	claude_staged_forget(tab.id) // subagent_profiles.odin
 	agy_staged_forget(tab.id) // subagent_export.odin
 	copilot_staged_forget(tab.id) // subagent_export.odin

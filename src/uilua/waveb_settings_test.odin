@@ -380,6 +380,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "copy:pin")
 			testing.expect_value(t, waveb_find(tr, "approve"), 0)
 			waveb_fire(t, &h, p, "save:pin", "press", "", `"action":"harness_overlay_set"`, `"row_id":"pi"`, `"min_version":"1.0.0"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", fmt.tprintf(`{{"last_result":{{"seq":%d,"command":"harness_overlay_set","ok":true,"data":{{"overlay_id":"new"}}}}}}`, h.view_rev)))
+			host_update(&h)
+			testing.expect_value(t, waveb_find(tr, "save:pin"), 0)
+			testing.expect(t, waveb_find(tr, "approve") != 0, "saving the copy returns to the original review")
 			section(t, &h, p, "appearance")
 			waveb_fire(t, &h, p, "look:study06", "press", "", `"action":"set_theme"`, `"name":"study06"`)
 			section(t, &h, p, "safety")

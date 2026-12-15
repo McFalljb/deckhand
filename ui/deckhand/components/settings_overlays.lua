@@ -24,8 +24,8 @@ local function form(p, st, x)
 			k.button{key = "save:" .. id, label = "Save as new overlay", intent = "primary", disabled = not ready, on_press = ui.intent("save", {args = args, seq = p.seq})}}}
 end
 
-local function overlay(p, st, x)
-	if p.local_user and st.editing == x.id then return form(p, st, x) end
+local function overlay(p, st, x, editing)
+	if p.local_user and editing == x.id then return form(p, st, x) end
 	local pending, facts = x.status == "pending", {}
 	for _, pair in ipairs(FIELDS) do
 		local value = (p.local_user or pair[1] == "min_version") and (x.content or {})[pair[1]] or nil
@@ -57,14 +57,16 @@ return ui.component{
 	end,
 	render = function(p, st)
 		local rows = {}
+		local editing = st.editing
+		if st.seq and p.seq > st.seq and not p.error then editing = nil end
 		if not p.local_user then
 			rows[1] = k.feedback{key = "here", kind = "mac", host = p.host, label = "Create and review overlays", detail = "Install and update commands run on the host."}
 		else
-			if st.editing == "new" then rows[1] = form(p, st, {})
+			if editing == "new" then rows[1] = form(p, st, {})
 			else rows[1] = k.button{key = "new", label = "New overlay…", icon = "plus", on_press = ui.intent("edit", {id = "new"})} end
-			if #p.rows == 0 and not st.editing then rows[#rows + 1] = k.feedback{key = "empty", kind = "empty", label = "No overlays yet"} end
+			if #p.rows == 0 and not editing then rows[#rows + 1] = k.feedback{key = "empty", kind = "empty", label = "No overlays yet"} end
 		end
-		for _, x in ipairs(p.rows) do rows[#rows + 1] = overlay(p, st, x) end
+		for _, x in ipairs(p.rows) do rows[#rows + 1] = overlay(p, st, x, editing) end
 		return ui.column{key = "overlays", gap = 12, ui.text{key = "intro", "Review version requirements and install or update commands for each harness.", tone = "secondary", wrap = true}, table.unpack(rows)}
 	end,
 	intents = {

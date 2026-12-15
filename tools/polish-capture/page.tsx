@@ -36,14 +36,18 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}
     notifications: {notices: {items: [{session: 5, id: 1, kind: 'pi', title: 'Guest carts now survive redirects. Checking mobile coverage next.'}]}},
   }});
   const handlers = new Map();
+  const channels = new Map();
   const link = {
     store, up: true, serial: 1, status: {kind: reconnecting ? 'reconnecting' : controlled ? 'up' : 'displaced', by: 'Studio'},
     onJson(type, handler) { handlers.set(type, handler); return () => handlers.delete(type); },
     sendJson(m) {
+      // Like the core, acknowledge the measured grid before the transcript arrives.
+      if (m.type === 'term.resize') channels.get(m.tab_id)?.({kind: Kind.Resize, payload: new TextEncoder().encode(JSON.stringify({cols: m.cols, rows: m.rows}))});
       if (m.type === 'term.attach') queueMicrotask(() => handlers.get('term.attached')?.({...m, channel: m.tab_id}));
     },
     onChannel(tab, receive) {
-      if (!receive) return;
+      if (!receive) return channels.delete(tab);
+      channels.set(tab, receive);
       const text = screen === 'desk-quiet' ? 'Harbor $ ' : tab === 6 ? 'Harbor $ npm test\n2 passed · 93 ms\nHarbor $ ' : transcript;
       const payload = new TextEncoder().encode(text.replaceAll('\n', '\r\n'));
       requestAnimationFrame(() => receive({kind: Kind.Data, payload}));

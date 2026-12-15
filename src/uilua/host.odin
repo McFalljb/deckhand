@@ -1042,14 +1042,22 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 			return false, "a stale generation: the node's action changed"
 		}
 	}
-	if (ek == .Change || ek == .Submit) && args_json != "" && args_json != "{}" do args = merge_args(args, args_json)
+	value_event := (ek == .Change || ek == .Submit) && args_json != "" && args_json != "{}"
+	// Decode once: the same preset both opts into a drag and wins the merge.
+	preset: json.Value
+	if (value_event || ek == .Drop) && args != "" {
+		if len(args) > uiir.MAX_TEXT do return false, "oversized action preset"
+		preset, _ = jg.parse_string(args, .JSON, true, context.temp_allocator)
+	}
+	if value_event do args = merge_args(args, preset, args_json)
 	// Only the native window can supply a payload. A browser may name a source
 	// in this exact generation; both presets come from the committed tree.
 	drop := local_drop
 	if ek == .Drop && drop == "" {
-		preset, _ := jg.parse_string(args, .JSON, true, context.temp_allocator)
+		// A hex node ID, a zone name and a boolean fit in 64 bytes on the wire.
+		if len(args_json) > 64 do return false, "oversized drop coordinates"
 		target, _ := preset.(json.Object)
-		v, _ := jg.parse_string(args_json, .JSON, true, context.temp_allocator)
+		v, _ := jg.parse_string(args_json, .JSON, true, context.temp_allocator, max_depth = 1, max_keys = 3)
 		o, _ := v.(json.Object)
 		accept := target["accept_drag"].(json.Boolean) or_else false
 		if accept || "source" in o {
@@ -1079,7 +1087,7 @@ host_event :: proc(h: ^Host, p: u8, node: uiir.Node_Id, event: string, args_json
 	}
 	if ek == .Drop && drop != "" {
 		if gen != t.generation || a.kind != lua.UI_ACTION_INTENT || t.providers[n.provider].trust != .Bundled do return false, "not a current bundled drop target"
-		args = merge_args(args, drop)
+		args = merge_args(args, preset, drop)
 	}
 	if a.kind != lua.UI_ACTION_INTENT {
 		b := strings.builder_make(context.temp_allocator)
@@ -1155,14 +1163,13 @@ node_index :: proc(t: ^uiir.Tree, node: uiir.Node_Id) -> u32 {
 
 // preset's keys over client's (both JSON objects; preset may be ""), sorted (temp).
 @(private)
-merge_args :: proc(preset, client: string) -> string {
+merge_args :: proc(preset: string, parsed: json.Value, client: string) -> string {
 	cv, cerr := jg.parse_string(client, .JSON, true, context.temp_allocator)
 	co, cok := cv.(json.Object)
 	if cerr != nil || !cok do return preset
 	if preset != "" {
-		pv, perr := jg.parse_string(preset, .JSON, true, context.temp_allocator)
-		po, pok := pv.(json.Object)
-		if perr != nil || !pok do return preset
+		po, pok := parsed.(json.Object)
+		if !pok do return preset
 		for k, v in po do co[k] = v
 	}
 	text, merr := json.marshal(co, {sort_maps_by_key = true}, context.temp_allocator)

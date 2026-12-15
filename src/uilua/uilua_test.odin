@@ -1273,7 +1273,8 @@ input_drag_contract :: proc(t: ^testing.T) {
 	testing.expect(t, ok && len(h.effects) == 1, "double-click runs the declared action")
 	host_effects_clear(&h)
 	args := fmt.tprintf(`{{"source":"0x%x","zone":"left","alt":true}}`, u64(id))
-	for bad in ([]string{`{"payload":{"kind":"file","path":"/fake"}}`, `{"source":"0xff","zone":"left","alt":true}`, fill(args, {"left", "unknown"}), fill(args, {"true", `"true"`})}) {
+	padded := fmt.tprintf("%128s", args)
+	for bad in ([]string{padded, `{"payload":{"kind":"file","path":"/fake"}}`, `{"source":"0xff","zone":"left","alt":true}`, fill(args, {"left", "unknown"}), fill(args, {"true", `"true"`})}) {
 		accepted, _ := host_event(&h, 0, target, "drop", bad, gen)
 		testing.expectf(t, !accepted && len(h.effects) == 0, "reject %s", bad)
 	}

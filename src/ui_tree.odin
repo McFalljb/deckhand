@@ -2352,7 +2352,9 @@ uit_drag_target :: proc(s: ^UI_Tree_State, it: ^UI_Tree_Item, x, y: f32) -> u32 
 		elem := n.kind == .Tree_Item ? uit_elem(s, i, .Label) : item.elem
 		r, shown := uit_box(elem)
 		if !shown || !uit_contains(r, x, y) do continue
-		v, _ := jg.parse_string(uiir.str_get(t, t.actions[ref].args_json), .JSON, true, context.temp_allocator)
+		args := uiir.str_get(t, t.actions[ref].args_json)
+		if args == "" || len(args) > uiir.MAX_TEXT do continue
+		v, _ := jg.parse_string(args, .JSON, true, context.temp_allocator)
 		o, _ := v.(json.Object)
 		if o["accept_drag"].(json.Boolean) or_else false do return i
 	}

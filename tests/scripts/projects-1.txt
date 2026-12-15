@@ -36,7 +36,7 @@ eventually
 assert_rows sessions C: fast vs steady
 clicknode open:projects
 eventually
-assert_node resume:c1/action Resume
+assert_node resume:c1/copy/secondary pi · Resume
 shot projects/resume
 clicknode resume:c1
 waitfor ARGS: --session 15000
@@ -103,7 +103,7 @@ assert_no_node deckhand.picker
 clicknode open:projects
 eventually
 assert_state focus.id picker
-assert_node library/head/title Projects
+assert_drawn Projects
 shot projects/library
 key escape
 eventually
@@ -115,7 +115,7 @@ eventually
 clicknode footer/chats
 eventually
 assert_state focus.id picker
-assert_node deckhand.chats/head/title Chats
+assert_drawn Chats
 shot projects/chats
 key escape
 eventually

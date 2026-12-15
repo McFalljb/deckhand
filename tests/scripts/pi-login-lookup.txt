@@ -9,9 +9,9 @@ shot pi-login-lookup/found
 clicknode open:projects
 eventually
 assert_node launch/modes/create New session
-clicknode launch/modes/create
+clicknode launch/modes/options
 eventually
-assert_node launch/actions/start Start in demo
+assert_node launch/actions/start Start pi in demo
 clicknode harnesses/harness:pi
 clicknode launch/actions/start
 waitfor FAKE PI login ARGS: 20000

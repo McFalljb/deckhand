@@ -1,5 +1,5 @@
 # Claude-only sessions, run 3 (tests/scripts/claude-sessions.sh): no Claude Code anywhere. The
-# restored Claude session does not start (its tab says why); the picker marks Claude unavailable;
+# restored Claude session does not start (its tab says why); the picker omits Claude;
 # the row still lists; pi works as ever.
 wait 1500
 assert_state claude_installed false
@@ -15,23 +15,21 @@ clicknode open:projects
 eventually
 rclicknode row:*/project:$project
 eventually
-assert_node project_menu Pin|New session|New session with flags…|Rename…|Sessions by recent activity|Sessions by name|Sessions by created|Sessions by attention|Reveal in Finder|Copy path|Hide
+assert_node project_menu Pin|New session|New session with flags…|New job for this project…|Rename…|Sessions by recent activity|Sessions by name|Sessions by created|Sessions by attention|Reveal in Finder|Copy path|Hide
 shot claude-sessions/missing-menu
 key escape
 wait 300
-# The picker explains the missing harness. Start with pi instead.
-clicknode launch/modes/create
+# The picker excludes the missing harness. Start with pi instead.
+clicknode launch/modes/options
 eventually
 assert_state focus.id picker
-assert_node launch/actions/start Start in proj
-assert_node launch/actions/flags_toggle Flags…
-clicknode harnesses/harness:claude
-eventually
-assert_node launch/missing Claude Code is not installed
+assert_node launch/actions/start Start pi in proj
+assert_node options/flags_toggle Extra flags
+assert_no_node harnesses/harness:claude
 assert_state open_sessions.# 1
 clicknode harnesses/harness:pi
 eventually
-assert_no_node launch/missing
+assert_no_node options/missing
 clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 2
@@ -49,7 +47,7 @@ wait 300
 clicknode open:projects
 eventually
 assert_state focus.id picker
-assert_node resume:5e551011-1111-4222-8333-444455556666/copy/name Parser design
+assert_node resume:5e551011-1111-4222-8333-444455556666/copy/title Parser design
 toast_clear
 clicknode resume:5e551011-1111-4222-8333-444455556666
 eventually

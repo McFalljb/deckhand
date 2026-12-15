@@ -1,4 +1,5 @@
 -- The Chats folder is a real project id for launch/resume, but never for select_project.
+local k = ui.kit
 local PAGE = 60
 local search_serial = 0
 local SORTS = {recent = "Recent activity", name = "Name", created = "Created", attention = "Needs you first"}
@@ -19,8 +20,7 @@ local function launch(p, st, compact, inline)
 		local h = p.harness[key]
 		if h and h.installed then
 			id = id or key
-			choices[#choices + 1] = ui.button{key = "harness:" .. key, label = NAMES[key], h = 30, selected = key == id,
-				bg = key == id and "sel" or "rail", fg = key == id and "hi" or "muted", on_press = ui.intent("harness", {id = key})}
+			choices[#choices + 1] = k.button{key = "harness:" .. key, label = NAMES[key], intent = "quiet", selected = key == id, on_press = ui.intent("harness", {id = key})}
 		end
 	end
 	local h, account = p.harness[id], nil
@@ -28,7 +28,7 @@ local function launch(p, st, compact, inline)
 		if name == (st.account or st.last and st.last.harness == id and st.last.account) then account = name end
 	end
 	for i, a in ipairs(h and h.accounts or {}) do
-		accounts[i] = ui.button{key = "account:" .. i, label = a, selected = a == (account or h.chosen), on_press = ui.intent("account", {name = a})}
+		accounts[i] = k.button{intent = "quiet", key = "account:" .. i, label = a, selected = a == (account or h.chosen), on_press = ui.intent("account", {name = a})}
 	end
 	local go
 	if p.available and h and h.installed then
@@ -36,20 +36,23 @@ local function launch(p, st, compact, inline)
 			deck.act("new_claude_session", {project_id = p.id, harness = id, account = account})
 	end
 	local close = ui.intent("run")
-	local body = ui.column{key = "chat_launch", gap = 14, pad = compact and 12 or 20,
-		ui.row{key = "head", gap = 8,
-			ui.icon{key = "icon", name = "chat", fg = "hi"},
-			ui.text{key = "title", "New chat", weight = "semibold", w = "grow", role = "heading"}},
-		ui.text{key = "purpose", "Ask questions, research or plan outside a project.", wrap = true},
-		ui.column{key = "folder", gap = 6, pad = 12, bg = "rail", radius = "radius.md",
-			ui.text{key = "path", p.available and p.path or "Chats folder unavailable", clip = true, tone = p.available and "secondary" or "waiting"},
-			ui.text{key = "instructions", "Chats has its own AGENTS.md. Its starter instructions ask agents to stay read-only by default.", wrap = true, tone = "muted"}},
-		#choices > 0 and ui.row{key = "harnesses", gap = 4, wrap = true, table.unpack(choices)} or ui.text{key = "missing", "No chat agent installed", tone = "waiting"},
-		#accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,
-		ui.button{key = "start", label = "Start chat", h = 32, bg = "hi", fg = "text_on_accent", weight = "semibold",
-			disabled = not go, on_press = go and ui.intent("run", {act = go}) or nil}}
+	local body = ui.column{key = "chat_launch", gap = 12,
+		ui.scroll{key = "choices", max_h = 340, gap = 12,
+			inline and k.section{key = "title", label = "New chat"} or false,
+			p.available and k.key_value{key = "folder", label = "Chats · " .. p.host, value = p.path, stacked = true}
+				or k.feedback{key = "unavailable", kind = "unavailable", label = "Chats folder unavailable", detail = "Check the Chats folder in Settings on " .. p.host .. "."},
+			ui.text{key = "instructions", "Outside your projects. The Chats folder’s AGENTS.md asks agents to stay read-only by default.", wrap = true, tone = "secondary"},
+			#choices > 0 and ui.column{key = "agent", gap = 4, ui.text{key = "label", "Harness"},
+				k.toolbar{key = "harnesses", label = "Harness", table.unpack(choices)}} or k.feedback{key = "missing", kind = "unavailable", label = "No chat agent installed", detail = "Install a harness on " .. p.host .. "."},
+			#accounts > 0 and ui.column{key = "account", gap = 4, ui.text{key = "label", "Account"},
+				k.toolbar{key = "accounts", label = "Account", table.unpack(accounts)}} or false},
+		ui.separator{key = "line"},
+		k.toolbar{key = "actions", label = "Launch chat", justify = "end",
+			k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = close},
+			k.button{key = "start", label = id and "Start " .. NAMES[id] .. " chat" or "Start chat", intent = "primary",
+				disabled = not go, on_press = go and ui.intent("run", {act = go}) or nil}}}
 	if inline then return body end
-	return ui.dialog{key = "chat_dialog", modal = true, w = compact and "grow" or 530, on_toggle = close, body}
+	return k.dialog{key = "chat_dialog", label = "New chat", w = compact and "grow" or 530, on_toggle = close, body}
 end
 
 local function view(p, st, ctx)
@@ -57,7 +60,7 @@ local function view(p, st, ctx)
 	if ctx.placement == "chat_button" then
 		-- Browsers have no native New chat action. Keep this dialog local to the button.
 		return ui.column{key = "entry",
-			ui.button{key = "new_chat", label = "New chat", icon = "chat", h = 32, bg = "hi", fg = "text_on_accent", on_press = ui.intent("create")},
+			k.button{key = "new_chat", label = "New chat", icon = "chat", intent = "primary", on_press = ui.intent("create")},
 			st.create and launch(p, st, compact) or false}
 	end
 	if st.create or ctx.placement == "new_chat" or ctx.placement == "chat_controls" then
@@ -115,17 +118,16 @@ local function view(p, st, ctx)
 	end)
 	local function chip(id, label)
 		local active = st.filter == id
-		filters[#filters+1] = ui.button{key = "filter:" .. (id or "all"), label = label, selected = active, focus_order = -1, bg = active and "sel" or nil,
-			fg = active and "hi" or "muted", h = 26, pad = {0, 6}, on_press = ui.intent("filter", {id = id})}
+		filters[#filters+1] = k.button{key = "filter:" .. (id or "all"), label = label, selected = active, intent = "quiet", on_press = ui.intent("filter", {id = id})}
 	end
 	chip(nil, "All")
 	for _, id in ipairs({"pi", "claude", "codex", "agy", "copilot"}) do if available[id] then chip(id, NAMES[id]) end end
 	local sorts = {}
 	for i, by in ipairs({"recent", "name", "created", "attention"}) do
-		sorts[i] = ui.menu_item{key = by, label = SORTS[by], selected = p.sort == by, icon = p.sort == by and "check" or nil,
+		sorts[i] = k.menu_item{key = by, label = SORTS[by], selected = p.sort == by, icon = p.sort == by and "check" or nil,
 			on_press = ui.intent("sort", {by = by})}
 	end
-	sorts[#sorts+1] = ui.menu_item{key = "show_hidden", label = p.show_hidden and "Hide hidden" or "Show hidden",
+	sorts[#sorts+1] = k.menu_item{key = "show_hidden", label = p.show_hidden and "Hide hidden" or "Show hidden",
 		on_press = ui.intent("hidden", {show = not p.show_hidden})}
 	local menu
 	local pages = math.max(1, math.ceil(#items / PAGE))
@@ -136,53 +138,53 @@ local function view(p, st, ctx)
 		local act = open and deck.act("focus_session", {session = x.id}) or
 			deck.act("open_session", {project_id = x.project_id, pi_session_id = x.resume_id or x.id})
 		if not x.gone then first = first or act end
-		local status = open and ((x.waiting or x.question) and "Needs you" or x.working and "Working" or "Ready") or "Previous conversation"
+		local status = x.error and "error" or x.waiting and "waiting" or x.working and "working" or x.question and "question"
 		local sid = open and x.pi_session_id or not open and (x.resume_id or x.id)
 		local more = ui.intent("menu", {id = x.id})
 		if st.menu == x.id then
 			local rename = x.record or open and (x.pi_rename or x.agent == "claude")
-			menu = ui.menu{key = "chat_menu", on_toggle = ui.intent("menu"), w = 190,
-				sid and sid ~= "" and rename and ui.menu_item{key = "rename", label = "Rename…", on_press = ui.intent("rename", {sid = sid, title = title, pi = x.pi_rename})} or false,
-				sid and sid ~= "" and ui.menu_item{key = "hide", label = x.hidden and "Show" or "Hide", on_press = ui.intent("menu", {act = deck.act("set_hidden", {pi_session_id = sid, hidden = not x.hidden})})} or false,
-				open and ui.menu_item{key = "close", label = "Close chat", on_press = ui.intent("menu", {act = deck.act("close_session", {session = x.id})})} or false}
+			menu = k.menu{key = "chat_menu", label = "Actions for " .. title, on_toggle = ui.intent("menu"), w = 190,
+				sid and sid ~= "" and rename and k.menu_item{key = "rename", label = "Rename…", on_press = ui.intent("rename", {sid = sid, title = title, pi = x.pi_rename})} or false,
+				sid and sid ~= "" and k.menu_item{key = "hide", label = x.hidden and "Show" or "Hide", on_press = ui.intent("menu", {act = deck.act("set_hidden", {pi_session_id = sid, hidden = not x.hidden})})} or false,
+				open and k.menu_item{key = "close", label = "Close chat", on_press = ui.intent("menu", {act = deck.act("close_session", {session = x.id})})} or false}
 		end
 		rows[#rows + 1] = ui.row{key = "row:" .. x.id, gap = 4, align = "center",
-			ui.button{key = (open and "open:" or "resume:") .. x.id, h = 56, w = "grow", icon = "clock",
-				on_context = more, disabled = x.gone, on_press = not x.gone and run(act) or nil, fg = open and "green" or "muted",
-				ui.column{key = "copy", gap = 3, w = "grow",
-					ui.text{key = "name", title, fg = "fg", clip = true},
-					ui.text{key = "info", harness .. " · " .. status, tone = "muted", clip = true}},
-				ui.text{key = "action", open and "Open" or x.gone and "Missing" or "Resume", fg = open and "hi" or "muted"}},
-			ui.button{key = "more:" .. x.id, label = "…", focus_order = -1, h = 34, pad = {0, 6}, on_press = more}}
+			k.list_row{key = (open and "open:" or "resume:") .. x.id, label = title, icon = open and "chat" or "clock",
+				secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
+				status = open and status and k.status{key = "status", state = status} or nil,
+				on_context = more, disabled = x.gone, on_press = not x.gone and run(act) or nil},
+			k.icon_button{key = "more:" .. x.id, label = "More actions for " .. title, icon = "more", on_press = more}}
 	end
-	return ui.dialog{key = "chats", w = compact and "grow" or 530, gap = 1, pad = 1, modal = true, on_toggle = ui.intent("run"),
-		ui.row{key = "head", gap = 8, pad = {0, 16}, h = 48,
-			ui.text{key = "title", "Chats", weight = "semibold", w = "grow", role = "heading"},
-			ui.button{key = "sort", icon = "sort", label = SORTS[p.sort], tone = "muted", on_press = ui.intent("sort")}},
-		st.sorting and ui.menu{key = "chat_sort", w = 200, on_toggle = ui.intent("sort"), table.unpack(sorts)} or false,
+	local filtered = query ~= "" or st.filter
+	local close = st.rename and ui.intent("rename") or ui.intent("run")
+	return k.dialog{key = "chats", label = "Chats", w = compact and "grow" or 530, on_toggle = close,
+		st.sorting and k.menu{key = "chat_sort", label = "Sort chats", w = 200, on_toggle = ui.intent("sort"), table.unpack(sorts)} or false,
 		menu or false,
-		ui.separator{key = "line"},
-		st.rename and ui.column{key = "rename_chat", gap = 8, pad = 14,
-			ui.field{key = "chat_name", value = st.rename.title, w = "grow", on_submit = ui.intent("save")},
-			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("rename")}} or
-		ui.focus_group{key = "body", nav = "vertical", pad = compact and 12 or 22, gap = 14,
-			ui.text{key = "subtitle", "Conversations outside your projects, with their own instructions in the Chats folder.", wrap = true, tone = "muted"},
-			ui.field{key = "query", value = st.query, icon = "search", placeholder = "Search titles and indexed messages", h = 33, bg = "bg_field", border = "line", on_change = ui.intent("query", {project = p.id}), on_submit = first and run(first) or nil},
-			ui.row{key = "filters", gap = 3, wrap = true, table.unpack(filters)},
-			pages > 1 and ui.row{key = "pages", gap = 6, align = "center",
-				ui.button{key = "prev", label = "Previous", h = 25, disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
-				ui.text{key = "page", page .. " / " .. pages, tone = "muted", w = "grow"},
-				ui.button{key = "next", label = "Next", h = 25, disabled = page == pages, on_press = page < pages and ui.intent("page", {index = page + 1}) or nil}} or false,
-			#rows > 0 and ui.scroll{key = "list", max_h = (compact and 320 or 620) - (pages > 1 and 39 or 0), gap = 5, table.unpack(rows)} or ui.text{key = "empty", "No matching chats.", tone = "muted"}},
+		st.rename and k.field{key = "chat_name", label = "Chat name", value = st.rename.title, on_change = ui.intent("name"), on_submit = ui.intent("save")} or
+		ui.focus_group{key = "body", nav = "vertical", gap = 8,
+			ui.row{key = "search", gap = 8,
+				ui.field{key = "query", label = "Search chats", w = "grow", value = st.query, icon = "search", placeholder = "Search titles and indexed messages", min_h = 32, bg = "bg_field", border = "line_strong", on_change = ui.intent("query", {project = p.id}), on_submit = first and run(first) or nil},
+				k.icon_button{key = "sort", icon = "sort", label = "Sort chats: " .. SORTS[p.sort], on_press = ui.intent("sort")}},
+			(#filters > 2 or st.filter) and k.toolbar{key = "filters", label = "Filter chats by harness", table.unpack(filters)} or false,
+			pages > 1 and k.toolbar{key = "pages", label = "Chat pages",
+				k.button{key = "prev", label = "Previous", disabled = page == 1, on_press = page > 1 and ui.intent("page", {index = page - 1}) or nil},
+				ui.text{key = "page", page .. " / " .. pages, tone = "secondary", w = "grow"},
+				k.button{key = "next", label = "Next", disabled = page == pages, on_press = page < pages and ui.intent("page", {index = page + 1}) or nil}} or false,
+			p.available and ui.text{key = "folder", p.path, elide = "middle", clip = not compact, wrap = compact, tone = "secondary"} or
+				k.feedback{key = "missing", kind = "unavailable", label = "Chats folder unavailable", detail = "Check the Chats folder on " .. p.host .. "."},
+			#rows > 0 and ui.scroll{key = "list", max_h = compact and 320 or 360, gap = 4, table.unpack(rows)}
+				or filtered and k.feedback{key = "empty", label = "No matching chats", action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("query", {clear = true, project = p.id})}}
+				or p.available and k.feedback{key = "empty", label = "No chats yet", detail = "Start a conversation outside your projects."} or false},
 		ui.separator{key = "footer_line"},
-		ui.row{key = "footer", h = 48, pad = {0, 14}, ui.text{key = "folder", p.path, clip = true, w = "grow", tone = "muted"},
-			ui.button{key = "new_chat", label = "New chat", h = 30, bg = "hi", fg = "text_on_accent", weight = "semibold",
-				disabled = not p.available, on_press = p.available and ui.intent("create") or nil}}}
+		footer = k.toolbar{key = "footer", label = "Chat actions", justify = "end",
+			k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = close},
+			st.rename and k.button{key = "save", label = "Save", intent = "primary", on_press = ui.intent("save", {value = st.rename.title})} or
+				k.button{key = "new_chat", label = "New chat", icon = "plus", intent = "primary", disabled = not p.available, on_press = p.available and ui.intent("create") or nil}}}
 end
 
 return ui.component{
 	id = "deckhand.chats",
-	state = {schema = 1, defaults = {query = ""}, persist = {"last", "serial"}},
+	state = {schema = 1, defaults = {query = ""}, persist = {"last", "serial"}, retain = {"query", "harness", "account", "create", "filter", "page", "rename"}},
 	select = function(v) return v end,
 	render = function(v, st, ctx)
 		if ctx.placement == "chat_button" and not st.create then return view({}, st, ctx) end
@@ -197,11 +199,10 @@ return ui.component{
 			end
 		end
 		path = path:gsub("^/Users/[^/]+/", "~/")
-		if #path > 48 then path = path:gsub("^~/.+(/[^/]+/[^/]+)$", "~/…%1") end
 		local settings, harness = creating and v.settings or {}, {}
 		for _, h in ipairs(settings.harnesses or {}) do harness[h.id] = h end
 		local last = (st.last or {}).harness or settings.last_harness
-		return view({history = history, index = not creating and (v.library or {}).history or {}, reply = not creating and (v.window or {}).last_result or {},
+		return view({host = (v.workspaces or {}).host or "This Mac", history = history, index = not creating and (v.library or {}).history or {}, reply = not creating and (v.window or {}).last_result or {},
 			show_hidden = st.show_hidden, sort = ss.chat_sort or "recent", open = ss.open or {}, id = id, path = path, available = available,
 			harness = harness, default = harness[last] and harness[last].installed and last or nil}, st, ctx)
 	end,
@@ -224,6 +225,7 @@ return ui.component{
 		hidden = function(st, a)
 			st.sorting, st.show_hidden, st.page = false, a.show, nil
 		end,
+		name = function(st, a) st.rename.title = a.value or "" end,
 		rename = function(st, a) st.menu, st.rename = nil, a.sid and a or nil end,
 		save = function(st, a)
 			local r = st.rename
@@ -232,6 +234,7 @@ return ui.component{
 				deck.act("claude_rename", {claude_session_id = r.sid, title = a.value or ""}))
 		end,
 		query = function(st, a)
+			if a.clear then st.filter = nil end
 			-- The VM counter resets on reload, but outstanding replies survive it.
 			search_serial = math.max(search_serial, st.serial or 0) + 1
 			st.query, st.page, st.serial, st.menu = a.value or "", nil, search_serial, nil

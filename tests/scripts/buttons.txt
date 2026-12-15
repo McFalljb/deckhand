@@ -6,18 +6,18 @@ shot buttons/empty
 clicknode deckhand.welcome/card/actions/new
 eventually
 assert_state focus.id picker
-assert_node library/head/title Start work
+assert_drawn Start work
 clicknode projects/filter
 type alpha
 eventually
 assert_node projects/filters/count 1
-assert_node projects/list/row:*/project:*/copy/name alpha
+assert_node projects/list/row:*/project:*/copy/title alpha
 clicknode projects/list/row:*/project:*
 eventually
-assert_node resume:a1/copy/name Write the release notes
-clicknode launch/modes/create
+assert_node resume:a1/copy/title Write the release notes
+clicknode launch/modes/options
 eventually
-assert_node launch/actions/start Start in alpha
+assert_node launch/actions/start Start pi in alpha
 assert_state open_sessions.# 0
 clicknode launch/actions/start
 waitfor ARGS: --session-id 15000
@@ -64,10 +64,10 @@ eventually
 assert_state open_sessions.# 1
 # ---- New chat from the Bridge's New… button
 clicknode open:picker
-clicknode library/footer/new_chat
+clicknode results/chat
 eventually
-assert_node launch/actions/start Start in Chats
-clicknode launch/actions/start
+assert_node chat_launch/actions/start Start pi chat
+clicknode chat_launch/actions/start
 eventually
 assert_state open_sessions.# 2
 assert_state open_sessions.1.cwd $homedir/Chats
@@ -98,8 +98,8 @@ assert_state layout.left_open false
 assert_node status/show_bridge Show Bridge
 shot buttons/left-hidden
 clicknode address/project_name
-clicknode library/footer/new_chat
-clicknode launch/actions/start
+clicknode footer/new_chat
+clicknode chat_launch/actions/start
 eventually
 assert_state open_sessions.# 3
 assert_state open_sessions.2.cwd $homedir/Chats
@@ -148,8 +148,8 @@ assert_node session_info/copy_info Copy session info
 assert_node session_info/send Send to Atlas
 clicknode session_info/back
 eventually
-assert_node resume:a1/action Resume
-clicknode library/head/close
+assert_node resume:a1/copy/secondary pi · Resume
+key escape
 clicknode view_bar/header/more
 eventually
 assert_node row_menu/focus Focus
@@ -336,7 +336,7 @@ eventually
 assert_state focus.kind terminal
 # ---- action tooltips: label and shortcut after a rest, hidden again on click
 clicknode open:picker
-hovernode library/footer/new_chat
+hovernode footer/new_chat
 wait 100
 assert_tip -
 eventually

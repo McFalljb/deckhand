@@ -235,7 +235,7 @@ assert_node project_menu/new:claude New Claude tab
 shot claude/project-menu
 key escape
 wait 200
-assert_node resume:0c1a0de0-1111-4222-8333-444455556666/copy/name !cli tabs
+assert_node resume:0c1a0de0-1111-4222-8333-444455556666/copy/title !cli tabs
 clicknode resume:0c1a0de0-1111-4222-8333-444455556666
 wait 300
 assert_state open_sessions.# 2

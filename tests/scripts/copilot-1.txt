@@ -14,20 +14,16 @@ assert_state focus.id picker
 assert_node detail/project/copy/name proj
 clicknode launch/modes/create
 eventually
-assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
-assert_node launch/actions/flags_toggle Flags…
-clicknode harnesses/harness:claude
-eventually
-assert_node launch/missing Claude Code is not installed
-clicknode harnesses/harness:codex
-eventually
-assert_node launch/missing Codex is not installed
+assert_node agent/harnesses pi|Copilot
+assert_node options/flags_toggle Extra flags
+assert_no_node harnesses/harness:claude
+assert_no_node harnesses/harness:codex
 clicknode harnesses/harness:copilot
 eventually
-assert_no_node launch/missing
-assert_node launch/actions/start Start in proj
-clicknode launch/actions/flags_toggle
-clicknode launch/flags
+assert_no_node options/missing
+assert_node launch/actions/start Start Copilot in proj
+clicknode options/flags_toggle
+clicknode field:flags/flags
 type --model gpt-5
 wait 200
 shot copilot/picker
@@ -97,7 +93,7 @@ assert_palette 0 action:new_copilot_tab_flags
 key enter
 eventually
 assert_node launch/actions/start New Copilot tab
-clicknode launch/flags
+clicknode field:flags/flags
 type --bogus
 wait 200
 toast_clear

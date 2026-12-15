@@ -16,15 +16,15 @@ clicknode open:projects
 eventually
 assert_state focus.id picker
 assert_node detail/project/copy/name proj
-assert_node resume:pppp-1/copy/name Tidy the README
+assert_node resume:pppp-1/copy/title Tidy the README
 clicknode launch/modes/create
 eventually
-assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
-assert_node launch/actions/flags_toggle Flags…
+assert_node agent/harnesses pi|Claude Code
+assert_node options/flags_toggle Extra flags
 clicknode harnesses/harness:claude
 eventually
-assert_no_node launch/missing
-assert_node launch/actions/start Start in proj
+assert_no_node options/missing
+assert_node launch/actions/start Start Claude Code in proj
 clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 1
@@ -155,9 +155,9 @@ assert_rows sessions Parser design,Tidy the README
 clicknode open:projects
 eventually
 assert_state focus.id picker
-assert_node resume:5e551011-1111-4222-8333-444455556666/copy/name Parser design
+assert_node resume:5e551011-1111-4222-8333-444455556666/copy/title Parser design
 assert_node resume:5e551011-1111-4222-8333-444455556666/copy/subtitle Claude Code · Previous conversation
-assert_node resume:5e551011-1111-4222-8333-444455556666/action Resume
+assert_node resume:5e551011-1111-4222-8333-444455556666/copy/secondary Claude Code · Resume
 shot claude-sessions/closed-row
 clicknode resume:5e551011-1111-4222-8333-444455556666
 eventually
@@ -172,9 +172,9 @@ shot claude-sessions/resumed
 menu_key 45 n cmd shift menu
 eventually
 assert_state focus.id picker
-assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
-assert_node launch/actions/flags_toggle Flags…
-assert_node launch/actions/start Start in proj
+assert_node agent/harnesses pi|Claude Code
+assert_node options/flags_toggle Extra flags
+assert_node launch/actions/start Start Claude Code in proj
 clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 2

@@ -1031,8 +1031,10 @@ w09_library_web :: proc(t: ^testing.T) {
 		testing.expect(t, .Selected in tr.nodes[w9_path(tr, "deckhand.picker", "project:2")].flags && w9_path(tr, "deckhand.picker", "project:8") == 0)
 		w9_fire(t, &h, p, "press", "", "deckhand.picker", "create")
 		w9_fire(t, &h, p, "press", "", "deckhand.picker", "preset:coding")
+		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "apply_setup")
+		testing.expect(t, len(e) == 1 && w9_effect(e, `"action":"setup_template_apply"`, `"project_id":2`))
 		e = w9_fire(t, &h, p, "press", "", "deckhand.picker", "start")
-		testing.expectf(t, w9_effect(e, `"action":"select_project"`, `"project_id":2`) && w9_effect(e, `"action":"setup_template_apply"`, `"project_id":2`) &&
+		testing.expectf(t, w9_effect(e, `"action":"select_project"`, `"project_id":2`) && !w9_effect(e, `"action":"setup_template_apply"`) &&
 			w9_effect(e, `"action":"new_claude_session"`, `"project_id":2`, `"harness":"claude"`), "%v", e)
 		for source in ([]string{"projects", "chats", "palette"}) {
 			w9_focus(&h, "")

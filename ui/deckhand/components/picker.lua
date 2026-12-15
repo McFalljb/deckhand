@@ -3,7 +3,7 @@
 local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 local ORDER = {"pi", "claude", "codex", "agy", "copilot"}
 local PAGE = 60
-local COLORS = {"hi", "purple", "green", "dock_accent", "warm"}
+local k = ui.kit
 -- The host copies the defaults when the dialog mounts. While it is closed,
 -- the last window request is the baseline for the next opening, even after reload.
 local defaults = {scope = "All", filter = "", flags = "", consumed = 0}
@@ -33,11 +33,12 @@ local function words(line)
 	return args
 end
 
-local function tile(pr, size)
-	-- Take two whole characters, including non-ASCII project names.
-	local initials = pr.name:match("^.[\128-\191]*.?[\128-\191]*") or "?"
-	return ui.row{key = "tile", w = size, h = size, align = "center", justify = "center", radius = "radius.md", bg = "sel",
-		ui.text{key = "initials", initials:upper(), fg = COLORS[(pr.id - 1) % #COLORS + 1], weight = "semibold"}}
+local function destination(pr, compact)
+	return ui.column{key = "project", w = "grow", gap = 4,
+		ui.row{key = "copy", gap = 8,
+			ui.text{key = "name", pr.name, w = "grow", weight = "semibold", wrap = true},
+			ui.text{key = "host", pr.host, weight = "medium", wrap = true}},
+		pr.path ~= "" and ui.text{key = "path", pr.path, tone = "secondary", elide = "middle", clip = not compact, wrap = compact} or false}
 end
 
 local function finish(act, options)
@@ -55,11 +56,11 @@ end
 local function page(count, index, section)
 	local pages = math.max(1, math.ceil(count / PAGE))
 	local at = math.min(index or 1, pages)
-	local controls = pages > 1 and ui.row{key = section .. "_pages", gap = 6, align = "center",
-		ui.button{key = section .. "_prev", label = "Previous", h = 25, disabled = at == 1,
+	local controls = pages > 1 and ui.row{key = section .. "_pages", gap = 8, align = "center",
+		k.button{key = section .. "_prev", label = "Previous", dense = true, disabled = at == 1,
 			on_press = at > 1 and ui.intent(section .. "_page", {index = at - 1}) or nil},
-		ui.text{key = "page", at .. " / " .. pages, tone = "muted", w = "grow"},
-		ui.button{key = section .. "_next", label = "Next", h = 25, disabled = at == pages,
+		ui.text{key = "page", at .. " / " .. pages, tone = "secondary", w = "grow"},
+		k.button{key = section .. "_next", label = "Next", dense = true, disabled = at == pages,
 			on_press = at < pages and ui.intent(section .. "_page", {index = at + 1}) or nil}} or false
 	return (at - 1) * PAGE + 1, math.min(count, at * PAGE), controls
 end
@@ -83,33 +84,29 @@ local function project_list(p, st, compact)
 	for i = lo, hi do
 		local x = list[i]
 		local active = chosen == x
-		rows[#rows + 1] = ui.row{key = "row:" .. x.id, align = "center", bg = active and "sel" or nil, radius = "radius.md",
-			ui.button{key = "project:" .. x.id, w = "grow", h = 50, pad = {0, 7}, selected = active, bg = active and "sel" or nil,
-				on_context = not x.remote and ui.intent("menu", {project = x.id}) or nil,
-				disabled = x.missing, on_press = not x.missing and ui.intent("project", {id = x.id}) or nil,
-				tile(x, 28), ui.column{key = "copy", gap = 3, w = "grow",
-					ui.text{key = "name", x.name, clip = true},
-					ui.text{key = "subtitle", x.missing and "Folder missing" or x.host .. " · " .. x.branch, clip = true, tone = "muted"}}},
-			compact and not x.remote and ui.button{key = "more:" .. x.id, label = "…", focus_order = -1, pad = {0, 6},
-				on_press = ui.intent("menu", {project = x.id})} or false,
-			ui.button{key = "pin:" .. x.id, focus_order = -1, label = x.pinned and "★" or "☆", pad = {0, 6}, fg = x.pinned and "hi" or "muted",
-				on_press = deck.act("set_pinned", {project_id = x.id, pinned = not x.pinned})}}
+		local menu = not x.remote and ui.intent("menu", {project = x.id}) or nil
+		rows[#rows + 1] = ui.row{key = "row:" .. x.id, align = "center", gap = 4,
+			k.list_row{key = "project:" .. x.id, label = x.name, selected = active,
+				secondary = x.path ~= "" and x.path or x.branch, secondary_elide = "middle", meta = x.host,
+				status = x.missing and k.status{key = "missing", state = "error", label = "Missing"} or nil,
+				on_context = menu, disabled = x.missing, on_press = not x.missing and ui.intent("project", {id = x.id}) or nil},
+			menu and k.icon_button{key = "more:" .. x.id, icon = "more", label = "More actions for " .. x.name, on_press = menu} or false,
+			k.button{key = "pin:" .. x.id, intent = "quiet", label = (x.pinned and "Unpin " or "Pin ") .. x.name,
+				hide_label = true, selected = x.pinned, on_press = deck.act("set_pinned", {project_id = x.id, pinned = not x.pinned}),
+				ui.text{key = "star", x.pinned and "★" or "☆"}, ui.tooltip{key = "tip", (x.pinned and "Unpin " or "Pin ") .. x.name}}}
 	end
 	for i, scope in ipairs({"All", "Pinned", "Remote"}) do
-		pills[i] = ui.button{key = scope, label = scope, focus_order = -1, selected = st.scope == scope, h = 25, pad = {0, 6},
-			bg = st.scope == scope and "sel" or nil, on_press = ui.intent("scope", {id = scope})}
+		pills[i] = k.button{key = scope, label = scope, intent = "quiet", selected = st.scope == scope, on_press = ui.intent("scope", {id = scope})}
 	end
-	pills[4], pills[5] = ui.spacer{key = "gap", w = "grow"}, ui.text{key = "count", tostring(#list), tone = "muted"}
-	pills[6] = ui.button{key = "history", label = "History", h = 25, pad = {0, 5}, selected = st.history, focus_order = -1,
-		fg = st.history and "hi" or "muted", on_press = ui.intent("history")}
-	pills[7] = ui.button{key = "sort", icon = "sort", focus_order = -1, h = 25, pad = {0, 4}, on_press = ui.intent("menu", {sort = true}),
-		ui.tooltip{key = "tip", "Sort projects: " .. (p.project_sort or "recent")}}
-	local filter = ui.field{key = "filter", icon = "search", value = st.filter, placeholder = "Project, branch or machine", h = 33, bg = "bg_field", border = "line",
+	pills[4], pills[5] = ui.spacer{key = "gap", w = "grow"}, ui.text{key = "count", tostring(#list), tone = "secondary"}
+	pills[6] = k.button{key = "history", label = "History", intent = "quiet", selected = st.history, on_press = ui.intent("history")}
+	pills[7] = k.icon_button{key = "sort", icon = "sort", label = "Sort projects: " .. (p.project_sort or "recent"), on_press = ui.intent("menu", {sort = true})}
+	local filter = ui.field{key = "filter", label = "Find a project", icon = "search", value = st.filter, placeholder = "Project, branch or machine", min_h = 32, bg = "bg_field", border = "line_strong",
 		on_change = ui.intent("filter"), on_submit = chosen and ui.intent("project", {id = chosen.id}) or nil}
-	return chosen, ui.focus_group{key = "projects", nav = "vertical", w = compact and "grow" or 348, h = compact and 215 or "grow", pad = {14, 12, 0, 12}, gap = 8, bg = "rail",
-		filter,
-		ui.row{key = "filters", gap = 4, table.unpack(pills)}, controls,
-		#rows > 0 and ui.scroll{key = "list", grow = 1, gap = 2, table.unpack(rows)} or ui.text{key = "no_projects", "No matching projects", tone = "muted"}}, filter
+	return chosen, ui.focus_group{key = "projects", nav = "vertical", w = compact and "grow" or "40%", h = compact and "fit" or "grow", pad = 12, gap = 8, bg = "bg_sidebar",
+		filter, k.toolbar{key = "filters", label = "Filter projects", table.unpack(pills)}, controls,
+		#rows > 0 and ui.scroll{key = "list", grow = not compact and 1 or nil, max_h = compact and 168 or nil, gap = 4, table.unpack(rows)}
+			or k.feedback{key = "no_projects", label = "No matching projects", action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}}}, filter
 end
 
 local function launch(p, st, pr, n, compact)
@@ -130,18 +127,17 @@ local function launch(p, st, pr, n, compact)
 	for _, key in ipairs(ORDER) do
 		if harnesses[key] and harnesses[key].installed then
 			local active = key == id
-			tabs[#tabs + 1] = ui.tab{key = "harness:" .. key, label = NAMES[key], active = active, h = 27, pad = {0, 6},
-				bg = active and "sel" or "rail", fg = active and "hi" or "muted", disabled = tab ~= nil and key ~= tab,
-				on_press = ui.intent("harness", {id = key})}
+			tabs[#tabs + 1] = k.button{key = "harness:" .. key, label = NAMES[key], selected = active, intent = "quiet",
+				disabled = tab ~= nil and key ~= tab, on_press = ui.intent("harness", {id = key})}
 		end
 	end
 	for i, a in ipairs(h and h.accounts or {}) do
-		accounts[i] = ui.button{key = "account:" .. i, label = a, h = 26, selected = (account or h.chosen) == a, on_press = ui.intent("account", {name = a})}
+		accounts[i] = k.button{key = "account:" .. i, label = a, intent = "quiet", selected = (account or h.chosen) == a, on_press = ui.intent("account", {name = a})}
 	end
 	for _, template in ipairs(p.templates) do
 		if not tab and not pr.remote and template.harness == id then
-			if p.templates_allowed and template.id == (st.preset_project == pr.id and st.preset or (remembered.project == pr.id and remembered.preset)) then preset = template.id end
-			presets[#presets + 1] = ui.button{key = "preset:" .. template.id, label = template.name, selected = preset == template.id, disabled = not p.templates_allowed,
+			if p.templates_allowed and st.preset_project == pr.id and template.id == st.preset then preset = template.id end
+			presets[#presets + 1] = k.button{key = "preset:" .. template.id, label = template.name, intent = "quiet", selected = preset == template.id, disabled = not p.templates_allowed,
 				on_press = ui.intent("preset", {id = template.id, selected = preset == template.id, project = pr.id})}
 		end
 	end
@@ -157,45 +153,53 @@ local function launch(p, st, pr, n, compact)
 	if argv and #argv > 0 then args.args = argv end
 	local go = tab and deck.act("new_claude_tab", args) or id == "pi" and deck.act("new_chat", args) or deck.act("new_claude_session", args)
 	local direct = #tabs == 1 and #accounts <= 1 and not creating
-	local start = enabled and finish(go, {project = pr.id, embedded = p.embedded, select = not tab and pr.id ~= p.selected and pr.id or nil,
-		preset = creating and preset or nil}) or nil
-	if creating then p.enter, p.creating = start, true end
-	local function mode(key, title, to, icon)
-		return ui.button{key = key, label = title, icon = icon, border = "line", h = 30, pad = {0, 7}, on_press = finish(
-			deck.act("set_left_tab", {tab = to, keep_layout = true}), {select = pr.id})}
+	local start = enabled and finish(go, {project = pr.id, embedded = p.embedded, select = not tab and pr.id ~= p.selected and pr.id or nil}) or nil
+	if not creating then
+		local function mode(key, title, to, icon)
+			return k.button{key = key, label = title, icon = icon, on_press = finish(
+				deck.act("set_left_tab", {tab = to, keep_layout = true}), {select = pr.id})}
+		end
+		return k.card{key = "launch",
+			ui.row{key = "branch", gap = 8, ui.icon{key = "icon", name = "branch"},
+				ui.text{key = "name", pr.branch, w = "grow", clip = true}, ui.text{key = "count", n .. " open", tone = "secondary"}},
+			k.toolbar{key = "modes", label = "Project actions",
+				mode("ide", "IDE", "files", "file_code"), mode("jobs", "Jobs · " .. (p.jobs[pr.id] or 0), "jobs", "clock"), mode("tools", "Tools", "tools", "deck"),
+				direct and k.button{key = "options", label = "Options…", intent = "quiet", on_press = ui.intent("create")} or false,
+				k.button{key = "create", label = "New session", intent = "primary", on_press = direct and start or ui.intent("create")}}}
 	end
-	return ui.column{key = "launch", gap = 11, pad = 14, border = "line", radius = "radius.lg", bg = "pop",
-		pr == p.chat_tab and ui.text{key = "chat", "Add a tab to this chat", weight = "semibold"} or
-		ui.row{key = "branch", gap = 6, ui.icon{key = "icon", name = "branch", fg = "hi"},
-			ui.text{key = "name", pr.branch, w = "grow", clip = true}, ui.text{key = "count", n .. " open", tone = "muted"}},
-		not creating and ui.row{key = "modes", gap = 7, wrap = compact or direct,
-			ui.button{key = "create", label = "New session", h = 30, weight = "semibold",
-				bg = "hi", fg = "text_on_accent", on_press = direct and start or ui.intent("create")},
-			direct and ui.button{key = "options", label = "Options…", h = 30, pad = {0, 5}, on_press = ui.intent("create")} or false,
-			mode("ide", "IDE", "files", "file_code"),
-			mode("jobs", "Jobs · " .. (p.jobs[pr.id] or 0), "jobs", "clock"),
-			mode("tools", "Tools", "tools", "deck")} or false,
-		not creating and ui.text{key = "hint", "Sessions, IDE and Jobs share this project. Browsing here leaves your desk unchanged.", tone = "muted", wrap = true} or false,
-		creating and ui.row{key = "actions", gap = 6, wrap = compact,
-			ui.button{key = "start", label = tab and "New " .. NAMES[id] .. " tab" or "Start in " .. pr.name, h = 30, max_w = 220, clip = true, weight = "semibold",
-				bg = enabled and "hi" or "sel", fg = enabled and "text_on_accent" or "muted", disabled = not enabled, on_press = start},
-			requested == "" and ui.button{key = "flags_toggle", label = "Flags…", h = 27, fg = "hi", pad = {0, 4}, on_press = ui.intent("flags_toggle")} or false,
-			requested == "" and ui.button{key = "cancel", label = "Cancel", h = 27, on_press = ui.intent("create", {cancel = true})} or false} or false,
-		creating and (compact and ui.row or ui.tabs){key = "harnesses", label = "Primary terminal", gap = 4, wrap = compact, table.unpack(tabs)} or false,
-		creating and missing and ui.text{key = "missing", NAMES[id] .. " is not installed", tone = "waiting"} or false,
-		creating and #accounts > 1 and ui.row{key = "accounts", gap = 4, wrap = true, table.unpack(accounts)} or false,
-		creating and #presets > 0 and ui.row{key = "presets", gap = 4, wrap = true, ui.text{key = "hint", "Apply setup to project" .. (p.templates_allowed and "" or p.note), tone = "muted"}, table.unpack(presets)} or false,
-		flags and ui.field{key = "flags", value = st.flags, placeholder = "Extra flags · saved defaults apply automatically", h = 30, bg = "bg_field",
-			on_change = ui.intent("flags"), on_submit = start} or false,
-		not argv and ui.text{key = "invalid", "Finish the quote or escape before starting", tone = "waiting"} or false}
+	p.enter, p.creating = start, true
+	local cancel = (requested ~= "" or p.create and not p.embedded) and deck.act("set_focus", {widget = ""}) or ui.intent("create", {cancel = true})
+	local verb = tab and "New " .. NAMES[id] .. " tab" or "Start " .. NAMES[id] .. " in " .. pr.name
+	if not tab and (pr.remote or p.duplicates[pr.name]) then verb = verb .. " · " .. pr.host:gsub("^on ", "") end
+	return ui.column{key = "launch", w = "grow", h = "grow",
+		ui.scroll{key = "options", grow = 1, pad = 16, gap = 12,
+			p.compact_list or false, destination(pr, compact),
+			ui.separator{key = "divider"},
+			ui.column{key = "agent", gap = 4, ui.text{key = "label", "Harness"},
+				k.toolbar{key = "harnesses", label = "Harness", table.unpack(tabs)}},
+			missing and k.feedback{key = "missing", kind = "unavailable", label = NAMES[id] .. " is not installed", detail = "Choose an installed harness on " .. pr.host .. "."} or false,
+			#accounts > 0 and ui.column{key = "account", gap = 4, ui.text{key = "label", "Account"},
+				k.toolbar{key = "accounts", label = "Account", table.unpack(accounts)}} or false,
+			requested == "" and k.button{key = "flags_toggle", label = "Extra flags", intent = "quiet", icon = flags and "chevron_down" or "chevron_right", on_press = ui.intent("flags_toggle")} or false,
+			flags and k.field{key = "flags", label = requested ~= "" and "Extra flags" or "Arguments", value = st.flags, help = "For this launch only. Saved defaults still apply.",
+				error = not argv and "Finish the quote or escape before starting." or nil, on_change = ui.intent("flags"), on_submit = start} or false,
+			#presets > 0 and ui.column{key = "setup", gap = 8,
+				ui.separator{key = "line"},
+				ui.text{key = "hint", "Project setup · also affects future sessions", tone = "secondary", wrap = true},
+				k.toolbar{key = "presets", label = "Setup templates", table.unpack(presets)},
+				k.button{key = "apply_setup", label = "Apply setup to project", disabled = not preset,
+					on_press = preset and deck.act("setup_template_apply", {template_id = preset, project_id = pr.id, mode = "pinned"}) or nil},
+				not p.templates_allowed and ui.text{key = "host", "Change project tools" .. p.note, tone = "secondary", wrap = true} or false} or false},
+		ui.separator{key = "footer_line"},
+		k.toolbar{key = "actions", label = "Launch", justify = "end", pad = 12,
+			k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = cancel},
+			k.button{key = "start", label = verb, intent = "primary", disabled = not enabled, on_press = start, clip = true}}}
 end
 
 local function detail(p, st, pr, compact)
-	if not pr then return ui.text{key = "empty", "Try a different search or filter.", pad = 18, tone = "muted"} end
+	if not pr then return k.feedback{key = "empty", label = "Choose an available project", detail = "Try a different search or filter."} end
 	local rows, n, first = {}, 0, nil
-	local path = pr.path:gsub("^/Users/[^/]+/", "~/")
-	if #path > 56 then path = path:gsub("^.*(/[^/]+/[^/]+/[^/]+)$", "…%1") end
-	local function heading(key, title) rows[#rows + 1] = ui.text{key = key, title, pad = {12, 0, 2, 0}, weight = "semibold", tone = "muted"} end
+	local function heading(key, title) rows[#rows + 1] = k.section{key = key, label = title} end
 	local function copy(x)
 		local harness = x.harness or x.agent or "pi"
 		return (x.title or "") ~= "" and x.title or "Untitled session", NAMES[harness] or harness
@@ -203,17 +207,16 @@ local function detail(p, st, pr, compact)
 	local function session(x, open)
 		local title, harness = copy(x)
 		if pr.all then harness = (p.names[x.project or x.project_id] or "Project") .. " · " .. harness end
-		local status = open and ((x.waiting or x.question) and "Needs you" or x.working and "Working" or "Ready") or "Previous conversation"
+		local status = x.error and "error" or x.waiting and "waiting" or x.working and "working" or x.question and "question"
 		local act = open and deck.act("focus_session", {session = x.id}) or deck.act("open_session", {project_id = x.project_id, pi_session_id = x.resume_id or x.id})
 		local opts = not open and x.indexed and x.harness == "codex" and x.project_id ~= p.chat_id and {select = x.project_id} or nil
 		if not x.gone then first = first or finish(act, opts) end
-		rows[#rows + 1] = ui.button{key = (open and "open:" or "resume:") .. x.id, icon = "clock", fg = open and "green" or "muted", h = 50, w = "grow",
-			on_context = not pr.all and not pr.remote and not x.gone and ui.intent("menu", {project = pr.id, session = x.id, open = open}) or nil,
-			disabled = x.gone, on_press = not x.gone and finish(act, opts) or nil,
-			ui.column{key = "copy", w = "grow", gap = 3,
-				ui.text{key = "name", title, clip = true, fg = "fg"}, ui.text{key = "subtitle", harness .. " · " .. status, clip = true, tone = "muted"}},
-			ui.text{key = "action", open and "Open" or x.gone and "Missing" or "Resume", fg = open and "hi" or "muted"}}
-		rows[#rows + 1] = ui.separator{key = "line:" .. #rows}
+		local menu = not pr.all and not pr.remote and not x.gone and (not open or (x.pi_session_id or "") ~= "") and ui.intent("menu", {project = pr.id, session = x.id, open = open}) or nil
+		local key = (open and "open:" or "resume:") .. x.id
+		rows[#rows + 1] = ui.row{key = "row:" .. key, gap = 4,
+			k.list_row{key = key, label = title, icon = open and "chat" or "clock", secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
+				status = open and status and k.status{key = "status", state = status} or nil, on_context = menu, disabled = x.gone, on_press = not x.gone and finish(act, opts) or nil},
+			menu and k.icon_button{key = "more", icon = "more", label = "More actions for " .. title, on_press = menu} or false}
 	end
 	local items, query = {}, (st.session_filter or ""):lower()
 	local function add(x)
@@ -226,6 +229,8 @@ local function detail(p, st, pr, compact)
 	for _, x in ipairs(p.open) do
 		if not x.home and (pr.all or x.project == pr.id) then n = n + 1; add(x) end
 	end
+	local options = not pr.all and launch(p, st, pr, n, compact)
+	if p.creating then return options end
 	local opened = #items
 	local recent = {}
 	for _, x in ipairs(p.history) do if (pr.all or x.project_id == pr.id) and (not x.hidden or p.show_hidden) then recent[#recent + 1] = x end end
@@ -238,28 +243,25 @@ local function detail(p, st, pr, compact)
 	end)
 	for _, x in ipairs(recent) do add(x) end
 	local lo, hi, controls = page(#items, st.session_page, "session")
-	if lo <= opened then heading("open_now", "OPEN NOW") end
+	if lo <= opened then heading("open_now", "Open now") end
 	for i = lo, math.min(hi, opened) do session(items[i], true) end
-	if hi > opened or hi == #items then heading("recent", "RECENT SESSIONS") end
+	if hi > opened or hi == #items then heading("recent", "Recent sessions") end
 	for i = math.max(lo, opened + 1), hi do session(items[i], false) end
 	if not pr.all and pr.id ~= p.selected then
-		rows[#rows + 1] = ui.button{key = "load_recent", label = "Load recent sessions", fg = "hi", on_press = ui.intent("project", {id = pr.id})}
+		rows[#rows + 1] = k.button{key = "load_recent", label = "Load recent sessions", on_press = ui.intent("project", {id = pr.id})}
 	elseif #items == opened and hi == #items then
-		rows[#rows + 1] = ui.text{key = "empty_history", query ~= "" and "No matching recent sessions" or "No recent sessions", tone = "muted"}
+		rows[#rows + 1] = ui.text{key = "empty_history", query ~= "" and "No matching recent sessions" or "No recent sessions", tone = "secondary"}
 	end
 	if pr.all then
-		return ui.focus_group{key = "history_list", nav = "vertical", grow = 1, w = "grow", pad = compact and 8 or 18, gap = 8,
+		return ui.focus_group{key = "history_list", nav = "vertical", grow = 1, w = "grow", pad = 12, gap = 8,
 			ui.field{key = "history_filter", icon = "search", value = st.session_filter or "", placeholder = "All sessions and chats · title, project or harness",
-				h = 33, w = "grow", bg = "bg_field", border = "line", on_change = ui.intent("session_filter"), on_submit = first},
-			controls, ui.scroll{key = "history_rows", grow = 1, gap = 5, table.unpack(rows)}}
+				min_h = 32, w = "grow", bg = "bg_field", border = "line_strong", on_change = ui.intent("session_filter"), on_submit = first},
+			controls, ui.scroll{key = "history_rows", grow = 1, gap = 4, table.unpack(rows)}}
 	end
-	return ui.scroll{key = "detail", grow = 1, w = "grow", pad = compact and 8 or 22, gap = 7,
-		ui.row{key = "project", gap = 10, h = 48, tile(pr, 40),
-			ui.column{key = "copy", gap = 4, w = "grow", ui.text{key = "name", pr.name, weight = "semibold", clip = true},
-				ui.text{key = "path", pr.host .. (path ~= "" and " · " .. path or ""), clip = true, tone = "muted"}}},
-		launch(p, st, pr, n, compact),
+	return ui.scroll{key = "detail", grow = 1, w = "grow", pad = 16, gap = 8,
+		destination(pr, compact), options,
 		(#items > PAGE or query ~= "") and ui.field{key = "session_filter", icon = "search", value = st.session_filter or "", placeholder = "Find a session",
-			h = 33, w = "grow", bg = "bg_field", border = "line", on_change = ui.intent("session_filter"), on_submit = first} or false,
+			min_h = 32, w = "grow", bg = "bg_field", border = "line_strong", on_change = ui.intent("session_filter"), on_submit = first} or false,
 		controls, table.unpack(rows)}
 end
 
@@ -272,7 +274,7 @@ local function context_menu(p, st, m)
 		local args = opts or {}
 		args.act = act
 		local blocked = act and p.allowed[act.action] == false
-		items[#items + 1] = ui.menu_item{key = key, label = blocked and label .. p.note or label, disabled = blocked, on_press = not blocked and ui.intent("choose", args) or nil}
+		items[#items + 1] = k.menu_item{key = key, label = blocked and label .. p.note or label, disabled = blocked, on_press = not blocked and ui.intent("choose", args) or nil}
 	end
 	local pid = m.project
 	local function moves(x, sid)
@@ -291,7 +293,7 @@ local function context_menu(p, st, m)
 			if remote > 0 then
 				item("remote:" .. remote, target.label, deck.act("select_project", {project_id = remote}), {create = remote, remote = target, source = pid})
 			else
-				items[#items + 1] = ui.menu_item{key = "more:" .. i, label = target.label, disabled = true}
+				items[#items + 1] = k.menu_item{key = "more:" .. i, label = target.label, disabled = true}
 			end
 		end end
 		if not sid then return end
@@ -300,7 +302,7 @@ local function context_menu(p, st, m)
 				item("continue:" .. target.project_id, target.label:gsub("^New session", "Continue this conversation"), deck.act("pi_handoff", {
 					project_id = pid, pi_session_id = sid, to_project_id = target.project_id, run = target.run, folder = target.folder}), {close = true})
 			elseif target.continue_only then
-				items[#items + 1] = ui.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true}
+				items[#items + 1] = k.menu_item{key = "continue_more:" .. i, label = target.label, disabled = true}
 			end
 		end
 	end
@@ -310,7 +312,7 @@ local function context_menu(p, st, m)
 				deck.act("set_sort", {section = "projects", by = by}))
 		end
 		item("show_hidden", p.show_hidden and "Hide hidden" or "Show hidden", deck.act("set_filter", {show_hidden = not p.show_hidden}))
-		return ui.menu{key = "project_sort", w = 200, on_toggle = ui.intent("menu"), table.unpack(items)}
+		return k.menu{key = "project_sort", label = "Sort projects", w = 200, on_toggle = ui.intent("menu"), table.unpack(items)}
 	elseif not m.session then
 		local pr
 		for _, x in ipairs(p.projects) do if x.id == pid then pr = x end end
@@ -370,7 +372,7 @@ local function context_menu(p, st, m)
 		end
 		item("hide", x.hidden and "Show" or "Hide", deck.act("set_hidden", {pi_session_id = sid, hidden = not x.hidden}))
 	end
-	return ui.menu{key = m.session and "session_menu" or "project_menu", w = 292, on_toggle = ui.intent("menu"), table.unpack(items)}
+	return k.menu{label = m.session and "Session actions" or "Project actions", key = m.session and "session_menu" or "project_menu", w = 292, on_toggle = ui.intent("menu"), table.unpack(items)}
 end
 
 local function view(p, st, ctx, header, job)
@@ -386,19 +388,20 @@ local function view(p, st, ctx, header, job)
 		end end
 		if not valid then return ui.row{key = "unavailable", gap = 8, pad = 12,
 			ui.text{key = "message", "Machine or project changed. Choose the project again.", wrap = true},
-			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("create", {cancel = true})}} end
+			k.button{key = "cancel", label = "Cancel", on_press = ui.intent("create", {cancel = true})}} end
 	end
 	if header then
 		p.embedded = true
 		if st.renaming then
-			return ui.column{key = "inline", ui.row{key = "rename_form", gap = 4,
-				ui.field{key = "rename_name", value = st.renaming.title, w = "grow", on_change = ui.intent("rename_text"), on_submit = ui.intent("save")},
-				ui.button{key = "rename_save", label = "Save", on_press = ui.intent("save", {value = st.renaming.title})},
-				ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("choose")}}}
+			return ui.column{key = "inline", k.dialog{key = "rename_form", label = "Rename project", w = 420, on_toggle = ui.intent("choose"),
+				k.field{key = "rename_name", label = "Project name", value = st.renaming.title, on_change = ui.intent("rename_text"), on_submit = ui.intent("save")},
+				footer = k.toolbar{key = "actions", label = "Rename project", justify = "end",
+					k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = ui.intent("choose")},
+					k.button{key = "rename_save", label = "Save", intent = "primary", on_press = ui.intent("save", {value = st.renaming.title})}}}}
 		end
 		if st.creating then
 			for _, pr in ipairs(p.projects) do if pr.id == st.project then
-				return ui.dialog{key = "start", title = "Start in " .. pr.name, modal = true, w = 480, on_toggle = ui.intent("create", {cancel = true}),
+				return k.dialog{key = "start", label = "New session", w = 530, h = "grow", max_h = 540, on_toggle = ui.intent("create", {cancel = true}),
 					launch(p, st, pr, 0, compact)}
 			end end
 		end
@@ -410,29 +413,36 @@ local function view(p, st, ctx, header, job)
 	if not p.has_projects and not st.history then
 		return ui.column{key = "empty", pad = 24, gap = 8,
 			ui.text{key = "title", "Project sessions need a folder", weight = "semibold"},
-			ui.text{key = "hint", "Add a project folder, or start a chat without one.", wrap = true, tone = "muted"},
-			ui.button{key = "history", label = "History", on_press = ui.intent("history")}}
+			ui.text{key = "hint", "Add a project folder, or start a chat without one.", wrap = true, tone = "secondary"},
+			k.button{key = "history", label = "History", on_press = ui.intent("history")}}
 	end
 	p.create = ctx.placement == "new_session" or ctx.placement == "choose"
 	local pr, list, filter = project_list(p, st, compact)
+	p.compact_list = compact and list
 	local content = detail(p, st, st.history and {all = true, name = "History", path = ""} or pr, compact)
 	if p.creating then filter.on_submit = p.enter end
 	if st.renaming then
-		content = ui.column{key = "rename", w = "grow", pad = 16, gap = 10,
-			ui.text{key = "title", st.renaming.sid and "Rename session" or "Rename project", weight = "semibold"},
-			ui.field{key = "name", placeholder = st.renaming.title, bg = "bg_field", on_submit = ui.intent("save")},
-			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("choose")}}
+		content = ui.column{key = "rename", w = "grow", pad = 16, gap = 12,
+			k.field{key = "name", label = st.renaming.sid and "Session name" or "Project name", value = st.renaming.title,
+				on_change = ui.intent("rename_text"), on_submit = ui.intent("save")},
+			k.toolbar{key = "actions", label = "Rename", justify = "end",
+				k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = ui.intent("choose")},
+				k.button{key = "save", label = "Save", intent = "primary", on_press = ui.intent("save", {value = st.renaming.title})}}}
 	elseif st.info then
 		local info, data = st.info, p.reply.data
 		local received = p.reply.command == "session_info" and p.reply.seq > info.seq and data and data.id == info.sid
 		local function send(to) return ui.intent("choose", {act = deck.act("session_info", {project_id = info.project, pi_session_id = info.sid, to = to}), close = to == "agent"}) end
-		content = ui.scroll{key = "session_info", grow = 1, pad = 16, gap = 10,
+		content = ui.scroll{key = "session_info", grow = 1, pad = 16, gap = 12,
 			ui.text{key = "facts", received and data.text or p.reply.error or "Loading…", wrap = true},
-			received and ui.button{key = "copy_info", label = "Copy session info", on_press = send("clipboard")} or false,
-			received and ui.button{key = "send", label = "Send to " .. p.agent, on_press = send("agent")} or false,
-			ui.button{key = "back", label = "Back", on_press = ui.intent("choose")}}
+			received and k.button{key = "copy_info", label = "Copy session info", on_press = send("clipboard")} or false,
+			received and k.button{key = "send", label = "Send to " .. p.agent, on_press = send("agent")} or false,
+			k.button{key = "back", label = "Back", on_press = ui.intent("choose")}}
 	end
-	return (compact and ui.column or ui.row){key = "body", h = compact and 540 or 586, list, ui.separator{key = "divide"}, content, context_menu(p, st), job}
+	if compact and p.creating and not st.renaming and not st.info then
+		-- Keep dismissal and Start outside the phone's single vertical scroll area.
+		return ui.column{key = "body", h = "grow", content, context_menu(p, st), job}
+	end
+	return (compact and ui.scroll or ui.row){key = "body", h = "grow", list, ui.separator{key = "divide"}, content, context_menu(p, st), job}
 end
 
 local job_serial = 0
@@ -465,13 +475,13 @@ return ui.component{
 		if status.focus_widget ~= "picker" and request then defaults.consumed = r.serial or 0 end
 		local ws, ss = v.workspaces or {}, not header and v.sessions or {}
 		local library = not header and v.library or {}
-		local p = {projects = {}, names = {}, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
+		local p = {projects = {}, names = {}, duplicates = {}, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
 			request = request and r or {}, session = status.current_session or ss.current or 0,
 			templates = (st.creating or request or ctx.placement == "new_session" or ctx.placement == "choose") and ((v.tools or {}).templates or {}).items or {},
 			open = ss.open or {}, history = {}, project_sort = ws.sort, sort = ss.sort, show_hidden = ss.show_hidden,
 			templates_allowed = (v.settings or {}).can_manage_tools ~= false, allowed = ws.allowed or {},
 			note = " · at your Mac · " .. (status.host_name or ws.host or "Deckhand host"), agent = ss.agent_name or "Atlas", reply = reply.command == "session_info" and reply or {}}
-		local machines, branches = {}, library.branches or {}
+		local machines, branches, names = {}, library.branches or {}, {}
 		local active_branches = {}
 		for _, w in ipairs(not header and (v.files or {}).worktrees or {}) do if w.path then active_branches[w.path] = w.branch end end
 		p.known = (v.settings or {}).harnesses ~= nil
@@ -494,12 +504,14 @@ return ui.component{
 			local remote = (x.machine or 0) ~= 0
 			local host = remote and "on " .. (machines[x.machine] or "Remote") or ws.host or "This Mac"
 			local branch = x.branch or active_branches[x.cwd] or branches[tostring(x.id)] or (x.repo and "Repository" or "Folder")
-			p.names[x.id] = x.group == "chats" and "Chats" or name
+			p.names[x.id] = (x.group == "chats" and "Chats" or name) .. " · " .. host
 			if x.group == "chats" then
 				if not remote then p.chat_id = x.id end
-				if x.id == p.session_project then p.chat_tab = {id = x.id, missing = x.missing} end
+				if x.id == p.session_project then p.chat_tab = {id = x.id, name = "Chats", host = host, path = x.cwd or "", missing = x.missing} end
 			else
 				p.has_projects = true
+				if names[name] then p.duplicates[name] = true end
+				names[name] = true
 			end
 			-- A hidden project with open sessions still has a Bridge menu (Show).
 			local listed = (x.rank and x.rank > 0) or (not x.rank and (not x.hidden or p.show_hidden))
@@ -515,11 +527,11 @@ return ui.component{
 			p.embedded, p.create = true, true
 			local cancel = ui.intent("create", {cancel = true})
 			for _, pr in ipairs(p.projects) do if pr.id == header and pr.revision == revision then
-				return ui.dialog{key = "remote_start", title = "Start in " .. pr.name .. " · " .. pr.host, modal = true, w = 480,
+				return k.dialog{key = "remote_start", label = "New session", w = 530, h = "grow", max_h = 540,
 					on_toggle = cancel, launch(p, st, pr, 0, ctx.profile == "compact")}
 			end end
-			return ui.dialog{key = "unavailable", title = "Machine or project changed", modal = true, w = 390, on_toggle = cancel,
-				ui.text{key = "message", "Choose the project again.", wrap = true}, ui.button{key = "cancel", label = "Cancel", on_press = cancel}}
+			return k.dialog{key = "unavailable", label = "Machine or project changed", w = 390, on_toggle = cancel,
+				ui.text{key = "message", "Choose the project again.", wrap = true}, k.button{key = "cancel", label = "Cancel", on_press = cancel}}
 		end
 		local seen = {}
 		for _, x in ipairs(p.open) do if x.pi_session_id then seen[x.pi_session_id] = true end end
@@ -561,6 +573,7 @@ return ui.component{
 				or deck.act("rename_project", {project_id = r.project, name = a.value or ""}))
 		end,
 		create = function(st, a) st.creating, st.flags_open, st.tab, st.remote = not a.cancel, false, nil, nil end,
+		clear = function(st) st.filter, st.scope = "", "All"; reset_pages(st) end,
 		filter = function(st, a) st.filter = a.value or ""; reset_pages(st) end,
 		scope = function(st, a) st.scope = a.id; reset_pages(st) end,
 		project_page = function(st, a) reset_pages(st); st.project_page = a.index end,
@@ -580,12 +593,11 @@ return ui.component{
 		flags = function(st, a) st.flags = a.value or "" end,
 		run = function(st, a)
 			if a.act and (a.act.action == "new_chat" or a.act.action == "new_claude_session") then
-				st.last = {harness = a.act.args.harness or "pi", account = a.act.args.account, project = a.project, preset = a.preset}
+				st.last = {harness = a.act.args.harness or "pi", account = a.act.args.account, project = a.project}
 			end
 			if a.embedded then st.creating, st.tab, st.remote = false, nil, nil end
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			if a.select then deck.actions.dispatch(deck.act("select_project", {project_id = a.select})) end
-			if a.preset then deck.actions.dispatch(deck.act("setup_template_apply", {template_id = a.preset, project_id = a.project, mode = "pinned"})) end
 			if a.act then deck.actions.dispatch(a.act) end
 		end,
 	},

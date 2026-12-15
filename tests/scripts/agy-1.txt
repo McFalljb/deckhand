@@ -15,20 +15,16 @@ assert_state focus.id picker
 assert_node detail/project/copy/name proj
 clicknode launch/modes/create
 eventually
-assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
-assert_node launch/actions/flags_toggle Flags…
-clicknode harnesses/harness:claude
-eventually
-assert_node launch/missing Claude Code is not installed
-clicknode harnesses/harness:codex
-eventually
-assert_node launch/missing Codex is not installed
+assert_node agent/harnesses pi|Antigravity
+assert_node options/flags_toggle Extra flags
+assert_no_node harnesses/harness:claude
+assert_no_node harnesses/harness:codex
 clicknode harnesses/harness:agy
 eventually
-assert_no_node launch/missing
-assert_node launch/actions/start Start in proj
-clicknode launch/actions/flags_toggle
-clicknode launch/flags
+assert_no_node options/missing
+assert_node launch/actions/start Start Antigravity in proj
+clicknode options/flags_toggle
+clicknode field:flags/flags
 type --model gemini-test
 wait 200
 shot agy/picker
@@ -115,7 +111,7 @@ assert_palette 0 action:new_agy_tab_flags
 key enter
 eventually
 assert_node launch/actions/start New Antigravity tab
-clicknode launch/flags
+clicknode field:flags/flags
 type -c
 wait 200
 toast_clear
@@ -129,8 +125,8 @@ assert_state open_sessions.1.tabs.# 2
 clicknode open:projects
 clicknode launch/modes/create
 clicknode harnesses/harness:agy
-clicknode launch/actions/flags_toggle
-clicknode launch/flags
+clicknode options/flags_toggle
+clicknode field:flags/flags
 type --agent signed-out
 wait 200
 window_active off
@@ -175,7 +171,7 @@ eventually
 assert_palette 0 action:new_agy_tab_flags
 key enter
 eventually
-assert_node launch/accounts Default|Work
+assert_node account/accounts Default|Work
 assert_node launch/actions/start New Antigravity tab
 clicknode accounts/account:2
 clicknode launch/actions/start

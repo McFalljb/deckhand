@@ -6,25 +6,25 @@ assert_rows open -
 assert_rows chats -
 # ---- Add project… registers a folder. The Bridge's Open folder… only opens the IDE.
 clicknode open:projects
-clicknode library/footer/folder
+clicknode library/navigation/folder
 eventually
-assert_node add_project/browse Choose folder…
+assert_node body/browse Choose folder…
 pick_folder $homedir/code/brand-new
-clicknode add_project/browse
+clicknode body/browse
 eventually
 assert_state projects.0.cwd $homedir/code/brand-new
 assert_state selected_project $projrow0
 assert_rows projects ~/code/brand-new,~/code/bravo,~/code/charlie,~/code/alpha
 assert_rows sessions -
 assert_state focus.id picker
-assert_node library/head/title Projects
+assert_drawn Projects
 assert_node detail/project/copy/name brand-new
 assert_node detail/empty_history No recent sessions
 assert_state open_sessions.# 0
 shot sidebar/new-project
-clicknode launch/modes/create
+clicknode launch/modes/options
 eventually
-assert_node launch/actions/start Start in brand-new
+assert_node launch/actions/start Start pi in brand-new
 assert_state open_sessions.# 0
 clicknode launch/actions/start
 waitfor ARGS: --session-id 15000
@@ -33,11 +33,11 @@ assert_state open_sessions.0.cwd $homedir/code/brand-new
 assert_rows open Untitled session
 # The library's own folder picker also leaves the running terminal alone.
 clicknode open:projects
-clicknode library/footer/folder
+clicknode library/navigation/folder
 eventually
-assert_node add_project/browse Choose folder…
+assert_node body/browse Choose folder…
 pick_folder $homedir/code/dropped
-clicknode add_project/browse
+clicknode body/browse
 eventually
 assert_state projects.0.cwd $homedir/code/dropped
 assert_node detail/project/copy/name dropped
@@ -50,8 +50,8 @@ eventually
 assert_node detail/project/copy/name bravo
 assert_rows open Untitled session
 assert_rows sessions Fix the flaky test
-assert_node resume:b1/copy/name Fix the flaky test
-assert_node resume:b1/action Resume
+assert_node resume:b1/copy/title Fix the flaky test
+assert_node resume:b1/copy/secondary pi · Resume
 sweep projects/list/row:* 0 80
 sweep projects/list/row:* 2 80
 sweep resume:b1 80
@@ -64,12 +64,12 @@ clicknode open:projects
 clicknode project:$projrow4
 eventually
 assert_node detail/project/copy/name alpha
-assert_node resume:a1/copy/name Write the release notes
+assert_node resume:a1/copy/title Write the release notes
 assert_rows open Fix the flaky test,Untitled session
 # Bravo's running session now offers Open, not a second Resume.
 clicknode project:$projrow2
 eventually
-assert_node open:$open1/action Open
+assert_node open:$open1/copy/secondary pi · Open
 assert_no_node resume:b1
 clicknode open:$open1
 eventually
@@ -167,7 +167,7 @@ clicknode project_sort/show_hidden
 eventually
 assert_state sidebar.show_hidden true
 assert_rows projects ~/code/charlie,~/code/alpha,~/code/brand-new,~/code/bravo,~/code/dropped
-assert_node project:$projrow1/copy/name alpha
+assert_node project:$projrow1/copy/title alpha
 clicknode projects/filters/sort
 eventually
 assert_node project_sort/show_hidden Hide hidden
@@ -188,7 +188,7 @@ assert_clipboard /code/charlie
 clicknode projects/filters/Pinned
 eventually
 assert_node projects/filters/count 1
-assert_node projects/list/row:*/project:*/copy/name charlie
+assert_node projects/list/row:*/project:*/copy/title charlie
 clicknode projects/filters/All
 eventually
 assert_node projects/filters/count 4
@@ -197,7 +197,7 @@ type brav
 eventually
 assert_node projects/filter brav
 assert_node projects/filters/count 1
-assert_node projects/list/row:*/project:*/copy/name bravo
+assert_node projects/list/row:*/project:*/copy/title bravo
 key a cmd
 type zzzz
 eventually
@@ -218,8 +218,8 @@ assert_no_node open:$open1
 clicknode project:$projrow2
 eventually
 assert_node detail/project/copy/name bravo
-assert_node open:$open1/copy/name Fix the flaky test
-clicknode library/head/close
+assert_node open:$open1/copy/title Fix the flaky test
+key escape
 eventually
 assert_state focus.kind terminal
 # ---- Group by project: fold and reopen bravo without hiding either project.
@@ -240,12 +240,12 @@ eventually
 assert_node group:project:$projrow2/row:*/session:$open1/copy/title Fix the flaky test
 # ---- New chat from Projects and from Chats both offer Start in Chats.
 clicknode open:projects
-clicknode library/footer/new_chat
+clicknode footer/new_chat
 eventually
-assert_node launch/actions/start Start in Chats
+assert_node chat_launch/actions/start Start pi chat
 assert_no_node deckhand.picker/projects
 assert_state open_sessions.# 2
-clicknode launch/actions/start
+clicknode chat_launch/actions/start
 waitfor ARGS: --session-id 15000
 assert_rows open Untitled chat,Untitled session,Fix the flaky test
 assert_state open_sessions.2.session_dir
@@ -262,12 +262,12 @@ assert_state open_sessions.4.project_id $project
 assert_state open_sessions.4.cwd $homedir/code/bravo
 clicknode open:chats
 eventually
-assert_node deckhand.chats/head/title Chats
-assert_node open:$open2/action Open
+assert_drawn Chats
+assert_node open:$open2/copy/secondary pi · Open
 clicknode deckhand.chats/footer/new_chat
 eventually
-assert_node launch/actions/start Start in Chats
-clicknode launch/actions/start
+assert_node chat_launch/actions/start Start pi chat
+clicknode chat_launch/actions/start
 eventually
 assert_state open_sessions.# 6
 assert_state open_sessions.5.cwd $homedir/Chats

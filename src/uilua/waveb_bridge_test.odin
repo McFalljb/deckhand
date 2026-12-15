@@ -102,9 +102,9 @@ waveb_bridge :: proc(t: ^testing.T) {
 					}
 					testing.expectf(t, strings.contains(e, `"action":"set_focus"`) && strings.contains(e, link[0] == "open:picker" ? `"widget":"picker:choose"` : `"widget":"picker"`), "%s takes focus: %s", link[0], e)
 					status(&h, `{"focus_widget":"picker"}`)
-					header := node(tr, "head", node(tr, "deckhand.chats"))
+					header := node(tr, "deckhand.chats")
 					if link[1] != "Chats" {
-						header = node(tr, "head", node(tr, "library", node(tr, "deckhand.projects")))
+						header = node(tr, "library", node(tr, "deckhand.projects"))
 						list := node(tr, "list", node(tr, "projects", node(tr, "deckhand.picker")))
 						testing.expect_value(t, uiir.str_get(tr, tr.nodes[tr.nodes[list].first_child].key), "row:1")
 						fire(t, &h, p, node(tr, "project:1"))
@@ -112,7 +112,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 						testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "folder", node(tr, "deckhand.chats"))].text), "~/Deckhand/chats")
 						fire(t, &h, p, node(tr, "query", node(tr, "deckhand.chats")), "change", `{"value":"test"}`)
 					}
-					testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "title", header)].text), link[1])
+					testing.expect_value(t, uiir.str_get(tr, tr.nodes[header].text), link[1])
 					status(&h, `{"focus_widget":""}`)
 					testing.expect(t, node(tr, "deckhand.picker") == 0 && node(tr, "deckhand.chats") == 0, "Escape closed the library")
 				}

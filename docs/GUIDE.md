@@ -995,20 +995,21 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 ### Everyday tasks
 
 - **New…** on the Bridge, Welcome card or command palette opens the same menu as ⌘N.
-  On desktop use ⌘1 through ⌘6 there for **New session in the selected project**, **New session in…**,
+  On desktop use ⌘1 through ⌘6 there for **New session in the selected project** (with the machine name), **Choose a project…**,
   **New chat**, **New Dry Dock**, **Add project…** and **Open folder…**, respectively.
   For a standalone chat, press **⌘N then ⌘3** or use File › New chat.
   If the browser reserves a shortcut, use the Bridge button instead.
-- **To add a project**, choose **Add project…** and pick a folder or paste its absolute path.
+- **To add a project**, choose **Add project…** and pick a folder or paste its absolute path and press **Add project**.
   You can also choose **Add as project** in the IDE. In a browser the path is on the host, not
   an upload. **Open folder…** opens the IDE without adding a project. On the Mac, use the
   palette to search recent folders by name. From a terminal, `build/deckhand DIR` adds DIR
   and starts a session there.
 - **To open a session**, click it. If it is already open, Deckhand shows it instead of starting it twice.
-- **To start a session**, use ⇧⌘N in the selected project, or **New session in…** to choose a
-  project. Search by name, branch or machine; check the highlighted project and target machine.
-  Pick an installed harness and account, optionally a setup template and extra **Flags…**, and
-  press Enter or **Start**. `build/deckhand --claude DIR` starts a Claude session in DIR.
+- **To start a session**, use ⇧⌘N in the selected project, or **Choose a project…** in **New…**.
+  Search by project, path, branch or machine. Check the highlighted folder and machine, then pick
+  a harness, account and optional **Extra flags**. Press Enter or the named start button, such as
+  **Start pi in Harbor**. With just one installed harness and no account choice, **New session**
+  in Projects starts directly; **Options…** opens the form instead. `build/deckhand --claude DIR` starts a Claude session in DIR.
 - **To start a new chat**, click **+ New chat** or choose **New chat** from **New…**. A chat uses
   the Chats folder and saved defaults, never the selected project, a template or extra flags.
 - **Which agent starts.** Deckhand looks for pi, Claude Code and Codex the same way, as a new tab
@@ -1018,7 +1019,9 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   them to find out. The launcher offers installed harnesses only: **pi**, **Claude Code**,
   **Codex**, **Antigravity** and **Copilot**. Choose an account when several are available.
   The dialog remembers the last choice. Flags typed for one session are not saved as defaults.
-  To set up a project, select a template for that harness before starting. Escape closes the dialog.
+  To change the project on your Mac, choose a template and click **Apply setup to project**.
+  This pins the setup for future sessions even if you cancel the launch. Start never applies a
+  template on its own. Escape closes the dialog.
 - **To select a project**, click it; click it again to fold it.
 - **To act on a row**, right-click it (or ⌃-click). For the current session, use **…** in
   Open Sessions. In **Group by project**, the **…** on a project heading opens the same menu as

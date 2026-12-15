@@ -9,11 +9,11 @@ assert_state sidebar.show_hidden false
 clicknode open:projects
 eventually
 assert_node projects/filters/count 4
-assert_node projects/list/row:*/project:*/copy/name 0 charlie
+assert_node projects/list/row:*/project:*/copy/title 0 charlie
 assert_node projects/list/row:*/pin:$projrow0 ★
-assert_node projects/list/row:*/project:*/copy/name 1 brand-new
-assert_node projects/list/row:*/project:*/copy/name 2 bravo
-assert_node projects/list/row:*/project:*/copy/name 3 dropped
+assert_node projects/list/row:*/project:*/copy/title 1 brand-new
+assert_node projects/list/row:*/project:*/copy/title 2 bravo
+assert_node projects/list/row:*/project:*/copy/title 3 dropped
 hovernode projects/filters/sort
 eventually
 assert_tip Sort projects: name
@@ -22,9 +22,9 @@ assert_state layout.left_width 200
 assert_state layout.right_width 360
 # Use a fresh terminal after verifying the saved workspace.
 clicknode project:$projrow1
-clicknode launch/modes/create
+clicknode launch/modes/options
 eventually
-assert_node launch/actions/start Start in brand-new
+assert_node launch/actions/start Start pi in brand-new
 clicknode launch/actions/start
 waitfor ARGS: --session-id 15000
 # ---- Finder drops: the parent folder is not yet a project. Ignore on the right,

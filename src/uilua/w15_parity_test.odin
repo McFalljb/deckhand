@@ -969,7 +969,7 @@ launch_flows :: proc(t: ^testing.T) {
 		h: Host
 		defer host_destroy(&h)
 		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
-		w15_set(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"selected":1,"host":"Studio","items":[{{"id":1,"name":"Harbor","branch":"fix/timeout"}},{{"id":2,"group":"chats"}}],"recent_folders":[{{"id":"@42","label":"Beacon","path":"/code/Beacon"}}]}}`, platform == "macos"))
+		w15_set(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"selected":1,"host":"Studio","items":[{{"id":1,"name":"Harbor","branch":"fix/timeout","cwd":"/code/Harbor"}},{{"id":2,"group":"chats"}},{{"id":3,"machine":3,"name":"Harbor","cwd":"/work/Harbor"}}],"machines":[{{"no":3,"name":"Builder"}}],"recent_folders":[{{"id":"@42","label":"Beacon","path":"/code/Beacon"}}]}}`, platform == "macos"))
 		w15_set(&h, "settings", fmt.tprintf(`{{"can_manage_tools":%v,"harnesses":[{{"id":"pi","installed":true}},{{"id":"codex","installed":true,"accounts":["personal","work"]}},{{"id":"agy","installed":false}}]}}`, platform == "macos"))
 		w15_set(&h, "tools", `{"templates":{"items":[{"id":"review","name":"Review","harness":"codex"}]}}`)
 		e := w15_fire(t, &h, p, "press", "", "deckhand.bridge", "open:picker")
@@ -990,11 +990,29 @@ launch_flows :: proc(t: ^testing.T) {
 		testing.expect(t, !w15_has(&h, p, "deckhand.picker", "harness:agy") && !w15_has(&h, p, "deckhand.picker", "project:2"))
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "harness:codex")
 		w15_fire(t, &h, p, "press", "", "deckhand.picker", "account:2")
-		if platform == "macos" do w15_fire(t, &h, p, "press", "", "deckhand.picker", "preset:review")
-		else do testing.expect(t, .Disabled in h.profiles[p].tree.nodes[w15_path(&h.profiles[p].tree, "deckhand.picker", "preset:review")].flags)
+		tr := &h.profiles[p].tree
+		for pair in ([][2]string{{"project:1", "Studio"}, {"project:1", "/code/Harbor"}, {"project:3", "Builder"}, {"project:3", "/work/Harbor"}}) {
+			testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "deckhand.picker", pair[0])), pair[1]), pair[1])
+		}
+		w15_fire(t, &h, p, "press", "", "deckhand.picker", "flags_toggle")
+		start := w15_path(tr, "deckhand.picker", "start")
+		testing.expect_value(t, uiir.str_get(tr, tr.nodes[start].sem.label), "Start Codex in Harbor · Studio")
+		// The launch decision follows its inputs, including the last account and flags.
+		prior: u32
+		for k in ([]string{"project:1", "harness:codex", "account:2", "flags", "cancel", "start"}) {
+			i := w15_path(tr, "deckhand.picker", k)
+			testing.expectf(t, i > prior, "%s follows the prior launch choice", k)
+			prior = i
+		}
+		if platform == "macos" {
+			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "preset:review")
+			testing.expect_value(t, len(e), 0)
+			e = w15_fire(t, &h, p, "press", "", "deckhand.picker", "apply_setup")
+			testing.expect(t, len(e) == 1 && w15_effect(e, `"action":"setup_template_apply"`, `"template_id":"review"`, `"project_id":1`))
+		} else do testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "deckhand.picker", "preset:review")].flags)
 		w15_fire(t, &h, p, "change", `{"value":"timeout"}`, "deckhand.picker", "filter")
 		e = w15_fire(t, &h, p, "submit", "", "deckhand.picker", "filter")
-		testing.expect(t, w15_effect(e, `"action":"new_claude_session"`, `"project_id":1`, `"account":"work"`) && w15_effect(e, `"action":"setup_template_apply"`, `"template_id":"review"`) == (platform == "macos"))
+		testing.expect(t, w15_effect(e, `"action":"new_claude_session"`, `"project_id":1`, `"account":"work"`) && !w15_effect(e, `"action":"setup_template_apply"`))
 		w15_set(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
 		testing.expect(t, !w15_has(&h, p, "flags_toggle") && !w15_has(&h, p, "preset:review"))
 		e = w15_fire(t, &h, p, "press", "", "chat_launch", "start")
@@ -1004,7 +1022,7 @@ launch_flows :: proc(t: ^testing.T) {
 			e = w15_fire(t, &h, p, "press", "", "add_project", "recent:@42")
 			testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/code/Beacon"`))
 		} else {
-			testing.expect(t, has(texts_in(&h.profiles[p].tree, "recent:@42", "note"), "Add at your Mac · Studio"))
+			testing.expect(t, has(texts_in(&h.profiles[p].tree, "recent:@42", "secondary"), "Add at your Mac · Studio"))
 		}
 		e = w15_fire(t, &h, p, "submit", `{"value":"/tmp/folder"}`, "add_project", "path")
 		testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/tmp/folder"`))

@@ -16,15 +16,13 @@ assert_state focus.id picker
 assert_node detail/project/copy/name proj
 clicknode launch/modes/create
 eventually
-assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
-assert_node launch/actions/flags_toggle Flags…
-clicknode harnesses/harness:claude
-eventually
-assert_node launch/missing Claude Code is not installed
+assert_node agent/harnesses pi|Codex
+assert_node options/flags_toggle Extra flags
+assert_no_node harnesses/harness:claude
 clicknode harnesses/harness:codex
 eventually
-assert_no_node launch/missing
-assert_node launch/actions/start Start in proj
+assert_no_node options/missing
+assert_node launch/actions/start Start Codex in proj
 shot codex/picker
 clicknode launch/actions/start
 eventually

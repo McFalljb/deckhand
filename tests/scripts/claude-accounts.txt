@@ -15,17 +15,17 @@ clicknode open:projects
 eventually
 assert_state focus.id picker
 assert_node detail/project/copy/name my proj
-assert_node resume:11111111-0000-4000-8000-000000000001/copy/name Plan the parser
-assert_node resume:22222222-0000-4000-8000-000000000002/copy/name Fix the login bug
+assert_node resume:11111111-0000-4000-8000-000000000001/copy/title Plan the parser
+assert_node resume:22222222-0000-4000-8000-000000000002/copy/title Fix the login bug
 assert_no_node resume:33333333-0000-4000-8000-000000000003
 clicknode launch/modes/create
 eventually
-assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
-assert_node launch/actions/flags_toggle Flags…
+assert_node agent/harnesses pi|Claude Code
+assert_node options/flags_toggle Extra flags
 clicknode harnesses/harness:claude
 eventually
-assert_no_node launch/missing
-assert_node launch/accounts Claude|Work
+assert_no_node options/missing
+assert_node account/accounts Claude|Work
 clicknode accounts/account:2
 wait 100
 shot claude-accounts/picker-dark
@@ -37,7 +37,7 @@ wait 100
 # Cancel the new session: the work transcript resumes under its own account.
 clicknode launch/actions/cancel
 eventually
-assert_no_node launch/accounts
+assert_no_node account/accounts
 clicknode resume:22222222-0000-4000-8000-000000000002
 waitstate 10000 open_sessions.1.claude_session_id 22222222-0000-4000-8000-000000000002
 waitfor FAKE CLAUDE ARGS: 10000

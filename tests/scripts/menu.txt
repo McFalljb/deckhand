@@ -151,19 +151,19 @@ menu new_chat
 eventually
 # New chat (⌘N) is independent of the selected project, pi first; Start
 assert_state focus.id picker
-assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
+assert_node agent/harnesses pi|Claude Code
 assert_no_node deckhand.picker/projects
-assert_node launch/actions/start Start in Chats
-clicknode launch/actions/start
+assert_node chat_launch/actions/start Start pi chat
+clicknode chat_launch/actions/start
 eventually
 assert_state open_sessions.# 2
 assert_state open_sessions.1.id $session
 menu new_session
 eventually
 assert_state focus.id picker
-assert_node deckhand.picker/projects/list/row:*/project:*/copy/name proj
+assert_node deckhand.picker/projects/list/row:*/project:*/copy/title proj
 assert_node deckhand.picker/projects/filters/count 1
-assert_node launch/actions/start Start in proj
+assert_node launch/actions/start Start pi in proj
 key escape
 eventually
 assert_state focus.kind terminal
@@ -218,8 +218,9 @@ assert_state focus.kind terminal
 menu_key 45 n cmd menu
 eventually
 assert_state focus.id picker
+clicknode results/chat
 clicknode harnesses/harness:claude
-clicknode launch/actions/start
+clicknode chat_launch/actions/start
 waitstate 5000 open_sessions.2.agent claude
 assert_state open_sessions.# 3
 menubar_dump shots/menu/menubar-end

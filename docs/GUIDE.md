@@ -2214,9 +2214,12 @@ as it does anywhere else.
 ## Editor tabs
 
 The document tab carries the filename. **Keep open** pins a preview as a regular tab.
-Use the editor's **Find** and **Save** controls, or ⌘F and ⌘S. The browser wraps code in
+Use the editor's **Find** and **Save** controls, or ⌘F and ⌘S. Line numbers mark the start
+of each logical line. **Ln** and **Col** show the caret position. The browser wraps code in
 narrow panes; **Wrap** overrides that choice. At narrow desktop widths, **Explorer**
 shows or hides the file list, and **Outline** opens beside the document as a sheet.
+On a phone in landscape, Changes puts its controls beside the diff. **Sessions** opens
+the session list over the current tab. **Questions** shows action items, not the whole Inspector.
 
 In a session, tab or file menu, use ↑ and ↓ to move through the available actions and
 Enter to choose. Escape dismisses the menu and returns focus to its trigger when it remains

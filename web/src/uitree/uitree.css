@@ -221,7 +221,8 @@
 .uit-k-dialog[data-uit-body] > .uit-k-scroll { min-height: 0; overflow: auto; }
 .uit-k-dialog[data-uit-body] > .uit-k-scroll > * { flex-shrink: 0; }
 .uit-k-dialog[data-uit-body] > :last-child { position: sticky; bottom: 0; }
-.uit-p-compact .uit-k-dialog { max-height: calc(var(--vvh, 100dvh) - 32px - env(safe-area-inset-bottom) - env(safe-area-inset-top)); }
+.uit-p-compact .uit-dialog-layer { padding-top: calc(env(safe-area-inset-top) + var(--uit-tap)); padding-bottom: env(safe-area-inset-bottom); }
+.uit-p-compact .uit-k-dialog { max-height: calc(var(--vvh, 100dvh) - var(--uit-tap) - 8px - env(safe-area-inset-bottom) - env(safe-area-inset-top)); }
 .uit-dialog-layer { top: var(--vvtop, 0px); bottom: auto; height: var(--vvh, 100dvh); box-sizing: border-box; }
 .uit-dialog-layer:has(> [data-uit-placement="end"]) { padding: 0; }
 .uit-k-dialog[data-uit-placement="end"] { width: 380px; min-width: 0; max-width: 100%; justify-self: end; border-radius: 0 !important; }
@@ -454,7 +455,8 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 
 /* The two header buttons unfold the existing Bridge and work actions; keep protected content
    and dialogs visible in every state, including while a drawer is closed. */
-.uit-session-head { display: flex; align-items: center; flex: none; min-height: 48px; padding: 4px calc(var(--uit-tap) + 8px) 4px 4px; gap: 4px; border-bottom: 1px solid var(--uit-c-line); }
+.uit-p-compact:not(.uit-session) [data-uit-key="drawer"] { padding-right: var(--uit-tap); }
+.uit-session-head { anchor-name: --browser-header; display: flex; align-items: center; flex: none; min-height: 48px; padding: 4px calc(var(--uit-tap) + 8px) 4px 4px; gap: 4px; border-bottom: 1px solid var(--uit-c-line); }
 .uit-session-head button { flex: none; width: var(--uit-tap); height: var(--uit-tap); background: none; border: none; border-radius: 10px; display: grid; place-items: center; cursor: pointer; }
 .uit-session-head .uit-icon { width: 19px; height: 19px; }
 .uit-session-head button:active, .uit-session-head button[aria-expanded="true"] { background: var(--uit-c-sel); color: var(--uit-c-accent); }
@@ -480,14 +482,58 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-show-tools [data-slot="navigator"] > :is([data-uit-key="deckhand.sidebar"], [data-uit-key="deckhand.dry_dock_reopen"]):not(:has([data-protected], .uit-k-dialog)),
 .uit-show-tab [data-slot="navigator"]:not(:has([data-protected], .uit-k-dialog)),
 .uit-session:not(.uit-show-tools) [data-uit-key="deckhand.work"]:has([data-uit-key="strip"]) :is([data-uit-key="modes"], [data-uit-key="mode_line"], [data-uit-key="tab_actions"], [data-uit-key="new_menu"], [data-uit-key="handoff_menu"]):not(:has([data-protected])) { display: none; }
-.uit-session [data-slot="navigator"] { overflow: auto; max-height: 45%; }
+/* Drawers scroll above the mounted session. Leave protected notices and dialogs in place. */
+.uit-session > [data-uit-key="deckhand.root"] { position: relative; }
+.uit-session.uit-show-sessions [data-slot="navigator"] { position: absolute; inset: 0; z-index: 2; background: var(--uit-c-bg); overflow: auto; padding-inline: 16px; }
+.uit-session.uit-show-sessions [data-slot="navigator"] > *, .uit-show-tools [data-slot="navigator"] > * { flex-shrink: 0; }
+.uit-session [data-slot="navigator"] [data-uit-key^="row:"]:has(> .uit-sel) { background: var(--uit-c-sel); border-radius: 6px; }
+.uit-session.uit-show-tools [data-ui-trusted][data-uit-key="shell"],
+.uit-session [data-ui-trusted][data-uit-key="deckhand.ide"] { overflow-y: auto; }
+.uit-show-tools [data-slot="navigator"], .uit-show-tools [data-uit-key="tab_actions"] { padding-inline: 16px; flex: none; }
+.uit-p-compact [data-uit-key="deckhand.session_actions"] > [data-uit-key="view_bar"] > .uit-k-row { gap: 3px !important; }
+.uit-p-compact [data-uit-key="manage"] > :is(button, [data-uit-key="phone_machines"]) { padding-inline: 4px !important; }
+.uit-p-compact [data-uit-key="manage"] > [data-uit-key="more"] { margin-left: auto; }
+.uit-p-compact [data-uit-key="deckhand.session_actions"] .uit-k-button { padding-inline: 5px !important; }
+.uit-p-compact [data-uit-key="deckhand.session_actions"] > .uit-k-field { width: 100%; }
+.uit-p-compact [data-ui-trusted][data-uit-key="deckhand.ide"] > * { flex-shrink: 0; }
+/* No active session: lead with Bridge. An empty list leaves the rest to Welcome. */
+.uit-p-compact:not(.uit-session) [data-slot="navigator"] { flex: none; padding-inline: 16px; }
+.uit-p-compact [data-uit-key="no_session"] [data-uit-key="brand"] .uit-k-icon { width: 40px !important; height: 40px !important; }
+.uit-p-compact [data-uit-key="no_session"] [data-uit-key="card"] { gap: 8px !important; }
+.uit-p-compact [data-uit-key="no_session"] .uit-k-scroll { flex-shrink: 1; }
+@media (orientation: landscape) {
+  /* Keep the file list/controls scrollable alongside the change, not on top of it. */
+  .uit-p-compact [data-uit-key="deckhand.ide"]:has(> [data-uit-key="diff"]),
+  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]),
+  .uit-show-tools [data-ui-trusted][data-uit-key="shell"]:has(.phone-term-wrap) {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start;
+  }
+  .uit-p-compact [data-uit-key="deckhand.ide"]:has(> [data-uit-key="diff"]) > * { grid-column: 1; }
+  .uit-p-compact [data-uit-key="deckhand.ide"] > [data-uit-key="diff"] {
+    grid-area: 1 / 2 / 4; position: sticky; top: 0; align-self: start; max-height: calc(var(--vvh, 100dvh) - 188px);
+  }
+  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) { grid-template-rows: auto minmax(0, 1fr); }
+  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) > [data-slot="navigator"] { grid-area: 1 / 1 / 3; overflow: auto; }
+  .uit-p-compact:not(.uit-session) [data-uit-key="drawer"] { padding-right: 0; }
+  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) > [data-slot="work.bar"] { grid-area: 1 / 2; }
+  .uit-p-compact [data-uit-key="shell"] > [data-uit-key="no_session"] { grid-area: 2 / 2; min-height: 0 !important; }
+  .uit-p-compact [data-uit-key="shell"]:has(> [data-uit-key="no_session"]) [data-uit-key="context"] { padding-right: var(--uit-tap) !important; }
+  .uit-show-tools [data-ui-trusted][data-uit-key="shell"]:has(.phone-term-wrap) { grid-template-rows: minmax(96px, 1fr) auto auto auto; }
+  .uit-show-tools [data-ui-trusted][data-uit-key="shell"] > [data-slot="navigator"] { grid-area: 1 / 1; overflow: auto; }
+  .uit-show-tools [data-ui-trusted][data-uit-key="shell"] > [data-slot="work.bar"] { grid-area: 2 / 1 / 5; overflow: auto; min-height: 0; }
+  .uit-show-tools .phone-term-wrap > *, .uit-show-tools .uit-insp { grid-column: 2; }
+  .uit-show-tools .phone-term { grid-row: 1; }
+  .uit-show-tools .uit-insp { grid-row: 2; }
+  .uit-show-tools .composer-tools { grid-row: 3; min-height: var(--uit-tap); }
+  .uit-show-tools .composer-row { grid-row: 4; }
+}
 .uit-session [data-uit-key="view_bar"], .uit-session [data-uit-key="drawer"], .uit-session [data-uit-key="tab_actions"] { flex-wrap: wrap; }
 .uit-session [data-uit-key="deckhand.work"]:has([data-uit-key="strip"]) { padding: 0 !important; border: none !important; background: transparent !important; }
 .uit-session [data-uit-key="deckhand.work"] > [data-uit-key="context"] { font-size: 12px; color: var(--uit-c-muted); }
 .uit-session [data-uit-key="strip"] [data-uit-key="tabs"] { padding-inline: 11px; }
 .uit-session [data-uit-key="strip"] .uit-k-tab, .uit-session .uit-insp-jump { flex: none; padding-inline: 9px; gap: 6px; }
 .uit-session [data-uit-key="strip"] [data-uit-key="tabs"] { overflow-x: auto; flex-wrap: nowrap; }
-.uit-session [data-uit-key="strip"] .uit-k-tab .uit-icon { display: none; }
+.uit-session [data-uit-key="strip"] .uit-k-tab > .uit-icon { display: none; }
 .uit-session .uit-insp-jump { border: none; background: none; font: inherit; font-weight: 550; color: var(--uit-c-muted); min-height: var(--uit-tap); cursor: pointer; }
 .uit-session [data-uit-key="strip"] .uit-k-tab[aria-selected="true"] { color: var(--uit-c-accent) !important; box-shadow: inset 0 -2px currentColor; }
 .uit-p-compact .uit-k-tab { font-size: 13px; font-weight: 550; }
@@ -514,7 +560,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-insp-peek .uit-insp-handle, .uit-insp-expanded .uit-insp-handle { border-bottom: 1px solid var(--uit-c-line); }
 .uit-insp-title { flex: 1; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 4px 6px 0; border: none; background: transparent; color: var(--uit-c-muted); font: inherit; cursor: pointer; text-align: left; }
 .uit-insp-handle .uit-btn { background: transparent; color: var(--uit-c-muted); border: none; padding: 0; }
-.uit-insp-expanded .uit-insp-handle { padding: 8px calc(var(--uit-tap) + 8px) 0 12px; }
+.uit-insp-expanded .uit-insp-handle { padding: 8px 12px 0; }
 .uit-insp-expanded .uit-insp-handle::before { top: 9px; }
 .uit-insp-expanded .uit-insp-body { padding-top: 16px; }
 .uit-insp-expanded :is(.uit-insp-body, .uit-insp-progress) > .uit-insp-row { min-height: 56px; }
@@ -531,7 +577,7 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-insp-core [data-slot="inspector"] [data-ui-trusted="1"][data-uit-key="sections"] { height: auto !important; max-height: none; overflow: visible; }
 .uit-insp-row .uit-icon[data-icon="todo"] { color: var(--uit-c-green); }
 .uit-insp-row .uit-icon[data-icon="crew"] { color: var(--uit-c-muted); }
-.uit-insp-row .uit-icon:last-child { width: 14px; color: var(--uit-c-muted); }
+.uit-insp-row > .uit-icon:last-child { width: 14px; color: var(--uit-c-muted); }
 .uit-insp-row .uit-cut, .uit-q-group small { display: block; }
 .uit-insp-row strong { font-size: .9375rem; font-weight: 500; letter-spacing: -.12px; }
 .uit-insp-inline .uit-insp-row strong { margin-bottom: 4px; }
@@ -652,6 +698,10 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-inspect-bar, .uit-inspect-compose, .uit-inspect-review { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: fit-content; max-width: 100%; padding: 8px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .uit-inspect-bar { width: 100%; border-radius: 0; justify-content: center; gap: 8px; }
 .uit-inspect-bar select, .uit-inspect-input { color: var(--text); background: var(--bg-app); font: inherit; font-size: 16px; min-height: 36px; border-radius: var(--radius-sm); border: 1px solid var(--border); padding: 4px; max-width: min(48vw, 320px); }
+.uit-inspect-bar label { min-width: 0; }
+.uit-inspect-bar select { appearance: none; max-width: min(100%, 34rem); padding-inline: 10px 28px; text-overflow: ellipsis;
+  background: linear-gradient(45deg, transparent 50%, currentColor 50%) right 14px center / 5px 5px no-repeat,
+    linear-gradient(135deg, currentColor 50%, transparent 50%) right 9px center / 5px 5px no-repeat var(--bg-field); }
 .uit-inspect-compose { position: absolute; width: min(400px, 100%); }
 .uit-inspect-input, .uit-inspect-compose strong { width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .uit-inspect-review { position: absolute; display: block; width: min(540px, 100%); max-height: 65%; overflow: auto; overflow-wrap: anywhere; }
@@ -668,7 +718,11 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
 .uit-insp-body { overflow-wrap: anywhere; }
 .uit-insp-row:has(.uit-grow small) { min-height: 56px; }
 .uit-insp-row > small { flex: none; max-width: 60%; }
-.uit-insp-core[data-view="questions"] [data-ui-trusted="1"][data-uit-key="sections"] > [data-uit-key="header"]:not(:has([data-protected])) { display: none; }
+.uit-insp-core[data-view="questions"] [data-ui-trusted="1"][data-uit-key="sections"] > .uit-n:not([data-uit-key="section:questions"], :has([data-protected])) { display: none; }
+.uit-worker-status { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+.uit-worker-status[data-state="working"] { color: var(--ui-running, var(--uit-c-green)); }
+.uit-worker-status[data-state="waiting"] { color: var(--ui-waiting, var(--uit-c-warm)); }
+.uit-worker-status[data-state="error"] { color: var(--uit-c-red); }
 .uit-insp .uit-confirm { justify-content: flex-end; gap: 8px; }
 .uit-insp .uit-confirm span { flex-basis: 100%; }
 .uit-insp .uit-reply-box { border-color: var(--uit-c-strong); }

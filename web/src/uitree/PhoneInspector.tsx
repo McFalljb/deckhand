@@ -180,7 +180,7 @@ export function PhoneInspector(props: {
   const pct = s.total ? Math.round((100 * s.done) / s.total) : 0;
   const active = m.todos.find((t) => !t.done);
 
-  const row = (onClick: () => void, title: string, meta: string, icon?: string, task?: string) => (
+  const row = (onClick: () => void, title: string, meta: ComponentChildren, icon?: string, task?: string) => (
     <button type="button" class="uit-insp-row uit-tap" onClick={onClick}>
       {icon ? <UiIcon name={icon} /> : null}
       <span class="uit-grow"><strong class="uit-cut">{title}</strong>{task ? <small class="uit-cut">{task}</small> : null}</span>
@@ -192,7 +192,7 @@ export function PhoneInspector(props: {
   const crewCount = [s.working && `${s.working} working`, s.waiting && `${s.waiting} waiting`].filter(Boolean).join(" · ") || String(m.crew.length);
   const crewRows = () => m.crew.map((w) => {
     const draft = sideDrafts.get(SideDrafts.worker(m.sessionId, w.id)).trim();
-    return <div key={w.id}>{row(() => open("worker:" + w.id), w.name, workerLabel[w.state], "crew", [draft && "Draft", w.task].filter(Boolean).join(" · "))}</div>;
+    return <div key={w.id}>{row(() => open("worker:" + w.id), w.name, <WorkerStatus state={w.state} />, "crew", [draft && "Draft", w.task].filter(Boolean).join(" · "))}</div>;
   });
   let body: ComponentChildren = null;
   if (props.offline) {
@@ -205,7 +205,7 @@ export function PhoneInspector(props: {
       <>
         <div class="uit-insp-worker">
           <b>{worker.task}</b>
-          <small>{worker.model} · {workerLabel[worker.state]}</small>
+          <small>{worker.model} · <WorkerStatus state={worker.state} /></small>
         </div>
         {(worker.sent ?? []).map((t, i) => <div key={i} class="uit-insp-sent"><small>To {worker.name}</small>{t}</div>)}
         <Draft k={k} label={`Reply to ${worker.name}`} placeholder={`Message ${worker.name}…`} send={`Send to ${worker.name}`} disabled={!canSend || worker.state === "stopped" || waits} onSend={async (t) => {
@@ -343,7 +343,7 @@ export function PhoneInspector(props: {
           >
             <UiIcon name="sidebar_right" />
             <b class="uit-cut">{isOpen ? title : "Inspector"}</b>
-            {s.fresh ? <i class="uit-insp-dot" aria-label="New update" /> : null}
+            {s.fresh && view === "overview" ? <i class="uit-insp-dot" aria-label="New update" /> : null}
             <span class="uit-grow" />
             {!isOpen && !props.offline ? (
               <span class="uit-insp-summary">
@@ -384,6 +384,11 @@ export function PhoneInspector(props: {
       ) : null}
     </>
   );
+}
+
+function WorkerStatus({ state }: Pick<InspectorWorker, "state">) {
+  const mark = { waiting: "mark_waiting", working: "mark_working", paused: "pause", stopped: "mark_exited", idle: "mark_idle", error: "mark_error", unknown: "info" }[state];
+  return <span class="uit-worker-status" data-state={state}><UiIcon name={mark} />{workerLabel[state]}</span>;
 }
 
 const workerLabel: Record<InspectorWorker["state"], string> = {

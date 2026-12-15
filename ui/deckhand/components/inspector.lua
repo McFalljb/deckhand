@@ -272,7 +272,8 @@ local function job_details(p, compact)
 	local k, j = ui.kit, p.job
 	if not j then return k.feedback{key = "none", kind = "empty", label = "No jobs yet"} end
 	local args = {job = j.id}
-	local status = j.running and "Running" or ((j.last_status or ""):match("^stopped") and "Stopped") or ({needs_you = "Needs you", ok = "Passed"})[j.last_status]
+	local stopped = (j.last_status or ""):match("^stopped") or j.last_status == "failed" and j.last_headline == "stopped by the user"
+	local status = j.running and "Running" or (stopped and "Stopped") or ({needs_you = "Needs you", ok = "Passed"})[j.last_status]
 		or ((j.last_status or "") ~= "" and j.last_status) or (not j.paused and (j.enabled and "Ready" or "Disabled"))
 	return ui.column{key = "job_details", w = "100%", pad = {16, 0}, gap = 12,
 		ui.text{key = "host", p.host, tone = "secondary", wrap = true},

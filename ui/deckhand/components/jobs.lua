@@ -49,7 +49,9 @@ local function status(j)
 	if j.broken then return k.status{key = "status", label = "Invalid note", state = "error"} end
 	if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then return k.status{key = "status", label = "Needs you", state = "waiting"} end
 	if j.queued then return k.status{key = "status", label = "Queued", state = "ready", icon = "clock"} end
-	if (j.last_status or ""):match("^stopped") then return k.status{key = "status", state = "stopped"} end
+	if (j.last_status or ""):match("^stopped") or j.last_status == "failed" and j.last_headline == "stopped by the user" then
+		return k.status{key = "status", state = "stopped"}
+	end
 	if j.paused and ((j.last_status or "") == "" or j.last_status == "ok") then return false end
 	if j.last_status == "ok" then return k.status{key = "status", label = "Passed", state = "success"} end
 	if (j.last_status or "") ~= "" then

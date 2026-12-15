@@ -173,6 +173,15 @@ waitstate 5000 jobs.10.running true
 jobs_clock 60
 ui_command {"type":"job_set_enabled","job":"ovl1","on":false}
 waitstate 20000 jobs.10.last_status ok
+# Interrupt a different fake run. A stop must not edit the job or pause it.
+ui_command {"type":"job_run_now","job":"ovl1"}
+waitstate 5000 jobs.10.running true
+ui_command {"type":"job_stop","job":"ovl1"}
+waitstate 10000 jobs.10.running false
+assert_state jobs.10.last_headline stopped by the user
+assert_state jobs.10.paused false
+assert_state jobs.10.enabled false
+assert_file $notesdir/jobs/overlap.md schedule: "* * * * *"
 # a daily limit reached mid-run: the run finishes, the next tick is skipped
 ui_command {"type":"job_set_enabled","job":"spend1","on":true}
 jobs_clock 0

@@ -526,6 +526,14 @@ w11_jobs :: proc(t: ^testing.T) {
 	w11_tap(t, &h, D, "job:weekly", "name")
 	w11_tap(t, &h, D, "job:weekly", "delete")
 	w11_sent(t, &h, "job_delete", `"job":"weekly"`)
+	// Core records a user stop as a failed run with a specific headline.
+	stopped, _ := strings.replace(W11_JOBS, `"running":true`, `"running":false`, 1, context.temp_allocator)
+	stopped, _ = strings.replace(stopped, `"last_status":"ok","last_headline":"built"`, `"last_status":"failed","last_headline":"stopped by the user"`, 1, context.temp_allocator)
+	h.view_rev += 1
+	assert(host_set_view(&h, "jobs", stopped))
+	host_update(&h)
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[w11_in(tr, "job:nightly", "status")].sem.label), "Stopped")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[w11_in(tr, "job:nightly", "schedule")].text), "daily 09:00")
 	nk := w11_effects_known(t, &h, cmds)
 	testing.expectf(t, nk >= 10, "every command sent is the core's (%d): %v", nk, h.effects[:])
 	// compact: the same, never wider than a phone

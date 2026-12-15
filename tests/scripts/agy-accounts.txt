@@ -26,6 +26,9 @@ assert_node badge:agy:default Default
 assert_node account:agy:gemini/head/title/name Gemini
 assert_node account:agy:work/head/title/name Work
 assert_node account:agy:lab/head/title/name Lab
+# The trailing menu must fit the scroll viewport even on a narrow Mac.
+resize 900 600
+wait 200
 clicknode more:agy:default
 eventually
 assert_node rename:agy:default Rename
@@ -33,6 +36,8 @@ assert_no_node remove:agy:default
 key escape
 eventually
 assert_no_node rename:agy:default
+resize 1400 860
+wait 200
 assert_state antigravity_accounts.# 4
 # The folder form refuses HOME without changing the list.
 clicknode manual:agy

@@ -819,7 +819,7 @@ local function cards(p, st, sid)
 			kids[#kids + 1] = ui.text{key = "mcp", "MCP servers", weight = "semibold"}
 			kids[#kids + 1] = integrations(p, "codex", true)
 		end
-		out[#out + 1] = N(k.card, {key = "card:" .. c, gap = 0, pad = {0, 12}, role = "group",
+		out[#out + 1] = N(k.card, {key = "card:" .. c, w = "100%", gap = 0, pad = {0, 12}, role = "group",
 			label = c ~= "" and c or PAGE[sid].name}, c ~= "" and not c:match(" accounts$") and sid ~= "keyboard" and ui.text{key = "title", c, pad = {12, 0, 0, 0}, weight = "semibold", wrap = true}, table.unpack(kids))
 	end
 	return out

@@ -576,6 +576,27 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		strings.write_byte(&b, ']')
 		uv_b(&b, `,"folded":`, s.sidebar.folded[.Usage])
+		// Already counted in account totals. The breakdown is for the open
+		// dashboard only; private role labels never go to a linked client.
+		sub := s.usage_subagents
+		if s.focus_widget == "usage" && (sub.subagent_month.turns > 0 || len(sub.roles) > 0) {
+			strings.write_string(&b, `,"breakdown":{"parent":{`)
+			uv_periods(&b, sub.parent_today, sub.parent_week, sub.parent_month, first = true)
+			strings.write_string(&b, `},"subagents":{`)
+			uv_periods(&b, sub.subagent_today, sub.subagent_week, sub.subagent_month, first = true)
+			strings.write_string(&b, `},"roles":[`)
+			for &role, i in sub.roles {
+				if i > 0 do strings.write_byte(&b, ',')
+				uv_s(&b, `{"name":`, paths ? role.role : fmt.tprintf("Role %d", i+1))
+				uv_u(&b, `,"today_runs":`, u64(max(0, role.today_runs)))
+				uv_u(&b, `,"week_runs":`, u64(max(0, role.week_runs)))
+				uv_u(&b, `,"month_runs":`, u64(max(0, role.runs)))
+				uv_u(&b, `,"avg_ms":`, u64(max(0, role.avg_duration_ms)))
+				uv_periods(&b, role.today, role.week, role.month)
+				strings.write_byte(&b, '}')
+			}
+			strings.write_string(&b, `]}`)
+		}
 		strings.write_string(&b, `,"totals":{`)
 		uv_periods(&b, totals[0], totals[1], totals[2], first = true)
 		strings.write_string(&b, "}}")

@@ -79,6 +79,8 @@ clicknode results/quick:crew
 eventually
 assert_node header/breadcrumb Settings / Crew & Subagents
 assert_drawn Subagents
+scrollnode body/content -120
+eventually
 assert_drawn perf-auditor-clone
 shot subagents-v2/settings-subagents
 key escape
@@ -106,10 +108,12 @@ eventually
 assert_focused deckhand.palette/query
 type Atlas: Instructions & Skills
 eventually
-assert_palette 0 action:atlas_tab_skills_rules
+assert_node results/action:atlas_tab_skills_rules/title Atlas: Instructions & Skills
 key enter
 eventually
-assert_drawn Subagents
+assert_node header/breadcrumb Settings / Crew & Subagents
+scrollnode body/content -120
+eventually
 assert_drawn perf-auditor-clone
 key escape
 wait 200

@@ -76,6 +76,7 @@ local function profile(p, st, x, i, first)
 	local open = st.selected == key or (not st.selected and first)
 	local head = ui.row{key = "head", gap = 6, wrap = true, align = "center",
 		chip("select:" .. i, x.name, open, ui.intent("select", {key = key})),
+		p.local_user and not x.builtin and x.id ~= x.name and ui.text{key = "slug", x.id, tone = "muted", clip = true} or false,
 		ui.badge{key = "scope", p.local_user and scope(x) or x.scope, tone = "secondary"},
 		ui.badge{key = "state", x.archived and "Archived" or x.builtin and (p.local_user and x.customized and "Customized" or "Built-in") or "Active", tone = "muted"},
 		p.local_user and shadow(x) or false}

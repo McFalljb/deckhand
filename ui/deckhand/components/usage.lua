@@ -88,6 +88,23 @@ local function view(p, st, compact)
 				ui.text{key = "label", range[2], fg = active and "hi" or "muted", weight = "semibold"},
 				ui.text{key = "total", amount(p.totals[key]), wrap = true}}}
 	end
+	local split, period = p.breakdown, st.period
+	if split then
+		local parts = {
+			ui.text{key = "heading", "Parent vs Subagents", weight = "semibold"},
+			ui.text{key = "parent", "Parent · " .. amount(split.parent[period]), wrap = true},
+			ui.text{key = "subagents", "Subagents · " .. amount(split.subagents[period]), wrap = true, fg = "hi"}}
+		for i, role in ipairs(split.roles) do
+			local runs = role[period .. "_runs"]
+			if runs > 0 then
+				local duration = role.avg_ms > 0 and string.format(" · avg %.1fs", role.avg_ms / 1000) or ""
+				parts[#parts + 1] = ui.column{key = "role:" .. i, gap = 2,
+					ui.text{key = "name", role.name .. " · " .. runs .. (runs == 1 and " run" or " runs") .. duration, wrap = true},
+					ui.text{key = "amount", amount(role[period]), tone = "muted", wrap = true}}
+			end
+		end
+		rows[1] = ui.column{key = "breakdown", gap = 6, pad = 10, bg = "rail", radius = "radius.md", table.unpack(parts)}
+	end
 	for i, u in ipairs(p.items) do rows[#rows + 1] = account(i, u, compact, st.period) end
 	return ui.column{key = "usage", gap = 10, w = compact and "grow" or 498, role = "region",
 		ui.row{key = "header", gap = 6,
@@ -107,7 +124,7 @@ return ui.component{
 	state = {schema = 1, defaults = {period = "today"}},
 	select = function(v)
 		local u = v.usage or {}
-		return {items = u.items or {}, totals = u.totals or {}, focused = (v.status or {}).focus_widget == "usage"}
+		return {items = u.items or {}, totals = u.totals or {}, breakdown = u.breakdown, focused = (v.status or {}).focus_widget == "usage"}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

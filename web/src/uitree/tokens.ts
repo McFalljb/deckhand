@@ -103,6 +103,12 @@ export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"
     if (l.align) out.alignItems = ALIGN[l.align] ?? "stretch";
     if (l.justify) out.justifyContent = JUSTIFY[l.justify] ?? "flex-start";
   }
+  if (n.kind === "button" || n.kind === "tab") {
+    if (l.justify) out.justifyContent = JUSTIFY[l.justify];
+    if (parentDir === "column" && l.w.kind === "fit") out.width = "fit-content";
+  }
+  // A meter's fill is a percentage spacer, not the default flexible gap.
+  if (n.kind === "spacer" && (parentDir === "row" ? l.w : l.h).kind === "percent") out.flex = "none";
   const s = n.style;
   if (s.bg) {
     // A shorthand background would erase the search glyph and hover overlay.

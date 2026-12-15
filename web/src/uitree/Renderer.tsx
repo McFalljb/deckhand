@@ -375,7 +375,16 @@ function DialogLayer(props: { modal: boolean; trusted: boolean; children: Compon
     const previous = layer.ownerDocument.activeElement as HTMLElement | null;
     block();
     const dialog = layer.querySelector<HTMLElement>(".uit-k-dialog")!;
-    (navItems(dialog)[0] ?? dialog).focus({ preventScroll: true });
+    const first = navItems(dialog)[0] ?? dialog;
+    // A restored dialog can open before any input. Chrome treats scripted focus
+    // as keyboard focus then. Keep focus, defer its ring until keyboard use.
+    const clear = () => first.removeAttribute("data-uit-initial");
+    if (!previous || previous === layer.ownerDocument.body) {
+      first.setAttribute("data-uit-initial", "");
+      first.addEventListener("blur", clear, { once: true });
+      first.addEventListener("keydown", clear, { once: true });
+    }
+    first.focus({ preventScroll: true });
     return () => {
       for (const el of blocked.current) el.inert = false;
       blocked.current = [];
@@ -530,7 +539,9 @@ function SplitView(props: { node: UiNode; tree: UiTree; attrs: Record<string, an
   // Constrain the displayed panes, not the saved ratio. Restoring a wider
   // window restores the user's split without clipping the trailing pane.
   const share = `${ratio * 100}%`;
-  const basis = rest.length && (min[0] || min[1]) ? `clamp(${min[0]}px, ${share}, 100% - ${min[1] + 1}px)` : share;
+  const rail = row && node.key === "rail:left" && props.tree.providers[node.provider]?.trust === "bundled";
+  const floor = rail ? `max(${min[0]}px, 13.5rem)` : `${min[0]}px`;
+  const basis = rest.length && (min[0] || min[1]) ? `clamp(${floor}, ${share}, 100% - ${min[1] + 1}px)` : share;
   return (
     <div {...props.attrs} ref={box} class={props.attrs.class + (row ? " uit-split-row" : " uit-split-col")}>
       <div class="uit-pane" style={{ flexBasis: basis }}>{first}</div>
@@ -619,7 +630,7 @@ let measureContext: CanvasRenderingContext2D | null | undefined;
 function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<string, any>; children: ComponentChildren }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState<string | null>(node.text);
-  const middle = hasFlag(node, "elide_middle");
+  const middle = node.kind !== "text" || hasFlag(node, "elide_middle");
   useLayoutEffect(() => {
     const el = ref.current!;
     // Cache an unavailable canvas too: use CSS end ellipsis and keep the live text.
@@ -636,11 +647,16 @@ function ElidedText({ node, attrs, children }: { node: UiNode; attrs: Record<str
     const measure = () => {
       const style = getComputedStyle(el);
       const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-      const key = `${style.font}:${width}`;
+      // Chrome returns an empty font shorthand with tabular numerals.
+      const font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const key = `${font}:${width}`;
       if (previous === key) return;
       previous = key;
-      ctx.font = style.font;
-      setShown(elideText(node.text, width, middle, (s) => ctx.measureText(s).width));
+      ctx.font = font;
+      // Intrinsic tab titles must retain their unabridged preferred width. Otherwise
+      // each ResizeObserver pass measures the previous, shorter abbreviation.
+      if (node.kind === "tab") el.style.width = `${Math.ceil(ctx.measureText(node.text).width)}px`;
+      setShown(elideText(node.text, width + 0.5, middle, (s) => ctx.measureText(s).width));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -684,13 +700,16 @@ function TooltipView(props: { node: UiNode; attrs: Record<string, any>; elided?:
     };
     const hover = () => { clearTimeout(timer); timer = setTimeout(show, 500); }; // Native TIP_DELAY; keyboard focus is immediate.
     host.addEventListener("pointerenter", hover);
-    host.addEventListener("focusin", show);
+    const focus = () => {
+      if (host.getAttribute("data-uit-initial") == null && (typeof host.matches !== "function" || host.matches(":focus-visible"))) show();
+    };
+    host.addEventListener("focusin", focus);
     for (const t of ["pointerleave", "focusout"]) host.addEventListener(t, hide);
     return () => {
       if (focusable) host.removeAttribute("tabindex");
       release();
       host.removeEventListener("pointerenter", hover);
-      host.removeEventListener("focusin", show);
+      host.removeEventListener("focusin", focus);
       for (const t of ["pointerleave", "focusout"]) host.removeEventListener(t, hide);
     };
   }, []);
@@ -857,6 +876,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     n.style.motion ? `uit-m-${Math.min(n.style.motion, 3)}` : "",
     hasFlag(n, "clip") && !guard ? "uit-clip" : "",
     hasFlag(n, "wrap") ? "uit-wrap" : "",
+    n.layout.justify === 2 ? "uit-center" : "",
     selected ? "uit-sel" : "",
     disabled ? "uit-dis" : "",
     n.layout.h.kind === "fixed" ? "uit-fixed-h" : "",
@@ -925,6 +945,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     return child?.kind === "icon" || child?.key === "tile";
   }) ? stockIcon(n.key) : "");
   const label = n.kind === "button" ? n.text : n.text || n.sem.label;
+  const middleLabel = trusted && hasFlag(n, "clip") && (n.key.startsWith("file:") || n.key.startsWith("tab:"));
+  const caption = () => middleLabel ? <ElidedText node={n} attrs={{ class: "uit-label" }}>{null}</ElidedText> : <span class="uit-label">{label}</span>;
+  const folder = trusted && n.kind === "tree_item" && n.key.startsWith("dir:");
   const nav = n.focus.nav || KIND_NAV[n.kind] || 0;
 
   switch (n.kind) {
@@ -1009,15 +1032,18 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
         </div>
       );
     case "button":
-    case "menu_item":
-      return (
+    case "menu_item": {
+      const helper = disabled && n.kind === "button" && label && n.sem.desc.startsWith(`${label} `);
+      const button = (
         <button {...attrs} type="button" disabled={disabled} aria-pressed={selected && n.kind === "button" ? "true" : undefined} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
           {icon ? <UiIcon name={icon} /> : null}
-          <span class="uit-label">{label}</span>
-          {desc}
+          {caption()}
+          {!helper && desc}
           {kids()}
         </button>
       );
+      return helper ? <div class="uit-help-control">{button}{desc}</div> : button;
+    }
     case "toggle":
       return (
         <button {...attrs} type="button" aria-checked={selected ? "true" : "false"} disabled={disabled} onClick={dispatch("toggle", { on: !selected })}>
@@ -1032,7 +1058,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       return <FieldView node={n} attrs={attrs} />;
     case "tree_item":
       return (
-        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: MouseEvent) => (e.stopPropagation(), dispatch(pickSelect(n, e))(e))} onKeyDown={(e: KeyboardEvent) => {
+        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : folder ? "false" : undefined} tabIndex={-1} onClick={(e: MouseEvent) => (e.stopPropagation(), dispatch(pickSelect(n, e))(e))} onKeyDown={(e: KeyboardEvent) => {
           if (e.target !== e.currentTarget || disabled || e.isComposing) return;
           if (trusted && env.tree.profile === "desktop" && explorerKey(e, n)) return;
           if (e.key === "Enter" || e.key === " ") {
@@ -1041,6 +1067,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
           }
         }}>
           <span class="uit-tree-label" draggable={draggable || undefined} style={trusted && !desc && n.key.startsWith("path:") ? { contentVisibility: "auto" } : undefined}>
+            {folder && <UiIcon name={n.children.length ? "chevron_down" : "chevron_right"} />}
             {icon ? <UiIcon name={icon} /> : null}
             <span class="uit-label">{label}</span>
             {desc}
@@ -1052,8 +1079,9 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       return (
         <button {...attrs} type="button" role="tab" draggable={draggable || undefined} aria-selected={selected ? "true" : "false"} disabled={disabled} onClick={dispatch(pickSelect(n))}>
           {icon ? <UiIcon name={icon} /> : null}
-          <span class="uit-label">{label}</span>
+          {caption()}
           {desc}
+          {kids()}
         </button>
       );
     case "table":

@@ -1905,3 +1905,53 @@ test("kit dimensions follow the base font, and duration tokens are bounded", () 
   assert.equal(vars["--ui-motion-base"], undefined);
   assert.equal(vars["--ui-motion-sheet"], undefined);
 });
+
+test("kit controls honor centering, intrinsic width and percentage spacers", () => {
+  for (const kind of ["button", "tab"] as const) {
+    const n = emptyFields(kind);
+    n.layout.justify = 2;
+    assert.equal(nodeStyle(n, "row").justifyContent, "center");
+    assert.equal(nodeStyle(n, "column").width, "fit-content");
+    n.layout.w = { ...n.layout.w, kind: "grow" };
+    assert.equal(nodeStyle(n, "column").alignSelf, "stretch");
+  }
+  for (const v of [0, 1, 42, 99, 100]) {
+    const fill = emptyFields("spacer");
+    fill.layout.w = { kind: "percent", v, min: 0, max: 0 };
+    assert.equal(nodeStyle(fill, "row").width, `${v}%`);
+    assert.equal(nodeStyle(fill, "row").flex, "none");
+  }
+});
+
+for (const check of ["toggle", "tab", "folder", "helper"]) test(`bundled renderer: ${check} carries its own state`, async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = everyKind();
+    m.nodes = [
+      { id: "0x1", k: "column", c: ["0x2", "0x3", "0x4", "0x5", "0x6"] },
+      { id: "0x2", p: "0x1", k: "toggle", fl: ["disabled"] },
+      { id: "0x3", p: "0x1", k: "toggle", fl: ["disabled", "selected"] },
+      { id: "0x4", p: "0x1", k: "tab", key: "tab:1", t: "Reviewer", c: ["0x7", "0x8"] },
+      { id: "0x5", p: "0x1", k: "tree_item", key: "dir:src", i: "folder", t: "src" },
+      { id: "0x6", p: "0x1", k: "button", key: "edit", t: "Edit", fl: ["disabled"], sem: { desc: "Edit at your Mac · Studio" } },
+      { id: "0x7", p: "0x4", k: "badge", key: "primary", t: "Primary" },
+      { id: "0x8", p: "0x4", k: "icon", key: "state", i: "mark_waiting" },
+    ];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+    await flush();
+    if (check === "toggle") {
+      assert.deepEqual(root.all("uit-k-toggle").map((e) => e.getAttribute("aria-checked")), ["false", "true"]);
+      assert.match(uitCss, /:disabled .uit-toggle-track\s*\{[^}]*background: var\(--uit-c-muted\)/);
+    } else if (check === "tab") {
+      assert.equal(root.one("uit-k-tab")!.one("uit-k-badge")?.textContent, "Primary");
+      assert.equal(root.one("uit-k-tab")!.one("uit-k-icon")?.getAttribute("data-icon"), "mark_waiting");
+    } else if (check === "folder") {
+      assert.equal(root.one("uit-k-tree_item")!.getAttribute("aria-expanded"), "false");
+      assert.ok(root.one("uit-tree-label")!.find((e) => e.getAttribute("data-icon") === "chevron_right"));
+    } else {
+      assert.equal(root.one("uit-k-button")!.textContent, "Edit");
+      assert.match(root.textContent, /Edit at your Mac · Studio/);
+    }
+  });
+});

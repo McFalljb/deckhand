@@ -36,6 +36,7 @@ app_is_hidden :: proc() -> bool {return false}
 window_capture :: proc(path: string) {}
 platform_window_init :: proc() {}
 platform_ime_cancel :: proc() {}
+platform_reduce_motion :: proc() -> bool {return false}
 platform_system_light :: proc() -> bool {return false}
 platform_watch_appearance :: proc() {}
 platform_set_appearance :: proc(mode: core.Appearance) {}

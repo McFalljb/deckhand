@@ -113,6 +113,51 @@ names the component's own intent (`ui.slot`, `ui.use`, `ui.component`, `ui.inten
 clipping, lifetime); kinds: `terminal`, `editor`, `browser`, `image`, `diff`, `app`, `markdown`. One interactive surface per view: another is a
 read-only `mirror`. Lua never sees terminal text or document content.
 
+### Shared kit
+
+`ui.kit` is a read-only table in every component VM (bundled, user and mod), shipped as
+`ui/deckhand/kit.lua`. It is loaded once per generation and checked against `ui/api.lua`’s
+`kit` exports. Edit the bundled file to reload it with the package. A failed candidate keeps
+the last good generation. A mod supplies its own components, never a replacement kit. No
+`require`, browser Lua, new event authority or extra wire kinds. Revision 1 now requires themes to update the semantic palette and motion tokens
+(see Themes below). See the [design standard](programmable-ide/DESIGN-STANDARD.md).
+
+Pass fresh props tables, as for `ui.*`; each helper returns an ordinary node. Give controls a
+nonempty `label` and stable `key`. Supply real actions; there are no implicit commands.
+Examples below use `local k = ui.kit` and intents supplied by the calling component.
+
+- `ui.kit.button`: `intent` is `primary`, `secondary` (default), `quiet` or `danger`.
+  `dense` selects a 28-point desktop minimum instead of 30. `loading` disables the action;
+  supply the in-progress label. `k.button{key="save", label="Save", intent="primary", on_press=ui.intent("save")}`.
+- `ui.kit.icon_button`: same, quiet by default, requires `icon`; keeps the name as a tooltip and
+  accessible label. `k.icon_button{key="more", label="More actions for Nightly", icon="more", on_press=ui.intent("menu")}`.
+- `ui.kit.list_row`: a selectable button with optional `icon`, `secondary`, trailing `meta` and a
+  `status` node. `k.list_row{key="report", label="Report", secondary="Daily", meta="5m", selected=true, on_press=ui.intent("open")}`.
+- `ui.kit.status`: glyph + text. `k.status{key="state", state="working"}`. States: `working`,
+  `waiting`, `question`, `approval`, `error`, `blocked`, `ready`, `idle`, `stopped`, `offline`,
+  `success`, `unknown` (fallback). Optional `label` and `icon` override the defaults. This is
+  a status, never an approval control.
+- `ui.kit.title`: `k.title{key="title", label="Reports"}`. Use once, not below a dialog title.
+- `ui.kit.section`: `k.section{key="recent", label="Recent work", count=3, action=more}`
+  (`action` is an optional trailing node).
+- `ui.kit.key_value`: `k.key_value{key="owner", label="Owner", value="Studio", stacked=true}`.
+  Use `label_w` to align a group (default 96), or `stacked` on narrow panels.
+- `ui.kit.field`: wraps a normal field, retaining its key and events. The label, `help` and
+  `error` stay beside it. `k.field{key="name", label="Name", value=st.name, help="Required", error=st.error, on_change=ui.intent("edit")}`.
+- `ui.kit.feedback`: `k.feedback{key="state", kind="mac", label="Choose a folder", host=p.host}`
+  appends “at your Mac · <host>”. Other `kind` values: `empty`, `no_matches`, `loading`,
+  `error`, `unavailable`. Supply a specific message in `label`, optional `detail` and a real
+  `action` node when available. Keep the previous list while refreshing.
+- `ui.kit.card`: `k.card{key="facts", w="grow", owner, schedule}`. Neutral raised column.
+- `ui.kit.toolbar`: `k.toolbar{key="actions", label="Report actions", justify="end", cancel, save}`.
+  Wraps unless `wrap=false`. Put the primary last.
+- `ui.kit.menu_item`: `k.menu_item{key="remove", label="Remove…", intent="danger", on_press=ui.intent("remove")}`.
+- `ui.kit.menu`: `k.menu{key="row_menu", label="Report actions", on_toggle=ui.intent("dismiss"), remove}`.
+  Use a named button and/or `on_context` to open it; existing provider layering rules apply.
+- `ui.kit.dialog`: `k.dialog{key="edit", label="Edit report", on_toggle=ui.intent("cancel"), name, footer=actions}`.
+  Defaults to modal where permitted. Put scrolling content before the optional `footer` node;
+  use the same order on compact sheets. Dismissal is the normal `ui.dialog` contract.
+
 ### Props
 
 A `ui.dialog` with `on_toggle` has a **Close** (×) button. Clicking it or clicking outside
@@ -153,7 +198,7 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `hide_label`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
@@ -164,6 +209,8 @@ The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `act
 - `nav` (`ui.focus_group`): `vertical`, `horizontal`, `grid`.
 - `live`: `polite`, `assertive`.
 - `role`: `button`, `link`, `heading`, `list`, `listitem`, `tab`, `tablist`, `tree`, `treeitem`, `dialog`, `status`, `region`, `navigation`, `main`, `complementary`, `toolbar`, `menu`, `menuitem`, `textbox`, `checkbox`, `img`, `separator`, `alert`, `log`, `group`.
+- `hide_label = true` on `ui.button` suppresses the visible text but keeps `label` in the
+  semantics. Supply a tooltip for an icon-only control, or use `ui.kit.icon_button`.
 - `icon`, `ui.icon{name = ...}`: a free-form icon name the client draws; there is no closed icon
   list in revision 1 (an unknown name draws nothing).
 - Kind-specific: `text` (or `[1]`), `label`, `desc`, `axis` (`ui.scroll`), `dir` and `ratio_key`
@@ -525,8 +572,18 @@ provider; the Conflict Chooser; Problems (failed files and warnings); **Open sou
 
 A theme gives every token name below (the bundled themes all do; components may use any of them)
 in a `dark` and a `light` appearance, and passes the contrast check (`theme_check`) in the
-appearance in use, else the default look is used with a diagnostic. Tokens:
-`accent`, `atlas_accent`, `atlas_bg`, `atlas_line`, `atlas_sel`, `bg`, `bg_app`, `bg_elevated`, `bg_field`, `bg_panel`, `bg_sidebar`, `border`, `dock_accent`, `dock_bg`, `dock_line`, `dock_sel`, `done`, `editor.current_line`, `editor.diff_added`, `editor.diff_modified`, `editor.diff_removed`, `editor.find_match`, `editor.line_number`, `editor.syntax.attribute`, `editor.syntax.comment`, `editor.syntax.constant`, `editor.syntax.escape`, `editor.syntax.function`, `editor.syntax.heading`, `editor.syntax.keyword`, `editor.syntax.link`, `editor.syntax.number`, `editor.syntax.operator`, `editor.syntax.plain`, `editor.syntax.property`, `editor.syntax.punctuation`, `editor.syntax.string`, `editor.syntax.tag`, `editor.syntax.type`, `error`, `fg`, `font_family`, `green`, `hi`, `hover`, `line`, `muted`, `pane_dim`, `pop`, `purple`, `radius.lg`, `radius.md`, `radius.sm`, `rail`, `running`, `scrim`, `sel`, `selected`, `selection`, `shadow`, `term.ansi.1`, `term.ansi.10`, `term.ansi.11`, `term.ansi.12`, `term.ansi.13`, `term.ansi.14`, `term.ansi.15`, `term.ansi.16`, `term.ansi.2`, `term.ansi.3`, `term.ansi.4`, `term.ansi.5`, `term.ansi.6`, `term.ansi.7`, `term.ansi.8`, `term.ansi.9`, `term.bg`, `term.cursor`, `term.fg`, `term_selection`, `text`, `text_muted`, `text_on_accent`, `text_secondary`, `waiting`, `warm`.
+appearance in use, else the default look is used with a diagnostic. Wave 4 adds `bg_overlay`,
+`text_disabled`, `line_strong`, `focus`, `pressed`, `question`, `offline`, `radius.xl` and
+`motion.fast`, `motion.base`, `motion.sheet` (decimal milliseconds, 0–1000; defaults 120/160/200).
+The six surfaces require a contrast of at least 4.5:1 for readable text, accents and
+status colors, and 3:1 for `focus` and `line_strong`. Missing or invalid required tokens
+fall back to the default theme with a diagnostic.
+Radius values are now 4/6/10/14 for sm/md/lg/xl. `shadow` and `scrim` control floating elevation.
+`motion` selects the transition speed; pressed and focus feedback are immediate. Native UI
+text size and web base font size scale intrinsic control minimums and insets; use `min_h`
+instead of fixing text rows. Compact and coarse pointers have a minimum 44-point target.
+Tokens:
+`accent`, `atlas_accent`, `atlas_bg`, `atlas_line`, `atlas_sel`, `bg`, `bg_app`, `bg_elevated`, `bg_field`, `bg_overlay`, `bg_panel`, `bg_sidebar`, `border`, `dock_accent`, `dock_bg`, `dock_line`, `dock_sel`, `done`, `editor.current_line`, `editor.diff_added`, `editor.diff_modified`, `editor.diff_removed`, `editor.find_match`, `editor.line_number`, `editor.syntax.attribute`, `editor.syntax.comment`, `editor.syntax.constant`, `editor.syntax.escape`, `editor.syntax.function`, `editor.syntax.heading`, `editor.syntax.keyword`, `editor.syntax.link`, `editor.syntax.number`, `editor.syntax.operator`, `editor.syntax.plain`, `editor.syntax.property`, `editor.syntax.punctuation`, `editor.syntax.string`, `editor.syntax.tag`, `editor.syntax.type`, `error`, `fg`, `focus`, `font_family`, `green`, `hi`, `hover`, `line`, `line_strong`, `motion.base`, `motion.fast`, `motion.sheet`, `muted`, `offline`, `pane_dim`, `pop`, `pressed`, `purple`, `question`, `radius.lg`, `radius.md`, `radius.sm`, `radius.xl`, `rail`, `running`, `scrim`, `sel`, `selected`, `selection`, `shadow`, `term.ansi.1`, `term.ansi.10`, `term.ansi.11`, `term.ansi.12`, `term.ansi.13`, `term.ansi.14`, `term.ansi.15`, `term.ansi.16`, `term.ansi.2`, `term.ansi.3`, `term.ansi.4`, `term.ansi.5`, `term.ansi.6`, `term.ansi.7`, `term.ansi.8`, `term.ansi.9`, `term.bg`, `term.cursor`, `term.fg`, `term_selection`, `text`, `text_disabled`, `text_muted`, `text_on_accent`, `text_secondary`, `waiting`, `warm`.
 
 ## Examples
 

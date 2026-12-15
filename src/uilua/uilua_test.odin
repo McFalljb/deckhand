@@ -1308,3 +1308,47 @@ input_shortcut_bytes :: proc(t: ^testing.T) {
 		testing.expectf(t, len(uiir.SHORTCUT_NAMES) > 24+i && uiir.SHORTCUT_NAMES[24+i] == name, "%s at %d", name, 24+i)
 	}
 }
+
+// One watched kit in both VMs, never a mod override. A broken update preserves both trees.
+@(test)
+uilua_kit_reload :: proc(t: ^testing.T) {
+	mod :: `local k = ui.kit
+	assert(not pcall(function() k.button = nil end))
+	return ui.component{slot="workspace.inspector",render=function()
+		assert(not pcall(k.icon_button, {icon="more"}))
+		return k.card{key="kit-card",
+			k.icon_button{key="named", label="More actions", icon="more", on_press=ui.intent("more")},
+			k.list_row{key="item", label="Reports", secondary="Daily", selected=true, meta="5m", status=k.status{key="pill", state="working"}},
+			k.field{key="report", label="Report", value="draft", help="Required", error="Try again"},
+			k.feedback{key="message", kind="loading", label="Loading reports…"}}
+	end}`
+	p := with_files(t, {"modx/report.lua", mod})
+	defer package_destroy(&p)
+	h: Host
+	defer host_destroy(&h)
+	if !start(t, &h, &p) do return
+	for profile in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		host_activate(&h, profile)
+		tree := &h.profiles[profile].tree
+		n := tree.nodes[find_key(tree, "named")]
+		testing.expect_value(t, uiir.str_get(tree, n.sem.label), "More actions")
+		testing.expect_value(t, uiir.str_get(tree, n.text), "")
+		testing.expect(t, .Selected in tree.nodes[find_key(tree, "item")].flags)
+		testing.expect_value(t, uiir.str_get(tree, tree.nodes[find_key(tree, "report")].text), "draft")
+	}
+	for source in ([]string{"return {}", "return {"}) {
+		bad := with_files(t, {"deckhand/kit.lua", source}, {"modx/report.lua", mod})
+		defer package_destroy(&bad)
+		before := h.cur
+		testing.expect(t, !host_load(&h, &bad) && h.cur == before)
+		for &profile in h.profiles do testing.expect(t, find_key(&profile.tree, "named") != 0)
+	}
+	changed, _ := strings.replace_all(package_source(&p, "deckhand/kit.lua"), `"Working"`, `"Working now"`, context.temp_allocator)
+	good := with_files(t, {"deckhand/kit.lua", changed}, {"modx/report.lua", mod})
+	defer package_destroy(&good)
+	testing.expectf(t, host_load(&h, &good), "%v", h.diags[:])
+	for &profile in h.profiles {
+		tree := &profile.tree
+		testing.expect_value(t, uiir.str_get(tree, tree.nodes[find_key(tree, "pill")].text), "Working now")
+	}
+}

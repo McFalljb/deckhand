@@ -75,6 +75,7 @@ const ICONS: Record<string, string> = {
   mark_idle: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0", mark_exited: "M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0M9 12h6",
   harness_agy: "M2 18Q7 4 12 4t10 14M8 18h8", harness_copilot: "M3 7q9-6 18 0v7l-5 5H8l-5-5zM3 8l3 5h4l2-5 2 5h4l3-5M1 10v4M23 10v4",
   mark_working: "M12 4a8 8 0 1 0 8 8M16 5l1 1M19 8l.5 1M12 8v4l3 2",
+  mark_waiting: "M6 3h12v4l-5 5 5 5v4H6v-4l5-5-5-5z", mark_auth: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
   mark_permission: "M12 3l8 3v6q0 5-8 9-8-4-8-9V6zM9 12l2 2 4-4",
   alert: "M12 3l10 17H2zM12 9v4m0 3v.1", dot: "M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
 };
@@ -83,7 +84,7 @@ const ALIASES: Record<string, string> = {
   dry_dock: "anchor", crew: "users", sidebar: "sidebar_left", sidebar_left_on: "sidebar_left", sidebar_right_on: "sidebar_right",
   close: "x", chevron: "chevron_right", context: "layers", questions: "question", todos: "todo", split_right: "split",
   harness_pi: "pi", logo_pi: "pi", harness_claude: "claude", logo_claude: "claude", harness_codex: "terminal",
-  file_doc: "file", file_code: "code", file_agent: "sparkles", file_shell: "terminal", mark_done: "check", mark_question: "question",
+  file_doc: "file", file_code: "code", file_agent: "sparkles", file_shell: "terminal", mark_done: "check", mark_error: "alert", mark_question: "question",
 };
 // Older bundled trees name these actions by key but don't send an icon.
 const ACTION_ICONS: Record<string, string> = {
@@ -763,8 +764,8 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     "aria-live": LIVE[n.sem.live] ?? undefined,
     "aria-disabled": disabled ? "true" : undefined,
   };
-  if (n.focus.order >= 0 && (n.focus.on || INTERACTIVE.has(n.kind))) attrs["data-uit-item"] = "";
-  if (n.focus.on && !INTERACTIVE.has(n.kind)) attrs.tabIndex = 0;
+  if (!disabled && n.focus.order >= 0 && (n.focus.on || INTERACTIVE.has(n.kind))) attrs["data-uit-item"] = "";
+  if (n.focus.on && !disabled && !INTERACTIVE.has(n.kind)) attrs.tabIndex = 0;
   if (trusted && !disabled && n.kind === "button" && n.events[0] && n.events[3]) {
     attrs.onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== " " || e.isComposing || e.currentTarget !== (e.currentTarget as HTMLElement).ownerDocument.activeElement) return;
@@ -797,7 +798,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     const child = env.tree.nodes.get(id);
     return child?.kind === "icon" || child?.key === "tile";
   }) ? stockIcon(n.key) : "");
-  const label = n.text || n.sem.label;
+  const label = n.kind === "button" ? n.text : n.text || n.sem.label;
   const nav = n.focus.nav || KIND_NAV[n.kind] || 0;
 
   switch (n.kind) {
@@ -881,7 +882,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     case "button":
     case "menu_item":
       return (
-        <button {...attrs} type="button" disabled={disabled} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
+        <button {...attrs} type="button" disabled={disabled} aria-pressed={selected && n.kind === "button" ? "true" : undefined} onClick={dispatch(n.events[3] && !n.events[0] ? "select" : "press")}>
           {icon ? <UiIcon name={icon} /> : null}
           <span class="uit-label">{label}</span>
           {desc}

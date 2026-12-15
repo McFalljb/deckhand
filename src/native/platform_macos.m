@@ -403,6 +403,10 @@ int dh_mac_pick_folder(char* buf, int cap, int workspace) {
 
 // ---- appearance ----
 
+int dh_mac_reduce_motion(void) {
+    return [NSWorkspace sharedWorkspace].accessibilityDisplayShouldReduceMotion;
+}
+
 // NSApp's appearance is never set (only the window's), so its effective
 // appearance is the OS's.
 int dh_mac_system_light(void) {

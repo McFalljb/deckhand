@@ -216,6 +216,7 @@ foreign pdplatform {
 	dh_mac_test_beeps :: proc() -> c.int ---
 	dh_mac_test_panels :: proc() -> c.int ---
 	dh_mac_test_has_input_context :: proc() -> c.int ---
+	dh_mac_reduce_motion :: proc() -> c.int ---
 	dh_mac_system_light :: proc() -> c.int ---
 	dh_mac_watch_appearance :: proc(changed: proc "c" (light: c.int)) ---
 	dh_mac_set_appearance :: proc(mode: c.int) ---
@@ -382,6 +383,7 @@ platform_ime_cancel :: proc() {dh_mac_ime_cancel()}
 
 // The OS appearance now; changes arrive as System_Appearance commands
 // (KVO on the main thread, through the inbox).
+platform_reduce_motion :: proc() -> bool {return dh_mac_reduce_motion() != 0}
 platform_system_light :: proc() -> bool {return dh_mac_system_light() != 0}
 platform_watch_appearance :: proc() {
 	dh_mac_watch_appearance(proc "c" (light: c.int) {

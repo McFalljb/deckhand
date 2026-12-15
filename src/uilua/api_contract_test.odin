@@ -240,12 +240,13 @@ ui_api_doc_matches :: proc(t: ^testing.T) {
 	vm := api_vm(t)
 	defer lua.ui_vm_destroy(vm)
 	prefixed := make(map[string]string, 8, context.temp_allocator)
+	prefixed["kit"] = "ui.kit."
 	prefixed["node_kinds"], prefixed["ui_functions"], prefixed["deck_functions"] = "ui.", "ui.", "deck."
 	prefixed["deck_ui"], prefixed["deck_actions"], prefixed["deck_timer"] = "deck.ui.", "deck.actions.", "deck.timer."
 	fields := [?]string {
 		"node_kinds", "ui_functions", "deck_functions", "deck_ui", "deck_actions", "deck_timer", "surface_kinds", "native_kinds",
 		"events", "profiles", "tones", "weights", "aligns", "motions", "navs", "lives", "roles", "action_kinds", "view_kinds",
-		"trusts", "component_fields", "props", "slots", "selectors", "tokens",
+		"trusts", "component_fields", "props", "slots", "selectors", "tokens", "kit",
 	}
 	named := 0
 	for f in fields {

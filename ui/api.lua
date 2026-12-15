@@ -62,6 +62,7 @@
 ---@field live? UiLive
 ---@field focusable? boolean
 ---@field focus_order? integer
+---@field hide_label? boolean  -- button: accessible label without visible text
 ---@field hidden? boolean
 ---@field selected? boolean
 ---@field active? boolean        -- the same flag as selected (tabs)
@@ -144,7 +145,24 @@
 ---@field state? UiState
 ---@field intents? table<string, fun(st: table, args: table)>
 
+---@class UiKit
+---@field button fun(props: table): UiNode
+---@field card fun(props: table): UiNode
+---@field dialog fun(props: table): UiNode
+---@field feedback fun(props: table): UiNode
+---@field field fun(props: table): UiNode
+---@field icon_button fun(props: table): UiNode
+---@field key_value fun(props: table): UiNode
+---@field list_row fun(props: table): UiNode
+---@field menu fun(props: table): UiNode
+---@field menu_item fun(props: table): UiNode
+---@field section fun(props: table): UiNode
+---@field status fun(props: table): UiNode
+---@field title fun(props: table): UiNode
+---@field toolbar fun(props: table): UiNode
+
 ---@class UI
+---@field kit UiKit
 ---@field api integer
 ---@field tokens table<string, string>  -- the theme's token names (values stay in the host)
 ---@field row fun(props: UiProps|string): UiNode
@@ -298,6 +316,7 @@ return {
 	view_kinds = {"tab", "doc"},
 	trusts = {"bundled", "user", "mod"},
 	-- ui.* beside the node constructors (node_kinds minus "slot": ui.slot is its own)
+	kit = {"button", "card", "dialog", "feedback", "field", "icon_button", "key_value", "list_row", "menu", "menu_item", "section", "status", "title", "toolbar"},
 	ui_functions = {"slot", "use", "component", "intent"},
 	deck_functions = {"log", "act", "exec"},
 	deck_ui = {"extend", "replace", "layout", "theme", "command", "keybinding", "inspect", "restore", "choose"},
@@ -307,7 +326,7 @@ return {
 	-- the props the walker reads (sorted)
 	props = {
 		"active", "align", "axis", "bg", "border", "clip", "code", "desc", "dir", "disabled", "dismiss", "fallback",
-		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "icon", "items", "justify",
+		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "hide_label", "icon", "items", "justify",
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_double_click", "on_drag", "on_drop", "on_press", "on_select", "on_submit",
 		"on_toggle", "pad", "placeholder", "radius", "ratio_key", "ref", "render", "replace_parent", "role", "save_key", "selected", "shortcut", "src",
@@ -319,20 +338,22 @@ return {
 		"settings", "status", "usage", "tools", "mods", "notifications", "attention", "client",
 	},
 	tokens = {
-		"accent", "atlas_accent", "atlas_bg", "atlas_line", "atlas_sel",
-		"bg", "bg_app", "bg_elevated", "bg_field", "bg_panel",
-		"bg_sidebar", "border", "dock_accent", "dock_bg", "dock_line", "dock_sel",
-		"done", "editor.current_line", "editor.diff_added", "editor.diff_modified",
-		"editor.diff_removed", "editor.find_match", "editor.line_number", "editor.syntax.attribute", "editor.syntax.comment", "editor.syntax.constant",
-		"editor.syntax.escape", "editor.syntax.function", "editor.syntax.heading", "editor.syntax.keyword", "editor.syntax.link", "editor.syntax.number",
-		"editor.syntax.operator", "editor.syntax.plain", "editor.syntax.property", "editor.syntax.punctuation", "editor.syntax.string", "editor.syntax.tag",
-		"editor.syntax.type", "error", "fg", "font_family", "green", "hi",
-		"hover", "line", "muted", "pane_dim", "pop", "purple",
-		"radius.lg", "radius.md", "radius.sm", "rail", "running", "scrim",
+		"accent", "atlas_accent", "atlas_bg", "atlas_line", "atlas_sel", "bg",
+		"bg_app", "bg_elevated", "bg_field", "bg_overlay", "bg_panel", "bg_sidebar",
+		"border", "dock_accent", "dock_bg", "dock_line", "dock_sel", "done",
+		"editor.current_line", "editor.diff_added", "editor.diff_modified", "editor.diff_removed", "editor.find_match", "editor.line_number",
+		"editor.syntax.attribute", "editor.syntax.comment", "editor.syntax.constant", "editor.syntax.escape", "editor.syntax.function", "editor.syntax.heading",
+		"editor.syntax.keyword", "editor.syntax.link", "editor.syntax.number", "editor.syntax.operator", "editor.syntax.plain", "editor.syntax.property",
+		"editor.syntax.punctuation", "editor.syntax.string", "editor.syntax.tag", "editor.syntax.type", "error", "fg",
+		"focus", "font_family", "green", "hi", "hover", "line",
+		"line_strong", "motion.base", "motion.fast", "motion.sheet", "muted", "offline",
+		"pane_dim", "pop", "pressed", "purple", "question", "radius.lg",
+		"radius.md", "radius.sm", "radius.xl", "rail", "running", "scrim",
 		"sel", "selected", "selection", "shadow", "term.ansi.1", "term.ansi.10",
 		"term.ansi.11", "term.ansi.12", "term.ansi.13", "term.ansi.14", "term.ansi.15", "term.ansi.16",
 		"term.ansi.2", "term.ansi.3", "term.ansi.4", "term.ansi.5", "term.ansi.6", "term.ansi.7",
 		"term.ansi.8", "term.ansi.9", "term.bg", "term.cursor", "term.fg", "term_selection",
-		"text", "text_muted", "text_on_accent", "text_secondary", "waiting", "warm",
+		"text", "text_disabled", "text_muted", "text_on_accent", "text_secondary", "waiting",
+		"warm",
 	},
 }

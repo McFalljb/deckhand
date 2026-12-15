@@ -2706,3 +2706,62 @@ ui_tree_drag_and_double_click :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Selection survives press, release and keyboard focus. Reduced motion paints the
+// hover at once, never queues idle frames, and an inactive sibling can't be pressed.
+@(test)
+ui_tree_control_states :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	saved := state.settings.reduce_motion
+	state.settings.reduce_motion = true
+	defer state.settings.reduce_motion = saved
+	b := uitt_builder()
+	uiir.builder_token(&b, "focus", "#ff0000")
+	uiir.builder_token(&b, "hover", "#00ff00")
+	uiir.builder_token(&b, "pressed", "#0000ff")
+	uiir.builder_token(&b, "sel", "#112233")
+	uiir.builder_open(&b, {kind = .Row}, {key = "root"})
+	uiir.builder_leaf(&b, {kind = .Button, flags = {.Selected}, layout = {h = {min = 30}, pad = {4, 8, 4, 8}}}, {key = "mode", text = "Jobs"})
+	uiir.builder_leaf(&b, {kind = .Button, flags = {.Disabled}}, {key = "off", text = "Paused"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s: UI_Tree_State
+	ui_tree_state_init(&s)
+	defer ui_tree_state_destroy(&s)
+	paint :: proc(t: ^testing.T, s: ^UI_Tree_State, tree: ^uiir.Tree, expected: core.Rgba, ring := false) {
+		cmds, ok, _ := uitt_frame(s, tree)
+		fill, focus := false, false
+		for i in 0 ..< cmds.length {
+			c := &cmds.internalArray[i]
+			if c.commandType == .Rectangle && c.id == ui_tree_elem(s, uitt_id(tree, "mode")).id do fill = c.renderData.rectangle.backgroundColor == cc(expected)
+			if c.commandType == .Border && c.renderData.border.color == cc({255, 0, 0, 255}) do focus = true
+		}
+		testing.expectf(t, ok && fill && focus == ring && !s.animating, "fill %v, focus %v", expected, ring)
+	}
+	paint(t, &s, &tree, {17, 34, 51, 255})
+	mode := uitt_id(&tree, "mode")
+	box, _ := uitt_box(&s, mode)
+	ui_tree_pointer(&s, .Move, box.x + 1, box.y + 1)
+	paint(t, &s, &tree, {0, 255, 0, 255})
+	ui_tree_pointer(&s, .Down, box.x + 1, box.y + 1)
+	paint(t, &s, &tree, {0, 0, 255, 255})
+	ui_tree_pointer(&s, .Up, box.x + 1, box.y + 1)
+	ui_tree_pointer(&s, .Move, 800, 600)
+	ui_tree_focus(&s, mode)
+	paint(t, &s, &tree, {17, 34, 51, 255}, true)
+	after, _ := uitt_box(&s, mode)
+	testing.expect(t, after == box && len(s.order) == 1 && !uitt_click(&s, uitt_id(&tree, "off")))
+	original := font_config
+	defer fonts_apply(original, 1)
+	for scale in ([]f32{1, 1.3, 1.5}) {
+		cfg := original
+		cfg.ui_pt = 13 * scale
+		if !testing.expect(t, fonts_apply(cfg, 1)) do return
+		cmds, _, _ := uitt_frames(&s, &tree)
+		r, _ := uitt_box(&s, mode)
+		testing.expectf(t, r.w + 0.01 >= 30 * scale && r.w >= text_line_height(.UI) && strings.contains(uitt_texts(cmds), "Jobs"), "scale %v: %v", scale, r)
+	}
+}

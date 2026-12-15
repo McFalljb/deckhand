@@ -2,23 +2,24 @@ package uilua
 
 // A Lua theme's resolved tokens (DR-04): flat (name, value) pairs sorted by name ("accent",
 // "term.ansi.1", "editor.syntax.comment", …), checked on every load by theme_check. The rules
-// are theme_test.odin's for the compiled looks (WCAG 2 ratios): body and secondary text 4.5:1 on
-// every surface, muted text, the accent and status colours 3:1 (status colours mark text in the
-// light variants: 4.5:1 there), text on the accent 4.5:1, terminal text 4.5:1 (also on the
+// require readable ink (including statuses) at 4.5:1 on the six surfaces, focus and control
+// outlines at 3:1, text on the accent 4.5:1, terminal text 4.5:1 (also on the
 // terminal selection), its cursor 3:1, ANSI 1-6 and 9-14 3:1 (light: 1-6 4.5:1), and the
 // centre column's background is the terminal's. A theme that fails falls back to the default
 // with a diagnostic (reload.odin).
 
 import "core:fmt"
 import "core:math"
+import "core:strconv"
 
 Rgba :: [4]u8
 
-THEME_SURFACES := [?]string{"bg_app", "bg_sidebar", "bg_panel", "bg_elevated", "bg_field"}
+THEME_SURFACES := [?]string{"bg_app", "bg_sidebar", "bg_panel", "bg_elevated", "bg_field", "bg_overlay"}
 // Every token a theme must give (the Theme struct's colours, src/theme.odin, and the terminal's).
 THEME_REQUIRED := [?]string {
 	"bg_app", "bg_sidebar", "bg_panel", "bg_elevated", "bg_field", "hover", "selected", "text", "text_secondary",
 	"text_muted", "text_on_accent", "border", "accent", "selection", "scrim", "shadow", "running", "waiting", "done",
+	"bg_overlay", "pressed", "focus", "line_strong", "question", "offline", "text_disabled", "radius.xl",
 	"error", "term_selection", "font_family", "pane_dim", "term.fg", "term.bg", "term.cursor",
 }
 
@@ -79,17 +80,16 @@ theme_check :: proc(tokens: [][2]string, light: bool) -> string {
 		if err^ != "" do return
 		if r := contrast_ratio(fg, bg); r < min do err^ = fmt.tprintf("%s: %.2f:1, want >= %.1f", what, r, min)
 	}
-	text, secondary, muted, accent := col(tokens, "text", &err), col(tokens, "text_secondary", &err), col(tokens, "text_muted", &err), col(tokens, "accent", &err)
-	status := [4]Rgba{col(tokens, "running", &err), col(tokens, "waiting", &err), col(tokens, "done", &err), col(tokens, "error", &err)}
-	status_names := [4]string{"running", "waiting", "done", "error"}
-	for s in THEME_SURFACES {
-		bg := col(tokens, s, &err)
-		need(&err, fmt.tprintf("text on %s", s), text, bg, 4.5)
-		need(&err, fmt.tprintf("text_secondary on %s", s), secondary, bg, 4.5)
-		need(&err, fmt.tprintf("text_muted on %s", s), muted, bg, 3)
-		need(&err, fmt.tprintf("accent on %s", s), accent, bg, 3)
-		for c, i in status do need(&err, fmt.tprintf("%s on %s", status_names[i], s), c, bg, light ? 4.5 : 3)
+	for key in ([]string{"motion.fast", "motion.base", "motion.sheet"}) {
+		if ms, ok := strconv.parse_int(token_value(tokens, key)); !ok || ms < 0 || ms > 1000 do return fmt.tprintf("token %s must be 0–1000 ms", key)
 	}
+	for name in ([]string{"pressed", "text_disabled", "shadow", "scrim"}) do col(tokens, name, &err)
+	for name in ([]string{"text", "text_secondary", "text_muted", "accent", "running", "waiting", "done", "error", "question", "offline", "focus", "line_strong"}) {
+		ink := col(tokens, name, &err)
+		threshold := f32(name == "focus" || name == "line_strong" ? 3 : 4.5)
+		for s in THEME_SURFACES do need(&err, fmt.tprintf("%s on %s", name, s), ink, col(tokens, s, &err), threshold)
+	}
+	accent := col(tokens, "accent", &err)
 	need(&err, "text_on_accent", col(tokens, "text_on_accent", &err), accent, 4.5)
 	tfg, tbg := col(tokens, "term.fg", &err), col(tokens, "term.bg", &err)
 	need(&err, "term.fg", tfg, tbg, 4.5)

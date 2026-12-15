@@ -2586,6 +2586,8 @@ New installations start with the **Study 06** look and **Dark** appearance.
   keep their size. It applies at once and is remembered.
 - **Terminal and editor text**: the terminals' and the editor's size (also ⌘+, ⌘− and ⌘0).
 - **Reduce motion**: no fades, slides, pulsing dots, turning marks, status flashes or copy shines.
+  Desk controls also honor macOS Reduce Motion or your browser’s reduced-motion preference.
+  A fill marks the selected mode, an underline marks the active tab, and a ring shows keyboard focus.
 - **Dim inactive panes** (on by default): with split panes, the panes without the keyboard are
   dimmed slightly. Reduce motion keeps the dim and drops its fade.
 

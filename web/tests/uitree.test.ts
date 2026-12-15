@@ -910,7 +910,7 @@ test("renderer: bundled icons have vectors and status tones keep their wire iden
     const names = ["branch", "refresh", "new_file", "new_folder", "compose", "file_package", "sort", "eye", "eye_off",
       "sidebar_left", "sidebar_right", "split_right", "split_down", "sliders", "deck", "clock", "bell", "folder_open",
       "file_agent", "file_doc", "file_code", "file_shell", "mark_idle", "mark_exited", "collapse_all", "reveal",
-      "harness_agy", "harness_copilot", "info", "unknown"];
+      "harness_agy", "harness_copilot", "info", "mark_working", "mark_waiting", "mark_error", "mark_auth", "mark_permission", "mark_question", "unknown"];
     const icons = names.map((key, i) => ({ id: `0x${(i + 2).toString(16)}`, p: "0x1", k: "icon", key, i: key, s: { tone: 5 + i % 5 } }));
     const m = groupTree();
     m.nodes = [{ id: "0x1", k: "column", key: "root", c: icons.map((n) => n.id) }, ...icons];
@@ -1733,4 +1733,38 @@ test("Inspect UI never retargets a closed choice to the current session", async 
     assert.equal(commands[0].session, 2);
     assert.equal(remembered.current, 2);
   });
+});
+
+test("kit buttons keep their name without repeating it as text, and disabled buttons never dispatch", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    m.nodes = [
+      { id: "0x1", k: "column", key: "root", c: ["0x2", "0x3"] },
+      { id: "0x2", k: "button", key: "more", i: "more", sem: { label: "More actions" }, fl: ["selected"], e: { press: 1 }, p: "0x1" },
+      { id: "0x3", k: "button", key: "save", t: "Saving…", fl: ["disabled"], e: { press: 1 }, p: "0x1" },
+    ];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    const presses: string[] = [];
+    b.render(b.h(b.UiTreeView, { tree, dispatch: (id: string) => (presses.push(id), true), surface: () => null }), root as any);
+    await flush();
+    const [more, save] = root.all("uit-k-button");
+    assert.equal(more.getAttribute("aria-label"), "More actions");
+    assert.equal(more.textContent, "");
+    assert.equal(more.getAttribute("aria-pressed"), "true");
+    assert.equal(save.getAttribute("aria-disabled"), "true");
+    for (const el of [save, more]) el.dispatchEvent(new FakeEvent("click", { bubbles: true }));
+    assert.deepEqual(presses, ["0x2"]);
+  });
+});
+
+test("kit dimensions follow the base font, and duration tokens are bounded", () => {
+  const control = emptyFields("button");
+  control.layout.h = { ...control.layout.h, min: 30 };
+  const style = nodeStyle(control, "row");
+  assert.equal(style.minHeight, "1.875rem");
+  const vars = themeVars({ hash: "0x1", tokens: [["motion.fast", "120"], ["motion.base", "999999"], ["motion.sheet", "bad"]] });
+  assert.equal(vars["--ui-motion-fast"], "120ms");
+  assert.equal(vars["--ui-motion-base"], undefined);
+  assert.equal(vars["--ui-motion-sheet"], undefined);
 });

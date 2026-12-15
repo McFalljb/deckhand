@@ -35,6 +35,10 @@ export function themeVars(theme: UiTheme): Record<string, string> {
     // Like native uit_parse_len, accept both unitless and px corner radii.
     const radius = name.startsWith("radius.") && /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value);
     out[`--uin-${i + 1}`] = radius ? `${Math.min(64, Number(radius[1]))}px` : value;
+    if (name.startsWith("motion.")) {
+      if (!/^\d+$/.test(value) || Number(value) > 1000) return;
+      value += "ms";
+    }
     if (TOKEN_NAME.test(name)) out[`--ui-${name.replace(/\./g, "-")}`] = value;
   });
   return out;
@@ -79,8 +83,16 @@ export function nodeStyle(n: { layout: Layout; style: Style; kind: UiNode["kind"
   else sizeCss(l.w, "width", parentDir, out);
   if (n.kind === "dialog" && l.h.kind === "grow") out.height = l.h.max ? `${l.h.max}px` : "100%";
   else sizeCss(l.h, "height", parentDir, out);
-  if (l.pad.some((x) => x)) out.padding = l.pad.map((x) => `${x}px`).join(" ");
-  if (l.gap) out.gap = `${l.gap}px`;
+  // Intrinsic controls scale with the browser's base font. Fixed rows and surfaces
+  // keep their geometry (windowing and pointer hit tests depend on it).
+  const intrinsic = l.h.kind === "fit";
+  const space = (x: number) => intrinsic ? `${x / 16}rem` : `${x}px`;
+  if (intrinsic && l.h.min) out.minHeight = space(l.h.min);
+  if (intrinsic && l.w.min) out.minWidth = space(l.w.min);
+  if (l.h.min) out["--uit-min-h"] = out.minHeight;
+  if (l.w.min) out["--uit-min-w"] = out.minWidth;
+  if (l.pad.some((x) => x)) out.padding = l.pad.map(space).join(" ");
+  if (l.gap) out.gap = space(l.gap);
   if (n.kind === "row" || n.kind === "column" || n.kind === "focus_group" || n.kind === "slot") {
     if (l.align) out.alignItems = ALIGN[l.align] ?? "stretch";
     if (l.justify) out.justifyContent = JUSTIFY[l.justify] ?? "flex-start";

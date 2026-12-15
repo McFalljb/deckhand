@@ -30,6 +30,7 @@ import lua "../lua_sandbox"
 import "../uiir"
 
 API_FILE :: "api.lua"
+KIT_FILE :: "deckhand/kit.lua"
 
 // A module's default id: "<provider>/…/<name>.lua" is "<provider>.<name>"; an override
 // "user/overrides/<provider>.<name>.lua" is "<provider>.<name>" (the component it stands for).
@@ -57,7 +58,7 @@ provider_refusal :: proc(pkg: ^Package, f: ^Package_File) -> string {
 }
 
 // Loads pkg into a new generation (nil on failure: the reason is in diags). Bundled files load
-// into the bundled VM, user and mod files into the untrusted one (api.lua into both).
+// into the bundled VM, user and mod files into the untrusted one (api.lua and the shared kit into both).
 @(private)
 generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Generation {
 	context.allocator = h.allocator
@@ -88,11 +89,14 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 	skipped := false
 
 	files := make([dynamic]^Package_File, context.temp_allocator)
-	for &f in pkg.files do if f.path == API_FILE do append(&files, &f)
+	for path in ([]string{API_FILE, KIT_FILE}) {
+		for &f in pkg.files do if f.path == path && f.trust == .Bundled && f.provider == BUNDLED_PROVIDER do append(&files, &f)
+		if len(files) == 0 || files[len(files)-1].path != path do return fail(h, g, diags, BUNDLED_PROVIDER, "", path, fmt.tprintf("the package has no %s", path))
+	}
 	untrusted := false
 	left_out := make([dynamic]^Package_File, context.temp_allocator)
 	for &f in pkg.files {
-		if f.path == API_FILE do continue
+		if f.path == API_FILE || f.path == KIT_FILE do continue
 		if f.trust != .Bundled && (h.safe_mode || h.quarantined[f.provider]) do continue
 		if f.path in h.excluded && f.trust != .Bundled {
 			append(&left_out, &f) // said below, once the components are known
@@ -105,7 +109,6 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		if f.trust != .Bundled do untrusted = true
 		append(&files, &f)
 	}
-	if len(files) == 0 || files[0].path != API_FILE do return fail(h, g, diags, BUNDLED_PROVIDER, "", API_FILE, "the package has no api.lua")
 	for vi in 0 ..< (untrusted ? 2 : 1) {
 		vm, err := lua.ui_vm_create({ud = h, view_fn = host_view_fn, effect_fn = host_effect_fn, query_fn = host_query_fn, trusted = vi == int(VM_BUNDLED)}, h.allocator)
 		if err != "" {
@@ -116,10 +119,15 @@ generation_build :: proc(h: ^Host, pkg: ^Package, diags: ^[dynamic]Diag) -> ^Gen
 		g.vms[vi] = vm
 	}
 	for f in files {
-		if f.path == API_FILE {
+		if f.path == API_FILE || f.path == KIT_FILE {
 			for vm in g.vms {
 				if vm == nil do continue
 				if e := lua.ui_vm_load(vm, f.path, f.source, f.provider, f.path, context.temp_allocator); e != "" do return fail(h, g, diags, f.provider, "", f.path, e)
+				if f.path == KIT_FILE {
+					names, _ := lua.ui_vm_module_strings(vm, API_FILE, "kit", context.temp_allocator)
+					if !lua.ui_vm_install_kit(vm, KIT_FILE, names) do return fail(h, g, diags, f.provider, "", f.path, "kit.lua must return the functions in api.kit")
+					continue
+				}
 				rev, ok := lua.ui_vm_module_int(vm, API_FILE, "API_REVISION")
 				if !ok || rev != uiir.API_REVISION {
 					return fail(h, g, diags, f.provider, "", f.path, fmt.tprintf("%s: API_REVISION is %d, this host speaks %d", f.path, rev, uiir.API_REVISION))

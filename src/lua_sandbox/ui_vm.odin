@@ -1449,6 +1449,26 @@ ui_vm_component_info_free :: proc(info: ^UI_Component_Info, allocator := context
 	info^ = {}
 }
 
+// Only the bundled kit, before any components load. Export functions, never mutable data.
+ui_vm_install_kit :: proc(vm: ^UI_VM, module: string, required: []string) -> bool {
+	L := vm.L
+	top := lua_gettop(L)
+	defer lua_settop(L, top)
+	lua_getfield(L, LUA_REGISTRYINDEX, UI_REG_BACKING)
+	if ui_push_module(L, module) != LUA_TTABLE || len(required) == 0 do return false
+	lua_createtable(L, 0, c.int(len(required)))
+	for name in required {
+		lua_push_odin_string(L, name)
+		lua_pushvalue(L, -1)
+		if lua_rawget(L, -4) != LUA_TFUNCTION do return false
+		lua_rawset(L, -3)
+	}
+	lua_remove(L, -2)
+	ui_proxy(L)
+	lua_setfield(L, -2, "kit")
+	return true
+}
+
 // ui.tokens = {name = name, …}: the names a component may use (values stay in the host).
 ui_vm_set_tokens :: proc(vm: ^UI_VM, tokens: [][2]string) {
 	L := vm.L
@@ -1920,7 +1940,8 @@ ui_walk_node :: proc(L: ^State, idx: c.int, w: ^UI_Walk, pos: int, depth: int, k
 	s.icon, _ = ui_get_str(L, idx, "icon")
 	#partial switch n.kind {
 	case .Button, .Menu_Item, .Tab, .Tree_Item, .Toggle, .Badge:
-		if s.text == "" do s.text = label
+		if hide, _ := ui_get_bool(L, idx, "hide_label"); n.kind == .Button && hide do s.text = ""
+		else if s.text == "" do s.text = label
 	case .Dialog:
 		if s.text == "" do s.text, _ = ui_get_str(L, idx, "title")
 	case .Markdown:

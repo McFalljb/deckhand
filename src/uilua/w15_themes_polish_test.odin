@@ -12,7 +12,7 @@ w15_alternate_look_small_text_contrast :: proc(t: ^testing.T) {
 	vm, err := lua.ui_vm_create({})
 	testing.expect_value(t, err, "")
 	defer lua.ui_vm_destroy(vm)
-	for look in ([]string{"graphite", "warm", "ghostty"}) {
+	for look in ([]string{"study06", "graphite", "warm", "ghostty"}) {
 		path := fmt.tprintf("deckhand/themes/%s.lua", look)
 		data, read_err := os.read_entire_file(fmt.tprintf("%s/%s", UI_DIR, path), context.temp_allocator)
 		testing.expect(t, read_err == nil, path)
@@ -20,14 +20,15 @@ w15_alternate_look_small_text_contrast :: proc(t: ^testing.T) {
 		for mode in ([]string{"dark", "light"}) {
 			tokens, terr := lua.ui_vm_theme_tokens(vm, path, mode, context.temp_allocator)
 			testing.expect_value(t, terr, "")
-			for surface in ([]string{"bg", "rail", "pop", "bg_panel", "bg_field", "sel"}) {
+			for surface in ([]string{"bg", "rail", "pop", "bg_panel", "bg_field", "bg_overlay", "sel"}) {
 				bg, ok := parse_color(token_value(tokens, surface))
 				testing.expect(t, ok, surface)
-				for ink in ([]string{"fg", "muted", "text_muted", "hi", "green", "warm", "purple", "running", "error"}) {
+				for ink in ([]string{"fg", "muted", "text_muted", "hi", "green", "warm", "purple", "running", "error", "question", "offline", "atlas_accent", "dock_accent", "focus", "line_strong"}) {
 					if surface == "sel" && ink != "fg" && ink != "muted" do continue
 					fg, valid := parse_color(token_value(tokens, ink))
 					ratio := contrast_ratio(fg, bg)
-					testing.expectf(t, valid && ratio >= 4.5, "%s %s: %s on %s %.2f:1", look, mode, ink, surface, ratio)
+					threshold := f32(ink == "focus" || ink == "line_strong" ? 3 : 4.5)
+					testing.expectf(t, valid && ratio >= threshold, "%s %s: %s on %s %.2f:1", look, mode, ink, surface, ratio)
 				}
 			}
 		}

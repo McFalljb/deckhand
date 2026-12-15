@@ -657,37 +657,47 @@ function DeviceButton() {
 
 export function DeviceSheet() {
   const app = useApp();
-  const [unpairing, setUnpairing] = useState(false);
+  const [unpair, setUnpair] = useState<"idle" | "confirm" | "busy" | "failed">("idle");
   if (!app.overlay.device) return null;
-  const close = () => app.setOverlay({ device: false });
+  const close = () => {
+    setUnpair("idle");
+    app.setOverlay({ device: false });
+  };
+  const confirming = unpair !== "idle";
+  const busy = unpair === "busy";
   return (
-    <div class="scrim" onMouseDown={close}>
+    <div class="scrim" onMouseDown={close} onKeyDown={(e) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (confirming && !busy) setUnpair("idle");
+      else close();
+    }}>
       <div class={"sheet device-sheet" + (app.phone ? " bottom" : "")} role="dialog" aria-label="This browser" onMouseDown={(e) => e.stopPropagation()}>
         <div class="sheet-title">This browser</div>
-        <PushRow />
+        <div class="device-sub">These settings apply only to this browser.</div>
         <TextSizeRow />
+        <PushRow />
         <div class="device-row">
           <span class="device-text">
-            <span class="device-title">Unpair this browser</span>
-            <span class="device-sub">It forgets this Deckhand; pairing again needs a new code.</span>
+            <span class="device-title">{confirming ? "Unpair this browser?" : "Pairing"}</span>
+            <span class="device-sub">Unpairing removes this browser’s access and notifications. You’ll need a new code to reconnect.</span>
+            {unpair === "failed" && <span class="device-sub error-ink" role="alert">Still paired. Check your connection and try again.</span>}
           </span>
-          <button
-            type="button"
-            class="btn small danger"
-            disabled={unpairing}
-            onClick={async () => {
-              setUnpairing(true);
-              const ok = await app.unpair();
-              if (!ok) setUnpairing(false); // a success reloads the page
-            }}
-          >
-            {unpairing ? "Unpairing…" : "Unpair"}
-          </button>
+          {!confirming && <button type="button" class="btn small danger" onClick={() => setUnpair("confirm")}>Unpair…</button>}
         </div>
+        {confirming && (
+          <div class="prompt-actions">
+            <button type="button" class="btn" disabled={busy} onClick={() => setUnpair("idle")}>Cancel</button>
+            <button type="button" class="btn danger" disabled={busy} onClick={async () => {
+              setUnpair("busy");
+              if (!(await app.unpair())) setUnpair("failed");
+            }}>
+              {busy ? "Unpairing…" : "Unpair"}
+            </button>
+          </div>
+        )}
         <div class="prompt-actions">
-          <button type="button" class="btn" onClick={close}>
-            Close
-          </button>
+          <button type="button" class="btn" onClick={close}>Close</button>
         </div>
       </div>
     </div>
@@ -734,9 +744,11 @@ function PushRow() {
   const [support, setSupport] = useState<PushSupportState>(() => pushSupportState(currentPushEnv()));
   const [on, setOn] = useState<boolean | null>(null); // null: still reading
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState(""); // the push setup could not be read: why
+  const [err, setErr] = useState("");
+  const [attempt, retry] = useReducer((x: number) => x + 1, 0);
   useEffect(() => {
     if (support !== "ready") return;
+    setErr("");
     let live = true;
     (async () => {
       const cfg = await fetchPushConfig();
@@ -753,26 +765,31 @@ function PushRow() {
     return () => {
       live = false;
     };
-  }, []);
+  }, [attempt]);
   const act = async (what: "toggle" | "test") => {
     setBusy(true);
+    setErr("");
     const r = what === "test" ? await sendTestPush() : on ? await disablePush() : await enablePush();
     setBusy(false);
     if (!r.ok) {
       if (r.denied) setSupport("denied");
-      return app.toast(r.error ?? "That did not work", true);
+      else setErr(r.error ?? "Could not update notifications. Try again.");
+      return;
     }
     if (what === "test") return app.toast("Test notification sent");
     setOn(!on);
     app.toast(on ? "Push notifications disabled" : "Push notifications enabled");
   };
+  const loading = support === "ready" && on === null && !err;
   return (
     <div class="device-row device-push">
       <span class="device-text">
         <span class="device-title">Push notifications</span>
-        <span class={"device-sub" + (err ? " error-ink" : "")}>{err || PUSH_HINT[support]}</span>
+        <span class={"device-sub" + (err ? " error-ink" : "")} aria-live="polite">{err || (loading ? "Checking notifications…" : busy ? "Updating notifications…" : PUSH_HINT[support])}</span>
       </span>
-      {support === "ready" && !err ? (
+      {support === "ready" && err && on === null ? (
+        <button type="button" class="btn small" onClick={() => retry(0)}>Retry</button>
+      ) : support === "ready" ? (
         <>
           {on ? (
             <button type="button" class="btn small" disabled={busy} onClick={() => act("test")}>

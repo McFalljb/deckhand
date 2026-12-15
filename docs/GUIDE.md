@@ -4290,12 +4290,14 @@ Settings › Notifications:
    register a push subscription.
 2. **On iOS, install to Home Screen first.** Open the `https://` address in Safari, choose
    Share › **Add to Home Screen**, open the installed Deckhand icon, and pair it.
-3. **Turn it on per browser.** Open the bell in the paired browser and tap **Enable** under
-   **Push notifications** at its foot. Use **Test** to verify delivery; tapping a notification
+3. **Turn it on per browser.** Open **This browser** and tap **Enable** under
+   **Push notifications**. Use **Retry** if the setup could not be read. **Test** verifies
+   delivery; tapping a notification
    jumps straight to its session (`/#s/<id>`); a job's opens the sidebar (`/#`), any other the
    Deck (`/#deck`).
-4. **Revocation.** Tapping **Disable** removes that browser's push subscription. Unpairing a
-   browser or clicking **Revoke** in Settings › Machines › **Paired browsers** also deletes all
+4. **Revocation.** Tapping **Disable** removes that browser's push subscription. Choosing
+   **Unpair…** then **Unpair** in **This browser**, or clicking **Revoke** in Settings ›
+   Machines › **Paired browsers** also deletes all
    push subscriptions for that browser automatically, and turning **Web access** off pauses push
    delivery. Deckhand encrypts push payloads end-to-end (`aes128gcm` / RFC 8291) with a locally
    generated VAPID keypair (`web_push_vapid.json`, mode `0600`) and sends only short titles and

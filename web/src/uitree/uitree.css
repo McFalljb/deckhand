@@ -637,3 +637,10 @@ button.device-btn:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2p
   .uit-host-compact:has(.composer-input:focus) .composer-row { margin: calc(-1 * var(--uit-tap)) 8px 4px 50%; }
   .uit-host-compact:has(.composer-input:focus) .uit-insp-collapsed:not(:has([data-protected])) { display: none; }
 }
+
+/* DeviceSheet */
+.device-sheet .device-row { flex-wrap: wrap; padding-block: 12px; }
+.device-sheet .device-text { flex-basis: 12em; gap: 4px; overflow-wrap: anywhere; }
+.device-sheet .device-sub { color: var(--text-secondary); }
+.device-sheet .device-push { border-top: 1px solid var(--border); }
+.device-sheet.bottom .btn { min-width: 44px; min-height: 44px; }

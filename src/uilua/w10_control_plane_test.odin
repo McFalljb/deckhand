@@ -963,6 +963,7 @@ workspace_inventory_management :: proc(t: ^testing.T) {
 	w10_view(&h, "workspaces", `{"items":[{"id":1,"label":"deckhand"},{"id":2,"label":"harbor"}]}`)
 	w10_view(&h, "status", `{"left_tab":"inventory"}`)
 	tr := &h.profiles[0].tree
+	testing.expect(t, .Wrap not_in tr.nodes[find_in(tr, "overview", "head")].flags, "inventory toolbar centers its title as one row")
 	for kind in ([]string{"skills", "mcp", "subagents", "prompts", "extensions", "mods"}) {
 		label := tr.nodes[find_in(tr, "labels", kind)]
 		cell := tr.nodes[find_in(tr, "project:2", kind)]

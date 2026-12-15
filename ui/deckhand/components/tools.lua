@@ -322,7 +322,7 @@ local function overview(p, st, compact)
 	local back = p.project and p.project.label or "Sessions"
 	if p.session ~= "" then back = back .. " · " .. p.session end
 	local main = N(ui.column, {key = "overview", w = "grow", h = "grow", bg = "bg_app"},
-		kit.toolbar{key = "head", label = "Workspace navigation", pad = {0, 12}, min_h = 48, bg = "bg_sidebar",
+		kit.toolbar{key = "head", label = "Workspace navigation", wrap = false, pad = {0, 12}, min_h = 48, bg = "bg_sidebar",
 			ui.icon{key = "icon", name = "sliders", fg = "accent"}, kit.title{key = "title", label = "All workspace tools", w = "grow", min_w = 144},
 			kit.button{key = "library", label = p.inventory and "← Back" or "‹ Tool library", intent = "quiet", ui.tooltip{key = "tip", back},
 				on_press = p.inventory and deck.act("set_left_tab", {tab = "sessions", keep_layout = true}) or ui.intent("overview")},

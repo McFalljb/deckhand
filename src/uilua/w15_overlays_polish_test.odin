@@ -125,7 +125,7 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "project:1")].flags, "project beats session detail")
 				key, event, want = "query", "submit", `"action":"select_project"`
 			case "picker":
-				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, "project:1", "monogram")].text), "HA")
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, "project:1", "tile")].text), "HA")
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "project:1")].flags, "selected project")
 				testing.expect(t, lookup(tr, comp, "project:6") == 0, "Chats is not a project, even with no history")
 				fire(t, &h, profile, comp, "filter", "change", `{"value":"chats"}`)

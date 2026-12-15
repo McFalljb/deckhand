@@ -590,7 +590,11 @@ local function control(p, st, r)
 		if p.web or not p.flags then return local_only(p) end
 		return save_field(st, id, "Default flags", p.flags[harness], cmd, "flags", {harness = harness})
 	elseif cmd == "set_safety_dial" then
-		return segments(id, p.choices.safety or {"strict", "balanced", "free"}, p.safety[id] or r.value, function(v) return deck.act(cmd, {area = id:sub(6), level = v}) end, p.web)
+		local current = p.safety[id] or r.value
+		local choices = segments(id, p.choices.safety or {"strict", "balanced", "free"}, current,
+			function(v) return deck.act(cmd, {area = id:sub(6), level = v}) end, p.web)
+		if not p.web and current then return choices end
+		return ui.column{key = key, gap = 4, ui.text{key = "current", "Current: " .. (current and title(current) or "Not reported")}, choices}
 	elseif id == "confirm_policy" or id == "confirm_close" then
 		if p.web and id == "confirm_policy" then return local_only(p) end
 		return rules(p, id == "confirm_close")

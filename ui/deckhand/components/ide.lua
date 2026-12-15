@@ -323,10 +323,10 @@ local function file_ops(p, st)
 			ui.field{key = "file_name", label = "File or folder name", w = "100%", min_h = 32, value = st.name, bg = "bg_field", border = problem and "error" or "line_strong", radius = "radius.md", on_change = ui.intent("name"),
 				on_submit = submit,
 				placeholder = st.op == "rename" and "New path in project" or (st.op == "folder" and "Folder · src/lib" or "File · src/main.odin")},
-			problem and ui.text{key = "file_error", problem, role = "alert", live = "assertive", tone = "error", w = "100%", wrap = true} or false,
 			k.button{key = "file_cancel", intent = "quiet", dense = true, label = "Cancel", on_press = ui.intent("op", {op = ""})},
 			k.button{key = "file_go", intent = "primary", dense = true, label = st.op == "rename" and "Rename" or "Create", disabled = not ok, on_press = submit},
 		},
+		problem and ui.text{key = "file_error", problem, role = "alert", live = "assertive", tone = "error", w = "grow", wrap = true} or false,
 	}
 end
 

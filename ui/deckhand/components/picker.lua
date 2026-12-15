@@ -88,7 +88,7 @@ local function project_list(p, st, compact)
 		local menu = not x.remote and ui.intent("menu", {project = x.id}) or nil
 		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", align = "center", gap = 4,
 			k.list_row{key = "project:" .. x.id, label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
-				leading = initials and ui.badge{key = "monogram", initials:upper(), fg = "hi", bg = "sel"} or nil,
+				leading = initials and ui.badge{key = "tile", initials:upper(), fg = "hi", bg = "sel"} or nil,
 				secondary = x.path ~= "" and x.path or x.branch, secondary_elide = "middle",
 				status = x.missing and k.status{key = "missing", state = "error", label = "Missing"} or nil,
 				on_context = menu, disabled = x.missing, on_press = not x.missing and ui.intent("project", {id = x.id}) or nil},

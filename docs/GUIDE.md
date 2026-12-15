@@ -2540,7 +2540,7 @@ run in progress. **Edit limits…** opens the limits and safety stops. **Save li
 only the changed values together. **Cancel** or Esc discards those changes.
 
 Under **Safety → Policies · Safety dials**, choose Strict, Balanced or Free for each remaining
-area (`set_safety_dial`). A paired browser shows the current levels read-only. In **Mods**, **Check mods** (`mod_check`) checks for changes outside
+area (`set_safety_dial`). A paired browser shows the levels read-only, with the selected level named beside each dial (for example, **Current: Balanced**). In **Mods**, **Check mods** (`mod_check`) checks for changes outside
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
 choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
 

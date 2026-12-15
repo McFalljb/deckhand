@@ -89,7 +89,8 @@ local function panel_row(a, panel, r, rkey, st, p, expanded)
 		return ui.text{key = rkey, label, tone = "muted", wrap = true, pad = {2, 4}}
 	end
 	local done = r.badge == "done" or r.tone == "success"
-	local icon = sec == "shells" and "file_shell" or k.status_icon(done and "success" or r.badge == "running" and "working" or r.badge or "idle")
+	local state_icon = done and "success" or r.badge == "running" and "working" or r.badge
+	local icon = sec == "shells" and "file_shell" or k.status_icon(state_icon and state_icon ~= "" and state_icon or "idle")
 	local elapsed = sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+m%s*%d+s)")
 		or (sec == "crew" and r.title ~= "" and (r.text or ""):match("(%d+s)%f[%W]"))
 	local status = r.badge and r.badge:gsub("^%l", string.upper)

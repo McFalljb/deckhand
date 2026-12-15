@@ -187,12 +187,13 @@ local function job_row(p, st, j, web, group, compact, selected)
 	local schedule = (j.schedule or "manual") .. (open and (j.folder or "") ~= "" and " · " .. j.folder or "")
 	local separate = p.global and not compact
 	local detail = not separate and (open or scope_of(p, st) == "project" or p.project == 0)
-	return k.list_row{key = "job:" .. j.id, gap = 4, align = "start", pad = {8, 12}, radius = "radius.md", role = "listitem", label = j.name,
-		selected = open, bg = open and "sel" or nil,
-		leading = ui.icon{key = "chevron", name = not separate and open and "chevron_down" or "chevron_right", h = 30, on_press = select},
-		content = N(ui.column, {key = "copy", w = "grow", gap = 4},
+	-- Keep job:<id>/head, actions and manage addressable by the Jobs scene.
+	return k.list_row{key = "row:" .. j.id, gap = 4, align = "start", pad = {8, 12}, radius = "radius.md", bg = open and "sel" or nil,
+		leading = k.button{key = "chevron", intent = "quiet", label = j.name, hide_label = true, focusable = false, pad = {4, 0},
+			icon = not separate and open and "chevron_down" or "chevron_right", on_press = select},
+		content = N(ui.column, {key = "job:" .. j.id, w = "grow", gap = 4, role = "listitem", label = j.name, selected = open},
 			N(ui.row, {key = "head", gap = 8, align = "center", wrap = true},
-				k.button{key = "name", label = j.name, intent = "quiet", weight = "medium", pad = 0, clip = true, max_w = compact and 160 or 320,
+				k.button{key = "name", label = j.name, intent = "quiet", weight = "medium", pad = {4, 0}, clip = true, w = "grow",
 					justify = "start", on_press = select},
 				status(j), paused(j),
 				(j.unread or 0) > 0 and ui.badge{key = "unread", tostring(j.unread), tone = "accent"},

@@ -1576,6 +1576,7 @@ review_settings_and_explorer :: proc(t: ^testing.T) {
 		w15_set(&h, "settings", `{"items":[{"id":"dial_mods","label":"Mods","command":"set_safety_dial","this_mac_only":true}],"safety":{"dial_mods":"balanced"}}`)
 		w15_set(&h, "status", `{"focus_widget":"settings","host_name":"Studio"}`)
 		w15_section(t, &h, D, "safety")
+		if platform == "web" do testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "setting:dial_mods")), "Current: Balanced"), "disabled choices still show their value without relying on fill")
 		for level in ([]string{"strict", "balanced", "free"}) {
 			i := w15_path(tr, "setting:dial_mods", fmt.tprintf("dial_mods:%s", level))
 			testing.expectf(t, i != 0 && (.Selected in tr.nodes[i].flags) == (level == "balanced") && (.Disabled in tr.nodes[i].flags) == (platform == "web"), "%s dial %s", platform, level)

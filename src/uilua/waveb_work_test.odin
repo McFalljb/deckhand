@@ -458,7 +458,10 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	tr := &h.profiles[PROFILE_DESKTOP].tree
 	J :: "deckhand.jobs"
 	testing.expect(t, work_node(tr, "hero", "new") != 0 && .Wrap not_in tr.nodes[work_node(tr, J, "hero")].flags, "New job stays in the heading")
-	testing.expect(t, work_node(tr, "job:a", "copy") != 0 && work_node(tr, "copy", "schedule") != 0, "job metadata shares the title column")
+	job := work_node(tr, J, "job:a")
+	for key in ([]string{"head", "schedule", "actions"}) do testing.expectf(t, job != 0 && tr.nodes[work_node(tr, "job:a", key)].parent == job, "job metadata and actions share the title column: %s", key)
+	name := tr.nodes[work_node(tr, "job:a", "name")]
+	testing.expect(t, name.layout.pad[3] == 0 && name.layout.pad[0] > 0 && name.layout.w.kind == .Grow, "no default native horizontal button inset; use full row width")
 	testing.expect(t, work_node(tr, "deckhand.inspector", "delete_help") != 0, "running job explains disabled deletion")
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)
 	work_event(t, &h, "scope", "all")

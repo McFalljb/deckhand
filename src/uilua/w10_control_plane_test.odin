@@ -439,7 +439,7 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 	press(t, &h, D, first_key(&h.profiles[D].tree, "back"), "esc: the search")
 	testing.expect(t, first_key(&h.profiles[D].tree, "results") == 0, "the search is gone")
 	testing.expect_value(t, len(h.effects), 0)
-	press(t, &h, D, first_key(&h.profiles[D].tree, "esc"), "esc: Settings")
+	press(t, &h, D, find_in(initial, "deckhand.settings", "deckhand.settings"), "esc: Settings", "toggle")
 	testing.expectf(t, effect_has(&h, `"action":"set_focus"`, `"widget":""`), "closing Settings gives the keyboard back: %v", h.effects[:])
 	host_effects_clear(&h)
 
@@ -985,6 +985,7 @@ w10_tool_sharing :: proc(t: ^testing.T) {
 		{"id":6,"label":"Branch","cwd":"/branch","machine":0}]}`)
 	w10_view(&h, "window", `{"last_result":{"seq":1,"command":"skill_list","ok":true,"data":{"edit":{"name":"check","path":"/skills/check/SKILL.md","version":3,"hash":"original","description":"Test","text":"Steps","harnesses":["pi"],"projects":["/old"],"project_roots":{"/branch":"/harbor"}}}}}`)
 	tr := &h.profiles[0].tree
+	testing.expect(t, .No_Dismiss in tr.nodes[find_in(tr, "deckhand.tool_editor", "deckhand.tool_editor")].flags && first_key(tr, "close") == 0, "protect skill drafts")
 	if !press(t, &h, 0, first_key(tr, "sharing"), "skill sharing") do return
 	for key in ([]string{"project:3", "project:4", "project:5", "project:6"}) do testing.expectf(t, first_key(tr, key) == 0, "%s is not a distinct local project", key)
 	press(t, &h, 0, first_key(tr, "unavailable:1"), "remove moved project")

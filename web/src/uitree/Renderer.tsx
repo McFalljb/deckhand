@@ -188,7 +188,6 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
       navItems(group).find((el) => el.getAttribute("data-uit-key") === "query")?.focus({ preventScroll: true });
     }
   }, []);
-  const env = useEnvBox();
   useLayoutEffect(() => {
     const id = props.popup;
     const el = ref.current!;
@@ -200,22 +199,6 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
       const p = placePopover([a.left, a.top, a.width, a.height], box.width, box.height, window.innerWidth, window.innerHeight);
       Object.assign(el.style, { position: "fixed", inset: `${p.y}px auto auto ${p.x}px`, maxHeight: `${p.h}px` });
     }
-    const close = () => env.current.dispatch(id, "toggle", { open: false });
-    const outside = (e: PointerEvent) => {
-      if (!el.contains(e.target as Node) && !trigger?.contains(e.target as Node)) close();
-    };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && close()) {
-        e.stopPropagation();
-        e.preventDefault();
-      }
-    };
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("keydown", escape, true);
-    return () => {
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("keydown", escape, true);
-    };
   }, [props.popup]);
   const Tag = (props.tag ?? "div") as any;
   return (
@@ -241,6 +224,71 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
   );
 }
 
+// DOM order is paint order within a layer. Only popups in the front modal
+// participate, and a provider can never take precedence over a host popup.
+function frontPopup(root: Element) {
+  let modal: Element | undefined;
+  let front: Element | undefined;
+  for (const el of Array.from(root.querySelectorAll('[data-uit-popup="1"]'))) {
+    if (el.getAttribute("aria-modal")) modal = front = el;
+    else if ((!modal || modal.contains(el)) && (el.getAttribute("data-ui-trusted") || !front?.getAttribute("data-ui-trusted"))) front = el;
+  }
+  return front;
+}
+
+// A single capture handler owns the whole click, including the compatibility
+// click after a touch. Don't dismiss on release from a selection inside.
+function usePopupInput(env: { current: RenderEnv }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = ref.current!;
+    const desk = root.closest(".uit-host") ?? root;
+    let pressed: Element | null | undefined;
+    const pointer = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target as Element;
+      if (e.type === "pointerdown") pressed = null;
+      const pop = frontPopup(root);
+      const node = pop && env.current.tree.nodes.get(pop.getAttribute("data-uit-id")!);
+      const can = node && node.events[4] && !hasFlag(node, "no_dismiss") && !hasFlag(node, "disabled");
+      const modal = pop?.getAttribute("aria-modal");
+      const outside = pop && !pop.contains(target) && desk.contains(target) && !target.closest(".uit-native,[data-protected]") && (can || modal);
+      // Only this modal's own scrim can dismiss it, never a lower provider's controls.
+      const dismiss = outside && can && (!modal || target.closest(".uit-dialog-layer") === pop.parentNode);
+      if (e.type === "pointerdown" && outside) {
+        pressed = pop;
+        const active = root.ownerDocument.activeElement as HTMLElement | null;
+        if (dismiss && active && pop.contains(active)) active.blur(); // flush the field's Change before Toggle
+      }
+      const start = pressed;
+      if (e.type === "click") pressed = undefined;
+      if (!outside && !start) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.type === "click" && dismiss && (start === pop || start === undefined)) env.current.dispatch(node.id, "toggle", { open: false });
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const pop = frontPopup(root);
+      if (pop && pop.closest(".uit-k-menu") === pop && env.current.dispatch(pop.getAttribute("data-uit-id")!, "toggle", { open: false })) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    };
+    document.addEventListener("pointerdown", pointer, true);
+    document.addEventListener("pointerup", pointer, true);
+    document.addEventListener("click", pointer, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", pointer, true);
+      document.removeEventListener("pointerup", pointer, true);
+      document.removeEventListener("click", pointer, true);
+      document.removeEventListener("keydown", escape, true);
+    };
+  }, []);
+  return ref;
+}
+
 // A dialog resets the surrounding focus group, just as in the native tree.
 // While a bundled modal is open, even a previously focused row behind it
 // must not receive Enter/Space. Leave the host's protected controls alone.
@@ -252,7 +300,7 @@ function DialogLayer(props: { modal: boolean; trusted: boolean; children: Compon
   const block = () => {
     const layer = ref.current!;
     const group = layer.closest(".uit-k-focus_group");
-    if (!props.modal || !group) return;
+    if (!props.modal || !group || !layer.contains(frontPopup(group) ?? null)) return;
     for (let branch: Element = layer; branch !== group; branch = branch.parentNode as Element) {
       for (const el of Array.from(branch.parentNode!.childNodes) as HTMLElement[]) {
         if (el.nodeType !== 1 || el === branch || el.inert || el.getAttribute("data-protected") !== null || el.querySelector(".uit-native")) continue;
@@ -692,6 +740,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     role: role || undefined,
     "aria-level": role === "heading" ? 2 : undefined,
     "data-uit-id": n.id,
+    "data-uit-popup": n.kind === "dialog" || (n.kind === "menu" && n.events[4]) ? "1" : undefined,
     "data-uit-drop": n.events[5] ? "1" : undefined,
     "data-uit-file-keys": trusted && n.kind === "tree" && hasFlag(n, "file_keys") ? "1" : undefined,
     "data-ui-trusted": trusted ? "1" : undefined,
@@ -875,6 +924,10 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       // only a bundled provider's dialog is modal (a scrim over the page): another's floats under
       // the host's protected layer (the confirmation bar), never covering or dimming it
       const modal = trusted && (n.flags & FLAG.modal) !== 0;
+      const dismiss = !!n.events[4] && !hasFlag(n, "no_dismiss") && !disabled;
+      const content = kids();
+      const first = env.tree.nodes.get(n.children[0]);
+      const header = dismiss && !n.text && first?.kind === "row" && first.layout.w.kind === "fit" ? content.shift() : null;
       return (
         <DialogLayer modal={modal} trusted={trusted}>
           <div
@@ -882,12 +935,16 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
             tabIndex={attrs.tabIndex ?? -1}
             aria-modal={modal ? "true" : undefined}
             onKeyDown={(e: KeyboardEvent) => {
-              if (e.key === "Escape" && env.dispatch(n.id, "toggle", { open: false })) e.preventDefault();
+              if (e.key === "Escape" && n.events[4] && env.dispatch(n.id, "toggle", { open: false })) e.preventDefault();
             }}
           >
-            {n.text ? <h2 class="uit-dialog-title">{n.text}</h2> : null}
+            {n.text || dismiss ? <div class="uit-dialog-head">
+              {n.text ? <h2 class="uit-dialog-title">{n.text}</h2> : header}
+              {dismiss ? <button type="button" class="uit-dialog-close" aria-label="Close" title="Close (Esc)"
+                onClick={dispatch("toggle", { open: false })}><UiIcon name="close" /></button> : null}
+            </div> : null}
             {desc}
-            {kids()}
+            {content}
           </div>
         </DialogLayer>
       );
@@ -955,6 +1012,7 @@ function inboxKey(e: KeyboardEvent) {
 export function UiTreeView(props: RenderEnv & { class?: string }) {
   const box = useRef<{ current: RenderEnv }>({ current: props });
   box.current.current = props;
+  const input = usePopupInput(box.current);
   const t = props.tree;
   const root = t.root ? t.nodes.get(t.root) : undefined;
   // Keep the source in this view, not in DataTransfer. Its browser drag image
@@ -1053,7 +1111,7 @@ export function UiTreeView(props: RenderEnv & { class?: string }) {
   };
   return (
     <UiEnv.Provider value={box.current}>
-      <div onDragStart={start} onDragOver={over} onDragLeave={hide} onDrop={over} onDragEnd={end}
+      <div ref={input} onDragStart={start} onDragOver={over} onDragLeave={hide} onDrop={over} onDragEnd={end}
         onKeyDown={t.profile === "desktop" ? inboxKey : undefined} class={"uit-root uit-p-" + t.profile + (props.class ? " " + props.class : "")} data-gen={t.gen} style={themeVars(t.theme)}>
         {root ? <NodeView node={root} parentDir={null} /> : null}
         <div ref={preview} aria-hidden="true" style={{ display: "none", position: "fixed", pointerEvents: "none", zIndex: 7,

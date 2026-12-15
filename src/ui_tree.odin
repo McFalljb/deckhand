@@ -303,7 +303,7 @@ UI_Tree_Field :: struct {
 	submit: bool,
 }
 
-UI_Tree_Role :: enum u8 {Node, Split_Handle, Scroll, Recover}
+UI_Tree_Role :: enum u8 {Node, Split_Handle, Scroll, Recover, Close}
 
 // A node laid out this frame (rebuilt by each ui_tree_build).
 UI_Tree_Item :: struct {
@@ -404,8 +404,8 @@ UI_Tree_State :: struct {
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
 	clips:       [dynamic]UI_Tree_Clip,
 	top_modal:   uiir.Node_Id,
-	popup:       uiir.Node_Id, // a dismissible menu, never an inline list of results
-	trigger:     uiir.Node_Id,
+	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
+	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
 	anchor:      [4]f32, // the triggering control's box before the intent changes the tree
 	host_modal:  bool, // set by the host: one of its modals or prompts is open (mod_prompt_open is read too)
 	dropped:     int, // nodes left out of this frame's layout past UIT_MAX_CLAY_ELEMENTS
@@ -512,9 +512,10 @@ ui_tree_state_check :: proc(s: ^UI_Tree_State) -> string {
 uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	live := make(map[uiir.Node_Id]bool, len(t.nodes), context.temp_allocator)
 	keys := make(map[u64]bool, 8, context.temp_allocator)
-	for n, i in t.nodes do if i > 0 {
+	for &n, i in t.nodes do if i > 0 {
 		live[n.id] = true
 		if n.kind == .Split do keys[uit_split_key(n)] = true
+		if n.kind == .Dialog && uit_dismissible(&n) do live[ui_tree_close_id(n.id)] = true
 	}
 	dead := make([dynamic]uiir.Node_Id, context.temp_allocator)
 	for id in s.fields do if id not_in live do append(&dead, id)
@@ -1217,7 +1218,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		// stay in the column's flow: only bundled chrome may float over a surface.
 		menu := n.kind == .Menu && n.events[.Toggle] != 0
 		popup := trusted && (menu || n.kind == .Menu && parent.dir == uiir.Dir.Row)
-		if menu && (trusted || s.popup == 0) do s.popup = id
+		if menu && ctx.modal == s.top_modal && (trusted || w.popups && s.popup == 0) do s.popup = id
 		role := UI_Tree_Role.Node
 		if popup {
 			ctx.owner, ctx.layer, ctx.clip, ctx.window = id, .Popover, -1, {}
@@ -1898,6 +1899,13 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 	}
 }
 
+ui_tree_close_id :: proc(dialog: uiir.Node_Id) -> uiir.Node_Id {return uiir.node_id_make("deckhand.uit.close", dialog, "")}
+
+@(private = "file")
+uit_dismissible :: proc(n: ^uiir.Node) -> bool {
+	return n.events[.Toggle] != 0 && .No_Dismiss not_in n.flags && .Disabled not_in n.flags
+}
+
 @(private = "file")
 uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, trusted: bool) {
 	t, s := w.t, w.s
@@ -1924,7 +1932,7 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	}
 	// only a bundled provider's dialog is modal: another's floats under every host modal layer
 	modal := trusted && .Modal in n.flags
-	layer := modal ? Layer.Modal : Layer.Popover
+	layer := modal ? Layer.Modal : ctx.modal != 0 ? Layer.Modal_Popover : Layer.Popover
 	z := i16(layer)
 	scrim_node := uiir.node_id_make("deckhand.uit.scrim", id, "")
 	scrim_elem := uit_elem(s, i, .Scrim)
@@ -1939,7 +1947,9 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 			backgroundColor = cc(pal.scrim),
 			floating = {attachTo = .Root, offset = {w.win.x, w.win.y}, zIndex = z},
 		}) {}
-		s.top_modal = id
+		s.top_modal, s.popup = id, 0
+	} else if ctx.modal == s.top_modal && (trusted || s.popup == 0 || !uit_trusted(t, &t.nodes[s.items[s.popup].index])) {
+		s.popup = id
 	}
 	ctx.owner, ctx.layer, ctx.clip, ctx.dialog = id, layer, -1, id
 	ctx.group, ctx.nav = 0, 0
@@ -1995,8 +2005,37 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 	uit_item(w, i, ctx, elem, role = .Scroll, hit = true)
 	if clay.UI(elem)(d) {
 		ctx.clip = uit_clip_push(s, elem, -1)
-		if title := uiir.str_get(t, n.text); title != "" do clay.TextDynamic(title, txt_single(ctx.fg, WEIGHT_HEADER))
-		uit_kids(w, n, ctx)
+		title := uiir.str_get(t, n.text)
+		first := n.first_child
+		if uit_dismissible(n) {
+			// Keep the corner in the layout, even without a title: it can never cover a field.
+			close := ui_tree_close_id(id)
+			button := uit_elem(s, i, .Label)
+			if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}, childAlignment = {y = .Center}}}) {
+				// A custom header (Settings, Chats) shares the row rather than adding an empty title bar.
+				if title == "" && first != 0 && t.nodes[first].kind == .Row && t.nodes[first].layout.w.kind == .Fit {
+					uit_node(w, first, ctx)
+					first = t.nodes[first].next_sibling
+				} else {
+					room := max(0, uit_room(w, elem) - f32(d.layout.padding.left + d.layout.padding.right) - px(36))
+					uit_text(uit_clip(title, room, WEIGHT_HEADER), txt_single(ctx.fg, WEIGHT_HEADER))
+					if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingFit()}}}) {}
+				}
+				bd := clay.ElementDeclaration{
+					layout = {sizing = {clay.SizingFixed(px(30)), clay.SizingFixed(px(30))}, childAlignment = {x = .Center, y = .Center}},
+					cornerRadius = clay.CornerRadiusAll(px(RADIUS_MD)),
+				}
+				if s.hover == close do bd.backgroundColor = cc(pal.hover)
+				if s.focused == close do bd.border = {color = cc(pal.accent), width = clay.BorderOutside(pu(2))}
+				if clay.UI(button)(bd) do icon(.Close, ctx.fg, ICON_SIZE_SM)
+			}
+			ctx.igroup, ctx.inav = 0, 0
+			uit_item(w, i, ctx, button, role = .Close, event = n.events[.Toggle], hit = true, focus = true, id = close)
+			if (s.hover == close || s.focused == close) && uit_room_for(w, 2) {
+				uit_show_tip(w, button, uit_elem(s, i, .Text), close, "Close (Esc)", trusted)
+			}
+		} else do uit_text(title, txt_single(ctx.fg, WEIGHT_HEADER))
+		for c := first; c != 0; c = t.nodes[c].next_sibling do uit_node(w, c, ctx)
 	}
 }
 
@@ -2011,19 +2050,21 @@ uit_tooltip :: proc(w: ^Walker, i: u32, ctx: Ctx, parent: Ctx) {
 	if s.hover != host && s.focused != host do return
 	hit, ok := s.items[host]
 	if !ok do return
-	b := clay.GetElementData(hit.elem)
-	if !b.found do return
-	text := uiir.str_get(t, n.text)
-	if text == "" do return
+	uit_show_tip(w, hit.elem, uit_elem(s, i), n.id, uiir.str_get(t, n.text), uit_trusted(t, n))
+}
+
+@(private = "file")
+uit_show_tip :: proc(w: ^Walker, anchor, elem: clay.ElementId, id: uiir.Node_Id, text: string, trusted: bool) {
+	b := clay.GetElementData(anchor)
+	if !b.found || text == "" do return
 	pref_w := min(text_w(text, FONT_UI_SMALL) + px(2 * SP_2) + 1, px(280))
 	p := place_popover({b.boundingBox.x, b.boundingBox.y, b.boundingBox.width, b.boundingBox.height}, pref_w, px(26), w.win.z, w.win.w)
-	elem := uit_elem(s, i)
-	w.reg.elements[n.id] = elem
+	w.reg.elements[id] = elem
 	// a bundled tooltip on the Tooltip layer; another's on the Popover one's floor, under the host's
 	// popovers and every host modal and prompt (and not shown while one is open: uit_node)
 	layer, z := Layer.Tooltip, i16(Layer.Tooltip)
-	if !uit_trusted(t, n) do layer, z = .Popover, i16(Layer.Popover)
-	layer_open(layer, n.id, false, false)
+	if !trusted do layer, z = .Popover, i16(Layer.Popover)
+	layer_open(layer, id, false, false)
 	defer layer_close()
 	if clay.UI(elem)({
 		layout = {sizing = {clay.SizingFit({max = p.w}), clay.SizingFit({max = px(UIT_TIP_MAX_H)})}, padding = {pu(SP_2), pu(SP_2), pu(SP_1), pu(SP_1)}},
@@ -2162,7 +2203,7 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		// Check the final, clipped geometry, not just the estimated viewport. A
 		// newly visible shell needs a full walk even after the last input event.
 		if it.culled do state.last_bounds, state.reflow = {}, true
-		if it.hit do hit_add({rect = rect, clip = clip, has_clip = true, node = id, event = it.event, owner = it.owner})
+		if it.hit do hit_add({rect = rect, clip = clip, has_clip = true, node = id, event = it.event, owner = it.owner, tip = it.role == .Close ? "Close" : ""})
 		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}
 	surface_registry_commit(cmds)
@@ -2241,7 +2282,7 @@ uit_dispatch :: proc(s: ^UI_Tree_State, i: u32, ev: uiir.Event_Kind, value := ""
 		route            = kind == .Core && p.trust == .Bundled ? .Command : .Event,
 	}
 	if ev == .Context || ev == .Press || ev == .Double_Click {
-		if box, ok := uit_box(ui_tree_elem(s, n.id)); ok do s.trigger, s.anchor = n.id, box
+		if box, ok := uit_box(ui_tree_elem(s, n.id)); ok do s.anchor = box
 	}
 	if s.on_event != nil do s.on_event(e, s.user)
 	return true
@@ -2295,6 +2336,8 @@ ui_tree_focus :: proc(s: ^UI_Tree_State, node: uiir.Node_Id) {uit_set_focus(s, n
 uit_activate :: proc(s: ^UI_Tree_State, id: uiir.Node_Id, it: ^UI_Tree_Item, mods: u32 = 0) -> bool {
 	t := s.tree
 	switch it.role {
+	case .Close:
+		return uit_dispatch(s, it.index, .Toggle, "false")
 	case .Recover:
 		uit_recover(s, it.index)
 		return true
@@ -2512,13 +2555,40 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			return true
 		}
 	}
-	if kind == .Down && s.popup != 0 && id != s.trigger {
-		pop := s.items[s.popup]
-		inside := false
-		if it != nil {
-			for i := it.index; i != 0; i = t.nodes[i].parent do if t.nodes[i].id == s.popup {inside = true; break}
+	// Claim both halves of an outside click. A drag that began inside has
+	// no claim, and a layer removed between Down and Up cannot dismiss its successor.
+	if kind == .Down || kind == .Up && button == 0 && s.outside != 0 {
+		front := s.popup != 0 ? s.popup : s.top_modal
+		if kind == .Down do s.outside = 0
+		if kind == .Up && s.outside != 0 && s.outside != front {
+			s.outside = 0
+			return true
 		}
-		if !inside && pop.modal == s.top_modal do uit_dispatch(s, pop.index, .Toggle, "false")
+		if front != 0 {
+			pop := s.items[front]
+			n := &t.nodes[pop.index]
+			inside := false
+			if it != nil {
+				for i := it.index; i != 0; i = t.nodes[i].parent do if i == pop.index {inside = true; break}
+			}
+			can := uit_dismissible(n)
+			if kind == .Up && s.outside != 0 {
+				s.outside = 0
+				if !inside && can do uit_dispatch(s, pop.index, .Toggle, "false")
+				return true
+			}
+			// Opening another context menu replaces the old one, without
+			// treating a secondary click as a dialog dismissal.
+			if button == 1 && !inside && n.kind == .Menu && it != nil && t.nodes[it.index].events[.Context] != 0 {
+				uit_dispatch(s, pop.index, .Toggle, "false")
+			}
+			protected := it != nil && (it.index == 0 || t.nodes[it.index].kind == .Native)
+			if button == 0 && !inside && !protected && (can || front == s.top_modal) {
+				s.active, s.outside = 0, front
+				if can do uit_set_focus(s, 0)
+				return true
+			}
+		}
 	}
 	// a surface's own pixels (its terminal, editor, page or app) are the window's: a press there
 	// takes the tree's focus off what it had and goes on to the surface's handlers (and
@@ -2566,6 +2636,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			return false
 		}
 		n := &t.nodes[it.index]
+		if button != 0 && it.role == .Close do return true
 		if button == 1 {
 			if n.events[.Context] != 0 do return uit_dispatch(s, it.index, .Context, fmt.tprintf("%v,%v", x, y))
 			return false

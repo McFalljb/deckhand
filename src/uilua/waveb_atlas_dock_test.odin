@@ -81,7 +81,7 @@ waveb_atlas_destinations :: proc(t: ^testing.T) {
 					testing.expect(t, dd_under(tr, dd_under(tr, tr.root, "overlay:dry_dock"), "setup") != 0)
 					dd_fire(t, &h, p, "toggle", "", "overlay:dry_dock")
 				} else {
-					dd_fire(t, &h, p, "press", "", "deckhand.settings", "esc")
+					dd_fire(t, &h, p, "press", "", "deckhand.settings", "done")
 				}
 				wb_sent(t, &h, "set_focus", `"widget":""`)
 			}
@@ -210,6 +210,7 @@ waveb_dock_close_discards_review :: proc(t: ^testing.T) {
 				dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_create", "new")
 			}
 			form := dd_under(tr, tr.root, "deckhand.dry_dock_create")
+			testing.expect(t, .No_Dismiss in tr.nodes[dd_key(tr, direct ? "overlay:dry_dock" : "dialog")].flags, "protect both creation routes")
 			testing.expect(t, form != 0 && tr.nodes[form].layout.w.kind == .Grow, "wizard fits its parent dialog")
 			testing.expect(t, dd_under(tr, form, "setup") != 0 && dd_under(tr, form, "row:1") == 0 && dd_under(tr, form, "create") == 0, "fresh setup, no abandoned rows or creation")
 			testing.expect_value(t, uiir.str_get(tr, tr.nodes[dd_under(tr, form, "name")].text), "")
@@ -554,7 +555,8 @@ dry_dock_large_template :: proc(t: ^testing.T) {
 		wb_sent(t, &h, "reveal_in_finder", `"path":"/docks/a"`)
 		dd_fire(t, &h, p, "press", "", "dock_inspector", "manifest")
 		testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "manifest_dialog")), "a32/"))
-		dd_fire(t, &h, p, "press", "", "manifest_dialog", "done")
+		testing.expect_value(t, dd_under(tr, dd_key(tr, "manifest_dialog"), "done"), 0)
+		dd_fire(t, &h, p, "toggle", "", "manifest_dialog")
 		dd_fire(t, &h, p, "press", "", "dock_inspector", "duplicate")
 		testing.expect(t, dd_key(tr, "row:32") != 0 && len(h.effects) == 0)
 		dd_fire(t, &h, p, "toggle", "", "dialog")

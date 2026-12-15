@@ -114,6 +114,12 @@ read-only `mirror`. Lua never sees terminal text or document content.
 
 ### Props
 
+A `ui.dialog` with `on_toggle` has a **Close** (×) button. Clicking it or clicking outside
+sends the same `toggle` (`open = false`) as Esc, only to the top popup. The click is consumed;
+dragging from inside does not close it. Set `dismiss = false` to omit the button and outside
+click dismissal without changing Esc. A dialog without `on_toggle` has neither. These rules
+also apply to non-modal and mod dialogs; a mod cannot dismiss a host modal.
+
 For a native editor page, `ui.dialog{replace_parent = true}` takes the place of its containing
 bundled modal without discarding that page's state. `ui.field{wrap = true, code = true}` uses
 monospaced source with a line-number gutter. `ui.button{save_key = true}` accepts ⌘S in the
@@ -146,7 +152,7 @@ auxiliary control during focus-group arrow navigation without disabling clicks o
 A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
-The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
+The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `dismiss`, `fallback`, `file_keys`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_double_click`, `on_drag`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.
 
 - Sizes (`w`, `h`): a number of points, `"grow"`, `"fit"` or `"N%"`; `grow = true | n`.
 - `pad`: `n`, `{v, h}` or `{top, right, bottom, left}`. `bg`, `fg`, `border`, `radius` name theme tokens.
@@ -160,7 +166,7 @@ The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `act
 - `icon`, `ui.icon{name = ...}`: a free-form icon name the client draws; there is no closed icon
   list in revision 1 (an unknown name draws nothing).
 - Kind-specific: `text` (or `[1]`), `label`, `desc`, `axis` (`ui.scroll`), `dir` and `ratio_key`
-  (`ui.split`), `on` (`ui.toggle`), `value` and `placeholder` (`ui.field`), `title` and `modal`
+  (`ui.split`), `on` (`ui.toggle`), `value` and `placeholder` (`ui.field`), `title`, `modal` and `dismiss`
   (`ui.dialog`), `src` (`ui.markdown`), `view` and `mirror` (`ui.surface`), `kind` and `ref`
   (`ui.surface`, `ui.native`), `items`, `render` and `key` (`ui.virtual_list`), `fallback`
   (`ui.slot`).

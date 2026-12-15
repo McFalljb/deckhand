@@ -388,9 +388,24 @@ test("desktop menus clear the tab strip and canvas, including editable copies", 
     assert.equal(copy.closest(".uit-k-scroll"), null);
     assert.notEqual(copy.style.position, "fixed");
     assert.ok(copy.hasClass("uit-from-mod"));
-    for (const e of [new FakeEvent("keydown", { key: "Escape" }), new FakeEvent("pointerdown")]) {
-      e.target = root;
+    // This fixture starts with Settings and a protected approval over the desk.
+    // A menu behind the approval must not take Escape or the scrim click.
+    const send = (e: FakeEvent, target: FakeElement) => {
+      e.target = target;
       root.ownerDocument.dispatchEvent(e);
+    };
+    const blocked = sent.length;
+    send(new FakeEvent("keydown", { key: "Escape" }), menu);
+    send(new FakeEvent("pointerdown", { button: 0 }), root.all("uit-scrim").at(-1)!);
+    send(new FakeEvent("click", { button: 0 }), root.all("uit-scrim").at(-1)!);
+    assert.equal(sent.length, blocked);
+    for (const n of m.nodes) if (n.k === "dialog") n.fl.push("hidden");
+    link.emit({ ...m, gen: ++m.gen });
+    await flush();
+    for (const events of [[new FakeEvent("keydown", { key: "Escape" })], [new FakeEvent("pointerdown", { button: 0 }), new FakeEvent("click", { button: 0 })]]) {
+      const before = sent.length;
+      for (const e of events) send(e, root.one("uit-root")!);
+      assert.equal(sent.length, before + 1);
       assert.equal(sent.at(-1).node, "0x11");
       assert.equal(sent.at(-1).event, "toggle");
     }

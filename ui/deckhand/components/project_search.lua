@@ -15,11 +15,8 @@ return ui.component{
 				on_press = ui.intent("open", {path = m.path, line = m.line})}
 		end
 		local close = deck.act("set_focus", {widget = ""})
-		return ui.dialog{key = "search", label = "Find in project", modal = true, on_toggle = close, w = ctx.profile == "compact" and 338 or 640,
+		return ui.dialog{key = "search", title = "Find in project", label = "Find in project", modal = true, on_toggle = close, w = ctx.profile == "compact" and 338 or 640,
 			ui.column{key = "body", gap = 10, pad = 14,
-				ui.row{key = "header", gap = 6, align = "center",
-					ui.text{key = "title", "Find in project", grow = 1, weight = "semibold"},
-					ui.button{key = "close", icon = "close", on_press = close}},
 				ui.field{key = "query", value = st.query, bg = "bg_field", placeholder = "Search file contents · case sensitive",
 					on_change = ui.intent("search"), on_submit = rows[1] and ui.intent("open", {path = p.results[1].path, line = p.results[1].line}) or nil},
 				ui.text{key = "count", #rows .. (#rows == 200 and "+ matches" or (#rows == 1 and " match" or " matches")), tone = "muted"},

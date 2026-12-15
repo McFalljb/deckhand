@@ -27,7 +27,7 @@ local function applied(p)
 	return ui.dialog{key = "applied-dialog", label = "What's applied to this tab", modal = true, w = 474, max_h = 540, gap = 10, pad = 16, bg = "pop", on_toggle = close,
 		ui.row{key = "head", gap = 8, align = "center",
 			ui.text{key = "title", "What's applied to this tab", weight = "bold", role = "heading", w = "grow"},
-			ui.badge{key = "harness", x.harness, tone = "accent"}, ui.button{key = "done", label = "Done", on_press = close}},
+			ui.badge{key = "harness", x.harness, tone = "accent"}},
 		ui.scroll{key = "facts", grow = 1, pad = 10, bg = "bg_panel", radius = "radius.md", table.unpack(rows)},
 		ui.row{key = "foot", gap = 8, wrap = true,
 			ui.button{key = "edit-flags", label = "Edit flags…", disabled = not p.local_user,

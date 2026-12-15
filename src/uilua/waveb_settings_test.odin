@@ -199,7 +199,8 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			host_update(&h)
 			host_activate(&h, p)
 			tr := &h.profiles[p].tree
-			for key in ([]string{"breadcrumb", "scope-tag", "esc", "done"}) do testing.expectf(t, waveb_find(tr, key) != 0, "chrome: %s", key)
+			testing.expect(t, waveb_find(tr, "esc") == 0 && tr.nodes[waveb_find(tr, "deckhand.settings")].events[.Toggle] != 0, "Settings uses the renderer close button")
+			for key in ([]string{"breadcrumb", "scope-tag", "done"}) do testing.expectf(t, waveb_find(tr, key) != 0, "chrome: %s", key)
 			if p == PROFILE_DESKTOP {
 				for key in ([]string{"appearance", "harnesses", "atlas", "machines"}) {
 					testing.expect(t, waveb_find(tr, fmt.tprintf("group:%s", key)) != 0, key)
@@ -363,10 +364,15 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "sync-assets")
 			testing.expect_value(t, len(h.effects), 0)
 			waveb_fire(t, &h, p, "confirm-sync", "press", "", `"action":"skills_trust_all"`)
+			h.view_rev += 1
+			assert(host_set_view(&h, "window", `{"last_result":{"command":"skill_adopt","ok":true,"data":{"dry_run":true,"conflict":true}}}`))
+			host_update(&h)
+			testing.expect(t, .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "protect the adoption preview")
 			waveb_fire(t, &h, p, "verify:check", "press", "", `"action":"skill_verify"`, `"name":"check"`, `"project_root":"/repo/harbor"`)
 			h.view_rev += 1
 			assert(host_set_view(&h, "window", `{"last_result":{"command":"skill_verify","ok":true,"data":{"name":"check","checks":[["./test"]],"checks_digest":"verified"}}}`))
 			host_update(&h)
+			testing.expect(t, .No_Dismiss not_in tr.nodes[waveb_find(tr, "deckhand.settings")].flags, "ordinary Settings can be dismissed again")
 			waveb_fire(t, &h, p, "run-checks", "press", "", `"action":"skill_verify"`, `"confirm_digest":"verified"`, `"run_checks":true`)
 			waveb_fire(t, &h, p, "actions/remove")
 			testing.expect_value(t, len(h.effects), 0)
@@ -382,6 +388,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			// An already-dirty buffer belongs to its original editor. Settings must
 			// not discard it or leave on a failed save.
 			waveb_fire(t, &h, p, "shared/edit")
+			testing.expect(t, .No_Dismiss in tr.nodes[waveb_find(tr, "deckhand.instructions")].flags, "protect instruction drafts")
 			waveb_fire(t, &h, p, "bar/done")
 			testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "actions/discard")].flags)
 			for ok, i in ([]bool{false, true}) {

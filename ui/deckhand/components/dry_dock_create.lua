@@ -160,7 +160,7 @@ local function inspector(p, st, d, compact)
 				local details = {}
 				for i, text in ipairs(lines) do details[i] = ui.text{key = "line:" .. i, text, wrap = true} end
 				items[#items + 1] = ui.dialog{key = "manifest_dialog", title = "Dry Dock manifest", modal = true, w = 600, on_toggle = ui.intent("manifest"),
-					ui.scroll{key = "details", max_h = 400, table.unpack(details)}, ui.button{key = "done", label = "Close", on_press = ui.intent("manifest")}}
+					ui.scroll{key = "details", max_h = 400, table.unpack(details)}}
 			end
 		end
 	else items[1] = ui.text{key = "empty", template and "Select a template." or "Select a dock.", tone = "muted"} end
@@ -404,6 +404,7 @@ local function review(p, st)
 			ui.text{key = "root", trim(st.name) .. "/", weight = "semibold"}, table.unpack(rows)}},
 		links + worktrees > 0 and ui.toggle{key = "ack", label = warning, on = st.ack, fg = "warm", on_toggle = ui.intent("ack")} or false,
 		ui.row{key = "actions", gap = 6, wrap = true,
+			ui.button{key = "close", label = "Cancel", tone = "muted", on_press = ui.intent("cancel", {direct = p.direct})},
 			ui.button{key = "save_recipe", label = "Save as template", disabled = p.web, on_press = not p.web and ui.intent("save") or nil},
 			ui.spacer{key = "space", grow = 1}, ui.button{key = "back", label = "← Back", on_press = ui.intent("back")},
 			ui.button{key = "create", label = "Create & open project", bg = (ui.tokens.dock_accent or "green"), fg = "text_on_accent", disabled = not ok,
@@ -421,8 +422,7 @@ local function wizard(p, st, compact)
 		ui.row{key = "head", h = 49, pad = {0, 18},
 			ui.column{key = "title", w = "grow", gap = 2,
 				ui.text{key = "heading", st.review and "Review Dry Dock" or "Create Dry Dock", role = "heading", weight = "semibold"},
-				ui.text{key = "step", st.review and "/ 2 of 2" or "/ 1 of 2", tone = "muted"}},
-			ui.button{key = "close", icon = "close", tone = "muted", pad = {0, 3}, on_press = ui.intent("cancel", {direct = p.direct})}},
+				ui.text{key = "step", st.review and "/ 2 of 2" or "/ 1 of 2", tone = "muted"}}},
 		ui.separator{key = "head_line"}, st.review and review(p, st) or setup(p, st, compact)}
 end
 
@@ -526,7 +526,7 @@ return ui.component{
 				method = i == 1 and (not pr or pr.repo ~= false) and "clone" or "copy"}
 		end
 		return ui.column{key = "dock_page", grow = 1, w = "grow",
-			st.creating and ui.dialog{key = "dialog", w = compact and "grow" or st.review and 710 or 968, pad = 1, gap = 1, modal = true,
+			st.creating and ui.dialog{key = "dialog", dismiss = compact and p.web, w = compact and "grow" or st.review and 710 or 968, pad = 1, gap = 1, modal = true,
 				on_toggle = ui.intent("cancel"), wizard(p, st, compact)} or false,
 			yard(p, st, compact)}
 	end,

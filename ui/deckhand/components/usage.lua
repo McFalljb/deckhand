@@ -110,7 +110,6 @@ local function view(p, st, compact)
 		ui.row{key = "header", gap = 6,
 			ui.text{key = "caption", "Tokens & cost · USD", w = "grow", weight = "semibold"},
 			ui.button{key = "refresh", label = "Refresh", icon = "refresh", h = 27, fg = "hi", on_press = deck.act("refresh_usage")},
-			p.focused and ui.button{key = "close", label = "Close", h = 27, tone = "muted", on_press = deck.act("set_focus", {widget = ""})} or false,
 		},
 		(compact and ui.column or ui.row){key = "periods", gap = 6, table.unpack(cards)},
 		#rows > 0 and ui.scroll{key = "accounts", max_h = compact and 350 or 436, gap = 8, table.unpack(rows)}
@@ -124,7 +123,7 @@ return ui.component{
 	state = {schema = 1, defaults = {period = "today"}},
 	select = function(v)
 		local u = v.usage or {}
-		return {items = u.items or {}, totals = u.totals or {}, breakdown = u.breakdown, focused = (v.status or {}).focus_widget == "usage"}
+		return {items = u.items or {}, totals = u.totals or {}, breakdown = u.breakdown}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

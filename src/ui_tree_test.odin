@@ -1059,6 +1059,81 @@ ui_tree_action_trust :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(evs), 5)
 }
 
+// Only a primary press outside the front layer dismisses it. Neither half
+// of that click can activate a control in the layer underneath.
+@(test)
+ui_tree_popup_dismiss :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	for mode in ([]string{"modal", "stack", "locked", "no handler", "floating", "mod", "menu"}) {
+		b := uitt_builder()
+		act := uiir.builder_action(&b, "ui.intent", `{}`, 2)
+		uiir.builder_open(&b, {kind = .Column, layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "root"})
+		uiir.builder_leaf(&b, {kind = .Button, events = uitt_ev(.Press, act), layout = {w = {kind = .Grow}, h = {kind = .Grow}}}, {key = "behind", text = "Behind"})
+		if mode == "stack" || mode == "menu" {
+			uiir.builder_open(&b, {kind = .Dialog, flags = {.Modal}, events = uitt_ev(.Toggle, act)}, {key = "parent", text = "Parent"})
+		}
+		front := uiir.Node{kind = .Dialog, flags = {.Modal}, events = uitt_ev(.Toggle, act)}
+		if mode == "locked" do front.flags += {.No_Dismiss}
+		if mode == "no handler" do front.events = {}
+		if mode == "floating" do front.flags = {}
+		if mode == "mod" do front.provider = 1
+		if mode == "menu" do front.kind, front.flags = .Menu, {}
+		uiir.builder_open(&b, front, {key = "front", text = mode == "stack" ? "" : "Front"})
+		uiir.builder_leaf(&b, {kind = .Button, provider = front.provider, events = uitt_ev(.Press, act)}, {key = "inside", text = "Inside"})
+		uiir.builder_close(&b)
+		if mode == "stack" || mode == "menu" do uiir.builder_close(&b)
+		uiir.builder_close(&b)
+		tree := uitt_finish(t, &b)
+		defer uiir.tree_destroy(&tree)
+		evs := make([dynamic]Uitt_Ev, context.temp_allocator)
+		s: UI_Tree_State
+		ui_tree_state_init(&s)
+		defer ui_tree_state_destroy(&s)
+		s.on_event, s.user = uitt_on_event, &evs
+		uitt_frames(&s, &tree)
+		uitt_check(t, &s, mode)
+		id, inside := uitt_id(&tree, "front"), uitt_id(&tree, "inside")
+		x, y := UW-10, UH-10
+		if mode != "menu" {
+			testing.expectf(t, uitt_click(&s, inside) && len(evs) == 1 && evs[0].node == inside, "%s: inside", mode)
+			clear(&evs)
+			r, _ := uitt_box(&s, inside)
+			ui_tree_pointer(&s, .Down, r.x+2, r.y+2)
+			ui_tree_pointer(&s, .Move, x, y)
+			ui_tree_pointer(&s, .Up, x, y)
+		}
+		ui_tree_pointer(&s, .Down, x, y, 1)
+		ui_tree_pointer(&s, .Up, x, y, 1)
+		testing.expectf(t, len(evs) == 0, "%s: drag or secondary click", mode)
+		down := ui_tree_pointer(&s, .Down, x, y)
+		up := ui_tree_pointer(&s, .Up, x, y)
+		testing.expectf(t, down && up, "%s: consume the click", mode)
+		can := mode != "locked" && mode != "no handler"
+		testing.expectf(t, len(evs) == (can ? 1 : 0), "%s: outside", mode)
+		close: uiir.Node_Id
+		for f in surface_registry.focus_order do if f != inside && s.items[f].dialog == id do close = f
+		testing.expectf(t, (close != 0) == (can && mode != "menu"), "%s: focusable close", mode)
+		if close != 0 {
+			r := clay.GetElementData(s.items[close].elem).boundingBox
+			hit := surface_hit(r.x+2, r.y+2)
+			testing.expect(t, hit != nil && hit.tip == "Close" && hit.node == close, "Close is named and hit")
+			ui_tree_pointer(&s, .Move, r.x+2, r.y+2)
+			cmds, _, _ := uitt_frames(&s, &tree)
+			testing.expectf(t, strings.contains(uitt_texts(cmds), "Close (Esc)"), "%s: hover tooltip", mode)
+			uitt_check(t, &s, mode)
+			ui_tree_pointer(&s, .Down, r.x+2, r.y+2)
+			uitt_frame(&s, &tree)
+			ui_tree_pointer(&s, .Up, r.x+2, r.y+2)
+			ui_tree_focus(&s, close)
+			testing.expect(t, uitt_key(&s, .ENTER) && len(evs) == 3)
+		}
+		if mode == "locked" do testing.expect(t, uitt_key(&s, .ESCAPE) && len(evs) == 1)
+		for ev in evs do testing.expectf(t, ev.node == id && ev.event == .Toggle && ev.value == "false", "%s: top only: %v", mode, ev)
+	}
+}
+
 // ---- focus ----
 
 @(test)
@@ -1097,7 +1172,8 @@ ui_tree_focus_navigation :: proc(t: ^testing.T) {
 	id :: proc(tree: ^uiir.Tree, key: string) -> uiir.Node_Id {return tree.nodes[uiir_find(tree, key)].id}
 	a, hb, bb, c, f, d := id(&tree, "a"), id(&tree, "holder"), id(&tree, "b"), id(&tree, "c"), id(&tree, "f"), id(&tree, "d")
 	order := surface_registry.focus_order[:]
-	want := []uiir.Node_Id{a, hb, bb, c, f, d}
+	close := ui_tree_close_id(id(&tree, "dlg"))
+	want := []uiir.Node_Id{a, hb, bb, c, f, close, d}
 	testing.expectf(t, len(order) == len(want), "focus order %v", order)
 	if len(order) == len(want) do for k in 0 ..< len(want) do testing.expectf(t, order[k] == want[k], "focus order %d", k)
 	// Tab with the keyboard elsewhere (a terminal's completion) is not the tree's

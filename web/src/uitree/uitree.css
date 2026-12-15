@@ -194,7 +194,13 @@
 .uit-dialog-layer > .uit-k-dialog { pointer-events: auto; }
 .uit-modal { pointer-events: auto; }
 .uit-scrim { position: absolute; inset: 0; background: var(--ui-scrim, var(--uit-scrim)); backdrop-filter: blur(3px); }
-.uit-dialog-title { margin: 0; font-size: 15px; }
+.uit-dialog-head { display: flex; flex: none; align-items: center; gap: 6px; }
+.uit-dialog-head > .uit-k-row { flex: 1; }
+.uit-dialog-title { margin: 0; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uit-dialog-close { display: grid; place-items: center; flex: none; margin-left: auto; width: 30px; height: 30px; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+.uit-p-compact .uit-dialog-close { width: var(--uit-tap); height: var(--uit-tap); }
+.uit-dialog-close:hover { background: var(--uit-c-hover); }
+.uit-dialog-close:focus-visible { outline: 2px solid var(--uit-c-accent); }
 /* a dialog from a provider that is not bundled: no scrim, kept clear of the host's protected bars
    (the confirmation bar sits above every uit- layer: app.css .confirm-bar, z-index 80) */
 .uit-dialog-mod { z-index: 20; }

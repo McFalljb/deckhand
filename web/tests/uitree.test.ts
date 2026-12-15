@@ -1095,6 +1095,69 @@ test("filter group: type, skip auxiliary controls and preview with Space only on
   });
 });
 
+test("a primary click dismisses only the front popup, never a drag or a protected draft", async () => {
+  const b = await R();
+  for (const profile of ["desktop", "compact"]) for (const mode of ["modal", "stack", "floating", "locked", "no handler", "mod", "menu"]) {
+    await withDom(b, async ({ root }) => {
+      const m = groupTree();
+      m.profile = profile;
+      m.providers.push({ id: "mod.x", trust: "mod" });
+      Object.assign(m.nodes[1], { k: "button", e: { press: 1 } });
+      Object.assign(m.nodes[5], { k: "dialog", t: "Front", fl: ["modal"], e: { toggle: 1 } });
+      if (mode === "stack") {
+        Object.assign(m.nodes[1], { k: "dialog", fl: ["modal"], e: { toggle: 1 } });
+        m.nodes[5].t = "";
+      }
+      if (mode === "mod") m.nodes[5].pv = 1;
+      if (mode === "menu") m.nodes[5].k = "menu";
+      if (mode === "floating" || mode === "menu") m.nodes[5].fl = [];
+      if (mode === "locked") m.nodes[5].fl.push("no_dismiss");
+      if (mode === "no handler") m.nodes[5].e = {};
+      const events: unknown[] = [];
+      const tree = ok(b.decode(m) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: (...args: unknown[]) => (events.push(args), true), surface: () => null }), root as any);
+      await flush();
+      const inside = root.one("uit-k-field")!;
+      const outside = root.all("uit-scrim").at(-1) ?? root.one("uit-k-button")!;
+      const send = (el: FakeElement, type: string, button = 0) => {
+        const e = new FakeEvent(type, { button, bubbles: true });
+        // The test DOM only bubbles; run the document's capture listeners first.
+        e.target = el;
+        el.ownerDocument.dispatchEvent(e);
+        if (!e.propagationStopped) el.dispatchEvent(e);
+        return e;
+      };
+      if (mode === "stack") {
+        const lower = root.all("uit-k-dialog")[0];
+        send(lower, "pointerdown"); send(lower, "click");
+      }
+      send(inside, "pointerdown"); send(inside, "click");
+      send(inside, "pointerdown"); send(outside, "pointerup"); send(outside, "click");
+      send(outside, "pointerdown", 2); send(outside, "pointerup", 2);
+      assert.deepEqual(events, [], mode);
+      assert.ok(send(outside, "pointerdown").propagationStopped, mode);
+      send(outside, "pointerup");
+      assert.ok(send(outside, "click").defaultPrevented, mode);
+      const toggle = ["0x20", "toggle", { open: false }];
+      const can = mode !== "locked" && mode !== "no handler";
+      assert.deepEqual(events, can ? [toggle] : [], mode);
+      const close = root.all("uit-k-dialog").at(-1)?.find((el) => el.getAttribute("aria-label") === "Close");
+      assert.equal(!!close, can && mode !== "menu", mode);
+      if (close) {
+        assert.equal(close.localName, "button");
+        assert.equal(close.getAttribute("title"), "Close (Esc)");
+        assert.ok(close.one("uit-icon"));
+        close.click();
+        assert.deepEqual(events, [toggle, toggle]);
+      }
+      if (mode === "locked") {
+        inside.dispatchEvent(new FakeEvent("keydown", { key: "Escape", bubbles: true }));
+        assert.deepEqual(events, [toggle]);
+      }
+    });
+  }
+});
+
 test("a nested dialog owns its fields, Tab order and keys independently of a surrounding focus group", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

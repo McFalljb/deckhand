@@ -99,6 +99,7 @@
 ---@class UiDialogProps: UiProps
 ---@field title? string
 ---@field modal? boolean
+---@field dismiss? boolean  -- default true: outside click and Close use on_toggle; false leaves Esc unchanged
 ---@class UiMarkdownProps: UiProps
 ---@field src? string
 ---@class UiDiffProps: UiProps
@@ -305,7 +306,7 @@ return {
 	component_fields = {"id", "slot", "order", "api", "select", "render", "compact", "state", "intents"},
 	-- the props the walker reads (sorted)
 	props = {
-		"active", "align", "axis", "bg", "border", "clip", "code", "desc", "dir", "disabled", "fallback",
+		"active", "align", "axis", "bg", "border", "clip", "code", "desc", "dir", "disabled", "dismiss", "fallback",
 		"fg", "file_keys", "focus_order", "focusable", "gap", "grow", "h", "hidden", "icon", "items", "justify",
 		"key", "kind", "label", "live", "max_h", "max_w", "min_h", "min_w", "mirror", "modal",
 		"motion", "name", "nav", "on", "on_change", "on_context", "on_double_click", "on_drag", "on_drop", "on_press", "on_select", "on_submit",

@@ -124,7 +124,7 @@ w15_set :: proc(h: ^Host, sel, json: string) {
 @(private = "file")
 w15_section :: proc(t: ^testing.T, h: ^Host, p: u8, id: string) {
 	key := fmt.tprintf("section:%s", id)
-	if !w15_has(h, p, "deckhand.settings", key) do w15_fire(t, h, p, "press", "", "deckhand.settings", "esc")
+	if !w15_has(h, p, "deckhand.settings", key) do w15_fire(t, h, p, "press", "", "deckhand.settings", "done")
 	w15_fire(t, h, p, "press", "", "deckhand.settings", key)
 }
 

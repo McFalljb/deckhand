@@ -211,6 +211,7 @@ waveb_work :: proc(t: ^testing.T) {
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"focus_widget":"project_search"}`))
 	host_update(&h)
 	S :: "deckhand.project_search"
+	testing.expect(t, work_node(tr, S, "close") == 0, "only the renderer provides Close")
 	e := work_event(t, &h, S, "query", "change", `{"value":"hit"}`)
 	work_expect(t, e, `"action":"search_project","args":{"text":"hit"}`)
 	work_expect(t, e, `"kind":"native"`)
@@ -448,7 +449,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_event(t, &h, J, "new")
 	testing.expect(t, work_node(tr, "actions", "cancel") != 0 && work_node(tr, "actions", "create") != 0)
 	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, "form", "harness")].text), "Limits: Settings › Job defaults")
-	testing.expect(t, work_node(tr, J, "form") != 0)
+	testing.expect(t, .No_Dismiss in tr.nodes[work_node(tr, J, "form")].flags, "protect job drafts")
 	work_expect(t, work_event(t, &h, "form", "name", "change", `{"value":"Check"}`), `"intent":"validate"`)
 	work_event(t, &h, "form", "schedule:Every N hours")
 	work_event(t, &h, "form", "every_n", "change", `{"value":"3"}`)

@@ -326,7 +326,7 @@ return ui.component{
 		if raw then body = ui.field{key = "source", value = raw, code = true, wrap = true, h = 420, bg = "bg_field", on_change = ui.intent("note")} end
 		if d.history then body = ui.scroll{key = "history_body", max_h = 452, pad = 14, run_history(p, d)} end
 		return ui.column{key = "launcher", new,
-			ui.dialog{key = "form", label = title, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
+			ui.dialog{key = "form", dismiss = false, label = title, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
 				ui.row{key = "head", pad = 14, align = "center", gap = 6, wrap = true,
 					ui.text{key = "title", title, weight = "bold", role = "heading", w = "grow"},
 					d.job and ui.button{key = "history", label = d.history and "Back" or "Run history", on_press = ui.intent("history")} or false,

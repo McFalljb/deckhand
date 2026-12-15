@@ -108,14 +108,13 @@ local function editor(p, st, file, compact)
 	else
 		content = ui.surface{key = "shared-editor", kind = "editor", view = "doc:" .. doc, grow = 1, min_w = 120}
 	end
-	return ui.dialog{key = "settings-editor", label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
+	return ui.dialog{key = "settings-editor", dismiss = false, label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
 		grow = 1, max_h = 686, pad = 1, gap = 1, bg = "pop", on_toggle = st.leaving and ui.intent("keep") or back,
 		ui.column{key = "editor", grow = 1,
 			ui.row{key = "header", h = 49, gap = compact and 4 or 8, pad = compact and {0, 8} or {0, 12, 0, 18}, align = "center",
 				ui.button{key = "back", label = "‹ Settings", disabled = st.leaving, on_press = back},
 				ui.text{key = "breadcrumb", "Instructions / " .. name, w = "grow", clip = true, weight = "semibold"},
-				ui.badge{key = "scope-tag", x.scope, max_w = compact and 90 or 320, clip = true, fg = "hi"},
-				ui.button{key = "esc", label = "✕", h = 30, w = 32, disabled = st.leaving, on_press = close}},
+				ui.badge{key = "scope-tag", x.scope, max_w = compact and 90 or 320, clip = true, fg = "hi"}},
 			ui.separator{key = "top"},
 			st.leaving and content or ui.row{key = "body", grow = 1, align = "stretch",
 				not compact and ui.scroll{key = "context", w = 258, h = "grow", pad = {18, 12}, bg = "rail",

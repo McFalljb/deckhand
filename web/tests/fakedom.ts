@@ -300,6 +300,9 @@ export class FakeElement extends FakeNode {
   find(pred: (el: FakeElement) => boolean): FakeElement | null {
     return this.findAll(pred)[0] ?? null;
   }
+  querySelectorAll(sel: string): FakeElement[] {
+    return this.findAll((el) => el.closest(sel) === el);
+  }
   querySelector(sel: string): FakeElement | null {
     if (sel.startsWith(".")) {
       const classes = sel.slice(1).split(".");

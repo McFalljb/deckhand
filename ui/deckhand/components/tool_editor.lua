@@ -237,13 +237,12 @@ local function editor(p, st, ctx)
 		return ui.button{key = key, save_key = true, label = compact and "Save" or "Save  ⌘S", h = 30, pad = {0, 10}, bg = ready and "hi" or "sel",
 			fg = ready and "text_on_accent" or "muted", disabled = not ready, on_press = save}
 	end
-	return ui.dialog{key = "settings-editor", label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
+	return ui.dialog{key = "settings-editor", dismiss = false, label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
 		grow = 1, max_h = 754, gap = 1, pad = 1, bg = "pop", on_toggle = leave(false),
 		ui.row{key = "head", h = 49, pad = {0, 16}, align = "center", gap = 9,
 			ui.button{key = "tool-cancel", label = "‹ Settings", fg = "hi", on_press = leave(false)},
 			ui.text{key = "title", section .. " / " .. name, weight = "semibold", w = "grow", clip = true},
-			ui.badge{key = "scope", scope, fg = "hi"},
-			ui.button{key = "close", icon = "close", on_press = leave(true)}},
+			ui.badge{key = "scope", scope, fg = "hi"}},
 		ui.separator{key = "top"},
 		ui.row{key = "body", grow = 1, align = "stretch",
 			not compact and ui.scroll{key = "context", w = 258, h = "grow", pad = 12, gap = 14, bg = "rail",

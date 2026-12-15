@@ -111,6 +111,8 @@ eventually
 assert_node deckhand.location m2 · proj2
 eventually 20000
 assert_rows machines m2:offline:3
+# The replica can change before the Bridge has drawn the offline header.
+assert_drawn Offline
 clicknode sessions/machine:1
 eventually
 assert_node machine_menu/connect Connect

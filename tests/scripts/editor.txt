@@ -76,8 +76,9 @@ wait 300
 paste echo 'int added;' >> hello.c\n
 wait 500
 clicknode tabs/tab:$strip2
-wait 800
+# Allow the editor's two-second disk poll to catch either write if the watcher misses it.
 command {"type":"editor_state","tab_id":$last}
+waitresult 3000 data.lines 5
 assert_result data.lines 5
 assert_result data.dirty false
 assert_result data.disk same
@@ -88,8 +89,8 @@ wait 300
 paste echo 'int theirs;' > hello.c\n
 wait 500
 clicknode tabs/tab:$strip2
-wait 800
 command {"type":"editor_state","tab_id":$last}
+waitresult 3000 data.disk changed
 assert_result data.disk changed
 assert_result data.dirty true
 shot editor/banner

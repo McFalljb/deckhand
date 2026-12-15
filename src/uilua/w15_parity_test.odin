@@ -266,7 +266,8 @@ bridge_menu_parity :: proc(t: ^testing.T) {
 			w15_fire(t, &h, D, "change", `{"value":"Check"}`, "library", "deckhand.picker", "form", "name")
 			w15_fire(t, &h, D, "change", `{"value":"Review"}`, "library", "deckhand.picker", "form", "prompt")
 			e = w15_fire(t, &h, D, "press", "", "library", "deckhand.picker", "form", "create")
-			testing.expect(t, w15_effect(e, `"action":"job_create"`, `"project_id":1`))
+			// the Mac's full job form saves through the window's note writer, owned by the row clicked
+			testing.expect(t, w15_effect(e, `"action":"job_form_save"`, `"project_id":1`, `"name":"Check"`, `"text":"Review"`))
 		}
 	}
 }

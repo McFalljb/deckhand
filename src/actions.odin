@@ -1025,8 +1025,8 @@ ACTIONS := [?]Action {
 		ui_do(core.Set_Left_Tab{tab = .Sessions, keep_layout = true})
 		if !state.layout.right_open do ui_do(core.Set_Layout{right_open = true})
 	}},
-	{id = "setup_pick_main", no_palette = true, pick_folder = true, make = setup_can_pick, ui = proc() {setup_picked("main")}},
-	{id = "setup_pick_chats", no_palette = true, pick_folder = true, make = setup_can_pick, ui = proc() {setup_picked("chats")}},
+	{id = "setup_pick_main", label = "Choose the main folder…", no_palette = true, pick_folder = true, make = setup_can_pick, ui = proc() {setup_picked("main")}},
+	{id = "setup_pick_chats", label = "Choose the chats folder…", no_palette = true, pick_folder = true, make = setup_can_pick, ui = proc() {setup_picked("chats")}},
 }
 
 // The tab `d` steps from the focused one, within the focused pane's strip (panes.odin).

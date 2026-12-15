@@ -57,21 +57,21 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder; **Chats** lists
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
-- **The work column**, with project tabs at its top: **Session · IDE · Jobs · Tools · Settings**.
+- **The work column**, with project modes at its top: **Session · IDE · Jobs · Tools · Settings**.
   A quiet fill marks the project mode; an underline marks the active tab. Each project session
   has two independent tab strips. **Session** holds the agent, shells,
   browser pages, apps and Atlas views. **IDE** holds editors, Markdown previews and Changes
   ([The Files tab](#the-files-tab); ⇧⌘E). Opening a file switches to IDE, whether you use the
   Explorer, ⌘P or a link in a terminal. **Open to the side** splits the IDE, not Session.
   Each strip remembers its focused tab, panes and splits. Switch back to **Session** to pick
-  up where you left off. A phone and a Mac can choose different project tabs.
+  up where you left off. A phone and a Mac can choose different project modes.
   Close a tab with **×**. Closing the last file leaves an empty editor; closing a shell or
   browser leaves files alone. Closing the session closes both sets of tabs.
   **Jobs** shows this project's [jobs](#the-jobs-tab) and
   **Tools** shows which tools are enabled here. Counts follow the session's project, or the
   selected project when no session is open. Use the back button to return to the session.
-  View › Sessions, Files, Jobs, **Project tools** and **Project settings** select the same tabs.
-  The **Settings** tab shows sources for launch defaults, instructions, environment and tools.
+  View › Sessions, Files, Jobs, **Project tools** and **Project settings** select the same modes.
+  The **Settings** mode shows sources for launch defaults, instructions, environment and tools.
   The harness is the global last choice; a project's last configured account takes precedence
   over the harness default. Without either, the last account used by that harness takes
   precedence over the environment default. Edit project AGENTS.md or CLAUDE.md in Instructions. Where there is

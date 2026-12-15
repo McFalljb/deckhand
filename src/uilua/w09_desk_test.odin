@@ -323,6 +323,10 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 		tree := &h2.profiles[p].tree
 		testing.expect_value(t, uiir.uiir_check(tree), "")
 		testing.expect(t, w9_path(tree, "no_session", "deckhand.welcome") != 0, "the welcome in place of a session")
+		for k in ([]string{"strip_empty", "section:usage", "state"}) do testing.expect(t, w9_path(tree, k) == 0, k)
+		for k in ([]string{"new", "open_folder", "new_chat"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", "actions", k) != 0, k)
+		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "new")
+		testing.expect(t, w9_effect(e, `"widget":"picker:choose"`), "no projects: reveal the project route without launching")
 	}
 }
 

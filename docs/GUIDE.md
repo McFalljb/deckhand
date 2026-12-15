@@ -854,9 +854,11 @@ machines. The same numbers are on the Dock icon (the sessions that need you) and
 machine's name in the navigator (that machine's alone, also while it is folded; an offline machine
 shows none). On a phone, **Bridge** opens the actions above the vertical list.
 
-**With no session open**, the Welcome card offers **New…**, **New chat** and **Add project…**.
-On desktop it also shows shortcuts for a new session (⇧⌘N), the palette (⌘K) and Settings (⌘,).
-The text, buttons and shortcuts wrap to the card’s width when you switch views or resize the window.
+**With no session open**, choose **New session** to pick or add a project, **Open folder…**
+to work in the IDE without adding a project (at your Mac), or **New chat** to chat outside
+a project. **Recent work** offers recent saved sessions and the last selected project when
+available. **Add project…** and **Dry Docks** are also on the welcome card. Opening a session
+restores your Inspector layout.
 
 **The Attention view** turns the Sessions tab into one list of your open sessions on every
 machine, ordered by what needs you. Switch with **By project | Attention** at the top of the
@@ -991,7 +993,7 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 
 ### Everyday tasks
 
-- **New…** on the Bridge, Welcome card or command palette opens the same menu as ⌘N.
+- **New…** on the Bridge or command palette opens the same menu as ⌘N.
   On desktop use ⌘1 through ⌘6 there for **New session in the selected project** (with the machine name), **Choose a project…**,
   **New chat**, **New Dry Dock**, **Add project…** and **Open folder…**, respectively.
   For a standalone chat, press **⌘N then ⌘3** or use File › New chat.

@@ -240,9 +240,7 @@ end
 
 local function strip(p, st, compact)
 	local focused = p.focused
-	if p.session == 0 then
-		return ui.text{key = "strip_empty", "No session: start one from the Bridge", pad = {8, 14}, tone = "muted"}
-	end
+	if p.session == 0 then return false end
 	-- A badge opens its own tab's editor until the first edit, cancel or list toggle.
 	local r = p.request
 	p.edit_serial = r.serial or 0

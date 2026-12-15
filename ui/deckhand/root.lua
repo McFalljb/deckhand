@@ -143,18 +143,18 @@ local function rails(p)
 	local left_weight = math.max(200, 260 + p.left_width - 300)
 	local right_weight = math.max(240, 281.5 + p.right_width - 320)
 	local rest = p.left and 1396 - left_weight or 1396
-	local right = p.right and not p.global
+	local right = p.right and not p.global and not p.welcome
 	local body = ui.column{key = "work", grow = right and rest - right_weight or rest, h = p.mac and (p.left or right) and "100%" or nil, min_w = 320, bg = "bg",
 		ui.use("deckhand.update_bar", {key = "update_bar"}),
 		ui.use("deckhand.handoff", {key = "handoff"}),
 		not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
 		canvas(p, false),
-		ui.separator{key = "status_line"},
-		ui.row{key = "status", h = 28, pad = {4, 14}, gap = 8, bg = "rail", tone = "muted",
+		not p.welcome and ui.separator{key = "status_line"} or false,
+		ui.row{key = "status", hidden = p.welcome and p.left, h = 28, pad = {4, 14}, gap = 8, bg = "rail", tone = "muted",
 			not p.left and ui.button{key = "show_bridge", icon = "sidebar_left", label = "Show Bridge", h = 22, pad = {0, 3}, fg = "hi",
 				on_press = deck.act("set_layout", {left_open = true})} or false,
-			ui.use("deckhand.location", {key = "address", w = "grow"}),
-			ui.text{key = "state", p.status, tone = "muted"},
+			not p.welcome and ui.use("deckhand.location", {key = "address", w = "grow"}) or false,
+			p.status and ui.text{key = "state", p.status, tone = "muted"} or false,
 		},
 	}
 	if right then
@@ -214,7 +214,8 @@ return ui.component{
 			web = web, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = active, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
 			left_tab = tab, workspace = st.workspace ~= nil, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
-			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),
+			welcome = tab == "sessions" and cur == 0 and active == 0 and not open and fw ~= "atlas" and not st.home_open,
+			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or nil),
 			settings = fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
@@ -277,7 +278,7 @@ return ui.component{
 				ui.use("deckhand.handoff", {key = "handoff"}),
 				not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
 				canvas(p, true),
-				not p.global and ui.slot("workspace.inspector", {key = "inspector"}) or false,
+				not p.global and not p.welcome and ui.slot("workspace.inspector", {key = "inspector"}) or false,
 				ui.slot("workspace.overlay", {key = "overlay"}),
 			},
 			p.settings and ui.use("deckhand.settings", {key = "settings"}) or nil,

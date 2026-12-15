@@ -2567,6 +2567,10 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	}
 	#partial switch e.key_code {
 	case .ENTER, .KP_ENTER, .SPACE:
+		if e.key_code == .SPACE && n.kind == .Button && n.events[.Press] != 0 && n.events[.Select] != 0 &&
+		   it.focus && it.modal == s.top_modal && uit_trusted(t, n) && .Disabled not_in n.flags {
+			return uit_dispatch(s, it.index, .Select)
+		}
 		return uit_activate(s, s.focused, &it)
 	case .ESCAPE:
 		if it.dialog != 0 {
@@ -2576,8 +2580,11 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 	case .UP, .DOWN, .LEFT, .RIGHT, .HOME, .END:
 		if it.group == 0 do return false
 		items := make([dynamic]uiir.Node_Id, context.temp_allocator)
-		for f in surface_registry.focus_order {
-			if g, has := s.items[f]; has && g.group == it.group do append(&items, f)
+		// Include rows farther down a scroll view, but not auxiliary buttons
+		// (negative focus order), hidden nodes or controls behind a modal.
+		for f in s.order {
+			g := s.items[f]
+			if g.focus && g.modal == it.modal && g.group == it.group && t.nodes[g.index].focus.order >= 0 do append(&items, f)
 		}
 		if len(items) == 0 do return false
 		at := -1
@@ -2599,6 +2606,23 @@ ui_tree_key :: proc(s: ^UI_Tree_State, e: ^sapp.Event) -> bool {
 			other := s.items[items[to]]
 			if t.nodes[other.index].kind != .Tree_Item || t.nodes[other.index].component != n.component do return true
 			if !uit_dispatch(s, other.index, .Select) do return true
+		}
+		target := s.items[items[to]]
+		if box, found := uit_box(target.elem); found {
+			for p := t.nodes[target.index].parent; p != 0; p = t.nodes[p].parent {
+				id := t.nodes[p].id
+				sc := s.items[id]
+				if sc.role != .Scroll do continue
+				view, ok := uit_box(sc.elem)
+				if !ok do break
+				delta := min(box.y - view.y, 0) + max(box.y + box.w - view.y - view.w, 0)
+				if delta != 0 {
+					off := s.scroll[id]
+					off.y = max(0, off.y + delta)
+					s.scroll[id] = off
+				}
+				break
+			}
 		}
 		uit_set_focus(s, items[to])
 		return true

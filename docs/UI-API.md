@@ -113,8 +113,10 @@ bundled modal without discarding that page's state. `ui.field{wrap = true, code 
 monospaced source with a line-number gutter. `ui.button{save_key = true}` accepts ⌘S in the
 topmost bundled modal. A visible bundled `ui.button` can set `shortcut` to `f2` or
 `cmd+backspace` for an Explorer action, `cmd+z` for a focused undo button, or `j` / `k` for the Changes viewer.
-A focused
-text field, modal, or native typing surface keeps its keys. These options don't grant
+On a focused, enabled bundled `ui.button` that declares both `on_press` and `on_select`,
+Space sends `on_select`; click and Enter still send `on_press`. A negative `focus_order` skips an
+auxiliary control during focus-group arrow navigation without disabling clicks or Tab.
+A focused text field, modal, or native typing surface keeps its keys. These options don't grant
 file access or change provider trust.
 
 The walker reads exactly these props: `code`, `replace_parent`, `save_key`, `active`, `align`, `axis`, `bg`, `border`, `clip`, `desc`, `dir`, `disabled`, `fallback`, `fg`, `focus_order`, `focusable`, `gap`, `grow`, `h`, `hidden`, `icon`, `items`, `justify`, `key`, `kind`, `label`, `live`, `max_h`, `max_w`, `min_h`, `min_w`, `mirror`, `modal`, `motion`, `name`, `nav`, `on`, `on_change`, `on_context`, `on_drop`, `on_press`, `on_select`, `on_submit`, `on_toggle`, `pad`, `placeholder`, `radius`, `ratio_key`, `ref`, `render`, `role`, `selected`, `shortcut`, `src`, `text`, `title`, `tone`, `value`, `view`, `w`, `weight`, `wrap`.

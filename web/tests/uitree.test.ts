@@ -846,6 +846,37 @@ test("focus group: Arrow, Home, End move focus among its items (wrapping), Escap
   });
 });
 
+test("filter group: type, skip auxiliary controls and preview with Space only on the focused bundled button", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    b.fieldDrafts.clear();
+    const m = groupTree();
+    m.nodes[1].k = "focus_group";
+    Object.assign(m.nodes[2], { k: "field", i: "search", e: { change: 1, toggle: 1 } });
+    Object.assign(m.nodes[3], { k: "button", f: { order: -1 } });
+    Object.assign(m.nodes[4], { k: "button", e: { press: 1, select: 1 } });
+    const events: string[] = [];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: (_: string, ev: string) => (events.push(ev), true), surface: () => null }), root as any);
+    await flush();
+    const input = root.one("uit-k-field")!;
+    const row = root.all("uit-k-button")[1];
+    input.focus();
+    input.value = "ship";
+    input.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    row.dispatchEvent(new FakeEvent("keydown", { key: " ", bubbles: true }));
+    assert.deepEqual(events, ["change"]);
+    input.dispatchEvent(new FakeEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    assert.equal(root.ownerDocument.activeElement, row);
+    const space = new FakeEvent("keydown", { key: " ", bubbles: true });
+    row.dispatchEvent(space);
+    assert.ok(space.defaultPrevented);
+    row.click();
+    assert.deepEqual(events.slice(-2), ["select", "press"]);
+    b.fieldDrafts.clear();
+  });
+});
+
 test("field: the draft and caret survive patches (its own text, a sibling's, its parent's) and a remount; IME composition holds", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

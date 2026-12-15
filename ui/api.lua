@@ -75,7 +75,7 @@
 ---@field on_press? UiAction
 ---@field on_change? UiAction
 ---@field on_submit? UiAction
----@field on_select? UiAction
+---@field on_select? UiAction  -- focused bundled button with on_press: Space
 ---@field on_toggle? UiAction
 ---@field on_drop? UiAction
 ---@field on_context? UiAction

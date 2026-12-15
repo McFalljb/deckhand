@@ -266,6 +266,8 @@ function FieldView(props: { node: UiNode; attrs: Record<string, any> }) {
   const keep = (el: HTMLInputElement | HTMLTextAreaElement) => {
     fieldDrafts.set(node.id, { value: el.value, start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length });
   };
+  // A cancellable single-line filter updates the list before focus leaves it.
+  const live = node.icon === "search" && !!node.events[1] && !!node.events[4] && !hasFlag(node, "wrap");
   const multi = hasFlag(node, "wrap");
   const Tag = (multi ? "textarea" : "input") as any;
   return (
@@ -276,9 +278,21 @@ function FieldView(props: { node: UiNode; attrs: Record<string, any> }) {
       placeholder={node.sem.desc || undefined}
       disabled={hasFlag(node, "disabled")}
       aria-describedby={undefined}
-      onInput={(e: Event) => keep(e.currentTarget as HTMLInputElement)}
+      onInput={(e: Event) => {
+        const el = e.currentTarget as HTMLInputElement;
+        keep(el);
+        if (live && !composing.current) env.current.dispatch(node.id, "change", { value: el.value });
+      }}
       onKeyUp={(e: Event) => fieldDrafts.has(node.id) && keep(e.currentTarget as HTMLInputElement)}
       onKeyDown={(e: KeyboardEvent) => {
+        if (live && e.key === "Escape" && !composing.current && !e.isComposing) {
+          e.preventDefault();
+          e.stopPropagation();
+          fieldDrafts.delete(node.id);
+          (e.currentTarget as HTMLInputElement).value = "";
+          env.current.dispatch(node.id, "toggle", { on: false });
+          return;
+        }
         if (e.key !== "Enter" || composing.current || (e as any).isComposing || (multi && !(e.metaKey || e.ctrlKey))) return;
         e.preventDefault();
         env.current.dispatch(node.id, "submit", { value: (e.currentTarget as HTMLInputElement).value });
@@ -613,8 +627,16 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     "aria-live": LIVE[n.sem.live] ?? undefined,
     "aria-disabled": disabled ? "true" : undefined,
   };
-  if (n.focus.on || INTERACTIVE.has(n.kind)) attrs["data-uit-item"] = "";
+  if (n.focus.order >= 0 && (n.focus.on || INTERACTIVE.has(n.kind))) attrs["data-uit-item"] = "";
   if (n.focus.on && !INTERACTIVE.has(n.kind)) attrs.tabIndex = 0;
+  if (trusted && !disabled && n.kind === "button" && n.events[0] && n.events[3]) {
+    attrs.onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== " " || e.isComposing || e.currentTarget !== (e.currentTarget as HTMLElement).ownerDocument.activeElement) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dispatch("select")();
+    };
+  }
   if (n.events[6]) {
     attrs.onContextMenu = (e: MouseEvent) => {
       rememberTrigger(e);
@@ -740,7 +762,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       return <FieldView node={n} attrs={attrs} />;
     case "tree_item":
       return (
-        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), dispatch(pickSelect(n))(e))}>
+        <div {...attrs} role="treeitem" aria-level={treeLevel(env.tree, n)} aria-selected={selected ? "true" : "false"} aria-expanded={n.children.length ? "true" : undefined} tabIndex={-1} onClick={(e: Event) => (e.stopPropagation(), dispatch(pickSelect(n))(e))} onKeyDown={(e: KeyboardEvent) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), dispatch(pickSelect(n))(e))}>
           <span class="uit-tree-label">
             {icon ? <UiIcon name={icon} /> : null}
             <span class="uit-label">{label}</span>

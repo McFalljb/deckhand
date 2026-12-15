@@ -151,8 +151,12 @@ shot jobs/row-dark
 # Open last report opens the summary and marks it read
 clicknode job:ok1/history/report
 waitstate 3000 jobs.8.unread 0
-clicknode job:ok1/head/name
+# Opening the report switches to the editor. Return to the project list.
+clicknode modes/mode:jobs
 eventually
+clicknode scope/project
+eventually
+assert_no_node job:ok1/history
 # ---- schedules: late tick → one skipped line (asleep)
 ui_command {"type":"job_set_enabled","job":"late1","on":true}
 jobs_clock 0
@@ -256,15 +260,19 @@ eventually
 # ---- New job…: the form; Create writes the note (enabled), owned by proj
 clicknode deckhand.job_sheet/new
 eventually
-assert_node deckhand.job_sheet/form New job
-clicknode fields/name
+assert_drawn New job
+assert_node form/actions/create Create
+clicknode field:name/name
 type zz sheet job
+clicknode step:1/prompt
+type Check the build.
 clicknode fields/custom
 eventually
-clicknode fields/schedule
+scrollnode form/body -120
+wait 200
+clicknode field:schedule/schedule
+key a cmd
 type 15 8 * * *
-clicknode fields/prompt
-type Check the build.
 clicknode fields/owners/for:* 3
 eventually
 shot jobs/sheet-new-dark

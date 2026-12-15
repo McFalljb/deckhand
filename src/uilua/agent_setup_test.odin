@@ -20,7 +20,7 @@ agent_setup_scopes :: proc(t: ^testing.T) {
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
 		assert(host_set_view(&h, "tools", `{"project":{"id":7,"label":"Harbor","workspace":"/harbor"},"catalog":{"items":[
-			{"id":"skill:test","name":"test","kind":"skills","assign":{"all":true,"on":1,"of":2,"projects":[{"ws":7,"label":"Harbor","set":"off","on":false,"why":""},{"ws":8,"label":"Workshop","set":"inherit","on":true,"why":""}]},"global":{"on":true,"source":"global"},"here":{"on":false,"source":"workspace","workspace":"off"}},
+			{"id":"skill:test","name":"test","kind":"skills","assign":{"all":true,"on":1,"of":2,"projects":[{"ws":7,"label":"Harbor","set":"off","on":false,"why":""},{"ws":8,"label":"Workshop","set":"inherit","on":true,"why":""}]},"global":{"on":true,"source":"global"},"here":{"on":true,"source":"global","workspace":"inherit"}},
 			{"id":"skill:locked","name":"locked","kind":"skills","locked":true,"global":{"on":true,"source":"lock"},"here":{"on":true,"source":"lock"}}]},
 			"instructions":{"plans":[{"harness":"pi","mode":"inherit","apply":"reload","layers":[{"kind":"project","delivery":"native","name":"AGENTS.md","present":true},{"kind":"shared","delivery":"managed","name":"AGENTS.md","present":true},{"kind":"harness_addition","delivery":"excluded","name":"pi.md","present":false}]}]}}`))
 		assert(host_set_view(&h, "settings", `{"can_manage_tools":true,"skills":[{"name":"test","id":"test","source":"deckhand","version":2,"path":"/private/test.md","trusted":true}]}`))
@@ -42,6 +42,19 @@ agent_setup_scopes :: proc(t: ^testing.T) {
 		testing.expect(t, .Selected not_in tr.nodes[waveb_find(tr, "project:7")].flags && .Selected in tr.nodes[waveb_find(tr, "project:8")].flags)
 		if web {
 			testing.expect(t, has(texts_in(tr, "", "here"), "At your Mac · Studio"))
+			for key in ([]string{"head/new", "head/bulk", "actions/edit", "actions/more", "lock", "target-harness:pi"}) {
+				i := waveb_find(tr, key)
+				testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "web: %s", key)
+			}
+			for n in tr.nodes do for i in n.events {
+				if i == 0 do continue
+				a := tr.actions[i]
+				id := uiir.str_get(tr, a.id)
+				switch id {
+				case "catalog_set_activations", "set_pi_extension", "skill_set_scope", "subagent_profile_set", "mod_approve", "mod_disable", "ledger_undo", "instructions_set", "prompt_create":
+					testing.expectf(t, .Disabled in n.flags, "no enabled web mutation: %s", id)
+				}
+			}
 			for n in tr.nodes do testing.expect(t, !strings.contains(uiir.str_get(tr, n.text), "/private/"))
 		} else {
 			waveb_fire(t, &h, p, "project:7")
@@ -57,11 +70,24 @@ agent_setup_scopes :: proc(t: ^testing.T) {
 			i := waveb_find(tr, "switch:skill:test")
 			testing.expectf(t, i != 0 && .Selected not_in tr.nodes[i].flags && (.Disabled in tr.nodes[i].flags) == web, "%s: %s", platform, tab)
 			testing.expect(t, waveb_find(tr, "switch:skill:locked") == 0, "a protected item cannot be assigned")
-			if !web {
+			if web {
+				waveb_fire(t, &h, p, "options:skill:test")
+				for key in ([]string{"actions/inherit", "actions/edit", "add-library", "head/new"}) {
+					j := waveb_find(tr, key)
+					testing.expectf(t, j != 0 && .Disabled in tr.nodes[j].flags, "web project: %s", key)
+				}
+				waveb_fire(t, &h, p, "actions/trace")
+				testing.expect(t, waveb_find(tr, "trace/here") != 0)
+			} else {
 				waveb_fire(t, &h, p, "switch:skill:test", "toggle", "", `"action":"catalog_set_activations"`, `"7/skill:test=on"`)
 				waveb_fire(t, &h, p, "add-library")
 				waveb_fire(t, &h, p, "add:skill:test")
 				waveb_fire(t, &h, p, "turn-on", "press", "", `"changes":["7/skill:test=on"]`)
+				waveb_fire(t, &h, p, "head/new")
+				waveb_fire(t, &h, p, "new:skills")
+				for key in ([]string{"name", "description", "body"}) do waveb_fire(t, &h, p, fmt.tprintf("field:%s/%s", key, key), "change", `{"value":"test"}`)
+				waveb_fire(t, &h, p, "create", "press", "", `"action":"skill_write"`, `"op":"add"`, `"scope_projects":"/harbor"`)
+				waveb_fire(t, &h, p, "new-form", "toggle")
 			}
 		}
 		testing.expectf(t, len(h.diags) == 0 && uiir.uiir_check(tr) == "", "%v", h.diags[:])

@@ -361,8 +361,12 @@ w10_settings_sections_and_search :: proc(t: ^testing.T) {
 		}
 	}
 	w10_view(&h, "window", `{}`)
+	w10_view(&h, "status", `{"focus_widget":"settings_crew"}`)
+	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Tool library"))
+	testing.expect(t, first_key(initial, "tool:subagent:worker") != 0 && first_key(initial, "tool:skill:review") == 0, "Crew deep link selects the Crew kind")
 	w10_view(&h, "status", `{"focus_widget":"settings_tools"}`)
 	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Tool library"))
+	testing.expect(t, first_key(initial, "tool:skill:review") != 0, "the library opens all kinds")
 	w10_view(&h, "status", `{"focus_widget":"settings"}`)
 	testing.expect(t, has(texts_in(initial, "header", "breadcrumb"), "Settings / Instructions"))
 	w10_view(&h, "status", `{"focus_widget":"settings_tools"}`)

@@ -136,10 +136,9 @@ return ui.component{
 		local can_create = not bulk and (p.local_user or p.agent_write)
 		local create = can_create and st.creating
 		return ui.column{key = "skills", gap = 12,
-
 			not bulk and k.section{key = "installed", label = "Skills",
 				action = can_create and k.button{key = "new-skill", label = create and "Cancel" or "New skill…", on_press = ui.intent("create")} or nil} or false,
-			not bulk and not p.can_adopt and (p.agent_write ~= nil or p.local_user) and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true} or false,
+			not bulk and ctx.placement ~= "web-skill" and not p.can_adopt and (p.agent_write ~= nil or p.local_user) and ui.text{key = "here", "Edit at your Mac · " .. p.host, tone = "secondary", wrap = true} or false,
 			create and k.card{key = "create",
 				p.agent_write and ui.text{key = "here", "Saved as an agent write", tone = "secondary"} or false,
 				k.field{key = "name", value = st.name, label = "Skill name", on_change = ui.intent("input", {key = "name"})},

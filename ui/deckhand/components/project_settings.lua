@@ -2,7 +2,6 @@
 -- Resolve labels and provenance from the same snapshots as Settings and Tools.
 local k = ui.kit
 local KINDS = {{"skills", "Skills"}, {"subagents", "Crew"}, {"mcp", "MCP servers"}, {"extensions", "Extensions"}}
-local SOURCES = {workspace = "Project", template = "Project template", external = "Harness", lock = "Locked", global = "Global"}
 
 local function body(p, st, ctx)
 	local compact, matrix = ctx.profile == "compact", ctx.placement == "matrix"
@@ -16,12 +15,11 @@ local function body(p, st, ctx)
 	local function row(id, name, value, source, target, local_only, control)
 		local mac = local_only and p.web
 		local action
-		if matrix and target == "tools" then action = deck.act("set_focus", {widget = "settings_tools"})
-		elseif target == "tools" then action = deck.act("set_left_tab", {tab = "tools", keep_layout = true})
+		if target == "tools" then action = deck.act("set_focus", {widget = "settings_tools"})
 		elseif target == "launch" then action = ui.intent("launch", {project_id = p.project.id})
 		elseif target then action = deck.act("set_focus", {widget = target}) end
-		local action_label = target == "launch" and "New session…" or target == "tools" and "Project tools"
-			or target == "settings_instructions" and "Instructions" or id == "environment" and "Configuration files"
+		local action_label = target == "launch" and "New session…" or target == "tools" and "Tool library"
+			or id == "environment" and "Configuration files"
 			or id == "default_account" and "Accounts" or "Default flags"
 		return (compact and ui.column or ui.row){key = id, gap = 8, pad = {8, 0}, align = compact and "start" or "center",
 			ui.column{key = "summary", w = "grow", gap = 4,
@@ -50,7 +48,7 @@ local function body(p, st, ctx)
 		return (defaults[key] or "") ~= "" and defaults[key] or "Harness default"
 	end
 	local modes = {}
-	if (h.instruction_mode or "") ~= "" then
+	if matrix and (h.instruction_mode or "") ~= "" then
 		for _, mode in ipairs({"inherit", "append", "replace"}) do
 			local label = ({inherit = "Nothing extra", append = "Add to shared", replace = "Replace shared"})[mode]
 			modes[#modes + 1] = k.button{key = "mode:" .. mode, label = label, intent = "quiet", disabled = p.web,
@@ -91,15 +89,11 @@ local function body(p, st, ctx)
 	end
 	if #modes > 0 then add(row("instruction_mode", "Instructions", title .. " additions", "Harness", nil, false,
 		ui.row{key = "modes", gap = 2, wrap = true, table.unpack(modes)})) end
-	add(k.section{key = "tools", label = matrix and "Tools by scope" or "Enabled for this project"})
+	add(k.section{key = "tools", label = "Tools by scope"})
 	for _, kind in ipairs(KINDS) do
-		local count, sources, seen = 0, {}, {}
+		local count = 0
 		for _, t in ipairs(p.tools) do
-			if t.kind == kind[1] and t.here and t.here.on then
-				count = count + 1
-				local source = SOURCES[t.here.source] or t.here.source or "Unknown"
-				if not seen[source] then sources[#sources + 1], seen[source] = source, true end
-			end
+			if t.kind == kind[1] and t.here and t.here.on then count = count + 1 end
 		end
 		local k = kind[1]
 		local summary = count .. " enabled"
@@ -110,7 +104,7 @@ local function body(p, st, ctx)
 			for _, x in ipairs(k == "mcp" and p.mcp or k == "extensions" and p.plugins or {}) do if x.harness == h.id then n = n + 1 end end
 			if n > 0 then summary = summary .. " · " .. n .. " listed by harness" end
 		end
-		add(row(k == "subagents" and "crew" or k, kind[2], summary, matrix and title or count > 0 and table.concat(sources, " · ") or "Project", k == "skills" and "tools" or nil))
+		add(row(k == "subagents" and "crew" or k, kind[2], summary, title, k == "skills" and "tools" or nil))
 	end
 	return k.card{key = "matrix:" .. h.id, gap = 4, table.unpack(rows)}
 end

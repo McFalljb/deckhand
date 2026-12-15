@@ -123,7 +123,7 @@ end
 
 local function reason(t, row)
 	if t.locked then return SOURCE.lock end
-	if (row.why or "") ~= "" then return "Not allowed here: " .. row.why end
+	if (row.why or "") ~= "" then return row.why:match("^Not allowed here:") and row.why or "Not allowed here: " .. row.why end
 end
 
 local function batch(changes)
@@ -315,7 +315,7 @@ local function matches(p, st, t, kind, adding)
 	if adding then
 		if not switchable(t) or t["local"] or here.on or reason(t, here) then return false end
 	elseif f == "Found in harness files" then
-		if not t.native then return false end
+		if not t.native and not t.found_by_harness then return false end
 	elseif f == "Archived or removed" then
 		if not t.archived then return false end
 	elseif t.native or t.archived then return false end
@@ -333,7 +333,7 @@ local function matches(p, st, t, kind, adding)
 	end
 	local query = (adding and st.add_search or not adding and st.tool_search or ""):lower()
 	if query == "" then return true end
-	local haystack = table.concat({t.name, t.id, t.owner or "", LABEL[t.kind], summary(p, t), p.manage and (x.path or t.origin or "") or "", x.description or ""}, " "):lower()
+	local haystack = table.concat({t.name, t.id, t.owner or "", LABEL[t.kind], summary(p, t), p.manage and (x.path or t.origin or "") or "", p.manage and x.description or ""}, " "):lower()
 	if haystack:find(query, 1, true) then return true end
 	for _, row in ipairs((t.assign or {}).projects or {}) do if row.on and row.label:lower():find(query, 1, true) then return true end end
 	return false
@@ -534,12 +534,14 @@ local function project_row(p, st, t)
 	if can then
 		local origin = t["local"] and p.project.label .. " only" or x.builtin and "Built-in" or "Library"
 		local choice = r.on and "On here" or "Off in " .. p.project.label
-		local from = actual.source == "template" and source(p, actual) or r.set == "inherit" and "Library default" or "Set for this project"
+		if actual.source == "template" then origin = source(p, actual)
+		elseif r.set == "inherit" and origin == "Library" then origin = "Library default" end
 		description = blocked or origin .. " · " .. choice .. " · " .. targets(t, x)
-		if not blocked and actual.source == "template" then description = description .. " · " .. from end
 	end
 	local open = st.selected == t.id
 	local edit = p.manage and not blocked
+	local path = x.path or t.origin or ""
+	local file = p.manage and path:sub(1, 1) == "/"
 	return N(ui.column, {key = "tool:" .. t.id, gap = 6},
 		ui.row{key = "row", min_h = 44, gap = 8, align = "center",
 			can and not blocked and ui.toggle{key = "switch:" .. t.id, label = t.name, clip = true, min_h = 44, on = r.on, disabled = not edit,
@@ -554,8 +556,8 @@ local function project_row(p, st, t)
 			can and k.button{key = "inherit", label = "Use library default", disabled = not edit, on_press = edit and batch({change(r.ws, t.id, "inherit")}) or nil},
 			k.button{key = "elsewhere", label = can and "Where else it’s on" or "Details", on_press = ui.intent("select", {id = t.id})},
 			can and k.button{key = "trace", label = "Why is it on?", on_press = ui.intent("trace", {id = t.id})},
-			(t.kind == "skills" or t.kind == "subagents" or t.kind == "prompts") and not t.native and not t.archived and k.button{key = "edit", label = "Edit", disabled = not p.manage or not (x.path or t.origin),
-				on_press = p.manage and ui.intent("source", {path = x.path or t.origin, kind = t.kind}) or nil}),
+			(t.kind == "skills" or t.kind == "subagents" or t.kind == "prompts") and not t.native and not t.archived and k.button{key = "edit", label = "Edit", disabled = not file,
+				on_press = file and ui.intent("source", {path = path, kind = t.kind}) or nil}),
 		open and st.trace == t.id and not st.detail and trace(p, t))
 end
 
@@ -630,7 +632,7 @@ local function body(p, st, ctx)
 		not push and selected and ui.separator{key = "divider"}, not push and selected and detail(p, st, selected))
 	local page = N((project or p.compact) and not embedded and ui.scroll or ui.column, {key = "tools", gap = 8, pad = project and not embedded and (p.compact and 10 or 16) or 0, grow = not embedded and 1 or nil, role = "region", label = project and "Agent setup" or "Tool library"},
 		head, not p.manage and text("here", "At your Mac · " .. p.host),
-		not project and not p.manage and p.agent_write and ui.use("deckhand.settings_skills", {key = "web-skill"}),
+		not project and not p.manage and p.agent_write and ui.scroll{key = "proposal", max_h = 184, ui.use("deckhand.settings_skills", {key = "web-skill"})},
 		#create > 0 and k.menu{key = "new-menu", label = "New", on_toggle = ui.intent("menu"), table.unpack(create)},
 		st.menu == "bulk" and p.manage and ui.scroll{key = "maintenance", gap = 8, max_h = 184,
 			ui.use("deckhand.settings_skills", {key = "bulk-skills"}), ui.use("deckhand.settings_crew", {key = "bulk-crew"})},
@@ -695,7 +697,7 @@ local function select_view(v)
 			p.owner[t.id] = project and t.here and t.here.source ~= "missing" and project.label or "Another project"
 		end
 		for _, row in ipairs((t.assign or {}).projects or {}) do
-			local id = tonumber(row.ws) or row.ws
+			local id = row.ws
 			by_id[id] = row
 			if t["local"] and (row.why or "") == "" then p.owner[t.id] = row.label end
 			if row.set == "on" or row.set == "off" then p.override[id], p.different[t.id] = true, true end

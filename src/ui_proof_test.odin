@@ -23,6 +23,7 @@ package main
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -3785,6 +3786,15 @@ desk_drag_targets :: proc(t: ^testing.T) {
 // ui_bridge_sync_views skips projecting unmounted selectors on unrelated state bumps.
 @(test)
 ui_bridge_watch_stat_stamp_and_lazy_views :: proc(t: ^testing.T) {
+	// Selectors first read through the Lua callback must still belong to the bridge.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, runtime.heap_allocator())
+	defer mem.tracking_allocator_destroy(&track)
+	defer {
+		testing.expect_value(t, len(track.bad_free_array), 0)
+		testing.expect_value(t, len(track.allocation_map), 0)
+	}
+	context.allocator = mem.tracking_allocator(&track)
 	b: UI_Host_Bridge
 	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = #directory + "/../ui", profile = uilua.PROFILE_DESKTOP})) do return
 	defer ui_bridge_destroy(&b)

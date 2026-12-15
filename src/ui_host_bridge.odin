@@ -663,8 +663,9 @@ ui_bridge_on_view_miss :: proc(ud: rawptr, sel: string) {
 	}
 	if old, has := b.view_hashes[sel]; has && old == hash do return
 	if !uilua.host_set_view(&b.host, sel, text, canonical = canonical) do return
+	// Lua's C callback starts with the default context, not the bridge's allocator.
 	if sel in b.view_hashes do b.view_hashes[sel] = hash
-	else do b.view_hashes[strings.clone(sel)] = hash
+	else do b.view_hashes[strings.clone(sel, b.host.allocator)] = hash
 	b.counters.view_pushes += 1
 }
 

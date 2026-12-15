@@ -170,6 +170,15 @@ test("Phone Study 03 proof: half a prompt, reply to the Reviewer, pause and resu
     assert.deepEqual(terminalInput, [], "zero terminal input sent");
     assert.equal(calls.length, callsBefore, "no action fired by an update");
     assert.equal(sideDrafts.get(SideDrafts.worker(1, "rev")), "", "the sent reply's draft is gone");
+    // The panel names its provider; opening it leaves the terminal draft alone.
+    btn("Open inspector")!.click();
+    await flush();
+    root.all("uit-insp-row").find((e) => e.textContent.includes("Deploy watch"))!.click();
+    await flush();
+    assert.match(root.one("uit-insp-body")!.textContent, /From mod.deploy.*Passed · Mod/);
+    assert.equal(main.value, "Please check the checkout fl");
+    btn("Close inspector")!.click();
+    await flush();
     // another session has its own content and drafts
     sideDrafts.set(SideDrafts.worker(1, "res"), "half a note");
     m = model({ sessionId: 2, sessionName: "Beacon", crew: [{ id: "res", name: "Researcher", task: "x", model: "y", state: "working" }] });

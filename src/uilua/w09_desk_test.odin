@@ -903,7 +903,7 @@ W9_AGENTS_ROWS :: `{"items":[` +
 	`"action_items":[{"id":"q1","rev":3,"title":"Ship now?","context":"","mode":"single","status":"open","free_text":true,"options":[{"label":"Ship","description":""},{"label":"Wait","description":""}]},` +
 	`{"id":"q2","rev":1,"title":"Which targets?","context":"","mode":"multi","status":"open","free_text":false,"options":[{"label":"mac","description":""},{"label":"linux","description":""},{"label":"web","description":""}]}],` +
 	`"panels":[{"id":"subagents","title":"Crew","rows":[{"id":"w1","text":"Reviewer","title":"","subtitle":"opus","badge":"running","tone":"accent","head":false,"indent":0,` +
-	`"actions":[{"id":"stop","label":"Stop","asks":true,"prompt":""},{"id":"reply","label":"Reply","asks":false,"prompt":"Steer the reviewer"}]}]}]},` +
+	`"actions":[{"id":"stop","label":"Stop","asks":true,"prompt":""},{"id":"steer","label":"Steer","asks":false,"prompt":"Steer the reviewer"},{"id":"message","label":"Message","asks":false,"prompt":"Message the reviewer"}]}]}]},` +
 	`{"session":5,"tab":12,"kind":"claude","state":"working","status":"running","waiting":false,"question":true,"unseen":false,"blockers":0,"harness":"claude","model":"",` +
 	`"action_items":[{"id":"q1","rev":1,"title":"Which branch?","context":"","mode":"open","status":"open","free_text":true,"options":[]}],` +
 	`"panels":[{"id":"subagents","title":"Subagents","rows":[` +
@@ -959,6 +959,14 @@ w09_inspector_rows_and_answers :: proc(t: ^testing.T) {
 	for k in ([]string{"row:sh1", "row:sh1#2", "row:sh1#3"}) do testing.expectf(t, w9_under(tree, sh, k) != 0, "shells %s", k)
 	testing.expect(t, w9_path(tree, "deckhand.inspector", "panel:13:shells", "row:sh1", "acts", "act:kill#2") != 0, "a repeated action id its own key")
 	for q in ([]string{"q:10:q1", "q:10:q2", "q:12:q1"}) do w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.inspector", q, "quick")
+	// The same worker can accept two different prompt commands. Editing one
+	// doesn't change the text (or action) posted by the other.
+	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"check auth"}`, "row:w1", "reply:steer", "draft")
+	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"see ticket"}`, "row:w1", "reply:message", "draft")
+	for op, i in ([]string{"steer", "message"}) {
+		sent := w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "row:w1", fmt.tprintf("reply:%s", op), "send")
+		testing.expectf(t, w9_effect(sent, `"action":"panel.action"`, fmt.tprintf(`"action":"%s"`, op), i == 0 ? `"text":"check auth"` : `"text":"see ticket"`), "%s: %v", op, sent)
+	}
 	// drafts: one per agent's question
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"ten"}`, "deckhand.inspector", "q:10:q1", "draft")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"twelve"}`, "deckhand.inspector", "q:12:q1", "draft")

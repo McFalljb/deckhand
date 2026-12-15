@@ -97,7 +97,10 @@ local function file_ops(p, st)
 		return ui.column{key = "file_ops_box", gap = 4, bar,
 			ui.row{key = "selected", align = "center", gap = 4, pad = {2, 5}, bg = "sel", radius = "radius.md",
 				ui.text{key = "name", st.name, grow = 1, clip = true},
-				ui.button{key = "file_actions", label = "Actions…", fg = "hi", h = 25, on_press = ui.intent("op", {op = "rename"})},
+				ui.button{key = "file_actions", label = "Actions…", shortcut = "f2", fg = "hi", h = 25, on_press = ui.intent("op", {op = "rename"}),
+					ui.tooltip{key = "tip", "Rename and file actions · F2"}},
+				ui.button{key = "trash", label = "Trash…", shortcut = "cmd+backspace", h = 25, pad = {0, 4}, on_press = ui.intent("op", {op = "trash"}),
+					ui.tooltip{key = "tip", "Move to Trash… · ⌘⌫"}},
 				ui.button{key = "deselect", icon = "close", h = 25, pad = {0, 4}, on_press = ui.intent("op", {op = ""}), ui.tooltip{key = "tip", "Clear selection"}}}}
 	end
 	if st.op == "trash" then
@@ -121,7 +124,7 @@ local function file_ops(p, st)
 			ui.button{key = "copy", h = 25, label = "Copy", on_press = ui.intent("copy")},
 			ui.button{key = "duplicate", h = 25, label = "Duplicate", on_press = deck.act("fs_copy", {from = source, to = source, unique = true})},
 			ui.button{key = "reveal", h = 25, label = "Reveal in Finder", icon = "reveal", on_press = deck.act("reveal_in_finder", {path = source})},
-			ui.button{key = "trash", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
+			ui.button{key = "trash", shortcut = "cmd+backspace", h = 25, label = "Trash…", tone = "error", on_press = ui.intent("op", {op = "trash"})},
 		} or false,
 		ui.row{key = "file_form", gap = 5, pad = 6, bg = "pop", radius = "radius.md", border = "line", wrap = true,
 			ui.field{key = "file_name", w = 194, value = st.name, bg = "bg_field", on_change = ui.intent("name"),

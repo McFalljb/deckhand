@@ -636,7 +636,7 @@ g_random_fields :: proc(g: ^G, n: ^Node, s: ^Node_Strs) {
 	tok :: proc(g: ^G) -> Token {return Token(rand.int_max(len(g.tokens) + 1))}
 	n.style = {tok(g), tok(g), tok(g), tok(g), u8(rand.int_max(3)), u8(rand.int_max(3)), u8(rand.int_max(3))}
 	n.sem.role, n.sem.live = u8(rand.int_max(5)), u8(rand.int_max(2))
-	n.focus = {rand.int_max(2) == 0, i16(rand.int_max(65536) - 32768), u8(rand.int_max(3))}
+	n.focus = {rand.int_max(2) == 0, i16(rand.int_max(65536) - 32768), u8(rand.int_max(3)), 0}
 	n.events = {}
 	for e in Event_Kind do if rand.int_max(4) == 0 do n.events[e] = Action_Ref(rand.int_max(len(g.actions) + 1))
 	n.flags = transmute(Node_Flags)u16(rand.int_max(128)) // not Mirror

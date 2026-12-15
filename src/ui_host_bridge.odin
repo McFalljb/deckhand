@@ -1689,6 +1689,44 @@ ui_bridge_field_focused :: proc() -> bool {
 	return b != nil && b.tree_state.focused != 0 && b.tree_state.focused in b.tree_state.fields
 }
 
+// Only a visible bundled action may take a workspace key. Text input and
+// modal layers always win; a file shortcut requires an actual tree selection.
+@(private = "file")
+ui_bridge_shortcut :: proc(b: ^UI_Host_Bridge, e: ^sapp.Event) -> bool {
+	s := &b.tree_state
+	t := s.tree
+	if t == nil || s.top_modal != 0 || ui_bridge_field_focused() || len(s.marked) > 0 do return false
+	mods := e.modifiers & (sapp.MODIFIER_SUPER | sapp.MODIFIER_CTRL | sapp.MODIFIER_ALT | sapp.MODIFIER_SHIFT)
+	key := ""
+	#partial switch e.key_code {
+	case .F2: if mods == 0 do key = "f2"
+	case .BACKSPACE: if mods == sapp.MODIFIER_SUPER do key = "cmd+backspace"
+	case .J, .K:
+		if mods != 0 do return false
+		tab := ui_bridge_key_tab()
+		if tab == nil do return false
+		if _, ok := tab.kind.(core.Changes_Tab); !ok do return false
+		key = e.key_code == .J ? "j" : "k"
+	}
+	if key == "" do return false
+	selection := u32(0)
+	if e.key_code == .F2 || e.key_code == .BACKSPACE {
+		selection = uit_index(t, s.focused)
+		if selection == 0 || t.nodes[selection].kind != .Tree_Item || .Selected not_in t.nodes[selection].flags do return false
+	}
+	for &n in t.nodes {
+		if n.kind != .Button || n.focus.shortcut == 0 || int(n.focus.shortcut) >= len(uiir.SHORTCUT_NAMES) do continue
+		if uiir.SHORTCUT_NAMES[n.focus.shortcut] != key || .Disabled in n.flags || !uit_trusted(t, &n) do continue
+		if selection != 0 && n.component != t.nodes[selection].component do continue
+		if it, ok := s.items[n.id]; ok && it.hit && it.modal == 0 {
+			if !uit_activate(s, n.id, &it) do return false
+			ui_bridge_drain(b)
+			return true
+		}
+	}
+	return false
+}
+
 // An OS event for the live tree: pointer events, keys without ⌘/Ctrl, typed text, a paste into a
 // focused tree field. Tab is the tree's only while it has the keyboard (ui_tree_key). Nothing
 // while a host overlay has the input; no key, text or paste while a native widget has the
@@ -1724,6 +1762,7 @@ ui_bridge_live_event :: proc(e: ^sapp.Event) -> bool {
 	case .MOUSE_SCROLL:
 		return ui_bridge_pointer(b, .Wheel, e.mouse_x, e.mouse_y, 0, e.scroll_x, e.scroll_y)
 	case .KEY_DOWN:
+		if ui_bridge_shortcut(b, e) do return true
 		// Lua chooses the modal's Save action. Never save the workspace behind it.
 		if e.modifiers == sapp.MODIFIER_SUPER && e.key_code == .S {
 			s := &b.tree_state

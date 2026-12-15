@@ -73,6 +73,7 @@ Focus :: struct {
 	focusable: bool,
 	order:     i16,
 	group_nav: u8,
+	shortcut:  u8, // 0 none, otherwise SHORTCUT_NAMES index
 }
 Str :: struct {
 	off, len: u32,
@@ -85,6 +86,8 @@ Source_Loc :: struct {
 }
 // Mirror: a read-only placeholder for a view another surface node holds interactively (one
 // interactive attachment per view, §3.2).
+SHORTCUT_NAMES := [?]string{"", "f2", "cmd+backspace", "j", "k"}
+
 Node_Flag :: enum u8 {Hidden, Virtual, Clip, Wrap, Selected, Disabled, Modal, Mirror, Replace_Parent, Code, Save_Key}
 Node_Flags :: bit_set[Node_Flag;u16]
 Surface :: struct {

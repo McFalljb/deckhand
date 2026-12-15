@@ -94,6 +94,7 @@ export interface Semantics {
 export interface Focus {
   on: boolean;
   order: number; // i16
+  shortcut?: number; // u8 native workspace command
   nav: number; // u8 group_nav: 0 none, 1 vertical, 2 horizontal, 3 grid
 }
 export interface SurfaceRef {

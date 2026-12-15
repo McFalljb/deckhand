@@ -327,11 +327,12 @@ function writeNodeBody(n: NodeFields, parent: string, kids: readonly string[] | 
     u(m, "live", n.sem.live);
     p.push(`"sem":{${m.join(",")}}`);
   }
-  if (n.focus.on || n.focus.order || n.focus.nav) {
+  if (n.focus.on || n.focus.order || n.focus.nav || n.focus.shortcut) {
     const f: string[] = [];
     if (n.focus.on) f.push(`"on":true`);
     if (n.focus.order) f.push(`"order":${n.focus.order}`);
     u(f, "nav", n.focus.nav);
+    u(f, "shortcut", n.focus.shortcut ?? 0);
     p.push(`"f":{${f.join(",")}}`);
   }
   s(p, "t", n.text);
@@ -508,6 +509,7 @@ function readNodeBody(o: { [k: string]: JVal }): { n: NodeFields; parent: string
       order = typeof x === "number" && Number.isInteger(x) && x >= -32768 && x <= 32767 ? x : fail("f.order: not an i16");
     }
     n.focus = { on, order, nav: optUint(f, "nav", 255) };
+    if (has(f, "shortcut")) n.focus.shortcut = optUint(f, "shortcut", 255);
   }
   n.text = optStr(o, "t");
   n.icon = optStr(o, "i");
@@ -700,7 +702,7 @@ function sameStripped(a: NodeFields, b: NodeFields): boolean {
     la.align === lb.align && la.justify === lb.justify && la.split === lb.split &&
     sa.bg === sb.bg && sa.fg === sb.fg && sa.border === sb.border && sa.radius === sb.radius && sa.weight === sb.weight && sa.tone === sb.tone && sa.motion === sb.motion &&
     a.sem.role === b.sem.role && a.sem.live === b.sem.live &&
-    a.focus.on === b.focus.on && a.focus.order === b.focus.order && a.focus.nav === b.focus.nav &&
+    a.focus.on === b.focus.on && a.focus.order === b.focus.order && a.focus.nav === b.focus.nav && (a.focus.shortcut ?? 0) === (b.focus.shortcut ?? 0) &&
     a.events.every((x, i) => x === b.events[i]) &&
     a.surface.kind === b.surface.kind && a.surface.view === b.surface.view && a.surface.vk === b.surface.vk &&
     a.native === b.native && a.flags === b.flags && a.src.line === b.src.line

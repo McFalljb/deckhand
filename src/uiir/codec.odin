@@ -383,6 +383,7 @@ write_node_body :: proc(w: ^strings.Builder, t: ^Tree, n: ^Node, s: Node_Strs, p
 		if n.focus.focusable {field(w, &f, "on"); strings.write_string(w, "true")}
 		if n.focus.order != 0 {field(w, &f, "order"); strings.write_i64(w, i64(n.focus.order))}
 		field_u(w, &f, "nav", u64(n.focus.group_nav))
+		field_u(w, &f, "shortcut", u64(n.focus.shortcut))
 		strings.write_byte(w, '}')
 	}
 	field_s(w, &first, "t", s.text)
@@ -732,6 +733,7 @@ read_node_body :: proc(d: ^Dec, o: json.Object) -> (n: Node, s: Node_Strs, paren
 			else do n.focus.order = i16(i)
 		}
 		n.focus.group_nav = u8(opt_uint(d, f, "nav", 255))
+		n.focus.shortcut = u8(opt_uint(d, f, "shortcut", 255))
 	}
 	s.text = opt_str(d, o, "t")
 	s.icon = opt_str(d, o, "i")

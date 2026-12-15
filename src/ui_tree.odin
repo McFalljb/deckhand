@@ -2278,9 +2278,10 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			if hb, found := uit_box(uit_elem(s, it.index, .Split)); found do s.drag_grab = n.layout.dir == .Row ? x - hb.x : y - hb.y
 			return true
 		}
-		// only a field keeps the keyboard on a click (a macOS control's way): a tab, button, row,
-		// toggle or menu item hands it back to what it shows (a terminal's Enter, Tab, arrows)
-		uit_set_focus(s, it.focus && it.role == .Node && n.kind == .Field ? id : 0)
+		// A field or a selectable tree row keeps the keyboard. Other controls
+		// give it back to the pane they show (a terminal's Enter, Tab, arrows).
+		keep := n.kind == .Field || (n.kind == .Tree_Item && n.events[.Context] != 0)
+		uit_set_focus(s, it.focus && it.role == .Node && keep ? id : 0)
 		if it.role == .Node && n.kind == .Field {
 			if f, ok := &s.fields[id]; ok {
 				if b, found := uit_box(it.text); found {

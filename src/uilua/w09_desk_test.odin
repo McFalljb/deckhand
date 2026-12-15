@@ -326,12 +326,10 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 		for k in ([]string{"strip_empty", "section:usage", "state"}) do testing.expect(t, w9_path(tree, k) == 0, k)
 		for k in ([]string{"new", "open_folder", "new_chat"}) do testing.expect(t, w9_path(tree, "deckhand.welcome", "actions", k) != 0, k)
 		folder := tree.nodes[w9_path(tree, "deckhand.welcome", "open_folder")]
-		testing.expect_value(t, .Disabled in folder.flags, p == PROFILE_COMPACT)
-		if p == PROFILE_DESKTOP {
-			e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "open_folder")
-			testing.expect(t, w9_effect(e, `"action":"open_folder"`, `"kind":"native"`))
-		}
-		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "new")
+		testing.expect(t, .Disabled not_in folder.flags)
+		e := w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "open_folder")
+		testing.expect(t, w9_effect(e, `"action":"open_folder"`, `"kind":"native"`))
+		e = w9_fire(t, &h2, p, "press", "", "deckhand.welcome", "new")
 		testing.expect(t, w9_effect(e, `"widget":"picker:choose"`), "no projects: reveal the project route without launching")
 	}
 }
@@ -1060,12 +1058,22 @@ w09_library_web :: proc(t: ^testing.T) {
 		for source in ([]string{"deckhand.welcome", "deckhand.bridge"}) {
 			if source == "deckhand.bridge" {
 				if p != PROFILE_COMPACT do continue
+				w9_focus(&h, "")
 				w9_fire(t, &h, p, "press", "", source, "menu")
 			}
 			e := w9_fire(t, &h, p, "press", "", source, "new_chat")
-			testing.expect(t, len(e) == 0 && w9_path(tr, "deckhand.picker") == 0, source)
-			w9_fire(t, &h, p, "press", "", source, "chat_launch", "account:2")
-			e = w9_fire(t, &h, p, "press", "", source, "chat_launch", "start")
+			owner := source
+			if source == "deckhand.welcome" {
+				testing.expect(t, w9_effect(e, `"widget":"picker:new_chat"`))
+				host_set_view(&h, "status", `{"focus_widget":"picker","focus_target":"new_chat"}`)
+				host_update(&h)
+				owner = "deckhand.projects"
+			} else {
+				testing.expect_value(t, len(e), 0)
+			}
+			testing.expect(t, w9_path(tr, "deckhand.picker") == 0, source)
+			w9_fire(t, &h, p, "press", "", owner, "chat_launch", "account:2")
+			e = w9_fire(t, &h, p, "press", "", owner, "chat_launch", "start")
 			testing.expectf(t, w9_effect(e, `"action":"new_claude_session"`, `"project_id":8`, `"account":"personal"`) && !w9_effect(e, `"action":"select_project"`), "%s: %v", source, e)
 		}
 		host_set_view(&h, "status", `{"focus_widget":"picker"}`)

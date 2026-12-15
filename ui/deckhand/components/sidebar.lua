@@ -78,12 +78,10 @@ local function row(s, p)
 	local menu = ui.intent("row_menu", {session = s.id})
 	local tip = p.tips["session:" .. s.id] or (title(s) .. " · " .. meta)
 	local button = k.list_row{key = "session:" .. s.id, label = title(s), secondary = not p.dense and meta or nil,
-		icon = HARNESS[s.harness or s.agent] or "file_doc", selected = active,
+		title_elide = "end", secondary_elide = "end", icon = HARNESS[s.harness or s.agent] or "file_doc", selected = active,
 		on_press = p.phone and ui.intent("action", {act = action}) or action,
 		on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 		on_context = menu, status = icon and ui.icon{key = "status", name = icon, tone = tone} or nil}
-	button[1][1].elide, button[1][1].w = "end", "grow"
-	if not p.dense then button[1][2].elide, button[1][2].w = "end", "grow" end
 	button[4] = ui.tooltip{key = "info", tip}
 	local result = ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center", button,
 		p.phone and k.icon_button{key = "actions", icon = "more", label = "Actions for " .. title(s), on_press = menu} or false,
@@ -402,7 +400,7 @@ local function view_bar(p, st)
 		return k.menu_item{key = "view:" .. id, label = label, selected = active, icon = active and "check" or nil,
 			on_press = ui.intent("view", {id = id, on = not active})}
 	end
-	local extra = p.waiting and (p.pinned and "Waiting + Pinned" or "Waiting") or p.pinned and "Pinned" or "Filters"
+	local extra = p.waiting and (p.pinned and "Filters · 2" or "Waiting") or p.pinned and "Pinned" or "Filters"
 	return ui.column{key = "view_bar",
 		not st.collapsed and ui.column{key = "filters", gap = 4, pad = {0, 8, 8, 8},
 			ui.row{key = "views", gap = 4,

@@ -316,7 +316,6 @@ local function address(p, st, cur)
 		p.chat and ui.icon{key = "chat", name = "chat", fg = "hi"} or
 			p.dock and ui.icon{key = "dock", name = "anchor", fg = "dock_accent"} or
 			monogram and ui.badge{key = "monogram", monogram:upper(), fg = "hi", bg = "sel"} or false,
-		p.chat and ui.text{key = "chat_name", "Chats", tone = "secondary"} or
 		kit.button{key = "project_name", label = name, intent = "quiet", fg = p.dock and "dock_accent" or "text_secondary", pad = 4, weight = "medium", max_w = 144, clip = true,
 			on_press = deck.act("set_focus", {widget = "picker"}), ui.tooltip{key = "tip", name}},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,

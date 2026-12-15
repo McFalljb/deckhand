@@ -23,8 +23,7 @@ local function view(p, st, compact)
 				k.button{key = "new", label = "New session", icon = "plus", intent = "primary", on_press = deck.act("set_focus", {widget = "picker:choose"})},
 				k.button{key = "open_folder", label = "Open folder…", icon = "folder_open", disabled = not p.can_open,
 					on_press = p.can_open and {kind = "native", action = "open_folder"} or nil},
-				p.mac and k.button{key = "new_chat", label = "New chat", icon = "chat", on_press = {kind = "native", action = "new_chat"}}
-					or ui.use("deckhand.chats", {key = "chat_button"})},
+				k.button{key = "new_chat", label = "New chat", icon = "chat", on_press = deck.act("set_focus", {widget = "picker:new_chat"})}},
 			not p.can_open and k.feedback{key = "host", kind = "mac", label = "Open a folder", host = p.host,
 				detail = "The folder picker runs on the host."} or false,
 			#recent > 0 and ui.column{key = "recent", gap = 4, w = "grow",

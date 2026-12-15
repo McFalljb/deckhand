@@ -53,6 +53,14 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	switch selector {
 	case "workspaces":
 		uv_u(&b, `{"selected":`, s.selected_project)
+		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Projects]))
+		// The library is flat, but shares the core's project order, pins and visibility rules.
+		// Never drop projects from the common selector: other consumers need every project.
+		ranks: map[u64]int
+		if s == &state && s.focus_widget == "picker" {
+			ranks = make(map[u64]int, context.temp_allocator)
+			for row, i in sidebar_projects(all = true) do if row.project != nil do ranks[row.project.id] = i + 1
+		}
 		strings.write_string(&b, `,"items":[`)
 		bases := uv_project_bases(s)
 		for &p, i in s.projects {
@@ -65,6 +73,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"missing":`, p.missing)
 			uv_b(&b, `,"repo":`, p.repo)
 			uv_b(&b, `,"pinned":`, uv_has(s.sidebar.pinned_projects[:], p.cwd))
+			uv_b(&b, `,"hidden":`, uv_has(s.sidebar.hidden_projects[:], p.cwd))
+			if ranks != nil && p.machine == 0 && p.group == .Projects do uv_u(&b, `,"rank":`, u64(ranks[p.id]))
 			if paths do uv_s(&b, `,"cwd":`, p.cwd)
 			strings.write_byte(&b, '}')
 		}
@@ -143,12 +153,18 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_s(&b, `,"view":`, enum_wire_name(s.sidebar.view))
 		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Sessions]))
 		uv_b(&b, `,"show_hidden":`, s.sidebar.show_hidden)
+		uv_s(&b, `,"agent_name":`, s.settings.agent_name != "" ? s.settings.agent_name : AGENT_NAME_DEFAULT)
 		strings.write_string(&b, `,"open":[`)
 		for &os, i in s.open_sessions {
 			if i > 0 do strings.write_byte(&b, ',')
 			uv_u(&b, `{"id":`, os.id)
 			uv_u(&b, `,"project":`, os.project_id)
-			uv_s(&b, `,"title":`, os.title)
+			title := os.title
+			if os.agent == .Claude && os.machine == 0 && s == &state {
+				title = uv_red(open_session_title(&os, false), paths)
+				if rec, _ := claude_record(os.pi_session_id); rec != nil && paths do uv_b(&b, `,"transcript":`, rec.transcript != "")
+			}
+			uv_s(&b, `,"title":`, title)
 			uv_b(&b, `,"home":`, os.home)
 			uv_b(&b, `,"missing":`, os.missing)
 			uv_u(&b, `,"machine":`, os.machine)
@@ -220,8 +236,24 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	case "tabs":
 		// Work-bar metadata, not part of status (every focus reader).
 		uv_u(&b, `{"job_count":`, u64(len(s.jobs)))
+		if paths && s == &state {
+			for update in ([]bool{false, true}) do if claude_bar_shows(update) {
+				msg, can := claude_reload_message(update)
+				uv_s(&b, update ? `,"claude_update":{"message":` : `,"claude_reload":{"message":`, msg)
+				uv_b(&b, `,"can":`, can)
+				strings.write_string(&b, `,"files":[`)
+				if !update do for path, i in s.reload.claude.changed {
+					if i > 0 do strings.write_byte(&b, ',')
+					json_quote(&b, path_tilde(path))
+				}
+				strings.write_string(&b, "]}")
+			}
+		}
 		for &os in s.open_sessions do if os.id == s.current_session {
-			uv_s(&b, `,"session_title":`, os.title)
+			title := os.title
+			if os.agent == .Claude && os.machine == 0 && s == &state do title = uv_red(open_session_title(&os, false), paths)
+			uv_s(&b, `,"session_title":`, title)
+			uv_u(&b, `,"pending_comments":`, u64(comments_open_count(&os)))
 			if os.agent == .Files do uv_b(&b, `,"files_only":`, true)
 			break
 		}
@@ -286,7 +318,17 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"holder_lost":`, t.live.holder_lost || (s == &state && term_of(t.id) != nil && term_of(t.id).holder_lost))
 			warning := t.live.claude_status
 			if kind == "pi" do warning = pi_status_message(&t)
-			if kind == "claude" && s == &state && t.machine == 0 do warning = claude_status_message(&t)
+			if kind == "claude" && s == &state && t.machine == 0 {
+				warning = claude_status_message(&t)
+				if paths && warning != "" && harness_is_claude(tab_harness(t)) {
+					if claude_hooks_silent(&t) do uv_b(&b, `,"hooks_silent":`, true)
+					else do uv_s(&b, `,"update_command":`, claude_update_command_now())
+				}
+				if tab_is_dead(&t) {
+					uv_s(&b, `,"exit_message":`, dead_tab_tip(&t))
+					uv_b(&b, `,"pick_model":`, dead_tab_offers_model(&t))
+				}
+			}
 			strings.write_string(&b, `,"harness_warnings":[`)
 			if warning != "" do json_quote(&b, uv_red(warning, paths))
 			strings.write_string(&b, `],"held_texts":{"count":`)
@@ -294,6 +336,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			fmt.sbprintf(&b, "%d", len(ct.held))
 			if paths && len(ct.held) > 0 {
 				held := ct.held[0]
+				if s == &state do uv_s(&b, `,"message":`, uv_red(claude_held_message(&t, &ct), paths))
 				uv_u(&b, `,"id":`, held.id)
 				uv_s(&b, `,"who":`, uv_red(held.who, paths))
 				uv_s(&b, `,"preview":`, uv_red(cut_utf8(held.text, 160), paths))
@@ -664,11 +707,20 @@ uv_history :: proc(b: ^strings.Builder, s: ^State, paths: bool) {
 				uv_s(b, `,"title":`, uv_red(x.title != "" ? x.title : x.untitled, paths))
 				uv_s(b, `,"harness":`, enum_wire_name(session_harness(x)))
 				uv_u(b, `,"updated_ts":`, u64(max(0, time.to_unix_seconds(x.modified))))
+				uv_s(b, `,"created":`, x.when_)
 				uv_u(b, `,"project_id":`, project)
 				uv_b(b, `,"gone":`, x.gone)
 				if paths {
 					uv_s(b, `,"resume_id":`, x.id)
 					if x.path != "" do uv_s(b, `,"session_path":`, x.path)
+					uv_b(b, `,"pinned":`, uv_has(s.sidebar.pinned_sessions[:], x.id))
+					uv_b(b, `,"hidden":`, uv_has(s.sidebar.hidden_sessions[:], x.id))
+					if session_harness(x) != .Pi && s == &state {
+						if rec, _ := claude_record(x.id); rec != nil {
+							uv_b(b, `,"record":`, true)
+							uv_b(b, `,"transcript":`, rec.transcript != "")
+						}
+					}
 				}
 				strings.write_byte(b, '}')
 			}
@@ -955,6 +1007,14 @@ uv_agent_side :: proc(b: ^strings.Builder, t: ^Tab, paths: bool) {
 			uv_s(b, `,"tone":`, enum_wire_name(r.tone))
 			uv_b(b, `,"head":`, r.head)
 			uv_u(b, `,"indent":`, u64(clamp(r.indent, 0, PANEL_INDENT_MAX)))
+			if p.id == "subagents" && len(r.chips) > 0 {
+				strings.write_string(b, `,"chips":[`)
+				for &chip, k in r.chips {
+					if k > 0 do strings.write_byte(b, ',')
+					json_quote(b, uv_red(chip.label, paths))
+				}
+				strings.write_byte(b, ']')
+			}
 			strings.write_string(b, `,"actions":[`)
 			for &a, k in r.actions {
 				if k > 0 do strings.write_byte(b, ',')
@@ -1211,6 +1271,7 @@ uv_settings :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths
 		}
 	}
 	uv_u(b, `,"count":`, u64(len(SETTINGS)))
+	uv_s(b, `,"last_harness":`, enum_wire_name(s.settings.last_harness))
 	strings.write_string(b, `,"groups":[`)
 	for g in Setting_Group {
 		if g != min(Setting_Group) do strings.write_byte(b, ',')

@@ -98,16 +98,18 @@ wait 200
 # its info (Deckhand's record)
 rclicknode group:*/row:*/session:$open0
 eventually
-assert_menurows Pin|New Claude tab here|Rename…|-|Reveal in Finder|Copy path|Copy session info|Send to Atlas|-|Mark as unread|Hide|Restart session|Close session
-clickmenu Copy path
+assert_node row_menu Peek|Focus|Pin|New Claude tab here|Rename…|Session info|Reveal in Finder|Copy path|Copy session info|Send to Atlas|Hide|Mark as unread|Restart session|New session in project|Rename project…|Close session
+clicknode row_menu/copy_path
 eventually
 assert_clipboard /.claude/projects/-fake/5e551011-1111-4222-8333-444455556666.jsonl
 rclicknode group:*/row:*/session:$open0
-clickmenu Reveal in Finder
+eventually
+clicknode row_menu/reveal
 eventually
 assert_revealed /.claude/projects/-fake/5e551011-1111-4222-8333-444455556666.jsonl
 rclicknode group:*/row:*/session:$open0
-clickmenu Copy session info
+eventually
+clicknode row_menu/copy_info
 eventually
 assert_clipboard ```claude-session
 assert_clipboard model: claude-sonnet-5
@@ -115,7 +117,7 @@ assert_clipboard agent: Claude Code
 # the ⓘ on its row
 hovernode group:*/row:*/session:$open0
 wait 300
-clickid sessinfo 0
+clicknode group:*/row:*/info:$open0
 eventually
 assert_drawn id: 5e551011-1111-4222-8333-444455556666
 assert_drawn model: claude-sonnet-5
@@ -129,8 +131,10 @@ shot claude-sessions/row-menu
 clicknode row_menu/pin
 eventually
 rclicknode pinned/row:*/session:$open0
-clickmenu Rename…
-wait 300
+eventually
+clicknode row_menu/rename
+eventually
+clicknode rename_session/name
 type Parser design
 shot claude-sessions/rename
 key enter

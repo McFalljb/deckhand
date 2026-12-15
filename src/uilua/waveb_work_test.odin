@@ -2,6 +2,7 @@ package uilua
 
 // Lane 2: press controls in the real desk. A staged and unstaged path can be
 // the same file. Discard still needs confirmation and Commit needs both inputs.
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import "../uiir"
@@ -126,12 +127,17 @@ waveb_work :: proc(t: ^testing.T) {
 	testing.expect(t, .Disabled in tr.nodes[work_node(tr, C, "commit")].flags)
 
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"holder_lost":true}`))
-	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"claude","title":"Claude","held_texts":{"count":2,"who":"Atlas"},"harness_warnings":["No hooks reported"]}]}`))
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"claude","title":"Claude","harness":"claude","model":"opus","hooks_silent":true,"held_texts":{"count":2,"who":"Atlas"},"harness_warnings":["No hooks reported"]}]}`))
 	assert(host_set_view(&h, "workspaces", `{"selected":1,"items":[{"id":1,"label":"Harbor","cwd":"/p"}]}`))
 	assert(host_set_view(&h, "files", `{"worktrees":[{"path":"/q","branch":"review","dirty":2}]}`))
 	host_update(&h)
 	W :: "deckhand.work"
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "tab:7", "tip")].text), "Claude Code · model opus")
+	work_event(t, &h, "tab_row", "new")
+	work_expect(t, work_event(t, &h, "new_menu", "new:claude"), `"action":"new_claude_tab","args":{"session":5}`)
 	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, W, "warning:1")].text), "No hooks reported")
+	work_expect(t, work_event(t, &h, "status_actions", "settings"), `"action":"claude_status_settings","args":{"tab_id":7},"kind":"native"`)
+	work_expect(t, work_event(t, &h, "status_actions", "dismiss"), `"action":"claude_status_dismiss","args":{"tab_id":7},"kind":"native"`)
 	work_expect(t, work_event(t, &h, W, "send_now"), `"action":"claude_held","args":{"op":"send","tab_id":7}`)
 	work_expect(t, work_event(t, &h, W, "drop"), `"action":"claude_held","args":{"op":"drop","tab_id":7}`)
 	work_expect(t, work_event(t, &h, W, "recover"), `"action":"holder_recover"`)
@@ -152,6 +158,15 @@ waveb_work :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, "open_file", "open"), `"action":"markdown_open","args":{"path":"notes.md","session":5}`)
 	work_event(t, &h, W, "checkout")
 	work_expect(t, work_event(t, &h, W, "switch:1"), `"action":"files_set_root","args":{"path":"/q"}`)
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"claude","harness":"codex","title":"Codex","model":"gpt-5.5"}],"claude_reload":{"message":"Settings changed","can":true,"files":["~/CLAUDE.md"]}}`))
+	host_update(&h)
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "tab:7", "tip")].text), "Codex · model gpt-5.5")
+	work_event(t, &h, "claude_reload", "details")
+	testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "claude_reload", "file:1")].text), "~/CLAUDE.md")
+	work_expect(t, work_event(t, &h, "claude_reload", "restart"), `"action":"claude_restart_changed"`)
+	assert(host_set_view(&h, "tabs", `{"items":[{"session":5,"id":7,"kind":"claude","title":"Claude","status":"exited","pick_model":true}]}`))
+	host_update(&h)
+	work_expect(t, work_event(t, &h, "tab_tools", "restart_model"), `"action":"claude_restart","args":{"pick_model":true,"tab_id":7}`)
 
 	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[{"path":"/p/a.txt","rel":"a.txt","name":"a.txt"}],"show_ignored":false,"outline_symbols":[{"name":"Ship","line":12,"depth":1,"kind":"proc"}],"search_results":[{"path":"/p/a.txt","line":9,"text":"the search hit"}]}`))
 	assert(host_set_view(&h, "docs", `{"items":[{"session":5,"tab":7,"kind":"editor","name":"a.txt","doc":8}]}`))
@@ -365,7 +380,7 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, "deckhand.work", "recover"), `"action":"holder_recover"`)
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"session_project":1}`))
 	assert(host_set_view(&h, "workspaces", `{"selected":2,"docks":[{"project":1,"id":"d","name":"Port","resources":[{"alias":"api","method":"clone"}]}]}`))
-	assert(host_set_view(&h, "agents", `{"items":[{"session":5,"tab":7,"harness":"pi","state":"working","action_items":[{"id":"q","rev":3,"status":"open","title":"Ship?","context":"Review","mode":"single","free_text":true,"options":[{"label":"Yes"},{"label":"No"}]}],"panels":[{"id":"todos","rows":[{"id":"todo","text":"Test"}]},{"id":"extra","title":"Extra","rows":[{"id":"info","text":"Info"}]},{"id":"crew","rows":[{"id":"a","text":"Alpha"},{"id":"b","text":"Beta"},{"id":"c","text":"Gamma"},{"id":"d","text":"Delta"}]},{"id":"shells","rows":[{"id":"shell","text":"Build"}]}]}]}`))
+	assert(host_set_view(&h, "agents", `{"items":[{"session":5,"tab":7,"harness":"pi","state":"working","action_items":[{"id":"q","rev":3,"status":"open","title":"Ship?","context":"Review","mode":"single","free_text":true,"options":[{"label":"Yes"},{"label":"No"}]}],"panels":[{"id":"todos","rows":[{"id":"todo","text":"Test"}]},{"id":"extra","title":"Extra","rows":[{"id":"info","text":"Info"}]},{"id":"crew","rows":[{"id":"a","text":"Alpha"},{"id":"b","text":"Beta"},{"id":"c","text":"Gamma"},{"id":"d","text":"Delta"}]},{"id":"shells","rows":[{"id":"shell","text":"Build"}]}]},{"session":5,"tab":8,"harness":"claude","state":"idle","panels":[{"id":"subagents","rows":[{"id":"task","title":"Plan","chips":["Read","Todos 1/3"]}]}]}]}`))
 	host_update(&h)
 	I :: "deckhand.inspector"
 	for k in ([]string{"folder:api", "section:questions", "q:7:q", "answer", "section:todos", "section:crew", "section:shells", "section:panels", "section:context", "section:notices", "section:usage"}) do testing.expectf(t, work_node(tr, I, k) != 0, "Dry Dock: %s", k)
@@ -390,6 +405,13 @@ waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	work_event(t, &h, "row:shell", "inspect")
 	testing.expect(t, work_node(tr, "drill", "row:shell") != 0)
 	work_event(t, &h, "drill", "back")
+	for id in ([]int{7, 8, 9, 7}) {
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"session_project":1}}`, id)))
+		host_update(&h)
+		testing.expect(t, (work_node(tr, I, "panel:8:subagents") != 0) == (id != 7), "agent panels follow focus, other tabs aggregate")
+		testing.expect(t, work_node(tr, I, "q:7:q") != 0, "questions stay visible across tabs")
+		if id == 8 do testing.expect_value(t, uiir.str_get(tr, tr.nodes[work_node(tr, "chips", "chip:2")].text), "Todos 1/3")
+	}
 	assert(host_set_view(&h, "status", `{"current_session":5,"active_tab":7,"home_open":true,"holder_lost":true}`))
 	assert(host_set_view(&h, "atlas", `{"status":{"model":"Sonnet","learning_on":true,"pending_proposals":4}}`))
 	host_update(&h)

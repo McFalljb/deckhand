@@ -29,6 +29,14 @@ local function mark(s)
 end
 
 local HARNESS = {pi = "harness_pi", claude = "harness_claude", codex = "harness_codex", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell"}
+local function session_info(s, to)
+	return deck.act("session_info", {project_id = s.project, pi_session_id = s.pi_session_id, to = to})
+end
+
+local function local_record(s, p)
+	return not p.web and (s.machine or 0) == 0 and (s.project or 0) ~= 0 and (s.pi_session_id or "") ~= ""
+end
+
 local function row(s, p)
 	local desc, tone = mark(s)
 	local g = p.group_of[s.project or 0]
@@ -44,12 +52,15 @@ local function row(s, p)
 			pad = {0, 8}, gap = 9, radius = "radius.md",
 			on_press = deck.act("focus_session", {session = s.id}),
 			on_context = ui.intent("row_menu", {session = s.id}),
-			ui.icon{key = "harness", name = HARNESS[s.agent] or "harness_pi", fg = s.agent == "claude" and "warm" or s.agent == "codex" and "green" or "hi"},
+			ui.icon{key = "harness", name = HARNESS[s.harness or s.agent] or "harness_pi", fg = s.harness == "codex" and "green" or s.agent == "claude" and "warm" or "hi"},
 			ui.column{key = "copy", w = "grow", gap = 3,
 				ui.text{key = "title", title(s), weight = active and "semibold" or nil, clip = true},
 				not p.dense and ui.text{key = "meta", meta, h = 15, tone = tone or "muted", clip = true} or false},
 			p.dense and tone and ui.icon{key = "status", name = "mark_idle", tone = tone} or false,
 			p.dense and ui.tooltip{key = "info", meta} or false},
+		local_record(s, p) and ui.button{key = "info:" .. s.id, label = "ⓘ", tone = "muted", pad = {0, 5},
+			on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0}),
+			ui.tooltip{key = "tip", "Session info: copy it, or send it to " .. p.agent}} or false,
 		s.pinned and sid ~= "" and ui.button{key = "pin:" .. s.id, label = "★", pad = {0, 5}, fg = "hi",
 			on_press = deck.act("set_pinned", {pi_session_id = sid, pinned = false}), ui.tooltip{key = "tip", "Unpin"}} or false}
 end
@@ -254,12 +265,33 @@ local function row_menu(p, st)
 	if s == nil then return false end
 	local sid = s.pi_session_id or ""
 	local g = p.group_of[s.project or 0]
-	return ui.menu{key = "row_menu", label = title(s), w = 216, on_toggle = ui.intent("row_menu"),
+	local known = local_record(s, p)
+	local file = known and (s.agent ~= "claude" or s.transcript)
+	local function item(key, label, act)
+		return ui.menu_item{key = key, label = label, on_press = ui.intent("action", {act = act})}
+	end
+	local tabs = {}
+	if (s.agent == "claude" or s.agent == "pi") and (s.machine or 0) == 0 then
+		for _, h in ipairs(p.harnesses) do
+			if h.installed and h.id ~= "pi" then
+				tabs[#tabs + 1] = item("new:" .. h.id, "New " .. (h.id == "claude" and "Claude" or h.name or h.id) .. " tab here",
+					deck.act("new_claude_tab", {session = s.id, harness = h.id}))
+			end
+		end
+	end
+	local path = {project_id = s.project, pi_session_id = sid}
+	local menu = {key = "row_menu", label = title(s), w = 216, on_toggle = ui.intent("row_menu"),
 		ui.menu_item{key = "peek", label = "Peek", disabled = (s.active_tab or 0) == 0,
 			on_press = ui.intent("peek", {tab = s.active_tab, title = title(s)})},
 		ui.menu_item{key = "focus", label = "Focus", on_press = ui.intent("row_do", {op = "focus", session = s.id})},
 		ui.menu_item{key = "pin", label = s.pinned and "Unpin" or "Pin", disabled = sid == "",
 			on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
+		known and s.agent == "claude" and ui.menu_item{key = "rename", label = "Rename…", on_press = ui.intent("rename_session", {sid = sid, title = title(s)})} or false,
+		known and ui.menu_item{key = "info", label = "Session info", on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
+		file and item("reveal", "Reveal in Finder", deck.act("reveal", path)) or false,
+		file and item("copy_path", "Copy path", deck.act("copy_path", path)) or false,
+		known and item("copy_info", "Copy session info", session_info(s, "clipboard")) or false,
+		known and item("send", "Send to " .. p.agent, session_info(s, "agent")) or false,
 		ui.menu_item{key = "hide", label = s.hidden and "Show" or "Hide", disabled = sid == "",
 			on_press = ui.intent("row_do", {op = "hide", sid = sid, on = not s.hidden})},
 		ui.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", disabled = (s.active_tab or 0) == 0,
@@ -272,6 +304,8 @@ local function row_menu(p, st)
 			on_press = (g and g.project) and ui.intent("rename", {project = g.project, name = g.name}) or nil},
 		ui.menu_item{key = "close", label = "Close session", on_press = ui.intent("row_do", {op = "close", session = s.id})},
 	}
+	for i, tab in ipairs(tabs) do table.insert(menu, 3 + i, tab) end
+	return ui.menu(menu)
 end
 
 -- A project's name field (st.rename): Save renames it ("" = its folder's name again).
@@ -291,6 +325,7 @@ return ui.component{
 	state = {schema = 1, defaults = {collapsed = false, query = "", menu = 0, rename = 0, rename_text = ""}, persist = {"collapsed"}},
 	select = function(v)
 		local ws, ss = v.workspaces or {}, v.sessions or {}
+		local reply = (v.window or {}).last_result or {}
 		local group_of, machine_name = {}, {}
 		for _, pr in ipairs(ws.items or {}) do
 			local name = (pr.name ~= nil and pr.name ~= "") and pr.name or pr.label or "Project"
@@ -302,7 +337,8 @@ return ui.component{
 		end
 		for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
 		-- The core projects global-page selection here, so focus changes alone never invalidate this list.
-		return {open = ss.open or {}, current = ss.current or 0, selected = not ss.global_view and ss.current, group_of = group_of,
+		return {web = (v.client or {}).platform == "web", reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
+			harnesses = (v.settings or {}).harnesses or {}, open = ss.open or {}, current = ss.current or 0, selected = not ss.global_view and ss.current, group_of = group_of,
 			machines = ws.machines or {}, machine_name = machine_name, page_activity = (v.window or {}).page_activity or {},
 			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
@@ -310,6 +346,8 @@ return ui.component{
 		local kids, n = {}, 0
 		if not st.collapsed then kids, n = list(p, st) end
 		local open = not st.collapsed
+		local info, data = st.info, p.reply.data
+		local received = info and p.reply.command == "session_info" and p.reply.seq > info.seq and data and data.id == info.act.args.pi_session_id
 		return ui.column{key = "sidebar", grow = 1, role = "navigation",
 			open and ui.row{key = "search", pad = {0, 12, 8, 12},
 				ui.field{key = "filter", icon = "search", w = "grow", h = 33, value = st.query, placeholder = "Find open sessions",
@@ -322,6 +360,13 @@ return ui.component{
 				ui.surface{key = "mirror", kind = "terminal", view = "tab:" .. st.peek.tab, mirror = true, h = 340},
 				ui.button{key = "done", label = "Done", on_press = ui.intent("peek")}} or false,
 			row_menu(p, st),
+			st.renaming and ui.dialog{key = "rename_session", title = "Rename session", modal = true, w = 410, on_toggle = ui.intent("rename_session"),
+				ui.field{key = "name", placeholder = st.renaming.title, w = "grow", on_submit = ui.intent("save_session")}} or false,
+			info and ui.dialog{key = "session_info", title = "Session info", modal = true, w = 560, on_toggle = ui.intent("info"),
+				ui.text{key = "facts", received and data.text or p.reply.error or "Loading…", wrap = true},
+				received and ui.row{key = "actions", gap = 6,
+					ui.button{key = "copy_info", label = "Copy session info", on_press = ui.intent("info", {to = "clipboard"})},
+					ui.button{key = "send", label = "Send to " .. p.agent, on_press = ui.intent("info", {to = "agent"})}} or false} or false,
 			open and rename_form(p, st) or false,
 			ui.scroll{key = "session_scroll", grow = 1, pad = {0, 8},
 				open and ui.column{key = "sessions", gap = 3, table.unpack(kids)} or false,
@@ -385,6 +430,22 @@ return ui.component{
 		row_menu = function(st, a)
 			st.sorting, st.machine = false, nil
 			st.menu = (st.menu == a.session) and 0 or (a.session or 0)
+		end,
+		action = function(st, a) st.menu = 0; deck.actions.dispatch(a.act) end,
+		info = function(st, a)
+			st.menu = 0
+			if a.to and st.info then
+				local args = st.info.act.args
+				args.to = a.to
+				deck.actions.dispatch(deck.act("session_info", args))
+			end
+			st.info = a.act and a or nil
+			if a.act then deck.actions.dispatch(a.act) end
+		end,
+		rename_session = function(st, a) st.menu, st.renaming = 0, a.sid and a or nil end,
+		save_session = function(st, a)
+			deck.actions.dispatch(deck.act("claude_rename", {claude_session_id = st.renaming.sid, title = a.value or ""}))
+			st.renaming = nil
 		end,
 		row_do = function(st, a)
 			st.menu = 0

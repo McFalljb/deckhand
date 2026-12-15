@@ -57,6 +57,7 @@ local function tab(t, p, compact)
 		tone = t.waiting and "waiting" or (t.agent == "error" and "error" or nil),
 		on_press = deck.act("focus_tab", {tab_id = t.id}),
 		on_context = ui.intent("tab_menu", {tab = t.id}),
+		(t.model or "") ~= "" and ui.tooltip{key = "tip", kind_label(t) .. " · model " .. t.model} or false,
 		not compact and (t.kind == "pi" or t.pinned and t.kind == "claude") and ui.badge{key = "primary", "Primary", tone = "muted"} or false}
 end
 
@@ -109,15 +110,20 @@ local function tab_tools(t, p, st, compact)
 		kids[#kids + 1] = ui.button{key = "restart", label = "Restart", on_press = deck.act("pi_restart", {tab_id = t.id})}
 	elseif t.status == "exited" and t.kind == "claude" then
 		kids[#kids + 1] = ui.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart", {tab_id = t.id})}
+		if t.pick_model then
+			kids[#kids + 1] = ui.button{key = "restart_model", label = "Restart with model…",
+				on_press = deck.act("claude_restart", {tab_id = t.id, pick_model = true}),
+				ui.tooltip{key = "tip", "Start Claude Code again, resuming its conversation, then pick another model (/model)"}}
+		end
 	end
 	if t.reload == "changed" and t.kind == "pi" then
 		kids[#kids + 1] = ui.button{key = "reload", label = "Reload", desc = "A file pi reads changed", on_press = deck.act("pi_reload", {tab_id = t.id})}
 	elseif t.reload == "update" and t.kind == "pi" then
 		kids[#kids + 1] = ui.button{key = "reload", label = "Restart to update pi", on_press = deck.act("pi_restart_updated", {})}
-	elseif t.reload == "changed" and t.kind == "claude" then
+	elseif t.reload == "changed" and t.kind == "claude" and (p.web or t.harness ~= "claude") then
 		kids[#kids + 1] = ui.button{key = "reload", label = "Reload", desc = "A file it reads at start changed",
 			on_press = deck.act("claude_restart_changed", {harness = (t.harness == "codex" or t.harness == "copilot") and t.harness or nil})}
-	elseif t.reload == "update" and t.kind == "claude" then
+	elseif t.reload == "update" and t.kind == "claude" and p.web then
 		kids[#kids + 1] = ui.button{key = "reload", label = "Restart to update Claude Code", on_press = deck.act("claude_restart_changed", {update = true})}
 	end
 	if t.kind == "pi" and #(t.handoff or {}) > 0 then
@@ -180,24 +186,59 @@ local function comment_list(t, p, st)
 	return ui.column{key = "comment_list_rows", gap = 2, role = "list", label = "Pending comments", table.unpack(rows)}
 end
 
-local function alerts(t, closed)
+local function alerts(t, p, st)
 	local rows = {}
+	local closed = p.closed_page
 	if t and t.kind == "browser" and closed then
 		rows[#rows + 1] = ui.row{key = "closed_page", gap = 6, align = "center",
 			ui.text{key = "message", closed, grow = 1},
 			ui.button{key = "page_reload", label = "Reload", icon = "refresh", on_press = deck.act("browser_reload", {tab_id = t.id})}}
 	end
+	for _, key in ipairs({"claude_reload", "claude_update"}) do
+		local bar, update = p[key], key == "claude_update"
+		if bar then
+			local args = {update = update}
+			local details = {}
+			if st.details == key then
+				details[1] = ui.text{key = "note", "Each tab resumes its conversation. Background work stops.", wrap = true, tone = "muted"}
+				for i, path in ipairs(bar.files or {}) do details[i + 1] = ui.text{key = "file:" .. i, path, clip = true} end
+			end
+			rows[#rows + 1] = ui.column{key = key, gap = 4,
+				ui.row{key = "bar", gap = 6, align = "center", wrap = true,
+					ui.text{key = "message", bar.message, grow = 1, wrap = true},
+					ui.button{key = "details", label = "Details", on_press = ui.intent("details", {key = key})},
+					ui.button{key = "later", label = "Later", on_press = deck.act("claude_reload_later", args)},
+					bar.can and ui.button{key = "restart", label = "Restart", on_press = deck.act("claude_restart_changed", args),
+						ui.tooltip{key = "tip", "Restart the idle Claude tabs (each resumes its conversation; background work stops); busy ones once idle"}} or false},
+				table.unpack(details)}
+		end
+	end
+	if t and t.exit_message then rows[#rows + 1] = ui.text{key = "exit", t.exit_message, tone = "waiting", wrap = true} end
+	if t and t.kind == "claude" and p.comments > 0 then
+		rows[#rows + 1] = ui.row{key = "comments", align = "center", gap = 6,
+			ui.text{key = "pending", p.comments .. (p.comments == 1 and " pending comment" or " pending comments"), grow = 1},
+			ui.button{key = "send", label = "Send now", on_press = deck.act("comments_send_now", {session = p.session})}}
+	end
 	local held = t and t.held_texts or {}
 	if (held.count or 0) > 0 then
 		local who = (held.who or "") ~= "" and held.who or "Atlas"
 		rows[#rows + 1] = ui.row{key = "held", gap = 6, align = "center", wrap = true,
-			ui.text{key = "waiting", held.count .. (held.count == 1 and " message" or " messages") .. " from " .. who .. " waiting…",
+			ui.text{key = "waiting", held.message or held.count .. (held.count == 1 and " message" or " messages") .. " from " .. who .. " waiting…",
 				desc = held.preview, grow = 1, wrap = true, tone = "waiting"},
 			ui.button{key = "send_now", label = "Send now", bg = "sel", fg = "hi", on_press = deck.act("claude_held", {tab_id = t.id, op = "send"})},
 			ui.button{key = "drop", label = "Drop", on_press = deck.act("claude_held", {tab_id = t.id, op = "drop"})}}
 	end
 	for i, warning in ipairs(t and t.harness_warnings or {}) do
 		rows[#rows + 1] = ui.text{key = "warning:" .. i, warning, tone = "waiting", wrap = true}
+		if not p.web and t.kind == "claude" and (t.machine or 0) == 0 then
+			local copy = (t.update_command or "") ~= ""
+			rows[#rows + 1] = ui.row{key = "status_actions", gap = 6,
+				copy and ui.button{key = "copy", label = "Copy update command", on_press = ui.intent("warning", {action = "claude_status_copy", tab_id = t.id}),
+					ui.tooltip{key = "tip", "Copy “" .. t.update_command .. "” to paste into a shell tab"}} or false,
+				t.hooks_silent and ui.button{key = "settings", label = "Show settings", on_press = ui.intent("warning", {action = "claude_status_settings", tab_id = t.id}),
+					ui.tooltip{key = "tip", "Show Claude Code's settings files (Settings → Harnesses)"}} or false,
+				ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("warning", {action = "claude_status_dismiss", tab_id = t.id})}}
+		end
 	end
 	return #rows > 0 and ui.column{key = "alerts", role = "alert", gap = 4, pad = {5, 12}, bg = "pop", table.unpack(rows)} or false
 end
@@ -295,7 +336,7 @@ local function strip(p, st, compact)
 				tab_tools(focused, p, st, compact),
 			},
 			st.new_open and ui.menu{key = "new_menu", on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
-			alerts(focused, p.closed_page), open_file,
+			alerts(focused, p, st), open_file,
 			tab_menu(p, st),
 			handoff_menu(focused, st),
 			comment_list(focused, p, st),
@@ -313,7 +354,7 @@ local function strip(p, st, compact)
 		tab_menu(p, st),
 		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
-		alerts(focused, p.closed_page), open_file,
+		alerts(focused, p, st), open_file,
 		comment_list(focused, p, st),
 	}
 end
@@ -444,6 +485,7 @@ return ui.component{
 		local result = window.last_result or {}
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
 			request = window.request or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
+			comments = tv.pending_comments or 0, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = project, right = st.right_open ~= false,
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
@@ -458,6 +500,8 @@ return ui.component{
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
 	intents = {
+		details = function(st, a) st.details = st.details ~= a.key and a.key or nil end,
+		warning = function(st, a) deck.actions.dispatch({kind = "native", action = a.action, args = {tab_id = a.tab_id}}) end,
 		mode = function(st, a)
 			st.checkouts, st.panes = false, false
 			st.new_open, st.menu_tab, st.handoff_open = false, 0, false

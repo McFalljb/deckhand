@@ -838,6 +838,10 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result 
 		}
 	} else do res = ui_bridge_run(b, cmd)
 	if res.ok && core.replica_process && b == ui_bridge_live do core.ui_control_plane_note(cmd, res)
+	// Remember only a successful local session launch, never a resume, a tab or a refused choice.
+	if res.ok && b == ui_bridge_live && b.cfg.platform != "web" && (id == "new_chat" || id == "new_claude_session") {
+		if h, ok := core.harness_of(cmd); ok do client_internal(core.Set_Last_Harness{harness = h})
+	}
 	ui_bridge_result(b, id, res)
 	return res
 }
@@ -1015,6 +1019,25 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 // The window's native actions (see the top of the file). "" or why not.
 ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> string {
 	switch id {
+	case "claude_status_dismiss", "claude_status_copy", "claude_status_settings":
+		if b.cfg.platform == "web" || b != ui_bridge_live do return "only in the local window"
+		o, _ := args.(json.Object)
+		tab := core.active_tab()
+		if tab == nil || tab.machine != 0 || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) || core.claude_status_message(tab) == "" do return "the warning changed"
+		if id == "claude_status_dismiss" {
+			core.claude_status_dismiss(tab)
+		} else if id == "claude_status_settings" {
+			if !core.claude_hooks_silent(tab) do return "the warning changed"
+			ui_bridge_request("claude_status_settings")
+			if res := ui_bridge_run(b, core.Set_Focus{widget = "settings"}); !res.ok do return res.error
+		} else {
+			// Never take clipboard text from an effect. Recheck the warning and use the local installation.
+			if !core.harness_is_claude(core.tab_harness(tab^)) || core.claude_hooks_silent(tab) do return "not a version warning"
+			cmd := core.claude_update_command_now()
+			if cmd == "" || win_os.set_clipboard == nil do return "no update command"
+			win_os.set_clipboard(cmd)
+			toast_show(fmt.tprintf("Copied: %s", cmd))
+		}
 	case "ui_edit_copy":
 		o, _ := args.(json.Object)
 		comp, _ := o["component"].(json.String)
@@ -1413,6 +1436,7 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	// (Settings and its keyboard section, ⌘/, are one overlay: a section clicked there keeps the keyboard where it is)
 	settings_pane :: proc(w: string) -> bool {return core.settings_focus(w) || w == "shortcuts"}
 	if state.focus_widget != ui_bridge_overlay_seen {
+		if ui_bridge_overlay_seen == "settings" && ui_bridge_requested.id == "claude_status_settings" do ui_bridge_request("")
 		same := settings_pane(state.focus_widget) && settings_pane(ui_bridge_overlay_seen)
 		delete(ui_bridge_overlay_seen)
 		ui_bridge_overlay_seen = strings.clone(state.focus_widget)

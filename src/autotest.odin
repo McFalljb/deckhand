@@ -1812,9 +1812,12 @@ script_check :: proc(cmd, rest: string, args: []string) -> (ok: bool, msg: strin
 		ok = a.found && b.found && a.boundingBox.y >= gap - 1 && a.boundingBox.y <= gap + 4 * app.dpi
 		msg = ok ? fmt.tprint("assert ok: under", rest) : fmt.tprintf("ASSERT FAILED under %s: %v (found %v) vs %v (found %v)", rest, a.boundingBox, a.found, b.boundingBox, b.found)
 	case "assert_in_window":
-		// assert_in_window ID: the element is laid out, wholly inside the window
+		// assert_in_window ID or KEYPATH: a native or Lua element laid out wholly inside the window.
 		_ = ui_layout(sapp.widthf(), sapp.heightf())
 		d := clay.GetElementData(clay.ID(args[0]))
+		if !d.found {
+			if _, s, i := script_node_find(expand_vars(args[0]), 0); i != 0 do d = clay.GetElementData(uit_elem(s, i))
+		}
 		b := d.boundingBox
 		ok = d.found && b.x >= -0.5 && b.y >= -0.5 && b.x + b.width <= sapp.widthf() + 0.5 && b.y + b.height <= sapp.heightf() + 0.5
 		msg = ok ? fmt.tprint("assert ok: in window", args[0]) : fmt.tprintf("ASSERT FAILED in window: %s at %v (found %v), window %vx%v", args[0], b, d.found, sapp.widthf(), sapp.heightf())
@@ -2081,13 +2084,16 @@ script_node_point :: proc(args: []string) -> (x, y: f32, why: string) {
 script_tree_tip :: proc() -> string {
 	t, s := script_tree()
 	if t == nil do return ""
-	for i in 1 ..< u32(len(t.nodes)) {
-		n := &t.nodes[i]
-		if n.kind != .Tooltip || n.parent == 0 do continue
-		host := t.nodes[n.parent].id
-		if host != s.hover && host != s.focused do continue
-		if _, ok := script_node_box(s, i); !ok do continue
-		return uiir.str_get(t, n.text)
+	// A previous click may leave a focused control with its own tooltip.
+	// Prefer the pointer's actual, laid-out tip, not the first one in tree order.
+	for host in ([2]uiir.Node_Id{s.hover, s.focused}) {
+		if host == 0 do continue
+		for i in 1 ..< u32(len(t.nodes)) {
+			n := &t.nodes[i]
+			if n.kind != .Tooltip || n.parent == 0 || t.nodes[n.parent].id != host do continue
+			if _, ok := script_node_box(s, i); !ok do continue
+			return uiir.str_get(t, n.text)
+		}
 	}
 	return ""
 }

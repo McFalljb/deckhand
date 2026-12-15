@@ -19,10 +19,11 @@ app_waitstatus running 20000
 app_waitframe 3 20000
 assert_state open_sessions.0.tabs.# 3
 # 2. the "+" menu: a Claude tab in the session, on screen, started with the plugin
-clickid newmenu
+clicknode tab_row/new
 wait 300
 shot claude/plus-menu
-clickmenu New Claude tab
+assert_node new_menu/new:claude Claude Code
+clicknode new_menu/new:claude
 eventually
 assert_state open_sessions.0.tabs.# 4
 assert_state open_sessions.0.tabs.3.kind claude
@@ -131,6 +132,7 @@ assert_state open_sessions.0.tabs.3.panels.0.rows.1.badge Running
 assert_state open_sessions.0.tabs.3.panels.0.rows.# 2
 assert_state open_sessions.0.tabs.0.panels.# 0
 wait 300
+assert_node panel:$strip3:todos/row:* Todos 1/3
 assert_drawn Fixing the header
 assert_drawn Find the config files
 assert_drawn Running
@@ -145,11 +147,14 @@ assert_state open_sessions.0.tabs.3.panels.0.rows.1.badge Done
 wait 300
 assert_drawn Explore
 assert_drawn Done
+assert_node panel:$strip3:subagents/row:* Subagents
 # the pi tab's right column: pi's own (nothing from Claude)
-clickid tab 0
+clicknode tabs/tab:$strip0
 eventually
-assert_drawn Nothing running
-clickid tab 3
+assert_no_node panel:$strip3:subagents
+assert_no_node panel:$strip3:todos
+assert_not_drawn Find the config files
+clicknode tabs/tab:$strip3
 wait 300
 # 4. an agent's text waits while the user types; it goes after their message and Claude's turn
 type half typed
@@ -178,17 +183,17 @@ control_command {"type":"claude_prompt","tab_id":$tab,"text":"never sent"}
 assert_result ok true
 wait 300
 assert_state open_sessions.0.tabs.3.held 1
-clickid cl_held_drop
+clicknode held/drop
 eventually
 assert_state open_sessions.0.tabs.3.held 0
 key backspace
 # 5. a comment on the page goes with the next message to Claude, once
-clickid tab 1
+clicknode tabs/tab:$strip1
 wait 300
 web_comment 280 30 60 40 Make the red box blue
 eventually
 assert_state open_sessions.0.comments.# 1
-clickid tab 3
+clicknode tabs/tab:$strip3
 wait 300
 shot claude/comments-strip
 type please look
@@ -201,16 +206,16 @@ key enter
 waitfor PROMPT: and again 15000
 waitstate 15000 open_sessions.0.tabs.3.turn idle
 # 5b. the strip's Send now on the Claude tab: a fixed line goes in; the comments go as its hook context
-clickid tab 1
+clicknode tabs/tab:$strip1
 wait 300
 web_comment 280 30 60 40 Now make it green
 eventually
 assert_state open_sessions.0.comments.# 1
-clickid tab 3
+clicknode tabs/tab:$strip3
 wait 300
 waitstate 5000 open_sessions.0.tabs.3.turn idle
 shot claude/send-now-strip
-clickid cm_send
+clicknode comments/send
 waitfor PROMPT: Here are my comments. 15000
 waitstate 5000 open_sessions.0.comments.# 0
 waitstate 15000 open_sessions.0.tabs.3.turn idle
@@ -222,12 +227,16 @@ wait 300
 assert_state open_sessions.0.tabs.# 3
 assert_state claude_sessions.0.open false
 assert_rows sessions !cli tabs,Untitled session · 2026-10-30 10:00
-rclickid proj 0
-wait 300
+clicknode open:projects
+eventually
+rclicknode row:*/project:$project
+eventually
+assert_node project_menu/new:claude New Claude tab
 shot claude/project-menu
 key escape
 wait 200
-clickid sess 0
+assert_node resume:0c1a0de0-1111-4222-8333-444455556666/copy/name !cli tabs
+clicknode resume:0c1a0de0-1111-4222-8333-444455556666
 wait 300
 assert_state open_sessions.# 2
 assert_state open_sessions.1.agent claude
@@ -248,7 +257,7 @@ waitstate 15000 open_sessions.1.tabs.0.status exited
 eventually
 assert_drawn Claude exited (code 3)
 shot claude/dead
-clickid dead_restart
+clicknode tab_tools/restart
 waitstate 10000 open_sessions.1.tabs.0.status running
 waitfor --resume 0c1a0de0 10000
 waitstate 10000 open_sessions.1.tabs.0.turn idle
@@ -260,7 +269,7 @@ waitstate 15000 open_sessions.1.tabs.0.status exited
 eventually
 assert_drawn Claude Code isn't installed (or not on your login PATH)
 shot claude/not-found
-clickid dead_restart
+clicknode tab_tools/restart
 waitstate 10000 open_sessions.1.tabs.0.status running
 waitstate 10000 open_sessions.1.tabs.0.turn idle
 state_json claude-before

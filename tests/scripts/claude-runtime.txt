@@ -23,10 +23,10 @@ assert_state reload.claude.changed.0 $homedir/.claude/CLAUDE.md
 assert_not_drawn pi settings changed
 assert_drawn Claude Code settings changed — Restart 1 idle Claude tab
 shot claude-runtime/bar
-hover creload_go
+hovernode claude_reload/bar/restart
 eventually
 assert_tip Restart the idle Claude tabs (each resumes its conversation; background work stops); busy ones once idle
-clickid creload_details
+clicknode claude_reload/bar/details
 eventually
 assert_drawn ~/.claude/CLAUDE.md
 shot claude-runtime/details
@@ -34,9 +34,9 @@ ui_command {"type":"set_appearance","mode":"light"}
 wait 300
 shot claude-runtime/details-light
 ui_command {"type":"set_appearance","mode":"dark"}
-clickid creload_details
+clicknode claude_reload/bar/details
 # Restart: confirmed first (Claude's background work stops), then the same conversation again
-clickid creload_go
+clicknode claude_reload/bar/restart
 eventually
 assert_state pending_confirmations.0.summary Restart 1 Claude tab? Each resumes its conversation; background work Claude started there (background shells, monitors) stops.
 shot claude-runtime/confirm
@@ -63,11 +63,11 @@ assert_result ok true
 wait 300
 assert_drawn Claude Code updated to 2.1.301 — Restart 1 idle Claude tab
 shot claude-runtime/update-bar
-clickid cupdate_details
+clicknode claude_update/bar/details
 wait 300
 shot claude-runtime/update-details
-clickid cupdate_details
-clickid cupdate_go
+clicknode claude_update/bar/details
+clicknode claude_update/bar/restart
 wait 300
 clickid confirm_yes
 waitstate 10000 open_sessions.0.tabs.1.status running
@@ -75,31 +75,40 @@ waitstate 10000 open_sessions.0.tabs.1.turn idle
 waitstate 5000 open_sessions.0.tabs.1.reload.version 2.1.301
 wait 300
 assert_not_drawn Claude Code updated
-# 2b. Restart all Claude tabs (the gear's row; also the palette): nothing changed, still asked
+# 2b. Restart all Claude tabs (Settings’ Restart row; also the palette): nothing changed, still asked
 # first, then the same conversation again in a new process (the old screen's text is gone)
 type zzmark
 key enter
 waitfor PROMPT: zzmark 5000
 waitstate 5000 open_sessions.0.tabs.1.turn idle
-clickid settings
-wait 300
-hover pop 29
+key comma cmd
+eventually
+assert_focused nav/header/search
+type restart all claude
+eventually
+clicknode jump:restart_all_claude
+eventually
+hovernode control:restart_all_claude
 eventually
 assert_tip Restart every idle Claude tab now (each resumes its conversation; background work stops); busy ones once idle
 shot claude-runtime/gear-restart-all
-clickid pop 29
+clicknode control:restart_all_claude
 eventually
 assert_state pending_confirmations.0.summary Restart 1 Claude tab? Each resumes its conversation; background work Claude started there (background shells, monitors) stops.
 clickid confirm_yes
 waitfor --resume 0c1a0de0-2222 10000
 waitstate 10000 open_sessions.0.tabs.1.status running
 waitstate 10000 open_sessions.0.tabs.1.turn idle
+key escape
+wait 300
 assert_not_screen PROMPT: zzmark
 # 3. the Settings page: Claude Code's config files, never its credentials or transcripts
 key comma cmd
 wait 300
-assert_state focus.id settings_page
+assert_state focus.id settings
 type .claude/
+eventually
+clicknode config-search
 eventually
 assert_drawn settings.json
 assert_drawn CLAUDE.md
@@ -109,11 +118,12 @@ assert_not_drawn projects/
 shot claude-runtime/settings
 key escape
 wait 200
+clicknode nav/header/search
 # the default flags for new tabs: off; its switch turns --dangerously-skip-permissions on, and off
 type skip permissions
 eventually
 assert_drawn Skip permissions in new tabs
-clickid spi @claude_skip_permissions
+clicknode control:claude_skip_permissions
 wait 300
 assert_state settings.claude_skip_permissions false
 assert_state pending_confirmations.0.summary Start the Claude tabs you start with --dangerously-skip-permissions? Claude will edit files and run commands without asking you first. Agents' tabs never get it.
@@ -122,7 +132,7 @@ clickid confirm_yes
 wait 300
 assert_state settings.claude_skip_permissions true
 shot claude-runtime/settings-skip-on
-clickid spi @claude_skip_permissions
+clicknode control:claude_skip_permissions
 eventually
 assert_state settings.claude_skip_permissions false
 # Esc clears the search, then goes back to the session
@@ -140,10 +150,10 @@ eventually
 assert_drawn Claude exited (code 3)
 assert_drawn Restart with model…
 shot claude-runtime/dead
-hover dead_restart_model
+hovernode tab_tools/restart_model
 eventually
 assert_tip Start Claude Code again, resuming its conversation, then pick another model (/model)
-clickid dead_restart_model
+clicknode tab_tools/restart_model
 waitstate 10000 open_sessions.0.tabs.1.status running
 waitfor PROMPT: /model 15000
 shot claude-runtime/model

@@ -508,7 +508,8 @@ local function control(p, st, r)
 	elseif id == "subfolders" then return ui.button{key = "open_subfolders", label = st.folders and "Hide" or "Show folders", h = 29, bg = "pop", border = "line",
 		disabled = p.web or #p.folders == 0, on_press = ui.intent("folders")}
 	elseif ACTION_LABELS[id] and (r.action or "") ~= "" then
-		return ui.button{key = key, label = ACTION_LABELS[id], h = 29, bg = "pop", border = "line", disabled = locked, on_press = native(r.action, {setting = id})}
+		return ui.button{key = key, label = ACTION_LABELS[id], h = 29, bg = "pop", border = "line", disabled = locked, on_press = native(r.action, {setting = id}),
+			id == "restart_all_claude" and ui.tooltip{key = "tip", "Restart every idle Claude tab now (each resumes its conversation; background work stops); busy ones once idle"} or false}
 	end
 end
 
@@ -736,6 +737,12 @@ local function search(st)
 end
 
 local function dialog(p, st, compact)
+	if p.hooks and not st.picked then
+		local copy = {}
+		for k, v in pairs(st) do copy[k] = v end
+		copy.highlight, st = "claude_status", copy
+		p.start = "harnesses"
+	end
 	local sec = p.start or (PAGE[st.section] and st.section or "instructions")
 	local parent = PAGE[sec].parent
 	local searching, rail = st.query:find("%S") ~= nil, {}
@@ -746,7 +753,8 @@ local function dialog(p, st, compact)
 			local active = not searching and (parent or sec) == s.id
 			rail[#rail + 1] = ui.tab{key = "section:" .. s.id, icon = s.icon, w = "grow", h = 31, pad = {0, 8}, radius = "radius.md",
 				label = s.name, active = active, bg = active and "sel" or nil, fg = "fg",
-				on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil})}
+				on_press = ui.intent("section", {id = s.id, direct = p.start ~= nil}),
+				s.id == "harnesses" and ui.tooltip{key = "tip", "Harnesses & Accounts"} or false}
 		end end
 	end
 	local body = list and rail or (searching and {results(p, st)} or section(p, sec, st))
@@ -796,7 +804,7 @@ return ui.component{
 			if x.id == status.active_tab and (x.title or "") ~= "" then origin = origin .. " / " .. x.title end
 		end
 		local start = ({shortcuts = "keyboard", settings_tools = "tools", settings_crew = "crew", settings_mods = "mods", settings_instructions = "instructions"})[status.focus_widget]
-		return {start = start, project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
+		return {start = start, hooks = (w.request or {}).id == "claude_status_settings", project = project, origin = origin, compact = (v.client or {}).profile == "compact", folders = w.folders or {},
 			agents = (w.setup or {}).agents or {}, session = status.current_session, config = w.last_result and w.last_result.command == "settings_files" and w.last_result or {},
 			settings = s, items = s.items or {}, count = s.count or #(s.items or {}), choices = s.choices or {},
 			machines = s.machines or {}, web_access = s.web or {}, safety = s.safety or {}, mods = mod_state, updates = s.updates or {},

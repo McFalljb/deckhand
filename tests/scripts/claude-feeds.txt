@@ -16,14 +16,14 @@ wait 500
 assert_state open_sessions.0.tabs.1.claude_version_old 2.1.250
 assert_drawn Claude Code 2.1.250 is older than 2.1.295
 shot claude-feeds/version-bar
-hover cl_status_go
+hovernode status_actions/copy
 eventually
 assert_tip Copy “claude update” to paste into a shell tab
-clickid cl_status_go
+clicknode status_actions/copy
 eventually
 assert_clipboard claude update
 assert_toast Copied: claude update
-clickid cl_status_dismiss
+clicknode status_actions/dismiss
 wait 300
 assert_not_drawn is older than 2.1.295
 # 2. dots from the hooks: a permission dialog (Notification) is the waiting dot
@@ -89,32 +89,28 @@ waitstate 40000 open_sessions.0.tabs.2.hooks silent
 eventually
 assert_drawn Deckhand's Claude Code hooks aren't running here
 shot claude-feeds/hooks-bar
-hover newmenu
+hovernode tab_row/new
 wait 200
-hover cl_status_go
+hovernode status_actions/settings
 eventually
-assert_tip Show Claude Code's settings files (Settings → Harnesses & Accounts)
-clickid cl_status_go
+assert_tip Show Claude Code's settings files (Settings → Harnesses)
+clicknode status_actions/settings
 eventually
-assert_state focus.id settings_page
-# the Settings page at Harnesses & Accounts, Claude Code's card (#128: the old Settings tab's "Claude Code
-# (global)" group is gone); its files are further down the card, below pi's at this window's size.
-# The card scrolls to the page's top, past the section's heading: the section shows as the nav's
-# row, its name clipped ("Harnesses & Acc…") beside its "1 update" note at this window's size
-assert_drawn Harnesses & Acc…
+assert_state focus.id settings
+# The warning deep-links to Harnesses with the Claude Code status promoted above pi.
+assert_node header/breadcrumb Settings / Harnesses
 assert_drawn CLAUDE CODE
-# the Claude Code card scrolled into view and outlined a moment
-eventually
-assert_in_window sp_card_focus
+assert_in_window setting:claude_status
 shot claude-feeds/hooks-settings
-# the clipped nav row's tooltip names the section whole (its "1 update" note is drawn whole)
-hover spi @Agents
+hovernode rail/section:harnesses
 eventually
 assert_tip Harnesses & Accounts
 shot claude-feeds/nav-tip
-# Claude's settings.json (where its hooks are) is in the card, below this window's fold: the
-# page's search finds it
+# File search is explicit; find Claude's settings.json where its hooks are.
+clicknode nav/header/search
 type claude settings.json
+eventually
+clicknode config-search
 eventually
 assert_drawn permissions, hooks, env, model (applied live)
 # Esc clears the search, then goes back to the tab, its bar still up
@@ -123,7 +119,7 @@ wait 200
 key escape
 eventually
 assert_drawn Deckhand's Claude Code hooks aren't running here
-clickid cl_status_dismiss
+clicknode status_actions/dismiss
 wait 300
 assert_not_drawn hooks aren't running here
 ui_command {"type":"quit"}

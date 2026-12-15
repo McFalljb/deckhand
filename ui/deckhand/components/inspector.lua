@@ -74,10 +74,15 @@ local function panel_row(a, panel, r, rkey, st, web, expanded)
 	local status = ({waiting = "Reply needed", running = "Running", working = "Running"})[r.badge] or r.badge
 	local tone = r.badge == "waiting" and "waiting" or (status == "Running" and "accent" or TONE[r.tone])
 	local inspect = not expanded and (sec == "shells" or sec == "crew") and (r.indent or 0) == 0
+	local chips = {}
+	for i, chip in ipairs(r.chips or {}) do chips[i] = ui.badge{key = "chip:" .. i, chip, tone = "muted"} end
 	return ui.column{key = rkey, gap = 3, pad = {sec == "todos" and 2 or 5, 4 + 8 * (r.indent or 0)},
 		ui.row{key = "line", gap = 6, align = "center",
 			ui.icon{key = "icon", name = icon, tone = tone or (sec == "shells" and "done" or "muted")},
-			inspect and ui.button{key = "inspect", label = label, h = 21, pad = {0, 1}, grow = 1, clip = true, weight = sec == "crew" and "semibold" or nil,
+			inspect and panel.id == "background" and ui.button{key = "inspect", pad = {0, 1}, grow = 1,
+				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session}),
+				ui.text{key = "text", label, wrap = true, grow = 1}}
+				or inspect and ui.button{key = "inspect", label = label, h = 21, pad = {0, 1}, grow = 1, clip = true, weight = sec == "crew" and "semibold" or nil,
 				on_press = ui.intent("drill", {section = sec, row = rk, session = a.session})}
 				or ui.text{key = "text", label, weight = sec == "crew" and "medium" or nil, grow = 1, wrap = expanded, clip = not expanded},
 			(r.badge or "") ~= "" and sec ~= "crew" and ui.badge{key = "badge", status, tone = tone or "secondary"} or false,
@@ -87,6 +92,7 @@ local function panel_row(a, panel, r, rkey, st, web, expanded)
 		expanded and r.text ~= label and ui.text{key = "detail", r.text, wrap = true, tone = "secondary"} or false,
 		(r.subtitle or "") ~= "" and ui.text{key = "sub", r.subtitle, tone = "muted", clip = not expanded, wrap = expanded, pad = {0, 0, 0, 22}} or false,
 		sec == "crew" and (status or "") ~= "" and ui.text{key = "badge", status, tone = tone or "secondary", pad = {0, 0, 0, 22}} or false,
+		#chips > 0 and ui.row{key = "chips", wrap = true, gap = 4, table.unpack(chips)} or false,
 		#acts > 0 and ui.row{key = "acts", gap = 4, wrap = true, table.unpack(acts)} or false,
 		#replies > 0 and ui.column{key = "reply", gap = 4, table.unpack(replies)} or false,
 		(web and (#acts > 0 or #replies > 0)) and ui.text{key = "at_mac", AT_MAC, tone = "muted"} or false,
@@ -103,12 +109,17 @@ local function gather(p, st)
 	local s = {questions = {}, todos = {}, crew = {}, shells = {}, panels = {}}
 	local completed, crew_done = st.completed == p.session, 0
 	local open_q, todo_done, todo_all, crew_n, waiting, running, shells = 0, 0, 0, 0, 0, 0, 0
+	-- The active agent owns its panels, not the other tabs' outstanding questions.
+	local active
+	if p.mode == "sessions" then
+		for _, a in ipairs(p.agents) do if a.tab == p.active then active = a end end
+	end
 	for _, a in ipairs(p.agents) do
 		for _, q in ipairs(a.action_items or {}) do
 			if #s.questions == 0 then s.questions[1] = ui.use("deckhand.answer", {key = "answers"}) end
 			if q.status == "open" then open_q = open_q + 1 end
 		end
-		for _, panel in ipairs(a.panels or {}) do
+		for _, panel in ipairs((not active or a == active) and a.panels or {}) do
 			local sec = PANEL_SECTION[panel.id] or "panels"
 			local rows, seen = {}, {}
 			local expanded = st.section == sec and st.session == p.session

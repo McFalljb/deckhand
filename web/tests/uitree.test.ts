@@ -1084,6 +1084,44 @@ function groupTree(): any {
   };
 }
 
+test("tooltips: a rested pointer replaces focus, and an open menu silences its trigger", async (t) => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    for (const [i, text] of ["New tab", "Search"].entries()) {
+      const id = `0x3${i}`;
+      const host = m.nodes[6 + i];
+      Object.assign(host, { k: "button", e: { press: 1 }, c: [id] });
+      m.nodes.push({ id, p: host.id, k: "tooltip", key: "tip", t: text });
+    }
+    const draw = async () => {
+      const tree = ok(b.decode(m) as any) as UiTree;
+      b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
+      await flush();
+    };
+    await draw();
+    const [trigger, search] = root.all("uit-k-button");
+    const visible = () => root.all("uit-k-tooltip").filter((el) => el.getAttribute("hidden") == null).map((el) => el.textContent);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    search.dispatchEvent(new FakeEvent("focusin"));
+    trigger.dispatchEvent(new FakeEvent("pointerenter"));
+    t.mock.timers.tick(499);
+    await flush();
+    assert.deepEqual(visible(), ["Search"]);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.deepEqual(visible(), ["New tab"]);
+    trigger.click();
+    m.gen++;
+    m.nodes[1].e = { toggle: 1 };
+    await draw();
+    trigger.dispatchEvent(new FakeEvent("pointerenter"));
+    t.mock.timers.tick(500);
+    await flush();
+    assert.deepEqual(visible(), []);
+  });
+});
+
 test("tablist: End reveals the newly focused tab in a scrollable strip", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

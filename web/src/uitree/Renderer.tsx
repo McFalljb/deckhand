@@ -175,6 +175,18 @@ function rove(items: HTMLElement[], current: number) {
 
 // Keep the actual trigger (including which copy of a session row) across the wire round trip.
 const menuTrigger = new WeakMap<Element, HTMLElement>();
+const openTriggers = new WeakSet<HTMLElement>();
+const activeTip = new WeakMap<Element, { host: HTMLElement; hide: () => void }>();
+
+function silenceTrigger(root: Element, trigger = menuTrigger.get(root)) {
+  menuTrigger.delete(root);
+  if (!trigger) return;
+  openTriggers.add(trigger);
+  const tip = activeTip.get(root);
+  if (tip?.host === trigger) tip.hide();
+  return () => { openTriggers.delete(trigger); };
+}
+
 function rememberTrigger(e: Event) {
   const trigger = e.currentTarget as HTMLElement;
   const root = trigger?.closest(".uit-root");
@@ -199,10 +211,9 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
   useLayoutEffect(() => {
     const id = props.popup;
     const el = ref.current!;
-    if (!id) return;
     const root = el.closest(".uit-root")!;
+    if (!id) return props.attrs["data-uit-popup"] ? silenceTrigger(root) : undefined;
     let trigger = menuTrigger.get(root);
-    menuTrigger.delete(root);
     // A restored tree may already contain a popup, with no local pointer
     // event. Resolve the target from the menu command's stable tab/session ID.
     const tree = env.current.tree;
@@ -224,14 +235,16 @@ function GroupBox(props: { popup?: string; nav: number; attrs: Record<string, an
       const p = placePopover([a.left, a.top, a.width, a.height], box.width, Math.max(box.height, el.scrollHeight), window.innerWidth, window.innerHeight, window.innerHeight);
       Object.assign(el.style, { position: "fixed", inset: `${p.y}px auto auto ${p.x}px`, maxHeight: `${p.h}px` });
     };
+    const restore = silenceTrigger(root, trigger);
     place();
     (navItems(el)[0] ?? el).focus({ preventScroll: true });
     window.addEventListener?.("resize", place);
     return () => {
       window.removeEventListener?.("resize", place);
+      restore?.();
       if (trigger && root.contains(trigger)) trigger.focus({ preventScroll: true });
     };
-  }, [props.popup]);
+  }, [props.popup, props.attrs["data-uit-popup"]]);
   const Tag = (props.tag ?? "div") as any;
   return (
     <Tag
@@ -357,7 +370,8 @@ function DialogLayer(props: { modal: boolean; trusted: boolean; children: Compon
   useLayoutEffect(() => {
     const layer = ref.current!;
     const group = layer.closest(".uit-k-focus_group") ?? layer.closest(".uit-root");
-    if (!props.modal || !group) return;
+    if (!props.modal) return silenceTrigger(layer.closest(".uit-root")!);
+    if (!group) return;
     const previous = layer.ownerDocument.activeElement as HTMLElement | null;
     block();
     const dialog = layer.querySelector<HTMLElement>(".uit-k-dialog")!;
@@ -652,21 +666,29 @@ function TooltipView(props: { node: UiNode; attrs: Record<string, any>; elided?:
     if (!host?.addEventListener) return;
     const focusable = props.elided && host === parent && !host.hasAttribute("tabindex") && !host.hasAttribute("aria-disabled");
     if (focusable) host.tabIndex = 0;
+    const root = host.closest(".uit-root")!;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const release = () => {
+      clearTimeout(timer);
+      if (activeTip.get(root)?.hide === hide) activeTip.delete(root);
+    };
+    const hide = () => { release(); setAt(null); };
     const show = () => {
+      if (openTriggers.has(host)) return;
+      activeTip.get(root)?.hide();
+      activeTip.set(root, { host, hide });
       const r = host.getBoundingClientRect();
       const win = globalThis.window as Window | undefined;
       const p = placePopover([r.left, r.top, r.width, r.height], 280, 40, win?.innerWidth || 1280, win?.innerHeight || 800);
       setAt({ x: p.x, y: p.y, w: p.w });
     };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const hover = () => { timer = setTimeout(show, 500); }; // Native TIP_DELAY; keyboard focus is immediate.
-    const hide = () => { clearTimeout(timer); setAt(null); };
+    const hover = () => { clearTimeout(timer); timer = setTimeout(show, 500); }; // Native TIP_DELAY; keyboard focus is immediate.
     host.addEventListener("pointerenter", hover);
     host.addEventListener("focusin", show);
     for (const t of ["pointerleave", "focusout"]) host.addEventListener(t, hide);
     return () => {
       if (focusable) host.removeAttribute("tabindex");
-      clearTimeout(timer);
+      release();
       host.removeEventListener("pointerenter", hover);
       host.removeEventListener("focusin", show);
       for (const t of ["pointerleave", "focusout"]) host.removeEventListener(t, hide);

@@ -536,6 +536,18 @@ open_session_title_cached :: proc(t: ^testing.T) {
 		_ = core.open_session_age(s)
 	}
 	testing.expect(t, core.open_session_stats - before <= 1, "at most one stat")
+	// The core tick refreshes unlisted titles even without a browser attached.
+	// The palette must show that title without doing its own stat, even if the
+	// next interval has elapsed by the time the user opens it.
+	sb_session(store_dir(home, a), a, "t-1", "the updated row title", 1, 0)
+	s.checked = {}
+	core.web_view_tick()
+	s.checked = {}
+	before = core.open_session_stats
+	state.focus_widget = "palette"
+	rows := ui_bridge_actions_json(state)
+	testing.expect(t, strings.contains(rows, `"detail":"the updated row title"`), "numbered shortcut has the newly read title")
+	testing.expect_value(t, core.open_session_stats, before)
 }
 
 // p with symlinks resolved (macOS: /tmp is /private/tmp), as add_project keeps it.

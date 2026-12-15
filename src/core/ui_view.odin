@@ -37,6 +37,7 @@ import "core:time"
 
 Ui_View_Scope :: struct {
 	cache: ^Ui_View_Cache, // optional, per host; nil is the uncached reference
+	timed: bool, // only the timed call of a unit benchmark skips the uncached twin
 	library: ^Ui_Library, // worker-owned snapshot, immutable once ready
 	web:      bool, // a browser's view: no absolute paths
 	hub:      bool, // another machine's core viewing this one: no paths
@@ -184,6 +185,29 @@ uv_inputs :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Con
 	return
 }
 
+// Exercise the uncached oracle automatically in unit binaries, never in app
+// builds (including latency probes built with test hooks enabled).
+when TEST_HOOKS && ODIN_TEST {
+	@(thread_local)
+	ui_view_checked_hits: int
+
+	@(private = "file")
+	ui_view_cache_check :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Control_Plane, entry: ^Ui_View_Entry) {
+		if scope.timed do return
+		ref := scope
+		ref.cache = nil
+		if selector == "history" {
+			rows := strings.builder_make(context.temp_allocator)
+			uv_history(&rows, s, !scope.web && !scope.hub, scope.web && !scope.hub)
+			assert(strings.to_string(rows) == entry.text, "stale session history")
+		} else {
+			text, hash := ui_view_json(s, selector, ref, cp)
+			assert(text == entry.text && hash == entry.hash, fmt.tprintf("stale %s view", selector))
+		}
+		ui_view_checked_hits += 1
+	}
+}
+
 // The selector's JSON and its hash (fnv1a64 of the text); "" and 0 for an unknown selector.
 // cp: the control plane's stores (ui_control_plane.odin; nil: their lists are empty). Temp allocator.
 ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_Control_Plane = nil) -> (text: string, hash: u64) {
@@ -197,11 +221,14 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	current := s.current_session
 	if !paths && current != 0 && (selector == "sessions" || selector == "tabs" || selector == "status" || selector == "actions") && files_workspace(s) != "" do current = 0
 	entry, stamp, history := uv_inputs(s, selector, scope, cp, current)
-	if entry != nil && entry.hash != 0 && entry.stamp == stamp do return entry.text, entry.hash
+	if entry != nil && entry.hash != 0 && entry.stamp == stamp {
+		when TEST_HOOKS && ODIN_TEST do ui_view_cache_check(s, selector, scope, cp, entry)
+		return entry.text, entry.hash
+	}
 	switch selector {
 	case "actions":
 		if scope.web && !scope.hub && (ui_focus_widget(s.focus_widget) == "palette" || settings_focus(s.focus_widget) || s.focus_widget == "shortcuts") {
-			ui_palette_actions(&b, s, current, cp.pi_extras, len(cp.outline) > 0)
+			ui_palette_actions(&b, s, current, len(cp.outline) > 0)
 		} else do strings.write_string(&b, `{"items":[]}`)
 	case "library":
 		if scope.library != nil && !scope.hub && (ui_library_wanted(s) || ui_focus_widget(s.focus_widget) == "picker" || ui_focus_widget(s.focus_widget) == "palette") {
@@ -442,6 +469,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				rows := strings.builder_make(context.temp_allocator)
 				uv_history(&rows, s, paths, scope.web && !scope.hub)
 				uv_store(e, history, strings.to_string(rows))
+			} else {
+				when TEST_HOOKS && ODIN_TEST do ui_view_cache_check(s, "history", scope, cp, e)
 			}
 			strings.write_string(&b, e.text)
 		}

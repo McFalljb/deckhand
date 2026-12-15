@@ -169,7 +169,6 @@ Ui_Control_Plane :: struct {
 	groups:          []Grant_Group,
 	propose_only:    []string,
 	grants_error:    string,
-	pi_extras:       u64, // same manifest mask as integration_load_list, captured with the inventory
 	pi_extensions:   []Pi_Optional_Extension, // the integration's optional extensions, each on or off now
 	undo_change:     u64, // ui_control_plane_undo's
 	undo_area:       string,
@@ -275,7 +274,7 @@ ui_control_plane_gather :: proc(atlas := true, settings := true) -> (cp: Ui_Cont
 	cp.gathered = true
 	project, harness := ui_control_plane_focus(&state)
 	cp.harnesses = ui_cp_harnesses(find_project(project))
-	cp.pi_extensions = pi_integration_optional(&cp.pi_extras)
+	cp.pi_extensions = pi_integration_optional()
 	cp.undo_change, cp.undo_area = ui_control_plane_undo.change_id, ui_control_plane_undo.area
 	// the focused project and harness
 	if project != 0 {

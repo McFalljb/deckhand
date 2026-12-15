@@ -363,7 +363,7 @@ job_form_validation_due :: proc(b: ^UI_Host_Bridge) -> bool {
 // The selectors whose JSON changed since the host had them, pushed (core.ui_view_json over s,
 // paths included: this is the window's own view), then host_update. True: the window's profile
 // has a new tree.
-ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Control_Plane = nil) -> bool {
+ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Control_Plane = nil, timed := false) -> bool {
 	if job_form_validation_due(b) {
 		node := b.job_validate
 		b.job_validate = 0
@@ -477,7 +477,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	b.synced = s.version
 	b.synced_window = ui_bridge_window_gen
 	ui_bridge_sync_look(b, s)
-	scope := core.Ui_View_Scope{cache = &b.views, library = &b.library, web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
+	scope := core.Ui_View_Scope{cache = &b.views, timed = timed, library = &b.library, web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
 	b.host.view_rev = s.version
 	if files_only {
 		text, hash := core.ui_view_json(s, "files", scope, cp)
@@ -509,7 +509,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 				}
 			}
 		}
-		actions := ui_bridge_actions_json(s, cp != nil ? cp.pi_extras : 0)
+		actions := ui_bridge_actions_json(s)
 		push(b, "actions", actions, core.ui_view_hash(actions))
 		if !scope.web {
 			win := ui_bridge_window_json(s, b.result_json, &b.quick, b.setup_serial)
@@ -858,7 +858,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "", quick: ^core.Quick_O
 
 // deck.view.actions: the window's action table (actions.odin) for the palette (⌘K): every action
 // but a no_palette one. File and repository checks belong to activation, never the opening frame.
-ui_bridge_actions_json :: proc(s: ^core.State, extras: u64 = 0) -> string {
+ui_bridge_actions_json :: proc(s: ^core.State) -> string {
 	if core.ui_focus_widget(s.focus_widget) != "palette" do return `{"live":false,"items":[]}`
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"live":true,"items":[`)
@@ -876,11 +876,7 @@ ui_bridge_actions_json :: proc(s: ^core.State, extras: u64 = 0) -> string {
 		numbered := len(a.id) == 9 && strings.has_prefix(a.id, "session_") && a.id[8] >= '1' && a.id[8] <= '6'
 		ok := false
 		switch {
-		case a.id == "restart_updated_pi":
-			for &os in state.open_sessions do if t := core.session_pi_tab(&os); t != nil && t.status == .Running && core.ui_palette_pi_updated(state, t, extras) {
-				ok = true
-				break
-			}
+		case a.id == "restart_updated_pi": _, ok = core.ui_palette_pi_state(state)
 		case a.id == "prev_session" || a.id == "next_session": ok = len(open) > 1 || len(open) == 1 && open[0].id != state.current_session
 		case numbered: ok = ids[a.id[8]-'1'] != 0
 		case settings_file_edit(a.id): ok = cs != nil || state.home != 0

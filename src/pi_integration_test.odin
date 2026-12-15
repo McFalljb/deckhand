@@ -4,6 +4,7 @@ package main
 // gets, the DECKHAND_* environment of pi tabs and Atlas, and the minimum pi.
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -460,17 +461,41 @@ pi_extension_change_offers_a_restart :: proc(t: ^testing.T) {
 	append(&s.tabs, tab)
 	append(&state.open_sessions, s)
 	t0 := &state.open_sessions[0].tabs[0]
-	palette_twin :: proc(t: ^testing.T, tab: ^core.Tab) {
-		extras: u64
-		core.pi_integration_optional(&extras)
-		testing.expect_value(t, extras, core.pi_integration_extras())
-		testing.expect_value(t, core.ui_palette_pi_updated(state, tab, extras), core.reload_outdated(tab))
+	state.focus_widget = "palette"
+	old_frame := core.app_frames_called
+	defer core.app_frames_called = old_frame
+	core.app_frames_called += 1 // one frame: changing settings must invalidate the live mask immediately
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !testing.expect(t, ui_bridge_init(&b, {ui_dir = #directory + "/../ui"})) do return
+	// Exercise the actual sync, both in process (nil) and with a retained store
+	// snapshot. Neither may need another inventory scan to match the restart bar.
+	palette_twin :: proc(t: ^testing.T, b: ^UI_Host_Bridge, cp: ^core.Ui_Control_Plane) {
+		ui_bridge_sync_views(b, state, cp)
+		web, _ := core.ui_view_json(state, "actions", {web = true}, cp)
+		for text, i in ([]string{b.host.views["actions"].json, web}) {
+			v, err := json.parse_string(text, allocator = context.temp_allocator)
+			if !testing.expect(t, err == nil) do continue
+			found := false
+			for item in v.(json.Object)["items"].(json.Array) {
+				r := item.(json.Object)
+				if r["id"].(json.String) != "restart_updated_pi" do continue
+				found = true
+				enabled := bool(r["enabled"].(json.Boolean))
+				allowed := i == 0 || core.ui_palette_allowed("pi_restart_updated")
+				testing.expectf(t, enabled == (allowed && core.restart_bar_shows()), "web=%v cp=%v enabled=%v restart=%v", i == 1, cp != nil, enabled, core.restart_bar_shows())
+			}
+			testing.expect(t, found)
+		}
 	}
-	palette_twin(t, t0)
+	palette_twin(t, &b, nil)
+	cp := core.ui_control_plane_gather(atlas = false, settings = false)
+	palette_twin(t, &b, &cp)
 	testing.expect(t, !core.reload_outdated(t0) && !core.restart_bar_shows())
 	testing.expect(t, core.run_command(core.Set_Pi_Extension{name = "guard", on = false}, {kind = .UI}).ok)
 	testing.expect(t, core.reload_outdated(t0), "started with guard, which is off now")
-	palette_twin(t, t0)
+	palette_twin(t, &b, nil)
+	palette_twin(t, &b, &cp)
 	testing.expect(t, core.restart_bar_shows())
 	msg, can := core.reload_message(true)
 	testing.expect_value(t, msg, "pi extensions changed — Restart 1 idle tab")

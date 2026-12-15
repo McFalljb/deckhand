@@ -479,36 +479,32 @@ integration_load_list :: proc(dir, given: string) -> (args: []string, extras: u6
 	return out[:], extras, h == 0 ? 1 : h
 }
 
-// A running pi tab started with other optional extensions than the user's choices now. The
+// The current optional extensions for both the restart bar and the palette. The
 // restart bar asks this for every pi tab on every frame: the value now is worked out once per frame
 // and settings change (pi_integration_extras stats the integration's folders). Unit tests draw no
 // frames (frames_called 0): no cache.
-pi_extras_outdated :: proc(t: ^Tab) -> bool {
+pi_reload_extras :: proc() -> u64 {
 	@(static) cache: struct {
 		frame, gen, value: u64,
 	}
-	if app_frames_called == 0 do return t.reload.extras != pi_integration_extras()
+	if app_frames_called == 0 do return pi_integration_extras()
 	if cache.frame != app_frames_called || cache.gen != settings_gen {
 		cache = {frame = app_frames_called, gen = settings_gen, value = pi_integration_extras()}
 	}
-	return t.reload.extras != cache.value
+	return cache.value
 }
 
 // The manifest's optional extensions, in its order, for the Settings tab (none without the
 // integration in this build). Temp-allocated.
-pi_integration_optional :: proc(extras: ^u64 = nil) -> []Pi_Optional_Extension {
-	if extras != nil do extras^ = 0
+pi_integration_optional :: proc() -> []Pi_Optional_Extension {
 	dir := pi_integration_dir()
 	if dir == "" do return nil
 	manifest_load(dir)
 	out := make([dynamic]Pi_Optional_Extension, context.temp_allocator)
-	for e, i in manifest {
+	for e in manifest {
 		if e.required || !plain_name(e.name) || path_kind(fmt.tprintf("%s/extensions/%s", dir, e.name)) != .Dir do continue
-		on := pi_extension_on(e.name)
-		if extras != nil && on && i < 64 do extras^ |= 1 << u64(i)
-		append(&out, Pi_Optional_Extension{name = strings.clone(e.name, context.temp_allocator), does = strings.clone(e.does, context.temp_allocator), default_on = e.default_on, on = on})
+		append(&out, Pi_Optional_Extension{name = strings.clone(e.name, context.temp_allocator), does = strings.clone(e.does, context.temp_allocator), default_on = e.default_on, on = pi_extension_on(e.name)})
 	}
-	if extras != nil && extras^ != 0 && pi_too_old() do extras^ = 0
 	return out[:]
 }
 

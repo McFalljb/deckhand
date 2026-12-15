@@ -216,8 +216,8 @@ running_pi :: proc(s: ^Open_Session) -> ^Tab {
 // Whether a pi tab needs a restart: it started with another pi than the one on disk, with
 // other optional extensions of the pi integration than the user's choices now (pi_integration.odin),
 // or was adopted across a Deckhand Core upgrade running an older bundled integrations/pi.
-reload_outdated :: proc(t: ^Tab) -> bool {
-	return reload_version_outdated(t) || pi_extras_outdated(t) || t.reload.integration_stale
+reload_outdated :: proc(t: ^Tab, extras: Maybe(u64) = nil) -> bool {
+	return reload_version_outdated(t) || t.reload.extras != (extras.? or_else pi_reload_extras()) || t.reload.integration_stale
 }
 
 // Whether the restart is about a pi update: some running pi tab started on another version (else

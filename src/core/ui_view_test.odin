@@ -1691,7 +1691,11 @@ ui_attention_cycle :: proc(t: ^testing.T) {
 @(test)
 ui_view_cache_twin :: proc(t: ^testing.T) {
 	a := context.temp_allocator
-	s := uvt_state()
+	old, old_replica := state, replica_process
+	defer state, replica_process = old, old_replica
+	state = uvt_state()
+	s := &state
+	replica_process = true // a deterministic cached host name while live.machine is empty
 	s.machines = nil
 	s.selected_project = 1
 	o := &s.open_sessions[0]
@@ -1721,15 +1725,24 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 	selectors := []string{"sessions", "workspaces", "agents", "panes", "notifications", "navigation"}
 	prior := make(map[string]u64, a)
 	for sel in selectors {
-		_, prior[sel] = ui_view_json(&s, sel, scope, &cp)
+		_, prior[sel] = ui_view_json(s, sel, scope, &cp)
 	}
+	when TEST_HOOKS && ODIN_TEST {before := ui_view_checked_hits}
+	timed := scope
+	timed.timed = true
 	start := thread_cpu_now()
 	for _ in 0 ..< 100 {
 		s.version += 1
-		for sel in selectors do ui_view_json(&s, sel, scope, &cp)
+		for sel in selectors do ui_view_json(s, sel, timed, &cp)
 	}
 	perf_expect(t, "100 unrelated revisions of 300 chats", thread_cpu_since(start), 12*time.Millisecond)
-	for step in 0 ..= 37 {
+	// The Mac and browser keep distinct sidebar filters and navigation even
+	// when the same host cache is used for consecutive snapshots.
+	device := web_device_key("cache-twin")
+	defer viewport_drop(device)
+	defer viewport_switch(0)
+	when TEST_HOOKS && ODIN_TEST do testing.expect_value(t, ui_view_checked_hits, before)
+	for step in 0 ..= 47 {
 		target := "sessions"
 		switch step {
 		case 0: s.chats[299].title = "Conversation 999"
@@ -1770,16 +1783,40 @@ ui_view_cache_twin :: proc(t: ^testing.T) {
 		case 35: scope.web = true
 		case 36: scope.web, scope.hub = false, true
 		case 37: scope.hub = false
+		case 38: o.agent, o.pi_session_id = .Claude, "three"
+		case 39: s.claude_history[0].title = "Live Claude title"
+		case 40: s.claude_history[0].transcript = "/history/open.jsonl"
+		case 41: s.sessions[0].harness = .Claude
+		case 42: append(&s.claude_history, Claude_Record{id = "one", project = s.projects[1].cwd, harness = .Claude})
+		case 43: s.claude_history[1].transcript = "/history/closed.jsonl"
+		case 44: target = "workspaces"; s.live.machine = ""
+		case 45: target = "navigation"; s.focus_widget = ""
+		case 46: viewport_switch(device); s.layout.left_open = false
+		case 47: viewport_switch(0)
 		}
 		s.version += 1
 		for sel in selectors {
 			ref := scope
 			ref.cache = nil
-			want, wh := ui_view_json(&s, sel, ref, &cp)
-			got, gh := ui_view_json(&s, sel, scope, &cp)
+			want, wh := ui_view_json(s, sel, ref, &cp)
+			got, gh := ui_view_json(s, sel, scope, &cp)
 			testing.expectf(t, got == want && gh == wh, "edit %d (%s): %s differs from uncached", step, target, sel)
 			if sel == target do testing.expectf(t, prior[sel] != gh, "edit %d must change %s", step, sel)
 			prior[sel] = gh
+			if sel == "sessions" {
+				switch step {
+				case 39: testing.expect(t, strings.contains(got, `"title":"Live Claude title"`))
+				case 40: testing.expect(t, strings.contains(got, `"transcript":true,"title":"Live Claude title"`))
+				case 42: testing.expect(t, strings.contains(got, `"resume_id":"one","record":true,"transcript":false`))
+				case 43: testing.expect(t, strings.contains(got, `"resume_id":"one","record":true,"transcript":true`))
+				case 46, 47: testing.expect_value(t, strings.contains(got, `"filter":"term"`), step == 47)
+				}
+			}
+			if step == 44 && sel == "workspaces" do testing.expect(t, strings.contains(got, `"host":"mac"`))
 		}
+	}
+	when TEST_HOOKS && ODIN_TEST {
+		testing.expect(t, ui_view_checked_hits > before, "hit and checked the cache")
+		fmt.printfln("view cache twin: %d checked hits", ui_view_checked_hits - before)
 	}
 }

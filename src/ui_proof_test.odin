@@ -2705,14 +2705,14 @@ when ODIN_TEST {
 			cold := time.duration_microseconds(core.thread_cpu_since(start))/5
 			view := core.Ui_View_Scope{cache = &b.views, web = sel == "actions"}
 			core.ui_view_json(s, sel, view)
+			view.timed = true
 			start = core.thread_cpu_now()
 			for _ in 0 ..< 5 do core.ui_view_json(s, sel, view)
 			fmt.printfln("PERF selector %s %.1f us uncached %.1f us warm %d bytes", sel, cold, time.duration_microseconds(core.thread_cpu_since(start))/5, size)
 		}
 		// The cached projection of availability and title must agree with the
 		// actions' native makers. Probe these outside the measured frame.
-		extras := core.pi_integration_extras()
-		actions, err := json.parse_string(ui_bridge_actions_json(s, extras), allocator = a)
+		actions, err := json.parse_string(ui_bridge_actions_json(s), allocator = a)
 		if !testing.expect(t, err == nil) do return
 		rows := actions.(json.Object)["items"].(json.Array)
 		fmt.printfln("PERF native palette %d rows", len(rows))
@@ -2751,7 +2751,7 @@ when ODIN_TEST {
 				lua.ui_render_samples = make(map[string]lua.UI_Render_Sample, a)
 				gen := b.host.profiles[0].gen
 				start := core.thread_cpu_now()
-				changed := ui_bridge_sync_views(&b, s)
+				changed := ui_bridge_sync_views(&b, s, timed = true)
 				sync := core.thread_cpu_since(start)
 				msg := uilua.profile_patch(&b.host, 0, gen)
 				if msg == "" do msg = uiir.encode_full(ui_bridge_tree(&b), a)

@@ -177,3 +177,20 @@ deckhand_brand_renders_in_colour :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// The app tile is resampled from the icon's 1024 px master, never taken from its small reps
+// (hinted for Finder; the handoff's were aliased): any size equals the master drawn at it.
+@(test)
+deckhand_brand_tile_comes_from_the_master :: proc(t: ^testing.T) {
+	master := #load("../assets/icon/Deckhand.png")
+	for n in ([]int{16, 32, 64, 128}) {
+		side := logo_side(.Deckhand, n)
+		tile, want := make([]u8, side * side * 4), make([]u8, side * side * 4)
+		defer delete(tile)
+		defer delete(want)
+		if !testing.expect(t, logo_render(.Deckhand, n, tile) && platform_brand_render(master, n, want)) do continue
+		worst := 0
+		for b, i in tile do worst = max(worst, abs(int(b) - int(want[i])))
+		testing.expectf(t, worst <= 1, "%dpx tile differs from the master by up to %d levels", n, worst)
+	}
+}

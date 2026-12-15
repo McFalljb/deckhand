@@ -402,14 +402,15 @@ int dh_mac_pick_folder(char* buf, int cap, int workspace) {
 }
 
 // logos.odin caches this at the requested framebuffer size in the colour glyph atlas.
-// Use the vector rep for Mark.svg or the smallest non-upscaled rep in Deckhand.icns.
+// Use the vector rep for Mark.svg, or the largest rep in Deckhand.icns resampled down with
+// high-quality interpolation: small icon reps are hinted for Finder, not for an in-app tile.
 int dh_mac_brand_render(const uint8_t *bytes, size_t length, int side, uint8_t *dst) {
     @autoreleasepool {
         NSImage *image = [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes length:length]];
         NSImageRep *rep = nil;
         for (NSImageRep *candidate in image.representations) {
             NSInteger w = candidate.pixelsWide;
-            if (!rep || (w >= side && (rep.pixelsWide < side || w < rep.pixelsWide))) rep = candidate;
+            if (!rep || w > rep.pixelsWide) rep = candidate;
         }
         if (!rep) return 0;
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);

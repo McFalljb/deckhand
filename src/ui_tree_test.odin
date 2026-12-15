@@ -2183,3 +2183,59 @@ ui_tree_windowed_rows :: proc(t: ^testing.T) {
 		uitt_check(t, &s, key)
 	}
 }
+
+// A local split resize does not publish a new tree. A row that enters a larger
+// viewport must paint immediately or schedule its own next frame, without input.
+@(test)
+ui_tree_windowed_split_resize :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	defer free_all(context.temp_allocator)
+	if !uitt_setup(t) do return
+	old := ui_bridge_live
+	defer ui_bridge_live = old
+	bridge: UI_Host_Bridge
+	ui_bridge_live = &bridge
+	b := uitt_builder()
+	uiir.builder_open(&b, {kind = .Split, layout = {dir = .Column, h = {kind = .Fixed, v = 640}}}, {key = "split"})
+	uiir.builder_open(&b, {kind = .Scroll, layout = {w = {kind = .Grow, v = 1}, h = {kind = .Percent, v = 100}}}, {key = "results"})
+	for i in 0 ..< 60 {
+		uiir.builder_open(&b, {kind = .Menu_Item, layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 34}}}, {key = fmt.tprintf("row:%d", i)})
+		uiir.builder_leaf(&b, {kind = .Text}, {key = "title", text = fmt.tprintf("Choice %d", i)})
+		uiir.builder_close(&b)
+	}
+	// A popover anchored below the short list is not clipped by its viewport.
+	toggle := uiir.builder_action(&b, "close")
+	uiir.builder_open(&b, {kind = .Menu, events = uitt_ev(.Toggle, toggle)}, {key = "popup"})
+	uiir.builder_open(&b, {kind = .Menu_Item, layout = {w = {kind = .Grow}, h = {kind = .Fixed, v = 28}}}, {key = "action"})
+	uiir.builder_leaf(&b, {kind = .Text}, {key = "name", text = "Floating action"})
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	uiir.builder_close(&b)
+	uiir.builder_leaf(&b, {kind = .Column, layout = {h = {kind = .Grow, v = 3}}}, {key = "bottom"})
+	uiir.builder_close(&b)
+	tree := uitt_finish(t, &b)
+	defer uiir.tree_destroy(&tree)
+	s := &bridge.tree_state
+	ui_tree_state_init(s)
+	defer ui_tree_state_destroy(s)
+	s.anchor = {100, 400, 40, 20}
+	cmds, ok, _ := uitt_frames(s, &tree)
+	initial, _ := uitt_box(s, uitt_id(&tree, "results"))
+	testing.expectf(t, ok && s.culled > 0 && !strings.contains(uitt_texts(cmds), "Choice 11"), "initial=%v, culled=%d, drawn=%s", initial, s.culled, uitt_texts(cmds))
+	testing.expect(t, strings.contains(uitt_texts(cmds), "Floating action"), "popup outside the list stays drawn")
+	h, _ := uitt_box(s, tree.nodes[tree.root].id, .Split)
+	testing.expect(t, ui_tree_pointer(s, .Down, h.x+10, h.y+1))
+	ui_tree_pointer(s, .Move, h.x+10, 500)
+	ui_tree_pointer(s, .Up, h.x+10, 500)
+	s.hover = 0
+	clear(&s.fades)
+	cmds, ok, _ = uitt_frame(s, &tree)
+	view, _ := uitt_box(s, uitt_id(&tree, "results"))
+	row, _ := uitt_box(s, uitt_id(&tree, "row:11"))
+	testing.expectf(t, ok && row.y >= view.y && row.y+row.w <= view.y+view.w, "row %v newly inside %v", row, view)
+	if ui_wants_frame() {
+		cmds, ok, _ = uitt_frame(s, &tree)
+	}
+	testing.expect(t, ok && strings.contains(uitt_texts(cmds), "Choice 11"), "no blank row left after resizing")
+	testing.expect(t, !ui_wants_frame(), "settles without a redraw loop")
+}

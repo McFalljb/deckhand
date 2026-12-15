@@ -181,9 +181,9 @@ fade :: proc(id: clay.ElementId, salt: u32, target: f32, dur: time.Duration) -> 
 	return f.value
 }
 
-// A fade or a shine is moving: draw the next frame.
+// A fade or shine is moving, or layout revealed a culled row: draw the next frame.
 ui_wants_frame :: proc() -> bool {
-	return animating || shine_drawn
+	return animating || shine_drawn || (ui_bridge_live != nil && ui_bridge_live.tree_state.reflow)
 }
 
 Flash :: struct {

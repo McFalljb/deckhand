@@ -309,6 +309,7 @@ UI_Tree_Item :: struct {
 	elem:   clay.ElementId,
 	text:   clay.ElementId, // a field's text: where a click puts the caret
 	clip:   i32, // index into UI_Tree_State.clips (-1: the window)
+	culled: bool, // laid out as a shell against the last viewport
 	owner:  uiir.Node_Id, // its layer's owner (0: the chrome)
 	group:  uiir.Node_Id, // its nearest focus group (0: none)
 	nav:    u8,
@@ -323,6 +324,7 @@ UI_Tree_Item :: struct {
 UI_Tree_Clip :: struct {
 	elem:   clay.ElementId,
 	parent: i32,
+	window_size: [2]f32, // prior size used to cull a windowed scroll
 }
 
 UI_Tree_Pointer :: enum u8 {Move, Down, Up, Wheel}
@@ -360,6 +362,7 @@ UI_Tree_State :: struct {
 	last_bounds: [4]f32,
 	last_scale:  f32,
 	culled:      int, // row shells laid out without their offscreen content
+	reflow:      bool, // a row entered the viewport after culling; repaint once
 	splits:      map[u64]f32, // ratio by split key (layout.split_ratio_key, else the node id)
 	split_base:  map[u64]f32, // the children's grow share when the hand set that ratio (uit_split_ratio)
 	split_sent:  map[u64]u64, // the view revision a hand's ratio was committed at (uit_split_commit)
@@ -691,7 +694,7 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	clear(&state.order)
 	clear(&state.clips)
 	state.top_modal, state.popup = 0, 0
-	state.dropped, state.culled = 0, 0
+	state.dropped, state.culled, state.reflow = 0, 0, false
 	stable := state.theme_tree == t && state.theme_gen == t.generation && state.last_bounds == bounds && state.last_scale == px(1)
 	state.last_bounds, state.last_scale = bounds, px(1)
 	state.tree = t
@@ -823,7 +826,7 @@ uit_snap :: proc(s: string, off: int) -> int {
 
 @(private = "file")
 uit_clip_push :: proc(s: ^UI_Tree_State, elem: clay.ElementId, parent: i32) -> i32 {
-	append(&s.clips, UI_Tree_Clip{elem, parent})
+	append(&s.clips, UI_Tree_Clip{elem = elem, parent = parent})
 	return i32(len(s.clips) - 1)
 }
 
@@ -1147,6 +1150,8 @@ uit_row_offscreen :: proc(w: ^Walker, ctx: Ctx, elem: clay.ElementId, n: ^uiir.N
 		if n.layout.h.kind != .Fixed || n.layout.w.kind == .Fit || n.first_child == 0 do return false
 		if n.kind != .Menu_Item && !strings.has_prefix(key, "session:") && !strings.has_prefix(key, "resume:") && !strings.has_prefix(key, "open:") do return false
 	}
+	item := &w.s.items[n.id]
+	item.culled = true
 	w.s.culled += 1
 	return true
 }
@@ -1189,7 +1194,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if menu && (trusted || s.popup == 0) do s.popup = id
 		role := UI_Tree_Role.Node
 		if popup {
-			ctx.owner, ctx.layer, ctx.clip = id, .Popover, -1
+			ctx.owner, ctx.layer, ctx.clip, ctx.window = id, .Popover, -1, {}
 			if ctx.modal != 0 do ctx.layer = .Modal_Popover
 			w.reg.elements[id] = elem
 			layer_open(ctx.layer, id, false, false)
@@ -1269,6 +1274,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		d := uit_decl(w, n, .Column)
 		off := s.scroll[id]
 		ctx.window = {}
+		window_size: [2]f32
 		if trusted && n.kind == .Scroll {
 			switch uiir.str_get(t, n.key) {
 			case "session_scroll", "results", "project_scroll", "history_rows", "detail", "list":
@@ -1276,6 +1282,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				s.laid_out_y[id] = off.y
 				if w.stable && seen {
 					if view, ok := uit_box(elem); ok && view.w > 0 {
+						window_size = {view.z, view.w}
 						top := view.y + off.y - prev
 						ctx.window = {top - px(80), top + view.w + px(80)}
 					}
@@ -1286,6 +1293,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		uit_item(w, i, ctx, elem, role = .Scroll, event = ev, hit = true, focus = focusable)
 		if clay.UI(elem)(d) {
 			ctx.clip = uit_clip_push(s, elem, ctx.clip)
+			s.clips[ctx.clip].window_size = window_size
 			if n.kind == .Scroll {
 				uit_kids(w, n, ctx)
 			} else {
@@ -2109,6 +2117,12 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 	for c, k in state.clips {
 		r, ok := uit_box(c.elem)
 		if !ok do r = {}
+		// A split drag or a wrapped sibling can resize a list without a tree change.
+		if c.window_size != {} && c.window_size != ([2]f32{r.z, r.w}) {
+			state.last_bounds = {}
+			// Disabled rows are absent from the hit order below.
+			if state.culled > 0 && (r.w > c.window_size.y || r.z > c.window_size.x) do state.reflow = true
+		}
 		rects[k] = uit_meet(r, c.parent >= 0 ? rects[c.parent] : win)
 	}
 	for id in state.order {
@@ -2119,6 +2133,9 @@ ui_tree_commit :: proc(state: ^UI_Tree_State, cmds: clay.ClayArray(clay.RenderCo
 		clip = uit_meet(clip, win)
 		vis := uit_meet(rect, clip)
 		if vis.z < 0.5 || vis.w < 0.5 do continue // shown nowhere: neither hit nor focused
+		// Check the final, clipped geometry, not just the estimated viewport. A
+		// newly visible shell needs a full walk even after the last input event.
+		if it.culled do state.last_bounds, state.reflow = {}, true
 		if it.hit do hit_add({rect = rect, clip = clip, has_clip = true, node = id, event = it.event, owner = it.owner})
 		if it.focus && (state.top_modal == 0 || it.modal == state.top_modal) do focus_add(id, vis)
 	}

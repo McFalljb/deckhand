@@ -206,6 +206,25 @@ scope_canonical_project :: proc(path: string, allocator := context.temp_allocato
 	return strings.clone(computed, allocator)
 }
 
+// Local Settings edit replies only. Use the same cached, bounded worktree
+// resolution as scope matching, never a git process or a per-frame scan.
+@(private = "package")
+tool_edit_project_roots :: proc(b: ^strings.Builder) {
+	strings.write_string(b, `,"project_roots":{`)
+	first := true
+	for &p in state.projects {
+		if p.machine != 0 || p.group != .Projects || !p.repo || p.missing || show_slow_path(p.cwd) do continue
+		root := scope_canonical_project(p.cwd)
+		if root == "" || root == p.cwd do continue
+		if !first do strings.write_byte(b, ',')
+		first = false
+		json_quote(b, p.cwd)
+		strings.write_byte(b, ':')
+		json_quote(b, root)
+	}
+	strings.write_byte(b, '}')
+}
+
 // Bidirectional linked-worktree verification:
 //   1) `cd_real` is an existing real directory (not a symlink).
 //   2) `gd_real` is a direct child `<cd_real>/worktrees/<name>`.

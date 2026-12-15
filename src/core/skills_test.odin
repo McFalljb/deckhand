@@ -1629,6 +1629,8 @@ settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 			outside := fmt.tprintf("%s\nexternal", old)
 			testing.expect_value(t, os.write_entire_file(path, transmute([]u8)outside), nil)
 			testing.expect(t, !run_command(save, ui).ok, "same version but new content")
+			scope := Skill_Set_Scope{name = "two", projects = "/repo", expected_path = path, expected_hash = sk_str(e, "hash"), expected_version = 1}
+			testing.expect(t, !run_command(scope, ui).ok, "sharing must not overwrite outside edits either")
 			actual, _, _ := memory_read_text_nofollow(path)
 			testing.expect_value(t, actual, outside)
 			testing.expect_value(t, os.write_entire_file(path, transmute([]u8)old), nil)
@@ -1637,6 +1639,15 @@ settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 		testing.expect(t, !run_command(save, ui).ok, "stale write must fail")
 		reopen := sk_parse_data(t, run_command(cmd, ui))
 		testing.expect_value(t, strings.trim_space(sk_str(reopen["edit"].(json.Object), "text")), "changed")
+		if skill {
+			edited := reopen["edit"].(json.Object)
+			scope := Skill_Set_Scope{name = "two", projects = "/repo", harnesses = "pi", expected_path = path, expected_hash = sk_str(edited, "hash"), expected_version = 2}
+			shared := sk_parse_data(t, run_command(scope, ui))
+			snapshot := sk_parse_data(t, run_command(cmd, ui))["edit"].(json.Object)
+			testing.expect_value(t, sk_str(shared, "hash"), sk_str(snapshot, "hash"))
+			testing.expect_value(t, snapshot["projects"].(json.Array)[0].(string), "/repo")
+			testing.expect_value(t, snapshot["harnesses"].(json.Array)[0].(string), "pi")
+		}
 	}
 	other, _, _ := memory_read_text_nofollow(skill_file_path("one"))
 	_, body, _, _ := skill_parse_frontmatter(other)

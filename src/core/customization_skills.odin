@@ -28,6 +28,8 @@ Skill_Set_Scope :: struct {
 	projects:            Maybe(string) `cmd:"red=bytes"`, // "" = Global, or comma-separated project paths
 	allow_atlas_patches: Maybe(bool),
 	expected_version:    int           `cmd:"omit,nonneg"`,
+	expected_path:       string        `cmd:"omit,red=bytes"`,
+	expected_hash:       string        `cmd:"omit,red=bytes"`,
 }
 
 Skill_Trust_Assets :: struct {
@@ -1386,6 +1388,10 @@ skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bo
 		return fail("invalid skill name (must match [a-z0-9][a-z0-9_-]{0,63})"), false
 	}
 
+	editing := c.expected_path != "" || c.expected_hash != ""
+	if editing && (!memory_is_local_user(caller) || c.expected_path == "" || c.expected_hash == "" || c.expected_version <= 0) {
+		return fail("a local editor snapshot is required"), false
+	}
 	h_val, has_h := c.harnesses.?
 	p_val, has_p := c.projects.?
 	a_val, has_a := c.allow_atlas_patches.?
@@ -1434,6 +1440,10 @@ skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bo
 	meta, body, fm_ok, fm_err := skill_parse_frontmatter(prev_raw, context.temp_allocator)
 	if !fm_ok do return fail(fm_err), false
 
+	if editing {
+		if why := tool_edit_check(abs_path, c.expected_path); why != "" do return fail(why), false
+		if customization_sha256_hex(prev_raw) != c.expected_hash do return fail("Skill changed on disk. Reopen it before saving."), false
+	}
 	if c.expected_version > 0 && meta.version != c.expected_version {
 		return fail(fmt.tprintf("version mismatch for skill %q (expected v%d, current is v%d)", name, c.expected_version, meta.version)), false
 	}
@@ -1472,6 +1482,9 @@ skill_set_scope_apply :: proc(c: Skill_Set_Scope, caller: Caller) -> (Result, bo
 
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, `{"name":`); json_quote(&b, name)
+	if editing {
+		strings.write_string(&b, `,"hash":`); json_quote(&b, customization_sha256_hex(next_raw))
+	}
 	fmt.sbprintf(&b, `,"version":%d,"allow_atlas_patches":%s,"scope_harnesses":[`, meta.version, meta.allow_atlas_patches ? "true" : "false")
 	for sh, si in meta.scope.harnesses {
 		if si > 0 do strings.write_byte(&b, ',')

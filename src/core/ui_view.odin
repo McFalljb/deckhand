@@ -2077,6 +2077,8 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 			uv_s(b, `,"path":`, x.path)
 			uv_s(b, `,"description":`, x.description)
 			uv_b(b, `,"locked":`, x.locked)
+			uv_arr(b, `,"projects":`, x.scope_projects)
+			uv_b(b, `,"scope_invalid":`, x.scope_invalid)
 		}
 		strings.write_byte(b, '}')
 	}

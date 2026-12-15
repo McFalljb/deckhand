@@ -1023,6 +1023,8 @@ Skill_Remove.kind
 Skill_Remove.name
 Skill_Remove.source_path
 Skill_Set_Scope.allow_atlas_patches
+Skill_Set_Scope.expected_hash
+Skill_Set_Scope.expected_path
 Skill_Set_Scope.expected_version
 Skill_Set_Scope.harnesses
 Skill_Set_Scope.name

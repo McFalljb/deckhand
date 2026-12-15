@@ -1934,7 +1934,17 @@ skill_list_apply :: proc(c: Skill_List, caller: Caller) -> (Result, bool) {
 		strings.write_string(&b, `,"description":`); json_quote(&b, meta.description)
 		strings.write_string(&b, `,"text":`); json_quote(&b, body)
 		strings.write_string(&b, `,"hash":`); json_quote(&b, customization_sha256_hex(raw))
-		fmt.sbprintf(&b, `,"version":%d}}}}`, meta.version)
+		tool_edit_project_roots(&b)
+		// Sharing edits the same snapshot as the prompt, not a cached inventory row.
+		for items, i in ([2][]string{meta.scope.harnesses, meta.scope.projects}) {
+			strings.write_string(&b, i == 0 ? `,"harnesses":[` : `,"projects":[`)
+			for item, j in items {
+				if j > 0 do strings.write_byte(&b, ',')
+				json_quote(&b, item)
+			}
+			strings.write_byte(&b, ']')
+		}
+		fmt.sbprintf(&b, `,"scope_invalid":%v,"version":%d}}}}`, meta.scope.invalid, meta.version)
 		return {ok = true, data = strings.to_string(b)}, false
 	}
 	status_filter := strings.to_lower(strings.trim_space(c.status), context.temp_allocator)

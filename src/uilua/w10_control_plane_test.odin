@@ -879,3 +879,63 @@ workspace_inventory_management :: proc(t: ^testing.T) {
 	testing.expect(t, effect_has(&h, `"action":"set_left_tab"`, `"tab":"sessions"`), "return to sessions")
 	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
 }
+
+// Sharing is an explicit, local assignment. An empty checklist is not the
+// unrestricted preset, and a profile edit must save its other changes with it.
+@(test)
+w10_tool_sharing :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.tool_editor") do return
+	w10_view(&h, "workspaces", `{"selected":1,"items":[
+		{"id":1,"label":"Harbor","cwd":"/harbor","machine":0},{"id":2,"label":"Dock","cwd":"/dock","machine":0},
+		{"id":3,"label":"Chats","cwd":"/chat","group":"chats","machine":0},{"id":4,"label":"Remote","cwd":"/remote","machine":1},
+		{"id":5,"label":"Gone","cwd":"/gone","missing":true,"machine":0},
+		{"id":6,"label":"Branch","cwd":"/branch","machine":0}]}`)
+	w10_view(&h, "window", `{"last_result":{"seq":1,"command":"skill_list","ok":true,"data":{"edit":{"name":"check","path":"/skills/check/SKILL.md","version":3,"hash":"original","description":"Test","text":"Steps","harnesses":["pi"],"projects":["/old"],"project_roots":{"/branch":"/harbor"}}}}}`)
+	tr := &h.profiles[0].tree
+	if !press(t, &h, 0, first_key(tr, "sharing"), "skill sharing") do return
+	for key in ([]string{"project:3", "project:4", "project:5", "project:6"}) do testing.expectf(t, first_key(tr, key) == 0, "%s is not a distinct local project", key)
+	press(t, &h, 0, first_key(tr, "unavailable:1"), "remove moved project")
+	testing.expect(t, .Disabled in tr.nodes[first_key(tr, "tool-save")].flags, "removing the last project cannot enable all")
+	press(t, &h, 0, first_key(tr, "project-search"), "search", "change", `{"value":"HRB"}`)
+	testing.expect(t, first_key(tr, "project:2") == 0, "search narrows the list")
+	press(t, &h, 0, first_key(tr, "project:1"), "Harbor")
+	testing.expect(t, .Selected in tr.nodes[first_key(tr, "project:1")].flags, "Harbor selected")
+	press(t, &h, 0, first_key(tr, "project-search"), "clear", "change", `{"value":""}`)
+	press(t, &h, 0, first_key(tr, "project:2"), "Dock")
+	testing.expect(t, .Selected in tr.nodes[first_key(tr, "project:1")].flags, "Harbor still selected")
+	press(t, &h, 0, first_key(tr, "share:pi"), "remove last harness")
+	testing.expect(t, .Disabled in tr.nodes[first_key(tr, "tool-save")].flags, "last harness cannot enable all")
+	press(t, &h, 0, first_key(tr, "share:codex"), "Codex")
+	testing.expect_value(t, len(h.effects), 0)
+	press(t, &h, 0, first_key(tr, "tool-save"), "save scope")
+	testing.expectf(t, effect_has(&h, `"action":"skill_set_scope"`, `"expected_version":3`, `"expected_hash":"original"`, `"expected_path":"/skills/check/SKILL.md"`, `"name":"check"`, `"projects":"/harbor,/dock"`, `"harnesses":"codex"`), "skill scope: %v", h.effects[:])
+	w10_view(&h, "window", `{"last_result":{"seq":2,"command":"skill_set_scope","ok":true,"data":{"name":"check","version":4,"hash":"updated"}}}`)
+	press(t, &h, 0, first_key(tr, "prompt"), "skill")
+	press(t, &h, 0, first_key(tr, "tool-source"), "edit", "change", `{"value":"More"}`)
+	testing.expect(t, .Disabled in tr.nodes[first_key(tr, "sharing")].flags, "save text before a separate scope mutation")
+	press(t, &h, 0, first_key(tr, "tool-save"), "save skill")
+	testing.expect(t, effect_has(&h, `"action":"skill_write"`, `"name":"check"`, `"description":"Test"`, `"expected_version":4`, `"expected_hash":"updated"`, `"body":"More"`))
+	w10_view(&h, "window", `{"last_result":{"seq":3,"command":"subagent_profiles_get","ok":true,"data":{"edit":{"role":"pilot","scope":"global","path":"/agents/pilot.md","hash":"agent","text":"Run","harnesses":["pi"],"projects":["/dock"]}}}}`)
+	press(t, &h, 0, first_key(tr, "tool-source"), "edit", "change", `{"value":"Review"}`)
+	for key in ([]string{"sharing", "project:1", "all", "tool-save"}) do press(t, &h, 0, first_key(tr, key), key)
+	testing.expectf(t, effect_has(&h, `"action":"subagent_profile_set"`, `"expected_hash":"agent"`, `"expected_path":"/agents/pilot.md"`, `"text":"Review"`, `"projects":["/dock","/harbor"]`, `"harnesses":[""]`), "profile patch: %v", h.effects[:])
+	w10_view(&h, "window", `{"last_result":{"seq":4,"command":"subagent_profiles_get","ok":true,"data":{"edit":{"role":"pilot","scope":"project","project_cwd":"/dock","path":"/dock/.deckhand/agents/pilot.md","hash":"local","text":"Run"}}}}`)
+	press(t, &h, 0, first_key(tr, "sharing"), "local profile")
+	testing.expect(t, first_key(tr, "all-projects") == 0 && first_key(tr, "project:1") == 0, "a project file cannot be shared elsewhere")
+	w10_view(&h, "window", `{"last_result":{"seq":5,"command":"skill_list","ok":true,"data":{"edit":{"name":"check","path":"/skills/check/SKILL.md","version":6,"hash":"broken","description":"Test","text":"Steps","scope_invalid":true,"harnesses":[],"projects":[]}}}}`)
+	for key in ([]string{"sharing", "all-projects"}) do press(t, &h, 0, first_key(tr, key), key)
+	testing.expect(t, .Disabled in tr.nodes[first_key(tr, "tool-save")].flags, "an unreadable scope requires both choices")
+	for key in ([]string{"all", "tool-save"}) do press(t, &h, 0, first_key(tr, key), key)
+	testing.expect(t, effect_has(&h, `"action":"skill_set_scope"`, `"expected_version":6`, `"projects":""`, `"harnesses":""`), "explicit global scope")
+	w10_view(&h, "window", `{"last_result":{"seq":6,"command":"skill_set_scope","ok":false,"error":"changed on disk"}}`)
+	testing.expect(t, first_key(tr, "sharing-panel") != 0 && has(texts_in(tr, "editor", "error"), "changed on disk"), "a conflict retains the draft on Sharing")
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	testing.expect(t, host_reload(&h, &pkg))
+	testing.expect(t, first_key(tr, "tool-save") == 0, "no remote editing")
+	testing.expectf(t, len(h.diags) == 0, "no diagnostics: %v", h.diags[:])
+}

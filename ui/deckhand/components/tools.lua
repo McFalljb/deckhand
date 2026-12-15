@@ -408,7 +408,8 @@ local function detail(p, st, t, compact)
 	if (x.description or "") ~= "" then desc = x.description end
 	if desc == "" then desc = (KIND_NAMES[t.kind] or t.kind) .. " · " .. (RUNTIME_NAMES[r.runtime] or r.source or "") end
 	local crew = t.kind == "subagents"
-	local host = (x.harness or "") ~= "" and x.harness or t.kind == "skills" and "All agents" or t.owner or ""
+	local skill = t.kind == "skills" and x.source == "deckhand"
+	local host = x.scope_invalid and "Scope unreadable" or (x.harness or "") ~= "" and x.harness or t.kind == "skills" and "All agents" or t.owner or ""
 	local role = (x.role or "") ~= "" and x.role or x.id
 	local reset = crew and edit and x.builtin and x.customized and (x.hash or "") ~= ""
 	local resetting = reset and st.reset == path and st.reset_hash == x.hash
@@ -430,7 +431,7 @@ local function detail(p, st, t, compact)
 	local verb = g.on and "Disable globally" or "Enable globally"
 	local confirm = can_global and st.confirm == t.id and st.default == g.on
 	local actions = N(ui.row, {key = "actions", gap = 7, wrap = true},
-		edit and ui.button{key = "edit", label = crew and "Edit prompt & sharing" or "Edit here →", h = 30, pad = {0, 9}, bg = "hi", fg = "text_on_accent",
+		edit and ui.button{key = "edit", label = crew and "Edit prompt & sharing" or skill and "Edit skill & sharing" or "Edit here →", h = 30, pad = {0, 9}, bg = "hi", fg = "text_on_accent",
 			on_press = shared and ui.intent("edit", {path = path, open = (file.doc or 0) == 0}) or ui.intent("source", {path = path, kind = t.kind})},
 		reset and ui.button{key = "reset", label = resetting and "Confirm reset" or "Reset to default…",
 			on_press = resetting and ui.intent("reset", {args = {role = role, scope = x.scope, project_cwd = x.project_cwd, reset = true, expected_hash = x.hash, expected_path = path}})
@@ -453,6 +454,7 @@ local function detail(p, st, t, compact)
 		ui.text{key = "description", desc, w = "100%", tone = "secondary", wrap = true},
 		N(ui.column, {key = "scope-card", w = "100%", gap = 9, pad = 13, bg = "selected", border = "line", radius = "radius.md"},
 			pair("defined", "Defined in", t["local"] and "Project" or "Global"), profile or not crew and pair("host", "Host", host),
+			skill and p.local_user and ui.text{key = "sharing-projects", "Projects: " .. (x.scope_invalid and "Scope unreadable" or #(x.projects or {}) > 0 and table.concat(x.projects, ", ") or "All projects"), wrap = true},
 			ui.text{key = "file-label", crew and "Source" or "Source file", tone = "muted"},
 			ui.text{key = "file", (path or "") ~= "" and path:gsub("^/Users/[^/]+/", "~/") or x.builtin and "Built-in" or (source ~= "" and source or t.id), w = "100%", fg = "hi", wrap = true},
 			t.global and not t["local"] and pair("global-default", "Global default", g.on and "On" or "Off"),

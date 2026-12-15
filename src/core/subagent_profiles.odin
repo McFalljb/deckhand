@@ -1383,6 +1383,7 @@ subagent_profiles_get_apply :: proc(c: Subagent_Profiles_Get, caller: Caller) ->
 		strings.write_string(&b, `,"role":`); json_quote(&b, slug)
 		strings.write_string(&b, `,"scope":`); json_quote(&b, scope)
 		strings.write_string(&b, `,"project_cwd":`); json_quote(&b, tp.project_path)
+		if scope == "global" do tool_edit_project_roots(&b)
 		// Private, exact-file snapshot. Selecting all in Prompt must not delete
 		// the profile's sharing rules or any other frontmatter.
 		header: string

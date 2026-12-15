@@ -364,7 +364,7 @@ UI_Tree_State :: struct {
 	last_bounds: [4]f32,
 	last_scale:  f32,
 	culled:      int, // row shells laid out without their offscreen content
-	reflow:      bool, // a row entered the viewport after culling; repaint once
+	reflow:      bool, // wrapping or culling needs one more frame
 	splits:      map[u64]f32, // ratio by split key (layout.split_ratio_key, else the node id)
 	split_base:  map[u64]f32, // the children's grow share when the hand set that ratio (uit_split_ratio)
 	split_sent:  map[u64]u64, // the view revision a hand's ratio was committed at (uit_split_commit)
@@ -403,6 +403,7 @@ UI_Tree_State :: struct {
 	items:       map[uiir.Node_Id]UI_Tree_Item,
 	order:       [dynamic]uiir.Node_Id, // items with a hit region or focus, in pre-order
 	clips:       [dynamic]UI_Tree_Clip,
+	wrap_widths: [dynamic]UIT_Wrap_Width,
 	top_modal:   uiir.Node_Id,
 	popup:       uiir.Node_Id, // front floating dialog or dismissible menu
 	outside:     uiir.Node_Id, // layer that took the outside press; never release into a newly exposed control
@@ -457,6 +458,7 @@ ui_tree_state_init :: proc(s: ^UI_Tree_State, allocator := context.allocator) {
 	s.items = make(map[uiir.Node_Id]UI_Tree_Item, allocator)
 	s.order = make([dynamic]uiir.Node_Id, allocator)
 	s.clips = make([dynamic]UI_Tree_Clip, allocator)
+	s.wrap_widths = make([dynamic]UIT_Wrap_Width, allocator)
 }
 
 ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
@@ -475,6 +477,7 @@ ui_tree_state_destroy :: proc(s: ^UI_Tree_State) {
 	delete(s.items)
 	delete(s.order)
 	delete(s.clips)
+	delete(s.wrap_widths)
 	// its salt is free again (once: a state destroyed twice, or never made, has no allocator)
 	if s.allocator.procedure != nil && uit_salt_next <= 1 << UIT_SALT_BITS && uit_salt_nfree < len(uit_salt_free) {
 		uit_salt_free[uit_salt_nfree] = u16(s.salt)
@@ -717,11 +720,6 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	if reg != &surface_registry do return false, "not the window's registry"
 	if reg.elements.allocator.procedure == nil do return false, "the registry is not begun"
 	if msg := uiir.uiir_check(t); msg != "" do return false, msg
-	clear(&state.items)
-	clear(&state.order)
-	clear(&state.clips)
-	state.top_modal, state.popup = 0, 0
-	state.dropped, state.culled, state.reflow = 0, 0, false
 	stable := state.theme_tree == t && state.theme_gen == t.generation && state.last_bounds == bounds && state.last_scale == px(1)
 	state.last_bounds, state.last_scale = bounds, px(1)
 	state.tree = t
@@ -760,6 +758,20 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 			if .Disabled not_in t.nodes[idx].flags && t.nodes[idx].events[.Submit] != 0 do uit_dispatch(state, idx, .Submit, tf_text(&f.field))
 		}
 	}
+	ui_tree_layout(state, stable)
+	return true, ""
+}
+
+// Repeat only the layout on a retry. Validation, pruning and field events
+// above run once per frame, and only the final pass is committed.
+ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
+	t, reg, bounds := state.tree, &surface_registry, state.last_bounds
+	clear(&state.items)
+	clear(&state.order)
+	clear(&state.clips)
+	clear(&state.wrap_widths)
+	state.top_modal, state.popup = 0, 0
+	state.dropped, state.culled, state.reflow = 0, 0, false
 	win := reg.win
 	if win.z <= 0 || win.w <= 0 do win = bounds
 	hoist, hoisted := uit_hoisted(t)
@@ -772,7 +784,7 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 	w.popups = !state.host_modal && !mod_prompt_open() && !uit_bundled_modal(t)
 	// the host's strip is laid out last: its natives' room is kept from the start
 	w.budget = max(0, budget - (len(hoist) + 1) * UIT_NODE_ELEMS)
-	if t.root == 0 do return true, ""
+	if t.root == 0 do return
 	root := ctx_root(&w)
 	root_elem := uit_elem(state, t.root, .Root)
 	if uit_room_for(&w, 1) do if clay.UI(root_elem)({
@@ -798,7 +810,6 @@ ui_tree_build :: proc(state: ^UI_Tree_State, t: ^uiir.Tree, reg: ^Surface_Regist
 			}
 		}
 	}
-	return true, ""
 }
 
 @(private = "file")
@@ -866,6 +877,31 @@ uit_item :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, role := UI_
 	return &w.s.items[nid]
 }
 
+// Clay ids are tree slots. On a changed tree or resize their previous widths
+// may belong to unrelated controls. Check just the inputs to line breaking
+// after Clay sizes the current tree, before committing a visible frame.
+@(private = "file")
+UIT_Wrap_Width :: struct {
+	id:    u32,
+	width: f32,
+}
+
+@(private = "file")
+uit_width :: proc(w: ^Walker, elem: clay.ElementId, wrap: bool) -> f32 {
+	d := clay.GetElementData(elem)
+	width := d.found ? d.boundingBox.width : 0
+	if wrap && !w.stable do append(&w.s.wrap_widths, UIT_Wrap_Width{elem.id, width})
+	return width
+}
+
+ui_tree_wrap_changed :: proc(s: ^UI_Tree_State) -> bool {
+	for input in s.wrap_widths {
+		d := clay.GetElementData({id = input.id})
+		if (d.found ? d.boundingBox.width : 0) != input.width do return true
+	}
+	return false
+}
+
 // A row that wraps (flex-wrap): its children in lines of as many as fit, by the widths they got
 // last frame, in the room its nearest ancestor of a set or grown width leaves (less the padding
 // between): a row of buttons never runs past its column (into the panes, where its hit regions
@@ -880,7 +916,7 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 	for p, d := n.parent, 0; p != 0 && d <= uiir.MAX_DEPTH; p, d = t.nodes[p].parent, d + 1 {
 		pl := t.nodes[p].layout
 		if pl.w.kind != .Fit {
-			if b := clay.GetElementData(uit_elem(s, p)); b.found && b.boundingBox.width > 0 do room = b.boundingBox.width - inset - px(f32(pl.pad[1])) - px(f32(pl.pad[3]))
+			if width := uit_width(w, uit_elem(s, p), wrap = true); width > 0 do room = width - inset - px(f32(pl.pad[1])) - px(f32(pl.pad[3]))
 			break
 		}
 		inset += px(f32(pl.pad[1])) + px(f32(pl.pad[3]))
@@ -899,7 +935,7 @@ uit_wrap_row :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, row: cl
 				used, k := f32(0), 0
 				for c != 0 {
 					cw := f32(0)
-					if b := clay.GetElementData(uit_elem(s, c)); b.found && t.nodes[c].kind != .Spacer do cw = b.boundingBox.width
+					if t.nodes[c].kind != .Spacer do cw = uit_width(w, uit_elem(s, c), wrap = true)
 					if k > 0 && used + gap + cw > room do break
 					uit_node(w, c, ctx)
 					used += (k > 0 ? gap : 0) + cw
@@ -1060,9 +1096,9 @@ uit_popup_room :: proc(parent: f32, d: clay.ElementDeclaration) -> f32 {
 
 // The width a node had last frame (what its text wraps or clips to), else the tree's.
 @(private = "file")
-uit_room :: proc(w: ^Walker, elem: clay.ElementId) -> f32 {
-	if d := clay.GetElementData(elem); d.found && d.boundingBox.width > 0 do return d.boundingBox.width
-	return w.bounds.z
+uit_room :: proc(w: ^Walker, elem: clay.ElementId, wrap := false) -> f32 {
+	width := uit_width(w, elem, wrap)
+	return width > 0 ? width : w.bounds.z
 }
 
 @(private = "file")
@@ -1391,7 +1427,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		if flow {
 			room = uit_popup_room(ctx.popup_w, d)
 		} else {
-			room = width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem)
+			room = width.type == .Fixed ? width.constraints.sizeMinMax.min : uit_room(w, elem, wrap)
 			room -= f32(d.layout.padding.left + d.layout.padding.right)
 		}
 		shown := ui_tree_text_lines(text, room, weight, wrap, clipped)
@@ -1432,7 +1468,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 		}
 	case .Markdown, .Diff:
 		d := uit_decl(w, n, .Column)
-		room := ctx.popup_w > 0 && n.kind == .Markdown ? uit_popup_room(ctx.popup_w, d) : uit_room(w, elem)
+		room := ctx.popup_w > 0 && n.kind == .Markdown ? uit_popup_room(ctx.popup_w, d) : uit_room(w, elem, n.kind == .Markdown)
 		uit_item(w, i, ctx, elem, event = ev, hit = hit, focus = focusable)
 		if clay.UI(elem)(d) do uit_doc(w, n, ctx, room)
 	case .Button, .Menu_Item, .Tab:
@@ -1784,6 +1820,7 @@ uit_split_set :: proc(s: ^UI_Tree_State, i: u32, r: f32) {
 	if lo > hi do v = clamp(f32(0.5), 0.1, 0.9)
 	else do v = clamp(v, lo, hi)
 	s.splits[uit_split_key(n^)] = v
+	s.last_bounds = {}
 }
 
 @(private = "file")
@@ -1852,7 +1889,7 @@ uit_field :: proc(w: ^Walker, i: u32, ctx: Ctx, elem: clay.ElementId, focusable,
 			text, cursor = shown, lo + clamp(s.ime_caret, 0, len(marked))
 		}
 	}
-	room := uit_room(w, elem) - f32(d.layout.padding.left + d.layout.padding.right)
+	room := uit_room(w, elem, multi) - f32(d.layout.padding.left + d.layout.padding.right)
 	ic := uit_icon(uiir.str_get(t, n.icon))
 	if ic != .None {
 		d.layout.childGap = pu(7)
@@ -2153,7 +2190,7 @@ uit_native :: proc(w: ^Walker, i: u32, ctx: Ctx) {
 			cornerRadius = clay.CornerRadiusAll(px(10)),
 		}) {
 			// The native card sits inside a padded wrapper of its own.
-			room := ctx.popup_w > 0 ? ctx.popup_w - 2 * f32(pu(6)) : uit_room(w, elem)
+			room := ctx.popup_w > 0 ? ctx.popup_w - 2 * f32(pu(6)) : uit_room(w, elem, n.native != .Attention)
 			room = max(room - px(2 * SP_3), px(80))
 			mode: clay.TextWrapMode = ctx.popup_w > 0 ? .Words : .Newlines
 			#partial switch n.native {

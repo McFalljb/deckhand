@@ -159,10 +159,10 @@ proof_setup :: proc(t: ^testing.T) -> bool {
 
 // One window frame through the bridge: built, committed, the registry's invariants holding.
 @(private = "file")
-proof_frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #caller_location) -> clay.ClayArray(clay.RenderCommand) {
+proof_frame :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #caller_location, width := PROOF_W) -> clay.ClayArray(clay.RenderCommand) {
 	errs := ui_error_count
 	proof_frame_no += 1
-	cmds, ok, err := ui_bridge_frame(b, proof_frame_no, {0, 0, PROOF_W, PROOF_H})
+	cmds, ok, err := ui_bridge_frame(b, proof_frame_no, {0, 0, width, PROOF_H})
 	testing.expectf(t, ui_error_count == errs, "%s: no Clay errors", what, loc = loc)
 	testing.expectf(t, ok && err == "", "%s: the frame builds and surface_registry_check holds: %s", what, err, loc = loc)
 	testing.expectf(t, ui_tree_state_check(&b.tree_state) == "", "%s: %s", what, ui_tree_state_check(&b.tree_state), loc = loc)
@@ -2303,16 +2303,62 @@ w14_r2_window_follows_the_look :: proc(t: ^testing.T) {
 	}
 }
 
+// IDE → Welcome used the old IDE controls' widths: the subtitle took 15
+// lines and both rows stacked four high until the next input event.
+@(test)
+bundled_welcome_and_views_first_frame :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	sessions := s.open_sessions
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	for v, i in ([]struct {key, focus: string, tab: core.Left_Tab}{
+		{"welcome", "", .Sessions}, {"deck", "", .Sessions}, {"library", "picker:projects", .Sessions},
+		{"chats", "picker:chats", .Sessions}, {"settings", "settings", .Sessions}, {"jobs", "", .Jobs},
+		{"tools", "", .Tools}, {"yard", "", .Docks}, {"ide", "", .Files}, {"welcome", "", .Sessions},
+	}) {
+		s.layout.left_open, s.layout.right_open = i != 0, i != 0
+		s.current_session, s.open_sessions = 5, sessions
+		if v.key == "welcome" || v.key == "deck" do s.current_session = 0
+		if v.key == "welcome" do s.open_sessions = nil
+		s.layout.left_tab, s.focus_widget = v.tab, v.focus
+		s.version += 1
+		ui_bridge_sync_views(&b, &s)
+		for width in ([]f32{PROOF_W, 420, PROOF_W}) {
+			proof_frame(t, &b, v.key, width = width)
+			tr := ui_bridge_tree(&b)
+			testing.expectf(t, proof_find(tr, v.key) != 0, "%s mounted", v.key)
+			first := uitt_wrap_layout(&b.tree_state, popup_only = false)
+			if v.key == "welcome" && width == PROOF_W {
+				card := proof_find(tr, "card", proof_find(tr, "welcome"))
+				sub, shown := proof_box(&b, proof_id(tr, "subtitle", card))
+				testing.expectf(t, card != 0 && shown && sub.w == text_line_height(.UI_Small), "Welcome subtitle: %v", sub)
+				testing.expectf(t, strings.contains(first, "actions: new_chat\n") && strings.contains(first, "shortcuts: ⇧⌘N\n"), "Welcome rows: %s", first)
+			}
+			testing.expectf(t, !b.tree_state.reflow, "%s %v settled before present", v.key, width)
+			retries := b.counters.wrap_retries
+			for _ in 0 ..< 2 {
+				proof_frame(t, &b, v.key, width = width)
+				last := uitt_wrap_layout(&b.tree_state, popup_only = false)
+				testing.expectf(t, first == last, "%s %v: %s -> %s", v.key, width, first, last)
+			}
+			testing.expect_value(t, b.counters.wrap_retries, retries)
+		}
+	}
+}
+
 // Freeze the view, not the layout. Check the first two transitions too: a
 // layout that alternates between two widths is not settled on the third frame.
 @(private = "file")
 proof_popup :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #caller_location) {
 	proof_frame(t, b, what)
-	first := uitt_popup_layout(&b.tree_state)
+	first := uitt_wrap_layout(&b.tree_state)
 	testing.expectf(t, first != "", "%s: popup appeared", what, loc = loc)
 	for _ in 0 ..< 2 {
 		proof_frame(t, b, what)
-		last := uitt_popup_layout(&b.tree_state)
+		last := uitt_wrap_layout(&b.tree_state)
 		testing.expectf(t, first == last, "%s: %q -> %q", what, first, last, loc = loc)
 	}
 }

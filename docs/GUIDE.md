@@ -859,6 +859,7 @@ actions).
 
 **With no session open**, the Welcome card offers **New…**, **New chat** and **Add project…**.
 On desktop it also shows shortcuts for a new session (⇧⌘N), the palette (⌘K) and Settings (⌘,).
+The text, buttons and shortcuts wrap to the card’s width when you switch views or resize the window.
 
 **The Attention view** turns the Sessions tab into one list of your open sessions on every
 machine, ordered by what needs you. Switch with **By project | Attention** at the top of the

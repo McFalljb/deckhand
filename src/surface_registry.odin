@@ -236,6 +236,8 @@ surface_registry_begin :: proc(frame: u64) {
 	for s, i in r.surfaces {
 		if idx, ok := r.by_view[s.view]; !ok || idx != i do continue // a mirror
 		r.surfaces[keep] = s
+		// Restarting layout discards this frame's uncommitted placements.
+		if s.gen == frame do r.surfaces[keep].gen = frame - 1
 		keep += 1
 	}
 	resize(&r.surfaces, keep)

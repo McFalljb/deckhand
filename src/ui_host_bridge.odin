@@ -102,7 +102,7 @@ UI_Bridge_Config :: struct {
 
 UI_Bridge_Counters :: struct {
 	commands, events, host_actions, effects_run, effects_refused, refused: int,
-	reloads, reload_failures, view_pushes, frames, check_failures: int,
+	reloads, reload_failures, view_pushes, frames, wrap_retries, check_failures: int,
 }
 
 // An activation, its strings copied (heap: an activation queued during a frame, a field's Change
@@ -940,21 +940,33 @@ ui_bridge_show :: proc(b: ^UI_Host_Bridge) -> ^uiir.Tree {
 // invariants. err: why nothing was built, or the invariant that broke (also kept in last_check).
 ui_bridge_frame :: proc(b: ^UI_Host_Bridge, frame: u64, bounds: [4]f32, extra: proc() = nil) -> (cmds: clay.ClayArray(clay.RenderCommand), ok: bool, err: string) {
 	b.counters.frames += 1
-	surface_registry_begin(frame)
-	surface_registry.win = bounds
+	t := ui_bridge_show(b)
 	clay.SetLayoutDimensions({bounds.x + bounds.z, bounds.y + bounds.w})
-	// Clay retains every clipped element until this sweep. Give it no input:
-	// the tree owns the offsets, but retired menus and fields must release their slots.
-	clay.UpdateScrollContainers(false, {}, 0)
-	clay.BeginLayout()
-	ui_tree_frame_begin()
-	if t := ui_bridge_show(b); t != nil {
-		ok, err = ui_tree_build(&b.tree_state, t, &surface_registry, bounds)
-	} else {
-		err = "no tree"
+	// Usually one correction: an old slot's width → the current one. In a
+	// narrow window wrapping can also shrink a fit parent, then redistribute
+	// its children's widths (Welcome). Bound the work even for cyclic layouts.
+	MAX_PASSES :: 4
+	for pass in 0 ..< MAX_PASSES {
+		surface_registry_begin(frame)
+		surface_registry.win = bounds
+		// Clay retains every clipped element until this sweep. Give it no input:
+		// the tree owns the offsets, but retired menus and fields must release their slots.
+		clay.UpdateScrollContainers(false, {}, 0)
+		clay.BeginLayout()
+		ui_tree_frame_begin()
+		if pass > 0 {
+			b.counters.wrap_retries += 1
+			ui_tree_layout(&b.tree_state, false)
+		} else if t != nil {
+			ok, err = ui_tree_build(&b.tree_state, t, &surface_registry, bounds)
+		} else {
+			err = "no tree"
+		}
+		if extra != nil do extra()
+		cmds = clay.EndLayout(0)
+		if !ok || !ui_tree_wrap_changed(&b.tree_state) do break
+		if pass == MAX_PASSES - 1 do b.tree_state.reflow = true
 	}
-	if extra != nil do extra()
-	cmds = clay.EndLayout(0)
 	if ok do ui_tree_commit(&b.tree_state, cmds) // (may queue a Change: a dirty field that left the focus order)
 	else do surface_registry_commit(cmds)
 	if check := surface_registry_check(); check != "" {

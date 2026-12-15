@@ -1115,7 +1115,12 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	cp.harnesses[0].state = "too_old"
 	cp.outline = uvt_slice([]Ui_Outline_Symbol{{"entry", "fn", 3, 9, 0}})
 	cp.search = uvt_slice([]Ui_Search_Match{{secret, "found", 17}})
-	cp.worktrees = uvt_slice([]Wt_Checkout{{path = secret, branch = "feat", dirty = 2}})
+	repo := Wt_Repo{default_branch = "main", checkouts = make([dynamic]Wt_Checkout, context.temp_allocator)}
+	append(&repo.checkouts, Wt_Checkout{path = secret, branch = "feat", dirty = 2, merged = true})
+	append(&repo.checkouts, Wt_Checkout{path = "/merged", branch = "merged", merged = true})
+	append(&repo.checkouts, Wt_Checkout{path = "/default", branch = "main", merged = true})
+	cp.worktrees = &repo
+	s.live.cleanups = uvt_slice([]Wt_Cleanup_Live{{path = "/merged", phase = "checking"}})
 	r := Changes_Repo{root = secret, files = make([dynamic]Change_File, context.temp_allocator)}
 	append(&r.files, Change_File{path = "code", status = 'M', staged = .Partly, unstaged = true, added = 7, removed = 2})
 	cp.changes = &r
@@ -1140,6 +1145,8 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"evidence_refs":["sess_a"`, `"body":`, `"archived":false`, `"notes_warning":`, `"receipts_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
 		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))
 		testing.expect(t, strings.contains(views["files"], `"show_ignored":true`))
+		testing.expect_value(t, strings.count(views["files"], `"cleanable":true`), local ? 1 : 0)
+		testing.expect_value(t, strings.contains(views["files"], `"cleanup":"checking"`), local)
 		for want in ([]string{`"branch":"feat"`, `"name":"entry"`, `"line":17`, `"selected":105`, `"staged":true,"unstaged":true`, `"additions":7,"deletions":2`}) do testing.expectf(t, strings.contains(views["files"], want) == local, "files: %s", want)
 	}
 }

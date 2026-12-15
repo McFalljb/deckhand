@@ -400,7 +400,7 @@ ui_window_view :: proc() -> (view: Ui_Control_Plane) {
 	view = ui_supervisor_cp()^
 	view.jobs = jobs_view()
 	root := uv_files_root(&state)
-	if root != "" do if repo := wt_repo_for(root); repo != nil do view.worktrees = repo.checkouts[:]
+	if root != "" do view.worktrees = wt_repo_for(root)
 	if t := active_tab(); t != nil do if changes, ok := t.kind.(Changes_Tab); ok {
 		view.changes = changes_repo(changes.root)
 		changes_ask(view.changes)

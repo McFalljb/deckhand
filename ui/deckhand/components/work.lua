@@ -278,8 +278,8 @@ local function address(p, st, cur)
 			on_press = deck.act("set_focus", {widget = "picker"})},
 		title ~= "" and ui.text{key = "slash", "/", tone = "muted"} or false,
 		ui.text{key = "session_title", title, weight = "semibold", w = "grow", clip = true},
-		sessions and p.checkout and ui.button{key = "checkout", label = p.checkout, h = 24, max_w = 150, clip = true, bg = "pop", tone = "muted",
-			on_press = ui.intent("checkouts")} or false,
+		(sessions or cur == "ide") and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", h = 24, max_w = 150, clip = true, bg = "pop", tone = "muted",
+			on_press = ui.intent("checkouts"), ui.tooltip{key = "tip", "Worktrees"}} or false,
 		sessions and p.session ~= 0 and ui.button{key = "pane_actions", icon = "more", h = 28, pad = {0, 5},
 			fg = (st.panes or p.zoomed ~= 0) and "hi" or "muted", on_press = ui.intent("panes"), ui.tooltip{key = "tip", "Split or zoom pane"}} or false,
 		not sessions and ui.button{key = "back", label = "←  " .. (p.session == 0 and "Sessions" or name .. " · " .. p.title),
@@ -295,10 +295,18 @@ local function worktrees(p)
 		local label = (w.branch or "") ~= "" and w.branch or "Detached HEAD"
 		local count = (w.dirty or -1) >= 0 and (" · " .. w.dirty .. " changed") or ""
 		rows[#rows + 1] = ui.menu_item{key = "switch:" .. i, label = (w.current and "✓ " or "") .. label .. count .. " · " .. w.path,
-			desc = w.path, on_press = ui.intent("switch", {path = w.path})}
+			w = "grow", clip = true, on_press = ui.intent("switch", {path = w.path}), ui.tooltip{key = "tip", w.path}}
 		if p.project_id ~= 0 then
-			rows[#rows + 1] = ui.menu_item{key = "session:" .. i, label = "New session in " .. label, icon = "harness_pi",
+			rows[#rows + 1] = ui.menu_item{key = "session:" .. i, label = "New session in " .. label, icon = "harness_pi", w = "grow", clip = true,
 				on_press = ui.intent("switch", {path = w.path, project_id = p.project_id})}
+		end
+		-- The core decides eligibility, rechecks on a worker and asks in its protected confirmation bar.
+		if w.cleanable and not p.web then
+			local busy = w.cleanup == "checking" or w.cleanup == "removing"
+			local action = w.cleanup == "checking" and "Checking…" or (w.cleanup == "removing" and "Removing…" or "Clean up…")
+			rows[#rows + 1] = ui.menu_item{key = "cleanup:" .. i, label = action .. " · " .. label, tone = busy and "muted" or "error",
+				w = "grow", clip = true, disabled = busy, on_press = not busy and ui.intent("cleanup", {path = w.path, seq = p.seq}) or nil,
+				ui.tooltip{key = "tip", w.cleanup_error or ("Check " .. w.path .. " and review removal")}}
 		end
 	end
 	if #rows == 0 then rows[1] = ui.menu_item{key = "files", label = "Open checkout in Files", on_press = ui.intent("switch", {})} end
@@ -328,6 +336,9 @@ local function view(p, st, compact)
 			ui.menu_item{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", desc = "⇧⌘↩",
 				disabled = p.panes < 2 and p.zoomed == 0, on_press = ui.intent("tab_do", {op = "zoom"})}} or false,
 		st.checkouts and worktrees(p) or false,
+		p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, pad = {4, 12}, role = "alert",
+			ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
+			ui.button{key = "dismiss", label = "Dismiss", on_press = ui.intent("dismiss_cleanup")}} or false,
 		ui.tabs{key = "modes", label = "Work modes", pad = compact and 4 or {4, 12, 7, 12}, gap = 4, bg = "rail", table.unpack(modes)},
 		ui.separator{key = "mode_line"},
 		cur == "sessions" and strip(p, st, compact) or false,
@@ -371,7 +382,9 @@ return ui.component{
 		for _, w in ipairs(fv.worktrees or {}) do
 			if w.current then checkout = (w.branch or "") ~= "" and w.branch or "Detached HEAD" end
 		end
+		local result = (v.window or {}).last_result or {}
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
+			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = project, right = st.right_open ~= false,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
 			changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
@@ -419,6 +432,11 @@ return ui.component{
 		end,
 		panes = function(st) st.panes, st.checkouts = not st.panes, false end,
 		checkouts = function(st) st.checkouts, st.panes = not st.checkouts, false end,
+		dismiss_cleanup = function(st) st.cleanup_seq = nil end,
+		cleanup = function(st, a)
+			st.checkouts, st.cleanup_seq = false, a.seq
+			deck.actions.dispatch(deck.act("worktree_cleanup", {path = a.path}))
+		end,
 		switch = function(st, a)
 			st.checkouts = false
 			if a.project_id then deck.actions.dispatch(deck.act("worktree_session", a))

@@ -2168,12 +2168,19 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths: boo
 		fmt.sbprintf(b, `,"line":%d}}`, x.line)
 	}
 	strings.write_string(b, `],"worktrees":[`)
-	root := paths && len(cp.worktrees) > 0 ? uv_files_root(s) : ""
-	if paths do for &x, i in cp.worktrees {
+	repo := cp.worktrees
+	root := paths && repo != nil && len(repo.checkouts) > 0 ? uv_files_root(s) : ""
+	if paths && repo != nil do for &x, i in repo.checkouts {
 		if i > 0 do strings.write_byte(b, ',')
 		uv_s(b, `{"branch":`, x.branch)
 		uv_s(b, `,"path":`, x.path)
 		uv_b(b, `,"current":`, x.path == root)
+		uv_b(b, `,"cleanable":`, wt_cleanable(repo, x))
+		for c in s.live.cleanups do if c.path == x.path {
+			if c.phase != "" do uv_s(b, `,"cleanup":`, c.phase)
+			if c.error != "" do uv_s(b, `,"cleanup_error":`, c.error)
+			break
+		}
 		fmt.sbprintf(b, `,"dirty":%d}}`, x.dirty)
 	}
 	strings.write_string(b, `],"changes":{"repos":[`)

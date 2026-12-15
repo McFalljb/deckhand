@@ -351,7 +351,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		b.synced_editor, b.synced_syntax, b.files_at = ed, sx, time.tick_now()
 		if files_only {
 			root := core.uv_files_root(s)
-			if root != "" do if repo := core.wt_repo_for(root); repo != nil do local.worktrees = repo.checkouts[:]
+			if root != "" do local.worktrees = core.wt_repo_for(root)
 			if t := core.active_tab(); t != nil do if changes, ok := t.kind.(core.Changes_Tab); ok {
 				local.changes = core.changes_repo(changes.root)
 				core.changes_ask(local.changes)

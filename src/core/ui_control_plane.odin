@@ -133,7 +133,7 @@ Ui_Control_Plane :: struct {
 	policies:        Atlas_Wire_Policy_List,
 	overlays:        struct {overlays: []Ui_Cp_Overlay},
 	// Window-only, borrowed for one projection; never held in the store arenas.
-	worktrees:       []Wt_Checkout,
+	worktrees:       ^Wt_Repo,
 	changes:         ^Changes_Repo,
 	outline:         []Ui_Outline_Symbol,
 	search:          []Ui_Search_Match,

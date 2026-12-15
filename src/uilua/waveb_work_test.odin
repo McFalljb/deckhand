@@ -153,6 +153,74 @@ waveb_work :: proc(t: ^testing.T) {
 	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 }
 
+// Cut is a one-shot move within the checkout, never a copy or overwrite.
+// Cleanup asks the core to check the named worktree, never supplying approval.
+@(test)
+waveb_work_files :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	testing.expect_value(t, package_read_bundled(&pkg, UI_DIR), "")
+	h: Host
+	host_init(&h)
+	defer host_destroy(&h)
+	h.view_rev = 1
+	for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
+	assert(host_set_view(&h, "files", `{"worktrees":[{"path":"/p","branch":"main","dirty":0,"current":true},{"path":"/q","branch":"merged","dirty":0,"cleanable":true},{"path":"/r","branch":"busy","dirty":0,"cleanable":true,"cleanup":"checking"}]}`))
+	if !testing.expectf(t, host_reload(&h, &pkg), "%v", h.diags[:]) do return
+	host_activate(&h, PROFILE_COMPACT)
+	tr := &h.profiles[PROFILE_DESKTOP].tree
+	work_event(t, &h, "address", "checkout")
+	testing.expect(t, work_node(tr, "checkout_menu", "cleanup:1") == 0)
+	testing.expect(t, .Disabled in tr.nodes[work_node(tr, "checkout_menu", "cleanup:3")].flags)
+	work_expect(t, work_event(t, &h, "checkout_menu", "cleanup:2"), `"action":"worktree_cleanup","args":{"path":"/q"}`)
+	testing.expect_value(t, len(h.effects), 1)
+	testing.expect(t, work_node(tr, "deckhand.work", "checkout_menu") == 0)
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":1,"ok":false,"command":"worktree_cleanup","error":"needs_confirmation"}}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, "deckhand.work", "cleanup_failure") == 0, "the protected bar owns confirmation")
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":2,"ok":false,"command":"worktree_cleanup","error":"a session runs in it"}}`))
+	host_update(&h)
+	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, "cleanup_failure", "error")].text), "a session runs in it")
+	work_event(t, &h, "cleanup_failure", "dismiss")
+	testing.expect(t, work_node(tr, "deckhand.work", "cleanup_failure") == 0)
+
+	I :: "deckhand.ide"
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p","entries":[{"path":"/p/src","rel":"src","name":"src","dir":true},{"path":"/p/src/lib","rel":"src/lib","name":"lib","dir":true},{"path":"/p/src/a","rel":"src/a","name":"a"},{"path":"/p/docs","rel":"docs","name":"docs","dir":true},{"path":"/p/docs/b","rel":"docs/b","name":"b"},{"path":"/p/a","rel":"a","name":"a"}]}`))
+	host_update(&h)
+	work_event(t, &h, I, "dir:src", "context")
+	if !testing.expect(t, work_node(tr, I, "cut") != 0) do return
+	testing.expect_value(t, work_event(t, &h, I, "cut"), "")
+	work_event(t, &h, I, "dir:src/lib")
+	testing.expect(t, .Disabled in tr.nodes[work_node(tr, I, "paste")].flags, "a folder cannot move into itself")
+	testing.expect_value(t, work_event(t, &h, I, "cancel_cut"), "")
+	testing.expect(t, work_node(tr, I, "paste") == 0)
+	work_expect(t, work_event(t, &h, I, "path:src/a"), `"action":"open_file","args":{"path":"/p/src/a"}`)
+	testing.expect(t, .Selected in tr.nodes[work_node(tr, I, "path:src/a")].flags)
+	work_event(t, &h, I, "file_actions")
+	work_event(t, &h, I, "cut")
+	testing.expect(t, .Disabled in tr.nodes[work_node(tr, I, "paste")].flags, "a already exists at the root")
+	work_event(t, &h, I, "dir:src")
+	testing.expect(t, .Disabled in tr.nodes[work_node(tr, I, "paste")].flags, "already in src")
+	work_event(t, &h, I, "path:docs/b", "context")
+	work_expect(t, work_event(t, &h, I, "paste"), `"action":"rename_path","args":{"from":"/p/src/a","to":"/p/docs/a"}`)
+	testing.expect_value(t, len(h.effects), 1)
+	testing.expect(t, work_node(tr, I, "paste") == 0)
+	assert(host_set_view(&h, "window", `{"last_result":{"seq":3,"ok":false,"command":"rename_path","error":"the new name already exists"}}`))
+	host_update(&h)
+	work_expect(t, uiir.str_get(tr, tr.nodes[work_node(tr, I, "move_error")].text), "already exists")
+	work_event(t, &h, I, "filter", "change", `{"value":"docs/b"}`)
+	work_expect(t, work_event(t, &h, I, "filter", "submit", `{"value":"docs/b"}`), `"action":"open_file","args":{"path":"/p/docs/b"}`)
+	work_event(t, &h, I, "file_actions")
+	work_event(t, &h, I, "file_name", "change", `{"value":"docs/c"}`)
+	work_expect(t, work_event(t, &h, I, "file_name", "submit", `{"value":"docs/c"}`), `"action":"rename_path","args":{"from":"/p/docs/b","to":"/p/docs/c"}`)
+	work_event(t, &h, I, "filter", "change", `{"value":""}`)
+	work_event(t, &h, I, "dir:docs", "context")
+	work_event(t, &h, I, "cut")
+	assert(host_set_view(&h, "files", `{"left_tab":"files","root":"/p/other","entries":[]}`))
+	host_update(&h)
+	testing.expect(t, work_node(tr, I, "paste") == 0, "cut cannot move across checkouts")
+}
+
 @(test)
 waveb_work_jobs_and_inspector :: proc(t: ^testing.T) {
 	pkg: Package

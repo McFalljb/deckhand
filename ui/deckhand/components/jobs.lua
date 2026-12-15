@@ -50,7 +50,7 @@ local function status(j)
 	if j.last_status == "needs_you" or #(j.needs_you or {}) > 0 then return k.status{key = "status", label = "Needs you", state = "waiting"} end
 	if j.queued then return k.status{key = "status", label = "Queued", state = "ready", icon = "clock"} end
 	if (j.last_status or ""):match("^stopped") then return k.status{key = "status", state = "stopped"} end
-	if j.paused then return false end
+	if j.paused and ((j.last_status or "") == "" or j.last_status == "ok") then return false end
 	if j.last_status == "ok" then return k.status{key = "status", label = "Passed", state = "success"} end
 	if (j.last_status or "") ~= "" then
 		return k.status{key = "status", label = j.last_status:gsub("_", " "), state = (j.last_status == "quiet" or j.last_status == "unchanged") and "idle" or "error"}
@@ -71,7 +71,7 @@ end
 
 local function pause_job(j)
 	return k.button{key = j.paused and "resume" or "pause_one", label = j.paused and "Resume job" or "Pause job",
-		icon = j.paused and "play" or "pause", intent = "quiet", desc = not j.paused and PAUSE_HELP or nil,
+		icon = j.paused and "play" or "pause", intent = "quiet",
 		on_press = deck.act(j.paused and "jobs_resume" or "jobs_pause", {job = j.id})}
 end
 
@@ -127,7 +127,7 @@ local function kill_switch(p)
 		ui.text{key = "state", (p.paused and "All jobs are paused · " or "") .. p.host, tone = "secondary", wrap = true},
 		p.limit_reached and k.status{key = "limit", label = "Spending limit reached", state = "error"} or false,
 		k.button{key = p.paused and "resume" or "pause", label = p.paused and "Resume all jobs" or "Pause all jobs",
-			icon = p.paused and "play" or "pause", desc = "All jobs on " .. p.host .. ", including jobs outside this list.",
+			icon = p.paused and "play" or "pause",
 			on_press = deck.act(p.paused and "jobs_resume" or "jobs_pause", {})}}
 end
 
@@ -201,7 +201,7 @@ local function job_row(p, st, j, web, group, compact, selected)
 		not separate and open and (j.prompt or "") ~= "" and ui.text{key = "prompt", j.prompt, tone = "secondary", wrap = true},
 		not separate and open and #facts > 0 and ui.text{key = "facts", table.concat(facts, " · "), tone = "secondary", wrap = true},
 		detail and k.toolbar{key = "actions", label = "Job actions for " .. j.name, execution(p, j), pause_job(j)},
-		not separate and open and running and ui.text{key = "pause_help", PAUSE_HELP, tone = "secondary", wrap = true},
+		not separate and detail and running and ui.text{key = "pause_help", PAUSE_HELP, tone = "secondary", wrap = true},
 		not separate and open and k.toolbar{key = "manage", label = "Manage " .. j.name,
 			ui.toggle{key = "enabled", label = "Enabled", on = j.enabled, on_toggle = deck.act("job_set_enabled", {job = j.id, on = not j.enabled})},
 			not compact and edit_form(j, web) or false,
@@ -225,7 +225,7 @@ local function inspector(p, st, j, group)
 	end
 	local note = st.detail == "Note"
 	return ui.column{key = "details", w = 306, h = "grow", bg = "bg_sidebar", head, ui.separator{key = "line"},
-		N(ui.scroll, {key = "job_details:" .. j.id, w = 306, grow = 1, pad = 16, gap = 14},
+		N(ui.scroll, {key = "job_details:" .. j.id, w = 306, grow = 1, pad = 16, gap = 12},
 			ui.text{key = "host", p.host, tone = "secondary", wrap = true},
 			ui.row{key = "state", gap = 8, wrap = true, align = "center", k.title{key = "name", label = j.name}, status(j), paused(j)},
 			k.toolbar{key = "actions", label = "Run actions", execution(p, j, true)},
@@ -296,8 +296,8 @@ local function body(p, st, compact)
 	local filtered = st.query ~= "" or scope ~= "project" and scope ~= "all"
 	local list = N(ui.column, {key = "jobs", gap = 8, pad = compact and 8 or {8, 16}, grow = 1, role = "region", label = "Jobs"},
 		p.global and ui.row{key = "address", min_h = 46, gap = 8, align = "center",
-			ui.icon{key = "clock", name = "clock", fg = "accent"}, ui.text{key = "title", "All jobs", weight = "medium"},
-			k.button{key = "back", label = "←  " .. p.back, w = "grow", clip = true, on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true})},
+			ui.icon{key = "clock", name = "clock", fg = "accent"}, ui.text{key = "title", "Jobs", weight = "medium", w = "grow"},
+			k.button{key = "back", label = "← Back", intent = "quiet", on_press = deck.act("set_left_tab", {tab = "sessions", keep_layout = true}), ui.tooltip{key = "tip", p.back}},
 			not compact and k.icon_button{key = "inspector", label = "Toggle job details", icon = p.right and "sidebar_right_on" or "sidebar_right", on_press = deck.act("set_layout", {right_open = not p.right})} or false},
 		k.toolbar{key = "head", label = "Jobs", min_h = 48,
 			ui.column{key = "hero", w = "grow", gap = 4,
@@ -311,7 +311,7 @@ local function body(p, st, compact)
 			st.view_job and ui.use("deckhand.job_sheet", {key = st.view_job}) or false},
 		ui.scroll{key = "filters", axis = "x", min_h = 32, ui.tabs{key = "scope", label = "Scope", table.unpack(filters)}},
 		k.toolbar{key = "search_bar", label = "Filter and manage jobs",
-			ui.field{key = "search", min_h = 32, w = "grow", bg = "bg_field", border = "line_strong", value = st.query,
+			ui.field{key = "search", min_h = 32, min_w = 160, w = "grow", bg = "bg_field", border = "line_strong", value = st.query,
 				label = "Filter jobs", placeholder = "Job, owner, host or folder", on_change = ui.intent("search")}, kill_switch(p)},
 		total == 0 and k.feedback{key = "empty", kind = filtered and "no_matches" or "empty",
 			label = filtered and "No matching jobs" or (scope == "project" and "No jobs belong to this workspace" or "No jobs yet"),

@@ -37,7 +37,7 @@ local function machine(p, m)
 				ui.text{key = "sessions", count .. (count == 1 and " session" or " sessions"), tone = "secondary"}}},
 		reconnect and kit.button{key = "connect", label = "Reconnect", disabled = not p.connect,
 			on_press = deck.act("machine_connect", {no = m.no})} or false,
-		online and count > 0 and kit.button{key = "open", label = "Open", desc = "Open the first session on " .. m.name,
+		online and count > 0 and kit.button{key = "open", label = "Open", ui.tooltip{key = "tip", "Open the first session on " .. m.name},
 			on_press = leave(deck.act("focus_session", {session = p.first[m.no]}))} or false,
 	}
 end

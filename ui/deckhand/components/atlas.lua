@@ -290,7 +290,7 @@ local function body(p, st, compact)
 			ui.icon{key = "mark", name = "atlas", fg = "atlas_accent"}, ui.text{key = "name", p.name, weight = "semibold", fg = "atlas_accent"},
 			ui.text{key = "divider", "/", tone = "secondary"},
 			ui.text{key = "section", sec == "chat" and "Across projects" or title, weight = "semibold", w = "grow", clip = true},
-			kit.button{key = "back", label = "← Back", desc = p.back, border = "atlas_line", on_press = ui.intent("back", {focus = p.focus})},
+			kit.button{key = "back", label = "← Back", ui.tooltip{key = "tip", p.back}, border = "atlas_line", on_press = ui.intent("back", {focus = p.focus})},
 			kit.icon_button{key = "settings", label = "Open settings", icon = "sliders", on_press = deck.act("set_focus", {widget = "settings"})},
 			not compact and kit.icon_button{key = "inspector", label = "Toggle Inspector", icon = p.right and "sidebar_right_on" or "sidebar_right", on_press = deck.act("set_layout", {right_open = not p.right})} or false},
 		ui.scroll{key = "sections", axis = "x", bg = "atlas_bg", ui.tabs{key = "list", label = "Atlas", table.unpack(tabs)}},

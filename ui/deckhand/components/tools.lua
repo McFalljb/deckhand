@@ -155,7 +155,7 @@ end
 
 local FILTERS = {"Available", "Project only", "Global", "Overrides", "Disabled", "Needs review"}
 local function search(st, overview)
-	return ui.row{key = "search", gap = 8, min_h = 32, w = "grow", pad = {0, 8}, align = "center", bg = "bg_field", border = "border", radius = "radius.md",
+	return ui.row{key = "search", gap = 8, min_h = 32, w = "grow", min_w = 144, pad = {0, 8}, align = "center", bg = "bg_field", border = "border", radius = "radius.md",
 		ui.icon{key = "icon", name = "search", fg = "text_secondary"},
 		ui.field{key = "tool_search", label = overview and "Find a workspace" or "Find a tool", value = overview and st.workspace_query or st.query, placeholder = overview and "Find a workspace…" or "Filter name, file, agent or scope",
 			bg = "bg_field", border = "bg_field", w = "grow", on_change = ui.intent("search", {overview = overview})}}
@@ -287,7 +287,7 @@ local function overview(p, st, compact)
 		local summary = w.inherited .. " inherited · " .. w.overrides .. " overrides"
 		if traced then
 			label = traced.name
-			summary = "Default: " .. (traced.global.on and "On" or "Off") .. " · " .. (w.trace and w.trace.source or "Unavailable") .. " · " .. (w.trace and w.trace.on and "On" or "Off")
+			summary = "Default: " .. (traced.global.on and "On" or "Off") .. " · " .. (w.trace and w.trace.source or "Unavailable") .. (w.trace and (w.trace.on and " · On" or " · Off") or "")
 		end
 		return ui.column{key = "inspector", bg = "bg_sidebar", w = compact and "grow" or p.settings and 258 or 318, h = "grow",
 			ui.row{key = "head", h = 46, pad = {0, 12}, align = "center", ui.text{key = "title", "Workspace details", weight = "semibold", w = "grow"},
@@ -301,7 +301,7 @@ local function overview(p, st, compact)
 					ui.text{key = "total", label, weight = "semibold", wrap = true}, ui.text{key = "summary", summary, tone = "secondary", wrap = true}},
 				w.id > 0 and w.machine == 0 and kit.button{key = "manage", w = "100%", disabled = not editable, label = not managing and "Manage tools →" or st.only and "All tools" or "Done", intent = "primary",
 					on_press = ui.intent("manage", {key = (not managing or st.only) and w.key or nil})},
-				not editable and ui.text{key = "readonly", w.machine ~= 0 and "Manage on the workspace’s Mac" or not p.manage and "Manage at your Mac · " .. p.host or "Open this workspace to manage its tools", tone = "secondary", wrap = true},
+				not editable and ui.text{key = "readonly", w.machine ~= 0 and "Manage tools at your Mac · " .. w.host or not p.manage and "Manage at your Mac · " .. p.host or "Open this workspace to manage its tools", tone = "secondary", wrap = true},
 				p.undo.area == "tools" and (p.undo.change_id or 0) > 0 and kit.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},
 				ui.text{key = "caption", managing and "Workspace tools" or "Enabled in this workspace", tone = "secondary"},
 				ui.column{key = "active", gap = 4, table.unpack(active)})}
@@ -310,8 +310,8 @@ local function overview(p, st, compact)
 	if p.session ~= "" then back = back .. " · " .. p.session end
 	local main = N(ui.column, {key = "overview", w = "grow", h = "grow", bg = "bg_app"},
 		kit.toolbar{key = "head", label = "Workspace navigation", pad = {0, 12}, min_h = 48, bg = "bg_sidebar",
-			ui.icon{key = "icon", name = "sliders", fg = "accent"}, kit.title{key = "title", label = "All workspace tools", w = "grow"},
-			kit.button{key = "library", label = p.inventory and "← Back" or "‹ Tool library", desc = back, intent = "quiet",
+			ui.icon{key = "icon", name = "sliders", fg = "accent"}, kit.title{key = "title", label = "All workspace tools", w = "grow", min_w = 144},
+			kit.button{key = "library", label = p.inventory and "← Back" or "‹ Tool library", intent = "quiet", ui.tooltip{key = "tip", back},
 				on_press = p.inventory and deck.act("set_left_tab", {tab = "sessions", keep_layout = true}) or ui.intent("overview")},
 			selected and kit.icon_button{key = "inspect", label = "Toggle workspace details", icon = "sidebar_right", selected = show, on_press = toggle} or false},
 		ui.row{key = "tabs", gap = 4, pad = {4, 12}, wrap = true, table.unpack(tabs)}, ui.separator{key = "line"},
@@ -499,7 +499,7 @@ local function body(p, st, compact)
 	local grid = compact and ui.column or ui.row
 	return N(ui.column, {key = "tools", gap = 8, pad = p.settings and 0 or 16, grow = 1, role = "region", label = "Tool library"},
 		N(kit.toolbar, {key = "head", label = "Tool actions", min_h = 48},
-			ui.column{key = "heading", w = "grow", gap = 4,
+			ui.column{key = "heading", w = "grow", min_w = 120, gap = 4,
 				kit.title{key = "title", label = project and "Project tools" or "Tool library"},
 				ui.text{key = "subtitle", project and p.project.label or "Shared settings · Global", tone = "secondary", wrap = true}},
 			undo and kit.button{key = "undo", label = "Undo", on_press = deck.act("ledger_undo", {change_id = p.undo.change_id})},

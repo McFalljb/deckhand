@@ -303,22 +303,22 @@ return ui.component{
 		local every = d.every_n or f.schedule:match("^every (%d+)h$")
 		local m, h, days = f.schedule:match("^(%d+) (%d+) %* %* (.+)$")
 		local at = d.at or h and (days == "*" or days == "1-5") and string.format("%02d:%02d", tonumber(h), tonumber(m))
-		local custom = d.custom
-		if custom == nil then custom = not every and not at and f.schedule ~= "manual" and f.schedule ~= "0 * * * *" end
+		local expression = not every and not at and f.schedule ~= "manual" and f.schedule ~= "0 * * * *"
+		local custom = d.custom == true or (d.custom == nil and expression)
 		local current = p.items[d.job] or {}
 		local body = ui.scroll{key = "body", w = "grow", max_h = 452,
-			ui.column{key = "fields", w = "100%", gap = 8, pad = {4, 16, 16, 16},
+			ui.column{key = "fields", w = "100%", gap = 8, pad = {4, 0, 12, 0},
 				note and note.ok and ui.markdown{key = "note", src = note.data.note} or false,
 				k.field{key = "name", label = "Name", value = f.name, placeholder = "Job name", on_change = ui.intent("field", {key = "name"})},
-				ui.row{key = "state", gap = 8, wrap = true,
+				(current.running or current.paused) and ui.row{key = "state", gap = 8, wrap = true,
 					current.running and k.status{key = "running", state = "working", label = "Running"} or false,
-					current.paused and k.status{key = "paused", state = "idle", icon = "pause", label = "Paused"} or false},
+					current.paused and k.status{key = "paused", state = "idle", icon = "pause", label = "Paused"} or false} or false,
 				ui.text{key = "instructions", d.readonly and "Steps · prompt preview" or "Steps", weight = "medium"}, steps(f, info.hints or {}),
 				ui.text{key = "when", "Schedule", weight = "medium"}, chips("schedule", f.schedule, PRESETS),
 				every and ui.row{key = "count", gap = 8, align = "center", ui.text{key = "prefix", "Every"}, field("every_n", every, "N"), ui.text{key = "hours", "hours"}} or false,
 				at and ui.row{key = "time", gap = 8, align = "center", ui.text{key = "prefix", "At"}, field("at", at, "HH:MM")} or false,
 				k.button{key = "custom", label = "Custom schedule", icon = custom and "chevron_down" or "chevron_right", intent = "quiet", on_press = ui.intent("custom", {open = not custom})},
-				not custom and not every and not at and f.schedule ~= "manual" and f.schedule ~= "0 * * * *" and ui.text{key = "expression", f.schedule, tone = "secondary", wrap = true} or false,
+				not custom and expression and ui.text{key = "expression", f.schedule, tone = "secondary", wrap = true} or false,
 				custom and k.field{key = "schedule", label = "Interval, date or cron", value = f.schedule, help = "For example, every 30m or 15 8 * * *", on_change = ui.intent("field", {key = "schedule"})} or false,
 				info.schedule == f.schedule and info.line and ui.text{key = "next", info.line, tone = info.valid and "secondary" or "error", wrap = true} or false,
 				ui.text{key = "owner_title", "Belongs to", weight = "medium"},
@@ -336,12 +336,11 @@ return ui.component{
 		if raw then body = ui.field{key = "source", value = raw, code = true, wrap = true, h = 420, bg = "bg_field", on_change = ui.intent("note")} end
 		if d.history then body = ui.scroll{key = "history_body", max_h = 452, pad = 12, run_history(p, d)} end
 		return ui.column{key = "launcher", new,
-			k.dialog{key = "form", pad = 0, gap = 0, dismiss = false, label = title, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
-				k.toolbar{key = "head", label = "Job definition", pad = 12,
-					k.title{key = "title", label = title, w = "grow"},
+			k.dialog{key = "form", pad = 12, gap = 4, dismiss = false, label = title, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
+				(not p.web or d.job) and k.toolbar{key = "head", label = "Job definition",
 					d.job and k.button{key = "history", label = d.history and "Back" or "Run history", on_press = ui.intent("history")} or false,
 					not p.web and not d.history and k.button{key = "edit_note", label = raw and "Back to form" or "Edit as note", on_press = raw and ui.intent("parse") or ui.intent("save", {preview = true, as_note = true})} or false,
-					not p.web and not raw and not d.history and k.button{key = "preview_note", label = note and "Hide preview" or "Preview note", intent = "quiet", on_press = ui.intent("save", {preview = true})} or false},
+					not p.web and not raw and not d.history and k.button{key = "preview_note", label = note and "Hide preview" or "Preview note", intent = "quiet", on_press = ui.intent("save", {preview = true})} or false} or false,
 				body,
 				p.web and ui.text{key = "at_mac", (d.job and "Read-only preview. Save the complete job" or "Create a single-prompt job here. Set model, steps and limits") .. " at your Mac · " .. p.host, tone = "secondary", wrap = true, pad = {4, 12}} or false,
 				err and err ~= "" and ui.text{key = "error", err, tone = "error", pad = {4, 12}, wrap = true} or false,
@@ -349,7 +348,7 @@ return ui.component{
 					ui.text{key = "ask", "Discard unsaved changes?", weight = "semibold", w = "grow"},
 					k.button{key = "keep", label = "Keep editing", on_press = ui.intent("keep")},
 					k.button{key = "discard", label = "Discard", intent = "danger", on_press = ui.intent("leave", {action = d.confirm})}} or
-				k.toolbar{key = "actions", label = "Job form actions", w = "100%", pad = 12,
+				k.toolbar{key = "actions", label = "Job form actions", w = "100%", pad = {8, 0},
 					d.job and k.button{key = "open_editor", label = p.web and "Open note" or "Open in Editor", on_press = ui.intent("leave", {action = "editor"})} or false,
 					d.job and not p.web and k.button{key = "reload", label = "Reload", on_press = ui.intent("leave", {action = "reload"})} or false,
 					ui.spacer{key = "space", grow = 1}, k.button{key = "cancel", label = "Cancel", on_press = close},

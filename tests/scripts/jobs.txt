@@ -247,7 +247,7 @@ eventually
 # ---- New job…: the form; Create writes the note (enabled), owned by proj
 clicknode deckhand.job_sheet/new
 eventually
-assert_node deckhand.job_sheet/form/title New job
+assert_node deckhand.job_sheet/form New job
 clicknode fields/name
 type zz sheet job
 clicknode fields/custom

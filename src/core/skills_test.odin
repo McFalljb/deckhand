@@ -1580,6 +1580,9 @@ settings_tool_edit_exact_source :: proc(t: ^testing.T) {
 	}
 	cp: Ui_Control_Plane
 	ui_cp_apply_settings(&cp, ui_control_plane_gather_settings(0))
+	// Opening the same path in the background editor must find its physical doc id.
+	instructions := ui_control_plane_gather(atlas = false, settings = false)
+	testing.expect_value(t, instructions.shared_path, fmt.tprintf("%s/notes/instructions/AGENTS.md", store))
 	view, _ := ui_view_json(&state, "settings", {}, &cp)
 	settings := sk_parse_data(t, Result{ok = true, data = view})
 	for skill in ([]bool{true, false}) {

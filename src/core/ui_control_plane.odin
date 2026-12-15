@@ -478,7 +478,17 @@ ui_cp_catalog :: proc(cp: ^Ui_Control_Plane) {
 
 @(private = "file")
 ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
-	if idir := rule_instructions_dir(); idir != "" do cp.shared_path = strings.concatenate({idir, "/AGENTS.md"}, context.temp_allocator)
+	// Document Service keys use the physical notes root (e.g. /private/tmp).
+	// Keep the exact file below it, including when AGENTS.md doesn't exist yet.
+	root := strings.trim_right(memory_notes_root_dir(context.temp_allocator), "/")
+	real := root
+	if root != "" do real = fs_real(root)
+	if idir := rule_instructions_dir(); idir != "" {
+		cp.shared_path = strings.concatenate({idir, "/AGENTS.md"}, context.temp_allocator)
+		if real != "" && real != root && within(cp.shared_path, root) {
+			cp.shared_path = strings.concatenate({real, strings.trim_prefix(cp.shared_path, root)}, context.temp_allocator)
+		}
+	}
 	plans := make([dynamic]Ui_Cp_Plan, context.temp_allocator)
 	skipped := make([dynamic]string, context.temp_allocator)
 	w08_lock()
@@ -491,6 +501,9 @@ ui_cp_instructions :: proc(cp: ^Ui_Control_Plane) {
 		if perr != "" {
 			append(&skipped, a.id)
 			continue
+		}
+		if real != "" && real != root do for &l in p.layers {
+			if within(l.path, root) do l.path = strings.concatenate({real, strings.trim_prefix(l.path, root)}, context.temp_allocator)
 		}
 		x := Ui_Cp_Plan{plan = p, evidence = "none", destination = instruction_plan_destination(p.harness, cp.workspace)}
 		if e, _ := instruction_evidence_find(&ev, p.harness, cp.workspace); e != nil {

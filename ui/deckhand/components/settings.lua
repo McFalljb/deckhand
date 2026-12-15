@@ -794,7 +794,7 @@ end
 
 return ui.component{
 	id = "deckhand.settings",
-	state = {schema = 1, defaults = {section = "instructions", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}, retain = {"query", "picked", "draft"}},
+	state = {schema = 1, defaults = {section = "instructions", query = "", picked = false, folders = false, page_for = 0, port = "", draft = {}}, persist = {"section"}, retain = {"query", "picked", "highlight", "draft"}},
 	select = function(v)
 		local s, t, status = v.settings or {}, v.tools or {}, v.status or {}
 		-- Only Mods and Updates need to subscribe to the Atlas view.

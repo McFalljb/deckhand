@@ -2682,8 +2682,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 	for id in ([]string{"claude", "codex", "agy"}) {
 		fmt.sbprintf(b, `,"%s_accounts":[`, id)
 		for &h in cp.harnesses do if h.id == id {
-			// As in settings_file_rows: one Codex home only needs the Add row.
-			if id == "codex" && (!h.installed || len(h.accounts) < 2) do continue
+			if id == "codex" && !h.installed do continue
 			listed := false
 			if id == "agy" {
 				for a in h.agy_accounts {
@@ -2697,6 +2696,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 					uv_b(b, `,"is_default":`, a.chosen)
 					uv_b(b, `,"can_remove":`, a.source != .Default && !a.keyring)
 					if paths {
+						uv_s(b, `,"path":`, a.dir)
 						uv_s(b, `,"method":`, agy_method_label(a.method))
 						if a.models >= 0 do uv_u(b, `,"models":`, u64(a.models))
 						if a.missing do uv_b(b, `,"missing":`, true)
@@ -2705,7 +2705,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 				}
 				continue
 			}
-			for a in h.accounts {
+			for a, i in h.accounts {
 				if !paths && strings.index_any(a, "/\\@") >= 0 do continue
 				if listed do strings.write_byte(b, ',')
 				listed = true
@@ -2713,6 +2713,7 @@ uv_preferences :: proc(b: ^strings.Builder, st: ^Settings, cp: ^Ui_Control_Plane
 				uv_s(b, `,"name":`, a)
 				uv_b(b, `,"is_default":`, a == h.chosen)
 				uv_b(b, `,"can_remove":`, a != h.shell_account)
+				if paths && i < len(h.account_dirs) do uv_s(b, `,"path":`, h.account_dirs[i])
 				strings.write_byte(b, '}')
 			}
 		}

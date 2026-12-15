@@ -570,6 +570,73 @@ w10_instructions_preview :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.uiir_check(&h.profiles[1].tree), "")
 }
 
+// Adoption must preview the exact source and destination; only confirmation sends the digest.
+@(test)
+w10_native_adoption :: proc(t: ^testing.T) {
+	pkg: Package
+	h: Host
+	defer package_destroy(&pkg)
+	defer host_destroy(&h)
+	if !w10_start(t, &h, &pkg, "deckhand.instructions", "deckhand.settings_skills") do return
+	tr := &h.profiles[0].tree
+	w10_view(&h, "tools", `{"instructions":{"plans":[{"harness":"pi","apply":"reload","evidence":"none","layers":[
+		{"kind":"native_unmanaged","delivery":"native","name":"AGENTS.md","path":"/native/AGENTS.md","present":true}]}]}}`)
+	w10_view(&h, "settings", `{"skills":[{"name":"review","source":"native","path":"/native/review"}]}`)
+	w10_view(&h, "workspaces", `{"selected":1,"items":[{"id":1,"machine":0,"label":"Harbor","cwd":"/repo/one"},{"id":2,"machine":0,"label":"Boat","cwd":"/repo/two"},{"id":3,"machine":1,"label":"Remote","cwd":"/remote"}]}`)
+	press(t, &h, 0, find_in(tr, "native:1", "global"), "preview shared")
+	testing.expect(t, effect_has(&h, `"action":"instructions_adopt"`, `"source_path":"/native/AGENTS.md"`, `"target":"global"`) && !effect_has(&h, `"expected_digest"`))
+	w10_view(&h, "window", `{"last_result":{"seq":1,"command":"instructions_adopt","ok":true,"data":{"dry_run":true,"source_path":"/native/AGENTS.md","target":"global","dest_path":"/shared/AGENTS.md","digest":"text","conflict":true,"can_archive":true}}}`)
+	testing.expect_value(t, find_in(tr, "native:1", "replace"), 0)
+	testing.expect(t, find_in(tr, "native:1", "overwrite") != 0)
+	press(t, &h, 0, find_in(tr, "native:1", "archive"), "archive source", "toggle")
+	press(t, &h, 0, find_in(tr, "native:1", "confirm"), "confirm overwrite")
+	testing.expect(t, effect_has(&h, `"target":"global"`, `"expected_digest":"text"`, `"archive_source":true`, `"cleanup_symlinks":true`) && !effect_has(&h, `"mode"`))
+	host_effects_clear(&h)
+	press(t, &h, 0, find_in(tr, "native:1", "adopt"), "preview harness")
+	testing.expect(t, effect_has(&h, `"action":"instructions_adopt"`, `"target":"pi"`) && !effect_has(&h, `"expected_digest"`))
+	w10_view(&h, "window", `{"last_result":{"seq":2,"command":"instructions_adopt","ok":true,"data":{"dry_run":true,"source_path":"/native/AGENTS.md","target":"pi","dest_path":"/shared/pi.md","digest":"text","can_archive":false}}}`)
+	for mode in ([]string{"replace", "append"}) {
+		press(t, &h, 0, find_in(tr, "native:1", mode), mode)
+		press(t, &h, 0, find_in(tr, "native:1", "confirm"), "confirm harness")
+		testing.expect(t, effect_has(&h, `"target":"pi"`, fmt.tprintf(`"mode":%q`, mode), `"expected_digest":"text"`, `"archive_source":false`, `"cleanup_symlinks":false`))
+	}
+	host_effects_clear(&h)
+	press(t, &h, 0, find_in(tr, "skill:1", "adopt"), "preview skill")
+	testing.expect(t, effect_has(&h, `"action":"skill_adopt"`, `"source_path":"/native/review"`) && !effect_has(&h, `"expected_digest"`))
+	w10_view(&h, "window", `{"last_result":{"seq":3,"command":"skill_adopt","ok":true,"data":{"dry_run":true,"source_path":"/native/review","slug":"review","digest":"before","conflict":true,"can_archive":true}}}`)
+	testing.expect_value(t, find_in(tr, "skill:1", "confirm"), 0)
+	press(t, &h, 0, find_in(tr, "skill:1", "adopt-name"), "pick name", "change", `{"value":"review-team"}`)
+	press(t, &h, 0, find_in(tr, "skill:1", "preview-name"), "preview new name")
+	testing.expect(t, effect_has(&h, `"action":"skill_adopt"`, `"name":"review-team"`) && !effect_has(&h, `"expected_digest"`))
+	w10_view(&h, "window", `{"last_result":{"seq":4,"command":"skill_adopt","ok":true,"data":{"dry_run":true,"source_path":"/native/review","slug":"review-team","digest":"after","can_archive":true}}}`)
+	testing.expect_value(t, find_in(tr, "skill:1", "project:3"), 0)
+	press(t, &h, 0, find_in(tr, "skill:1", "only"), "current project")
+	press(t, &h, 0, find_in(tr, "skill:1", "project:2"), "second project")
+	press(t, &h, 0, find_in(tr, "skill:1", "archive"), "archive skill", "toggle")
+	press(t, &h, 0, find_in(tr, "skill:1", "confirm"), "adopt skill")
+	testing.expect(t, effect_has(&h, `"action":"skill_adopt"`, `"expected_digest":"after"`, `"name":"review-team"`, `"projects":"/repo/one,/repo/two"`, `"archive_source":true`, `"cleanup_symlinks":true`))
+	for key in ([]string{"project:1", "project:2"}) do press(t, &h, 0, find_in(tr, "skill:1", key), "unselect project")
+	testing.expect(t, .Disabled in tr.nodes[find_in(tr, "skill:1", "confirm")].flags, "empty selection is not consent to share globally")
+	press(t, &h, 0, find_in(tr, "skill:1", "all-projects"), "all projects")
+	press(t, &h, 0, find_in(tr, "skill:1", "confirm"), "all projects")
+	testing.expect(t, effect_has(&h, `"expected_digest":"after"`, `"projects":""`))
+	w10_view(&h, "window", `{"last_result":{"seq":5,"command":"skill_adopt","ok":true,"data":{"dry_run":true,"source_path":"/native/review","slug":"review-team","digest":"changed","can_archive":false}}}`)
+	testing.expect(t, .Disabled in tr.nodes[find_in(tr, "skill:1", "archive")].flags)
+	press(t, &h, 0, find_in(tr, "skill:1", "confirm"), "copy only")
+	testing.expect(t, effect_has(&h, `"expected_digest":"changed"`, `"archive_source":false`, `"cleanup_symlinks":false`))
+	delete(h.platform)
+	h.platform = strings.clone("web")
+	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"skill_write":true}}`)
+	testing.expect(t, host_reload(&h, &pkg))
+	for section in ([]string{"native:1", "skill:1"}) {
+		testing.expect(t, .Disabled in tr.nodes[find_in(tr, section, "adopt")].flags, section)
+		testing.expect_value(t, find_in(tr, section, "confirm"), 0)
+	}
+	testing.expect(t, .Disabled in tr.nodes[find_in(tr, "native:1", "global")].flags)
+	for comp in ([]string{"deckhand.instructions", "deckhand.settings_skills"}) do testing.expect(t, has(texts_in(tr, comp, "here"), "Edit at your Mac · Studio"))
+	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+}
+
 @(test)
 w10_tool_library :: proc(t: ^testing.T) {
 	pkg: Package

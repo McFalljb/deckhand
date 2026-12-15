@@ -2402,6 +2402,21 @@ area (`set_safety_dial`). In **Mods**, **Check mods** (`mod_check`) checks for c
 Deckhand. **Restart without mods…** asks before stopping mod hosts (`restart_without_mods`);
 choose **Resume mods** to allow them again. Paired browsers can check mods and stop mod hosts too.
 
+In **Instructions**, select a harness and find its native file. **Adopt into shared AGENTS.md…**
+previews a copy for all harnesses. **Adopt into pi…**, **Adopt into Claude Code…**,
+**Adopt into Codex…**, **Adopt into Antigravity…** or **Adopt into Copilot…** previews a harness addition
+instead (`instructions_adopt`). **Append** delivers the addition after the shared rules;
+**Replace** uses it instead of those rules. Neither merges files. Review the destination and
+choose **Confirm adoption**. If the file already has content, **Confirm overwrite** replaces it.
+
+For one native skill, open **Harnesses → Skills → Adopt…** (`skill_adopt`). If the name is
+taken, edit **New skill name** and choose **Preview new name**. Choose **All projects**,
+**Only current project** or select several projects by name, then **Confirm adoption**.
+Both instructions and skills leave the original in place unless you select
+**Archive native copy and clean up symlinks**. This backs up the source and removes verified links to it.
+Read-only and symlinked sources are copy-only. A changed source needs a new preview. On the web,
+**Edit at your Mac · <host>** identifies where you can adopt files.
+
 **Harnesses → Skills** offers **Preview adopting all skills…** and **Adopt listed skills**
 (`skills_adopt_all`). **Crew & Subagents → Adopt all native profiles… → Adopt profiles**
 (`subagents_adopt_all`) copies the selected scope. Both leave originals in place unless you
@@ -2502,6 +2517,12 @@ addition (`instructions_set`), not the project file. Active tools compare global
 project counts. A server or plugin listed by a harness is not proof of an active connection.
 Use **Tool library** to edit a definition, or **All workspace tools → Manage tools** for an
 override. Choose a tool in the inventory to trace its defaults and overrides across projects.
+
+For Claude Code, Codex or Antigravity, **Add folder…** opens the Mac folder picker. You can
+also type the **Account folder** path and an **Optional name**, then choose **Add account**.
+Each account shows its folder path on the Mac. **Reveal** opens it in Finder. In a browser,
+paths are hidden and **Edit at your Mac · <host>** marks where to add an account, use **Reveal**
+or choose **Make default**.
 
 The project **Settings** tab uses these same rows, with labels for the source of each value.
 Changing a **Harness** default affects other projects too. On desktop, use **What's applied to
@@ -2863,8 +2884,8 @@ copies the native skills Deckhand doesn't have yet (optionally archiving the ori
   then **Lint SKILL.md**, **Verify** and **Run checks**, then the body (read-only). Its models
   are `scope_models` in the file.
 - **A native skill** shows its harness, account, files, path, the links to it and its
-  `SKILL.md`, with **Adopt…** (it asks in the detail, with **Archive the native copy** and, when
-  the name is taken, **Adopt as *name*-imported**), **Open SKILL.md** and **Delete…** where it
+  `SKILL.md`, with **Adopt…** (choose the projects and optionally archive the original; when
+  the name is taken, edit the suggested *name*-imported and use **Preview new name**), **Open SKILL.md** and **Delete…** where it
   can be removed. Delete… asks first ("Delete *name*? It moves to Archived; you can restore
   it."; for a link, only the link goes, never the folder it points to) and moves it into
   Deckhand's backups (`skill_remove`), which **Archived** lists.

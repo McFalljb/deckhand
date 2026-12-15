@@ -143,6 +143,33 @@ local function editor(p, st, file, compact)
 				ui.button{key = "done", label = "Done", h = 30, pad = {0, 8}, border = "line", bg = "bg_panel", disabled = st.leaving, on_press = close}}}}
 end
 
+local function adoption(p, st, l, i, plan, name)
+	local path = p.can_adopt and l.path or ""
+	local r = p.reply.command == "instructions_adopt" and p.reply.ok and p.reply.data or {}
+	local harness = plan.harness
+	local preview = path ~= "" and r.dry_run and r.source_path == path and (r.target == "global" or r.target == harness) and (r.digest or "") ~= ""
+	local mode = st.mode_seq == p.seq and st.adopt_mode or (plan.mode == "replace" and "replace" or "append")
+	local archive = r.can_archive == true and st.archive_seq == p.seq
+	return N(ui.column, {key = "native:" .. i, gap = 7},
+		ui.text{key = "path", path ~= "" and path or l.name or "Native file", tone = "secondary", wrap = true},
+		ui.row{key = "targets", gap = 6, wrap = true,
+			ui.button{key = "global", label = "Adopt into shared AGENTS.md…", disabled = path == "",
+				on_press = path ~= "" and deck.act("instructions_adopt", {source_path = path, target = "global"}) or nil},
+			ui.button{key = "adopt", label = "Adopt into " .. name .. "…", disabled = path == "",
+				on_press = path ~= "" and deck.act("instructions_adopt", {source_path = path, target = harness}) or nil}},
+		preview and N(ui.column, {key = "preview", gap = 6},
+			ui.text{key = "dest", "Copy to " .. r.dest_path, wrap = true},
+			r.conflict and ui.text{key = "overwrite", "Confirming will overwrite the existing instructions in this file.", tone = "waiting", wrap = true},
+			r.target == harness and ui.row{key = "delivery", gap = 6, wrap = true,
+				ui.button{key = "append", label = "Append", selected = mode == "append", on_press = ui.intent("adopt_mode", {seq = p.seq, mode = "append"})},
+				ui.button{key = "replace", label = "Replace", selected = mode == "replace", on_press = ui.intent("adopt_mode", {seq = p.seq, mode = "replace"})}},
+			ui.toggle{key = "archive", label = "Archive native copy and clean up symlinks", disabled = not r.can_archive, on = archive,
+				on_toggle = ui.intent("archive", {seq = p.seq})},
+			ui.button{key = "confirm", label = r.conflict and "Confirm overwrite" or "Confirm adoption",
+				on_press = deck.act("instructions_adopt", {source_path = path, target = r.target, mode = r.target == harness and mode or nil,
+					archive_source = archive, cleanup_symlinks = archive, expected_digest = r.digest})}))
+end
+
 local function body(p, st, ctx)
 	local pills, cards, unsupported = {}, {}, {}
 	local plan = p.plans[1]
@@ -174,15 +201,8 @@ local function body(p, st, ctx)
 		for _, x in ipairs(p.reply.data.plans or {}) do if x.harness == harness then preview = x.managed_text end end
 	end
 	local adopt = {}
-	if p.local_user and HARNESS_NAMES[harness] then
-		for i, l in ipairs(native) do if (l.path or "") ~= "" then
-			local r = p.reply.command == "instructions_adopt" and p.reply.ok and p.reply.data or {}
-			local digest = r.dry_run and r.source_path == l.path and r.target == harness and r.digest or nil
-			adopt[#adopt + 1] = ui.row{key = "native:" .. i, gap = 7,
-				ui.text{key = "path", l.path, w = "grow", tone = "secondary", wrap = true},
-				ui.button{key = "adopt", label = digest and "Confirm adoption" or "Adopt…", disabled = digest and r.conflict or false,
-					on_press = deck.act("instructions_adopt", {source_path = l.path, target = harness, mode = "append", expected_digest = digest})}}
-		end end
+	if HARNESS_NAMES[harness] then
+		for i, l in ipairs(native) do adopt[i] = adoption(p, st, l, i, plan, name) end
 	end
 	return N(ui.column, {key = "instructions", gap = 13, role = "region", label = "Shared instructions"},
 		ui.text{key = "intro", "Write the common rules once. Add only what a project or harness does differently.", tone = "secondary", wrap = true},
@@ -221,7 +241,7 @@ return ui.component{
 		local ins = t.instructions or {}
 		local status = v.status or {}
 		local allowed = status.allowed or {}
-		local local_user = allowed.instructions_set ~= false and (v.settings or {}).can_manage_tools ~= false
+		local local_user = (v.client or {}).platform == "macos" and allowed.instructions_set ~= false and (v.settings or {}).can_manage_tools ~= false
 		local reply = (v.window or {}).last_result or {}
 		local origin = (t.project or {}).label or "workspace"
 		for _, x in ipairs((v.sessions or {}).open or {}) do
@@ -234,12 +254,15 @@ return ui.component{
 		if reply.command == "instructions_finish" and reply.ok then finished = {seq = seq, doc = (reply.data or {}).doc_id} end
 		if reply.command ~= "instruction_plan" and reply.command ~= "doc_open" and reply.command ~= "instructions_adopt" and reply.command ~= "open_file" and reply.command ~= "instructions_finish" and reply.command ~= "create_file" then reply = {} end
 		return {shared = ins.shared or {}, project_files = ins.project_files or {}, can_preview = allowed.instruction_plan ~= false, plans = ins.plans or {}, unsupported = ins.unsupported or {},
+			can_adopt = local_user and allowed.instructions_adopt ~= false,
 			host = status.host_name or "Deckhand host", origin = origin, seq = seq, finished = finished, docs = (v.docs or {}).open or {},
 			project = type(t.project) == "table" and t.project or nil, local_user = local_user, reply = reply}
 	end,
 	render = body, compact = body,
 	intents = {
 		harness = function(st, a) st.harness = a.id end,
+		adopt_mode = function(st, a) st.mode_seq, st.adopt_mode = a.seq, a.mode end,
+		archive = function(st, a) st.archive_seq = st.archive_seq ~= a.seq and a.seq or nil end,
 		project_edit = function(st, a)
 			-- The browser's exclusive create opens only the file it created.
 			deck.actions.dispatch(deck.act(a.create and "create_file" or "show_file", {path = a.path}))

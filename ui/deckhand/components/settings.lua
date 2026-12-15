@@ -328,11 +328,12 @@ end
 
 local function accounts(p, st, harness)
 	local rows, agy = {}, harness == "agy"
-	local add = p.allowed[agy and "add_antigravity_account" or "add_claude_account"] ~= false
-	local default = p.allowed[agy and "set_antigravity_account_default" or "set_claude_account_default"] ~= false
+	local add = not p.web and p.allowed[agy and "add_antigravity_account" or "add_claude_account"] ~= false
+	local default = not p.web and p.allowed[agy and "set_antigravity_account_default" or "set_claude_account_default"] ~= false
 	local list = p.settings[harness .. "_accounts"] or {}
 	for _, a in ipairs(list) do
-		if agy and #list == 1 then break end -- a single profile needs only the Add row
+		local path = not p.web and a.path or ""
+		local reveal = path ~= "" and not a.missing and p.allowed.reveal_in_finder ~= false
 		local id = harness .. ":" .. a.id
 		local key = "account:" .. id
 		local detail = a.method or ""
@@ -342,7 +343,10 @@ local function accounts(p, st, harness)
 			N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
 				N(ui.column, {key = "title", gap = 2, w = "grow"},
 					ui.text{key = "name", a.name, weight = "medium", wrap = true},
-					detail ~= "" and ui.text{key = "detail", detail, tone = "muted", wrap = true}),
+					detail ~= "" and ui.text{key = "detail", detail, tone = "muted", wrap = true},
+					path ~= "" and ui.text{key = "path", path, tone = "muted", wrap = true}),
+				ui.button{key = "reveal:" .. id, label = "Reveal", h = 29, disabled = not reveal,
+					on_press = reveal and deck.act("reveal_in_finder", {path = path}) or nil},
 				ui.button{key = "default:" .. (harness == "claude" and a.id or id), label = a.is_default and "Default" or "Make default", h = 29, disabled = a.is_default or not default,
 					on_press = deck.act(agy and "set_antigravity_account_default" or "set_claude_account_default", account_args(harness, a.id))},
 				a.can_remove and ui.button{key = "remove:" .. id, label = "Remove…", h = 29, on_press = ui.intent("remove_account", {id = id})}),
@@ -362,7 +366,9 @@ local function accounts(p, st, harness)
 	local profile = st.draft.agy_profile or ""
 	table.insert(rows, agy and 1 or #rows + 1, N(ui.column, {key = "new", gap = 5},
 		(not add or not default) and local_only(p),
-		N(ui.row, {key = "folder", gap = 6, align = "center"}, add and input(st, dir, "", "Account folder"),
+		N(ui.row, {key = "folder", gap = 6, align = "center", wrap = true}, add and input(st, dir, "", "Account folder"),
+			ui.button{key = "pick:" .. harness, label = "Add folder…", icon = "folder_open", h = 29, disabled = not add,
+				on_press = add and native(harness .. "_account_add") or nil},
 			(agy or harness == "claude" and #list > 1) and ui.button{key = "scan:" .. harness, label = "Scan again", h = 29, bg = "pop", border = "line",
 				on_press = deck.act("rescan", {})}),
 		N(ui.row, {key = "add:" .. harness, gap = 6}, add and input(st, label, "", "Optional name"),

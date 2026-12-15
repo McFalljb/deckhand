@@ -179,12 +179,12 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			{"id":"subfolders","section":"sessions","label":"Subfolders"},
 			{"id":"agy_accounts","section":"agents","label":"Antigravity accounts"},
 			{"id":"codex_accounts","section":"agents","label":"Codex accounts"},{"id":"claude_accounts","section":"agents","label":"Accounts"}],
-			"agy_accounts":[{"id":"default","name":"Personal","can_remove":false},{"id":"locked","name":"Shared","is_default":true,"can_remove":false},{"id":"team","name":"Work","can_remove":true,"method":"Google account","models":3}],
-			"codex_accounts":[{"id":"shell","name":"shell","is_default":true,"can_remove":false},{"id":"work","name":"work","can_remove":true}],
+			"agy_accounts":[{"id":"default","name":"Personal","can_remove":false},{"id":"locked","name":"Shared","is_default":true,"can_remove":false},{"id":"team","name":"Work","can_remove":true,"method":"Google account","models":3,"path":"/profiles/work"}],
+			"codex_accounts":[{"id":"shell","name":"shell","is_default":true,"can_remove":false},{"id":"work","name":"work","can_remove":true,"path":"/homes/codex"}],
 			"choices":{"models":[{"id":"local/model"}],"memory_fts_retention":[30,90,365,0],"safety":["strict","balanced","free"],"confirm_policy":["ask","trusted","auto"],"close_confirm":["auto","always","never"],"os":["always","never"],"sound":["none","pop"]},
 			"confirm_policy":[{"caller":"script","class":"fs_write","mode":"ask"}],"close_confirm":[{"tab_kind":"shell","rule":"auto"}],
 			"machines":{"items":[{"no":2,"name":"Studio","status":"taken"}]},"notifications":[{"kind":"jobs","bell":true,"os":"always","sound":"none"}],"job_limits":{"timeout":10},"web":{"listening":true},
-			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
+			"claude_accounts":[{"id":"home","name":"Home","is_default":true},{"id":"work","name":"work","path":"/homes/claude"}],"skills":[{"id":"check","name":"check","source":"deckhand","path":"/skills/check/SKILL.md","enabled":true,"version":2}],
 			"subagent_project":"/repo/harbor",
 			"subagent_templates":[{"id":"blank","title":"Blank"},{"id":"worker","title":"Worker"},{"id":"security-auditor","title":"Security Auditor"},{"id":"test-writer","title":"Test Writer"},{"id":"blender-artist","title":"Blender Artist"},{"id":"docs-writer","title":"Docs Writer"},{"id":"migration-worker","title":"Migration Worker"}],
 			"subagent_native":[{"name":"native-writer","path":"/repo/harbor/.codex/agents/writer.toml","harness":"codex","scope":"project","project_cwd":"/repo/harbor","pi_native_wins":false},{"name":"native-writer","path":"/native/writer.md","harness":"copilot","scope":"global"}],
@@ -283,6 +283,17 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 				waveb_fire(t, &h, p, "sub:learning")
 			}
 			section(t, &h, p, "harnesses")
+			for tc in ([][3]string{{"claude", "work", "/homes/claude"}, {"codex", "work", "/homes/codex"}, {"agy", "team", "/profiles/work"}}) {
+				id := fmt.tprintf("%s:%s", tc[0], tc[1])
+				pick, reveal := fmt.tprintf("pick:%s", tc[0]), fmt.tprintf("reveal:%s", id)
+				testing.expect_value(t, has(texts_in(tr, fmt.tprintf("account:%s", id), "path"), tc[2]), platform == "macos")
+				if platform == "web" {
+					for key in ([]string{pick, reveal}) do testing.expectf(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, "%s is Mac-only", key)
+				} else {
+					waveb_fire(t, &h, p, pick, "press", "", `"kind":"native"`, fmt.tprintf(`"action":"%s_account_add"`, tc[0]))
+					waveb_fire(t, &h, p, reveal, "press", "", `"action":"reveal_in_finder"`, fmt.tprintf(`"path":%q`, tc[2]))
+				}
+			}
 			if platform == "web" {
 				for key in ([]string{"default:codex:work", "default:agy:team", "add:agy/add", "new:agy/create"}) {
 					i := waveb_find(tr, key)

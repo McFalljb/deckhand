@@ -93,10 +93,12 @@ end
 
 function kit.key_value(p)
 	named(p)
-	return (p.stacked and ui.column or ui.row){key = p.key, w = "grow", gap = p.stacked and 4 or 8, align = "start",
-		ui.text{key = "label", p.label, w = not p.stacked and (p.label_w or 96) or "grow", tone = "secondary", wrap = true},
-		ui.text{key = "value", p.value == nil and "Unknown" or tostring(p.value), w = "grow", wrap = true},
-		p.trailing or false}
+	local label = ui.text{key = "label", p.label, w = not p.stacked and (p.label_w or 96) or "grow", tone = "secondary", wrap = true}
+	local value = ui.text{key = "value", p.value == nil and "Unknown" or tostring(p.value), w = "grow", wrap = true}
+	if p.stacked and p.trailing then
+		return kit.list_row{key = p.key, content = ui.column{key = "copy", w = "grow", gap = 4, label, value}, trailing = p.trailing}
+	end
+	return (p.stacked and ui.column or ui.row){key = p.key, w = "grow", gap = p.stacked and 4 or 8, align = "start", label, value, p.trailing or false}
 end
 
 function kit.field(p)
@@ -165,12 +167,8 @@ function kit.dialog(p)
 	named(p)
 	p.title, p.bg, p.radius = p.label, "bg_overlay", "radius.xl"
 	p.modal, p.pad, p.gap = p.modal ~= false, p.pad or 16, p.gap or 12
-	if p.header then
-		p.title = nil
-		table.insert(p, 1, p.header)
-	end
 	if p.footer then
-		p.footer.w, p.footer.justify = "grow", "end"
+		if p.footer.t == "row" then p.footer.w, p.footer.justify = "grow", "end" end
 		-- Keep one scroll container, not a scroll inside another scroll. The
 		-- header and action rail remain direct children of the capped dialog.
 		if #p ~= 1 or not p[1] or p[1].t ~= "scroll" then
@@ -180,6 +178,10 @@ function kit.dialog(p)
 			p[1] = ui.scroll(body)
 		end
 		p[2] = p.footer
+	end
+	if p.header then
+		p.title = nil
+		table.insert(p, 1, p.header)
 	end
 	return ui.dialog(p)
 end

@@ -8,8 +8,12 @@ assert_state open_sessions.0.tabs.6.held 7
 assert_state open_sessions.0.tabs.0.status running
 # the palette's Restart session holder (a development build): the holder upgrades in place to the
 # same build; the sessions must not notice (keep-sessions.sh: same pids, running, exact, counting)
+# Wait for the live palette and its query result before pressing Return.
 key k cmd
+eventually
+assert_focused deckhand.palette/query
 type restart session holder
+eventually
 assert_palette 0 action:restart_session_holder
 key enter
 eventually 20000

@@ -281,6 +281,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "show_sessions", "Sessions and projects", Set_Left_Tab{tab = .Sessions})
 	row(b, "show_files", "Files", Set_Left_Tab{tab = .Files}, keys = "⇧⌘E")
 	row(b, "show_tools", "Project tools", Set_Left_Tab{tab = .Tools})
+	row(b, "show_tool_library", "Tool library", Set_Focus{"settings_tools"})
 	row(b, "show_project_settings", "Project settings", Set_Left_Tab{tab = .Project_Settings})
 	row(b, "open_folder", "Open in IDE…", nil, keys = "⌘O", reason = "Host file picker")
 	row(b, "files_toggle_ignored", "Hide ignored files", Set_Files_Hide_Ignored{hide = !s.files.hide_ignored})

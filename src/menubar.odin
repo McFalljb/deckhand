@@ -119,6 +119,7 @@ MENUBAR := [?]Bar_Item {
 		{action = "show_files", title = "Files", check = proc() -> bool {return left_tab_shown(.Files)}},
 		{action = "show_jobs", title = "Jobs", check = proc() -> bool {return left_tab_shown(.Jobs)}},
 		{action = "show_tools", check = proc() -> bool {return left_tab_shown(.Tools)}},
+		{action = "show_tool_library"},
 		{action = "show_project_settings", check = proc() -> bool {return left_tab_shown(.Project_Settings)}},
 		{action = "show_fleet", title = "Fleet", check = proc() -> bool {return state.focus_widget == "fleet"}},
 		{action = "changes_open"}, // "Show changes"

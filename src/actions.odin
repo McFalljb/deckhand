@@ -945,6 +945,7 @@ ACTIONS := [?]Action {
 	{id = "show_tools", label = "Project tools", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Tools}, true
 	}},
+	{id = "show_tool_library", label = "Tool library", make = proc() -> (core.Command, bool) {return core.Set_Focus{"settings_tools"}, true}},
 	{id = "show_project_settings", label = "Project settings", make = proc() -> (core.Command, bool) {
 		return core.Set_Left_Tab{tab = .Project_Settings}, true
 	}},

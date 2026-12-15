@@ -38,7 +38,8 @@ local function destination(pr, compact)
 		ui.row{key = "copy", gap = 8,
 			ui.text{key = "name", pr.name, w = "grow", weight = "semibold", wrap = true},
 			ui.text{key = "host", pr.host, weight = "medium", wrap = true}},
-		pr.path ~= "" and ui.text{key = "path", pr.path, tone = "secondary", elide = "middle", clip = not compact, wrap = compact} or false}
+		pr.path ~= "" and ui.column{key = "path_clip", clip = not compact, w = "grow",
+			ui.text{key = "path", pr.path, w = "100%", tone = "secondary", elide = "middle", clip = not compact, wrap = compact}} or false}
 end
 
 local function finish(act, options)
@@ -87,7 +88,7 @@ local function project_list(p, st, compact)
 		local initials = x.name:match("^%a%a?")
 		local menu = not x.remote and ui.intent("menu", {project = x.id}) or nil
 		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", align = "center", gap = 4,
-			k.list_row{key = "project:" .. x.id, label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
+			k.list_row{key = "project:" .. x.id, copy_clip = not compact, label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
 				leading = initials and ui.badge{key = "tile", initials:upper(), fg = "hi", bg = "sel"} or nil,
 				secondary = x.path ~= "" and x.path or x.branch, secondary_elide = "middle",
 				status = x.missing and k.status{key = "missing", state = "error", label = "Missing"} or nil,

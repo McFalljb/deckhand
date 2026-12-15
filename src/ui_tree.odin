@@ -1452,9 +1452,19 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 			anchor := s.anchor
 			if !menu do anchor, _ = uit_box(uit_elem(s, n.parent)) // a legacy menu in a trigger row
 			width := px(max(180, n.layout.w.v) * scale)
+			trigger := anchor
 			if anchor.x > w.win.z / 2 do anchor.x += anchor.z - width
-			// Keep every action reachable when the complete menu fits beside its trigger.
 			p := place_popover(anchor, width, h, w.win.z, w.win.w, max_h = w.win.w)
+			// When neither vertical side fits, use the space beside the row
+			// before putting the last actions behind a scroll boundary.
+			margin, gap := px(SP_2), px(SP_1)
+			if p.scrolling && h <= w.win.w - 2*margin {
+				right, left := trigger.x + trigger.z + gap, trigger.x - gap - width
+				if right + width <= w.win.z - margin || left >= margin {
+					p.x = right + width <= w.win.z - margin ? right : left
+					p.y, p.h, p.scrolling = clamp(trigger.y, margin, w.win.w - margin - h), h, false
+				}
+			}
 			d.layout.sizing = {clay.SizingFixed(p.w), clay.SizingFixed(p.h)}
 			ctx.popup_w = uit_popup_room(p.w, d)
 			d.floating = {attachTo = .Root, offset = {p.x, p.y}, zIndex = i16(ctx.layer)}

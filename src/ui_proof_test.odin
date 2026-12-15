@@ -2509,6 +2509,71 @@ proof_popup :: proc(t: ^testing.T, b: ^UI_Host_Bridge, what: string, loc := #cal
 	}
 }
 
+// Neither project path may push a session's hit centre outside the library.
+@(test)
+project_resume_hit :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	clear(&s.open_sessions)
+	s.current_session = 0
+	s.projects[0].cwd = "/Users/test/workspace/projects/deeply/nested/folders/with/very/long/paths/that/must/fit/the/project/list/and/the/selected/project/checkout"
+	s.sessions = make([dynamic]core.Session, context.temp_allocator)
+	append(&s.sessions, core.Session{id = "c1", title = "C: fast vs steady"})
+	s.focus_widget = "picker:projects"
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	tr := ui_bridge_tree(&b)
+	library := proof_find(tr, "library", proof_find(tr, "deckhand.projects"))
+	if !testing.expect(t, library != 0) do return
+	box, _ := proof_box(&b, tr.nodes[library].id)
+	for key in ([]string{"project:1", "pin:1", "resume:c1", "path"}) {
+		id := proof_id(tr, key, library)
+		r, visible := proof_box(&b, id)
+		testing.expectf(t, visible && r.x >= box.x && r.x + r.z <= box.x + box.z, "%s %v inside library %v", key, r, box)
+	}
+	for label in ([][2]string{{"project:1", "secondary"}, {"detail", "path"}}) {
+		parent := proof_find(tr, label[0], library)
+		bounds, _ := proof_box(&b, tr.nodes[parent].id)
+		text := proof_id(tr, label[1], parent)
+		r, ok := proof_box(&b, text)
+		shown := b.tree_state.elisions[text].shown
+		testing.expectf(t, ok && r.x + r.z <= bounds.x + bounds.z && strings.contains(shown, "…") && strings.has_suffix(shown, "checkout"), "%s: %v in %v: %q", label[1], r, bounds, shown)
+	}
+	id := proof_id(tr, "resume:c1", library)
+	testing.expect(t, proof_click(&b, id) && proof_ran("open_session") == 1, "resume the selected project session at its centre")
+}
+
+// A long context menu can use the space beside its row when neither end fits.
+@(test)
+bridge_menu_fit :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	s := proof_state()
+	clear(&s.pending_confirmations)
+	s.open_sessions[0].pi_session_id = "saved"
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, "") do return
+	row, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "session:4"))
+	testing.expect(t, ui_bridge_pointer(&b, .Down, row.x + 6, row.y + 6, 1))
+	for x in ([]f32{20, 704, 360}) {
+		b.tree_state.anchor = {x, 276, 200, 48}
+		proof_frame(t, &b, "context menu", width = 924, height = 600)
+		tr := ui_bridge_tree(&b)
+		menu := proof_find(tr, "row_menu")
+		if !testing.expect(t, menu != 0) do return
+		id := tr.nodes[menu].id
+		r, ok := proof_box(&b, id)
+		scroll := b.tree_state.items[id].role == .Scroll
+		testing.expectf(t, ok && scroll == (x == 360), "anchor %v: %v, scroll %v", x, r, scroll)
+		if x != 360 {
+			last, found := proof_box(&b, proof_id(tr, "close", menu))
+			testing.expectf(t, found && (r.x >= x+200 || r.x+r.z <= x) && last.y + last.w <= r.y + r.w, "beside the trigger: menu %v, last %v", r, last)
+		}
+	}
+}
+
 @(test)
 bundled_popup_first_frame :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return

@@ -56,7 +56,8 @@ The window uses the Study 06 layout (with any look: [Appearance](#appearance)). 
   unread**, **Restart session**, **New session in project**, **Rename project…** and **Close
   session**. Below the list, a single column holds [Dry Docks](#dry-docks), **Projects**,
   **Chats**, **Open in IDE…**, **All jobs**, **All workspace tools** and **Tool library**, with
-  **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder; **Chats** lists
+  **Settings** (⌘,) below the divider. **Projects** opens a two-pane finder, with long paths
+  shortened in the middle so the session list stays in view. **Chats** lists
   conversations outside projects. Both let you resume earlier work. Both tools shortcuts open
   **Tools** without changing the pane layout.
 - **The work column**, with project modes at its top: **Session · IDE · Jobs · Tools · Settings**.
@@ -657,7 +658,8 @@ closing the session you're working in.
 - **Hidden** also lists the sessions you hid. A session that needs you shows either way.
 - **…** opens the menu of the session on screen.
 
-**Right-click a session row** for its menu: **Pin** (or **Unpin**), **Hide** (or **Show**),
+**Right-click a session row** for its menu. On the Mac, a tall menu opens beside the row
+when it fits there but not above or below. The menu includes **Pin** (or **Unpin**), **Hide** (or **Show**),
 **Mark as unread**, **Rename project…**, **Close session** (it asks first) and **Cancel**. A right
 click alone changes nothing. **Right-click a project's header** to rename it: type the name and
 **Save** (empty: the folder's name). On a phone, open **Sessions** for search and the vertical session list. **Filters** reveals **Waiting** and **Pinned**. Tap a row’s **…** to act on that session.

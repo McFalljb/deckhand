@@ -136,7 +136,8 @@ Examples below use `local k = ui.kit` and intents supplied by the calling compon
   `status` node. Use `leading` for a monogram and `trailing` for a badge or actions. For a row
   with its own controls, supply a growing `content` node instead of `label`; the result is a
   non-wrapping `ui.row`, not a button. Optional `title_elide` and `secondary_elide` take `"end"` or `"middle"` independently,
-  as for `ui.text`. Omit either to keep normal clipping on that line.
+  as for `ui.text`. Omit either to keep normal clipping on that line. Set `copy_clip=true`
+  to constrain the text column and size the secondary line to it, for example with long paths.
   `k.list_row{key="report", label="Report", secondary="Daily", meta="5m", selected=true, on_press=ui.intent("open")}`.
 - `ui.kit.status`: glyph + text. `k.status{key="state", state="working"}`. States: `working`,
   `waiting`, `question`, `approval`, `error`, `blocked`, `ready`, `idle`, `stopped`, `offline`,

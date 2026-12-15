@@ -805,7 +805,7 @@ waveb_work_web :: proc(t: ^testing.T) {
 	work_expect(t, work_event(t, &h, I, "project_search"), `"action":"search_project"`)
 	work_expect(t, work_event(t, &h, I, "filter", "change", `{"value":"b.txt"}`), `"action":"set_files_filter","args":{"text":"b.txt"}`)
 	testing.expect(t, work_node(tr, I, "path:a.txt") == 0 && work_node(tr, I, "path:b.txt") != 0)
-	work_expect(t, work_event(t, &h, I, "filter", "submit"), `"action":"open_file","args":{"path":"@abc/b.txt"`)
+	work_expect(t, work_event(t, &h, I, "filter", "submit"), `"action":"explorer_filter_submit","args":{"text":"b.txt"}`)
 	work_expect(t, work_event(t, &h, I, "filter", "change", `{"value":""}`), `"action":"set_files_filter","args":{"text":""}`)
 	work_event(t, &h, I, "path:a.txt", "context")
 	work_event(t, &h, I, "path:b.txt", "select")

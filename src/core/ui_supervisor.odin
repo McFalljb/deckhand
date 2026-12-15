@@ -246,6 +246,13 @@ ui_supervisor_tick :: proc() {
 			ui_sup.sent_version = ~state.version
 		}
 		ui_supervisor_views()
+		if ui_sup.filter_timer.submit_root != 0 && window_link_web() && ui_supervisor_client_id() in ui_sup.subscribers {
+			root := ui_web_files_root()
+			if path := files_filter_first(&ui_sup.filter_timer, root, web = true); path != "" {
+				handle := fmt.tprintf("%s%s", ui_web_root_id(root), path[len(root):])
+				if ui_web_file_path(root, handle) == path do link_web_effect(command_wire_json(Show_File{path = path}), false)
+			}
+		}
 	}
 	ui_supervisor_theme()
 	ui_supervisor_flush()
@@ -884,6 +891,16 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		case "files_refresh":
 			files_refresh()
 			fs_model_changed(root)
+		case "explorer_filter_submit":
+			args, _ := d["args"].(json.Object)
+			text := string(args["text"].(json.String) or_else "")
+			files_filter_delay(&ui_sup.filter_timer)
+			if state.layout.left_tab != .Files || strings.trim_space(text) == "" do return ""
+			reply: Web_Batch_Result
+			if why := link_web_effect(command_wire_json(Set_Files_Filter{text = text}), false, &reply); why != "" do return why
+			if !reply.result.ok do return reply.result.error
+			viewer.explorer_page = 0
+			files_filter_delay(&ui_sup.filter_timer, text, root)
 		case "explorer_page":
 			args, _ := d["args"].(json.Object)
 			page := args["page"].(json.Integer) or_else -1

@@ -110,9 +110,12 @@ local function strip(p, st, ctx)
 	if p.ide then
 		p.reveal = p.live and not p.web
 		for _, d in ipairs(p.docs) do
-			local t = p.items[d.tab] or {id = d.tab, kind = d.kind}
-			if t.set ~= "session" and (pane == 0 or t.pane == pane) then
-				t.title = (d.name or "") ~= "" and d.name or d.title or t.title or ""
+			local item = p.items[d.tab] or {id = d.tab, kind = d.kind}
+			if item.set ~= "session" and (pane == 0 or item.pane == pane) then
+				-- The decoded view is shared with the palette and other components.
+				local t = {}
+				for k, v in pairs(item) do t[k] = v end
+				if (t.title or "") == "" then t.title = d.title or d.name or "" end
 				t.dirty, t.preview = d.dirty or t.dirty, d.preview or t.preview
 				p.tabs[#p.tabs + 1] = t
 			end

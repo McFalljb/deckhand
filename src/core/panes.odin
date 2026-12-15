@@ -307,7 +307,11 @@ session_panes_free :: proc(s: ^Open_Session) {
 // Only the legacy active_tab mirror is device-relative. Never exchange trees.
 mirror_sync :: proc(s: ^Open_Session) {
 	if s == nil do return
-	if s.machine == 0 && s.agent == .Files && s.id == state.current_session && state.layout.left_tab == .Sessions do state.layout.left_tab = .Files
+	// Atlas is a global page hosted by Sessions, not the folder's canvas.
+	if s.machine == 0 && s.agent == .Files && s.id == state.current_session && state.layout.left_tab == .Sessions &&
+	   ui_focus_widget(state.focus_widget) != "atlas" && !s.home {
+		state.layout.left_tab = .Files
+	}
 	if len(s.panes) + len(s.ide.panes) == 0 do return
 	s.active_tab = tree_active(visible_tree(s))
 }

@@ -529,7 +529,7 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	host_set_view(&h, "files", `{"filter":"todo","root":"/p","visible":[{"path":"/p/TODO.md","name":"TODO.md"},{"path":"/p/todo.txt","name":"todo.txt"}]}`)
 	host_update(&h)
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "submit", "", "deckhand.ide", "filter")
-	testing.expect(t, w9_effect(eff, `"action":"open_file"`, `"path":"/p/TODO.md"`), "Enter opens the first project match")
+	testing.expect(t, w9_effect(eff, `"action":"explorer_filter_submit"`, `"text":"todo"`), "Enter submits the project query for the first match")
 	testing.expect(t, w9_path(tree, "deckhand.ide", "show_files") == 0 && w9_path(tree, "deckhand.ide", "worktrees") == 0, "no dead Show in Files / Worktrees")
 	testing.expect_value(t, len(h.diags), 0)
 }

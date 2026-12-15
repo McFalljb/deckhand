@@ -1055,12 +1055,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 				sos := os
 				pn := session_pane(&sos, t.pane)
 				kv_u64(&to, "pane", pn != nil ? pn.id : 0)
-				shown := os.active_tab == t.id
-				if pn != nil {
-					z := tree_for_pane(&sos, pn.id).zoomed_pane
-					shown = pn.active == t.id && (z == 0 || z == pn.id)
-				}
-				kv_bool(&to, "on_screen", os.id == s.current_session && shown)
+				kv_bool(&to, "on_screen", os.id == s.current_session && session_tab_shown(&sos, t.id))
 			}
 			if t.status == .Exited do if how := exit_text(t.exit); how != "" do kv_str(&to, "exit", how)
 			if x := term_of(t.id); x != nil {

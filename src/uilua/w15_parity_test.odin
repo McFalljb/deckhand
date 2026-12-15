@@ -1442,7 +1442,11 @@ ide_shared_document_and_phone :: proc(t: ^testing.T) {
 		}
 		w15_set(&h, "status", `{"current_session":5,"active_tab":11,"left_tab":"files"}`)
 		testing.expect(t, !w15_has(&h, D, "deckhand.inspector", "file:11"), "no duplicate list")
-		testing.expect(t, w15_effect(w15_fire(t, &h, D, "submit", "", "explorer", "filter"), `"action":"open_file"`, `"path":"@abc/work.lua"`), "Enter trusts the core fuzzy match")
+		phone := &h.profiles[C].tree
+		testing.expect(t, strings.contains(w15_texts(phone, w15_path(phone, "file:11")), "Preview"), "phone marks the replaceable row")
+		testing.expect(t, w15_effect(w15_fire(t, &h, C, "press", "", "files", "close:12"), `"action":"close_tab"`, `"tab_id":12`), "close an inactive file on phone")
+		testing.expect(t, w15_has(&h, D, "explorer", "path:work.lua"), "trust the core fuzzy match")
+		testing.expect(t, w15_effect(w15_fire(t, &h, D, "submit", `{"value":"wkl"}`, "explorer", "filter"), `"action":"explorer_filter_submit"`, `"text":"wkl"`), "Enter uses the full fuzzy query")
 		w15_set(&h, "panes", `{"sessions":[{"session":5,"active":10,"ide":{"active":11,"focused":3,"panes":[{"id":3,"active":11,"right":4},{"id":4,"active":12,"left":3}],"layout":{"split":5,"dir":"right","a":{"pane":3},"b":{"pane":4}}}}]}`)
 		tr := &h.profiles[D].tree
 		if !testing.expectf(t, len(h.diags) == 0 && !h.profiles[D].recovery, "same document in two tabs: %v", h.diags[:]) do continue
@@ -1485,4 +1489,37 @@ phone_machine_navigation :: proc(t: ^testing.T) {
 		testing.expectf(t, !w15_has(&h, C, "machine_tree"), "%s leaves Machines", key)
 	}
 	testing.expect(t, w15_has(&h, C, "deckhand.session_actions", "deckhand.picker", "start"), "the remote picker remains")
+}
+
+@(test)
+ide_diff_palette_and_pending_filter :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:], "web") do return
+	D :: PROFILE_DESKTOP
+	w15_set(&h, "tabs", `{"items":[{"session":5,"id":11,"kind":"editor","title":"main.odin ↔ HEAD","pane":3,"set":"ide"}]}`)
+	w15_set(&h, "docs", `{"items":[{"session":5,"tab":11,"kind":"editor","name":"main.odin","doc":8}]}`)
+	w15_set(&h, "status", `{"current_session":5,"active_tab":11,"left_tab":"files"}`)
+	tr := &h.profiles[D].tree
+	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "tabs", "tab:11")), "HEAD"), "comparison tab keeps its full title")
+	w15_set(&h, "status", `{"current_session":5,"active_tab":11,"left_tab":"files","focus_widget":"palette"}`)
+	w15_fire(t, &h, D, "change", `{"value":"HEAD"}`, "deckhand.palette", "query")
+	testing.expect(t, w15_has(&h, D, "deckhand.palette", "tab:11"), "the cached view still contains HEAD")
+	w15_set(&h, "status", `{"current_session":5,"active_tab":11,"left_tab":"files"}`)
+	w15_set(&h, "files", `{"root":"@abc","visible":[{"path":"@abc/domain.txt","name":"domain.txt"},{"path":"@abc/other","name":"other"}]}`)
+	filter := tr.nodes[w15_path(tr, "explorer", "filter")]
+	testing.expect(t, uiir.str_get(tr, filter.icon) == "search" && filter.events[.Toggle] != 0, "web live search and Escape")
+	w15_fire(t, &h, D, "change", `{"value":"main"}`, "explorer", "filter")
+	for pending in ([]bool{false, true}) {
+		if pending do w15_set(&h, "files", `{"root":"@abc","filter":"main","filter_pending":true,"visible":[{"path":"@abc/domain.txt","name":"domain.txt"},{"path":"@abc/other","name":"other"}]}`)
+		testing.expect(t, w15_has(&h, D, "explorer", "path:domain.txt") && !w15_has(&h, D, "explorer", "path:other"), "local filtering while waiting")
+		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "explorer")), "Searching…"))
+		e := w15_fire(t, &h, D, "submit", `{"value":"main"}`, "explorer", "filter")
+		testing.expect(t, w15_effect(e, `"action":"explorer_filter_submit"`, `"text":"main"`) && !w15_effect(e, `"action":"open_file"`), "never submit the stale shallow row")
+	}
+	w15_fire(t, &h, D, "change", `{"value":"new"}`, "explorer", "filter")
+	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "project_empty")), "Searching…"))
+	testing.expect(t, w15_effect(w15_fire(t, &h, D, "submit", `{"value":"new"}`, "explorer", "filter"), `"action":"explorer_filter_submit"`, `"text":"new"`))
 }

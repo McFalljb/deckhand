@@ -438,8 +438,12 @@ viewport_ide_panes :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_path(before, "open_sessions.0.ide.active_tab"), fmt.tprintf("%d", ids[1]))
 	viewport_test_device("")
 	after := session_state_json(terminal)
-	// Everything through the sessions and focus, before the viewer's layout.
-	for path in ([]string{"open_sessions.0.active_tab", "open_sessions.0.focused_pane", "open_sessions.0.ide.active_tab", "open_sessions.0.ide.layout.split", "open_sessions.0.tabs.0.on_screen", "open_sessions.0.tabs.2.on_screen", "focus.tab_id"}) {
+	// Both layouts are stable, but on_screen describes the viewer's canvas.
+	testing.expect_value(t, json_path(before, "open_sessions.0.tabs.0.on_screen"), "false")
+	testing.expect_value(t, json_path(after, "open_sessions.0.tabs.0.on_screen"), "true")
+	testing.expect_value(t, json_path(before, "open_sessions.0.tabs.2.on_screen"), "true")
+	testing.expect_value(t, json_path(after, "open_sessions.0.tabs.2.on_screen"), "false")
+	for path in ([]string{"open_sessions.0.active_tab", "open_sessions.0.focused_pane", "open_sessions.0.ide.active_tab", "open_sessions.0.ide.layout.split", "focus.tab_id"}) {
 		testing.expect_value(t, json_path(after, path), json_path(before, path))
 	}
 	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
@@ -474,4 +478,36 @@ viewport_files_session_selection :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_path(workspace_json(), "files_sessions.0.active_tab"), "1")
 	status, _ := ui_view_json(&state, "status", {})
 	testing.expect_value(t, json_path(status, "left_tab"), "files")
+}
+
+@(test)
+viewport_files_atlas :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	s := tr_session(10, "files", "101:editor")
+	s.agent = .Files
+	state.current_session = s.id
+	ui := Caller{kind = .UI}
+	assert(run_command(Set_Left_Tab{tab = .Files}, ui).ok)
+	assert(run_command(Set_Focus{"atlas"}, ui).ok)
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
+	view, _ := ui_view_json(&state, "sessions", {})
+	testing.expect_value(t, json_path(view, "global_view"), "true")
+	assert(run_command(Set_Focus{""}, ui).ok)
+	testing.expect_value(t, state.layout.left_tab, Left_Tab.Files)
+	testing.expect_value(t, s.active_tab, 101)
+}
+
+@(test)
+viewport_browser_on_screen :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	s := tr_session(10, "browser", "101:pi.idle", "102:editor")
+	state.current_session = s.id
+	pane_add_tab(s, Tab{id = 103, kind = Browser_Tab{}, status = .Running})
+	ui := Caller{kind = .UI}
+	assert(run_command(Focus_Tab{tab_id = 103}, ui).ok)
+	for mode in ([]Left_Tab{.Sessions, .Files, .Sessions}) {
+		assert(run_command(Set_Left_Tab{tab = mode}, ui).ok)
+		testing.expect_value(t, tab_on_screen(103), mode == .Sessions)
+		testing.expect_value(t, json_path(state_json(), "open_sessions.0.tabs.2.on_screen"), tab_on_screen(103) ? "true" : "false")
+	}
 }

@@ -47,8 +47,8 @@ local function extend(st, a)
 	end
 end
 
--- Project Files: show matches immediately while the core searches the entire
--- checkout. Keep its order so Enter opens the highest-ranked visible hit.
+-- Local matches are only a preview. Live Enter submits the field text even
+-- before the first Change round trip; the host waits for the full ranking.
 local function project_files(p, st)
 	if p.web and p.root == "" then return ui.text{key = "project_empty", "Select a local project to browse files.", tone = "muted", wrap = true} end
 	local q = (st.filter or p.filter):match("^%s*(.-)%s*$")
@@ -82,7 +82,7 @@ local function project_files(p, st)
 		local selected = st.op ~= "" and st.from == e.path or multi and multi.chosen[e.path] or false
 		local args = {path = e.path, rel = rel, dir = e.dir, expanded = e.expanded, preview = p.live and not e.dir or nil, clear_focus = p.legacy_focus}
 		local press = ui.intent("select_file", args)
-		if q ~= "" and not first then first = press end
+		if not p.live and q ~= "" and not first then first = press end
 		return ui.tree_item{key = (e.dir and "dir:" or "path:") .. rel, label = e.name, icon = e.dir and "folder" or "file",
 			desc = q ~= "" and rel or nil, weight = e.dir and "medium" or nil, selected = selected,
 			tone = (e.ignored or cut and cut.path == e.path or clip and clip.cut and clip.chosen[e.path]) and "muted" or (e.dir and "secondary" or nil),
@@ -120,9 +120,11 @@ local function project_files(p, st)
 		while #stack > 1 do close_folder() end
 	end
 	local root_drop = p.root ~= "" and target(p.root, true) or nil
+	local searching = q ~= "" and p.live and not ranked
 	return ui.scroll{key = "project_scroll", grow = 1,
+		searching and #rows > 0 and ui.text{key = "searching", "Searching…", tone = "muted"} or false,
 		#rows > 0 and ui.tree{key = "project", file_keys = true, label = "Project files", table.unpack(rows)} or
-			ui.text{key = "project_empty", q ~= "" and (p.live and not ranked and "Searching…" or "No file matches") or "No project files", tone = "muted", on_drop = root_drop},
+			ui.text{key = "project_empty", searching and "Searching…" or q ~= "" and "No file matches" or "No project files", tone = "muted", on_drop = root_drop},
 		root_drop and ui.column{key = "project_root", grow = 1, min_h = 24, on_drop = root_drop} or false}, first
 end
 
@@ -307,8 +309,8 @@ local function explorer(p, st)
 	return ui.column{key = "explorer", gap = 7, w = 228, h = "grow", pad = {10, 9}, bg = "rail",
 		ui.text{key = "title", "Files", weight = "semibold"},
 		ui.row{key = "search", pad = {0, 6}, bg = "bg_field", border = "line", radius = "radius.md", align = "center",
-			ui.icon{key = "icon", name = "search", fg = "muted"},
-			ui.field{key = "filter", bg = "bg_field", border = "bg_field", w = "grow", value = st.filter or p.filter, placeholder = "Find a file · ↵ open", on_change = ui.intent("filter"), on_submit = first},
+			ui.field{key = "filter", icon = "search", bg = "bg_field", border = "bg_field", w = "grow", value = st.filter or p.filter, placeholder = "Find a file · ↵ open",
+				on_change = ui.intent("filter"), on_toggle = ui.intent("filter"), on_submit = p.live and ui.intent("submit_filter") or first},
 		},
 		p.root ~= "" and ui.button{key = "project_search", label = "Find in project  ⇧⌘F", icon = "search", fg = "hi",
 			on_press = {kind = "native", action = "search_project", args = {}}} or false,
@@ -515,8 +517,10 @@ return ui.component{
 		local rows, cur = {}, nil
 		for _, d in ipairs(p.docs) do
 			if d.tab == p.active then cur = d end
-			rows[#rows + 1] = ui.button{key = "file:" .. d.tab, h = 27, pad = {0, 8}, icon = "file", w = "grow", clip = true, selected = p.active == d.tab, label = (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title),
-				on_press = deck.act("focus_tab", {tab_id = d.tab})}
+			rows[#rows + 1] = ui.row{key = "row:" .. d.tab, align = "center",
+				ui.button{key = "file:" .. d.tab, h = 30, pad = {0, 8}, icon = "file", grow = 1, clip = true, selected = p.active == d.tab,
+					label = (d.preview and "Preview · " or "") .. (d.dirty and "● " or "") .. (d.title or d.name), on_press = deck.act("focus_tab", {tab_id = d.tab})},
+				not d.pinned and ui.button{key = "close:" .. d.tab, h = 30, label = "Close", on_press = deck.act("close_tab", {tab_id = d.tab})} or false}
 		end
 		return ui.column{key = "ide", grow = 1, gap = 4,
 			checkout(p, st),
@@ -536,6 +540,13 @@ return ui.component{
 		filter = function(st, a)
 			st.filter = a.value or ""
 			deck.actions.dispatch(deck.act("set_files_filter", {text = st.filter}))
+		end,
+		submit_filter = function(st, a)
+			local text = a.value or st.filter or ""
+			if text:find("%S") then
+				st.filter = text
+				deck.actions.dispatch{kind = "native", action = "explorer_filter_submit", args = {text = text}}
+			end
 		end,
 		changes = function(st, a)
 			deck.actions.dispatch(deck.act("changes_open", a))

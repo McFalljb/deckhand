@@ -1233,3 +1233,39 @@ explorer_filter_burst :: proc(t: ^testing.T) {
 	fmt.printf("100k first ranked slice: %.4f ms plus 100 ms debounce; %d ranked paths\n", time.duration_milliseconds(time.tick_since(first)), len(v.filter.hits))
 	testing.expect(t, len(v.filter.hits) > 0 && !v.filter.done && v.filter.next < len(paths))
 }
+
+@(test)
+explorer_filter_enter :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := fsetup()
+	fwrite(root, "domain.txt", "shallow")
+	fwrite(root, "src/main", "best")
+	assert(core.run_command(core.Set_Left_Tab{tab = .Files}, {kind = .UI}).ok)
+	paths := []string{"domain.txt", "src/main"}
+	core.fs_model.files[root] = core.File_List{list = paths, revision = 1}
+	defer delete_key(&core.fs_model.files, root)
+	defer core.quick_open_clear(&core.files_ui.filter)
+	b := UI_Host_Bridge{}
+	b.cfg.platform = "macos"
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {return core.run_command(cmd, {kind = .UI})}
+	b.pending = make([dynamic]UI_Bridge_Event)
+	defer delete(b.pending)
+	defer delete(b.result_json)
+	defer core.files_filter_delay(&b.filter_timer)
+	old := ui_bridge_live
+	ui_bridge_live = &b
+	defer ui_bridge_live = old
+	ok, why := ui_bridge_dispatch(&b, {route = .Command, trust = .Bundled, kind = .Core, action_id = "set_files_filter", args = `{"text":"main"}`})
+	testing.expect(t, ok, why)
+	testing.expect_value(t, state.files.filter, "")
+	args := make(json.Object, context.temp_allocator)
+	args["text"] = json.String("main")
+	testing.expect_value(t, ui_bridge_native(&b, "explorer_filter_submit", args), "")
+	if !testing.expect_value(t, state.files.filter, "main") do return
+	for _ in 0 ..< 3 {
+		core.files_filter_step(&core.files_ui, root, state.files.filter)
+		ui_bridge_filter_tick(&b)
+	}
+	testing.expect_value(t, core.active_tab().title, "main")
+	testing.expect_value(t, len(core.cur().tabs), 2)
+}

@@ -1159,6 +1159,55 @@ test("a primary click dismisses only the front popup, never a drag or a protecte
   }
 });
 
+test("context-clicking a tab replaces the + menu and Close tab works on the first click", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const events: string[] = [];
+    let add = false, tab = false;
+    let previous: UiTree | undefined;
+    const draw = () => {
+      const m = groupTree();
+      m.nodes = [
+        { id: "0x1", k: "column", key: "root", c: ["0x2", "0x3", ...(tab ? ["0x4"] : []), ...(add ? ["0x6"] : [])] },
+        { id: "0x2", k: "button", p: "0x1", key: "new", t: "+", e: { press: 1 } },
+        { id: "0x3", k: "tab", p: "0x1", key: "tab:8", t: "shell", e: { context: 1 } },
+      ];
+      if (tab) m.nodes.push(
+        { id: "0x4", k: "menu", key: "tab_menu", p: "0x1", c: ["0x5"], e: { toggle: 1 } },
+        { id: "0x5", k: "menu_item", key: "close", p: "0x4", t: "Close tab", e: { press: 1 } },
+      );
+      if (add) m.nodes.push({ id: "0x6", k: "menu", key: "new_menu", p: "0x1", e: { toggle: 1 } });
+      const tree = ok(b.decode(m) as any) as UiTree;
+      // A patch keeps the unchanged tab and its existing event listener.
+      if (previous) tree.nodes = new Map(tree.nodes).set("0x3", previous.nodes.get("0x3")!);
+      previous = tree;
+      const dispatch = (id: string, event: string) => {
+        events.push(`${id}:${event}`);
+        if (id === "0x2") add = true;
+        if (id === "0x6") add = false;
+        if (id === "0x3") tab = true;
+        return true;
+      };
+      b.render(b.h(b.UiTreeView, { tree, dispatch, surface: () => null }), root as any);
+    };
+    const send = (el: FakeElement, type: string, button: number) => {
+      const e = new FakeEvent(type, { button, bubbles: true });
+      e.target = el;
+      el.ownerDocument.dispatchEvent(e);
+      if (!e.propagationStopped) el.dispatchEvent(e);
+    };
+    draw(); await flush();
+    send(root.one("uit-k-button")!, "click", 0);
+    draw(); await flush();
+    assert.equal(root.one("uit-k-menu")!.getAttribute("data-uit-key"), "new_menu");
+    send(root.one("uit-k-tab")!, "contextmenu", 2);
+    draw(); await flush();
+    assert.deepEqual(root.all("uit-k-menu").map((el) => el.getAttribute("data-uit-key")), ["tab_menu"]);
+    send(root.one("uit-k-menu_item")!, "click", 0);
+    assert.deepEqual(events, ["0x2:press", "0x6:toggle", "0x3:context", "0x5:press"]);
+  });
+});
+
 test("a nested dialog owns its fields, Tab order and keys independently of a surrounding focus group", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

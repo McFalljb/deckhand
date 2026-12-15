@@ -357,7 +357,8 @@ tree is refused unless that node's action is unchanged.
     `attention.confirmations` omits Mac-only prompts; a hub's list still includes them.
   - `files.filter_pending` means the Explorer still has the prior visible rows. Filter these
     locally until the ranked `files.visible` arrives for the current `files.filter`; fuzzy
-    matches need not contain the literal query.
+    matches need not contain the literal query. The bundled `explorer_filter_submit{text}` intent
+    flushes the typing delay and opens the first eligible result only after the scan finishes.
   - The Explorer projects `files.terminal_here` when rendering the current checkout. Only offer
     **Open terminal here** when true: a local, terminal-capable session owns that checkout.
     The core rechecks on dispatch. `files.visible[].preview_tab`, when present, identifies the

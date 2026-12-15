@@ -1483,7 +1483,7 @@ files_terminal_here :: proc(root: string) -> bool {
 uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := false) {
 	rows := files_rows(root, web)
 	q := web ? &viewer.files.filter : &files_ui.filter
-	if q.query != "" && q.query == state.files.filter && !q.done && len(q.hits) == 0 do uv_b(b, `,"filter_pending":`, true)
+	if q.query != "" && q.root == root && q.query == state.files.filter && !q.done do uv_b(b, `,"filter_pending":`, true)
 	handle := ""
 	if web {
 		handle = ui_web_root_id(root)

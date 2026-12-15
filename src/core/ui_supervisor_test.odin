@@ -1549,3 +1549,62 @@ web_mac_confirmations :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, run_command(Cancel_Confirmation{token = p.token}, {kind = .UI, hub = true}).ok, "a hub can cancel cleanup by token")
 }
+
+// The browser delays typing, but submitting before the pause waits for the
+// whole checkout. A worse, shallow hit must never win the race.
+@(test)
+viewport_explorer_submit :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	saved := ui_sup
+	defer ui_sup = saved
+	bin := uist_fake("exec cat >/dev/null")
+	defer os.remove(bin)
+	defer uist_free()
+	if !uist_start(t, bin) do return
+	defer ui_supervisor_stop()
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	defer files_test_cleanup()
+	root := tk_dir(t, "explorer-submit")
+	tk_shell_session(root)
+	assert(tk_write(fmt.tprintf("%s/domain.txt", root)) && tk_write(fmt.tprintf("%s/src/main", root)))
+	viewport_test_device("explorer")
+	ui_sup.owner = viewport_live
+	ui_sup.subscribers[strings.clone(ui_supervisor_client_id())] = true
+	assert(run_command(Set_Left_Tab{tab = .Files}, {kind = .UI, web = true, web_device = viewport_live}).ok)
+	viewer.explorer_hash = ui_view_hash(root)
+	paths := make([]string, 5000, context.temp_allocator)
+	paths[0], paths[len(paths)-1] = "domain.txt", "src/main"
+	for &path in paths[1:len(paths)-1] do path = "src/unrelated/other.odin"
+	fs_model.files[root] = File_List{list = paths, revision = 1}
+	defer delete_key(&fs_model.files, root)
+	effect :: proc(text: string, enter := false) -> string {
+		kind := enter ? `"kind":"native","action":"explorer_filter_submit"` : `"action":"set_files_filter"`
+		v, _ := jg.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{%s,"args":{{"text":"%s"}}}}}}`, kind, text), .JSON, true, context.temp_allocator)
+		return ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false)
+	}
+	for query in ([]string{"m", "ma"}) do testing.expect_value(t, effect(query), "")
+	testing.expect_value(t, state.files.filter, "")
+	ui_sup.filter_timer.at._nsec -= i64(100 * time.Millisecond)
+	ui_supervisor_tick()
+	testing.expect_value(t, state.files.filter, "ma")
+	testing.expect_value(t, effect("main"), "")
+	testing.expect_value(t, effect("main", true), "")
+	testing.expect_value(t, state.files.filter, "main")
+	ui_supervisor_tick()
+	q := &viewer.files.filter
+	if !testing.expect(t, !q.done && len(q.hits) > 0, "first slice has a shallow hit") do return
+	view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+	testing.expect_value(t, json_path(view, "filter_pending"), "true")
+	testing.expect_value(t, len(cur().tabs), 1)
+	for _ in 0 ..< len(paths) {
+		ui_supervisor_tick()
+		if q.done do break
+	}
+	ui_supervisor_tick()
+	if !testing.expect(t, q.done && len(cur().tabs) == 2, "exactly one open after ranking") do return
+	testing.expect_value(t, active_tab().title, "main")
+	view, _ = ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{explorer = true})
+	testing.expect(t, json_path(view, "filter_pending") != "true")
+}

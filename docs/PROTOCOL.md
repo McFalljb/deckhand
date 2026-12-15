@@ -1175,8 +1175,9 @@ which canvas the attached device is using. Each tree has `focused_pane` (its tab
 pane's strip in order, `rect` its content's last laid-out rect in points `{"x","y","w","h"}`
 (the current session only) — and `layout`, the tree: `{"pane": id}` or `{"split": id, "dir":
 "right"|"down", "ratio", "a", "b"}` (`right`: `a` left of `b`; `down`: `a` above `b`). Each tab
-has `pane` (its pane's id) and `on_screen` (shown in its own tree of the current session, excluding panes hidden by zoom: any pane's,
-browser and app tabs too; only the focused pane's tab gets keys). Every session has one pane until it is split. The layout
+has `pane` (its pane's id) and `on_screen` (visible in the current session on the active canvas,
+excluding panes hidden by zoom, as in `browser_tabs`). A hidden tree retains its selections in
+`panes[].active_tab` but none of its tabs is on screen. Only the focused pane's tab gets keys. The layout
 is saved with the workspace and restored ([PERSISTENCE.md](PERSISTENCE.md), `panes`), but pane
 and split ids are runtime ids, new at each start of the core. Who changes panes: anyone but a pi or Claude
 tab and an app (`"not allowed for this caller"`), so the user, scripts and Atlas; Home is

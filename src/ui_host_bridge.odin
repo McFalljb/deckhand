@@ -1170,6 +1170,11 @@ ui_bridge_chat_poll :: proc(b: ^UI_Host_Bridge) {
 ui_bridge_filter_tick :: proc(b: ^UI_Host_Bridge) {
 	if b == nil do return
 	if cmd, due := core.files_filter_take(&b.filter_timer); due do ui_bridge_bundled(b, cmd, delay = false)
+	if b.filter_timer.submit_root != 0 {
+		if path := core.files_filter_first(&b.filter_timer, core.uv_files_root(state)); path != "" {
+			ui_bridge_bundled(b, core.Open_File{path = path, preview = true})
+		}
+	}
 }
 
 ui_bridge_chat_tick :: proc(b: ^UI_Host_Bridge) {
@@ -1430,6 +1435,16 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 // The window's native actions (see the top of the file). "" or why not.
 ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node: uiir.Node_Id = 0) -> string {
 	switch id {
+	case "explorer_filter_submit":
+		if b != ui_bridge_live || b.cfg.platform != "macos" || state.layout.left_tab != .Files do return "Explorer is not active"
+		o, _ := args.(json.Object)
+		text := string(o["text"].(json.String) or_else "")
+		root := core.uv_files_root(state)
+		core.files_filter_delay(&b.filter_timer)
+		if root == "" || strings.trim_space(text) == "" do return ""
+		r := ui_bridge_bundled(b, core.Set_Files_Filter{text = text}, delay = false)
+		if r.ok do core.files_filter_delay(&b.filter_timer, text, root)
+		return r.error
 	case "drop_open":
 		if b != ui_bridge_live || b.cfg.platform != "macos" do return "only in the local window"
 		o, _ := args.(json.Object)

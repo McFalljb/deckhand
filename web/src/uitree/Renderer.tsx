@@ -245,7 +245,8 @@ function usePopupInput(env: { current: RenderEnv }) {
     const desk = root.closest(".uit-host") ?? root;
     let pressed: Element | null | undefined;
     const pointer = (e: MouseEvent) => {
-      if (e.button !== 0) return;
+      const context = e.type === "contextmenu";
+      if (!context && e.button !== 0) return;
       const target = e.target as Element;
       if (e.type === "pointerdown") pressed = null;
       const pop = frontPopup(root);
@@ -255,6 +256,15 @@ function usePopupInput(env: { current: RenderEnv }) {
       const outside = pop && !pop.contains(target) && desk.contains(target) && !target.closest(".uit-native,[data-protected]") && (can || modal);
       // Only this modal's own scrim can dismiss it, never a lower provider's controls.
       const dismiss = outside && can && (!modal || target.closest(".uit-dialog-layer") === pop.parentNode);
+      if (context) {
+        // Replace a menu before the new context intent runs, including on a
+        // keyboard context click. Never dismiss a dialog or swallow the intent.
+        if (dismiss && node.kind === "menu" && root.contains(target) && target.closest('[data-uit-context="1"]')) {
+          pressed = undefined;
+          env.current.dispatch(node.id, "toggle", { open: false });
+        }
+        return;
+      }
       if (e.type === "pointerdown" && outside) {
         pressed = pop;
         const active = root.ownerDocument.activeElement as HTMLElement | null;
@@ -278,11 +288,13 @@ function usePopupInput(env: { current: RenderEnv }) {
     document.addEventListener("pointerdown", pointer, true);
     document.addEventListener("pointerup", pointer, true);
     document.addEventListener("click", pointer, true);
+    document.addEventListener("contextmenu", pointer, true);
     document.addEventListener("keydown", escape, true);
     return () => {
       document.removeEventListener("pointerdown", pointer, true);
       document.removeEventListener("pointerup", pointer, true);
       document.removeEventListener("click", pointer, true);
+      document.removeEventListener("contextmenu", pointer, true);
       document.removeEventListener("keydown", escape, true);
     };
   }, []);
@@ -761,7 +773,8 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
       dispatch("select")();
     };
   }
-  if (n.events[6]) {
+  if (n.events[6] && !disabled) {
+    attrs["data-uit-context"] = "1";
     attrs.onContextMenu = (e: MouseEvent) => {
       rememberTrigger(e);
       if (env.dispatch(n.id, "context", { x: e.clientX, y: e.clientY })) {

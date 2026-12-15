@@ -48,18 +48,40 @@ Set_Files_Filter :: struct {
 Files_Filter_Timer :: struct {
 	text: string,
 	at: time.Tick,
+	submit_root, session: u64, // Enter is scoped to this checkout and session
 }
 
-files_filter_delay :: proc(timer: ^Files_Filter_Timer, text := "") {
+files_filter_delay :: proc(timer: ^Files_Filter_Timer, text := "", submit_root := "") {
+	// A browser blur may repeat the last Change after Enter.
+	if text != "" && timer.submit_root != 0 && timer.text == text && submit_root == "" do return
 	delete(timer.text, runtime.heap_allocator())
-	timer^ = {strings.clone(text, runtime.heap_allocator()), time.tick_now()}
+	timer^ = {text = strings.clone(text, runtime.heap_allocator()), at = time.tick_now()}
+	if submit_root != "" do timer.submit_root, timer.session = ui_view_hash(submit_root), state.current_session
 }
 
 files_filter_take :: proc(timer: ^Files_Filter_Timer) -> (Set_Files_Filter, bool) {
-	if timer.text == "" || time.tick_since(timer.at) < 100 * time.Millisecond do return {}, false
+	if timer.submit_root != 0 || timer.text == "" || time.tick_since(timer.at) < 100 * time.Millisecond do return {}, false
 	text := strings.clone(timer.text, context.temp_allocator)
 	files_filter_delay(timer)
 	return {text}, state.layout.left_tab == .Files
+}
+
+// Consume Enter once, only against a completed, current ranking. An edit,
+// a checkout switch, leaving IDE or detaching the host cancels the request.
+files_filter_first :: proc(timer: ^Files_Filter_Timer, root: string, web := false) -> string {
+	if timer.submit_root == 0 do return ""
+	if state.layout.left_tab != .Files || state.current_session != timer.session || ui_view_hash(root) != timer.submit_root {
+		files_filter_delay(timer)
+		return ""
+	}
+	q := web ? &viewer.files.filter : &files_ui.filter
+	if !q.done || q.root != root || q.query != timer.text || q.query != state.files.filter || q.revision != fs_model.files[root].revision do return ""
+	files_filter_delay(timer)
+	for row in files_rows(root, web) {
+		if row.kind != .File || row.more != 0 || row.error != "" || web && !row.web_safe do continue
+		return row.path
+	}
+	return ""
 }
 
 // Gitignored rows leave the tree (hide) or show again, dimmed (the default). Saved.
@@ -788,19 +810,15 @@ files_type_match :: proc(rows: []Files_Row, from: int, prefix: string) -> int {
 	return -1
 }
 
-// Live Explorer and Quick Open share the cached, revision-guarded scan. Publish
-// the first ranked slice, then the final order; do not rebuild the UI every tick.
+// Keep the last projected rows for local filtering until the ranking is final.
 files_filter_step :: proc(v: ^Files_View, root, query: string) -> bool {
 	context.allocator = runtime.heap_allocator()
 	q := &v.filter
 	if query == "" && q.query == "" do return false
-	revision, previous, done := q.revision, q.query == query && root == q.root && len(q.hits) != 0, q.done
+	restarted := q.query != query || q.root != root || q.revision != fs_model.files[root].revision
 	if !quick_open_step(q, root, query, explorer = true) do return false
-	if !previous || q.revision != revision || q.done && !done {
-		v.built = false
-		return true
-	}
-	return false
+	if q.done || q.query == "" do v.built = false
+	return restarted || q.done || q.query == ""
 }
 
 // The rows of the tree at root, rebuilt if anything they show changed.
@@ -810,7 +828,7 @@ files_rows :: proc(root: string, web := false) -> []Files_Row {
 	files: []string
 	q := &v.filter
 	ranked := q.query != "" && q.query == state.files.filter && q.root == root
-	if ranked && !q.done && len(q.hits) == 0 && v.root == root do return v.rows[:]
+	if ranked && !q.done do return v.root == root ? v.rows[:] : nil
 	if state.files.filter != "" && !ranked {
 		if web do files, _ = fs_project_files_cached(root)
 		else do files = fs_project_files(root)

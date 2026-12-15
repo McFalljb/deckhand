@@ -2320,7 +2320,8 @@ project when no session is open. Use **Session** to go back.
 - **The checkout** appears in the header when known. **Changes** opens the session's
   [Changes tab](#the-changes-tab).
 - **Explorer**: type a name or path in **Find a file** to filter the project tree as you type.
-  Press Enter to open the first match. **Find in project** (⇧⌘F) searches file contents instead.
+  Press Enter to open the best match across the whole checkout. While **Searching…** shows,
+  visible rows are provisional; Enter waits for the final ranking. **Find in project** (⇧⌘F) searches file contents instead.
   Your open files are in the IDE tab strip above the editor, not repeated in the sidebar.
   Use ⌘P or the palette to reach files in other sessions.
 - **Project files**: click a folder to expand or collapse it, or a file to preview it.
@@ -4323,7 +4324,7 @@ What the browser draws itself:
   full host paths; **Copy relative paths** copies checkout-relative names. Drag rows within
   the tree, to the editor or onto **Session** [as on the Mac](#the-files-tab). Copying across
   checkouts and Finder drops stay at the Mac. **Show ignored files** starts with the Mac's
-  setting; changing it affects only this browser. Type in **Find a file** to search across the checkout; Enter opens the first match.
+  setting; changing it affects only this browser. Type in **Find a file** to search across the checkout; Enter waits for the best match. On a phone, **Preview** marks a replaceable file; **Close** beside a file closes that tab.
   **Find in project** searches file contents. Use **Quick Open** to search by name or path.
   In **New tab**, enter a checkout-relative path. Symlinks and credential files aren't available.
 - **Editor tabs** edit the core's one copy of the file, the same document as at the Mac

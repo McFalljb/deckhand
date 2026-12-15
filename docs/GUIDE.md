@@ -4384,7 +4384,10 @@ What the browser draws itself:
   shows another worktree, switch it to the project checkout first. The shared file and
   applying instructions stay on the Mac. The palette can open existing project pi and Claude
   settings files (create missing ones in Files first) and **Edit UI…** for inspection. Setup templates **Apply · Live**,
-  **Apply · Pinned**, **Unlink**, **Sync** and **Save** require the Mac.
+  **Apply · Pinned**, **Unlink project**, **Sync** and **Save** require the Mac.
+  In Settings → Harnesses → Templates, review each tool before applying. Live links follow edits;
+  pinned links keep the chosen revision. Sync updates all listed Live projects, not local overrides.
+  Unlink keeps the choices as the project's own.
 - In **Atlas → Memory**, **Load more** reads another page of redacted notes.
   With **Agent memory** on, **Edit** on an eligible note and **Create skill** in Settings
   are available in the browser. **Saved as an agent write** means the agent safety rules

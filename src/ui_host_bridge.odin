@@ -1363,6 +1363,13 @@ ui_bridge_effects :: proc(b: ^UI_Host_Bridge, provider: string, trust: uiir.Trus
 // The window's native actions (see the top of the file). "" or why not.
 ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node: uiir.Node_Id = 0) -> string {
 	switch id {
+	case "worktree_copy":
+		if b.cfg.platform == "web" || b != ui_bridge_live do return "only in the local window"
+		if win_os.set_clipboard == nil do return "Clipboard unavailable"
+		o, _ := args.(json.Object)
+		text := core.ui_worktree_copy_text(core.uv_files_root(state), o, web = false)
+		if text == "" do return "Worktree or branch changed"
+		win_os.set_clipboard(text)
 	case "claude_status_dismiss", "claude_status_copy", "claude_status_settings":
 		if b.cfg.platform == "web" || b != ui_bridge_live do return "only in the local window"
 		o, _ := args.(json.Object)

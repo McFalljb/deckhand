@@ -37,7 +37,7 @@ W15_VIEWS := [?][2]string {
 		`{"id":12,"session":5,"kind":"claude","title":"claude","harness":"claude","status":"exited","pane":2},` +
 		`{"id":13,"session":5,"kind":"pi","title":"old pi","harness":"pi","status":"exited","pinned":true,"pane":2},` +
 		`{"id":14,"session":5,"kind":"browser","title":"docs","status":"running","pane":2,"comments":1,"comment_list":[{"id":77,"text":"Make it blue","resolved":false}]}]}`},
-	{"panes", `{"sessions":[{"session":5,"focused":1,"zoomed":0,"active_kind":"pi","panes":[{"id":1,"active":10,"kind":"pi","slot":0},{"id":2,"active":12,"kind":"claude","slot":1}]}]}`},
+	{"panes", `{"sessions":[{"session":5,"focused":1,"zoomed":0,"active_kind":"pi","panes":[{"id":1,"active":10,"kind":"pi","slot":0,"right":2},{"id":2,"active":12,"kind":"claude","slot":1,"left":1}]}]}`},
 	{"settings", `{"items":[],"machines":{"enabled":true,"reachable":true,"items":[{"no":2,"name":"buildbox","status":"online","version":"1.2","update":"button"},{"no":3,"name":"nuc","status":"offline","update":"command_only"}]},` +
 		`"updates":{"current":"1.0","phase":"none","latest":"1.1","offered":true,"dismissed":false,"checks_off":false,"can_install":true,"cannot":"","message":"","effects":"","signed":true}}`},
 	{"files", `{"filter":"","left_tab":"sessions","root":"/p/deckhand","entries":[{"path":"/p/deckhand/src","rel":"src","name":"src","dir":true},{"path":"/p/deckhand/src/a.odin","rel":"src/a.odin","name":"a.odin","dir":false}]}`},
@@ -573,10 +573,24 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:11")
 		eff = w15_fire(t, &h, p, "press", "", "deckhand.work", "tab_menu", "move")
 		testing.expectf(t, w15_effect(eff, `"action":"move_tab","args":{"pane":2,"tab_id":11}`), "%s: Move to next pane: %v", what, eff)
-		// the pi tab: no Close in its menu
+		// A directional move targets the clicked tab's neighbour, not the focused pane's.
+		w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:12")
+		testing.expect(t, !w15_has(&h, p, "tab_menu", "move_right"))
+		eff = w15_fire(t, &h, p, "press", "", "tab_menu", "move_left")
+		testing.expect(t, w15_effect(eff, `"action":"move_tab","args":{"pane":1,"tab_id":12}`))
+		// The main pi tab closes the session through the same command as the sidebar.
 		w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:10")
 		testing.expect(t, w15_has(&h, p, "deckhand.work", "tab_menu") && !w15_has(&h, p, "deckhand.work", "tab_menu", "close"), "a pi tab's menu has no Close")
-		w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:10")
+		eff = w15_fire(t, &h, p, "press", "", "tab_menu", "close_session")
+		if testing.expect(t, w15_effect(eff, `"action":"close_session","args":{"session":5}`)) {
+			close := strings.clone(eff[0].json, context.temp_allocator)
+			w15_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.sidebar", "session:5")
+			side := w15_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "row_menu", "close")
+			testing.expect(t, w15_effect(side, close))
+		}
+		w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:13")
+		testing.expect(t, !w15_has(&h, p, "tab_menu", "close_session"))
+		w15_fire(t, &h, p, "context", "", "deckhand.work", "tab:13")
 		// New tab: Codex, Antigravity, Copilot, an app
 		for c in ([][2]string{{"new:codex", "codex"}, {"new:agy", "agy"}, {"new:copilot", "copilot"}}) {
 			w15_fire(t, &h, p, "press", "", "deckhand.work", "new")
@@ -1042,7 +1056,7 @@ web_row_menus :: proc(t: ^testing.T) {
 	D :: PROFILE_DESKTOP
 	tr := &h.profiles[D].tree
 	w15_set(&h, "workspaces", `{"selected":1,"host":"Studio","items":[{"id":1,"label":"Harbor"}],"machines":[{"no":2,"name":"buildbox","status":"online"}],"allowed":{"machine_connect":true,"machine_add":false,"reveal":false}}`)
-	w15_set(&h, "status", `{"current_session":5,"session_project":1,"host_name":"Studio","allowed":{"worktree_cleanup":true}}`)
+	w15_set(&h, "status", `{"current_session":5,"session_project":1,"host_name":"Studio","allowed":{"worktree_cleanup":true,"files_set_root":true,"worktree_session":true,"new_claude_session":true,"new_shell_tab":true,"changes_open":true,"reveal_in_finder":false}}`)
 	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "machine:2")
 	testing.expect(t, !w15_has(&h, D, "machine_menu", "connect"), "no online sidebar reconnect")
 	for pair in ([][2]string{{"taken", "Take back"}, {"offline", "Connect"}}) {
@@ -1061,12 +1075,51 @@ web_row_menus :: proc(t: ^testing.T) {
 	testing.expect(t, w15_effect(e, `"action":"session_info"`, `"pi_session_id":"pi-5"`))
 	w15_set(&h, "web_result", `{"last_result":{"seq":1,"command":"session_info","ok":true,"data":{"id":"pi-5","text":"Session facts"}}}`)
 	testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "session_info")), "Session facts"))
-	w15_set(&h, "files", `{"worktrees":[{"branch":"review","path":"@abc","current":true,"cleanable":true}]}`)
-	actions := ([]string{`"action":"files_set_root"`, `"action":"worktree_session"`, `"action":"worktree_cleanup"`})
-	for key, i in ([]string{"switch:1", "session:1", "cleanup:1"}) {
+	w15_set(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true},{"id":"agy","installed":false}]}`)
+	w15_set(&h, "files", `{"worktrees":[{"branch":"review","path":"@abc","current":true,"cleanable":true,"ahead":2,"behind":1,"merged":true,"locked":true}],"worktree_branches":[{"name":"other","subject":"Pending fix"}]}`)
+	for pair in ([][2]string{{"switch:1", `"action":"files_set_root","args":{"path":"@abc"}`}, {"terminal", `"action":"new_shell_tab","args":{"cwd":"@abc","session":5}`},
+		{"changes", `"action":"changes_open","args":{"path":"@abc","session":5}`}, {"copy_path", `"action":"worktree_copy","args":{"path":"@abc"}`},
+		{"copy_branch", `"action":"worktree_copy","args":{"branch":"review","path":"@abc"}`}, {"harness:pi", `"action":"worktree_session","args":{"path":"@abc","project_id":1}`},
+		{"harness:codex", `"action":"new_claude_session","args":{"cwd":"@abc","harness":"codex","project_id":1}`}, {"cleanup:1", `"action":"worktree_cleanup","args":{"path":"@abc"}`}}) {
 		w15_fire(t, &h, D, "press", "", "deckhand.work", "checkout")
-		e = w15_fire(t, &h, D, "press", "", "checkout_menu", key)
-		testing.expectf(t, w15_effect(e, actions[i], `"path":"@abc"`), "%s uses a handle", key)
+		if pair[0] != "switch:1" && pair[0] != "cleanup:1" {
+			w15_fire(t, &h, D, "press", "", "checkout_menu", "actions:1")
+			if !testing.expect(t, w15_has(&h, D, "checkout_menu", "reveal")) do return
+			i := w15_path(tr, "checkout_menu", "reveal")
+			testing.expect(t, .Disabled in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), "at your Mac · Studio"))
+			if strings.has_prefix(pair[0], "harness:") {
+				w15_fire(t, &h, D, "press", "", "checkout_menu", "session")
+				testing.expect(t, !w15_has(&h, D, "checkout_menu", "harness:agy"))
+			}
+		}
+		e = w15_fire(t, &h, D, "press", "", "checkout_menu", pair[0])
+		testing.expectf(t, w15_effect(e, pair[1]), "%s uses a handle: %v", pair[0], e)
 	}
 	testing.expect(t, strings.contains(w15_texts(tr, tr.root), "Confirm at your Mac · Studio"))
+}
+
+// A subfolder still has row actions on the Mac, but can't switch Files to a sibling.
+@(test)
+worktree_picker :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_set(&h, "files", `{"worktree_switchable":false,"worktrees":[{"branch":"main","path":"/repo","ahead":2,"behind":1,"merged":true,"locked":true},{"path":"/gone","missing":true,"prunable":true}],"worktree_branches":[{"name":"other","subject":"Pending fix"}]}`)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		tr := &h.profiles[p].tree
+		w15_fire(t, &h, p, "press", "", "deckhand.work", "checkout")
+		for label in ([]string{"↑2", "↓1", "merged", "locked", "missing", "prunable", "top folder", "Branches without a worktree"}) do testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "checkout_menu")), label), label)
+		testing.expect(t, .Disabled in tr.nodes[w15_path(tr, "checkout_menu", "switch:1")].flags)
+		if !testing.expect(t, w15_has(&h, p, "checkout_menu", "filter")) do return
+		w15_fire(t, &h, p, "change", `{"value":"PENDING"}`, "checkout_menu", "filter")
+		testing.expect(t, !w15_has(&h, p, "checkout_menu", "switch:1") && w15_has(&h, p, "checkout_menu", "branch:1"))
+		e := w15_fire(t, &h, p, "press", "", "checkout_menu", "branch:1")
+		testing.expect(t, w15_effect(e, `"action":"worktree_copy","args":{"branch":"other"}`))
+		w15_fire(t, &h, p, "press", "", "deckhand.work", "checkout")
+		w15_fire(t, &h, p, "press", "", "checkout_menu", "actions:1")
+		e = w15_fire(t, &h, p, "press", "", "checkout_menu", "reveal")
+		testing.expect(t, w15_effect(e, `"action":"reveal_in_finder","args":{"path":"/repo"}`))
+	}
 }

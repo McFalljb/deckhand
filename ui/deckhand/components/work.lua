@@ -13,7 +13,8 @@
 -- changes first) and New.
 -- W15: a tab's right-click (a long press) opens its menu, never closes it by itself: Split right,
 -- Split down (split_pane, taking the tab along when its pane has others), Move to next pane
--- (move_tab), Keep open (a preview) and Close tab (close_tab). The focused tab's tools add Restart
+-- or a neighbouring pane (move_tab), Keep open (a preview), Close tab (close_tab) or Close session
+-- (close_session, the main pi tab). The focused tab's tools add Restart
 -- for an exited pi or Claude tab (pi_restart, claude_restart), Reload or Restart to update while
 -- a file it reads changed or a newer pi or claude is on disk (pi_reload, pi_restart_updated,
 -- claude_restart_changed), Continue elsewhere… for this Mac's pi conversation (pi_handoff, to a
@@ -65,6 +66,7 @@ local function tab(t, p, compact, shortcut)
 end
 
 -- A tab's menu's commands (tab_do: the menu closes, then this goes).
+local DIRECTIONS = {left = "left", right = "right", up = "above", down = "below"}
 local TAB_OPS = {
 	zoom = function() return deck.act("zoom_pane", {}) end,
 	restart = function(a) return deck.act("restart_session", {session = a.session, tab_id = a.tab}) end,
@@ -73,6 +75,7 @@ local TAB_OPS = {
 	move = function(a) return deck.act("move_tab", {tab_id = a.tab, pane = a.pane}) end,
 	keep = function(a) return deck.act("keep_tab", {tab_id = a.tab}) end,
 	close = function(a) return deck.act("close_tab", {tab_id = a.tab}) end,
+	close_session = function(a) return deck.act("close_session", {session = a.session}) end,
 }
 
 -- The right-clicked tab's menu (st.menu_tab).
@@ -84,21 +87,35 @@ local function tab_menu(p, st)
 	-- its pane's other tabs (a split takes it along only then) and the pane after its own
 	local others = 0
 	for _, x in ipairs(p.tabs) do if x.pane == t.pane and x.id ~= t.id then others = others + 1 end end
-	local next_pane = 0
-	for i, id in ipairs(p.pane_ids) do
-		if id == t.pane and #p.pane_ids > 1 then next_pane = p.pane_ids[i % #p.pane_ids + 1] end
+	-- The clicked tab need not be in the focused pane. Use the core's layout neighbours.
+	local pane, next_pane = {}, 0
+	for i, x in ipairs(p.leaves) do
+		if x.id == t.pane then
+			pane = x
+			if #p.leaves > 1 then next_pane = p.leaves[i % #p.leaves + 1].id end
+		end
 	end
 	local closeable = not t.pinned and t.kind ~= "pi"
-	return ui.menu{key = "tab_menu", on_toggle = ui.intent("dismiss"), w = 204, label = t.title ~= "" and t.title or kind_label(t),
+	local items = {
 		ui.menu_item{key = "split_right", label = "Split right", on_press = ui.intent("tab_do", {op = "split_right", tab = t.id, move = others > 0})},
 		ui.menu_item{key = "split_down", label = "Split down", on_press = ui.intent("tab_do", {op = "split_down", tab = t.id, move = others > 0})},
 		ui.menu_item{key = "move", label = "Move to next pane", disabled = next_pane == 0,
 			on_press = next_pane ~= 0 and ui.intent("tab_do", {op = "move", tab = t.id, pane = next_pane}) or nil},
-		t.preview and ui.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} or false,
-		closeable and ui.menu_item{key = "close", label = "Close tab", on_press = ui.intent("tab_do", {op = "close", tab = t.id})} or false,
-		(t.kind == "pi" or t.kind == "claude") and ui.menu_item{key = "restart", label = "Restart session", icon = "refresh",
-			on_press = ui.intent("tab_do", {op = "restart", session = p.session, tab = t.id})} or false,
 	}
+	for _, dir in ipairs({"left", "right", "up", "down"}) do
+		if pane[dir] then items[#items + 1] = ui.menu_item{key = "move_" .. dir, label = "Move tab to the pane " .. DIRECTIONS[dir],
+			on_press = ui.intent("tab_do", {op = "move", tab = t.id, pane = pane[dir]})} end
+	end
+	if t.preview then items[#items + 1] = ui.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} end
+	if closeable then items[#items + 1] = ui.menu_item{key = "close", label = "Close tab", on_press = ui.intent("tab_do", {op = "close", tab = t.id})} end
+	if t.kind == "pi" and t.id == p.tabs[1].id then
+		items[#items + 1] = ui.menu_item{key = "close_session", label = "Close session", on_press = ui.intent("tab_do", {op = "close_session", session = p.session})}
+	end
+	if t.kind == "pi" or t.kind == "claude" then
+		items[#items + 1] = ui.menu_item{key = "restart", label = "Restart session", icon = "refresh",
+			on_press = ui.intent("tab_do", {op = "restart", session = p.session, tab = t.id})}
+	end
+	return ui.menu{key = "tab_menu", on_toggle = ui.intent("dismiss"), w = 224, label = t.title ~= "" and t.title or kind_label(t), table.unpack(items)}
 end
 
 
@@ -417,28 +434,97 @@ local function address(p, st, cur)
 	}
 end
 
-local function worktrees(p)
-	local rows = {}
-	for i, w in ipairs(p.trees) do
-		local label = (w.branch or "") ~= "" and w.branch or "Detached HEAD"
-		local count = (w.dirty or -1) >= 0 and (" · " .. w.dirty .. " changed") or ""
-		rows[#rows + 1] = ui.menu_item{key = "switch:" .. i, label = (w.current and "✓ " or "") .. label .. count .. " · " .. w.path,
-			w = "grow", clip = true, disabled = p.allowed.files_set_root == false, on_press = ui.intent("switch", {path = w.path}), ui.tooltip{key = "tip", w.path}}
-		if p.project_id ~= 0 and p.allowed.worktree_session ~= false then
-			rows[#rows + 1] = ui.menu_item{key = "session:" .. i, label = "New session in " .. label, icon = "harness_pi", w = "grow", clip = true,
-				on_press = ui.intent("switch", {path = w.path, project_id = p.project_id})}
+local function tree_badge(w)
+	local marks = {}
+	if w.missing then marks[#marks + 1] = "missing" end
+	if w.prunable then marks[#marks + 1] = "prunable" end
+	if (w.ahead or 0) > 0 then marks[#marks + 1] = "↑" .. w.ahead end
+	if (w.behind or 0) > 0 then marks[#marks + 1] = "↓" .. w.behind end
+	if (w.dirty or 0) > 0 then marks[#marks + 1] = w.dirty .. " changed" end
+	if w.merged then marks[#marks + 1] = "✓ merged" end
+	if w.locked then marks[#marks + 1] = "locked" end
+	if w.age then marks[#marks + 1] = w.age end
+	return #marks > 0 and ui.badge{key = "state", table.concat(marks, "  "),
+		tone = (w.missing or w.prunable) and "error" or (w.dirty or 0) > 0 and "waiting" or w.merged and "done" or "muted"} or false
+end
+
+local function copy_tree(path, branch)
+	return ui.intent("checkout_do", {act = {kind = "native", action = "worktree_copy", args = {path = path, branch = branch}}})
+end
+
+local function checkout_actions(rows, p, st, w)
+	local function item(key, label, act, icon)
+		rows[#rows + 1] = ui.menu_item{key = key, label = label, icon = icon, w = "grow", clip = true, disabled = not act,
+			on_press = act and ui.intent("checkout_do", {act = act}) or nil}
+	end
+	if not w.missing and not w.bare then
+		if p.session ~= 0 then
+			item("terminal", "Open terminal here", p.allowed.new_shell_tab and deck.act("new_shell_tab", {session = p.session, cwd = w.path}), "file_shell")
+			item("changes", "Show changes", p.allowed.changes_open and deck.act("changes_open", {session = p.session, path = w.path}), "file_doc")
 		end
-		-- The core decides eligibility, rechecks on a worker and asks in its protected confirmation bar.
-		if w.cleanable and p.allowed.worktree_cleanup ~= false then
-			local busy = w.cleanup == "checking" or w.cleanup == "removing"
-			local action = w.cleanup == "checking" and "Checking…" or (w.cleanup == "removing" and "Removing…" or "Clean up…")
-			rows[#rows + 1] = ui.menu_item{key = "cleanup:" .. i, label = action .. " · " .. label, tone = busy and "muted" or "error",
-				w = "grow", clip = true, disabled = busy, on_press = not busy and ui.intent("cleanup", {path = w.path, seq = p.seq, web_result = p.confirm_host and "worktree_cleanup" or nil}) or nil,
-				ui.tooltip{key = "tip", w.cleanup_error or ("Check " .. w.path .. " and review removal")}}
+		if p.project_id ~= 0 and #p.harnesses > 0 then
+			rows[#rows + 1] = ui.menu_item{key = "session", label = "New session here", icon = "plus", on_press = ui.intent("checkout_session")}
+			if st.checkout_session then
+				for _, id in ipairs(p.harnesses) do
+					local act = id == "pi" and deck.act("worktree_session", {project_id = p.project_id, path = w.path}) or
+						deck.act("new_claude_session", {project_id = p.project_id, cwd = w.path, harness = id})
+					item("harness:" .. id, HARNESS[id], act, ICON[id])
+				end
+			end
+		end
+		local reveal = p.allowed.reveal_in_finder
+		item("reveal", reveal and "Reveal in Finder" or "Reveal in Finder · at your Mac · " .. p.host,
+			reveal and deck.act("reveal_in_finder", {path = w.path}), "reveal")
+	end
+	rows[#rows + 1] = ui.menu_item{key = "copy_path", label = "Copy path", on_press = copy_tree(w.path)}
+	if (w.branch or "") ~= "" then rows[#rows + 1] = ui.menu_item{key = "copy_branch", label = "Copy branch name", on_press = copy_tree(w.path, w.branch)} end
+end
+
+local function worktrees(p, st, compact)
+	local rows, filter = {}, (st.tree_filter or ""):lower()
+	for i, w in ipairs(p.trees) do
+		local label = (w.branch or "") ~= "" and w.branch or w.bare and "Bare repository" or "Detached HEAD"
+		local kind = w.main and "main checkout" or "worktree"
+		if (label .. " " .. kind .. " " .. w.path):lower():find(filter, 1, true) then
+			local switch = p.switchable and not w.missing and not w.bare and p.allowed.files_set_root
+			local more = ui.intent("checkout_actions", {path = w.path})
+			rows[#rows + 1] = ui.row{key = "tree:" .. i, h = 28, gap = 4, align = "center",
+				ui.menu_item{key = "switch:" .. i, label = (w.current and "✓ " or "") .. label .. " · " .. (p.web and kind or w.path),
+					w = "grow", clip = true, disabled = not switch, on_press = switch and ui.intent("switch", {path = w.path}) or nil,
+					on_context = more, ui.tooltip{key = "tip", kind .. " · " .. w.path}}, tree_badge(w),
+				ui.button{key = "actions:" .. i, icon = "more", label = "Actions", on_press = more}}
+			if st.tree_path == w.path then checkout_actions(rows, p, st, w) end
+			-- The core rechecks eligibility on a worker and asks in its protected confirmation bar.
+			if w.cleanable and p.allowed.worktree_cleanup then
+				local busy = w.cleanup == "checking" or w.cleanup == "removing"
+				local action = w.cleanup == "checking" and "Checking…" or (w.cleanup == "removing" and "Removing…" or "Clean up…")
+				rows[#rows + 1] = ui.menu_item{key = "cleanup:" .. i, label = action .. " · " .. label, tone = busy and "muted" or "error",
+					w = "grow", clip = true, disabled = busy, on_press = not busy and ui.intent("cleanup", {path = w.path, seq = p.seq, web_result = p.confirm_host and "worktree_cleanup" or nil}) or nil,
+					ui.tooltip{key = "tip", w.cleanup_error or ("Check " .. w.path .. " and review removal")}}
+			end
 		end
 	end
-	if #rows == 0 then rows[1] = ui.menu_item{key = "files", label = "Open checkout in Files", on_press = ui.intent("switch", {})} end
-	return ui.menu{key = "checkout_menu", label = "Worktrees", w = 340, on_toggle = ui.intent("dismiss"), table.unpack(rows)}
+	local heading = false
+	for i, b in ipairs(p.branches) do
+		local detail = (b.subject or "") ~= "" and b.subject or "branch (no worktree)"
+		if (b.name .. " " .. detail):lower():find(filter, 1, true) then
+			if not heading then
+				heading = true
+				rows[#rows + 1] = ui.text{key = "branches", "Branches without a worktree" .. p.comparison, h = 28, weight = "medium", clip = true}
+			end
+			rows[#rows + 1] = ui.row{key = "branch_row:" .. i, h = 28, gap = 4, align = "center",
+				ui.text{key = "name", b.name .. " · " .. detail, w = "grow", clip = true, ui.tooltip{key = "tip", b.name .. ": " .. detail}},
+				tree_badge(b), ui.button{key = "branch:" .. i, label = "Copy branch name", on_press = copy_tree(nil, b.name)}}
+		end
+	end
+	if #rows == 0 then
+		rows[1] = filter ~= "" and ui.text{key = "empty", "No matching worktrees or branches", tone = "muted"} or
+			ui.menu_item{key = "files", label = "Open checkout in Files", on_press = ui.intent("switch", {})}
+	end
+	return ui.menu{key = "checkout_menu", label = "Worktrees", w = compact and 338 or 490, on_toggle = ui.intent("dismiss"),
+		ui.field{key = "filter", h = 28, value = st.tree_filter or "", placeholder = "Filter worktrees & branches…", on_change = ui.intent("tree_filter")},
+		not p.switchable and ui.text{key = "reason", "Only projects at the repo’s top folder can switch", h = 28, tone = "muted", clip = true} or false,
+		table.unpack(rows)}
 end
 
 local function view(p, st, compact)
@@ -459,13 +545,14 @@ local function view(p, st, compact)
 	return ui.column{key = "work", bg = "rail",
 		not compact and address(p, st, cur) or ui.row{key = "context", pad = {4, 9}, gap = 6,
 			ui.text{key = "project", p.project, w = "grow", weight = "medium", clip = true},
-			ui.text{key = "location", p.checkout or p.machine, tone = "muted", max_w = 144, clip = true}}, holder,
+			not p.chat and p.checkout and ui.button{key = "checkout", label = p.checkout, icon = "branch", max_w = 144, clip = true, on_press = ui.intent("checkouts")} or
+			ui.text{key = "location", p.machine, tone = "muted", max_w = 144, clip = true}}, holder,
 		st.panes and cur == "sessions" and p.session ~= 0 and ui.menu{key = "pane_menu", w = 196, on_toggle = ui.intent("dismiss"),
 			ui.menu_item{key = "split_right", label = "Split right", desc = "⌘D", on_press = ui.intent("tab_do", {op = "split_right"})},
 			ui.menu_item{key = "split_down", label = "Split down", desc = "⇧⌘D", on_press = ui.intent("tab_do", {op = "split_down"})},
 			ui.menu_item{key = "zoom", label = p.zoomed ~= 0 and "Unzoom" or "Zoom", desc = "⇧⌘↩",
 				disabled = p.panes < 2 and p.zoomed == 0, on_press = ui.intent("tab_do", {op = "zoom"})}} or false,
-		st.checkouts and not p.chat and worktrees(p) or false,
+		st.checkouts and not p.chat and worktrees(p, st, compact) or false,
 		p.confirm_host and st.cleanup_seq and p.seq <= st.cleanup_seq and ui.text{key = "confirm_cleanup", "Confirm at your Mac · " .. p.confirm_host, tone = "muted"} or false,
 		p.cleanup_error and st.cleanup_seq and p.seq > st.cleanup_seq and ui.row{key = "cleanup_failure", gap = 6, pad = {4, 12}, role = "alert",
 			ui.text{key = "error", "Could not clean up: " .. p.cleanup_error, grow = 1, wrap = true, tone = "error"},
@@ -501,13 +588,12 @@ return ui.component{
 				if t.id == st.active_tab then changes, lost = t.kind == "changes", lost or t.holder_lost end
 			end
 		end
-		local leaves, zoomed, pane_ids, focused_pane = {}, 0, {}, 0
+		local leaves, zoomed, focused_pane = {}, 0, 0
 		for _, s in ipairs(pv.sessions or {}) do
 			if s.session == cur then
 				zoomed, focused_pane = s.zoomed or 0, s.focused or 0
 				leaves = {table.unpack(s.panes or {})}
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
-				for _, x in ipairs(leaves) do pane_ids[#pane_ids + 1] = x.id end
 			end
 		end
 		local ws, project = v.workspaces or {}, "Deckhand"
@@ -529,6 +615,16 @@ return ui.component{
 		for _, w in ipairs(fv.worktrees or {}) do
 			if w.current then checkout = (w.branch or "") ~= "" and w.branch or "Detached HEAD" end
 		end
+		local web = (v.client or {}).platform == "web"
+		local allowed, harnesses = {}, {}
+		for _, id in ipairs({"new_shell_tab", "changes_open", "reveal_in_finder", "worktree_session", "new_claude_session", "files_set_root", "worktree_cleanup"}) do
+			local can = (st.allowed or {})[id]
+			allowed[id] = can == true or (not web and can == nil)
+		end
+		for _, h in ipairs((v.settings or {}).harnesses or {}) do
+			local cmd = h.id == "pi" and "worktree_session" or "new_claude_session"
+			if h.installed and HARNESS[h.id] and allowed[cmd] then harnesses[#harnesses + 1] = h.id end
+		end
 		local window = v.window or {}
 		local result = window.last_result or {}
 		return {session = cur, active = st.active_tab or 0, tabs = tabs, panes = #leaves, zoomed = zoomed,
@@ -538,14 +634,16 @@ return ui.component{
 			project = st.workspace or project, workspace = st.workspace, back = st.back_session, machine = host, chat = chat, right = st.right_open ~= false,
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
 			-- Web and edited copies can't read private declaration replies. Offer the command form there.
-			command_only = v.window == nil or (v.client or {}).platform == "web",
+			command_only = v.window == nil or web,
 			app_seq = seq > app_floor and seq or nil, apps = seq > app_floor and apps.apps or nil,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
-			root = (fv.root or ""):match("^@%x+$"), changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
-			allowed = st.allowed or {}, confirm_host = st.host_name, project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
-			checkout = checkout or fv.branch or (#(fv.worktrees or {}) > 0 and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
+			root = (fv.root or ""):match("^@%x+$"), changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = web,
+			branches = fv.worktree_branches or {}, switchable = fv.worktree_switchable ~= false, harnesses = harnesses,
+			comparison = (fv.worktree_default_branch or "") ~= "" and " · vs " .. fv.worktree_default_branch or "",
+			allowed = allowed, host = st.host_name or ws.host or "Deckhand host", confirm_host = st.host_name, project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
+			checkout = checkout or fv.branch or ((#(fv.worktrees or {}) > 0 or fv.worktree_switchable == false) and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
 			counts = {sessions = tv.project_sessions, jobs = tv.project_jobs, tools = tv.project_tools},
-			pane_ids = pane_ids, focused_pane = focused_pane, left_tab = st.left_tab or fv.left_tab or "sessions"}
+			leaves = leaves, focused_pane = focused_pane, left_tab = st.left_tab or fv.left_tab or "sessions"}
 	end,
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
@@ -590,7 +688,13 @@ return ui.component{
 			st.file_kind = ""
 		end,
 		panes = function(st) st.panes, st.checkouts = not st.panes, false end,
-		checkouts = function(st) st.checkouts, st.panes = not st.checkouts, false end,
+		checkouts = function(st)
+			st.checkouts, st.panes, st.tree_filter, st.tree_path = not st.checkouts, false, "", nil
+		end,
+		tree_filter = function(st, a) st.tree_filter, st.tree_path = a.value or "", nil end,
+		checkout_actions = function(st, a) st.tree_path, st.checkout_session = st.tree_path ~= a.path and a.path or nil, false end,
+		checkout_session = function(st) st.checkout_session = not st.checkout_session end,
+		checkout_do = function(st, a) st.checkouts = false; deck.actions.dispatch(a.act) end,
 		dismiss_cleanup = function(st) st.cleanup_seq = nil end,
 		cleanup = function(st, a)
 			st.checkouts, st.cleanup_seq = false, a.seq
@@ -598,11 +702,8 @@ return ui.component{
 		end,
 		switch = function(st, a)
 			st.checkouts = false
-			if a.project_id then deck.actions.dispatch(deck.act("worktree_session", a))
-			else
-				deck.actions.dispatch(deck.act("set_left_tab", {tab = "files", keep_layout = true}))
-				if a.path then deck.actions.dispatch(deck.act("files_set_root", a)) end
-			end
+			deck.actions.dispatch(deck.act("set_left_tab", {tab = "files", keep_layout = true}))
+			if a.path then deck.actions.dispatch(deck.act("files_set_root", a)) end
 		end,
 		handoff = function(st) st.new_open, st.menu_tab, st.handoff_open = false, 0, not st.handoff_open end,
 		continue = function(st, a)

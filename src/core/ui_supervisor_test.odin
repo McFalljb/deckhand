@@ -1289,6 +1289,38 @@ web_parity_authority :: proc(t: ^testing.T) {
 	}
 }
 
+// Neither an arbitrary clipboard payload nor a host path may come from a web worktree row.
+@(test)
+web_worktree_clipboard :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	end, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	root := tk_dir(t, "web-worktrees")
+	tk_shell_session(root)
+	if !rd_git(root, "init", "-q") do return
+	assert(rd_git(root, "commit", "--allow-empty", "-qm", "init") && rd_git(root, "branch", "parked"))
+	viewport_test_device("A")
+	viewer.explorer_hash = ui_view_hash(root)
+	if !testing.expect(t, rd_scan(root)) do return
+	handle := ui_web_root_id(root)
+	for pair in ([][2]string{{fmt.tprintf(`"path":"%s"`, handle), handle}, {`"branch":"parked"`, "parked"},
+	                        {fmt.tprintf(`"path":"%s","branch":"main"`, handle), "main"}, {fmt.tprintf(`"path":"%s"`, root), ""},
+	                        {`"branch":"unknown"`, ""}, {fmt.tprintf(`"path":"%s","branch":"parked"`, handle), ""}}) {
+		v, _ := jg.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"worktree_copy","args":{{%s}}}}}}`, pair[0]), .JSON, true, context.temp_allocator)
+		testing.expect(t, ui_supervisor_dispatch({window_link_serial(), "user", .User, "", 0}, v, false) != "")
+		why := ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false)
+		testing.expectf(t, (why == "") == (pair[1] != ""), "%s: %s", pair[0], why)
+		copied := ""
+		for {
+			f, err := cw.mem_recv(end, context.temp_allocator)
+			if err != .None do break
+			if json_path(string(f.payload), "request.op") == "clipboard_set" do copied = json_path(string(f.payload), "request.text")
+		}
+		testing.expect_value(t, copied, pair[1])
+	}
+}
+
 @(test)
 web_session_clipboard :: proc(t: ^testing.T) {
 	context.allocator = tk_detached(t)

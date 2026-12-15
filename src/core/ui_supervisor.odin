@@ -728,6 +728,7 @@ ui_web_project_file :: proc(root, name: string, create: ^bool = nil) -> string {
 ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 	args := args
 	keys: []string
+	checkout_key := ""
 	switch id {
 	case "markdown_open":
 		// The palette names an existing tab or the built-in guide, never a path.
@@ -737,14 +738,19 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 	case "rename_path", "fs_copy": keys = {"from", "to"}
 	case "changes_open":
 		if "path" not_in args do return true // the active session, not a checkout button
-	case "restore_path", "worktree_session", "files_set_root", "worktree_cleanup": keys = {}
+		checkout_key = "path"
+	case "new_shell_tab", "new_claude_session":
+		if "cwd" not_in args do return true
+		checkout_key = "cwd"
+	case "worktree_session", "files_set_root", "worktree_cleanup": checkout_key = "path"
+	case "restore_path": keys = {}
 	case: return true
 	}
 	root := ui_web_files_root()
 	if root == "" || ui_view_hash(root) != viewer.explorer_hash do return false
-	if id == "worktree_session" || id == "files_set_root" || id == "worktree_cleanup" || id == "changes_open" {
+	if checkout_key != "" {
 		if "base" in args || "confirm" in args do return false
-		handle := string(args["path"].(json.String) or_else "")
+		handle := string(args[checkout_key].(json.String) or_else "")
 		if id == "changes_open" && handle == ui_web_root_id(root) {
 			args["path"] = json.String(root)
 			return true
@@ -753,9 +759,9 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 		repo := wt_repo_for(root, counts = false)
 		if repo == nil || !repo.loaded do return false
 		for &x in repo.checkouts {
-			if handle != ui_web_root_id(x.path) do continue
+			if x.bare || x.missing || handle != ui_web_root_id(x.path) do continue
 			if wt_sibling_err(root, x.path, true) != "" || fs_credential_place(x.path, fresh = true) do return false
-			args["path"] = json.String(x.path)
+			args[checkout_key] = json.String(x.path)
 			return true
 		}
 		return false
@@ -784,6 +790,27 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 	return true
 }
 
+// Only copy values from the selected repository's latest rows, never free-form text
+// from a UI effect. Like Copy_Path, browser copies keep the Mac path opaque.
+ui_worktree_copy_text :: proc(root: string, args: json.Object, web: bool) -> string {
+	if root == "" || web && !wt_switchable_base(root) do return ""
+	repo := wt_repo_for(root, counts = false)
+	if repo == nil || !repo.loaded do return ""
+	branch := string(args["branch"].(json.String) or_else "")
+	if "path" not_in args {
+		for &br in repo.branches do if !br.checkout && br.name == branch do return br.name
+		return ""
+	}
+	path := string(args["path"].(json.String) or_else "")
+	for &x in repo.checkouts {
+		if path != (web ? ui_web_root_id(x.path) : x.path) do continue
+		if web && (x.bare || x.missing || wt_sibling_err(root, x.path, true) != "" || fs_credential_place(x.path, fresh = true)) do return ""
+		if "branch" in args do return x.branch == branch ? x.branch : ""
+		return web ? ui_web_root_id(x.path) : x.path
+	}
+	return ""
+}
+
 @(private)
 ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, approved: bool) -> string {
 	e, _ := effect.(json.Object)
@@ -802,6 +829,11 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 		root := ui_web_files_root()
 		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
 		switch id {
+		case "worktree_copy":
+			args, _ := d["args"].(json.Object)
+			text := ui_worktree_copy_text(root, args, web = true)
+			if text == "" do return "Worktree or branch changed"
+			window_clipboard_set(text)
 		case "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_undo":
 			args, _ := d["args"].(json.Object)
 			return ui_web_batch(id, root, args)

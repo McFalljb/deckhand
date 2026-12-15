@@ -67,6 +67,7 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	rd_git(proj, "add", ".")
 	rd_git(proj, "commit", "-qm", "init")
 	rd_git(proj, "worktree", "add", "-q", "-b", "feature", wt)
+	rd_git(proj, "branch", "parked")
 	tk_write(fmt.tprintf("%s/plain.txt", plain), "p\n")
 	os.make_directory_all(other)
 	rd_git(other, "init", "-q")
@@ -103,14 +104,24 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	viewer.explorer_hash = ui_view_hash(proj)
 	web_files, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{worktrees = wt_repo_for(proj)})
 	testing.expect(t, strings.contains(web_files, ui_web_root_id(wt)) && !strings.contains(web_files, base), "worktree menu with no host paths")
-	for action in ([]string{"worktree_session", "files_set_root", "worktree_cleanup", "changes_open"}) {
+	testing.expect(t, strings.contains(web_files, `"worktree_switchable":true`) && strings.contains(web_files, `"name":"parked"`) && !strings.contains(web_files, `"name":"feature"`))
+	for action in ([]string{"worktree_session", "files_set_root", "worktree_cleanup", "changes_open", "new_shell_tab", "new_claude_session"}) {
+		key := action == "new_shell_tab" || action == "new_claude_session" ? "cwd" : "path"
+		if key == "cwd" do testing.expect(t, ui_web_file_args(action, {}), "unchanged when no checkout is requested")
 		for path in ([]string{wt, ui_web_root_id(other_wt), ui_web_root_id(fake), ui_web_root_id(wt)}) {
 			args := make(json.Object, context.temp_allocator)
-			args["path"] = json.String(path)
+			args[key] = json.String(path)
 			ok := ui_web_file_args(action, args)
-			testing.expectf(t, ok == (path == ui_web_root_id(wt)) && (!ok || args["path"].(json.String) == json.String(wt)), "%s: only a listed handle", action)
+			testing.expectf(t, ok == (path == ui_web_root_id(wt)) && (!ok || args[key].(json.String) == json.String(wt)), "%s: only a listed handle", action)
 		}
 	}
+	args := make(json.Object, context.temp_allocator)
+	args["path"] = json.String(wt)
+	testing.expect_value(t, ui_worktree_copy_text(proj, args, web = false), wt)
+	args["branch"] = json.String("feature")
+	testing.expect_value(t, ui_worktree_copy_text(proj, args, web = false), "feature")
+	args["path"] = json.String(fake)
+	testing.expect_value(t, ui_worktree_copy_text(proj, args, web = false), "")
 	// the read check answers from the last scan: a file changed in a checkout (the counts stale)
 	// starts no scan, however often the page polls
 	if repo := wt_repo_for(proj, counts = false); repo != nil {
@@ -318,6 +329,11 @@ files_set_root_only_from_a_repository_top :: proc(t: ^testing.T) {
 	pkg := fmt.tprintf("%s/pkg/a", mono)
 	append(&state.projects, Project{id = new_id(), group = .Projects, cwd = strings.clone(pkg), label = "a"})
 	testing.expect(t, rd_scan(pkg), "scanned")
+	state.selected_project = state.projects[0].id
+	local, _ := ui_view_json(&state, "files", {}, &Ui_Control_Plane{worktrees = wt_repo_for(pkg)})
+	web, _ := ui_view_json(&state, "files", {web = true})
+	testing.expect(t, strings.contains(local, `"worktree_switchable":false`) && strings.contains(local, mono_wt))
+	testing.expect(t, strings.contains(web, `"worktree_switchable":false`) && !strings.contains(web, ui_web_root_id(mono_wt)))
 	for by in callers {
 		testing.expect(t, !set(pkg, mono, by).ok, "the repository's top from a package")
 		testing.expect(t, !set(pkg, mono_wt, by).ok, "a sibling worktree from a package")

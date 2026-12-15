@@ -660,7 +660,7 @@ ui_view_panes_layout :: proc(t: ^testing.T) {
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		text, _ := ui_view_json(&s, "panes", scope)
 		testing.expectf(t, strings.contains(text, `"layout":{"split":50,"dir":"right","per_mille":500,"per_100k":50000,"a":{"pane":1},"b":{"split":51,"dir":"down","per_mille":300,"per_100k":30000,"a":{"pane":2},"b":{"pane":3}}}`), "the tree (%v): %s", scope, text)
-		testing.expectf(t, strings.contains(text, `"active_kind":"pi","panes":[{"id":1,"active":100,"kind":"pi","slot":0},{"id":2,"active":101,"kind":"shell","slot":1},{"id":3,"active":102,"kind":"editor","slot":2}]`), "each pane's tab kind: %s", text)
+		testing.expectf(t, strings.contains(text, `"active_kind":"pi","panes":[{"id":1,"active":100,"kind":"pi","slot":0,"right":3},{"id":2,"active":101,"kind":"shell","slot":1,"left":1,"down":3},{"id":3,"active":102,"kind":"editor","slot":2,"left":1,"up":2}]`), "each pane's tab kind: %s", text)
 		_, err := json.parse_string(text, allocator = context.temp_allocator)
 		testing.expect(t, err == nil, "JSON")
 	}
@@ -1190,9 +1190,11 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 	cp.outline = uvt_slice([]Ui_Outline_Symbol{{"entry", "fn", 3, 9, 0}})
 	cp.search = uvt_slice([]Ui_Search_Match{{secret, "found", 17}})
 	repo := Wt_Repo{default_branch = "main", checkouts = make([dynamic]Wt_Checkout, context.temp_allocator)}
-	append(&repo.checkouts, Wt_Checkout{path = secret, branch = "feat", dirty = 2, merged = true})
+	append(&repo.checkouts, Wt_Checkout{path = secret, branch = "feat", dirty = 2, merged = true, ahead = 4, behind = 3, locked = true, prunable = true, missing = true})
 	append(&repo.checkouts, Wt_Checkout{path = "/merged", branch = "merged", merged = true})
 	append(&repo.checkouts, Wt_Checkout{path = "/default", branch = "main", merged = true})
+	repo.branches = make([dynamic]Wt_Branch, context.temp_allocator)
+	append(&repo.branches, Wt_Branch{name = "parked", subject = "Last commit", ahead = 2, behind = 1}, Wt_Branch{name = "not-parked", checkout = true})
 	cp.worktrees = &repo
 	s.live.cleanups = uvt_slice([]Wt_Cleanup_Live{{path = "/merged", phase = "checking"}})
 	r := Changes_Repo{root = secret, files = make([dynamic]Change_File, context.temp_allocator)}
@@ -1250,6 +1252,11 @@ ui_view_controls_and_ide :: proc(t: ^testing.T) {
 		for want in ([]string{`"status":{"learning_on":`, `"dismissed_log":[{"id":"d1"`, `"body":`, `"archived":false`, `"notes_warning":`}) do testing.expectf(t, strings.contains(views["atlas"], want), "atlas: %s", want)
 		for want in ([]string{`"held_texts":{"count":1`, `"holder_lost":true`, `"harness_warnings":["Hooks missing"]`}) do testing.expect(t, strings.contains(views["tabs"], want))
 		testing.expect(t, strings.contains(views["files"], `"show_ignored":true`))
+		if scope.web do for id in ([]string{"new_shell_tab", "new_claude_session", "changes_open", "worktree_session"}) {
+			testing.expect_value(t, json_path(views["status"], fmt.tprintf("allowed.%s", id)), fmt.tprint(web_may_run(id, command_spec(id).who)))
+		}
+		for want in ([]string{`"ahead":4`, `"behind":3`, `"merged":true`, `"locked":true`, `"prunable":true`, `"missing":true`, `"worktree_switchable":false`, `"name":"parked"`, `"subject":"Last commit"`}) do testing.expectf(t, strings.contains(views["files"], want) == local, "worktree details: %s", want)
+		testing.expect(t, !strings.contains(views["files"], "not-parked"))
 		testing.expect_value(t, strings.count(views["files"], `"cleanable":true`), local ? 1 : 0)
 		testing.expect_value(t, strings.contains(views["files"], `"cleanup":"checking"`), local)
 		for want in ([]string{`"branch":"feat"`, `"name":"entry"`, `"line":17`, `"selected":105`, `"staged":true,"unstaged":true`, `"additions":7,"deletions":2`}) do testing.expectf(t, strings.contains(views["files"], want) == local, "files: %s", want)

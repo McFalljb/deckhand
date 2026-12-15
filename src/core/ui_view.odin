@@ -652,6 +652,9 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				uv_u(&b, `,"active":`, p.active)
 				uv_s(&b, `,"kind":`, uv_tab_kind_of(&os, p.active)) // what the Desk's root draws it as
 				uv_u(&b, `,"slot":`, u64(max(p.slot, 0)))
+				if len(os.panes) > 1 do for dir in Pane_Dir {
+					if to := pane_neighbour(&os, p.id, dir); to != 0 do fmt.sbprintf(&b, `,"%s":%d`, enum_wire_name(dir), to)
+				}
 				strings.write_byte(&b, '}')
 			}
 			strings.write_byte(&b, ']')
@@ -696,6 +699,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		if scope.web && !scope.hub && s == &state {
 			if root := ui_web_files_root(); root != "" {
 				uv_s(&b, `,"root":`, ui_web_root_id(root))
+				// No sibling names or handles in a subfolder, just the reason switching is disabled.
+				if cp.worktrees == nil && wt_where(root).common != "" && !wt_switchable_base(root) do uv_b(&b, `,"worktree_switchable":`, false)
 				if viewer.undo.root == root && len(viewer.undo.ops) > 0 do uv_u(&b, `,"explorer_undo":`, viewer.undo.ops[len(viewer.undo.ops)-1].serial)
 				if cp.explorer && s.layout.left_tab == .Files do uv_explorer(&b, root, cp.explorer_page, web = true)
 				if ui_focus_widget(s.focus_widget) == "palette" do uv_web_preview(&b, root)
@@ -853,7 +858,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		if scope.web {
 			for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default",
 				"machine_connect", "reveal_in_finder", "add_project", "worktree_cleanup", "worktree_session", "files_set_root",
-				"memory_list", "memory_curate", "memory_write", "skill_write", "instruction_plan", "instructions_set"}) {
+				"memory_list", "memory_curate", "memory_write", "skill_write", "instruction_plan", "instructions_set",
+				"new_shell_tab", "new_claude_session", "changes_open"}) {
 				allowed := web_may_run(id, command_spec(id).who)
 				if id == "memory_write" || id == "skill_write" do allowed = allowed && s.settings.atlas_learns && !s.settings.learning_paused
 				if id == "skill_write" && s.settings.dial_atlas_skills == .Strict do allowed = false
@@ -2875,6 +2881,13 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 		uv_s(b, `{"branch":`, x.branch)
 		uv_s(b, `,"path":`, paths ? x.path : ui_web_root_id(x.path))
 		uv_b(b, `,"current":`, x.path == root)
+		uv_b(b, `,"main":`, x.main)
+		uv_b(b, `,"bare":`, x.bare)
+		uv_b(b, `,"locked":`, x.locked)
+		uv_b(b, `,"missing":`, x.missing)
+		uv_b(b, `,"prunable":`, x.prunable)
+		uv_b(b, `,"merged":`, x.merged)
+		fmt.sbprintf(b, `,"ahead":%d,"behind":%d`, x.ahead, x.behind)
 		uv_b(b, `,"cleanable":`, wt_cleanable(repo, x))
 		for c in s.live.cleanups do if c.path == x.path {
 			if c.phase != "" do uv_s(b, `,"cleanup":`, c.phase)
@@ -2883,7 +2896,25 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 		}
 		fmt.sbprintf(b, `,"dirty":%d}}`, x.dirty)
 	}
-	strings.write_string(b, `],"changes":{"repos":[`)
+	strings.write_byte(b, ']')
+	if (paths || browser) && repo != nil {
+		uv_b(b, `,"worktree_switchable":`, wt_switchable_base(uv_files_base(s)))
+		uv_s(b, `,"worktree_default_branch":`, repo.default_branch)
+		strings.write_string(b, `,"worktree_branches":[`)
+		first = true
+		for &br in repo.branches {
+			if br.checkout do continue
+			if !first do strings.write_byte(b, ',')
+			first = false
+			uv_s(b, `{"name":`, br.name)
+			uv_s(b, `,"subject":`, uv_red(br.subject, paths))
+			if br.date > 0 do uv_s(b, `,"age":`, ago(time.unix(br.date, 0)))
+			uv_b(b, `,"merged":`, br.merged)
+			fmt.sbprintf(b, `,"ahead":%d,"behind":%d}}`, br.ahead, br.behind)
+		}
+		strings.write_byte(b, ']')
+	}
+	strings.write_string(b, `,"changes":{"repos":[`)
 	n, selected := 0, u64(0)
 	if paths do for &o in s.open_sessions do if o.id == s.current_session && o.machine == 0 {
 		for &t in o.tabs do if repo, ok := t.kind.(Changes_Tab); ok {

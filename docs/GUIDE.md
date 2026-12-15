@@ -1343,9 +1343,12 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   session you closed since is skipped. With nothing to reopen it
   says "No closed tab to reopen".
 - **Right-click a tab** for its menu: **Split right** and **Split down** (the tab moves into the
-  new pane when its pane holds other tabs), **Move to next pane**, **Keep open** (a preview tab),
-  **Close tab** (not on the pi tab: close the session instead), and **Restart session** on pi or
-  Claude-kind tabs. Press Esc or click outside to close it. A right click alone changes nothing.
+  new pane when its pane holds other tabs), **Move to next pane**, or **Move tab to the pane left**,
+  **Move tab to the pane right**, **Move tab to the pane above** and **Move tab to the pane below**
+  when there’s a neighbour in that direction. **Keep open** keeps a preview. Use **Close tab**
+  for a regular tab or **Close session** on the main pi tab to close the whole session, just as
+  from its sidebar row. Pi and Claude-kind tabs also offer **Restart session**. Press Esc or
+  click outside to close the menu. A right click alone changes nothing.
 - **The New tab menu** (**+** in the tab strip, **New tab** on a phone) opens a **Shell**,
   **Claude Code**, **Codex**, **Antigravity**, **Copilot**, **Browser**, **Changes**, **App tab…**,
   **New pi session**, **Editor** or **Markdown** tab.
@@ -2314,9 +2317,28 @@ project when no session is open. Use **Session** to go back.
 
 ### Worktrees
 
-The checkout line names the checkout the IDE shows: the project's main checkout or a session's
-worktree. Open the checkout menu to see other worktrees, start a session in one, or choose
-**Clean up…** on an eligible checkout. A session started in a worktree shows that worktree.
+Click the branch name (or **Checkouts**) in the work bar to open **Worktrees**. A tick marks
+what the IDE shows. Select a checkout to show it in Files without changing the session’s folder.
+Only projects at the repo’s top folder can switch. For a project in a subfolder, the menu explains
+why switching is disabled; the browser doesn’t list the other checkouts.
+
+- **Filter worktrees & branches…** matches a branch, checkout kind or path, or the last commit’s
+  subject. **Branches without a worktree** lists local branches not checked out, with their last
+  commit and age. A missing subject reads **branch (no worktree)**. **Copy branch name** copies
+  one without checking it out. If you see **No matching worktrees or branches**, clear the filter.
+- **↑** and **↓** count commits ahead and behind the upstream branch, or the default branch if
+  there’s no upstream. Branches without a worktree compare with the default branch. Badges also
+  show how many files **changed** and whether a checkout is **merged**, **locked**, **missing**
+  or **prunable**. **Detached HEAD** and **Bare repository** have no branch name to copy.
+- Choose **Actions** beside a checkout. With a session open, **Open terminal here** and **Show changes**
+  open tabs for that checkout. **New session here** lets you pick an installed harness:
+  **pi**, **Claude Code**, **Codex**, **Antigravity** or **Copilot**.
+- **Reveal in Finder** is available only on the Mac. In a browser the disabled row says
+  **at your Mac ·** followed by the host name. **Copy path** copies the folder path on the Mac
+  and an opaque checkout handle in the browser. Both it and **Copy branch name** use the
+  browser’s own clipboard when you’re on the web.
+- **Clean up…** checks an eligible checkout and asks before removing it. **Checking…** and
+  **Removing…** show progress. Confirm cleanup on a Mac, not in the browser.
 
 ## The Changes tab
 

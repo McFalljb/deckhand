@@ -242,17 +242,28 @@ An event on a node of an older tree is refused unless that node's action is unch
     `set_home_dir`, `set_folder`, `add_claude_account`, `add_antigravity_account`,
     `set_claude_account_default`, `set_antigravity_account_default`, `machine_connect`,
     `reveal_in_finder`, `add_project`, `worktree_cleanup`, `worktree_session`, `files_set_root`,
-    `memory_list`, `memory_curate`, `memory_write`, `skill_write`, `instruction_plan` and
-    `instructions_set`. Browser writes to memory and skills require Agent memory and count
-    as agent writes. A Strict Skills dial disables `skill_write`. With `atlas.safety.dial_atlas_memory`
+    `memory_list`, `memory_curate`, `memory_write`, `skill_write`, `instruction_plan`,
+    `instructions_set`, `new_shell_tab`, `new_claude_session` and `changes_open`. Browser writes
+    to memory and skills require Agent memory and count as agent writes. A Strict Skills dial
+    disables `skill_write`. With `atlas.safety.dial_atlas_memory`
     set to `strict`, disable editing `tier="loaded"` notes even if `memory_write` is true.
     These flags control presentation only; the core still authorizes each command. Browser
     `attention.confirmations` omits Mac-only prompts; a hub's list still includes them.
-  - In the bundled browser UI, `files.worktrees[]` has `branch`, opaque `path`, `current`,
-    `cleanable`, `dirty` and optional `cleanup`/`cleanup_error`. Pass the handle as `path`
-    to `files_set_root`, `worktree_session`, `changes_open` or `worktree_cleanup`. The core
-    rechecks the checkout. Opening Changes does not change Files. Cleanup can be confirmed
-    or cancelled from the Mac or another Mac connected as a hub, not from a browser.
+  - `files.worktrees[]` has `branch`, `path`, `current`, `main`, `bare`, `locked`, `missing`,
+    `prunable`, `merged`, `ahead`, `behind`, `cleanable`, `dirty` and optional `cleanup`/`cleanup_error`.
+    Negative counts mean unknown. `files.worktree_branches[]` lists local branches without a
+    checkout: `name`, `subject`, optional `age`, `ahead`, `behind` and `merged` relative to
+    `files.worktree_default_branch`. When `files.worktree_switchable` is false, disable switching.
+    A browser gets no sibling rows for a subfolder project and no missing or bare checkouts.
+    In the bundled browser UI, pass the opaque `path` handle as `path` to `files_set_root`,
+    `worktree_session` (pi), `changes_open` or `worktree_cleanup`, or as `cwd` to `new_shell_tab`
+    or `new_claude_session` (other harnesses). The core rechecks the checkout. The bundled-only
+    `worktree_copy` action checks the row before copying `branch` or `path`; browser copies use
+    the browser clipboard and keep paths opaque. `reveal_in_finder` is refused on web. Opening
+    Changes does not change Files. Confirm cleanup on the Mac or a connected Mac, not in a browser.
+  - For the tab menu, `panes.sessions[].panes[]` includes optional `left`, `right`, `up` and `down`
+    neighbour IDs. Pass the chosen neighbour as `move_tab.pane` with the clicked tab’s `tab_id`.
+    The main pi tab uses `close_session` like the sidebar.
   - On web `tools.instructions.project_files[]` names `AGENTS.md` and `CLAUDE.md` with a
     checked `handle` for `show_file` or a disabled `reason`. With `create=true`, pass that
     handle to `create_file` instead; only a successful exclusive create opens the editor.

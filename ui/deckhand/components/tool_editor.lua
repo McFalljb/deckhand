@@ -247,7 +247,7 @@ end
 
 return ui.component{
 	id = "deckhand.tool_editor",
-	state = {schema = 2, defaults = {}},
+	state = {schema = 2, defaults = {}, retain = {"closed", "seq", "changes", "page_seq", "page", "submitted", "saving", "operation", "preview", "search_seq", "search"}},
 	select = function(v)
 		local local_user = (v.client or {}).platform == "macos"
 		local status, tabs = v.status or {}, v.tabs or {}

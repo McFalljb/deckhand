@@ -306,6 +306,10 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			waveb_fire(t, &h, p, "tool-source", "change", `{"value":"Changed"}`)
 			waveb_fire(t, &h, p, "sharing")
 			waveb_fire(t, &h, p, "share:codex")
+			// A live edit must leave the open page and unsaved prompt in memory,
+			// never in ui-state.json, including across a generation swap.
+			testing.expect(t, host_reload(&h, nil))
+			testing.expect(t, !strings.contains(host_state_json(&h, context.temp_allocator), "Changed"))
 			waveb_fire(t, &h, p, "prompt")
 			waveb_fire(t, &h, p, "tool-save", "press", "", `"action":"subagent_profile_set"`, `"role":"custom"`, `"scope":"global"`, `"text":"---\nharnesses: [pi, codex]\n---\nChanged"`, `"harnesses":["pi"]`, `"expected_path":"/agents/custom.md"`, `"expected_hash":"agent-hash"`)
 			h.view_rev += 1

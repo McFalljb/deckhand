@@ -125,6 +125,7 @@
 ---@field schema? integer
 ---@field defaults? table
 ---@field persist? string[]
+---@field retain? string[]  -- live reload only, not written to ui-state.json
 ---@field migrate? fun(old: table, from: integer): table
 
 ---@class UiComponentSpec

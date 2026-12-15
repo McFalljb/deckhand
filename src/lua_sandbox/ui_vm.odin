@@ -234,11 +234,14 @@ function h.state_make(spec, stored, stored_schema)
 	for k, v in next, stored do s[k] = copy(v, 0) end
 	return s, nil
 end
-function h.state_pick(spec, s)
+function h.state_pick(spec, s, reloading)
 	local st = type(spec.state) == "table" and spec.state or {}
 	local out = {}
 	if type(st.persist) == "table" then
 		for _, k in ipairs(st.persist) do if s[k] ~= nil then out[k] = copy(s[k], 0) end end
+	end
+	if reloading and type(st.retain) == "table" then
+		for _, k in ipairs(st.retain) do if s[k] ~= nil then out[k] = copy(s[k], 0) end end
 	end
 	return out, st.schema or 1
 end
@@ -1534,8 +1537,8 @@ ui_vm_state_init :: proc(vm: ^UI_VM, module, state_key, stored_json: string, sto
 	return
 }
 
-// The instance's persisted fields (component.state.persist) as JSON, and its schema.
-ui_vm_state_export :: proc(vm: ^UI_VM, module, state_key: string, allocator := context.allocator) -> (text: string, schema: i64, ok: bool) {
+// Only a live generation handoff includes state.retain; never put that result in the store.
+ui_vm_state_export :: proc(vm: ^UI_VM, module, state_key: string, allocator := context.allocator, reloading := false) -> (text: string, schema: i64, ok: bool) {
 	if vm.oom do return "", 0, false
 	L := vm.L
 	top := lua_gettop(L)
@@ -1548,8 +1551,9 @@ ui_vm_state_export :: proc(vm: ^UI_VM, module, state_key: string, allocator := c
 	if lua_rawget(L, -2) != LUA_TTABLE do return "", 0, false
 	lua_copy(L, -1, -2)
 	lua_pop(L, 1)
+	lua_pushboolean(L, i32(reloading))
 	ui_budget_start(vm, .Select)
-	if st := lua_pcall(L, 2, 2, 0); ui_failed(vm, st) do return "", 0, false
+	if st := lua_pcall(L, 3, 2, 0); ui_failed(vm, st) do return "", 0, false
 	schema = lua_tointegerx(L, -1, nil)
 	b := strings.builder_make(allocator)
 	seen := make(map[rawptr]bool, 8, context.temp_allocator)

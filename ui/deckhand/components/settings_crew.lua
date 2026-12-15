@@ -50,7 +50,7 @@ end
 
 return ui.component{
 	id = "deckhand.settings_crew",
-	state = {schema = 1, defaults = {drafts = {}}},
+	state = {schema = 1, defaults = {drafts = {}}, retain = {"editing", "drafts"}},
 	select = function(v)
 		local local_user = (v.client or {}).platform == "macos"
 		local reply = local_user and (v.window or {}).last_result or {}

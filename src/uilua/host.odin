@@ -485,6 +485,17 @@ state_ensure :: proc(h: ^Host, g: ^Generation, comp: ^Component, key: string, di
 	if !comp.has_state || key in g.state_ready do return
 	g.state_ready[strings.clone(key, h.allocator)] = true
 	stored, had := h.state_store[key]
+	// A hot reload has both VMs alive during composition. Carry explicitly
+	// retained fields between identical owners, never through the disk store.
+	if old := h.cur; old != nil && old != g && key in old.state_ready {
+		for &prev in old.components {
+			if prev.id != comp.id || prev.provider != comp.provider || prev.trust != comp.trust do continue
+			if text, schema, ok := lua.ui_vm_state_export(old.vms[prev.vm], prev.module, key, context.temp_allocator, reloading = true); ok {
+				stored = {text, schema}
+			}
+			break
+		}
+	}
 	if d := lua.ui_vm_state_init(g.vms[comp.vm], comp.module, key, stored.json, stored.schema, context.temp_allocator); d != "" {
 		host_diag(diags, comp.provider, comp.id, comp.file, 0, DIAG_WARN, d)
 		if had {

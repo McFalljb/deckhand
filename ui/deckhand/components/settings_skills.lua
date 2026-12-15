@@ -42,7 +42,7 @@ end
 
 return ui.component{
 	id = "deckhand.settings_skills",
-	state = {schema = 1, defaults = {name = "", description = "", body = ""}},
+	state = {schema = 1, defaults = {name = "", description = "", body = ""}, retain = {"name", "description", "body", "editing"}},
 	select = function(v)
 		local local_user = (v.client or {}).platform == "macos"
 		local result = local_user and (v.window or {}).last_result or {}

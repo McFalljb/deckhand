@@ -84,7 +84,10 @@ down: see [Broken files](#broken-files-safe-mode-and-diagnostics).
   one node. `st` is the instance's `ui.state`, read-only here. `ctx.profile` is `desktop` or
   `compact`, `ctx.component` its id, `ctx.original()` (a wrapping replacement) the component it
   replaced.
-- `state`: `{schema, defaults, persist, migrate}`; `persist` lists the fields saved across restarts.
+- `state`: `{schema, defaults, persist, retain, migrate}`; `persist` lists the fields saved across restarts.
+  `retain` lists additional fields to carry in memory across a live reload of the same component,
+  provider, trust level and placement. Use it for drafts that must never enter `ui-state.json`.
+  Fields in neither list return to their defaults.
 - `intents`: `{name = function(st, args) ... end}`, the only place a component may change `st`
   or act (`deck.actions.dispatch`, `deck.exec`, `deck.timer.after`, `deck.ui.restore`,
   `deck.ui.choose`).

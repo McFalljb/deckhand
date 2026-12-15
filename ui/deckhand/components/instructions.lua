@@ -210,7 +210,7 @@ end
 local finished
 return ui.component{
 	id = "deckhand.instructions",
-	state = {schema = 1, defaults = {harness = "pi"}},
+	state = {schema = 1, defaults = {harness = "pi"}, retain = {"editing", "harness", "preview", "pending"}},
 	select = function(v)
 		local t = v.tools or {}
 		local ins = t.instructions or {}

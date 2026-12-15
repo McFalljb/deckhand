@@ -1634,6 +1634,24 @@ bridge_row_keys :: proc(t: ^testing.T) {
 		row, valid := target.(core.Focus_Session)
 		testing.expectf(t, enabled && valid && row.session == id, "⌥⌘%d names the visible session %d", i + 1, id)
 	}
+	// No visible list: the Window menu and shortcuts must still have all
+	// their targets, even when the collapsed section keeps a waiting row.
+	s.open_sessions[0].tabs[0].waiting = true
+	for hidden in ([]bool{false, true}) {
+		if hidden do s.layout.left_open = false
+		else {
+			tr = ui_bridge_tree(&b)
+			testing.expect(t, proof_activate(&b, proof_id(tr, "collapse", proof_find(tr, "deckhand.sidebar"))))
+		}
+		proof_focus(t, &b, &s, "")
+		rows := core.sidebar_open()
+		for i in 0 ..< 6 {
+			target, enabled := session_nth(i)
+			row, valid := target.(core.Focus_Session)
+			testing.expectf(t, enabled && valid && row.session == rows[i].id, "rail hidden=%v, shortcut %d", hidden, i+1)
+			testing.expect_value(t, session_nth_title(i), core.open_session_title(rows[i]))
+		}
+	}
 }
 
 // ⌥⇧⌘F focuses the Bridge's session filter (a tree field: it takes the keys), Esc clears it and

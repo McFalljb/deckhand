@@ -31,7 +31,9 @@ const useEnvBox = () => useContext(UiEnv);
 export const InspectorSlot = createContext<(content: ComponentChildren, notices: ComponentChildren) => ComponentChildren>((content) => content);
 
 // sem.role: the ARIA role a component asks for (0: the kind's own).
-export const ROLES = ["", "region", "navigation", "list", "listitem", "status", "alert", "toolbar", "group", "heading", "main", "complementary", "banner", "search", "form", "article", "log"] as const;
+// Indexed by UI_ROLE_NAMES in src/lua_sandbox/ui_vm.odin.
+export const ROLES = ["", "button", "link", "heading", "list", "listitem", "tab", "tablist", "tree", "treeitem", "dialog", "status", "region",
+  "navigation", "main", "complementary", "toolbar", "menu", "menuitem", "textbox", "checkbox", "img", "separator", "alert", "log", "group"] as const;
 const KIND_ROLE: Partial<Record<UiNode["kind"], string>> = {
   menu: "menu", menu_item: "menuitem", tree: "tree", tree_item: "treeitem", tabs: "tablist", tab: "tab", table: "table",
   dialog: "dialog", tooltip: "tooltip", toggle: "switch", separator: "separator", focus_group: "group", virtual_list: "list",
@@ -585,7 +587,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     "uit-n",
     `uit-k-${n.kind}`,
     n.style.tone ? `uit-tone-${n.style.tone}` : "",
-    n.style.weight ? `uit-w-${Math.min(n.style.weight, 3)}` : "",
+    n.style.weight ? `uit-w-${n.style.weight}` : "",
     n.style.motion ? `uit-m-${Math.min(n.style.motion, 3)}` : "",
     hasFlag(n, "clip") && !guard ? "uit-clip" : "",
     hasFlag(n, "wrap") ? "uit-wrap" : "",
@@ -601,6 +603,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     class: cls,
     style,
     role: role || undefined,
+    "aria-level": role === "heading" ? 2 : undefined,
     "data-uit-id": n.id,
     "data-ui-trusted": trusted ? "1" : undefined,
     "data-uit-key": n.key || undefined,

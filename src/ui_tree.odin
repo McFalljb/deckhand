@@ -977,6 +977,8 @@ uit_fg :: proc(w: ^Walker, n: ^uiir.Node, inherit: core.Rgba) -> core.Rgba {
 
 @(private = "file")
 uit_weight :: proc(n: ^uiir.Node) -> u16 {
+	// Lua's bold heading is a content title, distinct from a semibold toolbar label.
+	if n.kind == .Text && n.sem.role == 3 && n.style.weight == 4 do return FONT_UI_HEADING | WEIGHT_BOLD
 	font := u16(WEIGHT_REGULAR)
 	if (n.kind == .Text || n.kind == .Tree_Item && n.first_child != 0) && (n.style.tone == 2 || n.style.tone == 3) ||
 	   n.layout.h.kind == .Fixed && n.layout.h.v <= 25 {

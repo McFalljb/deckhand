@@ -56,10 +56,12 @@ Font_Kind :: enum u8 {
 	UI, // Clay fontId 0, the default
 	UI_Small,
 	Mono, // terminal
+	UI_Heading,
 }
 // Clay fontId = kind | FONT_BOLD (theme.odin's WEIGHT_* are these).
 FONT_UI :: u16(Font_Kind.UI)
 FONT_UI_SMALL :: u16(Font_Kind.UI_Small)
+FONT_UI_HEADING :: u16(Font_Kind.UI_Heading)
 FONT_MONO :: u16(Font_Kind.Mono)
 FONT_BOLD :: u16(4)
 FONT_ITALIC :: u16(8) // UI text in the set's italic face (preview tabs)
@@ -226,7 +228,9 @@ fonts_apply :: proc(cfg: Font_Config, dpi: f32) -> bool {
 	small, sok := open_set(ui_fams, cfg.ui_small_pt, dpi)
 	if !uok do ui = mono
 	if !sok do small = ui
-	font.sets = {.UI = ui, .UI_Small = small, .Mono = mono}
+	heading, hok := open_set(ui_fams, cfg.ui_pt + 5, dpi)
+	if !hok do heading = ui
+	font.sets = {.UI = ui, .UI_Small = small, .Mono = mono, .UI_Heading = heading}
 
 	m := mono.metrics
 	font.cell_w = max(1, math.round(m.advance))

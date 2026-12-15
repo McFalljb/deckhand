@@ -255,9 +255,11 @@
 .uit-tone-7 { color: var(--ui-done, var(--uit-c-green)); }
 .uit-tone-8 { color: var(--ui-error, var(--uit-red)); }
 .uit-tone-9 { color: var(--ui-text_on_accent, var(--text-on-accent)); }
-.uit-w-1 { font-weight: 500; }
-.uit-w-2 { font-weight: 600; }
-.uit-w-3 { font-weight: 700; }
+.uit-w-1 { font-weight: 400; }
+.uit-w-2 { font-weight: 500; }
+.uit-w-3 { font-weight: 600; }
+.uit-w-4 { font-weight: 700; }
+.uit-w-4[role="heading"] { font-size: 18px; line-height: 1.3; }
 .uit-m-1 { transition: background-color 120ms ease, color 120ms ease; }
 .uit-m-2 { transition: opacity 160ms ease, transform 160ms ease; }
 .uit-m-3 { transition: transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1); }

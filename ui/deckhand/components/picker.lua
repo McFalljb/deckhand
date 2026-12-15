@@ -84,9 +84,11 @@ local function project_list(p, st, compact)
 	for i = lo, hi do
 		local x = list[i]
 		local active = chosen == x
+		local initials = x.name:match("^%a%a?")
 		local menu = not x.remote and ui.intent("menu", {project = x.id}) or nil
 		rows[#rows + 1] = ui.row{key = "row:" .. x.id, w = "grow", align = "center", gap = 4,
 			k.list_row{key = "project:" .. x.id, label = x.remote and x.name .. " " .. x.host or p.duplicates[x.name] and x.name .. " · " .. x.host or x.name, selected = active,
+				leading = initials and ui.badge{key = "monogram", initials:upper(), fg = "hi", bg = "sel"} or nil,
 				secondary = x.path ~= "" and x.path or x.branch, secondary_elide = "middle",
 				status = x.missing and k.status{key = "missing", state = "error", label = "Missing"} or nil,
 				on_context = menu, disabled = x.missing, on_press = not x.missing and ui.intent("project", {id = x.id}) or nil},
@@ -215,8 +217,10 @@ local function detail(p, st, pr, compact)
 		if not x.gone then first = first or finish(act, opts) end
 		local menu = not pr.all and not pr.remote and not x.gone and (not open or (x.pi_session_id or "") ~= "") and ui.intent("menu", {project = pr.id, session = x.id, open = open}) or nil
 		local key = (open and "open:" or "resume:") .. x.id
+		local agent = x.harness or x.agent or "pi"
+		local icon = x.project == p.chat_id and "chat" or NAMES[agent] and "harness_" .. agent or "file_shell"
 		rows[#rows + 1] = ui.row{key = "row:" .. key, w = "grow", gap = 4,
-			k.list_row{key = key, label = title, icon = open and "chat" or "clock", secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
+			k.list_row{key = key, label = title, icon = open and icon or "clock", secondary = harness .. (open and " · Open" or x.gone and " · Missing" or " · Resume"),
 				status = open and status and k.status{key = "status", state = status} or nil, on_context = menu, disabled = x.gone, on_press = not x.gone and finish(act, opts) or nil},
 			menu and k.icon_button{key = "more", icon = "more", label = "More actions for " .. title, on_press = menu} or false}
 	end

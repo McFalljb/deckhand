@@ -43,7 +43,7 @@ local function question(a, q, st, p, compact)
 	local submit = ready and (requested or not st.seq or replied) and ui.intent("submit", {args = args, seq = p.seq, id = key, seen = p.request}) or nil
 	local change = not off and ui.intent("draft", {id = id}) or nil
 	local close = ui.intent("open", {seen = p.request})
-	return k.card{key = "q:" .. key, w = "grow",
+	return k.card{key = "q:" .. key, w = "grow", border = "question",
 		ui.text{key = "title", q.title, weight = "medium", wrap = true},
 		k.toolbar{key = "head", label = "Question actions",
 			queued and ui.text{key = "queued", "Queued", tone = "secondary"} or k.button{key = "quick",

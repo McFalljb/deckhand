@@ -333,7 +333,7 @@ return ui.component{
 		if raw then body = ui.field{key = "source", value = raw, code = true, wrap = true, h = 420, bg = "bg_field", on_change = ui.intent("note")} end
 		if d.history then body = ui.scroll{key = "history_body", max_h = 452, pad = 12, run_history(p, d)} end
 		return ui.column{key = "launcher", new,
-			k.dialog{key = "form", pad = 12, gap = 4, dismiss = false, label = title, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
+			k.dialog{key = "form", pad = 12, gap = 4, dismiss = false, label = title, header = k.dialog_header{label = title, close = close}, desc = d.dirty and "Unsaved changes" or nil, modal = true, w = 576, on_toggle = close,
 				(not p.web or d.job) and k.toolbar{key = "head", label = "Job definition",
 					d.job and k.button{key = "history", label = d.history and "Back" or "Run history", on_press = ui.intent("history")} or false,
 					not p.web and not d.history and k.button{key = "edit_note", label = raw and "Back to form" or "Edit as note", on_press = raw and ui.intent("parse") or ui.intent("save", {preview = true, as_note = true})} or false,

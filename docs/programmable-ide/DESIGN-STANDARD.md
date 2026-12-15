@@ -157,7 +157,7 @@ Separate **process** (e.g. “Process: Running”), **activity** and **attention
 | Glyph | Meaning |
 |---|---|
 | Plus / open folder / chat bubble | Create / open folder / chat |
-| Triangle / square / pause bars | Start or resume execution / stop execution / pause recurrence (label “Pause schedule”) |
+| Triangle / square / pause bars | Start or resume execution / stop execution / pause future starts (label “Pause job”) |
 | × / trash | Close or dismiss a view / delete data |
 | Chevron right / down | Collapsed / expanded disclosure |
 | Magnifier / ellipsis / sliders | Search / more actions / settings |
@@ -166,7 +166,7 @@ Separate **process** (e.g. “Process: Running”), **activity** and **attention
 | Check / error mark / disconnected link | Success / error / offline |
 | Atlas mark / anchor | Atlas / Dry Docks |
 
-Use sentence case and verb + object. “Stop run” affects this execution; “Pause schedule” and “Resume schedule” affect future starts. “Close tab…” is not Stop. Use a single ellipsis when further input or confirmation is needed before the named action completes, not for immediate actions or ordinary navigation. Confirmations name target and consequence. No “not implemented” buttons, unsupported Pause, fake log, or disabled copy masquerading as a link. Keep supported Steer and Message separate from Mac-only answers.
+Use sentence case and verb + object. “Stop run” affects this execution; “Pause job” and “Resume job” control future starts. Pausing also holds later steps of a running job without interrupting its current step. “Close tab…” is not Stop. Use a single ellipsis when further input or confirmation is needed before the named action completes, not for immediate actions or ordinary navigation. Confirmations name target and consequence. No “not implemented” buttons, unsupported Pause, fake log, or disabled copy masquerading as a link. Keep supported Steer and Message separate from Mac-only answers.
 
 ## Shared kit and migration
 

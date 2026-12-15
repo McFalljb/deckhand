@@ -63,6 +63,10 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect(t, strings.contains(#load("../core/command_table.odin", string), fmt.tprintf(`{{type = %q`, cmd)), cmd)
 			}
 			if id == "welcome" || id == "setup" {
+				if id == "setup" {
+					host_set_view(&h, "sessions", `{}`)
+					host_update(&h)
+				}
 				tiles := 0
 				for n in tr.nodes do if n.kind == .Icon && uiir.str_get(tr, n.icon) == "deckhand" {
 					tiles += 1
@@ -121,12 +125,14 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "project:1")].flags, "project beats session detail")
 				key, event, want = "query", "submit", `"action":"select_project"`
 			case "picker":
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, "project:1", "monogram")].text), "HA")
 				testing.expect(t, .Selected in tr.nodes[lookup(tr, comp, "project:1")].flags, "selected project")
 				testing.expect(t, lookup(tr, comp, "project:6") == 0, "Chats is not a project, even with no history")
 				fire(t, &h, profile, comp, "filter", "change", `{"value":"chats"}`)
 				testing.expect(t, lookup(tr, comp, "project:1") == 0, "filter narrows projects")
 				key, event, want = "filter", "submit", `"project_id":2`
 			case "setup":
+				testing.expect(t, lookup(tr, "deckhand.welcome", "card") == 0, "Setup replaces Welcome")
 				testing.expect(t, lookup(tr, comp, "pick") == 0, "no safe alternative to the detected folder")
 				// After editing the field, Pick can restore the detected path but must not
 				// suggest the repo, home, or an unrequested ~/Documents.
@@ -141,6 +147,8 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect_value(t, count, 1)
 				key, event, want = "folder", "submit", `"action":"setup_done"`
 			case "fleet":
+				testing.expect(t, tr.nodes[lookup(tr, comp, "machines")].kind != .Scroll && tr.nodes[lookup(tr, comp, "body")].kind == .Scroll, "Fleet scrolls as one list")
+				testing.expect(t, .Wrap not_in tr.nodes[lookup(tr, comp, "machine:3")].flags && lookup(tr, "machine:3", "open") != 0, "offline row keeps the action rail")
 				key, want = "connect", `"action":"machine_connect"`
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, key)].sem.label), "Reconnect")
 			case "notifications":

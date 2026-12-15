@@ -25,8 +25,8 @@ local function body(p, st, ctx)
 			or id == "default_account" and "Accounts" or "Default flags"
 		return (compact and ui.column or ui.row){key = id, gap = 8, pad = {8, 0}, align = compact and "start" or "center",
 			ui.column{key = "summary", w = "grow", gap = 4,
-				ui.row{key = "head", gap = 8, wrap = true, align = "center",
-					ui.text{key = "name", name, weight = "medium", wrap = true}, ui.badge{key = "source", source, tone = "secondary"}},
+				k.list_row{key = "head", content = ui.text{key = "name", name, weight = "medium", wrap = true, w = "grow"},
+					trailing = ui.badge{key = "source", source, tone = "secondary"}},
 				ui.text{key = "value", value, tone = "secondary", wrap = true}},
 			control or action and k.button{key = "edit:" .. id, label = action_label, icon = "chevron_right", intent = "quiet",
 				disabled = mac, on_press = not mac and action or nil} or false}

@@ -28,17 +28,18 @@ local function machine(p, m)
 	local online = m.status == "online"
 	local count = p.count[m.no] or 0
 	local status = m.label or (m.status or "Unknown"):gsub("_", " ")
-	local reconnect = m.no ~= 0 and not online and m.status ~= "connecting"
-	return ui.row{key = "machine:" .. m.no, gap = 8, wrap = true, align = "center", pad = 12, bg = "bg_sidebar", radius = "radius.md",
-		ui.column{key = "info", gap = 4, w = "grow",
+	local can_open = online and count > 0
+	return kit.list_row{key = "machine:" .. m.no, pad = 12, bg = "bg_sidebar", radius = "radius.md",
+		content = ui.column{key = "info", gap = 4, w = "grow",
 			ui.text{key = "name", m.name, weight = "medium", wrap = true},
 			ui.row{key = "meta", gap = 8, wrap = true, align = "center",
 				kit.status{key = "status", label = status, state = online and "success" or m.status == "offline" and "offline" or "unknown"},
 				ui.text{key = "sessions", count .. (count == 1 and " session" or " sessions"), tone = "secondary"}}},
-		reconnect and kit.button{key = "connect", label = "Reconnect", disabled = not p.connect,
-			on_press = deck.act("machine_connect", {no = m.no})} or false,
-		online and count > 0 and kit.button{key = "open", label = "Open", ui.tooltip{key = "tip", "Open the first session on " .. m.name},
-			on_press = leave(deck.act("focus_session", {session = p.first[m.no]}))} or false,
+		trailing = ui.row{key = "controls", gap = 4,
+			m.no ~= 0 and kit.button{key = "connect", label = "Reconnect", intent = "quiet", disabled = not p.connect or m.status == "connecting",
+				on_press = deck.act("machine_connect", {no = m.no})} or false,
+			kit.button{key = "open", label = "Open", disabled = not can_open, ui.tooltip{key = "tip", "Open the first session on " .. m.name},
+				on_press = can_open and leave(deck.act("focus_session", {session = p.first[m.no]})) or nil}},
 	}
 end
 
@@ -68,14 +69,15 @@ local function view(p, st, compact)
 			kit.button{key = "next", label = "Next", disabled = #list == 0, on_press = leave(deck.act("next_needing_you"))},
 			kit.button{key = "deck", tone = "secondary", label = "Deck", on_press = leave(deck.act("show_no_session"))},
 		},
-		ui.scroll{key = "machines", max_h = peeking and 128 or 240, gap = 8, table.unpack(machines)},
+		ui.scroll{key = "body", w = "grow", max_h = 600, gap = 12,
+		ui.column{key = "machines", gap = 8, table.unpack(machines)},
 		ui.row{key = "manage", gap = 8,
 			ui.text{key = "hint", #machines == 1 and "No remote machines added" or "Machines & SSH", w = "grow", tone = "secondary", clip = true},
 			kit.button{key = "settings", label = "Settings…", icon = "sliders", tone = "secondary", on_press = leave(deck.act("set_focus", {widget = "settings:machines"}))},
 		},
 		ui.separator{key = "line"},
-		#rows > 0 and ui.scroll{key = "agents", max_h = peeking and 128 or 216, gap = 4, table.unpack(rows)} or kit.feedback{key = "calm", kind = "empty", label = "Nothing needs you"},
-		(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. peek, mirror = true, h = 220, min_w = 200} or false,
+		#rows > 0 and ui.column{key = "agents", gap = 4, table.unpack(rows)} or kit.feedback{key = "calm", kind = "empty", label = "Nothing needs you"},
+		(peeking and not compact) and ui.surface{key = "peek_view", kind = "terminal", view = "tab:" .. peek, mirror = true, h = 220, min_w = 200} or false},
 	}
 end
 
@@ -99,7 +101,7 @@ return ui.component{
 			defaults.consumed = r.serial or 0
 			return {closed = true}
 		end
-		return {serial = request and r.serial or 0, tab = request and r.tab or 0, agents = ag.items or {}, host = ws.host or "This Mac", hosts = hosts, machines = ws.machines_enabled ~= false and ws.machines or {}, count = count, first = first, connect = ((v.status or {}).allowed or {}).machine_connect ~= false}
+		return {serial = request and r.serial or 0, tab = request and r.tab or 0, agents = ag.items or {}, host = ws.host or "This Mac", hosts = hosts, machines = ws.machines_enabled ~= false and ws.machines or {}, count = count, first = first, connect = (ws.allowed or (v.status or {}).allowed or {}).machine_connect ~= false}
 	end,
 	render = function(p, st) return view(p, st, false) end,
 	compact = function(p, st) return view(p, st, true) end,

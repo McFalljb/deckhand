@@ -252,12 +252,12 @@ local function editor(p, st, ctx)
 	local function save_button(key)
 		return kit.button{key = key, save_key = true, label = compact and "Save" or "Save  ⌘S", intent = "primary", disabled = not ready, on_press = save}
 	end
-	return ui.dialog{key = "settings-editor", dismiss = false, label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
+	return kit.dialog{key = "settings-editor", dismiss = false, label = "Settings editor", modal = true, replace_parent = true, w = compact and "grow" or 1200,
 		grow = 1, max_h = 754, gap = 1, pad = 1, bg = "bg_overlay", on_toggle = leave(false),
-		kit.toolbar{key = "head", label = "Editor navigation", min_h = 48, pad = {0, 16},
-			kit.button{key = "tool-cancel", label = "← Back to " .. section, intent = "quiet", on_press = leave(false)},
-			ui.text{key = "title", name, weight = "semibold", w = "grow", clip = true},
-			ui.badge{key = "scope", scope}, kit.button{key = "done", label = "Done", on_press = leave(true)}},
+		header = kit.dialog_header{key = "head", label = name, pad = {4, 16}, close = leave(false),
+			leading = kit.button{key = "tool-cancel", label = "← Back to " .. section, intent = "quiet", on_press = leave(false)},
+			trailing = ui.row{key = "actions", gap = 8, align = "center",
+				ui.badge{key = "scope", scope}, kit.button{key = "done", label = "Done", on_press = leave(true)}}},
 		ui.separator{key = "top"},
 		ui.row{key = "body", grow = 1, align = "stretch",
 			not compact and ui.scroll{key = "context", w = 258, h = "grow", pad = 12, gap = 12, bg = "bg_sidebar",

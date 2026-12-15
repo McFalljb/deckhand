@@ -787,6 +787,8 @@ w09_inspector_sections :: proc(t: ^testing.T) {
 	for k in ([]string{"confirm:7", "attention", "section:questions", "section:todos", "section:crew", "section:shells", "section:panels", "section:usage", "section:context", "section:notices", "notice:3", "user.w9_panel", "crew", "todo", "questions"}) {
 		testing.expectf(t, w9_under(tree, ins, k) != 0, "the Inspector's %s", k)
 	}
+	attention := tree.nodes[w9_under(tree, ins, "attention")]
+	testing.expect(t, attention.kind == .Button && strings.contains(uiir.str_get(tree, attention.sem.label), "2"), "counted attention action")
 	// Context always reveals the active tab above the scroll, never toggles the pane.
 	for id in ([]int{10, 12, 11}) {
 		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"right_open":true}}`, id))

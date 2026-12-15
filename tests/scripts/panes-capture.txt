@@ -24,19 +24,30 @@ wait 100
 assert_state open_sessions.0.focused_pane $pane0
 assert_pane_selection 0 ARGS: --session-id $pisession
 assert_pane_selection 1 
-# the same with an editor in A
+# IDE panes are separate from Session: put one editor in each half.
 command {"type":"open_file","path":"$homedir/proj/notes.txt"}
-wait 800
-assert_state open_sessions.0.focused_pane $pane0
-mousecell click 2 0 pane=1
-assert_state open_sessions.0.focused_pane $pane1
+command {"type":"open_file","path":"$homedir/proj/other.txt"}
+eventually
+assert_state open_sessions.0.ide.active_tab $strip3
+# ⌘D belongs to the editor’s multi-cursor binding here.
+rclicknode tabs/tab:$strip3
+clicknode tab_menu/split_right
+waitstate 5000 open_sessions.0.ide.panes.# 2
+assert_state open_sessions.0.ide.panes.0.active_tab $strip2
+assert_state open_sessions.0.ide.panes.1.active_tab $strip3
+clicknode tabs/tab:$strip3
+wait 300
+assert_state open_sessions.0.ide.active_tab $strip3
 # from line 5 of A's editor (under the work bar, the tab strip and the editor's own bars) to line 10's
 # height in B
-drag 400 260 900 360 held
+drag 600 336 945 431 held
 eventually
-assert_state open_sessions.0.focused_pane $pane0
-command {"type":"editor_state","tab_id":$tab}
+assert_state open_sessions.0.ide.active_tab $strip2
+command {"type":"editor_state","tab_id":$strip2}
 assert_result data.selection.from.line 5
 assert_result data.selection.to.line 10
-assert_pane_selection 1 
+command {"type":"editor_state","tab_id":$strip3}
+assert_result data.selection null
+assert_state open_sessions.0.focused_pane $pane0
+assert_pane_selection 1
 quit

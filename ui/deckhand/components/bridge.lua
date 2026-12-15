@@ -1,8 +1,8 @@
 -- The first item of the navigator: the Bridge header and primary actions. Its overlays
 -- are dialogs, not part of the scrollable session list. Compact keeps the drawer.
 local k = ui.kit
-local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "picker:chats", dock = "dry_dock", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
-local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"dock", "New Dry Dock"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Notifications"}}
+local WIDGET = {picker = "picker:new", projects = "picker:projects", chats = "picker:chats", palette = "palette", fleet = "fleet", usage = "usage", bell = "notifications"}
+local OVERLAYS = {{"projects", "Projects"}, {"chats", "Chats"}, {"palette", "Search"}, {"fleet", "Fleet"}, {"usage", "Usage"}, {"bell", "Notifications"}}
 
 -- One line, including when an update changes the number of active categories.
 -- The full breakdown is available without moving search or the session rows.
@@ -28,14 +28,11 @@ end
 
 local function actions(p)
 	local row1, row2 = {}, {}
-	row1[1] = not p.mac and ui.use("deckhand.chats", {key = "chat_button"}) or
-		k.button{key = "new_chat", label = "New chat", icon = "chat", on_press = {kind = "native", action = "new_chat"}}
 	for i, o in ipairs(OVERLAYS) do
 		local btn = k.button{key = "open:" .. o[1], label = o[1] == "bell" and ("Notifications · " .. p.unread) or o[2],
 			on_press = ui.intent("open", {id = o[1]})}
-		if i <= 3 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
+		if i <= 2 then row1[#row1 + 1] = btn else row2[#row2 + 1] = btn end
 	end
-	row1[#row1 + 1] = k.button{key = "folder", label = "Open in IDE…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil, on_press = not p.folder_note and deck.act("set_focus", {widget = "picker:open_folder"}) or nil}
 	row2[#row2 + 1] = k.button{key = "deck", label = "Deck", on_press = deck.act("show_no_session")}
 	row2[#row2 + 1] = k.button{key = "atlas", label = "Atlas", selected = p.home_open, on_press = p.atlas_action}
 	row2[#row2 + 1] = k.button{key = "settings", label = "Settings", on_press = deck.act("set_focus", {widget = "settings"})}
@@ -69,8 +66,7 @@ return ui.component{
 	select = function(v)
 		local a, n, status = v.attention or {}, v.notifications or {}, v.desk or v.navigation or v.status or {}
 		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.atlas_focus or status.focus_widget == "atlas")
-		local ws = v.workspaces or {}
-		return {narrow = v.client.width_class == "narrow", folder_note = (not v.client.caps.local_window or ws.open_folder == false) and " · at your Mac · " .. (ws.host or "Deckhand host") or nil, home_open = visible, mac = v.client.caps.local_window,
+		return {narrow = v.client.width_class == "narrow", home_open = visible, mac = v.client.caps.local_window,
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			session_keys = a.session_keys or {}, needing = a.needing_you or 0,
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
@@ -96,14 +92,11 @@ return ui.component{
 			},
 			counts(p),
 			st.more and k.menu{key = "bridge_menu", label = "Bridge actions", w = 224, on_toggle = ui.intent("more"),
-				k.menu_item{key = "open:dock", label = "New Dry Dock", icon = "plus", on_press = ui.intent("open", {id = "dock"})},
 				k.menu_item{key = "open:palette", label = "Search", icon = "search", desc = "⌘K", on_press = ui.intent("open", {id = "palette"})},
 				k.menu_item{key = "open:fleet", label = "Fleet", icon = "deck", on_press = ui.intent("open", {id = "fleet"})},
 				k.menu_item{key = "open:bell", label = "Notifications", icon = "bell", desc = tostring(p.unread), on_press = ui.intent("open", {id = "bell"})},
 				k.menu_item{key = "open:usage", label = "Usage", icon = "clock", on_press = ui.intent("open", {id = "usage"})},
 				k.menu_item{key = "deck", label = "Deck", icon = "deck", on_press = ui.intent("deck")},
-				p.narrow and k.menu_item{key = "folder", label = "Open in IDE…" .. (p.folder_note or ""), disabled = p.folder_note ~= nil,
-					on_press = not p.folder_note and ui.intent("go", {action = {kind = "native", action = "open_folder"}}) or nil} or false,
 				p.narrow and k.menu_item{key = "jobs", label = "All jobs", on_press = ui.intent("go", {action = deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true})})} or false,
 				p.narrow and k.menu_item{key = "tools", label = "All workspace tools", on_press = ui.intent("go", {action = deck.act("set_left_tab", {tab = "inventory", keep_layout = true})})} or false,
 				p.narrow and k.menu_item{key = "library", label = "Tool library", on_press = ui.intent("go", {action = deck.act("set_focus", {widget = "settings_tools"})})} or false} or false,

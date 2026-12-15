@@ -1,7 +1,7 @@
--- No session: a project, an ad-hoc folder or a chat. Never launch on selection.
+-- No session: start in a project, or add the first one.
 local k = ui.kit
 
-local function view(p, st, compact)
+local function view(p, compact)
 	if p.setup then return ui.column{key = "welcome", grow = 1} end
 	local recent = {}
 	for _, x in ipairs(p.recent) do
@@ -19,37 +19,26 @@ local function view(p, st, compact)
 			ui.row{key = "brand", w = "grow", gap = 8, align = "center",
 				ui.icon{key = "icon", name = "deckhand", w = 64, h = 64},
 				k.title{key = "title", label = "Welcome to Deckhand", w = "grow"}},
-			ui.text{key = "subtitle", "Start a session in a project, or chat outside a project.", tone = "secondary", wrap = true},
+			ui.text{key = "subtitle", p.available and "Start a session in a project." or "Add a project folder to start a session.", tone = "secondary", wrap = true},
 			k.toolbar{key = "actions", label = "Start work",
-				k.button{key = "new", label = "New session", icon = "plus", intent = "primary", on_press = deck.act("set_focus", {widget = "picker:choose"})},
-				k.button{key = "open_folder", label = "Open in IDE…", icon = "folder_open", disabled = not p.can_open,
-					on_press = p.can_open and {kind = "native", action = "open_folder"} or nil,
-					ui.tooltip{key = "tip", "Browse a folder or file without adding a project"}},
-				k.button{key = "new_chat", label = "New chat", icon = "chat", on_press = deck.act("set_focus", {widget = "picker:new_chat"})}},
-			not p.can_open and k.feedback{key = "host", kind = "mac", label = "Open in IDE", host = p.host,
-				detail = "Browse a folder or file without adding a project"} or false,
+				k.button{key = p.available and "new" or "folder", label = p.available and "New session" or "Add project…", icon = "plus", intent = "primary",
+					on_press = deck.act("set_focus", {widget = p.available and "picker:new_session" or "picker:add_project"})}},
 			#recent > 0 and ui.column{key = "recent", gap = 4, w = "grow",
-				k.section{key = "heading", label = "Recent work"}, table.unpack(recent)} or false,
-			ui.separator{key = "line", w = "grow"},
-			k.toolbar{key = "other", label = "Project options",
-				k.button{key = "folder", label = "Add project…", intent = "quiet", icon = "plus",
-					on_press = not p.mac and ui.intent("folder") or deck.act("set_focus", {widget = "picker:add_project"})},
-				k.button{key = "docks", label = "Dry Docks", intent = "quiet", icon = "anchor", fg = ui.tokens.dock_accent or "green",
-					on_press = deck.act("set_left_tab", {tab = "docks", keep_layout = true})}},
-			not p.mac and st.folder and k.field{key = "path", label = "Absolute folder path on " .. p.host, help = "Press Enter to add the project.",
-				on_submit = ui.intent("add")} or false}}}
+				k.section{key = "heading", label = "Recent work"}, table.unpack(recent)} or false}}}
 end
 
 return ui.component{
 	id = "deckhand.welcome",
-	state = {schema = 1, defaults = {folder = false}},
 	select = function(v)
 		local ws, ss = v.workspaces or {}, v.sessions or {}
 		local mac = v.client.caps.local_window
-		local projects, recent = {}, {}
+		local projects, recent, available = {}, {}, false
 		for _, x in ipairs(ws.items or {}) do
-			if not x.hidden and not x.missing and (x.machine or 0) == 0 and x.group ~= "chats" then
-				projects[x.id] = (x.name or "") ~= "" and x.name or x.label
+			if not x.hidden and not x.missing and x.group ~= "chats" then
+				available = true
+				if (x.machine or 0) == 0 then
+					projects[x.id] = (x.name or "") ~= "" and x.name or x.label
+				end
 			end
 		end
 		for _, x in ipairs(ss.history or {}) do
@@ -59,19 +48,10 @@ return ui.component{
 				if i <= 3 then table.insert(recent, i, x); recent[4] = nil end
 			end
 		end
-		return {mac = mac, setup = (v.status or {}).focus_widget == "setup" and (mac or (v.window or {}).setup ~= nil),
-			can_open = mac and ws.open_folder ~= false, host = ws.host or "Deckhand host",
+		return {available = available, setup = (v.status or {}).focus_widget == "setup" and (mac or (v.window or {}).setup ~= nil),
+			host = ws.host or "Deckhand host",
 			projects = projects, selected = projects[ws.selected] and ws.selected, recent = recent}
 	end,
-	render = function(p, st) return view(p, st, false) end,
-	compact = function(p, st) return view(p, st, true) end,
-	intents = {
-		folder = function(st) st.folder = not st.folder end,
-		add = function(st, a)
-			if (a.value or "") == "" then return end
-			st.folder = false
-			deck.actions.dispatch(deck.act("add_project", {cwd = a.value}))
-			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
-		end,
-	},
+	render = function(p) return view(p, false) end,
+	compact = function(p) return view(p, true) end,
 }

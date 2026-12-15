@@ -4,9 +4,9 @@ wait 800
 assert_rows projects ~/code/bravo,~/code/charlie,~/code/alpha
 assert_rows open -
 assert_rows chats -
-# ---- Add project… registers a folder. The Bridge's Open folder… only opens the IDE.
+# ---- Add project… is now the last row, not a toolbar shortcut. Open in IDE… only opens the IDE.
 clicknode open:projects
-clicknode library/navigation/folder
+clicknode projects/list/folder
 eventually
 assert_node body/browse Choose folder…
 pick_folder $homedir/code/brand-new
@@ -33,7 +33,7 @@ assert_state open_sessions.0.cwd $homedir/code/brand-new
 assert_rows open Untitled session
 # The library's own folder picker also leaves the running terminal alone.
 clicknode open:projects
-clicknode library/navigation/folder
+clicknode projects/list/folder
 eventually
 assert_node body/browse Choose folder…
 pick_folder $homedir/code/dropped
@@ -204,8 +204,9 @@ type zzzz
 eventually
 assert_node projects/filter zzzz
 assert_node projects/filters/count 0
-assert_node projects/no_projects No matching projects|Clear filters
-assert_no_node projects/list
+assert_node projects/list/no_projects No matching projects|Clear filters
+assert_no_node projects/list/row:*
+assert_node projects/list/folder + Add project…
 assert_no_node launch
 shot sidebar/filter-empty
 key a cmd
@@ -239,9 +240,13 @@ assert_node group:project:$projrow1/row:*/session:$open0/copy/title Untitled ses
 clicknode group:project:$projrow2/heading/fold
 eventually
 assert_node group:project:$projrow2/row:*/session:$open1/copy/title Fix the flaky test
-# ---- New chat from Projects and from Chats both offer Start in Chats.
+# ---- Go from Projects to Chats and start a new conversation.
 clicknode open:projects
-clicknode footer/new_chat
+# Projects now links to Chats, which owns the New chat footer.
+clicknode footer/chats
+eventually
+assert_state focus.id picker:chats
+clicknode deckhand.chats/footer/new_chat
 eventually
 assert_node chat_launch/actions/start Start pi chat
 assert_no_node deckhand.picker/projects
@@ -251,15 +256,22 @@ waitfor ARGS: --session-id 15000
 assert_rows open Untitled chat,Untitled session,Fix the flaky test
 assert_state open_sessions.2.session_dir
 assert_state open_sessions.2.cwd $homedir/Chats
-# ⌘N now opens New…; ⌘3 starts the standalone chat with the only harness.
+# ⌘N now opens New…; ⌘2 starts the standalone chat with the only harness.
 key n cmd
 eventually
 assert_node results/chat New chat
-key 3 cmd
+key 2 cmd
 eventually
 assert_state open_sessions.# 4
 assert_state open_sessions.3.cwd $homedir/Chats
+# Even one harness opens the same dialog; Enter launches the highlighted project.
 key n cmd shift
+eventually
+assert_state focus.id picker:new_session
+assert_focused deckhand.picker/projects/filter
+assert_node launch/actions/start Start pi in bravo
+assert_state open_sessions.# 4
+key enter
 eventually
 assert_state open_sessions.# 5
 assert_state open_sessions.4.project_id $project

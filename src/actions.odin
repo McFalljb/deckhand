@@ -148,7 +148,7 @@ ACTIONS := [?]Action {
 		return state.pending_confirmations[0].summary
 	}},
 	// a chat: outside any project (Chats); a session: in a project
-	// both: the installed harnesses' picker, or the only one at once (harness.odin)
+	// New session always opens the picker. A chat can start immediately with a sole harness.
 	{id = "new_menu", label = "New…", keys = "⌘N", make = proc() -> (core.Command, bool) {return core.Set_Focus{"picker:new"}, true}},
 	{id = "new_chat", label = "New chat", make = proc() -> (core.Command, bool) {
 		c := core.chats_project()
@@ -156,15 +156,7 @@ ACTIONS := [?]Action {
 		return core.New_Chat{project_id = c.id}, true
 	}, ui = proc() {if c := core.chats_project(); c != nil do new_session_ui(c.id)}},
 	{id = "new_session", label = "New session", keys = "⇧⌘N", make = proc() -> (core.Command, bool) {
-		if p := core.find_project(state.selected_project); p == nil || p.group == .Chats do return core.Set_Focus{"picker"}, true
-		return core.New_Chat{project_id = state.selected_project}, true
-	}, ui = proc() {
-		if p := core.find_project(state.selected_project); p != nil && p.group != .Chats {
-			new_session_ui(p.id)
-		} else {
-			ui_bridge_request("projects")
-			ui_do(core.Set_Focus{"picker"})
-		}
+		return core.Set_Focus{"picker:new_session"}, true
 	}, detail = proc() -> string {
 		p := core.find_project(state.selected_project)
 		return p != nil && p.group != .Chats ? fmt.tprintf("in %s", core.project_name(p^)) : ""
@@ -1166,7 +1158,7 @@ SHORTCUTS_EXTRA := [?]struct {
 	group, label, keys: string,
 }{
 	{"Navigation", "Lists: next, previous (outside text fields)", "J, K"},
-	{"Navigation", "New…: New chat", "⌘N then ⌘3"},
+	{"Navigation", "New…: New chat", "⌘N then ⌘2"},
 	{"Navigation", "Answer: choose, submit, defer", "1–9, ⌘↩, Esc"},
 	{"Terminal", "Terminal: delete to line start, word back", "⌘⌫, ⌥⌫"},
 	{"Terminal", "Terminal: line start, line end", "⌘←, ⌘→"},

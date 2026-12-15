@@ -160,7 +160,7 @@ assert_state open_sessions.# 2
 assert_state open_sessions.1.id $session
 menu new_session
 eventually
-assert_state focus.id picker
+assert_state focus.id picker:new_session
 assert_node deckhand.picker/projects/list/row:*/project:*/copy/title proj
 assert_node deckhand.picker/projects/filters/count 1
 assert_node launch/actions/start Start pi in proj

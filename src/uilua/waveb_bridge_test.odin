@@ -93,15 +93,16 @@ waveb_bridge :: proc(t: ^testing.T) {
 			// The core owns focus. An external Escape sends no component intent.
 			entries := 0
 			for round in 0 ..< 3 {
-				for link in ([][2]string{{"open:projects", "Projects"}, {"open:chats", "Chats"}, {"open:picker", "Start work"}}) {
+				for link in ([][2]string{{"open:projects", "Projects"}, {"open:chats", "Chats"}, {"open:picker", "New session"}}) {
 					e := fire(t, &h, p, node(tr, link[0]))
 					if link[0] == "open:picker" {
 						testing.expect(t, strings.contains(e, `"widget":"picker:new"`))
 						status(&h, `{"focus_widget":"picker","focus_target":"new"}`)
-						e = fire(t, &h, p, node(tr, "pick", node(tr, "new_menu")))
+						// New session now includes choosing a project.
+						e = fire(t, &h, p, node(tr, "current", node(tr, "new_menu")))
 					}
-					testing.expectf(t, strings.contains(e, `"action":"set_focus"`) && strings.contains(e, link[0] == "open:picker" ? `"widget":"picker:choose"` : `"widget":"picker"`), "%s takes focus: %s", link[0], e)
-					status(&h, `{"focus_widget":"picker"}`)
+					testing.expectf(t, strings.contains(e, `"action":"set_focus"`) && strings.contains(e, link[0] == "open:picker" ? `"widget":"picker:new_session"` : `"widget":"picker"`), "%s takes focus: %s", link[0], e)
+					status(&h, link[0] == "open:picker" ? `{"focus_widget":"picker","focus_target":"new_session"}` : `{"focus_widget":"picker"}`)
 					header := node(tr, "deckhand.chats")
 					if link[1] != "Chats" {
 						header = node(tr, "library", node(tr, "deckhand.projects"))
@@ -129,7 +130,8 @@ waveb_bridge :: proc(t: ^testing.T) {
 		for c in ([][4]string{{"old", "missing", "1", "saved"}, {"chat", "lost", "2", "chat"}}) {
 			if c[0] == "chat" {
 				e := fire(t, &h, p, node(tr, "chats", node(tr, "footer", node(tr, "deckhand.projects"))))
-				testing.expect(t, strings.contains(e, `"widget":"picker"`), "Chats keeps picker focus")
+				testing.expect(t, strings.contains(e, `"widget":"picker:chats"`), "Chats opens its own picker")
+				status(&h, `{"focus_widget":"picker","focus_target":"chats"}`)
 				fire(t, &h, p, node(tr, "sort", node(tr, "deckhand.chats")))
 				e = fire(t, &h, p, node(tr, "name", node(tr, "chat_sort")))
 				testing.expect(t, strings.contains(e, `"action":"set_sort","args":{"by":"name","section":"chats"}`), e)
@@ -137,13 +139,13 @@ waveb_bridge :: proc(t: ^testing.T) {
 				before := strings.clone(h.views["sessions"].json, context.temp_allocator)
 				for by in ([]string{"recent", "name", "created", "attention"}) {
 					host_set_view(&h, "sessions", fmt.tprintf(`{{"chat_sort":"%s","open":[{{"id":6,"project":2,"title":"Roadmap","shown_at":20}},{{"id":7,"project":2,"title":"Archive","shown_at":10,"waiting":true}}],"chat_history":[{{"id":"chat","project_id":2,"title":"Planning","harness":"codex"}},{{"id":"lost","project_id":2,"gone":true}}]}}`, by))
-					status(&h, `{"focus_widget":"picker"}`)
+					status(&h, `{"focus_widget":"picker","focus_target":"chats"}`)
 					chats := node(tr, "deckhand.chats")
 					first, second := node(tr, "open:6", chats), node(tr, "open:7", chats)
 					testing.expectf(t, first > 0 && second > 0 && (first < second) == (by == "recent"), "chats ordered by %s", by)
 				}
 				host_set_view(&h, "sessions", before)
-				status(&h, `{"focus_widget":"picker"}`)
+				status(&h, `{"focus_widget":"picker","focus_target":"chats"}`)
 				query := node(tr, "query", node(tr, "deckhand.chats"))
 				fire(t, &h, p, query, "change", `{"value":"codex plan"}`)
 				testing.expect(t, node(tr, "open:6") == 0 && node(tr, "resume:chat") != 0, "chat title and harness search")
@@ -169,7 +171,7 @@ waveb_bridge :: proc(t: ^testing.T) {
 		}
 		status(&h, `{"focus_widget":"palette","active_tab":10}`)
 		check(t, &h, p)
-		for k in ([]string{"quick:instructions", "quick:library", "quick:new", "quick:dock", "quick:inbox", "quick:bridge", "quick:crew", "quick:log", "quick:settings", "quick:folder", "quick:jobs", "quick:tools", "quick:deck"}) do testing.expect(t, node(tr, k) != 0, k)
+		for k in ([]string{"quick:instructions", "quick:library", "quick:new_menu", "quick:inbox", "quick:bridge", "quick:crew", "quick:log", "quick:settings", "quick:jobs", "quick:tools", "quick:deck"}) do testing.expect(t, node(tr, k) != 0, k)
 		testing.expect_value(t, uiir.str_get(tr, tr.nodes[node(tr, "hint", node(tr, "deckhand.palette"))].text), p == PROFILE_COMPACT ? "Tap a result to open it." : "↑ ↓ Navigate   ↵ Open   Esc Close")
 		for n in tr.nodes do testing.expect(t, !strings.contains(uiir.str_get(tr, n.text), "not for palette"))
 		testing.expect(t, node(tr, "project:2", node(tr, "deckhand.palette")) == 0, "no Select Project for Chats")
@@ -244,15 +246,14 @@ waveb_bridge :: proc(t: ^testing.T) {
 		host_set_view(&h, "sessions", `{}`)
 		host_set_view(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true}]}`)
 		status(&h, `{}`)
-		e = fire(t, &h, p, node(tr, "new_chat", node(tr, "deckhand.welcome")))
+		// New… and the Chats footer replace the Welcome button and the sidebar +.
+		status(&h, `{"focus_widget":"picker","focus_target":"new"}`)
+		e = fire(t, &h, p, node(tr, "chat", node(tr, "new_menu")))
 		testing.expect(t, strings.contains(e, `"widget":"picker:new_chat"`) && !strings.contains(e, `"project_id"`), e)
-		if p == PROFILE_DESKTOP {
-			e = fire(t, &h, p, node(tr, "open:new_chat"))
-			testing.expect(t, strings.contains(e, `"widget":"picker"`), e)
-			status(&h, picker)
-			testing.expect(t, node(tr, "chat_launch") != 0 && node(tr, "deckhand.picker") == 0)
-			status(&h, `{}`)
-		}
+		status(&h, `{"focus_widget":"picker","focus_target":"chats"}`)
+		fire(t, &h, p, node(tr, "new_chat", node(tr, "deckhand.chats")))
+		testing.expect(t, node(tr, "chat_launch") != 0 && node(tr, "deckhand.picker") == 0)
+		status(&h, `{}`)
 		host_set_view(&h, "window", `{"request":{"id":"new_chat","serial":9}}`)
 		status(&h, picker)
 		testing.expectf(t, node(tr, "deckhand.picker") == 0 && node(tr, "chat_launch", node(tr, "deckhand.chats")) != 0, "chat launcher is independent of projects (%d)", p)

@@ -5,7 +5,7 @@ assert_node deckhand.welcome/content/card/actions/new New session
 shot buttons/empty
 clicknode deckhand.welcome/content/card/actions/new
 eventually
-assert_state focus.id picker:choose
+assert_state focus.id picker:new_session
 assert_drawn New session
 clicknode projects/filter
 type alpha
@@ -95,7 +95,11 @@ assert_state layout.left_open false
 assert_node status/show_bridge Show Bridge
 shot buttons/left-hidden
 clicknode address/project_name
-clicknode footer/new_chat
+# Projects now links to Chats, which owns the New chat footer.
+clicknode footer/chats
+eventually
+assert_state focus.id picker:chats
+clicknode deckhand.chats/footer/new_chat
 clicknode chat_launch/actions/start
 eventually
 assert_state open_sessions.# 3

@@ -13,7 +13,7 @@ local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigr
 
 -- Only the local Chats folder supplies a launch target. No project selection,
 -- worktree, template or per-session flags carry over from Start work.
-local function launch(p, st, compact, inline)
+local function launch(p, st, compact)
 	local id = st.harness or p.default
 	local choices, accounts = {}, {}
 	for _, key in ipairs({"pi", "claude", "codex", "agy", "copilot"}) do
@@ -38,7 +38,6 @@ local function launch(p, st, compact, inline)
 	local close = ui.intent("run")
 	local body = ui.column{key = "chat_launch", gap = 12,
 		ui.scroll{key = "choices", max_h = 340, gap = 12,
-			inline and k.section{key = "title", label = "New chat"} or false,
 			p.available and k.key_value{key = "folder", label = "Chats · " .. p.host, value = p.path, stacked = true}
 				or k.feedback{key = "unavailable", kind = "unavailable", label = "Chats folder unavailable", detail = "Check the Chats folder in Settings on " .. p.host .. "."},
 			ui.text{key = "instructions", "Outside your projects. The Chats folder’s AGENTS.md asks agents to stay read-only by default.", wrap = true, tone = "secondary"},
@@ -51,21 +50,12 @@ local function launch(p, st, compact, inline)
 			k.button{key = "cancel", label = "Cancel", intent = "quiet", on_press = close},
 			k.button{key = "start", label = id and "Start " .. NAMES[id] .. " chat" or "Start chat", intent = "primary",
 				disabled = not go, on_press = go and ui.intent("run", {act = go}) or nil}}}
-	if inline then return body end
 	return k.dialog{key = "chat_dialog", label = "New chat", w = compact and "grow" or 530, on_toggle = close, body}
 end
 
 local function view(p, st, ctx)
 	local compact = ctx.profile == "compact"
-	if ctx.placement == "chat_button" then
-		-- Browsers have no native New chat action. Keep this dialog local to the button.
-		return ui.column{key = "entry",
-			k.button{key = "new_chat", label = "New chat", icon = "chat", intent = "primary", on_press = ui.intent("create")},
-			st.create and launch(p, st, compact) or false}
-	end
-	if st.create or ctx.placement == "new_chat" or ctx.placement == "chat_controls" then
-		return launch(p, st, compact, ctx.placement == "chat_controls")
-	end
+	if st.create or ctx.placement == "new_chat" then return launch(p, st, compact) end
 	local items, rows, query, first = {}, {}, st.query:lower(), nil
 	local function run(act) return ui.intent("run", {act = act}) end
 	local function copy(x)
@@ -187,8 +177,7 @@ return ui.component{
 	state = {schema = 1, defaults = {query = ""}, persist = {"last", "serial"}, retain = {"query", "harness", "account", "create", "filter", "page", "rename"}},
 	select = function(v) return v end,
 	render = function(v, st, ctx)
-		if ctx.placement == "chat_button" and not st.create then return view({}, st, ctx) end
-		local creating = st.create or ctx.placement == "new_chat" or ctx.placement == "chat_controls"
+		local creating = st.create or ctx.placement == "new_chat"
 		local ss = not creating and v.sessions or {}
 		local history = ss.chat_history or {}
 		local id, path, available = nil, "Chats", false

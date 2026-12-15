@@ -117,8 +117,6 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	atlas := atlas_offered()
 	project := find_project(pid)
 	in_project := project != nil && project.group != .Chats
-	new_session: Command = Set_Focus{"picker"}
-	if in_project do new_session = New_Chat{project_id = pid}
 	terminal := tab != nil && tab_is_terminal(tab^) && (tab.machine == 0 || tab.has_term)
 	editor := local_session && tab != nil && tab_kind_name(tab.kind) == "editor"
 	file, held, markdown, source, back, forward := false, false, false, false, false, false
@@ -144,7 +142,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	row(b, "cancel_pending", "Cancel pending prompt", Cancel_Confirmation{id = cancel}, cancel != 0)
 	row(b, "new_menu", "New…", Set_Focus{"picker:new"}, keys = "⌘N")
 	row(b, "new_chat", "New chat", Set_Focus{"picker:new_chat"}, chats_project() != nil)
-	row(b, "new_session", "New session", new_session, keys = "⇧⌘N")
+	row(b, "new_session", "New session", Set_Focus{"picker:new_session"}, keys = "⇧⌘N")
 	row(b, "new_session_flags", "New session with flags…", Set_Focus{"picker:new_session_flags"}, in_project)
 	row(b, "new_shell_tab", "New shell tab", New_Shell_Tab{session = sid}, cs != nil, keys = "⌘T")
 	row(b, "new_claude_tab", "New Claude tab", New_Claude_Tab{session = sid, harness = .Claude}, agent, keys = "⌥⌘T")

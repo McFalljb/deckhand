@@ -252,6 +252,10 @@ waveb_dock_review_and_routing :: proc(t: ^testing.T) {
 		wb_token(t, tr, tr.nodes[bar].style.border, "dock_line")
 		wb_token(t, tr, tr.nodes[dd_under(tr, bar, "name")].style.fg, "dock_accent")
 		testing.expect(t, dd_under(tr, bar, "add") == 0 && dd_under(tr, bar, "res:web") != 0, "compact mount strip")
+		testing.expect(t, dd_under(tr, bar, "new") == 0, "create other docks in New… or the Yard")
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", "session")
+		testing.expectf(t, len(h.effects) == 2 && strings.contains(h.effects[0].json, `"project_id":7`) && strings.contains(h.effects[1].json, `"widget":"picker:new_session"`), "start in Harbor's registered dock project: %v", h.effects[:])
+		host_effects_clear(&h)
 		for tab in ([][2]string{{"view:ide", "files"}, {"view:jobs", "jobs"}, {"view:tools", "tools"}}) {
 			dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_workspace", tab[0])
 			wb_sent(t, &h, "set_left_tab", fmt.tprintf(`"tab":%q`, tab[1]))
@@ -445,10 +449,12 @@ dry_dock_example_and_host :: proc(t: ^testing.T) {
 		tr := &h.profiles[p].tree
 		wb_update(t, &h, "sessions", `{"open":[]}`)
 		wb_update(t, &h, "workspaces", `{"host":"harbor-mac","items":[{"id":7,"name":"Harbor","cwd":"/src/a","repo":true},{"id":8,"name":"Docs","cwd":"/src/b","repo":false}]}`)
-		wb_update(t, &h, "status", `{"session_count":0,"focus_widget":"picker"}`)
-		dd_fire(t, &h, p, "press", "", "deckhand.projects", "library", "dock")
+		// The global launcher moved out of Projects; search and the yard still work independently.
+		wb_update(t, &h, "status", `{"session_count":0,"focus_widget":"picker","focus_target":"new"}`)
+		dd_fire(t, &h, p, "press", "", "new_menu", "dock")
 		wb_sent(t, &h, "set_focus", `"widget":"dry_dock"`)
 		wb_update(t, &h, "status", `{"session_count":0,"focus_widget":"palette"}`)
+		dd_fire(t, &h, p, "change", `{"value":"dry dock"}`, "deckhand.palette", "query")
 		dd_fire(t, &h, p, "press", "", "deckhand.palette", "quick:dock")
 		wb_sent(t, &h, "set_focus", `"widget":"dry_dock"`)
 		wb_update(t, &h, "status", `{"session_count":0,"focus_widget":"dry_dock"}`)
@@ -456,7 +462,8 @@ dry_dock_example_and_host :: proc(t: ^testing.T) {
 		dd_fire(t, &h, p, "toggle", "", "overlay:dry_dock")
 		wb_sent(t, &h, "set_focus", `"widget":""`)
 		wb_update(t, &h, "status", `{"session_count":0}`)
-		dd_fire(t, &h, p, "press", "", "welcome", "docks")
+		// The Bridge owns the Yard link instead of the Welcome card.
+		dd_fire(t, &h, p, "press", "", "deckhand.dry_dock_reopen", p == PROFILE_DESKTOP ? "open_docks" : "toggle")
 		wb_sent(t, &h, "set_left_tab", `"tab":"docks"`)
 		wb_update(t, &h, "status", `{"left_tab":"docks"}`)
 		testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "banner")), "One session, multiple folders."))

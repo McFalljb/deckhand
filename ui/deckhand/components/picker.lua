@@ -68,7 +68,7 @@ end
 
 local function project_list(p, st, compact)
 	local list, rows, pills = {}, {}, {}
-	local selected, chosen, selected_page = st.project or p.selected, nil, nil
+	local selected, chosen, selected_page = st.project or p.initial or p.selected, nil, nil
 	local query = st.filter:lower()
 	for _, x in ipairs(p.projects) do
 		if (st.scope == "All" or st.scope == "Pinned" and x.pinned or st.scope == "Remote" and x.remote)
@@ -98,6 +98,11 @@ local function project_list(p, st, compact)
 				hide_label = true, selected = x.pinned, on_press = deck.act("set_pinned", {project_id = x.id, pinned = not x.pinned}),
 				ui.text{key = "star", x.pinned and "★" or "☆"}, ui.tooltip{key = "tip", (x.pinned and "Unpin " or "Pin ") .. x.name}}}
 	end
+	if #rows == 0 then
+		rows[1] = k.feedback{key = "no_projects", label = p.has_projects and "No matching projects" or "Project sessions need a folder",
+			action = p.has_projects and k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")} or nil}
+	end
+	rows[#rows + 1] = k.list_row{key = "folder", label = "+ Add project…", on_press = deck.act("set_focus", {widget = "picker:add_project"})}
 	for i, scope in ipairs({"All", "Pinned", "Remote"}) do
 		pills[i] = k.button{key = scope, label = scope, intent = "quiet", selected = st.scope == scope, on_press = ui.intent("scope", {id = scope})}
 	end
@@ -109,8 +114,10 @@ local function project_list(p, st, compact)
 		on_change = ui.intent("filter"), on_submit = chosen and ui.intent("project", {id = chosen.id}) or nil}
 	return chosen, ui.focus_group{key = "projects", nav = "vertical", w = compact and "grow" or "40%", h = compact and "fit" or "grow", pad = compact and 4 or 12, gap = 8, bg = "bg_sidebar",
 		compact and ui.row{key = "search", gap = 4, filter, sort} or filter, k.toolbar{key = "filters", label = "Filter projects", table.unpack(pills)}, controls,
-		#rows > 0 and ui.scroll{key = "list", grow = not compact and 1 or nil, max_h = compact and 168 or nil, gap = 4, table.unpack(rows)}
-			or k.feedback{key = "no_projects", label = "No matching projects", action = k.button{key = "clear", label = "Clear filters", on_press = ui.intent("clear")}}}, filter
+		ui.scroll{key = "list", grow = not compact and 1 or nil, max_h = compact and 168 or nil, gap = 4, table.unpack(rows)},
+		p.browsing and k.toolbar{key = "footer", label = "Library",
+			k.button{key = "chats", label = "Chats", icon = "chat", intent = "quiet", on_press = deck.act("set_focus", {widget = "picker:chats"})},
+			p.missing and k.button{key = "forget", label = "Forget missing", intent = "quiet", on_press = deck.act("projects_forget_missing")} or false} or false}, filter
 end
 
 local function launch(p, st, pr, n, compact)
@@ -202,7 +209,7 @@ local function launch(p, st, pr, n, compact)
 end
 
 local function detail(p, st, pr, compact)
-	if not pr then return k.feedback{key = "empty", label = "Choose an available project", detail = "Try a different search or filter."} end
+	if not pr then return p.has_projects and k.feedback{key = "empty", label = "Choose an available project", detail = "Try a different search or filter."} or false end
 	local rows, n, first = {}, 0, nil
 	local function heading(key, title) rows[#rows + 1] = k.section{key = key, label = title} end
 	local function copy(x)
@@ -417,12 +424,7 @@ local function view(p, st, ctx, header, job)
 	-- Adding a tab to an existing chat targets the session, never a new project session.
 	local tab = (p.request.direct or (p.request.serial or 0) > st.consumed) and (p.request.id or ""):match("^new_%a+_tab_flags$")
 	if tab and p.chat_tab then return launch(p, st, p.chat_tab, 0, compact) end
-	if not p.has_projects and not st.history then
-		return k.feedback{key = "empty", label = "Project sessions need a folder",
-			detail = "Add a project folder, or start a chat without one.",
-			action = k.button{key = "history", label = "History", on_press = ui.intent("history")}}
-	end
-	p.create = ctx.placement == "new_session" or ctx.placement == "choose"
+	p.create = ctx.placement == "new_session"
 	local pr, list, filter = project_list(p, st, compact)
 	p.compact_list = compact and list
 	local content = detail(p, st, st.history and {all = true, name = "History", path = ""} or pr, compact)
@@ -482,11 +484,11 @@ return ui.component{
 		if ctx.placement == "idle" then return ui.row{key = "closed", hidden = true} end
 		local ws, ss = v.workspaces or {}, not header and v.sessions or {}
 		local requested = request and (r.direct or (r.serial or 0) > st.consumed)
-		local creating = not header and not st.history and (st.creating or ((ctx.placement == "new_session" or ctx.placement == "choose") and st.creating == nil) or requested)
+		local creating = not header and not st.history and (st.creating or (ctx.placement == "new_session" and st.creating == nil) or requested)
 		local library = not header and not creating and v.library or {}
-		local p = {projects = {}, names = {}, duplicates = {}, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
+		local p = {projects = {}, names = {}, duplicates = {}, browsing = ctx.placement == "picker" and not st.creating and not requested, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
 			request = request and r or {}, session = status.current_session or ss.current or 0,
-			templates = (st.creating or request or ctx.placement == "new_session" or ctx.placement == "choose") and ((v.tools or {}).templates or {}).items or {},
+			templates = (st.creating or request or ctx.placement == "new_session") and ((v.tools or {}).templates or {}).items or {},
 			open = ss.open or {}, history = {}, project_sort = ws.sort, sort = ss.sort, show_hidden = ss.show_hidden,
 			templates_allowed = (v.settings or {}).can_manage_tools == true, allowed = ws.allowed or {},
 			note = " · at your Mac · " .. (status.host_name or ws.host or "Deckhand host"), agent = ss.agent_name or "Atlas", reply = reply.command == "session_info" and reply or {}}
@@ -508,6 +510,10 @@ return ui.component{
 			end
 		end
 		for _, j in ipairs(not header and not creating and not st.history and (v.jobs or {}).items or {}) do if j.owner_project then p.jobs[j.owner_project] = (p.jobs[j.owner_project] or 0) + 1 end end
+		local current = status.session_project
+		if ctx.placement == "new_session" and (current or 0) == 0 then
+			for _, x in ipairs(p.open) do if x.id == ss.current and not x.home then current = x.project end end
+		end
 		for i, x in ipairs(ws.items or {}) do
 			local name = (x.name or "") ~= "" and x.name or x.label or "Project"
 			local remote = (x.machine or 0) ~= 0
@@ -518,6 +524,8 @@ return ui.component{
 				if not remote then p.chat_id = x.id end
 				if x.id == p.session_project then p.chat_tab = {id = x.id, name = "Chats", host = host, path = x.cwd or "", missing = x.missing} end
 			else
+				if ctx.placement == "new_session" and not x.missing and (x.id == ws.selected or not p.initial and x.id == current) then p.initial = x.id end
+				if x.missing then p.missing = true end
 				p.has_projects = true
 				if names[name] then p.duplicates[name] = true end
 				names[name] = true

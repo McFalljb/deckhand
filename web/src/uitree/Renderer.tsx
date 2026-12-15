@@ -375,7 +375,9 @@ function DialogLayer(props: { modal: boolean; trusted: boolean; children: Compon
     const previous = layer.ownerDocument.activeElement as HTMLElement | null;
     block();
     const dialog = layer.querySelector<HTMLElement>(".uit-k-dialog")!;
-    const first = navItems(dialog)[0] ?? dialog;
+    // A dialog's initial field can live inside a group that owns its own arrow navigation.
+    const field = Array.from(dialog.querySelectorAll<HTMLElement>('[data-uit-first="1"]')).find((el) => el.closest(".uit-k-dialog") === dialog);
+    const first = field ?? navItems(dialog)[0] ?? dialog;
     // A restored dialog can open before any input. Chrome treats scripted focus
     // as keyboard focus then. Keep focus, defer its ring until keyboard use.
     const clear = () => first.removeAttribute("data-uit-initial");
@@ -912,6 +914,7 @@ function renderNode(env: RenderEnv, props: NodeProps): ComponentChildren {
     "aria-live": LIVE[n.sem.live] ?? undefined,
     "aria-disabled": disabled ? "true" : undefined,
   };
+  if (trusted && !disabled && env.tree.profile === "desktop" && n.kind === "field" && n.focus.order === 1) attrs["data-uit-first"] = "1";
   if (!disabled && n.focus.order >= 0 && (n.focus.on || INTERACTIVE.has(n.kind))) attrs["data-uit-item"] = "";
   if (n.focus.on && !disabled && !INTERACTIVE.has(n.kind)) attrs.tabIndex = 0;
   if (trusted && !disabled && n.kind === "button" && n.events[0] && n.events[3]) {

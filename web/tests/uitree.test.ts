@@ -449,6 +449,8 @@ test("desktop Quick switch: ⌘P toggles, ⌘1–9 use the displayed slots and r
   m.gen++;
   m.nodes[0].key = "new_menu";
   link.emit(m);
+  assert.ok(c.paletteKey({ key: "N", metaKey: true, shiftKey: true } as KeyboardEvent, true));
+  assert.deepEqual(runs.at(-1), { type: "set_focus", widget: "picker:new_session" });
   assert.ok(key("3"));
   assert.equal(sent.at(-1)?.node, "0x13");
   c.setControlled(false);
@@ -1200,6 +1202,25 @@ test("Quick switch gives its live query keyboard focus on opening", async () => 
     b.render(b.h(b.UiTreeView, { tree, dispatch: () => true, surface: () => null }), root as any);
     await flush();
     assert.equal(root.ownerDocument.activeElement?.getAttribute("data-uit-key"), "query");
+  });
+});
+
+test("New session: Enter submits the project's filter, not the first harness button", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const m = groupTree();
+    Object.assign(m.nodes[0], { k: "dialog", key: "library", fl: ["modal"] });
+    Object.assign(m.nodes[1], { k: "focus_group", key: "projects" });
+    Object.assign(m.nodes[2], { k: "field", key: "filter", i: "search", f: { order: 1 }, e: { submit: 1 } });
+    Object.assign(m.nodes[6], { k: "button", key: "harness:pi", e: { press: 1 } });
+    const events: string[] = [];
+    const tree = ok(b.decode(m) as any) as UiTree;
+    b.render(b.h(b.UiTreeView, { tree, dispatch: (id: string, ev: string) => (events.push(`${id}:${ev}`), true), surface: () => null }), root as any);
+    await flush();
+    const active = root.ownerDocument.activeElement!;
+    assert.equal(active.getAttribute("data-uit-key"), "filter");
+    active.dispatchEvent(new FakeEvent("keydown", { key: "Enter", bubbles: true }));
+    assert.deepEqual(events, ["0x11:submit"]);
   });
 });
 

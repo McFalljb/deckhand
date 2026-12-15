@@ -1125,7 +1125,7 @@ ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command, delay := true) 
 			root = strings.clone(core.uv_files_root(state), context.temp_allocator)
 		case core.Fs_Copy:
 			// Follow even a single paste/duplicate to its exact Finished event.
-			if b.cfg.run == nil && b.copies.early == nil {
+			if b.cfg.run == nil && !b.copies.in_call {
 				root = core.uv_files_root(state)
 				if why := ui_bridge_copies_start(b, root, {{c.from, c.to, c.unique}}); why != "" {
 					toast_show(why, err = true)
@@ -1247,7 +1247,7 @@ ui_bridge_finished :: proc(ev: core.Event) {
 	c := &b.copies
 	// The socket can deliver both the pending reply and its completion in
 	// one read. Keep only non-private replies for this call, matched by id below.
-	if c.early != nil && !f.private && c.sock == rawptr(client.sock) {
+	if c.in_call && !f.private && c.sock == rawptr(client.sock) {
 		c.early[f.request_id] = core.result_clone(f.result, context.temp_allocator)
 	}
 	if c.request != 0 && c.request == f.request_id && c.sock == rawptr(client.sock) {
@@ -2161,6 +2161,7 @@ UI_Bridge_Copies :: struct {
 	root: string,
 	sock: rawptr,
 	session, request: u64,
+	in_call: bool, // submitting the queued item; even an initialized empty map compares equal to nil
 	early: map[u64]core.Result,
 	items: []core.Files_Copy_Item,
 	completed: [dynamic]core.Files_Undo_Item,
@@ -2198,10 +2199,12 @@ ui_bridge_copies_step :: proc(b: ^UI_Host_Bridge) {
 	} else {
 		it := c.items[c.done]
 		previous := b.query_request
+		c.in_call = true
 		c.early = make(map[u64]core.Result, context.temp_allocator)
 		r := ui_bridge_bundled(b, core.Fs_Copy{from = it.from, to = it.to, unique = it.unique})
 		early := c.early
 		c.early = nil
+		c.in_call = false
 		if r.pending && r.remote == 0 && b.query_request != 0 && b.query_request != previous && b.query_type == "fs_copy" {
 			c.request = b.query_request
 			if result, ok := early[c.request]; ok do ui_bridge_finished(core.Finished_Event{request_id = c.request, result = result})

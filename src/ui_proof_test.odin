@@ -3253,6 +3253,15 @@ explorer_project_keys :: proc(t: ^testing.T) {
 		ui_bridge_live_layout(PROOF_W, PROOF_H)
 		testing.expect_value(t, toast.text, n == 1 ? "" : "Copied 2 items")
 	}
+	// A queued copy must reach the core, not reject its own request as a
+	// concurrent copy. Remove its source between acceptance and the next frame.
+	b.cfg.run = nil
+	copy := core.Fs_Copy{from = file, to = fmt.tprintf("%s/sub/a.txt", dir)}
+	accepted, refusal := ui_bridge_dispatch(&b, {route = .Command, kind = .Core, trust = .Bundled, event = .Press, action_id = "fs_copy", args = core.command_wire_json(copy)})
+	if !testing.expect(t, accepted, refusal) do return
+	assert(os.remove(file) == nil)
+	ui_bridge_live_layout(PROOF_W, PROOF_H)
+	testing.expectf(t, strings.contains(b.result_json, `"command":"fs_copy"`) && strings.contains(b.result_json, `"error":"no such file or folder"`), "core refusal: %s, toast: %s", b.result_json, toast.text)
 }
 
 // The real desk's receiving slots keep their title-bar press transparent;

@@ -20,13 +20,30 @@ wait 400
 assert_files golf\nhandmade\nlinked\nlocked\nplain\n
 assert_node project golf|handmade|linked|locked|plain
 shot files-nested/tree
-# A Finder source outside the project stays there. Reject a batch rather than
-# silently copying the first, then cancel and confirm a single drop.
+# Finder batches now require one confirmation: Cancel must copy neither item.
 dropnode project/dir:plain $homedir/elsewhere/e.txt @PROJ@/golf/src/golf.c
 eventually
-assert_toast Drop one item at a time
+assert_node drop/source 0 2 items
+assert_node drop/destination Into @PROJ@/plain/
+assert_node actions/confirm_copy Copy here
+assert_no_node actions/confirm_move
+clicknode actions/cancel_drop
+eventually
 assert_no_node drop/actions
 assert_not_file @PROJ@/plain/e.txt e
+assert_not_file @PROJ@/plain/golf.c int golf;
+# Confirm both copies in a separate folder so the single-file case still starts clean.
+dropnode project/dir:handmade $homedir/elsewhere/e.txt @PROJ@/golf/src/golf.c
+eventually
+assert_node drop/source 0 2 items
+assert_node drop/destination Into @PROJ@/handmade/
+clicknode actions/confirm_copy
+eventually
+assert_file @PROJ@/handmade/e.txt e
+assert_file @PROJ@/handmade/golf.c int golf;
+assert_file @PROJ@/golf/src/golf.c int golf;
+assert_file $homedir/elsewhere/e.txt e
+# Single external files remain copy-only.
 dropnode project/dir:plain $homedir/elsewhere/e.txt
 eventually
 assert_node drop/source $homedir/elsewhere/e.txt
@@ -48,7 +65,7 @@ eventually
 assert_files golf/\n  src\nhandmade\n
 clicknode project/dir:handmade
 eventually
-assert_files handmade/\n  code\nlinked\n
+assert_files handmade/\n  code\n  e.txt\n  golf.c\nlinked\n
 # and the folders below it
 clicknode dir:golf/dir:golf%2Fsrc
 eventually

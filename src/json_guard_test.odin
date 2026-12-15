@@ -739,7 +739,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // a ui.event's args (in a headless line, UI_HOST_LINE_MAX)
 		{"src/uilua/host.odin", "host_event", "jg.parse_string", "", ""}, // change, submit or drop preset (one Str, MAX_TEXT), reused by merge_args
 		{"src/uilua/host.odin", "host_event", "jg.parse_string", "custom", ""}, // browser drop: source ID, zone and alt only (64 bytes, depth 1, 3 keys)
-		{"src/ui_tree.odin", "uit_drag_target", "jg.parse_string", "", ""}, // bundled drag target's preset (one Str, MAX_TEXT), not the source payload
+		{"src/uilua/host.odin", "drag_preset", "jg.parse_string", "", ""}, // bundled source, selected row or target preset (one Str, MAX_TEXT)
 		{"src/uilua/host.odin", "host_set_view", "jg.parse_string", "", ""}, // a window/web_result view already canonicalised by uiir.canonical_json (the host's own selector)
 		{"src/uilua/host.odin", "host_event", "jg.parse_string", "", ""}, // the job sheet's bundled save preset (one Str, MAX_TEXT)
 		{"src/ui_host_bridge.odin", "ui_bridge_command", "jg.parse_string", "", ""}, // a bundled action's preset args (one Str, MAX_TEXT)

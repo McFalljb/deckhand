@@ -45,7 +45,6 @@ import "core:unicode/utf8"
 import "core"
 import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
-import jg "jsonguard"
 import "uiir"
 import "uilua"
 
@@ -380,7 +379,9 @@ UI_Tree_State :: struct {
 	row_start:   [2]f32,
 	row_point:   [2]f32,
 	row_drag:    bool, // passed the click threshold
-	row_typed:   bool, // on_drag at press: bound to row_gen; legacy on_drop follows the preset
+	row_typed:   bool, // on_drag at press; legacy rows use on_drop
+	row_tree:    bool, // a tree row may follow an unchanged preset into a new generation
+	row_block_x, row_block_y: bool, // the current pane target's projected split refusals
 	row_target:  u32, // accepted target in row_gen, 0 outside
 	row_rect:    [4]f32,
 	focused:     uiir.Node_Id,
@@ -540,7 +541,18 @@ uit_prune :: proc(s: ^UI_Tree_State, t: ^uiir.Tree) {
 	for k in s.split_sent do if k not_in keys do append(&dead_keys, k)
 	for k in dead_keys do delete_key(&s.split_sent, k)
 	if s.hover not_in live do s.hover = 0
-	if s.row_drag && s.row_typed && s.row_gen != t.generation do ui_tree_cancel_row(s)
+	if s.row_args != "" && s.row_typed && s.row_gen != t.generation {
+		// Never carry a target index into a different tree. A tab drag is
+		// generation-bound; only the identical bundled row can be rebound.
+		i := uit_index(t, s.active)
+		n := &t.nodes[i]
+		ref := n.events[.Drag]
+		if s.row_tree && i != 0 && n.kind == .Tree_Item && uit_trusted(t, n) && ref != 0 &&
+		   t.actions[ref].kind == u8(UI_Tree_Action_Kind.Intent) && uiir.str_get(t, t.actions[ref].args_json) == s.row_args &&
+		   n.flags & {.Disabled, .Hidden, .Mirror} == {} {
+			s.row_gen, s.row_target, s.hover = t.generation, 0, 0
+		} else if s.row_drag || s.row_tree do ui_tree_cancel_row(s)
+	}
 	if s.active not_in live {
 		s.active = 0
 		ui_tree_cancel_row(s)
@@ -2354,11 +2366,15 @@ uit_drag_target :: proc(s: ^UI_Tree_State, it: ^UI_Tree_Item, x, y: f32) -> u32 
 		elem := n.kind == .Tree_Item ? uit_elem(s, i, .Label) : item.elem
 		r, shown := uit_box(elem)
 		if !shown || !uit_contains(r, x, y) do continue
-		args := uiir.str_get(t, t.actions[ref].args_json)
-		if args == "" || len(args) > uiir.MAX_TEXT do continue
-		v, _ := jg.parse_string(args, .JSON, true, context.temp_allocator)
-		o, _ := v.(json.Object)
-		if o["accept_drag"].(json.Boolean) or_else false do return i
+		o := uilua.drag_preset(uiir.str_get(t, t.actions[ref].args_json))
+		if !(o["accept_drag"].(json.Boolean) or_else false) do continue
+		s.row_block_x, s.row_block_y = false, false
+		if axes, ok := o["split_axes"].(json.Object); ok && !s.row_tree {
+			from := uilua.drag_preset(s.row_args)["pane"].(json.Integer) or_else 0
+			allowed := string(axes[fmt.tprintf("%d", from)].(json.String) or_else "")
+			s.row_block_x, s.row_block_y = !strings.contains(allowed, "x"), !strings.contains(allowed, "y")
+		}
+		return i
 	}
 	return 0
 }
@@ -2387,7 +2403,7 @@ uit_drag_feedback :: proc(w: ^Walker) {
 	src, ok := s.items[s.active]
 	if !ok || !src.hit do return
 	pal := w.host
-	if s.row_target != 0 {
+	if s.row_target != 0 && s.row_rect != {} {
 		r := s.row_rect
 		if clay.UI()({
 			layout = {sizing = {clay.SizingFixed(r.z), clay.SizingFixed(r.w)}},
@@ -2478,6 +2494,10 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				} else if target.kind == .Tab || target.kind == .Tree_Item {
 					zone, preview = "center", r
 				}
+				if s.row_block_x && (zone == "left" || zone == "right") || s.row_block_y && (zone == "top" || zone == "bottom") {
+					s.row_rect = {}
+					return true
+				}
 				s.row_rect = preview
 				if kind == .Up {
 					payload := uilua.drag_payload(t, n)
@@ -2559,6 +2579,7 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 				if shown && uit_contains(box, x, y) {
 					s.row_args = strings.clone(uiir.str_get(t, t.actions[ref].args_json), s.allocator)
 					s.row_typed = n.events[.Drag] != 0
+					s.row_tree = n.kind == .Tree_Item
 					s.row_start, s.row_gen, s.hover = {x, y}, t.generation, id
 				}
 			}

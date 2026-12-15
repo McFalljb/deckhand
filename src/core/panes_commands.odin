@@ -9,25 +9,32 @@ import "core:slice"
 // change the layout. Home has one pane and is refused. The layout is saved per session
 // (persist.odin write_panes; restored by panes_restore.odin).
 
+// One decision for split_pane and the projected tab-drop preview. A moving
+// pane's only tab takes that pane's room with it, even at the pane limit.
+pane_split_check :: proc(s: ^Open_Session, target: u64, dir: Pane_Dir, from: u64) -> (leaving: u64, why: string) {
+	if from != 0 && pane_tab_count(s, from) <= 1 {
+		if from == target do return 0, "a pane's only tab cannot move to a new pane"
+		leaving = from
+	}
+	if len(s.panes) - (leaving != 0 ? 1 : 0) >= PANES_MAX do return 0, fmt.tprintf("at most %d panes", PANES_MAX)
+	if !pane_has_room_leaving(s, target, dir, leaving) do return 0, "not enough room"
+	return
+}
+
 panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 	#partial switch c in cmd {
 	case Split_Pane:
 		s, p, perr := caller_target_pane(caller, c.pane)
 		if p == nil do return fail(perr), false
 		moving: ^Tab
-		leaving: u64 // the pane the moving tab empties (it closes): the split adds no pane then
 		if c.tab_id != 0 {
 			ts, tab, _, terr := caller_target_tab(caller, c.tab_id)
 			if terr == HOME_CALLER_REFUSED do return fail(terr), false
 			if tab == nil || ts.id != s.id do return fail("no such tab in this pane's session"), false
-			if pane_tab_count(s, tab.pane) <= 1 {
-				if tab.pane == p.id do return fail("a pane's only tab cannot move to a new pane"), false
-				leaving = tab.pane
-			}
 			moving = tab
 		}
-		if len(s.panes) - (leaving != 0 ? 1 : 0) >= PANES_MAX do return fail(fmt.tprintf("at most %d panes", PANES_MAX)), false
-		if !pane_has_room_leaving(s, p.id, c.direction, leaving) do return fail("not enough room"), false
+		leaving, why := pane_split_check(s, p.id, c.direction, moving != nil ? moving.pane : 0)
+		if why != "" do return fail(why), false
 		split, first := pane_split_dir(c.direction)
 		np := pane_split(s, p.id, split, first, limit = PANES_MAX + (leaving != 0 ? 1 : 0)) // one over for a moment: `leaving` closes below
 		if np == 0 do return fail("could not split"), false
@@ -182,7 +189,7 @@ pane_has_room :: proc(s: ^Open_Session, pane: u64, d: Pane_Dir) -> bool {
 // pane_has_room once pane `leaving` (0: none) has gone from the tree: a lone tab moving to a new
 // pane beside another takes its own pane's room with it. Worked out on a copy of the tree.
 pane_has_room_leaving :: proc(s: ^Open_Session, pane: u64, d: Pane_Dir, leaving: u64) -> bool {
-	if leaving == 0 || leaving == pane || len(s.panes) <= 1 do return pane_has_room(s, pane, d)
+	if leaving == 0 || leaving == pane || len(s.panes) <= 1 || pane_centre.w <= 0 || pane_centre.scale <= 0 do return pane_has_room(s, pane, d)
 	c := s^
 	c.panes = slice.clone_to_dynamic(s.panes[:])
 	c.nodes = slice.clone_to_dynamic(s.nodes[:])

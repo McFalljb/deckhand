@@ -1208,6 +1208,10 @@ desk_drag_consumers :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(drag(t, &h, "tab:11", "terminal", "center")), 0)
 		testing.expect(t, w15_effect(drag(t, &h, "tab:12", "tab:14", "right"), `"action":"move_tab"`, `"index":2`, `"pane":2`, `"tab_id":12`))
 		testing.expect(t, w15_effect(drag(t, &h, "tab:14", "tab:12", "left"), `"index":0`, `"pane":2`, `"tab_id":14`))
+		w15_set(&h, "panes", `{"sessions":[{"session":5,"focused":1,"active_kind":"pi","panes":[{"id":1,"active":10,"kind":"pi"}],"split_axes":{"1":{"1":"x","2":""}}}]}`)
+		testing.expect_value(t, len(drag(t, &h, "tab:11", "terminal", "top")), 0)
+		testing.expect_value(t, len(drag(t, &h, "tab:12", "terminal", "left")), 0)
+		testing.expect(t, w15_effect(drag(t, &h, "tab:11", "terminal", "left"), `"action":"split_pane"`))
 		root := platform == "web" ? "@ab" : "/p"
 		w15_set(&h, "files", fmt.tprintf(`{{"left_tab":"files","root":"%s","visible":[{{"name":"a","path":"%s/a"}},{{"name":"b","path":"%s/b"}},{{"name":"dst","dir":true,"path":"%s/dst"}}]}}`, root, root, root, root))
 		w15_fire(t, &h, D, "context", "", "path:a")

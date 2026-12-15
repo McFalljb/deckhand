@@ -1010,13 +1010,19 @@ host_choose :: proc(h: ^Host, target, by: string) {
 
 // ---- events, state ----
 
+// Only read a committed UIIR action preset, bounded to a single Str.
+drag_preset :: proc(args: string) -> json.Object {
+	if args == "" || len(args) > uiir.MAX_TEXT do return nil
+	v, _ := jg.parse_string(args, .JSON, true, context.temp_allocator)
+	return v.(json.Object) or_else nil
+}
+
 // Expand a selected file only at release, from the same committed tree. Putting
 // the whole selection on every row would make Select All quadratic.
 drag_payload :: proc(t: ^uiir.Tree, src: ^uiir.Node) -> string {
 	payload := uiir.str_get(t, t.actions[src.events[.Drag]].args_json)
 	if src.kind != .Tree_Item || .Selected not_in src.flags do return payload
-	v, _ := jg.parse_string(payload, .JSON, true, context.temp_allocator)
-	o, _ := v.(json.Object)
+	o := drag_preset(payload)
 	if !(o["selection"].(json.Boolean) or_else false) || (o["kind"].(json.String) or_else "") != "file" do return payload
 	parent := src.parent
 	for parent != 0 && t.nodes[parent].kind != .Tree do parent = t.nodes[parent].parent
@@ -1029,8 +1035,8 @@ drag_payload :: proc(t: ^uiir.Tree, src: ^uiir.Node) -> string {
 		p := &n
 		for p.parent != 0 && p.flags & {.Hidden, .Disabled, .Mirror} == {} && p.kind != .Tree do p = &t.nodes[p.parent]
 		if p != &t.nodes[parent] do continue
-		item, _ := jg.parse_string(uiir.str_get(t, t.actions[ref].args_json), .JSON, true, context.temp_allocator)
-		row, _ := item.(json.Object)
+		row := o
+		if &n != src do row = drag_preset(uiir.str_get(t, t.actions[ref].args_json))
 		if (row["kind"].(json.String) or_else "") == "file" do append(&handles, row["handle"])
 	}
 	o["handles"] = handles

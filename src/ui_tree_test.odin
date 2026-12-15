@@ -2362,6 +2362,10 @@ ui_tree_drag_and_double_click :: proc(t: ^testing.T) {
 	folder_drop := uiir.builder_action(&b, "move", `{"path":"/p/folder","root":"/p"}`, 2)
 	folder_i := uiir.builder_leaf(&b, {kind = .Tree_Item, component = 1, events = uitt_ev(.Drop, folder_drop), layout = {w = {kind = .Grow}}}, {key = "folder", text = "Folder"})
 	drop := uiir.builder_action(&b, "land", `{"accept_drag":true}`, 2)
+	for kind, i in ([]uiir.Node_Kind{.Tree_Item, .Tab}) {
+		uiir.builder_leaf(&b, {kind = kind, component = i == 0 ? 1 : 2, events = uitt_ev(.Drop, drop), layout = {w = {kind = .Grow}}},
+			{key = i == 0 ? "directory" : "session", text = i == 0 ? "Directory" : "Session"})
+	}
 	uiir.builder_leaf(&b, {kind = .Surface, component = 2, events = uitt_ev(.Drop, drop), surface = {kind = .Terminal, view = 901, view_kind = 1}}, {key = "term"})
 	uiir.builder_close(&b)
 	tree := uitt_finish(t, &b)
@@ -2410,7 +2414,44 @@ ui_tree_drag_and_double_click :: proc(t: ^testing.T) {
 		tree.generation += 1
 		uitt_frame(&s, &tree)
 		ui_tree_pointer(&s, .Up, r.x+2, r.y+2)
-		testing.expect(t, len(evs) == 0, "typed drag expires on a new generation")
+		testing.expect_value(t, len(evs), key == "tab" ? 0 : 1)
+	}
+	// Both halves of a strip tab show a two-point insertion line, not a split.
+	tab, _ := uitt_box(&s, uitt_id(&tree, "tab"))
+	dest, _ := uitt_box(&s, uitt_id(&tree, "session"))
+	for side, i in ([]string{"left", "right"}) {
+		clear(&evs)
+		x, y := dest.x + dest.z/2 + (i == 0 ? -1 : 1), dest.y + dest.w/2
+		ui_tree_pointer(&s, .Down, tab.x+2, tab.y+2)
+		ui_tree_pointer(&s, .Move, x, y)
+		at := i == 0 ? dest.x : dest.x + dest.z - px(2)
+		testing.expect(t, s.row_target != 0 && s.row_rect == [4]f32{at, dest.y, px(2), dest.w}, side)
+		ui_tree_pointer(&s, .Up, x, y)
+		testing.expect(t, len(evs) == 1 && strings.contains(evs[0].value, fmt.tprintf(`"zone":"%s"`, side)), side)
+	}
+	// A status refresh during a row drag must not lose a folder or Session drop.
+	file := &tree.nodes[uit_index(&tree, uitt_id(&tree, "file"))]
+	source := file.events[.Drag]
+	for key in ([]string{"directory", "session"}) {
+		for change in ([]string{"unrelated", "preset", "removed"}) {
+			clear(&evs)
+			from, _ := uitt_box(&s, file.id)
+			to, _ := uitt_box(&s, uitt_id(&tree, key))
+			ui_tree_pointer(&s, .Down, from.x+2, from.y+2)
+			ui_tree_pointer(&s, .Move, to.x+2, to.y+2)
+			if change == "preset" do file.events[.Drag] = row
+			if change == "removed" do file.events[.Drag] = 0
+			tree.generation += 1
+			uitt_frame(&s, &tree)
+			uitt_check(t, &s, change)
+			ui_tree_pointer(&s, .Up, to.x+2, to.y+2)
+			if change == "unrelated" {
+				testing.expect(t, len(evs) == 1 && evs[0].node == uitt_id(&tree, key) && strings.contains(evs[0].value, `"payload"`), key)
+			} else do testing.expect(t, len(evs) == 0, change)
+			file.events[.Drag] = source
+			tree.generation += 1
+			uitt_frame(&s, &tree)
+		}
 	}
 	// A legacy row has only on_drop. An unrelated Inspector update during a
 	// slow drag is harmless, but the same key must not carry a changed preset.

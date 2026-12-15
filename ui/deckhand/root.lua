@@ -21,7 +21,7 @@ local function surface(p, tab, kind_name, focused, i, weight)
 	local kind = SURFACE[kind_name ~= "" and kind_name or "shell"]
 	local files = p.mac and (kind == "terminal" or kind == "editor" or kind == "markdown")
 	local drop = ui.intent("pane_drop", {accept_drag = true, pane = i, accept_files = files or nil,
-		tab_id = kind == "terminal" and tab or nil, focused = focused})
+		tab_id = kind == "terminal" and tab or nil, focused = focused, split_axes = p.split_axes and p.split_axes[tostring(i)]})
 	if kind == nil then
 		return ui.column{key = "pane:" .. i, on_drop = drop, grow = weight or 1, align = "center", justify = "center",
 			ui.text{key = "other", "This tab is drawn by its own view", tone = "muted"}}
@@ -178,11 +178,12 @@ return ui.component{
 	select = function(v)
 		local st, pv, av = v.status or {}, v.panes or {}, v.attention or {}
 		local cur = st.current_session or 0
-		local leaves, zoomed, tree, kind, focused = {}, 0, nil, "", 0
+		local leaves, zoomed, tree, kind, focused, split_axes = {}, 0, nil, "", 0, nil
 		for _, x in ipairs(pv.sessions or {}) do
 			if x.session == cur then
 				leaves, zoomed, tree, kind = {table.unpack(x.panes or {})}, x.zoomed or 0, x.layout, x.active_kind or ""
 				focused = x.focused or (leaves[1] or {}).id or 0
+				split_axes = x.split_axes
 				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
 			end
 		end
@@ -207,7 +208,7 @@ return ui.component{
 			for _, x in ipairs((v.sessions or {}).open or {}) do if not x.home then open = true; break end end
 		end
 		return {
-			web = web, change = change, session = cur, focused = focused, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
+			web = web, change = change, session = cur, focused = focused, split_axes = split_axes, open = open, active = st.active_tab or 0, leaves = leaves, layout = tree, kind = kind, zoomed = zoomed,
 			left_tab = tab, workspace = st.workspace ~= nil, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),
@@ -231,6 +232,8 @@ return ui.component{
 				if a.zone == "center" then
 					if src.pane ~= a.pane then deck.actions.dispatch(deck.act("move_tab", {tab_id = src.id, pane = a.pane})) end
 				else
+					local axis = (a.zone == "left" or a.zone == "right") and "x" or "y"
+					if a.split_axes and not (a.split_axes[tostring(src.pane)] or ""):find(axis, 1, true) then return end
 					local dir = ({top = "up", bottom = "down"})[a.zone] or a.zone
 					deck.actions.dispatch(deck.act("split_pane", {tab_id = src.id, pane = a.pane, direction = dir}))
 				end

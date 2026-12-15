@@ -959,21 +959,37 @@ export function UiTreeView(props: RenderEnv & { class?: string }) {
   const root = t.root ? t.nodes.get(t.root) : undefined;
   // Keep the source in this view, not in DataTransfer. Its browser drag image
   // is just the themed label (not the entire subtree). No re-render per move.
-  const drag = useRef<{ source: string; gen: number; hit?: HTMLElement | null; target?: HTMLElement | null; zone?: string } | null>(null);
+  const drag = useRef<{ source: string; gen: number; rowPreset?: string; pane?: number; axes?: string;
+    hit?: HTMLElement | null; target?: HTMLElement | null; zone?: string } | null>(null);
   const preview = useRef<HTMLDivElement>(null);
   const hide = () => {
     if (drag.current) drag.current.zone = "";
     if (preview.current) preview.current.style.display = "none";
   };
   const end = () => { drag.current = null; hide(); };
-  useLayoutEffect(hide, [t.gen]);
+  useLayoutEffect(() => {
+    hide();
+    const d = drag.current;
+    if (!d || d.gen === t.gen) return;
+    // Keep the host's exact-generation check. Only rebind an unchanged bundled
+    // row after repaint, and resolve the destination again in the new tree.
+    const n = t.nodes.get(d.source);
+    const action = n && t.actions[n.events[8]];
+    if (!n || n.kind !== "tree_item" || n.flags & (FLAG.disabled | FLAG.hidden | FLAG.mirror) ||
+        t.providers[n.provider]?.trust !== "bundled" || action?.kind !== ACTION_KIND.intent ||
+        !d.rowPreset || action.args !== d.rowPreset) return end();
+    d.gen = t.gen;
+    d.hit = d.target = undefined;
+  }, [t.gen]);
   const start = (e: DragEvent) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>(".uit-k-tree_item,.uit-k-tab");
     if (!el || el.closest(".uit-from-mod,.uit-k-dialog,.uit-dis")) return;
     const source = el.getAttribute("data-uit-id") ?? "";
     const n = t.nodes.get(source);
     if (!n || !n.events[8] || t.providers[n.provider]?.trust !== "bundled" || t.actions[n.events[8]]?.kind !== ACTION_KIND.intent) return;
-    drag.current = { source, gen: t.gen };
+    const preset = t.actions[n.events[8]]!.args;
+    drag.current = { source, gen: t.gen, rowPreset: n.kind === "tree_item" ? preset : undefined,
+      pane: n.kind === "tab" ? JSON.parse(preset || "{}")?.pane : undefined };
     if (e.dataTransfer) {
       e.dataTransfer.effectAllowed = "copyMove";
       e.dataTransfer.setData("application/x-deckhand-drag", "1");
@@ -1006,8 +1022,10 @@ export function UiTreeView(props: RenderEnv & { class?: string }) {
         const n = t.nodes.get(el.getAttribute("data-uit-id")!);
         if (!n || n.flags & (FLAG.disabled | FLAG.mirror) || t.providers[n.provider]?.trust !== "bundled") break;
         const action = t.actions[n.events[5]];
-        if (action?.kind === ACTION_KIND.intent && JSON.parse(action.args || "{}")?.accept_drag === true) {
+        const preset = action?.kind === ACTION_KIND.intent && JSON.parse(action.args || "{}");
+        if (preset?.accept_drag === true) {
           if (n.id !== d.source) d.target = el;
+          d.axes = preset.split_axes && d.pane !== undefined ? preset.split_axes[d.pane] ?? "" : undefined;
           break;
         }
         el = el.parentElement?.closest('[data-uit-drop="1"]') ?? null;
@@ -1021,6 +1039,7 @@ export function UiTreeView(props: RenderEnv & { class?: string }) {
     const r = ((row && d.target.querySelector(".uit-tree-label")) || d.target).getBoundingClientRect();
     const zone = insert ? (e.clientX > r.left + r.width / 2 ? "right" : "left") :
       row || target.kind === "tab" ? "center" : dropZone(r, e.clientX, e.clientY);
+    if (d.axes !== undefined && zone !== "center" && !d.axes.includes(zone === "left" || zone === "right" ? "x" : "y")) return hide();
     if (drop) props.dispatch(d.target.getAttribute("data-uit-id")!, "drop", { source: d.source, zone, alt: !!e.altKey });
     else if (preview.current && zone !== d.zone) {
       d.zone = zone;

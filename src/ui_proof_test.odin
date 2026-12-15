@@ -3039,6 +3039,9 @@ desk_drag_targets :: proc(t: ^testing.T) {
 	defer ui_bridge_live = old
 	s := proof_state()
 	clear(&s.pending_confirmations)
+	old_centre := core.pane_centre
+	defer core.pane_centre = old_centre
+	core.pane_centre_set(1000, 600, 1)
 	for &tab in s.open_sessions[1].tabs do tab.pane = tab.id == 8 ? 2 : 1
 	ui_bridge_sync_views(&b, &s)
 	proof_frame(t, &b, "drag targets")
@@ -3066,4 +3069,19 @@ desk_drag_targets :: proc(t: ^testing.T) {
 		proof_frame(t, &b, cmd)
 	}
 	testing.expect_value(t, proof_ran("focus_tab"), 0)
+	for source in ([]string{"tab:8", "tab:9"}) {
+		if source == "tab:9" {
+			core.pane_centre_set(300, 160, 1)
+			ui_bridge_sync_views(&b, &s) // resized, no State change
+			proof_frame(t, &b, "too small")
+		}
+		src, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), source))
+		dst, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "pane:2"))
+		x, y := dst.x + dst.z/2, dst.y + 2
+		ui_bridge_pointer(&b, .Down, src.x+5, src.y+5)
+		ui_bridge_pointer(&b, .Move, x, y)
+		testing.expect(t, b.tree_state.row_target == 0 || b.tree_state.row_rect == {}, "no tint for a refused split")
+		ui_bridge_pointer(&b, .Up, x, y)
+		testing.expect_value(t, proof_ran("split_pane"), 1)
+	}
 }

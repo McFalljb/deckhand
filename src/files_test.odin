@@ -1123,7 +1123,7 @@ explorer_row_actions :: proc(t: ^testing.T) {
 			testing.expect_value(t, ui_bridge_native(&b, "explorer_insert", args), shell ? "'folder/a.txt' 'folder' " : "folder/a.txt folder ")
 		}
 		args["tab_id"] = json.Integer(0)
-		testing.expect(t, ui_bridge_native(&b, "explorer_insert", args) != "'folder/a.txt' 'folder' ", "no stale target")
+		testing.expect_value(t, ui_bridge_native(&b, "explorer_insert", args), "Focus a local terminal or agent again")
 	}
 	testing.expect_value(t, ui_bridge_native(&b, "explorer_open_terminal", args), "shell intercepted")
 	// A checkout override must not open a terminal in the owning session.

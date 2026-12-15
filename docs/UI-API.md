@@ -204,14 +204,21 @@ A ghost follows the pointer and the destination highlights. Handle only payload 
 target understands. A file source can use `{kind = "file", path = path}` locally and
 `{kind = "file", handle = handle}` with the opaque checkout handle on web. A browser
 sends only `source` (node ID), `zone` and `alt` in the drop event's args; the host resolves
-the payload from the current tree, never from client data. An expired generation, vanished
-source or untrusted endpoint cancels the drag. Commands still go through normal caller checks.
+the payload from the current tree, never from client data. A tab drag expires on a new
+generation. A bundled row drag can continue after repaint if the same enabled row still
+has the same drag preset. The target is resolved again, and the host still refuses stale
+web events and untrusted endpoints. Commands still go through normal caller checks.
 
 In the bundled **Session** strip, a tab dragged over a tab uses its left and right halves
 (`left` = before, `right` = after). The insertion mark is the gap in the target pane’s
 strip. `move_tab.index` is zero-based **without** the dragged tab. A pane center moves the
 tab to that pane; an edge calls `split_pane` with the target `pane`, the dragged `tab_id` and
 `direction` (`top` → `up`, `bottom` → `down`). Even a zoomed pane uses its ID from `panes`.
+The current `panes.sessions[]` entry projects `split_axes` keyed by destination pane ID,
+then source pane ID (both strings). Pass `split_axes[tostring(destination)]` as the drop
+preset’s `split_axes` and the source `pane` in the tab preset. The letters `x` (left/right)
+and `y` (top/bottom) mark possible splits; an empty string means neither. Unsupported
+edges have no tint or action. The command rechecks room and the pane limit at release.
 
 A tree row dropped on a row or tab uses `center`. Project files use `{kind = "file",
 handle = entry.path}`. With `selection = true` on a selected file source, the host adds
@@ -228,7 +235,7 @@ uses the normal browser caller for each command, including `show_file` and `move
 
 For legacy local row drops (no `on_drag`), the Mac window supplies the source row's
 `on_drop` preset as `row` only to a visible bundled drop intent in the same component.
-Unlike a typed drag, this survives a new tree generation if the source row still has the
+Like a typed row drag, this survives a new tree generation if the source row still has the
 same preset. A bundled target with
 `accept_files = true` can also receive one Finder path as `file`. A receiving slot with
 `folders_only = true` gets `folders` instead; `ignore_files = true` consumes the drop. A

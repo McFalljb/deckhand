@@ -1354,7 +1354,7 @@ test("windowed palette keeps every keyboard target and reveals the same last row
   });
 });
 
-for (const gesture of ["double click", "shortcuts", "file keys", "copy into folder", "typed drag", "tab insertion"]) test(`explorer input: ${gesture}`, async () => {
+for (const gesture of ["double click", "shortcuts", "file keys", "copy into folder", "typed drag", "tab insertion", "split refusal", "row refresh"]) test(`explorer input: ${gesture}`, async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {
     const { link, sent } = fakeLink();
@@ -1434,6 +1434,38 @@ for (const gesture of ["double click", "shortcuts", "file keys", "copy into fold
       }
     } else {
       const send = (el: FakeElement, type: string, x: number) => el.dispatchEvent(Object.assign(new FakeEvent(type, { bubbles: true, clientX: x }), { clientY: 100, altKey: true }));
+      if (gesture === "split refusal") {
+        const actions = [...full.actions];
+        actions[2] = { id: "land", args: { accept_drag: true, split_axes: { "1": "y" } }, kind: 2 } as typeof actions[number];
+        actions[3] = { id: "tab", args: { kind: "tab", id: 7, pane: 1 }, kind: 2 } as typeof actions[number];
+        link.emit({ ...full, actions, gen: 2 });
+        show();
+        const preview = root.find(e => e.style.pointerEvents === "none" && e.style.position === "fixed")!;
+        const dest = root.find(e => e.getAttribute("data-uit-key") === "pane")!;
+        for (const x of [1, 160]) {
+          send(root.one("uit-k-tab")!, "dragstart", 100);
+          send(dest, "dragover", x);
+          assert.equal(preview.style.display, x === 1 ? "none" : "block");
+          send(dest, "drop", x);
+        }
+        assert.deepEqual(events().map(e => e.args.zone), ["center"]);
+        client.stop();
+        return;
+      }
+      if (gesture === "row refresh") {
+        for (const gen of [2, 3]) {
+          send(root.one("uit-tree-label")!, "dragstart", 100);
+          send(root.one("uit-k-tab")!, "dragover", 100);
+          const actions = [...full.actions];
+          if (gen === 3) actions[1] = { id: "file", args: { kind: "file", handle: "changed" }, kind: 2 };
+          link.emit({ ...full, gen, actions });
+          show();
+          send(root.one("uit-k-tab")!, "drop", 100);
+          assert.deepEqual(events().map(e => e.gen), [2], "only the identical row may carry over");
+        }
+        client.stop();
+        return;
+      }
       if (gesture === "tab insertion") {
         const dest = root.find(e => e.getAttribute("data-uit-key") === "dest")!;
         dest.dispatchEvent(Object.assign(new FakeEvent("drop", { bubbles: true }), { dataTransfer: { getData: () => "/raw/path" } }));

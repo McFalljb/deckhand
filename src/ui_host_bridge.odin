@@ -139,6 +139,7 @@ UI_Host_Bridge :: struct {
 	mod_caps:    map[string]core.Mod_Caps, // the running mods' approved caps (keys owned), as of the last package read
 	synced:      u64, // the State.version the views were last projected from (0: never)
 	synced_cp, synced_ledger, synced_editor, synced_syntax: u64,
+	synced_centre: core.Pane_Centre,
 	files_at: time.Tick,
 	changes_menu_session: u64,
 	changes_menu_count: Maybe(int),
@@ -395,7 +396,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		else do s.version += 1
 	}
 	// nothing changed since (a frame with no command): no projection at all
-	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen
+	unchanged := cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre
 	// Refining the palette's file matches invalidates only the private window selector,
 	// not every action's enablement and the entire desk on every slice.
 	quick_changed := false
@@ -476,6 +477,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		cp = &local
 	} else if unchanged do return false
 	b.synced = s.version
+	b.synced_centre = core.pane_centre
 	b.synced_window = ui_bridge_window_gen
 	ui_bridge_sync_look(b, s)
 	scope := core.Ui_View_Scope{cache = &b.views, timed = timed, library = &b.library, web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}

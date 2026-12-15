@@ -1386,8 +1386,9 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
     - Drop in the middle of another pane to move the tab there.
     - Drop near the left, right, top or bottom edge of a pane to split it. The tinted half
       shows where the tab will go. You can make the first split this way too.
-    Dropping outside a target changes nothing. A pane’s only tab can’t split beside itself.
-    The usual space and eight-pane limits apply; moving a pane’s last tab closes that pane.
+    An edge stays unlit and does nothing if there isn’t room, a split would exceed eight
+    panes, or you’re dragging a pane’s only tab beside itself. Moving a pane’s last tab
+    elsewhere closes that pane.
   - **To resize panes**, drag the line between them; double-click it to make the two sides
     equal. **Even out panes** (palette, Window menu) gives every pane equal room.
   - **To unsplit**, press ⇧⌘W (**Close pane (its tabs stay)**): the pane goes and its tabs join
@@ -2323,8 +2324,9 @@ project when no session is open. Use **Session** to go back.
   then go to **IDE**. Drag a row, or any row in a selection, onto the **Session** project tab.
   A shell gets shell-quoted paths; an agent gets the paths in its prompt. Neither presses
   Return. You can also right-click and choose **Insert path in** the named tab or **Insert
-  relative path** for names relative to the checkout. These choices are disabled without a
-  running local shell or agent in the focused pane.
+  relative path** for names relative to the checkout. Deckhand adds `./` before a leading
+  `-` or `#` and quotes names with spaces or shell punctuation. These choices are disabled
+  without a running local shell or agent in the focused pane.
 - Drop selected rows onto a folder, a file (its folder) or below the rows (the checkout root)
   and choose **Move here** or **Copy here**. Hold ⌥ (Alt) to copy only. **Cancel** leaves
   both folders unchanged. An unreadable folder shows **Retry**.

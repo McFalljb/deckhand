@@ -441,6 +441,13 @@ panes_geometry_limits_and_ids_properties :: proc(t: ^testing.T) {
 		core.pane_move_tab(s, shells[i], np)
 	}
 	testing.expect(t, len(s.panes) == core.PANES_MAX && core.pane_split(s, s.panes[0].id, .Right) == 0)
+	for web in ([]bool{false, true}) {
+		text, _ := core.ui_view_json(state, "panes", {web = web})
+		for from, i in s.panes {
+			key := fmt.tprintf("sessions.0.split_axes.%d.%d", s.panes[0].id, from.id)
+			testing.expect_value(t, core.json_path(text, key), i == 0 ? "" : "xy") // lone tabs free a pane
+		}
+	}
 	pn_check(t, s)
 
 	h := core.Open_Session{id = core.new_id(), home = true}

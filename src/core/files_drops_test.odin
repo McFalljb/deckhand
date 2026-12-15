@@ -60,6 +60,12 @@ pane_drop_texts :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "")
 	testing.expect_value(t, s, `'/p/a.txt' rel/x '@types/y' `)
 	testing.expect_value(t, codex_command_text(s), "")
+	// A relative name can land after a command in the agent's shell mode.
+	for kind in ([]Pane_Drop_Tab{.Agent, .Codex}) {
+		s, err = pane_drop_text(.Insert_Prompt, kind, {"a;sh<b", "--force", "#x", "$(x)", "a space", "a-z_0.9/+"})
+		testing.expect_value(t, err, "")
+		testing.expect_value(t, s, `'a;sh<b' ./--force './#x' '$(x)' 'a space' a-z_0.9/+ `)
+	}
 	// a control character in a name (a newline would press Enter): nothing is sent
 	_, err = pane_drop_text(.Insert_Prompt, .Agent, {"/p/a\nb"})
 	testing.expect(t, err != "", "a newline refused")

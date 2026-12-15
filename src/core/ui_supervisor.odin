@@ -83,6 +83,7 @@ Ui_Supervisor :: struct {
 	wbuf:         [dynamic]u8,
 	sent:         map[string]u64, // selector -> the hash the host has
 	sent_version: u64,
+	sent_centre: Pane_Centre,
 	sent_cp_rev:  u64, // ui_control_plane_rev when the host last got the views
 	sent_ledger:  u64, // ledger_generation() of the Ship's Log the host last got
 	cp:           Ui_Control_Plane, // the control plane's stores as last read (in cp_arena; its atlas: atlas's)
@@ -415,7 +416,7 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 @(private = "file")
 ui_supervisor_views :: proc() {
 	if ui_library_poll(&ui_sup.library) do state.version += 1
-	if ui_sup.sent_version == state.version && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
+	if ui_sup.sent_version == state.version && ui_sup.sent_centre == pane_centre && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
 	scope := Ui_View_Scope{cache = &ui_sup.views, web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
 	view := ui_supervisor_cp()^
 	ui_library_request(&ui_sup.library, &state, &view, true)
@@ -457,6 +458,7 @@ ui_supervisor_views :: proc() {
 	}
 	strings.write_string(&b, "}}")
 	ui_sup.sent_version = state.version
+	ui_sup.sent_centre = pane_centre
 	ui_sup.sent_cp_rev = ui_control_plane_rev
 	ui_sup.sent_ledger = ui_sup.atlas_ledger
 	if n > 0 || full do ui_supervisor_write(strings.to_string(b))

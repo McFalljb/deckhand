@@ -152,6 +152,7 @@ UI_Host_Bridge :: struct {
 	synced_cp, synced_ledger, synced_editor, synced_syntax, synced_files_gen: u64,
 	synced_centre: core.Pane_Centre,
 	synced_width: string,
+	synced_short: bool,
 	files_at: time.Tick,
 	changes_menu_session: u64,
 	changes_menu_count: Maybe(int),
@@ -471,9 +472,9 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	// make the next core change (e.g. opening a folder) look unchanged.
 	if core.ui_library_poll(&b.library) do ui_bridge_window_gen += 1
 	// nothing changed since (a frame with no command): no projection at all, unless a local
-	// intent or width-class change mounted a component whose selector was deferred while unmounted.
+	// intent or viewport class change mounted a component whose selector was deferred while unmounted.
 	any_stale_used := ui_bridge_any_stale_used(b)
-	unchanged := !any_stale_used && cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre && b.synced_width == b.host.width_class
+	unchanged := !any_stale_used && cp == nil && b.synced != 0 && b.synced == s.version && b.synced_window == ui_bridge_window_gen && b.synced_centre == core.pane_centre && b.synced_width == b.host.width_class && b.synced_short == b.host.short
 	// Link drops and mirrored tabs change the replica without a local command (State.version).
 	machines := client.machines_gen
 	unchanged = unchanged && b.synced_machines == machines
@@ -575,7 +576,7 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	b.synced = s.version
 	b.synced_machines = machines
 	b.synced_centre = core.pane_centre
-	b.synced_width = b.host.width_class
+	b.synced_width, b.synced_short = b.host.width_class, b.host.short
 	b.synced_window = ui_bridge_window_gen
 	ui_bridge_sync_look(b, s)
 	scope := core.Ui_View_Scope{cache = &b.views, timed = timed, library = &b.library, web = b.cfg.platform == "web", profile = uiir.PROFILE_NAMES[b.cfg.profile], platform = b.cfg.platform}
@@ -1488,7 +1489,7 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 					ratio, numeric := strconv.parse_f64(ev.value)
 					if box.found && numeric {
 						span := s.tree.nodes[i].layout.dir == .Row ? box.boundingBox.width : box.boundingBox.height
-						delta := (f32(ratio) - uit_grow_ratio(s.tree, i)) * span / px(1)
+						delta := (f32(ratio) - uit_grow_ratio(s.tree, i, span)) * span / px(1)
 						fmt.sbprintf(&sb, `,"delta":%.2f,"first":%.2f,"second":%.2f`, delta, f32(ratio)*span/px(1), (1-f32(ratio))*span/px(1) - UIT_SPLIT_HANDLE)
 					}
 				}
@@ -2429,7 +2430,8 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	ui_bridge_watch(b)
 	ui_bridge_search_step(&b.search)
 	ui_bridge_copies_step(b)
-	resized := uilua.host_set_width(&b.host, int(w / px(1) / max(1, font_config.ui_pt / 13)))
+	point := px(1) * max(1, font_config.ui_pt / 13)
+	resized := uilua.host_set_width(&b.host, int(w / point), int(h / point))
 	if !ui_bridge_sync_views(b, state) && resized {
 		uilua.host_update(&b.host)
 		if ui_bridge_any_stale_used(b) do ui_bridge_sync_views(b, state)

@@ -17,8 +17,8 @@ local function counts(p)
 	add(p.questions, p.questions == 1 and "question" or "questions")
 	add(p.unread, "unread")
 	local detail = table.concat(list, " · ")
-	local summary = #list == 0 and "Fleet" or #list > 2 and p.needing > 0 and (p.needing .. (p.needing == 1 and " needs attention" or " need attention")) or detail
-	return ui.row{key = "counts", min_h = 32, pad = {0, 8}, align = "center",
+	local summary = #list == 0 and "Fleet" or (#list > 2 or p.tight) and p.needing > 0 and (p.needing .. (p.needing == 1 and " needs attention" or " need attention")) or detail
+	return ui.row{key = "counts", h = not p.phone and 28 or nil, min_h = p.phone and 32 or nil, pad = {0, 8}, align = "center",
 		k.button{key = "open:fleet", label = "Fleet" .. (#list > 0 and " · " .. detail or ""), intent = "quiet", dense = true, pad = 4, hide_label = true, icon = "deck", w = "grow",
 			on_press = ui.intent("open", {id = "fleet"}),
 			ui.text{key = "summary", summary, w = "grow", clip = true, live = "polite", tone = p.waiting > 0 and "waiting" or p.errors > 0 and "error" or "secondary"},
@@ -47,10 +47,11 @@ local function search()
 end
 
 local function header(p)
-	return ui.row{key = "header", min_h = 46, pad = {0, 8}, align = "center",
-		p.mac and ui.spacer{key = "lights", w = 70} or ui.text{key = "title", "Bridge", weight = "semibold", role = "heading", clip = true},
+	return ui.row{key = "header", h = 40, pad = {0, 8}, align = "center",
+		p.mac and ui.spacer{key = "lights", w = 84} or ui.text{key = "title", "Bridge", weight = "semibold", role = "heading", clip = true},
 		ui.spacer{key = "gap", grow = 1},
-		search(),
+		-- Search is also the first item in Bridge actions.
+		not (p.mac and p.tight) and search() or false,
 		k.icon_button{key = "open:bell", icon = "bell", label = "Notifications · " .. p.unread .. " unread", dense = true,
 			fg = p.unread > 0 and "accent" or "text_secondary", on_press = ui.intent("open", {id = "bell"})},
 		k.icon_button{key = "more", icon = "more", label = "Bridge actions", dense = true, on_press = ui.intent("more")},
@@ -66,7 +67,8 @@ return ui.component{
 	select = function(v)
 		local a, n, status = v.attention or {}, v.notifications or {}, v.desk or v.navigation or v.status or {}
 		local visible = (status.left_tab or "sessions") == "sessions" and (status.home_open == true or status.atlas_focus or status.focus_widget == "atlas")
-		return {narrow = v.client.width_class == "narrow", home_open = visible, mac = v.client.caps.local_window,
+		local phone = v.client.profile == "compact"
+		return {phone = phone, tight = not phone and (v.client.width_class ~= "wide" or (status.left_width or 300) < 270), home_open = visible, mac = v.client.caps.local_window,
 			atlas_action = visible and not status.home_open and deck.act("set_focus", {widget = ""}) or deck.act("set_home", {open = not visible}),
 			session_keys = a.session_keys or {}, needing = a.needing_you or 0,
 			waiting = a.waiting or 0, approvals = #(a.confirmations or {}), questions = a.questions or 0,
@@ -84,9 +86,10 @@ return ui.component{
 		end
 		return ui.column{key = "bridge", role = "navigation", w = "100%",
 			header(p), ui.separator{key = "header_line"},
-			ui.row{key = "primary", pad = {8, 8, 4, 8}, gap = 8,
-				k.button{key = "open:picker", label = "New…", icon = "plus", w = "grow", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more")},
-				k.button{key = "atlas", label = "Atlas", icon = "file_agent", w = "grow", fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_bg, border = ui.tokens.atlas_line, selected = p.home_open, on_press = p.atlas_action,
+			ui.row{key = "primary", pad = {4, 8, 0, 8}, gap = 8,
+				k.button{key = "open:picker", label = "New…", icon = "plus", hide_label = p.tight, h = 28, dense = true, w = "grow", weight = "semibold", on_press = ui.intent("open", {id = "picker"}), on_context = ui.intent("more"),
+					p.tight and ui.tooltip{key = "tip", "New…"} or false},
+				k.button{key = "atlas", label = "Atlas", icon = "file_agent", hide_label = p.tight, h = 28, dense = true, w = "grow", fg = ui.tokens.atlas_accent or "purple", bg = ui.tokens.atlas_bg, border = ui.tokens.atlas_line, selected = p.home_open, on_press = p.atlas_action,
 					ui.tooltip{key = "tip", "Toggle Atlas ⌘J"},
 					p.proposals > 0 and ui.badge{key = "unread", tostring(p.proposals), fg = ui.tokens.atlas_accent or "purple"} or false},
 			},
@@ -96,10 +99,7 @@ return ui.component{
 				k.menu_item{key = "open:fleet", label = "Fleet", icon = "deck", on_press = ui.intent("open", {id = "fleet"})},
 				k.menu_item{key = "open:bell", label = "Notifications", icon = "bell", desc = tostring(p.unread), on_press = ui.intent("open", {id = "bell"})},
 				k.menu_item{key = "open:usage", label = "Usage", icon = "clock", on_press = ui.intent("open", {id = "usage"})},
-				k.menu_item{key = "deck", label = "Deck", icon = "deck", on_press = ui.intent("deck")},
-				p.narrow and k.menu_item{key = "jobs", label = "All jobs", on_press = ui.intent("go", {action = deck.act("set_left_tab", {tab = "all_jobs", keep_layout = true})})} or false,
-				p.narrow and k.menu_item{key = "tools", label = "All workspace tools", on_press = ui.intent("go", {action = deck.act("set_left_tab", {tab = "inventory", keep_layout = true})})} or false,
-				p.narrow and k.menu_item{key = "library", label = "Tool library", on_press = ui.intent("go", {action = deck.act("set_focus", {widget = "settings_tools"})})} or false} or false,
+				k.menu_item{key = "deck", label = "Deck", icon = "deck", on_press = ui.intent("deck")}} or false,
 		}
 	end,
 	compact = function(p, st, ctx)
@@ -114,7 +114,6 @@ return ui.component{
 	end,
 	intents = {
 		more = function(st) st.more = not st.more end,
-		go = function(st, a) st.more = false; deck.actions.dispatch(a.action) end,
 		deck = function(st) st.more = false; deck.actions.dispatch(deck.act("show_no_session")) end,
 		open = function(st, a)
 			st.more = false

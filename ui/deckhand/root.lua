@@ -144,11 +144,11 @@ end
 local function rails(p)
 	-- The outer split always reserves the same share for the navigator. Only
 	-- the inner split divides the remaining space with the Inspector.
-	-- Preserve Study 06's proportions at the default settings; apply the
-	-- user's adjustments on top, independently for each rail.
-	local left_weight = math.max(200, 260 + p.left_width - 300)
+	-- Left weight is also its preferred maximum, in logical points. The
+	-- split shrinks proportionally below the reference desktop width.
+	local left_weight = math.max(200, p.left_width)
 	local right_weight = math.max(240, 281.5 + p.right_width - 320)
-	local rest = p.left and 1396 - left_weight or 1396
+	local rest = p.left and 1440 - left_weight or 1440
 	local inspect = not p.global and not p.welcome
 	local right = inspect and not p.overlay_rails and (p.right or p.inspect)
 	local body = ui.column{key = "work", grow = right and rest - right_weight or rest, h = p.mac and (p.left or right) and "100%" or nil, min_w = 480, bg = "bg_app",

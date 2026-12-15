@@ -4110,3 +4110,50 @@ sidebar_folder_reopens :: proc(t: ^testing.T) {
 	s := core.cur()
 	testing.expect(t, core.files_ad_hoc(s) && len(s.tabs) == 1 && s.active_tab == s.tabs[0].id && s.tabs[0].title == "note.txt")
 }
+
+// In a short Bridge each pinned destination still has its own pointer and keyboard target.
+@(test)
+bridge_short_rail :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("short-rail")
+	defer proof_rm(dir)
+	s := proof_state()
+	s.layout.left_width = core.LEFT_WIDTH_DEFAULT
+	clear(&s.pending_confirmations)
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	previous := f32(core.LEFT_WIDTH_DEFAULT)
+	for size in ([][2]f32{{1920, 1080}, {1440, 900}, {1280, 800}, {1024, 700}, {900, 600}, {800, 520}, {800, 480}}) {
+		if uilua.host_set_width(&b.host, int(size.x), int(size.y)) do uilua.host_update(&b.host)
+		for _ in 0 ..< 2 do proof_frame(t, &b, "short rail", width = size.x, height = size.y)
+		tree := ui_bridge_tree(&b)
+		strip := proof_find(tree, "deckhand.navigation")
+		rail, _ := proof_box(&b, proof_id(tree, "navigator"))
+		list, _ := proof_box(&b, proof_id(tree, "session_scroll"))
+		testing.expectf(t, list.w > rail.w/2 && list.y >= rail.y && list.y + list.w <= rail.y + rail.w, "visible sessions %v dominate %v", list, rail)
+		testing.expectf(t, rail.z >= core.LEFT_MIN - 0.5 && rail.z <= previous + 0.5, "Bridge shrinks with the window: %v", rail)
+		previous = rail.z
+		header := proof_find(tree, "header", proof_find(tree, "deckhand.bridge"))
+		for key in ([]string{"search", "open:bell", "more", "hide_rail"}) {
+			if key == "search" && size.x < 1200 do continue
+			button, shown := proof_box(&b, proof_id(tree, key, header))
+			testing.expectf(t, shown && button.x >= px(LIGHTS_X + LIGHTS_W) && button.x + button.z <= rail.x + rail.z, "%s clear of traffic lights: %v", key, button)
+		}
+		if size.y >= 850 {
+			testing.expect(t, tree.nodes[strip].kind == .Column, "labelled links")
+			continue
+		}
+		if !testing.expect(t, tree.nodes[strip].kind == .Row, "links in one strip") do continue
+		end := rail.x
+		for key in ([]string{"open_docks", "open:projects", "open:chats", "jobs", "tools", "library", "settings"}) {
+			id := proof_id(tree, key, strip)
+			r, shown := proof_box(&b, id)
+			testing.expectf(t, shown && r.x >= end - 0.5 && r.z > 0 && r.x + r.z <= rail.x + rail.z + 0.5 && r.y >= list.y + list.w && r.y + r.w <= rail.y + rail.w + 0.5, "%s %v in %v", key, r, rail)
+			end = r.x + r.z
+			before := len(proof_runs)
+			testing.expect(t, proof_activate(&b, id) && proof_click(&b, id), key)
+			testing.expect_value(t, len(proof_runs), before + 2)
+		}
+	}
+}

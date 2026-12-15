@@ -201,7 +201,8 @@ headless_handle :: proc(hs: ^Headless, line: string) -> bool {
 			}
 		}
 		if viewport, ok := o["viewport"].(json.Object); ok && profile == PROFILE_DESKTOP {
-			if width, has := viewport["w"].(json.Integer); has && width > 0 && host_set_width(h, int(width)) do host_update(h)
+			height := viewport["h"].(json.Integer) or_else 0
+			if width, has := viewport["w"].(json.Integer); has && width > 0 && host_set_width(h, int(width), int(height)) do host_update(h)
 		}
 		host_activate(h, profile)
 		i := find_client(hs, string(client))

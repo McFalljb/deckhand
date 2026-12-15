@@ -7,6 +7,16 @@ end
 
 function kit.button(p)
 	named(p)
+	-- A pinned destination keeps its button identity, action and selection.
+	-- Stack the small count under its glyph so seven fit at the rail minimum.
+	if p.strip then
+		local count = tonumber(p.desc)
+		p[1] = ui.column{key = "tile", align = "center",
+			ui.icon{key = "glyph", name = p.icon},
+			count and ui.badge{key = "count", count > 99 and "99+" or tostring(count), h = 15, pad = {0, 1}} or ui.spacer{key = "space", h = 15}}
+		p[2] = ui.tooltip{key = "tip", p.label .. (p.desc and " · " .. p.desc or "")}
+		p.strip, p.icon, p.desc, p.hide_label, p.justify, p.pad, p.h = nil, nil, nil, true, "center", 1, 34
+	end
 	local intent = p.intent or "secondary"
 	if intent == "primary" then
 		p.bg, p.fg, p.weight = "accent", "text_on_accent", "semibold"

@@ -267,18 +267,22 @@
 .uit-p-desktop [data-uit-key="navigator"] { overflow-y: auto; }
 .uit-p-desktop [data-uit-key="navigator"] > .uit-n { flex-shrink: 0; }
 .uit-p-desktop [data-uit-key="deckhand.sidebar"] { overflow: auto; }
-.uit-p-desktop [data-slot="navigator"] > [data-uit-key="deckhand.sidebar"] { min-height: 16rem !important; }
-.uit-p-desktop [data-uit-key="session_scroll"] { min-height: 8rem !important; }
+.uit-p-desktop .uit-k-row[data-uit-key="deckhand.navigation"] .uit-k-badge { font-size: 11px; line-height: 15px; }
+.uit-p-desktop .uit-k-row[data-uit-key="deckhand.navigation"] .uit-k-spacer { flex: none; }
+.uit-p-desktop [data-uit-key="deckhand.sidebar"] > [data-uit-key="search"] input { padding-block: 0; }
+/* Keep the rows compact at larger text sizes; the labels still scale. */
+.uit-p-desktop :is([data-uit-key="deckhand.bridge"], [data-uit-key="view_bar"]) > :is([data-uit-key="counts"], [data-uit-key="header"], [data-uit-key="filters"], [data-uit-key="primary"]) > button {
+  min-height: 28px !important; padding-block: 2px !important;
+}
 .uit-p-desktop [data-ui-trusted][data-uit-key="explorer"] { width: 15rem !important; overflow-y: auto; }
 .uit-p-desktop [data-uit-key="explorer"] > [data-uit-key="project_scroll"] { min-height: 7rem !important; }
 .uit-p-desktop [data-uit-key="mode_scroll"] { height: auto !important; overflow-x: auto; flex: none; }
 [data-uit-key="modes"] { overflow-x: auto; }
 [data-uit-key="modes"] > button { flex: none !important; }
-.uit-p-desktop [data-uit-key="deckhand.bridge"] :is([data-uit-key="primary"], [data-uit-key="secondary"]) { flex-wrap: wrap; }
-.uit-p-desktop [data-uit-key="navigator"] [data-uit-key="primary"] > .uit-k-button { flex: 1 0 44%; justify-content: center; min-height: 32px; }
+.uit-p-desktop [data-uit-key="navigator"] [data-uit-key="primary"] > .uit-k-button { flex: 1 0 44%; justify-content: center; }
 .uit-p-desktop [data-uit-key="open:picker"] { background: var(--uit-c-pop); border: 1px solid var(--uit-c-line); font-weight: 600; }
 .uit-p-desktop .uit-k-button[data-uit-key="atlas"] { color: var(--ui-atlas_accent); background-color: var(--ui-atlas_bg); border: 1px solid var(--ui-atlas_line); }
-.uit-p-desktop :is([data-uit-key="view_bar"], [data-uit-key="counts"]) { flex-wrap: wrap; color: var(--uit-c-muted); font-size: .71875rem; }
+.uit-p-desktop :is([data-uit-key="view_bar"], [data-uit-key="counts"]) { color: var(--uit-c-muted); font-size: .71875rem; }
 .uit-p-desktop [data-uit-key="view_bar"] > button { padding: 3px 5px; min-height: 24px; }
 .uit-p-desktop [data-uit-key="view_bar"] .uit-desc { display: none; }
 .uit-p-desktop [data-uit-key="deckhand.sidebar"] > [data-uit-key="header"] > [data-uit-key="title"] { letter-spacing: 1.1px; font-size: 10.5px; text-transform: uppercase; font-weight: 600; }

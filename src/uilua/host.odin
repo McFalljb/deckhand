@@ -163,7 +163,8 @@ Host :: struct {
 	light:        bool,
 	root:         string,
 	platform:     string,
-	width_class: string, // desktop; compact is always narrow
+	width_class:  string, // desktop; compact is always narrow
+	short:        bool, // desktop presentation only
 	local_window: bool, // native by default; cleared by headless_init
 	state_store:  map[string]Stored_State,
 	effects:      [dynamic]Effect,
@@ -395,12 +396,14 @@ host_set_view :: proc(h: ^Host, selector, text: string, canonical := false) -> b
 	return true
 }
 
-// Only the controlling desktop's client readers depend on its width. Compact
-// has a separate tree and always reports narrow, including in landscape.
-host_set_width :: proc(h: ^Host, width: int) -> bool {
+// Leave over half the rail for scrolling: budget 206 pt for the Bridge
+// controls and hairlines, seven 30 pt links and a 9 pt divider/inset.
+// Compact owns a separate drawer; older subscriptions have no height.
+host_set_width :: proc(h: ^Host, width: int, height := 0) -> bool {
 	class := uiir.width_class(width)
-	if class == h.width_class do return false
-	h.width_class = class
+	short := height > 0 && height < 2 * (206 + 7 * 30 + 9)
+	if class == h.width_class && short == h.short do return false
+	h.width_class, h.short = class, short
 	if h.cur != nil do for _, u in h.cur.units[PROFILE_DESKTOP] do if "client" in u.deps do u.dirty = true
 	return true
 }
@@ -453,6 +456,8 @@ client_json :: proc(h: ^Host, profile: u8) -> string {
 	json_str(&b, h.platform)
 	strings.write_string(&b, `,"width_class":`)
 	json_str(&b, profile == PROFILE_COMPACT ? "narrow" : h.width_class)
+	strings.write_string(&b, `,"height_class":`)
+	json_str(&b, profile == PROFILE_DESKTOP && h.short ? "short" : "tall")
 	strings.write_string(&b, `,"profile":`)
 	json_str(&b, uiir.PROFILE_NAMES[profile])
 	strings.write_byte(&b, '}')

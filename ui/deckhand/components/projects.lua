@@ -112,10 +112,10 @@ local function view(p, st, compact)
 		end
 	end
 	if compact or not p.left then return ui.column{key = "overlay", dialog} end
-	return ui.column{key = "links",
-		k.button{intent = "quiet", justify = "start", key = "open:projects", icon = "folder", label = "Projects", desc = p.projects > 0 and tostring(p.projects) or nil, w = "grow",
+	return (p.strip and ui.row or ui.column){key = "links", w = "100%",
+		k.button{strip = p.strip, intent = "quiet", justify = "start", key = "open:projects", icon = "folder", label = "Projects", desc = p.projects > 0 and tostring(p.projects) or nil, w = "grow",
 			on_press = ui.intent("open", {mode = "projects", serial = p.serial})},
-		k.button{intent = "quiet", justify = "start", key = "open:chats", icon = "chat", label = "Chats", desc = p.chats > 0 and tostring(p.chats) or nil, w = "grow",
+		k.button{strip = p.strip, intent = "quiet", justify = "start", key = "open:chats", icon = "chat", label = "Chats", desc = p.chats > 0 and tostring(p.chats) or nil, w = "grow",
 			on_press = ui.intent("open", {mode = "chats", serial = p.serial})}, dialog}
 end
 
@@ -156,7 +156,7 @@ return ui.component{
 		return {can_open = can_open, folder_note = not can_open and " · at your Mac · " .. (ws.host or "Deckhand host") or "",
 			only = only, host = ws.host or "This Mac", recent = ws.recent_folders or {},
 			repositories = folders.repositories or {}, loading = folders.loading,
-			projects = count, chats = n, chat = id, focused = active,
+			strip = v.client.height_class == "short", projects = count, chats = n, chat = id, focused = active,
 			selected = ws.selected, name = window.rename_name, target = target, request = serial > consumed and r.id, serial = serial,
 			left = status.left_open ~= false, web = not can_open}
 	end,

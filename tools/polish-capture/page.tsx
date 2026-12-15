@@ -126,6 +126,31 @@ window.capture = async ({screen, mode, theme, platform}, raw, {code, markdown, t
   // Check the actual layout, not just the presence of offscreen DOM nodes.
   const node = key => document.querySelector(`[data-ui-trusted][data-uit-key="${key}"]`);
   const check = (ok, what) => { if (!ok) throw new Error(`${screen} ${innerWidth}x${innerHeight}: ${what}`); };
+  if (screen === 'desk-busy' && !phone) {
+    const rail = node('navigator').getBoundingClientRect();
+    const list = node('session_scroll').getBoundingClientRect();
+    const strip = document.querySelector('.uit-k-row[data-uit-key="deckhand.navigation"]');
+    const zoom = parseFloat(getComputedStyle(document.documentElement).fontSize) / 16;
+    const tight = innerWidth / zoom < 1200;
+    check(list.height > rail.height / 2 && list.bottom <= rail.bottom, `session viewport ${list.height} of ${rail.height}`);
+    check(!!strip === (innerHeight / zoom < 850), 'wrong link presentation');
+    if (strip) {
+      const buttons = [...strip.querySelectorAll('button')];
+      check(buttons.length === 7 && strip.querySelectorAll('.uit-k-badge').length === 4, 'missing links or counts');
+      let end = rail.left;
+      for (const button of buttons) {
+        const r = button.getBoundingClientRect();
+        check(r.left >= end - 0.5 && r.right <= rail.right + 0.5 && r.top >= list.bottom && r.bottom <= rail.bottom + 0.5, `overlapping link ${button.dataset.uitKey}`);
+        check(button.tabIndex >= 0 && button.getAttribute('aria-label') && button.querySelectorAll('svg').length === 1, 'unnamed, unreachable or duplicate link glyph');
+        end = r.right;
+      }
+    }
+    const filters = node('filters');
+    check(filters.querySelectorAll('button').length === (tight ? 1 : 4) && filters.clientHeight < 40, 'wrapped session filters');
+    for (const button of node('deckhand.bridge').querySelectorAll('[data-uit-key="primary"] > button')) {
+      check(!!button.querySelector('.uit-label')?.textContent !== tight && button.getAttribute('aria-label'), 'wrong primary label');
+    }
+  }
   if (view.kind !== 'pair') {
     const device = document.querySelector('.device-btn').getBoundingClientRect();
     check(device.top >= 0 && device.bottom <= innerHeight && device.right <= innerWidth, 'This browser outside the viewport');

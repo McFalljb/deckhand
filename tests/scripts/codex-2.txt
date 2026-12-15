@@ -24,14 +24,26 @@ ui_command {"type":"close_session","session":$session,"confirm":"$token"}
 eventually
 assert_state open_sessions.# 0
 assert_rows sessions tidy the README,Untitled session · 2026-10-30 10:00
+clicknode open:projects
+eventually
+assert_state focus.id picker
+assert_node resume:01a1d0d6-5353-7ff3-9308-ff91070ad530/copy/name tidy the README
+assert_node resume:01a1d0d6-5353-7ff3-9308-ff91070ad530/copy/subtitle Codex · Previous conversation
+assert_node resume:01a1d0d6-5353-7ff3-9308-ff91070ad530/action Resume
 shot codex/row
-command {"type":"claude_resume","claude_session_id":"01a1d0d6-5353-7ff3-9308-ff91070ad530"}
-assert_result ok true
+clicknode resume:01a1d0d6-5353-7ff3-9308-ff91070ad530
 eventually
 assert_state open_sessions.# 1
+assert_state open_sessions.0.claude_session_id 01a1d0d6-5353-7ff3-9308-ff91070ad530
 assert_state open_sessions.0.tabs.0.harness codex
+assert_state focus.tab_id $tab
 waitfor resume 01a1d0d6-5353-7ff3-9308-ff91070ad530 10000
 waitstate 10000 open_sessions.0.tabs.0.agent_status.osc7501.state idle
+# The resume command finds that same tab rather than opening a second copy.
+command {"type":"claude_resume","claude_session_id":"01a1d0d6-5353-7ff3-9308-ff91070ad530"}
+assert_result ok true
+assert_state open_sessions.# 1
+assert_state open_sessions.0.tabs.# 1
 ui_command {"type":"quit"}
 assert_result error needs_confirmation
 ui_command {"type":"quit","confirm":"$token"}

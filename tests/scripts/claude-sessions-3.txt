@@ -1,6 +1,6 @@
 # Claude-only sessions, run 3 (tests/scripts/claude-sessions.sh): no Claude Code anywhere. The
-# restored Claude session does not start (its tab says why); no Claude rows in the menus and no
-# picker (pi alone: New session starts it at once); the row still lists; pi works as ever.
+# restored Claude session does not start (its tab says why); the picker marks Claude unavailable;
+# the row still lists; pi works as ever.
 wait 1500
 assert_state claude_installed false
 assert_state open_sessions.# 1
@@ -17,8 +17,20 @@ assert_menurows Pin|New session|New session with flags…|Rename…|-|Sessions b
 shot claude-sessions/missing-menu
 key escape
 wait 300
-# + New session: pi at once, no picker
-clickid new
+# The picker explains the missing harness. Start with pi instead.
+menu new_session
+eventually
+assert_state focus.id picker
+assert_node launch/actions/start Start in proj
+assert_node launch/actions/flags_toggle Flags…
+clicknode harnesses/harness:claude
+eventually
+assert_node launch/missing Claude Code is not installed
+assert_state open_sessions.# 1
+clicknode harnesses/harness:pi
+eventually
+assert_no_node launch/missing
+clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 2
 assert_state open_sessions.1.agent pi
@@ -32,9 +44,13 @@ assert_state open_sessions.0.agent claude
 ui_command {"type":"close_session","session":$session}
 assert_result ok true
 wait 300
+clicknode open:projects
+eventually
+assert_state focus.id picker
+assert_node resume:5e551011-1111-4222-8333-444455556666/copy/name Parser design
 toast_clear
-clickid sess 0
-wait 300
+clicknode resume:5e551011-1111-4222-8333-444455556666
+eventually
 assert_toast Claude Code is not installed
 assert_state open_sessions.# 0
 # agents get the refusal too

@@ -13,13 +13,16 @@ key escape
 eventually
 assert_state focus.kind terminal
 key comma cmd
-wait 300
-clickid spi @Agents
-wait 500
 eventually
-assert_drawn Install agy…
-assert_drawn Not installed
-clickid spi @harness:antigravity
+assert_state focus.id settings
+assert_focused nav/header/search
+type antigravity checklist
+eventually
+clicknode jump:agy_status
+eventually
+assert_node control:agy_status/state Not installed
+assert_node control:agy_status/install Install
+clicknode control:agy_status/install
 eventually
 assert_state pending_confirmations.# 1
 assert_state pending_confirmations.0.summary Install agy, Google's Antigravity CLI? Deckhand asks antigravity-cli-auto-updater-974169037036.us-central1.run.app for the latest version and downloads its .tar.gz from storage.googleapis.com/antigravity-public/antigravity-cli/, checks its SHA-512 against Google's, that agy is signed by Developer ID Application: Google LLC (EQHXZ8M8AV) and notarized by Apple, then puts it at ~/.local/bin/agy. Deckhand does not run agy or change your shell profiles.
@@ -28,8 +31,8 @@ clickid confirm_yes
 eventually 30000
 assert_toast agy 1.5.25 is at ~/.local/bin/agy
 eventually
-assert_not_drawn Install agy…
-assert_not_drawn Update agy…
-assert_drawn 1.5.25
+assert_node control:agy_status/state 1.5.25
+assert_no_node control:agy_status/install
+assert_no_node control:agy_status/available
 shot harness-setup/agy-installed-dark
 quit

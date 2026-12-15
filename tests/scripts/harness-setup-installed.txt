@@ -61,8 +61,12 @@ key escape
 eventually
 assert_state focus.kind terminal
 key comma cmd
-wait 300
-clickid spi @Agents
-wait 500
+eventually
+assert_state focus.id settings
+clicknode rail/section:harnesses
+eventually
+assert_node content/harness-summary/title pi, Claude Code, Codex, Antigravity and Copilot
+assert_node control:pi_status/state 1.5.0
+assert_node control:claude_status/state 2.1.300
 shot harness-setup/settings-installed-dark
 quit

@@ -9,18 +9,31 @@ command {"type":"add_project","cwd":"$homedir/proj"}
 command {"type":"rescan"}
 wait 300
 assert_state codex_installed true
-# 1. + New session: the picker lists pi and Codex (Claude Code is not installed here); Codex (key 2)
-clickid new
+# 1. Projects → New session: Claude Code is unavailable here; start Codex in proj.
+clicknode open:projects
 eventually
-assert_menurows pi|Codex|-|With flags…
+assert_state focus.id picker
+assert_node detail/project/copy/name proj
+clicknode launch/modes/create
+eventually
+assert_node launch/harnesses pi|Claude Code|Codex|Antigravity|Copilot
+assert_node launch/actions/flags_toggle Flags…
+clicknode harnesses/harness:claude
+eventually
+assert_node launch/missing Claude Code is not installed
+clicknode harnesses/harness:codex
+eventually
+assert_no_node launch/missing
+assert_node launch/actions/start Start in proj
 shot codex/picker
-key 2
+clicknode launch/actions/start
 eventually
 assert_state open_sessions.# 1
 assert_state open_sessions.0.agent claude
 assert_state open_sessions.0.tabs.# 1
 assert_state open_sessions.0.tabs.0.kind claude
 assert_state open_sessions.0.tabs.0.harness codex
+assert_state focus.tab_id $tab
 waitfor FAKE CODEX ARGS OK 10000
 waitfor FAKE CODEX TRUST OK 4 5000
 # 2. before the first prompt: Codex's own status, no session id, no row
@@ -95,7 +108,7 @@ assert_not_screen MENTION POPUP
 ui_command {"type":"new_claude_tab","session":$session,"harness":"codex","args":["--bogus"]}
 assert_result error --bogus is not a Codex flag Deckhand passes on
 # 8. its main tab's title and the tab's tooltip say Codex
-hover tab 0
+hovernode tabs/tab:$strip0
 eventually
 assert_tip Codex · model gpt-5.5
 ui_command {"type":"quit"}

@@ -654,12 +654,17 @@ function TooltipView(props: { node: UiNode; attrs: Record<string, any>; elided?:
       const p = placePopover([r.left, r.top, r.width, r.height], 280, 40, win?.innerWidth || 1280, win?.innerHeight || 800);
       setAt({ x: p.x, y: p.y, w: p.w });
     };
-    const hide = () => setAt(null);
-    for (const t of ["pointerenter", "focusin"]) host.addEventListener(t, show);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const hover = () => { timer = setTimeout(show, 500); }; // Native TIP_DELAY; keyboard focus is immediate.
+    const hide = () => { clearTimeout(timer); setAt(null); };
+    host.addEventListener("pointerenter", hover);
+    host.addEventListener("focusin", show);
     for (const t of ["pointerleave", "focusout"]) host.addEventListener(t, hide);
     return () => {
       if (focusable) host.removeAttribute("tabindex");
-      for (const t of ["pointerenter", "focusin"]) host.removeEventListener(t, show);
+      clearTimeout(timer);
+      host.removeEventListener("pointerenter", hover);
+      host.removeEventListener("focusin", show);
       for (const t of ["pointerleave", "focusout"]) host.removeEventListener(t, hide);
     };
   }, []);

@@ -443,6 +443,7 @@ UI_Tree_State :: struct {
 	fades:       map[uiir.Node_Id]Fade, // hover transitions
 	animating, reduce_motion: bool,
 	hover:       uiir.Node_Id,
+	tip_since:   time.Tick, // pointer entered a new control; keyboard focus needs no delay
 	active:      uiir.Node_Id, // pressed, until released
 	last_click:  uiir.Node_Id, // double-click must land on the same control
 	paste_taken: bool, // the tree handled ⌘V; consume Sokol's following paste
@@ -857,6 +858,7 @@ ui_tree_layout :: proc(state: ^UI_Tree_State, stable: bool) {
 	clear(&state.clips)
 	clear(&state.wrap_widths)
 	state.animating = false
+	if state.tip_since != {} && time.tick_since(state.tip_since) >= TIP_DELAY do state.tip_since = {}
 	state.top_modal, state.popup = 0, 0
 	state.dropped, state.culled, state.reflow = 0, 0, false
 	if inspect.on && ui_bridge_live != nil && state == &ui_bridge_live.tree_state {
@@ -1563,7 +1565,7 @@ uit_kind :: proc(w: ^Walker, i: u32, ctx_in: Ctx, parent: Ctx, elem: clay.Elemen
 				if t.nodes[j].kind in INTERACTIVE_KINDS {owner = t.nodes[j].id; break}
 			}
 			if owner == id do text_hit, text_focus = true, true
-			if (s.hover == owner || s.focused == owner) && (trusted || w.popups && !overlay_active()) && uit_room_for(w, 2) {
+			if uit_tipped(s, owner) && (trusted || w.popups && !overlay_active()) && uit_room_for(w, 2) {
 				uit_show_tip(w, elem, uit_elem(s, i, .Text), uiir.node_id_make("deckhand.uit.elide", id, ""), text, trusted)
 			}
 		}
@@ -2265,12 +2267,17 @@ uit_dialog :: proc(w: ^Walker, i: u32, ctx_in: Ctx, elem: clay.ElementId, truste
 			}
 			ctx.igroup, ctx.inav = 0, 0
 			uit_item(w, i, ctx, button, role = .Close, event = n.events[.Toggle], hit = true, focus = true, id = close)
-			if (s.hover == close || s.focused == close) && uit_room_for(w, 2) {
+			if uit_tipped(s, close) && uit_room_for(w, 2) {
 				uit_show_tip(w, button, uit_elem(s, i, .Text), close, "Close (Esc)", trusted)
 			}
 		} else do uit_text(title, txt_single(ctx.fg, WEIGHT_HEADER))
 		for c := first; c != 0; c = t.nodes[c].next_sibling do uit_node(w, c, ctx)
 	}
+}
+
+@(private = "file")
+uit_tipped :: proc(s: ^UI_Tree_State, id: uiir.Node_Id) -> bool {
+	return s.focused == id || (s.hover == id && s.tip_since == {})
 }
 
 @(private = "file")
@@ -2281,7 +2288,7 @@ uit_tooltip :: proc(w: ^Walker, i: u32, ctx: Ctx, parent: Ctx) {
 	if host_i == 0 do return
 	host := t.nodes[host_i].id
 	// shown while its parent is hovered or focused
-	if s.hover != host && s.focused != host do return
+	if !uit_tipped(s, host) do return
 	hit, ok := s.items[host]
 	if !ok do return
 	uit_show_tip(w, hit.elem, uit_elem(s, i), n.id, uiir.str_get(t, n.text), uit_trusted(t, n))
@@ -2910,6 +2917,8 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 			}
 			return true
 		}
+		if it == nil do s.tip_since = {}
+		else if id != s.hover do s.tip_since = time.tick_now()
 		s.hover = it != nil ? id : 0
 		return it != nil
 	case .Down:

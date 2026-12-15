@@ -800,6 +800,14 @@ test("renderer: every Node_Kind draws, with its ARIA; natives are protected; a m
     }
     const btn = root.one("uit-k-button")!;
     assert.match(btn.getAttribute("aria-describedby") ?? "", /^uit-tip-/);
+    const tip = role("tooltip")[0];
+    btn.dispatchEvent(new FakeEvent("pointerenter"));
+    await flush();
+    assert.ok(tip.getAttribute("hidden") != null, "hover waits before showing a tooltip");
+    btn.dispatchEvent(new FakeEvent("pointerleave"));
+    btn.dispatchEvent(new FakeEvent("focusin"));
+    await flush();
+    assert.ok(tip.getAttribute("hidden") == null, "focus shows the description immediately");
     const live = root.find((e) => e.getAttribute("data-uit-key") === "live")!;
     assert.equal(live.getAttribute("aria-live"), "polite");
     assert.equal(live.getAttribute("aria-describedby"), "uit-d-" + live.getAttribute("data-uit-id"));

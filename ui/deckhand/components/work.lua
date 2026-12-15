@@ -35,98 +35,8 @@ local function kind_label(t)
 	return KIND[t.kind] or t.kind
 end
 
-local function marks(t)
-	local m = {}
-	if t.dirty then m[#m + 1] = "●" end
-	if t.waiting then m[#m + 1] = "Waiting" elseif t.question then m[#m + 1] = "Question" elseif t.unseen then m[#m + 1] = t.agent == "working" and "Unread" or "Finished · Unread"
-	elseif t.done then m[#m + 1] = "Finished" end
-	if t.agent == "working" then m[#m + 1] = "Working" elseif t.agent == "error" then m[#m + 1] = "Error" end
-	if t.status == "exited" then m[#m + 1] = "Exited" end
-	if t.preview then m[#m + 1] = "Preview" end
-	if t.permission_mode ~= nil and t.permission_mode ~= "" then m[#m + 1] = t.permission_mode end
-	if (t.comments or 0) > 0 then m[#m + 1] = t.comments .. " comments" end
-	return table.concat(m, " · ")
-end
-
 local ICON = {pi = "harness_pi", agy = "harness_agy", copilot = "harness_copilot", shell = "file_shell", claude = "harness_claude", codex = "harness_codex",
 	browser = "eye", changes = "file_doc", editor = "file_code", markdown = "file_doc", app = "deck"}
-local function tab(t, p, compact, shortcut, index)
-	local d = marks(t)
-	local tip = p.tips["tab:" .. t.id] or ((t.model or "") ~= "" and kind_label(t) .. " · model " .. t.model)
-	return ui.tab{key = "tab:" .. t.id, shortcut = shortcut, label = t.title ~= "" and t.title or kind_label(t),
-		desc = d ~= "" and (kind_label(t) .. " · " .. d) or kind_label(t),
-		active = t.id == p.active, icon = ICON[t.harness] or ICON[t.kind], max_w = 190, clip = true, h = compact and 30 or 38,
-		fg = t.id == p.active and "hi" or "muted", weight = t.id == p.active and "medium" or nil,
-		tone = (t.waiting or t.question) and "waiting" or t.agent == "error" and "error" or (t.done or t.unseen) and "done" or nil,
-		(t.waiting or t.question or t.unseen or t.done) and ui.icon{key = "state", name = (t.waiting or t.question) and "mark_question" or t.unseen and "mark_idle" or "check", tone = (t.waiting or t.question) and "waiting" or "done"} or false,
-		on_press = deck.act("focus_tab", {tab_id = t.id}),
-		on_context = ui.intent("tab_menu", {tab = t.id}),
-		on_drag = ui.intent("source", {kind = "tab", id = t.id, pane = t.pane, index = index, pinned = t.pinned or t.id == p.main_tab}),
-		on_drop = ui.intent("insert_tab", {accept_drag = true, pane = t.pane, index = index}),
-		tip and ui.tooltip{key = "tip", tip} or false,
-		not compact and (t.kind == "pi" or t.pinned and t.kind == "claude") and ui.badge{key = "primary", "Primary", tone = "muted"} or false}
-end
-
--- A tab's menu's commands (tab_do: the menu closes, then this goes).
-local DIRECTIONS = {left = "left", right = "right", up = "above", down = "below"}
-local TAB_OPS = {
-	zoom = function() return deck.act("zoom_pane", {}) end,
-	restart = function(a) return deck.act("restart_session", {session = a.session, tab_id = a.tab}) end,
-	split_right = function(a) return deck.act("split_pane", {direction = "right", tab_id = a.move and a.tab or nil}) end,
-	split_down = function(a) return deck.act("split_pane", {direction = "down", tab_id = a.move and a.tab or nil}) end,
-	move = function(a) return deck.act("move_tab", {tab_id = a.tab, pane = a.pane}) end,
-	keep = function(a) return deck.act("keep_tab", {tab_id = a.tab}) end,
-	close = function(a) return deck.act("close_tab", {tab_id = a.tab}) end,
-	close_session = function(a) return deck.act("close_session", {session = a.session}) end,
-}
-
--- The main tab can only close with its session, regardless of harness.
-local function can_close_tab(t, p)
-	return not t.pinned and t.id ~= p.main_tab
-end
-
--- The right-clicked tab's menu (st.menu_tab).
-local function tab_menu(p, st)
-	if st.menu_tab == 0 then return false end
-	local t
-	for _, x in ipairs(p.tabs) do if x.id == st.menu_tab then t = x end end
-	if t == nil then return false end
-	-- its pane's other tabs (a split takes it along only then) and the pane after its own
-	local others = 0
-	for _, x in ipairs(p.tabs) do if x.pane == t.pane and x.id ~= t.id then others = others + 1 end end
-	-- The clicked tab need not be in the focused pane. Use the core's layout neighbours.
-	local pane, next_pane = {}, 0
-	for i, x in ipairs(p.leaves) do
-		if x.id == t.pane then
-			pane = x
-			if #p.leaves > 1 then next_pane = p.leaves[i % #p.leaves + 1].id end
-		end
-	end
-	local items = {
-		ui.menu_item{key = "split_right", label = "Split right", on_press = ui.intent("tab_do", {op = "split_right", tab = t.id, move = others > 0})},
-		ui.menu_item{key = "split_down", label = "Split down", on_press = ui.intent("tab_do", {op = "split_down", tab = t.id, move = others > 0})},
-		ui.menu_item{key = "move", label = "Move to next pane", disabled = next_pane == 0,
-			on_press = next_pane ~= 0 and ui.intent("tab_do", {op = "move", tab = t.id, pane = next_pane}) or nil},
-	}
-	for _, dir in ipairs({"left", "right", "up", "down"}) do
-		if pane[dir] then items[#items + 1] = ui.menu_item{key = "move_" .. dir, label = "Move tab to the pane " .. DIRECTIONS[dir],
-			on_press = ui.intent("tab_do", {op = "move", tab = t.id, pane = pane[dir]})} end
-	end
-	if t.preview then items[#items + 1] = ui.menu_item{key = "keep", label = "Keep open", on_press = ui.intent("tab_do", {op = "keep", tab = t.id})} end
-	if can_close_tab(t, p) then
-		items[#items + 1] = ui.menu_item{key = "close", label = "Close tab", on_press = ui.intent("tab_do", {op = "close", tab = t.id})}
-	elseif t.id == p.main_tab and not t.pinned and not p.session_home then
-		items[#items + 1] = ui.menu_item{key = "close_session", label = "Close session", on_press = ui.intent("tab_do", {op = "close_session", session = p.session})}
-	end
-	if t.kind == "pi" or t.kind == "claude" then
-		items[#items + 1] = ui.menu_item{key = "restart", label = "Restart session", icon = "refresh",
-			on_press = ui.intent("tab_do", {op = "restart", session = p.session, tab = t.id})}
-	end
-	return ui.menu{key = "tab_menu", on_toggle = ui.intent("dismiss"), w = 224, label = t.title ~= "" and t.title or kind_label(t), table.unpack(items)}
-end
-
-
-
 -- The focused tab's own tools: Restart an exited agent, Reload, Continue elsewhere, Keep a
 -- preview, Markdown source, browser comments (send, edit, delete), close.
 local function tab_tools(t, p, st, compact)
@@ -169,7 +79,7 @@ local function tab_tools(t, p, st, compact)
 		kids[#kids + 1] = ui.toggle{key = "comment_list", label = "Edit comments", on = p.comments_open,
 			on_toggle = ui.intent("comments", {open = not p.comments_open, serial = p.edit_serial})}
 	end
-	if compact and can_close_tab(t, p) then
+	if compact and not t.pinned and t.id ~= p.main_tab then
 		kids[#kids + 1] = ui.button{key = "close", icon = "close", w = 28, clip = true, label = "Close tab", on_press = deck.act("close_tab", {tab_id = t.id})}
 	end
 	if #kids == 0 then return false end
@@ -328,25 +238,7 @@ local function app_form(p, st, compact)
 end
 
 local function strip(p, st, compact)
-	local tabs, focused, number, counts = {}, nil, 0, {}
-	for _, t in ipairs(p.tabs) do
-		local shortcut
-		if not compact and number < 9 and (p.focused_pane == 0 or t.pane == p.focused_pane) then
-			number = number + 1
-			shortcut = "cmd+" .. number
-		end
-		-- The strip lists all panes, but move_tab counts only the destination pane.
-		local pane = t.pane or 0
-		tabs[#tabs + 1] = tab(t, p, compact, shortcut, counts[pane] or 0)
-		counts[pane] = (counts[pane] or 0) + 1
-		if not compact and t.kind == "pi" then
-			tabs[#tabs + 1] = ui.separator{key = "after:" .. t.id}
-		elseif not compact and can_close_tab(t, p) then
-			tabs[#tabs + 1] = ui.button{key = "close:" .. t.id, icon = "close", tone = "muted",
-				clip = true, w = 22, h = 24, pad = {0, 4}, on_press = deck.act("close_tab", {tab_id = t.id})}
-		end
-		if t.id == p.active then focused = t end
-	end
+	local focused = p.focused
 	if p.session == 0 then
 		return ui.text{key = "strip_empty", "No session: start one from the Bridge", pad = {8, 14}, tone = "muted"}
 	end
@@ -381,28 +273,26 @@ local function strip(p, st, compact)
 	} or false
 	if compact then
 		return ui.column{key = "strip", gap = 4,
-			ui.tabs{key = "tabs", table.unpack(tabs)},
+			ui.use("deckhand.tab_strip", {key = "session_strip"}),
 			ui.row{key = "tab_actions", gap = 4,
 				ui.button{key = "new", label = st.new_open and "Close" or "New tab", on_press = ui.intent("new_menu")},
 				tab_tools(focused, p, st, compact),
 			},
 			st.new_open and ui.menu{key = "new_menu", on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
 			alerts(focused, p, st), open_file,
-			tab_menu(p, st),
 			handoff_menu(focused, st),
 			comment_list(focused, p, st),
 		}
 	end
 	return ui.column{key = "strip",
 		ui.row{key = "tab_row", h = 38, pad = {0, 10}, gap = 6, bg = "bg",
-			ui.scroll{key = "tab_scroll", grow = 1, axis = "x", ui.tabs{key = "tabs", table.unpack(tabs)}},
+			ui.use("deckhand.tab_strip", {key = "session_strip", grow = 1}),
 			tab_tools(focused, p, st, compact),
 			ui.button{key = "new", icon = "plus", h = 28, fg = st.new_open and "hi" or "muted", on_press = ui.intent("new_menu", {count = not p.web and not p.chat})},
 			ui.button{key = "context", label = "Context", icon = "file_package", h = 26, fg = "hi", border = "line",
 				bg = "pop", on_press = deck.act("set_layout", {right_open = not p.right})},
 		},
 		st.new_open and ui.menu{key = "new_menu", w = 192, on_toggle = ui.intent("dismiss"), table.unpack(new)} or false,
-		tab_menu(p, st),
 		handoff_menu(focused, st),
 		ui.separator{key = "tab_line"},
 		alerts(focused, p, st), open_file,
@@ -581,7 +471,7 @@ return ui.component{
 	id = "deckhand.work",
 	slot = "workspace.work",
 	order = 10, -- under a Dry Dock's header
-	state = {schema = 1, defaults = {new_open = false, menu_tab = 0, handoff_open = false,
+	state = {schema = 1, defaults = {new_open = false, handoff_open = false,
 		comments_open = false, editing = 0, edit_text = "", app_command = "", checkouts = false,
 		file_kind = "", path = "", file_session = 0}},
 	select = function(v)
@@ -592,22 +482,20 @@ return ui.component{
 		local seq = reply.seq or 0
 		if not app_floor or not apps or apps.session ~= cur then app_floor = seq end
 		local active = st.active_tab or 0
-		local leaves, zoomed, focused_pane = {}, 0, 0
+		local count, zoomed = 0, 0
 		for _, s in ipairs(pv.sessions or {}) do
 			if s.session == cur then
 				active = s.active or active
-				zoomed, focused_pane = s.zoomed or 0, s.focused or 0
-				leaves = {table.unpack(s.panes or {})}
-				table.sort(leaves, function(a, b) return (a.slot or 0) < (b.slot or 0) end)
+				zoomed, count = s.zoomed or 0, #(s.panes or {})
 			end
 		end
-		local tabs, changes, lost, ask, insert = {}, false, st.holder_lost, nil, false
+		local focused, changes, lost, ask, insert = nil, false, st.holder_lost, nil, false
 		for _, t in ipairs(tv.items or {}) do
 			if t.session == cur then
-				if t.set ~= "ide" and t.kind ~= "editor" and t.kind ~= "markdown" and t.kind ~= "changes" then tabs[#tabs + 1] = t end
 				if t.comments_ask then ask = t end
 				if t.id == st.active_tab then changes = t.kind == "changes" end
 				if t.id == active then
+					focused = t
 					lost = lost or t.holder_lost
 					insert = (t.kind == "shell" or t.kind == "pi" or t.kind == "claude") and t.status == "running" and (t.machine or 0) == 0
 				end
@@ -644,9 +532,9 @@ return ui.component{
 		end
 		local window = v.window or {}
 		local result = window.last_result or {}
-		return {session = cur, active = active, tabs = tabs, panes = #leaves, zoomed = zoomed,
-			main_tab = tv.main_tab, session_home = tv.home, insert = insert,
-			request = window.request or {}, tips = window.status_tips or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
+		return {session = cur, active = active, focused = focused, panes = count, zoomed = zoomed,
+			main_tab = tv.main_tab, insert = insert,
+			request = window.request or {}, closed_page = (window.closed_pages or {})[tostring(st.active_tab)],
 			comments = tv.pending_comments or 0, ask = ask, claude_reload = tv.claude_reload, claude_update = tv.claude_update,
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = st.workspace or project, workspace = st.workspace, back = st.back_session, machine = host, chat = chat, right = st.right_open ~= false,
@@ -661,21 +549,11 @@ return ui.component{
 			allowed = allowed, host = st.host_name or ws.host or "Deckhand host", confirm_host = st.host_name, project_id = project_id, trees = fv.worktrees or {}, change_count = (fv.changes or {}).count,
 			checkout = checkout or fv.branch or ((#(fv.worktrees or {}) > 0 or fv.worktree_switchable == false) and "Checkouts"), clearance = st.left_open == false and (v.client or {}).platform == "macos",
 			counts = {sessions = tv.project_sessions, jobs = tv.project_jobs, tools = tv.project_tools},
-			leaves = leaves, focused_pane = focused_pane, left_tab = st.left_tab or fv.left_tab or "sessions"}
+			left_tab = st.left_tab or fv.left_tab or "sessions"}
 	end,
 	render = function(p, st, ctx) return view(p, st, false) end,
 	compact = function(p, st, ctx) return view(p, st, true) end,
 	intents = {
-		insert_tab = function(_, a)
-			local src = a.payload
-			if not src or src.kind ~= "tab" or not a.pane then return end
-			local index = a.index + (a.zone == "right" and 1 or 0)
-			if a.pane == src.pane then
-				if src.index < index then index = index - 1 end
-				if src.pinned or src.index == index then return end
-			end
-			deck.actions.dispatch(deck.act("move_tab", {tab_id = src.id, pane = a.pane, index = index}))
-		end,
 		insert_paths = function(_, a)
 			local src = a.payload
 			if not src or src.kind ~= "file" then return end
@@ -685,7 +563,7 @@ return ui.component{
 		warning = function(st, a) deck.actions.dispatch({kind = "native", action = a.action, args = {tab_id = a.tab_id}}) end,
 		mode = function(st, a)
 			st.checkouts, st.panes = false, false
-			st.new_open, st.menu_tab, st.handoff_open = false, 0, false
+			st.new_open, st.handoff_open = false, false
 			if TAB_OF[a.mode] then
 				-- the layout's left tab: what the menus check and View › Jobs shows (the mode follows it);
 				-- a navigator hidden with ⌘B stays hidden (keep_layout)
@@ -693,7 +571,7 @@ return ui.component{
 			end
 		end,
 		new_menu = function(st, a)
-			st.new_open, st.menu_tab, st.handoff_open = not st.new_open, 0, false
+			st.new_open, st.handoff_open = not st.new_open, false
 			if st.new_open and a.count then deck.actions.dispatch({kind = "native", action = "changes_count", args = {}}) end
 		end,
 		new_tab = function(st, a)
@@ -706,14 +584,12 @@ return ui.component{
 			elseif k == "changes" then deck.actions.dispatch(deck.act("changes_open", {session = session}))
 			elseif HARNESS[k] then deck.actions.dispatch(deck.act("new_claude_tab", {session = session, harness = k ~= "claude" and k or nil})) end
 		end,
-		-- a tab's menu: right-click opens it (again: closed); a row runs and closes it
-		tab_menu = function(st, a) st.new_open, st.handoff_open = false, false; st.menu_tab = (st.menu_tab == a.tab) and 0 or (a.tab or 0) end,
 		tab_do = function(st, a)
-			st.menu_tab, st.panes = 0, false
-			local op = TAB_OPS[a.op]
-			if op then deck.actions.dispatch(op(a)) end
+			st.panes = false
+			if a.op == "zoom" then deck.actions.dispatch(deck.act("zoom_pane", {}))
+			else deck.actions.dispatch(deck.act("split_pane", {direction = a.op == "split_right" and "right" or "down"})) end
 		end,
-		dismiss = function(st) st.panes = false; st.new_open, st.menu_tab, st.handoff_open, st.checkouts, st.file_kind = false, 0, false, false, "" end,
+		dismiss = function(st) st.panes = false; st.new_open, st.handoff_open, st.checkouts, st.file_kind = false, false, false, "" end,
 		path = function(st, a) st.path = a.value or "" end,
 		open_file = function(st)
 			local args = {session = st.file_session, path = st.file_root and st.file_root .. "/" .. st.path or st.path}
@@ -738,7 +614,7 @@ return ui.component{
 			deck.actions.dispatch(deck.act("set_left_tab", {tab = "files", keep_layout = true}))
 			if a.path then deck.actions.dispatch(deck.act("files_set_root", a)) end
 		end,
-		handoff = function(st) st.new_open, st.menu_tab, st.handoff_open = false, 0, not st.handoff_open end,
+		handoff = function(st) st.new_open, st.handoff_open = false, not st.handoff_open end,
 		continue = function(st, a)
 			st.handoff_open = false
 			deck.actions.dispatch(deck.act("pi_handoff", a))

@@ -1568,7 +1568,7 @@ write_files_sessions :: proc(w: ^W) {
 			if mt, is := tab.kind.(Markdown_Tab); is do path, kind = mt.path, "markdown"
 			if path == "" do continue
 			if j > 0 do strings.write_byte(&w.b, ',')
-			if tab.id == s.active_tab do active = j
+			if tab.id == tree_active(&s.ide) do active = j
 			j += 1
 			open_obj(w)
 			ks(w, "kind", kind)

@@ -779,6 +779,10 @@ test("desk state & commands: summaries, split panes, watches, events, confirmati
 	]);
 	assert.deepEqual(summarize({ ...split, open_sessions: [{ ...split.open_sessions[0], panes: [{ id: 7, slot: 0, active_tab: 2, tabs: [2] }], layout: { pane: 7 }, active_tab: 2, tabs: [split.open_sessions[0].tabs[0]] }] }).split("\n").slice(4), ['    - tab 2 pi "pi" · idle [active]']);
 
+	const ide = { active_tab: 11, focused_pane: 10, panes: [{ id: 10, active_tab: 11, tabs: [11] }] };
+	const withFile = { ...split.open_sessions[0], ide, tabs: [...split.open_sessions[0].tabs, { id: 11, title: "main.ts", kind: "editor", pane: 10 }] };
+	assert.match(summarize({ ...split, open_sessions: [withFile] }), /tab 11 editor "main.ts".*IDE.*active/);
+
 	// Watches, noticeFor, watchHits, alreadyTrue, refusal, eventsText.
 	const seen = seenFrom(deskState);
 	const ev = (tab_id: number, agent: string, waiting = false, question = false) => ({ event: "command", caller: "panel", command: { type: "pi.status", tab_id, agent, waiting, question, blockers: [] }, result: { ok: true } });

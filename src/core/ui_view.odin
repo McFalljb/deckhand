@@ -563,7 +563,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `{"id":`, t.id)
 			uv_u(&b, `,"session":`, os.id)
 			uv_s(&b, `,"kind":`, tab_kind_name(t.kind))
-			uv_s(&b, `,"set":`, ide_kind(t.kind) ? "ide" : "session")
+			uv_s(&b, `,"set":`, ide_tab(&os, t.kind) ? "ide" : "session")
 			uv_s(&b, `,"title":`, t.title)
 			uv_s(&b, `,"status":`, enum_wire_name(t.status))
 			uv_b(&b, `,"pinned":`, t.pinned)
@@ -732,7 +732,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		// The absolute-path index is local only. A browser gets checkout-relative
 		// names in the paged explorer, never this index or another machine's tree.
 		strings.write_string(&b, `],"entries":[`)
-		if paths do uv_files_entries(&b, s)
+		if paths do uv_files_entries(&b, s, preview = cp.explorer)
 		strings.write_byte(&b, ']')
 		if scope.web && !scope.hub && s == &state {
 			if root := ui_web_files_root(); root != "" {
@@ -1226,7 +1226,7 @@ UI_VIEW_FILES_SKIP :: [?]string{".git", "node_modules", "build"}
 Quick_Open_Hit :: struct {rel: string, score: int}
 Quick_Open :: struct {
 	root, query: string,
-	next: int,
+	next, total: int,
 	done: bool,
 	revision: u64,
 	hits: [dynamic]Quick_Open_Hit,
@@ -1244,7 +1244,8 @@ quick_open_clear :: proc(q: ^Quick_Open) {
 
 // True when the view needs a new snapshot. While waiting on the initial worker,
 // its File_List_Done wakes the window, not a redraw loop. Ties stay in list order.
-quick_open_step :: proc(q: ^Quick_Open, root, query: string, budget := time.Millisecond) -> bool {
+quick_open_step :: proc(q: ^Quick_Open, root, query: string, budget := time.Millisecond, explorer := false) -> bool {
+	limit := explorer ? FILES_FILTER_MAX : FIND_FILES_DEFAULT
 	if query == "" || root == "" || (root != q.root && !uv_project_listable(root)) {
 		changed := q.query != ""
 		if changed do quick_open_clear(q)
@@ -1256,7 +1257,7 @@ quick_open_step :: proc(q: ^Quick_Open, root, query: string, budget := time.Mill
 	if changed {
 		quick_open_clear(q)
 		q.root, q.query, q.revision = strings.clone(root), strings.clone(query), rev
-		q.hits = make([dynamic]Quick_Open_Hit, 0, FIND_FILES_DEFAULT)
+		q.hits = make([dynamic]Quick_Open_Hit, 0, limit)
 	}
 	if !ready || q.done do return changed
 	start := time.tick_now()
@@ -1264,11 +1265,14 @@ quick_open_step :: proc(q: ^Quick_Open, root, query: string, budget := time.Mill
 	for q.next < len(files) {
 		rel := files[q.next]
 		q.next += 1
-		if score, ok := files_filter_score(rel, words); ok && !uv_skip_file(rel) {
+		score, ok := files_filter_score(rel, words)
+		if ok && explorer && len(state.mod_styles) > 0 do ok = !file_mod_hidden(root, strings.concatenate({root, "/", rel}, context.temp_allocator), rel)
+		if ok && (explorer || !uv_skip_file(rel)) {
+			q.total += 1
 			i := len(q.hits)
 			for i > 0 && q.hits[i-1].score < score do i -= 1
-			if i < FIND_FILES_DEFAULT {
-				if len(q.hits) == FIND_FILES_DEFAULT do delete(pop(&q.hits).rel, q.hits.allocator)
+			if i < limit {
+				if len(q.hits) == limit do delete(pop(&q.hits).rel, q.hits.allocator)
 				inject_at(&q.hits, i, Quick_Open_Hit{strings.clone(rel, q.hits.allocator), score})
 				changed = true
 			}
@@ -1454,6 +1458,8 @@ files_terminal_here :: proc(root: string) -> bool {
 @(private)
 uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := false) {
 	rows := files_rows(root, web)
+	q := web ? &viewer.files.filter : &files_ui.filter
+	if q.query != "" && q.query == state.files.filter && !q.done && len(q.hits) == 0 do uv_b(b, `,"filter_pending":`, true)
 	handle := ""
 	if web {
 		handle = ui_web_root_id(root)
@@ -1504,7 +1510,7 @@ uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := fa
 // Only while something shows them (the IDE's Project Files: left tab files; the palette), and
 // never for "/" or the home folder (a walk there would reach ~/Library and the privacy prompts).
 @(private = "file")
-uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
+uv_files_entries :: proc(b: ^strings.Builder, s: ^State, preview := false) {
 	if s.layout.left_tab != .Files && ui_focus_widget(s.focus_widget) != "palette" do return
 	root := uv_files_root(s)
 	if !uv_project_listable(root) do return
@@ -1525,8 +1531,8 @@ uv_files_entries :: proc(b: ^strings.Builder, s: ^State) {
 	join :: proc(rel, name: string) -> string {return rel == "" ? name : strings.concatenate({rel, "/", name}, context.temp_allocator)}
 	dir_of(&tree, "")
 	files, _ := fs_project_files_cached(root) // never git on the frame: listed on a worker the first time
-	// The blank palette needs only a preview; typed queries search the full cache in slices.
-	if s.layout.left_tab != .Files do files = files[:min(len(files), UI_VIEW_FILES_MAX)]
+	// The live Explorer uses visible, not this preview; both typed queries scan in slices.
+	if preview || s.layout.left_tab != .Files do files = files[:min(len(files), UI_VIEW_FILES_MAX)]
 	for rel in files {
 		if rel == "" || uv_skip_file(rel) do continue
 		parent := ""

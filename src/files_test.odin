@@ -810,12 +810,18 @@ files_project_tabs :: proc(t: ^testing.T) {
 		testing.expect_value(t, state.files.filter, "needle")
 		testing.expect_value(t, core.json_path(core.state_json(), "layout.left_tab"), tab)
 	}
-	testing.expect(t, core.run_command(core.Set_Left_Tab{tab = .Files}, me).ok)
 	opened := core.run_command(core.Open_File{path = "draft.txt"}, me)
 	if !testing.expect(t, opened.ok, opened.error) do return
-	for tab in ([]core.Left_Tab{.Tools, .Jobs, .Sessions, .Files, .Sessions}) {
+	testing.expect_value(t, state.layout.left_tab, core.Left_Tab.Files)
+	for tab in ([]core.Left_Tab{.Sessions, .Files, .Tools, .Jobs, .Sessions}) {
 		testing.expect(t, core.run_command(core.Set_Left_Tab{tab = tab}, me).ok)
 		testing.expect_value(t, core.cur().active_tab, tab == .Sessions ? agent : opened.created_id)
+		if tab == .Sessions {
+			status, _ := core.ui_view_json(state, "status", {})
+			testing.expect_value(t, core.json_path(status, "active_tab"), fmt.tprint(agent))
+			strip := core.pane_strip(core.cur(), core.focused_pane())
+			testing.expect(t, len(strip) == 1 && strip[0] == agent)
+		}
 	}
 }
 
@@ -1194,4 +1200,36 @@ explorer_row_actions :: proc(t: ^testing.T) {
 	u := b.explorer_undo.ops[0]
 	testing.expect(t, u.kind == .Copy && len(u.items) == 1 && u.items[0].path == fmt.tprintf("%s/a copy", dir))
 	testing.expect(t, core.files_undo_check(u, dir) != "", "an edit before the second result protects the first copy")
+}
+
+// A burst must schedule just its final query, not scan on every field change.
+@(test)
+explorer_filter_burst :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	root := fsetup()
+	state.layout.left_tab = .Files
+	paths := make([]string, 100_000, context.temp_allocator)
+	for &path, i in paths do path = fmt.tprintf("src/project/%d/workspace/feature_%d.odin", i%100, i)
+	core.fs_model.files[root] = core.File_List{list = paths, revision = 1}
+	defer delete_key(&core.fs_model.files, root)
+	b := UI_Host_Bridge{}
+	b.cfg.run = proc(cmd: core.Command) -> core.Result {return core.run_command(cmd, {kind = .UI})}
+	query := "workspace"
+	start := time.tick_now()
+	for i in 1 ..= len(query) {
+		ok, why := ui_bridge_dispatch(&b, {route = .Command, trust = .Bundled, kind = .Core, action_id = "set_files_filter", args = fmt.tprintf(`{{"text":"%s"}}`, query[:i])})
+		testing.expect(t, ok, why)
+		ui_bridge_filter_tick(&b)
+	}
+	fmt.printf("100k burst: %.4f ms/key, filter before pause %q\n", time.duration_milliseconds(time.tick_since(start))/f64(len(query)), state.files.filter)
+	testing.expect_value(t, state.files.filter, "")
+	b.filter_timer.at._nsec -= i64(100 * time.Millisecond)
+	ui_bridge_filter_tick(&b)
+	testing.expect_value(t, state.files.filter, query)
+	v: core.Files_View
+	defer core.files_view_free(&v)
+	first := time.tick_now()
+	testing.expect(t, core.files_filter_step(&v, root, query))
+	fmt.printf("100k first ranked slice: %.4f ms plus 100 ms debounce; %d ranked paths\n", time.duration_milliseconds(time.tick_since(first)), len(v.filter.hits))
+	testing.expect(t, len(v.filter.hits) > 0 && !v.filter.done && v.filter.next < len(paths))
 }

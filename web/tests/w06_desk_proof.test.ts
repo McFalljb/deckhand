@@ -7,7 +7,7 @@
 // the binary's own stdout (-define:DECKHAND_UPDATE_TEST=true) after checking it byte for byte
 // against the host in process. Here:
 // 1. desktop web decodes those bytes exactly, and draws the user's sidebar, the tab strip, the
-//    split terminal + editor surfaces, Settings and the protected approval over it;
+//    split terminals then the IDE editor surfaces, Settings and the protected approval over it;
 // 2. a ui.patch ahead of the replica's view_rev is held (no ack, the tree drawn unchanged) until
 //    the replica catches up, then applied once;
 // 3. the phone (compact) shows Phone Study 03's Inspector collapsed (never opened by itself),
@@ -87,9 +87,9 @@ test("the binary's bytes: every ui.full and ui.patch decodes and re-encodes exac
   }
 });
 
-test("desktop web, Mac window closed: the user's sidebar, tabs, split terminal + editor, Settings and the approval over it", async () => {
+test("desktop web, Mac window closed: the user's sidebar, tabs, split terminals then the IDE editor, Settings and the approval over it", async () => {
   const b = await B();
-  const [full, patch] = lines("desktop");
+  const [full, patch, ide] = lines("desktop");
   const { link, runs } = fakeLink(41);
   const client = new b.UiTreeClient(link, { profile: () => "desktop", viewport: () => ({ w: 1280, h: 800, scale: 2 }) });
   client.start();
@@ -97,7 +97,7 @@ test("desktop web, Mac window closed: the user's sidebar, tabs, split terminal +
   const t: UiTree = client.tree;
   assert.ok(t);
   const surfaces = [...t.nodes.values()].filter((n) => n.kind === "surface").map((n) => `${n.surface!.kind}:${n.surface!.view}`);
-  assert.ok(surfaces.includes("terminal:0x7") && surfaces.includes("editor:0x8"), surfaces.join(" "));
+  assert.ok(surfaces.includes("terminal:0x7") && surfaces.includes("terminal:0x9"), surfaces.join(" "));
   const split = byKey(t, "panes")[0] ?? byKey(t, "split:1")[0];
   assert.equal(split?.kind, "split");
   await withDom(b, async ({ root }) => {
@@ -108,7 +108,7 @@ test("desktop web, Mac window closed: the user's sidebar, tabs, split terminal +
     await flush();
     assert.match(root.textContent, /My sessions/);
     assert.match(root.textContent, /Fix the build/);
-    assert.deepEqual(drawn.sort(), ["editor:0x8", "terminal:0x7"]);
+    assert.deepEqual(drawn.sort(), ["terminal:0x7", "terminal:0x9"]);
     const tabs = root.findAll((e) => e.getAttribute("role") === "tab");
     assert.ok(tabs.length >= 3, "the tab strip (and Settings' rail)");
     const dialogs = root.all("uit-k-dialog");
@@ -125,7 +125,14 @@ test("desktop web, Mac window closed: the user's sidebar, tabs, split terminal +
     // the approval layer comes after Settings in the document: painted over it
     const order = root.findAll((e) => e.hasClass("uit-k-dialog") || e.hasClass("uit-native")).map((e) => (e.hasClass("uit-native") ? "native" : e.getAttribute("data-uit-key")));
     assert.ok(order.indexOf("deckhand.settings") >= 0 && order.lastIndexOf("native") > order.indexOf("deckhand.settings"), order.join(" "));
-    // a tab of the strip (written with on_press, like the bundled sidebar's rows) runs its action
+    assert.equal(byKey(t, "tab:8").length, 0, "the file is not a Session tab");
+    link.bump(43);
+    link.emit(JSON.parse(patch));
+    link.emit(JSON.parse(ide));
+    await flush();
+    assert.deepEqual(root.all("fake-surface").map((e) => e.getAttribute("data-kind")), ["editor"]);
+    assert.equal(byKey(client.tree, "editor")[0]?.surface?.view, "0x8");
+    // The IDE tab runs its action.
     const editorTab = root.find((e) => e.getAttribute("role") === "tab" && e.textContent.includes("main.odin"));
     assert.ok(editorTab, "the editor's tab");
     editorTab!.dispatchEvent(new FakeEvent("click", { bubbles: true }));
@@ -133,7 +140,6 @@ test("desktop web, Mac window closed: the user's sidebar, tabs, split terminal +
     assert.equal(runs.length, 1);
     assert.equal(runs[0].type, "focus_tab");
     assert.equal(runs[0].tab_id, 8);
-    assert.ok(patch);
   });
   client.stop();
 });

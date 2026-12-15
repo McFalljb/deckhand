@@ -982,6 +982,15 @@ ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 		testing.expect(t, q.done)
 		testing.expectf(t, len(q.hits) == min(len(want), FIND_FILES_DEFAULT), "%s: %d of %d", query, len(q.hits), len(want))
 		for h, i in q.hits do testing.expect_value(t, h.rel, files[want[i]])
+		explorer: Quick_Open
+		defer quick_open_clear(&explorer)
+		for _ in 0 ..= len(files) {
+			quick_open_step(&explorer, root, query, 50 * time.Microsecond, explorer = true)
+			if explorer.done do break
+		}
+		testing.expect(t, explorer.done && explorer.total == len(want))
+		testing.expect_value(t, len(explorer.hits), min(len(want), FILES_FILTER_MAX))
+		for h, i in explorer.hits do testing.expect_value(t, h.rel, files[want[i]])
 	}
 	// A file command drops the whole cache entry. Re-creating it synchronously
 	// twice used to leave the same revision (0) and stale Quick Open hits.

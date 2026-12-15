@@ -82,7 +82,8 @@ down: see [Broken files](#broken-files-safe-mode-and-diagnostics).
   selectors it read make it run again.
 - `render(props, st, ctx)` and `compact(props, st, ctx)` (the phone profile, when given): return
   one node. `st` is the instance's `ui.state`, read-only here. `ctx.profile` is `desktop` or
-  `compact`, `ctx.component` its id, `ctx.original()` (a wrapping replacement) the component it
+  `compact`, `ctx.component` its id, `ctx.placement` the last segment of its `ui.use` key
+  (for example `strip:3` for one IDE pane), `ctx.original()` (a wrapping replacement) the component it
   replaced.
 - `state`: `{schema, defaults, persist, retain, migrate}`; `persist` lists the fields saved across restarts.
   `retain` lists additional fields to carry in memory across a live reload of the same component,
@@ -263,7 +264,7 @@ tree is refused unless that node's action is unchanged.
   in `workspaces.machines[].harnesses` (`pi`, `claude`, `codex`) describe each machine's launch
   options. Web omits dock roots, sources and mount paths. Live resources in both
   `workspaces.docks` and `workspaces.dock_recipes` carry a mode-specific `live_write_warning`.
-  - `tabs.items[].set` is `"ide"` for `editor`, `markdown` and `changes`, `"session"` otherwise.
+  - `tabs.items[].set` is `"ide"` for local `editor`, `markdown` and `changes`, `"session"` otherwise.
     `panes.sessions[]` describes Session; its `ide` object describes IDE. Both expose `active`
     (tab ID, 0 if empty), `active_kind`, `focused`, `zoomed`, `panes`, and, where applicable,
     `layout` and `split_axes`. Pane and split IDs are unique across both trees. `status.active_tab`
@@ -350,6 +351,9 @@ tree is refused unless that node's action is unchanged.
     set to `strict`, disable editing `tier="loaded"` notes even if `memory_write` is true.
     These flags control presentation only; the core still authorizes each command. Browser
     `attention.confirmations` omits Mac-only prompts; a hub's list still includes them.
+  - `files.filter_pending` means the Explorer still has the prior visible rows. Filter these
+    locally until the ranked `files.visible` arrives for the current `files.filter`; fuzzy
+    matches need not contain the literal query.
   - The Explorer projects `files.terminal_here` when rendering the current checkout. Only offer
     **Open terminal here** when true: a local, terminal-capable session owns that checkout.
     The core rechecks on dispatch. `files.visible[].preview_tab`, when present, identifies the

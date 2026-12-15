@@ -53,11 +53,12 @@ local function project_files(p, st)
 	if p.web and p.root == "" then return ui.text{key = "project_empty", "Select a local project to browse files.", tone = "muted", wrap = true} end
 	local q = (st.filter or p.filter):match("^%s*(.-)%s*$")
 	local rows, first = {}, nil
+	local ranked = p.live and p.filter == (st.filter or p.filter) and not p.pending
 	local entries = p.entries
 	visible = {}
 	local shown = {}
 	for _, e in ipairs(entries) do
-		if p.paths[e.path] and (q == "" or not e.dir and matches(q, e.rel or e.name)) then
+		if p.paths[e.path] and (q == "" or not e.dir and (ranked or matches(q, e.rel or e.name))) then
 			visible[#visible + 1], shown[e.path] = e, true
 		end
 	end
@@ -96,7 +97,7 @@ local function project_files(p, st)
 	end
 	if q ~= "" then
 		for _, e in ipairs(entries) do
-			if not e.dir and matches(q, e.rel or e.name) then rows[#rows + 1] = item(e) end
+			if not e.dir and (ranked or matches(q, e.rel or e.name)) then rows[#rows + 1] = item(e) end
 		end
 	else
 		-- Entries come depth first, folders first: close each folder when the next path leaves it.
@@ -121,7 +122,7 @@ local function project_files(p, st)
 	local root_drop = p.root ~= "" and target(p.root, true) or nil
 	return ui.scroll{key = "project_scroll", grow = 1,
 		#rows > 0 and ui.tree{key = "project", file_keys = true, label = "Project files", table.unpack(rows)} or
-			ui.text{key = "project_empty", q ~= "" and "No file matches" or "No project files", tone = "muted", on_drop = root_drop},
+			ui.text{key = "project_empty", q ~= "" and (p.live and not ranked and "Searching…" or "No file matches") or "No project files", tone = "muted", on_drop = root_drop},
 		root_drop and ui.column{key = "project_root", grow = 1, min_h = 24, on_drop = root_drop} or false}, first
 end
 
@@ -374,7 +375,7 @@ end
 
 local function editor(d, st, p)
 	local pane = d and p.tab_panes[d.tab]
-	local open = ui.intent("drop_open", {root = p.root, accept_drag = true, accept_files = not p.web, pane = pane or p.focused, focused = not pane or pane == p.focused})
+	local open = ui.intent("drop_open", {root = p.root, accept_drag = true, accept_files = not p.web, pane = pane or p.focused, split_axes = p.split_axes and p.split_axes[tostring(pane or p.focused)], focused = not pane or pane == p.focused})
 	if d and d.kind == "changes" then
 		if not p.web then return ui.surface{key = "diff", kind = "diff", view = "tab:" .. d.tab, grow = 1, on_drop = open} end
 		local f = d.tab == p.active and p.change or nil
@@ -409,10 +410,16 @@ local function editor(d, st, p)
 		ui.row{key = "doc_bar", wrap = true, bg = "rail", pad = {5, 12}, gap = 6, align = "center", table.unpack(bar)},
 		ui.separator{key = "doc_line"},
 		ui.row{key = "doc_body", grow = 1,
-			ui.surface{key = "editor", on_drop = open, kind = (md and not source) and "markdown" or "editor", view = (d.doc or 0) ~= 0 and "doc:" .. d.doc or "tab:" .. d.tab, grow = 1, min_w = 200, min_h = 120},
+			ui.surface{key = "editor", on_drop = open, kind = (md and not source) and "markdown" or "editor", view = "tab:" .. d.tab, grow = 1, min_w = 200, min_h = 120},
 			st.outline and d.tab == p.active and outline(p, st) or false,
 		},
 	}
+end
+
+local function leaf(p, st, pane, d, weight)
+	return ui.column{key = "pane:" .. pane, grow = weight,
+		#p.docs > 0 and ui.use("deckhand.tab_strip", {key = "strip:" .. pane, h = 38}) or false,
+		editor(d, st, p)}
 end
 
 -- A split's id is also its ratio key, just as on the Session canvas.
@@ -420,7 +427,7 @@ local function editors(p, st, node, weight)
 	if node.pane then
 		local active = p.shown[node.pane]
 		for _, d in ipairs(p.docs) do
-			if d.tab == active then return ui.column{key = "pane:" .. node.pane, grow = weight, editor(d, st, p)} end
+			if d.tab == active then return leaf(p, st, node.pane, d, weight) end
 		end
 		return nil
 	end
@@ -491,42 +498,30 @@ return ui.component{
 			can_open = (v.workspaces or {}).open_folder ~= false, can_reveal = (st.allowed or {}).reveal_in_finder ~= false and (fv.root or ""):sub(1, 1) ~= "@",
 			workspace = st.workspace, path = not web and st.workspace_path or nil,
 			legacy_focus = st.focus_widget == "files" or st.focus_widget == "files_name" or st.focus_widget == "files_filter",
-			live = fv.visible ~= nil, page = fv.page or 0, pages = fv.pages or 0,
-			active = active, session_active = session_active, change = change, shown = shown, layout = (ide.zoomed or 0) == 0 and ide.layout, paths = paths, entries = fv.visible or fv.entries or {}, filter = fv.filter or "", root = fv.root or ""}
+			live = fv.visible ~= nil, pending = fv.filter_pending, page = fv.page or 0, pages = fv.pages or 0,
+			active = active, session_active = session_active, change = change, shown = shown, split_axes = ide.split_axes, layout = (ide.zoomed or 0) == 0 and ide.layout, paths = paths, entries = fv.visible or fv.entries or {}, filter = fv.filter or "", root = fv.root or ""}
 	end,
 	render = function(p, st, ctx)
-		local cur, tabs, number = nil, {}, 0
-		local tab = p.active
-		for _, d in ipairs(p.docs) do
-			if d.tab == tab then cur = d end
-			local shortcut
-			if number < 9 and (not p.focused or p.focused == 0 or p.tab_panes[d.tab] == p.focused) then
-				number = number + 1
-				shortcut = "cmd+" .. number
-			end
-			tabs[#tabs + 1] = ui.tab{key = "tab:" .. d.tab, shortcut = shortcut, label = (d.name ~= "" and d.name or d.title) .. (d.dirty and " •" or ""),
-				active = d.tab == tab, icon = d.kind == "markdown" and "file_doc" or "file_code", h = 36, max_w = 160, clip = true,
-				on_press = ui.intent("open", {tab = d.tab, reveal = p.live and not p.web and d.kind ~= "changes"})}
-			tabs[#tabs + 1] = ui.button{key = "close:" .. d.tab, icon = "close", h = 24, w = 22, pad = {0, 4}, tone = "muted",
-				on_press = deck.act("close_tab", {tab_id = d.tab})}
-		end
+		local cur
+		for _, d in ipairs(p.docs) do if d.tab == p.active then cur = d end end
 		return ui.column{key = "ide", grow = 1, role = "region",
 			checkout(p, st), ui.separator{key = "bar_line"},
 			ui.row{key = "panes", grow = 1, explorer(p, st), ui.separator{key = "pane_line"},
 				ui.column{key = "workspace", grow = 1,
-					#tabs > 0 and ui.scroll{key = "tab_scroll", axis = "x", h = 36, ui.tabs{key = "tabs", table.unpack(tabs)}} or false,
-					p.layout and p.layout.split and editors(p, st, p.layout, 1) or editor(cur, st, p)}},
+					p.layout and p.layout.split and editors(p, st, p.layout, 1) or leaf(p, st, p.tab_panes[p.active] or 0, cur, 1)}},
 		}
 	end,
 	compact = function(p, st, ctx)
-		local rows = {}
+		local rows, cur = {}, nil
 		for _, d in ipairs(p.docs) do
+			if d.tab == p.active then cur = d end
 			rows[#rows + 1] = ui.button{key = "file:" .. d.tab, h = 27, pad = {0, 8}, icon = "file", w = "grow", clip = true, selected = p.active == d.tab, label = (d.dirty and "● " or "") .. (d.name ~= "" and d.name or d.title),
 				on_press = deck.act("focus_tab", {tab_id = d.tab})}
 		end
-		return ui.column{key = "ide", gap = 4,
+		return ui.column{key = "ide", grow = 1, gap = 4,
 			checkout(p, st),
-			#rows > 0 and ui.column{key = "files", gap = 2, table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
+			#rows > 0 and ui.scroll{key = "files", max_h = 110, gap = 2, table.unpack(rows)} or ui.text{key = "empty", "No open files", tone = "muted"},
+			cur and editor(cur, st, p) or false,
 		}
 	end,
 	intents = {
@@ -542,10 +537,6 @@ return ui.component{
 			st.filter = a.value or ""
 			deck.actions.dispatch(deck.act("set_files_filter", {text = st.filter}))
 		end,
-		open = function(_, a)
-			deck.actions.dispatch(deck.act("focus_tab", {tab_id = a.tab}))
-			if a.reveal then deck.actions.dispatch{kind = "native", action = "files_reveal_active", args = {}} end
-		end,
 		changes = function(st, a)
 			deck.actions.dispatch(deck.act("changes_open", a))
 		end,
@@ -557,6 +548,17 @@ return ui.component{
 		drop_open = function(st, a)
 			if drop then return end
 			local src = a.payload
+			if src and src.kind == "tab" then
+				if a.zone == "center" then
+					if src.pane ~= a.pane then deck.actions.dispatch(deck.act("move_tab", {tab_id = src.id, pane = a.pane})) end
+				else
+					local axis = (a.zone == "left" or a.zone == "right") and "x" or "y"
+					if a.split_axes and not (a.split_axes[tostring(src.pane)] or ""):find(axis, 1, true) then return end
+					local dir = ({top = "up", bottom = "down"})[a.zone] or a.zone
+					deck.actions.dispatch(deck.act("split_pane", {tab_id = src.id, pane = a.pane, direction = dir}))
+				end
+				return
+			end
 			local path = a.row and a.row.root == a.root and not a.row.dir and a.row.path or a.file
 			local paths = src and src.kind == "file" and (src.handles or {src.handle}) or {path}
 			local pane = (src or not a.focused) and a.pane or nil

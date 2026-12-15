@@ -426,6 +426,7 @@ jobs_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) {
 		if caller.kind == .UI && window_job_sheet_saved(path, err) {
 			state.layout.left_open = true
 			state.layout.left_tab = .Jobs
+			mirror_sync(cur())
 		}
 		if err != "" do return fail(err), false
 		jobs_scan(true)

@@ -508,7 +508,7 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	testing.expect_value(t, uiir.uiir_check(ct), "")
 	interactive, _ = w9_one_interactive(t, ct, "compact")
 	testing.expect_value(t, interactive, 1)
-	// the IDE mode: the document as the core's editor (doc view), beside the tabs' surfaces
+	// the IDE mode: the document as the core's editor (tab view), beside the tabs' surfaces
 	// the IDE mode is the layout's left tab "files": the press asks the core, the view follows
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.work", "mode:ide")
 	testing.expectf(t, w9_effect(eff, `"action":"set_left_tab","args":{"keep_layout":true,"tab":"files"}`), "the IDE mode sets the left tab, a hidden navigator kept hidden: %v", eff)
@@ -521,7 +521,7 @@ w09_tabs_and_panes :: proc(t: ^testing.T) {
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect_value(t, uiir.uiir_check(tree), "")
 	ed := tree.nodes[w9_path(tree, "deckhand.ide", "editor")]
-	testing.expect(t, ed.kind == .Surface && ed.surface.kind == .Editor && ed.surface.view == 4 && ed.surface.view_kind == 2, "doc:4 in the core's editor")
+	testing.expect(t, ed.kind == .Surface && ed.surface.kind == .Editor && ed.surface.view == 16 && ed.surface.view_kind == 1, "tab:16 in the core's editor")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, tree.nodes[w9_path(tree, "deckhand.ide", "filter")].events[.Submit] == 0, "an empty query: no submit")
 	eff = w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"todo"}`, "deckhand.ide", "filter")

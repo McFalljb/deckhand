@@ -65,6 +65,7 @@ function paneLine(s: any): string {
 
 /** A tab's marker: `[active]` (the tab with the keyboard); in a split session also its pane and whether that pane shows it. */
 function tabMark(t: any, s: any): string {
+	if (arr(s.ide?.panes).some((p) => p.id === t.pane)) return ` [IDE]${tabMark(t, s.ide)}`;
 	const panes = arr(s.panes);
 	if (panes.length <= 1) return t.id === s.active_tab ? " [active]" : "";
 	if (t.id === s.active_tab) return ` [active, pane ${t.pane}]`;
@@ -122,6 +123,7 @@ function projectLines(state: any, p: any, open: any[], out: string[]) {
 		out.push(`  - session ${s.id}${s.id === state.current_session ? " [current]" : ""} ${id}`);
 		const panes = arr(s.panes);
 		if (panes.length > 1) out.push(`    - ${paneLine(s)}`);
+		if (arr(s.ide?.panes).length > 1) out.push(`    - IDE ${paneLine(s.ide)}`);
 		for (const t of arr(s.tabs)) out.push(`    - ${tabLine(t)}${tabMark(t, s)}`);
 	}
 }

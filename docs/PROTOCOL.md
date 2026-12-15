@@ -1163,12 +1163,16 @@ An open session a job run opened (over its connection, §2) has `"origin": {"job
 #### Panes
 
 An open session's centre is split into panes (`src/core/panes.odin`, `src/core/panes_commands.odin`):
-`focused_pane` (the pane with the keyboard; its tab is `active_tab`), `panes` in leaf order
+the original `active_tab`, `focused_pane`, `panes`, `layout` and optional `zoomed_pane` describe
+Session. When files are open, `ide` has the same fields for IDE. A Files-only session has
+no Session panes. Both layouts and the terminal `focus.tab_id` (Session) are independent of
+which canvas the attached device is using. Each tree has `focused_pane` (its tab is `active_tab`),
+`panes` in leaf order
 (left to right, top to bottom) as `{"id", "slot", "active_tab", "tabs", "rect"?}` — `tabs` the
 pane's strip in order, `rect` its content's last laid-out rect in points `{"x","y","w","h"}`
 (the current session only) — and `layout`, the tree: `{"pane": id}` or `{"split": id, "dir":
 "right"|"down", "ratio", "a", "b"}` (`right`: `a` left of `b`; `down`: `a` above `b`). Each tab
-has `pane` (its pane's id) and `on_screen` (shown in its pane of the current session: any pane's,
+has `pane` (its pane's id) and `on_screen` (shown in its own tree of the current session, excluding panes hidden by zoom: any pane's,
 browser and app tabs too; only the focused pane's tab gets keys). Every session has one pane until it is split. The layout
 is saved with the workspace and restored ([PERSISTENCE.md](PERSISTENCE.md), `panes`), but pane
 and split ids are runtime ids, new at each start of the core. Who changes panes: anyone but a pi or Claude

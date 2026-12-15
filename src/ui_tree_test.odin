@@ -2215,8 +2215,11 @@ ui_tree_read_only_peek_and_doc :: proc(t: ^testing.T) {
 	defer editors = old
 	e := Editor{doc = 75}
 	editors[77] = &e
-	cs := core.Open_Session{panes = make([dynamic]core.Pane, context.temp_allocator)}
-	append(&cs.panes, core.Pane{active = 77})
+	cs := core.Open_Session{}
+	cs.ide.panes = make([dynamic]core.Pane, context.temp_allocator)
+	editors[78] = &e
+	append(&cs.ide.panes, core.Pane{id = 1, active = 77}, core.Pane{id = 2, active = 78})
+	cs.ide.focused_pane = 1
 	testing.expect_value(t, surface_doc_tab(&cs, 75), u64(77))
 	testing.expect_value(t, surface_doc_tab(&cs, 77), u64(0))
 }

@@ -1398,3 +1398,55 @@ bridge_machine_actions :: proc(t: ^testing.T) {
 	e = w15_fire(t, &h, D, "submit", `{"value":"nuc"}`, "machine-form", "input:target")
 	testing.expect(t, w15_effect(e, `"action":"machine_add"`, `"target":"nuc"`) && w15_effect(e, `"action":"set_focus"`, `"widget":""`))
 }
+
+@(test)
+ide_shared_document_and_phone :: proc(t: ^testing.T) {
+	for platform in ([]string{"macos", "web"}) {
+		pkg: Package
+		defer package_destroy(&pkg)
+		h: Host
+		defer host_destroy(&h)
+		if !w15_start(t, &h, &pkg, W15_VIEWS[:], platform) do return
+		D :: PROFILE_DESKTOP
+		C :: PROFILE_COMPACT
+		w15_set(&h, "tabs", `{"items":[{"session":5,"id":10,"kind":"shell","title":"shell"},{"session":5,"id":11,"kind":"editor","title":"README.md","pane":3,"preview":true,"set":"ide"},{"session":5,"id":12,"kind":"markdown","title":"README.md","pane":4,"set":"ide"},{"session":5,"id":13,"kind":"changes","title":"Changes","pane":3,"set":"ide"}]}`)
+		w15_set(&h, "docs", `{"items":[{"session":5,"tab":11,"kind":"editor","name":"README.md","doc":8,"preview":true},{"session":5,"tab":12,"kind":"markdown","name":"README.md","doc":8},{"session":5,"tab":13,"kind":"changes","name":"","title":"Changes","doc":0}]}`)
+		w15_set(&h, "files", `{"root":"@abc","filter":"wkl","visible":[{"path":"@abc/work.lua","rel":"work.lua","name":"work.lua"}],"changes":{"selected":13,"files":[{"selected":true,"path":"a","status":"M","diff":"+one"}]}}`)
+		for id in 11 ..= 13 {
+			w15_set(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":%d,"left_tab":"files"}}`, id))
+			if id == 13 && platform == "web" {
+				testing.expect(t, w15_has(&h, C, "deckhand.ide", "selected_diff"), "phone unified diff")
+			} else {
+				tr := &h.profiles[C].tree
+				n := tr.nodes[w15_path(tr, "deckhand.ide", id == 13 ? "diff" : "editor")]
+				testing.expect(t, n.kind == .Surface && n.surface.view_kind == 1 && n.surface.view == u64(id), "phone content follows its selected tab")
+			}
+		}
+		w15_set(&h, "status", `{"current_session":5,"active_tab":11,"left_tab":"files"}`)
+		testing.expect(t, !w15_has(&h, D, "deckhand.inspector", "file:11"), "no duplicate list")
+		testing.expect(t, w15_effect(w15_fire(t, &h, D, "submit", "", "explorer", "filter"), `"action":"open_file"`, `"path":"@abc/work.lua"`), "Enter trusts the core fuzzy match")
+		w15_set(&h, "panes", `{"sessions":[{"session":5,"active":10,"ide":{"active":11,"focused":3,"panes":[{"id":3,"active":11,"right":4},{"id":4,"active":12,"left":3}],"layout":{"split":5,"dir":"right","a":{"pane":3},"b":{"pane":4}}}}]}`)
+		tr := &h.profiles[D].tree
+		if !testing.expectf(t, len(h.diags) == 0 && !h.profiles[D].recovery, "same document in two tabs: %v", h.diags[:]) do continue
+		for id in 11 ..= 12 {
+			pane := fmt.tprintf("pane:%d", id-8)
+			n := tr.nodes[w15_path(tr, pane, "editor")]
+			testing.expect(t, n.kind == .Surface && n.surface.view_kind == 1 && n.surface.view == u64(id))
+			testing.expect(t, w15_has(&h, D, pane, "tabs", fmt.tprintf("tab:%d", id)))
+		}
+		testing.expect(t, strings.contains(w15_texts(tr, w15_path(tr, "tab:11")), "Preview"))
+		w15_fire(t, &h, D, "context", "", "tab:11")
+		for k in ([]string{"split_right", "split_down", "move", "keep", "close"}) do testing.expect(t, w15_has(&h, D, "tab_menu", k), k)
+		testing.expect(t, w15_effect(w15_fire(t, &h, D, "press", "", "tab_menu", "keep"), `"action":"keep_tab"`, `"tab_id":11`))
+		from := tr.nodes[w15_path(tr, "tab:11")].id
+		for zone in ([]string{"center", "top", "right"}) {
+			args := fmt.tprintf(`{{"source":"0x%x","zone":"%s","alt":false}}`, u64(from), zone)
+			if zone == "right" {
+				testing.expect(t, w15_effect(w15_fire(t, &h, D, "drop", args, "tab:13"), `"action":"move_tab"`, `"pane":3`, `"index":1`))
+			} else {
+				e := w15_fire(t, &h, D, "drop", args, "pane:4", "editor")
+				testing.expect(t, w15_effect(e, zone == "center" ? `"action":"move_tab"` : `"action":"split_pane"`, `"pane":4`, `"tab_id":11`))
+			}
+		}
+	}
+}

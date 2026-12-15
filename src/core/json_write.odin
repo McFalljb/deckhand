@@ -987,8 +987,14 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		kv_str(&o, "session_file", os.session_file)
 		kv_u64(&o, "project_id", os.project_id)
 		kv_str(&o, "cwd", os.cwd)
-		kv_u64(&o, "active_tab", os.active_tab)
-		panes_json(b, &o, os) // its panes and their layout (panes.odin)
+		session := os
+		panes_json(b, &o, &session, &session.session_tree)
+		if len(os.ide.panes) > 0 {
+			key(&o, "ide")
+			ide := obj_begin(b)
+			panes_json(b, &ide, &session, &session.ide)
+			obj_end(&ide)
+		}
 		if os.missing do kv_bool(&o, "missing", true)
 		if os.home do kv_bool(&o, "home", true)
 		// a job run opened it (jobs_control.odin): which job and run
@@ -1049,7 +1055,12 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 				sos := os
 				pn := session_pane(&sos, t.pane)
 				kv_u64(&to, "pane", pn != nil ? pn.id : 0)
-				kv_bool(&to, "on_screen", os.id == s.current_session && session_tab_shown(&sos, t.id))
+				shown := os.active_tab == t.id
+				if pn != nil {
+					z := tree_for_pane(&sos, pn.id).zoomed_pane
+					shown = pn.active == t.id && (z == 0 || z == pn.id)
+				}
+				kv_bool(&to, "on_screen", os.id == s.current_session && shown)
 			}
 			if t.status == .Exited do if how := exit_text(t.exit); how != "" do kv_str(&to, "exit", how)
 			if x := term_of(t.id); x != nil {
@@ -1237,7 +1248,7 @@ write_state :: proc(b: ^strings.Builder, s: State, hub := false) {
 		} else {
 			kv_str(&f, "kind", "terminal")
 			tab: u64
-			for os in s.open_sessions do if os.id == s.current_session do tab = os.active_tab
+			for &os in s.open_sessions do if os.id == s.current_session do tab = snapshot_active(&os, &os.session_tree)
 			kv_u64(&f, "tab_id", tab)
 		}
 		obj_end(&f)
@@ -1531,21 +1542,27 @@ setup_json :: proc(f: ^Jw) {
 // "layout", the tree: {"pane": id} or {"split": id, "dir": "right"|"down", "ratio", "a", "b"}.
 // A session with no panes yet (one read back from a snapshot): its implicit one, id 0.
 @(private = "file")
-panes_json :: proc(b: ^strings.Builder, o: ^Jw, os: Open_Session) {
-	s := os
-	tree := visible_tree(&s)
-	fp := session_focused_pane(&s)
-	kv_u64(o, "focused_pane", fp != nil ? fp.id : 0)
-	if z := session_zoomed(&s); z != 0 do kv_u64(o, "zoomed_pane", z) // zoom_pane: the others are hidden
+snapshot_active :: proc(s: ^Open_Session, tree: ^Pane_Tree) -> u64 {
+	if len(s.panes) + len(s.ide.panes) == 0 do return s.active_tab
+	return tree_active(tree)
+}
+
+@(private = "file")
+panes_json :: proc(b: ^strings.Builder, o: ^Jw, s: ^Open_Session, tree: ^Pane_Tree) {
+	kv_u64(o, "active_tab", snapshot_active(s, tree))
+	kv_u64(o, "focused_pane", tree.focused_pane)
+	if z := tree.zoomed_pane; z != 0 do kv_u64(o, "zoomed_pane", z) // zoom_pane: the others are hidden
 	key(o, "panes")
 	strings.write_byte(b, '[')
-	if len(tree.panes) == 0 && fp != nil {
+	if len(s.panes) + len(s.ide.panes) == 0 {
 		po := obj_begin(b)
 		kv_u64(&po, "id", 0)
 		kv_u64(&po, "slot", 0)
-		kv_u64(&po, "active_tab", fp.active)
+		kv_u64(&po, "active_tab", s.active_tab)
 		key(&po, "tabs")
-		write_ids(b, pane_strip(&s, fp))
+		ids := make([dynamic]u64, context.temp_allocator)
+		for t in s.tabs do append(&ids, t.id)
+		write_ids(b, ids[:])
 		obj_end(&po)
 	}
 	for &p, i in tree.panes {
@@ -1555,7 +1572,7 @@ panes_json :: proc(b: ^strings.Builder, o: ^Jw, os: Open_Session) {
 		kv_u64(&po, "slot", u64(p.slot))
 		kv_u64(&po, "active_tab", p.active)
 		key(&po, "tabs")
-		write_ids(b, pane_strip(&s, &p))
+		write_ids(b, pane_strip(s, &p))
 		if dpi := window_dpi(); p.rect.z > 0 && dpi > 0 {
 			key(&po, "rect")
 			r := p.rect / dpi // in points, to the nearest (a ratio's share is rarely a whole point)

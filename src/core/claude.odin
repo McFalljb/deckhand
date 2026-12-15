@@ -879,7 +879,7 @@ claude_open :: proc(s: ^Open_Session, cwd, resume: string, args: []string, calle
 	pane_add_tab(s, tab, pane = open_pane(s, caller))
 	if focus {
 		session_show_tab(s, tab.id)
-		if focus_session(s.id, caller) do reveal_tab_set(s, false)
+		if focus_session(s.id, caller) do reveal_tab_set(s, false, caller)
 	}
 	acct := account
 	if resume != "" {

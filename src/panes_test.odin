@@ -365,6 +365,31 @@ panes_tree_dfs_reference_model :: proc(t: ^testing.T) {
 			}
 			if len(rs) != len(s.panes) || abs(area - 600_000) > 1.0 do testing.fail_now(t, fmt.tprintf("%v: area=%v", path, area))
 		}
+		// For every reachable Session layout, walk all pairs of IDE focus and
+		// mode changes. The hidden tree's selection must not be disturbed.
+		if depth == 2 {
+			terminal := s.active_tab
+			files := [2]u64{core.new_id(), core.new_id()}
+			for id in files do core.pane_add_tab(s, core.Tab{id = id, kind = core.Editor_Tab{}})
+			for a in 0 ..< 4 do for b in 0 ..< 4 {
+				core.session_show_tab(s, files[0])
+				assert(core.run_command(core.Set_Left_Tab{tab = .Sessions}, PT_UI).ok)
+				ide, file := false, files[0]
+				for action in ([2]int{a, b}) {
+					ide = action != 0
+					if action < 2 {
+						assert(core.run_command(core.Set_Left_Tab{tab = ide ? .Files : .Sessions}, PT_UI).ok)
+					} else {
+						file = files[action-2]
+						assert(core.run_command(core.Focus_Tab{tab_id = file}, PT_UI).ok)
+					}
+					when ODIN_TEST do testing.expect_value(t, core.panes_tree_check(s), "")
+					testing.expect_value(t, s.active_tab, ide ? file : terminal)
+					testing.expect_value(t, core.tree_active(&s.session_tree), terminal)
+					testing.expect_value(t, core.tree_active(&s.ide), file)
+				}
+			}
+		}
 		core.session_panes_free(s)
 		for tab in s.tabs do if tab.title != "pi" do delete(tab.title)
 		delete(s.tabs)
@@ -568,6 +593,9 @@ panes_tab_rect :: proc(t: ^testing.T) {
 	// not placed yet: its place in the panes' area (one session-wide tab strip: none per pane)
 	testing.expect_value(t, tab_rect(x.shell), [4]f32{100, 50, 499.5, 600})
 	testing.expect_value(t, tab_rect(x.app_id), [4]f32{600.5, 50, 499.5, 600})
+	assert(core.run_command(core.Set_Left_Tab{tab = .Files}, PT_UI).ok)
+	testing.expect_value(t, tab_rect(x.shell), [4]f32{100, 50, 499.5, 600})
+	assert(core.run_command(core.Set_Left_Tab{tab = .Sessions}, PT_UI).ok)
 	core.session_pane(x.s, x.b).rect = {610, 52, 480, 590}
 	testing.expect(t, tab_rect(x.browser) == {610, 52, 480, 590} && pane_rect(core.session_pane(x.s, x.b)) == {610, 52, 480, 590})
 	state.current_session = 0

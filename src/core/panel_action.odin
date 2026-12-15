@@ -372,7 +372,7 @@ panel_action_bridge_done :: proc(c: Bridge_Done, result: ^Result) -> bool {
 		return false
 	}
 	session_show_tab(sess, tab.id)
-	reveal_tab_set(sess, true)
+	reveal_tab_set(sess, true, {kind = .Panel})
 	window_state_changed()
 	return true
 }

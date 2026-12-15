@@ -148,6 +148,7 @@ UI_Host_Bridge :: struct {
 	inbox_args: [3]string, // the reviewed card's bundled actions when the palette opened
 	setup_serial: u64, // first result number reserved for this opening
 	chat_timer: core.Chat_Search_Timer,
+	filter_timer: core.Files_Filter_Timer,
 	chat_async: Client_Async,
 	chat_request: u64,
 	chat_sock: rawptr,
@@ -214,6 +215,7 @@ ui_bridge_destroy :: proc(b: ^UI_Host_Bridge) {
 	delete(b.view_hashes)
 	for &ev in b.pending do ui_bridge_event_free(&ev, b.pending.allocator)
 	core.chat_search_delay(&b.chat_timer)
+	core.files_filter_delay(&b.filter_timer)
 	client_async_drop(&b.chat_async)
 	core.ui_library_free(&b.library)
 	delete(b.quick_query, b.pending.allocator)
@@ -426,12 +428,18 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 	local: core.Ui_Control_Plane
 	files_only := false
 	if b == ui_bridge_live && cp == nil && client.attached && s == state {
+		filter_changed := false
+		if s.layout.left_tab == .Files && (s.files.filter != "" || core.files_ui.filter.query != "") {
+			root := core.uv_files_root(s)
+			filter_changed = core.files_filter_step(&core.files_ui, root, s.files.filter)
+			if core.files_ui.filter.query != "" && !core.files_ui.filter.done && !core.fs_list_loading(root) do app.redraw = true
+		}
 		ed, sx: u64
 		e := active_editor()
 		if e != nil do ed, sx = e.gen, e.sx.gen
 		// The window's git caches are asynchronous and do not bump the core's State.
 		cp_same := b.synced_cp == core.ui_control_plane_rev && b.synced_ledger == core.ledger_generation() && !core.ui_views_due()
-		if unchanged && cp_same &&
+		if unchanged && cp_same && !filter_changed &&
 		   b.synced_editor == ed && b.synced_syntax == sx && time.tick_since(b.files_at) < UI_BRIDGE_WATCH {return false}
 		files_only = unchanged && cp_same
 		b.synced_cp, b.synced_ledger = core.ui_control_plane_rev, core.ledger_generation()
@@ -1067,7 +1075,11 @@ ui_bridge_refuse :: proc(b: ^UI_Host_Bridge, provider, why: string) -> string {
 // outcome, never a confirmation token. A successful no-data command (e.g. set_focus)
 // doesn't overwrite a preview before its consumer has rendered it.
 @(private = "file")
-ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command) -> core.Result {
+ui_bridge_bundled :: proc(b: ^UI_Host_Bridge, cmd: core.Command, delay := true) -> core.Result {
+	if c, ok := cmd.(core.Set_Files_Filter); ok && delay {
+		core.files_filter_delay(&b.filter_timer, c.text)
+		if c.text != "" do return {ok = true}
+	}
 	if c, ok := cmd.(core.Search_Chats); ok {
 		core.chat_search_delay(&b.chat_timer, c)
 		return {ok = true}
@@ -1153,6 +1165,11 @@ ui_bridge_chat_poll :: proc(b: ^UI_Host_Bridge) {
 	if res.pending && id != 0 {
 		b.chat_request, b.chat_sock = id, rawptr(client.sock)
 	} else if state.focus_widget == "picker:chats" do ui_bridge_result(b, "search_chats", res)
+}
+
+ui_bridge_filter_tick :: proc(b: ^UI_Host_Bridge) {
+	if b == nil do return
+	if cmd, due := core.files_filter_take(&b.filter_timer); due do ui_bridge_bundled(b, cmd, delay = false)
 }
 
 ui_bridge_chat_tick :: proc(b: ^UI_Host_Bridge) {
@@ -1412,6 +1429,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value, node:
 		if os.is_dir(path) do return ""
 		s := core.cur()
 		if pane != 0 && (s == nil || core.session_pane(s, pane) == nil) do return "the pane closed"
+		if s != nil && core.tree_for_pane(s, pane) != &s.ide do pane = 0
 		before := s != nil ? s.active_tab : 0
 		// Open in the file's owning session first. Move_Tab follows the open
 		// tab with the keyboard; a failed open never focuses the drop target.

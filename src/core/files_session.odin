@@ -128,7 +128,7 @@ focus_file_session :: proc(id: u64, caller: Caller, quiet_home: bool) -> bool {
 	quiet_home_focus = quiet_home
 	defer quiet_home_focus = old
 	if !focus_session(id, caller) do return false
-	reveal_tab_set(cur(), true)
+	reveal_tab_set(cur(), true, caller)
 	return true
 }
 

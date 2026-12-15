@@ -44,6 +44,24 @@ Files_Reveal :: struct {
 Set_Files_Filter :: struct {
 	text: string `cmd:"opt"`,
 }
+// Only bundled typing is debounced. Scripts and explicit commands remain synchronous.
+Files_Filter_Timer :: struct {
+	text: string,
+	at: time.Tick,
+}
+
+files_filter_delay :: proc(timer: ^Files_Filter_Timer, text := "") {
+	delete(timer.text, runtime.heap_allocator())
+	timer^ = {strings.clone(text, runtime.heap_allocator()), time.tick_now()}
+}
+
+files_filter_take :: proc(timer: ^Files_Filter_Timer) -> (Set_Files_Filter, bool) {
+	if timer.text == "" || time.tick_since(timer.at) < 100 * time.Millisecond do return {}, false
+	text := strings.clone(timer.text, context.temp_allocator)
+	files_filter_delay(timer)
+	return {text}, state.layout.left_tab == .Files
+}
+
 // Gitignored rows leave the tree (hide) or show again, dimmed (the default). Saved.
 Set_Files_Hide_Ignored :: struct {
 	hide: bool,
@@ -86,7 +104,7 @@ files_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 			mac.standalone = false
 		} else if !left_atlas && state.layout.left_tab == tab && (state.layout.left_open || c.keep_layout) do return {ok = true}, false
 		state.layout.left_tab = tab
-		if tab == .Files || tab == .Sessions do mirror_sync(cur())
+		mirror_sync(cur())
 		if !c.keep_layout do state.layout.left_open = true // the tab must show
 		return {ok = true}, true
 	case Set_Files_Filter:
@@ -497,6 +515,7 @@ files_refresh :: proc() {
 }
 
 files_view_free :: proc(v: ^Files_View) {
+	quick_open_clear(&v.filter)
 	files_sel_set(v, nil)
 	files_sel_cursor(v, "")
 	files_sel_anchor(v, "")
@@ -510,6 +529,7 @@ files_view_free :: proc(v: ^Files_View) {
 @(private = "package")
 files_test_cleanup :: proc() {
 	files_view_free(&viewer.files)
+	quick_open_clear(&files_ui.filter)
 	viewer.preview = {}
 	files_sel_set(&files_ui, nil)
 	files_sel_cursor(&files_ui, "")
@@ -541,6 +561,7 @@ Files_Row :: struct {
 }
 
 Files_View :: struct {
+	filter:       Quick_Open, // incremental Explorer ranking, never owns borrowed list entries
 	arena:        virtual.Arena,
 	root:         string, // what the rows are for (arena)
 	rows:         [dynamic]Files_Row,
@@ -767,12 +788,30 @@ files_type_match :: proc(rows: []Files_Row, from: int, prefix: string) -> int {
 	return -1
 }
 
+// Live Explorer and Quick Open share the cached, revision-guarded scan. Publish
+// the first ranked slice, then the final order; do not rebuild the UI every tick.
+files_filter_step :: proc(v: ^Files_View, root, query: string) -> bool {
+	context.allocator = runtime.heap_allocator()
+	q := &v.filter
+	if query == "" && q.query == "" do return false
+	revision, previous, done := q.revision, q.query == query && root == q.root && len(q.hits) != 0, q.done
+	if !quick_open_step(q, root, query, explorer = true) do return false
+	if !previous || q.revision != revision || q.done && !done {
+		v.built = false
+		return true
+	}
+	return false
+}
+
 // The rows of the tree at root, rebuilt if anything they show changed.
 files_rows :: proc(root: string, web := false) -> []Files_Row {
 	if root == "" do return nil
 	v := web ? &viewer.files : &files_ui
 	files: []string
-	if state.files.filter != "" {
+	q := &v.filter
+	ranked := q.query != "" && q.query == state.files.filter && q.root == root
+	if ranked && !q.done && len(q.hits) == 0 && v.root == root do return v.rows[:]
+	if state.files.filter != "" && !ranked {
 		if web do files, _ = fs_project_files_cached(root)
 		else do files = fs_project_files(root)
 	}
@@ -790,7 +829,14 @@ files_rows :: proc(root: string, web := false) -> []Files_Row {
 	v.rows = make([dynamic]Files_Row, a)
 	v.root = strings.clone(root, a)
 	v.walked = make(map[string]bool, a)
-	if state.files.filter != "" {
+	if ranked {
+		for h in q.hits {
+			full := strings.concatenate({root, "/", h.rel}, a)
+			if file_mod_hidden(root, full, h.rel) do continue
+			append(&v.rows, Files_Row{path = full, name = filepath.base(full), rel = full[len(root)+1:], kind = .File})
+		}
+		if q.total > len(q.hits) do append(&v.rows, Files_Row{path = v.root, more = q.total - len(q.hits)})
+	} else if state.files.filter != "" {
 		files_filter_rows(v, files, root, a)
 	} else {
 		open := make(map[string]bool, context.temp_allocator)
@@ -832,7 +878,7 @@ files_rows :: proc(root: string, web := false) -> []Files_Row {
 	return v.rows[:]
 }
 
-@(private = "file")
+@(private)
 file_mod_hidden :: proc(root, full, rel_local: string) -> bool {
 	if len(state.mod_styles) == 0 || !state.settings.mod_allow_hide_rows do return false
 	if mod_style_effective_hidden("file", full) do return true

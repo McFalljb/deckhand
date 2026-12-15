@@ -89,10 +89,12 @@ show_file_own_session_next_to_the_agent :: proc(t: ^testing.T) {
 	claude := core.Caller{kind = .Panel, tab_id = sf_tab(a, 1), claude = true}
 	for caller in ([]core.Caller{pi, claude}) {
 		active := core.find_session(a).active_tab
+		mode := state.layout.left_tab
 		nb := sf_count(b)
 		// a Markdown file, relative to the session's folder, with an anchor
 		r := core.run_command(core.Show_File{path = "README.md", anchor = "#setup"}, caller)
 		testing.expectf(t, r.ok && r.created_id != 0, "shows README.md: %s", r.error)
+		testing.expect_value(t, state.layout.left_tab, mode)
 		s, tab, _ := core.find_tab(r.created_id)
 		testing.expect(t, s != nil && s.id == a, "in its own session")
 		if tab != nil {

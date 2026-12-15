@@ -433,7 +433,15 @@ viewport_ide_panes :: proc(t: ^testing.T) {
 	r := run_command(Split_Pane{tab_id = ids[1], direction = .Right}, phone)
 	if !testing.expect(t, r.ok, r.error) do return
 	testing.expect(t, !run_command(Move_Tab{tab_id = ids[0], pane = left}, phone).ok)
+	before := session_state_json(terminal)
+	testing.expect_value(t, json_path(before, "open_sessions.0.active_tab"), fmt.tprintf("%d", terminal))
+	testing.expect_value(t, json_path(before, "open_sessions.0.ide.active_tab"), fmt.tprintf("%d", ids[1]))
 	viewport_test_device("")
+	after := session_state_json(terminal)
+	// Everything through the sessions and focus, before the viewer's layout.
+	for path in ([]string{"open_sessions.0.active_tab", "open_sessions.0.focused_pane", "open_sessions.0.ide.active_tab", "open_sessions.0.ide.layout.split", "open_sessions.0.tabs.0.on_screen", "open_sessions.0.tabs.2.on_screen", "focus.tab_id"}) {
+		testing.expect_value(t, json_path(after, path), json_path(before, path))
+	}
 	testing.expect_value(t, state.layout.left_tab, Left_Tab.Sessions)
 	testing.expect_value(t, session_focused_id(s), terminal)
 	testing.expect(t, run_command(Focus_Tab{tab_id = terminal}, ui).ok)
@@ -447,4 +455,23 @@ viewport_ide_panes :: proc(t: ^testing.T) {
 	viewport_test_device("")
 	testing.expect_value(t, session_focused_id(s), terminal)
 	testing.expect_value(t, session_check(s), "")
+}
+
+@(test)
+viewport_files_session_selection :: proc(t: ^testing.T) {
+	context.allocator = tk_state(t)
+	root := tk_dir(t, "files-selection")
+	append(&state.projects, Project{id = 1, cwd = root})
+	s := tr_session(10, "files", "101:editor", "102:editor")
+	s.agent, s.project_id = .Files, 1
+	for &tab, i in s.tabs do tab.kind = Editor_Tab{path = fmt.tprintf("%s/data%d", root, i)}
+	state.current_session = s.id
+	ui := Caller{kind = .UI}
+	assert(run_command(Focus_Tab{tab_id = 102}, ui).ok)
+	assert(run_command(Set_Left_Tab{tab = .Sessions}, ui).ok)
+	testing.expect_value(t, s.active_tab, 102)
+	testing.expect_value(t, session_focused_id(s), 102)
+	testing.expect_value(t, json_path(workspace_json(), "files_sessions.0.active_tab"), "1")
+	status, _ := ui_view_json(&state, "status", {})
+	testing.expect_value(t, json_path(status, "left_tab"), "files")
 }

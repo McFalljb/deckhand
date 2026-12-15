@@ -161,8 +161,9 @@ tab_rect :: proc(tab_id: u64) -> [4]f32 {
 	p := core.session_pane(s, tab.pane)
 	if p != nil && s.id == state.current_session && p.rect.z > 0 do return p.rect // below its bars (pane_chrome.odin)
 	if r, vis := surface_rect(tab_id); vis && r.z > 0 do return r
-	if p == nil || len(core.visible_tree(s).panes) <= 1 || app.centre.z <= 0 do return app.pane
-	for r in core.pane_rects(core.tree_for_pane(s, tab.pane), app.centre, px(core.BORDER_W), px(core.PANE_MIN_W), px(core.PANE_MIN_H)) do if r.pane == p.id do return r.rect
+	tree := core.tree_for_pane(s, tab.pane)
+	if tree == nil || len(tree.panes) <= 1 || app.centre.z <= 0 do return app.pane
+	for r in core.pane_rects(tree, app.centre, px(core.BORDER_W), px(core.PANE_MIN_W), px(core.PANE_MIN_H)) do if r.pane == p.id do return r.rect
 	return app.pane
 }
 

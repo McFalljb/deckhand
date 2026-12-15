@@ -14,7 +14,7 @@ package main
 // - a broken save leaves that file out and the rest composes (uilua.host_load), names the file and line,
 //   crashes nothing, a stale click on the old generation is refused, the fixed file comes back;
 //   every VM is closed and nothing leaks (the test's tracking allocator);
-// - the desk: navigator, tabs, a split terminal + editor, Settings over it and the protected
+// - the desk: navigator, tabs, split terminals and an IDE editor, Settings over it and the protected
 //   approval over Settings; an ordinary one-file user mod replacing the stock sidebar with
 //   documented ui.* / deck.* calls only, seen through deck.ui.inspect, natively and headlessly;
 // - the frame and the incremental update fit the 60/120 Hz budget (median and p95 printed).
@@ -76,8 +76,8 @@ proof_opened: [dynamic]string // open_file's paths, set_home_dir's "home:<path>:
 @(private = "file")
 proof_actions_ran: [dynamic]string // the window actions the bridge ran (ui_bridge_action_run)
 
-// A desk: two sessions; the current one (5) has a pi tab 7 and an editor tab 8 in two panes and a
-// shell 9; five more agents in session 4 (the Crew), the first named in CJK/emoji; one pending
+// A desk: two sessions; the current one (5) has pi 7 and shell 9 in two panes, plus
+// IDE editor 8; five more agents in session 4 (the Crew), the first named in CJK/emoji; one pending
 // confirmation. Temp allocator.
 @(private = "file")
 proof_state :: proc(settings_open := false) -> core.State {
@@ -97,11 +97,14 @@ proof_state :: proc(settings_open := false) -> core.State {
 	append(&s.open_sessions, s4)
 	s5 := core.Open_Session{id = 5, project_id = 1, title = "Ship it 🚢", cwd = "/tmp/deckhand"}
 	s5.tabs = make([dynamic]core.Tab, a)
-	append(&s5.tabs, core.Tab{id = 7, kind = core.Pi_Tab{}, title = "pi", status = .Running, agent = .Working})
-	append(&s5.tabs, core.Tab{id = 8, kind = core.Editor_Tab{}, title = "main.odin", status = .Running})
-	append(&s5.tabs, core.Tab{id = 9, kind = core.Shell_Tab{}, title = "zsh", status = .Running})
+	append(&s5.tabs, core.Tab{id = 7, pane = 1, kind = core.Pi_Tab{}, title = "pi", status = .Running, agent = .Working})
+	append(&s5.tabs, core.Tab{id = 8, pane = 3, kind = core.Editor_Tab{}, title = "main.odin", status = .Running})
+	append(&s5.tabs, core.Tab{id = 9, pane = 2, kind = core.Shell_Tab{}, title = "zsh", status = .Running})
 	s5.panes = make([dynamic]core.Pane, a)
-	append(&s5.panes, core.Pane{id = 1, active = 7, slot = 0}, core.Pane{id = 2, active = 8, slot = 1})
+	append(&s5.panes, core.Pane{id = 1, active = 7, slot = 0}, core.Pane{id = 2, active = 9, slot = 1})
+	s5.ide.panes = make([dynamic]core.Pane, a)
+	append(&s5.ide.panes, core.Pane{id = 3, active = 8})
+	s5.ide.focused_pane = 3
 	s5.focused_pane = 1
 	s5.active_tab = 7
 	append(&s.open_sessions, s5)
@@ -486,6 +489,9 @@ proof_headless_lines :: proc(s: ^core.State) -> []string {
 	s.open_sessions[1].tabs[0].agent = .Idle
 	s.open_sessions[0].title = "Fix the build (again)"
 	append(&lines, views(s, "view.delta", {"agents", "sessions"}))
+	s.version += 1
+	s.layout.left_tab, s.open_sessions[1].active_tab = .Files, 8
+	append(&lines, views(s, "view.delta", {"status", "files", "navigation", "tabs", "panes"}))
 	return lines[:]
 }
 
@@ -610,7 +616,7 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	testing.expect(t, proof_user_sidebar(tree) && proof_find(tree, "sessions") == 0, "the user's sidebar stands for the stock one")
 	testing.expect(t, proof_find(tree, "s:4") != 0 && proof_find(tree, "s:5") != 0, "its session rows")
 	testing.expect_value(t, len(b.host.diags), 0)
-	// the desk: two (or more) tabs, a split terminal + editor, Settings, the approval over it
+	// the desk: two (or more) tabs, split terminals and an IDE editor, Settings, the approval over it
 	tabs := proof_find(tree, "tabs")
 	testing.expect(t, tabs != 0 && proof_find(tree, "tab:7", tabs) != 0 && proof_find(tree, "tab:9", tabs) != 0 && proof_find(tree, "tab:8", tabs) == 0, "the Session strip excludes files")
 	split := proof_find(tree, "panes")
@@ -619,9 +625,9 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 	term, ed: [4]f32
 	tvis, evis: bool
 	term, tvis = surface_rect(7)
-	ed, evis = surface_rect(8)
-	testing.expectf(t, tvis && evis && ed.x >= term.x + term.z - 1, "terminal and editor side by side (%v, %v)", term, ed)
-	for sv in surface_registry.surfaces do if sv.view == 8 do testing.expect_value(t, sv.kind, uiir.Surface_Kind.Editor)
+	ed, evis = surface_rect(9)
+	testing.expectf(t, tvis && evis && ed.x >= term.x + term.z - 1, "two terminals side by side (%v, %v)", term, ed)
+	for sv in surface_registry.surfaces do testing.expect(t, sv.view != 8, "no IDE surface in Session")
 	settings := proof_find(tree, "deckhand.settings") // ui.use's slot "settings" holds it
 	approval: u32 = 0
 	for n, idx in tree.nodes do if idx > 0 && n.kind == .Dialog && uiir.str_get(tree, n.key) == "approval" { approval = u32(idx); break }
@@ -678,7 +684,8 @@ w06_proof_b_integrated_desk_and_outside_mod :: proc(t: ^testing.T) {
 		testing.expectf(t, user, "%s: its provider is the user's", name)
 		testing.expectf(t, proof_find(&last, "approve:3") != 0, "%s: the protected approval", name)
 		testing.expectf(t, proof_find(&last, "deckhand.settings") != 0, "%s: Settings", name)
-		if name == "desktop" do testing.expect(t, proof_find(&last, "panes") != 0 || proof_find(&last, "split:1") != 0, "desktop: the split")
+		editor := last.nodes[proof_find(&last, "editor")]
+		testing.expectf(t, editor.kind == .Surface && editor.surface.view_kind == 1 && editor.surface.view == 8 && proof_find(&last, "tab:7") == 0, "%s: IDE shows its own editor", name)
 		joined := strings.join(got, "\n", context.temp_allocator)
 		testing.expectf(t, !strings.contains(joined, "/tmp/deckhand") && !strings.contains(joined, "TOKEN-never-shown"), "%s: no path or token reaches a browser", name)
 		// the web test's fixture (web/tests/w06_desk_proof.test.ts): the binary's own bytes
@@ -1294,7 +1301,7 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 	context.allocator = runtime.heap_allocator() // make() consults process-lifetime worktree and harness caches
 	s := proof_state()
 	s.focus_widget = "palette"
-	s.open_sessions[1].focused_pane = 2
+	s.layout.left_tab, s.open_sessions[1].active_tab = .Files, 8
 	s.open_sessions[1].pi_session_id = "project-history"
 	s.open_sessions[1].tabs[1].kind = core.Editor_Tab{path = "/tmp/deckhand/main.odin"}
 	s.docs = make([dynamic]core.Doc_Row, context.temp_allocator)
@@ -2864,6 +2871,9 @@ explorer_drop_targets :: proc(t: ^testing.T) {
 	s := proof_state()
 	clear(&s.pending_confirmations)
 	s.layout.left_tab = .Files
+	ordered_remove(&s.open_sessions[1].tabs, 1)
+	s.open_sessions[1].ide = {}
+	s.open_sessions[1].active_tab = 0
 	ui_bridge_sync_views(&b, &s)
 	assert(uilua.host_set_view(&b.host, "files", `{"left_tab":"files","root":"/p","visible":[{"path":"/p/src","name":"src","dir":true},{"path":"/p/a.md","name":"a.md"}]}`))
 	uilua.host_update(&b.host)
@@ -2932,7 +2942,7 @@ explorer_project_keys :: proc(t: ^testing.T) {
 	if !proof_setup(t) do return
 	dir := core.tk_dir(t, "explorer-keys")
 	core.tk_shell_session(dir)
-	state.layout.left_tab = .Files
+	assert(core.run_command(core.Set_Left_Tab{tab = .Files}, {kind = .UI}).ok)
 	file := fmt.tprintf("%s/a.txt", dir)
 	assert(core.tk_write(file, "text") && core.tk_write(fmt.tprintf("%s/sub/b", dir)))
 	b: UI_Host_Bridge
@@ -3043,7 +3053,7 @@ desk_drag_targets :: proc(t: ^testing.T) {
 	old_centre := core.pane_centre
 	defer core.pane_centre = old_centre
 	core.pane_centre_set(1000, 600, 1)
-	for &tab in s.open_sessions[1].tabs do tab.pane = tab.id == 8 ? 2 : 1
+	append(&s.open_sessions[1].tabs, core.Tab{id = 10, kind = core.Shell_Tab{}, pane = 1, title = "sh"})
 	ui_bridge_sync_views(&b, &s)
 	proof_frame(t, &b, "drag targets")
 	proof_frame(t, &b, "settled")
@@ -3059,7 +3069,7 @@ desk_drag_targets :: proc(t: ^testing.T) {
 	testing.expect_value(t, rails, 2)
 	testing.expect_value(t, proof_ran("add_project"), 1)
 	for cmd, zone in ([]string{"move_tab", "split_pane"}) {
-		src, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "tab:9"))
+		src, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "tab:10"))
 		dst, _ := proof_box(&b, proof_id(ui_bridge_tree(&b), "pane:2"))
 		x, y := dst.x + dst.z / 2, dst.y + (zone == 0 ? dst.w / 2 : 2)
 		ui_bridge_pointer(&b, .Down, src.x + 5, src.y + 5)
@@ -3070,8 +3080,8 @@ desk_drag_targets :: proc(t: ^testing.T) {
 		proof_frame(t, &b, cmd)
 	}
 	testing.expect_value(t, proof_ran("focus_tab"), 0)
-	for source in ([]string{"tab:8", "tab:9"}) {
-		if source == "tab:9" {
+	for source in ([]string{"tab:9", "tab:10"}) {
+		if source == "tab:10" {
 			core.pane_centre_set(300, 160, 1)
 			ui_bridge_sync_views(&b, &s) // resized, no State change
 			proof_frame(t, &b, "too small")

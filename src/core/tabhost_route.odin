@@ -802,7 +802,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 		// an agent (a pi tab, a control caller) never changes what the user sees: its tab opens
 		// behind, in the pane of its own tab (open_pane)
 		agent := caller.kind == .Panel || caller.kind == .Control || caller.kind == .Mod
-		browser_record_add(s, tab_id, url, background = agent, pane = open_pane(s, caller))
+		browser_record_add(s, tab_id, caller, url, background = agent, pane = open_pane(s, caller))
 		r.created_id = tab_id
 		return true
 	case Browser_Navigate:
@@ -822,14 +822,14 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 		// a new tab in the opener's session (never another), on screen there
 		s, _, _ := find_tab(c.tab_id)
 		nurl, _ := browser_url_normalize(url)
-		browser_record_add(s, tab_id, nurl)
+		browser_record_add(s, tab_id, caller, nurl)
 		r.created_id = tab_id
 		return true
 	case Terminal_Link:
 		if !r.ok || r.created_id != tab_id do return false
 		s, _, _ := find_tab(c.tab_id)
 		if s == nil do return false
-		browser_record_add(s, tab_id, c.url)
+		browser_record_add(s, tab_id, caller, c.url)
 		return true
 	case New_App_Tab:
 		if !r.ok do return false
@@ -845,7 +845,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			// an agent's (a pi or Claude tab's) opens behind the user's view, as its browser tabs;
 			// the user's, a script's and Home's come to the front
 			session_show_tab(s, tab_id)
-			if focus_session(s.id, caller) do reveal_tab_set(s, false)
+			if focus_session(s.id, caller) do reveal_tab_set(s, false, caller)
 		}
 		r.created_id = tab_id
 		return true
@@ -904,7 +904,7 @@ tab_host_after :: proc(cmd: Command, caller: Caller, tab_id: u64, r: ^Result, wi
 			pane_add_tab(s, Tab{id = tab_id, kind = Editor_Tab{path = path, view = c.against}, title = title_for(path, c.against), status = .Running})
 		}
 		session_show_tab(s, tab_id)
-		reveal_tab_set(s, true)
+		reveal_tab_set(s, true, caller)
 		r.created_id = tab_id
 		return true
 	case Markdown_Set_View:
@@ -994,13 +994,13 @@ browser_tab_title :: proc(title, url: string) -> string {
 // A browser tab's record (its page the window opened with this id). State never holds a user name
 // or password (browser_url_public); the page gets the URL as given.
 @(private = "file")
-browser_record_add :: proc(s: ^Open_Session, tab_id: u64, url: string, background := false, pane: u64 = 0) {
+browser_record_add :: proc(s: ^Open_Session, tab_id: u64, caller: Caller, url: string, background := false, pane: u64 = 0) {
 	title := url == BROWSER_BLANK ? "New tab" : "Browser"
 	tab := Tab{id = tab_id, kind = Browser_Tab{url = strings.clone(browser_url_public(url))}, title = strings.clone(title), status = .Running}
 	pane_add_tab(s, tab, pane = pane)
 	if !background {
 		session_show_tab(s, tab_id)
-		reveal_tab_set(s, false)
+		reveal_tab_set(s, false, caller)
 	}
 }
 
@@ -1032,7 +1032,7 @@ browser_popup_open :: proc(c: Browser_Popup_Open) -> (Result, bool) {
 	pane := c.pane
 	if session_pane(s, pane) == nil do pane = 0
 	id := new_id()
-	browser_record_add(s, id, c.url, background = c.background, pane = pane)
+	browser_record_add(s, id, {kind = .Tab_Host}, c.url, background = c.background, pane = pane)
 	// its view, as every browser tab's: a window that gave up waiting for this answer still shows
 	// the page (lazy, at its address); one that waited takes it for CEF's popup
 	window_view_open(id, Browser_Tab{url = c.url})

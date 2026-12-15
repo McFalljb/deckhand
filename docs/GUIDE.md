@@ -1396,7 +1396,7 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
     left**, **Move tab to the pane right**, **Move tab to the pane above**, **Move tab to the pane
     below**); with no pane that way, the tab splits off into a new pane there. A pane whose last
     tab closes or moves away closes too, and the keyboard goes back to the pane you used last.
-  - **To drag a tab** on the Mac or in a browser, press a tab in **Session** and move the
+  - **To drag a tab** on the Mac or in a browser, press a tab in **Session** or **IDE** and move the
     pointer a few points. A click without moving still shows the tab. Watch the highlight:
     - Drop on the left or right half of another tab to insert before or after it in that
       tab’s pane. A line marks the position. Pinned tabs stay first.
@@ -1405,7 +1405,8 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
       shows where the tab will go. You can make the first split this way too.
     An edge stays unlit and does nothing if there isn’t room, a split would exceed eight
     panes, or you’re dragging a pane’s only tab beside itself. Moving a pane’s last tab
-    elsewhere closes that pane.
+    elsewhere closes that pane. Tabs stay within their own set. In IDE, right-click a file
+    tab to split, move or close it. **Keep open** turns a **Preview** into a permanent tab.
   - **To resize panes**, drag the line between them; double-click it to make the two sides
     equal. **Even out panes** (palette, Window menu) gives every pane equal room.
   - **To unsplit**, press ⇧⌘W (**Close pane (its tabs stay)**): the pane goes and its tabs join

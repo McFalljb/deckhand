@@ -75,6 +75,7 @@ Ui_Supervisor :: struct {
 	views:        Ui_View_Cache,
 	library:      Ui_Library,
 	chat_timer:   Chat_Search_Timer,
+	filter_timer: Files_Filter_Timer,
 	pid:          i32,
 	stdin_fd:     posix.FD, // ours to write (the host's stdin: a socket)
 	stdout_fd:    posix.FD, // ours to read
@@ -237,6 +238,10 @@ ui_supervisor_tick :: proc() {
 	// A parked VM must never be fed the next viewer’s filters.
 	if len(ui_sup.subscribers) > 0 && ui_sup.owner == viewport_live {
 		ui_web_copy_step()
+		if cmd, due := files_filter_take(&ui_sup.filter_timer); due && window_link_web() && ui_supervisor_client_id() in ui_sup.subscribers {
+			link_web_effect(command_wire_json(cmd), false)
+			viewer.explorer_page = 0
+		}
 		if viewer.search.root != "" && viewer.search.next >= 0 && state.focus_widget == "project_search" && ui_search_step(&viewer.search, ui_web_files_root(), web = true) {
 			ui_sup.sent_version = ~state.version
 		}
@@ -415,6 +420,9 @@ ui_supervisor_set_look :: proc(look: string, light: bool) {
 // view.full (first) or view.delta: the selectors whose JSON changed since the host had them.
 @(private = "file")
 ui_supervisor_views :: proc() {
+	if state.layout.left_tab == .Files && (state.files.filter != "" || viewer.files.filter.query != "") && files_filter_step(&viewer.files, ui_web_files_root(), state.files.filter) {
+		ui_sup.sent_version = ~state.version
+	}
 	if ui_library_poll(&ui_sup.library) do state.version += 1
 	if ui_sup.sent_version == state.version && ui_sup.sent_centre == pane_centre && ui_sup.sent_cp_rev == ui_control_plane_rev && ui_sup.sent_ledger == ledger_generation() && len(ui_sup.sent) > 0 && !ui_views_due() do return
 	scope := Ui_View_Scope{cache = &ui_sup.views, web = true, profile = "desktop", platform = "web", library = &ui_sup.library}
@@ -620,6 +628,7 @@ ui_bridge_untrusted_may :: proc(action_id: string) -> bool {
 @(private = "file")
 ui_supervisor_clear_events :: proc() {
 	chat_search_delay(&ui_sup.chat_timer)
+	files_filter_delay(&ui_sup.filter_timer)
 	ui_find_clear()
 	uiir.tree_destroy(&ui_sup.tree)
 	for _, ev in ui_sup.events do delete(ev.provider)
@@ -920,6 +929,14 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	args["type"] = json.String(id) // never an argument's type
 	text, err := json.marshal(args, {}, context.temp_allocator)
 	if err != nil do return "Invalid UI action arguments"
+	if id == "set_files_filter" && origin.trust == .Bundled {
+		cmd, why := link_web_command(string(text))
+		if why != "" do return why
+		query := cmd.(Set_Files_Filter).text
+		files_filter_delay(&ui_sup.filter_timer, query)
+		if query != "" do return ""
+		viewer.explorer_page = 0
+	}
 	if id == "search_chats" {
 		if origin.trust != .Bundled do return "Only bundled Chats can search"
 		cmd, why := link_web_command(string(text))

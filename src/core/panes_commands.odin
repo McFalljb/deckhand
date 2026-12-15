@@ -35,7 +35,7 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 			if tab == nil || ts.id != s.id do return fail("no such tab in this pane's session"), false
 			moving = tab
 			if c.pane == 0 {
-				tree := tree_for_set(s, ide_kind(tab.kind))
+				tree := tree_for_set(s, ide_tab(s, tab.kind))
 				p = tree_pane(tree, tree.focused_pane)
 				if p == nil do return fail("no such pane"), false
 			}
@@ -62,7 +62,7 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 			shown = id
 		}
 		session_show_tab(s, shown, focus = !c.no_focus)
-		if !c.no_focus && focus_session(s.id, caller) do reveal_tab_set(s, tree_for_pane(s, np) == &s.ide)
+		if !c.no_focus && focus_session(s.id, caller) do reveal_tab_set(s, tree_for_pane(s, np) == &s.ide, caller)
 		return {ok = true, created_id = np}, true
 	case Close_Pane:
 		if c.pane == 0 do return fail("no such pane"), false
@@ -101,7 +101,7 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 			if target == 0 || target == fp.id do return fail("no pane that way"), false
 		}
 		pane_focus(s, target)
-		if focus_session(s.id, caller) do reveal_tab_set(s, tree_for_pane(s, target) == &s.ide)
+		if focus_session(s.id, caller) do reveal_tab_set(s, tree_for_pane(s, target) == &s.ide, caller)
 		return {ok = true}, true
 	case Move_Tab:
 		s, tab, _, terr := caller_target_tab(caller, c.tab_id)
@@ -138,7 +138,7 @@ panes_apply :: proc(cmd: Command, caller: Caller) -> (r: Result, changed: bool) 
 		if zoomed == p.id do return {ok = true}, false
 		tree.zoomed_pane = p.id // set first: moving from another pane's zoom shows nothing in between
 		pane_focus(s, p.id) // the zoomed pane has the keyboard
-		if focus_session(s.id, caller) do reveal_tab_set(s, tree == &s.ide)
+		if focus_session(s.id, caller) do reveal_tab_set(s, tree == &s.ide, caller)
 		return {ok = true}, true
 	}
 	return fail("unknown command"), false

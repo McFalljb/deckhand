@@ -64,7 +64,7 @@ restore_panes :: proc(os: ^Open_Session, s: ^Pane_Tree, layout: Restore_Layout, 
 
 	// every tab into its saved pane (not known: the focused one)
 	for &t in os.tabs {
-		if tree_for_set(os, ide_kind(t.kind)) != s do continue
+		if tree_for_set(os, ide_tab(os, t.kind)) != s do continue
 		t.pane = focus
 		for pl in places do if pl.tab == t.id {
 			if pl.pane >= 0 && pl.pane < n do t.pane = ids[pl.pane]
@@ -111,7 +111,7 @@ restore_panes :: proc(os: ^Open_Session, s: ^Pane_Tree, layout: Restore_Layout, 
 		log_ln("Deckhand: a saved pane layout was not restored:", err)
 		tree_free(s)
 		tree_init(s)
-		for &t in os.tabs do if tree_for_set(os, ide_kind(t.kind)) == s do t.pane = s.focused_pane
+		for &t in os.tabs do if tree_for_set(os, ide_tab(os, t.kind)) == s do t.pane = s.focused_pane
 		s.panes[0].active = one_pane_active
 		mirror_sync(os)
 	}

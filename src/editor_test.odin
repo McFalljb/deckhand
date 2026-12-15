@@ -150,6 +150,15 @@ document_drop_focus :: proc(t: ^testing.T) {
 	testing.expect_value(t, ui_bridge_native(&b, "drop_open", args), "")
 	testing.expect_value(t, core.cur().ide.focused_pane, r.created_id)
 	testing.expect_value(t, core.active_tab().title, "second.txt")
+	// A Session pane is an open destination, never an IDE Move_Tab target.
+	other := core.pane_split(s, s.focused_pane, .Right)
+	core.pane_add_tab(s, core.Tab{id = core.new_id(), kind = core.Shell_Tab{}, status = .Exited}, pane = other)
+	assert(run(core.Set_Left_Tab{tab = .Sessions}).ok)
+	args["pane"] = json.Integer(other)
+	args["path"] = json.String(write(dir, "third.txt", "three"))
+	testing.expect_value(t, ui_bridge_native(&b, "drop_open", args), "")
+	testing.expect_value(t, core.active_tab().title, "third.txt")
+	testing.expect_value(t, core.json_path(b.result_json, "command"), "open_file")
 }
 
 @(test)

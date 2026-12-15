@@ -1831,6 +1831,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		}
 		if state.current_session == 0 do return {ok = true}, revealed
 		state.shown_before, state.current_session = state.current_session, 0
+		mirror_sync(find_session(state.shown_before))
 		sync_home_open()
 		return {ok = true}, true
 	case Next_Needing_You:
@@ -1885,7 +1886,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		id, err := shell_tab_start(s, cwd, c.pane)
 		if err != "" do return fail(err), false
 		session_show_tab(s, id)
-		if focus_session(s.id, caller) do reveal_tab_set(s, false)
+		if focus_session(s.id, caller) do reveal_tab_set(s, false, caller)
 		return {ok = true, created_id = id}, true
 	case Close_Tab:
 		s, tab, i := find_tab(c.tab_id)
@@ -1925,9 +1926,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Focus_Tab:
 		s, tab, _, terr := caller_target_tab(caller, c.tab_id)
 		if tab == nil do return fail(terr), false
-		ide := ide_kind(tab.kind)
+		ide := ide_tab(s, tab.kind)
 		session_show_tab(s, tab.id) // and its pane gets the keyboard
-		if focus_session(s.id, caller) && caller.kind != .Internal do reveal_tab_set(s, ide)
+		if focus_session(s.id, caller) && caller.kind != .Internal do reveal_tab_set(s, ide, caller)
 		return {ok = true}, true
 	case Copy_Selection:
 		_, tab, _ := find_tab(c.tab_id)
@@ -2017,6 +2018,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 			state.layout.left_open = true
 			if state.layout.left_tab == .Sessions do state.layout.left_tab = .Files // the Settings tab is a tree too
 		}
+		mirror_sync(cur())
 		return {ok = true}, true
 	case Focus_Take:
 		if c.widget == state.focus_widget do return {ok = true}, false
@@ -3846,6 +3848,8 @@ focus_session :: proc(id: u64, caller: Caller, reveal := false) -> bool {
 	// inside the window's last centre (tab_rect, panes.odin)
 	if id != state.current_session do if s := find_session(id); s != nil do for tree in ([]^Pane_Tree{&s.session_tree, &s.ide}) do for &p in tree.panes do p.rect, p.frame = {}, {}
 	state.current_session = id
+	// An empty IDE has no active tab to carry into the background.
+	if prev != id do mirror_sync(find_session(prev))
 	mirror_sync(cur())
 	viewport_mac_files().standalone = false
 	sync_home_open()

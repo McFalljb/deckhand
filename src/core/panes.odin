@@ -43,6 +43,10 @@ ide_kind :: proc(kind: Tab_Kind) -> bool {
 	return false
 }
 
+ide_tab :: proc(s: ^Open_Session, kind: Tab_Kind) -> bool {
+	return s.machine == 0 && ide_kind(kind)
+}
+
 tree_for_set :: proc(s: ^Open_Session, ide: bool) -> ^Pane_Tree {
 	if s == nil do return nil
 	return ide ? &s.ide : &s.session_tree
@@ -52,10 +56,14 @@ visible_tree :: proc(s: ^Open_Session, desk: ^State = nil) -> ^Pane_Tree {
 	if s == nil do return nil
 	// A background session keeps the set it last focused. The current
 	// device's mode must never redirect a background agent's open.
-	ide := s.agent == .Files || s.active_tab != 0 && s.active_tab == tree_active(&s.ide)
+	if s.machine != 0 do return &s.session_tree
+	if s.agent == .Files do return &s.ide
 	view := desk != nil ? desk : &state
-	if s.id == view.current_session && (view.layout.left_tab == .Files || view.layout.left_tab == .Sessions) do ide = view.layout.left_tab == .Files
-	return tree_for_set(s, s.machine == 0 && ide)
+	if s.id == view.current_session && (view.layout.left_tab == .Files || view.layout.left_tab == .Sessions) do return tree_for_set(s, view.layout.left_tab == .Files)
+	// During a handover the old tab still belongs to its set, even though
+	// it no longer heads the focused pane.
+	for t in s.tabs do if t.id == s.active_tab do return tree_for_set(s, ide_tab(s, t.kind))
+	return &s.session_tree
 }
 
 tree_for_pane :: proc(s: ^Open_Session, id: u64) -> ^Pane_Tree {
@@ -245,7 +253,7 @@ pane_strip :: proc(s: ^Open_Session, p: ^Pane) -> []u64 {
 	if s == nil do return out[:]
 	for t in s.tabs {
 		if p == nil || p.id == 0 {
-			if s.machine == 0 && tree_for_set(s, ide_kind(t.kind)) != visible_tree(s) do continue
+			if tree_for_set(s, ide_tab(s, t.kind)) != visible_tree(s) do continue
 		} else if t.pane != p.id do continue
 		append(&out, t.id)
 	}
@@ -276,7 +284,7 @@ session_panes_init :: proc(s: ^Open_Session) {
 	if len(s.panes) + len(s.ide.panes) > 0 do return
 	if len(s.tabs) == 0 && s.agent != .Files do tree_init(&s.session_tree)
 	for &t in s.tabs {
-		tree := tree_for_set(s, ide_kind(t.kind))
+		tree := tree_for_set(s, ide_tab(s, t.kind))
 		tree_init(tree)
 		t.pane = tree.focused_pane
 		if tree.panes[0].active == 0 || t.id == s.active_tab do tree.panes[0].active = t.id
@@ -298,13 +306,16 @@ session_panes_free :: proc(s: ^Open_Session) {
 
 // Only the legacy active_tab mirror is device-relative. Never exchange trees.
 mirror_sync :: proc(s: ^Open_Session) {
-	if s == nil || len(s.panes) + len(s.ide.panes) == 0 do return
+	if s == nil do return
+	if s.machine == 0 && s.agent == .Files && s.id == state.current_session && state.layout.left_tab == .Sessions do state.layout.left_tab = .Files
+	if len(s.panes) + len(s.ide.panes) == 0 do return
 	s.active_tab = tree_active(visible_tree(s))
 }
 
 // Choose the device's canvas only after the foreground focus was allowed.
 // Background opens and restore select a leaf without navigating the user.
-reveal_tab_set :: proc(s: ^Open_Session, ide: bool) {
+reveal_tab_set :: proc(s: ^Open_Session, ide: bool, caller: Caller) {
+	if caller.kind != .UI && state.layout.left_tab != .Files && state.layout.left_tab != .Sessions do return
 	if s == nil || s.id != state.current_session do return
 	state.layout.left_tab = ide ? .Files : .Sessions
 	mirror_sync(s)
@@ -339,7 +350,7 @@ session_show_tab :: proc(s: ^Open_Session, tab_id: u64, focus := true) {
 pane_adopt :: proc(s: ^Open_Session, tab_id: u64) -> ^Pane {
 	if p := pane_of_tab(s, tab_id); p != nil do return p
 	for &t in s.tabs do if t.id == tab_id {
-		tree := tree_for_set(s, ide_kind(t.kind))
+		tree := tree_for_set(s, ide_tab(s, t.kind))
 		tree_init(tree)
 		fp := tree_pane(tree, tree.focused_pane)
 		if fp == nil do return nil
@@ -383,7 +394,7 @@ open_pane :: proc(s: ^Open_Session, caller: Caller) -> u64 {
 pane_add_tab :: proc(s: ^Open_Session, tab: Tab, pane: u64 = 0, after: u64 = 0) -> ^Tab {
 	session_panes_init(s)
 	t := tab
-	tree := tree_for_set(s, ide_kind(t.kind))
+	tree := tree_for_set(s, ide_tab(s, t.kind))
 	tree_init(tree)
 	at := len(s.tabs)
 	t.pane = pane
@@ -408,14 +419,19 @@ pane_tab_gone :: proc(s: ^Open_Session, tab_id: u64) {
 	p := pane_adopt(s, tab_id)
 	if p == nil do return
 	pane_id := p.id
-	if p.active == tab_id {
-		p.active = pane_next_tab(s, pane_id, tab_id)
-		mirror_sync(s)
+	if p.active != tab_id do return
+	p.active = pane_next_tab(s, pane_id, tab_id)
+	tree := tree_for_pane(s, pane_id)
+	// Keep the old mirror through an empty leaf's removal: it identifies
+	// which set a background session was showing until pane_remove syncs it.
+	if p.active == 0 && len(tree.panes) > 1 {
+		pane_remove(s, pane_id)
+		return
 	}
-	if p.active == 0 {
-		tree := tree_for_pane(s, pane_id)
-		if len(tree.panes) > 1 do pane_remove(s, pane_id)
-		else if tree == &s.ide do tree_free(tree)
+	mirror_sync(s)
+	if p.active == 0 && tree == &s.ide {
+		tree_free(tree)
+		mirror_sync(s)
 	}
 }
 
@@ -537,7 +553,7 @@ pane_move_tab :: proc(s: ^Open_Session, tab_id: u64, to: u64, index := -1, remov
 	if s == nil || session_pane(s, to) == nil do return false
 	from_i := -1
 	for t, i in s.tabs do if t.id == tab_id do from_i = i
-	if from_i < 0 || tree_pane(tree_for_set(s, ide_kind(s.tabs[from_i].kind)), to) == nil do return false
+	if from_i < 0 || tree_pane(tree_for_set(s, ide_tab(s, s.tabs[from_i].kind)), to) == nil do return false
 	from := s.tabs[from_i].pane
 	if from != to {
 		if p := session_pane(s, from); p != nil && p.active == tab_id do p.active = pane_next_tab(s, from, tab_id)
@@ -563,7 +579,8 @@ pane_move_tab :: proc(s: ^Open_Session, tab_id: u64, to: u64, index := -1, remov
 		s.tabs[from_i].pane = to
 	}
 	if tp := session_pane(s, to); tp != nil do tp.active = tab_id
-	if from != to && remove_empty {
+	if !remove_empty do return true // pane_close syncs after all tabs move and their leaf is removed
+	if from != to {
 		if fp := session_pane(s, from); fp != nil && fp.active == 0 do pane_remove(s, from)
 	}
 	mirror_sync(s)
@@ -753,10 +770,11 @@ nodes_drop :: proc(s: ^Pane_Tree, drop: []int) {
 session_check :: proc(s: ^Open_Session) -> string {
 	if s == nil || len(s.panes) + len(s.ide.panes) == 0 do return ""
 	for t in s.tabs {
-		tree := tree_for_set(s, s.machine == 0 && ide_kind(t.kind))
+		tree := tree_for_set(s, ide_tab(s, t.kind))
 		if tree_pane(tree, t.pane) == nil do return fmt.tprintf("tab %d in wrong tree (%d)", t.id, t.pane)
 	}
-	if s.active_tab != tree_active(&s.session_tree) && s.active_tab != tree_active(&s.ide) do return "active tab is not focused in either tree"
+	if s.active_tab != tree_active(visible_tree(s)) do return "active tab is not the visible tree’s focused tab"
+	for p in s.ide.panes do if tree_pane(&s.session_tree, p.id) != nil do return "duplicate pane id across sets"
 	if why := tree_check(s, &s.session_tree); why != "" do return why
 	return tree_check(s, &s.ide)
 }

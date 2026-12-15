@@ -327,11 +327,6 @@ local function workspace_details(p)
 				pad = {0, 4, 0, 4 + (sym.depth or 0) * 10}, on_press = deck.act("goto", {tab_id = p.active, line = sym.line})}
 		end
 		if #p.symbols == 0 then rows[#rows + 1] = ui.text{key = "none", "No outline", tone = "muted"} end
-		if #p.docs > 0 then rows[#rows + 1] = ui.text{key = "files", "OPEN FILES", tone = "muted"} end
-		for _, x in ipairs(p.docs) do
-			rows[#rows + 1] = ui.button{key = "file:" .. x.tab, icon = "file", label = (x.name or x.title) .. (x.dirty and " •" or ""),
-				selected = x.tab == p.active, h = 28, clip = true, on_press = deck.act("focus_tab", {tab_id = x.tab})}
-		end
 	else
 		rows[1] = ui.text{key = "project", p.project, weight = "semibold"}
 		rows[2] = ui.text{key = "count", p.tools_on .. " active tools", bg = "sel", pad = 12, radius = "radius.md"}

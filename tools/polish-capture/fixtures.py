@@ -473,6 +473,9 @@ def scenario(name, theme, mode, platform):
                                        panes=[dict(id=session, slot=0, active=tab, kind="pi")])]
         v["agents"]["items"] = [dict(tab=tab, session=session, kind="pi", harness="pi", status="running", state="working")]
         v.update(attention={}, tools={}, notifications={}, docs={})
+    # Below wide the user opens the Inspector as a sheet, not a saved rail.
+    if name in ("inspector-agent", "inspector-shell", "inspector-crew", "answer"):
+        st["focus_widget"] = "inspector"
     if name == "inspector-crew":
         events.append("view_all")
     if name == "inspector-job":

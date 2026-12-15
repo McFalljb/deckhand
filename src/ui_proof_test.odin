@@ -1542,6 +1542,66 @@ DRAFT_LUA :: `return ui.component{id = "user.draft", slot = "workspace.inspector
 `
 
 // R1 (UX P1): only the native surface bars' fields are native (surface_focused_field's names);
+// The keyboard and numbered Window actions follow the actual Bridge rows, not
+// the core's current-session-first ordering, including after folding Pinned.
+@(test)
+bridge_row_keys :: proc(t: ^testing.T) {
+	if !proof_setup(t) do return
+	dir := proof_data_dir("bridgekeys")
+	defer proof_rm(dir)
+	s := proof_state()
+	s.open_sessions[1].pi_session_id = "pinned"
+	s.sidebar.pinned_sessions = make([dynamic]string, context.temp_allocator)
+	append(&s.sidebar.pinned_sessions, "pinned")
+	b: UI_Host_Bridge
+	defer ui_bridge_destroy(&b)
+	if !proof_open(t, &b, &s, dir) do return
+	ui_bridge_live = &b
+	defer ui_bridge_live = nil
+	old := state.open_sessions
+	state.open_sessions = s.open_sessions
+	defer state.open_sessions = old
+	tr := ui_bridge_tree(&b)
+	side := proof_find(tr, "deckhand.sidebar")
+	ui_tree_focus(&b.tree_state, proof_id(tr, "filter", side))
+	for id, i in ([]u64{5, 4}) {
+		cmd, ok := session_nth(i)
+		focus, is_focus := cmd.(core.Focus_Session)
+		testing.expect(t, ok && is_focus && focus.session == id, "shortcut follows visible order")
+		testing.expect(t, proof_ev(.KEY_DOWN, .DOWN))
+		testing.expect_value(t, b.tree_state.focused, proof_id(tr, fmt.tprintf("session:%d", id), side))
+	}
+	testing.expect(t, proof_ev(.KEY_DOWN, .UP))
+	testing.expect_value(t, b.tree_state.focused, proof_id(tr, "session:5", side))
+	testing.expect(t, proof_ev(.KEY_DOWN, .SPACE))
+	proof_frame(t, &b, "peek")
+	if !testing.expect(t, proof_find(ui_bridge_tree(&b), "peek_dialog") != 0, "Space peeks without opening") do return
+	proof_ev(.KEY_DOWN, .ESCAPE)
+	proof_frame(t, &b, "peek closed")
+	tr = ui_bridge_tree(&b)
+	proof_activate(&b, proof_id(tr, "fold", proof_find(tr, "pinned", proof_find(tr, "deckhand.sidebar"))))
+	proof_frame(t, &b, "folded")
+	cmd, ok := session_nth(0)
+	focus, is_focus := cmd.(core.Focus_Session)
+	testing.expect(t, ok && is_focus && focus.session == 4)
+	_, second := session_nth(1)
+	testing.expect(t, !second, "folded row has no shortcut")
+	ui_bridge_focus_key(&b, "deckhand.sidebar", "filter")
+	proof_ev(.KEY_DOWN, .DOWN)
+	proof_ev(.KEY_DOWN, .ENTER)
+	testing.expect(t, slice.contains(proof_runs[:], "focus_session"), "Enter opens")
+	// Reorder by name and give all six shortcuts a destination.
+	for id in u64(6) ..= 10 do append(&s.open_sessions, core.Open_Session{id = id, project_id = 1, title = fmt.tprintf("Build %d", 10-id)})
+	s.sidebar.sort[.Sessions] = .Name
+	state.open_sessions = s.open_sessions
+	proof_focus(t, &b, &s, "")
+	for id, i in ([]u64{10, 9, 8, 7, 6, 4}) {
+		target, enabled := session_nth(i)
+		row, valid := target.(core.Focus_Session)
+		testing.expectf(t, enabled && valid && row.session == id, "⌥⌘%d names the visible session %d", i + 1, id)
+	}
+}
+
 // ⌥⇧⌘F focuses the Bridge's session filter (a tree field: it takes the keys), Esc clears it and
 // gives the keyboard back. R2: Esc in any other field outside a dialog (a reply's draft) only gives
 // the keyboard back: its text stays.

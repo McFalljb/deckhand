@@ -41,17 +41,20 @@ handoff_name :: proc(cwd: string) -> string {
 // At most HANDOFF_PER_MACHINE rows per machine and HANDOFF_MAX in all; a machine's others are
 // one plain-text row. Empty: none, or pid is not this Mac's project (temp).
 handoff_targets :: proc(pid: u64) -> []Handoff_Target {
+	return handoff_project_targets(&state, find_project(pid))
+}
+
+// The view projects the same matches for a project in its own snapshot.
+handoff_project_targets :: proc(s: ^State, p: ^Project) -> []Handoff_Target {
 	out := make([dynamic]Handoff_Target, context.temp_allocator)
-	if !machines_in_sidebar() || id_machine(pid) != 0 do return out[:]
-	p := find_project(pid)
-	if p == nil || p.machine != 0 || p.group != .Projects do return out[:]
+	if !s.settings.remote_machines || p == nil || id_machine(p.id) != 0 || p.machine != 0 || p.group != .Projects do return out[:]
 	name := handoff_name(p.cwd)
 	if name == "" do return out[:]
 	rows := 0
-	for m in state.machines {
+	for m in s.machines {
 		if m.status != .Online do continue
 		found := make([dynamic]^Project, context.temp_allocator)
-		for &rp in state.projects {
+		for &rp in s.projects {
 			if rp.machine != m.no || id_machine(rp.id) != m.no || rp.group != .Projects do continue
 			if handoff_name(rp.cwd) == name do append(&found, &rp)
 		}

@@ -90,6 +90,7 @@ w15_fire :: proc(t: ^testing.T, h: ^Host, p: u8, event: string, args: string, pa
 	ok, err := host_event(h, p, tree.nodes[i].id, event, args, tree.generation)
 	testing.expectf(t, ok, "%s on %v: %s", event, path, err)
 	host_update(h)
+	testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
 	testing.expect_value(t, uiir.uiir_check(&h.profiles[p].tree), "")
 	return h.effects[:]
 }
@@ -226,6 +227,89 @@ w15_texts :: proc(t: ^uiir.Tree, i: u32) -> string {
 
 // The navigator's view bar and a session's actions, desktop (right-click any row) and phone (…).
 @(test)
+bridge_menu_parity :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	D :: PROFILE_DESKTOP
+	w15_set(&h, "workspaces", `{"selected":2,"items":[{"id":1,"name":"Repo","pinned":true,"pin_index":0,"pin_count":2,"targets":[{"project_id":8,"label":"New session on Build"}]},{"id":2,"name":"Other"},{"id":8,"name":"Repo","machine":2}],"machines":[{"no":2,"name":"Build","status":"online"}]}`)
+	w15_set(&h, "sessions", `{"current":5,"open":[{"id":4,"project":1,"agent":"pi","pi_rename":true,"pi_session_id":"pi-4","pinned":true,"pin_index":1,"pin_count":2,"handoff":[{"project_id":1,"pi_session_id":"pi-4","to_project_id":8,"folder":"/remote/repo","run":"run7","label":"Build"}]},{"id":5,"project":2}]}`)
+	w15_set(&h, "settings", `{"harnesses":[{"id":"pi","installed":true},{"id":"codex","installed":true,"accounts":["home","work"]}]}`)
+	for key in ([]string{"move_up", "continue:8", "rename"}) {
+		w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:4")
+		e := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "row_menu", key)
+		switch key {
+		case "move_up": testing.expect(t, w15_effect(e, `"action":"set_pinned"`, `"index":0`, `"pi_session_id":"pi-4"`))
+		case "continue:8": testing.expect(t, w15_effect(e, `"action":"pi_handoff"`, `"pi_session_id":"pi-4"`, `"to_project_id":8`, `"run":"run7"`, `"folder":"/remote/repo"`))
+		case "rename":
+			e = w15_fire(t, &h, D, "submit", `{"value":"Ship"}`, "deckhand.sidebar", "rename_session", "name")
+			testing.expect(t, w15_effect(e, `"action":"pi_rename"`, `"pi_session_id":"pi-4"`, `"name":"Ship"`))
+		}
+	}
+	w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "group:project:1", "project_more")
+	e := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "move_down")
+	testing.expect(t, w15_effect(e, `"action":"set_pinned"`, `"index":1`, `"project_id":1`))
+	w15_set(&h, "status", `{"focus_widget":"picker"}`)
+	for key in ([]string{"new:codex:2", "remote:8", "flags:codex", "job"}) {
+		w15_fire(t, &h, D, "context", "", "library", "deckhand.picker", "project:1")
+		e = w15_fire(t, &h, D, "press", "", "library", "deckhand.picker", "project_menu", key)
+		switch key {
+		case "new:codex:2": testing.expect(t, w15_effect(e, `"action":"new_claude_tab"`, `"account":"work"`, `"project_id":1`))
+		case "remote:8": testing.expect(t, w15_effect(e, `"action":"select_project"`, `"project_id":8`))
+		case "flags:codex":
+			w15_fire(t, &h, D, "change", `{"value":"--model sample"}`, "library", "deckhand.picker", "flags")
+			e = w15_fire(t, &h, D, "press", "", "library", "deckhand.picker", "start")
+			testing.expect(t, w15_effect(e, `"action":"new_claude_tab"`, `"harness":"codex"`, `"project_id":1`, `"args":["--model","sample"]`))
+		case "job":
+			w15_fire(t, &h, D, "change", `{"value":"Check"}`, "library", "deckhand.picker", "form", "name")
+			w15_fire(t, &h, D, "change", `{"value":"Review"}`, "library", "deckhand.picker", "form", "prompt")
+			e = w15_fire(t, &h, D, "press", "", "library", "deckhand.picker", "form", "create")
+			testing.expect(t, w15_effect(e, `"action":"job_create"`, `"project_id":1`))
+		}
+	}
+}
+
+// The palette, Bridge and phone use the same filter; waiting rows always survive.
+@(test)
+bridge_filter_parity :: proc(t: ^testing.T) {
+	pkg: Package
+	defer package_destroy(&pkg)
+	h: Host
+	defer host_destroy(&h)
+	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		bar := p == PROFILE_DESKTOP ? "deckhand.sidebar" : "deckhand.session_actions"
+		for key in ([]string{"working", "waiting", "pinned"}) {
+			e := w15_fire(t, &h, p, "press", "", bar, fmt.tprintf("view:%s", key))
+			flag := key == "working" ? "running" : key
+			testing.expectf(t, w15_effect(e, `"action":"set_filter"`, fmt.tprintf(`"%s":true`, flag)), "%s: %v", key, e)
+		}
+		e := w15_fire(t, &h, p, "change", `{"value":"parser"}`, bar, "filter")
+		testing.expect(t, w15_effect(e, `"action":"set_filter","args":{"text":"parser"}`))
+	}
+	for flags in 0 ..< 8 {
+		r, w, pin := flags & 1 != 0, flags & 2 != 0, flags & 4 != 0
+		w15_set(&h, "sessions", fmt.tprintf(`{{"filter":"","only_running":%v,"only_waiting":%v,"only_pinned":%v,"open":[{{"id":4,"pinned":true}},{{"id":5,"working":true}},{{"id":6,"waiting":true,"hidden":true}},{{"id":7,"working":true,"pinned":true}}]}}`, r, w, pin))
+		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+			for visible, i in ([]bool{!r && !w, (r || !w) && !pin, true, r || !w}) {
+				testing.expectf(t, w15_has(&h, p, "deckhand.sidebar", fmt.tprintf("session:%d", 4+i)) == visible, "profile %d flags %d session %d", p, flags, 4+i)
+			}
+		}
+	}
+	w15_set(&h, "sessions", `{"filter":"deckhand","history":[{"id":"old","title":"parser","project_id":1}]}`)
+	testing.expect(t, w15_has(&h, PROFILE_DESKTOP, "deckhand.sidebar", "project:1"))
+	e := w15_fire(t, &h, PROFILE_DESKTOP, "press", "", "deckhand.sidebar", "resume:old")
+	testing.expect(t, w15_effect(e, `"action":"open_session"`, `"pi_session_id":"old"`, `"project_id":1`))
+	w15_set(&h, "sessions", `{"filter":"parser","history":[{"id":"old","title":"parser","project_id":1}]}`)
+	e = w15_fire(t, &h, PROFILE_DESKTOP, "submit", `{"value":"parser"}`, "deckhand.sidebar", "filter")
+	testing.expect(t, w15_effect(e, `"action":"open_session"`, `"pi_session_id":"old"`), "Enter resumes the matching saved session")
+	w15_set(&h, "sessions", `{"filter":"","history":[{"id":"old","title":"parser","project_id":1}]}`)
+	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "deckhand.sidebar", "resume:old"), "external Clear filter restores open sessions")
+}
+
+@(test)
 w15_navigator_actions :: proc(t: ^testing.T) {
 	pkg: Package
 	defer package_destroy(&pkg)
@@ -282,6 +366,7 @@ w15_navigator_actions :: proc(t: ^testing.T) {
 	}
 	// Rename project: a project header's right-click (desktop), the menu's Rename project… (both)
 	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "group:project:1", "fold")
+	w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "project_menu", "rename")
 	w15_fire(t, &h, D, "change", `{"value":"Harbor"}`, "deckhand.sidebar", "rename_form", "rename_name")
 	eff := w15_fire(t, &h, D, "press", "", "deckhand.sidebar", "rename_form", "rename_save")
 	testing.expectf(t, w15_effect(eff, `"action":"rename_project","args":{"name":"Harbor","project_id":1}`), "desktop rename: %v", eff)

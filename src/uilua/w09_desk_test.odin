@@ -545,13 +545,13 @@ w09_bridge_navigates :: proc(t: ^testing.T) {
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"SHIP deckhand"}`, "deckhand.sidebar", "filter")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	sb = w9_path(tree, "deckhand.sidebar", "sessions")
-	testing.expect(t, w9_count(tree, sb, "session:5") == 1 && w9_count(tree, sb, "session:4") == 0 && w9_count(tree, sb, "session:6") == 0, "narrowed")
+	testing.expect(t, w9_count(tree, sb, "session:5") == 1 && w9_count(tree, sb, "session:4") == 0 && w9_count(tree, sb, "session:6") > 0, "narrowed, but waiting work always stays visible")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"buildbox"}`, "deckhand.sidebar", "filter")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	testing.expect(t, w9_count(tree, w9_path(tree, "deckhand.sidebar", "sessions"), "session:8") == 1, "by machine name")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":"zzz"}`, "deckhand.sidebar", "filter")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
-	testing.expect(t, w9_path(tree, "deckhand.sidebar", "no_match") != 0, "nothing matches")
+	testing.expect(t, w9_path(tree, "deckhand.sidebar", "session:6") != 0 && w9_path(tree, "deckhand.sidebar", "session:8") == 0, "only the waiting row survives an unrelated query")
 	w9_fire(t, &h, PROFILE_DESKTOP, "change", `{"value":""}`, "deckhand.sidebar", "filter")
 	tree = &h.profiles[PROFILE_DESKTOP].tree
 	sb = w9_path(tree, "deckhand.sidebar", "sessions")

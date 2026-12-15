@@ -73,7 +73,19 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_u(&b, `,"machine":`, p.machine)
 			uv_b(&b, `,"missing":`, p.missing)
 			uv_b(&b, `,"repo":`, p.repo)
-			uv_b(&b, `,"pinned":`, uv_has(s.sidebar.pinned_projects[:], p.cwd))
+			uv_pin(&b, s.sidebar.pinned_projects[:], p.cwd)
+			if paths && s.settings.remote_machines && p.machine == 0 && p.group == .Projects && len(s.machines) > 0 {
+				strings.write_string(&b, `,"targets":[`)
+				for target, j in handoff_project_targets(s, &p) {
+					if j > 0 do strings.write_byte(&b, ',')
+					uv_u(&b, `{"project_id":`, target.project_id)
+					uv_s(&b, `,"label":`, target.label)
+					uv_s(&b, `,"run":`, target.run)
+					uv_s(&b, `,"folder":`, target.folder)
+					strings.write_byte(&b, '}')
+				}
+				strings.write_byte(&b, ']')
+			}
 			uv_b(&b, `,"hidden":`, uv_has(s.sidebar.hidden_projects[:], p.cwd))
 			if ranks != nil && p.machine == 0 && p.group == .Projects do uv_u(&b, `,"rank":`, u64(ranks[p.id]))
 			if paths do uv_s(&b, `,"cwd":`, p.cwd)
@@ -155,6 +167,16 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_s(&b, `,"view":`, enum_wire_name(s.sidebar.view))
 		uv_s(&b, `,"sort":`, enum_wire_name(s.sidebar.sort[.Sessions]))
 		uv_b(&b, `,"show_hidden":`, s.sidebar.show_hidden)
+		uv_s(&b, `,"chat_sort":`, enum_wire_name(s.sidebar.sort[.Chats]))
+		// Never send the window's search text to another device.
+		filter: Web_Filter
+		if paths {
+			filter = {text = s.sidebar.filter, running = s.sidebar.only_running, waiting = s.sidebar.only_waiting, pinned = s.sidebar.only_pinned}
+		} else if scope.web && !scope.hub do filter = web_filter_now()
+		uv_s(&b, `,"filter":`, filter.text)
+		uv_b(&b, `,"only_running":`, filter.running)
+		uv_b(&b, `,"only_waiting":`, filter.waiting)
+		uv_b(&b, `,"only_pinned":`, filter.pinned)
 		uv_s(&b, `,"agent_name":`, s.settings.agent_name != "" ? s.settings.agent_name : AGENT_NAME_DEFAULT)
 		strings.write_string(&b, `,"open":[`)
 		for &os, i in s.open_sessions {
@@ -183,7 +205,12 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				errored ||= t.agent == .Error
 				working ||= t.agent == .Working
 			}
-			uv_b(&b, `,"pinned":`, os.pi_session_id != "" && uv_has(s.sidebar.pinned_sessions[:], os.pi_session_id))
+			uv_pin(&b, s.sidebar.pinned_sessions[:], os.pi_session_id)
+			if os.agent == .Pi && !os.home && os.machine == 0 && os.pi_session_id != "" {
+				pi := session_pi_tab(&os)
+				uv_b(&b, `,"pi_rename":`, pi != nil && pi.status == .Running && pi.agent != .Unknown)
+				if paths do uv_pi_handoff(&b, s, &os)
+			}
 			// the row's Pin / Hide (set_pinned, set_hidden by pi session id): an id, never a path
 			uv_s(&b, `,"pi_session_id":`, os.pi_session_id)
 			uv_b(&b, `,"hidden":`, os.pi_session_id != "" && uv_has(s.sidebar.hidden_sessions[:], os.pi_session_id))
@@ -193,6 +220,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_b(&b, `,"question":`, question)
 			uv_b(&b, `,"error":`, errored)
 			uv_b(&b, `,"working":`, working)
+			uv_s(&b, `,"quick":`, enum_wire_name(session_quick_status(&os)))
 			uv_b(&b, `,"job":`, os.origin_job != "")
 			if paths do uv_s(&b, `,"cwd":`, os.cwd)
 			strings.write_byte(&b, '}')
@@ -750,11 +778,11 @@ uv_history :: proc(b: ^strings.Builder, s: ^State, paths: bool) {
 				uv_s(b, `,"created":`, x.when_)
 				uv_u(b, `,"project_id":`, project)
 				uv_b(b, `,"gone":`, x.gone)
+				uv_pin(b, s.sidebar.pinned_sessions[:], x.id)
+				uv_b(b, `,"hidden":`, uv_has(s.sidebar.hidden_sessions[:], x.id))
 				if paths {
 					uv_s(b, `,"resume_id":`, x.id)
 					if x.path != "" do uv_s(b, `,"session_path":`, x.path)
-					uv_b(b, `,"pinned":`, uv_has(s.sidebar.pinned_sessions[:], x.id))
-					uv_b(b, `,"hidden":`, uv_has(s.sidebar.hidden_sessions[:], x.id))
 					if session_harness(x) != .Pi && s == &state {
 						if rec, _ := claude_record(x.id); rec != nil {
 							uv_b(b, `,"record":`, true)
@@ -989,6 +1017,16 @@ uv_u :: proc(b: ^strings.Builder, key: string, v: u64) {
 uv_s :: proc(b: ^strings.Builder, key, v: string) {
 	strings.write_string(b, key)
 	json_quote(b, v)
+}
+
+@(private = "file")
+uv_pin :: proc(b: ^strings.Builder, pins: []string, key: string) {
+	index := key != "" ? list_index(pins, key) : -1
+	uv_b(b, `,"pinned":`, index >= 0)
+	if index >= 0 {
+		uv_u(b, `,"pin_index":`, u64(index))
+		uv_u(b, `,"pin_count":`, u64(len(pins)))
+	}
 }
 
 @(private = "file")

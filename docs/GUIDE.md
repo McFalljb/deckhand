@@ -961,12 +961,11 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
   harness you just installed is offered. The same picker opens from a project's **…** menu
   (**New session**) and a worktree's **New session here**.
 - **To select a project**, click it; click it again to fold it.
-- **To act on a row**, hover it and click **…**, or right-click it (or ⌃-click). A hovered session
-  row's buttons float over its right end (its time and status), so its title keeps its full width
-  even in a narrow column. A project row's
-  buttons take their place in the row, so its **N folders** toggle stays in view. Projects offer
-  Pin, New session, New job for this project…, Rename…, the session order, Reveal in Finder, Copy
-  path and Hide. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Copy
+- **To act on a row**, right-click it (or ⌃-click). For the current session, use **…** in
+  Open Sessions. In **Group by project**, the **…** on a project heading opens the same menu as
+  its row in Projects or Start work. Choose New session, a new tab with a specific account,
+  **with flags…** to enter extra arguments, or **New job for this project…**. Projects also offer
+  Pin, Rename…, the session order, Reveal in Finder, Copy path and Hide. Chats has no project menu. Sessions offer Pin, Reveal in Finder, Copy path (of the session file), Copy
   session info, Send to Atlas, [Peek](#peek) (open sessions that can be peeked), Mark as unread
   (open sessions; Mark as read when it is), Hide, Restart session and Close session. Another
   machine's open session, while that machine is online, offers Peek, Mark as unread (or read) and
@@ -1006,10 +1005,14 @@ is waiting for you, or an **Answer…** button when a local tab has an open acti
 - **To sort** a section, click the sort button on its heading: Recent activity, Name, Created or
   Needs attention (sessions waiting for you or stopped with an error first, then those that
   finished while you were away, then working ones, then the rest).
+  In **Chats**, the sort button orders open and previous conversations separately.
 - **To fold** a section, click its heading. A folded Open section still shows waiting sessions.
-- **To filter**, press ⌥⇧⌘F (or click the Filter field) and type: words match project names and
-  paths and session titles, loosely. The **Running**, **Waiting** and **Pinned** chips under it
-  narrow the list further. Esc in the field clears it.
+- **To filter**, press ⌥⇧⌘F or type in the Bridge search field. Words match open sessions,
+  project names and paths, and saved session and chat titles. **Working** (Filter: running),
+  **Waiting** and **Pinned** also work on the phone. Working and Waiting include either status;
+  Pinned narrows those results. Sessions waiting for you always remain visible. **All** resets
+  the chips; Esc in the field or **Clear filter** resets the chips and text. From the field,
+  press ↑ or ↓ to move through the rows, Enter to open, or Space to peek at an open session.
 - **New sessions** started outside Deckhand (pi, Claude Code or Codex in a terminal, Codex
   Desktop) show when you come back to the window, or a paired browser connects: Deckhand looks
   again then, at most once every 3 minutes. To look now, run **Rescan sessions** from the palette.
@@ -1260,8 +1263,8 @@ Codex session. Beside it go any number of **shell tabs**, **Claude tabs**, **Cod
   longest ago, so pressing it again walks through them all. (`` ⌘` `` alone stays macOS's: the next
   window. ⌃⇥ stays the program's in the tab.)
 - **To go to an open session by its place**, press ⌥⌘1 to ⌥⌘6: the first to sixth row of the
-  sidebar's Open section as it is ordered now (the session on screen is row 1, then those waiting
-  for you, then the most recently shown). In the Window menu and the palette they are Go to open
+  Bridge's current list, after sorting, filtering and folding. Each open session counts once,
+  even if it also appears in Pinned or Recent. In the Window menu and the palette they are Go to open
   session 1 (⌥⌘1), Go to open session 2 (⌥⌘2), Go to open session 3 (⌥⌘3), Go to open session 4
   (⌥⌘4), Go to open session 5 (⌥⌘5) and Go to open session 6 (⌥⌘6).
 - **To go to what needs you**, press ⌥⌘A (**Next needing you**, Window menu or the palette): the

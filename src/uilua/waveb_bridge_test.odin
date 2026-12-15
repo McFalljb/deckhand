@@ -125,6 +125,20 @@ waveb_bridge :: proc(t: ^testing.T) {
 			if c[0] == "chat" {
 				e := fire(t, &h, p, node(tr, "chats", node(tr, "footer", node(tr, "deckhand.projects"))))
 				testing.expect(t, strings.contains(e, `"widget":"picker"`), "Chats keeps picker focus")
+				fire(t, &h, p, node(tr, "sort", node(tr, "deckhand.chats")))
+				e = fire(t, &h, p, node(tr, "name", node(tr, "chat_sort")))
+				testing.expect(t, strings.contains(e, `"action":"set_sort","args":{"by":"name","section":"chats"}`), e)
+				// The same two conversations trade places when the core changes sort.
+				before := strings.clone(h.views["sessions"].json, context.temp_allocator)
+				for by in ([]string{"recent", "name", "created", "attention"}) {
+					host_set_view(&h, "sessions", fmt.tprintf(`{{"chat_sort":"%s","open":[{{"id":6,"project":2,"title":"Roadmap","shown_at":20}},{{"id":7,"project":2,"title":"Archive","shown_at":10,"waiting":true}}],"chat_history":[{{"id":"chat","project_id":2,"title":"Planning","harness":"codex"}},{{"id":"lost","project_id":2,"gone":true}}]}}`, by))
+					status(&h, `{"focus_widget":"picker"}`)
+					chats := node(tr, "deckhand.chats")
+					first, second := node(tr, "open:6", chats), node(tr, "open:7", chats)
+					testing.expectf(t, first > 0 && second > 0 && (first < second) == (by == "recent"), "chats ordered by %s", by)
+				}
+				host_set_view(&h, "sessions", before)
+				status(&h, `{"focus_widget":"picker"}`)
 				query := node(tr, "query", node(tr, "deckhand.chats"))
 				fire(t, &h, p, query, "change", `{"value":"codex plan"}`)
 				testing.expect(t, node(tr, "open:6") == 0 && node(tr, "resume:chat") != 0, "chat title and harness search")

@@ -18,12 +18,17 @@ local ROW_OPS = {
 
 local function view(p, st)
 	local s = p.cur
+	local function chip(id, label, active)
+		return ui.button{key = "view:" .. id, label = label, selected = active, h = 28, pad = {0, 6}, bg = active and "sel" or nil,
+			on_press = ui.intent("view", {id = id, on = not active, web = p.web, sort = p.sort})}
+	end
 	local kids = {
+		ui.field{key = "filter", value = p.filter, icon = "search", placeholder = "Find sessions", h = 33, w = "grow",
+			bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query"), on_toggle = ui.intent("clear")},
 		ui.row{key = "view_bar", gap = 4, align = "center", wrap = true,
-			ui.button{key = "view:all", label = "All", selected = p.view ~= "attention",
-				on_press = deck.act("set_sidebar_view", {view = "projects"})},
-			ui.button{key = "view:attention", label = "Needs you", selected = p.view == "attention",
-				on_press = deck.act("set_sidebar_view", {view = "attention"})},
+			chip("all", "All", p.view ~= "attention" and not p.running and not p.waiting and not p.pinned),
+			chip("attention", "Needs you", p.view == "attention"), chip("working", "Working", p.running),
+			chip("waiting", "Waiting", p.waiting), chip("pinned", "Pinned", p.pinned),
 			ui.button{key = "sort", label = "Sort: " .. (SORT_LABEL[p.sort] or "Recent"),
 				on_press = ui.intent("sort")},
 			ui.toggle{key = "show_hidden", label = "Hidden", on = p.show_hidden,
@@ -50,8 +55,8 @@ local function view(p, st)
 			ui.menu_item{key = "unread", label = s.unseen and "Mark as read" or "Mark as unread", disabled = (s.active_tab or 0) == 0,
 				on_press = ui.intent("row_do", {op = "unread", seen = s.unseen, sid = s.unseen and sid ~= "" and sid or nil,
 					tab = (not s.unseen or sid == "") and s.active_tab or nil})},
-			ui.menu_item{key = "rename_project", label = "Rename project…", disabled = p.project == nil,
-				on_press = p.project and ui.intent("rename", {project = p.project.id, name = p.project.name}) or nil},
+			p.project and ui.menu_item{key = "rename_project", label = "Rename project…", disabled = p.project == nil,
+				on_press = p.project and ui.intent("rename", {project = p.project.id, name = p.project.name}) or nil} or false,
 			ui.menu_item{key = "close", label = "Close session", on_press = ui.intent("row_do", {op = "close", session = s.id})},
 		}
 	end
@@ -73,16 +78,35 @@ return ui.component{
 	state = {schema = 1, defaults = {open = false, rename = 0, rename_text = ""}},
 	select = function(v)
 		local ws, ss = v.workspaces or {}, v.sessions or {}
+		local web = (v.client or {}).platform == "web"
 		local cur, project
 		for _, s in ipairs(ss.open or {}) do if s.id == (ss.current or 0) and not s.home then cur = s end end
 		for _, pr in ipairs(ws.items or {}) do
-			if cur and pr.id == cur.project and (cur.project or 0) ~= 0 then project = {id = pr.id, name = pr.name or ""} end
+			if cur and pr.group ~= "chats" and pr.id == cur.project and (cur.project or 0) ~= 0 then project = {id = pr.id, name = pr.name or ""} end
 		end
-		return {cur = cur, project = project, view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
+		return {web = web, cur = cur, project = project, filter = ss.filter or "", running = ss.only_running, waiting = ss.only_waiting, pinned = ss.only_pinned,
+			view = web and (ss.sort == "attention" and "attention" or "projects") or ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
 	render = function() return ui.column{key = "session_actions", hidden = true} end,
 	compact = function(p, st) return view(p, st) end,
 	intents = {
+		query = function(st, a) deck.actions.dispatch(deck.act("set_filter", {text = a.value or ""})) end,
+		clear = function() deck.actions.dispatch(deck.act("set_filter", {text = "", running = false, waiting = false, pinned = false})) end,
+		view = function(st, a)
+			if a.id ~= "all" and a.id ~= "attention" then
+				deck.actions.dispatch(deck.act("set_filter", {[a.id == "working" and "running" or a.id] = a.on}))
+				return
+			end
+			deck.actions.dispatch(deck.act("set_filter", {running = false, waiting = false, pinned = false}))
+			if a.web then
+				-- set_sidebar_view is a window preference, not a web command.
+				if a.id == "attention" or a.sort == "attention" then
+					deck.actions.dispatch(deck.act("set_sort", {section = "sessions", by = a.id == "attention" and "attention" or "recent"}))
+				end
+			else
+				deck.actions.dispatch(deck.act("set_sidebar_view", {view = a.id == "attention" and "attention" or "projects"}))
+			end
+		end,
 		sort = function(st, a)
 			st.open, st.sorting = false, not st.sorting
 			if a.by then deck.actions.dispatch(deck.act("set_sort", {section = "sessions", by = a.by})) end

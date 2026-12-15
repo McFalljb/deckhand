@@ -90,6 +90,8 @@ local function project_list(p, st, compact)
 				tile(x, 28), ui.column{key = "copy", gap = 3, w = "grow",
 					ui.text{key = "name", x.name, clip = true},
 					ui.text{key = "subtitle", x.missing and "Folder missing" or x.host .. " · " .. x.branch, clip = true, tone = "muted"}}},
+			compact and not x.remote and ui.button{key = "more:" .. x.id, label = "…", pad = {0, 6},
+				on_press = ui.intent("menu", {project = x.id})} or false,
 			ui.button{key = "pin:" .. x.id, label = x.pinned and "★" or "☆", pad = {0, 6}, fg = x.pinned and "hi" or "muted",
 				on_press = deck.act("set_pinned", {project_id = x.id, pinned = not x.pinned})}}
 	end
@@ -109,7 +111,7 @@ end
 
 local function launch(p, st, pr, n, compact)
 	local requested = (p.request.serial or 0) > st.consumed and p.request.id or ""
-	local tab = requested:match("^new_(%a+)_tab_flags$")
+	local tab = st.tab or requested:match("^new_(%a+)_tab_flags$")
 	local id = tab or st.harness or p.default or "pi"
 	local h, tabs, accounts, presets = p.harness[id], {}, {}, {}
 	for _, key in ipairs(ORDER) do
@@ -132,13 +134,13 @@ local function launch(p, st, pr, n, compact)
 	local argv = words(flags and st.flags or "")
 	-- The remote core can create a pi session (and shell tabs) even without pi here.
 	local missing = h and not h.installed and not (pr.remote and id == "pi" and not tab)
-	local enabled = argv and not pr.missing and not missing and (not tab or p.session > 0)
+	local enabled = argv and not pr.missing and not missing and (not tab or st.tab ~= nil or p.session > 0)
 	local args = {project_id = pr.id}
-	if tab and pr.id == p.session_project then args.project_id, args.session = nil, p.session end
+	if tab and not st.tab and pr.id == p.session_project then args.project_id, args.session = nil, p.session end
 	if id ~= "pi" then args.harness, args.account = id, st.account end
 	if argv and #argv > 0 then args.args = argv end
 	local go = tab and deck.act("new_claude_tab", args) or id == "pi" and deck.act("new_chat", args) or deck.act("new_claude_session", args)
-	local start = enabled and finish(go, {project = pr.id, select = not tab and pr.id ~= p.selected and pr.id or nil,
+	local start = enabled and finish(go, {project = pr.id, embedded = p.embedded, select = not tab and pr.id ~= p.selected and pr.id or nil,
 		preset = #presets > 0 and st.preset or nil}) or nil
 	local function mode(key, title, to, icon)
 		return ui.button{key = key, label = title, icon = icon, border = "line", h = 30, pad = {0, 7}, on_press = finish(
@@ -208,6 +210,7 @@ local function detail(p, st, pr, compact)
 	for _, x in ipairs(p.history) do if x.project_id == pr.id and (not x.hidden or p.show_hidden) then recent[#recent + 1] = x end end
 	table.sort(recent, function(a, b)
 		if (a.pinned == true) ~= (b.pinned == true) then return a.pinned == true end
+		if a.pin_index and b.pin_index then return a.pin_index < b.pin_index end
 		if p.sort == "name" then return (a.title or ""):lower() < (b.title or ""):lower() end
 		if p.sort == "created" and a.created ~= b.created then return (a.created or "") > (b.created or "") end
 		return (a.updated_ts or 0) > (b.updated_ts or 0)
@@ -234,8 +237,8 @@ local function detail(p, st, pr, compact)
 end
 
 -- The menu targets the row under the pointer, not the project that happens to be selected.
-local function context_menu(p, st)
-	local m = st.menu
+local function context_menu(p, st, m)
+	m = m or st.menu
 	if not m then return false end
 	local items = {}
 	local function item(key, label, act, opts)
@@ -244,6 +247,16 @@ local function context_menu(p, st)
 		items[#items + 1] = ui.menu_item{key = key, label = label, on_press = ui.intent("choose", args)}
 	end
 	local pid = m.project
+	local function moves(x, sid)
+		if not x.pinned or not x.pin_index then return end
+		for _, dir in ipairs({-1, 1}) do
+			local at = x.pin_index + dir
+			if at >= 0 and at < x.pin_count then
+				item(dir < 0 and "move_up" or "move_down", dir < 0 and "Move up" or "Move down",
+					deck.act("set_pinned", {project_id = not sid and pid or nil, pi_session_id = sid, pinned = true, index = at}))
+			end
+		end
+	end
 	if m.sort then
 		for _, by in ipairs({"recent", "name", "created", "attention"}) do
 			item(by, ({recent = "Recent activity", name = "Name", created = "Created", attention = "Needs you first"})[by],
@@ -254,15 +267,36 @@ local function context_menu(p, st)
 	elseif not m.session then
 		local pr
 		for _, x in ipairs(p.projects) do if x.id == pid then pr = x end end
-		if not pr then return false end
+		if not pr or pr.remote then return false end
 		item("pin", pr.pinned and "Unpin" or "Pin", deck.act("set_pinned", {project_id = pid, pinned = not pr.pinned}))
+		moves(pr)
 		item("new", "New session", deck.act("select_project", {project_id = pid}), {create = pid})
 		item("flags", "New session with flags…", deck.act("select_project", {project_id = pid}), {create = pid, flags = true})
-		for _, id in ipairs(ORDER) do
-			if id ~= "pi" and p.harness[id] and p.harness[id].installed then
-				item("new:" .. id, "New " .. (id == "claude" and "Claude" or NAMES[id]) .. " tab", deck.act("new_claude_tab", {project_id = pid, harness = id}), {close = true})
+		for i, target in ipairs(pr.targets or {}) do
+			local remote = target.project_id
+			if remote > 0 then
+				item("remote:" .. remote, target.label, deck.act("select_project", {project_id = remote}), {create = remote, remote = target, source = pid})
+			else
+				items[#items + 1] = ui.menu_item{key = "more:" .. i, label = target.label, disabled = true}
 			end
 		end
+		for _, id in ipairs(ORDER) do
+			local h = p.harness[id]
+			if id ~= "pi" and h and h.installed then
+				local label = "New " .. (id == "claude" and "Claude" or NAMES[id]) .. " tab"
+				local accounts = h.accounts or {}
+				if #accounts > 1 then
+					for i, account in ipairs(accounts) do
+						item("new:" .. id .. ":" .. i, label .. " · " .. account,
+							deck.act("new_claude_tab", {project_id = pid, harness = id, account = account}), {close = true})
+					end
+				else
+					item("new:" .. id, label, deck.act("new_claude_tab", {project_id = pid, harness = id}), {close = true})
+				end
+				item("flags:" .. id, label .. " with flags…", nil, {create = pid, flags = true, tab = id})
+			end
+		end
+		item("job", "New job for this project…", nil, {job = pid, seq = p.seq})
 		item("rename", "Rename…", nil, {rename = {project = pid, title = pr.name}})
 		for _, by in ipairs({"recent", "name", "created", "attention"}) do
 			item("sort:" .. by, "Sessions by " .. (by == "recent" and "recent activity" or by), deck.act("set_sort", {section = "sessions", by = by}))
@@ -280,7 +314,14 @@ local function context_menu(p, st)
 		if not sid or sid == "" then return false end
 		local args = {project_id = pid, pi_session_id = sid}
 		item("pin", x.pinned and "Unpin" or "Pin", deck.act("set_pinned", {pi_session_id = sid, pinned = not x.pinned}))
-		if x.record or m.open and x.agent == "claude" then item("rename", "Rename…", nil, {rename = {sid = sid, title = x.title}}) end
+		moves(x, sid)
+		if x.record or m.open and (x.agent == "claude" or x.pi_rename) then
+			item("rename", "Rename…", nil, {rename = {sid = sid, title = x.title, pi = x.pi_rename}})
+		end
+		for _, target in ipairs(x.handoff or {}) do
+			item("continue:" .. target.to_project_id, "Continue on " .. target.label, deck.act("pi_handoff", {
+				project_id = pid, pi_session_id = sid, to_project_id = target.to_project_id, run = target.run, folder = target.folder}), {close = true})
+		end
 		if not p.web and (x.record or m.open or (x.harness or "pi") == "pi") then
 			item("info", "Session info", deck.act("session_info", args), {info = {sid = sid, project = pid, seq = p.reply.seq or 0}})
 			if x.transcript or (x.harness or x.agent or "pi") == "pi" then
@@ -292,12 +333,44 @@ local function context_menu(p, st)
 		end
 		item("hide", x.hidden and "Show" or "Hide", deck.act("set_hidden", {pi_session_id = sid, hidden = not x.hidden}))
 	end
-	return ui.menu{key = m.session and "session_menu" or "project_menu", w = 240, on_toggle = ui.intent("menu"), table.unpack(items)}
+	return ui.menu{key = m.session and "session_menu" or "project_menu", w = 292, on_toggle = ui.intent("menu"), table.unpack(items)}
 end
 
 local function view(p, st, ctx)
-	if p.closed then return ui.row{key = "closed", hidden = true} end
 	local compact = ctx.profile == "compact"
+	-- A Bridge header places just this project's menu, not the whole library.
+	local header = tonumber(ctx.placement:match("^project:(%d+):"))
+	if st.remote then
+		-- A packed id can be reused after a reconnect. Never start work in a
+		-- different project (or the first remaining row) after choosing a match.
+		local valid = false
+		for _, pr in ipairs(p.projects) do if pr.id == st.source then
+			for _, target in ipairs(pr.targets or {}) do
+				if target.project_id == st.remote.project_id and target.run == st.remote.run and target.folder == st.remote.folder then valid = true end
+			end
+		end end
+		if not valid then return ui.row{key = "unavailable", gap = 8, pad = 12,
+			ui.text{key = "message", "Machine or project changed. Choose the project again.", wrap = true},
+			ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("create", {cancel = true})}} end
+	end
+	local job = st.job and ui.use("deckhand.job_sheet", {key = "for:" .. st.job .. ":" .. st.seq}) or false
+	if header then
+		p.embedded = true
+		if job then return ui.column{key = "job", job} end
+		if st.renaming then
+			return ui.column{key = "inline", ui.row{key = "rename_form", gap = 4,
+				ui.field{key = "rename_name", value = st.renaming.title, w = "grow", on_change = ui.intent("rename_text"), on_submit = ui.intent("save")},
+				ui.button{key = "rename_save", label = "Save", on_press = ui.intent("save", {value = st.renaming.title})},
+				ui.button{key = "cancel", label = "Cancel", on_press = ui.intent("choose")}}}
+		end
+		if st.creating then
+			for _, pr in ipairs(p.projects) do if pr.id == st.project then
+				return ui.dialog{key = "start", title = "Start in " .. pr.name, modal = true, w = 480, on_toggle = ui.intent("create", {cancel = true}),
+					launch(p, st, pr, 0, compact)}
+			end end
+		end
+		return ui.column{key = "header", hidden = st.dismissed, not st.dismissed and context_menu(p, st, {project = header}) or false}
+	end
 	-- Adding a tab to an existing chat targets the session, never a new project session.
 	local tab = (p.request.serial or 0) > st.consumed and (p.request.id or ""):match("^new_%a+_tab_flags$")
 	if tab and p.chat_tab then return launch(p, st, p.chat_tab, 0, compact) end
@@ -324,7 +397,7 @@ local function view(p, st, ctx)
 			received and ui.button{key = "send", label = "Send to " .. p.agent, on_press = send("agent")} or false,
 			ui.button{key = "back", label = "Back", on_press = ui.intent("choose")}}
 	end
-	return (compact and ui.column or ui.row){key = "body", h = compact and 540 or 586, list, ui.separator{key = "divide"}, content, context_menu(p, st)}
+	return (compact and ui.column or ui.row){key = "body", h = compact and 540 or 586, list, ui.separator{key = "divide"}, content, context_menu(p, st), job}
 end
 
 local function reset_pages(st)
@@ -341,12 +414,9 @@ return ui.component{
 		local reply = (v.window or {}).last_result or {}
 		local r = (v.window or {}).request or {}
 		local request = r.id == "new_session_flags" or (r.id or ""):match("^new_%a+_tab_flags$")
-		if status.focus_widget ~= "picker" and request then
-			defaults.consumed = r.serial or 0
-			return {closed = true}
-		end
+		if status.focus_widget ~= "picker" and request then defaults.consumed = r.serial or 0 end
 		local ws, ss = v.workspaces or {}, v.sessions or {}
-		local p = {projects = {}, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
+		local p = {projects = {}, seq = reply.seq or 0, jobs = {}, harness = {}, selected = ws.selected, session_project = status.session_project,
 			request = request and r or {}, session = status.current_session or ss.current or 0,
 			templates = ((v.tools or {}).templates or {}).items or {},
 			open = ss.open or {}, history = ss.history or {}, project_sort = ws.sort, sort = ss.sort, show_hidden = ss.show_hidden,
@@ -374,7 +444,7 @@ return ui.component{
 				local rank = x.rank or (#ws.items + i)
 				if not ws.sort and not x.rank then rank = x.id == ws.selected and 0 or x.pinned and i or rank end
 				p.projects[#p.projects + 1] = {id = x.id, rank = rank, name = name, path = x.cwd or "", host = host, branch = branch, remote = remote, missing = x.missing,
-					pinned = x.pinned == true, hidden = x.hidden, search = table.concat({name, x.cwd or "", host, branch}, " "):lower()}
+					pinned = x.pinned == true, pin_index = x.pin_index, pin_count = x.pin_count, targets = x.targets, hidden = x.hidden, search = table.concat({name, x.cwd or "", host, branch}, " "):lower()}
 			end
 		end
 		table.sort(p.projects, function(a, b) return a.rank < b.rank end)
@@ -382,12 +452,19 @@ return ui.component{
 	end,
 	render = view,
 	intents = {
-		menu = function(st, a) st.menu = (a.sort or a.project) and a or nil end,
+		menu = function(st, a)
+			st.menu, st.job, st.dismissed = (a.sort or a.project) and a or nil, nil, true
+		end,
+		rename_text = function(st, a) st.renaming.title = a.value or "" end,
 		choose = function(st, a)
-			st.menu, st.renaming, st.info = nil, a.rename, a.info
+			st.menu, st.renaming, st.info, st.dismissed = nil, a.rename, a.info, true
+			st.job, st.seq = a.job, a.seq
 			if a.create then
 				reset_pages(st)
 				st.project, st.creating, st.flags_open = a.create, true, a.flags == true
+				st.tab, st.account, st.flags = a.tab, nil, ""
+				st.remote, st.source = a.remote, a.source
+				if a.remote then st.scope, st.filter, st.harness = "All", "", "pi" end
 			end
 			if a.close then deck.actions.dispatch(deck.act("set_focus", {widget = ""})) end
 			if a.act then deck.actions.dispatch(a.act) end
@@ -395,10 +472,11 @@ return ui.component{
 		save = function(st, a)
 			local r = st.renaming
 			st.renaming = nil
-			deck.actions.dispatch(r.sid and deck.act("claude_rename", {claude_session_id = r.sid, title = a.value or ""})
+			deck.actions.dispatch(r.pi and deck.act("pi_rename", {pi_session_id = r.sid, name = a.value or ""})
+				or r.sid and deck.act("claude_rename", {claude_session_id = r.sid, title = a.value or ""})
 				or deck.act("rename_project", {project_id = r.project, name = a.value or ""}))
 		end,
-		create = function(st, a) st.creating, st.flags_open = not a.cancel, false end,
+		create = function(st, a) st.creating, st.flags_open, st.tab, st.remote = not a.cancel, false, nil, nil end,
 		filter = function(st, a) st.filter = a.value or ""; reset_pages(st) end,
 		scope = function(st, a) st.scope = a.id; reset_pages(st) end,
 		project_page = function(st, a) reset_pages(st); st.project_page = a.index end,
@@ -406,7 +484,7 @@ return ui.component{
 		session_page = function(st, a) st.session_page = a.index end,
 		project = function(st, a)
 			reset_pages(st)
-			st.project, st.info, st.renaming = a.id, nil, nil
+			st.project, st.info, st.renaming, st.tab, st.remote = a.id, nil, nil, nil, nil
 			deck.actions.dispatch(deck.act("select_project", {project_id = a.id}))
 		end,
 		harness = function(st, a) st.harness, st.account, st.preset, st.flags = a.id, nil, nil, "" end,
@@ -415,6 +493,7 @@ return ui.component{
 		flags_toggle = function(st) st.flags_open = not st.flags_open end,
 		flags = function(st, a) st.flags = a.value or "" end,
 		run = function(st, a)
+			if a.embedded then st.creating, st.tab, st.remote = false, nil, nil end
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 			if a.select then deck.actions.dispatch(deck.act("select_project", {project_id = a.select})) end
 			if a.preset then deck.actions.dispatch(deck.act("setup_template_apply", {template_id = a.preset, project_id = a.project, mode = "pinned"})) end

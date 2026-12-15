@@ -1059,16 +1059,17 @@ session_recent :: proc(least: bool) -> (core.Command, bool) {
 	return core.Focus_Session{session = best.id}, true
 }
 
-// The Open section's i-th row (this Mac's sessions, ordered as the sidebar shows them).
+// Shortcuts and palette details agree with the rendered Bridge, including folds.
 session_nth :: proc(i: int) -> (core.Command, bool) {
-	rows := core.sidebar_open()
-	if i >= len(rows) do return nil, false
-	return core.Focus_Session{session = rows[i].id}, true
+	rows := ui_bridge_sessions()
+	if i >= len(rows) || rows[i] == 0 do return nil, false
+	return core.Focus_Session{session = rows[i]}, true
 }
 
 session_nth_title :: proc(i: int) -> string {
-	rows := core.sidebar_open()
-	return i < len(rows) ? core.open_session_title(rows[i]) : ""
+	rows := ui_bridge_sessions()
+	if i < len(rows) do if s := core.find_session(rows[i]); s != nil do return core.open_session_title(s)
+	return ""
 }
 
 // ⇧⌘U: the focused tab (a terminal), else the session's (its active tab, or its main tab). Another

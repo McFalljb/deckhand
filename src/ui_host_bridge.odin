@@ -1702,6 +1702,39 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	return cmds
 }
 
+// Number the open-session rows in the committed navigator, not a second sort
+// of State. Pinned/Recent shortcuts and a machine group can show the same id.
+ui_bridge_sessions :: proc() -> (ids: [6]u64) {
+	b := ui_bridge_live
+	if b == nil || !b.has_shown {
+		for row, i in core.sidebar_open() {
+			if i == len(ids) do break
+			ids[i] = row.id
+		}
+		return
+	}
+	t := &b.shown
+	count := 0
+	for node in b.tree_state.order {
+		it := b.tree_state.items[node]
+		if !it.focus || it.role != .Node do continue
+		n := &t.nodes[it.index]
+		if n.kind != .Button || !uit_trusted(t, n) do continue
+		key := uiir.str_get(t, n.key)
+		if !strings.has_prefix(key, "session:") do continue
+		id, ok := strconv.parse_u64(key[len("session:"):])
+		if !ok || id == 0 || slice.contains(ids[:count], id) do continue
+		for p := n.parent; p != 0; p = t.nodes[p].parent {
+			if uiir.str_get(t, t.nodes[p].key) != "deckhand.sidebar" do continue
+			ids[count] = id
+			count += 1
+			if count == len(ids) do return
+			break
+		}
+	}
+	return
+}
+
 // A field of the tree an action gives the keyboard to (⌥⇧⌘F: the Bridge's session filter), by
 // its key under a component's node; done once it is laid out, dropped when it is still not there
 // after UI_BRIDGE_FOCUS_LAYOUTS layouts (the sidebar collapsed, no sidebar in the slot): it never

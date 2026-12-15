@@ -37,6 +37,29 @@ local function local_record(s, p)
 	return not p.web and (s.machine or 0) == 0 and (s.project or 0) ~= 0 and (s.pi_session_id or "") ~= ""
 end
 
+local function waiting(s)
+	return s.waiting or s.question or s.quick == "waiting"
+end
+
+local function working(s)
+	return s.quick == "running" or (not s.quick and s.working and not waiting(s))
+end
+
+local function shown(p, query, collapsed)
+	local out = {}
+	for _, s in ipairs(p.open) do
+		local g = p.group_of[s.project or 0]
+		local match = not collapsed and (not s.hidden or p.show_hidden or s.error)
+			and (not p.pinned or s.pinned) and (not (p.running or p.waiting) or p.running and working(s))
+			and matches(query, title(s), g and g.label or "Chats", s.cwd or "", p.machine_name[s.machine or 0] or "", s.harness or s.agent or "", mark(s) or "Ready")
+		if not s.home and (waiting(s) or match) then
+			p.kept[s.id] = not match
+			out[#out + 1] = s
+		end
+	end
+	return out
+end
+
 local function row(s, p)
 	local desc, tone = mark(s)
 	local g = p.group_of[s.project or 0]
@@ -46,12 +69,15 @@ local function row(s, p)
 	if s.unseen and not s.working and not (s.waiting or s.question or s.error) then desc, tone = "Finished · Unread", "done" end
 	local activity = p.page_activity[tostring(s.id)]
 	local tip = p.tips["session:" .. s.id]
+	if p.kept[s.id] then desc, tone = "Waiting · kept in view", "waiting" end
 	local meta = (activity or (g and g.label or "Chats")) .. " · " .. (desc or "Ready") .. (s.hidden and " · Hidden" or "")
 	if activity then tone = tone or "accent" end
-	return ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center",
+	local action = deck.act("focus_session", {session = s.id})
+	local result = ui.row{key = "row:" .. s.id, bg = active and "sel" or nil, radius = "radius.md", align = "center",
 		ui.button{key = "session:" .. s.id, selected = active, bg = active and "sel" or nil, w = "grow", h = p.dense and 35 or 52,
 			pad = {0, 8}, gap = 9, radius = "radius.md",
-			on_press = deck.act("focus_session", {session = s.id}),
+			on_press = action,
+			on_select = (s.active_tab or 0) ~= 0 and ui.intent("peek", {tab = s.active_tab, title = title(s)}) or nil,
 			on_context = ui.intent("row_menu", {session = s.id}),
 			ui.icon{key = "harness", name = HARNESS[s.harness or s.agent] or "harness_pi", fg = s.harness == "codex" and "green" or s.agent == "claude" and "warm" or "hi"},
 			ui.column{key = "copy", w = "grow", gap = 3,
@@ -59,11 +85,14 @@ local function row(s, p)
 				not p.dense and ui.text{key = "meta", meta, h = 15, tone = tone or "muted", clip = true} or false},
 			p.dense and tone and ui.icon{key = "status", name = "mark_idle", tone = tone} or false,
 			(tip or p.dense) and ui.tooltip{key = "info", tip or meta} or false},
-		local_record(s, p) and ui.button{key = "info:" .. s.id, label = "ⓘ", tone = "muted", pad = {0, 5},
+		local_record(s, p) and ui.button{key = "info:" .. s.id, focus_order = -1, label = "ⓘ", tone = "muted", pad = {0, 5},
 			on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0}),
 			ui.tooltip{key = "tip", "Session info: copy it, or send it to " .. p.agent}} or false,
-		s.pinned and sid ~= "" and ui.button{key = "pin:" .. s.id, label = "★", pad = {0, 5}, fg = "hi",
+		s.pinned and sid ~= "" and ui.button{key = "pin:" .. s.id, focus_order = -1, label = "★", pad = {0, 5}, fg = "hi",
 			on_press = deck.act("set_pinned", {pi_session_id = sid, pinned = false}), ui.tooltip{key = "tip", "Unpin"}} or false}
+	if waiting(s) then p.waiting_rows[result] = true end
+	if not p.kept[s.id] then p.actions[result] = ui.intent("action", {act = action}) end
+	return result
 end
 
 -- What needs the user, as the Needs you view and the attention sort rank it (set_sort's
@@ -105,12 +134,21 @@ local MACHINE_STATUS = {online = "Online", connecting = "Connecting…", offline
 
 local function section(p, key, label, rows, group)
 	local closed = p.folded[key]
+	local visible = rows
+	if closed then
+		visible = {}
+		for _, r in ipairs(rows) do if p.waiting_rows[r] then visible[#visible + 1] = r end end
+	end
+	for _, r in ipairs(visible) do p.first = p.first or p.actions[r] end
+	local menu = group and group.project and not group.remote and ui.intent("project_menu", {project = group.project}) or nil
 	return ui.column{key = key, gap = 1,
-		ui.button{key = "fold", icon = closed and "chevron_right" or "chevron_down", label = label,
-			desc = group and group.desc or tostring(#rows), h = 25, pad = {0, 7}, tone = "muted", w = "grow",
-			on_press = ui.intent("fold", {key = key}),
-			on_context = group and group.project and ui.intent("rename", {project = group.project, name = group.name}) or nil},
-		table.unpack(closed and {} or rows)}
+		ui.row{key = "heading", align = "center",
+			ui.button{key = "fold", focus_order = -1, icon = closed and "chevron_right" or "chevron_down", label = label,
+				desc = group and group.desc or tostring(#rows), h = 25, pad = {0, 7}, tone = "muted", w = "grow",
+				on_press = ui.intent("fold", {key = key}), on_context = menu},
+			menu and ui.button{key = "project_more", focus_order = -1, label = "…", h = 25, tone = "muted", on_press = menu,
+				ui.tooltip{key = "tip", "Project actions"}} or false},
+		table.unpack(visible)}
 end
 
 -- Flat by recency unless grouped by project. The machine view keeps its
@@ -136,16 +174,10 @@ local function groups(p, list, kids)
 end
 
 local function list(p, st)
-	local shown = {}
+	p.actions, p.kept = {}, {}
+	local shown = shown(p, p.query or st.query, st.collapsed)
 	p.dense, p.folded, p.grouped = st.dense, st.folded or {}, st.grouped or #p.machines > 0
-	for _, s in ipairs(p.open) do
-		local g = p.group_of[s.project or 0]
-		-- a hidden one shows with Hidden on, or while it needs the user (waiting work always shows)
-		if not s.home and (not st.working or s.working) and (not st.needs or p.view ~= "attention" or tier(s) == 1) and (not s.hidden or p.show_hidden or tier(s) == 1)
-			and matches(st.query, title(s), g and g.label or "Chats", p.machine_name[s.machine or 0] or "", s.agent or "", mark(s) or "Ready") then
-			shown[#shown + 1] = s
-		end
-	end
+	p.waiting_rows = {}
 	local kids = {}
 	-- Needs you: one list of the open sessions on every machine, by what needs the user
 	if p.view == "attention" then
@@ -156,13 +188,15 @@ local function list(p, st)
 		end
 		return kids, #shown
 	end
-	local pinned, recent = {}, {}
+	local pins, pinned, recent = {}, {}, {}
 	for _, s in ipairs(sorted(shown, "recent")) do
-		if s.pinned then pinned[#pinned + 1] = row(s, p)
+		if s.pinned then pins[#pins + 1] = s
 		elseif #p.machines > 0 and (s.shown_at or 0) > 0 and s.id ~= p.current and #recent < 5 then
 			recent[#recent + 1] = row(s, p)
 		end
 	end
+	table.sort(pins, function(a, b) return (a.pin_index or 0) < (b.pin_index or 0) end)
+	for i, s in ipairs(pins) do pinned[i] = row(s, p) end
 	if #pinned > 0 then kids[#kids + 1] = section(p, "pinned", "Pinned", pinned) end
 	if #recent > 0 then kids[#kids + 1] = section(p, "recent", "Recent", recent) end
 	-- this Mac's, then each machine's under its header
@@ -182,19 +216,60 @@ local function list(p, st)
 		local mine = {}
 		groups(p, here, mine)
 		local here_menu = not p.web and ui.intent("machine", {no = 0}) or nil
-		kids[#kids + 1] = ui.tree_item{key = "machine:0", label = "This Mac", desc = here_menu and "…" or nil,
+		kids[#kids + 1] = ui.tree_item{key = "machine:0", focus_order = -1, label = "This Mac", desc = here_menu and "…" or nil,
 			on_press = here_menu, on_context = here_menu, table.unpack(mine)}
 		for _, m in ipairs(p.machines) do
 			local theirs = {}
 			groups(p, away[m.no] or {}, theirs)
 			local menu = not p.web and ui.intent("machine", {no = m.no}) or nil
-			kids[#kids + 1] = ui.tree_item{key = "machine:" .. m.no, label = m.name,
+			kids[#kids + 1] = ui.tree_item{key = "machine:" .. m.no, focus_order = -1, label = m.name,
 				desc = (MACHINE_STATUS[m.status] or m.status) .. (menu and "  …" or ""), tone = m.status == "online" and "done" or "muted",
 				on_press = menu, on_context = menu,
 				table.unpack(theirs)}
 		end
 	end
 	return kids, #shown
+end
+
+-- Search the same history as Projects and Chats. Page after filtering so even a
+-- broad search cannot put thousands of rows into a single tree.
+local function library(p, st, query, kids)
+	if p.running or p.waiting or (not p.pinned and not query:find("%S")) then return 0 end
+	local count = 0
+	for _, source in ipairs({p.projects, p.history, p.chats}) do
+		local rows, projects, matches_in_group = {}, source == p.projects, {}
+		local label = projects and "Projects" or source == p.chats and "Saved chats" or "Saved sessions"
+		for _, x in ipairs(source) do
+			local g = p.group_of[x.project_id or x.id]
+			local name = projects and g and g.label or title(x)
+			if not x.missing and not x.gone and (not projects or x.group ~= "chats")
+				and (p.show_hidden or not x.hidden) and (not p.pinned or x.pinned)
+				and matches(query, name, x.cwd or "", g and g.label or "", x.harness or "") then
+				matches_in_group[#matches_in_group + 1] = x
+			end
+		end
+		local n = #matches_in_group
+		count = count + n
+		local page = math.min(st.pages and st.pages[label] or 1, math.ceil(n / 40))
+		if n > 40 then
+			rows[1] = ui.row{key = "pages", gap = 5,
+				ui.button{key = "previous", label = "Previous", disabled = page == 1, on_press = ui.intent("page", {group = label, page = page - 1})},
+				ui.text{key = "at", page .. " / " .. math.ceil(n / 40), w = "grow", tone = "muted"},
+				ui.button{key = "next", label = "Next", disabled = page * 40 >= n, on_press = ui.intent("page", {group = label, page = page + 1})}}
+		end
+		for i = math.max(1, (page - 1) * 40 + 1), math.min(n, page * 40) do
+			local x = matches_in_group[i]
+			local g = p.group_of[x.project_id or x.id]
+			local action = projects and ui.intent("new", {project = x.id}) or ui.intent("action", {
+				act = deck.act("open_session", {project_id = x.project_id, pi_session_id = x.resume_id or x.id})})
+			local r = ui.button{key = (projects and "project:" or "resume:") .. x.id, label = projects and g.label or title(x), clip = true,
+				icon = projects and "folder" or "clock", desc = not projects and g and g.label or nil,
+				w = "grow", h = 32, on_press = action}
+			rows[#rows + 1], p.actions[r] = r, action
+		end
+		if #rows > 0 then kids[#kids + 1] = section(p, "matches:" .. label, label, rows) end
+	end
+	return count
 end
 
 -- A session's actions (row_do): each the core command it is.
@@ -208,32 +283,33 @@ local ROW_OPS = {
 }
 
 local function view_bar(p, st)
-	local needs, working, count = 0, 0, 0
+	local needs, running, count = 0, 0, 0
 	for _, s in ipairs(p.open) do
 		if not s.home and (not s.hidden or p.show_hidden or tier(s) == 1) then
 			count = count + 1
 			if tier(s) == 1 then needs = needs + 1 end
-			if s.working then working = working + 1 end
+			if working(s) then running = running + 1 end
 		end
 	end
 	local function pill(key, label, active, tone)
-		return ui.button{key = "view:" .. key, label = label, selected = active, h = 25, pad = {0, 4},
-			bg = active and "pop" or nil, fg = tone or (active and "fg" or "muted"), on_press = ui.intent("view", {id = key})}
+		return ui.button{key = "view:" .. key, label = label, selected = active, h = 25, pad = {0, 4}, focus_order = -1,
+			bg = active and "pop" or nil, fg = tone or (active and "fg" or "muted"), on_press = ui.intent("view", {id = key, on = not active, web = p.web, sort = p.sort})}
 	end
 	return ui.column{key = "view_bar",
-		not st.collapsed and ui.row{key = "filters", gap = 3, pad = {0, 10, 8, 10}, align = "center",
-			pill("all", "All " .. count, not st.working and p.view ~= "attention"), ui.spacer{key = "gap1", w = "grow"},
-			pill("attention", "Needs you " .. needs, not st.working and p.view == "attention", needs > 0 and "warm" or nil), ui.spacer{key = "gap2", w = "grow"},
-			pill("working", "Working " .. working, st.working, working > 0 and "hi" or nil)} or false,
+		not st.collapsed and ui.row{key = "filters", gap = 3, pad = {0, 10, 8, 10}, align = "center", wrap = true,
+			pill("all", "All " .. count, not p.running and not p.waiting and not p.pinned and p.view ~= "attention"),
+			pill("attention", "Needs you " .. needs, p.view == "attention", needs > 0 and "warm" or nil),
+			pill("working", "Working " .. running, p.running, running > 0 and "hi" or nil),
+			pill("waiting", "Waiting", p.waiting), pill("pinned", "Pinned", p.pinned)} or false,
 		ui.separator{key = "list_line"},
 		ui.row{key = "header", h = 34, pad = {0, 10}, gap = 2,
-			ui.button{key = "collapse", label = "OPEN SESSIONS", w = "grow", h = 25, pad = {0, 5}, tone = "muted", weight = "semibold",
+			ui.button{key = "collapse", focus_order = -1, label = "OPEN SESSIONS", w = "grow", h = 25, pad = {0, 5}, tone = "muted", weight = "semibold",
 				icon = st.collapsed and "chevron_right" or nil, on_press = ui.intent("toggle")},
-			ui.button{key = "sort", icon = "sort", h = 25, pad = {0, 4}, tone = "muted", on_press = ui.intent("sort"),
+			ui.button{key = "sort", focus_order = -1, icon = "sort", h = 25, pad = {0, 4}, tone = "muted", on_press = ui.intent("sort"),
 				ui.tooltip{key = "tip", "Sort: " .. (SORT_LABEL[p.sort] or "Recent")}},
-			ui.button{key = "show_hidden", icon = p.show_hidden and "eye" or "eye_off", h = 25, pad = {0, 4}, fg = p.show_hidden and "hi" or "muted", selected = p.show_hidden,
+			ui.button{key = "show_hidden", focus_order = -1, icon = p.show_hidden and "eye" or "eye_off", h = 25, pad = {0, 4}, fg = p.show_hidden and "hi" or "muted", selected = p.show_hidden,
 				on_press = deck.act("set_filter", {show_hidden = not p.show_hidden}), ui.tooltip{key = "tip", p.show_hidden and "Hide hidden sessions" or "Show hidden"}},
-			ui.button{key = "more", label = "…", h = 25, pad = {0, 4}, disabled = p.current == 0, on_press = ui.intent("row_menu", {session = p.current})}},
+			ui.button{key = "more", focus_order = -1, label = "…", h = 25, pad = {0, 4}, disabled = p.current == 0, on_press = ui.intent("row_menu", {session = p.current})}},
 	}
 end
 
@@ -306,22 +382,48 @@ local function row_menu(p, st)
 		return ui.menu_item{key = key, label = label, on_press = ui.intent("action", {act = act})}
 	end
 	local tabs = {}
+	if s.pinned and s.pin_index then
+		for _, dir in ipairs({-1, 1}) do
+			local at = s.pin_index + dir
+			if at >= 0 and at < s.pin_count then
+				tabs[#tabs + 1] = item(dir < 0 and "move_up" or "move_down", dir < 0 and "Move up" or "Move down",
+					deck.act("set_pinned", {pi_session_id = sid, pinned = true, index = at}))
+			end
+		end
+	end
+	for _, target in ipairs(g and g.targets or {}) do
+		if target.project_id > 0 then
+			tabs[#tabs + 1] = ui.menu_item{key = "remote:" .. target.project_id, label = target.label, on_press = ui.intent("new", {project = target.project_id})}
+		end
+	end
+	for _, target in ipairs(s.handoff or {}) do
+		tabs[#tabs + 1] = item("continue:" .. target.to_project_id, "Continue on " .. target.label, deck.act("pi_handoff", {
+			project_id = s.project, pi_session_id = sid, to_project_id = target.to_project_id, run = target.run, folder = target.folder}))
+	end
 	if (s.agent == "claude" or s.agent == "pi") and (s.machine or 0) == 0 then
 		for _, h in ipairs(p.harnesses) do
 			if h.installed and h.id ~= "pi" then
-				tabs[#tabs + 1] = item("new:" .. h.id, "New " .. (h.id == "claude" and "Claude" or h.name or h.id) .. " tab here",
-					deck.act("new_claude_tab", {session = s.id, harness = h.id}))
+				local label = "New " .. (h.id == "claude" and "Claude" or h.name or h.id) .. " tab here"
+				if #(h.accounts or {}) > 1 then
+					for i, account in ipairs(h.accounts) do
+						tabs[#tabs + 1] = item("new:" .. h.id .. ":" .. i, label .. " · " .. account,
+							deck.act("new_claude_tab", {session = s.id, harness = h.id, account = account}))
+					end
+				else
+					tabs[#tabs + 1] = item("new:" .. h.id, label, deck.act("new_claude_tab", {session = s.id, harness = h.id}))
+				end
 			end
 		end
 	end
 	local path = {project_id = s.project, pi_session_id = sid}
-	local menu = {key = "row_menu", label = title(s), w = 216, on_toggle = ui.intent("row_menu"),
+	local menu = {key = "row_menu", label = title(s), w = 288, on_toggle = ui.intent("row_menu"),
 		ui.menu_item{key = "peek", label = "Peek", disabled = (s.active_tab or 0) == 0,
 			on_press = ui.intent("peek", {tab = s.active_tab, title = title(s)})},
 		ui.menu_item{key = "focus", label = "Focus", on_press = ui.intent("row_do", {op = "focus", session = s.id})},
 		ui.menu_item{key = "pin", label = s.pinned and "Unpin" or "Pin", disabled = sid == "",
 			on_press = ui.intent("row_do", {op = "pin", sid = sid, on = not s.pinned})},
-		known and s.agent == "claude" and ui.menu_item{key = "rename", label = "Rename…", on_press = ui.intent("rename_session", {sid = sid, title = title(s)})} or false,
+		(s.machine or 0) == 0 and sid ~= "" and (s.agent == "claude" or s.pi_rename) and ui.menu_item{key = "rename", label = "Rename…",
+			on_press = ui.intent("rename_session", {sid = sid, pi = s.pi_rename, title = title(s)})} or false,
 		known and ui.menu_item{key = "info", label = "Session info", on_press = ui.intent("info", {act = session_info(s), seq = p.reply.seq or 0})} or false,
 		file and item("reveal", "Reveal in Finder", deck.act("reveal", path)) or false,
 		file and item("copy_path", "Copy path", deck.act("copy_path", path)) or false,
@@ -360,35 +462,39 @@ return ui.component{
 	state = {schema = 1, defaults = {collapsed = false, query = "", menu = 0, rename = 0, rename_text = ""}, persist = {"collapsed"}},
 	select = function(v)
 		local ws, ss = v.workspaces or {}, v.sessions or {}
+		local web = (v.client or {}).platform == "web"
 		local reply = (v.window or {}).last_result or {}
 		local group_of, machine_name = {}, {}
 		for _, pr in ipairs(ws.items or {}) do
 			local name = (pr.name ~= nil and pr.name ~= "") and pr.name or pr.label or "Project"
 			group_of[pr.id] = pr.group == "chats" and {key = "chats", label = "Chats"} or
 				{key = "project:" .. pr.id, label = name, desc = pr.missing and "Missing" or nil,
-					project = pr.id, name = pr.name or "", missing = pr.missing}
+					project = pr.id, name = pr.name or "", missing = pr.missing, targets = pr.targets, remote = (pr.machine or 0) ~= 0}
 		end
 		for _, d in ipairs(ws.docks or {}) do
 			if (d.project or 0) ~= 0 then group_of[d.project] = {key = "dock:" .. d.id, label = "Dry Dock · " .. d.name, dock = true} end
 		end
 		for _, m in ipairs(ws.machines or {}) do machine_name[m.no] = m.name end
 		-- The core projects global-page selection here, so focus changes alone never invalidate this list.
-		return {web = (v.client or {}).platform == "web", reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
+		return {web = web, reply = reply.command == "session_info" and reply or {}, agent = ss.agent_name or "Atlas",
 			harnesses = (v.settings or {}).harnesses or {}, open = ss.open or {}, current = ss.current or 0, selected = not ss.global_view and ss.current, group_of = group_of,
 			machines = ws.machines or {}, machine_name = machine_name, page_activity = (v.window or {}).page_activity or {},
 			tips = (v.window or {}).status_tips or {},
-			view = ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
+			query = ss.filter, running = ss.only_running, waiting = ss.only_waiting, pinned = ss.only_pinned,
+			projects = ws.items or {}, history = ss.history or {}, chats = ss.chat_history or {},
+			view = web and (ss.sort == "attention" and "attention" or "projects") or ss.view or "projects", sort = ss.sort or "recent", show_hidden = ss.show_hidden == true}
 	end,
 	render = function(p, st, ctx)
-		local kids, n = {}, 0
-		if not st.collapsed then kids, n = list(p, st) end
+		local kids, n = list(p, st)
+		local query = p.query or st.query
+		if not st.collapsed then n = n + library(p, st, query, kids) end
 		local open = not st.collapsed
 		local info, data = st.info, p.reply.data
 		local received = info and p.reply.command == "session_info" and p.reply.seq > info.seq and data and data.id == info.act.args.pi_session_id
-		return ui.column{key = "sidebar", grow = 1, role = "navigation",
+		return ui.focus_group{key = "sidebar", nav = "vertical", grow = 1, role = "navigation",
 			open and ui.row{key = "search", pad = {0, 12, 8, 12},
-				ui.field{key = "filter", icon = "search", w = "grow", h = 33, value = st.query, placeholder = "Find open sessions",
-					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query"), on_toggle = ui.intent("clear_filter")}} or false,
+				ui.field{key = "filter", icon = "search", w = "grow", h = 33, value = query, placeholder = "Find projects and sessions",
+					bg = "bg_field", border = "line", radius = "radius.md", on_change = ui.intent("query"), on_submit = p.first, on_toggle = ui.intent("clear_filter")}} or false,
 			view_bar(p, st),
 			sort_menu(p, st), machine_menu(p, st), machine_prompt(p, st),
 			st.peek and ui.dialog{key = "peek_dialog", title = st.peek.title, modal = true, w = 680, on_toggle = ui.intent("peek"),
@@ -403,19 +509,18 @@ return ui.component{
 					ui.button{key = "copy_info", label = "Copy session info", on_press = ui.intent("info", {to = "clipboard"})},
 					ui.button{key = "send", label = "Send to " .. p.agent, on_press = ui.intent("info", {to = "agent"})}} or false} or false,
 			open and rename_form(p, st) or false,
+			open and st.project_menu and ui.use("deckhand.picker", {key = "project:" .. st.project_menu .. ":" .. st.serial}) or false,
 			ui.scroll{key = "session_scroll", grow = 1, pad = {0, 8},
-				open and ui.column{key = "sessions", gap = 3, table.unpack(kids)} or false,
-				(open and n == 0 and st.query ~= "") and ui.text{key = "no_match", "Nothing matches", tone = "muted"} or false,
+				(open or n > 0) and ui.column{key = "sessions", gap = 3, table.unpack(kids)} or false,
+				(open and n == 0 and (query ~= "" or p.running or p.waiting or p.pinned)) and ui.text{key = "no_match", "Nothing matches", tone = "muted"} or false,
 			},
 		}
 	end,
 	compact = function(p, st, ctx)
 		-- a tab strip (one visible session at a time); its view bar and the current session's
 		-- actions are deckhand.session_actions' (under it)
-		local tabs, list = {}, {}
-		for _, s in ipairs(p.open) do
-			if not s.home and (not s.hidden or p.show_hidden or tier(s) == 1) then list[#list + 1] = s end
-		end
+		p.kept = {}
+		local tabs, list = {}, shown(p, p.query or st.query)
 		for _, s in ipairs(sorted(list, p.view == "attention" and "attention" or p.sort)) do
 			local desc = mark(s)
 			tabs[#tabs + 1] = ui.tab{key = "session:" .. s.id, label = (s.title ~= nil and s.title ~= "") and s.title or "Untitled",
@@ -431,12 +536,33 @@ return ui.component{
 		end,
 		group = function(st) st.grouped, st.sorting = not st.grouped, false end,
 		density = function(st) st.dense, st.sorting = not st.dense, false end,
-		query = function(st, a) st.query = a.value or "" end,
-		clear_filter = function(st) st.query = "" end,
+		page = function(st, a)
+			st.pages = st.pages or {}
+			st.pages[a.group] = a.page
+		end,
+		query = function(st, a)
+			st.query, st.pages = a.value or "", nil
+			deck.actions.dispatch(deck.act("set_filter", {text = st.query}))
+		end,
+		clear_filter = function(st)
+			st.query, st.pages = "", nil
+			deck.actions.dispatch(deck.act("set_filter", {text = "", running = false, waiting = false, pinned = false}))
+		end,
 		-- a session's actions: open (again: closed); one of them runs and closes them
 		view = function(st, a)
-			st.working, st.needs = a.id == "working", a.id == "attention"
-			deck.actions.dispatch(deck.act("set_sidebar_view", {view = a.id == "attention" and "attention" or "projects"}))
+			if a.id ~= "all" and a.id ~= "attention" then
+				deck.actions.dispatch(deck.act("set_filter", {[a.id == "working" and "running" or a.id] = a.on}))
+				return
+			end
+			deck.actions.dispatch(deck.act("set_filter", {running = false, waiting = false, pinned = false}))
+			if a.web then
+				-- set_sidebar_view is a window preference, not a web command.
+				if a.id == "attention" or a.sort == "attention" then
+					deck.actions.dispatch(deck.act("set_sort", {section = "sessions", by = a.id == "attention" and "attention" or "recent"}))
+				end
+			else
+				deck.actions.dispatch(deck.act("set_sidebar_view", {view = a.id == "attention" and "attention" or "projects"}))
+			end
 		end,
 		sort = function(st, a)
 			st.menu, st.machine, st.sorting = 0, nil, not st.sorting
@@ -469,7 +595,11 @@ return ui.component{
 			deck.actions.dispatch(deck.act("select_project", {project_id = a.project}))
 			deck.actions.dispatch(deck.act("set_focus", {widget = "picker"}))
 		end,
+		project_menu = function(st, a)
+			st.project_menu, st.serial, st.menu = a.project, (st.serial or 0) + 1, 0
+		end,
 		row_menu = function(st, a)
+			st.project_menu = nil
 			st.sorting, st.machine = false, nil
 			st.menu = (st.menu == a.session) and 0 or (a.session or 0)
 		end,
@@ -486,7 +616,8 @@ return ui.component{
 		end,
 		rename_session = function(st, a) st.menu, st.renaming = 0, a.sid and a or nil end,
 		save_session = function(st, a)
-			deck.actions.dispatch(deck.act("claude_rename", {claude_session_id = st.renaming.sid, title = a.value or ""}))
+			deck.actions.dispatch(st.renaming.pi and deck.act("pi_rename", {pi_session_id = st.renaming.sid, name = a.value or ""})
+				or deck.act("claude_rename", {claude_session_id = st.renaming.sid, title = a.value or ""}))
 			st.renaming = nil
 		end,
 		row_do = function(st, a)

@@ -1,5 +1,12 @@
 -- The Chats folder is a real project id for launch/resume, but never for select_project.
 local PAGE = 60
+local SORTS = {recent = "Recent activity", name = "Name", created = "Created", attention = "Needs you first"}
+
+local function priority(x)
+	if x.waiting or x.question or x.error then return 3 end
+	if x.unseen then return 2 end
+	return x.working and 1 or 0
+end
 local NAMES = {pi = "pi", claude = "Claude Code", codex = "Codex", agy = "Antigravity", copilot = "Copilot"}
 
 -- Only the local Chats folder supplies a launch target. No project selection,
@@ -70,6 +77,32 @@ local function view(p, st, ctx)
 	for _, x in ipairs(p.open) do if p.id and not x.home and x.project == p.id then add(x) end end
 	local opened = #items
 	for _, x in ipairs(p.history) do if p.id and x.project_id == p.id then add(x) end end
+	-- Pins keep their manual order. The selected order applies within each
+	-- group (open, previous); sort before paging and keep ties stable.
+	local order = {}
+	for i, x in ipairs(items) do order[x] = i end
+	table.sort(items, function(a, b)
+		local open = order[a] <= opened
+		if open ~= (order[b] <= opened) then return open end
+		if a.pin_index ~= b.pin_index then return (a.pin_index or math.huge) < (b.pin_index or math.huge) end
+		if p.sort == "name" then
+			local x, y = copy(a):lower(), copy(b):lower()
+			if x ~= y then return x < y end
+		elseif p.sort == "created" then
+			if open then return a.id > b.id end
+			if a.created ~= b.created then return (a.created or "") > (b.created or "") end
+		else
+			if p.sort == "attention" and priority(a) ~= priority(b) then return priority(a) > priority(b) end
+			local x, y = a.shown_at or a.updated_ts or 0, b.shown_at or b.updated_ts or 0
+			if x ~= y then return x > y end
+		end
+		return order[a] < order[b]
+	end)
+	local sorts = {}
+	for i, by in ipairs({"recent", "name", "created", "attention"}) do
+		sorts[i] = ui.menu_item{key = by, label = SORTS[by], selected = p.sort == by, icon = p.sort == by and "check" or nil,
+			on_press = ui.intent("sort", {by = by})}
+	end
 	local pages = math.max(1, math.ceil(#items / PAGE))
 	local page = math.min(st.page or 1, pages)
 	for i = (page - 1) * PAGE + 1, math.min(#items, page * PAGE) do
@@ -89,7 +122,9 @@ local function view(p, st, ctx)
 	return ui.dialog{key = "chats", w = compact and "grow" or 530, gap = 1, pad = 1, modal = true, on_toggle = ui.intent("run"),
 		ui.row{key = "head", gap = 8, pad = {0, 16}, h = 48,
 			ui.text{key = "title", "Chats", weight = "semibold", w = "grow", role = "heading"},
+			ui.button{key = "sort", icon = "sort", label = SORTS[p.sort], tone = "muted", on_press = ui.intent("sort")},
 			ui.button{key = "close", icon = "close", tone = "muted", on_press = ui.intent("run")}},
+		st.sorting and ui.menu{key = "chat_sort", w = 200, on_toggle = ui.intent("sort"), table.unpack(sorts)} or false,
 		ui.separator{key = "line"},
 		ui.column{key = "body", pad = compact and 12 or 22, gap = 14,
 			ui.text{key = "subtitle", "Conversations outside your projects, with their own instructions in the Chats folder.", wrap = true, tone = "muted"},
@@ -123,11 +158,18 @@ return ui.component{
 		local settings, harness = v.settings or {}, {}
 		for _, h in ipairs(settings.harnesses or {}) do harness[h.id] = h end
 		local last = settings.last_harness
-		return {history = history, open = ss.open or {}, id = id, path = path, available = available,
+		return {history = history, sort = ss.chat_sort or "recent", open = ss.open or {}, id = id, path = path, available = available,
 			harness = harness, default = harness[last] and harness[last].installed and last or nil}
 	end,
 	render = view,
 	intents = {
+		sort = function(st, a)
+			st.sorting = not st.sorting
+			if a.by then
+				st.page = nil
+				deck.actions.dispatch(deck.act("set_sort", {section = "chats", by = a.by}))
+			end
+		end,
 		create = function(st) st.create = true end,
 		harness = function(st, a) st.harness, st.account = a.id, nil end,
 		account = function(st, a) st.account = a.name end,

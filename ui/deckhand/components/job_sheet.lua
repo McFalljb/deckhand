@@ -7,7 +7,7 @@
 local reply = {seq = 0}
 return ui.component{
 	id = "deckhand.job_sheet",
-	state = {schema = 1, defaults = {creating = false}},
+	state = {schema = 1, defaults = {name = "", schedule = "", prompt = "", folder = "", filter = ""}},
 	select = function(v)
 		local result = (v.window or {}).last_result or {}
 		if result.command == "job_create" and (result.seq or 0) > reply.seq then
@@ -17,9 +17,14 @@ return ui.component{
 			seq = result.seq or reply.seq, reply = reply}
 	end,
 	render = function(p, st, ctx)
-		local replied = st.creating and p.reply.seq > st.seq
+		-- A project menu can mount the form directly. Its owner is the row
+		-- that was clicked, not the project currently selected in the library.
+		local project, seq = ctx.placement:match("^for:(%d+):(%d+)$")
+		local owner = st.owner or tonumber(project) or 0
+		local replied = p.reply.seq > (st.seq or tonumber(seq) or p.seq)
+		if project and (st.creating == false or (replied and p.reply.ok)) then return ui.row{key = "closed", hidden = true} end
 		local new = ui.button{key = "new", h = 30, bg = "hi", fg = "text_on_accent", icon = "plus", label = "New job", on_press = ui.intent("new", {seq = p.seq})}
-		if not st.creating or (replied and p.reply.ok) then return ui.column{key = "launcher", new} end
+		if not project and (not st.creating or (replied and p.reply.ok)) then return ui.column{key = "launcher", new} end
 		local close = ui.intent("close")
 		local compact = ctx.profile == "compact"
 		local owners = {}
@@ -29,12 +34,12 @@ return ui.component{
 		end
 		for _, w in ipairs(p.workspaces) do
 			if w.label:lower():find(st.filter:lower(), 1, true) then
-				owners[#owners + 1] = ui.button{key = "for:" .. w.id, label = w.label, selected = st.owner == w.id, h = 27,
+				owners[#owners + 1] = ui.button{key = "for:" .. w.id, label = w.label, selected = owner == w.id, h = 27,
 					on_press = ui.intent("owner", {id = w.id})}
 			end
 		end
 		local args = {name = st.name, schedule = st.schedule ~= "" and st.schedule or "manual", prompt = st.prompt}
-		if st.owner ~= 0 then args.project_id = st.owner else args.for_project = st.special end
+		if owner ~= 0 then args.project_id = owner else args.for_project = st.special end
 		if not p.web and st.folder ~= "" then args.folder = st.folder end
 		local function field(key, hint)
 			return ui.field{key = key, value = st[key], placeholder = hint, bg = "bg_field", h = 32, on_change = ui.intent("field", {field = key})}
@@ -56,7 +61,7 @@ return ui.component{
 				replied and ui.text{key = "error", p.reply.error, tone = "error", wrap = true} or false,
 			},
 		}
-		return ui.column{key = "launcher", new,
+		return ui.column{key = "launcher", not project and new or false,
 			ui.dialog{key = "form", label = "New job", modal = true, w = compact and 330 or 540, on_toggle = close,
 				ui.text{key = "title", "New job", weight = "semibold", pad = 12}, body,
 				ui.row{key = "actions", w = "100%", gap = 6, pad = 12,

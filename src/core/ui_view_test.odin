@@ -590,9 +590,17 @@ ui_control_plane_focus_is_the_project :: proc(t: ^testing.T) {
 ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 	s := uvt_state()
 	s.machines[0].hub_add_project, s.machines[0].update = true, .Button
+	s.sidebar.filter, s.sidebar.only_waiting, s.sidebar.only_pinned = "local filter", true, true
+	s.sidebar.sort[.Chats] = .Name
+	s.open_sessions[0].pi_session_id = "pi-10"
+	s.sidebar.pinned_sessions = make([dynamic]string, context.temp_allocator)
+	append(&s.sidebar.pinned_sessions, "old", "pi-10")
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		texts, _ := uvt_all(&s, scope)
+		testing.expect_value(t, strings.contains(texts["sessions"], `"filter":"local filter"`), !scope.web && !scope.hub)
+		testing.expect_value(t, strings.contains(texts["sessions"], `"only_waiting":true`), !scope.web && !scope.hub)
 		want := [?][2]string{
+			{"sessions", `"chat_sort":"name"`}, {"sessions", `"pin_index":1`}, {"workspaces", `"pin_index":0`}, {"sessions", `"pi_rename":true`},
 			{"workspaces", `"pinned":true`}, {"workspaces", `"machines":[{"no":2,"name":"buildbox","status":"online","os":"linux","hub_add_project":true}]`},
 			{"settings", `"update":"button"`},
 			{"sessions", `"waiting":true`}, {"sessions", `"question":true`}, {"sessions", `"working":true`}, {"sessions", `"shown_at":0`},
@@ -1043,6 +1051,9 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 		testing.expect(t, strings.count(tabs, `"reload":""`) == 3, "the other tabs: no reload")
 		testing.expectf(t, strings.contains(texts["settings"], `"offered":true,"dismissed":true,"message":"could not write `), "updates: %s", texts["settings"])
 	}
+	testing.expect(t, strings.contains(win["workspaces"], `"targets":[{"project_id":2199023255557,"label":"New session on buildbox in repo"`))
+	testing.expect(t, strings.contains(win["sessions"], `"handoff":[{"project_id":1,"pi_session_id":"pi-abc","to_project_id":2199023255557`))
+	testing.expect(t, !strings.contains(web["sessions"], `"handoff"`) && !strings.contains(web["workspaces"], `"targets"`))
 	testing.expectf(t, strings.contains(win["tabs"], `"handoff":[{"project_id":1,"pi_session_id":"pi-abc","to_project_id":2199023255557,"run":"run-1","folder":"/home/me/repo","machine":2,"label":"buildbox in repo"}]`), "Continue elsewhere: buildbox only: %s", win["tabs"])
 	testing.expect(t, strings.count(win["tabs"], `"handoff":`) == 1, "only the pi tab")
 	testing.expectf(t, !strings.contains(web["tabs"], `"handoff"`), "a browser never gets a handoff (its folders): %s", web["tabs"])

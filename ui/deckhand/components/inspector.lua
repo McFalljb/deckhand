@@ -9,7 +9,7 @@
 -- other agent panels, Usage (per harness and account), Context (harness, model, project tools),
 -- the notifications, and the inspector.sections slot (mod panels). An update re-renders it,
 -- never takes focus. Reads deck.view.attention, .notifications, .agents, .status, .usage,
--- .tools and .client (a browser: answering and a row's actions are at the Mac); never .sessions.
+-- .tools and .client; never .sessions.
 local SECTIONS = {questions = "Action items", todos = "Todos", crew = "Crew", shells = "Background shells",
 	panels = "Panels", usage = "Usage", context = "Context", notices = "Notifications"}
 local PANEL_SECTION = {subagents = "crew", crew = "crew", todos = "todos", todo = "todos", shells = "shells", background = "shells"}
@@ -28,10 +28,6 @@ local function fold(st, id, kids, extra, request)
 	}
 end
 
--- Answering (action_item_answer) and a row's actions (panel.action) are the local user's, at this
--- Mac (who = .User_Here): a browser or a hub sees them off, with why.
-local AT_MAC = "At your Mac"
-
 -- A key for id unique among its siblings: the id the first time, then id#2, id#3 (pi's
 -- continuation rows repeat their head's id); #i (its place) without an id. '#' is never in an id.
 local function unique_key(seen, id, i)
@@ -43,7 +39,7 @@ end
 
 -- A panel can offer several prompts (Steer, Message) and ordinary actions.
 -- Keep every draft scoped to its tab, panel, row and action.
-local function panel_row(a, panel, r, rkey, st, web, expanded)
+local function panel_row(a, panel, r, rkey, st, allowed, expanded)
 	local acts, replies, seen = {}, {}, {}
 	local rk = tostring(a.tab) .. ":" .. panel.id .. ":" .. rkey
 	for j, x in ipairs(r.actions or {}) do
@@ -52,15 +48,15 @@ local function panel_row(a, panel, r, rkey, st, web, expanded)
 		if (x.prompt or "") ~= "" then
 			local id = rk .. ":" .. key
 			args.text = st.drafts[id] or ""
-			local ready = not web and args.text:find("%S") ~= nil
+			local ready = allowed and args.text:find("%S") ~= nil
 			replies[#replies + 1] = ui.row{key = "reply:" .. key, gap = 4,
-				ui.field{key = "draft", value = args.text, placeholder = x.prompt, grow = 1, disabled = web,
-					on_change = (not web) and ui.intent("draft", {id = id}) or nil},
+				ui.field{key = "draft", value = args.text, placeholder = x.prompt, grow = 1, disabled = not allowed,
+					on_change = allowed and ui.intent("draft", {id = id}) or nil},
 				ui.button{key = "send", label = x.label, disabled = not ready,
 					on_press = ready and deck.act("panel.action", args) or nil}}
 		else
 			acts[#acts + 1] = ui.button{key = "act:" .. key, label = x.label .. (x.asks and "…" or ""),
-				disabled = web, on_press = not web and deck.act("panel.action", args) or nil}
+				disabled = not allowed, on_press = allowed and deck.act("panel.action", args) or nil}
 		end
 	end
 	local label = ((r.title or "") ~= "" and r.title) or r.text
@@ -98,7 +94,6 @@ local function panel_row(a, panel, r, rkey, st, web, expanded)
 		#chips > 0 and ui.row{key = "chips", wrap = true, gap = 4, table.unpack(chips)} or false,
 		#acts > 0 and ui.row{key = "acts", gap = 4, wrap = true, table.unpack(acts)} or false,
 		#replies > 0 and ui.column{key = "reply", gap = 4, table.unpack(replies)} or false,
-		(web and (#acts > 0 or #replies > 0)) and ui.text{key = "at_mac", AT_MAC, tone = "muted"} or false,
 	}
 end
 
@@ -145,7 +140,7 @@ local function gather(p, st)
 						elseif r.tone == "success" or r.badge == "done" then crew_done = crew_done + 1 end
 					elseif sec == "shells" and not (panel.id == "background" and (r.tone == "dim" or r.tone == "muted")) then shells = shells + 1 end
 				end
-				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p.web, expanded) end
+				if show then rows[#rows + 1] = panel_row(a, panel, r, rkey, st, p.panel_actions, expanded) end
 			end
 			s[sec][#s[sec] + 1] = ui.column{key = "panel:" .. a.tab .. ":" .. panel.id, gap = 2,
 				sec == "panels" and ui.text{key = "title", panel.title ~= "" and panel.title or panel.id, weight = "medium"} or false,
@@ -466,6 +461,7 @@ local function pick(v)
 	return {answer = answer_request, mode = mode, title = titles[mode] or "Inspector", session = cur, active = st.active_tab, dock = dock, doc = doc, docs = docs, dirty = dirty, job = job, host = host, paused = jobs.paused,
 		symbols = files.outline_symbols or {}, health = mode == "atlas" and (v.atlas or {}).status or {}, tools = (tl.catalog or {}).items or {},
 		confirmations = a.confirmations or {}, waiting = a.waiting or 0, unread = n.unread or 0, items = n.items or {},
+		panel_actions = (st.allowed or {})["panel.action"] == true,
 		agents = agents, usage = us.items or {}, usage_folded = us.folded, project = project, tools_on = on, web = web}
 end
 

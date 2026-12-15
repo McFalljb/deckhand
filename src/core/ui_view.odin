@@ -873,7 +873,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		caller := Caller{kind = .UI, web = scope.web, hub = scope.hub}
 		strings.write_string(&b, `,"allowed":{`)
-		for cmd, i in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Memory_Cross_Project{}}) {
+		for cmd, i in ([]Command{Mod_Check{}, Restart_Without_Mods{}, Set_Atlas_Learns{}, Set_Prompt_Recall{}, Set_Memory_Cross_Project{}, Panel_Action{}}) {
 			if i > 0 do strings.write_byte(&b, ',')
 			fmt.sbprintf(&b, `"%s":%v`, command_type(cmd), caller_may(caller, cmd))
 		}

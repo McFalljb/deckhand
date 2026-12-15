@@ -585,7 +585,7 @@ ui_view_w09_desk_fields :: proc(t: ^testing.T) {
 	append(&s.sidebar.pinned_sessions, "old", "pi-10")
 	for scope in ([]Ui_View_Scope{{}, {web = true}, {hub = true}}) {
 		texts, _ := uvt_all(&s, scope)
-		for want in ([]string{`"mod_check":true`, `"restart_without_mods":true`, fmt.tprintf(`"set_atlas_learns":%v`, !scope.web && !scope.hub)}) {
+		for want in ([]string{`"mod_check":true`, `"restart_without_mods":true`, fmt.tprintf(`"panel.action":%v`, !scope.hub), fmt.tprintf(`"set_atlas_learns":%v`, !scope.web && !scope.hub)}) {
 			testing.expectf(t, strings.contains(texts["status"], want), "settings capability: %s", want)
 		}
 		if scope.web {

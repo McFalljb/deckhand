@@ -7,8 +7,8 @@ package core
 // fields fail validation degrades to its plain `text` instead of failing the
 // whole panel.
 //
-// `panel.action` is local-user only (who = .User_Here): refused for hub, web,
-// mod, control, script, bridge/panel, and non-pi tabs. Only an action id the
+// `panel.action` is the user's here or in a paired browser (never a hub's).
+// Claude/Antigravity opens transcripts locally. On pi, only an action id the
 // target row itself declared (or "default" when clickable) is forwarded to the
 // tab's bridge. A reply's `focus_tab_id` is honored only for a file-viewing tab
 // opened or re-used by `show_file` during that exact in-flight request in the
@@ -34,6 +34,7 @@ Panel_Action_Pending :: struct {
 	request_id: u64,
 	tab_id:     u64,
 	session_id: u64,
+	web:        bool,
 	shown_tabs: [dynamic]u64,
 }
 
@@ -338,7 +339,7 @@ panel_action_record_show_file :: proc(caller_tab_id, session_id, shown_tab_id: u
 // ONLY if it was opened/re-used by `show_file` during this exact request, is in
 // the same session, the user is still viewing that session, and it is a
 // file-viewing tab (Markdown or Editor).
-panel_action_bridge_done :: proc(c: Bridge_Done) -> bool {
+panel_action_bridge_done :: proc(c: Bridge_Done, result: ^Result) -> bool {
 	idx := -1
 	for p, i in panel_actions_pending {
 		if p.request_id == c.request_id {
@@ -350,6 +351,7 @@ panel_action_bridge_done :: proc(c: Bridge_Done) -> bool {
 	p := panel_actions_pending[idx]
 	ordered_remove(&panel_actions_pending, idx)
 	defer delete(p.shown_tabs)
+	if p.web do result.error = uv_red(result.error, false) // bridge errors may name host files
 
 	if !c.ok || c.focus_tab_id == 0 do return false
 	viewing := state.current_session == p.session_id
@@ -529,6 +531,7 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 
 	if needs_confirm || c.confirm != "" {
 		what := panel_confirm_what(sess, p_ptr, r_ptr, act_label)
+		if caller_from_web(caller) do what = uv_red(what, false)
 		confirm_key := fmt.tprintf("%t:%s", needs_confirm, act_label)
 		if c.confirm != "" {
 			if idx := panel_find_confirm(c.confirm, norm); idx >= 0 {
@@ -585,6 +588,7 @@ panel_action_apply :: proc(c: Panel_Action, caller: Caller, request_id: u64) -> 
 			request_id = request_id,
 			tab_id     = tab.id,
 			session_id = sess.id,
+			web        = caller_from_web(caller),
 			shown_tabs = make([dynamic]u64, 0, 2, heap),
 		})
 	}

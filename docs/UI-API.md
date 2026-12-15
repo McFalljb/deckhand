@@ -304,7 +304,9 @@ tree is refused unless that node's action is unchanged.
     Skills describe configuration, not load status: a workspace digest cannot confirm an individual tab.
     Missing is unknown, not zero. No historical launch defaults are inferred.
   - `status.allowed` exposes command permissions for `mod_check`, `restart_without_mods`,
-    `set_atlas_learns`, `set_prompt_recall` and `set_memory_cross_project` in every scope.
+    `set_atlas_learns`, `set_prompt_recall`, `set_memory_cross_project` and `panel.action` in every scope.
+    `status.allowed["panel.action"]` enables Inspector row buttons and prompt fields for the
+    local user and paired browsers, not hubs. A row’s `asks` still requires confirmation.
     On web it also covers `job_save`, `proposal_approve`, `proposal_dismiss`, `action_item_answer`,
     `set_home_dir`, `set_folder`, `add_claude_account`, `add_antigravity_account`,
     `set_claude_account_default`, `set_antigravity_account_default`, `machine_connect`,

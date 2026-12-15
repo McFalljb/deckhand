@@ -457,7 +457,7 @@ atlas_problems{project_id=1}                 query         Y  Y   Y   Y   Y     
 atlas_problems{all_accounts=true}            query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
 atlas_problems{account=other}                query         Y  Y   Y   Y   Y      Y      Y   .    .     .      .      .       Y     .   .    .      Y    .
 atlas_problems{project_id=2}                 query         Y  Y   Y   Y   Y      Y      Y   .    .     Y      .      Y       Y     .   .    .      Y    .
-panel.action                                 user_here     Y  .   .   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
+panel.action                                 user_here     Y  .   Y   .   .      .      Y   .    .     .      .      .       .     .   .    .      .    .
 atlas_problem_occurrences{project_id=1}      query         Y  .   .   Y   .      Y      Y   .    Y     .      Y      .       Y     .   .    .      .    .
 atlas_problem_occurrences{all_accounts=true} query         Y  .   .   Y   .      .      Y   .    .     .      .      .       Y     .   .    .      .    .
 atlas_problem_occurrences{account=other}     query         Y  .   .   Y   .      Y      Y   .    .     .      .      .       Y     .   .    .      .    .

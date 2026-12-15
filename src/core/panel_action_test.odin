@@ -217,7 +217,7 @@ panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
 	testing.expect(t, r_set.ok, "panel.set")
 
 	ui := Caller{kind = .UI}
-	// only the user at this Mac may act on a pi tab's panel (who else may not: tests/authority/matrix.golden);
+	// Only the user here or in a paired browser may act (tests/authority/matrix.golden);
 	// any harness tab but pi is refused
 	for harness, hi in ([]Harness{.Claude, .Codex, .Copilot, .Agy}) {
 		s := Open_Session{id = u64(20 + hi), agent = .Claude, pi_session_id = strings.clone(fmt.tprintf("cl-%d", hi)), cwd = strings.clone("/tmp")}
@@ -251,6 +251,56 @@ panel_action_allowlist_and_confirm_gate :: proc(t: ^testing.T) {
 	r_dup := run_command(Panel_Action{tab_id = 101, panel = "subagents", row = "run-1", action = "interrupt", confirm = r_ask.confirm_token}, ui, request_id = 53)
 	testing.expect(t, !r_dup.ok, "reused confirm token refused")
 	testing.expect_value(t, pa_captured_req, u64(0))
+}
+
+// The paired user can send a prompt, but the bridge sees nothing for a confirmed
+// action until the bar is answered. A hub still cannot do either.
+@(test)
+panel_action_paired_browser :: proc(t: ^testing.T) {
+	pa_begin(t)
+	_, _ = pa_make_pi_tab(10, 101)
+	web := Caller{kind = .UI, web = true}
+	hub := Caller{kind = .UI, hub = true}
+	rows := []Panel_Row{{id = "worker", text = "Updating /Users/private/repo", actions = []Panel_Row_Action{
+		{id = "steer", label = "Steer", prompt = "Message"}, {id = "stop", label = "Stop", confirm = true},
+	}}}
+	testing.expect(t, run_command(Panel_Set{tab_id = 101, panel = "crew", rows = rows}, {kind = .Panel, tab_id = 101}).ok)
+	steer := Panel_Action{tab_id = 101, panel = "crew", row = "worker", action = "steer", text = "Check Safari"}
+	stop := Panel_Action{tab_id = 101, panel = "crew", row = "worker", action = "stop"}
+	for cmd in ([]Panel_Action{steer, stop}) do testing.expect_value(t, run_command(cmd, hub).error, "not allowed for this caller")
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	r := run_command(steer, web, request_id = 71)
+	testing.expectf(t, r.ok && r.pending, "prompt forwarded: %s", r.error)
+	testing.expect_value(t, pa_captured_body, `"panel.action","panel":"crew","row":"worker","action":"steer","text":"Check Safari"`)
+	@(static) finished: bool
+	finished = false
+	old := window.test_event
+	defer window.test_event = old
+	window.test_event = proc(ev: Event) {
+		if f, ok := ev.(Finished_Event); ok && f.request_id == 71 {
+			finished = !f.result.ok && f.result.error != "" && !strings.contains(f.result.error, "/Users/private")
+		}
+	}
+	_ = run_command(Bridge_Done{request_id = 71, error = "Cannot read /Users/private/work.md"}, {kind = .Internal})
+	testing.expect(t, finished, "a bridge failure names no host folder")
+	pa_captured_req = 0
+	ask := run_command(stop, web, request_id = 72)
+	testing.expect_value(t, ask.error, "needs_confirmation")
+	testing.expect_value(t, pa_captured_req, u64(0))
+	testing.expect(t, ask.confirm_token != "" && strings.contains(ask.confirm_summary, "Stop") && !strings.contains(ask.confirm_summary, "/Users/private"))
+	if !testing.expect_value(t, len(state.pending_confirmations), 1) do return
+	parked := state.pending_confirmations[0]
+	defer delete(parked.token)
+	defer delete(parked.summary)
+	defer command_free(parked.command, context.allocator)
+	testing.expect_value(t, parked.class, Command_Class.Panel_Action)
+	attention, _ := ui_view_json(&state, "attention", {web = true})
+	testing.expect(t, strings.contains(attention, "Stop"), "browser gets the protected bar")
+	stop.confirm = ask.confirm_token
+	testing.expect(t, run_command(stop, web, request_id = 73).pending)
+	testing.expect_value(t, pa_captured_req, u64(73))
+	testing.expect_value(t, len(state.pending_confirmations), 0)
+	_ = run_command(Bridge_Done{request_id = 73, ok = true}, {kind = .Internal})
 }
 
 @(test)
@@ -982,6 +1032,15 @@ panel_subagent_transcript_refuses_agy_and_redacts_secrets :: proc(t: ^testing.T)
 	testing.expect(t, !strings.contains(ex_text, secret_ant), "Anthropic key redacted in excerpt")
 	testing.expect(t, !strings.contains(ex_text, secret_gh), "GitHub token redacted in excerpt body and header")
 	testing.expect(t, strings.contains(ex_text, "Using keys"), "non-secret text preserved")
+
+	testing.expect(t, strings.contains(ex_text, fs_real(claude_jsonl)), "native header retains the transcript path")
+	web := Caller{kind = .UI, web = true}
+	for id, i in ([]string{"direct-1", "cl-1"}) {
+		r := run_command(Panel_Action{tab_id = 301, panel = "subagents", row = id, action = "open"}, web)
+		testing.expect(t, r.ok && r.created_id == (i == 0 ? r_dir.created_id : r_cl.created_id) && r.data == "", "web opens the same tab by id, without show_file's path")
+	}
+	web_bytes, web_err := os.read_entire_file(ex_path, context.temp_allocator)
+	testing.expect(t, web_err == nil && strings.contains(string(web_bytes), "sub-1.jsonl") && !strings.contains(string(web_bytes), fs_real(claude_proj)), "web header names only the transcript file")
 
 	// Stale excerpt (>24h) was swept on excerpt creation.
 	_, stale_err := os.stat(stale_ex, context.temp_allocator)

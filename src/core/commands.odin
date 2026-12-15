@@ -1345,7 +1345,7 @@ Caller :: struct {
 	tab_id:     u64,
 	claude:     bool, // kind panel: a Claude tab's plugin and CLI (claude.odin), not a pi tab's bridge
 	hub:        bool, // it came over a hub link (another machine's core, on_behalf): kept with a queued command, so a hub that is gone by the time it runs still counts (caller_from_hub)
-	web:        bool, // kind ui: a paired browser's (web access, web.odin): the user, with a hub's caps and no User_Here (web_may_run)
+	web:        bool, // kind ui: a paired browser's (web access, web.odin): the user, with a hub's caps and limited User_Here (web_may_run)
 	web_device: u64, // with web: which paired browser (web_device_key of its device id), kept with a queued command: its own viewport
 	mod_id:       string, // kind .Mod: validated mod id bound at token mint/lookup time (never supplied by caller JSON)
 	mod_caps:     Mod_Caps, // kind .Mod: capability bitset bound at token mint/lookup time (never supplied by caller JSON)
@@ -1361,9 +1361,9 @@ caller_from_hub :: proc(c: Caller) -> bool {return c.hub || window_link_hub()}
 // The command came from a paired browser: its link said so, or the user's link is a browser's now.
 caller_from_web :: proc(c: Caller) -> bool {return c.web || (c.kind == .UI && window_link_web())}
 
-// The User_Here commands a browser may still send: view state, not authority (the Deck, the
-// Sessions column's view, a machine's Take back).
-WEB_USER_HERE_OK := [?]string{"show_no_session", "set_sidebar_view", "machine_connect", "set_files_hide_ignored"}
+// The User_Here commands a paired browser may send: view state, a machine's Take back
+// and the Inspector's declared row actions (still subject to the confirmation bar).
+WEB_USER_HERE_OK := [?]string{"show_no_session", "set_sidebar_view", "machine_connect", "set_files_hide_ignored", "panel.action"}
 // The user's commands a browser may not send (they launch Finder or widen authority; copy_control_token
 // is User_Here, refused already).
 WEB_REFUSED := [?]string{
@@ -1561,7 +1561,7 @@ caller_may :: proc(caller: Caller, cmd: Command) -> bool {
 	}
 	if caller.job_run != 0 && job_command(cmd) do return false // a job run never creates, edits, deletes or runs jobs (jobs_control.odin)
 	if spec.who == .User_Here && caller_from_hub(caller) do return false // the one gate: this machine's own user only
-	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false // a browser: no User_Here but view state (web.odin)
+	if caller_from_web(caller) && !web_may_run(spec.type, spec.who) do return false
 	#partial switch _ in cmd {
 	case Search_Chats:
 		return caller.kind == .UI && !caller_from_hub(caller)
@@ -2944,8 +2944,9 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		reload_bridge_done(c) // a reload of the hot-reload bar finished (reload.odin)
 		sent := comments_bridge_done(c.request_id, c.ok) // Send now's pi.prompt (comments.odin)
 		renamed := pi_rename_bridge_done(c.request_id, c.ok) // pi_rename.odin: update title cache & lists now
-		panel_focused := panel_action_bridge_done(c) // panel_action.odin: focus show_file tab opened for this request
-		emit_event(Finished_Event{request_id = c.request_id, result = {ok = c.ok, error = c.error}})
+		result := Result{ok = c.ok, error = c.error}
+		panel_focused := panel_action_bridge_done(c, &result) // panel_action.odin: focus show_file tab opened for this request
+		emit_event(Finished_Event{request_id = c.request_id, result = result})
 		return {ok = true}, sent || renamed || panel_focused
 	case Open_File, Editor_State, Save_File, Goto_Line, Reload_File, Keep_Buffer, Diff_File, Set_Wrap, List_Dir, Create_File, Create_Dir, Rename_Path, Delete_Path, Reveal_In_Finder, Keep_Tab, Git_Head_Done, Git_Status_Done, File_List_Done, Fs_Copy, Fs_Copy_Done, Restore_Path, Find_Files:
 		return tab_host_apply(cmd, caller, request_id) // editor: the window hosts it (tabhost_route.odin)

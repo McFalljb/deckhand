@@ -188,8 +188,10 @@ am_invariants :: proc(t: ^testing.T, row: string, cmd: Command, who: Command_Who
 	refused(t, row, cells, "nobody's, an app's program", "none", "app")
 	if who == .User_Here {
 		refused(t, row, cells, "this Mac's user's", "hub", "ctlhub", "lhub")
-		// The browser's only exceptions are view state and Take back.
-		if row != "show_no_session" && row != "set_sidebar_view" && row != "set_files_hide_ignored" && row != "machine_connect" {
+		// The browser's only exceptions are view state, Take back and panel actions.
+		if row == "panel.action" {
+			testing.expect(t, cells["web"] == "Y", "the paired user may act on Inspector rows")
+		} else if row != "show_no_session" && row != "set_sidebar_view" && row != "set_files_hide_ignored" && row != "machine_connect" {
 			refused(t, row, cells, "not a browser view command", "web")
 		}
 	}

@@ -173,9 +173,9 @@ test("delayed link: a ui.patch ahead of view_rev is held, unacked and undrawn, u
   client.stop();
 });
 
-test("compact bundled Inspector: Questions raises the real rows in one tap; folding keeps only protected notices", async () => {
+test("compact bundled Inspector: show questions and dispatch panel actions; fold to protected notices", async () => {
   const b = await B();
-  const { link, sent } = fakeLink(41);
+  const { link, sent, runs } = fakeLink(41);
   const client = new b.UiTreeClient(link, { profile: () => "compact", viewport: () => ({ w: 390, h: 844, scale: 3 }) });
   client.start();
   const m = JSON.parse(lines("compact")[0]);
@@ -210,13 +210,19 @@ test("compact bundled Inspector: Questions raises the real rows in one tap; fold
     assert.equal(sheet().button("Expand"), null);
     bar.c = bar.c.filter((id: string) => id !== expand.id);
     m.nodes = m.nodes.filter((n: any) => n !== expand && n.key !== "peek");
-    sections.c = ["0x13", "0x15"];
+    const args = { tab_id: 7, panel: "subagents", row: "reviewer", action: "steer", text: "Check Safari" };
+    const press = m.actions.push({ id: "panel.action", args, kind: 0 });
+    sections.c = ["0x13", "0x15", "0x18"];
     m.nodes.push({ id: "0x15", p: sections.id, k: "column", key: "section:questions", c: ["0x16", "0x17"] },
       { id: "0x16", p: "0x15", k: "text", key: "q:7:1", t: "Which folder?" },
-      { id: "0x17", p: "0x15", k: "text", key: "q:7:2", t: "Which branch?" });
+      { id: "0x17", p: "0x15", k: "text", key: "q:7:2", t: "Which branch?" },
+      { id: "0x18", p: sections.id, k: "column", key: "section:crew", c: ["0x19"] },
+      { id: "0x19", p: "0x18", k: "button", key: "send", t: "Steer", e: { press } });
     link.emit({ ...m, gen: ++m.gen });
     await flush();
     assert.match(sheet().textContent, /Which folder\?.*Which branch\?/);
+    sheet().button("Steer")!.click();
+    assert.deepEqual(runs, [{ ...args, type: "panel.action", _ui_provenance: { provider: "deckhand", component: 0, node: "0x19" } }]);
     assert.equal(sheet().all("uit-native-approval").length, 1);
     sheet().one("uit-insp-title")!.click();
     await flush();

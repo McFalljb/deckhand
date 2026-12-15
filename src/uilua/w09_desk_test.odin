@@ -33,7 +33,7 @@ W9_VIEWS := [?][2]string {
 		`{"id":6,"project":2,"title":"Dock work","home":false,"machine":0,"waiting":true,"shown_at":150},` +
 		`{"id":8,"project":3,"title":"Remote","home":false,"machine":2,"error":true},` +
 		`{"id":9,"project":0,"title":"Atlas","home":true}]}`},
-	{"status", `{"current_session":5,"active_tab":11,"machine":0}`},
+	{"status", `{"current_session":5,"active_tab":11,"machine":0,"allowed":{"panel.action":true}}`},
 	{"tabs", `{"items":[` +
 		`{"id":10,"session":5,"kind":"pi","title":"pi","harness":"pi","agent":"working","pinned":true},` +
 		`{"id":11,"session":5,"kind":"shell","title":"zsh"},` +
@@ -902,20 +902,19 @@ w09_inspector_rows_and_answers :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.diags), 0)
 }
 
-// Requirement (W09 round 1): answering (action_item_answer) and a row's actions (panel.action)
-// are the local user's (who = .User_Here, not in WEB_USER_HERE_OK): in a browser the Inspector
-// shows them off, says "At your Mac" and carries neither action; the protected native approval
-// stays (confirm_answer is .User).
+// Panel controls follow the projected capability in either profile, independently
+// of the Mac-only action item answers and the protected approval bar.
 @(test)
-w09_inspector_web_at_your_mac :: proc(t: ^testing.T) {
+w09_inspector_panel_capability :: proc(t: ^testing.T) {
 	pkg := w9_pkg(t)
 	defer package_destroy(&pkg)
-	for web in ([]bool{false, true}) {
+	for web in ([]bool{false, true}) do for allowed in ([]bool{false, true}) {
 		h: Host
 		host_init(&h)
 		if web {delete(h.platform); h.platform = strings.clone("web")}
 		h.view_rev = 1
 		for v in W9_VIEWS do host_set_view(&h, v[0], v[1])
+		host_set_view(&h, "status", fmt.tprintf(`{{"current_session":5,"active_tab":11,"machine":0,"allowed":{{"panel.action":%v}}}}`, allowed))
 		ok := host_reload(&h, &pkg)
 		testing.expectf(t, ok, "loads: %v", h.diags[:])
 		host_activate(&h, PROFILE_COMPACT)
@@ -923,23 +922,30 @@ w09_inspector_web_at_your_mac :: proc(t: ^testing.T) {
 		w9_fire(t, &h, PROFILE_COMPACT, "press", "", "deckhand.inspector", "expand") // expanded
 		for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 			tree := &h.profiles[p].tree
-			what := fmt.tprintf("%s web=%v", uiir.PROFILE_NAMES[p], web)
+			what := fmt.tprintf("%s web=%v allowed=%v", uiir.PROFILE_NAMES[p], web, allowed)
 			testing.expect_value(t, uiir.uiir_check(tree), "")
 			ins := w9_path(tree, "deckhand.inspector")
 			if w9_path(tree, "section:questions", "opt:1") == 0 do w9_fire(t, &h, p, "press", "", "deckhand.inspector", "section:questions", "quick")
-			for k in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}, {"deckhand.inspector", "section:crew", "row:w1", "draft"}}) {
+			for k, j in ([][]string{{"deckhand.inspector", "section:questions", "opt:1"}, {"deckhand.inspector", "section:crew", "row:w1", "act:stop"}, {"deckhand.inspector", "section:crew", "row:w1", "draft"}}) {
 				i := w9_path(tree, ..k)
 				testing.expectf(t, i != 0, "%s: %v shown", what, k)
-				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == web, "%s: %v off only in a browser", what, k)
+				if i != 0 do testing.expectf(t, (.Disabled in tree.nodes[i].flags) == (j == 0 ? web : !allowed), "%s: %v respects its own permission", what, k)
 			}
-			testing.expectf(t, (w9_under(tree, ins, "at_mac") != 0) == web, "%s: At your Mac", what)
+			testing.expectf(t, w9_under(tree, ins, "at_mac") == 0, "%s: no Mac-only note on panel actions", what)
 			testing.expectf(t, w9_under(tree, ins, "confirm:7") != 0, "%s: the native approval stays", what)
-			answers := 0
+			answers, actions := 0, 0
 			for a in tree.actions[1:] {
 				id := uiir.str_get(tree, a.id)
-				if id == "action_item_answer" || id == "panel.action" do answers += 1
+				if id == "action_item_answer" do answers += 1
+				if id == "panel.action" do actions += 1
 			}
-			testing.expectf(t, (answers > 0) == !web, "%s: %d answer/row actions", what, answers)
+			testing.expectf(t, (answers > 0) == !web, "%s: %d answers", what, answers)
+			testing.expectf(t, (actions > 0) == allowed, "%s: %d panel actions", what, actions)
+			if web && allowed {
+				w9_fire(t, &h, p, "change", `{"value":"Check Safari"}`, "section:crew", "row:w1", "draft")
+				eff := w9_fire(t, &h, p, "press", "", "section:crew", "row:w1", "send")
+				testing.expectf(t, w9_effect(eff, `"action":"panel.action"`, `"action":"reply"`, `"text":"Check Safari"`), "%s: %v", what, eff)
+			}
 		}
 		if web {
 			dt := &h.profiles[PROFILE_DESKTOP].tree

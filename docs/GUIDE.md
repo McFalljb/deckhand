@@ -1075,7 +1075,10 @@ its own row, even two folders signed in to one account), once Claude Code is ins
 provider used in pi sessions over the last 30 days — **Antigravity** (per account) and every other
 pi provider (Anthropic, OpenAI, Google, OpenRouter, OpenCode, and custom providers), aggregated
 incrementally from `~/.pi/agent/sessions/` with zero network calls and zero credential reads.
-Other machines' accounts come later.
+Other machines' accounts come later. The Inspector shows the latest snapshot. Open **Details**
+for the Usage dashboard. **Parent vs Subagents** appears when the local scan has subagent
+activity. Choose **Today**, **7d** or **30d** to compare totals and runs by role. These tokens
+are already included in the account totals.
 
 - **A row**: the account's name and how old its numbers are (*4m ago*), then one bar per limit
   window: **5h** (the five-hour window) and **wk** (the weekly one), each with the percent used
@@ -2225,6 +2228,9 @@ of the session you looked at last, and works with no session open.
   Select a row and press **F2** for its actions. **Cut** then **Paste** moves it, **Copy** then
   **Paste** copies it, and **Duplicate** makes another copy in place. **Trash…** (⌘⌫) asks for
   confirmation; use **Undo Trash** to put the item back.
+- Drag a file onto the editor's drop area to open it. Drop a row on a folder to choose **Copy
+  here** or **Move here**. Drop one item from Finder on a folder to copy it. **Cancel** leaves
+  both folders unchanged. An unreadable folder shows **Retry**.
 - **A folder macOS protects** (Desktop, Documents, Downloads, iCloud Drive, removable and network
   volumes) lists nothing until you allow Deckhand in **System Settings › Privacy & Security ›
   Files and Folders** (or **Full Disk Access**). Releases keep what you allow across updates
@@ -5101,7 +5107,7 @@ actions on this Mac's files are off ("At your Mac"). The reference is
 
 Planned; this guide covers each once it ships:
 
-- Dragging Explorer rows to other apps and dropping files from Finder into the tree.
+- Dragging Explorer rows out to other apps.
 
 - **Jobs after Stop All Sessions and across a restart of the Mac** (Deckhand Core started at
   login), heartbeat jobs, and Atlas's shared memory (design:

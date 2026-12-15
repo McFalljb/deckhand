@@ -48,7 +48,7 @@ assert_state antigravity_accounts.4.label Team agy
 assert_state antigravity_accounts.4.source added
 assert_node account:agy:team-agy/head/title/name Team agy
 # Rename Work, remove Lab (confirmation required), and make Work the default.
-scrollnode settings/body/content -32
+scrollnode body/content -32
 wait 200
 clicknode input:account:agy:work
 key a cmd
@@ -89,14 +89,14 @@ wait 200
 clicknode rename:agy:work
 eventually
 assert_state antigravity_accounts.2.label Research
-scrollnode settings/body/content 32
+scrollnode body/content 32
 wait 200
 clicknode scan:agy
 wait 500
 assert_state antigravity_accounts.# 4
 assert_state antigravity_accounts.2.label Research
 assert_no_node account:agy:lab
-clicknode settings/footer/done
+clicknode footer/done
 eventually
 assert_state focus.kind terminal
 # Separate gap: Setup must let us stage account edits without writing them before

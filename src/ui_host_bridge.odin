@@ -943,6 +943,20 @@ ui_bridge_dispatch :: proc(b: ^UI_Host_Bridge, ev: UI_Bridge_Event) -> (ok: bool
 			sb := strings.builder_make(context.temp_allocator)
 			strings.write_string(&sb, `{"value":`)
 			uilua.json_str(&sb, ev.value)
+			// A split intent can persist a logical width without knowing the
+			// window's size or scale. Other changes still carry just their value.
+			if ev.event == .Change && b.has_shown {
+				s := &b.tree_state
+				if i := uit_index(s.tree, ev.node); i != 0 && s.tree.nodes[i].kind == .Split {
+					box := clay.GetElementData(ui_tree_elem(s, ev.node))
+					ratio, numeric := strconv.parse_f64(ev.value)
+					if box.found && numeric {
+						span := s.tree.nodes[i].layout.dir == .Row ? box.boundingBox.width : box.boundingBox.height
+						delta := (f32(ratio) - uit_grow_ratio(s.tree, i)) * span / px(1)
+						fmt.sbprintf(&sb, `,"delta":%.2f`, delta)
+					}
+				}
+			}
 			strings.write_byte(&sb, '}')
 			args = strings.to_string(sb)
 		}

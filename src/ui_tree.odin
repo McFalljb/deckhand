@@ -2324,8 +2324,9 @@ ui_tree_pointer :: proc(s: ^UI_Tree_State, kind: UI_Tree_Pointer, x, y: f32, but
 		}
 		if it.role == .Split_Handle {
 			uit_set_focus(s, n.id)
-			if app.clicks >= 2 { // a double-click evens it
+			if app.clicks >= 2 { // Lua can supply a reset; otherwise a double-click evens it
 				s.active = 0
+				if n.events[.Toggle] != 0 do return uit_dispatch(s, it.index, .Toggle, "true")
 				uit_split_set(s, it.index, 0.5)
 				uit_split_commit(s, it.index)
 				return true

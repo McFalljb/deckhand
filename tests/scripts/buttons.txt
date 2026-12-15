@@ -109,6 +109,7 @@ assert_state layout.left_open true
 clicknode address/inspector
 eventually
 assert_state layout.right_open false
+assert_no_node deckhand.inspector
 clicknode address/inspector
 eventually
 assert_state layout.right_open true

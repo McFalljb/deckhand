@@ -122,9 +122,13 @@ end
 local function rails(p)
 	-- The outer split always reserves the same share for the navigator. Only
 	-- the inner split divides the remaining space with the Inspector.
-	local rest = p.left and 1136 or 1396
+	-- Preserve Study 06's proportions at the default settings; apply the
+	-- user's adjustments on top, independently for each rail.
+	local left_weight = math.max(200, 260 + p.left_width - 300)
+	local right_weight = math.max(240, 281.5 + p.right_width - 320)
+	local rest = p.left and 1396 - left_weight or 1396
 	local right = p.right and not p.global
-	local body = ui.column{key = "work", grow = right and rest - 281.5 or rest, min_w = 320, bg = "bg",
+	local body = ui.column{key = "work", grow = right and rest - right_weight or rest, min_w = 320, bg = "bg",
 		ui.use("deckhand.update_bar", {key = "update_bar"}),
 		ui.use("deckhand.handoff", {key = "handoff"}),
 		not p.global and ui.slot("workspace.work", {key = "work.bar"}) or false,
@@ -139,11 +143,15 @@ local function rails(p)
 	}
 	if right then
 		body = ui.split{key = "rail:right", ratio_key = "rail:right", grow = rest, min_w = 560, body,
-			ui.slot("workspace.inspector", {key = "inspector", grow = 281.5, min_w = 240, bg = "rail"})}
+			on_change = p.mac and ui.intent("resize", {side = "right", width = p.right_width}) or nil,
+			on_toggle = p.mac and deck.act("set_layout", {right_width = 320}) or nil,
+			ui.slot("workspace.inspector", {key = "inspector", grow = right_weight, min_w = 240, bg = "rail"})}
 	end
 	if not p.left then return body end
 	return ui.split{key = "rail:left", ratio_key = "rail:left", grow = 1,
-		ui.slot("workspace.navigator", {key = "navigator", grow = 260, min_w = 248, bg = "rail",
+		on_change = p.mac and ui.intent("resize", {side = "left", width = p.left_width}) or nil,
+		on_toggle = p.mac and deck.act("set_layout", {left_width = 300}) or nil,
+		ui.slot("workspace.navigator", {key = "navigator", grow = left_weight, min_w = 200, bg = "rail",
 			fallback = ui.text{"No navigator", tone = "muted"}}), body}
 end
 
@@ -179,10 +187,18 @@ return ui.component{
 			settings = fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_mods" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
+			mac = (v.client or {}).platform == "macos", left_width = st.left_width or 300, right_width = st.right_width or 320,
 			overlay = OVERLAYS[fw] and fw or "", idle = target and target ~= fw and OVERLAYS[target].component
 				or library and fw ~= "picker" and "deckhand.projects",
 		}
 	end,
+	intents = {
+		resize = function(_, a)
+			if not a.delta then return end
+			local width = math.floor(a.width + (a.side == "left" and a.delta or -a.delta) + 0.5)
+			deck.actions.dispatch(deck.act("set_layout", {[a.side .. "_width"] = width}))
+		end,
+	},
 	render = function(p, st, ctx)
 		return N(ui.column, {key = "desk", w = "100%", h = "100%", bg = "bg"},
 			-- first in the desk: no node is before it to push, cover or hide it

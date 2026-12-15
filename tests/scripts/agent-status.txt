@@ -193,12 +193,14 @@ eventually
 assert_state sidebar.sort.projects name
 key k cmd
 eventually
+assert_focused deckhand.palette/query
 assert_palette 0 action:sort_projects
 key enter
 eventually
 assert_state sidebar.sort.projects created
 key k cmd
 eventually
+assert_focused deckhand.palette/query
 assert_palette 0 action:sort_projects
 key enter
 eventually

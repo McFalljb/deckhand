@@ -134,6 +134,8 @@ wait 500
 assert_files   notes.md\n
 assert_not_files half.md
 clicknode dir:src/path:src%2Fnotes.md
+eventually
+assert_node selected/name src/notes.md
 key f2
 clicknode file_form/file_name
 key a cmd
@@ -167,6 +169,8 @@ clicknode file_ops/undo
 eventually
 assert_files   todo.md\n
 clicknode dir:src/path:src%2Ftodo.md
+eventually
+assert_node selected/name src/todo.md
 key backspace cmd
 clicknode confirm/confirm_trash
 eventually

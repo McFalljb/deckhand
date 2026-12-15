@@ -148,7 +148,15 @@ Events: `press`, `change`, `submit`, `select`, `toggle`, `drop`, `context`, give
   identity).
 
 A `change` or `submit` event merges the client's `{value = ...}` into the action's args (never over
-them). An event on a node of an older tree is refused unless that node's action is unchanged.
+them). On macOS a split's `on_change` intent also receives `delta`, the change in the first
+pane's size in logical points. Its `value` is still the new ratio. A split's `on_toggle` can
+supply a custom double-click reset; otherwise the two sides are equalized.
+
+For local drag and drop, the Mac window supplies the source row's preset arguments as `row`
+only to a visible bundled drop intent in the same component. A bundled target with
+`accept_files = true` can also receive one Finder path as `file`. These values do not come
+from a web event. A drop is not a file operation: the normal command checks still apply.
+An event on a node of an older tree is refused unless that node's action is unchanged.
 
 ## `deck`
 

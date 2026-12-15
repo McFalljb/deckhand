@@ -586,7 +586,7 @@ editor_event :: proc(e: ^Editor, ev: ^sapp.Event, settings := false) -> bool {
 				lo, hi := ed_selection(e)
 				if off < lo || off > hi || lo == hi do ed_click(e, off, 1, false)
 			}
-			menu_open(Menu_Editor(e.tab_id), {ev.mouse_x, ev.mouse_y})
+			menu_open(Menu_Editor{tab_id = e.tab_id}, {ev.mouse_x, ev.mouse_y})
 			return true
 		}
 		if ev.mouse_button != .LEFT do return false
@@ -1204,7 +1204,10 @@ editor_takes_cmd_d :: proc() -> bool {
 // Every editor action has a button or a menu row as well as its shortcut;
 // the toolbar's tooltips name the shortcut.
 
-Menu_Editor :: distinct u64 // tab id: the right-click menu over its text
+Menu_Editor :: struct {
+	tab_id: u64,
+	overflow: int, // 0: right-click, otherwise the first hidden toolbar button plus one
+}
 
 @(private = "file")
 editor_for_menu :: proc(tab_id: u64) -> ^Editor {
@@ -1265,8 +1268,15 @@ editor_menu_items_for :: proc(e: ^Editor, items: ^[dynamic]core.Menu_Item) {
 }
 
 // The right-click menu's rows (ui_sidebar.odin's menu draws and runs them).
-editor_menu_items :: proc(tab_id: u64, items: ^[dynamic]core.Menu_Item) {
-	editor_menu_items_for(editor_for_menu(tab_id), items)
+editor_menu_items :: proc(tab_id: u64, items: ^[dynamic]core.Menu_Item, overflow := 0) {
+	e := editor_for_menu(tab_id)
+	if overflow == 0 {
+		editor_menu_items_for(e, items)
+	} else if e != nil {
+		for tool, i in editor_tools(e) do if i + 1 >= overflow {
+			append(items, core.Menu_Item{label = tool.label, action = tool.act, editor = tool.step, keys = tool.keys, check = tool.on, note = !tool.enabled})
+		}
+	}
 }
 
 @(private = "file")
@@ -1323,15 +1333,15 @@ editor_tools :: proc(e: ^Editor) -> []Tool {
 
 
 // Clay: the toolbar row (first of the editor's bars): button groups split by
-// a thin separator, then the file's path on the right. Groups that do not fit
-// the host's width are left out from the end (their actions stay in the
-// palette, the right-click menu and the shortcuts); the path is cut first.
+// a thin separator, then the file's path on the right. Cut the path first,
+// then move whole groups into More… so every action remains reachable.
 @(private = "file")
 toolbar_layout :: proc(e: ^Editor, host_w: f32) {
 	th := theme()
 	tools := editor_tools(e)
 	avail := host_w - px(2 * TERM_PAD)
 	shown := len(tools)
+	if toolbar_width(tools) > avail do avail -= text_w("More…") + px(2 * SP_3 + GAP_BUTTONS)
 	for shown > 0 && toolbar_width(tools[:shown]) > avail do shown -= 1
 	for shown > 0 && shown < len(tools) && !tools[shown].gap do shown -= 1 // whole groups
 	show_path := e.tab_id != 0 // Atlas file header already displays the file path
@@ -1361,6 +1371,10 @@ toolbar_layout :: proc(e: ^Editor, host_w: f32) {
 				clay.TextDynamic(t.label, txt_single(col))
 			}
 		}
+		if shown < len(tools) {
+			id := ed_cid(e, "ed_more", u32(shown))
+			ui_button(id, "More…", .Secondary, hovered = clay.PointerOver(id))
+		}
 		grow()
 		if show_path && path_room > px(SP_6) do clay.TextDynamic(clip(path, path_room), txt(th.text_muted))
 	}
@@ -1382,6 +1396,11 @@ toolbar_width :: proc(tools: []Tool) -> f32 {
 @(private = "file")
 toolbar_click :: proc(e: ^Editor) -> bool {
 	for t, i in editor_tools(e) {
+		if id := ed_cid(e, "ed_more", u32(i)); clay.PointerOver(id) {
+			b := clay.GetElementData(id).boundingBox
+			menu_open(Menu_Editor{tab_id = e.tab_id, overflow = i + 1}, {b.x, b.y + b.height})
+			return true
+		}
 		if !clay.PointerOver(ed_cid(e, "ed_tool", u32(i))) do continue
 		if !t.enabled do return true
 		if t.act != "" do action_run(t.act) // as from the palette (prepare included)

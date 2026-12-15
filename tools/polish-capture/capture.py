@@ -227,6 +227,9 @@ def native(dir, rows):
             v["window"]["request"]["serial"] = i + 1
         if name in ("tool-editor", "failed-edit"):
             v["window"]["last_result"]["seq"] = i + 20
+        if name in ("ide-markdown", "ide-split"):
+            # The live editor supplies the outline of the focused document.
+            del v["files"]
         fixture = dir / f"{i}.json"
         fixture.write_text(json.dumps(v, ensure_ascii=False))
         if size != row["size"]:
@@ -240,6 +243,15 @@ def native(dir, rows):
                 "command " + json.dumps({"type": "focus_tab", "tab_id": v["status"]["active_tab"]}),
                 "assert_result ok true",
             ]
+        if name == "ide-split":
+            # A Lua layout alone cannot create a second native pane. Move the
+            # real README tab right, keeping the keyboard in cart.ts.
+            lines += ['ui_command {"type":"split_pane","direction":"right","tab_id":11,"focus":false}',
+                      "assert_result ok true", "eventually", "assert_drawn Outline (1)", "assert_drawn Outline (2)"]
+        if name in ("ide-markdown", "ide-split"):
+            lines += ["eventually", "assert_in_window details/symbol:1"]
+        if name == "ide-markdown":
+            lines += ["assert_md Checkout redirects", "assert_in_window details/symbol:2"]
         if name == "ide-source":
             lines += ['command {"type":"markdown_view","tab_id":11,"source":true}', 'assert_result ok true']
         for event in events:
@@ -276,6 +288,8 @@ def native(dir, rows):
             # window's contents when it is fully occluded between shots.
             lines += ["toast_clear", "resize 1440 900", "wait 120", "resize " + size.replace("x", " ")]
         lines += ["toast_clear", "wait 90", f"shot {dir.name}/{i}", "wait 1"]
+        if name == "ide-split":
+            lines += ['ui_command {"type":"close_pane","pane":$last}', "assert_result ok true"]
         if name in ("ide", "changes", "loading", "inspector-shell", "desk-quiet") or name in IDE and v["docs"]["items"]:
             lines.append('command {"type":"focus_tab","tab_id":3}')
         if name == "ide-source":

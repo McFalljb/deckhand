@@ -351,7 +351,7 @@ menu_close :: proc() {
 menu_items :: proc() -> []core.Menu_Item {
 	items := make([dynamic]core.Menu_Item, context.temp_allocator)
 	switch t in menu.target {
-	case Menu_Editor:    editor_menu_items(u64(t), &items)
+	case Menu_Editor:    editor_menu_items(t.tab_id, &items, t.overflow)
 	case Menu_Browser:   browser_menu_items(t, &items)
 	case Menu_Term_Link: term_link_menu_items(t, &items)
 	}
@@ -370,7 +370,7 @@ menu_run :: proc(i: int) {
 		return
 	}
 	if it.editor != .None {
-		if t, ok := target.(Menu_Editor); ok do editor_run_action(u64(t), it.editor)
+		if t, ok := target.(Menu_Editor); ok do editor_run_action(t.tab_id, it.editor)
 	} else if it.copy != "" {
 		if win_os.set_clipboard != nil {
 			win_os.set_clipboard(it.copy)

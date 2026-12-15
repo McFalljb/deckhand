@@ -758,6 +758,7 @@ json_guard_every_parse_site_is_guarded :: proc(t: ^testing.T) {
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // a ui.event's args (in a headless line, UI_HOST_LINE_MAX)
 		{"src/uilua/host.odin", "merge_args", "jg.parse_string", "", ""}, // the action's preset args (one Str, MAX_TEXT)
 		{"src/ui_host_bridge.odin", "ui_bridge_command", "jg.parse_string", "", ""}, // a bundled action's preset args (one Str, MAX_TEXT)
+		{"src/ui_host_bridge.odin", "ui_bridge_drop_files", "jg.parse_string", "", ""}, // bundled drop target's preset args (one Str, MAX_TEXT), never a Finder payload
 		{"src/ui_host_bridge.odin", "ui_bridge_effects", "jg.parse_string", "", ""}, // a ui.event's effect args (the UI VM's own JSON)
 		{"src/uilua/headless.odin", "headless_handle", "jg.parse_string", "", ""}, // the core's view.* and relayed ui.* lines (UI_HOST_LINE_MAX)
 		{"tools/deckhand-ui-host/main.odin", "main", "jg.parse_string", "", ""}, // the config fd (CONFIG_MAX_BYTES)

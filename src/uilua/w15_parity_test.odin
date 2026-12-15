@@ -367,6 +367,7 @@ w15_tabs_restart_menu_handoff :: proc(t: ^testing.T) {
 		// The two entry points ask for this session's apps. Nothing runs on lookup;
 		// the selected name (not the displayed command or folder) goes back to core.
 		W :: "deckhand.work"
+		w15_set(&h, "window", `{}`) // the bundled Mac component has the private reply channel
 		seq := 3*int(p) + 1
 		reply := `{{"last_result":{{"seq":%d,"command":"app_declared","ok":true,"data":{{"session":%d,"apps":%s}}}}}}`
 		w15_fire(t, &h, p, "press", "", W, "new")

@@ -248,7 +248,7 @@ end
 local app_floor
 local function app_form(p, st, compact)
 	local seq = p.app_seq
-	if not (seq and seq > (st.app_closed or 0)) and not (p.web and st.app_session == p.session) then return false end
+	if not (seq and seq > (st.app_closed or 0)) and not (p.command_only and st.app_session == p.session) then return false end
 	local text = st.app_edit == seq and st.app_command or ""
 	local query = text:match("^%s*(.-)%s*$")
 	local close = ui.intent("app_close", {seq = seq})
@@ -273,11 +273,11 @@ local function app_form(p, st, compact)
 	return ui.dialog{key = "app_form", title = "New app tab", modal = true, w = compact and 338 or 530, on_toggle = close,
 		ui.focus_group{key = "body", nav = "vertical", gap = 10, pad = 12,
 			ui.field{key = "app_command", value = text, h = 38, bg = "bg_field", border = "hi", icon = "search",
-				placeholder = p.web and "Command to run" or "Filter project apps or type a command",
+				placeholder = p.command_only and "Command to run" or "Filter project apps or type a command",
 				-- Enter chooses the highlighted declaration. Running the filter as a shell command is explicit.
 				on_change = ui.intent("app_command", {seq = seq}), on_submit = first},
 			#rows > 0 and ui.scroll{key = "apps", role = "menu", max_h = compact and 240 or 340, gap = 1, table.unpack(rows)}
-				or not p.web and ui.text{key = "empty", #(p.apps or {}) == 0 and "No apps declared in .deckhand/apps.json" or "No matching project apps", tone = "muted", wrap = true} or false,
+				or not p.command_only and ui.text{key = "empty", #(p.apps or {}) == 0 and "No apps declared in .deckhand/apps.json" or "No matching project apps", tone = "muted", wrap = true} or false,
 			run and ui.button{key = "app_open", icon = "play", label = "Run command  ·  " .. query, h = 34,
 				w = "grow", clip = true, border = "line", on_press = run} or false,
 			ui.separator{key = "line"},
@@ -314,7 +314,7 @@ local function strip(p, st, compact)
 	end
 	if p.can_app then
 		new[#new + 1] = ui.menu_item{key = "new:app", label = "New app tab…", icon = "deck",
-			on_press = ui.intent("app_form", {session = p.session, web = p.web})}
+			on_press = ui.intent("app_form", {session = p.session, command_only = p.command_only})}
 	end
 	new[#new + 1] = ui.menu_item{key = "new:pi", label = "New pi session", icon = ICON.pi,
 		on_press = ui.intent("new_tab", {kind = "pi", project = p.project_id})}
@@ -489,6 +489,8 @@ return ui.component{
 			seq = result.seq or 0, cleanup_error = result.command == "worktree_cleanup" and not result.ok and result.error ~= "needs_confirmation" and result.error,
 			project = project, right = st.right_open ~= false,
 			can_app = cur ~= 0 and (st.machine or 0) == 0 and not tv.files_only,
+			-- Web and edited copies can't read private declaration replies. Offer the command form there.
+			command_only = v.window == nil or (v.client or {}).platform == "web",
 			app_seq = seq > app_floor and seq or nil, apps = seq > app_floor and apps.apps or nil,
 			title = (tv.session_title or "") ~= "" and tv.session_title or (cur == 0 and "" or "Untitled session"),
 			changes = changes, lost = lost, home = st.home_open or st.focus_widget == "atlas", dock = dock, web = (v.client or {}).platform == "web",
@@ -571,7 +573,7 @@ return ui.component{
 		end,
 		app_form = function(st, a)
 			st.new_open, st.app_command = false, ""
-			if a.web then st.app_session = a.session
+			if a.command_only then st.app_session = a.session
 			else deck.actions.dispatch(deck.act("app_declared", {session = a.session})) end
 		end,
 		app_command = function(st, a) st.app_edit, st.app_command = a.seq, a.value or "" end,

@@ -1341,6 +1341,11 @@ w14_r1_first_run_setup :: proc(t: ^testing.T) {
 	state.focus_widget = "setup"
 	testing.expect(t, !native_widget_focused() && lua_overlay_focused(), "setup is a Lua dialog's focus, never a native one")
 	tree := proof_focus(t, &b, &s, "setup")
+	// The protected confirmation must take input before the Setup form beneath it.
+	approval := uit_index(tree, b.tree_state.top_modal)
+	testing.expect(t, approval != 0 && proof_find(tree, "approve:3", approval) != 0, "Setup keeps the pending confirmation in front")
+	clear(&s.pending_confirmations)
+	tree = proof_focus(t, &b, &s, "setup")
 	field := proof_id(tree, "folder", proof_find(tree, "deckhand.setup"))
 	if !testing.expect(t, field != 0 && proof_find(tree, "overlay:setup") != 0, "Set up Deckhand's dialog and its folder field") do return
 	testing.expect(t, proof_find(tree, "harness:pi") != 0 && proof_find(tree, "harness:claude") != 0, "the agents found are listed")

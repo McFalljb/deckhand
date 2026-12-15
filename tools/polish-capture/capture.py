@@ -1,0 +1,325 @@
+"""Run from the repository root. No running core, browser profile or agent is used."""
+
+import argparse
+import json
+import shutil
+import struct
+import subprocess
+import tempfile
+from pathlib import Path
+
+from fixtures import CODE, DESKTOP, KEY, PHONE, THEMES, TRANSCRIPT, scenario
+
+HERE = Path(__file__).resolve().parent
+REPORT = Path.home() / "Documents/Deckhand-UX-Review/polish-report"
+BASE = "22b8e9a7"
+
+
+def matrix(platform):
+    for theme in THEMES:
+        for mode in ("dark", "light"):
+            names = PHONE if platform == "phone" else DESKTOP
+            if platform == "web":
+                names = [n for n in names if n not in ("edit-ui", "tool-editor", "setup", "first-run")]
+                names += ["disconnected"]
+            for name in names:
+                if theme != THEMES[0] and name not in KEY:
+                    continue
+                sizes = {"native": ["1440x900"], "web": ["1440x900", "1024x700"], "phone": ["390x844", "844x390"]}[
+                    platform
+                ]
+                if name == "desk-busy" and theme == "study06":
+                    sizes.append("900x600")
+                for size in sizes:
+                    yield {
+                        "screen": name,
+                        "platform": platform,
+                        "theme": theme,
+                        "mode": mode,
+                        "size": size,
+                        "description": description(name),
+                        "file": f"{platform}/{name}__{theme}-{mode}__{size}.png",
+                    }
+
+
+def description(name):
+    return {
+        "desk-busy": "Pinned checkout work, 37 sessions, two remote machines and a Crew question",
+        "desk-quiet": "Single session with no attention items",
+        "welcome": "Returning user with projects, no sessions",
+        "empty": "No projects or sessions",
+        "first-run": "Setup over an empty desk",
+        "settings": "Settings deep link to eight Claude accounts; Studio is the default",
+        "picker": "New session from the project library",
+        "inspector-agent": "Widen the active pi Inspector to 480 px",
+        "inspector-shell": "Shell tab selected with session context",
+        "inspector-job": "Running checkout job and schedule controls",
+        "offline": "Field laptop offline with a saved session",
+        "bridge-search": "Search for checkout",
+        "bridge-filter": "Show only working sessions",
+        "bridge-empty": "No results for unmatched",
+        "answer": "Authorized example: choose the default checkout path without submitting",
+        "large-text": "Large chrome on Mac; 19px terminal text in this browser",
+        "keyboard": "Composer draft with a reduced visual viewport",
+        "failed-edit": "Editor refuses a stale revision",
+        "handoff": "Another device holds the view",
+        "loading": "Pending checkout diff",
+        "disconnected": "Reconnecting with the last good tree",
+    }.get(name, name.replace("-", " ").capitalize())
+
+
+def wire(dir, row):
+    name, phone = row["screen"], row["platform"] == "phone"
+    v, events = scenario(name, row["theme"], row["mode"], row["platform"])
+    config = dir / "config.json"
+    sub = {
+        "type": "ui.subscribe",
+        "root": "deckhand.root",
+        "client": "c",
+        "profile": "compact" if phone else "desktop",
+        "have": 0,
+        "api": 1,
+    }
+    lines = [{"type": "view.full", "rev": 1, "views": v}, sub]
+    # Replay local intents and resubscribe for a full frame, not a patch.
+    tree = None
+    for event in [None, *events]:
+        if event:
+            assert tree is not None
+            found = [n for n in tree["nodes"] if n.get("key") == event]
+            if not found:
+                raise ValueError((name, event, "missing node"))
+            node = found[0]
+            lines.extend(
+                [
+                    {
+                        "type": "ui.event",
+                        "client": "c",
+                        "gen": tree["gen"],
+                        "node": node["id"],
+                        "event": "context" if event.startswith("tab:") else "change" if event == "query" else "press",
+                        "args": {"value": "resumeCart"} if event == "query" else {},
+                    },
+                    sub,
+                ]
+            )
+        with config.open() as f:
+            proc = subprocess.run(
+                ["build/deckhand-ui-host", "--config-fd", str(f.fileno()), "--auto-ack"],
+                input="".join(json.dumps(line) + "\n" for line in lines),
+                text=True,
+                stdout=subprocess.PIPE,
+                pass_fds=(f.fileno(),),
+                env={"HOME": str(dir)},
+                check=True,
+            )
+        raw = next(line[2:] for line in reversed(proc.stdout.splitlines()) if line.startswith("c\t"))
+        tree = json.loads(raw)
+        if tree.get("diags") or tree["type"] != "ui.full":
+            raise ValueError((name, tree.get("diags")))
+    return raw
+
+
+def browser(dir, rows):
+    package = {
+        "files": [
+            {"path": str(p.relative_to("ui")), "provider": "deckhand", "trust": "bundled", "source": p.read_text()}
+            for p in sorted(Path("ui").rglob("*.lua"))
+        ]
+    }
+    last = None
+    for row in rows:
+        key = row["screen"], row["theme"], row["mode"], row["platform"]
+        if key != last:
+            (dir / "config.json").write_text(
+                json.dumps(
+                    {"package": package, "look": "deckhand." + key[1], "light": key[2] == "light", "platform": "web"}
+                )
+            )
+            (dir / (Path(row["file"]).stem.rsplit("__", 1)[0] + ".json")).write_text(wire(dir, row))
+            last = key
+    (dir / "rows.json").write_text(json.dumps(rows))
+    (dir / "example.json").write_text(json.dumps({"code": CODE, "transcript": TRANSCRIPT}))
+    subprocess.run(["node", HERE / "chrome.mjs", dir], check=True, cwd="web")
+    rows[:] = json.loads((dir / "rows.json").read_text())
+
+
+def native(dir, rows):
+    # A release app ignores the isolated HOME and scripted command. Never launch one.
+    if b"scene_views: invalid fixture" not in Path("build/deckhand").read_bytes():
+        raise RuntimeError("Build the test-enabled bare binary: DECKHAND_NO_CEF=1 ./build.sh")
+    home = dir / "home"
+    project = home / "Harbor"
+    store = home / ".pi/agent/sessions/--Harbor--"
+    for path in (store, project, dir / "data", dir / "runtime"):
+        path.mkdir(parents=True)
+    (store / "2026-10-30T10-00-00-000Z_aa1.jsonl").write_text(
+        json.dumps({"type": "session", "version": 3, "id": "aa1", "cwd": str(project)}) + "\n"
+    )
+    (home / ".profile").write_text("PS1='Harbor $ '\n")
+    (home / "transcript").write_text(TRANSCRIPT + "\n")
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/sbin",
+        "HOME": str(home),
+        "SHELL": "/bin/sh",
+        "DECKHAND_DATA_DIR": str(dir / "data"),
+        "DECKHAND_RUNTIME_DIR": str(dir / "runtime"),
+        "DECKHAND_SEPARATE_CORE": "0",
+        "DECKHAND_SCRIPT_FAIL_FAST": "1",
+        "DECKHAND_SCRIPT": str(dir / "scene.txt"),
+        "DECKHAND_CMD": 'cat "$HOME/transcript"; exec cat',
+    }
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=project, env=env, check=True)
+
+    git("init", "-q", "-b", "main")
+    (project / "cart.ts").write_text(CODE.replace("return guest;", "return saved;"))
+    git("add", "cart.ts")
+    git("-c", "user.name=Harbor", "-c", "user.email=harbor@example.invalid", "commit", "-qm", "Cart")
+    (project / "cart.ts").write_text(CODE)
+    lines = Path("tests/scripts/polish-capture.txt").read_text().splitlines()
+    last = size = None
+    for i, row in enumerate(rows):
+        name, theme, mode = row["screen"], row["theme"], row["mode"]
+        if last != (theme, mode):
+            lines += [
+                f'ui_command {{"type":"set_theme","name":"{theme}"}}',
+                "assert_result ok true",
+                f'ui_command {{"type":"set_appearance","mode":"{mode}"}}',
+                "assert_result ok true",
+            ]
+            last = theme, mode
+        v, events = scenario(name, theme, mode, "native")
+        if name == "answer":
+            v["window"]["request"]["serial"] = i + 1
+        if name in ("tool-editor", "failed-edit"):
+            v["window"]["last_result"]["seq"] = i + 20
+        fixture = dir / f"{i}.json"
+        fixture.write_text(json.dumps(v, ensure_ascii=False))
+        if size != row["size"]:
+            size = row["size"]
+            lines.append("resize " + size.replace("x", " "))
+        if name == "large-text":
+            lines.append('ui_command {"type":"set_text_size","size":"large"}')
+        lines.append(f"scene_views {fixture}")
+        if name in ("ide", "changes", "loading", "inspector-shell", "desk-quiet"):
+            lines += [
+                "command " + json.dumps({"type": "focus_tab", "tab_id": v["status"]["active_tab"]}),
+                "assert_result ok true",
+            ]
+        for event in events:
+            if event.startswith("sub:"):
+                page = event[4:]
+                lines += ["clicknode nav/header/search", "type " + page, "clicknode goto:" + page]
+                continue
+            lines.append(
+                {"more": "rclicknode row:5/session:5", "tab:6": "rclicknode tabs/tab:6"}.get(
+                    event, "clicknode " + event
+                )
+            )
+        if name == "project-search":
+            lines += ["clicknode body/query", "type resumeCart"]
+        if name == "inspect-ui":
+            lines.append("key u alt cmd")
+        if name == "answer":
+            lines += ["eventually", "assert_drawn Guest checkout"]
+        lines += ["toast_clear", "wait 90", f"shot {dir.name}/{i}", "wait 1"]
+        if name in ("ide", "changes", "loading", "inspector-shell", "desk-quiet"):
+            lines.append('command {"type":"focus_tab","tab_id":3}')
+        if name == "inspector-crew":
+            lines.append("clicknode drill/back")
+        if name == "job-sheet":
+            lines += ["clicknode form/*/cancel", "toast_clear"]
+        if name in ("context-menu", "tab-menu", "inspect-ui", "answer"):
+            lines.append("key escape")
+        if name in ("tool-editor", "failed-edit"):
+            lines += ["clicknode tool-cancel", "scene_views clear"]
+        if name == "large-text":
+            lines.append('ui_command {"type":"set_text_size","size":"default"}')
+    lines += ["scene_views clear", "waitfor guest 5000", "quit"]
+    (dir / "scene.txt").write_text("\n".join(lines) + "\n")
+    shots = Path("build/shots") / dir.name
+    shots.mkdir(parents=True)
+    log = dir / "native.log"
+    with log.open("w") as f:
+        result = subprocess.run(
+            ["build/deckhand"], env=env, stdout=f, stderr=subprocess.STDOUT, timeout=360, check=False
+        )
+    text = log.read_text()
+    if result.returncode or "done:" not in text or "ASSERT FAILED" in text or "unknown command" in text:
+        raise RuntimeError(text[-1400:])
+    for i, row in enumerate(rows):
+        (shots / f"{i}.png").rename(dir / row["file"])
+    shots.rmdir()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("phase", choices=["before", "after"])
+    parser.add_argument("--preview", action="store_true", help="write to build/polish-preview only")
+    parser.add_argument("--platform", choices=["native", "web", "phone"])
+    parser.add_argument("--screen", nargs="+")
+    args = parser.parse_args()
+    if not args.preview and (args.platform or args.screen):
+        parser.error("filters require --preview")
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if args.phase == "before":
+        subprocess.run(
+            [
+                "git",
+                "diff",
+                "--exit-code",
+                BASE,
+                "--",
+                "ui",
+                "web",
+                "src",
+                ":!src/autotest.odin",
+                ":!src/ui_host_bridge.odin",
+            ],
+            check=True,
+        )
+        sha = BASE
+    dest = Path("build/polish-preview") if args.preview else REPORT / args.phase
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="matrix-", dir=Path("build").resolve()) as tmp:
+        dir = Path(tmp)
+        rows = []
+        for platform in ("native", "web", "phone"):
+            if args.platform and platform != args.platform:
+                continue
+            (dir / platform).mkdir()
+            batch = [dict(r, sha=sha) for r in matrix(platform) if not args.screen or r["screen"] in args.screen]
+            if not batch:
+                continue
+            print(platform, len(batch), flush=True)
+            if platform == "native":
+                native(dir, batch)
+            else:
+                browser(dir, batch)
+            for row in batch:
+                with (dir / row["file"]).open("rb") as f:
+                    hdr = f.read(24)
+                w, h = struct.unpack(">II", hdr[16:24])
+                x, y = map(int, row["size"].split("x"))
+                if row["screen"] == "keyboard":
+                    y = 230 if x > y else 535
+                if hdr[:8] != b"\x89PNG\r\n\x1a\n" or (w, h) not in [
+                    (x * d, y * d) for d in ([3] if platform == "phone" else [1, 2])
+                ]:
+                    raise ValueError((row["file"], w, h))
+                row.update(width=w, height=h)
+            rows.extend(batch)
+        if not rows:
+            parser.error("no scenarios selected")
+        for row in rows:
+            path = dest / row["file"]
+            path.parent.mkdir(exist_ok=True)
+            shutil.move(dir / row["file"], path)
+        (dest / "manifest.json").write_text(json.dumps(rows, indent=2) + "\n")
+    print(dest)
+
+
+if __name__ == "__main__":
+    main()

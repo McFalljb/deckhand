@@ -118,6 +118,7 @@ package main
 //                              mode only logs it; Markdown and terminal links)
 //   state                      log modes the app enabled (mouse, paste, kitty keys)
 //   resize W H                 window content size (logical px)
+//   scene_views FILE|clear     substitute a JSON object of window view selectors (test builds only)
 //   shot NAME                  screenshot of this window to build/shots/NAME.png (raised without focus;
 //                              taken once 3 frames are drawn after the raise, at least 150 ms)
 //   dump NAME                  visible terminal text to build/NAME.txt
@@ -274,6 +275,39 @@ Autotest :: struct {
 autotest_allows_input :: proc() -> bool {return !core.autotest_active || autotest.injecting}
 
 autotest: Autotest
+
+when core.TEST_HOOKS {
+	// Window only: the core and the terminal behind a fixture remain live.
+	scene_views: map[string]string
+
+	script_views :: proc(path: string) {
+		for k, raw in scene_views {
+			delete(k)
+			delete(raw)
+		}
+		delete(scene_views)
+		scene_views = nil
+		ui_bridge_window_gen += 1
+		app.redraw = true
+		if path == "clear" do return
+		data, err := os.read_entire_file(path, context.temp_allocator)
+		members, ok := core.json_members_raw(string(data))
+		if err != nil || !ok {
+			script_fail("scene_views: invalid fixture", path)
+			return
+		}
+		scene_views = make(map[string]string)
+		for m in members {
+			known := m.key == "window"
+			for sel in core.UI_VIEW_SELECTORS do if sel == m.key && sel != "client" do known = true
+			if !known || m.key in scene_views {
+				script_fail("scene_views: unknown or duplicate selector", m.key)
+				return
+			}
+			scene_views[strings.clone(m.key)] = strings.clone(m.raw)
+		}
+	}
+}
 
 autotest_init :: proc() {
 	path := core.hook_env(.Script)
@@ -647,6 +681,12 @@ autotest_step :: proc() {
 			at.input_drawn = app.frames_drawn
 			delete(at.input_line)
 			at.input_line = strings.clone(line)
+		}
+		when core.TEST_HOOKS {
+			if cmd == "scene_views" {
+				script_views(rest)
+				return // draw the fixture before the next input
+			}
 		}
 		switch cmd {
 		case "waitresult": // waitresult MS PATH VALUE: the `command` line just before, run again until its result has VALUE at PATH

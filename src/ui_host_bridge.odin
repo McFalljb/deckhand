@@ -412,7 +412,13 @@ ui_bridge_sync_views :: proc(b: ^UI_Host_Bridge, s: ^core.State, cp: ^core.Ui_Co
 		quick_changed = core.quick_open_step(&b.quick, root, b.quick_query)
 		if b.quick.query != "" && !b.quick.done && !core.fs_list_loading(root) do app.redraw = true
 	}
-	push :: proc(b: ^UI_Host_Bridge, sel, text: string, hash: u64) {
+	push :: proc(b: ^UI_Host_Bridge, sel, source: string, source_hash: u64) {
+		text, hash := source, source_hash
+		when core.TEST_HOOKS {
+			if fixture, ok := scene_views[sel]; ok && b == ui_bridge_live {
+				text, hash = fixture, core.ui_view_hash(fixture)
+			}
+		}
 		if old, has := b.view_hashes[sel]; has && old == hash do return
 		if !uilua.host_set_view(&b.host, sel, text) do return
 		if sel in b.view_hashes do b.view_hashes[sel] = hash

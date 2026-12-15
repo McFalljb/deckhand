@@ -1,0 +1,536 @@
+"""Fictional selector snapshots; start with the same examples as the Lua contract tests."""
+
+import json
+import re
+from pathlib import Path
+
+THEMES = ("study06", "ghostty", "graphite", "warm")
+PAGES = {
+    "appearance": "keyboard updates edit_ui",
+    "inspector": "",
+    "notifications": "",
+    "browser": "",
+    "harnesses": "templates crew skills overlays",
+    "instructions": "",
+    "tools": "",
+    "atlas": "learning",
+    "jobs": "",
+    "machines": "web",
+    "safety": "confirmations agent_access mods",
+}
+TABS = {
+    "dry-docks": "docks",
+    "tools": "inventory",
+    "jobs": "all_jobs",
+    "job-sheet": "jobs",
+    "inspector-job": "jobs",
+    "project-jobs": "jobs",
+    "project-settings": "project_settings",
+    "project-tools": "tools",
+    "ide": "files",
+    "changes": "files",
+    "loading": "files",
+}
+FOCUS = {
+    "new": "picker:new",
+    "launch-flags": "picker:new_session_flags",
+    "picker": "picker:new_session",
+    "projects": "picker:projects",
+    "chats": "picker:chats",
+    "palette": "palette",
+    "project-search": "project_search",
+    "dry-dock-create": "dry_dock",
+    "atlas": "atlas:chat",
+    "atlas-inbox": "atlas:inbox",
+    "atlas-memory": "atlas:memory",
+    "ships-log": "atlas:log",
+    "job-sheet": "jobs:new",
+    "usage": "usage",
+    "fleet": "fleet",
+    "settings": "settings:claude_accounts",
+    "notifications": "notifications",
+    "setup": "setup",
+    "edit-ui": "edit_ui",
+    "tool-editor": "settings",
+    "failed-edit": "settings",
+}
+DESKTOP = [
+    "desk-busy",
+    "desk-quiet",
+    "welcome",
+    "first-run",
+    "empty",
+    "bridge-search",
+    "bridge-filter",
+    "bridge-empty",
+    "offline",
+    "handoff",
+    "inspector-agent",
+    "inspector-shell",
+    "inspector-crew",
+    "answer",
+    "inspect-ui",
+    "context-menu",
+    "tab-menu",
+    "update-bar",
+    "large-text",
+    *dict.fromkeys([*TABS, *FOCUS]),
+]
+for parent, children in PAGES.items():
+    DESKTOP += ["settings-" + page for page in [parent, *children.split()]]
+PHONE = [
+    "session",
+    "peek",
+    "expanded",
+    "crew",
+    "worker",
+    "questions",
+    "navigator",
+    "session-tools",
+    "handoff",
+    "disconnected",
+    "shell-detail",
+    "keyboard",
+]
+KEY = {"desk-busy", "settings", "picker", "inspector-agent", "session"}
+TITLE = "Keep guest carts across checkout redirects"
+CODE = """import type { Cart, Session } from './types';
+
+// Preserve an existing cart when checkout redirects.
+export function resumeCart(session: Session, guest: Cart) {
+  const saved = session.cart;
+  if (!saved || saved.items.length === 0) {
+    return guest;
+  }
+  return saved;
+}
+"""
+TRANSCRIPT = """pi · Harbor / checkout                        Working
+
+› Keep guest carts across checkout redirects
+
+  I found a reset when the customer returns to the cart.
+  Signed-in orders already restore the saved session.
+
+  Updated cart.ts · 4 additions, 1 deletion
+
+  $ npm test -- checkout
+  ✓ guest cart survives a redirect
+  ✓ signed-in customer keeps the saved cart
+
+  2 tests passed in 93 ms
+
+  Checking the mobile flow next…"""
+
+
+def views(prefix):
+    text = next(Path("src/uilua").glob(prefix + "*test.odin")).read_text()
+    block = text.split("[?][2]string {", 1)[1].split("\n}", 1)[0]
+    return {
+        key: json.loads("".join(re.findall("`([^`]+)`", value)))
+        for key, value in re.findall(r'\{"(\w+)", (`[^`]+`(?:\s*\+\s*`[^`]+`)*)\}', block)
+    }
+
+
+def constant(name):
+    src = next(Path("src/uilua").glob(name[:3].lower() + "*test.odin")).read_text()
+    return json.loads(src.split(name + " :: `")[1].split("`")[0])
+
+
+def registry():
+    source = Path("src/core/settings_registry.odin").read_text().split("SETTINGS := [?]Setting {")[1].split("\n}")[0]
+    rows = []
+    for line in source.splitlines():
+        if not line.strip().startswith("{id = "):
+            continue
+        row = {k: string or enum.lower() for k, string, enum in re.findall(r'(\w+) = (?:"([^"]*)"|\.(\w+))', line)}
+        row["choices"] = [{"action": a, "name": n} for a, n in re.findall(r'\{"([^"]+)", "([^"]+)"\}', line)]
+        row.update(value={"switch": True, "stepper": 14}.get(row["kind"], ""), badge="")
+        rows.append(row)
+    return rows
+
+
+def base():
+    v, parity = views("w09"), views("w15_parity")
+    del v["client"]  # each host supplies its own profile
+    v.update(
+        atlas=constant("W11_ATLAS"),
+        jobs=constant("W11_JOBS"),
+        tools=constant("W10_TOOLS"),
+        window={"boot": "harbor"},
+        files=parity["files"],
+        settings=parity["settings"],
+    )
+    v["atlas"]["tab"] = 3  # reuse the live fixture terminal
+    v["agents"]["access"] = constant("W10_AGENTS")["access"]
+    v["tools"]["project"]["label"] = "Harbor"
+    v["jobs"]["workspaces"][0]["label"] = "Harbor"
+    v["jobs"]["items"][0]["folder"] = "/Workspace/Harbor"
+    for card, title in zip(
+        v["atlas"]["inbox"]["items"],
+        ("Use the Warm look", "Show the Inspector by default", "Reduce motion while reviewing"),
+    ):
+        card["summary"] = title
+    ws = v["workspaces"]
+    ws.update(host="Studio", machines_enabled=True, machines=parity["settings"]["machines"]["items"])
+    ws["machines"][0].update(name="Workshop", os="linux")
+    ws["machines"][1].update(name="Field laptop", os="macos")
+    ws["items"] = [
+        {
+            "id": i,
+            "name": name,
+            "label": name,
+            "machine": no,
+            "group": "chats" if i == 8 else "projects",
+            "cwd": "/Workspace/" + name,
+        }
+        for i, name, no in [
+            (1, "Harbor", 0),
+            (2, "Coastal forecast and tide station archive", 0),
+            (3, "Lantern", 0),
+            (4, "Harbor", 2),
+            (5, "Lantern", 3),
+            (8, "Chats", 0),
+        ]
+    ]
+    ws["docks"][0].update(name="Mobile checkout review", project=0)
+    ws["docks"].append(dict(ws["docks"][0], id="dock2", name="Spring release validation"))
+    topics = [
+        "Repair checkout form validation",
+        "Review keyboard navigation",
+        "Compare export formats",
+        "Restore customer preferences",
+        "Resolve an intermittent snapshot failure on small screens",
+        "Verify the nightly report",
+        "Refresh migration guide",
+    ]
+    sessions = [
+        {
+            "id": 5,
+            "title": TITLE,
+            "machine": 0,
+            "project": 1,
+            "working": True,
+            "active_tab": 3,
+            "pinned": True,
+            "shown_at": 900,
+        }
+    ]
+    for i in range(35):
+        pr = ws["items"][i % 5]
+        sessions.append(
+            {
+                "id": 20 + i,
+                "title": topics[i // 5],
+                "project": pr["id"],
+                "machine": pr["machine"],
+                "shown_at": 800 - i,
+                "waiting": i in (0, 12),
+                "error": i == 2,
+                "working": i in (3, 6, 11),
+                "question": i == 6,
+                "unseen": i == 1,
+                "pinned": i == 1,
+            }
+        )
+    sessions.append({"id": 60, "title": "Plan an offsite", "project": 8, "machine": 0, "shown_at": 50})
+    v["sessions"].update(open=sessions, history=sessions[1:4], chat_history=[sessions[-1]])
+    v["status"].update(active_tab=3, host_name="Studio", session_project=1, right_open=True, right_width=320)
+    v["attention"].update(confirmations=[], session_keys=[5, 20, 21], unseen=1)
+    v["notifications"]["web"]["viewer"] = ""
+    v["notifications"]["items"][0].update(place="Harbor", title="Mobile checkout tests passed", session=5)
+    tabs = v["tabs"]["items"]
+    tabs[0].update(id=3, status="running")
+    tabs[1].update(id=6, title="npm test", status="running")
+    tabs[2].update(title="Reviewer", status="running")
+    tabs[3].update(title="Researcher", status="running")
+    tabs[10].update(id=10)
+    tabs[6].update(id=7, title="cart.ts")
+    v["tabs"].update(
+        items=[tabs[i] for i in (0, 1, 2, 3, 6, 10)],
+        main_tab=3,
+        job_count=3,
+        session_title=TITLE,
+        branch="fix/checkout-redirect-restore-guest-session-on-return",
+    )
+    v["docs"]["items"] = [dict(v["docs"]["items"][0], tab=7, title="cart.ts", name="cart.ts")]
+    a, reviewer, researcher = v["agents"]["items"]
+    a.update(tab=3, model="Sonnet")
+    reviewer.update(model="Opus")
+    researcher.update(session=5, tab=13, kind="claude", harness="codex", model="GPT", waiting=False, state="working")
+    a["action_items"][0].update(
+        title="Which checkout path should ship?",
+        context="Both paths pass. Choose a default.",
+        fallback="Keep both paths available.",
+        options=[{"label": name} for name in ["Guest checkout", "Sign in first"]],
+    )
+    crew = a["panels"][0]
+    crew["rows"] = [
+        dict(crew["rows"][0], id=f"w{i}", text=name, subtitle=task, badge=state, tone=tone)
+        for i, (name, task, state, tone) in enumerate(
+            [
+                ("Reviewer", "Verify mobile coverage", "waiting", "waiting"),
+                ("Researcher", "Trace the redirect", "running", "accent"),
+                ("Designer", "Compare cart layouts", "question", "waiting"),
+                ("Builder", "Missing checkout fixture", "error", "error"),
+                ("Writer", "Waiting on screenshots", "blocked", "waiting"),
+            ]
+        )
+    ]
+    v["jobs"]["items"][0].update(
+        name="Nightly checkout verification", owner="Harbor", model="Sonnet", last_headline="All tests passed"
+    )
+    v["jobs"]["items"][1].update(name="Weekly accessibility review", paused=True, owner_project=1, owner="Harbor")
+    v["jobs"]["items"][2].update(name="Morning triage", schedule="daily 08:30")
+    s = v["settings"]
+    accounts = [
+        "Default",
+        "Studio",
+        "Client previews",
+        "Mobile review",
+        "Internal tooling",
+        "Support",
+        "Research",
+        "Documentation",
+    ]
+    s.update(
+        items=registry(),
+        subagent_profiles=[
+            {
+                "id": n.lower(),
+                "name": n,
+                "scope": "global",
+                "model": model,
+                "description": task,
+                "path": f"/Workspace/crew/{n.lower()}.md",
+            }
+            for n, model, task in [
+                ("Reviewer", "Opus", "Check the changed checkout flow against the release checklist."),
+                ("Researcher", "Sonnet", "Trace user reports to a reproducible example."),
+            ]
+        ],
+        harness_overlays=[
+            {
+                "id": "pi-minimum",
+                "harness": "pi",
+                "row_id": "pi",
+                "scope": "global",
+                "status": "pending",
+                "content": {"min_version": "0.70.0"},
+            }
+        ],
+        harnesses=[
+            {
+                "id": k,
+                "name": n,
+                "installed": True,
+                "version": version,
+                "accounts": accounts if k == "claude" else [],
+                "chosen": "Studio" if k == "claude" else "",
+            }
+            for k, n, version in [
+                ("pi", "pi", "0.70.0"),
+                ("claude", "Claude Code", "2.1.0"),
+                ("codex", "Codex", "0.91.2"),
+            ]
+        ],
+        claude_accounts=[
+            {"id": str(i), "name": n, "method": "Subscription", "is_default": i == 1, "can_remove": i != 1}
+            for i, n in enumerate(accounts)
+        ],
+        skills=[
+            {
+                "id": "review",
+                "name": "review",
+                "description": "Check checkout changes and test coverage.",
+                "source": "deckhand",
+                "version": 3,
+                "path": "/Workspace/skills/review/SKILL.md",
+                "enabled": True,
+                "trusted": True,
+            }
+        ],
+        web={"enabled": True, "listening": True, "devices": [{"id": "d1", "name": "Studio phone", "linked": True}]},
+        safety=v["atlas"]["safety"],
+    )
+    v["window"]["setup"] = {
+        "suggested": "/Workspace/Notes",
+        "agents": [dict(h, kind="harness", state="ok") for h in s["harnesses"]],
+    }
+    return v
+
+
+BASE = base()
+
+
+def scenario(name, theme, mode, platform):
+    v = json.loads(json.dumps(BASE))
+    st, s, files = v["status"], v["settings"], v["files"]
+    s["updates"]["offered"] = name == "update-bar"
+    s.update(
+        theme=theme,
+        appearance=mode,
+        looks=[
+            {
+                "id": t,
+                "theme": "deckhand." + t,
+                "name": "Study 06" if t == "study06" else t.title(),
+                "action": "look_" + t,
+                "current": t == theme,
+            }
+            for t in THEMES
+        ],
+    )
+    for row in s["items"]:
+        row["value"] = {"appearance": mode, "look": theme, "text_size": "default"}.get(row["id"], row["value"])
+    tab = TABS.get(name, "sessions")
+    st["left_tab"] = files["left_tab"] = tab
+    v["navigation"] = st
+    focus, _, target = FOCUS.get(name, "").partition(":")
+    st["focus_widget"] = focus
+    if target:
+        st["focus_target"] = target
+    events = []
+    if name.startswith("settings-") or name == "tool-editor" or (name == "failed-edit" and platform == "native"):
+        st["focus_widget"] = "settings"
+        section = name.removeprefix("settings-") if name.startswith("settings-") else "skills"
+        parent = next((p for p, c in PAGES.items() if section in c.split()), section)
+        events.append("section:" + parent)
+        if section != parent:
+            events.append("sub:" + section)
+        if name in ("tool-editor", "failed-edit"):
+            events.append("edit:review")
+            skill = dict(
+                s["skills"][0],
+                text="Check changed screens at narrow widths.\nReport any clipped controls with a screenshot.",
+            )
+            v["window"]["last_result"] = {
+                "command": "skill_list",
+                "seq": 10 if name == "tool-editor" else 11,
+                "ok": name == "tool-editor",
+                "error": "Could not open review: file changed on disk. Reload the skill and try again.",
+                "data": {"edit": skill},
+            }
+    active = {"inspector-shell": 6, "desk-quiet": 6, "ide": 7, "changes": 10, "loading": 10}.get(name, 3)
+    kind = {3: "pi", 6: "shell", 7: "editor", 10: "changes"}[active]
+    st["active_tab"] = active
+    v["sessions"]["open"][0]["active_tab"] = active
+    v["panes"] = {
+        "sessions": [
+            {
+                "session": 5,
+                "focused": 1,
+                "active": active,
+                "active_kind": kind,
+                "panes": [{"id": 1, "slot": 0, "active": active, "kind": kind}],
+            }
+        ]
+    }
+    for t in v["tabs"]["items"]:
+        t["pane"] = 1
+    if name in ("empty", "first-run", "welcome"):
+        v.update(
+            sessions={"open": []},
+            tabs={"items": []},
+            agents={"items": []},
+            panes={},
+            usage={},
+            attention={},
+            notifications={},
+        )
+        st.update(current_session=0, session_count=0, active_tab=0, session_project=0)
+        if name != "welcome":
+            v["workspaces"] = {"items": [], "host": "Studio"}
+        if name == "first-run" and platform == "native":
+            st["focus_widget"] = "setup"
+    if name == "desk-quiet":
+        v["sessions"]["open"] = [dict(v["sessions"]["open"][0], working=False, pinned=False)]
+        v["tabs"]["items"] = [dict(v["tabs"]["items"][1], title="sh")]
+        v["tabs"]["main_tab"] = 6
+        v.update(agents={"items": []}, usage={}, attention={}, notifications={})
+    if name.startswith("bridge-") or name == "offline":
+        v["sessions"].update(
+            filter={"bridge-search": "checkout", "bridge-empty": "unmatched", "offline": "archive"}.get(name, ""),
+            only_running=name == "bridge-filter",
+        )
+    if name == "bridge-empty":
+        for item in v["sessions"]["open"]:
+            item.update(waiting=False, error=False, question=False, unseen=False)
+        v["attention"] = {}
+    if name == "handoff" and platform == "native":
+        v["notifications"]["web"]["viewer"] = "Studio phone"
+    if name == "offline":
+        st["machine"] = 3
+        v["sessions"]["open"] = [x for x in v["sessions"]["open"] if x["machine"] == 3][:1]
+        v["sessions"]["open"][0]["title"] = "Verify archive integrity"
+        v["workspaces"]["items"] = [v["workspaces"]["items"][4]]
+    if name == "inspector-crew":
+        events.append("view_all")
+    if name == "inspector-job":
+        st["right_width"] = 420
+    if name == "inspector-agent":
+        st["right_width"] = 480
+    if name == "settings-keyboard" and platform == "native":
+        v["window"]["menus"] = [
+            {
+                "title": "View",
+                "items": [
+                    {"title": "Quick switch", "keys": "⌘K"},
+                    {"title": "Inspect UI", "keys": "⌥⌘U"},
+                    {"title": "Find in project", "keys": "⇧⌘F"},
+                ],
+            }
+        ]
+    if name == "project-search":
+        if platform == "web":
+            events.append("query")
+        files["search_results"] = [
+            {"path": "cart.ts", "line": 4, "text": "export function resumeCart(session: Session, guest: Cart) {"}
+        ]
+    if name == "failed-edit" and platform == "web":
+        st["focus_widget"] = ""
+        st["left_tab"] = files["left_tab"] = "files"
+        st["active_tab"] = 7
+    if name in ("picker", "launch-flags"):
+        events.append("harness:claude")
+    if name == "context-menu":
+        events.append("more")
+    if name == "tab-menu":
+        events.append("tab:6")
+    if name == "answer":
+        if platform == "web":
+            events.append("answer")
+        st["allowed"]["action_item_answer"] = True  # explicitly authorized example; not the normal web policy
+        v["window"]["request"] = {"id": "answer_action_item", "target": 5, "tab": 3, "serial": 1}
+    if name == "questions":
+        events += ["expand", "expand"]
+    if name in ("changes", "loading"):
+        v["docs"]["items"].append({"tab": 10, "session": 5, "title": "Changes", "name": "Changes", "kind": "changes"})
+        files["changes"] = {
+            "selected": 10,
+            "loading": name == "loading",
+            "branch": v["tabs"]["branch"],
+            "files": [
+                {
+                    "path": "cart.ts",
+                    "selected": True,
+                    "status": "M",
+                    "unstaged": True,
+                    "additions": 1,
+                    "deletions": 1,
+                    "diff_loading": name == "loading",
+                    "diff": "" if name == "loading" else "@@ -6 +6 @@\n-    return saved;\n+    return guest;",
+                }
+            ],
+        }
+    root = "@cab1" if platform != "native" else "/Workspace/Harbor"
+    files.update(
+        root=root,
+        entries=[
+            {"path": root + "/" + x, "name": x, "rel": x, "dir": "." not in x}
+            for x in ["assets", "src", "tests", "cart.ts", "README.md", "types.ts"]
+        ],
+    )
+    if platform != "native":
+        v["workspaces"].update(open_folder=False, allowed={"machine_add": False})
+    return v, events

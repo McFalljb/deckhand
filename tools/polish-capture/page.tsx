@@ -1,0 +1,101 @@
+// Bundled from web/ with esbuild. The real shell, tree renderer, xterm and editor;
+// transport ends here. A locally replayed tree is never a command connection.
+import '@xterm/xterm/css/xterm.css';
+import './src/theme.gen.css';
+import './src/app.css';
+import './src/uitree/uitree.css';
+import { render } from 'preact';
+import { setTermFont } from './src/app/Term.tsx';
+import { Shell } from './src/app/App.tsx';
+import { NO_OVERLAY } from './src/app/ctx.ts';
+import { HandoffGuard } from './src/uitree/inspector.ts';
+import { decodeFullText } from './src/uitree/store.ts';
+import { Store } from './src/state.ts';
+import { Kind } from './src/wire.ts';
+
+const frame = () => new Promise(requestAnimationFrame);
+window.capture = async ({screen, mode, theme, platform}, raw, {code, transcript}) => {
+  const tree = decodeFullText(raw).value;
+  const phone = platform === 'phone';
+  const controlled = screen !== 'handoff';
+  const reconnecting = screen === 'disconnected';
+  const active = ['inspector-shell','desk-quiet'].includes(screen) ? 6 : 3;
+  Object.assign(document.documentElement.dataset, {look: theme, light: mode === 'light' ? '1' : '0', appearance: mode});
+  setTermFont(screen === 'large-text' ? 19 : 0);
+  const store = new Store();
+  store.applyFull({version: 1, state: {
+    projects: {projects: [{id: 1, name: 'Harbor'}]},
+    sessions: {current_session: 5, open_sessions: [{id: 5, title: 'Keep guest carts across checkout redirects', active_tab: active, project_id: 1, agent: 'pi'}]},
+    'tabs:5': [
+      {id: 3, kind: {pi_tab: {}}, agent: 'working', status: 'running'},
+      {id: 12, title: 'Reviewer', kind: {claude_tab: {}}, status: 'running', waiting: true, prog: {title: 'Verify mobile coverage'}},
+      {id: 13, title: 'Researcher', kind: {pi_tab: {}}, status: 'running', prog: {title: 'Trace the redirect'}},
+      {id: 6, title: 'npm test', kind: {shell_tab: {}}, status: 'running'},
+    ],
+    'webst:5': {from: 3, tabs: {3: ['working', 'working', -1]}},
+    notifications: {notices: {items: [{session: 5, id: 1, kind: 'pi', title: 'Guest carts now survive redirects. Checking mobile coverage next.'}]}},
+  }});
+  const handlers = new Map();
+  const link = {
+    store, up: true, serial: 1, status: {kind: reconnecting ? 'reconnecting' : controlled ? 'up' : 'displaced', by: 'Studio'},
+    onJson(type, handler) { handlers.set(type, handler); return () => handlers.delete(type); },
+    sendJson(m) {
+      if (m.type === 'term.attach') queueMicrotask(() => handlers.get('term.attached')?.({...m, channel: m.tab_id}));
+    },
+    onChannel(tab, receive) {
+      if (!receive) return;
+      const text = screen === 'desk-quiet' ? 'Harbor $ ' : tab === 6 ? 'Harbor $ npm test\n2 passed · 93 ms\nHarbor $ ' : transcript;
+      const payload = new TextEncoder().encode(text.replaceAll('\n', '\r\n'));
+      requestAnimationFrame(() => receive({kind: Kind.Data, payload}));
+    },
+    sendFrame() {},
+    async run(cmd) {
+      if (cmd.type === 'doc_open') return {ok: true, data: {doc_id: 4, rev: 2, dirty: true, text: code}};
+      return {ok: false, error: 'cart.ts changed on disk. Reopen the file to see the latest revision.'};
+    },
+  };
+  const ui = {supported: true, tree, controlled, subscribe: () => () => {}, dispatch: () => false};
+  const app = {phone, ui, store, link, overlay: {...NO_OVERLAY, inspect: screen === 'inspect-ui'}};
+  render(<Shell app={app} guard={new HandoffGuard(controlled)} screen={{kind: 'main'}} reconnecting={reconnecting} toasts={[]} />, document.querySelector('#app'));
+  await document.fonts.ready;
+  for (let i=0; i<6; ++i) await frame();
+  if (screen === 'failed-edit') {
+    const editor = document.querySelector('.uit-code');
+    editor.focus();
+    editor.value += '// Also handle signed-out sessions.\n';
+    editor.dispatchEvent(new Event('input', {bubbles:true}));
+    editor.blur();
+    await frame();
+    if (!document.querySelector('.uit-editor-error')) throw new Error('No failed-edit notice');
+  }
+  const click = async (label) => {
+    const button = [...document.querySelectorAll('.uit-insp-row')].find(el => el.querySelector('strong')?.textContent === label) ??
+      document.querySelector(`[aria-label="${label}"]`);
+    if (!button) throw new Error(`${screen}: missing ${label}`);
+    button.click();
+    await frame();
+  };
+  if (phone) {
+    const draft = document.querySelector('.composer-input');
+    if (draft) {
+      draft.value = 'Check the guest cart on mobile';
+      draft.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+    if (screen === 'navigator') await click('Sessions');
+    if (screen === 'session-tools') await click('Session tools');
+    if (screen === 'questions') await click('1 questions');
+    if (['peek','expanded','crew','worker','shell-detail'].includes(screen)) {
+      await click('Open inspector');
+      if (screen !== 'peek') await click('Expand inspector');
+      if (['crew','worker'].includes(screen)) await click('Crew');
+      if (screen === 'worker') await click('Reviewer');
+      if (screen === 'shell-detail') { await click('Background shells'); await click('npm test'); }
+    }
+    if (['worker','shell-detail'].includes(screen) && !document.querySelector('.uit-insp-worker')) throw new Error('Missing detail');
+    if (screen === 'keyboard') draft.focus();
+  }
+  await Promise.all(document.getAnimations().filter(a => a.effect.getTiming().iterations === 1).map(a => a.finished.catch(() => {})));
+  await frame();
+  if (!document.querySelector('.uit-host')) throw new Error(`No tree for ${screen}`);
+  return [innerWidth,innerHeight,devicePixelRatio,navigator.maxTouchPoints];
+};

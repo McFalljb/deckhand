@@ -55,7 +55,10 @@ ui_command {"type":"machine_add","name":"m2","target":"","via":"$W/via.sh"}
 waitstate 30000 machines.0.status online
 eventually 20000
 assert_rows machines m2:online:1
-clickid open 0
+# Machine sessions now live under their own Bridge header.
+clicknode machine:1/group:*/row:*/session:*
+eventually
+assert_node address/project_name proj2
 key t cmd
 eventually 20000
 assert_rows machines m2:online:2

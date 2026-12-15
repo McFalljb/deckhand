@@ -2447,7 +2447,8 @@ ui_bridge_live_panes :: proc() {
 	// the panes' area: the room and ratio checks' (panes_commands.odin), a pane not placed yet's (tab_rect)
 	app.centre = ui_bridge_work_area(ui_bridge_live)
 	core.pane_centre_set(app.centre.z, app.centre.w, app.dpi)
-	cs := core.cur()
+	// Drawing and fitting the relayed terminal use the visible session, not just a local one.
+	cs := core.cur_view()
 	if cs == nil {
 		app.pane = app.centre
 		return
@@ -2465,7 +2466,7 @@ ui_bridge_live_panes :: proc() {
 			p.frame, p.rect = {}, {}
 		}
 	}
-	if t := core.active_tab(); t != nil {
+	if t := core.active_tab_view(); t != nil {
 		if r, vis := ui_bridge_interactive_rect(t.id); vis {
 			app.pane = r
 			if p := core.session_focused_pane(cs); p != nil {
@@ -2587,9 +2588,10 @@ ui_bridge_draw_surfaces :: proc(layer: Layer, owner: uiir.Node_Id) {
 	if layer != .Surfaces do return
 	t := active_view()
 	typing := state.focus_widget == "" && !ui_bridge_field_focused()
-	if cs := core.cur(); cs != nil && len(core.visible_tree(cs).panes) > 1 {
+	cs := core.cur_view()
+	if cs != nil && len(core.visible_tree(cs).panes) > 1 {
 		panes_draw(cs, t, typing)
-	} else if p := core.focused_pane(); p != nil {
+	} else if p := core.session_focused_pane(cs); p != nil {
 		pane_draw(p, t, typing)
 	}
 }

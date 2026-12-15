@@ -2331,6 +2331,18 @@ w14_r1_hidden_pane_rects_cleared :: proc(t: ^testing.T) {
 		testing.expectf(t, p.frame == {} && p.rect == {}, "pane %d: no rect while hidden (%v %v)", p.id, p.frame, p.rect)
 		testing.expectf(t, !pane_shown(&p), "pane %d: not on screen: no press, move or wheel reaches its tab (main.odin's hidden)", p.id)
 	}
+	// A mirrored terminal has no local session, but must still follow its surface on resize.
+	cs.machine = 2
+	p := &cs.panes[0]
+	defer surface_forget(p.active)
+	for width, i in ([]f32{600, 400}) {
+		surface_registry_begin(proof_frame_no + 2 + u64(i))
+		surface_node_rect(1, {0, 0, width, 300})
+		surface_place(p.active, .Terminal, 1, p.id, .Surfaces, true)
+		surface_registry_commit({})
+		ui_bridge_live_panes()
+		testing.expect_value(t, p.frame.z, width)
+	}
 }
 
 // R2 (UX P2): the window's Lua chrome is in the user's look and appearance (Settings › Look,

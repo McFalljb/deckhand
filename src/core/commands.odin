@@ -2052,6 +2052,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 		if c.id != 0 && (c.token != "" || caller.kind != .UI || caller_from_hub(caller)) do return fail("only the user cancels by id"), false
 		for p, i in state.pending_confirmations {
 			if c.id != 0 && p.id == c.id || c.token != "" && p.token == c.token {
+				if (caller_from_web(caller) || caller_from_hub(caller)) && confirmation_mac_only(p.command) do break
 				pending_confirmation_remove(i)
 				return {ok = true}, true
 			}
@@ -2457,7 +2458,7 @@ apply :: proc(cmd: Command, caller: Caller, request_id: u64) -> (r: Result, chan
 	case Copy_Path:
 		path, err := sidebar_path(c.project_id, c.pi_session_id)
 		if err != "" do return fail(err), false
-		if caller_from_web(caller) do path = ui_web_root_id(path)
+		if caller_from_web(caller) || window_link_web() do path = ui_web_root_id(path)
 		window_clipboard_set(path)
 		return {ok = true}, false
 	case Restore_Sidebar:
@@ -3186,6 +3187,19 @@ restore_tab :: proc(s: ^Open_Session, rt: Restore_Tab) -> u64 {
 // The pending confirmation the command now running consumed (confirm_gate), for its event.
 confirmation_consumed: u64
 
+// Keep the protected bar, Attention, cancellation and the parked notification in sync.
+// Cleanup may be requested remotely, but only confirmed here. Dry Docks also
+// enforce locality in the handler rather than the command table.
+@(private)
+confirmation_mac_only :: proc(cmd: Command) -> bool {
+	#partial switch _ in cmd {
+	case Worktree_Cleanup, Dry_Dock_Create, Dry_Dock_Add_Resource, Dry_Dock_Remove_Resource: return true
+	}
+	name := command_type(cmd)
+	spec := command_spec(name)
+	return spec == nil || !web_may_run(name, spec.who)
+}
+
 // Compares two callers for confirmation dedupe & per-caller limits.
 // For .Mod, compares (kind, mod_id) so cap updates or token rotations don't create duplicates or bypass limits.
 @(private) // dry_dock.odin's dry_dock_gate too
@@ -3249,8 +3263,7 @@ confirm_gate :: proc(cmd: Command, class: Command_Class, caller: Caller, token, 
 		r = {error = "needs_confirmation", confirm_summary = p.summary, confirm_id = p.id}
 		if caller.kind == .UI || mode == .Trusted do r.confirm_token = p.token
 		else do r.confirm_by_user = true
-		_, cleanup := cmd.(Worktree_Cleanup)
-		window_confirmation_parked(p.summary, r.confirm_by_user, mac_only = cleanup) // the bar shows it (window_link.odin)
+		window_confirmation_parked(p.summary, r.confirm_by_user, mac_only = confirmation_mac_only(cmd)) // the bar shows it (window_link.odin)
 		return r, false, true
 	}
 	for p, i in state.pending_confirmations {

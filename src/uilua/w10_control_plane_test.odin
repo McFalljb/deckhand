@@ -1083,16 +1083,27 @@ w10_browser_instructions_and_templates :: proc(t: ^testing.T) {
 	defer package_destroy(&pkg)
 	defer host_destroy(&h)
 	if !w10_start(t, &h, &pkg, "deckhand.instructions", "deckhand.templates", "deckhand.settings_skills") do return
+	// A native hub is not local just because it renders on macOS.
+	w10_view(&h, "settings", `{"can_manage_tools":false}`)
+	w10_view(&h, "status", `{"host_name":"Studio"}`)
+	for comp in ([]string{"deckhand.templates", "deckhand.instructions"}) do testing.expect(t, has(texts_in(&h.profiles[0].tree, comp, "here"), "Edit at your Mac · Studio"))
 	delete(h.platform)
 	h.platform = strings.clone("web")
-	w10_view(&h, "settings", `{"can_manage_tools":false}`)
 	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"instruction_plan":true,"instructions_set":false}}`)
 	tr := &h.profiles[0].tree
 	for key in ([]string{"live", "pinned", "unlink", "sync", "new"}) {
 		i := find_in(tr, "deckhand.templates", key)
 		testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "Mac-only template: %s", key)
 	}
-	testing.expect(t, has(texts_in(tr, "locked", "here"), "Edit at your Mac · Studio. Edits from a browser count as agent writes."))
+	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"instruction_plan":true,"instructions_set":false,"skill_write":false}}`)
+	testing.expect(t, has(texts_in(tr, "locked", "here"), "Agent memory is off"))
+	w10_view(&h, "status", `{"host_name":"Studio","allowed":{"instruction_plan":true,"instructions_set":false,"skill_write":true}}`)
+	testing.expect(t, has(texts_in(tr, "create", "here"), "Saved as an agent write"))
+	if testing.expect(t, find_in(tr, "create", "name") != 0, "browser skill form") {
+		for key in ([]string{"name", "description", "body"}) do press(t, &h, 0, find_in(tr, "create", key), key, "change", `{"value":"review"}`)
+		press(t, &h, 0, find_in(tr, "create", "create"), "create skill")
+		testing.expect(t, effect_has(&h, `"action":"skill_write"`, `"op":"add"`, `"name":"review"`))
+	}
 	w10_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"project_files":[{"name":"AGENTS.md","handle":"@abc/AGENTS.md"},{"name":"CLAUDE.md","handle":"@abc/CLAUDE.md"}],"plans":[{"harness":"pi","apply":"reload","evidence":"fresh","layers":[]}]}}`)
 	testing.expect(t, .Disabled in tr.nodes[find_in(tr, "shared", "edit")].flags)
 	for key in ([]string{"project", "CLAUDE.md"}) {
@@ -1101,4 +1112,9 @@ w10_browser_instructions_and_templates :: proc(t: ^testing.T) {
 	}
 	press(t, &h, 0, find_in(tr, "effective", "preview"), "preview")
 	testing.expect(t, effect_has(&h, `"action":"instruction_plan"`, `"project_id":1`) && !effect_has(&h, `"apply":true`))
+	w10_view(&h, "tools", `{"project":{"id":1},"instructions":{"project_files":[{"name":"AGENTS.md","handle":"@abc/AGENTS.md","create":true},{"name":"CLAUDE.md","reason":"Switch Files to the project checkout"}]}}`)
+	testing.expect(t, has(texts_in(tr, "CLAUDE.md", "reason"), "Switch Files to the project checkout"))
+	host_effects_clear(&h)
+	press(t, &h, 0, find_in(tr, "project", "edit"), "create and open")
+	testing.expect(t, effect_has(&h, `"action":"create_file"`, `"path":"@abc/AGENTS.md"`) && !effect_has(&h, `"action":"show_file"`))
 }

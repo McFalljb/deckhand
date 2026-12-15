@@ -57,7 +57,7 @@ return ui.component{
 		local result = local_user and (v.window or {}).last_result or {}
 		local edit = (result.data or {}).edit
 		return {rows = (v.settings or {}).skills or {}, local_user = local_user and (v.settings or {}).can_manage_tools ~= false,
-			host = (v.status or {}).host_name or "Deckhand host", result = result, edit = edit, project = local_user and (v.settings or {}).subagent_project or nil,
+			agent_write = ((v.status or {}).allowed or {}).skill_write, host = (v.status or {}).host_name or "Deckhand host", result = result, edit = edit, project = local_user and (v.settings or {}).subagent_project or nil,
 			backups = ((v.atlas or {}).log or {}).adoptions or {}}
 	end,
 	render = function(p, st)
@@ -92,7 +92,8 @@ return ui.component{
 				ui.toggle{key = "archive-originals", label = "Archive originals where possible", on = st.archive == preview, on_toggle = ui.intent("archive", {id = preview})},
 				ui.button{key = "confirm-adopt", label = "Adopt listed skills", disabled = #names == 0,
 					on_press = deck.act("skills_adopt_all", {expected_digest = preview, archive_source = st.archive == preview, cleanup_symlinks = st.archive == preview})}} or false,
-			p.local_user and ui.column{key = "create", gap = 6,
+			(p.local_user or p.agent_write) and ui.column{key = "create", gap = 6,
+				p.agent_write and ui.text{key = "here", "Saved as an agent write", tone = "muted"} or false,
 				ui.field{key = "name", value = st.name, placeholder = "Skill name", on_change = ui.intent("input", {key = "name"})},
 				ui.field{key = "description", value = st.description, placeholder = "Description", on_change = ui.intent("input", {key = "description"})},
 				ui.field{key = "body", value = st.body, placeholder = "Markdown steps and Error Recovery", wrap = true, h = 108, on_change = ui.intent("input", {key = "body"})},
@@ -100,7 +101,7 @@ return ui.component{
 					on_press = deck.act("skill_write", {op = "add", name = st.name, description = st.description, body = st.body})}}
 				or ui.row{key = "locked", gap = 6, wrap = true,
 					ui.button{key = "create", label = "Create skill", disabled = true},
-					ui.text{key = "here", "Edit at your Mac · " .. p.host .. ". Edits from a browser count as agent writes.", tone = "muted", wrap = true}}, table.unpack(rows)}
+					ui.text{key = "here", p.agent_write == false and "Agent memory is off" or "Edit at your Mac · " .. p.host, tone = "muted", wrap = true}}, table.unpack(rows)}
 	end,
 	intents = {
 		trust = function(st, a)

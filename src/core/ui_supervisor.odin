@@ -424,14 +424,14 @@ ui_supervisor_views :: proc() {
 	view.explorer, view.explorer_page = root != "", viewer.explorer_page
 	if root != "" && wt_switchable_base(root) do view.worktrees = wt_repo_for(root)
 	if t := active_tab(); t != nil && t.machine == 0 do if c, ok := t.kind.(Changes_Tab); ok {
-		if list_index(fs_roots_for({kind = .UI, web = true}), c.root) >= 0 && !fs_credential_place(c.root) {
+		if web_changes_root_allowed(c.root) {
 			view.changes = changes_repo(c.root)
 			if view.changes != nil {
 				changes_ask(view.changes)
 				v := &viewer.changes
-				if v.tab_id == t.id && v.root == root && v.diff_gen == 0 {
+				if v.tab_id == t.id && v.root == c.root && v.diff_gen == 0 {
 					_, f := changes_selected(v)
-					if !web_change_allowed(root, f) do web_changes_clear(v)
+					if !web_change_allowed(c.root, f) do web_changes_clear(v)
 					else do changes_diff_start(v)
 				}
 			}
@@ -713,12 +713,15 @@ ui_web_file_path :: proc(root, path: string) -> string {
 
 // Fixed project-file shortcuts obey the same root, link and credential rules as the explorer.
 @(private)
-ui_web_project_file :: proc(root, name: string) -> string {
+ui_web_project_file :: proc(root, name: string, create: ^bool = nil) -> string {
 	if root == "" do return ""
 	handle := fmt.tprintf("%s/%s", ui_web_root_id(root), name)
 	path := ui_web_file_path(root, handle)
-	if path == "" || !os.is_file(path) || settings_credential(path) do return ""
-	return handle
+	if path == "" || settings_credential(path) do return ""
+	kind := path_kind(path)
+	if create != nil do create^ = kind == .Missing
+	if kind == .File || (kind == .Missing && create != nil) do return handle
+	return ""
 }
 
 @(private)
@@ -732,14 +735,21 @@ ui_web_file_args :: proc(id: string, args: json.Object) -> bool {
 		keys = {"path"}
 	case "open_file", "show_file", "files_expand", "create_file", "create_dir", "delete_path": keys = {"path"}
 	case "rename_path", "fs_copy": keys = {"from", "to"}
+	case "changes_open":
+		if "path" not_in args do return true // the active session, not a checkout button
 	case "restore_path", "worktree_session", "files_set_root", "worktree_cleanup": keys = {}
 	case: return true
 	}
 	root := ui_web_files_root()
 	if root == "" || ui_view_hash(root) != viewer.explorer_hash do return false
-	if id == "worktree_session" || id == "files_set_root" || id == "worktree_cleanup" {
-		if "base" in args || "confirm" in args || !wt_switchable_base(root) do return false
+	if id == "worktree_session" || id == "files_set_root" || id == "worktree_cleanup" || id == "changes_open" {
+		if "base" in args || "confirm" in args do return false
 		handle := string(args["path"].(json.String) or_else "")
+		if id == "changes_open" && handle == ui_web_root_id(root) {
+			args["path"] = json.String(root)
+			return true
+		}
+		if !wt_switchable_base(root) do return false
 		repo := wt_repo_for(root, counts = false)
 		if repo == nil || !repo.loaded do return false
 		for &x in repo.checkouts {
@@ -783,15 +793,15 @@ ui_supervisor_dispatch :: proc(origin: Ui_Event_Origin, effect: json.Value, appr
 	kind, named := d["kind"].(json.String)
 	if id == "" || (!named && "kind" in d) do return "Invalid UI action"
 	if kind == "native" {
-		// These two have a browser equivalent: refresh the listing or change this
-		// browser's page. Neither invokes a window action or changes Mac preferences.
+		// Bundled browser equivalents never invoke native window actions.
 		if origin.trust != .Bundled || origin.provider != "deckhand" do return "This action is only available at the Mac"
+		if id == "changes_select" || id == "changes_open_hunk" {
+			args, _ := d["args"].(json.Object)
+			return web_change_action(id, args)
+		}
 		root := ui_web_files_root()
 		if root == "" || ui_view_hash(root) != viewer.explorer_hash do return "The checkout changed"
 		switch id {
-		case "changes_select", "changes_open_hunk":
-			args, _ := d["args"].(json.Object)
-			return web_change_action(id, root, args)
 		case "explorer_move", "explorer_copy", "explorer_copy_paths", "explorer_undo":
 			args, _ := d["args"].(json.Object)
 			return ui_web_batch(id, root, args)
@@ -1391,12 +1401,23 @@ web_change_allowed :: proc(root: string, f: ^Change_File) -> bool {
 	return f.path != ""
 }
 
+// Changes belongs to its tab, not the explorer. A listed sibling grants
+// checkout reads only; opening the tab never changes the Files write root.
 @(private = "file")
-web_change_action :: proc(id, root: string, o: json.Object) -> string {
+web_changes_root_allowed :: proc(root: string) -> bool {
+	if root == "" || fs_credential_place(root, fresh = true) do return false
+	if list_index(fs_roots_for({kind = .UI, web = true}), root) >= 0 do return true
+	base := ui_web_files_root()
+	return base != "" && wt_sibling_err(base, root, true) == ""
+}
+
+@(private = "file")
+web_change_action :: proc(id: string, o: json.Object) -> string {
 	tab := active_tab()
 	if viewport_live == 0 || tab == nil || tab.machine != 0 || tab.id != u64(o["tab_id"].(json.Integer) or_else 0) do return "Not the active local tab"
 	c, ok := tab.kind.(Changes_Tab)
-	if !ok || c.root != root do return "Checkout changed"
+	if !ok || !web_changes_root_allowed(c.root) do return "Checkout changed"
+	root := c.root
 	path := string(o["path"].(json.String) or_else "")
 	status := change_status_of_wire(string(o["status"].(json.String) or_else ""))
 	scope := string(o["scope"].(json.String) or_else "")
@@ -1415,12 +1436,9 @@ web_change_action :: proc(id, root: string, o: json.Object) -> string {
 		ui_sup.sent_version = ~state.version
 		return ""
 	}
-	if v.tab_id != tab.id || !changes_is_selected(v, f^) || v.diff_gen == 0 || v.diff_loading || f.status == 'D' do return "Cannot open this change"
-	args := make(json.Object, context.temp_allocator)
-	args["path"] = json.String(fmt.tprintf("%s/%s", ui_web_root_id(root), path))
-	if !ui_web_file_args("open_file", args) do return "Checkout changed"
-	line := diff_new_line(v.diff, 0)
-	return link_web_effect(command_wire_json(Show_File{path = string(args["path"].(json.String)), line = line}), false)
+	if v.tab_id != tab.id || v.root != root || !changes_is_selected(v, f^) || v.diff_gen == 0 || v.diff_loading || f.status == 'D' do return "Cannot open this change"
+	// web_change_allowed just checked both paths on this exact listed entry.
+	return link_web_effect(command_wire_json(Show_File{path = fmt.tprintf("%s/%s", root, f.path), line = diff_new_line(v.diff, 0)}), false)
 }
 
 web_diff_done :: proc(c: Changes_Diff_Done) {

@@ -368,9 +368,9 @@ local function accounts(p, st, harness)
 		N(ui.row, {key = "add:" .. harness, gap = 6}, add and input(st, label, "", "Optional name"),
 			ui.button{key = "add", label = "Add account", h = 29, bg = "sel", disabled = not add or (args.dir or "") == "",
 				on_press = deck.act(agy and "add_antigravity_account" or "add_claude_account", args)}),
-		add and agy and ui.row{key = "new:agy", gap = 6,
-			input(st, "agy_profile", "", "New profile ID (lowercase letters, digits and -)"),
-			ui.button{key = "create", label = "Create profile", h = 29, bg = "sel", disabled = profile == "",
+		agy and ui.row{key = "new:agy", gap = 6,
+			add and input(st, "agy_profile", "", "New profile ID (lowercase letters, digits and -)") or false,
+			ui.button{key = "create", label = "Create profile", h = 29, bg = "sel", disabled = not add or profile == "",
 				on_press = deck.act("add_antigravity_account", {name = profile})}}))
 	return ui.column{key = "accounts", gap = 12, table.unpack(rows)}
 end

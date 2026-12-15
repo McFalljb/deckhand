@@ -34,7 +34,7 @@ local function machine(p, m, compact)
 			ui.text{key = "sessions", count .. (count == 1 and " session" or " sessions"), tone = "muted"},
 		},
 		ui.badge{key = "status", status, tone = tone},
-		m.no ~= 0 and ui.button{key = "connect", label = m.status == "taken" and "Take back" or online and "Reconnect" or "Connect", h = 27, tone = "secondary", disabled = not p.connect,
+		m.no ~= 0 and ui.button{key = "connect", label = "Reconnect", h = 27, tone = "secondary", disabled = not p.connect,
 			on_press = deck.act("machine_connect", {no = m.no})} or false,
 		count > 0 and ui.button{key = "open", label = "Open", h = 27, fg = "hi", bg = "pop", radius = "radius.md", disabled = not online,
 			on_press = leave(deck.act("focus_session", {session = p.first[m.no]}))} or false,

@@ -383,10 +383,21 @@ w11_atlas_in_a_browser :: proc(t: ^testing.T) {
 	w11_tap(t, &h, C, "memory", "more")
 	w11_sent(t, &h, "memory_list", `"after":"pos:1"`)
 	h.view_rev += 1
-	assert(host_set_view(&h, "web_result", `{"last_result":{"command":"memory_list","ok":true,"seq":2,"data":{"items":[{"id":"extra","kind":"fact","tier":"loaded","body":"hello"}]}}}`))
+	assert(host_set_view(&h, "web_result", `{"last_result":{"command":"memory_list","ok":true,"seq":2,"data":{"items":[{"id":"extra","version":4,"kind":"fact","tier":"loaded","body":"hello"}]}}}`))
 	host_update(&h)
 	w11_tap(t, &h, C, "note:extra", "expand")
-	testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[w11_in(tr, "note:extra", "write_reason")].text), "agent writes"))
+	testing.expect(t, has(texts_in(tr, "note:extra", "write_reason"), "Agent memory is off"))
+	testing.expect(t, .Disabled in tr.nodes[w11_in(tr, "note:extra", "edit")].flags)
+	h.view_rev += 1
+	assert(host_set_view(&h, "status", `{"allowed":{"memory_curate":false,"memory_write":true,"memory_list":true}}`))
+	host_update(&h)
+	testing.expect(t, has(texts_in(tr, "note:extra", "write_reason"), "Saved as an agent write"))
+	for key in ([]string{"lock", "archive", "move"}) do testing.expect(t, .Disabled in tr.nodes[w11_in(tr, "note:extra", key)].flags, key)
+	if !testing.expect(t, .Disabled not_in tr.nodes[w11_in(tr, "note:extra", "edit")].flags, "browser edit enabled") do return
+	w11_tap(t, &h, C, "note:extra", "edit")
+	w11_tap(t, &h, C, "note:extra", "edit_body", "change", `{"value":"new text"}`)
+	w11_tap(t, &h, C, "note:extra", "save_note")
+	w11_sent(t, &h, "memory_write", `"version":4`, `"text":"new text"`)
 }
 
 @(test)

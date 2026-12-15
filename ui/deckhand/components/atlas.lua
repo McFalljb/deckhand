@@ -117,13 +117,14 @@ end
 -- Match memory_write's marker check, including [REDACTED JWT] and [REDACTED PRIVATE KEY].
 local function redacted(text) return text:find("[REDACTED", 1, true) ~= nil end
 
-local function note(st, x, web, host)
+local function note(st, x, web, can_write)
 	local show = st.note == x.id
 	local body = x.body or x.text or ""
 	local masked = redacted(body)
 	local edit = st.edit == x.id and not masked
 	local function curate(op, to) return deck.act("memory_curate", {op = op, id = x.id, version = x.version, to = to}) end
-	local blocked = web or x.locked or x.archived
+	local blocked = not can_write or x.locked or x.archived
+	local no_curate = web or x.locked or x.archived
 	local can_save = edit and not blocked and st.text ~= "" and st.version == x.version and not redacted(st.text)
 	return N(ui.column, {key = "note:" .. x.id, gap = 6, pad = 12, bg = "pop", border = "line", radius = "radius.md", role = "listitem"},
 		N(ui.row, {key = "head", gap = 6, align = "center", wrap = true},
@@ -135,15 +136,15 @@ local function note(st, x, web, host)
 			ui.button{key = "lock", label = x.locked and "Unlock" or "Lock", disabled = web or x.archived, on_press = curate(x.locked and "unlock" or "lock")}),
 		show and ui.text{key = "metadata", table.concat({x.date or "", x.project or "", x.source or ""}, " · "), tone = "secondary", wrap = true},
 		show and ui.text{key = "body", body, wrap = true},
-		show and web and ui.text{key = "write_reason", "Edit at your Mac · " .. host .. ". Edits from a browser count as agent writes.", tone = "muted", wrap = true},
+		show and web and ui.text{key = "write_reason", can_write and "Saved as an agent write" or "Agent memory is off", tone = "muted", wrap = true},
 		show and masked and ui.text{key = "redacted", "Contains redacted text — edit in file on disk", tone = "waiting", wrap = true},
 		show and edit and ui.field{key = "edit_body", value = st.text, bg = "bg_field", on_change = ui.intent("text")},
 		show and N(ui.row, {key = "actions", gap = 5, wrap = true},
 			ui.button{key = "edit", label = edit and "Cancel" or "Edit", disabled = blocked or masked,
 				on_press = not blocked and not masked and ui.intent("edit", {id = x.id, text = body, version = x.version}) or nil},
 			edit and ui.button{key = "save_note", label = "Save", disabled = not can_save, on_press = can_save and ui.intent("save_note") or nil},
-			not edit and ui.button{key = "archive", label = "Archive", disabled = blocked, on_press = curate("archive")},
-			not edit and ui.button{key = "move", label = x.tier == "loaded" and "Move to recall" or "Load into memory", disabled = blocked,
+			not edit and ui.button{key = "archive", label = "Archive", disabled = no_curate, on_press = curate("archive")},
+			not edit and ui.button{key = "move", label = x.tier == "loaded" and "Move to recall" or "Load into memory", disabled = no_curate,
 				on_press = curate("move", x.tier == "loaded" and "recall" or "memory")}))
 end
 
@@ -155,7 +156,7 @@ local function memory(p, st)
 	local notes, seen = {}, {}
 	for _, list in ipairs({m.recent or {}, page and page.items or {}}) do
 		for _, x in ipairs(list) do
-			if not seen[x.id] and matches(st, x) then notes[#notes + 1] = note(st, x, web, p.host) end
+			if not seen[x.id] and matches(st, x) then notes[#notes + 1] = note(st, x, web, not web or allowed.memory_write == true) end
 			seen[x.id] = true
 		end
 	end

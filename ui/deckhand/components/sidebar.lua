@@ -361,8 +361,8 @@ local function machine_menu(p, st)
 		for _, x in ipairs(p.machines) do if x.no == st.machine then m = x end end
 		if not m then return false end
 		local online = m.status == "online"
-		item("connect", m.status == "taken" and "Take back" or online and "Reconnect" or "Connect", deck.act("machine_connect", {no = m.no}))
 		if not online then
+			item("connect", m.status == "taken" and "Take back" or "Connect", deck.act("machine_connect", {no = m.no}))
 			item("login", "Log in…", deck.act("machine_login", {no = m.no}), m.status ~= "needs_login")
 		end
 		if online and m.hub_add_project then item("folder", "Add folder on " .. m.name .. "…") end

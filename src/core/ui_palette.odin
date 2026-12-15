@@ -134,7 +134,11 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 		if ct, ok := tab.kind.(Claude_Tab); ok do held = len(ct.held) != 0
 		if mt, ok := tab.kind.(Markdown_Tab); ok do markdown, source = true, mt.source
 	}
-	cancel := len(s.pending_confirmations) > 0 ? s.pending_confirmations[0].id : 0
+	cancel: u64
+	for &p in s.pending_confirmations do if !confirmation_mac_only(p.command) {
+		cancel = p.id
+		break
+	}
 	row(b, "confirm_pending", "Confirm pending prompt", nil, reason = "Protected confirmation")
 	row(b, "cancel_pending", "Cancel pending prompt", Cancel_Confirmation{id = cancel}, cancel != 0)
 	row(b, "new_menu", "New…", Set_Focus{"picker:new"}, keys = "⌘N")
@@ -187,10 +191,12 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64, symbo
 	root := s == &state && ui_focus_widget(s.focus_widget) == "palette" ? ui_web_files_root() : ""
 	pi_settings := ui_web_project_file(root, ".pi/settings.json")
 	claude_settings := ui_web_project_file(root, ".claude/settings.json")
-	row(b, "edit_project_settings", "Edit project pi settings (.pi/settings.json)", Show_File{path = pi_settings}, pi_settings != "")
+	if pi_settings != "" do row(b, "edit_project_settings", "Edit project pi settings (.pi/settings.json)", Show_File{path = pi_settings})
+	else do row(b, "edit_project_settings", "Edit project pi settings (.pi/settings.json)", nil, reason = "Create .pi/settings.json in Files first")
 	row(b, "edit_claude_settings", "Edit Claude settings (settings.json)", nil, reason = "Local settings files")
 	row(b, "edit_claude_md", "Edit global CLAUDE.md", nil, reason = "Local settings files")
-	row(b, "edit_claude_project_settings", "Edit project Claude settings", Show_File{path = claude_settings}, claude_settings != "")
+	if claude_settings != "" do row(b, "edit_claude_project_settings", "Edit project Claude settings", Show_File{path = claude_settings})
+	else do row(b, "edit_claude_project_settings", "Edit project Claude settings", nil, reason = "Create .claude/settings.json in Files first")
 	row(b, "settings_refresh", "Refresh settings files", nil, reason = "Local settings files")
 	row(b, "claude_held_send", "Claude: send the waiting message now", Claude_Held_Op{tab_id = tid, op = "send"}, held)
 	row(b, "claude_held_drop", "Claude: drop the waiting messages", Claude_Held_Op{tab_id = tid, op = "drop"}, held)

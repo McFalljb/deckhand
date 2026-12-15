@@ -208,6 +208,11 @@ An event on a node of an older tree is refused unless that node's action is unch
     `project_settings` (`set_left_tab` with `keep_layout=true` preserves the rails). Legacy
     `settings` still means Sessions. `tabs.project_sessions`, `project_jobs` and `project_tools`
     count the current project's agent sessions, jobs and enabled tools when known.
+  - `workspaces.open_folder` says whether the local folder picker is available. On web,
+    `workspaces.allowed` maps `machine_connect`, `machine_add`, `machine_remove`, `machine_login`,
+    `machine_open_page`, `machine_rename`, `reveal`, `session_info` and `copy_path` to booleans.
+    Use `workspaces.host` for local-only notes. A visible Dry Dock's `id` can be passed as
+    `add_project{folder_id=...}`; recent and ad-hoc folder ids cannot.
   - `workspaces.recent_folders` contains up to 12 `{id, label, path?, missing?}` entries, newest first.
     `missing` marks a folder unavailable on restore; opening it retries the location.
     `id` is opaque, not authority. An ad-hoc workspace has `status.session_project=0`,
@@ -231,7 +236,21 @@ An event on a node of an older tree is refused unless that node's action is unch
     Missing is unknown, not zero. No historical launch defaults are inferred.
   - `status.allowed` exposes command permissions for `mod_check`, `restart_without_mods`,
     `set_atlas_learns`, `set_prompt_recall` and `set_memory_cross_project` in every scope.
-    These flags control presentation only; the core still authorizes each command.
+    On web it also covers `job_save`, `proposal_approve`, `proposal_dismiss`, `action_item_answer`,
+    `set_home_dir`, `set_folder`, `add_claude_account`, `add_antigravity_account`,
+    `set_claude_account_default`, `set_antigravity_account_default`, `machine_connect`,
+    `reveal_in_finder`, `add_project`, `worktree_cleanup`, `worktree_session`, `files_set_root`,
+    `memory_list`, `memory_curate`, `memory_write`, `skill_write`, `instruction_plan` and
+    `instructions_set`. Browser writes to memory and skills require Agent memory and count
+    as agent writes. These flags control presentation only; the core still authorizes each
+    command. Browser and hub `attention.confirmations` omit Mac-only prompts.
+  - In the bundled browser UI, `files.worktrees[]` has `branch`, opaque `path`, `current`,
+    `cleanable`, `dirty` and optional `cleanup`/`cleanup_error`. Pass the handle as `path`
+    to `files_set_root`, `worktree_session`, `changes_open` or `worktree_cleanup`. The core
+    rechecks the checkout. Opening Changes does not change Files. Cleanup needs Mac approval.
+  - On web `tools.instructions.project_files[]` names `AGENTS.md` and `CLAUDE.md` with a
+    checked `handle` for `show_file` or a disabled `reason`. With `create=true`, pass that
+    handle to `create_file` instead; only a successful exclusive create opens the editor.
   - `navigation` carries `focus_widget`, optional
     `focus_target`, `left_tab`, `left_open` and `home_open` without the active tab or pane geometry.
     The bundled-only `library` selector reads an immutable worker snapshot while the finder, palette
@@ -304,6 +323,12 @@ Some things are never Lua's, whatever the trust:
   command in its `web_result` preset so even a refused batch releases its draft. The bundled
   Job sheet matches the `save_serial` from its Create preset, not merely the latest reply.
   `job_runs` returns only redacted history rows, never summary paths.
+  The browser host maps `web_result.last_result` to `window.last_result`:
+  `{seq, command, ok, error, data?}`. Successful `memory_list` data is
+  `{has_more, next_cursor, items}` with the same redacted notes as `atlas.memory.recent`;
+  `instruction_plan` gives `{project_id, plans:[{harness, managed_text}]}` and `session_info`
+  gives `{id, text}` except when sent to Atlas. `worktree_cleanup` reports the outcome
+  without `data`, a confirmation token or a Mac path.
 - Bundled browser **Project files** and **Quick Open** use the current checkout's opaque
   `@` handle plus a relative path. Only after validating both does the core open the file
   with `show_file`. New tab accepts checkout-relative names only. `files.preview` contains

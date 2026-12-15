@@ -838,9 +838,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		uv_u(&b, `,"reload_gen":`, s.reload.gen)
 		uv_b(&b, `,"holder_lost":`, s == &state ? holder_lost_view().lost : s.live.holder_lost.lost)
 		uv_u(&b, `,"machine":`, cur != nil ? cur.machine : 0)
-		if scope.web {
-			// Presentation only. Each command still runs with the browser's own caller.
-			uv_s(&b, `,"host_name":`, s.live.machine != "" ? s.live.machine : machine_here_name())
+		if scope.web || scope.hub {
+			// A hub's replica must not substitute the viewing Mac's name for its host.
+			host := s.live.machine
+			if host == "" && !scope.hub do host = machine_here_name()
+			if host != "" do uv_s(&b, `,"host_name":`, host)
 		}
 		caller := Caller{kind = .UI, web = scope.web, hub = scope.hub}
 		strings.write_string(&b, `,"allowed":{`)
@@ -851,8 +853,10 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		if scope.web {
 			for id in ([]string{"job_save", "proposal_approve", "proposal_dismiss", "action_item_answer", "set_home_dir", "set_folder", "add_claude_account", "add_antigravity_account", "set_claude_account_default", "set_antigravity_account_default",
 				"machine_connect", "reveal_in_finder", "add_project", "worktree_cleanup", "worktree_session", "files_set_root",
-				"memory_list", "memory_curate", "instruction_plan", "instructions_set"}) {
-				fmt.sbprintf(&b, `,"%s":%v`, id, web_may_run(id, command_spec(id).who))
+				"memory_list", "memory_curate", "memory_write", "skill_write", "instruction_plan", "instructions_set"}) {
+				allowed := web_may_run(id, command_spec(id).who)
+				if id == "memory_write" || id == "skill_write" do allowed = allowed && s.settings.atlas_learns && !s.settings.learning_paused
+				fmt.sbprintf(&b, `,"%s":%v`, id, allowed)
 			}
 		}
 		strings.write_string(&b, "}}")
@@ -1010,7 +1014,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, `{"confirmations":[`)
 		first := true
 		for &p in s.pending_confirmations {
-			if _, cleanup := p.command.(Worktree_Cleanup); cleanup && !paths do continue
+			if !paths && confirmation_mac_only(p.command) do continue
 			if !first do strings.write_byte(&b, ',')
 			first = false
 			uv_u(&b, `{"id":`, p.id)
@@ -2253,8 +2257,14 @@ uv_tools :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, b
 			uv_s(b, `,"path":`, path)
 			uv_u(b, `,"doc":`, d)
 			uv_b(b, `,"dirty":`, changed)
-		} else if root == cp.workspace {
-			if handle := ui_web_project_file(root, name); handle != "" do uv_s(b, `,"handle":`, handle)
+		} else if root != cp.workspace {
+			uv_s(b, `,"reason":`, "Switch Files to the project checkout")
+		} else {
+			create: bool
+			if handle := ui_web_project_file(root, name, &create); handle != "" {
+				uv_s(b, `,"handle":`, handle)
+				if create do uv_b(b, `,"create":`, true)
+			} else do uv_s(b, `,"reason":`, "Project file unavailable in Files")
 		}
 		strings.write_byte(b, '}')
 	}
@@ -2893,7 +2903,7 @@ uv_ide :: proc(b: ^strings.Builder, s: ^State, cp: ^Ui_Control_Plane, paths, bro
 	r, view := cp.changes, cp.changes_view
 	if browser {
 		view = nil
-		if r != nil && viewer.changes.root == r.root && r.root == ui_web_files_root() do view = &viewer.changes
+		if r != nil && viewer.changes.root == r.root && viewer.changes.tab_id == selected do view = &viewer.changes
 	}
 	show := r != nil && (paths || browser && selected != 0)
 	if show {

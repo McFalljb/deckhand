@@ -847,7 +847,10 @@ ui_supervisor_web_result :: proc(t: ^testing.T) {
 			window_link_finished(Finished_Event{request_id = 46, result = {ok = true}})
 		} else {
 			append(&state.pending_confirmations, Pending_Confirmation{id = 77, command = Worktree_Cleanup{}, caller = {kind = .UI}})
+			testing.expect(t, !run_command(Cancel_Confirmation{id = 77}, {kind = .UI}).ok && 77 in ui_sup.web_cleanup, "a browser cannot decline for the Mac")
+			viewport_test_device("")
 			testing.expect(t, run_command(Cancel_Confirmation{id = 77}, {kind = .UI}).ok)
+			viewport_test_device("again")
 		}
 		testing.expect(t, strings.contains(string(ui_sup.wbuf[:]), approved ? `"command":"worktree_cleanup","ok":true` : `"command":"worktree_cleanup","ok":false`))
 		clear(&ui_sup.wbuf)
@@ -899,8 +902,14 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	alias := json_path(view, "root")
 	if !testing.expect(t, alias != "" && strings.contains(view, `"rel":"notes.md"`) && !strings.contains(view, dir), view) do return
 	testing.expect(t, alias != fmt.tprintf("@%x", ui_view_hash(fs_real(root))) && alias == ui_web_root_id(fs_real(root)), "opaque, stable handle")
-	for name in ([]string{"AGENTS.md", "CLAUDE.md", ".pi/settings.json", ".claude/settings.json"}) do assert(tk_write(fmt.tprintf("%s/%s", root, name), "{}"))
 	state.focus_widget = "palette"
+	missing, _ := ui_view_json(&state, "tools", {web = true}, &Ui_Control_Plane{has_project = true, workspace = root, project = 1})
+	other_tools, _ := ui_view_json(&state, "tools", {web = true}, &Ui_Control_Plane{has_project = true, workspace = other, project = 2})
+	missing_settings, _ := ui_view_json(&state, "actions", {web = true})
+	for name in ([]string{"AGENTS.md", "CLAUDE.md"}) do testing.expect(t, strings.contains(missing, fmt.tprintf(`"handle":"%s/%s","create":true`, alias, name)), "create missing instructions")
+	testing.expect(t, strings.contains(other_tools, "Switch Files to the project checkout") && !strings.contains(other_tools, other), "explain sibling root")
+	for name in ([]string{".pi/settings.json", ".claude/settings.json"}) do testing.expect(t, strings.contains(missing_settings, fmt.tprintf(`"reason":"Create %s in Files first`, name)), "explain missing settings")
+	for name in ([]string{"AGENTS.md", "CLAUDE.md", ".pi/settings.json", ".claude/settings.json"}) do assert(tk_write(fmt.tprintf("%s/%s", root, name), "{}"))
 	tools, _ := ui_view_json(&state, "tools", {web = true}, &Ui_Control_Plane{has_project = true, workspace = root, project = 1})
 	palette, _ := ui_view_json(&state, "actions", {web = true})
 	for name in ([]string{"AGENTS.md", "CLAUDE.md", ".pi/settings.json", ".claude/settings.json"}) {
@@ -972,6 +981,14 @@ ui_supervisor_project_files :: proc(t: ^testing.T) {
 	state.open_sessions[0].tabs[0].kind = Changes_Tab{root = changes.root}
 	changes_view, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{changes = &changes})
 	testing.expect(t, strings.contains(changes_view, `"selected":11`) && strings.contains(changes_view, `"path":"notes.md"`) && !strings.contains(changes_view, root) && !strings.contains(changes_view, "private.pem"), "only relative non-credential changes")
+	state.focus_widget = "settings_instructions"
+	for name in ([]string{"AGENTS.md", "CLAUDE.md"}) {
+		path := fmt.tprintf("%s/%s", root, name)
+		assert(os.remove(path) == nil)
+		create(client, fmt.tprintf("%s/%s", alias, name))
+		editor, opened := active_tab().kind.(Editor_Tab)
+		testing.expect(t, opened && editor.path == path && os.is_file(path), "exclusive create opens editable instruction source")
+	}
 	state.current_session, state.selected_project = 0, 2
 	create(client, fmt.tprintf("%s/stale", alias))
 	testing.expect(t, !os.exists(fmt.tprintf("%s/stale", other)) && !os.exists(fmt.tprintf("%s/stale", root)))
@@ -1172,24 +1189,38 @@ viewport_batch :: proc(t: ^testing.T) {
 }
 
 @(test)
-viewport_changes :: proc(t: ^testing.T) {
+viewport_changes :: proc(t: ^testing.T) {check_viewport_changes(t, false)}
+
+@(test)
+viewport_changes_sibling :: proc(t: ^testing.T) {check_viewport_changes(t, true)}
+
+@(private = "file")
+check_viewport_changes :: proc(t: ^testing.T, sibling: bool) {
 	context.allocator = tk_detached(t)
 	_, attached := core_attach_window(proc() {})
 	assert(attached)
 	defer core_detach_window()
-	root := tk_dir(t, "changes-view")
-	tk_shell_session(root)
+	base := tk_dir(t, "changes-view")
+	project := fmt.tprintf("%s/project", base)
+	root := project
+	assert(tk_write(fmt.tprintf("%s/a", project)) && rd_git(project, "init", "-q"))
+	tk_shell_session(project)
+	if sibling {
+		root = fmt.tprintf("%s/sibling", base)
+		assert(rd_git(project, "add", ".") && rd_git(project, "commit", "-qm", "init"))
+		assert(rd_git(project, "worktree", "add", "-q", "-b", "feature", root))
+		assert(rd_scan(project))
+	}
 	assert(tk_write(fmt.tprintf("%s/new.txt", root), strings.concatenate({"new line\n", strings.repeat("a", 20000, context.temp_allocator)}, context.temp_allocator)))
 	state.open_sessions[0].tabs[0].kind = Changes_Tab{root = root}
-	_, git_ok := git_run(root, "init", "-q")
-	assert(git_ok)
 	r := changes_repo(root)
 	if !testing.expect(t, r != nil) do return
 	append(&r.files, Change_File{path = strings.clone("new.txt"), status = '?', unstaged = true},
 	       Change_File{path = strings.clone("private.pem"), status = '?', credential = true},
 	       Change_File{path = strings.clone("image"), status = '?', binary = true})
 	viewport_test_device("A")
-	viewer.explorer_hash = ui_view_hash(root)
+	viewer.explorer_hash = ui_view_hash(project)
+	testing.expect_value(t, ui_web_files_root(), project)
 	press :: proc(action, path: string) -> string {
 		v, _ := jg.parse_string(fmt.tprintf(`{{"kind":"deck.actions.dispatch","data":{{"kind":"native","action":"%s","args":{{"tab_id":11,"scope":"uncommitted","status":"untracked","path":"%s"}}}}}}`, action, path), .JSON, true, context.temp_allocator)
 		return ui_supervisor_dispatch({window_link_serial(), "deckhand", .Bundled, "", 0}, v, false)
@@ -1213,12 +1244,22 @@ viewport_changes :: proc(t: ^testing.T) {
 	testing.expect(t, len(viewer.changes.diff) < uiir.MAX_TEXT && strings.contains(s, "truncated"), "bounded preview")
 	testing.expect_value(t, press("changes_open_hunk", "new.txt"), "")
 	testing.expect_value(t, len(state.open_sessions[0].tabs), 2)
+	testing.expect_value(t, ui_web_files_root(), project)
 }
 
 @(test)
 web_parity_authority :: proc(t: ^testing.T) {
 	context.allocator = tk_state(t)
 	web := Caller{kind = .UI, web = true}
+	state.live.machine = "Studio"
+	hub, _ := ui_view_json(&state, "status", {hub = true})
+	settings, _ := ui_view_json(&state, "settings", {hub = true})
+	testing.expect(t, strings.contains(hub, `"host_name":"Studio"`) && strings.contains(settings, `"can_manage_tools":false`), "native hub identifies the Mac that can edit tools")
+	for enabled in ([]bool{false, true}) {
+		state.settings.atlas_learns = enabled
+		status, _ := ui_view_json(&state, "status", {web = true})
+		for cmd in ([]string{"memory_write", "skill_write"}) do testing.expect(t, strings.contains(status, fmt.tprintf(`"%s":%v`, cmd, enabled)), cmd)
+	}
 	for id in ([]string{"reveal_in_finder", "reveal"}) {
 		testing.expectf(t, !web_may_run(id, command_spec(id).who), "%s cannot open Finder from a browser", id)
 	}
@@ -1260,10 +1301,106 @@ web_session_clipboard :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(copied, "@") && !strings.contains(copied, root) && !strings.contains(copied, "/Users/"), "only the browser receives redacted text")
 		if r.data != "" do testing.expect_value(t, copied, json_path(r.data, "text"))
 	}
+	for by in ([]Caller{{kind = .Control}, {kind = .Script}, {kind = .UI, hub = true}}) {
+		for cmd in ([]Command{Copy_Path{project_id = 1}, Session_Info{project_id = 1, pi_session_id = "s10", to = "clipboard"}}) {
+			r := run_command(cmd, by)
+			testing.expectf(t, r.ok, "caller %v: %s", by.kind, r.error)
+			f, err := cw.mem_recv(end, context.temp_allocator)
+			text := json_path(string(f.payload), "request.text")
+			testing.expect(t, err == .None && text != "" && !strings.contains(text, root) && !strings.contains(text, "/Users/"), "clipboard redaction follows the destination")
+		}
+	}
+	// A running Atlas fixture with a pipe for input; never start a process.
+	home := Open_Session{id = 20, home = true, active_tab = 21, missing = true}
+	append(&home.tabs, Tab{id = 21, kind = Pi_Tab{}, status = .Running, agent = .Idle})
+	session_panes_init(&home)
+	append(&state.open_sessions, home)
+	state.home = home.id
+	term := new(Term)
+	assert(term_init(term, 80, 24))
+	terms[21] = term
+	defer drop_term(21)
+	fds: [2]posix.FD
+	assert(posix.pipe(&fds) == .OK)
+	defer posix.close(fds[0])
+	term.pty.fd, term.running = i32(fds[1]), true
+	term_vt_write(term, transmute([]u8)string("\x1b[?2004h"))
+	to_agent := Session_Info{project_id = 1, pi_session_id = "s10", to = "agent"}
+	r := run_command(to_agent, browser)
+	term.pty.fd, term.running = -1, false
+	posix.close(fds[1])
+	buf: [4096]u8
+	n := posix.read(fds[0], &buf[0], len(buf))
+	testing.expect(t, r.ok && r.data == "" && n > 0 && strings.contains(string(buf[:n]), path), "only Atlas receives the host path")
+	home_tab().waiting = true
+	r = run_command(to_agent, browser)
+	testing.expect(t, !r.ok && r.data == "", "even a failed paste has no browser result data")
+	fallback := ""
+	for {
+		f, err := cw.mem_recv(end, context.temp_allocator)
+		if err != .None do break
+		if json_path(string(f.payload), "request.op") == "clipboard_set" do fallback = json_path(string(f.payload), "request.text")
+	}
+	testing.expect(t, strings.contains(fallback, "pi-session") && !strings.contains(fallback, root) && !strings.contains(fallback, "/Users/"), "Atlas fallback follows the destination too")
 	for device in ([]string{"B", ""}) {
 		viewport_test_device(device)
 		for cmd in ([]Command{Copy_Path{project_id = 1}, Session_Info{project_id = 1, pi_session_id = "s10", to = "clipboard"}}) {
 			testing.expect(t, !run_command(cmd, browser).ok, "a queued copy cannot target another viewer")
 		}
 	}
+}
+
+// The Mac owns cleanup even when the checking worker finishes on a web link.
+// Test the protected bar's state.full/state.delta bytes as well as the Lua selectors.
+@(test)
+web_mac_confirmations :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
+	viewport_test_device("A")
+	web := Caller{kind = .UI, web = true, web_device = viewport_live}
+	@(static) finished: Result
+	finished = {}
+	old := window.test_event
+	defer window.test_event = old
+	window.test_event = proc(ev: Event) {
+		if f, ok := ev.(Finished_Event); ok && f.request_id == 77 do finished = f.result
+	}
+	path := "/Users/test/only-mac/review"
+	worktrees_apply(Worktree_Cleanup_Done{path = path, branch = "only-mac", request_id = 77}, {kind = .Internal}, 0)
+	if !testing.expect(t, len(state.pending_confirmations) == 1) do return
+	p := state.pending_confirmations[0]
+	testing.expect(t, finished.error == "needs_confirmation" && finished.confirm_token == "" && !strings.contains(finished.confirm_summary, "only-mac"))
+	r, _ := worktrees_apply(Worktree_Cleanup{path = path, confirm = p.token}, web, 0)
+	testing.expect_value(t, r.error, "confirm worktree cleanup at your Mac")
+	append(&state.pending_confirmations,
+	       Pending_Confirmation{command = Machine_Remove{no = 4}, id = 41, token = "only-mac-machine", summary = "only-mac-machine"},
+	       Pending_Confirmation{command = Dry_Dock_Remove_Resource{}, id = 42, token = "only-mac-dock", summary = "only-mac-dock"})
+	state.focus_widget = "palette"
+	for hub in ([]bool{false, true}) {
+		l := window_link_for_test()
+		l.hub, l.web = hub, !hub
+		sent: State_Sent
+		defer state_sent_free(&sent)
+		full := state_full_json(&state, &sent)
+		append(&state.pending_confirmations, Pending_Confirmation{command = Close_Tab{tab_id = 7}, id = 43, token = "visible-token", summary = "visible-close"})
+		delta, changed := state_delta_json(&state, &sent)
+		testing.expect(t, changed && strings.contains(delta, "visible-close"), "ordinary prompts still arrive")
+		attention, _ := ui_view_json(&state, "attention", {web = !hub, hub = hub})
+		testing.expect(t, strings.contains(attention, `"confirmations":[{"id":43,`) && strings.contains(attention, "visible-close"), "Attention starts at the first visible prompt")
+		for wire in ([]string{full, delta, attention}) {
+			testing.expectf(t, !strings.contains(wire, "only-mac") && !strings.contains(wire, p.token) && !strings.contains(wire, "worktree_cleanup"), "no Mac confirmation on %s", hub ? "hub" : "web")
+		}
+		if !hub {
+			palette, _ := ui_view_json(&state, "actions", {web = true})
+			testing.expect(t, strings.contains(palette, `"type":"cancel_confirmation","id":43`), "cancel targets first visible prompt")
+			for c in ([]Cancel_Confirmation{{id = p.id}, {token = p.token}, {id = 41}, {id = 42}}) do testing.expect(t, !run_command(c, web).ok, "Mac prompt cannot be cancelled from web")
+		}
+		pop(&state.pending_confirmations)
+		l.hub, l.web = false, true
+	}
+	viewport_test_device("")
+	local := state_full_json(&state)
+	testing.expect(t, strings.contains(local, p.token) && strings.contains(local, path), "the Mac still has its confirmation")
 }

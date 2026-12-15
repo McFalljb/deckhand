@@ -185,8 +185,10 @@ session_info_apply :: proc(c: Session_Info, caller: Caller) -> (Result, bool) {
 	if c.to == "agent" && caller.kind != .UI && caller.kind != .Internal do return fail("only the user sends to the agent"), false
 	f, text, err := session_info_build(c.project_id, c.pi_session_id)
 	if err != "" do return fail(err), false
-	if caller_from_web(caller) {
-		// Both the direct result and the originating browser's clipboard are path-free.
+	// Atlas runs here. Give it usable paths, never echo its input to the browser.
+	if c.to == "agent" && caller_from_web(caller) do return agent_send(fmt.tprintf("%s\n", text), caller), true
+	if caller_from_web(caller) || c.to == "clipboard" && window_link_web() {
+		// A Control or Script command can also target a paired browser's clipboard.
 		if f.file != "" do f.file = ui_web_root_id(f.file)
 		if f.cwd != "" do f.cwd = ui_web_root_id(f.cwd)
 		f.id, f.created = uv_red(f.id, false), uv_red(f.created, false)
@@ -272,7 +274,8 @@ agent_send :: proc(text: string, caller: Caller) -> Result {
 // in the bell (the user may not be looking at the drawer: it waited for pi).
 @(private = "file")
 agent_send_failed :: proc(text, why: string) -> Result {
-	window_clipboard_set(text)
+	// A pending paste may outlive the originating link.
+	window_clipboard_set(window_link_web() ? uv_red(text, false) : text)
 	notify_failed(fmt.tprintf("Send to %s", agent_name()), fmt.tprintf("%s: copied to the clipboard", why))
 	// also on screen now: it may have waited for pi, after the menu's own outcome
 	window_toast(fmt.tprintf("Send to %s: %s: copied to the clipboard", agent_name(), why), err = true)

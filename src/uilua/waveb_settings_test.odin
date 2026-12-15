@@ -154,7 +154,7 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
 		for v in FIXTURE_SMALL do assert(host_set_view(&h, v[0], v[1]))
-		assert(host_set_view(&h, "status", fmt.tprintf(`{{"focus_widget":"settings","active_tab":7,"allowed":{{"machine_connect":true,"add_claude_account":%v,"set_claude_account_default":%v,"add_antigravity_account":%v,"set_antigravity_account_default":%v}}}}`, platform == "macos", platform == "macos", platform == "macos", platform == "macos")))
+		assert(host_set_view(&h, "status", fmt.tprintf(`{{"focus_widget":"settings","active_tab":7,"host_name":"Studio","allowed":{{"machine_connect":true,"add_claude_account":%v,"set_claude_account_default":%v,"add_antigravity_account":%v,"set_antigravity_account_default":%v}}}}`, platform == "macos", platform == "macos", platform == "macos", platform == "macos")))
 		assert(host_set_view(&h, "tabs", `{"items":[{"id":7,"session":5,"kind":"editor","title":"AGENTS.md"}]}`))
 		assert(host_set_view(&h, "docs", `{"items":[{"tab":7,"kind":"editor","name":"AGENTS.md","path":"/project/AGENTS.md","doc":99}]}`))
 		assert(host_set_view(&h, "tools", `{"project":{"id":1,"label":"Harbor"},"instructions":{"shared":{"path":"/shared/AGENTS.md","doc":77,"dirty":true}},"catalog":{"items":[
@@ -284,10 +284,11 @@ waveb_settings_controls :: proc(t: ^testing.T) {
 			}
 			section(t, &h, p, "harnesses")
 			if platform == "web" {
-				for key in ([]string{"default:codex:work", "default:agy:team", "add:agy/add"}) {
+				for key in ([]string{"default:codex:work", "default:agy:team", "add:agy/add", "new:agy/create"}) {
 					i := waveb_find(tr, key)
 					testing.expectf(t, i != 0 && .Disabled in tr.nodes[i].flags, "%s is Mac-only", key)
 				}
+				testing.expect(t, has(texts_in(tr, "new", "here"), "Edit at your Mac · Studio"))
 				testing.expect_value(t, waveb_find(tr, "input:agy_dir"), 0)
 				waveb_fire(t, &h, p, "scan:agy", "press", "", `"action":"rescan"`)
 				waveb_fire(t, &h, p, "rename:agy:team", "press", "", `"action":"rename_antigravity_account"`, `"account":"team"`)
@@ -495,7 +496,7 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		delete(h.platform)
 		h.platform = strings.clone(platform)
 		h.view_rev = 1
-		assert(host_set_view(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"items":[{{"id":1,"label":"Other"}},{{"id":2,"label":"Harbor"}}],"selected":1,"recent_folders":[{{"id":4,"label":"Sketch","path":"/host/Sketch"}},{{"id":5,"label":"Archive","path":"/host/Archive","missing":true}}]}}`, platform == "macos")))
+		assert(host_set_view(&h, "workspaces", fmt.tprintf(`{{"open_folder":%v,"host":"Studio","items":[{{"id":1,"label":"Other"}},{{"id":2,"label":"Harbor"}}],"selected":1,"recent_folders":[{{"id":4,"label":"Sketch","path":"/host/Sketch"}},{{"id":5,"label":"Archive","path":"/host/Archive","missing":true}}]}}`, platform == "macos")))
 		assert(host_set_view(&h, "status", `{"current_session":5,"session_project":2,"left_tab":"sessions"}`))
 		assert(host_set_view(&h, "tabs", `{"project_sessions":3,"project_jobs":2,"project_tools":1}`))
 		assert(host_set_view(&h, "settings", `{"last_harness":"claude","harnesses":[{"id":"claude","installed":true,"name":"Claude Code","project_account":"Work"}]}`))
@@ -542,6 +543,8 @@ project_tabs_and_folders :: proc(t: ^testing.T) {
 		testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, "promote:5")].flags)
 		if platform == "web" {
 			for key in ([]string{"workspace_open", "recent:4", "promote:4"}) do testing.expect(t, .Disabled in tr.nodes[waveb_find(tr, key)].flags, key)
+			testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[waveb_find(tr, "promote:4")].sem.label), "at your Mac · Studio"))
+			testing.expect(t, has(texts_in(tr, "recent:4", "tip"), "Open at your Mac · Studio"))
 			assert(host_set_view(&h, "workspaces", `{"host":"Studio"}`))
 			assert(host_set_view(&h, "status", `{"current_session":0,"workspace_at_mac":true,"left_tab":"files"}`))
 			host_update(&h)

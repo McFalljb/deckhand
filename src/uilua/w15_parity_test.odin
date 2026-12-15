@@ -644,6 +644,9 @@ w15_machines_and_files :: proc(t: ^testing.T) {
 	h: Host
 	defer host_destroy(&h)
 	if !w15_start(t, &h, &pkg, W15_VIEWS[:]) do return
+	w15_fire(t, &h, PROFILE_DESKTOP, "context", "", "deckhand.sidebar", "machine:2")
+	testing.expect(t, !w15_has(&h, PROFILE_DESKTOP, "machine_menu", "connect"), "no online sidebar reconnect")
+	w15_fire(t, &h, PROFILE_DESKTOP, "toggle", "", "machine_menu")
 	w15_set(&h, "status", `{"current_session":5,"active_tab":10,"machine":0,"focus_widget":"settings"}`)
 	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
 		w15_section(t, &h, p, "machines")
@@ -803,6 +806,8 @@ launch_flows :: proc(t: ^testing.T) {
 		if platform == "macos" {
 			e = w15_fire(t, &h, p, "press", "", "add_project", "recent:@42")
 			testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/code/Beacon"`))
+		} else {
+			testing.expect(t, has(texts_in(&h.profiles[p].tree, "recent:@42", "note"), "Add at your Mac · Studio"))
 		}
 		e = w15_fire(t, &h, p, "submit", `{"value":"/tmp/folder"}`, "add_project", "path")
 		testing.expect(t, w15_effect(e, `"action":"add_project"`, `"cwd":"/tmp/folder"`))
@@ -949,6 +954,12 @@ web_row_menus :: proc(t: ^testing.T) {
 	w15_set(&h, "workspaces", `{"selected":1,"host":"Studio","items":[{"id":1,"label":"Harbor"}],"machines":[{"no":2,"name":"buildbox","status":"online"}],"allowed":{"machine_connect":true,"machine_add":false,"reveal":false}}`)
 	w15_set(&h, "status", `{"current_session":5,"session_project":1,"host_name":"Studio","allowed":{"worktree_cleanup":true}}`)
 	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "machine:2")
+	testing.expect(t, !w15_has(&h, D, "machine_menu", "connect"), "no online sidebar reconnect")
+	for pair in ([][2]string{{"taken", "Take back"}, {"offline", "Connect"}}) {
+		w15_set(&h, "workspaces", fmt.tprintf(`{{"selected":1,"host":"Studio","items":[{{"id":1,"label":"Harbor"}}],"machines":[{{"no":2,"name":"buildbox","status":%q}}],"allowed":{{"machine_connect":true,"machine_add":false,"reveal":false}}}}`, pair[0]))
+		i := w15_path(tr, "machine_menu", "connect")
+		testing.expect(t, i != 0 && .Disabled not_in tr.nodes[i].flags && strings.contains(w15_texts(tr, i), pair[1]), pair[1])
+	}
 	e := w15_fire(t, &h, D, "press", "", "machine_menu", "connect")
 	testing.expect(t, w15_effect(e, `"action":"machine_connect"`, `"no":2`))
 	w15_fire(t, &h, D, "context", "", "deckhand.sidebar", "session:5")

@@ -63,9 +63,10 @@ local function file_card(key, title, file, local_user, scope, seq)
 		ui.icon{key = "icon", name = "file_doc", fg = "hi"},
 		ui.column{key = "title", w = "grow", gap = 4,
 			ui.text{key = "name", title, weight = "semibold", wrap = true},
-			ui.text{key = "path", display ~= "" and display or ((file.name or "") ~= "" and file.name or not local_user and scope or "Set the main folder in Settings first"), tone = "muted", clip = true}},
-		(not local_user or available) and ui.button{key = "edit", disabled = not local_user and not file.handle, label = "Edit here →", h = 29, pad = {0, 8}, bg = "pop", border = "line",
-			on_press = local_user and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq}) or file.handle and ui.intent("project_edit", {path = file.handle}) or nil} or false}
+			ui.text{key = "path", display ~= "" and display or ((file.name or "") ~= "" and file.name or not local_user and scope or "Set the main folder in Settings first"), tone = "muted", clip = true},
+			file.reason and ui.text{key = "reason", file.reason, tone = "muted", wrap = true} or false},
+		(not local_user or available) and ui.button{key = "edit", disabled = not local_user and not file.handle, label = file.create and "Create & edit →" or "Edit here →", h = 29, pad = {0, 8}, bg = "pop", border = "line",
+			on_press = local_user and ui.intent("edit", {key = key, path = path, scope = scope, doc = file.doc or 0, dirty = file.dirty, seq = seq}) or file.handle and ui.intent("project_edit", {path = file.handle, create = file.create}) or nil} or false}
 end
 
 local function editor(p, st, file, compact)
@@ -240,7 +241,8 @@ return ui.component{
 	intents = {
 		harness = function(st, a) st.harness = a.id end,
 		project_edit = function(st, a)
-			deck.actions.dispatch(deck.act("show_file", {path = a.path}))
+			-- The browser's exclusive create opens only the file it created.
+			deck.actions.dispatch(deck.act(a.create and "create_file" or "show_file", {path = a.path}))
 			deck.actions.dispatch(deck.act("set_focus", {widget = ""}))
 		end,
 		edit = function(st, a)

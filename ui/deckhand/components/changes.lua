@@ -59,7 +59,7 @@ return ui.component{
 		for i, w in ipairs(p.worktrees) do
 			if not opened[w.path] and p.session ~= 0 then
 				repos[#repos + 1] = ui.button{key = "tree:" .. i, label = w.branch ~= "" and w.branch or w.path, h = 26,
-					desc = w.path, on_press = deck.act("changes_open", {session = p.session, path = w.path})}
+					desc = not p.web and w.path or nil, on_press = deck.act("changes_open", {session = p.session, path = w.path})}
 			end
 		end
 		local rows, staged, unstaged, committed = {}, 0, 0, 0

@@ -290,7 +290,7 @@ local function results(p, st)
 			end
 			if a.id == "deck_view" then add("quick:all_sessions", "Deck: every session", "Action", "deck", act, not a.enabled) end
 			local detail = (a.reason or a.local_edit) and "At your Mac · " .. p.host or a.shortcut
-			if a.reason == "Not in the web editor" or a.id == "goto_symbol" and a.reason then detail = a.reason end
+			if a.reason == "Not in the web editor" or a.reason and (a.id == "goto_symbol" or a.id == "edit_project_settings" or a.id == "edit_claude_project_settings") then detail = a.reason end
 			add("action:" .. a.id, a.title, "Action", "play", act, not act or not a.enabled, detail)
 		end
 	else

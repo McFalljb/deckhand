@@ -13,7 +13,7 @@ import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
-@(private = "file")
+@(private)
 rd_git :: proc(dir: string, args: ..string) -> bool {
 	full := make([dynamic]string, context.temp_allocator)
 	append(&full, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main")
@@ -22,7 +22,7 @@ rd_git :: proc(dir: string, args: ..string) -> bool {
 	return ok
 }
 
-@(private = "file")
+@(private)
 rd_scan :: proc(dir: string) -> bool {
 	if r := wt_repo_for(dir); r != nil {
 		r.started = {}
@@ -103,7 +103,7 @@ fs_read_in_a_listed_checkout :: proc(t: ^testing.T) {
 	viewer.explorer_hash = ui_view_hash(proj)
 	web_files, _ := ui_view_json(&state, "files", {web = true}, &Ui_Control_Plane{worktrees = wt_repo_for(proj)})
 	testing.expect(t, strings.contains(web_files, ui_web_root_id(wt)) && !strings.contains(web_files, base), "worktree menu with no host paths")
-	for action in ([]string{"worktree_session", "files_set_root", "worktree_cleanup"}) {
+	for action in ([]string{"worktree_session", "files_set_root", "worktree_cleanup", "changes_open"}) {
 		for path in ([]string{wt, ui_web_root_id(other_wt), ui_web_root_id(fake), ui_web_root_id(wt)}) {
 			args := make(json.Object, context.temp_allocator)
 			args["path"] = json.String(path)

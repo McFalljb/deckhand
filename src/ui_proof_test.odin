@@ -1326,10 +1326,6 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 		switch id {
 		case "goto_symbol":
 			testing.expect_value(t, why, "Symbols open in the Mac window for now")
-		case "edit_ui", "files_refresh", "edit_project_settings", "edit_claude_project_settings":
-			testing.expectf(t, why == "", "%s has a Lua browser action", id)
-		case "reveal_file", "files_reveal_finder", "open_folder":
-			testing.expectf(t, why != "" && !r["enabled"].(json.Boolean), "%s is Mac-only in Lua", id)
 		}
 		if id == "atlas_learns" do testing.expect(t, why == "set_atlas_learns" && "command" not_in r, "Agent memory is a Mac-only toggle")
 		if id == "confirm_pending" do testing.expect(t, why != "" && "command" not_in r, "only the Mac can confirm from the palette")
@@ -1411,6 +1407,68 @@ palette_web_actions_complete :: proc(t: ^testing.T) {
 		for key in ([]string{"goto", "action:goto_symbol"}) {
 			i := proof_find(tr, key)
 			testing.expectf(t, i != 0 && (.Disabled not_in tr.nodes[i].flags) == present, "%s matches projected symbols (%v)", key, present)
+		}
+	}
+	// Compare rendered palette rows with the controls outside the action table.
+	// For settings, Quick Open reads the independent project index, not actions.
+	enabled := make(map[string]bool, context.temp_allocator)
+	control :: proc(t: ^testing.T, tr: ^uiir.Tree, key: string) -> bool {
+		i := proof_find(tr, key)
+		testing.expectf(t, i != 0, "missing Lua control %s", key)
+		return i != 0 && .Disabled not_in tr.nodes[i].flags
+	}
+	event :: proc(t: ^testing.T, h: ^uilua.Host, key, event: string, args := "") {
+		ok, why := uilua.host_event(h, 0, proof_id(&h.profiles[0].tree, key), event, args)
+		testing.expectf(t, ok, "%s: %s", key, why)
+		uilua.host_update(h)
+	}
+	h.view_rev += 1
+	ws, _ := core.ui_view_json(&core.state, "workspaces", {web = true})
+	assert(uilua.host_set_view(&h, "workspaces", ws))
+	assert(uilua.host_set_view(&h, "status", `{"current_session":5,"left_tab":"files","focus_widget":"settings"}`))
+	assert(uilua.host_set_view(&h, "files", `{"root":"@abc","visible":[{"path":"@abc/main.odin","name":"main.odin","rel":"main.odin"}]}`))
+	uilua.host_update(&h)
+	event(t, &h, "section:appearance", "press")
+	enabled["edit_ui"] = control(t, tr, "sub:edit_ui")
+	enabled["open_folder"] = control(t, tr, "workspace_open")
+	enabled["files_refresh"] = control(t, tr, "refresh")
+	event(t, &h, "path:main.odin", "context")
+	enabled["files_reveal_finder"] = control(t, tr, "reveal")
+	enabled["reveal_file"] = enabled["files_reveal_finder"]
+	for present in ([]bool{false, true}) {
+		dir := proof_data_dir(present ? "palette-settings" : "palette-empty")
+		defer proof_rm(dir)
+		root := core.fs_real(dir)
+		// A non-repository walk skips dotfolders. Index the two real files with git.
+		_, initialized := core.git_run(root, "init", "-q")
+		assert(initialized)
+		if present do for folder in ([]string{".pi", ".claude"}) {
+			os.make_directory(fmt.tprintf("%s/%s", root, folder))
+			_ = os.write_entire_file(fmt.tprintf("%s/%s/settings.json", root, folder), transmute([]u8)string("{}"))
+		}
+		if present {
+			_, indexed := core.git_run(root, "add", "-f", ".pi/settings.json", ".claude/settings.json")
+			assert(indexed)
+		}
+		core.state.projects[0].cwd = root
+		for &session in core.state.open_sessions do session.cwd = root
+		core.fs_project_files(root)
+		h.view_rev += 1
+		for selector in ([]string{"status", "files", "actions"}) {
+			view, _ := core.ui_view_json(&core.state, selector, {web = true})
+			assert(uilua.host_set_view(&h, selector, view))
+		}
+		uilua.host_update(&h)
+		event(t, &h, "query", "change", `{"value":""}`)
+		for pair in ([][2]string{{"edit_project_settings", "path:.pi/settings.json"}, {"edit_claude_project_settings", "path:.claude/settings.json"}}) {
+			i := proof_find(tr, pair[1])
+			enabled[pair[0]] = i != 0 && .Disabled not_in tr.nodes[i].flags
+			testing.expectf(t, enabled[pair[0]] == present, "%s indexed when present", pair[1])
+		}
+		for pair in ([][2]string{{"edit_ui", "Edit UI"}, {"open_folder", "Open folder in IDE"}, {"files_refresh", "Refresh files"}, {"files_reveal_finder", "Reveal in Finder"}, {"reveal_file", "Reveal in Finder"}, {"edit_project_settings", "Edit project pi settings"}, {"edit_claude_project_settings", "Edit project Claude settings"}}) {
+			event(t, &h, "query", "change", fmt.tprintf(`{{"value":%q}}`, pair[1]))
+			key := fmt.tprintf("action:%s", pair[0])
+			testing.expectf(t, control(t, tr, key) == enabled[pair[0]], "%s matches its Lua control", pair[0])
 		}
 	}
 	core.state.focus_widget = "shortcuts"

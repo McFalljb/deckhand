@@ -4212,24 +4212,29 @@ dialogs. Your own Lua components and approved mods' show there too. What the bro
   “Symbols open in the Mac window for now”. **Refresh files** updates the browser’s tree.
   Browser, app and image tabs show at the Mac.
 - **Worktrees** lets you open a checkout in Files or start a **New session** there.
+  In **Changes**, select another checkout to review it without switching the Files tree.
   **Clean up…** checks eligibility, then asks you to **Confirm at your Mac · <host>**.
   **Open session** on a Dry Dock can add it as a project by dock ID (`add_project` with
   `folder_id`), without showing the host path. **Open folder…** and **Reveal in Finder**
-  stay at the Mac.
+  stay at the Mac, as do recent folders and adding a folder already open there in the IDE.
 - **Session info**, **Copy session info**, **Send to Atlas** and **Copy path** work from
   the row menu. Copy in the browser’s dialog to put text on that device’s clipboard.
   Folder and transcript paths appear as opaque `@` handles, not absolute Mac paths.
-- In **Machines** or **Fleet**, use **Connect**, **Reconnect** or **Take back**.
-  Under **Harnesses**, **Rename**, **Remove…** and **Scan again** work here; **Add account**
-  and **Make default** require the Mac.
+  **Send to Atlas** pastes the real paths into Atlas on the host, without sending the message.
+- In the sidebar, **Connect** an offline machine or **Take back** one in use elsewhere.
+  **Fleet** offers **Reconnect**.
+  Under **Harnesses**, **Rename**, **Remove…** and **Scan again** work here; **Add account**,
+  Antigravity’s **Create profile** and **Make default** require the Mac.
 - **Instructions** lets you **Preview** the plan and **Edit here →** opens project
-  `AGENTS.md` and `CLAUDE.md` in the active editable checkout. The shared file and
-  applying instructions stay on the Mac. The palette can open project pi and Claude
-  settings files and **Edit UI…** for inspection. Setup templates **Apply · Live**,
+  `AGENTS.md` and `CLAUDE.md`. Choose **Create & edit →** for a missing file. If Files
+  shows another worktree, switch it to the project checkout first. The shared file and
+  applying instructions stay on the Mac. The palette can open existing project pi and Claude
+  settings files (create missing ones in Files first) and **Edit UI…** for inspection. Setup templates **Apply · Live**,
   **Apply · Pinned**, **Unlink**, **Sync** and **Save** require the Mac.
 - In **Atlas → Memory**, **Load more** reads another page of redacted notes.
-  Use **Edit** on memory notes and **Create skill** at the Mac: edits from a browser
-  count as agent writes.
+  With **Agent memory** on, **Edit** on an eligible note and **Create skill** in Settings
+  are available in the browser. **Saved as an agent write** means the agent safety rules
+  apply. If **Agent memory is off**, turn it on at the Mac first.
 - **Settings** can rescan sessions, refresh the shell environment, reload pi tabs, restart
   Claude tabs and show jobs. System folder choosers and copying a control token stay at the Mac.
   The Inspector's proposal count opens Atlas; reviewing proposals still needs the Mac.

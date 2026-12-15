@@ -135,7 +135,9 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				}
 				testing.expect_value(t, count, 1)
 				key, event, want = "folder", "submit", `"action":"setup_done"`
-			case "fleet": key, want = "connect", `"action":"machine_connect"`
+			case "fleet":
+				key, want = "connect", `"action":"machine_connect"`
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[lookup(tr, comp, key)].sem.label), "Reconnect")
 			case "notifications":
 				key, want = "n:9", `"action":"focus_tab"`
 				group := tr.nodes[tr.nodes[lookup(tr, comp, key)].parent].kind

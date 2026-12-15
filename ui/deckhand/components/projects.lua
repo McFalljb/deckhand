@@ -45,7 +45,7 @@ local function folders(p, st, compact, close, add)
 		local act = path and not (add and x.missing) and (add and deck.act("add_project", {cwd = path}) or deck.act("open_workspace", {path = path}))
 		rows[#rows+1] = ui.button{key = "recent:" .. x.id, icon = "folder", w = "grow", h = 38, disabled = not act,
 			on_press = act and ui.intent(add and "promote" or "run", {act = act}) or nil,
-			ui.text{key = "name", x.label .. (x.missing and " · Missing" or ""), w = "grow", clip = true}, ui.text{key = "note", not path and note or add and "Add as project" or "Open in IDE", tone = "muted"}}
+			ui.text{key = "name", x.label .. (x.missing and " · Missing" or ""), w = "grow", clip = true}, ui.text{key = "note", not path and (add and "Add " or "Open ") .. note or add and "Add as project" or "Open in IDE", tone = "muted"}}
 	end
 	if add and not p.web and #p.repositories > 0 and last > #p.recent then
 		heading("Discovered repositories")

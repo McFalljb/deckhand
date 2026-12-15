@@ -299,8 +299,8 @@ local function checkout(p, st)
 			rows[#rows + 1] = ui.row{key = "folder:" .. folder.id, gap = 6, align = "center",
 				ui.button{key = "recent:" .. folder.id, icon = "folder", label = folder.label .. (folder.missing and " · Missing" or ""), w = "grow", clip = true,
 					disabled = not local_path, on_press = local_path and deck.act("open_workspace", {path = local_path}) or nil,
-					ui.tooltip{key = "tip", local_path or "Open at your Mac"}},
-				ui.button{key = "promote:" .. folder.id, label = local_path and "Add as project" or "Add at your Mac", fg = "hi",
+					ui.tooltip{key = "tip", local_path or "Open at your Mac · " .. p.host}},
+				ui.button{key = "promote:" .. folder.id, label = local_path and "Add as project" or "Add at your Mac · " .. p.host, fg = "hi",
 					disabled = not promote, on_press = promote and deck.act("add_project", {cwd = local_path}) or nil}}
 		end
 	end
@@ -312,7 +312,7 @@ local function checkout(p, st)
 			#p.recent > 0 and ui.button{key = "recent_folders", label = "Recent folders", h = 28, selected = st.recent == true,
 				icon = st.recent and "chevron_up" or "chevron_down", on_press = ui.intent("recent")} or false,
 			ui.spacer{key = "gap", grow = 1},
-			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project · at your Mac", h = 28, bg = "sel", fg = "hi",
+			p.workspace and ui.button{key = "promote", label = p.path and "Add as project" or "Add as project · at your Mac · " .. p.host, h = 28, bg = "sel", fg = "hi",
 				disabled = not p.path, on_press = p.path and deck.act("add_project", {cwd = p.path}) or nil} or
 			ui.button{key = "changes", h = 27, pad = {0, 8}, label = "Changes", bg = "sel", fg = "hi", disabled = p.session == 0, on_press = p.session ~= 0 and ui.intent("changes", {session = p.session, path = not p.web and p.root or nil}) or nil}},
 		#rows > 0 and ui.scroll{key = "recent_list", max_h = 200, pad = {4, 12}, gap = 3, table.unpack(rows)} or false}

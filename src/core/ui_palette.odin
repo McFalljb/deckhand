@@ -24,14 +24,14 @@ ui_palette_allowed :: proc(id: string) -> bool {
 }
 
 // Toggle to the last real session, or the first one visible in the Bridge.
-deck_view_action :: proc() -> (Command, bool) {
-	if cur_view() != nil do return Show_No_Session{}, true
-	if s := find_session(state.shown_before); s != nil && !s.home do return Focus_Session{session = s.id}, true
+deck_view_action :: proc(web := false) -> (Command, bool) {
+	if s := cur_view(); s != nil && (!web || !files_ad_hoc(s)) do return Show_No_Session{}, true
+	if s := find_session(state.shown_before); s != nil && !s.home && (!web || !files_ad_hoc(s)) do return Focus_Session{session = s.id}, true
 	for s in sidebar_open() do return Focus_Session{session = s.id}, true
 	return Show_No_Session{}, false
 }
 
-ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
+ui_palette_actions :: proc(out: ^strings.Builder, s: ^State, current: u64) {
 	strings.write_string(out, `{"allowed":{`)
 	// Commands with a dynamic argument supplied by the row.
 	for id, i in ([]string{"machine_connect", "machine_login", "machine_install", "machine_linger", "machine_open_page", "machine_remove", "add_project", "new_app_tab"}) {
@@ -77,15 +77,15 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	open := make([dynamic]u64, context.temp_allocator)
 	recent, least: ^Open_Session
 	for &os in s.open_sessions {
-		if os.id == s.current_session do cs = &os
+		if os.id == current do cs = &os
 		if os.home || files_ad_hoc(&os) do continue
 		append(&open, os.id)
-		if os.id != s.current_session {
+		if os.id != current {
 			if recent == nil || os.shown_at > recent.shown_at do recent = &os
 			if least == nil || os.shown_at < least.shown_at do least = &os
 		}
 	}
-	sid, pid := s.current_session, s.selected_project
+	sid, pid := current, s.selected_project
 	tab := session_focused_tab(cs)
 	tid := session_focused_id(cs)
 	pane := cs != nil ? cs.focused_pane : 0
@@ -328,7 +328,7 @@ ui_palette_actions :: proc(out: ^strings.Builder, s: ^State) {
 	unread := Set_Unread{pi_session_id = pi, unread = true}
 	if terminal do unread = {tab_id = tid, unread = true}
 	row(b, "mark_unread", "Mark as unread", unread, local_session && !cs.home && (terminal || pi != ""), keys = "⇧⌘U")
-	deck, can_toggle := deck_view_action()
+	deck, can_toggle := deck_view_action(web = true)
 	row(b, "deck_view", "Toggle Deck view", deck, can_toggle, keys = "⇧⌘\\")
 	row(b, "markdown_preview", "Markdown preview", Markdown_Set_View{tab_id = tid, source = !source}, markdown, keys = "⇧⌘V")
 	row(b, "app_inspect", "Inspect app boxes", App_Inspect{tab_id = tid, on = true}, tab != nil && tab_kind_name(tab.kind) == "app")

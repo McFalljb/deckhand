@@ -533,29 +533,66 @@ web_view_atlas_files_dir :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_dir(), main_dir)
 }
 
-// IDE-only documents never consume a session shortcut, attention row,
-// Bridge position or legacy browser row. A registered session stays visible.
+// Toggling a local IDE session cannot change any other device's view,
+// including its pane layout, session counts and keyboard targets.
 @(test)
-workspace_session_is_private :: proc(t: ^testing.T) {
-	context.allocator = tk_state(t)
+workspace_projection_identity :: proc(t: ^testing.T) {
+	context.allocator = tk_detached(t)
+	_, attached := core_attach_window(proc() {})
+	assert(attached)
+	defer core_detach_window()
 	append(&state.projects, Project{id = 1, cwd = "/registered"})
-	append(&state.open_sessions, Open_Session{id = 42, agent = .Files, cwd = "/sketch"}, Open_Session{id = 43, project_id = 1, cwd = "/registered"})
-	for list in ([][]^Open_Session{sidebar_open(), sidebar_open_all()}) do testing.expect(t, len(list) == 1 && list[0].id == 43, "only registered Bridge row")
-	for deck in ([]bool{false, true}) {
-		rows := attention_rows(deck = deck)
-		testing.expect(t, len(rows) == 1 && rows[0].session.id == 43, "only registered attention row")
-	}
-	state.focus_widget = "palette"
-	palette, _ := ui_view_json(&state, "actions", {web = true})
-	testing.expect(t, strings.contains(palette, `"session":43`) && !strings.contains(palette, `"session":42`), "palette skips local Files sessions")
-	sections := state_sections(&state)
-	out := web_view_cached(sections[:])
-	for prefix in ([]string{"webo", "webst"}) {
-		visible := false
-		for x in out {
-			testing.expectf(t, x[0] != fmt.tprintf("%s:42", prefix), "unexpected %s row", prefix)
-			if x[0] == fmt.tprintf("%s:43", prefix) do visible = true
+	append(&state.open_sessions, Open_Session{id = 43, project_id = 1, cwd = "/registered"})
+	state.selected_project = 1
+	snapshot :: proc(t: ^testing.T, active: bool) -> map[string]string {
+		out := make(map[string]string, context.temp_allocator)
+		for scope, i in ([]Ui_View_Scope{{web = true}, {web = true, profile = "compact"}, {hub = true}}) {
+			for selector in UI_VIEW_SELECTORS {
+				text, _ := ui_view_json(&state, selector, scope)
+				if active && scope.web && selector == "status" {
+					// Only this marker is public, not the workspace path, title or session.
+					testing.expect_value(t, json_path(text, "workspace_at_mac"), "true")
+					testing.expect_value(t, json_path(text, "session_project"), "0")
+					text, _ = strings.replace_all(text, `,"workspace_at_mac":true`, "", context.temp_allocator)
+				}
+				out[fmt.tprintf("%d:%s", i, selector)] = text
+			}
+			when TEST_HOOKS {
+				link := Window_Link{web = scope.web, hub = scope.hub}
+				old := window_link_swap_for_test(&link)
+				out[fmt.tprintf("%d:wire", i)] = state_full_json(&state)
+				window_link_swap_for_test(old)
+			}
 		}
-		testing.expect(t, visible, prefix)
+		sections := state_sections(&state)
+		for x in web_view_cached(sections[:]) do out[strings.clone(x[0], context.temp_allocator)] = strings.clone(x[1], context.temp_allocator)
+		for rows, i in ([][]^Open_Session{sidebar_open(), sidebar_open_all()}) do for s, j in rows do out[fmt.tprintf("bridge:%d:%d", i, j)] = fmt.tprintf("%d", s.id)
+		for deck in ([]bool{false, true}) do for row, i in attention_rows(deck = deck) do out[fmt.tprintf("attention:%v:%d", deck, i)] = fmt.tprintf("%d", row.session.id)
+		out["roots"] = fmt.tprintf("%v", fs_roots())
+		return out
+	}
+	s := Open_Session{id = 42, agent = .Files, cwd = "/sketch", active_tab = 44}
+	append(&s.tabs, Tab{id = 44, title = "draft", unseen = true, kind = Editor_Tab{path = "/sketch/draft"}})
+	for active in ([]bool{false, true}) {
+		// Inactive: an unrelated local tab. Active: the same parked Mac
+		// workspace before and after opening its first file.
+		if active {
+			remember_workspace(s.cwd)
+			state.files.standalone = true
+		}
+		viewport_test_device("phone")
+		state.focus_widget = "palette"
+		before := snapshot(t, active)
+		testing.expect(t, "webo:43" in before && "webst:43" in before && strings.contains(before["0:actions"], `"session":43`))
+		for key in ([]string{"bridge:0:0", "bridge:1:0", "attention:false:0", "attention:true:0"}) do testing.expect_value(t, before[key], "43")
+		append(&state.open_sessions, s)
+		if active do state.current_session = s.id
+		else do state.shown_before = s.id
+		after := snapshot(t, active)
+		testing.expect_value(t, len(after), len(before))
+		for key, text in after do testing.expectf(t, key in before && before[key] == text, "local Files (active=%v) changed %s", active, key)
+		pop(&state.open_sessions)
+		state.current_session, state.shown_before = 0, 0
+		viewport_test_device("")
 	}
 }

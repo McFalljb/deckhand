@@ -57,10 +57,14 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 	if cp == nil do cp = &none
 	b := strings.builder_make(context.temp_allocator)
 	paths := !scope.web && !scope.hub
+	// A remote device sees the same focus as if this Mac's local IDE
+	// session were absent. Keep its tab and session IDs out of commands too.
+	current := s.current_session
+	if !paths && current != 0 && (selector == "sessions" || selector == "tabs" || selector == "status" || selector == "actions") && files_workspace(s) != "" do current = 0
 	switch selector {
 	case "actions":
 		if scope.web && !scope.hub && (ui_focus_widget(s.focus_widget) == "palette" || settings_focus(s.focus_widget) || s.focus_widget == "shortcuts") {
-			ui_palette_actions(&b, s)
+			ui_palette_actions(&b, s, current)
 		} else do strings.write_string(&b, `{"items":[]}`)
 	case "library":
 		if scope.library != nil && !scope.hub && (ui_library_wanted(s) || ui_focus_widget(s.focus_widget) == "picker" || ui_focus_widget(s.focus_widget) == "palette") {
@@ -200,7 +204,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		strings.write_string(&b, "]}")
 	case "sessions":
-		uv_u(&b, `{"current":`, s.current_session)
+		uv_u(&b, `{"current":`, current)
 		uv_u(&b, `,"home":`, s.home)
 		tab := s.layout.left_tab
 		if tab == .Docks || tab == .All_Jobs || tab == .Inventory || (tab == .Sessions && (ui_focus_widget(s.focus_widget) == "atlas" || s.home_open)) {
@@ -311,6 +315,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		// Work-bar metadata, not part of status (every focus reader).
 		uv_u(&b, `{"job_count":`, u64(len(s.jobs)))
 		project, _ := ui_control_plane_focus(s)
+		if !paths && ui_workspace_at_mac(s) do project = 0
 		if project != 0 {
 			sessions, jobs, tools: u64
 			for &os in s.open_sessions do if !os.home && os.project_id == project && os.agent != .Files do sessions += 1
@@ -335,7 +340,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				strings.write_string(&b, "]}")
 			}
 		}
-		for &os in s.open_sessions do if os.id == s.current_session {
+		for &os in s.open_sessions do if os.id == current {
 			title := os.title
 			if os.agent == .Claude && os.machine == 0 && s == &state do title = uv_red(open_session_title(&os, false), paths)
 			uv_s(&b, `,"session_title":`, title)
@@ -437,8 +442,11 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		strings.write_string(&b, "]}")
 	case "panes":
 		strings.write_string(&b, `{"sessions":[`)
-		for &os, i in s.open_sessions {
-			if i > 0 do strings.write_byte(&b, ',')
+		first := true
+		for &os in s.open_sessions {
+			if !paths && files_ad_hoc(&os) do continue
+			if !first do strings.write_byte(&b, ',')
+			first = false
 			uv_u(&b, `{"session":`, os.id)
 			uv_u(&b, `,"focused":`, os.focused_pane)
 			uv_u(&b, `,"zoomed":`, os.zoomed_pane)
@@ -603,18 +611,18 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		cur: ^Open_Session
 		open: u64
 		for &os in s.open_sessions {
-			if os.id == s.current_session do cur = &os
+			if os.id == current do cur = &os
 			if !os.home && !files_ad_hoc(&os) do open += 1
 		}
 		active: u64
 		if cur != nil do if t := session_focused_tab(cur); t != nil do active = t.id
-		uv_u(&b, `{"current_session":`, s.current_session)
+		uv_u(&b, `{"current_session":`, current)
 		uv_u(&b, `,"active_tab":`, active)
 		// The address and mode counts need no subscription to every session or job update.
 		uv_s(&b, `,"left_tab":`, enum_wire_name(s.layout.left_tab))
-		if scope.web && ui_workspace_at_mac(s) {
+		if !paths && ui_workspace_at_mac(s) {
 			uv_u(&b, `,"session_project":`, 0)
-			uv_b(&b, `,"workspace_at_mac":`, true)
+			if scope.web do uv_b(&b, `,"workspace_at_mac":`, true)
 		} else if root := files_workspace(s); root != "" {
 			uv_u(&b, `,"session_project":`, 0)
 			uv_s(&b, `,"workspace":`, uv_base(root))
@@ -807,6 +815,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 		}
 		waiting, unseen, questions, errors := 0, 0, 0, 0
 		for &os in s.open_sessions do for &t in os.tabs {
+			if !paths && files_ad_hoc(&os) do continue
 			if t.waiting do waiting += 1
 			if t.unseen do unseen += 1
 			if t.agent == .Error do errors += 1

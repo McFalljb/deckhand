@@ -195,6 +195,7 @@ tab_tier :: proc(t: Tab) -> int {
 
 // A session's tier: its most urgent tab's (NEED_NONE: nothing needs the user and nothing works).
 session_need :: proc(s: ^Open_Session) -> int {
+	if files_ad_hoc(s) do return NEED_NONE
 	best := NEED_NONE
 	for t in s.tabs {
 		if is_home_main_tab(s, t) do continue

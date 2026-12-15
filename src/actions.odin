@@ -843,6 +843,7 @@ ACTIONS := [?]Action {
 	}},
 	// editor (editor_*.odin)
 	{id = "open_file", label = "Open file…", keys = "⌘P", make = proc() -> (core.Command, bool) {
+		if state.focus_widget == "palette" && ui_bridge_requested.id == "open_file" do return core.Set_Focus{""}, true
 		if core.fs_base_dir() == "" || core.cur() == nil do return nil, false
 		return core.Set_Focus{"palette"}, true
 	}, prepare = proc() {ui_bridge_request("open_file")}},

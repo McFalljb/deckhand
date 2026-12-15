@@ -78,9 +78,10 @@ local function results(p, st)
 	local function add(key, label, group, icon, act, disabled, detail, hint, file_score)
 		local total = file_score or rank(label, detail)
 		if not total then return end
-		local row = {key = key, label = label, group = group, icon = icon, act = act, disabled = disabled,
+		local identity = act and act.action == "open_session" and ("saved:" .. key:sub(9)) or key
+		local row = {key = key, identity = identity, label = label, group = group, icon = icon, act = act, disabled = disabled,
 			detail = hint and hint ~= "" and hint or detail, score = total, order = #out,
-			kind = #words > 0 and KIND[group] or 0, recent = not disabled and recent[key] or 9}
+			kind = #words > 0 and KIND[group] or 0, recent = not disabled and recent[identity] or 9}
 		if ordered and #out > 0 and better(row, out[#out]) then ordered = false end
 		out[#out + 1] = row
 	end
@@ -142,23 +143,35 @@ local function results(p, st)
 		quick("tools", "All workspace tools", "deck", deck.act("set_left_tab", {tab = "inventory", keep_layout = true}))
 		if not p.web then quick("deck", "Deck", "deck", deck.act("show_no_session")) end
 	end
-	if not p.web then
-		for _, m in ipairs(p.machines) do
-			local args = {no = m.no}
-			if m.status == "online" then
-				add("page:" .. m.no, "Open web page on " .. m.name .. "…", "Page", "file", nil)
-				if m.hub_add_project then add("folder:" .. m.no, "Add folder on " .. m.name .. "…", "Folder", "folder_open", nil) end
-			elseif m.status == "needs_login" then
-				add("login:" .. m.no, "Log in to " .. m.name .. "…", "Machine", "file_shell", deck.act("machine_login", args))
-			elseif m.status == "offline" or m.status == "taken" or m.status == "refused" or m.status == "unsupported" then
-				add("connect:" .. m.no, (m.status == "taken" and "Take back " or "Connect to ") .. m.name, "Machine", "file_shell", deck.act("machine_connect", args))
-			end
-			add("remove:" .. m.no, "Remove machine " .. m.name .. "…", "Machine", "file_shell", deck.act("machine_remove", args))
+	-- These decisions come from the same machine_action_label and command
+	-- authority as the native window. An install in progress offers Cancel.
+	local function local_row(key, title, kind, icon, command, args, disabled, detail)
+		local denied = p.web and not p.allowed[command]
+		add(key, title, kind, icon, args and deck.act(command, args), denied or disabled, detail, denied and "At your Mac")
+	end
+	for _, m in ipairs(p.machines) do
+		local action = m.action or (m.status == "offline" and "Connect" or "")
+		local args = {no = m.no}
+		if m.status == "online" then
+			local_row("page:" .. m.no, "Open web page on " .. m.name .. "…", "Page", "file", "machine_open_page", nil, false, m.target)
+			if m.hub_add_project then local_row("folder:" .. m.no, "Add folder on " .. m.name .. "…", "Folder", "folder_open", "add_project", nil, false, m.target) end
 		end
-		for _, c in ipairs(p.cases) do
-			if c.group == "open" then
-				add("problem:" .. c.id, "Investigate " .. c.title, "Problem", "file_agent", deck.act("atlas_investigate", {case_id = c.id}), c.investigating, "Atlas problem")
+		if action ~= "" then
+			local command, key = "machine_connect", "connect"
+			if action == "Log in…" then command, key = "machine_login", "login"
+			elseif action == "Keep running…" then command, key = "machine_linger", "linger"
+			elseif action == "Cancel" or action == "Install…" or action == "Update" or action == "Retry" then
+				command, key = "machine_install", "install"
+				args.cancel = action == "Cancel"
 			end
+			local label = action == "Connect" and "Connect to" or action == "Cancel" and "Cancel installation on" or action
+			local_row(key .. ":" .. m.no, label .. " " .. m.name, "Machine", "file_shell", command, args, false, m.target)
+		end
+		local_row("remove:" .. m.no, "Remove machine " .. m.name .. "…", "Machine", "file_shell", "machine_remove", {no = m.no}, false, m.target)
+	end
+	for _, c in ipairs(p.cases) do
+		if c.group == "open" then
+			local_row("problem:" .. c.id, "Investigate " .. c.title, "Problem", "file_agent", "atlas_investigate", {case_id = c.id}, c.investigating, "Atlas problem")
 		end
 	end
 	if p.app_session then
@@ -208,9 +221,15 @@ local function results(p, st)
 	return ranked()
 end
 
+-- Only durable identities get a boost after a restart. In particular, tab,
+-- document and open-session numbers can belong to different objects next run.
+local function stable(key)
+	return key and key:match("^[%w_]+:[%w_.:%-]+$") and (key:match("^action:") or key:match("^quick:") or key:match("^mod:") or key:match("^project:") or key:match("^saved:"))
+end
+
 local function run(r)
 	if not r.act then return ui.intent("form", {key = r.key, label = r.label}) end
-	local remember = not r.key:match("^path:") and not r.key:match("^symbol:") and r.key:match("^[%w_]+:[%w_.:%-]+$")
+	local remember = stable(r.identity) and r.identity or nil
 	return ui.intent("run", {act = r.act, recent = remember})
 end
 
@@ -259,8 +278,12 @@ end
 
 return ui.component{
 	id = "deckhand.palette",
-	state = {schema = 2, defaults = {query = "", recents = {}}, persist = {"recents"},
-		migrate = function(old) return {recents = old.recent and {old.recent} or {}} end},
+	state = {schema = 3, defaults = {query = "", recents = {}}, persist = {"recents"},
+		migrate = function(old)
+			local keys = {}
+			for _, key in ipairs(old.recents or {old.recent}) do if stable(key) then keys[#keys + 1] = key end end
+			return {recents = keys}
+		end},
 	select = function(v)
 		local ws, ss, dv, tl, av, fv = v.workspaces or {}, v.sessions or {}, v.docs or {}, v.tools or {}, v.actions or {}, v.files or {}
 		local status, tabs = v.status or {}, v.tabs or {}
@@ -272,7 +295,7 @@ return ui.component{
 		local local_apps = session ~= 0 and (status.machine or 0) == 0 and not tabs.files_only and not ss.global_view and (v.client or {}).platform ~= "web"
 		return {projects = ws.items or {}, sessions = ss.open or {}, history = ss.history or {}, chats = ss.chat_history or {},
 			app_session = local_apps and session or nil, session = session, tabs = tabs.items or {}, machines = ws.machines or {},
-			cases = not web and ((v.atlas or {}).cases or {}).items or {}, files_only = (window.request or {}).id == "open_file",
+			cases = ((v.atlas or {}).cases or {}).items or {}, allowed = av.allowed or {}, files_only = (window.request or {}).id == "open_file",
 			find = not web and av.live and (fv.root or "") ~= "", root = fv.root, quick = window.quick or {},
 			docs = dv.items or {}, mod_actions = tl.actions or {},
 			tab = editor or 0, symbols = editor and fv.outline_symbols or {}, web = web,

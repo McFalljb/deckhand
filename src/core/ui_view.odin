@@ -91,7 +91,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			if paths do uv_s(&b, `,"cwd":`, p.cwd)
 			strings.write_byte(&b, '}')
 		}
-		// the Bridge's machine headers (W09 D02): a name and its link's status, never its ssh target
+		// Machine actions use the same install/update state as Settings. Targets stay local.
 		strings.write_string(&b, `],"machines":[`)
 		for &m, i in s.machines {
 			if i > 0 do strings.write_byte(&b, ',')
@@ -100,6 +100,8 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 			uv_s(&b, `,"status":`, enum_wire_name(m.status))
 			uv_s(&b, `,"os":`, m.os)
 			uv_b(&b, `,"hub_add_project":`, m.hub_add_project)
+			uv_s(&b, `,"action":`, machine_action_label(m))
+			if paths do uv_s(&b, `,"target":`, m.target)
 			strings.write_byte(&b, '}')
 		}
 		// Dry Docks (dry_dock.odin): project is the dock's folder's project here (0: none yet), so
@@ -860,7 +862,7 @@ quick_open_step :: proc(q: ^Quick_Open, root, query: string, budget := time.Mill
 	for q.next < len(files) {
 		rel := files[q.next]
 		q.next += 1
-		if score, ok := files_filter_score(rel, words); ok && !uv_skip_file(rel) && !wt_secret_name(filepath.base(rel)) {
+		if score, ok := files_filter_score(rel, words); ok && !uv_skip_file(rel) {
 			i := len(q.hits)
 			for i > 0 && q.hits[i-1].score < score do i -= 1
 			if i < FIND_FILES_DEFAULT {
@@ -1012,8 +1014,9 @@ uv_explorer :: proc(b: ^strings.Builder, root: string, requested: int, web := fa
 
 // The project's files and folders (fs_project_files: git's view, else a walk; cached) as
 // {path (absolute), rel, name, dir}, without .git, node_modules or build, at most
-// UI_VIEW_FILES_MAX. Which ones: breadth first (the root's folders and files, then theirs, ...;
-// at each folder its folders first, then names), so a root file is listed in any large project;
+// UI_VIEW_FILES_MAX. The blank palette outside Files previews only the first 500 sorted paths.
+// Within that preview, or the whole cache in Project Files: breadth first (root then children;
+// folders first, then names), so Project Files retains root files in large projects;
 // in what order: depth first, folders first (a tree's rows: every kept entry's folder is kept).
 // Only while something shows them (the IDE's Project Files: left tab files; the palette), and
 // never for "/" or the home folder (a walk there would reach ~/Library and the privacy prompts).

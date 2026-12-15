@@ -1267,6 +1267,44 @@ w14_r1_settings_open_runs_window_action :: proc(t: ^testing.T) {
 	testing.expect(t, proof_has_diag(&b, "", 0, "may not run the window's setup"), "the refusal says why")
 }
 
+// Exercise the actual bundled Lua scorer against the native reference over a small
+// alphabet with a word separator. Include no hits, prefix and scattered matches.
+@(test)
+palette_score_twin :: proc(t: ^testing.T) {
+	vm, err := lua.ui_vm_create({})
+	if !testing.expect(t, err == "", err) do return
+	defer lua.ui_vm_destroy(vm)
+	src := #load("../ui/deckhand/components/palette.lua", string)
+	if !testing.expect_value(t, lua.ui_vm_load(vm, "palette", src, "deckhand", "palette.lua", context.temp_allocator), "") do return
+	for old in ([]string{`{"recent":""}`, `{"recent":"action:settings"}`}) {
+		testing.expect_value(t, lua.ui_vm_state_init(vm, "palette", "test", old, 1, context.temp_allocator), "")
+		saved, _, ok := lua.ui_vm_state_export(vm, "palette", "test", context.temp_allocator)
+		testing.expectf(t, ok && !strings.contains(saved, `[""]`) && strings.contains(saved, "action:settings") == strings.contains(old, "action:settings"), "migrated %s: %s", old, saved)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, src[:strings.index(src, "local KIND =")])
+	strings.write_string(&b, "return {\n")
+	n := 0
+	want := make([dynamic]int, context.temp_allocator)
+	chars, mixed := "ab-", "aB-"
+	for i in 0 ..< 81 {
+		text := fmt.tprintf("%c%c%c%c", chars[i%3], mixed[i/3%3], chars[i/9%3], chars[i/27])
+		for w in ([]string{"a", "b", "ab", "ba", "ab-", "aba"}) {
+			score, _, ok := core.fuzzy_score(w, text)
+			append(&want, ok ? score : -1)
+			fmt.sbprintf(&b, "n%d = score(%q,%q) or -1,\n", n, w, text)
+			n += 1
+		}
+	}
+	strings.write_string(&b, "}")
+	why := lua.ui_vm_load(vm, "scores", strings.to_string(b), "deckhand", "palette.lua", context.temp_allocator)
+	if !testing.expect(t, why == "", why) do return
+	for expected, i in want {
+		got, ok := lua.ui_vm_module_int(vm, "scores", fmt.tprintf("n%d", i))
+		testing.expectf(t, ok && got == i64(expected), "case %d: %d, want %d", i, got, expected)
+	}
+}
+
 // R1 (UX P0): ⌘K offers every action of the window's table but the no_palette ones, by its
 // title (deck.view.actions while the palette has the focus), greyed when it does not apply, and a
 // row run closes the palette and runs the window action (a native dispatch: action_run).
@@ -1458,12 +1496,18 @@ w14_r1_project_files_open_unopened :: proc(t: ^testing.T) {
 			ui_bridge_sync_views(&b, &s)
 			if b.quick.done do break
 		}
+		app.redraw = false
+		ui_bridge_sync_views(&b, &s)
+		testing.expect(t, !app.redraw, "completed Quick Open is idle")
 		proof_frame(t, &b, file)
 		tree = ui_bridge_tree(&b)
 		testing.expectf(t, b.quick.done && proof_find(tree, fmt.tprintf("path:%s", file), proof_find(tree, "deckhand.palette")) != 0, "palette lists %s (%v)", file, b.host.diags[:])
 		testing.expect(t, proof_activate(&b, query), "Enter in the query runs the first row")
 		testing.expectf(t, slice.contains(proof_opened[:], fmt.tprintf("%s/%s", root, file)), "opened %s (%v)", file, proof_opened[:])
 	}
+	cmd, toggled := action_by_id("open_file").make()
+	focus, is_focus := cmd.(core.Set_Focus)
+	testing.expect(t, toggled && is_focus && focus.widget == "", "⌘P again closes file mode")
 	testing.expect_value(t, core.fs_stats.list_runs_sync, sync)
 }
 

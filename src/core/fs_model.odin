@@ -70,6 +70,7 @@ FILE_LIST_MAX :: 50_000
 
 Fs_Model :: struct {
 	gen:      u64, // bumped by every change seen under a watched folder
+	list_revision: u64, // never reused, even after a file command evicts a whole root
 	status:   [dynamic]Git_Status,
 	files:    map[string]File_List, // project root (owned) -> its file list
 	ignored:  map[string]bool, // gitignored paths seen in listings (owned keys): changes there leave git status alone
@@ -754,12 +755,15 @@ fs_project_files :: proc(root: string) -> []string {
 		// a projection's first listing still runs on a worker: this caller wants the files now
 		fs_stats.list_runs_sync += 1
 		fl.list = project_list(root)
+		fs_model.list_revision += 1
+		fl.revision = fs_model.list_revision
 		return fl.list
 	}
 	window_watch_folder(root)
 	fs_stats.list_runs_sync += 1
 	list := project_list(root)
-	fs_model.files[strings.clone(root)] = File_List{list = list, last = time.tick_now()}
+	fs_model.list_revision += 1
+	fs_model.files[strings.clone(root)] = File_List{list = list, last = time.tick_now(), revision = fs_model.list_revision}
 	return list
 }
 
@@ -813,7 +817,8 @@ file_list_done :: proc(c: File_List_Done) {
 	out := make([dynamic]string)
 	for p in strings.split(c.out, "\x00", context.temp_allocator) do if p != "" do append(&out, strings.clone(p))
 	fl.list = out[:]
-	fl.revision += 1
+	fs_model.list_revision += 1
+	fl.revision = fs_model.list_revision
 	state.version += 1 // the views that list them (the palette, Project Files) project them again
 	window_state_changed()
 }

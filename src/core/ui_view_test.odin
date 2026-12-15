@@ -965,7 +965,7 @@ ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 	many := make([dynamic]string, context.temp_allocator)
 	for i in 0 ..< UI_VIEW_FILES_MAX + 20 do append(&many, fmt.tprintf("a/f%03d.txt", i))
 	for i in 0 ..< 10 do append(&many, fmt.tprintf("a/b/g%02d.txt", i))
-	append(&many, "README.md", "AGENTS.md", "z/y.txt")
+	append(&many, "README.md", "AGENTS.md", "z/y.txt", "z/SecretsPanel.tsx", "z/credential-paths.ts")
 	big := mk("big", many[:])
 	defer os.remove_all(big)
 	q: Quick_Open
@@ -990,6 +990,31 @@ ui_view_files_entries_local_only :: proc(t: ^testing.T) {
 	quick_open_step(&q, fs_real(small), "txt", time.Second)
 	testing.expect(t, q.done && len(q.hits) == 1 && q.hits[0].rel == "a.txt")
 	testing.expect_value(t, fs_stats.list_runs_sync, sync)
+	// Quick Open and the Files filter agree on membership, tie order and cutoff,
+	// even for normal source files with security-related names.
+	files, ready := fs_project_files_cached(root)
+	testing.expect(t, ready)
+	for query in ([]string{"txt", "g0", "z cred", "SecretsPanel", "f0 txt", "missing"}) {
+		want := files_filter_match(files, query)
+		for _ in 0 ..= len(files) {
+			quick_open_step(&q, root, query, 50 * time.Microsecond)
+			if q.done do break
+		}
+		testing.expect(t, q.done)
+		testing.expectf(t, len(q.hits) == min(len(want), FIND_FILES_DEFAULT), "%s: %d of %d", query, len(q.hits), len(want))
+		for h, i in q.hits do testing.expect_value(t, h.rel, files[want[i]])
+	}
+	// A file command drops the whole cache entry. Re-creating it synchronously
+	// twice used to leave the same revision (0) and stale Quick Open hits.
+	for name in ([]string{"before", "after"}) {
+		path := fmt.tprintf("%s/%s-change.ts", root, name)
+		_ = os.write_entire_file(path, transmute([]u8)string("x"))
+		fs_model_changed(path)
+		fs_project_files(root)
+		quick_open_step(&q, root, "change", time.Second)
+		testing.expect(t, len(q.hits) == 1 && q.hits[0].rel == fmt.tprintf("%s-change.ts", name), "recreated list replaces old hits")
+		os.remove(path)
+	}
 	// still a tree: every entry's folder listed before it (depth first, folders first)
 	seen := make(map[string]bool, allocator = context.temp_allocator)
 	seen[""] = true
@@ -1044,7 +1069,7 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 	// buildbox (online) takes a pi conversation and has a project of the same folder name; nuc does not take one
 	s.settings.remote_machines = true
 	ms := make([]Machine_View, 2, context.temp_allocator)
-	ms[0] = {no = 2, name = "buildbox", status = .Online, pi_handoff = true, core_run = "run-1"}
+	ms[0] = {no = 2, name = "buildbox", status = .Online, pi_handoff = true, core_run = "run-1", target = "build-alias", job = .Copying}
 	ms[1] = {no = 3, name = "nuc", status = .Online, pi_handoff = false, core_run = "run-2"}
 	s.machines = ms
 	append(&s.projects, Project{id = 2 << MACHINE_ID_SHIFT | 5, machine = 2, cwd = "/home/me/repo", label = "repo"})
@@ -1053,11 +1078,13 @@ ui_view_w15_parity :: proc(t: ^testing.T) {
 	s.layout.left_tab = .Files
 	win, _ := uvt_all(&s, {}, nil)
 	web, _ := uvt_all(&s, {web = true}, nil)
+	testing.expect(t, strings.contains(win["workspaces"], `"target":"build-alias"`) && !strings.contains(web["workspaces"], "build-alias"), "match SSH target only on this Mac")
 	for texts in ([]map[string]string{win, web}) {
 		for sel, text in texts {
 			_, err := json.parse_string(text, allocator = context.temp_allocator)
 			testing.expectf(t, err == nil, "%s parses: %v", sel, err)
 		}
+		testing.expect(t, strings.contains(texts["workspaces"], `"action":"Cancel"`), "install jobs offer Cancel, never Connect")
 		ss := texts["sessions"]
 		testing.expectf(t, strings.contains(ss, `"view":"attention","sort":"name","show_hidden":false`), "the Bridge's view and sort: %s", ss)
 		testing.expectf(t, strings.contains(ss, `"pi_session_id":"pi-abc","hidden":true`), "the row's id and hidden: %s", ss)

@@ -92,12 +92,13 @@ w15_overlays_polish :: proc(t: ^testing.T) {
 				testing.expect_value(t, uiir.uiir_check(tr), "")
 				fire(t, &h, profile, comp, "connect:3", "press")
 				testing.expect(t, len(h.effects) > 0 && strings.contains(h.effects[len(h.effects)-1].json, `"action":"machine_connect","args":{"no":3}`))
+				fire(t, &h, profile, comp, "quick:library", "press")
 				host_set_view(&h, "status", `{}`)
 				host_update(&h)
 				host_set_view(&h, "status", `{"focus_widget":"palette"}`)
 				host_update(&h)
 				first = tr.nodes[lookup(tr, comp, "results")].first_child
-				testing.expect_value(t, uiir.str_get(tr, tr.nodes[first].key), "connect:3")
+				testing.expect_value(t, uiir.str_get(tr, tr.nodes[first].key), "quick:library")
 				testing.expect_value(t, uiir.str_get(tr, tr.nodes[tr.nodes[first].next_sibling].key), "action:new_chat")
 				h.view_rev += 1
 				host_set_view(&h, "sessions", `{"open":[{"id":7,"project":1,"title":"Fix login"}]}`)

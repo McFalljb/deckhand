@@ -677,10 +677,13 @@ settings_project_cwd :: proc() -> string {
 	return ""
 }
 
+when TEST_HOOKS {settings_file_row_scans: int}
+
 // The settings files and folders at the top of the tree, in order (temp
 // allocator); credential files never. Only what is there, or what may be
 // made (Create).
 settings_file_rows :: proc() -> []Settings_File_Row {
+	when TEST_HOOKS do settings_file_row_scans += 1
 	out := make([dynamic]Settings_File_Row, context.temp_allocator)
 	memo := make(map[string]string, context.temp_allocator) // every row's credential check: fs_real_memo
 	prev := fs_real_memo

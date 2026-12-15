@@ -274,6 +274,27 @@ settings_files_pi_credential_boundary :: proc(t: ^testing.T) {
 	testing.expect(t, check_fd(cred) && check_fd(fd_link) && !check_fd(fmt.tprintf("%s/settings.json", ad)), "credential_fd real-path check")
 }
 
+// Palette enablement batches all seven Edit checks, but an actual activation
+// must not trust a projection made before a project file was redirected.
+@(test)
+palette_rechecks_settings_file :: proc(t: ^testing.T) {
+	context.allocator = runtime.heap_allocator()
+	home, proj := sf_setup(t)
+	path := fmt.tprintf("%s/.pi/settings.json", proj)
+	write_mode(path, "{}", 0o600)
+	state.focus_widget = "palette"
+	defer state.focus_widget = ""
+	before := core.settings_file_row_scans
+	rows := ui_bridge_actions_json(state)
+	testing.expect_value(t, core.settings_file_row_scans - before, 1)
+	at := strings.index(rows, `"id":"edit_project_settings"`)
+	if !testing.expect(t, at >= 0 && strings.contains(strings.split(rows[at:], "}", context.temp_allocator)[0], `"enabled":true`), "file offered before redirect") do return
+	os.remove(path)
+	os.symlink(fmt.tprintf("%s/.pi/agent/settings.json", home), path)
+	_, enabled := action_by_id("edit_project_settings").make()
+	testing.expect(t, !enabled && core.settings_file_row_scans == before + 2, "the click rechecks and rejects the symlink")
+}
+
 // 3. Pi settings tree contents, context file override precedence, exclusive create, themes,
 //    deep search & poll, CRUD/symlink/caller menu restrictions, and strict 077 umask.
 @(test)

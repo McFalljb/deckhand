@@ -20,7 +20,7 @@ Agreed groups (user, 2026-12-15; the full list with `file:line` is in review art
 | Group | Controls | Why |
 |---|---|---|
 | P1 Agent launch authority | Default flags (all five harnesses), Skip permissions / Full access, pi extensions, Tool library "On for new pi tabs", caller confirmation rules, pi path for jobs | Raises what agents may do, or names a host executable |
-| P2 Tools, skills, crew, instructions | Enable/Disable/Inherit tools, New skill/profile, adopt all, sync assets, restore/purge removed skills, instruction modes, Apply to every harness, setup templates (Apply/Unlink/Sync/Save) | Changes agents' instructions and tools on the host |
+| P2 Tools, skills, crew, instructions | Library defaults, Save projects, project switches and Add from library, Edit and Limit, New at the Mac, Copy into Deckhand, Trust changed files, restore/purge, instruction modes, Write plan files, Undo, MCP settings file, setup templates (Apply/Unlink/Sync/Save) | Changes agents' instructions and tools on the host |
 | P3 Memory and safety | Agent memory, Prompt recall, Cross-project search, memory Lock/Archive/Move, Undo since, Safety dials, transcript retention | Privacy and authority over shared memory |
 | P4 Mods and UI code | Approve/Enable/Reload mods, Resume mods, Lua mods on, Mods may hide rows, Edit UI (open source, edit copy, reload, leave safe mode) | Runs code on the host |
 | P5 Machines and web access | Machine Update/Log in/Open page/Remove/Add, SSH and web-access switches, listen address, Pair a browser, Revoke, Copy a control token | Credentials and remote access |
@@ -29,6 +29,12 @@ Agreed groups (user, 2026-12-15; the full list with `file:line` is in review art
 | P8 Window-only editor commands | Go-to-symbol buffer, multi-cursor, reopen closed tab, detach/attach window, use previous core, restart session holder, native settings-file editors | Exist only in the native window |
 
 ## Not an exception
+
+P2: Settings › Tool library, Compare projects, Why is it on?, the ordered instruction preview
+and both project views stay available on the web and phone. A phone pushes the detail, then
+shows Where it applies as a sheet. Project files with a Files handle still offer Open file
+or Create. The separate New skill form remains an agent write only when the host allows it;
+it never grants the Mac’s library-edit authority.
 
 P9, the Steer and Message fields and row buttons in the Inspector panels (`panel.action`), works from desktop web (user, 2026-12-15).
 

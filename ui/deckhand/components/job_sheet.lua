@@ -36,7 +36,7 @@ local function save(st, a)
 	local d = edit(st)
 	local f = d.form
 	if a.web then
-		st.draft = nil
+		d.seq = last_seq
 		deck.actions.dispatch(deck.act("job_create", {name = f.name, schedule = f.schedule, prompt = f.steps[1].text,
 			project_id = d.owner, for_project = f.for_project}))
 		return
@@ -124,9 +124,11 @@ return ui.component{
 		local w, web = v.window or {}, (v.client or {}).platform == "web"
 		mac = (v.client or {}).platform == "macos"
 		local r, req = w.last_result or {}, w.request or {}
-		if not web and (r.seq or 0) > last_seq then
+		if (r.seq or 0) > last_seq then
 			last_seq = r.seq
-			if r.command == "job_form_load" then
+			-- a browser's own outcome (web_result): the draft stays open until its create succeeds
+			if web then if r.command == "job_create" then reply = r end
+			elseif r.command == "job_form_load" then
 				if r.ok then
 					local f = r.data.form
 					for i = #f.steps, f.n_steps + 1, -1 do f.steps[i] = nil end

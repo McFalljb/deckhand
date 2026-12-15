@@ -191,6 +191,7 @@ ui_view_json :: proc(s: ^State, selector: string, scope: Ui_View_Scope, cp: ^Ui_
 				uv_s(&b, `,"method":`, x.method)
 				uv_s(&b, `,"branch":`, x.branch)
 				uv_b(&b, `,"live_write":`, dry_dock_live(x.method))
+				if dry_dock_live(x.method) do uv_s(&b, `,"live_write_warning":`, dry_dock_live_warning(x.method))
 				if paths do uv_s(&b, `,"source":`, x.source_path)
 				strings.write_byte(&b, '}')
 			}

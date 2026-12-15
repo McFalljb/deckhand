@@ -349,6 +349,19 @@ waveb_dock_review_and_routing :: proc(t: ^testing.T) {
 	}
 }
 
+@(private = "file")
+dock_resume_sent :: proc(t: ^testing.T, h: ^Host, middle: string) {
+	defer host_effects_clear(h)
+	if !testing.expectf(t, len(h.effects) == 3, "resume only, never also open New session: %v", h.effects[:]) do return
+	for want, i in ([3]string{
+		`{"action":"select_project","args":{"project_id":7},"kind":"core"}`,
+		middle,
+		`{"action":"set_left_tab","args":{"keep_layout":true,"tab":"sessions"},"kind":"core"}`,
+	}) {
+		testing.expect_value(t, h.effects[i].json, want)
+	}
+}
+
 // The stock yard routes by the dock's project, never the current unrelated tab.
 // Resume prioritizes the live session, then newest visible history, then the picker.
 @(test)
@@ -363,7 +376,7 @@ dry_dock_yard_sessions :: proc(t: ^testing.T) {
 		host_activate(&h, p)
 		tr := &h.profiles[p].tree
 		wb_update(t, &h, "workspaces", `{"selected":7,"host":"harbor-mac","docks_active":true,"items":[{"id":7,"name":"Harbor"},{"id":8,"name":"Beacon"}],` +
-			`"docks":[{"id":"harbor","name":"Harbor","project":7,"recipe":"r1","resources":[{"alias":"api","method":"worktree","live_write":true}]},` +
+			`"docks":[{"id":"harbor","name":"Harbor","project":7,"recipe":"r1","resources":[{"alias":"api","method":"worktree","live_write":true,"live_write_warning":"Live: a worktree shares the source repository's Git data. Commits, branches and stashes made here are in the source repository."}]},` +
 			`{"id":"beacon","name":"Beacon","project":8,"resources":[]}],"dock_recipes":[{"id":"r1","description":"Guest checkout","name":"Store","resources":[]}]}`)
 		wb_update(t, &h, "tools", `{"compare":{"workspaces":[{"project":7}],"rows":[{"id":"a","cells":[{"on":true}]}]},"catalog":{"items":[{"id":"a","kind":"skill","global":{"on":false}}]}}`)
 		history :: `"history":[{"id":"old","project_id":7,"updated_ts":1,"title":"Old","harness":"pi"},{"id":"latest","project_id":7,"updated_ts":4,"title":"Payment","harness":"codex"},{"id":"lost","project_id":7,"updated_ts":5,"gone":true}]}`
@@ -372,7 +385,8 @@ dry_dock_yard_sessions :: proc(t: ^testing.T) {
 		yard := dd_key(tr, "dry_docks")
 		testing.expect(t, dd_under(tr, yard, "discover") == 0 && .Selected in tr.nodes[dd_under(tr, dd_key(tr, "deckhand.dry_dock_reopen"), p == PROFILE_DESKTOP ? "open_docks" : "toggle")].flags, "no simulated discovery; Bridge shows the active yard")
 		detail := dd_under(tr, yard, "dock_inspector")
-		for text in ([]string{"Guest checkout", "Open session", "Edits affect the original."}) do testing.expect(t, strings.contains(dd_texts(tr, detail), text), text)
+		for text in ([]string{"Guest checkout", "Open session", "Live: a worktree shares the source repository's Git data. Commits, branches and stashes made here are in the source repository."}) do testing.expect(t, strings.contains(dd_texts(tr, detail), text), text)
+		testing.expect(t, !strings.contains(dd_texts(tr, dd_under(tr, detail, "folder:api")), "Edits affect the original."), "worktree files are separate")
 		for key in ([]string{"resources", "tools"}) do testing.expect(t, strings.contains(uiir.str_get(tr, tr.nodes[dd_under(tr, detail, key)].sem.desc), "1"), key)
 		dd_fire(t, &h, p, "change", `{"value":"API codex"}`, "dry_docks", "query")
 		testing.expect(t, dd_key(tr, "dock:harbor") != 0 && dd_key(tr, "dock:beacon") == 0, "search includes other sessions' agents")
@@ -380,12 +394,13 @@ dry_dock_yard_sessions :: proc(t: ^testing.T) {
 		card := dd_key(tr, "card:dock:harbor")
 		for text in ([]string{"Claude Code", "api", "Review", "Payment", "Resume"}) do testing.expect(t, strings.contains(dd_texts(tr, card), text), text)
 		dd_fire(t, &h, p, "press", "", "dock_inspector", "resume")
-		wb_sent(t, &h, "focus_session", `"session":5`)
+		dock_resume_sent(t, &h, `{"action":"focus_session","args":{"session":5},"kind":"core"}`)
+		latest :: `{"action":"open_session","args":{"pi_session_id":"latest","project_id":7},"kind":"core"}`
 		dd_fire(t, &h, p, "press", "", "card:dock:harbor", "recent:latest")
-		wb_sent(t, &h, "open_session", `"project_id":7`, `"pi_session_id":"latest"`)
+		dock_resume_sent(t, &h, latest)
 		wb_update(t, &h, "sessions", `{"open":[],` + history)
 		dd_fire(t, &h, p, "press", "", "dock_inspector", "resume")
-		wb_sent(t, &h, "open_session", `"pi_session_id":"latest"`)
+		dock_resume_sent(t, &h, latest)
 		dd_fire(t, &h, p, "press", "", "card:dock:beacon", "load_recent")
 		wb_sent(t, &h, "select_project", `"project_id":8`)
 		dd_fire(t, &h, p, "press", "", "dock:beacon")
@@ -396,6 +411,30 @@ dry_dock_yard_sessions :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(dd_texts(tr, dd_key(tr, "start")), "Beacon"), "New session targets the idle dock")
 		testing.expect_value(t, uiir.uiir_check(tr), "")
 		testing.expectf(t, len(h.diags) == 0, "%v", h.diags[:])
+	}
+}
+
+// Template descriptions are authored notes, not a session title or folder count.
+@(test)
+dry_dock_save_note :: proc(t: ^testing.T) {
+	pkg := dd_pkg(t)
+	defer package_destroy(&pkg)
+	for p in ([]u8{PROFILE_DESKTOP, PROFILE_COMPACT}) {
+		h: Host
+		defer host_destroy(&h)
+		if !dd_start(t, &h, &pkg) do continue
+		host_activate(&h, p)
+		wb_update(t, &h, "status", `{"left_tab":"docks"}`)
+		dd_fire(t, &h, p, "press", "", "dock_inspector", "more")
+		for expected, i in ([3]string{"", "", "api only"}) {
+			if i == 1 do wb_update(t, &h, "sessions", `{"open":[]}`)
+			if i == 2 {
+				ws, _ := strings.replace(DD_WORKSPACES, `"recipe":""`, `"recipe":"r1"`, 1, context.temp_allocator)
+				wb_update(t, &h, "workspaces", ws)
+			}
+			dd_fire(t, &h, p, "press", "", "dock_inspector", "save_template")
+			wb_sent(t, &h, "dry_dock_recipe_save", fmt.tprintf(`"description":%q`, expected))
+		}
 	}
 }
 

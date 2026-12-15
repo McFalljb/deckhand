@@ -126,7 +126,7 @@ local function inspector(p, st, d, compact)
 					ui.text{key = "alias", r.alias .. "/", weight = "semibold", w = "grow", clip = true}, method_tag(r)},
 				(r.source or "") ~= "" and ui.text{key = "path", r.source, tone = "secondary", wrap = true} or false,
 				(r.branch or "") ~= "" and ui.text{key = "branch", r.branch, tone = "secondary", wrap = true} or false,
-				r.live_write and ui.text{key = "warning", r.method == "symlink" and "Edits affect the original." or "Edits affect the original. Git data is shared; checkout files are separate.", fg = "warm", wrap = true} or false,
+				r.live_write and ui.text{key = "warning", r.live_write_warning or (r.method == "worktree" and "Commits, branches and stashes made here are in the source repository." or "Edits affect the original."), fg = "warm", wrap = true} or false,
 				expanded and r.mount and ui.text{key = "mount", r.mount, wrap = true} or false,
 				expanded and ui.button{key = "remove", label = r.method == "symlink" and "Unlink" or "Remove", border = "line",
 					disabled = p.web, on_press = not p.web and deck.act("dry_dock_remove_resource", {dock_id = d.id, alias = r.alias}) or nil} or false}
@@ -144,7 +144,7 @@ local function inspector(p, st, d, compact)
 					ui.button{key = "duplicate", label = "Duplicate setup…", disabled = p.web,
 						on_press = not p.web and ui.intent("new", {name = d.name .. " copy", dock = d.id}) or nil},
 					ui.button{key = "save_template", label = "Save as template", disabled = p.web or #d.resources == 0,
-						on_press = not p.web and #d.resources > 0 and ui.intent("save", {dock = d.id, name = d.name, description = note}) or nil},
+						on_press = not p.web and #d.resources > 0 and ui.intent("save", {dock = d.id, name = d.name, description = p.notes[d.recipe] or ""}) or nil},
 					ui.button{key = "reveal", label = "Reveal in Finder", disabled = p.web or not d.root,
 						on_press = not p.web and d.root and deck.act("reveal_in_finder", {path = d.root}) or nil},
 					ui.button{key = "manifest", label = "View manifest", on_press = ui.intent("manifest", {id = d.id})}} or false}

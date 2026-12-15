@@ -502,6 +502,7 @@ dry_dock_in_the_workspaces_view :: proc(t: ^testing.T) {
 		}
 		rr, _ := recipes[0].(json.Object)["resources"].(json.Array)
 		testing.expect(t, len(rr) == 1 && rr[0].(json.Object)["live_write"].(json.Boolean) == true, "a worktree recipe is live")
+		testing.expect(t, strings.contains(text, DRY_DOCK_LIVE_WORKTREE) && strings.contains(text, DRY_DOCK_LIVE_SYMLINK), "recipes and docks project their mode-specific warnings")
 	}
 	result := dd_run(t, Set_Focus{widget = "picker:new_session"})
 	testing.expect(t, result.ok && state.selected_project == project, "the idle dock goes straight to New session in that project")
@@ -509,6 +510,27 @@ dry_dock_in_the_workspaces_view :: proc(t: ^testing.T) {
 	docks_of :: proc(text: string) -> string {return text[strings.index(text, `"docks":`):]}
 	testing.expect(t, strings.contains(docks_of(win), e.dir), "the window's docks have their paths")
 	testing.expectf(t, !strings.contains(docks_of(web), e.dir) && !strings.contains(docks_of(hub), e.dir), "a browser's and a hub's docks do not: %s", docks_of(web))
+}
+
+// Reveal is not a filesystem grant: only the desktop UI may reveal an
+// unregistered dock, and only the exact root, never a resource or its parent.
+@(test)
+dry_dock_reveal_unregistered :: proc(t: ^testing.T) {
+	e, a := dd_env(t)
+	context.allocator = a
+	r := dd_run(t, Dry_Dock_Create{name = "Detached", resources = dd_list(dd_res("snap", "copy", e.folder))})
+	if !testing.expect(t, r.ok && len(state.dry_docks) == 1, r.error) do return
+	root := state.dry_docks[0].root_dir
+	_, _, why := fs_check(root, DD_UI, allow_root = true)
+	testing.expect(t, why == FS_NOT_IN_PROJECT, "the dock is not a general project root")
+	for caller in ([]Caller{{kind = .UI, web = true}, {kind = .UI, hub = true}, {kind = .Script}, {kind = .Control}}) {
+		testing.expect(t, !run_command(Reveal_In_Finder{path = root}, caller).ok, "no remote or non-UI reveal")
+	}
+	for path in ([]string{fmt.tprintf("%s/snap", root), fmt.tprintf("%s/..", root)}) {
+		testing.expect(t, !run_command(Reveal_In_Finder{path = path}, DD_UI).ok, "not a dock root")
+	}
+	reveal := run_command(Reveal_In_Finder{path = root}, DD_UI)
+	testing.expect(t, reveal.ok && fs_model.revealed == root, reveal.error)
 }
 
 // A copy leaves out every credential the ordinary copy leaves out (fs_copy_plan's rules: Claude's

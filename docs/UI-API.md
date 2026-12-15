@@ -175,7 +175,8 @@ An event on a node of an older tree is refused unless that node's action is unch
   `{profile, platform, caps}` (`platform` is `"web"` in a browser). Projections never carry
   confirmation tokens, secrets or terminal output. `deck.view.workspaces.docks_active` is true
   while the yard is open. On web, `workspaces.host` names the core machine for local-only
-  actions; dock roots, sources and mount paths are still omitted.
+  actions; dock roots, sources and mount paths are still omitted. Live resources in both
+  `workspaces.docks` and `workspaces.dock_recipes` carry a mode-specific `live_write_warning`.
   - `status.session_project` follows the active session, else the selected project. `status.left_tab`
     maps Session, IDE, Jobs, Tools and Settings to `sessions`, `files`, `jobs`, `tools` and
     `project_settings` (`set_left_tab` with `keep_layout=true` preserves the rails). Legacy

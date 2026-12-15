@@ -1256,7 +1256,8 @@ remove one that has commits. A source can't be Deckhand's own data folder or a f
 it. A dock has its own tool choices: a source project's are not imported, and a change in the
 dock does not rewrite the source project. Close a dock session like any other session. Its files
 stay; nothing is copied back, merged or cleaned up. In the yard's inspector choose **More options
-→ Reveal in Finder** to see the dock folder.
+→ Reveal in Finder** on your Mac to see the dock folder even if its project is no longer listed.
+**Save as template** keeps the original template note, if any, not the session title.
 
 On desktop web, browse, open and resume registered docks and preview setups. The browser doesn't
 receive source paths. Create docks, save templates, change resources or reveal files in the native

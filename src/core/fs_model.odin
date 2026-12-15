@@ -384,7 +384,7 @@ fs_abs :: proc(path: string, caller := Caller{kind = .UI}) -> string {
 // decides (a symlinked folder cannot lead outside). Returns the absolute
 // path, its project root, or an error. A pi tab's bridge (panel caller)
 // stays inside its own session's project.
-fs_check :: proc(path: string, caller: Caller, allow_root := false, allow_home_read := false) -> (abs, root: string, err: string) {
+fs_check :: proc(path: string, caller: Caller, allow_root := false, allow_home_read := false, reveal_dock := false) -> (abs, root: string, err: string) {
 	abs = fs_abs(path, caller)
 	if abs == "" do return "", "", "path is empty (or relative with no project selected)"
 	parent := fs_real(filepath.dir(abs))
@@ -405,6 +405,11 @@ fs_check :: proc(path: string, caller: Caller, allow_root := false, allow_home_r
 		if fs_in_git(rel) do return "", "", "not inside .git"
 		if caller.kind == .Panel && fs_outside_own(full, caller) do return "", "", "only inside this session's project folder"
 		return full, r, ""
+	}
+	// Reveal only: a known dock can outlive its project. Do not grant access to
+	// its contents or follow a replacement symlink at the recorded path.
+	if reveal_dock && allow_root && fs_user_here(caller) && path == full {
+		for &d in state.dry_docks do if d.root_dir == full && os.is_dir(full) do return full, full, ""
 	}
 	return "", "", FS_NOT_IN_PROJECT
 }
@@ -1252,7 +1257,7 @@ fs_credential_holder :: proc(d: string) -> bool {
 }
 
 fs_reveal_path :: proc(path: string, caller: Caller) -> string {
-	p, _, e := fs_check(path, caller, allow_root = true)
+	p, _, e := fs_check(path, caller, allow_root = true, reveal_dock = true)
 	if e != "" && caller.kind == .UI && settings_revealable(fs_abs(path, caller)) do p, e = fs_abs(path, caller), "" // the Settings tab's rows
 	if e != "" && caller.kind != .Panel && wt_known_checkout(fs_abs(path, caller)) do p, e = fs_real(fs_abs(path, caller)), "" // a worktree of a project
 	if e != "" do return e

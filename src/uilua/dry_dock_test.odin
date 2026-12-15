@@ -12,7 +12,6 @@ import "core:strings"
 import "core:testing"
 import "../uiir"
 
-@(private = "file")
 DD_WORKSPACES :: `{"selected":7,"items":[{"id":7,"label":"harbor","name":"Harbor","cwd":"/src/a","missing":false}],` +
 	`"docks":[{"id":"harbor","name":"Harbor","workspace":3,"project":7,"recipe":"","created_at":1,"last_opened_at":1,"resources":[` +
 	`{"alias":"api","method":"clone","branch":"","live_write":false,"live_write_warning":""},` +
@@ -156,7 +155,7 @@ dry_dock_workspace_and_reopen :: proc(t: ^testing.T) {
 		dd_fire(t, &h, p, "change", `{"value":"HARBOR web"}`, yard, "query")
 		y = dd_key(tr, yard)
 		testing.expect(t, dd_under(tr, y, "dock:harbor") != 0 && dd_under(tr, y, "dock:beacon") == 0 && dd_under(tr, y, "recipe:r1") == 0, "narrowed")
-		testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, y, "dock_inspector")), "Edits affect the original"), "inspector follows filtered selection and warns about symlinks")
+		testing.expect(t, strings.contains(dd_texts(tr, dd_under(tr, dd_under(tr, y, "dock_inspector"), "folder:web")), "Live: this is a link to the original."), "inspector follows filtered selection and warns about symlinks")
 		dd_fire(t, &h, p, "press", "", yard, "dock:harbor")
 		testing.expectf(t, len(h.effects) == 3 && strings.contains(h.effects[0].json, `"action":"select_project","args":{"project_id":7}`) && strings.contains(h.effects[1].json, `"action":"focus_session","args":{"session":5}`) && strings.contains(h.effects[2].json, `"tab":"sessions"`), "reopen the selected session: %v", h.effects[:])
 		host_effects_clear(&h)

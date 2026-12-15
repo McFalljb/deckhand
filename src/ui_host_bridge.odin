@@ -515,7 +515,7 @@ ui_bridge_window_json :: proc(s: ^core.State, result := "") -> string {
 	}
 	// Settings' Keyboard & Menus (⌘/): each menu's items that have a shortcut, as the menu bar
 	// shows them (menubar.odin: one source for both)
-	if s.focus_widget == "shortcuts" || s.focus_widget == "settings" || s.focus_widget == "settings_tools" {
+	if s.focus_widget == "shortcuts" || core.settings_focus(s.focus_widget) {
 		strings.write_string(&b, `,"menus":[`)
 		for &top, i in MENUBAR {
 			if i > 0 do strings.write_byte(&b, ',')
@@ -971,7 +971,7 @@ ui_bridge_native :: proc(b: ^UI_Host_Bridge, id: string, args: json.Value) -> st
 		}
 		ui_bridge_result(b, id, {ok = why == "", error = why, data = fmt.tprintf(`{{"doc_id":%d}}`, doc)})
 	case "settings_files":
-		if b.cfg.platform != "macos" || (state.focus_widget != "settings" && state.focus_widget != "settings_tools" && state.focus_widget != "shortcuts") do return "not the local Settings window"
+		if b.cfg.platform != "macos" || (!core.settings_focus(state.focus_widget) && state.focus_widget != "shortcuts") do return "not the local Settings window"
 		o, _ := args.(json.Object)
 		ui_bridge_result(b, id, ui_bridge_settings_files(b, o))
 	case "folder_change":
@@ -1258,7 +1258,7 @@ ui_bridge_live_layout :: proc(w, h: f32) -> clay.ClayArray(clay.RenderCommand) {
 	// an overlay opened by any way (⌘K, a menu, an action, a command): its first field takes the
 	// keyboard once laid out; one closed wants nothing any more
 	// (Settings and its keyboard section, ⌘/, are one overlay: a section clicked there keeps the keyboard where it is)
-	settings_pane :: proc(w: string) -> bool {return w == "settings" || w == "settings_tools" || w == "shortcuts"}
+	settings_pane :: proc(w: string) -> bool {return core.settings_focus(w) || w == "shortcuts"}
 	if state.focus_widget != ui_bridge_overlay_seen {
 		same := settings_pane(state.focus_widget) && settings_pane(ui_bridge_overlay_seen)
 		delete(ui_bridge_overlay_seen)

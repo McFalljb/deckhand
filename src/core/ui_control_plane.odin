@@ -558,7 +558,7 @@ ui_cp_atlas :: proc(a: ^Ui_Cp_Atlas) {
 @(private = "file")
 ui_cp_settings :: proc(cp: ^Ui_Control_Plane) {
 	me := Caller{kind = .UI}
-	if state.focus_widget == "settings" || state.focus_widget == "settings_tools" || state.focus_widget == "setup" {
+	if settings_focus(state.focus_widget) || state.focus_widget == "setup" {
 		claude_lists_want()
 		pi_models_refresh()
 	}

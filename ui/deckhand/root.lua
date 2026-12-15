@@ -173,7 +173,7 @@ return ui.component{
 			left_tab = tab, global = tab == "docks" or tab == "inventory" or tab == "all_jobs",
 			atlas = fw == "atlas" or st.home_open == true or kind == "atlas_view",
 			status = zoomed ~= 0 and "Zoomed" or (#leaves > 1 and #leaves .. " panes" or (cur == 0 and "No session" or "Connected")),
-			settings = fw == "settings" or fw == "settings_tools" or fw == "shortcuts", confirmations = av.confirmations or {},
+			settings = fw == "settings" or fw == "settings_tools" or fw == "settings_crew" or fw == "settings_instructions" or fw == "shortcuts", confirmations = av.confirmations or {},
 			-- ⌘B and ⌥⌘B: the navigator and the inspector (shown unless the layout says closed)
 			left = st.left_open ~= false, right = st.right_open ~= false,
 			overlay = OVERLAYS[fw] and fw or "", idle = target and target ~= fw and OVERLAYS[target].component

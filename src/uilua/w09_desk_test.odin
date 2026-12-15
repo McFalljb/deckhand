@@ -283,8 +283,14 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, named > 50, "the files name their actions")
-	// and none is a query whose reply Lua never sees (data only: a button that does nothing)
+	// Queries need an actual consumer. A private window reply may be opened
+	// from a different component (Quick switch → New app tab in Work).
 	queries := w9_query_commands()
+	consumed := make(map[string]bool, context.temp_allocator)
+	for x in pkg.files do if strings.contains(x.source, "last_result") {
+		for id in queries do if strings.contains(x.source, fmt.tprintf(`reply.command == "%s"`, id)) do consumed[id] = true
+	}
+	testing.expect(t, consumed["app_declared"] && !consumed["list_worktrees"])
 	testing.expect(t, queries["list_worktrees"] && queries["find_files"] && queries["browser_comments"], "the query commands read")
 	for f in W9_FILES {
 		src := ""
@@ -296,7 +302,7 @@ w09_desk_components_compose :: proc(t: ^testing.T) {
 			rest = rest[i + 10:]
 			j := strings.index_byte(rest, '"')
 			if j <= 0 do break
-			testing.expectf(t, !queries[rest[:j]], "%s: deck.act(%q) is a query: its reply never reaches Lua", f, rest[:j])
+			testing.expectf(t, !queries[rest[:j]] || consumed[rest[:j]], "%s: deck.act(%q) is a query: its reply never reaches Lua", f, rest[:j])
 		}
 	}
 	// the empty desk (no view at all): every component still composes, the welcome shows

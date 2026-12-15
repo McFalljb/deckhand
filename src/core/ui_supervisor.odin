@@ -382,7 +382,7 @@ ui_supervisor_views :: proc() {
 // subagent profiles, policies, harness overlays, plugins, MCP servers, models).
 ui_supervisor_wants_settings :: proc() -> bool {
 	return ui_supervisor_running() ||
-		state.focus_widget == "settings" || state.focus_widget == "settings_tools" ||
+		settings_focus(state.focus_widget) ||
 		state.focus_widget == "shortcuts" ||
 		state.focus_widget == "setup" ||
 		state.layout.left_tab == .Tools || state.layout.left_tab == .Inventory

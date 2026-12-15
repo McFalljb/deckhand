@@ -1475,6 +1475,19 @@ test("diff view: files, a fold of unchanged lines, and a note anchored to a line
   });
 });
 
+test("markdown tab: the IDE owns the Source switch", async () => {
+  const b = await R();
+  await withDom(b, async ({ root }) => {
+    const link = { onJson: () => () => {}, run: async () => ({ ok: true, data: { doc_id: 12, rev: 1, text: "# Checkout" } }) };
+    const node = { flags: 0, surface: { kind: "markdown", vk: 1, view: "11" } };
+    b.render(b.h(b.SurfaceView, { node, deps: { link } }), root as any);
+    await flush();
+    assert.match(root.textContent, /Checkout/);
+    assert.equal(root.button("Source"), null);
+    assert.equal(root.button("Preview"), null);
+  });
+});
+
 test("markdown view: preview and source; a script is text, a javascript: link is not a link", async () => {
   const b = await R();
   await withDom(b, async ({ root }) => {

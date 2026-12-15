@@ -17,6 +17,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "core"
+import clay "../build/clay-odin"
 import sapp "../vendor/sokol-odin/sokol/app"
 import stbi "vendor:stb/image"
 
@@ -333,6 +334,26 @@ markdown_view_interaction_and_lifecycle :: proc(t: ^testing.T) {
 	// Rename tracking, read-only reopen, deleted & binary disk banners
 	dir, tab := md_setup(t, "a.md", "# Kept text\n\n```go\nfunc main() {}\n```\n\n```\n日本語 x\n```\n\nSee `日本語 y`.\n")
 	v, e := md_view_of(tab), editor_of(tab)
+	// The IDE's document bar owns Source in both modes. The native toolbar keeps Find.
+	check_toolbar :: proc(t: ^testing.T, e: ^Editor) {
+		clay.SetLayoutDimensions({px(1000), px(300)})
+		clay.BeginLayout()
+		if clay.UI()({layout = {sizing = {clay.SizingGrow(), clay.SizingGrow()}, layoutDirection = .TopToBottom}}) {
+			editor_bars_layout_for(e, px(1000), true)
+		}
+		cmds := clay.EndLayout(0)
+		find := false
+		for i in 0 ..< cmds.length {
+			r := clay.RenderCommandArray_Get(&cmds, i)
+			if r.commandType != .Text do continue
+			c := r.renderData.text.stringContents
+			label := string(c.chars[:c.length])
+			if label == "Find" do find = true
+			testing.expect(t, label != "Source" && label != "Preview", label)
+		}
+		testing.expect(t, find)
+	}
+	check_toolbar(t, e)
 	// Highlight memoization across width resizes
 	hl0 := md_highlights
 	for w in ([]f32{500, 700, 900}) do md_ensure_layout(v, e, w)
@@ -358,6 +379,7 @@ markdown_view_interaction_and_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, markdown_event(core.focused_pane(), &ev), "tab takes ⇧⌘V")
 	core.inbox_drain()
 	testing.expect(t, md_tab_of(tab).source, "switched to source")
+	check_toolbar(t, e)
 
 	// editor_reopen keeps source read-only; Rename_Path updates tab path, title, editor path
 	editor_reopen(e)

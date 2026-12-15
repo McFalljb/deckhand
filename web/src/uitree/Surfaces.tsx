@@ -46,16 +46,16 @@ function blocks(bs: Block[]): ComponentChildren {
 }
 
 // Preview (no HTML passes through: markdown.ts) or the source, the page's choice.
-export function MarkdownView(props: { src: string }) {
+export function MarkdownView(props: { src: string; previewOnly?: boolean }) {
   const [source, setSource] = useState(false);
   const parsed = useMemo(() => parseMarkdown(props.src), [props.src]);
   return (
     <div class="uit-md">
-      <div class="uit-md-bar" role="group" aria-label="Markdown view">
+      {!props.previewOnly && <div class="uit-md-bar" role="group" aria-label="Markdown view">
         <button type="button" class={"uit-chip" + (!source ? " on" : "")} aria-pressed={!source} onClick={() => setSource(false)}>Preview</button>
         <button type="button" class={"uit-chip" + (source ? " on" : "")} aria-pressed={source} onClick={() => setSource(true)}>Source</button>
-      </div>
-      {source ? <pre class="uit-md-source">{props.src}</pre> : <div class="uit-md-body">{blocks(parsed)}</div>}
+      </div>}
+      {source && !props.previewOnly ? <pre class="uit-md-source">{props.src}</pre> : <div class="uit-md-body">{blocks(parsed)}</div>}
     </div>
   );
 }
@@ -241,7 +241,7 @@ function useDocText(deps: SurfaceDeps, n: UiNode): DocClient {
 function MarkdownSurface(props: { deps: SurfaceDeps; node: UiNode }) {
   const c = useDocText(props.deps, props.node);
   if (c.loading) return <p class="uit-empty">{c.error || "Opening…"}</p>;
-  return <MarkdownView src={c.local} />;
+  return <MarkdownView src={c.local} previewOnly={props.node.surface.vk === VIEW_KIND.tab} />;
 }
 
 function DiffSurface(props: { deps: SurfaceDeps; node: UiNode }) {

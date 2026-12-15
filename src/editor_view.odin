@@ -1298,9 +1298,8 @@ editor_tools :: proc(e: ^Editor) -> []Tool {
 	file := e.view == .File && e.refused == ""
 	text := e.refused == ""
 	if e.tab_id != 0 && md_view_of(e.tab_id) != nil {
-		// a Markdown tab (markdown_view.odin): read-only; the toggle, find, the editor
+		// A Markdown tab already has the IDE document bar’s Source switch.
 		preview := md_preview(e.tab_id) != nil
-		if text do append(&out, Tool{label = preview ? "Source" : "Preview", act = "markdown_preview", enabled = true})
 		if text do append(&out, Tool{label = "Find", act = "find_in_file", enabled = true, on = e.bar == .Find, step = .Find, gap = true})
 		if text && !preview {
 			append(&out, Tool{label = "Go to line", act = "goto_line", enabled = true, on = e.bar == .Goto, step = .Goto})

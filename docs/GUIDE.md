@@ -2318,8 +2318,8 @@ guide).
 - **To open one**, open a `.md` file from the Files tab (it shows as its preview), click
   **Preview** in an editor tab of a `.md` file, or press ⇧⌘V there (View ▸ Markdown preview). An
   agent can also show you one ([Files an agent shows you](#files-an-agent-shows-you)).
-- **Toolbar**: **Source**/**Preview** switches between the document and its text (⇧⌘V; it keeps
-  your place), **Find** (⌘F; ⌘G next match), **Open in editor** (to edit the file) and **Reveal**.
+- **Toolbar**: In a Markdown tab, turn **Source** on for text or off for preview (⇧⌘V; it
+  keeps your place). Below it are **Find** (⌘F; ⌘G next match), **Open in editor** (to edit the file) and **Reveal**.
   The source view is read-only and also has **Go to line** and **Wrap**.
 - **Links**: a click follows a link (⌃-click does not). A web link opens in your browser (when an
   agent asks to open one, Deckhand asks you first); a link to another `.md` file opens it in a
